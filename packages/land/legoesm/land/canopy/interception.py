@@ -73,11 +73,10 @@ __physics_contract__ = {
 # Floors that keep gradients finite where a physical quantity may hit zero
 # (empty canopy, dry store).  Not tunable — pure numerics.
 _EPS_PAI = 1.0e-12       # m2 m-2, guards divide by plant area
-# Floor on the wetted-fraction base ``W/h2ocanmx``.  A tiny floor (1e-30) makes
-# ``base**(p-1)`` ~1e10 — a finite but optimisation-destroying gradient at the
-# dry limit.  1e-6 keeps ``d(base**p)`` <~100 while ``fwet(W=0) = 1e-6**0.667
-# ~1e-4`` stays negligibly small (dry canopy is effectively dry).
-_EPS_POW = 1.0e-6
+_EPS_CAP = 1.0e-6        # kg m-2, guards divide by the store capacity
+# a/b below which ``min_rel(a, b, w)`` is exactly a for every width w <= 1 (its
+# band starts at a/b = (2 - w)/(2 + w) >= 1/3), so a ratio form may skip it.
+MIN_REL_INACTIVE_BELOW = 0.25
 
 __param_spec__ = {
     "InterceptionConfig": {
@@ -92,6 +91,10 @@ __param_spec__ = {
             "interception_fraction": "CLM5 interception efficiency = 1.0, the "
                                      "physical fraction ceiling; not a well-posed "
                                      "sigmoid tunable (default on the bound).",
+            "fwet_ramp": "RULE 5 C1 ramp of the wetted fraction's power at an "
+                         "empty store (numerics, not physics).",
+            "relative_width": "RULE 5 smoothing width of the cap on the wetted "
+                              "fraction (numerics, not physics).",
         },
         "params": {
             # CLM5 canopy hydrology closures — per-site tunable (tier 2), bounds
@@ -124,12 +127,28 @@ class InterceptionConfig(NamedTuple):
     are per-site tunable closures (``__param_spec__`` tier 2); ``interception_
     fraction`` is fixed at the CLM5 reference 1.0 (the physical fraction ceiling,
     not a well-posed sigmoid knob — see ``__param_spec__`` excluded).
+    ``fwet_ramp`` is the store fraction ``W/h2ocanmx`` below which the wetted
+    fraction's power (infinite slope at an empty store) is replaced by its C1
+    quadratic continuation from 0; 0 = CLM5's bare power.  ``relative_width``
+    smooths the cap ``maximum_leaf_wetted_fraction``; 0 = CLM5's hard min.
     """
     # --- canopy hydrology (CLM5 / Bonan MLCanopyWaterMod) ---
     dewmx: float = 0.1                          # max leaf water [kg m-2 / plant-area]
     interception_fraction: float = 1.0          # fraction of precip intercepted at high LAI
     fwet_exponent: float = 0.667                # wetted-fraction power
     maximum_leaf_wetted_fraction: float = 0.05  # cap on wet leaf fraction
+    fwet_ramp: float = 1.0e-3                   # RULE 5 ramp width in W/h2ocanmx
+    relative_width: float = 0.05                # RULE 5 width of the wetted-fraction cap
+
+
+def validate_interception_config(cfg: InterceptionConfig) -> None:
+    """``fwet_ramp`` and ``relative_width``: 0 (CLM5) or a RULE 5 width <= 1."""
+    from legoesm.core.smooth import validate_smoothing_width
+    for name in ("fwet_ramp", "relative_width"):
+        validate_smoothing_width(f"interception.{name}", getattr(cfg, name))
+        if getattr(cfg, name) > 1.0:
+            raise ValueError(f"interception.{name} must be <= 1, got "
+                             f"{getattr(cfg, name)!r}")
 
 
 def max_canopy_water(pai: jnp.ndarray, cfg: InterceptionConfig) -> jnp.ndarray:
@@ -137,28 +156,51 @@ def max_canopy_water(pai: jnp.ndarray, cfg: InterceptionConfig) -> jnp.ndarray:
     return cfg.dewmx * jnp.maximum(pai, 0.0)
 
 
+def _fwet_and_per_water(W_canopy, pai, cfg):
+    h2ocanmx = jnp.maximum(max_canopy_water(pai, cfg), _EPS_CAP)
+    p, x0, top = cfg.fwet_exponent, cfg.fwet_ramp, cfg.maximum_leaf_wetted_fraction
+    x = W_canopy / h2ocanmx
+    # g = x**p / x, written without dividing by the store: the C1 quadratic
+    # a x + b x^2 below x0 (as in canopy_snow_fraction) is x (a + b x).
+    if x0 > 0.0:
+        low = x < x0
+        g = jnp.where(low, (2.0 - p) * x0 ** (p - 1.0) + (p - 1.0) * x0 ** (p - 2.0) * x,
+                      jnp.where(low, x0, x) ** (p - 1.0))
+    else:
+        some = x > 0.0
+        g = jnp.where(some, jnp.where(some, x, 1.0) ** (p - 1.0), 0.0)
+    near = x * g > MIN_REL_INACTIVE_BELOW * top
+    capped = min_rel(x * g, top, cfg.relative_width)
+    has_pai = pai > _EPS_PAI
+    fwet = jnp.where(near, capped, x * g)
+    per_water = jnp.where(near, capped / jnp.where(near, W_canopy, 1.0), g / h2ocanmx)
+    return jnp.where(has_pai, fwet, 0.0), jnp.where(has_pai, per_water, 0.0)
+
+
 def wetted_fraction(W_canopy: jnp.ndarray, pai: jnp.ndarray,
                     cfg: InterceptionConfig) -> jnp.ndarray:
     """Wet fraction of the canopy ``fwet in [0, max_leaf_wetted]``.
 
-    ``fwet = min((W / h2ocanmx)**fwet_exponent, maximum_leaf_wetted_fraction)``.
+    ``fwet = min((W / h2ocanmx)**fwet_exponent, maximum_leaf_wetted_fraction)``,
+    continuous and exactly 0 at an empty store or an empty canopy (``pai == 0``).
     Transpiration later acts on ``1 - fwet``; wet-leaf evaporation on ``fwet``.
-    Empty canopy (``pai == 0``) is fully dry.
+
+    KNOWN DIFFERENCE vs CLM5 (RULE 5): below ``W/h2ocanmx = cfg.fwet_ramp`` the
+    power is a C1 quadratic from 0, so ``fwet`` is at most 0.09 x0**p (0.0009 of
+    the leaf area at the defaults) lower; the cap is a C1 min, at most
+    ``relative_width/4`` of it lower, where the two meet.  Both widths 0 = CLM5.
     """
-    h2ocanmx = max_canopy_water(pai, cfg)
-    has_pai = pai > _EPS_PAI
-    # 0**p has an infinite gradient at 0; floor the base so grad stays finite.
-    base = jnp.where(has_pai,
-                     jnp.maximum(W_canopy / jnp.maximum(h2ocanmx, _EPS_POW),
-                                 _EPS_POW),
-                     _EPS_POW)
-    fwet = jnp.minimum(base ** cfg.fwet_exponent,
-                       cfg.maximum_leaf_wetted_fraction)
-    # A DRY store is exactly dry (fwet == 0), so an interception-enabled but
-    # empty canopy is bit-identical to interception-off — the base floor is only
-    # to keep the gradient finite for W > 0, not to nucleate a spurious wet
-    # fraction at W = 0.
-    return jnp.where(has_pai & (W_canopy > 0.0), fwet, 0.0)
+    return _fwet_and_per_water(W_canopy, pai, cfg)[0]
+
+
+def wetted_fraction_per_water(W_canopy: jnp.ndarray, pai: jnp.ndarray,
+                              cfg: InterceptionConfig) -> jnp.ndarray:
+    """``wetted_fraction / W_canopy`` [m2 kg-1], finite at an empty store.
+
+    Times the step and the evaporation of a fully wet canopy it is the share of
+    the store the wet leaves ask for in one step; the canopy solve limits it.
+    """
+    return _fwet_and_per_water(W_canopy, pai, cfg)[1]
 
 
 def intercept_rain(W_canopy: jnp.ndarray, precip: jnp.ndarray,
@@ -204,6 +246,19 @@ def evaporate_wet_leaf(W_int: jnp.ndarray, le_pot_wet: jnp.ndarray,
     wet_evap = jnp.minimum(evap_demand, max_evap)
     W_new = jnp.maximum(W_int - wet_evap * dt, 0.0)
     return W_new, wet_evap, fwet
+
+
+def draw_wet_leaf_water(W_int, wet_mass, transp_mass):
+    """Take the wet-leaf evaporation from the store: ``(W_new, drawn)`` [kg m-2].
+
+    ``wet_mass`` is what the canopy solve evaporated from the wet leaves, already
+    held to the store there; the two caps are guards (store, and the canopy
+    stream the draw re-sources).  Selects, not min/max: when store and demand
+    are both 0 they keep the demand's derivative, where a min would split it.
+    """
+    drawn = jnp.where(wet_mass <= W_int, wet_mass, W_int)
+    drawn = jnp.where(drawn <= transp_mass, drawn, transp_mass)
+    return W_int - drawn, drawn
 
 
 def update_canopy_water(W_canopy: jnp.ndarray, precip: jnp.ndarray,
@@ -307,6 +362,12 @@ class CanopySnowConfig(NamedTuple):
     temperature_width_K: float = 0.5
     relative_width: float = 0.05
     fcansno_ramp: float = 1.0e-3
+
+
+def canopy_snow_water_params(cfg: CanopySnowConfig) -> InterceptionConfig:
+    """CLM5's canopy-water constants, smoothed with the canopy snow's widths."""
+    return CLM5_CANOPY_WATER._replace(
+        fwet_ramp=cfg.fcansno_ramp, relative_width=cfg.relative_width)
 
 
 def validate_canopy_snow_config(cfg: CanopySnowConfig) -> None:
@@ -420,9 +481,14 @@ def split_wet_evap(demand_cold, demand_warm, snow_avail, liq_avail,
     are masses per step [kg m-2] (>= 0).  Returns ``(from_snow, from_liq)``;
     their sum is the demand capped by the two stores together.
     """
-    rw = relative_width
-    s_cold = min_rel(demand_cold, snow_avail, rw)
-    l_cold = min_rel(demand_cold - s_cold, liq_avail, rw)
-    l_warm = min_rel(demand_warm, liq_avail - l_cold, rw)
-    s_warm = min_rel(demand_warm - l_warm, snow_avail - s_cold, rw)
+    def draw(demand, store):
+        # Both 0 (empty store): keep the demand's derivative, as in
+        # draw_wet_leaf_water; min_rel would return the store's.
+        return jnp.where((demand == 0.0) & (store == 0.0), demand,
+                         min_rel(demand, store, relative_width))
+
+    s_cold = draw(demand_cold, snow_avail)
+    l_cold = draw(demand_cold - s_cold, liq_avail)
+    l_warm = draw(demand_warm, liq_avail - l_cold)
+    s_warm = draw(demand_warm - l_warm, snow_avail - s_cold)
     return s_cold + s_warm, l_cold + l_warm

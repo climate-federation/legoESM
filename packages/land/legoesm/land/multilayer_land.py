@@ -100,14 +100,17 @@ from legoesm.core.smooth import min_rel
 from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
 from legoesm.land.canopy.config import CLMMLCanopyConfig
 from legoesm.land.canopy.interception import (
-    CLM5_CANOPY_WATER,
     canopy_cold_weight,
     canopy_snow_fraction,
     canopy_snow_step,
+    canopy_snow_water_params,
+    draw_wet_leaf_water,
     intercept_rain,
     max_canopy_water,
     split_wet_evap,
     validate_canopy_snow_config,
+    validate_interception_config,
+    wetted_fraction_per_water,
 )
 from legoesm.land.canopy.interception import wetted_fraction as interception_wetted_fraction
 from legoesm.land.canopy.radiative_transfer import (
@@ -508,8 +511,11 @@ def _canopy_exposed_vai(lp, lai, swe, config):
 
 def _canopy_snow_params(config):
     """The canopy-water constants the canopy snow store reads: the liquid
-    interception's when it is on, else CLM5.0's (``CLM5_CANOPY_WATER``)."""
-    return config.interception if config.interception is not None else CLM5_CANOPY_WATER
+    interception's when it is on, else CLM5.0's (``CLM5_CANOPY_WATER``) with the
+    smoothing widths of the canopy snow (0 there = CLM5's hard form here too)."""
+    if config.interception is not None:
+        return config.interception
+    return canopy_snow_water_params(config.canopy_snow)
 
 
 def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
@@ -695,6 +701,8 @@ def _step_multilayer_land_impl(
             "(init_multilayer_land_state(config=...) / restart)")
     if _canopy_snow_on:
         validate_canopy_snow_config(config.canopy_snow)
+    if config.interception is not None:
+        validate_interception_config(config.interception)
     if config.canopy_snow_masking and config.snow_scheme == "layered":
         # Majority review decision 2026-10-05 (codex + Claude; GLM dissent):
         # the masking reads the start-of-step bulk SWE and buries with a fixed
@@ -951,21 +959,28 @@ def _step_multilayer_land_impl(
         # loss: a wet leaf evaporates at the boundary-layer limit, so LE rises).
         # ``None`` when interception is off — the canopy then runs the pure-
         # stomatal balance unchanged.
-        _fwet_pre = None
-        if _canopy_snow_on:
-            # CLM5 FracWet: fwet from h2ocan = snocan + liqcan over the exposed
-            # plant area, after this step's snow interception and unloading.
-            _liq_i = 0.0 if state.W_canopy is None else state.W_canopy
-            _fwet_pre = interception_wetted_fraction(
-                _snocan_mid + _liq_i, _vai_cs, _canopy_snow_params(config))
-        elif config.interception is not None and state.W_canopy is not None:
+        # ``_wet_water`` is the water those leaves may evaporate this step (never
+        # more than the draw below finds: a store above a shrunken capacity
+        # drips); the canopy solve holds the wet-leaf evaporation to it.
+        _fwet_pre = _wet_per_supply = None
+        _wet_args = None
+        if config.interception is not None and state.W_canopy is not None:
             _lai_i = jnp.broadcast_to(
                 _get(lp, "LAI", jnp.zeros_like(T_surface)), T_surface.shape)
             _sai_i = _get(lp, "SAI", None)
             _pai_i = _lai_i + (0.0 if _sai_i is None
                                else jnp.broadcast_to(_sai_i, T_surface.shape))
-            _fwet_pre = interception_wetted_fraction(
-                state.W_canopy, _pai_i, config.interception)
+            _wet_water = jnp.minimum(
+                state.W_canopy, max_canopy_water(_pai_i, config.interception))
+            _wet_args = (_wet_water, _pai_i, config.interception)
+        if _canopy_snow_on:
+            # CLM5 FracWet: fwet from h2ocan = snocan + liqcan over the exposed
+            # plant area, after this step's snow interception and unloading.
+            _liq_i = 0.0 if _wet_args is None else _wet_args[0]
+            _wet_args = (_snocan_mid + _liq_i, _vai_cs, _canopy_snow_params(config))
+        if _wet_args is not None:
+            _fwet_pre = interception_wetted_fraction(*_wet_args)
+            _wet_per_supply = dt * wetted_fraction_per_water(*_wet_args)
 
         # Soil-colour bands follow the START-of-step top-layer water (CTSM
         # evaluates the soil albedo from the current h2osoi_vol); parameter
@@ -1019,6 +1034,7 @@ def _step_multilayer_land_impl(
             TgC_override=TgC_override,
             LAI_override=LAI_override,
             fwet=_fwet_pre,
+            fwet_per_supply=_wet_per_supply,
             # Warm start: the previous step's last converged canopy solution
             # (None on a state that does not carry the cache -> cold start).
             canopy_seed=state.canopy_x,
@@ -1557,7 +1573,7 @@ def _step_multilayer_land_impl(
         _cold = canopy_cold_weight(_fs * surface_out.Tf_Sun + (1.0 - _fs) * surface_out.Tf_Sh,
                                    constants.T_freeze, _cs.temperature_width_K)
         _liq_av = _W_int if _do_intercept else jnp.zeros_like(_snocan_mid)
-        _dem_wet = jnp.maximum(surface_out.LE_wet_canopy, 0.0) / _L_v_T * dt   # kg m-2
+        _dem_wet = surface_out.LE_wet_canopy / _L_v_T * dt   # kg m-2, >= 0
         _snow_supply, _liq_share = split_wet_evap(
             _cold * _dem_wet, (1.0 - _cold) * _dem_wet, _snocan_mid, _liq_av,
             _cs.relative_width)
@@ -1615,8 +1631,10 @@ def _step_multilayer_land_impl(
     # (``surface_out.LE_wet_canopy``, the fwet share of the boosted LE — a real
     # interception-loss latent flux, NOT re-labelled transpiration).  That water
     # is drawn from the store; the REST of the canopy latent stays transpiration
-    # from the root zone.  Cap the draw by the store (fwet is bounded, so this
-    # rarely bites); any store shortfall reverts that flux to the soil sink, so
+    # from the root zone.  The canopy solve already holds that flux to the store
+    # (``_store_limited_fwet``); the cap on the draw here is a guard (it can act
+    # with the linearised LE_module="PM" only), and what it withholds stays in
+    # the soil sink, so
     # the total soil+canopy water budget closes against precip - ET - runoff and
     # the reported LE is unchanged.
     W_canopy_new = state.W_canopy
@@ -1646,19 +1664,17 @@ def _step_multilayer_land_impl(
         _wet_evap = (_from_snow + _from_liq) / dt
         evap_transp = evap_transp - _wet_evap
     elif _do_intercept:
-        _wet_evap_demand = jnp.maximum(
-            surface_out.LE_wet_canopy, 0.0) / _L_v_T   # kg m-2 s-1
         # Cap by BOTH the store (can't evaporate water it doesn't hold) AND the
         # transpiration the caller is about to draw (the wet-leaf flux re-sources
         # transpiration; drawing more than that from the store would remove more
         # surface water than the reported atmospheric latent flux — codex).
-        _wet_evap = jnp.minimum(
-            jnp.minimum(_wet_evap_demand, _W_int / dt),
-            jnp.maximum(evap_transp, 0.0))
-        W_canopy_new = jnp.maximum(_W_int - _wet_evap * dt, 0.0)
+        W_canopy_new, _wet_mass = draw_wet_leaf_water(
+            _W_int, surface_out.LE_wet_canopy / _L_v_T * dt,
+            jnp.maximum(evap_transp, 0.0) * dt)                 # all [kg m-2]
+        _wet_evap = _wet_mass / dt
         # Wet-leaf water came from the store, so remove it from the root-zone
-        # transpiration sink; wet_evap <= evap_transp keeps this >= 0.
-        evap_transp = evap_transp - _wet_evap
+        # transpiration sink (>= 0: exactly 0 where that cap binds).
+        evap_transp = (evap_transp * dt - _wet_mass) / dt
 
     if layered:
         # FINAL combined pack+soil solve with the converged ground flux (plus the

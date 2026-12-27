@@ -30,7 +30,7 @@ from legoesm import constants
 from legoesm.land.richards import dry_floor
 from legoesm.land.canopy.interception import (
     CLM5_CANOPY_WATER, CanopySnowConfig, canopy_cold_weight, canopy_snow_fraction,
-    canopy_snow_step, split_wet_evap, wetted_fraction)
+    canopy_snow_step, canopy_snow_water_params, split_wet_evap, wetted_fraction)
 
 pytestmark = pytest.mark.skipif(
     not jax.config.read("jax_enable_x64"), reason="float64 oracle; JAX_ENABLE_X64=1")
@@ -50,7 +50,7 @@ def _ours(fx, cfg):
     """Our port on the fixture inputs; same order as the oracle driver."""
     g = lambda k: jnp.asarray(fx[f"in_{k}"])
     dt = float(fx["in_dtime"][0])
-    ic = CLM5_CANOPY_WATER._replace(dewmx=float(fx["in_dewmx"][0]))
+    ic = canopy_snow_water_params(cfg)._replace(dewmx=float(fx["in_dewmx"][0]))
     vai = g("elai") + g("esai")
     s_hyd, grnd = canopy_snow_step(g("snocan"), g("forc_snow"), g("forc_t"),
                                    g("forc_wind"), vai, dt, ic, cfg)
@@ -433,6 +433,15 @@ def test_held_column_reports_no_canopy_sublimation():
     assert float(s2.W_canopy_snow[0]) == 10.0
 
 
+def test_split_derivative_at_empty_stores_is_the_demand_s():
+    """Demand = half the store: what is left is half the store, at 0 too."""
+    for d_cold, d_warm, snow, liq in ((0.5, 0.0, 1.0, 0.0), (0.0, 0.5, 0.0, 1.0)):
+        left = lambda s: snow * s + liq * s - sum(
+            split_wet_evap(d_cold * s, d_warm * s, snow * s, liq * s, 0.05))
+        assert float(jax.grad(left)(0.0)) == pytest.approx(0.5)
+        assert float(jax.grad(left)(1e-3)) == pytest.approx(0.5)
+
+
 @pytest.mark.parametrize("rw", [0.05, 1.0])
 def test_split_draws_stay_within_each_store(rw):
     """The chained smooth mins never exceed their smaller operand, so every
@@ -463,6 +472,11 @@ def test_land_step_overdraw_empties_but_never_overdraws_the_store():
     s2, _, _, so = step_multilayer_land_with_diagnostics(
         st, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=_params())
     E = np.asarray(so.canopy_snow_sublimation) * 1800.0
+    # The canopy solve asks for no more than the store holds, so the draw meets
+    # it (to the two smooth mins of the draw, width/4 each).
+    wet = np.asarray(so.LE_wet_canopy / latent_heat_vaporization(st.T_soil[:, 0])) * 1800.0
+    assert np.all(wet <= np.asarray(st.W_canopy_snow) * (1 + 1e-9))
+    assert np.all(E[:2] > 0.0) and np.all(E >= wet * (1 - 0.03))
     assert np.all(np.asarray(s2.W_canopy_snow) >= 0.0)
     assert np.all(E <= np.asarray(st.W_canopy_snow) + 1e-15)
     np.testing.assert_allclose(np.asarray(s2.W_canopy_snow) + E,
