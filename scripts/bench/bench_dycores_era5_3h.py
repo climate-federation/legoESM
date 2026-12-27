@@ -1,4 +1,4 @@
-"""Dynamics-only advance of one ERA5 state on the MPAS, lat-lon or spectral core.
+"""Dynamics-only advance of ERA5 states on the MPAS, lat-lon or spectral core.
 
 The same measurement as ``bench_fv3_duo_era5_nh_3h.py`` (the FV3 cube) for the
 three hydrostatic cores that take any hybrid level table: physics off, water
@@ -14,11 +14,15 @@ vapour a passive tracer, FV3's 64-level GFS table, one device.
   buoyancy and the dry-mass fixer to the NAME ``q_v``, so only another name is
   passive (the FV3 runner's ``zvir = 0``).
 
+Several ``--date`` / ``--era5-zarr`` pairs share one compiled step; each prints
+its own lines and gets its own file.
+
 Prints ``[CONFIG] [ADVANCE] [MEMORY] [BUDGET]`` lines and writes ``--out``, an
-npz with one row per cell and levels top-down: ``lat_deg``, ``lon_deg``,
-``area_m2``, ``surface_height_m``, ``ak_pa``, ``bk``; ``in_*`` (start) and
-``out_*`` (end) of ``ps`` [Pa], ``u``/``v`` (eastward/northward at the cell
-centre) [m/s], ``T`` [K], ``q`` [kg/kg] as float32; ``settings`` as JSON.
+npz (several dates: a directory of ``<date>.npz``) with one row per cell and
+levels top-down: ``lat_deg``, ``lon_deg``, ``area_m2``, ``surface_height_m``,
+``ak_pa``, ``bk``; ``in_*`` (start) and ``out_*`` (end) of ``ps`` [Pa],
+``u``/``v`` (eastward/northward at the cell centre) [m/s], ``T`` [K], ``q``
+[kg/kg] as float32; ``settings`` as JSON.
 Two things to know when scoring:
 
 * The cell-centre wind AT a pole is not usable (the states are right): MPAS gives
@@ -27,7 +31,7 @@ Two things to know when scoring:
   u, v and ps do not); the core's tracer filter removes them in the first step,
   so ``out_q - in_q`` is not a 3 h tendency.
 
-A non-finite state exits 2 and writes nothing.
+A non-finite state writes nothing and makes the exit code 2.
 """
 
 from __future__ import annotations
@@ -220,39 +224,43 @@ def budgets(f, area):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--core", choices=sorted(DECKS), required=True)
-    ap.add_argument("--era5-zarr", required=True)
-    ap.add_argument("--date", required=True, help="YYYY-MM-DDTHH, a time in the file")
+    ap.add_argument("--era5-zarr", required=True, nargs="+", help="one store per --date")
+    ap.add_argument("--date", required=True, nargs="+", help="YYYY-MM-DDTHH, a time in its store")
     ap.add_argument("--resolution", type=int, required=True,
                     help="mpas_h: subdivision level; latlon: n_lat; spectral_h: truncation")
     ap.add_argument("--dt", type=float, required=True, help="time step [s]")
     ap.add_argument("--hours", type=float, default=3.0)
     ap.add_argument("--precision", choices=sorted(REAL), required=True)
-    ap.add_argument("--out", required=True, help="npz to write")
+    ap.add_argument("--out", required=True, help="npz to write; several dates: a directory")
     args = ap.parse_args(argv)
+    many = len(args.date) > 1
+    if len(args.date) != len(args.era5_zarr) or len(set(args.date)) != len(args.date):
+        ap.error("give one --era5-zarr per --date, and every date once")
     n_steps = round(args.hours * 3600.0 / args.dt)
     if n_steps < 1 or abs(n_steps * args.dt - args.hours * 3600.0) > 1e-9:
         raise SystemExit(f"--dt {args.dt} does not divide {args.hours} h")
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    (Path(args.out) if many else Path(args.out).parent).mkdir(parents=True, exist_ok=True)
     set_precision(args.core, "fp64")
 
     from legoesm.driver.component_factory import create_atmosphere_dycore
     from legoesm.io.git_provenance import git_provenance
     from legoesm.training.era5_to_state import load_era5_ic, open_era5_zarr
 
-    from legoesm import constants
-    from scripts.bench.metadata import state_all_finite
-
-    when = np.datetime64(f"{args.date}:00")
-    if when not in open_era5_zarr(args.era5_zarr).time.values:
-        raise SystemExit(f"{args.date} is not a time in {args.era5_zarr}; the loader would "
-                         "silently take the nearest one")
-    t0 = time.perf_counter()
-    era5 = load_era5_ic(args.era5_zarr, *when.astype("datetime64[s]").item().timetuple()[:4])
-    t1 = time.perf_counter()
     config = make_config(args.core, args.resolution, args.dt, args.precision)
     grid = make_grid(config, "fp64")
-    state = jax.block_until_ready(
-        cast(start_state(args.core, era5, grid, levels(jnp.float64)), args.precision))
+    starts, read_s, start_s = [], [], []
+    for date, store in zip(args.date, args.era5_zarr):
+        when = np.datetime64(f"{date}:00")
+        if when not in open_era5_zarr(store).time.values:
+            raise SystemExit(f"{date} is not a time in {store}; the loader would "
+                             "silently take the nearest one")
+        t0 = time.perf_counter()
+        era5 = load_era5_ic(store, *when.astype("datetime64[s]").item().timetuple()[:4])
+        t1 = time.perf_counter()
+        starts.append(jax.device_get(
+            cast(start_state(args.core, era5, grid, levels(jnp.float64)), args.precision)))
+        read_s.append(t1 - t0)
+        start_s.append(time.perf_counter() - t1)
     t2 = time.perf_counter()
     set_precision(args.core, args.precision)
     if args.precision != "fp64":
@@ -273,22 +281,40 @@ def main(argv=None):
         "device": jax.devices()[0].device_kind, "jax": jax.__version__,
         "env": {k: v for k, v in os.environ.items() if k.startswith(("JAX_", "LEGOESM_", "XLA_"))},
         "config": model.config._asdict(),
-        "read_s": t1 - t0, "grid_and_start_state_s": t2 - t1, "model_s": t3 - t2,
+        "read_s": read_s, "start_state_s": start_s, "model_s": t3 - t2,
     }
     print("[CONFIG]", json.dumps(settings, default=str), flush=True)
 
-    settings["dtypes_start"] = check_dtypes(state, args.precision, "at the start")
     area = np.asarray(grid.grid_area).reshape(-1)
+    failed = 0
+    for i, (date, state) in enumerate(zip(args.date, starts)):
+        out = Path(args.out) / f"{date}.npz" if many else Path(args.out)
+        failed += advance(args, model, grid, sigma, area, jax.device_put(state),
+                          {**settings, "start": date}, n_steps, out, compile_step=i == 0)
+    return 2 if failed else 0
+
+
+def advance(args, model, grid, sigma, area, state, settings, n_steps, out, compile_step):
+    """Advance one start, print its lines, write ``out``.  True = non-finite."""
+    from legoesm import constants
+    from scripts.bench.metadata import state_all_finite
+
+    settings["dtypes_start"] = check_dtypes(state, args.precision, "at the start")
     first = cell_fields(args.core, state, grid, sigma)
     before = budgets(first, area)
 
     def peak():
         return (jax.local_devices()[0].memory_stats() or {}).get("peak_bytes_in_use")
 
-    peak_start = peak()  # the fp64 start state counts too: the process keeps one maximum
-    t0 = time.perf_counter()
-    check_dtypes(jax.block_until_ready(model.step(state, args.dt)), args.precision, "after 1 step")
-    compile_s = time.perf_counter() - t0
+    peak_start = peak()  # the fp64 start states count too: the process keeps one maximum
+    if model.config.anchor_mass_to_initial:  # else the fixer keeps the first start's air mass
+        model.reset_target_mass()
+    compile_s = None
+    if compile_step:
+        t0 = time.perf_counter()
+        check_dtypes(jax.block_until_ready(model.step(state, args.dt)), args.precision,
+                     "after 1 step")
+        compile_s = time.perf_counter() - t0
     steps_s = []
     for _ in range(n_steps):
         t0 = time.perf_counter()
@@ -296,8 +322,8 @@ def main(argv=None):
         steps_s.append(time.perf_counter() - t0)
     settings["dtypes_end"] = check_dtypes(state, args.precision, "at the end")
     if not state_all_finite(state):
-        print(f"[ADVANCE] NONFINITE after {n_steps} steps", flush=True)
-        return 2
+        print(f"[ADVANCE] {settings['start']} NONFINITE after {n_steps} steps", flush=True)
+        return True
     last = cell_fields(args.core, state, grid, sigma)
     after = budgets(last, area)
     drift = {k: after[k] / before[k] - 1.0 for k in before}
@@ -305,11 +331,12 @@ def main(argv=None):
                     relative_change=drift, peak_bytes_before_steps=peak_start,
                     peak_bytes_in_use=peak())
 
-    print(f"[ADVANCE] model={args.core} resolution={args.resolution} cells={settings['cells']} "
-          f"levels={KM} precision={args.precision} {settings['dtypes_start']} -> "
-          f"{settings['dtypes_end']} device={settings['device']} dt={args.dt} steps={n_steps}: "
-          f"{sum(steps_s):.3f} s wall per {args.hours:g} h simulated (compile+first step "
-          f"{compile_s:.1f} s, excluded); per step p50 {1e3 * np.median(steps_s):.2f} "
+    compiled = "compiled before" if compile_s is None else f"compile+first step {compile_s:.1f} s"
+    print(f"[ADVANCE] {settings['start']} model={args.core} resolution={args.resolution} "
+          f"cells={settings['cells']} levels={KM} precision={args.precision} "
+          f"{settings['dtypes_start']} -> {settings['dtypes_end']} device={settings['device']} "
+          f"dt={args.dt} steps={n_steps}: {sum(steps_s):.3f} s wall per {args.hours:g} h "
+          f"simulated ({compiled}, excluded); per step p50 {1e3 * np.median(steps_s):.2f} "
           f"max {1e3 * max(steps_s):.2f} ms", flush=True)
     print(f"[MEMORY] peak bytes in use {settings['peak_bytes_in_use']}, before the first step "
           f"{peak_start} (None = the backend reports none)", flush=True)
@@ -318,7 +345,7 @@ def main(argv=None):
 
     ak_pa, bk = (np.asarray(a, np.float64) for a in (sigma.A_half * sigma.p_ref, sigma.B_half))
     np.savez(
-        args.out,
+        out,
         lat_deg=np.rad2deg(np.asarray(grid.grid_lat, np.float64)).reshape(-1),
         lon_deg=np.rad2deg(np.asarray(grid.grid_lon, np.float64)).reshape(-1),
         area_m2=area, surface_height_m=(first["phis"] / constants.g).astype(np.float32),
@@ -326,8 +353,8 @@ def main(argv=None):
         **{f"{tag}_{k}": f[k].astype(np.float32)
            for tag, f in (("in", first), ("out", last)) for k in ("ps", "u", "v", "T", "q")},
     )
-    print(f"[OUT] {args.out}", flush=True)
-    return 0
+    print(f"[OUT] {out}", flush=True)
+    return False
 
 
 if __name__ == "__main__":

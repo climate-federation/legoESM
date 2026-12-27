@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -25,8 +28,8 @@ def _wind(lat, lon):
             -U0 * np.sin(lon) * np.sin(TILT))
 
 
-@pytest.mark.parametrize("core,resolution", CASES)
-def test_wind_direction_and_sign_at_cell_centres(core, resolution):
+def _era5(p_s=1.0e5):
+    """That wind over a flat isothermal sphere."""
     from legoesm.training.era5_to_state import ERA5Slice
 
     lat, lon = np.linspace(-np.pi / 2, np.pi / 2, 91), 2 * np.pi * np.arange(180) / 180
@@ -35,10 +38,14 @@ def test_wind_direction_and_sign_at_cell_centres(core, resolution):
     lon2, lat2 = np.meshgrid(lon, lat)
     u, v = _wind(lat2, lon2)
     flat = np.ones_like(lat2)
-    era5 = ERA5Slice(T=column(280.0 * flat), u=column(u), v=column(v), q=column(1e-3 * flat),
-                     p_s=1.0e5 * flat, sst=flat, phis=0.0 * flat, lat=lat, lon=lon, plev_Pa=plev)
+    return ERA5Slice(T=column(280.0 * flat), u=column(u), v=column(v), q=column(1e-3 * flat),
+                     p_s=p_s * flat, sst=flat, phis=0.0 * flat, lat=lat, lon=lon, plev_Pa=plev)
+
+
+@pytest.mark.parametrize("core,resolution", CASES)
+def test_wind_direction_and_sign_at_cell_centres(core, resolution):
     grid, sigma = _grid(core, resolution), bench.levels(jnp.float64)
-    f = bench.cell_fields(core, bench.start_state(core, era5, grid, sigma), grid, sigma)
+    f = bench.cell_fields(core, bench.start_state(core, _era5(), grid, sigma), grid, sigma)
     lat_c, lon_c, area = (np.asarray(a).reshape(-1, 1)
                           for a in (grid.grid_lat, grid.grid_lon, grid.grid_area))
     want = _wind(lat_c, lon_c)
@@ -104,3 +111,21 @@ def test_config_is_the_production_deck_without_physics():
     assert cfg.dycore.spectral_sponge_nu_top_m2s == pytest.approx(1.16e6, rel=1e-12)
     assert (cfg.radiation, cfg.microphysics, cfg.dycore.column_lane) == ("none", "none", False)
     assert bench.make_config("mpas_h", 5, 225.0, "fp32").dycore.vertical_form == "as83"
+
+
+def test_every_start_keeps_its_own_air_mass(tmp_path):
+    """The spectral mass fixer holds the mass of the first state its model saw."""
+    from legoesm.driver.component_factory import create_atmosphere_dycore
+
+    core, n, dt = "spectral_h", 21, 450.0
+    grid, sigma = _grid(core, n), bench.levels(jnp.float64)
+    model = create_atmosphere_dycore(bench.make_config(core, n, dt, "fp64"), grid, sigma)
+    args = SimpleNamespace(core=core, resolution=n, dt=dt, hours=dt / 3600, precision="fp64")
+    area = np.asarray(grid.grid_area).reshape(-1)
+    for p_s in (1.0e5, 0.98e5):
+        out = tmp_path / f"{p_s}.npz"
+        state = bench.start_state(core, _era5(p_s), grid, sigma)
+        settings = {"start": str(p_s), "cells": area.size, "device": "cpu"}
+        assert not bench.advance(args, model, grid, sigma, area, state, settings, 1, out, False)
+        drift = json.loads(str(np.load(out)["settings"]))["relative_change"]
+        assert abs(drift["dry_mass"]) < 1e-10
