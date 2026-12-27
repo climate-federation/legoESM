@@ -1431,8 +1431,8 @@ def make_voronoi_mpi_step(
         # fixer on this lane, so post-physics doubles as pre-fixer.
         _led_step = None
         if _led_phys_rows is not None:
-            # The process ledger belongs to the optional legoesm-tools package.
-            from legoesm.diagnostics.process_ledger import step_ledger_from_stages
+            # Loaded only when the ledger is on.
+            from legoesm.core.process_ledger import step_ledger_from_stages
             _led_step = step_ledger_from_stages(
                 _led_phys_rows,
                 (state, _state_postdyn, _state_postphys, _state_postphys,

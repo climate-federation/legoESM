@@ -26,7 +26,7 @@ import jax.numpy as jnp  # noqa: E402
 from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics  # noqa: E402
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig  # noqa: E402
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig  # noqa: E402
-from legoesm.diagnostics.process_ledger import (  # noqa: E402
+from legoesm.core.process_ledger import (  # noqa: E402
     LEDGER_WATER_SPECIES, N_LEDGER, column_store_snapshot_column,
 )
 
@@ -134,7 +134,7 @@ def test_clips_row_reports_the_naive_clip_water_invention():
     clips row must show POSITIVE water in the affected columns -- the
     measured 2026-07 invention mechanism.  Non-vacuous: if the clips row
     were dropped, this max would be ~0."""
-    from legoesm.diagnostics.process_ledger import ROW_CLIPS
+    from legoesm.core.process_ledger import ROW_CLIPS
 
     model, state, sigma = _model_and_state(conservative_clamp=False)
     n_neg = int((np.asarray(state.tracers["q_v"].data) < 0).sum())

@@ -11745,7 +11745,7 @@ class ModelDriver:
         """
         from mpi4py import MPI as _MPI
 
-        from legoesm.diagnostics.process_ledger import column_total_energy
+        from legoesm.core.process_ledger import column_total_energy
         _wait_for_mpi_device_work()
         comm = _MPI.COMM_WORLD
         root = comm.Get_rank() == 0
@@ -13906,7 +13906,7 @@ class ModelDriver:
         out = pop()
         if out is None:
             return
-        from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+        from legoesm.core.process_ledger import LEDGER_PROCESSES
         tag = (f"{int(round(day)):04d}" if abs(day - round(day)) < 1e-9
                else f"{int(day):04d}_step{int(step)}")
         path = self._output_dir / f"momdiag_day_{tag}.npz"
@@ -15207,7 +15207,7 @@ class ModelDriver:
                     "budget_ledger_sigma_band is set but budget_ledger is off; "
                     "the band would select levels of a ledger that is never "
                     "computed.")
-            from legoesm.diagnostics.process_ledger import sigma_band_weight
+            from legoesm.core.process_ledger import sigma_band_weight
             # HYBRID columns have no single sigma_half: the band would select
             # different pressures under different surface pressures, so the
             # weight would not mean one thing. Refused rather than silently
@@ -19279,7 +19279,7 @@ class ModelDriver:
                 # largest row.  Host sync is fine here: this block already
                 # pulled scalars off-device.
                 if _budget_ledger_on and _led_accum is not None:
-                    from legoesm.diagnostics.process_ledger import (
+                    from legoesm.core.process_ledger import (
                         LEDGER_PROCESSES,
                     )
                     from legoesm.parallel.geometry_consistency import (
@@ -22398,7 +22398,7 @@ class ModelDriver:
             if cfg.fix_moisture else jnp.asarray(0.0))
 
         day_of_year, seconds_of_day = day_to_calendar(ctx["START_DAY"])
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             N_LEDGER as _N_LEDGER_ROWS,
         )
         carry0 = pack_carry(
@@ -22901,7 +22901,7 @@ class ModelDriver:
             forcing = shard_forcing(forcing, self._device_config)
 
             # Pack state into carry
-            from legoesm.diagnostics.process_ledger import (
+            from legoesm.core.process_ledger import (
                 N_LEDGER as _N_LEDGER_ROWS,
             )
             carry = pack_carry(
@@ -23379,7 +23379,7 @@ class ModelDriver:
                 if (self.config.output.budget_ledger
                         and _dm_carry.budget_ledger_accum is not None):
                     import numpy as _np
-                    from legoesm.diagnostics.process_ledger import (
+                    from legoesm.core.process_ledger import (
                         LEDGER_COLUMNS, LEDGER_PROCESSES,
                     )
                     _led_rates = _np.asarray(
@@ -24226,7 +24226,7 @@ class ModelDriver:
             # printed to the log) when the diagnostic was on.
             if getattr(self, "_budget_ledger_rates", None):
                 import numpy as _np
-                from legoesm.diagnostics.process_ledger import (
+                from legoesm.core.process_ledger import (
                     format_ledger_table,
                 )
                 _tbl = format_ledger_table(

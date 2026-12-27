@@ -27,7 +27,7 @@ from legoesm.atmosphere.physics.radiation.config import RadiationConfig  # noqa:
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig  # noqa: E402
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig  # noqa: E402
-from legoesm.diagnostics.process_ledger import (  # noqa: E402
+from legoesm.core.process_ledger import (  # noqa: E402
     N_LEDGER, ROW_CONVECTION, ROW_RADIATION, ledger_entry_column,
 )
 
@@ -199,7 +199,7 @@ def test_number_tracers_are_excluded_from_the_water_column():
     budget is a units error.  Pin the canonical species tuple by VALUE -- this
     is the exclusion whose omission caused the 2026-07 conserving-borrow
     defect."""
-    from legoesm.diagnostics.process_ledger import LEDGER_WATER_SPECIES
+    from legoesm.core.process_ledger import LEDGER_WATER_SPECIES
 
     assert LEDGER_WATER_SPECIES == ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
     for bad in ("N_c", "N_i", "N_r", "N_s", "N_g"):

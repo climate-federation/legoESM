@@ -3,7 +3,7 @@
 Covers the full chain:
   - ``land_lapse_adjusted_surface_temperature`` (forcing.surface_utils):
     lapse math, ocean identity, below-sea-level clip.
-  - ``beta_limited_surface_humidity`` (turbulence.surface_layer): swamp
+  - ``beta_limited_surface_humidity`` (core.bulk_flux): swamp
     identity at beta=1, closed surface at beta=0 over full land, ocean
     fraction untouched.
   - Factory guards: ``make_turbulence_physics`` / ``make_physics`` REFUSE
@@ -31,9 +31,7 @@ jax.config.update("jax_enable_x64", True)
 from legoesm.forcing.surface_utils import (
     land_lapse_adjusted_surface_temperature,
 )
-from legoesm.atmosphere.physics.turbulence.surface_layer import (
-    beta_limited_surface_humidity,
-)
+from legoesm.core.bulk_flux import beta_limited_surface_humidity
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.turbulence.integration import (
     _make_mpas_turbulence,

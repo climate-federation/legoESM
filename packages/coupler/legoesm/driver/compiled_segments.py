@@ -1344,7 +1344,7 @@ class _SplitStepStatics:
     #: blend on lanes that share one pipeline build; None = the build's areas
     cell_area: object = None
     clear_sky_fresh: str = "hold"
-    # Per-process budget ledger (diagnostics.process_ledger): static Python
+    # Per-process budget ledger (core.process_ledger): static Python
     # bool — when True the split body fills the dynamics/clips rows and
     # accumulates phys_out.budget_ledger into the carry.  Default False keeps
     # every lane byte-identical (feature-gating exception: Python ``if``).
@@ -1770,7 +1770,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # the p_s-driven column-mass change).  Positive = dynamics added
     # water/dry enthalpy to the (global-mean) column store.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import column_store_snapshot
+        from legoesm.core.process_ledger import column_store_snapshot
         # Water mass only: P3's rime slots (q_s, q_g) are not mass.
         _led_q_names = tuple(n for n in ("q_v", "q_c", "q_r", "q_i", "q_s",
                                          "q_g") if n in water_names)
@@ -1957,7 +1957,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # floored vapour with latent heat).  The tail's clip delta (sat adjust /
     # moisture fixer / q_v-smoothing floor) is added in finalize_split_step.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             ROW_CLIPS, ROW_DYNAMICS, column_store_snapshot,
         )
         if phys_out.budget_ledger is None:
@@ -2139,7 +2139,7 @@ def finalize_split_step(carry, lz, statics):
     # water/enthalpy changes (saturation adjustment, moisture fixer, q_v
     # smoothing floor) are booked into the CLIPS row below.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import column_store_snapshot
+        from legoesm.core.process_ledger import column_store_snapshot
         _led_tail_before = column_store_snapshot(
             p_s_new, statics.dsigma, T_upd, q_v_upd,
             area=statics.grid.grid_area)
@@ -2189,7 +2189,7 @@ def finalize_split_step(carry, lz, statics):
     # Budget ledger: book the tail delta into CLIPS, then time-integrate the
     # per-step ledger into the carry accumulator (rate·dt, like precip_accum).
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             ROW_CLIPS, column_store_snapshot,
         )
         _led_tail_after = column_store_snapshot(
