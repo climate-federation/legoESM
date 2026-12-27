@@ -273,6 +273,8 @@ class _Switches(Switches):
 
 def _switches(config) -> _Switches:
     widths = switch_widths(config, "IconHailcastConfig")
+    if widths["positive_part_rel_width"] > 1.0:             # the band of the clip at 1 would reach a water fraction of 0
+        raise ValueError(f"IconHailcastConfig.positive_part_rel_width must be <= 1, got {widths['positive_part_rel_width']!r}")
     for k in _STEP_WIDTHS:
         widths[k] = getattr(config, k)
         validate_smoothing_width(f"IconHailcastConfig.{k}", widths[k])

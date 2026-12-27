@@ -456,6 +456,12 @@ How local the derivative is (double precision, change of the derivative relative
 
 Single precision costs less than a change of the inputs by 1e-5: the bands crossed by a flight are narrow, not the arithmetic poor.
 
+## Check on main of 2026-12-27
+
+Codex, on the merge with main: `positive_part_rel_width` above 1 lets the clip of the water fraction at 1 reach a fraction of 0, so that a frozen stone gets water without heat (0.25 at width 2).
+Fixed: such widths are refused, as in `icon_tmx.py`, `icon_les_metric.py` and `icon_sppt.py`; test `test_widest_clip_leaves_a_frozen_stone_frozen`.
+Left (low): for a stored diameter that is NaN the hard form returns the new diameter, ICON keeps the NaN; a stored number never becomes NaN in either.
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_hailcast`. Trees: `_icon2_nwp_hailcast_edit`, `_icon2_nwp_hailcast_job`. Logs, prompts, answers: `icon_port_jobs/scope2/nwp_hailcast/` (`push.sh` commits, pushes and moves the job tree;

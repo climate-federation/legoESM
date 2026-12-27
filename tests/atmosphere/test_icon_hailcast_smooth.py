@@ -54,6 +54,15 @@ def test_illegal_widths_are_refused(field):
             hc.icon_hailcast(**a, config=DEFAULT._replace(**{field: bad}))
 
 
+def test_widest_clip_leaves_a_frozen_stone_frozen():
+    """Up to 1 the clip of the water fraction at 1 does not reach a fraction of 0; wider ones, which would make water of ice, are refused"""
+    def left(width):
+        return hc._fraction(hc._switches(DEFAULT._replace(positive_part_rel_width=width)), jnp.zeros(1), jnp.full(1, 1.0e-3))
+    assert left(1.0)[0] == 0.0
+    with pytest.raises(ValueError, match="positive_part_rel_width must be <= 1"):
+        left(1.01)
+
+
 def test_gap_to_icon_is_the_recorded_one(icon_gaps):
     measured = icon_gaps.measure(PV / "port" / "smooth_gaps.py", BANK)
     assert measured.keys() == GAPS.keys() == {*DRIVER, *sg.cp.OR.KERNELS, "switches", "values_where_icon_has_nan"} and GAPS["switches"].keys() == (sg.SWITCHES | sg.PARTIAL).keys()
