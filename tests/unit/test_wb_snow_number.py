@@ -158,12 +158,22 @@ def test_existing_state_stores_keep_their_names():
 
     grid = create_gaussian_grid(5)
     nine, ten = _carry(grid, n_species=9), _carry(grid, n_species=10)
-    Legacy = NamedTuple("SegmentCarry", [(f, object)
-                                         for f in SegmentCarry._fields[:-1]])
-    legacy = Legacy(*tuple(nine)[:-1])
-    old = str(jax.tree.structure(legacy))
+
+    def text_then(carry, *later):
+        names = [f for f in SegmentCarry._fields if f in later
+                 or f not in wsc._LATER_CARRY_FIELDS]
+        Legacy = NamedTuple("SegmentCarry", [(f, object) for f in names])
+        old = Legacy(*(getattr(carry, f) for f in names))
+        return old, str(jax.tree.structure(old))
+
+    legacy, old = text_then(nine)
+    assert len(legacy) == len(SegmentCarry._fields) - 6
     assert wsc._flat(nine)[1] == old
-    assert wsc._flat(ten)[1] != old
+    # the stores with the snow number, written before main's other new fields
+    assert wsc._flat(ten)[1] == text_then(ten, "N_s")[1] != old
+    # a later field that is in use changes what a record holds, so the name
+    used = ten._replace(qc_sgs=ten.N_s)
+    assert wsc._flat(used)[1] == text_then(used, "N_s", "qc_sgs")[1] != wsc._flat(ten)[1]
     assert wsc._paths(nine) == wsc._paths(legacy)
     assert ".N_s" in wsc._paths(ten)
 

@@ -37,16 +37,25 @@ def store_path(root, tag) -> Path:
     return Path(root) / f"wb_states_{tag}.zarr"
 
 
+# Carry fields added after the first stores were written.
+_LATER_CARRY_FIELDS = ("icon_vdiff_state", "icon_vdiff_land", "option_moisture",
+                       "icon_turb_state", "qc_sgs", "N_s")
+
+
 def _flat(tree):
     import jax
     leaves, treedef = jax.tree.flatten(tree)
     text = str(treedef)
-    if (getattr(tree, "_fields", ("",))[-1] == "N_s" and tree.N_s is None
-            and text.endswith(", None]))")):
-        # The snow-number field was appended to the carry after stores
-        # existed.  A carry without it holds exactly what it held before, so
+    if getattr(tree, "_fields", ("",))[-1] == "N_s":
+        # A carry without a later field holds exactly what it held before, so
         # it keeps the structure text (hence the store name) it had then.
-        text = text[:-len(", None]))")] + "]))"
+        parts = [(name, str(jax.tree.structure(x))[len("PyTreeDef("):-1])
+                 for name, x in zip(tree._fields, tree)]
+        whole = ", ".join(p for _, p in parts)
+        assert text.count(whole) == 1, text
+        text = text.replace(whole, ", ".join(
+            p for name, p in parts
+            if not (name in _LATER_CARRY_FIELDS and p == "None")))
     return [np.asarray(x) for x in leaves], text
 
 
