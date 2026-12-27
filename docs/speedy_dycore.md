@@ -316,13 +316,14 @@ Known differences in this trial are explicit:
 - The WB lane sets an isothermal 300 K semi-implicit reference
   (`tref_surface = 300`, `tref_sigma_floor = 1`); with SPEEDY's own reference
   and time filter 900 s runs with CAM6 physics blew up.
-- The WB deck names the time filter, `spectral.speedy_time_filter: [rob, wil]`.
-  `[0.06, 1.0]` is the plain Robert-Asselin filter of CAM's spectral core
-  (`eul_tfilt_eps`). Runs until 2026-12-27 used `[0.2, 0.53]`: SPEEDY
-  overwrites level n before the n+1 correction reads it, so that correction
-  holds a first instead of a second difference, and slow motions run at 0.956
-  of their speed (limit for low frequencies; 0.988 at SPEEDY's own `rob =
-  0.05`), which a shorter step does not cure. At `wil = 1` it is zero.
+- The WB lane runs the plain Robert-Asselin filter (`wil = 1`); the deck names
+  its coefficient, `spectral.speedy_time_filter`, 0.06 as in CAM's spectral
+  core (`eul_tfilt_eps`). Runs until 2026-12-27 used `rob = 0.2`,
+  `wil = 0.53`: SPEEDY overwrites level n before the n+1 correction reads it,
+  so that correction holds a first instead of a second difference, and slow
+  motions run at 0.956 of their speed (limit for low frequencies; 0.988 at
+  SPEEDY's own `rob = 0.05`), which a shorter step does not cure. At `wil = 1`
+  the correction is zero, so the lane does not offer any other value.
 - The WB spectral PE resolver pins `dealiasing_fraction=0.667` and masks its
   high-degree tendencies. Native SPEEDY retains the full triangular band.
   The nominal grid is the same T63; the active tendency bandwidth differs.

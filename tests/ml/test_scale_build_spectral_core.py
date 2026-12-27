@@ -126,7 +126,7 @@ def test_speedy_opt_in_factory_keeps_history_between_leads(monkeypatch):
         return nonrad, rad
 
     monkeypatch.setattr(aimip_params, 'make_aimip_classical_spectral_physics', factory)
-    yml = _yml(n_max=3, dycore='speedy', speedy_time_filter=[0.06, 1.0])
+    yml = _yml(n_max=3, dycore='speedy', speedy_time_filter=0.06)
     yml['classical']['rad_update_interval_steps'] = 2
     _, grid, sigma, params, make_seg, _, _ = build_mode_components(_cfg('physics'), yml)
     seg = make_seg(params)
@@ -166,7 +166,7 @@ def test_speedy_matched_smoothing_key_reaches_the_solver():
 
     deck = dict(hyperdiff_coeff=1e15, hyperdiff_order=3,
                 spectral_filter_strength=0.02, spectral_filter_order=6)
-    speedy = dict(dycore='speedy', speedy_time_filter=[0.06, 1.0])
+    speedy = dict(dycore='speedy', speedy_time_filter=0.06)
     assert smoothing(**speedy, **deck) is None
     assert smoothing(**speedy, speedy_match_smoothing_step_s=1800,
                      **deck) == (1800.0, 1e15, 3, 0.02, 6)
@@ -204,13 +204,14 @@ def test_speedy_time_filter_keeps_the_speed_of_slow_motions():
         return turned / (2 * np.pi)
 
     assert abs(speed(*deck('v11')) - 1) < 2e-3
-    assert speed(*deck('v9')) < 0.96    # the runs until 2026-12-27
+    assert deck('v9') == deck('v11')
+    assert speed(0.2, 0.53) < 0.96      # the runs until 2026-12-27
     with pytest.raises(ValueError, match='is required with dycore: speedy'):
         resolved(dycore='speedy')
     with pytest.raises(ValueError, match='has no meaning without it'):
-        resolved(speedy_time_filter=[0.06, 1.0])
+        resolved(speedy_time_filter=0.06)
     with pytest.raises(ValueError, match='out of range'):
-        resolved(dycore='speedy', speedy_time_filter=[0.06, 1.1])
+        resolved(dycore='speedy', speedy_time_filter=0.5)
 
 
 def test_spectral_state_to_carry_roundtrip():
