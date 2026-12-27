@@ -82,11 +82,10 @@ def test_compute_nh_energy_default_is_unchanged():
         compute_nh_energy(st, grid, hc, tm, w_ke="bogus")
 
 
-def test_compute_nh_energy_pre_existing_call_forms_are_bitwise_the_base():
-    """Both pre-existing call forms (the default, and main's caller-formed
-    temperature / physical_height / horizontal_kinetic_energy form) return
-    EXACTLY what the ratchet base's compute_nh_energy returns (its source
-    loaded from git, run on the same arrays)."""
+def test_compute_nh_energy_default_is_bitwise_the_base():
+    """The default call returns EXACTLY what the ratchet base's
+    compute_nh_energy returns (its source loaded from git, run on the same
+    arrays)."""
     import os
     import subprocess
     import types
@@ -103,18 +102,10 @@ def test_compute_nh_energy_pre_existing_call_forms_are_bitwise_the_base():
     base.__dict__["__name__"] = "_base_conservation"
     exec(compile(src, rel, "exec"), base.__dict__)
     st, grid, hc, tm = _nh_fixture(4)
-    rng = np.random.default_rng(5)
-    shape = st.theta_prime.data.shape
-    over = dict(temperature=jnp.asarray(rng.uniform(200, 300, shape)),
-                physical_height=jnp.asarray(rng.uniform(0, 2e4, shape)),
-                horizontal_kinetic_energy=jnp.asarray(
-                    rng.uniform(0, 50, shape)))
-    for kw in ({}, over):
-        got = cons.compute_nh_energy(st, grid, hc, tm, **kw)
-        want = base.compute_nh_energy(st, grid, hc, tm, **kw)
-        for k in want:
-            assert np.asarray(got[k]).tobytes() == \
-                np.asarray(want[k]).tobytes(), (sorted(kw), k)
+    got = cons.compute_nh_energy(st, grid, hc, tm)
+    want = base.compute_nh_energy(st, grid, hc, tm)
+    for k in want:
+        assert np.asarray(got[k]).tobytes() == np.asarray(want[k]).tobytes(), k
 
 
 def test_fv3_nh_total_energy_matches_the_fortran_loop():

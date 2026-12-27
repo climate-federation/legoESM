@@ -1336,13 +1336,15 @@ def test_compiled_dry_parity_bound_rejects_a_real_divergence():
 
 def test_measure_fails_a_compiled_only_dry_divergence(monkeypatch):
     """END TO END: ``measure`` turns a compiled-only mismatch above its
-    bound into ``dry_bitwise=False`` while the eager steps agree.  The real
-    MPAS NH compiled round-off is planted as "above the bound" by tightening
-    the bound to 1e-12 (w: 2.7e-8 / 8.9e-11 at steps 1 / 2)."""
+    bound into ``dry_bitwise=False`` while the eager steps agree.  1e-6 m/s
+    are planted in the compiled ``w`` (its own round-off depends on the
+    processor and can be nil)."""
     import scripts.matrix.moist_buoyancy_probes as mbp
     monkeypatch.setitem(mbp.DRY_PARITY_COMPILED_REL, "moist_nh_mpas",
-                        {"w": 1e-12, "rho_prime": 1.0, "theta_prime": 1.0,
-                         "u": 1.0})
+                        dict.fromkeys(("w", "rho_prime", "theta_prime", "u"), 1.0))
+    excess = mbp._compiled_excess
+    monkeypatch.setattr(mbp, "_compiled_excess", lambda a, b, tag, rel: excess(
+        a, {**b, "w": b["w"] + 1e-6}, tag, {**rel, "w": 1e-6}))
     r = mbp.probe_moist_nh_mpas()
     comp = [m for m in r.dry_mismatch if "(compiled)" in m]
     assert not r.dry_bitwise, r.dry_mismatch
