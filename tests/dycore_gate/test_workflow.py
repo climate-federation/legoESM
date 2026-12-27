@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -115,6 +116,13 @@ if outcome != "missing":
     files = [a[:-3].replace("/", ".") for a in sys.argv if a.endswith(".py")]
     case = "".join(f'<testcase classname="{f}" name="passed"/>'
                    for f in files[outcome == "one missing":])
+    for file, key, module, test in json.loads(os.environ.get("PLANTED_COMMITTED", "[]")):
+        if f"tests.dycore_gate.{module}" in files[outcome == "one missing":]:
+            runs = [n for n in json.loads(Path("tests/dycore_gate", file).read_text())[key]
+                    if module != "test_momentum_precision" or not n.endswith(".fp64")]
+            case += "".join(
+                f'<testcase classname="tests.dycore_gate.{module}" name="{test}[{n}]"/>'
+                for n in runs[outcome == "renamed":])
     if outcome.startswith(("skip", "xfail")):
         kind, _, outcome = outcome.partition(" ")
         name, _, message = outcome.partition("|")
@@ -159,17 +167,25 @@ print("7 passed" + ", 1 deselected" * (outcome == "deselected") + " in 0.01s")
      "|budgets.json not on abc yet (introducing commit)", False),
     ("xfail test_x::test_moist_probe[pe_x]|known energy drift", False),
     ("empty", False), ("missing", False), ("failure", False), ("one missing", False),
-    ("deselected", False)])
+    ("deselected", False), ("renamed", None)])
 def test_a_gate_part_accepts_no_skipped_probe(tmp_path, part, outcome, accepted):
     step = _jobs()["dycore-gate-part"]["steps"][-1]
     env = {"PART": part["part"], "FILES": part["files"], "IGNORE": part.get("ignore", ""),
            "DYCORE_GATE_BASE_REF": "abc"}
     assert set(env) < set(step["env"])
+    if outcome == "renamed":    # the first committed run of a file is not there
+        accepted = part["part"] not in ("conservation", "momentum")
     folder = tmp_path / "tests/dycore_gate"
     folder.mkdir(parents=True)
     here = sorted(p.name for p in Path(__file__).parent.glob("test_*.py"))
     for name in here:
         (folder / name).touch()
+    for name in ("budgets.json", "momentum_budgets.json"):
+        shutil.copy(Path(__file__).with_name(name), folder)
+    env["PLANTED_COMMITTED"] = json.dumps([
+        ["budgets.json", "probes", "test_conservation_budgets", "test_probe_within_budget"],
+        ["momentum_budgets.json", "runs", "test_momentum_precision",
+         "test_drift_within_limits"]])
     env["GITHUB_OUTPUT"] = str(tmp_path / "outputs")
     result = _run_with_planted_pytest(step, env, outcome, tmp_path)
     assert (result.returncode == 0) is accepted, result.stdout + result.stderr

@@ -109,7 +109,7 @@ jobs:
           # a probe that skips or is not there has not passed; a baseline file
           # that the base does not hold yet has nothing to be compared with
           .venv/bin/python - "${paths[@]}" <<'PY'
-          import os, sys
+          import json, os, sys
           from xml.etree import ElementTree
           cases = ElementTree.parse("results/dycore_gate/part.xml").findall(".//testcase")
           passed = [c.get("classname") + "." for c in cases if not len(c)]
@@ -119,6 +119,19 @@ jobs:
           for path in sys.argv[1:]:
               module = path[:-len(".py")].replace("/", ".") + "."
               assert any(p.startswith(module) for p in passed), f"nothing passed in {path}"
+          # a renamed test is neither skipped nor deselected: every committed run by name
+          names = {(c.get("classname"), c.get("name")) for c in cases if not len(c)}
+          def committed(file, key):
+              return json.load(open(f"tests/dycore_gate/{file}"))[key]
+          probes = {"test_conservation_budgets": [
+              f"test_probe_within_budget[{n}]" for n in committed("budgets.json", "probes")],
+              "test_momentum_precision": [
+              f"test_drift_within_limits[{n}]" for n in committed("momentum_budgets.json", "runs")
+              if not n.endswith(".fp64")]}
+          for module, wanted in probes.items():
+              if f"tests/dycore_gate/{module}.py" in sys.argv:
+                  absent = [n for n in wanted if (f"tests.dycore_gate.{module}", n) not in names]
+                  assert wanted and not absent, f"did not run: {absent}"
           here = "tests.dycore_gate."
           ratchets = {(here + "test_ratchet", f"test_no_loosening_against_base[{f}]"): f
                       for f in ("budgets.json", "momentum_budgets.json", "matrix_manifest.json")}
