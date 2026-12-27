@@ -8,7 +8,7 @@ from legoesm.core.field import Field
 from legoesm.core.precision import get_policy
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.ocean.eos import scale_depth as _SCALE_DEPTH
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import OceanZStarCoordinate, profile_at_rest
 from legoesm.ocean.state import OceanState
 
 
@@ -106,13 +106,10 @@ def rest_state_ocean(
     H_bathy, land_mask = idealized_bathymetry(grid, H_max, land_lat_threshold)
 
     # Temperature: exponential stratification
-    # z_full_ref is negative, scale depth = 1000m
-    T_profile = T_deep + (T_water_init_C - T_deep) * jnp.exp(z_coord.z_full_ref / _SCALE_DEPTH)
     dtype = get_policy().storage
-    T_3d = jnp.broadcast_to(
-        T_profile[jnp.newaxis, jnp.newaxis, jnp.newaxis, :],
-        (6, n, n, nlev),
-    ).astype(dtype)
+    T_3d = profile_at_rest(
+        lambda z: T_deep + (T_water_init_C - T_deep) * jnp.exp(z / _SCALE_DEPTH),
+        H_bathy, z_coord).astype(dtype)
     # Note: T is NOT zeroed on land. Keeping the same profile on land
     # ensures smooth gradients at coastlines, preventing pressure gradient
     # errors. Land tendencies are zeroed by the mask in the dynamics.

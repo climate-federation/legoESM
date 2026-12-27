@@ -34,6 +34,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.core.precision import get_policy
+from legoesm.ocean.vertical import profile_at_rest
 
 
 # ============================================================================
@@ -1520,11 +1521,9 @@ def _rest_state_cubed(grid, z_coord, H_bathy, ocean_mask,
     nlev = z_coord.n_levels
 
     scale_depth = 1000.0
-    T_profile = T_deep + (T_water_init_C - T_deep) * jnp.exp(z_coord.z_full_ref / scale_depth)
-    T_3d = jnp.broadcast_to(
-        T_profile[jnp.newaxis, jnp.newaxis, jnp.newaxis, :],
-        (6, n, n, nlev),
-    ).astype(jnp.float32)
+    T_3d = profile_at_rest(
+        lambda z: T_deep + (T_water_init_C - T_deep) * jnp.exp(z / scale_depth),
+        H_bathy, z_coord).astype(jnp.float32)
 
     S_3d = jnp.full((6, n, n, nlev), S_uniform, dtype=jnp.float32)
     zeros_3d = jnp.zeros((6, n, n, nlev), dtype=jnp.float32)
@@ -1557,8 +1556,9 @@ def _rest_state_mpas(mesh, z_coord, H_bathy, ocean_mask,
     nlev = z_coord.n_levels
 
     scale_depth = 1000.0
-    T_profile = T_deep + (T_water_init_C - T_deep) * jnp.exp(z_coord.z_full_ref / scale_depth)
-    T_data = jnp.broadcast_to(T_profile[jnp.newaxis, :], (nCells, nlev))
+    T_data = profile_at_rest(
+        lambda z: T_deep + (T_water_init_C - T_deep) * jnp.exp(z / scale_depth),
+        H_bathy, z_coord)
 
     S_data = jnp.full((nCells, nlev), S_uniform)
     u_data = jnp.zeros((nEdges, nlev))

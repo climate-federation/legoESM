@@ -18,6 +18,7 @@ from legoesm.ocean.eos import scale_depth as _SCALE_DEPTH
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate,
     OceanZStarCoordinate,
+    profile_at_rest,
 )
 
 
@@ -233,16 +234,11 @@ def rest_state_mpas_ocean(
     dtype = get_policy().storage
 
     # Temperature: exponential profile
-    z_full = z_coord.z_full_ref  # (nlev,), negative values
-    if jnp.ndim(T_water_init_C) == 0 and jnp.ndim(T_deep) == 0:
-        # scalars: the original expression, so the default start stays bitwise
-        T_profile = T_deep + (T_water_init_C - T_deep) * jnp.exp(z_full / _SCALE_DEPTH)
-        T_data = jnp.broadcast_to(T_profile[jnp.newaxis, :], (nCells, nlev)).astype(dtype)
-    else:   # per-cell (nCells,) surface and/or deep temperature
-        T_s = jnp.reshape(jnp.asarray(T_water_init_C), (-1, 1))
-        T_d = jnp.reshape(jnp.asarray(T_deep), (-1, 1))
-        T_profile = T_d + (T_s - T_d) * jnp.exp(z_full / _SCALE_DEPTH)[jnp.newaxis, :]
-        T_data = jnp.broadcast_to(T_profile, (nCells, nlev)).astype(dtype)
+    T_s, T_d = T_water_init_C, T_deep      # scalars keep the default start bitwise
+    if jnp.ndim(T_s) or jnp.ndim(T_d):     # per-cell (nCells,) surface and/or deep
+        T_s, T_d = (jnp.reshape(jnp.asarray(q), (-1, 1)) for q in (T_s, T_d))
+    T_data = profile_at_rest(lambda z: T_d + (T_s - T_d) * jnp.exp(z / _SCALE_DEPTH),
+                             H_bathy, z_coord).astype(dtype)
 
     # Salinity: uniform
     S_data = jnp.full((nCells, nlev), S_uniform, dtype=dtype)

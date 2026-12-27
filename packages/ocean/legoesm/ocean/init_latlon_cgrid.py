@@ -10,7 +10,7 @@ from legoesm.core.field import Field
 from legoesm.core.precision import get_policy
 from legoesm.grids.latlon import LatLonGrid
 from legoesm.ocean.eos import scale_depth as _SCALE_DEPTH
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import OceanZStarCoordinate, profile_at_rest
 from legoesm.ocean.state import LatLonCGridOceanState
 from legoesm.ocean.dynamics.latlon_cgrid_operators import compute_face_masks
 
@@ -213,9 +213,8 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
 
     # Vertical T stratification: exponential (default, legacy) or linear.
     if stratification == "exponential":
-        T_profile = T_deep + (T_water_init_C - T_deep) * jnp.exp(
-            z_coord.z_full_ref / _SCALE_DEPTH,
-        )
+        def T_profile(z):
+            return T_deep + (T_water_init_C - T_deep) * jnp.exp(z / _SCALE_DEPTH)
     elif stratification == "linear":
         # T linear from T_water_init_C at the surface (z=0) to T_deep at the
         # deepest interface z_bottom (= z_half_ref[-1] = -H_max).
@@ -223,8 +222,9 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
         # "veros_acc_linear" below (the earlier comment here claimed it was;
         # the transcription misread Veros's bottom-first ``zw[0]``).
         z_bottom = z_coord.z_half_ref[-1]
-        frac = z_coord.z_full_ref / z_bottom          # 0 (surface) -> ~1 (bottom)
-        T_profile = T_water_init_C + (T_deep - T_water_init_C) * frac
+
+        def T_profile(z):          # z / z_bottom: 0 (surface) -> ~1 (bottom)
+            return T_water_init_C + (T_deep - T_water_init_C) * (z / z_bottom)
     elif stratification == "veros_acc_linear":
         # The LITERAL Veros ACC initial condition (veros/setups/acc/acc.py:117):
         #     temp = (1 - zt / zw[0]) * 15
@@ -242,16 +242,16 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
         # temperature. legoESM is surface-first: Veros zt = z_full_ref and
         # zw[0] = z_half_ref[-2] (the second-deepest interface).
         zw0 = z_coord.z_half_ref[-2]
-        T_profile = T_water_init_C * (1.0 - z_coord.z_full_ref / zw0)
+
+        def T_profile(z):
+            return T_water_init_C * (1.0 - z / zw0)
     else:
         raise ValueError(
             f"Unknown stratification={stratification!r}; expected "
             f"'exponential', 'linear' or 'veros_acc_linear'."
         )
     dtype = get_policy().storage
-    T_3d = jnp.broadcast_to(
-        T_profile[jnp.newaxis, jnp.newaxis, :], (n_lat, n_lon, nlev),
-    ).astype(dtype)
+    T_3d = profile_at_rest(T_profile, H_bathy, z_coord).astype(dtype)
 
     S_3d = jnp.full((n_lat, n_lon, nlev), S_uniform, dtype=dtype)
 

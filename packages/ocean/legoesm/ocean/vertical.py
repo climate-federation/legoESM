@@ -1951,6 +1951,25 @@ def rest_depth_anomaly(H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
     return depth(H_bathy) - depth(jnp.full_like(H_bathy, z_coord.H_max))
 
 
+def rest_cell_depth(H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
+    """Depth [m, positive] of the cell centres of an ocean at rest, ``(..., nlev)``:
+    exactly ``|z_full_ref|`` in full cells, and on land and below the floor."""
+    wet = compute_layer_thickness(jnp.zeros_like(H_bathy), H_bathy, z_coord) > 0.0
+    return jnp.abs(z_coord.z_full_ref) + jnp.where(
+        wet, rest_depth_anomaly(H_bathy, z_coord), 0.0)
+
+
+def profile_at_rest(profile, H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
+    """``profile(z)``, ``z`` in m and negative, at :func:`rest_cell_depth`.
+
+    An ocean is at rest where its density depends on height alone.  The profile
+    taken at the reference levels instead tilts it wherever z* levels follow the
+    floor, by the full slope: 0.2 m/s within a day beside a 3500 m step.  Full
+    cells keep the value of the 1-D profile bitwise."""
+    z = -rest_cell_depth(H_bathy, z_coord)
+    return jnp.where(z == z_coord.z_full_ref, profile(z_coord.z_full_ref), profile(z))
+
+
 def layer_thickness_from_jacobian(z_coord, jacobian: jnp.ndarray) -> jnp.ndarray:
     """Layer thickness [m], ``(..., nlev)``, from :func:`compute_ocean_jacobian`:
     ``h_partial J`` on partial cells (the cut bottom cell; 0 below the sea

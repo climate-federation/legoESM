@@ -163,20 +163,58 @@ def _make_step_bathymetry(grid, H_deep=4000.0, H_shallow=1000.0):
     return H
 
 
+class TestStartOverUnevenFloor:
+    """The start's temperature depends on real depth, not on the level."""
+
+    @pytest.mark.parametrize("cut", [False, True], ids=["zstar", "cut"])
+    def test_profile_at_real_depth(self, grid, z_coord, cut):
+        from legoesm.ocean.vertical import (
+            compute_centroid_depth, create_partial_cell_coordinate, rest_cell_depth)
+        H = _make_step_bathymetry(grid, H_shallow=1100.0).at[0].set(0.0)
+        z = create_partial_cell_coordinate(z_coord, H) if cut else z_coord
+        T = np.asarray(rest_state_latlon_cgrid_ocean(
+            grid, z, T_water_init_C=20.0, T_deep=2.0, H_bathy_override=H).T.data)
+        wet = np.asarray(compute_layer_thickness(0.0 * H, H, z)) > 0.0
+        depth = np.asarray(compute_centroid_depth(0.0 * H, H, z))
+        np.testing.assert_allclose(T[wet], (2.0 + 18.0 * np.exp(-depth / 1000.0))[wet], rtol=1e-12)
+        reference = 2.0 + 18.0 * jnp.exp(z_coord.z_full_ref / 1000.0)
+        assert np.abs(T[1] - np.asarray(reference)).max() > 0.1      # squeezed or cut
+        np.testing.assert_array_equal(T[-1], np.broadcast_to(reference, T[-1].shape))
+        np.testing.assert_array_equal(                               # land, rock
+            np.asarray(rest_cell_depth(H, z))[~wet], np.broadcast_to(-z_coord.z_full_ref, T.shape)[~wet])
+
+    def test_mpas_and_cube_starts_use_it(self, z_coord):
+        """Their builders squeeze a shallower ocean onto the same levels."""
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        from legoesm.ocean.init import rest_state_ocean
+        from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+        from scripts.matrix.conservation_probes import probe_mesh
+        want = 2.0 + 18.0 * np.exp(np.asarray(z_coord.z_full_ref) / 4.0 / 1000.0)
+        for s in (rest_state_ocean(create_cubed_sphere(4), z_coord, H_max=1000.0),
+                  rest_state_mpas_ocean(probe_mesh(3), z_coord, T_deep=2.0, H_max=1000.0)):
+            wet = np.asarray(s.H_bathy.data) > 0.0
+            np.testing.assert_allclose(np.asarray(s.T.data)[wet], np.broadcast_to(
+                want, s.T.data.shape)[wet], rtol=1e-12)
+
+
 class TestStepBathymetryRestState:
     """Rest state on step bathymetry: tendencies must be machine-zero
-    on initialisation, and the model must remain stable under stepping."""
+    on initialisation, and the model must remain stable under stepping.
+
+    A density linear in height is in exact discrete balance.  (Until 2026-12-27
+    the start repeated one profile on every squeezed column, a tilted ocean, and
+    these tests passed because the pressure force ignored the levels' slope.)"""
 
     def test_rest_state_tendency_machine_zero(self, grid, z_coord):
         H_bathy = _make_step_bathymetry(grid)
         state = rest_state_latlon_cgrid_ocean(
             grid, z_coord,
             T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0,
-            H_bathy_override=H_bathy,
+            H_bathy_override=H_bathy, stratification="linear",
         )
-        # All ocean (no land mask), uniform T(z) and S → density depends
+        # All ocean (no land mask), T(z) and uniform S → density depends
         # only on z → no horizontal pressure gradient anywhere → du/dt = 0.
-        cfg = LatLonCGridOceanConfig.from_flat()
+        cfg = LatLonCGridOceanConfig.from_flat(eos="linear")
         tend = latlon_cgrid_ocean_baroclinic_tendencies(
             state, grid, z_coord, cfg,
         )
@@ -194,11 +232,11 @@ class TestStepBathymetryRestState:
         state = rest_state_latlon_cgrid_ocean(
             grid, z_coord,
             T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0,
-            H_bathy_override=H_bathy,
+            H_bathy_override=H_bathy, stratification="linear",
         )
         # Use implicit-CN solver to avoid chequerboard and barotropic
         # substepping artefacts (the validated production path).
-        cfg = LatLonCGridOceanConfig.from_flat(barotropic_solver="implicit_cn")
+        cfg = LatLonCGridOceanConfig.from_flat(barotropic_solver="implicit_cn", eos="linear")
         model = LatLonCGridOceanModel(grid, z_coord, cfg)
         s = state
         for _ in range(24):  # 24 × 3600 s = 1 sim-day
@@ -272,7 +310,7 @@ class TestSmoothBathymetryTracerConservation:
     def test_heat_and_salt_conserved_on_smooth_bathy(self, grid, z_coord):
         """Step 24 hours on a smoothly-varying H_bathy with no forcing
         and no land — global heat and salt content must be conserved
-        to round-off."""
+        to round-off.  Without vertical mixing: that takes heat to lift water."""
         H_bathy = _make_smooth_bathymetry(grid)
         state = rest_state_latlon_cgrid_ocean(
             grid, z_coord,
@@ -289,7 +327,8 @@ class TestSmoothBathymetryTracerConservation:
             state.S.data, h0, grid.area,
         )
         # Step
-        cfg = LatLonCGridOceanConfig.from_flat(barotropic_solver="implicit_cn")
+        cfg = LatLonCGridOceanConfig.from_flat(
+            barotropic_solver="implicit_cn", K_v=0.0, frictional_heating=False)
         model = LatLonCGridOceanModel(grid, z_coord, cfg)
         s = state
         for _ in range(24):
@@ -323,10 +362,10 @@ class TestSmoothBathymetryTracerConservation:
         state = rest_state_latlon_cgrid_ocean(
             grid, z_coord,
             T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0,
-            H_bathy_override=H_bathy,
+            H_bathy_override=H_bathy, stratification="linear",
         )
         col0 = state.eta.data + state.H_bathy.data
-        cfg = LatLonCGridOceanConfig.from_flat(barotropic_solver="implicit_cn")
+        cfg = LatLonCGridOceanConfig.from_flat(barotropic_solver="implicit_cn", eos="linear")
         model = LatLonCGridOceanModel(grid, z_coord, cfg)
         s = state
         for _ in range(6):

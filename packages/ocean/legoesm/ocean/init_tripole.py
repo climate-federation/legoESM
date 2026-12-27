@@ -300,7 +300,7 @@ def compute_woa_3d(grid, z_coord, woa_t, woa_s, H_bathy, land_mask):
     WOA initial condition and as the nudging target. Shared so the two paths
     cannot diverge."""
     from legoesm.ocean.init_woa import init_ocean_from_woa
-    from legoesm.ocean.vertical import OceanPartialCellCoordinate
+    from legoesm.ocean.vertical import OceanPartialCellCoordinate, rest_cell_depth
     _is_pc = isinstance(z_coord, OceanPartialCellCoordinate)
     # For a partial-cell coord, do NOT pass bathymetry_depth: init_ocean_from_woa
     # masks levels by ``|z_full_ref| > bathymetry_depth`` (reference full-cell
@@ -312,6 +312,9 @@ def compute_woa_3d(grid, z_coord, woa_t, woa_s, H_bathy, land_mask):
     T_woa, S_woa = init_ocean_from_woa(
         grid, z_coord, woa_t, woa_s,
         bathymetry_depth=(None if _is_pc else np.maximum(np.asarray(H_bathy), 1.0)),
+        # z* levels follow the floor: observations belong at their real depth.
+        cell_center_depths=(None if _is_pc else np.asarray(
+            rest_cell_depth(np.asarray(H_bathy), z_coord))),
     )
     T_woa = np.array(T_woa, dtype=np.float64)   # writable copy (not a view)
     S_woa = np.array(S_woa, dtype=np.float64)
