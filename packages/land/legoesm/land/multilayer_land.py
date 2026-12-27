@@ -96,7 +96,6 @@ FINAL_THERMAL_SUBSTEPS = 6
 # magnitude.  User decision 2026-10-02 (20 K, 1000 W/m2).  Tier 0: never tuned.
 FALLBACK_MAX_TOP_SOIL_CHANGE_K = 20.0
 FALLBACK_MAX_FLUX_W_M2 = 1000.0
-from legoesm.core.smooth import min_rel
 from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
 from legoesm.land.canopy.config import CLMMLCanopyConfig
 from legoesm.land.canopy.interception import (
@@ -1474,10 +1473,10 @@ def _step_multilayer_land_impl(
     # --- Canopy interception, phase 1: intercept rain into the store ----------
     # Only the THROUGHFALL (direct + drip) infiltrates, so the water-availability
     # limiter below and the Richards top flux both see ``infil_rain`` (not raw
-    # precip).  The wet-leaf evaporation (phase 2) runs after the transpiration
-    # partition so it can be capped by the transpiration demand (closure).  Two-
-    # leaf path only (CLM-ML has its own internal store; SimpleSEB has no canopy
-    # latent stream).  See land/canopy/interception.py.
+    # precip).  The store pays the wet-leaf evaporation in phase 2, after the soil's
+    # own evaporation streams are split.  Two-leaf path only (CLM-ML has its own
+    # internal store; SimpleSEB has no canopy latent stream).  See
+    # land/canopy/interception.py.
     # Gated ALSO on ``state.W_canopy is not None`` so the step never changes the
     # carry pytree structure (``None`` -> array would break a ``lax.scan``) and
     # never intercepts water it cannot store (which would leak): the store is
@@ -1562,32 +1561,36 @@ def _step_multilayer_land_impl(
     # The canopy's own stores supply the wet-leaf evaporation (phase 2 below), so a
     # frozen or dry root zone does not block it.  It is reserved here, outside the
     # soil cap and the bare/root partition below (whose canopy share excludes it),
-    # and never funds transpiration or bare-soil evaporation.
-    _snow_reserved = _liq_reserved = 0.0                  # kg m-2 s-1
-    if _canopy_snow_on:
-        if surface_out.Tf_Sun is None or surface_out.Tf_Sh is None:
-            raise ValueError("canopy_snow needs the two-leaf leaf temperatures")
-        _cs = config.canopy_snow
-        _fs = 0.5 if surface_out.fSun is None else surface_out.fSun
-        _cold = canopy_cold_weight(_fs * surface_out.Tf_Sun + (1.0 - _fs) * surface_out.Tf_Sh,
-                                   constants.T_freeze, _cs.temperature_width_K)
-        _liq_av = _W_int if _do_intercept else jnp.zeros_like(_snocan_mid)
-        _dem_wet = surface_out.LE_wet_canopy / _L_v_T * dt   # kg m-2, >= 0
-        _snow_supply, _liq_share = split_wet_evap(
-            _cold * _dem_wet, (1.0 - _cold) * _dem_wet, _snocan_mid, _liq_av,
-            _cs.relative_width)
-        _snow_reserved = min_rel(_snow_supply / dt, jnp.maximum(soil_evap_demand, 0.0),
-                                 _cs.relative_width)
-        _liq_reserved = min_rel(
-            _liq_share / dt, jnp.maximum(soil_evap_demand, 0.0) - _snow_reserved,
-            _cs.relative_width)
-    elif _do_intercept:
-        _liq_reserved = jnp.minimum(
-            jnp.minimum(jnp.maximum(surface_out.LE_wet_canopy, 0.0) / _L_v_T, _W_int / dt),
-            jnp.maximum(soil_evap_demand, 0.0))
+    # and never funds transpiration or bare-soil evaporation.  The canopy solve
+    # already holds this flux to the stores (``_store_limited_fwet``), so they pay
+    # all of it; of the two minima the first only keeps the excess of Penman-
+    # Monteith's expansion with the soil, the second lets dew elsewhere in the
+    # column offset the draw.
     _wet_leaf = _canopy_snow_on or _do_intercept
+    _snow_reserved = _liq_reserved = 0.0                  # kg m-2 s-1
     if _wet_leaf:
-        _wet_evap = _snow_reserved + _liq_reserved
+        _snow_av = _snocan_mid if _canopy_snow_on else 0.0
+        _liq_av = _W_int if _do_intercept else 0.0
+        _wet_evap = jnp.minimum(
+            jnp.minimum(surface_out.LE_wet_canopy / _L_v_T, (_snow_av + _liq_av) / dt),
+            jnp.maximum(soil_evap_demand, 0.0))
+        if _canopy_snow_on:
+            if surface_out.Tf_Sun is None or surface_out.Tf_Sh is None:
+                raise ValueError("canopy_snow needs the two-leaf leaf temperatures")
+            _cs = config.canopy_snow
+            _fs = 0.5 if surface_out.fSun is None else surface_out.fSun
+            _cold = canopy_cold_weight(
+                _fs * surface_out.Tf_Sun + (1.0 - _fs) * surface_out.Tf_Sh,
+                constants.T_freeze, _cs.temperature_width_K)
+            _dem_wet = _wet_evap * dt                     # kg m-2
+            _snow_supply, _ = split_wet_evap(
+                _cold * _dem_wet, (1.0 - _cold) * _dem_wet, _snow_av,
+                jnp.broadcast_to(_liq_av, _snow_av.shape), _cs.relative_width)
+            # The smooth split can fall short of the demand by width/4 of a store;
+            # the bounds make the two draws add up to it, each within its store.
+            _snow_reserved = jnp.clip(_snow_supply, _dem_wet - _liq_av,
+                                      jnp.minimum(_dem_wet, _snow_av)) / dt
+        _liq_reserved = _wet_evap - _snow_reserved
         soil_evap_demand = soil_evap_demand - _wet_evap
     soil_evap = jnp.minimum(soil_evap_demand, max_soil_evap)
 
@@ -1599,7 +1602,7 @@ def _step_multilayer_land_impl(
     # is dew / downward deposition on bare soil, which routes ENTIRELY to
     # ``flux_top`` (transpiration sink = 0) so the column water budget closes;
     # vegetated-fraction dew on a snow-free cell is treated as bare-soil input
-    # (no separate canopy-storage reservoir in this model).
+    # (of the dew, only canopy-air condensation wets the leaf store).
     #
     # Bare-soil-top vs root-sink partition: the snow-free MIXED stream (bare-soil
     # surface evaporation + transpiration) is split by the root-zone wetness

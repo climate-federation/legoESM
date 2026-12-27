@@ -129,7 +129,8 @@ class InterceptionConfig(NamedTuple):
     not a well-posed sigmoid knob — see ``__param_spec__`` excluded).
     ``fwet_ramp`` is the store fraction ``W/h2ocanmx`` below which the wetted
     fraction's power (infinite slope at an empty store) is replaced by its C1
-    quadratic continuation from 0; 0 = CLM5's bare power.  ``relative_width``
+    quadratic continuation from 0; 0 = CLM5's bare power, whose slope overflows
+    at a nearly empty store (not for derivatives).  ``relative_width``
     smooths the cap ``maximum_leaf_wetted_fraction``; 0 = CLM5's hard min.
     """
     # --- canopy hydrology (CLM5 / Bonan MLCanopyWaterMod) ---
@@ -466,7 +467,8 @@ def split_wet_evap(demand_cold, demand_warm, snow_avail, liq_avail,
     (CanopyFluxesMod.F90 :1257-1272): leaves at or below freezing take snow
     first then liquid, warmer leaves liquid first then snow.  All arguments
     are masses per step [kg m-2] (>= 0).  Returns ``(from_snow, from_liq)``;
-    their sum is the demand capped by the two stores together.
+    their sum is the demand capped by the two stores together, less up to
+    ``relative_width/4`` of a store where the demand meets it (smooth minima).
     """
     rw = relative_width
     s_cold = min_rel(demand_cold, snow_avail, rw)
