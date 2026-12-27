@@ -110,9 +110,9 @@ def test_compute_nh_energy_default_is_bitwise_the_base():
 
 def test_compute_nh_energy_uses_the_supplied_arrays():
     """The function's own temperature, height and horizontal kinetic energy,
-    supplied, give the default result (pinned to the base above); a random
-    change of one cell field changes its own term, and the total, by the
-    mass-weighted sum of that change."""
+    supplied, give the default result (pinned to the base above); random
+    changes of one of them, or of all, change its own term, and the total, by
+    the mass-weighted sum of the change."""
     from legoesm import constants as C
     from legoesm.core import conservation as cons
     st, grid, hc, tm = _nh_fixture(4)
@@ -127,18 +127,21 @@ def test_compute_nh_energy_uses_the_supplied_arrays():
     mass = ((np.asarray(hc.rho_ref) + f["rho_prime"]) * np.asarray(hc.dz)
             * (np.asarray(tm.jacobian) * np.asarray(grid.area))[..., None])
     want = cons.compute_nh_energy(st, grid, hc, tm)
-    for name, term, coef, size in (
-            (None, "kinetic_energy", 0.0, 0.0),
-            ("temperature", "internal_energy", C.c_vd, 100.0),
-            ("physical_height", "potential_energy", C.g, 1e4),
-            ("horizontal_kinetic_energy", "kinetic_energy", 1.0, 50.0)):
-        change = size * rng.uniform(-1.0, 1.0, mass.shape)
-        kw = {k: jnp.asarray(a + change if k == name else a) for k, a in own.items()}
-        got = cons.compute_nh_energy(st, grid, hc, tm, **kw)
-        more = coef * float(np.sum(mass * change))
-        exp = {k: float(x) + more * (k in (term, "total_energy")) for k, x in want.items()}
+    terms = dict(temperature=("internal_energy", C.c_vd, 100.0),
+                 physical_height=("potential_energy", C.g, 1e4),
+                 horizontal_kinetic_energy=("kinetic_energy", 1.0, 50.0))
+    for names in ((), *((n,) for n in own), tuple(own)):      # none, each, all
+        kw, exp = dict(own), {k: float(x) for k, x in want.items()}
+        for name in names:
+            term, coef, size = terms[name]
+            change = size * rng.uniform(-1.0, 1.0, mass.shape)
+            kw[name] = own[name] + change
+            for k in (term, "total_energy"):
+                exp[k] += coef * float(np.sum(mass * change))
+        got = cons.compute_nh_energy(
+            st, grid, hc, tm, **{k: jnp.asarray(a) for k, a in kw.items()})
         for k in exp:
-            np.testing.assert_allclose(float(got[k]), exp[k], rtol=1e-13, err_msg=f"{name} {k}")
+            np.testing.assert_allclose(float(got[k]), exp[k], rtol=1e-13, err_msg=f"{names} {k}")
 
 
 def test_fv3_nh_total_energy_matches_the_fortran_loop():
