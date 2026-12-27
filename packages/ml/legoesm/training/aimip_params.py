@@ -922,7 +922,9 @@ def resolve_convection(cfg, key: str) -> str:
 # with fixed policy constants: TKE is quasi-equilibrium (tau ~ minutes to
 # tens of minutes), so any physically-scaled seed relaxes to the scheme's
 # own balance within a few steps — the seed's job is escaping the sqrt
-# bottleneck, not being exact. The active scheme's own c_K IS used when
+# bottleneck, not being exact. Prognostic CLUBB has no such bottleneck: on
+# ERA5 columns its moments settle in one or two calls from either start.
+# The active scheme's own c_K IS used when
 # available — DETACHED via stop_gradient, so the seed tracks the trained
 # equilibrium without the trained value retro-coupling into its own
 # initial condition (GLM round 2); the constants below are the fallback
@@ -933,9 +935,13 @@ _TKE_SEED_FLOOR = 1.0e-6    # scheme tke_min class floor [m^2/s^2]
 _TKE_SEED_CAP = 10.0        # sanity cap [m^2/s^2] (jet shear layers)
 
 
-def _apply_wp2_seed(ps, state, grid_, sigma_coord, c_k=None):
-    """Replace ``ps.tke`` with the shear-equilibrium wp2 seed (see above).
+def _apply_wp2_seed(ps, state, grid_, sigma_coord, carry_field, c_k=None):
+    """Put the shear-equilibrium wp2 seed (see above) where the scheme reads it.
 
+    ``carry_field``: ``turbulence_carry_field`` of the active scheme.
+    Prognostic CLUBB carries its own packed moments and never reads ``tke``; a
+    seed left there starts it from rest.  Only these two slots are seeded:
+    mynn25 (``qke``), ysu and the icon schemes keep their own cold start.
     ``c_k``: the ACTIVE scheme's eddy coefficient, DETACHED
     (``lax.stop_gradient``) by the caller — the seed then matches the
     scheme's own equilibrium as training moves c_K, without the trained
@@ -985,6 +991,14 @@ def _apply_wp2_seed(ps, state, grid_, sigma_coord, c_k=None):
     _ck = _TKE_SEED_CK if c_k is None else jax.lax.stop_gradient(c_k)
     wp2_seed = jnp.clip(_ck * _TKE_SEED_LENGTH_M ** 2 * s2,
                         _TKE_SEED_FLOOR, _TKE_SEED_CAP)
+    if carry_field == "clubb_moments":
+        from legoesm.atmosphere.physics.turbulence.clubb import (
+            seed_velocity_variances,
+        )
+        wp2_half = jax.vmap(
+            lambda col: jnp.interp(sigma_coord.sigma_half, sig, col))(wp2_seed)
+        return ps._replace(clubb_moments=seed_velocity_variances(
+            ps.clubb_moments, wp2_half))
     return ps._replace(tke=wp2_seed.astype(ps.tke.dtype))
 
 
@@ -1664,6 +1678,9 @@ def make_aimip_classical_spectral_physics(
     from legoesm.atmosphere.physics.radiation.config import (
         GrayRadiationConfig, RadiationConfig,
     )
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        turbulence_carry_field,
+    )
     from legoesm.core.bulk_flux import validate_bulk_scheme
 
     # Dispatch hardening: reject an unknown surface bulk scheme at builder
@@ -2074,7 +2091,10 @@ def make_aimip_classical_spectral_physics(
             _ck = None
             if turb_cfg.scheme == "clubb" and turb_cfg.clubb is not None:
                 _ck = turb_cfg.clubb.params.c_K
-            return _apply_wp2_seed(ps, state, grid_, sigma_coord, c_k=_ck)
+            return _apply_wp2_seed(
+                ps, state, grid_, sigma_coord,
+                turbulence_carry_field(turb_cfg.scheme, turb_cfg.clubb),
+                c_k=_ck)
 
         combined_fn.with_phys_state = combined_fn_with_phys_state
         combined_fn.init_phys_state = _init_phys_state_combined
@@ -2198,7 +2218,9 @@ def make_aimip_classical_spectral_physics(
         _ck = None
         if turb_cfg.scheme == "clubb" and turb_cfg.clubb is not None:
             _ck = turb_cfg.clubb.params.c_K
-        return _apply_wp2_seed(ps, state, grid_, sigma_coord, c_k=_ck)
+        return _apply_wp2_seed(
+            ps, state, grid_, sigma_coord,
+            turbulence_carry_field(turb_cfg.scheme, turb_cfg.clubb), c_k=_ck)
 
     # Markers consumed by ``spectral_rollout``: their ABSENCE selects the
     # legacy stateless path (learned arms, older callers) byte-identically.
