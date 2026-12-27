@@ -1219,7 +1219,9 @@ class MPASOceanModel(IntegrationMixin):
         u_3d_new = reconcile_3d_velocity(
             u_baro, u_bar_old, u_bar_new, mesh, mask,
         )
-        # 6b. Kinetic energy friction removed from each edge column.
+        # 6b. Kinetic energy friction removed from each edge column.  Work of
+        # every force is at the step's mean velocity (also the wind's), the one
+        # the centred Coriolis force above does none at.
         edge_loss = (face_friction_loss(state.u.data, u_3d_new, du_friction, h_e_k)
                      * mask[c1] * mask[c2])
         # [stage-halo R3] ONE packed refresh of the post-solve
@@ -1480,6 +1482,12 @@ class MPASOceanModel(IntegrationMixin):
                 reduce_fn=_gsum,
             )
 
+        if config.frictional_heating:
+            state_new = add_heat_to_column(
+                state_new, mask * friction_heat_on_cells(
+                    lambda u: kinetic_energy_cell_3d(u, mesh), edge_loss),
+                z_coord, config, state_new.T.data.dtype)
+
         if config.freeze_floor:
             # Sea-ice thermodynamic surrogate (config.freeze_floor): an exposed
             # surface ocean cell cannot super-cool below the seawater freezing
@@ -1507,12 +1515,6 @@ class MPASOceanModel(IntegrationMixin):
                 )
             T_floored = T.at[..., 0].set(jnp.maximum(T[..., 0], floor_c))
             state_new = state_new._replace(T=state_new.T.replace(data=T_floored))
-
-        if config.frictional_heating:
-            state_new = add_heat_to_column(
-                state_new, mask * friction_heat_on_cells(
-                    lambda u: kinetic_energy_cell_3d(u, mesh), edge_loss),
-                z_coord, config, state_new.T.data.dtype)
 
         if self._tke_profiles_fn is not None and self._tke_prognostic:
             # Store the prognostic TKE carry (Mode A): profiles ran on the

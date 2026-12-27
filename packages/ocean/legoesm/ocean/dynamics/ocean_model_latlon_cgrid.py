@@ -10705,16 +10705,20 @@ class LatLonCGridOceanModel:
             u_adv = u_adv * u_mask_3d
             u_adv = u_adv.at[:, -1].set(u_adv[:, 0])
             v_adv = v_adv * v_mask_3d
-            if _heats:      # all of this stage but the centred transport is friction
+            # All of this stage but the centred transport is friction; centred in
+            # time too, where that transport only carries kinetic energy along.
+            if _heats:
                 _vel_after_explicit = (u_3d, v_3d)
                 _implicit_loss.append((
                     face_friction_loss(u_3d, u_adv, u_adv - u_3d - dt * (
                         flux_form_vertical_momentum_advection_centered(
-                            u_3d - U_bar, w_u_half, h_u_old, face_active=u_face_active)),
+                            0.5 * (u_3d + u_adv) - U_bar, w_u_half, h_u_old,
+                            face_active=u_face_active)),
                         h_u_pre),
                     face_friction_loss(v_3d, v_adv, v_adv - v_3d - dt * (
                         flux_form_vertical_momentum_advection_centered(
-                            v_3d - V_bar, w_v_half, h_v_old, face_active=v_face_active)),
+                            0.5 * (v_3d + v_adv) - V_bar, w_v_half, h_v_old,
+                            face_active=v_face_active)),
                         h_v_pre)))
             state_new = state_new._replace(
                 u=state_new.u.replace(data=u_adv),

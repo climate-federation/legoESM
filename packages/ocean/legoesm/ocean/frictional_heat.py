@@ -26,7 +26,8 @@ __all__ = ["add_heat_to_column", "face_friction_loss", "flush_heat_residual",
 def face_friction_loss(vel_old, vel_new, dvel, h_face):
     """Column kinetic energy [m^3/s^2 per rho_0] each face loses to friction.
 
-    ``dvel`` is the velocity change [m/s] friction alone made during the step.
+    ``dvel`` is the velocity change [m/s] friction alone made while the
+    velocity went from ``vel_old`` to ``vel_new``.
     At the step's fixed thickness ``h (u_new^2 - u_old^2)/2`` is
     ``h (u_old + u_new)/2`` times the SUM of all velocity changes, so this
     product is friction's exact share: no pressure, Coriolis, wind or

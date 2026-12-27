@@ -9,6 +9,10 @@ kinetic plus surface energy it removes must be the heat the water gains.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -94,10 +98,11 @@ CASES = {
     "vertical-implicit": dict(A_v=5.0),
     "vertical-explicit": dict(A_v=5.0, implicit_vertical_mixing=False),
     "bottom-drag": dict(bottom_drag_r=0.05),
+    "together": dict(A_h=5e6, A_v=5.0, bottom_drag_r=0.05),
 }
 
 
-def _run(core, kw, T0=0.0):
+def _run(core, kw, T0=0.0, n_steps=N_STEPS):
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s0, grid, kind, area = core(z, **kw)
     s0 = s0._replace(T=s0.T.replace(data=0.0 * s0.T.data + T0),
@@ -121,7 +126,7 @@ def _run(core, kw, T0=0.0):
         return float(c.rho_0) * constants.c_sw * float(np.sum(q * wet * a))
 
     s = s0
-    for _ in range(N_STEPS):
+    for _ in range(n_steps):
         s = model.step(s, DT)
     return mechanical(s0) - mechanical(s), heat(s) - heat(s0), mechanical(s0)
 
@@ -146,25 +151,72 @@ def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
     assert abs(gained - lost) < 1e-3 * lost, (gained / lost, lost / start)
 
 
-@pytest.mark.parametrize("core", CORES, ids=IDS)
-def test_wind_work_is_no_friction_heat(core):
-    """A wind changes the kinetic energy; none of that may warm the water.
-    What is left is real numerical friction: on the cube the remapping loss of
-    the barotropic solver (8e-4 of the wind work), elsewhere 1e-5."""
+def _wind():
     from legoesm.ocean.physics.combined import OceanPhysicsConfig
     from legoesm.ocean.physics.lateral_mixing.config import LateralMixingConfig
     from legoesm.ocean.physics.surface_forcing.config import (
         PrescribedForcingConfig, SurfaceForcingConfig)
     from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
-    wind = OceanPhysicsConfig(
+    return OceanPhysicsConfig(
         vertical_mixing=VerticalMixingConfig(scheme="none"),
         lateral_mixing=LateralMixingConfig(scheme="none"),
         surface_forcing=SurfaceForcingConfig(
             scheme="prescribed", prescribed=PrescribedForcingConfig(
                 wind_profile="cosine_latitude", tau_max=0.1)))
-    lost, gained, start = _run(core, dict(physics=wind))
+
+
+@pytest.mark.parametrize("core", CORES, ids=IDS)
+def test_wind_work_is_no_friction_heat(core):
+    """A wind changes the kinetic energy; none of that may warm the water.
+    What is left is real numerical friction: on the cube the remapping loss of
+    the barotropic solver (8e-4 of the wind work), elsewhere 1e-5."""
+    lost, gained, start = _run(core, dict(physics=_wind()))
     assert abs(lost) > 1e-2 * start, "the wind does too little to be tested"
     assert abs(gained) < 2e-3 * abs(lost), gained / lost
+
+
+def test_mixing_and_wind_close_the_energy_budget_latlon():
+    """The implicit mixing acts on the flow the wind has just pushed.  It
+    leaves the depth mean alone, so after one step it has cost the flow the
+    difference to a step without it, and that is the heat."""
+    calm = _run(_latlon, dict(physics=_wind()), n_steps=1)
+    mixed = _run(_latlon, dict(physics=_wind(), A_v=500.0), n_steps=1)
+    lost, gained = mixed[0] - calm[0], mixed[1] - calm[1]
+    assert lost > 1e-2 * calm[2], "the mixing does too little to be tested"
+    assert abs(gained - lost) < 1e-3 * lost, gained / lost
+
+
+def test_mixing_and_wind_close_the_energy_budget_mpas():
+    """Here every force works at the step's mean velocity (its Coriolis force
+    does no work there), so the wind's work depends on the mixing: energy
+    lost + work of the wind = heat.  The barotropic solver damps the surface
+    wave the wind starts, by the same with and without mixing."""
+    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+    from legoesm.ocean.frictional_heat import face_friction_loss, friction_heat_on_cells
+    from legoesm.ocean.physics.mpas_physics import make_mpas_ocean_physics
+
+    def unexplained(A_v):
+        seen = []
+
+        def core(z, **k):
+            seen.append((z, *_mpas(z, **k)))
+            return seen[0][1:]
+        lost, gained, start = _run(core, dict(physics=_wind(), A_v=A_v), n_steps=1)
+        z, model, s0, mesh, _, area = seen[0]
+        s0 = s0._replace(T=s0.T.replace(data=0.0 * s0.T.data),
+                         S=s0.S.replace(data=0.0 * s0.S.data + 35.0))
+        h = compute_layer_thickness(s0.eta.data, s0.H_bathy.data, z, min_water_column_m=1.0)
+        h = 0.5 * (h[mesh.cellsOnEdge[0]] + h[mesh.cellsOnEdge[1]])
+        wind = DT * make_mpas_ocean_physics(_wind())(s0, mesh, z).du_dt.data
+        work = -model.config.rho_0 * constants.c_sw * float(jnp.sum(area * friction_heat_on_cells(
+            lambda u: kinetic_energy_cell_3d(u, mesh),
+            face_friction_loss(s0.u.data, model.step(s0, DT).u.data, wind, h))))
+        return lost + work - gained, work, gained, start
+
+    calm, mixed = unexplained(0.0), unexplained(500.0)
+    assert mixed[2] > 1e-2 * mixed[3] and abs(mixed[1] - calm[1]) > 1e-2 * abs(mixed[1])
+    assert abs(calm[0]) < 0.02 * abs(calm[1])
+    assert abs(mixed[0] - calm[0]) < 1e-9 * mixed[2], (mixed, calm)
 
 
 @pytest.mark.parametrize("core", CORES[:2], ids=IDS[:2])
@@ -177,6 +229,23 @@ def test_single_precision_keeps_heat_too_small_for_the_stored_temperature(core):
         gained -= _run(core, dict(CASES["lateral"], frictional_heating=False), T0=10.0)[1]
     assert lost > 2e-3 * start
     assert gained == pytest.approx(lost, rel=0.05)
+
+
+@pytest.mark.parametrize("core", ["_mpas", "_latlon"])
+def test_heat_with_double_precision_switched_off(core):
+    """A process without x64: nothing can fall back on fp64."""
+    code = ("import jax; assert not jax.config.x64_enabled\n"
+            "from legoesm.core.precision import PrecisionPolicy, set_policy\n"
+            "from tests.ocean.validation import test_friction_heat as t\n"
+            "set_policy(PrecisionPolicy.fp32())\n"
+            f"print('LOST', *t._run(t.{core}, t.CASES['together']))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={
+        **os.environ, "JAX_ENABLE_X64": "0",
+        "PYTHONPATH": os.pathsep.join(["."] + [p for p in sys.path if p])})
+    assert out.returncode == 0, out.stderr[-2000:]
+    lost, gained, start = map(float, out.stdout.split("LOST")[1].split())
+    assert lost > 2e-3 * start
+    assert gained == pytest.approx(lost, rel=1e-3)
 
 
 def test_single_precision_column_adds_up_small_heats():
@@ -222,12 +291,8 @@ def test_heat_is_differentiable_in_the_flow(core):
         float((warming(1.0 + d) - warming(1.0 - d)) / (2 * d)), rel=1e-5)
 
 
-@pytest.mark.parametrize("friction", [
-    dict(A_h=1e4), dict(hyperdiff_coeff=1e15), dict(A_v=0.1),
-    dict(eta_hyperdiff_coeff=2.5e18)], ids=["lateral", "hyperviscosity", "vertical", "surface"])
-def test_spectral_ocean_heats_by_what_friction_removes(friction):
-    """In the tendencies (its friction is part of them), over a sloping floor
-    with a sheared flow and a sea-surface slope; the eta damping counts too."""
+def _spectral():
+    """Sheared flow and a sea-surface slope over a sloping floor."""
     from legoesm.grids.gaussian import (
         create_gaussian_grid, sh_analysis, sh_analysis_3d, sh_synthesis_3d, uv_from_vordiv_3d)
     from legoesm.ocean.dynamics import spectral_ocean_pe as sp
@@ -261,6 +326,18 @@ def test_spectral_ocean_heats_by_what_friction_removes(friction):
         return (jnp.sum(0.5 * h * (u ** 2 + v ** 2)) + 0.5 * g_eta * jnp.sum(w * eta ** 2),
                 constants.c_sw * jnp.sum(h * sh_synthesis_3d(g, s.T_hat.data).real))
 
+    return g, z, c, s, mechanical_and_heat
+
+
+@pytest.mark.parametrize("friction", [
+    dict(A_h=1e4), dict(hyperdiff_coeff=1e15), dict(A_v=0.1),
+    dict(eta_hyperdiff_coeff=2.5e18)], ids=["lateral", "hyperviscosity", "vertical", "surface"])
+def test_spectral_ocean_heats_by_what_friction_removes(friction):
+    """In the tendencies: its friction is part of them.  The surface damping
+    counts too."""
+    from legoesm.ocean.dynamics import spectral_ocean_pe as sp
+    g, z, c, s, mechanical_and_heat = _spectral()
+
     def rate(config):
         return jax.jvp(mechanical_and_heat, (s,),
                        (sp.spectral_ocean_tendencies(s, g, z, config),))[1]
@@ -270,3 +347,24 @@ def test_spectral_ocean_heats_by_what_friction_removes(friction):
     assert lost > 0.0
     assert abs(gained - lost) < 1e-6 * lost, gained / lost
     assert abs(rate(c._replace(frictional_heating=False, **friction))[1]) < 1e-9 * lost
+
+
+@pytest.mark.filterwarnings("ignore:SpectralOceanModel is unsupported")
+def test_spectral_ocean_steps_heat_by_what_friction_removes():
+    """Whole RK3 steps, all friction together: the energy lost beyond a
+    frictionless run (which has the time stepper's own small loss)."""
+    from legoesm.ocean.dynamics import spectral_ocean_pe as sp
+    g, z, c, s0, mechanical_and_heat = _spectral()
+
+    def change(**friction):
+        model, s = sp.SpectralOceanModel(g, z, c._replace(**friction)), s0
+        for _ in range(N_STEPS):
+            s = model.step(s, DT)
+        a, b = mechanical_and_heat(s0), mechanical_and_heat(s)
+        return a[0] - b[0], b[1] - a[1]
+
+    calm = change()
+    lost, gained = (a - b for a, b in zip(
+        change(A_h=1e5, A_v=0.5, hyperdiff_coeff=1e16, eta_hyperdiff_coeff=2.5e18), calm))
+    print("spectral steps: heat/loss - 1 =", gained / lost - 1.0, "lost", lost, "calm", calm)
+    assert lost > 0.0 and abs(gained - lost) < 1e-4 * lost, gained / lost
