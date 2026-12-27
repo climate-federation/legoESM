@@ -82,6 +82,10 @@ _MULTILAYER_OPTIONAL_ARRAY_FIELDS = (
     # Snow thermal node temperature (present iff the snow node is enabled);
     # prognostic, so it must round-trip rather than be re-initialised.
     "T_snow",
+    # Canopy solver warm-start (present iff the canopy energy solve runs). Not a
+    # mass or energy store, but a restart without it re-enters cold-start
+    # (all-NaN), which changes the next steps' solution; NaN entries round-trip.
+    "canopy_x",
 )
 
 
@@ -555,6 +559,11 @@ def merge_land_restart_into_template(loaded, template):
             raise ValueError(
                 "land restart carries intercepted canopy snow 'W_canopy_snow' but "
                 "this run has canopy snow off; refusing to discard that water.")
+        if name == "canopy_x" and arr is None and ref is not None:
+            # Old restart (vote 2026-12-12, codex/GLM/author A/A/A): load with the
+            # template's all-NaN cache, i.e. today's cold start, and say so.
+            print("land restart has no canopy warm-start cache; the canopy "
+                  "solve cold-starts on the first step")
         if arr is None or ref is None:
             continue  # feature off on one end -> keep template structure, invent no mass
         if hasattr(arr, "shape") and hasattr(ref, "shape") and arr.shape != ref.shape:

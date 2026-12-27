@@ -107,6 +107,7 @@ def build_canopy_params(
     pft_root_params: dict | None = None,
     year=None,
     plant_mixture: bool = False,
+    vcmax25_scale=None,
 ) -> CanopyLandParams:
     """Per-column :class:`CanopyLandParams` from surface data at ``day_of_year``.
 
@@ -133,10 +134,12 @@ def build_canopy_params(
 
     ``plant_mixture`` (``CanopyConfig.plant_mixture``): C4 share and leaf capacity
     of the leaves of all plant types instead of the dominant type's.
+    ``vcmax25_scale`` (``CanopyConfig.vcmax25_scale_per_pft``): factor on each
+    plant type's leaf capacity.
     """
     dom = dominant_pft_index(gsd, year)                     # (ncol,)
     ncol = dom.shape[0]
-    lut = pft_lookup_arrays()
+    lut = pft_lookup_arrays(vcmax25_scale)
 
     # LAI / canopy height of the dominant PFT at this day-of-year.
     lai_m = np.asarray(interp_monthly(gsd.lai_monthly, jnp.asarray(float(day_of_year))))
@@ -185,7 +188,8 @@ def build_canopy_params(
     fC4, vc3, vc4 = (jnp.asarray(lut[k][dom]) for k in ("fc4", "vc3", "vc4"))
     if plant_mixture:
         fC4, vc3, vc4 = leaf_mixture(
-            jnp.asarray(cover_fracs(gsd, year)), annual_leaf_area(gsd)).T
+            jnp.asarray(cover_fracs(gsd, year)), annual_leaf_area(gsd),
+            *(jnp.asarray(lut[k]) for k in ("fc4", "vc3", "vc4"))).T
 
     full = lambda v: jnp.full(ncol, v)
     return CanopyLandParams(
@@ -411,7 +415,8 @@ def surface_data_to_land_params(gsd, surface_scheme, day_of_year, theta_top, *,
             "glacier_alb_nir": float(glacier_alb[1])}
         return build_canopy_params(gsd, day_of_year, theta_top, year=year,
                                    pft_root_params=pft_root_params,
-                                   plant_mixture=surface_scheme.plant_mixture, **_gk)
+                                   plant_mixture=surface_scheme.plant_mixture,
+                                   vcmax25_scale=surface_scheme.vcmax25_scale_per_pft, **_gk)
     # SEB / CLM-ML path: the provider takes a single BROADBAND ice albedo, which
     # is the 0.5/0.5 vis-NIR integral the canopy pair collapses to (see
     # GLACIER_ALBEDO_DEFAULT == 0.5*(GLACIER_ALB_VIS + GLACIER_ALB_NIR)).

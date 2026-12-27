@@ -13,12 +13,14 @@ Aerodynamic parameters from Ryu et al. (2011) / DifferBESS defaults.
 from __future__ import annotations
 
 import math
+from numbers import Real
 from typing import NamedTuple
 
 import jax
 
 from legoesm.core.smooth import validate_smoothing_width
 from legoesm.land.canopy.sif import SIFConfig
+from legoesm.land.surface_params import N_PFT_CLM5
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +170,7 @@ PFT_CANOPY_HEIGHT: dict[str, float] = {
 # ---------------------------------------------------------------------------
 # Valid values for the static leaf-gas-exchange dispatch field.  Kept next to
 # the config so the fail-early validator and the config default cannot drift.
+_VCMAX25_SCALE_MAX = 5.0   # sanity bound on a factor on leaf capacity
 _VALID_STOMATAL_MODELS = ("ball_berry", "medlyn", "ball_berry_clm")
 VALID_SW_SCHEMES = ("ryu", "two_stream")
 VALID_LE_MODULES = ("BT", "PM")
@@ -195,6 +198,17 @@ VALID_CLM_ML_STOMATAL_MODELS = tuple(CLM_ML_STOMATAL_GS_TYPE)
 RH_CAP_WIDTH_MAX = 0.1
 # Same guard for the stable-stability cap width (zeta <= 0.5).
 ZETA_CAP_WIDTH_MAX = 0.1
+
+
+def validate_vcmax25_scale(scale) -> None:
+    """``None``, or a tuple (the config must stay hashable) of one factor in (0, 5] per CLM5 plant type."""
+    if scale is None:
+        return
+    if (not isinstance(scale, tuple) or len(scale) != N_PFT_CLM5
+            or any(isinstance(x, bool) or not isinstance(x, Real) or not 0.0 < x <= _VCMAX25_SCALE_MAX
+                   for x in scale)):
+        raise ValueError(f"vcmax25_scale_per_pft must be a tuple of {N_PFT_CLM5} numbers in (0, {_VCMAX25_SCALE_MAX:g}] "
+                         f"(CLM5 plant-type order), got {scale!r}")
 
 
 class CanopyConfig(NamedTuple):
@@ -345,6 +359,12 @@ class CanopyConfig(NamedTuple):
     # adjoint. Explicit dependencies of the fallback fluxes still propagate.
     # Use False to differentiate fluxes evaluated at the cold fallback instead.
     fallback_from_last_iterate: bool = True
+    # Scheduling of the canopy solve, same solution: after compact_initial_passes
+    # Newton passes over all columns, those still iterating finish in batches of
+    # compact_batch_size (1.6x faster land step on a 2-degree grid, one A100).
+    # 0 = all columns iterate until the slowest one stops.
+    compact_batch_size: int = 0
+    compact_initial_passes: int = 0
     # Leaf capacity follows the photoperiod: Vcmax25, and with it every rate
     # derived from it, times (day length / longest day of the year)^2, CLM4.5
     # technical note eq. 8.24.  Needs the caller's latitude.  Appended.
@@ -362,6 +382,11 @@ class CanopyConfig(NamedTuple):
     # to the water stored on the leaves (0 = CLM5's hard min, <= 1).  Read only
     # when a canopy-water or canopy-snow store is on.  Appended.
     wet_supply_smoothing_width: float = 0.05
+    # Leaf capacity (Vcmax25 of C3 and C4 leaves) of each plant type times this
+    # factor, 17 values in CLM5 order; None = the table's values.  Electron
+    # transport and leaf respiration keep their ratios to it.  Read where the
+    # gridded canopy parameters are built (not by the tower driver).  Appended.
+    vcmax25_scale_per_pft: tuple[float, ...] | None = None
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.
@@ -395,6 +420,12 @@ class CanopyConfig(NamedTuple):
         if not (isinstance(self.most_n_iters, int) and self.most_n_iters >= 1):
             raise ValueError("most_n_iters must be a positive int, got "
                              f"{self.most_n_iters!r}")
+        for name in ("compact_batch_size", "compact_initial_passes"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be an int >= 0, got {value!r}")
+        if self.compact_batch_size and self.solve_group:
+            raise ValueError("compaction requires solve_group=0")
         if not (isinstance(self.solve_group, int) and self.solve_group >= 0):
             raise ValueError("solve_group must be an int >= 0 (0 = one batch), "
                              f"got {self.solve_group!r}")
@@ -417,6 +448,7 @@ class CanopyConfig(NamedTuple):
                    "photoperiod_capacity", "stems_in_canopy", "plant_mixture"):
             if not isinstance(getattr(self, _f), bool):
                 raise ValueError(f"{_f} must be a bool, got {getattr(self, _f)!r}")
+        validate_vcmax25_scale(self.vcmax25_scale_per_pft)
         return self
 
 

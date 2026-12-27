@@ -121,15 +121,17 @@ class CanopyUpdaterInputs(NamedTuple):
 
 
 def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
-                              plant_mixture=False) -> CanopyUpdaterInputs:
+                              plant_mixture=False, vcmax25_scale=None) -> CanopyUpdaterInputs:
     """The setup-time, step-invariant half of the canopy per-step updater.
 
     ``plant_mixture`` (``CanopyConfig.plant_mixture``): capacity and C4 share of
     the leaves of all plant types of a column instead of the dominant type's.
+    ``vcmax25_scale`` (``CanopyConfig.vcmax25_scale_per_pft``): factor on each
+    plant type's leaf capacity.
     """
     _glac_vis = GLACIER_ALB_VIS if glacier_alb is None else float(glacier_alb[0])
     _glac_nir = GLACIER_ALB_NIR if glacier_alb is None else float(glacier_alb[1])
-    lut = pft_lookup_arrays()
+    lut = pft_lookup_arrays(vcmax25_scale)
     _rta = (None if pft_root_params is None
             else {k: jnp.asarray(np.asarray(v, dtype=np.float64))
                   for k, v in pft_root_params.items()})
@@ -148,7 +150,8 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         sai_monthly = _select_dom_monthly(gsd.sai_monthly, dom_idx)
         hbot_monthly = _select_dom_monthly(gsd.hbot_monthly, dom_idx)
         if plant_mixture:
-            mixture = leaf_mixture(fracs, leaf_area_pft)
+            mixture = leaf_mixture(fracs, leaf_area_pft,
+                                   *(jnp.asarray(lut[k]) for k in ("fc4", "vc3", "vc4")))
             leaf_area_pft = None
         pft_years = None
         years = None
@@ -235,7 +238,7 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     hc_default = pre.lut_hc[dom_idx]
     mixture = pre.mixture
     if pre.leaf_area_pft is not None:
-        mixture = leaf_mixture(fracs, pre.leaf_area_pft)
+        mixture = leaf_mixture(fracs, pre.leaf_area_pft, pre.lut_fc4, pre.lut_vc3, pre.lut_vc4)
     if mixture is None:
         fC4 = pre.lut_fc4[dom_idx]
         Vcmax25_C3 = pre.lut_vc3[dom_idx]
@@ -350,7 +353,8 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
     if is_canopy:
         pre = precompute_canopy_updater(gsd, glacier_alb=glacier_alb,
                                         pft_root_params=pft_root_params,
-                                        plant_mixture=surface_scheme.plant_mixture)
+                                        plant_mixture=surface_scheme.plant_mixture,
+                                        vcmax25_scale=surface_scheme.vcmax25_scale_per_pft)
 
         def _update_canopy(theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
             """Return ``(CanopyLandParams, lai_col)``: ``lai_col`` is the
