@@ -173,6 +173,29 @@ def test_speedy_matched_smoothing_key_reaches_the_solver():
         smoothing(speedy_match_smoothing_step_s=1800)
 
 
+def test_speedy_time_filter_keeps_the_speed_of_slow_motions():
+    """One day of a daily wave, dx/dt = i w x, through the leapfrog and the
+    time filter the SPEEDY arm is built with."""
+    from legoesm.timestepping.time_filters import raw_filter_sequential
+    from legoesm.training.scale_build import build_mode_components
+    _, _, _, params, make_seg, _, _ = build_mode_components(
+        _cfg('physics'), _yml(n_max=3, dycore='speedy'))
+    cfg = make_seg(params).dycore_config
+
+    def speed(rob, wil, steps=96):
+        w_dt = 2 * np.pi / steps
+        prev, curr, turned = 1.0 + 0j, np.exp(1j * w_dt), 0.0
+        for _ in range(steps):
+            old = curr
+            prev, curr = raw_filter_sequential(
+                prev, curr, prev + 2j * w_dt * curr, rob, wil)
+            turned += np.angle(curr / old)
+        return turned / (2 * np.pi)
+
+    assert abs(speed(cfg.rob, cfg.wil) - 1) < 2e-3
+    assert speed(0.2, 0.53) < 0.96      # the arm's filter until 2026-12-27
+
+
 def test_spectral_state_to_carry_roundtrip():
     """carry -> spectral -> carry recovers the physical fields (SH round-trip
     on band-limited-ish smooth inputs) and passes tracers through exactly."""

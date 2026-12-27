@@ -1078,9 +1078,13 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
         speedy_cfg = sp.SpeedyDycoreConfig(
             rgas=constants.R_d, akap=constants.kappa, grav=constants.g,
             # isothermal 300 K semi-implicit reference (max(1, sigma) = 1; gamma
-            # still sets the orographic diffusion correction) and a stronger
-            # filter: with SPEEDY's own values 900 s runs with CAM6 physics blew up
-            rob=0.2, tref_surface=300.0, tref_sigma_floor=1.0,
+            # still sets the orographic diffusion correction): with SPEEDY's own
+            # profile and filter 900 s runs with CAM6 physics blew up
+            tref_surface=300.0, tref_sigma_floor=1.0,
+            # plain Robert-Asselin with the 0.06 of CAM's spectral core
+            # (eul_tfilt_eps); SPEEDY's own form slows the dynamics (4.4 % at
+            # rob = 0.2, docs/speedy_dycore.md)
+            rob=0.06, wil=1.0,
             pe_smoothing=None if match_step is None else (
                 float(match_step), pe_config.hyperdiff_coeff, pe_config.hyperdiff_order,
                 pe_config.spectral_filter_strength, pe_config.spectral_filter_order))
