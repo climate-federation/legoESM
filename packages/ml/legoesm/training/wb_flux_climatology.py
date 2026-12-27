@@ -40,8 +40,8 @@ bulk law), with ERA5's own coefficient per column,
 
 over ``DRAG_DAYS`` (6-hourly, one training year; no validation or test data),
 limited to ``DRAG_CD_LIMITS``.  Heat and radiation fluxes stay the climatology.
-Store: ``<state_cache_dir>/era5_drag_map_<tag>.npz``; the coefficient belongs
-to one height of the wind, so the lowest sigma level is part of the tag.
+Store: ``<state_cache_dir>/era5_drag_map_<tag>.npz``.  Only for the 32-level
+arm: the coefficient belongs to the height of the wind it was fitted to.
 """
 from __future__ import annotations
 
@@ -134,6 +134,9 @@ def sic_store_path(root, grid, source) -> Path:
 DRAG_DAYS = tuple(f"2017-{m:02d}-{d:02d}" for m in range(1, 13) for d in (5, 20))
 DRAG_HOURS = (0, 6, 12, 18)
 DRAG_CD_LIMITS = (5.0e-4, 5.0e-2)
+# The coefficient belongs to one height of the wind: ERA5 model level 132 (about
+# 137 m), the one nearest the 32-level arm's lowest level (about 130 m).
+DRAG_SIGMA_LOW = 0.9845
 
 
 def drag_coefficient(u, v, rho, tau_x, tau_y):
@@ -148,6 +151,11 @@ def drag_coefficient(u, v, rho, tau_x, tau_y):
 
 
 def drag_map_path(root, grid, sigma_low) -> Path:
+    if abs(float(sigma_low) - DRAG_SIGMA_LOW) > 1e-3:
+        raise ValueError(
+            "the drag map is fitted to ERA5 winds at the lowest level of the "
+            f"32-level arm (sigma {DRAG_SIGMA_LOW}); this deck's lowest level is "
+            f"sigma {float(sigma_low):.4f}.")
     tag = hashlib.sha256(json.dumps([
         STORE_FORMAT, "drag_map", list(DRAG_DAYS), list(DRAG_HOURS),
         list(DRAG_CD_LIMITS), round(float(sigma_low), 6),

@@ -218,9 +218,13 @@ def test_drag_map_is_era5s_own_coefficient_and_belongs_to_one_level(tmp_path):
 
     grid = create_gaussian_grid(n_max=10)
     n = int(grid.n_lat) * int(grid.n_lon)
-    p = wfc.drag_map_path(tmp_path, grid, 0.984)
-    assert p != wfc.drag_map_path(tmp_path, grid, 0.995)
-    assert p != wfc.drag_map_path(tmp_path, create_gaussian_grid(n_max=21), 0.984)
+    from legoesm.grids.vertical import create_sigma_coordinate
+    lowest = lambda nlev: float(create_sigma_coordinate(nlev).sigma_full[-1])
+    p = wfc.drag_map_path(tmp_path, grid, lowest(32))
+    assert p != wfc.drag_map_path(tmp_path, create_gaussian_grid(n_max=21), lowest(32))
+    for nlev in (26, 64):
+        with pytest.raises(ValueError, match="32-level arm"):
+            wfc.drag_map_path(tmp_path, grid, lowest(nlev))
     with pytest.raises(FileNotFoundError, match="build_wb_drag_map"):
         wfc.read_drag_map(p, n)
     np.savez(p, cd=np.full(n, 2e-3, np.float32))
