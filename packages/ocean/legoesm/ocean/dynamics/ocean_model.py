@@ -40,6 +40,7 @@ from legoesm.core.field import Field
 from legoesm.core.precision import cast, cast_pytree, resolve_dtype
 from legoesm.timestepping.pytree_ops import pytree_increment
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
+from legoesm.ocean.dynamics.tracer_transport_cdgrid import transport_tracers_cdgrid
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
     DuoBarotropicCore, barotropic_substeps_fv3duo, flush_heat_residual,
@@ -391,7 +392,8 @@ class OceanModel:
         1. Compute baroclinic (slow) tendencies at current state.
         2. Update T, S with slow tendency (forward Euler).
         3. Update 3D u, v with slow tendency (forward Euler).
-        4. Run barotropic substeps to update eta and reconcile u, v.
+        4. Run barotropic substeps to update eta and reconcile u, v; then
+           transport T, S in flux form with the volumes these moved.
         5. Apply conservation fixers.
 
         Parameters
@@ -435,12 +437,16 @@ class OceanModel:
                     n: pytree_increment(getattr(sa, n), getattr(sb, n), b)
                     for n in ("u", "v", "T", "S")})
 
-            s1 = _upd(state, _bc(state), 1.0)
-            s2 = _comb(state, _upd(s1, _bc(s1), 1.0), 0.25)
+            k1 = _bc(state)
+            s1 = _upd(state, k1, 1.0)
+            k2 = _bc(s1)
+            s2 = _comb(state, _upd(s1, k2, 1.0), 0.25)
             # state_mid = state + dt*(k1/6 + k2/6 + 2*k3/3)
             rk3_stages = ((state, 1.0 / 6.0), (s1, 1.0 / 6.0),
                           (s2, 2.0 / 3.0))
-            state_mid = _comb(state, _upd(s2, _bc(s2), 1.0), 2.0 / 3.0)
+            k3 = _bc(s2)
+            state_mid = _comb(state, _upd(s2, k3, 1.0), 2.0 / 3.0)
+            tends = ((k1, 1.0 / 6.0), (k2, 1.0 / 6.0), (k3, 2.0 / 3.0))
         else:
             # --- 1. Baroclinic tendencies ---
             tend = self._compute_tendencies(state, surface_forcing, dt, diffusion_dt)
@@ -454,6 +460,7 @@ class OceanModel:
             v_new = state.v.data + dt * tend.dv_dt.data
 
             rk3_stages = ((state, 1.0),)
+            tends = ((tend, 1.0),)
             state_mid = state._replace(
                 u=state.u.replace(data=u_new),
                 v=state.v.replace(data=v_new),
@@ -467,10 +474,29 @@ class OceanModel:
         # the same depth-integrated flux divergence, so pre-applying would
         # double-count the eta tendency.
         # Slow u/v tendency is already included in state_mid.
-        state_new = barotropic_substeps_fv3duo(
+        state_new, vol_bt = barotropic_substeps_fv3duo(
             state_mid, dt, self.config.n_barotropic_substeps,
             self.grid, self.z_coord, self.config, self._duo_baro,
+            return_transport=True,
         )
+
+        # --- 4b. Heat and salt, in flux form with the solver's volumes ---
+        # replaces the transport part of the update above, which knows
+        # neither the new thickness nor the volumes (RULE 0)
+        if self.config.tracer_advection_constant_preserving:
+            q_mid = jnp.stack([
+                x.data + dt * sum(b * getattr(k, nm) for k, b in tends)
+                for x, nm in ((state.T, "dT_source"), (state.S, "dS_source"))],
+                axis=-1)
+            q_new = transport_tracers_cdgrid(
+                q_mid, state_new.u.data, state_new.v.data, state.eta.data,
+                state_new.eta.data, state.H_bathy.data, state.land_mask.data,
+                vol_bt, dt, self.grid, self.z_coord, self._cdgrid,
+                self.config.min_water_column_m,
+                rk3=getattr(self.config, "baroclinic_rk3", False))
+            state_new = state_new._replace(
+                T=state_new.T.replace(data=q_new[..., 0]),
+                S=state_new.S.replace(data=q_new[..., 1]))
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:

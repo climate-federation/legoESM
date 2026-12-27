@@ -727,6 +727,7 @@ def ocean_baroclinic_tendencies_cdgrid(
     tracer_adv_in = (fill_TS(tracer_flat)
                      if config.tracer_advection_constant_preserving else tracer_flat)
     horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
+    source_flat = jnp.zeros_like(horiz_flat)     # everything but the transport
     if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
         wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
         if dt is not None and not isinstance(dt, jax.core.Tracer):
@@ -737,25 +738,28 @@ def ocean_baroclinic_tendencies_cdgrid(
                 "count; pass diffusion_dt (OceanModel.step does)")
         n_sub = (None if dt is None
                  else no_flux_diffusion_substeps(cdgrid, config.K_h, diffusion_dt))
-        horiz_flat = horiz_flat + _no_flux_tracer_diffusion(
+        source_flat = _no_flux_tracer_diffusion(
             tracer_flat, h_k, wet_tr, n_tracers, config.K_h, dt, n_sub, cdgrid)
+        horiz_flat = horiz_flat + source_flat
     elif config.K_h > 0:
         # Same filled input: the Laplacian otherwise read raw land values too
         # (3.8e-5 psu drift next to S=0 land at K_h=1e3 on C8); filled land is
         # a zero-gradient coastal BC, exact for uniform tracers only.
-        horiz_flat = horiz_flat + laplacian_viscosity_3d(
+        source_flat = laplacian_viscosity_3d(
             tracer_adv_in, grid, config.K_h,
         )
+        horiz_flat = horiz_flat + source_flat
     horiz_stack = horiz_flat.reshape(n_face, n_i, n_j, nlev_t, n_tracers)
     # The FCT operator is the flux form -div_h(u q) on velocity alone, while the
     # vertical term below is advective (-w dq/dz) and the update is in
     # concentration form, so a uniform q would pick up -q div_h(u).  Adding
     # q div_h(u) (same unweighted C-grid divergence of the same tracer-path
     # face velocities the fluxes use) makes the
-    # horizontal term advective too: uniform tracers stay uniform.  KNOWN GAP:
-    # the update is then not exactly tracer-content conserving (nor was the old
-    # one, which ignored the thickness change); a thickness-weighted (h q) update
-    # would fix both.  False restores the old operator.
+    # horizontal term advective too: uniform tracers stay uniform.  This is a
+    # TENDENCY at fixed thickness (it feeds the RK3 stages' density); it does
+    # not conserve the content.  OceanModel's step therefore takes only
+    # ``dT_source`` / ``dS_source`` from here and transports the tracers in
+    # flux form (tracer_transport_cdgrid).  False restores the old operator.
     if config.tracer_advection_constant_preserving:
         horiz_stack = horiz_stack + tracer_stack * div_tr[..., None]
 
@@ -775,10 +779,13 @@ def ocean_baroclinic_tendencies_cdgrid(
         vdiff_stack = jax.vmap(_vdiff, in_axes=-1, out_axes=-1)(tracer_stack)
         tracer_tend_stack = horiz_stack + vert_adv_stack + vdiff_stack
     else:
+        vdiff_stack = 0.0
         tracer_tend_stack = horiz_stack + vert_adv_stack
+    source_stack = source_flat.reshape(horiz_stack.shape) + vdiff_stack
 
     dT_dt = tracer_tend_stack[..., 0]
     dS_dt = tracer_tend_stack[..., 1]
+    dT_source, dS_source = source_stack[..., 0], source_stack[..., 1]
 
     # --- 17. Mixing (always applied from config, grid-native operators) ---
     # Stack u, v along a trailing axis and fold it into the level dim so
@@ -859,6 +866,8 @@ def ocean_baroclinic_tendencies_cdgrid(
         dv_dt = dv_dt + phys.dv_dt.data
         dT_dt = dT_dt + phys.dT_dt.data
         dS_dt = dS_dt + phys.dS_dt.data
+        dT_source = dT_source + phys.dT_dt.data
+        dS_source = dS_source + phys.dS_dt.data
 
     # --- 18. Land masking (+ partial-cell below-seafloor gating) ---
     du_dt = du_dt * mask_3d
@@ -874,6 +883,7 @@ def ocean_baroclinic_tendencies_cdgrid(
         dv_dt = dv_dt * active_3d
         dT_dt = dT_dt * active_3d
         dS_dt = dS_dt * active_3d
+    wet_3d = mask_3d * active_3d if is_partial else mask_3d
 
     # --- 19. Free-surface tendency ---
     deta_dt = -jnp.sum(flux_div_k, axis=-1) * mask
@@ -895,4 +905,6 @@ def ocean_baroclinic_tendencies_cdgrid(
             data=jnp.zeros_like(mask), name="dland_mask_dt",
             dims=dims_2d, units="1/s",
         ),
+        dT_source=dT_source * wet_3d,
+        dS_source=dS_source * wet_3d,
     )

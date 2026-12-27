@@ -23,10 +23,10 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
     edge_damping_scales,
 )
 from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
-    fct_in_out_sums,
     tracer_horizontal_flux_fct,
 )
 from legoesm.core.field import Field
+from legoesm.core.flux_limiters import fct_in_out_sums
 from legoesm.core.operators_voronoi import divergence_cell_3d
 from legoesm.core.state import MPASHydrostaticState
 from legoesm.grids.vertical import make_cam6_l32_levels, pressure_from_hybrid

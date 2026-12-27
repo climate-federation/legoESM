@@ -204,6 +204,7 @@ class DuoBarotropicCore:
                 "ocean's (radius mismatch?)")
         to_lego = np.empty_like(to_duo)
         to_lego[to_duo] = np.arange(to_duo.size)
+        face_maps = _face_maps(to_lego, n)
 
         amat6, _, wv6 = stack_held_suarez_metrics(ctx_np)
 
@@ -212,6 +213,7 @@ class DuoBarotropicCore:
         self.tab = ctx.tab
         self.to_duo = jnp.asarray(to_duo)
         self.to_lego = jnp.asarray(to_lego)
+        self.face_maps = tuple(jnp.asarray(a) for a in face_maps)
         self.amat6 = tuple(jnp.asarray(a) for a in amat6)
         self.wv6 = {k: jnp.asarray(wv6[k]) for k in ("vlon", "vlat", "es1",
                                                     "ew2")}
@@ -242,6 +244,13 @@ class DuoBarotropicCore:
     def duo_to_lego(self, f):
         n = self.n
         return jnp.reshape(jnp.reshape(f, (-1,))[self.to_lego], (6, n, n))
+
+    def faces_to_lego(self, fx6, fy6):
+        """Duo-tile face transports ``(6, n+1, n)`` / ``(6, n, n+1)`` -> the
+        ocean grid's own x- and y-faces, positive along its +i / +j."""
+        flat = jnp.concatenate([jnp.reshape(fx6, (-1,)), jnp.reshape(fy6, (-1,))])
+        ix, sx, iy, sy = self.face_maps
+        return flat[ix] * sx, flat[iy] * sy
 
     def pad(self, f6):
         """duo compute window (6, n, n) -> (6, m, m), halos zero."""
@@ -301,6 +310,36 @@ class DuoBarotropicCore:
         _, _, ua, va = column_view_sixface_jax(st, self.tab, self.amat6,
                                                n=self.n, ng=self.ng, km=1)
         return self.window(ua[..., 0]), self.window(va[..., 0])
+
+
+def _face_maps(to_lego, n):
+    """Where each ocean-grid face sits on the duo tiles: flat indices into
+    ``[x-faces (6, n+1, n), y-faces (6, n, n+1)]`` and signs, for the ocean's
+    x-faces and y-faces.  ``to_lego`` is the cell map (ocean cell -> flat duo
+    cell); a step to the next ocean cell is a unit step along one tile axis."""
+    t, a, b = np.unravel_index(np.asarray(to_lego).reshape(6, n, n), (6, n, n))
+
+    def one(axis):
+        """Low-side face of every cell along ``axis``, plus the last high side."""
+        da = np.diff(a, axis=axis).take([0], axis=axis)   # +-1 or 0, per face
+        db = np.diff(b, axis=axis).take([0], axis=axis)
+        da, db = (np.broadcast_to(np.asarray(d), a.shape) for d in (da, db))
+        if not np.array_equal(np.abs(da) + np.abs(db), np.ones_like(a)):
+            raise ValueError("barotropic_duo: ocean and duo cells are not "
+                             "aligned; no face map")
+
+        def face(high):
+            up_a, up_b = (da > 0) == high, (db > 0) == high
+            ix = np.ravel_multi_index((t, a + up_a, np.where(da != 0, b, 0)),
+                                      (6, n + 1, n))
+            iy = np.ravel_multi_index((t, np.where(db != 0, a, 0), b + up_b),
+                                      (6, n, n + 1)) + 6 * (n + 1) * n
+            return np.where(da != 0, ix, iy)
+        last = face(True).take([n - 1], axis=axis)
+        sgn = (da + db).astype(np.float64)
+        return (np.concatenate([face(False), last], axis=axis),
+                np.concatenate([sgn, sgn.take([n - 1], axis=axis)], axis=axis))
+    return (*one(1), *one(2))
 
 
 def _depth_mean(state, grid, z_coord, config, core):
@@ -423,15 +462,17 @@ def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
             ctx, st, dt_, d_ext=d_ext, sw_cfg=sw_cfg,
             entry_ascalar=entry_ascalar, beta=beta, beta_d=beta_d,
             pg_prev=pg, boundary=bnd, batched=True,
-            return_divergence_damping=True)
+            return_divergence_damping=True, return_mass_flux=True)
         out["damping_heat"] = st["damping_heat"] + damping_energy(out) / c_sw
+        out["mfx"], out["mfy"] = st["mfx"] + out["mfx"], st["mfy"] + out["mfy"]
         del out["divg_du"], out["divg_dv"]
         return out
     return jax.checkpoint(f)(states, pg_prev, boundary, dt)
 
 
 def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
-                               config, core: DuoBarotropicCore):
+                               config, core: DuoBarotropicCore,
+                               return_transport: bool = False):
     """One ocean step's barotropic mode: ``n_substeps`` FV3 duo acoustic
     substeps of ``dt / n_substeps`` (``advance_duo_outer_step``'s cadence:
     the duo ``n_split`` IS the ocean's barotropic substep count).
@@ -450,6 +491,10 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     This replaces the formerly unrouted 0.84 %/step loss on the C12
     dt=0 coastal fixture. At nonzero dt the comparison holds thickness
     fixed and isolates damping from pressure work and transport.
+
+    ``return_transport`` (STATIC) also returns ``(vol_x, vol_y)``: the
+    volume [m^3] the duo moved through each face of the ocean grid over
+    the step, whose divergence is its thickness change to round-off.
     """
     from legoesm.core.fv3_duo_stepper import advance_duo_outer_step
 
@@ -485,7 +530,9 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     v0 = v0 * bnd.dmask_v
     delp0 = core.pad(g * core.lego_to_duo(h_col))
     states = {"delp": delp0, "pt": jnp.ones_like(delp0), "u": u0, "v": v0,
-              "damping_heat": jnp.zeros_like(wet)}
+              "damping_heat": jnp.zeros_like(wet),
+              "mfx": jnp.zeros((6, core.n + 1, core.n), f64),
+              "mfy": jnp.zeros((6, core.n, core.n + 1), f64)}
     step = partial(_rematerialised_step, damping_energy=partial(
         divergence_damping_ke_loss, core, state, grid=grid,
         z_coord=z_coord, config=config))
@@ -523,9 +570,13 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
            if state.heat_residual is None
            else state.heat_residual.replace(data=q_new))
     _M = "barotropic_solver"
-    return state._replace(
+    state_new = state._replace(
         eta=state.eta.replace(data=cast(eta_new, _M, "storage")),
         heat_residual=res,
         u=state.u.replace(data=cast(u_new, _M, "storage")),
         v=state.v.replace(data=cast(v_new, _M, "storage")),
     )
+    if not return_transport:
+        return state_new
+    vx, vy = core.faces_to_lego(out["mfx"] / g, out["mfy"] / g)
+    return state_new, (vx, vy)

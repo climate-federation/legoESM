@@ -211,6 +211,10 @@ class OceanTendencies(NamedTuple):
     dland_mask_dt: Field
     K_v: object = None   # tracer diffusivity at interfaces [m²/s]
     A_v: object = None   # momentum viscosity at interfaces [m²/s]
+    # the part of dT_dt / dS_dt that is not transport by the resolved flow
+    # (mixing + physics), for a step that transports tracers in flux form
+    dT_source: object = None
+    dS_source: object = None
 
 
 class OceanSurfaceForcing(NamedTuple):
@@ -493,11 +497,12 @@ class OceanConfig(NamedTuple):
     barotropic_duo_nord: int = 2         # divergence-damping order (FV3 nord)
     barotropic_duo_beta: float = 0.4     # PG off-centering (FV3 beta; CUBE_PGRAD_BETA)
     barotropic_duo_d_ext: float = 0.0    # external-mode damping (FV3 d_ext)
-    # cd-grid tracer advection: add q*div_h(u) to the FCT tendency and close
-    # coastal C-faces for tracer fluxes on z*, so a uniform tracer stays uniform
-    # (flux-form horizontal + advective vertical left -q div_h u, and open
-    # coastal faces carried land tracer into wet cells).  False = old operator
-    # (uniform 35 psu drifted ~3e-2 psu in 10 x 300 s on C8).
+    # cd-grid tracer transport: heat and salt move in flux form with the
+    # volumes the free-surface solver moved (ocean.dynamics.
+    # tracer_transport_cdgrid): content conserved to round-off, a uniform
+    # tracer stays uniform.  False = old operator, neither (a 3 K wave gained
+    # 3.5e-6 of the heat in 20 x 600 s, ~50 W/m2; uniform 35 psu drifted
+    # ~3e-2 psu in 10 x 300 s on C8).
     tracer_advection_constant_preserving: bool = True
     # cd-grid horizontal tracer diffusion: C-grid compact, thickness-weighted
     # Laplacian with land/seafloor faces closed (no flux), so basins split by a
