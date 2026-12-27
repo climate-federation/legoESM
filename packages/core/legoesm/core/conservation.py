@@ -2660,7 +2660,9 @@ def voronoi_momentum_return(mass_old, mass_new, u_old, u_new, push, mesh, planet
     turn = voronoi_rotation_wind(mesh, axis).astype(acc)[:, None]
 
     def kinetic(mass):
-        return lambda u: jnp.sum(mass * kinetic_energy_cell_3d(u, mesh), axis=-1)
+        # squares in the wind's own precision, sums over the planet in fp64
+        return lambda u: jnp.sum(mass * kinetic_energy_cell_3d(
+            u.astype(u_new.dtype), mesh).astype(acc), axis=-1)
     old, new = kinetic(mass_old.astype(acc)), kinetic(mass_new.astype(acc))
     wind = u_new.astype(acc)
     missing = (column_angular_momentum(old, u_old.astype(acc), turn, speed)
@@ -2668,8 +2670,10 @@ def voronoi_momentum_return(mass_old, mass_new, u_old, u_new, push, mesh, planet
                + jnp.where(mass_new[:, 0] > 0.0, push.astype(acc), 0.0))
     # in the dtype it is stored in: only what that wind loses heats
     kept = return_angular_momentum(new, wind, turn, missing, totals).astype(u_new.dtype)
-    return kept, (kinetic_energy_cell_3d(kept.astype(acc), mesh)
-                  - kinetic_energy_cell_3d(wind, mesh))
+    # difference of squares: no cancellation in the wind's own precision
+    turned = jax.jvp(lambda u: kinetic_energy_cell_3d(u, mesh),
+                     (0.5 * (kept + u_new),), (kept - u_new,))[1]
+    return kept, turned
 
 
 def voronoi_hydrostatic_momentum_return(state_old, state_new, mesh, sigma_coord, area, dt,

@@ -1404,6 +1404,28 @@ def _axial_momentum(u_east, layer_mass, lat, area, radius,
             jnp.sum(col(jnp.ones_like(u_east), omega=0.0)))
 
 
+def _own_momentum(kinetic, wind, turn, planet):
+    """:func:`_axial_momentum` in the metric of the core's OWN kinetic energy
+    (``column_angular_momentum``): the sum an unstructured or cubed core can
+    keep.  A wind rebuilt in the cells reads its own truncation on top, 1e-5
+    (MPAS) to 1e-3 m/s (cube), which goes up and down without a trend."""
+    from legoesm.core.conservation import column_angular_momentum
+    return ((jnp.sum(column_angular_momentum(kinetic, wind, turn, planet)),),
+            jnp.sum(column_angular_momentum(
+                kinetic, jax.tree.map(jnp.zeros_like, wind), turn, 1.0)))
+
+
+def _mpas_momentum(u_edge, layer_mass, mesh):
+    """:func:`_own_momentum` of an MPAS atmosphere core."""
+    from legoesm.core.conservation import planet_rotation, voronoi_rotation_wind
+    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+    axis, omega = planet_rotation(mesh.lonEdge, mesh.latEdge, mesh.fEdge)
+    mass = layer_mass * jnp.asarray(mesh.areaCell, jnp.float64)[:, None]
+    return _own_momentum(
+        lambda u: jnp.sum(mass * kinetic_energy_cell_3d(u, mesh), axis=1), u_edge,
+        voronoi_rotation_wind(mesh, axis).astype(jnp.float64)[:, None], omega * mesh.radius)
+
+
 #: probes whose frozen mass/energy deck cannot test momentum (at rest, no mean
 #: wind, or a mountain torque): ``ic="flow"`` runs them in a wind over a
 #: surface without torque.  Every hydrostatic core then runs ONE initial
@@ -1435,9 +1457,26 @@ def probe_sw_spectral(n_steps=20, dt=600.0):
         spectral_to_grid,
         williamson_test2_spectral,
     )
-    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.core.williamson_sw_analytic import (
+        RH4_K_HZ,
+        RH4_MEAN_DEPTH_M,
+        RH4_OMEGA_WAVE_HZ,
+        rossby_haurwitz_4_geopotential,
+    )
+    from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis
     grid = create_gaussian_grid(n_max=21, run_dtype=_run_dtypes[0])
-    state = to_run_precision(williamson_test2_spectral(grid))
+    # Williamson 6 (wave 4): this core holds the steady flow of Williamson 2
+    # to the bit, which tests nothing.  Vorticity of its streamfunction (eq. 143)
+    lat, lon = (jnp.asarray(x, jnp.float64) for x in (grid.lat2d, grid.lon2d))
+    vor = (2.0 * RH4_OMEGA_WAVE_HZ - 30.0 * RH4_K_HZ * jnp.cos(lat) ** 4
+           * jnp.cos(4.0 * lon)) * jnp.sin(lat)
+    phi = rossby_haurwitz_4_geopotential(
+        lon, lat, radius=grid.radius, omega=constants.Omega,
+        gh0=constants.g * RH4_MEAN_DEPTH_M, xp=jnp)
+    state = williamson_test2_spectral(grid)
+    state = to_run_precision(state._replace(
+        vor_hat=state.vor_hat.replace(data=sh_analysis(grid, vor)),
+        phi_hat=state.phi_hat.replace(data=sh_analysis(grid, phi))))
     model = SpectralShallowWaterModel(grid, SpectralSWConfig())
     area = grid.grid_area
 
@@ -1458,7 +1497,7 @@ def probe_sw_spectral(n_steps=20, dt=600.0):
                      evolving=lambda st: (st.phi_hat, st.vor_hat, st.div_hat),
                      model=model, variant="T21",
                      state=state, diags=diags,
-                     n_steps=n_steps, dt=dt, notes="W2, T21")
+                     n_steps=n_steps, dt=dt, notes="W6 (Rossby-Haurwitz wave 4), T21")
 
 
 def probe_sw_latlon(n_steps=20, dt=300.0):
@@ -1716,11 +1755,13 @@ def probe_nh_icon(n_steps=20, dt=900.0, ic="mountain"):
         return model.compute_dry_mass(st), model.compute_total_energy(st)
 
     def momentum(st):
-        from legoesm.core.operators_icon import rbf_cell
+        from legoesm.atmosphere.dynamics.gcm.icon_nh import cell_kinetic_energy_h
+        from legoesm.core.operators_icon import rotation_wind
         g = model.grid
-        return _axial_momentum(rbf_cell(st.vn, g)[0],
-                               st.rho * model.metrics.ddqz_z_full, g.cell_lat,
-                               g.cell_area, g.radius)
+        mass = st.rho * model.metrics.ddqz_z_full * g.cell_area[:, None]
+        return _own_momentum(
+            lambda u: jnp.sum(mass * cell_kinetic_energy_h(u, g), axis=1), st.vn,
+            rotation_wind(g)[:, None], g.omega * g.radius)
 
     return integrate("nh_icon", momentum=momentum,
                      evolving=lambda st: (st.vn, st.w, st.rho, st.exner,
@@ -1804,9 +1845,7 @@ def probe_pe_mpas(n_steps=20, dt=300.0, ic="rest"):
         return jnp.sum(st.p_s.data * area) / constants.g, energy(st)
 
     def momentum(st):
-        return _axial_momentum(_mpas_u_east(st.u.data, mesh),
-                               st.p_s.data[:, None] * sigma.dsigma,
-                               mesh.latCell, area, mesh.radius)
+        return _mpas_momentum(st.u.data, st.p_s.data[:, None] * sigma.dsigma, mesh)
 
     def lid_work(before, after, dt_):
         # the sigma lid (sigma_top p_s) moves: the air above does work on it
@@ -1928,9 +1967,17 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
         delp = np.asarray(b["state"]["delp"], np.float64)[:, sl, sl, :]
         return float(np.sum(delp.sum(-1) * area)), energy(b)
 
+    from legoesm.core.fv3_dynamics import cube_rotation, ke_layer_jax, rotation_winds
+    gs = {k: jnp.stack([jnp.asarray(g[k], jnp.float64) for g in duo.grid.ctx_np["gs6"]])
+          for k in ("grid_lon", "grid_lat", "rsin2", "cosa_s", "area")}
+    axis, planet, _ = cube_rotation(duo.grid.ctx_np)
+    turn = rotation_winds(gs, axis, n=duo.grid.n, ng=duo.grid.ng)
+
     def momentum(b):
-        return _duo_momentum(duo.winds(b)[0],
-                             np.asarray(b["state"]["delp"])[:, sl, sl, :], duo)
+        mass = (b["state"]["delp"] * gs["area"][..., None])[:, sl, sl, :]
+        return _own_momentum(lambda wind: jnp.sum(mass * ke_layer_jax(
+            *wind, gs["rsin2"], gs["cosa_s"], n=duo.grid.n, ng=duo.grid.ng), axis=-1),
+            (b["state"]["u"], b["state"]["v"]), turn, planet)
 
     cfg = model.config
     variant = f"hydrostatic={cfg.hydrostatic} km={cfg.km} eta={cfg.eta} C36"
@@ -2332,10 +2379,8 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
                 energy(s))
 
     def momentum(s):
-        return _axial_momentum(
-            _mpas_u_east(s.u.data, mesh),
-            (hc.rho_ref + s.rho_prime.data) * tm.jacobian[..., None] * hc.dz,
-            mesh.latCell, mesh.areaCell, mesh.radius)
+        return _mpas_momentum(
+            s.u.data, (hc.rho_ref + s.rho_prime.data) * tm.jacobian[..., None] * hc.dz, mesh)
 
     return integrate("nh_mpas", momentum=momentum,
                      evolving=lambda st: (st.u, st.w, st.theta_prime, st.rho_prime), model=model,
