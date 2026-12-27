@@ -181,9 +181,11 @@ def test_the_water_heat_uses_the_heat_capacity_of_the_ocean_model():
     ocean configured with another c_sw must end at the same temperature."""
     from legoesm.coupler.ocean_forcing import ocean_heat_capacity
     from legoesm.ocean.physics.combined import OceanPhysicsConfig
+    from legoesm.ocean.physics.lateral_mixing.config import LateralMixingConfig
+    physics = OceanPhysicsConfig(lateral_mixing=LateralMixingConfig(scheme="none"))
     T = []
     for c in (constants.c_sw, 1.1 * constants.c_sw):
-        d, *_ = _driver("owned", c_sw=c, physics=OceanPhysicsConfig())
+        d, *_ = _driver("owned", c_sw=c, physics=physics)
         assert ocean_heat_capacity(d._ocean_model.config) == c
         forcing, _ = _weather(d)
         for k in ("seg_precip_frozen_ow", "seg_precip_frozen_ice"):
