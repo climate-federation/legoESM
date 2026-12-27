@@ -197,6 +197,8 @@ def run(a):
     cases = load_cases(a.cases/'cases.pkl')
     yml = yaml.safe_load(a.deck.read_text())
     yml['spectral'] = dict(yml['spectral'], dycore=a.dycore)
+    if a.dycore == 'speedy':
+        yml['spectral'].setdefault('speedy_time_filter', [0.06, 1.0])
     mesh = wb._init_column_mesh(2)
     _, grid, sigma, params, make_seg, _, dt = sb.build_mode_components(config(wb, a.deck), yml, column_mesh=mesh)
     assert dt == meta['dt'] and [grid.n_lat, grid.n_lon, sigma.n_levels] == meta['grid']
