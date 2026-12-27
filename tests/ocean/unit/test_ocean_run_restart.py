@@ -124,6 +124,9 @@ _SLOT_KIND = {
     # (_seed_centred_forcing_carry stores them unwrapped).
     "tau_x_prev": "array", "tau_y_prev": "array",
     "freshwater_eta_prev": "array",
+    # AB2 + conservation fixer: previous step's (heat, salt) forcing columns,
+    # stacked raw (lat, lon, 2).
+    "fixer_forcing_prev": "array",
     "psi": "array", "dpsi": "array", "dpsi_prev": "array",
     "dpsin": "array", "dpsin_prev": "array",
     "bt_hist": "tuple",
@@ -1419,7 +1422,7 @@ def test_the_rk3_after_ssh_slot_round_trips(tmp_path):
     path = tmp_path / "r.npz"
     save_run_restart(path, state, step=7, time_days=2.0, grid_type="latlon")
     got, _, meta = load_run_restart(path, _base_state()[2], grid_type="latlon")
-    assert meta["format"] == 5
+    assert meta["format"] == 6
     np.testing.assert_array_equal(np.asarray(got.eta_rk3_after.data),
                                   np.asarray(carried))
 
@@ -1433,10 +1436,32 @@ def _format_4_copy(path, tmp_path):
     payload["_format"] = _np.asarray(4)
     inventory = json.loads(str(payload["_inventory"]))
     inventory.pop("eta_rk3_after")
+    inventory.pop("fixer_forcing_prev")
     payload["_inventory"] = _np.asarray(json.dumps(inventory))
     out = tmp_path / "old.npz"
     _np.savez(out, **payload)
     return out
+
+
+def test_a_format_5_archive_loads_without_the_fixer_forcing_slot(tmp_path):
+    """A format-5 archive predates fixer_forcing_prev; it loads with the slot
+    absent (the AB2 step refuses by name if it then resumes AB2 history)."""
+    import numpy as _np
+    from legoesm.ocean.restart import load_run_restart, save_run_restart
+
+    _, _, state = _base_state()
+    path = tmp_path / "r.npz"
+    save_run_restart(path, state, step=1, time_days=0.0, grid_type="latlon")
+    with _np.load(path, allow_pickle=False) as f:
+        payload = {k: f[k] for k in f.files}
+    payload["_format"] = _np.asarray(5)
+    inventory = json.loads(str(payload["_inventory"]))
+    inventory.pop("fixer_forcing_prev")
+    payload["_inventory"] = _np.asarray(json.dumps(inventory))
+    old = tmp_path / "v5.npz"
+    _np.savez(old, **payload)
+    got, _, meta = load_run_restart(old, _base_state()[2], grid_type="latlon")
+    assert meta["format"] == 5 and got.fixer_forcing_prev is None
 
 
 def test_a_pre_format_5_archive_still_loads_for_a_run_that_never_reads_it(
