@@ -173,7 +173,7 @@ def detect_devices() -> HardwareConfig:
     # detection, before jax.devices() is called.  After PJRT init,
     # mutating XLA_FLAGS is silently ineffective on most JAX versions.
     try:
-        from legoesm.runtime.backend import (
+        from legoesm.core.backend import (
             detect_backend_pre_init,
             detect_gpu_vendor_pre_init,
             NVIDIA_GPU_XLA_FLAGS,

@@ -294,7 +294,7 @@ def test_spmd_train_step_n_accum_catches_sum_overflow():
 def test_conservation_accumulator_preserves_float64_for_cpu_ref_on_no_f64_default():
     """CPU-committed 64-bit arrays keep float64 accumulator even if default backend is MPS/TPU."""
     cpu_c128 = jax.device_put(jnp.zeros((4,), dtype=jnp.complex128), jax.devices("cpu")[0])
-    with mock.patch("legoesm.runtime.backend.supports_float64", side_effect=lambda b=None: b == "cpu"):
+    with mock.patch("legoesm.core.backend.supports_float64", side_effect=lambda b=None: b == "cpu"):
         assert conservation_accumulator(cpu_c128) == jnp.float64
         # Traced complex128 array inside jit also preserves float64 accumulator.
         traced_dt = jax.jit(lambda x: jnp.zeros((), dtype=conservation_accumulator(x)))(cpu_c128).dtype

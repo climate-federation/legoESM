@@ -120,7 +120,7 @@ def prepare_sharded_regrid_weights_2d(
         )
     from jax.sharding import NamedSharding, PartitionSpec as P
     from legoesm.parallel.geometry_consistency import addressable_shard_put
-    from legoesm.runtime.backend import supports_float64
+    from legoesm.core.backend import supports_float64
 
     lat_ax, lon_ax = mesh.axis_names
     p_lat, p_lon = int(mesh.devices.shape[0]), int(mesh.devices.shape[1])

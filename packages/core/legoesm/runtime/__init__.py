@@ -30,7 +30,7 @@ from legoesm.runtime.config import (       # noqa: F401
     get_runtime_config,
 )
 
-from legoesm.runtime.backend import (      # noqa: F401
+from legoesm.core.backend import (      # noqa: F401
     get_backend,
     supports_float64,
     enable_x64,
