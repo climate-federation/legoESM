@@ -632,20 +632,26 @@ def diffused_heat(theta_v, exner, rho, kh_e, grid, m, cfg: ICONNHConfig):
     if cfg.apply_zdiffusion_t:
         # Cell c mixes with neighbour j at its own height, between the levels
         # lo and lo + 1; half of it, for the neighbour does the same with c.
+        # Two exchanges, each with the harmonic mean of its two capacities.
         nb = grid.c2e2c
         cell, side = jnp.arange(nb.shape[0])[:, None, None], jnp.arange(3)[None, :, None]
         steep = m.zd_diffcoef != 0.0
         lo = m.zd_vertidx
         hi = jnp.minimum(jnp.where(steep[:, None], lo + 1, lo), m.nlev - 1)
         f_lo = m.zd_intcoef
-        beyond = f_lo * theta_v[nb[:, :, None], lo] + (1.0 - f_lo) * theta_v[nb[:, :, None], hi]
-        got = (0.5 * m.zd_diffcoef * area * cap)[:, None] * grid.geofac_n2s[:, 1:, None] * (
-            beyond - theta_v[:, None]) * steep[:, None]
-        got = got * _col(grid.cell_area, got)                # [J]
-        given = jnp.zeros_like(got).at[cell, side, lo].add(f_lo * got).at[
-            cell, side, hi].add((1.0 - f_lo) * got)
-        looks_back = (nb[nb] == cell).astype(got.dtype)      # (nC, 3, 3)
-        gain = gain + (jnp.sum(got, axis=1) - jnp.einsum(
+        rate = (0.5 * m.zd_diffcoef * area)[:, None] * grid.geofac_n2s[:, 1:, None] * (
+            steep[:, None])
+        own = (area * cap)[:, None]                          # [J/K]
+
+        def exchange(level, share):
+            other = (area * cap)[nb[:, :, None], level]
+            return share * rate * 2.0 * own * other / (own + other) * (
+                theta_v[nb[:, :, None], level] - theta_v[:, None])           # [J]
+        from_lo, from_hi = exchange(lo, f_lo), exchange(hi, 1.0 - f_lo)
+        given = jnp.zeros_like(from_lo).at[cell, side, lo].add(from_lo).at[
+            cell, side, hi].add(from_hi)
+        looks_back = (nb[nb] == cell).astype(given.dtype)    # (nC, 3, 3)
+        gain = gain + (jnp.sum(from_lo + from_hi, axis=1) - jnp.einsum(
             "cjs,cjsk->ck", looks_back, given[nb])) / area
     return gain / (rho * m.ddqz_z_full)
 

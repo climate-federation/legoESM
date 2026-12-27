@@ -320,10 +320,11 @@ def test_every_step_conserves_total_energy(setup):
 
     def run(cfg, s):
         model = nh.ICONNonhydrostaticModel(g, m, cfg)
-        e0 = float(model.compute_total_energy(s))
+        e0, worst = float(model.compute_total_energy(s)), 0.0
         for _ in range(3):
             s = model.step(s, 900.0)
-        return s, abs(float(model.compute_total_energy(s)) / e0 - 1.0)
+            worst = max(worst, abs(float(model.compute_total_energy(s)) / e0 - 1.0))
+        return s, worst
     (closed, drift), (icon, open_drift) = run(nh.ICONNHConfig(), st), run(ref, st)
     assert drift < 5e-15
     assert open_drift > 1e-8
@@ -341,6 +342,23 @@ def test_every_step_conserves_total_energy(setup):
     assert diffuse(ref) > 1e-10
     with pytest.raises(ValueError, match="rho"):
         nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, nh.ICONNHConfig())
+
+
+def test_diffusion_does_not_drain_a_thin_cell(setup):
+    """An exchange takes the harmonic mean of the two heat capacities: a cell
+    a million times lighter than its neighbours ends between their
+    temperatures, on the z-level mixing of steep slopes too."""
+    g, _, m = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    c, k = np.argwhere(np.asarray(m.zd_diffcoef) > 0.0)[0]
+    donor = int(g.c2e2c[c, 0])
+    level = int(m.zd_vertidx[c, 0, k])
+    rho = st.rho.at[donor, level].multiply(1e-6)
+    _, _, th, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
+                                     nh.ICONNHConfig(), rho)
+    near = np.asarray(st.theta_v)[np.append(np.asarray(g.c2e2c[donor]), donor)]
+    got = float(th[donor, level])
+    assert near.min() < got < near.max(), (near.min(), got, near.max())
 
 
 def test_dcmip31_background_is_constant_n_from_the_specified_surface_temperature():
