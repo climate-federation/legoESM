@@ -36,6 +36,7 @@ staggering) is preserved. No public helper here returns a bare array.
 from __future__ import annotations
 
 import functools
+import math
 
 import jax
 import jax.numpy as jnp
@@ -50,6 +51,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     interface_mean,
     semi_implicit_acoustic_column_kernel,
 )
+from legoesm.atmosphere.dynamics.shared.cfl_diagnostic import acoustic_substep_courant
 from legoesm.core.sponge import sponge_profile, w_sponge_rate, w_sponge_step
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2 as _lasd_cs2
@@ -2724,7 +2726,10 @@ def plane_acoustic_substeps(
          ``semi_implicit_acoustic=True``, explicit forward-backward
          (Klemp-Wilhelmson 1978; CM1 ``psolver=2``) with ``False``. The
          explicit leg's stability bound is the COMBINED substep Courant number
-         ``c_s dt_s sqrt(dx^-2 + dy^-2 + dz^-2) < 1``.
+         ``c_s dt_s sqrt(dx^-2 + dy^-2 + dz^-2) sqrt(1 + 2 beta) < 1``, the
+         implicit one's the same without ``dz``
+         (:func:`~legoesm.atmosphere.dynamics.shared.cfl_diagnostic.acoustic_substep_courant`;
+         ``step`` warns above it).
       4. rho' backward with the divergence of the new winds' mass flux.
       5. rho*theta backward with that same mass flux, so ``sum(rho theta)``
          changes only by rounding and a uniform theta stays uniform.
@@ -3400,6 +3405,7 @@ class PlaneCompressibleEulerModel:
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config
+        self._sound_dt_checked: float | None = None
         self._target_mass: jax.Array | None = None
         # Eagerly precomputed state-independent mass integral
         # sum(rho_ref * J * area_T * dz). Computed HERE (outside any
@@ -3456,6 +3462,27 @@ class PlaneCompressibleEulerModel:
             self._cache_target_anomaly(
                 _to_fp64(state) if self.config.mixed_precision else state)
 
+    def _warn_unstable_sound_step(self, dt) -> None:
+        """Warn, once per ``dt``, when a sound substep is above its limit."""
+        if isinstance(dt, jax.core.Tracer) or dt == self._sound_dt_checked:
+            return
+        self._sound_dt_checked = dt
+        cfg = self.config
+        with jax.ensure_compile_time_eval():
+            courant = acoustic_substep_courant(
+                self.height_coord, self.grid, dt, cfg.n_acoustic_substeps,
+                horizontal=cfg.substep_horizontal_acoustic,
+                vertical=not cfg.semi_implicit_acoustic,
+                off_centering=cfg.acoustic_off_centering)
+        if not isinstance(courant, jax.core.Tracer) and float(courant) > 1.0:
+            import warnings
+            warnings.warn(
+                f"sound Courant number {float(courant):.2f} > 1 at dt={dt} s with "
+                f"n_acoustic_substeps={cfg.n_acoustic_substeps}: the step is "
+                f"unstable; take dt <= {float(dt) / float(courant):.3g} s or at "
+                f"least {math.ceil(cfg.n_acoustic_substeps * float(courant))} "
+                "substeps.", RuntimeWarning, stacklevel=3)
+
     def _cache_target_anomaly(self, state) -> None:
         """Cache the anchor's rho' integral next to the total it belongs to.
 
@@ -3491,7 +3518,8 @@ class PlaneCompressibleEulerModel:
     ) -> PlaneNonHydrostaticState:
         """Advance the dycore by ``dt`` seconds.
 
-        Calls the shared SSP-RK3 split-explicit driver under the hood.
+        Calls the shared split-explicit driver (``config.outer_integrator``)
+        under the hood.  Warns when the sound substep is too long.
 
         Parameters
         ----------
@@ -3509,12 +3537,13 @@ class PlaneCompressibleEulerModel:
         Returns
         -------
         PlaneNonHydrostaticState
-            State after one full SSP-RK3 step with acoustic substeps.
+            State after one full step with acoustic substeps.
         """
         # NH plane does not thread a PhysicsState carry — refuse a stateful
         # make_physics fn rather than silently reseed (#405/#413).
         refuse_unthreaded_stateful_physics(
             physics_fn, None, where="NH plane step()")
+        self._warn_unstable_sound_step(dt)
         mass_state = _to_fp64(state) if self.config.mixed_precision else state
         if self.config.fix_mass and self.config.anchor_mass_to_initial:
             if self._target_mass is None:
@@ -3576,6 +3605,7 @@ class PlaneCompressibleEulerModel:
             # gives ~14x faster per-step on small grids. The standard
             # step() honours substep_horizontal_acoustic.
             return self.step(state_local, dt)
+        self._warn_unstable_sound_step(dt)
 
         # With the full Skamarock-Klemp split every acoustic substep exchanges
         # (θ', ρ') + the mass fluxes (two packed rounds/substep) and the halo

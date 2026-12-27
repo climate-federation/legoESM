@@ -84,6 +84,25 @@ def acoustic_courant_horizontal(
     return c_sound * (dt / float(n_acoustic_substeps)) / dx_min
 
 
+def acoustic_substep_courant(
+    height_coord, grid, dt: float, n_acoustic_substeps: int, *,
+    horizontal: bool, vertical: bool, off_centering: float = 0.0,
+) -> jax.Array:
+    """Courant number of the forward-backward sound step on a C-grid, stable
+    up to 1: ``c_s (dt/n) sqrt(sum 1/d^2) sqrt(1 + 2 beta)`` over the
+    directions taken explicitly.  A pressure off-centred by ``beta`` shortens
+    the stable step: ``(c_s dt_s K)^2 <= 4 / (1 + 2 beta)``.  Uses the upper
+    bound of the sound speed, so it warns early, never late."""
+    inverse_square = 0.0
+    if horizontal:
+        inverse_square = 1.0 / grid.dx ** 2 + 1.0 / grid.dy ** 2
+    if vertical:
+        inverse_square = inverse_square + 1.0 / jnp.min(height_coord.dz) ** 2
+    return (column_sound_speed_upper_bound(height_coord)
+            * (dt / float(n_acoustic_substeps))
+            * jnp.sqrt(inverse_square * (1.0 + 2.0 * off_centering)))
+
+
 def compute_courant_numbers_plane(
     state, height_coord, grid, dt: float,
     n_acoustic_substeps: int = 1,

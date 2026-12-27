@@ -9,6 +9,8 @@ reproduce the call without one. Multi-rank correctness is covered by
 
 from __future__ import annotations
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -17,6 +19,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig,
 )
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
+    PlaneCompressibleEulerModel,
     make_flat_plane_terrain_metric,
     make_rest_state,
     plane_acoustic_substeps,
@@ -169,7 +172,8 @@ def test_full_split_explicit_vertical_uses_explicit_column_kernel():
     np.testing.assert_array_equal(np.asarray(out.w.data), np.asarray(w))
     np.testing.assert_allclose(np.asarray(out.rho_prime.data),
                                np.asarray(rho), rtol=0, atol=1e-16)
-    # theta rides that mass flux: rho theta in flux form, centred faces
+    # theta rides that mass flux: rho theta in flux form, centred faces, plus
+    # the heat of the substep's own energy error, second order in dt (4e-8)
     rho_old = np.asarray(hc.rho_ref + state.rho_prime.data)
     th_old = np.asarray(hc.theta_ref + state.theta_prime.data)
     flux = np.zeros(w.shape)
@@ -180,15 +184,15 @@ def test_full_split_explicit_vertical_uses_explicit_column_kernel():
         flux[..., :-1] - flux[..., 1:]) / np.asarray(hc.dz)
     np.testing.assert_allclose(
         np.asarray(out.theta_prime.data + hc.theta_ref),
-        rho_th / np.asarray(hc.rho_ref + rho), rtol=1e-14, atol=0)
+        rho_th / np.asarray(hc.rho_ref + rho), rtol=1e-7, atol=0)
     assert float(jnp.max(jnp.abs(out.u.data))) == 0.0
 
 
 def test_full_split_explicit_horizontal_legs_manufactured():
     """One explicit full-split substep on a 3-D non-uniform state, checked
-    against independently written C-grid stencils: u, v forward by
-    -c_p theta_face d(pi')/dx with substep-start state, theta_face = mean
-    (rho theta) / mean(rho); rho' = vertical
+    against independently written C-grid stencils: u, v forward by the
+    pressure difference over the face density, -(dp/dx) / mean(rho), with the
+    substep-start state; rho' = vertical
     kernel result - dt * div(rho_face u_new) (explicit np.roll indexing,
     x-face i between cells i-1 and i); returned mass fluxes are the
     dt-weighted face fluxes that close that rho' increment exactly."""
@@ -202,19 +206,16 @@ def test_full_split_explicit_horizontal_legs_manufactured():
     dt_s = 0.3
     out, (fx, fy, push_x, push_y) = plane_acoustic_substeps(
         state, dt_s, 1, hc, tm, cfg, grid, return_mass_flux=True)
-    th = np.asarray(hc.theta_ref + state.theta_prime.data)
     rho = np.asarray(hc.rho_ref + state.rho_prime.data)
-    pi = np.asarray(compute_exner_perturbation(
+    pi = np.asarray(hc.exner_ref + compute_exner_perturbation(
         state.rho_prime.data, state.theta_prime.data, hc))
+    p = constants.p_ref * pi ** (constants.c_pd / constants.R_d)
     dx, dy = float(grid.dx), float(grid.dy)
-    cp = constants.c_pd
     xm = lambda a: np.roll(a, 1, axis=1)  # noqa: E731  cell i-1
     ym = lambda a: np.roll(a, 1, axis=0)  # noqa: E731  cell j-1
-    m = rho * th
-    u_new = np.asarray(state.u.data) - dt_s * cp * (m + xm(m)) / (
-        rho + xm(rho)) * (pi - xm(pi)) / dx
-    v_new = np.asarray(state.v.data) - dt_s * cp * (m + ym(m)) / (
-        rho + ym(rho)) * (        pi - ym(pi)) / dy
+    want_x, want_y = -dt_s * (p - xm(p)) / dx, -dt_s * (p - ym(p)) / dy
+    u_new = np.asarray(state.u.data) + want_x / (0.5 * (rho + xm(rho)))
+    v_new = np.asarray(state.v.data) + want_y / (0.5 * (rho + ym(rho)))
     np.testing.assert_allclose(np.asarray(out.u.data), u_new, rtol=0, atol=1e-12)
     np.testing.assert_allclose(np.asarray(out.v.data), v_new, rtol=0, atol=1e-12)
     Fx = 0.5 * (rho + xm(rho)) * u_new
@@ -227,19 +228,14 @@ def test_full_split_explicit_horizontal_legs_manufactured():
     np.testing.assert_allclose(np.asarray(out.rho_prime.data),
                                np.asarray(rho_vert) - dt_s * div,
                                rtol=0, atol=1e-15)
-    np.testing.assert_allclose(np.asarray(fx), dt_s * Fx, rtol=1e-12, atol=0)
-    np.testing.assert_allclose(np.asarray(fy), dt_s * Fy, rtol=1e-12, atol=0)
+    np.testing.assert_allclose(np.asarray(fx), dt_s * Fx, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(np.asarray(fy), dt_s * Fy, rtol=1e-12, atol=1e-13)
     assert float(np.max(np.abs(div))) > 0.0
-    # The pressure push is -dp/dx (dp = c_p rho theta dpi) and moves no net
-    # momentum: its sum is the chord error of dp, (dpi/pi)^2 of its size.
-    for push, up in ((push_x, xm), (push_y, ym)):
+    # The pressure push is that difference: it moves no net momentum.
+    for push, want in ((push_x, want_x), (push_y, want_y)):
         push = np.asarray(push)
-        p = constants.p_ref * np.asarray(
-            hc.exner_ref + pi) ** (constants.c_pd / constants.R_d)
-        want = -dt_s * (p - up(p)) / (dx if up is xm else dy)
-        np.testing.assert_allclose(push, want, rtol=1e-4,
-                                   atol=1e-6 * np.abs(want).max())
-        assert abs(push.sum()) < 1e-6 * np.abs(push).sum()
+        np.testing.assert_allclose(push, want, rtol=0, atol=1e-10 * np.abs(want).max())
+        assert abs(push.sum()) < 1e-10 * np.abs(push).sum()
 
 
 @pytest.mark.parametrize("semi_implicit", [True, False])
@@ -283,3 +279,36 @@ def test_off_centering_damps_sound_and_returns_the_heat(semi_implicit):
     assert abs(damped[1] - free[1]) < 0.02 * lost
     np.testing.assert_allclose(damped[2], free[2], rtol=1e-14)
     assert abs(damped[3]) < 1e-12
+
+
+@pytest.mark.parametrize("semi_implicit,beta", [
+    (True, 0.0), (True, 0.3), (False, 0.0), (False, 0.3)])
+def test_sound_step_limit_is_where_the_step_blows_up(semi_implicit, beta):
+    """:func:`acoustic_substep_courant` = 1 separates growth from decay of the
+    grid-scale sound wave, off-centred or not; ``step`` warns above it."""
+    from legoesm.atmosphere.dynamics.shared.cfl_diagnostic import (
+        acoustic_substep_courant,
+    )
+    grid, hc, tm, cfg, _, _ = _setup(semi_implicit=semi_implicit)
+    cfg = cfg._replace(acoustic_off_centering=beta, sponge_coeff=0.0)
+    calm = make_rest_state(grid, hc, dtype=jnp.float64)
+    noise = jnp.asarray(np.random.default_rng(0).standard_normal(
+        calm.rho_prime.data.shape))
+    start = calm._replace(rho_prime=calm.rho_prime.replace(data=1e-9 * noise))
+    unit = float(acoustic_substep_courant(
+        hc, grid, 1.0, 1, horizontal=True, vertical=not semi_implicit,
+        off_centering=beta))
+
+    def growth(courant):
+        s = plane_acoustic_substeps(start, courant / unit, 300, hc, tm, cfg, grid)
+        return float(jnp.max(jnp.abs(s.rho_prime.data))) / 1e-9
+    assert growth(0.97) < 50.0
+    assert not growth(1.12) < 1e6       # NaN counts as growth
+
+    model = PlaneCompressibleEulerModel(grid, hc, tm, cfg)
+    n = cfg.n_acoustic_substeps
+    with pytest.warns(RuntimeWarning, match="sound Courant number"):
+        model.step(calm, 1.05 * n / unit)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        model.step(calm, 0.95 * n / unit)
