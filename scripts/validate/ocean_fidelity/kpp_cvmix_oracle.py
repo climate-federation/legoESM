@@ -5,11 +5,11 @@
    default settings in both structures, (b) the port's cvmix structure at its hard limits and (c) the
    original CVMix Fortran (``kpp_cvmix_driver.F90``).  The oracle inputs (surface-layer contrasts, N) are
    built here from the MOM6 definition with an explicit overlap matrix, not with the port's code.
-   Arm (b) is the instrument check: it must reproduce CVMix before the other arms are quoted.
+   Arm (b) is the instrument check: the script stops unless it reproduces CVMix (``HARD_*`` below).
 2. Column runs.  The same columns are integrated ``--days`` days with each structure and nothing else
    changed (KPP + penetrating shortwave + surface fluxes + implicit vertical diffusion; no advection, so
    only the paired difference between the arms is a KPP signal; ORAS5 at the end date is a rough reference).
-   The heat and salt budget of each run is checked.
+   The script stops if the heat or salt budget of a run does not close.
 
 ERA5 fluxes are positive downward.  The kernel only has the surface buoyancy flux (shortwave counted at the
 surface), so CVMix gets the same value.  Build the driver from the pinned CVMix commit, e.g.
@@ -48,6 +48,10 @@ HARD = CVMIX._replace(crossing_sharpness=1e12, bl_min_depth_width_frac=0.0, min_
                       mo_limit_width_m=0.0, mo_stable_width_bf=0.0)
 ARMS = {"legacy": LEGACY, "cvmix": CVMIX, "cvmix_hard": HARD}
 BANDS = {"Southern Ocean (<35S)": (-90, -35), "tropics (20S-20N)": (-20, 20), "all": (-90, 90)}
+# Instrument gates.  The port's rounded LMD94 constants (c_s = 98.96, not 24 sqrt(17)) change V_t^2 by 3e-5, so
+# the hard limit is not exact to round-off, and a column whose Ri sits that close to Ri_c can cross one level apart.
+HARD_REL, HARD_SHARE = 1e-4, 0.999
+HEAT_TOL_W_M2, SALT_TOL_REL = 1e-6, 1e-12
 RHO0, G, CP = constants.rho_ocean, constants.g, constants.c_sw
 SECONDS_PER_DAY = 86400.0
 ERA5 = {n: i for i, n in enumerate(("u10", "v10", "t2m", "d2m", "msl", "sp", "ssrd", "strd", "tp", "sf",
@@ -90,10 +94,18 @@ def run_driver(driver, tmp, dz, ustar, bf_stable, db, dv2, n_iface):
     return np.maximum(h, dz[0])
 
 
+def hard_limit_share(h_port, h_cvmix):
+    """Share of columns where the port's hard limit gives the CVMix depth; stops below the gate."""
+    share = float(np.mean(np.abs(h_port / h_cvmix - 1) <= HARD_REL))
+    if share < HARD_SHARE:
+        raise SystemExit(f"only {share:.4%} of the hard-limit depths match CVMix to {HARD_REL}")
+    return share
+
+
 def load_day(args, day):
     o = np.load(args.oras5 / f"{day}.npy", mmap_mode="r")
     f = np.load(args.era5 / f"{day}.npy", mmap_mode="r")
-    nz = o.shape[0] // 4                                    # T, S, u, v at nz levels + 4 surface fields
+    nz = (o.shape[0] - 4) // 4                              # T, S, u, v at nz levels + 4 surface fields
     q = {k: np.asarray(o[i * nz:i * nz + args.nlev], np.float64) for i, k in enumerate("TSuv")}
     q["ice"], q["mlotst"] = np.asarray(o[4 * nz + 2], np.float64), np.asarray(o[4 * nz + 1], np.float64)
     flux = {k: np.asarray(f[i], np.float64) for k, i in ERA5.items()}
@@ -207,6 +219,7 @@ def main(argv=None):
         add("h_oracle", h[:, 0])
         add("h_oracle_no_mo", h[:, 1])
         add("bf", f["B_f"])
+        hard_limit_share(keep["h_cvmix_hard"][-1], h[:, 0])
         # --- paired column runs: half a day of day 0 forcing, full days, half a day of the last one
         fcor = 2 * constants.Omega * jnp.sin(jnp.radians(jnp.asarray(lat_g[sel])))
         d0 = dt_.date.fromisoformat(day)
@@ -225,13 +238,18 @@ def main(argv=None):
                                 fcor, u, v)
                 heat, salt = heat + n_st * a.dt * g["q_net"], salt + a.dt * QS.sum(0)
             assert all(bool(jnp.isfinite(x).all()) for x in s), (day, name, "non-finite")
-            add(f"heat_residual_{name}", (RHO0 * CP * (s[0] - T) @ dz - heat) / (a.days * SECONDS_PER_DAY))
-            add(f"salt_residual_{name}", ((s[1] - S) @ dz - salt) / jnp.sum(S * dz, 1))
+            res_h = (RHO0 * CP * (s[0] - T) @ dz - heat) / (a.days * SECONDS_PER_DAY)
+            res_s = ((s[1] - S) @ dz - salt) / jnp.sum(S * dz, 1)
+            if not (jnp.abs(res_h).max() <= HEAT_TOL_W_M2 and jnp.abs(res_s).max() <= SALT_TOL_REL):
+                raise SystemExit(f"{day} {name}: budget open, heat {jnp.abs(res_h).max()} W/m2, "
+                                 f"salt {jnp.abs(res_s).max()} relative")
+            add(f"heat_residual_{name}", res_h), add(f"salt_residual_{name}", res_s)
             add(f"mld_{name}", mld(s[0], s[1])), add(f"sst_{name}", s[0][:, 0])
         print(day, int(sel.sum()), "columns done", flush=True)
 
     k = {n: np.concatenate(v) for n, v in keep.items()}
     lat, ho = k["lat"], k["h_oracle"]
+    res["depth"]["hard_limit_share_within_1e-4"] = hard_limit_share(k["h_cvmix_hard"], ho)
     for name in ARMS:
         res["depth"][name] = {"rel_percent": by_band(100 * (k[f"h_{name}"] / ho - 1), lat),
                               "abs_m": by_band(k[f"h_{name}"] - ho, lat)}

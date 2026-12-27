@@ -57,3 +57,20 @@ def test_oracle_inputs_match_the_port(mod):
 def test_stats_weighted_quantile(mod):
     s = mod.stats(np.array([3.0, 1.0, 2.0]), np.array([1.0, 1.0, 8.0]))
     assert s["median"] == pytest.approx(2.0) and s["mean"] == pytest.approx(2.0) and s["n"] == 3
+
+
+def test_hard_limit_gate(mod):
+    h = np.linspace(5.0, 100.0, 2000)
+    assert mod.hard_limit_share(h * (1 + 1e-5), h) == 1.0
+    with pytest.raises(SystemExit, match="hard-limit"):
+        mod.hard_limit_share(2 * h, h)
+
+
+def test_load_day_channel_order(mod, tmp_path):
+    from types import SimpleNamespace
+
+    planes = np.arange(4 * 75 + 4, dtype=np.float32)[:, None, None] * np.ones((1, 2, 3), np.float32)
+    np.save(tmp_path / "2019-01-15.npy", planes)
+    q, fl = mod.load_day(SimpleNamespace(oras5=tmp_path, era5=tmp_path, nlev=46), "2019-01-15")
+    assert [q[k][0, 0, 0] for k in "TSuv"] == [0, 75, 150, 225]
+    assert q["ice"][0, 0] == 302 and q["mlotst"][0, 0] == 301 and fl["ssr"][0, 0] == 12
