@@ -1127,6 +1127,8 @@ def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
         _agree_ocean_spmd_call(
             mesh, state, (freshwater, surface_forcing, sponge, t_seconds),
             where="make_sharded_ocean_step.step", aux=aux)
+        # ``dt`` is traced below, where the model's own check is silent.
+        model._check_coriolis_dt(model.config, dt)
         # store_mass_flux (#1442, codex RED 3): ``out_specs=in_spec`` is derived
         # from the INPUT state, so a step that ADDS mass_flux_u/v leaves has no
         # spec for them.  Seed them here -- BEFORE ``in_spec`` -- through the
@@ -1355,6 +1357,7 @@ def make_sharded_ocean_segment(
             aux=None,
         ):
             _require_tide_clock(t_seconds)
+            model._check_coriolis_dt(model.config, dt)
             state = seed_mass_flux_carry(
                 state, getattr(model.config, "store_mass_flux", False)
             )
@@ -1424,6 +1427,7 @@ def make_sharded_ocean_segment(
         forcing = (freshwater, surface_forcing, sponge, t_seconds)
         # After the multi-host agreement, so every rank raises together.
         _require_tide_clock(t_seconds)
+        model._check_coriolis_dt(model.config, dt)
         state = seed_mass_flux_carry(
             state, getattr(model.config, "store_mass_flux", False)
         )

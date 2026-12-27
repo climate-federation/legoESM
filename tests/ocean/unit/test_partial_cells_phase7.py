@@ -161,6 +161,7 @@ class TestHallbergAdcroftColumnSumIdentity:
             u_star, v_star, dt, grid, z_coord, cfg,
             state.u_mask.data, state.v_mask.data, state.land_mask.data,
             state.eta.data, state.H_bathy.data,
+            u_old=state.u.data, v_old=state.v.data,
         )
         u_star = u_star.at[:, -1].set(u_star[:, 0])
         state_mid = state._replace(
