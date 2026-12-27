@@ -91,12 +91,12 @@ def read_cam_history(paths):
                 raise ValueError(f"{path}: expected the mean of month {i + 1} of {year}, found {t.size} records "
                                  f"around {mid}")
 
-            def get(v):
-                x = d[v][0]
+            def get(v, at=0):
+                x = d[v][at]
                 if np.ma.is_masked(x):
                     raise ValueError(f"{path}: {v} has {np.ma.count_masked(x)} missing values")
                 return np.asarray(x, np.float64)
-            grid = [np.asarray(d[v][:], np.float64) for v in ("lat", "lon", "hyam", "hybm")] + [float(d["P0"][...])]
+            grid = [get(v, ...) for v in ("lat", "lon", "hyam", "hybm", "P0")]
             first = grid if first is None else first
             if not all(np.array_equal(x, y) for x, y in zip(grid, first)):
                 raise ValueError(f"{path}: grid or hybrid coefficients differ from {paths[0]}")

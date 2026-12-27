@@ -439,6 +439,7 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
             d[v][:] = keep
     refused("lon", lambda x: x[::-1], "grid")
     refused("dst_c3_num", lambda x: np.ma.masked_equal(np.arange(x.size).reshape(x.shape), 0), "missing")
+    refused("hybm", lambda x: np.ma.masked_equal(x, x[0]), "missing")
     refused("time_bnds", lambda x: x + 365.0, "1979")
     BLD.read_cam_history(paths)
 
