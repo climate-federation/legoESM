@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from legoesm.atmosphere.physics.turbulence.myj_wrf import MYJConfig
 
-from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
+from legoesm.core.bulk_flux import (CICE_NEUTRAL_WIDTH, GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
                                       NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH)
 
@@ -142,6 +142,7 @@ __param_spec__ = {
             "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
             "gfs_unstable_join_width": "numerics: RULE 5 width of the GFS unstable smooth join at zeta = -0.5 (0 = exact step)",
             "cam_dew_limiter_rel_width": "numerics: RULE 5 band of the CAM qneg4 dew limit, a fraction of |limit| (0 = CAM's hard max)",
+            "cice_neutral_width": "numerics: RULE 5 half-width in zeta of CICE's stable/unstable switch at neutral (0 = the source's hard switch)",
             # gustiness_w_zi is no longer spec-eligible: annotated
             # ``float | None`` (None = scheme-native default), and a
             # scheme-enable / BL-depth convention was never trainable anyway.
@@ -384,12 +385,18 @@ class SurfaceLayerConfig(NamedTuple):
     # Set by ExperimentConfig.sea_ice_tile_law.  Appended last.
     # ice_most: candidate fixed-roughness MOST/SHEBA with ice saturation
     # and L_s(T). Awaiting observed-exchange validation before adoption.
+    # cice: CESM2's own sea-ice law (CICE 5 atmo_boundary_layer, highfreq),
+    # core.bulk_flux.compute_sam_oceflx_fluxes(variant="cice"), with our
+    # saturation over ice; the CAM6-like deck's choice.
     sea_ice_tile_law: str = "ocean"
     # CAM6 qneg4 dew limiter (physics/turbulence/dew_limiter.py): a downward
     # surface water flux may not take the lowest layer below qmin in one step.
     # Off here; the driver sets it (ExperimentConfig.cam_dew_limiter).
     cam_dew_limiter: bool = False
     cam_dew_limiter_rel_width: float = 0.01
+    # sea_ice_tile_law="cice": half-width in zeta of the blend across neutral
+    # (RULE 5; 0 = CICE's hard switch, a 0.025 jump in psi).
+    cice_neutral_width: float = CICE_NEUTRAL_WIDTH
 
 
 class SmagorinskyConfig(NamedTuple):

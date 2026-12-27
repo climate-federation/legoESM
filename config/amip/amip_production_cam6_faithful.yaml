@@ -231,6 +231,12 @@ cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 
 land_canopy_snow_masking: true         # trees hide the snow on the ground
 land_canopy_snow: true                 # snow held on leaves and branches brightens them
 land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
+# ---- sea ice (CICE 5) ---------------------------------------------------------
+# Air-ice fluxes by CESM2's own ice law: one roughness of 0.5 mm, saturation over
+# ice, heat of sublimation.  Without this line the open-sea law runs on the ice
+# skin and gives half of the original's evaporation from Arctic sea ice in July
+# (4.5 against 9.5 W/m2 for the same air and skin).
+sea_ice_tile_law: cice
 # ---- ice sheets (CLM5) --------------------------------------------------------
 # CLM5 has a snow and firn pack there.  Without this line the ice sheets take up
 # and release heat like deep ice: under the original's skin temperature of 1979

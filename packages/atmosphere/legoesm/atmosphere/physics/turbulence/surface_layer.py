@@ -31,8 +31,9 @@ from legoesm.core.bulk_flux import (
 
 # Bulk schemes that solve a stability-dependent surface layer (and therefore
 # honour the ``z_ref_model_level`` height correction); the constant-coefficient
-# path ignores z_ref.
-_STABILITY_SCHEMES = ("most", "coare3", "large_yeager", "large_yeager_cesm")
+# path ignores z_ref.  "cice" is the sea-ice tile's law only: not one of the
+# shared ``_VALID_BULK_SCHEMES``, so every other dispatcher refuses it.
+_STABILITY_SCHEMES = ("most", "coare3", "large_yeager", "large_yeager_cesm", "cice")
 
 
 __physics_contract__ = {
@@ -213,7 +214,8 @@ def compute_surface_fluxes(
         velocities [m/s] and momentum roughness [m] from the surface solve.
         Prescribed fluxes leave these native exchange velocities intact.
     """
-    validate_bulk_scheme(config.bulk_scheme)
+    if config.bulk_scheme != "cice":
+        validate_bulk_scheme(config.bulk_scheme)
     if return_wind_speed and (config.prescribed_tau_x_pa is not None
                               or config.prescribed_tau_y_pa is not None):
         raise ValueError(
@@ -229,16 +231,19 @@ def compute_surface_fluxes(
     # uses the local roughness ``config.z0`` via the neutral log law and the
     # selectable ``stability_scheme`` stable branch; without this it would fall
     # through to the constant-Cd path and silently ignore z0 and stability.
-    if config.bulk_scheme == "large_yeager_cesm":
-        # CESM/CIME ``shr_flux_atmOcn`` (CAM6 coupler air-sea law): its own
-        # fixed-iteration solver, not the generic MOST loop.  ``T`` is the
-        # lane's lowest-level temperature (potential-temperature corrected by
-        # the caller when ``z_ref_model_level`` is on), as for the other schemes.
+    if config.bulk_scheme in ("large_yeager_cesm", "cice"):
+        # CESM/CIME ``shr_flux_atmOcn`` (CAM6 coupler air-sea law), or CICE's
+        # law on the sea-ice tile: a fixed-iteration solver, not the generic
+        # MOST loop.  ``T`` is the lane's lowest-level temperature
+        # (potential-temperature corrected by the caller when
+        # ``z_ref_model_level`` is on), as for the other schemes.
         tau_x, tau_y, shflx, lhflx, ustar, *_w = compute_sam_oceflx_fluxes(
             u, v, T, q_v, T_sfc, q_sfc, rho,
             z_bot=(config.z_ref if z_ref is None else z_ref),
-            variant="cesm", t_bot=t_bot, **_ws,
+            variant="cice" if config.bulk_scheme == "cice" else "cesm",
+            t_bot=t_bot, **_ws,
             zeta_cap_width=config.most_zeta_cap_width,
+            neutral_width=config.cice_neutral_width,
         )
         return _apply_prescribed_scalar_fluxes(
             config, tau_x, tau_y, shflx, lhflx, ustar, rho) + tuple(_w)

@@ -2234,6 +2234,8 @@ class ExperimentConfig(NamedTuple):
     # surface layer's own value ("ocean") stands. "ice_most" = candidate
     # fixed ice roughness MOST/SHEBA, ice saturation and sublimation heat;
     # B2 approved developing/validating this before production adoption.
+    # "cice" = CESM2's own sea-ice law (CICE 5 atmo_boundary_layer), the
+    # CAM6-like deck's choice.
     sea_ice_tile_law: str | None = None
     # MPAS lane, interactive multilayer land: rebuild the two-leaf canopy's
     # surface parameters (LAI, canopy height, soil-colour albedo from the top
@@ -7004,11 +7006,11 @@ class ExperimentConfig(NamedTuple):
                 self.turbulence_override,
                 getattr(self.turbulence_override, "scheme", ""), None),
                 "surface", None), "sea_ice_tile_law", None)
-        if _sitl not in (None, "ocean", "tiled", "ice_most"):
+        if _sitl not in (None, "ocean", "tiled", "ice_most", "cice"):
             errors.append(
                 f"sea_ice_tile_law={_sitl!r}; expected "
-                "'ocean', 'tiled' or 'ice_most'.")
-        elif (_sitl in ("tiled", "ice_most")
+                "'ocean', 'tiled', 'ice_most' or 'cice'.")
+        elif (_sitl in ("tiled", "ice_most", "cice")
               and not resolve_sea_ice_flux_split(self)):
             errors.append(
                 f"sea_ice_tile_law={_sitl!r} selects the ice "

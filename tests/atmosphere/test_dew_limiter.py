@@ -204,15 +204,17 @@ def test_routed_water_and_heat_close(lane, split):
         np.testing.assert_allclose(_a(on.shflx_ice) - _a(off.shflx_ice), -d_area * L_i, rtol=1e-12, atol=1e-10)
 
 
-def test_ice_most_tile_is_charged_sublimation(lane):
-    """main's ``sea_ice_tile_law="ice_most"``: the ice tile's extra latent heat
-    is the limiter's water times L_s, as the tile's own flux; total heat closes."""
+@pytest.mark.parametrize("law", ["ice_most", "cice"])
+def test_ice_tile_is_charged_sublimation(lane, law):
+    """``sea_ice_tile_law="ice_most"`` / ``"cice"``: the ice tile's extra latent
+    heat is the limiter's water times the law's own heat of sublimation (at the
+    skin temperature / constant); total heat closes."""
     from legoesm.thermo import latent_heat_sublimation
 
     def run(on):
         tc = _tc(on)
         tc = tc._replace(louis=tc.louis._replace(
-            surface=tc.louis.surface._replace(sea_ice_tile_law="ice_most")))
+            surface=tc.louis.surface._replace(sea_ice_tile_law=law)))
         out = _make_mpas_turbulence(tc, DT, f_land=lane.f_land)(
             lane.state, lane.mesh, lane.coord, forcing=_forcing(lane.n, -2.0e-3, True))
         return out[0] if isinstance(out, tuple) else out
@@ -221,7 +223,7 @@ def test_ice_most_tile_is_charged_sublimation(lane):
     fl = np.asarray(lane.f_land)
     d_area = (_a(on.evap_sfc) - _a(off.evap_sfc)) / np.where(fl < 1, 1 - fl, 1)
     assert d_area[fl == 0.5].min() > 0.0
-    L_s = float(latent_heat_sublimation(jnp.asarray(260.0)))
+    L_s = constants.L_s if law == "cice" else float(latent_heat_sublimation(jnp.asarray(260.0)))
     np.testing.assert_allclose(_a(on.lhflx_ice) - _a(off.lhflx_ice), d_area * L_s, rtol=1e-12, atol=1e-10)
     np.testing.assert_allclose(_a(on.shflx_sfc) + _a(on.lhflx_sfc),
                                _a(off.shflx_sfc) + _a(off.lhflx_sfc), rtol=1e-13, atol=1e-10)

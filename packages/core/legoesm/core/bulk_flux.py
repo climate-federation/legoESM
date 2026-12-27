@@ -2653,6 +2653,20 @@ _CESM_FLUX_MAX_ITER = 5
 _CESM_COA_ALPHA = 1.4      # wind-scaling slope [K^-1/2 m/s]
 _CESM_COA_MAXSCL = 2.0     # maximum wind scaling factor [-]
 _CESM_COA_TD0 = -10.0      # tbot - ts at which the scaling starts [K]
+# --- CICE 5 sea-ice law (ice_atmo.F90 atmo_boundary_layer, tag
+# cice5_cesm2_1_1_20231220) ---
+# Jordan et al. (1999, JGR) stable psi, momentum and heat alike:
+# -(a z + b (z - c) exp(-d z) + e).  The source's rounding leaves +0.025 at z = 0.
+_CICE_STABLE_PSI = (0.7, 0.75, 14.3, 0.35, 10.7)
+_CICE_WINDLESS_SH = 1.0    # windless sensible-heat coefficient [W/m^2/K], same reference
+# RULE 5 half-width in zeta of the blend across neutral, where the stable form
+# starts at +0.025 and the unstable one at 0; 0.0 = the source's hard switch.
+CICE_NEUTRAL_WIDTH = 1.0e-2
+
+
+def _cice_stable_psi(zeta):
+    a, b, c, d, e = _CICE_STABLE_PSI
+    return -(a * zeta + b * (zeta - c) * jnp.exp(-d * zeta) + e)
 
 
 def _sam_cdn(u10: jnp.ndarray) -> jnp.ndarray:
@@ -2693,6 +2707,7 @@ def compute_sam_oceflx_fluxes(
     return_wind_speed: bool = False,
     return_exchange: bool = False,
     zeta_cap_width: float | None = None,
+    neutral_width: float = CICE_NEUTRAL_WIDTH,
 ) -> tuple[jnp.ndarray, ...]:
     """SAM ocean surface fluxes — faithful port of ``oceflx.f90`` (CESM1).
 
@@ -2716,6 +2731,17 @@ def compute_sam_oceflx_fluxes(
       factor; CESM's own ``0.98 * 640380/exp(5107.4/T)`` fit is NOT
       re-derived here).  With ``return_2m=True`` the CESM ``tref`` 2 m
       temperature diagnostic (potential-to-temperature corrected) is appended.
+    * ``"cice"``: CESM2's law over SEA ICE, CICE 5 ``ice_atmo.F90::
+      atmo_boundary_layer`` with ``highfreq = .true.`` and the ice at rest.
+      Unlike ``"cesm"``: one fixed neutral coefficient ``k / ln(10 m /
+      z0_ice)`` for momentum, heat and water; the Jordan et al. (1999) stable
+      psi; theta_v in the Obukhov ratio; the outbreak block reads the
+      potential-temperature difference; all ``n_iter`` = 5 passes run; the
+      sensible heat gains the windless ``1 W/m^2/K`` after the iteration; the
+      latent heat is the CONSTANT heat of sublimation; the stress is
+      ``rho rd^2 |U| U`` on the actual wind, without the floor and the outbreak
+      scaling.  ``q_sfc`` is the caller's saturation over ice (the source's fit
+      ``11637800 exp(-5897.8/T)/rho`` is not re-derived).
 
     Iterative Monin–Obukhov bulk scheme with SAM's exact neutral transfer
     coefficients and Businger–Dyer stability functions:
@@ -2795,10 +2821,23 @@ def compute_sam_oceflx_fluxes(
     and 5.5 % in latent heat, 2.8 % in u* (3 m/s, dT +8 K).  Per-state gaps on
     the fixture: tests/core/oracle_fixtures/shr_flux_atmocn_hol_cap_gap.npz.
     The SAM lane keeps the source clamp unless a width is passed.
+
+    KNOWN DIFFERENCE (RULE 5), ``variant="cice"``: that same cap, and the
+    source's hard switch between the stable and the unstable psi, which jumps by
+    0.025 at neutral, is a C2 blend over ``|hol| < neutral_width`` (0 = the
+    source).  On the 1009 polar states of
+    tests/core/test_cice_atmo_boundary_layer_oracle.py the cap moves 33 (winds
+    <= 6.2 m/s) by at most 0.7 % in the heat fluxes and 0.5 % in stress, the
+    blend 29 by at most 0.2 %; the gaps are pinned there state by state.
     """
-    if variant not in ("sam", "cesm"):
+    if variant not in ("sam", "cesm", "cice"):
         raise ValueError(
-            f"Unknown oceflx variant {variant!r}; expected 'sam' or 'cesm'.")
+            f"Unknown oceflx variant {variant!r}; expected 'sam', 'cesm' or 'cice'.")
+    cice = variant == "cice"
+    if cice and (return_2m or return_exchange):
+        raise ValueError(
+            "variant='cice' returns no 2 m temperature and no exchange "
+            "conductances (its windless heat term has no conductance form).")
     karman = KAPPA
     eps_v = 1.0 / constants.epsilon - 1.0
     z_ref = 10.0
@@ -2825,10 +2864,11 @@ def compute_sam_oceflx_fluxes(
     # eps moved ustar by up to 1.5e-12 relative at ~1 m/s winds vs CESM.
     wind2 = u_atm ** 2 + v_atm ** 2 + wd ** 2
     windy = wind2 != 0.0   # NaN stays NaN (GLM review)
-    vmag = jnp.maximum(
-        umin, jnp.where(windy, jnp.sqrt(jnp.where(windy, wind2, 1.0)), 0.0)
-    )
-    if variant == "cesm":
+    speed = jnp.where(windy, jnp.sqrt(jnp.where(windy, wind2, 1.0)), 0.0)
+    vmag = jnp.maximum(umin, speed)
+    theta_sfc = T_sfc / exner_sfc             # surface potential temperature
+    delt = theta_atm - theta_sfc             # SAM thbot - ts (pot-T diff)
+    if variant != "sam":
         # shr_flux_atmOcn cold-air-outbreak block (use_coldair_outbreak_mod):
         # tdiff = tbot - ts; where tdiff < td0 both vmag and vmag_old (the
         # stress denominator, the same array here since gust_fac = 0) are
@@ -2838,15 +2878,13 @@ def compute_sam_oceflx_fluxes(
         # branch's d sqrt(x)/dx = inf at tdiff == td0 cannot turn the zero
         # cotangent into a NaN gradient.  Forward value unchanged: the
         # substituted branch is never selected.
-        tdiff = t_bot - T_sfc
+        tdiff = delt if cice else t_bot - T_sfc
         coa_on = tdiff < _CESM_COA_TD0
         radicand = jnp.where(coa_on, jnp.abs(tdiff - _CESM_COA_TD0), 1.0)
         vscl = jnp.minimum(
             1.0 + _CESM_COA_ALPHA * (radicand ** 0.5 / jnp.abs(vmag)),
             _CESM_COA_MAXSCL)
         vmag = jnp.where(coa_on, vmag * vscl, vmag)
-    theta_sfc = T_sfc / exner_sfc             # surface potential temperature
-    delt = theta_atm - theta_sfc             # SAM thbot - ts (pot-T diff)
     delq = q_atm - q_sfc                      # spec-humidity diff
     alz = jnp.log(z_bot / z_ref)
 
@@ -2854,7 +2892,7 @@ def compute_sam_oceflx_fluxes(
     def psimhu(xd):
         return (
             jnp.log((1.0 + xd * (2.0 + xd)) * (1.0 + xd * xd) / 8.0)
-            - 2.0 * jnp.arctan(xd) + 1.571
+            - 2.0 * jnp.arctan(xd) + (0.5 * jnp.pi if cice else 1.571)
         )
 
     def psixhu(xd):
@@ -2868,6 +2906,11 @@ def compute_sam_oceflx_fluxes(
     rdn = jnp.sqrt(_cdn(vmag))
     rhn = (1.0 - stable) * 0.0327 + stable * 0.018
     ren = jnp.full_like(jnp.asarray(rdn), 0.0346)
+    theta_ref = theta_atm
+    if cice:
+        rdn = rhn = ren = jnp.full_like(
+            rdn, karman / math.log(z_ref / constants.z0_ice_default))
+        theta_ref = theta_atm * (1.0 + eps_v * q_atm)
     u_star = rdn * vmag
     t_star = rhn * delt
     q_star = ren * delq
@@ -2888,24 +2931,31 @@ def compute_sam_oceflx_fluxes(
             old = (rdn, u_star, t_star, q_star, hol, stable, rh, psixh)
         hol = (
             karman * G * z_bot
-            * (t_star / theta_atm + q_star / (1.0 / eps_v + q_atm))
+            * (t_star / theta_ref + q_star / (1.0 / eps_v + q_atm))
             / jnp.maximum(u_star ** 2, 1e-12)
         )
         # The source clamps hol to [-10, 10]; here that is the smooth C2 cap
         # (width 0 = the clamp, as jnp.clip: no zero-gradient flat spot at
         # hol = 0 unlike sign*min(abs)).
         hol = _zeta_cap(hol, cap_width, _MOST_ZETA_CAP)
-        stable = jnp.where(hol >= 0.0, 1.0, 0.0)
-        xsq = jnp.maximum(jnp.sqrt(jnp.abs(1.0 - 16.0 * hol)), 1.0)
-        xqq = jnp.sqrt(xsq)
-        psimh = -5.0 * hol * stable + (1.0 - stable) * psimhu(xqq)
-        psixh = -5.0 * hol * stable + (1.0 - stable) * psixhu(xqq)
-        # Shift wind, recompute neutral coeffs at u10n, then shift all.
-        rd = rdn / (1.0 + rdn / karman * (alz - psimh))
-        u10n = vmag * rd / rdn
-        rdn = jnp.sqrt(_cdn(u10n))
-        rhn = (1.0 - stable) * 0.0327 + stable * 0.018
-        ren = jnp.full_like(jnp.asarray(rdn), 0.0346)
+        if cice:
+            psimh, psixh = (
+                _coare_neutral_select(
+                    hol, neutral_width, _cice_stable_psi,
+                    lambda z, psi=psi: psi((1.0 - 16.0 * z) ** 0.25))
+                for psi in (psimhu, psixhu))
+        else:
+            stable = jnp.where(hol >= 0.0, 1.0, 0.0)
+            xsq = jnp.maximum(jnp.sqrt(jnp.abs(1.0 - 16.0 * hol)), 1.0)
+            xqq = jnp.sqrt(xsq)
+            psimh = -5.0 * hol * stable + (1.0 - stable) * psimhu(xqq)
+            psixh = -5.0 * hol * stable + (1.0 - stable) * psixhu(xqq)
+            # Shift wind, recompute neutral coeffs at u10n, then shift all.
+            rd = rdn / (1.0 + rdn / karman * (alz - psimh))
+            u10n = vmag * rd / rdn
+            rdn = jnp.sqrt(_cdn(u10n))
+            rhn = (1.0 - stable) * 0.0327 + stable * 0.018
+            ren = jnp.full_like(jnp.asarray(rdn), 0.0346)
         rd = rdn / (1.0 + rdn / karman * (alz - psimh))
         rh = rhn / (1.0 + rhn / karman * (alz - psixh))
         re = ren / (1.0 + ren / karman * (alz - psixh))
@@ -2923,9 +2973,14 @@ def compute_sam_oceflx_fluxes(
     tau_y = -tau * v_atm / vmag
     # CESM: cp = cpdair*(1 + cpvir*ssq), cpvir = cpwv/cpdair - 1.
     cp = (constants.c_pd + (constants.c_pv - constants.c_pd) * q_sfc
-          if variant == "cesm" else constants.c_pd)
+          if variant != "sam" else constants.c_pd)
     shflx = -rho * cp * u_star * t_star
     lhflx = -rho * constants.L_v * u_star * q_star
+    if cice:
+        drag = rho * (u_star / vmag) ** 2 * speed
+        tau_x, tau_y = -drag * u_atm, -drag * v_atm
+        shflx = shflx - _CICE_WINDLESS_SH * delt
+        lhflx = -rho * constants.L_s * u_star * q_star  # latent-ok: CICE oracle constant (Lsub)
     # ``return_wind_speed``: the floored speed these fluxes used (vmag),
     # appended LAST, for a closure pairing it with this u* (WRF MYNN drag).
     _wind_out = (vmag,) if return_wind_speed else ()

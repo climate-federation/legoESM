@@ -194,6 +194,9 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/smagorinsky.py': {
         'WRF km_opt=3 oracle constant',
     },
+    'packages/core/legoesm/core/bulk_flux.py': {
+        'CICE oracle constant (Lsub)',
+    },
     'packages/ice/legoesm/ice/bitz_lipscomb.py': {
         'Bitz-Lipscomb mushy-ice enthalpy at the melting point (oracle thermodynamics)',
     },
@@ -378,6 +381,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/routec.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/sfclayrev_wrf.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/smagorinsky.py': 1,
+    'packages/core/legoesm/core/bulk_flux.py': 1,
     'packages/ice/legoesm/ice/bitz_lipscomb.py': 6,
     'packages/tools/legoesm/diagnostics/energy_budget.py': 2,
     'packages/tools/legoesm/diagnostics/process_ledger.py': 4,

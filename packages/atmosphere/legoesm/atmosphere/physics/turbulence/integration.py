@@ -1451,11 +1451,11 @@ def _make_mpas_turbulence(
     # static selector validated here on the static config.
     _ice_tile_law = getattr(getattr(scheme_config, "surface", None),
                             "sea_ice_tile_law", "ocean")
-    if _ice_tile_law not in ("ocean", "tiled", "ice_most"):
+    if _ice_tile_law not in ("ocean", "tiled", "ice_most", "cice"):
         raise ValueError(
             "Unknown ice-tile bulk-law scheme "
             f"SurfaceLayerConfig.sea_ice_tile_law={_ice_tile_law!r}; "
-            "expected one of ('ocean', 'tiled', 'ice_most').")
+            "expected one of ('ocean', 'tiled', 'ice_most', 'cice').")
     # Static feature gate (build-time closure constant, not traced): with it off
     # the liquid exchange below is absent from the trace entirely.
     _liquid_partition = (bool(turbulence_config.liquid_partition)
@@ -1815,23 +1815,26 @@ def _make_mpas_turbulence(
                         bulk_scheme="constant")
                     _q_ice_t = saturation_specific_humidity(
                         _T_ice_t, p_s.reshape(nCells))
-                elif _ice_tile_law == "ice_most":
-                    # Candidate, not a production recommendation (#2933 B2).
+                elif _ice_tile_law in ("ice_most", "cice"):
+                    # ice_most: candidate, not a production recommendation (#2933 B2).
                     # Reuse the fixed-roughness solver and SHEBA stable fit;
                     # ocean roughness/Charnock and saline humidity do not
                     # describe an ice surface. The shared ice default is the
                     # existing SeaIceConfig roughness, not a new calibration.
+                    # cice: CESM2's sea-ice law; charges the constant L_s.
                     if (step_config.surface.prescribed_lhflx_w_m2 is not None
                             or step_config.surface.prescribed_evap_kg_m2_s is not None):
                         raise ValueError(
-                            "ice_most requires computed ice heat/water fluxes; "
+                            f"{_ice_tile_law} requires computed ice heat/water fluxes; "
                             "a prescribed latent or water flux has no ice phase "
                             "contract for the sublimation conversion")
-                    _ice_cfg = step_config.surface._replace(
-                        bulk_scheme="most", z0=constants.z0_ice_default,
-                        stability_scheme="grachev2007_sheba",
-                        unstable_scheme="businger_dyer", gustiness_w_zi=0.0,
-                        thermo_convention="legoesm")
+                    _ice_cfg = step_config.surface._replace(bulk_scheme="cice")
+                    if _ice_tile_law == "ice_most":
+                        _ice_cfg = step_config.surface._replace(
+                            bulk_scheme="most", z0=constants.z0_ice_default,
+                            stability_scheme="grachev2007_sheba",
+                            unstable_scheme="businger_dyer", gustiness_w_zi=0.0,
+                            thermo_convention="legoesm")
                     _q_ice_t = saturation_specific_humidity_ice(
                         _T_ice_t, p_s.reshape(nCells))
                 else:

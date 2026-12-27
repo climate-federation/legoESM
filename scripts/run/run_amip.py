@@ -2876,7 +2876,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--ocean-flux-on-ocean-surface and the prognostic "
                              "ice skin are on); --no-... = one blended "
                              "surface.")
-    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled", "ice_most"),
+    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled", "ice_most", "cice"),
                         default=None, dest="sea_ice_tile_law",
                         help="MPAS lane, --sea-ice-flux-split on: bulk law of "
                              "the ice tile (#1320). 'ocean' = the ocean law "
@@ -2884,7 +2884,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "tiled surface's ice law (constant-coefficient "
                              "scheme, fresh saturation); 'ice_most' = candidate fixed "
                              "ice roughness MOST/SHEBA with ice saturation and "
-                             "sublimation heat. Unset = the "
+                             "sublimation heat; 'cice' = CESM2's sea-ice law "
+                             "(CICE 5 atmo_boundary_layer). Unset = the "
                              "surface layer's own law (ocean).")
     parser.add_argument("--land-params-refresh", "--mpas-land-params-refresh",
                         action=_BoolOneSpelling, default=True,
