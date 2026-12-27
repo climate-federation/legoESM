@@ -57,6 +57,9 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
     assert [c.dycore.mpas_wind_vertical_scheme for c in (prod, f)] == ["form", "ppm"]
     assert [(c.dycore.mpas_vert_advection_scheme, c.dycore.tracer_vertical_scheme, c.dycore.mpas_nu_vert4_T)
             for c in (prod, f)] == [("sb", "van_leer", 2.0e-6), ("ppm", "ppm", 2.0e-7)]
+    assert [(c.dycore.mpas_tracer_horizontal_scheme, c.dycore.mpas_theta_horizontal_scheme)
+            for c in (prod, f)] == [("advective", "form"), ("flux_fct3", "mpas3")]
+    assert f.dycore.mpas_tracer_coef_3rd_order == 1.0
     for k in ("cam6_h2o_ch4ox_file", "hetfrz_aerosol_file", "oro_ridge_path",
               "cam6_radiation_aerosol_bulk_file", "cirrus_aerosol_file"):
         assert getattr(f, k) and not getattr(prod, k), k
