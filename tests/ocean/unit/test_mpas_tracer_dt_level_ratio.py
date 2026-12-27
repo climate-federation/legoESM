@@ -206,7 +206,7 @@ def test_advective_increment_is_linear_in_r_minus_1(mesh, z_coord):
     lat = np.asarray(mesh.latCell)[:, None]
     T = np.asarray(_state(mesh, z_coord).T.data) + np.sin(3.0 * lat)
     s0 = s0._replace(T=s0.T.replace(data=jnp.asarray(T)))
-    kw = dict(tracer_advection="upwind", K_v=0.0, A_h=0.0)
+    kw = dict(tracer_advection="upwind", K_v=0.0, A_h=0.0, frictional_heating=False)
     R2 = tuple(2.0 * r - 1.0 for r in R)
     T_off, T_r, T_2 = (np.asarray(m.step(m.seed_accel_sink(s0), 600.0).T.data)
                        for m in (_model(mesh, z_coord, ratio, **kw) for ratio in (None, R, R2)))
@@ -327,7 +327,8 @@ def test_accel_sink_closes_heat_and_salt(mesh, z_coord, monkeypatch, variant):
     s0 = _varied_state(mesh, z_coord, 60.0 if variant == "land" else None)
     if variant == "land":
         assert 0 < float(np.mean(np.asarray(s0.land_mask.data))) < 1
-    kw = dict(tracer_advection="tvd", K_v=1e-2)
+    # friction heat is a real source of heat, not part of the acceleration
+    kw = dict(tracer_advection="tvd", K_v=1e-2, frictional_heating=False)
     step_kw = {}
 
     def const_tend(T, S, *a, **k):
@@ -364,7 +365,8 @@ def test_accel_sink_closes_heat_and_salt(mesh, z_coord, monkeypatch, variant):
 
 def test_accel_sink_accumulates_and_is_off_when_ratio_off(mesh, z_coord):
     s0 = _varied_state(mesh, z_coord)
-    kw = dict(tracer_advection="tvd", K_v=1e-2)
+    # friction heat is a real source of heat, not part of the acceleration
+    kw = dict(tracer_advection="tvd", K_v=1e-2, frictional_heating=False)
     off_m = _model(mesh, z_coord, None, **kw)
     assert off_m.seed_accel_sink(s0) is s0             # no carry without the ratio
     assert off_m.step(s0, 600.0).accel_heat is None
