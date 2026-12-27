@@ -62,6 +62,7 @@ from legoesm.core.operators_voronoi import (
     gradient_edge,
     gradient_edge_3d,
     kinetic_energy_cell_3d,
+    mpas_advection_coefficients,
     potential_vorticity_vertex_3d,
     pv_flux_energy_conserving_3d,
     pv_flux_enstrophy_conserving_3d,
@@ -280,15 +281,16 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     nu_vert4_tracer: float | None = None
     # Sharpness of the PPM limiter's branch decisions under
     # vert_advection_scheme='ppm' (RULE 5): inf = CAM-FV's ppm2m exactly, a
-    # finite value blends branches within about 4/sharpness relative.
+    # finite value blends branches within about 4/sharpness of 1 % of the field (of 1 m/s).
     vert_ppm_limiter_sharpness: float = 1.0e4
     # Terrain and variable-mesh options (ENSO fork port; shared PE core only,
     # the legacy vertical form refuses them).  Horizontal tracer transport:
     # "advective" (centred two-cell average: semi-discretely conserves layer
     # tracer mass with the continuity's mean-of-cells dp_edge, but is neither
-    # positive nor damping) or "flux_fct"
+    # positive nor damping), "flux_fct"
     # (flux form on the continuity's layer mass flux, upwind + Zalesak FCT,
-    # ``tracer_transport_mpas.tracer_horizontal_flux_fct``).
+    # ``tracer_transport_mpas.tracer_horizontal_flux_fct``) or "flux_fct3" (the
+    # same with MPAS-A's third-order edge value, see ``tracer_coef_3rd_order``).
     tracer_horizontal_scheme: str = "advective"
     # RULE 5 widths of the FCT switches: relative band of its min/max, sign
     # splits and donor/acceptor blend (dimensionless), and the upwind
@@ -312,7 +314,8 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     damping_exp_del4: float = 4.0
     damping_ref_stiffness: float = 0.0
     # Appended after existing fields to preserve positional construction.
-    tracer_vertical_scheme: Literal["sb", "van_leer"] = "van_leer"
+    # "ppm" (hybrid only): CAM-FV's parabolas, kord 7, positive definite.
+    tracer_vertical_scheme: Literal["sb", "van_leer", "ppm"] = "van_leer"
     # Condensate MASS tracers of the run's microphysics (its declaration,
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
@@ -333,6 +336,19 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # dynamics window returns its energy loss as heat before physics.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     sponge_del2_base: float = 0.0
+    # Vertical transport of the edge winds in the shared PE core.  "form" = the
+    # vertical form's own (as83: centred, conserves kinetic energy and damps
+    # nothing); "ppm" (hybrid only) = CAM-FV's parabolas for winds, kord 4, which
+    # damp layer-to-layer noise.  Model steps require energy_fixer=True with it.
+    wind_vertical_scheme: Literal["form", "ppm"] = "form"
+    # Weight of the upwind third-order part under tracer_horizontal_scheme =
+    # "flux_fct3" and theta_horizontal_scheme = "mpas3": 1.0 as CAM sets it for its
+    # MPAS core (mpas_coef_3rd_order), 0.25 = MPAS-A's own default, 0 = fourth order.
+    tracer_coef_3rd_order: float = 1.0
+    # Sideways transport of theta (as83 forms).  "form" = the centred face theta of the
+    # pressure force (closes the column energy, damps nothing); "mpas3" = MPAS-A's
+    # third-order edge value.  Model steps require energy_fixer=True with it.
+    theta_horizontal_scheme: Literal["form", "mpas3"] = "form"
 
 
 # ============================================================================
@@ -688,13 +704,17 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
 def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
                             mass_flux, sigma_dot, p_s, _dps_del4,
                             _filter_weight, physics_tendency=None, dt=0.0,
-                            dp=None, dp_edge=None):
+                            dp=None, dp_edge=None, adv_coefs=None):
     """Tracer tendency dict (``None`` for a dry state).  ``dp``/``dp_edge``:
     the continuity's layer thicknesses, read by ``tracer_horizontal_scheme
-    = "flux_fct"``."""
+    = "flux_fct"`` and ``"flux_fct3"``; ``adv_coefs``: the latter's edge stencil
+    (the model's own; built here when absent, seconds on a coarse mesh)."""
     _vert_scheme = config.vert_advection_scheme
-    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+    if config.tracer_vertical_scheme not in ("sb", "van_leer", "ppm"):
         raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
+    if config.tracer_vertical_scheme == "ppm":
+        if not _hybrid:
+            raise ValueError("tracer_vertical_scheme='ppm' is hybrid-only")
     # --- 7. Tracer transport (moisture etc.) ---
     # Advect prognostic tracers with the dycore's OWN edge wind (u_3d) and
     # vertical mass flux (mass_flux for hybrid / sigma_dot for σ), so moisture
@@ -707,22 +727,29 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
     if tracers is not None and len(tracers) > 0:
         _tnames = list(tracers.keys())
         q = jnp.stack([tracers[k].data for k in _tnames], axis=-1)
-        if config.tracer_horizontal_scheme == "flux_fct":
+        if config.tracer_horizontal_scheme in ("flux_fct", "flux_fct3"):
+            if config.tracer_horizontal_scheme == "flux_fct":
+                adv_coefs = None
+            elif adv_coefs is None:
+                adv_coefs = mpas_advection_coefficients(mesh, partial=True)
             dq = tracer_horizontal_flux_fct(q, u_3d, dp, dp_edge, mesh, dt,
                                             config.fct_smoothing_width,
-                                            config.fct_upwind_width_ms)
+                                            config.fct_upwind_width_ms, adv_coefs,
+                                            config.tracer_coef_3rd_order)
         elif config.tracer_horizontal_scheme == "advective":
             dq = tracer_horizontal_advection(q, u_3d, mesh)
         else:
             raise ValueError(f"unknown tracer_horizontal_scheme "
                              f"{config.tracer_horizontal_scheme!r}; expected "
-                             "'advective' or 'flux_fct'")
-        if _hybrid and _vert_scheme == "ppm":
-            # CAM-FV kord 7, positive definite (te_map's constituents).
+                             "'advective', 'flux_fct' or 'flux_fct3'")
+        if _hybrid and "ppm" in (_vert_scheme, config.tracer_vertical_scheme):
+            # CAM-FV kord 7, positive definite (te_map's constituents); edge
+            # values (step 0), as this runs inside the time integrator's stages.
             dq = dq + jax.vmap(
                 lambda qk: vertical_advection_hybrid_ppm(
-                    qk, mass_flux, p_s, sigma_coord, dt, kord=7, iv=0,
-                    sharpness=config.vert_ppm_limiter_sharpness),
+                    qk, mass_flux, p_s, sigma_coord, 0.0, kord=7, iv=0,
+                    sharpness=config.vert_ppm_limiter_sharpness,
+                    flux_smoothing_width=config.tracer_van_leer_flux_width),
                 in_axes=-1, out_axes=-1)(q)
         else:
             dq = dq + jax.vmap(
@@ -831,11 +858,12 @@ def mpas_legacy_pe_tendencies(
     """
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
     if (config.tracer_horizontal_scheme != "advective" or config.K_h_pressure_surfaces
-            or config.edge_scaled_damping):
+            or config.edge_scaled_damping or config.wind_vertical_scheme != "form"
+            or config.theta_horizontal_scheme != "form"):
         raise ValueError(
-            "tracer_horizontal_scheme / K_h_pressure_surfaces / edge_scaled_damping "
-            "are wired into the shared PE core only; the legacy vertical form "
-            "would run them silently inert")
+            "tracer_horizontal_scheme / K_h_pressure_surfaces / edge_scaled_damping / "
+            "wind_vertical_scheme / theta_horizontal_scheme are wired into the shared PE "
+            "core only; the legacy vertical form would run them silently inert")
     # Typo guard on the static tracer-form selection, whether or not the
     # filter runs (nu_vert4_T = 0 or <= 2 levels) and whether or not the state
     # carries tracers: a misspelled name is an error, never silently unused.
@@ -875,10 +903,6 @@ def mpas_legacy_pe_tendencies(
             "on sigma."
         )
 
-    if _vert_scheme == "ppm" and isinstance(dt, (int, float)) and not dt > 0:
-        raise ValueError(
-            "vert_advection_scheme='ppm' needs the step dt > 0 (its faces "
-            f"integrate over the mass swept in dt); got dt={dt!r}")
     _nu4_tr = config.nu_vert4_tracer
     if _nu4_tr is not None and not (math.isfinite(_nu4_tr) and _nu4_tr >= 0.0):
         raise ValueError(
@@ -1133,18 +1157,18 @@ def mpas_legacy_pe_tendencies(
             # CAM-FV te_map's temperature step: T_v mapped over ln p with
             # kord 4, divided by 1 + zvir q_v of the vapour after its own
             # kord 7 step.  Same quantity as the theta form below.
-            _sharp = config.vert_ppm_limiter_sharpness
+            # Step 0 (the limit), as this runs inside the integrator's stages.
+            _ppm = dict(sharpness=config.vert_ppm_limiter_sharpness,
+                        flux_smoothing_width=config.tracer_van_leer_flux_width)
             if state.tracers is not None and "q_v" in state.tracers:
                 _qv = state.tracers["q_v"].data
                 _dqv = vertical_advection_hybrid_ppm(
-                    _qv, mass_flux, p_s, sigma_coord, dt, kord=7, iv=0,
-                    sharpness=_sharp)
+                    _qv, mass_flux, p_s, sigma_coord, 0.0, kord=7, iv=0, **_ppm)
             else:
                 _qv = jnp.zeros_like(T_3d)
                 _dqv = jnp.zeros_like(T_3d)
             vert_thermo_T = vertical_advection_tv_hybrid_ppm(
-                T_3d, _qv, _dqv, mass_flux, p_s, sigma_coord, dt,
-                sharpness=_sharp)
+                T_3d, _qv, _dqv, mass_flux, p_s, sigma_coord, 0.0, **_ppm)
         else:
             vert_thermo_T = vertical_advection_theta_hybrid(
                 T_3d, mass_flux, p_s, sigma_coord,
@@ -1338,13 +1362,14 @@ def _vertical_advection_edge(
 # ============================================================================
 
 def mpas_model_tendencies(state, mesh, sigma_coord, config, physics_tendency=None,
-                          dt=0.0, *, return_thermo_terms=False, fence_pv_flux=False):
+                          dt=0.0, *, return_thermo_terms=False, fence_pv_flux=False,
+                          adv_coefs=None):
     """The model's tendency RHS: the shared PE core with ``config.vertical_form``
     (the multi-device sharder calls it with a rank-local mesh and the config)."""
     return mpas_pe_tendencies(
         state, mesh, sigma_coord, config, physics_tendency, dt,
         vertical_form=config.vertical_form, return_thermo_terms=return_thermo_terms,
-        fence_pv_flux=fence_pv_flux)
+        fence_pv_flux=fence_pv_flux, adv_coefs=adv_coefs)
 
 
 class MPASPrimitiveEquationModel(IntegrationMixin):
@@ -1385,6 +1410,16 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         if self.config.sponge_del2_base > 0 and not self.config.energy_fixer:
             raise ValueError("sponge_del2_base > 0 requires energy_fixer=True "
                              "to return damping energy as heat")
+        if self.config.wind_vertical_scheme == "ppm" and not self.config.energy_fixer:
+            raise ValueError("wind_vertical_scheme='ppm' requires energy_fixer=True "
+                             "to return the kinetic energy it removes as heat")
+        if (self.config.vert_advection_scheme == "ppm" and not self.config.energy_fixer
+                and self.config.vertical_form.startswith("as83")):
+            raise ValueError("vert_advection_scheme='ppm' requires energy_fixer=True under the "
+                             "as83 forms (its face theta is not the one of the hydrostatic relation)")
+        if self.config.theta_horizontal_scheme == "mpas3" and not self.config.energy_fixer:
+            raise ValueError("theta_horizontal_scheme='mpas3' requires energy_fixer=True "
+                             "(its edge theta is not the one of the pressure force)")
         # Owner decision 2026-08-16: conserving form always, and any
         # NON-conserving form must announce itself. Static Python at build
         # time (never in traced code).
@@ -1404,6 +1439,11 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # under SPMD sharding XLA folds this value as a compile-time
         # constant and avoids the live-time reduction.
         self._total_area = float(jnp.sum(mesh.areaCell))
+        # third-order edge stencil: host-side, once per mesh (a rank's partition too)
+        self._adv_coefs = (
+            mpas_advection_coefficients(mesh, partial=True)
+            if self.config.tracer_horizontal_scheme == "flux_fct3"
+            or self.config.theta_horizontal_scheme == "mpas3" else None)
         # iter-11: lazy fp64 mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
         # Operator-split physics carry (prognostic TKE / convection state).
@@ -1433,7 +1473,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
     ) -> MPASHydrostaticTendencies:
         return mpas_model_tendencies(
             state, self.mesh, self.sigma_coord, self.config,
-            physics_tendency=physics_tendency, dt=dt,
+            physics_tendency=physics_tendency, dt=dt, adv_coefs=self._adv_coefs,
         )
 
     def step(
@@ -1573,6 +1613,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             tend = mpas_model_tendencies(
                 s, self.mesh, self.sigma_coord, self.config,
                 physics_tendency=None, dt=dt,
+                adv_coefs=self._adv_coefs,
             )
             # Pin every tendency leaf to the state's dtype.  Under an fp32
             # compute policy with x64 enabled, the f64 mesh-geometry
@@ -1798,8 +1839,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # default (ledger off) path computes NONE of this.
         _led_step = None
         if _led_phys_rows is not None:
-            # The process ledger belongs to the optional legoesm-tools package.
-            from legoesm.diagnostics.process_ledger import step_ledger_from_stages
+            # Loaded only when the ledger is on.
+            from legoesm.core.process_ledger import step_ledger_from_stages
             # Closure residual -> other_physics (the FV residual philosophy):
             # the physics rows are tendency integrals at the PRE-application
             # p_s, while the store snapshots see the applied state — a

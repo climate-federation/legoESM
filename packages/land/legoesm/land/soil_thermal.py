@@ -15,10 +15,10 @@ latent heat of fusion enters the effective heat capacity as
 ``C_latent = rho_water * L_f * d(theta_liq)/dT >= 0``, so a column cooling /
 warming through ``constants.T_freeze`` releases / absorbs the fusion enthalpy
 ``rho_water * L_f * (theta - theta_min)`` instead of changing temperature
-freely — the zero-curtain plateau.  The apparent heat capacity is evaluated at
-the current temperature (linearised); the stored-enthalpy change matches the
-sensible + latent enthalpy change to first order in dT, so column energy closes
-to O(dt) per step (exact in the linearised metric — see
+freely — the zero-curtain plateau.  The solve is linear, with the apparent heat
+capacity of the (sub-)step's start temperature; every layer then takes the
+temperature whose enthalpy holds exactly the heat that solve delivered
+(``_hold_delivered_heat``), so column energy closes to round-off (see
 ``tests/land/test_soil_freeze_thaw.py``).  When disabled (default) the module
 reduces EXACTLY to sensible-heat diffusion (bit-identical to prior behaviour).
 
@@ -257,14 +257,17 @@ def moisture_fusion_heat_source(
     changes too, with no fusion heat — an enthalpy leak.  This returns
     ``rho_water * L_f * [ice(T, theta_new) - ice(T, theta_old)] * dz / dt``:
     ice created releases heat, ice removed absorbs it.  ``T_soil`` MUST be the
-    start-of-step temperature.  With one thermal step this closes the solver's
-    linearised identity exactly; with sub-steps (capacity re-evaluated at each
-    sub-step start) the closed identity is the sum over sub-steps, and the true
-    nonlinear enthalpy balance holds only approximately.
+    start-of-step temperature: with the thermal solve that follows, the layer
+    enthalpy then closes to round-off, except for the sensible heat of moving water.
 
-    Conventions: moving water carries no sensible heat (unchanged); ice that
-    leaves a layer by drainage, roots or evaporation, or moves between layers,
-    is melted there at the layer's expense (new with this source).
+    Ice that leaves a layer by drainage, roots or evaporation, or moves between
+    layers, is melted there at the layer's expense.
+
+    KNOWN NON-CONSERVING CONVENTION (CLM5 has it too): moving water carries no
+    sensible heat.  The layer keeps its temperature, so the ``sensible`` term of
+    :func:`soil_layer_enthalpy` changes with its water, and that change is booked
+    nowhere: -0.06 W/m2 over land in the mean of a year (120 km AMIP land, ERA5
+    forcing 1979).
     """
     # Same dtype for both moisture states, so unchanged water gives exactly 0.
     theta_old = jnp.asarray(theta_old).astype(jnp.result_type(theta_old, theta_new))
@@ -449,6 +452,26 @@ def compute_thermal_conductivity(
     return k_dry + (k_sat - k_dry) * K_e
 
 
+def _hold_delivered_heat(T_old, T_lin, theta, grid, hydro_config, thermal_config):
+    """Layer temperature [K] whose enthalpy holds exactly the heat that a linear
+    (sub-)step delivered.
+
+    The solve is linear in T with the apparent heat capacity of ``T_old``: it puts
+    ``C_app(T_old) dz (T_lin - T_old)`` [J/m2, + = into the layer] into a layer.
+    Where the freezing curve bends in between, ``T_lin`` holds a different amount,
+    so keeping it makes or loses energy (land mean -0.10 W/m2 over a year, single
+    steps up to 150 W/m2).  Freeze/thaw off: linear in T, ``T_lin`` is exact.
+    """
+    if not thermal_config.enable_freeze_thaw:
+        return T_lin
+    heat = (compute_apparent_heat_capacity(T_old, theta, hydro_config, thermal_config)
+            * grid.dz * (T_lin - T_old))
+    E_target = soil_layer_enthalpy(
+        T_old, theta, grid.dz, hydro_config, thermal_config) + heat
+    return invert_soil_layer_enthalpy(
+        E_target, T_lin, theta, grid.dz, hydro_config, thermal_config)
+
+
 def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt):
     """Backward-Euler soil heat system WITHOUT boundary terms.
 
@@ -499,6 +522,7 @@ def solve_soil_thermal(
     layer_source: jnp.ndarray | None = None,
     n_substeps: int = 1,
     return_robin_flux: bool = False,
+    linear: bool = False,
 ) -> jnp.ndarray | tuple[jnp.ndarray, jnp.ndarray]:
     """Solve soil heat diffusion for one time step (backward Euler).
 
@@ -541,6 +565,11 @@ def solve_soil_thermal(
     return_robin_flux : bool
         Static flag.  When True, also return the semi-implicit correction the
         solve applied at the surface, as a step-mean flux (see Returns).
+    linear : bool
+        Static flag, freeze/thaw only.  True returns the plain linear solve,
+        whose temperature does NOT hold the heat delivered to the layer (see
+        ``_hold_delivered_heat``): only for a tentative temperature that stores
+        nothing, or a caller that re-equilibrates the enthalpy itself.
 
     Returns
     -------
@@ -548,7 +577,8 @@ def solve_soil_thermal(
         Updated soil temperature [K], shape (ncol, n_layers).
     robin_flux : jnp.ndarray
         Only with ``return_robin_flux``.  Step-mean of
-        ``surface_conductance * (T_top_k - T_top0)`` over the sub-steps
+        ``surface_conductance * (T_top_k - T_top0)`` over the sub-steps, at the
+        temperatures of the linear solves (the flux they applied)
         [W/m2, shape (ncol,)]: the column received ``G_surface - robin_flux``.
         Positive = the surface LOST that much more than the explicit balance
         behind ``G_surface`` (upward, away from the soil); the caller owes it
@@ -589,9 +619,11 @@ def solve_soil_thermal(
         # diagonal vs ``zeros + .at[].set`` (alloc + scatter).
         a = jnp.pad(-coeff, ((0, 0), (1, 0)))
         c = jnp.pad(-coeff, ((0, 0), (0, 1)))
-        T = thomas_solve(a, diag, c, rhs)
+        T_lin = thomas_solve(a, diag, c, rhs)
         if surface_conductance is not None:
-            robin_flux = robin_flux + surface_conductance * (T[:, 0] - T_top0) / n_substeps
+            robin_flux = robin_flux + surface_conductance * (T_lin[:, 0] - T_top0) / n_substeps
+        T = T_lin if linear else _hold_delivered_heat(
+            T, T_lin, theta, grid, hydro_config, thermal_config)
     if return_robin_flux:
         return T, robin_flux
     return T
@@ -614,6 +646,7 @@ def solve_snow_soil_thermal(
     T_snow_top_ref: jnp.ndarray | None = None,
     layer_source: jnp.ndarray | None = None,
     n_substeps: int = 1,
+    linear: bool = False,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """ONE implicit (backward-Euler) heat solve of a snowpack stacked on the soil.
 
@@ -644,9 +677,17 @@ def solve_snow_soil_thermal(
     capacity is re-evaluated at each sub-step's start; fluxes are rates held
     over the step; the Robin terms stay linearised about the step's original
     temperatures).  Defaults (``None``, 1) leave the single solve unchanged.
+    ``linear`` as in :func:`solve_soil_thermal`, for the soil rows; required with
+    a Robin surface under freeze/thaw, whose flux the caller can only rebuild
+    from the linear temperatures.
 
     Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``.
     """
+    if (surface_conductance is not None and not linear
+            and thermal_config.enable_freeze_thaw):
+        raise ValueError(
+            "solve_snow_soil_thermal: surface_conductance with freeze/thaw needs "
+            "linear=True (the applied surface flux is not returned).")
     ns = T_snow.shape[-1]
     dt_sub = dt / n_substeps
     T_ref = T_snow[:, 0] if T_snow_top_ref is None else T_snow_top_ref
@@ -678,7 +719,9 @@ def solve_snow_soil_thermal(
         a = jnp.pad(-coeff, ((0, 0), (1, 0)))
         c = jnp.pad(-coeff, ((0, 0), (0, 1)))
         T_new = thomas_solve(a, diag, c, rhs)
-        T_s, T_g = T_new[:, :ns], T_new[:, ns:]
+        T_s = T_new[:, :ns]
+        T_g = T_new[:, ns:] if linear else _hold_delivered_heat(
+            T_g, T_new[:, ns:], theta, grid, hydro_config, thermal_config)
     return T_s, T_g
 
 
@@ -731,6 +774,7 @@ def solve_snow_node_soil_thermal(
     *,
     snow_cover: jnp.ndarray,
     empty_cover_swe: float,
+    linear: bool = False,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Soil heat diffusion with ONE snow thermal node over the BULK snowpack.
 
@@ -764,7 +808,8 @@ def solve_snow_node_soil_thermal(
     sublimation) and starts from ``T_snow``, so every snow-mass change carries
     ice enthalpy at the node's start-of-step temperature.  The atmosphere does
     not account for snowfall enthalpy, so the coupled budget is not closed by
-    that term (~0.3 W/m2 while snow falls; accepted 2026-10-03).
+    that term (~0.3 W/m2 while snow falls; accepted 2026-10-03).  ``linear`` as
+    in :func:`solve_soil_thermal`.
 
     Returns ``(T_snow_new (ncol,), T_soil_new (ncol, n_layers))``.
     """
@@ -779,7 +824,7 @@ def solve_snow_node_soil_thermal(
             "snow_node_robin_ground_flux.")
     T_soil_bare = solve_soil_thermal(
         T_soil, theta, grid, hydro_config, thermal_config, G_surface, dt,
-        layer_source=layer_source, n_substeps=n_substeps)
+        layer_source=layer_source, n_substeps=n_substeps, linear=linear)
     swe = jnp.maximum(snow_swe, 0.0)
     rho_s = thermal_config.snow_bulk_density_kg_m3
     on_cover = (snow_cover > 0.0) & (swe > 0.0)
@@ -791,7 +836,7 @@ def solve_snow_node_soil_thermal(
         T_snow[:, None], C_snow[:, None], jnp.zeros_like(T_soil[:, :0]),
         R_snow, snow_cover, T_soil, theta, grid, hydro_config,
         thermal_config, G_surface, dt, layer_source=layer_source,
-        n_substeps=n_substeps)
+        n_substeps=n_substeps, linear=linear)
     covered = swe > 0.0
     T_soil_new = jnp.where(covered[:, None], T_soil_cov, T_soil_bare)
     T_snow_new = jnp.where(covered, T_snow_cov[:, 0], T_soil_bare[:, 0])
@@ -852,7 +897,7 @@ def snow_node_robin_ground_flux(
         return solve_snow_node_soil_thermal(
             T_snow, snow_swe, T_soil, theta, grid, hydro_config,
             thermal_config, G, dt, snow_cover=f,
-            empty_cover_swe=empty_cover_swe)
+            empty_cover_swe=empty_cover_swe, linear=True)   # affine in G
 
     # (two solves, not a forward tangent: the tridiagonal solver is custom_vjp)
     Ts0, Tg0 = _tent(jnp.zeros_like(G0))

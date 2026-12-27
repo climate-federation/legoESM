@@ -171,6 +171,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
     },
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': {
         'CAM6 clubb_intr energy-fix reference constant',
+        'CLUBB thlm2T_in_K reference constant',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb_mf.py': {
         'CLUBB MF oracle liquid potential temperature',
@@ -193,10 +194,13 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/smagorinsky.py': {
         'WRF km_opt=3 oracle constant',
     },
+    'packages/core/legoesm/core/bulk_flux.py': {
+        'CICE oracle constant (Lsub)',
+    },
     'packages/ice/legoesm/ice/bitz_lipscomb.py': {
         'Bitz-Lipscomb mushy-ice enthalpy at the melting point (oracle thermodynamics)',
     },
-    'packages/tools/legoesm/diagnostics/process_ledger.py': {
+    'packages/core/legoesm/core/process_ledger.py': {
         'atmosphere moist-enthalpy reference L (constant by convention)',
     },
     'packages/tools/legoesm/diagnostics/energy_budget.py': {
@@ -369,7 +373,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py': 8,
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/sundqvist.py': 11,
     'packages/atmosphere/legoesm/atmosphere/physics/ml_parameterization.py': 1,
-    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': 3,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': 4,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb_mf.py': 2,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/ifs_vdf.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/myj_wrf.py': 3,
@@ -377,9 +381,10 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/routec.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/sfclayrev_wrf.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/smagorinsky.py': 1,
+    'packages/core/legoesm/core/bulk_flux.py': 1,
     'packages/ice/legoesm/ice/bitz_lipscomb.py': 6,
     'packages/tools/legoesm/diagnostics/energy_budget.py': 2,
-    'packages/tools/legoesm/diagnostics/process_ledger.py': 4,
+    'packages/core/legoesm/core/process_ledger.py': 4,
     'scripts/validate/oracle/bechtold_ifs/make_fixture.py': 3,
     'scripts/validate/oracle/cam6_ndrop_bam/make_fixture.py': 1,
     'scripts/validate/oracle/cam_qneg4/make_fixture.py': 2,
@@ -411,7 +416,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/coupler/legoesm/driver/functional_rollout.py': 3,
     'packages/coupler/legoesm/driver/model_driver.py': 2,
     'packages/land/legoesm/land/carbon/climate_features.py': 1,
-    'packages/land/legoesm/land/multilayer_land.py': 3,
+    'packages/land/legoesm/land/multilayer_land.py': 4,
     'packages/land/legoesm/land/snow_column.py': 1,
     'scripts/plot/plot_les_positivity_water_budget.py': 2,
     'scripts/plot/plot_rf02_inversion_flux_probe.py': 1,

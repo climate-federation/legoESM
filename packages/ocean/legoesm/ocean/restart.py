@@ -222,8 +222,12 @@ _RUN_METADATA_REQUIRED: tuple[str, ...] = (
 #    substituting NEMO's missing-'ssha' fallback (the step-entry height) would
 #    make a resumed RK3 run a different trajectory with nothing said, so a
 #    format-4 archive is REFUSED by name instead.
-_RUN_RESTART_FORMAT: int = 5
-_READABLE_RUN_RESTART_FORMATS: frozenset[int] = frozenset((3, 4, 5))
+# 6: fixer_forcing_prev carries the AB2 + conservation-fixer previous-step forcing
+#    columns.  An older archive loads with the slot absent; an AB2 run with the
+#    fixer that resumes AB2 history from it is refused by name at its first step
+#    (the step cannot recover the previous forcing), every other run is unaffected.
+_RUN_RESTART_FORMAT: int = 6
+_READABLE_RUN_RESTART_FORMATS: frozenset[int] = frozenset((3, 4, 5, 6))
 # Upper bound on a tuple-valued carry's element count.  The manifest's `n`
 # drives key-name expansion BEFORE any array is read, so a hand-edited archive
 # with a huge n would otherwise allocate that many strings.  bt_hist (6) is the
@@ -306,6 +310,8 @@ _SLOT_POLICY: dict[str, str] = {
     # AB2 outer-integrator increments.
     "T_incr_prev": _SLOT_PROGNOSTIC, "S_incr_prev": _SLOT_PROGNOSTIC,
     "u_incr_prev": _SLOT_PROGNOSTIC, "v_incr_prev": _SLOT_PROGNOSTIC,
+    # AB2 + conservation fixer: previous step's explicit forcing columns.
+    "fixer_forcing_prev": _SLOT_PROGNOSTIC,
     # NEMO modified-leapfrog "before" state (Nbb).
     "u_before": _SLOT_PROGNOSTIC, "v_before": _SLOT_PROGNOSTIC,
     "T_before": _SLOT_PROGNOSTIC, "S_before": _SLOT_PROGNOSTIC,
@@ -1755,8 +1761,10 @@ def load_run_restart(path: str | Path, template_state, *,
         _validate_run_layout(template_state, meta["slots"],
                              meta.get("inventory"), meta.get("state_class"),
                              "ocean", in_path,
-                             migrate_absent=("eta_rk3_after",)
-                             if meta["format"] < 5 else ())
+                             migrate_absent=(
+                                 (("eta_rk3_after",) if meta["format"] < 5 else ())
+                                 + (("fixer_forcing_prev",)
+                                    if meta["format"] < 6 else ())))
         ice_kinds = meta["ice_slots"]
         if ice_kinds and ice_template is None:
             raise ValueError(

@@ -223,7 +223,7 @@ def test_model_step_held_publishes_cached_diagnostics_and_compiles_once():
             assert _leaves_equal(p, p_prev)
             # the published step ledger = cached PHYSICS rows + the dycore's
             # own per-step dynamics / clip / closure rows
-            from legoesm.diagnostics.process_ledger import (
+            from legoesm.core.process_ledger import (
                 ROW_CLIPS,
                 ROW_DYNAMICS,
                 ROW_OTHER,
