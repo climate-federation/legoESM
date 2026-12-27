@@ -40,7 +40,9 @@ def test_bitwise_vs_legacy_expressions(grid):
     # spectral_pe.compute_spectral_filter (pre-PR, jnp)
     for order, cut in ((8, 0.65), (6, 0.05), (4, 0.01)):
         alpha = -jnp.log(cut)
-        legacy = jnp.exp(-alpha * (grid.ls / grid.n_max) ** order)
+        # n = 1 (solid-body rotation) is left alone since; the rest is unchanged.
+        above = np.asarray(grid.ls) > 1
+        legacy = jnp.where(above, jnp.exp(-alpha * (grid.ls / grid.n_max) ** order), 1.0)
         assert _bitwise_equal(exponential_spectral_filter(
             grid.ls, grid.n_max, order=order, cutoff_fraction=cut), legacy)
         # spectral_sw (pre-PR, host numpy float64)
@@ -49,7 +51,7 @@ def test_bitwise_vs_legacy_expressions(grid):
         assert _bitwise_equal(exponential_spectral_filter(
             np.asarray(grid.ls, dtype=np.float64), float(grid.n_max),
             order=order, cutoff_fraction=float(cut), xp=np),
-            np.exp(-a_np * r_np ** order))
+            np.where(above, np.exp(-a_np * r_np ** order), 1.0))
 
 
 def test_filter_values(grid):

@@ -969,7 +969,10 @@ def pressure_vertical_paths(out, rows, provenance, record):
             bound.apply_defaults()
             a = list(bound.arguments.values())
             q = a[0]
-            if kind == "hybrid":
+            # The shared core runs a sigma column as a hybrid one: the units
+            # are those of the coordinate received, not of the lane's label.
+            if kind == "hybrid" or (kind == "sigma" and isinstance(
+                    a[2], v.HybridSigmaPressureCoordinate)):
                 if name == "vertical_advection_tracer":
                     F, coord, ps = a[1:4]
                 else:

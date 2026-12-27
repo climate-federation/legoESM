@@ -156,12 +156,12 @@ def test_the_flags_actually_land_in_the_config(name, value, read):
 
 
 def test_model_side_defaults_are_what_the_gap_claimed():
-    """The gap report said we silently ran free-slip and 4-point-average
-    Coriolis. If either default ever changes, these flags stop being the thing
-    that selects NEMO's choice and this file's premise is stale."""
+    """The model's own defaults are not NEMO's choices, so the flags are what
+    selects them: free-slip walls, and the energy-conserving four-point
+    Coriolis (the plain four-point average when the gap was reported)."""
     from legoesm.ocean.state import BarotropicConfig, LatLonCGridOceanConfig
     assert LatLonCGridOceanConfig().lateral_side_bc == "free_slip"
-    assert BarotropicConfig().barotropic_coriolis == "avg"
+    assert BarotropicConfig().barotropic_coriolis == "energy_conserving"
 
 
 def test_nemo_vertical_carries_the_depth_ladder_nemo_sco_needs():
