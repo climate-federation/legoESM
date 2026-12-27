@@ -156,6 +156,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         calibrated_land_physics=bool(
             cfg.physics.get("calibrated_land_physics", False)),
         carbon_prognostic=bool(cfg.physics.get("carbon_prognostic", False)),
+        carbon_parameters=cfg.physics["carbon_parameters"],
         use_prognostic_lai=cfg.physics.get("use_prognostic_lai", False),
         vc_max25=cfg.physics.get("vc_max25", None),
         g1=cfg.physics.get("g1", None),
@@ -822,6 +823,12 @@ def run(args) -> int:
         return 2
 
     config, _params_nominal, gsd, _glacier_alb, _pft_root = build_land_model(args, grid)
+    if args.carbon_parameters:
+        from legoesm.land.carbon.global_init import with_fitted_parameters
+        config = config._replace(carbon=with_fitted_parameters(
+            config.carbon, args.carbon_parameters, np.rad2deg(np.asarray(lat_rad, dtype=np.float64)),
+            np.rad2deg(np.asarray(lon_rad, dtype=np.float64))))
+        print(f"carbon parameters per place from {args.carbon_parameters}")
     is_multilayer = args.land_mode == "multilayer"
     step_fn = step_multilayer_land_with_diagnostics if is_multilayer else step_land
 
@@ -1356,7 +1363,7 @@ def run(args) -> int:
                 "forcing": forcing_desc,
                 "dt": dt, "start_doy": args.start_doy,
                 "grid_type": args.grid_type, "surface_scheme": args.surface_scheme,
-                "carbon": config.carbon.scheme,
+                "carbon": config.carbon.scheme, "carbon_parameters": args.carbon_parameters or "default",
                 "n_devices": n_devices,
                 "tape_name": tape.name, "tape_freq": tape.freq, "tape_average": tape.average,
                 "time_units": "days since year_start Jan 1 (noleap)",
