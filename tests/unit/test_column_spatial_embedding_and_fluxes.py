@@ -15,12 +15,9 @@ from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.training.model_registry import (
     VARIANT_DEFAULTS,
     build_variant,
-    sfno_arch_config,
-    sfno_extra_input_channels,
 )
 from legoesm.training.neural_gcm_spectral import (
     carry_to_spectral_state,
-    make_sfno_spectral_physics,
     make_turbulence_only_spectral_physics,
 )
 
@@ -46,7 +43,8 @@ def state(grid):
 
 def _mini_net(**flags):
     return nph.build_column_physics(
-        NLEV, HIDDEN, LAYERS, 0.1, key=jax.random.PRNGKey(0), **flags
+        NLEV, HIDDEN, LAYERS, 0.1, key=jax.random.PRNGKey(0),
+        kept_outputs=nph.COLUMN_OUTPUT_GROUPS, **flags
     )
 
 
@@ -144,7 +142,7 @@ def test_flag_on_forward_wrong_width_raises():
 def test_flag_off_forward_with_none_is_legacy_path():
     net = _mini_net()
     out = nph.neural_column_forward(net, extra_col=None, **_columns(net))
-    assert out.shape == (5, NLEV * 4 + 6)
+    assert out.shape == (5, NLEV * 6 + 6)
     assert jnp.all(out == 0)  # zero-initialised last layer
 
 
@@ -152,7 +150,7 @@ def test_flag_on_forward_correct_width_runs():
     net = _mini_net(spatial_embedding=True, era5_surface_fluxes=True, n_columns=5)
     extra = jnp.zeros((5, net.n_extra_dyn))
     out = nph.neural_column_forward(net, extra_col=extra, **_columns(net))
-    assert out.shape == (5, NLEV * 4 + 6)
+    assert out.shape == (5, NLEV * 6 + 6)
 
 
 # ------------------------------------------------- physics_fn assembly
@@ -231,30 +229,9 @@ def test_output_sensitive_to_sfc_shf(grid, state):
 
 
 def test_variant_defaults_gain_new_flags():
-    for v in ("column_nn", "sfno_physics"):
-        d = VARIANT_DEFAULTS[v]
-        assert d["spatial_embedding"] is False
-        assert d["era5_surface_fluxes"] is False
-
-
-def test_sfno_extra_input_channels_matrix():
-    assert sfno_extra_input_channels(spatial_embedding=False,
-                                     era5_surface_fluxes=False) == 0
-    assert sfno_extra_input_channels(spatial_embedding=True,
-                                     era5_surface_fluxes=False) == 1
-    assert sfno_extra_input_channels(spatial_embedding=False,
-                                     era5_surface_fluxes=True) == 6
-    assert sfno_extra_input_channels(spatial_embedding=True,
-                                     era5_surface_fluxes=True) == 7
-
-
-def test_sfno_arch_config_in_channels():
-    cfg = sfno_arch_config(
-        "sfno_physics", nlev=NLEV,
-        overrides={"sfno_embed_dim": 8, "sfno_n_blocks": 1,
-                   "spatial_embedding": True, "era5_surface_fluxes": True},
-    )
-    assert cfg.in_channels == cfg.out_channels + 3 + 7
+    d = VARIANT_DEFAULTS["column_nn"]
+    assert d["spatial_embedding"] is False
+    assert d["era5_surface_fluxes"] is False
 
 
 def test_build_variant_embedding_requires_grid():
@@ -268,59 +245,6 @@ def test_build_variant_embedding_with_grid_runs():
     model = build_variant("column_nn", nlev=NLEV, grid=grid8,
                           overrides={"spatial_embedding": True})
     assert model.pos_embed.shape == (len(grid8.lat) * len(grid8.lon), 8)
-
-
-# ----------------------------------------------------------------- SFNO
-
-
-def test_sfno_flag_mismatch_raises(grid):
-    sfno = build_variant(
-        "sfno_physics", nlev=NLEV, grid=grid,
-        overrides={"sfno_embed_dim": 8, "sfno_n_blocks": 1},
-    )
-    with pytest.raises(ValueError):
-        make_sfno_spectral_physics(sfno, grid, spatial_embedding=True)
-    with pytest.raises(ValueError):
-        make_sfno_spectral_physics(sfno, grid, era5_surface_fluxes=True)
-
-
-def test_sfno_flag_on_missing_flux_key_names_key(grid, state):
-    st, sigma = state
-    sfno = build_variant(
-        "sfno_physics", nlev=NLEV, grid=grid,
-        overrides={"sfno_embed_dim": 8, "sfno_n_blocks": 1,
-                   "spatial_embedding": True, "era5_surface_fluxes": True},
-    )
-    fn = make_sfno_spectral_physics(sfno, grid, spatial_embedding=True,
-                                    era5_surface_fluxes=True)
-    ncol = len(grid.lat) * len(grid.lon)
-    forcing = _flux_forcing(ncol)
-    del forcing["sfc_sw_up"]
-    with pytest.raises(KeyError, match="sfc_sw_up"):
-        fn(st, grid, sigma, forcing=forcing)
-
-
-def test_sfno_sensitive_to_flux_plane(grid, state):
-    st, sigma = state
-    sfno = build_variant(
-        "sfno_physics", nlev=NLEV, grid=grid,
-        overrides={"sfno_embed_dim": 8, "sfno_n_blocks": 1,
-                   "spatial_embedding": True, "era5_surface_fluxes": True},
-    )
-    sfno = eqx.tree_at(
-        lambda t: t.decoder.weight, sfno,
-        0.05 * jax.random.normal(jax.random.PRNGKey(31),
-                                 sfno.decoder.weight.shape),
-    )
-    fn = make_sfno_spectral_physics(sfno, grid, spatial_embedding=True,
-                                    era5_surface_fluxes=True)
-    ncol = len(grid.lat) * len(grid.lon)
-    f1 = _flux_forcing(ncol, val=0.2)
-    f2 = _flux_forcing(ncol, val=0.2)
-    f2["sfc_lhf"] = jnp.full((ncol,), 55.0)
-    o1 = fn(st, grid, sigma, forcing=f1)
-    o2 = fn(st, grid, sigma, forcing=f2)
-    assert float(jnp.max(jnp.abs(o2.T_hat.data - o1.T_hat.data))) > 0.0
 
 
 # ------------------------------------------------- turbulence-only fluxes
@@ -378,3 +302,82 @@ def test_prescribed_eastward_stress_accelerates_the_lowest_level_eastward(state)
     f["sfc_tau_x"] = jnp.full((ncol,), -0.1)
     du_dt_w = spectral_pe_to_grid(fn(st, grid, sigma, forcing=f), grid, sigma)["u"][..., -1]
     assert float(jnp.max(du_dt_w)) < 0.0
+
+
+from legoesm.training.model_registry import (
+    VARIANT_DEFAULTS,
+    build_variant,
+    sfno_arch_config,
+    sfno_extra_input_channels,
+)
+
+from legoesm.training.neural_gcm_spectral import (
+    carry_to_spectral_state,
+    make_sfno_spectral_physics,
+    make_turbulence_only_spectral_physics,
+)
+
+def test_sfno_extra_input_channels_matrix():
+    assert sfno_extra_input_channels(spatial_embedding=False,
+                                     era5_surface_fluxes=False) == 0
+    assert sfno_extra_input_channels(spatial_embedding=True,
+                                     era5_surface_fluxes=False) == 1
+    assert sfno_extra_input_channels(spatial_embedding=False,
+                                     era5_surface_fluxes=True) == 6
+    assert sfno_extra_input_channels(spatial_embedding=True,
+                                     era5_surface_fluxes=True) == 7
+
+def test_sfno_arch_config_in_channels():
+    cfg = sfno_arch_config(
+        "sfno_physics", nlev=NLEV,
+        overrides={"sfno_embed_dim": 8, "sfno_n_blocks": 1,
+                   "spatial_embedding": True, "era5_surface_fluxes": True},
+    )
+    assert cfg.in_channels == cfg.out_channels + 3 + 7
+
+def test_sfno_flag_mismatch_raises(grid):
+    sfno = build_variant(
+        "sfno_physics", nlev=NLEV, grid=grid,
+        overrides={"sfno_embed_dim": 8, "sfno_n_blocks": 1},
+    )
+    with pytest.raises(ValueError):
+        make_sfno_spectral_physics(sfno, grid, spatial_embedding=True)
+    with pytest.raises(ValueError):
+        make_sfno_spectral_physics(sfno, grid, era5_surface_fluxes=True)
+
+def test_sfno_flag_on_missing_flux_key_names_key(grid, state):
+    st, sigma = state
+    sfno = build_variant(
+        "sfno_physics", nlev=NLEV, grid=grid,
+        overrides={"sfno_embed_dim": 8, "sfno_n_blocks": 1,
+                   "spatial_embedding": True, "era5_surface_fluxes": True},
+    )
+    fn = make_sfno_spectral_physics(sfno, grid, spatial_embedding=True,
+                                    era5_surface_fluxes=True)
+    ncol = len(grid.lat) * len(grid.lon)
+    forcing = _flux_forcing(ncol)
+    del forcing["sfc_sw_up"]
+    with pytest.raises(KeyError, match="sfc_sw_up"):
+        fn(st, grid, sigma, forcing=forcing)
+
+def test_sfno_sensitive_to_flux_plane(grid, state):
+    st, sigma = state
+    sfno = build_variant(
+        "sfno_physics", nlev=NLEV, grid=grid,
+        overrides={"sfno_embed_dim": 8, "sfno_n_blocks": 1,
+                   "spatial_embedding": True, "era5_surface_fluxes": True},
+    )
+    sfno = eqx.tree_at(
+        lambda t: t.decoder.weight, sfno,
+        0.05 * jax.random.normal(jax.random.PRNGKey(31),
+                                 sfno.decoder.weight.shape),
+    )
+    fn = make_sfno_spectral_physics(sfno, grid, spatial_embedding=True,
+                                    era5_surface_fluxes=True)
+    ncol = len(grid.lat) * len(grid.lon)
+    f1 = _flux_forcing(ncol, val=0.2)
+    f2 = _flux_forcing(ncol, val=0.2)
+    f2["sfc_lhf"] = jnp.full((ncol,), 55.0)
+    o1 = fn(st, grid, sigma, forcing=f1)
+    o2 = fn(st, grid, sigma, forcing=f2)
+    assert float(jnp.max(jnp.abs(o2.T_hat.data - o1.T_hat.data))) > 0.0

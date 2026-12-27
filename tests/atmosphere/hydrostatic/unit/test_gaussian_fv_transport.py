@@ -190,6 +190,31 @@ def test_transport_is_differentiable(case):
     np.testing.assert_allclose(g, fd, rtol=1e-5)
 
 
+@pytest.mark.parametrize("scale", [1e-3, 1e-200, 1e-290])
+def test_active_limiter_gradient_survives_vanishing_tracer(case, scale):
+    """The limiter divides by the cell's export; its derivative holds
+    1/out**2, which underflows for the ~1e-200 Pa cloud tracers of a real
+    state and made every upstream gradient NaN."""
+    _, sigma, m, u, v, ps0, _ = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 1800.0
+    air, _ = _fluxes(m, 12 * u, 12 * v, ps0, ps0, ds, dt)
+    Pi0 = ps0[..., None] * ds
+    W = scale * Pi0
+    w = jnp.asarray(np.random.default_rng(0).normal(size=W.shape))
+
+    fu, fv_, fw = fv._tracer_face_fluxes(W / Pi0, air, sigma)
+    assert bool(jnp.any(W < fv._outflow(fu, fv_, fw, m) * dt))  # limiter binds
+
+    def loss(x):
+        return jnp.sum(w * fv.transport_step({"q": x}, Pi0, air, m, sigma, dt, 1, 0.05)[0]["q"])
+    g = jax.jit(jax.grad(loss))(W)
+    assert bool(jnp.all(jnp.isfinite(g)))
+    h = 1e-6
+    fd = (loss(W * (1 + h)) - loss(W * (1 - h))) / (2 * h)
+    np.testing.assert_allclose(float(jnp.sum(g * W)), float(fd), rtol=1e-5)
+
+
 def test_physics_sink_is_reserved_from_the_donor_budget(case):
     """A cell exporting most of its tracer AND losing a physics sink that fits
     in it stays non-negative (the sink is reserved before the limiter)."""
@@ -243,6 +268,28 @@ def test_required_substeps_matches_the_outflow_bound(case):
     if n > 1:
         assert float(fv.max_air_outflow_fraction(jnp.minimum(Pi0, Pi1), air, m, dt,
                                                  n - 1)) * (1 + 0.025) > 1.0
+
+
+def test_default_substeps_keep_a_uniform_tracer_at_the_t63_polar_need(case):
+    """Zonal wind scaled to need 16 sub-steps, the largest count measured at
+    T63 L32, 900 s with CAM6 physics (8 dates x 120 h): the default keeps
+    q = 1, the former 8 did not."""
+    grid, sigma, m, u, _, ps0, _ = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 900.0
+    Pi0 = ps0[..., None] * ds
+
+    def fluxes(scale):
+        return _fluxes(m, scale * u, 0.0 * u, ps0, ps0, ds, dt)[0]
+    per_unit = float(fv.max_air_outflow_fraction(Pi0, fluxes(1.0), m, dt, 1)) * 1.025
+    air = fluxes(15.5 / per_unit)
+    assert int(fv.required_substeps(Pi0, Pi0, air, m, dt, 0.05)) == 16
+
+    def error(n):
+        W, _, _ = fv.transport_step({"one": Pi0}, Pi0, air, m, sigma, dt, n, 0.05)
+        return float(jnp.max(jnp.abs(W["one"] / Pi0 - 1.0)))
+    assert error(sp.SpeedyDycoreConfig().tracer_substeps) < 1e-12
+    assert error(8) > 1e-3
 
 
 def test_composition_sink_uses_the_current_mixing_ratio(case):

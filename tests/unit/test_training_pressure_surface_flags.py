@@ -8,7 +8,7 @@
   the post-step filter via the model class's shared correction;
 * the WB scale trainer (``scale_build``: spectral ``_spectral_pe_config``,
   lat-lon ``build_latlon_config``), ``run_aimip`` (spectral suite key),
-  ``run_aimip_latlon`` (CLI) and ``train_neural_gcm_spectral`` (CLI).
+  ``run_aimip_latlon`` (CLI).
 
 Default OFF everywhere, each refused on the core that does not honour it.
 """
@@ -309,7 +309,10 @@ def _wb_cfg():
 def test_wb_latlon_core_key():
     from legoesm.training.scale_build import build_latlon_config
     cfg = _wb_cfg()
-    base = {"n_lat": 32, "n_lon": 64, "nlev": 8, "dt": 300.0, "radiation": "gray"}
+    # The lat-lon lane needs a named convection scheme (user decision
+    # 2026-11-06); sbm as in the sibling WB smoke deck (vote 2026-12-09, 3-0).
+    base = {"n_lat": 32, "n_lon": 64, "nlev": 8, "dt": 300.0, "radiation": "gray",
+            "convection": "sbm"}
     off = build_latlon_config(cfg, dict(base))
     on = build_latlon_config(cfg, dict(base, **{_LL: True}))
     assert off.dycore.latlon_ah_pressure_surfaces is False
@@ -382,7 +385,7 @@ def test_aimip_amip_consumers_honour_the_suite_key(script):
 
 
 # --------------------------------------------------------------------------
-# run_aimip_latlon + train_neural_gcm_spectral (CLI)
+# run_aimip_latlon (CLI)
 # --------------------------------------------------------------------------
 
 def test_run_aimip_latlon_cli():
@@ -402,6 +405,49 @@ def test_run_aimip_latlon_cli():
             **{**vars(p.parse_args([])), _LL: "false"}))
     with pytest.raises(SystemExit):   # spectral option: no such flag here
         mod.build_parser().parse_args(["--spectral-t-damping-pressure-surfaces"])
+
+
+def test_latlon_gradient_through_the_corrected_tendency():
+    """AD through the lat-lon A_h pressure-surface correction (the operator the
+    lat-lon training models step with when the flag is on): d/d(terrain
+    amplitude of p_s) of the corrected-minus-eta T tendency matches a central
+    finite difference."""
+    import math
+    from legoesm import constants
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        cgrid_latlon_pe_tendencies)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
+        lapse_rate_state_topography_init_latlon)
+    prev = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        grid, coord = create_latlon_grid(18, 36), create_sigma_coordinate(8)
+        st = hydrostatic_to_cgrid(
+            lapse_rate_state_topography_init_latlon(grid, coord), grid)
+        A_h = (0.1 * math.sqrt(constants.R_d * 300.0) * math.pi
+               * constants.R_earth / 18)
+        w = jnp.linspace(1.0, 2.0, 8)
+
+        def f(a, on):
+            s = st._replace(p_s=st.p_s * (1.0 + a * (st.p_s / jnp.mean(st.p_s) - 1.0)))
+            cfg = CGridLatLonPrimitiveEquationConfig(A_h=A_h, A_h_pressure_surfaces=on)
+            dT = cgrid_latlon_pe_tendencies(s, grid, coord, cfg,
+                                            vertical_form="legacy")[2]
+            return jnp.sum(dT * w)
+
+        def corr(a):
+            return f(a, True) - f(a, False)
+        g = float(jax.grad(corr)(1.0))
+        fd = float((corr(1.0 + 1e-4) - corr(1.0 - 1e-4)) / 2e-4)
+        assert np.isfinite(g) and abs(g) > 0
+        assert abs(g - fd) <= 1e-6 * abs(fd)
+    finally:
+        set_policy(prev)
 
 
 @pytest.mark.parametrize("argv, expect", [
@@ -447,46 +493,3 @@ def test_train_neural_gcm_spectral_cli(monkeypatch, tmp_path, argv, expect):
     with pytest.raises(SystemExit):
         monkeypatch.setattr(sys, "argv", ["prog", "--latlon-ah-pressure-surfaces"])
         mod.main()
-
-
-def test_latlon_gradient_through_the_corrected_tendency():
-    """AD through the lat-lon A_h pressure-surface correction (the operator the
-    lat-lon training models step with when the flag is on): d/d(terrain
-    amplitude of p_s) of the corrected-minus-eta T tendency matches a central
-    finite difference."""
-    import math
-    from legoesm import constants
-    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
-        cgrid_latlon_pe_tendencies)
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
-        CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
-    from legoesm.grids.latlon import create_latlon_grid
-    from legoesm.grids.vertical import create_sigma_coordinate
-    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
-        lapse_rate_state_topography_init_latlon)
-    prev = get_policy()
-    set_policy(PrecisionPolicy.fp64())
-    try:
-        grid, coord = create_latlon_grid(18, 36), create_sigma_coordinate(8)
-        st = hydrostatic_to_cgrid(
-            lapse_rate_state_topography_init_latlon(grid, coord), grid)
-        A_h = (0.1 * math.sqrt(constants.R_d * 300.0) * math.pi
-               * constants.R_earth / 18)
-        w = jnp.linspace(1.0, 2.0, 8)
-
-        def f(a, on):
-            s = st._replace(p_s=st.p_s * (1.0 + a * (st.p_s / jnp.mean(st.p_s) - 1.0)))
-            cfg = CGridLatLonPrimitiveEquationConfig(A_h=A_h, A_h_pressure_surfaces=on)
-            dT = cgrid_latlon_pe_tendencies(s, grid, coord, cfg,
-                                            vertical_form="legacy")[2]
-            return jnp.sum(dT * w)
-
-        def corr(a):
-            return f(a, True) - f(a, False)
-        g = float(jax.grad(corr)(1.0))
-        fd = float((corr(1.0 + 1e-4) - corr(1.0 - 1e-4)) / 2e-4)
-        assert np.isfinite(g) and abs(g) > 0
-        assert abs(g - fd) <= 1e-6 * abs(fd)
-    finally:
-        set_policy(prev)

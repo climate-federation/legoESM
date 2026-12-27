@@ -383,6 +383,8 @@ class SegmentCarry(NamedTuple):
     icon_turb_state: jax.Array = None
     # Option-only KOE carry in L1 row order, as in PhysicsState.qc_sgs.
     qc_sgs: jax.Array = None
+    # WB spectral training alone seeds snow number [1/kg].
+    N_s: jax.Array = None
 
 
 # Keep the original NamedTuple pytree when lightning is off. The extra
@@ -412,7 +414,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                conv_prog_nlev=None, budget_ledger_accum=None,
                precip_frozen_prev=None, precip_frozen_accum=None,
                turb_dq_v_prev=None, evap_sfc_prev=None,
-               ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
+               ice_T_skin=None, N_s=None, zm_pblh_prev=None, zc_T_prev=None,
                zc_q_v_prev=None, zc_p_s_prev=None, icon_vdiff_state=None,
                icon_vdiff_land=None, option_moisture=None,
                icon_turb_state=None, qc_sgs=None, convective_sums=None):
@@ -595,6 +597,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                         else _promote(turb_dq_v_prev, storage)),
         evap_sfc_prev=(None if evap_sfc_prev is None
                        else _promote(evap_sfc_prev, storage)),
+        N_s=None if N_s is None else _promote(N_s, storage),
         zm_pblh_prev=(None if zm_pblh_prev is None
                       else _promote(zm_pblh_prev, storage)),
         zc_T_prev=(None if zc_T_prev is None
@@ -2357,6 +2360,7 @@ def build_segment_fn(
     lon,
     start_day: float,
     gradient_checkpoint: bool | None = None,
+    start_day_from_forcing: bool = False,
     hyperdiffusion_3d_fn=None,
     tau_equator=None,
     tau_pole=None,
@@ -2549,6 +2553,12 @@ def build_segment_fn(
             "accumulate solar-time quantization (~8 s at day 1000). Set "
             "JAX_ENABLE_X64=1 (production default) for exact solar time."
         )
+
+    def _start_day(forcing):
+        """Use each WB sample's initial solar clock only when requested."""
+        if not start_day_from_forcing:
+            return start_day
+        return (forcing.day_of_year - 1.0) + forcing.seconds_of_day / 86400.0
 
     # Precompute minimum grid spacing for CFL monitoring
     if hasattr(grid, 'n'):
@@ -2835,7 +2845,7 @@ def build_segment_fn(
             # the SOLAR position (declination + hour angle) uses this; the
             # seasonal forcing (SST / O3 / aerosol / GHG) stays per-segment
             # (those ride separate arrays, unaffected by these two scalars).
-            _abs_day = start_day + (step_idx + 1) * _dt / 86400.0
+            _abs_day = _start_day(forcing) + (step_idx + 1) * _dt / 86400.0
             _doy_step, _sod_step = day_to_calendar(_abs_day)
 
             if owned_face_ids is not None:
@@ -3411,7 +3421,7 @@ def build_segment_fn(
         # radiation is computed IN the last cycle step at ``(step_idx+1)*dt``
         # = the same boundary.  ``+1`` would sample one dt into the future
         # (codex round-11 Medium).
-        _abs_day = start_day + carry.step_index * _dt / 86400.0
+        _abs_day = _start_day(forcing) + carry.step_index * _dt / 86400.0
         _doy_step, _sod_step = day_to_calendar(_abs_day)
 
         if owned_face_ids is not None:

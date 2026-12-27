@@ -2071,6 +2071,14 @@ def mg2_precip_sublimation_limiter(q_v, T, p, pre, prds, ice_sublim, vap_dep,
     each ``min((qtmp - qsat)/(1 + L^2 qsat/(c_p R_v ttmp^2)), 0)/dt``, with
     MG2's own ``qsat_water``/``qsat_ice`` (CAM Goff-Gratch; ``cap_sharpness``
     is their q = 1 cap, ``math.inf`` = CAM's hard cap).
+    KNOWN DIFFERENCE (donor positivity): MG2 uses the replaced rates even where
+    their sink is larger than the original one.  Above T_freeze ice saturation
+    is above liquid saturation, so a trace of ice turned the limit on and then
+    sublimed toward ice saturation, far past the ice present (negative q_i).
+    Here each rate is scaled by ``min(1, replaced/original)``: it can only
+    shrink.  The min is rounded by smooth_min at ``cap_sharpness`` (never above
+    the hard min; at most 0.07 % below it, at ratio 1, for the default 1000); ``math.inf`` = hard,
+    which equals MG2 wherever its limit reduces the sink.
     Returns ``(pre, prds, ice_sublim)``."""
     tot = pre + prds + ice_sublim
     on = tot < -1.0e-20
@@ -2080,21 +2088,21 @@ def mg2_precip_sublimation_limiter(q_v, T, p, pre, prds, ice_sublim, vap_dep,
                 + (prds + vap_dep + ice_sublim + mnuccd)
                 * constants.L_s) * dt / cp  # latent-ok: MG2 oracle constant (xxls)
     on = on & (qtmp > saturation_specific_humidity_goff_gratch(ttmp, p, cap_sharpness=cap_sharpness))
-    den = jnp.where(on, tot, -1.0)
-    dum1 = pre / den
-    dum2 = prds / den
+    snk = jnp.where(on, -tot, 1.0)
     qtmp = q_v - (vap_dep + mnuccd) * dt
     ttmp = T + ((vap_dep + mnuccd) * constants.L_s) * dt / cp  # latent-ok: MG2 oracle constant (xxls)
     qvn = saturation_specific_humidity_goff_gratch(ttmp, p, cap_sharpness=cap_sharpness)
     dum = jnp.minimum((qtmp - qvn) / (1.0 + constants.L_v ** 2 * qvn  # latent-ok: MG2 oracle constant (xxlv_squared)
                                       / (cp * constants.R_v * ttmp ** 2)), 0.0)
-    pre_n = dum * dum1 / dt
+    pre_n = pre * jnp.maximum(smooth_min(
+        jnp.ones_like(snk), stable_div(-dum / dt, snk), cap_sharpness), 0.0)
     qvn = saturation_specific_humidity_ice_goff_gratch(ttmp, p, cap_sharpness=cap_sharpness)
     dum = jnp.minimum((qtmp - qvn) / (1.0 + constants.L_s ** 2 * qvn  # latent-ok: MG2 oracle constant (xxls_squared)
                                       / (cp * constants.R_v * ttmp ** 2)), 0.0)
-    prds_n = dum * dum2 / dt
-    # ice share as ice_sublim/sum: MG2's 1 - dum1 - dum2 rounds to ~1e-16 with no ice
-    ice_n = dum * (ice_sublim / den) / dt
+    ice_scale = jnp.maximum(smooth_min(
+        jnp.ones_like(snk), stable_div(-dum / dt, snk), cap_sharpness), 0.0)
+    prds_n = prds * ice_scale
+    ice_n = ice_sublim * ice_scale
     return (jnp.where(on, pre_n, pre), jnp.where(on, prds_n, prds),
             jnp.where(on, ice_n, ice_sublim))
 

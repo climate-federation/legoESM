@@ -189,3 +189,15 @@ def test_emanuel_cu_frozen_unless_cmt():
 
     assert cu in resolved_inactive_fields(cfg(False), subgrid_orography=False)
     assert cu not in resolved_inactive_fields(cfg(True), subgrid_orography=False)
+
+
+def test_clubb_mf_entrainment_frozen_unless_clubb_mf():
+    """CLUBB-MF's TKE entrainment is read only by the plume (clubb_mf)."""
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    n = "atm.turb.CLUBBConfig.mf_alphturb"
+
+    def cfg(mf):
+        return _cfg()._replace(turbulence=TurbulenceConfig(scheme="clubb", clubb_mf=mf))
+
+    assert n in resolved_inactive_fields(cfg(False), subgrid_orography=False)
+    assert n not in resolved_inactive_fields(cfg(True), subgrid_orography=False)

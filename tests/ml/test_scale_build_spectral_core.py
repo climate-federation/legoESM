@@ -84,6 +84,8 @@ def _yml(n_max=10, nlev=8, **spectral_over):
         "dt": 300.0,               # lat-lon core dt; spectral core ignores it
         "spectral": spec,
         "loss": {},
+        # Physics mode names its convection scheme: there is no default.
+        "classical": {"convection": "zhang_mcfarlane"},
     }
 
 
@@ -92,6 +94,83 @@ def _cfg(mode="neural_gcm"):
         mode=mode, training_core="spectral", smoke=False,
         multi_step_hours=(6, 12),
     )
+
+
+def test_speedy_opt_in_factory_keeps_history_between_leads(monkeypatch):
+    """Exercise the WB adapter itself, with cheap stateful coupled physics."""
+    from collections import namedtuple
+    from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    from legoesm.training import aimip_params
+    from legoesm.training.scale_build import build_mode_components
+    set_policy(PrecisionPolicy.fp64())
+    Memory = namedtuple('Memory', 'surface_T_sfc_override steps')
+
+    def factory(*args, **kw):
+        def nonrad(st, g, s):
+            return jax.tree.map(jnp.zeros_like, st)
+
+        def entry(st, g, s, memory):
+            zero = nonrad(st, g, s)
+            tend = zero._replace(T_hat=zero.T_hat.replace(
+                data=zero.T_hat.data.at[0].set(1e-5*(1.+.1*memory.steps))))
+            return tend, memory._replace(steps=memory.steps+1.)
+
+        nonrad.with_phys_state = entry
+        nonrad.init_phys_state = lambda nc, nl: Memory(jnp.zeros(nc), jnp.array(0.))
+
+        def rad(st, g, s, sim_time_seconds=0., **kw):
+            zero = nonrad(st, g, s)
+            return zero._replace(T_hat=zero.T_hat.replace(
+                data=zero.T_hat.data.at[0].set(1e-6*(1.+sim_time_seconds/86400.))))
+        return nonrad, rad
+
+    monkeypatch.setattr(aimip_params, 'make_aimip_classical_spectral_physics', factory)
+    yml = _yml(n_max=3, dycore='speedy')
+    yml['classical']['rad_update_interval_steps'] = 2
+    _, grid, sigma, params, make_seg, _, _ = build_mode_components(_cfg('physics'), yml)
+    seg = make_seg(params)
+    ic = _synthetic_carry(grid, 8)
+    forcing = dict(T_sfc=jnp.full(grid.n_lat*grid.n_lon, 300.),
+                   sic=jnp.zeros(grid.n_lat*grid.n_lon),
+                   land_frac=jnp.zeros((grid.n_lat, grid.n_lon)),
+                   day_of_year=jnp.array(80.), seconds_of_day=jnp.array(21.*3600.))
+    reference = seg.raw(ic, 4, forcing)
+
+    def same(a, b):
+        for field in ('T', 'u', 'v', 'p_s', 'q_v'):
+            np.testing.assert_allclose(getattr(a, field), getattr(b, field), rtol=1e-10, atol=1e-10)
+
+    same(seg.raw_multi(ic, 2, 2, forcing)[1], reference)
+    original = seg._roll
+
+    def broken(st, *args, **kw):
+        if isinstance(st, sp.SpeedyCarry):
+            st = st._replace(prev=st.curr)
+        return original(st, *args, **kw)
+
+    seg._roll = broken
+    with pytest.raises(AssertionError):
+        same(seg.raw_multi(ic, 2, 2, forcing)[1], reference)
+    with pytest.raises(ValueError, match='unknown WB spectral dycore'):
+        build_mode_components(_cfg('physics'), _yml(n_max=3, dycore='speeedy'))
+
+
+def test_speedy_matched_smoothing_key_reaches_the_solver():
+    from legoesm.training.scale_build import build_mode_components
+
+    def smoothing(**spec):
+        _, _, _, params, make_seg, _, _ = build_mode_components(
+            _cfg('physics'), _yml(n_max=3, **spec))
+        return make_seg(params).dycore_config.pe_smoothing
+
+    deck = dict(hyperdiff_coeff=1e15, hyperdiff_order=3,
+                spectral_filter_strength=0.02, spectral_filter_order=6)
+    assert smoothing(dycore='speedy', **deck) is None
+    assert smoothing(dycore='speedy', speedy_match_smoothing_step_s=1800,
+                     **deck) == (1800.0, 1e15, 3, 0.02, 6)
+    with pytest.raises(ValueError, match='needs dycore: speedy'):
+        smoothing(speedy_match_smoothing_step_s=1800)
 
 
 def test_spectral_state_to_carry_roundtrip():
@@ -348,3 +427,345 @@ def test_spectral_core_raw_two_leg_matches_raw():
         np.testing.assert_allclose(np.asarray(getattr(two, name)),
                                    np.asarray(getattr(one, name)),
                                    rtol=1e-10, atol=1e-10, err_msg=name)
+
+
+def _perturbed(params, scale=1e-2, seed=0):
+    """Params with every float leaf nudged off its (possibly zero) init, so a
+    learned arm's output actually depends on its inputs (incl. the clock)."""
+    import equinox as eqx
+
+    arr, static = eqx.partition(params, eqx.is_inexact_array)
+    leaves, tdef = jax.tree_util.tree_flatten(arr)
+    keys = jax.random.split(jax.random.PRNGKey(seed), len(leaves))
+    leaves = [x + scale * jax.random.normal(k, x.shape, x.dtype)
+              for x, k in zip(leaves, keys)]
+    return eqx.combine(jax.tree_util.tree_unflatten(tdef, leaves), static)
+
+
+@pytest.mark.parametrize("mode", ["neural_gcm", "physics"])
+def test_spectral_core_raw_multi_equals_one_rollout(mode):
+    """``raw_multi`` chains segments EXACTLY: after k segments it equals one
+    ``raw`` rollout of k*seg steps (clock, physics state and cached radiation
+    carried on).  The IC sits at 21 UTC so a chained segment that restarted
+    the clock would see a different sun."""
+    from legoesm.training.scale_build import build_mode_components
+
+    yml = _yml()
+    model, grid, sigma, params, make_run_seg, loss_config, dt = (
+        build_mode_components(_cfg(mode), yml))
+    if mode == "neural_gcm":
+        params = _perturbed(params)
+    ic = _synthetic_carry(grid, int(yml["nlev"]))
+    ncol = int(grid.n_lat) * int(grid.n_lon)
+    forcing = {
+        "T_sfc": jnp.full((ncol,), 300.0),
+        "sic": jnp.zeros((ncol,)),
+        "land_frac": jnp.zeros((int(grid.n_lat), int(grid.n_lon))),
+        "day_of_year": jnp.asarray(80.0),
+        "seconds_of_day": jnp.asarray(21 * 3600.0),
+    }
+    seg = make_run_seg(params)
+    outs = seg.raw_multi(ic, 2, 2, forcing)
+    assert len(outs) == 2
+    for got, n in ((outs[0], 2), (outs[1], 4)):
+        ref = seg.raw(ic, n, forcing)
+        for name in ("u", "v", "T", "p_s", "q_v"):
+            np.testing.assert_allclose(np.asarray(getattr(got, name)),
+                                       np.asarray(getattr(ref, name)),
+                                       rtol=1e-10, atol=1e-10,
+                                       err_msg=f"{name} after {n} steps")
+
+
+def test_supervised_leads_and_curriculum():
+    from legoesm.training.scale_build import curriculum_n_segs, supervised_leads
+
+    assert supervised_leads({"loss": {}}) == ()
+    yml = {"loss": {"train_leads_hours": [6, 12, 18, 24],
+                    "train_curriculum_hours": [6, 12, 24]}}
+    leads = supervised_leads(yml)
+    assert leads == (6, 12, 18, 24)
+    assert curriculum_n_segs(yml, leads, 12) == (1, 2, 4)
+    assert curriculum_n_segs({"loss": {}}, leads, 5) == (4,)
+    with pytest.raises(ValueError, match="equal curriculum"):
+        curriculum_n_segs(yml, leads, 10)
+    sparse = {"loss": {"train_leads_hours": [6, 12, 24, 72],
+                       "train_curriculum_hours": [6, 12, 24, 72]}}
+    assert supervised_leads(sparse) == (6, 12, 24, 72)
+    assert curriculum_n_segs(sparse, (6, 12, 24, 72), 8) == (1, 2, 3, 4)
+    for bad in ([6, 10], [12, 6], [6, 6, 12]):
+        with pytest.raises(ValueError, match="increasing multiples"):
+            supervised_leads({"loss": {"train_leads_hours": bad}})
+    with pytest.raises(ValueError, match="increasing"):
+        curriculum_n_segs({"loss": {"train_curriculum_hours": [12, 6, 24]}}, leads, 12)
+    with pytest.raises(ValueError, match="must end at the last lead"):
+        curriculum_n_segs({"loss": {"train_curriculum_hours": [6, 12]}}, leads, 12)
+
+
+def test_multi_lead_loss_is_mean_over_scored_leads():
+    """``multi_lead_loss`` = (1/N) * sum of the per-lead carry losses of one
+    chained forecast, N = the stage's lead count; near-surface terms ride
+    along when the target carries the fields."""
+    from legoesm.training.losses import LossConfig, combined_loss
+    from legoesm.training.scale_build import multi_lead_loss
+
+    grid = create_gaussian_grid(10, dealiasing="quadratic")
+    sigma = create_sigma_coordinate(8)
+    sf = jnp.asarray(sigma.sigma_full)
+    base = _synthetic_carry(grid, 8)
+    preds = tuple(base._replace(T=base.T + d) for d in (0.5, 1.0, 2.0))
+    tgts = tuple((base, {}) for _ in preds)
+
+    class _Seg:
+        def raw_multi(self, ic, seg_steps, n, forcing, adjoint_steps=0):
+            return preds[:n]
+
+    cfg = LossConfig()
+    kw = dict(seg_steps=1, sigma_full=sf, grid=grid, sigma=sigma,
+              loss_config=cfg, diagnose_fn=None, lead_segs=(1, 2, 3))
+    for n in (1, 2, 3):
+        got = multi_lead_loss(_Seg(), base, tgts, None, n_segs=n, **kw)
+        want = sum(float(combined_loss(p, base, sf, grid=grid, config=cfg))
+                   for p in preds[:n]) / n
+        np.testing.assert_allclose(float(got), want, rtol=1e-12)
+    with pytest.raises(ValueError, match="outside"):
+        multi_lead_loss(_Seg(), base, tgts, None, n_segs=4, **kw)
+
+
+def test_neuralgcm_lead_weighting_is_a_weighted_mean():
+    """``lead_weighting: neuralgcm`` (Kochkov et al. 2024 eq. G11): lead tau
+    weighs (1 + tau/24)^-1; the loss is sum w L / sum w over the scored
+    leads, so a stage scoring one lead gives that lead's loss unchanged."""
+    from legoesm.training.losses import LossConfig, combined_loss
+    from legoesm.training.scale_build import multi_lead_loss, wb_lead_weights
+
+    leads = (6, 12, 24)
+    w = wb_lead_weights({"loss": {"lead_weighting": "neuralgcm"}}, leads)
+    np.testing.assert_allclose(w, (24 / 30, 24 / 36, 0.5), rtol=1e-15)
+    assert wb_lead_weights({"loss": {}}, leads) == (1.0, 1.0, 1.0)
+    with pytest.raises(ValueError, match="lead_weighting"):
+        wb_lead_weights({"loss": {"lead_weighting": "linear"}}, leads)
+
+    grid = create_gaussian_grid(10, dealiasing="quadratic")
+    sigma = create_sigma_coordinate(8)
+    sf = jnp.asarray(sigma.sigma_full)
+    base = _synthetic_carry(grid, 8)
+    preds = tuple(base._replace(T=base.T + d) for d in (0.5, 1.0, 2.0))
+    tgts = tuple((base, {}) for _ in preds)
+
+    class _Seg:
+        def raw_multi(self, ic, seg_steps, n, forcing, adjoint_steps=0):
+            return preds[:n]
+
+    cfg = LossConfig()
+    kw = dict(seg_steps=1, sigma_full=sf, grid=grid, sigma=sigma,
+              loss_config=cfg, diagnose_fn=None, lead_segs=(1, 2, 3),
+              lead_weights=w)
+    per = [float(combined_loss(p, base, sf, grid=grid, config=cfg))
+           for p in preds]
+    for n in (1, 2, 3):
+        got = float(multi_lead_loss(_Seg(), base, tgts, None, n_segs=n, **kw))
+        want = sum(a * b for a, b in zip(w[:n], per[:n])) / sum(w[:n])
+        np.testing.assert_allclose(got, want, rtol=1e-12)
+    # unequal per-lead losses: the weighting must move the result off the mean
+    assert abs(got - sum(per) / 3) > 1e-3 * abs(got)
+    with pytest.raises(ValueError, match="one per target"):
+        multi_lead_loss(_Seg(), base, tgts, None, n_segs=3,
+                        **{**kw, "lead_weights": (1.0, 1.0)})
+
+
+def test_multi_lead_loss_scores_sparse_leads_at_their_segments():
+    """Leads (6, 12, 24) h on 6 h segments: the rollout runs 4 segments and
+    scores segments 1, 2 and 4, not 1, 2, 3."""
+    from legoesm.training.losses import LossConfig, combined_loss
+    from legoesm.training.scale_build import multi_lead_loss
+
+    grid = create_gaussian_grid(10, dealiasing="quadratic")
+    sigma = create_sigma_coordinate(8)
+    sf = jnp.asarray(sigma.sigma_full)
+    base = _synthetic_carry(grid, 8)
+    rolled = tuple(base._replace(T=base.T + d) for d in (0.5, 1.0, 2.0, 4.0))
+    asked = []
+
+    class _Seg:
+        def raw_multi(self, ic, seg_steps, n, forcing, adjoint_steps=0):
+            asked.append(n)
+            return rolled[:n]
+
+    cfg = LossConfig()
+    kw = dict(seg_steps=1, sigma_full=sf, grid=grid, sigma=sigma,
+              loss_config=cfg, diagnose_fn=None, lead_segs=(1, 2, 4))
+    tgts = tuple((base, {}) for _ in range(3))
+    got = multi_lead_loss(_Seg(), base, tgts, None, n_segs=3, **kw)
+    want = sum(float(combined_loss(rolled[k], base, sf, grid=grid, config=cfg))
+               for k in (0, 1, 3)) / 3
+    np.testing.assert_allclose(float(got), want, rtol=1e-12)
+    multi_lead_loss(_Seg(), base, tgts, None, n_segs=2, **kw)
+    assert asked == [4, 2]
+    with pytest.raises(ValueError, match="increasing"):
+        multi_lead_loss(_Seg(), base, tgts, None, n_segs=3,
+                        **{**kw, "lead_segs": (1, 3, 2)})
+
+
+def test_curriculum_without_leads_is_refused():
+    from legoesm.training.scale_build import supervised_leads
+
+    with pytest.raises(ValueError, match="needs loss.train_leads_hours"):
+        supervised_leads({"loss": {"train_curriculum_hours": [6]}})
+
+
+def test_multi_lead_loss_real_rollout_with_surface_targets():
+    """Real chained forecast + the WB2 eval diagnosis: targets equal to the
+    forecast's own states and diagnosed near-surface fields score ~0; moving
+    one lead's t2m target by 1 K adds exactly (1/s)^2 * w / N to the loss."""
+    import importlib
+    import pathlib
+    import sys as _sys
+
+    from legoesm.training.losses import LossConfig
+    from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
+    from legoesm.training.scale_build import build_mode_components, multi_lead_loss
+
+    root = str(pathlib.Path(__file__).resolve().parents[2])
+    if root not in _sys.path:
+        _sys.path.insert(0, root)
+    diagnose = importlib.import_module(
+        "evaluations.wb_forecast").diagnose_headline_fields
+
+    yml = _yml()
+    _, grid, sigma, params, mk, _, dt = build_mode_components(_cfg("neural_gcm"), yml)
+    seg = mk(_perturbed(params))
+    ic = _synthetic_carry(grid, int(yml["nlev"]))
+    ncol = int(grid.n_lat) * int(grid.n_lon)
+    f = {"T_sfc": jnp.full((ncol,), 300.0), "sic": jnp.zeros((ncol,)),
+         "day_of_year": jnp.asarray(80.0), "seconds_of_day": jnp.asarray(0.0)}
+    outs = seg.raw_multi(ic, 2, 2, f)
+    sfc = [{k: diagnose(carry_to_spectral_state(o, grid), grid, sigma).fields[k]
+            for k in ("t2m", "u10", "v10", "mslp")} for o in outs]
+    cfg = LossConfig(w_t2m=1.0, t2m_resid_scale=2.0, w_u10=0.1, u10_resid_scale=3.0)
+    kw = dict(n_segs=2, seg_steps=2, sigma_full=jnp.asarray(sigma.sigma_full),
+              grid=grid, sigma=sigma, loss_config=cfg,
+              diagnose_fn=lambda s, g, sg, _k: diagnose(s, g, sg),
+              terms=True, lead_segs=(1, 2))
+    l0, t0 = multi_lead_loss(seg, ic, tuple(zip(outs, sfc)), f, **kw)
+    assert {"mse_t2m", "mse_u10"} <= set(t0)
+    assert float(l0) < 1e-16
+    moved = [dict(sfc[0]), sfc[1]]
+    moved[0]["t2m"] = moved[0]["t2m"] + 1.0
+    l1, t1 = multi_lead_loss(seg, ic, tuple(zip(outs, moved)), f, **kw)
+    np.testing.assert_allclose(float(l1) - float(l0), 0.25 / 2, rtol=1e-9)
+
+
+def test_lead_hours_must_be_integers():
+    from legoesm.training.scale_build import supervised_leads
+
+    with pytest.raises(ValueError, match="integer hours"):
+        supervised_leads({"loss": {"train_leads_hours": [6.9, 12.9]}})
+
+
+def test_legacy_multi_step_hours_train_every_lead_on_spectral_only():
+    from legoesm.training.scale_build import supervised_leads
+
+    old = {"loss": {"multi_step_hours": [6, 12], "multi_step_weights": [1.0, 1.0]}}
+    assert supervised_leads(old) == (6, 12)
+    assert supervised_leads(old, "latlon") == ()
+    assert supervised_leads({"loss": {"multi_step_hours": [6]}}) == ()
+    with pytest.raises(ValueError, match="weighted"):
+        supervised_leads({"loss": {"multi_step_hours": [6, 12],
+                                   "multi_step_weights": [1.0, 0.5]}})
+
+
+@pytest.mark.parametrize("mode", ["neural_gcm", "physics"])
+def test_segment_remat_keeps_forecast_and_gradient(mode):
+    """spectral.segment_remat (recompute each segment in the backward pass)
+    changes memory only: the chained forecast and its parameter gradient
+    equal the plain path to float64 round-off."""
+    import equinox as eqx
+    from legoesm.training.scale_build import build_mode_components
+
+    ncol_of = lambda g: int(g.n_lat) * int(g.n_lon)  # noqa: E731
+    outs = {}
+    for remat in (False, True):
+        yml = _yml(segment_remat=remat)
+        _, grid, sigma, params, mk, _, dt = build_mode_components(_cfg(mode), yml)
+        params = _perturbed(params)
+        ic = _synthetic_carry(grid, int(yml["nlev"]))
+        n = ncol_of(grid)
+        f = {"T_sfc": jnp.full((n,), 300.0), "sic": jnp.zeros((n,)),
+             "land_frac": jnp.asarray((np.arange(n) % 4 == 0).astype(float)),
+             "day_of_year": jnp.asarray(80.0), "seconds_of_day": jnp.asarray(75600.0)}
+        arr, static = eqx.partition(params, eqx.is_inexact_array)
+
+        def loss(a):
+            o = mk(eqx.combine(a, static)).raw_multi(ic, 1, 2, f)
+            return sum(jnp.sum(c.T ** 2) for c in o)
+
+        val, g = jax.value_and_grad(loss)(arr)
+        outs[remat] = (float(val), jax.tree.leaves(g))
+    assert outs[True][0] == pytest.approx(outs[False][0], rel=1e-12)
+    for a, b in zip(outs[True][1], outs[False][1]):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-10, atol=1e-30)
+    assert max(float(jnp.max(jnp.abs(x))) for x in outs[False][1]) > 0.0
+
+
+
+def test_physics_mode_without_a_named_convection_resolves_to_zm_and_records_it(
+        caplog):
+    """A physics config that names no convection scheme runs Zhang-McFarlane
+    (user decision 2026-11-06), logged and written back into the run's own
+    YAML, which the run's fingerprint and manifest are built from."""
+    import logging
+
+    from legoesm.training.aimip_params import resolve_convection
+    from legoesm.training.scale_build import build_mode_components
+
+    yml = {k: v for k, v in _yml().items() if k != "classical"}
+    with caplog.at_level(logging.WARNING):
+        build_mode_components(_cfg("physics"), yml)
+    assert yml["classical"]["convection"] == "zhang_mcfarlane"
+    assert "resolving to the default 'zhang_mcfarlane'" in caplog.text
+    for cfg in ({}, {"convection": ""}, {"convection": None}):
+        assert resolve_convection(cfg, "convection") == "zhang_mcfarlane"
+        assert cfg["convection"] == "zhang_mcfarlane"
+    named = {"convection": "bechtold"}
+    assert resolve_convection(named, "convection") == "bechtold"
+    assert named == {"convection": "bechtold"}
+
+
+def test_latlon_run_without_a_named_convection_is_refused():
+    """The lat-lon lane has no convection default: Zhang-McFarlane is refused
+    there, and the scheme shapes the carry in every mode."""
+    from types import SimpleNamespace
+
+    from legoesm.training.scale_build import build_latlon_config
+
+    yml = {"n_lat": 32, "n_lon": 64, "nlev": 8, "dt": 300.0,
+           "radiation": "rrtmgp"}
+    cfg = SimpleNamespace(mode="neural_gcm", training_core="latlon",
+                          smoke=False, multi_step_hours=(6, 12))
+    with pytest.raises(ValueError, match="needs a named convection scheme"):
+        build_latlon_config(cfg, yml)
+    assert build_latlon_config(cfg, dict(yml, convection="sbm")).convection == "sbm"
+
+
+def test_mpas_run_without_a_named_convection_resolves_to_zm_and_records_it():
+    """MPAS runs Zhang-McFarlane, so the WB MPAS core defaults to it (user
+    decision 2026-11-06), written back into the deck."""
+    from types import SimpleNamespace
+
+    from legoesm.training.scale_build import build_latlon_config
+
+    cfg = SimpleNamespace(mode="neural_gcm", training_core="mpas", smoke=False,
+                          multi_step_hours=(6, 12))
+    yml = {"mpas_level": 2, "nlev": 8, "dt": 300.0, "radiation": "rrtmgp"}
+    assert build_latlon_config(cfg, yml).convection == "zhang_mcfarlane"
+    assert yml["convection"] == "zhang_mcfarlane"
+
+
+def test_explicit_tiedtke_is_still_refused_on_the_spectral_lane():
+    from legoesm.training.scale_build import build_mode_components
+
+    yml = dict(_yml(), classical={"convection": "tiedtke"})
+    _, _, _, params, make_run_seg, _, _ = build_mode_components(_cfg("physics"), yml)
+    # The physics (and so the convection factory's refusal) is built lazily.
+    with pytest.raises(ValueError, match="spectral lane does not supply"):
+        make_run_seg(params)

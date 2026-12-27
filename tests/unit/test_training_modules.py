@@ -532,7 +532,7 @@ class TestNeuralPhysics:
         assert nn.n_input == n_input
         x = jnp.ones(n_input)
         out = nn(x)
-        assert out.shape[0] == NLEV * 4 + 6
+        assert out.shape[0] == NLEV * 6 + 6
 
     def test_untrained_network_emits_exactly_zero_tendencies(self):
         """Epoch-0 stability contract (#797 neural_gcm smoke loss=nan).
@@ -562,17 +562,6 @@ class TestNeuralPhysics:
         x = jnp.linspace(-1.0, 1.0, nn.n_input)
         grads = eqx.filter_grad(lambda m: jnp.mean(m(x)))(nn)
         assert bool(jnp.any(grads.layers[-1].weight != 0.0))
-
-
-# ---------------------------------------------------------------------------
-# 6. sfno_dycore_coupling
-# ---------------------------------------------------------------------------
-
-class TestSFNOCoupling:
-
-    def test_import(self):
-        from legoesm.training.sfno_dycore_coupling import SFNOPhysics
-        assert SFNOPhysics is not None
 
 
 # ---------------------------------------------------------------------------
@@ -1037,6 +1026,22 @@ class TestTrainingAPISignatures:
         assert isinstance(adapter, ColumnAdapter)
         assert adapter.ncol == 6 * N * N
 
+    def test_neural_step_unified_accepts_optional_conv_prog_slot(self):
+        from legoesm.atmosphere.physics.neural_physics import (
+            NeuralPhysics,
+            make_neural_step_unified,
+        )
+        from legoesm.core.grid_adapters import make_adapter
+
+        neural = NeuralPhysics(nlev=NLEV, key=jax.random.PRNGKey(0))
+        step = make_neural_step_unified(neural, make_adapter(_GRID))
+
+        phys_out, held = step(*_step_unified_args(include_conv_prog=True))
+
+        assert phys_out.du_dt.shape == _make_state().T.data.shape
+        assert len(held) == 6
+
+
     def test_sfno_step_unified_no_grid_param(self):
         """make_sfno_step_unified must NOT accept a grid positional argument."""
         from legoesm.training.sfno_dycore_coupling import make_sfno_step_unified
@@ -1064,21 +1069,6 @@ class TestTrainingAPISignatures:
         # physics_pipeline should default to None
         assert sig.parameters["physics_pipeline"].default is None
 
-    def test_neural_step_unified_accepts_optional_conv_prog_slot(self):
-        from legoesm.atmosphere.physics.neural_physics import (
-            NeuralPhysics,
-            make_neural_step_unified,
-        )
-        from legoesm.core.grid_adapters import make_adapter
-
-        neural = NeuralPhysics(nlev=NLEV, key=jax.random.PRNGKey(0))
-        step = make_neural_step_unified(neural, make_adapter(_GRID))
-
-        phys_out, held = step(*_step_unified_args(include_conv_prog=True))
-
-        assert phys_out.du_dt.shape == _make_state().T.data.shape
-        assert len(held) == 6
-
     def test_sfno_step_unified_accepts_optional_conv_prog_slot(self):
         from legoesm.training.sfno_dycore_coupling import make_sfno_step_unified
 
@@ -1097,7 +1087,6 @@ class TestTrainingAPISignatures:
 
         assert phys_out.du_dt.shape == _make_state().T.data.shape
         assert len(held) == 6
-
 
 # ---------------------------------------------------------------------------
 # 10. trainable_params scheme awareness
@@ -1211,3 +1200,10 @@ class TestTrainableParamsSchemeAware:
         ]
         assert "C_H" in names_off and "C_E" in names_off
         assert "C_H" not in names_on and "C_E" not in names_on
+
+
+class TestSFNOCoupling:
+
+    def test_import(self):
+        from legoesm.training.sfno_dycore_coupling import SFNOPhysics
+        assert SFNOPhysics is not None

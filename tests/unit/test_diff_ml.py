@@ -1161,7 +1161,7 @@ class TestConservationCorrectors:
     def test_clip_humidity_gradient_is_exactly_zero_below_zero(self):
         from legoesm.grids.neural_conservation import clip_humidity
         q = jnp.array([-2.0, -1e-12, 1e-12, 3.0])
-        g = jax.grad(lambda x: jnp.sum(clip_humidity(x)))(q)
+        g = jax.grad(lambda x: jnp.sum(clip_humidity(x, width_kg_kg=0.0)))(q)
         np.testing.assert_allclose(np.asarray(g), np.array([0.0, 0.0, 1.0, 1.0]))
 
     def test_ocean_volume_corrector_pins_masked_volume(self):

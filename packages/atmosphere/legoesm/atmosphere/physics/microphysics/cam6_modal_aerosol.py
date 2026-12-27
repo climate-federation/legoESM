@@ -4,7 +4,11 @@ Mode composition, species property files and mode files are CAM6's defaults:
 ``bld/build-namelist:1105-1123`` (4mode: accum so4 pom soa bc dst ncl, aitken so4
 soa ncl dst, coarse dst ncl so4, primary_carbon pom bc; species order as there,
 which ``ChemNamelist.pm::set_aero_modes_info`` keeps) and
-``bld/namelist_files/namelist_defaults_cam.xml:260-267, 285-288``.  The netCDF
+``bld/namelist_files/namelist_defaults_cam.xml:260-267, 286-291``.  Accumulation
+and coarse mode are the ``ver="strat"`` files (width 1.6 and 1.2, coarse mode from
+0.4 to 40 um): CAM6 physics switches ``modal_accum_coarse_exch`` on
+(``build-namelist:1650-1665``, ``:1279-1300``); the files without that suffix
+(width 1.8) belong to MAM4 without the stratospheric sulfate exchange.  The netCDF
 files live outside the repo and are sha256-pinned (the caller passes the
 directory).  ``voltonumblo/hi`` follow ``ndrop.F90:158-161``; ``loadaer``
 (``ndrop.F90:1860-1962``) is ported for the interstitial phase only: with the
@@ -48,9 +52,9 @@ MAM4_SPECIES = (
 )
 # --- CAM6 default property files (namelist_defaults_cam.xml) ----------------
 MAM4_MODE_FILES = (
-    "mam4_mode1_rrtmg_aeronetdust_c141106.nc",
+    "mam4_mode1_rrtmg_aeronetdust_sig1.6_dgnh.48_c140304.nc",
     "mam4_mode2_rrtmg_aitkendust_c141106.nc",
-    "mam4_mode3_rrtmg_aeronetdust_c141106.nc",
+    "mam4_mode3_rrtmg_aeronetdust_sig1.2_dgnl.40_c150219.nc",
     "mam4_mode4_rrtmg_c130628.nc",
 )
 MAM4_SPECIES_FILES = {
@@ -63,9 +67,9 @@ MAM4_SPECIES_FILES = {
 }
 # sha256 pins (manifest ppe000_sha256.txt in the data folder, 2026-10-16)
 MAM4_SHA256 = {
-    "mam4_mode1_rrtmg_aeronetdust_c141106.nc": "a48521293bfc21ed2f71a21e2de81fc1634e028e48b88d1428cde3a0d8ae90a1",
+    "mam4_mode1_rrtmg_aeronetdust_sig1.6_dgnh.48_c140304.nc": "c991728aff35581d857a855958bedbc5df29c3d1acf919ba973dc7133578849f",
     "mam4_mode2_rrtmg_aitkendust_c141106.nc": "ef42a9139cfe69e1220dd9af607c041fc98657ecafba4d32e26b5911725add12",
-    "mam4_mode3_rrtmg_aeronetdust_c141106.nc": "730f4da004f7bec4d89cbc7f9dc93adfd534e78cff613a472df0070456ec8ea2",
+    "mam4_mode3_rrtmg_aeronetdust_sig1.2_dgnl.40_c150219.nc": "308310c07c051d35215451972282d24d5008d805da4ac9497322b12070bc1e8c",
     "mam4_mode4_rrtmg_c130628.nc": "5bc964842d5ef88e287373bb651a269d4c88151cf6836de66625140390e2039d",
     "sulfate_rrtmg_c080918.nc": "9d29f5c30e99e958014551542e25899c8083f014825acb61c5a56876e695c051",
     "ocpho_rrtmg_c130709.nc": "41b539924ce0c651a51933fd12a7b13ef978bd407fa700b8aa3e07ea7e846490",

@@ -28,6 +28,12 @@ from legoesm.grids.gaussian import (
 from legoesm.ml.spectral_conv import SpectralConv
 
 
+def m0_imag_mask(grid: GaussianGrid) -> jnp.ndarray:
+    """(n_sh, 1, 1) bool: the SH indices with zonal wavenumber m = 0, whose
+    imaginary spectral-convolution weights are dead (see SFNOBlock)."""
+    return (jnp.asarray(grid.ms) == 0)[:, None, None]
+
+
 class SFNOBlock(eqx.Module):
     """Single SFNO processor block.
 
@@ -70,12 +76,20 @@ class SFNOBlock(eqx.Module):
         self.dropout_p = float(dropout)
         k1, k2, k3 = jax.random.split(key, 3)
 
-        self.spectral_conv = SpectralConv(
+        conv = SpectralConv(
             n_sh=grid.n_sh,
             in_channels=embed_dim,
             out_channels=embed_dim,
             key=k1,
         )
+        # The imaginary weights at m = 0 never reach the output: a real
+        # field's m = 0 coefficient is real and the synthesis drops the
+        # imaginary part of the m = 0 output. Zero them (the forward pass is
+        # unchanged) so a gradient-access gate can exclude them as zero by
+        # construction (measured on the WB sfno_full gate, 2026-11-09; vote).
+        self.spectral_conv = eqx.tree_at(
+            lambda c: c.weight_imag, conv,
+            jnp.where(m0_imag_mask(grid), 0.0, conv.weight_imag))
 
         self.ln = eqx.nn.LayerNorm(embed_dim)
 

@@ -41,6 +41,17 @@ def test_era5_symbols_resolve():
     from legoesm.driver.compiled_segments import pack_forcing    # noqa: F401
 
 
+def test_run_amip_parser_available():
+    # build_latlon_config reuses run_amip's parser, which needs current-main
+    # config symbols (e.g. EvaluationConfig). Skip on a stale checkout.
+    m = importlib.import_module("legoesm.training.scale_build")
+    try:
+        ra = m._load_run_amip()
+    except ImportError as exc:
+        pytest.skip(f"run_amip parser needs current-main config API ({exc})")
+    assert hasattr(ra, "build_arg_parser") and hasattr(ra, "build_config_from_args")
+
+
 def test_sfno_mode_symbols_resolve():
     # HARD assertion, no skip: the old skip-on-missing masked the sfno
     # factory referencing a nonexistent API for weeks (the symbol was never
@@ -58,14 +69,3 @@ def test_sfno_mode_symbols_resolve():
     import inspect
     params = list(inspect.signature(make_sfno_step_unified_latlon).parameters)
     assert params == ["sfno_physics", "w_latlon_to_gauss", "w_gauss_to_latlon"]
-
-
-def test_run_amip_parser_available():
-    # build_latlon_config reuses run_amip's parser, which needs current-main
-    # config symbols (e.g. EvaluationConfig). Skip on a stale checkout.
-    m = importlib.import_module("legoesm.training.scale_build")
-    try:
-        ra = m._load_run_amip()
-    except ImportError as exc:
-        pytest.skip(f"run_amip parser needs current-main config API ({exc})")
-    assert hasattr(ra, "build_arg_parser") and hasattr(ra, "build_config_from_args")
