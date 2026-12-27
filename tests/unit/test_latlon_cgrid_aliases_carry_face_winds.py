@@ -45,7 +45,7 @@ def test_training_segment_takes_the_production_steps(tmp_path, disc):
     state a production run reaches from the same start."""
     n = 6
     cfg = _cfg(tmp_path / disc, disc)
-    cfg = cfg._replace(days=n * cfg.dycore.dt / 86400.0)
+    cfg = cfg._replace(days=n * cfg.dycore.dt / 86400.0, precision="fp64")
     trn = ModelDriver(cfg)
     trn.setup()
     run_segment, carry0, forcing = trn.build_training_segment(n)
@@ -61,7 +61,7 @@ def test_training_segment_takes_the_production_steps(tmp_path, disc):
         want = np.asarray(want, np.float64)
         assert np.ptp(want) > 0, name
         np.testing.assert_allclose(np.asarray(got, np.float64), want, rtol=0,
-                                   atol=1e-5 * np.abs(want).max(), err_msg=name)
+                                   atol=1e-10 * np.abs(want).max(), err_msg=name)
 
 
 def test_alias_restart_resumes_the_saved_face_winds(tmp_path):
