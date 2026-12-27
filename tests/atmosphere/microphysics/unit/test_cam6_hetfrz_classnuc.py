@@ -348,6 +348,87 @@ def test_setup_refuses_bad_ratio(tmp_path):
         H.load_hetfrz_setup(path, top_lev=0)
 
 
+# ---------------------------------------------------------------- particles inside droplets from the file
+def test_immersed_numbers_per_cloudy_air_give_the_ratio_form():
+    """The number per kg of cloudy air that equals ratio x interstitial / cloud fraction gives the same three rates;
+    a quarter of it lowers the immersion rate and leaves contact and deposition alone."""
+    q = {k: _col(F[k]) for k in ("T", "p", "q_c", "n_c", "ast")}
+    aer, on = {k: _col(F[f"aer_{k}"]) for k in H.HETFRZ_FIELDS}, F["ast"] > 0.0
+    rho = q["p"] / (C.R_d * q["T"])
+    n = H.get_aer_num({k: v * rho for k, v in aer.items()}, {k: META["ratio"] * v * rho for k, v in aer.items()},
+                      rho, PROPS)["total_cloudborne_aer_num"]
+    per_kg = n * 1.0e6 / jnp.where(q["ast"] > 0.0, q["ast"] * rho, 1.0)[..., None]
+    go = lambda f: H.cam6_hetfrz_rates(  # noqa: E731
+        *q.values(), {**aer, **{k: f * per_kg[..., i] for i, k in enumerate(H.HETFRZ_IMMERSED_FIELDS)}}, None, PROPS,
+        META["dt"], 0, DECK_T_W, DECK_REL_W)
+    want = _rates(DECK_T_W, DECK_REL_W)
+    for got, w in zip(go(1.0), want):
+        np.testing.assert_allclose(np.asarray(got)[on, 0], w[on], rtol=1e-12, atol=1e-300)
+    less = [np.asarray(x)[:, 0] for x in go(0.25)]
+    live = on & (want[0] > 1e-12)
+    assert live.sum() > 20 and (less[0][live] < 0.9 * want[0][live]).all()
+    np.testing.assert_array_equal(less[1], np.asarray(go(1.0)[1])[:, 0])
+
+
+def test_immersed_numbers_gradient_in_cloud_fraction():
+    i = int(np.argmax(np.where(F["ast"] > 0.2, _rates(DECK_T_W, DECK_REL_W)[0], 0.0)))
+    q = {k: _col(F[k])[i:i + 1] for k in ("T", "p", "q_c", "n_c")}
+    aer = {k: _col(F[f"aer_{k}"])[i:i + 1] for k in H.HETFRZ_FIELDS}
+    aer |= {k: jnp.full((1, 1), 1.0e5) for k in H.HETFRZ_IMMERSED_FIELDS}
+    f = lambda a: H.cam6_hetfrz_rates(*q.values(), jnp.full((1, 1), a), aer, None, PROPS, META["dt"], 0, DECK_T_W,  # noqa: E731
+                                      DECK_REL_W)[0].sum() * 1e6
+    g = float(jax.grad(f)(0.5))
+    assert np.isfinite(g) and g > 0.0
+    check_grads(f, (0.5,), order=1, modes=("rev",), rtol=1e-5)
+
+
+def test_file_carries_one_form_of_particles_inside_droplets(tmp_path):
+    path, z = _npz(tmp_path, drop="cloudborne_ratio")
+    n = {k: 1.0e5 * z["dst_a1"] / z["dst_a1"].max() for k in H.HETFRZ_IMMERSED_FIELDS}
+    np.savez(path, **z, **n)
+    s = H.load_hetfrz_setup(path, top_lev=0)
+    assert s.cloudborne_ratio is None and s.fields == H.HETFRZ_FIELDS + H.HETFRZ_IMMERSED_FIELDS
+    _, f = CA.cirrus_aerosol_forcing(path, s.aerosol, 90.0, fields=s.fields, suffix="")
+    assert set(CA.cirrus_aerosol_at_model_levels(f, s.aerosol, np.full((5, 3), 5.0e4), log=False)) == set(s.fields)
+    np.savez(path, **z, **n, cloudborne_ratio=np.array(0.1))
+    with pytest.raises(ValueError, match="both"):
+        H.load_hetfrz_setup(path, top_lev=0)
+    n.pop("n_imm_dst3")
+    np.savez(path, **z, **n)
+    with pytest.raises(ValueError, match="n_imm_dst3"):
+        H.load_hetfrz_setup(path, top_lev=0)
+
+
+def test_builder_reads_a_cam6_history_year(tmp_path):
+    from netCDF4 import Dataset
+    from scripts.data import build_cam6_hetfrz_aerosol as BLD
+    paths = []
+    for m in range(12):
+        paths.append(str(tmp_path / f"x.cam.h0.1979-{m + 1:02d}.nc"))
+        with Dataset(paths[-1], "w") as d:
+            for k, n in (("time", 1), ("nbnd", 2), ("lev", 2), ("lat", 2), ("lon", 3)):
+                d.createDimension(k, n)
+            d.createVariable("time", "f8", ("time",))[:] = 30.4 * (m + 1)
+            d["time"].units, d["time"].calendar = "days since 1979-01-01 00:00:00", "noleap"
+            d.createVariable("time_bnds", "f8", ("time", "nbnd"))[:] = [[30.4 * m, 30.4 * (m + 1)]]
+            for k, v in (("lat", [-45.0, 45.0]), ("lon", [0.0, 120.0, 240.0])):
+                d.createVariable(k, "f8", (k,))[:] = v
+            d.createVariable("hyam", "f8", ("lev",))[:], d.createVariable("hybm", "f8", ("lev",))[:] = [0.2, 0.0], [0.3, 1.0]
+            d.createVariable("P0", "f8", ())[...] = 1.0e5
+            d.createVariable("PS", "f4", ("time", "lat", "lon"))[:] = 1.0e5
+            for k in H.HETFRZ_FIELDS + ("T", "CLOUD") + tuple(BLD.IMMERSED_H0.values()):
+                d.createVariable(k, "f8", ("time", "lev", "lat", "lon"))[:] = {"T": 250.0, "CLOUD": 0.25}.get(k, m + 1.0)
+                d[k].units = "#/cm3"
+            d["CLOUD"][0, 1, 0, 0] = 0.0
+    f, ps, *_ = BLD.read_cam_history(paths)
+    want = (np.arange(12) + 1.0) * 1.0e6 * C.R_d * 250.0 / 5.0e4 / 0.25
+    np.testing.assert_allclose(f["n_imm_dst3"][:, 0, 1, 1], want, rtol=1e-12)
+    np.testing.assert_allclose(f["n_imm_bc"][:, 1, 0, 0], want * 0.5 * 0.25 / BLD.CLOUD_MIN, rtol=1e-12)
+    assert ps.shape == (12, 2, 3) and f["num_a1"][3, 0, 0, 0] == 4.0
+    with pytest.raises(ValueError, match="month 1"):
+        BLD.read_cam_history(paths[1:] + paths[:1])
+
+
 # ---------------------------------------------------------------- driver config and CLI
 def test_cli_round_trip_and_driver_validation():
     from legoesm.driver.config import ExperimentConfig

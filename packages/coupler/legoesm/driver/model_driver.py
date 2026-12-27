@@ -15349,9 +15349,10 @@ class ModelDriver:
                                  f"{_nh_want}")
             logger.info(
                 f"  CAM6 CMIP6 droplet freezing (classical nucleation, Meyers off): aerosol "
-                f"from {cfg.hetfrz_aerosol_file}, cloud-borne = "
-                f"{_hetfrz_setup.cloudborne_ratio} x interstitial, top_lev="
-                f"{_hetfrz_setup.aerosol.top_lev}")
+                f"from {cfg.hetfrz_aerosol_file}, particles inside droplets = "
+                + ("the file's, per kg of cloudy air" if _hetfrz_setup.cloudborne_ratio is None
+                   else f"{_hetfrz_setup.cloudborne_ratio} x interstitial")
+                + f", top_lev={_hetfrz_setup.aerosol.top_lev}")
 
         _cam6_rad_aer = None
         if cfg.cam6_radiation_aerosol_bulk_file or cfg.cam6_radiation_aerosol_strat_file:
@@ -18179,12 +18180,10 @@ class ModelDriver:
                         held=_cirrus_held, cells=_cirrus_cells)
                 if _hetfrz_setup is not None:
                     # CNT freezing aerosol: linear mixing ratios, same record handling.
-                    from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (  # noqa: E501
-                        HETFRZ_FIELDS)
                     _hetfrz_held, _forcing["hetfrz_aerosol"] = cirrus_aerosol_forcing(
                         cfg.hetfrz_aerosol_file, _hetfrz_setup.aerosol,
                         _force_day % NOLEAP_ONE_YR, held=_hetfrz_held, cells=_cirrus_cells,
-                        fields=HETFRZ_FIELDS, suffix="")
+                        fields=_hetfrz_setup.fields, suffix="")
                 if _cam6_rad_aer is not None:
                     # CAM tracer_data: the two bracketing file records held on
                     # device, reloaded when the bracket moves; model time on the
