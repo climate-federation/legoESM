@@ -1689,7 +1689,7 @@ def probe_nh_icon(n_steps=20, dt=900.0, ic="mountain"):
     """ICON-NH (``icon_nh``) on the deck of
     ``scripts/matrix/icon_nh_conservation_probe.py`` (ICON level-3 grid,
     20 SLEVE levels to 30 km, perturbed JW wave over a 2 km Gaussian
-    mountain, reference ICON option set, ``dissipative_heating`` off; no
+    mountain, ICON option set with ``conserve_energy``; no
     fixer exists on this core).  Mass ``compute_dry_mass``; energy the
     core's ``compute_total_energy`` (exact total: c_v T + g z + K)."""
     import importlib.util
@@ -1729,8 +1729,8 @@ def probe_nh_icon(n_steps=20, dt=900.0, ic="mountain"):
                      energy_diagnostic="exact",
                      notes="ICON-NH JW perturbed wave over "
                            + ("a 2 km Gaussian mountain" if ic == "mountain"
-                              else "its own surface") + ", icon3 L20 top 30 km, reference option "
-                           "set (dissipative_heating off)")
+                              else "its own surface") + ", icon3 L20 top 30 km, ICON option set "
+                           "with conserve_energy")
 
 
 def probe_pe_latlon(n_steps=20, dt=30.0, ic="rest"):

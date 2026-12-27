@@ -245,7 +245,7 @@ def test_cold_pool_hard_limit_and_neutral_when_inactive(setup):
     g, m, _ = setup
     st = nh.make_state(jnp.zeros((g.n_edges, m.nlev)), jnp.zeros((g.n_cells, m.nlev + 1)),
                        m.rho_ref_mc, m.exner_ref_mc, m.theta_ref_mc, m)
-    cfg = nh.ICONNHConfig()
+    cfg = nh.ICONNHConfig(conserve_energy=False)
     # no cold pool: theta = reference -> diffusion leaves theta unchanged at rest
     _, _, th, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, cfg)
     np.testing.assert_array_equal(np.asarray(th), np.asarray(st.theta_v))
@@ -308,33 +308,34 @@ def test_rule5_switch_primitives(width):
     assert float(jax.grad(lambda y: nh._step(y, width))(0.1 * width)) > 0.0  # noqa: SLF001
 
 
-def test_dissipative_heating_closes_diffusion_ke_exactly(setup):
-    """legoESM addition: with the flag on, the KE the vn / w diffusion removes
-    returns as heat at fixed density -- the total-energy change of the momentum
-    diffusion is zero to round-off; flag off is bitwise the reference."""
-    g, m, _ = setup
-    st = ic.jablonowski_williamson(g, m, perturbed=True)
-    model = nh.ICONNonhydrostaticModel(g, m)
-    for _ in range(3):
-        st = model.step(st, 900.0)
-    E = lambda s: float(nh.total_energy(s, g, m))  # noqa: E731
-    on = nh.ICONNHConfig(dissipative_heating=True, apply_zdiffusion_t=False)
-    # no temperature diffusion at all: isolate the momentum diffusion + its heat
-    st_flatT = st
-    vn, w, th, ex = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, on)
-    vn0, w0, th0, ex0 = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
-                                           on._replace(dissipative_heating=False))
-    # returned state of the production call: its energy change is the open
-    # temperature-diffusion part only (the momentum KE came back as heat)
-    dE_on = E(st._replace(vn=vn, w=w, theta_v=th, exner=ex)) - E(st_flatT)
-    dE_T = E(st._replace(theta_v=th0, exner=ex0)) - E(st_flatT)
-    assert abs(dE_on - dE_T) / E(st) < 1e-14
-    s_open = st._replace(vn=vn, w=w)
-    assert abs(E(s_open) / E(st) - 1.0) > 1e-9          # the closure is not vacuous
-    off_a = model.step(st, 900.0)
-    off_b = nh.ICONNonhydrostaticModel(g, m, nh.ICONNHConfig(dissipative_heating=False)).step(
-        st, 900.0)
-    np.testing.assert_array_equal(np.asarray(off_a.theta_v), np.asarray(off_b.theta_v))
+def test_every_step_conserves_total_energy(setup):
+    """legoESM addition ``conserve_energy``: a flux-form energy budget per cell
+    in the dynamics substeps and in the diffusion, over steep terrain too.
+    Reference ICON (flag off) is not closed, so the test is not vacuous."""
+    g, _, m = setup
+    assert float(jnp.max(m.zd_diffcoef)) > 0.0           # z-level mixing is on
+    ref = nh.ICONNHConfig(conserve_energy=False)
+    st = nh.make_state(*(getattr(ic.jablonowski_williamson(g, m, perturbed=True), f)
+                         for f in ("vn", "w", "rho", "exner", "theta_v")), m)
+
+    def drift(cfg, s):
+        model = nh.ICONNonhydrostaticModel(g, m, cfg)
+        e0 = float(model.compute_total_energy(s))
+        for _ in range(3):
+            s = model.step(s, 900.0)
+        return abs(float(model.compute_total_energy(s)) / e0 - 1.0)
+    assert drift(nh.ICONNHConfig(), st) < 5e-15
+    assert drift(ref, st) > 1e-8
+
+    def diffuse(cfg):
+        vn, w, th, ex = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
+                                           cfg, st.rho)
+        out = st._replace(vn=vn, w=w, theta_v=th, exner=ex)
+        return abs(float(nh.total_energy(out, g, m)) / float(nh.total_energy(st, g, m)) - 1.0)
+    assert diffuse(nh.ICONNHConfig()) < 5e-16
+    assert diffuse(ref) > 1e-10
+    with pytest.raises(ValueError, match="rho"):
+        nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, nh.ICONNHConfig())
 
 
 def test_dcmip31_background_is_constant_n_from_the_specified_surface_temperature():
