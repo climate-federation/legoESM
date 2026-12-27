@@ -105,7 +105,8 @@ def test_lai_drop_water_and_carbon_closure(rain):
 
 
 def test_48_hour_latent_heat_gradient_and_interception_path(monkeypatch):
-    """Accumulated latent heat, two central differences, active unsaturated path."""
+    """d(accumulated latent heat)/d(leaf carbon) over a rainy and a dry stretch against central differences,
+    and the share of it that runs through the wetted leaf fraction."""
     import legoesm.land.multilayer_land as ml
     cfg, state, carbon, params = _case()
     state = state._replace(W_canopy=jnp.array([0.0002]))
@@ -115,77 +116,61 @@ def test_48_hour_latent_heat_gradient_and_interception_path(monkeypatch):
 
     def record(*args):
         out = original(*args)
-        seen['fwet'] = out
-        return out
+        fixed = jax.lax.stop_gradient(out)
+        seen['wet'] = fixed + seen['weight'] * (out - fixed)        # weight 0: same value, no derivative
+        return seen['wet']
 
     monkeypatch.setattr(ml, 'interception_wetted_fraction', record)
 
-    def hour(carry, k):
-        s, c = carry
+    def hour(carry, k, weight):
+        seen['weight'] = weight
         rain = jnp.where(k % 12 == 0, 1e-7, 0.0)
-        f = forcing._replace(precip_total=jnp.full((1,), rain))
-        sn, response, cn, so = _step(s, c, cfg, params, f)
-        return (sn, cn), (response.lhflx[0] * 3600, seen['fwet'][0],
-                          rain, so.held[0], so.converged[0])
+        state_new, response, carbon_new, so = _step(
+            *carry, cfg, params, forcing._replace(precip_total=jnp.full((1,), rain)))
+        return ((state_new, carbon_new), response.lhflx[0] * 3600, seen['wet'][0]), (rain, so.held[0], so.converged[0])
 
-    advance = jax.jit(hour)
+    def adjoint(carry, k, weight, sensitivity):
+        return jax.vjp(lambda c: hour(c, k, weight)[0], carry)[1](sensitivity)[0]
 
-    def trajectory(cfol):
-        c0 = carbon._replace(C_fol=jnp.full((1,), cfol))
-        carry = state, c0
-        tape = []
-        # Reuse the existing multi-day coupled-carbon test's cached-step loop.
-        # AD retains all 48 calls and state dependencies; this is full BPTT.
+    # The adjoint of one hour is compiled once and applied 48 times.  Its code is so large that the
+    # CPU compiler needs 40 minutes with its usual optimisations, 16 without.
+    hour_jit, adjoint_jit = (jax.jit(f, compiler_options={
+        'xla_backend_optimization_level': 0, 'xla_llvm_disable_expensive_passes': True}) for f in (hour, adjoint))
+
+    def forward(leaf_carbon):
+        start = state, carbon._replace(C_fol=jnp.full((1,), leaf_carbon))
+        carries, tape = [jax.tree.map(lambda v: jnp.array(v, v.dtype), start)], []     # no weak types: one compilation
         for k in range(48):
-            carry, out = advance(carry, jnp.asarray(k))
-            tape.append(out)
-        le, fw, rain, held, converged = jax.tree.map(lambda *xs: jnp.stack(xs), *tape)
-        return jnp.sum(le), (fw, rain, held, converged)
+            (carry, *flux), flags = hour_jit(carries[-1], k, 1.0)
+            carries.append(carry)
+            tape.append((*flux, *flags))
+        return carries, [np.array(v) for v in zip(*tape)]
+
+    def slope(carries, weight, heat, wet):
+        """Derivative of heat * (sum of latent heat) + wet * (wetted fraction of the first hour)."""
+        back = jax.tree.map(jnp.zeros_like, carries[-1])
+        for k in reversed(range(48)):
+            back = adjoint_jit(carries[k], k, weight, (back, heat, wet if k == 0 else 0.0))
+        return float(back[1].C_fol[0])
 
     x = float(carbon.C_fol[0])
-    evaluate = trajectory
-    value, (fw, rain, held, converged) = evaluate(x)
-    assert np.isfinite(value)
-    assert not np.any(held)
-    assert np.all(converged)
-    assert np.any(np.asarray(rain) > 0) and np.any(np.asarray(rain) == 0)
-    wet = (np.asarray(rain) > 0) & (np.asarray(fw) > 0)
-    assert np.any(wet)
-    assert np.all(np.asarray(fw)[wet] < cfg.interception.maximum_leaf_wetted_fraction)
-    assert np.any((np.asarray(rain)[1:] == 0) & (np.asarray(fw)[:-1] > 0)
-                  & (np.asarray(fw)[1:] < np.asarray(fw)[:-1])), 'canopy must dry down'
-    print('48-hour forward: finite, converged, rainy/dry, wet/unsaturated and dry-down checks passed', flush=True)
-    ad = jax.grad(lambda c: trajectory(c)[0])(x)
-    assert np.isfinite(ad) and ad != 0
-    # A separate derivative of the actual full-step wetted-fraction tape
-    # distinguishes this repair from the already-working canopy-LAI path.
-    # First-hour water is a fixed initial condition: its derivative cannot
-    # borrow the already-working canopy -> later water-store feedback.
-    path_grad = jax.grad(lambda c: trajectory(c)[1][0][0])(x)
-    assert np.isfinite(path_grad) and path_grad != 0, 'interception-gradient must be non-zero'
+    carries, (heat, wet, rain, held, converged) = forward(x)
+    assert np.isfinite(heat).all() and converged.all() and not held.any()
+    rainy = (rain > 0) & (wet > 0)
+    assert rainy.any() and (wet[rainy] < cfg.interception.maximum_leaf_wetted_fraction).all()
+    assert np.any((rain[1:] == 0) & (wet[:-1] > 0) & (wet[1:] < wet[:-1])), 'canopy must dry down'
+    full = slope(carries, 1.0, 1.0, 0.0)
+    assert np.isfinite(full) and full != 0
     for relative_step in (1e-4, 1e-5):
         h = x * relative_step
-        fd = (evaluate(x + h)[0] - evaluate(x - h)[0]) / (2 * h)
-        assert np.isfinite(fd) and fd != 0
-        ratio = float(ad / fd)
-        print(f'AD/FD relative_step={relative_step:g}: {ratio:.12g}; interception_grad={path_grad:.12g}', flush=True)
-        assert abs(ratio - 1) <= 0.01
-
-    def detached(*args):
-        out = jax.lax.stop_gradient(original(*args))
-        seen['fwet'] = out
-        return out
-
-    monkeypatch.setattr(ml, 'interception_wetted_fraction', detached)
-    # A new function identity forces tracing of the ablated wet path.
-    advance = jax.jit(lambda carry, k: hour(carry, k))
-    # Same forward trajectory; remove only the wet-fraction derivative to
-    # measure its contribution on repaired source. Only hour 0 above is the
-    # fail-on-revert control: later W_canopy feedback exists on both sources.
-    without_wet_ad = jax.grad(lambda c: trajectory(c)[0])(x)
-    contribution = ad - without_wet_ad
-    print(f'wet-path contribution to accumulated-LE gradient: {contribution:.12g}', flush=True)
-    assert np.isfinite(contribution) and contribution != 0
+        difference = (forward(x + h)[1][0].sum() - forward(x - h)[1][0].sum()) / (2 * h)
+        assert abs(full / difference - 1) <= 0.01
+    # The canopy water of the first hour is a fixed start value: this derivative cannot come from
+    # the later canopy -> water-store feedback and is zero without the live leaf area.
+    first_hour = slope(carries, 1.0, 0.0, 1.0)
+    assert np.isfinite(first_hour) and first_hour != 0, 'interception gradient must be non-zero'
+    without_wet = slope(carries, 0.0, 1.0, 0.0)
+    assert np.isfinite(without_wet) and without_wet != full
 
 
 @pytest.mark.parametrize('enabled', [False, True])
