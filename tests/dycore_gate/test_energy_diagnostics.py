@@ -110,37 +110,34 @@ def test_compute_nh_energy_default_is_bitwise_the_base():
 
 def test_compute_nh_energy_uses_the_supplied_arrays():
     """The function's own temperature, height and horizontal kinetic energy,
-    supplied, give the default result (pinned to the base above); each one
-    doubled changes its own term by the default's share, and the total."""
+    supplied, give the default result (pinned to the base above); a random
+    change of one cell field changes its own term, and the total, by the
+    mass-weighted sum of that change."""
+    from legoesm import constants as C
     from legoesm.core import conservation as cons
     st, grid, hc, tm = _nh_fixture(4)
-    acc = cons.conservation_accumulator()
-    tol = 100.0 * float(jnp.finfo(acc).eps)
-    u, v = st.u.data.astype(acc), st.v.data.astype(acc)
+    f = {k: np.asarray(getattr(st, k).data, np.float64)
+         for k in ("u", "v", "rho_prime", "theta_prime")}
     own = dict(
-        temperature=(hc.theta_ref + st.theta_prime.data).astype(acc) * hc.exner_ref,
-        physical_height=jnp.broadcast_to(hc.z_full, st.theta_prime.data.shape),
-        horizontal_kinetic_energy=0.5 * (u**2 + v**2))
+        temperature=(np.asarray(hc.theta_ref) + f["theta_prime"]) * np.asarray(hc.exner_ref),
+        physical_height=np.broadcast_to(np.asarray(hc.z_full), f["u"].shape),
+        horizontal_kinetic_energy=0.5 * (f["u"] ** 2 + f["v"] ** 2))
+    mass = ((np.asarray(hc.rho_ref) + f["rho_prime"]) * np.asarray(hc.dz)
+            * np.asarray(tm.jacobian * grid.area)[..., None])
+    rng = np.random.default_rng(5)
     want = cons.compute_nh_energy(st, grid, hc, tm)
-    calm = cons.compute_nh_energy(
-        st, grid, hc, tm, **{**own, "horizontal_kinetic_energy": 0.0 * u})
-    share = dict(temperature=("internal_energy", want["internal_energy"]),
-                 physical_height=("potential_energy", want["potential_energy"]),
-                 horizontal_kinetic_energy=(
-                     "kinetic_energy", want["kinetic_energy"] - calm["kinetic_energy"]))
-    total = float(want["total_energy"])
-    for name, factor in [(None, 1.0)] + [(n, 2.0) for n in own]:
-        kw = {k: a * (factor if k == name else 1.0) for k, a in own.items()}
+    for name, term, coef, size in (
+            (None, "kinetic_energy", 0.0, 0.0),
+            ("temperature", "internal_energy", C.c_vd, 100.0),
+            ("physical_height", "potential_energy", C.g, 1e4),
+            ("horizontal_kinetic_energy", "kinetic_energy", 1.0, 50.0)):
+        change = size * rng.uniform(0.0, 1.0, mass.shape)
+        kw = {k: jnp.asarray(a + change if k == name else a) for k, a in own.items()}
         got = cons.compute_nh_energy(st, grid, hc, tm, **kw)
-        exp = {k: float(x) for k, x in want.items()}
-        if name:
-            term, more = share[name]
-            assert float(more) > 1e3 * tol * exp[term]
-            exp[term] += float(more)
-            exp["total_energy"] += float(more)
+        more = coef * float(np.sum(mass * change))
+        exp = {k: float(x) + more * (k in (term, "total_energy")) for k, x in want.items()}
         for k in exp:
-            scale = 2.0 * total if k == "total_energy" else exp[k]
-            assert abs(float(got[k]) - exp[k]) <= tol * scale, (name, k)
+            np.testing.assert_allclose(float(got[k]), exp[k], rtol=1e-13, err_msg=f"{name} {k}")
 
 
 def test_fv3_nh_total_energy_matches_the_fortran_loop():
