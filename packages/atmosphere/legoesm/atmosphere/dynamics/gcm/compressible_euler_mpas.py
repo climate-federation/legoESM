@@ -1159,16 +1159,19 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         if config.conserve_momentum:
             depth = (self.terrain_metric.jacobian[:, None] * self._hc_dyn.dz)
             (_, load, rho, _, T_m) = jax.vmap(energy_terms)(tuple(
-                jnp.stack([a, b]) for a, b in zip(
+                jnp.stack([a, b, jnp.zeros_like(b)]) for a, b in zip(
                     _energy_fields(state), _energy_fields(state_new))))
-            mass = rho * load * depth * self.mesh.areaCell[:, None]
+            mass = (rho * load * depth * self.mesh.areaCell[:, None])[:2]
             # hydrostatic from the lowest full level, exact if isothermal
             p = constants.R_d * (rho * T_m)[..., -1]
             p_s = p * jnp.exp(0.5 * config.g * (rho * load)[..., -1] * depth[:, -1] / p)
             turn = voronoi_rotation_wind(self.mesh, self.planet[0])
-            push = 0.5 * dt * sum(voronoi_mountain_push(
+            old, new, rest = (voronoi_mountain_push(
                 x, constants.g * self.terrain_metric.z_half_3d[:, -1], self.mesh, turn)
                 for x in p_s)
+            # a pressure that is a function of height turns nothing: what the sum
+            # over the edges gives for the reference state is truncation
+            push = 0.5 * dt * (old + new) - dt * rest
             u, cost = voronoi_momentum_return(
                 *mass, state.u.data, state_new.u.data, push, self.mesh, self.planet)
             theta_p = state_new.theta_prime.data

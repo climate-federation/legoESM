@@ -55,7 +55,8 @@ def _state(mesh, tracers, *, seed=1, rho_p=None):
         tracers=f(tracers, "tracers", ("nCells", "nlev", "tracer")))
 
 
-def test_zero_water_is_bitwise_dry():
+def test_zero_water_is_dry():
+    """To round-off: the closures sum the energy of six more (empty) fields."""
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
         MPASCompressibleEulerConfig, MPASCompressibleEulerModel)
     mesh, hc, tm = _setup()
@@ -65,7 +66,8 @@ def test_zero_water_is_bitwise_dry():
     b = m.step(_state(mesh, np.zeros((mesh.nCells, NLEV, 6))), 5.0)
     for x, y in ((a.u, b.u), (a.w, b.w), (a.theta_prime, b.theta_prime),
                  (a.rho_prime, b.rho_prime)):
-        np.testing.assert_array_equal(np.asarray(x.data), np.asarray(y.data))
+        x, y = np.asarray(x.data), np.asarray(y.data)
+        np.testing.assert_allclose(x, y, rtol=0, atol=1e-14 * np.abs(y).max())
 
 
 @pytest.mark.parametrize("q_c", [0.0, 0.004])

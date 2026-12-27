@@ -39,6 +39,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 DRIFT_TOL = 1e-10
@@ -115,7 +116,8 @@ def test_mpas_rest_state_is_stationary(terrain):
                            w=state.w.replace(data=jnp.zeros_like(state.w.data)))
 
     stepped = model.step(state, 60.0)
-    assert jnp.array_equal(stepped.u.data, state.u.data)
-    assert jnp.array_equal(stepped.w.data, state.w.data)
-    assert jnp.array_equal(stepped.theta_prime.data, state.theta_prime.data)
+    # the momentum closure adds round-off of the planet's own spin (1e2 m/s)
+    np.testing.assert_allclose(stepped.u.data, 0.0, atol=1e-13)
+    np.testing.assert_allclose(stepped.w.data, 0.0, atol=1e-16)
+    np.testing.assert_allclose(stepped.theta_prime.data, state.theta_prime.data, atol=1e-13)
     assert jnp.array_equal(stepped.rho_prime.data, state.rho_prime.data)

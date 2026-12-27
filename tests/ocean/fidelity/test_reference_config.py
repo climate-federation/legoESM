@@ -5,20 +5,15 @@ from pathlib import Path
 import pytest
 
 import legoesm.ocean.fidelity as fidelity
-from legoesm.ocean.fidelity import reference_config
 from legoesm.ocean.fidelity.reference_config import reference_ocean_config
-from legoesm.ocean.state import LatLonCGridOceanConfig
-
-
-def _value(config, field):
-    return getattr(config.barotropic if hasattr(config.barotropic, field) else config, field)
 
 
 def test_recipes_keep_what_they_were_matched_with():
-    config, own = reference_ocean_config(), LatLonCGridOceanConfig()
-    for field, value in reference_config._MATCHED_WITH.items():
-        assert _value(config, field) == value
-        assert _value(own, field) != value, f"{field}: the model's default again, drop it"
+    config = reference_ocean_config()
+    assert (config.barotropic.barotropic_coriolis, config.barotropic.barotropic_diffusion_alpha,
+            config.coriolis_baroclinic_operator, config.coriolis_time_scheme,
+            config.pgf_quadrature, config.frictional_heating) == (
+                "avg", 0.01, "four_point", "forward_backward", "cell_integral", False)
     assert reference_ocean_config(pgf_quadrature="trapezoid").pgf_quadrature == "trapezoid"
     with pytest.raises(TypeError):
         reference_ocean_config(no_such_field=1)

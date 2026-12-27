@@ -333,7 +333,9 @@ def _state_fault(state) -> str:
     return ""
 
 
-_FIXER_FIELD = re.compile(r"(^|_)(fix|fixer|anchor)(_|$)|fixer")
+# ``_return_fixer_columns=True`` asks a step for a diagnostic; it fixes nothing.
+_FIXER_FIELD = re.compile(
+    r"^(?!_?return_).*((^|_)(fix|fixer|anchor)(_|$)|fixer)")
 
 
 def _is_switch_on(v) -> bool:
@@ -1984,27 +1986,36 @@ def _run_policy(precision: str = "fp64"):
         _run_dtypes = old[1]
 
 
-def _ocean_diags(state, z, area, energy=None):
-    """Total volume (mass) and the energy components ``(E, heat, salt)``:
-    ``E = energy(state)`` the Boussinesq total energy
-    (:func:`_ocean_total_energy_fn`), and, SEPARATELY, the heat (sum T h A)
-    and salt (sum S h A) contents.  The drift is the max over the three
-    and each is bounded on its own (``energy_component_rel_max``), so heat
-    and salt errors can neither cancel each other nor hide under E."""
+def _ocean_diags_fn(state0, z, area, energy, rho_0):
+    """``state -> volume, (E, heat, salt)``: the volume (mass) and three
+    conserved amounts, each bounded on its own (``energy_component_rel_max``).
+
+    A mixing or friction term moves energy between the flow and the heat, so
+    neither ``energy(state)`` (:func:`_ocean_total_energy_fn`, flow and
+    position) nor the heat content is conserved alone; their sum is.  It is
+    held twice: against the energy of flow and position (``E``, the heat
+    counted from ``state0``'s mean temperature) and against the heat content."""
     from legoesm.ocean.vertical import compute_layer_thickness
-    eta, temp, salt = state.eta.data, state.T.data, state.S.data
-    mask = state.land_mask.data
-    h_k = compute_layer_thickness(eta, state.H_bathy.data, z,
-                                  min_water_column_m=1.0)
-    area = jnp.asarray(area)
-    m_col = mask[..., None]
-    a_col = area[..., None]
-    vol = jnp.sum(h_k * m_col * a_col)
-    heat = jnp.sum(temp * h_k * m_col * a_col)
-    salt_c = jnp.sum(salt * h_k * m_col * a_col)
-    if energy is None:
-        raise TypeError("_ocean_diags: the total-energy function is required")
-    return vol, (energy(state), heat, salt_c)
+    a_col = jnp.asarray(area)[..., None] * state0.land_mask.data[..., None]
+    rho_c = float(rho_0) * constants.c_sw
+
+    def contents(state):
+        cells = a_col * compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, z, min_water_column_m=1.0)
+        heat = jnp.sum(state.T.data * cells)
+        pending = getattr(state, "heat_residual", None)   # what fp32 T could not hold
+        if pending is not None:
+            heat = heat + jnp.sum(pending.data[..., None] * a_col)
+        return jnp.sum(cells), heat, jnp.sum(state.S.data * cells)
+    volume0, heat0, _ = contents(state0)
+    T_mean = heat0 / volume0
+
+    def diags(state):
+        volume, heat, salt = contents(state)
+        flow = energy(state)
+        return volume, (flow + rho_c * (heat - T_mean * volume),
+                        heat + flow / rho_c, salt)
+    return diags
 
 
 def _ocean_momentum(state, z, u_east, lat, area, radius):
@@ -2083,10 +2094,10 @@ def _ocean_evolving(st):
 
 
 _OCEAN_NOTE = ("rest state + 0.1 m SSH bump, fixers off, fp64 policy; "
-               "mass = volume; energy components (E, heat, salt): E the "
-               "Boussinesq TOTAL energy (rho_0 (|u|^2/2 + dynamic enthalpy "
-               "with the core's EOS) dV + rho_0 g eta^2/2 dA), heat and "
-               "salt contents bounded separately")
+               "mass = volume; components (E, heat, salt) bounded separately: "
+               "E = rho_0 (|u|^2/2 + dynamic enthalpy with the core's EOS) dV "
+               "+ rho_0 g eta^2/2 dA + rho_0 c_sw T dV, heat the same sum in "
+               "K m^3 (mixing and friction trade the parts), salt the content")
 
 
 def probe_ocean_cubed_sphere(n_steps=20, dt=600.0):
@@ -2113,7 +2124,8 @@ def probe_ocean_cubed_sphere(n_steps=20, dt=600.0):
     return integrate("ocean_cubed_sphere", model=model, variant="C12L8",
                      momentum=momentum,
                      evolving=_ocean_evolving, state=state,
-                     diags=lambda s: _ocean_diags(s, z, grid.area, energy),
+                     diags=_ocean_diags_fn(state, z, grid.area, energy,
+                                           model.config.rho_0),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
                      energy_diagnostic="exact")
 
@@ -2143,7 +2155,8 @@ def probe_ocean_latlon(n_steps=20, dt=600.0):
     return integrate("ocean_latlon", model=model, variant="36x72L8",
                      momentum=momentum,
                      evolving=_ocean_evolving, state=state,
-                     diags=lambda s: _ocean_diags(s, z, grid.area, energy),
+                     diags=_ocean_diags_fn(state, z, grid.area, energy,
+                                           model.config.rho_0),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
                      energy_diagnostic="exact")
 
@@ -2168,7 +2181,8 @@ def probe_ocean_mpas(n_steps=20, dt=600.0):
     return integrate("ocean_mpas", model=model, variant="ico3L8",
                      momentum=momentum,
                      evolving=_ocean_evolving, state=state,
-                     diags=lambda s: _ocean_diags(s, z, mesh.areaCell, energy),
+                     diags=_ocean_diags_fn(state, z, mesh.areaCell, energy,
+                                           model.config.rho_0),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
                      energy_diagnostic="exact")
 
@@ -2546,7 +2560,7 @@ def probe_ocean_spectral(n_steps=20, dt=600.0, n_max=21):
         grid=SimpleNamespace(area=area), cell_velocity=winds)
 
     def view_of(s):
-        # grid-space view of the spectral state for the shared _ocean_diags
+        # grid-space view of the spectral state for the shared _ocean_diags_fn
         def as_field(x):
             return Field(data=x, name="x", dims=(), units="")
         return SimpleNamespace(
@@ -2557,8 +2571,11 @@ def probe_ocean_spectral(n_steps=20, dt=600.0, n_max=21):
             land_mask=s.land_mask_grid,
             vor_hat=s.vor_hat.data, div_hat=s.div_hat.data)
 
+    view_diags = _ocean_diags_fn(view_of(state), z, area, energy,
+                                 model.config.rho_0)
+
     def diags(s):
-        return _ocean_diags(view_of(s), z, area, energy)
+        return view_diags(view_of(s))
 
     def momentum(s):
         view = view_of(s)

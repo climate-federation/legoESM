@@ -42,6 +42,15 @@ def test_probe_within_budget(name):
     assert not errs, "\n".join(errs)
 
 
+@pytest.mark.parametrize("name,switches", [
+    ("fix_mass", True), ("use_conservation_fixer", True), ("mass_anchor", True),
+    ("_fixer_on", True), ("return_and_fix_mass", False),
+    ("_return_fixer_columns", False), ("prefix", False), ("dt", False)])
+def test_which_names_switch_a_fixer_on(name, switches):
+    """An argument that only asks a step to RETURN a diagnostic fixes nothing."""
+    assert bool(cp._FIXER_FIELD.search(name)) == switches
+
+
 def test_run_probe_uses_fp64_before_construction_and_restores_policy(monkeypatch):
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
     from scripts.matrix import conservation_probes as cp

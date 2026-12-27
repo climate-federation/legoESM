@@ -352,8 +352,18 @@ def test_heat_of_mixing_is_finite_in_fresh_water(eos):
         lift = potential_energy_of_mixing(T, S, dT, 0.0 * dT, h, *args)
         return jnp.sum(lift) + 0.0 * jnp.sum(column_heat_capacity(T, S, h, *args))
 
-    value, slopes = jax.value_and_grad(energy, (0, 1))(jnp.array([[20.0, 10.0, 0.0]]), S)
+    T = jnp.array([[20.0, 10.0, 0.0]])
+    value, slopes = jax.value_and_grad(energy, (0, 1))(T, S)
     assert all(bool(jnp.all(jnp.isfinite(q))) for q in (value, *slopes))
+
+    # Fresh water that takes up salt: the lift is the change of the density itself.
+    dS, rho = jnp.array([[1e-3, -1e-3, 0.0]]), make_eos_fn(eos)
+    p_mid = 0.5 * constants.rho_ocean * constants.g * depth
+    got = potential_energy_of_mixing(
+        T, S, 0.0 * dT, h * dS, h, depth, rho, constants.rho_ocean, constants.g)
+    change = rho(T, S + dS, p_mid) - rho(T, S, p_mid)
+    want = -constants.g / constants.rho_ocean * jnp.sum(h * depth * change, -1)
+    np.testing.assert_allclose(got, want, rtol=1e-3)
 
 
 def test_a_step_that_cannot_account_for_friction_says_so():
