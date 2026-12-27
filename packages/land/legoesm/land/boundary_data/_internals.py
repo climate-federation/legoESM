@@ -21,7 +21,6 @@ from legoesm.land.canopy.config import (
 #     Bonan 2019 two-leaf canopy) — fill CanopyLandParams columns the surfdata /
 #     PFT tables do not prescribe per-column. ---
 CI_DEFAULT = 0.75          # clumping index [-]
-KN_DEFAULT = 0.3           # nitrogen decay per unit of leaf area above (CLM4.5 sec. 8.3) [-]
 ALF_DEFAULT = 0.3          # quantum yield [mol CO2 / mol photon]
 M_C3 = 9.0                 # Ball-Berry slope, C3 [-]
 M_C4 = 4.0                 # Ball-Berry slope, C4 [-]

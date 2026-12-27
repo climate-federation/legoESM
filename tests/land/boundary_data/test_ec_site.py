@@ -125,7 +125,7 @@ def test_lai_production_faithful_kn_fnonveg(tmp_path):
     d = read_ec_site_driver(_synthetic_v2(tmp_path, lai=2.0))
     cp = d.canopy_params
     assert jnp.allclose(cp.LAI, 2.0)
-    assert jnp.allclose(cp.kn * cp.LAI / cp.CI, -0.62 * np.log(2.0) + 0.98)     # stored per unit of leaf area
+    assert jnp.allclose(cp.kn, -0.62 * np.log(2.0) + 0.98)
     assert jnp.allclose(cp.FNonVeg, np.exp(-0.5 * 0.7 * 2.0))
 
 

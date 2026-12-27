@@ -31,7 +31,7 @@ from legoesm.land.surface_params import (
 from legoesm.land.canopy.config import CanopyLandParams
 
 from legoesm.land.boundary_data._internals import (
-    CI_DEFAULT, KN_DEFAULT, ALF_DEFAULT,
+    CI_DEFAULT, ALF_DEFAULT,
     M_C3, M_C4, B0_C3, B0_C4,
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_BARE, RZ0M_BARE,
@@ -89,7 +89,7 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
                     for k, v in pft_root_params.items()}
     return CanopyLandParams(
         LAI=full(0.0), hc=full(HC_MIN_M), fC4=full(0.0), FNonVeg=full(1.0),
-        CI=full(CI_DEFAULT), kn=full(KN_DEFAULT),
+        CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=full(0.0), Vcmax25_C4_leaf=full(0.0),
         m_C3=full(M_C3), m_C4=full(M_C4), b0_C3=full(B0_C3), b0_C4=full(B0_C4),
         alf=full(ALF_DEFAULT), TgC=full(TGC_DEFAULT_C),

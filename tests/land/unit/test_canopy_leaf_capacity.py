@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from legoesm.core.coupling_fields import AtmToSurface
-from legoesm.land.boundary_data._internals import KN_DEFAULT, pft_lookup_arrays
+from legoesm.land.boundary_data._internals import pft_lookup_arrays
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.canopy import radiative_transfer as rt
 from legoesm.land.config import MultiLayerLandConfig
@@ -52,8 +52,7 @@ def test_capacity_falls_with_the_leaf_area_above(monkeypatch, scheme):
         LAI=jnp.asarray(LAI), FNonVeg=full(0.0), hc=full(5.0), fC4=full(0.0), CI=full(CI), Vcmax25_C3_leaf=full(60.0),
         Vcmax25_C4_leaf=full(40.0), m_C3=full(9.0), TgC=full(20.0),
         **{k: full(v) for k, v in rt.two_stream_leaf_optics("DBF").items()})
-    assert KN_DEFAULT == 0.3
-    np.testing.assert_allclose(lp.kn, KN_DEFAULT, rtol=1e-6)
+    assert lp.kn is None                                 # the gridded lanes leave the decay to the scheme
     forcing = AtmToSurface(
         T_lowest=full(295.0), q_lowest=full(0.010), u_lowest=full(3.0), v_lowest=full(0.0), p_lowest=full(98000.0),
         p_surface=full(1.0e5), rho_lowest=full(1.18), sw_down=full(700.0), lw_down=full(380.0), cos_zenith=full(cosz),
@@ -69,8 +68,8 @@ def test_capacity_falls_with_the_leaf_area_above(monkeypatch, scheme):
     for i, L in enumerate(LAI):
         x = (np.arange(200_000) + 0.5) * L / 200_000
         leaf, sunlit = np.exp(-0.3 * x), CI * np.exp(-kb * CI * x)
-        dx, tol = L / 200_000, 2e-5 if L > 0.1 else 2e-4      # smooth floor at tiny leaf area
+        dx = L / 200_000
         for out in seen:
             for top, sun, shade in ((60.0, out.Vcmax25_C3Sun, out.Vcmax25_C3Sh), (40.0, out.Vcmax25_C4Sun, out.Vcmax25_C4Sh)):
-                np.testing.assert_allclose(sun[i], top * np.sum(leaf * sunlit) * dx, rtol=tol, atol=1e-12)
-                np.testing.assert_allclose(shade[i], top * np.sum(leaf * (1 - sunlit)) * dx, rtol=tol, atol=1e-12)
+                np.testing.assert_allclose(sun[i], top * np.sum(leaf * sunlit) * dx, rtol=2e-5, atol=1e-12)
+                np.testing.assert_allclose(shade[i], top * np.sum(leaf * (1 - sunlit)) * dx, rtol=2e-5, atol=1e-12)

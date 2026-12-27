@@ -44,7 +44,7 @@ from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.global_surface_data import interp_monthly
 
 from legoesm.land.boundary_data._internals import (
-    CI_DEFAULT, KN_DEFAULT, ALF_DEFAULT,
+    CI_DEFAULT, ALF_DEFAULT,
     M_C3, M_C4, B0_C3, B0_C4,
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_VEG, RZ0M_BARE,
@@ -182,7 +182,7 @@ def build_canopy_params(
         hc=jnp.asarray(hc_col),
         fC4=jnp.asarray(lut["fc4"][dom]),
         FNonVeg=jnp.asarray(1.0 - is_veg),       # bare-dominant columns -> non-veg
-        CI=full(CI_DEFAULT), kn=full(KN_DEFAULT),
+        CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=jnp.asarray(lut["vc3"][dom]),
         Vcmax25_C4_leaf=jnp.asarray(lut["vc4"][dom]),
         m_C3=full(M_C3), m_C4=full(M_C4), b0_C3=full(B0_C3), b0_C4=full(B0_C4),
