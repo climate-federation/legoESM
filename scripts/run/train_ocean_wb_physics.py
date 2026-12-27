@@ -2037,7 +2037,7 @@ def main(argv=None):
     hist_path = a.out / "training_history.jsonl"
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
                             capture_output=True, text=True).stdout.strip()
-    (a.out / "run_meta.json").write_text(json.dumps({
+    energy_write_json(a.out / "run_meta.json", {   # atomic: held-out scoring may read it meanwhile
         "label": label, "forcing": a.forcing, "commit": commit, "dates": [str(d) for d in dates],
         "energy_source": energy_source, "normalizers": std,
         **({"historical_source_metadata": {k: resume_row[k] for k in
@@ -2059,8 +2059,7 @@ def main(argv=None):
                           "gradient_sample_indices": list(range(len(per))),
                           "gradient_count": len(per), "forward_only_count": len(samples) - len(per)},
         "start_values": energy_start if a.energy_stage2 else
-                        {n: float(v) for n, v in params.as_dict().items()}},
-        indent=1, default=str))
+                        {n: float(v) for n, v in params.as_dict().items()}})
     if a.resume_checkpoint is None and a.continue_checkpoint is None:
         hist_path.write_text("")
 
