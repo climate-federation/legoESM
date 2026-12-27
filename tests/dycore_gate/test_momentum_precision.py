@@ -243,14 +243,16 @@ def test_fp64_share_covers_the_warm_step(monkeypatch):
             jnp.complex128), None, length=10**6)[0]
         return out._replace(T_hat=out.T_hat.replace(
             data=T + more.astype(T.dtype)))
-    assert run_probe("pe_speedy", "fp32", n_steps=2).fp64_share < 0.1
+    limit = RUNS["pe_speedy.fp32"]["fp64_share_max"]    # its budget sums
+    assert run_probe("pe_speedy", "fp32", n_steps=2).fp64_share <= limit
     monkeypatch.setattr(Core, "step", widened)
-    assert run_probe("pe_speedy", "fp32", n_steps=1).fp64_share < 0.1
-    assert run_probe("pe_speedy", "fp32", n_steps=2).fp64_share > 0.5
+    assert run_probe("pe_speedy", "fp32", n_steps=1).fp64_share <= limit
+    assert run_probe("pe_speedy", "fp32", n_steps=2).fp64_share > 0.5 > limit
 
 
 def test_planted_momentum_sink_fails(monkeypatch):
-    """A step that loses 1e-3 m/s of zonal wind fails on momentum alone."""
+    """A step that loses 1e-3 m/s of zonal wind fails on momentum, and on the
+    kinetic energy that goes with it."""
     from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
         PlaneCompressibleEulerModel as Core,
     )
@@ -262,7 +264,8 @@ def test_planted_momentum_sink_fails(monkeypatch):
     monkeypatch.setattr(Core, "step", drag)
     r = run_probe("nh_plane", ic="flow", n_steps=2)
     errs = drift_failures(r, limits("nh_plane.fp64.flow"))
-    assert len(errs) == 1 and "momentum drift" in errs[0], errs
+    assert len(errs) == 2 and "energy drift" in errs[0], errs
+    assert "momentum drift" in errs[1], errs
     # ... and a run of 2 steps instead of 20 is refused whatever it drifts
     assert any("n_steps" in e for e in deck_failures(r, "nh_plane.fp64.flow"))
 

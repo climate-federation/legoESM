@@ -214,10 +214,6 @@ def _differs(a, b) -> bool:
 #: scale (a round-off-only update is not evolution)
 MOVE_ULPS = 64
 
-#: (probe, field) that may stand still in fp32: its change over the whole fp64
-#: run is under half an fp32 ulp (cube ocean salt: 6.2e-8 of 1.9e-6 g/kg)
-FP32_STILL = {("ocean_cubed_sphere", "S")}
-
 
 def _leaf_moved(x, y) -> bool:
     if x.dtype.kind not in "fc":
@@ -1300,7 +1296,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     # in a single step
     fp32 = _run_dtypes != PRECISIONS["fp64"]
     live = True
-    ever = [(name, getattr(x, "name", "")) in FP32_STILL for x in evolving(state)]
+    ever = [False] * len(evolving(state))
     share = 0.0 if fp32 else math.nan
     for i in range(n_steps):
         if fp32 and i < 2:          # a leapfrog starts with another step
@@ -2141,7 +2137,10 @@ def _ocean_evolving(st):
     are stationary by construction."""
     # mandatory on every layout (a missing one is an error, not a skip);
     # `v` exists on the cell-vector layouts (cube, lat-lon), not on MPAS
-    # edge-normal velocity
+    # edge-normal velocity.  T and S with what their fp32 rounding dropped:
+    # salt may move by less than its last digit in a whole run
+    from legoesm.ocean.tracer_remainder import whole
+    st = whole(st)
     fields = ("eta", "u", "T", "S") + (("v",) if hasattr(st, "v") else ())
     return tuple(getattr(st, f) for f in fields)
 

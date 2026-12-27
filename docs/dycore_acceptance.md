@@ -79,10 +79,10 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     velocities, T and S, with a salinity anomaly in the initial condition;
     for FV3, delp, pt, u, v and the tracer, plus w and delz for NH.
   - A field "moves" only if its RMS change exceeds 64 ulps of its scale;
-    round-off alone does not count. In fp32 one changed bit counts, some
-    field must move in every step and every field once per run: a slow field
-    moves less than one fp32 ulp per step (the salt of the cube ocean less
-    than one in the whole run, `FP32_STILL`).
+    round-off alone does not count. In fp32 some field must move in every
+    step and every field once per run: a slow field moves less than one fp32
+    ulp per step.  An ocean's T and S count together with the remainder their
+    rounding left: salt may move by less than its last digit in a whole run.
   - Liveness: the first step must move some prognostic. Every later step
     must move every declared prognostic. A field driven from rest may start
     on step 2. A core that stalls, entirely or in one field, fails. An exact

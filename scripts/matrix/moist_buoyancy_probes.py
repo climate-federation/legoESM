@@ -328,6 +328,11 @@ def _ratio_cos(rm, rd):
 DRY_PARITY_COMPILED_REL: dict[str, dict[str, float]] = {
     "moist_nh_mpas": {"w": 3e-6, "rho_prime": 3e-8, "theta_prime": 1e-6,
                       "u": 1e-14},
+    # SPEEDY since its global integrals are carried beside the state (2026-12-27):
+    # the uncompiled steps are bitwise equal, the compiled ones differ by 3e-31 of
+    # T_hat and 5e-17 of vor_hat (itself round-off at rest); a few ulp
+    "moist_pe_speedy": {"vor_hat": 1e-14, "div_hat": 1e-14, "T_hat": 1e-15,
+                        "lnps_hat": 1e-15},
 }
 
 
@@ -805,6 +810,7 @@ def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None, layout="bulk"):
             jnp.sum(w * jnp.asarray(grid.grid_area)[..., None])
             for w in sp.speedy_tracer_mass(st, grid, sigma.dsigma).values())
             / constants.g),
+        dry_parity_eager=True,
         convention="hydrostatic", variant="T30L8",
         notes="SPEEDY rest atmosphere (flat); grid-space tracer dict q_v + "
               "q_c/q_r/q_i/q_s/q_g (plus q_h in bulk layout)")
