@@ -392,8 +392,10 @@ def test_ice_sheet_brightness_is_the_originals():
         for band in (0, 1):
             got = ice_sheet_band_albedo(band, mu, constants.T_freeze + T, (0.44, 0.21)[band])
             assert abs(float(got) - want[band]) < 0.012
-    g = jax.grad(lambda T: ice_sheet_band_albedo(1, 0.4, T, 0.2))(260.0)
-    assert -0.02 < float(g) < 0.0
+    f = lambda T: ice_sheet_band_albedo(1, 0.4, T, 0.2)  # noqa: E731
+    assert -0.02 < float(jax.grad(f)(260.0)) < 0.0
+    # snow is no warmer than 0 C, whatever the ground's temperature
+    assert float(f(300.0)) == pytest.approx(float(f(constants.T_freeze)), abs=2e-3)
 
 
 def _pre_step_masked():
