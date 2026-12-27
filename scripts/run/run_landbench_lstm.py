@@ -80,8 +80,8 @@ def days_of(first, last) -> pd.DatetimeIndex:
 def read(store, sites, variables, last) -> np.ndarray:
     """(site, day, 48, variable) float32 from FIRST_DAY to last."""
     d = xr.open_zarr(store, chunks=None).sel(site=list(sites), time=slice(FIRST_DAY, f"{last}T23:30"))
-    if d.sizes["time"] != 48 * len(days_of(FIRST_DAY, last)):
-        raise ValueError(f"{store} does not cover {FIRST_DAY} .. {last}")
+    if not d.indexes["time"].equals(pd.date_range(FIRST_DAY, periods=48 * len(days_of(FIRST_DAY, last)), freq="30min")):
+        raise ValueError(f"{store} does not have every half-hour of {FIRST_DAY} .. {last} once and in order")
     out = np.empty((len(sites), d.sizes["time"] // 48, 48, len(variables)), "f4")
     for i, v in enumerate(variables):
         out[..., i] = d[v].values.reshape(len(sites), -1, 48)
@@ -173,6 +173,7 @@ def loss(net, daily, now, site, y, hourly):
 
 def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> dict:
     rng = np.random.default_rng(seed)
+    pathlib.Path(f"{ckpt}.json").unlink(missing_ok=True)  # new weights must not stand beside the description of older ones
     listed, is_train, daily, now, fixed, scaling = inputs(towers, forcing)
     names, years = listed.site.values[is_train], st_years()
     daily, now, fixed = daily[is_train], now[is_train], fixed[is_train]
@@ -181,8 +182,8 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
     year = days_of(FIRST_DAY, f"{max(years)}-12-31").year.values
     late, hourly = np.isin(year, VAL_YEARS), xr.open_zarr(towers).dt_native_year.sel(site=names, year=year).values == 60
     m, d = scale(y[~val][:, ~late], (0, 1, 2))
-    if not np.isfinite([m, d]).all():
-        raise ValueError(f"a variable without training data: mean {m}, standard deviation {d}")
+    if not (np.isfinite([m, d]).all() and (d > 0).all()):
+        raise ValueError(f"a variable without training data, or always the same: mean {m}, standard deviation {d}")
     y, measured = (y - m) / d, np.isfinite(y).any((2, 3))
     fit = windows(measured, ~val[:, None] & ~late)
     check = [windows(measured, a) for a in (val[:, None] & np.ones_like(late), ~val[:, None] & late)]
@@ -230,8 +231,8 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
 def predict(out, ckpts, towers=st.TOWERS, forcing=FORCING) -> None:
     listed, _, daily, now, fixed, scaling = inputs(towers, forcing)
     metas = [json.loads(pathlib.Path(f"{c}.json").read_text()) for c in ckpts]
-    if None in (on := [m.get("fitted_on") for m in metas]) or any(x != on[0] for x in on):
-        raise ValueError("the runs do not say what they were fitted on, or were fitted on different tower stores or splits")
+    if None in (on := [m.get("fitted_on") for m in metas]) or any(x != st.fitted_on(towers, st.load_split(st.SPLITS, st.SITES)[0]) for x in on):
+        raise ValueError("the runs do not say what they were fitted on, or were fitted on different tower stores or splits than these")
     if not all(np.allclose(m.get("input_scaling", np.nan), scaling, rtol=1e-5, atol=0) for m in metas):
         raise ValueError("the weather or the site features are not those that the runs were trained on, or they do not say: train again")
     nets = [eqx.tree_deserialise_leaves(c, Net(a["n_static"], jax.random.PRNGKey(0))) for c, a in zip(ckpts, metas)]

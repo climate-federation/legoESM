@@ -183,6 +183,10 @@ def test_it_learns_without_reading_held_out_values(world):
     with pytest.MonkeyPatch.context() as mp, pytest.raises(ValueError, match="not those that the runs were trained on"):
         mp.setattr(ls, "SURFDATA", path / "soil.nc")
         ls.predict(path / "q.zarr", [path / "0.eqx"], path / "towers.zarr", path / "met.zarr")
+    towers = xr.open_zarr(path / "towers.zarr").load()
+    towers.assign_attrs(run_start_utc="rebuilt").to_zarr(path / "rebuilt.zarr")  # its vegetation classes may be others
+    with pytest.raises(ValueError, match="different tower stores or splits"):
+        ls.predict(path / "q.zarr", [path / "0.eqx"], path / "rebuilt.zarr", path / "met.zarr")
     np.testing.assert_allclose(d.LE_F_MDS.values, (one.LE_F_MDS.values + two.LE_F_MDS.values) / 2, atol=1e-3)
     assert np.abs(one.LE_F_MDS.values - two.LE_F_MDS.values).max() > 1
     assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and all(np.isfinite(d[v].values).all() for v in ls.TARGETS)
@@ -191,3 +195,19 @@ def test_it_learns_without_reading_held_out_values(world):
     for i in (0, 10, 11):  # sunlight of the same half-hour and wind of the day before, at a known and at the held-out towers
         assert np.sqrt(np.mean((d.LE_F_MDS.values[i, test] - le[i, test]) ** 2)) < 0.25 * le[i, test].std()
         assert np.sqrt(np.mean((d.LE_F_MDS.values[i, -96:] - le[i, -96:]) ** 2)) < 0.4 * le[i, test].std()  # the last two days too
+
+
+def test_stores_that_are_refused(world):
+    path, _ = world
+    met, towers = (xr.open_zarr(path / k).load() for k in ("met.zarr", "towers.zarr"))
+    twice = np.arange(len(T))
+    twice[100] = 99  # one half-hour twice, the next one missing: the right number of steps
+    met.isel(time=twice).to_zarr(path / "twice.zarr")
+    with pytest.raises(ValueError, match="once and in order"):
+        ls.inputs(path / "towers.zarr", path / "twice.zarr")
+    towers["GPP_NT_VUT_REF"][:] = 0
+    towers.to_zarr(path / "flat.zarr")
+    (path / "k.eqx.json").write_text("{}")
+    with pytest.raises(ValueError, match="always the same"):
+        ls.train(path / "k.eqx", 0, 10, path / "flat.zarr", path / "met.zarr")
+    assert not (path / "k.eqx.json").exists()  # a run that dies leaves no description of an older one
