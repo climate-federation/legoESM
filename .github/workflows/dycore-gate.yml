@@ -103,8 +103,9 @@ jobs:
             done
           fi
           # addopts: the repository's default leaves tests marked slow out
+          mkdir -p results/dycore_gate; set -o pipefail
           PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= "${paths[@]}" --timeout=1800 --tb=short -q \
-            --junitxml=results/dycore_gate/part.xml
+            --junitxml=results/dycore_gate/part.xml | tee results/dycore_gate/part.log
           # a probe that skips or is not there has not passed; a baseline file
           # that the base does not hold yet has nothing to be compared with
           .venv/bin/python - "${paths[@]}" <<'PY'
@@ -112,6 +113,9 @@ jobs:
           from xml.etree import ElementTree
           cases = ElementTree.parse("results/dycore_gate/part.xml").findall(".//testcase")
           passed = [c.get("classname") + "." for c in cases if not len(c)]
+          # the report does not know what a hook left out; the last line counts it
+          last = open("results/dycore_gate/part.log").read().splitlines()[-1]
+          assert " passed" in last and " deselected" not in last, last
           for path in sys.argv[1:]:
               module = path[:-len(".py")].replace("/", ".") + "."
               assert any(p.startswith(module) for p in passed), f"nothing passed in {path}"
@@ -159,14 +163,17 @@ jobs:
           paths=(tests/parallel/test_latlon_spmd_moisture.py
                  tests/parallel/test_latlon_dry_default_digests.py
                  tests/parallel/test_icon_nh_spmd_parity.py)
+          mkdir -p results/dycore_gate; set -o pipefail
           PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= "${paths[@]}" \
             --timeout=1800 --tb=short -q \
-            --junitxml=results/dycore_gate/parallel.xml
+            --junitxml=results/dycore_gate/parallel.xml | tee results/dycore_gate/parallel.log
           .venv/bin/python - "${paths[@]}" <<'PY'
           import sys
           from xml.etree import ElementTree
           report = ElementTree.parse("results/dycore_gate/parallel.xml")
           ran = [c.get("classname") + "." for c in report.findall(".//testcase")]
+          last = open("results/dycore_gate/parallel.log").read().splitlines()[-1]
+          assert " passed" in last and " deselected" not in last, last
           for path in sys.argv[1:]:
               module = path[:-len(".py")].replace("/", ".") + "."
               assert any(c.startswith(module) for c in ran), f"{path} collected no tests"

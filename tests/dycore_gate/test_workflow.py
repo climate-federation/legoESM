@@ -126,6 +126,7 @@ if outcome != "missing":
         case = ""
     report.write_text('<testsuites><testsuite>' + case
                       + '</testsuite></testsuites>')
+print("7 passed" + ", 1 deselected" * (outcome == "deselected") + " in 0.01s")
 ''')
     python.chmod(0o755)
     return subprocess.run(
@@ -157,7 +158,8 @@ if outcome != "missing":
     ("xfail test_ratchet::test_no_loosening_against_base[budgets.json]"
      "|budgets.json not on abc yet (introducing commit)", False),
     ("xfail test_x::test_moist_probe[pe_x]|known energy drift", False),
-    ("empty", False), ("missing", False), ("failure", False), ("one missing", False)])
+    ("empty", False), ("missing", False), ("failure", False), ("one missing", False),
+    ("deselected", False)])
 def test_a_gate_part_accepts_no_skipped_probe(tmp_path, part, outcome, accepted):
     step = _jobs()["dycore-gate-part"]["steps"][-1]
     env = {"PART": part["part"], "FILES": part["files"], "IGNORE": part.get("ignore", ""),
@@ -193,6 +195,23 @@ def test_the_option_really_drops_the_repositorys_selection(tmp_path):
         assert f"{passed} passed" in out, out
 
 
+def test_the_last_line_counts_what_a_hook_left_out(tmp_path):
+    """Options cleared, a ``conftest.py`` can still drop a probe: exit status 0
+    and a report that does not mention it."""
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    dropped = [i for i in items if 'probe' in i.name]\n"
+        "    items[:] = [i for i in items if i not in dropped]\n"
+        "    config.hook.pytest_deselected(items=dropped)\n")
+    (tmp_path / "test_planted.py").write_text(
+        "def test_probe(): pass\ndef test_other(): pass\n")
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-o", "addopts=", "-q", "--junitxml=r.xml", "."],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and "test_probe" not in (tmp_path / "r.xml").read_text()
+    assert " passed" in (last := out.stdout.splitlines()[-1]) and " deselected" in last
+
+
 @pytest.mark.parametrize("outcome,accepted", [
     ("pass", True),
     ("skip", False),
@@ -200,6 +219,7 @@ def test_the_option_really_drops_the_repositorys_selection(tmp_path):
     ("missing", False),
     ("failure", False),
     ("one missing", False),
+    ("deselected", False),
 ])
 def test_two_device_workflow_rejects_incomplete_runs(tmp_path, outcome, accepted):
     step = next(s for s in _jobs()["dycore-gate-two-device"]["steps"]
