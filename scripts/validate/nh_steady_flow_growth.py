@@ -105,6 +105,7 @@ class Spectral:
         self.config = nh.SpectralNHConfig(**cfg)
         self.model = nh.SpectralCompressibleEulerModel(
             g, self.hc, self.tm, self.config, allow_unsupported_backend=True)
+        self.grid = g = self.model.grid             # small-planet radius and f
         cut = dealiasing_mask(g, self.config.dealiasing_fraction)
         self.state0 = jax.tree.map(
             lambda x: x * cut.reshape((-1,) + (1,) * (x.ndim - 1)), s)
@@ -210,6 +211,8 @@ def march(a):
     import jax.numpy as jnp
     core = CORES[a.core](a)
     every = int(round(a.sample_s / a.dt))
+    if every < 1 or abs(every * a.dt - a.sample_s) > 1e-9 * a.sample_s:
+        raise SystemExit(f"--sample-s {a.sample_s} is not a multiple of --dt {a.dt}")
     n_samples = int(round(a.days * 86400.0 / a.sample_s))
 
     sample = jax.jit(core.sample)
@@ -325,7 +328,7 @@ def energy(a):
     from legoesm import constants as c
     from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
     from legoesm.grids.gaussian import (
-        dealiasing_mask, sh_synthesis_3d, uv_from_vordiv_3d)
+        dealiasing_mask, sh_analysis_3d, sh_synthesis_3d, uv_from_vordiv_3d)
     core = Spectral(a)
     g, hc, cfg = core.grid, core.hc, core.config
     area = g.grid_area[..., None]
@@ -359,14 +362,16 @@ def energy(a):
         half = lambda f: jnp.pad(0.5 * (f[..., :-1] + f[..., 1:]),  # noqa: E731
                                  ((0, 0), (0, 0), (1, 1)))
         dz_flux = lambda f: (f[..., :-1] - f[..., 1:]) / hc.dz  # noqa: E731
-        drho_h, drho_v = -flux_div(rho), -dz_flux(half(rho) * w)
+        # the model keeps only the active band of every increment
+        band = lambda f: sh_synthesis_3d(g, mask * sh_analysis_3d(g, f))  # noqa: E731
+        drho_h, drho_v = -flux_div(rho), band(-dz_flux(half(rho) * w))
         kin = 0.5 * (u ** 2 + v ** 2)
         none, full = slow(vertical=False), slow()
         du_h, dv_h = uv(none)
         du_a, dv_a = uv(full)
         inner = (theta[..., :-2] - theta[..., 2:]) / (hc.dz_half[:-1] + hc.dz_half[1:])
-        dtheta_v = -0.5 * (w[..., 1:] + w[..., :-1]) * jnp.pad(
-            inner, ((0, 0), (0, 0), (1, 1)))
+        dtheta_v = band(-0.5 * (w[..., 1:] + w[..., :-1]) * jnp.pad(
+            inner, ((0, 0), (0, 0), (1, 1))))
         dtheta_h = sh_synthesis_3d(g, none.theta_prime_hat.data)
 
         def step_rate(dt):
