@@ -231,6 +231,7 @@ cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 
 land_canopy_snow_masking: true         # trees hide the snow on the ground
 land_canopy_snow: true                 # snow held on leaves and branches brightens them
 land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
+land_snow_scheme: bulk                 # snow on leaves does not run with production's layered snow yet; production had bulk until 2026-12-27
 # ---- sea ice (CICE 5) ---------------------------------------------------------
 # Air-ice fluxes by CESM2's own ice law: one roughness of 0.5 mm, saturation over
 # ice, heat of sublimation.  Without this line the open-sea law runs on the ice
