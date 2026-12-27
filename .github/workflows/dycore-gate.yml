@@ -98,9 +98,9 @@ jobs:
           # by name: a collection rule of the repository cannot leave one out
           paths=(); for f in $FILES; do paths+=("tests/dycore_gate/$f"); done
           if [ -z "$FILES" ]; then
-            for p in $(find tests/dycore_gate -name 'test_*.py' | sort); do
+            while IFS= read -r p; do
               [[ " $IGNORE " == *" ${p#tests/dycore_gate/} "* ]] || paths+=("$p")
-            done
+            done < <(find tests/dycore_gate -name 'test_*.py' | sort)
           fi
           # addopts: the repository's default leaves tests marked slow out;
           # python_*: nor may a repository setting narrow what counts as a test
@@ -121,7 +121,8 @@ jobs:
                    if not {e.tag for e in c} & {"failure", "error", "skipped"}}
           # the report does not know what a hook left out; pytest's summary counts it
           said = open("results/dycore_gate/part.log").read()
-          assert re.search(r"\d passed", said) and not re.search(r"\d deselected", said), said[-2000:]
+          counts = re.findall(r"^=* ?((?:\d+ \w+, )*\d+ \w+) in [\d.]+s", said, re.M)
+          assert " passed" in str(counts) and "deselected" not in str(counts), said[-2000:]
           for path in sys.argv[1:]:
               module = path[:-len(".py")].replace("/", ".") + "."
               assert any((c + ".").startswith(module) for c, _ in names), f"nothing passed in {path}"
@@ -193,7 +194,8 @@ jobs:
           report = ElementTree.parse("results/dycore_gate/parallel.xml")
           ran = [c.get("classname") + "." for c in report.findall(".//testcase")]
           said = open("results/dycore_gate/parallel.log").read()
-          assert re.search(r"\d passed", said) and not re.search(r"\d deselected", said), said[-2000:]
+          counts = re.findall(r"^=* ?((?:\d+ \w+, )*\d+ \w+) in [\d.]+s", said, re.M)
+          assert " passed" in str(counts) and "deselected" not in str(counts), said[-2000:]
           for path in sys.argv[1:]:
               module = path[:-len(".py")].replace("/", ".") + "."
               assert any(c.startswith(module) for c in ran), f"{path} collected no tests"

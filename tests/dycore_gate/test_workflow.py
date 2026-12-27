@@ -142,7 +142,7 @@ if outcome != "missing":
     report.write_text('<testsuites><testsuite>' + case
                       + '</testsuite></testsuites>')
 print("7 passed" + ", 1 deselected" * (outcome == "deselected") + " in 0.01s")
-print("Cleanup checks passed; zero modes deselected")  # what else a log may say
+print("Cleanup checks passed; 0 deselected by the filter")  # what else a log may say
 ''')
     python.chmod(0o755)
     return subprocess.run(
@@ -187,8 +187,8 @@ def test_a_gate_part_accepts_no_skipped_probe(tmp_path, part, outcome, accepted)
     folder.mkdir(parents=True)
     here = sorted(p.name for p in Path(__file__).parent.glob("test_*.py"))
     if not part["files"]:       # `rest` finds a file in a new sub-folder
-        (folder / "new").mkdir()
-        here = sorted([*here, "new/test_planted.py"])
+        (folder / "new one").mkdir()
+        here = sorted([*here, "new one/test_planted.py"])
     for name in here:
         (folder / name).touch()
     for name in ("budgets.json", "momentum_budgets.json"):
