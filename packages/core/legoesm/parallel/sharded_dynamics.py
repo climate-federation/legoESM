@@ -89,6 +89,7 @@ from legoesm.core.conservation import (
     conservation_accumulator,
     dry_surface_pressure,
     shift_ps_keep_tracer_mass,
+    voronoi_hydrostatic_momentum_return,
 )
 from legoesm.core.field import Field
 from legoesm.core.precision import cast_pytree, finalize_to_storage, resolve_dtype
@@ -4159,6 +4160,48 @@ def make_voronoi_sharded_step(
             int(_stacked_rim["cell_gather"].shape[-1]),
             int(_stacked_rim["edge_gather"].shape[-1]))
 
+    def _fill(cell_pack, u_shard, halo_sl):
+        """Owned rows -> owned + halo rows, by the selected exchange."""
+        if use_ragged:
+            return _ragged_halo_fill(cell_pack, u_shard, halo_sl, max_lc, max_le)
+        if use_ppermute:
+            return _ppermute_halo_fill(cell_pack, u_shard, halo_sl, ppermute_perms,
+                                       max_lc, max_le)
+        gc, ge = halo_sl
+        return tuple(jax.lax.all_gather(x, "device", axis=0, tiled=True)[g[0]]
+                     for x, g in ((cell_pack, gc), (u_shard, ge)))
+
+    def _local_momentum_return(u_old, u_new, T_new, ps_old, ps_new, phis, dt_val,
+                               mesh_sl, halo_sl):
+        """Inside shard_map: the serial ``conserve_momentum`` on the owned
+        cells of this device, after one halo fill of both states."""
+        cells, winds = _fill(
+            jnp.stack([ps_old, ps_new, phis.astype(ps_new.dtype)], axis=-1),
+            jnp.concatenate([u_old, u_new], axis=-1), halo_sl)
+        my_mesh = jax.tree.map(lambda x: x[0], mesh_sl)
+        rows = my_mesh.areaCell.shape[0]
+
+        def local(u, p_s):
+            return MPASHydrostaticState(
+                u=Field(data=u, name="u", dims=("nEdges", "nlev"), units="m/s",
+                        staggering="edge"),
+                T=Field(data=jnp.pad(T_new, ((0, rows - cells_per), (0, 0))), name="T",
+                        dims=("nCells", "nlev"), units="K", staggering="cell"),
+                p_s=Field(data=p_s, name="p_s", dims=("nCells",), units="Pa",
+                          staggering="cell"),
+                phis=Field(data=cells[:, 2], name="phis", dims=("nCells",),
+                           units="m^2/s^2", staggering="cell"))
+        u, T = voronoi_hydrostatic_momentum_return(
+            local(winds[:, :nlev], cells[:, 0]), local(winds[:, nlev:], cells[:, 1]),
+            my_mesh, sigma, jnp.where(jnp.arange(rows) < cells_per, my_mesh.areaCell, 0.0),
+            dt_val, model.planet, sum_fn=lambda x: jax.lax.psum(x, "device"))
+        return u[:edges_per], T[:cells_per]
+
+    _shard_momentum_return = shard_map(
+        _local_momentum_return, mesh=jax_mesh,
+        in_specs=(P("device"),) * 6 + (P(), mesh_in_specs, halo_in_specs),
+        out_specs=(P("device"), P("device")), check_vma=False)
+
     def _make_local_tendency(tkeys: tuple):
 
         def _local_tendency(u_shard, T_shard, ps_shard, phis_shard,
@@ -4177,23 +4220,7 @@ def make_voronoi_sharded_step(
             cell_pack = _pack_cell_state(T_shard, ps_shard, phis_shard,
                                          q_shard)
 
-            if use_ragged:
-                cell_local, u_local = _ragged_halo_fill(
-                    cell_pack, u_shard, halo_sl, max_lc, max_le,
-                )
-            elif use_ppermute:
-                cell_local, u_local = _ppermute_halo_fill(
-                    cell_pack, u_shard, halo_sl, ppermute_perms,
-                    max_lc, max_le,
-                )
-            else:
-                cell_full = jax.lax.all_gather(
-                    cell_pack, "device", axis=0, tiled=True)
-                u_full = jax.lax.all_gather(
-                    u_shard, "device", axis=0, tiled=True)
-                gc, ge = halo_sl
-                cell_local = cell_full[gc[0]]
-                u_local = u_full[ge[0]]
+            cell_local, u_local = _fill(cell_pack, u_shard, halo_sl)
 
             # Unpack cell fields (inverse of the shared pack helper)
             T_local, ps_local, phis_local, q_local = _unpack_cell_state(
@@ -4650,6 +4677,12 @@ def make_voronoi_sharded_step(
                 state_new = dispatch_integrator(
                     state, dyn_tendency_fn, dt, cfg.time_integrator,
                 )._replace(phis=state.phis)  # static terrain (#2766)
+            if getattr(cfg, "conserve_momentum", False):
+                u, T = _shard_momentum_return(
+                    state.u.data, state_new.u.data, state_new.T.data, state.p_s.data,
+                    state_new.p_s.data, state.phis.data, dt, mesh_arg, halo_arg)
+                state_new = state_new._replace(u=state_new.u.replace(data=u),
+                                               T=state_new.T.replace(data=T))
 
             # --- 2. Operator-split physics (mirrors _step_jit): evaluate
             #     ONCE on the post-dynamics state and apply forward over

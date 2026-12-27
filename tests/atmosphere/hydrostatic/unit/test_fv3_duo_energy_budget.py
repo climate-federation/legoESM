@@ -1,4 +1,5 @@
-"""FV3 duo ``conserve_energy``: every column keeps an exact energy budget."""
+"""FV3 duo ``conserve_energy``: every column keeps an exact energy budget;
+``conserve_momentum``: the angular momentum changes by the mountain torque."""
 
 import jax
 
@@ -14,15 +15,21 @@ from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (  # noqa: E402
     FV3DuoConfig,
     FV3DuoDynamicsModel,
 )
+from legoesm.core.conservation import column_angular_momentum  # noqa: E402
 from legoesm.core.fv3_dynamics import (  # noqa: E402
     energy_and_head,
     energy_flux_convergence,
     ke_layer_jax,
+    mountain_push,
+    cube_rotation,
+    rotation_winds,
 )
 from legoesm.grids.factory import create_fv3_duo_grid  # noqa: E402
 from legoesm.grids.fv3_native_gridstruct import (  # noqa: E402
     FV3_CP_AIR,
     FV3_GRAV,
+    FV3_OMEGA,
+    FV3_RADIUS_M,
     FV3_RDGAS,
 )
 
@@ -168,6 +175,7 @@ def test_fp32_state_keeps_the_energy_to_its_rounding(grid, hydrostatic):
 
 def test_the_oracle_deck_and_the_global_fixer_exclude_it(grid):
     assert FV3DuoConfig().conserve_energy and not ORACLE_DAMPING["conserve_energy"]
+    assert FV3DuoConfig().conserve_momentum and not ORACLE_DAMPING["conserve_momentum"]
     model = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2, consv_te=1.0))
     with pytest.raises(ValueError, match="exclude each other"):
         model.step(model.dcmip16_initial_state(), DT)
@@ -187,3 +195,84 @@ def test_gradient_through_the_budget(grid):
     h = 1e-3
     fd = float((loss(h) - loss(-h)) / (2 * h))
     assert np.isfinite(grad) and abs(grad / fd - 1.0) < 1e-5, (grad, fd)
+
+
+def _momentum(bundle, grid, model):
+    """Angular momentum over the radius, push of the mountain, moment arm."""
+    s = bundle["state"]
+    gs = {k: _stack(grid, k) for k in ("grid_lon", "grid_lat", "rsin2", "cosa_s", "area")}
+    axis, planet, radius = cube_rotation(grid.ctx_np)
+    turn = rotation_winds(gs, axis, n=N, ng=NG)
+    dp = s["delp"][:, W, W]
+    kinetic = lambda x: jnp.sum(dp * gs["area"][:, W, W, None] * ke_layer_jax(  # noqa: E731
+        *x, gs["rsin2"], gs["cosa_s"], n=N, ng=NG), axis=-1)
+    wind = (s["u"].astype(float), s["v"].astype(float))
+    arm = column_angular_momentum(kinetic, jax.tree.map(jnp.zeros_like, wind), turn, 1.0)
+    push = mountain_push(grid.ctx_jax, model.ptop + dp.sum(-1),
+                         jnp.asarray(np.stack([np.asarray(h) for h in grid.ctx_np["hs6"]])),
+                         gs, axis, radius=radius, n=N, ng=NG)
+    return (float(column_angular_momentum(kinetic, wind, turn, planet).sum()),
+            float(push.sum()), float(arm.sum()))
+
+
+@pytest.mark.parametrize("cfg", [dict(), dict(k_split=2, moist=True), dict(hydrostatic=False)],
+                         ids=["hydrostatic", "k_split_moist", "nonhydrostatic"])
+def test_momentum_changes_by_the_mountain_torque_alone(grid, cfg):
+    def run(on):
+        model = FV3DuoDynamicsModel(grid, FV3DuoConfig(
+            km=KM, n_split=6, conserve_momentum=on, **cfg))
+        s = model.dcmip16_initial_state()
+        (m, push, arm), left, torque = _momentum(s, grid, model), [], 0.0
+        for _ in range(3):
+            s = model.step(s, DT)
+            m1, push1, _ = _momentum(s, grid, model)
+            left.append(abs(m1 - m - 0.5 * DT * (push + push1)) / arm)
+            torque += 0.5 * DT * (push + push1) / arm
+            m, push = m1, push1
+        return np.max(left), abs(torque), s
+    left, torque, s = run(True)
+    left_off, _, s_off = run(False)
+    assert left < 1e-11, left                               # [m/s] of mean wind
+    assert left_off > 1e-6 and torque > 1e-6                # not vacuous
+    assert np.abs(np.asarray(s["state"]["u"] - s_off["state"]["u"])).max() < 0.1
+
+
+def test_mountain_push(grid):
+    """No torque in total on an isothermal atmosphere at rest nor under a
+    uniform pressure, on terrain across the cube seams; and the torque of a
+    pressure pattern of known answer: with ``dp = P x`` on ``phis = G y`` it
+    is ``-int dp dphis/dlon dA / a = -P G a 4 pi / 3``."""
+    gs = {k: _stack(grid, k) for k in ("grid_lon", "grid_lat", "agrid_lon", "agrid_lat")}
+    axis, _, radius = cube_rotation(grid.ctx_np)
+    phis = jnp.asarray(np.stack([np.asarray(h) for h in grid.ctx_np["hs6"]]))
+
+    def push(p_s, z):
+        return mountain_push(grid.ctx_jax, p_s, z, gs, axis, radius=radius, n=N, ng=NG)
+    for p_s in (1e5 * jnp.exp(-phis / (FV3_RDGAS * 250.0)), 1e5 + 0.0 * phis):
+        got = push(p_s[:, W, W], phis)
+        assert float(jnp.abs(got).max()) > 1e12
+        assert abs(float(got.sum())) < 1e-14 * float(jnp.abs(got).sum()), got.sum()
+    x, y = (jnp.cos(gs["agrid_lat"]) * f(gs["agrid_lon"]) for f in (jnp.cos, jnp.sin))
+    got = float(push((1e5 + 100.0 * x)[:, W, W], 1e3 * y).sum())
+    np.testing.assert_allclose(got, -100.0 * 1e3 * radius * 4.0 * np.pi / 3.0, rtol=0.02)
+
+
+def test_rotation_axis_and_wind():
+    """The axis and rate come out of the Coriolis parameter, tilted or not;
+    the unit rotation wind has the kinetic energy cos^2(lat) / 2."""
+    for alpha in (0.0, 0.7):
+        g = create_fv3_duo_grid(N, NG, rotation_alpha=alpha)
+        axis, planet, radius = cube_rotation(g.ctx_np)
+        assert radius == FV3_RADIUS_M
+        np.testing.assert_allclose(planet, FV3_OMEGA * FV3_RADIUS_M, rtol=1e-12)
+        np.testing.assert_allclose(np.linalg.norm(axis), 1.0, rtol=1e-12)
+        np.testing.assert_allclose(axis[2], np.cos(alpha), atol=1e-12)
+        gs = {k: _stack(g, k) for k in ("grid_lon", "grid_lat", "rsin2", "cosa_s",
+                                        "agrid_lon", "agrid_lat")}
+        ke = ke_layer_jax(*rotation_winds(gs, axis, n=N, ng=NG), gs["rsin2"],
+                          gs["cosa_s"], n=N, ng=NG)[..., 0]
+        lon, lat = (np.asarray(gs[k])[:, W, W] for k in ("agrid_lon", "agrid_lat"))
+        up = (np.cos(lat) * np.cos(lon) * axis[0] + np.cos(lat) * np.sin(lon) * axis[1]
+              + np.sin(lat) * axis[2])
+        np.testing.assert_allclose(np.asarray(ke), 0.5 * (1.0 - up ** 2), atol=8e-3)
+    assert cube_rotation(create_fv3_duo_grid(N, NG, omega=0.0).ctx_np)[:2] == ((0.0, 0.0, 1.0), 0.0)

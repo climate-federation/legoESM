@@ -85,7 +85,13 @@ from legoesm.core.fv3_tracer2d import (
     require_tracer_2d_1l_lane,
     tracer_2d_1l_sixface,
 )
-from legoesm.core.conservation import conservation_accumulator
+from legoesm.core.conservation import (
+    column_angular_momentum,
+    conservation_accumulator,
+    log_mean_pressure,
+    planet_rotation,
+    return_angular_momentum,
+)
 from legoesm.grids.fv3_duo_halos import average_shared_edge_cgrid
 from legoesm.grids.fv3_native_gridstruct import (
     FV3_GRAV as _FV3_GRAV,
@@ -314,6 +320,83 @@ def energy_flux_convergence(ctx, head, flux_cap, rarea, *, n, ng, km):
     fx, fy = average_shared_edge_cgrid(fx, fy, ctx.tab)
     return rarea[:, w, w] * jnp.sum(
         fx[:, :-1] - fx[:, 1:] + fy[:, :, :-1] - fy[:, :, 1:], axis=-1)
+
+
+# --------------------------------------------------------------------
+# The angular momentum budget (FV3's ``consv_am``, fv_dynamics.F90:742-795)
+# --------------------------------------------------------------------
+
+def cube_rotation(ctx_np) -> tuple:
+    """``(axis, Omega a, a)`` of a six-face NumPy context
+    (:func:`~legoesm.core.conservation.planet_rotation`)."""
+    n, ng = int(ctx_np["n"]), int(ctx_np["ng"])
+    w = (slice(ng, ng + n),) * 2
+    axis, omega = planet_rotation(*(np.stack([np.asarray(g[k])[w] for g in ctx_np["gs6"]])
+                                    for k in ("agrid_lon", "agrid_lat", "f0")))
+    radius = float(ctx_np["radius"])
+    return axis, omega * radius, radius
+
+
+def _corners(gs, n, ng):
+    lon, lat = (gs[k][:, ng:ng + n + 1, ng:ng + n + 1] for k in ("grid_lon", "grid_lat"))
+    return jnp.stack([jnp.cos(lat) * jnp.cos(lon), jnp.cos(lat) * jnp.sin(lon),
+                      jnp.sin(lat)], axis=-1)
+
+
+def rotation_winds(gs, axis, *, n, ng):
+    """D-grid winds of a unit solid-body rotation about ``axis`` (FV3's
+    ``l2c_u``/``l2c_v``): along a great-circle edge from A to B the tangent
+    component is the constant ``axis . (A x B) / |A x B|``.  Zero outside the
+    compute edges."""
+    xyz = _corners(gs, n, ng)
+
+    def along(a, b):
+        c = jnp.cross(a, b)
+        return c @ jnp.asarray(axis, c.dtype) / jnp.sqrt(jnp.sum(c * c, axis=-1))
+    nb, m = xyz.shape[0], n + 2 * ng
+    u = jnp.zeros((nb, m, m + 1), xyz.dtype).at[:, ng:ng + n, ng:ng + n + 1].set(
+        along(xyz[:, :-1], xyz[:, 1:]))
+    v = jnp.zeros((nb, m + 1, m), xyz.dtype).at[:, ng:ng + n + 1, ng:ng + n].set(
+        along(xyz[:, :, :-1], xyz[:, :, 1:]))
+    return u[..., None], v[..., None]
+
+
+def mountain_push(ctx, p_s, phis, gs, axis, *, radius, n, ng):
+    """``-int p_s grad(phis) . east dA`` of each cell [Pa m^3/s^2], east about
+    ``axis``: the torque of the terrain over the radius.  ``p_s`` on the
+    compute window.
+
+    Every edge has one ``phis`` and one ``ln p_s``, seams included, and a cell
+    is pushed by the step from its centre to each of its edges with
+    :func:`log_mean_pressure`.  Around a cell the eastward normals add to
+    zero, so neither a uniform pressure nor an isothermal atmosphere at rest
+    (``mean * step = -R T dp_s``) has a torque in total."""
+    w = slice(ng, ng + n)
+    full = jnp.zeros((*phis.shape, 2), p_s.dtype).at[:, w, w].set(
+        jnp.stack([phis[:, w, w].astype(p_s.dtype), jnp.log(p_s)], axis=-1))
+    comm = getattr(ctx.tab, "window_comm", None)
+    if comm is not None:
+        full = comm.refresh({"surface": full})["surface"]
+    full = exchange_scalar_stack(full, ctx.tab, 2)
+    height = _corners(gs, n, ng) @ jnp.asarray(axis, p_s.dtype)
+    # the eastward part of the edge normals (+i, +j), integrated along the edge
+    ex = (height[:, :, 1:] - height[:, :, :-1])[..., None]
+    ey = (height[:, :-1] - height[:, 1:])[..., None]
+    # the seam average is one of fluxes, which turn sign with the normal: so
+    # does the east, and it lends a scalar its sign
+    sx, sy = (jnp.where(e < 0.0, -1.0, 1.0).astype(e.dtype) for e in (ex, ey))
+    a, b = slice(ng - 1, ng + n), slice(ng, ng + n + 1)
+    fx, fy = average_shared_edge_cgrid(0.5 * sx * (full[:, a, w] + full[:, b, w]),
+                                       0.5 * sy * (full[:, w, a] + full[:, w, b]), ctx.tab)
+    fx, fy = fx * sx, fy * sy
+
+    def pushed(edge):               # from the centre to the edge
+        return log_mean_pressure(p_s, jnp.exp(edge[..., 1])) * (
+            full[:, w, w, 0] - edge[..., 0])
+    ex, ey = ex[..., 0], ey[..., 0]
+    return radius * (pushed(fx[:, 1:]) * ex[:, 1:] - pushed(fx[:, :-1]) * ex[:, :-1]
+                     + pushed(fy[:, :, 1:]) * ey[:, :, 1:]
+                     - pushed(fy[:, :, :-1]) * ey[:, :, :-1])
 
 
 def total_energy_2d_hydrostatic_jax(pt, delp, u, v, pe, peln, hs, rsin2,
@@ -551,6 +634,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      consv_te_adiabatic: bool = False,
                      consv_te_include_lid: bool = True,
                      conserve_energy: bool = False,
+                     rotation: tuple | None = None,
                      batched: bool = False,
                      sphum_index: int | None = None,
                      n_sponge: int = -1, tau: float = -1.0,
@@ -839,7 +923,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     # :355-365  te0_2d, BEFORE the theta conversion below, because
     # compute_total_energy runs at :359 while pt is still TEMPERATURE.
     te0_2d = None
-    if conserve_energy or abs(consv_te) > _CONSV_MIN:
+    if conserve_energy or rotation is not None or abs(consv_te) > _CONSV_MIN:
         _gs = ctx.gs6
         # jnp, not np: on the jitted production ctx the gridstruct and
         # hs6 leaves can be TRACED (a dynamic ctx), and np.asarray of a
@@ -898,6 +982,32 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
 
     def _t_v(st, pkz):
         return st["pt"][:, ia:ia + n, ia:ia + n, :] * pkz
+
+    if rotation is not None:
+        if km <= REMAP_MIN_NPZ or getattr(ctx, "gs6", None) is None:
+            raise ValueError("rotation (the angular momentum budget) needs the "
+                             f"remap (km > {REMAP_MIN_NPZ}) and ctx.gs6")
+        axis, planet, radius = rotation
+        turn_gs = {k: _stack(k) for k in ("grid_lon", "grid_lat")}
+        turn = rotation_winds(turn_gs, axis, n=n, ng=ng)
+
+        def _column_ke(st):
+            acc = conservation_accumulator(st["delp"])
+            mass = st["delp"][:, ia:ia + n, ia:ia + n, :].astype(acc) * _area[
+                :, ia:ia + n, ia:ia + n, None]
+            return lambda wind: jnp.sum(mass * ke_layer_jax(
+                *wind, _rsin2, _cosa_s, n=n, ng=ng), axis=-1)
+
+        def _push(st):
+            p_s = ptop + jnp.sum(st["delp"][:, ia:ia + n, ia:ia + n, :].astype(
+                conservation_accumulator(st["delp"])), axis=-1)
+            return mountain_push(ctx, p_s, _hs, turn_gs, axis, radius=radius, n=n, ng=ng)
+
+        def _momentum(st):
+            acc = conservation_accumulator(st["u"])
+            return column_angular_momentum(
+                _column_ke(st), (st["u"].astype(acc), st["v"].astype(acc)), turn, planet)
+        spin0, push0 = _momentum(state), _push(state)
 
     # the energy each column must hold at the end: its own at the start and,
     # from here on, what its neighbours send
@@ -1239,6 +1349,11 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                                  fixer_on=apply_heat)
                     for t in range(nb)])
 
+        if last_step and rotation is not None:
+            missing = spin0 - _momentum(st) + 0.5 * bdt * (push0 + _push(st))
+            u, v = return_angular_momentum(
+                _column_ke(st), (st["u"], st["v"]), turn, missing)
+            st = {**st, "u": u, "v": v}
         if last_step and conserve_energy:
             # what the wind equations, the damping and the remap lost or made
             # goes back into the column as heat, at one theta_v increment
@@ -1301,7 +1416,8 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               consv_te: float = 0.0,
                               consv_te_adiabatic: bool = False,
                               consv_te_include_lid: bool = True,
-                              conserve_energy: bool = False, out_shardings=None,
+                              conserve_energy: bool = False,
+                              rotation: tuple | None = None, out_shardings=None,
                               batched: bool = False,
                               dp2_seam_blend: bool = True,
                               hydrostatic_logp: bool = False,
@@ -1324,7 +1440,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             kord_tr=kord_tr, q=q, omga=omga, nh=nh, zvir=zvir,
             consv_te=consv_te, consv_te_adiabatic=consv_te_adiabatic,
             consv_te_include_lid=consv_te_include_lid,
-            conserve_energy=conserve_energy,
+            conserve_energy=conserve_energy, rotation=rotation,
             sphum_index=sphum_index, n_sponge=n_sponge,
             tau=tau, hydrostatic=hydrostatic, p_fac=p_fac, a_imp=a_imp,
             use_logp=use_logp, kord_wz=kord_wz, w_limiter=w_limiter,

@@ -49,7 +49,9 @@ from legoesm.core.conservation import (
     dry_surface_pressure,
     is_borrow_eligible_tracer,
     shift_ps_keep_tracer_mass,
+    planet_rotation,
     voronoi_energy_fixer_dT,
+    voronoi_hydrostatic_momentum_return,
 )
 from legoesm.core.field import Field
 from legoesm.core.operators_voronoi import (
@@ -273,6 +275,11 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # body :func:`mpas_legacy_pe_tendencies`, whose pressure work does not
     # balance (energy drift 9e-8 in 6000 s, whatever the time step).
     vertical_form: str = "as83"
+    # The axial angular momentum the dynamics lost or made beyond the mountain
+    # torque comes back as a uniform rotation, its kinetic energy out of the
+    # heat of the same cell (``core.conservation.voronoi_momentum_return``;
+    # FV3's ``consv_am``).  5e-4 m/s a day on a baroclinic wave.
+    conserve_momentum: bool = True
     # ASKED(user), 2026-11-15: smooth hybrid tracer reconstruction.
     tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
     tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
@@ -1405,6 +1412,9 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # under SPMD sharding XLA folds this value as a compile-time
         # constant and avoids the live-time reduction.
         self._total_area = float(jnp.sum(mesh.areaCell))
+        #: ``(axis, Omega a)`` of the planet, for ``conserve_momentum``.
+        axis, omega = planet_rotation(mesh.lonEdge, mesh.latEdge, mesh.fEdge)
+        self.planet = (axis, omega * float(mesh.radius))
         # iter-11: lazy fp64 mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
         # Operator-split physics carry (prognostic TKE / convection state).
@@ -1605,6 +1615,12 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         state_new = dispatch_integrator(
             state, dyn_tendency_fn, dt, self.config.time_integrator,
         )._replace(phis=state.phis)  # static terrain (#2704)
+        if self.config.conserve_momentum:
+            u, T = voronoi_hydrostatic_momentum_return(
+                state, state_new, self.mesh, self.sigma_coord,
+                self.mesh.areaCell, dt, self.planet)
+            state_new = state_new._replace(u=state_new.u.replace(data=u),
+                                           T=state_new.T.replace(data=T))
         if self.config.energy_fixer:
             # --- 1b. Dycore energy fixer (CAM check_energy_fix, F15): the
             # energy the dynamics window lost (damping KE, numerics) comes

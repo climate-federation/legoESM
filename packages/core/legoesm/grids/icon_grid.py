@@ -70,6 +70,7 @@ class ICONGrid(NamedTuple):
     n_edges: int
     n_vertices: int
     radius: float
+    omega: float            # rotation rate behind f_e [1/s]
     # connectivity
     c2e: jnp.ndarray        # (nC, 3)
     c2v: jnp.ndarray        # (nC, 3)
@@ -595,7 +596,7 @@ def build_icon_grid(mesh, *, omega: float = constants.Omega,
     f64 = lambda x: jnp.asarray(x, dtype=jnp.float64)  # noqa: E731
     i32 = lambda x: jnp.asarray(x, dtype=jnp.int32)    # noqa: E731
     return ICONGrid(
-        n_cells=nC, n_edges=nE, n_vertices=nV, radius=radius,
+        n_cells=nC, n_edges=nE, n_vertices=nV, radius=radius, omega=float(omega),
         c2e=i32(c2e), c2v=i32(tri), c2e2c=i32(c2e2c), c2e2co=i32(c2e2co),
         e2c=i32(e2c), e2v=i32(e2v), e2c2v=i32(e2c2v), e2c2e=i32(e2c2e), e2c2eo=i32(e2c2eo),
         c2e2c2e=i32(c2e2c2e),

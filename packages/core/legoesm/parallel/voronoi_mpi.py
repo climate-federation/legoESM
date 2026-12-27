@@ -47,6 +47,7 @@ from legoesm.core.conservation import (
     dry_surface_pressure,
     shift_ps_keep_tracer_mass,
     voronoi_energy_fixer_dT,
+    voronoi_hydrostatic_momentum_return,
 )
 from legoesm.core.numerics_mode import PROJECTION_LAYOUT
 from legoesm.core.precision import cast_pytree, finalize_to_storage
@@ -1246,13 +1247,24 @@ def make_voronoi_mpi_step(
             lambda s: _mpi_tendency_fn(s._replace(phis=state.phis), dt), dt,
             config.time_integrator,
         )._replace(phis=state.phis)
-        if getattr(config, "energy_fixer", False):
-            # Dycore energy fixer, mirroring the serial ``_step_jit`` (F15):
-            # owned cells + one allreduce-SUM (AD-safe).  The cell KE reads
-            # every edge of an owned cell, so both states get a fresh halo.
+        conserve_momentum = getattr(config, "conserve_momentum", False)
+        energy_fixer = getattr(config, "energy_fixer", False)
+        # Both budgets mirror the serial ``_step_jit``: owned cells + one
+        # allreduce-SUM each (AD-safe).  The cell KE reads every edge of an
+        # owned cell, so both states get a fresh halo.
+        if conserve_momentum or energy_fixer:
+            state_old, state_new = (_exchange_mpas_state(state),
+                                    _exchange_mpas_state(state_new))
+        if conserve_momentum:
+            u, T = voronoi_hydrostatic_momentum_return(
+                state_old, state_new, local_mesh, sigma_coord, _owned_area, dt,
+                model.planet, sum_fn=global_sum_mpi)
+            state_new = state_new._replace(u=state_new.u.replace(data=u),
+                                           T=state_new.T.replace(data=T))
+        if energy_fixer:
             _dT_fix = voronoi_energy_fixer_dT(
-                _exchange_mpas_state(state), _exchange_mpas_state(state_new),
-                local_mesh, sigma_coord, _owned_area, sum_fn=global_sum_mpi)
+                state_old, state_new, local_mesh, sigma_coord, _owned_area,
+                sum_fn=global_sum_mpi)
             state_new = state_new._replace(T=state_new.T.replace(
                 data=state_new.T.data
                 + _dT_fix.astype(state_new.T.data.dtype)))

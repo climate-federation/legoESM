@@ -50,6 +50,7 @@ from legoesm.core.fv3_dynamics import (
     make_fv_dynamics_step_jit,
     p_var_hydrostatic,
     p_var_nonhydrostatic,
+    cube_rotation,
 )
 from legoesm.core.fv3_native_dcmip16_ic import (
     dcmip16_bc_six_face_state,
@@ -73,10 +74,11 @@ FV3_DUO_STATE_KEYS = ("state", "press", "q", "omga", "nh")
 #: NOT the production FV3-rule value ``d4_bg / 3`` (see ``duo_sw_deck``).
 #: ``beta`` is pinned to 0.0: the oracle decks set no ``beta`` (fv_arrays
 #: default 0, one_grad_p), NOT the production 0.4 (``resolve_pgrad_beta``).
-#: ``conserve_energy`` is a legoESM addition, off in every oracle deck.
+#: ``conserve_energy`` is a legoESM addition and ``conserve_momentum`` FV3's
+#: ``consv_am``, off in every oracle deck.
 ORACLE_DAMPING = {"nord": 2, "d4_bg": 0.12, "vtdm4": 0.12,
                   "sponge_del2_top_layers": 0, "beta": 0.0,
-                  "conserve_energy": False}
+                  "conserve_energy": False, "conserve_momentum": False}
 
 
 class FV3DuoConfig(NamedTuple):
@@ -235,6 +237,11 @@ class FV3DuoConfig(NamedTuple):
     #: as heat in that column (``fv3_dynamics.energy_and_head``).  No global
     #: sum, so it is not ``consv_te``; the two exclude each other.
     conserve_energy: bool = True
+    #: FV3's ``consv_am`` (off there and in ``ORACLE_DAMPING``): the axial
+    #: angular momentum the step lost or made beyond the mountain torque
+    #: comes back as a uniform rotation (``conservation.
+    #: return_angular_momentum``); 5e-5 m/s a step at C36.
+    conserve_momentum: bool = True
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -647,6 +654,8 @@ class FV3DuoDynamicsModel:
             consv_te_adiabatic=config.consv_te_adiabatic,
             consv_te_include_lid=config.consv_te_include_lid,
             conserve_energy=config.conserve_energy,
+            rotation=(cube_rotation(grid.ctx_np)
+                      if config.conserve_momentum else None),
             fill=config.fill, omega_diag=config.omega_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),

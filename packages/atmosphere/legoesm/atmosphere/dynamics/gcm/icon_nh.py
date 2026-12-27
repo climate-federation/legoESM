@@ -72,6 +72,12 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core import operators_icon as op
+from legoesm.core.conservation import (
+    column_angular_momentum,
+    log_mean_pressure,
+    order_free_sum,
+    return_angular_momentum,
+)
 from legoesm.core.precision import match_leaf_dtypes
 from legoesm.core.smooth import (
     smooth_max_c1,
@@ -109,6 +115,10 @@ class ICONNHConfig(NamedTuple):
     # diffusion (:func:`diffused_heat`), so the total is conserved to rounding.
     # False is reference ICON, which loses 7e-6 of it per day (JW wave, level 3).
     conserve_energy: bool = True
+    # legoESM ADDITION: the axial angular momentum the step lost or made beyond
+    # the mountain torque returns as a uniform rotation (FV3's ``consv_am``;
+    # :func:`close_momentum`).  False is reference ICON.
+    conserve_momentum: bool = True
     # RULE 5 smoothing widths (0 = reference hard switch)
     upwind_width: float = 1e-3            # [m/s]  Miura upwind side
     cfl_width: float = 0.01               # [-]    vertical CFL clip / extra diffusion
@@ -745,7 +755,7 @@ def _refresh_carry(halo, c: _SubCarry, acc=None):
 
 
 def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
-                 tracer_cfg=None, lsq_pinv=None, halo=None):
+                 tracer_cfg=None, lsq_pinv=None, halo=None, totals=None):
     """One ICON-NH step of length ``dt`` (``ndyn_substeps`` dynamics substeps of
     ``dt / ndyn_substeps``, then diffusion with ``dt``).  Returns
     ``(new_state, ICONPrepAdv)``.
@@ -753,7 +763,8 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     ``halo(cell_fields, edge_fields)``, on a device-local grid, refreshes the
     halo rows of every field from their owners: before each later substep
     and once before diffusion and transport.  The state must arrive with its
-    halo filled."""
+    halo filled.  ``totals(cell_fields)`` are then the global sums over the
+    cells the devices own."""
     nsub = cfg.ndyn_substeps
     dts = dt / nsub
     m = metrics
@@ -781,6 +792,14 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     vn, w, th, ex = c.vn, c.w, c.theta_v, c.exner
     if cfg.apply_diffusion:
         vn, w, th, ex = apply_diffusion(vn, w, th, ex, grid, m, dt, cfg, c.rho)
+    if cfg.conserve_momentum:
+        if halo is not None and totals is None:
+            raise ValueError("conserve_momentum on a device-local grid needs totals")
+        vn_kept = close_momentum(state, c._replace(vn=vn, exner=ex), grid, m, dt, totals)
+        if cfg.conserve_energy:
+            th, ex = add_heat_at_fixed_density(th, ex, cell_kinetic_energy_h(
+                vn, grid) - cell_kinetic_energy_h(vn_kept, grid))
+        vn = vn_kept
     tracers, even = state.tracers, state.marchuk_even
     if tracers is not None:
         # ICON transport: substep-averaged dycore fluxes, air mass before/after
@@ -872,6 +891,42 @@ def close_energy(old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt):
     due = -dt * m.inv_ddqz_z_full * (op.divergence(flux_e, grid)
                                      + flux_ic[:, :-1] - flux_ic[:, 1:])
     return add_heat_at_fixed_density(th, ex, (due - gained) / rho)
+
+
+def close_momentum(old, new, grid, m, dt, totals=None):
+    """``new.vn`` plus the uniform rotation for which the axial angular momentum
+    changed over the step by the mountain torque alone.  ``old`` / ``new``:
+    states before and after it."""
+    if totals is None:
+        def totals(columns):
+            return [order_free_sum(x, grid.n_cells) for x in columns]
+    turn = op.rotation_wind(grid)[:, None]
+    planet = grid.omega * grid.radius
+
+    def kinetic(rho):
+        mass = _col(grid.cell_area, rho) * m.ddqz_z_full * rho
+        return lambda u: jnp.sum(mass * cell_kinetic_energy_h(u, grid), axis=1)
+    missing = (column_angular_momentum(kinetic(old.rho), old.vn, turn, planet)
+               - column_angular_momentum(kinetic(new.rho), new.vn, turn, planet)
+               + 0.5 * dt * (mountain_push(old, grid, m) + mountain_push(new, grid, m)))
+    return return_angular_momentum(kinetic(new.rho), new.vn, turn, missing, totals)
+
+
+def surface_pressure(state, m):
+    """Hydrostatic from the lowest full level, exact in an isothermal layer."""
+    p = constants.p_ref * state.exner[:, -1] ** (constants.c_pd / constants.R_d)
+    return p * jnp.exp(0.5 * constants.g * m.ddqz_z_full[:, -1] * state.rho[:, -1] / p)
+
+
+def mountain_push(state, grid, m):
+    """``-int p_s dh/dlon dA / a`` of each cell [N], the torque of the terrain
+    over the radius; half of what each of its edges carries.  None on level
+    ground, none in total on an isothermal atmosphere at rest
+    (:func:`~legoesm.core.conservation.log_mean_pressure`)."""
+    p_s, h, (c0, c1) = surface_pressure(state, m), m.topography, grid.e2c.T
+    edge = (log_mean_pressure(p_s[c0], p_s[c1]) * (h[c0] - h[c1])
+            * op.rotation_wind(grid) * grid.primal_edge_length)
+    return 0.5 * jnp.sum(edge[grid.c2e], axis=1)
 
 
 def cell_kinetic_energy_h(vn, grid):

@@ -50,7 +50,7 @@ def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True,
                 conserve_energy: bool = True, mountain: bool = True):
     """(model, initial state): perturbed JW wave over a 2 km Gaussian mountain
     (``mountain=False``: over the wave's own zonally symmetric surface).
-    ``conserve_energy=False``: reference ICON."""
+    ``conserve_energy=False``: reference ICON (its momentum too)."""
     from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
     from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
     from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
@@ -70,7 +70,8 @@ def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True,
     metrics = build_icon_metrics(grid, vcfg, topography=topo, mcfg=mcfg)
     model = nh.ICONNonhydrostaticModel(grid, metrics,
                                        nh.ICONNHConfig(apply_diffusion=apply_diffusion,
-                                                     conserve_energy=conserve_energy))
+                                                     conserve_energy=conserve_energy,
+                                                     conserve_momentum=conserve_energy))
     return model, ic.jablonowski_williamson(grid, metrics, perturbed=True)
 
 

@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 def _tiny(x=None):
     """Smallest normal float for the given array's dtype (or active accumulate dtype)."""
@@ -2547,3 +2548,151 @@ def fix_energy_mpas(state_new, state_old, mesh, g=constants.g):
     scale = scale.astype(state_new.u.data.dtype)
     u_fixed = state_new.u.replace(data=state_new.u.data * scale)
     return state_new._replace(u=u_fixed)
+
+
+def column_angular_momentum(kinetic, wind, turn, planet):
+    """Absolute axial angular momentum of each column, over the arm of the
+    equator, of a core on any grid.
+
+    ``kinetic(wind)`` is the core's OWN kinetic energy per column (mass x
+    area weighted, quadratic in the wind), ``turn`` the wind of a unit
+    solid-body rotation (1 m/s at the equator) on the core's staggering and
+    ``planet = Omega a``.  Its derivative along ``turn`` is ``sum dm
+    turn . (wind + planet turn)``: momentum in the metric of the energy, so
+    no second wind reconstruction is needed.
+    """
+    absolute = jax.tree.map(lambda x, t: x + planet * t, wind, turn)
+    return jax.jvp(kinetic, (absolute,), (jax.tree.map(
+        lambda x, t: jnp.broadcast_to(t, x.shape).astype(x.dtype), absolute, turn),))[1]
+
+
+def planet_rotation(lon, lat, coriolis) -> tuple:
+    """``((x, y, z), Omega)`` behind a Coriolis parameter ``2 Omega axis . r``
+    at any points of the sphere (host arrays): tilted in the rotated test
+    cases, the north pole on a planet that does not rotate."""
+    lon, lat, f = (np.asarray(x, np.float64).ravel() for x in (lon, lat, coriolis))
+    r = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], 1)
+    spin = 0.5 * np.linalg.lstsq(r, f, rcond=None)[0]
+    omega = float(np.linalg.norm(spin))
+    return tuple((spin / omega).tolist()) if omega > 0.0 else (0.0, 0.0, 1.0), omega
+
+
+def _sum_each(columns):
+    return [jnp.sum(x) for x in columns]
+
+
+def return_angular_momentum(kinetic, wind, turn, missing, totals=_sum_each):
+    """``wind`` plus the solid-body rotation that holds the angular momentum
+    ``missing`` (per column; ``totals`` sums a list of columns) -- FV3's ``consv_am``
+    (fv_dynamics.F90:742-795) for any core.  A vector-invariant momentum
+    equation has no momentum flux to telescope, so its truncation error can
+    only be returned; a uniform rotation has no shear, no divergence and no
+    pressure gradient of its own.
+    """
+    at_rest = jax.tree.map(jnp.zeros_like, wind)
+    missing, arm = totals([missing, column_angular_momentum(kinetic, at_rest, turn, 1.0)])
+    speed = missing / arm
+    return jax.tree.map(lambda x, t: x + (speed * t).astype(x.dtype), wind, turn)
+
+
+def log_mean_pressure(p, q):
+    """Logarithmic mean ``(p - q) / ln(p / q)`` of the surface pressures on
+    the two sides of an edge: ``mean * (phi_p - phi_q) = -R T (p - q)`` for an
+    isothermal atmosphere at rest, so its push on any terrain sums to zero.
+    Series in ``ln(p / q)``, smooth through equal pressures: 6e-10 at a
+    ratio of 2."""
+    r2 = jnp.log(p / q) ** 2
+    return jnp.sqrt(p * q) * (1.0 + r2 / 24.0 * (1.0 + r2 / 80.0 * (1.0 + r2 / 168.0)))
+
+
+def order_free_sum(x, count: int, axis_name=None):
+    """Sum of ``x`` that has the same bits for every ordering and every split
+    over the devices of ``axis_name`` (where ``x`` is the device's own share
+    and zero elsewhere).  The terms are rounded to a common power of two that
+    ``count`` of them cannot overflow, so every partial sum is exact; what the
+    rounding costs is ``count / 2^53`` of the largest term each.  The gradient
+    is that of the plain sum."""
+    top = jnp.max(jnp.abs(jax.lax.stop_gradient(x)))
+    if axis_name is not None:
+        top = jax.lax.pmax(top, axis_name)
+    unit = jnp.ldexp(jnp.ones_like(top),
+                     jnp.frexp(top * count)[1] - jnp.finfo(x.dtype).nmant - 1)
+    x = x + jax.lax.stop_gradient(jnp.round(x / unit) * unit - x)
+    total = jnp.sum(x)
+    return total if axis_name is None else jax.lax.psum(total, axis_name)
+
+
+def voronoi_rotation_wind(mesh, axis):
+    """Edge-normal wind of a unit solid-body rotation about ``axis``, averaged
+    along each edge (``t . axis`` of the edge vector, ``n = t x r``): no
+    divergence in any cell."""
+    v1, v2 = jnp.maximum(mesh.verticesOnEdge, 0)
+    up = (jnp.cos(mesh.latVertex) * (jnp.cos(mesh.lonVertex) * axis[0]
+                                     + jnp.sin(mesh.lonVertex) * axis[1])
+          + jnp.sin(mesh.latVertex) * axis[2])
+    return mesh.radius * (up[v2] - up[v1]) / mesh.dvEdge
+
+
+def voronoi_mountain_push(p_s, phis, mesh, turn):
+    """``-int p_s dh/dlon dA / a`` of each cell [N], the torque of the terrain
+    over the radius; half of what each of its edges carries.  None on level
+    ground, none in total on an isothermal atmosphere at rest
+    (:func:`log_mean_pressure`)."""
+    c1, c2 = jnp.maximum(mesh.cellsOnEdge, 0)
+    p = jnp.where(p_s == 0.0, constants.p_ref, p_s)      # padding rows of a device's mesh
+    edge = (log_mean_pressure(p[c1], p[c2]) * (phis[c1] - phis[c2]) / constants.g
+            * turn * mesh.dvEdge)
+    eoc = mesh.edgesOnCell
+    return 0.5 * jnp.sum(jnp.where(eoc >= 0, edge[jnp.maximum(eoc, 0)], 0.0), axis=0)
+
+
+def voronoi_momentum_return(mass_old, mass_new, u_old, u_new, push, mesh, planet,
+                            totals=_sum_each):
+    """``(u, kinetic energy per mass it cost [J/kg] per cell and layer)``: the
+    wind after a step whose axial angular momentum changed by ``push`` alone
+    (time integral of :func:`voronoi_mountain_push`), for every MPAS core.
+
+    ``mass_*``: layer mass of each cell [kg], zero in the cells another device
+    owns; every edge of a weighted cell must hold a valid wind.  ``planet =
+    (axis, Omega a)``; ``totals`` as in :func:`return_angular_momentum`."""
+    acc = conservation_accumulator()
+    axis, speed = planet
+    turn = voronoi_rotation_wind(mesh, axis).astype(acc)[:, None]
+
+    def kinetic(mass):
+        return lambda u: jnp.sum(mass * kinetic_energy_cell_3d(u, mesh), axis=-1)
+    old, new = kinetic(mass_old.astype(acc)), kinetic(mass_new.astype(acc))
+    wind = u_new.astype(acc)
+    missing = (column_angular_momentum(old, u_old.astype(acc), turn, speed)
+               - column_angular_momentum(new, wind, turn, speed)
+               + jnp.where(mass_new[:, 0] > 0.0, push.astype(acc), 0.0))
+    # in the dtype it is stored in: only what that wind loses heats
+    kept = return_angular_momentum(new, wind, turn, missing, totals).astype(u_new.dtype)
+    return kept, (kinetic_energy_cell_3d(kept.astype(acc), mesh)
+                  - kinetic_energy_cell_3d(wind, mesh))
+
+
+def voronoi_hydrostatic_momentum_return(state_old, state_new, mesh, sigma_coord, area, dt,
+                                        planet, sum_fn=None):
+    """``(u, T)`` of ``state_new`` with :func:`voronoi_momentum_return` in the
+    MPAS hydrostatic lanes; the kinetic energy it cost comes out of the heat
+    of the same cell.  ``area`` and ``sum_fn`` as in
+    :func:`voronoi_energy_fixer_dT`."""
+    acc = conservation_accumulator()
+
+    def mass(s):
+        half = sigma_coord.pressure_at_half(s.p_s.data)
+        return ((half[..., 1:] - half[..., :-1]).astype(acc) / constants.g
+                * area.astype(acc)[:, None])
+
+    def totals(columns):
+        local = jnp.stack([jnp.sum(x) for x in columns])
+        return local if sum_fn is None else sum_fn(local)
+    turn = voronoi_rotation_wind(mesh, planet[0]).astype(acc)
+    push = 0.5 * dt * sum(voronoi_mountain_push(
+        s.p_s.data.astype(acc), s.phis.data.astype(acc), mesh, turn)
+        for s in (state_old, state_new))
+    u, cost = voronoi_momentum_return(mass(state_old), mass(state_new), state_old.u.data,
+                                      state_new.u.data, push, mesh, planet, totals)
+    T = state_new.T.data
+    return u, T - (cost / constants.c_pd).astype(T.dtype)

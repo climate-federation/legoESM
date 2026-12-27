@@ -81,6 +81,10 @@ from legoesm.core.conservation import (
     conservation_accumulator,
     fix_mass_nonhydrostatic_mpas,
     nh_energy_fixer_dT_mpas,
+    planet_rotation,
+    voronoi_momentum_return,
+    voronoi_mountain_push,
+    voronoi_rotation_wind,
 )
 from legoesm.core.operators_voronoi import (
     # 3D-native operators (loop-free per-level computation).
@@ -168,6 +172,10 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # kinetic energy as heat (no mass, horizontal momentum or energy removed).
     # False: also relaxes u and theta' to zero, a momentum and energy sink.
     sponge_w_only: bool = True
+    # The axial angular momentum the step lost or made beyond the mountain
+    # torque comes back as a uniform rotation, its kinetic energy out of the
+    # heat of the same cell (``core.conservation.voronoi_momentum_return``).
+    conserve_momentum: bool = True
 
 
 class _CEDissipation(NamedTuple):
@@ -902,6 +910,9 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         self._sponge_rate_max = float(jnp.max(sponge_profile(
             z, height_coord.H, self.config.sponge_width,
             self.config.sponge_coeff)))
+        #: ``(axis, Omega a)`` of the planet, for ``conserve_momentum``.
+        axis, omega = planet_rotation(mesh.lonEdge, mesh.latEdge, mesh.fEdge)
+        self.planet = (axis, omega * float(mesh.radius))
         # iter-8: lazy fp64 dry-mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
 
@@ -1005,6 +1016,12 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         def energy_terms(fields):
             return mpas_nh_energy_terms(fields, self._hc_dyn,
                                         self.terrain_metric, self.mesh, config)
+
+        def warmer(theta, T_m, dT):
+            """theta increment that raises ``c_vd T_m`` by exactly ``c_vd dT``
+            at fixed density and water (``T_m ~ theta^(c_p/c_v)``)."""
+            return theta * jnp.expm1(
+                constants.c_vd / constants.c_pd * jnp.log1p(dT / T_m))
 
         def applied_energy(fields):
             # The ground w is diagnosed from u: a physics dw there is not applied.
@@ -1114,6 +1131,33 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 theta_prime=state_new.theta_prime.replace(
                     data=state_new.theta_prime.data + dtheta))
 
+        partition = get_matching_voronoi_layout(self.mesh) is not None
+        if partition and (config.energy_fixer or config.conserve_momentum):
+            raise ValueError(
+                "MPASCompressibleEulerModel: energy_fixer and conserve_momentum "
+                "need the whole mesh, got one rank's Voronoi partition (its sums "
+                "miss other ranks).")
+        if config.conserve_momentum:
+            depth = (self.terrain_metric.jacobian[:, None] * self._hc_dyn.dz)
+            (_, load, rho, _, T_m) = jax.vmap(energy_terms)(tuple(
+                jnp.stack([a, b]) for a, b in zip(
+                    _energy_fields(state), _energy_fields(state_new))))
+            mass = rho * load * depth * self.mesh.areaCell[:, None]
+            # hydrostatic from the lowest full level, exact if isothermal
+            p = constants.R_d * (rho * T_m)[..., -1]
+            p_s = p * jnp.exp(0.5 * config.g * (rho * load)[..., -1] * depth[:, -1] / p)
+            turn = voronoi_rotation_wind(self.mesh, self.planet[0])
+            push = 0.5 * dt * sum(voronoi_mountain_push(
+                x, config.g * self.terrain_metric.z_half_3d[:, -1], self.mesh, turn)
+                for x in p_s)
+            u, cost = voronoi_momentum_return(
+                *mass, state.u.data, state_new.u.data, push, self.mesh, self.planet)
+            theta_p = state_new.theta_prime.data
+            warm = warmer(theta_ref + theta_p, T_m[1], -load[1] * cost / constants.c_vd)
+            state_new = state_new._replace(
+                u=state_new.u.replace(data=u), theta_prime=state_new.theta_prime.replace(
+                    data=theta_p + warm.astype(theta_p.dtype)))
+
         # iter-8: anchored dry-mass fixer (opt-in via fix_mass +
         # anchor_mass_to_initial).  Uniform additive correction to
         # ``rho_prime``; preserves rho gradients (same property as
@@ -1148,10 +1192,6 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 self.mesh)))
         if not config.energy_fixer:
             return state_new
-        if get_matching_voronoi_layout(self.mesh) is not None:
-            raise ValueError(
-                "MPASCompressibleEulerModel: energy_fixer needs the whole mesh, "
-                "got one rank's Voronoi partition (its sums miss other ranks).")
         # Last, so the mass fixer and the positivity step are energy-neutral too.
         phi, load, rho, theta_m, T_m = jax.vmap(energy_terms)(tuple(
             jnp.stack([a, b]) for a, b in zip(
@@ -1173,11 +1213,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                  * self._hc_dyn.dz.astype(deficit.dtype))
         dT = nh_energy_fixer_dT_mpas((deficit * depth).sum(-1),
                                      (rho[1] * depth).sum(-1), self.mesh)
-        # T_m ~ theta^(c_p/c_v) at fixed density and water: raises c_vd T_m by
-        # exactly c_vd dT.
         theta_p = state_new.theta_prime.data
-        warm = (theta_ref + theta_p) * jnp.expm1(
-            constants.c_vd / constants.c_pd * jnp.log1p(dT / T_m[1]))
+        warm = warmer(theta_ref + theta_p, T_m[1], dT)
         return state_new._replace(theta_prime=state_new.theta_prime.replace(
             data=theta_p + warm.astype(theta_p.dtype)))
 

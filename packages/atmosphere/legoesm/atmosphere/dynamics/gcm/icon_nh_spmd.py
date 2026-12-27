@@ -22,6 +22,7 @@ from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 
 from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONPrepAdv, icon_nh_step
+from legoesm.core.conservation import order_free_sum
 from legoesm.parallel.icon_partition import check_icon_halo_env, local_tables, partition_icon_grid
 from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
@@ -76,9 +77,10 @@ class ICONShardedStep:
         halo_args = tuple(tuple(_put(sched[k][r], dev) for k in (
             "send_cell_idx", "recv_cell_pos", "send_edge_idx", "recv_edge_pos"))
             for r in range(sched["n_rounds"]))
-        fix = tuple(_put(lay.fix[k], dev) for k in "ce")
+        fix = (*(_put(lay.fix[k], dev) for k in "ce"), self.real_weights["c"])
         perms, per, max_l = sched["ppermute_perms"], lay.per, lay.max_l
         cfg, tcfg, flags = model.config, model.tracer_config, self._sharded
+        n_cells = g.n_cells
 
         def fill(cells, edges, halo_sl, cfix, efix):
             check_icon_halo_env()
@@ -92,7 +94,7 @@ class ICONShardedStep:
                                         max_l["c"], max_l["e"])
             return tuple(a[cfix] for a in cl), tuple(a[efix] for a in el)
 
-        def body(state, dt, sh, halo_sl, cfix, efix):
+        def body(state, dt, sh, halo_sl, cfix, efix, real_c):
             sh, cfix, efix = [a[0] for a in sh], cfix[0], efix[0]
             halo_sl = tuple(tuple(a for a in r) for r in halo_sl)
             it_sh, it_st = iter(sh), iter(static)
@@ -103,12 +105,17 @@ class ICONShardedStep:
                 return fill(tuple(a[:per["c"]] for a in cells),
                             tuple(a[:per["e"]] for a in edges), halo_sl, cfix, efix)
 
+            def totals(columns):
+                return [order_free_sum(jnp.where(real_c, x[:per["c"]], 0.0), n_cells, _AX)
+                        for x in columns]
+
             names = [n for n in _CELL if getattr(state, n) is not None]
             cl, (vn,) = fill(tuple(getattr(state, n) for n in names), (state.vn,),
                              halo_sl, cfix, efix)
             loc_state = state._replace(vn=vn, **dict(zip(names, cl)))
             new, prep = icon_nh_step(loc_state, dt, grid=grid_l, metrics=m_l, cfg=cfg,
-                                     tracer_cfg=tcfg, lsq_pinv=lsq_l, halo=halo)
+                                     tracer_cfg=tcfg, lsq_pinv=lsq_l, halo=halo,
+                                     totals=totals)
             own = new._replace(vn=new.vn[:per["e"]], **{
                 n: getattr(new, n)[:per["c"]] for n in names})
             return own, ICONPrepAdv(prep.vn_traj[:per["e"]], prep.mass_flx_me[:per["e"]],
@@ -132,7 +139,7 @@ class ICONShardedStep:
             fn = shard_map(self._body, mesh=self.mesh,
                            in_specs=(spec, P(), [P(_AX)] * len(self._sh_args),
                                      jax.tree.map(lambda _: P(_AX), self._halo_args),
-                                     P(_AX), P(_AX)),
+                                     P(_AX), P(_AX), P(_AX)),
                            # Equinox error_if uses pure_callback in its error
                            # branch, which has no manual-axis type. Match the
                            # shared MPAS step's VMA setting; runtime guards stay on.

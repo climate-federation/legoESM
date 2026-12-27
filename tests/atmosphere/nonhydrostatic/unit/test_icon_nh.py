@@ -14,6 +14,8 @@ from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
     ICONVerticalConfig,
     build_icon_metrics,
 )
+from legoesm.core import operators_icon as op
+from legoesm.core.conservation import column_angular_momentum
 from legoesm.grids.icon_grid import create_icon_grid
 
 pytestmark = pytest.mark.skipif(not jax.config.read("jax_enable_x64"),
@@ -314,7 +316,7 @@ def test_every_step_conserves_total_energy(setup):
     Reference ICON (flag off) is not closed, so the test is not vacuous."""
     g, _, m = setup
     assert float(jnp.max(m.zd_diffcoef)) > 0.0           # z-level mixing is on
-    ref = nh.ICONNHConfig(conserve_energy=False)
+    ref = nh.ICONNHConfig(conserve_energy=False, conserve_momentum=False)
     st = nh.make_state(*(getattr(ic.jablonowski_williamson(g, m, perturbed=True), f)
                          for f in ("vn", "w", "rho", "exner", "theta_v")), m)
 
@@ -342,6 +344,57 @@ def test_every_step_conserves_total_energy(setup):
     assert diffuse(ref) > 1e-10
     with pytest.raises(ValueError, match="rho"):
         nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, nh.ICONNHConfig())
+
+
+def test_momentum_changes_by_the_mountain_torque_alone(setup):
+    """legoESM addition ``conserve_momentum``: over steep terrain the axial
+    angular momentum follows the push of the mountain, the total energy stays
+    exact; reference ICON (flag off) loses it."""
+    g, _, m = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    turn = op.rotation_wind(g)[:, None]
+
+    def momentum(s, absolute=1.0):
+        mass = g.cell_area[:, None] * m.ddqz_z_full * s.rho
+        return float(column_angular_momentum(
+            lambda u: jnp.sum(mass * nh.cell_kinetic_energy_h(u, g), axis=1),
+            absolute * s.vn, turn, g.omega * g.radius if absolute else 1.0).sum())
+    arm = momentum(st, 0.0)
+
+    def run(on):
+        model = nh.ICONNonhydrostaticModel(g, m, nh.ICONNHConfig(conserve_momentum=on))
+        s, left, e0 = st, [], float(model.compute_total_energy(st))
+        for _ in range(3):
+            new = model.step(s, 900.0)
+            push = 450.0 * float((nh.mountain_push(s, g, m) + nh.mountain_push(new, g, m)).sum())
+            left.append(abs(momentum(new) - momentum(s) - push) / arm)
+            s = new
+        return np.max(left), abs(float(model.compute_total_energy(s)) / e0 - 1.0), abs(push) / arm
+    left, energy, push = run(True)
+    assert left < 1e-9 and energy < 5e-15, (left, energy)        # [m/s] of mean wind
+    assert run(False)[0] > 1e-5 and push > 1e-5
+
+
+def test_mountain_push(setup):
+    """No torque in total on an isothermal atmosphere at rest; the torque of
+    a pressure pattern of known answer, ``dp = P x`` over ``h = H y``:
+    ``-P H a 4 pi / 3``; the unit rotation wind has no divergence."""
+    g, _, m = setup
+    rest = nh.mountain_push(ic.isothermal_rest(g, m), g, m)
+    assert float(jnp.abs(rest).max()) > 1e9
+    assert abs(float(rest.sum())) < 1e-13 * float(jnp.abs(rest).sum())
+    x, y = g.cell_xyz[:, 0], g.cell_xyz[:, 1]
+    st = ic.isothermal_rest(g, m)
+    level = m._replace(ddqz_z_full=0.0 * m.ddqz_z_full, topography=1e2 * y)
+    p = 1e5 + 100.0 * x
+    st = st._replace(exner=jnp.broadcast_to(
+        ((p / constants.p_ref) ** constants.kappa)[:, None], st.exner.shape))
+    np.testing.assert_allclose(float(nh.mountain_push(st, g, level).sum()),
+                               -100.0 * 1e2 * g.radius * 4.0 * np.pi / 3.0, rtol=0.02)
+    turn = op.rotation_wind(g)
+    np.testing.assert_allclose(np.asarray(turn), np.asarray(
+        g.primal_normal_v1 * jnp.cos(g.edge_lat)), atol=5e-3)
+    assert float(jnp.abs(op.divergence(turn[:, None], g)).max()) * g.radius < 1e-12
 
 
 def test_diffusion_does_not_drain_a_thin_cell(setup):
