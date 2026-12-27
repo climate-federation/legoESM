@@ -1643,7 +1643,7 @@ def probe_pe_spectral(n_steps=20, dt=600.0, ic="rest"):
         spectral_pe_to_grid,
     )
     from legoesm.grids.gaussian import create_gaussian_grid
-    from legoesm.grids.vertical import create_sigma_coordinate, sb81_lid_energy_flux
+    from legoesm.grids.vertical import create_sigma_coordinate
     grid = create_gaussian_grid(n_max=21, run_dtype=_run_dtypes[0])
     sigma = create_sigma_coordinate(8)
     state = to_run_precision(_pe_ic(
@@ -1662,16 +1662,10 @@ def probe_pe_spectral(n_steps=20, dt=600.0, ic="rest"):
         return (jnp.sum(ps * area) / constants.g,
                 m._pe_total_energy(gp['T'], ke, ps, gp['phis'], sigma, area))
 
-    @jax.jit
-    def lid_work(before, after, dt_):    # sigma_top p_s moves with the flow
-        a, b = (spectral_pe_to_grid(st, grid, sigma) for st in (before, after))
-        dps = b['p_s'] - a['p_s']
-        return 0.5 * sum(jnp.sum(area * sb81_lid_energy_flux(
-            sigma, g['T'], g['p_s'], g['phis'], dps)) for g in (a, b))
-
+    # no step_work: the core returns the work on its moving top as heat
+    # (spectral_pe._without_sources), so the energy itself is constant
     return integrate("pe_spectral",
                      momentum=lambda st: _spectral_pe_momentum(st, grid, sigma),
-                     step_work=lid_work,
                      evolving=lambda st: (st.vor_hat, st.div_hat, st.T_hat, st.lnps_hat),
                      model=model, variant="T21L8",
                      state=state, diags=diags,

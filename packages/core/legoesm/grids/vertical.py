@@ -2833,17 +2833,6 @@ def as83_lid_energy_flux(coord, T, p_s, phis, dp_s_dt):
     return phi_top * B_top * dp_s_dt / constants.g
 
 
-def sb81_lid_energy_flux(coord, T, p_s, phis, dp_s_dt):
-    """:func:`as83_lid_energy_flux` for the Simmons-Burridge (1981) column:
-    ``Phi_T B_top (dp_s/dt) / g`` with ``Phi_T`` the top-interface geopotential
-    of :func:`_simmons_burridge_geopotential`."""
-    if not isinstance(coord, HybridSigmaPressureCoordinate):
-        coord = sigma_as_hybrid(coord)
-    _, ln_ratio, _ = sb81_halflevel_construction(coord, p_s)
-    phi_top = phis + constants.R_d * jnp.sum(T * ln_ratio, axis=-1)
-    return phi_top * coord.B_half[0].astype(p_s.dtype) * dp_s_dt / constants.g
-
-
 def as83_lid_window_work(coord, T0, p_s0, T1, p_s1, phis):
     """Lid work [J/m^2] over a window ``(T0, p_s0) -> (T1, p_s1)``: the
     time integral of :func:`as83_lid_energy_flux`, trapezoidal in the lid
