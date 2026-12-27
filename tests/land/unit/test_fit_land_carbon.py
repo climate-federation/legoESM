@@ -11,9 +11,12 @@ from types import SimpleNamespace as NS
 
 import equinox as eqx
 import jax
+from jax.ad_checkpoint import checkpoint_name
 import jax.numpy as jnp
 import numpy as np
 import pytest
+
+from legoesm.land.carbon import init_carbon_state
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts/run'))
@@ -326,6 +329,34 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     np.testing.assert_allclose(shares['unsolved'], [.25, 0., .25])
     np.testing.assert_allclose(shares['undone'], [0., 0., .25])
     np.testing.assert_allclose(shares['failed'], [0., .25, 0.])
+
+
+def test_the_way_back_stores_one_state_per_day_and_solves_twice(monkeypatch):
+    """Three days of four hours at five places; sin stands for the canopy solve."""
+    days, hours, n = 3, 4, 5
+    def step(state, forcing, model, *a, carbon_state, **kw):
+        root = checkpoint_name(jnp.sin(carbon_state.C_fol), T.ROOT)
+        zero = jnp.zeros(n)
+        return (state, NS(lhflx=zero), carbon_state._replace(C_fol=carbon_state.C_fol + root ** 2),
+                NS(held=zero > 0, fallback=zero > 0, fallback_rejected=zero > 0, gpp=zero))
+    class State(T.NamedTuple):
+        theta_soil: jnp.ndarray
+        canopy_x: jnp.ndarray
+    class Model(T.NamedTuple):
+        carbon: object
+    monkeypatch.setattr(T, 'step_multilayer_land_with_diagnostics', step)
+    monkeypatch.setattr(T, 'apply_canopy_updater', lambda *a: (NS(FNonVeg=jnp.zeros(n)), None))
+    monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.zeros(n, bool))
+    carbon = T.CarbonConfig()
+    values = dict(parameters={k: jnp.full(n, getattr(carbon, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
+    batch = T.Batch(jnp.zeros((days * hours, n)), None, None, Model(carbon), jnp.zeros(n), 3600., jnp.zeros(days * hours, int),
+                    jnp.array([days * hours] + [1] * 11), hours)
+    start = State(jnp.ones((n, 1)), jnp.zeros((n, 6))), init_carbon_state((n,), carbon)
+    slope = jax.make_jaxpr(jax.grad(lambda v: T.misfit(v, batch, start, jnp.ones((12, n)), jnp.ones(n))[0]))(values)
+    there = next(e for e in slope.eqns if e.primitive.name == 'scan')
+    stored = [v.aval.shape for v in there.outvars[there.params['num_carry']:]]
+    assert stored and all(s[:2] == (days, n) for s in stored), 'only states at the start of a day'
+    assert str(slope).count('= sin ') == 2, 'on the way there and when the day runs again, not for each hour'
 
 
 def test_bad_places_names_only_the_place_with_a_nonfinite_entry():
