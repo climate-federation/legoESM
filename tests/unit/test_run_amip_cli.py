@@ -930,7 +930,10 @@ def test_land_soil_organic_heat_round_trip_and_scope():
     def cfg(*extra, b=base):
         return build_config_from_args(_postprocess_args(parser.parse_args([*b, *extra]), parser))
     assert cfg().land_soil_organic_heat is False
+    parser.set_defaults(land_soil_organic_heat=True)      # as a production deck does
+    assert cfg().land_soil_organic_heat is True
     assert cfg("--no-land-soil-organic-heat").land_soil_organic_heat is False
+    parser.set_defaults(land_soil_organic_heat=False)
     on = cfg("--land-soil-organic-heat")
     assert on.land_soil_organic_heat is True
     import yaml
