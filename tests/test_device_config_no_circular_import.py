@@ -1,10 +1,10 @@
 """Regression guard: device_config / runtime cold import must not cycle.
 
 ``parallel.device_config`` re-exports XLA-flag helpers from
-``runtime.backend`` and defines ``MixedPrecisionPolicy``, while
+``core.backend`` and defines ``MixedPrecisionPolicy``, while
 ``runtime.devices`` re-exports ``MixedPrecisionPolicy`` back from
-``device_config``.  A top-level ``from legoesm.runtime.backend import ...`` in
-device_config closed that cycle, so a *cold* import (fresh interpreter) crashed
+``device_config``.  The helpers used to live in ``legoesm.runtime.backend``; a
+top-level import of it in device_config closed that cycle, so a *cold* import (fresh interpreter) crashed
 with "cannot import name 'MixedPrecisionPolicy' from partially initialized
 module".  That broke the MPI reduction wrappers and the first benchmarked
 resolution of every grid in the scaling harness.

@@ -2403,6 +2403,14 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")
+    # Heat uptake of ice sheets, after freeze/thaw (it reads the frozen mixture).
+    _rho_firn = config.land_ice_sheet_firn_density_kg_m3
+    if _rho_firn is not None:
+        from legoesm.land.clm_surface_map import firn_glacier_thermal
+        cfg = cfg._replace(thermal=firn_glacier_thermal(
+            cfg.thermal, surface_map, cfg.hydraulics, float(_rho_firn)))
+    logger.info("  land ice sheets: %s", "deep ice" if _rho_firn is None
+                else f"snow and firn of {_rho_firn:g} kg/m3")
     _csm = bool(config.land_canopy_snow_masking)
     cfg = cfg._replace(canopy_snow_masking=_csm)
     logger.info("  land canopy snow masking (trees hide snow): %s",
@@ -3304,6 +3312,11 @@ class ModelDriver:
             # depth.  Not a state field, so it gets its own namespace and the
             # restore's exact-field-set check ignores it.
             base["land_soil_dz"] = self._land_soil_dz()
+            # Ice sheets with other heat values store other heat at the same
+            # temperature (absent = deep ice, the only setting before).
+            _firn = getattr(self.config, "land_ice_sheet_firn_density_kg_m3", None)
+            if _firn is not None:
+                base["land_ice_sheet_firn"] = np.float64(_firn)
             for _f, _v in self._land_ml_state._asdict().items():
                 # Optional fields (TgC, surface_water) may be None — np.asarray
                 # would pickle a 0-d object array into the npz and crash the
@@ -3430,10 +3443,22 @@ class ModelDriver:
         # it is not mistaken for a state field below).  Popped unconditionally
         # so it never leaks into the next re-save.
         _ckpt_dz = self._carry_aux.pop("land_soil_dz", None)
+        _ckpt_firn = self._carry_aux.pop("land_ice_sheet_firn", None)
         keys = [k for k in self._carry_aux if k.startswith("land_ml_")]
         if not keys:
             return
         self._check_land_soil_dz(_ckpt_dz)
+        _firn = self.config.land_ice_sheet_firn_density_kg_m3
+        # the shared loader rounds the entry to the storage precision
+        _same = (_firn is None if _ckpt_firn is None else _firn is not None
+                 and np.isclose(float(_ckpt_firn), _firn, rtol=1e-6, atol=0.0))
+        if self._land_ml_state is not None and not _same:
+            logger.warning(
+                "The checkpoint's land ran with ice sheets as %s, this run has %s. "
+                "Ground temperatures are kept, so the heat stored in the ice "
+                "sheets changes at this restart; budgets start here.",
+                *("deep ice" if v is None else f"snow and firn of {float(v):g} kg/m3"
+                  for v in (_ckpt_firn, _firn)))
         # Pop the namespaced keys regardless of land type so a stray land_ml_*
         # (e.g. a slab run chained off a multilayer checkpoint) is never left to
         # leak forward into the next _checkpoint_carry_aux() re-save.
@@ -9267,6 +9292,9 @@ class ModelDriver:
                 _lm_dz = self._land_soil_dz()
                 if _lm_dz is not None:
                     _save["land_soil_dz"] = _lm_dz
+                if self.config.land_ice_sheet_firn_density_kg_m3 is not None:
+                    _save["land_ice_sheet_firn"] = np.float64(
+                        self.config.land_ice_sheet_firn_density_kg_m3)
                 for _f, _v in _lm_out._asdict().items():
                     if _v is not None:
                         _save[f"land_ml_{_f}"] = np.asarray(_v)
@@ -10638,8 +10666,9 @@ class ModelDriver:
                     self._carry_aux[_k] = jnp.asarray(d[_k])
                 # Stage the soil column too (own namespace, not a state field)
                 # so the shared restore refuses a state from another column.
-                if "land_soil_dz" in d.files:
-                    self._carry_aux["land_soil_dz"] = np.asarray(d["land_soil_dz"])
+                for _k in ("land_soil_dz", "land_ice_sheet_firn"):
+                    if _k in d.files:
+                        self._carry_aux[_k] = np.asarray(d[_k])
                 self._restore_land_ml_from_carry_aux()
             # Restore the stateful-physics carry (#413): stash the
             # ``physstate_<field>`` arrays into carry_aux for the
@@ -11163,6 +11192,7 @@ class ModelDriver:
             # and label THAT state with a column it did not come from.
             if isinstance(self._carry_aux, dict):
                 self._carry_aux.pop("land_soil_dz", None)
+                self._carry_aux.pop("land_ice_sheet_firn", None)
             # Double-moment tracers cannot be band-scattered here: carry_aux is
             # broadcast whole to every rank, so any persisted dmtr_* would give
             # every rank GLOBAL-shape DM state instead of its band. Fail fast
@@ -11711,7 +11741,7 @@ class ModelDriver:
         """
         from mpi4py import MPI as _MPI
 
-        from legoesm.diagnostics.process_ledger import column_total_energy
+        from legoesm.core.process_ledger import column_total_energy
         _wait_for_mpi_device_work()
         comm = _MPI.COMM_WORLD
         root = comm.Get_rank() == 0
@@ -13872,7 +13902,7 @@ class ModelDriver:
         out = pop()
         if out is None:
             return
-        from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+        from legoesm.core.process_ledger import LEDGER_PROCESSES
         tag = (f"{int(round(day)):04d}" if abs(day - round(day)) < 1e-9
                else f"{int(day):04d}_step{int(step)}")
         path = self._output_dir / f"momdiag_day_{tag}.npz"
@@ -15173,7 +15203,7 @@ class ModelDriver:
                     "budget_ledger_sigma_band is set but budget_ledger is off; "
                     "the band would select levels of a ledger that is never "
                     "computed.")
-            from legoesm.diagnostics.process_ledger import sigma_band_weight
+            from legoesm.core.process_ledger import sigma_band_weight
             # HYBRID columns have no single sigma_half: the band would select
             # different pressures under different surface pressures, so the
             # weight would not mean one thing. Refused rather than silently
@@ -15349,9 +15379,10 @@ class ModelDriver:
                                  f"{_nh_want}")
             logger.info(
                 f"  CAM6 CMIP6 droplet freezing (classical nucleation, Meyers off): aerosol "
-                f"from {cfg.hetfrz_aerosol_file}, cloud-borne = "
-                f"{_hetfrz_setup.cloudborne_ratio} x interstitial, top_lev="
-                f"{_hetfrz_setup.aerosol.top_lev}")
+                f"from {cfg.hetfrz_aerosol_file}, particles inside droplets = "
+                + ("the file's, per kg of cloudy air" if _hetfrz_setup.cloudborne_ratio is None
+                   else f"{_hetfrz_setup.cloudborne_ratio} x interstitial")
+                + f", top_lev={_hetfrz_setup.aerosol.top_lev}")
 
         _cam6_rad_aer = None
         if cfg.cam6_radiation_aerosol_bulk_file or cfg.cam6_radiation_aerosol_strat_file:
@@ -18179,12 +18210,10 @@ class ModelDriver:
                         held=_cirrus_held, cells=_cirrus_cells)
                 if _hetfrz_setup is not None:
                     # CNT freezing aerosol: linear mixing ratios, same record handling.
-                    from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (  # noqa: E501
-                        HETFRZ_FIELDS)
                     _hetfrz_held, _forcing["hetfrz_aerosol"] = cirrus_aerosol_forcing(
                         cfg.hetfrz_aerosol_file, _hetfrz_setup.aerosol,
                         _force_day % NOLEAP_ONE_YR, held=_hetfrz_held, cells=_cirrus_cells,
-                        fields=HETFRZ_FIELDS, suffix="")
+                        fields=_hetfrz_setup.fields, suffix="")
                 if _cam6_rad_aer is not None:
                     # CAM tracer_data: the two bracketing file records held on
                     # device, reloaded when the bracket moves; model time on the
@@ -19245,7 +19274,7 @@ class ModelDriver:
                 # largest row.  Host sync is fine here: this block already
                 # pulled scalars off-device.
                 if _budget_ledger_on and _led_accum is not None:
-                    from legoesm.diagnostics.process_ledger import (
+                    from legoesm.core.process_ledger import (
                         LEDGER_PROCESSES,
                     )
                     from legoesm.parallel.geometry_consistency import (
@@ -22364,7 +22393,7 @@ class ModelDriver:
             if cfg.fix_moisture else jnp.asarray(0.0))
 
         day_of_year, seconds_of_day = day_to_calendar(ctx["START_DAY"])
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             N_LEDGER as _N_LEDGER_ROWS,
         )
         carry0 = pack_carry(
@@ -22865,7 +22894,7 @@ class ModelDriver:
             forcing = shard_forcing(forcing, self._device_config)
 
             # Pack state into carry
-            from legoesm.diagnostics.process_ledger import (
+            from legoesm.core.process_ledger import (
                 N_LEDGER as _N_LEDGER_ROWS,
             )
             carry = pack_carry(
@@ -23343,7 +23372,7 @@ class ModelDriver:
                 if (self.config.output.budget_ledger
                         and _dm_carry.budget_ledger_accum is not None):
                     import numpy as _np
-                    from legoesm.diagnostics.process_ledger import (
+                    from legoesm.core.process_ledger import (
                         LEDGER_COLUMNS, LEDGER_PROCESSES,
                     )
                     _led_rates = _np.asarray(
@@ -24190,7 +24219,7 @@ class ModelDriver:
             # printed to the log) when the diagnostic was on.
             if getattr(self, "_budget_ledger_rates", None):
                 import numpy as _np
-                from legoesm.diagnostics.process_ledger import (
+                from legoesm.core.process_ledger import (
                     format_ledger_table,
                 )
                 _tbl = format_ledger_table(

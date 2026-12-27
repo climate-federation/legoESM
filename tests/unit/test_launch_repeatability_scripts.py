@@ -41,7 +41,7 @@ def test_probe_refuses_a_single_launch():
 
 
 def test_probe_default_flags_are_the_startup_gpu_flags():
-    from legoesm.runtime.backend import (
+    from legoesm.core.backend import (
         installed_jaxlib_version, repeatable_reduction_flags)
     if not repeatable_reduction_flags(installed_jaxlib_version()):
         pytest.skip("installed jaxlib older than the verified minimum")
@@ -60,7 +60,7 @@ def test_default_gpu_flags_give_one_result_over_fresh_launches():
     without the fix twelve launches all agree with P < 1 % at the 5:3 split
     measured on jaxlib 0.9.2, ~20 % at the 7:1 split on 0.10.0.  Skipped
     where the launch runs on CPU."""
-    from legoesm.runtime.backend import (
+    from legoesm.core.backend import (
         installed_jaxlib_version, repeatable_reduction_flags)
     if not repeatable_reduction_flags(installed_jaxlib_version()):
         pytest.skip("installed jaxlib older than the verified minimum")

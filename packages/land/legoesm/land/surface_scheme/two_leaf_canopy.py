@@ -258,6 +258,7 @@ def compute_two_leaf_canopy_fluxes(
     soil_surface_relsat: jnp.ndarray | None = None,
     fwet: jnp.ndarray | None = None,
     photoperiod: jnp.ndarray | None = None,  # (ncol,) factor on leaf capacity
+    fwet_per_supply: jnp.ndarray | None = None,  # (ncol,) [m2 s/kg] store limit
     canopy_seed: jnp.ndarray | None = None,  # (ncol, 6) warm start; see below
     ground_emissivity: jnp.ndarray | None = None,  # (ncol,) overrides cc.epss
     ground_latent_heat: jnp.ndarray | None = None,  # (ncol,) [J/kg] soil LE charge
@@ -565,6 +566,8 @@ def compute_two_leaf_canopy_fluxes(
             r_soil_surface=r_soil_surface,
             fwet=(jnp.zeros_like(w_frac_rz) if fwet is None
                   else jnp.broadcast_to(fwet, w_frac_rz.shape)),
+            fwet_per_supply=(None if fwet_per_supply is None
+                             else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
             leaf_share=leaf_share,
         )
@@ -581,7 +584,8 @@ def compute_two_leaf_canopy_fluxes(
                                cc.le_cap_mode, cc.use_ta_for_photosynthesis,
                                cc.rh_cap_smoothing_width,
                                cc.zeta_cap_smoothing_width,
-                               cc.most_n_iters)
+                               cc.most_n_iters,
+                               cc.wet_supply_smoothing_width)
 
     # ---- Outer Picard loop: canopy closure ↔ soil thermal ----
     # See canopy_land.py module notes for the stability analysis.  The

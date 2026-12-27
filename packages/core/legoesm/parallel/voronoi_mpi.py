@@ -239,13 +239,16 @@ def reduce_partition_metrics(local: dict) -> dict:
 # beyond.  MEASURED in the ENSO fork (Di Carlo, d7d10936ef; level 4, ERA5
 # start): one complete ring (halo depth 2) gave q_v off by 2.6e-8 relative
 # after one dynamics step, two (depth 3) matched serial to 5e-16.
+# "flux_fct3" reads the same rings: the third-order value on the neighbouring
+# halo cell's edges takes the neighbours of cells one ring further out.
 _FLUX_FCT_COMPLETE_RINGS = 2
+_FLUX_FCT_SCHEMES = ("flux_fct", "flux_fct3")
 
 
 def required_halo_depth(tracer_horizontal_scheme: str) -> int:
-    """Halo depth (cell rings) the MPAS step needs: 3 for ``flux_fct`` (two
-    complete rings), else the default 2."""
-    return _FLUX_FCT_COMPLETE_RINGS + 1 if tracer_horizontal_scheme == "flux_fct" else 2
+    """Halo depth (cell rings) the MPAS step needs: 3 for ``flux_fct`` and
+    ``flux_fct3`` (two complete rings), else the default 2."""
+    return _FLUX_FCT_COMPLETE_RINGS + 1 if tracer_horizontal_scheme in _FLUX_FCT_SCHEMES else 2
 
 
 def make_voronoi_partition_layout(
@@ -997,7 +1000,7 @@ def make_voronoi_mpi_step(
     )
     if config is None:
         config = model.config
-    if (getattr(config, "tracer_horizontal_scheme", "advective") == "flux_fct"
+    if (getattr(config, "tracer_horizontal_scheme", "advective") in _FLUX_FCT_SCHEMES
             and layout.complete_cell_rings < _FLUX_FCT_COMPLETE_RINGS):
         raise ValueError(
             f"flux_fct tracer transport needs {_FLUX_FCT_COMPLETE_RINGS} complete "
@@ -1428,8 +1431,8 @@ def make_voronoi_mpi_step(
         # fixer on this lane, so post-physics doubles as pre-fixer.
         _led_step = None
         if _led_phys_rows is not None:
-            # The process ledger belongs to the optional legoesm-tools package.
-            from legoesm.diagnostics.process_ledger import step_ledger_from_stages
+            # Loaded only when the ledger is on.
+            from legoesm.core.process_ledger import step_ledger_from_stages
             _led_step = step_ledger_from_stages(
                 _led_phys_rows,
                 (state, _state_postdyn, _state_postphys, _state_postphys,

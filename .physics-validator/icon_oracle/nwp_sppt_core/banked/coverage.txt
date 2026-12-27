@@ -1,0 +1,49 @@
+== negative2zero_4d_dp (mo_fortran_tools.F90:2135-2170): 14 of 14 lines run, 9 of 10 branch outcomes taken
+  UNCOVERED mo_fortran_tools.F90:2135 BRANCH 1: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |SUBROUTINE negative2zero_4d_dp(var, lacc, opt_acc_async)
+== configure_sppt (mo_sppt_config.f90:96-272): 61 of 65 lines run, 55 of 82 branch outcomes taken
+  UNCOVERED mo_sppt_config.f90:254 LINE: a printed message (msg_level >= 10): no arithmetic |WRITE(message_text,'(a,i2,a,2e16.8,a,2e16.8,a)') 'DOM',jg,' bounding box MAX(lat,lon) MIN(lat,lon): (', &
+  UNCOVERED mo_sppt_config.f90:255 LINE: a printed message (msg_level >= 10): no arithmetic |&   sppt_config(jg)%bbmax_lat,sppt_config(jg)%bbmax_lon, ') (', &
+  UNCOVERED mo_sppt_config.f90:256 LINE: a printed message (msg_level >= 10): no arithmetic |&   sppt_config(jg)%bbmin_lat,sppt_config(jg)%bbmin_lon, ')'
+  UNCOVERED mo_sppt_config.f90:257 LINE: a printed message (msg_level >= 10): no arithmetic |CALL message(routine, message_text)
+  UNCOVERED mo_sppt_config.f90:96 BRANCH 1: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |SUBROUTINE configure_sppt(n_dom, p_patch, mtime_current)
+  UNCOVERED mo_sppt_config.f90:130 BRANCH 0: a domain without SPPT: the caller's choice, not part of the port |IF (.NOT. sppt_config(jg)%lsppt) CYCLE
+  UNCOVERED mo_sppt_config.f90:151 BRANCH 1: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sppt_config(jg)%taper(nlev), stat=ist)
+  UNCOVERED mo_sppt_config.f90:151 BRANCH 2: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sppt_config(jg)%taper(nlev), stat=ist)
+  UNCOVERED mo_sppt_config.f90:151 BRANCH 4: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sppt_config(jg)%taper(nlev), stat=ist)
+  UNCOVERED mo_sppt_config.f90:151 BRANCH 6: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sppt_config(jg)%taper(nlev), stat=ist)
+  UNCOVERED mo_sppt_config.f90:151 BRANCH 8: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sppt_config(jg)%taper(nlev), stat=ist)
+  UNCOVERED mo_sppt_config.f90:151 BRANCH 10: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sppt_config(jg)%taper(nlev), stat=ist)
+  UNCOVERED mo_sppt_config.f90:151 BRANCH 12: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sppt_config(jg)%taper(nlev), stat=ist)
+  UNCOVERED mo_sppt_config.f90:151 BRANCH 15: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sppt_config(jg)%taper(nlev), stat=ist)
+  UNCOVERED mo_sppt_config.f90:152 BRANCH 0: an allocation fails, or the array is already allocated: no arithmetic |IF(ist /= SUCCESS) CALL finish(routine, "memory allocation failure for array taper")
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 1: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 3: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 4: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 6: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 8: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 10: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 12: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 14: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:155 BRANCH 17: an allocation fails, or the array is already allocated: no arithmetic |ALLOCATE(sigm_coord(nlev+1), stat=ist)
+  UNCOVERED mo_sppt_config.f90:156 BRANCH 0: an allocation fails, or the array is already allocated: no arithmetic |IF(ist /= SUCCESS) CALL finish(routine, "memory allocation failure for array sigm_coord")
+  UNCOVERED mo_sppt_config.f90:216 BRANCH 0: an allocation fails, or the array is already allocated: no arithmetic |DEALLOCATE(sigm_coord, stat=ist)
+  UNCOVERED mo_sppt_config.f90:217 BRANCH 0: an allocation fails, or the array is already allocated: no arithmetic |IF(ist /= SUCCESS) CALL finish(routine, "memory deallocation failure for array sigm_coord")
+  UNCOVERED mo_sppt_config.f90:253 BRANCH 0: a printed message (msg_level >= 10): no arithmetic |IF (msg_level >= 10) THEN
+  UNCOVERED mo_sppt_config.f90:263 BRANCH 1: size of the coarse grid of the random pattern: not part of the port (vote Z1) |&                           /sppt_config(jg)%dlon_rn)+1
+  UNCOVERED mo_sppt_config.f90:265 BRANCH 1: size of the coarse grid of the random pattern: not part of the port (vote Z1) |&                           /sppt_config(jg)%dlat_rn)+1
+  UNCOVERED mo_sppt_config.f90:272 BRANCH 0: compiler-generated release of a local array at the end of the routine |END SUBROUTINE configure_sppt
+== apply_tend (mo_sppt_core.f90:307-379): 21 of 21 lines run, 8 of 8 branch outcomes taken
+== calc_tend (mo_sppt_core.f90:152-186): 6 of 6 lines run, 7 of 10 branch outcomes taken
+  UNCOVERED mo_sppt_core.f90:152 BRANCH 1: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |SUBROUTINE calc_tend (i_startidx, i_endidx, nlev, ddt, var_new, var_now, dt, lacc)
+  UNCOVERED mo_sppt_core.f90:152 BRANCH 3: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |SUBROUTINE calc_tend (i_startidx, i_endidx, nlev, ddt, var_new, var_now, dt, lacc)
+  UNCOVERED mo_sppt_core.f90:152 BRANCH 5: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |SUBROUTINE calc_tend (i_startidx, i_endidx, nlev, ddt, var_new, var_now, dt, lacc)
+== pert_tend (mo_sppt_core.f90:193-299): 24 of 24 lines run, 20 of 24 branch outcomes taken
+  UNCOVERED mo_sppt_core.f90:195 BRANCH 1: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |ddt_temp, ddt_u_tot, ddt_v_tot, lacc)
+  UNCOVERED mo_sppt_core.f90:195 BRANCH 3: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |ddt_temp, ddt_u_tot, ddt_v_tot, lacc)
+  UNCOVERED mo_sppt_core.f90:195 BRANCH 5: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |ddt_temp, ddt_u_tot, ddt_v_tot, lacc)
+  UNCOVERED mo_sppt_core.f90:195 BRANCH 7: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |ddt_temp, ddt_u_tot, ddt_v_tot, lacc)
+== time_interpol_rn (mo_sppt_core.f90:46-144): 21 of 21 lines run, 13 of 16 branch outcomes taken
+  UNCOVERED mo_sppt_core.f90:46 BRANCH 1: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |SUBROUTINE time_interpol_rn (p_patch, sppt_config, rn_2d_now, rn_2d_new, &
+  UNCOVERED mo_sppt_core.f90:47 BRANCH 1: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |&                          mtime_datetime, rn_3d, lacc)
+  UNCOVERED mo_sppt_core.f90:47 BRANCH 3: compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON |&                          mtime_datetime, rn_3d, lacc)
+RESULT coverage: 0 unreached lines or branches without a reason

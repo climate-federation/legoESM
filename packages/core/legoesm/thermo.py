@@ -1308,6 +1308,8 @@ def charged_latent_heat(scheme: str, T: jax.Array, *, ice: bool = False) -> jax.
     T = jnp.asarray(T)
     if scheme == "clm_ml":
         return jnp.where(T > constants.T_freeze, constants.L_v, constants.L_s).astype(T.dtype)
+    if scheme == "cice":   # the sea-ice tile's law has no liquid stream
+        return jnp.full(jnp.shape(T), constants.L_s, dtype=T.dtype)
     if scheme in _ORACLE_CONSTANT_LATENT_SCHEMES:
         L = constants.L_s if ice else constants.L_v
         return jnp.full(jnp.shape(T), L, dtype=T.dtype)

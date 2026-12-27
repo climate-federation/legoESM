@@ -66,7 +66,7 @@ class PhysicsOutput(NamedTuple):
     # of the RH grid-scale fraction (use_clubb_cloud_fraction).  None for schemes
     # with no PDF cloud closure => radiation keeps the grid-scale cloud path.
     cloud_fraction: jax.Array | None = None
-    # Per-process column budget ledger (diagnostics.process_ledger): the
+    # Per-process column budget ledger (core.process_ledger): the
     # (N_LEDGER, 2) [water kg/m²/s, dry-enthalpy W/m²] global-mean rates of
     # the PHYSICS rows (turbulence/convection/microphysics/radiation/
     # other_physics; the clips/dynamics rows are filled by the segment

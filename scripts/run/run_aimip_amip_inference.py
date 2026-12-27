@@ -393,7 +393,7 @@ def main():
             nn_model = load_checkpoint(nn_template, args.ckpt)
             physics_fn = make_column_mlp_spectral_physics(nn_model, grid)
         else:  # sfno_physics
-            from legoesm.ml.channel_packing import PE3DChannelSpec
+            from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
             from legoesm.ml.sfno import SFNO, SFNOConfig
             from legoesm.training.neural_gcm_spectral import (
                 N_SFNO_FORCING_CHANNELS, make_sfno_spectral_physics,
