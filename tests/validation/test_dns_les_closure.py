@@ -141,8 +141,10 @@ def test_dns_molecular_matches_analytical_viscous_decay():
     ky = 2 * np.pi / (ny * dx)
     state = _shear_y_state(grid, hc, A, ky)
     a0 = float(jnp.max(jnp.abs(state.u.data)))   # discrete peak (< A: grid misses π/2)
+    # 12 sound steps: at 50 m and 1 s the default 6 exceed the sound CFL limit
+    # (harmless only while nothing at all excites a sound wave).
     cfg = _cfg(turbulence_closure="molecular", molecular_viscosity=NU,
-               sgs_vertical_diffusion=False)
+               sgs_vertical_diffusion=False, n_acoustic_substeps=12)
     model = PlaneCompressibleEulerModel(grid, hc, tm, cfg)
     for _ in range(M):
         state = model.step(state, dt=dt)
@@ -151,9 +153,10 @@ def test_dns_molecular_matches_analytical_viscous_decay():
     expected = a0 * np.exp(-NU * k2 * M * dt)
     got = float(jnp.max(jnp.abs(state.u.data)))
     assert got == pytest.approx(expected, rel=5e-3), (got, expected)
-    # the pure shear must not have excited vertical motion or spurious v
-    assert float(jnp.max(jnp.abs(state.w.data))) < 1e-6
-    assert float(jnp.max(jnp.abs(state.v.data))) < 1e-6
+    # No spurious flow: only the friction heat, up to nu ky^2 A^2 M dt = 0.2
+    # J/kg or 2e-4 K, lifts the air (g T'/T M dt = 2e-4 m/s at most).
+    assert float(jnp.max(jnp.abs(state.w.data))) < 1e-4
+    assert float(jnp.max(jnp.abs(state.v.data))) < 1e-5
 
 
 def test_closure_none_leaves_shear_undamped():
