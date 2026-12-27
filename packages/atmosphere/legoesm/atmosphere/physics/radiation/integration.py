@@ -435,7 +435,7 @@ def _compute_insolation(
                                   orbit=orbit), None, f_day, eccf)
 
 
-# WB uses the same solar calculation as the classical radiation lane.
+# WB shares the classical radiation lane's unchanged solar calculation.
 compute_insolation = _compute_insolation
 
 

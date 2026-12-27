@@ -3255,19 +3255,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Directory of the CAM6 PPE member-000 aerosol "
                              "climatology and MAM4 property files (sha256-pinned) "
                              "read by --morrison-prognostic-droplet-number.")
-    parser.add_argument("--cam6-activation-aerosol-file", type=str,
-                        default=ExperimentConfig._field_defaults["cam6_activation_aerosol_file"],
-                        dest="cam6_activation_aerosol_file",
-                        help="npz of one CAM6 year's interstitial MAM4 fields on the run's "
-                             "cells (scripts/data/build_cam6_hetfrz_aerosol.py --cam-h0) for "
-                             "the modal droplet activation, instead of the climatology in "
-                             "--cam6-aerosol-dir.")
-    parser.add_argument("--cam6-activation-cloudborne", choices=["zero", "droplets"],
-                        default=ExperimentConfig._field_defaults["cam6_activation_cloudborne"],
-                        dest="cam6_activation_cloudborne",
-                        help="Particles inside droplets at the start of every modal "
-                             "activation call: none, or as many as there are droplets "
-                             "(needs --cam6-activation-aerosol-file).")
     parser.add_argument("--morrison-cirrus-nucleation", choices=["fixed", "cam6_liu_penner"],
                         default=ExperimentConfig._field_defaults["morrison_cirrus_nucleation"],
                         dest="morrison_cirrus_nucleation",
@@ -3283,9 +3270,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
                  "(rrtmgp, MPAS lane; replaces the external aerosol there): ")
     for _n, _kw in (
             ("bulk_file", dict(type=str, help=_cra_help + "CAM bulk aerosol climatology file (13 species).")),
-            ("optics_file", dict(type=str, help=_cra_help + "npz of the original CAM6's own monthly particle optics "
-                                 "(scripts/data/build_cam6_hetfrz_aerosol.py --optics-out), instead of the bulk and "
-                                 "stratospheric files.")),
             ("strat_file", dict(type=str, help=_cra_help + "CAM zonal-mean three-mode stratospheric sulfate file.")),
             ("strat_cyclic", dict(action=argparse.BooleanOptionalAction,
                                   help=_cra_help + "read the stratospheric file as a cyclic year (else serial).")),
@@ -4315,8 +4299,6 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
         cam6_aerosol_dir=args.cam6_aerosol_dir,
-        cam6_activation_aerosol_file=args.cam6_activation_aerosol_file,
-        cam6_activation_cloudborne=args.cam6_activation_cloudborne,
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
         **{k: getattr(args, k) for k in ExperimentConfig._fields if k.startswith("cam6_radiation_aerosol_")},

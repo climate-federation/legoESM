@@ -57,7 +57,6 @@ PPE_TIMESERIES = "cc_PPE_250_ensemble_PD.000.h0.{var}.nc"
 PPE_RAW_FILE = "PPE_250_ensemble_PD.000.cam.h0.0001-01.nc"
 PPE_NUMBER_FIELDS = tuple(f"num_a{m + 1}" for m in range(len(MAM4_SPECIES)))
 PPE_SPECIES_FIELDS = tuple(f"{s}_a{m + 1}" for m, sp in enumerate(MAM4_SPECIES) for s in sp)
-CLOUDBORNE_NUMBER_FIELDS = tuple(f"num_c{m + 1}" for m in range(len(MAM4_SPECIES)))   # inside droplets
 PPE_SHA256 = {
     "cc_PPE_250_ensemble_PD.000.h0.bc_a1.nc": "685dc8afab6fee22d14fa84a87d3fdced9475396ee36d508e0d70b8e2b8d28c6",
     "cc_PPE_250_ensemble_PD.000.h0.bc_a4.nc": "87ddf9666620eb6c6e7106773d6cfd1aca2da25243c06b1a8026c4d12d8587bc",
@@ -222,16 +221,13 @@ def interpolate_to_model(rec_m, rec_p, ps_m, ps_p, fact1, hyam, hybm, p0, pmid):
 class Cam6AerosolActivation(NamedTuple):
     """Start-up constants of the prescribed-aerosol droplet activation: mode
     properties, the PPE file's hybrid coefficients, CAM's ``trop_cloud_top_lev``
-    (0-based) and the static mixing-substep bound ``n_max``.  ``droplets_hold_aerosol``:
-    every activation call starts with the droplets present as the particles inside
-    droplets, shared among the modes by :func:`cloudborne_mode_share`; False = none."""
+    (0-based) and the static mixing-substep bound ``n_max``."""
     props: Cam6ModeProps
     hyam: np.ndarray
     hybm: np.ndarray
     p0: float
     top_lev: int
     n_max: int
-    droplets_hold_aerosol: bool = False
 
 
 def trop_cloud_top_lev(pref_mid, trop_cloud_top_press: float) -> int:
@@ -246,24 +242,13 @@ def aerosol_at_model_levels(aer: dict, setup: Cam6AerosolActivation, pmid):
     "PS": (2, ncol), "fact1": ()}``) time- and vertically interpolated to
     ``pmid`` (ncol, nlev): ``(aer_num (nmode, ncol, nlev) [1/kg], aer_mass)``,
     ``aer_mass`` a per-mode tuple of (nspec, ncol, nlev) [kg/kg] in MAM4_SPECIES order."""
-    one = lambda var: _at_model_levels(aer, setup, pmid, var)  # noqa: E731
+    def one(var):
+        r = aer["rec"][var]
+        return interpolate_to_model(r[0].T, r[1].T, aer["PS"][0], aer["PS"][1], aer["fact1"],
+                                    setup.hyam, setup.hybm, setup.p0, pmid)
     num = jnp.stack([one(v) for v in PPE_NUMBER_FIELDS])
     mass = tuple(jnp.stack([one(f"{s}_a{m + 1}") for s in sp]) for m, sp in enumerate(MAM4_SPECIES))
     return num, mass
-
-
-def _at_model_levels(aer, setup, pmid, var):
-    r = aer["rec"][var]
-    return interpolate_to_model(r[0].T, r[1].T, aer["PS"][0], aer["PS"][1], aer["fact1"],
-                                setup.hyam, setup.hybm, setup.p0, pmid)
-
-
-def cloudborne_mode_share(aer: dict, setup: Cam6AerosolActivation, pmid):
-    """Share of every mode in the number of particles inside droplets, (nmode, ncol, nlev), sum 1, from the
-    file's monthly CLOUDBORNE_NUMBER_FIELDS.  One particle per kg is added to the accumulation mode, which
-    takes all where the file has no droplets."""
-    c = jnp.stack([_at_model_levels(aer, setup, pmid, v) for v in CLOUDBORNE_NUMBER_FIELDS]).at[0].add(1.0)
-    return c / jnp.sum(c, axis=0)
 
 
 def cam6_aerosol_forcing(data_dir, t: float, lon_w, lat_w, held=None):

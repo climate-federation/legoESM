@@ -59,7 +59,6 @@ from legoesm.atmosphere.physics.microphysics.arg_activation import (  # noqa: E5
 from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
     Cam6AerosolActivation,
     aerosol_at_model_levels,
-    cloudborne_mode_share,
 )
 from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (
     cirrus_aerosol_at_model_levels,
@@ -1321,13 +1320,12 @@ def cam6_activation_npccn(T_col, q_v_col, p_full_col, p_half_col, N_c_per_kg, q_
     pmid, pint, rpdel, zm = cam6_activation_columns(
         T_col, q_v_col, p_full_col, p_half_col, height_form)
     aer_num, aer_mass = aerosol_at_model_levels(aer, setup, pmid)
-    aer_num_cw = N_c_per_kg * cloudborne_mode_share(aer, setup, pmid) if setup.droplets_hold_aerosol else None
     return cam6_microp_aero_npccn(
         N_c_per_kg, T_col, pmid, pint, rpdel, zm, q_c, q_i,
         phys_state.clubb_wp2_iface.reshape(ncol, nlev + 1),
         phys_state.clubb_kh_iface.reshape(ncol, nlev + 1),
         ast, phys_state.cloud_fraction_old.reshape(ncol, nlev), dtmicro,
-        aer_num, aer_mass, setup.props, setup.top_lev, setup.n_max, aer_num_cw)
+        aer_num, aer_mass, setup.props, setup.top_lev, setup.n_max)
 
 
 def cam6_bulk_activation_npccn(T_col, p_full_col, p_half_col, N_c_per_kg, q_c, q_i, ast,

@@ -7,10 +7,8 @@ through the per-mode NUMBER columns (interstitial ``raercol`` and cloud-borne
 ``raercol_cw``, via ``srcn``/``nact``), so the mass-species columns, ``mact``,
 ``factnum``, ``nsource``/``ndropmix``/``ndropcol`` diagnostics and the spcam gas
 branch are not ported: none of them reaches ``tendnd``.  Activation uses the
-interstitial aerosol from the state (``loadaer`` phase 1).  The cloud-borne
-number at the start of a call is ``aer_num_cw``; ``None`` = zero (user decision
-2026-10-16), with which the blocks that return particles to the air (:626-674,
-:869-881) do nothing and are skipped.
+interstitial aerosol from the state (``loadaer`` phase 1); the supplied
+cloud-borne aerosol is zero (user decision 2026-10-16).
 
 Mixing substeps: CAM's ``nsubmix = int(dtmicro/(0.9 dtmin)) + 1`` (:940-950) has no
 cap.  JAX needs a static scan length ``n_max``, computed by
@@ -43,7 +41,6 @@ __physics_contract__ = {
         "rpdel": "1/Pa", "zm": "m (layer-centre height)", "kvh": "m^2/s (interfaces)",
         "wsub": "m/s", "cldn": "1", "cldo": "1", "cldliqf": "1", "dtmicro": "s",
         "aer_num": "1/kg (per mode)", "aer_mass": "kg/kg (per mode, per species)",
-        "aer_num_cw": "1/kg (per mode, inside droplets; None = 0)",
     },
     "outputs": {"tendnd": "1/kg/s (droplet-number tendency handed to the microphysics)"},
     "sign_convention": "tendnd > 0 = droplet source; qcld kept >= 0 by explmix; raises (NaN poison) where nsubmix > n_max",
@@ -144,14 +141,12 @@ def nsubmix_upper_bound(temp, pmid, pint, rpdel, zm, dtmicro, top_lev):
 
 
 def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo, cldliqf,
-                    dtmicro, aer_num, aer_mass, props, top_lev, n_max, aer_num_cw=None):
+                    dtmicro, aer_num, aer_mass, props, top_lev, n_max):
     """Droplet-number tendency ``tendnd`` [1/kg/s] (zero above ``top_lev``).
 
     ``aer_num`` (nmode, ncol, nlev) [1/kg]; ``aer_mass`` tuple of (nspec_m, ncol, nlev)
     [kg/kg] in MAM4_SPECIES order; ``props`` a ``Cam6ModeProps``; ``top_lev`` the
-    0-based first cloud level (static); ``n_max`` the static substep bound;
-    ``aer_num_cw`` (nmode, ncol, nlev) [1/kg] the particles inside droplets at the
-    start of the call, ``None`` = none.
+    0-based first cloud level (static); ``n_max`` the static substep bound.
     """
     nlev_full = temp.shape[1]
     sl = slice(top_lev, None)
@@ -182,24 +177,18 @@ def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo,
 
     qcld = ncldwtr
     R = [aer_num[m] for m in range(nmode)]            # raercol(number, nsav)
-    C = [jnp.zeros_like(R[m]) if aer_num_cw is None else aer_num_cw[m][:, sl]
-         for m in range(nmode)]                       # raercol_cw(number, nsav)
+    C = [jnp.zeros_like(aer_num[m]) for m in range(nmode)]  # raercol_cw(number): supplied cw = 0
 
-    # --- grow_shrink_main_k_loop (:612-735) ---------------------------------
+    # --- grow_shrink_main_k_loop (:640-735) ---------------------------------
+    # The two shrink blocks move cloud-borne aerosol (raercol_cw) back to
+    # interstitial; raercol_cw is still the supplied cloud-borne aerosol here,
+    # which is zero (user decision 2026-10-16), so those transfers are exact
+    # no-ops and are omitted.  The droplet decay of the second block is kept.
     cldo_tmp = lcldo
     cldn_tmp = lcldn * jnp.exp(-dtmicro / _TAU_CLD_REGENERATE_S)
     shrink = cldn_tmp < cldo_tmp
     frac = jnp.where(shrink, (cldn_tmp - cldo_tmp) / jnp.where(shrink, cldo_tmp, 1.0), 0.0)
     qcld = jnp.where(shrink, qcld * (1.0 + frac), qcld)
-    if aer_num_cw is not None:
-        # shrinking ice cloud, then shrinking liquid cloud: the same share of the
-        # particles inside droplets returns to the air
-        ice_o, ice_n = cldo * (1.0 - cldliqf), cldn * (1.0 - cldliqf)
-        less = ice_n < ice_o
-        keep = ((1.0 + jnp.where(less, (ice_n - ice_o) / jnp.where(less, ice_o, 1.0), 0.0) * (1.0 - cldliqf))
-                * (1.0 + frac * cldliqf))
-        R = [r + c * (1.0 - keep) for r, c in zip(R, C)]
-        C = [c * keep for c in C]
     grow = lcldn - cldn_tmp > _CLD_CHANGE_MIN
     na = jnp.stack([a[0] for a in acts]); va = jnp.stack([a[1] for a in acts])
     hy = jnp.stack([a[2] for a in acts])
@@ -224,13 +213,10 @@ def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo,
     dum = csbot_cscen / dz
     nact = [jnp.where(base, fluxn[m] * dumc * dum, 0.0) for m in range(nmode)]
     taumix = jnp.where(base[:, -1], ffa[:, -1] / dz[:, -1], 0.0)        # (ncol,)
-    qcld = jnp.where(~incloud, 0.0, qcld)             # not in cloud: droplets removed
-    if aer_num_cw is not None:
-        # no ice cloud either: every particle returns to the air (:869-881; with
-        # aer_num_cw = None nothing is inside droplets there)
-        clear = ~incloud & (cldn < _CLD_CHANGE_MIN)
-        R = [jnp.where(clear, r + c, r) for r, c in zip(R, C)]
-        C = [jnp.where(clear, 0.0, c) for c in C]
+    # Not in cloud: droplets removed.  CAM's cldn < 0.01 merge of raercol_cw into
+    # raercol (:869-881) is an exact no-op here: raercol_cw is non-zero only
+    # where the grow branch fired, which needs lcldn > 0.01, i.e. in cloud.
+    qcld = jnp.where(~incloud, 0.0, qcld)
 
     # --- substep setup (:898-978) -------------------------------------------
     ekkp, ekkm = _ekkp_ekkm(ekd, csbot, zn, zs)
@@ -282,7 +268,7 @@ def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo,
 
 def cam6_microp_aero_npccn(ncldwtr, temp, pmid, pint, rpdel, zm, q_liq, q_ice, wp2_iface,
                            kvh_iface, ast, cldo, dtmicro, aer_num, aer_mass, props, top_lev,
-                           n_max, aer_num_cw=None):
+                           n_max):
     """CAM6 ``microp_aero_run`` droplet activation under CLUBB: ``npccn`` [1/kg/s].
 
     ``wsub`` from CLUBB ``tke = 1.5 wp2`` on interfaces (microp_aero.F90:517,
@@ -299,7 +285,7 @@ def cam6_microp_aero_npccn(ncldwtr, temp, pmid, pint, rpdel, zm, q_liq, q_ice, w
     """
     wsub, cldliqf = cam6_microp_aero_inputs(q_liq, q_ice, wp2_iface, top_lev)
     return cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh_iface, wsub, ast, cldo,
-                           cldliqf, dtmicro, aer_num, aer_mass, props, top_lev, n_max, aer_num_cw)
+                           cldliqf, dtmicro, aer_num, aer_mass, props, top_lev, n_max)
 
 
 def cam6_microp_aero_inputs(q_liq, q_ice, wp2_iface, top_lev):

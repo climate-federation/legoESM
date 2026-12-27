@@ -320,7 +320,7 @@ morrison_mg2_drop_sed_reset_log_width: 0.01  # NAMED, equals the code default:
                                    # the sedimentation fall speeds (read only by
                                    # the prognostic droplet number, so inert on
                                    # this deck; 0 = MG2's hard clip; #2216)
-cam6_aerosol_dir: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6_optics
+cam6_aerosol_dir: /work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_optics
 energy_consistent_moisture_clip: true
 
 # ---- convection ---------------------------------------------------------------
