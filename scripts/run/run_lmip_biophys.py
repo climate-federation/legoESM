@@ -279,6 +279,8 @@ _VAR_META = {
                        "standard_name": "land_area_fraction"},
     "revert_count":   {"long_name": "count of steps the NaN-revert guard fired for this cell",
                        "units": "1"},
+    "step_held_count": {"long_name": "count of steps the land step kept this cell's state (non-finite update)",
+                        "units": "1"},
     "step_held":      {"long_name": "in-step hold rate (fraction of steps the land step "
                                     "kept the column's state: non-finite)", "units": "1"},
     "step_fallback":  {"long_name": "surface fallback rate (fraction of steps accepted "
@@ -360,19 +362,21 @@ def _land_state_failed_per_col(state, ncol: int):
     return failed | jnp.any(jnp.isinf(state.canopy_x), axis=-1)
 
 
-def held_residuals(held, forcing_t, T_skin_prev, config):
+def held_residuals(held, forcing_t, T_skin_prev, albedo, emissivity, config):
     """(water [kg m-2 s-1], energy [W m-2]) a column reverted by this driver did not take.
 
     Its state did not advance, so the step's precipitation and net radiation
     never entered the land.  Booked, not routed (vote 2026-12-12 A/A/A):
-    sw*(1-albedo) + eps*(lw - sigma*T_skin_prev^4), positive INTO the surface.
+    sw*(1-albedo) + eps*(lw - sigma*T_skin_prev^4), positive INTO the surface, with
+    the albedo and emissivity the step reported (``config``'s where not finite).
     A column the land step itself held needs no booking: its response already
     returns the rain as runoff and the energy as sensible heat.
     """
     water = jnp.where(held, forcing_t.precip_total, 0.0)
-    rn = (forcing_t.sw_down * (1.0 - config.albedo_land)
-          + config.emissivity_land * (forcing_t.lw_down
-                                      - constants.sigma_sb * T_skin_prev ** 4))
+    albedo = jnp.where(jnp.isfinite(albedo), albedo, config.albedo_land)
+    emissivity = jnp.where(jnp.isfinite(emissivity), emissivity, config.emissivity_land)
+    rn = (forcing_t.sw_down * (1.0 - albedo)
+          + emissivity * (forcing_t.lw_down - constants.sigma_sb * T_skin_prev ** 4))
     return water, jnp.where(held, rn, 0.0)
 
 
@@ -729,7 +733,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
             jnp.where(reverted_carbon | surf_out.held | surf_out.fallback,
                       0.0, gpp_day))
         values["held_water"], values["held_energy"] = held_residuals(
-            reverted, forcing_t, land_skin_temperature(state, cfg), cfg)
+            reverted, forcing_t, land_skin_temperature(state, cfg), resp.albedo, resp.emissivity, cfg)
     else:
         # ponytail: slab lane books the held water only; its held energy is
         # NOT booked (no inert-surface response defined for the slab).
@@ -1264,6 +1268,7 @@ def run(args) -> int:
             carbon_prognostic=_carbon_prognostic, cstate=cstate_in, cphi=cphi_in,
             slow_pools=_slow_pool_taped)
         ledger = {"revert_count": ledger["revert_count"] + values["reverted"],
+                  "step_held_count": ledger["step_held_count"] + values["step_held"],
                   "held_water_kg_m2": ledger["held_water_kg_m2"] + values["held_water"] * dt,
                   "held_energy_J_m2": ledger["held_energy_J_m2"] + values["held_energy"] * dt}
         new_accums = {}
@@ -1431,9 +1436,9 @@ def run(args) -> int:
             print(f"(restart write skipped: {e})")
 
     steps_done = 0
-    # per-cell NaN-revert tally + the water/energy held columns did not take
+    # per-cell tallies of reverted and in-step held steps + the water/energy reverted columns did not take
     ledger = {k: jnp.zeros(ncol_step) for k in
-              ("revert_count", "held_water_kg_m2", "held_energy_J_m2")}
+              ("revert_count", "step_held_count", "held_water_kg_m2", "held_energy_J_m2")}
     _carbon_carry = _carbon_state if _carbon_prognostic else None
 
     def _shard_tree_axis(tree, ax: int, col_len: int):
@@ -1570,7 +1575,10 @@ def run(args) -> int:
               f"worst cell {int(rc[land].max())} steps (fluxes masked; tape var "
               f"'reverted' = per-cell revert fraction).")
     else:
-        print("NaN-revert guard: no land cell required a revert (fully finite).")
+        print("NaN-revert guard: no land cell required a revert.")
+    _held = ledger["step_held_count"][land]
+    print(f"Land step's own hold: {int((_held > 0).sum())} land cells kept their state for "
+          f"{int(_held.sum())} cell-steps (non-finite update; rain and energy returned).")
     # Held-column residuals, land-area integrated (lat-lon: cos-lat cell area).
     _hw, _he = ledger["held_water_kg_m2"], ledger["held_energy_J_m2"]
     if is_latlon:
@@ -1595,6 +1603,7 @@ def run(args) -> int:
                 "lat": (("ncol",), lat_deg), "lon": (("ncol",), lon_deg)})
         _apply_cf_metadata(xr.Dataset(
             {"revert_count": rc_da,
+             "step_held_count": rc_da.copy(data=np.where(land, ledger["step_held_count"], np.nan).reshape(rc_da.shape)),
              "held_water_kg_m2": rc_da.copy(data=np.where(land, _hw, np.nan).reshape(rc_da.shape)),
              "held_energy_J_m2": rc_da.copy(data=np.where(land, _he, np.nan).reshape(rc_da.shape))},
             attrs={"desc": "per-cell count of NaN-revert-guard steps (0 = fully finite)"}),

@@ -91,8 +91,11 @@ def test_held_column_books_its_water_and_energy():
     cfg = SimpleNamespace(albedo_land=0.2, emissivity_land=0.95)
     T0 = jnp.array([300.0, 300.0])
     dt, d_storage = 3600.0, 0.0                                  # held: state kept
-    water, energy = mod.held_residuals(held, f, T0, cfg)
+    unknown = jnp.full(2, jnp.nan)                               # a failed step reports no surface: config's values
+    water, energy = mod.held_residuals(held, f, T0, unknown, unknown, cfg)
     assert float(f.precip_total[0] * dt - water[0] * dt - d_storage) == 0.0
     lw_up_inert = 0.95 * constants.sigma_sb * 300.0 ** 4 + 0.05 * 350.0
     np.testing.assert_allclose(float(energy[0]), 500.0 * 0.8 + 350.0 - lw_up_inert, rtol=1e-12)
     assert float(water[1]) == 0.0 and float(energy[1]) == 0.0  # not held: nothing booked
+    _, snowy = mod.held_residuals(held, f, T0, jnp.full(2, 0.8), jnp.full(2, 0.97), cfg)
+    np.testing.assert_allclose(float(snowy[0]), 500.0 * 0.2 + 0.97 * (350.0 - constants.sigma_sb * 300.0 ** 4), rtol=1e-12)

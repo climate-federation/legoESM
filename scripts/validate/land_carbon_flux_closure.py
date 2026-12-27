@@ -65,8 +65,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     with xr.open_dataset(args.tape, decode_times=False) as ds:
-        if int(ds[FLUXES[0]].shape[0]) != 1:
-            raise SystemExit(f"{args.tape}: needs exactly one time slot")
+        if int(ds[FLUXES[0]].shape[0]) != 1 or ds.attrs.get("tape_average") != "mean":
+            raise SystemExit(f"{args.tape}: needs exactly one time slot of window means")
         f = {k: np.asarray(ds[k].values, dtype=np.float64).reshape(-1) for k in FLUXES}
         land = np.asarray(ds.land_fraction.values).reshape(-1) > 0
     a, b = np.load(args.restart_start), np.load(args.restart_end)
