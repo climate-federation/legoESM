@@ -28,7 +28,8 @@ def case():
     set_policy(PrecisionPolicy.fp64())
     grid = create_gaussian_grid(3)
     sigma = create_sigma_coordinate(8)
-    cfg = sp.SpeedyDycoreConfig()
+    cfg = sp.SpeedyDycoreConfig(rob=0.06, wil=1.0, tref_surface=300.0,
+                                tref_sigma_floor=1.0)   # deck v11_speedy
     ops = sp.speedy_operators(grid, sigma, cfg)
     state = sp.speedy_rest_state(grid, sigma, cfg=cfg)
     shape = (grid.n_lat, grid.n_lon, sigma.n_levels)

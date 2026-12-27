@@ -126,7 +126,7 @@ def test_speedy_opt_in_factory_keeps_history_between_leads(monkeypatch):
         return nonrad, rad
 
     monkeypatch.setattr(aimip_params, 'make_aimip_classical_spectral_physics', factory)
-    yml = _yml(n_max=3, dycore='speedy')
+    yml = _yml(n_max=3, dycore='speedy', speedy_time_filter=[0.06, 1.0])
     yml['classical']['rad_update_interval_steps'] = 2
     _, grid, sigma, params, make_seg, _, _ = build_mode_components(_cfg('physics'), yml)
     seg = make_seg(params)
@@ -166,8 +166,9 @@ def test_speedy_matched_smoothing_key_reaches_the_solver():
 
     deck = dict(hyperdiff_coeff=1e15, hyperdiff_order=3,
                 spectral_filter_strength=0.02, spectral_filter_order=6)
-    assert smoothing(dycore='speedy', **deck) is None
-    assert smoothing(dycore='speedy', speedy_match_smoothing_step_s=1800,
+    speedy = dict(dycore='speedy', speedy_time_filter=[0.06, 1.0])
+    assert smoothing(**speedy, **deck) is None
+    assert smoothing(**speedy, speedy_match_smoothing_step_s=1800,
                      **deck) == (1800.0, 1e15, 3, 0.02, 6)
     with pytest.raises(ValueError, match='needs dycore: speedy'):
         smoothing(speedy_match_smoothing_step_s=1800)
@@ -175,12 +176,22 @@ def test_speedy_matched_smoothing_key_reaches_the_solver():
 
 def test_speedy_time_filter_keeps_the_speed_of_slow_motions():
     """One day of a daily wave, dx/dt = i w x, through the leapfrog and the
-    time filter the SPEEDY arm is built with."""
+    time filter of the SPEEDY decks, as the builder resolves them."""
+    import yaml
+    from pathlib import Path
     from legoesm.timestepping.time_filters import raw_filter_sequential
     from legoesm.training.scale_build import build_mode_components
-    _, _, _, params, make_seg, _, _ = build_mode_components(
-        _cfg('physics'), _yml(n_max=3, dycore='speedy'))
-    cfg = make_seg(params).dycore_config
+
+    def resolved(**spec):
+        _, _, _, params, make_seg, _, _ = build_mode_components(
+            _cfg('physics'), _yml(n_max=3, **spec))
+        cfg = make_seg(params).dycore_config
+        return cfg.rob, cfg.wil
+
+    decks = Path(__file__).parents[2] / 'config/wb/campaign'
+    deck = lambda v: resolved(dycore='speedy', speedy_time_filter=yaml.safe_load(
+        (decks / f'spectral_t63_cam6_tier3_{v}_speedy.yaml').read_text()
+        )['spectral']['speedy_time_filter'])
 
     def speed(rob, wil, steps=96):
         w_dt = 2 * np.pi / steps
@@ -192,8 +203,14 @@ def test_speedy_time_filter_keeps_the_speed_of_slow_motions():
             turned += np.angle(curr / old)
         return turned / (2 * np.pi)
 
-    assert abs(speed(cfg.rob, cfg.wil) - 1) < 2e-3
-    assert speed(0.2, 0.53) < 0.96      # the arm's filter until 2026-12-27
+    assert abs(speed(*deck('v11')) - 1) < 2e-3
+    assert speed(*deck('v9')) < 0.96    # the runs until 2026-12-27
+    with pytest.raises(ValueError, match='is required with dycore: speedy'):
+        resolved(dycore='speedy')
+    with pytest.raises(ValueError, match='has no meaning without it'):
+        resolved(speedy_time_filter=[0.06, 1.0])
+    with pytest.raises(ValueError, match='out of range'):
+        resolved(dycore='speedy', speedy_time_filter=[0.06, 1.1])
 
 
 def test_spectral_state_to_carry_roundtrip():

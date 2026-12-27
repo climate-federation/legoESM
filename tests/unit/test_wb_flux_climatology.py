@@ -198,8 +198,11 @@ def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     y = read(deck)
     sb.validate_wb_campaign_yaml(y)
     assert y["era5_drag_map"] is follows
-    if follows:     # one change against the deck it replaces
-        assert {**read(deck.replace("v11", "v9")), "era5_drag_map": True} == y
+    if follows:     # against the deck it replaces: the drag map, SPEEDY's time filter
+        want = {**read(deck.replace("v11", "v9")), "era5_drag_map": True}
+        if "speedy" in deck:
+            want["spectral"]["speedy_time_filter"] = [0.06, 1.0]
+        assert want == y
 
 
 def test_drag_map_is_era5s_own_coefficient_and_belongs_to_one_level(tmp_path):

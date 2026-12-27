@@ -19,6 +19,9 @@ spectral:
   dycore: speedy
   # the smoothing the current solver applies at its 1800 s step (v9 deck)
   speedy_match_smoothing_step_s: 1800.0
+  # time filter [rob, wil] of the runs made with this deck; it slows the
+  # dynamics by 4.4 % (docs/speedy_dycore.md), new runs: v11_speedy
+  speedy_time_filter: [0.2, 0.53]
 era5_zarr: gs://weatherbench2/datasets/era5/1959-2023_01_10-wb13-6h-1440x721_with_derived_variables.zarr
 cache_dir: .cache/wb_campaign_era5
 era5_cloud_condensate: true
