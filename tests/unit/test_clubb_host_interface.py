@@ -47,16 +47,18 @@ def test_mixing_length_default_is_host_and_unchanged():
             budget_t._run(kw, cfg=_cfg(mixing_length_thvm=bad))
 
 
-def test_mixing_length_sees_clubbs_thvm_from_the_pre_advance_pdf_liquid(monkeypatch):
+@pytest.mark.parametrize("supersat", ["off", "cam21"])
+def test_mixing_length_sees_clubbs_thvm_from_the_pre_advance_pdf_liquid(monkeypatch, supersat):
     """The second mixing-length evaluation gets calculate_thvm of the glue's
-    thlm, rtm, thv_ds and the PRE-advance closure's in-layer rcm; the core's
+    thlm, rtm, thv_ds and the PRE-advance closure's in-layer rcm, after the
+    condensation of the leftover supersaturation if that is on; the core's
     diffusivity is the one of that mixing length."""
     calls, pdfs, diags = [], [], []
     ml, pdf, dg = clubb_mod.compute_mixing_length, clubb_mod.compute_pdf_closure, clubb_mod.compute_clubb_diagnostics
 
     def ml_spy(thvm, thlm, rtm, em, Lmax, p, exner, thv_ds, *a, **k):
         out = ml(thvm, thlm, rtm, em, Lmax, p, exner, thv_ds, *a, **k)
-        calls.append(dict(thvm=thvm, thlm=thlm, rtm=rtm, exner=exner, thv_ds=thv_ds, L=out[0]))
+        calls.append(dict(thvm=thvm, thlm=thlm, rtm=rtm, exner=exner, thv_ds=thv_ds, p=p, L=out[0]))
         return out
 
     def pdf_spy(*a, **k):
@@ -75,7 +77,7 @@ def test_mixing_length_sees_clubbs_thvm_from_the_pre_advance_pdf_liquid(monkeypa
     jax.clear_caches()
     kw = budget_t._column()
     try:
-        out = budget_t._run(kw, dt=budget_t.CLUBB_DT, cfg=_cfg(mixing_length_thvm="clubb"))   # one sub-step, no scan
+        out = budget_t._run(kw, dt=budget_t.CLUBB_DT, cfg=_cfg(mixing_length_thvm="clubb", rcm_supersat=supersat))   # one sub-step, no scan
         n_clubb = (len(calls), len(pdfs), len(diags))
         c0, c1 = (dict((k, np.asarray(v)) for k, v in c.items()) for c in calls)
         rcm = np.asarray(pdfs[0])
@@ -87,6 +89,11 @@ def test_mixing_length_sees_clubbs_thvm_from_the_pre_advance_pdf_liquid(monkeypa
         monkeypatch.undo()
         jax.clear_caches()
     assert n_clubb == (2, 2, 3) and n_host == (1, 2, 2), (n_clubb, n_host)
+    if supersat == "cam21":
+        stepped = np.asarray(clubb_mod.leftover_supersat_to_liquid(
+            rcm, c1["rtm"], c1["thlm"], c1["exner"], c1["p"], _cfg()))
+        assert (stepped - rcm).max() > 1e-6                            # kg/kg: the step acts in this column
+        rcm = stepped
     want = (c1["thlm"] + EP1 * c1["thv_ds"] * c1["rtm"]
             + (constants.L_v / (constants.c_pd * c1["exner"]) - EP2 * c1["thv_ds"]) * rcm)
     np.testing.assert_allclose(c1["thvm"], want, rtol=1e-14)
@@ -119,12 +126,17 @@ def test_diagnostic_clubb_refuses_the_prognostic_only_choice():
         clubb_mod.clubb_turbulence(*args, CLUBBConfig(mixing_length_thvm="pdf"))
     with pytest.raises(ValueError, match="host_thetal_form.*prognostic"):
         clubb_mod.clubb_turbulence(*args, CLUBBConfig(host_thetal_form="cam22"))
+    with pytest.raises(ValueError, match="rcm_supersat.*prognostic"):
+        clubb_mod.clubb_turbulence(*args, CLUBBConfig(rcm_supersat="cam21"))
+    with pytest.raises(ValueError, match="hydrometeor_mixing.*prognostic"):
+        clubb_mod.clubb_turbulence(*args, CLUBBConfig(hydrometeor_mixing="cam6"))
     # the form is the host map of the LIQUID exchange: without it the choice would be inert
-    cfg = _bare(host_thetal_form="cam22")
-    with pytest.raises(ValueError, match="host_thetal_form.*liquid partition"):
-        clubb_mod.clubb_step(kw["u"], kw["v"], kw["T"], kw["q_v"], clubb_mod.init_clubb_moments(ncol, nlev, cfg),
-                             kw["p_full"], kw["p_half"], kw["z_full"], kw["z_half"], kw["T_sfc"], kw["q_sfc"],
-                             kw["rho"], budget_t.CLUBB_DT, cfg)
+    for choice in (dict(host_thetal_form="cam22"), dict(rcm_supersat="cam21")):
+        cfg = _bare(**choice)
+        with pytest.raises(ValueError, match=f"{next(iter(choice))}.*liquid partition"):
+            clubb_mod.clubb_step(kw["u"], kw["v"], kw["T"], kw["q_v"], clubb_mod.init_clubb_moments(ncol, nlev, cfg),
+                                 kw["p_full"], kw["p_half"], kw["z_full"], kw["z_half"], kw["T_sfc"], kw["q_sfc"],
+                                 kw["rho"], budget_t.CLUBB_DT, cfg)
 
 
 @pytest.mark.parametrize("p_top", [2.0e4, 2.0e3])
@@ -437,6 +449,8 @@ def _errors(cfg, name):
 @pytest.mark.parametrize("flag,field,leaf,value,default", [
     ("--clubb-mixing-length-thvm", "clubb_mixing_length_thvm", "mixing_length_thvm", "clubb", "host"),
     ("--clubb-host-thetal-form", "clubb_host_thetal_form", "host_thetal_form", "cam22", "cam21"),
+    ("--clubb-rcm-supersat", "clubb_rcm_supersat", "rcm_supersat", "cam21", "off"),
+    ("--clubb-hydrometeor-mixing", "clubb_hydrometeor_mixing", "hydrometeor_mixing", "cam6", "off"),
 ])
 def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
@@ -464,4 +478,25 @@ def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
     with pytest.raises(ValueError, match=field):
         turbulence_config_for(cfg._replace(turbulence_override=TurbulenceConfig(
+            scheme="clubb", clubb=CLUBBConfig(prognostic=True), liquid_partition=True)))
+
+
+def test_supersat_width_reaches_clubb_or_is_refused():
+    """The RULE 5 width of the CESM 2.1 condensation step, its hard limit 0 included."""
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    name, on = "clubb_rcm_supersat_rel_width", ["--clubb-rcm-supersat", "cam21"]
+    leaf = lambda c: materialize_sub_config(turbulence_config_for(c)).clubb.rcm_supersat_rel_width  # noqa: E731
+    assert leaf(_exp(on)) == CLUBBConfig().rcm_supersat_rel_width
+    for w in (0.0, 5.0e-3):
+        cfg = _exp([*on, "--clubb-rcm-supersat-rel-width", str(w)])
+        assert leaf(cfg) == w and not _errors(cfg, name)
+    for bad in (cfg._replace(clubb_rcm_supersat="off"), cfg._replace(clubb_rcm_supersat=None),
+                cfg._replace(**{name: -1.0}), cfg._replace(**{name: False})):
+        assert _errors(bad, name), bad
+        with pytest.raises(ValueError, match=name):
+            turbulence_config_for(bad)
+    with pytest.raises(ValueError, match=name):
+        turbulence_config_for(cfg._replace(clubb_rcm_supersat=None, turbulence_override=TurbulenceConfig(
             scheme="clubb", clubb=CLUBBConfig(prognostic=True), liquid_partition=True)))

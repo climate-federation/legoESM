@@ -451,7 +451,7 @@ def _ledger_level_weight(config, sigma):
             "budget_ledger_sigma_band needs a sigma vertical coordinate; this "
             "run's coordinate has no sigma_half, so a single band does not "
             "select one pressure range.")
-    from legoesm.diagnostics.process_ledger import sigma_band_weight
+    from legoesm.core.process_ledger import sigma_band_weight
     return sigma_band_weight(sigma.sigma_half, float(band[0]), float(band[1]))
 
 
@@ -1261,6 +1261,8 @@ def create_atmosphere_dycore(
             nu_vert4_tracer=dc.mpas_nu_vert4_tracer,
             vert_ppm_limiter_sharpness=float(dc.mpas_vert_ppm_limiter_sharpness),
             tracer_horizontal_scheme=dc.mpas_tracer_horizontal_scheme,
+            tracer_coef_3rd_order=float(dc.mpas_tracer_coef_3rd_order),
+            theta_horizontal_scheme=dc.mpas_theta_horizontal_scheme,
             fct_smoothing_width=float(dc.mpas_fct_smoothing_width),
             fct_upwind_width_ms=float(dc.mpas_fct_upwind_width_ms),
             K_h_pressure_surfaces=bool(dc.mpas_kh_pressure_surfaces),
@@ -1276,6 +1278,7 @@ def create_atmosphere_dycore(
             positivity_condensate_from_vapour=dc.positivity_condensate_from_vapour,
             # Sigma-lane vertical advection scheme (see DycoreConfig).
             vert_advection_scheme=dc.mpas_vert_advection_scheme,
+            wind_vertical_scheme=dc.mpas_wind_vertical_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
             vertical_form=resolve_vertical_form(config),
@@ -1862,7 +1865,7 @@ def create_atmosphere_dycore(
             UCastPrimitiveEquationConfig,
             UCastPrimitiveEquationModel,
         )
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 
         # The default UCastConfig is sized for the 13-level ERA5 pressure
         # set (4*13+2 = 54 channels).  The driver knows the experiment's

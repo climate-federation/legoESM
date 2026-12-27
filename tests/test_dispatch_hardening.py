@@ -336,9 +336,9 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # 2026-07-08 during the stomata consolidation — a bare ``else`` used to
         # silently run Ball-Berry on any typo. Guarded at BOTH ends: a fail-early
         # CanopyConfig.validate() at the non-jitted setup entry, and the leaf
-        # kernel _compute_gs_and_ci as a trace-time backstop.
+        # kernel compute_gs_and_ci as a trace-time backstop.
         ("packages/land/legoesm/land/canopy/config.py", "validate"),
-        ("packages/land/legoesm/land/canopy/energy_balance.py", "_compute_gs_and_ci"),
+        ("packages/land/legoesm/land/canopy/energy_balance.py", "compute_gs_and_ci"),
         # LE_module leaf-energy dispatch (BT|PM): the internal residual uses a
         # bare ``else: # PM``, so a typo silently runs Penman-Monteith. Guarded
         # at the config validator AND at the solver entry (direct-call path).

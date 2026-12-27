@@ -38,10 +38,11 @@ from legoesm.core.state import ShallowWaterState, HydrostaticState
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.vertical import compute_geopotential
 
-# legoesm.parallel.reductions (batch_allreduce_mpi, global_sum_mpi) and
-# legoesm.runtime.backend (is_x64_enabled, supports_float64) are imported at
-# function scope below: core/ must not import parallel/ or runtime/ at module
-# top level (re-enters their __init__ mid-load, breaks isolated pytest; CLAUDE.md).
+# legoesm.parallel.reductions (batch_allreduce_mpi, global_sum_mpi) is imported at
+# function scope below: core/ must not import parallel/ at module top level
+# (re-enters its __init__ mid-load, breaks isolated pytest; CLAUDE.md).
+# legoesm.core.backend is too: loading it freezes an XLA flag read from the
+# environment.
 
 
 def energy_consistent_moisture_floor(q_v_raw, T, weight):
@@ -708,7 +709,7 @@ def _accumulation_dtype():
     float64 (e.g. Apple Metal) or when JAX x64 mode is disabled, the
     result is clamped to float32 even if the policy requests float64.
     """
-    from legoesm.runtime.backend import is_x64_enabled, supports_float64
+    from legoesm.core.backend import is_x64_enabled, supports_float64
     target = get_policy().accumulate
     if target == jnp.float64 and not (supports_float64() and is_x64_enabled()):
         return jnp.float32
@@ -756,7 +757,7 @@ def conservation_accumulator(ref=None):
       boundary by :func:`core.precision.finalize_to_storage`, which re-casts
       bulk state to storage while leaving ``p_s`` at accumulate.
     """
-    from legoesm.runtime.backend import supports_float64
+    from legoesm.core.backend import supports_float64
     if jax.config.read("jax_enable_x64"):
         if supports_float64():
             return jnp.float64

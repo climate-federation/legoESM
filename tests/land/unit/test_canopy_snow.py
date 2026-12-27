@@ -30,7 +30,7 @@ from legoesm import constants
 from legoesm.land.richards import dry_floor
 from legoesm.land.canopy.interception import (
     CLM5_CANOPY_WATER, CanopySnowConfig, canopy_cold_weight, canopy_snow_fraction,
-    canopy_snow_step, split_wet_evap, wetted_fraction)
+    canopy_snow_step, canopy_snow_water_params, split_wet_evap, wetted_fraction)
 
 pytestmark = pytest.mark.skipif(
     not jax.config.read("jax_enable_x64"), reason="float64 oracle; JAX_ENABLE_X64=1")
@@ -50,7 +50,7 @@ def _ours(fx, cfg):
     """Our port on the fixture inputs; same order as the oracle driver."""
     g = lambda k: jnp.asarray(fx[f"in_{k}"])
     dt = float(fx["in_dtime"][0])
-    ic = CLM5_CANOPY_WATER._replace(dewmx=float(fx["in_dewmx"][0]))
+    ic = canopy_snow_water_params(cfg)._replace(dewmx=float(fx["in_dewmx"][0]))
     vai = g("elai") + g("esai")
     s_hyd, grnd = canopy_snow_step(g("snocan"), g("forc_snow"), g("forc_t"),
                                    g("forc_wind"), vai, dt, ic, cfg)
@@ -451,22 +451,64 @@ def test_split_draws_stay_within_each_store(rw):
     assert np.all(fs + fl <= np.asarray(dem) + 1e-15)
 
 
-def test_land_step_overdraw_empties_but_never_overdraws_the_store():
-    """A nearly empty store under a wet-leaf demand far above it: the column
-    sublimates at most the store, which ends non-negative."""
+@pytest.mark.parametrize("liquid", [False, True])
+def test_land_step_overdraw_empties_but_never_overdraws_the_store(liquid):
+    """Nearly empty stores under a wet-leaf demand far above them: the column
+    evaporates at most what they hold, and both end non-negative."""
+    from legoesm.land.canopy.interception import InterceptionConfig
     cfg = _cfg(True)
+    if liquid:
+        cfg = cfg._replace(interception=InterceptionConfig())
     st = init_multilayer_land_state(_N, cfg, T_init=262.0)._replace(
         W_canopy_snow=jnp.asarray([1e-4, 1e-4, 0.0]))
+    if liquid:
+        st = st._replace(W_canopy=jnp.asarray([5e-6, 2e-4, 0.0]))
     f = _forcing((258.0,) * _N)._replace(precip_total=jnp.zeros(_N),
                                          precip_snow=jnp.zeros(_N),
                                          u_lowest=jnp.zeros(_N), v_lowest=jnp.zeros(_N))
     s2, _, _, so = step_multilayer_land_with_diagnostics(
         st, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=_params())
     E = np.asarray(so.canopy_snow_sublimation) * 1800.0
+    # The canopy solve asks for no more than the store holds, and the store pays
+    # all of it.
+    wet = np.asarray(so.LE_wet_canopy / latent_heat_vaporization(st.T_soil[:, 0])) * 1800.0
+    liq = np.asarray(st.W_canopy - s2.W_canopy) if liquid else np.zeros(_N)
+    held = np.asarray(st.W_canopy_snow) + (np.asarray(st.W_canopy) if liquid else 0.0)
+    assert np.all(wet <= held * (1 + 1e-9)) and np.all(E[:2] > 0.0)
+    np.testing.assert_allclose(E + liq, wet, rtol=1e-9, atol=1e-18)
+    assert not liquid or np.asarray(s2.W_canopy).min() >= 0.0
+    np.testing.assert_allclose((E + liq)[:2], held[:2], rtol=1e-3)     # both are emptied
     assert np.all(np.asarray(s2.W_canopy_snow) >= 0.0)
     assert np.all(E <= np.asarray(st.W_canopy_snow) + 1e-15)
     np.testing.assert_allclose(np.asarray(s2.W_canopy_snow) + E,
                                np.asarray(st.W_canopy_snow), atol=1e-15)
+
+
+def test_derivative_where_both_stores_run_out():
+    """Two nearly empty stores, both exhausted (the bounds of the split coincide
+    here): what evaporates follows the content of either store one to one, and
+    reverse mode agrees with differences."""
+    from legoesm.land.canopy.interception import InterceptionConfig
+    cfg = _cfg(True)._replace(interception=InterceptionConfig())
+    st0 = init_multilayer_land_state(_N, cfg, T_init=262.0)
+    f = _forcing((258.0,) * _N)._replace(precip_total=jnp.zeros(_N),
+                                         precip_snow=jnp.zeros(_N),
+                                         u_lowest=jnp.zeros(_N), v_lowest=jnp.zeros(_N))
+
+    @jax.jit
+    def given(stores):
+        st = st0._replace(W_canopy_snow=jnp.full(_N, stores[0]), W_canopy=jnp.full(_N, stores[1]))
+        s2, _, _, so = step_multilayer_land_with_diagnostics(
+            st, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=_params())
+        return jnp.stack([so.canopy_snow_sublimation[0] * 1800.0, stores[1] - s2.W_canopy[0]])
+
+    x = jnp.asarray([1e-4, 5e-6])
+    ad = np.asarray(jax.jacrev(given)(x))
+    fd = np.stack([np.asarray(given(x.at[i].mul(1 + 1e-3)) - given(x.at[i].mul(1 - 1e-3)))
+                   / (2e-3 * float(x[i])) for i in range(2)], axis=1)
+    np.testing.assert_allclose(ad, fd, atol=1e-4)
+    np.testing.assert_allclose(ad.sum(0), 1.0, atol=2e-3)      # the soft cap on leaf latent heat takes the rest
+    assert ad.min() > -1e-3
 
 
 def test_warm_leaves_draw_liquid_first_then_the_reserved_snow():
@@ -493,7 +535,7 @@ def test_warm_leaves_draw_liquid_first_then_the_reserved_snow():
     snow_e = np.asarray(so.canopy_snow_sublimation) * dt
     assert dem[0] > 0.006                         # demand well above the liquid store
     np.testing.assert_allclose(liq[0], 0.003, rtol=0.05)  # liquid first, emptied
-    np.testing.assert_allclose(liq[0] + snow_e[0], dem[0], rtol=0.05)
+    np.testing.assert_allclose(liq[0] + snow_e[0], dem[0], rtol=1e-9)
 
     assert int(np.asarray(so.n_held).sum()) == 0
     dz = jnp.asarray(make_soil_grid(cfg.soil_grid).dz)
@@ -507,6 +549,33 @@ def test_warm_leaves_draw_liquid_first_then_the_reserved_snow():
                  - s2.runoff_surface - s2.runoff_subsurface) * dt - storage_change)
     print("i2943 water residual [kg/m2]:", np.asarray(residual))
     np.testing.assert_allclose(np.asarray(residual), 0.0, rtol=0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize("canopy_snow", [True, False])
+def test_water_on_leaves_evaporates_over_dry_soil(canopy_snow):
+    """Soil at its dry floor, no rain, no snow: the store on the leaves alone pays the
+    evaporation, in column water and in the reported vapour."""
+    from legoesm.land.canopy.interception import InterceptionConfig
+    cfg = _cfg(canopy_snow)._replace(
+        interception=InterceptionConfig(),
+        canopy_snow=CanopySnowConfig(relative_width=0.0) if canopy_snow else None)
+    st = init_multilayer_land_state(
+        _N, cfg, T_init=285.0, theta_init=dry_floor(cfg.hydraulics)[1])
+    st = st._replace(W_canopy=jnp.asarray([0.1, 0.02, 0.0]))
+    f, dt = _forcing((290.0,) * _N), 1800.0
+    f = f._replace(precip_total=jnp.zeros(_N), precip_snow=jnp.zeros(_N))
+    s2, r, _, so = step_multilayer_land_with_diagnostics(
+        st, f, cfg, 1.0, dt, lat=jnp.full(_N, 1.1), land_params=_params())
+    L_v = np.asarray(latent_heat_vaporization(st.T_soil[:, 0]))
+    lost = np.asarray(st.W_canopy - s2.W_canopy)
+    want = np.minimum(np.minimum(np.asarray(so.LE_wet_canopy), np.asarray(so.lhflx)) / L_v * dt,
+                      np.asarray(st.W_canopy))
+    print("lost", lost, "want", want, "demand", np.asarray(so.lhflx) / L_v * dt)
+    assert want[0] > 0.01 and want[1] > 0.005
+    np.testing.assert_allclose(lost, want, rtol=1e-3, atol=1e-12)
+    np.testing.assert_allclose(np.asarray(r.surface_mass_flux) * dt, lost, rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(r.shflx + r.lhflx),
+                               np.asarray(so.shflx + so.lhflx), rtol=1e-12, atol=1e-9)
 
 
 def test_reserved_snow_is_not_counted_in_the_root_partition(monkeypatch):

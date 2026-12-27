@@ -33,7 +33,7 @@ from legoesm.atmosphere.dynamics.neural.sfno_pe import (
 from legoesm.core.field import Field
 from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.grids.vertical import create_sigma_coordinate
-from legoesm.ml.channel_packing import PE3DChannelSpec
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 from legoesm.ml.sfno import SFNOConfig
 
 jax.config.update("jax_enable_x64", True)

@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 
 import jax
 
-from legoesm.runtime.backend import check_spectral_backend, get_backend
+from legoesm.core.backend import check_spectral_backend, get_backend
 
 
 class MetalConfig(NamedTuple):
@@ -93,7 +93,7 @@ def place_spectral_grid(grid, *, allow_unsupported: bool = False) -> SpectralDev
     On the Apple GPU (``mps``) the grid is transferred to CPU (MLX lacks
     fp64/complex128) and the returned flags let the model run its transforms
     there; on every other backend the grid is returned untouched after
-    :func:`legoesm.runtime.backend.check_spectral_backend` verifies fp64
+    :func:`legoesm.core.backend.check_spectral_backend` verifies fp64
     support (or merely warns with ``allow_unsupported=True``).
 
     Single home for the constructor block previously copy-pasted across the

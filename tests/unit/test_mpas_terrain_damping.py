@@ -27,19 +27,41 @@ from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
 )
 from legoesm.core.field import Field
 from legoesm.core.flux_limiters import fct_in_out_sums
-from legoesm.core.operators_voronoi import divergence_cell_3d
+from legoesm.core.operators_voronoi import (
+    divergence_cell_3d,
+    edge_normal_velocity_from_streamfunction,
+    mpas_advection_coefficients,
+)
 from legoesm.core.state import MPASHydrostaticState
-from legoesm.grids.vertical import make_cam6_l32_levels, pressure_from_hybrid
+from legoesm.grids.vertical import (
+    as83_layer_exner,
+    dp_from_hybrid,
+    make_cam6_l32_levels,
+    pressure_from_hybrid,
+)
 from legoesm.grids.voronoi import create_voronoi_mesh
 
 MESH = create_voronoi_mesh(2, lloyd_iterations=5)
 DT = 300.0
 C1, C2 = MESH.cellsOnEdge[0], MESH.cellsOnEdge[1]
+COEFS = mpas_advection_coefficients(MESH)      # "flux_fct3": MPAS-A's third-order edge value
 
 
-def _her_fct(q, u_edge, dp, dp_edge, mesh, dt):
+def _third_order_edge_value(q, u_edge, coef):
+    """MPAS-A's edge value by its own loop (atm_advance_scalars: sum over
+    advCellsForEdge of (adv_coefs + sign(u) coef_3rd_order adv_coefs_3rd) q)."""
+    cells, c4, c3 = (np.asarray(x) for x in COEFS)
+    q, u, out = np.asarray(q), np.asarray(u_edge), np.zeros((MESH.nEdges,) + q.shape[1:])
+    for e in range(MESH.nEdges):
+        for j in range(cells.shape[0]):
+            w = c4[j, e] + np.sign(u[e]) * coef * c3[j, e]
+            out[e] += w[:, None] * q[cells[j, e]]
+    return jnp.asarray(out)
+
+
+def _her_fct(q, u_edge, dp, dp_edge, mesh, dt, q_high=None):
     """Reference: the fork's ``tracer_horizontal_flux_fct`` (e0226a4a8b),
-    verbatim but for the helper inlined."""
+    verbatim but for the helper inlined; ``q_high``: another high-order edge value."""
     def cell_net_outflow(flux_edge):
         eoc = mesh.edgesOnCell
         sign = jnp.where(eoc >= 0, mesh.edgeSignOnCell, 0).astype(flux_edge.dtype)
@@ -51,7 +73,7 @@ def _her_fct(q, u_edge, dp, dp_edge, mesh, dt):
     Fm = (u_edge * dp_edge * mesh.dvEdge[:, None])[..., None]
     q1, q2 = q[c1], q[c2]
     F_low = Fm * jnp.where(Fm >= 0, q1, q2)
-    F_high = Fm * (0.5 * (q1 + q2))
+    F_high = Fm * (0.5 * (q1 + q2) if q_high is None else q_high)
     divFm = cell_net_outflow(Fm)
     q_td = q + dt * (q * divFm - cell_net_outflow(F_low)) / m
     coc = mesh.cellsOnCell
@@ -96,9 +118,12 @@ def _fct_case(seed, nlev=4, ntr=2, band=False, rest=False):
     return q, u, dp, 0.5 * (dp[C1] + dp[C2])
 
 
-def _fct(case, width=1.0e-4, upwind=1.0e-3):
+def _fct(case, width=1.0e-4, upwind=1.0e-3, coefs=None, coef3=1.0):
     q, u, dp, dpe = case
-    return tracer_horizontal_flux_fct(q, u, dp, dpe, MESH, DT, width, upwind)
+    return tracer_horizontal_flux_fct(q, u, dp, dpe, MESH, DT, width, upwind, coefs, coef3)
+
+
+ORDERS = pytest.mark.parametrize("coefs", [None, COEFS], ids=["flux_fct", "flux_fct3"])
 
 
 # Measured relative gap max|dq(default) - dq(hard)| / max|dq(hard)| per case
@@ -115,18 +140,23 @@ _FCT_GAPS = {"r0": 0.0017496232018240348, "r1": 2.015681466366885e-05,
 # all from the smooth upwind: the smooth limiter with the hard upwind gives 0.0
 _FCT_UNDERSHOOT = {"r0": -8.097241276928989e-19, "r1": -5.697561895741597e-19,
                    "b2": -1.9647838550013313e-08, "b3": -2.0417052776945792e-08}
+# the same with the third-order edge value, coefficient 1.0 (2026-12-26)
+_FCT3_GAPS = {"r0": 0.0015702709572912995, "r1": 8.97992367457259e-06,
+              "b2": 0.0020500164135332202, "b3": 0.0014144309088295096}
+_FCT3_UNDERSHOOT = {"r0": -2.9876803744412385e-19, "r1": -4.094474042177704e-19,
+                    "b2": -1.9647838550013386e-08, "b3": -1.1744365353181686e-08}
 
 
-def _rel_gap(name):
+def _rel_gap(name, coefs=None):
     case = _fct_case(**_CASES[name])
-    hard = _fct(case, 0.0, 0.0)
-    return float(jnp.max(jnp.abs(_fct(case) - hard)) / jnp.max(jnp.abs(hard)))
+    hard = _fct(case, 0.0, 0.0, coefs)
+    return float(jnp.max(jnp.abs(_fct(case, coefs=coefs) - hard)) / jnp.max(jnp.abs(hard)))
 
 
-def _undershoot(name):
+def _undershoot(name, coefs=None):
     case = _fct_case(**_CASES[name])
     q = case[0]
-    return float((q + DT * _fct(case)).min() / q.max())
+    return float((q + DT * _fct(case, coefs=coefs)).min() / q.max())
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
@@ -139,14 +169,58 @@ def test_fct_hard_limit_matches_the_fork(seed):
     np.testing.assert_allclose(ours, ref, rtol=1e-10, atol=1e-12 * float(jnp.max(jnp.abs(ref))))
 
 
+@pytest.mark.parametrize("coef3", [1.0, 0.25])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_fct3_hard_limit_is_the_fork_limiter_on_mpas_edge_values(seed, coef3):
+    q, u, dp, dpe = case = _fct_case(seed, band=seed == 2)
+    ours = _fct(case, 0.0, 0.0, COEFS, coef3)
+    ref = _her_fct(q, u, dp, dpe, MESH, DT, _third_order_edge_value(q, u, coef3))
+    np.testing.assert_allclose(ours, ref, rtol=1e-10, atol=1e-12 * float(jnp.max(jnp.abs(ref))))
+    # non-vacuous: neither the second-order form nor the other coefficient
+    for other in (_fct(case, 0.0, 0.0), _fct(case, 0.0, 0.0, COEFS, 0.5)):
+        assert float(jnp.max(jnp.abs(other - ref))) > 1e-3 * float(jnp.max(jnp.abs(ref)))
+
+
 @pytest.mark.parametrize("name", list(_CASES))
 def test_fct_default_gap_per_case(name):
-    assert _rel_gap(name) == pytest.approx(_FCT_GAPS[name], rel=1e-6, abs=1e-12)
-    assert _undershoot(name) == pytest.approx(_FCT_UNDERSHOOT[name], rel=1e-6, abs=1e-12)
+    for coefs, gaps, under in ((None, _FCT_GAPS, _FCT_UNDERSHOOT),
+                               (COEFS, _FCT3_GAPS, _FCT3_UNDERSHOOT)):
+        assert _rel_gap(name, coefs) == pytest.approx(gaps[name], rel=1e-6, abs=1e-12)
+        assert _undershoot(name, coefs) == pytest.approx(under[name], rel=1e-6, abs=1e-12)
 
 
+def test_fct3_carries_a_short_wave_at_nearly_the_wind_speed():
+    """A wave five cells long on the equator in a uniform rotation, two days: the
+    third-order value moves it at more than 0.92 of the wind speed, the second-order
+    one at less than 0.88."""
+    mesh = create_voronoi_mesh(4, lloyd_iterations=5)
+    lat, lon, U, l = np.asarray(mesh.latCell), np.asarray(mesh.lonCell), 15.0, 17  # noqa: E741
+    a = float(mesh.radius)
+    u = edge_normal_velocity_from_streamfunction(
+        jnp.asarray(-a * U * np.sin(np.asarray(mesh.latVertex)))[:, None], mesh)
+    dp, dpe = jnp.ones((mesh.nCells, 1)), jnp.ones((mesh.nEdges, 1))
+    q0 = jnp.asarray(1.0 + 0.3 * np.cos(lat) ** l * np.cos(l * lon))[:, None, None]
+    weight = np.asarray(mesh.areaCell) * np.cos(lat) ** l * np.exp(-1j * l * lon)
+    dt, n = 1800.0, 96
+
+    def speed(coefs):
+        def f(q):
+            return q + dt * tracer_horizontal_flux_fct(q, u, dp, dpe, mesh, dt, adv_coefs=coefs)
+
+        def step(q, _):                                      # SSP-RK3
+            q = q / 3 + 2 / 3 * f(0.75 * q + 0.25 * f(f(q)))
+            return q, q[:, 0, 0]
+        qs = np.asarray(jax.lax.scan(step, q0, None, length=n)[1])
+        c = np.concatenate([[(weight * np.asarray(q0)[:, 0, 0]).sum()], qs @ weight])
+        return -np.unwrap(np.angle(c))[-1] / (l * U * n * dt / a) + np.angle(c[0]) / (l * U * n * dt / a)
+
+    second, third = speed(None), speed(mpas_advection_coefficients(mesh))
+    assert second < 0.88 < 0.92 < third < 1.02, (second, third)
+
+
+@ORDERS
 @pytest.mark.parametrize("kw", [dict(seed=3, band=True), dict(seed=4, rest=True)])
-def test_fct_gradient_at_the_default(kw):
+def test_fct_gradient_at_the_default(kw, coefs):
     q, u, dp, dpe = _fct_case(nlev=2, ntr=1, **kw)
     # strictly positive: at an exactly zero operand the relative bands vanish
     # and the switch is the hard one (KNOWN DIFFERENCE in the docstring)
@@ -154,7 +228,8 @@ def test_fct_gradient_at_the_default(kw):
     r = jnp.asarray(np.random.default_rng(9).standard_normal(q.shape))
 
     def f(q, v, width=1.0e-4, upwind=1.0e-3):   # v = u / 1e4: a 1e-6 m/s step at eps 1e-10
-        return jnp.sum(r * tracer_horizontal_flux_fct(q, 1e4 * v, dp, dpe, MESH, DT, width, upwind))
+        return jnp.sum(r * tracer_horizontal_flux_fct(q, 1e4 * v, dp, dpe, MESH, DT, width, upwind,
+                                                      coefs))
 
     u = u / 1e4
 
@@ -175,17 +250,18 @@ def test_fct_gradient_at_the_default(kw):
                         eps=1e-13, atol=1e-6, rtol=1e-4)
 
 
-def test_fct_plateau_does_not_creep_at_the_default():
+@ORDERS
+def test_fct_plateau_does_not_creep_at_the_default(coefs):
     """A 0/1 field under a rotational wind, 200 forward-Euler steps at the
     default widths: stays <= 1 (the smooth bounds are taken inside the hard
     interval; with the outside max_rel/min_rel it reached 1.0081, measured)."""
-    from legoesm.core.operators_voronoi import edge_normal_velocity_from_streamfunction
     nl = 4
     psi = 2e7 * jax.random.normal(jax.random.PRNGKey(0), (MESH.nVertices,))
     u = edge_normal_velocity_from_streamfunction(psi[:, None] * jnp.ones(nl), MESH)
     q = jnp.where(jax.random.uniform(jax.random.PRNGKey(5), (MESH.nCells, nl, 1)) > 0.5, 1.0, 0.0)
     dp, dpe = 2.5e4 * jnp.ones((MESH.nCells, nl)), 2.5e4 * jnp.ones((MESH.nEdges, nl))
-    step = jax.jit(lambda qq: qq + DT * tracer_horizontal_flux_fct(qq, u, dp, dpe, MESH, DT))
+    step = jax.jit(lambda qq: qq + DT * tracer_horizontal_flux_fct(qq, u, dp, dpe, MESH, DT,
+                                                                   adv_coefs=coefs))
     for _ in range(200):
         q = step(q)
     assert float(q.max()) <= 1.0 + 1e-12
@@ -281,22 +357,24 @@ def test_fct_smooth_limiter_only_limits_more():
         assert float((q + DT * _fct(case, 1.0e-4, 0.0)).min()) >= -1e-15 * float(q.max())
 
 
-def test_fct_uniform_stays_uniform_and_mass_closes():
+@ORDERS
+def test_fct_uniform_stays_uniform_and_mass_closes(coefs):
     q, u, dp, dpe = case = _fct_case(4, band=True)
     one = jnp.full_like(q, 3.0e-3)
-    assert float(jnp.abs(_fct((one, u, dp, dpe))).max()) < 1e-18
-    dq = _fct(case)
+    assert float(jnp.abs(_fct((one, u, dp, dpe), coefs=coefs)).max()) < 1e-18
+    dq = _fct(case, coefs=coefs)
     div_fm = divergence_cell_3d(u * dpe, MESH)[..., None]
     # d(q dp)/dt = dp dq/dt + q d(dp)/dt, d(dp)/dt = -div(u dp_e): sums to 0
     total = jnp.sum(MESH.areaCell[:, None, None] * (dp[..., None] * dq - q * div_fm), axis=0)
     scale = jnp.sum(MESH.areaCell[:, None, None] * jnp.abs(dp[..., None] * dq), axis=0)
     assert float(jnp.max(jnp.abs(total) / scale)) < 1e-12
-    assert float(jnp.abs(_fct((q, 0.0 * u, dp, dpe))).max()) == 0.0   # no flux at rest
+    assert float(jnp.abs(_fct((q, 0.0 * u, dp, dpe), coefs=coefs)).max()) == 0.0   # at rest
 
 
-def test_fct_hard_limit_keeps_the_low_order_bounds():
+@ORDERS
+def test_fct_hard_limit_keeps_the_low_order_bounds(coefs):
     q, u, dp, dpe = case = _fct_case(5)
-    q_new = q + DT * _fct(case, 0.0, 0.0)
+    q_new = q + DT * _fct(case, 0.0, 0.0, coefs)
     assert float(q_new.min()) >= -1e-15 and float(q_new.max()) <= float(q.max()) + 1e-15
     # non-vacuous: the unlimited centred flux form undershoots on this case
     fm = u * dpe
@@ -308,8 +386,9 @@ def test_fct_hard_limit_keeps_the_low_order_bounds():
     assert float(centred.min()) < -1e-12
 
 
+@pytest.mark.parametrize("third", [False, True], ids=["flux_fct", "flux_fct3"])
 @pytest.mark.parametrize("depth,match", [(3, True), (2, False)])
-def test_fct_partition_parity_needs_two_complete_rings(depth, match):
+def test_fct_partition_parity_needs_two_complete_rings(depth, match, third):
     from legoesm.parallel.voronoi_mpi import make_voronoi_partition_layout
     # the outer ring's (wrong) low-order update reaches an owned cell through
     # a neighbour's bounds.  Since the bounds are taken from inside the hard
@@ -320,24 +399,41 @@ def test_fct_partition_parity_needs_two_complete_rings(depth, match):
     # 7.0e-4 of the largest tendency, seeds 0-3)
     case = _fct_case(1, band=True)
     q, u, dp, dpe = case
-    glob = _fct(case)
+    glob = _fct(case, coefs=COEFS if third else None)
     worst = 0.0
     for rank in range(16):
         lay = make_voronoi_partition_layout(MESH, rank, 16, halo_depth=depth)
         lc, le = np.asarray(lay.partition.local_cells), np.asarray(lay.partition.local_edges)
-        loc = tracer_horizontal_flux_fct(q[lc], u[le], dp[lc], dpe[le], lay.local_mesh, DT)
+        # a rank builds its stencil on its own cells; the outermost edges lack some
+        coefs = mpas_advection_coefficients(lay.local_mesh, partial=True) if third else None
+        loc = tracer_horizontal_flux_fct(q[lc], u[le], dp[lc], dpe[le], lay.local_mesh, DT,
+                                         adv_coefs=coefs)
         own = np.asarray(lay.owned_mask_cells)
         worst = max(worst, float(jnp.abs(loc[own] - glob[lc][own]).max()))
     scale = float(jnp.abs(glob).max())
     assert (worst <= 1e-12 * scale) == match, worst / scale
 
 
-def test_fct_jitted_model_step():
+def test_advection_coefficients_of_an_open_mesh():
+    from legoesm.parallel.voronoi_mpi import make_voronoi_partition_layout
+    lay = make_voronoi_partition_layout(MESH, 0, 16, halo_depth=3)
+    with pytest.raises(ValueError, match="stencil leaves the mesh"):
+        mpas_advection_coefficients(lay.local_mesh)
+    c4 = np.asarray(mpas_advection_coefficients(lay.local_mesh, partial=True).adv_coefs)
+    np.testing.assert_allclose(c4.sum(axis=0), 1.0, atol=1e-12)   # constants stay constant
+
+
+@pytest.mark.parametrize("scheme", ["flux_fct", "flux_fct3"])
+def test_fct_jitted_model_step(scheme):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationModel
-    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", tracer_horizontal_scheme="flux_fct")
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", tracer_horizontal_scheme=scheme)
     model = MPASPrimitiveEquationModel(MESH, SIGMA, cfg)
+    assert (model._adv_coefs is None) == (scheme == "flux_fct")
     st = model.step(_state(), dt=DT)
     assert bool(jnp.all(jnp.isfinite(st.tracers["q_v"].data)))
+    # the model's own stencil and the one built inside the free function agree
+    a, b = model.tendencies(_state(), dt=DT), _tend(cfg)
+    assert jnp.array_equal(a.tracer_tendencies["q_v"].data, b.tracer_tendencies["q_v"].data)
 
 
 def test_fct_refuses_nonpositive_dt():
@@ -384,13 +480,92 @@ def _tend(cfg, state=None, dt=DT):
 
 def test_flux_fct_reaches_the_tracers_only():
     base = MPASPrimitiveEquationConfig(vertical_form="as83")
-    a, b = _tend(base), _tend(base._replace(tracer_horizontal_scheme="flux_fct"))
-    assert jnp.array_equal(a.dT_dt.data, b.dT_dt.data)
-    assert not jnp.allclose(a.tracer_tendencies["q_v"].data, b.tracer_tendencies["q_v"].data)
-    with pytest.raises(ValueError, match="dt > 0"):
-        _tend(base._replace(tracer_horizontal_scheme="flux_fct"), dt=0.0)
+    seen = [_tend(base)]
+    for kw in (dict(tracer_horizontal_scheme="flux_fct"),
+               dict(tracer_horizontal_scheme="flux_fct3"),
+               dict(tracer_horizontal_scheme="flux_fct3", tracer_coef_3rd_order=0.25)):
+        b = _tend(base._replace(**kw))
+        for f in ("du_dt", "dT_dt", "dp_s_dt"):
+            assert jnp.array_equal(getattr(seen[0], f).data, getattr(b, f).data)
+        for a in seen:
+            assert not jnp.allclose(a.tracer_tendencies["q_v"].data, b.tracer_tendencies["q_v"].data)
+        seen.append(b)
+        with pytest.raises(ValueError, match="dt > 0"):
+            _tend(base._replace(**kw), dt=0.0)
     with pytest.raises(ValueError, match="tracer_horizontal_scheme"):
         _tend(base._replace(tracer_horizontal_scheme="fct"))
+
+
+def _theta3(width):
+    return MPASPrimitiveEquationConfig(vertical_form="as83", theta_horizontal_scheme="mpas3",
+                                       fct_upwind_width_ms=width)
+
+
+def test_third_order_theta_replaces_only_the_sideways_heat_flux():
+    """dT/dt changes by -pi div(u dp_e (theta_3 - theta_centred)) / dp with MPAS-A's edge
+    value (own loop, hard wind sign), nothing else moves, and the mass of theta in every
+    layer closes."""
+    s, base = _state(), MPASPrimitiveEquationConfig(vertical_form="as83")
+    a, b = _tend(base), _tend(_theta3(0.0))
+    for f in ("du_dt", "dp_s_dt"):
+        assert jnp.array_equal(getattr(a, f).data, getattr(b, f).data)
+    assert jnp.array_equal(a.tracer_tendencies["q_v"].data, b.tracer_tendencies["q_v"].data)
+    pi, dp, u = as83_layer_exner(SIGMA, s.p_s.data)[1], dp_from_hybrid(SIGMA, s.p_s.data), s.u.data
+    th = s.T.data / pi
+    d = _third_order_edge_value(th[..., None], u, 1.0)[..., 0] - 0.5 * (th[C1] + th[C2])
+    want = -pi * divergence_cell_3d(u * 0.5 * (dp[C1] + dp[C2]) * d, MESH) / dp
+    got = b.dT_dt.data - a.dT_dt.data
+    assert float(jnp.abs(want).max()) > 1e-6
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-9 * float(jnp.abs(want).max()))
+    m = MESH.areaCell[:, None] * dp * got / pi
+    assert float(jnp.abs(m.sum(0)).max() / jnp.abs(m).sum(0).max()) < 1e-11
+
+
+def _slow_state():
+    """:func:`_state` with every wind at the smooth sign's own speed, some at rest."""
+    s, rng = _state(), np.random.default_rng(5)
+    u = 2e-4 * np.array(s.u.data)
+    u[rng.random(u.shape) < 0.05] = 0.0
+    return s._replace(u=s.u.replace(data=jnp.asarray(u)))
+
+
+def _theta3_gap():
+    """max|dT(smooth wind sign) - dT(hard)| over max|dT(hard) - dT(centred)|."""
+    hard, smooth, centred = (_tend(c, _slow_state()).dT_dt.data for c in (
+        _theta3(0.0), _theta3(1.0e-3), MPASPrimitiveEquationConfig(vertical_form="as83")))
+    return float(jnp.abs(smooth - hard).max() / jnp.abs(hard - centred).max())
+
+
+# RULE 5: the gap at the default width where the winds are ~1e-3 m/s (at 1 m/s it is 0)
+_THETA3_GAP = 0.11799330276438633
+
+
+def test_third_order_theta_default_gap_and_gradient():
+    assert _theta3_gap() == pytest.approx(_THETA3_GAP, rel=1e-5)
+    s = _slow_state()
+    r = jnp.asarray(np.random.default_rng(6).standard_normal(s.T.data.shape))
+
+    centred = MPASPrimitiveEquationConfig(vertical_form="as83")
+
+    def f(T, v):                               # the option's own part of dT/dt
+        st = s._replace(T=s.T.replace(data=1e2 * T), u=s.u.replace(data=1e-3 * v))
+        return 1e7 * jnp.sum(r * (_tend(_theta3(1.0e-3), st).dT_dt.data
+                                  - _tend(centred, st).dT_dt.data))
+
+    check_grads(f, (s.T.data / 1e2, s.u.data / 1e-3), order=1, modes=("fwd", "rev"),
+                eps=1e-5, rtol=1e-5)
+
+
+def test_third_order_theta_refusals():
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationModel
+    for match, kw, form in (("wired into the as83", {}, "sb81_theta"),
+                            ("silently inert", {}, "legacy"),
+                            ("unknown theta_horizontal_scheme", dict(theta_horizontal_scheme="x"), "as83")):
+        cfg = _theta3(1.0e-3)._replace(vertical_form=form, **kw)
+        with pytest.raises(ValueError, match=match):
+            mpas_pe_tendencies(_state(), MESH, SIGMA, cfg, dt=DT)
+    with pytest.raises(ValueError, match="requires energy_fixer=True"):
+        MPASPrimitiveEquationModel(MESH, SIGMA, _theta3(1.0e-3))
 
 
 def test_kh_on_pressure_surfaces_removes_the_terrain_diffusion():

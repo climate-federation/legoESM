@@ -108,7 +108,7 @@ def _sh_gemm_enabled() -> bool:
     val = os.environ.get("LEGOESM_SH_GEMM")
     if val is not None:
         return val.strip().lower() not in ("0", "", "false", "no", "off")
-    from legoesm.runtime.backend import get_backend
+    from legoesm.core.backend import get_backend
     return get_backend() in ("gpu", "cuda", "rocm", "tpu")
 
 
@@ -512,7 +512,7 @@ def create_gaussian_grid(
             legoesm_config.get("atmosphere.spectral.allow_unsupported", False)
         )
 
-    from legoesm.runtime.backend import check_spectral_backend, get_backend
+    from legoesm.core.backend import check_spectral_backend, get_backend
     backend = get_backend()
 
     # On the Apple GPU (mps) backend we can still run spectral dynamics by

@@ -81,7 +81,7 @@ from legoesm.grids.gaussian import (
 )
 from legoesm.grids.vertical import SigmaCoordinate, create_sigma_coordinate
 from legoesm.ml.sfno import SFNO, SFNOConfig
-from legoesm.ml.channel_packing import PE3DChannelSpec, pack_pe_state, unpack_pe_output
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec, pack_pe_state, unpack_pe_output
 from legoesm.training.era5_to_state import (
     TrainingERA5Config,
     era5_to_spectral_carry,
@@ -4685,7 +4685,7 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
     """Per-channel Z-score stats for the sfno_full emulator, in EMULATOR order.
 
     The emulator normalises the packed PE channel tensor produced by
-    :func:`legoesm.ml.channel_packing.pack_pe_state` (layout
+    :func:`legoesm.atmosphere.dynamics.neural.channel_packing.pack_pe_state` (layout
     ``[u(nlev), v(nlev), T(nlev), q(nlev), lnps, phis]``), whose channels span
     ~8 orders of magnitude (surface pressure ~1e5 Pa vs specific humidity
     ~1e-3).  Training on the RAW tensor makes the network output explode

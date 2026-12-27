@@ -25,15 +25,13 @@ from legoesm.core.operators_voronoi import (
 )
 from legoesm.core.precision import cast_pytree, resolve_dtype
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
-from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.grids.mpas_fill import fill_land_cells_mpas
+from legoesm.grids.voronoi import VoronoiMesh, compute_upup_cells
 from legoesm.ocean import tracer_remainder
 from legoesm.ocean.conservation_mpas import mpas_ocean_conservation_fixer
 from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
-from legoesm.ocean.dynamics.advection_mpas import (
-    compute_upup_cells,
-    tvd_tracer_to_edges,
-)
+from legoesm.ocean.dynamics.advection_mpas import tvd_tracer_to_edges
 from legoesm.ocean.dynamics.barotropic_implicit_mpas import (
     barotropic_implicit_mpas,
 )
@@ -41,7 +39,6 @@ from legoesm.ocean.dynamics.barotropic_mpas import (
     barotropic_substeps_mpas,
     reconcile_3d_velocity,
 )
-from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
 from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
     compute_max_level_edge_bot,
     min_cell_to_edge,

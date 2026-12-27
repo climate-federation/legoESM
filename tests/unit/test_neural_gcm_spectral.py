@@ -23,7 +23,7 @@ from legoesm.driver.compiled_segments import pack_carry
 from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.ml.sfno import SFNO, SFNOConfig
-from legoesm.ml.channel_packing import PE3DChannelSpec
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 
 jax.config.update("jax_enable_x64", True)
 
@@ -171,7 +171,7 @@ class TestSFNOSpectralPhysics:
         from legoesm.training.neural_gcm_spectral import (
             make_sfno_spectral_physics,
         )
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
         from legoesm.ml.sfno import SFNO, SFNOConfig
         spec = PE3DChannelSpec(nlev=NLEV)
         legacy = SFNO(

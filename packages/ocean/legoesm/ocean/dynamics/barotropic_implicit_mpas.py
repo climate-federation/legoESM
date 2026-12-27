@@ -88,7 +88,7 @@ from legoesm.core.operators_voronoi import (
 from legoesm.ocean.dynamics.eta_floor import (
     clamp_and_redistribute as _clamp_redistribute,
 )
-from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+from legoesm.grids.mpas_fill import fill_land_cells_mpas
 from legoesm.ocean.dynamics.mpas_partial_cell_helpers import min_cell_to_edge
 from legoesm.ocean.vertical import OceanPartialCellCoordinate
 

@@ -41,16 +41,20 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.core.nonlinear import make_implicit_newton_solver
+from legoesm.core.smooth import max_rel, min_rel
 from legoesm.land.canopy.config import (
     RH_CAP_WIDTH_MAX, VALID_LE_MODULES, ZETA_CAP_WIDTH_MAX, CanopyConfig)
 from legoesm.land.canopy.energy_balance import (
     canopy_air_update,
     canopy_met_variables,
+    capped_relative_humidity,
+    compute_gs_and_ci,
     leaf_energy_balance_bt,
     leaf_energy_balance_pm,
     saturation_specific_humidity,
     soil_energy_balance_bt,
 )
+from legoesm.land.canopy.interception import MIN_REL_INACTIVE_BELOW
 from legoesm.land.canopy.photosynthesis import photosynthesis
 from legoesm.land.canopy.radiative_transfer import canopy_longwave_rt
 from legoesm.land.canopy.stability import (
@@ -59,6 +63,7 @@ from legoesm.land.canopy.stability import (
     compute_boundary_layer_resistance,
     monin_obukhov_stability,
 )
+from legoesm.thermo import saturation_vapor_pressure_aerk
 
 # --- Sunlit-leaf degeneracy anchor smoother (numerics; see solver notes) ---
 # tanh blend Tf_Sun -> Tf_Sh as the sunlit fraction shrinks; centred at
@@ -214,6 +219,15 @@ class CanopyForcingBundle(NamedTuple):
     # snow the driver passes the snow-weighted (1-w) L_v + w L_s (#1875); leaves
     # keep ``lam``.
     lam_soil: jax.Array | None = None
+    # ``fwet`` per unit of store supply rate [m2 s kg-1] (fwet dt / W, finite at
+    # an empty store): times the evaporation of a fully wet canopy it is the
+    # share of the store the wet leaves ask for this step, which
+    # ``_store_limited_fwet`` holds at 1.  None = no limit (no store).
+    fwet_per_supply: jax.Array | None = None
+    # Leaves' share [-] of the canopy area ``LAI`` when that counts stems too
+    # (CanopyConfig.stems_in_canopy; ``Rb`` is then that of leaves and stems);
+    # None = the canopy is all leaves.
+    leaf_share: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +241,63 @@ def condensate_latent_heat(b: CanopyForcingBundle) -> jax.Array:
     return b.lam if b.lam_soil is None else b.lam_soil
 
 
+def _stomatal_humidity(stomatal_model, e_c, RH_c, Tf, rh_cap_width):
+    """Relative humidity handed to the stomata: the canopy air's, or, for CLM's form,
+    the canopy air's vapour pressure over saturation at the leaf's temperature."""
+    if stomatal_model != "ball_berry_clm":
+        return RH_c
+    return capped_relative_humidity(e_c, saturation_vapor_pressure_aerk(Tf), rh_cap_width)
+
+
+def _co2_row_factor(Ci, Ci_new, Ca):
+    """Factor of the leaf-CO2 rows for ``"ball_berry_clm"``.  A trial uptake can ask
+    for more CO2 than the air holds and send ``Ci_new = Ca - drop`` far below zero;
+    times ``Ci / (Ci + drop)`` the row stays within ``Ca``.  The factor is positive,
+    so every root is that of the row itself."""
+    c = jnp.maximum(Ci, 1e-3)   # coeff-ok: photosynthesis' own guard on the leaf CO2
+    return c / (c + Ca - Ci_new)
+
+
+def _store_limited_fwet(b, q_f_Sun, q_f_Sh, q_c, Rb_Sun, Rb_Sh, width):
+    """Wetted fraction whose evaporation over the step fits in the store.
+
+    CLM5 CanopyFluxesMod limits the canopy conductance inside its leaf solve so
+    that ``qflx_evap_veg <= qflx_tran_veg + h2ocan/dt``; same bound here, on the
+    wet share alone.  ``asked`` is demand / store, the demand being that of the
+    leaves that evaporate: dew on the other leaf class must not offset it, or
+    the evaporating one could take more than the store.  (``apply_le_cap`` only
+    shrinks each leaf's flux and keeps its sign, so the bound survives it.)  The
+    returned fraction is ``fwet * min(asked, 1) / asked``.  Written as a ratio,
+    not as ``min(demand, store)``: at an empty store both of those are 0 and
+    the derivative would pick the demand, which grows without bound over a dry
+    spell.  Positive = evaporation (leaf to air).
+
+    KNOWN DIFFERENCE vs CLM5 (RULE 5): the min is C1 with relative band
+    ``width``, at most ``width/4`` of the store lower at ``asked = 1``, and the
+    demand is up to ``width/4`` high while one leaf class passes through zero
+    flux; ``width = 0`` is CLM5's hard min.
+
+    The bound is exact for ``LE_module="BT"`` at any state.  Penman-Monteith's
+    flux is a second-order expansion of the same demand, so there it holds to
+    that expansion's error at a converged state only; the caller's draw is
+    capped and leaves the excess with the root zone.
+    """
+    if b.fwet_per_supply is None:
+        return b.fwet
+    if width is None:
+        raise ValueError("a leaf-water store needs wet_supply_width "
+                         "(CanopyConfig.wet_supply_smoothing_width)")
+    e_sun = b.rhoa * (q_f_Sun - q_c) / jnp.maximum(Rb_Sun, 1e-9)    # kg m-2 s-1
+    e_sh = b.rhoa * (q_f_Sh - q_c) / jnp.maximum(Rb_Sh, 1e-9)
+    # max(a + b, a, b) = the sum of the positive ones, unless both are negative
+    # (then nothing evaporates and the limit is off).
+    e_pot = max_rel(max_rel(e_sun + e_sh, e_sun, width), e_sh, width)
+    asked = b.fwet_per_supply * e_pot
+    near = asked > MIN_REL_INACTIVE_BELOW
+    a = jnp.where(near, asked, 1.0)
+    return b.fwet * jnp.where(near, min_rel(a, 1.0, width) / a, 1.0)
+
+
 def _canopy_residual(
     x: jax.Array,
     bundle: CanopyForcingBundle,
@@ -237,6 +308,7 @@ def _canopy_residual(
     rh_cap_width: float,
     zeta_cap_width: float,
     most_n_iters: int,
+    wet_supply_width: float | None = None,
 ) -> jax.Array:
     """Compute the residual vector F(x) for the FULLY_COUPLED canopy closure.
 
@@ -296,31 +368,40 @@ def _canopy_residual(
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
         b.Ps, Tc, q_c, rh_cap_width)
 
+    RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
+                     for T in (Tf_Sun, Tf_Sh))
+
     # ---- Leaf energy balance ----
+    q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
+    q_f_Sh  = saturation_specific_humidity(Tf_Sh,  b.Ps)
+    fwet = _store_limited_fwet(
+        b, q_f_Sun, q_f_Sh, q_c, Rb_Sun, Rb_Sh, wet_supply_width)
     if LE_module == "BT":
-        q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
-        q_f_Sh  = saturation_specific_humidity(Tf_Sh,  b.Ps)
         _, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, Ci_Sun_new = leaf_energy_balance_bt(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
-            Tc, q_f_Sun, q_c, RH_c, VPD_c,
+            Tc, q_f_Sun, q_c, RH_Sun, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
         _, LE_Sh, H_Sh, Tf_Sh_new, gs_Sh, Ci_Sh_new = leaf_energy_balance_bt(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
-            Tc, q_f_Sh, q_c, RH_c, VPD_c,
+            Tc, q_f_Sh, q_c, RH_Sh, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
     else:  # PM
         _, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, Ci_Sun_new = leaf_energy_balance_pm(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
-            Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
+            Tc, VPD_c, RH_Sun, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
         _, LE_Sh, H_Sh, Tf_Sh_new, gs_Sh, Ci_Sh_new = leaf_energy_balance_pm(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
-            Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
+            Tc, VPD_c, RH_Sh, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
 
     # ---- Soil energy balance (prescribed Ts; G diagnosed as residual) ----
     q_s = saturation_specific_humidity(Ts, b.Ps)
@@ -347,7 +428,7 @@ def _canopy_residual(
         rah_above, raw_above,
         rah_below, raw_soil_evap,
         b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
-        fwet=b.fwet)
+        fwet=fwet)
 
     # ---- Sunlit-leaf anchor when fSun is too small for two-leaf split ----
     # When ``fSun`` is small, ``Rb_Sun = rb / (LAI · fSun)`` is large, the
@@ -375,12 +456,16 @@ def _canopy_residual(
                   + (1.0 - anchor_weight) * (Tf_Sun - Tf_Sun_new))
     res_Ci_Sun = (anchor_weight * (Ci_Sun - Ci_Sh)
                   + (1.0 - anchor_weight) * (Ci_Sun - Ci_Sun_new))
+    res_Ci_Sh = Ci_Sh - Ci_Sh_new
+    if stomatal_model == "ball_berry_clm":
+        res_Ci_Sun = res_Ci_Sun * _co2_row_factor(Ci_Sun, Ci_Sun_new, b.Ca)
+        res_Ci_Sh = res_Ci_Sh * _co2_row_factor(Ci_Sh, Ci_Sh_new, b.Ca)
 
     diff = jnp.array([
         res_Tf_Sun,
         Tf_Sh  - Tf_Sh_new,
         res_Ci_Sun,
-        Ci_Sh  - Ci_Sh_new,
+        res_Ci_Sh,
         Tc     - Tc_new,
         q_c   - q_c_new,
     ])
@@ -424,6 +509,7 @@ def canopy_forward(
     rh_cap_width: float,
     zeta_cap_width: float,
     most_n_iters: int,
+    wet_supply_width: float | None = None,
 ) -> dict:
     """Evaluate the FULLY_COUPLED canopy state and return all fluxes.
 
@@ -479,46 +565,55 @@ def canopy_forward(
     # FULLY_COUPLED: leaves and soil share the canopy air space (Tc, q_c).
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
         b.Ps, Tc, q_c, rh_cap_width)
+    RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
+                     for T in (Tf_Sun, Tf_Sh))
 
+    q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
+    q_f_Sh  = saturation_specific_humidity(Tf_Sh,  b.Ps)
+    fwet = _store_limited_fwet(
+        b, q_f_Sun, q_f_Sh, q_c, Rb_Sun, Rb_Sh, wet_supply_width)
     if LE_module == "BT":
-        q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
-        q_f_Sh  = saturation_specific_humidity(Tf_Sh,  b.Ps)
         Rn_Sun, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, _ = leaf_energy_balance_bt(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
-            Tc, q_f_Sun, q_c, RH_c, VPD_c,
+            Tc, q_f_Sun, q_c, RH_Sun, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
         Rn_Sh,  LE_Sh,  H_Sh,  Tf_Sh_new, gs_Sh, _  = leaf_energy_balance_bt(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
-            Tc, q_f_Sh, q_c, RH_c, VPD_c,
+            Tc, q_f_Sh, q_c, RH_Sh, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
     else:
         Rn_Sun, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, _ = leaf_energy_balance_pm(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
-            Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
+            Tc, VPD_c, RH_Sun, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
         Rn_Sh,  LE_Sh,  H_Sh,  Tf_Sh_new, gs_Sh,  _ = leaf_energy_balance_pm(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
-            Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
+            Tc, VPD_c, RH_Sh, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
 
     # Wet-leaf evaporation (interception loss): the fwet share of each leaf's
     # latent flux, which is sourced from the canopy-water store rather than
     # transpired from the root zone.  Attribution matches the BT conductance
     # blend g_lh_eff = (1-fwet)*g_lh + fwet/Rb (exact for BT; a close proxy for
-    # PM, whose rc_eff uses the same vapour-conductance blend).  The caller
+    # PM, whose rc_eff uses the same vapour-conductance blend).  Evaporation
+    # only: dew on a leaf class stays in LE_canopy and wets no store.  The caller
     # routes ``LE_wet_canopy`` to the store and ``LE_canopy - LE_wet_canopy`` to
     # the transpiration sink.
     def _le_wet(LE, gs, Rb):
         Rb_s = jnp.maximum(Rb, 1e-9)             # guard 1/Rb (matches leaf LE)
         g_lh = gs / (gs * Rb_s + 1.0)
         g_lh_wet = 1.0 / Rb_s
-        g_lh_eff = (1.0 - b.fwet) * g_lh + b.fwet * g_lh_wet
-        return LE * jnp.where(g_lh_eff > 0.0,
-                              b.fwet * g_lh_wet / g_lh_eff, 0.0)
+        g_lh_eff = (1.0 - fwet) * g_lh + fwet * g_lh_wet
+        share = jnp.where(g_lh_eff > 0.0, fwet * g_lh_wet / g_lh_eff, 0.0)
+        return jnp.where(LE > 0.0, LE * share, 0.0)
     LE_wet_Sun = _le_wet(LE_Sun, gs_Sun, Rb_Sun)
     LE_wet_Sh = _le_wet(LE_Sh, gs_Sh, Rb_Sh)
 
@@ -540,8 +635,17 @@ def canopy_forward(
         gs_Sun, gs_Sh, Rb_Sun, Rb_Sh,
         rah_above, raw_above, rah_below, raw_soil_evap,
         b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
-        fwet=b.fwet)
+        fwet=fwet)
     condensation = b.rhoa * cond_mix
+
+    if b.leaf_share is not None:
+        # Report the leaves' stomata alone; the fluxes above used them with the rest
+        # of the leaves' boundary layer in series (_leaf_conductance).
+        gs_Sun, gs_Sh = (
+            compute_gs_and_ci(An, RH, VPD_c, b.Ca, Tf, b.Ps, b.m, b.b0,
+                               stomatal_model, Rb / b.leaf_share)[1]
+            for An, RH, Tf, Rb in ((An_Sun, RH_Sun, Tf_Sun, Rb_Sun),
+                                   (An_Sh, RH_Sh, Tf_Sh, Rb_Sh)))
 
     return dict(
         condensation=condensation, raw_above=raw_above,
@@ -595,14 +699,16 @@ def ground_heat_conductance(
             use_ta_for_photosynthesis=config.use_ta_for_photosynthesis,
             rh_cap_width=config.rh_cap_smoothing_width,
             zeta_cap_width=config.zeta_cap_smoothing_width,
-            most_n_iters=config.most_n_iters)[4:6]
+            most_n_iters=config.most_n_iters,
+            wet_supply_width=config.wet_supply_smoothing_width)[4:6]
 
     def _ground_flux(xa, ts):
         return canopy_forward(
             x.at[4:6].set(xa), bundle._replace(Ts_bc=ts),
             config.LE_module, config.stomatal_model, config.le_cap_mode,
             config.use_ta_for_photosynthesis, config.rh_cap_smoothing_width,
-            config.zeta_cap_smoothing_width, config.most_n_iters)["G"]
+            config.zeta_cap_smoothing_width, config.most_n_iters,
+            config.wet_supply_smoothing_width)["G"]
 
     xa, ts = x[4:6], bundle.Ts_bc
     J_a = jax.jacfwd(_residual, 0)(xa, ts)
@@ -675,6 +781,7 @@ def solve_canopy_closure(
         rh_cap_width=config.rh_cap_smoothing_width,
         zeta_cap_width=config.zeta_cap_smoothing_width,
         most_n_iters=config.most_n_iters,
+        wet_supply_width=config.wet_supply_smoothing_width,
         max_iters=config.max_iters,
         tol=config.tol,
     )
@@ -719,6 +826,7 @@ def solve_canopy_closure_diag(
         rh_cap_width=config.rh_cap_smoothing_width,
         zeta_cap_width=config.zeta_cap_smoothing_width,
         most_n_iters=config.most_n_iters,
+        wet_supply_width=config.wet_supply_smoothing_width,
         max_iters=config.max_iters,
         tol=config.tol,
     )
@@ -740,6 +848,7 @@ def _make_implicit_newton_solver(
     max_iters: int,
     tol: float,
     adjoint_unconverged: bool = False,
+    wet_supply_width: float | None = None,
 ):
     """Bind the shared implicit root solver to the canopy residual.
 
@@ -758,6 +867,7 @@ def _make_implicit_newton_solver(
             rh_cap_width=rh_cap_width,
             zeta_cap_width=zeta_cap_width,
             most_n_iters=most_n_iters,
+            wet_supply_width=wet_supply_width,
         )
 
     return make_implicit_newton_solver(

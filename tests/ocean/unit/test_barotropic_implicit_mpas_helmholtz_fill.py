@@ -19,7 +19,7 @@ jax.config.update("jax_enable_x64", True)
 from legoesm.core.operators_voronoi import divergence_cell, gradient_edge
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.ocean.dynamics.barotropic_implicit_mpas import _helmholtz_apply_mpas
-from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
 
 def _reference_apply_with_fill(eta_in, H_e, coeff, mesh, mask, edge_mask):

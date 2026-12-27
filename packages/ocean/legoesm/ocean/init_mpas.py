@@ -406,7 +406,7 @@ def attach_static_rho_ref_z(
 
     # Lazy imports to avoid a hard dependency from the init module on
     # the dynamics tendency stack.
-    from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+    from legoesm.grids.mpas_fill import fill_land_cells_mpas
     from legoesm.ocean.dynamics.ocean_tendency_common import (
         compute_static_rho_ref_z,
     )

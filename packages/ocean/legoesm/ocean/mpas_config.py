@@ -792,6 +792,24 @@ def resolve_barotropic_pcg_defaults(config: "MPASOceanConfig",
     return config._replace(**{k: bundle[k] for k in unset})
 
 
+def halo_depth_for_config(config) -> int:
+    """Cell-halo depth the MPAS ocean SPMD layout needs for ``config``.
+
+    The global-polynomial barotropic preconditioner ("gpoly", K terms)
+    evaluates K-1 sweeps of the one-ring Helmholtz redundantly on the halo.
+    The partition closes the nominal ``halo_depth`` rings under cellsOnEdge
+    twice (``_close_halo_under_cellsOnEdge(n_passes=2)``), so the local block
+    holds depth+2 rings and the sweeps need depth >= K-2 (measured exact at
+    K=4/6/8 with depth 2/4/6, wrong one ring shallower). K=4 fits the
+    historical 2."""
+    from legoesm.parallel.voronoi_spmd_ocean import DEFAULT_HALO_DEPTH
+    config = resolve_barotropic_pcg_defaults(config)
+    if str(getattr(config, "barotropic_implicit_pcg_precond", "")) == "gpoly":
+        return max(DEFAULT_HALO_DEPTH,
+                   int(config.barotropic_implicit_pcg_poly_sweeps) - 2)
+    return DEFAULT_HALO_DEPTH
+
+
 def resolution_scaled_k_zeta_bih(dx_mean_m: float, config: "MPASOceanConfig") -> float:
     """Biharmonic vorticity damping coefficient for a mesh of spacing ``dx_mean_m``.
 
