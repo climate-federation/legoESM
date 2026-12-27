@@ -5934,6 +5934,10 @@ def turbulence_config_for(config):
         _hc_given = [f for f in CLUBB_HOST_CHOICES
                      if getattr(config, f, None) is not None]
         _hc = {CLUBB_HOST_CHOICES[f][0]: getattr(config, f) for f in _hc_given}
+        _w = getattr(config, "clubb_rcm_supersat_rel_width", None)
+        if _w is not None and _hc.get("rcm_supersat") != "cam21":
+            raise ValueError("clubb_rcm_supersat_rel_width needs clubb_rcm_supersat='cam21'; "
+                             f"got {_hc.get('rcm_supersat')!r}.")
         if _hc:
             for f in _hc_given:
                 leaf, legal = CLUBB_HOST_CHOICES[f]
@@ -5948,6 +5952,10 @@ def turbulence_config_for(config):
                 materialize_sub_config,
             )
             tc = materialize_sub_config(tc)
+            if _w is not None:
+                from legoesm.core.smooth import validate_smoothing_width
+                validate_smoothing_width("clubb_rcm_supersat_rel_width", _w)
+                _hc["rcm_supersat_rel_width"] = float(_w)
             tc = tc._replace(clubb=tc.clubb._replace(**_hc))
         # CLUBB's two-sided cloud-liquid exchange with the host (CAM
         # clubb_intr.F90).  Same threading and the same refusal as the flag
@@ -6165,7 +6173,7 @@ def turbulence_config_for(config):
             "is in force; the override is authoritative, so set "
             "CLUBBConfig(saturation_formula=...) on it instead.")
     from legoesm.driver.config import CLUBB_HOST_CHOICES
-    _hc_set = sorted(f for f in CLUBB_HOST_CHOICES
+    _hc_set = sorted(f for f in (*CLUBB_HOST_CHOICES, "clubb_rcm_supersat_rel_width")
                      if getattr(config, f, None) is not None)
     if _hc_set:
         raise ValueError(

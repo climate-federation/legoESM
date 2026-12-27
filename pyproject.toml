@@ -402,18 +402,6 @@ markers = [
 [tool.importlinter]
 root_package = "legoesm"
 
-# === ROOT INVERSION — the highest-priority independence fix ===
-# A handful of low-level / shared modules import UP into atmosphere/ocean
-# component dynamics; because `grids.halo_latlon -> parallel.latlon_mpi`, that
-# single inversion cascades into nearly every cross-component and core→component
-# chain.  Fixing these collapses most of the graph:
-#   parallel.latlon_mpi  -> atmosphere.dynamics.primitive_eq_latlon_cgrid, ocean.state
-#   ml.channel_packing   -> atmosphere.dynamics.{spectral_pe,spectral_sw}, ocean.state
-# (a parallel/ML helper should receive grids/state as ARGS, not import components).
-# The remaining direct fixes: move the shared C-grid operators
-# (ocean.dynamics.latlon_cgrid_operators) and surface-flux/coupling bricks
-# (coupler.{bulk_flux,surface_energy,coupling_fields}) into `core`.
-
 [[tool.importlinter.contracts]]
 name = "core is the shared substrate (imports nothing above it)"
 type = "forbidden"
@@ -428,25 +416,7 @@ forbidden_modules = [
     "legoesm.runtime",
     "legoesm.training",
 ]
-# EXACT current-violation baseline (no wildcards): alerting="error" means a
-# stale entry (coupling removed) or a missed one (coupling added) BOTH fail, so
-# the list can only shrink — a true ratchet toward zero.
-unmatched_ignore_imports_alerting = "error"
-# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
-ignore_imports = [
-    # core->runtime: intentional FUNCTION-SCOPE deferred imports (CLAUDE.md) to
-    # avoid the runtime/__init__ <-> core init cycle — not a real layering break.
-    "legoesm.core -> legoesm.runtime.backend",
-    "legoesm.core.conservation -> legoesm.runtime.backend",
-    "legoesm.core.precision -> legoesm.runtime.backend",
-    # core->ocean/atmosphere is only via core->grids.halo_latlon->parallel->
-    # component (the root inversion above); baseline the core->grids hop.
-    "legoesm.core.operators_latlon -> legoesm.grids.halo_latlon",
-    "legoesm.core.operators_latlon_3d -> legoesm.grids.halo_latlon",
-    "legoesm.core.operators_fv_latlon -> legoesm.grids.halo_latlon",
-    "legoesm.core.operators_fv_latlon_3d -> legoesm.grids.halo_latlon",
-    "legoesm.grids.cubed_sphere -> legoesm.runtime.backend",
-]
+# No exceptions left (#2957): any core -> above edge fails.
 
 [[tool.importlinter.contracts]]
 name = "Earth-system components are independent of each other"
@@ -572,11 +542,6 @@ unmatched_ignore_imports_alerting = "error"
 # (voronoi_mpi type(model); io re-scope) deletes its lines here.
 # frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
-    # core->runtime: the same intentional function-scope deferred imports already
-    # baselined in contract #1 (runtime/__init__ <-> core init cycle).
-    "legoesm.core -> legoesm.runtime.backend",
-    "legoesm.core.conservation -> legoesm.runtime.backend",
-    "legoesm.core.precision -> legoesm.runtime.backend",
     # parallel.voronoi_mpi: FIXED — re-instantiates the dynamics model via
     # type(model)(local_mesh, ...) and calls .tendencies (no atmosphere import).
     # parallel.sharded_dynamics: FIXED — the shard_map tendency call now reads the

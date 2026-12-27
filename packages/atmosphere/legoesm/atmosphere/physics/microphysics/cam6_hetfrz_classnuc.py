@@ -10,8 +10,11 @@ UNCOATED interstitial ones.  Rates FRZIMM, FRZCNT, FRZDEP [cm-3 s-1] for MG2 (Mo
 ``cirrus_mixed_phase_standin="cam6_hetfrz"``, CAM6 ``use_hetfrz_classnuc = .true.``).
 
 Aerosol: legoESM has no MAM4, so the 14 constituents of :data:`HETFRZ_FIELDS` are prescribed interstitial
-mixing ratios [kg/kg, 1/kg] at the model levels, and the cloud-borne aerosol is ``cloudborne_ratio`` x
-interstitial (a stand-in: there is no cloud-borne data; HANDOFF vote 20 B5, vote 21 B14).
+mixing ratios [kg/kg, 1/kg] at the model levels.  The particles inside droplets come from the same file, in one of
+two forms: :data:`HETFRZ_IMMERSED_FIELDS`, their numbers per kg of CLOUDY air from a CAM6 history, which the
+model multiplies with its own cloud fraction; or one ``cloudborne_ratio`` x interstitial (HANDOFF vote 20 B5, vote
+21 B14), which knows no height, season or cloud: on the original CAM6's clouds of July 1979 the ratio 0.12 freezes 4
+(southern subtropics) to 200 times (northern subtropics) its droplet water, the numbers 0.9 to 1.5 times.
 
 KNOWN DIFFERENCES (RULE 5; ``T_width`` [K], ``rel_width`` [-], 0 = CAM's hard form, the oracle test):
 each switch on model state is a C1 ramp, exact on the side the condition holds:
@@ -66,6 +69,8 @@ __physics_contract__ = {
 # hetfrz_classnuc_cam.F90 constituent order (aer / aer_cb), MAM4: accumulation (a1), coarse (a3), primary carbon (a4)
 HETFRZ_FIELDS = ("so4_a1", "bc_a1", "pom_a1", "soa_a1", "dst_a1", "ncl_a1", "num_a1",
                  "dst_a3", "ncl_a3", "so4_a3", "num_a3", "bc_a4", "pom_a4", "num_a4")
+# particles inside droplets per kg of cloudy air [1/kg], classes (bc, dust a1, dust a3) of get_aer_num
+HETFRZ_IMMERSED_FIELDS = ("n_imm_bc", "n_imm_dst1", "n_imm_dst3")
 
 # --- hetfrz_classnuc_cam.F90: window and in-cloud inputs (:779-786) ---
 _T_MIN_K = 235.15
@@ -182,11 +187,13 @@ def hetfrz_props(mode_props) -> HetfrzProps:
 
 
 class HetfrzSetup(NamedTuple):
-    """Start-up constants: the aerosol file's interpolation setup, the MAM4 properties and the cloud-borne ratio
-    the file was built with (cloud-borne = ratio x interstitial; vote 22 B23)."""
+    """Start-up constants: the aerosol file's interpolation setup, the MAM4 properties, the cloud-borne ratio
+    the file was built with (cloud-borne = ratio x interstitial; vote 22 B23; None: the file carries the
+    :data:`HETFRZ_IMMERSED_FIELDS`) and the fields to read from it."""
     aerosol: CirrusAerosolSetup
     props: HetfrzProps
-    cloudborne_ratio: float
+    cloudborne_ratio: float | None
+    fields: tuple = HETFRZ_FIELDS
 
 
 HETFRZ_NPZ_KEYS = HETFRZ_FIELDS + ("PS", "hyam", "hybm", "P0", "date", "cloudborne_ratio") + HetfrzProps._fields
@@ -194,16 +201,30 @@ HETFRZ_NPZ_KEYS = HETFRZ_FIELDS + ("PS", "hyam", "hybm", "P0", "date", "cloudbor
 
 def load_hetfrz_setup(npz_path, top_lev) -> HetfrzSetup:
     """From the CNT aerosol npz (scripts/data/build_cam6_hetfrz_aerosol.py: the HETFRZ_FIELDS mixing ratios
-    ``(12, lev, ncell)``, PS, hybrid coefficients, record dates, cloudborne_ratio and the HetfrzProps of the
-    sha256-pinned MAM4 property files)."""
+    ``(12, lev, ncell)``, PS, hybrid coefficients, record dates, the HetfrzProps of the sha256-pinned MAM4
+    property files, and either cloudborne_ratio or all of HETFRZ_IMMERSED_FIELDS)."""
     z = np.load(npz_path)
-    missing = [k for k in HETFRZ_NPZ_KEYS if k not in z.files]
+    immersed = [k for k in HETFRZ_IMMERSED_FIELDS if k in z.files]
+    need = HETFRZ_NPZ_KEYS if not immersed else tuple(
+        k for k in HETFRZ_NPZ_KEYS if k != "cloudborne_ratio") + HETFRZ_IMMERSED_FIELDS
+    missing = [k for k in need if k not in z.files]
     if missing:
         raise ValueError(f"{npz_path}: CNT aerosol file lacks {missing}")
+    if immersed and "cloudborne_ratio" in z.files:
+        raise ValueError(f"{npz_path}: both cloudborne_ratio and {immersed}: which particles are inside droplets?")
+    aerosol, props = load_setup(npz_path, top_lev), HetfrzProps(*(float(z[k]) for k in HetfrzProps._fields))
+    if immersed:
+        shape = (z["date"].size, z["hyam"].size, z["PS"].shape[-1])
+        for k in HETFRZ_IMMERSED_FIELDS:
+            x = z[k]
+            if x.shape != shape or not (np.isfinite(x).all() and (x >= 0.0).all()):
+                raise ValueError(f"{npz_path}: {k} [1/kg of cloudy air] must be finite, >= 0 and of shape {shape}; "
+                                 f"found {x.shape}, {np.nanmin(x):.3g} to {np.nanmax(x):.3g}")
+        return HetfrzSetup(aerosol, props, None, HETFRZ_FIELDS + HETFRZ_IMMERSED_FIELDS)
     r = float(z["cloudborne_ratio"])
     if not (math.isfinite(r) and r >= 0.0):
         raise ValueError(f"{npz_path}: cloudborne_ratio={r!r} must be finite and >= 0")
-    return HetfrzSetup(load_setup(npz_path, top_lev), HetfrzProps(*(float(z[k]) for k in HetfrzProps._fields)), r)
+    return HetfrzSetup(aerosol, props, r)
 
 
 def _safe(ok, x):
@@ -410,7 +431,9 @@ def cam6_hetfrz_rates(T, pmid, q_c, n_c, ast, aer, cloudborne_ratio, props: Hetf
     top), 0 above ``top_lev`` and outside ``235.15 K < T < 269.15 K``.  ``q_c`` [kg/kg] and ``n_c`` [1/kg] the
     grid-mean droplet mass and number before the microphysics, ``ast`` the stratiform cloud fraction, ``aer``
     ``{field: (ncol, nlev)}`` interstitial mixing ratios of :data:`HETFRZ_FIELDS`, ``dt`` [s] the microphysics
-    step.  Double precision only: the germ-formation energies times k T are near 1e-40 and underflow in float32."""
+    step.  ``cloudborne_ratio`` None: ``aer`` also holds :data:`HETFRZ_IMMERSED_FIELDS`, and the grid-mean number
+    inside droplets [#/cm3] is that number per kg of cloudy air x ``ast`` x air density / ``PER_CM3``.
+    Double precision only: the germ-formation energies times k T are near 1e-40 and underflow in float32."""
     if T.dtype != jnp.float64:
         raise ValueError('cirrus_mixed_phase_standin="cam6_hetfrz" needs double-precision microphysics (its rates '
                          f"underflow in {T.dtype}): set precision='fp64' or microphysics_compute_precision='fp64'.")
@@ -422,7 +445,12 @@ def cam6_hetfrz_rates(T, pmid, q_c, n_c, ast, aer, cloudborne_ratio, props: Hetf
     rho = pmid / (constants.R_d * t)
     lcldm = max_rel(ast, MG2_MINCLD, rel_width)
     vol = {k: aer[k] * rho for k in HETFRZ_FIELDS}
-    num = get_aer_num(vol, {k: cloudborne_ratio * v for k, v in vol.items()}, rho, props, rel_width)
+    in_file = cloudborne_ratio is None
+    num = get_aer_num(vol, {k: (0.0 if in_file else cloudborne_ratio) * v for k, v in vol.items()}, rho, props,
+                      rel_width)
+    if in_file:
+        num["total_cloudborne_aer_num"] = (jnp.stack([aer[k] for k in HETFRZ_IMMERSED_FIELDS], axis=-1)
+                                           * (ast * rho / PER_CM3)[..., None])
     qcic = min_rel(q_c / lcldm, KK2000_CAM6_QC_MAX, rel_width)
     ncic = positive_part_rel(n_c / lcldm, _NCIC_FLOOR_PER_M3 / rho, rel_width)
     x = rho * qcic / (constants.rho_water * max_rel(ncic * rho, _NCIC_FLOOR_PER_M3, rel_width))
@@ -446,5 +474,5 @@ def mg2_frozen_droplet_mass(q_c_ic, n_c_ic, rho, rel_width=0.0):
     return max_rel(mi0l_min, q_c_ic / max_rel(n_c_ic, PER_CM3 / rho, rel_width), rel_width)
 
 
-__all__ = ["HETFRZ_FIELDS", "mg2_frozen_droplet_mass", "HETFRZ_NPZ_KEYS", "HetfrzProps", "HetfrzSetup", "hetfrz_props", "load_hetfrz_setup", "get_aer_num", "collkernel", "hetfrz_classnuc_calc",
+__all__ = ["HETFRZ_FIELDS", "HETFRZ_IMMERSED_FIELDS", "mg2_frozen_droplet_mass", "HETFRZ_NPZ_KEYS", "HetfrzProps", "HetfrzSetup", "hetfrz_props", "load_hetfrz_setup", "get_aer_num", "collkernel", "hetfrz_classnuc_calc",
            "cam6_hetfrz_rates"]

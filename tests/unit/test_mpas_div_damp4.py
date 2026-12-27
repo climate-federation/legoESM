@@ -417,11 +417,11 @@ def test_sb_is_the_production_default_on_both_coordinates():
     # the selector is inert there: 'upwind' is refused rather than claimed.
     bad = errs("mpas", "cam_l32", nlev=32, form="as83", scheme="upwind")
     assert len(bad) == 1 and "inert under dycore.vertical_form='as83'" in bad[0]
-    # every other non-'sb' selector is refused under as83 too (pre-existing
-    # guards: ppm off the legacy form, van_leer off sigma)
-    for sch in ("ppm", "van_leer"):
-        assert any("mpas_vert_advection_scheme" in ln for ln in errs(
-            "mpas", "cam_l32", nlev=32, form="as83", scheme=sch)), sch
+    # 'van_leer' is refused under as83 too (sigma only); 'ppm' replaces the
+    # form's vertical theta flux and is accepted.
+    assert any("mpas_vert_advection_scheme" in ln for ln in errs(
+        "mpas", "cam_l32", nlev=32, form="as83", scheme="van_leer"))
+    assert errs("mpas", "cam_l32", nlev=32, form="as83", scheme="ppm") == []
 
 
 def test_as83_vertical_transport_ignores_the_selector():

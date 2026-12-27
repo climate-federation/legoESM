@@ -160,7 +160,7 @@ class TestConservationPrecisionHook:
         set_policy(PrecisionPolicy.mixed())
         # mixed policy: accumulate=float64 → float64 when backend
         # supports it; float32 otherwise (e.g. Metal).
-        from legoesm.runtime.backend import supports_float64, is_x64_enabled
+        from legoesm.core.backend import supports_float64, is_x64_enabled
         if supports_float64() and is_x64_enabled():
             assert _accumulation_dtype() == jnp.float64
         else:
@@ -168,5 +168,5 @@ class TestConservationPrecisionHook:
 
     def test_accumulation_dtype_falls_back_when_float64_unavailable(self):
         set_policy(PrecisionPolicy.mixed())
-        with patch("legoesm.runtime.backend.get_backend", return_value="mps"):
+        with patch("legoesm.core.backend.get_backend", return_value="mps"):
             assert _accumulation_dtype() == jnp.float32
