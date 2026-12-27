@@ -515,6 +515,7 @@ def make_coupled_functional_step(
                 T_air_K=remap_field(
                     atm_forcing.T_lowest, a2o_weights).astype(_ocn_dt),
                 ocean_sst_K=sst_ocn,
+                c_sw=ocean_model.config.physics.constants.c_sw,
             )
             sf = sf._replace(q_net=sf.q_net + q_water, q_water_dilution=q_dilution)
             water_heat_atm = remap_field(q_water, o2a_weights).astype(shflx_atm.dtype)

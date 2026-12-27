@@ -431,20 +431,22 @@ def omip_sea_ice_surface_forcing(
 
 
 def surface_water_heat(fw: FreshwaterForcing, *, precip_total, precip_snow,
-                       T_air_K, ocean_sst_K):
+                       T_air_K, ocean_sst_K, c_sw=constants.c_sw):
     """Heat of the rain, snow and evaporation in ``fw``: ``(q_water, q_dilution, snow)``.
 
     ``q_water`` [W/m2, positive into ocean] is :func:`surface_water_heat_flux` of the water the
     ocean really receives, ``q_dilution`` the part of it that changes no temperature
     (``OceanSurfaceForcing.q_water_dilution``), ``snow`` [kg/m2/s] the frozen part of
     ``fw.precip``.  ``precip_total`` and ``precip_snow`` [kg/m2/s] only set that part.
+    ``c_sw``: the heat capacity with which the ocean model turns ``q_net`` into temperature.
     """
     raining = precip_total > 0.0
     snow = fw.precip * jnp.where(raining, precip_snow / jnp.where(raining, precip_total, 1.0), 0.0)
     sst_C = ocean_sst_K - constants.T_freeze
     q_water = surface_water_heat_flux(
-        fw.precip - snow, snow, fw.evap, sst_C, T_air_K - constants.T_freeze)
-    return q_water, (fw.precip - fw.evap) * constants.c_sw * sst_C, snow
+        fw.precip - snow, snow, fw.evap, sst_C, T_air_K - constants.T_freeze,
+        c_sw=c_sw)
+    return q_water, (fw.precip - fw.evap) * c_sw * sst_C, snow
 
 
 def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **water):

@@ -42,7 +42,7 @@ def _fp64():
     set_policy(prev)
 
 
-def _ocean(grid, fixer):
+def _ocean(grid, fixer, **flat):
     """Small ocean with land, currents at rest, SST from 1 to 27 degC."""
     zc = create_ocean_z_star(n_levels=3, H_max=300.0)
     shape = tuple(grid.grid_shape_2d)
@@ -55,11 +55,11 @@ def _ocean(grid, fixer):
     st = st._replace(T=st.T.replace(data=jnp.broadcast_to(jnp.asarray(T), st.T.data.shape)))
     model = LatLonCGridOceanModel(grid, zc, LatLonCGridOceanConfig.from_flat(
         freshwater_closure="real_freshwater", implicit_vertical_mixing=True,
-        use_conservation_fixer=fixer, fix_heat=fixer, fix_salt=fixer, fix_volume=False))
+        use_conservation_fixer=fixer, fix_heat=fixer, fix_salt=fixer, fix_volume=False, **flat))
     return model, st, zc, wet
 
 
-def _driver(lane, cross=False, fixer=False):
+def _driver(lane, cross=False, fixer=False, **flat):
     """``CoupledESMDriver`` with a real ocean, remap and dry->wet route; the
     atmosphere is a bag of fields."""
     ga = create_latlon_grid(8)
@@ -70,7 +70,7 @@ def _driver(lane, cross=False, fixer=False):
         ocean_dt_s=DT / 2)
     d._atm = types.SimpleNamespace(grid=ga, _carry_aux={})
     d._ocean_grid, d._ocean_area_w = go, go.grid_area
-    d._ocean_model, d._ocean_state, zc, wet = _ocean(go, fixer)
+    d._ocean_model, d._ocean_state, zc, wet = _ocean(go, fixer, **flat)
     d._ocean_step = d._ocean_model.step
     d._is_dynamic_ocean = True
     d._ocean_spmd_mesh = d._sharded_ocean_step = d._ocean_T_target = d._ocean_S_target = None
@@ -174,6 +174,22 @@ def test_window_closes_between_ocean_heat_atmosphere_and_snow(lane, cross, fixer
     # none of the three is trivially zero (locally: the global sums can cancel)
     for a, x in ((aa, d._atm_water_heat), (ao * wet, constants.L_f * S), (ao * wet, want)):
         assert np.sum(a * np.abs(np.asarray(x))) * DT > 1e-3 * scale
+
+
+def test_the_water_heat_uses_the_heat_capacity_of_the_ocean_model():
+    """Heat of liquid water in, dilution out, both proportional to c_sw: an
+    ocean configured with another c_sw must end at the same temperature."""
+    T = []
+    for flat in ({}, {"c_sw": 1.1 * constants.c_sw}):
+        d, *_ = _driver("owned", **flat)
+        forcing, _ = _weather(d)
+        for k in ("seg_precip_frozen_ow", "seg_precip_frozen_ice"):
+            d._atm._carry_aux[k] = 0.0 * d._atm._carry_aux[k]
+        T0 = np.asarray(d._ocean_state.T.data)
+        CoupledESMDriver._step_ocean(d, forcing, DT)
+        T.append(np.asarray(d._ocean_state.T.data))
+    assert np.max(np.abs(T[0] - T0)) > 1e-5
+    np.testing.assert_allclose(T[1], T[0], rtol=0, atol=1e-12)
 
 
 def test_evaporation_at_the_surface_temperature_is_no_cooling_for_mixing():

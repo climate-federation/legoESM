@@ -2531,7 +2531,8 @@ class CoupledESMDriver:
         q_water, q_dilution, snow = surface_water_heat(
             fw, precip_total=total, precip_snow=frozen,
             T_air_K=atm_forcing.T_lowest,
-            ocean_sst_K=self._ocean_surface_KuvC()[0])
+            ocean_sst_K=self._ocean_surface_KuvC()[0],
+            c_sw=self._ocean_model.config.physics.constants.c_sw)
         q_fusion = -constants.L_f * snow
         if not (cfg.atm_owns_surface or cfg.couple_surface_fluxes):
             return sf._replace(q_net=sf.q_net + q_fusion)
