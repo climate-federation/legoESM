@@ -34,7 +34,7 @@ import jax
 import jax.numpy as jnp
 import equinox as eqx
 
-from legoesm.land.surface_params import LandSurfaceParams
+from legoesm.land.surface_params import LandSurfaceParams, woody_share
 from legoesm.land.param_providers import PFTParamProvider
 from legoesm.land.canopy.config import CanopyLandParams
 from legoesm.land.soil_albedo import (
@@ -438,7 +438,9 @@ def init_land_surface_data(surfdata_path, grid, land_config, day_of_year, *,
     ``(land_config, land_params, gsd)``: for a multilayer config the returned
     config also carries the per-(col, layer) Cosby soil hydraulics derived from
     the surfdata via :func:`build_soil_hydraulics` (params are ``(ncol, n_layer)``
-    arrays that align with the model's soil state cell-for-cell).
+    arrays that align with the model's soil state cell-for-cell), and with
+    prognostic carbon pools the share of trees and shrubs among the plants, which
+    alone grow wood.
     ``theta_top`` (top-layer wetness for the soil-colour albedo) defaults to a
     nominal 0.2 when no state exists yet.  ``year`` selects the transient cover
     slice for the returned ``land_params`` (None -> the legacy year-mean); the
@@ -479,6 +481,9 @@ def init_land_surface_data(surfdata_path, grid, land_config, day_of_year, *,
     if isinstance(land_config, MultiLayerLandConfig):
         land_config = land_config._replace(
             hydraulics=build_soil_hydraulics(gsd, base=land_config.hydraulics))
+        if land_config.carbon.scheme == "differland":
+            land_config = land_config._replace(carbon=land_config.carbon._replace(
+                woody=jnp.asarray(woody_share(cover_fracs(gsd, year)))))
 
     land_params = surface_data_to_land_params(
         gsd, land_config.surface_scheme, day_of_year, theta_top, year=year,

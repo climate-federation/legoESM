@@ -562,7 +562,7 @@ def build_physics(args):
             land_albedo=_land_albedo,
             # Soil-water latent zero-curtain: off is bit-identical sensible-only
             # heat; on stabilises freezing boreal/Arctic columns.  Preserved
-            # through init_land_surface_data (which only _replace()s hydraulics).
+            # through init_land_surface_data (which only _replace()s hydraulics and the woody share).
             thermal=SoilThermalConfig(enable_freeze_thaw=bool(args.enable_freeze_thaw)))
         # A land initial condition is only meaningful for the model it was
         # equilibrated under, so a spin-up feeding a calibrated coupled run has to

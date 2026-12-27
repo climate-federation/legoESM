@@ -686,6 +686,30 @@ def test_fixed_co2_and_slow_pool_tapes(tmp_path):
     assert float(np.nansum(hi["GPP"].values)) > float(np.nansum(lo["GPP"].values))
 
 
+def test_only_trees_and_shrubs_grow_wood(tmp_path):
+    """Rainforest, grassland and a half-and-half column from the surface map, start pool and growth."""
+    import netCDF4
+    from legoesm.land.carbon.config import CarbonConfig
+    _write_surfdata(str(tmp_path / "sd.nc"))
+    with netCDF4.Dataset(tmp_path / "sd.nc", "a") as ds:
+        ds["pft_frac"][0, :, :, 6:] = 0.0                                    # west: rainforest only
+        ds["pft_frac"][0, 14, :, 11:] = 100.0                                # east: C4 grass only
+        ds["pft_frac"][0, 4, :, 6:11] = 30.0                                 # between: both on 60 % of the ground
+        ds["pft_frac"][0, 14, :, 6:11] = 30.0
+        ds["pft_frac"][0, 0, :, 6:11] = 40.0
+        ds["monthly_lai"][:, 14] = 4.0
+    run = _carbon_run(tmp_path, "mixed", 400.0, ["C_wood", "a_wood", "c_gpp"])
+    wood, growth = (np.asarray(run[k].values)[0] for k in ("C_wood", "a_wood"))
+    lon = np.asarray(run["lon"].values)
+    west, middle, east = (lon > 20) & (lon < 100), (lon > 150) & (lon < 210), (lon > 280) & (lon < 330)
+    start = CarbonConfig().C_wood_init
+    np.testing.assert_allclose(wood[:, west], start, rtol=2e-3)
+    np.testing.assert_allclose(wood[:, middle], start / 2, rtol=2e-3)
+    assert np.asarray(run["c_gpp"].values)[0][:, east].max() > 1             # gC/m2/day: the grass grows, but no wood
+    assert np.all(wood[:, east] == 0) and np.all(growth[:, east] == 0)
+    assert growth[:, west].max() > 0 and growth[:, middle].max() > 0
+
+
 def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
     """YAML compact_* keys reach the constructed CanopyConfig; absent = (0, 0)."""
     from argparse import Namespace
