@@ -26,6 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.land.config import MultiLayerLandConfig, SoilGridConfig
 from legoesm.land.state import MultiLayerLandState
@@ -129,8 +130,8 @@ def _forcing():
         has_precipitation=jnp.ones(n))
 
 
-def _run(new_state, response, converged=None):
-    old = _state([280.0, 281.0, 282.0], [0.30, 0.31, 0.32])
+def _run(new_state, response, converged=None, forcing=None, **old_fields):
+    old = _state([280.0, 281.0, 282.0], [0.30, 0.31, 0.32])._replace(**old_fields)
     out = SurfaceFluxOutput(
         shflx=response.shflx, lhflx=response.lhflx, tau_x=response.tau_x,
         tau_y=response.tau_y, sw_net=jnp.zeros(_NCOL), lw_net=jnp.zeros(_NCOL),
@@ -139,8 +140,14 @@ def _run(new_state, response, converged=None):
         albedo=response.albedo, emissivity=response.emissivity, z0=response.z0,
         converged=converged)
     held, held_resp, _carbon, mask, n_held = _hold_unsolved_columns(
-        old, new_state, response, out, _forcing(), _CFG, _NCOL)[:5]
+        old, new_state, response, out, forcing or _forcing(), _CFG, _NCOL)[:5]
     return old, (held, held_resp, mask, n_held)
+
+
+def _heat_received(resp, forcing, c):
+    """Net radiation plus the geothermal heat [W/m2]."""
+    return float((1.0 - resp.albedo[c]) * forcing.sw_down[c] + forcing.lw_down[c]
+                 - resp.lw_up[c] + _CFG.thermal.Q_geothermal)
 
 
 def test_a_healthy_step_is_untouched():
@@ -171,8 +178,9 @@ def test_a_non_finite_column_is_reverted_and_its_neighbours_are_not():
     # columns 0 and 2 advanced as computed
     for c in (0, 2):
         assert np.allclose(np.asarray(held.T_soil[c]), np.asarray(new.T_soil[c]))
-    # the held column exchanges nothing
-    assert float(held_resp.shflx[1]) == 0.0
+    # the held column stores nothing: its net radiation goes back as sensible heat
+    assert float(held_resp.shflx[1]) == pytest.approx(
+        _heat_received(held_resp, _forcing(), 1), abs=1e-10)
     assert float(held_resp.lhflx[1]) == 0.0
     assert float(held_resp.T_sfc[1]) == pytest.approx(float(old.T_soil[1, 0]))
     assert float(held_resp.q_surface[1]) == pytest.approx(0.005)  # = q_air
@@ -182,6 +190,52 @@ def test_a_non_finite_column_is_reverted_and_its_neighbours_are_not():
     # neighbours keep their fluxes
     assert float(held_resp.shflx[0]) == 40.0
     assert float(held_resp.lhflx[2]) == 60.0
+
+
+@pytest.mark.parametrize("layered", [False, True])
+def test_a_held_column_returns_the_water_and_the_energy_it_received(layered):
+    """Its state goes back to the start of the step, so rain and snowfall leave as
+    runoff, and the radiation it absorbed (with the albedo of the step, 0.25) leaves
+    as sensible heat, with the geothermal heat and less the heat that melted the
+    snowfall.  The layered pack also counts the cold content of that snow."""
+    rain, snow = 3e-4, 1e-4
+    f = _forcing()._replace(precip_total=jnp.full(_NCOL, rain + snow),
+                            precip_snow=jnp.full(_NCOL, snow), T_lowest=jnp.full(_NCOL, 263.15))
+    new = _new_state()
+    new = new._replace(T_soil=new.T_soil.at[1, 0].set(jnp.nan))
+    _, (held, resp, mask, _n) = _run(
+        new, _response(), forcing=f,
+        **(dict(snow_T_layers=jnp.full((_NCOL, 2), 270.0)) if layered else {}))
+    assert bool(mask[1]) and float(resp.albedo[1]) == 0.25
+    assert float(resp.emissivity[1]) == 0.97            # the step's, not the fallback
+    assert float(resp.freshwater_flux[1]) == rain + snow
+    assert float(resp.surface_mass_flux[1]) == 0.0
+    assert float(held.runoff_surface[1] + held.runoff_subsurface[1]) == rain + snow
+    melt = constants.L_f + (constants.c_pi * (constants.T_freeze - 263.15) if layered else 0.0)
+    left = (_heat_received(resp, f, 1) - float(resp.shflx[1]) - float(resp.lhflx[1])
+            - melt * snow)
+    assert abs(left) < 1e-10, left
+    g = jax.grad(lambda a: _run(new, _response(albedo=a), forcing=f)[1][1].shflx.sum())(
+        jnp.full(_NCOL, 0.25))
+    np.testing.assert_allclose(g, [0.0, -300.0, 0.0])     # W/m2 per unit of albedo
+    assert float(resp.freshwater_flux[0]) == 0.0        # a healthy column's own runoff
+
+
+@pytest.mark.parametrize("name", ["sw_down", "lw_down", "precip_total", "precip_snow",
+                                  "T_lowest", "q_lowest"])
+def test_a_non_finite_forcing_does_not_leave_a_held_column(name):
+    """Neither the state, nor the response, nor the gradient with respect to the
+    albedo of the step."""
+    f = _forcing()
+    f = f._replace(**{name: getattr(f, name).at[1].set(jnp.nan)})
+    new = _new_state()
+    new = new._replace(T_soil=new.T_soil.at[1, 0].set(jnp.nan))
+    _, (held, resp, _mask, _n) = _run(new, _response(), forcing=f)
+    for x in (*held, *resp):
+        assert x is None or bool(jnp.all(jnp.isfinite(x))), name
+    g = jax.grad(lambda a: _run(new, _response(albedo=a), forcing=f)[1][1].shflx.sum())(
+        jnp.full(_NCOL, 0.25))
+    assert bool(jnp.all(jnp.isfinite(g))), (name, g)
 
 
 def test_a_non_converged_column_is_held_even_though_it_is_finite():
@@ -195,7 +249,8 @@ def test_a_non_converged_column_is_held_even_though_it_is_finite():
     old, (held, held_resp, mask, n_held) = _run(
         new, resp, converged=jnp.array([True, False, True]))
     assert np.allclose(np.asarray(held.T_soil[1]), np.asarray(old.T_soil[1]))
-    assert float(held_resp.shflx[1]) == 0.0
+    assert float(held_resp.shflx[1]) == pytest.approx(
+        _heat_received(held_resp, _forcing(), 1), abs=1e-10)
     assert float(held_resp.lhflx[1]) == 0.0
     for c in (0, 2):
         assert np.allclose(np.asarray(held.T_soil[c]), np.asarray(new.T_soil[c]))

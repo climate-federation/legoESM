@@ -147,8 +147,14 @@ def test_combined_solve_conserves_energy_with_split_flux_and_robin(ft):
     G = jnp.array([-80.0, 10.0, 150.0, 30.0])
     lam = jnp.array([5.0, 12.0, 0.0, 3.0])
     dt = 1800.0
+    # linear: the layered lane's own call (it re-equilibrates afterwards); with
+    # freeze/thaw the enthalpy-exact variant refuses a Robin surface.
     Ts, Tg = solve_snow_soil_thermal(pack.T, C, coeff, rb, f, T, theta, grid, hc, tc,
-                                     G, dt, surface_conductance=lam)
+                                     G, dt, surface_conductance=lam, linear=True)
+    if ft:
+        with pytest.raises(ValueError, match="linear=True"):
+            solve_snow_soil_thermal(pack.T, C, coeff, rb, f, T, theta, grid, hc, tc,
+                                    G, dt, surface_conductance=lam)
     Cg = (compute_apparent_heat_capacity(T, theta, hc, tc) if ft
           else compute_heat_capacity(theta, hc, tc)) * grid.dz
     dE = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(Cg * (Tg - T), -1)
@@ -182,8 +188,9 @@ def test_column_step_closes_energy_with_rain_sublimation_and_melt():
     C, coeff, rb = snow_thermal_props(p, SnowColumnConfig(), f, _CRIT)
     Ts, Tg = solve_snow_soil_thermal(p.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, dt)
     p2, drain, drain_H = snow_phase_and_percolate(p._replace(T=Ts))
-    Cg = compute_apparent_heat_capacity(T, theta, hc, tc) * grid.dz
-    dE = (column_enthalpy(p2) - column_enthalpy(pack0)) + jnp.sum(Cg * (Tg - T), -1)
+    dE = (column_enthalpy(p2) - column_enthalpy(pack0)) + jnp.sum(
+        soil_layer_enthalpy(Tg, theta, grid.dz, hc, tc)
+        - soil_layer_enthalpy(T, theta, grid.dz, hc, tc), -1)
     inputs = (snowfall * constants.c_pi * (jnp.minimum(T_air, TF) - TF)
               + f * rain * (constants.c_pw * (jnp.maximum(T_air, TF) - TF) + constants.L_f)
               - H_sub + dt * (G + tc.Q_geothermal) - drain_H)

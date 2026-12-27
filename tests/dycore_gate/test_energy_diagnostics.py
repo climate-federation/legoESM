@@ -108,6 +108,42 @@ def test_compute_nh_energy_default_is_bitwise_the_base():
         assert np.asarray(got[k]).tobytes() == np.asarray(want[k]).tobytes(), k
 
 
+def test_compute_nh_energy_uses_the_supplied_arrays():
+    """The function's own temperature, height and horizontal kinetic energy,
+    supplied, give the default result (pinned to the base above); random
+    changes of one of them, or of all, change its own term, and the total, by
+    the mass-weighted sum of the change."""
+    from legoesm import constants as C
+    from legoesm.core import conservation as cons
+    st, grid, hc, tm = _nh_fixture(4)
+    rng = np.random.default_rng(5)
+    tm.jacobian = jnp.asarray(rng.uniform(0.5, 2.0, tm.jacobian.shape))
+    f = {k: np.asarray(getattr(st, k).data, np.float64)
+         for k in ("u", "v", "rho_prime", "theta_prime")}
+    own = dict(
+        temperature=(np.asarray(hc.theta_ref) + f["theta_prime"]) * np.asarray(hc.exner_ref),
+        physical_height=np.broadcast_to(np.asarray(hc.z_full), f["u"].shape),
+        horizontal_kinetic_energy=0.5 * (f["u"] ** 2 + f["v"] ** 2))
+    mass = ((np.asarray(hc.rho_ref) + f["rho_prime"]) * np.asarray(hc.dz)
+            * (np.asarray(tm.jacobian) * np.asarray(grid.area))[..., None])
+    want = cons.compute_nh_energy(st, grid, hc, tm)
+    terms = dict(temperature=("internal_energy", C.c_vd, 100.0),
+                 physical_height=("potential_energy", C.g, 1e4),
+                 horizontal_kinetic_energy=("kinetic_energy", 1.0, 50.0))
+    for names in ((), *((n,) for n in own), tuple(own)):      # none, each, all
+        kw, exp = dict(own), {k: float(x) for k, x in want.items()}
+        for name in names:
+            term, coef, size = terms[name]
+            change = size * rng.uniform(-1.0, 1.0, mass.shape)
+            kw[name] = own[name] + change
+            for k in (term, "total_energy"):
+                exp[k] += coef * float(np.sum(mass * change))
+        got = cons.compute_nh_energy(
+            st, grid, hc, tm, **{k: jnp.asarray(a) for k, a in kw.items()})
+        for k in exp:
+            np.testing.assert_allclose(float(got[k]), exp[k], rtol=1e-13, err_msg=f"{names} {k}")
+
+
 def test_fv3_nh_total_energy_matches_the_fortran_loop():
     """main's total_energy_2d_nonhydrostatic_jax (#2978) == compute_total_
     energy's NH branch (fv_mapz.F90:1154-1183) written as its literal
