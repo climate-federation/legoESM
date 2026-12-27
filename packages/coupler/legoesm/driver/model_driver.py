@@ -22265,8 +22265,10 @@ class ModelDriver:
         forced on to bound the reverse-mode memory of the unrolled scan.
 
         Reuses ``_prepare_run_context`` (the same step_unified / forcing / carry
-        seeds as ``_run_compiled``) so the training forward is byte-faithful to a
-        production segment.  Single-rank / single-device only (the carry has no
+        seeds as ``_run_compiled``) so the training forward takes the steps of a
+        production segment, except that radiation is computed in every step: a
+        production run with ``rad_update_steps > 1`` holds it in between (only
+        ``cloud_scheme="icon_koe"`` follows that cadence here).  Single-rank / single-device only (the carry has no
         SPMD/MPI partition spec)."""
         from legoesm.driver.compiled_segments import (
             pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
