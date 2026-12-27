@@ -2,7 +2,10 @@
 
 Provides functions to compute column-integrated moist static energy,
 TOA and surface radiative fluxes, and track the energy budget for
-validating conservation in climate simulations.
+validating conservation in climate simulations.  The budget stores the
+column's TOTAL energy (:func:`process_ledger.column_total_energy`), not its
+moist static energy: heating a hydrostatic column at fixed surface pressure
+raises the latter by about (c_pd + R_d)/c_pd, 1.28 times the heat put in.
 
 The tracker records TOA minus atmospheric storage change:
     toa_minus_dE_dt = R_TOA - dE/dt
@@ -31,6 +34,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.core.column_integrals import column_water_vapor
+from legoesm.diagnostics.process_ledger import column_total_energy
 
 
 TOA_MINUS_DE_DT_KEY = "energy_toa_minus_dE_dt"
@@ -419,7 +423,7 @@ class EnergyBudget(NamedTuple):
     sfc_sw_net: float       # SW net at surface
     sfc_lw_net: float       # LW net at surface
     sfc_net: float          # total surface net radiation
-    column_energy: float    # column-integrated moist static energy [J/m²]
+    column_energy: float    # column total energy [J/m²]
     dE_dt: float            # energy tendency [W/m²]
     # R_TOA - dE/dt [W/m²]: NOT a closure residual -- it still contains the
     # net surface energy flux (in AMIP, the prescribed surface's uptake).
@@ -441,8 +445,8 @@ class EnergyBudgetTracker:
     tracker = EnergyBudgetTracker()
     # At each diagnostic step:
     budget = tracker.update(
-        T, q_v, u, v, phis, p_s, dsigma, sigma_full,
-        sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
+        T, q_v, u, v, phis, p_s, dsigma,
+        sw_down_toa, sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
         dt_since_last,
     )
     # At the end:
@@ -473,7 +477,6 @@ class EnergyBudgetTracker:
         phis: jax.Array,
         p_s: jax.Array,
         dsigma: jax.Array,
-        sigma_full: jax.Array,
         sw_down_toa: jax.Array,
         sw_up_toa: jax.Array,
         lw_up_toa: jax.Array,
@@ -482,7 +485,6 @@ class EnergyBudgetTracker:
         elapsed_seconds: float,
         area_weights: jax.Array | None = None,
         dp: jax.Array | None = None,
-        p_full: jax.Array | None = None,
         q_frozen: jax.Array | None = None,
     ) -> EnergyBudget:
         """Compute and record energy budget at current time.
@@ -490,7 +492,10 @@ class EnergyBudgetTracker:
         ``q_frozen`` (summed frozen condensate q_i+q_s+q_g, same shape as
         ``q_v``) makes the column energy phase-complete (#1354/#1515): without
         it, vapor→ice deposition and liquid→ice freezing read as a spurious
-        energy source.  ``None`` keeps the vapor-only moist static energy.
+        energy source.  ``None`` keeps the vapor-only energy.  Not in the
+        budget: the enthalpy of the water itself (c_pd T of the vapour that
+        joins the column and of the rain and snow that leave it, about
+        0.1 W/m² over ten days); no flux here carries it.
 
         Parameters
         ----------
@@ -502,8 +507,6 @@ class EnergyBudgetTracker:
             Surface pressure.
         dsigma : array, shape (nlev,)
             Sigma layer thicknesses.
-        sigma_full : array, shape (nlev,)
-            Full-level sigma values.
         sw_down_toa : array, shape (6, n, n)
             Downward SW at TOA [W/m²].
         sw_up_toa : array, shape (6, n, n)
@@ -524,9 +527,9 @@ class EnergyBudgetTracker:
         # into one ``jnp.stack`` + ``np.asarray`` host transfer.  The
         # previous chain serialised six GPU stalls per energy-budget
         # check.
-        E = column_moist_static_energy(
-            T, q_v, u, v, phis, p_s, dsigma, sigma_full,
-            dp=dp, p_full=p_full, q_frozen=q_frozen,
+        E = column_total_energy(
+            p_s, dsigma, T, u=u, v=v, phis=phis, q_v=q_v, q_ice=q_frozen,
+            dp=dp,
         )
         _h = np.asarray(jnp.stack([
             area_weighted_mean(E, area_weights),

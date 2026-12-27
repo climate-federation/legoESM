@@ -28,6 +28,7 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.parallel.voronoi_mpi import (
+    _ProjectionLayout,
     gather_state_voronoi,
     make_voronoi_mpi_step,
     make_voronoi_partition_layout,
@@ -525,7 +526,8 @@ class TestTOFD:
         for key,field in fresh.tracers.items():
             np.testing.assert_array_equal(field.data,
                 scatter_to_local(g0.tracers[key].data,layout.partition,'cell'))
-        got=jax.jit(make_tofd_physics(1800.,halo_exchange=layout.halo_exchange))(loc,layout.local_mesh,sig)
+        with _ProjectionLayout(layout).scope():     # as in the MPI step
+            got=jax.jit(make_tofd_physics(1800.,halo_exchange=layout.halo_exchange))(loc,layout.local_mesh,sig)
         for key,entity in (('du_dt','edge'),('dT_dt','cell'),('tauu_tofd','cell'),('tauv_tofd','cell'),('tofd_ke_heat','cell')):
             mask=np.asarray(own_e if entity=='edge' else own_c)
             expected=scatter_to_local(getattr(serial,key).data,layout.partition,entity)
@@ -568,8 +570,9 @@ class TestTOFD:
                         + 1e6*jnp.sum(own_c[:, None]*out.dT_dt.data**2))
             return jax.jit(jax.grad(loss))((st.u.data, st.T.data))
         own_e, own_c = np.asarray(layout.owned_mask_edges), np.asarray(layout.owned_mask_cells)
-        got = grads(scatter_state_voronoi(g0, layout.partition), layout.local_mesh,
-                    layout.halo_exchange, jnp.asarray(own_e, float), jnp.asarray(own_c, float))
+        with _ProjectionLayout(layout).scope():     # as in the MPI step
+            got = grads(scatter_state_voronoi(g0, layout.partition), layout.local_mesh,
+                        layout.halo_exchange, jnp.asarray(own_e, float), jnp.asarray(own_c, float))
         ref = grads(g0, mesh, None, jnp.ones(mesh.nEdges), jnp.ones(mesh.nCells))
         for g, r, entity, own in zip(got, ref, ('edge', 'cell'), (own_e, own_c)):
             want = np.asarray(scatter_to_local(r, layout.partition, entity))[own]

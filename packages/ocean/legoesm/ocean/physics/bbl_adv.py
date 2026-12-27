@@ -51,6 +51,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.grids.operators_latlon_cgrid import north_neighbor_T
+from legoesm.grids.halo_latlon import refuse_split_latitude
 
 
 __physics_contract__ = {
@@ -163,6 +164,7 @@ def nemo_bbl_diffusive_geometry(
     arrays are the native NEMO T/U/V arrays read from ``domain_cfg.nc``;
     no face reconstruction is substituted.
     """
+    refuse_split_latitude("the diffusive bottom boundary layer")
     b = nemo_source_round
     h = jnp.asarray(h_ref)
     dtype = h.dtype
@@ -342,6 +344,7 @@ def bbl_static_geometry(h_ref: jnp.ndarray, land_mask: jnp.ndarray
     ``mbku_d = max(mbkt, mbkt_neighbour)``, ``e3u_bbl_0 = min`` of the two
     bottom thicknesses.
     """
+    refuse_split_latitude("the advective bottom boundary layer")
     h = jnp.asarray(h_ref, dtype=jnp.float64)
     mask = jnp.asarray(land_mask, dtype=jnp.float64)
     wet3 = h > 1.0e-3  # coeff-ok: wet-cell thickness floor [m]
@@ -407,6 +410,7 @@ def nemo_bbl_static_geometry(
     interior-face reference arrays, shaped ``(ny,nx-1,nlev)`` and
     ``(ny-1,nx,nlev)``.
     """
+    refuse_split_latitude("the advective bottom boundary layer")
     h = jnp.asarray(h_ref)
     mask = jnp.asarray(land_mask, dtype=h.dtype)
     if h.ndim != 3 or mask.shape != h.shape[:2]:

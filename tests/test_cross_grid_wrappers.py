@@ -4,7 +4,7 @@ iter-52: pin the structural invariants of
 ``scripts/run_{amip,omip,rce}_cross_grid.sh`` so a future refactor
 cannot silently:
 
-  * drop one of the four grid types (cubed_sphere / latlon /
+  * drop one of the grid types (cubed_sphere, not for RCE / latlon /
     voronoi-or-mpas / gaussian-or-spectral);
   * remap a grid name to a wrong discretization (e.g. ``latlon`` ↔
     ``cdgrid`` instead of ``latlon_cgrid``);
@@ -26,6 +26,7 @@ iter-49 OMIP collector mismatch, iter-50 mixed-fixture cross-grid).
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,9 @@ _RCE_AMIP_GRID_DISC = {
     "voronoi":      "mpas",
     "gaussian":     "spectral",
 }
+
+# run_rce.py refuses the cube (#3101).
+_RCE_GRID_DISC = {k: v for k, v in _RCE_AMIP_GRID_DISC.items() if k != "cubed_sphere"}
 
 # OMIP uses ocean-side spelling: ``mpas`` / ``spectral`` directly as
 # grid_type names (see ``scripts/run/run_omip.py`` ``--grid`` choices).
@@ -198,13 +202,13 @@ class TestRceCrossGridWrapper:
             f"{path.name} is not executable; chmod +x required"
         )
 
-    def test_iterates_all_four_grid_types(self, wrapper_code):
-        """The for loop must iterate over the four canonical grid
-        types — and only those four (no duplicates, no extras)."""
+    def test_iterates_the_three_grid_types(self, wrapper_code):
+        """The for loop must iterate over the three grid types run_rce.py
+        runs — and only those (no duplicates, no extras)."""
         loop_grids = _extract_grid_loop(wrapper_code)
-        assert sorted(loop_grids) == sorted(_RCE_AMIP_GRID_DISC.keys()), (
+        assert sorted(loop_grids) == sorted(_RCE_GRID_DISC.keys()), (
             f"RCE wrapper grid loop = {loop_grids}, "
-            f"expected {sorted(_RCE_AMIP_GRID_DISC.keys())}"
+            f"expected {sorted(_RCE_GRID_DISC.keys())}"
         )
         # No duplicates.
         assert len(loop_grids) == len(set(loop_grids))
@@ -215,10 +219,10 @@ class TestRceCrossGridWrapper:
         so a bug like ``[latlon]=cdgrid`` would have slipped
         through."""
         mapping = _parse_bash_assoc_array(wrapper_code, "GRID_DISC")
-        assert mapping == _RCE_AMIP_GRID_DISC, (
+        assert mapping == _RCE_GRID_DISC, (
             f"RCE GRID_DISC drifted from canonical:\n"
             f"  got:    {mapping}\n"
-            f"  expect: {_RCE_AMIP_GRID_DISC}"
+            f"  expect: {_RCE_GRID_DISC}"
         )
 
     def test_grid_folder_mapping_is_exact(self, wrapper_code):
@@ -227,7 +231,6 @@ class TestRceCrossGridWrapper:
         mapping = _parse_bash_assoc_array(wrapper_code, "GRID_FOLDER")
         # iter-26 codex HIGH: voronoi → icosahedral folder.
         assert mapping == {
-            "cubed_sphere": "cubed_sphere",
             "latlon":       "latlon",
             "voronoi":      "icosahedral",
             "gaussian":     "spectral",
@@ -340,6 +343,18 @@ class TestRceCrossGridWrapper:
         assert purge_match.start() < run_match.start(), (
             "iter-75 codex HIGH: rm -f must come BEFORE run_rce.py"
         )
+
+    def test_older_cube_results_stop_the_run_before_any_grid(self, tmp_path):
+        """The plot step would mix them with the fresh runs; they are kept."""
+        old = tmp_path / "hydrostatic" / "rce" / "cubed_sphere" / "24" / "results.txt"
+        old.parent.mkdir(parents=True)
+        old.write_text("old")
+        got = subprocess.run(
+            ["bash", str(_SCRIPTS_DIR / "run_rce_cross_grid.sh"), str(tmp_path), "1"],
+            capture_output=True, text=True, timeout=60, cwd=tmp_path)
+        assert got.returncode == 1 and "older cube results" in got.stderr
+        assert old.read_text() == "old"
+        assert "RCE on" not in got.stdout
 
 
 class TestOmipCrossGridWrapper:
@@ -521,7 +536,7 @@ class TestAmipCrossGridWrapper:
         )
 
     def test_grid_disc_matches_rce(self, wrapper_code):
-        """RCE and AMIP wrappers must share the EXACT same
+        """RCE and AMIP wrappers must share, the cube aside (AMIP only), the same
         GRID_DISC mapping so cross-grid HS / RCE / AMIP comparisons
         stay consistent."""
         rce_text = _strip_comments(
@@ -529,6 +544,7 @@ class TestAmipCrossGridWrapper:
         )
         amip_disc = _parse_bash_assoc_array(wrapper_code, "GRID_DISC")
         rce_disc = _parse_bash_assoc_array(rce_text, "GRID_DISC")
+        assert amip_disc.pop("cubed_sphere") == "cdgrid"
         assert amip_disc == rce_disc
 
     def test_outdir_construction_includes_test_prefix(self, wrapper_code):

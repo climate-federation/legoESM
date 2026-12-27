@@ -67,6 +67,7 @@ from legoesm.core.smooth import smooth_clamp, smooth_relu
 
 __all__ = ("CONVTRAN1_TRACERS", "cam6_detrain_condensate",
            "validate_detrain_widths", "validate_trigger_width",
+           "PARCEL_HEAT_CAPACITIES", "parcel_heat_capacities",
            "zhang_mcfarlane_convection")
 
 # CAM6 constituents with ``is_convtran1`` (micro_mg_cam.F90:416-435, MG2) that
@@ -166,6 +167,7 @@ def zhang_mcfarlane_convection(
     pblh: jax.Array | None = None,
     pref_edge: jax.Array | None = None,
     tracers: dict | None = None,
+    height_form: str = "pressure_thickness",
 ) -> tuple[ConvectionOutput, jax.Array]:
     """CAM6 Zhang-McFarlane deep convection tendencies for one step.
 
@@ -193,8 +195,12 @@ def zhang_mcfarlane_convection(
     tracers : dict, optional
         ``{name: (ncol, nlev)}`` moist tracers to transport with ``convtran``
         (the host passes the ``CONVTRAN1_TRACERS`` it carries).
+    height_form : str
+        Hydrostatic height form for ``z``/``zf`` (``_shared.HEIGHT_FORMS``);
+        ``"cam_fv"`` is CAM finite-volume's ``geopotential_t``.
     """
     validate_trigger_width(config.trigger_width_J_kg)
+    c_liquid, c_vapour = parcel_heat_capacities(config.parcel_heat_capacities)
     ncol, nlev = T.shape
     dtype = T.dtype
     q_v, p_full, p_half, u, v = (jnp.asarray(a, dtype) for a in (q_v, p_full, p_half, u, v))
@@ -203,7 +209,8 @@ def zhang_mcfarlane_convection(
     # the host hands exact zeros, on which the Fortran itself would NaN.
     q_v = jnp.maximum(q_v, Q_MIN_VAPOR)
 
-    dz, _, z = compute_column_geometry(T, p_full, p_half, q_v=q_v)
+    dz, _, z = compute_column_geometry(T, p_full, p_half, q_v=q_v,
+                                       height_form=height_form)
     zf = jnp.concatenate(
         [jnp.cumsum(dz[:, ::-1], axis=1)[:, ::-1], jnp.zeros((ncol, 1), dtype)], axis=1)
     if config.land_fraction == "required":
@@ -234,7 +241,8 @@ def zhang_mcfarlane_convection(
         num_cin=int(config.num_cin), dmpdz=config.dmpdz,
         tiedke_add=config.tiedke_add, lwmax=LWMAX, c0_lnd=config.c0_lnd,
         c0_ocn=config.c0_ocn, alfa=config.alfa, limcnv_p_pa=config.limcnv_p_pa,
-        trigger_width=config.trigger_width_J_kg, pref_edge=pref_edge)
+        trigger_width=config.trigger_width_J_kg, pref_edge=pref_edge,
+        c_liquid=c_liquid, c_vapour=c_vapour)
 
     # zm_conv_tend: physics_update before zm_conv_evap (zm_conv_intr.F90:686).
     T1 = T + conv.heat / cp * dt
@@ -290,6 +298,26 @@ def zhang_mcfarlane_convection(
     mb_kg = conv.mb * 100.0 / constants.g
     conv_prog_profile_new = jnp.zeros_like(conv_prog_profile).at[:, -1].set(mb_kg)
     return out, conv_prog_profile_new
+
+
+# ZhangMcFarlaneConfig.parcel_heat_capacities -> (liquid water, vapour)
+# [J/kg/K] of the parcel entropy, the one place CAM6's physics reads cpliq and
+# cpwv.  Tendencies are built from mass fluxes with c_pd, L_v and L_f, so the
+# choice moves CAPE and the mass flux, not the closure of ZM's column budgets.
+PARCEL_HEAT_CAPACITIES = {
+    "legoesm": (constants.c_pw, constants.c_pv),
+    "cam6": (constants.c_pw_cam, constants.c_pv_cam),
+}
+
+
+def parcel_heat_capacities(name) -> tuple[float, float]:
+    """``(c_liquid, c_vapour)`` for a ``parcel_heat_capacities`` name; raises
+    on an unknown one."""
+    if not isinstance(name, str) or name not in PARCEL_HEAT_CAPACITIES:
+        raise ValueError(
+            "ZhangMcFarlaneConfig parcel_heat_capacities must be one of "
+            f"{tuple(PARCEL_HEAT_CAPACITIES)}; got {name!r}")
+    return PARCEL_HEAT_CAPACITIES[name]
 
 
 def validate_trigger_width(w) -> None:

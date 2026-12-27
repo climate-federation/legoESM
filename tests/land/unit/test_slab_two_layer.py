@@ -31,6 +31,7 @@ from legoesm.land.slab_land import (
     two_layer_soil_update,
 )
 from legoesm.land.surface_scheme import SimpleSEBConfig
+from legoesm.thermo import surface_latent_heat
 
 from tests.land.unit._slab_two_layer_cases import (
     DT,
@@ -155,9 +156,13 @@ def test_energy_closes_per_column(scheme):
         dT1 = s1.T_soil.data - s0.T_soil.data
         dT2 = s1.T_soil_low.data - s0.T_soil_low.data
         stored = cfg.C_soil * (cfg.d_top * dT1 + (cfg.d_soil - cfg.d_top) * dT2)
-        # melt mass from the snow budget: snow0 + snowfall - snow1 - sublimation
+        # melt mass from the snow budget: snow0 + snowfall - snow1 - sublimation.
+        # Over snow the vapour is ice (L_s) plus transpired water (L_v); mass
+        # and heat of the exported flux together give the ice share.
         has_snow = s0.snow_depth.data > 1e-6
-        sublim = jnp.where(has_snow, resp.surface_mass_flux, 0.0) * DT
+        L_v, L_s = (surface_latent_heat(s0.T_soil.data, f) for f in (0.0, 1.0))
+        ice = (resp.lhflx - L_v * resp.surface_mass_flux) / (L_s - L_v)
+        sublim = jnp.where(has_snow, ice, 0.0) * DT
         melt = s0.snow_depth.data + forc.precip_snow * DT - s1.snow_depth.data - sublim
         evap_excess = so.lhflx - resp.lhflx
         # Robin term, plus on the canopy the shift of G from its last Picard

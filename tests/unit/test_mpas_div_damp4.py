@@ -483,7 +483,9 @@ def _assert_no_other_deck_carries_a_lever(cfgdir):
         amip/amip_prescribed_land.yaml
         amip/amip_production_boutle_relvar.yaml
         amip/amip_production_cam6_cirrus.yaml
+        amip/amip_production_cam6_control.yaml
         amip/amip_production_cam6_conv_water_rad.yaml
+        amip/amip_production_cam6_faithful.yaml
         amip/amip_production_cam6_rad_specified_nc.yaml
         amip/amip_production_cam6_snow_rad.yaml
         amip/amip_production_cam6_subgrid_growth.yaml

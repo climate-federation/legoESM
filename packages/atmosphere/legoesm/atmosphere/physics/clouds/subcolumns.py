@@ -426,8 +426,9 @@ def expand_kwargs(kwargs: dict, n_sub: int, ncol: int,
 
     Only keys in ``keys`` are touched, and only when they are arrays whose
     leading dimension is ``ncol`` (a scalar ``sfc_albedo`` is left alone).
-    Everything else -- ``None``, scalars, g-point arrays, GHG dicts -- passes
-    through unchanged.
+    Everything else -- ``None``, scalars, g-point arrays -- passes through
+    unchanged; the per-level (ncol, nlev) leaves of the ``ghg_vmr_override``
+    dict (CAM trcmix profiles) are replicated like the columns.
 
     A key in ``keys`` whose array has a leading dimension OTHER than ``ncol``
     is a hard error rather than a silent pass-through: that means the caller's
@@ -435,6 +436,10 @@ def expand_kwargs(kwargs: dict, n_sub: int, ncol: int,
     """
     out = {}
     for k, v in kwargs.items():
+        if k == "ghg_vmr_override" and isinstance(v, dict):
+            out[k] = {g: (jnp.tile(x, (n_sub, 1)) if jnp.ndim(x) == 2 else x)
+                      for g, x in v.items()}
+            continue
         if k not in keys or v is None or isinstance(v, (int, float, bool, str)):
             out[k] = v
             continue

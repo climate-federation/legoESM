@@ -138,9 +138,11 @@ if "--multicontroller" not in sys.argv:
 
 from legoesm.atmosphere.physics.turbulence.config import refuse_retired_turbulence
 from legoesm.driver.config import (
+    CAM6_RIDGE_DECK_FIELDS,
     CLUBB_SCALAR_FIELDS,
     VALID_RADIATION,
     ZM_SCALAR_FIELDS,
+    ZM_CHOICE_FIELDS,
     ZM_TRIGGER_FIELDS,
     ZM_WIDTH_FIELDS,
     VALID_TURBULENCE,
@@ -972,6 +974,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_ice_lw_cap_width,
                         help="Smoothing width of CAM's cap of 50 on the Mitchell "
                              "cloud-ice LW absorption depth (0 = CAM's hard min).")
+    parser.add_argument("--rrtmgp-ghg-profile", choices=("uniform", "cam_trcmix"),
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ghg_profile,
+                        help="Vertical profile of CH4, N2O, CFC-11, CFC-12 in "
+                             "radiation: 'uniform' or 'cam_trcmix' (CAM6 ghg_data "
+                             "trcmix: decay above a latitude-only tropopause).")
+    parser.add_argument("--rrtmgp-ghg-trcmix-width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.rrtmgp_ghg_trcmix_width,
+                        help="RULE 5 width of the cam_trcmix tropopause min in "
+                             "p/p_trop; 0 = CAM's hard min.")
+    parser.add_argument("--rad-held-heating-mass-rescale",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.rad_held_heating_mass_rescale,
+                        help="Between radiation calls, rescale the held heating "
+                             "by layer mass each step (CAM's Q*dp hold) so the "
+                             "column heating equals the held flux divergence.")
+    parser.add_argument("--cloud-rad-incloud-cf-floor", type=float, default=None,
+                        dest="cloud_rad_incloud_cf_floor",
+                        help="Smallest cloud fraction dividing the water path "
+                             "radiation sees (CAM 1e-4; None = 1e-3).")
     parser.add_argument("--rrtmgp-overhead-layer", action="store_true",
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_overhead_layer,
                         help="CAM RRTMG-style transported layer from the model "
@@ -1451,6 +1472,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                                  "[J/kg] of the cape > capelmt deep-convection "
                                  "trigger (0 = CAM's hard switch). Default: the "
                                  "scheme's own value.")
+    parser.add_argument("--zm-parcel-heat-capacities", type=str, default=None,
+                        choices=["legoesm", "cam6"],
+                        dest="zm_parcel_heat_capacities",
+                        help="ZhangMcFarlaneConfig.parcel_heat_capacities: "
+                             "liquid-water / vapour heat capacities of the "
+                             "parcel entropy; cam6 = CAM's cpliq / cpwv "
+                             "(4188 / 1810). Default: the scheme's own value "
+                             "(legoesm, 4218 / 1846).")
     parser.add_argument("--clubb-q-flux-scale", type=float, default=None,
                         dest="clubb_q_flux_scale",
                         help="Moisture-only multiplier on CLUBB's q_v eddy "
@@ -1973,6 +2002,37 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--bechtold-ifs-variant. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent}.")
+    parser.add_argument("--cam-saturation-curves", type=str, default=None,
+                        choices=("legoesm", "goff_gratch"),
+                        dest="cam_saturation_curves",
+                        help="Saturation curves of CLUBB (liquid) and of the "
+                             "cam6_clubb ice-stratus fraction: goff_gratch = "
+                             "CAM6's (CLUBB gfdl; qsat_water/svp_water/svp_ice)."
+                             " Default: the schemes' own (legoesm: Flatau; "
+                             "shared Goff + Flatau ice).")
+    parser.add_argument("--clubb-mixing-length-thvm", type=str, default=None,
+                        choices=("host", "clubb"),
+                        dest="clubb_mixing_length_thvm",
+                        help="CLUBBConfig.mixing_length_thvm: environment "
+                             "theta_v of the parcel mixing length; clubb = "
+                             "CLUBB's own thvm from the pre-advance PDF liquid "
+                             "(prognostic CLUBB with the liquid partition). "
+                             "Default: the scheme's own (host theta_v).")
+    parser.add_argument("--clubb-host-thetal-form", type=str, default=None,
+                        choices=("cam21", "cam22"),
+                        dest="clubb_host_thetal_form",
+                        help="CLUBBConfig.host_thetal_form: host map between T "
+                             "and liquid-water potential temperature; cam22 = "
+                             "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
+                             "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
+                             "scheme's own (cam21).")
+    parser.add_argument("--physics-height-form",
+                        choices=("pressure_thickness", "cam_fv"),
+                        default=_EXPERIMENT_DEFAULTS.physics_height_form,
+                        help="Hydrostatic heights handed to ZM, CLUBB and the "
+                             "orographic/form drag on the MPAS lane: "
+                             "pressure_thickness (default) or cam_fv (CAM "
+                             "finite-volume geopotential)")
     parser.add_argument("--tofd-beljaars", action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.tofd_beljaars,
                         help="CAM6 Beljaars form drag (default off)")
@@ -1988,6 +2048,32 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="OpenIFS 49r1 methane-oxidation water source "
                              "(METHOX) with the run's CH4. Default "
                              f"{_EXPERIMENT_DEFAULTS.ifs_methox}.")
+    parser.add_argument("--cam-dry-adjustment",
+                        dest="cam_dry_adjustment",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.cam_dry_adjustment,
+                        help="CAM6 dry adiabatic adjustment of the top 3 "
+                             "layers, first in the physics (dadadj). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dry_adjustment}.")
+    parser.add_argument("--cam-dry-adjustment-gate-width-k",
+                        dest="cam_dry_adjustment_gate_width_K", type=float,
+                        default=_EXPERIMENT_DEFAULTS.cam_dry_adjustment_gate_width_K,
+                        help="Width [K] of the smooth instability test of the "
+                             "dry adjustment (0 = CAM's hard test). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dry_adjustment_gate_width_K}.")
+    parser.add_argument("--cam-dew-limiter",
+                        dest="cam_dew_limiter",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.cam_dew_limiter,
+                        help="CAM6 dew limiter (qneg4) on the land-coupled MPAS "
+                             "surface flux. Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dew_limiter}.")
+    parser.add_argument("--cam-dew-limiter-rel-width",
+                        dest="cam_dew_limiter_rel_width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.cam_dew_limiter_rel_width,
+                        help="Band of the smooth dew limit as a fraction of the "
+                             "limit (0 = CAM's hard max). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dew_limiter_rel_width}.")
     parser.add_argument("--ifs-ozone-chem",
                         dest="ifs_ozone_chem",
                         action=argparse.BooleanOptionalAction,
@@ -2469,6 +2555,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "per-column launch height comes from this field "
                              "(real mountains, ~0 over ocean) instead of the "
                              "scalar 500 m default.")
+    parser.add_argument("--oro-ridge-file", type=str, default="",
+                        help="CAM6 ridge table (scripts/data/"
+                             "build_cam6_ridges.py) for --gravity-wave-drag "
+                             "cam6_ridge; required by that scheme.")
     parser.add_argument("--default-subgrid-orography-file", type=str,
                         default="",
                         help="Machine default for --subgrid-orography-file, "
@@ -2872,6 +2962,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "effgw_oro (default 0.125, namelist_defaults_cam "
                              "non-WACCM L32); per-column efficiency is "
                              "effgw_oro*landfrac. Legal range [0, 1] (#1712).")
+    for _f in CAM6_RIDGE_DECK_FIELDS:
+        _d = getattr(_EXPERIMENT_DEFAULTS, f"cam6_ridge_{_f}")
+        parser.add_argument(
+            f"--cam6-ridge-{_f.replace('_', '-')}", type=type(_d), default=_d,
+            dest=f"cam6_ridge_{_f}",
+            help=f"CAM6 ridge GWD CAM6RidgeConfig.{_f} (default {_d}, the "
+                 "CAM6 f09 namelist value).")
     parser.add_argument("--homogeneous-ice-nucleation",
                         action=argparse.BooleanOptionalAction, default=False,
                         dest="homogeneous_ice_nucleation",
@@ -2989,6 +3086,82 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "mode (in-cloud warm rain + prognostic snow "
                              "number). Default on; --no-morrison-mg2-snow-accretes-ice "
                              "disables this transfer.")
+    parser.add_argument("--morrison-droplet-activation", choices=["cam6_modal", "cam6_bulk"],
+                        default=ExperimentConfig._field_defaults["morrison_droplet_activation"],
+                        dest="morrison_droplet_activation",
+                        help="Droplet activation of --morrison-prognostic-droplet-number: "
+                             "'cam6_modal' (dropmixnuc on --cam6-aerosol-dir) or 'cam6_bulk' "
+                             "(ndrop_bam on the CAM radiation bulk aerosol file).")
+    parser.add_argument("--morrison-bulk-activation-qc-log-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_bulk_activation_qc_log_width"],
+                        dest="morrison_bulk_activation_qc_log_width",
+                        help="Log width of the bulk activation's cloud-water gate; "
+                             "0 = CAM's hard switch.")
+    parser.add_argument("--morrison-bulk-activation-cf-log-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_bulk_activation_cf_log_width"],
+                        dest="morrison_bulk_activation_cf_log_width",
+                        help="Log width of the bulk activation's cloud-fraction floor; "
+                             "0 = CAM's hard switch.")
+    parser.add_argument("--morrison-mg2-snow-accretes-rain",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_snow_accretes_rain"],
+                        dest="morrison_mg2_snow_accretes_rain",
+                        help="CAM6 MG2 accrete_rain_snow: snow collects rain "
+                             "below freezing (pracs/npracs). Read only in the CAM6 "
+                             "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--morrison-cirrus-number-cap",
+                        choices=["none", "mg2_nimax"],
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_cirrus_number_cap"],
+                        dest="morrison_cirrus_number_cap",
+                        help="Under --morrison-cirrus-nucleation cam6_liu_penner: "
+                             "'mg2_nimax' caps the ice-number process tendency at "
+                             "the nuclei limit as CAM6 MG2 does; 'none' = no cap.")
+    parser.add_argument("--morrison-cirrus-mixed-phase-standin",
+                        choices=["cooper", "none", "cam6_bulk", "cam6_hetfrz"],
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_cirrus_mixed_phase_standin"],
+                        dest="morrison_cirrus_mixed_phase_standin",
+                        help="Under --morrison-cirrus-nucleation cam6_liu_penner: "
+                             "'cooper' keeps the Cooper source above 235.15 K as "
+                             "the mixed-phase stand-in; 'none' turns it off; "
+                             "'cam6_bulk' is CAM's bulk-aerosol droplet freezing "
+                             "(Meyers + MG2 immersion and contact; needs bulk "
+                             "droplet activation); 'cam6_hetfrz' is CAM6's CMIP6 "
+                             "classical-nucleation freezing on BC and dust (Meyers "
+                             "off; needs --hetfrz-aerosol-file).")
+    parser.add_argument("--hetfrz-aerosol-file", type=str,
+                        default=ExperimentConfig._field_defaults["hetfrz_aerosol_file"],
+                        dest="hetfrz_aerosol_file",
+                        help="npz of the CNT freezing aerosol mapped onto the run's "
+                             "cells (scripts/data/build_cam6_hetfrz_aerosol.py), read "
+                             "by --morrison-cirrus-mixed-phase-standin cam6_hetfrz.")
+    parser.add_argument("--morrison-melt-sharpness", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_melt_sharpness"],
+                        dest="morrison_melt_sharpness",
+                        help="RULE 5 sharpness [1/K] of the Morrison switches at the "
+                             "melting point (ramp width = 4/sharpness K; default 2.0 "
+                             "= 2 K). Larger = closer to CAM's hard switches.")
+    parser.add_argument("--morrison-hetfrz-T-width-K", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_hetfrz_T_width_K"],
+                        dest="morrison_hetfrz_T_width_K",
+                        help="RULE 5 width [K] of the CAM6 CMIP6 classical-nucleation "
+                             "freezing temperature switches (cam6_hetfrz only); 0 = "
+                             "CAM6's hard switches.")
+    parser.add_argument("--morrison-hetfrz-rel-width", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_hetfrz_rel_width"],
+                        dest="morrison_hetfrz_rel_width",
+                        help="RULE 5 relative width of the CAM6 CMIP6 classical-nucleation "
+                             "freezing value switches, mins and maxes (cam6_hetfrz only); "
+                             "0 = CAM6's hard switches.")
+    parser.add_argument("--morrison-ice-nuc-radius", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_ice_nuc_radius"],
+                        dest="morrison_ice_nuc_radius",
+                        help="Radius [m] of a newly nucleated ice crystal (its mass mi0) "
+                             "in Morrison/MG2 (microphysics='morrison' only); CAM6 uses 1e-6.")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -3057,6 +3230,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         parser.add_argument("--cam6-radiation-aerosol-" + _n.replace("_", "-"),
                             dest="cam6_radiation_aerosol_" + _n,
                             default=ExperimentConfig._field_defaults["cam6_radiation_aerosol_" + _n], **_kw)
+    parser.add_argument("--cam6-h2o-ch4ox-file", type=str,
+                        default=ExperimentConfig._field_defaults["cam6_h2o_ch4ox_file"],
+                        dest="cam6_h2o_ch4ox_file",
+                        help="CAM6 methane-oxidation H2O source (adapt_cesm_forcing.py "
+                             "h2o_ch4ox output); unset = no source.")
     parser.add_argument("--morrison-flavor", choices=["mg", "sam"],
                         default="mg", dest="morrison_flavor",
                         help="Morrison parameter flavor: 'mg' (E3SM/CESM "
@@ -3097,7 +3275,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Morrison prognostic graupel category (riming "
                              "onto graupel, frozen rain -> graupel). CAM6's "
                              "MG2 has no graupel; --no-morrison-do-graupel "
-                             "routes frozen rain to snow and removes the "
+                             "routes frozen rain and any graupel already in the "
+                             "state to snow and removes the "
                              "graupel riming sink of cloud water.")
     parser.add_argument("--tropopause-refine", type=float, default=None,
                         dest="tropopause_refine",
@@ -3532,7 +3711,7 @@ DRY_RUN_CONFIG_INPUTS = (
     "ecrad_ifs_aerosol_file",
     "solar_file", "aerosol_file", "aerosol_ccn_file", "volcanic_aerosol_file",
     "topography", "land_mask_path", "geography", "albedo_land_path",
-    "subgrid_orography_path", "tofd_sgh30_path", "land_ic_path", "clm_surfdata_path",
+    "subgrid_orography_path", "tofd_sgh30_path", "oro_ridge_path", "land_ic_path", "clm_surfdata_path",
     "land_cover_surfdata", "surfdata_path", "e3sm_cam_mfcc_table_path",
     "physics_parameterization_checkpoint", "physics_parameterization_stats",
     "land_prescribed_flux_file",
@@ -3784,6 +3963,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         rrtmgp_ice_optics=args.rrtmgp_ice_optics,
         rrtmgp_mitchell_ice_file=args.rrtmgp_mitchell_ice_file,
         rrtmgp_ice_lw_cap_width=args.rrtmgp_ice_lw_cap_width,
+        rrtmgp_ghg_profile=args.rrtmgp_ghg_profile,
+        rrtmgp_ghg_trcmix_width=args.rrtmgp_ghg_trcmix_width,
+        rad_held_heating_mass_rescale=args.rad_held_heating_mass_rescale,
+        cloud_rad_incloud_cf_floor=args.cloud_rad_incloud_cf_floor,
         rrtmgp_liquid_optics=args.rrtmgp_liquid_optics,
         rrtmgp_cam6_liquid_file=args.rrtmgp_cam6_liquid_file,
         diurnal_cycle=args.diurnal_cycle,
@@ -3832,7 +4015,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_trop_cloud_top_press=args.clubb_trop_cloud_top_press,
         **{_f: getattr(args, _f)
            for _f in {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS,
-                      **CLUBB_SCALAR_FIELDS}},
+                      **ZM_CHOICE_FIELDS, **CLUBB_SCALAR_FIELDS}},
         clubb_q_flux_scale=args.clubb_q_flux_scale,
         clubb_q_flux_scale_sigma_band=(tuple(args.clubb_q_flux_scale_sigma_band)
                                        if args.clubb_q_flux_scale_sigma_band
@@ -3955,10 +4138,17 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_land_path=args.albedo_land_file,
         albedo_land_month=args.albedo_land_month,
         subgrid_orography_path=args.subgrid_orography_file,
+        physics_height_form=args.physics_height_form,
+        cam_saturation_curves=args.cam_saturation_curves,
+        clubb_mixing_length_thvm=args.clubb_mixing_length_thvm,
+        clubb_host_thetal_form=args.clubb_host_thetal_form,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
         tofd=_EXPERIMENT_DEFAULTS.tofd._replace(wind_width_ms=args.tofd_wind_width_ms),
+        oro_ridge_path=args.oro_ridge_file,
+        **{f"cam6_ridge_{f}": getattr(args, f"cam6_ridge_{f}")
+           for f in CAM6_RIDGE_DECK_FIELDS},
         slab_land_active=args.slab_land_active,
         land_interface_flux=args.land_interface_flux,
         C_land=args.C_land,
@@ -4034,6 +4224,17 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
+        morrison_droplet_activation=args.morrison_droplet_activation,
+        morrison_bulk_activation_qc_log_width=args.morrison_bulk_activation_qc_log_width,
+        morrison_bulk_activation_cf_log_width=args.morrison_bulk_activation_cf_log_width,
+        morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
+        morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
+        hetfrz_aerosol_file=args.hetfrz_aerosol_file,
+        morrison_cirrus_number_cap=args.morrison_cirrus_number_cap,
+        morrison_hetfrz_T_width_K=args.morrison_hetfrz_T_width_K,
+        morrison_hetfrz_rel_width=args.morrison_hetfrz_rel_width,
+        morrison_melt_sharpness=args.morrison_melt_sharpness,
+        morrison_ice_nuc_radius=args.morrison_ice_nuc_radius,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
@@ -4041,6 +4242,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
         **{k: getattr(args, k) for k in ExperimentConfig._fields if k.startswith("cam6_radiation_aerosol_")},
+        cam6_h2o_ch4ox_file=args.cam6_h2o_ch4ox_file,
         land_canopy_rh_cap_smoothing_width=args.land_canopy_rh_cap_smoothing_width,
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,
@@ -4159,6 +4361,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_use_ifs_ascent=args.bechtold_use_ifs_ascent,
         bechtold_ifs_variant=args.bechtold_ifs_variant,
         ifs_methox=args.ifs_methox,
+        cam_dry_adjustment=args.cam_dry_adjustment,
+        cam_dry_adjustment_gate_width_K=args.cam_dry_adjustment_gate_width_K,
+        cam_dew_limiter=args.cam_dew_limiter,
+        cam_dew_limiter_rel_width=args.cam_dew_limiter_rel_width,
         ifs_ozone_chem=args.ifs_ozone_chem,
         ozone_chem_variant=args.ozone_chem_variant,
         bechtold_use_ifs_subcloud_evap=args.bechtold_use_ifs_subcloud_evap,

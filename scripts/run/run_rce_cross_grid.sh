@@ -29,15 +29,19 @@ DIAG_DAYS=${3:-1}
 # does not support `declare -A` associative arrays). Each entry is
 # "<grid_type>:<resolution>:<discretization>:<output_folder>[:<dt_s>]".
 # lat-lon needs an explicit timestep: 75 s ran 30 days at n32 (#2970).
-# iter-26
-# codex HIGH: --discretization is REQUIRED for non-cubed grids;
-# run_rce.py's default cdgrid is rejected for latlon/voronoi/gaussian.
+# No cube row: run_rce.py refuses the cube (#3101).
 GRID_TABLE=(
-    "cubed_sphere:24:cdgrid:cubed_sphere"
     "latlon:32:latlon_cgrid:latlon:75"
     "voronoi:4:mpas:icosahedral"
     "gaussian:21:spectral:spectral"
 )
+
+# The plot step reads every grid folder under OUTPUT, old cube runs included.
+if [ -e "$OUTPUT/hydrostatic/rce/cubed_sphere" ]; then
+    echo "ERROR: $OUTPUT/hydrostatic/rce/cubed_sphere holds older cube results that" >&2
+    echo "would be plotted beside this run. Move them away or use another OUTPUT." >&2
+    exit 1
+fi
 
 for ENTRY in "${GRID_TABLE[@]}"; do
     IFS=':' read -r GRID RES DISC FOLDER DT <<< "$ENTRY"

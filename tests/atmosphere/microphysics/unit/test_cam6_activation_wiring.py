@@ -238,7 +238,7 @@ def test_activation_runs_before_microphysics_with_carried_inputs(monkeypatch):
     def upd(f, v, out):
         published.append((np.asarray(out.wp2_iface), np.asarray(out.Kh_iface)))
         return real_upd(f, v, out)
-    monkeypatch.setattr(D, "cam6_microp_aero_npccn", act)
+    monkeypatch.setattr(mi, "cam6_microp_aero_npccn", act)
     monkeypatch.setattr(mi, "morrison_microphysics", micro)
     monkeypatch.setattr(ti, "_carry_update_with_cloud_fraction", upd)
     # the spies read concrete values: no module remat (it traces its body)
