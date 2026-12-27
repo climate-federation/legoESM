@@ -402,7 +402,7 @@ def create_cubed_sphere(
         grid = _build_cubed_sphere(*args)
     else:
         scale = _traced((radius, omega))
-        from legoesm.runtime.backend import supports_float64
+        from legoesm.core.backend import supports_float64
         # Float64-less backends (Apple ``mps``) build on the CPU device.
         place = (contextlib.nullcontext() if supports_float64()
                  else jax.default_device(jax.devices("cpu")[0]))

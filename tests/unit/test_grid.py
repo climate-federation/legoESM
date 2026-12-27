@@ -104,7 +104,7 @@ _FP32_GEOMETRY_FIELDS = (
 
 
 def _float64_device() -> bool:
-    from legoesm.runtime.backend import supports_float64
+    from legoesm.core.backend import supports_float64
     return supports_float64()
 
 

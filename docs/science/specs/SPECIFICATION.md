@@ -1870,7 +1870,7 @@ ml_dtype = jnp.bfloat16
 conservation_dtype = jnp.float64
 ```
 
-### 6.4 Apple Silicon Support (`parallel/metal.py`, `runtime/backend.py`)
+### 6.4 Apple Silicon Support (`parallel/metal.py`, `core/backend.py`)
 
 **Backend detection**: `legoesm.runtime.detect_hardware()` returns a `HardwareConfig` (backend, device count, float64 support, hosts).
 Backend priority: METAL → GPU → TPU → CPU.

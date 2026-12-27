@@ -33,13 +33,10 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-# Deferred import to break cycle: runtime/__init__.py imports
-# runtime.precision, which re-exports from this module — so
-# importing runtime.backend at module load time would mid-init
-# this very file. Both helpers are only called from function
-# bodies, so a lazy import is safe.
+# Deferred: loading core.backend freezes LEGOESM_XLA_CMDBUF_COLLECTIVES into the
+# XLA flag table, and a launcher may still set it after importing this module.
 def _backend():
-    from legoesm.runtime import backend as _b
+    from legoesm.core import backend as _b
     return _b
 
 
