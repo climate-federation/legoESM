@@ -51,6 +51,7 @@ from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate,
     compute_layer_thickness,
     compute_ocean_jacobian,
+    rest_depth_anomaly,
     compute_centroid_depth,
     extrapolate_below_seafloor,
 )
@@ -618,7 +619,7 @@ def ocean_baroclinic_tendencies_cdgrid(
         # z*: levels slope where the depth varies.  grad_z p' = grad_s p'
         # - g rho' grad_s(depth) with the corner-mean rho', the partner of the
         # cell-integral p' in the discrete energy exchange; 0 on a flat floor.
-        depth = fill_land_cells(jnp.cumsum(h_rest, axis=-1) - 0.5 * h_rest, mask, grid)
+        depth = fill_land_cells(rest_depth_anomaly(H_bathy, z_coord), mask, grid)
         dz_dx, dz_dy = arakawa_lamb_gradient(depth, cdgrid)
         g_rho_c = g * interp_center_to_corner(
             fill_land_cells(rho_prime, mask, grid), cdgrid)

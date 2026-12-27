@@ -1936,6 +1936,16 @@ def compute_centroid_depth(
     return cum - 0.5 * h
 
 
+def rest_depth_anomaly(H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
+    """Cell-centre depth [m] at eta = 0 minus that of a full-depth column,
+    ``(..., nlev)``: same horizontal gradient as the depth, exactly 0 where
+    ``H_bathy = z_coord.H_max``."""
+    def depth(H):
+        return compute_centroid_depth(jnp.zeros_like(H), H, z_coord)
+
+    return depth(H_bathy) - depth(jnp.full_like(H_bathy, z_coord.H_max))
+
+
 def layer_thickness_from_jacobian(z_coord, jacobian: jnp.ndarray) -> jnp.ndarray:
     """Layer thickness [m], ``(..., nlev)``, from :func:`compute_ocean_jacobian`:
     ``h_partial J`` on partial cells (the cut bottom cell; 0 below the sea

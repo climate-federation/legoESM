@@ -179,6 +179,7 @@ from legoesm.ocean.vertical import (
     compute_centroid_depth,
     compute_layer_thickness,
     compute_ocean_jacobian,
+    rest_depth_anomaly,
     nemo_qco_live_face_geometry_from_operands,
     nemo_qco_r1_area_f,
     nemo_qco_resolved_mesh_operands,
@@ -2444,8 +2445,8 @@ def zstar_slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, grid, g,
     constant height, and is the partner of the cell-integral ``p'`` in the
     discrete energy exchange.  Depths at eta = 0, as ``p'``; 0 on a flat floor."""
     depth = neumann_fill_cgrid(
-        _rest_t_depth(z_coord, H_bathy) if quadrature == "nemo_trapezoid"
-        else compute_centroid_depth(jnp.zeros_like(H_bathy), H_bathy, z_coord),
+        _rest_t_depth(z_coord, H_bathy - z_coord.H_max) if quadrature == "nemo_trapezoid"
+        else rest_depth_anomaly(H_bathy, z_coord),
         mask, grid=grid)
     g_rho = g * neumann_fill_cgrid(rho_prime, mask, grid=grid)
     return (-interp_cell_to_uface(g_rho) * gradient_x_cgrid(depth, grid),

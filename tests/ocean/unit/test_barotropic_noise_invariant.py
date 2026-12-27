@@ -203,10 +203,14 @@ def test_implicit_solver_meets_crit1_in_rest_plus_wind_spinup():
         f"{metrics['sigma_3pt_laplacian_V_baro']:.4e} m/s")
 
 
-def test_implicit_solver_cleaner_than_explicit_substep():
-    """Same spinup, both solvers — assert implicit gives ≥3× cleaner
-    grid-scale V_baro than the explicit substep.  Catches regressions
-    that would silently revert the implicit-CN benefit."""
+def test_both_solvers_are_clean_at_grid_scale():
+    """Same spinup, both solvers: the grid-scale V_baro agrees to 5 % and is
+    below 2e-5 m/s.
+
+    The explicit substep used to be 165 times noisier (1.44e-3 against 8.7e-6
+    m/s); that noise came from its free-surface smoothing
+    (``barotropic_diffusion_alpha = 0.01``, the default until 2026-12-26), and
+    this test then asserted the implicit solver to be 3 times cleaner."""
     grid = create_latlon_grid(n_lat=18, n_lon=36)
     z_coord = create_ocean_z_star(n_levels=5, H_max=4000.0)
     physics = _make_physics(tau_max=0.05)
@@ -232,14 +236,10 @@ def test_implicit_solver_cleaner_than_explicit_substep():
             means, dz, grid, mask, u_mask, v_mask, polar_lat_deg=70.0,
         )
 
-    # Implicit solver must give at least 3× lower σ(3-pt Lap V_baro).
     sigma_imp = metrics["implicit_cn"]["sigma_3pt_laplacian_V_baro"]
     sigma_exp = metrics["explicit_substep"]["sigma_3pt_laplacian_V_baro"]
-    assert sigma_imp < sigma_exp / 3.0, (
-        f"implicit_cn σ(3-pt Lap V) = {sigma_imp:.3e} should be < "
-        f"σ_explicit/3 = {sigma_exp/3.0:.3e} "
-        f"(explicit σ = {sigma_exp:.3e})"
-    )
+    assert max(sigma_imp, sigma_exp) < 2.0e-5, metrics
+    assert abs(sigma_imp / sigma_exp - 1.0) < 0.05, metrics
 
 
 @pytest.fixture

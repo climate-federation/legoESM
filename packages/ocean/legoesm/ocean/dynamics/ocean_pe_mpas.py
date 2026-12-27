@@ -95,6 +95,7 @@ from legoesm.ocean.vertical import (
     compute_centroid_depth,
     compute_layer_thickness,
     compute_ocean_jacobian,
+    rest_depth_anomaly,
     diagnose_w_from_flux_div,
     flux_form_vertical_momentum_advection,
     nemo_advective_vertical_momentum_advection,
@@ -1041,7 +1042,7 @@ def zstar_slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, mesh, confi
                                     band_capacity=config.land_fill_band_capacity)
 
     rho_f = fill(rho_prime)
-    depth = fill(compute_centroid_depth(jnp.zeros_like(H_bathy), H_bathy, z_coord))
+    depth = fill(rest_depth_anomaly(H_bathy, z_coord))
     return -0.5 * config.g * (rho_f[c1] + rho_f[c2]) * gradient_edge_3d(depth, mesh)
 
 
