@@ -237,6 +237,26 @@ def snow_albedo(
     return alpha_diffuse + config.snow_zenith_factor * f_zen * (1.0 - alpha_diffuse)
 
 
+# --- Snow on ice sheets (CESM 2.1 land output, 1979, Greenland and Antarctica) ---
+# albedo = a + b mu + c exp(T / width) per band, (visible, near infrared): the sun's
+# cosine mu and the coarser grains of warmer snow.  Fitted to the monthly means of
+# 47,000 points: 0.4 and 1.4 points rms (one value: 0.8 and 3.6).
+_ICE_SHEET_CONST = (0.9800, 0.7597)
+_ICE_SHEET_SUN = (0.0017, -0.1443)
+_ICE_SHEET_WARM = (-0.0406, -0.1672)
+_ICE_SHEET_WARM_WIDTH_K = 10.0
+
+
+def ice_sheet_band_albedo(band: int, cos_zenith, T_snow):
+    """Albedo of an ice sheet's snow in one band (0 visible, 1 near infrared).
+
+    ``T_snow`` [K]: a temperature that follows the days, not the hours (the fit
+    used monthly means; grains do not follow the daily cycle), 0 C at most."""
+    warm = jnp.exp((T_snow - constants.T_freeze) / _ICE_SHEET_WARM_WIDTH_K)
+    return (_ICE_SHEET_CONST[band] + _ICE_SHEET_SUN[band] * cos_zenith
+            + _ICE_SHEET_WARM[band] * warm)
+
+
 def snow_cover_fraction(
     snow_depth: jnp.ndarray,
     config: LandAlbedoConfig = LandAlbedoConfig(),

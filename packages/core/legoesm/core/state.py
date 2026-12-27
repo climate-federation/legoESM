@@ -265,6 +265,9 @@ class HydrostaticTendencies(NamedTuple):
     koi: Field | None = None
     lfd: Field | None = None
     cape: Field | None = None
+    # Visible minus near-infrared downward SW at the surface [W/m^2], from a
+    # solve with a surface albedo by band; None otherwise.  Appended LAST.
+    sw_down_sfc_split: Field | None = None
 
 
 # Pressure velocity [Pa/s, top first] supplied by the host to column physics.
@@ -325,6 +328,9 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     "tofd_momentum_u_residual", "tofd_momentum_v_residual",
     # slots 32-36: prescribed-land tile exchange, atmospheric sign
     "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land",
+    # slot 37: visible minus near-infrared downward SW at the surface [W/m^2],
+    # None without a surface albedo by band.  Appended at the END.
+    "sw_down_sfc_split",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their

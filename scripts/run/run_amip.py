@@ -1643,6 +1643,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Default off = the soil's albedo plus the snow "
                              "increment. Requires --land-canopy-snow-masking "
                              "and the refresh of the land parameters.")
+    parser.add_argument("--surface-albedo-by-band",
+                        dest="surface_albedo_by_band",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.surface_albedo_by_band,
+                        help="The radiation sees the visible and near-infrared "
+                             "albedo of land and sea ice apart. Default off = one "
+                             "albedo. Requires --radiation rrtmg, "
+                             "--land-canopy-two-stream-albedo and "
+                             "--sea-ice-albedo-scheme snow_ponds.")
     parser.add_argument("--land-canopy-snow",
                         dest="land_canopy_snow",
                         action=argparse.BooleanOptionalAction,
@@ -4204,6 +4213,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_interception=args.land_canopy_interception,
         land_canopy_snow_masking=args.land_canopy_snow_masking,
         land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
+        surface_albedo_by_band=args.surface_albedo_by_band,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,

@@ -6295,6 +6295,37 @@ def test_land_canopy_two_stream_albedo_round_trip_and_refusal():
         on._replace(land_params_refresh=False).validate_strict()
 
 
+def test_surface_albedo_by_band_round_trip_and_refusal():
+    """Off by default and in the production deck, on in the CAM-like deck; refused
+    without a surface that gives both bands or a solver that takes them."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().surface_albedo_by_band is False
+    assert "surface_albedo_by_band" not in load_yaml_config(
+        str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.surface_albedo_by_band is True
+    assert build("--no-surface-albedo-by-band").surface_albedo_by_band is False
+    refused = lambda c: "surface_albedo_by_band requires" in _errors_of(c)
+    assert not refused(on)
+    for kw in (dict(radiation="gray"), dict(land_canopy_two_stream_albedo=False),
+               dict(sea_ice_albedo_scheme="maykut_untersteiner")):
+        assert refused(on._replace(**kw)), kw
+
+
+def _errors_of(cfg):
+    try:
+        cfg.validate_strict()
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
 def test_land_canopy_snow_round_trip_widths_and_refusal():
     """Canopy snow (CLM5 ON_RAD): off by default and absent from the production
     deck; the switch and both widths reach ExperimentConfig and the land

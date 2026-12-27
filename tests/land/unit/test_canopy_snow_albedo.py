@@ -273,11 +273,12 @@ def _plant_mix():
     return jnp.asarray(m)
 
 
-def _step(masking, sw=SW, two_stream=False, **params):
+def _step(masking, sw=SW, two_stream=False, by_band=False, forcing=None, **params):
     cfg = MultiLayerLandConfig(snow_albedo_feedback=True,
                                surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False),
                                canopy_snow_masking=masking,
-                               canopy_two_stream_albedo=two_stream)
+                               canopy_two_stream_albedo=two_stream,
+                               albedo_by_band=by_band)
     state = init_multilayer_land_state(NCOL, cfg, T_init=265.0)
     # forest no snow / forest deep snow / bare deep snow / forest thin snow
     state = state._replace(snow_depth=jnp.asarray([0.0, 200.0, 200.0, 5.0]),
@@ -288,9 +289,10 @@ def _step(masking, sw=SW, two_stream=False, **params):
         pft_dom=jnp.asarray([2.0, 2.0, 0.0, 2.0]),
         ALB_VIS=jnp.full(NCOL, 0.06), ALB_NIR=jnp.full(NCOL, 0.12), **params)
     new, resp, _, sfc = step_multilayer_land_with_diagnostics(
-        state, _forcing(sw), cfg, 1.0, 600.0, lat=jnp.full(NCOL, 1.1),
-        land_params=lp)
-    _step.n_held = int(np.asarray(sfc.n_held).sum())
+        state, _forcing(sw) if forcing is None else forcing, cfg, 1.0, 600.0,
+        lat=jnp.full(NCOL, 1.1), land_params=lp)
+    _step.n_held, _step.new = int(np.asarray(sfc.n_held).sum()), new
+    _step.split = None if resp.albedo_split is None else np.asarray(resp.albedo_split)
     return np.asarray(resp.albedo), np.asarray(sfc.sw_net)
 
 
@@ -343,6 +345,53 @@ def test_land_step_counts_every_plant_type():
         _step(False, two_stream=True, plant_types=_plant_mix())
     with pytest.raises(ValueError, match="plant_types"):
         _step(True, two_stream=True)
+
+
+def test_land_step_exports_the_bands_apart():
+    """``albedo_by_band``: mean + split and mean - split are the visible and the
+    near-infrared two-stream albedo; an ice sheet takes its own snow's, at the soil
+    temperature 0.25 m down; a held column keeps both of the state it goes back to;
+    what the land absorbs of a given sunlight does not change."""
+    from legoesm.surface_albedo import ice_sheet_band_albedo
+    ice = jnp.asarray([0.0, 0.0, 1.0, 0.0])
+    kw = dict(two_stream=True, plant_types=_plant_mix(), ice_sheet=ice)
+    got = _forcing()._replace(sw_net=jnp.full(NCOL, 0.7 * SW))
+    _, sw_off = _step(True, forcing=got, **kw)
+    assert _step.split is None
+    a, sw_on = _step(True, forcing=got, by_band=True, **kw)
+    np.testing.assert_allclose(sw_on, sw_off, rtol=1e-12)
+    np.testing.assert_allclose(sw_on, 0.7 * SW, rtol=1e-9)
+    pd, pf, nd, nf, _ = (float(x[0]) for x in rt.split_sw_components(jnp.full(1, SW), jnp.full(1, 0.5)))
+    want = [sum(v[0] * (g if v[1] + v[2] == 0 else _two_stream(p, v[1], v[2], g, b, 0.5, f))
+                for p, v in MIX.items())
+            for b, g, f in ((0, 0.06, pf / (pd + pf)), (1, 0.12, nf / (nd + nf)))]
+    np.testing.assert_allclose([a[0] + _step.split[0], a[0] - _step.split[0]], want, rtol=1e-12)
+    from legoesm.land.soil_grid import make_soil_grid
+    z = np.asarray(make_soil_grid(MultiLayerLandConfig().soil_grid).z_interface)
+    k = int(np.searchsorted(z, 0.25)) - 1
+    assert z[k] < 0.25 < z[k + 1]
+    np.testing.assert_allclose(
+        [a[2] + _step.split[2], a[2] - _step.split[2]],
+        [float(ice_sheet_band_albedo(b, 0.5, _step.new.T_soil[2, k])) for b in (0, 1)], rtol=1e-6)
+    bad = got._replace(T_lowest=got.T_lowest.at[0].set(jnp.nan))
+    a, _ = _step(True, forcing=bad, by_band=True, **kw)
+    assert _step.n_held == 1
+    np.testing.assert_allclose([a[0] + _step.split[0], a[0] - _step.split[0]], want, rtol=1e-12)
+    with pytest.raises(ValueError, match="albedo_by_band"):
+        _step(True, by_band=True)
+
+
+def test_ice_sheet_brightness_is_the_originals():
+    """Antarctic means of CESM 2.1's 1979 land output by ground temperature [C] and
+    cosine of the sun's height: (visible, near infrared)."""
+    from legoesm import constants
+    from legoesm.surface_albedo import ice_sheet_band_albedo
+    for T, mu, want in ((-45.0, 0.25, (0.981, 0.722)), (-26.0, 0.45, (0.977, 0.682)),
+                        (-12.5, 0.45, (0.971, 0.653))):
+        for band in (0, 1):
+            assert abs(float(ice_sheet_band_albedo(band, mu, constants.T_freeze + T)) - want[band]) < 0.01
+    g = jax.grad(lambda T: ice_sheet_band_albedo(1, 0.4, T))(260.0)
+    assert -0.02 < float(g) < 0.0
 
 
 def _pre_step_masked():

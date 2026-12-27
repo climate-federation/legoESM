@@ -655,8 +655,15 @@ class RRTMGP:
       cloud_liq_mu: jnp.ndarray | None = None,
       cloud_ice_weight: jnp.ndarray | None = None,
       aerosol_delta_scaling: bool | None = None,
+      sfc_albedo_split: jnp.ndarray | None = None,
   ):
       """Compute radiation for legoESM column arrays.
+
+      ``sfc_albedo_split`` (ncol,): half the visible minus near-infrared
+      surface albedo; ``sfc_albedo`` and ``sfc_albedo_direct`` are then the mean
+      of the two.  Also returns ``sw_flux_down_sfc_split``, so that a surface
+      of albedo ``a`` and split ``d`` reflects ``a * sw_flux_down
+      + d * sw_flux_down_sfc_split``.  ``None``: one albedo in all bands.
 
       ``aerosol_delta_scaling`` overrides the static config for this call.
       CAM bulk optics are already species-wise scaled, and pass False here
@@ -1081,6 +1088,8 @@ class RRTMGP:
           sfc_emis=eff_emis,
           sfc_alb=eff_albedo,
           sfc_alb_dir=eff_albedo_dir,
+          sfc_alb_split=(None if sfc_albedo_split is None else
+                         _resolve_surface_field(sfc_albedo_split, None)),
           zenith=zenith_col,
           irrad=config.S_0,
           vmr=vmr_lib,
@@ -1468,6 +1477,8 @@ class RRTMGP:
                               if clear_sky else None),
           sw_absorbed_above_top=sw_above,
           lw_absorbed_above_top=lw_above,
+          sw_flux_down_sfc_split=(sw_fluxes['flux_down_split'][:, 0]
+                                  if 'flux_down_split' in sw_fluxes else None),
       )
 
   def solve_columns_chunked(

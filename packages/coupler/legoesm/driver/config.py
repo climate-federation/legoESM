@@ -2940,6 +2940,12 @@ class ExperimentConfig(NamedTuple):
     # soil's brightness plus the snow increment through the dominant plant.  Needs
     # land_canopy_snow_masking and land_params_refresh.
     land_canopy_two_stream_albedo: bool = False
+    # The radiation sees the surface's visible and near-infrared albedo apart, as
+    # CAM6 does, on the MPAS mesh: land (MultiLayerLandConfig.albedo_by_band, with
+    # its own snow albedo for ice sheets) and sea ice; open water has one value.
+    # Off = one albedo for the whole spectrum.  Needs radiation="rrtmg",
+    # land_canopy_two_stream_albedo and sea_ice_albedo_scheme="snow_ponds".
+    surface_albedo_by_band: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3886,6 +3892,14 @@ class ExperimentConfig(NamedTuple):
                 "land_canopy_two_stream_albedo requires land_canopy_snow_masking "
                 "(it is the whole-column form of that two-stream) and "
                 "land_params_refresh (only the refresh carries every plant type).")
+        if self.surface_albedo_by_band and not (
+                self.radiation in ("rrtmg", "rrtmgp")
+                and self.land_canopy_two_stream_albedo
+                and self.sea_ice_albedo_scheme == "snow_ponds"):
+            errors.append(
+                "surface_albedo_by_band requires radiation='rrtmg' (the solver that "
+                "takes both bands), land_canopy_two_stream_albedo and "
+                "sea_ice_albedo_scheme='snow_ponds' (the surfaces that give both).")
         if self.land_canopy_snow and not (
                 self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"
                 and not self.land_snow_insulation):

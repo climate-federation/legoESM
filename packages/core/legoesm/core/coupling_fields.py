@@ -249,6 +249,9 @@ class TileResponse(NamedTuple):
     # the open water the rest, ``(1 - this) * rain``, so the two sum to the
     # incident precip.  ``None`` for every other tile and the slab-ice paths.
     ice_concentration_precip: jax.Array | None = None
+    # Half the visible minus near-infrared albedo [-], of which ``albedo`` is then
+    # the mean.  Land tile with ``MultiLayerLandConfig.albedo_by_band`` only.
+    albedo_split: jax.Array | None = None
 
 
 class SurfaceToAtm(NamedTuple):

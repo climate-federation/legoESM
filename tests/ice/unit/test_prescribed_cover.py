@@ -136,6 +136,26 @@ def test_brightness():
     assert float(share[2]) == pytest.approx(0.5, abs=0.02)          # sqrt(0.2 m / 0.8 m)
 
 
+def test_brightness_by_band():
+    """Light with the fit's visible share meets the broadband brightness; the split
+    is that of the surface showing; both bands stay between 0 and 1."""
+    T, s, p, h = (jnp.asarray(v) for v in np.meshgrid(
+        [230.0, 272.5, TF], [0.0, 3.0, 60.0, 0.5 * constants.rho_snow], [0.0, 30.0, 900.0], [0.2, 1.0, 2.0]))
+    mean, split = C.prescribed_ice_albedo_by_band(T, s, p, h)
+    v = CFG.visible_share
+    np.testing.assert_allclose(v * (mean + split) + (1.0 - v) * (mean - split),
+                               C.prescribed_ice_albedo(T, s, p, h), rtol=1e-12)
+    assert bool((mean + split < 1.0).all() and (mean - split > 0.0).all() and (split > 0.0).all())
+    d = lambda T, s, p: float(C.prescribed_ice_albedo_by_band(*(jnp.asarray(v) for v in (T, s, p)), 2.0)[1])  # noqa: E731
+    slab = 1.0 - np.exp(-2.0 / CFG.bare_ice_depth_m)
+    assert d(250.0, 0.5 * constants.rho_snow, 0.0) == pytest.approx(CFG.split_snow_cold, abs=0.003)
+    assert d(TF, 0.0, 0.0) == pytest.approx(slab * CFG.split_bare)
+    assert d(TF, 0.0, 1.0e9) == pytest.approx(slab * CFG.split_pond, rel=1e-3)
+    np.testing.assert_array_equal(sea_ice_albedo("snow_ponds", 0.8, T_skin=T, h_ice_m=h, snow=s, pond=p, by_band=True), mean)
+    with pytest.raises(ValueError, match="by band"):
+        sea_ice_albedo("constant", 0.8, by_band=True)
+
+
 def test_dispatch():
     x = [jnp.asarray(v) for v in (272.0, 10.0, 20.0)]
     np.testing.assert_array_equal(sea_ice_albedo("snow_ponds", 0.8, T_skin=x[0], h_ice_m=2.0, snow=x[1], pond=x[2]),

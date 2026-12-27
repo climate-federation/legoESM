@@ -1354,7 +1354,8 @@ def mpas_surface_anchors(sst, sic, skin, *, f_land, lapse_z, lapse_K_m):
 
 def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land,
                                 snow=None, pond=None, *,
-                                scheme, albedo_ice, h_ice_m, melt_width_K):
+                                scheme, albedo_ice, h_ice_m, melt_width_K,
+                                by_band=False):
     """(ice albedo, ice/ocean blend, full surface albedo) of the current ice
     skin.  Pure; the loop jits it with the run's static scheme settings bound
     by ``functools.partial``."""
@@ -1362,22 +1363,35 @@ def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land,
         blend_surface_property, blended_surface_albedo)
     from legoesm.ice.shortwave import sea_ice_albedo
     alb_ice = sea_ice_albedo(scheme, albedo_ice, T_skin=skin, h_ice_m=h_ice_m,
-                             melt_width_K=melt_width_K, snow=snow, pond=pond)
+                             melt_width_K=melt_width_K, snow=snow, pond=pond,
+                             by_band=by_band)
     sea = blend_surface_property(sic, alb_ice, alb_ocean)
     return alb_ice, sea, blended_surface_albedo(
         sic, f_land_alb, alb_ice, alb_ocean, alb_land)
 
 
-def ice_tile_net_radiation(sw_down, lw_down, albedo_ice, T_skin, emissivity):
+def mpas_sea_ice_split_refresh(skin, snow, pond, sic, f_land, *, h_ice_m):
+    """Half the visible minus near-infrared albedo of (the ice, ice and open
+    water, the whole cell with its land at 0); 0 over open water."""
+    from legoesm.ice.prescribed_cover import prescribed_ice_albedo_by_band
+    ice = prescribed_ice_albedo_by_band(skin, snow, pond, h_ice_m)[1]
+    sea = sic * ice
+    return ice, sea, sea if f_land is None else (1.0 - f_land) * sea
+
+
+def ice_tile_net_radiation(sw_down, lw_down, albedo_ice, T_skin, emissivity,
+                           albedo_split=0.0, sw_down_split=0.0):
     """Net sunlight and longwave [W/m2 of ice, + into it] of the ice in one
     radiation solve: the ice's share of the boundary that solve was given.
+    ``albedo_split``, ``sw_down_split``: half the visible minus near-infrared
+    albedo, and the visible minus near-infrared part of ``sw_down``.
 
     The boundary sums the tiles' emission (:func:`land_radiating_surface`), so
     ice, water and land add up to the solve's longwave, but for the solver's
     band tables against ``sigma T^4`` (at most 0.09 W/m2, see
     ``forcing.surface_utils.handback_tile_radiation``).  The gray scheme gets a
     blended temperature instead: about 5 W/m2 at half cover with 243 K ice."""
-    return (sw_down * (1.0 - albedo_ice),
+    return (sw_down * (1.0 - albedo_ice) - albedo_split * sw_down_split,
             emissivity * (lw_down - constants.sigma_sb * T_skin ** 4))
 
 
@@ -1393,11 +1407,14 @@ def ice_cover_step(cover, budget, sw_net, lw_net, shflx, lhflx, snowfall,
     return cover, budget.at[:len(ex)].add(share * jnp.stack(ex))
 
 
-def land_sunlight_of_solve(sw_down, sw_net, f_land, albedo_land):
+def land_sunlight_of_solve(sw_down, sw_net, f_land, albedo_land,
+                           albedo_split=0.0, sw_down_split=0.0):
     """What one radiation solve let the land absorb [W/m2 of land]: the solver's
     own (float32) net where the cell is all land; in a mixed cell the land's
-    share at the albedo that solve was given, the sea taking the remainder."""
-    return jnp.where(f_land >= 1.0, sw_net, sw_down * (1.0 - albedo_land))
+    share at the albedo that solve was given, the sea taking the remainder.
+    ``albedo_split``, ``sw_down_split`` as in :func:`ice_tile_net_radiation`."""
+    return jnp.where(f_land >= 1.0, sw_net,
+                     sw_down * (1.0 - albedo_land) - albedo_split * sw_down_split)
 
 
 def mpas_land_forcing(sw_down, lw_down, precip, frozen, t_air, q_air, p_s,
@@ -2048,7 +2065,7 @@ def surface_handback_from_payload(payload):
 
 
 _LAND_HELD_NAMES = ("T_skin", "albedo", "qsfc_last", "qsfc", "shflx", "lhflx",
-                    "evap", "beta", "T_rad", "emis")
+                    "evap", "beta", "T_rad", "emis", "albedo_split")
 # ``beta`` (R-ex): once the solved-humidity channel is live the loop stops
 # refreshing the traced beta, so it is NOT a function of the restored soil
 # state; without it a restart re-derives it and the restart set differs.
@@ -2456,10 +2473,12 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                 else f"snow and firn of {_rho_firn:g} kg/m3")
     _csm = bool(config.land_canopy_snow_masking)
     _cts = bool(config.land_canopy_two_stream_albedo)
-    cfg = cfg._replace(canopy_snow_masking=_csm, canopy_two_stream_albedo=_cts)
+    _bbd = bool(config.surface_albedo_by_band)
+    cfg = cfg._replace(canopy_snow_masking=_csm, canopy_two_stream_albedo=_cts,
+                       albedo_by_band=_bbd)
     logger.info("  land canopy snow masking (trees hide snow): %s; leaves of all "
-                "plant types in the albedo: %s", "ON" if _csm else "off",
-                "ON" if _cts else "off")
+                "plant types in the albedo: %s; visible and near-infrared albedo "
+                "apart: %s", *("ON" if _x else "off" for _x in (_csm, _cts, _bbd)))
     if getattr(config, "land_canopy_snow", False):
         from legoesm.land.canopy.interception import CanopySnowConfig
         _cs = CanopySnowConfig()._replace(**{k: float(v) for k, v in (
@@ -16218,6 +16237,7 @@ class ModelDriver:
                 "ice_skin_prognostic=True (it reads the ice skin).")
 
         _h_ice_alb = _h_ice if _ice_cover_on else float(cfg.ice_thickness_m)
+        _by_band = bool(cfg.surface_albedo_by_band)
 
         def _ice_albedo_now():
             # Sea-ice albedo seen by radiation, refreshed every step with the
@@ -16228,14 +16248,24 @@ class ModelDriver:
                 h_ice_m=_h_ice_alb,
                 melt_width_K=float(cfg.sea_ice_melt_ramp_width_K),
                 snow=getattr(self, "_ice_snow", None),
-                pond=getattr(self, "_ice_pond", None))
+                pond=getattr(self, "_ice_pond", None), by_band=_by_band)
 
         from functools import partial as _partial
         # One compiled call per per-step refresh (eagerly ~10 dispatches).
         _sea_albedo_core = jax.jit(_partial(
             mpas_sea_ice_albedo_refresh, scheme=_sia_scheme,
             albedo_ice=_albedo_ice, h_ice_m=_h_ice_alb,
-            melt_width_K=float(cfg.sea_ice_melt_ramp_width_K)))
+            melt_width_K=float(cfg.sea_ice_melt_ramp_width_K), by_band=_by_band))
+        _ice_split_core = jax.jit(_partial(mpas_sea_ice_split_refresh,
+                                           h_ice_m=_h_ice_alb))
+        # surface_albedo_by_band: half the visible minus near-infrared albedo of the
+        # ice, of ice and open water, and of the land
+        _split_ice_day = _split_sea_day = _land_split_cells = None
+
+        def _solve_split():
+            # the visible minus near-infrared part of the last solve's sunlight
+            return jnp.asarray(self.model._sfc_diag[_sfc_diag_slot(
+                "sw_down_sfc_split")].data).reshape(-1)
 
         _alb_ocean_cur = None    # open-ocean albedo of the current forcing day
         _albedo_land_static = None
@@ -16404,6 +16434,9 @@ class ModelDriver:
         # only channel that hands the kernel a surface flux), the SST, and
         # rrtmgp (the only scheme that takes a per-column emissivity).
         _hb_fn = self.get_surface_handback
+        if _by_band and _hb_fn is not None:
+            raise ValueError("surface_albedo_by_band: the coupler's ice/lake "
+                             "handback carries one albedo per tile, not two.")
         _hb_last = None
         if _hb_fn is not None:
             # An all-ocean run (every rank) needs no land model: the handback
@@ -16858,6 +16891,9 @@ class ModelDriver:
                         if getattr(_sfc, "T_2m", None) is None
                         else jnp.asarray(_sfc.T_2m, resp.T_rad.dtype))
                 _t2m = jnp.where(_held_f > 0.5, jnp.nan, _t2m)
+                # surface_albedo_by_band: (ncol, 2), the mean and the split
+                _alb_out = (resp.albedo if resp.albedo_split is None else
+                            jnp.stack((resp.albedo, resp.albedo_split), axis=-1))
                 icon_exchange = ()
                 if _icon_vdiff:
                     if _sfc.exchange is None:
@@ -16876,7 +16912,7 @@ class ModelDriver:
                             + tuple(scatter_cells(
                                 o, _land_out_idx, _land_ncol_full)
                                 for o in (
-                                    resp.T_sfc, resp.albedo, resp.q_surface,
+                                    resp.T_sfc, _alb_out, resp.q_surface,
                                     resp.shflx, resp.lhflx, resp.surface_mass_flux,
                                     _taumag, _held_f, resp.T_rad, _emis, *icon_exchange))
                             # 2 m T: NaN (= no land screen value) off the
@@ -16885,7 +16921,7 @@ class ModelDriver:
                                .at[_land_out_idx].set(_t2m.reshape(-1)),)
                             + (_n_held, _n_held_land, _n_fb_land,
                                _n_fb_rej, _n_unconv_land, _n_iter_max))
-                return (new_state, resp.T_sfc, resp.albedo, resp.q_surface,
+                return (new_state, resp.T_sfc, _alb_out, resp.q_surface,
                         resp.shflx, resp.lhflx, resp.surface_mass_flux,
                         _taumag, _held_f, resp.T_rad, _emis, *icon_exchange, _t2m,
                         _n_held, _n_held_land, _n_fb_land, _n_fb_rej,
@@ -17848,11 +17884,14 @@ class ModelDriver:
                 int(jnp.asarray(self.state.p_s.data).reshape(-1).shape[0]),
                 land_sw_net=_land_sw_exact)
             (_lw_T, _lw_alb, _lw_qlast, _lw_qs, _lw_sh, _lw_lh,
-             _lw_ev, _lw_beta, _lw_Trad, _lw_emis) = cast_pytree(
+             _lw_ev, _lw_beta, _lw_Trad, _lw_emis, _lw_split) = cast_pytree(
                 _lw_held, None, "storage", allow_downcast=True)
             if _lw_T is not None:
                 _land_T_skin = self._land_T_skin_last = _lw_T
                 _land_albedo_cells = _lw_alb
+                if _by_band:   # 0 until the first land call after another setting
+                    _land_split_cells = (jnp.zeros_like(_lw_alb)
+                                         if _lw_split is None else _lw_split)
                 self._land_qsfc_last = _lw_qlast
                 # Legacy checkpoint: use held skin T at the configured land
                 # emissivity until the first land call supplies its pair.
@@ -18278,6 +18317,11 @@ class ModelDriver:
                                 blended_surface_albedo(
                                     _sic_day, _alb_f_land, _alb_ice_day,
                                     _alb_ocean_day, _albedo_land_static))
+                            if _by_band:
+                                (_split_ice_day, _split_sea_day,
+                                 _forcing_daily["sfc_albedo_split"]) = _ice_split_core(
+                                    self._ice_T_skin, self._ice_snow,
+                                    self._ice_pond, _sic_day, _alb_f_land)
                             if _cesm_ocean_alb:
                                 _forcing_daily["open_ocean_frac"] = (
                                     (1.0 - _sic_day) if _alb_f_land is None
@@ -18537,6 +18581,10 @@ class ModelDriver:
                     _forcing["sfc_albedo"] = (
                         (1.0 - _f_land_cells) * _sea_albedo_day
                         + _f_land_cells * _land_albedo_cells)
+                    if _by_band:
+                        _forcing["sfc_albedo_split"] = (
+                            (1.0 - _f_land_cells) * _split_sea_day
+                            + _f_land_cells * _land_split_cells)
                 # Phase 2b (#1312): traced per-cell beta_soil (same one-step
                 # lag as the skin T above; seeded pre-loop so the key is
                 # structurally stable — no retrace).
@@ -18871,7 +18919,9 @@ class ModelDriver:
                             *(jnp.asarray(_sd[_sfc_diag_slot(_k)].data,
                                           dtype=_skin_dtype).reshape(-1)
                               for _k in ("sw_down_sfc", "lw_down_sfc")),
-                            _alb_ice_day, self._ice_T_skin, cfg.emissivity_ice)
+                            _alb_ice_day, self._ice_T_skin, cfg.emissivity_ice,
+                            *(() if not _by_band else (
+                                _split_ice_day, _solve_split())))
                     _cover, _ice_budget = _ice_cover_jit(
                         IceCover(self._ice_T_skin, self._ice_snow,
                                  self._ice_pond),
@@ -18916,6 +18966,11 @@ class ModelDriver:
                         _alb_ocean_cur, _alb_f_land, _albedo_land_static,
                         *(() if not _ice_cover_on
                           else (self._ice_snow, self._ice_pond)))
+                    if _by_band:
+                        (_split_ice_day, _split_sea_day,
+                         _forcing_daily["sfc_albedo_split"]) = _ice_split_core(
+                            self._ice_T_skin, self._ice_snow, self._ice_pond,
+                            _ice_sic_cur, _alb_f_land)
             # Coupler handback (P5c K3): split this step's radiation solve
             # with the boundary it was fed, BEFORE the land call, so the land
             # takes its longwave correction from the same solve the window
@@ -18959,7 +19014,9 @@ class ModelDriver:
                         *(jnp.asarray(self.model._sfc_diag[
                             _sfc_diag_slot(_k)].data).reshape(-1)
                           for _k in ("sw_down_sfc", "sw_net_sfc")),
-                        _f_land_cells, 0.0 if _alb_solve is None else _alb_solve)
+                        _f_land_cells, 0.0 if _alb_solve is None else _alb_solve,
+                        *(() if _land_split_cells is None else (
+                            _land_split_cells, _solve_split())))
                 _a2s = _marshal_land_forcing()
                 if _a2s is not None:
                     # Cadence accumulator: sum the forcing on-device; the
@@ -19030,6 +19087,8 @@ class ModelDriver:
                         jnp.asarray(_doy - 1.0, dtype=jnp.float64),
                         jnp.asarray(_lml_year0 + _force_day / 365.0,
                                     dtype=jnp.float64))
+                    if _by_band:
+                        _land_albedo_cells, _land_split_cells = _land_albedo_cells.T
                     if _hb_fn is not None:
                         # Land runoff [kg/m2/s per land area] over this call's
                         # samples, booked as one impulse in the coupling
@@ -19118,7 +19177,7 @@ class ModelDriver:
                          _land_lhflx_cells, _land_evap_cells,
                          _land_beta_cells, _land_taumag_cells,
                          _land_taumag_valid, _land_taumag_fresh,
-                         _land_Trad_cells, _land_emis_cells
+                         _land_Trad_cells, _land_emis_cells, _land_split_cells
                          ) = _exchange_halo_cell_fields(
                             self._voronoi_layout.halo_exchange,
                             (_land_T_skin, _land_albedo_cells,
@@ -19127,7 +19186,8 @@ class ModelDriver:
                              _land_evap_cells, _land_beta_cells,
                              _land_taumag_cells, _land_taumag_valid,
                              _land_taumag_fresh,
-                             _land_Trad_cells, _land_emis_cells))
+                             _land_Trad_cells, _land_emis_cells,
+                             _land_split_cells))
                         if _icon_land_exchange is not None:
                             _icon_land_exchange = jnp.stack(_exchange_halo_cell_fields(
                                 self._voronoi_layout.halo_exchange, _icon_land_exchange.T),
@@ -19148,7 +19208,7 @@ class ModelDriver:
                      getattr(self, "_land_qsfc_last", None),
                      _land_qsfc_cells, _land_shflx_cells,
                      _land_lhflx_cells, _land_evap_cells, _land_beta_cells,
-                     _land_Trad_cells, _land_emis_cells))
+                     _land_Trad_cells, _land_emis_cells, _land_split_cells))
                 if _icon_land_exchange is not None:
                     self._land_window.update(zip(
                         _ICON_LAND_EXCHANGE_KEYS, _icon_land_exchange.T))
@@ -19766,7 +19826,7 @@ class ModelDriver:
                     state=self.state, phys=_phys_state,
                     land=self._land_ml_state,
                     landio=[_lv.get(_k) for _k in (
-                        "_land_T_skin", "_land_albedo_cells",
+                        "_land_T_skin", "_land_albedo_cells", "_land_split_cells",
                         "_land_qsfc_cells", "_land_shflx_cells",
                         "_land_lhflx_cells", "_land_evap_cells",
                         "_land_beta_cells", "_land_taumag_cells",

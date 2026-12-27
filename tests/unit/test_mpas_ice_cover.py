@@ -218,3 +218,55 @@ def test_the_brightness_reaches_the_radiation(monkeypatch, tmp_path):
            for n, p in (("bright", str(tmp_path / "s.npz")), ("dark", dark))]
     north = np.asarray(f["lat_cell"]) > np.radians(70.0)
     assert (got[1][north] > got[0][north] + 10.0).any() and (got[1][north] >= got[0][north] - 1e-9).all()
+
+
+def test_the_tiles_absorb_the_solves_sunlight_band_by_band(monkeypatch, tmp_path):
+    """``surface_albedo_by_band`` through the loop, half land and ice of cover 0.8:
+    what land, ice and water take of each radiation solve adds up to the solver's
+    net, with the visible and near-infrared albedo that solve was given.  Radiation
+    runs every second step, so the land's own albedo has moved on in between."""
+    import jax
+
+    import legoesm.driver.model_driver as md
+    import legoesm.land.multilayer_land as mll
+    from tests._land_surfdata import require_surfdata
+    _patch(monkeypatch)
+    ice_got, land_got = [], []
+
+    def keep(to):
+        return lambda *xs: to.append([np.asarray(x, dtype=float) for x in xs])
+
+    def ice_rad(*a, _real=md.ice_tile_net_radiation):
+        out = _real(*a)
+        jax.debug.callback(keep(ice_got), a[0], out[0], a[5], a[6], ordered=True)
+        return out
+
+    def land(state, forcing, *a, _real=mll.step_multilayer_land_with_diagnostics, **k):
+        out = _real(state, forcing, *a, **k)
+        jax.debug.callback(keep(land_got), forcing.sw_net, out[3].sw_net, out[1].albedo_split, ordered=True)
+        return out
+
+    monkeypatch.setattr(md, "ice_tile_net_radiation", ice_rad)
+    monkeypatch.setattr(mll, "step_multilayer_land_with_diagnostics", land)
+    cfg = _cfg(days=(4 * DT + 1.0) / 86400.0, sea_ice_snow_init_file=_start_file(tmp_path / "s.npz"))._replace(
+        radiation="rrtmg", rad_update_steps=2, surfdata_path=require_surfdata(), land_surface_scheme="two_leaf",
+        land_params_refresh=True, snow_albedo_feedback=True, land_canopy_snow_masking=True,
+        land_canopy_two_stream_albedo=True, surface_albedo_by_band=True)
+    assert "surface_albedo_by_band" not in _errors(cfg)
+    d = ModelDriver(cfg, output_dir=str(tmp_path / "run"))
+    d.setup()
+    assert d.run() == "COMPLETED"
+    flux = dict(zip(MPAS_SFC_DIAG_BASE_KEYS + MPAS_SFC_DIAG_EXTRA_KEYS,
+                    (None if v is None else np.asarray(v.data).reshape(-1) for v in d.model._sfc_diag)))
+    polar = np.abs(np.asarray(d.grid.latCell)) >= np.radians(60.0)
+    sic, f = 0.8 * polar, np.asarray(d._f_land).reshape(-1)
+    np.testing.assert_allclose(f, 0.5)
+    (down, ice, d_ice, x), (_, absorbed, d_land) = ice_got[-1], land_got[-1]
+    np.testing.assert_array_equal(down, flux["sw_down_sfc"])
+    np.testing.assert_array_equal(x, flux["sw_down_sfc_split"])
+    lit = down > 1.0
+    assert (lit & polar).any() and (np.abs(d_land * x)[lit].max() > 1.0) and (d_ice * x)[lit & polar].max() > 1.0
+    water = (1.0 - cfg.albedo_ocean) * down
+    np.testing.assert_allclose(f * absorbed + (1.0 - f) * (sic * ice + (1.0 - sic) * water),
+                               flux["sw_net_sfc"], rtol=2e-6, atol=1e-6)
+    np.testing.assert_allclose(land_got[-1][0], absorbed, rtol=1e-9, atol=1e-9)

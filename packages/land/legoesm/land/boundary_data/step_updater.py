@@ -313,6 +313,7 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
         ALB_NIR_DRY=dry_nir, ALB_NIR_SAT=sat_nir,
         SAI_dom=SAI, hbot_dom=hbot, pft_dom=dom_idx.astype(LAI.dtype),
         plant_types=plant_types,
+        ice_sheet=None if plant_types is None else pre.glacier_col.astype(LAI.dtype),
         # None when not selected -> multilayer_land._get falls back to the
         # scalar MultiLayerLandConfig values (behaviour-preserving).
         root_depth=(None if pre.lut_root_depth is None
