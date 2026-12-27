@@ -40,8 +40,9 @@ import jax.numpy as jnp
 from legoesm.core.field import Field
 from legoesm.core.state import TracerState
 from legoesm.core.operators_voronoi import (
-    divergence_cell_3d,
     cell_to_edge_avg_3d,
+    divergence_cell_3d,
+    mpas_edge_reconstruction,
 )
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.grids.vertical import (
@@ -460,7 +461,8 @@ def fct_in_out_sums(out, width):
 
 
 def tracer_horizontal_flux_fct(q, u_edge, dp, dp_edge, mesh, dt, width=1.0e-4,
-                               upwind_width_ms=1.0e-3):
+                               upwind_width_ms=1.0e-3, adv_coefs=None,
+                               coef_3rd_order=1.0):
     """Flux-form, mass-consistent horizontal tracer tendency with Zalesak FCT.
 
     The layer tracer mass ``q dp`` obeys ``d(q dp)/dt = -div(u dp_e q_e)``,
@@ -473,6 +475,14 @@ def tracer_horizontal_flux_fct(q, u_edge, dp, dp_edge, mesh, dt, width=1.0e-4,
     forward-Euler update over ``dt`` stays inside the range of ``q`` and of the
     low-order update over the cell and its neighbours.  Port of the ENSO fork
     (Di Carlo, e0226a4a8b) onto the shared PE core.
+
+    ``adv_coefs`` (:func:`~legoesm.core.operators_voronoi.mpas_advection_coefficients`)
+    replaces the centred value by MPAS-A's third-order one, ``q4 + sign(u)
+    coef_3rd_order q3`` (Skamarock and Gassmann 2011); CAM runs its MPAS core with
+    coefficient 1.0, MPAS-A's own default is 0.25.  KNOWN DIFFERENCE to MPAS-A: the
+    limiter acts in every Runge-Kutta stage of the dynamics step, not in the last
+    stage of a 900 s step (saved states carried for 12 h: at most 2 % of the change);
+    below ~``upwind_width_ms`` the edge value falls back to the centred one.
 
     KNOWN DIFFERENCE (RULE 5): every switch on the state is C1 or smooth, with
     ``width = upwind_width_ms = 0`` the fork's hard limiter: the upwind
@@ -519,13 +529,19 @@ def tracer_horizontal_flux_fct(q, u_edge, dp, dp_edge, mesh, dt, width=1.0e-4,
     dp_c = jnp.where(dp != 0, dp, 1.0)[..., None]        # halo padding (p_s = 0)
     fm = (u_edge * dp_edge)[..., None]                   # (nE, nlev, 1)
     if upwind_width_ms == 0:
-        a = jnp.abs(fm)
+        s = jnp.sign(fm)
     else:
         wa = (upwind_width_ms * jnp.where(dp_edge > 0, dp_edge, 1.0))[..., None]
-        a = fm * jnp.tanh(fm / wa)
+        s = jnp.tanh(fm / wa)
+    a = fm * s
     q1, q2 = q[c1], q[c2]
     f_low = 0.5 * fm * (q1 + q2) - 0.5 * a * (q2 - q1)   # upwind at a = |fm|
     anti = 0.5 * a * (q2 - q1)                           # centred minus low order
+    if adv_coefs is not None:
+        # fm (q4 - centred) + coef |fm| q3; every part scales with a, so the limiter's
+        # bands (relative to a) stay finite where the wind passes zero
+        q4, q3 = mpas_edge_reconstruction(q, adv_coefs)
+        anti = anti + a * (s * (q4 - 0.5 * (q1 + q2)) + coef_3rd_order * q3)
     div_fm = div(fm)
     q_td = q + dt * (q * div_fm - div(f_low)) / dp_c
     # bounds: q and the low-order update over the cell and its neighbours
@@ -696,7 +712,6 @@ def _mpas_stage_fluxes(q, dp, u_edge, mesh, sigma_coord, coefs, config, mass_flu
     consistent edge and interface air fluxes (``u_edge`` unused), ``F``
     open at the top and the surface, where the tracer flux (high and low
     order alike) is ``F`` times the adjacent layer's value."""
-    from legoesm.core.operators_voronoi import mpas_edge_reconstruction
     nC, nlev = dp.shape
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     dp_e = 0.5 * (dp[c1] + dp[c2])

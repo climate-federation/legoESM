@@ -1,4 +1,5 @@
 """CLM surfdata → PFT + soil land-params (synthetic file, no network)."""
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -449,3 +450,69 @@ def test_every_loader_call_passes_the_runs_air_entry_head():
                 if isinstance(v, ast.Constant):
                     assert v.value == 0.0, f"{where}: hard-coded head {text}"
     assert len(calls) >= 8, calls     # the scan really found the production call sites
+
+
+# ---------------------------------------------------------------- ice sheets as snow and firn
+def _firn_case(density=400.0, glacier=(1.0, 1.0, 0.5, 0.0)):
+    from legoesm.land.clm_surface_map import (
+        clm_hydraulics_config, clm_multilayer_thermal_config, firn_glacier_thermal)
+    n = len(glacier)
+    pft = np.zeros((n, 17))
+    pft[:, 0] = 1.0
+    o = jnp.ones(n, dtype=jnp.float64)
+    m = dict(pft_fractions=jnp.asarray(pft), pct_sand=40.0 * o, pct_clay=20.0 * o,
+             glacier_frac=jnp.asarray(glacier, jnp.float64), theta_r=0.05 * o,
+             theta_sat=jnp.asarray([0.38, 0.48, 0.45, 0.45], jnp.float64)[:n], alpha_vg=2.0 * o,
+             n_vg=1.4 * o, K_sat=1.0e-5 * o)
+    hyd = clm_hydraulics_config(m)
+    ice = clm_multilayer_thermal_config(m)._replace(enable_freeze_thaw=True)
+    return hyd, ice, firn_glacier_thermal(ice, m, hyd, density)
+
+
+def test_firn_glacier_thermal_gives_the_firn_values_and_leaves_soil_alone():
+    from legoesm import constants
+    from legoesm.land.soil_thermal import (
+        compute_apparent_heat_capacity, compute_thermal_conductivity, snow_thermal_conductivity)
+    hyd, ice, firn = _firn_case()
+    th = jnp.full((4, 1), 0.28)
+    cap = lambda t, T: np.asarray(compute_apparent_heat_capacity(jnp.full((4, 1), T), th, hyd, t))[:, 0]
+    con = lambda t: np.asarray(compute_thermal_conductivity(th, hyd, t))[:, 0]
+    np.testing.assert_allclose(cap(firn, 240.0)[:2], 400.0 * constants.c_pi, rtol=1e-12)
+    np.testing.assert_allclose(cap(firn, 210.0)[:2], 400.0 * constants.c_pi, rtol=1e-12)
+    np.testing.assert_allclose(con(firn)[:2], float(snow_thermal_conductivity(400.0)), rtol=1e-12)
+    # an ice sheet exchanges sqrt(k C) x (skin temperature swing): about a third of the deep ice
+    assert (np.sqrt(con(ice) * cap(ice, 240.0) / (con(firn) * cap(firn, 240.0)))[:2] > 2.0).all()
+    for k in ("C_soil", "k_solid"):
+        a, b = np.asarray(getattr(ice, k))[:, 0], np.asarray(getattr(firn, k))[:, 0]
+        assert a[3] == b[3]                                     # no glacier: bit for bit
+        full = _firn_case(glacier=(0.0, 0.0, 1.0, 0.0))[2]
+        np.testing.assert_allclose(b[2], 0.5 * (a[3] + np.asarray(getattr(full, k))[2, 0]), rtol=1e-12)
+    # wetter or drier pores move the capacity by the water's own share only
+    wet = np.asarray(compute_apparent_heat_capacity(jnp.full((4, 1), 240.0), th - 0.03, hyd, firn))[:2, 0]
+    np.testing.assert_allclose(wet, 400.0 * constants.c_pi, rtol=0.08)
+    with pytest.raises(ValueError, match="firn density"):
+        _firn_case(density=200.0)
+
+
+@pytest.mark.parametrize("mean_k", [215.0, 272.9])
+def test_firn_glacier_column_closes_energy_and_does_not_depend_on_the_step(mean_k):
+    """in - out - d(store) = 0 to round-off on a cold plateau and through melting pore water; 1800 s against
+    225 s steps."""
+    from legoesm.land.soil_grid import make_soil_grid
+    from legoesm.land.soil_thermal import soil_layer_enthalpy, solve_soil_thermal
+    hyd, _, firn = _firn_case()
+    grid = make_soil_grid()
+    th = jnp.full((4, grid.dz.shape[0]), 0.28)
+    E = lambda T: soil_layer_enthalpy(T, th, grid.dz, hyd, firn).sum(1)
+    step = jax.jit(lambda T, G, dt: solve_soil_thermal(T, th, grid, hyd, firn, G, dt))
+    end = {}
+    for dt in (1800.0, 225.0):
+        T, worst, t = jnp.full_like(th, mean_k), 0.0, 0.0
+        while t < 5 * 86400.0:
+            G = jnp.full(4, 25.0 * np.sin(2 * np.pi * (t + 0.5 * dt) / 86400.0) + 4.0)
+            T1 = step(T, G, dt)
+            worst = max(worst, float(jnp.abs(E(T1) - E(T) - (G + firn.Q_geothermal) * dt).max()))
+            T, t = T1, t + dt
+        assert worst < 1e-6 * 1800.0                            # [J/m2] per step: 1e-6 W/m2
+        end[dt] = np.asarray(T)
+    assert np.isfinite(end[1800.0]).all() and np.abs(end[1800.0] - end[225.0]).max() < 0.6

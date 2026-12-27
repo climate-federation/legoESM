@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # CAM-FAITHFUL forcing paths for amip_production_cam6_faithful.yaml: source
 # THIS file instead of amip_production.sh.  It names CAM6's own greenhouse-gas
-# set and ozone, then sources the production launcher, whose other paths are
-# unchanged.  The launcher passes paths as flags, which override the deck, so
-# these two cannot be deck keys.
+# set, ozone and terrain, then sources the production launcher, whose other paths
+# are unchanged.  The launcher passes paths as flags, which override the deck, so
+# these three cannot be deck keys.
 #
 #   GHG    built by scripts/data/adapt_cmip6_ghg.py --cam6-lbc-file from CAM6's
 #          LBC_1750-2015_CMIP6_GlobAnnAvg_c180926.nc (flbc_list CO2, CH4, N2O,
@@ -16,8 +16,12 @@
 #          (prescribed_ozone_file, hist_cam6): zonal-mean 5-day ozone on pressure
 #          levels, 1978-2014.
 #          sha256 561102c4ca8303b8b27d4524d8db3664e69926b747efe5024e88b9c1eafe1db9
+#   TERRAIN  CESM2's CMIP6 surface height (0.9 x 1.25 degrees, nc3000 PHIS / g),
+#          written as boxes of 0.0625 degrees (campaign folder, December 2026).
+#          sha256 05afb13d1b4913a20593336671ecf3820d2eee412f218ae88cac059a0e9e2ed6
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
+: "${ETOPO:=/work/bb1596/b381103/diffESM/amip_cam6bias_2026-11/cam6_parity/faithful_main/cmip6_audit/orography/out/cam_nc3000_elev_0.0625deg.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"

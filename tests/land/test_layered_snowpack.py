@@ -482,6 +482,7 @@ def test_bulk_checkpoint_into_layered_run_seeds_the_pack():
     aux = {f"land_ml_{k}": np.asarray(v) for k, v in bulk._asdict().items()
            if v is not None and k != "canopy_x"}
     dst = SimpleNamespace(_check_land_soil_dz=lambda dz: None, _carry_aux=dict(aux),
+                          config=SimpleNamespace(land_ice_sheet_firn_density_kg_m3=None),
                           _land_ml_state=layered,
                           physics=SimpleNamespace(land_ml_cfg=cfg))
     ModelDriver._restore_land_ml_from_carry_aux(dst)
@@ -492,6 +493,7 @@ def test_bulk_checkpoint_into_layered_run_seeds_the_pack():
     np.testing.assert_allclose(jnp.sum(st.snow_ice_layers, -1), [12.0, 0.0])
     np.testing.assert_array_equal(st.T_soil, bulk.T_soil)
     no_cfg = SimpleNamespace(_check_land_soil_dz=lambda dz: None, _carry_aux=dict(aux),
+                             config=SimpleNamespace(land_ice_sheet_firn_density_kg_m3=None),
                              _land_ml_state=layered)
     with pytest.raises(ValueError, match="land_snow_scheme: bulk"):
         ModelDriver._restore_land_ml_from_carry_aux(no_cfg)
