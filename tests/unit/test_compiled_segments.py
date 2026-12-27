@@ -155,7 +155,7 @@ def _mock_step_unified_rad_counting(*args, **kwargs):
 # Optional carry fields that are None in the legacy warm-rain/diagnostic
 # carries — skipped by the field-by-field equivalence comparisons below.
 _OPTIONAL_CARRY_FIELDS = (
-    "q_i", "q_s", "q_g", "N_c", "N_r", "N_i",
+    "q_i", "q_s", "q_g", "N_c", "N_r", "N_i", "N_s",
     "tke", "qke", "gwd_spectrum", "icon_vdiff_state", "icon_vdiff_land", "cloud_fraction", "land_ml", "w_land", "snow",
     "budget_ledger_accum", "precip_frozen_prev", "precip_frozen_accum",
     "ice_T_skin", "turb_dq_v_prev", "evap_sfc_prev",
@@ -1757,6 +1757,7 @@ class TestRadiationSubcycle:
         jax.block_until_ready(legacy_out.T)
         jax.block_until_ready(subcycle_out.T)
 
+        assert legacy_out.N_s is None and subcycle_out.N_s is None
         for field_name in SegmentCarry._fields:
             if field_name in _OPTIONAL_CARRY_FIELDS:
                 continue  # optional stateful/DM fields: None in legacy carries
@@ -1889,6 +1890,7 @@ class TestRadiationSubcycle:
         carry_init = self._make_init_carry()
         a = run_subcycle(_copy_carry(carry_init), 5, _FORCING)
         b = run_legacy(_copy_carry(carry_init), 5, _FORCING)
+        assert a.N_s is None and b.N_s is None
         for field_name in SegmentCarry._fields:
             if field_name in _OPTIONAL_CARRY_FIELDS:
                 continue  # optional stateful/DM fields: None in legacy carries
@@ -1966,6 +1968,7 @@ class TestRadiationSubcycle:
 
         # When the alignment guard is correct, build_segment_fn falls
         # back to the legacy body and the two outputs are identical.
+        assert out_legacy.N_s is None and out_subcycle.N_s is None
         for field_name in SegmentCarry._fields:
             if field_name in _OPTIONAL_CARRY_FIELDS:
                 continue  # optional stateful/DM fields: None in legacy carries
@@ -2243,6 +2246,7 @@ class TestRadiationSubcycle:
         carry_init = self._make_init_carry()
         out_legacy = run_legacy(_copy_carry(carry_init), n_steps, _FORCING)
         out_subcycle = run_subcycle(_copy_carry(carry_init), n_steps, _FORCING)
+        assert out_legacy.N_s is None and out_subcycle.N_s is None
         for field_name in SegmentCarry._fields:
             if field_name in _OPTIONAL_CARRY_FIELDS:
                 continue  # optional stateful/DM fields: None in legacy carries

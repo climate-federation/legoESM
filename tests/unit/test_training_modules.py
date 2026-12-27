@@ -523,9 +523,9 @@ class TestNeuralPhysics:
         assert hasattr(nn, '__call__')
 
     def test_produces_tendencies(self):
-        from legoesm.atmosphere.physics.neural_physics import NeuralPhysics
+        from legoesm.atmosphere.physics.neural_physics import NeuralPhysics, COLUMN_OUTPUT_GROUPS
         key = jax.random.PRNGKey(0)
-        nn = NeuralPhysics(nlev=NLEV, key=key)
+        nn = NeuralPhysics(nlev=NLEV, key=key, kept_outputs=COLUMN_OUTPUT_GROUPS)
         # NeuralPhysics takes a single packed column vector
         # T, u, v, q per level + p_s + solar + T_sfc + sic
         n_input = NLEV * 4 + 4
