@@ -191,7 +191,7 @@ def build_mpas_ocean_spmd_layout(
     *,
     halo_depth: int = _DEFAULT_HALO_DEPTH,
     n_cells_real: int | None = None,
-    tracer_advection: str = "upwind",
+    tracer_advection: str = "tvd",
     nlev: int = 1,
     devices=None,
 ) -> MPASOceanSPMDLayout:
@@ -675,17 +675,15 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
         return loc
 
     def _local_step(u_o, cpack_o, rho_ref, rep_leaves, static_cells, z_sl, dt,
-                    cmeta, ckinds, forcing_tree, n_state_cells,
+                    cmeta, ckinds, forcing_tree, optional,
                     mesh_sl, halo_sl, vhalo_sl, upup_sl):
         """INSIDE shard_map: fill halos, step on the local mesh, return owned."""
         cloc, uloc = _fill_cells_edges(cpack_o, u_o, halo_sl)
         cell_fields = _unpack(cloc, cmeta)
         T_l, S_l, eta_l, w_l, hb_l, lm_l = cell_fields[:6]
         rest = cell_fields[6:]
-        tke_l = None
-        if n_state_cells == 7:
-            tke_l = rest[0]
-            rest = rest[1:]
+        opt_l = dict(zip(optional, rest))
+        rest = rest[len(optional):]
         my_mesh = jax.tree.map(lambda x: x[0], mesh_sl)._replace(**statics)
         model_l = copy.copy(model)
         model_l.mesh = my_mesh
@@ -714,7 +712,7 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
             H_bathy=mk.H_bathy.replace(data=hb_l),
             land_mask=mk.land_mask.replace(data=lm_l),
             rho_ref_z=(None if mk.rho_ref_z is None else mk.rho_ref_z.replace(data=rho_ref)),
-            tke=(None if tke_l is None else mk.tke.replace(data=tke_l)),
+            **{k: getattr(mk, k).replace(data=v) for k, v in opt_l.items()},
         )
         # Re-assemble the forcing pytrees from their classified leaves.
         it_cell, it_rep, it_static = iter(rest), iter(rep_leaves), iter(static_cells)
@@ -732,9 +730,7 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
                                  surface_forcing=sf, sponge=sp, halo_refresh=hr)
         out = (new.u.data[:edges_per], new.T.data[:cells_per], new.S.data[:cells_per],
                new.eta.data[:cells_per], new.w.data[:cells_per])
-        if tke_l is not None:
-            out = out + (new.tke.data[:cells_per],)
-        return out
+        return out + tuple(getattr(new, k).data[:cells_per] for k in optional)
 
     model_state_template = None
     _cache: dict = {}
@@ -755,12 +751,12 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
             aux = default_aux
         aux_meshes, aux_halo, aux_vhalo, aux_upup, aux_z = aux
         model_state_template = state
-        has_tke = state.tke is not None
+        # cell carries that a run may or may not have
+        optional = tuple(k for k in ("tke", "heat_residual")
+                         if getattr(state, k) is not None)
         cells = [state.T.data, state.S.data, state.eta.data, state.w.data,
                  state.H_bathy.data, state.land_mask.data]
-        if has_tke:
-            cells.append(state.tke.data)
-        n_state_cells = len(cells)
+        cells += [getattr(state, k).data for k in optional]
         leaves, forcing_tree = jax.tree.flatten((freshwater, surface_forcing, sponge))
         kinds = _classify(leaves)
         for x, k in zip(leaves, kinds):
@@ -781,7 +777,7 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
                else state.rho_ref_z.data)
         traced_dt = isinstance(dt, jax.core.Tracer)
         dt_key = ("traced", jnp.asarray(dt).dtype) if traced_dt else ("const", float(dt))
-        key = (tuple(kinds), n_state_cells, tuple(m[0] for m in cmeta),
+        key = (tuple(kinds), optional, tuple(m[0] for m in cmeta),
                len(static_cells), state.rho_ref_z is None, dt_key, forcing_tree)
         fn = _cache.get(key)
         if fn is None:
@@ -795,7 +791,7 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
                     z_sl = rest[n_rep + n_stat:n_rep + n_stat + n_z]
                     mesh_sl, halo_sl, vhalo_sl, upup_sl = rest[n_rep + n_stat + n_z:]
                     return _local_step(u_o, cpack_o, rho_ref, rep, stat, z_sl, dt_s,
-                                       cmeta, kinds, forcing_tree, n_state_cells,
+                                       cmeta, kinds, forcing_tree, optional,
                                        mesh_sl, halo_sl, vhalo_sl,
                                        None if len(upup_sl) == 0 else upup_sl)
                 dt_specs = (P(),)
@@ -808,12 +804,12 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
                     z_sl = rest[n_rep + n_stat:n_rep + n_stat + n_z]
                     mesh_sl, halo_sl, vhalo_sl, upup_sl = rest[n_rep + n_stat + n_z:]
                     return _local_step(u_o, cpack_o, rho_ref, rep, stat, z_sl, dt_const,
-                                       cmeta, kinds, forcing_tree, n_state_cells,
+                                       cmeta, kinds, forcing_tree, optional,
                                        mesh_sl, halo_sl, vhalo_sl,
                                        None if len(upup_sl) == 0 else upup_sl)
                 dt_specs = ()
 
-            n_out = 5 + (1 if has_tke else 0)
+            n_out = 5 + len(optional)
             fn = shard_map(
                 _body, mesh=jax_mesh,
                 in_specs=(P(SPMD_AXIS), P(SPMD_AXIS), P(), *dt_specs,
@@ -838,9 +834,8 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
             u=state.u.replace(data=u_n), T=state.T.replace(data=T_n),
             S=state.S.replace(data=S_n), eta=state.eta.replace(data=eta_n),
             w=state.w.replace(data=w_n))
-        if has_tke:
-            new = new._replace(tke=state.tke.replace(data=out[5]))
-        return new
+        return new._replace(**{k: getattr(state, k).replace(data=v)
+                               for k, v in zip(optional, out[5:])})
 
     spmd_step.layout = layout
     spmd_step.aux = default_aux

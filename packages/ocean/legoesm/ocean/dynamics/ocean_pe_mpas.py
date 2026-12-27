@@ -97,6 +97,7 @@ from legoesm.ocean.vertical import (
     rest_depth_anomaly,
     diagnose_w_from_flux_div,
     flux_form_vertical_momentum_advection,
+    flux_form_vertical_momentum_advection_centered,
     nemo_advective_vertical_momentum_advection,
 )
 
@@ -478,6 +479,9 @@ def _mpas_tendencies_outside_core(
         vert_adv_u = flux_form_vertical_momentum_advection(
             u_prime_3d, w_e, h_e_3d,
         )
+        # upwind minus centred = a diffusive momentum flux: friction
+        friction = visc + vert_adv_u - flux_form_vertical_momentum_advection_centered(
+            u_prime_3d, w_e, h_e_3d)
     elif _vms == "nemo_advective":
         # NEMO dynzad: 2-cell mean of areaCell*w at the edge, normalised by the
         # 2-cell mean area (the edge's e1e2u analogue), full velocity.
@@ -487,6 +491,7 @@ def _mpas_tendencies_outside_core(
             (0.5 * (mesh.areaCell[c1] + mesh.areaCell[c2]))[:, jnp.newaxis],
             face_active=edge_mask_3d,
         )
+        friction = visc
     else:
         raise ValueError(
             f"MPASOceanConfig.vertical_momentum_scheme={_vms!r}: expected "
@@ -497,6 +502,7 @@ def _mpas_tendencies_outside_core(
     # so spurious ∇p' from dry-cell-filled tracers can't drive a
     # phantom tendency at the bottom partial cell of the deeper column.
     du_dt_full = (-grad_B + pv_flux + visc + vert_adv_u) * edge_mask_3d
+    du_dt_before_drag = du_dt_full
 
     # Bottom drag on full velocity (not perturbation) — the ocean floor
     # sees the total flow.  Applied before F_slow_u computation so the
@@ -647,6 +653,7 @@ def _mpas_tendencies_outside_core(
     # Coriolis. So F_slow_u passed to the barotropic solver contains no
     # planetary Coriolis either, and the barotropic substep applies
     # evolving f·v_t(u_bar) online.
+    friction = friction * edge_mask_3d + (du_dt_full - du_dt_before_drag)
     F_slow_u = jnp.sum(du_dt_full * h_e_3d, axis=1) / jnp.maximum(H_e, 1e-10)
     F_slow_u = F_slow_u * edge_mask  # (nEdges,)
 
@@ -754,10 +761,12 @@ def _mpas_tendencies_outside_core(
         # (nonzero at all levels) and injects momentum below the seafloor at
         # step edges, creating a positive feedback that drives SSH blow-up
         # when A_v is large (e.g., KPP-produced viscosity).
-        du_dt_3d = du_dt_3d + _vertical_diffusion(
+        vdiff_u = _vertical_diffusion(
             u_prime_3d, dz_half, dz, jacobian=jacobian, coeff=config.A_v,
             is_edge=True, mesh=mesh,
         ) * edge_mask_3d
+        du_dt_3d = du_dt_3d + vdiff_u
+        friction = friction + vdiff_u
 
         # Vertical tracer diffusion (per-tracer; axis -1 of the input is nlev,
         # so vmap over the trailing tracer axis to get one batched kernel).
@@ -787,6 +796,8 @@ def _mpas_tendencies_outside_core(
         # feed the next step's diffusion), and ultimately drives the
         # SSH explosion observed when KPP is activated on ETOPO.
         du_dt_3d = du_dt_3d + phys.du_dt.data * edge_mask_3d
+        if phys.du_dt_friction is not None:
+            friction = friction + phys.du_dt_friction.data * edge_mask_3d
         dT_dt_3d = dT_dt_3d + phys.dT_dt.data
         dS_dt_3d = dS_dt_3d + phys.dS_dt.data
 
@@ -869,6 +880,9 @@ def _mpas_tendencies_outside_core(
                       dims=("nCells",), units="m/s"),
         F_slow_u=Field(data=F_slow_u, name="F_slow_u",
                        dims=("nEdges",), units="m/s²"),
+
+        du_dt_friction=Field(data=friction, name="du_dt_friction",
+                             dims=("nEdges", "nlev"), units="m/s²"),
     )
 
 
@@ -1414,7 +1428,9 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         visc = mpas_ocean_momentum_viscosity(u_3d, mesh, config, halo_refresh)
         vert_adv = flux_form_vertical_momentum_advection(
             ctx.vel_prime[0], 0.5 * (ctx.w[c1] + ctx.w[c2]), h_e)
-        return ((dvel[0] + pv_flux + visc + vert_adv) * edge_mask_3d,)
+        upwind_part = vert_adv - flux_form_vertical_momentum_advection_centered(
+            ctx.vel_prime[0], 0.5 * (ctx.w[c1] + ctx.w[c2]), h_e)
+        return ((dvel[0] + pv_flux + visc + vert_adv) * edge_mask_3d,), (visc + upwind_part,)
 
     def finalize(dvel, ctx):
         h_e = ctx.h_face_metric[0]
@@ -1424,15 +1440,18 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
 
     def sources(dvel, dT, dS, ctx):
         du = dvel[0]
+        phys_friction = None
         if physics_fn is not None:
             phys = physics_fn(state, mesh, z_coord, surface_forcing)
             du = du + phys.du_dt.data * edge_mask_3d
+            if phys.du_dt_friction is not None:
+                phys_friction = phys.du_dt_friction.data * edge_mask_3d
             dT = dT + phys.dT_dt.data
             dS = dS + phys.dS_dt.data
         dT, dS = mpas_ocean_freshwater_salt_sources(
             dT, dS, state.T.data, state.S.data, ctx.h_k, mask, mesh, config,
             freshwater, surface_forcing, halo_refresh)
-        return (du,), dT, dS, None
+        return (du,), dT, dS, phys_friction
 
     coeffs = OceanPECoeffs(config.rho_0, config.K_h, config.K_bih, config.K_v, config.A_v,
                            config.implicit_vertical_mixing, config.bottom_drag_r)
@@ -1471,10 +1490,13 @@ def mpas_ocean_pe_tendencies(state, mesh, z_coord, config=MPASOceanConfig(), *,
     vel_ref = None if sponge is None or sponge.u_ref is None else (sponge.u_ref,)
     t = ocean_baroclinic_tendencies((state.u.data,), state.T.data, state.S.data, ops,
                                     sponge=sponge, sponge_vel_ref=vel_ref)
+    friction = t.friction[0] if t.sources_info is None else t.friction[0] + t.sources_info
     return MPASOceanTendencies(
         du_dt=Field(data=t.dvel[0], name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=t.dT, name="dT_dt", dims=("nCells", "nlev"), units="degC/s"),
         dS_dt=Field(data=t.dS, name="dS_dt", dims=("nCells", "nlev"), units="PSU/s"),
         deta_dt=Field(data=t.deta, name="deta_dt", dims=("nCells",), units="m/s"),
         F_slow_u=Field(data=t.extra, name="F_slow_u", dims=("nEdges",), units="m/s²"),
+        du_dt_friction=Field(data=friction, name="du_dt_friction", dims=("nEdges", "nlev"),
+                             units="m/s²"),
     )

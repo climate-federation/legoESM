@@ -80,7 +80,7 @@ from legoesm.ocean.eos import c_sw
 from legoesm.ocean.vertical import compute_layer_thickness
 
 __all__ = ["DuoBarotropicCore", "barotropic_substeps_fv3duo",
-           "flush_heat_residual", "round_trip_ke_loss",
+           "round_trip_ke_loss",
            "divergence_damping_ke_loss"]
 
 
@@ -383,30 +383,6 @@ def round_trip_ke_loss(core, h_col, U, V, ue, vn, u0, v0, ca, sa, wet):
     U_rt = U + (ca * due + sa * dvn) * wet
     V_rt = V + (-sa * due + ca * dvn) * wet
     return 0.5 * h_col * (U * U + V * V - U_rt * U_rt - V_rt * V_rt) * wet
-
-
-def flush_heat_residual(state, z_coord, config, dtype):
-    """Move ``heat_residual`` [K m] into ``T`` as far as ``dtype`` (the
-    storage dtype ``T`` is about to be cast to) resolves it, uniformly over
-    each wet column, and keep the unresolved rest:
-    ``sum_k h_k T + heat_residual`` is unchanged to round-off.  Returns
-    ``state`` with ``T`` already in ``dtype``."""
-    if state.heat_residual is None:
-        return state
-    f64 = jnp.float64
-    wet = jnp.asarray(state.land_mask.data, f64)
-    h = compute_layer_thickness(
-        jnp.asarray(state.eta.data, f64), jnp.asarray(state.H_bathy.data, f64),
-        z_coord, min_water_column_m=config.min_water_column_m)
-    col = jnp.sum(h, axis=-1)
-    q = jnp.asarray(state.heat_residual.data, f64) * wet
-    T = jnp.asarray(state.T.data, f64)
-    dT = jnp.where(wet > 0.0, q / jnp.where(wet > 0.0, col, 1.0), 0.0)
-    T_st = (T + dT[..., None]).astype(dtype)
-    q_left = (q - jnp.sum(h * (T_st.astype(f64) - T), axis=-1)) * wet
-    return state._replace(
-        T=state.T.replace(data=T_st),
-        heat_residual=state.heat_residual.replace(data=q_left))
 
 
 def divergence_damping_ke_loss(core, state, out, grid, z_coord, config):

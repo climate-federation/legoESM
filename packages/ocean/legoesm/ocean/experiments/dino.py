@@ -4170,6 +4170,8 @@ def dino_mpas_state(
                 "w", ("nCells", "nlev+1"), "m/s"),
         H_bathy=Field(H_bathy, "H_bathy", ("nCells",), "m"),
         land_mask=Field(land_mask, "land_mask", ("nCells",), "1"),
+        heat_residual=Field(jnp.zeros(nCells, dtype=dtype),
+                            "heat_residual", ("nCells",), "K m"),
     )
 
 

@@ -264,6 +264,8 @@ def rest_state_mpas_ocean(
         w=Field(data=w_data, name="w", dims=("nCells", "nlev+1"), units="m/s"),
         H_bathy=Field(data=H_bathy, name="H_bathy", dims=("nCells",), units="m"),
         land_mask=Field(data=land_mask, name="land_mask", dims=("nCells",), units="1"),
+        heat_residual=Field(data=jnp.zeros_like(eta_data), name="heat_residual",
+                            dims=("nCells",), units="K m"),
     )
 
 
@@ -347,6 +349,8 @@ def wind_driven_gyre_mpas(
         w=Field(data=w_data, name="w", dims=("nCells", "nlev+1"), units="m/s"),
         H_bathy=Field(data=H_bathy, name="H_bathy", dims=("nCells",), units="m"),
         land_mask=Field(data=land_mask, name="land_mask", dims=("nCells",), units="1"),
+        heat_residual=Field(data=jnp.zeros_like(eta_data), name="heat_residual",
+                            dims=("nCells",), units="K m"),
     )
 
 

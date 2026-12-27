@@ -19,6 +19,7 @@ from legoesm.core.operators_voronoi import (
     apply_edge_weights,
     centred_coriolis,
     coriolis_pair_weights,
+    kinetic_energy_cell_3d,
     divergence_cell_3d,
 )
 from legoesm.core.precision import cast_pytree
@@ -49,6 +50,11 @@ from legoesm.ocean.dynamics.ocean_tendency_common import (
 )
 from legoesm.ocean.eos import compute_ocean_rho, freezing_point
 from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
+from legoesm.ocean.frictional_heat import (
+    add_heat_to_column,
+    face_friction_loss,
+    friction_heat_on_cells,
+)
 from legoesm.ocean.freshwater import (
     FreshwaterForcing,
     freshwater_eta_tendency,
@@ -864,6 +870,9 @@ class MPASOceanModel(IntegrationMixin):
         # applied via forward-backward Matsuno below. Matches lat-lon
         # pattern (#160).
         u_star = state.u.data + dt * tend.du_dt.data
+        # velocity change friction alone makes this step (explicit part here,
+        # implicit vertical viscosity below); its work returns as heat (6b)
+        du_friction = dt * tend.du_dt_friction.data
 
         # 3a. Implicit vertical viscosity (backward-Euler) on velocity.
         # Applied AFTER the explicit tendency Euler step but BEFORE the
@@ -939,9 +948,11 @@ class MPASOceanModel(IntegrationMixin):
                     A_v_kpp_edge = A_v_kpp_edge * active_half_edge
                 A_v_edge = A_v_edge + A_v_kpp_edge
 
+            u_before_visc = u_star * edge_mask_3d
             u_star = implicit_vertical_diffusion_ocean(
-                u_star * edge_mask_3d, A_v_edge, dz_edge, dz_half_edge, dt,
+                u_before_visc, A_v_edge, dz_edge, dz_half_edge, dt,
             ) * edge_mask_3d
+            du_friction = du_friction + (u_star - u_before_visc)
 
         # [stage-halo R1+R2] ONE message re-arms both rings.  The updated
         # tracers' halo carries the NEIGHBOR rank's tendencies (masked-wrong
@@ -1208,6 +1219,9 @@ class MPASOceanModel(IntegrationMixin):
         u_3d_new = reconcile_3d_velocity(
             u_baro, u_bar_old, u_bar_new, mesh, mask,
         )
+        # 6b. Kinetic energy friction removed from each edge column.
+        edge_loss = (face_friction_loss(state.u.data, u_3d_new, du_friction, h_e_k)
+                     * mask[c1] * mask[c2])
         # [stage-halo R3] ONE packed refresh of the post-solve
         # prognostics before the transport/advection block: the
         # w-diagnosis divergence (1 hop on mass_flux), the TVD tracer
@@ -1216,8 +1230,8 @@ class MPASOceanModel(IntegrationMixin):
         # updated since the last refresh.  eta_new rides along so the
         # h_k_new-derived thicknesses agree at the ring.
         if halo_refresh is not None:
-            (u_3d_new, Hu_avg), (T_new, S_new, eta_new) = halo_refresh.both(
-                (u_3d_new, Hu_avg), (T_new, S_new, eta_new))
+            (u_3d_new, Hu_avg, edge_loss), (T_new, S_new, eta_new) = halo_refresh.both(
+                (u_3d_new, Hu_avg, edge_loss), (T_new, S_new, eta_new))
 
         # 7. Barotropic correction for transport-consistent tracer advection
         #
@@ -1394,6 +1408,7 @@ class MPASOceanModel(IntegrationMixin):
                         state.accel_heat.replace(data=state.accel_heat.data + acc_T)),
             accel_salt=(state.accel_salt if r_tr is None else
                         state.accel_salt.replace(data=state.accel_salt.data + acc_S)),
+            heat_residual=state.heat_residual,
         )
 
         # 10. Conservation fixers (#166: pass expected forcing so fixer
@@ -1492,6 +1507,12 @@ class MPASOceanModel(IntegrationMixin):
                 )
             T_floored = T.at[..., 0].set(jnp.maximum(T[..., 0], floor_c))
             state_new = state_new._replace(T=state_new.T.replace(data=T_floored))
+
+        if config.frictional_heating:
+            state_new = add_heat_to_column(
+                state_new, mask * friction_heat_on_cells(
+                    lambda u: kinetic_energy_cell_3d(u, mesh), edge_loss),
+                z_coord, config, state_new.T.data.dtype)
 
         if self._tke_profiles_fn is not None and self._tke_prognostic:
             # Store the prognostic TKE carry (Mode A): profiles ran on the

@@ -1122,10 +1122,12 @@ def attach_nemo_carried_pair(state, config, *, balanced_init=False, n_gpus=1):
 
 def reject_yaml_undoing_coriolis_flags(args, resolved_cfg) -> None:
     """--config ocean.* is applied AFTER the builders; refuse a YAML that
-    resolves either Coriolis flag to a different value than the CLI asked for
-    (same contract as the --kpp-ri-crit / --gateway-transports conflicts)."""
-    for name in ("coriolis_baroclinic_operator", "coriolis_energy_conserving"):
-        want, got = getattr(args, name), resolved_cfg.flat_get(name)
+    resolves either Coriolis flag or the frictional heating to a different value
+    than the CLI asked for (same contract as the --kpp-ri-crit /
+    --gateway-transports conflicts)."""
+    for name in ("coriolis_baroclinic_operator", "coriolis_energy_conserving",
+                 "frictional_heating"):
+        want, got = getattr(args, name, None), resolved_cfg.flat_get(name)
         if want is not None and got != want:
             raise ValueError(
                 f"--{name.replace('_', '-')}={want!r} conflicts with --config: "
@@ -1287,6 +1289,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   barotropic_diffusion_book_transport=None,
                   coriolis_baroclinic_operator=None,
                   coriolis_energy_conserving=None,
+                  frictional_heating=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
                   barotropic_slow_forcing_depth_evaluation=None,
                   nemo_carried_external_mode=None,
@@ -1423,6 +1426,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                                coriolis_baroclinic_operator),
                               ("coriolis_energy_conserving",
                                coriolis_energy_conserving),
+                              ("frictional_heating", frictional_heating),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
                               ("barotropic_slow_forcing_depth_evaluation",
@@ -1871,6 +1875,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                   barotropic_diffusion_book_transport=None,
                   coriolis_baroclinic_operator=None,
                   coriolis_energy_conserving=None,
+                  frictional_heating=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
                   barotropic_slow_forcing_depth_evaluation=None,
                   nemo_carried_external_mode=None,
@@ -1936,6 +1941,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                                coriolis_baroclinic_operator),
                               ("coriolis_energy_conserving",
                                coriolis_energy_conserving),
+                              ("frictional_heating", frictional_heating),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
                               ("barotropic_slow_forcing_depth_evaluation",
@@ -3220,7 +3226,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                      gm_treguier=False, gm_aei0=_GM_AEI0_DEFAULT,
                      gm_kappa_min=0.0, nemo_ldf_file=None,
                      lateral_side_bc=None, vertical_momentum_scheme=None,
-                     convection_cfg=None):
+                     convection_cfg=None, frictional_heating=None):
     """Build an MPAS (icosahedral Voronoi) ocean for the faithful CORE-II NEMO
     comparison — the 4th grid.  Reuses ``run_omip._create_setup('mpas', ...)``
     (the wired MPASOceanModel: KPP + GM/Redi + smc03 PGF + implicit-CN
@@ -3332,6 +3338,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                               ("freeze_floor", freeze_floor),
                               ("freezing", freezing),
                               ("runoff_depth_spread_m", runoff_depth_spread_m),
+                              ("frictional_heating", frictional_heating),
                               ("vertical_momentum_scheme", vertical_momentum_scheme))
             if v is not None}
     if _ovr:
@@ -7129,6 +7136,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "--barotropic-coriolis reaches --grid tripole only); True is "
                         "refused under explicit_ab2 Coriolis. Default (None) keeps "
                         "the config.")
+    p.add_argument("--frictional-heating",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="Tripole, lat-lon and MPAS grids: warm the water column by "
+                        "the kinetic energy friction removes from it (energy "
+                        "conservation). Default (None) keeps the config: on, except "
+                        "with the lat-lon/tripole steppers that reproduce another "
+                        "model, where asking for it raises.")
     p.add_argument("--n-barotropic-substeps", type=int, default=None,
                    help="Number of barotropic substeps (explicit_substep).")
     p.add_argument("--barotropic-time-filter", default=None, choices=[None,"box","cosine"],
@@ -8801,6 +8815,11 @@ def main() -> int:
         ("--coriolis-baroclinic-operator", args.coriolis_baroclinic_operator),
         ("--coriolis-energy-conserving", args.coriolis_energy_conserving))
         if v is not None]
+    if args.frictional_heating is not None and args.grid not in (
+            "tripole", "latlon_bathy", "mpas"):
+        raise SystemExit(
+            "--frictional-heating is wired for --grid tripole, latlon_bathy and "
+            f"mpas only; got --grid {args.grid!r}. It would have been silently discarded.")
     if _latlon_family_only and args.grid not in ("tripole", "latlon_bathy"):
         raise SystemExit(
             f"{' and '.join(_latlon_family_only)} is wired for --grid tripole and "
@@ -9015,6 +9034,7 @@ def main() -> int:
             barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
             coriolis_baroclinic_operator=args.coriolis_baroclinic_operator,
             coriolis_energy_conserving=args.coriolis_energy_conserving,
+            frictional_heating=args.frictional_heating,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
             barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,
@@ -9138,6 +9158,7 @@ def main() -> int:
             # dispatch incl. superbee; ocean_pe_mpas smc03 branch).
             pgf_scheme=args.pgf_scheme,
             tracer_advection=args.tracer_advection,
+            frictional_heating=args.frictional_heating,
             # Same silent-drop class as pgf/tracer above: the builder accepts
             # these overrides but the call never passed them.
             A_h=args.A_h, B_h=args.B_h, K_bih=args.K_bih,
@@ -9273,6 +9294,7 @@ def main() -> int:
             barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
             coriolis_baroclinic_operator=args.coriolis_baroclinic_operator,
             coriolis_energy_conserving=args.coriolis_energy_conserving,
+            frictional_heating=args.frictional_heating,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
             barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,

@@ -489,6 +489,7 @@ def nemo_lat_lon_model_config(
         barotropic_time_filter=cfg.barotropic_time_filter,
         nemo_barotropic_filter_alpha=cfg.nemo_barotropic_filter_alpha,
         momentum_time_integrator=cfg.momentum_time_integrator,
+        frictional_heating=False,      # NEMO does not heat by friction
         adaptive_implicit_vertadv=cfg.adaptive_implicit_vertadv,
         implicit_vertical_mixing=cfg.implicit_vertical_mixing,
         A_h=cfg.A_h,

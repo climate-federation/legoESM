@@ -311,7 +311,7 @@ def compute_tracer_budget(state, z_coord, *, grid_type: str, grid,
     S = np.asarray(state.S.data, dtype=np.float64)
     eta = np.asarray(state.eta.data, dtype=np.float64)
     vol = (area * mask)[..., None] * h_k
-    # frictional heat the cube carries until T's storage dtype resolves it
+    # frictional heat carried until T's storage dtype resolves it
     res = getattr(state, "heat_residual", None)
     q = (0.0 if res is None else
          float((np.asarray(res.data, dtype=np.float64) * area * mask).sum()))

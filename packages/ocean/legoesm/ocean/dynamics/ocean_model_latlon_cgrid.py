@@ -31,7 +31,7 @@ from legoesm.core.field import Field
 from legoesm.core.field import Field as _Field
 from legoesm.core.field import Field as _Field_fs
 from legoesm.core.precision import cast as _cast
-from legoesm.core.precision import cast_pytree
+from legoesm.core.precision import cast_pytree, resolve_dtype
 from legoesm.core.smooth import validate_smoothing_width
 from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
 from legoesm.grids.halo_latlon import meridional_periodicity, set_meridionally_flat, refuse_split_latitude
@@ -92,6 +92,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     vector_bilaplacian_cgrid,
 )
 from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+    nemo_c2_kinetic_energy,
     VALID_AB2_SCOPE,
     VALID_CORIOLIS_SCHEME,
     VALID_LATERAL_FRICTION_SCHEME,
@@ -155,6 +156,12 @@ from legoesm.ocean.eos import make_eos_fn as _make_eos_fn_physics
 from legoesm.ocean.eos import make_eos_fn as _make_mle_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos_ddm
+from legoesm.ocean.frictional_heat import (
+    add_heat_to_column,
+    face_friction_loss,
+    friction_heat_on_cells,
+    resolve_frictional_heating,
+)
 from legoesm.ocean.freshwater import (
     freshwater_eta_tendency,
     net_freshwater_flux,
@@ -202,6 +209,7 @@ from legoesm.ocean.state import (
     constants_equal,
 )
 from legoesm.ocean.vertical import (
+    flux_form_vertical_momentum_advection_centered,
     VALID_ZAD_BOTTOM_FACE_MASK,
     OceanPartialCellCoordinate,
     OceanZStarCoordinate,
@@ -7741,6 +7749,7 @@ class LatLonCGridOceanModel:
                 _F_slow_wind_u = F_slow_u
                 _F_slow_wind_v = F_slow_v
 
+        _bt_friction = (jnp.zeros_like(F_slow_u), jnp.zeros_like(F_slow_v))
         # A2 — depth-mean biharmonic hyperviscosity on (U_bar, V_bar).
         # Damps the barotropic standing mode at deep cells next to steep
         # slopes (Rhines 1969 bottom-trapped wave with f≈0) without
@@ -7771,8 +7780,10 @@ class LatLonCGridOceanModel:
             )
             scale_u_b = scale_u.astype(F_slow_u.dtype)[:, None]
             scale_v_b = scale_v.astype(F_slow_v.dtype)[:, None]
-            F_slow_u = F_slow_u - nu4 * scale_u_b * bilap_U.astype(F_slow_u.dtype)
-            F_slow_v = F_slow_v - nu4 * scale_v_b * bilap_V.astype(F_slow_v.dtype)
+            _bt_friction = (-nu4 * scale_u_b * bilap_U.astype(F_slow_u.dtype),
+                            -nu4 * scale_v_b * bilap_V.astype(F_slow_v.dtype))
+            F_slow_u = F_slow_u + _bt_friction[0]
+            F_slow_v = F_slow_v + _bt_friction[1]
             F_slow_u = F_slow_u * _slow_surface_u_mask
             F_slow_v = F_slow_v * _slow_surface_v_mask
 
@@ -7879,6 +7890,17 @@ class LatLonCGridOceanModel:
             (_return_tracer_process_trace
              and self._nemo_ws_test_hooks.vertical_solve_trace)
             or _return_tracer_zdf_trace)
+        # Friction's velocity change in the explicit stage; the implicit stages
+        # (7b, 8b) follow in sequence and each takes its own work, so the sum is
+        # the step's exact loss.  It returns as heat (8c).
+        _heats = resolve_frictional_heating(_cfg_b)
+        _stage_friction = []
+        _implicit_loss = []
+        _vel_after_explicit = None
+        if _heats:
+            _fric0_u = tend.du_friction.data + _bt_friction[0][..., None]
+            _fric0_v = tend.dv_friction.data + _bt_friction[1][..., None]
+            _du_friction, _dv_friction = dt_mom * _fric0_u, dt_mom * _fric0_v
         if getattr(_cfg_b, "momentum_time_integrator", "euler") == "rk3":
             u0 = state.u.data
             v0 = state.v.data
@@ -7902,6 +7924,8 @@ class LatLonCGridOceanModel:
                                      grid=_grid, vertex_mask=_vmask, z_coord=z_coord, config=config)
                 _du = td.du_dt.data
                 _dv = td.dv_dt.data
+                if _heats:
+                    _stage_friction.append((td.du_friction.data, td.dv_friction.data))
                 _Fu = jnp.sum(_du * h_u_pre, axis=-1) / H_u_pre * state.u_mask.data
                 _Fv = jnp.sum(_dv * h_v_pre, axis=-1) / H_v_pre * state.v_mask.data
                 return _du - _Fu[..., jnp.newaxis], _dv - _Fv[..., jnp.newaxis]
@@ -7916,6 +7940,15 @@ class LatLonCGridOceanModel:
             p2u, p2v = _mom_pert(u2, v2)
             u_star = u0 + (2.0 / 3.0) * ((u2 + dt_mom * p2u) - u0)
             v_star = v0 + (2.0 / 3.0) * ((v2 + dt_mom * p2v) - v0)
+            if _heats:
+                # The stages move the shear only; the depth mean gets the first
+                # stage's friction (F_slow).  SSP-RK3 weights 1/6, 1/6, 2/3.
+                def _rk3_friction(f0, f1, f2, h, H):
+                    f = f0 / 6.0 + f1 / 6.0 + f2 * (2.0 / 3.0)
+                    return dt_mom * (f + (jnp.sum((f0 - f) * h, axis=-1) / H)[..., None])
+                (_f1u, _f1v), (_f2u, _f2v) = _stage_friction
+                _du_friction = _rk3_friction(_fric0_u, _f1u, _f2u, h_u_pre, H_u_pre)
+                _dv_friction = _rk3_friction(_fric0_v, _f1v, _f2v, h_v_pre, H_v_pre)
         elif getattr(_cfg_b, "momentum_time_integrator",
                      "euler") == "rk3_ws":
             # NEMO WS-RK3 restarts each stage from u0 with the prior stage RHS
@@ -10670,6 +10703,17 @@ class LatLonCGridOceanModel:
             u_adv = u_adv * u_mask_3d
             u_adv = u_adv.at[:, -1].set(u_adv[:, 0])
             v_adv = v_adv * v_mask_3d
+            if _heats:      # all of this stage but the centred transport is friction
+                _vel_after_explicit = (u_3d, v_3d)
+                _implicit_loss.append((
+                    face_friction_loss(u_3d, u_adv, u_adv - u_3d - dt * (
+                        flux_form_vertical_momentum_advection_centered(
+                            u_3d - U_bar, w_u_half, h_u_old, face_active=u_face_active)),
+                        h_u_pre),
+                    face_friction_loss(v_3d, v_adv, v_adv - v_3d - dt * (
+                        flux_form_vertical_momentum_advection_centered(
+                            v_3d - V_bar, w_v_half, h_v_old, face_active=v_face_active)),
+                        h_v_pre)))
             state_new = state_new._replace(
                 u=state_new.u.replace(data=u_adv),
                 v=state_new.v.replace(data=v_adv),
@@ -12146,6 +12190,7 @@ class LatLonCGridOceanModel:
         if _impose_mean and _ws_stage3_correction is None:
             _u_mean_baro, _v_mean_baro = self._fixed_depth_means(state_new, z_coord=z_coord, config=config, grid=grid)
 
+        _vel_pre_zdf = (state_new.u.data, state_new.v.data)
         tke_new = None
         if _budget_forcing and _cfg_b.implicit_vertical_mixing and _apply_implicit_vmix:
             _fixer_columns = _fixer_columns + self._fixer_implicit_columns(
@@ -12343,6 +12388,24 @@ class LatLonCGridOceanModel:
                 v=state_new.v.replace(data=state_new.v.data + _dv * _vm),
             )
 
+        # 8c. Kinetic energy friction removed from each water column, as heat.
+        # It enters T after the fixers (9), whose target it is not part of.
+        if _heats:
+            _end = (state_new.u.data, state_new.v.data)
+            _implicit_loss.append(tuple(
+                face_friction_loss(a, b, b - a, h)
+                for a, b, h in zip(_vel_pre_zdf, _end, (h_u_pre, h_v_pre))))
+            _explicit_loss = tuple(
+                face_friction_loss(a, b, d, h) for a, b, d, h in zip(
+                    (state.u.data, state.v.data), _vel_after_explicit or _vel_pre_zdf,
+                    (_du_friction, _dv_friction), (h_u_pre, h_v_pre)))
+            _column_heat = friction_heat_on_cells(
+                nemo_c2_kinetic_energy,
+                *(sum(parts) * m for parts, m in zip(
+                    zip(_explicit_loss, *_implicit_loss),
+                    (state.u_mask.data, state.v_mask.data))),
+                c_sw=_cfg_b.constants.c_sw) * state.land_mask.data
+
         # 9. Conservation fixers
         if _cfg_b.use_conservation_fixer and _apply_implicit_vmix:
             _gains = self._fixer_global_gains(_fixer_columns, stored, _grid)
@@ -12523,6 +12586,9 @@ class LatLonCGridOceanModel:
         # storage cast, so the slot is cast with every other leaf and a scan
         # carry's dtypes stay stable.
         state_new = self._carry_nemo_rk3_after_ssh(state, state_new)
+        if _heats:
+            state_new = add_heat_to_column(state_new, _column_heat, _zc, _cfg_b,
+                                           resolve_dtype(None, "storage"))
         state_new = cast_pytree(state_new, None, "storage", allow_downcast=True)
         if _return_momentum_budget_trace:
             if (getattr(_cfg_b, "momentum_time_integrator", "euler")

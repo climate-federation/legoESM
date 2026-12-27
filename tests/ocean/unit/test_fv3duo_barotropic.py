@@ -365,7 +365,7 @@ def test_fp32_storage_keeps_sub_ulp_frictional_heat(setup, damping):
     rounding of the winds, and some of it has entered T. Both the pure
     round trip and the production divergence-damping path are exercised.  Fails if the
     flush drops the residual (the fp32 heat stays 0)."""
-    from legoesm.ocean.dynamics.barotropic_duo import flush_heat_residual
+    from legoesm.ocean.frictional_heat import flush_heat_residual
     grid, z, _ = setup
     cfg = _CFG._replace(barotropic_duo_d4_bg=damping)
     core = DuoBarotropicCore(grid, cfg)

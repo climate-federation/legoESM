@@ -266,6 +266,7 @@ def make_mpas_ocean_physics(
         mask = state.land_mask.data  # (nCells,)
 
         du_dt = jnp.zeros_like(u_3d)
+        du_friction = None      # wind stress is outside work, not friction
         dT_dt = jnp.zeros_like(T_3d)
         dS_dt = jnp.zeros_like(T_3d)
         deta_dt = jnp.zeros_like(eta)
@@ -590,6 +591,7 @@ def make_mpas_ocean_physics(
                 state, mesh, z_coord, surface_forcing,
             )
             du_dt = du_dt + kpp_du
+            du_friction = kpp_du
             dT_dt = dT_dt + kpp_dT * mask[:, None]
             dS_dt = dS_dt + kpp_dS * mask[:, None]
 
@@ -602,6 +604,9 @@ def make_mpas_ocean_physics(
                         dims=("nCells", "nlev"), units="PSU/s"),
             deta_dt=Field(data=deta_dt, name="deta_dt",
                           dims=("nCells",), units="m/s"),
+            du_dt_friction=(None if du_friction is None else
+                            Field(data=du_friction, name="du_dt_friction",
+                                  dims=("nEdges", "nlev"), units="m/s²")),
         )
 
     return physics_fn

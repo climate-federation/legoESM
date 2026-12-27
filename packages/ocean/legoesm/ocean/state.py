@@ -215,6 +215,10 @@ class OceanTendencies(NamedTuple):
     # (mixing + physics), for a step that transports tracers in flux form
     dT_source: object = None
     dS_source: object = None
+    # Friction part of du_dt / dv_dt (all of it but the surface stress): its
+    # work comes back as heat.
+    du_friction: object = None
+    dv_friction: object = None
 
 
 class OceanSurfaceForcing(NamedTuple):
@@ -929,6 +933,10 @@ class LatLonCGridOceanState(NamedTuple):
     # temperature content h*T (a dict of arrays, see
     # LatLonCGridOceanConfig.store_tracer_budget); None otherwise.
     tbudget: object = None
+    # Frictional heat not yet registered in ``T`` [K m], Field (n_lat, n_lon):
+    # what the storage precision cannot resolve waits here (RULE 0; same slot
+    # as the cube ocean).  None: the heat is rounded with ``T`` instead.
+    heat_residual: object = None
 
 
 class SurfaceTracerForcing(NamedTuple):
@@ -1053,6 +1061,13 @@ class LatLonCGridOceanTendencies(NamedTuple):
     # a dict of (lat, lon, level) rates [degC/s] ("pre", "physics",
     # "surface", "sponge"), masked like dT_dt; None otherwise.
     dT_budget: object = None
+    # Friction part of the full momentum tendency (lateral and explicit
+    # vertical viscosity, bottom drag, the upwind part of the vertical momentum
+    # transport): its work comes back as heat.  None when frictional heating is
+    # off (LatLonCGridOceanConfig.frictional_heating).
+    du_friction: object = None
+    dv_friction: object = None
+
 
 
 class MomentumTendencyDiagnostics(NamedTuple):
@@ -3685,6 +3700,15 @@ class LatLonCGridOceanConfig(NamedTuple):
     # open_boundary_latlon._orlanski).  0 = CROCO/MOM6's hard switches.
     # Read only when SpongeForcing.open_boundary is given.
     open_boundary_smooth_width: float = 0.01
+
+    # Kinetic energy removed by friction warms the water column it left (energy
+    # conservation).  None: on with the model's own time steppers (forward-Euler
+    # outer step, "euler" or "rk3" momentum), off with the steppers that
+    # reproduce another model, which does not heat (NEMO rk3_ws / leapfrog / MLF,
+    # Veros AB2, SWE RK3; see frictional_heat.resolve_frictional_heating).  True
+    # raises there.  NOT returned: the dissipation inside WENO / flux-form
+    # horizontal momentum transport and the polar filter.
+    frictional_heating: bool | None = None
 
     @classmethod
     def from_flat(cls, **flat) -> "LatLonCGridOceanConfig":

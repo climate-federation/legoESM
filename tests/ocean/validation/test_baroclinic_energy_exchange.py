@@ -86,7 +86,11 @@ def _mpas(z, **advection):
 
 
 def _mpas_tvd(z):
-    return _mpas(z, tracer_advection="tvd")
+    return _mpas(z)                      # the default
+
+
+def _mpas_upwind(z):
+    return _mpas(z, tracer_advection="upwind")
 
 
 def _latlon_trapezoid(z):
@@ -104,14 +108,13 @@ def _over_floor(s, z, lat, lon):
 # -0.0050, +0.15; over the floor -0.0098, +0.0100, +0.0023 (was +1.16 to +1.20).
 # Lat-lon and MPAS lose 1.6 % per 600 s of time step and gain 1.1 % from the
 # tracer limiter's mixing.
-# KNOWN: the MPAS ocean's default transport is first-order upwind, whose vertical
-# mixing raises the potential energy; its limit records the size, "tvd" is the
-# closed form.
+# First-order upwind (the MPAS default until 2026-12-27) raises the potential
+# energy by its vertical mixing; its limit records the size.
 @pytest.mark.parametrize("core,limit,floor", [
     (_cube, 0.014, False), (_latlon, 0.006, False), (_mpas_tvd, 0.006, False),
-    (_mpas, 0.17, False), (_cube, 0.012, True), (_latlon, 0.012, True),
+    (_mpas_upwind, 0.17, False), (_cube, 0.012, True), (_latlon, 0.012, True),
     (_mpas_tvd, 0.003, True)],
-    ids=["cube", "latlon", "mpas-tvd", "mpas-default", "cube-floor", "latlon-floor",
+    ids=["cube", "latlon", "mpas-tvd", "mpas-upwind", "cube-floor", "latlon-floor",
          "mpas-tvd-floor"])
 def test_energy_exchange_heat_and_salt(core, limit, floor):
     z = create_ocean_z_star(8, H_max=4000.0)

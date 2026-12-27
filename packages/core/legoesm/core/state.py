@@ -815,6 +815,10 @@ class MPASOceanState(NamedTuple):
     # ratio is set; None otherwise (no change to any other run's carry).
     accel_heat: Field | None = None
     accel_salt: Field | None = None
+    # Frictional heat not yet registered in ``T`` [K m], Field (nCells,): what
+    # the storage precision cannot resolve waits here (RULE 0; same slot as
+    # the cube ocean).  None: the heat is rounded with ``T`` instead.
+    heat_residual: Field | None = None
 
 
 class MPASOceanTendencies(NamedTuple):
@@ -829,6 +833,10 @@ class MPASOceanTendencies(NamedTuple):
     dS_dt: Field
     deta_dt: Field
     F_slow_u: Field | None = None
+    # The friction part of the full momentum tendency (lateral and explicit
+    # vertical viscosity, bottom drag, the upwind part of the vertical
+    # momentum transport): its work comes back as heat.
+    du_dt_friction: Field | None = None
 
 
 def with_dyn_tendencies(phys_state, state_before, state_after, dt):

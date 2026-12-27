@@ -287,6 +287,8 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
         u_mask=Field(data=u_mask, name="u_mask", dims=dims_u2d, units=""),
         v_mask=Field(data=v_mask, name="v_mask", dims=dims_v2d, units=""),
         w=Field(data=w_zeros, name="w", dims=dims_3d, units="m/s"),
+        heat_residual=Field(data=jnp.zeros((n_lat, n_lon), dtype=dtype),
+                            name="heat_residual", dims=dims_2d, units="K m"),
         uu_b=(Field(data=jnp.zeros((n_lat, n_lon + 1), dtype=dtype),
                     name="uu_b", dims=dims_u2d, units="m/s",
                     staggering="edge")
@@ -361,6 +363,8 @@ def wind_driven_gyre_latlon_cgrid(
         u_mask=Field(data=u_mask, name="u_mask", dims=dims_u2d, units=""),
         v_mask=Field(data=v_mask, name="v_mask", dims=dims_v2d, units=""),
         w=Field(data=w_zeros, name="w", dims=dims_3d, units="m/s"),
+        heat_residual=Field(data=jnp.zeros((n_lat, n_lon), dtype=dtype),
+                            name="heat_residual", dims=dims_2d, units="K m"),
     )
 
 

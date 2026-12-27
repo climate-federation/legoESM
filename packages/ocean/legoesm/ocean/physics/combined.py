@@ -356,6 +356,9 @@ def make_ocean_physics(
             first = _call(fns[0])
             du_dt = first.du_dt.data
             dv_dt = first.dv_dt.data
+            # wind stress is outside work; everything else is friction
+            du_fr, dv_fr = ((0.0 * du_dt, 0.0 * dv_dt) if fns[0] is surface_fn
+                            else (du_dt, dv_dt))
             dT_dt = first.dT_dt.data
             dS_dt = first.dS_dt.data
             deta_dt = first.deta_dt.data
@@ -368,6 +371,8 @@ def make_ocean_physics(
                 t = _call(fn)
                 du_dt = du_dt + t.du_dt.data
                 dv_dt = dv_dt + t.dv_dt.data
+                if fn is not surface_fn:
+                    du_fr, dv_fr = du_fr + t.du_dt.data, dv_fr + t.dv_dt.data
                 dT_dt = dT_dt + t.dT_dt.data
                 dS_dt = dS_dt + t.dS_dt.data
                 deta_dt = deta_dt + t.deta_dt.data
@@ -382,8 +387,8 @@ def make_ocean_physics(
             # tendencies a velocity-shaped array -- harmless while some other
             # module supplied them, and a broadcasting error the moment
             # shortwave penetration is the only module enabled.
-            du_dt = jnp.zeros_like(state.u.data)
-            dv_dt = jnp.zeros_like(state.v.data)
+            du_dt = du_fr = jnp.zeros_like(state.u.data)
+            dv_dt = dv_fr = jnp.zeros_like(state.v.data)
             dT_dt = jnp.zeros_like(state.T.data)
             dS_dt = jnp.zeros_like(state.S.data)
             deta_dt = jnp.zeros_like(state.eta.data)
@@ -481,6 +486,8 @@ def make_ocean_physics(
             ),
             K_v=K_v_sum,
             A_v=A_v_sum,
+            du_friction=Field(data=du_fr, name="du_friction", dims=dims_3d, units="m/s^2"),
+            dv_friction=Field(data=dv_fr, name="dv_friction", dims=dims_3d, units="m/s^2"),
         )
 
     return physics_fn

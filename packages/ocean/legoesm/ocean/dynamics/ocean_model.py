@@ -43,8 +43,9 @@ from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_c
 from legoesm.ocean.dynamics.tracer_transport_cdgrid import transport_tracers_cdgrid
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
-    DuoBarotropicCore, barotropic_substeps_fv3duo, flush_heat_residual,
+    DuoBarotropicCore, barotropic_substeps_fv3duo,
 )
+from legoesm.ocean.frictional_heat import flush_heat_residual
 from legoesm.ocean.conservation import (
     ocean_conservation_fixer, ocean_global_sum,
 )

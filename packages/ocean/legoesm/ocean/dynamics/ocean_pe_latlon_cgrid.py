@@ -162,6 +162,7 @@ from legoesm.ocean.eos import (
     nemo_teos10_density_anomaly_ratio,
 )
 from legoesm.ocean.freshwater import salt_flux_salinity_tendency
+from legoesm.ocean.frictional_heat import resolve_frictional_heating
 from legoesm.ocean.physics.vertical_mixing.implicit_solver import (
     nemo_e3w0_reference,
 )
@@ -4890,6 +4891,7 @@ def _bc_physics_tendencies(du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, 
     # interpolate momentum tendencies to C-grid face points.
     phys_K_v = None
     phys_A_v = None
+    friction = None      # its part that is not surface stress, at faces
     if physics_fn is not None:
         u_cell = 0.5 * (u[:, :-1, :] + u[:, 1:, :])  # (n_lat, n_lon, nlev)
         v_cell = 0.5 * (v[:-1, :, :] + v[1:, :, :])   # (n_lat, n_lon, nlev)
@@ -4908,7 +4910,11 @@ def _bc_physics_tendencies(du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, 
         # recomputing KPP in the model step).
         phys_K_v = getattr(phys, "K_v", None)
         phys_A_v = getattr(phys, "A_v", None)
-    return du_dt, dv_dt, dT_dt, dS_dt, phys_K_v, phys_A_v, diag_phys_u, diag_phys_v
+        if getattr(phys, "du_friction", None) is not None:
+            friction = (interp_cell_to_uface(phys.du_friction.data),
+                        interp_to_v_points(phys.dv_friction.data, grid=grid))
+    return (du_dt, dv_dt, dT_dt, dS_dt, phys_K_v, phys_A_v, diag_phys_u, diag_phys_v,
+            friction)
 
 
 def surface_stress_faces(
@@ -6478,6 +6484,7 @@ def _latlon_tendencies_outside_core(
     # This is a BOUNDARY-LOCALISED 2dx Shapiro filter on the wall rows only (NOT a
     # domain viscosity / closure): identically zero in the interior. Validated:
     # §5 W9V no-closure survives 16 d at the Oceananigans-oracle amplitude (~0.06).
+    _before_friction = (du_dt, dv_dt)
     du_dt, dv_dt = _bc_wall_grid_filter(
         du_dt, dv_dt, u, v, u_mask_3d, v_mask_3d,
         config.wall_grid_filter_rate_s, _mom_adv,
@@ -6530,6 +6537,7 @@ def _latlon_tendencies_outside_core(
     # The raw LDF velocity operand is defined even on the non-executed stage-2
     # arm so the live trace can state the operator's absence without an
     # unbound diagnostic value.
+    _heats = resolve_frictional_heating(config)
     _u_ldf_local = u if ldf_state is None else ldf_state[2]
     _v_ldf_local = v if ldf_state is None else ldf_state[3]
     if skip_lateral_viscosity:
@@ -6700,6 +6708,15 @@ def _latlon_tendencies_outside_core(
         du_dt, dv_dt, u_prime, v_prime, u, J, z_coord, config, grid,
     )
 
+    # Friction = all that was added since the lateral viscosity, plus the upwind
+    # part of the vertical momentum transport; the physics' share joins below.
+    _friction = None
+    if _heats:
+        _up = _vertical_upwind_friction(u_prime, v_prime, w, h_u, h_v, u_mask_3d,
+                                        v_mask_3d, grid, config, _mom_adv)
+        _friction = (du_dt - _before_friction[0] + _up[0],
+                     dv_dt - _before_friction[1] + _up[1])
+
     # AB2 "advective" scope: split the DISSIPATIVE momentum tendencies (lateral
     # friction — whichever ``lateral_viscosity_operator`` — + bottom drag) out
     # of du_dt/dv_dt into the weight-1.0 bucket (Veros solve_stream.py adds
@@ -6731,7 +6748,7 @@ def _latlon_tendencies_outside_core(
     _tbud = bool(getattr(config, "store_tracer_budget", False))
     _tb_snap = [dT_dt] if _tbud else None
     (du_dt, dv_dt, dT_dt, dS_dt, phys_K_v, phys_A_v, diag_phys_u,
-     diag_phys_v) = _bc_physics_tendencies(
+     diag_phys_v, _phys_friction) = _bc_physics_tendencies(
         du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, z_coord,
         surface_forcing, u, v,
     )
@@ -6938,6 +6955,15 @@ def _latlon_tendencies_outside_core(
         dT_diss = None
         dS_diss = None
 
+    du_friction = dv_friction = None
+    if _heats:
+        if _phys_friction is not None:
+            _friction = tuple(f + p for f, p in zip(_friction, _phys_friction))
+        du_friction = Field(data=_friction[0] * u_mask_3d, name="du_friction",
+                            dims=dims_u, units="m/s^2")
+        dv_friction = Field(data=_friction[1] * v_mask_3d, name="dv_friction",
+                            dims=dims_v, units="m/s^2")
+
     tendencies = LatLonCGridOceanTendencies(
         du_dt=Field(data=du_dt, name="du_dt", dims=dims_u, units="m/s^2"),
         dv_dt=Field(data=dv_dt, name="dv_dt", dims=dims_v, units="m/s^2"),
@@ -6965,6 +6991,8 @@ def _latlon_tendencies_outside_core(
         dS_diss=dS_diss,
         tracer_source=tracer_source,
         dT_budget=dT_budget,
+        du_friction=du_friction,
+        dv_friction=dv_friction,
     )
 
     if not diagnose_momentum:
@@ -7205,6 +7233,24 @@ _CORE_KWARGS = frozenset({
 })
 
 
+def _vertical_upwind_friction(u_prime, v_prime, w, h_u, h_v, u_mask_3d, v_mask_3d,
+                              grid, config, mom_adv):
+    """First-order upwind minus centred vertical momentum transport: a diffusive
+    momentum flux, so friction.  Zero for the other schemes (the centred ones
+    have none; WENO and UP3 dissipation is not separated) and when the implicit
+    stage of ``adaptive_implicit_vertadv`` owns the term."""
+    if (mom_adv != "vector_invariant" or config.adaptive_implicit_vertadv
+            or config.vertical_momentum_scheme != "upwind_perturbation"):
+        return 0.0, 0.0
+    w_u, w_v = interp_cell_to_uface(w), interp_cell_to_vface(w, grid=grid)
+
+    def part(q, w_f, h, m):
+        m = jnp.broadcast_to(m, q.shape)
+        return (_flux_form_vertical_momentum_advection(q, w_f, h, face_active=m)
+                - _flux_form_vertical_momentum_advection_centered(q, w_f, h, face_active=m))
+    return part(u_prime, w_u, h_u, u_mask_3d), part(v_prime, w_v, h_v, v_mask_3d)
+
+
 def _outside_shared_core(z_coord, config, kwargs=None) -> str | None:
     """Why this call does not run on the shared core (None if it does)."""
     if not isinstance(z_coord, OceanZStarCoordinate):
@@ -7311,6 +7357,9 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
         du, dv, _, _ = _bc_vertical_momentum_advection(
             du, dv, u_p, v_p, ctx.w, h_u, h_v, u_mask_3d, v_mask_3d, grid, mom_adv, None,
             config, False, u_full=u, v_full=v)
+        upwind = _vertical_upwind_friction(
+            u_p, v_p, ctx.w, h_u, h_v, u_mask_3d, v_mask_3d, grid, config, mom_adv)
+        du0, dv0 = du, dv      # what follows is friction
         du, dv = _bc_wall_grid_filter(du, dv, u, v, u_mask_3d, v_mask_3d,
                                       config.wall_grid_filter_rate_s, mom_adv)
         if not skip_lateral_viscosity:
@@ -7319,16 +7368,16 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
                 rho_prime=ctx.rho_prime, h_k=ctx.h_k, vertex_mask=vertex_mask)
             du, dv = out[:2]
             captured["kdiss_h_cell"] = out[-1]
-        return du, dv
+        return (du, dv), (du - du0 + upwind[0], dv - dv0 + upwind[1])
 
     def sources(dvel, dT, dS, ctx):
         (u, v) = ctx.vel
-        du, dv, dT, dS, K_v, A_v, _, _ = _bc_physics_tendencies(
+        du, dv, dT, dS, K_v, A_v, _, _, phys_friction = _bc_physics_tendencies(
             dvel[0], dvel[1], dT, dS, physics_fn, state, grid, z_coord, surface_forcing, u, v)
         du, dv, dT, dS, _, _, _, _ = _bc_surface_forcing_stage(
             du, dv, dT, dS, surface_forcing, u, v, state.T.data, state.S.data, ctx.h_k,
             z_coord, ctx.jacobian, grid, config.rho_0, mask, mask_3d, config)
-        return (du, dv), dT, dS, (K_v, A_v, captured.get("kdiss_h_cell"))
+        return (du, dv), dT, dS, (K_v, A_v, captured.get("kdiss_h_cell"), phys_friction)
 
     bd = config.bottom_drag
     coeffs = OceanPECoeffs(config.rho_0, config.K_h, config.K_bih, config.K_v, config.A_v,
@@ -7369,7 +7418,13 @@ def latlon_ocean_pe_tendencies(state, grid, z_coord, config=None, sponge=None,
     t = ocean_baroclinic_tendencies((state.u.data, state.v.data), state.T.data,
                                     state.S.data, ops, sponge=sponge, sponge_vel_ref=vel_ref,
                                     tracers=not momentum_only)
-    K_v, A_v, kdiss = t.sources_info
+    K_v, A_v, kdiss, phys_friction = t.sources_info
+    heats = resolve_frictional_heating(
+        LatLonCGridOceanConfig.from_flat() if config is None else config)
+    friction = t.friction
+    if phys_friction is not None:
+        friction = tuple(f + p * m[..., None] for f, p, m in zip(
+            friction, phys_friction, (state.u_mask.data, state.v_mask.data)))
     mask_3d = state.land_mask.data[..., None]
     H = state.H_bathy.data
     dims_3d = ("lat", "lon", "level")
@@ -7383,6 +7438,10 @@ def latlon_ocean_pe_tendencies(state, grid, z_coord, config=None, sponge=None,
                           units="m/s"),
         dland_mask_dt=Field(data=jnp.zeros_like(state.land_mask.data), name="dland_mask_dt",
                             dims=("lat", "lon"), units="1/s"),
+        du_friction=None if not heats else Field(
+            data=friction[0], name="du_friction", dims=("lat", "lon_u", "level"), units="m/s^2"),
+        dv_friction=None if not heats else Field(
+            data=friction[1], name="dv_friction", dims=("lat_v", "lon", "level"), units="m/s^2"),
         K_v=K_v,
         A_v=A_v,
         Ah_kediss_cell=(None if kdiss is None else Field(

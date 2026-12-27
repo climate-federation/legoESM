@@ -490,7 +490,9 @@ class MPASOceanConfig(NamedTuple):
                                            # When False, reverts to the legacy
                                            # explicit vertical diffusion in the
                                            # tendency function.
-    tracer_advection: str = "upwind"  # "upwind", "tvd" (Van Leer), "superbee" (Sweby/Veros)
+    # "tvd" (default, Van Leer), "superbee" (Sweby/Veros) or "upwind" (first
+    # order: its vertical mixing creates 15 % of the energy a 3 K wave exchanges)
+    tracer_advection: str = "tvd"
     # Runtime bounds checks (matching cubed-sphere ocean)
     enable_runtime_checks: bool = False
     temperature_min_c: float = -5.0
@@ -657,6 +659,12 @@ class MPASOceanConfig(NamedTuple):
     # conservation fixer and on the MPAS ocean SPMD lane.  Appended at the
     # END: positional callers stay valid.
     tracer_dt_level_ratio: tuple | None = None
+
+    # Kinetic energy removed by friction warms the water column it left
+    # (energy conservation).  Reference decks that must reproduce a model
+    # without it (NEMO, MPAS-Ocean, MITgcm, Veros) switch it off.
+    frictional_heating: bool = True
+
 
 class MPASSimpleOceanConfig(NamedTuple):
     """Configuration for simplified ocean on Voronoi mesh.
