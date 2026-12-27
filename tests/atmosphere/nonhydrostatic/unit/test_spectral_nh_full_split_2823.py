@@ -154,9 +154,11 @@ def _vertical_ke_source(form):
 
 
 def test_vertical_momentum_form_conserves_kinetic_energy():
+    """Exact in the column (next test); here what the spectral truncation of a
+    tendency leaves, on a state rough up to the cutoff (measured 4e-5)."""
     (upwind, scale), (flux_form, _) = (_vertical_ke_source(f) for f in ("upwind", "mass_flux"))
     print("KE source [W/m2] upwind / mass flux:", upwind, flux_form, "exchange", scale)
-    assert abs(flux_form) < 1e-2 * abs(upwind)
+    assert abs(flux_form) < 1e-4 * abs(upwind)
 
 
 def test_column_kernel_conserves_momentum_and_kinetic_energy():

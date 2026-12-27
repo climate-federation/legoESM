@@ -220,11 +220,17 @@ class SpectralNHConfig(NamedTuple):
     # the acoustic loop with the vertical terms (as in the MPAS core and the
     # plane core's switch of the same name).  False holds them over each RK
     # stage, which AMPLIFIES a resting atmosphere (#2823).
+    # KNOWN ENERGY ERROR of True: a steady 20 m/s flow gains 0.010 W/m^2 more
+    # than with False at dt = 5 s, half of that at 2.5 s, the same with 4 or 8
+    # substeps (T10, 10 levels).  The slow tendency is added once before the
+    # substeps, as in the MPAS core, whose energy fixer returns it.
     substep_horizontal_acoustic: bool = False
     # Vertical transport of the horizontal wind.  "mass_flux": on the mass flux
-    # of continuity, which conserves column momentum and kinetic energy (the
-    # MPAS core's form).  "upwind": first-order advective form, which conserves
-    # neither and CREATES energy: it ends the undamped #2823 run at day 3.2.
+    # of continuity (the MPAS core's form), which conserves column momentum and
+    # kinetic energy on the grid; the truncation of the tendency to the active
+    # band leaves a small residual.  "upwind": first-order advective form, which
+    # conserves neither and CREATES energy: it ends the undamped #2823 run at
+    # day 3.2.
     vertical_momentum_form: str = "upwind"
 
 
