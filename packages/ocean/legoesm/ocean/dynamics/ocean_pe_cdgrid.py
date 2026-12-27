@@ -657,7 +657,6 @@ def ocean_baroclinic_tendencies_cdgrid(
     )
     zeta_corner = _zd_corner[..., 0]
     div_corner = _zd_corner[..., 1]
-    f_corner_3d = cdgrid.f_corner[:, :, :, None]   # (6, n+1, n+1, 1)
 
     # --- 12. Baroclinic Coriolis split ---
     # Planetary Coriolis: barotropic part (f*v_bar) handled by barotropic
@@ -672,14 +671,14 @@ def ocean_baroclinic_tendencies_cdgrid(
     V_bar_a = _bar_triple[..., 2] / H_total * mask
     u_prime_a = (u_a - U_bar_a[..., jnp.newaxis]) * mask_3d
     v_prime_a = (v_a - V_bar_a[..., jnp.newaxis]) * mask_3d
-    u_prime_d, v_prime_d = center_to_dgrid_vector(u_prime_a, v_prime_a, cdgrid)
+    # u' and v' share the cell, so f k x v' is applied there, unaveraged: it
+    # does no work, and OceanModel's forward-Euler step can centre it in time.
+    f_cell = grid.f[..., jnp.newaxis]
 
     # --- 13. D-grid momentum tendencies ---
-    # ζ*v + f*v' (relative vorticity × full velocity, Coriolis × deviation)
-    du_d_dt = (zeta_corner * v_d + f_corner_3d * v_prime_d
-               - dKE_dx - dp_dx / rho_0)
-    dv_d_dt = (-zeta_corner * u_d - f_corner_3d * u_prime_d
-               - dKE_dy_perp - dp_dy_perp / rho_0)
+    # ζ*v (relative vorticity × full velocity)
+    du_d_dt = zeta_corner * v_d - dKE_dx - dp_dx / rho_0
+    dv_d_dt = -zeta_corner * u_d - dKE_dy_perp - dp_dy_perp / rho_0
 
     # Skew-symmetric correction (``div_corner`` was already computed
     # alongside ``zeta_corner`` via the batched corner interpolation).
@@ -693,6 +692,8 @@ def ocean_baroclinic_tendencies_cdgrid(
 
     # --- 14. Convert D-grid tendencies back to cell-centre ---
     du_dt, dv_dt = dgrid_to_center_vector(du_d_dt, dv_d_dt)
+    du_dt = du_dt + f_cell * v_prime_a
+    dv_dt = dv_dt - f_cell * u_prime_a
 
     # --- 15. Vertical advection of u, v (cell-centre) ---
     # Same continuity-paired operator as the tracers (u, v, w and h are all
@@ -813,6 +814,7 @@ def ocean_baroclinic_tendencies_cdgrid(
     # pad_halo_4d MPI exchanges per call.  Vertical diffusion stays
     # per-component (axis -1 = nlev hard-coded, no halo).
     n_face_v, n_i_v, n_j_v, nlev_v = u_a.shape
+    du_before_friction, dv_before_friction = du_dt, dv_dt
     if config.A_h > 0 or config.hyperdiff_coeff > 0:
         vel_masked_stack = jnp.stack(
             [u_a * mask_3d, v_a * mask_3d], axis=-1,
@@ -872,6 +874,13 @@ def ocean_baroclinic_tendencies_cdgrid(
             du_dt, dv_dt, u_a, v_a, h_k, z_coord, config,
         )
 
+    # everything since step 17, and the diffusive part of the upwind vertical
+    # transport: its work returns as heat (OceanModel.step)
+    _uv_upwind = _uv_a_va_adv - _vertical_advection_ocean(
+        _uv_a_va, w, z_coord, J, face="mean")
+    du_friction = du_dt - du_before_friction + _uv_upwind[0]
+    dv_friction = dv_dt - dv_before_friction + _uv_upwind[1]
+
     # --- 17b. Physics tendencies (surface forcing, bottom drag, etc.) ---
     if physics_fn is not None:
         # dt (the run's timestep) is forwarded only when known, so custom
@@ -884,6 +893,9 @@ def ocean_baroclinic_tendencies_cdgrid(
         dv_dt = dv_dt + phys.dv_dt.data
         dT_dt = dT_dt + phys.dT_dt.data
         dS_dt = dS_dt + phys.dS_dt.data
+        if phys.du_friction is not None:      # all but the surface stress
+            du_friction = du_friction + phys.du_friction.data
+            dv_friction = dv_friction + phys.dv_friction.data
         dT_source = dT_source + phys.dT_dt.data
         dS_source = dS_source + phys.dS_dt.data
 
@@ -925,4 +937,6 @@ def ocean_baroclinic_tendencies_cdgrid(
         ),
         dT_source=dT_source * wet_3d,
         dS_source=dS_source * wet_3d,
+        du_friction=du_friction * wet_3d,
+        dv_friction=dv_friction * wet_3d,
     )

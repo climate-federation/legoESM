@@ -586,6 +586,9 @@ class SpectralOceanConfig(NamedTuple):
     time_integrator: str = "ssp_rk3"
     eos: str = "wright"
     eos_linear: object = None
+    # Kinetic energy removed by friction, and surface-height energy removed by
+    # eta_hyperdiff, warm the water column they left (energy conservation).
+    frictional_heating: bool = True
 
 
 # ==============================================================================

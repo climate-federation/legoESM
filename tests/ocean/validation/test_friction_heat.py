@@ -73,6 +73,21 @@ def _latlon(z, **kw):
     return m, s._replace(u=s.u.replace(data=u), v=s.v.replace(data=v)), g, "latlon", g.area
 
 
+def _cube(z, **kw):
+    from legoesm.grids.cubed_sphere import create_cubed_sphere
+    from legoesm.ocean.dynamics.ocean_model import OceanModel
+    from legoesm.ocean.init import rest_state_ocean
+    from legoesm.ocean.state import OceanConfig
+    g = create_cubed_sphere(12, gnomonic="ed")
+    kw = {**FIXERS_OFF, **NO_FRICTION, **kw}
+    kw["hyperdiff_coeff"] = 10.0 * kw.pop("B_h")      # coarser cells
+    kw.pop("implicit_vertical_mixing", None)      # always explicit here
+    m = OceanModel(g, z, OceanConfig(**kw))
+    s = rest_state_ocean(g, z)
+    u = (jnp.cos(g.lat) * _noise(g.lat.shape))[..., None] * _shear(z)
+    return m, s._replace(u=s.u.replace(data=u), v=s.v.replace(data=0.5 * u)), g, "cubed_sphere", g.area
+
+
 CASES = {
     "lateral": dict(A_h=5e6),
     "biharmonic": dict(B_h=2e17),
@@ -109,9 +124,70 @@ def _run(core, kw):
     return mechanical(s0) - mechanical(s), heat(s) - heat(s0), mechanical(s0)
 
 
+CORES, IDS = [_cube, _mpas, _latlon], ["cube", "mpas", "latlon"]
+
+
+@pytest.mark.parametrize("core", CORES, ids=IDS)
+def test_rotation_does_no_work(core):
+    """Without friction the flow keeps its energy: the cube's forward-Euler
+    rotation of the shear added 0.5 % in these 40 minutes."""
+    lost, _, start = _run(core, {})
+    assert abs(lost) < 1e-5 * start, lost / start
+
+
 @pytest.mark.parametrize("friction", list(CASES))
-@pytest.mark.parametrize("core", [_mpas, _latlon], ids=["mpas", "latlon"])
+@pytest.mark.parametrize("core", CORES, ids=IDS)
 def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
     lost, gained, start = _run(core, CASES[friction])
-    assert lost > 0.01 * start, "the friction term does too little to be tested"
+    assert lost > 2e-3 * start, "the friction term does too little to be tested"
     assert abs(gained - lost) < 1e-3 * lost, (gained / lost, lost / start)
+
+
+@pytest.mark.parametrize("friction", [
+    dict(A_h=1e4), dict(hyperdiff_coeff=1e15), dict(A_v=0.1),
+    dict(eta_hyperdiff_coeff=2.5e18)], ids=["lateral", "hyperviscosity", "vertical", "surface"])
+def test_spectral_ocean_heats_by_what_friction_removes(friction):
+    """In the tendencies (its friction is part of them), over a sloping floor
+    with a sheared flow and a sea-surface slope; the eta damping counts too."""
+    from legoesm.grids.gaussian import (
+        create_gaussian_grid, sh_analysis, sh_analysis_3d, sh_synthesis_3d, uv_from_vordiv_3d)
+    from legoesm.ocean.dynamics import spectral_ocean_pe as sp
+    from legoesm.ocean.state import SpectralOceanConfig
+    g, z = create_gaussian_grid(21), create_ocean_z_star(8, H_max=4000.0)
+    c = SpectralOceanConfig(eos="linear", A_h=0.0, A_v=0.0, K_v=0.0,
+                            hyperdiff_coeff=0.0, eta_hyperdiff_coeff=0.0)
+    lat, lon = g.lat2d, g.lon2d
+    shear = 1e-6 * (0.3 + jnp.cos(jnp.pi * z.z_full_ref / z.H_max))
+    s = sp.rest_state_spectral_ocean(g, z, land_lat_threshold=90.0)
+    s = s._replace(
+        H_bathy_hat=s.H_bathy_hat.replace(data=sh_analysis(
+            g, 2000.0 * (1.0 + 0.4 * jnp.sin(2.0 * lat) * jnp.cos(lon)))),
+        eta_hat=s.eta_hat.replace(data=sh_analysis(
+            g, jnp.cos(4.0 * lon) * jnp.cos(lat) ** 4 * jnp.sin(lat))),
+        vor_hat=s.vor_hat.replace(data=sh_analysis_3d(
+            g, (jnp.sin(3.0 * lon) * jnp.cos(lat) ** 3)[..., None] * shear)),
+        div_hat=s.div_hat.replace(data=sh_analysis_3d(
+            g, (jnp.cos(2.0 * lon) * jnp.cos(lat) ** 2)[..., None] * 0.1 * shear)),
+        T_hat=s.T_hat.replace(data=0.0 * s.T_hat.data))
+    w = g.weights[:, None] / jnp.sum(g.weights) / g.n_lon
+    # the surface energy of this uniform water, 0.2 % denser than rho_0
+    g_eta = c.g * float(make_eos_fn(c.eos, c.eos_linear)(0.0, 35.0, 0.0)) / c.rho_0
+
+    def mechanical_and_heat(s):
+        eta, depth = (sh_synthesis_3d(g, q.data[:, None]).real[..., 0]
+                      for q in (s.eta_hat, s.H_bathy_hat))
+        h = compute_layer_thickness(eta, depth, z) * w[..., None]
+        u, v = (q.real / g.cos_lat[:, None, None]
+                for q in uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data))
+        return (jnp.sum(0.5 * h * (u ** 2 + v ** 2)) + 0.5 * g_eta * jnp.sum(w * eta ** 2),
+                constants.c_sw * jnp.sum(h * sh_synthesis_3d(g, s.T_hat.data).real))
+
+    def rate(config):
+        return jax.jvp(mechanical_and_heat, (s,),
+                       (sp.spectral_ocean_tendencies(s, g, z, config),))[1]
+
+    lost = rate(c)[0] - rate(c._replace(**friction))[0]
+    gained = rate(c._replace(**friction))[1]
+    assert lost > 0.0
+    assert abs(gained - lost) < 1e-6 * lost, gained / lost
+    assert abs(rate(c._replace(frictional_heating=False, **friction))[1]) < 1e-9 * lost

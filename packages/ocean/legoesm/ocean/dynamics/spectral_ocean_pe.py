@@ -32,6 +32,7 @@ import warnings
 import jax
 import jax.numpy as jnp
 
+from legoesm import constants
 from legoesm.core.field import Field
 from legoesm.core.operators import is_distributed
 from legoesm.core.precision import match_leaf_dtypes
@@ -534,9 +535,12 @@ def spectral_ocean_tendencies(
         n_lat_t, n_lon_t, nlev_t * n_tr,
     )
     # --- 15. Explicit viscosity/diffusion ---
+    # Friction is summed on its own: its work returns as heat (step 17b).
+    fric_vor = jnp.zeros_like(dvor_hat)
+    fric_div = jnp.zeros_like(ddiv_hat)
     if config.A_h > 0:
-        dvor_hat = dvor_hat + config.A_h * lap * state.vor_hat.data
-        ddiv_hat = ddiv_hat + config.A_h * lap * state.div_hat.data
+        fric_vor = fric_vor + config.A_h * lap * state.vor_hat.data
+        fric_div = fric_div + config.A_h * lap * state.div_hat.data
 
     # --- 15-16. Velocity vertical diffusion + free-surface tendency ---
     # ``hu_oc2`` and ``hv_dmu`` are now produced by the earlier batched
@@ -566,14 +570,42 @@ def spectral_ocean_tendencies(
         vdiff_u_oc2, vdiff_v_oc2 = _vdh_oc2[..., 0], _vdh_oc2[..., 1]
         vdiff_u_dmu, vdiff_v_dmu = _vdh_dmu[..., 0], _vdh_dmu[..., 1]
 
-        dvor_hat = dvor_hat + (
+        fric_vor = fric_vor + (
             im_over_a[:, jnp.newaxis] * vdiff_v_oc2
             + one_over_a * vdiff_u_dmu
         )
-        ddiv_hat = ddiv_hat + (
+        fric_div = fric_div + (
             im_over_a[:, jnp.newaxis] * vdiff_u_oc2
             - one_over_a * vdiff_v_dmu
         )
+
+    # --- 17. Spectral hyperdiffusion ---
+    if config.hyperdiff_coeff > 0:
+        def _hd(c, **kw):
+            return spectral_hyperdiffusion_3d(
+                grid, c, config.hyperdiff_coeff, config.hyperdiff_order, **kw)
+        fric_vor = fric_vor + _hd(state.vor_hat.data, wind=True)
+        fric_div = fric_div + _hd(state.div_hat.data, wind=True)
+    dvor_hat = dvor_hat + fric_vor
+    ddiv_hat = ddiv_hat + fric_div
+
+    # --- 17b. Energy friction removes, as heat of the same water column ---
+    # Loss [m3/s3]: -sum_k h u.F for the momentum friction.  The free-surface
+    # damping of step 8 is a transport -dsigma grad(phi) no momentum equation
+    # sees: it loses its work against the force -grad(E) + slope of steps 9-10.
+    # dT/dt is uniform over the column.
+    if config.frictional_heating:
+        fu_cos, fv_cos = uv_from_vordiv_3d(grid, fric_vor, fric_div)
+        e_x, e_y = spectral_gradient_3d(grid, (E_hat @ dsigma)[:, jnp.newaxis])
+        column_loss = (
+            -jnp.sum(h_k.real * (u.real * fu_cos.real + v.real * fv_cos.real), axis=-1)
+            / cos_lat_safe[..., 0]
+            + grad_x[..., 3] * (e_x[..., 0] - jnp.sum(slope_u * dsigma, axis=-1))
+            + grad_y[..., 3] * (e_y[..., 0] - jnp.sum(slope_v * dsigma, axis=-1)))
+        dT_heat = column_loss / (constants.c_sw * jnp.sum(h_k.real, axis=-1))
+        heat = jnp.broadcast_to(dT_heat[..., jnp.newaxis] * mask_3d, h_k.shape)
+        _dtr_grid_flat = _dtr_grid_flat + jnp.stack(
+            [heat, jnp.zeros_like(heat)], axis=-1).reshape(_dtr_grid_flat.shape)
 
     # --- 16. Free-surface tendency ---
     # Use flux-form continuity explicitly: dη/dt = -sum_k div(h_k * v_k).
@@ -597,14 +629,6 @@ def spectral_ocean_tendencies(
     deta_hat = _dtr_eta_hat[:, nlev_t * n_tr]
     _dtr_sh = _dtr_sh_flat.reshape(_dtr_sh_flat.shape[0], nlev_t, n_tr)
     dtr_hat = jnp.moveaxis(_dtr_sh, -1, 0)
-
-    # --- 17. Spectral hyperdiffusion ---
-    if config.hyperdiff_coeff > 0:
-        def _hd(c, **kw):
-            return spectral_hyperdiffusion_3d(
-                grid, c, config.hyperdiff_coeff, config.hyperdiff_order, **kw)
-        dvor_hat = dvor_hat + _hd(state.vor_hat.data, wind=True)
-        ddiv_hat = ddiv_hat + _hd(state.div_hat.data, wind=True)
 
     dT_hat = dtr_hat[0]
     dS_hat = dtr_hat[1]

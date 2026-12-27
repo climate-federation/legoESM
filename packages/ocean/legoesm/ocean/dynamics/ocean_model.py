@@ -30,6 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm import constants
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.ocean.vertical import (
@@ -45,7 +46,7 @@ from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
     DuoBarotropicCore, barotropic_substeps_fv3duo,
 )
-from legoesm.ocean.frictional_heat import flush_heat_residual
+from legoesm.ocean.frictional_heat import face_friction_loss, flush_heat_residual
 from legoesm.ocean.conservation import (
     ocean_conservation_fixer, ocean_global_sum,
 )
@@ -376,6 +377,31 @@ class OceanModel:
             diffusion_dt=diffusion_dt,
         )
 
+    def _centre_shear_rotation(self, state, u_exp, v_exp, dt):
+        """Replace the forward-Euler planetary rotation of the shear in
+        ``(u_exp, v_exp)`` by the time-centred one.
+
+        Forward Euler multiplies the energy of the shear by ``1 + (f dt)^2``
+        every step (0.5 % in 40 minutes at dt = 600 s).  Centred,
+        ``u' = u'_exp + (f dt/2) k-rotation of (u'_new - u'_old)``, a 2x2 solve
+        per cell, the rotation changes no energy.  The depth mean, which the
+        barotropic solver rotates, is untouched.
+        """
+        h = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, self.z_coord,
+            min_water_column_m=self.config.min_water_column_m)
+        H = jnp.maximum(jnp.sum(h, axis=-1, keepdims=True), 1.0e-10)
+
+        def mean(q):
+            return jnp.sum(h * q, axis=-1, keepdims=True) / H
+
+        b = 0.5 * dt * self.grid.f[..., None] * state.land_mask.data[..., None]
+        u0, v0 = (q - mean(q) for q in (state.u.data, state.v.data))
+        u_bar, v_bar = mean(u_exp), mean(v_exp)
+        x, y = u_exp - u_bar - b * v0, v_exp - v_bar + b * u0
+        det = 1.0 + b * b
+        return u_bar + (x + b * y) / det, v_bar + (y - b * x) / det
+
     def step(self, state: OceanState, dt: float,
              surface_forcing=None) -> OceanState:
         """Advance one time step (see :meth:`_step`).  A concrete ``dt`` is also
@@ -457,8 +483,9 @@ class OceanModel:
             S_new = state.S.data + dt * tend.dS_dt.data
 
             # --- 3. Update 3D velocity with slow tendency ---
-            u_new = state.u.data + dt * tend.du_dt.data
-            v_new = state.v.data + dt * tend.dv_dt.data
+            u_new, v_new = self._centre_shear_rotation(
+                state, state.u.data + dt * tend.du_dt.data,
+                state.v.data + dt * tend.dv_dt.data, dt)
 
             rk3_stages = ((state, 1.0),)
             tends = ((tend, 1.0),)
@@ -468,6 +495,21 @@ class OceanModel:
                 T=state.T.replace(data=T_new),
                 S=state.S.replace(data=S_new),
             )
+
+        # --- 3b. Friction's exact share of the kinetic energy change, as heat ---
+        # (viscosity and drag; the barotropic solver adds its own losses)
+        h_old = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, self.z_coord,
+            min_water_column_m=self.config.min_water_column_m)
+        loss = sum(face_friction_loss(
+            getattr(state, x).data, getattr(state_mid, x).data,
+            dt * sum(b * getattr(k, f"d{x}_friction") for k, b in tends), h_old)
+            for x in ("u", "v"))
+        slot = (state.heat_residual if state.heat_residual is not None
+                else state.eta.replace(data=jnp.zeros_like(state.eta.data),
+                                       name="heat_residual", units="K m"))
+        state_mid = state_mid._replace(heat_residual=slot.replace(
+            data=slot.data + loss * state.land_mask.data / constants.c_sw))
 
         # --- 4. Barotropic substeps ---
         # eta is updated ONLY by the barotropic solver's continuity equation.

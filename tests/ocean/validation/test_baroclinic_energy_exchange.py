@@ -233,7 +233,7 @@ def test_no_force_at_rest_for_density_linear_in_depth(core, cut):
 
 
 def test_spectral_ocean_budgets():
-    """Default model: heat and salt exact over a sloping floor (free-surface
+    """Default model without friction's heat: heat and salt exact over a sloping floor (free-surface
     damping and hyperdiffusion leaked 0.3 W/m2 of heat).  Inviscid: pressure work
     equals the energy the tracer fluxes release, in the tendencies (2e-6) and
     over 24 steps (4e-5, falling 11 times at half the step), and density uniform
@@ -283,7 +283,8 @@ def test_spectral_ocean_budgets():
     s = s._replace(S_hat=s.S_hat.replace(
         data=s.S_hat.data - 0.1 * sh_analysis_3d(g, wave * jnp.ones(8))))
     before = content(s)
-    model = sp.SpectralOceanModel(g, z, SpectralOceanConfig(eos="linear"))
+    model = sp.SpectralOceanModel(g, z, SpectralOceanConfig(
+        eos="linear", frictional_heating=False))
     for _ in range(12):
         s = model.step(s, DT)
     assert max(abs(a / b - 1.0) for a, b in zip(content(s), before)) < 1e-12
