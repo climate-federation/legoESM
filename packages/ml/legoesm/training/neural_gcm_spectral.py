@@ -47,11 +47,14 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     spectral_pe_to_grid,
     compute_spectral_filter,
     compute_sponge_factor,
+    advance_with_integrals,
     apply_sponge_filter,
     apply_spectral_filter_to_state,
     apply_filter_to_tracers,
     check_T_damping_pressure_surfaces,
     correct_T_damping_pressure_surfaces,
+    return_damping_loss,
+    sponge_factor_for_T,
     anchor_lnps_to_mass,
     global_dry_mass,
 )
@@ -75,7 +78,6 @@ from legoesm.grids.gaussian import (
 from legoesm.grids.vertical import SigmaCoordinate, create_sigma_coordinate
 from legoesm.ml.sfno import SFNO, SFNOConfig
 from legoesm.ml.channel_packing import PE3DChannelSpec, pack_pe_state, unpack_pe_output
-from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.training.era5_to_state import (
     TrainingERA5Config,
     era5_to_spectral_carry,
@@ -1191,6 +1193,27 @@ def _add_phys_tendencies(a, b):
     )
 
 
+def _make_damping(pe_config, grid, sigma_coord, sponge_factor, spectral_filter):
+    """Post-step sponge and spectral filter of the functional rollouts, with
+    what they take from each layer returned to it, as in the model class
+    (``return_damping_loss``)."""
+    if sponge_factor is None and spectral_filter is None:
+        return lambda s: s
+    _filter_state = _make_state_filter(
+        pe_config, grid, sigma_coord, spectral_filter)
+
+    def _damp(state):
+        out = state
+        if sponge_factor is not None:
+            out = apply_sponge_filter(
+                out, sponge_factor, sponge_factor_for_T(sponge_factor, grid))
+        if spectral_filter is not None:
+            out = _filter_state(out)
+        return return_damping_loss(state, out, grid, sigma_coord,
+                                   heating=pe_config.frictional_heating)
+    return _damp
+
+
 def _make_state_filter(pe_config, grid, sigma_coord, spectral_filter):
     """Post-step exponential spectral filter on vor/div/T for the functional
     rollouts.  With ``pe_config.T_damping_pressure_surfaces`` the T part gets
@@ -1219,7 +1242,7 @@ def _make_spectral_integrator(pe_config, grid, sigma_coord, dt, integrator_name)
     #817: when ``pe_config.semi_implicit`` the WB neural_gcm/sfno training lane
     uses the pure Hoskins-Simmons SSP-RK3 **semi-implicit** step
     (:func:`ssp_rk3_step_si`) instead of the explicit
-    :func:`dispatch_integrator`.  Treating the fast gravity-wave terms implicitly
+    ``dispatch_integrator``.  Treating the fast gravity-wave terms implicitly
     damps the explicit core's tangent-linear (adjoint) growth — the ~x1.3/step
     e-folding that overflowed ``value_and_grad`` to NaN past ~6 h even while the
     forward stayed finite (the physics lane trained only because its
@@ -1244,44 +1267,28 @@ def _make_spectral_integrator(pe_config, grid, sigma_coord, dt, integrator_name)
     refuse_semi_implicit_hybrid(pe_config, sigma_coord)
     check_T_damping_pressure_surfaces(pe_config, sigma_coord)
 
-    if not pe_config.semi_implicit:
-        def _integrate_explicit(state, tendency_fn):
-            return dispatch_integrator(state, tendency_fn, dt, integrator_name)
-        return _integrate_explicit
+    si_data, n_sub = None, 1
+    if pe_config.semi_implicit:
+        from legoesm.timestepping.semi_implicit import precompute_si_matrices
+        n_sub = int(pe_config.si_substeps)  # static Python int
+        if n_sub < 1:
+            raise ValueError(
+                f"si_substeps must be >= 1, got {pe_config.si_substeps!r}")
+        si_data = precompute_si_matrices(
+            grid, sigma_coord, pe_config.si_T_ref, pe_config.si_alpha,
+            dt / n_sub)
 
-    from legoesm.timestepping.semi_implicit import (
-        precompute_si_matrices,
-        ssp_rk3_step_si,
-    )
+    def _integrate(state, tendency_fn):
+        # ``remat``: XLA cannot rematerialize INTO the substep scan, so without
+        # it the backward pass materializes every substep's tendency
+        # intermediates at once — measured 202 GiB for n_sub=3 at T63/L32 (job
+        # 27182008, OOM on an 80 GB card) against ~45 GiB for the single-step
+        # path.  One extra forward per substep.
+        return advance_with_integrals(
+            state, lambda s: (tendency_fn(s), None), dt, grid, sigma_coord,
+            integrator_name, si_data=si_data, si_substeps=n_sub, remat=True)[0]
 
-    n_sub = int(pe_config.si_substeps)  # static Python int
-    if n_sub < 1:
-        raise ValueError(
-            f"si_substeps must be >= 1, got {pe_config.si_substeps!r}")
-    dt_si = dt / n_sub
-    si_data = precompute_si_matrices(
-        grid, sigma_coord, pe_config.si_T_ref, pe_config.si_alpha, dt_si,
-    )
-
-    def _integrate_si(state, tendency_fn):
-        if n_sub == 1:
-            return ssp_rk3_step_si(state, tendency_fn, dt_si, si_data, grid)
-
-        # Each substep is checkpointed: XLA cannot rematerialize INTO the scan
-        # body, so without this the backward pass materializes every
-        # substep's tendency intermediates at once — measured 202 GiB for
-        # n_sub=3 at T63/L32 (job 27182008, OOM on an 80 GB card) against
-        # ~45 GiB for the single-step path. With the checkpoint the backward
-        # recomputes one substep at a time; memory returns to the
-        # single-substep envelope for one extra forward per substep.
-        @jax.checkpoint
-        def _one(s, _):
-            return ssp_rk3_step_si(s, tendency_fn, dt_si, si_data, grid), None
-
-        s, _ = jax.lax.scan(_one, state, None, length=n_sub)
-        return s
-
-    return _integrate_si
+    return _integrate
 
 
 def positive_tracers(tracers, sigma_coord):
@@ -1477,14 +1484,13 @@ def spectral_rollout(
         State after n_steps * dt seconds.
     """
     integrator_name = pe_config.time_integrator
-    # #817: explicit dispatch_integrator, or the semi-implicit SSP-RK3-SI step
+    # #817: the explicit integrator, or the semi-implicit SSP-RK3-SI step
     # (precomputed ONCE, outside the scan) when pe_config.semi_implicit.
     _integrate = _make_spectral_integrator(
         pe_config, grid, sigma_coord, dt, integrator_name,
     )
-    ms = grid.ms  # for sponge filter
-    _filter_state = _make_state_filter(
-        pe_config, grid, sigma_coord, spectral_filter)
+    _damp = _make_damping(
+        pe_config, grid, sigma_coord, sponge_factor, spectral_filter)
 
     # Precompute the tracer filter (mirrors the precomputation done by
     # the model class for ordinary stepping).  ``None`` when neither
@@ -1644,13 +1650,8 @@ def spectral_rollout(
         def step_post(new_state):
             """Post-integration chain, shared by the stateless and stateful
             ungated bodies (expressions unchanged — extracted verbatim)."""
-            # Implicit sponge damping at model top
-            if sponge_factor is not None:
-                new_state = apply_sponge_filter(new_state, sponge_factor, ms)
-
-            # Exponential spectral filter on highest wavenumbers
-            if spectral_filter is not None:
-                new_state = _filter_state(new_state)
+            # Implicit sponge at the model top and exponential spectral filter
+            new_state = _damp(new_state)
 
             # Combined spectral + implicit hyperdiff applied to grid-space
             # tracers via one SH round-trip per tracer per step (no-op when
@@ -1891,10 +1892,7 @@ def spectral_rollout(
 
     def _post_step(new_state):
         """Shared post-integration chain (filters / positivity / anchor)."""
-        if sponge_factor is not None:
-            new_state = apply_sponge_filter(new_state, sponge_factor, ms)
-        if spectral_filter is not None:
-            new_state = _filter_state(new_state)
+        new_state = _damp(new_state)
         if tracer_filter is not None and new_state.tracers is not None:
             new_state = new_state._replace(
                 tracers=apply_filter_to_tracers(
@@ -2176,14 +2174,13 @@ def spectral_amip_rollout(
             "turbulence='ysu' carries the WRF surface-layer state (PhysicsState.sfclay) "
             "and is refused here.")
     integrator_name = pe_config.time_integrator
-    # #817: explicit dispatch_integrator, or the semi-implicit SSP-RK3-SI step
+    # #817: the explicit integrator, or the semi-implicit SSP-RK3-SI step
     # (precomputed ONCE, outside the scan) when pe_config.semi_implicit.
     _integrate = _make_spectral_integrator(
         pe_config, grid, sigma_coord, dt, integrator_name,
     )
-    ms = grid.ms  # for sponge filter
-    _filter_state = _make_state_filter(
-        pe_config, grid, sigma_coord, spectral_filter)
+    _damp = _make_damping(
+        pe_config, grid, sigma_coord, sponge_factor, spectral_filter)
     tracer_filter = _compute_tracer_filter(grid, pe_config, spectral_filter, dt)
 
     # Dry-mass anchor target for THIS rollout, captured from its own initial
@@ -2247,10 +2244,7 @@ def spectral_amip_rollout(
             )
 
         new_state = _integrate(state, tendency_fn)
-        if sponge_factor is not None:
-            new_state = apply_sponge_filter(new_state, sponge_factor, ms)
-        if spectral_filter is not None:
-            new_state = _filter_state(new_state)
+        new_state = _damp(new_state)
         if tracer_filter is not None and new_state.tracers is not None:
             new_state = new_state._replace(
                 tracers=apply_filter_to_tracers(

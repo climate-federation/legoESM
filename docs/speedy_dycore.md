@@ -423,6 +423,29 @@ Measured: Held-Suarez, q_v varying in 3D, 10 steps, |d(tracer mass)| <
 1e-13 of it (`test_tracer_budget_closes_with_the_surface_reservoir`,
 default arm). The budget with the reservoir still closes in both modes.
 
+### Exact energy and momentum (2026-12-26)
+
+SPEEDY loses energy and angular momentum in three places; the default
+(`conserve_energy_and_momentum=True`) closes each at its origin. No field is
+rescaled and nothing is spread over the column.
+
+| place | SPEEDY | default |
+|---|---|---|
+| del^8 / del^2 diffusion and the top zonal drag | the kinetic energy they take is lost (-7e-5 of the energy in 20 days), the drag also takes 0.16 m/s of mean wind | the layer gets it back: kinetic energy as local heat, angular momentum as solid-body rotation, mass-weighted mean T (`return_damping_loss`) |
+| leapfrog, trapezoid, RAW filter | combine levels linearly, so products of p_s with T and wind are not kept (bounded, O(dt^2)) | the energy and the angular momentum travel beside the state like the mass above; the (0,0) coefficient of T and the (1,0) coefficient of vorticity are diagnosed from them (`with_integrals`) |
+| adiabatic heating of moist air | uses T where the pressure force uses T_rho | T_rho in both |
+
+Physics and the mountain torque enter the carried integrals as forcing.
+Without the diagnosed mass (`speedy_mean_lnps_invariant=True`, or
+`mass_diagnostic_lnps_mean=False`) the closure is off, and
+`speedy_mean_lnps_invariant=True` stays bit-identical to SPEEDY.
+
+Measured (baroclinic wave, T30L8, dt 2400 s, 10 days, fp64): energy 1e-14,
+mean wind 2e-12 m/s, mass 5e-15. Tests:
+`tests/atmosphere/hydrostatic/unit/test_spectral_conserves_integrals.py`.
+
+The table below is from before this change.
+
 ## Conservation
 
 | quantity | integrated n = 0 (`mass_diagnostic_lnps_mean=False`, the pre-2026-12-14 default) | faithful flag | attribution |

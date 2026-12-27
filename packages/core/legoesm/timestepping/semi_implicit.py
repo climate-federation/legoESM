@@ -538,10 +538,9 @@ def ssp_rk3_step_si(
     grid : GaussianGrid
         Gaussian grid.
     mass, mass_rate : optional
-        A conserved scalar and its rate ``mass_rate(state, tendency)``,
-        integrated with the state's own stage weights; the return value is then
-        ``(state, mass)``.  (The correction leaves the global means alone: the
-        divergence has none.)
+        A conserved integral (or a pytree of them) and its rate
+        ``mass_rate(state, tendency)``, integrated with the state's own stage
+        weights; the return value is then ``(state, mass)``.
 
     Returns
     -------
@@ -562,7 +561,7 @@ def ssp_rk3_step_si(
         y, m = ym
         tend = tendency_fn(y)
         y_step = (si_correction(_pytree_axpy(y, tend, dt), y, si_data, grid, dt),
-                  m + dt * mass_rate(y, tend))
+                  jax.tree.map(lambda a, r: a + dt * r, m, mass_rate(y, tend)))
         return jax.tree.map(
             lambda xi, yi: jnp.where(
                 b == 1.0, yi,

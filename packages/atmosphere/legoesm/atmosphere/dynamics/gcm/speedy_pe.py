@@ -91,6 +91,11 @@ from legoesm.grids.gaussian import (
 from legoesm.grids.vertical import HybridSigmaPressureCoordinate, SigmaCoordinate
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
+    integral_rates,
+    integrals,
+    mountain_torque,
+    return_damping_loss,
+    with_integrals,
     lnps_with_mass as speedy_lnps_with_mass,
     quadrature_mass as _quadrature_mass,
 )
@@ -181,6 +186,16 @@ class SpeedyDycoreConfig(NamedTuple):
     mass_diagnostic_lnps_mean: bool | None = None
     # Scheme-declared condensate mass (P3 q_s / q_g are auxiliary rime).
     condensate_species: tuple = CONDENSATE_TRACERS
+    # Energy and axial angular momentum are conserved (legoESM departure,
+    # docs/speedy_dycore.md "Exact energy and momentum"): the diffusion and
+    # the top drag give back what they take from a layer
+    # (``return_damping_loss``), the leapfrog carries the global integrals
+    # beside the state as it carries the mass (``with_integrals``), and the
+    # adiabatic heating takes the same T_rho as the pressure force.  False =
+    # SPEEDY, which loses 7e-5 of its energy and 0.16 m/s of mean wind in 20
+    # days.  Off with ``speedy_mean_lnps_invariant`` (faithful SPEEDY) or
+    # without the diagnosed mass: energy cannot close without mass.
+    conserve_energy_and_momentum: bool = True
 
     @property
     def mass_diagnostic_n0(self) -> bool:
@@ -193,6 +208,10 @@ class SpeedyDycoreConfig(NamedTuple):
                 "speedy_mean_lnps_invariant=True: the n = 0 ln p_s mode can "
                 "conserve the mass or int ln p_s, not both")
         return bool(self.mass_diagnostic_lnps_mean)
+
+    @property
+    def closes_budgets(self) -> bool:
+        return bool(self.conserve_energy_and_momentum) and self.mass_diagnostic_n0
 
     @property
     def time_integrator(self) -> str:
@@ -454,6 +473,22 @@ def _with_mass(mass, grid, *states):
         for st in states)
 
 
+def _forced_integrals(state, ph, grid, ops, cfg, dt):
+    """The :func:`integrals` of ``state`` after ``dt`` of the physics ``ph``
+    (its air source apart, :func:`speedy_physics_lnps_increment`) and of the
+    mountain torque ``-int p_s dphi_s/dlon dA``."""
+    c_p = cfg.rgas / cfg.akap
+    mass, energy, spin = integrals(state, grid, ops.sigma, c_p)
+    spin = spin + dt * mountain_torque(
+        state.phis_hat.data, _surface_pressure(state, grid), grid)
+    if ph is not None:
+        still = ph._replace(lnps_hat=ph.lnps_hat.replace(
+            data=jnp.zeros_like(state.lnps_hat.data)))
+        _, heat, push = integral_rates(state, still, grid, ops.sigma, c_p)
+        energy, spin = energy + dt * heat, spin + dt * push
+    return mass, energy, spin
+
+
 def _physics_mass_gain(S, grid, ops, dt):
     """The quadrature-mass gain ``dt int S_col dA / sum(dsigma)`` [Pa m^2] of
     the physics air source ``S`` (layers, [Pa/s]): the modelled air
@@ -579,6 +614,9 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
              + fsgr * Tp * (sigdt[..., 1:] + sigdt[..., :-1])
              + fsgr * tref * (sigm[..., 1:] + sigm[..., :-1])
              + akap * (T * puv - Tp * dmean[..., None]))
+    if dT_rho is not None and cfg.closes_budgets:
+        ttend = ttend + dT_rho * (fsgr * (sigdt[..., 1:] + sigdt[..., :-1])
+                                  + akap * (puv - dmean[..., None]))
     # --- to spectral ---
     vordt, divdt = vordiv_from_uv_3d(grid, utend, vtend)
     ke = 0.5 * (u * u + v * v)
@@ -678,7 +716,15 @@ def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
     if cfg.alph > 0:
         div, tdt, psdt = speedy_implicit_terms(t.div, t.T, t.lnps, ops, cfg, dt)
         t = _Tend(t.vor, div, tdt, psdt)
-    return speedy_diffuse(t, state_lin, ops, cfg, dt, grid)
+    damped = speedy_diffuse(t, state_lin, ops, cfg, dt, grid)
+    if not cfg.closes_budgets:
+        return damped
+    end = _advance(state_lin, damped, dt)
+    kept = return_damping_loss(_advance(state_lin, t, dt), end, grid, ops.sigma,
+                               cfg.rgas / cfg.akap)
+    return damped._replace(
+        vor=damped.vor + (kept.vor_hat.data - end.vor_hat.data) / dt,
+        T=damped.T + (kept.T_hat.data - end.T_hat.data) / dt)
 
 
 def _advance(state_lin, tend: _Tend, dt, grid=None):
@@ -886,7 +932,10 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
         (half,) = _with_mass(m0, grid, half)
     x1 = _advance(state0, speedy_step_tendency(
         half, state0, grid, ops, cfg, dt, ph0), dt)
-    if diag:
+    if cfg.closes_budgets:
+        x1 = with_integrals(x1, _forced_integrals(state0, ph0, grid, ops, cfg, dt),
+                            grid, ops.sigma, cfg.rgas / cfg.akap)
+    elif diag:
         (x1,) = _with_mass(m0, grid, x1)
     prev, air_def = state0, jnp.zeros(())
     if ph0 is not None:
@@ -933,7 +982,14 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
         # the conserved mass of level n: both stored levels carry it (their
         # integrated / filtered n = 0 coefficients are not read)
         m_n = _quadrature_mass(curr.lnps_hat.data, grid)
-        curr_f, new = _with_mass(m_n, grid, curr_f, new)
+        if cfg.closes_budgets:   # and its energy and angular momentum
+            c_p = cfg.rgas / cfg.akap
+            curr_f = with_integrals(curr_f, integrals(curr, grid, ops.sigma, c_p),
+                                    grid, ops.sigma, c_p)
+            new = with_integrals(new, _forced_integrals(curr, ph, grid, ops, cfg, dt),
+                                 grid, ops.sigma, c_p)
+        else:
+            curr_f, new = _with_mass(m_n, grid, curr_f, new)
     air_def = jnp.zeros(())
     if ph is not None:
         # physics air source, split after the filter: the SAME increment on
