@@ -401,6 +401,21 @@ def test_trainer_equatorial_viscosity_reaches_run_omip_and_covers_the_lower_boun
         TrainableOceanParams.from_values(start[k], LATLON_DYNAMICS_TRAINABLE)
 
 
+def test_trainer_convection_switch_spares_weakly_stable_water():
+    """Next to no convective mixing where the water is stable by N2 = 1e-6 s-2, nearly full mixing
+    where it is as weakly unstable: needs the adiabatic stability and the sharper switch."""
+    from legoesm.ocean.eos import wright_eos
+    from legoesm.ocean.physics.convection.config import EnhancedDiffusionConfig
+    from legoesm.ocean.physics.convection.enhanced_diffusion import convective_K_A_flag
+    temp = jnp.asarray([[15.005, 15.0], [14.995, 15.0]])     # columns: warm on top, cold on top
+    salt, p_cell = jnp.full((2, 2), 35.0), jnp.asarray([[5.0e4, 1.5e5]] * 2)
+    _, _, active = convective_K_A_flag(
+        wright_eos(temp, salt, p_cell), jnp.asarray([10.0, 10.0]), jnp.ones(2),
+        EnhancedDiffusionConfig()._replace(**T.CONV_TRAIN), T=temp, S=salt, p_cell=p_cell)
+    stable, unstable = np.asarray(active)[:, 0]
+    assert stable < 1e-3 and unstable > 1.0 - 1e-3, (stable, unstable)
+
+
 def test_resume_history_round_trips_the_last_row(tmp_path):
     """--resume-history restarts from the last row's physical values exactly."""
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams

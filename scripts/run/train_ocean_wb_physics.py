@@ -56,6 +56,12 @@ EQ_VISC_TRAIN_ARGV = [f"--A-h-eq-boost={EQ_VISC_TRAIN['A_h_eq_boost']}",
                       f"--A-h-eq-sigma={EQ_VISC_TRAIN['A_h_eq_sigma_deg']}",
                       f"--A-h-scale-placement={EQ_VISC_TRAIN['A_h_scale_placement']}"]
 
+# Convection switch on the true (adiabatic) stability, 10 times sharper than the model default,
+# which is made for in-situ density: at 1e6, water stable by N2 = 1e-6 s-2 mixes at a quarter of
+# full convection.  Summer surface error in one-year runs, 30-60 N / 30-60 S: -4.7 / -2.6 K at 1e6,
+# -0.2 / +0.1 K at 1e7.
+CONV_TRAIN = {"n2_mode": "adiabatic", "sigmoid_sharpness": 1e7}
+
 
 def require_eq_visc(config):
     """Refuse a built model without the equatorial boost the A_h lower bound relies on."""
@@ -1399,13 +1405,14 @@ def main(argv=None):
             x["frc"] = forcing_arrays(a, d, a.days, lat_rad, lon_rad)
     jax.block_until_ready(samples)
     profile_marks["samples_and_forcing_s"] = time.perf_counter() - profile_started - sum(profile_marks.values())
-    # Convective trigger on the true (adiabatic) static stability, as in the AD/FD check;
-    # read at model construction, so the model is rebuilt from the changed config.
+    # The convection switch is read at model construction, so the model is rebuilt from the
+    # changed config.
+    conv_want = dict(CONV_TRAIN)
+    if os.environ.get("OWB_CONV_SHARPNESS"):   # PROBE ONLY
+        conv_want["sigmoid_sharpness"] = float(os.environ["OWB_CONV_SHARPNESS"])
     _ph = model.config.physics
     _ph = _ph._replace(convection=_ph.convection._replace(
-        enhanced_diffusion=_ph.convection.enhanced_diffusion._replace(
-            n2_mode="adiabatic", **({"sigmoid_sharpness": float(os.environ["OWB_CONV_SHARPNESS"])}
-                                    if os.environ.get("OWB_CONV_SHARPNESS") else {}))))   # PROBE ONLY
+        enhanced_diffusion=_ph.convection.enhanced_diffusion._replace(**conv_want)))
     if os.environ.get("OWB_KPP_OVERRIDE"):   # PROBE ONLY: "field=value,..." on the KPP config
         _ov = {k: float(v) for k, v in (kv.split("=") for kv in os.environ["OWB_KPP_OVERRIDE"].split(","))}
         _ph = _ph._replace(vertical_mixing=_ph.vertical_mixing._replace(
@@ -1415,10 +1422,10 @@ def main(argv=None):
                         iwm_forcing=getattr(model, "_iwm_forcing", None))
     kpp = model.config.physics.vertical_mixing.kpp
     assert extra or os.environ.get("OWB_KPP_OVERRIDE") or all(getattr(kpp, k) == v for k, v in KPP_TRAIN_WIDTHS.items()) and kpp.crossing_linear_interp, kpp
-    assert model.config.physics.convection.enhanced_diffusion.n2_mode == "adiabatic"
-    print(f"[{label}] resolved KPP config: {kpp}; convective trigger N2 adiabatic; vertical mixing "
-          f"{model.config.physics.vertical_mixing.scheme}; convection "
-          f"{model.config.physics.convection.enhanced_diffusion}; probe argv {extra}", flush=True)
+    conv = model.config.physics.convection.enhanced_diffusion
+    assert {k: getattr(conv, k) for k in conv_want} == conv_want, conv
+    print(f"[{label}] resolved KPP config: {kpp}; vertical mixing "
+          f"{model.config.physics.vertical_mixing.scheme}; convection {conv}; probe argv {extra}", flush=True)
     model.prime_step_caches(O.set_state_fields(state0, samples[0]["ic"]))
     base_cfg = model.config
     # Constant eddy coefficient (kappa_GM = kappa_Redi as configured), Visbeck adaptive
@@ -2040,8 +2047,7 @@ def main(argv=None):
         "freshwater": {"closure": base_cfg.freshwater_closure, "normalize": base_cfg.normalize_freshwater,
                        "river_depth_max_m": float(river_depth.max()) if fresh else None},
         "coriolis_time_scheme": base_cfg.coriolis_time_scheme, "false_openings_closed": len(closed),
-        "kpp": dict(kpp._asdict()), "convective_trigger_n2_mode":
-            base_cfg.physics.convection.enhanced_diffusion.n2_mode,
+        "kpp": dict(kpp._asdict()), "convection": dict(conv._asdict()),
         "large_yeager_widths": [coupler_cfg.large_yeager_dthv_width,
                                 coupler_cfg.large_yeager_neutral_width],
         "resumed_from": None if resume_row is None else {"history": str(a.resume_history),
