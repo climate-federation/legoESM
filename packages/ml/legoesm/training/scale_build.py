@@ -2146,6 +2146,9 @@ def _build_mode_components_mpas(cfg, yml):
                          "structured grids only (the stress pair would need "
                          "rotating); not on 'mpas'.")
     config = build_latlon_config(cfg, yml)
+    if config.grid.vertical_coord == "sigma":
+        # Main's Arakawa-Suarez form requires hybrid pressure interfaces.
+        config = config._replace(dycore=config.dycore._replace(vertical_form="sb81_theta"))
     driver = ModelDriver(config)
     driver.setup()
     exp = driver.export_mpas_step()
@@ -2153,7 +2156,7 @@ def _build_mode_components_mpas(cfg, yml):
     loss_config = make_loss_config(cfg, yml)
     ov = yml.get("neural_gcm", {})
     spatial_embedding = bool(ov.get("spatial_embedding", False))
-    kept = None
+    kept = COLUMN_OUTPUT_GROUPS
     if wb_prune_unused_weights(ov):
         # Derived from the exported MPAS state: its edge-normal u carries both
         # horizontal components; its tracers are the other prognostics.
