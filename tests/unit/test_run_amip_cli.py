@@ -6273,6 +6273,28 @@ def test_land_canopy_snow_masking_round_trip_and_refusal():
         bad.validate_strict()
 
 
+def test_land_canopy_two_stream_albedo_round_trip_and_refusal():
+    """Off by default and absent from the production deck; the flag reaches
+    ExperimentConfig; without the masking or the refresh of the land parameters it
+    would be inert and is refused."""
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    rows = load_yaml_config(
+        str(_repo_root() / "config" / "amip" / "amip_production.yaml"), p)
+    assert "land_canopy_two_stream_albedo" not in rows
+    p.set_defaults(**rows)
+    prod = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    assert prod().land_canopy_two_stream_albedo is False
+    on = prod("--land-canopy-snow-masking", "--land-canopy-two-stream-albedo")
+    assert on.land_canopy_two_stream_albedo is True
+    on.validate_strict()
+    with pytest.raises(ValueError, match="land_canopy_two_stream_albedo"):
+        prod("--land-canopy-two-stream-albedo").validate_strict()
+    with pytest.raises(ValueError, match="land_canopy_two_stream_albedo"):
+        on._replace(land_params_refresh=False).validate_strict()
+
+
 def test_land_canopy_snow_round_trip_widths_and_refusal():
     """Canopy snow (CLM5 ON_RAD): off by default and absent from the production
     deck; the switch and both widths reach ExperimentConfig and the land

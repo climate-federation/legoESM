@@ -2934,6 +2934,12 @@ class ExperimentConfig(NamedTuple):
     # start of sea_ice_albedo_scheme="snow_ponds" where no checkpoint carries
     # them.  None = the ice starts bare.
     sea_ice_snow_init_file: str | None = None
+    # Leaves and stems count in the land's brightness also where there is no snow
+    # (MultiLayerLandConfig.canopy_two_stream_albedo): CLM5's two-stream over the
+    # soil and its snow, area mean over all plant types of the cell.  Off = the wet
+    # soil's brightness plus the snow increment through the dominant plant.  Needs
+    # land_canopy_snow_masking and land_params_refresh.
+    land_canopy_two_stream_albedo: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3874,6 +3880,12 @@ class ExperimentConfig(NamedTuple):
                 "land_canopy_snow_masking requires use_multilayer_land, "
                 "snow_albedo_feedback and land_surface_scheme='two_leaf': it is "
                 "implemented only there and would be silently inert elsewhere.")
+        if self.land_canopy_two_stream_albedo and not (
+                self.land_canopy_snow_masking and self.land_params_refresh):
+            errors.append(
+                "land_canopy_two_stream_albedo requires land_canopy_snow_masking "
+                "(it is the whole-column form of that two-stream) and "
+                "land_params_refresh (only the refresh carries every plant type).")
         if self.land_canopy_snow and not (
                 self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"
                 and not self.land_snow_insulation):

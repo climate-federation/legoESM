@@ -25,7 +25,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.land.surface_params import (
-    LandSurfaceParams,
+    LandSurfaceParams, N_PFT_CLM5,
     clm5_pft_table, array_to_params, PARAM_NAMES,
 )
 from legoesm.land.canopy.config import CanopyLandParams
@@ -58,7 +58,8 @@ _BARE_PFT_INDEX = 0
 
 def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
                        soil_bounds: bool = False,
-                       canopy_structure: bool = False) -> CanopyLandParams:
+                       canopy_structure: bool = False,
+                       plant_mix: bool = False) -> CanopyLandParams:
     """Bare (no-vegetation) :class:`CanopyLandParams` broadcast to ncol.
 
     ``pft_root_params`` (per-PFT length-17 tables, keys ``root_depth`` /
@@ -76,7 +77,7 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
 
     ``canopy_structure`` fills ``SAI_dom``/``hbot_dom``/``pft_dom`` with the
     bare values (0); same structure-matching rule (set it when those carry
-    ``SAI_dom``).
+    ``SAI_dom``).  ``plant_mix`` the same for ``plant_mix``: all bare ground.
     """
     full = lambda v: jnp.full(ncol, v)
     _bounds_kw = {}
@@ -98,6 +99,9 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
         **_root_kw, **_bounds_kw,
         **(dict(SAI_dom=full(0.0), hbot_dom=full(0.0), pft_dom=full(0.0))
            if canopy_structure else {}),
+        plant_mix=(None if not plant_mix else jnp.broadcast_to(
+            jnp.zeros((N_PFT_CLM5, 5)).at[0, 0].set(1.0).at[:, 3].set(HC_MIN_M),
+            (ncol, N_PFT_CLM5, 5))),
     )
 
 
