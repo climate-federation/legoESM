@@ -2223,7 +2223,7 @@ def _step_multilayer_land_impl(
     if layered:
         # A held column kept its state: nothing advected, no net heat from above.
         surface_out = surface_out._replace(
-            snow_T_top_excess=snow_T_top_excess,
+            snow_T_top_excess=jnp.where(_held_mask, 0.0, snow_T_top_excess),
             snow_advected_heat=jnp.where(_held_mask, 0.0, (
                 snow_advected_heat - snow_drainage_heat
                 if snow_drain_sensible is None else

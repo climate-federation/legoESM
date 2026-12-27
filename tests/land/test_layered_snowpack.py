@@ -29,8 +29,9 @@ from legoesm.land.snow_column import (
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
-    SoilThermalConfig, compute_apparent_heat_capacity, compute_heat_capacity,
-    invert_soil_layer_enthalpy, liquid_water_content, robin_ground_flux,
+    SoilThermalConfig, add_moved_water_heat, compute_apparent_heat_capacity,
+    compute_heat_capacity, invert_soil_layer_enthalpy, liquid_water_content,
+    moisture_fusion_heat_source, robin_ground_flux,
     snow_skin_cap, soil_layer_enthalpy, solve_snow_soil_thermal, solve_soil_thermal)
 from legoesm.land.surface_scheme import SimpleSEBConfig, TwoLeafCanopyConfig
 from legoesm.surface_albedo import snow_cover_fraction
@@ -409,6 +410,38 @@ def test_sublimation_clamped_to_top_layer_and_water_closes():
     W1 = st1.snow_depth + _soil_water(cfg, st1)
     np.testing.assert_allclose(W1 - W0, -(resp.surface_mass_flux + resp.freshwater_flux)
                                * dt, atol=1e-6)
+
+
+def test_moved_water_heat_conducts_and_closes():
+    """Water drawn from below into a frozen top layer: the column's enthalpy rises by
+    the returned sensible heat and the top heat only (no water gained), and the freed
+    fusion heat has left the 3 mm layer instead of warming it."""
+    _, _, _, hc, tc = _column_inputs(True)
+    grid = make_soil_grid(SoilGridConfig(n_layers=10, total_depth=3.0))      # production's
+    T = jnp.full((1, 10), TF - 6.0)
+    th0 = jnp.full_like(T, 0.25)
+    up = 0.02 * grid.dz[0]                                           # m of water
+    th1 = th0.at[0, 0].add(0.02).at[0, 3].add(-up / grid.dz[3])
+    E = lambda t, th: jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc), -1)   # noqa: E731
+    for heat_top in (0.0, 5.0e3):
+        T1, sensible = add_moved_water_heat(T, th0, th1, jnp.full(1, heat_top), grid, hc, tc, 1800.0)
+        np.testing.assert_allclose(E(T1, th1) - E(T, th0), sensible + heat_top, atol=1e-3)
+        if heat_top == 0.0:
+            in_place = invert_soil_layer_enthalpy(
+                soil_layer_enthalpy(T, th1, grid.dz, hc, tc) + 1800.0 * moisture_fusion_heat_source(
+                    T, th0, th1, grid.dz, tc, 1800.0), T, th1, grid.dz, hc, tc)
+            assert float(in_place[0, 0] - T[0, 0]) > 1.5                  # left in its layer
+            assert 0.0 < float(T1[0, 0] - T[0, 0]) < 0.3 * float(in_place[0, 0] - T[0, 0])
+
+
+def test_canopy_flux_needs_its_conductance_and_returns_what_was_not_taken():
+    grid, T, theta, hc, tc = _column_inputs(True)
+    pack = seed_snow_state(jnp.zeros(4), T[:, 0])
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), jnp.zeros(4), _CRIT)
+    for kw in (dict(return_robin_flux=True), dict(surface_conductance=jnp.ones(4), linear=True)):
+        with pytest.raises(ValueError, match="skin_ref needs"):
+            solve_snow_soil_thermal(pack.T, C, coeff, rb, jnp.zeros(4), T, theta, grid, hc, tc,
+                                    jnp.zeros(4), 1800.0, skin_ref=T[:, 0], **kw)
 
 
 def test_held_column_reports_the_heat_of_its_unchanged_state():

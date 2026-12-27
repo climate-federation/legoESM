@@ -755,6 +755,10 @@ def solve_snow_soil_thermal(
             "solve_snow_soil_thermal: surface_conductance with freeze/thaw needs "
             "return_robin_flux=True (or linear=True): the applied flux cannot be "
             "rebuilt from the temperatures.")
+    if skin_ref is not None and (surface_conductance is None or not return_robin_flux):
+        raise ValueError(
+            "solve_snow_soil_thermal: skin_ref needs surface_conductance and "
+            "return_robin_flux=True, or the flux the column did not take is lost.")
     ns = T_snow.shape[-1]
     dt_sub = dt / n_substeps
     T_ref = T_snow[:, 0] if T_snow_top_ref is None else T_snow_top_ref
