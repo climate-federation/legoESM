@@ -21,7 +21,6 @@ References
 
 from __future__ import annotations
 
-import os
 import warnings
 from functools import partial
 from typing import NamedTuple
@@ -29,6 +28,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from legoesm.core.environment import parse_cross_face_halo_env as _parse_cross_face_halo_env
 from legoesm.core.fv3_sw_core import fv3_fb_sw_step
 from legoesm.core.precision import cast_pytree
 # SW state pytrees now live in core (shared with the ocean barotropic solver).
@@ -428,8 +428,8 @@ def fb_m1_preset_config(
 
 
 # ---------------------------------------------------------------------------
-# Resolution-scaling helpers used by both the production matrix runner and
-# the ``legoesm test williamson`` CLI.  Iter-1030 calibration values; matching
+# Resolution-scaling helpers used by the production matrix runner (and, until
+# its removal in #2780, the ``legoesm test williamson`` CLI).  Iter-1030 calibration values; matching
 # constants in ``scripts/run_atmosphere_test_matrix.py`` (``_hyperdiff_cube``,
 # ``_div_damp_cube``) and ``tests/test_iter921_w2_v_vs_h_pareto_sentinel.py``
 # (``_div_damp_cube``) must stay in sync — these are the single source of
@@ -559,7 +559,7 @@ def williamson_cli_calibration(
     div_damp_factor: float = 2.0,
 ) -> CDGridShallowWaterConfig:
     """Pre-built ``CDGridShallowWaterConfig`` for the
-    ``legoesm test williamson`` CLI (#269).
+    former ``legoesm test williamson`` CLI (#269; CLI removed in #2780).
 
     Differences from ``iter1009_dual_target_config`` (which targets C36
     dual W2/W5 acceptance and is unstable at C48 with its 8×
@@ -1146,23 +1146,6 @@ def _warn_if_not_fv3_native_grid(model_name: str, grid) -> None:
             FutureWarning,
             stacklevel=3,
         )
-
-
-def _parse_cross_face_halo_env():
-    """LEGOESM_SW_FB_CROSS_FACE_HALO -> d_sw5 divg ghost mode.
-
-    0 = zero-ring (default), 1 = attenuated nearest-row ghost,
-    2 = FAITHFUL certified k2e ring map (ED duogrid only).  Sampled at
-    TRACE time (the FB step is jitted with static self): set it before
-    model construction; changing it afterwards does not retrace.
-    """
-    raw = os.environ.get("LEGOESM_SW_FB_CROSS_FACE_HALO", "0")
-    table = {"0": False, "1": True, "2": "faithful"}
-    if raw not in table:
-        raise ValueError(
-            "LEGOESM_SW_FB_CROSS_FACE_HALO must be one of 0/1/2 "
-            f"(zero-ring / nearest-row / faithful); got {raw!r}")
-    return table[raw]
 
 
 class FV3FBShallowWaterModel:

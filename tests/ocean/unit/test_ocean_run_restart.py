@@ -124,6 +124,9 @@ _SLOT_KIND = {
     # (_seed_centred_forcing_carry stores them unwrapped).
     "tau_x_prev": "array", "tau_y_prev": "array",
     "freshwater_eta_prev": "array",
+    # AB2 + conservation fixer: previous step's (heat, salt) forcing columns,
+    # stacked raw (lat, lon, 2).
+    "fixer_forcing_prev": "array",
     "psi": "array", "dpsi": "array", "dpsi_prev": "array",
     "dpsin": "array", "dpsin_prev": "array",
     "bt_hist": "tuple",
@@ -1419,7 +1422,7 @@ def test_the_rk3_after_ssh_slot_round_trips(tmp_path):
     path = tmp_path / "r.npz"
     save_run_restart(path, state, step=7, time_days=2.0, grid_type="latlon")
     got, _, meta = load_run_restart(path, _base_state()[2], grid_type="latlon")
-    assert meta["format"] == 5
+    assert meta["format"] == 6
     np.testing.assert_array_equal(np.asarray(got.eta_rk3_after.data),
                                   np.asarray(carried))
 
@@ -1433,10 +1436,32 @@ def _format_4_copy(path, tmp_path):
     payload["_format"] = _np.asarray(4)
     inventory = json.loads(str(payload["_inventory"]))
     inventory.pop("eta_rk3_after")
+    inventory.pop("fixer_forcing_prev")
     payload["_inventory"] = _np.asarray(json.dumps(inventory))
     out = tmp_path / "old.npz"
     _np.savez(out, **payload)
     return out
+
+
+def test_a_format_5_archive_loads_without_the_fixer_forcing_slot(tmp_path):
+    """A format-5 archive predates fixer_forcing_prev; it loads with the slot
+    absent (the AB2 step refuses by name if it then resumes AB2 history)."""
+    import numpy as _np
+    from legoesm.ocean.restart import load_run_restart, save_run_restart
+
+    _, _, state = _base_state()
+    path = tmp_path / "r.npz"
+    save_run_restart(path, state, step=1, time_days=0.0, grid_type="latlon")
+    with _np.load(path, allow_pickle=False) as f:
+        payload = {k: f[k] for k in f.files}
+    payload["_format"] = _np.asarray(5)
+    inventory = json.loads(str(payload["_inventory"]))
+    inventory.pop("fixer_forcing_prev")
+    payload["_inventory"] = _np.asarray(json.dumps(inventory))
+    old = tmp_path / "v5.npz"
+    _np.savez(old, **payload)
+    got, _, meta = load_run_restart(old, _base_state()[2], grid_type="latlon")
+    assert meta["format"] == 5 and got.fixer_forcing_prev is None
 
 
 def test_a_pre_format_5_archive_still_loads_for_a_run_that_never_reads_it(
@@ -1468,3 +1493,29 @@ def test_a_pre_format_5_archive_is_refused_by_name_for_a_run_that_reads_it(
     with pytest.raises(ValueError, match="eta_rk3_after"):
         load_run_restart(old, _base_state()[2], grid_type="latlon",
                          carries_rk3_after_ssh=True)
+
+
+def test_mpas_accel_sink_round_trips_and_absent_stays_absent(tmp_path):
+    """The MPAS depth-dependent tracer step's sink (accel_heat / accel_salt)
+    persists bit-exact; unset (ratio off) it is recorded absent and stays
+    None."""
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+    from legoesm.ocean.vertical import create_ocean_z_star
+
+    mesh = create_voronoi_mesh(subdivision_level=2)
+    off = rest_state_mpas_ocean(mesh, create_ocean_z_star(n_levels=4))
+    rng = np.random.default_rng(3)
+    on = off._replace(
+        accel_heat=Field(data=jnp.asarray(rng.standard_normal(mesh.nCells)), name="accel_heat"),
+        accel_salt=Field(data=jnp.asarray(rng.standard_normal(mesh.nCells)), name="accel_salt"))
+    for i, st in enumerate((off, on)):
+        path = tmp_path / f"r{i}.npz"
+        save_run_restart(path, st, step=3, time_days=1.0, grid_type="mpas")
+        got, _, _ = load_run_restart(path, st, grid_type="mpas")
+        for name in ("accel_heat", "accel_salt"):
+            if getattr(st, name) is None:
+                assert getattr(got, name) is None
+            else:
+                np.testing.assert_array_equal(np.asarray(getattr(got, name).data),
+                                              np.asarray(getattr(st, name).data))

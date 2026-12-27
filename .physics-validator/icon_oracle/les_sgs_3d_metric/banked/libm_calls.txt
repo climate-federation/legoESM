@@ -1,0 +1,16 @@
+# gfortran 10.2 -O0 oracle object: external call sites per routine, without gfortran run-time and module procedures.
+<__mo_sgs_turbmetric_MOD_diffuse_hori_velocity>: free 11
+<__mo_sgs_turbmetric_MOD_diffuse_hori_velocity>: malloc 11
+<__mo_sgs_turbmetric_MOD_diffuse_scalar>: free 17
+<__mo_sgs_turbmetric_MOD_diffuse_scalar>: malloc 17
+<__mo_sgs_turbmetric_MOD_diffuse_tke>: free 16
+<__mo_sgs_turbmetric_MOD_diffuse_tke>: malloc 12
+<__mo_sgs_turbmetric_MOD_diffuse_vert_velocity>: free 8
+<__mo_sgs_turbmetric_MOD_diffuse_vert_velocity>: malloc 8
+<__mo_sgs_turbmetric_MOD_drive_subgrid_diffusion_m>: free 21
+<__mo_sgs_turbmetric_MOD_drive_subgrid_diffusion_m>: malloc 18
+<__mo_sgs_turbmetric_MOD_prognostic_tke>: free 7
+<__mo_sgs_turbmetric_MOD_prognostic_tke>: malloc 7
+<__mo_sgs_turbmetric_MOD_prognostic_tke>: pow 1
+<__mo_sgs_turbmetric_MOD_smagorinsky_model>: free 2
+<__mo_sgs_turbmetric_MOD_smagorinsky_model>: malloc 2

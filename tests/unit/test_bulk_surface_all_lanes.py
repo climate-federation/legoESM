@@ -120,6 +120,128 @@ def test_make_physics_applies_the_default_bulk_when_turbulence_is_off():
     assert float(jnp.max(jnp.abs(dT(off)))) == 0.0
 
 
+def _bulk_column(dt, coeffs, T_sfc, T_low=230.0, q_low=4e-5):
+    """One hydrostatic column, lowest layer ``(T_low, q_low)`` under a skin
+    ``T_sfc``: ``(dT_low/dt, dq_low/dt, shflx, lhflx, dp_low, q_sat_sfc)``."""
+    from legoesm.atmosphere.forcing.scm.scm import make_column_state, make_scm_grid
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    from legoesm.atmosphere.physics.physics_state import init_physics_state
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.grids.vertical import create_sigma_coordinate
+    nlev = 8
+    cfg = PhysicsConfig(radiation=RadiationConfig(scheme="none"),
+                        convection=ConvectionConfig(scheme="none"),
+                        turbulence=TurbulenceConfig(scheme="none"),
+                        microphysics=MicrophysicsConfig(scheme="none"))
+    sigma = create_sigma_coordinate(nlev, sigma_top=0.01)
+    T = jnp.linspace(200.0, T_low, nlev)
+    state = make_column_state(nlev, T_profile=T, q_v_profile=jnp.full(nlev, q_low))
+    fn = make_physics(cfg, model_type="hydrostatic", dt=dt, surface_bulk_coeffs=coeffs)
+    ps = init_physics_state(ncol=1, nlev=nlev, physics_config=cfg)._replace(
+        surface_T_sfc_override=jnp.full((1,), T_sfc))
+    out = fn(state, make_scm_grid(latitude_deg=0.0), sigma, phys_state=ps)
+    out = out[0] if isinstance(out, tuple) else out
+    p_s = state.p_s.data
+    return (float(out.dT_dt.data[..., -1].ravel()[0]),
+            (0.0 if out.tracer_tendencies is None   # latent=False: heat only
+             else float(out.tracer_tendencies["q_v"].data[..., -1].ravel()[0])),
+            float(out.shflx_sfc.data.ravel()[0]), float(out.lhflx_sfc.data.ravel()[0]),
+            float(sigma.layer_thickness_dp(p_s)[..., -1].ravel()[0]),
+            float(saturation_specific_humidity(T_sfc, p_s).ravel()[0]))
+
+
+_GAINS = [1.0, constants.c_pd / constants.c_vd]   # fixed pressure; ICON (fixed volume)
+
+
+@pytest.mark.parametrize("gain", _GAINS)
+@pytest.mark.parametrize("T_sfc", [300.0, 180.0])
+def test_implicit_bulk_never_crosses_the_surface(T_sfc, gain):
+    """The exchange relaxes the lowest layer toward the skin without crossing
+    it at any step, warming and cooling, for the lane's heat gain: one huge
+    step lands on T_sfc to the linearised residual, where the explicit law
+    (the dt -> 0 rate) would cross by far.  Sensible heat alone
+    (latent=False): with vapour the charged latent heat's enthalpy correction
+    moves the balance point off T_sfc (physics, not overshoot).  Vapour, run
+    moist, lands on q_sat(T_sfc) the same way."""
+    import jax
+    if not jax.config.jax_enable_x64:
+        pytest.skip("needs JAX_ENABLE_X64=1")
+    # this column's thick bottom layer under ~1 m/s relaxes in ~1e5 s, so the
+    # one-step residual gap/(1 + dt/tau) needs dt ~ 1e9 to fall under 0.1 K
+    dt, T_low, q_low = 1.0e9, 230.0, 4e-5
+    dT, *_ = _bulk_column(dt, (4.4e-3, 4.4e-3, False, gain), T_sfc)
+    T_new = T_low + gain * dt * dT
+    assert (T_sfc - T_new) * (T_sfc - T_low) >= 0.0, T_new
+    assert abs(T_new - T_sfc) < 0.1, T_new
+    _, dq, *_, qs = _bulk_column(dt, (4.4e-3, 4.4e-3, True, gain), T_sfc)
+    q_new = q_low + dt * dq
+    assert (qs - q_new) * (qs - q_low) >= 0.0, q_new
+    assert abs(q_new - qs) < 1e-2 * abs(q_low - qs), q_new
+    dT_x, *_ = _bulk_column(1e-9, (4.4e-3, 4.4e-3, False, gain), T_sfc)
+    assert abs(gain * dt * dT_x) > 10.0 * abs(T_sfc - T_low)
+
+
+@pytest.mark.parametrize("gain", _GAINS)
+def test_implicit_bulk_tends_to_the_explicit_law_and_closes(gain):
+    """At a step far below the relaxation time the rates equal the explicit
+    law's; at any step the reported flux is the one the column took
+    (c_pd dT dp / g = shflx + the latent enthalpy correction)."""
+    import jax
+    from legoesm.atmosphere.physics.turbulence.surface_layer import (
+        bottom_layer_surface_kick, constant_bulk_surface_fluxes,
+        latent_enthalpy_correction)
+    from legoesm.grids.vertical import create_sigma_coordinate
+    if not jax.config.jax_enable_x64:
+        pytest.skip("needs JAX_ENABLE_X64=1")
+    # the explicit law on _bulk_column's column (T_low 230, q_low 4e-5, calm)
+    sigma, p_s, T_sfc = create_sigma_coordinate(8, sigma_top=0.01), 1.0e5, 300.0
+    p_low = float(sigma.pressure_at_full(jnp.asarray([p_s]))[..., -1].ravel()[0])
+    sh_x, lh_x = constant_bulk_surface_fluxes(
+        230.0, 4e-5, 0.0, 0.0, p_low, p_s, T_sfc, 4.4e-3, 4.4e-3)
+    dp = float(sigma.layer_thickness_dp(jnp.asarray([p_s]))[..., -1].ravel()[0])
+    dT_x, dq_x, _ = bottom_layer_surface_kick(sh_x, lh_x, T_sfc, dp)
+    # relative gap ~ dt / tau, ~1e-14 at dt 1e-9 (this column: tau ~ 1e5 s)
+    im = _bulk_column(1e-9, (4.4e-3, 4.4e-3, True, gain), T_sfc)
+    np.testing.assert_allclose(im[:4], [dT_x, dq_x, sh_x, lh_x], rtol=1e-10)
+    dT, dq, sh, lh, dp, _ = _bulk_column(1800.0, (4.4e-3, 4.4e-3, True, gain), T_sfc)
+    assert sh < float(sh_x)
+    evap = lh / float(charged_latent_heat("constant", jnp.asarray(T_sfc)))
+    np.testing.assert_allclose(dq, constants.g * evap / dp, rtol=1e-12)
+    np.testing.assert_allclose(
+        constants.c_pd * dT * dp / constants.g,
+        sh + float(latent_enthalpy_correction(jnp.asarray(lh), jnp.asarray(evap))),
+        rtol=1e-12)
+
+
+def test_implicit_bulk_gradient():
+    """The frozen-coefficient factor is built with jax.jvp; reverse-mode
+    derivatives through it (order 2) match finite differences."""
+    import jax
+    from jax.test_util import check_grads
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        make_surface_bulk_physics)
+    from legoesm.atmosphere.forcing.scm.scm import make_column_state, make_scm_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+    if not jax.config.jax_enable_x64:
+        pytest.skip("gradient check needs JAX_ENABLE_X64=1")
+    nlev = 8
+    sigma = create_sigma_coordinate(nlev, sigma_top=0.01)
+    grid = make_scm_grid(latitude_deg=0.0)
+    fn = make_surface_bulk_physics(4.4e-3, 4.4e-3, True, 1800.0,
+                                   heat_gain=constants.c_pd / constants.c_vd)
+
+    def f(T_sfc, T_low):
+        st = make_column_state(nlev, T_profile=jnp.linspace(200.0, 230.0, nlev)
+                               .at[-1].set(T_low), q_v_profile=jnp.full(nlev, 4e-5))
+        out = fn(st, grid, sigma, forcing={"T_sfc": T_sfc})
+        return out.dT_dt.data[..., -1].sum() + 1e3 * out.tracer_tendencies["q_v"].data.sum()
+
+    check_grads(f, (jnp.asarray(300.0), jnp.asarray(230.0)), order=2, modes=("rev",))
+
+
 # --- every lane: constant vs none after 2 steps, all other physics off -------
 
 _LANE_SCRIPT = textwrap.dedent('''
@@ -216,3 +338,27 @@ def test_lane_applies_bulk_surface_exchange(tmp_path, lane):
     assert r["dT"] > 1e-6, r
     if moist:
         assert r["dq"] is not None and r["dq"] > 1e-12, r
+
+
+def test_only_the_implicit_helper_calls_the_raw_bulk_law():
+    """Every lane's kick goes through implicit_bulk_surface_fluxes: a site
+    calling constant_bulk_surface_fluxes directly would be the explicit law
+    again."""
+    import ast
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[2] / "packages"
+    callers = []
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text())
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Call)
+                        and getattr(node.func, "id", getattr(node.func, "attr", None))
+                        == "constant_bulk_surface_fluxes"):
+                    callers.append(f"{path.relative_to(root)}:{fn.name}")
+    sl = "atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py"
+    # the helper's inner ``law`` (ast.walk also reports its enclosing helper)
+    assert sorted(set(callers)) == [f"{sl}:implicit_bulk_surface_fluxes",
+                                    f"{sl}:law"], callers

@@ -45,10 +45,10 @@ def _setup(case, coord_kind, seed=7):
     grid = create_latlon_grid(24, 48)
     coord = create_sigma_coordinate(20) if coord_kind == "sigma" else standard_hybrid_levels(20)
     if case == "jw":
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_latlon
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
         s = baroclinic_wave_init_latlon(grid, coord)
     else:
-        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import mountain_rossby_init_latlon
+        from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import mountain_rossby_init_latlon
         s = mountain_rossby_init_latlon(grid, coord)
     s = pl.hydrostatic_to_cgrid(s, grid)
     r = np.random.RandomState(seed)

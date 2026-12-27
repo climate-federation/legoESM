@@ -41,7 +41,7 @@ from legoesm.core.precision import PrecisionPolicy, set_policy
 set_policy(PrecisionPolicy.fp64())
 
 from legoesm.core.field import Field
-from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
 from legoesm.ocean.fidelity.veros_acc_recipe import ACC_GM_REDI_CONFIG, ACC_TKE_CONFIG
 from legoesm.ocean.fidelity.veros_global_4deg_recipe import (
     DT_MOM_RATIO, DT_MOM_S, DT_TRACER_S,

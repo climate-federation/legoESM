@@ -208,6 +208,8 @@ def _RealizedRate(
     ac: float,
     aj: float,
     ap: float,
+    *,
+    colim_type_val: int | None = None,
 ) -> float:
     """
     Return the realized (gross) photosynthesis rate as the minimum or
@@ -229,13 +231,14 @@ def _RealizedRate(
         ``agross``: Gross photosynthesis (umol CO2/m2/s).
     """
     is_c3 = jnp.round(jnp.asarray(c3psn_val)) == 1  # Fortran: nint(c3psn) == 1
+    _colim = colim_type if colim_type_val is None else colim_type_val
 
-    if colim_type == 0:  # Fortran lines 465-474 (static Python branch)
+    if _colim == 0:  # Fortran lines 465-474 (static Python branch)
         c3_val = jnp.minimum(ac, aj)
         c4_val = jnp.minimum(jnp.minimum(ac, aj), ap)
         return jnp.where(is_c3, c3_val, c4_val)
 
-    elif colim_type == 1:  # Fortran lines 476-496 (static Python branch)
+    elif _colim == 1:  # Fortran lines 476-496 (static Python branch)
         aquad = jnp.where(is_c3, colim_c3a, colim_c4a)
         bquad = -(ac + aj)
         cquad = ac * aj
@@ -723,6 +726,8 @@ def _CiFuncPure_jax(
     lesat_ic,
     c3psn_pft_val: float,
     dpai_ic,
+    gs_type_val: int | None = None,
+    colim_type_val: int | None = None,
 ):
     """
     JAX-traceable version of :func:`_CiFuncPure`.
@@ -754,7 +759,9 @@ def _CiFuncPure_jax(
         aj_val = jnp.asarray(qe_c4 * apar_ic)
         ap_val = kp_ic * jnp.maximum(ci_val, 0.0)
 
-    agross_val = _RealizedRate(c3psn_pft_val, ac_val, aj_val, ap_val)
+    agross_val = _RealizedRate(
+        c3psn_pft_val, ac_val, aj_val, ap_val, colim_type_val=colim_type_val
+    )
     ac_val = jnp.maximum(ac_val, 0.0)
     aj_val = jnp.maximum(aj_val, 0.0)
     ap_val = jnp.maximum(ap_val, 0.0)
@@ -765,7 +772,8 @@ def _CiFuncPure_jax(
     gbc_safe = jnp.maximum(gbc_ic, _eps)
     cs_val = jnp.maximum(cair_ic - anet_val / gbc_safe, 1.0)
 
-    if gs_type == 1:  # Ball-Berry — static Python branch
+    _gs_type = gs_type if gs_type_val is None else gs_type_val
+    if _gs_type == 1:  # Ball-Berry — static Python branch
         term = anet_val / cs_val
         bq_gs = gbv_ic - g0_p - g1_p * term
         lesat_safe = jnp.maximum(lesat_ic, _eps)
@@ -774,7 +782,7 @@ def _CiFuncPure_jax(
         gs_pos = jnp.maximum(r1, r2)
         gs_val = jnp.where(anet_val > 0.0, gs_pos, jnp.asarray(g0_p))
 
-    elif gs_type == 0:  # Medlyn — static Python branch
+    elif _gs_type == 0:  # Medlyn — static Python branch
         vpd_term = jnp.maximum(lesat_ic - ceair_ic, vpd_min_MED) * 0.001
         term = dh2o_to_dco2 * anet_val / cs_val
         gbv_safe = jnp.maximum(gbv_ic, _eps)
@@ -894,49 +902,26 @@ def _ci_solver_scan_ift(ci0, ci1, func_kwargs, n_iter=40):
     return ci0_ift - safe_f / safe_denom
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=16)
 def _make_leaf_photo_kernel(
     *,
     is_c3: bool,
-    c3psn_pft_val: float,
-    vcmaxha: float,
-    vcmaxhd: float,
-    vcmaxse: float,
-    vcmaxc: float,
-    jmaxha: float,
-    jmaxhd: float,
-    jmaxse: float,
-    jmaxc: float,
-    rdc: float,
-    o2ref_p: float,
+    gs_type_val: int,
+    colim_type_val: int,
 ):
     """
     Factory returning a per-layer leaf-photosynthesis kernel for
     ``jax.vmap`` over the canopy layer dimension (Task D).
 
-    Patch-level constants (PFT pathway, temperature-response coefficients,
-    stomatal parameters) are closed over and treated as compile-time
-    constants by JAX.  Only per-layer inputs vary across the vmap batch.
-
-    Applies to ``gs_type in {0, 1}`` (Medlyn / Ball-Berry).  ``gs_type == 2``
-    (WUE / :func:`_StomataOptimization`) retains the existing Python loop.
-
-    **Parity test** (run before accepting this change)::
-
-        kernel = _make_leaf_photo_kernel(...)
-        vmapped = jax.jit(jax.vmap(kernel, in_axes=0))
-        out_vmap = vmapped(dpai_arr, tleaf_arr, ...)
-        # Compare against existing per-layer Python loop results:
-        assert jnp.allclose(out_vmap[10], gs_ref_arr, rtol=1e-10)  # gs field
-
-    Expected speedup: O(ncan)-× on GPU via parallel layer execution;
-    on CPU: ~2–4× from eliminating Python dispatch overhead per layer.
-
-    Returns:
-        A function ``kernel(dpai_ic, tleaf_ic, vcmax25_ic, jmax25_ic,
-        rd25_ic, kp25_ic, eair_ic, apar_ic, gbc_ic, gbv_ic, cair_ic)``
-        returning an 18-tuple of per-layer JAX scalars.
+    Only discrete structural branches (``is_c3``, ``gs_type_val``,
+    ``colim_type_val``) are part of the cache key — at most 8 compiled
+    executables total across all sites, PFTs, pressures, and acclimation
+    states.  All continuous PFT/forcing/acclimation scalars are passed as
+    broadcast runtime arguments (``in_axes=None``) so per-step barometric
+    pressure changes (``o2ref_p``), PFT switches, and ``acclim_type == 1``
+    never trigger XLA recompilation or ``float()`` host syncs.
     """
+    _ = colim_type_val  # structural cache key for module-global colim_type
 
     def kernel(
         dpai_ic,
@@ -952,6 +937,17 @@ def _make_leaf_photo_kernel(
         cair_ic,
         g0_rt,  # broadcast scalar: stomatal min conductance (JAX runtime arg — differentiable)
         g1_rt,  # broadcast scalar: stomatal slope parameter (JAX runtime arg — differentiable)
+        o2ref_p,
+        c3psn_pft_val,
+        vcmaxha,
+        vcmaxhd,
+        vcmaxse,
+        vcmaxc,
+        jmaxha,
+        jmaxhd,
+        jmaxse,
+        jmaxc,
+        rdc,
     ):
         """Per-layer photosynthesis + stomatal conductance kernel."""
         active = dpai_ic > 0.0
@@ -987,7 +983,7 @@ def _make_leaf_photo_kernel(
         # SatVap uses jnp.where throughout — already JAX-traceable.
         lesat_val, _ = SatVap(tleaf_ic)
         ceair_val = jnp.minimum(eair_ic, lesat_val)
-        if gs_type == 1:  # static Python branch
+        if gs_type_val == 1:  # static Python branch
             ceair_val = jnp.maximum(ceair_val, rh_min_BB * lesat_val)
 
         # --- Electron transport rate — Fortran lines 200-205 ---
@@ -1024,6 +1020,8 @@ def _make_leaf_photo_kernel(
             lesat_ic=lesat_val,
             c3psn_pft_val=c3psn_pft_val,
             dpai_ic=1.0,  # always 1.0: inactive layers masked by jnp.where(active,...) below
+            gs_type_val=gs_type_val,
+            colim_type_val=colim_type_val,
         )
         ci_root = _ci_solver_scan_ift(ci0_v, ci1_v, _fkw, n_iter=40)
 
@@ -1041,7 +1039,9 @@ def _make_leaf_photo_kernel(
             _aj = qe_c4 * apar_ic
             _ap = kp_val * jnp.maximum(ci_root, 0.0)
 
-        _agross = _RealizedRate(c3psn_pft_val, _ac, _aj, _ap)
+        _agross = _RealizedRate(
+            c3psn_pft_val, _ac, _aj, _ap, colim_type_val=colim_type_val
+        )
         _ac = jnp.maximum(_ac, 0.0)
         _aj = jnp.maximum(_aj, 0.0)
         _ap = jnp.maximum(_ap, 0.0)
@@ -1050,7 +1050,7 @@ def _make_leaf_photo_kernel(
         _eps_k = jnp.asarray(1e-30)
         _cs = jnp.maximum(cair_ic - _anet / gbc_ic, 1.0)
 
-        if gs_type == 1:  # Ball-Berry — static Python branch
+        if gs_type_val == 1:  # Ball-Berry — static Python branch
             _term = _anet / _cs
             _bq2 = gbv_ic - g0_rt - g1_rt * _term
             _lesat_safe = jnp.maximum(lesat_val, _eps_k)
@@ -1094,269 +1094,33 @@ def _make_leaf_photo_kernel(
     return kernel
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=16)
 def _get_vmapped_photo_kernel(
     *,
     is_c3: bool,
-    c3psn_pft_val: float,
-    vcmaxha: float,
-    vcmaxhd: float,
-    vcmaxse: float,
-    vcmaxc: float,
-    jmaxha: float,
-    jmaxhd: float,
-    jmaxse: float,
-    jmaxc: float,
-    rdc: float,
-    o2ref_p: float,
+    gs_type_val: int,
+    colim_type_val: int,
 ):
     """Return a JIT-compiled vmapped leaf-photosynthesis kernel (gs_type 0/1).
 
-    Results are cached by parameter values so the same XLA compilation is
-    reused across all sub-steps for a fixed site.  g0_val and g1_val are
-    NOT in the cache key — they are broadcast runtime args (in_axes=None)
-    so gradients flow through them for d(GPP)/d(g0) and d(GPP)/d(g1).
+    Keyed ONLY on discrete structural flags ``(is_c3, gs_type_val,
+    colim_type_val)`` so all sites, PFTs, barometric pressures (``o2ref_p``),
+    and ``acclim_type`` modes share a bounded set of compiled XLA executables
+    (<= 8 total) with full autodiff and ``jax.checkpoint`` compatibility.
     """
     kernel = _make_leaf_photo_kernel(
         is_c3=is_c3,
-        c3psn_pft_val=c3psn_pft_val,
-        vcmaxha=vcmaxha,
-        vcmaxhd=vcmaxhd,
-        vcmaxse=vcmaxse,
-        vcmaxc=vcmaxc,
-        jmaxha=jmaxha,
-        jmaxhd=jmaxhd,
-        jmaxse=jmaxse,
-        jmaxc=jmaxc,
-        rdc=rdc,
-        o2ref_p=o2ref_p,
+        gs_type_val=gs_type_val,
+        colim_type_val=colim_type_val,
     )
-    # First 11 args are per-layer (axis 0); g0_rt/g1_rt are broadcast scalars.
-    return jax.jit(jax.vmap(kernel, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None)))
-
-
-# ---------------------------------------------------------------------------
-# Private: vmapped leaf-photosynthesis kernel for acclim_type == 1
-# (vcmaxse, vcmaxc, jmaxse, jmaxc are JAX runtime scalars, not closed-over
-#  Python floats, so this kernel is compatible with jax.checkpoint tracing)
-# ---------------------------------------------------------------------------
-
-
-def _make_leaf_photo_kernel_acclim(
-    *,
-    is_c3: bool,
-    c3psn_pft_val: float,
-    vcmaxha: float,
-    vcmaxhd: float,
-    jmaxha: float,
-    jmaxhd: float,
-    rdc: float,
-    o2ref_p: float,
-):
-    """
-    Factory returning a per-layer leaf-photosynthesis kernel for acclim_type==1.
-
-    Like :func:`_make_leaf_photo_kernel` but accepts ``vcmaxse_rt``,
-    ``vcmaxc_rt``, ``jmaxse_rt``, ``jmaxc_rt`` as runtime scalar arguments
-    (broadcast via ``in_axes=None`` in vmap) so this kernel is compatible
-    with ``jax.checkpoint`` where these values are JAX traced arrays, not
-    Python floats.
-
-    ``g0_rt`` and ``g1_rt`` are also runtime args so gradients flow through
-    stomatal parameters (d(GPP)/d(g0), d(GPP)/d(g1)).
-
-    The non-acclim params (vcmaxha, vcmaxhd, jmaxha, jmaxhd, rdc, etc.)
-    remain closed-over Python floats for XLA constant folding.
-    """
-
-    def kernel(
-        dpai_ic,
-        tleaf_ic,
-        vcmax25_ic,
-        jmax25_ic,
-        rd25_ic,
-        kp25_ic,
-        eair_ic,
-        apar_ic,
-        gbc_ic,
-        gbv_ic,
-        cair_ic,
-        g0_rt,  # broadcast scalar: stomatal min conductance (JAX runtime arg)
-        g1_rt,  # broadcast scalar: stomatal slope parameter (JAX runtime arg)
-        vcmaxse_rt,  # broadcast scalar: JAX runtime arg
-        vcmaxc_rt,  # broadcast scalar: JAX runtime arg
-        jmaxse_rt,  # broadcast scalar: JAX runtime arg
-        jmaxc_rt,  # broadcast scalar: JAX runtime arg
-    ):
-        """Per-layer photosynthesis + stomatal conductance kernel (acclim)."""
-        active = dpai_ic > 0.0
-
-        # Guard against division-by-zero for inactive layers (NaN-safe backward pass)
-        _safe = jnp.asarray(1.0)
-        gbc_ic = jnp.where(active, gbc_ic, _safe)
-        gbv_ic = jnp.where(active, gbv_ic, _safe)
-        cair_ic = jnp.where(active, cair_ic, _safe)
-        eair_ic = jnp.where(active, eair_ic, _safe)
-
-        # --- Temperature responses (uses runtime vcmaxse_rt / jmaxse_rt) ---
-        kc_val = kc25 * _ft(tleaf_ic, kcha)
-        ko_val = ko25 * _ft(tleaf_ic, koha)
-        cp_val = cp25 * _ft(tleaf_ic, cpha)
-        vcmax_val = (
-            vcmax25_ic * _ft(tleaf_ic, vcmaxha) * _fth(tleaf_ic, vcmaxhd, vcmaxse_rt, vcmaxc_rt)
-        )
-        jmax_val = jmax25_ic * _ft(tleaf_ic, jmaxha) * _fth(tleaf_ic, jmaxhd, jmaxse_rt, jmaxc_rt)
-        rd_val = rd25_ic * _ft(tleaf_ic, rdha) * _fth(tleaf_ic, rdhd, rdse, rdc)
-        kp_val = jnp.zeros(())
-
-        if not is_c3:
-            t1 = jnp.exp(jnp.log(jnp.asarray(2.0)) * ((tleaf_ic - (tfrz + 25.0)) / 10.0))
-            t2 = 1.0 + jnp.exp(jnp.asarray(0.2) * ((tfrz + 15.0) - tleaf_ic))
-            t3 = 1.0 + jnp.exp(jnp.asarray(0.3) * (tleaf_ic - (tfrz + 40.0)))
-            t4 = 1.0 + jnp.exp(jnp.asarray(1.3) * (tleaf_ic - (tfrz + 55.0)))
-            vcmax_val = vcmax25_ic * t1 / (t2 * t3)
-            rd_val = rd25_ic * t1 / t4
-            kp_val = kp25_ic * t1
-
-        lesat_val, _ = SatVap(tleaf_ic)
-        ceair_val = jnp.minimum(eair_ic, lesat_val)
-        if gs_type == 1:
-            ceair_val = jnp.maximum(ceair_val, rh_min_BB * lesat_val)
-
-        qabs = 0.5 * phi_psII * apar_ic
-        bq_j = -(qabs + jmax_val)
-        cq_j = qabs * jmax_val
-        r1j, r2j = quadratic(theta_j, bq_j, cq_j)
-        je_val = jnp.minimum(r1j, r2j)
-
-        ci0_v = jnp.where(is_c3, 0.7 * cair_ic, 0.4 * cair_ic)
-        ci1_v = ci0_v * 0.99
-
-        _fkw = dict(
-            is_c3=is_c3,
-            vcmax_ic=vcmax_val,
-            je_ic=je_val,
-            kp_ic=kp_val,
-            rd_ic=rd_val,
-            kc_ic=kc_val,
-            ko_ic=ko_val,
-            cp_ic=cp_val,
-            o2ref_p=o2ref_p,
-            cair_ic=cair_ic,
-            apar_ic=apar_ic,
-            gbc_ic=gbc_ic,
-            gbv_ic=gbv_ic,
-            g0_p=g0_rt,
-            g1_p=g1_rt,
-            ceair_ic=ceair_val,
-            lesat_ic=lesat_val,
-            c3psn_pft_val=c3psn_pft_val,
-            dpai_ic=1.0,
-        )
-        ci_root = _ci_solver_scan_ift(ci0_v, ci1_v, _fkw, n_iter=40)
-
-        if is_c3:
-            _ac = (
-                vcmax_val
-                * jnp.maximum(ci_root - cp_val, 0.0)
-                / (ci_root + kc_val * (1.0 + o2ref_p / ko_val))
-            )
-            _aj = je_val * jnp.maximum(ci_root - cp_val, 0.0) / (4.0 * ci_root + 8.0 * cp_val)
-            _ap = jnp.zeros(())
-        else:
-            _ac = vcmax_val
-            _aj = qe_c4 * apar_ic
-            _ap = kp_val * jnp.maximum(ci_root, 0.0)
-
-        _agross = _RealizedRate(c3psn_pft_val, _ac, _aj, _ap)
-        _ac = jnp.maximum(_ac, 0.0)
-        _aj = jnp.maximum(_aj, 0.0)
-        _ap = jnp.maximum(_ap, 0.0)
-        _agross = jnp.maximum(_agross, 0.0)
-        _anet = _agross - rd_val
-        _eps_k = jnp.asarray(1e-30)
-        _cs = jnp.maximum(cair_ic - _anet / gbc_ic, 1.0)
-
-        if gs_type == 1:
-            _term = _anet / _cs
-            _bq2 = gbv_ic - g0_rt - g1_rt * _term
-            _lesat_safe = jnp.maximum(lesat_val, _eps_k)
-            _cq2 = -gbv_ic * (g0_rt + g1_rt * _term * ceair_val / _lesat_safe)
-            _r1, _r2 = quadratic(1.0, _bq2, _cq2)
-            _gs_pos = jnp.maximum(_r1, _r2)
-            _gs = jnp.where(_anet > 0.0, _gs_pos, g0_rt)
-        else:
-            _vpdt = jnp.maximum(lesat_val - ceair_val, vpd_min_MED) * 0.001
-            _term = dh2o_to_dco2 * _anet / _cs
-            _gbv_vpdt = jnp.maximum(gbv_ic * _vpdt, _eps_k)
-            _bq2 = -(2.0 * (g0_rt + _term) + (g1_rt * _term) ** 2 / _gbv_vpdt)
-            _cq2 = g0_rt * g0_rt + (2.0 * g0_rt + _term * (1.0 - g1_rt * g1_rt / _vpdt)) * _term
-            _r1, _r2 = quadratic(1.0, _bq2, _cq2)
-            _gs_pos = jnp.maximum(_r1, _r2)
-            _gs = jnp.where(_anet > 0.0, _gs_pos, g0_rt)
-
-        zero = jnp.zeros(())
-        return (
-            jnp.where(active, kc_val, zero),
-            jnp.where(active, ko_val, zero),
-            jnp.where(active, cp_val, zero),
-            jnp.where(active, vcmax_val, zero),
-            jnp.where(active, jmax_val, zero),
-            jnp.where(active, rd_val, zero),
-            jnp.where(active, kp_val, zero),
-            jnp.where(active, lesat_val, zero),
-            jnp.where(active, ceair_val, zero),
-            jnp.where(active, je_val, zero),
-            jnp.where(active, _gs, zero),
-            jnp.where(active, ci_root, zero),
-            jnp.where(active, _ac, zero),
-            jnp.where(active, _aj, zero),
-            jnp.where(active, _ap, zero),
-            jnp.where(active, _agross, zero),
-            jnp.where(active, _anet, zero),
-            jnp.where(active, _cs, zero),
-        )
-
-    return kernel
-
-
-@functools.lru_cache(maxsize=None)
-def _get_vmapped_photo_kernel_acclim(
-    *,
-    is_c3: bool,
-    c3psn_pft_val: float,
-    vcmaxha: float,
-    vcmaxhd: float,
-    jmaxha: float,
-    jmaxhd: float,
-    rdc: float,
-    o2ref_p: float,
-):
-    """Return a JIT-compiled vmapped leaf-photosynthesis kernel for acclim_type==1.
-
-    ``vcmaxse``, ``vcmaxc``, ``jmaxse``, ``jmaxc`` are NOT passed here; they
-    are broadcast runtime arguments (in_axes=None) to the vmapped kernel so
-    this function can be cached independently of their values, and the kernel
-    remains compatible with ``jax.checkpoint`` tracing (no ``float()`` required).
-
-    ``g0_rt`` and ``g1_rt`` are also runtime args (not in cache key) so
-    gradients flow through d(GPP)/d(g0) and d(GPP)/d(g1).
-    """
-    kernel = _make_leaf_photo_kernel_acclim(
-        is_c3=is_c3,
-        c3psn_pft_val=c3psn_pft_val,
-        vcmaxha=vcmaxha,
-        vcmaxhd=vcmaxhd,
-        jmaxha=jmaxha,
-        jmaxhd=jmaxhd,
-        rdc=rdc,
-        o2ref_p=o2ref_p,
-    )
-    # First 11 args are per-layer (in_axes=0); g0_rt, g1_rt + 4 acclim scalars are broadcast.
+    # 11 per-layer args (axis 0) + 13 broadcast runtime scalars (in_axes=None).
     return jax.jit(
         jax.vmap(
             kernel,
-            in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None, None, None, None),
+            in_axes=(
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                None, None, None, None, None, None, None, None, None, None, None, None, None,
+            ),
         )
     )
 
@@ -1523,6 +1287,7 @@ def _CiFuncGsJax(
     o2ref_p,
     apar_ic,
     c3psn_pft_val,
+    colim_type_val: int | None = None,
 ):
     """JAX-traceable version of _CiFuncGsPure. Uses jnp ops throughout."""
     _eps = jnp.asarray(1e-30)
@@ -1554,7 +1319,9 @@ def _CiFuncGsJax(
         aj_val = qe_c4 * apar_ic
         ap_val = kp_ic * (cair_ic * gleaf + rd_ic) / (gleaf + kp_ic)
 
-    agross_val = _RealizedRate(c3psn_pft_val, ac_val, aj_val, ap_val)
+    agross_val = _RealizedRate(
+        c3psn_pft_val, ac_val, aj_val, ap_val, colim_type_val=colim_type_val
+    )
     anet_val = agross_val - rd_ic
     cs_val = jnp.maximum(cair_ic - anet_val / gbc_safe, 1.0)
     ci_val = cair_ic - anet_val / gleaf
@@ -1673,31 +1440,20 @@ def _bisect_gs_ift(gsmin, gs_upper, se_kwargs, n_iter=20):
     return gs0 - safe_f0 / safe_denom
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=16)
 def _make_leaf_photo_kernel_wue(
     *,
     is_c3: bool,
-    c3psn_pft_val,
-    vcmaxha,
-    vcmaxhd,
-    vcmaxse,
-    vcmaxc,
-    jmaxha,
-    jmaxhd,
-    jmaxse,
-    jmaxc,
-    rdc,
+    colim_type_val: int,
 ):
     """Factory returning a per-layer WUE photosynthesis kernel for jax.vmap.
 
-    ``o2ref_p`` and ``pref_p`` are *not* closed over — they are passed as
-    explicit broadcast (``in_axes=None``) arguments to ``jax.vmap`` so that
-    per-sub-step changes in atmospheric pressure do not invalidate the
-    JIT-compiled kernel cache.
-
-    ``iota_rt`` and ``gsmin_rt`` are also runtime args (not in cache key) so
-    gradients flow through d(GPP)/d(iota) and d(GPP)/d(gsmin) via the IFT.
+    Keyed ONLY on discrete structural flags ``(is_c3, colim_type_val)``.
+    All continuous PFT, pressure, WUE, and acclimation scalars are passed as
+    broadcast runtime arguments (``in_axes=None``) so per-step pressure changes,
+    PFT switches, and ``acclim_type == 1`` never trigger XLA recompilation.
     """
+    _ = colim_type_val  # structural cache key for module-global colim_type
 
     def kernel(
         dpai_ic,
@@ -1715,6 +1471,16 @@ def _make_leaf_photo_kernel_wue(
         pref_p,
         iota_rt,
         gsmin_rt,  # broadcast scalars: WUE params (JAX runtime args — differentiable)
+        c3psn_pft_val,
+        vcmaxha,
+        vcmaxhd,
+        vcmaxse,
+        vcmaxc,
+        jmaxha,
+        jmaxhd,
+        jmaxse,
+        jmaxc,
+        rdc,
     ):
         active = dpai_ic > 0.0
 
@@ -1771,6 +1537,7 @@ def _make_leaf_photo_kernel_wue(
             o2ref_p=o2ref_p,
             apar_ic=apar_ic,
             c3psn_pft_val=c3psn_pft_val,
+            colim_type_val=colim_type_val,
         )
         se_kwargs = dict(
             iota=iota_rt,
@@ -1830,252 +1597,30 @@ def _make_leaf_photo_kernel_wue(
     return kernel
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=16)
 def _get_vmapped_photo_kernel_wue(
     *,
     is_c3: bool,
-    c3psn_pft_val,
-    vcmaxha,
-    vcmaxhd,
-    vcmaxse,
-    vcmaxc,
-    jmaxha,
-    jmaxhd,
-    jmaxse,
-    jmaxc,
-    rdc,
+    colim_type_val: int,
 ):
     """Return a JIT-compiled vmapped WUE leaf-photosynthesis kernel.
 
-    ``o2ref_p`` and ``pref_p`` are passed via ``in_axes=None`` (broadcast)
-    at vmap call time, so per-sub-step pressure variations do not trigger
-    recompilation.
-
-    ``iota_rt`` and ``gsmin_rt`` are NOT in the cache key — they are
-    broadcast runtime args so gradients flow through d(GPP)/d(iota) and
-    d(GPP)/d(gsmin) via the IFT path.
+    Keyed ONLY on discrete structural flags ``(is_c3, colim_type_val)`` so all
+    sites, PFTs, pressures, and ``acclim_type`` modes share a bounded set of
+    compiled XLA executables (<= 4 total) with full autodiff and
+    ``jax.checkpoint`` compatibility.
     """
     kernel = _make_leaf_photo_kernel_wue(
         is_c3=is_c3,
-        c3psn_pft_val=c3psn_pft_val,
-        vcmaxha=vcmaxha,
-        vcmaxhd=vcmaxhd,
-        vcmaxse=vcmaxse,
-        vcmaxc=vcmaxc,
-        jmaxha=jmaxha,
-        jmaxhd=jmaxhd,
-        jmaxse=jmaxse,
-        jmaxc=jmaxc,
-        rdc=rdc,
+        colim_type_val=colim_type_val,
     )
-    # in_axes: 11 per-layer (axis 0); o2ref_p, pref_p, iota_rt, gsmin_rt broadcast.
-    return jax.jit(
-        jax.vmap(
-            kernel,
-            in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None, None),
-        )
-    )
-
-
-@functools.lru_cache(maxsize=None)
-def _make_leaf_photo_kernel_wue_acclim(
-    *,
-    is_c3: bool,
-    c3psn_pft_val,
-    vcmaxha,
-    vcmaxhd,
-    jmaxha,
-    jmaxhd,
-    rdc,
-):
-    """Like _make_leaf_photo_kernel_wue but accepts vcmaxse/vcmaxc/jmaxse/jmaxc
-    as runtime scalar arguments for jax.checkpoint compatibility (acclim_type==1).
-    iota_rt and gsmin_rt are also runtime args so gradients flow through them.
-    """
-
-    def kernel(
-        dpai_ic,
-        tleaf_ic,
-        vcmax25_ic,
-        jmax25_ic,
-        rd25_ic,
-        kp25_ic,
-        eair_ic,
-        apar_ic,
-        gbc_ic,
-        gbv_ic,
-        cair_ic,
-        o2ref_p,
-        pref_p,
-        iota_rt,
-        gsmin_rt,  # broadcast scalars: WUE params (JAX runtime args)
-        vcmaxse_rt,
-        vcmaxc_rt,
-        jmaxse_rt,
-        jmaxc_rt,
-    ):
-        active = dpai_ic > 0.0
-
-        _safe = jnp.asarray(1.0)
-        gbc_ic = jnp.where(active, gbc_ic, _safe)
-        gbv_ic = jnp.where(active, gbv_ic, _safe)
-        cair_ic = jnp.where(active, cair_ic, _safe)
-        eair_ic = jnp.where(active, eair_ic, _safe)
-        apar_ic = jnp.where(active, apar_ic, _safe)
-
-        kc_val = kc25 * _ft(tleaf_ic, kcha)
-        ko_val = ko25 * _ft(tleaf_ic, koha)
-        cp_val = cp25 * _ft(tleaf_ic, cpha)
-        vcmax_val = (
-            vcmax25_ic * _ft(tleaf_ic, vcmaxha) * _fth(tleaf_ic, vcmaxhd, vcmaxse_rt, vcmaxc_rt)
-        )
-        jmax_val = jmax25_ic * _ft(tleaf_ic, jmaxha) * _fth(tleaf_ic, jmaxhd, jmaxse_rt, jmaxc_rt)
-        rd_val = rd25_ic * _ft(tleaf_ic, rdha) * _fth(tleaf_ic, rdhd, rdse, rdc)
-        kp_val = jnp.zeros(())
-
-        if not is_c3:
-            t1 = jnp.exp(jnp.log(jnp.asarray(2.0)) * ((tleaf_ic - (tfrz + 25.0)) / 10.0))
-            t2 = 1.0 + jnp.exp(jnp.asarray(0.2) * ((tfrz + 15.0) - tleaf_ic))
-            t3 = 1.0 + jnp.exp(jnp.asarray(0.3) * (tleaf_ic - (tfrz + 40.0)))
-            t4 = 1.0 + jnp.exp(jnp.asarray(1.3) * (tleaf_ic - (tfrz + 55.0)))
-            vcmax_val = vcmax25_ic * t1 / (t2 * t3)
-            rd_val = rd25_ic * t1 / t4
-            kp_val = kp25_ic * t1
-
-        lesat_val, _ = SatVap(tleaf_ic)
-        ceair_val = jnp.minimum(eair_ic, lesat_val)
-
-        qabs = 0.5 * phi_psII * apar_ic
-        bq_j = -(qabs + jmax_val)
-        cq_j = qabs * jmax_val
-        r1j, r2j = quadratic(theta_j, bq_j, cq_j)
-        je_val = jnp.minimum(r1j, r2j)
-
-        ci_kwargs = dict(
-            is_c3=is_c3,
-            dpai_ic=dpai_ic,
-            gbc_ic=gbc_ic,
-            cair_ic=cair_ic,
-            vcmax_ic=vcmax_val,
-            je_ic=je_val,
-            kp_ic=kp_val,
-            rd_ic=rd_val,
-            kc_ic=kc_val,
-            ko_ic=ko_val,
-            cp_ic=cp_val,
-            o2ref_p=o2ref_p,
-            apar_ic=apar_ic,
-            c3psn_pft_val=c3psn_pft_val,
-        )
-        se_kwargs = dict(
-            iota=iota_rt,
-            pref_p=pref_p,
-            eair_ic=eair_ic,
-            gbv_ic=gbv_ic,
-            lesat_ic=lesat_val,
-            **ci_kwargs,
-        )
-        gs_opt = _bisect_gs_ift(gsmin_rt, 2.0, se_kwargs)
-
-        ci_f, ac_f, aj_f, ap_f, agross_f, anet_f, cs_f = _CiFuncGsJax(gs_opt, **ci_kwargs)
-
-        zero = jnp.zeros(())
-        kc_val = jnp.where(active, kc_val, zero)
-        ko_val = jnp.where(active, ko_val, zero)
-        cp_val = jnp.where(active, cp_val, zero)
-        vcmax_val = jnp.where(active, vcmax_val, zero)
-        jmax_val = jnp.where(active, jmax_val, zero)
-        rd_val = jnp.where(active, rd_val, zero)
-        kp_val = jnp.where(active, kp_val, zero)
-        lesat_val = jnp.where(active, lesat_val, zero)
-        ceair_val = jnp.where(active, ceair_val, zero)
-        je_val = jnp.where(active, je_val, zero)
-        gs_opt = jnp.where(active, gs_opt, zero)
-        ci_f = jnp.where(active, ci_f, zero)
-        ac_f = jnp.where(active, ac_f, zero)
-        aj_f = jnp.where(active, aj_f, zero)
-        ap_f = jnp.where(active, ap_f, zero)
-        agross_f = jnp.where(active, agross_f, zero)
-        anet_f = jnp.where(active, anet_f, zero)
-        cs_f = jnp.where(active, cs_f, zero)
-
-        return (
-            kc_val,
-            ko_val,
-            cp_val,
-            vcmax_val,
-            jmax_val,
-            rd_val,
-            kp_val,
-            lesat_val,
-            ceair_val,
-            je_val,
-            gs_opt,
-            ci_f,
-            ac_f,
-            aj_f,
-            ap_f,
-            agross_f,
-            anet_f,
-            cs_f,
-        )
-
-    return kernel
-
-
-@functools.lru_cache(maxsize=None)
-def _get_vmapped_photo_kernel_wue_acclim(
-    *,
-    is_c3: bool,
-    c3psn_pft_val,
-    vcmaxha,
-    vcmaxhd,
-    jmaxha,
-    jmaxhd,
-    rdc,
-):
-    """Like _get_vmapped_photo_kernel_wue but for acclim_type==1.
-
-    vcmaxse, vcmaxc, jmaxse, jmaxc are NOT closed-over; they are passed as
-    runtime broadcast scalars (in_axes=None) so the kernel is compatible
-    with jax.checkpoint tracing (no float() required on JAX traced values).
-
-    iota_rt and gsmin_rt are also runtime args (not in cache key) so
-    gradients flow through d(GPP)/d(iota) and d(GPP)/d(gsmin).
-    """
-    kernel = _make_leaf_photo_kernel_wue_acclim(
-        is_c3=is_c3,
-        c3psn_pft_val=c3psn_pft_val,
-        vcmaxha=vcmaxha,
-        vcmaxhd=vcmaxhd,
-        jmaxha=jmaxha,
-        jmaxhd=jmaxhd,
-        rdc=rdc,
-    )
-    # in_axes: 11 per-layer + o2ref_p + pref_p + iota_rt + gsmin_rt + 4 acclim scalars
+    # 11 per-layer args (axis 0) + 14 broadcast runtime scalars (in_axes=None).
     return jax.jit(
         jax.vmap(
             kernel,
             in_axes=(
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                None, None, None, None, None, None, None, None, None, None, None, None, None, None,
             ),
         )
     )
@@ -2404,88 +1949,65 @@ def LeafPhotosynthesis(
         _gbc_p = mlcanopy_inst.gbc_leaf[p, :, il]
         _gbv_p = mlcanopy_inst.gbv_leaf[p, :, il]
         _cair_p = mlcanopy_inst.cair_profile[p]
-        _o2ref_p = mlcanopy_inst.o2ref_forcing[p]  # JAX scalar (runtime arg for WUE)
+        _o2ref_p = mlcanopy_inst.o2ref_forcing[p]
         _pref_p = mlcanopy_inst.pref_forcing[p]
-        # For Medlyn/BB kernels, o2ref_p is used as a lru_cache key (float).
-        # Under jax.checkpoint, reading mlcanopy_inst.o2ref_forcing[p] returns
-        # an abstract tracer, so float() fails.  Use the pre-extracted Python
-        # float _o2ref_py when available (passed in by the diff-mode caller),
-        # otherwise fall back to float() for non-checkpoint use.
-        if _o2ref_py is not None:
-            _o2ref_cache_key = _o2ref_py  # Python float, always concrete
-        else:
-            _o2ref_cache_key = float(_o2ref_p)  # OK in eager / non-checkpoint mode
+        _dtype = _tleaf_p.dtype
+        # Runtime broadcast scalar for o2ref (no float() host sync; preserves
+        # explicit _o2ref_py override when supplied by diff/grid callers).
+        _o2ref_rt = (
+            jnp.asarray(_o2ref_py, dtype=_dtype)
+            if _o2ref_py is not None
+            else jnp.asarray(_o2ref_p, dtype=_dtype)
+        )
+        _c3psn_rt = jnp.asarray(_c3psn_val, dtype=_dtype)
+        _vcmaxha_rt = jnp.asarray(vcmaxha, dtype=_dtype)
+        _vcmaxhd_rt = jnp.asarray(vcmaxhd, dtype=_dtype)
+        _vcmaxse_rt = jnp.asarray(vcmaxse, dtype=_dtype)
+        _vcmaxc_rt = jnp.asarray(vcmaxc, dtype=_dtype)
+        _jmaxha_rt = jnp.asarray(jmaxha, dtype=_dtype)
+        _jmaxhd_rt = jnp.asarray(jmaxhd, dtype=_dtype)
+        _jmaxse_rt = jnp.asarray(jmaxse, dtype=_dtype)
+        _jmaxc_rt = jnp.asarray(jmaxc, dtype=_dtype)
+        _rdc_rt = jnp.asarray(rdc, dtype=_dtype)
 
         if gs_type in (0, 1):
             # ---- Differentiable vmap path: no numpy accumulators ---
-            # For acclim_type == 0: vcmaxse/jmaxse/vcmaxc/jmaxc are Python
-            # floats, so use the standard lru_cache'd kernel factory.
-            # For acclim_type == 1: vcmaxse/jmaxse/vcmaxc/jmaxc are JAX traced
-            # arrays (computed from tacclim_forcing); use the acclim variant
-            # that accepts them as runtime broadcast scalars (in_axes=None)
-            # so the kernel is compatible with jax.checkpoint.
+            # Unified kernel for acclim_type 0 and 1: all continuous scalars
+            # (o2ref, PFT temp-response params, acclimation terms, g0, g1) are
+            # broadcast runtime args so XLA compiles once per (is_c3, gs_type,
+            # colim_type) and works under jax.checkpoint without host syncs.
             _sl = slice(1, _ncan_p + 1)
-            if acclim_type == 0:
-                vmapped = _get_vmapped_photo_kernel(
-                    is_c3=is_c3,
-                    c3psn_pft_val=_c3psn_val,
-                    vcmaxha=vcmaxha,
-                    vcmaxhd=vcmaxhd,
-                    vcmaxse=vcmaxse,
-                    vcmaxc=vcmaxc,
-                    jmaxha=jmaxha,
-                    jmaxhd=jmaxhd,
-                    jmaxse=jmaxse,
-                    jmaxc=jmaxc,
-                    rdc=rdc,
-                    o2ref_p=_o2ref_cache_key,
-                )
-                layer_out = vmapped(
-                    _dpai_p[_sl],
-                    _tleaf_p[_sl],
-                    _vcmax25_p[_sl],
-                    _jmax25_p[_sl],
-                    _rd25_p[_sl],
-                    _kp25_p[_sl],
-                    _eair_p[_sl],
-                    _apar_p[_sl],
-                    _gbc_p[_sl],
-                    _gbv_p[_sl],
-                    _cair_p[_sl],
-                    g0_val,
-                    g1_val,  # JAX scalar broadcast — gradients flow here
-                )
-            else:
-                # acclim_type == 1: vcmaxse/vcmaxc/jmaxse/jmaxc are JAX scalars
-                vmapped = _get_vmapped_photo_kernel_acclim(
-                    is_c3=is_c3,
-                    c3psn_pft_val=_c3psn_val,
-                    vcmaxha=vcmaxha,
-                    vcmaxhd=vcmaxhd,
-                    jmaxha=jmaxha,
-                    jmaxhd=jmaxhd,
-                    rdc=rdc,
-                    o2ref_p=_o2ref_cache_key,
-                )
-                layer_out = vmapped(
-                    _dpai_p[_sl],
-                    _tleaf_p[_sl],
-                    _vcmax25_p[_sl],
-                    _jmax25_p[_sl],
-                    _rd25_p[_sl],
-                    _kp25_p[_sl],
-                    _eair_p[_sl],
-                    _apar_p[_sl],
-                    _gbc_p[_sl],
-                    _gbv_p[_sl],
-                    _cair_p[_sl],
-                    g0_val,
-                    g1_val,  # JAX scalar broadcast — gradients flow here
-                    vcmaxse,
-                    vcmaxc,
-                    jmaxse,
-                    jmaxc,
-                )
+            vmapped = _get_vmapped_photo_kernel(
+                is_c3=bool(is_c3),
+                gs_type_val=int(gs_type),
+                colim_type_val=int(colim_type),
+            )
+            layer_out = vmapped(
+                _dpai_p[_sl],
+                _tleaf_p[_sl],
+                _vcmax25_p[_sl],
+                _jmax25_p[_sl],
+                _rd25_p[_sl],
+                _kp25_p[_sl],
+                _eair_p[_sl],
+                _apar_p[_sl],
+                _gbc_p[_sl],
+                _gbv_p[_sl],
+                _cair_p[_sl],
+                jnp.asarray(g0_val, dtype=_dtype),
+                jnp.asarray(g1_val, dtype=_dtype),
+                _o2ref_rt,
+                _c3psn_rt,
+                _vcmaxha_rt,
+                _vcmaxhd_rt,
+                _vcmaxse_rt,
+                _vcmaxc_rt,
+                _jmaxha_rt,
+                _jmaxhd_rt,
+                _jmaxse_rt,
+                _jmaxc_rt,
+                _rdc_rt,
+            )
             # Write vmap JAX output directly (18-tuple) — skip numpy round-trip
             _out_names = [
                 "kc_leaf",
@@ -2521,74 +2043,41 @@ def LeafPhotosynthesis(
 
         elif gs_type == 2:
             # ---- vmap path for WUE stomatal optimization (unified diff/non-diff) ---
-            # For acclim_type == 0: use standard kernel (vcmaxse/jmaxse are floats).
-            # For acclim_type == 1: use acclim variant that accepts vcmaxse/vcmaxc/
-            # jmaxse/jmaxc as runtime broadcast scalars (in_axes=None) to avoid
-            # float() on JAX traced values inside jax.checkpoint.
+            # Unified kernel for acclim_type 0 and 1: all continuous scalars
+            # are broadcast runtime args so XLA compiles once per (is_c3,
+            # colim_type) and works under jax.checkpoint without host syncs.
             _sl = slice(1, _ncan_p + 1)
-            if acclim_type == 0:
-                vmapped = _get_vmapped_photo_kernel_wue(
-                    is_c3=is_c3,
-                    c3psn_pft_val=_c3psn_val,
-                    vcmaxha=vcmaxha,
-                    vcmaxhd=vcmaxhd,
-                    vcmaxse=vcmaxse,
-                    vcmaxc=vcmaxc,
-                    jmaxha=jmaxha,
-                    jmaxhd=jmaxhd,
-                    jmaxse=jmaxse,
-                    jmaxc=jmaxc,
-                    rdc=rdc,
-                )
-                layer_out = vmapped(
-                    _dpai_p[_sl],
-                    _tleaf_p[_sl],
-                    _vcmax25_p[_sl],
-                    _jmax25_p[_sl],
-                    _rd25_p[_sl],
-                    _kp25_p[_sl],
-                    _eair_p[_sl],
-                    _apar_p[_sl],
-                    _gbc_p[_sl],
-                    _gbv_p[_sl],
-                    _cair_p[_sl],
-                    _o2ref_p,
-                    _pref_p,
-                    _iota_pft,
-                    _gsmin_pft,  # JAX scalar broadcast — gradients flow via IFT
-                )
-            else:
-                # acclim_type == 1: vcmaxse/vcmaxc/jmaxse/jmaxc are JAX scalars
-                vmapped = _get_vmapped_photo_kernel_wue_acclim(
-                    is_c3=is_c3,
-                    c3psn_pft_val=_c3psn_val,
-                    vcmaxha=vcmaxha,
-                    vcmaxhd=vcmaxhd,
-                    jmaxha=jmaxha,
-                    jmaxhd=jmaxhd,
-                    rdc=rdc,
-                )
-                layer_out = vmapped(
-                    _dpai_p[_sl],
-                    _tleaf_p[_sl],
-                    _vcmax25_p[_sl],
-                    _jmax25_p[_sl],
-                    _rd25_p[_sl],
-                    _kp25_p[_sl],
-                    _eair_p[_sl],
-                    _apar_p[_sl],
-                    _gbc_p[_sl],
-                    _gbv_p[_sl],
-                    _cair_p[_sl],
-                    _o2ref_p,
-                    _pref_p,
-                    _iota_pft,
-                    _gsmin_pft,  # JAX scalar broadcast — gradients flow via IFT
-                    vcmaxse,
-                    vcmaxc,
-                    jmaxse,
-                    jmaxc,
-                )
+            vmapped = _get_vmapped_photo_kernel_wue(
+                is_c3=bool(is_c3),
+                colim_type_val=int(colim_type),
+            )
+            layer_out = vmapped(
+                _dpai_p[_sl],
+                _tleaf_p[_sl],
+                _vcmax25_p[_sl],
+                _jmax25_p[_sl],
+                _rd25_p[_sl],
+                _kp25_p[_sl],
+                _eair_p[_sl],
+                _apar_p[_sl],
+                _gbc_p[_sl],
+                _gbv_p[_sl],
+                _cair_p[_sl],
+                jnp.asarray(_o2ref_p, dtype=_dtype),
+                jnp.asarray(_pref_p, dtype=_dtype),
+                jnp.asarray(_iota_pft, dtype=_dtype),
+                jnp.asarray(_gsmin_pft, dtype=_dtype),  # JAX scalar broadcast — gradients flow via IFT
+                _c3psn_rt,
+                _vcmaxha_rt,
+                _vcmaxhd_rt,
+                _vcmaxse_rt,
+                _vcmaxc_rt,
+                _jmaxha_rt,
+                _jmaxhd_rt,
+                _jmaxse_rt,
+                _jmaxc_rt,
+                _rdc_rt,
+            )
             _out_names = [
                 "kc_leaf",
                 "ko_leaf",

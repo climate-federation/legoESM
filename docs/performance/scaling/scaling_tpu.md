@@ -42,8 +42,11 @@ Findings:
   reductions in collectives). Sharding is a numerical no-op, as expected.
 - 8-chip cubed-sphere (level fallback) is unsupported (see constraint above).
 
-The production bench driver also runs end-to-end under emulation across the
-full device sweep (1, 2, 3, 6):
+HISTORICAL (#2777): `run_levante_gpu_scaling.py` no longer offers
+`--grid cubed-sphere` (legacy cube core retired); the command below now fails
+at argument parsing.  Benchmark FV3 duo with
+`scripts/bench/bench_fv3_duo_spmd_scaling.py`.  It ran end-to-end under
+emulation across the full device sweep (1, 2, 3, 6):
 
 ```
 XLA_FLAGS="--xla_force_host_platform_device_count=6" JAX_PLATFORMS=cpu \
@@ -107,9 +110,6 @@ Notes:
   the TPU jaxlib + libtpu. Keep jax and the TPU jaxlib at the same version.
   It uses `uv pip install` (not `uv run`/`uv sync`) for the override so it isn't
   silently reverted to the locked CPU build.
-- `run_bench.sh` exports `PYTHONPATH=<repo root>` because the bench driver
-  imports `tests.test_cases.baroclinic_wave`; without it every run silently
-  reports `FAILED: No module named 'tests'`.
 
 ### Cheap smoke test (4-chip slice: v6e-4)
 

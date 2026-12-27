@@ -8,10 +8,16 @@ A template is a versioned ``legoesm run`` config YAML carrying an extra
 description / data / conservation_gates).  Validation = the metadata is
 well-formed AND the config resolves + passes the production
 ``ExperimentConfig.validate_strict`` (reusing the *same* loader ``legoesm run``
-uses, so a template that validates here is runnable; a ``setup:`` template is
-instead checked by the shared matrix-case selector):
+uses; a ``setup:`` template is instead checked by the shared matrix-case
+selector):
 
     Config.from_yaml(path).to_experiment_config().validate_strict()
+
+An atmosphere recipe (non-``setup:``) template is also BUILT the way
+``legoesm run`` builds it, through dycore construction
+(``ModelDriver.preflight_build``) in a child process, so refusals made at
+build time are reported (#2779).  Forcing, initial state and physics are not
+built, so a template that validates here can still fail later in setup.
 
 This does NOT reinvent provenance/reproduce — that is the driver's
 ``run_manifest.json`` + ``legoesm reproduce`` (a superset of the lesommer
@@ -92,6 +98,41 @@ def _meta_errors(meta: dict[str, Any]) -> list[str]:
     return errs
 
 
+# `legoesm run`'s load + bootstrap, then the driver's setup() steps through
+# dycore construction (ModelDriver.preflight_build), with no output writes.
+_BUILD_CHECK = """
+import sys
+from legoesm.config import Config
+from legoesm.runtime import bootstrap_from_yaml_config
+from legoesm.driver.model_driver import ModelDriver
+try:
+    config = Config.from_yaml(sys.argv[1])
+    bootstrap_from_yaml_config(config)
+    ModelDriver(config.to_experiment_config()).preflight_build()
+except Exception as exc:
+    print("BUILD_REFUSED " + " ".join(f"{type(exc).__name__}: {exc}".split()))
+    sys.exit(1)
+"""
+
+
+def _build_error(path: Path) -> str:
+    """Error text if the run path refuses to build *path*, else "".
+
+    A child process per template: the runtime bootstrap sets process-global
+    precision / x64 state that must not leak into the sweep or its caller.
+    """
+    import subprocess
+    proc = subprocess.run([sys.executable, "-c", _BUILD_CHECK, str(path)],
+                          capture_output=True, text=True)
+    if proc.returncode == 0:
+        return ""
+    for line in proc.stdout.splitlines():
+        if line.startswith("BUILD_REFUSED "):
+            return "run-path build failed: " + line[len("BUILD_REFUSED "):]
+    tail = " ".join((proc.stderr or proc.stdout).split()[-60:])
+    return f"run-path build check exited {proc.returncode}: {tail}"
+
+
 def validate_template(path: Path) -> TemplateReport:
     """Load + resolve + strict-validate one template; never raises.
 
@@ -131,6 +172,12 @@ def validate_template(path: Path) -> TemplateReport:
                     f"complexity={complexity!r} but resolved dycore.model_type="
                     f"{model_type!r} (set 'atmosphere.dynamics: {complexity}')"
                 )
+        # #2779: validate_strict alone passed templates the dycore factory
+        # refuses at build time.  Build them the way `legoesm run` does.
+        if not is_setup_template and experiment_registry.is_atmosphere_mode(mode):
+            build_err = _build_error(path)
+            if build_err:
+                errs.append(build_err)
         # codex MEDIUM-2: every experiment.data id must exist in the catalog.
         known = _catalog_ids()
         for ds in (meta.get("data") or []):

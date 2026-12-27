@@ -28,7 +28,7 @@ from legoesm.atmosphere.dynamics.gcm.spectral_sw import (
     SpectralSWState,
 )
 from legoesm.ml.sfno import SFNO, SFNOConfig
-from legoesm.ml.normalization import (
+from legoesm.core.normalization import (
     NormalizationStats,
     normalize,
     denormalize,

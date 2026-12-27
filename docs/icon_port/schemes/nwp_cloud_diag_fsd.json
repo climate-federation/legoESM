@@ -1,0 +1,26 @@
+{
+ "scheme": "nwp_cloud_diag_fsd",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_cloud_diag.f90",
+   "line": 47,
+   "name": "cloud_diag",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "Port: packages/atmosphere/legoesm/atmosphere/physics/clouds/icon_cloud_diag_fsd.py::icon_cloud_diag, both itype_wcld branches; an unknown itype_wcld raises (ICON falls through). At zero widths bitwise equal to ICON compiled with gfortran 10.2 on 12 banked calls (24 arrays; host glibc exp/pow, fixed XLA flags). Default is smooth with recorded gaps: cells without sub-grid spread get at least 1 % of the saturation humidity. Not wired: ICON's interface calls it only for inwp_cldcover=4 with itype_wcld=2 (mo_nwp_cldcov_interface.f90:392-418); no ICON caller uses the relative-humidity branch. Not covered: NaN inputs, zero divisors, the operator >= at q = zq_max. Rules and evidence: .physics-validator/icon_oracle/nwp_cloud_diag_fsd/RULES.md."
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_fsd.f90",
+   "line": 39,
+   "name": "calculate_fsd_mod",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "Port: packages/atmosphere/legoesm/atmosphere/physics/clouds/icon_cloud_diag_fsd.py::icon_fsd. At zero widths bitwise equal to ICON compiled with gfortran 10.2 on 11 banked calls (11 arrays; host glibc exp/pow, fixed XLA flags). Default is smooth with recorded gaps. Not wired: ICON calls it at mo_nwp_cldcov_interface.f90:477-499 when lcalculate_fsd (default .FALSE.). Not covered: negative condensates, the single-precision radiation build, a phase exactly at the 1e-8 kg/kg threshold with other condensate present. Rules and evidence: .physics-validator/icon_oracle/nwp_cloud_diag_fsd/RULES.md."
+  }
+ ]
+}

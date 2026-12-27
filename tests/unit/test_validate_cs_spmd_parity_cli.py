@@ -1,10 +1,8 @@
 """CLI/arg-contract tests for scripts/validate/validate_driver_cs_spmd_parity.py.
 
-The end-to-end 2-process parity itself needs a real multi-process launch
-(scripts/cluster/scaling_ginsburg/a1_cs_spmd_smoke.sbatch); here we pin the
-importability, the config contract (spmd-legal: cubed-sphere, diag/checkpoint
-off), and the argument guards so a broken invocation fails loudly before
-burning batch walltime.
+The legacy C/D-grid cube selector is retired, so its parity deck must refuse
+before launching either mode. Here we pin that refusal, importability and
+argument guards so a broken invocation fails before burning batch walltime.
 """
 
 from __future__ import annotations
@@ -12,6 +10,8 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+
+import pytest
 
 _SCRIPT = (Path(__file__).resolve().parents[2]
            / "scripts" / "validate" / "validate_driver_cs_spmd_parity.py")
@@ -35,14 +35,18 @@ def _load():
     return mod
 
 
-def test_build_config_is_spmd_legal(tmp_path):
-    """The shared config must pass validate_strict BOTH plain and with the
-    spmd flags applied (the exact replace the spmd lane performs)."""
+def test_build_config_refuses_retired_cube_lane(tmp_path):
+    """The historical C/D-grid parity deck must fail before either run.
+
+    Cube C/D-grid dispatch was retired; fv3_duo has its own parity gates.
+    """
     mod = _load()
     cfg = mod._build_config(str(tmp_path))
-    cfg.validate_strict()
-    cfg._replace(distributed=True,
-                 distributed_mode="spmd").validate_strict()
+    with pytest.raises(ValueError, match="only fv3_duo is supported"):
+        cfg.validate_strict()
+    with pytest.raises(ValueError, match="only fv3_duo is supported"):
+        cfg._replace(distributed=True,
+                     distributed_mode="spmd").validate_strict()
     assert cfg.grid.grid_type == "cubed_sphere"
     assert cfg.output.diag_days == 0
     assert cfg.output.checkpoint_days == 0

@@ -23,6 +23,13 @@ import jax.numpy as jnp
 from legoesm.core.precision import get_policy
 
 
+# Schemes sharing ICON's advected activated ice-nuclei inventory.
+N_INACT_SCHEMES = frozenset({"icon_cloudice2mom"})
+N_INACT_TRACER = "n_inact"
+# Slot after the nine standard tracers in the packed cloudice2mom layout.
+N_INACT_PACKED_SLOT = 9
+
+
 class TracerInfo(NamedTuple):
     """Metadata for a single tracer species."""
     name: str
@@ -30,6 +37,77 @@ class TracerInfo(NamedTuple):
     positive_definite: bool = True
     transported: bool = True
     long_name: str = ""
+
+
+N_INACT_INFO = TracerInfo(N_INACT_TRACER, "1/kg", True, True, "activated ice nuclei")
+
+_ICON_2MOM_TRACERS = (
+    TracerInfo("N_s", "1/kg", True, True, "snow number"),
+    TracerInfo("N_g", "1/kg", True, True, "graupel number"),
+    TracerInfo("q_h", "kg/kg", True, True, "hail"),
+    TracerInfo("N_h", "1/kg", True, True, "hail number"),
+    N_INACT_INFO,
+)
+
+# Liquid already included in the corresponding total particle mass.
+PARTICLE_LIQUID_PARENTS = (("qgl", "q_g"), ("qhl", "q_h"))
+_ICON_2MOM_LWF_TRACERS = (
+    TracerInfo("qgl", long_name="liquid within graupel"),
+    TracerInfo("qhl", long_name="liquid within hail"),
+)
+
+
+def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
+    """Extra tracers in packed order after the nine standard slots.
+
+    Accept the microphysics config or the public experiment config, where
+    the same selection is expressed as flat fields.
+    """
+    if hasattr(microphysics_config, "scheme"):
+        scheme = microphysics_config.scheme
+        icon_2mom = (scheme == "seifert_beheng"
+                     and microphysics_config.seifert_beheng.variant == "icon_2mom")
+        lwf = icon_2mom and microphysics_config.seifert_beheng.icon_2mom_lprogmelt
+    else:
+        scheme = microphysics_config.microphysics
+        icon_2mom = (scheme == "seifert_beheng"
+                     and microphysics_config.seifert_beheng_variant == "icon_2mom")
+        lwf = icon_2mom and getattr(microphysics_config, "icon_2mom_lprogmelt", False)
+    if lwf:
+        return _ICON_2MOM_TRACERS + _ICON_2MOM_LWF_TRACERS
+    if icon_2mom:
+        return _ICON_2MOM_TRACERS
+    if scheme in N_INACT_SCHEMES:
+        return (N_INACT_INFO,)
+    return ()
+
+
+def needs_n_inact(microphysics_config) -> bool:
+    """Whether the selected microphysics carries activated ice nuclei."""
+    return N_INACT_INFO in option_tracers(microphysics_config)
+
+
+def option_tracer_slots(microphysics_config) -> dict[str, int]:
+    """Map the selected extra tracer names to the slots after the standard nine."""
+    return {tracer.name: slot for slot, tracer in
+            enumerate(option_tracers(microphysics_config), start=N_INACT_PACKED_SLOT)}
+
+
+def option_tracer_units() -> dict[str, str]:
+    """Metadata for rebuilding named Fields from the packed segment carry."""
+    return {tracer.name: tracer.units for tracer in _ICON_2MOM_TRACERS + _ICON_2MOM_LWF_TRACERS}
+
+
+def checkpoint_option_tracers(names) -> tuple[str, ...]:
+    """Recognize option tracers in a named checkpoint's tracer inventory.
+
+    Hail or particle-liquid names identify the ICON Seifert–Beheng layout.
+    Snow and graupel numbers alone also appear in legacy layouts.
+    """
+    liquid = tuple(t.name for t in _ICON_2MOM_LWF_TRACERS if t.name in names)
+    if "q_h" in names or "N_h" in names or liquid:
+        return tuple(t.name for t in _ICON_2MOM_TRACERS if t.name in names) + liquid
+    return (N_INACT_TRACER,) if N_INACT_TRACER in names else ()
 
 
 class TracerRegistry(NamedTuple):

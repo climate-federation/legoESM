@@ -24,6 +24,8 @@ from legoesm.grids.gaussian import (
     _sh_idx,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 NLAT, NLON = 16, 32  # Small lat-lon grid for halo tests
 N_MAX = 10            # Small spectral truncation

@@ -408,6 +408,8 @@ def test_combined_count_is_the_max_over_the_macmic_window(monkeypatch):
                                     **{k: zeros.replace(name=k) for k in
                                        ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i")}})
     cfg = cmb.PhysicsConfig(
+        # the spy reads concrete values: no module remat (it traces its body)
+        module_checkpoint=False,
         turbulence=TurbulenceConfig(scheme="tke"),
         microphysics=MicrophysicsConfig(scheme="morrison",
                                         morrison=MorrisonConfig(warm_rain_scheme="kk2000",
@@ -639,85 +641,49 @@ def test_new_config_fields_sit_at_the_tuple_end():
     from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
     from legoesm.driver.config import ExperimentConfig
     from legoesm.forcing.amip_config import AMIPExperimentConfig
-    # The sedimentation trio is no longer LAST: the in-run cloud-water budget
-    # appended ``publish_qc_budget`` after it, which is the correct end-append,
-    # so the trio is pinned where it now sits rather than at the tail.
-    assert MorrisonConfig._fields[-11:-8] == (
+    # These fields were end-appended when introduced. Later end-appends must
+    # not move that historical block; negative offsets accidentally test the
+    # current tail instead of the positional ABI.
+    assert MorrisonConfig._fields[113:116] == (
         "sed_cfl_substeps", "sed_cfl_substeps_max", "sed_cfl_substeps_strict")
-    assert MorrisonConfig._fields[-8] == "publish_qc_budget"
-    # main end-appended its four warm-rain fields after it; the branch then
-    # moved liquid_from_closure from mid-tuple to the very end.
-    assert MorrisonConfig._fields[-7:-2] == (
+    assert MorrisonConfig._fields[116] == "publish_qc_budget"
+    assert MorrisonConfig._fields[117:122] == (
         "autocon_fact", "accre_enhan_fact", "kk2000_cam6_relvar",
         "warm_rain_incloud", "liquid_from_closure")
-    # then the two RULE 5 widths of the MG2 ice limits (2026-10-21).
-    assert MorrisonConfig._fields[-2:] == (
-        "mg2_ice_slope_log_width", "mg2_qi_limit_width")
-    # ``morrison_do_graupel`` end-appended after the block (2026-09-24).
-    # ExperimentConfig then end-appended the two land canopy smoothing widths
-    # (2026-09-30); main appended Morrison warm-rain + ZM/CLUBB tunables
-    # (ExperimentConfig) and zm_land_fraction (AMIP) after the block.
-    for cls, tail in ((ExperimentConfig, 21), (AMIPExperimentConfig, 1)):
-        f = cls._fields[:len(cls._fields) - tail]
-        assert f[-5:-1] == (
+    assert MorrisonConfig._fields[131:134] == (
+        "mg2_ice_slope_log_width", "mg2_slope_floor_rel_width", "mg2_qi_limit_width")
+    for cls, start in ((ExperimentConfig, 348), (AMIPExperimentConfig, 130)):
+        assert cls._fields[start:start + 5] == (
             "cld_macmic_num_steps", "morrison_sed_cfl_substeps",
-            "morrison_sed_cfl_substeps_max", "morrison_sed_cfl_substeps_strict")
-        assert f[-1] == "morrison_do_graupel"
-    assert ExperimentConfig._fields[-3:] == (
+            "morrison_sed_cfl_substeps_max", "morrison_sed_cfl_substeps_strict",
+            "morrison_do_graupel")
+    assert ExperimentConfig._fields[371:374] == (
         "land_canopy_rh_cap_smoothing_width", "land_canopy_zeta_cap_smoothing_width",
         "land_canopy_most_n_iters")
-    # ... AND the field before the block is pinned, so an insertion just
-    # ahead of it (which re-binds every stored positional value) goes red
-    # too (GLM round 4)
-    assert MorrisonConfig._fields[-10] == "homogeneous_ice_supersaturation"
-    assert ExperimentConfig._fields[-27] == "bechtold_rhebc_land_deep"
-    assert AMIPExperimentConfig._fields[-7] == "physics_parameterization_seed"
-    # full field ORDER, hashed: an insertion anywhere (not just before the
-    # tail) re-binds every stored positional value, so pin the whole tuple
-    # (recompute deliberately when a field is added AT THE END)
+    assert MorrisonConfig._fields[112] == "homogeneous_ice_supersaturation"
+    assert ExperimentConfig._fields[347] == "bechtold_rhebc_land_deep"
+    assert AMIPExperimentConfig._fields[129] == "physics_parameterization_seed"
+    # Pin every field through the historical endpoint, allowing only suffix
+    # appends. Morrison and output prefixes retain their original hashes.
+    # Experiment/AMIP include the intentional orbital/radiation/cloud/land
+    # insertions and retired-field removals since 5f01669dad (audit: #2969).
     import hashlib
     for cls, n, digest in (
-            # 116 -> 117 when the in-run cloud-water budget appended
-            # publish_qc_budget at the END, which is the convention this guard
-            # protects rather than a violation of it.
-            # 117 -> 118: liquid_from_closure END-appended (main had inserted
-            # it mid-tuple; moved so the first 117 fields hash to the
-            # pre-insertion 22176757db31d564 again).
-            # 118 -> 122 at the 2026-10-05 merge of main: main END-appended
-            # four warm-rain fields; liquid_from_closure stays last.
             (MorrisonConfig, 122, "90ebac6169c628f6"),
-            # 283 -> 288 at the 2026-09-23 merge of main: main inserted five
-            # cloud_cap_floor_* fields MID-tuple (idx ~65-69), which is exactly
-            # what this guard is for.  Recomputed, not relaxed -- the audit
-            # that accompanied it found no positional construction of this
-            # tuple anywhere and its serialization is name-keyed (_asdict),
-            # so nothing re-binds.
-            # 288 -> 291 / 125 -> 126 at the 2026-09-26 merge: main added the
-            # CLUBB liquid-partition fields; morrison_do_graupel end-appended.
-            # 291 -> 293: land canopy smoothing widths END-appended; the first
-            # 291 fields still hash to c023f86f71966a44.
-            # 293 -> 294: land_canopy_most_n_iters END-appended (prefix still
-            # b380eb4b2adef6b3).
-            # 294 -> 306 / AMIP re-hashed at the 2026-10-05 merge: main appended
-            # Morrison warm-rain + ZM/CLUBB tunables (ExperimentConfig) and
-            # zm_land_fraction (AMIP); the canopy trio stays last.
-            (ExperimentConfig, 306, "d8fbbb77e25837f5"),
-            (AMIPExperimentConfig, 126, "8924f13ccbc6880f")):
-        assert len(cls._fields) == n, (cls.__name__, len(cls._fields))
-        assert hashlib.sha256(",".join(cls._fields).encode()).hexdigest()[:16] \
+            (MorrisonConfig, 134, "f3d7ee20a8fb7ec6"),
+            (ExperimentConfig, 374, "6a2ad7c04d579896"),
+            (AMIPExperimentConfig, 136, "4ee4fc1875dd14b5")):
+        assert len(cls._fields) >= n, (cls.__name__, len(cls._fields))
+        assert hashlib.sha256(",".join(cls._fields[:n]).encode()).hexdigest()[:16] \
             == digest, f"{cls.__name__} field ORDER changed (positional ABI)"
-    # the OUTPUT tuples the count rides through are pinned the same way
-    # (GLM round 7: ABI closure was 3/5) -- each new field is end-appended
-    from legoesm.atmosphere.physics.microphysics.output import (
-        MicrophysicsOutput,
-    )
+    from legoesm.atmosphere.physics.microphysics.output import MicrophysicsOutput
     from legoesm.core.physics_output import PhysicsOutput
     from legoesm.core.state import HydrostaticTendencies
-    for cls, digest in ((MicrophysicsOutput, "7b2002c93c5b0f66"),  # +qc_budget
-                        (HydrostaticTendencies, "660c90d9a469cba4"),
-                        (PhysicsOutput, "90eef946c1e51a5f")):
-        assert cls._fields[-1] == "sed_substeps_required", cls.__name__
-        assert hashlib.sha256(",".join(cls._fields).encode()).hexdigest()[:16] \
+    for cls, n, digest in ((MicrophysicsOutput, 16, "7b2002c93c5b0f66"),
+                           (HydrostaticTendencies, 20, "660c90d9a469cba4"),
+                           (PhysicsOutput, 30, "90eef946c1e51a5f")):
+        assert cls._fields[n - 1] == "sed_substeps_required", cls.__name__
+        assert hashlib.sha256(",".join(cls._fields[:n]).encode()).hexdigest()[:16] \
             == digest, f"{cls.__name__} field ORDER changed (positional ABI)"
     # the flat default is the leaf default, in one place
     from legoesm.atmosphere.physics.microphysics import morrison as _mor
@@ -999,3 +965,48 @@ def test_empty_column_batch_returns_empty_outputs():
     tend, sfc = sedimentation_tendency(q, rho, Vt, dz, dt=10.0, return_surface_flux=True,
                                        n_substeps_max=8)
     assert tend.shape == (0, 20) and sfc.shape == (0,)
+
+
+@pytest.mark.parametrize("remove_checkpoint", [False, True])
+def test_gradient_stores_one_carry_per_chunk_not_every_substep(monkeypatch, remove_checkpoint, request):
+    """Reverse mode remats each chunk: the chunk loop stacks only its input
+    carry (n_chunks x column arrays), never the sub-steps' residuals up to
+    the cap (n_chunks x _SED_CHUNK x ...), which made the cap -- not the
+    sub-steps a column needs -- size the production gradient."""
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]
+                           / "scripts" / "validate"))
+    import production_ad_map as pam
+    from legoesm.atmosphere.physics.microphysics.output import _SED_CHUNK
+    q, rho, Vt, dz = _column(ncol=3, nlev=20)
+    n_max = 96   # 12 chunks: not _SED_CHUNK, so the filter isolates the chunk loop
+
+    def loss(qq):
+        return jnp.sum(sedimentation_tendency(qq, rho, Vt, dz, dt=3000.0,
+                                              n_substeps_max=n_max) ** 2)
+    if remove_checkpoint:
+        checkpoint = jax.checkpoint
+        monkeypatch.setattr(jax, "checkpoint", lambda fn, **kwargs: (
+            fn if getattr(fn, "__module__", None) == sedimentation_tendency.__module__
+            else checkpoint(fn, **kwargs)))
+        # Invalidate staging caches so the planted removal reaches nested
+        # jitted kernels, and do not leave their mutated traces cached.
+        jax.clear_caches()
+        request.addfinalizer(jax.clear_caches)
+    rows = pam.loop_census(jax.grad(loss), q + 1.0e-6)
+    n_chunks = -(-n_max // _SED_CHUNK)
+    chunk_loops = [r for r in rows if r["length"] == n_chunks]
+    assert chunk_loops
+    col_bytes = q.size * q.dtype.itemsize
+    measured, bounds = [], []
+    for r in chunk_loops:
+        # carry (q, tendency, surface flux) + chunk index; 8x that without remat
+        measured.append(r["stacked_mib"] * 2**20)
+        bounds.append(n_chunks * (3 * col_bytes + 8))
+
+    print("STORAGE_CONTROL", dict(fixture="Sedimentation / fixture", removed=remove_checkpoint,
+                                  bytes=measured, ceilings=bounds))
+    if remove_checkpoint:
+        assert any(a > b for a, b in zip(measured, bounds)), (measured, bounds)
+    else:
+        assert all(a <= b for a, b in zip(measured, bounds)), (measured, bounds)

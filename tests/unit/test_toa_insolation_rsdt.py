@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     cos_zenith_angle,
     daily_mean_insolation,
 )

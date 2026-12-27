@@ -24,9 +24,12 @@ def _rand(key, shape, amp=1.0):
     return amp * jax.random.normal(jax.random.PRNGKey(key), shape)
 
 
-def _pi_grid():
+def _pi_grid(n_tracers=_NT):
+    # the tracer slots are the standard WATER layout: the config declares
+    # them (moisture always enters the buoyancy; a width mismatch raises)
     cfg = pip.PseudoIncompressibleConfig(
         nx=_NX, ny=_NY, nz=_NZ, Lx=8_000.0, Ly=6_000.0, Lz=3_000.0,
+        n_tracers=n_tracers,
     )
     return pip.make_grid(cfg)
 
@@ -63,7 +66,7 @@ def test_tracer_advection_matches_per_slot():
     # shared scalar-advection operator per slot — no re-derivation).
     for k in range(_NT):
         _, _, _, _, atr_k = pip.tendencies(
-            u, v, w, theta, tracers[..., k:k + 1], g,
+            u, v, w, theta, tracers[..., k:k + 1], _pi_grid(1),
         )
         np.testing.assert_allclose(
             np.asarray(atr[..., k]), np.asarray(atr_k[..., 0]),

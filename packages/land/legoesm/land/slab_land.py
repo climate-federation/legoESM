@@ -59,8 +59,15 @@ from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
     compute_prognostic_lai,
 )
+from legoesm.land.topmodel_runoff import partition_topmodel_runoff
 from legoesm.surface_albedo import land_albedo as compute_land_albedo
-from legoesm.thermo import saturation_mixing_ratio, saturation_mixing_ratio_ice
+from legoesm.thermo import (
+    charged_latent_heat,
+    latent_heat_fusion,
+    saturation_mixing_ratio,
+    saturation_mixing_ratio_ice,
+    surface_latent_heat,
+)
 
 from legoesm import constants
 
@@ -207,10 +214,11 @@ def step_land_with_diagnostics(
     are used as-is, so callers that care must count them from ``converged``.
     """
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
-        return _step_land_canopy(
+        result = _step_land_canopy(
             state, forcing, config, U_min, dt,
             lat=lat, carbon_state=carbon_state, doy=doy,
             land_params=land_params)
+        return _restore_carry_dtypes(state, carbon_state, result)
 
     # Fail-early: a surface_scheme that is neither canopy nor SimpleSEB would
     # otherwise SILENTLY run the bulk SEB path below (matches the
@@ -281,7 +289,6 @@ def step_land_with_diagnostics(
     has_snow = has_existing_snow | has_surviving_fresh_snow
 
     # Phase-appropriate latent heat: sublimation (L_s) over snow, vaporisation (L_v) over bare soil
-    from legoesm.thermo import surface_latent_heat
     L_eff = surface_latent_heat(T_soil, has_snow)
 
     # --- Snow budget (energy-limited melt) ---
@@ -298,7 +305,8 @@ def step_land_with_diagnostics(
     # The melt consumes latent heat of fusion, reducing the energy
     # available for warming the soil slab.
     heat_cap = C_soil * d_soil
-    melt_energy = snow_melt * constants.L_f / dt  # W/m2 consumed by melt  # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
+    # Melt at T_freeze uses L_f(T_freeze) == L_f (W/m²).
+    melt_energy = snow_melt * latent_heat_fusion(constants.T_freeze) / dt
     if not config.two_layer_soil:
         dT_dt = (Q_net - melt_energy) / heat_cap
         T_soil_new = T_soil + dt * dT_dt
@@ -341,7 +349,6 @@ def step_land_with_diagnostics(
     # caller fails LOUDLY rather than silently defaulting to bucket.
     _runoff_scheme = config.runoff_scheme
     if _runoff_scheme == "topmodel":
-        from legoesm.land.topmodel_runoff import partition_topmodel_runoff
         W_new, soil_evap_actual, runoff, _runoff_inf, _runoff_sat = partition_topmodel_runoff(
             W, P_input, soil_evap, dt, W_max,
             K_infiltration, infil_suction_boost, config.topmodel,
@@ -491,6 +498,12 @@ def step_land_with_diagnostics(
         salt_flux=jnp.zeros_like(T_soil),
     )
 
+    result = new_state, response, carbon_state_new, surface_out
+    return _restore_carry_dtypes(state, carbon_state, result)
+
+
+def _restore_carry_dtypes(state, carbon_state, result):
+    new_state, response, carbon_state_new, surface_out = result
     # Carry-dtype stability (mirrors multilayer_land, commit 49e9fa41e): under
     # JAX_ENABLE_X64 float64 forcing / land_params / lat promote the slab
     # updates (T_soil, W_bucket, snow_*, runoff) and the carbon pools to
@@ -646,6 +659,11 @@ def _step_land_canopy(
     LAI_override = _flat(_lai_full) if _lai_full is not None else None
 
     # --- Canopy surface flux closure ---
+    # Under the canopy the ground IS the snowpack where snow lies, so its latent
+    # flux is charged L_s inside the solve; the leaves are charged L_v.  Snow is
+    # a saturated surface: the bucket does not throttle it (beta = 1, as in the
+    # SimpleSEB path).
+    has_snow = snow_flat > 1e-6
     surface_out = compute_two_leaf_canopy_fluxes(
         T_soil_top=T_soil_flat,
         forcing=forcing_flat,
@@ -660,10 +678,11 @@ def _step_land_canopy(
         dt=dt,
         TgC_override=TgC_override,
         LAI_override=LAI_override,
+        w_frac_soil_evap=jnp.where(has_snow, 1.0, w_frac),
+        ground_latent_heat=surface_latent_heat(T_soil_flat, has_snow),
     )
 
     # --- Slab post-flux: snow, bucket, T_soil dT/dt (flattened) ---
-    has_snow = snow_flat > 1e-6
     G_surface = surface_out.G_soil  # canopy-converged ground heat flux
 
     snow_new, snow_age_new, snow_melt = update_snow(
@@ -673,7 +692,8 @@ def _step_land_canopy(
         T_snow_melt=config.T_snow_melt,
         snow_age_activation_K=config.land_albedo.snow_age_activation_K,
     )
-    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
+    # melt at T_freeze, L_f(T_freeze) == L_f
+    melt_energy = snow_melt * latent_heat_fusion(constants.T_freeze) / dt
 
     # Slab energy balance: net energy into soil = G - melt_energy.
     # NOTE: the canopy already accounts for SW/LW/SH/LE in G; melt is the
@@ -683,13 +703,19 @@ def _step_land_canopy(
         T_soil_new = T_soil_flat + dt * Q_net_slab / heat_cap_total
 
     # --- Latent mass partition ---
-    from legoesm.thermo import surface_latent_heat
-    L_eff = surface_latent_heat(T_soil_flat, has_snow)   # the L the surface solve charged
-    evap_rate_demand = surface_out.lhflx / L_eff
+    # Each stream becomes water with the latent heat the solve charged it, as in
+    # multilayer_land: the ground (less the canopy-air condensate) leaves the
+    # pack at L_s over snow, transpiration leaves the bucket at L_v.  Leaf dew
+    # over snow has no canopy store and frosts the pack; the fusion heat it
+    # releases is in ``evap_excess_energy``.
+    L_ground = surface_out.L_soil
+    L_leaf = charged_latent_heat("two_leaf", T_soil_flat)
+    E_ground = surface_out.LE_soil / L_ground - surface_out.condensation
+    E_leaf = surface_out.LE_canopy / L_leaf
 
     snow_after_melt = snow_new
     max_sublim = jnp.maximum(snow_after_melt / dt, 0.0)
-    sublim_demand = jnp.where(has_snow, evap_rate_demand, 0.0)
+    sublim_demand = jnp.where(has_snow, E_ground + jnp.minimum(E_leaf, 0.0), 0.0)
     sublim_actual = jnp.minimum(sublim_demand, max_sublim)
     sublim_actual = jnp.where(sublim_demand < 0.0, sublim_demand, sublim_actual)
     snow_new = jnp.maximum(snow_new - sublim_actual * dt, 0.0)
@@ -697,11 +723,12 @@ def _step_land_canopy(
     precip_rain = _flat(forcing.precip_total) - _flat(forcing.precip_snow)
     melt_rate = snow_melt / dt
 
-    soil_evap_demand = jnp.where(has_snow, 0.0, evap_rate_demand)
+    # Snow-free: one latent heat for every stream (L_ground == L_leaf == L_v).
+    soil_evap_demand = jnp.where(has_snow, jnp.maximum(E_leaf, 0.0),
+                                 surface_out.lhflx / L_leaf)
     P_input = precip_rain + melt_rate
     _runoff_scheme = config.runoff_scheme
     if _runoff_scheme == "topmodel":
-        from legoesm.land.topmodel_runoff import partition_topmodel_runoff
         W_new, soil_evap_actual, runoff, _runoff_inf, _runoff_sat = partition_topmodel_runoff(
             W_flat, P_input, soil_evap_demand, dt, W_max,
             config.K_infiltration, config.infil_suction_boost, config.topmodel,
@@ -718,9 +745,14 @@ def _step_land_canopy(
             f"Unknown land runoff_scheme {_runoff_scheme!r}; "
             "expected one of: 'bucket', 'topmodel'."
         )
-    evap_rate_actual = jnp.where(has_snow, sublim_actual, soil_evap_actual)
-    evap_excess_energy = (evap_rate_demand - evap_rate_actual) * L_eff
-    lhflx_actual = evap_rate_actual * L_eff
+    evap_rate_actual = sublim_actual + soil_evap_actual
+    lhflx_actual = sublim_actual * L_ground + soil_evap_actual * L_leaf
+    # = surface_out.lhflx - lhflx_actual: demand the stores could not meet, plus
+    # the fusion heat of leaf dew that froze onto the pack.
+    evap_excess_energy = (
+        (sublim_demand - sublim_actual) * L_ground
+        + (soil_evap_demand - soil_evap_actual) * L_leaf
+        + jnp.minimum(E_leaf, 0.0) * (L_leaf - L_ground))
 
     if two_layer:
         # G, melt and the unrealised latent energy all enter the top layer in

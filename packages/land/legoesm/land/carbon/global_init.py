@@ -517,7 +517,7 @@ def make_archetype_step_fn(config, land_params, *, dt, soil_frozen_fraction=None
     """
     import jax.numpy as jnp
 
-    from legoesm.land.soil_grid import make_soil_grid
+    from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
     from legoesm.land.carbon_diagnostics import reconstruct_carbon_diagnostics
     from legoesm.land.multilayer_land import step_multilayer_land_with_diagnostics
 
@@ -528,10 +528,9 @@ def make_archetype_step_fn(config, land_params, *, dt, soil_frozen_fraction=None
     lat_g = jnp.zeros(ncol_g)
     grid = make_soil_grid(config.soil_grid)
     # Root-density weights matching step_multilayer_land's per-column form
-    # (exp(-z/root_depth), normalised), so the reconstructed beta_soil sees
-    # exactly the model's root profile.
-    root_frac_g = jnp.exp(-grid.z_node[None, :] / land_params.root_depth[:, None])
-    root_frac_g = root_frac_g / jnp.sum(root_frac_g, axis=-1, keepdims=True)
+    # (layer-integrated exp(-z/root_depth), normalised), so the reconstructed
+    # beta_soil sees exactly the model's root profile.
+    root_frac_g = exponential_root_fraction(grid.z_interface, land_params.root_depth)
     theta_wp_g = land_params.theta_wp
     theta_fc_g = land_params.theta_fc
     beta_min = config.beta_min

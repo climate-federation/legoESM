@@ -23,6 +23,11 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 
+from legoesm.core.precision import PrecisionPolicy, set_policy  # noqa: E402
+
+# Oracle comparisons require the policy as well as x64-enabled storage.
+set_policy(PrecisionPolicy.fp64())
+
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402

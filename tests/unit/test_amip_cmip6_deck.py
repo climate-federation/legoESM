@@ -485,6 +485,25 @@ class TestDeckAerosolFile:
                           "--dry-run"]) == 2
         assert "aerosol" in capsys.readouterr().out
 
+    def test_bare_deck_is_latlon_with_ccn_off(self, tmp_path, monkeypatch,
+                                              capsys):
+        """#2782 (user decisions 2026-12-05): the bare deck runs lat-lon with
+        aerosol-CCN off, and the forwarded command names both choices."""
+        import scripts.run.run_amip_smoke_deck as deck
+        TestDeckChecker._make_deck(None, tmp_path, with_interannual_o3=False,
+                                   with_clim_o3=True)
+        monkeypatch.setattr(deck, "_PRODUCTION_AEROSOL_FILE",
+                            str(tmp_path / "aerosol_amip_clim.nc"))
+        rc = deck.main(["--forcing-dir", str(tmp_path),
+                        "--start-year", "1979", "--end-year", "1980",
+                        "--ic", "default", "--days", "1", "--dry-run"])
+        out = capsys.readouterr().out
+        assert rc in (0, None), out
+        block = out.split("[deck] Command:", 1)[1]
+        toks = [t.strip() for t in block.split("\\\n")]
+        assert toks[toks.index("--grid-type") + 1] == "latlon"
+        assert "--no-aerosol-ccn" in toks and "--aerosol-ccn" not in toks
+
     def test_aerosol_path_must_be_a_file(self, tmp_path):
         """An empty --aerosol-file (Path("") is the existing current
         directory) or a directory is reported missing."""

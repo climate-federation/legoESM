@@ -329,8 +329,12 @@ def test_sam_rejects_fields_without_gsam_counterpart(field, value):
 # --- RULE 5: gSAM satadj smooth switches, one class at a time (others hard) ---
 # Default departure from the gSAM oracle over the fixture: (max|dT| [K], max|dq_c| [kg/kg]).
 _GSAM_DEFAULT_GAP = {
-    "excess_sharpness": (0.0010472030201071902, 4.20656554226504e-07),
-    "qc_floor_sharpness": (3.0516852007167472e-05, 1.2258476687345997e-08),
+    # one-sided C1 excess and floor since 2026-12-16 (no condensation at or
+    # below saturation; softplus gave 0.0010472 K / 4.2066e-7 and 3.0517e-5 K /
+    # 1.2258e-8): re-measured, job 11785159.  The floor's input is either 0 or
+    # above its 1e-4 K band on this fixture, so its gap is round-off.
+    "excess_sharpness": (0.00022749384135067885, 9.138321182508872e-08),
+    "qc_floor_sharpness": (5.684341886080802e-14, 2.2876665839444144e-17),
     "p_min_width_pa": (0.00023259943355924406, 9.343410433085435e-08),
 }
 
@@ -347,15 +351,17 @@ def test_gsam_satadj_default_gap_is_pinned(field):
 
 
 def _kink_cell(field):
-    """A cell on the field's hard switch: exactly saturated (excess) or a
-    1% supersaturated cell at p = 5000 Pa (pressure gate).  The cloud-water
-    floor binds only where the excess switch does, so its cell is the saturated
-    one; the floor alone is tested just above saturation (next test)."""
+    """A cell inside the field's smoothing band: supersaturated by 0.2/s of
+    q_sat (excess; at exactly S = 1 the one-sided C1 form's slope is 0, and its
+    curvature jumps there, so the band interior is where a non-zero derivative
+    through the switch is checked) or a 1% supersaturated cell at
+    p = 5000 Pa (pressure gate).  With every field smooth, the same cell puts
+    the floor's input T1 - T_l inside its 1/s band too (t ~ 0.36)."""
     from legoesm.thermo import saturation_specific_humidity
     gate = field == "p_min_width_pa"
     p = 5000.0 if gate else 8.0e4
     T = jnp.float64(230.0 if gate else 280.0)
-    s = 1.01 if gate else 1.0
+    s = 1.01 if gate else 1.0 + 0.2 / GSAM_DEFAULT["excess_sharpness"]
     q_v = s * saturation_specific_humidity(T, jnp.float64(p))
     return T, q_v * 1e3, jnp.float64(0.0), jnp.float64(p)
 
@@ -372,13 +378,17 @@ def test_gsam_satadj_default_gradients(field):
         Tn, qvn, qcn = saturation_adjustment_gsam(T, qv_gkg * 1e-3, qc_gkg * 1e-3, p, **kw)
         return jnp.stack([Tn - T, qcn * 1e3])
 
-    check_grads(fn, (T, qv_gkg, p), order=2, modes=("rev",), eps=1e-4, atol=1e-6, rtol=1e-3)
+    eps = 1e-4 if field == "p_min_width_pa" else 1e-6   # stay inside the 0.2/s band
+    check_grads(fn, (T, qv_gkg, p), order=2, modes=("rev",), eps=eps, atol=1e-6, rtol=1e-3)
+    dqc_dqv = jax.grad(lambda q: fn(T, q, p)[1])(qv_gkg)
+    assert bool(jnp.isfinite(dqc_dqv)) and float(dqc_dqv) > 0.0   # non-zero through the switch
 
 
 def test_gsam_satadj_floor_alone_scales_the_gradient_just_above_saturation():
     """Hard excess, smooth floor: just above saturation the condensation
-    increment x = T1 - T_l is ~1/s, where the smooth floor's slope is
-    sigmoid(s x) < 1 and the hard floor's is 1.  Fails if the floor is hard."""
+    increment x = T1 - T_l is below 1/s, where the smooth floor's slope is
+    t (4 - 3 t), t = s x < 1, and the hard floor's is 1.  Fails if the floor
+    is hard."""
     from legoesm.thermo import saturation_specific_humidity
     s = GSAM_DEFAULT["qc_floor_sharpness"]
     T, p, q_c = jnp.float64(290.0), jnp.float64(9.0e4), jnp.float64(0.0)
@@ -392,8 +402,10 @@ def test_gsam_satadj_floor_alone_scales_the_gradient_just_above_saturation():
     x = q_c_new(q_v, math.inf) * fac
     g_hard = jax.grad(q_c_new)(q_v, math.inf)
     g_smooth = jax.grad(q_c_new)(q_v, s)
-    assert float(g_smooth) == pytest.approx(float(jax.nn.sigmoid(s * x) * g_hard), rel=1e-6)
-    assert float(g_smooth) < 0.6 * float(g_hard)
+    t = float(s * x)
+    assert 0.0 < t < 1.0
+    assert float(g_smooth) == pytest.approx(t * (4.0 - 3.0 * t) * float(g_hard), rel=1e-6)
+    assert float(g_smooth) < 0.99 * float(g_hard)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])

@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from legoesm.core.numerics_mode import current_numerics
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.ocean import bulk_flux_omip as bulk
 
@@ -1154,10 +1155,11 @@ def test_run_c4_resume_matches_straight_bitwise_on_real_carry_schema(
     )
     compile_hlo = []
     validated_clocks = []
+    core_window = {"from": "the pre-scope load"}
 
     class FakeInputs:
-        def __init__(self, *_args, **_kwargs):
-            pass
+        def __init__(self, _root, _n_steps, _template, _card, mapped_core):
+            assert mapped_core is core_window
 
         def record(self, kt):
             scalar = jnp.asarray(float(kt), dtype=jnp.float64)
@@ -1198,6 +1200,10 @@ def test_run_c4_resume_matches_straight_bitwise_on_real_carry_schema(
         runner.year_metrics, "calendar_month_day_ranges", lambda: copy.deepcopy(windows)
     )
     monkeypatch.setattr(runner, "resolved_c4_controls", lambda _root: controls)
+    monkeypatch.setattr(runner, "coupled_core_manifest", lambda root: root / "manifest")
+    monkeypatch.setattr(
+        runner.year_driver, "load_core_window_for_steps", lambda *_args: core_window
+    )
     monkeypatch.setattr(
         runner.c_ladder_scorer,
         "_c2_cold_start",
@@ -1313,3 +1319,48 @@ def test_advance_pairs_validates_each_carried_sponge_clock(
     )
     assert int(np.asarray(advanced.kt)) == 3
     assert validated == [((1, 2), 1)]
+
+
+def test_run_c4_regrids_core_before_the_math_scope(monkeypatch, tmp_path: Path) -> None:
+    reference = _reference(tmp_path / "reference")
+    core_window = {"from": "the pre-scope load"}
+    loads = []
+    runs = []
+
+    def load(root, manifest, n_steps):
+        loads.append((root, manifest, n_steps, current_numerics()))
+        return core_window
+
+    def run(root, output_dir, **kwargs):
+        runs.append((root, kwargs, current_numerics()))
+        return {"status": "stub"}
+
+    monkeypatch.setattr(runner, "resolved_c4_controls", lambda _root: {"rn_Dt": 10800.0})
+    monkeypatch.setattr(runner, "coupled_core_manifest", lambda root: root / "manifest")
+    monkeypatch.setattr(runner.year_driver, "load_core_window_for_steps", load)
+    monkeypatch.setattr(runner, "_run_c4", run)
+    assert runner.run_c4(
+        reference, tmp_path / "out", math_mode="nemo-fast", profile_only=True, pair_limit=1
+    ) == {"status": "stub"}
+    root = reference.resolve()
+    assert loads == [(root, root / "manifest", 2, None)]
+    assert len(runs) == 1
+    assert runs[0][0] == root and runs[0][2] == "nemo_fast"
+    assert runs[0][1]["mapped_core"] is core_window
+    assert runs[0][1]["n_steps"] == 2
+
+
+def test_c4_input_reader_keeps_the_given_core_window(monkeypatch, tmp_path: Path) -> None:
+    def no_load(*_args):
+        raise AssertionError("the reader must not regrid CORE itself")
+
+    monkeypatch.setattr(runner.year_driver, "load_core_window_for_steps", no_load)
+    monkeypatch.setattr(runner.year_driver, "_load_monthly_12", lambda *_args: None)
+    mask = SimpleNamespace(data=np.ones((2, 3)))
+    card = SimpleNamespace(ocean=SimpleNamespace(recipe=SimpleNamespace(
+        initial_state=SimpleNamespace(land_mask=mask),
+        z_coord=SimpleNamespace(is_active=np.ones((2, 2, 3))),
+    )))
+    core_window = {"from": "the pre-scope load"}
+    inputs = runner.C4InputReader(tmp_path, 2, object(), card, core_window)
+    assert inputs.mapped_core is core_window

@@ -56,7 +56,7 @@ def forcing_at(k):
 
 
 def run(snow_scheme, days=DAYS):
-    cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(),
+    cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False),
                                snow_scheme=snow_scheme, snow_albedo_feedback=True)
     # Freeze/thaw off for BOTH schemes: the layered pack refuses it, and the
     # bulk-vs-layered comparison must differ in the snowpack only.

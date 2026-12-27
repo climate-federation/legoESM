@@ -67,7 +67,7 @@ from legoesm.ocean.fidelity.nemo_state_bridge import (  # noqa: E402
     bridge_nemo_to_legoesm_topo,
 )
 from legoesm.ocean.eos import nemo_bn2_live_ladders  # noqa: E402
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG  # noqa: E402
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG  # noqa: E402
 
 
 def _read_dims(run_dir: str) -> tuple[int, int, int]:

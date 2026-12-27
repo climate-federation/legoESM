@@ -27,6 +27,8 @@ from legoesm.atmosphere.physics.microphysics.output import (
 )
 from legoesm.thermo import saturation_specific_humidity
 
+jax.config.update("jax_enable_x64", True)
+
 
 def _sq_prev(T, q_v, p_half, moisten=0.0):
     """Sundqvist gscond carry: the previous step's state, with q_v lower by

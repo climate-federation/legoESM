@@ -14,8 +14,11 @@ from legoesm.core.operators_fv_latlon_3d import fv_flux_divergence_latlon_3d
 from legoesm.core.profile_metrics import safe_sqrt
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.gaussian import sh_synthesis_3d, vordiv_from_uv_3d
+from legoesm.grids.voronoi import reconstruct_cell_velocity
 
 from legoesm import constants
+from legoesm.thermo import inverse_poisson_power, poisson_power
+from legoesm.thermo import virtual_temperature as _thermo_virtual_temperature
 
 # ---------------------------------------------------------------------------
 # AD-safe arithmetic helpers
@@ -79,7 +82,85 @@ def safe_divide(
 # Height / thickness from hydrostatic balance
 # ---------------------------------------------------------------------------
 
-def compute_heights_from_sigma(T, p_half, q_v=None):
+HEIGHT_FORMS = ("pressure_thickness", "cam_fv")
+
+
+def validate_height_form(form):
+    """Raise on an unknown hydrostatic height form; return it otherwise."""
+    if form not in HEIGHT_FORMS:
+        raise ValueError(
+            f"height form must be one of {HEIGHT_FORMS}; got {form!r}")
+    return form
+
+
+def require_height_form(form, model_type, scheme=None, audited=None):
+    """Factory-entry check of a height form: known, on a wired lane, and (when
+    ``audited`` is given) with a scheme whose host was audited for it."""
+    if validate_height_form(form) == "pressure_thickness":
+        return form
+    if model_type != "mpas":
+        raise ValueError(
+            f"height_form={form!r} is wired on the MPAS lane only; "
+            f"got model_type={model_type!r}.")
+    if audited is not None and scheme not in audited:
+        raise ValueError(
+            f"height_form={form!r} is audited for {audited} only; got "
+            f"scheme={scheme!r}.")
+    return form
+
+
+def require_positive_top_pressure(sigma_coord):
+    """Refuse a vertical coordinate whose top interface sits at 0 Pa (the
+    ``cam_fv`` heights take its log).  A closed-over coordinate is evaluated at
+    compile time, so the refusal also fires inside ``jit``; one passed in as a
+    traced argument cannot be inspected and passes (``validate_strict``
+    restricts production to the CAM L32 table)."""
+    with jax.ensure_compile_time_eval():
+        top = sigma_coord.pressure_at_half(jnp.asarray(constants.p_ref))[..., 0]
+    if isinstance(top, jax.core.Tracer):
+        return
+    if not float(top) > 0.0:
+        raise ValueError(
+            "height_form='cam_fv' needs a positive top interface pressure; this "
+            f"vertical coordinate's top is {float(top)} Pa.")
+
+
+def cam_fv_heights(T, p_half, q_v=None):
+    """Heights as CAM's finite-volume ``geopotential_t`` builds them.
+
+    CAM ``geopotential.F90::geopotential_t``, ``dycore_is('LR')`` branch:
+    ``hkl = ln(pint(k+1)) - ln(pint(k))``, ``hkk = 1 - pint(k)*hkl/pdel(k)``,
+    ``zi(k) = zi(k+1) + (R/g)*Tv*hkl``, ``zm(k) = zi(k+1) + (R/g)*Tv*hkk``.
+    The interface heights are the exact hypsometric integral of an isothermal
+    layer and ``zm`` is its pressure-weighted mean height, where the default
+    form uses ``dp/p_mid`` and the midpoint of the two interfaces.
+
+    Arrays are TOA-first; ``p_half`` must be positive at the model top (the
+    log of a 0 Pa top interface is undefined; no floor is applied here).
+    Returns ``(z_full, z_half)`` [m] above the local surface.
+    """
+    T_eff = T if q_v is None else virtual_temperature(T, q_v)
+    rog_tv = constants.R_d * T_eff / constants.g
+    hkl = jnp.log(p_half[:, 1:]) - jnp.log(p_half[:, :-1])
+    hkk = 1.0 - p_half[:, :-1] * hkl / (p_half[:, 1:] - p_half[:, :-1])
+    z_half = jnp.pad(
+        jnp.cumsum((rog_tv * hkl)[:, ::-1], axis=1)[:, ::-1], ((0, 0), (0, 1)))
+    return z_half[:, 1:] + rog_tv * hkk, z_half
+
+
+def layer_mass_density(p_half, z_half):
+    """Density whose product with the layer depth is the layer mass ``dp/g``.
+
+    CAM's CLUBB host uses it (``clubb_intr.F90``: ``rho_ds_zt = pdel/(g*dz)``).
+    On ``cam_fv`` depths the equation-of-state density misses the layer mass
+    by 0.2 % in the troposphere and 5 % in the top layer (measured on the
+    production L32 columns); on the default depths the two agree.
+    """
+    return ((p_half[:, 1:] - p_half[:, :-1])
+            / (constants.g * (z_half[:, :-1] - z_half[:, 1:])))
+
+
+def compute_heights_from_sigma(T, p_half, q_v=None, form="pressure_thickness"):
     """Approximate full- and half-level heights from hydrostatic balance.
 
     Parameters
@@ -95,6 +176,10 @@ def compute_heights_from_sigma(T, p_half, q_v=None):
         tropical moist columns.  Default ``None`` keeps the legacy
         dry-T behaviour for callers that don't have q_v handy.
         Audit cycle iter-35 finding F2.
+    form : str
+        ``"pressure_thickness"`` (default): ``dz = R_d*T_v*dp/(g*p_mid)``,
+        full levels midway between their interfaces (CAM's spectral-element
+        / Eulerian form).  ``"cam_fv"``: :func:`cam_fv_heights`.
 
     Returns
     -------
@@ -103,6 +188,8 @@ def compute_heights_from_sigma(T, p_half, q_v=None):
     z_half : array (ncol, nlev+1)
         Height at half levels [m] (surface = 0).
     """
+    if validate_height_form(form) == "cam_fv":
+        return cam_fv_heights(T, p_half, q_v)
     return heights_from_layer_dz(compute_layer_dz(T, p_half, q_v))
 
 
@@ -124,6 +211,20 @@ def heights_from_layer_dz(dz):
     z_half = jnp.pad(z_half_inner, ((0, 0), (0, 1)))
     z_full = 0.5 * (z_half[:, :-1] + z_half[:, 1:])
     return z_full, z_half
+
+
+def hydrostatic_geopotential(T, q_v, p_half):
+    """Surface-relative hydrostatic geopotential, surface-last.
+
+    geo_half[:, nlev] = 0; layer increments R_d*Tv*ln(p_lo/p_hi) are summed
+    from the surface upward; geo_full is the half-level midpoint.
+    """
+    geo_half = jnp.zeros_like(p_half)
+    Tv = virtual_temperature(T, q_v)
+    dphi = constants.R_d * Tv * jnp.log(p_half[:, 1:] / p_half[:, :-1])
+    geo_half = geo_half.at[:, :-1].set(jnp.cumsum(dphi[:, ::-1], axis=1)[:, ::-1])
+    geo_full = 0.5 * (geo_half[:, :-1] + geo_half[:, 1:])
+    return geo_full, geo_half
 
 
 def compute_layer_dz(T, p_half, q_v=None):
@@ -252,31 +353,10 @@ def compute_rho(T, p_full, q_v=None):
 
 
 def virtual_temperature(T, q_v):
-    """Compute virtual temperature ``T_v = T · (1 + (R_v/R_d - 1) · q_v)``.
-
-    With ``constants.epsilon = R_d / R_v ≈ 0.622``, the virtual-T
-    coefficient is ``1/ε - 1 ≈ 0.6078`` — the codebase historically
-    used a rounded ``0.61`` literal in turbulence/PBL helpers, drifting
-    by ~0.16 % from the canonical value.  This helper produces a
-    consistent, derivation-correct ``T_v`` (audit cycle 1: turbulence
-    static analysis B1).
-
-    Parameters
-    ----------
-    T : array
-        Air temperature [K].
-    q_v : array
-        Water-vapor mixing ratio [kg/kg].  The codebase uses ``q_v``
-        and the saturation mixing ratio interchangeably (~1 % drift
-        for typical tropospheric humidities; see ``thermo.py``).
-
-    Returns
-    -------
-    array
-        Virtual temperature [K], same shape as ``T``.
-    """
-    coeff = 1.0 / constants.epsilon - 1.0           # ≈ 0.6078
-    return T * (1.0 + coeff * q_v)
+    """``T_v = T (1 + (1/eps - 1) q_v)``: delegates to the canonical
+    :func:`legoesm.thermo.virtual_temperature` (bit for bit); kept as a
+    wrapper so the ``q_v=`` keyword of existing callers still works."""
+    return _thermo_virtual_temperature(T, q_v)
 
 
 def ke_dissipation_heating(u, v, du_dt, dv_dt, dt):
@@ -295,6 +375,19 @@ def ke_dissipation_heating(u, v, du_dt, dv_dt, dt):
     """
     return -(du_dt * (u + 0.5 * dt * du_dt)
              + dv_dt * (v + 0.5 * dt * dv_dt)) / constants.c_pd
+
+
+def mpas_midpoint_work_heating(u_edge, du_cell, dv_cell, du_edge, mesh, dt):
+    """Heat [K/s] balancing mass-adjoint MPAS momentum work, positive warming.
+
+    ``du_edge`` must be the mass-weighted cell-vector projection of the supplied
+    cell tendencies, with any halo exchanges completed before this call. The
+    area/layer-mass integral of this source-cell allocation exactly cancels
+    finite-step native TRiSK KE work. Local native KE storage also includes a
+    horizontal energy transfer; cell-by-cell cancellation is not implied.
+    """
+    um, vm = reconstruct_cell_velocity(u_edge + 0.5 * dt * du_edge, mesh)
+    return -(um * du_cell + vm * dv_cell) / constants.c_pd
 
 
 def column_energy_fixer_heating(residual, layer_mass, weight):
@@ -367,7 +460,6 @@ def exner_function(p):
     array
         Exner function [-], same shape as ``p``.
     """
-    poisson_exponent = constants.kappa
     # AD-safe pressure floor: Π = (p/p₀)^κ with κ≈0.286<1 has
     # dΠ/dp ∝ p^(κ−1) → ∞ as p→0, so the REVERSE-mode gradient blows up
     # (NaN/Inf) at a p=0 top half-level — even though the forward value
@@ -379,7 +471,7 @@ def exner_function(p):
     # below the 1 Pa floor — times the finite (1 Pa)^(κ−1) — yields a
     # finite (0) gradient there instead of ∞. coeff-ok: 1 Pa AD floor.
     p_safe = jnp.clip(p, 1.0, None)
-    return (p_safe / constants.p_ref) ** poisson_exponent
+    return poisson_power(p_safe / constants.p_ref)
 
 
 def exner_to_pressure(exner):
@@ -401,8 +493,7 @@ def exner_to_pressure(exner):
     array
         Pressure [Pa], same shape as ``exner``.
     """
-    inverse_poisson_exponent = 1.0 / constants.kappa
-    return constants.p_ref * exner ** inverse_poisson_exponent
+    return constants.p_ref * inverse_poisson_power(exner)
 
 
 def surface_buoyancy_flux(wtheta_s, wq_s, theta):
@@ -413,6 +504,13 @@ def surface_buoyancy_flux(wtheta_s, wq_s, theta):
     positive upward, ``theta`` the lowest-level potential temperature [K].
     """
     return wtheta_s + (1.0 / constants.epsilon - 1.0) * theta * wq_s
+
+
+def scaled_buoyancy(anomaly, theta, *, gravity=None, prefactor=None):
+    """Compute (prefactor × g) × anomaly / θ in the scheme's evaluation order."""
+    g = constants.g if gravity is None else gravity
+    scale = g if prefactor is None else prefactor * g
+    return scale * anomaly / theta
 
 
 def buoyancy_coefficient(theta, *, gravity=None):
@@ -466,7 +564,7 @@ def brunt_vaisala_n_squared_from_gradient(theta, dtheta_dz):
     array
         ``N²`` [s⁻²], same shape.
     """
-    return constants.g * dtheta_dz / theta
+    return scaled_buoyancy(dtheta_dz, theta)
 
 
 # --- Deardorff (1980) stable-layer SGS length limit -------------------------
@@ -646,6 +744,7 @@ def mixing_length(z, l_mix_max, z_floor=1.0):
 
 def louis_stability_functions(
     Ri, l_mix, dz, b, c, d, blend_sharpness, b_heat=None, z_full_pair=None,
+    *, operation_order="default", ri_abs=None, power=jnp.power,
 ):
     """Louis Richardson-number stability functions, smoothly blended.
 
@@ -721,6 +820,12 @@ def louis_stability_functions(
         ``(z_k, z_k+1)``: full-level heights above the surface [m] of the
         layers above and below each interface, both > 0 (oracle geometry);
         ``None`` selects the legacy geometry.
+    operation_order : {"default", "icon_vdiff"}
+        ICON VDIFF evaluates the unstable factor alone and applies its own
+        Ri-sign selection. It multiplies by the reciprocal of the denominator.
+    ri_abs, power
+        Optional smoothed absolute Richardson number and real power operation
+        for the ICON VDIFF evaluation.
 
     Returns
     -------
@@ -731,18 +836,23 @@ def louis_stability_functions(
         b_heat = b
 
     # Unstable branch — denominator shared between momentum and heat.
-    Ri_neg = jnp.minimum(Ri, 0.0)
-    sqrt_abs_ri = safe_sqrt(jnp.abs(Ri_neg))  # ICON SQRT(ABS(zri)); finite AD at 0
     if z_full_pair is None:
         geom = 1.0 / (dz ** 2 + 1e-10)  # legacy (YSU) geometry, see docstring
     else:
         # ICON mo_turb_vdiff_diag.f90:523-525 (pghf(jk) = z_k, pghf(jk+1) = z_k+1)
         z_full_upper, z_full_lower = z_full_pair
-        geom = jnp.sqrt(
-            (((z_full_upper / z_full_lower) ** (1.0 / 3.0) - 1.0)
-             / (z_full_upper - z_full_lower)) ** 3
-            / z_full_lower
-        )
+        height_gradient = ((power(z_full_upper / z_full_lower, 1.0 / 3.0) - 1.0)
+                           / (z_full_upper - z_full_lower))
+        if operation_order == "icon_vdiff":
+            # mo_turb_vdiff_diag.f90:511–522. Ri is multiplied before division
+            # and the square root. The caller selects this factor for Ri < 0.
+            magnitude = jnp.abs(Ri) if ri_abs is None else ri_abs
+            geom = safe_sqrt(magnitude * height_gradient**3 / z_full_lower)
+            reciprocal = 1.0 / (1.0 + (3.0 * b * c) * (l_mix * l_mix) * geom)
+            return 1.0 - (2.0 * b) * Ri * reciprocal, 1.0 - (3.0 * b) * Ri * reciprocal
+        geom = jnp.sqrt(height_gradient**3 / z_full_lower)
+    Ri_neg = jnp.minimum(Ri, 0.0)
+    sqrt_abs_ri = safe_sqrt(jnp.abs(Ri_neg))  # ICON SQRT(ABS(zri)); finite AD at 0
     denom_unstable = 1.0 + 3.0 * b * c * l_mix ** 2 * sqrt_abs_ri * geom
     f_unstable_m = 1.0 - 2.0 * b * Ri_neg / denom_unstable
     f_unstable_h = 1.0 - 2.0 * b_heat * Ri_neg / denom_unstable

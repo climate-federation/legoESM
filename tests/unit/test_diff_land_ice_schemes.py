@@ -31,16 +31,14 @@ kills a branch must fail, not pass.
 
 from __future__ import annotations
 
-import os
-
-os.environ.setdefault("JAX_ENABLE_X64", "1")
-
 import numpy as np
 import jax
 import jax.numpy as jnp
 import pytest
 
 from legoesm import constants
+
+jax.config.update("jax_enable_x64", True)
 
 
 def assert_gradient_ok(g, name="", min_nonzero_frac=0.5, require_structure=True):

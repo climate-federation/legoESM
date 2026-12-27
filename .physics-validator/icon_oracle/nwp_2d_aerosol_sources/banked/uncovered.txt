@@ -1,0 +1,120 @@
+== aerosol_dust_aod_source (mo_aerosol_sources.f90:85): 0 of 16 executable lines not executed; 0 of 2 branch outcomes never taken
+== calc_aerosol_dust_correta_fecan1998 (mo_aerosol_sources.f90:156): 0 of 5 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_aerosol_dust_corrz0_raupach1993 (mo_aerosol_sources.f90:186): 0 of 4 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_aerosol_dust_ustart_shaolu2000 (mo_aerosol_sources.f90:210): 0 of 3 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_aerosol_dust_mflux_kok2014 (mo_aerosol_sources.f90:241): 0 of 7 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_dust_aod (mo_aerosol_sources.f90:292): 0 of 4 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_wgrav (mo_aerosol_sources.f90:315): 0 of 3 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_hsnow_fac (mo_aerosol_sources.f90:341): 0 of 4 executable lines not executed; 0 of 0 branch outcomes never taken
+== aerosol_ssa_aod_source (mo_aerosol_sources.f90:359): 0 of 4 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_ssa_sst_weighting (mo_aerosol_sources.f90:391): 0 of 3 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_ssa_aod (mo_aerosol_sources.f90:415): 0 of 5 executable lines not executed; 0 of 0 branch outcomes never taken
+== get_time_weights (mo_aerosol_sources.f90:524): 0 of 19 executable lines not executed; 0 of 6 branch outcomes never taken
+== calc_regression (mo_aerosol_sources.f90:565): 0 of 6 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_anthro_aod (mo_aerosol_sources.f90:619): 0 of 3 executable lines not executed; 0 of 0 branch outcomes never taken
+== calc_so4_nucleation (mo_aerosol_sources.f90:636): 0 of 15 executable lines not executed; 4 of 18 branch outcomes never taken
+  BRANCH 636#1: taken 0 |  SUBROUTINE calc_so4_nucleation(istart, iend, nproma, kstart, kend, temp, relhum, cosmu0, aod_so4)
+  BRANCH 636#3: taken 0 |  SUBROUTINE calc_so4_nucleation(istart, iend, nproma, kstart, kend, temp, relhum, cosmu0, aod_so4)
+  BRANCH 636#5: taken 0 |  SUBROUTINE calc_so4_nucleation(istart, iend, nproma, kstart, kend, temp, relhum, cosmu0, aod_so4)
+  BRANCH 636#7: taken 0 |  SUBROUTINE calc_so4_nucleation(istart, iend, nproma, kstart, kend, temp, relhum, cosmu0, aod_so4)
+== calc_ccrit (mo_aerosol_sources.f90:689): 0 of 3 executable lines not executed; 0 of 0 branch outcomes never taken
+== init_aerosol_dust_aod_source (mo_aerosol_sources_types.f90:72): 2 of 23 executable lines not executed; 16 of 38 branch outcomes never taken
+  LINE   107: not executed |        CALL finish(TRIM(routine),'this_source%f_clay already allocated.')
+  LINE   113: not executed |        CALL finish(TRIM(routine),'this_source%f_clay already allocated.')
+  BRANCH 104#1: taken 0 |      IF(.NOT. ALLOCATED(this_source%f_bare)) THEN
+  BRANCH 105#1: taken 0 |        ALLOCATE(this_source%f_bare(nlu_classes) )
+  BRANCH 105#2: taken 0 (fallthrough) |        ALLOCATE(this_source%f_bare(nlu_classes) )
+  BRANCH 105#4: taken 0 (fallthrough) |        ALLOCATE(this_source%f_bare(nlu_classes) )
+  BRANCH 105#6: taken 0 (fallthrough) |        ALLOCATE(this_source%f_bare(nlu_classes) )
+  BRANCH 105#8: taken 0 (fallthrough) |        ALLOCATE(this_source%f_bare(nlu_classes) )
+  BRANCH 105#10: taken 0 (fallthrough) |        ALLOCATE(this_source%f_bare(nlu_classes) )
+  BRANCH 105#12: taken 0 (fallthrough) |        ALLOCATE(this_source%f_bare(nlu_classes) )
+  BRANCH 110#1: taken 0 |      IF(.NOT. ALLOCATED(this_source%f_clay)) THEN
+  BRANCH 111#1: taken 0 |        ALLOCATE(this_source%f_clay(soiltype_sidx:soiltype_eidx) )
+  BRANCH 111#2: taken 0 (fallthrough) |        ALLOCATE(this_source%f_clay(soiltype_sidx:soiltype_eidx) )
+  BRANCH 111#4: taken 0 (fallthrough) |        ALLOCATE(this_source%f_clay(soiltype_sidx:soiltype_eidx) )
+  BRANCH 111#6: taken 0 (fallthrough) |        ALLOCATE(this_source%f_clay(soiltype_sidx:soiltype_eidx) )
+  BRANCH 111#8: taken 0 (fallthrough) |        ALLOCATE(this_source%f_clay(soiltype_sidx:soiltype_eidx) )
+  BRANCH 111#10: taken 0 (fallthrough) |        ALLOCATE(this_source%f_clay(soiltype_sidx:soiltype_eidx) )
+  BRANCH 111#12: taken 0 (fallthrough) |        ALLOCATE(this_source%f_clay(soiltype_sidx:soiltype_eidx) )
+== prog_aerosol_2D_anthro (mo_aerosol_util.f90:387): 0 of 66 executable lines not executed; 24 of 71 branch outcomes never taken
+  BRANCH 389#1: taken 0 |    &                                dtime, exner, temp, qv, cosmu0, &
+  BRANCH 389#3: taken 0 |    &                                dtime, exner, temp, qv, cosmu0, &
+  BRANCH 389#5: taken 0 |    &                                dtime, exner, temp, qv, cosmu0, &
+  BRANCH 390#1: taken 0 |    &                                rr_gsp, sr_gsp, rr_con, sr_con, &
+  BRANCH 390#3: taken 0 |    &                                rr_gsp, sr_gsp, rr_con, sr_con, &
+  BRANCH 390#5: taken 0 |    &                                rr_gsp, sr_gsp, rr_con, sr_con, &
+  BRANCH 390#7: taken 0 |    &                                rr_gsp, sr_gsp, rr_con, sr_con, &
+  BRANCH 391#1: taken 0 |    &                                aercl_or, aercl_bc, aercl_su, &
+  BRANCH 391#3: taken 0 |    &                                aercl_or, aercl_bc, aercl_su, &
+  BRANCH 392#1: taken 0 |    &                                emi_bc,  emi_oc, emi_so2, emi_nh3, emi_nox, &
+  BRANCH 392#3: taken 0 |    &                                emi_bc,  emi_oc, emi_so2, emi_nh3, emi_nox, &
+  BRANCH 392#5: taken 0 |    &                                emi_bc,  emi_oc, emi_so2, emi_nh3, emi_nox, &
+  BRANCH 392#7: taken 0 |    &                                emi_bc,  emi_oc, emi_so2, emi_nh3, emi_nox, &
+  BRANCH 392#9: taken 0 |    &                                emi_bc,  emi_oc, emi_so2, emi_nh3, emi_nox, &
+  BRANCH 393#1: taken 0 |    &                                bcfire, ocfire, so2fire, &
+  BRANCH 393#3: taken 0 |    &                                bcfire, ocfire, so2fire, &
+  BRANCH 393#5: taken 0 |    &                                bcfire, ocfire, so2fire, &
+  BRANCH 394#1: taken 0 |    &                                bcfire_clim, ocfire_clim, so2fire_clim, &
+  BRANCH 394#3: taken 0 |    &                                bcfire_clim, ocfire_clim, so2fire_clim, &
+  BRANCH 394#5: taken 0 |    &                                bcfire_clim, ocfire_clim, so2fire_clim, &
+  BRANCH 394#7: taken 0 |    &                                bcfire_clim, ocfire_clim, so2fire_clim, &
+  BRANCH 395#1: taken 0 |    &                                llsm, aerosol)
+  BRANCH 395#3: taken 0 |    &                                llsm, aerosol)
+  BRANCH 395#5: taken 0 |    &                                llsm, aerosol)
+== prog_aerosol_2D_dust (mo_aerosol_util.f90:549): 0 of 29 executable lines not executed; 19 of 50 branch outcomes never taken
+  BRANCH 550#1: taken 0 |    &                             dtime, u, v, rho, rr_gsp, sr_gsp, rr_con, sr_con, aercl_du, &
+  BRANCH 550#3: taken 0 |    &                             dtime, u, v, rho, rr_gsp, sr_gsp, rr_con, sr_con, aercl_du, &
+  BRANCH 550#5: taken 0 |    &                             dtime, u, v, rho, rr_gsp, sr_gsp, rr_con, sr_con, aercl_du, &
+  BRANCH 550#7: taken 0 |    &                             dtime, u, v, rho, rr_gsp, sr_gsp, rr_con, sr_con, aercl_du, &
+  BRANCH 550#9: taken 0 |    &                             dtime, u, v, rho, rr_gsp, sr_gsp, rr_con, sr_con, aercl_du, &
+  BRANCH 551#1: taken 0 |    &                             plcov_t, frac_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t, &
+  BRANCH 551#3: taken 0 |    &                             plcov_t, frac_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t, &
+  BRANCH 551#5: taken 0 |    &                             plcov_t, frac_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t, &
+  BRANCH 551#7: taken 0 |    &                             plcov_t, frac_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t, &
+  BRANCH 551#9: taken 0 |    &                             plcov_t, frac_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t, &
+  BRANCH 551#11: taken 0 |    &                             plcov_t, frac_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t, &
+  BRANCH 552#1: taken 0 |    &                             soiltype, lc_class_t, idx_lst_t, gp_count_t, &
+  BRANCH 552#3: taken 0 |    &                             soiltype, lc_class_t, idx_lst_t, gp_count_t, &
+  BRANCH 552#5: taken 0 |    &                             soiltype, lc_class_t, idx_lst_t, gp_count_t, &
+  BRANCH 552#7: taken 0 |    &                             soiltype, lc_class_t, idx_lst_t, gp_count_t, &
+  BRANCH 552#9: taken 0 |    &                             soiltype, lc_class_t, idx_lst_t, gp_count_t, &
+  BRANCH 552#11: taken 0 |    &                             soiltype, lc_class_t, idx_lst_t, gp_count_t, &
+  BRANCH 553#1: taken 0 |    &                             aerosol)
+  BRANCH 553#3: taken 0 |    &                             aerosol)
+== prog_aerosol_2D_seas (mo_aerosol_util.f90:638): 0 of 28 executable lines not executed; 12 of 36 branch outcomes never taken
+  BRANCH 639#1: taken 0 |    &                             sp_10m, t_seasfc, rr_gsp, sr_gsp, rr_con, sr_con, aercl_ss, &
+  BRANCH 639#3: taken 0 |    &                             sp_10m, t_seasfc, rr_gsp, sr_gsp, rr_con, sr_con, aercl_ss, &
+  BRANCH 639#5: taken 0 |    &                             sp_10m, t_seasfc, rr_gsp, sr_gsp, rr_con, sr_con, aercl_ss, &
+  BRANCH 639#7: taken 0 |    &                             sp_10m, t_seasfc, rr_gsp, sr_gsp, rr_con, sr_con, aercl_ss, &
+  BRANCH 639#9: taken 0 |    &                             sp_10m, t_seasfc, rr_gsp, sr_gsp, rr_con, sr_con, aercl_ss, &
+  BRANCH 640#1: taken 0 |    &                             frac_t, llsm, i_count_sea, idx_sea, aerosol)
+  BRANCH 640#3: taken 0 |    &                             frac_t, llsm, i_count_sea, idx_sea, aerosol)
+  BRANCH 640#5: taken 0 |    &                             frac_t, llsm, i_count_sea, idx_sea, aerosol)
+  BRANCH 640#7: taken 0 |    &                             frac_t, llsm, i_count_sea, idx_sea, aerosol)
+  BRANCH 640#9: taken 0 |    &                             frac_t, llsm, i_count_sea, idx_sea, aerosol)
+  BRANCH 640#11: taken 0 |    &                             frac_t, llsm, i_count_sea, idx_sea, aerosol)
+  BRANCH 640#13: taken 0 |    &                             frac_t, llsm, i_count_sea, idx_sea, aerosol)
+== aerosol_2D_diffusion (mo_aerosol_util.f90:739): 0 of 22 executable lines not executed; 1 of 12 branch outcomes never taken
+  BRANCH 739#1: taken 0 |  SUBROUTINE aerosol_2D_diffusion( p_patch, p_int_state, nproma, aerosol, &
+== calc_ustar (mo_util_phys.f90:9): 0 of 3 executable lines not executed; 0 of 0 branch outcomes never taken
+== rel_hum (mo_util_phys.f90:22): 0 of 6 executable lines not executed; 0 of 0 branch outcomes never taken
+== nabla2_scalar (mo_math_laplace.f90:11): 0 of 11 executable lines not executed; 2 of 4 branch outcomes never taken
+  BRANCH 11#1: taken 0 |SUBROUTINE nabla2_scalar( psi_c, ptr_patch, ptr_int, nabla2_psi_c, &
+  BRANCH 11#3: taken 0 |SUBROUTINE nabla2_scalar( psi_c, ptr_patch, ptr_int, nabla2_psi_c, &
+== nabla2_scalar_lib (mo_lib_laplace.F90:231): 1 of 17 executable lines not executed; 13 of 31 branch outcomes never taken
+  LINE   380: not executed |        &                   slev, elev, nproma)
+  BRANCH 231#1: taken 0 |  SUBROUTINE nabla2_scalar_lib(psi_c, cell_neighbor_idx, cell_neighbor_blk, &
+  BRANCH 231#3: taken 0 |  SUBROUTINE nabla2_scalar_lib(psi_c, cell_neighbor_idx, cell_neighbor_blk, &
+  BRANCH 232#1: taken 0 |    &                          edge_cell_idx, edge_cell_blk, inv_dual_edge_length, & ! required for grad_fd_norm_lib
+  BRANCH 232#3: taken 0 |    &                          edge_cell_idx, edge_cell_blk, inv_dual_edge_length, & ! required for grad_fd_norm_lib
+  BRANCH 233#1: taken 0 |    &                          cell_edge_idx, cell_edge_blk, & ! required for div_lib
+  BRANCH 233#3: taken 0 |    &                          cell_edge_idx, cell_edge_blk, & ! required for div_lib
+  BRANCH 234#1: taken 0 |    &                          geofac_n2s, geofac_div, nabla2_psi_c, &
+  BRANCH 234#3: taken 0 |    &                          geofac_n2s, geofac_div, nabla2_psi_c, &
+  BRANCH 234#5: taken 0 |    &                          geofac_n2s, geofac_div, nabla2_psi_c, &
+  BRANCH 234#7: taken 0 |    &                          geofac_n2s, geofac_div, nabla2_psi_c, &
+  BRANCH 234#9: taken 0 |    &                          geofac_n2s, geofac_div, nabla2_psi_c, &
+  BRANCH 386#1: taken 0 |        &          slev, elev, nproma)
+  BRANCH 386#2: taken 0 |        &          slev, elev, nproma)
+RESULT uncovered: 94 entries in 25 routines

@@ -54,7 +54,7 @@ src/legoesm/ocean/dynamics/
 ├── ocean_model_mpas.py         # MPAS ocean model
 ├── spectral_ocean_pe.py        # Spectral ocean
 ├── sfno_ocean.py               # SFNO ocean
-├── barotropic.py               # Cubed-sphere barotropic substeps
+├── barotropic.py               # Shared coastal fill (A-grid solver retired in #3031)
 ├── barotropic_latlon.py        # Lat-lon barotropic substeps
 ├── barotropic_mpas.py          # MPAS barotropic substeps
 └── latlon_operators.py         # Lat-lon ocean operators
@@ -320,7 +320,7 @@ python -m pytest tests/ocean/validation/test_differentiability_ocean.py -v --tb=
 - `src/legoesm/ocean/dynamics/ocean_pe_cdgrid.py`
 - `src/legoesm/ocean/dynamics/ocean_pe_fc.py`
 - `src/legoesm/ocean/dynamics/ocean_pe_fc_cgrid.py`
-- `src/legoesm/ocean/dynamics/barotropic.py`
+- `packages/ocean/legoesm/ocean/dynamics/barotropic_duo.py` (production cube solver)
 
 ---
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import pathlib
 
+import jax
 import pytest
 import yaml
 
@@ -23,6 +24,8 @@ from legoesm.training.campaign_driver import (
     CLASSICAL_RADIATION,
     validate_campaign_radiation,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
 

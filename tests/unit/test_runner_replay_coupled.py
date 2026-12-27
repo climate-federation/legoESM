@@ -754,4 +754,44 @@ def test_coupled_record_carries_the_atmosphere_resolved_snapshot(
         if isinstance(v, dict):
             return {k: untyped(x) for k, x in v.items() if k != "__type__"}
         return v
+    assert "icon_koe" not in cpl and "icon_koe" not in atm
     assert untyped(cpl) == untyped(atm)
+
+
+def test_archived_null_koe_companion(tmp_path, monkeypatch):
+    import copy
+    import hashlib
+
+    ref = _reference(monkeypatch, tmp_path)
+    path = ref / "coupled" / restart.RUN_MANIFEST_FILENAME
+    current = restart.read_run_manifest(path)
+    archived = copy.deepcopy(current)
+    cfg = archived["config"]
+    atm = cfg["resolved_config"]["atmosphere"]
+    assert "icon_koe" not in atm
+    atm["icon_koe"] = None
+    cfg["config_hash"] = hashlib.sha256(
+        json.dumps(cfg["resolved_config"], sort_keys=True).encode()
+    ).hexdigest()
+    restart.validate_run_manifest(archived)
+    assert not restart.manifest_closure_rows(archived, current)
+    assert not restart.config_drift_rows(
+        cfg["resolved_config"], current["config"]["resolved_config"])
+
+    def companion():
+        return restart.read_companion_manifest(
+            path, archived, restart.RUNNER_REPLAY_SPECS["run_coupled"],
+            restart.RUN_MANIFEST_FILENAME, "atmosphere")
+
+    assert companion()[0] == ref / restart.RUN_MANIFEST_FILENAME
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+    from legoesm.ocean.config import ocean_config_to_dict
+    override = ocean_config_to_dict(IconCloudCoverConfig(l_addsnow=False))
+    for key, value in (("seed", atm["seed"] + 1), ("icon_koe", override)):
+        with monkeypatch.context() as patch:
+            patch.setitem(atm, key, value)
+            assert restart.manifest_closure_rows(archived, current)
+            with pytest.raises(ValueError, match="another configuration"):
+                companion()
+            with pytest.raises(ValueError, match="config_hash"):
+                restart.validate_run_manifest(archived)

@@ -135,6 +135,7 @@ _CAP_GAP = {  # scripts/tmp/probe_cap_change.py, 2026-11-07
 
 
 @pytest.mark.parametrize("s", STABLE)
+@pytest.mark.usefixtures("float64")
 def test_cap_default_gap_is_the_recorded_one(s):
     z = jnp.asarray([-5.0, -3.0, -1.0, 1.0, 3.0, 5.0])
     for f in (bf.psi_m, bf.psi_h):
@@ -145,6 +146,7 @@ def test_cap_default_gap_is_the_recorded_one(s):
         np.testing.assert_allclose(got, _CAP_GAP[s][i], rtol=1e-6, atol=1e-12)
 
 
+@pytest.mark.usefixtures("float64")
 def test_cap_gradient_at_default():
     for z0 in (-11.0, -10.0, -9.0, 9.0, 10.0, 11.0):
         check_grads(lambda z: bf.psi_m(z, "beljaars_holtslag1991"), (jnp.asarray(z0),),

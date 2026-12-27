@@ -19,50 +19,40 @@ from legoesm.runtime.backend import (
 _RT_GET_BACKEND = "legoesm.runtime.backend.get_backend"
 
 
-def _require_x64() -> None:
-    if not jax.config.jax_enable_x64:
-        pytest.skip("requires JAX_ENABLE_X64=True")
-
-
-def _require_x32() -> None:
-    if jax.config.jax_enable_x64:
-        pytest.skip("requires JAX_ENABLE_X64=False")
+@pytest.fixture
+def spectral_x64():
+    with jax.enable_x64(True):
+        yield
 
 
 class TestCheckSpectralBackend:
     """Tests for check_spectral_backend()."""
 
-    def test_cpu_backend_passes(self):
-        _require_x64()
+    def test_cpu_backend_passes(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="cpu"):
             rt_check_spectral()  # Should not raise
 
-    def test_gpu_backend_passes(self):
-        _require_x64()
+    def test_gpu_backend_passes(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="gpu"):
             rt_check_spectral()  # Should not raise
 
-    def test_tpu_backend_raises(self):
-        _require_x64()
+    def test_tpu_backend_raises(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="tpu"):
             with pytest.raises(ValueError, match="spectral solver requires float64"):
                 rt_check_spectral()
 
-    def test_metal_backend_raises(self):
-        _require_x64()
+    def test_metal_backend_raises(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="mps"):
             with pytest.raises(ValueError, match="spectral solver requires float64"):
                 rt_check_spectral()
 
-    def test_metal_case_insensitive(self):
-        _require_x64()
+    def test_metal_case_insensitive(self, spectral_x64):
         # get_backend always returns lowercase; simulate it
         with patch(_RT_GET_BACKEND, return_value="mps"):
             with pytest.raises(ValueError, match="spectral solver requires float64"):
                 rt_check_spectral()
 
-    def test_metal_allow_unsupported_warns(self):
-        _require_x64()
+    def test_metal_allow_unsupported_warns(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="mps"):
             with warnings.catch_warnings(record=True) as w:
                 warnings.simplefilter("always")
@@ -74,20 +64,17 @@ class TestCheckSpectralBackend:
                 ]
                 assert len(guard_warnings) == 1
 
-    def test_error_message_has_remediation(self):
-        _require_x64()
+    def test_error_message_has_remediation(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="mps"):
             with pytest.raises(ValueError, match="JAX_PLATFORMS=cpu"):
                 rt_check_spectral()
 
-    def test_error_message_suggests_alternative(self):
-        _require_x64()
+    def test_error_message_suggests_alternative(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="mps"):
             with pytest.raises(ValueError, match="finite-volume"):
                 rt_check_spectral()
 
-    def test_error_message_mentions_config_override(self):
-        _require_x64()
+    def test_error_message_mentions_config_override(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="mps"):
             with pytest.raises(ValueError, match="allow_unsupported"):
                 rt_check_spectral()
@@ -97,14 +84,12 @@ class TestGaussianGridGuard:
     """Test that create_gaussian_grid handles the Apple GPU (mps) guard path."""
 
     def test_metal_without_x64_raises(self):
-        _require_x32()
-        with patch(_RT_GET_BACKEND, return_value="mps"):
+        with jax.enable_x64(False), patch(_RT_GET_BACKEND, return_value="mps"):
             from legoesm.grids.gaussian import create_gaussian_grid
-            with pytest.raises(ValueError, match="requires JAX_ENABLE_X64"):
+            with pytest.raises(RuntimeError, match="grids require JAX_ENABLE_X64=True"):
                 create_gaussian_grid(n_max=21)
 
-    def test_metal_auto_fallback_creates_cpu_grid(self):
-        _require_x64()
+    def test_metal_auto_fallback_creates_cpu_grid(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="mps"):
             from legoesm.grids.gaussian import create_gaussian_grid
             with warnings.catch_warnings(record=True) as w:
@@ -115,8 +100,7 @@ class TestGaussianGridGuard:
             assert "fallback" in warn_text.lower() or "mps" in warn_text.lower()
             assert "unsupported backend" in warn_text.lower() or "spectral" in warn_text.lower()
 
-    def test_metal_grid_creation_with_override_warns(self):
-        _require_x64()
+    def test_metal_grid_creation_with_override_warns(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="mps"):
             from legoesm.grids.gaussian import create_gaussian_grid
             with warnings.catch_warnings(record=True) as w:
@@ -165,8 +149,7 @@ def _dummy_spectral_grid():
 class TestSpectralSWModelGuard:
     """Test that SpectralShallowWaterModel.__init__ applies backend guard."""
 
-    def test_mps_auto_routes_spectral_to_cpu(self):
-        _require_x64()
+    def test_mps_auto_routes_spectral_to_cpu(self, spectral_x64):
         dummy_grid = _dummy_spectral_grid()
         # ``place_spectral_grid`` binds ``get_backend`` at import time, so the
         # mps route only triggers when the name in ``parallel.metal`` is also
@@ -180,8 +163,7 @@ class TestSpectralSWModelGuard:
             model = SpectralShallowWaterModel(dummy_grid)
             assert model._use_cpu_for_spectral is True
 
-    def test_cpu_allows_model_creation(self):
-        _require_x64()
+    def test_cpu_allows_model_creation(self, spectral_x64):
         with patch(_RT_GET_BACKEND, return_value="cpu"), \
                 patch("legoesm.parallel.metal.get_backend", return_value="cpu"):
             from legoesm.atmosphere.dynamics.gcm.spectral_sw import (

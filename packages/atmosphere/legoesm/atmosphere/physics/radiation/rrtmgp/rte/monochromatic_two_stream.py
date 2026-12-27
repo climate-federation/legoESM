@@ -492,6 +492,7 @@ def lw_cell_source_and_properties(
     level_src_top: Array,
     asymmetry_factor: Array,
     lw_diffusive_factor: float | Array = _LW_DIFFUSIVE_FACTOR,
+    layer_src: Array | None = None,
 ) -> StatesMap:
   """Compute the longwave two-stream reflectance, transmittance, and sources.
 
@@ -512,6 +513,8 @@ def lw_cell_source_and_properties(
       column total optical depth (``compute_optimal_angles``); pass the
       broadcast secant from ``solve_lw`` when the gas-optics file ships
       ``optimal_angle_fit`` coefficients.
+    layer_src: The Planck source at the layer's own temperature [W / m^2 / sr].
+      None takes the mean of the two faces, i.e. RTE's lw_source_2str.
 
   Returns:
     A dictionary containing the following items:
@@ -535,21 +538,28 @@ def lw_cell_source_and_properties(
   r_diff = diffuse['r_diff']
   t_diff = diffuse['t_diff']
 
-  # Cell-centre sources for the linear-in-tau Planck profile (Toon et al. 1989
-  # eqs 26-27).  With S_t, S_b the top/bottom face sources, dS = S_b - S_t and
-  # G = (1 + R - T) / (tau (gamma1 + gamma2)):
-  #     src_up = pi (S_t (1 - R - T) + dS (G - T))
-  #     src_dn = pi (S_b (1 - R - T) - dS (G - T))
-  # algebraically RTE's lw_source_2str.  1 - R - T and G - T are O(tau) and come
-  # from _diffuse_quantities without cancellation, so no optical-depth cutoff is
-  # needed.  KNOWN DIFFERENCE: RTE zeroes these sources for tau <= 1e-8.
-  delta_src = level_src_bottom - level_src_top
+  # Cell-centre sources (Toon et al. 1989 eqs 26-27).  With S_t, S_b the top and
+  # bottom face sources, S the layer's own source and
+  # G = (1 + R - T) / (tau (gamma1 + gamma2)), each beam sees the slope from the
+  # layer value to the face it leaves through:
+  #     src_up = pi (S_t (1 - R - T) + 2 (S - S_t) (G - T))
+  #     src_dn = pi (S_b (1 - R - T) - 2 (S_b - S) (G - T))
+  # Without scattering this is RTE's lw_source_noscat (its standard longwave
+  # solver) and CAM6's RRTMG; S = (S_t + S_b) / 2 gives RTE's lw_source_2str, which
+  # never sees the layer temperature: a surface warmer than the air, placed on the
+  # lowest face, then doubles the emission error of the lowest layer.
+  # 2 (G - T) / (1 - R - T) lies in [0, 1], so both sources stay between two
+  # Planck values.  1 - R - T and G - T are O(tau) and come from
+  # _diffuse_quantities without cancellation, so no optical-depth cutoff is needed.
+  # KNOWN DIFFERENCE: RTE zeroes these sources for tau <= 1e-8.
+  if layer_src is None:
+    layer_src = 0.5 * (level_src_bottom + level_src_top)
   src_up = math.pi * (
       level_src_top * diffuse['one_minus_r_minus_t']
-      + delta_src * diffuse['g_minus_t'])
+      + 2.0 * (layer_src - level_src_top) * diffuse['g_minus_t'])
   src_down = math.pi * (
       level_src_bottom * diffuse['one_minus_r_minus_t']
-      - delta_src * diffuse['g_minus_t'])
+      - 2.0 * (level_src_bottom - layer_src) * diffuse['g_minus_t'])
   return {
       't_diff': t_diff,
       'r_diff': r_diff,
@@ -667,14 +677,10 @@ def sw_cell_source(
 
   # Global recurrent accumulation for the direct-beam downward flux at the
   # bottom cell face unraveling from the top of the atmosphere down to the
-  # surface. The recurrence follows the simple relation:
-  # flux_down_direct[i] = T_no_scatter[i] * flux_down_direct[i + 1]
-  def op(carry, w):
-    return w * carry, w * carry
-  init = flux_down_direct_bc
-  inputs = {'w': t_noscat}
-  _, flux_down_direct = rte_utils.recurrent_op_with_halos(
-      op, init, inputs, forward=False, use_scan=use_scan
+  # surface: flux_down_direct[i] = T_no_scatter[i] * flux_down_direct[i + 1].
+  # Pure multiplicative recurrence -> O(log N_z) parallel associative_scan.
+  _, flux_down_direct = rte_utils.affine_scan_with_halos(
+      t_noscat, None, flux_down_direct_bc, forward=False
   )
 
   # Upward source from direct-beam reflection at the cell center.
@@ -769,86 +775,35 @@ def _solve_rte_2stream(
   )
 
   # Global recurrent accumulation for the aggregate upwelling source emission
-  # computed from the surface to the top of the atmosphere.  The coefficient and
-  # bias terms of the recurrent relation for emission are taken from Shonk and
-  # Hogan, Eq. 11.  The upward emission is a combination of 1) the upward source
-  # from the grid cell center, 2) aggregate emission from the atmosphere below,
-  # transmitted through the cell, and 3) the downward source from the grid cell
-  # center that is reflected from the atmosphere below and transmitted up
-  # through the layer.
-
-  def upward_emission_op(
-      emission_from_below: Array,
-      src_up: Array,
-      src_down: Array,
-      t_diff: Array,
-      r_diff: Array,
-      albedo: Array,
-  ) -> tuple[Array, Array]:
-    """Recurrent formula for upward emission, starting from the surface."""
-    # Geometric series solution accounting for infinite reflection events.
-    # AD-safe denominator (see ``albedo_op`` above, restored from 59407953).
-    denom = 1 - r_diff * albedo
-    beta = safe_divide(
-        jnp.ones_like(denom), denom, eps=_EPSILON, fill=1.0 / _EPSILON,
-    )
-    out = src_up + t_diff * beta * (emission_from_below + src_down * albedo)
-    return out, out  # Carry and output are the same.
-
-  init = sfc_emission
-  emission_inputs = {
-      'src_up': src_up,
-      'src_down': src_down,
-      't_diff': t_diff,
-      'r_diff': r_diff,
-      'albedo': _shift_up(albedo),
-  }
-  _, emission_up = rte_utils.recurrent_op_with_halos(
-      upward_emission_op, init, emission_inputs, forward=True, use_scan=use_scan
+  # computed from the surface to the top of the atmosphere (Shonk & Hogan Eq. 11).
+  # Linear affine recurrence: y[i] = a[i] * y[i-1] + b[i] with
+  #   a = t_diff * beta,  b = src_up + a * src_down * albedo_up
+  # Evaluated in O(log N_z) parallel depth via ``affine_scan_with_halos``.
+  albedo_up = _shift_up(albedo)
+  denom_shared = 1 - r_diff * albedo_up
+  beta_shared = safe_divide(
+      jnp.ones_like(denom_shared), denom_shared, eps=_EPSILON, fill=1.0 / _EPSILON,
+  )
+  a_trans = t_diff * beta_shared
+  b_emit_up = src_up + a_trans * src_down * albedo_up
+  _, emission_up = rte_utils.affine_scan_with_halos(
+      a_trans, b_emit_up, sfc_emission, forward=True
   )
 
   # Global recurrent accumulation for the downwelling radiative flux solution at
-  # the bottom face, unravelling from the top of the atmosphere down to the
-  # surface.  The coefficient and bias terms are taken from Shonk and Hogan,
-  # Eq. 13.  The downward flux at the bottom face is a combination of 1) the
-  # downward source emitted from the grid cell, 2) the downward flux from the
-  # face above transmitted through the cell, and 3) the aggregate upward
-  # emissions from the atmosphere below that are reflected from the cell.
-
-  def flux_down_op(
-      flux_down_from_above: Array,
-      emiss_up: Array,
-      src_down: Array,
-      t_diff: Array,
-      r_diff: Array,
-      albedo: Array,
-  ) -> tuple[Array, Array]:
-    """Recurrent formula for downwelling flux initiating at top boundar."""
-    # Geometric series solution accounting for infinite reflection events.
-    # AD-safe denominator (see ``albedo_op`` above, restored from 59407953).
-    denom = 1 - r_diff * albedo
-    beta = safe_divide(
-        jnp.ones_like(denom), denom, eps=_EPSILON, fill=1.0 / _EPSILON,
-    )
-    out = (t_diff * flux_down_from_above + r_diff * emiss_up + src_down) * beta
-    return out, out  # Carry and output are the same.
-
-  init = toa_flux_down
-  flux_down_inputs = {
-      'emiss_up': _shift_up(emission_up),
-      'src_down': src_down,
-      't_diff': t_diff,
-      'r_diff': r_diff,
-      'albedo': _shift_up(albedo),
-  }
-  _, flux_down = rte_utils.recurrent_op_with_halos(
-      flux_down_op, init, flux_down_inputs, forward=False, use_scan=use_scan
+  # the bottom face, unravelling from TOA to surface (Shonk & Hogan Eq. 13).
+  # Reuses ``a_trans`` and ``beta_shared`` (same denom = 1 - r_diff * albedo_up):
+  #   y[i] = a_trans[i] * y[i+1] + (r_diff * emiss_up + src_down) * beta_shared.
+  emiss_up_shift = _shift_up(emission_up)
+  b_flux_dn = (r_diff * emiss_up_shift + src_down) * beta_shared
+  _, flux_down = rte_utils.affine_scan_with_halos(
+      a_trans, b_flux_dn, toa_flux_down, forward=False
   )
 
   # The upwelling radiative flux at the bottom face can now be computed
   # directly from the cumulative upward emissions, the cumulative albedo of
   # the atmosphere below, and the downwelling radiative flux at the same face.
-  flux_up = flux_down * _shift_up(albedo) + _shift_up(emission_up)
+  flux_up = flux_down * albedo_up + emiss_up_shift
   fluxes = {
       'flux_up': flux_up,
       'flux_down': flux_down,

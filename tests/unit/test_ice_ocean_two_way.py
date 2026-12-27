@@ -186,7 +186,7 @@ def test_cubed_sphere_external_scheme_two_way():
     from legoesm.ocean.init import rest_state_ocean
     n = 16
     shape = (6, n, n)
-    grid = create_cubed_sphere(n)
+    grid = create_cubed_sphere(n, gnomonic="ed")
     zc = create_ocean_z_star(n_levels=6, H_max=4000.0, dz_surface=10.0, dz_deep=500.0)
     ocean = rest_state_ocean(grid, zc, S_uniform=35.0, H_max=4000.0)
     base = OceanPhysicsConfig()
@@ -232,7 +232,7 @@ def test_cubed_sphere_external_fw_freshens_salt_salinifies():
     from legoesm.ocean.dynamics.ocean_model import OceanModel
     from legoesm.ocean.init import rest_state_ocean
     n = 16
-    grid = create_cubed_sphere(n)
+    grid = create_cubed_sphere(n, gnomonic="ed")
     zc = create_ocean_z_star(n_levels=6, H_max=4000.0, dz_surface=10.0, dz_deep=500.0)
     ocean = rest_state_ocean(grid, zc, S_uniform=35.0, H_max=4000.0)
     base = OceanPhysicsConfig()
@@ -270,7 +270,7 @@ def test_external_scheme_uses_atmosphere_tau_convention():
     from legoesm.ocean.dynamics.ocean_model import OceanModel
     from legoesm.ocean.init import rest_state_ocean
     n = 16
-    grid = create_cubed_sphere(n)
+    grid = create_cubed_sphere(n, gnomonic="ed")
     zc = create_ocean_z_star(n_levels=6, H_max=4000.0, dz_surface=10.0, dz_deep=500.0)
     ocean = rest_state_ocean(grid, zc, S_uniform=35.0, H_max=4000.0)
     base = OceanPhysicsConfig()

@@ -1,0 +1,30 @@
+/burg-archive/home/pg2328/.config/matplotlib is not a writable directory
+Matplotlib created a temporary cache directory at /burg/glab/users/pg2328/_icon_1mom_build/cloudice2mom/matplotlib-uqntnhlf because there was an issue with the default path (/burg-archive/home/pg2328/.config/matplotlib); it is highly recommended to set the MPLCONFIGDIR environment variable to a writable directory, in particular to speed up the import of Matplotlib and to better support multiprocessing.
+initialized logger with level INFO
+reading config file from probtest.json
+applying a factor of 5.0 to the spread
+checking cloudice2mom_1 against /burg/glab/users/pg2328/icon-model-2026.10/test/microphysics_1mom_schemes/reference/cloudice2mom_1_ref using tolerances from /burg/glab/users/pg2328/icon-model-2026.10/test/microphysics_1mom_schemes/tolerance/cloudice2mom_1
+RESULT: check FAILED for cloudice2mom_1
+Differences
+time                                     0                  
+statistic                              max     mean      min
+file_ID                  variable                           
+NetCDF:cloudice2mom_1.nc qni      5.14e-11 5.00e-11 0.00e+00
+
+Tolerances
+time                                     0                  
+statistic                              max     mean      min
+file_ID                  variable                           
+NetCDF:cloudice2mom_1.nc qni      1.16e-12 9.02e-12 0.00e+00
+
+Error relative to tolerance: Differences / Tolerances
+time                                     0                  
+statistic                              max     mean      min
+file_ID                  variable                           
+NetCDF:cloudice2mom_1.nc qni      4.41e+01 5.54e+00 0.00e+00
+
+Normalized error above tolerance: max((Differences - Tolerances) / Tolerances, 0)
+time                                     0                  
+statistic                              max     mean      min
+file_ID                  variable                           
+NetCDF:cloudice2mom_1.nc qni      4.31e+01 4.54e+00 0.00e+00

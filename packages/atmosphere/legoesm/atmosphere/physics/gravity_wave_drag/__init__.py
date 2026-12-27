@@ -28,6 +28,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag.config import (
     RayleighConfig,
     LindzenConfig,
     McFarlaneConfig,
+    CAM6RidgeConfig,
     HinesConfig,
     PrognosticSpectralConfig,
     E3SMCAMConfig,
@@ -40,6 +41,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag.output import GWDOutput
 from legoesm.atmosphere.physics.gravity_wave_drag.rayleigh import rayleigh_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.lindzen import lindzen_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.mcfarlane import mcfarlane_gwd
+from legoesm.atmosphere.physics.gravity_wave_drag.cam6_ridge import cam6_ridge_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.hines import hines_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.prognostic_spectral import (
     prognostic_spectral_gwd,

@@ -124,7 +124,7 @@ class TestWilliamsonTC5:
         mass_final = float(jnp.sum(s.h.data.astype(jnp.float64) * area))
         # iter-164: centralized helper (NaN-aware, completes
         # iter-157/159 sweep across the entire codebase).
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         rel_drift = compute_relative_drift([mass_init, mass_final])
 
         assert rel_drift < 1e-10, (
@@ -179,7 +179,7 @@ class TestMassConservation:
 
         mass_final = float(jnp.sum(s.h.data.astype(jnp.float64) * area))
         # iter-164: centralized helper.
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         rel_drift = compute_relative_drift([mass_init, mass_final])
 
         assert rel_drift < 1e-13, (
@@ -228,7 +228,7 @@ class TestEnergyConservation:
         E_final = total_energy(s)
         # iter-164: centralized helper (energy drift, same
         # iter-78 pattern).
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         rel_drift = compute_relative_drift([E_init, E_final])
 
         assert rel_drift < 1e-10, (

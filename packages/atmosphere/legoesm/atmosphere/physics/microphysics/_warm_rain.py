@@ -13,8 +13,8 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.output import sedimentation_tendency
-from legoesm.core.smooth import (sigmoid_switch, smooth_clamp, smooth_max, smooth_min, smooth_relu,
-                                 smoothstep_quintic)
+from legoesm.core.smooth import (max_rel, positive_part_c1, sigmoid_switch, smooth_clamp, smooth_max,
+                                 smooth_min, smoothstep_quintic, stable_div)
 from legoesm.thermo import (
     latent_heat_fusion,
     latent_heat_sublimation,
@@ -77,6 +77,8 @@ _HARD_SAT_MASK_SHARPNESS = 30.0
 # q_sat underflows (very cold cells); the bisection solve itself uses the true
 # (unfloored) q_sat.  A safety floor (<= 1e-6), not a physical scale.
 _HARD_SAT_QSAT_FLOOR = 1.0e-12
+# Sub-steps per remat chunk of mg2_cloud_fallout (as output.py's _SED_CHUNK).
+_FALLOUT_CHUNK = 8
 
 
 def safe_pow(x, p):
@@ -664,21 +666,39 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
     their field is at the hard limit (``math.inf``, ``math.inf``, ``0.0``):
 
     * saturation step (``excess_sharpness`` [-]): ``max(0, q_t - q_s)`` is
-      ``s_q smooth_relu((q_t - q_s)/s_q)``, ``s_q = q_sat(T_l) + 1e-15`` kg/kg
-      (the floor keeps cold fp32 cells finite), and the
-      ``q_t > q_sat`` skip is dropped, so a sub-saturated cell runs the same
-      Newton and condenses ``~q_sat log(1 + exp(-s |S - 1|))/s`` (``S`` the
-      saturation ratio; softplus is > 0, so ``T1 >= T_l``).  A small
-      sharpness condenses in dry air: at 1 a dry 280 K cell reaches negative
-      vapour;
+      ``s_q positive_part_c1((q_t - q_s)/s_q, s)``, ``s_q = q_sat(T_l) + 1e-15``
+      kg/kg (the floor keeps cold fp32 cells finite): exactly 0 at and below
+      saturation, exact once ``(q_t - q_s)/s_q >= 1/s`` (``q_s`` at the current
+      Newton iterate), below the hard excess between.
+      The ``q_t > q_sat`` skip is dropped; a sub-saturated cell runs the same
+      Newton, which does not move (``f(T_l) = 0``);
     * positivity (``qc_floor_sharpness`` [1/K]): gSAM's ``max(0, T1 - T_l)``
-      is ``smooth_relu``, adding up to ``log 2/qc_floor_sharpness`` K of
-      condensate-equivalent warming (``T = T_l + (L/c_p) q_c`` keeps ``T_l``
-      conserved); with the smooth excess the hard floor never binds (0 of 146k
-      swept cells), but just above saturation (``T1 - T_l ~ 1/s``) the smooth
-      floor scales the gradient by ``sigmoid(s (T1 - T_l))``, which the tests pin;
+      is ``positive_part_c1``: exactly 0 for ``T1 <= T_l``, exact above
+      ``1/qc_floor_sharpness`` K, below between (``T = T_l + (L/c_p) q_c``
+      keeps ``T_l`` conserved); just above saturation (``T1 - T_l < 1/s``) its
+      slope ``t (4 - 3t)``, ``t = s (T1 - T_l)``, scales the gradient, which
+      the tests pin;
     * on/off threshold (``p_min_width_pa`` [Pa]): the ``p >= 5000 Pa`` gate
       is ``sigmoid((p - 5000)/width)`` weighting the adjusted state.
+
+    Both forms are one-sided, so no cell at or below liquid saturation
+    (``q_t <= q_sat(T_l)``) gains cloud water: the adjustment there only
+    evaporates existing cloud (to ``q_c = 0``), and never drives vapour
+    negative.  (The softplus forms used until 2026-12-16 condensed
+    ``log 2/(s L_v/c_pd)`` = 2.78e-8 kg/kg in every sub-saturated cell and
+    more within a few ``1/s`` of saturation, so dry air reached negative
+    vapour; user 2026-12-16: "this should not be possible".)
+
+    The smooth path carries the increment ``T1 - T_l`` through the Newton
+    loop rather than forming ``tabs1 - tabs``, so in fp32 an increment below
+    half an ulp of ``T`` keeps a non-zero value and gradient.
+
+    A cell with vapour at or below saturation at its ACTUAL temperature
+    (``q_v <= q_sat(T)``) but cloud can end with up to ~1.7e-8 kg/kg more
+    cloud (measured, 20000 cells with ``q_sat < 0.05``; hard form alike):
+    gSAM's Newton stops once its step is below ``min(0.01 K, 0.01 (L/c_p)
+    q_sat)``, so its iterate sits slightly past the root.  Reproduced, not
+    capped (vote V4; ``.physics-validator/satadj_fix/invariant_probe.py``).
 
     The Newton convergence test and the 20-iteration fallback are loop
     control, not switched here.
@@ -699,7 +719,7 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
         if hard_excess:
             return jnp.maximum(0.0, q_t - qs)
         scale = qsat1 + _GSAM_SATADJ_SCALE_FLOOR
-        return scale * smooth_relu((q_t - qs) / scale, excess_sharpness)
+        return scale * positive_part_c1((q_t - qs) / scale, excess_sharpness)
 
     sat = (q_t > qsat1) if hard_excess else jnp.ones_like(q_t, dtype=bool)
     if p_min_width_pa == 0.0:
@@ -707,29 +727,33 @@ def saturation_adjustment_gsam(T, q_v, q_c, p_full, *, excess_sharpness,
         p_weight = 1.0
     else:
         p_weight = jax.nn.sigmoid((p_full - _GSAM_SATADJ_P_MIN) / p_min_width_pa)
+    hard = hard_excess and math.isinf(qc_floor_sharpness)
     dtabs = fac * excess(qsat1) / (1.0 + lv2 * qsat1 / (cp_rv * tabs ** 2))
     tabs1 = tabs + dtabs
     niter = jnp.ones_like(tabs)
     thresh = jnp.minimum(_GSAM_SATADJ_THRESH_K,
                          _GSAM_SATADJ_THRESH_QFRAC * fac * qsat1)
 
+    # Smooth path: the increment T1 - T_l is carried, not formed as tabs1 - tabs,
+    # so an fp32 increment below half an ulp of T (~1.5e-5 K) keeps its value and
+    # gradient (vote V5).  The hard path keeps gSAM's arithmetic (oracle match).
     def body(_, carry):
-        dtabs, tabs1, niter = carry
+        dtabs, tabs1, inc, niter = carry
         go = (jnp.abs(dtabs) > thresh) & (niter < _GSAM_SATADJ_MAXITER)
         qs = saturation_specific_humidity(tabs1, p_full)
-        fff = tabs - tabs1 + fac * excess(qs)
+        fff = (tabs - tabs1 if hard else -inc) + fac * excess(qs)
         dfff = 1.0 + lv2 * qs / (cp_rv * tabs1 ** 2)
         step = fff / dfff
         return (jnp.where(go, step, dtabs), jnp.where(go, tabs1 + step, tabs1),
-                niter + go.astype(niter.dtype))
+                jnp.where(go, inc + step, inc), niter + go.astype(niter.dtype))
 
-    dtabs, tabs1, niter = jax.lax.fori_loop(
-        0, _GSAM_SATADJ_MAXITER - 1, body, (dtabs, tabs1, niter))
+    dtabs, tabs1, inc, niter = jax.lax.fori_loop(
+        0, _GSAM_SATADJ_MAXITER - 1, body, (dtabs, tabs1, dtabs, niter))
     ok = sat & (niter <= _GSAM_SATADJ_MAXITER - 1)
-    if hard_excess and math.isinf(qc_floor_sharpness):
+    if hard:
         q_c_new = jnp.where(ok, p_weight * jnp.maximum(0.0, tabs1 - tabs) / fac, 0.0)
     else:
-        dT = jnp.where(ok, p_weight, 0.0) * smooth_relu(tabs1 - tabs, qc_floor_sharpness)
+        dT = jnp.where(ok, p_weight, 0.0) * positive_part_c1(inc, qc_floor_sharpness)
         q_c_new = dT / fac
     # Water and heat move as ONE amount (condensation > 0), applied with
     # opposite signs to q_v and q_c and as L_v/c_pd * amount to T. Forming
@@ -955,6 +979,11 @@ BOUTLE14_X_KM_RANGE = (0.01, 1000.0)
 # with CLUBB's fraction as both).
 MG2_MINCLD = 1.0e-4       # micro_mg_utils.F90:123 mincld [-]
 MG2_QSMALL = 1.0e-18      # micro_mg_utils.F90 qsmall [kg/kg]
+# Gradient only: smallest condensate [kg/kg] the gradient follows (0.1 mg/kg; about
+# 1 % of the rain and snow and under 0.1 % of the cloud water and ice lie below).
+# Below it the size slope (N/q)^(1/3) steers whole-layer amounts, so the exact
+# derivative holds only for changes smaller than the trace itself.
+MG2_TRACE_GRADIENT_FLOOR = 1.0e-7
 MG2_QRIC_MAX = 0.01       # micro_mg2_0.F90:1316 in-precip rain cap [kg/kg]
 
 
@@ -1230,6 +1259,8 @@ def mg2_droplet_fall_coefficients(q_c, N_c_kg, lcldm, T, rho, *, presence_top, *
     q_ic = jnp.where(has_c, q_c / lcldm, 0.0)
     n_ic = jnp.where(has_c, jnp.maximum(N_c_kg / lcldm, 0.0), 0.0)
     _, pgam, lamc = mg2_size_dist_liq(q_ic, n_ic * rho, rho, **widths)
+    # a trace must not steer the inflow
+    pgam, lamc = (mg2_absent_gradient_gate(x, q_c) for x in (pgam, lamc))
     # MG2 gates the fall speed at qcic >= qsmall but the size distribution at
     # qcic > qsmall, so qcic == qsmall exactly divides by lamc = 0 there (inf
     # in the Fortran too); such a cell falls at 0 here.
@@ -1293,7 +1324,8 @@ def mg2_ice_sedimentation(q_i, N_i_kg, icldm, rho, p_half, dt, n_substeps_max, c
     g = constants.g
     q_ic = q_i / icldm
     _, lami = mg2_ice_slope(q_ic, jnp.maximum(N_i_kg, 0.0) / icldm, config.rho_cloud_ice, dcs,
-                            log_width=slope_log_width)
+                            log_width=slope_log_width, floor_rel_width=config.mg2_slope_floor_rel_width)
+    lami = mg2_absent_gradient_gate(lami, q_i)   # a trace must not steer the inflow
     vt, vn = mg2_ice_fall_speeds(lami, rho, config)
     on = mg2_presence(q_ic, presence_top)
     n0 = mg2_presence(q_i, presence_top) * jnp.maximum(N_i_kg, 0.0)
@@ -1343,9 +1375,24 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max):
         return (c - tend_c * dt * w, n - tend_n * dt * w, dqc - tend_c * w,
                 dn - tend_n * w, dqv + evap * w, sfc + F[:, -1] / g * w[:, 0])
 
+    # Remat per chunk of sub-steps, as sedimentation_tendency: reverse mode
+    # stores each chunk's input carry and recomputes its sub-steps instead of
+    # every sub-step's residuals up to the cap (forward unchanged).  Static
+    # bounds throughout, and the same sub-step sequence 0..n_max-1.
+    n_max = int(n_substeps_max)
+    n_full, n_rem = divmod(n_max, _FALLOUT_CHUNK)
+
+    @jax.checkpoint
+    def chunk(k, carry):
+        return jax.lax.fori_loop(
+            0, _FALLOUT_CHUNK, lambda j, x: body(k * _FALLOUT_CHUNK + j, x), carry)
+
     z = jnp.zeros_like(q_c)
-    _, _, dqc, dn, dqv, sfc = jax.lax.fori_loop(
-        0, int(n_substeps_max), body, (c0, n0, z, z, z, jnp.zeros_like(q_c[:, 0])))
+    carry = jax.lax.fori_loop(0, n_full, chunk, (c0, n0, z, z, z, jnp.zeros_like(q_c[:, 0])))
+    if n_rem:
+        carry = jax.checkpoint(lambda cr: jax.lax.fori_loop(
+            n_max - n_rem, n_max, body, cr))(carry)
+    _, _, dqc, dn, dqv, sfc = carry
     return dqc, dn, dqv, sfc, nstep_req
 
 
@@ -1536,10 +1583,10 @@ def mg2_snow_number_limiter(nsagg, N_s, nsrc, dt, omsm, live):
     return nsagg * jnp.where(act, ratio, 1.0), trig & ~act
 
 
-def mg2_absent_gradient_gate(x, mass):
+def mg2_absent_gradient_gate(x, mass, floor=None):
     """``x`` unchanged in value; held constant for the gradient where the
-    hydrometeor ``mass`` [kg/kg] is below ``MG2_QSMALL`` (MG2's own "absent"
-    threshold).
+    hydrometeor ``mass`` [kg/kg] is below ``floor`` (``MG2_TRACE_GRADIENT_FLOOR``;
+    ``MG2_QSMALL`` for the droplet number, see :func:`mg2_number_floor`).
 
     KNOWN DIFFERENCE (gradient only, forward bitwise): MG2 switches its
     processes off below qsmall but keeps computing with the sub-threshold
@@ -1547,14 +1594,35 @@ def mg2_absent_gradient_gate(x, mass):
     slopes), where the derivative of an O(1) ratio of two 1e-220 .. 1e-290
     amounts is ~1/amount.  Those derivatives compounded to a physics-call
     adjoint of 1e75 against a finite difference of 1e3
-    (.physics-validator/mg2_absent_gradient_gate/README.md).  Gated, the
-    gradient carries no sensitivity to an amount the scheme treats as
-    absent; it is discontinuous at ``MG2_QSMALL`` and does not cover tiny
-    intermediates created inside one call.  Holding an input constant also
+    (.physics-validator/mg2_absent_gradient_gate/README.md).  Between qsmall
+    and the floor the size slope ``(N/q)^(1/3)`` of a trace sets the vapour
+    growth of the layer and the fall speed of everything that arrives from
+    above, with one-call gains up to 1e13 where the real response saturates at
+    the trace amount.  Gated, the gradient does not pass through such an amount or slope;
+    it is discontinuous at the floor and does not cover tiny intermediates
+    created inside one call.  A held sedimentation slope drops everything that
+    enters it, also where the layer held more than the floor on entry: density,
+    process coefficients and the slope bounds (``lamr_max``) keep no gradient
+    through the fall speed of a trace layer, only through the layers above the
+    floor.  The key is the GRID-MEAN mass, also where the scheme sizes particles in
+    cloud or in precipitation: a thin cloud with a grid mean below the floor is held.
+    This holds in every lane that runs the scheme (spectral, MPAS, cubed sphere,
+    single column).  Holding an input constant also
     moves, rather than removes, sensitivity: where the scheme deletes a
     sub-threshold amount, d(q_new)/d(q_old) reads 1 instead of 0.  ``jnp.where`` (a select) keeps a
     non-finite cotangent in a gated cell from leaking as NaN."""
-    return jnp.where(mass < MG2_QSMALL, jax.lax.stop_gradient(x), x)
+    floor = MG2_TRACE_GRADIENT_FLOOR if floor is None else floor
+    return jnp.where(mass < floor, jax.lax.stop_gradient(x), x)
+
+
+def mg2_number_floor(name):
+    """``floor`` of :func:`mg2_absent_gradient_gate` for the hydrometeor field ``name``.
+
+    The droplet number is per volume in the scheme and per mass in the CAM6
+    activation, which subtracts it and hands back ``rho (target - N_c)/dt``.  A held
+    ``rho N_c`` would leave ``-N_c drho`` there, so it follows the gradient down to
+    ``MG2_QSMALL``; the fall speed of a droplet trace is held on its own."""
+    return MG2_QSMALL if name == "N_c" else MG2_TRACE_GRADIENT_FLOOR
 
 
 def mg2_droplet_effective_radius(q_c_ic, N_c_ic, rho, **widths):
@@ -1690,6 +1758,18 @@ def _mg2_vent_eps(n0_vol, lam, a_fall, b_fall, f1, f2, rho, dv, mu, sc):
 MG2_QSIC_MAX = 0.01            # in-precip snow cap [kg/kg] (micro_mg2_0.F90:1363, :2766)
 MG2_SNOWMELT_OFFSET_K = 2.0    # snowmelt = tmelt + 2 K: all snow melts above it (:329)
 MG2_RAINFRZE_OFFSET_K = 40.0   # rainfrze = tmelt - 40 K: all rain freezes below it (:331)
+# AD guard for size_dist_param_basic: the slope argument pi*rho*N/q is floored
+# at (F*lam_min)^3, i.e. a slope of F times the lower bound.  Below it the
+# slope is already pinned at lam_min by the clamp (forward change ~e^-100 at
+# the default sharpness), while d/dN of the cube root, (1/3) x^(-2/3), would
+# reach ~1e190 at the tiny positive N left by transport of a zero-seeded
+# number (snow number on the WB lane): that cotangent overflowed the adjoint.
+# KNOWN DIFFERENCE: at the default widths the forward output is unchanged
+# (rtol 1e-14); a wider smoothing leaks the floor into the output.  At
+# q = 1e-6, N <= 1e-30 (fp64): ice log_width 1 -> lam +0.999 %, N +3.027 %;
+# snow sharpness 10 -> lam +4.7e-7, N +1.4e-6; the hard clip is exact.
+# Pinned in test_mg2_slope_tiny_number_gradient.py.
+_MG2_SLOPE_ARG_FLOOR_FRAC = 1.0e-2
 _MG2_SNOW_VT_CAP = 1.2         # ums, uns <= 1.2*rhof [m/s] (:1407-1408, :2189-2190)
 _MG2_STOKES_DIV = 9.0          # accrete_cloud_water_snow Stokes number dc0^2 uns rhow lams/(9 mu) (:1133)
 _MG2_ECI_KNEE = 0.4            # eci = St^2/(St+0.4)^2, Thompson et al. 2004 (:1134)
@@ -1710,14 +1790,37 @@ def mg2_snow_slope(q_sic, N_sic, config, psd_sharpness=None):
     ``nsic`` untouched) elsewhere.  Returns ``(nsic, lams)``, per-mass number.
     The bound is rounded with smooth_min/smooth_max on slope/bound at
     ``psd_sharpness`` (default MG2_CAP_SHARPNESS; user decision 2026-10-21
-    S10.5b, re-applied on main item 4a), the number re-adjusted to it."""
+    S10.5b, re-applied on main item 4a), the number re-adjusted to it.
+    The argument guard uses ``config.mg2_slope_floor_rel_width``; its
+    KNOWN DIFFERENCE is documented in :func:`_mg2_slope_argument`."""
     return _mg2_size_dist_basic(
         q_sic, N_sic, config.rho_snow * jnp.pi, config.lams_min, config.lams_max,
-        ratio_sharpness=MG2_CAP_SHARPNESS if psd_sharpness is None else psd_sharpness)
+        ratio_sharpness=MG2_CAP_SHARPNESS if psd_sharpness is None else psd_sharpness,
+        floor_rel_width=config.mg2_slope_floor_rel_width)
+
+
+def _mg2_slope_argument(arg, lam_min, floor_rel_width):
+    """AD-safe cube-root argument, compact C1 max; zero width is the hard floor.
+
+    KNOWN DIFFERENCE: at width 0.1 and arg=(0.01*lam_min)^3, the
+    argument rises by 2.5% (raw slope by 0.82648376%). Outside the relative
+    transition band the old floor is exact. Number follows this same slope;
+    water mixing ratios are never modified. The production outer PSD clamps
+    hide this change to roundoff on the stored fixture columns.
+    """
+    if floor_rel_width is None:
+        # config imports fast_sbm.nucleation, which imports this module.
+        from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+        floor_rel_width = MorrisonConfig._field_defaults["mg2_slope_floor_rel_width"]
+    arg_lo = (lam_min * _MG2_SLOPE_ARG_FLOOR_FRAC) ** 3
+    if floor_rel_width == 0.0:
+        return jnp.where(arg > arg_lo, arg, arg_lo)
+    return max_rel(arg, arg_lo, floor_rel_width)
 
 
 def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
-                         log_width=0.0, ratio_sharpness=None):
+                         log_width=0.0, ratio_sharpness=None,
+                         floor_rel_width=None):
     """MG2 ``size_dist_param_basic`` for an exponential PSD (eff_dim 3,
     micro_mg_utils.F90:481-516) -> ``(N_adj, lam)``; see :func:`mg2_snow_slope`.
     ``min_mean_mass`` caps ``N <= q/min_mean_mass`` first (the ice props).
@@ -1730,14 +1833,19 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
     q_safe = jnp.where(active, q, 1.0)
     if min_mean_mass is not None:
         N = jnp.minimum(N, q_safe / min_mean_mass)
+    # Floor the slope argument where the clamp already pins lam at lam_min:
+    # a compact C1 bridge at the floor, zero gradient well below, instead of
+    # the unbounded cube-root slope
+    # at tiny positive N (see _MG2_SLOPE_ARG_FLOOR_FRAC).
+    arg = shape * N / q_safe
+    arg = _mg2_slope_argument(arg, lam_min, floor_rel_width)
     if ratio_sharpness is not None:
-        lam_raw = safe_pow(shape * N / q_safe, 1.0 / 3.0)
+        lam_raw = safe_pow(arg, 1.0 / 3.0)
         one = jnp.ones_like(lam_raw)
         lam = lam_max * smooth_min(one, lam_raw / lam_max, ratio_sharpness)
         lam = lam_min * smooth_max(one, lam / lam_min, ratio_sharpness)
         n_adj = lam ** 3 * q_safe / shape
     elif log_width > 0.0:
-        arg = shape * N / q_safe
         tiny = jnp.finfo(jnp.result_type(arg)).tiny
         ln_raw = jnp.log(jnp.where(arg > tiny, arg, tiny)) / 3.0
         # jnp.log only for a traced bound (a trained dcs); a static one keeps
@@ -1747,7 +1855,7 @@ def _mg2_size_dist_basic(q, N, shape, lam_min, lam_max, min_mean_mass=None,
                                    1.0 / log_width))
         n_adj = lam ** 3 * q_safe / shape
     else:
-        lam_raw = safe_pow(shape * N / q_safe, 1.0 / 3.0)
+        lam_raw = safe_pow(arg, 1.0 / 3.0)
         lam = jnp.clip(lam_raw, lam_min, lam_max)
         n_adj = jnp.where((lam_raw < lam_min) | (lam_raw > lam_max),
                           lam ** 3 * q_safe / shape, N)
@@ -1902,7 +2010,8 @@ def mg2_bergeron_snow(T, q_cic, q_sic, q_sat, q_sat_i, eps_s, cold_width_K):
 
 
 def mg2_ice_deposition_sublimation(q_v, q_i, N_i, icldm, T, p, rho, qvl, qvi, rho_ice,
-                                   dcs, log_width, cold_width_K, *, presence_top):
+                                   dcs, log_width, cold_width_K, *, presence_top,
+                                   floor_rel_width=None):
     """CAM6 MG2 ``ice_deposition_sublimation`` (micro_mg_utils.F90:604-682):
     ``(vap_dep, ice_sublim, berg)``, grid mean [kg/kg/s].  On in-cloud
     ``qi/icldm``, ``ni/icldm`` (not capped, as there) and MG2's ice slope
@@ -1916,7 +2025,8 @@ def mg2_ice_deposition_sublimation(q_v, q_i, N_i, icldm, T, p, rho, qvl, qvi, rh
     :func:`mg2_presence`; berg_eff_factor = 1."""
     has = q_i >= MG2_QSMALL
     on = mg2_presence(q_i, presence_top)
-    ni_adj, lami = mg2_ice_slope(q_i / icldm, N_i / icldm, rho_ice, dcs, log_width)
+    ni_adj, lami = mg2_ice_slope(q_i / icldm, N_i / icldm, rho_ice, dcs, log_width,
+                                  floor_rel_width=floor_rel_width)
     lam = jnp.where(has, lami, 1.0)
     dv, _, _ = _air_transport_props(T, p, rho)
     epsi = 2.0 * jnp.pi * ni_adj * lam * rho * dv / (lam * lam)
@@ -2137,7 +2247,7 @@ def autoconversion_kk2000(q_c, N_c_eff, rho, dt, fact=1.0):
     # loses (NPRC1 uses the 25 µm CONS29 mass, which need not satisfy that
     # on its own). q_c floored only inside the ratio (prc=0 at q_c=0).
     nprc = jnp.minimum(
-        prc * N_c_eff / jnp.clip(q_c_pos, 1.0e-20),
+        stable_div(prc * N_c_eff, jnp.clip(q_c_pos, 1.0e-20)),
         jnp.clip(N_c_eff, 0.0) / jnp.clip(dt, 1.0),
     )
     dN_r_au = jnp.minimum(prc * rho / _KK2000_CONS29, nprc)
@@ -2467,8 +2577,8 @@ def self_collection_breakup_sb2001(N_r, q_r, rho, config, dt=None):
     qr_pos = jnp.clip(q_r, 0.0)
     nr_pos = jnp.clip(N_r, 0.0)
     lamr = safe_pow(
-        jnp.pi * constants.rho_water * nr_pos
-        / jnp.maximum(rho * qr_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.pi * constants.rho_water * nr_pos,
+                   jnp.maximum(rho * qr_pos, 1.0e-20)), 1.0 / 3.0)
     lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
     inv_lamr = 1.0 / lamr
     d0 = config.rain_breakup_d0
@@ -2514,8 +2624,8 @@ def rain_freezing_bigg(q_r, N_r, T, rho, config, dt=None):
     qr_pos = jnp.clip(q_r, 0.0)
     nr_pos = jnp.clip(N_r, 0.0)
     lamr = safe_pow(
-        jnp.pi * constants.rho_water * nr_pos
-        / jnp.maximum(rho * qr_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.pi * constants.rho_water * nr_pos,
+                   jnp.maximum(rho * qr_pos, 1.0e-20)), 1.0 / 3.0)
     lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
     # Supercooling [K], capped at 100 K (everything is frozen well before
     # that) so AIMM·ΔT can't overflow expm1 in f32 (codex iter-24 F defensive).
@@ -2559,7 +2669,8 @@ def mg2_ice_lambda_bounds(dcs):
     return 1.0 / (2.0 * dcs), 1.0 / _MG2_ICE_D_MIN_M
 
 
-def mg2_ice_slope(q_i, N_i, rho_ice, dcs, log_width=0.0):
+def mg2_ice_slope(q_i, N_i, rho_ice, dcs, log_width=0.0, *,
+                  floor_rel_width=None):
     """MG2 ``size_dist_param_basic(mg_ice_props, qiic, niic, lami)``
     (micro_mg2_0.F90:1333) -> ``(niic, lami)``: ``N_i <= q_i/1e-20 kg``, then
     ``lami = (pi rhoi N_i/q_i)^(1/3)`` held inside ``1/[2 dcs, 1 um]`` with
@@ -2576,7 +2687,8 @@ def mg2_ice_slope(q_i, N_i, rho_ice, dcs, log_width=0.0):
     Default width 0.01 approved by user 2026-10-21."""
     return _mg2_size_dist_basic(jnp.clip(q_i, 0.0), jnp.clip(N_i, 0.0),
                                 rho_ice * jnp.pi, *mg2_ice_lambda_bounds(dcs),
-                                _MG2_MIN_MEAN_MASS_ICE, log_width=log_width)
+                                _MG2_MIN_MEAN_MASS_ICE, log_width=log_width,
+                                floor_rel_width=floor_rel_width)
 
 
 # --- CAM6 MG2 cloud-ice fall speeds (micro_mg2_0.F90:900-901, :2119-2147;
@@ -2722,6 +2834,118 @@ def ice_autoconversion_mg2(q_i, N_i, lami, dcs, T, cold_width_K):
     return jnp.where(on, cold * prci, 0.0), jnp.where(on, cold * nprci, 0.0)
 
 
+def mg2_accrete_cloud_ice_snow(T, rho, q_iic, N_iic, q_sic, lams, n0s, config,
+                               cold_width_K, presence_top):
+    """MG2 ``accrete_cloud_ice_snow`` (micro_mg_utils.F90:1372-1414): cloud ice
+    collected by snow, in-cloud ``(prai [kg/kg/s], nprai)``::
+
+        rate = pi/4 eii asn rho n0s Gamma(bs+3)/lams^(bs+3)
+        prai = rate qiic,  nprai = rate niic
+
+    where ``qsic >= qsmall`` and ``qiic >= qsmall`` and ``T <= T_freeze``;
+    ``eii`` (:186) is ``config.snow_aggregation_eii``, the one MG2 constant
+    shared with :func:`mg2_snow_self_aggregation`.  ``N_iic`` in whatever
+    units the caller wants ``nprai`` in.
+
+    RULE 5 (smooth at the production setting): the two presence tests are
+    :func:`mg2_presence` (C2 step, 0 at qsmall, 1 from ``presence_top``; CAM's
+    hard test at ``presence_top <= qsmall``), and MG2's ``T <= T_freeze`` is
+    the C2 cold step of the other MG2 snow collection
+    (:func:`mg2_accrete_cloud_water_snow`), 0 at 0 C and full by
+    -``cold_width_K``.  KNOWN DIFFERENCE: the cold step is exactly 0 AT
+    T_freeze at every positive width, where MG2 collects, and within
+    ``cold_width_K`` below 0 C the rate is reduced (2 K in production).
+    At T_freeze - (30, 2, 1, 0.2, 0) K the retained fractions are
+    (1, 1, 0.5, 0.00856, 0); the presence factors additionally reduce each
+    rate between qsmall and presence_top (per-case gaps and gradients in
+    test_mg2_snow_accretes_ice.py).  Setting ``cold_width_K=0`` (the
+    ``melt_sharpness=inf`` limit) selects CAM's inclusive T <= T_freeze
+    test, including T_freeze itself.  The slope ``lams`` is replaced by 1 only
+    where the snow presence factor is already exactly 0 (a value guard, not a
+    switch), so the rate is continuous and finite in value and gradient."""
+    on = mg2_presence(q_sic, presence_top) * mg2_presence(q_iic, presence_top)
+    # Width selection is static; positive widths keep the differentiable ramp.
+    if cold_width_K == 0.0:
+        cold = jnp.asarray(T <= constants.T_freeze, dtype=T.dtype)
+    else:
+        cold = smoothstep_quintic((constants.T_freeze - T) / cold_width_K)
+    ls = jnp.where(q_sic > MG2_QSMALL, lams, 1.0)
+    _, asn = mg2_snow_rhof_asn(rho, config)
+    bs = config.fall_b_s
+    rate = (jnp.pi / 4.0 * config.snow_aggregation_eii * asn * rho * n0s
+            * math.gamma(bs + 3.0) / ls ** (bs + 3.0))
+    w = on * cold * rate
+    return w * jnp.clip(q_iic, 0.0), w * jnp.clip(N_iic, 0.0)
+
+
+# --- CAM6 MG2 accrete_rain_snow (micro_mg_utils.F90; Ikawa and Saito 1991) ---
+_PRACS_ECR = 1.0                       # collection efficiency ecr
+_PRACS_NV_C1, _PRACS_NV_C2 = 1.7, 0.3  # number velocity difference sqrt(1.7 (unr-uns)^2 + 0.3 unr uns)
+_PRACS_M_C0 = 5.0                      # mass bracket (0.5 d + 2) d + 5, d = lamr/lams
+
+
+def mg2_rain_fall_speeds(lamr, rho, config):
+    """MG2 rain mass- and number-weighted fall speeds ``(umr, unr)`` on the slope
+    ``lamr > 0`` [1/m]: ``min(arn Gamma(4+br)/6 | Gamma(1+br) lamr^-br, 9.1 rhof)``,
+    ``arn = fall_a_r rhof``, ``rhof = (rho_su/rho)^0.54`` (no density floor, as MG2)."""
+    rhof = safe_pow(config.rho_su / rho, _FALL_RHO_EXPONENT)
+    lam_b = safe_pow(lamr, -config.fall_b_r)
+    cap = _UMR_FALL_CAP * rhof
+    umr = jnp.minimum(config.fall_a_r * (math.gamma(4.0 + config.fall_b_r) / 6.0) * lam_b * rhof, cap)
+    unr = jnp.minimum(config.fall_a_r * math.gamma(1.0 + config.fall_b_r) * lam_b * rhof, cap)
+    return umr, unr
+
+
+def mg2_presence_at(q, threshold, top):
+    """:func:`mg2_presence` for a test at ``q >= threshold`` instead of qsmall: the same
+    C2 step over the same number of decades (``threshold`` to ``threshold top/qsmall``);
+    hard where ``top <= qsmall``."""
+    return mg2_presence(q * (MG2_QSMALL / threshold), top)
+
+
+def mg2_accrete_rain_snow(T, rho, q_ric, q_sic, lamr, n0r, lams, n0s, config,
+                          cold_width_K, presence_top):
+    """MG2 ``accrete_rain_snow``: rain collected by snow, in-precip
+    ``(pracs [kg/kg/s], npracs [1/kg/s])``::
+
+        F      = pi ecr rho n0r n0s / (lamr^3 lams),   d = lamr/lams
+        pracs  = F pi rho_w sqrt((1.2 umr - 0.95 ums)^2 + 0.08 ums umr) / lamr^3 ((0.5 d + 2) d + 5)
+        npracs = F/2 sqrt(1.7 (unr - uns)^2 + 0.3 unr uns) ((d + 1) d + 1)
+
+    where ``qric >= icsmall`` and ``qsic >= icsmall`` (1e-8) and ``T <= T_freeze``.
+    ``n0r``, ``n0s`` per kg; fall speeds from :func:`mg2_rain_fall_speeds` and
+    :func:`mg2_snow_fall_speeds` on the same slopes.  Rain mass goes to snow (with
+    the heat of fusion), the collected drops leave the rain number; no snow-number
+    source.
+
+    RULE 5: the two presence tests are :func:`mg2_presence_at` (C2 step from icsmall
+    over the decades of ``presence_top``; hard at ``presence_top <= qsmall``) and
+    ``T <= T_freeze`` is the C2 cold step of the other MG2 snow collections, or MG2's
+    inclusive test at ``cold_width_K == 0`` (static, as in
+    :func:`mg2_accrete_cloud_ice_snow`).  KNOWN DIFFERENCE: exactly 0 AT T_freeze at
+    every positive width, where MG2 collects; reduced within ``cold_width_K`` below 0 C and for rain or snow between 1e-8 and
+    1e-8 presence_top/qsmall.  Slopes are replaced by 1 only where the presence
+    factor is exactly 0 (a value guard)."""
+    on = (mg2_presence_at(q_ric, _KK2000_CAM6_QC_MIN, presence_top)
+          * mg2_presence_at(q_sic, _KK2000_CAM6_QC_MIN, presence_top))
+    if cold_width_K == 0.0:
+        cold = jnp.asarray(T <= constants.T_freeze, dtype=T.dtype)
+    else:
+        cold = smoothstep_quintic((constants.T_freeze - T) / cold_width_K)
+    has = (q_ric >= _KK2000_CAM6_QC_MIN) & (q_sic >= _KK2000_CAM6_QC_MIN) & (lamr > 0.0) & (lams > 0.0)
+    lr, ls = jnp.where(has, lamr, 1.0), jnp.where(has, lams, 1.0)
+    umr, unr = mg2_rain_fall_speeds(lr, rho, config)
+    ums, uns = mg2_snow_fall_speeds(ls, rho, config)
+    common = jnp.pi * _PRACS_ECR * rho * n0r * n0s / (lr ** 3 * ls)
+    d = lr / ls
+    vm = jnp.sqrt(jnp.where(has, (_VDIFF_C1 * umr - _VDIFF_C2 * ums) ** 2 + _VDIFF_C3 * ums * umr, 1.0))
+    vn = jnp.sqrt(jnp.where(has, _PRACS_NV_C1 * (unr - uns) ** 2 + _PRACS_NV_C2 * unr * uns, 1.0))
+    pracs = common * jnp.pi * constants.rho_water * vm / lr ** 3 * ((0.5 * d + 2.0) * d + _PRACS_M_C0)
+    npracs = common * 0.5 * vn * ((d + 1.0) * d + 1.0)
+    w = jnp.where(has, on * cold, 0.0)
+    return w * pracs, w * npracs
+
+
 def bigg_cold_step(T, config):
     """How much of the Bigg rain-freezing rate is on: SAM and CAM6 MG2 freeze
     rain only where ``T < 269.15 K`` (hard).  Here the C2 step, 0 at 269.15 K
@@ -2799,6 +3023,76 @@ def rain_freezing_bigg_mg2(q_ric, N_ric, lamr, T, rho, precip_frac, config):
             jnp.where(active, cold * nnuccr * precip_frac * rho, 0.0))
 
 
+# --- MG2 droplet immersion / contact freezing (micro_mg_utils.F90 immersion_freezing,
+#     contact_freezing; identical in CESM 2.2.2 micro_pumas_utils) -- MG2's own literals ---
+_MG2_IMM_SHAPE_DIV = 6.0              # pi/6 in nnuccc and mnuccc
+_MG2_CONTACT_T_REF_K = 270.16         # tcnt = (270.16 - T)**1.3
+_MG2_CONTACT_T_EXP = 1.3
+_MG2_AIR_VISC = 1.8e-5                # viscosity = 1.8e-5 (T/298)**0.85 [kg/(m s)]
+_MG2_AIR_VISC_T_REF_K = 298.0
+_MG2_AIR_VISC_EXP = 0.85
+_MG2_AIR_MOLAR_MASS = 28.96e-3        # [kg/mol], mean free path
+_MG2_R_UNIVERSAL = 8.314409           # [J/(mol K)], mean free path
+_MG2_BOLTZMANN = 1.381e-23            # [J/K], aerosol Brownian diffusivity
+_MG2_MFP_SPEED_FACTOR = 8.0           # mean thermal speed sqrt(8 R T/(pi M)) in the mean free path
+_MG2_SLIP = (1.257, 0.4, 1.1)         # Cunningham slip correction
+_MG2_CONTACT_MASS_DIV = 3.0           # pi/3 in mnucct
+# microp_aero.F90 bulk branch: rn_dst [m], the contact-nuclei radii of the four dust bins
+MG2_DUST_CONTACT_RADII_M = (0.258e-6, 0.717e-6, 1.576e-6, 3.026e-6)
+
+
+def _rising3(x):
+    """``rising_factorial(x, 3)`` (micro_mg_utils.F90 rising_factorial_integer)."""
+    return x * (x + 1.0) * (x + 2.0)
+
+
+def mg2_droplet_freezing(T, p, q_cic, N_cic, pgam, lamc, relvar, nacon, config):
+    """CAM6 MG2 heterogeneous freezing of CLOUD DROPLETS under CAM's bulk-aerosol
+    configuration (use_hetfrz_classnuc = .false.): Bigg immersion freezing
+    ``immersion_freezing`` and contact freezing on dust ``contact_freezing``
+    (micro_mg_utils.F90; microp_uniform = .false.).  In-cloud rates
+    ``(mnuccc, nnuccc, mnucct, nnucct)`` [kg/kg/s, 1/kg/s]::
+
+        nnuccc = pi/6 ncic rf(pgam+1,3) bimm (exp(aimm (T_freeze - T)) - 1)/lamc^3
+        mnuccc = var_coef(relvar,2) nnuccc pi/6 rhow rf(pgam+4,3)/lamc^3
+        contact = sum_b ndfaer_b nacon_b (270.16 - T)^1.3,  ndfaer = kB T nslip/(6 pi mu r)
+        mnucct = var_coef(relvar,4/3) contact pi ncic (pgam+1)/lamc pi/3 rhow rf(pgam+2,3)/lamc^3
+        nnucct = var_coef(relvar,1/3) 2 contact pi ncic (pgam+1)/lamc
+
+    where ``qcic >= qsmall``, times :func:`bigg_cold_step` (MG2's ``T < 269.15 K``,
+    the rain-freezing step and width; hard at ``melt_sharpness = inf``).  ``N_cic``
+    [1/kg] in-cloud, ``pgam``/``lamc`` from :func:`mg2_size_dist_liq`, ``nacon``
+    (4, ...) [1/m^3] dust number per bin with radii :data:`MG2_DUST_CONTACT_RADII_M`.
+    RULE 5: ``qcic >= qsmall`` is :func:`mg2_presence` (hard at
+    ``mg2_presence_ramp_top <= qsmall``), as in the cam6_hetfrz branch; KNOWN
+    DIFFERENCE: reduced for in-cloud water in 1e-18..1e-17 kg/kg.  The runaway limit on nnuccc
+    (micro_mg2_0.F90:1549-1557) is the caller's: it needs MG2's nnuccd."""
+    active = (q_cic >= MG2_QSMALL) & (lamc > 0.0)
+    cold = bigg_cold_step(T, config) * mg2_presence(q_cic, config.mg2_presence_ramp_top)
+    lc = jnp.where(active, lamc, 1.0)
+    lam3 = lc ** 3
+    dt_ = T.dtype
+    nnuccc = (jnp.pi / _MG2_IMM_SHAPE_DIV * N_cic * _rising3(pgam + 1.0) * config.bigg_bimm
+              * (jnp.exp(config.bigg_aimm * (constants.T_freeze - T)) - 1.0) / lam3)
+    mnuccc = (mg2_var_coef(relvar, 2.0, dt_) * nnuccc * jnp.pi / _MG2_IMM_SHAPE_DIV
+              * constants.rho_water * _rising3(pgam + 4.0) / lam3)
+    tcnt = jnp.maximum(_MG2_CONTACT_T_REF_K - T, 0.0) ** _MG2_CONTACT_T_EXP
+    visc = _MG2_AIR_VISC * (T / _MG2_AIR_VISC_T_REF_K) ** _MG2_AIR_VISC_EXP
+    mfp = 2.0 * visc / (p * jnp.sqrt(_MG2_MFP_SPEED_FACTOR * _MG2_AIR_MOLAR_MASS / (jnp.pi * _MG2_R_UNIVERSAL * T)))
+    a, b, c = _MG2_SLIP
+    contact = jnp.zeros_like(T)
+    for k, r in enumerate(MG2_DUST_CONTACT_RADII_M):      # dot_product, bin order
+        nslip = 1.0 + (mfp / r) * (a + b * jnp.exp(-(c * r / mfp)))
+        ndfaer = _MG2_BOLTZMANN * T * nslip / (6.0 * jnp.pi * visc * r)
+        contact = contact + ndfaer * (nacon[k] * tcnt)
+    contact_factor = contact * jnp.pi * N_cic * (pgam + 1.0) / lc
+    mnucct = (mg2_var_coef(relvar, 4.0 / 3.0, dt_) * contact_factor * jnp.pi
+              / _MG2_CONTACT_MASS_DIV * constants.rho_water * _rising3(pgam + 2.0) / lam3)
+    nnucct = mg2_var_coef(relvar, 1.0 / 3.0, dt_) * 2.0 * contact_factor
+    on = lambda x: jnp.where(active, cold * x, 0.0)  # noqa: E731
+    return on(mnuccc), on(nnuccc), on(mnucct), on(nnucct)
+
+
 def snow_deposition_m2005(q_v, q_s, N_s, q_sat_i, T, p, rho, config, dt=None):
     """SAM M2005 snow vapor deposition / sublimation PRDS (module_mp_graupel
     .f90:2039/3476) — the snow analog of the cloud-ice deposition::
@@ -2817,8 +3111,8 @@ def snow_deposition_m2005(q_v, q_s, N_s, q_sat_i, T, p, rho, config, dt=None):
     qs_pos = jnp.clip(q_s, 0.0)
     ns_pos = jnp.clip(N_s, 0.0)
     lams = safe_pow(
-        config.rho_snow * jnp.pi * ns_pos
-        / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(config.rho_snow * jnp.pi * ns_pos,
+                   jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
     lams = jnp.clip(lams, config.lams_min, config.lams_max)
     n0s = ns_pos * lams
     dv, mu, sc = _air_transport_props(T, p, rho)
@@ -2863,8 +3157,8 @@ def snow_riming_psacws(q_c, q_s, N_s, T, rho, config, dt=None):
     qs_pos = jnp.clip(q_s, 0.0)
     ns_pos = jnp.clip(N_s, 0.0)
     lams = safe_pow(
-        config.rho_snow * jnp.pi * ns_pos
-        / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(config.rho_snow * jnp.pi * ns_pos,
+                   jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
     lams = jnp.clip(lams, config.lams_min, config.lams_max)
     n0s = ns_pos * lams
     asn = config.fall_a_s * safe_pow(config.rho_su / jnp.clip(rho, _RHO_FLOOR), _FALL_RHO_EXPONENT)
@@ -2902,8 +3196,8 @@ def snow_melting_psmlt(q_s, N_s, T, p, rho, config, dt=None):
     qs_pos = jnp.clip(q_s, 0.0)
     ns_pos = jnp.clip(N_s, 0.0)
     lams = safe_pow(
-        config.rho_snow * jnp.pi * ns_pos
-        / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(config.rho_snow * jnp.pi * ns_pos,
+                   jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
     lams = jnp.clip(lams, config.lams_min, config.lams_max)
     n0s = ns_pos * lams
     dv, mu, sc = _air_transport_props(T, p, rho)
@@ -2966,7 +3260,7 @@ def snow_self_aggregation_nsagg(q_s, N_s, rho, config, dt=None):
         # and the effective average sink is N₀·(1 − that)/dt. Reduces to the
         # explicit rate when r≪1 (τ≫dt, the normal regime); never drives N_s<0.
         p = (4.0 - bs) / 3.0
-        r = loss * dt / jnp.maximum(ns_pos, 1.0e-30)
+        r = stable_div(loss * dt, jnp.maximum(ns_pos, 1.0e-30))
         ratio = safe_pow(1.0 + (p - 1.0) * r, 1.0 / (1.0 - p))
         loss = ns_pos * (1.0 - ratio) / jnp.maximum(dt, 1.0e-12)
         loss = jnp.minimum(loss, ns_pos / jnp.maximum(dt, 1.0e-12))
@@ -2988,12 +3282,12 @@ def graupel_lamg(q_g, rho, config, N_g=None):
     rho_eff = jnp.clip(rho, _RHO_FLOOR)
     if N_g is None:
         lamg = safe_pow(
-            jnp.pi * config.rho_graupel * config.n0_graupel
-            / jnp.maximum(rho_eff * qg_pos, 1.0e-20), 0.25)
+            stable_div(jnp.pi * config.rho_graupel * config.n0_graupel,
+                       jnp.maximum(rho_eff * qg_pos, 1.0e-20)), 0.25)
     else:
         lamg = safe_pow(
-            jnp.pi * config.rho_graupel * jnp.clip(N_g, 0.0)
-            / jnp.maximum(qg_pos, 1.0e-20), 1.0 / 3.0)
+            stable_div(jnp.pi * config.rho_graupel * jnp.clip(N_g, 0.0),
+                       jnp.maximum(qg_pos, 1.0e-20)), 1.0 / 3.0)
     return jnp.clip(lamg, config.lamg_min, config.lamg_max)
 
 
@@ -3154,8 +3448,8 @@ def graupel_rain_accretion_pracg(q_r, N_r, q_g, T, rho, config, dt=None,
     dum = safe_pow(config.rho_su / rho_eff, _FALL_RHO_EXPONENT)
     # Rain PSD (per-mass: N_r per-volume ⇒ /ρ in LAMR), same as the sed block.
     lamr = safe_pow(
-        jnp.pi * constants.rho_water * nr_pos
-        / jnp.maximum(rho_eff * qr_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.pi * constants.rho_water * nr_pos,
+                   jnp.maximum(rho_eff * qr_pos, 1.0e-20)), 1.0 / 3.0)
     lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
     n0rr = nr_pos / rho_eff * lamr             # per-mass rain intercept
     lamg, n0g_m = graupel_lamg_n0g(q_g, rho, config, N_g=N_g)
@@ -3203,8 +3497,8 @@ def snow_to_graupel_pgsacw(q_c, q_s, N_s, psacws, rho, config, dt):
     qs_pos = jnp.clip(q_s, 0.0)
     ns_pos = jnp.clip(N_s, 0.0)
     lams = safe_pow(
-        config.rho_snow * jnp.pi * ns_pos
-        / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(config.rho_snow * jnp.pi * ns_pos,
+                   jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
     lams = jnp.clip(lams, config.lams_min, config.lams_max)
     n0s = ns_pos * lams
     asn = config.fall_a_s * safe_pow(config.rho_su / jnp.clip(rho, _RHO_FLOOR), _FALL_RHO_EXPONENT)
@@ -3328,8 +3622,8 @@ def rain_evaporation_m2005(q_v, q_r, N_r, q_sat, T, p, rho, config, dt=None):
     qr_pos = jnp.clip(q_r, 0.0)
     nr_pos = jnp.clip(N_r, 0.0)
     lamr = safe_pow(
-        jnp.pi * constants.rho_water * nr_pos
-        / jnp.maximum(rho * qr_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.pi * constants.rho_water * nr_pos,
+                   jnp.maximum(rho * qr_pos, 1.0e-20)), 1.0 / 3.0)
     lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
     n0r = nr_pos * lamr
     dv, mu, sc = _air_transport_props(T, p, rho)

@@ -1,0 +1,177 @@
+{
+ "constants": {
+  "deep_mean_mf": 20000000.0,
+  "deep_mean_tau": 2700.0,
+  "nmaxstreams0": 5120.0,
+  "a0": 16807.0,
+  "a": 48271.0,
+  "m": 2147483647.0,
+  "scale": 4.656612875245797e-10
+ },
+ "cases": {
+  "deep_mixed": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_subrange": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_other_params": {
+   "sp": [],
+   "params": [
+    13000000.0,
+    3600.0
+   ]
+  },
+  "deep_edges": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_literal": {
+   "sp": [
+    "pclmf",
+    "mfp",
+    "x3d"
+   ],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_nondeep": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_dt0": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_large": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_few_deaths": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_seeds": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_bands": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_cap": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "deep_evolve": {
+   "sp": [],
+   "params": [
+    20000000.0,
+    2700.0
+   ]
+  },
+  "rng_1d_seed0": {
+   "sp": []
+  },
+  "rng_1d_seed1": {
+   "sp": []
+  },
+  "rng_1d_seed-1": {
+   "sp": []
+  },
+  "rng_1d_seed7": {
+   "sp": []
+  },
+  "rng_1d_seed2147483647": {
+   "sp": []
+  },
+  "rng_1d_seed-2147483647": {
+   "sp": []
+  },
+  "rng_1d_seed16777217": {
+   "sp": []
+  },
+  "rng_1d_seed123456789": {
+   "sp": []
+  },
+  "rng_1d_seed339292006": {
+   "sp": []
+  },
+  "rng_1d_seed-20261224": {
+   "sp": []
+  },
+  "rng_1d_full20261224": {
+   "sp": []
+  },
+  "rng_1d_full-2147483647": {
+   "sp": []
+  },
+  "rng_1d_full3": {
+   "sp": []
+  },
+  "rng_1d_defaults": {
+   "sp": []
+  },
+  "rng_1d_fewer_streams": {
+   "sp": []
+  },
+  "rng_1d_more_streams": {
+   "sp": []
+  },
+  "rng_2d_fewer_streams": {
+   "sp": []
+  },
+  "rng_2d_more_streams": {
+   "sp": []
+  },
+  "rng_masked_fewer_streams": {
+   "sp": []
+  },
+  "rng_masked_more_streams": {
+   "sp": []
+  },
+  "poisson_grid": {
+   "sp": []
+  },
+  "poisson_ties": {
+   "sp": []
+  },
+  "poisson_sweep": {
+   "sp": []
+  }
+ }
+}

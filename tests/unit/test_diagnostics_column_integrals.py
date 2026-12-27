@@ -1,4 +1,4 @@
-"""Direct unit tests for ``legoesm.diagnostics.column_integrals``.
+"""Direct unit tests for ``legoesm.core.column_integrals``.
 
 The slopbuster audit (2026-05-13, Pass 2) flagged this module as
 indirectly tested only — 6 src references, 0 direct tests.
@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import pytest
 
 from legoesm import constants
-from legoesm.diagnostics.column_integrals import (
+from legoesm.core.column_integrals import (
     column_d_ext_field,
     column_mass_weighted_mean,
     column_water_vapor,
@@ -133,7 +133,7 @@ def test_module_uses_constants_not_literal_g():
     accidental refactor that swaps in a literal is caught.
     """
     import inspect
-    from legoesm.diagnostics.column_integrals import column_mass_integral
+    from legoesm.core.column_integrals import column_mass_integral
     # column_water_vapor now delegates to the shared column_mass_integral
     # (2026-07-22 process-ledger extraction) — the contract moves with it.
     src = inspect.getsource(column_mass_integral)

@@ -1,0 +1,130 @@
+# gfortran 10.2 -O0 oracle object: every maxsd/minsd with the 6 preceding lines.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__mo_sgs_turbmetric_MOD_diffuse_tke>:
+    1b35:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    1b39:	f2 0f 58 ca          	addsd  %xmm2,%xmm1
+    1b3d:	66 0f 28 d1          	movapd %xmm1,%xmm2
+    1b41:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 1b49 <__mo_sgs_turbmetric_MOD_diffuse_tke+0x1b49>
+    1b48:	00 
+    1b49:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+    1b4d:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_diffuse_tke>:
+    2366:	b9 01 00 00 00       	mov    $0x1,%ecx
+    236b:	4c 39 e1             	cmp    %r12,%rcx
+    236e:	7f 2a                	jg     239a <__mo_sgs_turbmetric_MOD_diffuse_tke+0x239a>
+    2370:	4a 8d 14 09          	lea    (%rcx,%r9,1),%rdx
+    2374:	48 8b 85 d8 fe ff ff 	mov    -0x128(%rbp),%rax
+    237b:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    2380:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   353bb:	f2 0f 10 45 b8       	movsd  -0x48(%rbp),%xmm0
+   353c0:	f2 0f 11 45 b0       	movsd  %xmm0,-0x50(%rbp)
+   353c5:	8b 45 c4             	mov    -0x3c(%rbp),%eax
+   353c8:	3b 85 d0 fd ff ff    	cmp    -0x230(%rbp),%eax
+   353ce:	0f 85 07 01 00 00    	jne    354db <__mo_sgs_turbmetric_MOD_prognostic_tke+0xdf48>
+   353d4:	f2 0f 10 45 b8       	movsd  -0x48(%rbp),%xmm0
+   353d9:	f2 0f 5d 45 b0       	minsd  -0x50(%rbp),%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   3543a:	48 98                	cltq   
+   3543c:	48 01 d0             	add    %rdx,%rax
+   3543f:	f2 0f 10 14 c6       	movsd  (%rsi,%rax,8),%xmm2
+   35444:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 3544c <__mo_sgs_turbmetric_MOD_prognostic_tke+0xdeb9>
+   3544b:	00 
+   3544c:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+   35450:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   354ba:	48 98                	cltq   
+   354bc:	48 01 d0             	add    %rdx,%rax
+   354bf:	f2 0f 10 14 c6       	movsd  (%rsi,%rax,8),%xmm2
+   354c4:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 354cc <__mo_sgs_turbmetric_MOD_prognostic_tke+0xdf39>
+   354cb:	00 
+   354cc:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+   354d0:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   354cb:	00 
+   354cc:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+   354d0:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+   354d4:	f2 0f 11 45 b8       	movsd  %xmm0,-0x48(%rbp)
+   354d9:	eb 0f                	jmp    354ea <__mo_sgs_turbmetric_MOD_prognostic_tke+0xdf57>
+   354db:	f2 0f 10 45 b8       	movsd  -0x48(%rbp),%xmm0
+   354e0:	f2 0f 5d 45 b0       	minsd  -0x50(%rbp),%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   36045:	f2 0f 10 08          	movsd  (%rax),%xmm1
+   36049:	f2 0f 58 ca          	addsd  %xmm2,%xmm1
+   3604d:	66 0f 28 d1          	movapd %xmm1,%xmm2
+   36051:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 36059 <__mo_sgs_turbmetric_MOD_prognostic_tke+0xeac6>
+   36058:	00 
+   36059:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+   3605d:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   36373:	49 0f af c3          	imul   %r11,%rax
+   36377:	49 8d 14 04          	lea    (%r12,%rax,1),%rdx
+   3637b:	48 8b 85 40 fa ff ff 	mov    -0x5c0(%rbp),%rax
+   36382:	48 0f af c2          	imul   %rdx,%rax
+   36386:	48 03 85 f8 f8 ff ff 	add    -0x708(%rbp),%rax
+   3638d:	f2 0f 10 00          	movsd  (%rax),%xmm0
+   36391:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   3653f:	48 01 c6             	add    %rax,%rsi
+   36542:	4c 89 d2             	mov    %r10,%rdx
+   36545:	4c 39 e2             	cmp    %r12,%rdx
+   36548:	7f 20                	jg     3656a <__mo_sgs_turbmetric_MOD_prognostic_tke+0xefd7>
+   3654a:	48 8d 04 3a          	lea    (%rdx,%rdi,1),%rax
+   3654e:	f2 41 0f 10 04 c1    	movsd  (%r9,%rax,8),%xmm0
+   36554:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   366e3:	48 01 c6             	add    %rax,%rsi
+   366e6:	4c 89 d2             	mov    %r10,%rdx
+   366e9:	4c 39 e2             	cmp    %r12,%rdx
+   366ec:	7f 20                	jg     3670e <__mo_sgs_turbmetric_MOD_prognostic_tke+0xf17b>
+   366ee:	48 8d 04 3a          	lea    (%rdx,%rdi,1),%rax
+   366f2:	f2 41 0f 10 04 c1    	movsd  (%r9,%rax,8),%xmm0
+   366f8:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_prognostic_tke>:
+   36887:	48 01 c6             	add    %rax,%rsi
+   3688a:	4c 89 d2             	mov    %r10,%rdx
+   3688d:	4c 39 e2             	cmp    %r12,%rdx
+   36890:	7f 20                	jg     368b2 <__mo_sgs_turbmetric_MOD_prognostic_tke+0xf31f>
+   36892:	48 8d 04 3a          	lea    (%rdx,%rdi,1),%rax
+   36896:	f2 41 0f 10 04 c1    	movsd  (%r9,%rax,8),%xmm0
+   3689c:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_smagorinsky_model>:
+   43c6b:	48 98                	cltq   
+   43c6d:	48 01 c2             	add    %rax,%rdx
+   43c70:	48 8b 45 18          	mov    0x18(%rbp),%rax
+   43c74:	f2 0f 10 14 d0       	movsd  (%rax,%rdx,8),%xmm2
+   43c79:	f2 0f 59 d3          	mulsd  %xmm3,%xmm2
+   43c7d:	f2 0f 5c c2          	subsd  %xmm2,%xmm0
+   43c81:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_smagorinsky_model>:
+   4417d:	48 8b 0d 00 00 00 00 	mov    0x0(%rip),%rcx        # 44184 <__mo_sgs_turbmetric_MOD_smagorinsky_model+0xd84a>
+   44184:	48 69 d2 a8 04 00 00 	imul   $0x4a8,%rdx,%rdx
+   4418b:	48 01 ca             	add    %rcx,%rdx
+   4418e:	48 83 c2 50          	add    $0x50,%rdx
+   44192:	f2 0f 10 0a          	movsd  (%rdx),%xmm1
+   44196:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+   4419a:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_smagorinsky_model>:
+   4442c:	48 8b 0d 00 00 00 00 	mov    0x0(%rip),%rcx        # 44433 <__mo_sgs_turbmetric_MOD_smagorinsky_model+0xdaf9>
+   44433:	48 69 d2 a8 04 00 00 	imul   $0x4a8,%rdx,%rdx
+   4443a:	48 01 ca             	add    %rcx,%rdx
+   4443d:	48 83 c2 50          	add    $0x50,%rdx
+   44441:	f2 0f 10 0a          	movsd  (%rdx),%xmm1
+   44445:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+   44449:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_smagorinsky_model>:
+   446cf:	48 8b 15 00 00 00 00 	mov    0x0(%rip),%rdx        # 446d6 <__mo_sgs_turbmetric_MOD_smagorinsky_model+0xdd9c>
+   446d6:	48 69 c0 a8 04 00 00 	imul   $0x4a8,%rax,%rax
+   446dd:	48 01 d0             	add    %rdx,%rax
+   446e0:	48 83 c0 50          	add    $0x50,%rax
+   446e4:	f2 0f 10 08          	movsd  (%rax),%xmm1
+   446e8:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+   446ec:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_sgs_turbmetric_MOD_smagorinsky_model>:
+   4484e:	48 8b 3d 00 00 00 00 	mov    0x0(%rip),%rdi        # 44855 <__mo_sgs_turbmetric_MOD_smagorinsky_model+0xdf1b>
+   44855:	48 69 d2 a8 04 00 00 	imul   $0x4a8,%rdx,%rdx
+   4485c:	48 01 fa             	add    %rdi,%rdx
+   4485f:	48 83 c2 50          	add    $0x50,%rdx
+   44863:	f2 0f 10 0a          	movsd  (%rdx),%xmm1
+   44867:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+   4486b:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0

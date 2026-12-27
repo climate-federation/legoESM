@@ -565,3 +565,35 @@ def test_mixed_precision_certificate_reflects_returned_fp32_state(x64):
     x_adm, _, conv_adm, *_ = solve_adm(cold_seed, target)
     assert x_adm.dtype == jnp.float32
     assert not bool(conv_adm)
+
+
+@pytest.mark.parametrize("floor", (False, True))
+def test_float32_rounding_floor_accepts_a_root_at_float32_resolution(floor):
+    """The seed is one float32 spacing from the root, so 1e-8 is out of reach."""
+    def residual(x, target):
+        return 1.0e3 * (x * x - target)
+
+    target = jnp.asarray([2.0], jnp.float32)
+    seed = jnp.nextafter(jnp.sqrt(target), jnp.float32(2.0))
+    solve = _solver(residual, x_scale=[1.0], f_scale=[1.0],
+                    float32_rounding_floor=floor)
+    x, _, converged, *_ = solve(seed, target)
+    assert x.dtype == jnp.float32
+    assert abs(float(x[0]) - 2.0**0.5) <= 2 * np.spacing(np.float32(2.0**0.5))
+    assert bool(converged) is floor
+
+
+def test_float32_rounding_floor_sees_an_error_hidden_by_a_stiff_row():
+    """Rounding noise of the first row exceeds the whole residual at (1, 1),
+    far from the only root (0, 0); the Newton correction exposes it."""
+    def residual(x, _):
+        return jnp.array([1.0e6 * (x[0] - x[1]), 1.0e-3 * x[1]])
+
+    solve = _solver(residual, x_scale=[1.0, 1.0], f_scale=[1.0, 1.0],
+                    max_iters=1, lambda_initial=1.0, n_sq_max=1.0e-2,
+                    float32_rounding_floor=True)
+    x, _, converged, n_sq, *_ = solve(jnp.array([1.0 + 2.0e-6, 1.0], jnp.float32), None)
+    assert x.dtype == jnp.float32 and float(x[1]) > 0.9
+    noise = 0.5 * np.finfo(np.float32).eps * 2.0e6
+    assert float(n_sq) <= noise**2 and float(n_sq) <= 1.0e-2
+    assert not bool(converged)

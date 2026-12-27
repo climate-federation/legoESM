@@ -165,4 +165,4 @@ def test_empty_csv_raises(tmp_path):
     with path.open("w", newline="") as fh:
         csv.DictWriter(fh, fieldnames=["scheme"]).writeheader()
     with pytest.raises(ValueError, match="no data rows"):
-        S._read_csv(path)
+        S.read_arm_csv(path)

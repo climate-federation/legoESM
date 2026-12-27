@@ -1,7 +1,11 @@
 """On-device minimization for 4D-Var inner loop.
 
 Both L-BFGS and CG run entirely inside jax.lax.while_loop for
-full JIT compilation — no Python-side optimizer loops.
+full JIT compilation — no Python-side optimizer loops. With
+``differentiable=True`` they run as fixed-length scans instead, so
+reverse-mode AD works. That gradient is the derivative of the executed
+iterations (accept/stop decisions held fixed); it approaches the implicit
+derivative of the minimizer only as the run converges.
 """
 
 from __future__ import annotations
@@ -12,6 +16,25 @@ import jax
 import jax.numpy as jnp
 
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
+
+
+def _while(cond_fn, body_fn, init, max_steps: int, differentiable: bool):
+    """``lax.while_loop``, or with ``differentiable`` a fixed ``max_steps`` scan.
+
+    The scan runs ``body_fn`` only while ``cond_fn`` holds (``lax.cond``, not
+    a ``where`` mask), so a converged state never enters the body and its
+    undefined derivatives (norms at zero, invalid trial points) cannot reach
+    the cotangent as 0 * NaN. Under ``vmap`` the cond lowers to a select and
+    that protection is lost. ``max_steps`` must bound the while loop's own
+    iteration count, so both paths return the same state.
+    """
+    if not differentiable:
+        return jax.lax.while_loop(cond_fn, body_fn, init)
+
+    def step(state, _):
+        return jax.lax.cond(cond_fn(state), body_fn, lambda s: s, state), None
+
+    return jax.lax.scan(step, init, xs=None, length=max_steps)[0]
 
 
 class MinimizationResult(NamedTuple):
@@ -41,6 +64,7 @@ def _backtracking_line_search(
     alpha_init: float = 1.0,
     c1: float = 1e-4,
     max_backtracks: int = 20,
+    differentiable: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Backtracking line search with Armijo sufficient decrease.
 
@@ -73,7 +97,7 @@ def _backtracking_line_search(
         jnp.array(0),
     )
 
-    final = jax.lax.while_loop(ls_cond, ls_body, init_state)
+    final = _while(ls_cond, ls_body, init_state, max_backtracks, differentiable)
     armijo_ok = final.f_new <= f + c1 * final.alpha * slope
     return final.alpha, final.f_new, final.g_new, final.x_new, armijo_ok
 
@@ -90,6 +114,7 @@ def minimize_lbfgs(
     ftol: float = 1e-8,
     m: int = 10,
     line_search: str = "backtracking",
+    differentiable: bool = False,
 ) -> MinimizationResult:
     """L-BFGS minimization via jax.lax.while_loop.
 
@@ -111,6 +136,11 @@ def minimize_lbfgs(
         L-BFGS memory (number of correction pairs).
     line_search : str
         "backtracking" (only option currently).
+    differentiable : bool
+        Run as a fixed-length scan (reverse-mode differentiable) instead of
+        ``while_loop``; same result. The backward pass keeps every iteration's
+        residuals, including its line-search steps (up to ``max_iter`` x
+        ``max_backtracks`` cost evaluations).
     """
     if line_search != "backtracking":
         # Dispatch hardening: the loop calls _backtracking_line_search
@@ -215,6 +245,7 @@ def minimize_lbfgs(
         # the current point and stop (the loop exits on ``stalled``).
         _, f_ls, g_ls, x_ls, armijo_ok = _backtracking_line_search(
             cost_and_grad_fn, state.x, state.f, state.g, d,
+            differentiable=differentiable,
         )
         x_new = jnp.where(armijo_ok, x_ls, state.x)
         f_new = jnp.where(armijo_ok, f_ls, state.f)
@@ -250,7 +281,7 @@ def minimize_lbfgs(
             stalled=~armijo_ok,
         )
 
-    final = jax.lax.while_loop(cond_fn, body_fn, init_state)
+    final = _while(cond_fn, body_fn, init_state, max_iter, differentiable)
 
     return MinimizationResult(
         x=final.x,
@@ -273,6 +304,7 @@ def minimize_cg(
     max_iter: int = 50,
     gtol: float = 1e-5,
     preconditioner: Callable | None = None,
+    differentiable: bool = False,
 ) -> MinimizationResult:
     """Preconditioned conjugate gradient (Polak-Ribière).
 
@@ -288,6 +320,11 @@ def minimize_cg(
         Gradient norm tolerance.
     preconditioner : callable or None
         P^{-1} @ g. If None, identity preconditioning.
+    differentiable : bool
+        Run as a fixed-length scan (reverse-mode differentiable) instead of
+        ``while_loop``; same result. The backward pass keeps every iteration's
+        residuals, including its line-search steps (up to ``max_iter`` x
+        ``max_backtracks`` cost evaluations).
     """
     f0, g0 = cost_and_grad_fn(x0)
 
@@ -340,6 +377,7 @@ def minimize_cg(
         )
         _, f_ls, g_ls, x_ls, armijo_ok = _backtracking_line_search(
             cost_and_grad_fn, state.x, state.f, state.g, d_try,
+            differentiable=differentiable,
         )
         x_new = jnp.where(armijo_ok, x_ls, state.x)
         f_new = jnp.where(armijo_ok, f_ls, state.f)
@@ -372,7 +410,7 @@ def minimize_cg(
             stalled=(~armijo_ok) & state.retry,
         )
 
-    final = jax.lax.while_loop(cond_fn, body_fn, init_state)
+    final = _while(cond_fn, body_fn, init_state, max_iter, differentiable)
 
     return MinimizationResult(
         x=final.x,

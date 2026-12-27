@@ -40,7 +40,7 @@ from tests.atmosphere.shallow_water.test_cases.williamson import (
     williamson_test2,
     williamson_test5,
 )
-from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 from tests.atmosphere.dycore.regression.test_iter921_w2_v_vs_h_pareto_sentinel import (
     cell_centre_angles_from_4edge,
 )
@@ -149,7 +149,7 @@ def test_iter1032_cosine_bell_mass_conserves(cdgrid_setup):
     # negative ``mass_init``).  Centralized helper uses
     # ``abs(baseline)`` and is NaN-aware.  Same migration as
     # iter-157 / iter-159 sweep.
-    from legoesm.diagnostics import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     drift = compute_relative_drift([mass_init, mass_final])
     assert drift < 5e-7, (
         f"Cosine bell mass drift = {drift:.3e} > 5e-7.  "

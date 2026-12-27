@@ -246,6 +246,7 @@ class TestKernelRegistries:
         expected = {
             "kessler", "sundqvist", "seifert_beheng", "morrison",
             "thompson", "p3", "sdm", "fast_sbm", "ml_emulator", "ifs_cloudsc",
+            "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
         }
         assert expected == set(MICROPHYSICS_REGISTRY.keys())
 
@@ -560,10 +561,10 @@ class TestColumnShardWiring:
 # Test: physics_step_no_rad through all three grids
 # ===================================================================
 
-def _run_physics_step(grid, nlev=NLEV, dt=600.0):
+def _run_physics_step(grid, nlev=NLEV, dt=600.0, **overrides):
     """Run one physics step on the given grid and return PhysicsOutput."""
     sigma = _make_sigma(nlev)
-    config = _make_config()
+    config = _make_config(**overrides)
     pipeline = build_physics_pipeline(grid, sigma, config)
     ad = pipeline.adapter
     shape_2d = ad.shape_2d
@@ -596,6 +597,24 @@ def _run_physics_step(grid, nlev=NLEV, dt=600.0):
         sw_up_toa, lw_up_toa, sw_down_toa,
     )
     return out, pipeline
+
+
+@pytest.mark.parametrize("grid_fixture", ["cs_grid", "ll_grid", "sc_grid"])
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_cloudice", "escomp"), ("kessler", "icon"),
+    ("icon_cloudice2mom", "escomp"),
+])
+def test_compiled_pipeline_icon_stage5(request, grid_fixture, scheme, variant):
+    grid = request.getfixturevalue(grid_fixture)
+    options = dict(microphysics=scheme, kessler_variant=variant)
+    if scheme == "icon_cloudice2mom":
+        with pytest.raises(ValueError, match=r"'icon_cloudice2mom' requires named tracers \['n_inact'\]"):
+            _run_physics_step(grid, **options)
+    else:
+        out, pipeline = _run_physics_step(grid, **options)
+        assert jnp.all(jnp.isfinite(out.dT_dt))
+        if scheme == "kessler":
+            assert pipeline.micro_config.variant == variant
 
 
 class TestPhysicsStepCubedSphere:

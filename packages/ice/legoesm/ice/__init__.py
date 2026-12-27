@@ -12,6 +12,7 @@ transfer scheme for ice thickness redistribution.  Snow depth is not
 tracked.
 """
 
+from legoesm.grids.horizontal_kinematics import strain_rates
 from legoesm.ice.brine import (
     SaltBudgetResult,
     aggregate_salt_flux,
@@ -58,7 +59,6 @@ from legoesm.ice.rheology import (
     evp_stress_update,
     ice_strength,
     mevp_stress_update,
-    strain_rates,
     vp_stress,
 )
 from legoesm.ice.ridging import (

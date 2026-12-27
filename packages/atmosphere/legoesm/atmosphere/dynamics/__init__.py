@@ -22,6 +22,8 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "spectral_sw_tendencies": ("legoesm.atmosphere.dynamics.gcm.spectral_sw", "spectral_sw_tendencies"),
     "SpectralPrimitiveEquationModel": ("legoesm.atmosphere.dynamics.gcm.spectral_pe", "SpectralPrimitiveEquationModel"),
     "spectral_pe_tendencies": ("legoesm.atmosphere.dynamics.gcm.spectral_pe", "spectral_pe_tendencies"),
+    "SpeedyPrimitiveEquationModel": ("legoesm.atmosphere.dynamics.gcm.speedy_pe", "SpeedyPrimitiveEquationModel"),
+    "SpeedyDycoreConfig": ("legoesm.atmosphere.dynamics.gcm.speedy_pe", "SpeedyDycoreConfig"),
     "SpectralCompressibleEulerModel": ("legoesm.atmosphere.dynamics.gcm.spectral_nh", "SpectralCompressibleEulerModel"),
     "spectral_nh_slow_tendencies": ("legoesm.atmosphere.dynamics.gcm.spectral_nh", "spectral_nh_slow_tendencies"),
     # --- SFNO (data-driven) ---
@@ -51,6 +53,9 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "MPASCompressibleEulerModel": ("legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas", "MPASCompressibleEulerModel"),
     "MPASCompressibleEulerConfig": ("legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas", "MPASCompressibleEulerConfig"),
     "mpas_compressible_euler_slow_tendencies": ("legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas", "mpas_compressible_euler_slow_tendencies"),
+    # --- ICON nonhydrostatic (triangular C-grid on the icosahedral mesh) ---
+    "ICONNonhydrostaticModel": ("legoesm.atmosphere.dynamics.gcm.icon_nh", "ICONNonhydrostaticModel"),
+    "ICONNHConfig": ("legoesm.atmosphere.dynamics.gcm.icon_nh", "ICONNHConfig"),
     # --- Doubly-periodic plane (CRM rollout, PR2c) ---
     "PlaneCompressibleEulerModel": ("legoesm.atmosphere.dynamics.les.compressible_euler_plane", "PlaneCompressibleEulerModel"),
     "plane_compressible_euler_slow_tendencies": ("legoesm.atmosphere.dynamics.les.compressible_euler_plane", "plane_compressible_euler_slow_tendencies"),
@@ -73,7 +78,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     # --- Shared utilities (acoustic substeps, sponge, Exner) ---
     "CompressibleEulerConfig": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "CompressibleEulerConfig"),
     "compute_exner_perturbation": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "compute_exner_perturbation"),
-    "sponge_profile": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "sponge_profile"),
+    "sponge_profile": ("legoesm.core.sponge", "sponge_profile"),
     "acoustic_column_kernel": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "acoustic_column_kernel"),
     "semi_implicit_acoustic_column_kernel": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "semi_implicit_acoustic_column_kernel"),
     "acoustic_substeps": ("legoesm.atmosphere.dynamics.gcm.compressible_euler", "acoustic_substeps"),
@@ -129,6 +134,7 @@ AVAILABLE_SOLVERS = [
     "spectral_shallow_water",
     "spectral_primitive_equations",
     "spectral_compressible_euler",
+    "speedy_primitive_equations",
     "sfno_shallow_water",
     "sfno_primitive_equations",
     "ucast_primitive_equations",
@@ -136,6 +142,7 @@ AVAILABLE_SOLVERS = [
     "latlon_cgrid_primitive_equations",
     "mpas_primitive_equations",
     "mpas_compressible_euler",
+    "icon_nh",
     "fv3_duo_primitive_equations",
     "plane_compressible_euler",
     "tracer_transport",
@@ -154,8 +161,8 @@ _ALL_SOLVER_NAMES = AVAILABLE_SOLVERS + list(_DEPRECATED_SOLVER_NAMES)
 # Valid values for the two-axis config keys
 DYNAMICS_OPTIONS = ["shallow_water", "hydrostatic", "nonhydrostatic"]
 DISCRETIZATION_OPTIONS = [
-    "spectral", "sfno", "u_cast", "mpas", "latlon_cgrid", "plane",
-    "fv3_duo",
+    "spectral", "speedy", "sfno", "u_cast", "mpas", "latlon_cgrid", "plane",
+    "fv3_duo", "icon",
     # Grid-aware lat-lon aliases; rejected without that grid context.
     "finite_volume", "centered",
 ]
@@ -168,11 +175,13 @@ _AXIS_TO_SOLVER = {
     ("shallow_water", "spectral"): "spectral_shallow_water",
     ("shallow_water", "sfno"): "sfno_shallow_water",
     ("hydrostatic", "spectral"): "spectral_primitive_equations",
+    ("hydrostatic", "speedy"): "speedy_primitive_equations",
     ("hydrostatic", "sfno"): "sfno_primitive_equations",
     ("hydrostatic", "u_cast"): "ucast_primitive_equations",
     ("hydrostatic", "mpas"): "mpas_primitive_equations",
     ("nonhydrostatic", "spectral"): "spectral_compressible_euler",
     ("nonhydrostatic", "mpas"): "mpas_compressible_euler",
+    ("nonhydrostatic", "icon"): "icon_nh",
     ("nonhydrostatic", "plane"): "plane_compressible_euler",
     # ONE solver serves both fv3_duo arms: the certified fv_dynamics lane
     # is a single program with a static ``hydrostatic`` switch (unlike
@@ -302,6 +311,7 @@ _SOLVER_TO_CLASS = {
     "spectral_shallow_water": "SpectralShallowWaterModel",
     "spectral_primitive_equations": "SpectralPrimitiveEquationModel",
     "spectral_compressible_euler": "SpectralCompressibleEulerModel",
+    "speedy_primitive_equations": "SpeedyPrimitiveEquationModel",
     "sfno_shallow_water": "SFNOShallowWaterModel",
     "sfno_primitive_equations": "SFNOPrimitiveEquationModel",
     "ucast_primitive_equations": "UCastPrimitiveEquationModel",
@@ -311,6 +321,7 @@ _SOLVER_TO_CLASS = {
     "tracer_transport_spectral": "SpectralTracerTransportModel",
     "mpas_primitive_equations": "MPASPrimitiveEquationModel",
     "mpas_compressible_euler": "MPASCompressibleEulerModel",
+    "icon_nh": "ICONNonhydrostaticModel",
     "fv3_duo_primitive_equations": "FV3DuoDynamicsModel",
     "plane_compressible_euler": "PlaneCompressibleEulerModel",
     "latlon_cgrid_shallow_water": "CGridLatLonShallowWaterModel",

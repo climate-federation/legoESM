@@ -70,13 +70,14 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from legoesm.core.smooth import smoothstep_cubic
-from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import ge_ramp, le_ramp
+from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import PER_CM3, ge_ramp, le_ramp, mg2_ice_number_cap
+from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import mg2_frozen_droplet_mass
 
 from legoesm import constants
 from legoesm.thermo import latent_heat_fusion, latent_heat_vaporization
 from legoesm.thermo import saturation_specific_humidity as _saturation_specific_humidity
 from legoesm.thermo import saturation_specific_humidity_goff_gratch as _qsat_water_goff_gratch
-from legoesm.core.smooth import smooth_min
+from legoesm.core.smooth import smooth_min, stable_div
 from legoesm.thermo import saturation_specific_humidity_ice as _saturation_specific_humidity_ice
 from legoesm.thermo import saturation_specific_humidity_ice_goff_gratch as _qsat_ice_goff_gratch
 from legoesm.thermo import homogeneous_freezing_rh_factor as _homogeneous_freezing_rh_factor
@@ -95,9 +96,14 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     KK2000_CAM6_QC_MAX,
     MG2_QRIC_MAX,
     MG2_QSMALL,
+    mg2_absent_gradient_gate,
+    mg2_number_floor,
     mg2_presence,
     mg2_frozen_rain_ice_fraction,
     mg2_size_bounded_nc,
+    mg2_accrete_cloud_ice_snow,
+    mg2_accrete_rain_snow,
+    mg2_rain_fall_speeds,
     mg2_cloud_sedimentation,
     mg2_instant_ice_melt_homog_freeze,
     mg2_droplet_number_readjust,
@@ -130,6 +136,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     mg2_snow_self_aggregation,
     mg2_accrete_cloud_water_snow,
     mg2_secondary_ice_production,
+    mg2_droplet_freezing,
     mg2_snow_vent_eps,
     mg2_bergeron_snow,
     mg2_ice_deposition_sublimation,
@@ -159,6 +166,8 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
 )
 from legoesm.atmosphere.physics._shared import safe_divide
 from legoesm.atmosphere.physics.microphysics.config import (
+    CIRRUS_MIXED_PHASE_STANDINS,
+    CIRRUS_NUMBER_CAPS,
     CIRRUS_NUCLEATION_SCHEMES,
     SED_CFL_SUBSTEPS_MAX_LIMIT,
     MorrisonConfig,
@@ -226,6 +235,8 @@ _MG2_ICENUCT_OFFSET_K = 5.0        # icenuct = tmelt - 5
 _MG2_ICENUC_RHI = 1.05             # relhum*esl/esi > 1.05
 _MG2_MINCLD = 1.0e-4               # mincld
 _CAM6_HETFRZ_T_MIN_K = 235.15      # hetfrz_classnuc_cam.F90:779 lower bound [K]
+# MG2 hetfrz branch seed masses (micro_mg2_0.F90:177, :1448-1459; micro_mg_utils.F90:150)
+_MG2_MI0_RADIUS_M = 1.0e-6          # mi0 = 4/3 pi rhoi (1 um)^3, deposition crystals
 
 # MorrisonConfig fields with no counterpart in gSAM's satadj_liquid: under the
 # sam flavour they must stay at their defaults (setting one raises).
@@ -271,9 +282,7 @@ def _reject_sb_proxy_fields(config: MorrisonConfig) -> None:
 def _gsam_small_removal(T, q_v, hyd, p_full, config):
     """:func:`_warm_rain.m2005_subsaturation_removal` on a HydrometeorState
     (liquid q_r, q_c; frozen q_i, q_s, q_g in gSAM's order); each removed
-    species' number scales by ``1 - w`` (N_c is specified in sam, untouched;
-    an N_g passed while graupel is single-moment has no tendency to carry the
-    scaling and is left as the caller passed it)."""
+    species' number scales by ``1 - w`` (N_c is specified in sam, untouched)."""
     T, q_v, (q_r, q_c), (q_i, q_s, q_g), (w_r, _), (w_i, w_s, w_g) = (
         m2005_subsaturation_removal(
             T, q_v, _saturation_specific_humidity(T, p_full),
@@ -433,6 +442,8 @@ def morrison_microphysics(
     npccn: jax.Array | None = None,
     qsatfac_ramp: jax.Array | None = None,
     naai: jax.Array | None = None,
+    nacon: jax.Array | None = None,
+    hetfrz: tuple | None = None,
 ) -> MicrophysicsOutput:
     """Compute Morrison double-moment microphysics tendencies.
 
@@ -467,6 +478,17 @@ def morrison_microphysics(
         :func:`legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice.cam6_naai`);
         required by, and accepted only under, ``config.cirrus_nucleation ==
         "cam6_liu_penner"``.
+    nacon
+        CAM bulk-aerosol contact nuclei ``(4, ncol, nlev)`` [1/m^3]: the dust
+        number of bins 1-4 with bin 1 zero (microp_aero.F90 bulk branch), for
+        MG2 contact freezing; required by, and accepted only under,
+        ``config.cirrus_mixed_phase_standin == "cam6_bulk"``.
+    hetfrz
+        CAM6 CMIP6 classical-nucleation freezing rates ``(frzimm, frzcnt,
+        frzdep)``, each ``(ncol, nlev)`` [1/cm^3/s]
+        (:func:`legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc.cam6_hetfrz_rates`);
+        required by, and accepted only under,
+        ``config.cirrus_mixed_phase_standin == "cam6_hetfrz"``.
 
     Returns
     -------
@@ -475,6 +497,12 @@ def morrison_microphysics(
     # Resolve the SAM/MG flavor into concrete parameters (static Python branch
     # on the config string — no traced control flow).
     config = resolve_morrison_flavor(config)
+    # Gradient only, forward bitwise: here, so that every grid's wrapper has it.
+    # Each field is keyed on the mass of its species: N_g and qgl (liquid on graupel) on q_g.
+    hydrometeors = hydrometeors._replace(**{
+        k: mg2_absent_gradient_gate(
+            v, getattr(hydrometeors, "q_" + k.replace("_", "")[1]), mg2_number_floor(k))
+        for k, v in hydrometeors._asdict().items() if v is not None})
     ncol, nlev = T.shape
     _prog_nc = bool(getattr(config, "prognostic_droplet_number", False))
     # RULE 5 widths of MG2's early droplet size reset (micro_mg2_0.F90:1296),
@@ -526,6 +554,53 @@ def morrison_microphysics(
         raise ValueError(f"MorrisonConfig.cirrus_nucleation={_cirrus!r}; choose one of "
                          f"{CIRRUS_NUCLEATION_SCHEMES}.")
     _cirrus_lp = _cirrus == "cam6_liu_penner"
+    _standin = getattr(config, "cirrus_mixed_phase_standin", "cooper")
+    if _standin not in CIRRUS_MIXED_PHASE_STANDINS:
+        raise ValueError(f"MorrisonConfig.cirrus_mixed_phase_standin={_standin!r}; choose one "
+                         f"of {CIRRUS_MIXED_PHASE_STANDINS}.")
+    _ni_cap = getattr(config, "cirrus_number_cap", "none")
+    if _ni_cap not in CIRRUS_NUMBER_CAPS:
+        raise ValueError(f"MorrisonConfig.cirrus_number_cap={_ni_cap!r}; choose one "
+                         f"of {CIRRUS_NUMBER_CAPS}.")
+    if _ni_cap != "none" and not _cirrus_lp:
+        raise ValueError('MorrisonConfig.cirrus_number_cap is read only under '
+                         'cirrus_nucleation="cam6_liu_penner".')
+    if _standin != "cooper" and not _cirrus_lp:
+        raise ValueError('MorrisonConfig.cirrus_mixed_phase_standin is read only under '
+                         'cirrus_nucleation="cam6_liu_penner".')
+    _bulk_frz = _standin == "cam6_bulk"
+    if _bulk_frz:
+        _bad = [msg for ok, msg in (
+            (_prog_nc, "prognostic_droplet_number=True"),
+            (bool(config.warm_rain_incloud) and hydrometeors.N_s is not None,
+             "the MG2 snow mode (warm_rain_incloud=True, prognostic snow number)"),
+            (config.warm_rain_scheme == "kk2000_cam6", 'warm_rain_scheme="kk2000_cam6"'),
+            (nacon is not None and jnp.shape(nacon) == (4,) + T.shape,
+             f"the contact nuclei passed as nacon= with shape {(4,) + T.shape}"),
+        ) if not ok]
+        if _bad:
+            raise ValueError('MorrisonConfig.cirrus_mixed_phase_standin="cam6_bulk" needs '
+                             + ", ".join(_bad) + ".")
+    elif nacon is not None:
+        raise ValueError('nacon= is read only under MorrisonConfig.cirrus_mixed_phase_standin='
+                         '"cam6_bulk".')
+    _hetfrz = _standin == "cam6_hetfrz"
+    if _hetfrz:
+        _bad = [msg for ok, msg in (
+            (_prog_nc, "prognostic_droplet_number=True"),
+            (bool(config.warm_rain_incloud) and hydrometeors.N_s is not None,
+             "the MG2 snow mode (warm_rain_incloud=True, prognostic snow number)"),
+            (config.warm_rain_scheme == "kk2000_cam6", 'warm_rain_scheme="kk2000_cam6"'),
+            (hetfrz is not None and len(hetfrz) == 3
+             and all(jnp.shape(x) == T.shape for x in hetfrz),
+             f"the CNT rates passed as hetfrz=(frzimm, frzcnt, frzdep), each of shape {T.shape}"),
+        ) if not ok]
+        if _bad:
+            raise ValueError('MorrisonConfig.cirrus_mixed_phase_standin="cam6_hetfrz" needs '
+                             + ", ".join(_bad) + ".")
+    elif hetfrz is not None:
+        raise ValueError('hetfrz= is read only under MorrisonConfig.cirrus_mixed_phase_standin='
+                         '"cam6_hetfrz".')
     if _cirrus_lp:
         _bad = [msg for ok, msg in (
             (config.homogeneous_ice_nucleation, "homogeneous_ice_nucleation=True"),
@@ -546,6 +621,7 @@ def morrison_microphysics(
     # adjusted state and the scheme's own smooth condensation is off.  The
     # adjustment increment is added to the returned tendencies at the end.
     gsam_satadj = config.morrison_flavor == "sam"
+    q_g_entry, N_g_entry = hydrometeors.q_g, hydrometeors.N_g
     if gsam_satadj:
         _reject_fields_without_gsam_counterpart(config)
         T_in, q_v_in, q_c_in, hyd0 = T, q_v, hydrometeors.q_c, hydrometeors
@@ -988,6 +1064,11 @@ def morrison_microphysics(
         # cirrus ice comes from naai alone (block 1b).
         dN_i_nuc = dN_i_nuc * ge_ramp(T, _CAM6_HETFRZ_T_MIN_K, config.cirrus_T_width_K,
                                       strict=True)
+        if _standin != "cooper":
+            # Cooper off ("none"; "cam6_bulk": CAM's bulk-aerosol configuration,
+            # whose mixed-phase deposition nucleation is the Meyers term in naai
+            # and whose droplet freezing is MG2's, block 4b below).  Static gate.
+            dN_i_nuc = jnp.zeros_like(dN_i_nuc)
     # Mass source: each new crystal starts at MI0 = 4/3·π·ρ_ci·r³ (SAM
     # MNUCCD = NNUCCD·MI0), so freshly-nucleated ice carries mass rather
     # than relying solely on subsequent deposition.
@@ -1042,6 +1123,8 @@ def morrison_microphysics(
                           _MG2_ICENUC_RHI, config.cirrus_rel_width, _MG2_ICENUC_RHI,
                           strict=True))
             n_hom_target = naai * jnp.maximum(cloud_fraction, _MG2_MINCLD)
+            # MG2 nimax (:1124, :1133): the target inside the gate, 0 outside
+            _nimax = hom_gate * n_hom_target
         # Top up to n_hom_target counting the COOPER crystals nucleated in this
         # SAME step (dN_i_nuc*dt), not just the pre-existing N_i.  Cooper's
         # ``gate_ice`` opens at RH_ice >= 1.08, which is ALWAYS satisfied when the
@@ -1066,6 +1149,9 @@ def morrison_microphysics(
         _hom_real = dq_i_hom * dt >= _QSMALL
         dN_i_hom = jnp.where(_hom_real, dN_i_hom, 0.0)
         dq_i_hom = jnp.where(_hom_real, dq_i_hom, 0.0)
+        # MG2's nnuccd [1/kg/s, grid] as the immersion-freezing limit reads it
+        # (micro_mg2_0.F90:1120 then :1549): before the vapour limiter (vote V7).
+        _nnuccd = dN_i_hom
     else:
         dN_i_hom = jnp.zeros_like(N_i)
         dq_i_hom = jnp.zeros_like(q_v)
@@ -1111,7 +1197,7 @@ def morrison_microphysics(
     else:
         lami_lo, lami_hi = config.lami_min, config.lami_max
     lami_ac = cons12_cbrt * safe_pow(
-        jnp.clip(N_i, 0.0) / jnp.maximum(q_i_eff, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.clip(N_i, 0.0), jnp.maximum(q_i_eff, 1.0e-20)), 1.0 / 3.0)
     n0i_ac = jnp.clip(N_i, 0.0) * lami_ac
     if mg2_snow:
         # CAM6 MG2 ice_deposition_sublimation on MG2's ice slope (S10.6, user
@@ -1122,7 +1208,8 @@ def morrison_microphysics(
             q_v, q_i, N_i, cf_eff, T, p_full, rho, q_sat_mg2, q_sat_i_mg2,
             config.rho_cloud_ice, dcs, config.mg2_ice_slope_log_width,
             RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness,
-            presence_top=config.mg2_presence_ramp_top)
+            presence_top=config.mg2_presence_ramp_top,
+            floor_rel_width=config.mg2_slope_floor_rel_width)
         dq_i_dep = _vap_dep + _ice_sublim
     elif config.ice_deposition_scheme == "m2005":
         # M2005-FORM bulk diffusional growth (gSAM EPSI/ABI/CONS12 structure;
@@ -1348,6 +1435,53 @@ def morrison_microphysics(
     else:
         bergs = jnp.zeros_like(q_c)
 
+    # 4a'. CAM6 bulk-aerosol droplet freezing (cirrus_mixed_phase_standin=
+    #      "cam6_bulk", use_hetfrz_classnuc false, micro_mg2_0.F90:1540-1560):
+    #      Bigg immersion + dust contact freezing of the in-cloud droplets (the
+    #      size-reset ncic, pgam, lamc of MG2 :1296), immersion number limited so
+    #      nnuccc*lcldm <= nnuccd ("runaway" limit, mass scaled with it).  Grid
+    #      means: het_frz_c [kg/kg/s] liquid -> cloud ice (heat of fusion),
+    #      het_frz_nc [1/m^3/s] droplets lost, het_frz_ni [1/kg/s] crystals made
+    #      (contact only: MG2 adds no ice number for immersion, tmpfrz = 0).
+    #      KNOWN DIFFERENCE (RULE 5): the runaway limit is the smooth minimum of
+    #      mg2_qi_conservation_ratio at width cirrus_rel_width (0 = MG2's hard
+    #      min; vote V6), and T < 269.15 K is bigg_cold_step (vote V3).
+    if _bulk_frz:
+        _mnuccc, _nnuccc, _mnucct, _nnucct = mg2_droplet_freezing(
+            T, p_full, q_c_ic, N_c_ic / rho, _pgam_c, _lamc_c, _relvar, nacon, config)
+        _imm = mg2_qi_conservation_ratio(
+            _nnuccd * dt, jnp.zeros_like(_nnuccc), _nnuccc * cf_eff, dt, 1.0,
+            width=config.cirrus_rel_width)
+        het_frz_c = (_mnuccc * _imm + _mnucct) * cf_eff
+        het_frz_nc = (_nnuccc * _imm + _nnucct) * cf_eff * rho
+        het_frz_ni = _nnucct * cf_eff
+    elif _hetfrz:
+        # 4a''. CAM6 CMIP6 droplet freezing (cirrus_mixed_phase_standin="cam6_hetfrz",
+        #      use_hetfrz_classnuc true, micro_mg2_0.F90:1445-1470): MG2 reads the
+        #      classical-nucleation rates frzimm, frzcnt, frzdep [cm-3 s-1] of
+        #      cam6_hetfrz_classnuc where qcic >= qsmall (mg2_presence: the MG2
+        #      presence step, user 2026-10-22 1a): immersion- and contact-frozen droplets of
+        #      mass mi0l = max(mi0l_min, qcic/max(ncic, 1e6/rho)) on the size-reset
+        #      ncic (:1296), deposition crystals of mass mi0 (1 um) from vapour.  The
+        #      immersion number joins ni (tmpfrz = nnuccc, :1745); no runaway limit.
+        #      KNOWN DIFFERENCES: mi0l's two maxes are max_rel at hetfrz_rel_width
+        #      (0 = MG2's); deposition joins the nucleation source (vapour sink, L_s,
+        #      +ni), so it passes the vapour limiter that MG2 does not apply to
+        #      mnudep (vote 20 B9; ~3e-19 cm-3 s-1 in the offline swap).
+        _frzimm, _frzcnt, _frzdep = hetfrz
+        _per_kg = mg2_presence(q_c_ic, config.mg2_presence_ramp_top) * PER_CM3 / rho
+        _w = config.hetfrz_rel_width
+        _mi0l = mg2_frozen_droplet_mass(q_c_ic, N_c_ic / rho, rho, _w)
+        _nnuccc, _nnucct, _nnudep = _frzimm * _per_kg, _frzcnt * _per_kg, _frzdep * _per_kg
+        het_frz_c = (_nnuccc + _nnucct) * _mi0l * cf_eff
+        het_frz_nc = (_nnuccc + _nnucct) * cf_eff * rho
+        het_frz_ni = (_nnuccc + _nnucct) * cf_eff
+        dN_i_nuc = dN_i_nuc + _nnudep * cf_eff
+        dq_i_nuc = dq_i_nuc + _nnudep * cf_eff * (
+            4.0 / 3.0 * jnp.pi * config.rho_cloud_ice * _MG2_MI0_RADIUS_M ** 3)
+    else:
+        het_frz_c = het_frz_nc = het_frz_ni = jnp.zeros_like(q_c)
+
     # 4b. Graupel riming PSACWG: graupel collects supercooled cloud water and
     #     grows (q_c→q_g + L_f) — the primary graupel growth path. dt=None ⇒ the
     #     shared q_c donor clamp below caps it ONCE alongside the other q_c sinks
@@ -1389,7 +1523,8 @@ def morrison_microphysics(
         if config.warm_rain_incloud:
             _ni_mg2, _lami_mg2 = mg2_ice_slope(
                 q_iic, jnp.clip(N_i, 0.0) / cf_eff, config.rho_cloud_ice, dcs,
-                log_width=config.mg2_ice_slope_log_width)
+                log_width=config.mg2_ice_slope_log_width,
+                floor_rel_width=config.mg2_slope_floor_rel_width)
             aggregation, nprci_ferrier = ice_autoconversion_mg2(
                 q_iic, _ni_mg2, _lami_mg2, dcs, T, RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness)
             aggregation = aggregation * cf_eff
@@ -1405,6 +1540,40 @@ def morrison_microphysics(
             f"Expected 'm2005_autoconv' (SAM PRCI, default), 'mg_ferrier' "
             f"(E3SM MG), or 'heuristic'."
         )
+
+    # 5b. CAM6 MG2 accretion of cloud ice by snow (accrete_cloud_ice_snow,
+    #     micro_mg2_0.F90:1514): in-cloud ice (MG2's slope-adjusted niic) on
+    #     the in-precip snow PSD, grid = prai*icldm (:1885, :1894, :1959).  Ice
+    #     mass moves to snow; the collected crystals are lost (nprai is an N_i
+    #     sink only, snow number unchanged).  Static gate on the config.
+    if mg2_snow and config.mg2_snow_accretes_ice:
+        # (_ni_mg2: the CAM6 MG2 mode always runs ice_to_snow_scheme=
+        # "mg_ferrier", refused otherwise at entry; test_needs_the_mg_ferrier_*)
+        prai, nprai = mg2_accrete_cloud_ice_snow(
+            T, rho, q_iic, _ni_mg2, q_sic, lams_ic, n0s_ic, config,
+            RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness,
+            config.mg2_presence_ramp_top)
+        prai = prai * cf_eff
+        nprai = nprai * cf_eff
+    else:
+        prai = nprai = jnp.zeros_like(q_i)
+    # 5c. CAM6 MG2 accretion of rain by snow (accrete_rain_snow): in-precip rain
+    #     on in-precip snow, grid = rate*precip_frac.  Rain mass freezes onto
+    #     snow (+L_f); the collected drops leave the rain number (per volume
+    #     here: x rho); no snow-number source.  Static gate on the config.
+    if config.mg2_snow_accretes_rain and not mg2_snow:
+        # inputs the switch-off path never reads are refused (user decision 2026-10-20)
+        raise ValueError("MorrisonConfig.mg2_snow_accretes_rain=True is read only in the CAM6 MG2 "
+                         "mode (warm_rain_incloud=True with a prognostic snow number).")
+    if mg2_snow and config.mg2_snow_accretes_rain:
+        pracs, npracs = mg2_accrete_rain_snow(
+            T, rho, q_ric, q_sic, lamr_ic, n0r_ic / rho, lams_ic, n0s_ic, config,
+            RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness,
+            config.mg2_presence_ramp_top)
+        pracs = pracs * precip_frac
+        npracs = npracs * rho * precip_frac
+    else:
+        pracs = npracs = jnp.zeros_like(q_i)
 
     # 6. Melting near T_freeze: ice/snow -> rain (clipped to available mass)
     melt_frac = jax.nn.sigmoid(config.melt_sharpness * (T - T_freeze))
@@ -1478,7 +1647,7 @@ def morrison_microphysics(
     else:
         melt_heat_scale = jnp.where(
             total_melt > heat_avail,
-            heat_avail / jnp.maximum(total_melt, 1.0e-30), 1.0)
+            stable_div(heat_avail, jnp.maximum(total_melt, 1.0e-30)), 1.0)
     melt_ice = melt_ice * melt_heat_scale
     melt_snow = melt_snow * melt_heat_scale
     melt_graupel = melt_graupel * melt_heat_scale
@@ -1692,19 +1861,19 @@ def morrison_microphysics(
         homo_freeze_c = jnp.zeros_like(jnp.clip(q_c, 0.0))
         homo_freeze_N = jnp.zeros_like(homo_freeze_c)
     qc_sink_total = (dq_c_au + dq_c_ac + bergeron + riming_i + riming_s
-                     + riming_g + cond_evap_sink + homo_freeze_c + bergs)
+                     + riming_g + cond_evap_sink + homo_freeze_c + bergs + het_frz_c)
     if _prog_nc:
         # MG2 droplet-number sinks from the UNLIMITED mass rates (nprc1, npra,
         # npsacws = rate*ncic/qcic, micro_mg_utils.F90:728-733, :1324-1330; the
         # qc mass limiter below scales mass only), on the size-reset in-cloud
         # ncic and the 5e-3-capped qcic; graupel riming adds its droplet share
         # (user decision 7a).  Grid-mean mass rates x in-cloud N/q = MG2's
-        # (sum)*lcldm.  nsubc = nnuccc = nnucct = 0 here (MG2 :1549-1552; no
-        # heterogeneous droplet freezing yet).
+        # (sum)*lcldm.  nsubc = 0 (MG2 :1549-1552); nnuccc + nnucct come in
+        # het_frz_nc (cam6_bulk / cam6_hetfrz only, else 0).
         _has_c = q_c_ic >= MG2_QSMALL
         _nc_per_qc = mg2_presence(q_c_ic, config.mg2_presence_ramp_top) * jnp.where(
             _has_c, N_c_ic / jnp.where(_has_c, q_c_ic, 1.0), 0.0)
-        nc_sink = (dq_c_au + dq_c_ac + riming_s + riming_g) * _nc_per_qc
+        nc_sink = (dq_c_au + dq_c_ac + riming_s + riming_g) * _nc_per_qc + het_frz_nc
         # MG2 conservation of nc with omsm (micro_mg2_0.F90:1628-1642), against
         # the post-activation grid-mean number.
         _nclim = nc_sink * dt > N_c_act
@@ -1713,6 +1882,8 @@ def morrison_microphysics(
             N_c_act / dt / jnp.where(_nclim, nc_sink, 1.0) * _MG2_OMSM,
             1.0)
         nc_sink = nc_sink * _nc_lim
+        # MG2 scales nnucct (the ice-number source) by the same nc ratio
+        het_frz_ni = het_frz_ni * _nc_lim
         if _nc_pub:
             # APPLIED (post-limiter) sinks, split by process; they sum to
             # ``nc_sink`` up to round-off.
@@ -1722,6 +1893,8 @@ def morrison_microphysics(
                 "riming_snow": -riming_s * _nc_per_qc * _nc_lim,
                 "riming_graupel": -riming_g * _nc_per_qc * _nc_lim,
             }
+            if _bulk_frz or _hetfrz:
+                _nc_terms["heterogeneous_freezing"] = -het_frz_nc * _nc_lim
     qc_avail = jnp.clip(q_c, 0.0)
     if config.warm_rain_incloud:
         # CAM6 MG2 q_c limiter form (micro_mg2_0.F90:1566-1590): only where
@@ -1745,6 +1918,7 @@ def morrison_microphysics(
         msacwi = msacwi * qc_scale
     riming_g = riming_g * qc_scale
     bergs = bergs * qc_scale
+    het_frz_c = het_frz_c * qc_scale     # MG2 scales mnuccc, mnucct, not their numbers
     # PGSACW: heavily-rimed snow converts to graupel. Uses the DONOR-CLAMPED
     # riming_s (so PGSACW ≤ the actual snow riming). It REDIRECTS a portion of
     # the riming to graupel — q_c still loses the full riming_s, snow gains
@@ -1788,7 +1962,7 @@ def morrison_microphysics(
         # accretion source, scaled by omsm = 1 - 1e-5 when they would
         # overdraw; only where the in-precip sink is >= qsmall.
         _rsrc = dq_c_au + dq_c_ac
-        _rsink = evaporation + freeze_rain + pracg
+        _rsink = evaporation + freeze_rain + pracg + pracs
         _rlim = (((_rsink - _rsrc) * dt > jnp.clip(q_r, 0.0))
                  & (_rsink / precip_frac >= MG2_QSMALL))
         _rscale = jnp.where(
@@ -1798,6 +1972,7 @@ def morrison_microphysics(
         evaporation = evaporation * _rscale
         freeze_rain = freeze_rain * _rscale
         pracg = pracg * _rscale
+        pracs = pracs * _rscale
 
     # (Routed here, after every rain limiter has acted on freeze_rain /
     # freeze_N_r.)  Route the Bigg-frozen rain by category: to GRAUPEL (SAM-faithful — dense
@@ -1945,17 +2120,18 @@ def morrison_microphysics(
         # and rain limiters: ice autoconversion + sublimation may take q_i
         # (less the donor-clamped melt_ice) plus this step's ice sources,
         # x omsm, where they would overdraw.  Grid-mean rates, so MG2's
-        # lcldm/icldm/precip_frac weights are already folded in.  MG2's prai
-        # (ice accreted by snow) has no counterpart here.
+        # lcldm/icldm/precip_frac weights are already folded in.  prai (ice
+        # accreted by snow, mg2_snow_accretes_ice) shares the ratio, as in MG2.
         _isrc = (jnp.maximum(dq_i_dep, 0.0) + dq_i_nuc + bergeron + riming_i
-                 + homo_freeze_c + freeze_to_ice)
+                 + homo_freeze_c + freeze_to_ice + het_frz_c)
         if mg2_snow:
             _isrc = _isrc + msacwi
-        _isnk = aggregation + jnp.maximum(-dq_i_dep, 0.0)
+        _isnk = aggregation + prai + jnp.maximum(-dq_i_dep, 0.0)
         _iav = jnp.clip(jnp.clip(q_i, 0.0) - melt_ice * dt, 0.0)
         qi_scale = mg2_qi_conservation_ratio(
             _iav, _isrc, _isnk, dt, _MG2_OMSM, width=config.mg2_qi_limit_width)
         aggregation = aggregation * qi_scale
+        prai = prai * qi_scale
         dq_i_dep = jnp.where(dq_i_dep < 0.0, dq_i_dep * qi_scale, dq_i_dep)
     # Ice-number transfer of the ice->snow autoconversion (an N_i sink and,
     # under double-moment snow, the N_s source), from the FINAL (clamped)
@@ -1969,7 +2145,7 @@ def morrison_microphysics(
             # MG2 conservation of ni (micro_mg2_0.F90:1749-1761): nprci may
             # take N_i plus this step's ice-number sources, x omsm; the
             # approved smooth min at sharpness 100.  nsubi = 0.
-            _nisrc = (dN_i_nuc + nsacwi
+            _nisrc = (dN_i_nuc + nsacwi + het_frz_ni
                       + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR))
             # Gradient gate keys on the stock N_i (a number) against the mass
             # threshold, so it practically never closes here: keying it on
@@ -1978,9 +2154,13 @@ def morrison_microphysics(
             # sink x (stock/sink) cancellation and exposes nprci's own
             # derivative at near-zero q_i; .physics-validator/
             # mg2_absent_gradient_gate/README.md, section 5).
-            dN_i_autoconv = nprci_ferrier * mg2_qi_conservation_ratio(
-                jnp.clip(N_i, 0.0), _nisrc, nprci_ferrier, dt, _MG2_OMSM,
-                width=1.0 / MG2_CAP_SHARPNESS)
+            # nprai (mg2_snow_accretes_ice; 0 when off) shares the ratio
+            # with nprci, as in MG2.
+            _ni_ratio = mg2_qi_conservation_ratio(
+                jnp.clip(N_i, 0.0), _nisrc, nprci_ferrier + nprai, dt,
+                _MG2_OMSM, width=1.0 / MG2_CAP_SHARPNESS)
+            dN_i_autoconv = nprci_ferrier * _ni_ratio
+            nprai = nprai * _ni_ratio
         else:
             dN_i_autoconv = jnp.minimum(nprci_ferrier * qi_scale,
                                         jnp.clip(N_i, 0.0) / jnp.clip(dt, 1.0))
@@ -2000,7 +2180,8 @@ def morrison_microphysics(
         # MG2 conservation of snow mixing ratio (micro_mg2_0.F90:1769-1781):
         # sublimation may take q_s plus this step's snow sources, x omsm, where
         # it would overdraw and the in-precip sublimation is >= qsmall.
-        _ssrc = (aggregation + (riming_s - msacwi if mg2_snow else riming_s) + bergs
+        _ssrc = (aggregation + prai + pracs
+                 + (riming_s - msacwi if mg2_snow else riming_s) + bergs
                  + freeze_to_snow)
         _slim = (((-prds - _ssrc) * dt > jnp.clip(q_s, 0.0))
                  & (-prds / precip_frac >= MG2_QSMALL))
@@ -2133,15 +2314,15 @@ def morrison_microphysics(
         # So LAMR converts N_r→per-mass via N_r/ρ (extra ρ in the denominator),
         # while LAMI uses N_i/q_i directly. QSMALL=1e-14 matches SAM.
         lamr = safe_pow(
-            jnp.pi * constants.rho_water * jnp.clip(N_r, 0.0)
-            / jnp.maximum(rho * qr_pos, 1.0e-20), 1.0 / 3.0)
+            stable_div(jnp.pi * constants.rho_water * jnp.clip(N_r, 0.0),
+                       jnp.maximum(rho * qr_pos, 1.0e-20)), 1.0 / 3.0)
         lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
         V_t_r = config.fall_a_r * cons4 * safe_pow(lamr, -config.fall_b_r) * dum
         V_t_r = jnp.minimum(V_t_r, _VT_CAP_RAIN * dum)
         V_t_r = jnp.where(qr_pos > 1.0e-14, V_t_r, 0.0)
         lami = safe_pow(
-            config.rho_cloud_ice * jnp.pi * jnp.clip(N_i, 0.0)
-            / jnp.maximum(qi_pos, 1.0e-20), 1.0 / 3.0)
+            stable_div(config.rho_cloud_ice * jnp.pi * jnp.clip(N_i, 0.0),
+                       jnp.maximum(qi_pos, 1.0e-20)), 1.0 / 3.0)
         lami = jnp.clip(lami, lami_lo, lami_hi)
         V_t_i = config.fall_a_i * cons28 * safe_pow(lami, -config.fall_b_i) * dum_i
         dum_i_cap = _VT_CAP_SNOW_ICE * dum_i
@@ -2154,8 +2335,8 @@ def morrison_microphysics(
             #   UNS = AS·Γ(1+BS)·LAMS^−BS·(ρ_su/ρ)^0.54     (number).
             qs_pos = jnp.clip(q_s, 0.0)
             lams = safe_pow(
-                config.rho_snow * jnp.pi * jnp.clip(N_s, 0.0)
-                / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+                stable_div(config.rho_snow * jnp.pi * jnp.clip(N_s, 0.0),
+                           jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
             lams = jnp.clip(lams, config.lams_min, config.lams_max)
             cons3_s = math.gamma(4.0 + config.fall_b_s) / 6.0
             cons5_s = math.gamma(1.0 + config.fall_b_s)
@@ -2239,11 +2420,11 @@ def morrison_microphysics(
     # sources and sinks are already in dumr).
     if config.warm_rain_incloud:
         dq_r_src = (dq_c_au + dq_c_ac - evaporation + melt_ice + melt_snow
-                    + melt_graupel - freeze_rain - pracg)
+                    + melt_graupel - freeze_rain - pracg - pracs)
         # CAM6 MG2 rain-NUMBER limiter (micro_mg2_0.F90:1683-1709): the
         # number sinks (evaporation nsubr, freezing, self-collection nragg)
         # may consume N_r plus this step's autoconversion source, x omsm.
-        _nsink = dN_r_evap + freeze_N_r - dN_r_selfcoll
+        _nsink = dN_r_evap + freeze_N_r - dN_r_selfcoll + npracs
         _nlim = (_nsink - dN_r_au) * dt > jnp.clip(N_r, 0.0)
         _nscale = jnp.where(
             _nlim,
@@ -2258,7 +2439,8 @@ def morrison_microphysics(
             # the snow-number destination follows the limited freezing
             freeze_N_to_snow = freeze_N_r
         dN_r_selfcoll = dN_r_selfcoll * _nscale
-        dN_r_src = (dN_r_au + dN_r_selfcoll - dN_r_evap - freeze_N_r
+        npracs = npracs * _nscale
+        dN_r_src = (dN_r_au + dN_r_selfcoll - dN_r_evap - freeze_N_r - npracs
                     + melt_N_to_rain)
         q_r_sed = q_r + dq_r_src * dt
         # MG2 sizes the fall speeds from the in-precip post-process number
@@ -2273,19 +2455,17 @@ def morrison_microphysics(
             # 9.1 rhof) where lamr >= qsmall (:2160-2178).  N/q is unchanged
             # by the precip_frac division, so the slope uses the grid ratio.
             # MG2's rhof = (rhosu/rho)^0.54 has no density floor (:895).
-            _rhof_r = safe_pow(config.rho_su / rho, _FALL_RHO_EXP)
             _in_p = q_r_sed / precip_frac > MG2_QSMALL
             _den = jnp.where(_in_p, rho * q_r_sed, 1.0)
             _lamr_s = jnp.clip(
-                safe_pow(jnp.pi * constants.rho_water * _N_r_post / _den,
+                safe_pow(stable_div(jnp.pi * constants.rho_water * _N_r_post, _den),
                          1.0 / 3.0),
                 config.lamr_min, config.lamr_max)
-            V_t_r = jnp.where(_in_p, jnp.minimum(
-                config.fall_a_r * cons4 * safe_pow(_lamr_s, -config.fall_b_r)
-                * _rhof_r, _VT_CAP_RAIN * _rhof_r), 0.0)
-            V_n_r = jnp.where(_in_p, jnp.minimum(
-                config.fall_a_r * cons6 * safe_pow(_lamr_s, -config.fall_b_r)
-                * _rhof_r, _VT_CAP_RAIN * _rhof_r), 0.0)
+            # a trace must not steer the gradient of the inflow from above
+            _lamr_s = mg2_absent_gradient_gate(_lamr_s, q_r_sed)
+            _umr, _unr = mg2_rain_fall_speeds(_lamr_s, rho, config)
+            V_t_r = jnp.where(_in_p, _umr, 0.0)
+            V_n_r = jnp.where(_in_p, _unr, 0.0)
         else:
             V_t_r = config.a_v_r * safe_pow(
                 jnp.clip(q_r_sed, 0.0) * rho_ratio, config.b_v_r)
@@ -2304,11 +2484,12 @@ def morrison_microphysics(
         # and sinks are already in it.
         dN_s_src = (dN_i_autoconv + nsagg_mg2
                     + freeze_N_to_snow / jnp.clip(rho, _RHO_FLOOR))
-        q_s_sed = q_s + (aggregation + riming_s + bergs + prds
+        q_s_sed = q_s + (aggregation + prai + pracs + riming_s + bergs + prds
                          + freeze_to_snow) * dt
         _ns_post = jnp.maximum(N_s + dN_s_src * dt, 0.0)
         _, _lams_sed = mg2_snow_slope(q_s_sed / precip_frac,
                                       _ns_post / precip_frac, config)
+        _lams_sed = mg2_absent_gradient_gate(_lams_sed, q_s_sed)
         V_t_s, V_n_s = mg2_snow_fall_speeds(_lams_sed, rho, config)
         N_s_sed = jnp.where(q_s_sed < MG2_QSMALL, 0.0, _ns_post)
         snow_sed_reserve = None
@@ -2343,6 +2524,7 @@ def morrison_microphysics(
     if mg2_snow:
         dN_i_subl = jnp.zeros_like(dN_i_subl)    # MG2 sublim_factor = 0 (S10.6 4a)
     _mg2_ice_sed = config.warm_rain_incloud and config.fall_speed_scheme == "m2005_psd"
+    _ni_cap_sink = None
     if _mg2_ice_sed:
         # CAM6 MG2 cloud-ice sedimentation in micro_mg2_0.F90 order: the
         # POST-PROCESS ice dumi = qi + qitend dt, dumni = max(ni + nitend dt, 0)
@@ -2351,13 +2533,21 @@ def morrison_microphysics(
         # MG2's sub-steps and the sublimation of ice falling into a smaller
         # cloud fraction (icldm = cf_eff here).  The process terms are those
         # of dq_i_dt / dN_i_dt below without sedimentation.
-        dq_i_src = (dq_i_dep + dq_i_nuc + bergeron + riming_i - aggregation
-                    - melt_ice + homo_freeze_c + freeze_to_ice)
-        dN_i_src = (dN_i_nuc - dN_i_autoconv + homo_freeze_N - dN_i_melt
-                    - dN_i_subl + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR))
+        dq_i_src = (dq_i_dep + dq_i_nuc + bergeron + riming_i - aggregation - prai
+                    - melt_ice + homo_freeze_c + freeze_to_ice + het_frz_c)
+        dN_i_src = (dN_i_nuc - dN_i_autoconv - nprai + homo_freeze_N - dN_i_melt
+                    - dN_i_subl + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR)
+                    + het_frz_ni)
         if mg2_snow:
             dq_i_src = dq_i_src + msacwi
             dN_i_src = dN_i_src + nsacwi
+        if _ni_cap == "mg2_nimax":
+            # MG2 caps the PROCESS tendency (:1974-1976) before the ice is
+            # sized and transported, and before melting; the removed crystals
+            # are the number budget's explicit sink.
+            _proc, _ni_cap_sink = mg2_ice_number_cap(
+                N_i, dN_i_src + dN_i_melt, _nimax, dt, config.cirrus_rel_width)
+            dN_i_src = _proc - dN_i_melt
         _q_i_post = q_i + dq_i_src * dt
         (sed_i, sed_N_i, sed_qv_i, sed_T_i, precip_i,
          _req_i) = mg2_ice_sedimentation(
@@ -2373,7 +2563,8 @@ def morrison_microphysics(
     if not _mg2_ice_sed:
         sed_i, precip_i, _req_i = sedimentation_tendency(
             q_i, rho, V_t_i, dz, dt=dt, return_surface_flux=True,
-            extra_sink=aggregation + melt_ice + jnp.maximum(-dq_i_dep, 0.0),
+            extra_sink=(aggregation + prai + melt_ice
+                        + jnp.maximum(-dq_i_dep, 0.0)),
             n_substeps_max=_nsub, cfl_speed=V_n_i, return_substeps=True,
         )
     sed_s, precip_s, _req_s = sedimentation_tendency(
@@ -2437,7 +2628,7 @@ def morrison_microphysics(
     if not _mg2_ice_sed:
         sed_N_i = sedimentation_tendency(
             jnp.clip(N_i, 0.0), rho, V_n_i, dz, dt=dt,
-            extra_sink=dN_i_melt + dN_i_subl + dN_i_autoconv,
+            extra_sink=dN_i_melt + dN_i_subl + dN_i_autoconv + nprai,
             n_substeps_max=_nsub, cfl_speed=V_t_i)
     if snow_double_moment:
         # N_s is per-mass ⇒ same flux form as q (UNS number-weighted speed).
@@ -2472,8 +2663,10 @@ def morrison_microphysics(
         - L_f * (melt_ice + melt_snow + melt_graupel) / c_pd
         + L_f * freeze_rain / c_pd          # Bigg rain freezing releases L_f
         + L_f * pracg / c_pd                # rain frozen onto graupel (PRACG)
+        + L_f * pracs / c_pd                # rain frozen onto snow (MG2 pracs)
         + L_f * homo_freeze_c / c_pd        # cloud-water homogeneous freezing
         + L_f * bergs / c_pd                # MG2 Bergeron onto snow (liquid -> snow)
+        + L_f * het_frz_c / c_pd            # MG2 immersion + contact droplet freezing
     )
     if mg2_snow:
         # MG2 instantaneous snow melt at the start of the call (tlat, :1159)
@@ -2485,19 +2678,19 @@ def morrison_microphysics(
     dq_v_dt = -condensation + evaporation - dq_i_dep - dq_i_nuc - prds - prdg
     dq_c_dt = (
         condensation - dq_c_au - dq_c_ac - bergeron - riming_i - riming_s
-        - riming_g - homo_freeze_c - bergs
+        - riming_g - homo_freeze_c - bergs - het_frz_c
     )
     dq_r_dt = (
         dq_c_au + dq_c_ac - evaporation + melt_ice + melt_snow + melt_graupel
-        - freeze_rain - pracg + sed_r
+        - freeze_rain - pracg - pracs + sed_r
     )
     dq_i_dt = (
-        dq_i_dep + dq_i_nuc + bergeron + riming_i - aggregation
-        - melt_ice + homo_freeze_c + sed_i + freeze_to_ice
+        dq_i_dep + dq_i_nuc + bergeron + riming_i - aggregation - prai
+        - melt_ice + homo_freeze_c + sed_i + freeze_to_ice + het_frz_c
     )
     # Snow riming grows snow EXCEPT the portion PGSACW that converts to graupel.
-    dq_s_dt = (aggregation + (riming_s - pgsacw) - melt_snow + freeze_to_snow
-               + prds + bergs + sed_s)
+    dq_s_dt = (aggregation + prai + pracs + (riming_s - pgsacw) - melt_snow
+               + freeze_to_snow + prds + bergs + sed_s)
     if mg2_snow:
         dq_i_dt = dq_i_dt + msacwi      # splinters leave the snow's rime share
         dq_s_dt = dq_s_dt - msacwi
@@ -2555,7 +2748,7 @@ def morrison_microphysics(
         # drive it negative.
         dN_c_dt = jnp.zeros_like(q_c)
     # Bigg freezing removes the frozen rain drops from the rain number.
-    dN_r_dt = (dN_r_au + dN_r_selfcoll - dN_r_evap - freeze_N_r + sed_N_r
+    dN_r_dt = (dN_r_au + dN_r_selfcoll - dN_r_evap - freeze_N_r - npracs + sed_N_r
                + melt_N_to_rain)
     # Ice-number sink from ice→snow autoconversion. For SAM PRCI the removed
     # crystals are DCS-SIZED, so NPRCI = PRCI / m_DCS (m_DCS = CONS22 =
@@ -2571,11 +2764,17 @@ def morrison_microphysics(
     # measured as century5's residual Ni^max growth engine (argmax at
     # 277 K, surface level: +4 C "ice number" with no melting sink,
     # 2026-07-28; the same surface pile ended century3 at N_i=1e193).
-    dN_i_dt = (dN_i_nuc - dN_i_autoconv + homo_freeze_N + sed_N_i
+    dN_i_dt = (dN_i_nuc - dN_i_autoconv - nprai + homo_freeze_N + sed_N_i
                - dN_i_melt - dN_i_subl
-               + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR))
+               + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR) + het_frz_ni)
     if mg2_snow:
-        dN_i_dt = dN_i_dt + nsacwi      # unscaled source, no nimax cap (decision 4a)
+        dN_i_dt = dN_i_dt + nsacwi      # unscaled source (capped below under cirrus_number_cap)
+    if _ni_cap == "mg2_nimax":
+        if _ni_cap_sink is None:    # not the MG2 ice-sedimentation lane
+            _ni_cap_sink = mg2_ice_number_cap(
+                N_i, dN_i_dt - sed_N_i + dN_i_melt, _nimax, dt,
+                config.cirrus_rel_width)[1]
+        dN_i_dt = dN_i_dt - _ni_cap_sink
 
     # MG2 order (micro_mg2_0.F90:2232-2377, then :2536-2700): the heating of
     # the ice and droplet sedimentation (the sublimated / evaporated inflow
@@ -2980,7 +3179,8 @@ def morrison_microphysics(
         n_g_new = jnp.clip(jnp.clip(N_g, 0.0) + dN_g_dt * dt, n_g_lo, n_g_hi)
         dN_g_dt = (n_g_new - jnp.clip(N_g, 0.0)) / jnp.maximum(dt, 1.0e-10)
     else:
-        dN_g_dt = None
+        # N_g without its budget = graupel off: carried only to the fold below
+        dN_g_dt = None if N_g is None else jnp.zeros_like(N_g)
 
     # Precipitation (rain + ice + snow at surface) uses the dt-limited
     # surface flux from ``sedimentation_tendency`` so column water
@@ -2997,7 +3197,7 @@ def morrison_microphysics(
         # and energy budgets close in any precision (the state differences
         # q_v - q_v_in, T - T_in round at the vapour / temperature scale).
         condensation = (q_c_adj - q_c_in) / dt
-        dT_dt = dT_dt + (constants.L_v / constants.c_pd) * condensation  # latent-ok: matches satadj
+        dT_dt = dT_dt + (constants.L_v / constants.c_pd) * condensation  # latent-ok: gSAM microphysics.f90 satadj_liquid (L_v/c_pd)
         dq_v_dt = dq_v_dt - condensation
         dq_c_dt = dq_c_dt + condensation
         # The start-of-call small-condensate removal, relative to the adjusted
@@ -3055,6 +3255,23 @@ def morrison_microphysics(
         dq_r_dt = dq_r_dt + (q_r - q_r0) / dt
         dN_r_dt = dN_r_dt + (N_r - N_r0) / dt
 
+    if not config.do_graupel:
+        # Graupel off: no process makes or removes graupel, so graupel present
+        # on entry (a graupel-on restart; the positivity borrow refilling a
+        # negative q_g from vapour) would stay as an inert pool that only
+        # grows.  It joins snow, the same ice phase: no latent heat, total
+        # water and frozen static energy unchanged, linear in the state.  A
+        # prognostic graupel number goes with it (dropped where snow carries no
+        # number); q_g + dt*dq_g_dt may keep ~1 ulp of q_g, folded again next call.
+        _fold = q_g_entry / dt + dq_g_dt
+        dq_s_dt = dq_s_dt + _fold
+        dq_g_dt = dq_g_dt - _fold
+        if dN_g_dt is not None:
+            _fold = N_g_entry / dt + dN_g_dt
+            dN_g_dt = dN_g_dt - _fold
+            if dN_s_dt is not None:
+                dN_s_dt = dN_s_dt + _fold
+
     out = MicrophysicsOutput(
         dT_dt=dT_dt,
         dq_v_dt=dq_v_dt,
@@ -3093,6 +3310,8 @@ def morrison_microphysics(
             "homogeneous_freezing": -homo_freeze_c,
             "bergeron_snow": -bergs,
         })
+        if _bulk_frz or _hetfrz:
+            out.qc_budget["heterogeneous_freezing"] = -het_frz_c
         if gsam_satadj:
             # post-step M2005 small-condensate removal (the preamble one is
             # inside "condensation", relative to the input q_c)
@@ -3111,4 +3330,6 @@ def morrison_microphysics(
         # Strict mode: every FLOAT field carries the overflow guard.  Static
         # Python branch -- the non-strict graph is untouched.
         out = apply_sedimentation_poison(out, _sed_poison)
+    if _ni_cap_sink is not None:
+        out = out._replace(ni_cap_sink=_ni_cap_sink)
     return out

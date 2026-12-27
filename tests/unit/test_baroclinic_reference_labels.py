@@ -1,7 +1,7 @@
 """The baroclinic matrix family is labelled with the reference it implements.
 
 Every grid builds the DCMIP-2016 / Ullrich et al. (2014) baroclinic-wave
-state (tests/test_cases/baroclinic_wave.py; the cube through the FV3
+state (packages/atmosphere/legoesm/atmosphere/idealized/baroclinic_wave.py; the cube through the FV3
 DCMIP16_BC port), not the Jablonowski & Williamson (2006) / DCMIP 2008
 state, and the DCMIP 2008 document numbers its rotated variants 1-3-0 /
 2-3-0 (there is no "4-1"/"4-2").  These checks keep the labels honest.
@@ -14,8 +14,8 @@ import re
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 LABELLED = [
-    "tests/test_cases/baroclinic_wave.py",
-    "tests/test_cases/dcmip2008/jablonowski_rotated.py",
+    "packages/atmosphere/legoesm/atmosphere/idealized/baroclinic_wave.py",
+    "packages/atmosphere/legoesm/atmosphere/idealized/dcmip2008/jablonowski_rotated.py",
     "scripts/matrix/run_atmosphere_test_matrix.py",
     "scripts/matrix/_cube_duo_adapters.py",
     "docs/validation/dycore_validation_catalog.md",
@@ -30,8 +30,8 @@ def _norm(text: str) -> str:
 
 
 def test_baroclinic_module_cites_ullrich_2014_not_jw06_as_its_reference():
-    import tests.test_cases.baroclinic_wave as bw
-    import tests.test_cases.dcmip2008.jablonowski_rotated as rot
+    import legoesm.atmosphere.idealized.baroclinic_wave as bw
+    import legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated as rot
     doc = _norm(bw.__doc__)
     assert ("Ullrich, P. A., Melvin, T., Jablonowski, C., & Staniforth, A. "
             "(2014)") in doc

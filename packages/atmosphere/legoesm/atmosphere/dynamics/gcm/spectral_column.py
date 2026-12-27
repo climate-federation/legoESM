@@ -38,6 +38,7 @@ from .latlon_cgrid_column import build_latlon_column_mesh
 from .spectral_pe import (
     SpectralHydrostaticState, SpectralPrimitiveEquationModel, grid_view_state,
 )
+from legoesm.core.tracers import needs_n_inact
 
 
 class SpectralColumnState(NamedTuple):
@@ -58,7 +59,7 @@ class SpectralColumnModel:
     """A :class:`SpectralPrimitiveEquationModel` behind the column loop's
     step contract (``legoesm.grids.column_mesh.ColumnModel``)."""
 
-    def __init__(self, dyn: SpectralPrimitiveEquationModel):
+    def __init__(self, dyn: SpectralPrimitiveEquationModel, *, microphysics_config=None):
         self.dyn = dyn
         self.config = dyn.config
         self.grid = dyn.grid
@@ -70,6 +71,8 @@ class SpectralColumnModel:
         self._sfc_diag = None
         self._step_diag = None
         self._fns = {}
+        self._needs_n_inact = (microphysics_config is not None
+                               and needs_n_inact(microphysics_config))
 
     # ------------------------------------------------------------------
     # layouts
@@ -167,8 +170,11 @@ class SpectralColumnModel:
         Returns the new column state; stashes ``_phys_state`` /
         ``_sfc_diag`` (slot-merged) like the MPAS and lat-lon models, and
         the lane diagnostics (dry-mass truncation residual, min T) on
-        ``_step_diag``."""
-        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS
+        ``_step_diag``.
+
+        KNOWN DIFFERENCE: native pressure velocity converted to w, not resolved.
+        """
+        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, convective_sfc_diag_slots
         refuse_unthreaded_stateful_physics(
             physics_fn, phys_state, where="SpectralColumnModel.step()")
         native = self._native_of(state)
@@ -182,6 +188,9 @@ class SpectralColumnModel:
                 box = {}
 
                 def bridge(hs, grid, sigma, ps_in, fo_):
+                    from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+                    fo_ = with_icon_turb_kinematics(fo_, ps_in, hs.u.data, hs.v.data, grid)
                     pr = physics_fn(self._hs_to_columns(hs), self.mesh,
                                     self.sigma_coord, phys_state=ps_in,
                                     forcing=fo_)
@@ -190,14 +199,15 @@ class SpectralColumnModel:
                     box["tend"] = tend
                     return self._tend_to_grid(tend), out
                 new, ps_out, _, diag = self.dyn.column_split_impl(
-                    nat, dt_, None if physics_fn is None else bridge, fo, ps, tm)
+                    nat, dt_, None if physics_fn is None else bridge, fo, ps, tm,
+                    include_host_omega=self._needs_n_inact)
                 if physics_fn is None:
                     return self._view(new), ps_out, None, diag
                 tend = box["tend"]
                 sfc = (getattr(tend, "sw_net_sfc", None),
                        getattr(tend, "lw_net_sfc", None),
                        getattr(tend, "precip", None)) + tuple(
-                    getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS)
+                    getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
                 if all(s is None for s in sfc):
                     sfc = None
                 return self._view(new), ps_out, sfc, diag
@@ -209,7 +219,8 @@ class SpectralColumnModel:
             self._phys_state = phys_out
         self._step_diag = diag
         if sfc_diag is not None:
-            prev = self._sfc_diag or (None,) * len(sfc_diag)
+            prev = self._sfc_diag or ()
+            prev += (None,) * (len(sfc_diag) - len(prev))
             self._sfc_diag = tuple(new if new is not None else old
                                    for new, old in zip(sfc_diag, prev))
         return state_new

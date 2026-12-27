@@ -49,6 +49,7 @@ def test_spectrum_puts_a_single_wave_where_it_is(m, in_tail):
     assert d["zonal_max_p_hpa"] == 150.0
 
 
+@pytest.mark.usefixtures("float64")
 def test_spectrum_absolute_value_is_cos_weighted_parseval():
     mod = _load()
     lat, lon, p = _grid()
@@ -78,6 +79,7 @@ def test_column_order_does_not_matter():
     assert a["ke_band"] == pytest.approx(b["ke_band"], rel=1e-12)
 
 
+@pytest.mark.usefixtures("float64")
 def test_slope_of_a_power_law_spectrum():
     mod = _load()
     lat, lon, p = _grid(nlat=2, nlon=64)

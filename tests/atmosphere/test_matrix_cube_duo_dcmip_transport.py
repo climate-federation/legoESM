@@ -371,7 +371,7 @@ def test_dcmip11_full_period_return_and_budgets():
     m0, a0 = _masses(r, c)
     for i in range(576):
         c = r.step(c, 1800.0)
-        if i == 287:                         # t = T/2: strongly deformed
+        if i == 287:  # const-ok: half-period step index
             qh = r.tracers(c)[..., 0]
             w = r.area[..., None] * np.ones_like(qh)
             q0 = r.q_ic[..., 0]
@@ -426,7 +426,7 @@ def test_tangent_gradient_sixface_known_field():
     X /= np.linalg.norm(X, axis=-1, keepdims=True)
     lat = np.arcsin(X[..., 2])
     lon = np.arctan2(X[..., 1], X[..., 0])
-    R = 6.371e6
+    R = 6.371e6  # const-ok: DCMIP reference sphere
     g = tangent_gradient_sixface(R * np.sin(lat), X, R)
     en = np.stack([-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon),
                    np.cos(lat)], -1)

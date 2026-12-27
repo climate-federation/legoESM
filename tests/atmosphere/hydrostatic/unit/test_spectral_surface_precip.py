@@ -37,7 +37,7 @@ from legoesm.atmosphere.physics.physics_state import init_physics_state
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.core.conservation import WATER_MASS_SPECIES
 from legoesm.core.field import Field
-from legoesm.diagnostics.column_integrals import column_mass_integral
+from legoesm.core.column_integrals import column_mass_integral
 from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis_3d
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.thermo import saturation_mixing_ratio

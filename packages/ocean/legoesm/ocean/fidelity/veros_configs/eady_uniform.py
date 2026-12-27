@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 
-from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
 
 # ---------------------------------------------------------------------------
 # Domain (matches EadyUniformConfig defaults from legoESM)

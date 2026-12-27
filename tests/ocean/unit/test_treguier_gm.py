@@ -166,7 +166,7 @@ class TestTreguierKappa:
         parameter would silently defeat the whole fix)."""
         rho, S_x, S_y, z, jac = _setup(slope=1e-5)
         omega_a = constants.Omega
-        from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+        from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
         omega_b = NEMO_CONSTANTS_CONFIG.Omega
         assert omega_a != omega_b
         # Pick |f| squarely inside the tropical taper's linear regime (not
@@ -759,7 +759,7 @@ class TestTreguierKappaNemoNative:
             st.T.data, st.S.data, st.eta.data, st.H_bathy.data, g, z,
             eos="nemo_seos", mask=mask)
         omega_a = constants.Omega
-        from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+        from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
         omega_b = NEMO_CONSTANTS_CONFIG.Omega
         assert omega_a != omega_b
         f = jnp.broadcast_to(g.f, mask.shape)
@@ -921,7 +921,7 @@ class TestDispatchAndWiring:
             dino_config_for_recipe, dino_lat_lon_grid,
             dino_lat_lon_model_config,
         )
-        from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+        from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 
         default_cfg = dino_config_for_recipe("legoesm_default")
         assert default_cfg.omega == constants.Omega

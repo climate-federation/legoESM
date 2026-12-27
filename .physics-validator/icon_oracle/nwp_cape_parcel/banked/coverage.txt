@@ -1,0 +1,5 @@
+File '<out>/extract/cape_parcel_x.f90'
+Lines executed:99.30% of 430
+Branches executed:100.00% of 412
+Taken at least once:82.77% of 412
+Calls executed:100.00% of 12

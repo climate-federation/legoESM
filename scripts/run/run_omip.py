@@ -511,8 +511,21 @@ def apply_run_precision(args) -> None:
     point. The canonical bridge sets the global policy + x64 and installs the
     mixed-mode per-module overrides; unknown modes raise (dispatch-hardening).
     """
+    from legoesm.core.precision import resolve_dtype, set_module_override
     from legoesm.runtime.precision import apply_precision
     apply_precision(args.precision)
+    if args.precision == "fp32" and not args.no_conservation_fixer:
+        # RULE 0 (#2985): fp32 sums of the global totals (~1e19 K m^3) leak
+        # heat, so the fixer's budgets accumulate in fp64; state and kernels
+        # stay fp32.  Check the RESOLVED dtype: it is fp32 when x64 is off.
+        set_module_override("ocean_diagnostics", accumulate="fp64")
+        if resolve_dtype("ocean_diagnostics", "accumulate") != jnp.float64:
+            raise SystemExit(
+                "--precision fp32 with the conservation fixer needs fp64 "
+                "budget sums, but float64 is not available (JAX x64 is off, or "
+                "the backend has none), and fp32 sums leak heat and salt "
+                "(#2985). Enable x64 (JAX_ENABLE_X64=1), use another "
+                "--precision, or pass --no-conservation-fixer.")
 
 
 # ===========================================================================
@@ -611,7 +624,8 @@ def parse_args(argv: list[str] | None = None):
                    choices=["fp32", "fp64", "mixed"],
                    help=(
                        "Precision policy (default fp64 = prior OMIP behavior): "
-                       "fp32 (storage+compute float32), fp64 (all float64), or "
+                       "fp32 (storage+compute float32; the conservation fixer "
+                       "still sums its budgets in fp64), fp64 (all float64), or "
                        "mixed (fp32 storage/compute, fp64 accumulate/control + "
                        "fp64 overrides on the precision-sensitive ocean kernels "
                        "barotropic_solver/pressure_gradient/equation_of_state/"
@@ -1926,12 +1940,9 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.ocean.dynamics.ocean_model import OceanModel
         from legoesm.ocean.state import OceanConfig
-        # Register the FV3 shallow-water barotropic core provider (fv3sw/fv3edge)
-        # so the cube ocean can use the FV3-faithful C-D barotropic solver below
-        # instead of the forbidden a_grid solver (never-A-grid directive).
-        import legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid  # noqa: F401
-
-        grid = create_cubed_sphere(params["n"])
+        # The cube ocean runs its barotropic on the FV3 duo core, whose cells
+        # are FV3's gnomonic_ed cube: the ocean grid must be that cube.
+        grid = create_cubed_sphere(params["n"], gnomonic="ed")
         # Cubed-sphere OMIP-stability tuning.
         #
         # The cubed-sphere ``OceanModel`` exhibits a slow exponential
@@ -1970,11 +1981,10 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             barotropic_diffusion_alpha=0.3,
             use_conservation_fixer=use_conservation_fixer,
             physics=None,
-            # FV3-faithful C-D barotropic (vector-invariant absolute-vorticity
-            # flux + RK3 + div-damp/hyperdiff); replaces the a_grid solver whose
-            # computational pressure mode grows a ~40% non-zonal eta artifact
-            # (a_grid forbidden by the never-A-grid / FV3-faithfulness directive).
-            barotropic_staggering="fv3sw",
+            # Barotropic on the FV3 duo core (the only cube SW core; the
+            # a_grid solver grows a ~40% non-zonal eta artifact and is
+            # forbidden by the never-A-grid / FV3-faithfulness directive).
+            barotropic_staggering="fv3_duo",
         )
         # FV3 C-D grid baroclinic backend (the only cube ocean backend; the
         # deprecated FC-Gram A-grid spectral backend was removed).  The
@@ -2911,7 +2921,7 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         if _ice_dynamics != "none" and grid_type not in ("latlon", "mpas"):
             raise SystemExit(
                 f"--ice-dynamics {_ice_dynamics!r} is not supported on "
-                f"--grid {grid_type!r} (rheology.strain_rates has no branch "
+                f"--grid {grid_type!r} (strain_rates has no branch "
                 "for it); use --grid latlon or mpas, or --ice-dynamics none."
             )
         _ice_kw = dict(
@@ -3095,7 +3105,8 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
       3. Build AtmToSurface from the slice + model lat/lon + day.
       4. Call ``ocean_tile_response`` with surface SST and zero ocean
          current (forced runs at 1° treat |u_o| << |u_a|).
-      5. Compute net heat flux into ocean from SW/LW/SH/LH + LW up.
+      5. Compute net heat flux into ocean from SW/LW/SH/LH + LW up; the
+         heat of rain, snow and evaporation is added after step 6.
       6. Build FreshwaterForcing with E from the latent heat flux.
       7. Step the ocean model with ``freshwater=``, ``surface_forcing=``,
          and (if enabled) ``sponge=``.
@@ -3106,6 +3117,7 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
     flags in ``jra55_state`` gate each piece independently.
     """
     from legoesm.coupler.coupler import ocean_tile_response
+    from legoesm.coupler.ocean_forcing import add_surface_water_heat
     from legoesm.forcing.jra55_do import (
         jra55_to_atm_surface,
         jra55_to_freshwater,
@@ -3173,7 +3185,7 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
     slc = slc._replace(friver=_route_runoff_stack(
         slc.friver[None], jra55_state.get("runoff_map"),
         static=jra55_state.get("runoff_static"))[0])
-    fw = jra55_to_freshwater(slc, tile_resp.lhflx, evap=tile_resp.surface_mass_flux)
+    fw = jra55_to_freshwater(slc, evap=tile_resp.surface_mass_flux)
     sf = OceanSurfaceForcing(
         sw_down=atm.sw_down,
         q_net=q_net,
@@ -3184,6 +3196,9 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
         # the sea-ice blend: P - E + R + ice_fw, SSS restoring excluded.
         freshwater=net_freshwater_flux(fw._replace(restoring=None)),
     )
+    sf = add_surface_water_heat(
+        sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+        T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
 
     if jra55_state.get("enable_sponge", False):
         sponge = _build_sponge_forcing(jra55_state)
@@ -3462,7 +3477,8 @@ def _preload_jra55_full_cache(jra55_state):
     - ``cache_length_days``: float, total cache duration
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import JRA55_VARIABLES, RECORDS_PER_DAY
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_path = jra55_state["cache_path"]
     ds = xr.open_zarr(str(cache_path), decode_times=False)
@@ -3536,7 +3552,7 @@ def _jra55_block_record_window(start_step_idx, n_steps, dt,
     ``legoesm.forcing.jra55_do.load_jra55_slice`` (no silent synthetic
     forcing from a clamped stale record).
     """
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_length_days = n_cache_records / RECORDS_PER_DAY
     start_day = start_step_idx * dt / 86400.0
@@ -3657,9 +3673,8 @@ def _preload_jra55_raw_records(start_step_idx, n_steps, dt, jra55_state):
       body to compute interpolation weights
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import (
-        JRA55_VARIABLES, RECORDS_PER_DAY,
-    )
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_path = jra55_state["cache_path"]
     ref_year = jra55_state["ref_year"]
@@ -3764,7 +3779,8 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     """
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
-    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, omip_sea_ice_surface_forcing)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
@@ -4007,6 +4023,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                 # freshwater=fw only.
                 sf = sf._replace(freshwater=net_freshwater_flux(
                     fw._replace(restoring=None)))
+            sf = add_surface_water_heat(
+                sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+                T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
             if zero_fluxes:
                 fw = jax.tree_util.tree_map(jnp.zeros_like, fw)
                 sf = jax.tree_util.tree_map(jnp.zeros_like, sf)
@@ -4086,14 +4105,15 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     """
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
-    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, omip_sea_ice_surface_forcing)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         cos_zenith_angle, solar_declination,
     )
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     coupler_cfg = jra55_state["coupler_cfg"]
     co2_ppmv = float(jra55_state["co2_ppmv"])
@@ -4388,6 +4408,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                     # (#2234).
                     sf = sf._replace(freshwater=net_freshwater_flux(
                         fw._replace(restoring=None)))
+                sf = add_surface_water_heat(
+                    sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+                    T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
                 if zero_fluxes:
                     fw = jax.tree_util.tree_map(jnp.zeros_like, fw)
                     sf = jax.tree_util.tree_map(jnp.zeros_like, sf)

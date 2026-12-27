@@ -40,7 +40,10 @@ from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
 
 if TYPE_CHECKING:  # avoid config <-> clubb / ifs_vdf import cycles at runtime
     from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
+    from legoesm.atmosphere.physics.turbulence.icon_tmx import IconTmxLaneConfig
+    from legoesm.atmosphere.physics.turbulence.icon_vdiff import IconVdiffLaneConfig
     from legoesm.atmosphere.physics.turbulence.ifs_vdf import IFSVDFLaneConfig
+    from legoesm.atmosphere.physics.turbulence.icon_turb import IconTurbLaneConfig
 
 
 # Machine-readable tunable/fixed split for the turbulence scheme configs.
@@ -138,6 +141,7 @@ __param_spec__ = {
             "large_yeager_cd_cutoff_width": "numerics: RULE 5 smoothing band of the Large-Yeager 33 m/s drag cutoff [m/s]",
             "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
             "gfs_unstable_join_width": "numerics: RULE 5 width of the GFS unstable smooth join at zeta = -0.5 (0 = exact step)",
+            "cam_dew_limiter_rel_width": "numerics: RULE 5 band of the CAM qneg4 dew limit, a fraction of |limit| (0 = CAM's hard max)",
             # gustiness_w_zi is no longer spec-eligible: annotated
             # ``float | None`` (None = scheme-native default), and a
             # scheme-enable / BL-depth convention was never trainable anyway.
@@ -371,6 +375,21 @@ class SurfaceLayerConfig(NamedTuple):
     # unstable smooth-join width (0 = the exact GFS step); bulk_flux constants.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
     gfs_unstable_join_width: float = GFS_UNSTABLE_JOIN_WIDTH
+    # MPAS bridge, sea_ice_flux_split on (#1320 stage 2): the bulk law of the
+    # ICE tile.  "ocean" = this (ocean) law and the non-land humidity law, as
+    # the split shipped (#2610); "tiled" = the tiled surface's ice law
+    # (``physics_pipeline.tiled_surface_tile_configs``: this law with
+    # bulk_scheme="constant", fresh saturation at the ice skin and surface
+    # pressure).  Read only by the MPAS bridge; unknown -> ValueError there.
+    # Set by ExperimentConfig.sea_ice_tile_law.  Appended last.
+    # ice_most: candidate fixed-roughness MOST/SHEBA with ice saturation
+    # and L_s(T). Awaiting observed-exchange validation before adoption.
+    sea_ice_tile_law: str = "ocean"
+    # CAM6 qneg4 dew limiter (physics/turbulence/dew_limiter.py): a downward
+    # surface water flux may not take the lowest layer below qmin in one step.
+    # Off here; the driver sets it (ExperimentConfig.cam_dew_limiter).
+    cam_dew_limiter: bool = False
+    cam_dew_limiter_rel_width: float = 0.01
 
 
 class SmagorinskyConfig(NamedTuple):
@@ -779,7 +798,8 @@ class TurbulenceConfig(NamedTuple):
     scheme : str
         Active turbulence scheme: "smagorinsky", "louis", "tke",
         "mynn25", "clubb_lite", "holtslag_boville", "ysu", "edmf",
-        "ifs_vdf" (OpenIFS 49r1 VDF, MPAS lane only), or "none".
+        "ifs_vdf" (OpenIFS 49r1 VDF, MPAS lane only), "icon_turb", "icon_vdiff" (ICON TTE),
+        "icon_tmx" (ICON 3D Smagorinsky, ICON-NH column lane only), or "none".
     smagorinsky : SmagorinskyConfig
         Configuration for Smagorinsky scheme.
     louis : LouisConfig
@@ -856,6 +876,9 @@ class TurbulenceConfig(NamedTuple):
     # draws).  False (default) leaves every path unchanged.  Selected by
     # ExperimentConfig.clubb_mf.
     clubb_mf: bool = False
+    icon_vdiff: IconVdiffLaneConfig | None = None
+    icon_turb: IconTurbLaneConfig | None = None
+    icon_tmx: IconTmxLaneConfig | None = None
 
 
 CLUBB_LITE_STANDIN_NOTE = (

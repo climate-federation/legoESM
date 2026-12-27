@@ -3010,19 +3010,19 @@ def test_sel_div_still_propagates_a_zero_in_the_live_denominator(
 # ---------------------------------------------------------------------
 
 def test_sponge_d2_profile_shape_and_exact_zeros():
-    from legoesm.core.fv3_duo_stepper import sponge_d2_profile
-    prof = sponge_d2_profile(5, 2, 8.0, 0.05)
+    from legoesm.core.sponge import del2_sponge_additive
+    prof = del2_sponge_additive(5, 2, 8.0, 0.05)
     assert len(prof) == 5 and all(isinstance(x, float) for x in prof)
     assert prof[0] == 0.05 and abs(prof[1] - 0.05 / 8.0 ** 0.5) < 1e-15
     assert prof[2:] == (0.0, 0.0, 0.0)                # EXACT zeros below
-    assert sponge_d2_profile(5, 0, 8.0, 0.05) == (0.0,) * 5   # layers=0 = off
-    assert sponge_d2_profile(3, 3, 8.0, 0.0) == (0.0,) * 3
+    assert del2_sponge_additive(5, 0, 8.0, 0.05) == (0.0,) * 5   # layers=0 = off
+    assert del2_sponge_additive(3, 3, 8.0, 0.0) == (0.0,) * 3
     for bad in (dict(layers=6), dict(layers=1.5), dict(factor=0.5),
                 dict(d2_top=-1.0), dict(d2_top=float("inf")),
                 dict(factor=float("nan"))):
         kw = {"km": 5, "layers": 2, "factor": 8.0, "d2_top": 0.05, **bad}
         with pytest.raises(ValueError):
-            sponge_d2_profile(**kw)
+            del2_sponge_additive(**kw)
 
 
 def test_d_sw6_duo_sponge_parity_and_zero_is_bitwise(chain, geo_dsw):

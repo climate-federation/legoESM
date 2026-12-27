@@ -600,12 +600,12 @@ def main() -> int:
     if current_numerics() is None and os.environ.get("LEGOESM_NEMO_EXACT", "0") != "1":
         _outer_num_stack.enter_context(numerics_scope("nemo_fast"))
     try:
-        return _main_body(args, nd, n_lat, prec, _prec_label, _dtype_bytes)
+        return _main_body(args, nd, n_lat, _prec_label, _storage_bytes)
     finally:
         _outer_num_stack.close()
 
 
-def _main_body(args, nd, n_lat, prec, _prec_label, _dtype_bytes):
+def _main_body(args, nd, n_lat, _prec_label, _dtype_bytes):
     import contextlib
     from legoesm.core.numerics_mode import current_numerics
     from legoesm.ocean.dynamics.sharded_ocean_step import (
@@ -962,7 +962,6 @@ def _main_body(args, nd, n_lat, prec, _prec_label, _dtype_bytes):
             model.config, model.config.barotropic.n_barotropic_substeps)
     else:
         _halo_est = None
-    _dtype_bytes = _storage_bytes
     _n_reductions = None
     if nd <= 1:
         _msgs, _n_reductions = 0, 0

@@ -13,6 +13,9 @@ Fortran lines 1-130
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm import constants
+from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
+
 from legoesm.land.canopy.clm_ml_backend.clm_src_biogeophys.SoilStateType import soilstate_type  # noqa: F401
 from legoesm.land.canopy.clm_ml_backend.clm_src_biogeophys.TemperatureType import temperature_type  # noqa: F401
 from legoesm.land.canopy.clm_ml_backend.clm_src_biogeophys.WaterStateBulkType import waterstatebulk_type  # noqa: F401
@@ -21,6 +24,44 @@ from legoesm.land.canopy.clm_ml_backend.clm_src_main.clm_varcon import denh2o, d
 from legoesm.land.canopy.clm_ml_backend.clm_src_main.clm_varpar import nlevsno  # noqa: F401
 from legoesm.land.canopy.clm_ml_backend.clm_src_main.ColumnType import col  # noqa: F401
 from legoesm.land.canopy.clm_ml_backend.clm_src_main.decompMod import bounds_type  # noqa: F401
+
+# --- Swenson & Lawrence (2014) dry-surface-layer coefficients (CLM5 Fortran lines 96-107) ---
+_LIQ_FLOOR_KG_M2 = 1.0e-6        # floor on layer-1 liquid water [kg/m2]
+_DSL_SCALE_MM = 15.0             # dry surface layer thickness at full dryness [mm]
+_DSL_FRAC = 0.8                  # fraction of porosity defining the dry limit [-]
+_DSL_EPS = 0.001                 # floor on dryness deficit and its scale [m3/m3]
+_DSL_MAX_MM = 200.0              # cap on dry surface layer thickness [mm]
+_D0_REF_M2_S = 2.12e-5           # water-vapour diffusivity at T_freeze [m2/s]
+_D0_EXP = 1.75                   # temperature exponent of vapour diffusivity [-]
+_RS_MIN_S_M = 20.0               # resistance of a wet surface [s/m]
+_RS_MAX_S_M = 1.0e6              # cap on soil evaporative resistance [s/m]
+
+
+def soil_resistance_sl14(h2osoi_liq, dz, eff_por_top, watsat, aird, bsw, t_soil,
+                         w_liq=0.0, w_num=0.0, w_dsl=0.0, w_rs=0.0):
+    """Swenson & Lawrence (2014) soil evaporative resistance of one column.
+
+    Returns ``(dsl [mm], soilresis [s/m])``.  Inputs are layer-1 values:
+    liquid water [kg/m2], thickness [m], effective porosity, porosity and
+    air-dry water content [m3/m3], Clapp-Hornberger b, temperature [K].
+
+    The four switches on traced state (liquid floor, dryness-deficit floor,
+    dsl cap, resistance cap) are C1 smooth min/max (RULE 5) with widths
+    ``w_*`` in the switch's own units; every width 0 is the CLM hard form.
+    Switches on soil parameters only (denominator floor, ``max(3, bsw)``)
+    and ``dsl >= 0`` (cannot bind: the numerator is floored above 0) stay hard.
+    """
+    vwc_liq = smooth_max_c1(h2osoi_liq, _LIQ_FLOOR_KG_M2, w_liq) / (dz * denh2o)
+    d0 = _D0_REF_M2_S * (t_soil / constants.T_freeze) ** _D0_EXP
+    eps = watsat - aird
+    tort = eps * eps * (eps / watsat) ** (3.0 / jnp.maximum(3.0, bsw))
+    dsl = (_DSL_SCALE_MM
+           * smooth_max_c1(_DSL_FRAC * eff_por_top - vwc_liq, _DSL_EPS, w_num)
+           / jnp.maximum(_DSL_EPS, _DSL_FRAC * watsat - aird))
+    dsl = smooth_min_c1(jnp.maximum(dsl, 0.0), _DSL_MAX_MM, w_dsl)
+    rs = smooth_min_c1(dsl / (d0 * tort * 1.0e3) + _RS_MIN_S_M, _RS_MAX_S_M, w_rs)
+    return dsl, rs
+
 
 # ---------------------------------------------------------------------------
 # Public entry point
@@ -136,37 +177,15 @@ def calc_soil_resistance_sl14(
         # for j=1..nlevgrnd, so the first soil layer is at index 0.
         # t_soisno is written by SoilInit at [c, j], so first layer is at index 1.
 
-        # Liquid volumetric water content — Fortran line 97
-        vwc_liq = jnp.maximum(h2osoi_liq[ci, 0], 1.0e-6) / (dz[c, 1] * denh2o)
-
-        # Effective porosity of first layer — Fortran line 98
+        # Fortran lines 97-107 (hard CLM switches: all widths 0)
         eff_por_top = jnp.maximum(
             0.01,
             watsat[c, 1] - jnp.minimum(watsat[c, 1], h2osoi_ice[ci, 0] / (dz[c, 1] * denice)),
         )
-
-        # Air-dry soil moisture — Fortran line 99
         aird = watsat[c, 1] * (sucsat[c, 1] / 1.0e7) ** (1.0 / bsw[c, 1])
-
-        # Diffusivity of water vapor (m2/s) — Fortran line 100
-        d0 = 2.12e-5 * (t_soisno[ci, 1] / 273.15) ** 1.75
-
-        # Air-filled pore space and tortuosity — Fortran lines 101-102
-        eps = watsat[c, 1] - aird
-        tort = eps * eps * (eps / watsat[c, 1]) ** (3.0 / jnp.maximum(3.0, bsw[c, 1]))
-
-        # Dry surface layer thickness (mm), clamped to [0, 200] — Fortran lines 103-105
-        dsl_c = (
-            15.0
-            * jnp.maximum(0.001, 0.8 * eff_por_top - vwc_liq)
-            / jnp.maximum(0.001, 0.8 * watsat[c, 1] - aird)
-        )
-        dsl_c = jnp.maximum(dsl_c, 0.0)
-        dsl_c = jnp.minimum(dsl_c, 200.0)
-
-        # Soil evaporative resistance (s/m), capped at 1e6 — Fortran lines 106-107
-        soilresis_c = dsl_c / (d0 * tort * 1.0e3) + 20.0
-        soilresis_c = jnp.minimum(1.0e6, soilresis_c)
+        dsl_c, soilresis_c = soil_resistance_sl14(
+            h2osoi_liq[ci, 0], dz[c, 1], eff_por_top, watsat[c, 1], aird,
+            bsw[c, 1], t_soisno[ci, 1])
 
         dsl = dsl.at[c].set(dsl_c)
         soilresis = soilresis.at[c].set(soilresis_c)

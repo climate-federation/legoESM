@@ -17,7 +17,7 @@ Four panels:
 Shared utilities only (CLAUDE.md): the mesh comes from
 ``legoesm.grids.voronoi.create_voronoi_mesh``, cell winds from
 ``reconstruct_cell_velocity``, CWV from
-``legoesm.diagnostics.column_integrals.column_water_vapor``, and the sole
+``legoesm.core.column_integrals.column_water_vapor``, and the sole
 constant is ``constants.T_freeze`` for the degC axis.  No re-derived
 saturation curves or column integrals.
 
@@ -110,7 +110,7 @@ def build_figure(run_dir: Path, day: int | None, out: Path | None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from legoesm.diagnostics.column_integrals import column_water_vapor
+    from legoesm.core.column_integrals import column_water_vapor
     from legoesm.grids.voronoi import (
         create_voronoi_mesh,
         reconstruct_cell_velocity,

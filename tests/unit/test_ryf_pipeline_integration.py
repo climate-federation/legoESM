@@ -34,11 +34,8 @@ make_ryf_mod = importlib.util.module_from_spec(_spec)
 sys.modules["make_ryf"] = make_ryf_mod
 _spec.loader.exec_module(make_ryf_mod)
 
-from legoesm.forcing.jra55_do import (
-    JRA55DoConfig,
-    build_jra55_cache,
-    load_jra55_slice,
-)
+from legoesm.forcing.jra55_do import build_jra55_cache, load_jra55_slice
+from legoesm.core.jra55_schema import JRA55DoConfig
 
 
 # ============================================================================

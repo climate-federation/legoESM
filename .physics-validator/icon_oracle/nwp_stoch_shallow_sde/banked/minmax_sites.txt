@@ -1,0 +1,258 @@
+# gfortran 10.2 -O0 oracle objects: every maxsd/minsd with the 6 preceding lines.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+     dcf:	48 98                	cltq   
+     dd1:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+     dd5:	48 8b 85 a0 fe ff ff 	mov    -0x160(%rbp),%rax
+     ddc:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+     de1:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # de9 <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0xde9>
+     de8:	00 
+     de9:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+    1103:	e8 00 00 00 00       	callq  1108 <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x1108>
+    1108:	f2 0f 10 8d c0 1c fe 	movsd  -0x1e340(%rbp),%xmm1
+    110f:	ff 
+    1110:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    1114:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 111c <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x111c>
+    111b:	00 
+    111c:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+    124f:	e8 00 00 00 00       	callq  1254 <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x1254>
+    1254:	f2 0f 10 8d c0 1c fe 	movsd  -0x1e340(%rbp),%xmm1
+    125b:	ff 
+    125c:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    1260:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 1268 <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x1268>
+    1267:	00 
+    1268:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+    1292:	f2 0f 11 04 d0       	movsd  %xmm0,(%rax,%rdx,8)
+    1297:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    129a:	48 98                	cltq   
+    129c:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    12a0:	48 8b 85 f0 fe ff ff 	mov    -0x110(%rbp),%rax
+    12a7:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    12ac:	f2 0f 5d 85 20 fe ff 	minsd  -0x1e0(%rbp),%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+    13a5:	e8 00 00 00 00       	callq  13aa <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x13aa>
+    13aa:	f2 0f 10 8d c0 1c fe 	movsd  -0x1e340(%rbp),%xmm1
+    13b1:	ff 
+    13b2:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    13b6:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 13be <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x13be>
+    13bd:	00 
+    13be:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+    14f1:	e8 00 00 00 00       	callq  14f6 <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x14f6>
+    14f6:	f2 0f 10 8d c0 1c fe 	movsd  -0x1e340(%rbp),%xmm1
+    14fd:	ff 
+    14fe:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    1502:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 150a <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x150a>
+    1509:	00 
+    150a:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+    1534:	f2 0f 11 04 d0       	movsd  %xmm0,(%rax,%rdx,8)
+    1539:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    153c:	48 98                	cltq   
+    153e:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    1542:	48 8b 85 e0 fe ff ff 	mov    -0x120(%rbp),%rax
+    1549:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    154e:	f2 0f 5d 85 20 fe ff 	minsd  -0x1e0(%rbp),%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+    2ea3:	e8 00 00 00 00       	callq  2ea8 <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x2ea8>
+    2ea8:	f2 0f 10 8d c0 1c fe 	movsd  -0x1e340(%rbp),%xmm1
+    2eaf:	ff 
+    2eb0:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    2eb4:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 2ebc <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x2ebc>
+    2ebb:	00 
+    2ebc:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde_passive>:
+    3195:	e8 00 00 00 00       	callq  319a <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x319a>
+    319a:	f2 0f 10 8d c0 1c fe 	movsd  -0x1e340(%rbp),%xmm1
+    31a1:	ff 
+    31a2:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    31a6:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 31ae <__mo_stoch_sde_MOD_shallow_stoch_sde_passive+0x31ae>
+    31ad:	00 
+    31ae:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    4a6a:	48 98                	cltq   
+    4a6c:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    4a70:	48 8b 85 90 fe ff ff 	mov    -0x170(%rbp),%rax
+    4a77:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    4a7c:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 4a84 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x10a7>
+    4a83:	00 
+    4a84:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    4daf:	e8 00 00 00 00       	callq  4db4 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x13d7>
+    4db4:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    4dbb:	ff 
+    4dbc:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    4dc0:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 4dc8 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x13eb>
+    4dc7:	00 
+    4dc8:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    4f09:	e8 00 00 00 00       	callq  4f0e <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1531>
+    4f0e:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    4f15:	ff 
+    4f16:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    4f1a:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 4f22 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1545>
+    4f21:	00 
+    4f22:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    4f57:	f2 0f 11 04 d0       	movsd  %xmm0,(%rax,%rdx,8)
+    4f5c:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    4f5f:	48 98                	cltq   
+    4f61:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    4f65:	48 8b 85 e0 fe ff ff 	mov    -0x120(%rbp),%rax
+    4f6c:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    4f71:	f2 0f 5d 85 c8 fd ff 	minsd  -0x238(%rbp),%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    507b:	e8 00 00 00 00       	callq  5080 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x16a3>
+    5080:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    5087:	ff 
+    5088:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    508c:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5094 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x16b7>
+    5093:	00 
+    5094:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    51d5:	e8 00 00 00 00       	callq  51da <__mo_stoch_sde_MOD_shallow_stoch_sde+0x17fd>
+    51da:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    51e1:	ff 
+    51e2:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    51e6:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 51ee <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1811>
+    51ed:	00 
+    51ee:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    5223:	f2 0f 11 04 d0       	movsd  %xmm0,(%rax,%rdx,8)
+    5228:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    522b:	48 98                	cltq   
+    522d:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    5231:	48 8b 85 d0 fe ff ff 	mov    -0x130(%rbp),%rax
+    5238:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    523d:	f2 0f 5d 85 c8 fd ff 	minsd  -0x238(%rbp),%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    534f:	e8 00 00 00 00       	callq  5354 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1977>
+    5354:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    535b:	ff 
+    535c:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    5360:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5368 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x198b>
+    5367:	00 
+    5368:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    5475:	e8 00 00 00 00       	callq  547a <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1a9d>
+    547a:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    5481:	ff 
+    5482:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    5486:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 548e <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1ab1>
+    548d:	00 
+    548e:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    54ed:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    54f2:	f2 0f 59 85 e0 fd ff 	mulsd  -0x220(%rbp),%xmm0
+    54f9:	ff 
+    54fa:	48 8b 85 a8 1c fe ff 	mov    -0x1e358(%rbp),%rax
+    5501:	f2 0f 10 10          	movsd  (%rax),%xmm2
+    5505:	f2 0f 5e c2          	divsd  %xmm2,%xmm0
+    5509:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    560f:	e8 00 00 00 00       	callq  5614 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1c37>
+    5614:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    561b:	ff 
+    561c:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    5620:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5628 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1c4b>
+    5627:	00 
+    5628:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    5735:	e8 00 00 00 00       	callq  573a <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1d5d>
+    573a:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    5741:	ff 
+    5742:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    5746:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 574e <__mo_stoch_sde_MOD_shallow_stoch_sde+0x1d71>
+    574d:	00 
+    574e:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    57ad:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    57b2:	f2 0f 59 85 e0 fd ff 	mulsd  -0x220(%rbp),%xmm0
+    57b9:	ff 
+    57ba:	48 8b 85 a8 1c fe ff 	mov    -0x1e358(%rbp),%rax
+    57c1:	f2 0f 10 10          	movsd  (%rax),%xmm2
+    57c5:	f2 0f 5e c2          	divsd  %xmm2,%xmm0
+    57c9:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    6aef:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    6af2:	48 98                	cltq   
+    6af4:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    6af8:	48 8b 45 58          	mov    0x58(%rbp),%rax
+    6afc:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    6b01:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    6b05:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    6b1b:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    6b1e:	48 98                	cltq   
+    6b20:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    6b24:	48 8b 45 60          	mov    0x60(%rbp),%rax
+    6b28:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    6b2d:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    6b31:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    6b91:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    6b94:	48 98                	cltq   
+    6b96:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    6b9a:	48 8b 45 68          	mov    0x68(%rbp),%rax
+    6b9e:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    6ba3:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    6ba7:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    6bbd:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    6bc0:	48 98                	cltq   
+    6bc2:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    6bc6:	48 8b 45 70          	mov    0x70(%rbp),%rax
+    6bca:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    6bcf:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    6bd3:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    75b0:	e8 00 00 00 00       	callq  75b5 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x3bd8>
+    75b5:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    75bc:	ff 
+    75bd:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    75c1:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 75c9 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x3bec>
+    75c8:	00 
+    75c9:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    78da:	e8 00 00 00 00       	callq  78df <__mo_stoch_sde_MOD_shallow_stoch_sde+0x3f02>
+    78df:	f2 0f 10 8d 80 1c fe 	movsd  -0x1e380(%rbp),%xmm1
+    78e6:	ff 
+    78e7:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    78eb:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 78f3 <__mo_stoch_sde_MOD_shallow_stoch_sde+0x3f16>
+    78f2:	00 
+    78f3:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    7ba3:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    7ba6:	48 98                	cltq   
+    7ba8:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    7bac:	48 8b 45 58          	mov    0x58(%rbp),%rax
+    7bb0:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    7bb5:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    7bb9:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    7c14:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    7c17:	48 98                	cltq   
+    7c19:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    7c1d:	48 8b 45 68          	mov    0x68(%rbp),%rax
+    7c21:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    7c26:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    7c2a:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    7c40:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    7c43:	48 98                	cltq   
+    7c45:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    7c49:	48 8b 45 70          	mov    0x70(%rbp),%rax
+    7c4d:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    7c52:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    7c56:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_sde_MOD_shallow_stoch_sde>:
+    7c6c:	8b 45 bc             	mov    -0x44(%rbp),%eax
+    7c6f:	48 98                	cltq   
+    7c71:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    7c75:	48 8b 45 60          	mov    0x60(%rbp),%rax
+    7c79:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    7c7e:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    7c82:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0

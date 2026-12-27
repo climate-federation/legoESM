@@ -574,6 +574,7 @@ def _mk_phys_state(ncol, nlev):
         NO_SFC_T_OVERRIDE, PhysicsState,
     )
     return PhysicsState(
+        icon_turb_state=jnp.zeros((ncol, 1, 1)), qc_sgs=jnp.zeros((ncol, 1, 1)),
         tke=jnp.full((ncol, nlev), 0.01),
         conv_prog_profile=jnp.zeros((ncol, nlev)),
         conv_stoch_state=jnp.zeros((ncol,)),

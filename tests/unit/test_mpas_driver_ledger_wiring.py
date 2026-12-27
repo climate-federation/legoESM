@@ -22,13 +22,24 @@ def run_mpas_src():
 
 
 def test_physics_factory_receives_the_ledger_flag(run_mpas_src):
-    """Both make_physics calls (full + held-radiation norad variant) must
-    forward budget_ledger — a missing forward on either variant silently
-    zeroes the ledger on those steps (the #1385 silent-drop defect class)."""
-    assert run_mpas_src.count("budget_ledger=_budget_ledger_on") >= 2, (
-        "make_physics no longer receives budget_ledger on both the full and "
-        "norad variants — the flag would be silently inert (#1311/#1385 "
-        "defect class)")
+    """Full and held-radiation builds share the same ledger-aware factory."""
+    import ast
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(run_mpas_src))
+    factory, = (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                and n.name == "_build_physics")
+    call, = (st.value for st in factory.body if isinstance(st, ast.Return))
+    assert ast.unparse(call.func) == "make_physics"
+    kwargs = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
+    assert kwargs["budget_ledger"] == "_budget_ledger_on"
+    assert kwargs["need_rad"] == "need_rad"
+    builds = {ast.unparse(st.targets[0]): st.value for st in tree.body[0].body
+              if isinstance(st, ast.Assign)}
+    assert ast.unparse(builds["physics_fn"]) == "_build_physics(phys_cfg)"
+    norad = builds["physics_fn_norad"]
+    assert ast.unparse(norad.test) == "_subcycle_rad"
+    assert ast.unparse(norad.body) == "_build_physics(phys_cfg, need_rad=False)"
 
 
 def test_step_ledger_side_channel_is_read(run_mpas_src):

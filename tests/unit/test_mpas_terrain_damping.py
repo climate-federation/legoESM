@@ -192,6 +192,48 @@ def test_fct_plateau_does_not_creep_at_the_default():
     assert float(q.min()) >= -1e-12          # measured -2.5e-17 (round-off)
 
 
+def _centred_layer_mass_residual(seed, one_sided=False):
+    """Per-level sum over cells of A (dp dq/dt + q d(dp)/dt), d(dp)/dt =
+    -div(u dp_edge), for the centred advective operator; and the scale it is
+    measured against (sum of A (|dp dq/dt| + |q d(dp)/dt|))."""
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import tracer_horizontal_advection
+    q, u, dp, dpe = _fct_case(seed)
+    if one_sided:
+        dpe = dp[C1]
+    t = tracer_horizontal_advection(q, u, MESH)
+    ddp = -divergence_cell_3d(u * dpe, MESH)
+    a = MESH.areaCell[:, None, None]
+    res = jnp.sum(a * (dp[..., None] * t + q * ddp[..., None]), axis=0)
+    scale = jnp.sum(a * (jnp.abs(dp[..., None] * t) + jnp.abs(q * ddp[..., None])))
+    return float(jnp.max(jnp.abs(res))), float(scale)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_centred_advection_conserves_layer_mass_with_mean_edge_dp(seed):
+    """Semi-discrete identity, to round-off: the centred operator conserves
+    each layer's tracer mass when paired with the continuity's mean-of-cells
+    dp_edge.  Says nothing about the time integrator."""
+    res, scale = _centred_layer_mass_residual(seed)
+    assert res <= 1e-13 * scale
+    # non-vacuous: a one-sided edge layer mass breaks the cancellation
+    res1, scale1 = _centred_layer_mass_residual(seed, one_sided=True)
+    assert res1 > 1e-6 * scale1
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_centred_advection_second_moment_changes_only_through_divergence(seed):
+    """sum A q dq/dt = 1/2 sum A q^2 div(u) for the centred operator: the
+    global second moment (not variance) has no intrinsic damping term."""
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import tracer_horizontal_advection
+    q, u, _, _ = _fct_case(seed)
+    a = MESH.areaCell[:, None, None]
+    lhs = jnp.sum(a * q * tracer_horizontal_advection(q, u, MESH), axis=0)
+    term = 0.5 * a * q ** 2 * divergence_cell_3d(u, MESH)[..., None]
+    rhs, scale = jnp.sum(term, axis=0), float(jnp.sum(jnp.abs(term)))
+    assert float(jnp.max(jnp.abs(rhs))) > 1e-6 * scale
+    np.testing.assert_allclose(lhs, rhs, rtol=0.0, atol=1e-13 * scale)
+
+
 def test_fct_in_out_sums_bound_the_hard_sums_from_above():
     rng = np.random.default_rng(11)
     out = jnp.asarray(rng.standard_normal((6, 50)) * np.where(rng.random((6, 50)) < 0.5, 1.0, 1e-5))
@@ -366,7 +408,9 @@ def test_kh_on_pressure_surfaces_removes_the_terrain_diffusion():
 
 # Measured: on pressure surfaces the K_h tendency of a T(p) column over a
 # 2000 m mountain is 4.6 % of the model-surface one (leading term only).
-_KH_RATIO = 0.04611595575219175
+# One fingerprint per mesh precision: the session policy sets it (#2768).
+_KH_RATIO = {"float64": 0.04611050996501522,
+             "float32": 0.04611595575219175}[str(MESH.areaCell.dtype)]
 
 
 def _damped(cfg):
@@ -406,7 +450,8 @@ def test_edge_damping_scales_follow_density_under_the_cap():
     np.testing.assert_allclose(np.asarray(f4), np.asarray(f2) ** 2, rtol=1e-6)
     with pytest.raises(ValueError, match="damping_ref_stiffness"):
         edge_damping_scales(mesh, cfg._replace(damping_ref_stiffness=0.0))
-    off = _damped(MPASPrimitiveEquationConfig(vertical_form="as83"))
+    # raw p_s: _state's p_s is near the balanced state, where the balanced form is ~0
+    off = _damped(MPASPrimitiveEquationConfig(vertical_form="as83", ps_del4_t_ref_K=0.0))
     on = off._replace(edge_scaled_damping=True,
                       damping_ref_stiffness=cfg.damping_ref_stiffness)
     a, b = (mpas_pe_tendencies(_state(), mesh, SIGMA, c, dt=DT) for c in (off, on))
@@ -515,6 +560,10 @@ def test_validate_strict_refuses_bad_settings():
                        ({"mpas_fct_smoothing_width": 8.0}, "sqrt(5)-1"),
                        ({"mpas_fct_upwind_width_ms": float("nan")}, "mpas_fct_upwind_width_ms"),
                        ({"mpas_damping_exp_del4": -1.0}, "mpas_damping_exp_del4"),
+                       ({"mpas_ps_del4_t_ref_K": -1.0}, "mpas_ps_del4_t_ref_K"),
+                       ({"mpas_ps_del4_t_ref_K": 30.0}, ">= 100 K"),
+                       ({"mpas_ps_del4_t_ref_K": 0.0, "vertical_form": "legacy"},
+                        "shared PE core only"),
                        ({"mpas_kh_pressure_surfaces": True, "vertical_form": "legacy"},
                         "shared PE core only")):
         errs = _errors(prod._replace(dycore=d._replace(**repl))) - _errors(prod)
@@ -528,10 +577,71 @@ def test_cli_flags_round_trip():
         "--mpas-tracer-horizontal-scheme", "flux_fct", "--mpas-fct-smoothing-width", "0",
         "--mpas-fct-upwind-width-ms", "0.01",
         "--mpas-kh-pressure-surfaces", "--mpas-edge-scaled-damping",
-        "--mpas-damping-exp-del2", "1.5", "--mpas-damping-exp-del4", "3.0"]))
+        "--mpas-damping-exp-del2", "1.5", "--mpas-damping-exp-del4", "3.0",
+        "--mpas-ps-del4-t-ref-k", "275"]))
+    assert cfg.dycore.mpas_ps_del4_t_ref_K == 275.0
     d = cfg.dycore
     assert d.mpas_fct_upwind_width_ms == 0.01
     assert (d.mpas_tracer_horizontal_scheme, d.mpas_fct_smoothing_width,
             d.mpas_kh_pressure_surfaces, d.mpas_edge_scaled_damping,
             d.mpas_damping_exp_del2, d.mpas_damping_exp_del4) == (
         "flux_fct", 0.0, True, True, 1.5, 3.0)
+
+
+# ------------------------------------------------- surface-pressure del4 at rest
+def _rest(t0, terrain_m=2000.0):
+    s = _state(terrain_m=terrain_m, tracers=False)
+    return s._replace(u=s.u.replace(data=jnp.zeros_like(s.u.data)),
+                      T=s.T.replace(data=jnp.full_like(s.T.data, t0)),
+                      p_s=s.p_s.replace(data=1.0e5 * jnp.exp(
+                          -s.phis.data / (constants.R_d * t0))))
+
+
+def test_ps_del4_leaves_the_balanced_state_at_t_ref():
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    raw = _tend(cfg._replace(ps_del4_t_ref_K=0.0), _rest(288.0)).dp_s_dt.data
+    new = _tend(cfg._replace(ps_del4_t_ref_K=288.0), _rest(288.0)).dp_s_dt.data
+    assert float(jnp.abs(raw).max()) > 0.0                # raw p_s diffusion moves it
+    assert float(jnp.abs(new).max()) < _REST_RATIO * float(jnp.abs(raw).max())
+
+
+def test_ps_del4_keeps_the_global_mass():
+    s = _state(tracers=False)
+    s = s._replace(u=s.u.replace(data=jnp.zeros_like(s.u.data)))
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    d = _tend(cfg._replace(ps_del4_t_ref_K=288.0), s).dp_s_dt.data
+    a = jnp.asarray(MESH.areaCell)
+    assert float(jnp.abs(jnp.sum(a * d))) < _MASS_RATIO * float(jnp.sum(a * jnp.abs(d)))
+
+
+def test_ps_del4_is_bitwise_raw_on_flat_terrain():
+    s = _state(terrain_m=0.0)
+    rng = np.random.default_rng(3)
+    s = s._replace(p_s=s.p_s.replace(
+        data=s.p_s.data + jnp.asarray(500.0 * rng.standard_normal(MESH.nCells))))
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    a = _tend(cfg._replace(ps_del4_t_ref_K=0.0), s)
+    b = _tend(cfg._replace(ps_del4_t_ref_K=288.0), s)
+    off = _tend(cfg._replace(nu_del4_ps=0.0), s)
+    assert not jnp.array_equal(a.dp_s_dt.data, off.dp_s_dt.data)     # the filter acts
+    for x, y in ((a.du_dt, b.du_dt), (a.dT_dt, b.dT_dt), (a.dp_s_dt, b.dp_s_dt),
+                 (a.tracer_tendencies["q_v"], b.tracer_tendencies["q_v"])):
+        assert jnp.array_equal(x.data, y.data)
+
+
+def test_ps_del4_refuses_bad_t_ref_at_the_core():
+    cfg = MPASPrimitiveEquationConfig(vertical_form="as83", nu_del4_ps=1.0e16)
+    for bad in (30.0, -300.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match=">= 100 K"):
+            _tend(cfg._replace(ps_del4_t_ref_K=bad), _rest(288.0))
+    with pytest.warns(UserWarning, match="acts on the shared PE core only"):
+        mpas_pe_tendencies(_rest(288.0), MESH, SIGMA, cfg, dt=DT, vertical_form="legacy")
+    with pytest.raises(ValueError, match="legacy MPAS body"):
+        mpas_pe_tendencies(_rest(288.0), MESH, SIGMA, cfg._replace(ps_del4_t_ref_K=275.0),
+                           dt=DT, vertical_form="legacy")
+
+
+# Measured 2026-12-17: rest ratio 4.4e-6 (288 K), 3.6e-6 (250 K); mass ratio 7.3e-9 new,
+# 2.7e-8 raw.  Tolerances voted (me/GLM/codex): 1e-4 (a/b/a), 1e-7 (b/b/b).
+_REST_RATIO = 1.0e-4
+_MASS_RATIO = 1.0e-7

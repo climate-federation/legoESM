@@ -56,8 +56,10 @@ def _synthetic_data(ncol=12):
 
 def test_constrain_bounds():
     cp = constrain_ext(init_ext_params())
-    for k, (lo, hi) in BOUNDS_EXT.items():
-        v = np.asarray(cp[k])
+    assert cp.keys() == BOUNDS_EXT.keys() - {"pft_can_vis", "pft_can_nir", "pft_epsf"}
+    for k, v in cp.items():
+        lo, hi = BOUNDS_EXT[k]
+        v = np.asarray(v)
         assert np.all(v >= lo - 1e-9) and np.all(v <= hi + 1e-9)
 
 
@@ -67,9 +69,11 @@ def test_baked_warm_start_roundtrips_to_production_params():
     must reproduce the _TUNED_*_MULTILAYER values and stay in bounds."""
     from legoesm.land import clm_surface_map as C
     cp = constrain_ext(baked_init_params())
+    assert cp.keys() == init_ext_params().keys()
     # in-bounds like any param set
-    for k, (lo, hi) in BOUNDS_EXT.items():
-        v = np.asarray(cp[k])
+    for k, v in cp.items():
+        lo, hi = BOUNDS_EXT[k]
+        v = np.asarray(v)
         assert np.all(v >= lo - 1e-9) and np.all(v <= hi + 1e-9), k
     # round-trips the baked constrained values (within the _inv_ext clip epsilon)
     np.testing.assert_allclose(cp["pft_alb"], C._TUNED_PFT_ALBEDO_MULTILAYER, atol=2e-6)

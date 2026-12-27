@@ -72,10 +72,13 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import functools
+
 import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.atmosphere.physics._shared import scaled_buoyancy
 from legoesm.core.smooth import smoothstep_cubic
 from legoesm.thermo import (
     saturation_specific_humidity_cam_table,
@@ -83,8 +86,8 @@ from legoesm.thermo import (
     saturation_vapor_pressure_goff_gratch,
 )
 from legoesm.atmosphere.physics.convection._zm_dilute import (
-    invert_entropy,
-    moist_entropy,
+    invert_entropy as _invert_entropy,
+    moist_entropy as _moist_entropy,
 )
 
 __all__ = (
@@ -286,12 +289,21 @@ class DiluteBuoyancy(NamedTuple):
 
 
 def buoyan_dilute(q, t, p, z, pf, pblt, tpert, msg, *, num_cin, dmpdz,
-                  tiedke_add, lwmax):
-    """Port of ``buoyan_dilute``/``parcel_dilute`` (p, pf in hPa)."""
+                  tiedke_add, lwmax, c_liquid=constants.c_pw,
+                  c_vapour=constants.c_pv):
+    """Port of ``buoyan_dilute``/``parcel_dilute`` (p, pf in hPa).
+
+    ``c_liquid`` / ``c_vapour`` [J/kg/K] (static floats) are the parcel
+    entropy's liquid-water and vapour heat capacities, CAM ``cpliq`` /
+    ``cpwv`` (zm_conv.F90:4507, :4576, :4583)."""
+    moist_entropy = functools.partial(_moist_entropy, c_liquid=c_liquid,
+                                      c_vapour=c_vapour)
+    invert_entropy = functools.partial(_invert_entropy, c_liquid=c_liquid,
+                                       c_vapour=c_vapour)
     ncol, nlev = t.shape
     K = _lev(nlev)
     cp, g, rl, rd = constants.c_pd, constants.g, constants.L_v, constants.R_d
-    cpliq, latice, tfreez = constants.c_pw, constants.L_f, constants.T_freeze
+    cpliq, latice, tfreez = c_liquid, constants.L_f, constants.T_freeze
     dtype = t.dtype
     msg1 = (msg + 1)[:, None]
 
@@ -841,17 +853,17 @@ def closure(q, t, p, z, s, tp, qs, qu, su, mc, du, mu, md, qd, sd, qhat, shat,
     dtpdt = (tp / (1.0 + rl / cp * (dqsdtp - qstp / tp))
              * (dtbdt[:, None] / t_mx[:, None]
                 + rl / cp * (dqbdt[:, None] / tl_c - qmx / tl_c ** 2 * dtldt[:, None])))
-    dboydt1 = (((dtpdt / tp + 1.0 / (1.0 + _VIRT_1608 * qstp - qmx)
+    rate1 = ((dtpdt / tp + 1.0 / (1.0 + _VIRT_1608 * qstp - qmx)
                  * (_VIRT_1608 * dqsdtp * dtpdt - dqbdt[:, None]))
                 - (dtmdt / t + _VIRT_0608 / (1.0 + _VIRT_0608 * q) * dqmdt))
-               * g * thetavp1 / thetavm)
+    dboydt1 = scaled_buoyancy(thetavp1, thetavm, gravity=g, prefactor=rate1)
     # lcl < k < mx (lines 3764-3775)
     r2 = (K > lcl[:, None]) & (K < mx[:, None]) & (K >= msg1)
     thetavp2 = tp * pi_fac * (1.0 + _VIRT_0608 * qmx)
-    dboydt2 = ((dtbdt[:, None] / t_mx[:, None]
+    rate2 = (dtbdt[:, None] / t_mx[:, None]
                 + _VIRT_0608 / (1.0 + _VIRT_0608 * qmx) * dqbdt[:, None]
                 - dtmdt / t - _VIRT_0608 / (1.0 + _VIRT_0608 * q) * dqmdt)
-               * g * thetavp2 / thetavm)
+    dboydt2 = scaled_buoyancy(thetavp2, thetavm, gravity=g, prefactor=rate2)
     dboydt = jnp.where(r1, dboydt1, jnp.where(r2, dboydt2, 0.0))
     dzf = zf[:, :-1] - zf[:, 1:]
     in_dadt = (K >= lel[:, None]) & (K <= (mx - 1)[:, None])
@@ -932,7 +944,8 @@ class ZMConvr(NamedTuple):
 
 def zm_convr(t, qh, p_full, p_half, z, zf, landfrac, dt, *, pblh, tpert,
              capelmt, tau, num_cin, dmpdz, tiedke_add, lwmax, c0_lnd, c0_ocn,
-             alfa, limcnv_p_pa, trigger_width, pref_edge=None):
+             alfa, limcnv_p_pa, trigger_width, pref_edge=None,
+             c_liquid=constants.c_pw, c_vapour=constants.c_pv):
     """Port of ``zm_convr`` (``delt = 0.5*dt`` as in ``zm_conv_tend``).
 
     ``trigger_width`` [J/kg] (static float) is the RULE 5 width of the CAPE
@@ -989,7 +1002,8 @@ def zm_convr(t, qh, p_full, p_half, z, zf, landfrac, dt, *, pblh, tpert,
     s = t + (g / cp) * z
     tpert_arr = jnp.broadcast_to(jnp.asarray(tpert, dtype), (ncol,))
     bd = buoyan_dilute(q, t, p, z, pf, pblt, tpert_arr, msg, num_cin=num_cin,
-                       dmpdz=dmpdz, tiedke_add=tiedke_add, lwmax=lwmax)
+                       dmpdz=dmpdz, tiedke_add=tiedke_add, lwmax=lwmax,
+                       c_liquid=c_liquid, c_vapour=c_vapour)
     cape, lcl, lel, maxg, tl, tp, qstp = (bd.cape, bd.lcl, bd.lel, bd.mx, bd.tl,
                                            bd.tp, bd.qstp)
     ideep = cape > capelmt

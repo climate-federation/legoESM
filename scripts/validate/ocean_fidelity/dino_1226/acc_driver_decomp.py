@@ -393,7 +393,8 @@ def main(argv=None):
         line = f"    {lab:48s}"
         for name in R_lego:
             d0 = abs(R_lego[name][0][key] - R_nemo[0][key])
-            rel = d0 / max(abs(R_nemo[0][key]), 1e-30)
+            ref = abs(R_nemo[0][key])
+            rel = d0 / ref if ref != 0 else (0.0 if d0 == 0 else float("inf"))
             line += f"  {name}:{d0:.1e}({rel:.0e})"
             if rel > FP32_QUANTUM:
                 bad.append((name, key, d0, rel))

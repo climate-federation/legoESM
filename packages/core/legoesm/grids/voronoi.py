@@ -33,6 +33,10 @@ from scipy.spatial import ConvexHull, Delaunay, SphericalVoronoi
 from legoesm import constants
 
 
+# fill for padded (dummy) cells of ``VoronoiMesh.sso`` (std, gamma, theta, sigma)
+SSO_PAD_FILL = (0.0, 1.0, 0.0, 0.0)
+
+
 class VoronoiMesh(NamedTuple):
     """MPAS-style Voronoi mesh for TRiSK discretization.
 
@@ -112,6 +116,17 @@ class VoronoiMesh(NamedTuple):
     # filtered subgrid-orography std (IFS sigflt, ERA5 SSO_STDH_FILT) for the
     # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
     subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
+    tofd_sgh30: jnp.ndarray | None = None  # separate checksummed CAM asset [m]
+    # Lott-Miller SSO inputs (topography.SSOFields: std [m], gamma, theta
+    # [rad], sigma; each (nCells,)) for the IFS SSO drag; turbulence=ifs_vdf only
+    sso: tuple | None = None   # padded cells: SSO_PAD_FILL (std 0 = drag off)
+    # rank whose part of a larger mesh this is; set by build_local_mesh, cleared
+    # by the device-sharded lane, which needs no exchange layout (#3099)
+    mpi_rank: int | None = None
+    # CAM6 ridge table for gravity_wave_drag=cam6_ridge (per cell, per ridge:
+    # mxdis [m], angll [deg], anixy, hwdth [km], area fraction); loaded by the
+    # model driver from ``oro_ridge_path``
+    oro_ridges: jnp.ndarray | None = None            # (nCells, nrdg, 5)
 
     # ------------------------------------------------------------------
     # GridProtocol properties
@@ -2236,9 +2251,17 @@ def _owner_cell_values(mesh, *fields):
     through, and without such a layout (serial, one rank, a global mesh) the
     fields are returned unchanged.  docs/85 13.34: the physics of a halo copy
     of a column can differ from its owner's in the last bits, and the cut edges
-    then carried that difference into the surface winds."""
-    from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
-    lay = get_matching_voronoi_layout(mesh)
+    then carried that difference into the surface winds.  One rank's part of a
+    mesh without a layout is an error on several ranks (#3099)."""
+    from legoesm.parallel.voronoi_mpi import get_voronoi_projection_layout
+    lay = get_voronoi_projection_layout(mesh)
+    if lay is None and getattr(mesh, "mpi_rank", None) is not None:
+        from legoesm.parallel.reductions import mpi_world_size
+        if mpi_world_size() > 1:
+            raise ValueError(
+                "cell-to-edge projection on one rank's part of a Voronoi mesh without "
+                "its exchange layout: the winds at the cut would be wrong. Call it "
+                "inside the MPI step, or arm the layout with initialize_voronoi_mpi.")
     if lay is None or lay.n_ranks < 2:
         return fields
     ex = lay.halo_exchange.exchange_cell_field

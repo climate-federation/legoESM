@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from legoesm.ml.normalization import compute_normalization_stats, normalize
+from legoesm.core.normalization import compute_normalization_stats, normalize
 from legoesm.ml.physics.evaluate import (
     PhysicsEvaluationMetrics,
     evaluate_physics_parameterization,

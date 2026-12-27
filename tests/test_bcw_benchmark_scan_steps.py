@@ -34,20 +34,34 @@ def _load_bcw_module():
 def test_auto_scan_steps_dispatch_table():
     """The iter-219 ``--scan-steps auto`` mapping must match the
     iter-212 honest measurements: spectral=24 (+29..45 %),
-    cubed-sphere=24 (+20 %), icosahedral=1 (scan>1 was -9 % at I5).
+    icosahedral=1 (scan>1 was -9 % at I5).  (The cubed-sphere entry left
+    with the retired cube core.)
     Drift here = a quiet throughput regression across the entire
     strong-sweep driver.
     """
     bcw = _load_bcw_module()
     assert bcw.AUTO_SCAN_STEPS == {
         "spectral":     24,
-        "cubed-sphere": 24,
         "icosahedral":  1,
     }, (
         "AUTO_SCAN_STEPS dispatch drifted from the iter-212 honest "
         f"measurements: got {bcw.AUTO_SCAN_STEPS!r}.  Re-run the "
         f"full strong sweep before changing this table."
     )
+
+
+def test_cubed_sphere_not_offered(monkeypatch, capsys):
+    """The legacy cube core this benchmark drove was retired (PR 2513), so
+    its cube path only raised after building the grid.  The grid must not be
+    offered, and argparse must reject it (exit 2) before any work."""
+    bcw = _load_bcw_module()
+    assert "cubed-sphere" not in bcw.GRID_CHOICES
+    monkeypatch.setattr(
+        "sys.argv", ["run_baroclinic_wave_benchmark.py", "--grid", "cubed-sphere"])
+    with pytest.raises(SystemExit) as exc:
+        bcw.main()
+    assert exc.value.code == 2
+    assert "invalid choice: 'cubed-sphere'" in capsys.readouterr().err
 
 
 def test_auto_scan_steps_covers_all_grid_choices():

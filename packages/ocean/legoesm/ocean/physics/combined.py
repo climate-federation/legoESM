@@ -13,7 +13,7 @@ import jax.numpy as jnp
 
 from legoesm.core.field import Field
 from legoesm.grids.cubed_sphere import CubedSphereGrid
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.state import OceanState, OceanSurfaceForcing, OceanTendencies
 from legoesm.ocean.vertical import OceanZStarCoordinate
 from legoesm.ocean.physics.tendencies import zero_ocean_tendencies
@@ -156,8 +156,13 @@ def make_ocean_physics(
     seos_cfg=None,
     eos_fn=None,
     epbl_shortwave=None,
+    surface_only: bool = False,
 ) -> Callable:
     """Create a combined ocean physics function.
+
+    ``surface_only=True`` keeps only the surface-forcing module and the
+    shortwave-penetration block: the heat the ocean takes from outside,
+    which a conservation fixer must keep.
 
     The returned function calls each enabled physics module and sums
     their tendencies.
@@ -186,6 +191,13 @@ def make_ocean_physics(
     Callable : physics_fn(state, grid, z_coord, surface_forcing=None, dt=None)
         -> OceanTendencies.  ``dt`` [s] reaches lateral mixing only.
     """
+    if surface_only:
+        # Do not construct or validate interior closures for a surface budget.
+        config = config._replace(
+            vertical_mixing=VerticalMixingConfig(scheme="none"),
+            lateral_mixing=LateralMixingConfig(scheme="none"),
+            bottom_drag=BottomDragConfig(scheme="none"),
+            convection=OceanConvectionConfig(scheme="none"), mle=None)
     # Tidal mixing rides on VerticalMixingConfig but is a SEPARATE caller-applied
     # additive step (ocean.coupler.tidal_mixing_apply.apply_tidal_mixing_step),
     # not part of this composition. Reject it here — before the scheme dispatch —
@@ -239,8 +251,10 @@ def make_ocean_physics(
         lateral_fn = make_lateral_mixing_physics(
             config.lateral_mixing, constants_config=config.constants)
         fns.append(lateral_fn)
+    surface_fn = None
     if config.surface_forcing.scheme != "none":
-        fns.append(make_surface_forcing_physics(config.surface_forcing))
+        surface_fn = make_surface_forcing_physics(config.surface_forcing)
+        fns.append(surface_fn)
     # Physics-level bottom drag is deprecated — use the dynamics-level
     # ``bottom_drag_r`` field on the model config instead.  The dynamics
     # path applies drag in both the baroclinic PE and the barotropic

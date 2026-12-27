@@ -21,27 +21,14 @@ def test_build_amip_clubb_lite_config_is_clubb_and_parameterized():
     assert cfg.dycore.dt == 300.0
 
 
-def test_grid_type_is_selectable_for_structured_non_latlon_grids(tmp_path):
-    """--grid-type builds a schema-valid config on the non-lat-lon STRUCTURED grid that the
-    clubb_lite campaign supports — CUBED-SPHERE (iter 485); the iter-484 ocean-only flat-mask
-    bug was grid-shape-specific, so the (6,n,n) shape must be exercisable. GAUSSIAN is REJECTED
-    (iter 494): clubb_lite's prognostic physics state is not threaded by the spectral loop
-    gaussian forces (issue #405), so it would VALIDATE + dry-run but FAIL at the model build —
-    fail loud at config-gen instead."""
-    import pytest
-
+def test_unsupported_campaign_grids_are_refused(tmp_path):
     from scripts.experiment.write_amip_clubb_lite_config import (
         build_amip_clubb_lite_config,
         main,
     )
 
-    cfg = build_amip_clubb_lite_config(grid_type="cubed_sphere", resolution=4, nlev=5)
-    assert cfg.grid.grid_type == "cubed_sphere"         # validate_strict passed (build raises else)
-    assert cfg.turbulence == "clubb_lite"
-    out = tmp_path / "cs.json"
-    assert main([str(out), "--grid-type", "cubed_sphere", "--resolution", "4",
-                 "--nlev", "5"]) == 0
-    assert out.is_file()
+    with pytest.raises(ValueError, match="cubed_sphere finite_volume.*retired"):
+        build_amip_clubb_lite_config(grid_type="cubed_sphere", resolution=4, nlev=5)
     # gaussian is unsupported for clubb_lite -> fail loud at the build (not deep in the model)
     with pytest.raises(ValueError, match="unsupported for a clubb_lite campaign"):
         build_amip_clubb_lite_config(grid_type="gaussian", resolution=4, nlev=5)

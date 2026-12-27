@@ -801,7 +801,7 @@ def test_buoyancy_flux_is_mom6_rho0_form_with_brine(monkeypatch):
     netSalt = -S*fw/rho_0 + brine*1e3/rho_0 (MOM6 calculateBuoyancyFlux1d,
     GoRho = g/Rho0).  Reverting to the inline form drops the brine term;
     the helper's default rho(T,S,0) normalisation is off by ~0.1-0.3 %."""
-    from legoesm.ocean.constants_config import ConstantsConfig
+    from legoesm.core.ocean_constants import ConstantsConfig
     cc = ConstantsConfig()
     g, rho0, c_sw = cc.g, cc.rho_0, cc.c_sw
     brine = 2e-6                                   # kg salt / m^2 / s
@@ -1114,7 +1114,7 @@ def test_cube_model_hands_its_eos_to_the_physics(monkeypatch):
 
     monkeypatch.setattr(mod, "make_ocean_physics", spy)
     lin = LinearEOSConfig()
-    mod.OceanModel(create_cubed_sphere(8),
+    mod.OceanModel(create_cubed_sphere(8, gnomonic="ed"),
                    create_ocean_z_star(n_levels=4, H_max=400.0),
                    OceanConfig(eos="linear", eos_linear=lin,
                                physics=OceanPhysicsConfig(),
@@ -1298,7 +1298,7 @@ def test_scm_shortwave_enters_epbl_buoyancy_and_tke(monkeypatch):
         epbl_vertical_mixing as real, penetrating_sw_tke)
     from legoesm.ocean.physics.vertical_mixing._shared import (
         surface_buoyancy_flux)
-    from legoesm.ocean.constants_config import ConstantsConfig
+    from legoesm.core.ocean_constants import ConstantsConfig
     from legoesm.ocean.scm_forcing import build_ocean_surface_forcing_struct
     cc = ConstantsConfig()
     scm = _sw_scm(ShortwavePenetrationConfig(water_type="I"))

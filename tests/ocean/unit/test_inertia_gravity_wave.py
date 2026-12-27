@@ -39,7 +39,7 @@ from legoesm.ocean.experiments.inertia_gravity_wave import (
 @pytest.fixture
 def igw_grid():
     """Small C8 cubed-sphere grid."""
-    return create_cubed_sphere(8)
+    return create_cubed_sphere(8, gnomonic="ed")
 
 
 @pytest.fixture

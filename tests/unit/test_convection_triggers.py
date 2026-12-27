@@ -24,6 +24,8 @@ import pytest
 
 from legoesm.atmosphere.physics.convection import _triggers as T
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------------------
 # smooth_step

@@ -111,12 +111,12 @@ For each radiation scheme:
 ```python
 from legoesm.atmosphere.physics.radiation.gray import gray_radiation, GrayRadiationConfig
 from legoesm.atmosphere.physics.radiation.rrtmgp_radiation import rrtmgp_radiation
-from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle, daily_mean_insolation, perpetual_equinox_insolation
+from legoesm.core.solar import cos_zenith_angle, daily_mean_insolation, perpetual_equinox_insolation
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
 from legoesm import constants
 ```
 
-Read `src/legoesm/atmosphere/physics/radiation/gray.py` and `src/legoesm/atmosphere/physics/radiation/solar.py` first to get exact function signatures and output field names.
+Read `src/legoesm/atmosphere/physics/radiation/gray.py` and `packages/core/legoesm/core/solar.py` first to get exact function signatures and output field names.
 
 ---
 

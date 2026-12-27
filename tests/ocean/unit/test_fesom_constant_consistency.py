@@ -166,8 +166,8 @@ def test_omega_is_rescaled_in_the_mesh_not_just_the_module():
 def test_unknown_constants_mode_raises():
     """Dispatch hardening: a typo must not silently pick one set."""
     pytest.importorskip("fesom_jax")
-    from legoesm.ocean.dynamics.ocean_model_fesom import (
-        FesomOceanConfig, FesomOceanModel, build_flat_bottom_mesh)
+    from legoesm.ocean.dynamics.ocean_model_fesom import FesomOceanConfig, FesomOceanModel
+    from legoesm.grids.fesom import build_flat_bottom_mesh
     from legoesm.ocean.experiments.lock_exchange import LockExchangeConfig
     from legoesm.ocean.vertical import create_ocean_z_star
     from fesom_jax.mesh import load_mesh, DEFAULT_PI_MESH_DIR
@@ -186,8 +186,8 @@ def test_the_arm_says_out_loud_that_it_is_no_longer_fesom2():
     whole file exists to prevent."""
     pytest.importorskip("fesom_jax")
     import warnings
-    from legoesm.ocean.dynamics.ocean_model_fesom import (
-        FesomOceanConfig, FesomOceanModel, build_flat_bottom_mesh)
+    from legoesm.ocean.dynamics.ocean_model_fesom import FesomOceanConfig, FesomOceanModel
+    from legoesm.grids.fesom import build_flat_bottom_mesh
     from legoesm.ocean.experiments.lock_exchange import LockExchangeConfig
     from legoesm.ocean.vertical import create_ocean_z_star
     from fesom_jax.mesh import load_mesh, DEFAULT_PI_MESH_DIR

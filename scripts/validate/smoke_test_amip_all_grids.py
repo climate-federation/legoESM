@@ -2,7 +2,8 @@
 """Multi-grid AMIP smoke test for the CMIP6 deck driver.
 
 Runs a short (1-3 day) AMIP simulation on each supported grid type
-(cubed_sphere / gaussian / latlon / voronoi) using the deck driver
+(gaussian / latlon / voronoi; the cube is refused for this setup until
+FV3-duo parity) using the deck driver
 and ``--radiation gray`` (so JIT compile times stay bounded).
 
 Pass criteria:
@@ -13,7 +14,7 @@ Pass criteria:
 
 The script reports a one-line summary per grid and exits non-zero if
 any grid fails. Used both as a CI smoke test and as documentation that
-the AMIP CMIP6 deck driver works across all four grid topologies.
+the AMIP CMIP6 deck driver works across the supported grid topologies.
 
 Usage::
 
@@ -39,19 +40,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 # The matrix covers all (grid_type, discretization) combinations that
 # the legoESM dispatch matrix supports for hydrostatic AMIP runs:
 #
-#   cubed_sphere/centered, cubed_sphere/finite_volume, cubed_sphere/cdgrid
 #   latlon/centered, latlon/finite_volume, latlon/latlon_cgrid
 #   gaussian/spectral
 #   voronoi/mpas (currently fails — pre-existing dycore stability issue)
 _GRID_RESOLUTIONS = {
-    # Historical cube labels all select the sole cube core. The unported
-    # main-path full-physics smoke setup is refused by fv3_duo.
-    "cubed_sphere":     dict(grid_type="cubed_sphere",   resolution=12,
-                              discretization="fv3_duo", extra=[]),
-    "cubed_sphere_fv":  dict(grid_type="cubed_sphere",   resolution=12,
-                              discretization="fv3_duo", extra=[]),
-    "cubed_sphere_cd":  dict(grid_type="cubed_sphere",   resolution=12,
-                              discretization="fv3_duo",   extra=[]),
+    # No cube case: this full-physics smoke setup is refused on the cube
+    # until FV3-duo parity (docs/architecture/cube_duo_only_retirement.md;
+    # issue #2782).
     "latlon":           dict(grid_type="latlon",         resolution=24,
                               discretization="centered", extra=[]),
     "latlon_fv":        dict(grid_type="latlon",         resolution=24,

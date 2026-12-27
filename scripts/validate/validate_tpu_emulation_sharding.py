@@ -46,8 +46,6 @@ import os
 import sys
 from pathlib import Path
 
-# Repo root on sys.path so ``tests.test_cases.baroclinic_wave`` (the shared
-# IC used by run_levante_gpu_scaling) imports when run as a script.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))

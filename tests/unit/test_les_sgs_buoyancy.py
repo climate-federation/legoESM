@@ -51,9 +51,10 @@ def test_lilly_factor_ad_finite_at_cutoff():
 # --------------------------------------------------------------------------- #
 # 2. LES-core sgs_buoyancy_factor on real fields                              #
 # --------------------------------------------------------------------------- #
-def _grid(nz=32, Lz=480.0, sgs_buoyancy=False):
+def _grid(nz=32, Lz=480.0, sgs_buoyancy=False, buoyancy=False):
     cfg = sl.SpectralLESConfig(nx=16, ny=16, nz=nz, Lx=320.0, Ly=320.0, Lz=Lz,
-                               sgs_buoyancy=sgs_buoyancy, pr_sgs=1.0)
+                               sgs_buoyancy=sgs_buoyancy, pr_sgs=1.0,
+                               buoyancy=buoyancy)
     return sl.make_grid(cfg)
 
 
@@ -117,8 +118,10 @@ def _stable_state(g):
 
 
 def test_rhs_flag_off_is_noop_on_matches_suppression():
-    g_off = _grid(sgs_buoyancy=False)
-    g_on = _grid(sgs_buoyancy=True)
+    # water tracers need the buoyancy on (moisture always enters it); the
+    # buoyancy acts on w only, not on the theta RHS compared here
+    g_off = _grid(sgs_buoyancy=False, buoyancy=True)
+    g_on = _grid(sgs_buoyancy=True, buoyancy=True)
     u, v, w, theta, tr = _stable_state(g_off)
     common = dict(u_geo=(0.0, 0.0), f_cor=0.0, theta=theta, tracers=tr)
     *_off, Rth_off, _ = sl.rhs(u, v, w, g_off, **common)

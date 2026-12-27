@@ -1,0 +1,28 @@
+164c164
+<        &        0.333333, & !..mu.........2nd shape parameter of the distribution
+---
+>        &        0.333333_4, & !..mu.........2nd shape parameter of the distribution
+194c194
+<        &        0.333333, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        0.333333_4, & !..mu.....Exp.-parameter der Verteil.
+225c225
+<        &        0.333333, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        0.333333_4, & !..mu.....Exp.-parameter der Verteil.
+255c255
+<        &        0.333333, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        0.333333_4, & !..mu.....Exp.-parameter der Verteil.
+314c314
+<        &        0.333333, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        0.333333_4, & !..mu.....Exp.-parameter der Verteil.
+375c375
+<        &        0.333333,  & !..mu
+---
+>        &        0.333333_4,  & !..mu
+379c379
+<        &        0.333333,  & !..b_geo
+---
+>        &        0.333333_4,  & !..b_geo

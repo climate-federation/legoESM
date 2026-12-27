@@ -15,6 +15,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.precision import PrecisionPolicy, set_policy
 
 jax.config.update("jax_enable_x64", True)
 
@@ -208,6 +209,8 @@ class TestCDGridConstruction(unittest.TestCase):
         full-suite run can toggle the global flag off before this
         test executes, so re-check the runtime config here.
         """
+        # This historical residual fingerprint uses fp32 geometry with x64 on.
+        set_policy(PrecisionPolicy.fp32())
         if not jax.config.read("jax_enable_x64"):
             self.skipTest(
                 "polar mass-rate machine-precision-zero invariant "
@@ -320,7 +323,10 @@ class TestCDGridConstruction(unittest.TestCase):
         except Exception:
             self.skipTest("backend does not support float64")
         from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-        cdgrid = create_cubed_sphere_cdgrid(self.grid, metric_dtype=jnp.float64)
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        set_policy(PrecisionPolicy.fp32())
+        grid = create_cubed_sphere(self.n)
+        cdgrid = create_cubed_sphere_cdgrid(grid, metric_dtype=jnp.float64)
         self.assertEqual(cdgrid.grad_c00.dtype, jnp.float64)
         self.assertEqual(cdgrid.rarea_c.dtype, jnp.float64)
         self.assertEqual(cdgrid.rdxc.dtype, jnp.float64)
@@ -329,9 +335,13 @@ class TestCDGridConstruction(unittest.TestCase):
         self.assertEqual(cdgrid.lon_corner.dtype, jnp.float32)
 
     def test_metric_dtype_defaults_float32(self):
-        """Default metric_dtype is float32 for backward compatibility."""
-        self.assertEqual(self.cdgrid.grad_c00.dtype, jnp.float32)
-        self.assertEqual(self.cdgrid.rarea_c.dtype, jnp.float32)
+        """Default metric_dtype follows an explicit fp32 policy."""
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
+        set_policy(PrecisionPolicy.fp32())
+        cdgrid = create_cubed_sphere_cdgrid(create_cubed_sphere(self.n))
+        self.assertEqual(cdgrid.grad_c00.dtype, jnp.float32)
+        self.assertEqual(cdgrid.rarea_c.dtype, jnp.float32)
 
 
 class TestCDGridOperators(unittest.TestCase):
@@ -745,7 +755,7 @@ class TestCDGridOceanPE(unittest.TestCase):
 
         self.n = 6
         self.nlev = 5
-        self.grid = create_cubed_sphere(self.n)
+        self.grid = create_cubed_sphere(self.n, gnomonic="ed")
         self.cdgrid = create_cubed_sphere_cdgrid(self.grid)
         self.z_coord = create_ocean_z_star(self.nlev)
         self.config = OceanConfig(A_h=1e4, K_h=1e3, A_v=1e-3, K_v=1e-4)
@@ -827,8 +837,10 @@ class TestCDGridOceanPE(unittest.TestCase):
         """OceanModel with discretization='cdgrid' should work."""
         from legoesm.ocean.dynamics.ocean_model import OceanModel
 
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        # the cube ocean barotropic (FV3 duo) needs an ed cube with n > 6
         model = OceanModel(
-            self.grid, self.z_coord, self.config,
+            create_cubed_sphere(8, gnomonic="ed"), self.z_coord, self.config,
             discretization="cdgrid",
         )
         self.assertEqual(model.discretization, "cdgrid")
@@ -1543,6 +1555,7 @@ class TestCgridDivergenceBehavior(unittest.TestCase):
         Uses float32 matching reproduction so production output
         is compared BIT-FOR-BIT against the expected formula.
         """
+        set_policy(PrecisionPolicy.fp32())
         import numpy as np
         from legoesm.core.operators_cdgrid import cgrid_divergence
         n, cdgrid = self._build(n=6)
@@ -1844,6 +1857,7 @@ class TestArakawaLambGradient(unittest.TestCase):
         is isolated — we don't need to match the halo-interp
         operations bit-for-bit.
         """
+        set_policy(PrecisionPolicy.fp32())
         import numpy as np
         from legoesm.core.operators_cdgrid import (
             arakawa_lamb_gradient, pad_halo_auto)

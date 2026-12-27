@@ -18,14 +18,14 @@ retained: it prescribes winds rather than implementing an atmosphere dycore.
 | RCE grid-aware default | cdgrid | fv3_duo |
 | Levante segment benchmark resolver | cdgrid | fv3_duo |
 | Held-Suarez/RRTMGP all-grids deck | cdgrid | fv3_duo |
-| AMIP all-grids smoke cube labels | centered / finite_volume / cdgrid | fv3_duo |
+| AMIP all-grids smoke cube labels | centered / finite_volume / cdgrid | fv3_duo; removed 2026-12-04 (#2782), refused |
 | amip_sota.yaml | cdgrid | fv3_duo |
 | amip_realism_c12.yaml | implicit legacy default | explicit fv3_duo |
 | Atmosphere matrix cube adapters | legacy model constructors / production / FB | fv3_duo; unsupported adapters refuse |
 
 Non-cube resolver rows and numerical implementations are preserved. The RCE
 parser uses a sentinel to change only the cube default; its old non-cube
-fallback remains cdgrid. Historical smoke labels are retained as labels, with
+fallback remains cdgrid. Historical smoke labels were retained as labels, with
 all cube labels explicitly selecting fv3_duo.
 
 ## Parity backlog: configurations that now refuse

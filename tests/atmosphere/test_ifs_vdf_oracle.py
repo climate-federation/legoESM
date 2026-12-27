@@ -811,7 +811,48 @@ def _lane_cols(fx, g="SYN", n=3):
     return dict(u=a("u"), v=a("v"), T=T, q_v=q, p_full=a("p_full"), p_half=a("p_half"),
                 z_full=zf, z_half=zh, T_sfc=T[:, -1] + 1.0, q_sfc=q[:, -1] * 1.1, rho=rho,
                 q_c=a("ql"), q_i=a("qi"), rad_heating=a("hrlw"), sigflt=a("sigflt"),
-                land_fraction=a("land"))
+                land_fraction=a("land"), sso=_lane_sso(n), sso_levels=_lane_levels(a("p_half")))
+
+
+def _lane_sso(n, std=400.0):
+    from legoesm.grids.topography import SSOFields
+    return SSOFields(np.full(n, std), np.full(n, 0.5), np.full(n, 0.3), np.full(n, 0.01))
+
+
+def _lane_levels(ph):
+    from legoesm.atmosphere.physics.gravity_wave_drag.ifs_sso import sugwd_levels
+    vbh = ph[0] / ph[0, -1]
+    return sugwd_levels(np.zeros_like(vbh), vbh, 0.5 * (vbh[:-1] + vbh[1:]) * constants.p_atm_std)
+
+
+def test_lane_kernel_applies_sso_drag(fixm):
+    """The IFS lane hands the Lott-Miller SSO wave drag to VDFMAIN: with blocking
+    (gkwake 0), form drag (sigflt 0) and surface stress off,
+    the column momentum the SSO adds equals its surface wave stress, -dir *
+    tau_sfc, in both components (diffusion conserves the column)."""
+    from legoesm.atmosphere.physics.gravity_wave_drag.ifs_sso import ifs_sso_tendencies
+    x = {k: jnp.asarray(v) if not isinstance(v, tuple) else v
+         for k, v in _lane_cols(fixm).items()}
+    x["sigflt"] = 0.0 * x["sigflt"]
+    pos = [x.pop(k) for k in ("u", "v", "T", "q_v", "p_full", "p_half", "z_full", "z_half",
+                              "T_sfc", "q_sfc", "rho")]
+    # zero surface stress: CFM(KLEV) = 0, so the implicit surface drag cannot
+    # respond to the SSO-changed wind and the column budget is exact
+    flux = (jnp.zeros(3), jnp.zeros(3), jnp.full(3, 20.0), jnp.full(3, 80.0), jnp.full(3, 0.3))
+    cfg = IFSVDFLaneConfig()
+    cfg = cfg._replace(sso=cfg.sso._replace(gkwake=0.0))
+    on = ifs_vdf_turbulence(*pos, 900.0, cfg, flux, **x)
+    off = ifs_vdf_turbulence(*pos, 900.0, cfg, flux, **{**x, "sso": _lane_sso(3, std=0.0)})
+    so = ifs_sso_tendencies(pos[5], pos[4], constants.g * (pos[6] - pos[7][:, -1:]), pos[2],
+                            pos[0], pos[1], *(jnp.asarray(a) for a in x["sso"]),
+                            *x["sso_levels"], cfg.sso)
+    assert np.all(np.asarray(so.sobeta) == 0.0)
+    w = np.diff(np.asarray(pos[5]), axis=1) / constants.g
+    tau = np.asarray(so.tau)[:, -1]
+    assert np.all(tau > 1e-3), tau              # Pa: a real wave stress
+    for d, dr in ((on.du_dt - off.du_dt, so.dir_u), (on.dv_dt - off.dv_dt, so.dir_v)):
+        np.testing.assert_allclose(np.sum(w * np.asarray(d), axis=1),
+                                   -np.asarray(dr) * tau, rtol=1e-9, atol=1e-12 * tau.max())
 
 
 def test_lane_kernel_runs_and_refuses_missing_inputs(fixm):

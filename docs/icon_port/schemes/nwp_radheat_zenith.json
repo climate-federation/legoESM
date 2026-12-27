@@ -1,0 +1,66 @@
+{
+ "scheme": "nwp_radheat_zenith",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_radiation.f90",
+   "line": 106,
+   "name": "pre_radiation_nwp_steps",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_zenith.py icon_cos_zenith_interval - cosine of the solar zenith angle over the radiation interval, izenith 0-6, solar constant at the time of year; bitwise on 8 banked call sequences (32 calls) with glibc sin/cos; selections kept exact (they depend on position and calendar only, vote S4), derivatives finite everywhere incl. poles; date decoding not ported (caller gives year, day of year, hour); standalone kernel, wired nowhere: any wiring has to use the repo's one shared orbit (radiation/solar.py, driver/orbit.py), not this second solar geometry"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_radiation.f90",
+   "line": 461,
+   "name": "pre_radiation_nwp",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_zenith.py icon_cos_zenith_heat - cosine of the solar zenith angle at the heating step, cosine on the slope and horizon shading mask (islope_rad 1/3); bitwise on 10 banked call sequences (52 calls) with glibc sin/cos/asin/atan2; selections kept exact (vote S4), derivatives finite everywhere incl. poles; standalone kernel, wired nowhere: any wiring has to use the repo's one shared orbit, as for pre_radiation_nwp_steps"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_radiation.f90",
+   "line": 777,
+   "name": "radiation_nwp",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - legacy RRTM driver: it only prepares and calls rrtm_interface (lrtm/srtm), which the scope vote left out (VOTE.md V2i RRTMG longwave + shortwave: never); callers only mo_nwp_rrtm_interface.f90:205,942 (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_radiation.f90",
+   "line": 1078,
+   "name": "gas_profile",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - gas profiles for the legacy RRTM driver only (called at mo_radiation.f90:980-1006 by radiation_nwp); the ecRad gas_profile is another routine (mo_nwp_ecrad_utilities.f90:1254) of another scheme (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_radiation.f90",
+   "line": 1170,
+   "name": "rrtm_interface",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - legacy RRTM driver: cloud optics, aerosol and the calls of lrtm and srtm_srtm_224gp (VOTE.md V2i: never) (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_radiation.f90",
+   "line": 1726,
+   "name": "radheat",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_radheat.py icon_radheat - every-step shortwave/longwave fluxes and constant-volume heating rates from the stored transmissivities; bitwise on 14 banked cases with both smoothing widths 0 and glibc exp/log; smooth default (2 width fields) with recorded gaps, largest banked change 8.1e-3 W/m2 and 2.7e-3 K/day; the per-tile surface fluxes pflxsfcsw_t / pflxsfclw_t (:2093-2218) are NOT ported (surface tiles belong to the repo's surface code, user decision; vote B3); wired nowhere"
+  }
+ ]
+}

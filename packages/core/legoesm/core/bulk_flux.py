@@ -1652,7 +1652,7 @@ def _turb_coare3p0(W2, t_zt, q_zt, T_s, q_s, z_u, z_t, equal, n_iter, charnock,
     Ch = jnp.maximum(r * ts / dt, _AB_CX_MIN)
     Ce = jnp.maximum(r * qs / dq, _AB_CX_MIN)
     return dict(Cd=Cd, Ch=Ch, Ce=Ce, t_zu=t_zu, q_zu=q_zu, Ub=Ub, us=us, ts=ts, qs=qs,
-                z0t=z0t, inv_L=inv_L, resid=resid)
+                z0t=z0t, log_z0=_log_z0, inv_L=inv_L, resid=resid)
 
 
 # ============================================================================
@@ -1907,6 +1907,7 @@ def compute_most_fluxes(
     return_convergence=False,
     *,
     return_wind_speed=False,
+    return_exchange=False,
     unstable_gamma=_DYER_UNSTABLE_GAMMA,
     stable_beta=_DYER_STABLE_BETA,
     z0h_z0_ratio=_Z0H_Z0_RATIO_DEFAULT,
@@ -2319,6 +2320,8 @@ def compute_most_fluxes(
         #      iteration; seeded at 1.0 ("not yet converged").
         resid0 = jnp.ones_like(u_star)
         carry = (u_star, z0, z0_t, z0_q, theta_star, q_star_val, wind_speed, resid0)
+        if return_exchange:
+            carry += (KAPPA / jnp.maximum(ln_zt_z0t, _denom_floor),)
         # The MOST iteration mixes the (possibly float32) input state with float64
         # physical constants (G, NU_AIR, c_pd via the virtual-T coefficient), so a
         # carry leaf would silently promote float32 -> float64 mid-loop and trip
@@ -2328,7 +2331,7 @@ def compute_most_fluxes(
         _carry_dtypes = tuple(c.dtype for c in carry)
 
         def body_fn(i, carry):
-            u_star, z0, z0_t, z0_q, theta_star, q_star_val, _U_eff_prev, _resid = carry
+            u_star, z0, z0_t, z0_q, theta_star, q_star_val, _U_eff_prev, _resid = carry[:8]
             u_star_safe = jnp.maximum(u_star, 1e-6)
 
             # Virtual potential temperature scale (1/ε − 1 ≈ 0.6078)
@@ -2431,8 +2434,9 @@ def compute_most_fluxes(
             resid_new = jnp.abs(u_star_new - u_star) / jnp.maximum(
                 jnp.abs(u_star_new), 1e-6)
 
+            exchange = (KAPPA / denom_h,) if return_exchange else ()
             return (u_star_new, z0_new, z0_t_new, z0_q_new,
-                    theta_star_new, q_star_new, U_eff, resid_new)
+                    theta_star_new, q_star_new, U_eff, resid_new) + exchange
 
         def _body_fn_dtype_stable(i, carry):
             out = body_fn(i, carry)
@@ -2440,7 +2444,7 @@ def compute_most_fluxes(
                          for o, d in zip(out, _carry_dtypes))
 
         carry = jax.lax.fori_loop(0, n_iter, _body_fn_dtype_stable, carry)
-        u_star, z0, z0_t, z0_q, theta_star, q_star_val, U_eff_final, most_residual = carry
+        u_star, z0, z0_t, z0_q, theta_star, q_star_val, U_eff_final, most_residual = carry[:8]
 
     # Fluxes from scaling parameters.  Stress normalization: tau =
     # -rho u*^2 u/U_eff == -rho Cd U_eff u (AeroBulk/COARE: one factor of the
@@ -2478,6 +2482,13 @@ def compute_most_fluxes(
     # (U_eff incl. gustiness/floor, or AeroBulk's Ub), appended LAST, for a
     # closure that must pair it with this u* (WRF MYNN's ust**2/wspd drag).
     _wind_out = (U_eff_final,) if return_wind_speed else ()
+    if return_exchange:
+        if _coare is None:
+            exchange = (u_star**2 / U_eff_final, u_star * carry[8], z0)
+        else:
+            exchange = (_coare["Cd"] * U_eff_final, _coare["Ch"] * U_eff_final,
+                        jnp.exp(_coare["log_z0"]) if scheme == "coare3" else z0_init)
+        _wind_out += exchange
 
     if return_2m:
         # Air temperature at the diagnostic height (default 2 m) from the
@@ -2680,6 +2691,7 @@ def compute_sam_oceflx_fluxes(
     z_diag: float = 2.0,
     t_bot: jnp.ndarray | None = None,
     return_wind_speed: bool = False,
+    return_exchange: bool = False,
     zeta_cap_width: float | None = None,
 ) -> tuple[jnp.ndarray, ...]:
     """SAM ocean surface fluxes — faithful port of ``oceflx.f90`` (CESM1).
@@ -2917,6 +2929,10 @@ def compute_sam_oceflx_fluxes(
     # ``return_wind_speed``: the floored speed these fluxes used (vmag),
     # appended LAST, for a closure pairing it with this u* (WRF MYNN drag).
     _wind_out = (vmag,) if return_wind_speed else ()
+    if return_exchange:
+        # Neutral momentum roughness from the solve's neutral drag scale.
+        roughness = z_ref * jnp.exp(-karman / rdn)
+        _wind_out += (u_star**2 / vmag, u_star * rh, roughness)
     if not return_2m:
         return (tau_x, tau_y, shflx, lhflx, u_star) + _wind_out
     # CESM ``tref`` (shr_flux_atmOcn diagnostics block): re-evaluate the

@@ -14,7 +14,7 @@ Reuse (CLAUDE.md — no re-derived numerics):
   large-scale subsidence/advection forcing reuse
   :func:`legoesm.atmosphere.forcing.plane_large_scale_forcing.make_plane_ls_forcing_physics`.
 * The relaxation **rate** profile reuses the canonical Rayleigh-damping shape
-  :func:`legoesm.atmosphere.dynamics.gcm.compressible_euler.sponge_profile`
+  :func:`legoesm.core.sponge.sponge_profile`
   (``"sin2"`` / ``"sam_rational"``; raises on unknown shape).
 
 Convention (**hard precondition**): all height arrays are **ascending in z**
@@ -32,7 +32,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from legoesm.atmosphere.dynamics.gcm.compressible_euler import sponge_profile
+from legoesm.core.sponge import sponge_profile
 
 
 def interpolate_column_to_les(

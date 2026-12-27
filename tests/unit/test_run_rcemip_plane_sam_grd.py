@@ -172,7 +172,9 @@ def test_main_routes_sam_grd_ahead_of_the_analytic_builders():
     """The builder existing is not the fix — ``main`` has to call it. Guard the
     dispatch itself, naming the symbol that runs."""
     import inspect
-    src = inspect.getsource(_driver().main)
+    driver = _driver()
+    assert "build_rcemip_height_coord(" in inspect.getsource(driver.main)
+    src = inspect.getsource(driver.build_rcemip_height_coord)
     assert "build_sam_grd_height_coord(" in src
     # ...and ahead of both analytic builders, so --sam-grd is not outranked.
     i = src.index("build_sam_grd_height_coord(")

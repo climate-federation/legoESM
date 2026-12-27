@@ -6,6 +6,12 @@ isinstance/hasattr dispatch in physics code.
 from __future__ import annotations
 from typing import Protocol, runtime_checkable
 import jax
+import jax.numpy as jnp
+
+
+def mean_grid_spacing_m(grid):
+    """Grid spacing [m] = sqrt of the mean cell area."""
+    return float(jnp.sqrt(jnp.mean(jnp.asarray(grid.grid_area))))
 
 
 @runtime_checkable

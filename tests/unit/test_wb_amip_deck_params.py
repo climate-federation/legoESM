@@ -12,6 +12,7 @@ same config. Both are asserted here.
 
 from __future__ import annotations
 
+import jax
 import pytest
 
 from legoesm.training.aimip_params import (
@@ -19,6 +20,14 @@ from legoesm.training.aimip_params import (
     aimip_scheme_keys_for,
 )
 from legoesm.training.param_collector import build_trainable_params
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _mixed_precision():
+    # Keep explicit float32 inputs/outputs alongside the float64 reference.
+    with jax.enable_x64(True):
+        yield
+
 
 _SCHEMES = dict(convection="bechtold", turbulence="clubb", gwd="mcfarlane",
                 microphysics="morrison", radiation="rrtmgp", cloud="sundqvist")

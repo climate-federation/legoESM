@@ -24,6 +24,8 @@ Empirical lineage (full table in CRM_implementation.md iter-12..26):
   gaussian T21:      dt=600 PASS (30-day, iter-12)
 
 iter-21: N>96 RAISES (silent extrapolation hid the iter-20 mistake).
+Lat-lon has no independently measured ladder: automatic selection and
+startup advice are unavailable until one is measured. Pass an explicit dt.
 
 Empirical scaling (iter-28 fit on the cubed_sphere ladder)
 ----------------------------------------------------------
@@ -79,7 +81,7 @@ def empirical_dt_dx2(dx_min: float) -> float:
 # default pending its own 30-day measurement. The structured resolution ladder
 # in ``auto_dt_rce`` is only validated for the quasi-uniform ladder grids below.
 _VORONOI_LIKE_GRIDS = ("voronoi", "mpas", "mpas_voronoi", "icosahedral")
-_LADDER_GRIDS = ("cubed_sphere", "gaussian", "latlon")
+_LADDER_GRIDS = ("cubed_sphere", "gaussian")
 
 
 def auto_dt_rce(grid_type: str, resolution: int) -> float:
@@ -89,10 +91,11 @@ def auto_dt_rce(grid_type: str, resolution: int) -> float:
     Parameters
     ----------
     grid_type : str
-        One of the ladder grids ``{"cubed_sphere", "gaussian", "latlon"}`` or
+        One of the ladder grids ``{"cubed_sphere", "gaussian"}`` or
         a voronoi-family grid ``{"voronoi", "mpas", "mpas_voronoi",
         "icosahedral"}`` (all map to the voronoi-safe dt). Any other value
-        raises ``ValueError`` rather than silently using the ladder.
+        raises ``ValueError`` rather than silently using the ladder. Lat-lon
+        also raises: its stability ladder has not been independently measured.
     resolution : int
         N for cubed_sphere (CXX), N_max for spectral (TXX), n_lat for
         lat-lon (LLXX), level for voronoi/MPAS (VXX).
@@ -107,14 +110,20 @@ def auto_dt_rce(grid_type: str, resolution: int) -> float:
     Raises
     ------
     ValueError
-        For an unknown ``grid_type`` (not a ladder or voronoi-family grid), or
-        for a ladder grid (``cubed_sphere`` / ``gaussian`` / ``latlon``) at
+        For ``latlon`` (no independently measured ladder), an unknown
+        ``grid_type``, or a ladder grid (``cubed_sphere`` / ``gaussian``) at
         ``resolution > 96``. The iter-13 / iter-20 measurements showed that
         extrapolating the ladder past the last measured boundary is unsafe
         (C96 BLOWUP at the iter-13-extrapolated dt=75). High-resolution runs
         must pass an explicit ``--dt`` and update both this function + the
         regression test once a 30-day measurement lands.
     """
+    if grid_type == "latlon":
+        raise ValueError(
+            "auto-dt has no independently measured latlon stability ladder. "
+            "Pass an explicit --dt; automatic lat-lon timestep advice is "
+            "unavailable until independently measured."
+        )
     if grid_type in _VORONOI_LIKE_GRIDS:
         return 300.0
     if grid_type not in _LADDER_GRIDS:

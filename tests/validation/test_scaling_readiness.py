@@ -70,6 +70,7 @@ class TestScalingReadiness:
         s3 = (6, 8, 8, 10)
         s2 = (6, 8, 8)
         carry = SegmentCarry(
+            icon_turb_state=None, qc_sgs=None,
             u=jnp.zeros(s3), v=jnp.zeros(s3), T=jnp.zeros(s3),
             p_s=jnp.zeros(s2), phis=jnp.zeros(s2),
             q_v=jnp.zeros(s3), q_c=jnp.zeros(s3), q_r=jnp.zeros(s3),
@@ -100,6 +101,9 @@ class TestScalingReadiness:
             N_c=jnp.zeros(s3), N_r=jnp.zeros(s3), N_i=jnp.zeros(s3),
             tke=jnp.zeros((6 * 8 * 8, 10)), qke=jnp.zeros((6 * 8 * 8, 10)),
             gwd_spectrum=jnp.zeros((6 * 8 * 8, 1, 1)),
+            icon_vdiff_state=None,
+            icon_vdiff_land=None,
+            option_moisture=None,
             conv_precip_prev=jnp.zeros(s2),
             w_land=jnp.zeros(s2),
         )
@@ -157,6 +161,7 @@ class TestScalingReadiness:
         s3 = (6, 4, 4, 3)
         s2 = (6, 4, 4)
         carry = SegmentCarry(
+            icon_turb_state=None, qc_sgs=None,
             u=jnp.zeros(s3), v=jnp.zeros(s3), T=jnp.zeros(s3),
             p_s=jnp.zeros(s2), phis=jnp.zeros(s2),
             q_v=jnp.zeros(s3), q_c=jnp.zeros(s3), q_r=jnp.zeros(s3),
@@ -187,6 +192,9 @@ class TestScalingReadiness:
             N_c=jnp.zeros(s3), N_r=jnp.zeros(s3), N_i=jnp.zeros(s3),
             tke=jnp.zeros((6 * 4 * 4, 3)), qke=jnp.zeros((6 * 4 * 4, 3)),
             gwd_spectrum=jnp.zeros((6 * 4 * 4, 1, 1)),
+            icon_vdiff_state=None,
+            icon_vdiff_land=None,
+            option_moisture=None,
             conv_precip_prev=jnp.zeros(s2),
             w_land=jnp.zeros(s2),
         )

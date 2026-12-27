@@ -25,6 +25,7 @@ def test_enable_persistent_compile_cache_sets_dir(tmp_path, monkeypatch):
     monkeypatch.setenv(bk.CPU_COMPILE_CACHE_OPT_IN_ENV, "1")
 
     prev_dir = jax.config.jax_compilation_cache_dir
+    prev_secs = jax.config.jax_persistent_cache_min_compile_time_secs
     prev_done = getattr(bk._configure_persistent_jit_cache, "_done", False)
     try:
         # Force a fresh configuration despite the process-global idempotency.
@@ -36,8 +37,8 @@ def test_enable_persistent_compile_cache_sets_dir(tmp_path, monkeypatch):
         bk.enable_persistent_compile_cache()
     finally:
         bk._configure_persistent_jit_cache._done = prev_done
-        if prev_dir is not None:
-            jax.config.update("jax_compilation_cache_dir", prev_dir)
+        jax.config.update("jax_compilation_cache_dir", prev_dir)
+        jax.config.update("jax_persistent_cache_min_compile_time_secs", prev_secs)
 
 
 @pytest.mark.parametrize("backend, enabled", [("cpu", False), ("gpu", True)])
@@ -75,26 +76,85 @@ def test_disable_via_empty_env(monkeypatch):
         bk._configure_persistent_jit_cache._done = prev_done
 
 
+def _direct_calls_in_function(fn_node):
+    """Yield ast.Call nodes executed directly in ``fn_node`` (excluding nested
+    function/class definitions)."""
+    import ast
+
+    stack = list(fn_node.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Call):
+            yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
 @pytest.mark.parametrize(
-    "module_name",
+    "script_relpath",
     [
-        "legoesm.training.training_driver",
-        None,  # run_amip: loaded from source path below
+        "scripts/run/run_amip.py",
+        "scripts/run/run_coupled.py",
+        "scripts/run/run_omip_core2.py",
+        "scripts/run/run_lmip_biophys.py",
+        "scripts/run/run_dino.py",
     ],
 )
-def test_drivers_wire_the_cache(module_name):
-    """run_amip.main and the shared training loop both call the wrapper.
+def test_run_drivers_call_compile_cache_in_main(script_relpath):
+    """Every flagship run driver invokes enable_persistent_compile_cache()
+    directly inside main() (excluding comments and nested helper defs)."""
+    import ast
+    import pathlib
 
-    Source-level guard: removing the call (re-introducing the ~2600 s
-    re-compile on every launch) fails here.
-    """
-    if module_name is None:
-        import pathlib
-        import legoesm  # noqa: F401 — locate the repo
-        # run_amip lives under scripts/, not importable as a package; read it.
-        repo = pathlib.Path(__file__).resolve().parents[2]
-        src = (repo / "scripts" / "run" / "run_amip.py").read_text()
-    else:
-        mod = importlib.import_module(module_name)
-        src = inspect.getsource(mod)
-    assert "enable_persistent_compile_cache()" in src
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    tree = ast.parse((repo / script_relpath).read_text())
+    main_fns = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "main"
+    ]
+    assert len(main_fns) == 1, f"expected single main() in {script_relpath}"
+    calls = [
+        node for node in _direct_calls_in_function(main_fns[0])
+        if isinstance(node.func, ast.Name)
+        and node.func.id == "enable_persistent_compile_cache"
+    ]
+    assert len(calls) >= 1, (
+        f"{script_relpath}:main() must call enable_persistent_compile_cache()"
+    )
+
+
+def test_training_driver_wires_the_cache():
+    """The shared training loop calls enable_persistent_compile_cache() directly."""
+    import ast
+
+    mod = importlib.import_module("legoesm.training.training_driver")
+    tree = ast.parse(inspect.getsource(mod._training_loop))
+    fn = tree.body[0]
+    calls = [
+        node for node in _direct_calls_in_function(fn)
+        if isinstance(node.func, ast.Name)
+        and node.func.id == "enable_persistent_compile_cache"
+    ]
+    assert len(calls) >= 1, "_training_loop must call enable_persistent_compile_cache()"
+
+
+def test_min_compile_secs_env_propagates(tmp_path, monkeypatch):
+    """LEGOESM_JIT_CACHE_MIN_SECS is forwarded to jax_persistent_cache_min_compile_time_secs."""
+    target = tmp_path / "jit_cache_min_secs"
+    monkeypatch.setenv("LEGOESM_JIT_CACHE_DIR", str(target))
+    monkeypatch.setenv("LEGOESM_JIT_CACHE_MIN_SECS", "7.5")
+    monkeypatch.setenv(bk.CPU_COMPILE_CACHE_OPT_IN_ENV, "1")
+
+    prev_dir = jax.config.jax_compilation_cache_dir
+    prev_secs = jax.config.jax_persistent_cache_min_compile_time_secs
+    prev_done = getattr(bk._configure_persistent_jit_cache, "_done", False)
+    try:
+        bk._configure_persistent_jit_cache._done = False
+        bk.enable_persistent_compile_cache()
+        assert jax.config.jax_compilation_cache_dir == str(target)
+        assert float(jax.config.jax_persistent_cache_min_compile_time_secs) == pytest.approx(7.5)
+    finally:
+        bk._configure_persistent_jit_cache._done = prev_done
+        jax.config.update("jax_compilation_cache_dir", prev_dir)
+        jax.config.update("jax_persistent_cache_min_compile_time_secs", prev_secs)

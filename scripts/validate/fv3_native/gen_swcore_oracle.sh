@@ -9,7 +9,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
 W=${1:-$(mktemp -d)}; RES=${2:-12}; NG=${3:-3}
-FF="-O2 -fdefault-real-8 -fdefault-double-8 -cpp -ffree-line-length-none"
+# No fused multiply-add: compilers that enable it change the last bits.
+FF="-O2 -ffp-contract=off -fdefault-real-8 -fdefault-double-8 -cpp -ffree-line-length-none"
 PY=${PYTHON:-python3}
 
 mkdir -p "$W" && cd "$W"

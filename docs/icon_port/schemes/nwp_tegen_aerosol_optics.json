@@ -1,0 +1,256 @@
+{
+ "scheme": "nwp_tegen_aerosol_optics",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 105,
+   "name": "init_aerosol_props_tegen_rrtm",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": false,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, fixed XLA flags): the three 30 x 5 tables; constants, no input to differentiate"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 193,
+   "name": "init_aerosol_props_tegen_ecrad",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, fixed XLA flags) for the copy arm and, for the product with the band mapping matrix, vs ICON's matmul as gfortran inlines it (library matmul: up to 2 ulp); no switch on state; ecRad's mapping routine itself is an input (coordinator note)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 307,
+   "name": "init_tegen_scal_factors",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - allocation; compiled in the oracle because the band routine calls it"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 328,
+   "name": "finalize_tegen_scal_factors",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - deallocation; compiled in the oracle because the band routine calls it"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 350,
+   "name": "get_nbands_lw_aerosol",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dispatch on the ecRad configuration; the band count is the shape of the mapping matrix (vote Q2)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 368,
+   "name": "get_nbands_sw_aerosol",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dispatch on the ecRad configuration; the band count is the shape of the mapping matrix (vote Q2)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 387,
+   "name": "prog_aerosol_2d_anthro",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not ported - later unit (vote W7): prognostic 2-D aerosol"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 549,
+   "name": "prog_aerosol_2d_dust",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not ported - later unit (vote W7): prognostic 2-D aerosol"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 638,
+   "name": "prog_aerosol_2d_seas",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not ported - later unit (vote W7): prognostic 2-D aerosol"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 717,
+   "name": "tune_dust",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, fixed XLA flags); no switch on state (latitude, longitude and band only), gradient tested in its strength tune_dust_abs"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
+   "line": 739,
+   "name": "aerosol_2d_diffusion",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not ported - later unit (vote W7): prognostic 2-D aerosol"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 94,
+   "name": "nwp_aerosol_alloc",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - allocation"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 109,
+   "name": "nwp_aerosol_dealloc",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - deallocation"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 132,
+   "name": "nwp_aerosol_init",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - opens and reads the CAMS file"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 186,
+   "name": "generate_cams_filename",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - file name of the CAMS reader"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 202,
+   "name": "init_interp",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - set-up of the time interpolation of the CAMS reader"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 217,
+   "name": "nwp_aerosol_interface",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - host dispatch on irad_aero, block loops, allocation; its three kernels are separate rows"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 607,
+   "name": "calc_aod550_kinne",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, fixed XLA flags); a column sum, no switch"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 645,
+   "name": "nwp_aerosol_daily_update_kinne",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - schedules the Kinne and volcanic file readers"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 681,
+   "name": "nwp_aerosol_kinne",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - calls the Kinne, volcanic and simple-plume routines (other schemes) and reverses the levels"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 833,
+   "name": "nwp_aerosol_update_cams",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - copies the time-interpolated CAMS fields of the file reader"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 858,
+   "name": "vinterp_cams",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, fixed XLA flags) for 21, 60 and 137 CAMS levels; RULE 5 smooth default: corners at the CAMS levels rounded, 3 tests"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 933,
+   "name": "nwp_aerosol_tegen",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, fixed XLA flags, glibc's exp, log and sin) for the 8 combinations of the 2-D aerosol switches and both saturation coefficient sets; RULE 5 smooth default, 3 tests for each of the 8 switches; only combination 000 has an input in this repository (prognostic 2-D aerosol not ported)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 1128,
+   "name": "get_time_intp_weights",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - calendar and month weights (time handling); the kernel takes time_weight"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
+   "line": 1158,
+   "name": "nwp_aerosol_cleanup",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - deallocation"
+  }
+ ]
+}
