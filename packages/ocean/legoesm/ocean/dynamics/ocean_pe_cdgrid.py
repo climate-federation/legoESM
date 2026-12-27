@@ -54,6 +54,7 @@ from legoesm.ocean.vertical import (
     rest_depth_anomaly,
     compute_centroid_depth,
     extrapolate_below_seafloor,
+    step_sea_level,
 )
 from legoesm.ocean.state import OceanState, OceanTendencies, OceanConfig
 from legoesm.ocean.dynamics.ocean_tendency_common import (
@@ -799,7 +800,7 @@ def ocean_baroclinic_tendencies_cdgrid(
         vdiff_stack = 0.0
         tracer_tend_stack = horiz_stack + vert_adv_stack
     source_stack = source_flat.reshape(horiz_stack.shape) + vdiff_stack
-    mixing_stack = jnp.zeros_like(source_stack) + vdiff_stack
+    mixing_stack = source_stack      # plus the physics' share, without the surface's
 
     dT_dt = tracer_tend_stack[..., 0]
     dS_dt = tracer_tend_stack[..., 1]
@@ -884,10 +885,12 @@ def ocean_baroclinic_tendencies_cdgrid(
     if physics_fn is not None:
         # dt (the run's timestep) is forwarded only when known, so custom
         # physics_fns without a dt argument keep working on dt-free calls.
+        phys_state = state._replace(eta=state.eta.replace(data=step_sea_level(
+            eta, H_bathy, mask, config.min_water_column_m)))
         if dt is None:
-            phys = physics_fn(state, grid, z_coord, surface_forcing)
+            phys = physics_fn(phys_state, grid, z_coord, surface_forcing)
         else:
-            phys = physics_fn(state, grid, z_coord, surface_forcing, dt=dt)
+            phys = physics_fn(phys_state, grid, z_coord, surface_forcing, dt=dt)
         du_dt = du_dt + phys.du_dt.data
         dv_dt = dv_dt + phys.dv_dt.data
         dT_dt = dT_dt + phys.dT_dt.data

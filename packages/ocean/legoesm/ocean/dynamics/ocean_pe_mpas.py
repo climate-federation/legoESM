@@ -100,6 +100,7 @@ from legoesm.ocean.vertical import (
     flux_form_vertical_momentum_advection,
     flux_form_vertical_momentum_advection_centered,
     nemo_advective_vertical_momentum_advection,
+    step_sea_level,
 )
 
 from legoesm import constants
@@ -748,7 +749,7 @@ def _mpas_tendencies_outside_core(
     # in ``step()`` (unconditionally stable).  The explicit tendency here
     # is skipped.  The legacy explicit path is kept for back-compat when
     # the flag is False.
-    mixing = None
+    mixing = (dT_dt_3d, dS_dt_3d) if config.K_h > 0 or config.K_bih > 0 else None
     if not config.implicit_vertical_mixing:
         dz_half = z_coord.dz_half_ref  # (nlev-1,)
         dz = z_coord.dz_ref  # (nlev,)
@@ -778,11 +779,11 @@ def _mpas_tendencies_outside_core(
         vdiff_stack = vdiff_stack * mask[:, jnp.newaxis, jnp.newaxis]
         dT_dt_3d = dT_dt_3d + vdiff_stack[..., 0]
         dS_dt_3d = dS_dt_3d + vdiff_stack[..., 1]
-        mixing = (vdiff_stack[..., 0], vdiff_stack[..., 1])
+        mixing = (dT_dt_3d, dS_dt_3d)
 
     # ---- Physics (surface forcing, bottom drag, etc.) ----
     if physics_fn is not None:
-        phys = physics_fn(state, mesh, z_coord, surface_forcing)
+        phys = physics_fn(_state_for_physics(state, config), mesh, z_coord, surface_forcing)
         # Mask physics du_dt by edge_mask_3d: KPP (and any future physics
         # producing edge tendencies) uses dz_ref*J_edge as its vertical
         # metric, which is nonzero at ALL levels including below the
@@ -1036,6 +1037,11 @@ def mpas_ocean_freshwater_salt_sources(dT_dt_3d, dS_dt_3d, T_3d, S_3d, h_k, mask
         )
         dS_dt_3d = dS_dt_3d.at[:, 0].add(dS_salt * mask)
     return dT_dt_3d, dS_dt_3d
+
+def _state_for_physics(state, config):
+    return state._replace(eta=state.eta.replace(data=step_sea_level(
+        state.eta.data, state.H_bathy.data, state.land_mask.data, config.min_water_column_m)))
+
 
 def slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, mesh, config):
     """``-g rho'_edge grad(depth)`` [Pa/m]: turns the gradient of ``p'`` along a
@@ -1451,7 +1457,7 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         du = dvel[0]
         phys_friction = phys_mixing = None
         if physics_fn is not None:
-            phys = physics_fn(state, mesh, z_coord, surface_forcing)
+            phys = physics_fn(_state_for_physics(state, config), mesh, z_coord, surface_forcing)
             phys_mixing = (phys.dT_mixing, phys.dS_mixing)
             du = du + phys.du_dt.data * edge_mask_3d
             if phys.du_dt_friction is not None:

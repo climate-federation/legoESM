@@ -2,7 +2,7 @@
 
 A momentum operator that dissipates hands over the column kinetic energy it
 removed [m^3/s^2 per rho_0], and so do the surface-wave solver and the
-first-order time stepping (:func:`free_surface_loss`); numerical mixing takes
+first-order time stepping (:func:`free_surface_loss`); every mixing scheme takes
 what it lifts (:func:`potential_energy_of_mixing`).  Divided by the heat
 capacity (:func:`column_heat_capacity`) the sum is added to the state's ``heat_residual`` [K m, positive
 warms the column].  At the end of the step :func:`flush_heat_residual` moves
@@ -56,38 +56,41 @@ def free_surface_loss(ubar_old, ubar_new, force, transport, depth,
             - dt * transport * pressure_gradient)
 
 
-def potential_energy_of_mixing(T, S, dT, dS, h, eos_fn, rho_0, g):
-    """Potential energy [m^3/s^2 per rho_0] a vertical exchange raises, by column.
+def potential_energy_of_mixing(T, S, dT, dS, h, depth, eos_fn, rho_0, g):
+    """Potential energy [m^3/s^2 per rho_0] a mixing exchange raises, by column.
 
-    ``dT``, ``dS`` [tracer m]: layer contents the exchange moved, adding up to
-    zero over the column.  A layer's centre lies ``z`` above the surface
-    (``z < 0``), and the energy of its water changes by ``g z drho``, at half
-    its pressure: the mean over the water above it, which the Boussinesq energy
+    ``dT``, ``dS`` [tracer m]: layer contents the exchange moved, within the
+    column or between columns; each pays for its own water, so the exchange
+    carries ``c_sw T`` and no energy besides.  ``h`` holds the contents; ``depth``
+    [m, positive] is that of the layer centres at the resting sea level
+    (``rest_cell_depth``), where the cores evaluate the pressure and their energy
+    counts the water.  Its energy changes by ``-g depth drho``, at half its
+    pressure: the mean over the water above it, which the Boussinesq energy
     integrates (exact for a density linear in pressure).  ``T``, ``S`` are the
     values before the exchange; the density is linearised halfway through it,
     which is exact for a density quadratic in them.
     """
     gap = jnp.where(h > 0.0, h, 1.0)
     return _potential_energy_change(
-        T + 0.5 * dT / gap, S + 0.5 * dS / gap, dT, dS, h, eos_fn, rho_0, g)
+        T + 0.5 * dT / gap, S + 0.5 * dS / gap, dT, dS, depth, eos_fn, rho_0, g)
 
 
-def column_heat_capacity(T, S, h, eos_fn, rho_0, g, c_sw=constants.c_sw):
+def column_heat_capacity(T, S, h, depth, eos_fn, rho_0, g, c_sw=constants.c_sw):
     """Energy [J/kg/K] that warms a whole water column by 1 K.
 
     Warm water expands, which raises the column: about 1e-3 of ``c_sw`` at
     4 km (``alpha g H / 2``).  Divided by ``c_sw`` alone, the energy friction
     removes came back 0.1 % too large."""
-    raised = _potential_energy_change(T, S, h, jnp.zeros_like(h), h, eos_fn, rho_0, g)
-    depth = jnp.sum(h, axis=-1)
-    return c_sw + raised / jnp.where(depth > 0.0, depth, 1.0)
+    raised = _potential_energy_change(T, S, h, jnp.zeros_like(h), depth, eos_fn, rho_0, g)
+    column = jnp.sum(h, axis=-1)
+    return c_sw + raised / jnp.where(column > 0.0, column, 1.0)
 
 
-def _potential_energy_change(T, S, dT, dS, h, eos_fn, rho_0, g):
+def _potential_energy_change(T, S, dT, dS, depth, eos_fn, rho_0, g):
     """Energy [m^3/s^2 per rho_0] that small content changes ``dT``, ``dS`` add."""
     dtype = jnp.result_type(T, S, dT, dS)      # jvp wants equal dtypes
     T, S, dT, dS = (q.astype(dtype) for q in (T, S, dT, dS))
-    depth = jnp.cumsum(h, axis=-1) - 0.5 * h
+    S = jnp.maximum(S, 1e-10)      # S**1.5 of two EOSs: slope 0 * inf in fresh water
     _, drho = jax.jvp(lambda t, s: eos_fn(t, s, 0.5 * rho_0 * g * depth), (T, S), (dT, dS))
     return -g / rho_0 * jnp.sum(depth * drho, axis=-1)
 
@@ -200,3 +203,9 @@ def warn_if_friction_is_lost(config, z_coord) -> None:
             "only taken from the heat with tracer_time_integrator='euler' and a moving "
             f"surface; here: {config.tracer_time_integrator!r}, tracer_advection="
             f"{config.tracer_advection!r}.", stacklevel=3)
+    if (resolve_frictional_heating(config) and config.gm_redi is not None
+            and config.gm_redi.gm_bolus_advection == "through_fct"):
+        warnings.warn(
+            "the potential energy that the eddies' transport releases is not returned "
+            "as heat with gm_bolus_advection='through_fct'; 'centred' returns it.",
+            stacklevel=3)

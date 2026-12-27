@@ -183,6 +183,7 @@ from legoesm.ocean.vertical import (
     nemo_qco_live_face_geometry_from_operands,
     nemo_qco_r1_area_f,
     nemo_qco_resolved_mesh_operands,
+    step_sea_level,
 )
 from legoesm.ocean.vertical import diagnose_w_from_flux_div as _diagnose_w_from_flux_div
 from legoesm.ocean.vertical import (
@@ -2480,7 +2481,7 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k):
     diffusion for T and S, the lateral part as fluxes between layers of
     thickness ``h_k`` (without it cut cells leaked heat). Returns ``(dT_dt,
     dS_dt, mixing)`` (advection + physics are added by the caller / step
-    function); ``mixing``: the vertical part of both, None if there is none."""
+    function); ``mixing``: the first two, None when no diffusion is on."""
     # --- 9. Tracer tendencies (diffusion + physics only) ---
     # Horizontal AND vertical tracer advection are handled in the step()
     # function using barotropic-averaged transport (Hallberg 1997, #102).
@@ -2534,14 +2535,14 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k):
 
         vdiff_stack = jax.vmap(_vdiff, in_axes=-1, out_axes=-1)(tracer_stack)
         tracer_tend_stack = horiz_stack + vdiff_stack
-        mixing = (vdiff_stack[..., 0], vdiff_stack[..., 1])
+        diffuses = True
     else:
         tracer_tend_stack = horiz_stack
-        mixing = None
+        diffuses = config.K_h > 0 or config.K_bih > 0
 
     dT_dt = tracer_tend_stack[..., 0]
     dS_dt = tracer_tend_stack[..., 1]
-    return dT_dt, dS_dt, mixing
+    return dT_dt, dS_dt, (dT_dt, dS_dt) if diffuses else None
 
 
 def een_e3f_h_vtx(h_k, Fu, u, grid, een_e3f_scheme, dz_ref=None):
@@ -4869,7 +4870,8 @@ def _bc_explicit_vertical_viscosity(du_dt, dv_dt, u_prime, v_prime, u, J, z_coor
     return du_dt, dv_dt, diag_Av_vert_u, diag_Av_vert_v
 
 
-def _bc_physics_tendencies(du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, z_coord, surface_forcing, u, v):
+def _bc_physics_tendencies(du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, z_coord,
+                           surface_forcing, u, v, min_water_column_m):
     """Stage 10b: the physics-pipeline tendencies (KPP/TKE vertical mixing,
     convection, etc.) applied via a cell-centre proxy state, interpolated to
     faces. Returns the captured K_v/A_v profiles for the implicit solve. Pure
@@ -4884,13 +4886,16 @@ def _bc_physics_tendencies(du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, 
     phys_K_v = None
     phys_A_v = None
     friction = None      # its part that is not surface stress, at faces
-    mixing = None        # vertical mixing's share of (dT_dt, dS_dt)
+    mixing = None        # share of (dT_dt, dS_dt) exchanged within the ocean
     if physics_fn is not None:
         u_cell = 0.5 * (u[:, :-1, :] + u[:, 1:, :])  # (n_lat, n_lon, nlev)
         v_cell = 0.5 * (v[:-1, :, :] + v[1:, :, :])   # (n_lat, n_lon, nlev)
         cc_state = state._replace(
             u=state.u.replace(data=u_cell),
             v=state.v.replace(data=v_cell),
+            eta=state.eta.replace(data=step_sea_level(
+                state.eta.data, state.H_bathy.data, state.land_mask.data,
+                min_water_column_m)),
         )
         phys = physics_fn(cc_state, grid, z_coord, surface_forcing)
         diag_phys_u = interp_cell_to_uface(phys.du_dt.data)
@@ -5438,7 +5443,8 @@ def latlon_cgrid_explicit_tracer_sources(state, grid, z_coord, config,
         _, _, dT, dS, *_ = _bc_physics_tendencies(
             zu, zv, dT, dS,
             make_ocean_physics(phys, surface_only=True, apply_vertical_diffusion=False),
-            state, grid, z_coord, surface_forcing, state.u.data, state.v.data)
+            state, grid, z_coord, surface_forcing, state.u.data, state.v.data,
+            config.min_water_column_m)
     _, _, dT, dS, _, _, _, _ = _bc_surface_forcing_stage(
         zu, zv, dT, dS, surface_forcing, state.u.data, state.v.data,
         T, S, h, z_coord, J, grid, config.rho_0, mask, mask[..., None], config)
@@ -6741,7 +6747,7 @@ def _latlon_tendencies_outside_core(
     (du_dt, dv_dt, dT_dt, dS_dt, phys_K_v, phys_A_v, diag_phys_u,
      diag_phys_v, _phys_friction, _phys_mixing) = _bc_physics_tendencies(
         du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, z_coord,
-        surface_forcing, u, v,
+        surface_forcing, u, v, config.min_water_column_m,
     )
 
     if _tbud:
@@ -7373,7 +7379,8 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
     def sources(dvel, dT, dS, ctx):
         (u, v) = ctx.vel
         du, dv, dT, dS, K_v, A_v, _, _, phys_friction, phys_mixing = _bc_physics_tendencies(
-            dvel[0], dvel[1], dT, dS, physics_fn, state, grid, z_coord, surface_forcing, u, v)
+            dvel[0], dvel[1], dT, dS, physics_fn, state, grid, z_coord, surface_forcing, u, v,
+            config.min_water_column_m)
         du, dv, dT, dS, _, _, _, _ = _bc_surface_forcing_stage(
             du, dv, dT, dS, surface_forcing, u, v, state.T.data, state.S.data, ctx.h_k,
             z_coord, ctx.jacobian, grid, config.rho_0, mask, mask_3d, config)

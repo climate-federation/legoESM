@@ -1964,10 +1964,15 @@ def profile_at_rest(profile, H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
 
     An ocean is at rest where its density depends on height alone.  The profile
     taken at the reference levels instead tilts it wherever z* levels follow the
-    floor, by the full slope: 0.2 m/s within a day beside a 3500 m step.  Full
-    cells keep the value of the 1-D profile bitwise."""
-    z = -rest_cell_depth(H_bathy, z_coord)
-    return jnp.where(z == z_coord.z_full_ref, profile(z_coord.z_full_ref), profile(z))
+    floor, by the full slope: 0.2 m/s within a day beside a 3500 m step."""
+    return profile(-rest_cell_depth(H_bathy, z_coord))
+
+
+def step_sea_level(eta, H_bathy, mask, min_water_column_m):
+    """``eta`` [m] of the columns the step integrates: raised on the ocean cells
+    where ``eta + H_bathy`` is below the core's floor.  A physics scheme that takes
+    its layers from it exchanges the contents the step has."""
+    return jnp.where(mask > 0.5, jnp.maximum(eta, min_water_column_m - H_bathy), eta)
 
 
 def layer_thickness_from_jacobian(z_coord, jacobian: jnp.ndarray) -> jnp.ndarray:

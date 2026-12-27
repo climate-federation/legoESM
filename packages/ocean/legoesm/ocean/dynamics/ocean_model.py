@@ -35,6 +35,7 @@ from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.ocean.vertical import (
     OceanZStarCoordinate, compute_layer_thickness,
+    rest_cell_depth,
 )
 from legoesm.ocean.state import OceanState, OceanConfig
 from legoesm.core.field import Field
@@ -507,11 +508,12 @@ class OceanModel:
             getattr(state, x).data, getattr(state_mid, x).data,
             dt * sum(b * getattr(k, f"d{x}_friction") for k, b in tends), h_old)
             for x in ("u", "v"))
-        # ... less the potential energy vertical mixing raised
+        # ... less the potential energy mixing raised
+        rest_depth = rest_cell_depth(state.H_bathy.data, self.z_coord)
         loss = loss - potential_energy_of_mixing(
             state.T.data, state.S.data, *(dt * h_old * sum(
                 b * getattr(k, f"d{x}_mixing") for k, b in tends) for x in ("T", "S")),
-            h_old, make_eos_fn(self.config.eos, self.config.eos_linear),
+            h_old, rest_depth, make_eos_fn(self.config.eos, self.config.eos_linear),
             self.config.rho_0, self.config.g)
         slot = (state.heat_residual if state.heat_residual is not None
                 else state.eta.replace(data=jnp.zeros_like(state.eta.data),
@@ -556,7 +558,7 @@ class OceanModel:
                 * (getattr(state_new, x).data - getattr(state, x).data), axis=-1)
                 for x in ("u", "v"))
             lifted = potential_energy_of_mixing(
-                q_mid[..., 0], q_mid[..., 1], mixing[..., 0], mixing[..., 1], h_old,
+                q_mid[..., 0], q_mid[..., 1], mixing[..., 0], mixing[..., 1], h_old, rest_depth,
                 make_eos_fn(self.config.eos, self.config.eos_linear),
                 self.config.rho_0, self.config.g)
             state_new = state_new._replace(
@@ -604,7 +606,7 @@ class OceanModel:
         capacity = column_heat_capacity(
             state_new.T.data, state_new.S.data, compute_layer_thickness(
                 state_new.eta.data, state_new.H_bathy.data, self.z_coord,
-                min_water_column_m=self.config.min_water_column_m),
+                min_water_column_m=self.config.min_water_column_m), rest_depth,
             make_eos_fn(self.config.eos, self.config.eos_linear),
             self.config.rho_0, self.config.g)
         state_new = state_new._replace(heat_residual=state_new.heat_residual.replace(

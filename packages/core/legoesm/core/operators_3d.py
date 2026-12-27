@@ -174,18 +174,16 @@ def divergence_3d(
 
 
 def wet_face_thickness_3d(h: jax.Array) -> tuple[jax.Array, jax.Array]:
-    """Thickness of the panels' x- and y-faces: harmonic mean of the two cells,
-    at most twice the thinner one and zero (a closed face) beside a dry cell.
+    """Thickness of the panels' x- and y-faces: that of the thinner cell, so zero
+    (a closed face) beside a dry one, and no layer exchanges more than on even
+    layers: explicit time-step limits hold over any floor.
 
     ``h`` is ``(6, n, n, K)``, zero where there is no water.  The seam reads the
     true neighbour cell (nearest-index halo): the interpolated halo reaches cells
     along the neighbouring panel's edge, so the panels would not agree."""
     hp = pad_halo_4d(h)
-
-    def mean(a, b):
-        return jnp.where(a + b > 0.0, 2.0 * a * b / jnp.where(a + b > 0.0, a + b, 1.0), 0.0)
-    return (mean(hp[:, 1:, 1:-1], hp[:, :-1, 1:-1]),
-            mean(hp[:, 1:-1, 1:], hp[:, 1:-1, :-1]))
+    return (jnp.minimum(hp[:, 1:, 1:-1], hp[:, :-1, 1:-1]),
+            jnp.minimum(hp[:, 1:-1, 1:], hp[:, 1:-1, :-1]))
 
 
 def _content_tendency(fx, fy, h, grid):

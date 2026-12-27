@@ -374,7 +374,6 @@ def gm_redi_tracer_tendency_centered_mpas(
     kappa_Redi: float,
     *,
     layer_thickness: jnp.ndarray,
-    vertical_out: list | None = None,
 ) -> jnp.ndarray:
     """Centred GM+Redi tracer tendency on Voronoi (Phase 2).
 
@@ -401,9 +400,6 @@ def gm_redi_tracer_tendency_centered_mpas(
                              + κ_R · |S|²_c · ∂_z q[c]
         dq_vert            = vertical_flux_divergence(F_z, h)
                              (zero flux unless both cells are wet)
-
-    ``vertical_out`` gets, for T then S, the content [tracer m/s] the vertical
-    part of the fluxes moves into each layer.
 
     Parameters
     ----------
@@ -529,8 +525,6 @@ def gm_redi_tracer_tendency_centered_mpas(
     # dummy divisor above, so every wet row can use its exact thickness.
     F_z = jnp.where(wet[:, :-1] & wet[:, 1:], F_z, 0.0)
     dq_vert = vertical_flux_divergence(F_z, h_safe, eps=0.0)
-    if vertical_out is not None:
-        vertical_out.append(h_safe * dq_vert)
     return dq_h + dq_vert
 
 
@@ -612,7 +606,6 @@ def gm_redi_tracer_tendency_mpas(
     edge_mask: jnp.ndarray | None = None,
     f_coriolis: jnp.ndarray | None = None,
     omega: float = constants.Omega,
-    vertical_out: list | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Top-level MPAS GM/Redi entry point.
 
@@ -625,9 +618,6 @@ def gm_redi_tracer_tendency_mpas(
     implemented on MPAS — see Phase 5 in the plan doc.  Passing it
     here raises ``NotImplementedError``; callers must use ``"centered"``
     until the triad port lands.
-
-    ``vertical_out`` gets, for T then S, the content [tracer m/s] the vertical
-    part of the fluxes moves into each layer.
 
     Parameters
     ----------
@@ -844,11 +834,11 @@ def gm_redi_tracer_tendency_mpas(
         )
         dT_dt = gm_redi_tracer_tendency_centered_mpas(
             T_fill, S_n, mask, edge_mask, z_coord, jacobian, mesh,
-            kappa_GM, cfg.kappa_Redi, layer_thickness=h, vertical_out=vertical_out,
+            kappa_GM, cfg.kappa_Redi, layer_thickness=h,
         )
         dS_dt = gm_redi_tracer_tendency_centered_mpas(
             S_fill, S_n, mask, edge_mask, z_coord, jacobian, mesh,
-            kappa_GM, cfg.kappa_Redi, layer_thickness=h, vertical_out=vertical_out,
+            kappa_GM, cfg.kappa_Redi, layer_thickness=h,
         )
     elif scheme == "triads":
         raise NotImplementedError(

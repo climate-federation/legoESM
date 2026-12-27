@@ -240,6 +240,9 @@ def _validate_slope_density(slope_density: str) -> None:
 def _fill_dry_cells_columnwise(q, z_coord):
     """Fill SUB-SEAFLOOR (dry) cells with the deepest overlying active value.
 
+    Every entry of this module does this to T and S first: slopes and tracer
+    gradients average neighbours, and would read the values stored in rock.
+
     Variable-bathymetry guard for EOS *differentiation*: with a partial-cell
     coordinate the cells below the seafloor carry the IC fill value (T=S=0).
     Density EVALUATION there is finite, but ``jax.grad`` of an EOS with a
@@ -2182,14 +2185,12 @@ def gm_redi_tracer_tendency_latlon_cgrid(
     grid: LatLonGrid,
     kappa_GM,
     kappa_Redi,
-    vertical_out: list | None = None,
     layer_thickness: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """GM+Redi tendency for a single tracer on the lat-lon C-grid.
 
-    ``vertical_out`` gets the content [tracer m/s] the vertical part of the
-    fluxes moves into each layer.  ``layer_thickness`` [m]: the step's own (cut
-    bottom layers); default ``dz_ref`` times the Jacobian.
+    ``layer_thickness`` [m]: the step's own (cut bottom layers); default
+    ``dz_ref`` times the Jacobian.
 
     Uses the Griffies (1998) small-slope tensor.  Diagonal and
     off-diagonal horizontal fluxes are combined at faces and passed
@@ -2321,8 +2322,6 @@ def gm_redi_tracer_tendency_latlon_cgrid(
     dq_vert = vertical_flux_divergence(
         jnp.where(jnp.minimum(dz_actual[..., :-1], dz_actual[..., 1:]) > 0.0, F_z, 0.0),
         dz_actual, EPS)
-    if vertical_out is not None:
-        vertical_out.append(dz_actual * dq_vert * mask[:, :, jnp.newaxis])
 
     # ================================================================
     # Total tendency, masked
@@ -3792,14 +3791,12 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     double_diag_steep: float = 0.0,
     veros_triad_weights: bool = False,
     adjoint_stabilization: str = "none",
-    vertical_out: list | None = None,
     layer_thickness: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Triad-based GM+Redi tracer tendency on the lat-lon C-grid.
 
-    ``vertical_out`` gets the content [tracer m/s] the vertical part of the
-    fluxes (without an implicit K33) moves into each layer.  ``layer_thickness``
-    [m]: the step's own (cut bottom layers); default ``dz_ref`` times the Jacobian.
+    ``layer_thickness`` [m]: the step's own (cut bottom layers); default
+    ``dz_ref`` times the Jacobian.
 
     ``adjoint_stabilization`` (default "none" = exact AD, bit-identical):
     reverse-mode gradient stabilization via ``stop_gradient`` on the DM95
@@ -4393,8 +4390,6 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     dq_vert = vertical_flux_divergence(
         jnp.where(jnp.minimum(dz_actual[..., :-1], dz_actual[..., 1:]) > 0.0, F_z, 0.0),
         dz_actual, EPS)
-    if vertical_out is not None:
-        vertical_out.append(dz_actual * dq_vert * mask[:, :, jnp.newaxis])
 
     tendency = (dq_h + dq_vert) * mask[:, :, jnp.newaxis]
     if return_fluxes:
@@ -4459,6 +4454,7 @@ def gm_redi_density_and_jacobian(
     """
     if mask is None:
         mask = jnp.ones(T.shape[:2], dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     jacobian = compute_ocean_jacobian(eta, H_bathy, z_coord)
     _eos_mk_kw = {"rho0": rho_0} if eos_depth == "geometric" else {}
     eos_fn = make_eos_fn(
@@ -4685,7 +4681,6 @@ def gm_redi_tracer_tendency_latlon(
     redi_final_update_evaluation_override: str | None = None,
     redi_rhs_accumulator_override: jnp.ndarray | None = None,
     eos_depth: str = "insitu",
-    vertical_out: list | None = None,
     min_water_column_m: float | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Top-level GM/Redi for lat-lon C-grid.  ``kappa_redi_v_override``:
@@ -4695,9 +4690,6 @@ def gm_redi_tracer_tendency_latlon(
 
     Computes density, isopycnal slopes, optional Visbeck coefficient,
     then returns tracer tendencies for T and S.
-
-    ``vertical_out`` gets, for T then S, the content [tracer m/s] the vertical
-    part of the fluxes moves into each layer (not under ``nemo_iso_lap``).
 
     Parameters
     ----------
@@ -4752,6 +4744,7 @@ def gm_redi_tracer_tendency_latlon(
         u_mask = jnp.ones((T.shape[0], T.shape[1] + 1), dtype=T.dtype)
     if v_mask is None:
         v_mask = jnp.ones((T.shape[0] + 1, T.shape[1]), dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
 
     # Jacobian + density via 2-iteration EOS coupling.  Hoistable: when the
     # model step also computes K_33 (implicit_K33), it passes the SAME
@@ -4981,7 +4974,7 @@ def gm_redi_tracer_tendency_latlon(
             eos_fn=eos_fn, rho_0=rho_0, g=g,
             double_diag_kappa=_ddk, double_diag_steep=cfg.K_iso_steep,
             veros_triad_weights=_vtw,
-            adjoint_stabilization=_adj_stab, vertical_out=vertical_out, layer_thickness=_h,
+            adjoint_stabilization=_adj_stab, layer_thickness=_h,
         )
         dS_dt = gm_redi_tracer_tendency_triads_latlon_cgrid(
             S, rho, mask, u_mask, v_mask,
@@ -4992,18 +4985,16 @@ def gm_redi_tracer_tendency_latlon(
             eos_fn=eos_fn, rho_0=rho_0, g=g,
             double_diag_kappa=_ddk, double_diag_steep=cfg.K_iso_steep,
             veros_triad_weights=_vtw,
-            adjoint_stabilization=_adj_stab, vertical_out=vertical_out, layer_thickness=_h,
+            adjoint_stabilization=_adj_stab, layer_thickness=_h,
         )
     elif scheme == "centered":
         dT_dt = gm_redi_tracer_tendency_latlon_cgrid(
             T, S_x, S_y, mask, u_mask, v_mask,
-            z_coord, jacobian, grid, kappa_GM, kappa_Redi_eff, vertical_out=vertical_out,
-            layer_thickness=_h,
+            z_coord, jacobian, grid, kappa_GM, kappa_Redi_eff, layer_thickness=_h,
         )
         dS_dt = gm_redi_tracer_tendency_latlon_cgrid(
             S, S_x, S_y, mask, u_mask, v_mask,
-            z_coord, jacobian, grid, kappa_GM, kappa_Redi_eff, vertical_out=vertical_out,
-            layer_thickness=_h,
+            z_coord, jacobian, grid, kappa_GM, kappa_Redi_eff, layer_thickness=_h,
         )
         # --- Near-surface horizontal diffusion complement ---
         # In the mixed layer, DM95 tapers Redi to zero, leaving no
@@ -5161,6 +5152,16 @@ def gm_redi_tracer_tendency_latlon(
                 else redi_flux_eta if redi_flux_eta is not None else eta)
             _divisor_e3t = nemo_qco_live_t_thickness(
                 _divisor_eta, _ht0, z_coord, T.dtype, e3t_0=_e3t0)
+        if _divisor_e3t is None and getattr(z_coord, "is_active", None) is not None:
+            # ``dz_ref * jacobian`` is not the thickness of a cut bottom cell:
+            # exchange and divide by the real one, or 1 % of the heat moved leaks
+            _h_t = compute_layer_thickness(eta, H_bathy, z_coord)
+            _divisor_e3t = jnp.where(_h_t > 0.0, _h_t, 1.0)
+            if _flux_e3u is None:
+                _h_n = (north_neighbor_T(_h_t, grid) if cfg.nemo_slope_north_fold
+                        else jnp.roll(_h_t, -1, axis=0))
+                _flux_e3u = jnp.minimum(_h_t, jnp.roll(_h_t, -1, axis=1))
+                _flux_e3v = jnp.minimum(_h_t, _h_n)
         _closed_bottom_wmask = (
             True if redi_closed_bottom_wmask_override is None
             else redi_closed_bottom_wmask_override)
@@ -5405,6 +5406,7 @@ def compute_isoneutral_K33_latlon(
     # (T,S,eta,H_bathy) (implicit_K33 path), reuse them via density_jacobian
     # so the expensive 3-D EOS coupling is not run twice; None => compute
     # inline, bit-identical (scaling review lever #3).
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     _eos_mk_kw = {"rho0": rho_0} if eos_depth == "geometric" else {}
     eos_fn = make_eos_fn(
         eos, eos_linear, eos_nemo_seos=eos_nemo_seos, **_eos_mk_kw)
@@ -5806,6 +5808,7 @@ def compute_realized_gm_skew_conversion(
     """
     if mask is None:
         mask = jnp.ones(T.shape[:2], dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     jacobian = compute_ocean_jacobian(eta, H_bathy, z_coord)
     eos_fn = make_eos_fn(eos, eos_linear)
     fill_fn = lambda field: neumann_fill_cgrid(field, mask)
@@ -5978,6 +5981,7 @@ def compute_realized_signed_conversions(
         u_mask = jnp.ones((T.shape[0], T.shape[1] + 1), dtype=T.dtype)
     if v_mask is None:
         v_mask = jnp.ones((T.shape[0] + 1, T.shape[1]), dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     jacobian = compute_ocean_jacobian(eta, H_bathy, z_coord)
     eos_fn = make_eos_fn(eos, eos_linear)
     fill_fn = lambda field: neumann_fill_cgrid(field, mask)
@@ -6274,6 +6278,7 @@ def _eke_stage1_fields(
     """
     if mask is None:
         mask = jnp.ones(T.shape[:2], dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     jacobian = compute_ocean_jacobian(eta, H_bathy, z_coord)
     eos_fn = make_eos_fn(eos, eos_linear)
     fill_fn = lambda field: neumann_fill_cgrid(field, mask)

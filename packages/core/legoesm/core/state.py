@@ -840,7 +840,8 @@ class MPASOceanTendencies(NamedTuple):
     # -grad(p'/rho_0) of the full momentum tendency: the step compares its work
     # with the potential energy the tracer transport releases.
     du_dt_pressure: Field | None = None
-    # vertical mixing's share of dT_dt / dS_dt; what it lifts is taken from the heat
+    # share of dT_dt / dS_dt exchanged within the ocean (all mixing); the water it
+    # lifts is paid with heat
     dT_mixing: object = None
     dS_mixing: object = None
 

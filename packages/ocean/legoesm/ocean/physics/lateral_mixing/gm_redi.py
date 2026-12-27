@@ -243,15 +243,12 @@ def _tracer_tendency_gm_redi(
     grid: CubedSphereGrid,
     kappa_GM,
     kappa_Redi: float,
-    vertical_out: list | None = None,
     h: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Compute GM+Redi tendency for a single tracer.
 
     ``h`` (6, n, n, nlev): layer thickness [m], zero in dry cells, whose faces
     are closed; default ``dz_ref`` times the Jacobian, all wet.
-
-    ``vertical_out`` gets the vertical flux's part of the tendency.
 
     Uses the full small-slope tensor formulation:
 
@@ -342,8 +339,6 @@ def _tracer_tendency_gm_redi(
     F_z = jnp.where(jnp.minimum(h[..., :-1], h[..., 1:]) > 0.0, F_z, 0.0)
     dq_vert = vertical_flux_divergence(F_z, jnp.where(h > 0.0, h, 1.0), eps)
 
-    if vertical_out is not None:
-        vertical_out.append(dq_vert)
     return dq_h + dq_vert
 
 
@@ -412,17 +407,15 @@ def gm_redi_lateral_mixing(
         )
 
     # Tracer tendencies with full GM+Redi tensor
-    vertical = []
     dT_dt = _tracer_tendency_gm_redi(
-        T, S_x, S_y, z_coord, jacobian, grid, kappa_GM, cfg.kappa_Redi, vertical, h
+        T, S_x, S_y, z_coord, jacobian, grid, kappa_GM, cfg.kappa_Redi, h
     )
     dS_dt = _tracer_tendency_gm_redi(
-        S, S_x, S_y, z_coord, jacobian, grid, kappa_GM, cfg.kappa_Redi, vertical, h
+        S, S_x, S_y, z_coord, jacobian, grid, kappa_GM, cfg.kappa_Redi, h
     )
 
     # GM/Redi does not produce momentum tendencies
     du_dt = jnp.zeros_like(u)
     dv_dt = jnp.zeros_like(v)
 
-    return LateralMixingOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, dS_dt=dS_dt,
-                               dT_vertical=vertical[0], dS_vertical=vertical[1])
+    return LateralMixingOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, dS_dt=dS_dt)

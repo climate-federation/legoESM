@@ -1053,12 +1053,21 @@ diagnostics; see "Known debt"):
   convection drops it.  Since 2026-12-27 that energy is taken from, or given to, the
   column's heat, and the heat capacity counts the expansion of the warmed column
   (`column_heat_capacity`, 1e-3 of the energy at 4 km).  Mixing in water at rest
-  closes to 4e-8 (5e-7 spectral).
-- The eddy schemes (GM/Redi, mixed-layer eddies) move water up and down too.  Since
-  2026-12-27 the potential energy the vertical part of their fluxes releases warms
-  the column, on the cube, lat-lon and MPAS oceans: 1e-6 to 2e-3 of it is left over
-  two steps.  Not returned: `slope_scheme="nemo_iso_lap"` and a GM or MLE transport
-  added to the tracer advection.
+  closes to 7e-8 (1e-12 spectral).
+- Lateral mixing changes potential energy too: eddies flatten fronts, and any
+  exchange along levels that follow the floor, or between waters of different
+  expansion, lifts or lowers water.  Since 2026-12-27 each column pays the lift of
+  its own water for the whole exchange, on all four ocean cores: `K_h`, `K_bih`, the
+  cube's lateral schemes, GM/Redi (`nemo_iso_lap` included) and mixed-layer eddies
+  close to 6e-5 of the energy over two steps, over flat and sloping floors.  Not
+  returned: GM or MLE transports that are added to the tracer advection (the model
+  warns), and the part of the lift that the spectral truncation drops: 1e-7 of it over a
+  smooth floor, 6e-4 and 1e-2 over grid-scale noise of 20 and 50 % (1e-8 W/m2 at
+  1000 m2/s; heat itself is kept to round-off).
+- KNOWN, spectral ocean over a floor it does not resolve: products with the layer
+  thickness lose their truncated part, so pressure work and the water it lifts
+  differ by 0.5 to 1 % (3e-6 and 1.4e-5 W/m2 over the same noise at T21; 2e-15 over
+  a smooth floor).  Smooth the floor to the truncation first.
 - FIXED 2026-12-27, lateral mixing leaked heat and salt.  Every scheme now exchanges
   layer contents through one flux per face (`content_diffusion_3d`,
   `content_divergence_cgrid`; the thinner side's thickness), closed at coasts and
@@ -1066,17 +1075,22 @@ diagnostics; see "Known debt"):
   lat-lon GM/Redi over a random 2000-4000 m floor on z*, 0.3 W/m2 on cut cells;
   0.6 W/m2 across the coast in the cube's `harmonic`, `biharmonic` and `gm_redi`;
   0.05 W/m2 in the MPAS `K_h` on cut cells and 57-67 % of the exchange in the
-  lat-lon `K_h` / `K_bih` there (both 0 by default).  On even layers the fluxes are
-  the old ones to round-off, except at the cube's panel seams.
-- KNOWN, declared: lateral mixing ALONG levels that slope (z* over a rough floor)
-  raises or lowers water, and that energy is not charged.  At 1000 m2/s: 1.8e-4 W/m2
-  for `K_h` and GM/Redi over a smooth 1200-2800 m floor, 0.03 W/m2 over random
-  2000-4000 m steps, 1e-5 W/m2 on cut cells.
+  lat-lon `K_h` / `K_bih` there (both 0 by default); 1 % of the exchange in the
+  lat-lon `nemo_iso_lap` there.  On even layers the fluxes are
+  the old ones to round-off, except at the cube's panel seams.  The cube's `harmonic`
+  differences the two cells of a face since: averaged gradients made new extremes on
+  uneven layers.  Its time-step limit is `K_h dt / dx^2 < 1/4`.
+- FIXED 2026-12-27, cut cells: the lat-lon and cube GM/Redi and the cube's
+  `biharmonic` read the temperature and salinity stored inside rock.  Nothing leaked,
+  but 5 K more in the rock changed the exchange by its own size (`centered`, cube) or
+  0.4 % (`triads`, the default).  The deepest water of the column fills the rock now,
+  as on MPAS.
 - KNOWN, declared: the lat-lon, MPAS and cube oceans evaluate the baroclinic
   pressure and the levels' slope at the resting sea level, and the free surface feels
   `rho_0`.  The force `-g rho'/rho_0 grad(eta)` of surface water that is not `rho_0`
   is absent, so that share of the surface energy exchange (0.2 % for water of
-  35 psu at 0 degC) is missing in the full potential energy.  It returns with the
+  35 psu at 0 degC) is missing in the full potential energy.  The energy with the
+  levels at their resting height is the one the scheme keeps (1.6e-6 in 24 hours).  It returns with the
   wave: 2.5e14 J, 0.5 J/m2, in a 0.5 m global wave that turned 1.2e17 J into motion.
 - The MPAS barotropic substep turned the flow by Heun's method, which adds
   `(f dt)^4 / 4` of the depth-mean kinetic energy per substep (4e-10 measured at

@@ -45,6 +45,7 @@ from tests.ocean.validation.test_baroclinic_energy_exchange import _cube, _latlo
 pytestmark = pytest.mark.skipif(not jax.config.x64_enabled, reason="round-off budgets")
 
 GM = GMRediConfig(kappa_GM=1000.0, kappa_Redi=700.0)
+REL = 1e-4
 
 
 @pytest.fixture(autouse=True)
@@ -105,7 +106,8 @@ def _tendency(kind, scheme, s, g, z):
 @pytest.mark.parametrize("floor", ["zstar", "cut"])
 @pytest.mark.parametrize("kind,scheme", [
     *(("cube", x) for x in CUBE), ("mpas", "centered"), ("mpas", "mle"),
-    ("latlon", "centered"), ("latlon", "triads"), ("latlon", "mle"),
+    ("latlon", "centered"), ("latlon", "triads"), ("latlon", "nemo_iso_lap"),
+    ("latlon", "mle"),
     ("mpas", "K_h"), ("mpas", "K_bih"), ("latlon", "K_h"), ("latlon", "K_bih")])
 def test_lateral_mixing_conserves_heat_and_salt(kind, scheme, floor):
     """Random water beside land, over an uneven floor: what the scheme moves
@@ -129,36 +131,101 @@ def test_lateral_mixing_conserves_heat_and_salt(kind, scheme, floor):
     noise = jnp.asarray(r.standard_normal((2, *h.shape)))
     s = s._replace(T=s.T.replace(data=jnp.where(h > 0, warm + 0.3 * noise[0], 0.0)),
                    S=s.S.replace(data=jnp.where(h > 0, 35.0 + 0.1 * noise[1], 0.0)))
-    for rate in _tendency(kind, scheme, s, g, z):
+    rates = _tendency(kind, scheme, s, g, z)
+    for rate in rates:
         moved = area[..., None] * h * rate
         assert float(jnp.sum(jnp.abs(moved))) > 0.0
         assert abs(float(jnp.sum(moved) / jnp.sum(jnp.abs(moved)))) < 1e-13
+    # what is stored in land and rock changes nothing
+    stored = s._replace(T=s.T.replace(data=jnp.where(h > 0, s.T.data, 9.0)),
+                        S=s.S.replace(data=jnp.where(h > 0, s.S.data, 20.0)))
+    for name, a, b in zip("TS", rates, _tendency(kind, scheme, stored, g, z)):
+        gross = float(jnp.sum(jnp.abs(area[..., None] * h * a)))
+        off = float(jnp.sum(jnp.abs(area[..., None] * h * (b - a)))) / gross
+        print(f"stored: {kind} {scheme} {floor} {name} {off:.1e}")
+        assert off < 1e-12
+
+
+def _warm_pool(depth, lat):
+    return 2.0 + (14.0 + 6.0 * jnp.cos(4 * lat)[..., None]) * jnp.exp(
+        -jnp.maximum(depth - 150.0, 0.0) / 1000.0)
+
+
+@pytest.mark.parametrize("kind,scheme", [("cube", "harmonic"), ("cube", "gm"),
+                                         ("latlon", "centered"), ("latlon", "nemo_iso_lap")])
+def test_budget_holds_beside_a_column_at_the_depth_floor(kind, scheme):
+    """A shallow bank whose column the core holds at ``min_water_column_m``: the
+    schemes exchange the contents of the core's layers, not of thinner ones."""
+    z = create_ocean_z_star(12, H_max=4000.0)
+    model, s, g, _, lat, lon, area = _CORE[kind](z)
+    bank = jnp.exp(-((lat - 0.6) / 0.3) ** 2) * jnp.cos(lon) ** 2
+    H = 4000.0 - 3900.0 * bank
+    assert float(jnp.min(H)) < 200.0
+    T = _warm_pool(compute_centroid_depth(0.0 * lat, 0.0 * lat + 4000.0, z), lat)
+    s = s._replace(H_bathy=s.H_bathy.replace(data=H), T=s.T.replace(data=T))
+    wet = area * s.land_mask.data
+
+    def heat_gain(config):
+        config = config._replace(min_water_column_m=300.0)
+        new = type(model)(g, z, config).step(s, 60.0)
+        h0, h1 = (compute_layer_thickness(x.eta.data, H, z, min_water_column_m=300.0)
+                  for x in (s, new))
+        return h1 * new.T.data - h0 * T, new.heat_residual.data
+    (dq1, r1), (dq0, r0) = heat_gain(_with(kind, model, scheme)), heat_gain(model.config)
+    moved = wet[..., None] * (dq1 - dq0)
+    gain = float((jnp.sum(moved) + jnp.sum(wet * (r1 - r0))) / jnp.sum(jnp.abs(moved)))
+    print(f"floor: {kind} {scheme} net/gross {gain:.1e}")
+    assert abs(gain) < 2e-4          # the heat that lifted water; 7e-4 leaked before
+
+
+def test_harmonic_diffusion_makes_no_new_extremes():
+    """One warm cell on layers of uneven thickness: no other cell cools below the
+    water around it (averaged centred gradients cool the row beside a thin face)."""
+    from legoesm.ocean.physics.lateral_mixing.harmonic import harmonic_lateral_mixing
+    z = create_ocean_z_star(4, H_max=4000.0)
+    _, s, g, *_ = _cube(z)
+    n = s.T.data.shape[1]
+    h = jnp.asarray(np.random.default_rng(2).uniform(10.0, 1000.0, s.T.data.shape))
+    T = (0.0 * h).at[2, n // 2 + 1].set(1.0)
+    out = harmonic_lateral_mixing(0 * T, 0 * T, T, 0 * T, 0 * T[..., 0] + 1.0, g,
+                                  HarmonicConfig(A_h=0.0, K_h=1000.0), h=h)
+    assert float(jnp.min(jnp.where(T == 0.0, out.dT_dt, 0.0))) == 0.0
 
 
 def _with(kind, model, scheme):
     c = model.config
     if kind == "cube":
-        return c._replace(physics=CUBE["gm"])
+        return c._replace(physics=CUBE[scheme])
+    if scheme in ("K_h", "K_bih"):
+        return c._replace(**{scheme: 1e3 if scheme == "K_h" else 1e15})
     if scheme == "mle":
         return (c._replace(mle=MLEConfig()) if kind == "mpas"
                 else c._replace(physics=_physics(mle=MLEConfig())))
     return c._replace(gm_redi=GM._replace(slope_scheme=scheme))
 
 
+@pytest.mark.parametrize("floor", ["flat", "sloping"])
 @pytest.mark.parametrize("kind,scheme", [
-    ("cube", "gm"), ("mpas", "centered"), ("mpas", "mle"), ("latlon", "centered"),
-    ("latlon", "triads"), ("latlon", "mle"), ("latlon", "implicit-K33")])
-def test_energy_released_by_eddies_warms_the_water(kind, scheme):
+    ("cube", "gm"), ("cube", "harmonic"), ("mpas", "centered"), ("mpas", "mle"),
+    ("mpas", "K_h"), ("mpas", "K_bih"), ("latlon", "centered"), ("latlon", "triads"),
+    ("latlon", "mle"), ("latlon", "K_h"), ("latlon", "K_bih"), ("latlon", "implicit-K33"),
+    ("latlon", "nemo_iso_lap"), ("cube", "biharmonic")])
+def test_energy_released_by_lateral_mixing_warms_the_water(kind, scheme, floor):
     """What a scheme adds to two steps of a warm-pool ocean: the potential energy
-    it takes from the fronts is the heat it gives (measured: 0.0015 at most)."""
+    it takes from the fronts is the heat it gives.  Along levels that follow a
+    1200-2800 m floor any lateral mixing lifts or lowers water."""
     z = create_ocean_z_star(12, H_max=4000.0)
-    model, s0, g, _, lat, _, area = _CORE[kind](z)
+    model, s0, g, _, lat, lon, area = _CORE[kind](z)
     c = model.config
     kind_name = {"cube": "cubed_sphere"}.get(kind, kind)
+    if floor == "sloping":
+        H = 2000.0 * (1.0 + 0.4 * jnp.sin(2.0 * lat) * jnp.cos(lon))
+        s0 = s0._replace(H_bathy=s0.H_bathy.replace(data=H))
     depth = compute_centroid_depth(0.0 * lat, s0.H_bathy.data, z)
-    T = 2.0 + (14.0 + 6.0 * jnp.cos(4 * lat)[..., None]) * jnp.exp(
-        -jnp.maximum(depth - 150.0, 0.0) / 1000.0)
+    T = _warm_pool(depth, lat)
     s0 = s0._replace(T=s0.T.replace(data=T), S=s0.S.replace(data=0.0 * T + 35.0))
+
+    h0 = compute_layer_thickness(s0.eta.data, s0.H_bathy.data, z, min_water_column_m=1.0)
 
     def potential_and_heat(config):
         m, s = type(model)(g, z, config), s0
@@ -168,7 +235,8 @@ def test_energy_released_by_eddies_warms_the_water(kind, scheme):
             s, z, grid_type=kind_name, grid=g, eos_fn=make_eos_fn(c.eos, c.eos_linear),
             rho_0=float(c.rho_0), g_val=float(c.g), min_water_column_m=1.0)
         h = compute_layer_thickness(s.eta.data, s.H_bathy.data, z, min_water_column_m=1.0)
-        q = jnp.sum(h * s.T.data, axis=-1) + s.heat_residual.data
+        # gain by column: the global content would drown it in round-off
+        q = jnp.sum(h * s.T.data - h0 * s0.T.data, axis=-1) + s.heat_residual.data
         return np.array([e.PE_interior + e.PE_surface,
                          c.rho_0 * constants.c_sw * jnp.sum(q * s.land_mask.data * area)], dtype=float)
 
@@ -177,9 +245,13 @@ def test_energy_released_by_eddies_warms_the_water(kind, scheme):
         with_eddies = with_eddies._replace(
             gm_redi=with_eddies.gm_redi._replace(implicit_K33=True))
     lifted, warmed = potential_and_heat(with_eddies) - potential_and_heat(c)
-    assert lifted < -1e13                                # J, 120 s
-    print(f"eddies: {kind} {scheme} heat gained / energy released - 1 =", -warmed / lifted - 1.0)
-    assert warmed == pytest.approx(-lifted, rel=3e-3)
+    print(f"eddies: {kind} {scheme} {floor} lifted {lifted:.2e} J,"
+          f" heat gained / energy released - 1 = {-warmed / lifted - 1.0:.1e}")
+    if floor == "flat" and scheme in ("K_h", "K_bih", "harmonic", "biharmonic"):
+        assert abs(lifted) < 1e11 and abs(warmed) < 1e11   # J: the water stays at its depth
+    else:
+        assert abs(lifted) > 1e12                          # J, 120 s
+        assert warmed == pytest.approx(-lifted, rel=REL)
 
 
 def test_on_even_layers_the_operators_are_the_plain_laplacians():

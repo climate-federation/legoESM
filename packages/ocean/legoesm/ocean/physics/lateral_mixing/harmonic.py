@@ -10,7 +10,6 @@ import jax.numpy as jnp
 
 from legoesm.core.operators_3d import content_diffusion_3d
 from legoesm.grids.cubed_sphere import CubedSphereGrid
-from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.physics.mixing import laplacian_viscosity_3d
 from legoesm.ocean.physics.lateral_mixing.config import HarmonicConfig
 from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
@@ -18,8 +17,7 @@ from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 __physics_contract__ = {
     "summary": (
         "Harmonic (Laplacian) lateral mixing: A_h*grad^2(u,v) with no-slip "
-        "coastal masking and K_h*grad^2(T,S) with a Neumann (no-flux) coastal "
-        "fill."
+        "coastal masking and K_h*grad^2(T,S) closed at coasts and rock."
     ),
     "inputs": {
         "u": "m/s", "v": "m/s", "T": "degC", "S": "psu",
@@ -124,25 +122,18 @@ def harmonic_lateral_mixing(
     du_dt = vel_lap[..., 0]
     dv_dt = vel_lap[..., 1]
 
-    # Tracers: the faces to land are closed, so no heat or salt crosses the
-    # coast (a fill plus an output mask, the older form, only made the flux
-    # small: 0.1-0.7 W/m2 global mean on C8).  The fill is for the centred
-    # gradient of a coastal cell, which reads its land neighbour: one pass.
-    # Computed unconditionally for the same AD reason as the velocity branch
-    # above (``K_h`` is also a registered trainable; ``K_h == 0`` gives an
-    # identical zero result).  Land cells are zeroed via ``jnp.where`` before
-    # ``fill_land_cells`` so a land-cell NaN/sentinel cannot poison the
-    # neighbour-average sum as ``NaN * 0``; for finite ocean values the result
-    # is unchanged (land values only ever enter the fill weighted by mask = 0,
-    # and ocean output cells are returned untouched).
-    T_filled = fill_land_cells(jnp.where(mask_3d > 0.5, T, 0.0), mask, grid, n_passes=1)
-    S_filled = fill_land_cells(jnp.where(mask_3d > 0.5, S, 0.0), mask, grid, n_passes=1)
-    tr_stack = jnp.stack([T_filled, S_filled], axis=-1)  # (6, n, n, nlev, 2)
+    # Tracers: differences of the two cells of a face, closed beside land and
+    # rock.  No heat or salt crosses the coast (a fill plus an output mask, the
+    # older form, let 0.1-0.7 W/m2 global mean through on C8), and no cell passes
+    # its neighbours' extremes, on layers of any thickness (averaged centred
+    # gradients do).  Computed unconditionally for the same AD reason as the
+    # velocity branch above; ``jnp.where`` keeps NaN sentinels on land out.
+    h_wet = jnp.where(mask_3d > 0.5, jnp.ones_like(T) if h is None else h, 0.0)
+    tr_stack = jnp.stack([jnp.where(h_wet > 0.0, q, 0.0) for q in (T, S)], axis=-1)
     n_face, n_i, n_j, nlev_t, n_pair = tr_stack.shape
     tr_flat = tr_stack.reshape(n_face, n_i, n_j, nlev_t * n_pair)
-    h_wet = jnp.where(mask_3d > 0.5, jnp.ones_like(T) if h is None else h, 0.0)
     tr_lap = content_diffusion_3d(
-        tr_flat, K_h_eff, jnp.repeat(h_wet, n_pair, axis=-1), grid,
+        tr_flat, K_h_eff, jnp.repeat(h_wet, n_pair, axis=-1), grid, compact=True,
     ).reshape(n_face, n_i, n_j, nlev_t, n_pair)
     dT_dt, dS_dt = tr_lap[..., 0], tr_lap[..., 1]
 

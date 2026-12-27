@@ -250,8 +250,9 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
                                          jacobian[..., None]),
             in_axes=-1, out_axes=-1)(tr)
         dtr = dtr + vdiff_tr
-        mixing = (vdiff_tr[..., 0], vdiff_tr[..., 1])
     dT, dS = dtr[..., 0], dtr[..., 1]
+    if tracers and (c.K_h > 0 or c.K_bih > 0 or not c.implicit_vertical_mixing):
+        mixing = (dT, dS)
 
     info = None
     if ops.sources is not None:

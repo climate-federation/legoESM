@@ -224,9 +224,9 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch,
     cells are untouched.  Non-vacuous: without the coast closure in
     ``d_sw1`` (the contravariant-wind mask) the land cells gain ~1e-11 of
     their mass per step and this test fails (measured when introduced).
-    Heat changes by exactly the round-trip plus divergence-damping KE
-    sinks' heating, also with the conservation fixer on (it must keep
-    that heat, not remove it)."""
+    Heat changes by exactly the heating the step declares (friction, the
+    solver's two KE sinks, the water mixing lifts), also with the conservation
+    fixer on (it must keep that heat, not remove it)."""
     grid, z, _ = setup
     st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
     wet = np.asarray(st.land_mask.data)
@@ -246,8 +246,19 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch,
                       + np.sum(np.asarray(s.heat_residual.data) * A)),
                 float(np.sum(np.asarray(s.S.data) * hk * A[..., None])))
 
-    # Both KE sinks heat the ocean (RULE 0); record what each adds.
+    # What the step hands to the heat budget, before it warms the water
     import legoesm.ocean.dynamics.barotropic_duo as bd
+    import legoesm.ocean.dynamics.ocean_model as om
+    handed = []
+    flush = om.flush_heat_residual
+
+    def recorded_flush(state, *args):
+        out = flush(state, *args)
+        jax.debug.callback(lambda *x: handed.append(tuple(map(float, x))), *(
+            jnp.sum(q.heat_residual.data * jnp.asarray(A)) for q in (state, out)))
+        return out
+    monkeypatch.setattr(om, "flush_heat_residual", recorded_flush)
+    # ... of which both KE sinks (RULE 0) are a part
     added = []
     for name in ("round_trip_ke_loss", "divergence_damping_ke_loss"):
         orig = getattr(bd, name)
@@ -264,8 +275,11 @@ def test_volume_heat_salt_conserved_with_motion_and_coasts(setup, monkeypatch,
     t1 = totals(st)
     jax.effects_barrier()
     assert len(added) == 5 * (1 + _CFG.n_barotropic_substeps) and sum(added) > 0.0
-    sink_heat = (sum(added) / float(bd.c_sw),)     # rho_0 cancels
-    for a, b, d in zip(t0, t1, (0.0,) + sink_heat + (0.0,)):
+    assert len(handed) == 5
+    # into the water, plus what waits for the next step
+    heat = sum(before - after for before, after in handed) + handed[-1][1]
+    assert heat != 0.0
+    for a, b, d in zip(t0, t1, (0.0, heat, 0.0)):
         assert abs(b - a - d) / abs(a) < 1e-13
     assert float(jnp.max(jnp.abs(st.eta.data * (1.0 - wet)))) == 0.0
     assert float(jnp.max(jnp.abs(st.u.data))) > 1e-3     # it did move

@@ -14,6 +14,7 @@ from legoesm.ocean.vertical import (
     OceanZStarCoordinate,
     compute_layer_thickness,
     compute_ocean_jacobian,
+    extrapolate_below_seafloor,
 )
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.physics.lateral_mixing.config import LateralMixingConfig
@@ -115,8 +116,10 @@ def _make_gm_redi(config: LateralMixingConfig,
         # Slopes beside the coast read the land neighbour: give it the water's
         # values, not the ones stored on land.
         wet = state.land_mask.data[..., None] > 0.5
-        T, S = (fill_land_cells(jnp.where(wet, q, 0.0), state.land_mask.data, grid, n_passes=1)
-                for q in (state.T.data, state.S.data))
+        T, S = (jnp.where(wet, q, 0.0) for q in (state.T.data, state.S.data))
+        if hasattr(z_coord, "is_active"):      # nor the ones stored in rock
+            T, S = (extrapolate_below_seafloor(q, z_coord) for q in (T, S))
+        T, S = (fill_land_cells(q, state.land_mask.data, grid, n_passes=1) for q in (T, S))
         state = state._replace(T=state.T.replace(data=T), S=state.S.replace(data=S))
         J = compute_ocean_jacobian(state.eta.data, state.H_bathy.data, z_coord)
         h = compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord)
@@ -127,8 +130,7 @@ def _make_gm_redi(config: LateralMixingConfig,
             rho, z_coord, J, grid, cfg, h=jnp.where(wet, h, 0.0),
         )
         return wrap_ocean_tendencies(
-            out.du_dt, out.dv_dt, out.dT_dt, out.dS_dt, state)._replace(
-                dT_mixing=out.dT_vertical, dS_mixing=out.dS_vertical)
+            out.du_dt, out.dv_dt, out.dT_dt, out.dS_dt, state)
     return physics_fn
 
 

@@ -238,6 +238,8 @@ from legoesm.ocean.vertical import (
     nemo_qco_resolved_mesh_operands,
     nemo_up3_vertical_momentum_advection,
     nemo_wicker_aimp_partition_transport,
+    rest_cell_depth,
+    step_sea_level,
 )
 from legoesm.timestepping.time_filters import asselin_filter
 
@@ -7938,13 +7940,15 @@ class LatLonCGridOceanModel:
                                 eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0)
         _implicit_mixing_work = [] if _heats else None
         _mixing_work = 0.0
+        _rest_depth = rest_cell_depth(state.H_bathy.data, _zc)
         if _heats and tend.dT_mixing is not None:
             _h_mix = compute_layer_thickness(
                 state.eta.data, state.H_bathy.data, _zc,
                 min_water_column_m=_cfg_b.min_water_column_m)
             _mixing_work = potential_energy_of_mixing(
                 state.T.data, state.S.data, dt * _h_mix * tend.dT_mixing,
-                dt * _h_mix * tend.dS_mixing, _h_mix, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
+                dt * _h_mix * tend.dS_mixing, _h_mix, _rest_depth, _eos_mix,
+                _cfg_b.rho_0, _cfg_b.g)
         _vel_after_explicit = None
         if _heats:
             _fric0_u = tend.du_friction.data + _bt_friction[0][..., None]
@@ -10807,7 +10811,10 @@ class LatLonCGridOceanModel:
         _S_gm_in = S_mid if _ldf_state is None else _ldf_state[1]
         # The positional ``eta`` these three GM/Redi calls receive.  Naa (the
         # step's own after-ssh) on every historical lane.
-        _eta_gm_in = state_new.eta.data
+        # the core's own layers where a shallow column sits at its depth floor
+        _eta_gm_in = step_sea_level(
+            state_new.eta.data, state_new.H_bathy.data, state.land_mask.data,
+            _cfg_b.min_water_column_m)
 
         # NEMO's WS-RK3 STAGE PROGRAM COMPUTES THE NEUTRAL SLOPES ONCE PER
         # STEP, ON THE BEFORE STATE, OUTSIDE THE STAGE LOOP:
@@ -10853,7 +10860,9 @@ class LatLonCGridOceanModel:
                 == "rk3_ws"):
             _T_gm_in = state.T.data
             _S_gm_in = state.S.data
-            _eta_gm_in = state.eta.data
+            _eta_gm_in = step_sea_level(
+                state.eta.data, state.H_bathy.data, state.land_mask.data,
+                _cfg_b.min_water_column_m)
 
         # GM/Redi isopycnal mixing (if configured)
         k33_implicit = None  # vertical isoneutral diffusivity K_33 for the
@@ -11101,7 +11110,6 @@ class LatLonCGridOceanModel:
                 _ldf_hook["msc_e3w"]
                 if isinstance(_ldf_hook, dict) and "msc_e3w" in _ldf_hook
                 else _nemo_ws_redi_msc_e3w)
-            _gm_moved = []
             _gm_out = gm_redi_tracer_tendency_latlon(
                 _T_gm_in, _S_gm_in, _eta_gm_in, state_new.H_bathy.data,
                 _grid, _zc, gm_cfg,
@@ -11188,16 +11196,8 @@ class LatLonCGridOceanModel:
                 redi_rhs_accumulator_override=(self._nemo_ws_test_hooks.tracer_ldf_diagnostics.get("rhs_accumulator") if isinstance(self._nemo_ws_test_hooks.tracer_ldf_diagnostics, dict) else None),
                 dt=dt,
                 eos_depth=getattr(_cfg_b, "eos_depth", "insitu"),
-                vertical_out=_gm_moved,
                 min_water_column_m=_cfg_b.min_water_column_m,
             )
-            if _heats and _gm_moved:            # what flattening fronts releases
-                _mixing_work = _mixing_work + potential_energy_of_mixing(
-                    _T_gm_in, _S_gm_in, *(dt * q for q in _gm_moved),
-                    compute_layer_thickness(
-                        _eta_gm_in, state_new.H_bathy.data, _zc,
-                        min_water_column_m=_cfg_b.min_water_column_m),
-                    _eos_mix, _cfg_b.rho_0, _cfg_b.g)
             if _want_bolus:
                 dT_gm, dS_gm, _bolus = _gm_out
                 if _bolus is not None:
@@ -11253,6 +11253,13 @@ class LatLonCGridOceanModel:
                         )
             else:
                 dT_gm, dS_gm, *_ldf_diag = _gm_out; _nemo_ws_ldf_diagnostics = _ldf_diag[0] if _ldf_diag else None
+            if _heats:                          # what flattening fronts releases
+                _h_gm = compute_layer_thickness(
+                    _eta_gm_in, state_new.H_bathy.data, _zc,
+                    min_water_column_m=_cfg_b.min_water_column_m)
+                _mixing_work = _mixing_work + potential_energy_of_mixing(
+                    _T_gm_in, _S_gm_in, *(dt * _h_gm * q * active_3d for q in (dT_gm, dS_gm)),
+                    _h_gm, _rest_depth, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
             if gm_cfg.implicit_K33:
                 # Veros-faithful: K_33 (the vertical isoneutral diagonal ∝ S²) was
                 # dropped from the explicit F_z above (implicit_K33=True); recompute
@@ -11830,7 +11837,7 @@ class LatLonCGridOceanModel:
                 _mixing_work = _mixing_work + potential_energy_of_mixing(
                     T_mid, S_mid, *(dt * (flux_form_vertical_tracer_advection_centered(
                         q, w_baro_tr) - d[1]) for q, d in zip((T_mid, S_mid), _pair_divs)),
-                    h_k_old, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
+                    h_k_old, _rest_depth, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
 
             if _tb is not None:
                 if _tti in ("rk3", "rk3_ws", "ab2") or _pair_divs[0] is None:
@@ -12482,7 +12489,7 @@ class LatLonCGridOceanModel:
             _capacity = column_heat_capacity(
                 state_new.T.data, state_new.S.data, compute_layer_thickness(
                     state_new.eta.data, state_new.H_bathy.data, _zc,
-                    min_water_column_m=_cfg_b.min_water_column_m),
+                    min_water_column_m=_cfg_b.min_water_column_m), _rest_depth,
                 _eos_mix, _cfg_b.rho_0, _cfg_b.g, _cfg_b.constants.c_sw)
             _column_heat = (friction_heat_on_cells(
                 lambda u, v: face_kinetic_energy_on_cells(u, v, _grid),
@@ -15691,16 +15698,13 @@ class LatLonCGridOceanModel:
             T_new = jnp.where(_tracer_apply_mask, T_new, state.T.data)
             S_new = jnp.where(_tracer_apply_mask, S_new, state.S.data)
             if mixing_work is not None and do_tracers:
-                # The solve's own fluxes K dq/dz.  K33 is one half of an exchange
-                # along density surfaces, which lifts no water: alone it would be
-                # a false charge, so it counts only with its explicit other half.
-                _k33 = 0.0
-                if K33_iso is not None and _cfg_b.gm_redi.slope_scheme == "nemo_iso_lap":
-                    _k33 = K33_iso * (1.0 if _wet_if_vmix is None else _wet_if_vmix)
+                # The solve's own fluxes K dq/dz, K33 included: its explicit other
+                # half is charged beside the GM/Redi tendency.
                 mixing_work.append(potential_energy_of_mixing(
                     T_solve_in, S_solve_in, *(implicit_vertical_exchange(
-                        q, K - _k33, dz_half_cell, dt)
+                        q, K, dz_half_cell, dt)
                         for q, K in ((T_new, K_v_cell), (S_new, K_s_cell))), dz_cell,
+                    rest_cell_depth(state.H_bathy.data, _zc),
                     _make_eos_fn(eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
                                  eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0),
                     _cfg_b.rho_0, _cfg_b.g))
@@ -18476,17 +18480,19 @@ class LatLonCGridOceanModel:
             gm_cfg = _cfg_b.gm_redi
             _kri_static, _kri_v_static = static_kappa_redi_override(gm_cfg, _grid)
             _eos_depth = getattr(_cfg_b, "eos_depth", "insitu")
+            _eta_gm = step_sea_level(state.eta.data, state.H_bathy.data, cmask,
+                                     _cfg_b.min_water_column_m)
             _gm_dj = None
             if gm_cfg.implicit_K33:
                 _gm_dj = gm_redi_density_and_jacobian(
-                    state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
+                    state.T.data, state.S.data, _eta_gm, state.H_bathy.data,
                     _grid, _zc, eos=_cfg_b.eos,
                     eos_linear=_cfg_b.eos_linear,
                     eos_nemo_seos=_cfg_b.eos_nemo_seos, mask=cmask,
                     rho_0=_cfg_b.constants.rho_0, g=_cfg_b.constants.g,
                     eos_depth=_eos_depth)
             dT_gm, dS_gm = gm_redi_tracer_tendency_latlon(  # noqa: N806
-                state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
+                state.T.data, state.S.data, _eta_gm, state.H_bathy.data,
                 _grid, _zc, gm_cfg, eos=_cfg_b.eos,
                 eos_linear=_cfg_b.eos_linear,
                 eos_nemo_seos=_cfg_b.eos_nemo_seos, mask=cmask,
@@ -18496,14 +18502,14 @@ class LatLonCGridOceanModel:
                 kappa_redi_override=_kri_static,
                 kappa_redi_v_override=_kri_v_static,
                 density_jacobian=_gm_dj,
-                native_slope_eta=state.eta.data,
-                redi_flux_eta=state.eta.data,
+                native_slope_eta=_eta_gm,
+                redi_flux_eta=_eta_gm,
                 dt=dt, eos_depth=_eos_depth)
             dT_n = dT_n + dt * dT_gm    # noqa: N806
             dS_n = dS_n + dt * dS_gm    # noqa: N806
             if gm_cfg.implicit_K33:
                 k33_iso = compute_isoneutral_K33_latlon(
-                    state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
+                    state.T.data, state.S.data, _eta_gm, state.H_bathy.data,
                     _grid, _zc, gm_cfg, eos=_cfg_b.eos,
                     eos_linear=_cfg_b.eos_linear,
                     eos_nemo_seos=_cfg_b.eos_nemo_seos, mask=cmask,

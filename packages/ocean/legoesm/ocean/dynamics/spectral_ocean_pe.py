@@ -58,6 +58,7 @@ from legoesm.ocean.vertical import (
     compute_layer_thickness,
     compute_ocean_jacobian,
     vertical_advection_ocean,
+    rest_cell_depth,
 )
 from legoesm.ocean.frictional_heat import column_heat_capacity, potential_energy_of_mixing
 from legoesm.ocean.state import SpectralOceanState, SpectralOceanConfig
@@ -489,7 +490,8 @@ def spectral_ocean_tendencies(
 
     _u_cos_t = tracers_t * hu_cos_pre[..., jnp.newaxis]
     _v_cos_t = tracers_t * hv_cos_pre[..., jnp.newaxis]
-    if config.K_h > 0 or config.hyperdiff_coeff > 0:
+    diffuses = config.K_h > 0 or config.hyperdiff_coeff > 0
+    if diffuses:
         # Lateral diffusion as thickness-weighted fluxes -h grad(chi),
         # lap(chi) = K_h lap(q) + hyperdiffusion(q).
         chi_hat = jnp.moveaxis(tracers_hat, 0, -1).reshape(-1, nlev_t * n_tr)
@@ -498,10 +500,15 @@ def spectral_ocean_tendencies(
         ) / jnp.where(lap == 0.0, jnp.inf, lap)
         h_cos = (h_k.real * cos_lat_3d * mask_3d)[..., jnp.newaxis]
         chi_x, chi_y = spectral_gradient_3d(grid, chi_hat)
-        _u_cos_t = _u_cos_t - h_cos * chi_x.reshape(tracers_t.shape)
-        _v_cos_t = _v_cos_t - h_cos * chi_y.reshape(tracers_t.shape)
+        lat_u, lat_v = (h_cos * c.reshape(tracers_t.shape) for c in (chi_x, chi_y))
+        _u_cos_t, _v_cos_t = _u_cos_t - lat_u, _v_cos_t - lat_v
     _u_cos_flat = _u_cos_t.reshape(n_lat_t, n_lon_t, nlev_t * n_tr)
     _v_cos_flat = _v_cos_t.reshape(n_lat_t, n_lon_t, nlev_t * n_tr)
+    # Diffusion's own divergence, for the potential energy it changes (step 17b)
+    charge_diffusion = diffuses and config.frictional_heating
+    if charge_diffusion:
+        _u_cos_flat = jnp.concatenate([_u_cos_flat, lat_u.reshape(_u_cos_flat.shape)], axis=-1)
+        _v_cos_flat = jnp.concatenate([_v_cos_flat, lat_v.reshape(_v_cos_flat.shape)], axis=-1)
     _u_oc2_flat = sh_analysis_oc2_3d(grid, _u_cos_flat)   # (n_sh, nlev*n_tr)
     _v_dmu_flat = sh_analysis_dmu_3d(grid, _v_cos_flat)
     _flux_flat = (
@@ -510,7 +517,8 @@ def spectral_ocean_tendencies(
     )
     # Flux form with the volume transport of the continuity equation: with the
     # vertical part and dh/dt the content h*q changes by flux divergences alone.
-    tracer_flux_div_t = sh_synthesis_3d(grid, _flux_flat).real.reshape(
+    _flux_div = sh_synthesis_3d(grid, _flux_flat).real
+    tracer_flux_div_t = _flux_div[..., :nlev_t * n_tr].reshape(
         n_lat_t, n_lon_t, nlev_t, n_tr)
     tracer_div_t = (
         (tracers_t * div_hv_pre[..., jnp.newaxis] - tracer_flux_div_t)
@@ -524,6 +532,10 @@ def spectral_ocean_tendencies(
     )(tracers_t) * mask_3d[..., jnp.newaxis]
 
     tracer_grid_sum_t = tracer_div_t + tracer_vert_adv
+    mixed = []      # contents [tracer m/s] that mixing moves
+    if charge_diffusion:
+        mixed.append(_flux_div[..., nlev_t * n_tr:].reshape(tracers_t.shape)
+                     * mask_3d[..., jnp.newaxis])
     if config.K_v > 0:
         tracer_vdiff = jax.vmap(
             lambda q: vertical_diffusion(q, z_coord, J.real, config.K_v),
@@ -531,6 +543,7 @@ def spectral_ocean_tendencies(
             out_axes=-1,
         )(tracers_t)
         tracer_grid_sum_t = tracer_grid_sum_t + tracer_vdiff * mask_3d[..., jnp.newaxis]
+        mixed.append(h_k.real[..., jnp.newaxis] * tracer_vdiff)
 
     _dtr_grid_flat = tracer_grid_sum_t.reshape(
         n_lat_t, n_lon_t, nlev_t * n_tr,
@@ -596,6 +609,7 @@ def spectral_ocean_tendencies(
     # sees: it loses its work against the force -grad(E) + slope of steps 9-10.
     # dT/dt is uniform over the column.
     if config.frictional_heating:
+        rest_depth = rest_cell_depth(H_bathy, z_coord)
         fu_cos, fv_cos = uv_from_vordiv_3d(grid, fric_vor, fric_div)
         e_x, e_y = spectral_gradient_3d(grid, (E_hat @ dsigma)[:, jnp.newaxis])
         column_loss = (
@@ -603,13 +617,14 @@ def spectral_ocean_tendencies(
             / cos_lat_safe[..., 0]
             + grad_x[..., 3] * (e_x[..., 0] - jnp.sum(slope_u * dsigma, axis=-1))
             + grad_y[..., 3] * (e_y[..., 0] - jnp.sum(slope_v * dsigma, axis=-1)))
-        if config.K_v > 0:      # what vertical mixing lifts is taken from the heat
+        if mixed:               # what mixing lifts is taken from the heat
             column_loss = column_loss - potential_energy_of_mixing(
                 tracers_t[..., 0], tracers_t[..., 1],
-                *(h_k.real * tracer_vdiff[..., i] for i in (0, 1)), h_k.real,
-                eos_fn, config.rho_0, config.g)
+                *(sum(mixed)[..., i] for i in (0, 1)), h_k.real,
+                rest_depth, eos_fn, config.rho_0, config.g)
         dT_heat = column_loss / (jnp.sum(h_k.real, axis=-1) * column_heat_capacity(
-            tracers_t[..., 0], tracers_t[..., 1], h_k.real, eos_fn, config.rho_0, config.g))
+            tracers_t[..., 0], tracers_t[..., 1], h_k.real, rest_depth, eos_fn,
+            config.rho_0, config.g))
         heat = jnp.broadcast_to(dT_heat[..., jnp.newaxis] * mask_3d, h_k.shape)
         _dtr_grid_flat = _dtr_grid_flat + jnp.stack(
             [heat, jnp.zeros_like(heat)], axis=-1).reshape(_dtr_grid_flat.shape)

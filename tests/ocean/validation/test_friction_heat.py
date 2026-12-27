@@ -21,6 +21,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
 from legoesm.ocean.budgets import compute_boussinesq_total_energy
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
@@ -181,6 +182,7 @@ def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
     (2e-3 here, 4e-4 with 30 layers); linearised before the exchange instead of
     halfway it was 2e-2."""
     from legoesm.ocean.frictional_heat import potential_energy_of_mixing
+    from legoesm.ocean.vertical import rest_cell_depth
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s, grid, kind, _ = _mpas(z)
     c, eos_fn = model.config, make_eos_fn(eos)
@@ -196,7 +198,8 @@ def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
             g_val=float(c.g), min_water_column_m=1.0).PE_interior
     raised = energy(1.0) - energy(0.0)
     got = c.rho_0 * float(jnp.sum(grid.areaCell * s.land_mask.data * potential_energy_of_mixing(
-        s.T.data, s.S.data, dT, dS, h, eos_fn, c.rho_0, c.g)))
+        s.T.data, s.S.data, dT, dS, h, rest_cell_depth(s.H_bathy.data, z), eos_fn,
+        c.rho_0, c.g)))
     assert raised > 0.0
     np.testing.assert_allclose(got, raised, rtol=1e-7 if eos == "linear" else 3e-3)
 
@@ -337,6 +340,22 @@ def test_single_precision_column_adds_up_small_heats():
     np.testing.assert_allclose(got, 100.0 * heat, rtol=1e-9, atol=0.0)
 
 
+@pytest.mark.parametrize("eos", ["veros_gsw", "unesco80", "wright", "nemo_teos10"])
+def test_heat_of_mixing_is_finite_in_fresh_water(eos):
+    """Salinity zero, in the water and stored in rock: ``S**1.5`` has a slope there."""
+    from legoesm.ocean.frictional_heat import column_heat_capacity, potential_energy_of_mixing
+    h, depth = jnp.array([[100.0, 100.0, 0.0]]), jnp.array([[50.0, 150.0, 250.0]])
+    S, dT = jnp.array([[0.0, 1e-3, 0.0]]), jnp.array([[1.0, -1.0, 0.0]])
+
+    def energy(T, S):
+        args = depth, make_eos_fn(eos), constants.rho_ocean, constants.g
+        lift = potential_energy_of_mixing(T, S, dT, 0.0 * dT, h, *args)
+        return jnp.sum(lift) + 0.0 * jnp.sum(column_heat_capacity(T, S, h, *args))
+
+    value, slopes = jax.value_and_grad(energy, (0, 1))(jnp.array([[20.0, 10.0, 0.0]]), S)
+    assert all(bool(jnp.all(jnp.isfinite(q))) for q in (value, *slopes))
+
+
 def test_a_step_that_cannot_account_for_friction_says_so():
     z = create_ocean_z_star(4, H_max=4000.0)
     with pytest.warns(UserWarning, match="not returned as heat: a surface stress inside"):
@@ -348,6 +367,9 @@ def test_a_step_that_cannot_account_for_friction_says_so():
         _latlon(z, barotropic_solver="rigid_lid", dt_mom_ratio=2.0)
     with pytest.warns(UserWarning, match="mixing raises is only taken .* 'rk3'"):
         _latlon(z, tracer_time_integrator="rk3")
+    with pytest.warns(UserWarning, match="eddies' transport releases is not returned"):
+        _latlon(z, gm_redi=GMRediConfig(slope_scheme="nemo_iso_lap",
+                                        gm_bolus_advection="through_fct"))
     with warnings.catch_warnings():      # the default has nothing to declare
         warnings.simplefilter("error")
         _latlon(z)
@@ -422,19 +444,27 @@ def test_mixing_lifts_water_with_the_columns_heat(core, kw, convects):
     assert lifted == pytest.approx(-warmed, rel=1e-6)
 
 
-def test_spectral_mixing_lifts_water_with_the_columns_heat():
-    """As above, in the spectral ocean's tendencies."""
-    from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+@pytest.mark.parametrize("mixing", [dict(K_v=1e-2), dict(K_h=1e3)], ids=["vertical", "lateral"])
+def test_spectral_mixing_lifts_water_with_the_columns_heat(mixing):
+    """As above, in the spectral ocean's tendencies; lateral mixing lifts water
+    along the sloping levels.  The sea stands 5 m high: contents fill the live
+    layers, the energy counts them at their resting depth."""
+    from legoesm.grids.gaussian import (
+        sh_analysis, sh_analysis_3d, sh_synthesis, sh_synthesis_3d)
     from legoesm.ocean.dynamics import spectral_ocean_pe as sp
     g, z, c, s, _ = _spectral()
     T = 0.0 * sh_synthesis_3d(g, s.T_hat.data).real + _stratified(z)
+    T = T * (1.0 + 0.2 * jnp.cos(2.0 * g.lat)[:, None, None])
     s = s._replace(T_hat=s.T_hat.replace(data=sh_analysis_3d(g, T)),
-                   S_hat=s.S_hat.replace(data=sh_analysis_3d(g, 35.0 - 0.02 * T)))
+                   S_hat=s.S_hat.replace(data=sh_analysis_3d(g, 35.0 - 0.02 * T)),
+                   eta_hat=s.eta_hat.replace(
+                       data=s.eta_hat.data + sh_analysis(g, 5.0 + 0.0 * T[..., 0])))
     eos = make_eos_fn(c.eos, c.eos_linear)
     w = g.weights[:, None] / jnp.sum(g.weights) / g.n_lon
     depth = sh_synthesis_3d(g, s.H_bathy_hat.data[:, None]).real[..., 0]
-    h = compute_layer_thickness(0.0 * depth, depth, z)
-    height = 0.5 * h - jnp.cumsum(h, axis=-1)
+    h = compute_layer_thickness(sh_synthesis(g, s.eta_hat.data).real, depth, z)
+    rest = compute_layer_thickness(0.0 * depth, depth, z)
+    height = 0.5 * rest - jnp.cumsum(rest, axis=-1)
 
     def potential_and_heat(T_hat, S_hat):
         T, S = (sh_synthesis_3d(g, q).real for q in (T_hat, S_hat))
@@ -446,10 +476,10 @@ def test_spectral_mixing_lifts_water_with_the_columns_heat():
         return jax.jvp(potential_and_heat, (s.T_hat.data, s.S_hat.data),
                        tuple(getattr(t, x).data for x in ("T_hat", "S_hat")))[1]
 
-    lifted, warmed = (float(a - b) for a, b in zip(rate(c._replace(K_v=1e-2)), rate(c)))
+    lifted, warmed = (float(a - b) for a, b in zip(rate(c._replace(**mixing)), rate(c)))
     print("spectral mixing: heat lost / energy gained - 1 =", -warmed / lifted - 1.0)
-    assert lifted > 0.0
-    assert lifted == pytest.approx(-warmed, rel=1e-6)
+    assert abs(lifted) > 1e-10                               # W/kg m
+    assert lifted == pytest.approx(-warmed, rel=1e-6, abs=0.0)
 
 
 def _spectral():

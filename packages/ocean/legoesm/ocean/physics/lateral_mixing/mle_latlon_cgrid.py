@@ -180,12 +180,8 @@ def mle_tracer_tendency_latlon_cgrid(
     grav: float = constants.g,
     omega: float | None = None,
     return_horizontal_transport: bool = False,
-    vertical_out: list | None = None,
 ):
     """Fox-Kemper MLE bolus tracer tendency on the lat-lon C-grid (NEMO nn_mle=1).
-
-    ``vertical_out`` gets, for T then S, the content [tracer m/s] the vertical
-    part of the fluxes moves into each layer.
 
     Parameters
     ----------
@@ -470,8 +466,6 @@ def mle_tracer_tendency_latlon_cgrid(
         net_z = Fz_w[..., :-1] - Fz_w[..., 1:]        # (n_lat, n_lon, nlev)
         return net_x + net_y + net_z
 
-    if vertical_out is not None:
-        vertical_out.extend(jnp.diff(q, axis=-1) / area[:, :, jnp.newaxis] for q in (FzT, FzS))
     dT_dt = -_div(FxT, FyT, FzT) * inv_vol
     dS_dt = -_div(FxS, FyS, FzS) * inv_vol
 

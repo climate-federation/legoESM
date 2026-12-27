@@ -134,9 +134,11 @@ def test_ab2_bootstrap_is_1p6_fe():
     """Bootstrap (incr_prev None ⇒ ΔX_expl^{n-1}=0): first AB2 step is
     X^n+(1.5+ε)·ΔX_expl^n (a 1.6× forward-Euler seed).  ``implicit_vertical_mixing=
     False`` on both so the explicit increment is the full increment and the 1.6×
-    identity is exact (no implicit-once smoothing of the AB2 state)."""
-    state_ab2, model_ab2 = _channel("ab2", implicit_vertical_mixing=False)
-    state_fe, model_fe = _channel("forward_euler", implicit_vertical_mixing=False)
+    identity is exact (no implicit-once smoothing of the AB2 state).  The heat of
+    friction, one per step, is no increment: off."""
+    off = dict(implicit_vertical_mixing=False, frictional_heating=False)
+    state_ab2, model_ab2 = _channel("ab2", **off)
+    state_fe, model_fe = _channel("forward_euler", **off)
     wet = np.broadcast_to(
         (np.asarray(state_ab2.land_mask.data) > 0.5)[..., None],
         np.asarray(state_ab2.T.data).shape)

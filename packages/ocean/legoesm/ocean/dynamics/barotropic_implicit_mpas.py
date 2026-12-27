@@ -540,9 +540,10 @@ def barotropic_implicit_mpas(
     # edge message re-arms them (solver-internal matvecs already exchange
     # per iteration — audit table stage 4').
     # [stage-halo I1] the step-3 flux divergence of the eta gradient needs a
-    # refreshed gradient ring (stage audit).  grad_eta_old does not depend on
-    # the I0-refreshed fields, so it rides in the same message; the predictor
-    # keeps the unrefreshed copy.
+    # refreshed gradient ring (stage audit), and so does the predictor's centred
+    # rotation, which reads the forced velocity of the edges around.
+    # grad_eta_old does not depend on the I0-refreshed fields, so it rides in
+    # the same message.
     eta_filled_old = fill_land_cells_mpas(eta_old, mask, c1, c2,
                                           mesh.edgesOnCell, mesh.nEdgesOnCell,
                                           band_capacity=config.land_fill_band_capacity)
