@@ -242,7 +242,7 @@ def snow_albedo(
 # albedo = a + b mu + c exp(T / width): (a, b, c) for beam and diffuse light, visible
 # then near infrared; mu the sun's cosine, c the coarser grains of warmer snow.
 # Fitted to the monthly means of 47,000 points; for all light together 0.7 points rms
-# over Antarctica, 1.3 over Greenland (one value for each: 2.0 and 4.4).
+# over Antarctica, 1.3 over Greenland.
 _ICE_SHEET_ALBEDO = (((0.9870, -0.0124, -0.0358), (0.9776, 0.0, -0.0382)),
                      ((0.7613, -0.1712, -0.2031), (0.7572, 0.0, -0.1910)))
 _ICE_SHEET_WARM_WIDTH_K = 10.0
