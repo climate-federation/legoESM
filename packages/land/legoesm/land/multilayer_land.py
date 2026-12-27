@@ -55,13 +55,12 @@ from legoesm.land.snow_column import (
 from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
 from legoesm.land.soil_hydraulics import psi_from_theta
 from legoesm.land.soil_thermal import (
-    invert_soil_layer_enthalpy,
+    add_moved_water_heat,
     liquid_water_content,
     melt_snow_node_excess,
     moisture_fusion_heat_source,
     snow_node_robin_ground_flux,
     snow_skin_cap,
-    soil_layer_enthalpy,
     solve_snow_node_soil_thermal,
     solve_snow_soil_thermal,
     solve_soil_thermal,
@@ -1782,33 +1781,25 @@ def _step_multilayer_land_impl(
     if layered:
         if config.thermal.enable_freeze_thaw:
             # Soil freeze/thaw: the solve left every layer on its freezing curve at
-            # the start-of-step water.  Re-equilibrate it at the post-Richards
-            # water: enthalpy (ice at T_freeze = 0) after the solve plus the water
-            # Richards moved, booked as LIQUID AT T_freeze (rho_w*L_f per m3;
-            # meltwater from the pack arrives so; water leaving a frozen layer
-            # melts its ice there).  Pack + soil energy closes exactly (to float64
-            # roundoff in tests); the surface flux stays the one booked by the
-            # solve.  The bulk lane instead charges moisture_fusion_heat_source in
-            # its solve (water at the layer temperature): the two lanes book moving
-            # water differently.
-            # T_freeze reference
-            W_moved = (constants.rho_water * constants.L_f  # latent-ok: reference energy definition
-                       * dz * (richards_out.theta_new - theta))        # J/m2
+            # the start-of-step water; the water Richards moved, booked as liquid at
+            # T_freeze (meltwater from the pack arrives so; water leaving a frozen
+            # layer melts its ice there), adds its heat now.  Pack + soil energy
+            # closes exactly (to float64 roundoff in tests); the surface flux stays
+            # the one booked by the solve.  The bulk lane instead charges
+            # moisture_fusion_heat_source in its solve (water at the layer
+            # temperature): the two lanes book moving water differently.
             # The pack's drainage leaves it with c_liq (T - T_freeze) + L_f per
-            # kg; W_moved books the L_f of what the soil takes in.  The sensible
-            # part (nonzero only from an all-liquid layer above T_freeze) goes to
-            # the top soil layer for the share of the surface water the soil
-            # accepts; the surface runoff carries its own share away.
+            # kg; the L_f of what the soil takes in is booked with the moved water.
+            # The sensible part (nonzero only from an all-liquid layer above
+            # T_freeze) goes to the top soil layer for the share of the surface
+            # water the soil accepts; the surface runoff carries its own share away.
             snow_drain_sensible = drainage_heat_to_soil(
                 # T_freeze reference
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
-            E_target = (soil_layer_enthalpy(T_soil_new, theta, dz, config.hydraulics,
-                                            config.thermal) + W_moved)
-            E_target = E_target.at[:, 0].add(snow_drain_sensible)
-            T_soil_new = invert_soil_layer_enthalpy(
-                E_target, T_soil_new, richards_out.theta_new, dz,
-                config.hydraulics, config.thermal)
+            T_soil_new = add_moved_water_heat(
+                T_soil_new, theta, richards_out.theta_new, snow_drain_sensible, grid,
+                config.hydraulics, config.thermal, dt)
 
     # --- Soil thermal diffusion (final, with converged G) ---
     # Semi-implicit surface conductance (Robin BC): the SimpleSEB scheme returns a

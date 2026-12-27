@@ -542,6 +542,30 @@ def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt):
     return diag, coeff, rhs, k_eff
 
 
+def add_moved_water_heat(T_soil, theta_old, theta_new, heat_top, grid, hydro_config,
+                         thermal_config, dt):
+    """Soil temperature [K] after water moved ``theta_old -> theta_new`` at ``T_soil``.
+
+    The water arrives and leaves as liquid at ``T_freeze`` (``rho_w L_f`` per m3 above
+    ice at ``T_freeze``); ``heat_top`` [J/m2] enters the top layer besides.  The heat
+    this frees in a layer at fixed temperature, mostly fusion of water drawn into a
+    frozen layer, is conducted through the soil in one backward-Euler step without
+    boundary fluxes: left in the 3 mm top layer it held cold nights 2 K too warm.
+    Column enthalpy changes by exactly the water's and ``heat_top``.
+    """
+    dz = grid.dz
+    freed = (soil_layer_enthalpy(T_soil, theta_old, dz, hydro_config, thermal_config)
+             + constants.rho_water * _L_F_FREEZE * dz * (theta_new - theta_old)
+             - soil_layer_enthalpy(T_soil, theta_new, dz, hydro_config, thermal_config))
+    freed = freed.at[:, 0].add(heat_top)
+    diag, coeff, _, _ = _soil_heat_system(
+        T_soil, theta_new, grid, hydro_config, thermal_config, dt)
+    dT = thomas_solve(jnp.pad(-coeff, ((0, 0), (1, 0))), diag,
+                      jnp.pad(-coeff, ((0, 0), (0, 1))), freed / dt)
+    return _hold_delivered_heat(
+        T_soil, T_soil + dT, theta_new, grid, hydro_config, thermal_config)
+
+
 def solve_soil_thermal(
     T_soil: jnp.ndarray,
     theta: jnp.ndarray,
@@ -722,6 +746,12 @@ def solve_snow_soil_thermal(
     ``return_robin_flux`` the step-mean Robin term [W/m^2] as well: the column
     received ``G_surface`` minus it (zero without ``surface_conductance``).
     """
+    if (surface_conductance is not None and not linear and not return_robin_flux
+            and thermal_config.enable_freeze_thaw):
+        raise ValueError(
+            "solve_snow_soil_thermal: surface_conductance with freeze/thaw needs "
+            "return_robin_flux=True (or linear=True): the applied flux cannot be "
+            "rebuilt from the temperatures.")
     ns = T_snow.shape[-1]
     dt_sub = dt / n_substeps
     T_ref = T_snow[:, 0] if T_snow_top_ref is None else T_snow_top_ref
