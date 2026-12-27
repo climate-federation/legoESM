@@ -26,6 +26,7 @@ def test_each_value_lands_on_its_column_and_the_rest_keep_the_default(tmp_path):
 
 @pytest.mark.parametrize("changes, message", [
     ({"lat": LAT[PLACE] + 1.0}, "grid"), ({"lon": LON[PLACE] + 1.0}, "grid"), ({"place": np.array([1, 6, 8])}, "grid"),
+    ({"lat": np.array([-45.0, np.nan, -45.0])}, "grid"), ({"lon": np.array([90.0, np.nan, 270.0])}, "grid"),
     ({"place": np.array([1, 1, 3]), "lat": LAT[[1, 1, 3]], "lon": LON[[1, 1, 3]]}, "grid"),
     ({"LCMA": np.array([30.0, 60.0, 151.0])}, "LCMA"), ({"LCMA": np.array([30.0, np.nan, 90.0])}, "LCMA"), ({"LCMA": np.array([30.0])}, "LCMA"),
     ({"K_CO2": np.full(3, 400.0)}, "K_CO2"), ({"LCMA": None, "leaf_lifespan": None}, "expected fields")])

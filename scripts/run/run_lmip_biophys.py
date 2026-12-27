@@ -829,12 +829,17 @@ def run(args) -> int:
         return 2
 
     config, _params_nominal, gsd, _glacier_alb, _pft_root = build_land_model(args, grid)
+    carbon_parameters = "default"
     if args.carbon_parameters:
         from legoesm.land.carbon.global_init import with_fitted_parameters
+        from legoesm.land.restart import file_md5
         config = config._replace(carbon=with_fitted_parameters(
             config.carbon, args.carbon_parameters, np.rad2deg(np.asarray(lat_rad, dtype=np.float64)),
             np.rad2deg(np.asarray(lon_rad, dtype=np.float64))))
-        print(f"carbon parameters per place from {args.carbon_parameters}")
+        # a fit rewrites its file after every update: the path alone does not say which values ran
+        carbon_parameters = f"{args.carbon_parameters} md5 {file_md5(args.carbon_parameters)}"
+        fitted = [k for k in config.carbon._fields if getattr(getattr(config.carbon, k), "ndim", 0)]
+        print(f"carbon parameters per place: {', '.join(fitted)} from {carbon_parameters}")
     is_multilayer = args.land_mode == "multilayer"
     step_fn = step_multilayer_land_with_diagnostics if is_multilayer else step_land
 
@@ -1371,7 +1376,7 @@ def run(args) -> int:
                 "forcing": forcing_desc,
                 "dt": dt, "start_doy": args.start_doy,
                 "grid_type": args.grid_type, "surface_scheme": args.surface_scheme,
-                "carbon": config.carbon.scheme, "carbon_parameters": args.carbon_parameters or "default",
+                "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
                 "n_devices": n_devices,
                 "tape_name": tape.name, "tape_freq": tape.freq, "tape_average": tape.average,
                 "time_units": "days since year_start Jan 1 (noleap)",

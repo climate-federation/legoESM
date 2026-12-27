@@ -1401,8 +1401,8 @@ def with_fitted_parameters(config, path, lat_deg, lon_deg):
         entries = {k: z[k] for k in z.files if not k.startswith("initial_") and k not in ("update", "identity")}
     place, lat, lon = (entries.pop(k) for k in ("place", "lat", "lon"))
     if (not place.size or len(np.unique(place)) != place.size or place.min() < 0 or place.max() >= lat_deg.size
-            or np.abs(lat - lat_deg[place]).max() > _COORD_MATCH_ATOL_DEG
-            or np.abs((lon - lon_deg[place] + 180.0) % 360.0 - 180.0).max() > _COORD_MATCH_ATOL_DEG):
+            or not np.abs(lat - lat_deg[place]).max() <= _COORD_MATCH_ATOL_DEG            # "not <=" refuses NaN too
+            or not np.abs((lon - lon_deg[place] + 180.0) % 360.0 - 180.0).max() <= _COORD_MATCH_ATOL_DEG):
         raise ValueError(f"{path}: the fitted places are not columns of this run's grid")
     if not entries or set(entries) - set(PER_COLUMN_FIELDS):
         raise ValueError(f"{path}: expected fields of PER_COLUMN_FIELDS, got {sorted(entries)}")

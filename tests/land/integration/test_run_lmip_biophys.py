@@ -789,7 +789,7 @@ def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
             "output.tapes=[{name: step, freq: step, average: inst, vars: [LAI, GPP]}]", *extra]), tmp_path / name)
         with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
             lai[name], lat, lon = ds["LAI"].values, ds["lat"].values, ds["lon"].values
-            assert ds.attrs["carbon_parameters"] == ("default" if name == "default" else str(tmp_path / "fit.npz"))
+            assert ds.attrs["carbon_parameters"].split(" md5 ")[0] == ("default" if name == "default" else str(tmp_path / "fit.npz"))
         if name == "default":
             lat, lon = (v.ravel() for v in np.meshgrid(lat, lon, indexing="ij"))
             place = np.flatnonzero(np.nan_to_num(lai[name][0].ravel()) > 0)[[2, 9]]
