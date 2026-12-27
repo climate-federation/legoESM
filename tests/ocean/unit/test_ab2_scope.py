@@ -318,56 +318,20 @@ def test_scopes_agree_on_pure_dissipation_at_rest():
     assert dT_lat > bound, f"lateral diffusion inert: dT={dT_lat}"
 
 
-class _NonFiniteState(Exception):
-    pass
+@pytest.mark.parametrize("options", [
+    {}, dict(barotropic_coriolis="een_metric", coriolis_time_scheme="forward_backward")],
+    ids=["defaults", "een_metric"])
+def test_active_front_channel_stays_bounded(options):
+    """An active thermal front across the equator, started at rest: finite every
+    step for 1000 steps, peak |u| below 1.0 m/s (measured 0.54, EEN 0.55).
 
-
-@pytest.mark.xfail(
-    strict=True, raises=_NonFiniteState,
-    reason="KNOWN DEFECT of the DEFAULT Coriolis operators on this coarse "
-           "grid (22.5 deg rows, dt 1800 s): an ACTIVE thermal front in this "
-           "channel, started at rest, reaches max|u| 74 "
-           "m/s at step 500 and NaN by 600.  In the linear-EOS copy (where the "
-           "energy budget is exact) the potential energy does not fall -- the "
-           "kinetic energy (1e23 J) is created, not converted "
-           "(probes scripts/tmp/latlon_front_energy.py and "
-           "latlon_front_work.py at commit 36a31c52ab, branch "
-           "diag/latlon-front-blowup; logs with SHA stamps in "
-           "enso_logs/llblow on Ginsburg); all ablations below are linear-EOS.  The explicit baroclinic tendencies "
-           "do negative work; with omega = 0 there is no runaway.  Still "
-           "blows up with forward Euler, half dt, eta damping off, 30 "
-           "barotropic substeps, implicit_cn, trapezoidal Coriolis time "
-           "schemes, or either energy-conserving Coriolis option alone.  "
-           "With BOTH, this Wright-EOS config peaked at 0.57 m/s over 1000 "
-           "steps (measured; the test below asserts < 1.0 m/s).  Which stage "
-           "injects the energy (rotation sub-step or barotropic Coriolis) is "
-           "inferred from the ablations, not budgeted term by term.")
-def test_active_front_channel_stays_finite():
-    state, model = _channel(outer_integrator="ab2", ab2_scope="total",
-                            bottom_drag_r=0.0)
-    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
-                           v=state.v.replace(data=jnp.zeros_like(state.v.data)))
-    s = state
-    for step in range(1, 1001):
-        s = model.step(s, _DT)
-        if step % 50 == 0:
-            for name in ("u", "v", "T", "S", "eta"):
-                if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
-                    raise _NonFiniteState(name, step)
-
-
-def test_active_front_channel_bounded_with_energy_conserving_coriolis():
-    """The xfail above with both energy-conserving Coriolis operators
-    (coriolis_baroclinic_operator="energy_conserving" + barotropic_coriolis=
-    "een_metric"; default explicit_substep solver and forward_backward time
-    scheme): finite every step for 1000 steps, peak |u| below 1.0 m/s
-    (measured 0.57; the baroclinic fix alone reached 2.25 m/s by step 700)."""
+    With the four-point Coriolis averages, the defaults until 2026-12-27, it
+    reached 74 m/s at step 500 and NaN by 600: the kinetic energy (1e23 J) was
+    created, not converted (probes scripts/tmp/latlon_front_energy.py and
+    latlon_front_work.py at commit 36a31c52ab, branch diag/latlon-front-blowup)."""
     state, model = _channel(outer_integrator="ab2", ab2_scope="total",
                             bottom_drag_r=0.0,
-                            coriolis_baroclinic_operator="energy_conserving",
-                            barotropic_coriolis="een_metric",
-                            barotropic_solver="explicit_substep",
-                            coriolis_time_scheme="forward_backward")
+                            barotropic_solver="explicit_substep", **options)
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
                            v=state.v.replace(data=jnp.zeros_like(state.v.data)))
     s = state

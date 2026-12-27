@@ -6948,12 +6948,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "slip, 2 no slip; ORCA1 = 2). Default (None) preserves "
                         "the config.")
     p.add_argument("--barotropic-coriolis", type=str, default=None,
-                   choices=["avg", "een", "een_metric"],
-                   help="Coriolis discretization inside the barotropic "
-                        "substep loop. NEMO ORCA1 runs ln_dynvor_een; ours "
-                        "supports een/een_metric but had no flag at all. "
-                        "'avg' is the legacy 4-point average. Default (None) "
-                        "preserves the config.")
+                   choices=["energy_conserving", "avg", "een", "een_metric"],
+                   help="Coriolis discretization of the barotropic solver. "
+                        "'energy_conserving' (config default) is the depth-summed "
+                        "pair form of --coriolis-baroclinic-operator; NEMO ORCA1 "
+                        "runs ln_dynvor_een (een/een_metric, explicit substeps "
+                        "only); 'avg' is the former 4-point average, which does "
+                        "net work. Default (None) preserves the config.")
     p.add_argument("--A-h", type=float, default=None, help="Override Laplacian viscosity [m2/s].")
     p.add_argument("--tracer-advection", type=str, default=None,
                    help="Override the tracer advection scheme (e.g. ppm_fct "
@@ -7115,10 +7116,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(Matsuno-split) Coriolis rotation. 'energy_conserving' is the "
                         "CROCO cell-centre pair form, whose spatial operator is energy "
                         "neutral to round-off (the forward-backward time update can "
-                        "still change energy). It does not support the tripolar fold "
-                        "and raises when the rotation first runs on --grid tripole, so "
-                        "it is lat-lon only in practice. 'four_point' is the 4-point "
-                        "face average. Default (None) keeps the config.")
+                        "still change energy); the config default. 'four_point' is the "
+                        "former 4-point face average, which does net work. Default "
+                        "(None) keeps the config.")
     p.add_argument("--coriolis-energy-conserving",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="Tripole and lat-lon grids: energy-conserving (shared vertex f) "

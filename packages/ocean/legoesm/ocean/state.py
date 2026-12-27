@@ -1259,8 +1259,12 @@ class BarotropicConfig(NamedTuple):
     bebt: float = 0.2               # Semi-implicit barotropic PGF [0,1]. 0=forward-backward, 0.2=MOM6 default.
     maxvel_barotropic: float = 0.0  # Velocity clipping [m/s]. 0=disabled. MOM6 uses 6.0.
     barotropic_time_filter: str = "cosine"  # "box", "cosine", "power_law" (SM2005 extended window), "nemo_boxcar_centred"/"nemo_boxcar_ab3" (centred nn_bt_flt=2), "nemo_boxcar1_ab3" (forward nn_bt_flt=1), or "nemo_ab3am4" (nn_bt_flt=3)
-    # In-substep barotropic Coriolis discretization (node 16, DINO deep-eq jet).
-    # "avg" (DEFAULT, bit-identical legacy): plain 4-point V->u / U->v average,
+    # Barotropic Coriolis discretization (node 16, DINO deep-eq jet), of the
+    # explicit substep, implicit_cn and rigid_lid solvers.
+    # "energy_conserving" (DEFAULT since 2026-12-27): the depth-summed pairs of
+    #   coriolis_baroclinic_operator="energy_conserving"; no net work.
+    # "avg" (the former default): plain 4-point V->u / U->v average with f at
+    #   the face,
     #   which ANNIHILATES the 2dx zonal checkerboard (the C-grid barotropic
     #   Coriolis rotational null mode) -> spurious deep-equatorial jet.
     # "een": NEMO dyn_spg_ts::dyn_cor_2D enstrophy-conserving EEN (ln_dynvor_een)
@@ -1278,7 +1282,7 @@ class BarotropicConfig(NamedTuple):
     #   runaway (a free-surface mode via the barotropic PGF/continuity coupling,
     #   not the Coriolis V->u averaging) -- it is a fidelity refinement, not that
     #   fix.
-    barotropic_coriolis: str = "avg"
+    barotropic_coriolis: str = "energy_conserving"
     # C-grid face depth used by the substep continuity flux AND the drag/update
     # depth (dynspg_ts.F90:568-592 zhup2_e/zhvp2_e; :658-666,771-778 zsshu_a/
     # hu_e — same spatial rule, different ssh time-level).  "min_rule" (DEFAULT,
@@ -3663,15 +3667,17 @@ class LatLonCGridOceanConfig(NamedTuple):
     #   Steady balance L u = -T is exact in both directions.
     coriolis_time_scheme: str = "trapezoidal_step"
     # Spatial operator of that rotation.
-    # "four_point" (default, bit-identical): f at the face times the 4-point
-    #   average of the other component.  Not exactly energy neutral on the
+    # "four_point" (the default until 2026-12-27): f at the face times the
+    #   4-point average of the other component.  Not energy neutral on the
     #   sphere or at partial cells (f_u differs from f_v, face areas and
-    #   thicknesses differ): the residual rate does not vanish as dt -> 0.
-    # "energy_conserving": the cell-centre pair form of CROCO's rhs3d.F
-    #   (_coriolis_pair_operator), equal and opposite coefficients for every
+    #   thicknesses differ): the residual rate does not vanish as dt -> 0, and
+    #   a density front across the equator runs away (2 m/s after 3 days, NaN
+    #   after 12, having released 1 % of the kinetic energy it gained).
+    # "energy_conserving" (default): the cell-centre pair form of CROCO's
+    #   rhs3d.F (coriolis_pair_coefficients), equal and opposite coefficients for every
     #   u face / v face pair, energy neutral to round-off for any flow; with
     #   coriolis_time_scheme="trapezoidal" the whole rotation is.
-    coriolis_baroclinic_operator: str = "four_point"
+    coriolis_baroclinic_operator: str = "energy_conserving"
     # RULE 5 smoothing width (dimensionless) of the open-boundary radiation
     # switches (inflow/outflow, upstream pick, cy clip, rx cap; see
     # open_boundary_latlon._orlanski).  0 = CROCO/MOM6's hard switches.

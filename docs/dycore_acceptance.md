@@ -985,6 +985,19 @@ diagnostics; see "Known debt"):
     slope), and its
     free-surface damping and hyperdiffusion moved water without its heat
     (1 W/m2; now 5e-14 of the content).
+- The lat-lon ocean's Coriolis force did net work, FIXED 2026-12-27. The 3-D
+  rotation and the barotropic solvers averaged the other component to four points
+  and multiplied by f at the face; for random flow that is 1.5 % of the work it
+  exchanges, and at the equator the zonal flow was driven with no reaction. A
+  resting ocean with an 8 K front across the equator gained 100 times the energy
+  it released, independent of the time step (3.9 m/s after 4 days, NaN after 12).
+  Both now use equal and opposite pairs (`coriolis_baroclinic_operator` and
+  `barotropic_coriolis` = `energy_conserving`, the defaults; work 1e-17, also
+  across the tripolar fold and latitude bands): bounded at 0.54 m/s for 20 days.
+  What is left is a loss of 6 % of the kinetic energy in 4 days at 1.4 m/s
+  (0.6 % at a tenth of that front): the upwind vertical momentum transport. The
+  lat-lon and MPAS oceans do not return dissipated kinetic energy as heat; the
+  cube does.
 - KNOWN, open: the cube ocean's `harmonic` and `gm_redi` LATERAL MIXING
   schemes diffuse across the coast (0.1-0.7 W/m2 global mean on a synthetic
   C8 state).  They are parameterizations outside the core; the core's own

@@ -80,6 +80,10 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     north_fold_mask,
     apply_north_fold,
     compute_vertex_mask,
+    CoriolisPairCoefficients,
+    coriolis_pair_coefficients,
+    coriolis_pair_u,
+    coriolis_pair_v,
     divergence_cgrid,
     fold_vface_row,
     gradient_x_cgrid,
@@ -917,6 +921,10 @@ def _min_rule_face_depths(H_total, mask, grid, _nfold_mask):
         )
         H_v = apply_north_fold(H_v, north, grid, north_mask=_nfold_mask)
     return H_u, H_v
+
+
+BAROTROPIC_CORIOLIS_SCHEMES = (
+    "energy_conserving", "avg", "ene", "ene_metric", "een", "een_metric")
 
 
 def _substep_stencil_reach(config: LatLonCGridOceanConfig) -> int:
@@ -1761,7 +1769,7 @@ def _run_substep_loop(
     linear_free_surface=False,
     ab3_za=None, ab3_zb=None, ab3_hist=None,
     ab3_raw_hist=None,
-    een_pre=None,
+    een_pre=None, pair_pre=None,
     drag_r_u=None, drag_r_v=None, drag_r_t=None,
     drag_coeff_u=None, drag_coeff_v=None, drag_coeff_t=None,
     tide_basis=None, tide_cos=None, tide_sin=None,
@@ -2214,10 +2222,11 @@ def _run_substep_loop(
                        else een_barotropic_coriolis)
             _cor_u_een, _cor_v_een = _cor_fn(
                 _U_cor_src_cur, _V_cor_src, een_pre)
-        V_west = jnp.roll(_V_cor_src, 1, axis=1)
-        V_at_u = 0.25 * (_V_cor_src[:-1] + _V_cor_src[1:]
-                         + V_west[:-1] + V_west[1:])
-        V_at_u = jnp.concatenate([V_at_u, V_at_u[:, 0:1]], axis=1)
+        if pair_pre is None:
+            V_west = jnp.roll(_V_cor_src, 1, axis=1)
+            V_at_u = 0.25 * (_V_cor_src[:-1] + _V_cor_src[1:]
+                             + V_west[:-1] + V_west[1:])
+            V_at_u = jnp.concatenate([V_at_u, V_at_u[:, 0:1]], axis=1)
 
         # Forward-backward Coriolis (Matsuno) + PGF + slow forcing.  The
         # in-substep Coriolis is gated off when the planetary f×u already
@@ -2227,6 +2236,8 @@ def _run_substep_loop(
             _cor_u = 0.0
         elif een_pre is not None:
             _cor_u = _cor_u_een
+        elif pair_pre is not None:
+            _cor_u = coriolis_pair_u(pair_pre, _V_cor_src)
         else:
             _cor_u = f_u * V_at_u
         if nemo_substep_coriolis_override is not None:
@@ -2305,13 +2316,16 @@ def _run_substep_loop(
         # one cell pad per substep replaces one face pad per substep
         # (same collective count on every rank).
         _U_cor_src = U_mid if ab3_za is not None else U_bar_new
-        U_new_at_v = interp_u_to_vface_4pt(_U_cor_src, grid)
+        if pair_pre is None:
+            U_new_at_v = interp_u_to_vface_4pt(_U_cor_src, grid)
         if not add_barotropic_coriolis:
             _cor_v = 0.0
         elif een_pre is not None:
             # EEN cor_v computed above from the SAME-time-level U (not the
             # backward U_bar_new) — the energy-conserving pairing.
             _cor_v = _cor_v_een
+        elif pair_pre is not None:
+            _cor_v = coriolis_pair_v(pair_pre, _U_cor_src, grid)
         else:
             _cor_v = -f_v * U_new_at_v
         if nemo_substep_coriolis_override is not None:
@@ -3313,16 +3327,21 @@ def barotropic_substeps_latlon_cgrid(
     # prefers stored grid.f_u/f_v, fold-safe).
     f_u, f_v = coriolis_at_faces(grid, eta.dtype)
 
-    # In-substep barotropic Coriolis discretization (node 16).  "avg" (default)
-    # = 4-pt average (legacy, bit-identical); "een" = NEMO enstrophy-conserving
+    # In-substep barotropic Coriolis discretization (node 16).  "energy_conserving"
+    # (default) = the pairs of the 3-D rotation, depth-summed; "avg" = 4-pt
+    # average with f at the face; "een" = NEMO enstrophy-conserving
     # EEN (kills the 2Δx checkerboard null mode / deep-eq jet).  Validated at
     # fn entry on the static config value (dispatch hardening).
-    _bt_cor = getattr(config.barotropic, "barotropic_coriolis", "avg")
-    if _bt_cor not in ("avg", "ene", "ene_metric", "een", "een_metric"):
+    _bt_cor = config.barotropic.barotropic_coriolis
+    if _bt_cor not in BAROTROPIC_CORIOLIS_SCHEMES:
         raise ValueError(
             "unknown barotropic_coriolis scheme "
-            f"{_bt_cor!r}: must be one of ('avg', 'ene', 'ene_metric', "
-            "'een', 'een_metric').")
+            f"{_bt_cor!r}: must be one of {BAROTROPIC_CORIOLIS_SCHEMES}.")
+    _pair_pre = None
+    if _bt_cor == "energy_conserving" and add_barotropic_coriolis:
+        _pair_pre = coriolis_pair_coefficients(
+            grid, min_cell_to_uface(h_k) * u_mask[..., None],
+            min_cell_to_vface(h_k, grid) * v_mask[..., None], eta.dtype, depth_sum=True)
     # EEN coefficient seed level (#1226 zero-deviation item 4).  NEMO freezes
     # the dyn_cor_2D coefficients over the substep window at Kmm=NOW
     # (dyn_cor_2D_init(Kmm), dynspg_ts.F90:355 + :1349-1379 — every e3u/e3v/
@@ -3646,7 +3665,7 @@ def barotropic_substeps_latlon_cgrid(
         ab3_za=_ab3_za, ab3_zb=_ab3_zb, ab3_hist=_ab3_hist,
         ab3_raw_hist=_nemo_raw_history_test_override,
         tide_basis=_tide_basis, tide_cos=_tide_cos, tide_sin=_tide_sin,
-        een_pre=_een_pre,
+        een_pre=_een_pre, pair_pre=_pair_pre,
         drag_r_u=_drag_r_u, drag_r_v=_drag_r_v, drag_r_t=_drag_r_t,
         drag_coeff_u=_drag_coeff_u, drag_coeff_v=_drag_coeff_v,
         drag_coeff_t=_drag_coeff_t,
@@ -3891,12 +3910,13 @@ def barotropic_substeps_wide_halo_latlon_cgrid(
             "LatLonCGridGeometry (the model's ensure_geometry output); got "
             f"{type(grid).__name__}."
         )
-    if getattr(config.barotropic, "barotropic_coriolis", "avg") in (
-            "een", "een_metric"):
+    _bt_cor = config.barotropic.barotropic_coriolis
+    if _bt_cor not in ("avg", "energy_conserving"):
         raise NotImplementedError(
-            "barotropic_coriolis='een'/'een_metric' is not wired into the "
-            "wide-halo barotropic path (the EEN precompute would need the "
-            "extended band); use the standard split-explicit path or 'avg'.")
+            f"barotropic_coriolis={_bt_cor!r} is not wired into the "
+            "wide-halo barotropic path (the ENE/EEN precompute would need the "
+            "extended band); use the standard split-explicit path, "
+            "'energy_conserving' or 'avg'.")
     if getattr(config, "barotropic_drag_substep", False):
         raise NotImplementedError(
             "barotropic_drag_substep=True is not wired into the wide-halo "
@@ -4089,6 +4109,14 @@ def barotropic_substeps_wide_halo_latlon_cgrid(
         coeffs_ext = _dissipation_coeffs(
             config, grid_ext, area_ext, dt_s, eta.dtype, mask_ext)
 
+    _pair_ext = None
+    if _bt_cor == "energy_conserving" and add_barotropic_coriolis:
+        _pair = coriolis_pair_coefficients(
+            grid, min_cell_to_uface(h_k) * u_mask[..., None],
+            min_cell_to_vface(h_k, grid) * v_mask[..., None], eta.dtype, depth_sum=True)
+        _pair_ext = CoriolisPairCoefficients(
+            *widen_band_cell_fields(_pair[:5], W), *widen_band_vface_fields(_pair[5:], W))
+
     # --- Chunked substep loop ----------------------------------------------
     eta_c, U_c, V_c = eta, U_bar, V_bar
     _literal_transport = _transport_divisor is not None
@@ -4144,7 +4172,7 @@ def barotropic_substeps_wide_halo_latlon_cgrid(
                 linear_free_surface=getattr(
                     z_coord, "linear_free_surface", False),
                 tide_basis=_tide_basis, tide_cos=tcos, tide_sin=tsin,
-                transport_sum_init=_transport_sum_init,
+                transport_sum_init=_transport_sum_init, pair_pre=_pair_ext,
             )
         (eta_ext_f, U_ext_f, V_ext_f,
          Hu_k, Hv_k, eta_sum_k, U_sum_k, V_sum_k) = finals

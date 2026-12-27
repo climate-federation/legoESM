@@ -72,6 +72,9 @@ from legoesm.ocean.vertical import OceanZStarCoordinate, compute_layer_thickness
 from legoesm.ocean.state import LatLonCGridOceanState, LatLonCGridOceanConfig
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     coriolis_cgrid_energy_conserving,
+    coriolis_pair_coefficients,
+    coriolis_pair_u,
+    coriolis_pair_v,
     fold_is_local,
     north_fold_mask,
     apply_north_fold,
@@ -80,6 +83,8 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     gradient_x_cgrid,
     gradient_y_cgrid,
     is_tripolar,
+    min_cell_to_uface,
+    min_cell_to_vface,
     reads_stored_vface_metric,
     pad_ns_zero,
     vface_zonal_cos_lat,
@@ -1600,6 +1605,16 @@ def barotropic_implicit_latlon_cgrid(
         V_pred = (
             V_old + dt_t * (-g * grad_y_eta_old + cor_v.astype(eta_dtype) + F_slow_v)
         ) * v_mask
+    elif (config.barotropic.barotropic_coriolis == "energy_conserving"
+          and config.coriolis_scheme != "explicit_ab2"):
+        # The same pairs as the 3-D rotation, forward-backward.
+        pair = coriolis_pair_coefficients(
+            grid, min_cell_to_uface(h_k_old) * u_mask[..., None],
+            min_cell_to_vface(h_k_old, grid) * v_mask[..., None], eta_dtype, depth_sum=True)
+        U_pred = (U_old + dt_t * (
+            -g * grad_x_eta_old + coriolis_pair_u(pair, V_old) + F_slow_u)) * u_mask
+        V_pred = (V_old + dt_t * (
+            -g * grad_y_eta_old + coriolis_pair_v(pair, U_pred, grid) + F_slow_v)) * v_mask
     else:
         # Forward-backward face-f Coriolis on the barotropic mode — UNLESS
         # coriolis_scheme="explicit_ab2", where the planetary Coriolis already

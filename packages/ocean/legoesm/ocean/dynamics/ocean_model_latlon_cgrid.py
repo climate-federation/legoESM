@@ -82,6 +82,9 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     divergence_cgrid,
     interp_cell_to_uface,
     interp_cell_to_vface,
+    coriolis_pair_coefficients,
+    coriolis_pair_u,
+    coriolis_pair_v,
     interp_u_to_vface_4pt,
     is_tripolar,
     min_cell_to_uface,
@@ -3156,61 +3159,6 @@ def _nemo_ws_rk3_tracer_pair_step(
     return out_a, out_b
 
 
-def _coriolis_pair_operator(grid, h_u, h_v, dtype):
-    """Energy-conserving C-grid Coriolis operator (coriolis_baroclinic_operator
-    = "energy_conserving"): returns cor_u(v), cor_v(u).
-
-    The force is assembled at cell centres, as CROCO's rhs3d.F (UV_COR: the
-    flux Hz f/(mn) times the velocity averaged to the rho point, half to each
-    adjacent face), so every u face / v face pair of a cell exchanges energy
-    with equal and opposite coefficients K = 1/4 f_T A_T min(h_a, h_b):
-
-        w_u cor_u =  sum over the two cells of the face and their v faces of K v
-        w_v cor_v = -sum over the two cells of the face and their u faces of K u
-
-    with w = h A the kinetic energy weight of each face (min-rule h, masked).
-    sum w_u u cor_u(v) + sum w_v v cor_v(u) = 0 for any (u, v), pair by pair.
-    In a uniform interior this is f times the four point average.  The pair
-    thickness is the thinner face (the corner min rule of MITgcm's hFacZ), so
-    a dry face couples to nothing.  Not for a tripolar fold.
-    """
-    if getattr(getattr(grid, "fold", None), "is_active", False):
-        raise ValueError(
-            'coriolis_baroclinic_operator="energy_conserving" does not '
-            "support a tripolar fold")
-    refuse_split_latitude('coriolis_baroclinic_operator="energy_conserving"')
-    f_T = jnp.asarray(grid.f_T, dtype)
-    A_T = jnp.asarray(grid.area_T, dtype)
-    w_u = h_u * (jnp.asarray(grid.dx_u, dtype) * jnp.asarray(grid.dy_u, dtype))[..., None]
-    w_v = h_v * (jnp.asarray(grid.dx_v, dtype) * jnp.asarray(grid.dy_v, dtype))[..., None]
-    hw, he = h_u[:, :-1], h_u[:, 1:]
-    hs, hn = h_v[:-1], h_v[1:]
-    c = 0.25 * (f_T * A_T)[..., jnp.newaxis]
-    k_ws, k_wn = c * jnp.minimum(hw, hs), c * jnp.minimum(hw, hn)
-    k_es, k_en = c * jnp.minimum(he, hs), c * jnp.minimum(he, hn)
-    inv_u = jnp.where(w_u > 0, 1.0 / jnp.where(w_u > 0, w_u, 1.0), 0.0)
-    inv_v = jnp.where(w_v > 0, 1.0 / jnp.where(w_v > 0, w_v, 1.0), 0.0)
-
-    def cor_u(v):
-        vs, vn = v[:-1], v[1:]
-        f_west = k_ws * vs + k_wn * vn        # to the west face of each cell
-        f_east = k_es * vs + k_en * vn        # to the east face
-        g = f_west + jnp.roll(f_east, 1, axis=1)   # face i: cell i and cell i-1
-        g = jnp.concatenate([g, g[:, 0:1]], axis=1)  # periodic duplicate face
-        return g * inv_u
-
-    def cor_v(u):
-        uw, ue = u[:, :-1], u[:, 1:]
-        f_south = -(k_ws * uw + k_es * ue)    # to the south face of each cell
-        f_north = -(k_wn * uw + k_en * ue)    # to the north face
-        z = jnp.zeros_like(f_south[:1])
-        g = (jnp.concatenate([z, f_north], axis=0)
-             + jnp.concatenate([f_south, z], axis=0))
-        return g * inv_v
-
-    return cor_u, cor_v
-
-
 # Fixed-point passes of the trapezoidal Coriolis rotation (coriolis_time_scheme
 # = "trapezoidal"): the error falls by about |f| dt / 2 per pass, so 12 passes
 # leave about 1e-15 of the increment at |f| dt = 0.13 (30N, dt = 1800 s), the
@@ -3336,14 +3284,14 @@ def _forward_backward_coriolis_3d(
     # (from u'), so that u' + du(v') and v' - dv(u') are the updates.
     if getattr(config, "coriolis_baroclinic_operator",
                "four_point") == "energy_conserving":
-        cor_u, cor_v = _coriolis_pair_operator(grid, h_u * u_mask_3d,
-                                               h_v * v_mask_3d, u.dtype)
+        pre = coriolis_pair_coefficients(
+            grid, h_u * u_mask_3d, h_v * v_mask_3d, u.dtype)
 
         def du(vp):
-            return dt * cor_u(vp)
+            return dt * coriolis_pair_u(pre, vp)
 
         def dv(up):
-            return -dt * cor_v(up)
+            return -dt * coriolis_pair_v(pre, up, grid)
     else:
         def du(vp):
             # Average v' to u-points (Sadourny 4-point average)
