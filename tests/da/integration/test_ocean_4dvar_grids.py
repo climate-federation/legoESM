@@ -48,8 +48,8 @@ _EPS = (1e-2, 1e-3, 1e-4, 1e-5, 1e-6)
 _FD_TOL = 1e-6
 
 
-def _make_model(name, z):
-    """(model, background carry, control fields) per grid.
+def _make_model(name, z, land_lat=90.0):
+    """(model, background carry, control fields) per grid; cells poleward of ``land_lat`` are land.
 
     ``latlon`` / ``tripole``: the lat-lon C-grid model on a regular lat-lon mesh, or
     on the same mesh with an active tripolar north fold (``create_synthetic_tripole``);
@@ -71,7 +71,7 @@ def _make_model(name, z):
             n_barotropic_substeps=2, differentiable_barotropic=True,
         )
         model = LatLonCGridOceanModel(grid, z, config)
-        init = rest_state_latlon_cgrid_ocean(grid, z, land_lat_threshold=90.0, H_max=500.0)
+        init = rest_state_latlon_cgrid_ocean(grid, z, land_lat_threshold=land_lat, H_max=500.0)
         model.prime_step_caches(init)
         return model, model.seed_scan_carry(init, _DT), ("u", "v", "T", "S", "eta")
     if name == "mpas":
@@ -82,7 +82,7 @@ def _make_model(name, z):
 
         mesh = create_voronoi_mesh(subdivision_level=2)
         model = MPASOceanModel(mesh, z, MPASOceanConfig())
-        init = rest_state_mpas_ocean(mesh, z, H_max=500.0, land_lat_threshold=90.0)
+        init = rest_state_mpas_ocean(mesh, z, H_max=500.0, land_lat_threshold=land_lat)
         return model, model.seed_tke(init), ("u", "T", "S", "eta")
     raise ValueError(f"unknown grid {name!r}")
 
@@ -99,7 +99,9 @@ def ocean(request):
     set_policy(PrecisionPolicy.fp64())
     try:
         z = create_ocean_z_star(3, H_max=500.0)
-        model, background, fields = _make_model(request.param, z)
+        grid, land, _ = request.param.partition("+land")
+        # "+land": polar caps poleward of 60 degrees are land (the default is all ocean).
+        model, background, fields = _make_model(grid, z, 60.0 if land else 90.0)
         spec = build_control_spec(background, fields=fields)
         assert {e.field_name for e in spec.entries} == set(fields)
         sigma = jnp.concatenate([
@@ -111,7 +113,7 @@ def ocean(request):
             jnp.full(e.size, e.field_name in _OBSERVED) for e in spec.entries])
         x_t = x_b + jnp.where(observed, sigma, 0.0) * jax.random.normal(
             jax.random.PRNGKey(2665), x_b.shape, jnp.float64)
-        yield dict(grid=request.param, z=z, model=model, background=background, spec=spec,
+        yield dict(grid=grid, z=z, model=model, background=background, spec=spec,
                    B=DiagonalB(sigma=sigma), sigma=sigma, x_b=x_b, x_t=x_t)
     finally:
         set_policy(policy_before)
@@ -428,3 +430,57 @@ def test_weak_constraint_budget_closes_with_injection_as_source(ocean):
     assert np.all(np.abs(residual) <= tol), residual
     # Leaving the correction term out: the same closure check fails for every quantity.
     assert np.all(np.abs(without) > tol), without
+
+
+def _wet_control(o):
+    """1 where a control entry is an ocean cell or an open face, 0 on land and closed faces."""
+    import numpy as np
+
+    b = o["background"]
+    cell = np.asarray(b.land_mask.data)
+    if o["grid"] == "mpas":
+        c1, c2 = (np.asarray(c) for c in o["model"].mesh.cellsOnEdge)
+        face = {"u": np.where((c1 >= 0) & (c2 >= 0), cell[c1] * cell[c2], 0.0)}
+    else:
+        face = {"u": np.asarray(b.u_mask.data), "v": np.asarray(b.v_mask.data)}
+    parts = []
+    for e in o["spec"].entries:
+        m = face.get(e.field_name, cell)
+        parts.append(np.broadcast_to(m.reshape(m.shape + (1,) * (len(e.shape) - m.ndim)), e.shape).ravel())
+    return jnp.asarray(np.concatenate(parts))
+
+
+@pytest.mark.parametrize("ocean", ["latlon+land", "tripole+land", "mpas+land"], indirect=True)
+def test_increments_on_land_never_reach_the_ocean(ocean):
+    """The control vector covers land cells and closed faces too.  Increments there must not change
+    any ocean value, get a zero gradient, and leave the budget closed (0.5 h windows, K = 2)."""
+    import numpy as np
+
+    o, n, K = ocean, 6, 2
+    wet = _wet_control(o)
+    assert 0 < int(wet.sum()) < wet.size
+    noise = o["sigma"] * jax.random.normal(jax.random.PRNGKey(5), (K, wet.size), jnp.float64)
+    inv = _inventory_fn(o)
+
+    def run(amp_dry):
+        amp = jnp.where(wet > 0, 1.0, amp_dry)
+        x = jnp.concatenate([o["x_b"] + amp * noise[0], amp * noise[1]])
+        inj, end = model_error_injections(o["model"], x, o["spec"], o["background"], _DT, K * n, K, inv)
+        start = control_to_state(x[:wet.size], o["spec"], o["background"])
+        return np.asarray(state_to_control(end, o["spec"])), inj.sum(0), np.asarray(inv(start)), np.asarray(inv(end))
+
+    (x_dry, inj, s0, s1), (x_ref, *_) = run(1.0), run(0.0)
+    w = np.asarray(wet) > 0
+    np.testing.assert_array_equal(x_dry[w], x_ref[w])
+    residual = s1 - s0 - inj
+    print(f"{o['grid']} land budget residual {residual} injected {inj}")
+    assert np.all(np.abs(residual) <= _BUDGET_RTOL * np.abs(s0)), residual
+
+    def out(x):
+        s = jax.lax.scan(lambda c, _: (o["model"].step(c, _DT), None),
+                         control_to_state(x, o["spec"], o["background"]), None, length=n)[0]
+        return jnp.vdot(noise[1] / o["sigma"] * wet, state_to_control(s, o["spec"]) / o["sigma"])
+
+    g = np.asarray(jax.jit(jax.grad(out))(o["x_b"] + noise[0]))
+    assert np.all(np.isfinite(g)) and np.abs(g[w]).max() > 0.0
+    np.testing.assert_array_equal(g[~w], 0.0)
