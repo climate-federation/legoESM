@@ -76,7 +76,7 @@ def _mpas(z):
 
 # created or lost energy over energy exchanged: measured 0.005, 0.026, 0.088
 @pytest.mark.parametrize("core,limit", [
-    (_cube, 0.01), (_latlon, 0.035), (_mpas, 0.12)], ids=["cube", "latlon", "mpas"])
+    (_cube, 0.01), (_latlon, 0.01), (_mpas, 0.01)], ids=["cube", "latlon", "mpas"])
 def test_energy_exchange_heat_and_salt(core, limit):
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s0, grid, kind, lat, lon, area = core(z)

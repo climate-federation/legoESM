@@ -7093,7 +7093,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(=explicit_substep here, with a dissipative cosine time filter); OMIP "
                         "default is implicit_cn (Crank-Nicolson, NEUTRAL -- no fast-gravity-wave damping).")
     p.add_argument("--barotropic-diffusion-alpha", type=float, default=None,
-                   help="Barotropic 2D Laplacian damping coefficient (explicit_substep).")
+                   help="Barotropic 2D Laplacian damping of the free surface "
+                        "(explicit_substep; default 0: it moves water against the "
+                        "total pressure and creates energy).")
     p.add_argument("--barotropic-diffusion-book-transport",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="Tripole, lat-lon and MPAS grids: book the explicit_substep eta "

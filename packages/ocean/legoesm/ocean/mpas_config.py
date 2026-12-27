@@ -183,7 +183,14 @@ class MPASOceanConfig(NamedTuple):
     fix_salt: bool = True
     min_water_column_m: float = 0.5
     barotropic_damping: float = 0.0
-    barotropic_diffusion_alpha: float = 0.01
+    # Off since 2026-12-26: diffusing the free surface moves water down its
+    # slope also where that slope balances the density field or the Coriolis
+    # force, i.e. against the total pressure -- it CREATES energy (7 % of the
+    # energy a 3 K wave exchanges on a 900 km mesh; +50 % kinetic energy and
+    # half the sea-surface signal in a half-year wind-driven basin at ico4),
+    # with the grid noise unchanged.  barotropic_div_damp damps noise without
+    # touching balanced flow.
+    barotropic_diffusion_alpha: float = 0.0
     barotropic_diffusion_dt_ref: float = 60.0
     # True: the eta damping's volume flux is booked into the time-averaged
     # transport the tracers are advected with (explicit_substep only).

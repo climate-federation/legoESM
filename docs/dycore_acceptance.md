@@ -913,12 +913,14 @@ diagnostics; see "Known debt"):
   horizontal acoustic terms at the long step, which is linearly unstable
   (#3060); `substep_horizontal_acoustic=True` is now the default, as in every
   plane driver.
-- Momentum: ICON-NH 5.4e-3 m/s in 5 h and SPEEDY 4.0e-3 m/s in 13 h with
-  wind; neither scheme conserves axial angular momentum exactly.  ICON's is
-  its spatial truncation: 4.7e-3 at icon3 and 2.1e-3 at icon4 (both at a
-  450 s step), while halving the probe's step only gives 4.8e-3.  SPEEDY's is
-  mostly its leapfrog's: without the top drag 5.1e-3 at dt 2400 s and 1.1e-3
-  at 1200 s.
+- Momentum: the cube, ICON, MPAS (hydrostatic and non-hydrostatic) and SPEEDY
+  cores close axial angular momentum since 2026-12-26: a uniform rotation of
+  each step returns what the step lost beyond the mountain torque, and its
+  kinetic energy comes out of the heat of the same cells (FV3's `consv_am`
+  idea made grid-agnostic; off in the reference decks).  Before, ICON lost
+  5.4e-3 m/s in 5 h (its spatial truncation) and SPEEDY 4.0e-3 m/s in 13 h
+  (its leapfrog).  Where the lost rotation is returned is a choice: globally
+  uniform, not where the truncation lost it.
 - fp32 heat and salt of the oceans drift 1e-6 to 3e-6 in a day (160 steps of
   600 s), from a rest state whose T and S are the same in every column: every
   column rounds the same way.  With T varying by column the heat drift is
@@ -948,10 +950,31 @@ diagnostics; see "Known debt"):
   wave would pass: E gates the background-diffusion drift, not the
   wave-energy exchange.  Open: an adiabatic companion probe (or a
   separately bounded mechanical-energy balance) to gate that.
-- With the flow moving, the cube ocean (`OceanModel`, C12L8) loses 2.7e-8
-  of its volume in 20 steps. This is PLAUSIBLE either scheme drift or an area
-  mismatch between the probe's diagnostic and the model's operators; it is
-  frozen as legacy debt until resolved.
+- Ocean energy EXCHANGE (`tests/ocean/validation/test_baroclinic_energy_exchange.py`):
+  a 3 K wave adjusting for 4 h, budget held against the energy exchanged
+  (this closes the adiabatic companion check left open above).  Cube, lat-lon
+  and MPAS close to better than 1 %; the rest is the numerical mixing of the
+  limited transport and shrinks with the layers.  Found and fixed 2026-12-26:
+  - the start-state builders defaulted to 5500 m whatever the vertical
+    coordinate said, so the pressure force and the transport saw different
+    layers (20-35 % lost in every core; the probe decks ran like that);
+  - the cube's heat and salt were moved by an operator that conserved neither
+    (3.5e-6 of the heat in 20 steps, ~50 W/m2); now flux form with the
+    free-surface solver's own volumes;
+  - lat-lon and MPAS diffused the free surface by default
+    (`barotropic_diffusion_alpha=0.01`): water moved against the total
+    pressure and CREATED 2 % (36x72) to 7 % (ico3) of the exchanged energy;
+    a half-year wind-driven basin at ico4 kept half its sea-surface signal.
+    Off by default now; the option stays;
+  - constant, Richardson, KPP, enhanced-diffusion mixing and the plume leaked
+    heat into the rock below cut bottom cells (0.8 W/m2; plume 1100 W/m2).
+- KNOWN, open: the cube ocean's `harmonic` and `gm_redi` LATERAL MIXING
+  schemes diffuse across the coast (0.1-0.7 W/m2 global mean on a synthetic
+  C8 state).  They are parameterizations outside the core; the core's own
+  tracer diffusion has closed coasts.
+- KNOWN, open: the MPAS ocean's tracer transport defaults to first-order
+  upwind; its numerical mixing raises the potential energy (9 % of the
+  exchanged energy at ico4 against 1 % with `tracer_advection="tvd"`).
 - The matrix baselines did not stamp a commit SHA.
 - Tier-2 identities were first frozen from full shim runs of the four GCM
   grids (2026-12-01, efea1ade4d).  Reference errors are frozen for all five
