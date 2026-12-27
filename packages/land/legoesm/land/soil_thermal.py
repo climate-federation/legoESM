@@ -680,6 +680,7 @@ def solve_snow_soil_thermal(
     n_substeps: int = 1,
     linear: bool = False,
     return_robin_flux: bool = False,
+    skin_ref: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, ...]:
     """ONE implicit (backward-Euler) heat solve of a snowpack stacked on the soil.
 
@@ -712,6 +713,11 @@ def solve_snow_soil_thermal(
     temperatures).  Defaults (``None``, 1) leave the single solve unchanged.
     ``linear`` as in :func:`solve_soil_thermal`, for the soil rows.
 
+    ``skin_ref`` [K]: ``surface_conductance`` belongs to ONE flux over the cover
+    blend of pack and soil top, evaluated at that skin (the two-leaf canopy).  Each
+    sub-step then solves :func:`robin_ground_flux`, the skin capped at freezing
+    inside, so melting snow keeps the flux of a surface at 0 C.
+
     Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``, and with
     ``return_robin_flux`` the step-mean Robin term [W/m^2] as well: the column
     received ``G_surface`` minus it (zero without ``surface_conductance``).
@@ -735,9 +741,10 @@ def solve_snow_soil_thermal(
         diag = diag.at[:, 1:ns + 1].add(coeff[:, :ns])
         diag = diag.at[:, :ns].add(coeff[:, :ns])
         rhs = jnp.concatenate([C_snow * T_s / dt_sub, r_soil], axis=-1)
-        rhs = rhs.at[:, 0].add(f_snow * G_surface)
-        rhs = rhs.at[:, ns].add((1.0 - f_snow) * G_surface)
-        if surface_conductance is not None:
+        G_split = jnp.zeros_like(rhs).at[:, 0].set(f_snow).at[:, ns].set(1.0 - f_snow)
+        if skin_ref is None:
+            rhs = rhs + G_split * G_surface[:, None]
+        if surface_conductance is not None and skin_ref is None:
             lam_s = f_snow * surface_conductance
             lam_g = (1.0 - f_snow) * surface_conductance
             diag = diag.at[:, 0].add(lam_s).at[:, ns].add(lam_g)
@@ -748,7 +755,15 @@ def solve_snow_soil_thermal(
         a = jnp.pad(-coeff, ((0, 0), (1, 0)))
         c = jnp.pad(-coeff, ((0, 0), (0, 1)))
         T_new = thomas_solve(a, diag, c, rhs)
-        if surface_conductance is not None:
+        if skin_ref is not None:
+            dT_dG = thomas_solve(a, diag, c, G_split)
+            G, _ = robin_ground_flux(
+                G_surface, surface_conductance, skin_ref,
+                lambda g: (T_new[:, 0] + g * dT_dG[:, 0], T_new[:, ns] + g * dT_dG[:, ns]),
+                f_snow, thermal_config.snow_skin_cap_width_K)
+            T_new = T_new + G[:, None] * dT_dG
+            robin = robin + (G_surface - G) / n_substeps
+        elif surface_conductance is not None:
             robin = robin + (lam_s * (T_new[:, 0] - T_ref)
                              + lam_g * (T_new[:, ns] - T_g_ref)) / n_substeps
         T_s = T_new[:, :ns]

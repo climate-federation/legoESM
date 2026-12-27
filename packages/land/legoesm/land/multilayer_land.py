@@ -59,7 +59,6 @@ from legoesm.land.soil_thermal import (
     liquid_water_content,
     melt_snow_node_excess,
     moisture_fusion_heat_source,
-    robin_ground_flux,
     snow_node_robin_ground_flux,
     snow_skin_cap,
     soil_layer_enthalpy,
@@ -1672,44 +1671,28 @@ def _step_multilayer_land_impl(
         # because the pack's drainage feeds the Richards top flux; the bulk branch
         # keeps its post-hydrology solve below.
         C_s, coeff_s, rb_s = snow_thermal_props(pack, scc, f_snow, config.land_albedo.snow_depth_crit)
-        def _solve_column(G, **kw):
-            return solve_snow_soil_thermal(
-                pack.T, C_s, coeff_s, rb_s, f_snow, T_soil, theta, grid,
-                config.hydraulics, config.thermal, G, dt, **kw)
-
-        _G0 = G_surface + _sublim_cost
-        _lam = surface_out.surface_conductance
-        if surface_out.surface_conductance_T_ref is not None:
-            # Two-leaf canopy with implicit_ground_flux: one flux evaluated at
-            # its cover-blended ground T_ref, so the flux consistent with the
-            # skin one linear whole-step solve ends at (snow capped at freezing:
-            # melting snow keeps the flux of a surface at 0 C; the final solve
-            # sub-steps through freeze/thaw) enters explicitly, as for the
-            # one-node snow.  What the column did not take goes to the air as
-            # sensible heat, as for bulk snow.  Sign: G into the column, SH up.
-            def _tops(G):
-                T_p, T_g = _solve_column(G, linear=True)      # affine in G
-                return T_p[:, 0], T_g[:, 0]
-            _G_in, _ = robin_ground_flux(
-                _G0, _lam, surface_out.surface_conductance_T_ref, _tops, f_snow,
-                config.thermal.snow_skin_cap_width_K)
-            shflx = shflx + (_G0 - _G_in)
-            _G0, _lam = _G_in, None
+        # Two-leaf canopy with implicit_ground_flux: its one flux G was evaluated at the
+        # cover-blended ground T_ref; SimpleSEB's Robin term at the start-of-step tops.
         # Sub-stepped with freeze/thaw like the bulk solve: in one 1800 s step at the
         # apparent heat capacity of its start, a 3 mm layer near 0 C takes up far
         # more heat than its ice can use and overshoots by 20-40 K.
-        T_pack_solved, T_soil_new, _robin_flux = _solve_column(
-            _G0, surface_conductance=_lam, T_snow_top_ref=T_pack_top_ref,
+        _G0 = G_surface + _sublim_cost
+        T_pack_solved, T_soil_new, _robin_flux = solve_snow_soil_thermal(
+            pack.T, C_s, coeff_s, rb_s, f_snow, T_soil, theta, grid,
+            config.hydraulics, config.thermal, _G0, dt,
+            surface_conductance=surface_out.surface_conductance,
+            T_snow_top_ref=T_pack_top_ref,
+            skin_ref=surface_out.surface_conductance_T_ref,
             n_substeps=(FINAL_THERMAL_SUBSTEPS
                         if config.thermal.enable_freeze_thaw else 1),
             return_robin_flux=True)
         snow_T_top_excess = jnp.maximum(
             T_pack_solved[:, 0] - constants.T_freeze, 0.0)
-        # Ground heat flux the column actually received [W/m^2]; the canopy's
-        # semi-implicit term is already in _G0.  The Robin flux leaves to the
-        # atmosphere as sensible heat (#2542; see the bulk branch's final solve).
-        # Sign: _robin_flux > 0 = the surface lost more than the explicit balance
-        # (less INTO the column, more UP); SH positive up.
+        # Ground heat flux the column actually received [W/m^2].  The semi-implicit
+        # (Robin) part it did not take leaves to the atmosphere as sensible heat
+        # (#2542; see the bulk branch's final solve).  Sign: _robin_flux > 0 = the
+        # surface lost more than the explicit balance (less INTO the column, more
+        # UP); SH positive up.
         snow_ground_heat_applied = _G0 - _robin_flux
         shflx = shflx + _robin_flux
         pack, snow_drainage, snow_drainage_heat = snow_phase_and_percolate(

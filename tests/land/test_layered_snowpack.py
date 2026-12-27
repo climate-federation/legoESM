@@ -356,13 +356,13 @@ def test_melt_out_and_reaccumulation_stay_finite_and_continuous():
     between consecutive steps WITHIN a forcing segment (the step across the
     forcing switch is not measured).  The bound is absolute because the bulk
     pack is no longer a fixed reference."""
-    # 288 melt steps: under partial cover only f*G reaches a thin pack, and this
+    # 384 melt steps: under partial cover only f*G reaches a thin pack, and this
     # model's cover is tanh(SWE/snow_depth_crit) in melt as in accumulation, so a
-    # thin pack decays exponentially (e-folding ~1 day here; measured 2026-10-06:
-    # 0.65 kg/m2 left after 72 steps, 3.3e-3 after 288).  CLM5 instead melts with
+    # thin pack decays exponentially (e-folding ~1.2 days here; measured 2026-12-27:
+    # 0.96 kg/m2 left after 72 steps, 0.025 after 288, 0.005 after 384).  CLM5 instead melts with
     # the Swenson-Lawrence depletion curve (f ~ sqrt(SWE) near zero: finite-time
     # melt-out); this test pins the model's own behaviour, not CLM5 fidelity.
-    seq = ((_forcing(1, T_air=282.0, sw=500.0, lw=330.0, q=0.004), 288),
+    seq = ((_forcing(1, T_air=282.0, sw=500.0, lw=330.0, q=0.004), 384),
            (_forcing(1, T_air=266.0, snow=3e-4, sw=0.0, lw=250.0), 48))
     jumps = {}
     for scheme in ("bulk", "layered"):     # bulk: finiteness + re-accumulation only
