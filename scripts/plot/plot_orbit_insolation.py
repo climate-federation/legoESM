@@ -142,18 +142,19 @@ def paleo_presets_figure(out: Path, sha: str) -> None:
         ax.clabel(cs, fontsize=7, fmt="%g")
         fig.colorbar(pc, ax=ax, label="insolation change [W m$^{-2}$]")
         ax.set(xticks=month, yticks=np.arange(-90, 91, 30), xlabel="month (fixed-day calendar, equinox 21 March noon)",
-               ylabel="latitude [deg N]", title=f"{ka} ka minus 1850, monthly mean ({name})")
+               ylabel="latitude [deg N]")
+        ax.set_title(f"{ka} ka minus 1850, monthly mean ({name})", pad=32)
         if ka == 6:
             band = (lat >= 40) & (lat <= 50)
             stated = (f"Jul-Aug, 40-50N: published \u201cabout 25\u201d, here {dq[6:8, band].mean():.0f} "
                       f"(July {dq[6, band].mean():.0f})")
         else:
             polar = np.abs(lat) >= 60
-            stated = (f"summer, high latitudes: published \u201cdecrease over 10\u201d, here {-dq[:, polar].min():.0f}\n"
+            stated = (f"summer, high latitudes: published \u201cdecrease over 10\u201d, here {-dq[:, polar].min():.0f}  [W m$^{{-2}}$]\n"
                       f"40N, Oct-Apr: published \u201cincrease reaching 3\u201d, here "
                       f"{dq[[9, 10, 11, 0, 1, 2, 3], np.argmin(abs(lat - 40))].max():.0f}")
-        ax.text(0.02, 0.02, stated + "  [W m$^{-2}$]", transform=ax.transAxes, fontsize=8, va="bottom",
-                bbox=dict(fc="white", ec="none", alpha=0.85))
+        ax.text(0.5, 1.015, stated + "  [W m$^{-2}$]", transform=ax.transAxes, fontsize=9,
+                ha="center", va="bottom")
 
         ax = axes[1, col]
         for season, (colour, marker) in line.items():
@@ -167,7 +168,7 @@ def paleo_presets_figure(out: Path, sha: str) -> None:
         ax.axhline(0.0, color="#888888", lw=0.8)
         ax.set(xticks=np.arange(-90, 91, 30), xlabel="latitude [deg N]",
                ylabel="insolation change [W m$^{-2}$]",
-               title=f"{ka} ka minus 1950 at the equinoxes and solstices")
+               title=f"{ka} ka minus 1950, equinoxes and solstices (table rounded to 0.5 W m$^{{-2}}$)")
         ax.legend(fontsize=7.5, ncol=2, frameon=False)
     fig.suptitle(f"PMIP4 orbit presets: top-of-atmosphere insolation (legoESM {sha}, S$_0$ = {s0} W m$^{{-2}}$, "
                  "365 daily means)")

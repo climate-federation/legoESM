@@ -37,8 +37,10 @@ include: [../amip/amip_production.yaml, ../paleo/lgm_21ka.yaml]
 ```
 
 This works on `run_amip` and `run_coupled` decks with RRTMGP radiation. ecRad
-(`amip_ifs49r1.yaml`) refuses a preset, because it reads gases and sun from files;
-gray radiation feels only the orbit and the solar constant. Compare a paleo run with
+(`amip_ifs49r1.yaml`) refuses a preset, because it reads gases and sun from files.
+`amip_production_cam6_faithful.yaml` needs `rrtmgp_ghg_profile: uniform` beside a preset,
+because its gas profiles belong to the gas file. Gray radiation feels only the orbit and
+the solar constant. Compare a paleo run with
 the same deck plus `pi_1850.yaml`, not with the production run: that one has today's
 orbit and historical gases. A misspelt preset stops the run ("file not found"), and
 `--experiment lgm` or `--experiment midHolocene` is refused, because those names
@@ -68,8 +70,8 @@ The orbit code's own Berger (1978) solution of the three dates (`orbit_year` 185
 3e-7 in eccentricity, 0.0004 deg in obliquity and 0.005 deg in perihelion. OB17 cites
 Berger & Loutre (1991) for the elements, but the numbers in its table are the 1978 ones:
 the 1991 solution has eccentricity 0.019249 at 6 ka. At the equinoxes and solstices the
-model's daily insolation equals Berger's published table for 0, 6 and 21 ka at all 19
-latitudes to the table's last digit (0.24 W m-2).
+model's daily insolation is within 0.3 W m-2 of Berger's published table for 0, 6 and
+21 ka at all 19 latitudes; one unit of the table's last digit is 0.48 W m-2.
 
 The model runs fixed-day (modern) months of a 365-day year, with the vernal equinox
 at noon on 21 March (day 80.5) for every orbit, as both protocols ask. Months of
