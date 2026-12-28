@@ -11,7 +11,7 @@ import pytest
 
 from legoesm.ml.checkpoint_io import (
     CheckpointStructureError, deserialise_knob_aware, knob_record, knob_record_path,
-    load_checkpoint_or_fail)
+    load_checkpoint_or_fail, write_knob_record)
 from legoesm.ml.training import save_checkpoint
 from legoesm.training.aimip_params import AIMIPClassicalParams, AIMIPTrainableBundle
 from legoesm.training.trainable_params import ParamConstraint, TrainablePhysicsParams
@@ -58,7 +58,7 @@ def test_a_model_with_scheme_parameters_alone_is_protected_too(tmp_path):
     with pytest.raises(ValueError, match="ice_nuc_radius"):
         deserialise_knob_aware(tmp_path / "c.eqx", _params(lo=0.5e-6).schemes)
     knob_record_path(tmp_path / "c.eqx").unlink()
-    with pytest.raises(ValueError, match="no record names the ranges"):
+    with pytest.raises(ValueError, match="no record beside .*c.eqx names the ranges"):
         deserialise_knob_aware(tmp_path / "c.eqx", _params().schemes)
 
 
@@ -69,19 +69,20 @@ def test_numpy_bounds_and_one_name_with_two_ranges():
         knob_record((same, _params().schemes))
 
 
-def test_unknown_ranges_are_refused_until_the_record_names_them(tmp_path):
+@pytest.mark.parametrize("old", ["no key", "no record"])
+def test_unknown_ranges_are_refused_until_a_record_names_them(tmp_path, old):
     p = _params()
     save_checkpoint(p, tmp_path / "c.eqx")
     side = knob_record_path(tmp_path / "c.eqx")
     rec = json.loads(side.read_text())
     ranges = rec.pop("scheme_ranges")
     assert ranges["cd"] == ["sigmoid", [0.0, 0.0], [1.0, 2.0]] and ranges["tau"] == ["softplus"]
-    side.write_text(json.dumps(rec))            # what was written before 2026-12-28
-    with pytest.raises(ValueError, match="no record names the ranges of the 3 scheme"):
+    side.unlink() if old == "no record" else side.write_text(json.dumps(rec))
+    with pytest.raises(ValueError, match="names the ranges its 3 scheme parameters"):
         deserialise_knob_aware(tmp_path / "c.eqx", p)
-    with pytest.raises(CheckpointStructureError, match=r"add them to .*c\.knobs\.json"):
+    with pytest.raises(CheckpointStructureError, match="write_knob_record"):
         load_checkpoint_or_fail(tmp_path / "c.eqx", p)
-    side.write_text(json.dumps(rec | {"scheme_ranges": ranges}))
+    write_knob_record(p, tmp_path / "c.eqx")
     _load(tmp_path / "c.eqx", p)
 
 
