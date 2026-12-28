@@ -14,6 +14,7 @@ import pytest
 from jax.test_util import check_grads
 
 from legoesm import constants
+from legoesm.land import multilayer_land
 from legoesm.land.canopy.stability import (
     compute_aerodynamics, compute_below_canopy_resistance, snowy_ground_roughness)
 from legoesm.land.config import MultiLayerLandConfig
@@ -137,21 +138,23 @@ def test_the_roughness_of_the_ground_enters_canopy_and_below():
                                            * np.asarray(u)), rtol=1e-12)
 
 
-def test_snow_is_saturated_whatever_the_soil_beneath():
-    """Deep snow over a dry and over a moist frozen soil: the ground gives off the same
-    vapour (over dry soil it was held back by the soil's pores); without snow it differs."""
+def test_snow_is_saturated_whatever_the_soil_beneath(monkeypatch):
+    """Deep snow over dry and over moist frozen soil gives off the same vapour (dry soil's
+    pores used to hold the snow's back); without snow it differs.  The dry layer's own
+    resistance, which CLM5 leaves under snow, is held fixed."""
+    monkeypatch.setattr(multilayer_land, "dry_layer_evap_resistance", lambda *a: jnp.full(_N, 50.0))
     f = _forcing((268.0, 268.0, 268.0))._replace(
         precip_total=jnp.zeros(_N), precip_snow=jnp.zeros(_N), sw_down=jnp.full(_N, 300.0))
     cfg, step = _land("clm5")
     vapour = {}
     for snow in (200.0, 0.0):
-        for theta in (0.03, 0.35):
+        for theta in (0.08, 0.35):                # at the dry limit of this soil, and moist
             s = init_multilayer_land_state(_N, cfg, T_init=268.0, theta_init=theta)._replace(
                 snow_depth=jnp.full(_N, snow))
             vapour[snow, theta] = np.asarray(step(s, f)[3].LE_soil)
-    np.testing.assert_allclose(vapour[200.0, 0.03], vapour[200.0, 0.35], rtol=0.02)
-    assert (vapour[200.0, 0.03] > 1.0).all()
-    assert (vapour[0.0, 0.03] < 0.7 * vapour[0.0, 0.35]).all()
+    np.testing.assert_allclose(vapour[200.0, 0.08], vapour[200.0, 0.35], rtol=0.02)
+    assert (vapour[200.0, 0.08] > 1.0).all()
+    assert (vapour[0.0, 0.08] < 0.7 * vapour[0.0, 0.35]).all()
 
 
 def heat_gain(s, s2, cfg):
