@@ -34,6 +34,7 @@ Black carbon (``wif_input_opt = 2``) is not ported.
 from __future__ import annotations
 
 import functools
+import math
 from pathlib import Path
 
 import jax.numpy as jnp
@@ -92,11 +93,10 @@ _NA_IN, _WW_IN = 1.0, 0.001          # step inside the table past either end (up
 CCN_ACTIVATE = Path(__file__).resolve().parent / "data" / "CCN_ACTIVATE.BIN"
 
 # --- iceDeMott: DeMott et al. (2010, PNAS 107, 11217) --------------------------
-_RHO_NOT0 = constants.p_atm_std / (constants.R_d * constants.T_freeze)    # :5470 rho_not0
 _DM_A, _DM_B, _DM_C, _DM_D = 5.94e-5, 3.33, -0.0264, 0.0033
 _DM_NIFA_MIN = 0.5                   # [1/cm^3 at standard conditions]
 
-# --- iceKoop: Koop et al. (2000, Nature 406, 611), rate cut by 100 --------------
+# --- iceKoop: Koop et al. (2000, Nature 406, 611) -------------------------------
 _KOOP_MU = (210368.0, 131.438, 3.32373e6, 41729.1)   # chemical potential, ice - pure water
 _KOOP_J = (-906.7, 8502.0, 26924.0, 29180.0)         # log10 J(delta a_w)
 _KOOP_LOGJ_MAX = 20.0
@@ -202,9 +202,10 @@ def ice_demott(tempc, qv, qvs, qvsi, rho, nifa):
     del qv, qvs, qvsi
     cold = tempc < 0.0
     tc = jnp.where(cold, tempc, -1.0)
-    nifa_cc = jnp.maximum(_DM_NIFA_MIN, nifa * _RHO_NOT0 * 1.0e-6 / rho)
+    rho_not0 = constants.rho_not0_wrf_thompson
+    nifa_cc = jnp.maximum(_DM_NIFA_MIN, nifa * rho_not0 * 1.0e-6 / rho)
     xni = (_DM_A * (-tc) ** _DM_B) * nifa_cc ** (_DM_C * tc + _DM_D)
-    xni = xni * rho / _RHO_NOT0 * 1000.
+    xni = xni * rho / rho_not0 * 1000.
     return jnp.where(cold, jnp.maximum(0., xni), 0.)
 
 
@@ -247,9 +248,10 @@ def drop_evap_number_table():
 def wrf_aerosol_profiles(hgt):
     """Aerosols ``thompson_init`` fills in when the input has none.
 
-    ``hgt`` (ncol, nz) [m] is the height above sea level, level 0 at the bottom.
-    Returns ``nwfa`` and ``nifa`` [1/kg] (ncol, nz) and the surface source
-    ``nwfa2d`` [1/kg/s] (ncol,) of the water-friendly aerosols.
+    ``hgt`` (ncol, nz) [m] is the height above sea level of the LOWER interface of each
+    layer (WRF's ``z_at_q``; ``hgt[:, 0]`` is the terrain).  Returns ``nwfa`` and ``nifa``
+    [1/kg] (ncol, nz) and the surface source ``nwfa2d`` [1/kg/s] (ncol,) of the
+    water-friendly aerosols; ``thompson_init`` has no source of ``nifa``.
     """
     h1 = hgt[..., 0]
     h_01 = jnp.where(h1 <= _HGT_LOW, _H01_LOW,
@@ -258,7 +260,7 @@ def wrf_aerosol_profiles(hgt):
     above = above.at[..., 0].set(above[..., 1])      # the lowest level takes level 2's value
 
     def profile(na0, na1):
-        decay = -1.0 * np.log(na1 / na0) / h_01
+        decay = -1.0 * math.log(na1 / na0) / h_01
         return na1 + na0 * jnp.exp(-(above / 1000.) * decay[..., None])
 
     nwfa = profile(NA_CCN0, NA_CCN1)
