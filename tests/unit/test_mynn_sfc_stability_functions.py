@@ -153,7 +153,8 @@ def _other_schemes():
 
 
 def test_other_schemes_unchanged(tmp_path):
-    """Every scheme older than mynn_sfc keeps its psi bit for bit."""
+    """The other schemes keep their psi bit for bit since e599749150, where they
+    matched the numbers stored before mynn_sfc was added."""
     assert_same_bits(_other_schemes(),
                      arrays_at("e599749150", __file__, "_other_schemes", tmp_path))
 

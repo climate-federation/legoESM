@@ -69,8 +69,8 @@ def test_native_aliases_are_bit_identical(stable):
                 base, np.asarray(f(ZETA, stable, unstable_scheme="coare3")))
 
 
-# --- default == the code of the change that added the selector: values,
-#     derivatives and full flux solves ----------------------------------------
+# --- default == the code of the reference commit: values, derivatives and
+#     full flux solves --------------------------------------------------------
 def _default_outputs():
     zeta = jnp.asarray(np.unique(np.concatenate(
         [np.linspace(-60.0, 60.0, 119), (-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2)])))
@@ -96,9 +96,10 @@ def _default_outputs():
 
 
 def test_default_matches_pre_change_outputs(tmp_path):
-    """The outputs are those of e599749150, before the selector existed, except for
-    one rounding step in one point of four derivatives of the COARE neutral blend:
-    9a03b2561b (#2789) bounded ``smoothstep_quintic`` to [0, 1]."""
+    """The outputs are those of e599749150, which completed the selector and matched
+    the outputs stored before it, except for one rounding step in one point of four
+    derivatives of the COARE neutral blend: 9a03b2561b (#2789) bounded
+    ``smoothstep_quintic`` to [0, 1]."""
     assert_same_bits(_default_outputs(),
                      arrays_at("9a03b2561b", __file__, "_default_outputs", tmp_path))
 

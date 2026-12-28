@@ -79,8 +79,8 @@ def run_baseline_case(scheme: str, n_steps: int = 6) -> dict:
         snow_depth=Field(0.0 * one, name="snow_depth", dims=("column",), units="kg/m2"),
         snow_age=Field(0.0 * one, name="snow_age", dims=("column",), units="s"),
         runoff=jnp.zeros(ncol))
-    # One program for all steps: op by op, every step compiles the canopy solve
-    # again and the process runs out of memory maps.
+    # One program for all steps: op by op, the solver's closures compile again in
+    # every step, and the process runs out of memory maps.
     step = jax.jit(lambda s, f: step_land_with_diagnostics(
         s, f, cfg, 1.0, DT, lat=0.0 * one, doy=180.0, land_params=lp))
     out = {k: [] for k in ("T_soil", "W_bucket", "shflx", "lhflx", "lw_up", "q_surface")}
