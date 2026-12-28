@@ -645,10 +645,10 @@ def main(argv=None):
                     help="model-level data only: show the network how the start would change if its "
                     "own wind carried it along the levels for this long, the data's forecast length")
     ap.add_argument("--stages", type=int, choices=(1, 2), default=1,
-                    help="2: half of the blocks make a first guess, the rates of --start-rates "
-                    "are computed again there (with --carry-hours also a semi-Lagrangian step "
-                    "towards it), and the other half corrects it; the training loss is the sum "
-                    "of both errors, the validation loss the final one")
+                    help="2: half of the blocks make a first guess, the other half corrects it and "
+                    "also sees the rates of --start-rates there and with --carry-hours a "
+                    "semi-Lagrangian step towards it; the training loss is the sum of both "
+                    "errors, the validation loss the final one")
     ap.add_argument("--full-truncation", action="store_true",
                     help="spectral filters up to degree n_lat - 1 instead of the data's "
                     "dealiased truncation")
@@ -683,8 +683,8 @@ def main(argv=None):
         if not np.allclose(np.sin(np.deg2rad(static["lat_deg"])), grid.sin_lat, atol=1e-5):
             raise SystemExit("--wind-scalars, --start-rates, --carry-hours: the data's rows do "
                              "not run as the grid's")
-    if args.stages == 2 and (not args.start_rates or args.n_blocks % 2):
-        raise SystemExit("--stages 2 needs --start-rates and an even --n-blocks")
+    if args.stages == 2 and (not args.start_rates and args.carry_hours is None or args.n_blocks % 2):
+        raise SystemExit("--stages 2 needs --start-rates or --carry-hours, and an even --n-blocks")
     extra = extra_inputs(vars(args), static, grid.weights.dtype)
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):

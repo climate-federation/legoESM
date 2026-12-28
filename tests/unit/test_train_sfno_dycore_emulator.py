@@ -795,7 +795,8 @@ def test_rates_at_a_predicted_state(monkeypatch):
 
 @pytest.mark.parametrize("mode,rates,stages,carry", [
     ("inputs", False, 1, None), ("both", False, 1, None), ("both", True, 1, None), (None, True, 1, None),
-    ("both", True, 2, None), ("both", True, 1, 3.0), (None, False, 1, 3.0), ("both", True, 2, 3.0)])
+    ("both", True, 2, None), ("both", True, 1, 3.0), (None, False, 1, 3.0), ("both", True, 2, 3.0),
+    ("both", False, 2, 3.0)])
 def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, rates,
                                                   stages, carry):
     for k in trainer.SH_ENV:
@@ -821,7 +822,8 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
                              stats=stats, static=np.load(root / "grid_static.npz"))
     assert (model.second is None) == (stages == 1) and len(model.net.blocks) == 1
     if stages == 2:             # the first input, the guess, the rates there, the step towards it
-        assert model.second.encoder.weight.shape[1] == len(model.keep) + n + 4 * KM + 1 + 6 * KM * bool(carry)
+        assert model.second.encoder.weight.shape[1] == (
+            len(model.keep) + n + (4 * KM + 1) * rates + 6 * KM * bool(carry))
     assert len(model.keep) == n - KM + trainer.N_STATIC + sum(k or 0 for k in size.values())
     assert model.net.decoder.weight.shape[0] == n + (2 * KM if mode == "both" else 0)
     whole = (out / "metrics.jsonl").read_text()
