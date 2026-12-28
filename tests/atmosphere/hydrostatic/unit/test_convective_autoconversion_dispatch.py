@@ -39,12 +39,19 @@ def _column():
     return T, q_v, pf, ph, u, v
 
 
+# The split acts on the detrained condensate only without rain formed in the plume
+# (default on since 0d37e352f7); the other two would change the split rain afterwards.
+_SPLIT_ONLY = dict(use_ifs_inplume_precip=False, use_ifs_subcloud_evap=False,
+                   use_ifs_snow_melt=False, use_ifs_downdraft=False)
+
+
 def _bechtold(**cfg_kw):
     T, q, pf, ph, u, v = _column()
     ncol, nlev = T.shape
     out, _, _ = bechtold_convection(
         T, q, pf, ph, u, v, jnp.zeros((ncol, nlev)), jnp.zeros((ncol,)),
-        None, 1800.0, C.BechtoldConfig(subsidence_solve="implicit_flux", **cfg_kw),
+        None, 1800.0, C.BechtoldConfig(subsidence_solve="implicit_flux",
+                                       **{**_SPLIT_ONLY, **cfg_kw}),
         moisture_convergence=jnp.zeros_like(T))
     return out
 
@@ -69,17 +76,19 @@ def test_autoconversion_emits_finite_conserving_rain(runner):
 
 
 # tiedtke left: the WRF port closes its own precipitation (no split).
+@pytest.mark.parametrize("inplume", [False, True])
 @pytest.mark.parametrize("runner", [_bechtold])
-def test_unknown_split_scheme_raises(runner):
+def test_unknown_split_scheme_raises(runner, inplume):
+    """Also where the split is skipped (rain formed in the plume, the default)."""
     with pytest.raises(ValueError, match="precip_split_scheme"):
-        runner(precip_split_scheme="garbage")
+        runner(precip_split_scheme="garbage", use_ifs_inplume_precip=inplume)
 
 
 # tiedtke left: the WRF port closes its own precipitation (no split).
 @pytest.mark.parametrize("runner", [_bechtold])
 def test_constant_default_is_legacy_noop(runner):
     # default precip_split_scheme='constant' + precip_efficiency=0 -> no rain
-    out = runner()
+    out = runner(precip_efficiency=0.0)      # the default is 0.7 since c9bd087a00
     assert out.dq_r_conv_dt is None
 
 

@@ -11,7 +11,7 @@ compiled Fortran to round-off; the test is
 WRF'S HEATING DOES NOT CONSERVE COLUMN ENERGY; the wrapper
 (``kain_fritsch_wrf.py``) closes it by default (#3102).  This function returns the
 oracle's tendencies: their host frozen-MSE column residual reaches
--2441.528904155 W/m2 on warm-rain fixture column 10, trigger 1, default
+-2425.678615 W/m2 on warm-rain fixture column 10, trigger 1, default
 widths (hard: -2422.030210102 W/m2), as an instantaneous convective-time
 rate with model dt=300 s. Signed per-arm/mode/column residuals are banked in
 the energy section of ``kf_eta_rule5_gaps.json``; water remains tested at roundoff. Oracle
@@ -130,6 +130,7 @@ KF_SWITCHES = {
     "C-KLCL": ("C", "hard", "LCL level KLCL / K = KLCL-1 and the masks built on it"),
     "C-KLCLg": ("C", "smooth", "first-pass gathers at ZLCL: TENV, QENV, WKL, QSLCL, PLCL"),
     "C-KLCL2": ("C", "hard", "closure re-search of the LCL level on the adjusted sounding"),
+    "C-KLCL2s": ("C", "smooth", "closure re-ascent and base donor averaged over the two neighbouring origins"),
     "C-KPBL": ("C", "hard", "mixed-layer top KPBL and the masks built on it"),
     "C-L5": ("C", "hard", "L5 and LLFC pressure levels"),
     "C-L5g": ("C", "smooth", "wind speed at L5 in VCONV"),
@@ -144,7 +145,9 @@ KF_SWITCHES = {
     "C-ML": ("C", "hard", "melting level ML (T0 > T00 below LTOP)"),
     "C-MLs": ("C", "smooth", "soft warm-level flags: melting given the top and the freezing-level weights"),
     "C-NIC": ("C", "hard", "TIMEC rounded to NINT(TIMEC/DT) steps, NCA"),
+    "C-NICs": ("C", "smooth", "complete closures for the two neighbouring TIMEC counts, averaged"),
     "C-NSTEP": ("C", "hard", "subsidence sub-step count NSTEP and its step mask"),
+    "C-NSTEPs": ("C", "smooth", "complete substepped transports for two neighbouring counts, averaged"),
     "D1": ("D", "smooth", "DTLCL = 0 for WKL < 1e-4"),
     "D2": ("D", "hard", "DTRH three-way split on RHLCL"),
     "D3": ("D", "smooth", "WLCL = 1 unless DTTOT > 1e-4"),
@@ -177,11 +180,13 @@ KF_SWITCHES = {
     "E11": ("E", "hard", "square root kink at zero: GDT, wind speed, shear"),
     "E11c": ("E", "smooth", "CONDLOAD square roots of WTW and G1"),
     "E12": ("E", "hard", "TIMEC = DX/VCONV clamped to [timec_min, timec_max], VCONV > 0"),
+    "E12s": ("E", "smooth", "TIMEC inside [timec_min, timec_max], one-sided C1"),
     "E13": ("E", "smooth", "PEF clamped to [0.2, 0.9]"),
     "E14": ("E", "smooth", "PEFCBH <= 0.9"),
     "E15": ("E", "hard", "inflow limit AINCMX: UER-DER > 1e-3 mask, min reduction, AINC <= 1"),
     "E15s": ("E", "smooth", "AINCMX as a C1 fold of pairwise minima in log space; AINC = C1 min(AINCMX, 1)"),
     "E16": ("E", "hard", "subsidence time step DTT limited by |OMG|*TIMEC > 0.75 DP"),
+    "E16s": ("E", "smooth", "subsidence time step as a C1 fold of minima in log space"),
     "E17": ("E", "hard", "closure qmix >= 0"),
     "E17s": ("E", "smooth", "closure qmix >= 0 one-sided C1 floor"),
     "E18": ("E", "hard", "DABE >= 0.1 ABE"),
@@ -429,8 +434,7 @@ class KFSmoothing(NamedTuple):
       window's lower edge FABE >= 0 (true by construction), FABE == 0 (fz:
       the window exits there first), DABE < 1e-4 (cyc2: DABE >= 0.1 ABE >
       0.1 for deep), the inflow mask UER - DER > 1e-3 (masked and unmasked
-      values agree there, AINCM1 >> 1000), and the integer KLCL re-search,
-      NSTEP and its DTT limit (E16, C-KLCL2, C-NSTEP: next PR); the integer
+      values agree there, AINCM1 >> 1000), and the inner integers; the integer
       and flag state is updated wherever A > 0; the adjusted sounding is
       recomputed from the mixture F, so sounding, condensate and rain derive
       from one F and the column water closes (oracle water test, tested).
@@ -457,9 +461,8 @@ class KFSmoothing(NamedTuple):
       E16 substep limit reads the split's outflow, see ``_substep_limit``);
       ``pef_clip_width`` (E13, PEF in [0.2, 0.9], one-sided floor then cap,
       inside the bounds for any width) and ``pefcbh_cap_width``
-      (E14, PEFCBH <= 0.9, one-sided).  E12 (TIMEC clip) stays hard with the
-      NINT time rounding that follows it (C-NIC): smoothing it alone gives no
-      gradient.  KNOWN DIFFERENCE (fixture, max over arms and columns, vs the
+      (E14, PEFCBH <= 0.9, one-sided).  E12 (TIMEC clip) goes with the
+      whole-number counts below.  KNOWN DIFFERENCE (fixture, max over arms and columns, vs the
       hard limit's gap): the upwind width moves heating by up to 2.2e-7 K/s
       and rain by 1.7e-8 kg/m2/s; no fixture column reaches the E13/E14
       bands (gaps at the hard gap to 2e-16).
@@ -479,6 +482,36 @@ class KFSmoothing(NamedTuple):
       the energy section of kf_eta_rule5_gaps.json). No energy closure is
       claimed. D6 width <= 2 kft
       keeps continuations positive.
+    * Whole-number counts of the closure (E12s, C-NICs, C-NSTEPs, E16s,
+      C-KLCL2s): the complete solutions for the two neighbouring counts are
+      averaged with one C2 weight.  ``timec_count_width`` [steps]: TIMEC =
+      NINT(TIMEC/DT) DT; the whole closure, subsidence and feedback run for n
+      and n + 1 and every flux, tendency and rain rate is averaged, so the
+      water budget, linear in them, closes.  ``timec_clip_width_s`` [s]: the
+      one-sided clamp of TIMEC = DX/VCONV that enters the count.
+      ``substep_count_width`` [substeps]: the six transports run for n and n + 1
+      substeps of the same TIMEC with the same sources, sharing one weight.
+      ``substep_limit_width`` [relative]: DTT as a C1 fold of minima, never
+      above the oracle's.  Both count bands are one-sided, (n + 1/2 - w, n +
+      1/2): from the tie on the count is the oracle's, and a blend never has
+      fewer substeps than the oracle.  ``closure_lcl_width`` [fraction of the
+      layer]: the closure's re-ascent (ABEG) and the borrow's cloud-base donor
+      are averaged over the bases KLCL - 1 and KLCL while the adjusted LCL is in
+      the lowest ``w`` of its layer.  The lifetime NCA takes the same average,
+      but each solution still rounds an advective time shorter than TIMEC to
+      whole steps, so NCA keeps WRF's jump of one step there; no caller uses it
+      (the wrapper does not carry the hold).  The integer diagnostic nstep keeps
+      the oracle's count.
+      KNOWN DIFFERENCE (fixture, max over columns and levels, vs the hard
+      limit's gap): a column inside a band takes a share of the neighbouring
+      count's solution, so the gap is that share of the oracle's own jump.  The
+      substep count is taken anew in every closure iteration: one iteration in
+      the band shifts the converged mass flux, even where the last count is the
+      oracle's.  The substep width moves the heating by up to 3.5e-4 K/s (L_nat_w05_t1 column
+      10, which WRF heats by up to 1.1e-2 K/s), the TIMEC count width by
+      5.3e-6 K/s and the base width by 4.8e-6 K/s (sweep column 58); the TIMEC
+      clip and the substep fold move no fixture case.  An x below 1/2 (a time step
+      above twice TIMEC) keeps the oracle's count 0 and its non-finite result.
     """
 
     lut_knot_width: float
@@ -524,6 +557,11 @@ class KFSmoothing(NamedTuple):
     pefcbh_cap_width: float
     shear_sign_width_ms: float
     cbh_splice_width_kft: float
+    timec_clip_width_s: float
+    timec_count_width: float
+    substep_count_width: float
+    substep_limit_width: float
+    closure_lcl_width: float
 
 
 KF_HARD = KFSmoothing(*(0.0 for _ in KFSmoothing._fields))
@@ -562,6 +600,7 @@ def _descent_base_weights(h, lev):
 _PROF5_WIDTH_MAX = 0.1
 # kfsw: S
 assert _PROF5_WIDTH_MAX < 1.0 / _P5_P  # the branch continuations' pole stays outside the blend
+_TIMEC_CLIP_WIDTH_MAX_S = 900.0  # half of [1800, 3600] s: the floor's and the cap's bands never meet
 
 
 def kf_smoothing(config: KainFritschConfig) -> KFSmoothing:
@@ -582,7 +621,13 @@ def validate_kf_smoothing(sm: KFSmoothing) -> None:
                      ("top_stop_umf_width_kgs", 2.0 * (_UMF_DETR_MIN - _CONT_HI_KGS)),
                      ("nodd_tder_width_kgs", 2.0 * _TDER_MIN),
                      ("closure_ainc_tol_width", _AINC_TOL), ("closure_ainc_width", 1.0),
-                     ("cbh_splice_width_kft", 2.0)):
+                     ("cbh_splice_width_kft", 2.0),
+                     # a count's band stays inside its unit interval, the TIMEC
+                     # clip's inside [1800, 3600] s, the substep fold's inside its
+                     # identity range, the base's inside its layer
+                     ("timec_count_width", 0.5), ("substep_count_width", 0.5),
+                     ("timec_clip_width_s", _TIMEC_CLIP_WIDTH_MAX_S), ("substep_limit_width", 1),
+                     ("closure_lcl_width", 1)):
         if getattr(sm, name) > hi:  # kfsw: S
             raise ValueError(f"KFSmoothing.{name} must be 0 or in (0, {hi}]; "
                              f"got {getattr(sm, name)!r}")  # kfsw: S
@@ -1905,6 +1950,56 @@ def _upwind_split_c1(x, w):
     return up, dn
 
 
+def _adjacent_counts(x, w):
+    """NINT(x) (x > 0) as two neighbouring whole numbers and the weight of the
+    upper one (C-NICs, C-NSTEPs): ``(n, n + 1, wt)`` with n = floor(x), the C2
+    weight 0 up to x = n + 1/2 - w and exactly 1 from n + 1/2 on, so a tie and
+    everything outside the band is the oracle's count.  ``w`` in (0, 1/2].  An x
+    below 1/2 keeps the oracle's count 0 (it cannot integrate over it)."""
+    n = jnp.maximum(jnp.floor(x), jnp.where(x >= 0.5, 1.0, 0.0))  # kfsw: C-NICs,C-NSTEPs
+    n = jax.lax.stop_gradient(n)  # kfsw: C-NICs,C-NSTEPs
+    return n, n + 1.0, _step_c2(x - n - 0.5 + 0.5 * w, w)
+
+
+def _blend(wt, lo, hi):
+    """(1 - wt) lo + wt hi; a member of zero weight is not read (it may be the
+    NaN of an error path)."""
+    a = jnp.where(wt < 1.0, lo, hi)  # kfsw: C-NICs,C-NSTEPs,C-KLCL2s
+    b = jnp.where(wt > 0.0, hi, lo)  # kfsw: C-NICs,C-NSTEPs,C-KLCL2s
+    return a + wt * (b - a)
+
+
+def _blend_timec_members(wt, members):
+    """Two complete closures for neighbouring TIMEC counts -> one (C-NICs).
+
+    Every flux, tendency and state is averaged with one weight.  Each member
+    closes its own water budget and the budget is linear in (tendencies, rain,
+    ``rain_prod``), so the average closes it too.  ``fired`` holds while any
+    weighted member fires; whole-number diagnostics (LCL is read by the
+    wrapper) are those of the oracle's count, or of the other member where only
+    that one fires."""
+    f = members["fired"]
+    use_hi = jnp.where(wt >= 1.0, True, (wt > 0.0) & ~f[0])  # kfsw: C-NICs
+    out = {}
+    for k, v in members.items():
+        lo, hi = v[0], v[1]
+        if jnp.issubdtype(v.dtype, jnp.floating):  # kfsw: S
+            out[k] = _blend(wt, lo, hi)  # kfsw: S
+        else:
+            out[k] = jnp.where(use_hi, hi, lo)  # kfsw: C-NICs
+    # kfsw: C-NICs
+    out["fired"] = (f[0] & (wt < 1.0)) | (f[1] & (wt > 0.0))
+    return out
+
+
+def _timec_clip(vconv, dx, lo, hi, w):
+    """TIMEC = DX / VCONV inside [lo, hi] as a one-sided C1 floor and cap of
+    width ``w`` [s] (E12s; the oracle's clamp outside the bands).  Winds so weak
+    that DX / VCONV > 2 hi sit at the cap, without dividing by them."""
+    ok = vconv * 2.0 * hi > dx  # kfsw: E12s
+    return _clip_inside_c1(jnp.where(ok, dx / _sd(vconv, ok), 2.0 * hi), lo, hi, w)  # kfsw: E12s
+
+
 def _face_outflow(omg, uw):
     """The |OMG| the E16 substep limit reads: |OMG| (oracle) or, with the E10
     split (``uw`` as in :func:`_upstream_step`), its total outflow S + Sm
@@ -1915,7 +2010,20 @@ def _face_outflow(omg, uw):
     return up + dn
 
 
-def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw):
+def _min_limit(dtt, frdp, out, timec, b, w):
+    """min(DTT, FRDP / out) at a face with ``b`` (E16): the oracle's (w = 0) or
+    the C1 minimum in log space of relative width ``w`` (never above the
+    oracle's, so never fewer substeps; E16s)."""
+    if w:  # kfsw: S
+        # past twice TIMEC (>= any DTT) the fold is the identity (w <= 1)
+        lim = b & (2.0 * out * timec > frdp)  # kfsw: E16s
+        new = jnp.exp(smooth_min_c1(jnp.log(dtt), jnp.log(frdp / _sd(out, lim)), w))  # kfsw: E16s
+        return jnp.where(lim, new, dtt)  # kfsw: E16s
+    lim = b & (out * timec > frdp)  # kfsw: E16
+    return jnp.where(lim, jnp.minimum(dtt, frdp / _sd(out, lim)), dtt)  # kfsw: E16
+
+
+def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw, w=0.0):
     """E16 at one face (OMG = ``o`` between the layers of thickness ``dp_lo``
     below and ``dp_up`` above): DTT = min(DTT, 0.75 DP / |OMG|) where
     |OMG| TIMEC > 0.75 dp_lo, as the oracle (l.1961-1981).  With the E10 split
@@ -1926,16 +2034,12 @@ def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw):
     outflow through both faces; the split adds at most (w/4) DXSQ/G to it, so
     a smooth step can go negative only where the oracle's own step leaves a
     margin below (w/4) DTIME/DP of the donor (<= 9e-3 for DP = 100 Pa,
-    DTIME = 3600 s at the default w = 1e-3 Pa/s)."""
+    DTIME = 3600 s at the default w = 1e-3 Pa/s).  ``w``: :func:`_min_limit`."""
     ab_ = _face_outflow(o, uw)
-    frdp = _FRDP * dp_lo
-    lim = b & (ab_ * timec > frdp)  # kfsw: E16
-    dtt = jnp.where(lim, jnp.minimum(dtt, frdp / _sd(ab_, lim)), dtt)  # kfsw: E16
+    dtt = _min_limit(dtt, _FRDP * dp_lo, ab_, timec, b, w)
     if uw is not None:  # kfsw: S
         ex = ab_ - jnp.abs(o)  # kfsw: E16
-        frdp2 = _FRDP * dp_up
-        lim2 = b & (ex * timec > frdp2)  # kfsw: E16
-        dtt = jnp.where(lim2, jnp.minimum(dtt, frdp2 / _sd(ex, lim2)), dtt)  # kfsw: E16
+        dtt = _min_limit(dtt, _FRDP * dp_up, ex, timec, b, w)
     return dtt
 
 
@@ -2158,11 +2262,12 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     vok = VCONV > 0.0  # kfsw: E12
     TIMEC = jnp.where(vok, dx / _sd(VCONV, vok), jnp.inf)  # kfsw: E12
     TADVEC = TIMEC
-    TIMEC = jnp.maximum(prm["timec_min"], TIMEC)  # kfsw: E12
-    TIMEC = jnp.minimum(prm["timec_max"], TIMEC)  # kfsw: E12
-    TIMEC = jnp.where(sh, _TIMEC_SHALLOW_S, TIMEC)  # kfsw: B1
-    NIC = _nint(TIMEC / dt)  # kfsw: C-NIC
-    TIMEC = NIC.astype(dtype) * dt  # kfsw: C-NIC
+    if sm.timec_clip_width_s:  # kfsw: S
+        TIMEC = _timec_clip(VCONV, dx, prm["timec_min"], prm["timec_max"], sm.timec_clip_width_s)
+    else:
+        TIMEC = jnp.maximum(prm["timec_min"], TIMEC)  # kfsw: E12
+        TIMEC = jnp.minimum(prm["timec_max"], TIMEC)  # kfsw: E12
+    TIMEC_RAW = jnp.where(sh, _TIMEC_SHALLOW_S, TIMEC)  # kfsw: B1
     SHSIGN = _shear_sign(WS_LTOP - WS_KLCL, sm.shear_sign_width_ms)
     du = U_T - U0[KLCL]  # kfsw: C-KLCL
     dv = V_T - V0[KLCL]  # kfsw: C-KLCL
@@ -2427,415 +2532,496 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
             LFS, mel, PPTMLT, TRPPT, UMF[KLCL])
     CPR = TRPPT
 
-    # --- inflow limit and closure (l.1879-2281) ---
-    LMAX = jnp.maximum(KLCL, LFS)  # kfsw: C-KLCL,C-LFS
-    udd = UER - DER
-    okm = valid & (kk >= LC) & (kk <= LMAX) & (udd > _UERDER_MIN)  # kfsw: E15,C-KCHECK,C-KLCL,C-LFS
-    AINCM1 = EMS / (_sd(udd, okm) * TIMEC)  # kfsw: E15
-    if sv:  # kfsw: S
-        # a level above KLCL limits the inflow with the share of the members
-        # whose downdraft starts at or above it (no member: it drops out)
-        okm = valid & (kk >= LC) & (udd > _UERDER_MIN)  # kfsw: C-LETs
-        AINCM1 = EMS / (_sd(udd, okm) * TIMEC)  # kfsw: C-LETs
-        wl = jnp.where(kk <= KLCL, 1.0, jnp.cumsum(ql[::-1])[::-1] / PCD)  # kfsw: C-LETs
-        AINCM1 = _survival_inflow_limit(AINCM1, wl)
-    aincm1 = jnp.where(okm, AINCM1, _AINCMX0)  # kfsw: E15
-    if soft_cl:  # kfsw: S
-        AINCMX = _soft_min_levels(aincm1, _AINCMX0, sm.closure_ainc_width)
-        AINC = _soft_ainc_cap(AINCMX, sm.closure_ainc_width)
-    else:
-        AINCMX = jnp.minimum(_AINCMX0, jnp.min(aincm1))  # kfsw: E15
-        AINC = jnp.where(AINCMX < 1.0, AINCMX, 1.0)  # kfsw: E15
-    TDER2, PPTFL2 = TDER, PPTFLX
-    base = dict(UMF=UMF, DMF=DMF, DETLQ=DETLQ, DETIC=DETIC, UDR=UDR, UER=UER, DER=DER, DDR=DDR)
-    if sv:  # kfsw: S
-        base.update(DDRTH=DDRTH, DDRQ=DDRQ)  # kfsw: C-LETs
-    EVAC = _EVAC_FRAC * _TKEMAX * _EVAC_TKE
-    ainc_sh = EVAC * DPTHMX * DXSQ / (_sd(VMFLCL, fired0) * G * TIMEC)  # kfsw: A0
-    AINC = jnp.where(sh, ainc_sh, AINC)  # kfsw: B1
-
-    F = {k: jnp.where(sh & inc, v * ainc_sh, v) for k, v in base.items()}  # kfsw: B1
-    TDER = jnp.where(sh, TDER2 * ainc_sh, TDER)  # kfsw: B1
-    PPTFLX = jnp.where(sh, PPTFL2 * ainc_sh, PPTFLX)  # kfsw: B1
-    ABE = _sd(sc["ABE"], fired0 & ~sh)  # kfsw: B1
-
-    # E10 band |OMG| < w/2, FXM = OMG DXSQ / G (None: the oracle's upwind choice)
-    uw = (sm.omg_upwind_width_pas, DXSQ, G) if sm.omg_upwind_width_pas else None  # kfsw: S
-
-    def advect(X, src, OMG, FXM, nstep, dtime):
-        def step(c, s):
-            # kfsw: C-NSTEP
-            return jnp.where(s < nstep, _upstream_step(c, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD,
-                                                       uw), c), None
-        X, _ = jax.lax.scan(step, X, jnp.arange(_MAX_SUBSTEPS, dtype=i32))  # kfsw: S
-        return X
-
-    it0 = dict(
-        F=F, TDER=TDER, PPTFLX=PPTFLX, AINC=AINC, AINCOLD=AINC, FABEOLD=zero, FABE=jnp.ones((), dtype),
-        NOITR=jnp.asarray(False), stop=jnp.asarray(False), ret=jnp.asarray(False),
-        fatal=jnp.asarray(False), overflow=jnp.asarray(False),
-        OMG=zf, FXM=zf, NSTEP=jnp.asarray(1, i32), DTIME=jnp.ones((), dtype),
-        TG=T0, QG=Q0, KLCL=KLCL, THETEU=S["THETEU"], NCOUNT=jnp.asarray(_N_ITER + 1, i32),
-    )  # kfsw: S
-    if soft_cl:  # kfsw: S
-        # live weight A (the hard ~stop & ~ret), cancelled weight R (A5 returns)
-        # and the NOITR latch as a weight
-        it0.update(A=jnp.ones((), dtype), R=zero, NOITR=zero)  # kfsw: S
-
-    def iterate(c, ncount):
-        if soft_cl:  # kfsw: S
-            A = c["A"]
-            a = A > 0.0  # kfsw: B4s
-        else:
-            a = ~c["stop"] & ~c["ret"]
-        F = c["F"]
-        # compensating subsidence (l.1961-1981)
-        # kfsw: C-LTOP
-        DOMGDP = jnp.where(inc, -(F["UER"] - F["DER"] - F["UDR"] - F["DDR"]) * EMSD, 0.0)
-
-        def omg_body(cc, NK):
-            omg, dtt = cc
-            b = (NK >= 2) & (NK <= LTOPD)  # kfsw: C-LTOP
-            o = omg[NK - 1] - DP[NK - 1] * DOMGDP[NK - 1]  # kfsw: S
-            dtt = _substep_limit(dtt, o, DP[NK - 1], DP[NK], TIMEC, b, uw)  # kfsw: S
-            return (_put(omg, NK, o, b), dtt)  # kfsw: C-LTOP
-
-        OMG, DTT = _scan_levels(omg_body, (c["OMG"], TIMEC), 1, KX)
-        NSTEP = _nint(TIMEC / DTT + 1)  # kfsw: C-NSTEP
-        DTIME = TIMEC / NSTEP.astype(dtype)  # kfsw: C-NSTEP
-        FXM = jnp.where(inc, OMG * DXSQ / G, 0.0)  # kfsw: C-LTOP
-        overflow = c["overflow"] | (a & (NSTEP > _MAX_SUBSTEPS))  # kfsw: A6
+    # --- everything that depends on the whole-number TIMEC (l.1879-2692) ---
+    def solve(TIMEC, NIC, TDER=TDER, PPTFLX=PPTFLX):
+        # --- inflow limit and closure (l.1879-2281) ---
+        LMAX = jnp.maximum(KLCL, LFS)  # kfsw: C-KLCL,C-LFS
+        udd = UER - DER
+        okm = valid & (kk >= LC) & (kk <= LMAX) & (udd > _UERDER_MIN)  # kfsw: E15,C-KCHECK,C-KLCL,C-LFS
+        AINCM1 = EMS / (_sd(udd, okm) * TIMEC)  # kfsw: E15
         if sv:  # kfsw: S
-            dd_th, dd_q = F["DDRTH"], F["DDRQ"]
+            # a level above KLCL limits the inflow with the share of the members
+            # whose downdraft starts at or above it (no member: it drops out)
+            okm = valid & (kk >= LC) & (udd > _UERDER_MIN)  # kfsw: C-LETs
+            AINCM1 = EMS / (_sd(udd, okm) * TIMEC)  # kfsw: C-LETs
+            wl = jnp.where(kk <= KLCL, 1.0, jnp.cumsum(ql[::-1])[::-1] / PCD)  # kfsw: C-LETs
+            AINCM1 = _survival_inflow_limit(AINCM1, wl)
+        aincm1 = jnp.where(okm, AINCM1, _AINCMX0)  # kfsw: E15
+        if soft_cl:  # kfsw: S
+            AINCMX = _soft_min_levels(aincm1, _AINCMX0, sm.closure_ainc_width)
+            AINC = _soft_ainc_cap(AINCMX, sm.closure_ainc_width)
         else:
-            dd_th, dd_q = F["DDR"] * THTAD, F["DDR"] * QD
-        th_src = lambda fin, fout: fin + F["UDR"] * THTAU + dd_th - fout - (F["UER"] - F["DER"]) * THTA0  # noqa: E731
-        q_src = lambda fin, fout: fin + F["UDR"] * QDT + dd_q - fout - (F["UER"] - F["DER"]) * Q0  # noqa: E731
-        THPA = advect(jnp.where(inc, THTA0, 0.0), th_src, OMG, FXM, NSTEP, DTIME)  # kfsw: C-LTOP
-        QPA = advect(jnp.where(inc, Q0, 0.0), q_src, OMG, FXM, NSTEP, DTIME)  # kfsw: C-LTOP
-        THTAG = THPA
-        QG = jnp.where(inc, QPA, Q0)  # kfsw: C-LTOP
-        KLCL_c = c["KLCL"]
+            AINCMX = jnp.minimum(_AINCMX0, jnp.min(aincm1))  # kfsw: E15
+            AINC = jnp.where(AINCMX < 1.0, AINCMX, 1.0)  # kfsw: E15
+        TDER2, PPTFL2 = TDER, PPTFLX
+        base = dict(UMF=UMF, DMF=DMF, DETLQ=DETLQ, DETIC=DETIC, UDR=UDR, UER=UER, DER=DER, DDR=DDR)
+        if sv:  # kfsw: S
+            base.update(DDRTH=DDRTH, DDRQ=DDRQ)  # kfsw: C-LETs
+        EVAC = _EVAC_FRAC * _TKEMAX * _EVAC_TKE
+        ainc_sh = EVAC * DPTHMX * DXSQ / (_sd(VMFLCL, fired0) * G * TIMEC)  # kfsw: A0
+        AINC = jnp.where(sh, ainc_sh, AINC)  # kfsw: B1
 
-        # borrow moisture where QG < 0 (l.2028-2059)
-        def borrow(qg, b, NK, nk1):
-            tma = qg[nk1] * EMS[nk1]  # kfsw: D7i,C-LTOP
-            tmb = qg[NK - 1] * EMS[NK - 1]  # kfsw: S
-            tmm = (qg[NK] - _QG_FLOOR) * EMS[NK]  # kfsw: S
-            tmbs = _sd(tmb, b)  # kfsw: D7i
-            bco = -tmm / _sd((tma * tma) / tmbs + tmb, b)  # kfsw: D7i
-            aco = bco * tma / tmbs
-            tmb = tmb * (1.0 - bco)
-            tma = tma * (1.0 - aco)
-            qg = _put(qg, NK, jnp.asarray(_QG_FLOOR, dtype), b)  # kfsw: D7i
-            qg = _put(qg, nk1, tma * EMSD[nk1], b)  # kfsw: D7i
-            return _put(qg, NK - 1, tmb * EMSD[NK - 1], b)  # kfsw: D7i
+        F = {k: jnp.where(sh & inc, v * ainc_sh, v) for k, v in base.items()}  # kfsw: B1
+        TDER = jnp.where(sh, TDER2 * ainc_sh, TDER)  # kfsw: B1
+        PPTFLX = jnp.where(sh, PPTFL2 * ainc_sh, PPTFLX)  # kfsw: B1
+        ABE = _sd(sc["ABE"], fired0 & ~sh)  # kfsw: B1
 
-        def neg_body(cc, NK):
-            qg, fatal = cc
-            b = (NK <= LTOPD) & (qg[NK] < 0.0)  # kfsw: D7i
-            fatal = fatal | (b & (NK == 1))  # kfsw: D7i,A6
-            if sv:  # kfsw: S
-                # the donor above is the next level while the cloud continues,
-                # the cloud base when the top is here (probability-weighted;
-                # fades to the base as the tops run out)
-                pup = PGE[NK + 1] / (PGE[NK] + _QSHARE_FLOOR * PCD)  # kfsw: C-LTOPs
-                q_up = borrow(qg, b, NK, NK + 1)
-                q_wr = borrow(qg, b, NK, KLCL_c)
-                qg = q_wr + pup * (q_up - q_wr)
+        # E10 band |OMG| < w/2, FXM = OMG DXSQ / G (None: the oracle's upwind choice)
+        uw = (sm.omg_upwind_width_pas, DXSQ, G) if sm.omg_upwind_width_pas else None  # kfsw: S
+
+        def advect(X, src, OMG, FXM, nstep, dtime):
+            def step(c, s):
+                # kfsw: C-NSTEP
+                return jnp.where(s < nstep, _upstream_step(c, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD,
+                                                           uw), c), None
+            X, _ = jax.lax.scan(step, X, jnp.arange(_MAX_SUBSTEPS, dtype=i32))  # kfsw: S
+            return X
+
+        if sm.substep_count_width:  # kfsw: S
+            # the complete substepped transport for two neighbouring counts,
+            # averaged (C-NSTEPs): both conserve the column with the same sources
+            # over the same TIMEC, so the average does
+            advect_n = advect
+
+            def advect(X, src, OMG, FXM, nstep, dtime):
+                n, wn = nstep
+                lo, hi = jax.vmap(lambda m, d: advect_n(X, src, OMG, FXM, m, d))(n, dtime)  # kfsw: C-NSTEPs
+                return _blend(wn, lo, hi)
+
+        it0 = dict(
+            F=F, TDER=TDER, PPTFLX=PPTFLX, AINC=AINC, AINCOLD=AINC, FABEOLD=zero, FABE=jnp.ones((), dtype),
+            NOITR=jnp.asarray(False), stop=jnp.asarray(False), ret=jnp.asarray(False),
+            fatal=jnp.asarray(False), overflow=jnp.asarray(False),
+            OMG=zf, FXM=zf, NSTEP=jnp.asarray(1, i32), DTIME=jnp.ones((), dtype),
+            TG=T0, QG=Q0, KLCL=KLCL, THETEU=S["THETEU"], NCOUNT=jnp.asarray(_N_ITER + 1, i32),
+        )  # kfsw: S
+        if soft_cl:  # kfsw: S
+            # live weight A (the hard ~stop & ~ret), cancelled weight R (A5 returns)
+            # and the NOITR latch as a weight
+            it0.update(A=jnp.ones((), dtype), R=zero, NOITR=zero)  # kfsw: S
+        if sm.substep_count_width:  # kfsw: S
+            it0.update(NSTEP=(jnp.ones(2, i32), zero), DTIME=jnp.ones(2, dtype))  # kfsw: S
+        if sm.closure_lcl_width:  # kfsw: S
+            # weight of the base KLCL; the rest sits on KLCL - 1
+            it0.update(WKLCL2=jnp.ones((), dtype))  # kfsw: S
+
+        def iterate(c, ncount):
+            if soft_cl:  # kfsw: S
+                A = c["A"]
+                a = A > 0.0  # kfsw: B4s
             else:
-                nk1 = jnp.where(NK == LTOP, KLCL_c, NK + 1)  # kfsw: D7i,C-LTOP
-                qg = borrow(qg, b, NK, nk1)
-            return (qg, fatal)
+                a = ~c["stop"] & ~c["ret"]
+            F = c["F"]
+            # compensating subsidence (l.1961-1981)
+            # kfsw: C-LTOP
+            DOMGDP = jnp.where(inc, -(F["UER"] - F["DER"] - F["UDR"] - F["DDR"]) * EMSD, 0.0)
 
-        QG, fatal = _scan_levels(neg_body, (QG, c["fatal"]), 1, KX)
-        # kfsw: A6,C-LTOP
-        TOPOMG = (F["UDR"][LTOPD] - F["UER"][LTOPD]) * DP[LTOPD] * EMSD[LTOPD]
-        istop = jnp.abs(TOPOMG - OMG[LTOPD]) > _TOPOMG_TOL  # kfsw: A6
-        TG = jnp.where(inc, THTAG / _exner(P0, QG), T0)  # kfsw: C-LTOP
-        TVG = TG * (1.0 + _TV_COEF * QG)
-        stop_here = istop | sh
+            def omg_body(cc, NK):
+                omg, dtt = cc
+                b = (NK >= 2) & (NK <= LTOPD)  # kfsw: C-LTOP
+                o = omg[NK - 1] - DP[NK - 1] * DOMGDP[NK - 1]  # kfsw: S
+                dtt = _substep_limit(dtt, o, DP[NK - 1], DP[NK], TIMEC, b, uw,
+                                     sm.substep_limit_width)  # kfsw: S
+                return (_put(omg, NK, o, b), dtt)  # kfsw: C-LTOP
 
-        # new cloud and ABE of the adjusted sounding (l.2090-2174)
-        def mix_body(cc, k):
-            ts, qs = cc
-            b = (k >= LC) & (k <= KPBL)  # kfsw: C-KPBL,C-KCHECK
-            return (_w(b, ts + DP[k] * TG[k], ts), _w(b, qs + DP[k] * QG[k], qs))  # kfsw: C-KPBL
-
-        TS, QS = _scan_levels(mix_body, (zero, zero), 1, KX)
-        tmix = TS / DPTHMX
-        qmix = QS / DPTHMX
-        es_ = ALIQ * jnp.exp((tmix * BLIQ - CLIQ) / (tmix - DLIQ))
-        qss = _EPS_KF * es_ / (PMIX - es_)
-        sup = qmix > qss  # kfsw: D7j
-        rl = XLV0 - XLV1 * tmix
-        cpm = CP * (1.0 + _CPM_Q * qmix)
-        dssdt = qss * (CLIQ - BLIQ * DLIQ) / ((tmix - DLIQ) * (tmix - DLIQ))
-        dq = (qmix - qss) / (1.0 + rl * dssdt / cpm)
-        tmix_s = tmix + rl / CP * dq
-        qmix_s = qmix - dq
-        if sm.q0_floor_width_kgkg:  # kfsw: S
-            qmix_u = -_cap_c1(-qmix, 0.0, sm.q0_floor_width_kgkg)
-        else:
-            qmix_u = jnp.maximum(qmix, 0.0)  # kfsw: E17
-        emix = qmix_u * PMIX / (_EPS_KF + qmix_u)
-        tlog = _tlog_lookup(lut, emix / ALIQ)
-        tdpt = (CLIQ - DLIQ * tlog) / (BLIQ - tlog)
-        tlcl_u = _cap_c1(_tsat_from_dewpoint(tdpt, tmix), tmix, lut.sm.tlcl_cap_width_k)
-        if sm.tpmix_width_kgkg:  # kfsw: S
-            ws = _step_c2(qmix - qss, sm.tpmix_width_kgkg)
-            tmix = tmix + ws * (tmix_s - tmix)
-            qmix = qmix_u + ws * (qmix_s - qmix_u)
-            tlcl = tlcl_u + ws * (tmix_s - tlcl_u)
-        else:
-            tmix = jnp.where(sup, tmix_s, tmix)  # kfsw: D7j
-            qmix = jnp.where(sup, qmix_s, qmix_u)  # kfsw: D7j
-            tlcl = jnp.where(sup, tmix_s, tlcl_u)  # kfsw: D7j
-        tvlcl = tlcl * (1.0 + _TV_COEF * qmix)
-        zlcl = ZMIX + (tlcl - tmix) / GDRY
-        hit = valid & (kk >= LC) & (zlcl <= Z0)  # kfsw: C-KLCL2,C-KCHECK
-        # kfsw: C-KLCL2
-        klcl = jnp.where(jnp.any(hit), jnp.argmax(hit).astype(i32), jnp.asarray(KL, i32))
-        kq = klcl - 1
-        dlp = (zlcl - Z0[kq]) / _sd(Z0[klcl] - Z0[kq], Z0[klcl] != Z0[kq])  # kfsw: C-KLCL2
-        tenv = TG[kq] + (TG[klcl] - TG[kq]) * dlp  # kfsw: C-KLCL2
-        qenv = QG[kq] + (QG[klcl] - QG[kq]) * dlp  # kfsw: C-KLCL2
-        tven = tenv * (1.0 + _TV_COEF * qenv)
-        th_k = tmix * (_P00_PA / PMIX) ** (_EXN_KAPPA * (1.0 - _EXN_Q * qmix)) * jnp.exp(
-            (_THE_C1 / tlcl - _THE_C2) * qmix * (1.0 + _THE_C3 * qmix))
-        theteu = c["THETEU"].at[kq].set(th_k)  # kfsw: C-KLCL2
-
-        def abeg_body(cc, NK):
-            th, tvq, abeg = cc
-            if sv:  # kfsw: S
-                # the whole column; each increment counts for the convecting
-                # members whose top lies above NK
-                b = NK >= kq  # kfsw: C-LTOPs
+            OMG, DTT = _scan_levels(omg_body, (c["OMG"], TIMEC), 1, KX)
+            if sm.substep_count_width:  # kfsw: S
+                m_lo, m_hi, wn = _adjacent_counts(TIMEC / DTT + 1.0, sm.substep_count_width)
+                m = jnp.stack([m_lo, m_hi])  # kfsw: C-NSTEPs
+                NSTEP, DTIME = (m.astype(i32), wn), TIMEC / m  # kfsw: C-NSTEPs
+                nstep_max = jnp.where(wn > 0.0, m_hi, m_lo)  # kfsw: C-NSTEPs
             else:
-                b = (NK >= kq) & (NK <= LTOP - 1)  # kfsw: C-KLCL2
-            NK1 = NK + 1
-            thn = th[NK]  # kfsw: S
-            tgu, qgu = _tpmix2dd(lut, P0[NK1], thn)  # kfsw: S
-            tvqu = tgu * (1.0 + _TV_COEF * qgu - QLIQ[NK1] - QICE[NK1])  # kfsw: S
-            first = NK == kq  # kfsw: C-KLCL2
+                NSTEP = _nint(TIMEC / DTT + 1)  # kfsw: C-NSTEP
+                DTIME = TIMEC / NSTEP.astype(dtype)  # kfsw: C-NSTEP
+                nstep_max = NSTEP
+            FXM = jnp.where(inc, OMG * DXSQ / G, 0.0)  # kfsw: C-LTOP
+            overflow = c["overflow"] | (a & (nstep_max > _MAX_SUBSTEPS))  # kfsw: A6
+            if sv:  # kfsw: S
+                dd_th, dd_q = F["DDRTH"], F["DDRQ"]
+            else:
+                dd_th, dd_q = F["DDR"] * THTAD, F["DDR"] * QD
+            th_src = lambda fin, fout: fin + F["UDR"] * THTAU + dd_th - fout - (F["UER"] - F["DER"]) * THTA0  # noqa: E731
+            q_src = lambda fin, fout: fin + F["UDR"] * QDT + dd_q - fout - (F["UER"] - F["DER"]) * Q0  # noqa: E731
+            THPA = advect(jnp.where(inc, THTA0, 0.0), th_src, OMG, FXM, NSTEP, DTIME)  # kfsw: C-LTOP
+            QPA = advect(jnp.where(inc, Q0, 0.0), q_src, OMG, FXM, NSTEP, DTIME)  # kfsw: C-LTOP
+            THTAG = THPA
+            QG = jnp.where(inc, QPA, Q0)  # kfsw: C-LTOP
+            KLCL_c = c["KLCL"]
+            wdon = c["WKLCL2"] if sm.closure_lcl_width else None  # kfsw: S
+
+            # borrow moisture where QG < 0 (l.2028-2059)
+            def borrow(qg, b, NK, nk1, alone=False):
+                """``alone``: the donor ``nk1`` is NK or NK - 1 itself, where the
+                oracle's writes overwrite each other and lose water: NK - 1 then
+                gives everything (C-KLCL2s; the oracle's own calls keep its form)."""
+                tma = qg[nk1] * EMS[nk1]  # kfsw: D7i,C-LTOP
+                tma = tma * (1.0 - alone)
+                tmb = qg[NK - 1] * EMS[NK - 1]  # kfsw: S
+                tmm = (qg[NK] - _QG_FLOOR) * EMS[NK]  # kfsw: S
+                tmbs = _sd(tmb, b)  # kfsw: D7i
+                bco = -tmm / _sd((tma * tma) / tmbs + tmb, b)  # kfsw: D7i
+                aco = bco * tma / tmbs
+                tmb = tmb * (1.0 - bco)
+                tma = tma * (1.0 - aco)
+                qg = _put(qg, NK, jnp.asarray(_QG_FLOOR, dtype), b)  # kfsw: D7i
+                b1 = b & jnp.logical_not(alone)  # kfsw: C-KLCL2s
+                qg = _put(qg, nk1, tma * EMSD[nk1], b1)  # kfsw: D7i
+                return _put(qg, NK - 1, tmb * EMSD[NK - 1], b)  # kfsw: D7i
+
+            def borrow_base(qg, b, NK):
+                """The borrow with the cloud base as the second donor; the two
+                candidate base levels are averaged (C-KLCL2s; linear in water)."""
+                if wdon is None:  # kfsw: S
+                    return borrow(qg, b, NK, KLCL_c)
+                # kfsw: C-KLCL2s
+                lo, hi = (borrow(qg, b, NK, k, alone=(k == NK) | (k == NK - 1))
+                          for k in (KLCL_c - 1, KLCL_c))
+                return _blend(wdon, lo, hi)
+
+            def neg_body(cc, NK):
+                qg, fatal = cc
+                b = (NK <= LTOPD) & (qg[NK] < 0.0)  # kfsw: D7i
+                fatal = fatal | (b & (NK == 1))  # kfsw: D7i,A6
+                if sv:  # kfsw: S
+                    # the donor above is the next level while the cloud continues,
+                    # the cloud base when the top is here (probability-weighted;
+                    # fades to the base as the tops run out)
+                    pup = PGE[NK + 1] / (PGE[NK] + _QSHARE_FLOOR * PCD)  # kfsw: C-LTOPs
+                    q_up = borrow(qg, b, NK, NK + 1)
+                    q_wr = borrow_base(qg, b, NK)
+                    qg = q_wr + pup * (q_up - q_wr)
+                else:
+                    top = NK == LTOP  # kfsw: D7i,C-LTOP
+                    qg = borrow_base(borrow(qg, b & ~top, NK, NK + 1), b & top, NK)
+                return (qg, fatal)
+
+            QG, fatal = _scan_levels(neg_body, (QG, c["fatal"]), 1, KX)
+            # kfsw: A6,C-LTOP
+            TOPOMG = (F["UDR"][LTOPD] - F["UER"][LTOPD]) * DP[LTOPD] * EMSD[LTOPD]
+            istop = jnp.abs(TOPOMG - OMG[LTOPD]) > _TOPOMG_TOL  # kfsw: A6
+            TG = jnp.where(inc, THTAG / _exner(P0, QG), T0)  # kfsw: C-LTOP
+            TVG = TG * (1.0 + _TV_COEF * QG)
+            stop_here = istop | sh
+
+            # new cloud and ABE of the adjusted sounding (l.2090-2174)
+            def mix_body(cc, k):
+                ts, qs = cc
+                b = (k >= LC) & (k <= KPBL)  # kfsw: C-KPBL,C-KCHECK
+                return (_w(b, ts + DP[k] * TG[k], ts), _w(b, qs + DP[k] * QG[k], qs))  # kfsw: C-KPBL
+
+            TS, QS = _scan_levels(mix_body, (zero, zero), 1, KX)
+            tmix = TS / DPTHMX
+            qmix = QS / DPTHMX
+            es_ = ALIQ * jnp.exp((tmix * BLIQ - CLIQ) / (tmix - DLIQ))
+            qss = _EPS_KF * es_ / (PMIX - es_)
+            sup = qmix > qss  # kfsw: D7j
+            rl = XLV0 - XLV1 * tmix
+            cpm = CP * (1.0 + _CPM_Q * qmix)
+            dssdt = qss * (CLIQ - BLIQ * DLIQ) / ((tmix - DLIQ) * (tmix - DLIQ))
+            dq = (qmix - qss) / (1.0 + rl * dssdt / cpm)
+            tmix_s = tmix + rl / CP * dq
+            qmix_s = qmix - dq
+            if sm.q0_floor_width_kgkg:  # kfsw: S
+                qmix_u = -_cap_c1(-qmix, 0.0, sm.q0_floor_width_kgkg)
+            else:
+                qmix_u = jnp.maximum(qmix, 0.0)  # kfsw: E17
+            emix = qmix_u * PMIX / (_EPS_KF + qmix_u)
+            tlog = _tlog_lookup(lut, emix / ALIQ)
+            tdpt = (CLIQ - DLIQ * tlog) / (BLIQ - tlog)
+            tlcl_u = _cap_c1(_tsat_from_dewpoint(tdpt, tmix), tmix, lut.sm.tlcl_cap_width_k)
+            if sm.tpmix_width_kgkg:  # kfsw: S
+                ws = _step_c2(qmix - qss, sm.tpmix_width_kgkg)
+                tmix = tmix + ws * (tmix_s - tmix)
+                qmix = qmix_u + ws * (qmix_s - qmix_u)
+                tlcl = tlcl_u + ws * (tmix_s - tlcl_u)
+            else:
+                tmix = jnp.where(sup, tmix_s, tmix)  # kfsw: D7j
+                qmix = jnp.where(sup, qmix_s, qmix_u)  # kfsw: D7j
+                tlcl = jnp.where(sup, tmix_s, tlcl_u)  # kfsw: D7j
+            tvlcl = tlcl * (1.0 + _TV_COEF * qmix)
+            zlcl = ZMIX + (tlcl - tmix) / GDRY
+            hit = valid & (kk >= LC) & (zlcl <= Z0)  # kfsw: C-KLCL2,C-KCHECK
             # kfsw: C-KLCL2
-            dilbe = jnp.where(first,
-                              ((tvlcl + tvqu) / (tven + TVG[NK1]) - 1.0) * (Z0[klcl] - zlcl),
-                              ((tvq[NK] + tvqu) / (TVG[NK] + TVG[NK1]) - 1.0) * DZA[NK])
-            pos_b, dinc = _abe_increment(dilbe, G, lut.sm.abe_pos_width_m)
-            if sv:  # kfsw: S
-                dinc = dinc * PGE[NK1] / PCD  # kfsw: C-LTOPs
-            abeg = jnp.where(b & pos_b, abeg + dinc, abeg)  # kfsw: E6
-            thteeg = _envirtht(lut, ab, P0[NK1], TG[NK1], QG[NK1])  # kfsw: S
-            th_new = thn * DDILFRC[NK1] + thteeg * (1.0 - DDILFRC[NK1])  # kfsw: S
-            return (_put(th, NK1, th_new, b), _put(tvq, NK1, tvqu, b), abeg)  # kfsw: C-KLCL2
+            klcl = jnp.where(jnp.any(hit), jnp.argmax(hit).astype(i32), jnp.asarray(KL, i32))
 
-        theteu, _, ABEG = _scan_levels(abeg_body, (theteu, jnp.zeros(NP, dtype), zero), 1, KX - 1)
-        # decision logic (l.2179-2280)
-        stop_noitr = c["NOITR"]
-        if soft_cl:  # kfsw: S
-            DABE = smooth_max_c1(ABE - ABEG, _DABE_FRAC * ABE, sm.closure_dabe_width_jkg)  # kfsw: E18s
-        else:
-            DABE = jnp.maximum(ABE - ABEG, _DABE_FRAC * ABE)  # kfsw: E18
-        FABE = ABEG / ABE
-        later = ncount != 1  # kfsw: S
-        deep = ISHALL == 0  # kfsw: A5
-        fz = FABE == 0.0  # kfsw: B4
-        cyc2 = ~fz & (DABE < _DABE_MIN)  # kfsw: B4
-        # kfsw: B4
-        ainc_new = jnp.where(fz, c["AINC"] * 0.5, c["AINC"] * _STAB * ABE / _sd(DABE, ~fz & ~cyc2))
-        fatal_new = _w(a, fatal | istop, c["fatal"])  # kfsw: A6
-        if soft_cl:  # kfsw: S
-            last = ncount == _N_ITER  # kfsw: S
-            ainc_new = _cap_c1(ainc_new, AINCMX, sm.closure_ainc_width)
-            p = _soft_closure_weights(
-                FABE, c["FABEOLD"], c["AINC"], c["AINCOLD"], AINCMX, ainc_new, c["NOITR"],
-                stop_here, deep, later, last, cyc2, sm)
+            def reascent(klcl):
+                """ABEG of the adjusted sounding with the ascent started at ``klcl``."""
+                kq = klcl - 1
+                dlp = (zlcl - Z0[kq]) / _sd(Z0[klcl] - Z0[kq], Z0[klcl] != Z0[kq])  # kfsw: C-KLCL2
+                tenv = TG[kq] + (TG[klcl] - TG[kq]) * dlp  # kfsw: C-KLCL2
+                qenv = QG[kq] + (QG[klcl] - QG[kq]) * dlp  # kfsw: C-KLCL2
+                tven = tenv * (1.0 + _TV_COEF * qenv)
+                th_k = tmix * (_P00_PA / PMIX) ** (_EXN_KAPPA * (1.0 - _EXN_Q * qmix)) * jnp.exp(
+                    (_THE_C1 / tlcl - _THE_C2) * qmix * (1.0 + _THE_C3 * qmix))
+                theteu = c["THETEU"].at[kq].set(th_k)  # kfsw: C-KLCL2
+
+                def abeg_body(cc, NK):
+                    th, tvq, abeg = cc
+                    if sv:  # kfsw: S
+                        # the whole column; each increment counts for the convecting
+                        # members whose top lies above NK
+                        b = NK >= kq  # kfsw: C-LTOPs
+                    else:
+                        b = (NK >= kq) & (NK <= LTOP - 1)  # kfsw: C-KLCL2
+                    NK1 = NK + 1
+                    thn = th[NK]  # kfsw: S
+                    tgu, qgu = _tpmix2dd(lut, P0[NK1], thn)  # kfsw: S
+                    tvqu = tgu * (1.0 + _TV_COEF * qgu - QLIQ[NK1] - QICE[NK1])  # kfsw: S
+                    first = NK == kq  # kfsw: C-KLCL2
+                    # kfsw: C-KLCL2
+                    dilbe = jnp.where(first,
+                                      ((tvlcl + tvqu) / (tven + TVG[NK1]) - 1.0) * (Z0[klcl] - zlcl),
+                                      ((tvq[NK] + tvqu) / (TVG[NK] + TVG[NK1]) - 1.0) * DZA[NK])
+                    pos_b, dinc = _abe_increment(dilbe, G, lut.sm.abe_pos_width_m)
+                    if sv:  # kfsw: S
+                        dinc = dinc * PGE[NK1] / PCD  # kfsw: C-LTOPs
+                    abeg = jnp.where(b & pos_b, abeg + dinc, abeg)  # kfsw: E6
+                    thteeg = _envirtht(lut, ab, P0[NK1], TG[NK1], QG[NK1])  # kfsw: S
+                    th_new = thn * DDILFRC[NK1] + thteeg * (1.0 - DDILFRC[NK1])  # kfsw: S
+                    return (_put(th, NK1, th_new, b), _put(tvq, NK1, tvqu, b), abeg)  # kfsw: C-KLCL2
+
+                theteu, _, abeg = _scan_levels(abeg_body, (theteu, jnp.zeros(NP, dtype), zero), 1, KX - 1)
+                return theteu, abeg, dlp
+
+            theteu, ABEG, dlp = reascent(klcl)
+            if sm.closure_lcl_width:  # kfsw: S
+                # just above a level the start one level lower keeps a share, so
+                # ABEG and the borrow's donor cross the level continuously; ``dlp``
+                # is the height above KLCL - 1 in units of that layer (C-KLCL2s)
+                wk = jnp.where(klcl > LC,  # kfsw: C-KLCL2s
+                               _step_c2(dlp - 0.5 * sm.closure_lcl_width, sm.closure_lcl_width), 1.0)
+                ABEG = _blend(wk, reascent(klcl - (klcl > LC))[1], ABEG)  # kfsw: C-KLCL2s
+            # decision logic (l.2179-2280)
+            stop_noitr = c["NOITR"]
+            if soft_cl:  # kfsw: S
+                DABE = smooth_max_c1(ABE - ABEG, _DABE_FRAC * ABE, sm.closure_dabe_width_jkg)  # kfsw: E18s
+            else:
+                DABE = jnp.maximum(ABE - ABEG, _DABE_FRAC * ABE)  # kfsw: E18
+            FABE = ABEG / ABE
+            later = ncount != 1  # kfsw: S
+            deep = ISHALL == 0  # kfsw: A5
+            fz = FABE == 0.0  # kfsw: B4
+            cyc2 = ~fz & (DABE < _DABE_MIN)  # kfsw: B4
+            # kfsw: B4
+            ainc_new = jnp.where(fz, c["AINC"] * 0.5, c["AINC"] * _STAB * ABE / _sd(DABE, ~fz & ~cyc2))
+            fatal_new = _w(a, fatal | istop, c["fatal"])  # kfsw: A6
+            if soft_cl:  # kfsw: S
+                last = ncount == _N_ITER  # kfsw: S
+                ainc_new = _cap_c1(ainc_new, AINCMX, sm.closure_ainc_width)
+                p = _soft_closure_weights(
+                    FABE, c["FABEOLD"], c["AINC"], c["AINCOLD"], AINCMX, ainc_new, c["NOITR"],
+                    stop_here, deep, later, last, cyc2, sm)
+                n = dict(c)
+                # the adjusted sounding is a function of the mixture F: recomputed
+                # while any share lives (it equals the old one once F is frozen), so
+                # the sounding, condensate and rain all derive from one F and the
+                # column water closes as in the oracle
+                n["OMG"] = _w(a, OMG, c["OMG"])  # kfsw: B4s
+                n["FXM"] = _w(a, FXM, c["FXM"])  # kfsw: B4s
+                n["NSTEP"] = jax.tree_util.tree_map(lambda new, old: _w(a, new, old),
+                                                    NSTEP, c["NSTEP"])  # kfsw: B4s
+                n["DTIME"] = _w(a, DTIME, c["DTIME"])  # kfsw: B4s
+                n["overflow"] = overflow
+                n["TG"] = _w(a, TG, c["TG"])  # kfsw: B4s
+                n["QG"] = _w(a, QG, c["QG"])  # kfsw: B4s
+                n["fatal"] = fatal_new
+                nonstop = a & ~stop_here
+                n["KLCL"] = _w(nonstop, klcl, c["KLCL"])  # kfsw: B4s
+                if sm.closure_lcl_width:  # kfsw: S
+                    n["WKLCL2"] = _w(nonstop, wk, c["WKLCL2"])  # kfsw: C-KLCL2s
+                n["THETEU"] = _w(nonstop, theteu, c["THETEU"])  # kfsw: B4s
+                n["FABE"] = _lerp(A * p["live"], FABE, c["FABE"])
+                n["NOITR"] = c["NOITR"] + A * (p["cyc1"] + p["cyc2"])
+                n["AINC"] = c["AINC"] + A * (p["cyc1"] * (c["AINCOLD"] - c["AINC"])
+                                             + p["apply"] * (ainc_new - c["AINC"]))
+                u_old = A * (p["exit"] + p["cyc2"] + p["rescale"])
+                n["AINCOLD"] = _lerp(u_old, c["AINC"], c["AINCOLD"])
+                n["FABEOLD"] = _lerp(u_old, FABE, c["FABEOLD"])
+                u_app = A * p["apply"]
+                n["F"] = jax.tree_util.tree_map(lambda new, old: _lerp(u_app, new, old),
+                                                _scale_in_cloud(base, inc, ainc_new), F)
+                n["TDER"] = _lerp(u_app, TDER2 * ainc_new, c["TDER"])
+                n["PPTFLX"] = _lerp(u_app, PPTFL2 * ainc_new, c["PPTFLX"])
+                A_new = A * (p["cyc1"] + p["cyc2"] + p["apply"])
+                n["A"] = A_new
+                n["R"] = c["R"] + A * (p["ret1"] + p["ret2"])
+                # kfsw: B4s
+                n["NCOUNT"] = _w(a & (A_new <= 0.0), ncount, c["NCOUNT"])
+                return n, None
+            ret_fabe = (FABE > 1.0) & deep  # kfsw: A5
+            same = jnp.abs(c["AINC"] - c["AINCOLD"]) < _AINC_TOL  # kfsw: B4
+            dfda = (FABE - c["FABEOLD"]) / _sd(c["AINC"] - c["AINCOLD"], later & ~same)  # kfsw: B4
+            cyc1 = later & (same | (dfda > 0.0))  # kfsw: B4
+            AINCOLD = c["AINC"]
+            FABEOLD = FABE
+            sat_ = (c["AINC"] / AINCMX > _AINC_REL_MAX) & (FABE > _FABE_HI - _STAB)  # kfsw: B4
+            # kfsw: B4
+            conv = ((FABE <= _FABE_HI - _STAB) & (FABE >= _FABE_LO - _STAB)) | (ncount == _N_ITER)
+            ainc_new = jnp.minimum(AINCMX, ainc_new)  # kfsw: E19
+            ret_small = ainc_new < _AINC_MIN  # kfsw: A5
+            # resolve the branch order of the oracle
+            p_stop = stop_here                       # ISTOP or shallow: exit after the T conversion
+            p_noitr = ~p_stop & stop_noitr           # NOITR: exit after ABEG
+            p_ret1 = ~p_stop & ~p_noitr & ret_fabe
+            p_cyc1 = ~p_stop & ~p_noitr & ~p_ret1 & cyc1
+            rest = ~p_stop & ~p_noitr & ~p_ret1 & ~p_cyc1
+            p_exit = rest & (sat_ | conv)
+            p_cyc2 = rest & ~p_exit & cyc2
+            p_rescale = rest & ~p_exit & ~p_cyc2
+            p_ret2 = p_rescale & ret_small
+            p_apply = p_rescale & ~ret_small
             n = dict(c)
-            # the adjusted sounding is a function of the mixture F: recomputed
-            # while any share lives (it equals the old one once F is frozen), so
-            # the sounding, condensate and rain all derive from one F and the
-            # column water closes as in the oracle
-            n["OMG"] = _w(a, OMG, c["OMG"])  # kfsw: B4s
-            n["FXM"] = _w(a, FXM, c["FXM"])  # kfsw: B4s
-            n["NSTEP"] = _w(a, NSTEP, c["NSTEP"])  # kfsw: B4s
-            n["DTIME"] = _w(a, DTIME, c["DTIME"])  # kfsw: B4s
+            n["OMG"] = _w(a, OMG, c["OMG"])  # kfsw: B4
+            n["FXM"] = _w(a, FXM, c["FXM"])  # kfsw: B4
+            n["NSTEP"] = jax.tree_util.tree_map(lambda new, old: _w(a, new, old),
+                                                NSTEP, c["NSTEP"])  # kfsw: B4
+            n["DTIME"] = _w(a, DTIME, c["DTIME"])  # kfsw: B4
             n["overflow"] = overflow
-            n["TG"] = _w(a, TG, c["TG"])  # kfsw: B4s
-            n["QG"] = _w(a, QG, c["QG"])  # kfsw: B4s
+            n["TG"] = _w(a, TG, c["TG"])  # kfsw: B4
+            n["QG"] = _w(a, QG, c["QG"])  # kfsw: B4
             n["fatal"] = fatal_new
-            nonstop = a & ~stop_here
-            n["KLCL"] = _w(nonstop, klcl, c["KLCL"])  # kfsw: B4s
-            n["THETEU"] = _w(nonstop, theteu, c["THETEU"])  # kfsw: B4s
-            n["FABE"] = _lerp(A * p["live"], FABE, c["FABE"])
-            n["NOITR"] = c["NOITR"] + A * (p["cyc1"] + p["cyc2"])
-            n["AINC"] = c["AINC"] + A * (p["cyc1"] * (c["AINCOLD"] - c["AINC"])
-                                         + p["apply"] * (ainc_new - c["AINC"]))
-            u_old = A * (p["exit"] + p["cyc2"] + p["rescale"])
-            n["AINCOLD"] = _lerp(u_old, c["AINC"], c["AINCOLD"])
-            n["FABEOLD"] = _lerp(u_old, FABE, c["FABEOLD"])
-            u_app = A * p["apply"]
-            n["F"] = jax.tree_util.tree_map(lambda new, old: _lerp(u_app, new, old),
-                                            _scale_in_cloud(base, inc, ainc_new), F)
-            n["TDER"] = _lerp(u_app, TDER2 * ainc_new, c["TDER"])
-            n["PPTFLX"] = _lerp(u_app, PPTFL2 * ainc_new, c["PPTFLX"])
-            A_new = A * (p["cyc1"] + p["cyc2"] + p["apply"])
-            n["A"] = A_new
-            n["R"] = c["R"] + A * (p["ret1"] + p["ret2"])
-            # kfsw: B4s
-            n["NCOUNT"] = _w(a & (A_new <= 0.0), ncount, c["NCOUNT"])
+            nonstop = a & ~p_stop
+            n["KLCL"] = _w(nonstop, klcl, c["KLCL"])  # kfsw: B4
+            if sm.closure_lcl_width:  # kfsw: S
+                n["WKLCL2"] = _w(nonstop, wk, c["WKLCL2"])  # kfsw: C-KLCL2s
+            n["THETEU"] = _w(nonstop, theteu, c["THETEU"])  # kfsw: B4
+            n["FABE"] = _w(nonstop & ~p_noitr, FABE, c["FABE"])  # kfsw: B4
+            n["NOITR"] = c["NOITR"] | (a & (p_cyc1 | p_cyc2))
+            n["AINC"] = jnp.where(a & p_cyc1, c["AINCOLD"],
+                                  jnp.where(a & p_apply, ainc_new, c["AINC"]))  # kfsw: B4
+            upd_old = a & (p_exit | p_cyc2 | p_rescale)
+            n["AINCOLD"] = _w(upd_old, AINCOLD, c["AINCOLD"])  # kfsw: B4
+            n["FABEOLD"] = _w(upd_old, FABEOLD, c["FABEOLD"])  # kfsw: B4
+            n["F"] = jax.tree_util.tree_map(lambda new, old: _w(a & p_apply, new, old),
+                                            _scale_in_cloud(base, inc, ainc_new), F)  # kfsw: B4
+            n["TDER"] = _w(a & p_apply, TDER2 * ainc_new, c["TDER"])  # kfsw: B4
+            n["PPTFLX"] = _w(a & p_apply, PPTFL2 * ainc_new, c["PPTFLX"])  # kfsw: B4
+            ends = a & (p_stop | p_noitr | p_exit)
+            n["stop"] = c["stop"] | ends
+            n["ret"] = c["ret"] | (a & (p_ret1 | p_ret2))
+            n["NCOUNT"] = _w(ends | (a & (p_ret1 | p_ret2)), ncount, c["NCOUNT"])  # kfsw: B4
             return n, None
-        ret_fabe = (FABE > 1.0) & deep  # kfsw: A5
-        same = jnp.abs(c["AINC"] - c["AINCOLD"]) < _AINC_TOL  # kfsw: B4
-        dfda = (FABE - c["FABEOLD"]) / _sd(c["AINC"] - c["AINCOLD"], later & ~same)  # kfsw: B4
-        cyc1 = later & (same | (dfda > 0.0))  # kfsw: B4
-        AINCOLD = c["AINC"]
-        FABEOLD = FABE
-        sat_ = (c["AINC"] / AINCMX > _AINC_REL_MAX) & (FABE > _FABE_HI - _STAB)  # kfsw: B4
-        # kfsw: B4
-        conv = ((FABE <= _FABE_HI - _STAB) & (FABE >= _FABE_LO - _STAB)) | (ncount == _N_ITER)
-        ainc_new = jnp.minimum(AINCMX, ainc_new)  # kfsw: E19
-        ret_small = ainc_new < _AINC_MIN  # kfsw: A5
-        # resolve the branch order of the oracle
-        p_stop = stop_here                       # ISTOP or shallow: exit after the T conversion
-        p_noitr = ~p_stop & stop_noitr           # NOITR: exit after ABEG
-        p_ret1 = ~p_stop & ~p_noitr & ret_fabe
-        p_cyc1 = ~p_stop & ~p_noitr & ~p_ret1 & cyc1
-        rest = ~p_stop & ~p_noitr & ~p_ret1 & ~p_cyc1
-        p_exit = rest & (sat_ | conv)
-        p_cyc2 = rest & ~p_exit & cyc2
-        p_rescale = rest & ~p_exit & ~p_cyc2
-        p_ret2 = p_rescale & ret_small
-        p_apply = p_rescale & ~ret_small
-        n = dict(c)
-        n["OMG"] = _w(a, OMG, c["OMG"])  # kfsw: B4
-        n["FXM"] = _w(a, FXM, c["FXM"])  # kfsw: B4
-        n["NSTEP"] = _w(a, NSTEP, c["NSTEP"])  # kfsw: B4
-        n["DTIME"] = _w(a, DTIME, c["DTIME"])  # kfsw: B4
-        n["overflow"] = overflow
-        n["TG"] = _w(a, TG, c["TG"])  # kfsw: B4
-        n["QG"] = _w(a, QG, c["QG"])  # kfsw: B4
-        n["fatal"] = fatal_new
-        nonstop = a & ~p_stop
-        n["KLCL"] = _w(nonstop, klcl, c["KLCL"])  # kfsw: B4
-        n["THETEU"] = _w(nonstop, theteu, c["THETEU"])  # kfsw: B4
-        n["FABE"] = _w(nonstop & ~p_noitr, FABE, c["FABE"])  # kfsw: B4
-        n["NOITR"] = c["NOITR"] | (a & (p_cyc1 | p_cyc2))
-        n["AINC"] = jnp.where(a & p_cyc1, c["AINCOLD"],
-                              jnp.where(a & p_apply, ainc_new, c["AINC"]))  # kfsw: B4
-        upd_old = a & (p_exit | p_cyc2 | p_rescale)
-        n["AINCOLD"] = _w(upd_old, AINCOLD, c["AINCOLD"])  # kfsw: B4
-        n["FABEOLD"] = _w(upd_old, FABEOLD, c["FABEOLD"])  # kfsw: B4
-        n["F"] = jax.tree_util.tree_map(lambda new, old: _w(a & p_apply, new, old),
-                                        _scale_in_cloud(base, inc, ainc_new), F)  # kfsw: B4
-        n["TDER"] = _w(a & p_apply, TDER2 * ainc_new, c["TDER"])  # kfsw: B4
-        n["PPTFLX"] = _w(a & p_apply, PPTFL2 * ainc_new, c["PPTFLX"])  # kfsw: B4
-        ends = a & (p_stop | p_noitr | p_exit)
-        n["stop"] = c["stop"] | ends
-        n["ret"] = c["ret"] | (a & (p_ret1 | p_ret2))
-        n["NCOUNT"] = _w(ends | (a & (p_ret1 | p_ret2)), ncount, c["NCOUNT"])  # kfsw: B4
-        return n, None
 
-    C, _ = jax.lax.scan(iterate, it0, jnp.arange(1, _N_ITER + 1, dtype=i32))  # kfsw: S
-    F, AINC = C["F"], C["AINC"]
-    TDER, PPTFLX = C["TDER"], C["PPTFLX"]
-    OMG, FXM, NSTEP, DTIME = C["OMG"], C["FXM"], C["NSTEP"], C["DTIME"]
-    TG, QG = C["TG"], C["QG"]
+        C, _ = jax.lax.scan(iterate, it0, jnp.arange(1, _N_ITER + 1, dtype=i32))  # kfsw: S
+        F, AINC = C["F"], C["AINC"]
+        TDER, PPTFLX = C["TDER"], C["PPTFLX"]
+        OMG, FXM, NSTEP, DTIME = C["OMG"], C["FXM"], C["NSTEP"], C["DTIME"]
+        TG, QG = C["TG"], C["QG"]
 
-    # --- hydrometeors (l.2318-2382) ---
-    FBFRC = sc["FBFRC"]
-    cpos = CPR > 0.0  # kfsw: D7k
-    FRC2 = jnp.where(cpos, PPTFLX / _sd(CPR * AINC, cpos), 0.0)  # kfsw: D7k
-    RAINFB = PPTLIQ * AINC * FBFRC * FRC2
-    SNOWFB = PPTICE * AINC * FBFRC * FRC2
-    QLG = advect(zf, lambda fin, fout: fin + F["DETLQ"] - fout, OMG, FXM, NSTEP, DTIME)
-    QIG = advect(zf, lambda fin, fout: fin + F["DETIC"] - fout, OMG, FXM, NSTEP, DTIME)
-    QRG = advect(zf, lambda fin, fout: fin - fout + RAINFB, OMG, FXM, NSTEP, DTIME)
-    QSG = advect(zf, lambda fin, fout: fin - fout + SNOWFB, OMG, FXM, NSTEP, DTIME)
-    QLG, QIG, QRG, QSG = (jnp.where(inc, x, 0.0) for x in (QLG, QIG, QRG, QSG))  # kfsw: C-LTOP
-
-    # --- feedback (l.2503-2692) ---
-    PRATEC = PPTFLX * (1.0 - FBFRC) / DXSQ
-    NICa = jnp.where(TADVEC < TIMEC, _nint(TADVEC / dt), NIC)  # kfsw: C-NIC
-    NCA = jnp.where(sh, cudt * _QSEC_PER_MIN, NICa.astype(dtype) * dt)  # kfsw: B1,C-NIC
-    TIMECf = jnp.where(sh, _TIMEC_SHALLOW_S, TIMEC)  # kfsw: B1
-    CPM = CP * (1.0 + _CPM_Q * QG)
-    if warm_rain:  # kfsw: S
-        TGf = TG - (QIG + QSG) * _RLF / CPM
-        DQCDT = (QLG + QIG) / TIMECf
-        DQIDT = jnp.zeros_like(TG)
-        DQRDT = (QRG + QSG) / TIMECf
-        DQSDT = jnp.zeros_like(TG)
-    elif not f_qs:  # kfsw: S
-        if sv:  # kfsw: S
-            # P(k <= ML_t | convection), ML_t the highest warm level <= top t
-            pml = jnp.sum(NW * PTOP[None, :], axis=1) / PCD  # kfsw: C-LTOPs,C-MLs
-            pml = pml.at[0].set(jnp.sum(PTOP) / PCD)  # pad level: k <= ML_t always  # kfsw: S
-            TGf = (pml * (TG - (QIG + QSG) * _RLF / CPM)
-                   + (1.0 - pml) * (TG + (QLG + QRG) * _RLF / CPM))
+        if sm.substep_count_width:  # kfsw: S
+            # the diagnostic reports the oracle's whole number
+            NSTEP_D = jnp.where(NSTEP[1] >= 1.0, NSTEP[0][1], NSTEP[0][0])  # kfsw: C-NSTEPs
         else:
-            # kfsw: C-ML
-            TGf = jnp.where(kk <= ML, TG - (QIG + QSG) * _RLF / CPM, TG + (QLG + QRG) * _RLF / CPM)
-        DQCDT = (QLG + QIG) / TIMECf
-        DQIDT = jnp.zeros_like(TG)
-        DQRDT = (QRG + QSG) / TIMECf
-        DQSDT = jnp.zeros_like(TG)
-    else:
-        TGf = TG
-        DQCDT = QLG / TIMECf
-        DQRDT = QRG / TIMECf
-        if f_qi:  # kfsw: S
-            DQSDT = QSG / TIMECf
-            DQIDT = QIG / TIMECf
-        else:
-            DQSDT = QSG / TIMECf + QIG / TIMECf
+            NSTEP_D = NSTEP
+
+        # --- hydrometeors (l.2318-2382) ---
+        FBFRC = sc["FBFRC"]
+        cpos = CPR > 0.0  # kfsw: D7k
+        FRC2 = jnp.where(cpos, PPTFLX / _sd(CPR * AINC, cpos), 0.0)  # kfsw: D7k
+        RAINFB = PPTLIQ * AINC * FBFRC * FRC2
+        SNOWFB = PPTICE * AINC * FBFRC * FRC2
+        QLG = advect(zf, lambda fin, fout: fin + F["DETLQ"] - fout, OMG, FXM, NSTEP, DTIME)
+        QIG = advect(zf, lambda fin, fout: fin + F["DETIC"] - fout, OMG, FXM, NSTEP, DTIME)
+        QRG = advect(zf, lambda fin, fout: fin - fout + RAINFB, OMG, FXM, NSTEP, DTIME)
+        QSG = advect(zf, lambda fin, fout: fin - fout + SNOWFB, OMG, FXM, NSTEP, DTIME)
+        QLG, QIG, QRG, QSG = (jnp.where(inc, x, 0.0) for x in (QLG, QIG, QRG, QSG))  # kfsw: C-LTOP
+
+        # net precipitation production per level (the oracle's rain feedback
+        # profile); its column sum is PRATEC DXSQ
+        RAINPROD = (PPTLIQ + PPTICE) * (AINC * (1.0 - FBFRC) * FRC2)
+
+        # --- feedback (l.2503-2692) ---
+        PRATEC = PPTFLX * (1.0 - FBFRC) / DXSQ
+        NICa = jnp.where(TADVEC < TIMEC, _nint(TADVEC / dt), NIC)  # kfsw: C-NIC
+        NCA = jnp.where(sh, cudt * _QSEC_PER_MIN, NICa.astype(dtype) * dt)  # kfsw: B1,C-NIC
+        TIMECf = jnp.where(sh, _TIMEC_SHALLOW_S, TIMEC)  # kfsw: B1
+        CPM = CP * (1.0 + _CPM_Q * QG)
+        if warm_rain:  # kfsw: S
+            TGf = TG - (QIG + QSG) * _RLF / CPM
+            DQCDT = (QLG + QIG) / TIMECf
             DQIDT = jnp.zeros_like(TG)
-    DTDT = (TGf - T0) / TIMECf
-    DQDT = (QG - Q0) / TIMECf
+            DQRDT = (QRG + QSG) / TIMECf
+            DQSDT = jnp.zeros_like(TG)
+        elif not f_qs:  # kfsw: S
+            if sv:  # kfsw: S
+                # P(k <= ML_t | convection), ML_t the highest warm level <= top t
+                pml = jnp.sum(NW * PTOP[None, :], axis=1) / PCD  # kfsw: C-LTOPs,C-MLs
+                pml = pml.at[0].set(jnp.sum(PTOP) / PCD)  # pad level: k <= ML_t always  # kfsw: S
+                TGf = (pml * (TG - (QIG + QSG) * _RLF / CPM)
+                       + (1.0 - pml) * (TG + (QLG + QRG) * _RLF / CPM))
+            else:
+                # kfsw: C-ML
+                TGf = jnp.where(kk <= ML, TG - (QIG + QSG) * _RLF / CPM, TG + (QLG + QRG) * _RLF / CPM)
+            DQCDT = (QLG + QIG) / TIMECf
+            DQIDT = jnp.zeros_like(TG)
+            DQRDT = (QRG + QSG) / TIMECf
+            DQSDT = jnp.zeros_like(TG)
+        else:
+            TGf = TG
+            DQCDT = QLG / TIMECf
+            DQRDT = QRG / TIMECf
+            if f_qi:  # kfsw: S
+                DQSDT = QSG / TIMECf
+                DQIDT = QIG / TIMECf
+            else:
+                DQSDT = QSG / TIMECf + QIG / TIMECf
+                DQIDT = jnp.zeros_like(TG)
+        DTDT = (TGf - T0) / TIMECf
+        DQDT = (QG - Q0) / TIMECf
 
-    if soft_cl:  # kfsw: S
-        # A5 by weight: the cancelled share R of the closure scales the
-        # tendencies, rain and mass fluxes; the integer diagnostics report the
-        # column as fired while any share survives (votes K10)
-        fired = fired0 & (C["R"] < 1.0)  # kfsw: A5s
-        keep = 1.0 - C["R"]
-        # FRC2 carries PPTFLX into the wrapper's rain split: scaled with it
-        DTDT, DQDT, DQCDT, DQRDT, DQIDT, DQSDT, PRATEC, TDER, PPTFLX, FRC2 = (
-            x * keep for x in (DTDT, DQDT, DQCDT, DQRDT, DQIDT, DQSDT, PRATEC, TDER, PPTFLX, FRC2))
-        F = {k: (v * keep if k in ("UMF", "UER", "UDR", "DMF", "DER", "DDR", "DETLQ", "DETIC")
-                 else v) for k, v in F.items()}  # kfsw: S
-    else:
-        fired = fired0 & ~C["ret"]
-    bad = fired & (C["fatal"] | C["overflow"])
-    nanv = jnp.asarray(jnp.nan, dtype)
+        if soft_cl:  # kfsw: S
+            # A5 by weight: the cancelled share R of the closure scales the
+            # tendencies, rain and mass fluxes; the integer diagnostics report the
+            # column as fired while any share survives (votes K10)
+            fired = fired0 & (C["R"] < 1.0)  # kfsw: A5s
+            keep = 1.0 - C["R"]
+            # FRC2 carries PPTFLX into the wrapper's rain split: scaled with it
+            DTDT, DQDT, DQCDT, DQRDT, DQIDT, DQSDT, PRATEC, TDER, PPTFLX, FRC2, RAINPROD = (
+                x * keep for x in (DTDT, DQDT, DQCDT, DQRDT, DQIDT, DQSDT, PRATEC, TDER, PPTFLX,
+                                   FRC2, RAINPROD))
+            F = {k: (v * keep if k in ("UMF", "UER", "UDR", "DMF", "DER", "DDR", "DETLQ", "DETIC")
+                     else v) for k, v in F.items()}  # kfsw: S
+        else:
+            fired = fired0 & ~C["ret"]
+        bad = fired & (C["fatal"] | C["overflow"])
+        nanv = jnp.asarray(jnp.nan, dtype)
 
-    def fin(x, fill=0.0):
-        return jnp.where(bad, nanv, jnp.where(fired, x, fill))  # kfsw: A0
+        def fin(x, fill=0.0):
+            return jnp.where(bad, nanv, jnp.where(fired, x, fill))  # kfsw: A0
 
-    sl = slice(1, KX + 1)  # kfsw: S
-    out = dict(
-        dtdt=fin(DTDT)[sl], dqdt=fin(DQDT)[sl], dqcdt=fin(DQCDT)[sl], dqrdt=fin(DQRDT)[sl],
-        dqidt=fin(DQIDT)[sl], dqsdt=fin(DQSDT)[sl], pratec=fin(PRATEC), nca=fin(NCA),
-        cutop=jnp.where(fired, LTOP, 1), cubot=jnp.where(fired, LCL, KX + 1),
-        ishall=jnp.where(fired, ISHALL, 2), fired=fired,
-        # diagnostics (end-of-routine state; meaningful where fired, levels 1..LTOP)
-        umf=fin(F["UMF"])[sl], uer=fin(F["UER"])[sl], udr=fin(F["UDR"])[sl],
-        dmf=fin(F["DMF"])[sl], der=fin(F["DER"])[sl], ddr=fin(F["DDR"])[sl],
-        detlq=fin(F["DETLQ"])[sl], detic=fin(F["DETIC"])[sl],
-        tu=fin(TU)[sl], qu=fin(QU)[sl], qliq=fin(QLIQ)[sl], qice=fin(QICE)[sl],
-        pptliq=fin(PPTLIQ)[sl], pptice=fin(PPTICE)[sl], tg=fin(TGf)[sl], qg=fin(QG)[sl],
-        eqfrc=fin(EQFRC)[sl], ems=(EMS0 * inc)[sl],
-        shear_speed_difference=fin(WS_LTOP - WS_KLCL), cbh_kft=fin(CBH), peff=fin(PEFF),
-        ltop=jnp.where(fired, LTOP, 0), let=jnp.where(fired, LET, 0),
-        abe=fin(sc["ABE"]), vmflcl=fin(VMFLCL), ainc=fin(AINC), timec=fin(TIMECf),
-        ncount=jnp.where(fired, C["NCOUNT"], 0), fabe=fin(C["FABE"]), tder=fin(TDER),
-        trppt=fin(TRPPT), pptflx=fin(PPTFLX), cpr=fin(CPR), frc2=fin(FRC2), fbfrc=fin(FBFRC),
-        lfs=jnp.where(fired, LFS, 0), ldb=jnp.where(fired, LDB, 0), wlcl=fin(sc["WLCL"]),
-        rad=fin(sc["RAD"]), chmin=fin(sc["CHMIN"]), cldhgt=fin(S["CLDHGT"][LC]),
-        lcl=jnp.where(fired, LCL, 0), au0=fin(AU0), nstep=jnp.where(fired, NSTEP, 0),
-        kpbl=jnp.where(fired, KPBL, 0), lc=jnp.where(fired, LC, 0),
-    )  # kfsw: A0
-    return out
+        sl = slice(1, KX + 1)  # kfsw: S
+        out = dict(
+            dtdt=fin(DTDT)[sl], dqdt=fin(DQDT)[sl], dqcdt=fin(DQCDT)[sl], dqrdt=fin(DQRDT)[sl],
+            dqidt=fin(DQIDT)[sl], dqsdt=fin(DQSDT)[sl], pratec=fin(PRATEC), nca=fin(NCA),
+            cutop=jnp.where(fired, LTOP, 1), cubot=jnp.where(fired, LCL, KX + 1),
+            ishall=jnp.where(fired, ISHALL, 2), fired=fired,
+            # diagnostics (end-of-routine state; meaningful where fired, levels 1..LTOP)
+            umf=fin(F["UMF"])[sl], uer=fin(F["UER"])[sl], udr=fin(F["UDR"])[sl],
+            dmf=fin(F["DMF"])[sl], der=fin(F["DER"])[sl], ddr=fin(F["DDR"])[sl],
+            detlq=fin(F["DETLQ"])[sl], detic=fin(F["DETIC"])[sl],
+            tu=fin(TU)[sl], qu=fin(QU)[sl], qliq=fin(QLIQ)[sl], qice=fin(QICE)[sl],
+            pptliq=fin(PPTLIQ)[sl], pptice=fin(PPTICE)[sl], tg=fin(TGf)[sl], qg=fin(QG)[sl],
+            eqfrc=fin(EQFRC)[sl], ems=(EMS0 * inc)[sl],
+            shear_speed_difference=fin(WS_LTOP - WS_KLCL), cbh_kft=fin(CBH), peff=fin(PEFF),
+            ltop=jnp.where(fired, LTOP, 0), let=jnp.where(fired, LET, 0),
+            abe=fin(sc["ABE"]), vmflcl=fin(VMFLCL), ainc=fin(AINC), timec=fin(TIMECf),
+            ncount=jnp.where(fired, C["NCOUNT"], 0), fabe=fin(C["FABE"]), tder=fin(TDER),
+            trppt=fin(TRPPT), pptflx=fin(PPTFLX), cpr=fin(CPR), frc2=fin(FRC2), fbfrc=fin(FBFRC),
+            lfs=jnp.where(fired, LFS, 0), ldb=jnp.where(fired, LDB, 0), wlcl=fin(sc["WLCL"]),
+            rad=fin(sc["RAD"]), chmin=fin(sc["CHMIN"]), cldhgt=fin(S["CLDHGT"][LC]),
+            lcl=jnp.where(fired, LCL, 0), au0=fin(AU0), nstep=jnp.where(fired, NSTEP_D, 0),
+            kpbl=jnp.where(fired, KPBL, 0), lc=jnp.where(fired, LC, 0),
+        )  # kfsw: A0
+        out.update(klcl_adj=C["KLCL"], rain_prod=fin(RAINPROD)[sl])  # kfsw: S
+        return out
+
+    if sm.timec_count_width:  # kfsw: S
+        n_lo, n_hi, wt = _adjacent_counts(TIMEC_RAW / dt, sm.timec_count_width)
+        nic = jnp.stack([n_lo, n_hi])  # kfsw: C-NICs
+        return _blend_timec_members(
+            wt, jax.vmap(solve)(nic * dt, nic.astype(i32)))  # kfsw: C-NICs
+    NIC = _nint(TIMEC_RAW / dt)  # kfsw: C-NIC
+    return solve(NIC.astype(dtype) * dt, NIC)  # kfsw: C-NIC
 
 
 # Oracle values of the numbers legoESM exposes as KainFritschConfig fields.

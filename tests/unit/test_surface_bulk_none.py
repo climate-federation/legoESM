@@ -89,7 +89,7 @@ def _one_step_T(tmp_path, sbs):
                             checkpoint_days=0),
         days=_DT / 86400.0, dataset="analytical", held_suarez_forcing=True,
         fix_moisture=True, enable_latlon_spmd=False, distributed=False,
-        n_devices=1, surface_bulk_scheme=sbs, **_DRY)
+        n_devices=1, surface_bulk_scheme=sbs, precision="fp64", **_DRY)
     d = ModelDriver(cfg, output_dir=cfg.output.output_dir)
     d.setup()
     bare = d.model.step(d.state, _DT, physics_fn=held_suarez_forcing_latlon)
@@ -98,9 +98,10 @@ def _one_step_T(tmp_path, sbs):
             np.asarray(bare.T.data, np.float64))
 
 
+@pytest.mark.usefixtures("float64")
 def test_single_device_driver_applies_no_surface_flux_under_none(tmp_path):
     drv, bare = _one_step_T(tmp_path, "none")
-    # One fp32 rounding step at ~300 K is 3.05e-5 K; the constant-coefficient
+    # In float64 the two paths differ by round-off only; the constant-coefficient
     # bulk kick this replaces is ~9e-3 K at the bottom level.
     assert np.abs(drv - bare).max() < 1e-4
     drv_c, bare_c = _one_step_T(tmp_path, "constant")

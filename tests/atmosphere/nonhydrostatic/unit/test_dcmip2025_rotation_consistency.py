@@ -30,7 +30,7 @@ jax.config.update("jax_enable_x64", True)
 
 from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-    TC2_PARAMS, TC3_PARAMS,
+    LEGOESM_TC2_PARAMS, TC3_PARAMS,
 )
 from legoesm.grids.cubed_sphere import (
     apply_small_earth_scaling, create_cubed_sphere,
@@ -52,8 +52,8 @@ def test_tc2_is_rotating_and_tc3_is_not():
     """Case definitions, not incidental defaults."""
     # Require the key EXPLICITLY: ``.get(..., True)`` would pass if the
     # entry were deleted, silently reverting the contract (codex r4 P2).
-    assert "rotating" in TC2_PARAMS and TC2_PARAMS["rotating"] is True, (
-        "DCMIP-2025 TC2 is a ROTATING small planet (radius/X, Omega*X). "
+    assert "rotating" in LEGOESM_TC2_PARAMS and LEGOESM_TC2_PARAMS["rotating"] is True, (
+        "Our mountain flow is, like DCMIP-2025 case 2, a ROTATING small planet (radius/X, Omega*X). "
         "The FV3 HIWPP Schaer cases that zero f0/fC are a different test.")
     assert "rotating" in TC3_PARAMS and TC3_PARAMS["rotating"] is False, (
         "DCMIP-2025 TC3 (squall line) specifies no Coriolis.")
@@ -165,9 +165,13 @@ def test_mpas_initialiser_honours_case_rotation(case, factor, rotating,
     either way.
     """
     import importlib
-    mod = importlib.import_module(
-        "tests.atmosphere.nonhydrostatic.test_cases.dcmip2025."
-        f"test_case_{'2' if case == 'tc2' else '3'}_mpas")
+    module, name = {
+        "tc2": ("legoesm.atmosphere.idealized.dcmip2025_tc2_mpas",
+                "legoesm_tc2_init_mpas"),
+        "tc3": ("tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_3_mpas",
+                "dcmip25_tc3_init_mpas"),
+    }[case]
+    mod = importlib.import_module(module)
 
     seen: dict = {}
     real = mod.create_voronoi_mesh
@@ -180,7 +184,7 @@ def test_mpas_initialiser_honours_case_rotation(case, factor, rotating,
 
     from legoesm.grids.voronoi import create_voronoi_mesh as _cvm
     base = _cvm(2)
-    init = getattr(mod, f"dcmip25_{case}_init_mpas")
+    init = getattr(mod, name)
 
     # default
     try:

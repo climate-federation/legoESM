@@ -71,7 +71,8 @@ Run with `JAX_ENABLE_X64=1 python scripts/matrix/run_atmosphere_test_matrix.py
 
 | ID | Test | Grids | Status | Module |
 | --- | --- | --- | --- | --- |
-| DCMIP25-TC2 | Moist baroclinic wave (DCMIP 2025 vintage) | NH | ⚠️ | `tests/test_cases/dcmip2025/test_case_2.py` |
+| DCMIP25-2a | Gap flow as published (Andrews et al. 2026, GMD 19, 12089); matrix row `dcmip2025_gap_flow`, `scripts/validate/dcmip2025_gap_flow.py` | NH | ⚠️ | `packages/atmosphere/legoesm/atmosphere/idealized/dcmip2025_tc2_mpas.py` |
+| legoESM mountain flow | Dry gap flow / vortex shedding with our own values, not comparable with DCMIP-2025; matrix row `legoesm_mountain_gap`, called `dcmip_tc2` up to 2026-12 (stored results keep that name) | NH | ⚠️ | `tests/test_cases/dcmip2025/test_case_2.py` |
 | DCMIP25-TC3 | Squall-line / supercell (DCMIP 2025 vintage) | NH | ⚠️ | `tests/test_cases/dcmip2025/test_case_3.py` |
 | DCMIP16-1-1 | Moist baroclinic wave (Reed-Jablonowski simple physics, no topography) | all | ❌ M3 | TBD `tests/test_cases/dcmip2016/moist_baroclinic_1_1.py` |
 | DCMIP16-1-2 | Moist baroclinic wave with toy chemistry | all | ❌ M3 | TBD `tests/test_cases/dcmip2016/moist_baroclinic_chemistry_1_2.py` |

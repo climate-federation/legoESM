@@ -57,7 +57,7 @@ def test_squall_sounding_hydrostatic_and_tropopause():
 
 def test_params_dicts_have_expected_keys():
     assert "u0" in ic.TC1_PARAMS and "mountain_height" in ic.TC1_PARAMS
-    assert "small_earth_factor" in ic.TC2_PARAMS and "T0" in ic.TC2_PARAMS
+    assert "small_earth_factor" in ic.LEGOESM_TC2_PARAMS and "T0" in ic.LEGOESM_TC2_PARAMS
     assert "n_bubbles" in ic.TC3_PARAMS and "RH_low" in ic.TC3_PARAMS
 
 
@@ -71,7 +71,7 @@ def test_test_tree_reexports_are_same_objects():
         test_case_3 as t3,
     )
     assert t1.TC1_PARAMS is ic.TC1_PARAMS
-    assert t2.TC2_PARAMS is ic.TC2_PARAMS
+    assert t2.LEGOESM_TC2_PARAMS is ic.LEGOESM_TC2_PARAMS
     assert t3.TC3_PARAMS is ic.TC3_PARAMS
     assert tcommon.isothermal_theta_ref is ic.isothermal_theta_ref
     assert tcommon.piecewise_lapse_theta_ref is ic.piecewise_lapse_theta_ref

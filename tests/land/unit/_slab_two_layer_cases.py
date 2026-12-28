@@ -1,17 +1,12 @@
 """Shared fixed-forcing cases for the slab two-layer soil tests.
 
-``run_baseline_case`` is also what generated
-``oracle_fixtures/slab_single_layer_main.npz`` on ``main`` (dd4449c69d, before
-the two-layer soil existed): the single-layer default must reproduce it
-bit-for-bit.  Regenerate only with the code at that commit:
-
-    JAX_ENABLE_X64=1 .venv/bin/python -m tests.land.unit._slab_two_layer_cases
+``single_layer_default`` also runs on the code of dd4449c69d, before the
+two-layer soil existed: the single-layer default must reproduce it bit for bit.
 """
 
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import NamedTuple
 
 import jax
@@ -25,7 +20,6 @@ from legoesm.land.slab_land import step_land_with_diagnostics
 from legoesm.land.state import LandState
 from legoesm.land.surface_scheme import SimpleSEBConfig
 
-FIXTURE = Path(__file__).parent / "oracle_fixtures" / "slab_single_layer_main.npz"
 DT = 3600.0
 
 
@@ -85,11 +79,14 @@ def run_baseline_case(scheme: str, n_steps: int = 6) -> dict:
         snow_depth=Field(0.0 * one, name="snow_depth", dims=("column",), units="kg/m2"),
         snow_age=Field(0.0 * one, name="snow_age", dims=("column",), units="s"),
         runoff=jnp.zeros(ncol))
+    # One program for all steps: op by op, the solver's closures compile again in
+    # every step, and the process runs out of memory maps.
+    step = jax.jit(lambda s, f: step_land_with_diagnostics(
+        s, f, cfg, 1.0, DT, lat=0.0 * one, doy=180.0, land_params=lp))
     out = {k: [] for k in ("T_soil", "W_bucket", "shflx", "lhflx", "lw_up", "q_surface")}
     for k in range(18, 18 + n_steps):
         _, forc = diurnal_forcing(k, ncol)
-        state, resp, _, _ = step_land_with_diagnostics(
-            state, forc, cfg, 1.0, DT, lat=0.0 * one, doy=180.0, land_params=lp)
+        state, resp, _, _ = step(state, forc)
         out["T_soil"].append(state.T_soil.data)
         out["W_bucket"].append(state.W_bucket.data)
         for key in ("shflx", "lhflx", "lw_up", "q_surface"):
@@ -97,8 +94,6 @@ def run_baseline_case(scheme: str, n_steps: int = 6) -> dict:
     return {f"{scheme}_{k}": np.stack([np.asarray(x) for x in v]) for k, v in out.items()}
 
 
-if __name__ == "__main__":
+def single_layer_default() -> dict:
     jax.config.update("jax_enable_x64", True)
-    arrays = {**run_baseline_case("canopy"), **run_baseline_case("simple_seb")}
-    np.savez(FIXTURE, **arrays)
-    print(f"wrote {FIXTURE}: {sorted(arrays)}")
+    return {**run_baseline_case("canopy"), **run_baseline_case("simple_seb")}
