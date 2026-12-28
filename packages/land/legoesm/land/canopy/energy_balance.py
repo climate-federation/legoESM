@@ -167,6 +167,7 @@ def canopy_met_variables(
     Tc: jax.Array,
     q_c: jax.Array,
     rh_cap_width: float,
+    lam: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Meteorological variables for the canopy air space.
 
@@ -177,6 +178,7 @@ def canopy_met_variables(
     q_c : canopy air specific humidity [kg kg-1]
     rh_cap_width : width [-] of the smooth cap RH_c <= 1
         (``CanopyConfig.rh_cap_smoothing_width``); see the RH_c line below.
+    lam : latent heat [J kg-1] of the psychrometric constant; None = at ``Tc``
 
     Returns
     -------
@@ -206,7 +208,7 @@ def canopy_met_variables(
     # One latent heat for the codebase (user decision 2026-09-30): the core
     # Kirchhoff L_v(T) replaces the canopy's own 2361 J/kg/K slope (2372 here;
     # gamma moves by ~1e-4 at 30 degC).
-    lam   = latent_heat_vaporization(Tc)
+    lam   = latent_heat_vaporization(Tc) if lam is None else lam
     gamma = constants.c_pd / constants.epsilon * Ps / lam   # [Pa K-1]
 
     return e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma

@@ -1680,6 +1680,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "their own two-leaf canopy over the cell's one soil "
                              "(default 1 = the largest stands for the cell). More than "
                              "1 requires --land-canopy-two-stream-albedo.")
+    parser.add_argument("--land-constant-latent-heat", dest="land_constant_latent_heat",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_constant_latent_heat,
+                        help="Two-leaf land: charge CLM5's constant latent heats, the values "
+                             "at freezing, instead of those at the surface's temperature "
+                             "(default off).")
     parser.add_argument("--land-canopy-sw-scheme", dest="land_canopy_sw_scheme",
                         choices=("ryu", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_canopy_sw_scheme,
@@ -4329,6 +4335,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,
         land_canopy_sw_scheme=args.land_canopy_sw_scheme,
+        land_constant_latent_heat=args.land_constant_latent_heat,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,
