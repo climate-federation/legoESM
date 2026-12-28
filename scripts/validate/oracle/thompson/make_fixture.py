@@ -27,6 +27,9 @@ Usage (CPU node; needs gfortran and the WRF checkout)::
     python scripts/validate/oracle/thompson/make_fixture.py --wrf <WRF> \\
         --build <bld> --run <scratch dir> \\
         --out tests/atmosphere/microphysics/oracle_fixtures/thompson_wrf.npz
+
+``--check <npz>`` instead of ``--out`` runs the build on that fixture's own
+inputs and compares every output bit for bit.
 """
 from __future__ import annotations
 
@@ -396,13 +399,29 @@ def sample_tables(build, run, cols, data):
         data[f"table_{name}_nnz"] = np.int64(nz.size)
 
 
+def check(build, run, fixture):
+    """Run the oracle on a fixture's OWN inputs: every state, tendency and
+    precipitation array must come back bit for bit.  (Rebuilt inputs may differ
+    in the last digit between machines, see test_thompson_wrf_oracle.py.)"""
+    fx, data = np.load(fixture), {}
+    for tag, s in json.loads(str(fx["meta"]))["sets"].items():
+        cols = [(n, {v: fx[f"{tag}_in_{v}"][i] for v in FIN}) for i, n in enumerate(s["columns"])]
+        run_set(build, run, tag, cols, s["dts"], data)
+    bad = [k for k, v in data.items() if v.tobytes() != fx[k].tobytes()]
+    print("CHECK_FAILED" if bad else "CHECK_OK", len(data), "arrays, not bitwise equal:", bad)
+    return bool(bad)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--wrf", required=True, help="WRF checkout (v4.8.0)")
     ap.add_argument("--build", required=True, help="build dir; build.sh recompiles into it")
     ap.add_argument("--run", required=True, help="scratch dir for driver I/O")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", help="fixture to write")
+    ap.add_argument("--check", metavar="NPZ", help="only compare the oracle with this fixture")
     a = ap.parse_args(argv)
+    if (a.out is None) == (a.check is None):
+        ap.error("give either --out or --check")
     prov = provenance(a.wrf)
     a.build = str(Path(a.build).resolve())
     # always rebuild from the verified checkout so no stale binary supplies the oracle
@@ -410,6 +429,8 @@ def main(argv=None):
                    check=True)
     run = Path(a.run).resolve()
     run.mkdir(parents=True, exist_ok=True)
+    if a.check:
+        raise SystemExit(check(a.build, run, a.check))
     for stale in run.glob("*.dat"):   # WRF reads a cached table instead of computing it
         stale.unlink()
     cols = build_columns()
