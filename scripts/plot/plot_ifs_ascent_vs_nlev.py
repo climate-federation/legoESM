@@ -284,8 +284,8 @@ def plot_updraught_top(out_dir, output):
         ax.grid(alpha=0.2)
     fig.suptitle("#2208: IFS convection, where the updraught ends.  a, b: OpenIFS 8f6f722 on the "
                  "synthetic sounding, exact switches; c: port, exact switches (identical);\n"
-                 f"d to f: port at the deck's defaults, {ncol} ERA5 columns 60S to 60N, 15 Jan and "
-                 "15 Jul 2020 12 UTC, one call of 112.5 s each | git "
+                 f"d to f: port at the deck's defaults, {ncol} ERA5 columns 60S to 60N, "
+                 + ", ".join(report["hours"]) + " UTC, one call of 112.5 s each | git "
                  + levels["provenance"]["sha"][:10], fontsize=11)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
     fig.savefig(output, dpi=140)

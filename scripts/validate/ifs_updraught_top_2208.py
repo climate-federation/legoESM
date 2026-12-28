@@ -244,7 +244,7 @@ def level_table(stages, i=0, *, constant=None):
     """Budget of the kinetic energy K = w**2/2 of a column that enters CUASCN as
     deep (cuascn.F90:647-667), from the departure level up to the first level
     without an updraught: K(jk) = K(jk+1)*(1-d)/(1+d) + g*dz*ZFACBUO*B/(1+d),
-    d = min(1, (1+Z_CWDRAG)*E/M), E the entrainment or, where there is none, the
+    d = min(1, (1+Z_CWDRAG)*E/max(RMFCMIN, M)), E the entrainment or, where there is none, the
     first-guess detrainment.  Exact switches only."""
     t, a = ({k: v[i] for k, v in stages[s].items()} for s in ("trigger", "ascent"))
     if a["entry_ktype"] != 1 or not t["ldcum"]:
@@ -267,7 +267,8 @@ def level_table(stages, i=0, *, constant=None):
                 break
             en = a["entrained"][jk]
             turbulent = en - a["pdmfen"][jk]        # the first-guess detrainment
-            d = min(1.0, (1.0 + const("Z_CWDRAG")) * (en if en > 0.0 else turbulent) / m1)
+            d = min(1.0, (1.0 + const("Z_CWDRAG")) * (en if en > 0.0 else turbulent)
+                    / max(ascent.RMFCMIN, m1))
             tv = a["ptenh"][jk] * (1.0 + th.RETV * a["pqenh"][jk])
             mean_b = 0.5 * (a["zbuo"][jk] + a["zbuo"][jk + 1])
             work = th.RG * dz * const("ZFACBUO") * mean_b / tv / (1.0 + d)
@@ -325,9 +326,10 @@ LADDER = range(20, 141)     # level counts of the uniform sigma grid for OpenIFS
 # one term of the updraught at a time, by a known factor.  The test parcel of the trigger
 # gets the full buoyancy work (cubasen.F90:556, the updraught a third) and mixes in
 # proportion to (qs/qs_surface)**3 (:489, the updraught (qs/qs_base)**3): a parcel that
-# starts aloft hardly mixes.  "undiluted" gives the updraught both.
+# starts aloft hardly mixes.  "mixing x 0.01, buoyancy work x 3" is close to that parcel.
 BUOYANCY_X3 = {"ZFACBUO": 3.0 * ascent.ZFACBUO}
-RAIN_X10 = {"rprcon": 10.0, "zdnoprc": 0.1}     # condensate leaves the updraught sooner
+# two constants of one process: condensate leaves the updraught sooner
+LESS_LOAD = {"rprcon": 10.0, "zdnoprc": 0.1}
 SCALED = {
     "as is": {},
     "entrainment x 0.25": dict(scale={"entrorg": 0.25}),
@@ -335,9 +337,9 @@ SCALED = {
     "entrainment x 2": dict(scale={"entrorg": 2.0}),
     "buoyancy work x 3": dict(constant=BUOYANCY_X3),
     "form drag off": dict(constant={"Z_CWDRAG": 0.0}),
-    "rain formation x 10": dict(scale=RAIN_X10),
-    "undiluted, buoyancy work x 3": dict(constant=BUOYANCY_X3,
-                                         scale={"entrorg": 0.01, "detrpen": 0.01}),
+    "rain conversion x 10, threshold x 0.1": dict(scale=LESS_LOAD),
+    "mixing x 0.01, buoyancy work x 3": dict(constant=BUOYANCY_X3,
+                                             scale={"entrorg": 0.01, "detrpen": 0.01}),
     "IFS full-level height": dict(geopotential=ifs_geopotential),
 }
 
@@ -350,7 +352,7 @@ COLUMN_ARMS = {
     "openifs, entrainment x 0.5": dict(config=OPENIFS, scale={"entrorg": 0.5}),
     "openifs, entrainment x 2": dict(config=OPENIFS, scale={"entrorg": 2.0}),
     "openifs, buoyancy work x 3": dict(config=OPENIFS, constant=BUOYANCY_X3),
-    "openifs, rain formation x 10": dict(config=OPENIFS, scale=RAIN_X10),
+    "openifs, rain conversion x 10, threshold x 0.1": dict(config=OPENIFS, scale=LESS_LOAD),
     "IFS full-level height": dict(geopotential=ifs_geopotential),
 }
 
@@ -447,11 +449,13 @@ def read_era5(folder):
             v[f.stem[1:]] = np.asarray(ds[name].values, np.float64).squeeze()
             if "hyai" in ds:
                 v["a"], v["b"] = np.asarray(ds["hyai"]), np.asarray(ds["hybi"])
+                v["hour"] = ds["time"].values.astype("datetime64[h]")
     ps = np.exp(v["152"])
     ph = v["a"] + v["b"] * ps[:, None]
     ph[:, 0] = 1.0                      # the IFS top is 0 Pa; log(p) needs a positive one
     hour = 3600.0                       # hourly accumulations [J m-2], downward positive
     return dict(T=v["130"].T, q=np.maximum(v["133"].T, 0.0), omega=v["135"].T, ph=ph,
+                hour=np.repeat(v["hour"], len(ps)),
                 shf=-v["146"] / hour, lhf=-v["147"] / hour, land=(v["172"] > 0.5) * 1.0)
 
 
@@ -573,27 +577,29 @@ def main_columns(out_dir, folders, only=None):
                   % s["heating"].mean(), flush=True)
         np.savez_compressed(out_dir / f"columns_{slug(name)}.npz", grid=name,
                             nlev=g[0].shape[1], provenance=json.dumps(_provenance()),
-                            sample=zlib.crc32(c["ph"][:, -1].tobytes()), **res)
+                            hours=np.unique(c["hour"]).astype(str),
+                            sample=zlib.crc32(b"".join(c[k].tobytes() for k in sorted(c))), **res)
 
 
 REFERENCE = "L137"
 
 
 def read_columns(out_dir):
-    """{grid: {arm: {statistic: array}}} and {grid: level count} of the columns part."""
+    """{grid: {arm: {statistic: array}}}, {grid: level count} and the hours of the
+    columns part."""
     data, nlev, sample = {}, {}, {}
     for f in sorted(Path(out_dir).glob("columns_*.npz")):
         with np.load(f) as z:
             name = str(z["grid"])
             nlev[name], sample[name] = int(z["nlev"]), int(z["sample"])
-            data[name] = {}
+            data[name], hours = {}, z["hours"].tolist()
             for key in z.files:
                 if "|" in key:
                     arm, stat = key.split("|")
                     data[name].setdefault(arm, {})[stat] = z[key]
     if len(set(sample.values())) != 1:
         raise ValueError(f"the grids were run on different columns: {sample}")
-    return data, nlev
+    return data, nlev, hours
 
 
 def compare_columns(s, ref):
@@ -643,7 +649,7 @@ def main_cost(out_dir, folders):
 
 
 def main_report(out_dir):
-    data, nlev = read_columns(out_dir)
+    data, nlev, hours = read_columns(out_dir)
     ref = data[REFERENCE]
     out = {g: {a: compare_columns(s, ref["openifs" if a.startswith("openifs") else "default"])
                for a, s in arms.items()} for g, arms in data.items()}
@@ -653,8 +659,8 @@ def main_report(out_dir):
     for g in sorted(out, key=nlev.get):
         for a, r in out[g].items():
             print(f"{g:12s} {a}", json.dumps(r).replace('"', ""), flush=True)
-    (Path(out_dir) / "report.json").write_text(json.dumps(dict(nlev=nlev, grids=out), indent=1)
-                                               + "\n")
+    (Path(out_dir) / "report.json").write_text(json.dumps(
+        dict(hours=hours, nlev=nlev, grids=out), indent=1) + "\n")
 
 
 def main(argv=None):

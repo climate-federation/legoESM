@@ -81,7 +81,7 @@ def test_table_names_the_branch_that_ended_the_updraught():
 
 def test_report_refuses_grids_from_different_columns(tmp_path):
     for grid, sample in (("a", 1), ("b", 2)):
-        np.savez(tmp_path / f"columns_{grid}.npz", grid=grid, nlev=3, sample=sample)
+        np.savez(tmp_path / f"columns_{grid}.npz", grid=grid, nlev=3, hours=["-"], sample=sample)
     with pytest.raises(ValueError, match="different columns"):
         probe.read_columns(tmp_path)
 
