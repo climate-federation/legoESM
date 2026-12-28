@@ -278,6 +278,8 @@ def test_past_the_end_of_the_graupel_tables():
 
 @pytest.mark.parametrize("tag", ONE_STEP)
 def test_reverse_derivatives_are_finite(tag):
+    """With respect to every input but dz.  Not jitted: XLA needs minutes for the reverse
+    mode of the whole step on a CPU (also without aerosols)."""
     a, dt, opt = GEN.inputs(FX, tag)
     wrt = tuple(v for v in GEN.FIN + GEN.AERO if v != "dz")
 
@@ -286,7 +288,7 @@ def test_reverse_derivatives_are_finite(tag):
         return (sum(jnp.sum(getattr(o, v)) for v in WATER) * 1e3 + jnp.sum(o.T)
                 + 1e-6 * jnp.sum(o.ni + o.nr) + 1e-8 * jnp.sum(o.nc + o.nwfa + o.nifa)
                 + sum(jnp.sum(getattr(o, v)) for v in GEN.PPT))
-    g = jax.jit(jax.grad(loss))({v: a[v] for v in wrt})
+    g = jax.grad(loss)({v: a[v] for v in wrt})
     print(tag, {v: float(jnp.abs(x).max()) for v, x in g.items()})
     assert all(bool(jnp.all(jnp.isfinite(x))) for x in g.values())
 
