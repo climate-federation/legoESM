@@ -198,24 +198,9 @@ def _run_child(route, repo, output, devices, args, *, flags=None):
 
 @pytest.fixture(scope="module")
 def base_checkout(tmp_path_factory):
-    # A disposable local clone gives the detached worktree writable metadata
-    # even when the parent repository's common Git directory is read-only.
-    scratch = tmp_path_factory.mktemp("icon_amip_base")
-    git_dir = scratch / "git"
-    worktree = scratch / "base"
-    common = subprocess.check_output(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=ROOT, text=True).strip()
-    subprocess.run(["git", "clone", "--shared", "--bare", "--local", common, git_dir],
-                   check=True, capture_output=True)
-    subprocess.run(["git", f"--git-dir={git_dir}", "worktree", "add",
-                    "--detach", worktree, BASE], check=True, capture_output=True)
-    try:
-        yield worktree
-    finally:
-        subprocess.run(["git", f"--git-dir={git_dir}", "worktree", "remove", worktree],
-                       check=True, capture_output=True)
-        shutil.rmtree(git_dir)
+    from tests._code_at_commit import tree_at
+
+    return tree_at(BASE, tmp_path_factory.mktemp("icon_amip_base"))
 
 
 @pytest.fixture(scope="module")

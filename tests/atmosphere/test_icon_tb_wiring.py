@@ -32,7 +32,6 @@ ROOT = Path(__file__).resolve().parents[2]
 ORACLE = ROOT / ".physics-validator/icon_oracle/tiedtke_bechtold"
 SETUP = ORACLE / "setup"
 PIN = ROOT / "scripts/validate/oracle/icon_tb/pin_default_bechtold.py"
-PIN_DATA = Path(__file__).with_name("data") / "bechtold_default_pin.npz"
 DX = 13000.0
 DT = 600.0
 DRY_FLOOR = 1.0e-9  # Existing host water-budget roundoff floor, test_bechtold_ifs_oracle.py.
@@ -288,13 +287,19 @@ def test_icon_public_single_column_48_steps(name):
         assert all(np.all(np.isfinite(x[k])) for k in ("pten", "pqen", "puen", "pven"))
 
 
+def _run_pin(tree, output):
+    """Outputs, carries and structures of the three default arms, by the code of ``tree``."""
+    path = (tree / "src", *sorted((tree / "packages").iterdir()))
+    env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
+               PYTHONPATH=os.pathsep.join(map(str, path)),
+               XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")
+    subprocess.run([sys.executable, str(PIN), str(tree), str(output)], check=True, env=env)
+    return output
+
+
 @pytest.fixture(scope="module")
 def current_pin(tmp_path_factory):
-    output = tmp_path_factory.mktemp("bechtold-pin") / "pin.npz"
-    env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
-               XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")
-    subprocess.run([sys.executable, str(PIN), str(ROOT), str(output)], check=True, env=env)
-    return output
+    return _run_pin(ROOT, tmp_path_factory.mktemp("bechtold-pin") / "pin.npz")
 
 
 def test_pin_default_script_writes_all_outputs_and_carries(current_pin):
@@ -308,24 +313,18 @@ def test_pin_default_script_writes_all_outputs_and_carries(current_pin):
         assert np.any(f["default[0].dT_dt"] != f["openifs[0].dT_dt"])
 
 
-def test_default_convection_bitwise_pin(current_pin):
-    """The default Bechtold, OpenIFS and Tiedtke arms keep their stored values.
+def test_default_convection_bitwise_pin(current_pin, tmp_path):
+    """The default Bechtold, OpenIFS and Tiedtke arms have not changed since 0abcf8a036.
 
-    Renewed for #3080: ``default[0].dT_dt`` and ``default[0].dq_v_dt``. The
-    implicit transport now solves for the change, which moves them by at most
-    1.9e-13 of their largest value. Every other array is as banked at f0ed885b76.
+    That commit follows #3080, which moved ``default[0].dT_dt`` and
+    ``default[0].dq_v_dt`` by at most 1.9e-13 of their largest value; every other
+    array there still has the bits of f0ed885b76.
     """
-    with np.load(current_pin) as actual, np.load(PIN_DATA) as expected:
-        assert set(actual.files) == set(expected.files)
-        for key in actual.files:
-            reference = expected[key]
-            if key.endswith("_tree"):
-                # The inactive KOE plume and four lightning diagnostics are
-                # trailing None slots. Preserve the pinned leaves and carries.
-                fields, end, carries = reference.item().rpartition("]),")
-                assert end
-                reference = np.asarray(fields + ", None" * 5 + end + carries)
-            _bitwise(actual[key], reference)
+    from tests._code_at_commit import assert_same_bits, tree_at
+
+    tree = tree_at("0abcf8a036", tmp_path, ("tests/atmosphere/oracle_fixtures/bechtold_ifs.npz",))
+    with np.load(current_pin) as actual, np.load(_run_pin(tree, tmp_path / "pin.npz")) as reference:
+        assert_same_bits(dict(actual), dict(reference))
 
 
 @pytest.fixture(scope="module")

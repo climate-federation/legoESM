@@ -188,7 +188,7 @@ class TestMPASDynamicOcean(unittest.TestCase):
         # The MPAS state genuinely lacks the face masks -> the guard is
         # load-bearing, and the pre-fix unconditional reset would crash.
         self.assertFalse(hasattr(fresh, "u_mask"))
-        with self.assertRaises(ValueError):
+        with self.assertRaises((TypeError, ValueError)):  # TypeError since Python 3.13
             fresh._replace(u_mask=fresh.land_mask)
         # The FIXED (guarded) reset round-trips geometry without raising.
         restored = fresh._replace(
