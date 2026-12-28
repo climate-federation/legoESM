@@ -35,7 +35,17 @@ def leaf_balance(values, batch, start):
     leaf = pool / values['parameters']['LCMA'] * (1 + .1 * jnp.arange(12))[:, None]
     zero = jnp.zeros_like(pool)
     failed = zero if batch.model is None else batch.model
-    return dict(LAI=leaf, GPP=leaf, LE=leaf, biomass=pool[None]), dict(failed=failed, unsolved=zero, undone=zero), (state + 1, pool)
+    return dict(LAI=leaf, GPP=3. * leaf, LE=40. * leaf ** 2, biomass=pool[None]), dict(failed=failed, unsolved=zero, undone=zero), (state + 1, pool)
+
+
+def unused_observations(cfg, ex, years, places):
+    """Another field for every check; fluorescence only from 2003 on, towers at four places."""
+    y, m, x = np.meshgrid(np.asarray(years), np.arange(12), places, indexing='ij')
+    checks = {name: 1. + .1 * k + np.sin(x * (k + 1.) + m + y) for k, name in enumerate(T.CHECKS)}
+    checks['LCSPP'][y < 2003] = np.nan
+    for name in ('et_fluxnet', 'gpp_fluxnet'):
+        checks[name][x % 10 != 7] = np.nan
+    return checks
 
 
 class World:
@@ -73,6 +83,7 @@ def cfg(monkeypatch):
     biomass = np.where(np.arange(N) == 8, np.nan, np.linspace(75., 105., N))
     monkeypatch.setattr(T, 'load_biomass', lambda cfg, ex: biomass)
     monkeypatch.setattr(T, 'start_from_biomass', lambda start, observed, woody: (start[0], start[1] + .1 * np.nan_to_num(observed) * woody))
+    monkeypatch.setattr(T, 'load_checks', unused_observations)
     return dict(first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, updates=6,
                 learning_rate=.01, adam_b1=.5, clip_norm=1., prior_weight=.01, remat_chunk_steps=1, kept_blocks=0, world=world)
 
@@ -259,13 +270,30 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
         for years in ('training', 'held-out'):
             for stream in ('', ', biomass'):
                 assert scores[f'fitted, {places} places, {years} years{stream}']['rmse'] < scores[f'default, {places} places, {years} years{stream}']['rmse']
+    # Observations the fit never saw.
+    trained, held = whole['trained'], whole['years'] >= 2006
+    seen, area, counted = unused_observations(None, None, YEARS, whole['place']), cfg['world'].area[whole['place']], 0
+    for name, field, weight in (('ET', 'ET', area), ('et_fluxnet', 'ET', 0 * area + 1), ('gpp_fluxnet', 'GPP', 0 * area + 1), ('LCSPP', 'GPP', area)):
+        np.testing.assert_array_equal(whole[f'observed_{name}'], seen[name])
+        for places, p in (('training', trained), ('held-out', ~trained)):
+            for years, t in (('training', ~held), ('held-out', held)):
+                key, o = f'fitted, {places} places, {years} years, {name}', seen[name][t][..., p]
+                assert (key in scores) == bool(np.isfinite(o).any())             # nothing seen, no score
+                if key in scores:
+                    counted += 1
+                    expected = T.score(whole[field][t][:, :, 1][..., p], o, weight[p])
+                    assert expected.keys() - scores[key].keys() == ({'rmse', 'bias'} if name == 'LCSPP' else set())
+                    for k in ('n', 'r') if name == 'LCSPP' else expected:
+                        np.testing.assert_allclose(scores[key][k], expected[k], rtol=1e-12)
+    assert 8 < counted < 16
     # Free running: the default arm is the leaf balance applied seven times to the first start.
     world = cfg['world']; places = whole['place']; default = T.CarbonConfig()
     values = dict(parameters={k: jnp.full(N - 1, getattr(default, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(N - 1) for k in T.INITIAL_POOLS})
     start = T.start_from_biomass(world.january(2001, places)[0], T.load_biomass(None, None)[places], world.woody[places])
     for k, year in enumerate(YEARS):
         monthly, _, start = leaf_balance(values, world.batch([world.forcing(year, places)], places, None), start)
-        for stream in ('LAI', 'biomass'):
+        monthly['ET'] = monthly['LE'] * 86400. / 2.501e6                         # const-ok: written out to check W/m2 -> mm/day
+        for stream in ('LAI', 'GPP', 'ET', 'biomass'):
             np.testing.assert_allclose(whole[stream][k, :, 0], monthly[stream], rtol=1e-13)
     (tmp_path / 'free_run.eqx').unlink()
     save, count = T.save_checkpoint, []
@@ -383,6 +411,17 @@ def test_biomass_is_the_mean_of_the_training_years_and_needs_all_of_them(monkeyp
     monkeypatch.setattr(T, 'driver_months', lambda cfg, ex: month)
     np.testing.assert_array_equal(T.load_biomass(dict(first_year=2001, held_out_from=2004), None), [2., 4., np.nan])
     assert asked == ['2001-07', '2002-07', '2003-07']
+
+
+def test_unused_observations_come_in_calendar_order_at_the_places_asked_for(monkeypatch):
+    """Value = product, year, month and place in one number."""
+    streams = [*T.CHECKS, 'LAI']
+    month = lambda name: {k: NS(value=1e6 * i + 100. * int(name.replace('-', '')) + np.arange(20)) for i, k in enumerate(streams)}
+    monkeypatch.setattr(T, 'driver_months', lambda cfg, ex: month)
+    read = T.load_checks(None, None, [2003, 2004], np.array([4, 9]))
+    assert set(read) == {'ET', 'et_fluxnet', 'gpp_fluxnet', 'LCSPP'}
+    for i, k in enumerate(T.CHECKS):
+        assert read[k].shape == (2, 12, 2) and read[k][1, 2].tolist() == [1e6 * i + 20040304, 1e6 * i + 20040309]
 
 
 def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(monkeypatch):

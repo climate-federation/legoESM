@@ -423,22 +423,59 @@ def test_2d_transforms_gemm_match_default(monkeypatch):
         _assert_close(off, on, label=name + " gradient")
 
 
-def _looped_scatters(fn, *args):
-    """complex128 scatters with several indices anywhere in the trace of ``fn``."""
+def _equations(fn, *args):
+    """Every equation in the trace of ``fn``, those of inner functions included."""
     from jax.extend.core import jaxprs_in_params
-    found = []
 
     def walk(jaxpr):
         for eqn in jaxpr.eqns:
-            if eqn.primitive.name.startswith("scatter"):
-                operand, index = eqn.invars[0].aval, eqn.invars[1].aval
-                if operand.dtype == jnp.complex128 and np.prod(index.shape[:-1]) > 1:
-                    found.append((eqn.primitive.name, operand.shape, index.shape))
+            yield eqn
             for sub in jaxprs_in_params(eqn.params):
-                walk(sub)
+                yield from walk(sub)
 
-    walk(jax.make_jaxpr(fn)(*args).jaxpr)
+    return list(walk(jax.make_jaxpr(fn)(*args).jaxpr))
+
+
+def _looped_scatters(fn, *args):
+    """complex128 scatters with several indices anywhere in the trace of ``fn``."""
+    found = []
+    for eqn in _equations(fn, *args):
+        if eqn.primitive.name.startswith("scatter"):
+            operand, index = eqn.invars[0].aval, eqn.invars[1].aval
+            if operand.dtype == jnp.complex128 and np.prod(index.shape[:-1]) > 1:
+                found.append((eqn.primitive.name, operand.shape, index.shape))
     return found
+
+
+def test_legendre_matrix_stays_real(monkeypatch):
+    """The Legendre matrices are real.  A product with the complex field must not make
+    them complex, in forward or in reverse mode: that doubles its operations."""
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
+    grid = _grid()
+    f, c = _rand_field(grid), _rand_coeffs(grid)
+    f_m = jnp.fft.rfft(f, axis=1)[:-1, :grid.n_max + 1]
+    modes = grid.ms, grid.ls, grid.n_max
+    cases = {
+        "synthesis": (lambda a: sh_synthesis_3d(grid, a), c),
+        "synthesis H": (lambda a: sh_synthesis_H_3d(grid, a), c),
+        "analysis": (lambda a: sh_analysis_3d(grid, a), f),
+        "analysis oc2 + dmu": (lambda a: sh_analysis_oc2_dmu_3d(grid, a), f),
+        "winds": (lambda a: uv_from_vordiv_3d(grid, a, 2.0 * a), c),
+        "vorticity, divergence": (lambda a: vordiv_from_uv_3d(grid, a, 2.0 * a), f),
+        "odd n_lat, synthesis": (
+            lambda a: _synthesis_legendre_gemm(grid.Pnm[:-1], a, *modes), c),
+        "odd n_lat, analysis": (
+            lambda a: _analysis_legendre_gemm(grid.wPnm[:-1], a, *modes), f_m),
+    }
+
+    def dot_types(fn, *args):
+        return {v.aval.dtype for eqn in _equations(fn, *args)
+                if eqn.primitive.name == "dot_general" for v in eqn.invars}
+
+    for name, (fn, x) in cases.items():
+        assert dot_types(fn, x) == {jnp.dtype(jnp.float64)}, name
+        ct = jax.tree.map(lambda s: jnp.ones(s.shape, s.dtype), jax.eval_shape(fn, x))
+        assert dot_types(lambda a, b: jax.vjp(fn, a)[1](b), x, ct) == {jnp.dtype(jnp.float64)}, name
 
 
 @pytest.mark.parametrize("gemm", ["0", "1"])

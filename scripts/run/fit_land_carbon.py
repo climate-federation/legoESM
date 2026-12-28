@@ -285,6 +285,17 @@ def load_observed(cfg, ex, years, places):
                 biomass=np.tile(load_biomass(cfg, ex)[places], (len(years), 1, 1)))
 
 
+# Observations that the fit never uses: name in the satellite file -> what the free run compares with it.
+CHECKS = {'ET': 'ET', 'et_fluxnet': 'ET', 'gpp_fluxnet': 'GPP', 'LCSPP': 'GPP'}
+
+
+def load_checks(cfg, ex, years, places):
+    """{name: (year, 12, place)}: GLEAM evaporation and grid cells with towers [mm/day, gC/m2/day], fluorescence in its own unit."""
+    month = driver_months(cfg, ex)
+    read = [month(f'{y}-{m:02d}') for y in years for m in range(1, 13)]
+    return {k: np.stack([np.asarray(r[k].value)[places] for r in read]).reshape(len(years), 12, -1) for k in CHECKS}
+
+
 def start_from_biomass(start, biomass, woody):
     """January state whose wood is the observed biomass, where there is one and trees or shrubs grow."""
     state, carbon = start
@@ -533,6 +544,11 @@ def score(predicted, observed, weight):
                 r=float(np.sum(w * (p - pm) * (o - om)) / np.sqrt(np.sum(w * (p - pm) ** 2) * np.sum(w * (o - om) ** 2))))
 
 
+def score_check(name, *data):
+    """As ``score``; fluorescence has another unit than photosynthesis, so only its correlation says something."""
+    return {k: v for k, v in score(*data).items() if name != 'LCSPP' or k in ('n', 'r')}
+
+
 def exposure(shares):
     """How far a set of place-years rests on unsolved hours; ``valid`` applies the limits of the fit itself."""
     share, unsolved = float(broken(shares).mean()), float(shares['unsolved'].mean())
@@ -541,7 +557,9 @@ def exposure(shares):
 
 
 def evaluate(cfg, out, stop_at=np.inf):
-    """One free run over all years with the default and the fitted parameters side by side."""
+    """One free run over all years with the default and the fitted parameters side by side, scored against what the
+    fit used and against observations it did not (``CHECKS``). Evaporation is the latent heat over L_v as in the driver,
+    so sublimation counts 13 % too much. A tower sees far less than a model cell: compare the two arms, not the level."""
     ex, fitted = Experiment(cfg), np.load(out / 'parameters.npz')
     require_same_plants(fitted, ex)
     years, places = range(cfg['first_year'], cfg['last_year'] + 1), fitted['place']
@@ -549,7 +567,7 @@ def evaluate(cfg, out, stop_at=np.inf):
     pair = lambda default, new: jnp.concatenate((jnp.full(n, default), jnp.asarray(new)))
     values = dict(parameters={k: pair(getattr(CarbonConfig(), k), fitted[k]) for k in PARAMETERS},
                   initial={k: pair(0., fitted[f'initial_{k}']) for k in INITIAL_POOLS})
-    observed = load_observed(cfg, ex, years, places)
+    observed, checks = load_observed(cfg, ex, years, places), load_checks(cfg, ex, years, places)
     start, frozen_fraction = ex.january(years[0], places)
     start = start_from_biomass(start, observed['biomass'][0, 0], ex.woody[places])
     start = jax.tree.map(lambda a: np.concatenate((a, a)), start)
@@ -578,14 +596,18 @@ def evaluate(cfg, out, stop_at=np.inf):
         slowest = max(slowest, time.time() - begin)
     result, shares = ({k: v.reshape(v.shape[:-1] + (2, n)) for k, v in a.items()} for a in (result, shares))
     trained, held_year = np.isin(places, training_places(cfg, ex)), np.asarray(years) >= cfg['held_out_from']
+    result['ET'] = observations.et_mm_day(result.pop('LE') / constants.L_v)
     scores = {f'{arm}, {place} places, {when} years{"" if name == "LAI" else ", " + name}':
-              score(result[name][t][:, :, i][..., p], observed[name][t][..., p], ex.area[places][p])
+              score_check(name, result[CHECKS.get(name, name)][t][:, :, i][..., p], seen[t][..., p], weight[p])
               | exposure({k: v[t][:, i][:, p] for k, v in shares.items()})
-              for name in observed for i, arm in enumerate(('default', 'fitted')) for place, p in (('training', trained), ('held-out', ~trained))
-              for when, t in (('training', ~held_year), ('held-out', held_year))}
+              for name, seen in {**observed, **checks}.items()
+              for weight in [np.ones(n) if name.endswith('_fluxnet') else ex.area[places]]       # every tower cell counts the same
+              for i, arm in enumerate(('default', 'fitted'))
+              for place, p in (('training', trained), ('held-out', ~trained))
+              for when, t in (('training', ~held_year), ('held-out', held_year)) if np.isfinite(seen[t][..., p]).any()}
     scores['provenance'] = dict(fit=fitted['identity'].tobytes().hex(), evaluation=identity(cfg).tobytes().hex(), update=int(fitted['update']))
     np.savez(out / 'free_run.npz', years=years, place=places, trained=trained, area=ex.area[places], observed=observed['LAI'],
-             observed_biomass=observed['biomass'][0, 0], **result, **shares)
+             observed_biomass=observed['biomass'][0, 0], **{f'observed_{k}': v for k, v in checks.items()}, **result, **shares)
     (out / 'scores.json').write_text(json.dumps(scores, indent=1))
     print(json.dumps(scores, indent=1), flush=True)
 

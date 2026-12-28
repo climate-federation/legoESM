@@ -157,7 +157,9 @@ class CoupledConfig(NamedTuple):
     # ocean-tile C_H/C_E) is fed back to the ATMOSPHERE's surface tendency each
     # segment.  With the prognostic 3D ocean, whose q_net sinks the same
     # ocean-tile fluxes, the heat + water leaving the atmosphere then EQUALS
-    # what the ocean receives and the air-sea budget closes.  It does NOT close
+    # what the ocean receives and the air-sea budget closes, the sensible heat of
+    # rain and evaporated water included.  (False: the 3D ocean takes only the
+    # melting heat of its snow, see CoupledESMDriver._add_water_heat.)  It does NOT close
     # it for the slab / two-layer ocean: that ocean computes its own turbulent
     # fluxes, albedo and emissivity from the atmosphere forcing and never reads
     # the coupler's ocean-tile fluxes.  Default False keeps existing
