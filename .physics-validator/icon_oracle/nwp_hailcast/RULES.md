@@ -470,7 +470,7 @@ the example). Fixed, the rule holds for collected water >= 0 only; test `test_ne
 
 ## GLM on the finished module, 2026-12-28
 
-On the merge with main eddb47e475. GLM (glm-5.4) read `icon_hailcast.py` in five pieces of at most 15 KB, each with the definition of every helper and with the ICON lines it translates, to compare term by term.
+On the merge with main eddb47e475. GLM (glm-5.4) read `icon_hailcast.py` in six pieces of at most 15 KB, each with the definition of every helper and with the ICON lines it translates, to compare term by term.
 The first piece had been read without the ICON lines on 27 December (head 8459fcc28b, same code), and again beside them on 28 December.
 
 | piece | verdict | findings |
@@ -478,7 +478,8 @@ The first piece had been read without the ICON lines on 27 December (head 8459fc
 | `heat_budget`, `_fraction`, `shed_water`, `_either` | CLEAN, twice | two low remarks of the first reading, no change: `shed_water` in the hard form expects water above the limit, as ICON's caller tests; `per_kelvin` has the scale of the freezing arm |
 | `terminal_velocity`, `vapour_density_difference`, `melt_below_cloud` | CLEAN | none |
 | `mass_growth`, `_ventilation`, `_impact_velocity`, `_rime_density` | CLEAN | none |
-| `_column`, `_layer_means`, `_start` | text of PR 3135 | answered after this commit |
+| `_column` | CLEAN | three low remarks, no change: `base` stays ICON's level, only the comparison with the traces reads it; saturation is infinite where the pressure of a level equals the vapour pressure to the last digit; the derivative of `cumprod` must be free of divisions, as it is (110 banked columns finite) |
+| `_layer_means`, `_start` | two medium remarks, answered in the commit of this line; GLM's reply: text of PR 3135 | (1) "an embryo whose crossing rounding hides must give no hail": no change, this is vote B2; GLM's column starts within 0.03 m and 0.0013 Pa of each other in x64 and x32, without B2 only x64 would give hail. (2) An unused pair with two equal pressures gave NaN slopes (0/0): the denominator is guarded, test `test_start_has_finite_slopes_beside_two_equal_pressures` |
 | `_find_level`, `_step`, `_fly`, `_landing`, `_larger`, `icon_hailcast` | CLEAN | none |
 
 Checks of the author on the same commit (x64 and x32 = session with and without 64-bit numbers):

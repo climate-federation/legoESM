@@ -92,6 +92,18 @@ def test_crossing_that_rounding_hides_starts_at_the_nearest_level():
     assert first.frac[0, 0] == 0.0 and 0.0 < first.frac[0, 2] < 1.0
 
 
+def test_start_has_finite_slopes_beside_two_equal_pressures():
+    """No level has an embryo's temperature and the two lowest pressures are equal: the pair is not used, its slope is no NaN."""
+    temp, height, same = jnp.asarray([[280.0, 290.0, 300.0]]), jnp.asarray([[7000.0, 6000.0, 5000.0]]), jnp.ones((1, 3))
+
+    def start(pres):
+        c = hc._Column(temp, pres, same, same, same, height, same, same, jnp.asarray([[2]]), height[:, 2:], same, jnp.asarray([[1000.0]]))
+        first = hc._start(c, jnp.zeros((1, 1)), jnp.asarray([[True]]))
+        return jnp.sum(first.z + first.p + first.time)
+
+    assert np.isfinite(jax.grad(start)(jnp.asarray([[49000.0, 50000.0, 50000.0]]))).all()
+
+
 def test_start_at_a_level_is_the_limit_of_the_columns_around_it():
     """The start height is continuous where a level passes through the embryo's temperature."""
     a, _ = _bank("undefined")

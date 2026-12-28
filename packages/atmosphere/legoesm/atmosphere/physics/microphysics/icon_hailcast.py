@@ -9,8 +9,8 @@ have one function each: :func:`terminal_velocity` (``TERMINL`` :572), :func:`vap
 
 Arrays are ``(..., nlev)``, half levels ``(..., nlev + 1)``, embryos ``(..., 5)``; level 0 is the model top, heights and the
 velocity of the stone are positive upward.  Nothing calls this module yet.  An embryo whose temperature no two neighbouring levels
-enclose has no start level: ICON then reads variables it never set.  Here it starts at the level that has the temperature, and
-gives no hail if there is none (votes H4, H13).
+enclose has no start level: ICON then reads variables it never set.  Here it starts at the level that has the temperature, or at
+the nearest one if rounding makes ICON's test of the pressure refuse a pair around it, and else gives no hail (votes H4, H13, B2).
 
 HARD FORM.  ``IconHailcastConfig(**ICON_HAILCAST_HARD_LIMIT)`` (all widths 0): bitwise the compiled ICON (gfortran 10.2 -O0) on every
 banked number, with x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc 2.28's exp, log, log10,
@@ -651,9 +651,10 @@ def _start(c: _Column, topography, active, regime=bool) -> _Stone:
     found = jnp.any(proper, axis=-1)
     lev = nlev - 1 - jnp.argmax(proper[..., ::-1], axis=-1)
     p0 = _at(p_start, lev[..., None] - 1)[..., 0]
-    frac = (_at(c.pres, lev) - p0) / (_at(c.pres, lev) - _at(c.pres, lev - 1))
+    apart = _at(c.pres, lev) - _at(c.pres, lev - 1)
+    frac = (_at(c.pres, lev) - p0) / jnp.where(apart == 0.0, 1.0, apart)        # a pair that is not used can have equal pressures
 
-    # no such pair: the level that has the temperature (vote H13)
+    # no such pair: the level that has the temperature (vote H13), or the nearest one if rounding hides the crossing (vote B2)
     distance = jnp.abs(c.temp[..., None, :] - e)
     near = nlev - 1 - jnp.argmin(distance[..., ::-1], axis=-1)
     touched = jnp.any(crossing, axis=-1) | (jnp.min(distance, axis=-1) == 0.0)
