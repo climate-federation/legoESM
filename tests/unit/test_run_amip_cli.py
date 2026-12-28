@@ -6382,9 +6382,9 @@ def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
         assert name in _errors_of(on._replace(**bad)), bad
 
 
-def test_land_canopy_sw_scheme_round_trip_and_refusal():
+def test_land_light_and_snow_brightness_round_trip_and_refusal():
     """Ryu's light by default, CLM5's in the CAM-like deck; refused without the brightness
-    and the plant constants it shares."""
+    and the plant constants it shares.  Likewise the brightness of the snow layers."""
     from legoesm.driver.config import ExperimentConfig
     from legoesm.driver.run_config_yaml import load_yaml_config
     p = build_arg_parser()
@@ -6400,6 +6400,14 @@ def test_land_canopy_sw_scheme_round_trip_and_refusal():
     assert "Unknown land_canopy_sw_scheme" in _errors_of(on._replace(land_canopy_sw_scheme="clm4"))
     for off in (dict(land_canopy_two_stream_albedo=False), dict(land_canopy_plant_constants="calibrated")):
         assert "land_canopy_sw_scheme='clm5' requires" in _errors_of(on._replace(**off)), off
+    # the brightness of the snow layers: by age by default, CLM5's in the CAM-like deck
+    assert ExperimentConfig().land_snow_albedo_scheme == "age"
+    assert on.land_snow_albedo_scheme == "snicar" and "land_snow_albedo_scheme" not in _errors_of(on)
+    assert build("--land-snow-albedo-scheme", "age").land_snow_albedo_scheme == "age"
+    assert "Unknown land_snow_albedo_scheme" in _errors_of(on._replace(land_snow_albedo_scheme="clm4"))
+    for off in (dict(land_snow_scheme="bulk"), dict(surface_albedo_by_band=False),
+                dict(land_canopy_snow_masking=False), dict(land_params_refresh=False)):
+        assert "land_snow_albedo_scheme='snicar' requires" in _errors_of(on._replace(**off)), off
 
 
 def _errors_of(cfg):

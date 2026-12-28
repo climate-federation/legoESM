@@ -79,6 +79,8 @@ _MULTILAYER_OPTIONAL_ARRAY_FIELDS = (
     # Layered snowpack (present iff snow_scheme == "layered"): the pack's water,
     # enthalpy and density, which snow_depth alone cannot rebuild.
     *_SNOW_LAYER_FIELDS,
+    # Its grains, soot and dust (present iff its brightness follows from them).
+    "snow_radius_layers", "snow_soot_layers", "snow_dust_layers",
     # Snow thermal node temperature (present iff the snow node is enabled);
     # prognostic, so it must round-trip rather than be re-initialised.
     "T_snow",

@@ -792,12 +792,13 @@ def test_init_allocates_layers_only_for_layered():
     np.testing.assert_allclose(total_water(_pack(st)), [0.0, 5.0, 50.0])
 
 
-def test_bulk_checkpoint_into_layered_run_seeds_the_pack():
+@pytest.mark.parametrize("albedo", ["age", "snicar"])
+def test_bulk_checkpoint_into_layered_run_seeds_the_pack(albedo):
     """A bulk-snow checkpoint restarting a layered run builds the pack from the
     checkpoint's snow water (user 2026-10-06); without the run's land config to
     seed from, it is still refused."""
     from legoesm.driver.model_driver import ModelDriver
-    cfg = _cfg()
+    cfg = _cfg(snow_column=SnowColumnConfig(albedo=albedo))
     bulk = init_multilayer_land_state(2, _cfg("bulk"), T_init=268.0)
     bulk = bulk._replace(snow_depth=jnp.array([12.0, 0.0]))
     layered = init_multilayer_land_state(2, cfg)
@@ -821,18 +822,41 @@ def test_bulk_checkpoint_into_layered_run_seeds_the_pack():
         ModelDriver._restore_land_ml_from_carry_aux(no_cfg)
 
 
+def test_layered_checkpoint_without_grains_starts_with_clean_small_ones():
+    """The snow brightness by grains switched on at a restart: the pack is the checkpoint's."""
+    from legoesm.driver.model_driver import ModelDriver
+    cfg = _cfg(snow_column=SnowColumnConfig(albedo="snicar"))
+    old = _state(_cfg(), 2, T_soil=268.0, swe=12.0)
+    saved = {f"land_ml_{k}": np.asarray(v) for k, v in old._asdict().items() if v is not None and k != "canopy_x"}
+    run = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+                          config=SimpleNamespace(land_ice_sheet_firn_density_kg_m3=None),
+                          _carry_aux=dict(saved),
+                          _land_ml_state=init_multilayer_land_state(2, cfg),
+                          physics=SimpleNamespace(land_ml_cfg=cfg))
+    ModelDriver._restore_land_ml_from_carry_aux(run)
+    np.testing.assert_array_equal(run._land_ml_state.snow_ice_layers, old.snow_ice_layers)
+    np.testing.assert_allclose(run._land_ml_state.snow_radius_layers, 54.526)
+    assert float(jnp.sum(run._land_ml_state.snow_soot_layers + run._land_ml_state.snow_dust_layers)) == 0.0
+    run._carry_aux = {**saved, "land_ml_snow_radius_layers": np.full((2, 5), 300.0)}      # some of the three only
+    with pytest.raises(ValueError, match="missing=.'snow_dust_layers', 'snow_soot_layers'"):
+        ModelDriver._restore_land_ml_from_carry_aux(run)
+
+
 def test_land_restart_round_trips_snow_layers(tmp_path):
     from legoesm.land.restart import (
         load_land_restart, merge_land_restart_into_template, save_land_restart)
-    cfg = _cfg()
+    cfg = _cfg(snow_column=SnowColumnConfig(albedo="snicar"))
     st = seed_snow_layers(init_multilayer_land_state(2, cfg, T_init=265.0)._replace(
         snow_depth=jnp.array([4.0, 30.0])), cfg)
+    st = st._replace(snow_radius_layers=st.snow_radius_layers + 40.0, snow_soot_layers=st.snow_ice_layers * 1e-7,
+                     snow_dust_layers=st.snow_ice_layers * 1e-6)
     path = save_land_restart(tmp_path / "r.npz", st, land_mode="multilayer",
                              t_end_s=0.0, n_steps_completed=0)
     loaded, _ = load_land_restart(path, expected_land_mode="multilayer", expected_ncol=2)
     merged = merge_land_restart_into_template(
         loaded, init_multilayer_land_state(2, cfg, T_init=280.0))
-    for k in ("snow_ice_layers", "snow_liq_layers", "snow_T_layers", "snow_rho_layers"):
+    for k in ("snow_ice_layers", "snow_liq_layers", "snow_T_layers", "snow_rho_layers",
+              "snow_radius_layers", "snow_soot_layers", "snow_dust_layers"):
         np.testing.assert_allclose(getattr(merged, k), getattr(st, k))
 
 

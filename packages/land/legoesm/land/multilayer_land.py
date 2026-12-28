@@ -49,6 +49,8 @@ from legoesm.land.snow_column import (
     pack_thickness,
     seed_snow_state,
     snow_add_mass,
+    snow_albedo_by_band,
+    snow_grains,
     snow_phase_and_percolate,
     snow_remap_compact,
     snow_thermal_props,
@@ -560,10 +562,35 @@ def _snowy_canopy_share(snocan, lp, lai, swe, config, depth):
         _canopy_snow_params(config), config.canopy_snow)
 
 
+def _pack_albedo(pack, lp, forcing, config):
+    """``(ncol, band, light)`` brightness of the snow layers over the soil of ``lp``; None
+    where the snow's brightness follows its age."""
+    if config.snow_scheme != "layered" or config.snow_column.albedo == "age":
+        return None
+    if pack.radius is None:
+        raise ValueError("snow_column.albedo='snicar' needs the grains of the snow layers in the "
+                         "state; build it with init_multilayer_land_state or seed_snow_layers")
+    return snow_albedo_by_band(pack, forcing.cos_zenith, jnp.stack([lp.ALB_VIS, lp.ALB_NIR], axis=-1),
+                               config.snow_column)
+
+
+def _snowy_ground(snow, snow_age, by_band, lat, config):
+    """``(a, band, f_dif) -> brightness`` of soil of brightness ``a`` with its snow, in one
+    band, for light of which ``f_dif`` is diffuse.  ``by_band``: :func:`_pack_albedo`; the
+    snow then covers its physical part of the ground (``snow_cover_scale`` belongs to the
+    brightness by age)."""
+    if by_band is None:
+        return lambda a, band, f_dif: compute_land_albedo(
+            lat, snow, snow_age, config.land_albedo, base_albedo=jnp.broadcast_to(a, snow.shape))
+    cover = snow_cover_fraction(snow, config.land_albedo)
+    return lambda a, band, f_dif: a + cover * (
+        (1.0 - f_dif) * by_band[:, band, 0] + f_dif * by_band[:, band, 1] - a)
+
+
 def _ground_albedo(a, band, snowy_fn, lp, config, forcing, f_dif, T_soil, z_interface):
     """Albedo of the ground under the plants in one band: snow on the soil's ``a``; with
     ``albedo_by_band`` ice sheets take their own, from ``T_soil`` (ncol, layer) at depth."""
-    ground = snowy_fn(a)
+    ground = snowy_fn(a, band, f_dif)
     if not config.albedo_by_band:
         return ground
     deep = T_soil[:, jnp.argmax(z_interface[1:] > _ICE_SHEET_ALBEDO_DEPTH_M)]
@@ -583,7 +610,9 @@ def _state_pack(state):
             "snow_scheme='layered' needs the snow-layer state; build the state "
             "with init_multilayer_land_state(config=...) or seed_snow_layers().")
     return SnowColumnState(swe_ice=state.snow_ice_layers, swe_liq=state.snow_liq_layers,
-                           T=state.snow_T_layers, density=state.snow_rho_layers)
+                           T=state.snow_T_layers, density=state.snow_rho_layers,
+                           radius=state.snow_radius_layers, soot=state.snow_soot_layers,
+                           dust=state.snow_dust_layers)
 
 
 def _canopy_snow_params(config):
@@ -599,8 +628,8 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
                         snocan=None, T_soil=None, z_interface=None, f_dif=None,
                         depth=None):
     """``a -> column albedo`` of one band with the canopy hiding the snow
-    (``config.canopy_snow_masking``): wraps the unmasked ``snowy_fn`` (soil band
-    -> snowy ground albedo) in :func:`canopy_masked_snow_albedo`, with the LAI the
+    (``config.canopy_snow_masking``): wraps the unmasked ``snowy_fn`` (:func:`_snowy_ground`)
+    in :func:`canopy_masked_snow_albedo`, with the LAI the
     canopy fluxes use.  The burial uses the PHYSICAL snow cover (CTSM frac_sno):
     the calibrated per-PFT ``snow_cover_scale`` is a brightness correction and
     stays in ``snowy_fn`` only (user 2026-10-03).  ``f_dif``: the diffuse share of
@@ -640,7 +669,7 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
                 - col(ground)), axis=1)
         return mixed
     return lambda a: canopy_masked_snow_albedo(
-        a, snowy_fn(a), band, jnp.broadcast_to(lai, swe.shape), lp.SAI_dom, lp.hc,
+        a, snowy_fn(a, band, f_dif), band, jnp.broadcast_to(lai, swe.shape), lp.SAI_dom, lp.hc,
         lp.hbot_dom, lp.pft_dom, f_snow, depth, forcing.cos_zenith, f_dif,
         fcansno=fcansno)
 
@@ -810,6 +839,12 @@ def _step_multilayer_land_impl(
             "canopy_snow_masking is implemented only for the two-leaf canopy with "
             "snow_albedo_feedback on, a latitude field, canopy land_params and no "
             "elevation bands; anywhere else it would be silently inert")
+    if config.snow_column.albedo != "age" and not (
+            config.snow_scheme == "layered" and config.canopy_snow_masking):
+        raise ValueError(
+            f"snow_column.albedo={config.snow_column.albedo!r} is supported for the "
+            "layered snowpack under the two-leaf canopy only: it needs "
+            "snow_scheme='layered' and canopy_snow_masking")
     if config.canopy_two_stream_albedo and not config.canopy_snow_masking:
         raise ValueError(
             "canopy_two_stream_albedo is the whole-column form of "
@@ -1049,6 +1084,7 @@ def _step_multilayer_land_impl(
             _eps_ground = (f_snow * scc.emissivity_snow
                            + (1.0 - f_snow) * config.surface_scheme.epss)
     _alpha_applied = None    # set by the two-leaf branch: one albedo, absorbed + exported
+    _sw_scheme = getattr(config.surface_scheme, "sw_scheme", None)
     _lp_soil = None          # two-leaf: params with soil bands at start-of-step water
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
         # Canopy surface scheme: Newton closure with Picard loop that
@@ -1162,10 +1198,11 @@ def _step_multilayer_land_impl(
         # they differ by that step's snow and top-layer water change.
         if (config.snow_albedo_feedback and lat is not None
                 and lp is not None and hasattr(lp, "ALB_VIS")):
-            _band = lambda a: compute_land_albedo(
-                lat, snow, snow_age, config.land_albedo,
-                base_albedo=jnp.broadcast_to(a, T_surface.shape))
-            _vis, _nir = _band, _band
+            _snow_by_band = _pack_albedo(_state_pack(state) if layered else None, lp, forcing,
+                                         config)
+            _band = _snowy_ground(snow, snow_age, _snow_by_band, lat, config)
+            _vis, _nir = (lambda a, ib=ib: _band(a, ib, _diffuse_share(forcing, ib))
+                          for ib in (0, 1))
             if config.canopy_snow_masking:
                 _vis, _nir = (_canopy_masked_band(_band, lp, LAI_override, snow,
                                                   config, ib, forcing,
@@ -1176,16 +1213,16 @@ def _step_multilayer_land_impl(
                                                   depth=_pack_depth(state, config))
                               for ib in (0, 1))
             lp = lp._replace(ALB_VIS=_vis(lp.ALB_VIS), ALB_NIR=_nir(lp.ALB_NIR))
-            _alpha_applied = broadband_albedo(lp.ALB_VIS, lp.ALB_NIR)
+            _alpha_applied = broadband_albedo(lp.ALB_VIS, lp.ALB_NIR, _sw_scheme)
         if forcing.sw_net is not None:
             # The solve reflected with the albedo of an earlier export (other sun,
             # snow and soil water): absorb what it delivered, not what today's
             # bands would.
             _v, _n = bands_absorbing(lp.ALB_VIS, lp.ALB_NIR, forcing.sw_down,
-                                     forcing.sw_net)
+                                     forcing.sw_net, _sw_scheme)
             lp = lp._replace(ALB_VIS=_v, ALB_NIR=_n)
         _light = _above = None
-        if config.surface_scheme.sw_scheme == "clm5":
+        if _sw_scheme == "clm5":
             # The light goes to leaves and ground, and heat is exchanged, as the plants
             # above the snow stand over the snowy ground at the start of the step.
             _share, *_above, _kind = _plants_above_snow(
@@ -1921,6 +1958,10 @@ def _step_multilayer_land_impl(
         # the same convention as rain infiltration).
         melt_rate = melt_rate + snow_drainage / dt
         snow_new = total_water(pack)
+        if scc.albedo != "age":
+            _falls = _get(land_params, "soot_dust_deposition", jnp.zeros((ncol, 2)))   # kg/m2/s
+            pack = snow_grains(pack, snow_cover_fraction(snow_new, config.land_albedo),
+                               T_soil_new[:, 0], dz[0], *(_falls.T * dt), dt, scc)
         snow_age_new = update_snow_age(
             snow_new, snow_age, snow_to_ground, dt, T_snow=T_surface,
             age_activation_K=config.land_albedo.snow_age_activation_K)
@@ -2205,6 +2246,9 @@ def _step_multilayer_land_impl(
         snow_rho_layers=(_match(pack.density, state.snow_rho_layers)
                          if layered else state.snow_rho_layers),
         T_snow=_match(T_snow_new, state.T_snow),
+        **({f"snow_{k}_layers": _match(getattr(pack, k), getattr(state, f"snow_{k}_layers"))
+            for k in ("radius", "soot", "dust")}
+           if layered and pack.radius is not None else {}),
     )
 
     # --- Post-step surface state for coupler ---
@@ -2245,7 +2289,8 @@ def _step_multilayer_land_impl(
             T_surface, albedo_land, state.snow_bands, state.snow_age_bands,
             ice_bands_in).alpha_eff
     else:
-        def _export_albedo(theta_top, base, snow_x, snow_age_x, snocan_x, T_soil_x, depth_x):
+        def _export_albedo(theta_top, base, snow_x, snow_age_x, snocan_x, T_soil_x, depth_x,
+                           pack_x):
             """Albedo exported for a state: what the next step absorbs with."""
             if _alpha_applied is not None:
                 # Same bands, same snow layering, POST-step snow and soil water:
@@ -2254,20 +2299,21 @@ def _step_multilayer_land_impl(
                 # used the pre-step bands (``_alpha_applied``); the two differ only
                 # by one step's snow and top-layer water change.
                 lp_x = rewet_soil_bands(_lp_soil, theta_top)
-                band = lambda a: compute_land_albedo(
-                    lat, snow_x, snow_age_x, config.land_albedo,
-                    base_albedo=jnp.broadcast_to(a, T_surface_new.shape))
+                band = _snowy_ground(
+                    snow_x, snow_age_x, _snow_by_band if pack_x is None else
+                    _pack_albedo(pack_x, lp_x, forcing, config), lat, config)
 
                 def light(ib, a, f_dif=None):
                     if not config.canopy_snow_masking:
-                        return band(a)
+                        return band(a, ib, _diffuse_share(forcing, ib) if f_dif is None else f_dif)
                     return _canopy_masked_band(
                         band, lp_x, LAI_override, snow_x, config, ib, forcing,
                         snocan=snocan_x if _canopy_snow_on else None,
                         T_soil=T_soil_x, z_interface=grid.z_interface, f_dif=f_dif,
                         depth=depth_x)(a)
                 base = (lp_x.ALB_VIS, lp_x.ALB_NIR)
-                alpha = broadband_albedo(*(light(ib, a) for ib, a in enumerate(base)))
+                alpha = broadband_albedo(*(light(ib, a) for ib, a in enumerate(base)),
+                                         _sw_scheme)
                 if not config.albedo_by_band:
                     return alpha
                 return alpha, jnp.stack([light(ib, a, f_dif) for ib, a in enumerate(base)
@@ -2277,7 +2323,7 @@ def _step_multilayer_land_impl(
                 # water, i.e. what the next step absorbs with (same hand-off as
                 # above, minus snow).
                 lp_x = rewet_soil_bands(_lp_soil, theta_top)
-                return broadband_albedo(lp_x.ALB_VIS, lp_x.ALB_NIR)
+                return broadband_albedo(lp_x.ALB_VIS, lp_x.ALB_NIR, _sw_scheme)
             if config.snow_albedo_feedback and lat is not None:
                 # Per-cell base albedo (CLM PFT / trainable), consistent with the SEB.
                 return compute_land_albedo(
@@ -2287,10 +2333,11 @@ def _step_multilayer_land_impl(
 
         alpha_new = _export_albedo(richards_out.theta_new[:, 0], albedo_land_post,
                                    snow_new, snow_age_new, W_canopy_snow_new,
-                                   T_soil_new, pack_thickness(pack) if layered else None)
+                                   T_soil_new, pack_thickness(pack) if layered else None,
+                                   pack if layered else None)
         alpha_start = _export_albedo(theta[:, 0], albedo_land, state.snow_depth,
                                      snow_age, state.W_canopy_snow, state.T_soil,
-                                     _pack_depth(state, config))
+                                     _pack_depth(state, config), None)
         if config.albedo_by_band:
             (alpha_new, bands_new), (alpha_start, bands_start) = alpha_new, alpha_start
         # lw_up recomputed with post-step surface T and surface scheme's
@@ -2527,7 +2574,9 @@ def seed_snow_layers(state: MultiLayerLandState,
         snow_ice_layers=pack.swe_ice.astype(dt_),
         snow_liq_layers=pack.swe_liq.astype(dt_),
         snow_T_layers=pack.T.astype(dt_),
-        snow_rho_layers=pack.density.astype(dt_))
+        snow_rho_layers=pack.density.astype(dt_),
+        **({} if pack.radius is None else {
+            f"snow_{k}_layers": getattr(pack, k).astype(dt_) for k in ("radius", "soot", "dust")}))
 
 
 # ---------------------------------------------------------------------------

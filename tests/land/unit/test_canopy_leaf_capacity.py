@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.core.smooth import decay_mean
 from legoesm.land.boundary_data._internals import pft_lookup_arrays
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.canopy import radiative_transfer as rt
@@ -49,8 +50,7 @@ def test_every_plant_type_gets_its_own_climate_zone():
 def test_mean_decay_and_its_two_derivatives(dtype, tol):
     y = np.array([-0.3, -0.0201, -0.0199, -1e-7, 0.0, 1e-7, 0.0199, 0.0201, 0.3, 5.0])
     s = (np.arange(100_000) + 0.5) / 100_000
-    f = rt._decay_mean
-    for order, g in enumerate((f, jax.grad(f), jax.grad(jax.grad(f)))):
+    for order, g in enumerate((decay_mean, jax.grad(decay_mean), jax.grad(jax.grad(decay_mean)))):
         want = [np.mean((-s) ** order * np.exp(-v * s)) for v in y]
         np.testing.assert_allclose(jax.vmap(g)(jnp.asarray(y, dtype)), want, rtol=tol, err_msg=f"order {order}")
 
