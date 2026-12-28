@@ -176,6 +176,7 @@ FROZEN_WRAPPER_SOURCE = {
     # rows with halo fills; no dynamics of its own.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep":
         "78fb0c9278e4cee7",
+    "legoesm.da.control_vector.ParamModel": "12bdabea0aa2409a",
 }
 
 
@@ -295,6 +296,10 @@ def test_wrappers_delegate_to_their_core():
             assert "icon_nh_step(" in inspect.getsource(cls), key
             continue
         inner = e.wraps.rsplit(".", 1)[1]
+        if name == "ParamModel":        # steps a copy of any ocean model with other config values
+            assert "copy.copy(self.model)" in (src := inspect.getsource(cls.step)) \
+                and "model.step(state, dt)" in src, key
+            continue
         params = list(inspect.signature(cls.__init__).parameters.values())
         assert inner in str(params[1].annotation), (key, params[1])
         assert "self.dyn." in inspect.getsource(cls.step), key

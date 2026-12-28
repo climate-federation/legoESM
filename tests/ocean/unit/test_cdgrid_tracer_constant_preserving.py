@@ -105,8 +105,9 @@ def test_uniform_salinity_stays_uniform_next_to_land():
 def test_uniform_salinity_stays_uniform_around_an_island_on_a_seam(centre):
     """The coast crosses a cube seam at an angle.  The land fill and the wet
     face masks must read the true neighbour cell there: interpolated along the
-    seam, a sea cell takes in the 0 psu of the land beside it."""
-    assert _uniform_drift(True, land=centre) < 1e-12
+    seam, a sea cell takes in the 0 psu of the land beside it.  Rounding of the
+    flux form: 2e-12."""
+    assert _uniform_drift(True, land=centre) < UNIFORM_TOL
 
 
 def test_uniform_salinity_stays_uniform_next_to_land_with_diffusion():

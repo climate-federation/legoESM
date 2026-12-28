@@ -432,6 +432,10 @@ def test_weak_constraint_twin_beats_strong(ocean):
 
 
 # --- Model-error corrections as an explicit budget source (owner ruling 2026-12-02) ---
+# Energy with a noisy flow on these three very uneven layers (16, 167, 317 m): the pressure force
+# of the depth-mean flow and the water it lifts differ by up to 1.7e-11 of the heat in an hour
+# (4e-13 with even layers); salt and volume keep _BUDGET_RTOL.
+_NOISY_ENERGY_RTOL = 4e-11
 _BUDGET_RTOL = 1e-12  # measured own non-conservation over 5 days: 5-6e-14 of storage
 
 
@@ -442,13 +446,17 @@ def _rho_cp(o):
 
 
 def _inventory_fn(o):
-    """(heat [J], salt [kg], volume [m^3])."""
+    """(energy [J], salt [kg], volume [m^3])."""
     from legoesm.ocean.budgets import ocean_inventory
+    from legoesm.ocean.eos import make_eos_fn
+
+    c = o["model"].config
 
     rho_0, c_p = _rho_cp(o)
     grid = o["model"].mesh if o["grid"] == "mpas" else o["model"].grid
     return lambda s: ocean_inventory(s, o["z"], grid_type=o["grid"], grid=grid,
-                                     rho_0=float(rho_0), c_p=float(c_p))
+                                     rho_0=float(rho_0), c_p=float(c_p), g_val=float(c.g),
+                                     eos_fn=make_eos_fn(c.eos, c.eos_linear))
 
 
 @pytest.mark.slow
@@ -473,7 +481,7 @@ def test_weak_constraint_budget_closes_with_injection_as_source(ocean):
     residual = store1 - store0 - injected          # in - out = 0 here
     without = store1 - store0                       # correction term left out
     tol = _BUDGET_RTOL * np.abs(store0)
-    for name, r, w, inj_k, t_ in zip(("heat_J", "salt_kg", "volume_m3"), residual, without,
+    for name, r, w, inj_k, t_ in zip(("energy_J", "salt_kg", "volume_m3"), residual, without,
                                      per_sub.T, tol):
         print(f"{o['grid']} {name}: injected per sub-window {inj_k} total {inj_k.sum():.6e}; "
               f"residual {r:.3e} (tol {t_:.3e}); without injection {w:.3e} "
@@ -487,7 +495,7 @@ def test_weak_constraint_budget_closes_with_injection_as_source(ocean):
 def test_analysis_increment_is_an_explicit_budget_source(ocean):
     """Unforced, closed basin: a run from the analysis minus the background inventory is what the
     increment added.  An eta-only increment adds volume at the mean temperature and salinity of the
-    column it stretches (z*: every layer grows by the same factor)."""
+    column it stretches (z*: every layer grows by the same factor); lifting it is 6e-5 of its heat."""
     import numpy as np
 
     o, inv = ocean, _inventory_fn(ocean)
@@ -501,14 +509,15 @@ def test_analysis_increment_is_an_explicit_budget_source(ocean):
     end = jax.lax.scan(lambda s, _: (o["model"].step(s, _DT), None),
                        control_to_state(o["x_t"], o["spec"], o["background"]), None, length=12)[0]
     gap = np.asarray(inv(end)) - before
-    print(f"{o['grid']} analysis adds (heat J, salt kg, volume m3) {injected}; residual {gap - injected}")
+    print(f"{o['grid']} analysis adds (energy J, salt kg, volume m3) {injected}; residual {gap - injected}")
     assert np.all(np.abs(gap - injected) <= _BUDGET_RTOL * before)
     assert np.all(np.abs(gap) > _BUDGET_RTOL * before)      # left out, the budget does not close
 
     e = next(e for e in o["spec"].entries if e.field_name == "eta")
     only_eta = o["x_b"].at[e.offset:e.offset + e.size].set(o["x_t"][e.offset:e.offset + e.size])
     d_eta = analysis_injection(o["x_b"], only_eta, o["spec"], o["background"], inv)
-    np.testing.assert_allclose(d_eta[:2] / d_eta[2], before[:2] / before[2], rtol=1e-6)
+    np.testing.assert_allclose(d_eta[0] / d_eta[2], before[0] / before[2], rtol=1e-4)
+    np.testing.assert_allclose(d_eta[1] / d_eta[2], before[1] / before[2], rtol=1e-6)
     assert abs(d_eta[2]) > 1e-9 * before[2]
 
 
@@ -546,7 +555,7 @@ def test_increments_on_land_never_reach_the_ocean(ocean):
     np.testing.assert_array_equal(x_dry[w], x_ref[w])
     residual = s1 - s0 - inj
     print(f"{o['grid']} land budget residual {residual} injected {inj}")
-    assert np.all(np.abs(residual) <= _BUDGET_RTOL * np.abs(s0)), residual
+    assert np.all(np.abs(residual) <= np.array([_NOISY_ENERGY_RTOL, _BUDGET_RTOL, _BUDGET_RTOL]) * np.abs(s0)), residual
 
     def out(x):
         s = jax.lax.scan(lambda c, _: (o["model"].step(c, _DT), None),

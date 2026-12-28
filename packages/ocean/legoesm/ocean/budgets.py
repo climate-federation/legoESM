@@ -28,6 +28,9 @@ import numpy as np
 from legoesm import constants
 
 
+_LATLON = ("latlon", "latlon_regional", "latlon_channel", "tripole")     # C-grid faces
+
+
 def _grid_area(grid_type: str, grid) -> np.ndarray:
     if grid_type in ("mpas", "mpas_regional", "mpas_channel"):
         return np.asarray(grid.areaCell, dtype=np.float64)
@@ -51,7 +54,7 @@ def _layer_thickness(state, z_coord) -> np.ndarray:
 
 def _cell_velocity(state, grid_type: str, grid) -> tuple[np.ndarray, np.ndarray]:
     """Return cell-centred (u, v) on each supported grid."""
-    if grid_type in ("latlon", "latlon_regional", "latlon_channel"):
+    if grid_type in _LATLON:
         u_east = np.asarray(state.u.data, dtype=np.float64)
         v_north = np.asarray(state.v.data, dtype=np.float64)
         u_mask = np.asarray(state.u_mask.data, dtype=np.float64)
@@ -154,7 +157,7 @@ def _native_layer_ke(state, grid_type: str, grid, h_k, cut_cells: bool) -> np.nd
     thickness that carries the core's face velocities (the lat-lon C-grid and
     cut MPAS cells move volume through the thinner side): the work of the
     pressure force on the transport changes this energy, not ``h_cell KE``."""
-    if grid_type in ("latlon", "latlon_regional", "latlon_channel"):
+    if grid_type in _LATLON:
         from legoesm.ocean.dynamics.latlon_cgrid_operators import (
             min_cell_to_uface, min_cell_to_vface)
         h_u, h_v = min_cell_to_uface(jnp.asarray(h_k)), min_cell_to_vface(jnp.asarray(h_k), grid)
@@ -176,7 +179,7 @@ def _native_cell_ke(state, grid_type: str, grid) -> np.ndarray:
     with their face areas (``face_kinetic_energy_on_cells``), MPAS the
     TRiSK edge norm (``kinetic_energy_cell_3d``: sum dc dv u^2 / 4 / area),
     collocated cores (cube, spectral) ``0.5 |u|^2``."""
-    if grid_type in ("latlon", "latlon_regional", "latlon_channel"):
+    if grid_type in _LATLON:
         from legoesm.ocean.dynamics.latlon_cgrid_operators import (
             face_kinetic_energy_on_cells,
         )
@@ -328,19 +331,23 @@ _KG_PER_G = 1.0e-3  # salinity in g/kg (psu): rho_0 * int S dV is grams of salt
 
 
 def ocean_inventory(state, z_coord, *, grid_type: str, grid, rho_0: float,
-                    c_p: float) -> tuple[float, float, float]:
-    """Global (heat [J], salt [kg], volume [m^3]) of one ocean state.
+                    c_p: float, g_val: float, eos_fn) -> tuple[float, float, float]:
+    """Global (energy [J], salt [kg], volume [m^3]) of one ocean state.
 
-    The same integrals as :func:`compute_tracer_budget` (heat = rho_0 c_p int T dV,
-    volume = int dV over the free-surface layer thicknesses), with salt in kg:
-    1e-3 rho_0 int S dV for S in g/kg.  ``rho_0`` and ``c_p`` are required so the
-    caller passes the run's own constants.  ``state`` must be the whole domain (gathered from
-    all ranks): local halo cells would be counted twice.  Used as the ``inventory_fn`` of
-    :func:`legoesm.da.cost_function.model_error_injections`.
+    Energy = heat (rho_0 c_p int T dV, :func:`compute_tracer_budget`) + kinetic +
+    potential (:func:`compute_boussinesq_total_energy`): the step returns friction as
+    heat and takes the potential energy that mixing adds out of it, so heat alone is not
+    conserved.  Salt in kg: 1e-3 rho_0 int S dV for S in g/kg; volume over the
+    free-surface layer thicknesses.  ``rho_0``, ``c_p``, ``g_val`` and ``eos_fn`` are
+    required so the caller passes the run's own.  ``state`` must be the whole domain
+    (gathered from all ranks): local halo cells would be counted twice.  Used as the
+    ``inventory_fn`` of :func:`legoesm.da.cost_function.model_error_injections`.
     """
     b = compute_tracer_budget(state, z_coord, grid_type=grid_type, grid=grid,
                               rho_0=rho_0, c_p=c_p)
-    return (b.heat_content, _KG_PER_G * b.salt_mass, b.volume)
+    mechanical = compute_boussinesq_total_energy(
+        state, z_coord, grid_type=grid_type, grid=grid, eos_fn=eos_fn, rho_0=rho_0, g_val=g_val)
+    return (b.heat_content + mechanical.total, _KG_PER_G * b.salt_mass, b.volume)
 
 
 __all__ = [

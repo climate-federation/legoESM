@@ -930,7 +930,15 @@ diagnostics; see "Known debt"):
   W/m2.  Part of the returned heat is the reference column's own imbalance on
   the grid, second order in the level spacing (0.1 % of the stratification at 20
   levels).  MPAS-A does none of this; `conserve_energy=False` with
-  `energy_fixer=True` is the former uniform heating.
+  `energy_fixer=True` is the former uniform heating.  The closure is part of the
+  scheme, so `energy_fixer=False` alone does not switch it off.
+  - The spectral core keeps each level's total to round-off; within a level the
+    heat is cut to the active band, and what `J rho T` moves back into the band is
+    misplaced: 2e-9 of the returned heat on flat ground, 4e-5 over a 1 km and 1.5e-2
+    over a 4 km mountain (T10, 12 levels, 10 s, with water).
+  - The MPAS core's angular momentum return leaves out the torque of physics that
+    runs inside its step; until 2026-12-28 it gave part of the surface friction back
+    as a uniform rotation (0.7 % of the wind per step at every level in the test).
 - Spectral NH `substep_horizontal_acoustic=False` (default) still amplifies a
   resting atmosphere (#2823, open): energy stays closed, the growing waves take
   theirs from the heat.  True is stable but gains axial angular momentum, 1e-5 in
@@ -1108,6 +1116,19 @@ diagnostics; see "Known debt"):
   column (`potential_energy_of_mixing`).  Left: 2e-4 to 6e-4 of the exchange on
   lat-lon and MPAS after 40 minutes, 1e-3 after 48 hours, with and without a rough
   floor; 3e-3 on the cube, at any time step.  The exchange itself stays first order.
+  - Measured 2026-12-28 with grid-scale noise (0.05 m/s, 0.5 K, 0.1 psu; coarse
+    grids): the pressure force adds up the density between layer centres, the exact
+    partner of the vertical tracer flux, but where a DEPTH-MEAN flow converges it
+    fits even layers only.  On three layers of 16, 167 and 317 m the MPAS ocean
+    drifts by 1.5e-4 W/m2 (3e-6 on even layers) and the lat-lon ocean by 4e-4 (2e-4
+    on even layers); on 30 levels over 4 km both stay below 7e-5.
+    Declared, not changed: that quadrature keeps a density linear in depth at rest.
+    A part of the lat-lon number, 5e-5 for noise in the depth-mean flow, is the
+    diagnostic's: it counts a face's kinetic energy with the thinner side, which a
+    moving sea surface changes by `rho u^2 |d eta| / 4`, bounded.  With the mean
+    thickness that run closes to 2e-6.
+  - Heat alone is not conserved by an ocean step (friction warms it, mixing cools
+    it); the budget of a data assimilation window counts energy (`ocean_inventory`).
 - Vertical mixing of heat and salt (`K_v`, KPP, TKE, convection) lifts water, and
   convection drops it.  Since 2026-12-27 that energy is taken from, or given to, the
   column's heat, and the heat capacity counts the expansion of the warmed column

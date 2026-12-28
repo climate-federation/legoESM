@@ -91,7 +91,7 @@ def _check_analysis_budget(o, j, x_a, n_steps, label):
     before = np.asarray(inv(control_to_state(j["x_b"], j["spec"], j["background"])))
     gap = np.asarray(inv(end)) - before
     tol = _BUDGET_RTOL * np.abs(before)
-    print(f"{label} analysis adds heat {injected[0]:.4e} J, salt {injected[1]:.4e} kg, volume "
+    print(f"{label} analysis adds energy {injected[0]:.4e} J, salt {injected[1]:.4e} kg, volume "
           f"{injected[2]:.4e} m3 ({np.abs(injected / before)} of storage); residual {gap - injected} tol {tol}")
     assert np.all(np.abs(gap - injected) <= tol)
     assert np.all(np.abs(gap) > tol)       # without the source term the same budget does not close
@@ -119,8 +119,11 @@ def test_parameters_in_the_state_step_like_a_model_built_with_them(ocean, change
         built = type(model)(model.mesh if ocean["grid"] == "mpas" else model.grid, ocean["z"],
                             model.config._replace(**{name: value}))
         # Round-off, not bitwise: a traced value is not folded into the compiled step.
-        jax.tree.map(lambda a, b: np.testing.assert_allclose(a, b, rtol=0, atol=1e-13 * float(jnp.abs(b).max())),
-                     joint, run(built.step, start))
+        for f, a, b in zip(joint._fields, joint, run(built.step, start), strict=True):
+            # heat_residual [K m] is what rounding left out of T: its scale is the column's own heat
+            scale = jnp.abs(joint.T.data).max() if f == "heat_residual" else None
+            jax.tree.map(lambda x, y: np.testing.assert_allclose(
+                x, y, rtol=0, atol=1e-13 * float(jnp.abs(y).max() if scale is None else scale)), a, b)
         assert type(joint) is type(start) and float(params[name]) == value
         a, b = getattr(joint, field).data, getattr(base, field).data
         assert float(jnp.abs(a - b).max()) > 1e-9 * float(jnp.abs(b).max())

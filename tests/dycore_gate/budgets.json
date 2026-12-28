@@ -144,7 +144,7 @@
     "mass_rel_max": 2.3622392616278883e-15,
     "energy_rel_max": 1.9063829586445816e-11,
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-    "variant": "36x72L8 cfg=416492251a",
+    "variant": "36x72L8 cfg=f9ce0ed137",
     "energy_raw_rel_max": 1.362514777435263e-10
    },
    "note": "the work on the moving top (sigma_top > 0) is subtracted; energy_raw_rel_max bounds the energy without that; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
@@ -167,7 +167,7 @@
     "mass_rel_max": 1.9685327180232443e-16,
     "energy_rel_max": 1.6528664960396274e-11,
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
-    "variant": "ico4L8 cfg=e2b7440240"
+    "variant": "ico4L8 cfg=74fde6ca50"
    },
    "note": "the work on the moving top is subtracted; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -211,7 +211,7 @@
     "mass_rel_max": 1.9071788480990702e-15,
     "energy_rel_max": 4.4089985889747315e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
-    "variant": "C12L8 cfg=050bb76748",
+    "variant": "C12L8 cfg=619b581a20",
     "energy_component_rel_max": [
      3.0844983814737836e-12,
      4.4089985889747315e-08,
@@ -246,7 +246,7 @@
     "mass_rel_max": 2.4206142142598877e-15,
     "energy_rel_max": 4.430405292859479e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=7d55e40e00",
+    "variant": "36x72L8 cfg=9e342fa737",
     "energy_component_rel_max": [
      1.4915218282049458e-11,
      4.430405292859479e-08,
@@ -331,7 +331,7 @@
     "mass_rel_max": 5.822102816872272e-16,
     "energy_rel_max": 3.810823997915005e-16,
     "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-    "variant": "ico4L20 cfg=004bdc3eb2"
+    "variant": "ico4L20 cfg=10bb1261e5"
    },
    "note": "exact dry total energy (K + c_v T + g z), closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },

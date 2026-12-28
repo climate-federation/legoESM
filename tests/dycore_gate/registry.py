@@ -278,6 +278,12 @@ REGISTRY: dict[str, Entry] = {
               reason="probed as an aquaplanet: with land the model is "
                      "documented unsupported (issue #99) and drifts 4e-5, "
                      "above the gate ceiling (recorded debt)"),
+    "legoesm.da.control_vector.ParamModel":
+        Entry(EXEMPT, category="wrapper",
+              wraps=_O + "ocean_model_latlon_cgrid.LatLonCGridOceanModel",
+              reason="ocean model (lat-lon, tripolar or MPAS, all GATED) whose "
+                     "config takes estimated parameters from the state; its "
+                     "step calls model.step unchanged"),
     _O + "sfno_ocean.SFNOOceanModel":
         Entry(EXEMPT, category="ml_emulator", reason="SFNO ocean emulator"),
 }
