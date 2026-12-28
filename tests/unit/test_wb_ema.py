@@ -164,3 +164,40 @@ def test_the_wb2_command_scores_the_ema_when_the_run_keeps_one(decay, ckpt, capl
         evaluate_wb2(cfg, {"ema_decay": decay, "eval_years": [2020]},
                      None, None, None, None, None)
     assert f"--checkpoint /o/{ckpt} " in caplog.text
+
+
+def test_the_epoch_ema_loads_on_its_own_for_evaluation(tmp_path):
+    """The evaluation opens the EMA without the parameters beside it, so the
+    file needs its own record of the parameter ranges."""
+    import jax
+    import numpy as np
+
+    from legoesm.ml.checkpoint_io import (
+        CheckpointStructureError, DYCORE_OPTION_KEYS, knob_record_path,
+        load_checkpoint_or_fail, write_dycore_record)
+    from legoesm.training.aimip_params import AIMIPClassicalParams
+
+    p, path = AIMIPClassicalParams.from_defaults(), mod._ema_path(str(tmp_path), 3)
+    opts = dict.fromkeys(DYCORE_OPTION_KEYS, False)
+    write_dycore_record(path, opts, stamp=mod._write_weights(path, p, opts))
+    q = load_checkpoint_or_fail(path, AIMIPClassicalParams.from_defaults())
+    for a, b in zip(jax.tree.leaves(p), jax.tree.leaves(q), strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    knob_record_path(path).unlink()             # what the trainer wrote before
+    with pytest.raises(CheckpointStructureError):
+        load_checkpoint_or_fail(path, AIMIPClassicalParams.from_defaults())
+
+
+def test_a_resume_refuses_other_normalisation_statistics():
+    entry = mod._norm_stats_key(7)
+    mod._check_norm_stats(entry, 7)
+    mod._check_norm_stats({}, 7)                # a manifest from before the entry
+    with pytest.raises(RuntimeError, match="norm_stats"):
+        mod._check_norm_stats(entry, 8)
+
+
+def test_an_optimizer_the_gate_cannot_verify_is_refused_before_any_data():
+    deck = pathlib.Path(mod.__file__).parents[2] / "config/wb/campaign/spectral_smoke.yaml"
+    with pytest.raises(SystemExit, match="gradient-access gate"):
+        mod.main(["--config", str(deck), "--mode", "neural_gcm", "--smoke",
+                  "--optimizer", "muon"])

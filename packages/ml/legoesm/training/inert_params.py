@@ -470,7 +470,7 @@ _GATE_N_POSITIVE = 3
 #: Optimizers whose update with ZERO parameters is exactly the gradient-driven
 #: update: AdamW's decoupled decay term is ``weight_decay * params`` and its
 #: moments depend on the gradient only.  Any other optimizer refuses the run.
-_GATE_OPTIMIZERS = ("adamw",)
+GATE_OPTIMIZERS = ("adamw",)
 
 
 class GradientAccessError(SystemExit):
@@ -647,9 +647,9 @@ def _gate_body(steps, start, optimizer, schedule, optimizer_name,
     start.clear()
     err, sig = None, 0
     try:
-        if optimizer_name not in _GATE_OPTIMIZERS:
+        if optimizer_name not in GATE_OPTIMIZERS:
             raise ValueError(f"optimizer {optimizer_name!r} is not one the gate "
-                             f"can verify ({', '.join(_GATE_OPTIMIZERS)})")
+                             f"can verify ({', '.join(GATE_OPTIMIZERS)})")
         problem = _adamw_chain_problem(opt_state)
         if problem:
             raise ValueError(problem)

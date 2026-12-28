@@ -110,6 +110,29 @@ def _ema_path(out_dir, epoch):
     return _checkpoint_paths(out_dir, epoch)[0][:-len(".eqx")] + "_ema.eqx"
 
 
+def _write_weights(path, tree, dycore_options):
+    """Write an epoch's weights (parameters or their EMA) with both records
+    beside them.  Returns the stamp with which the caller commits the dycore
+    record once the epoch is complete; until then a resume refuses the file.
+
+    On-disk view: frozen (float) knobs as arrays, so the file also loads into
+    an all-array template.  A stale knob record goes only once the new payload
+    is written: a failed write keeps the old payload and its record."""
+    import equinox as eqx
+    from legoesm.ml.checkpoint_io import (
+        knob_record_path, write_dycore_record, write_knob_record)
+    from legoesm.ml.training import checkpoint_view
+
+    stamp = []
+    _atomic_write(path, lambda t: eqx.tree_serialise_leaves(t, checkpoint_view(tree)),
+                  before_replace=lambda tmp: (
+                      stamp.append(write_dycore_record(
+                          path, dycore_options, payload=tmp, committed=False)),
+                      knob_record_path(path).unlink(missing_ok=True)))
+    write_knob_record(tree, path)
+    return stamp[0]
+
+
 def _partial_manifest_path(out_dir):
     import os
 
@@ -825,8 +848,9 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
     p.add_argument("--lr", type=float, default=None,
                    help=f"Peak LR. Default: YAML `lr`, else {_DEFAULT_LR}.")
     p.add_argument("--optimizer", default=None,
-                   help="adamw|adam|muon|muon_partitioned. Default: YAML "
-                        f"`optimizer`, else {_DEFAULT_OPTIMIZER}.")
+                   help="adamw (the only one the gradient-access gate can "
+                        "verify). Default: YAML `optimizer`, else "
+                        f"{_DEFAULT_OPTIMIZER}.")
     # None = the deck's ``n_val_windows`` (else 0).  The default used to be 0
     # outright, so a deck asking for validation trained unscored whenever the
     # trainer was launched directly (NGCM v9, 2026-11-06).
@@ -1053,6 +1077,21 @@ def _file_crc(path) -> int:
     import zlib
     with open(path, "rb") as fh:
         return zlib.crc32(fh.read())
+
+
+def _norm_stats_key(crc) -> dict:
+    """Manifest entry naming the sfno_full normalisation file of the weights."""
+    return {} if crc is None else {"norm_stats_crc32": crc}
+
+
+def _check_norm_stats(manifest, crc) -> None:
+    """Refuse a resume whose ``norm_stats.npz`` is not the one the restored
+    weights were trained with (a manifest from before the entry has none)."""
+    saved = manifest.get("norm_stats_crc32", crc)
+    if saved != crc:
+        raise RuntimeError(
+            f"resume: norm_stats.npz (crc {crc}) is not the file the restored "
+            f"sfno_full weights were trained with (crc {saved}).")
 
 
 def _crc_names(names) -> int:
@@ -1352,6 +1391,10 @@ def _main(argv=None):
              "weight_decay=%g grad_clip_norm=%g "
              "(CLI overrides YAML; YAML overrides defaults)",
              cfg.lr, cfg.optimizer, cfg.n_epochs, weight_decay, grad_clip_norm)
+    from legoesm.training.inert_params import GATE_OPTIMIZERS
+    if cfg.optimizer not in GATE_OPTIMIZERS:
+        raise SystemExit(f"optimizer {cfg.optimizer!r}: the gradient-access gate "
+                         f"every run passes verifies {GATE_OPTIMIZERS} only")
     # Resolution comes FROM the YAML grid; an explicit mismatched --resolution
     # is a hard error, not a silent no-op (#817 papercut). Under --smoke the
     # lat-lon grid is forced to 32x64, so the derived value is used verbatim.
@@ -1723,12 +1766,17 @@ def _main(argv=None):
 
     # sfno_full: the state channels' z-score stats, from every rank's training
     # initial states, saved in --out; a resumed run reuses the saved file.
+    _norm_crc = None
     if cfg.mode == "sfno_full":
         from legoesm.training.scale_build import wb_sfno_full_norm_stats
         make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
             local, grid, sigma, cfg.out_dir,
             resuming=bool(start_epoch > 0 or start_step > 0),
             rank=rank, nproc=nproc))
+        if rank == 0 or start_epoch > 0 or start_step > 0:
+            _norm_crc = _file_crc(_os.path.join(cfg.out_dir, "norm_stats.npz"))
+            _check_norm_stats(_pm_ if start_step > 0 else
+                              _manifest if start_epoch > 0 else {}, _norm_crc)
         log.info("sfno_full: norm stats %s (%s)",
                  "reused" if (start_epoch > 0 or start_step > 0) else "computed",
                  _os.path.join(cfg.out_dir, "norm_stats.npz"))
@@ -2098,45 +2146,26 @@ def _main(argv=None):
             ppath, opath, fpath = _checkpoint_paths(cfg.out_dir, epoch)
             # Parameters, optimizer state and the trainable set together --
             # any one of them missing makes the other two unresumable.
-            # On-disk view: frozen (float) knobs as arrays, so the file
-            # also loads into an all-array template (checkpoint_view).
-            from legoesm.ml.checkpoint_io import (
-                knob_record_path, write_knob_record,
-            )
-            from legoesm.ml.training import checkpoint_view
-            # The stale record goes only once the new payload is written
-            # (codex + GLM 2026-10-29: a failed write keeps old payload+record).
-            _dy_stamp = [None]   # phase-1 stamp of the dycore record
-            _atomic_write(ppath, lambda t: eqx.tree_serialise_leaves(
-                t, checkpoint_view(eqx.combine(cur_arr, _static_h))),
-                before_replace=lambda tmp: (
-                    _dy_stamp.__setitem__(0, write_dycore_record(
-                        ppath, _dyo, payload=tmp, committed=False)),
-                    knob_record_path(ppath).unlink(missing_ok=True)))
-            write_knob_record(eqx.combine(cur_arr, _static_h), ppath)
+            _dy_stamp = _write_weights(ppath, eqx.combine(cur_arr, _static_h), _dyo)
             _atomic_write(opath, lambda t: eqx.tree_serialise_leaves(
                 t, cur_opt_state))
-            _ema_dy_stamp = [None]
             if cur_ema is not None:
                 _epath = _ema_path(cfg.out_dir, epoch)
-                _atomic_write(_ema_path(cfg.out_dir, epoch),
-                              lambda t: eqx.tree_serialise_leaves(
-                                  t, checkpoint_view(eqx.combine(cur_ema, _static_h))),
-                              before_replace=lambda tmp: _ema_dy_stamp.__setitem__(
-                                  0, write_dycore_record(
-                                      _epath, _dyo, payload=tmp, committed=False)))
+                _ema_dy_stamp = _write_weights(
+                    _epath, eqx.combine(cur_ema, _static_h), _dyo)
             # Written LAST: it is the marker that says this epoch is
             # complete, and the chain wrapper keys its progress check off it.
             _atomic_write(fpath, lambda t: pathlib.Path(t).write_text(
                 json.dumps({"schema": _MANIFEST_SCHEMA,
                             "frozen": frozen_names,
                             "fingerprint": _fingerprint,
+                            **_norm_stats_key(_norm_crc),
                             "resolved_schemes": _resolved_schemes})))
             # dycore commit last: until the epoch is fully published its
             # record stays uncommitted (refused on resume)
-            write_dycore_record(ppath, _dyo, stamp=_dy_stamp[0])
+            write_dycore_record(ppath, _dyo, stamp=_dy_stamp)
             if cur_ema is not None:
-                write_dycore_record(_epath, _dyo, stamp=_ema_dy_stamp[0])
+                write_dycore_record(_epath, _dyo, stamp=_ema_dy_stamp)
 
     _every = int(cfg.checkpoint_every_steps)
 
@@ -2158,7 +2187,8 @@ def _main(argv=None):
             {"schema": _MANIFEST_SCHEMA, "frozen": frozen_names,
              "fingerprint": _fingerprint, "epoch": int(epoch),
              "step": int(n_done), "losses": [float(x) for x in losses],
-             "skipped": int(n_skipped), **_content_payload(_probe_content)},
+             "skipped": int(n_skipped), **_norm_stats_key(_norm_crc),
+             **_content_payload(_probe_content)},
             lambda t: eqx.tree_serialise_leaves(
                 t, checkpoint_view(eqx.combine(cur_arr, _static_h))),
             lambda t: eqx.tree_serialise_leaves(t, cur_opt_state),

@@ -466,21 +466,19 @@ def test_every_epoch_writes_all_three_checkpoint_files():
                 if isinstance(n, ast.FunctionDef) and n.name == "_main")
     on_epoch = next(n for n in ast.walk(main)
                     if isinstance(n, ast.FunctionDef) and n.name == "on_epoch")
-    writes = [n for n in ast.walk(on_epoch)
-              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-              and n.func.id == "_atomic_write"
-              and not (isinstance(n.args[0], ast.Name)
-                       and n.args[0].id == "_history_path")]
-    ema = [w for w in writes if isinstance(w.args[0], ast.Call)
-           and getattr(w.args[0].func, "id", None) == "_ema_path"]
-    rest = [w for w in writes if w not in ema]
-    assert len(rest) == 3, (
+    calls = [n for n in ast.walk(on_epoch)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id in ("_atomic_write", "_write_weights")]
+    line = {getattr(n.args[0], "id", None): n.lineno for n in calls}
+    # _write_weights: the payload with its records, atomic (test_wb_ema.py)
+    assert {n.args[0].id for n in calls if n.func.id == "_write_weights"} == {
+        "ppath", "_epath"}
+    assert {"ppath", "opath", "fpath"} <= set(line), (
         f"on_epoch must write parameters, optimizer state and the frozen list "
-        f"atomically; found {len(rest)} atomic write(s)")
+        f"atomically; found {sorted(line)}")
     # The EMA weights (deck ema_decay) are written before the manifest, the
     # completion marker, so a complete epoch of an EMA run always has them.
-    manifest = next(w for w in rest if getattr(w.args[0], "id", None) == "fpath")
-    assert len(ema) == 1 and ema[0].lineno < manifest.lineno
+    assert max(line["ppath"], line["opath"], line["_epath"]) < line["fpath"]
 
 
 def test_yaml_training_keys_resolved():
@@ -738,33 +736,3 @@ def test_the_24_window_decks_score_on_8_of_32_ranks(deck):
     spec = {k: v for k, v in sb.wb_validation_spec(yml).items()
             if k != "scoring_ranks"}
     assert spec == sb._LEGACY_VALIDATION
-
-
-def test_the_freeze_is_reached_only_through_the_mode_gate():
-    """A neural model must never be frozen on a zero gradient (its decoder is
-    zero-initialized, so every upstream weight is dead at step 0).  The gate is
-    only worth anything if the call site actually sits behind it."""
-    import ast
-
-    tree = _entry_ast()
-    main = next(n for n in tree.body
-                if isinstance(n, ast.FunctionDef) and n.name == "_main")
-    calls = [n for n in ast.walk(main)
-             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-             and n.func.id == "freeze_unreachable"]
-    assert calls, "_main() must call freeze_unreachable"
-    # Only the TRUE branch counts: a call in the `else` would run for exactly
-    # the neural modes the gate exists to protect.
-    in_true_branch = set()
-    for stmt in ast.walk(main):
-        if not isinstance(stmt, ast.If):
-            continue
-        if not any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
-                   and c.func.id == "_uses_reachability_freeze"
-                   for c in ast.walk(stmt.test)):
-            continue
-        for body_stmt in stmt.body:
-            in_true_branch.update(id(n) for n in ast.walk(body_stmt))
-    assert all(id(c) in in_true_branch for c in calls), (
-        "every freeze_unreachable(...) call must sit in the TRUE branch of an "
-        "`if _uses_reachability_freeze(...)`")

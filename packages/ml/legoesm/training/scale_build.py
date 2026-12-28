@@ -2141,6 +2141,10 @@ def _build_mode_components_mpas(cfg, yml):
     config = build_latlon_config(cfg, yml)
     if config.grid.vertical_coord == "sigma":
         # Main's Arakawa-Suarez form requires hybrid pressure interfaces.
+        import logging
+        logging.getLogger(__name__).warning(
+            "training core 'mpas' on sigma levels: vertical form 'sb81_theta', "
+            "not the library default %r", config.dycore.vertical_form)
         config = config._replace(dycore=config.dycore._replace(vertical_form="sb81_theta"))
     driver = ModelDriver(config)
     driver.setup()
