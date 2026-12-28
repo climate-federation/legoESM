@@ -21,8 +21,10 @@ as the bound for the error of the reference (or half the change before, if large
 - one-sided: only one side converges.  The switch is on the other side, so the
   derivative at ``x`` is the limit of this side.
 - undecided: no step gives either, the sides converge to two values (a kink at ``x``), or
-  two steps give references that differ by more than their bounds.  All that is known
-  is the range of the quotients: its middle, plus or minus half its width.
+  two steps give references that differ by more than their bounds.  What is known is the
+  range of the six quotients at the smallest step.  Reference: its middle, with the
+  whole width as bound (two jumps of one sign leave the derivative outside the range,
+  by up to a third of its width).
 
 Each other entry takes the step whose reference has the smallest error bound ``b`` =
 last change with the step + rounding error times a Student t quantile.
@@ -37,8 +39,7 @@ normal weights turn any vector ``e`` into a normal number with standard deviatio
   ``ALPHA`` for the whole table);
 - while the bounds ``b`` hold, the gradient's response is off by less than
   ``sqrt(sum(r^2) / chi2) + |b|`` with confidence ``1 - ALPHA`` (each window and field by
-  itself), taken over all entries: an undecided one has the middle of its range as
-  reference and half the width as ``b``.
+  itself), taken over all entries, undecided ones included.
 
 ``error_below`` is the second over the norm of the reference, and the verdict is
 
@@ -113,9 +114,9 @@ def references(df, noise, h, t):
     ``df``: the runs at ``_POINTS`` minus the run at ``x``, points on axis 0; ``noise``: rms
     change of an entry between two runs that differ by rounding only; ``t``: how many
     ``noise`` still count as rounding in one entry.  Returns ``(cls, kink, ref, change,
-    rounding, low, high)``: the index into ``CLASSES``, whether both sides converge to
+    rounding, middle, width)``: the index into ``CLASSES``, whether both sides converge to
     different values, the reference, its last change with the step, its rounding error,
-    and the range of the one-sided quotients."""
+    and the range of the one-sided quotients (the width with rounding)."""
     def of(w):
         # noise belongs to a difference of two runs: sqrt(2) times that of one run
         return np.tensordot(w, df, 1) / h, np.linalg.norm(w) / np.sqrt(2.0) / h * noise
@@ -141,25 +142,24 @@ def references(df, noise, h, t):
     return (np.select(pick, [0, 1, 1], 2), ok_l & ok_r & ~agree,
             *(np.select(pick, c, 0.0) for c in (
                 [of(c3)[0], ref_l, ref_r], [e_c, e_l, e_r], [n_c, n_l, n_r])),
-            np.min(quotients, axis=0), np.max(quotients, axis=0))
+            (np.min(quotients, axis=0) + np.max(quotients, axis=0)) / 2.0,
+            np.ptp(quotients, axis=0) + t * of(_quotient(0.25))[1])
 
 
 def best_references(runs, noise, t):
     """:func:`references` at every step of ``runs`` (h -> ``df``); each entry takes the step
     with the smallest error bound.  Undecided: no step has a reference, some step shows
     a kink at ``x``, or two steps give references that differ by more than their bounds;
-    then the reference and its bound are the middle and half the width of the range of
-    all quotients.  Returns ``(cls, ref, bound)``."""
-    out = [references(df, noise, h, t) for h, df in runs.items()]
-    cls, kink, ref, change, rounding, low, high = (np.stack(a) for a in zip(*out))
+    then the reference and its bound are the middle and the width of the range of the
+    quotients at the smallest step.  Returns ``(cls, ref, bound)``."""
+    out = [references(runs[h], noise, h, t) for h in sorted(runs)]
+    cls, kink, ref, change, rounding, middle, width = (np.stack(a) for a in zip(*out))
     bound = np.where(cls < 2, change + t * rounding, np.inf)
     best = np.argmin(bound, axis=0)[None]
     disagree = np.max(ref - bound, axis=0) > np.min(ref + bound, axis=0)
     cls, ref, bound = (np.take_along_axis(a, best, 0)[0] for a in (cls, ref, bound))
     cls = np.where(np.any(kink, axis=0) | disagree, 2, cls)
-    low, high = np.min(low, axis=0), np.max(high, axis=0)
-    half = (high - low) / 2.0
-    return cls, np.where(cls < 2, ref, low + half), np.where(cls < 2, bound, half)
+    return cls, np.where(cls < 2, ref, middle[0]), np.where(cls < 2, bound, width[0])
 
 
 def judge_gradient(fields, grad, x, v, steps, seed=0):

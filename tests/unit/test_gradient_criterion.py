@@ -153,10 +153,12 @@ def test_a_negligible_undecided_entry_passes_unless_its_gradient_is_large():
     assert rows[1, "T"]["undecided"] > gc.LIMIT
 
 
-def test_an_undecided_entry_counts_with_the_range_of_its_quotients():
-    """A tiny kink on an ordinary slope: undecided, but known to 1e-5.  Its full size
-    would be 5 % of the response; only what is unknown about it counts."""
-    f = with_switch(lambda s: 0.1 * s + 1e-5 * jnp.abs(s))
+@pytest.mark.parametrize("far_jump", [0.0, 0.02])
+def test_an_undecided_entry_counts_with_the_range_of_its_quotients(far_jump):
+    """A tiny kink on an ordinary slope: undecided, but known to 2e-5.  Its full size
+    would be 5 % of the response; only what is unknown about it counts, and a switch
+    that only the largest step reaches does not add to that (a fall-speed count)."""
+    f = with_switch(lambda s: 0.1 * s + 1e-5 * jnp.abs(s) + far_jump * (s > 2e-4))
     rows, code = judge(f)
     assert rows[1, "T"]["verdict"] == gc.RIGHT and code == 0
     assert rows[1, "T"]["entries"]["undecided"] == 1
@@ -269,7 +271,7 @@ def test_two_steps_that_contradict_each_other_leave_the_entry_undecided():
     at h = 1 with the limit 0.625; h = 0.1 sees the true slope, 0."""
     def f(s):
         return max(0.0, s - 1 / 16) - 1.2 * max(0.0, s - 0.75) - 5.0 * (s < -1e-3)
-    # the range of all quotients is 0 to 200
+    # the quotients at h = 0.1 are 0 to 200
     for steps, cls, ref in (((1.0,), 1, 0.625), ((0.1,), 1, 0.0), ((1.0, 0.1), 2, 100.0)):
         got = gc.best_references(_runs(f, steps), np.zeros(1), 1.0)
         assert (got[0][0], round(float(got[1][0]), 6)) == (cls, ref), steps
@@ -279,8 +281,8 @@ def test_the_range_holds_every_quotient_not_only_the_last():
     """Two kinks cancel the last quotient on both sides: -300, -200 and 0."""
     def f(s):
         return 100.0 * s - 500.0 * max(0.0, abs(s) - 0.2) * np.sign(s)
-    cls, middle, half_width = gc.best_references(_runs(f, (1.0,)), np.zeros(1), 1.0)
-    assert (cls[0], middle[0], half_width[0]) == (2, -150.0, 150.0)
+    cls, middle, width = gc.best_references(_runs(f, (1.0,)), np.zeros(1), 1.0)
+    assert (cls[0], middle[0], width[0]) == (2, -150.0, 300.0)
 
 
 def test_kessler_column_physics():
