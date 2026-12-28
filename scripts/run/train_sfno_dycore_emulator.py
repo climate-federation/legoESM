@@ -153,17 +153,22 @@ def move(tree, kind):
 
 def forecast_parts(start, stages):
     """One forecast as parts for :func:`gradient_in_parts`.  ``start(carry, grid, *data)``
-    gives its input, target and loss weights.  The losses add up to :func:`forecast_loss`."""
+    gives its input, target and loss weights: a part of its own, as the gradient of the
+    transport among the inputs needs much memory too.  The losses add up to
+    :func:`forecast_loss`."""
     import jax
     from legoesm.ml.loss import area_weighted_mse
 
+    def inputs(m, carry, grid, *data):
+        return 0.0, start(carry, grid, *data)
+
     def whole(m, carry, grid, *data):
-        x, y, w = start(carry, grid, *data)
+        x, y, w = carry
         result = jax.vmap(lambda v: m(v, grid))(x)
         return area_weighted_mse(result, y, grid.weights, w), result
 
     def guess(m, carry, grid, *data):
-        x, y, w = start(carry, grid, *data)
+        x, y, w = carry
         change = jax.vmap(lambda v: m.first_guess(v, grid))(x)
         return (area_weighted_mse(x[..., :m.n_state] + change, y, grid.weights, w),
                 (x, y, w, change))
@@ -172,7 +177,7 @@ def forecast_parts(start, stages):
         x, y, w, change = carry
         result = jax.vmap(lambda v, c: m(v, grid, first=c))(x, change)
         return area_weighted_mse(result, y, grid.weights, w), result
-    return [guess, correct] if stages == 2 else [whole]
+    return [inputs, *([guess, correct] if stages == 2 else [whole])]
 
 
 def gradient_in_parts(parts):
@@ -182,22 +187,24 @@ def gradient_in_parts(parts):
 
     Every part is differentiated in a compiled call of its own, with the gradient
     of what follows as the cotangent of its carry: only its own layers have to fit
-    in the GPU's memory (two forecasts in one call asked for 104 GiB)."""
+    in the GPU's memory (two forecasts in one call asked for 104 GiB).  The sum of
+    the gradients is donated from part to part, so it exists once."""
     import jax
     import jax.numpy as jnp
 
     def backward(part):
-        def f(m, carry, seed, *data):
+        def f(kept, before):
+            m, carry, seed, data = kept
+
             def total(a):
                 loss, out = part(*a, *data)
                 pull = [jnp.vdot(o, s) for o, s in zip(jax.tree.leaves(out), jax.tree.leaves(seed),
                                                        strict=True)] if seed is not None else []
                 return loss + sum(pull), loss
             (_, loss), (grads, seed) = eqx.filter_value_and_grad(total, has_aux=True)((m, carry))
-            return loss, grads, seed
-        return eqx.filter_jit(f)
+            return loss, grads if before is None else jax.tree.map(jnp.add, before, grads), seed
+        return eqx.filter_jit(f, donate="all-except-first")
     ahead, back = [eqx.filter_jit(p) for p in parts[:-1]], [backward(p) for p in parts]
-    add = eqx.filter_jit(lambda a, b: jax.tree.map(jnp.add, a, b), donate="all")
 
     def gradient(m, *data):
         carries = [None]
@@ -205,8 +212,8 @@ def gradient_in_parts(parts):
             carries.append(f(m, carries[-1], *data)[1])
         total, grads, seed = 0.0, None, None
         for f in reversed(back):
-            loss, more, seed = f(m, carries.pop(), seed, *data)
-            total, grads = total + loss, more if grads is None else add(grads, more)
+            loss, grads, seed = f((m, carries.pop(), seed, data), grads)
+            total += loss
         return total, grads
     return gradient
 

@@ -976,8 +976,12 @@ def test_two_step_gradient_in_parts_is_that_of_the_whole(two_steps, stages):
             m, grid, *onward(through(result), grid, x, (y, y2[None]), w), stages=stages)[0]
     parts = [*trainer.forecast_parts(lambda _, grid, x, y, w: (x, y[0], w), stages),
              *trainer.forecast_parts(onward, stages)]
-    assert len(parts) == 2 * stages
-    got_loss, got = trainer.gradient_in_parts(parts)(model, grid, x, (y, y2[None]), w)
+    assert len(parts) == 2 * (1 + stages)
+    gradient = trainer.gradient_in_parts(parts)
+    got_loss, got = gradient(model, grid, x, (y, y2[None]), w)
+    again = gradient(model, grid, x, (y, y2[None]), w)             # nothing of the caller's is donated
+    assert again[0] == got_loss and all(np.array_equal(a, b) for a, b in zip(
+        *(jax.tree.leaves(t) for t in (again[1], got)), strict=True))
     loss, want = eqx.filter_jit(eqx.filter_value_and_grad(whole))(model, lambda r: r)
     np.testing.assert_allclose(got_loss, loss, rtol=1e-6)
     cut = eqx.filter_jit(eqx.filter_grad(whole))(model, jax.lax.stop_gradient)
