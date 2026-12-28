@@ -1434,16 +1434,17 @@ def _make_hydrostatic_turbulence(
 # ===========================================================================
 
 def _held_surface_air(held, sigma_coord, height_form, current):
-    """The lowest layer's ``(u, v, T, q_v, rho, z)`` as CESM's coupler has it: from
-    ``PhysicsState.surface_air`` of the step before, from ``current`` (u, v, T, q_v,
-    p_s) where no step has been; ``rho = p / (R_d T)`` without the vapour
+    """The lowest layer's ``(u, v, T, q_v, rho, z, p, p_s)`` as CESM's coupler has it:
+    from ``PhysicsState.surface_air`` of the step before, from ``current`` (u, v, T,
+    q_v, p_s) where no step has been; ``rho = p / (R_d T)`` without the vapour
     (camsrfexch.F90 ``cam_out%rho``), ``z`` above the surface [m]."""
     seen = held[:, 2] > 0.0
     u, v, T, q_v, p_s = (jnp.where(seen, held[:, i].astype(c.dtype), c)
                          for i, c in enumerate(current))
     z_full, _ = _compute_heights_from_sigma(
         T[:, None], sigma_coord.pressure_at_half(p_s)[:, -2:], q_v=q_v[:, None], form=height_form)
-    return u, v, T, q_v, sigma_coord.pressure_at_full(p_s)[:, -1] / (constants.R_d * T), z_full[:, 0]
+    p = sigma_coord.pressure_at_full(p_s)[:, -1]
+    return u, v, T, q_v, p / (constants.R_d * T), z_full[:, 0], p, p_s
 
 
 def _make_mpas_turbulence(
@@ -1756,10 +1757,11 @@ def _make_mpas_turbulence(
         _air_u, _air_v, _air_T, _air_q, _air_rho = (
             u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1], rho[:, -1])
         _air_z = z_full[:, -1] - z_half[:, -1]
+        _air_p, _air_ps = p_full_col[:, -1], p_s.reshape(nCells)
         if _coupler_air:
-            _air_u, _air_v, _air_T, _air_q, _air_rho, _air_z = _held_surface_air(
+            _air_u, _air_v, _air_T, _air_q, _air_rho, _air_z, _air_p, _air_ps = _held_surface_air(
                 phys_state.surface_air, sigma_coord, height_form,
-                (_air_u, _air_v, _air_T, _air_q, p_s.reshape(nCells)))
+                (_air_u, _air_v, _air_T, _air_q, _air_ps))
         if _shf_land is not None or _lhf_only or _hb_only or _presc_tile:
             if f_land is None and not _hb_only:
                 raise ValueError(
@@ -1799,7 +1801,7 @@ def _make_mpas_turbulence(
                 return saturation_specific_humidity(_T, p_full_col[:, -1])
 
             if _T_oc is None:
-                _T_bulk, _q_bulk = T_sfc, q_sfc
+                _T_bulk, _q_bulk = T_sfc, (_q_non_land(T_sfc) if _coupler_air else q_sfc)
             else:
                 _T_bulk = jnp.asarray(_T_oc, dtype=T_sfc.dtype).reshape(nCells)
                 _q_bulk = _q_non_land(_T_bulk)
@@ -1890,7 +1892,7 @@ def _make_mpas_turbulence(
                     _q_ice_t = (cesm_surface_humidity(_T_ice_t, _air_rho, ice=True)
                                 if _coupler_air and _ice_tile_law == "cice"
                                 else saturation_specific_humidity_ice(
-                                    _T_ice_t, p_s.reshape(nCells)))
+                                    _T_ice_t, _air_ps))
                 else:
                     _ice_cfg = step_config.surface
                     _q_ice_t = _q_non_land(_T_ice_t)
@@ -1927,7 +1929,7 @@ def _make_mpas_turbulence(
             _surface_cfg_bulk = step_config.surface
             if _presc_tile:
                 _T_land = jnp.asarray(forcing["T_sfc_land"], dtype=T_sfc.dtype).reshape(nCells)
-                _q_land = land_beta * saturation_specific_humidity(_T_land, p_s.reshape(nCells))
+                _q_land = land_beta * saturation_specific_humidity(_T_land, _air_ps)
                 _tx_l, _ty_l, _sh_l, _lh_l, _us_l, *land_exchange = surface_fluxes_at_lowest_level(
                     _air_u, _air_v, _air_T, _air_q, _T_land, _q_land, _air_rho,
                     land_tile_surface_cfg(_surface_cfg_bulk, forcing["prescribed_land_z0_m"]),
@@ -2052,7 +2054,7 @@ def _make_mpas_turbulence(
                     _air_u, _air_v, _air_T, _air_q,
                     jnp.asarray(forcing["T_sfc_glacier"]).reshape(nCells),
                     saturation_specific_humidity(
-                        jnp.asarray(forcing["T_sfc_glacier"]).reshape(nCells), p_full_col[:, -1]),
+                        jnp.asarray(forcing["T_sfc_glacier"]).reshape(nCells), _air_p),
                     _air_rho,
                     land_tile_surface_cfg(
                         _surface_cfg_bulk,

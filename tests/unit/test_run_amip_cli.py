@@ -6400,6 +6400,9 @@ def test_land_light_and_snow_brightness_round_trip_and_refusal():
     assert "Unknown land_canopy_sw_scheme" in _errors_of(on._replace(land_canopy_sw_scheme="clm4"))
     for off in (dict(land_canopy_two_stream_albedo=False), dict(land_canopy_plant_constants="calibrated")):
         assert "land_canopy_sw_scheme='clm5' requires" in _errors_of(on._replace(**off)), off
+    # the coupler's air: with CICE's law for the ice of the split only
+    assert on.surface_coupler_air and "surface_coupler_air" not in _errors_of(on)
+    assert "surface_coupler_air=True needs" in _errors_of(on._replace(sea_ice_tile_law="ice_most"))
     # the brightness of the snow layers: by age by default, CLM5's in the CAM-like deck
     assert ExperimentConfig().land_snow_albedo_scheme == "age"
     assert on.land_snow_albedo_scheme == "snicar" and "land_snow_albedo_scheme" not in _errors_of(on)

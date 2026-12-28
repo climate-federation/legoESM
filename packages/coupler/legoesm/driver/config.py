@@ -6495,12 +6495,14 @@ class ExperimentConfig(NamedTuple):
                 "cloud_scheme='cam6_clubb' (otherwise silently inert).")
         if self.surface_coupler_air and (
                 self.surface_bulk_scheme != "large_yeager_cesm"
+                or (self.sea_ice_flux_split and self.sea_ice_tile_law != "cice")
                 or not self.use_multilayer_land or self.cld_macmic_num_steps < 2
                 or self.dycore.discretization != "mpas"):
             errors.append(
                 "surface_coupler_air=True needs surface_bulk_scheme='large_yeager_cesm', "
+                "sea_ice_tile_law='cice' for the ice of sea_ice_flux_split, "
                 "use_multilayer_land=True, cld_macmic_num_steps >= 2 and the MPAS lane; got "
-                f"{self.surface_bulk_scheme!r}, {self.use_multilayer_land!r}, "
+                f"{self.surface_bulk_scheme!r}, {self.sea_ice_tile_law!r}, {self.use_multilayer_land!r}, "
                 f"{self.cld_macmic_num_steps!r}, {self.dycore.discretization!r}.")
         if self.cloud_cam6_carried_cover and (
                 self.cloud_scheme != "cam6_clubb"

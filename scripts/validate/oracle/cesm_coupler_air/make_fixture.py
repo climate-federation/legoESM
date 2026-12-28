@@ -3,9 +3,10 @@
 Reads the stage recordings of an unchanged CESM 2.1 run (cam_cesm2_1_rel_60, 0.9 x
 1.25 degrees, 32 levels): the lowest layer after the radiation of step n (``STG_*``,
 stage 15), the air the coupler computes the sea fluxes from, and the fluxes the next
-step's CLUBB received (``SFI_*``).  Also the lowest layer entering that step's first
-CLUBB call (stage 6), which the fluxes are NOT computed from.  Keeps, for four steps of
-the day and six latitude bands, the ice-free all-sea column with the strongest wind.
+step's CLUBB received (``SFI_*``: up into the air; the stresses act on the air).  Also
+the lowest layer entering that step's first CLUBB call (stage 6), which the fluxes are
+NOT computed from.  Keeps, for four steps of the day and six latitude bands, the ice-free
+all-sea column with the strongest wind.
 
     python make_fixture.py OUT.npz CASE_RUN_DIR [CASE_RUN_DIR ...]
 """
