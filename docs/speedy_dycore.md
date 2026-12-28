@@ -179,20 +179,31 @@ How it works:
 - **Physics** is evaluated at level n, once per step (legoESM departure:
   SPEEDY evaluates it at n-1 inside the `2 dt` leapfrog tendency).
   - The increment `dt F` of vorticity, divergence and temperature is added to
-    BOTH stored levels after the RAW filter, in the startup too. Inside the
-    leapfrog the filter removed 1.1 % (rob 0.05) to 4.4 % (rob 0.2) of a steady
-    heating and 11-27 % of one alternating every step, and 5-day T63 runs with
-    CAM6 physics blew up.
-  - The rates belong to the layer mass at p_s(n), the new level holds p_s(n+1):
-    the grid increments are scaled by the ratio, and each layer's l = 0
-    temperature coefficient is shifted, so the heat `int p_s dT dA` closes to
-    round-off (unscaled: -0.011 W/m2 at T63). The wind impulse closes to
-    spectral truncation.
-  - Not budgeted: air added or removed by the physics (dp_s) takes the new
-    level's own T and wind, so against a source evaluated at level n the heat
-    and momentum differ by dp_s (X(n+1) - X(n)).
+    BOTH stored levels before the dynamics step, in the startup too; the
+    dynamics see the updated state (its buoyancy also the updated mixing
+    ratios). The RAW filter sees no curvature in a shared increment; inside
+    the leapfrog the filter removed 1.1 % (rob 0.05) to 4.4 % (rob 0.2) of a
+    steady heating and 11-27 % of one alternating every step.
+  - Until 2026-12-28 the increment was added after the dynamics and the filter.
+    That feeds the leapfrog's computational mode: a wave that the wind turns by
+    the angle w = k U dt per step and the physics damps by the fraction m grows
+    by 1.09 (m = 0.8) to 1.21 (m = 1) per step at w = 0.39 and rob 0.06, by up
+    to 1.05 at rob 0.2, wil 0.53; at w = 0.6 by 1.53 and 1.35. A five-day T63
+    forecast with CAM6 physics (rob 0.06, no exponential filter) ended that way
+    at 923 hPa in a 48 m/s wind, growing 1.10 per step and turning 140 degrees
+    per step (theory: 1.09, 140); a strong time filter and the exponential
+    filter hid it before. Added before the dynamics no wave with w <= 0.8
+    grows. Physics of level n-1 over `2 dt` inside the leapfrog (SPEEDY, CAM's
+    Eulerian core) grows strongly damped waves from w = 0.5.
+  - The rates belong to the layer mass at p_s(n), the level holds p_s(n) plus
+    the physics air source: the grid increments are scaled by the ratio, and
+    each layer's l = 0 temperature coefficient is shifted, so the heat
+    `int p_s dT dA` closes to round-off at that level (unscaled: -0.011 W/m2 at
+    T63). The wind impulse closes to spectral truncation.
+  - Not budgeted: air added or removed by the physics takes the level's own T
+    and wind.
   - Forward Euler in the physics: linear damping k multiplies the anomaly by
-    `1 - k dt p_s(n)/p_s(n+1)`, stable for `k dt < 2` at fixed p_s.
+    `1 - k dt p_s(n)/p_s(after the source)`, stable for `k dt < 2` at fixed p_s.
   - Checkpoints written with the older coupling are refused on restart.
   - A tracer dq/dt is a mass source p_s dsigma dq/dt.
   - The water species' sum is also an air source.
@@ -206,7 +217,7 @@ How it works:
   Instead `speedy_physics_lnps_increment` adds
   `ln(1 + dt S_col / (p_s sum(dsigma)))` (spectrally truncated, l = 0
   shifted so the global increment of the modelled air `p_s sum(dsigma)` is
-  exactly `dt int S_col dA`) once per step, after the filter, to BOTH stored
+  exactly `dt int S_col dA`) once per step, before the dynamics, to BOTH
   levels. The filter never sees it as curvature, and the n -> n+1 air change
   carries exactly the tracer step's source. The local truncation residual
   is moved by the consistent horizontal fluxes (tracer mass conserved).

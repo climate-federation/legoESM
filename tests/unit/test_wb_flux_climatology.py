@@ -188,7 +188,7 @@ def test_the_cam6_deck_must_choose_its_surface_stress(tmp_path):
 
 @pytest.mark.parametrize("deck, follows", [
     ("v9", False), ("v9_speedy", False), ("v10_thin_proposal", False),
-    ("v11", True), ("v11_speedy", True)])
+    ("v11", True), ("v11_speedy", True), ("v12_speedy", True)])
 def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     import yaml
     from legoesm.training import scale_build as sb
@@ -198,8 +198,11 @@ def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     y = read(deck)
     sb.validate_wb_campaign_yaml(y)
     assert y["era5_drag_map"] is follows
-    if follows:     # one change against the deck it replaces
-        assert {**read(deck.replace("v11", "v9")), "era5_drag_map": True} == y
+    if follows:     # against v9: the drag map, in v12 also no exponential filter
+        want = {**read("v9" + deck[3:]), "era5_drag_map": True}
+        if deck.startswith("v12"):
+            want["spectral"]["spectral_filter_strength"] = 0.0
+        assert want == y
 
 
 def test_drag_map_is_era5s_own_coefficient_and_belongs_to_one_level(tmp_path):

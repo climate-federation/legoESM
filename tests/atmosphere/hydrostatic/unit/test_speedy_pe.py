@@ -1260,11 +1260,12 @@ def _moving_state(grid, sigma):
 
 
 @pytest.mark.parametrize("air_source", [False, True])
-def test_physics_heat_and_momentum_reach_the_new_level(setup, air_source):
-    """Startup and leapfrog under a moving p_s, without and with a physics air
-    source: every layer of the new level gains ``dt int p_s(n) dT/dt`` of heat
+def test_physics_heat_and_momentum_reach_the_state(setup, air_source):
+    """Startup and leapfrog, without and with a physics air source: every layer
+    of the level the dynamics start from gains ``dt int p_s(n) dT/dt`` of heat
     to round-off and the angular-momentum impulse to the spectral truncation
-    (the increments at p_s(n+1); the source's own air is not part of them)."""
+    (the increments at p_s(n) + source; the source's own air is not part of
+    them)."""
     from legoesm.grids.gaussian import sh_synthesis_3d
     grid, sigma, _, _ = setup
     cfg = sp.SpeedyDycoreConfig(rob=0.2)
@@ -1280,12 +1281,12 @@ def test_physics_heat_and_momentum_reach_the_new_level(setup, air_source):
     acc_b = sp._grid_winds(ph, grid)[0]
     arm = jnp.cos(lat)
 
-    def check(new, dry, seen):
-        same_ps = np.array_equal(np.asarray(new.lnps_hat.data), np.asarray(dry.lnps_hat.data))
-        assert same_ps != air_source
+    def check(new, seen):
+        moved = np.abs(np.asarray(new.lnps_hat.data - seen.lnps_hat.data)).max()
+        assert moved > 1e-4 if air_source else moved < 1e-12
         ps0 = jnp.exp(sh_synthesis(grid, seen.lnps_hat.data))
-        dT = sh_synthesis_3d(grid, new.T_hat.data - dry.T_hat.data)
-        du = sp._grid_winds(new, grid)[0] - sp._grid_winds(dry, grid)[0]
+        dT = sh_synthesis_3d(grid, new.T_hat.data - seen.T_hat.data)
+        du = sp._grid_winds(new, grid)[0] - sp._grid_winds(seen, grid)[0]
         out = []
         for got, rate in ((dT, heat_b), (du * arm, acc_b * arm)):
             want = dt * _layer_sum(grid, sigma, None, rate, ps0)
@@ -1294,15 +1295,20 @@ def test_physics_heat_and_momentum_reach_the_new_level(setup, air_source):
                         np.max(np.abs(unscaled / want - 1))))
         print("COUPLING_RESIDUAL (scaled, unscaled) heat, momentum", out)
         (h, h0), (m, m0) = out
-        assert h < 1e-11 and h0 > 1e-6          # the mismatch is there to close
-        assert m < 1e-2 * m0 and m0 > 1e-6
+        assert h < 1e-11
+        if air_source:                          # a mismatch is there to close
+            assert h0 > 1e-6
+            assert m < 1e-2 * m0 and m0 > 1e-6
+        else:
+            assert m < 1e-9
 
-    x = sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph)
-    x0 = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
-    check(x.curr, x0.curr, s)
-    y = sp.speedy_leapfrog_step(x0, grid, sigma, ops, cfg, dt, physics_tend=ph)
-    y0 = sp.speedy_leapfrog_step(x0, grid, sigma, ops, cfg, dt)
-    check(y.curr, y0.curr, x0.curr)
+    check(sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph).prev, s)
+    c = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
+    prev, curr, _, _ = sp._physics_first(ph, c.prev, c.curr, sp._quadrature_mass(
+        c.curr, grid), grid, ops, dt)
+    check(curr, c.curr)
+    np.testing.assert_allclose(prev.T_hat.data - c.prev.T_hat.data,
+                               curr.T_hat.data - c.curr.T_hat.data, atol=1e-12)
 
 
 @pytest.mark.parametrize("rob", [0.05, 0.2])
