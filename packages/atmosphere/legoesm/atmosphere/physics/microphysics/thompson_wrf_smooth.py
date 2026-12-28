@@ -306,6 +306,11 @@ def drop_shape(nc, nu_ref, nu_max, width):
 
 
 # --- table look-ups ----------------------------------------------------------------
+def _arrays(*xs):
+    dtype = jnp.result_type(*xs)
+    return tuple(jnp.asarray(x, dtype) for x in xs)
+
+
 @functools.lru_cache(maxsize=1)
 def _freezing_logs():
     """ln of WRF's freezing entries at x = 1..48: rain (ntb_r, ntb_r1, 48, 4: mass to
@@ -363,6 +368,7 @@ def _freeze_axis(tempc, xni):
 def freeze_cloud(rc, nc, tempc, xni):
     """Cloud water [kg/m^3] and droplets [1/m^3] that freeze in a step (Bigg 1953):
     ``tpi_qcfz``, ``tni_qcfz``."""
+    rc, nc, tempc, xni = _arrays(rc, nc, tempc, xni)
     out = _corners(_freezing_logs()[1], (_decade_axis(rc, -6, W.NTB_C), _number_axis(nc),
                                          _freeze_axis(tempc, xni)), rc.dtype)
     return out[..., 0], out[..., 1]
@@ -371,6 +377,7 @@ def freeze_cloud(rc, nc, tempc, xni):
 def freeze_rain(rr, n0_exp, tempc, xni):
     """Rain that freezes in a step: ``tpi_qrfz``, ``tni_qrfz`` (mass and number to cloud
     ice), ``tpg_qrfz``, ``tnr_qrfz`` (to graupel)."""
+    rr, n0_exp, tempc, xni = _arrays(rr, n0_exp, tempc, xni)
     out = _corners(_freezing_logs()[0], (_decade_axis(rr, -6, W.NTB_R),
                                          _decade_axis(n0_exp, 6, W.NTB_R1),
                                          _freeze_axis(tempc, xni)), rr.dtype)
@@ -389,6 +396,7 @@ def evaporated_droplets(dc2, rc, nc):
     WRF's entry i counts the bins up to i + 1/2 um and is read for i <= D < i + 1: it is
     the value at i + 1/2.  Below the first entry the count keeps its power of D.
     """
+    dc2, rc, nc = _arrays(dc2, rc, nc)
     on = dc2 > 0.0
     d = 1.0e6 * jnp.sqrt(jnp.where(on, dc2, 1.0e-12))     # coeff-ok: m -> um; 1 um where unused
     lo = jnp.clip(jnp.floor(d - 0.5), 1.0, W.NBC - 1.0).astype(jnp.int32) - 1
