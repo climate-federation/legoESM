@@ -22,15 +22,37 @@ def test_excess_leaf_carbon_goes_to_litter():
     np.testing.assert_allclose(f + l + t, fol + lab + lit, rtol=1e-14)
 
 
-def test_corrected_wood_and_roots_are_the_balance_of_the_woody_share():
-    """The pools at which growth and turnover balance, for the same net production."""
-    from legoesm.land.carbon.carbon_cycle import sequential_allocation
-    from legoesm.land.carbon.config import CarbonConfig
-    c, woody = CarbonConfig(), np.array([1., .3, 0.])
-    _, _, root, wood = (float(v) for v in sequential_allocation(3., c.f_fol, c.f_lab, c.f_root))
-    new_wood, new_root = B.only_trees_grow_wood(wood / c.tor_wood, root / c.tor_root, woody, c.f_root)
-    np.testing.assert_allclose(new_wood, woody * wood / c.tor_wood)
-    np.testing.assert_allclose(new_root, (root + (1 - woody) * wood) / c.tor_root)
+@pytest.mark.parametrize('T', [288., 298.])
+def test_corrected_roots_are_near_the_balance_of_the_hourly_model(T):
+    """Twelve years of the carbon step from the corrected state: the roots of grass and savanna stay within a fifth."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.land.carbon.carbon_cycle import step_carbon_differland
+    from legoesm.land.carbon.config import CarbonConfig, CarbonState
+    woody = np.array([1., .5, .2, 0.])
+    full = lambda v: jnp.full(4, v)
+
+    def run(woody, wood, root, years):
+        c = CarbonConfig(scheme='differland', woody=jnp.asarray(woody))
+
+        def hour(s, h):
+            sun = jnp.where((h % 24 >= 6) & (h % 24 < 18), 500., 0.)
+            return step_carbon_differland(s, full(sun), full(T), full(380.), full(1.), full(0.), h // 24 % 365.,
+                                          full(3e-5), c, 3600.)[0], None
+        start = CarbonState(full(20.), full(50.), jnp.asarray(root), jnp.asarray(wood), *(full(v) for v in (100., 300., 3e3, 6e3)))
+        end, _ = jax.jit(lambda s: jax.lax.scan(hour, s, jnp.arange(8760 * years)))(start)
+        return np.asarray(end.C_wood), np.asarray(end.C_root)
+
+    c = CarbonConfig()
+    all_wood = run(np.ones(4), full(9000.), full(300.), 12)
+    wood, root = B.only_trees_grow_wood(*all_wood, woody, T, c)
+    np.testing.assert_allclose(wood, woody * all_wood[0])
+    np.testing.assert_allclose(root[0], all_wood[1][0])
+    own = run(woody, wood, root, 12)[1]
+    assert np.all(own > 100.), 'alive'
+    np.testing.assert_allclose(root, own, rtol=.2)
+    turnover_only = all_wood[1] * (1. + (1. - woody) * 3.)
+    assert np.all(turnover_only[2:] > 1.3 * own[2:]), 'without their respiration the roots start far too large'
 
 
 def test_missing_satellite_months_take_the_map():
