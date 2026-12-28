@@ -101,18 +101,15 @@ _TAIL_DECK = SWConfig.from_mapping(DUO_TAIL_CFG)
 def require_d_con(fname, deck, hydrostatic) -> bool:
     """Screen the deck's FV3 ``d_con`` (dissipative heating) and return
     whether the heating block is on (``d_con > 1e-5``, sw_core.F90:1953).
-    It must be a finite float in [0, 1]; on it needs the hydrostatic arm
-    (the NH heat_source also carries d_sw2's w-damping heating, not
-    routed here) and ``damp_v > 1e-5`` (see ``d_sw6_duo``)."""
+    It must be a finite float in [0, 1]; on it needs ``damp_v > 1e-5``
+    (see ``d_sw6_duo``).  On the NH arm the tail also hands d_sw2's
+    w-damping heat to d_sw6 (sw_core.F90:1087 -> :1980)."""
     d_con = deck.d_con
     if isinstance(d_con, (bool, jax.Array)) or not isinstance(
             d_con, (int, float)) or not (0.0 <= float(d_con) <= 1.0):
         raise ValueError(f"{fname}: d_con must be a static float in "
                          f"[0, 1], got {d_con!r}")
     on = float(d_con) > 1.0e-5
-    if on and not hydrostatic:
-        raise NotImplementedError(
-            f"{fname}: d_con > 0 is ported on the hydrostatic arm only")
     if on and not deck.damp_v > 1.0e-5:
         raise NotImplementedError(
             f"{fname}: d_con > 0 needs damp_v (vtdm4) > 1e-5 on this lane")
@@ -367,7 +364,9 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
                            sponge_on=bool(sponge_on and d2k[k] > 0.0),
                            d2_sponge=d2k[k],
                            delp=dsw_outs["delp"][t][..., k],
-                           ub=s5["ub"], vb=s5["vb"])
+                           ub=s5["ub"], vb=s5["vb"],
+                           heat_w=(dsw_outs["heat_source"][t][..., k]
+                                   if heat_on and not hydrostatic else None))
             u_lv.append(s6["u"])
             v_lv.append(s6["v"])
             if heat_on:
@@ -486,7 +485,7 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
     def one_face_tail(u_k, v_k, ut_k, vt_k, delp_k, uc_k, vc_k, ua_k,
                       va_k, dg_k, crx_k, cry_k, xfx_k, yfx_k, rax_k,
                       ray_k, ubbtemp_k, vbb_k, ubb_b, vbbtemp_b, w_k,
-                      dw_k, d2_k, gs_t, da_t, dac_t):
+                      dw_k, hw_k, d2_k, gs_t, da_t, dac_t):
         fl = GridFlags(da_min=da_t, da_min_c=dac_t, **shared)
         # S12 (dyn_core.F90:1015-1020): pre- x post-barrier product,
         # identical formula and window to the loop path.
@@ -508,7 +507,7 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
                        gs_t, fl, bd, npx, npx, nord_v=deck.nord_v,
                        damp_v=deck.damp_v, d_con=deck.d_con,
                        sponge_on=sponge_on, d2_sponge=d2_k,
-                       delp=delp_k, ub=s5["ub"], vb=s5["vb"])
+                       delp=delp_k, ub=s5["ub"], vb=s5["vb"], heat_w=hw_k)
         face = {"u": s6["u"], "v": s6["v"], "ke_corner": ke,
                 "ke": s5["ke"], "wk": s5["wk"],
                 "divg_d": s5["divg_d"], "delpc": s5["delpc"]}
@@ -521,12 +520,14 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
     # d2_k (the per-level sponge coefficient) is one scalar per LEVEL:
     # shared across faces (None here), mapped over its own axis 0 in the
     # level vmap below.
-    vft = jax.vmap(one_face_tail, in_axes=(0,) * 22 + (None, 0, 0, 0))
+    vft = jax.vmap(one_face_tail, in_axes=(0,) * 23 + (None, 0, 0, 0))
     # w/dw are None in the hydrostatic arm: a None operand has no
     # leaves, so its in_axes entry is irrelevant (same as on the face
     # vmap above); every array operand carries its level axis at 3.
     w_ax = None if hydrostatic else 3
-    vfkt = jax.vmap(vft, in_axes=(3,) * 20 + (w_ax, w_ax, 0, None, None, None),
+    hw_on = heat_on and not hydrostatic   # NH: d_sw2's w-damping heat
+    vfkt = jax.vmap(vft, in_axes=(3,) * 20 + (w_ax, w_ax, 3 if hw_on else None,
+                                             0, None, None, None),
                     out_axes=3)
     d2k_arr = jnp.asarray(d2k if d2k is not None else (0.0,) * km, dtype=fdt)
     per = vfkt(
@@ -540,6 +541,7 @@ def _dsw_tail_phase_3d_batched(ctx, state, csw_outs, dsw_outs, dt, km,
         s3["ubbtemp"], s3["vbb"], xb6, yb6,
         None if hydrostatic else dsw_outs["w"],
         None if hydrostatic else dsw_outs["dw"],
+        dsw_outs["heat_source"] if hw_on else None,
         d2k_arr,
         bview["gs"], da6, dac6)
 

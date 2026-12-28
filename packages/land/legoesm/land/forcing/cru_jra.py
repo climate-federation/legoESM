@@ -51,7 +51,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.thermo import moist_air_density
+from legoesm.thermo import (
+    moist_air_density, saturation_specific_humidity, saturation_specific_humidity_ice)
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.grids.regridding import (
     RegridWeights,
@@ -397,7 +398,6 @@ def synthetic_land_forcing(
     # density uses virtual_temperature(t, q)) and the real QBOT stream is
     # specific humidity, so the
     # synthetic field must be q_sat, not the mixing ratio r_sat.
-    from legoesm.thermo import saturation_specific_humidity
     qsat = np.asarray(
         saturation_specific_humidity(jnp.asarray(tbot, dtype=jnp.float64),
                                      jnp.asarray(psrf, dtype=jnp.float64))
@@ -626,6 +626,13 @@ def _assemble_atm_surface(
     q_air = jnp.asarray(q_air, dtype=dtype)
     wind = jnp.asarray(wind, dtype=dtype)
     cos_z = jnp.asarray(cos_z, dtype=dtype)
+
+    # No more vapour than saturation, over ice below freezing, as CLM's data atmosphere limits
+    # the same files (ESCOMP/CDEPS datm_datamode_clmncep_mod.F90).  North of 55N they hold more
+    # in a third of the winter hours, which would settle on the snow as frost.
+    q_air = jnp.minimum(q_air, jnp.where(
+        t_air < constants.T_freeze,
+        saturation_specific_humidity_ice(t_air, p_sfc), saturation_specific_humidity(t_air, p_sfc)))
 
     # Moist-air density rho = p / (R_d * T_v) via the shared thermo helper.
     rho = moist_air_density(t_air, p_sfc, q_air)

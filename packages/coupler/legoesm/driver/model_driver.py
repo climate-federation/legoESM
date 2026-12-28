@@ -1942,9 +1942,11 @@ _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # initialises them from the restored state instead of refusing.  ``T_snow``
 # (the opt-in snow thermal node) -> ``init_snow_temperature`` (user 2026-10-03);
 # ``W_canopy_snow`` (opt-in canopy snow) -> the template's empty store (no mass;
-# vote 2026-11-22).  A checkpoint CARRYING either into a run without the
+# vote 2026-11-22); the grains, soot and dust of the snow layers -> clean snow of the
+# smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow")
+_SNOW_GRAIN_FIELDS = {"snow_radius_layers", "snow_soot_layers", "snow_dust_layers"}
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", *_SNOW_GRAIN_FIELDS)
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -2524,8 +2526,10 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     if config.land_snow_layers == "clm5":
         from legoesm.land.snow_column import CLM5_LAYERS
         cfg = cfg._replace(snow_column=cfg.snow_column._replace(**CLM5_LAYERS))
-    logger.info("  land snowpack: %s, layers %s (snow emissivity %.3f)",
-                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.emissivity_snow)
+    cfg = cfg._replace(snow_column=cfg.snow_column._replace(albedo=config.land_snow_albedo_scheme))
+    logger.info("  land snowpack: %s, layers %s, brightness by %s (snow emissivity %.3f)",
+                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.albedo,
+                cfg.snow_column.emissivity_snow)
     from legoesm.land.multilayer_land import FINAL_THERMAL_SUBSTEPS
     logger.info("  land soil thermal sub-steps per land step: %d",
                 FINAL_THERMAL_SUBSTEPS if _ft else 1)
@@ -2678,6 +2682,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             year=(None if getattr(config, "start_year", None) is None
                   else float(config.start_year)),
             pft_root_params=_pft_root, glacier_alb=_glacier_alb)
+        if cfg.snow_column.albedo == "snicar":
+            if _gsd.soot_dust_monthly is None:
+                raise ValueError(
+                    f"land_snow_albedo_scheme='snicar': {_sd_path} has no soot_deposition and "
+                    "dust_deposition; without them the snow of 33-60 N reflects up to 0.1 too much "
+                    "visible light. Add them with scripts/data/build_cam6_plants_surfdata.py "
+                    "--deposition.")
+            if not np.isfinite(np.asarray(_gsd.soot_dust_monthly)).all():
+                raise ValueError(f"land_snow_albedo_scheme='snicar': {_sd_path} has missing values "
+                                 "in soot_deposition or dust_deposition; the snow there would stay clean")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater
@@ -3616,8 +3630,8 @@ class ModelDriver:
                     if getattr(template, f) is not None
                     and f not in _LAND_ML_CACHE_FIELDS}
         got = set(popped) - set(_LAND_ML_CACHE_FIELDS)
-        _snow_layer_fields = {"snow_ice_layers", "snow_liq_layers",
-                              "snow_T_layers", "snow_rho_layers"}
+        _snow_layer_fields = {f for f in expected
+                              if f.startswith("snow_") and f.endswith("_layers")}
         # A BULK-snow checkpoint restarting a LAYERED run: build the pack from
         # the restored snow water, as a land IC without layers does (user
         # 2026-10-06), once the rest of the state is restored (below).
@@ -3635,6 +3649,8 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
+        if not _SNOW_GRAIN_FIELDS <= _init_missing:
+            _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
         if got != expected:
             raise ValueError(
@@ -3686,6 +3702,9 @@ class ModelDriver:
         if "W_canopy_snow" in _init_missing:
             logger.info("  land_ml restore: checkpoint has no canopy snow store; "
                         "starting it empty (no mass)")
+        if "snow_radius_layers" in _init_missing:
+            logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
+                        "starting with clean snow of the smallest grains")
         if "T_snow" in _init_missing:
             from legoesm.land.multilayer_land import init_snow_temperature
             self._land_ml_state = init_snow_temperature(self._land_ml_state)

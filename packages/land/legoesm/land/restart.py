@@ -79,6 +79,8 @@ _MULTILAYER_OPTIONAL_ARRAY_FIELDS = (
     # Layered snowpack (present iff snow_scheme == "layered"): the pack's water,
     # enthalpy and density, which snow_depth alone cannot rebuild.
     *_SNOW_LAYER_FIELDS,
+    # Its grains, soot and dust (present iff its brightness follows from them).
+    "snow_radius_layers", "snow_soot_layers", "snow_dust_layers",
     # Snow thermal node temperature (present iff the snow node is enabled);
     # prognostic, so it must round-trip rather than be re-initialised.
     "T_snow",
@@ -527,7 +529,7 @@ def load_land_restart(
     return state, meta
 
 
-def merge_land_restart_into_template(loaded, template):
+def merge_land_restart_into_template(loaded, template, config=None):
     """Return ``template`` with its prognostic fields replaced by ``loaded``'s.
 
     A restart round-trips the core prognostic fields (``_MULTILAYER_FIELDS`` +
@@ -545,6 +547,9 @@ def merge_land_restart_into_template(loaded, template):
     reservoirs) or a bands-off template falls back to the template's value, so
     no mass is invented and pytree structure is preserved.
 
+    With the run's ``config`` a restart without snow layers starts a layered pack from
+    its snow water; the template's layers belong to the template's snow.
+
     Mirrors the land-ml CHECKPOINT restore in ``model_driver`` (``template.
     _replace(**fields)``), with a shape check per field so a resolution /
     soil-layer skew fails loudly rather than silently reshaping.
@@ -561,6 +566,10 @@ def merge_land_restart_into_template(loaded, template):
     _require_whole_snow_layer_set(
         [f for f in _SNOW_LAYER_FIELDS if getattr(loaded, f, None) is not None],
         "land restart state")
+    if getattr(loaded, "snow_T_layers", None) is not None and template.snow_T_layers is None:
+        raise ValueError(
+            "land restart carries layers of snow but this run has one store of snow; "
+            "refusing to discard their heat and their liquid water.")
     if getattr(loaded, "TgC", None) is not None:
         fields["TgC"] = loaded.TgC
     for name in _MULTILAYER_OPTIONAL_ARRAY_FIELDS:
@@ -597,6 +606,10 @@ def merge_land_restart_into_template(loaded, template):
         # snow, user decision 2026-10-03), never the template's cold-start value.
         from legoesm.land.multilayer_land import init_snow_temperature
         merged = init_snow_temperature(merged)
+    if (config is not None and config.snow_scheme == "layered"
+            and getattr(loaded, "snow_T_layers", None) is None):
+        from legoesm.land.multilayer_land import seed_snow_layers
+        merged = seed_snow_layers(merged, config)
     return merged
 
 # --- soil-hydraulics stamp ------------------------------------------------

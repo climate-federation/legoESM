@@ -736,3 +736,95 @@ def test_the_24_window_decks_score_on_8_of_32_ranks(deck):
     spec = {k: v for k, v in sb.wb_validation_spec(yml).items()
             if k != "scoring_ranks"}
     assert spec == sb._LEGACY_VALIDATION
+
+
+def test_a_run_that_goes_on_from_another_flags_and_fingerprint(tmp_path):
+    ckpt = tmp_path / "other.eqx"
+    ckpt.write_bytes(b"parameters")
+    common = ["--mode", "physics", "--epochs", "1", "--lr", "1e-3", "--optimizer", "adamw"]
+    base = mod.build_scale_config_from_args(common)
+    assert (base.init_from, base.first_sample) == (None, 0)
+    cfg = mod.build_scale_config_from_args(
+        common + ["--init-from", str(ckpt), "--first-sample", "1000"])
+    assert (cfg.init_from, cfg.first_sample) == (str(ckpt), 1000)
+    for bad in (["--first-sample", "-1"], ["--mode", "sfno_full", "--init-from", "x"]):
+        with pytest.raises(SystemExit):
+            mod.build_scale_config_from_args(bad)
+    # A link of the chain that changes either refuses the saved state.
+    yml = {"n_lat": 96, "n_lon": 192, "nlev": 32}
+    fp = lambda c: mod._run_fingerprint(c, yml, 200, 12, 240, 1)  # noqa: E731
+    assert not {"init_from_crc32", "first_sample"} & set(fp(base))
+    first = fp(cfg)
+    assert first["first_sample"] == 1000
+    assert fp(cfg._replace(init_from=str(tmp_path / "other"))) == first   # .eqx implied
+    ckpt.write_bytes(b"other parameters")
+    assert fp(cfg)["init_from_crc32"] != first["init_from_crc32"]
+
+
+def test_epoch_0_begins_at_the_first_sample_and_loses_none():
+    import numpy as np
+
+    from legoesm.training.data_parallel import epoch_permutation
+
+    n, order = 50, mod._epoch_order_from(0, 50, 12)
+    whole = epoch_permutation(0, 0, n)
+    np.testing.assert_array_equal(order(0), np.r_[whole[12:], whole[:12]])
+    np.testing.assert_array_equal(order(1), epoch_permutation(0, 1, n))
+    np.testing.assert_array_equal(mod._epoch_order_from(0, n)(0), whole)
+    assert mod._epoch_order_from(None, n) is None
+    for seed, first in ((None, 1), (0, 50), ("0", 0), (True, 0)):
+        with pytest.raises(SystemExit):
+            mod._epoch_order_from(seed, n, first)
+
+
+def test_init_from_starts_from_the_saved_parameters(tmp_path, monkeypatch):
+    """The trainer's own path from the option to the first use of the parameters;
+    a checkpoint trained with other dycore options is refused."""
+    import legoesm.training.scale_build as sb
+    from legoesm.ml.checkpoint_io import (
+        DYCORE_OPTION_KEYS, CheckpointDycoreMismatch, write_dycore_record)
+    from legoesm.ml.training import save_checkpoint
+    from legoesm.training.aimip_params import AIMIPClassicalParams
+
+    class Reached(Exception):
+        pass
+
+    def make_run_seg(params):
+        raise Reached(float(params.raw_values["cloud_rh_crit"]))
+
+    knob = ["cloud_rh_crit"]
+    start = AIMIPClassicalParams.from_defaults(trainable=knob)
+    other = AIMIPClassicalParams.from_defaults(
+        trainable=knob, declared={"cloud_rh_crit": 0.7})
+    raw = [float(p.raw_values["cloud_rh_crit"]) for p in (start, other)]
+    assert raw[0] != raw[1]
+    monkeypatch.setattr(sb, "build_mode_components", lambda *a, **k: (
+        None, None, None, start, make_run_seg, None, 900.0))
+    path = tmp_path / "step1000.eqx"
+    save_checkpoint(other, path)
+    run = ["--config", "config/wb/campaign/spectral_t63_cam6_tier3_v14_speedy.yaml",
+           "--mode", "physics", "--training-core", "spectral"]
+    with pytest.raises(Reached, match=str(raw[0])):
+        mod._main(run)
+    with pytest.raises(Reached, match=str(raw[1])):
+        mod._main(run + ["--init-from", str(path)])
+    write_dycore_record(path, dict.fromkeys(DYCORE_OPTION_KEYS, True))
+    with pytest.raises(CheckpointDycoreMismatch, match="--init-from"):
+        mod._main(run + ["--init-from", str(path)])
+
+
+def test_the_trainer_hands_the_cut_per_part_to_its_optimizer(tmp_path):
+    import ast
+
+    calls = [n for n in ast.walk(ast.parse(Path(mod.__file__).read_text()))
+             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "TrainingConfig"
+             and n.keywords]
+    assert len(calls) == 1
+    assert {k.arg: getattr(k.value, "id", None) for k in calls[0].keywords}[
+        "grad_clip_per_part"] == "_per_part"
+    deck = yaml.safe_load(
+        open("config/wb/campaign/spectral_t63_cam6_tier3_v14_speedy.yaml"))
+    p = tmp_path / "typo.yaml"
+    p.write_text(yaml.safe_dump({**deck, "grad_clip_per_part": "yes"}))
+    with pytest.raises(SystemExit, match="grad_clip_per_part must be true or false"):
+        mod._main(["--config", str(p), "--mode", "physics", "--training-core", "spectral"])
