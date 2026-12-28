@@ -33,6 +33,8 @@ def test_a_plain_single_precision_product_is_refused(dtype, options, refused):
     a = jnp.ones((3, 3), dtype)
     step = jax.jit(lambda x: jnp.matmul(x, x, **options))
     with refuse_reduced_products():
+        with refuse_reduced_products():
+            pass                    # an inner check leaves the outer one on
         if refused:
             with pytest.raises(RuntimeError, match="precision='highest'"):
                 step(a)

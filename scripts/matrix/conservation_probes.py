@@ -2040,7 +2040,7 @@ def refuse_reduced_products():
     (-1.8 % of a tracer's mass in 3 h, #3190).  Seen when a step is traced, so
     a CPU run finds it."""
     prim = jax.extend.core.primitives.dot_general_p
-    bind = prim.bind
+    bind, nested = prim.bind, "bind" in vars(prim)
 
     def checked(a, b, **params):
         asked = params.get("precision")
@@ -2055,7 +2055,10 @@ def refuse_reduced_products():
     try:
         yield
     finally:
-        del prim.bind
+        if nested:
+            prim.bind = bind
+        else:
+            del prim.bind
 
 
 def _ocean_diags_fn(state0, z, area, energy, rho_0):
