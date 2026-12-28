@@ -177,33 +177,15 @@ def test_voronoi_v4_30day_nightly_validation(tmp_path):
 
 @pytest.mark.slow
 def test_latlon_ll32_30day_nightly_validation(tmp_path):
-    """SLOW nightly test (~3 min wall): runs LL32 (latlon C-grid)
-    RCE for 30 days at the iter-12 measurement and asserts the
-    PASS envelope.
+    """SLOW nightly test: 30 days of RCE at LL32 (lat-lon C-grid) with the
+    launcher's timestep.
 
-    iter-12 measured:
-        dt                = 81.844 s (auto-dt-ladder 150 post-clamped
-                            via pole_cell_dx + cfl_max_dt; cfl=0.8)
-        final mean_T_sfc  = 300.09 K (+0.09 from IC = 300.0 K)
-        max\\|v\\|        = 11.19 m/s
-        wall              = 179 s
-
-    Until iter-51 the LL32 dt=82 contract had **no 30-day CI
-    backing** — only the 2-day LL16 smoke gated latlon regressions
-    (and LL16 dt=600 is the ladder branch, not the post-clamp).
-
-    Uses ``_assert_dt_used(..., abs_tol=1e-2)`` because the
-    pole-cell CFL clamp produces a non-integer value (81.844 s)
-    that depends on the pole_cell_dx computation. abs_tol=1e-2
-    is tight enough to catch a rounding/scaling regression yet
-    loose enough to absorb cross-platform double-precision drift
-    (Codex iter-51 LOW fix: original 0.5 was too loose — would
-    accept an inadvertent ``round(dt)`` to 82.0 silently).
+    There is no timestep ladder for lat-lon, so the launcher and ``_run_rce``
+    pass a measured 75 s (#2970): 30 days are finite at 81.8, 75 and 37.5 s,
+    max wind 16 m/s, max CFL 0.061.
 
     Skipped by default. Run nightly via:
         pytest -m slow tests/atmosphere/hydrostatic/
-
-    Wall budget ~3 min on M5 Pro. timeout_s=1800 (10x cushion).
     """
     out_dir = tmp_path / "ll32_30d"
     result = _run_rce(
@@ -220,16 +202,8 @@ def test_latlon_ll32_30day_nightly_validation(tmp_path):
             f"\nstdout tail:\n{result.stdout[-2000:]}"
             f"\nstderr tail:\n{result.stderr[-1000:]}"
         )
-    # Pin the post-clamped dt within 1e-2 of the iter-12 measurement
-    # (Codex iter-51 LOW fix: 0.5 was too loose; pole_cell_dx +
-    # cfl_max_dt is deterministic float math so 1e-2 absorbs only
-    # cross-platform double-precision drift).
-    _assert_dt_used(
-        out_dir, label="LL32 30-day", expected_dt=81.844, abs_tol=1e-2,
-    )
-    # iter-12 peak max|v|=11.19 m/s. Cap 20.0 = 1.8x cushion;
-    # latlon C-grid with pole clamp is steadier than cubed-sphere
-    # at the same resolution but more lively than MPAS.
+    _assert_dt_used(out_dir, label="LL32 30-day", expected_dt=75.0)
+    # Measured peak 16 m/s at 75 s (#2970).
     _assert_max_wind_peak_below(
         out_dir, label="LL32 30-day", cap=20.0, min_floor=0.5,
     )
