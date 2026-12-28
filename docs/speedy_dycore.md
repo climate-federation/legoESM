@@ -190,7 +190,7 @@ How it works:
   - Why not simpler. One wave, turned by the wind by w = k U dt per step and
     damped by the physics by the fraction m per step, or a saturated gravity
     wave (phase G per step) whose condensation the physics removes; largest
-    growth per step at rob 0.06:
+    growth per step at rob 0.06 (`test_linear_model_of_the_couplings`):
 
     | coupling | damping, m = 0..1, w = 0.2 / 0.45 / 0.8 | saturated wave, G = 0.2, w = 0.1 / 0.2 / 0.4 |
     |---|---|---|
@@ -202,11 +202,13 @@ How it works:
     ended by the first failure: at 923 hPa in a 48 m/s wind, growing 1.10 and
     turning 140 degrees per step (theory for m = 0.8: 1.09, 140). A strong time
     filter and the exponential filter had hidden it.
-  - Limits. An overshooting physics (m between 1 and 2) grows wherever the wind
-    turns the wave noticeably, in every coupling. An increment gets two steps
-    of the diffusion and of the semi-implicit gravity terms on entering instead
-    of one. On the older level a sink can exceed the little condensate there and
-    leave a slightly negative ratio; only the buoyancy reads it.
+  - Limits. Beyond w = 0.8 a strongly damped wave can still grow (m = 1, w =
+    0.9: 1.018 per step). An overshooting physics (m between 1 and 2) grows
+    wherever the wind turns the wave noticeably, in every coupling. An increment
+    gets two steps of the diffusion and of the semi-implicit gravity terms on
+    entering instead of one. On the older level a sink can exceed the little
+    condensate there and leave a slightly negative ratio; only the buoyancy
+    reads it.
   - The rates belong to the layer mass at p_s(n), the level holds p_s(n) plus
     the physics air source: the grid increments are scaled by the ratio, and
     each layer's l = 0 temperature coefficient is shifted, so the heat

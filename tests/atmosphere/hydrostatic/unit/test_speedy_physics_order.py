@@ -1,6 +1,8 @@
 """The SPEEDY core adds the physics before the dynamics: the increment on level
 n, moved back by one step of the wind on the older level, and the tracer sources
 at the start of the transport (speedy_pe._physics_first, speedy_tracer_step)."""
+import itertools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -124,17 +126,68 @@ def test_a_tracer_source_travels_like_the_same_tracer_in_the_start_state(setup):
 
 
 def test_the_buoyancy_sees_the_mixing_ratios_of_the_transported_masses(setup):
-    """Uniform loss of cloud water: on both levels the ratios are the tracer
-    masses after the source over the air after the source."""
+    """Uniform loss of cloud water and gain of air of the local composition: on
+    both levels the ratios are the tracer masses after the sources over the air
+    after the sources."""
     grid, sigma, cfg, ops, state = setup
     one = jnp.ones((*grid.lat2d.shape, NLEV))
     wet = state._replace(tracers={"q_v": 0.01 * one, "q_c": 0.002 * one})
-    ph = _tendency(state, tracers={"q_c": -0.001 / DT * one})
+    ph = _tendency(state, tracers={"q_c": -0.001 / DT * one}, lnps_hat=sh_analysis(
+        grid, jnp.full(grid.lat2d.shape, 0.003 / DT)))
     prev, curr, _, _ = sp._physics_first(
         ph, wet, wet, sp._quadrature_mass(wet, grid), grid, ops, cfg, DT)
-    src = sp.speedy_physics_air_sources(ph, wet, grid, ops)[0]
+    src, _, local = sp.speedy_physics_air_sources(ph, wet, grid, ops)
     air = jnp.exp(sh_synthesis(grid, curr.lnps_hat.data))[..., None] * ops.dhs
     for k, mass in sp.speedy_tracer_mass(wet, grid, ops.dhs).items():
-        want = (mass + DT * src.get(k, 0.0)) / air
+        want = (mass + DT * (src.get(k, 0.0) + wet.tracers[k] * local)) / air
         for level in (prev, curr):
             np.testing.assert_allclose(level.tracers[k], want, rtol=1e-10)
+
+
+def _growth(coupling, G, w, physics, beta=None):
+    """Largest growth per step of one wave in the leapfrog (filter 0.06): (wind,
+    temperature) on two levels, with ``beta`` also the moisture, a tracer that
+    steps forward.  ``G`` gravity phase (semi-implicit) and ``w`` turn by the
+    wind (explicit) per step; ``physics(level n, moisture)`` its increments."""
+    x = np.eye(4 if beta is None else 5, dtype=complex)
+    A, B, q = x[:2], x[2:4], x[4:]
+    c, dq = physics(B, q)
+    first = coupling != "after"
+    back = 1 - 1j * w - w * w / 2 if coupling == "moved back" else 1.0
+    A1, B1 = (A + back * c, B + c) if first else (A, B)
+    S = -1j * G * np.array([[0, 1], [1, 0]])
+    N = np.linalg.solve(np.eye(2) - S, A1 + S @ A1 + 2j * w * B1)
+    F = B1 + 0.06 * (A1 - 2 * B1 + N)
+    if not first:
+        F, N = F + c, N + c
+    rows = [F, N]
+    if beta is not None:
+        turn, lift = np.arcsin(w), 0.5j * beta * G
+        # the vapour left evenly over the transport's sub-steps, now at its start
+        sink = np.exp(1j * turn) if coupling == "moved back" else (
+            np.sinc(turn / 2 / np.pi) * np.exp(0.5j * turn))
+        rows.append(np.exp(1j * turn) * (q + lift * B[:1]) + sink * dq + lift * N[:1])
+    return np.abs(np.linalg.eigvals(np.concatenate(rows))).max()
+
+
+@pytest.mark.parametrize("coupling, damped, saturated", [
+    ("after", (1.035, 1.373, 1.953), (0.991, 0.991, 1.061)),
+    ("before", (1.000, 0.996, 0.979), (1.022, 1.039, 1.066)),
+    ("moved back", (1.000, 0.996, 0.988), (1.001, 1.002, 1.003))])
+def test_linear_model_of_the_couplings(coupling, damped, saturated):
+    """The table of docs/speedy_dycore.md."""
+    share, both = np.linspace(0, 1, 6), (-1, 1)
+
+    def condense(ga):      # all supersaturation q - ga T becomes heat
+        def physics(B, q):
+            h = (q - ga * B[1:]) / (1 + ga)
+            return np.concatenate([0 * h, h]), -h
+        return physics
+    got = [max(_growth(coupling, G, s * w, lambda B, q: (-np.diag(m) @ B, None))
+               for G in (0.0, 0.05, 0.1) for s in both
+               for m in itertools.product(share, share)) for w in (0.2, 0.45, 0.8)]
+    np.testing.assert_allclose(got, damped, atol=6e-4)
+    got = [max(_growth(coupling, 0.2, s * w, condense(ga), beta) for s in both
+               for beta in (0.3, 0.6, 0.8, 0.9) for ga in (0.3, 1.0, 2.0, 3.0))
+           for w in (0.1, 0.2, 0.4)]
+    np.testing.assert_allclose(got, saturated, atol=6e-4)

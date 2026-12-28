@@ -847,8 +847,9 @@ def _add_physics(ph, seen, ps_new, grid, ops, dt, *states):
     budgeted for it.
 
     Forward Euler in the physics: a linear damping k multiplies the anomaly by
-    ``1 - k dt p_s(seen)/ps_new`` (``k dt <= 1``: stable in any wind the
-    leapfrog carries; up to 2 only where the wind turns the wave little)."""
+    ``1 - k dt p_s(seen)/ps_new``.  ``k dt <= 1`` is stable where the wind
+    turns the wave by up to 0.8 per step (docs/speedy_dycore.md), an
+    overshooting ``k dt`` up to 2 only where it hardly turns it."""
     from legoesm.core.conservation import WATER_MASS_SPECIES
     unknown = set(ph.tracers or {}) - set(states[0].tracers or {})
     if unknown:
@@ -871,15 +872,16 @@ def _add_physics(ph, seen, ps_new, grid, ops, dt, *states):
                T_hat=T_hat)
 
     dq = {k: dt * _tr_data(v) for k, v in (ph.tracers or {}).items()}
-    # each parcel's air after its own water source
-    air = 1.0 + sum(dq[k] for k in WATER_MASS_SPECIES if k in dq)
+    # as in speedy_tracer_step: air of local composition, then the water's own
+    local = 1.0 + dt * sh_synthesis(grid, ph.lnps_hat.data)[..., None]
+    air = local + sum(dq[k] for k in WATER_MASS_SPECIES if k in dq)
 
     def moistened(tracers):
         if not dq:
             return tracers
         out = {}
         for k, v in tracers.items():
-            q = ((_tr_data(v) + dq.get(k, 0.0)) / air).astype(_tr_data(v).dtype)
+            q = ((_tr_data(v) * local + dq.get(k, 0.0)) / air).astype(_tr_data(v).dtype)
             out[k] = v.replace(data=q) if hasattr(v, "replace") else q
         return out
     return tuple(st._replace(tracers=moistened(st.tracers), **{
@@ -950,10 +952,12 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
             excess = jnp.maximum(excess, jnp.max(take - jnp.maximum(w, 0.0) - tol))
         W0, Pi0 = moved, Pi0 + dt * S
     need = fv.required_substeps(Pi0, ps1[..., None] * ds, air, m, dt, width)
-    W1, R, deficit = fv.transport_step(
+    W1, R = fv.transport_step(
         W0, Pi0, air, m, ops.sigma, dt, int(cfg.tracer_substeps), width)
-    return (W1, _with_tracer_mass(end, W1, grid, ds), need, R,
-            jnp.maximum(deficit, excess))
+    # a mass that is not finite (any tracer, source or not) is never feasible
+    for w in W1.values():
+        excess = jnp.where(jnp.all(jnp.isfinite(w)), excess, jnp.nan)
+    return W1, _with_tracer_mass(end, W1, grid, ds), need, R, excess
 
 
 def _physics_first(ph, prev, curr, mass, grid, ops, cfg, dt):

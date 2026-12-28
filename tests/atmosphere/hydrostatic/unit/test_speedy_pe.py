@@ -944,20 +944,15 @@ def test_running_maxima_survive_the_trajectory(setup, monkeypatch):
     """integrate_carry returns the MAXIMUM sub-step need and sink deficit of
     the whole trajectory: a violation in an intermediate step (here the
     startup) is still visible in the final carry (review 2755)."""
-    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
     grid, sigma, cfg, _ = setup
-    real_need, real_step = fv.required_substeps, fv.transport_step
-    calls = {"n": 0}
-
-    def need(*a, **k):
-        calls["n"] += 1
-        return jnp.asarray(99.0) if calls["n"] == 1 else real_need(*a, **k)
+    real, calls = sp.speedy_tracer_step, {"n": 0}
 
     def step(*a, **k):
-        W, R, dfc = real_step(*a, **k)
-        return W, R, (jnp.asarray(5.0) if calls["n"] == 1 else dfc)
-    monkeypatch.setattr(fv, "required_substeps", need)
-    monkeypatch.setattr(fv, "transport_step", step)
+        W, end, need, R, dfc = real(*a, **k)
+        calls["n"] += 1
+        return (W, end, jnp.asarray(99.0), R, jnp.asarray(5.0)) if calls["n"] == 1 \
+            else (W, end, need, R, dfc)
+    monkeypatch.setattr(sp, "speedy_tracer_step", step)
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     c = m.integrate_carry(_wet_state(grid, sigma), 3, 2400.0)
     assert calls["n"] == 2                    # startup + the traced leapfrog
@@ -965,18 +960,51 @@ def test_running_maxima_survive_the_trajectory(setup, monkeypatch):
     assert float(c.tracer_sink_deficit) == 5.0
 
 
-def test_infeasible_sink_is_refused_by_step(setup, monkeypatch):
-    """A step whose physics sink exceeds the advanced inventory (transport's
-    deficit > 0) is refused by step() and not committed; no clipping."""
-    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
+def test_infeasible_sink_is_refused_by_step(setup):
+    """A step whose physics asks for more water than a cell holds is refused by
+    step() and not committed; no clipping."""
     grid, sigma, cfg, _ = setup
-    real_step = fv.transport_step
-    monkeypatch.setattr(fv, "transport_step",
-                        lambda *a, **k: (*real_step(*a, **k)[:2], jnp.asarray(1e-3)))
+
+    def too_dry(st, g, sg):
+        return _tend(st, grid)._replace(tracers={
+            "q_v": -1.1 * st.tracers["q_v"] / 2400.0,
+            "one": jnp.zeros_like(st.tracers["one"])})
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     with pytest.raises(RuntimeError, match="infeasible"):
-        m.step(_wet_state(grid, sigma), 2400.0)
+        m.step(_wet_state(grid, sigma), 2400.0, physics_fn=too_dry)
     assert m.carry is None
+
+
+def test_tracer_step_closes_its_budget_and_checks_its_sinks(setup):
+    """Water sink, explicit air sink of local composition and surface outflow
+    (a global air error of the dycore) account for every change of the masses;
+    a sink may drain a cell exactly, not more; a NaN mass is reported."""
+    grid, sigma, cfg, ops = setup
+    dt, a = 2400.0, np.asarray(grid.grid_area)
+    s = _moving_state(grid, sigma)._replace(tracers=_wet_state(grid, sigma).tracers)
+    end = s._replace(lnps_hat=s.lnps_hat.replace(data=sh_analysis(
+        grid, 1e-5 + sh_synthesis(grid, s.lnps_hat.data)
+        + 1e-3 * jnp.cos(grid.lat2d) ** 2 * jnp.cos(2 * grid.lon2d))))
+    W0, q = sp.speedy_tracer_mass(s, grid, ops.dhs), s.tracers["q_v"]
+
+    def run(share, masses=W0):
+        ph = _tend(s, grid, tracers={"q_v": -share * q / dt},
+                   lnps=jnp.full((48, 96), -1e-4 / dt))
+        return sp.speedy_tracer_step(s, masses, end, grid, ops, cfg, dt, ph, s), ph
+    (W1, _, _, R, deficit), ph = run(0.5)
+    src, _, local = sp.speedy_physics_air_sources(ph, s, grid, ops)
+    air = sp._surface_pressure(s, grid)[..., None] * ops.dhs
+    for k, w in W0.items():
+        gain = dt * (src.get(k, 0.0) + w / air * local)
+        left = float((np.asarray(jnp.sum(W1[k] - w - gain, -1) + R[k]) * a).sum())
+        total = float((np.asarray(jnp.sum(w, -1)) * a).sum())
+        assert abs(left) < 1e-13 * total
+        assert abs(float((np.asarray(R[k]) * a).sum())) > 1e-7 * total
+    assert float(deficit) == 0.0
+    assert float(run(1.0 - 2e-4)[0][4]) == 0.0      # with the air sink: drained
+    assert float(run(1.0 + 1e-9)[0][4]) > 0.0
+    bad = {**W0, "one": W0["one"].at[1, 2, 3].set(jnp.nan)}
+    assert np.isnan(float(run(0.5, bad)[0][4]))
 
 
 def test_infeasible_air_sink_is_refused_without_tracers(setup):
