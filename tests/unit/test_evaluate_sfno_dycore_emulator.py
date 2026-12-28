@@ -219,6 +219,8 @@ def test_scores_the_end_of_a_forecast_of_two_steps(continued, data, tmp_path):  
     b = s["budget_max_abs"]
     assert max(b[k] for k in ("air_rel", "vapour_rel", "momentum_rel")) < 1e-12, b
     assert s["steps"] == 2 and b["energy_w_m2"] < 1e-8
+    with pytest.raises(SystemExit, match="forecasts are 3.0 h"):
+        ev.main([*args, "--hours", "6", "--out-dir", str(tmp_path / "z")])
     with pytest.raises(ValueError, match="not continued"):
         ev.main([*args, "--then", str(then), str(then), "--out-dir", str(tmp_path / "x")])
     with pytest.raises(SystemExit, match="grid"):
