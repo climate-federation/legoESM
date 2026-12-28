@@ -5,6 +5,11 @@ leafy. Leaf and labile carbon are scaled by the same factor and every gram remov
 to litter: land carbon is unchanged, and the extra litter respiration is an artefact to
 exclude from any later flux score. Places that are too bare are left alone, because
 raising them would create carbon (design vote 2026-12-26: Claude + GLM; codex owed).
+
+``--all-plants-grew-wood`` corrects a source run in which grass and crops grew wood too: the
+wood keeps the share of the trees and shrubs, and the roots, which get what no longer goes to
+wood, are raised to the balance of that larger supply.  This is a correction of the start
+state, not a flux; its size is printed.
 """
 import argparse
 import sys
@@ -40,6 +45,11 @@ def match_leaf_carbon(c_fol, c_lab, c_lit, lcma, target_lai):
     return fol, lab, c_lit + (c_fol - fol) + (c_lab - lab)
 
 
+def only_trees_grow_wood(c_wood, c_root, woody, f_root):
+    """Wood and roots had only the share ``woody`` of the plants grown wood, at the same net production."""
+    return c_wood * woody, c_root * (1. + (1. - woody) * (1. - f_root) / f_root)
+
+
 def main():
     import netCDF4
     import fit_land_carbon as T
@@ -49,6 +59,7 @@ def main():
     p.add_argument('--source', required=True, help='folder of default-run Jan-1 restarts')
     p.add_argument('--out', required=True, help='folder for the matched restarts')
     p.add_argument('--years', type=int, nargs='+', required=True)
+    p.add_argument('--all-plants-grew-wood', action='store_true', help='the source run dates from before the woody share')
     a = p.parse_args()
     cfg = T.load_fit_config(a.config)
     ex = T.Experiment(cfg)
@@ -72,6 +83,14 @@ def main():
         total = sum(old.values())[ex.land].max()
         if not residual <= 16 * np.finfo(old['C_lit'].dtype).eps * total:
             raise ValueError(f'{year}: carbon not conserved, {residual} gC/m2')
+        if a.all_plants_grew_wood:
+            carbon = ex.model.carbon
+            before = [data['carbon_C_wood'], data['carbon_C_root']]
+            after = only_trees_grow_wood(*before, np.asarray(carbon.woody), carbon.f_root)
+            pgc = lambda x: float(np.nansum(x * ex.area) / 1e15)
+            print(f'{year}: wood {pgc(before[0]):.0f} -> {pgc(after[0]):.0f}, roots {pgc(before[1]):.0f} -> {pgc(after[1]):.0f} PgC')
+            for n, was, new in zip(('C_wood', 'C_root'), before, after):
+                data[f'carbon_{n}'] = np.where(ex.land, new, was).astype(was.dtype)
         np.savez(out / name, **data)
         mean = lambda x: float(np.nansum(x * ex.area) / ex.area.sum())
         moved = float(((data['carbon_C_lit'] - old['C_lit']) * ex.area).sum() / 1e15)

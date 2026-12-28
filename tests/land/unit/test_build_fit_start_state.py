@@ -22,6 +22,17 @@ def test_excess_leaf_carbon_goes_to_litter():
     np.testing.assert_allclose(f + l + t, fol + lab + lit, rtol=1e-14)
 
 
+def test_corrected_wood_and_roots_are_the_balance_of_the_woody_share():
+    """The pools at which growth and turnover balance, for the same net production."""
+    from legoesm.land.carbon.carbon_cycle import sequential_allocation
+    from legoesm.land.carbon.config import CarbonConfig
+    c, woody = CarbonConfig(), np.array([1., .3, 0.])
+    _, _, root, wood = (float(v) for v in sequential_allocation(3., c.f_fol, c.f_lab, c.f_root))
+    new_wood, new_root = B.only_trees_grow_wood(wood / c.tor_wood, root / c.tor_root, woody, c.f_root)
+    np.testing.assert_allclose(new_wood, woody * wood / c.tor_wood)
+    np.testing.assert_allclose(new_root, (root + (1 - woody) * wood) / c.tor_root)
+
+
 def test_missing_satellite_months_take_the_map():
     obs, pre = np.full((12, 1), 3.), np.full((12, 1), 1.)
     obs[:6] = np.nan
