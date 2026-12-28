@@ -66,7 +66,7 @@ POOLS = {"cSoilPools": ("Carbon in individual soil pools", ("active", "slow", "p
          "rhPools": ("Carbon Flux from individual soil pools", ("litter", "soil", "dead wood"), ("r_het_lit", "r_het_som", "r_het_cwd"), "monthly")}
 _ONE_POOL = "Leaf and root litter share one pool, which is all in cLitter: cSoil holds no litter from below the ground."
 _CLEARED = "Without the plants cleared on 1 January, whose carbon goes to the litter and the products at once."
-NOTES = {"cLitter": _ONE_POOL, "cSoil": _ONE_POOL, "fVegLitter": _CLEARED, "fWoodLitter": _CLEARED, "fRootLitter": _CLEARED}
+NOTES = {"cLitter": _ONE_POOL, "cSoil": _ONE_POOL, **dict.fromkeys(("fVegLitter", "fLeafLitter", "fWoodLitter", "fRootLitter"), _CLEARED)}
 BALANCE = {"gpp": 1, "ra": -1, "rh": -1, "fFire": -1, "fLuc": -1}
 
 
@@ -80,15 +80,18 @@ def _read(ds, weights):
 
 
 class _Files:
-    """One open NetCDF file per variable, written year by year."""
+    """One open NetCDF file per variable, written year by year, with a value at every place of ``modelled``."""
 
-    def __init__(self, out, model, run, lat, lon):
-        self.stem, self.lat, self.lon, self.open = f"{out}/{model}_{run}_", lat, lon, {}
+    def __init__(self, out, model, run, lat, lon, modelled):
+        self.stem, self.lat, self.lon, self.modelled, self.open = f"{out}/{model}_{run}_", lat, lon, modelled, {}
         self.attrs = {"model": model, "simulation": run, "protocol": "TRENDY GCB2026", "area": "per area of land, see oceanCoverFrac"}
 
     def write(self, name, long_name, unit, values, times, extra=None):
-        """Appends ``values`` (time, [extra,] lat, lon); NaN becomes the protocol's missing value."""
+        """Appends ``values`` (time, [extra,] lat, lon); raises if a modelled place has none."""
         import netCDF4
+        gaps = self.modelled & ~np.isfinite(values).all(axis=tuple(range(values.ndim - 2)))
+        if gaps.any():
+            raise ValueError(f"{self.stem}{name}: no value at {gaps.sum()} places around day {times[0]:.0f}")
         if name not in self.open:
             f = self.open[name] = netCDF4.Dataset(f"{self.stem}{name}.nc", "w")
             f.setncatts(self.attrs)
@@ -105,7 +108,7 @@ class _Files:
             v.setncatts({"long_name": long_name, "units": unit, "missing_value": np.float32(MISSING), **({"comment": NOTES[name]} if name in NOTES else {})})
         f, n = self.open[name], len(self.open[name]["time"])
         f["time"][n:n + len(times)] = times
-        f[name][n:n + len(times)] = np.where(np.isfinite(values), values, MISSING)
+        f[name][n:n + len(times)] = np.where(self.modelled, values, MISSING)
 
     def close(self):
         for f in self.open.values():
@@ -124,6 +127,7 @@ def cover_of_runs(config, lat):
 def convert(root, run, out, model="legoESM"):
     """Writes all files of ``run``; raises unless every year closed, all months and places are there and the fluxes add up to ``nbp``."""
     import xarray as xr
+    from legoesm.land.forcing.burned_area import load_burned_area
     from legoesm.land.surface_params import CLM5_PFT_NAMES
     from scripts.data.spinup_slow_pool_reset import cell_area_m2
     root, follows = Path(root), T.FOLLOWS[run]
@@ -137,12 +141,14 @@ def convert(root, run, out, model="legoESM"):
     Path(out).mkdir(parents=True, exist_ok=True)
     with xr.open_dataset(folder(years[0]) / f"lmip_biophys.monthly.{years[0]}.nc", decode_times=False) as ds:
         lat, lon, land = ds.lat.values, ds.lon.values, ds.land_fraction.values
-        modelled = np.isfinite(ds["C_veg"].values[0])                       # the same places in every month and variable
+    modelled = land > config.get("land_frac_min", 0.0)                       # the driver's own rule
     area, cover = cell_area_m2(lat, lon) * land, cover_of_runs(config, lat)
-    burned = xr.open_dataset(config["forcing"]["burned_area_file"])["burned_area"]
-    files, bands = _Files(out, model, run, lat, lon), {"North": lat > 30, "Tropics": np.abs(lat) <= 30, "South": lat < -30}
+    places = [v.ravel() for v in np.meshgrid(lat, lon, indexing="ij")]
+    files, bands = _Files(out, model, run, lat, lon, modelled), {"North": lat > 30, "Tropics": np.abs(lat) <= 30, "South": lat < -30}
     month_end = np.cumsum([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
+    files.modelled = np.ones_like(modelled)
     files.write("oceanCoverFrac", "Fractional Ocean Cover", "1", (1.0 - land)[None], [(years[0] - 1700) * 365.0])
+    files.modelled = modelled
     lines = ["Year,Global,North,Tropics,South"]
     for year in years:
         at = folder(year)
@@ -157,9 +163,6 @@ def convert(root, run, out, model="legoESM"):
             yearly = {name: (*_read(ds, w), long_name) for name, (long_name, w) in ANNUAL.items()}
             yearly |= {name: (np.stack([_read(ds, {k: 1})[0] for k in keys], 1), _read(ds, {keys[0]: 1})[1], long_name)
                        for name, (long_name, _, keys, freq) in POOLS.items() if freq == "annual"}
-        for name, (values, *_) in {**month, **yearly}.items():
-            if (gaps := (np.isfinite(values) != modelled).any(axis=tuple(range(values.ndim - 2)))).any():
-                raise ValueError(f"{at} {year}: {name} has gaps at {gaps.sum()} places")
         off = month["nbp"][0] - sum(s * month[k][0] for k, s in BALANCE.items())
         if not np.nanmax(np.abs(off)) <= 1e-5 * np.nanmax(np.abs(month["gpp"][0])):
             raise ValueError(f"{at} {year}: gpp - ra - rh - fFire - fLuc differs from nbp by {np.nanmax(np.abs(off)):.3g} kg m-2 s-1")
@@ -169,7 +172,8 @@ def convert(root, run, out, model="legoESM"):
         for name, (values, unit, long_name) in yearly.items():
             w = weight[:, None] if values.ndim == 4 else weight
             files.write(name, long_name, unit, (values * w).sum(0, keepdims=True) / 365, half, ("pool", POOLS[name][1]) if name in POOLS else None)
-        files.write("burntArea", "Burnt Area Fraction", "1", burned.sel(year=year if run != "S0" else 1700).values * land, middle)
+        burned = load_burned_area(config["forcing"]["burned_area_file"], [year if run != "S0" else 1700], *places)
+        files.write("burntArea", "Burnt Area Fraction", "1", burned.reshape(12, *land.shape) * land, middle)
         files.write("landCoverFrac", "Fractional Land Cover of PFT", "1", cover(year if "land_use" in follows else 1700)[None] * land, half, ("pft", CLM5_PFT_NAMES))
         uptake = np.nansum(month["nbp"][0] * weight * 86400, 0) * area / 1e12                    # PgC a year
         if not np.isclose(uptake.sum(), table[at.name][year], rtol=1e-4, atol=1e-4):

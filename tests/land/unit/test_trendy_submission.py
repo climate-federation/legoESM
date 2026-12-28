@@ -28,7 +28,7 @@ def runs(tmp_path, monkeypatch):
         monkeypatch.setattr(T, k, v)
     monkeypatch.setattr(M, "cover_of_runs", lambda config, lat: lambda year: np.full((17, 4, 8), year / 17000))
     xr.Dataset({"burned_area": (("year", "month", "lat", "lon"), np.arange(1700, 1923)[:, None, None, None] * np.full((1, 12, 4, 8), 1e-5))},
-               coords={"year": np.arange(1700, 1923)}).to_netcdf(tmp_path / "burned.nc")
+               coords={"year": np.arange(1700, 1923), "lat": LAT, "lon": LON}).to_netcdf(tmp_path / "burned.nc")
     (tmp_path / "spinup.yaml").write_text(yaml.safe_dump({"surfdata": {"path": "-"}, "forcing": {"burned_area_file": str(tmp_path / "burned.nc")}}))
 
     def write(run, year, scale=1.0, **changes):
@@ -87,7 +87,7 @@ def test_units_signs_and_borrowed_years(runs):
     with read("oceanCoverFrac") as ds:
         np.testing.assert_allclose(ds.oceanCoverFrac.values[0], 1 - LAND)
     with read("landCoverFrac") as ds:                                                                                 # S1 keeps the plants of 1700
-        np.testing.assert_allclose(ds.landCoverFrac.values, 1700 / 17000 * np.broadcast_to(LAND, (4, 17, 4, 8)), rtol=1e-6)
+        np.testing.assert_allclose(ds.landCoverFrac.values, np.where(LAND > 0, 1700 / 17000 * LAND, np.nan) * np.ones((4, 17, 1, 1)), rtol=1e-6)
         assert tuple(ds.pft.values) == tuple(CLM5_PFT_NAMES)
     with read("burntArea") as ds:                                                                                     # and burns the area of the year
         np.testing.assert_allclose(ds.burntArea.values[::12, 2, 0], np.arange(1919, 1923) * 1e-5 * 0.5, rtol=1e-6)
@@ -108,8 +108,8 @@ def test_s0_burns_the_area_of_1700(runs):
 
 @pytest.mark.parametrize("changes, message", [
     ({"c_fire": 0.4}, "differs from nbp"),                                                # a flux that nbp does not hold
-    ({"c_gpp": np.where(MONTH == 7, np.nan, 8.64)}, "gpp has gaps at 24 places"),
-    ({"T_air": np.where(MONTH == 7, np.nan, 280.0)}, "tas has gaps at 24 places"),
+    ({"c_gpp": np.where(MONTH == 7, np.nan, 8.64)}, "gpp: no value at 24 places"),
+    ({"T_air": np.where(MONTH == 7, np.nan, 280.0)}, "tas: no value at 24 places"),
     ({"NBP": 2.64 + 0.5 * np.eye(12)[3], "c_gpp": 8.64 + 0.5 * np.eye(12)[3]}, "sums to")])     # not the year that was checked
 def test_files_that_do_not_add_up_are_refused(runs, changes, message):
     root, write = runs
@@ -117,6 +117,13 @@ def test_files_that_do_not_add_up_are_refused(runs, changes, message):
     write("S2", 1920, **changes)
     (root / "S2" / "years.csv").write_text(checked)
     with pytest.raises(ValueError, match=message):
+        M.convert(root, "S2", root / "out")
+
+
+def test_a_place_without_plant_cover_is_refused(runs, monkeypatch):
+    root, _ = runs
+    monkeypatch.setattr(M, "cover_of_runs", lambda config, lat: lambda year: np.where(np.arange(8) == 3, np.nan, np.full((17, 4, 8), 0.1)))
+    with pytest.raises(ValueError, match="landCoverFrac: no value at 3 places"):
         M.convert(root, "S2", root / "out")
 
 
