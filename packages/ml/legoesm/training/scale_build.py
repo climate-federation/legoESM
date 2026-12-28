@@ -44,6 +44,17 @@ _WARNED_ERA5_FLUX_HOLD_FIXED = False
 _REPO = Path(__file__).resolve().parents[4]   # packages/ml/legoesm/training/ -> repo root
 
 
+def deck_digest(yml: dict) -> str:
+    """Digest of a WB deck's CONTENT, the ``config_sha256`` of a run's records."""
+    def canon(o):
+        # A bare ``str`` fallback is not canonical: a YAML ``!!set`` renders in
+        # iteration order, which moves with PYTHONHASHSEED, so the same config
+        # would hash differently between two jobs.
+        return sorted(map(str, o)) if isinstance(o, (set, frozenset)) else str(o)
+    return hashlib.sha256(json.dumps(
+        yml, sort_keys=True, default=canon).encode()).hexdigest()[:32]
+
+
 def _resolve_n_days(cfg, yml):
     """Training-window length [days] per train year (#1047 ask a).
 

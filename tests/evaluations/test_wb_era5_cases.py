@@ -278,28 +278,32 @@ def test_end_to_end_finite_scorecard(tmp_path):
     import json
     import types
 
-    import equinox as eqx
     import yaml
-    from legoesm.training.scale_build import build_mode_components
+    from legoesm.ml.training import save_checkpoint
+    from legoesm.training.scale_build import build_mode_components, deck_digest
 
     yml = {
         "n_lat": 32, "n_lon": 64, "nlev": 4,
         "era5_zarr": "synthetic", "eval_years": [2020], "era5_cadence_hours": 6,
         "mode": "physics",
+        "era5_flux_zarr": "",   # the land mask from the same (synthetic) store
         "spectral": {"n_max": 10, "dt": 3600.0, "semi_implicit": True},
         "loss": {},
     }
     yaml_path = tmp_path / "tiny.yaml"
     yaml_path.write_text(yaml.safe_dump(yml))
 
-    # Build the components + serialize the params skeleton as the checkpoint the
-    # driver will deserialize (same structure -> round-trips exactly).
+    # Build the components + save the params as the trainer does (weights with
+    # their record, and the epoch's record of the deck).
     mode_cfg = types.SimpleNamespace(mode="physics", training_core="spectral")
     _, _grid, _sigma, params, _mrs, _lc, _dt = build_mode_components(mode_cfg, yml)
     ckpt = tmp_path / "epoch_0000.eqx"
-    eqx.tree_serialise_leaves(str(ckpt), params)
+    save_checkpoint(params, ckpt)
+    (tmp_path / "epoch_0000.frozen.json").write_text(json.dumps(
+        {"fingerprint": {"config_sha256": deck_digest(yml)}}))
 
-    ds = _synthetic_era5(n_time=3, n_lat=24, n_lon=48)
+    ds = _synthetic_era5(n_time=3, n_lat=24, n_lon=48).assign(
+        land_sea_mask=(("lat", "lon"), np.zeros((24, 48))))
     out_path = tmp_path / "scorecard.json"
     cli = _load_cli()
     result = cli.main(
@@ -312,6 +316,7 @@ def test_end_to_end_finite_scorecard(tmp_path):
     on_disk = json.loads(out_path.read_text())
     assert set(on_disk) == {"meta", "model", "persistence", "climatology"}
     assert on_disk["meta"]["mode"] == "physics"
+    assert on_disk["meta"]["training_deck"].startswith("the deck")
     assert "NOT comparable" in on_disk["meta"]["climatology_note"]
 
     from evaluations.wb_forecast import HEADLINE_FIELD_KEYS

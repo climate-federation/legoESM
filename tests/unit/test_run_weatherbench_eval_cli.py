@@ -102,3 +102,29 @@ def test_nest_scorecard():
     assert nested["z500"]["24"]["rmse"] == 1.0
     assert nested["z500"]["72"]["acc"] == 0.8
     assert set(nested["t850"].keys()) == {"24"}
+
+
+@pytest.mark.parametrize("weights,record", [
+    ("epoch_0003.eqx", "epoch_0003.frozen.json"),
+    ("epoch_0003_ema.eqx", "epoch_0003.frozen.json"),
+    ("partial.e0001.s000040.eqx", "partial.json"),
+    ("partial.e0001.s000040.ema.eqx", "partial.json")])
+def test_another_deck_than_the_training_deck_is_named(tmp_path, weights, record):
+    """The weights of the sea-flux deck fit the deck without it leaf by leaf."""
+    import json
+
+    from legoesm.training.scale_build import deck_digest
+
+    deck = {"interactive_sea_fluxes": True, "lr": 0.0015, "names": {"b", "a"}}
+    # the digest every run record so far was written with
+    assert deck_digest(deck) == "0c532f344aed244509565d7b26e00849"
+    status = lambda yml: mod.training_deck_status(tmp_path / weights, yml)  # noqa: E731
+    assert status(deck).startswith("unknown")
+    for broken in ("[]", "{}", "{", '{"fingerprint": null}'):
+        (tmp_path / record).write_text(broken)
+        assert status(deck).startswith("unknown")
+    (tmp_path / record).write_text(json.dumps(
+        {"fingerprint": {"config_sha256": deck_digest(deck)}}))
+    assert status(dict(reversed(deck.items()))).startswith("the deck")
+    assert status(deck | {"interactive_sea_fluxes": False}).startswith("ANOTHER")
+    assert status({k: v for k, v in deck.items() if "sea" not in k}).startswith("ANOTHER")
