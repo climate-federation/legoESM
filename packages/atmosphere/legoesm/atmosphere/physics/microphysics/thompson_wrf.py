@@ -61,6 +61,13 @@ those of the compiled Fortran on the columns of ``thompson_wrf_aerosol.npz``):
   an exponential rain intercept of at least 7e9 /m^4 and at least 1e-6 kg/m^3
   of graupel the read leaves the table; WRF then uses whatever lies in memory,
   the port returns NaN.
+* single precision with long steps: graupel that melts completely leaves a rest
+  of rounding, about 1e-9 kg/kg, above the cut-off of 1e-12.  The level falls at
+  the speed of that rest, and graupel from above piles up in it.  One step of
+  300 s: up to 29 g/kg in WRF's own single-precision build (3.23 for 3.35 kg/m^2
+  of precipitation, deep column), 57 g/kg in the port (19.6 for 35.8 kg/m^2,
+  storm column); no column with 60 s.  The default of the aerosol-aware step
+  does not count the rest (``fall_speed``).
 * aerosol-aware only: the bounds of the aerosol numbers create and remove
   number and act on per-kg numbers at the end of the step (per m^3 at its
   start); the number of new Koop crystals is not scaled with their mass by the
@@ -217,6 +224,7 @@ _GML_N_MIN = 1.0e-4
 _GML_NR_EXP = -0.33
 _DT_RIME_WARM = 120.0          # dt above which warm riming goes to rain
 _RHOF_MIN_VT = 1.0e-3          # sedimentation velocity threshold
+_REST_ULP = 4.0                # rounding left of a species that went away [last places]
 _HGT_CLOUD_SED = 500.0
 _W_CLOUD_SED = 1.0e-1
 _PPT_FRAC = 1000.0             # precip counted when rr(kts) > R1*1000
@@ -1472,6 +1480,19 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     ocp = jnp.where(ev, ocp_e, ocp)
 
     # ---------------- fall speeds and sub-step counts --------
+    def fall_speed(on, v, q, q_start):
+        """Fall speed of a level: its own ``v`` where it holds more than R1 (``on``), else
+        that of the level above (WRF).  Single precision leaves about 1e-9 kg/kg of a
+        species that went away completely, and what falls into the level would pile up at
+        the speed of that rest.  In the default form a level with a rest of a few last
+        places of its content at the start falls at the larger of the two speeds; the rest
+        stays in the budget.  In double precision it is far below R1: same bits."""
+        own = _inherit_from_above(on, v)
+        if not sm.close_water_budget:
+            return own
+        rest = _REST_ULP * float(jnp.finfo(dtype).eps) * q_start * rho
+        return jnp.maximum(own, _inherit_from_above(on & (q > rest), v))
+
     any_r = jnp.any(L_qr, axis=-1, keepdims=True)
     rhof = jnp.where(any_r, jnp.sqrt(W.RHO_NOT / rho), rhof)
     r_on = rr > R1
@@ -1479,8 +1500,8 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     lamx = (AM_R * crg[2] * org2 * jnp.where(r_on, nr_k, 1.0) / rr_q) ** obmr
     vtr = rhof * W.AV_R * crg[5] * org3 * lamx ** cre[2] * ((lamx + W.FV_R) ** (-cre[5]))
     vtnr = rhof * W.AV_R * crg[6] / crg[11] * lamx ** cre[11] * ((lamx + W.FV_R) ** (-cre[6]))
-    vtrk = jnp.where(any_r, _inherit_from_above(r_on, vtr), 0.0)
-    vtnrk = jnp.where(any_r, _inherit_from_above(r_on, vtnr), 0.0)
+    vtrk = jnp.where(any_r, fall_speed(r_on, vtr, rr, qr1d), 0.0)
+    vtnrk = jnp.where(any_r, fall_speed(r_on, vtnr, rr, qr1d), 0.0)
     ksed_r, ns_r = _ksed_nstep(jnp.maximum(vtrk, vtnrk), dz, dt, nz)
 
     any_c = jnp.any(L_qc, axis=-1, keepdims=True)
@@ -1508,8 +1529,8 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     ilx = 1.0 / lamx
     vti = rhof * W.AV_I * cig[2] * oig2 * ilx ** W.BV_I
     vtni = rhof * W.AV_I * cig[5] / cig[6] * ilx ** W.BV_I
-    vtik = jnp.where(any_i, _inherit_from_above(i_on, vti), 0.0)
-    vtnik = jnp.where(any_i, _inherit_from_above(i_on, vtni), 0.0)
+    vtik = jnp.where(any_i, fall_speed(i_on, vti, ri, qi1d), 0.0)
+    vtnik = jnp.where(any_i, fall_speed(i_on, vtni, ri, qi1d), 0.0)
     ksed_i, ns_i = _ksed_nstep(vtik, dz, dt, nz)
 
     any_s = jnp.any(L_qs, axis=-1, keepdims=True)
@@ -1527,13 +1548,13 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     vts = rhof * W.AV_S * (t1_vts + t2_vts) / (t3_vts + t4_vts)
     sr_ = rs / (rs + rr)
     vts = jnp.where(prr_sml > 0.0, vts * sr_ + (1.0 - sr_) * vtrk, vts * vts_boost)
-    vtsk = jnp.where(any_s, _inherit_from_above(s_on, vts), 0.0)
+    vtsk = jnp.where(any_s, fall_speed(s_on, vts, rs, qs1d), 0.0)
     ksed_s, ns_s = _ksed_nstep(vtsk, dz, dt, nz)
 
     any_g = jnp.any(L_qg, axis=-1, keepdims=True)
     g_on = rg > R1
     vtg = rhof * W.AV_G_OLD * cgg[5, ib] * ogg3 * ilamg ** W.BV_G_OLD
-    vtgk = jnp.where(any_g, _inherit_from_above(g_on, vtg), 0.0)
+    vtgk = jnp.where(any_g, fall_speed(g_on, vtg, rg, qg1d), 0.0)
     ksed_g, ns_g = _ksed_nstep(vtgk, dz, dt, nz)
 
     # ---------------- sedimentation --------------------------
