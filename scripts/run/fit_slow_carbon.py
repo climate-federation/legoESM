@@ -4,8 +4,10 @@
 Second stage after ``fit_land_carbon.py`` (leaf carbon).  Runs of the hourly model with the parameters of the
 first stage have written what wood and soil gained and lost in single years (tape ``annual``);
 :mod:`legoesm.land.carbon.slow_pools` takes the pools from 1700 to today with other turnover rates.  A small
-network as in the first stage turns position and plant type into two factors: one on the turnover of wood, one on
-that of slow and passive soil carbon.  Two stocks per place cannot tell more parameters apart.
+network as in the first stage turns position and plant type into three factors: on the turnover of wood, on that of
+slow and passive soil carbon, and on the share of litter that becomes soil carbon.  The soil's stock cannot tell the
+last two apart; the prior spreads the change over both, and the slowest turnover alone does not reach the stocks
+observed under grass and crops.
 
 Observed: live biomass of woody plants (Xu et al. 2021, mean of the years outside the held-out ones) and the carbon
 of the mineral soil down to 1 m (HWSD v2), both with equal weight.  The model's side of the first is its wood and,
@@ -69,21 +71,33 @@ def soil_factor_bounds():
     return max(low), min(high)
 
 
+def litter_factor_bounds():
+    """Factors on the share of litter that becomes soil carbon, for litter that lasts as long as by default.
+
+    The two loss rates add up to the default's; the hourly step's exponential form moves loss and share by less than 0.5 %.
+    """
+    spec, default = __param_spec__['CarbonConfig']['params'], CarbonConfig()
+    loss = default.decomp_rate + default.tor_litter
+    low = max(spec['decomp_rate']['bounds'][0], loss - spec['tor_litter']['bounds'][1])
+    high = min(spec['decomp_rate']['bounds'][1], loss - spec['tor_litter']['bounds'][0])
+    return low / default.decomp_rate, high / default.decomp_rate
+
+
 def factors(network, reference, predictors, tor_wood):
-    """(wood factor, soil factor), each (place, type); 1 for the untrained network and on bare ground (type 0)."""
+    """(wood, soil, litter) factors, each (place, type); 1 for the untrained network and on bare ground (type 0)."""
     def run(net):
         return jax.vmap(jax.vmap(lambda x: apply_dense_mlp(*net, x, activation=jax.nn.relu)))(predictors)
     delta = run(network) - run(reference)
     wood = bounded(tor_wood, *__param_spec__['CarbonConfig']['params']['tor_wood']['bounds'], delta[..., 0]) / tor_wood
-    soil = bounded(1., *soil_factor_bounds(), delta[..., 1])
+    soil, litter = (bounded(1., *b, delta[..., i]) for i, b in ((1, soil_factor_bounds()), (2, litter_factor_bounds())))
     plant = jnp.arange(tor_wood.shape[1]) > 0
-    return jnp.where(plant, wood, 1.), jnp.where(plant, soil, 1.)
+    return tuple(jnp.where(plant, f, 1.) for f in (wood, soil, litter))
 
 
-def stocks(wood, soil, history, config):
+def stocks(wood, soil, litter, history, config):
     """Biomass of woody plants and soil carbon [gC/m2] of the observed years."""
     by_year = lambda table: jnp.take_along_axis(table.T, history.kind, axis=0)
-    pools = slow_history(history.flows, history.position, history.wood_left, by_year(wood), by_year(soil), config)
+    pools = slow_history(history.flows, history.position, history.wood_left, by_year(wood), by_year(soil), by_year(litter), config)
     mean = lambda pool: history.observed_years @ pool
     return {'biomass': mean(pools.wood) + history.other_live, 'soil': mean(pools.active + pools.slow + pools.passive)}
 
@@ -99,17 +113,17 @@ def residuals(model, observed):
 
 
 def train(history, predictors, observed, area, config, *, seed, updates=UPDATES):
-    """((wood, soil) factors, misfit of every update).  ``observed`` is NaN at places that must not be used."""
-    network = reference = init_dense_mlp(predictors.shape[-1], 2, 32, 3, key=jax.random.PRNGKey(seed))
+    """(:func:`factors`, misfit of every update).  ``observed`` is NaN at places that must not be used."""
+    network = reference = init_dense_mlp(predictors.shape[-1], 3, 32, 3, key=jax.random.PRNGKey(seed))
     weight = {n: np.isfinite(o) * area / (np.isfinite(o) * area).sum() for n, o in observed.items()}
 
     @eqx.filter_jit
     def update(network, opt):
         def loss(net):
-            wood, soil = factors(net, reference, predictors, history.tor_wood)
-            r = residuals(stocks(wood, soil, history, config), observed)
+            now = factors(net, reference, predictors, history.tor_wood)
+            r = residuals(stocks(*now, history, config), observed)
             data = sum(jnp.sum(weight[n] * r[n] ** 2) for n in r)
-            return data + PRIOR_WEIGHT * sum(jnp.mean((jnp.log(f) / PRIOR_WIDTH) ** 2) for f in (wood, soil)), data
+            return data + PRIOR_WEIGHT * sum(jnp.mean((jnp.log(f) / PRIOR_WIDTH) ** 2) for f in now), data
         (_, data), gradient = eqx.filter_value_and_grad(loss, has_aux=True)(network)
         step, opt = adam.update(gradient, opt, network)
         return eqx.apply_updates(network, step), opt, data
@@ -155,14 +169,15 @@ def read_tapes(paths, names, places):
     return out
 
 
-def write_parameters(path, fitted, place_type, land, wood, soil):
+def write_parameters(path, fitted, place_type, land, wood, soil, litter):
     """The first stage's file with the new turnover rates added."""
     entries, default = {k: v for k, v in np.load(fitted).items()}, CarbonConfig()
     if not np.array_equal(entries['by_type_place'], land):
         raise ValueError(f'{fitted}: fitted at other places')
-    row = np.searchsorted(land, entries['place'])
+    row, to_soil = np.searchsorted(land, entries['place']), default.decomp_rate * litter
     for name, table in (('tor_wood', entries['by_type_tor_wood'] * wood), ('tor_som_slow', default.tor_som_slow * soil),
-                        ('tor_som_passive', default.tor_som_passive * soil)):
+                        ('tor_som_passive', default.tor_som_passive * soil), ('decomp_rate', to_soil),
+                        ('tor_litter', default.decomp_rate + default.tor_litter - to_soil)):
         entries |= {f'by_type_{name}': np.asarray(table), name: np.asarray(table)[row, place_type]}
     np.savez(path, **entries)
 
@@ -229,17 +244,16 @@ def main(argv=None):
     area, n_type = ex.area[land], ex.n_pft
     predictors = jnp.stack([leaf.static_predictors(ex.lat[land], ex.lon[land], jnp.full(len(land), k), n_type) for k in range(n_type)], axis=1)
     config = ex.model.carbon
-    (wood, soil_factor), log = train(history, predictors, {n: np.where(held, np.nan, o) for n, o in observed.items()}, area, config, seed=cfg['seed'])
+    fit, log = train(history, predictors, {n: np.where(held, np.nan, o) for n, o in observed.items()}, area, config, seed=cfg['seed'])
 
-    ones = jnp.ones_like(wood)
     result = {'misfit': [log[0], log[-1]]}
     model = {}
-    for name, f in (('before', (ones, ones)), ('after', (wood, soil_factor))):
+    for name, f in (('before', [jnp.ones_like(f) for f in fit]), ('after', fit)):
         model[name] = {k: np.asarray(v) for k, v in stocks(*f, history, config).items()}
         result[name] = {which: score(model[name], observed, area, places) for which, places in (('fitted places', ~held), ('held-out places', held))}
     a.out.mkdir(parents=True, exist_ok=True)
-    write_parameters(a.out / 'parameters.npz', a.fitted, ex.pft[fitted['place']], land, wood, soil_factor)
-    np.savez(a.out / 'stocks.npz', land=land, held=held, area=area, wood_factor=wood, soil_factor=soil_factor, misfit=log,
+    write_parameters(a.out / 'parameters.npz', a.fitted, ex.pft[fitted['place']], land, *fit)
+    np.savez(a.out / 'stocks.npz', land=land, held=held, area=area, misfit=log, **{f'{n}_factor': f for n, f in zip(('wood', 'soil', 'litter'), fit)},
              **{f'observed_{k}': v for k, v in observed.items()}, **{f'{w}_{k}': v for w, m in model.items() for k, v in m.items()})
     (a.out / 'result.json').write_text(json.dumps(result, indent=1) + '\n')
     print(json.dumps(result, indent=1))

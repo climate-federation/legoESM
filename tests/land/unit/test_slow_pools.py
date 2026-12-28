@@ -70,14 +70,15 @@ def test_years_in_between_are_interpolated_and_clearing_takes_wood():
     np.testing.assert_allclose(cleared_wood_to_soil(C), .3 / 1.3 * C.decomp_rate / (C.decomp_rate + C.tor_litter), rtol=1e-12)
     known = [slow_flows(tape(seed=s)) for s in (1, 2)]
     left = jnp.ones((3, 6)).at[1].set(.4).at[2].set(.7)
-    got = slow_history(jax.tree.map(lambda *a: jnp.stack(a), *known), jnp.array([0., .25, 1.]), left, .7, .8, C)
-    pools, hourly = (slow_equilibrium(known[0], *f, C) for f in ((.7, .8), (1., 1.)))
+    got = slow_history(jax.tree.map(lambda *a: jnp.stack(a), *known), jnp.array([0., .25, 1.]), left, .7, .8, 1.3, C)
+    more_litter = lambda flows, roots: flows._replace(litter_to_soil=1.3 * (flows.litter_to_soil + roots))
+    pools, hourly = slow_equilibrium(more_litter(known[0], 0.), .7, .8, C), slow_equilibrium(known[0], 1., 1., C)
     for y, now in enumerate((known[0], jax.tree.map(lambda a, b: .75 * a + .25 * b, *known), known[1])):
         # Both lose the same share of their wood; the soil gets the coarse roots of what this model had beyond the hourly run.
         roots = cleared_wood_to_soil(C) * (1. - left[y]) * (pools.wood - hourly.wood)
         assert y == 0 or np.any(roots > 5.)
         hourly = slow_year(hourly._replace(wood=left[y] * hourly.wood), now, 1., 1., C)[0]
-        pools, mean = slow_year(pools._replace(wood=left[y] * pools.wood), now._replace(litter_to_soil=now.litter_to_soil + roots), .7, .8, C)
+        pools, mean = slow_year(pools._replace(wood=left[y] * pools.wood), more_litter(now, roots), .7, .8, C)
         for g, w in zip(got, mean):
             np.testing.assert_allclose(g[y], w, rtol=1e-12)
 
@@ -85,9 +86,9 @@ def test_years_in_between_are_interpolated_and_clearing_takes_wood():
 def test_gradient():
     flows = jax.tree.map(lambda *a: jnp.stack(a), *(slow_flows(tape(seed=s)) for s in (1, 2)))
     def stock(f):
-        end = slow_history(flows, jnp.array([0., .5, 1.]), jnp.full((3, 6), .9), jnp.exp(f[0]), jnp.exp(f[1]), C)
+        end = slow_history(flows, jnp.array([0., .5, 1.]), jnp.full((3, 6), .9), *jnp.exp(f), C)
         return jnp.sum(jnp.log1p(end.wood[-1])) + jnp.sum(jnp.log(end.active[-1] + end.slow[-1] + end.passive[-1]))
-    check_grads(stock, (jnp.array([.3 * np.ones(6), -.2 * np.ones(6)]),), order=1, modes=["rev"], rtol=1e-6)
+    check_grads(stock, (jnp.array([.3 * np.ones(6), -.2 * np.ones(6), .1 * np.ones(6)]),), order=1, modes=["rev"], rtol=1e-6)
 
 
 def test_roots_that_were_never_there_are_taken_from_the_litter_of_several_years():
@@ -99,7 +100,7 @@ def test_roots_that_were_never_there_are_taken_from_the_litter_of_several_years(
     missing = cleared_wood_to_soil(c) * (slow_equilibrium(flows, 1., 1., c).wood - slow_equilibrium(flows, 5., 1., c).wood)
     flows = flows._replace(litter_to_soil=missing / 3.)
     n = 60
-    history = lambda n: slow_history(jax.tree.map(lambda f: f[None], flows), jnp.zeros(n), jnp.ones((n, 6)).at[0].set(0.), 5., 1., c)
+    history = lambda n: slow_history(jax.tree.map(lambda f: f[None], flows), jnp.zeros(n), jnp.ones((n, 6)).at[0].set(0.), 5., 1., 1., c)
     assert np.all(missing > 1.)
     # First year: no litter for the soil, and two years' worth still to be taken.
     start = slow_equilibrium(flows, 5., 1., c)
@@ -137,9 +138,11 @@ def test_changed_turnover_matches_the_hourly_model():
     start = CarbonState(full(20.), full(60.), full(200.), jnp.asarray(6000. * woody), full(80.), full(300.), full(3e3), full(6e3))
     start, _ = years(default, start, 6)
     _, known = years(default, start, 150)
-    changed = default._replace(tor_wood=2. * default.tor_wood, tor_som_slow=.6 * default.tor_som_slow, tor_som_passive=.6 * default.tor_som_passive)
+    changed = default._replace(tor_wood=2. * default.tor_wood, tor_som_slow=.6 * default.tor_som_slow, tor_som_passive=.6 * default.tor_som_passive,
+                               decomp_rate=1.5 * default.decomp_rate, tor_litter=default.tor_litter - .5 * default.decomp_rate)     # litter lasts as long
     _, want = years(changed, start, 150)
     flows = slow_flows(known)
+    flows = flows._replace(litter_to_soil=1.5 * flows.litter_to_soil)
     end = SlowPools(start.C_wood, start.C_som_active, start.C_som_slow, start.C_som_passive)
     # Half the wood respires less and so grows 4 % more in the forest, which the yearly model leaves out;
     # active and slow soil get the litter of that wood.

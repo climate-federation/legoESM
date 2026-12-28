@@ -50,15 +50,17 @@ def world(n=60, years=40):
 
 def test_true_factors_are_found_and_hold_at_places_left_out():
     history, predictors, kind = world()
-    truth = jnp.ones(17).at[TYPES].set([2., .7, 1.4]), jnp.ones(17).at[TYPES].set([.6, 1.5, .9])
+    truth = jnp.ones(17).at[TYPES].set([2., .7, 1.4]), jnp.ones(17).at[TYPES].set([.6, 1.5, .5]), jnp.ones(17).at[TYPES].set([1., .8, 2.])
     table = [jnp.tile(t, (len(kind), 1)) for t in truth]
     observed = {k: np.asarray(v) for k, v in S.stocks(*table, history, CarbonConfig()).items()}
     out = np.arange(len(kind)) % 10 == 3
     area = np.ones(len(kind))
-    (wood, soil), log = S.train(history, predictors, {k: np.where(out, np.nan, v) for k, v in observed.items()}, area, CarbonConfig(), seed=1, updates=800)
+    fit, log = S.train(history, predictors, {k: np.where(out, np.nan, v) for k, v in observed.items()}, area, CarbonConfig(), seed=1, updates=800)
     assert log[-1] < .02 * log[0]
-    np.testing.assert_allclose(wood[:, 0], 1.)
-    before, after = (S.score(S.stocks(*f, history, CarbonConfig()), observed, area, out) for f in ((jnp.ones_like(wood),) * 2, (wood, soil)))
+    assert len(fit) == 3
+    for f in fit:
+        np.testing.assert_allclose(f[:, 0], 1.)
+    before, after = (S.score(S.stocks(*f, history, CarbonConfig()), observed, area, out) for f in ((jnp.ones_like(fit[0]),) * 3, fit))
     for name in S.ERRORS:
         assert after[name]['places'] == out.sum()
         assert after[name]['log_rmse'] < .06 < .25 < before[name]['log_rmse'], (name, before, after)
@@ -69,7 +71,7 @@ def test_every_year_uses_the_factors_of_its_plant_type():
     one = np.ones((18, 17))
     grass = one.copy()
     grass[:, 14] = 3.
-    before, after = (S.stocks(f, one, history, CarbonConfig())['biomass'] - 800. for f in (one, grass))
+    before, after = (S.stocks(f, one, one, history, CarbonConfig())['biomass'] - 800. for f in (one, grass))
     always, cut = kind == 14, np.arange(18) % 9 == 0
     assert not np.any(always & cut)
     np.testing.assert_allclose(after[~always & ~cut], before[~always & ~cut], rtol=1e-12)
@@ -80,16 +82,26 @@ def test_every_year_uses_the_factors_of_its_plant_type():
 
 def test_factors_start_at_one_and_stay_inside_the_declared_bounds():
     history, predictors, _ = world(n=9)
-    net = S.init_dense_mlp(predictors.shape[-1], 2, 32, 3, key=jax.random.PRNGKey(0))
-    for f in S.factors(net, net, predictors, history.tor_wood):
+    net = S.init_dense_mlp(predictors.shape[-1], 3, 32, 3, key=jax.random.PRNGKey(0))
+    unit = S.factors(net, net, predictors, history.tor_wood)
+    assert len(unit) == 3
+    for f in unit:
         np.testing.assert_allclose(f, 1., rtol=1e-12)
+    # One output of the network, one factor.
+    head = net[1]
+    for i in range(3):
+        moved = net[0], S.eqx.tree_at(lambda l: l.bias, head, head.bias.at[i].add(.5))
+        now = S.factors(moved, net, predictors, history.tor_wood)
+        assert [bool(np.any(np.abs(f - 1.) > 1e-3)) for f in now] == [j == i for j in range(3)]
     far = jax.tree.map(lambda a: 40. * a if hasattr(a, 'shape') else a, net)
-    wood, soil = S.factors(far, net, predictors, history.tor_wood)
+    wood, soil, litter = S.factors(far, net, predictors, history.tor_wood)
     default, spec = CarbonConfig(), S.__param_spec__['CarbonConfig']['params']
-    for name, value in (('tor_wood', wood * default.tor_wood), ('tor_som_slow', soil * default.tor_som_slow), ('tor_som_passive', soil * default.tor_som_passive)):
+    to_soil = litter * default.decomp_rate
+    for name, value in (('tor_wood', wood * default.tor_wood), ('tor_som_slow', soil * default.tor_som_slow), ('tor_som_passive', soil * default.tor_som_passive),
+                        ('decomp_rate', to_soil), ('tor_litter', default.decomp_rate + default.tor_litter - to_soil)):
         low, high = spec[name]['bounds']
         assert np.all((low * (1 - 1e-12) <= value) & (value <= high * (1 + 1e-12))), name
-    assert np.all(np.abs(wood[:, 1:] - 1.) > .1) and np.all(np.abs(soil[:, 1:] - 1.) > .1), 'pushed to the bounds'
+    assert all(np.all(np.abs(f[:, 1:] - 1.) > .1) for f in (wood, soil, litter)), 'pushed to the bounds'
 
 
 def test_unobserved_places_have_no_say_and_a_floor_limits_small_stocks():
@@ -127,16 +139,19 @@ def test_new_rates_join_the_parameters_of_the_first_stage(tmp_path):
                  tor_wood=table[[1, 2], kind], by_type_tor_wood=table, LCMA=np.full(2, 60.), by_type_LCMA=np.full((3, 17), 60.))
     np.savez(tmp_path / 'first.npz', **first)
     wood, soil = np.full((3, 17), 1.5), np.linspace(.6, 1.4, 51).reshape(3, 17)
-    S.write_parameters(tmp_path / 'second.npz', tmp_path / 'first.npz', kind, land, wood, soil)
+    litter = 1.6 - .4 * soil
+    S.write_parameters(tmp_path / 'second.npz', tmp_path / 'first.npz', kind, land, wood, soil, litter)
     got, _ = with_fitted_parameters(default, tmp_path / 'second.npz', lat, lon)
     np.testing.assert_allclose(got.tor_wood, [default.tor_wood, default.tor_wood, 1.5 * table[1, 4], 1.5 * table[2, 2]])
     np.testing.assert_allclose(got.tor_som_slow[2:], default.tor_som_slow * soil[[1, 2], kind])
     np.testing.assert_allclose(got.LCMA[2:], 60.)
+    np.testing.assert_allclose(got.decomp_rate[2:], default.decomp_rate * litter[[1, 2], kind])
+    np.testing.assert_allclose(got.decomp_rate + got.tor_litter, default.decomp_rate + default.tor_litter)
     changed = np.array([[0, 0, 4, 2], [14, 0, 13, 2]])
     got, _ = with_fitted_parameters(default, tmp_path / 'second.npz', lat, lon, main_type=changed)
     np.testing.assert_allclose(got.tor_som_passive[1], default.tor_som_passive * np.array([soil[0, 14], 1., soil[1, 13], soil[2, 2]]))
     with pytest.raises(ValueError, match='other places'):
-        S.write_parameters(tmp_path / 'x.npz', tmp_path / 'first.npz', kind, land + 1, wood, soil)
+        S.write_parameters(tmp_path / 'x.npz', tmp_path / 'first.npz', kind, land + 1, wood, soil, litter)
     (tmp_path / 'parameters.npz').touch()
     needed = [x for name in ('config', 'run-config', 'fitted', 'start', 'years', 'soil') for x in (f'--{name}', 'x')]
     with pytest.raises(FileExistsError):
