@@ -28,6 +28,8 @@ from legoesm.grids.gaussian import (
 from legoesm.ml.spectral_conv import SpectralConv
 
 
+SPECTRAL_WEIGHTS = ("per_coefficient", "per_degree", "per_degree_complex")
+
 class SFNOBlock(eqx.Module):
     """Single SFNO processor block.
 
@@ -63,9 +65,14 @@ class SFNOBlock(eqx.Module):
         embed_dim: int,
         mlp_expansion: int = 4,
         dropout: float = 0.0,
+        spectral_weights: str = "per_coefficient",
         *,
         key: jax.Array,
     ):
+        if spectral_weights not in SPECTRAL_WEIGHTS:
+            raise ValueError(
+                f"spectral_weights={spectral_weights!r} not in {SPECTRAL_WEIGHTS}"
+            )
         self.embed_dim = embed_dim
         self.dropout_p = float(dropout)
         k1, k2, k3 = jax.random.split(key, 3)
@@ -75,6 +82,10 @@ class SFNOBlock(eqx.Module):
             in_channels=embed_dim,
             out_channels=embed_dim,
             key=k1,
+            n_degrees=(
+                None if spectral_weights == "per_coefficient" else int(grid.ls.max()) + 1
+            ),
+            complex_degrees=spectral_weights == "per_degree_complex",
         )
 
         self.ln = eqx.nn.LayerNorm(embed_dim)
@@ -114,12 +125,14 @@ class SFNOBlock(eqx.Module):
 
         # 2. SH analysis: grid → spectral
         # sh_analysis_3d expects (n_lat, n_lon, nlev) and returns (n_sh, nlev)
-        # Cast to float64 for SHT accuracy (matching existing spectral model pattern)
-        x_f64 = x.astype(jnp.float64)
+        # The transforms run in the grid's precision: float64 by default; a
+        # grid built with ``run_dtype=jnp.float32`` runs them (and the
+        # spectral weights, cast at the call) in single precision.
+        x_f64 = x.astype(grid.Pnm.dtype)
         coeffs = sh_analysis_3d(grid, x_f64)  # (n_sh, embed_dim) complex128
 
         # 3. Learned spectral convolution
-        coeffs = self.spectral_conv(coeffs)    # (n_sh, embed_dim) complex128
+        coeffs = self.spectral_conv(coeffs, grid.ls, grid.ms)    # (n_sh, embed_dim) complex128
 
         # 4. SH synthesis: spectral → grid
         x = sh_synthesis_3d(grid, coeffs)      # (n_lat, n_lon, embed_dim) float64

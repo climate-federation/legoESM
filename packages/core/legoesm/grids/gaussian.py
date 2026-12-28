@@ -135,26 +135,23 @@ def _legendre_contract(
     """``jnp.einsum(spec, mat_real, field)`` with an optional bf16 compute path.
 
     ``mat_real`` is a REAL Legendre matrix; ``field`` may be real or complex.
-    When ``compute_bf16`` is False this is byte-for-byte the default einsum (so
-    the non-bf16 GEMM path stays bit-identical to the legacy reduction). When
-    True, operands are cast to bfloat16 and accumulated in float32 (the
-    ``preferred_element_type``); a complex ``field`` is contracted as two real
-    matmuls (W·(a+ib) = W·a + i·W·b, the Legendre matrix being real) so bf16
-    never has to represent a complex value. The result is upcast back to the
-    field's dtype."""
-    if not compute_bf16:
-        # "highest": GPUs from Ampere on compute plain fp32 products in TF32
-        # (10-bit mantissa), 1e-3 of every coefficient
-        return jnp.einsum(spec, mat_real, field, precision="highest")
-    m16 = mat_real.astype(jnp.bfloat16)
-    if jnp.iscomplexobj(field):
-        re = jnp.einsum(spec, m16, field.real.astype(jnp.bfloat16),
-                        preferred_element_type=jnp.float32)
-        im = jnp.einsum(spec, m16, field.imag.astype(jnp.bfloat16),
-                        preferred_element_type=jnp.float32)
-        return (re + 1j * im).astype(field.dtype)
-    return jnp.einsum(spec, m16, field.astype(jnp.bfloat16),
-                      preferred_element_type=jnp.float32).astype(field.dtype)
+    A complex ``field`` is contracted as two real matmuls (W·(a+ib) = W·a +
+    i·W·b): einsum on the pair would first make the matrix complex, which
+    doubles the operations and the matrix in memory. With ``compute_bf16``,
+    operands are cast to bfloat16 and accumulated in float32 (the
+    ``preferred_element_type``), and the result is upcast back to the field's
+    dtype."""
+    def product(x):
+        if not compute_bf16:
+            # "highest": GPUs from Ampere on compute plain fp32 products in TF32
+            # (10-bit mantissa), 1e-3 of every coefficient
+            return jnp.einsum(spec, mat_real, x, precision="highest")
+        return jnp.einsum(spec, mat_real.astype(jnp.bfloat16), x.astype(jnp.bfloat16),
+                          preferred_element_type=jnp.float32)
+
+    out = (jax.lax.complex(product(field.real), product(field.imag))
+           if jnp.iscomplexobj(field) else product(field))
+    return out.astype(field.dtype) if compute_bf16 else out
 
 
 def _in_parts(move, x: jax.Array) -> jax.Array:
