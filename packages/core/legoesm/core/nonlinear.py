@@ -7,11 +7,18 @@ from typing import NamedTuple
 
 import jax
 from jax.ad_checkpoint import checkpoint_name
+from jax.flatten_util import ravel_pytree
 import jax.numpy as jnp
 
-# Name of every solution returned here.  jax.checkpoint with the policy
-# save_only_these_names(ROOT) keeps the solutions; without it the reverse pass solves again.
+# Name of every solution returned here.  jax.checkpoint with a policy that saves or offloads
+# this name keeps the solutions; without it the reverse pass solves again.
 ROOT = "implicit_root"
+
+
+def _named(solution):
+    """The solution under the name ROOT, as ONE array: jax 0.10 cannot offload a named part nobody uses."""
+    flat, unravel = ravel_pytree(solution)
+    return unravel(checkpoint_name(flat, ROOT))
 
 
 class NewtonCarry(NamedTuple):
@@ -359,8 +366,7 @@ def make_implicit_newton_solver(
         return _forward_with_work(x0, parameters)[0]
 
     def solve_fwd(x0, parameters):
-        result, x_final_work = jax.tree.map(
-            lambda a: checkpoint_name(a, ROOT), _forward_with_work(x0, parameters))
+        result, x_final_work = _named(_forward_with_work(x0, parameters))
         return result, (x_final_work, parameters, result[2])
 
     def solve_bwd(saved, cotangents):
@@ -417,7 +423,7 @@ def make_implicit_newton_solver(
             # also makes higher derivatives use the IFT, rather than trying to
             # reverse-differentiate the dynamic gather/while schedule. The
             # saved value is exactly finish()'s x_cert, including mixed dtype.
-            result = jax.tree.map(lambda a: checkpoint_name(a, ROOT), compact(x, p))
+            result = jax.vmap(_named)(compact(x, p))
             res_dtype = jax.eval_shape(jax.vmap(residual_fn), x, p).dtype
             work_dtype = jnp.result_type(x.dtype, res_dtype)
             x_work = result[0].astype(work_dtype)

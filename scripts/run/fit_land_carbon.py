@@ -131,10 +131,11 @@ def spread(values, is_first, series):
 
 # --- one year of the land model --------------------------------------------------------------
 
-# The way back runs each day again from its stored start, and then each hour of it with the canopy
-# solutions of that day's run. Keeping the solutions of a whole year (six per hour, 57 GB for
-# 21,000 place-years) would save one more solve but does not fit on the card beside the weather.
-keep_solutions = functools.partial(jax.checkpoint, policy=jax.checkpoint_policies.save_only_these_names(ROOT))
+# The way back runs every hour again from the stored start of its day, with the canopy solutions of
+# the way there. A year of them (six per hour, about 60 GB for 21,000 place-years) does not fit on the
+# card beside the weather: they wait in main memory.
+replay = functools.partial(jax.checkpoint, policy=jax.checkpoint_policies.save_and_offload_only_these_names(
+    names_which_can_be_saved=[], names_which_can_be_offloaded=[ROOT], offload_src='device', offload_dst='pinned_host'))
 
 
 class Batch(NamedTuple):
@@ -169,7 +170,7 @@ def forward_year(values, batch, start):
     carbon = carbon._replace(**{n: getattr(carbon, n) * jnp.exp(v) for n, v in values['initial'].items()})
     n = len(batch.lat)
 
-    @keep_solutions
+    @replay
     def step(carry, xs):
         state, carbon, monthly, hours = carry
         forcing, k, month = xs
@@ -188,7 +189,7 @@ def forward_year(values, batch, start):
         hours = {name: hours[name] + v for name, v in dict(failed=failed, unsolved=unsolved, undone=undone).items()}
         return (new, carbon_new, monthly, hours), None
 
-    @jax.checkpoint
+    @replay
     def block(carry, xs):
         return jax.lax.scan(step, carry, xs)
 

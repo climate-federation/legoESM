@@ -331,7 +331,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     np.testing.assert_allclose(shares['failed'], [0., .25, 0.])
 
 
-def test_the_way_back_stores_one_state_per_day_and_solves_twice(monkeypatch):
+def test_the_way_back_solves_nothing_again(monkeypatch):
     """Three days of four hours at five places; sin stands for the canopy solve."""
     days, hours, n = 3, 4, 5
     def step(state, forcing, model, *a, carbon_state, **kw):
@@ -354,9 +354,11 @@ def test_the_way_back_stores_one_state_per_day_and_solves_twice(monkeypatch):
     start = State(jnp.ones((n, 1)), jnp.zeros((n, 6))), init_carbon_state((n,), carbon)
     slope = jax.make_jaxpr(jax.grad(lambda v: T.misfit(v, batch, start, jnp.ones((12, n)), jnp.ones(n))[0]))(values)
     there = next(e for e in slope.eqns if e.primitive.name == 'scan')
-    stored = [v.aval.shape for v in there.outvars[there.params['num_carry']:]]
-    assert stored and all(s[:2] == (days, n) for s in stored), 'only states at the start of a day'
-    assert str(slope).count('= sin ') == 2, 'on the way there and when the day runs again, not for each hour'
+    stored = [v.aval for v in there.outvars[there.params['num_carry']:]]
+    card = [a.shape for a in stored if '<host>' not in str(a)]
+    assert card and all(s[:2] == (days, n) for s in card), 'on the card only the states at the start of a day'
+    assert [a.shape for a in stored if '<host>' in str(a)] == [(days, hours, n)], 'every solution in main memory'
+    assert str(slope).count('= sin ') == 1, 'solved on the way there only'
 
 
 def test_bad_places_names_only_the_place_with_a_nonfinite_entry():
