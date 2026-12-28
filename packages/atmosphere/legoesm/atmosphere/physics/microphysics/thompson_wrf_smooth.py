@@ -212,8 +212,8 @@ class ThompsonSmoothing(NamedTuple):
     number_rel_width: float = 0.1
     #: Cloud and rain content above which the freezing tables act, in ln(content) [-].
     content_ln_width: float = 0.5
-    #: Condensed water over saturation vapour at which activation is complete [-].
-    activation_onset_width: float = 1.0e-3
+    #: Condensed water of the step over saturation vapour at which activation is complete [-].
+    activation_onset_width: float = 1.0e-5
     #: Water subsaturation at which the loss of the smallest droplets is complete [-].
     evaporation_onset_width: float = 1.0e-4
     #: Share of the cloud water left below which the last droplets evaporate [-].

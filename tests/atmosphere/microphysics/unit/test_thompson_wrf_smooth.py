@@ -136,7 +136,8 @@ CROSSINGS = {
                                                       interpolate_temperature=True) / 1e6,
     "dust floor": lambda s: WA.ice_demott(-20.0, 0.0, 0.0, 0.0, 1.29226, 5.0e5 * (1 + s),
                                           floor_width=0.1) / 1e2,
-    "activation": lambda s: SM.onset(None, 5.0e-4 + 1e-2 * s, DEF.activation_onset_width),
+    "activation": lambda s: SM.onset(None, DEF.activation_onset_width * (0.5 + 10.0 * s),
+                                     DEF.activation_onset_width),
     "first droplets lost": lambda s: SM.onset(None, 4e-5 + 1e-3 * s, DEF.evaporation_onset_width),
     "last droplets": lambda s: SM.onset(None, 0.02 + s, DEF.evaporation_end_width),
     "droplet deficit": lambda s: SM.shortfall(1.0, 0.95 * (1 + s), DEF.number_rel_width),
@@ -315,6 +316,23 @@ def test_past_the_end_of_the_graupel_tables():
     left = np.asarray(sum(getattr(o, v) - a[v] for v in WATER))
     print("qg", np.asarray(o.qg)[0, 0], "qr", np.asarray(o.qr)[0, 0], "water made", left[0, 0])
     assert np.abs(left).max() < 1e-11
+
+
+def test_a_slowly_condensing_cloud_keeps_its_droplets():
+    """A saturated cloud in which little condenses per step: WRF activates droplets as soon
+    as anything condenses.  60 steps of 20 s; with ``activation_onset_width = 1e-3`` the
+    cloud kept 43 % of WRF's water and 22 % of its droplets."""
+    a, _, opt = GEN.inputs(FX, "dt60")
+    j = [str(n) for n in FX["dt60_names"]].index("evaporating_cloud")
+    a = {v: x[j:j + 1] for v, x in a.items()}
+    mass = thompson_air_density(a["T"], a["p"], a["qv"]) * a["dz"]
+
+    def left(sm):
+        state, _ = GEN.sequence(a, 0.0, 20.0, opt, 60, 60, smoothing=sm)
+        return [float(jnp.sum(state[v][0] * mass)) for v in ("qc", "nc")]
+    wrf, mine = left(HARD), left(DEF)
+    print("cloud water [kg/m2] and droplets [1/m2]: hard", wrf, "smooth", mine)
+    np.testing.assert_allclose(mine, wrf, rtol=0.05)
 
 
 def test_a_limit_cuts_the_drop_number_with_the_mass():
