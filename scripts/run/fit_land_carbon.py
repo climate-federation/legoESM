@@ -1,12 +1,25 @@
-"""Fit the land model's leaf-carbon parameters to satellite leaf area by gradient descent.
+"""Fit the land model's plant-carbon parameters to satellite leaf area and biomass by gradient descent.
 
 A small network maps static predictors of a place (position, plant type) to its carbon
 parameters and to its live carbon pools on the first day. One update runs several years side by
-side for ALL training places, takes the gradient of the monthly leaf-area misfit through every
-hour, and moves the network by one Adam step. Each of these series then hands its end state on:
-its next update continues with the following year, so the fit works on states its own parameters
-made, and no separate replay is needed. Gradients do not cross a year boundary. The score is the
-free-running 2001-2023 run (``--evaluate``), never the training misfit.
+side for ALL training places, takes the gradient of the misfit through every hour, and moves the
+network by one Adam step. Monthly leaf area and biomass, each over its variance, have equal weight.
+Wood takes decades to follow its growth, so not the wood pool but the growth of a year is compared
+with the observed biomass: with the wood that this growth would hold at the model's default lifetime
+of wood, 27 years (tropical plots: median 50 for stems alone, Galbraith et al. 2013, Plant Ecol.
+Divers. 6, 139; shorter with branches and coarse roots). Growth has to be right here, because it
+shares its carbon with leaves and roots; the lifetime is refined later (``fit_slow_carbon.py``) with
+the same map, which fixes growth times lifetime, not each. What supports this split: per area of
+trees the target asks for 508 gC/m2/yr at ten Amazonian plots that measure 432 (260 to 580; stems,
+branches and coarse roots, Aragao et al. 2009, Biogeosciences 6, 2759, Table 3), while the default
+parameters grow 1,113. Compare the fitted growth with such plots before the lifetime is refined. The
+wood pools start at the observed biomass, so that they respire what they should. Leaves and fine
+roots, some 5 to 10 % of the observed biomass, count as wood.
+
+Each series then hands its end state on: its next update continues with the following year, so the
+fit works on states its own parameters made, and no separate replay is needed. Gradients do not
+cross a year boundary. The score is the free-running 2001-2023 run (``--evaluate``), never the
+training misfit.
 
 The batch is this large because the land step costs nearly the same for 4,096 as for 16,384 places
 (0.47 against 0.54 s per model hour with its gradient on an A100, measured 2026-12-25).
@@ -131,6 +144,17 @@ def spread(values, is_first, series):
 
 # --- one year of the land model --------------------------------------------------------------
 
+def wood_at_rest(before, after, tor_wood, days):
+    """Wood [gC/m2] of a place that always grew as in these ``days`` and lost wood at the default rate.
+
+    The growth is that of :math:`dW/dt = growth - k W`; it is net of the respiration that wood paid.
+    """
+    rate = lambda tor: -jnp.log1p(-tor)                  # the land step takes 1 - (1 - tor)^days
+    k = rate(tor_wood)
+    growth = k * (after - before * jnp.exp(-k * days)) / -jnp.expm1(-k * days)
+    return growth / rate(CarbonConfig().tor_wood)
+
+
 # The way back runs every hour again from the stored start of its day, with the canopy solutions of the
 # way there. A year of them (six per hour, 57 GB for 21,000 place-years) does not fit on the card beside
 # the weather: only the first ``kept_blocks`` days keep theirs, each other day is solved a second time.
@@ -161,14 +185,14 @@ def bad_places(tree, n):
 
 
 def forward_year(values, batch, start):
-    """Monthly LAI, GPP and latent heat, per-place shares of failed hours, and the end state.
+    """Monthly LAI, GPP and latent heat and the year's :func:`wood_at_rest`, per-place shares of failed hours, and the end state.
 
     An unsolved hour books no carbon uptake, exactly as the land step does.
     """
     model = batch.model._replace(carbon=batch.model.carbon._replace(**values['parameters']))
     state, carbon = start
     carbon = carbon._replace(**{n: getattr(carbon, n) * jnp.exp(v) for n, v in values['initial'].items()})
-    n = len(batch.lat)
+    n, wood_before = len(batch.lat), carbon.C_wood
 
     @keep_solutions
     def step(carry, xs):
@@ -202,15 +226,19 @@ def forward_year(values, batch, start):
             carry, _ = jax.lax.scan(remember(block), carry, blocks)
     state, carbon, monthly, hours = carry
     monthly = {k: v / batch.steps_in_month[:, None] for k, v in monthly.items()}
+    monthly['biomass'] = wood_at_rest(wood_before, carbon.C_wood, model.carbon.tor_wood,
+                                      (steps - hours['unsolved']) * batch.dt / SECONDS_PER_DAY)[None]     # unsolved hours leave the pools alone
     return monthly, {k: v / steps for k, v in hours.items()}, (state, carbon)
 
 
 def misfit(values, batch, start, observed, weight):
-    """Weighted squared leaf-area error. Place-years are independent, so each keeps its own gradient."""
+    """Weighted squared error of every observed stream. Place-years are independent, so each keeps its own gradient."""
     monthly, shares, end = forward_year(values, batch, start)
-    seen = jnp.isfinite(observed)
-    each = weight * jnp.sum(jnp.where(seen, monthly['LAI'] - jnp.where(seen, observed, 0.), 0.) ** 2, axis=0)
-    return jnp.sum(each), (each, monthly, shares, end)
+    def error(name):
+        seen = jnp.isfinite(observed[name])
+        return weight[name] * jnp.sum(jnp.where(seen, monthly[name] - jnp.where(seen, observed[name], 0.), 0.) ** 2, axis=0)
+    each = {name: error(name) for name in observed}
+    return sum(jnp.sum(e) for e in each.values()), (each, monthly, shares, end)
 
 
 run_year = eqx.filter_jit(forward_year)
@@ -244,6 +272,33 @@ def load_leaf_area(cfg, ex, years):
     return {y: np.stack([np.asarray(month(f'{y}-{m:02d}')['LAI'].value) for m in range(1, 13)]) for y in years}
 
 
+def load_biomass(cfg, ex):
+    """Observed biomass of trees and shrubs [gC/m2] at every place, mean of the training years; NaN where one is missing."""
+    month = driver_months(cfg, ex)
+    return np.mean([np.asarray(month(f'{y}-07')['biomass'].value) for y in range(cfg['first_year'], cfg['held_out_from'])], axis=0)
+
+
+def load_observed(cfg, ex, years, places):
+    """{stream: (year, month or 1, place)}."""
+    leaf_area = load_leaf_area(cfg, ex, years)
+    return dict(LAI=np.stack([leaf_area[y][:, places] for y in years]),
+                biomass=np.tile(load_biomass(cfg, ex)[places], (len(years), 1, 1)))
+
+
+def start_from_biomass(start, biomass, woody):
+    """January state whose wood is the observed biomass, where there is one and trees or shrubs grow."""
+    state, carbon = start
+    return state, carbon._replace(C_wood=np.where(np.isfinite(biomass) & (np.asarray(woody) > 0), biomass, carbon.C_wood))
+
+
+def stream_weight(observed, area, series):
+    """(year, place): makes the area-weighted squared error of a stream, averaged over ``series`` years, a share of its variance."""
+    seen = np.isfinite(observed) * area
+    mean = np.nansum(observed * seen) / seen.sum()
+    variance = np.nansum((observed - mean) ** 2 * seen) / seen.sum()
+    return area / (seen.sum((1, 2))[:, None] * variance * series)
+
+
 class Experiment:
     """The LMIP land set-up, its forcing and its January-1 states, on the host."""
 
@@ -267,6 +322,7 @@ class Experiment:
             raise ValueError('one batch mixes years, so the land cover must not change with the year')
         self.pft, self.n_pft = dominant_pft_index(self.gsd), self.gsd.pft_frac.shape[-1]
         self.land = np.asarray(self.gsd.f_land)[0] > lmip.land_frac_min
+        self.woody = np.broadcast_to(np.asarray(self.model.carbon.woody, float), (self.n,))
         self.vegetated = self.land & (np.asarray(self.canopy.lut_isveg)[self.pft] > 0)
         self.area = np.where(self.land, np.asarray(self.gsd.cell_area) * np.asarray(self.gsd.f_land)[0], 0.)
         self.co2 = load_annual_co2(self.args.co2_file, range(cfg['first_year'], cfg['last_year'] + 1))
@@ -401,16 +457,11 @@ def train(cfg, out, stop_at=np.inf):
     years = range(cfg['first_year'], cfg['held_out_from'])
     places = training_places(cfg, ex)
     n, series = len(places), cfg['series']
-    leaf_area = load_leaf_area(cfg, ex, years)
-    observed = np.stack([leaf_area[y][:, places] for y in years])          # (year, month, place)
-    area = ex.area[places]
-    seen = np.isfinite(observed) * area
-    mean = np.nansum(observed * seen) / seen.sum()
-    variance = np.nansum((observed - mean) ** 2 * seen) / seen.sum()
-    weight = area / (seen.sum((1, 2))[:, None] * variance * series)        # (year, place)
+    observed = load_observed(cfg, ex, years, places)
+    weight = {name: stream_weight(o, ex.area[places], series) for name, o in observed.items()}
 
     january = [ex.january(y, places) for y in years]
-    starts, frozen_fraction = [start for start, _ in january], january[0][1]
+    starts, frozen_fraction = [start_from_biomass(start, observed['biomass'][0, 0], ex.woody[places]) for start, _ in january], january[0][1]
     forcing = [ex.forcing(y, places) for y in years]
     predictors = static_predictors(ex.lat[places], ex.lon[places], jnp.asarray(ex.pft[places]), ex.n_pft)
     network = reference = init_network(predictors.shape[1], key=jax.random.PRNGKey(cfg['seed']))
@@ -437,10 +488,10 @@ def train(cfg, out, stop_at=np.inf):
         (_, (each, _, shares, end)), g = misfit_gradient(
             values, ex.batch([forcing[y] for y in ys], places, frozen_fraction),
             jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys)),
-            np.concatenate([observed[y] for y in ys], axis=1), np.concatenate([weight[y] for y in ys]))
+            *({name: np.concatenate([a[y] for y in ys], axis=-1) for name, a in d.items()} for d in (observed, weight)))
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
         bad = broken(shares)
-        bad |= ~np.all(np.isfinite(np.stack([each, *jax.tree.leaves(g)])), axis=0)
+        bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((each, g)))), axis=0)
         left_out = [(years[ys[k // n]], int(places[k % n])) for k in np.flatnonzero(bad)]
         unsolved = float(shares['unsolved'][~bad].mean()) if not bad.all() else 1.
         if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
@@ -453,8 +504,9 @@ def train(cfg, out, stop_at=np.inf):
         step, opt = adam.update(gradient, opt, network)
         network = eqx.apply_updates(network, step)
         hand_on(starts, ys, end, bad.reshape(series, n))
-        by_year = each.reshape(series, n).sum(1) * series
-        line = dict(update=update, misfit=float(each.sum()), misfit_by_year={years[y]: float(v) for y, v in zip(ys, by_year)},
+        by_stream = {name: float(e.sum()) for name, e in each.items()}
+        by_year = sum(each.values()).reshape(series, n).sum(1) * series
+        line = dict(update=update, misfit=sum(by_stream.values()), misfit_by_stream=by_stream, misfit_by_year={years[y]: float(v) for y, v in zip(ys, by_year)},
                     prior=float(p), gradient_norm=float(optax.global_norm(gradient)), unsolved=unsolved,
                     undone=float(shares['undone'].mean()), left_out=left_out, seconds=time.time() - begin)
         with log.open('a') as f:
@@ -473,7 +525,7 @@ def score(predicted, observed, weight):
     """Weighted RMSE, bias and correlation over every observed month; a missing prediction is an error."""
     seen = np.isfinite(observed)
     if not np.isfinite(predicted[seen]).all():
-        raise FloatingPointError('prediction missing where leaf area was observed')
+        raise FloatingPointError('prediction missing at an observed place')
     w = np.broadcast_to(weight, observed.shape)[seen]
     p, o, w = predicted[seen], observed[seen], w / w.sum()
     pm, om = np.sum(w * p), np.sum(w * o)
@@ -497,9 +549,11 @@ def evaluate(cfg, out, stop_at=np.inf):
     pair = lambda default, new: jnp.concatenate((jnp.full(n, default), jnp.asarray(new)))
     values = dict(parameters={k: pair(getattr(CarbonConfig(), k), fitted[k]) for k in PARAMETERS},
                   initial={k: pair(0., fitted[f'initial_{k}']) for k in INITIAL_POOLS})
+    observed = load_observed(cfg, ex, years, places)
     start, frozen_fraction = ex.january(years[0], places)
+    start = start_from_biomass(start, observed['biomass'][0, 0], ex.woody[places])
     start = jax.tree.map(lambda a: np.concatenate((a, a)), start)
-    result = {k: np.full((len(years), 12, 2 * n), np.nan) for k in ('LAI', 'GPP', 'LE')}
+    result = {k: np.full((len(years), m, 2 * n), np.nan) for k, m in (('LAI', 12), ('GPP', 12), ('LE', 12), ('biomass', 1))}
     shares = {k: np.full((len(years), 2 * n), np.nan) for k in ('failed', 'unsolved', 'undone')}
     first, last = 0, out / 'free_run.eqx'
     stamp = np.frombuffer(hashlib.sha256(identity(cfg).tobytes() + (out / 'parameters.npz').read_bytes()).digest(), np.uint8)
@@ -522,16 +576,16 @@ def evaluate(cfg, out, stop_at=np.inf):
         save_checkpoint((start, result, shares, np.asarray(k + 1), stamp), last)
         print(f"{years[k]}: failed {int((shares['failed'][k] > 0).sum())} places, {time.time() - begin:.0f} s", flush=True)
         slowest = max(slowest, time.time() - begin)
-    leaf_area = load_leaf_area(cfg, ex, years)
-    observed = np.stack([leaf_area[y][:, places] for y in years])
     result, shares = ({k: v.reshape(v.shape[:-1] + (2, n)) for k, v in a.items()} for a in (result, shares))
     trained, held_year = np.isin(places, training_places(cfg, ex)), np.asarray(years) >= cfg['held_out_from']
-    scores = {f'{arm}, {place} places, {when} years': score(result['LAI'][t][:, :, i][..., p], observed[t][..., p], ex.area[places][p])
+    scores = {f'{arm}, {place} places, {when} years{"" if name == "LAI" else ", " + name}':
+              score(result[name][t][:, :, i][..., p], observed[name][t][..., p], ex.area[places][p])
               | exposure({k: v[t][:, i][:, p] for k, v in shares.items()})
-              for i, arm in enumerate(('default', 'fitted')) for place, p in (('training', trained), ('held-out', ~trained))
+              for name in observed for i, arm in enumerate(('default', 'fitted')) for place, p in (('training', trained), ('held-out', ~trained))
               for when, t in (('training', ~held_year), ('held-out', held_year))}
     scores['provenance'] = dict(fit=fitted['identity'].tobytes().hex(), evaluation=identity(cfg).tobytes().hex(), update=int(fitted['update']))
-    np.savez(out / 'free_run.npz', years=years, place=places, trained=trained, area=ex.area[places], observed=observed, **result, **shares)
+    np.savez(out / 'free_run.npz', years=years, place=places, trained=trained, area=ex.area[places], observed=observed['LAI'],
+             observed_biomass=observed['biomass'][0, 0], **result, **shares)
     (out / 'scores.json').write_text(json.dumps(scores, indent=1))
     print(json.dumps(scores, indent=1), flush=True)
 
