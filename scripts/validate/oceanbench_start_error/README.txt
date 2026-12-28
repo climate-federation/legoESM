@@ -283,3 +283,28 @@ sea level and the wind (from rest, no lateral friction, mean of hours 12-36). Me
 
 GLM ON THE DRIFT TEST (13:34): training dates are split into even and odd ones, which share slow anomalies: use blocks of years; 24 of 32 is lenient because dates are not independent: give an interval; frame a positive result as statistical.
   Taken over in drift_plot.py: interval from resampling the five held-out years. Kept: the split of the training dates only sets the share a; the held-out years 2018-2022 are untouched by it, and that is where the rule is read.
+
+CODEX AND GLM ON H7, lead.py, budget.py (13:39, review/own.answer), before any output was read:
+  H7's measure is right, but "own" is a response from rest, not a pure balance: a YES allows only "this response differs from ORAS5's currents by at least 60 % of the model's day-1 error", not "no start can work" and not
+  "inherent to 1 degree"; the changed starts (H4d, H5) test that. Their common worry, free waves left in the 24-hour mean: |sin(x)/x| with x = pi 24 h / inertial period is 0.18 at 25 deg, 0 at 30, 0.12-0.22 between 35 and 60 deg,
+  so at most 5 % of the waves' energy stays; checked by hand, not a reason for a false YES. GLM's remedy worth keeping: average the FORCE, not the fields (temperature, salinity and sea level mapped so that the model's pressure
+  force equals the averaged fine one).
+  lead.py stopped on its own guard (the store has 304 fields a day, not 301; sea level is number 300, now checked by name). The usual field uses three dates a year (5 days before, the day, 5 days after); "on every later
+  listed day" replaces "for good". budget.py: sums are right; "mean of hours 8-24" = four equally weighted moments (8, 12, 16, 24 h); friction and averaging are changes to the run, not parts of the sum.
+
+2026-12-28 13:46 FOUND WHILE READING THE BUDGET: within 10 deg of the equator the day-1 error without lateral friction (0.028, squared) is that of "nothing changes" (0.029); as scored it is 0.075. Reason in the trainer:
+EQ_VISC_TRAIN multiplies A_h by 4 at the equator (1 + 3 exp(-(lat / 5 deg)^2)), so about 104,000 m2/s there. It is a stopgap of 2026-12-18 (user's choice after one of five start dates, 1999-09-27, blew up on day 8 without it), taken
+before the centred Coriolis step, rivers as volume and the friction repair. Cost then: 6-day error of 16 training dates 0.1595 with, 0.1520 without. latlon_cgrid_operators.equatorial_boost_factor notes that NEMO's 1-degree
+setup does the opposite (20,000 down to 1,000 m2/s at the equator; boost 0.05, width 7 deg).
+
+QUESTION: DOES THE STOPGAP STILL HAVE A REASON, AND WHAT DOES IT COST? (equator.py, GPU, written before its output; nothing is trained, no default moves, held-out dates only for the control)
+  Arms, 26 Dec parameters, new model: as trained (x 4) / no extra friction (x 1) / NEMO's shape (x 0.05, 7 deg, floor 2000 m2/s) / NEMO's shape and a tenth of the depth-mean friction (1e13 for 1e14 m4/s; screen only).
+  Control: as trained on two held-out dates reproduces model_oldparams/mae.json within 0.1 %.
+  E1 THE STOPGAP COSTS SKILL if without it the 6-day error of 16 training dates (1993-2017) falls by 2 % or more on average and falls on at least 13 of 16 dates.
+  E2 IT IS NO LONGER NEEDED if without it all five starts (1999-09-27, 2005-10-06, 2008-11-26, 2014-03-27, 2010-01-01) stay finite for 30 days with a top speed below 3 m/s (the limit of the one-year rule). Else: still needed.
+  E3 NEMO'S SHAPE IS BETTER STILL if it passes E2 and its 6-day error is 1 % or more below "no extra friction" on average and on at least 13 of 16 dates.
+  A change of friction in OceanBench, and any training with it, stays the user's decision.
+
+GLM ON THE EQUATOR TEST (13:46), before any output: NEMO's 1-degree grid is refined to about 1/3 deg in latitude at the equator, ours is 1 deg, so its low friction need not be safe here (grid Reynolds number of a 1 m/s current: 1 with
+the stopgap, 4 without it, 55 at 2000 m2/s); 30 days from five starts is a screen, not a clearance; 6-day skill is not the climate of the undercurrent. Taken over as limits on what E1-E3 may claim: before any adoption the one-year runs
+(existing rule) and the speed of the equatorial undercurrent against ORAS5 are needed. "NEMO's shape" stays as a bound, not as the candidate.

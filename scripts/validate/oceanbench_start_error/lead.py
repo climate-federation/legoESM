@@ -5,14 +5,14 @@ import numpy as np
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
 P = "/work/bb1596/b381103/diffESM/oceanbench_retrain/persist27"; H = "/work/bb1596/b381103/diffESM/oceanbench_retrain/dec27"; STORE = "/work/bb1596/b309178/diffESM/ocean_wb/oras5_l75_cons"; D = lambda n: np.timedelta64(int(n), "D")
 L = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 75, 90, 120, 150, 180, 240, 300, 365]; V = ("T0", "T100", "S0", "u0", "v0", "eta"); Y = range(1993, 2010); cw = np.cos(np.deg2rad(np.linspace(-89.5, 89.5, 180)))[:, None]; cf = np.cos(np.deg2rad(np.linspace(-90, 90, 181)))[:, None]
-k = int(np.load(f"{H}/old_2010-01-01/ens_2010-01-01_m00.npz")["k100"]); n_lev = np.load(f"{STORE}/2010-01-01.npy", mmap_mode="r").shape[0]; assert n_lev == 301, n_lev
+k = int(np.load(f"{H}/old_2010-01-01/ens_2010-01-01_m00.npz")["k100"]); n_lev = np.load(f"{STORE}/2010-01-01.npy", mmap_mode="r").shape[0]; C_ = json.load(open(f"{STORE}/meta.json"))["channels"]; assert n_lev == len(C_) and [C_[i].split("_")[0] for i in (0, k, 75, 150, 225, 300)] == ["thetao", "thetao", "so", "uo", "vo", "zos"], C_[300]
 
 
 def day(d):                                            # ORAS5 on the model's points; NaN where it has no data
     a = np.load(f"{STORE}/{d}.npy", mmap_mode="r"); T, Tk, S, u, v, e = (np.asarray(a[i], float) for i in (0, k, 75, 150, 225, 300)); uf = .5 * (np.roll(u, 1, 1) + u); return {"T0": T, "T100": Tk, "S0": S, "u0": np.concatenate([uf, uf[:, :1]], 1), "v0": np.concatenate([v[:1] * np.nan, .5 * (v[:-1] + v[1:]), v[:1] * np.nan]), "eta": e}
 
 
-def usual(d):                                          # mean of 1993-2009 for this calendar day, +-5 days
+def usual(d):                                          # mean of 1993-2009 for this calendar day and the days 5 before and after
     x = [day(np.datetime64(f"{y}-{str(d)[5:]}") + D(o)) for y in Y for o in (-5, 0, 5)]; return {q: np.mean([z[q] for z in x], 0) for q in V}
 
 
@@ -27,7 +27,7 @@ with ThreadPoolExecutor(16) as ex:
             m0 = (lambda x: x - (w * np.where(ok, x, 0)).sum() / w.sum()) if q == "eta" else (lambda x: x); err = lambda x, n: float((w * np.abs(np.where(ok, m0(x) - m0(O[n][q]), 0))).sum() / w.sum())
             out[s][q] = {"model": [err(model[q][n - 1].astype(float), n) for n in L], "nothing changes": [err(O[0][q], n) for n in L], "start + usual change": [err(O[0][q] + C[n][q] - C[0][q], n) for n in L], "usual field": [err(C[n][q], n) for n in L]}
             r = out[s][q]; cross = lambda ref: next((n for i, n in enumerate(L) if all(r["model"][j] < r[ref][j] for j in range(i, len(L)))), None); first = lambda ref: next((n for i, n in enumerate(L) if r["model"][i] < r[ref][i]), None)
-            print(s, q, "| model better than \"nothing changes\" first on day", first("nothing changes"), "and from then on for good from day", cross("nothing changes"), "| than start + usual change: first", first("start + usual change"), "for good", cross("start + usual change"), "| errors on days 1, 6, 30, 90, 180, 365:", {n: [round(r[n][L.index(i)], 4) for i in (1, 6, 30, 90, 180, 365)] for n in r}, flush=True)
+            print(s, q, "| model better than \"nothing changes\" first on day", first("nothing changes"), "and on every later listed day from", cross("nothing changes"), "| than start + usual change: first", first("start + usual change"), "on every later listed day from", cross("start + usual change"), "| errors on days 1, 6, 30, 90, 180, 365:", {n: [round(r[n][L.index(i)], 4) for i in (1, 6, 30, 90, 180, 365)] for n in r}, flush=True)
 json.dump(dict(leads=L, error=out), open(f"{P}/lead.json", "w"))
 N = {"T0": ("surface temperature", "K", 1), "T100": ("temperature at 97 m", "K", 1), "S0": ("surface salinity", "g/kg", 1), "cur": ("surface currents (mean of both components)", "cm/s", 100), "eta": ("sea level (global mean removed)", "cm", 100)}; col = {"model": "#009E73", "nothing changes": "#000000", "start + usual change": "#0072B2", "usual field": "#E69F00"}
 fig, ax = plt.subplots(2, 3, figsize=(17, 9), layout="constrained"); a = ax.ravel()
