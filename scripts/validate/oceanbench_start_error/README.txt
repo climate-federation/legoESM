@@ -397,3 +397,14 @@ without a model, fitted on the same 32 training starts and applied to the same 3
   GLM 14:36, taken over before the job started: R4 start + c (start - the day before) = the last day's observed change continued, and all three predictors together. STRICTER RULE replacing the one above: MORE THAN DAMPING only if the best
   reference reaches less than half of the corrected forecast's gain over "nothing changes" (stays above 0.0883) and is worse on at least 24 of 32 dates. Reporting: always as "model with a correction learned from 1993-2017", never as the
   model itself; temperature and salinity show no gain; the correction keeps only 16-57 % of the predicted change. Open: start + c (model - start) without the drift (needs the model's fields; at the next GPU run).
+
+2026-12-28 15:10 DAMPING CHECK (trivial.json; control 0.004 % PASS). 6-day error: nothing changes 0.0917, towards the usual field 0.0894, towards the smoothed start 0.0912, last day's change continued 0.0914, all three 0.0889, corrected
+forecast 0.0849. RULE MORE THAN DAMPING: YES (the best reference reaches 41 % of the gain and is worse on 32 of 32 dates). By variable, corrected / best simple: sea level 0.80 / 0.97, v 0.92 / 0.96, u 0.95 / 0.98: real skill of the model;
+temperature 1.005 / 0.975 and salinity 1.024 / 0.938 (last day's change continued): there the model adds nothing and the simple method is better.
+
+SMOOTHED START (adjust_0, adjust_8), day-1 current gap at the edges without lateral friction: 0.1418 -> 0.0746 (47 %) and 0.1458 -> 0.0796 (45 %); days 2, 3: 44 / 42 %, 40 / 37 %. RULE H10: YES. Least-squares density: 39 / 38 % (H9 not read, control 1
+failed). With the present friction the smoothed start gains 12 / 11 % on day 1, 2 % on day 2 and nothing on day 3: RULE USABLE: NO as long as the friction stays. Smoothed start and no lateral friction together: the 5-variable extra error falls
+from 0.076 to 0.037 on day 1 and from 0.074 to 0.037 on day 3 (half), but the top speed grows to 3.1-3.4 m/s by day 3.
+
+FRICTION TEST, FIRST DATE (1993-05-31): as trained 0.1406; no extra friction at the equator 0.1338, top speed 2.3 m/s; NEMO's shape NOT FINITE within six days; with less depth-mean friction 345 m/s; fourth-order 1e14 0.1292 but 5.4 m/s.
+So weak friction fails in some places. QUESTION (hot.py, processor, describes, no rule): where do the largest speeds sit in the first six days, and what is special there (latitude, depth, bottom cell, coast, layer thickness, ice)?
