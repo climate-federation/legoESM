@@ -234,15 +234,45 @@ def test_norm_stats_saved_and_reused(tmp_path):
     from legoesm.training.scale_build import wb_sfno_full_norm_stats
     _, grid, sigma, _, _, _, _ = _build(_yml())
     samples = [(_ic(grid, k), None, None) for k in range(3)]
-    a = wb_sfno_full_norm_stats(samples, grid, sigma, tmp_path, resuming=False,
+    a = wb_sfno_full_norm_stats(samples, grid, sigma, tmp_path, checkpoint=None,
                                 rank=0, nproc=1)
     assert (tmp_path / "norm_stats.npz").exists()
     b = wb_sfno_full_norm_stats(samples[:1], grid, sigma, tmp_path,
-                                resuming=True, rank=0, nproc=1)
+                                checkpoint=tmp_path / "epoch_0000.eqx",
+                                rank=0, nproc=1)
     np.testing.assert_array_equal(np.asarray(a.mean), np.asarray(b.mean))
     with pytest.raises(RuntimeError, match="missing"):
         wb_sfno_full_norm_stats(samples, grid, sigma, tmp_path / "x",
-                                resuming=True, rank=0, nproc=1)
+                                checkpoint=tmp_path / "x/epoch_0000.eqx",
+                                rank=0, nproc=1)
+
+
+@pytest.mark.parametrize("manifest,weights", [
+    ("epoch_0001.frozen.json", "epoch_0001.eqx"),
+    ("epoch_0001.frozen.json", "epoch_0001_ema.eqx"),
+    ("partial.json", "partial.e0002.s000300.eqx")])
+def test_weights_refuse_another_runs_norm_stats(tmp_path, manifest, weights):
+    """Another valid file of the same shape would silently change the inputs
+    of the restored network, in a resume and in the evaluation alike."""
+    import json
+
+    from legoesm.core.normalization import save_normalization_stats
+    from legoesm.training.scale_build import (
+        norm_stats_crc32, wb_sfno_full_norm_stats)
+    _, grid, sigma, _, _, _, _ = _build(_yml())
+    st = _stats(grid, sigma)
+    save_normalization_stats(st, tmp_path / "norm_stats.npz")
+    (tmp_path / manifest).write_text(
+        json.dumps({"norm_stats_crc32": norm_stats_crc32(tmp_path)}))
+
+    def load():
+        return wb_sfno_full_norm_stats(None, grid, sigma, tmp_path, rank=0,
+                                       nproc=1, checkpoint=tmp_path / weights)
+    np.testing.assert_array_equal(np.asarray(load().mean), np.asarray(st.mean))
+    save_normalization_stats(st._replace(mean=st.mean + 1.0),
+                             tmp_path / "norm_stats.npz")
+    with pytest.raises(RuntimeError, match="not the one these weights"):
+        load()
 
 
 def test_gradient_access_gate_passes():

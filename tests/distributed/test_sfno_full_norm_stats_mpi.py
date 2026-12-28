@@ -43,7 +43,7 @@ def test_pooled_stats_equal_single_process(tmp_path_factory):
     lo = 0 if RANK == 0 else 3 + 2 * (RANK - 1)
     mine = [(c, None, None) for c in carries[lo:lo + (3 if RANK == 0 else 2)]]
     out = tmp_path_factory.mktemp(f"r{RANK}")
-    pooled = wb_sfno_full_norm_stats(mine, grid, sigma, out, resuming=False,
+    pooled = wb_sfno_full_norm_stats(mine, grid, sigma, out, checkpoint=None,
                                      rank=RANK, nproc=NPROC)
     np.testing.assert_allclose(np.asarray(pooled.mean), np.asarray(whole.mean),
                                rtol=1e-12, atol=1e-15)

@@ -188,14 +188,6 @@ def test_the_epoch_ema_loads_on_its_own_for_evaluation(tmp_path):
         load_checkpoint_or_fail(path, AIMIPClassicalParams.from_defaults())
 
 
-def test_a_resume_refuses_other_normalisation_statistics():
-    entry = mod._norm_stats_key(7)
-    mod._check_norm_stats(entry, 7)
-    mod._check_norm_stats({}, 7)                # a manifest from before the entry
-    with pytest.raises(RuntimeError, match="norm_stats"):
-        mod._check_norm_stats(entry, 8)
-
-
 def test_an_optimizer_the_gate_cannot_verify_is_refused_before_any_data():
     deck = pathlib.Path(mod.__file__).parents[2] / "config/wb/campaign/spectral_smoke.yaml"
     with pytest.raises(SystemExit, match="gradient-access gate"):

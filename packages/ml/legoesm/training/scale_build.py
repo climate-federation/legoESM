@@ -1681,27 +1681,55 @@ def sfno_full_toa_sw_channel(day_of_year, seconds_of_day, step, hours_per_step,
     return (jnp.mean(sw, axis=0) / NORM_SOLAR_W_M2)[..., None]
 
 
-def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, resuming,
+def norm_stats_crc32(out_dir) -> int:
+    """crc32 of a run's ``norm_stats.npz``, as its manifests record it."""
+    import zlib
+
+    return zlib.crc32((Path(out_dir) / "norm_stats.npz").read_bytes())
+
+
+def _check_norm_stats(checkpoint) -> None:
+    """Refuse weights whose manifest (of the epoch or of the mid-epoch save)
+    names another ``norm_stats.npz`` than the one beside them."""
+    import logging
+
+    ckpt = Path(checkpoint)
+    side = ckpt.with_name(
+        "partial.json" if ckpt.name.startswith("partial.") else
+        ckpt.name.removesuffix(".eqx").removesuffix("_ema") + ".frozen.json")
+    rec = json.loads(side.read_text()) if side.exists() else None
+    saved = rec.get("norm_stats_crc32") if isinstance(rec, dict) else None
+    if saved is None:
+        logging.getLogger(__name__).warning(
+            "%s: no record of its norm_stats.npz (saved before 2026-12-28?); "
+            "the file beside it is used unverified", ckpt)
+    elif saved != norm_stats_crc32(ckpt.parent):
+        raise RuntimeError(
+            f"{ckpt}: the norm_stats.npz beside it is not the one these "
+            f"weights were trained with (crc32 {saved} in {side.name})")
+
+
+def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
                             rank, nproc):
     """Per-channel z-score stats of the sfno_full state channels, from the
     training initial states of ALL ranks (``compute_sfno_full_norm_stats``
     with an MPI allgather of each rank's count / mean / M2), saved as
-    ``<out_dir>/norm_stats.npz`` by rank 0.  A resumed run (restored weights)
-    reuses the saved file and refuses to run without it: the stats are part
-    of the trained model's input mapping."""
-    from pathlib import Path
-
+    ``<out_dir>/norm_stats.npz`` by rank 0.  With restored weights
+    (``checkpoint``, a file in ``out_dir``; None = a fresh run) the saved file
+    is reused, and refused when missing or not the one of these weights: the
+    stats are part of the trained model's input mapping."""
     from legoesm.core.normalization import (
         load_normalization_stats, save_normalization_stats)
     from legoesm.training.neural_gcm_spectral import (
         carry_to_spectral_state, compute_sfno_full_norm_stats)
 
     path = Path(out_dir) / "norm_stats.npz"
-    if resuming:
+    if checkpoint is not None:
         if not path.exists():
             raise RuntimeError(
                 f"resume: {path} is missing; the restored sfno_full weights "
                 "were trained on its normalisation. Start a fresh run.")
+        _check_norm_stats(checkpoint)
         return load_normalization_stats(path)
 
     class _ICs:      # re-iterable: the stats take two passes, one IC resident

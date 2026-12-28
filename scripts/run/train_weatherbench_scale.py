@@ -1079,21 +1079,6 @@ def _file_crc(path) -> int:
         return zlib.crc32(fh.read())
 
 
-def _norm_stats_key(crc) -> dict:
-    """Manifest entry naming the sfno_full normalisation file of the weights."""
-    return {} if crc is None else {"norm_stats_crc32": crc}
-
-
-def _check_norm_stats(manifest, crc) -> None:
-    """Refuse a resume whose ``norm_stats.npz`` is not the one the restored
-    weights were trained with (a manifest from before the entry has none)."""
-    saved = manifest.get("norm_stats_crc32", crc)
-    if saved != crc:
-        raise RuntimeError(
-            f"resume: norm_stats.npz (crc {crc}) is not the file the restored "
-            f"sfno_full weights were trained with (crc {saved}).")
-
-
 def _crc_names(names) -> int:
     import zlib
     return zlib.crc32(",".join(sorted(names)).encode())
@@ -1766,17 +1751,18 @@ def _main(argv=None):
 
     # sfno_full: the state channels' z-score stats, from every rank's training
     # initial states, saved in --out; a resumed run reuses the saved file.
-    _norm_crc = None
+    _norm_record = {}   # what the manifests say about it
     if cfg.mode == "sfno_full":
-        from legoesm.training.scale_build import wb_sfno_full_norm_stats
+        from legoesm.training.scale_build import (
+            norm_stats_crc32, wb_sfno_full_norm_stats)
         make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
             local, grid, sigma, cfg.out_dir,
-            resuming=bool(start_epoch > 0 or start_step > 0),
+            checkpoint=(_ppath if start_step > 0 else
+                        _checkpoint_paths(cfg.out_dir, start_epoch - 1)[0]
+                        if start_epoch > 0 else None),
             rank=rank, nproc=nproc))
-        if rank == 0 or start_epoch > 0 or start_step > 0:
-            _norm_crc = _file_crc(_os.path.join(cfg.out_dir, "norm_stats.npz"))
-            _check_norm_stats(_pm_ if start_step > 0 else
-                              _manifest if start_epoch > 0 else {}, _norm_crc)
+        if rank == 0:
+            _norm_record["norm_stats_crc32"] = norm_stats_crc32(cfg.out_dir)
         log.info("sfno_full: norm stats %s (%s)",
                  "reused" if (start_epoch > 0 or start_step > 0) else "computed",
                  _os.path.join(cfg.out_dir, "norm_stats.npz"))
@@ -2159,7 +2145,7 @@ def _main(argv=None):
                 json.dumps({"schema": _MANIFEST_SCHEMA,
                             "frozen": frozen_names,
                             "fingerprint": _fingerprint,
-                            **_norm_stats_key(_norm_crc),
+                            **_norm_record,
                             "resolved_schemes": _resolved_schemes})))
             # dycore commit last: until the epoch is fully published its
             # record stays uncommitted (refused on resume)
@@ -2187,7 +2173,7 @@ def _main(argv=None):
             {"schema": _MANIFEST_SCHEMA, "frozen": frozen_names,
              "fingerprint": _fingerprint, "epoch": int(epoch),
              "step": int(n_done), "losses": [float(x) for x in losses],
-             "skipped": int(n_skipped), **_norm_stats_key(_norm_crc),
+             "skipped": int(n_skipped), **_norm_record,
              **_content_payload(_probe_content)},
             lambda t: eqx.tree_serialise_leaves(
                 t, checkpoint_view(eqx.combine(cur_arr, _static_h))),
