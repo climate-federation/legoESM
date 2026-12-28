@@ -877,7 +877,6 @@ CLASSICAL_SCHEME_FAMILIES = (
 # resolved by resolve_convection (default Zhang-McFarlane, logged and written
 # back into the config; user decision 2026-11-06).
 CLASSICAL_DEFAULT_SCHEMES = {
-    "convection": "tiedtke",
     "turbulence": "louis",
     "cloud": "xu_randall",
     "microphysics": "sundqvist",
@@ -1570,7 +1569,7 @@ def make_aimip_classical_spectral_physics(
     rad_update_interval_steps: int = 6,
     # No default here: callers resolve it from their config with
     # resolve_convection, which logs and records a defaulted scheme.
-    convection_scheme: str = "tiedtke",
+    convection_scheme: str,
     turbulence_scheme: str = "louis",
     surface_bulk_scheme: str = "constant",
     gwd_scheme: str = "mcfarlane",
