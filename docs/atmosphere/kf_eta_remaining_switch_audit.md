@@ -28,13 +28,13 @@ B5/C-ML physical melting, E17/E18/E19 closure clamps and the physical
 C-LDB/C-LET/C-LFS/C-LTOP mixtures already have smooth default readers;
 their retained hard oracle code does not add a row here.
 
-The wind speeds and the shear are C1 roots of their squares (E11), and the
-borrowing of vapour by a layer that the subsidence left dry (D7i) is a C1
-transfer: the receiver gets the C1 maximum of its vapour and WRF's 1e-9 kg/kg,
-the neighbours pay in WRF's shares, the lower one at most what it holds, and what is
-still missing comes from the whole column. Water is conserved and no level ends
-negative. Still hard there is only WRF's abort for negative vapour in the lowest
-layer (A6).
+The wind speeds and the shear are C1 roots of their squares (E11). A layer that the
+subsidence left dry (D7i) is raised to the C1 maximum of its vapour and WRF's 1e-9
+kg/kg, and the whole column pays for it in proportion to its vapour, as in
+`core.conservation.conservative_positive_clip`. WRF charges the two neighbours by the
+squares of what they hold; that share has no limit where both are empty, and it can
+take more than a neighbour holds. Water is conserved and no level ends negative. Still
+hard there is only WRF's abort for negative vapour in the lowest layer (A6).
 
 The closure's whole numbers are smooth: TIMEC in time steps (C-NIC, with its
 bounds E12), the subsidence substeps (C-NSTEP, with their limit E16) and the

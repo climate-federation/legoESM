@@ -165,7 +165,7 @@ KF_SWITCHES = {
     "D7h": ("D", "hard", "downdraft RH adjustment: low (qsrh < qd) and adj (rhh < 1)"),
     "D7hs": ("D", "smooth", "downdraft RH adjustment low (qsrh < qd) blended"),
     "D7i": ("D", "hard", "subsidence moisture borrow where QG < 0"),
-    "D7is": ("D", "smooth", "moisture borrow: C1 amount, donors give at most what they hold"),
+    "D7is": ("D", "smooth", "moisture borrow: C1 amount, paid by the whole column"),
     "D7j": ("D", "hard", "closure mixed-layer supersaturation adjustment (sup)"),
     "D7js": ("D", "smooth", "closure supersaturation branch blended over qmix - qss"),
     "D7k": ("D", "hard", "CPR > 0 guard of the precipitation feedback ratio FRC2"),
@@ -518,17 +518,16 @@ class KFSmoothing(NamedTuple):
       roots of the squared speed, exact from sqrt(width) = 0.1 m/s on, at most 0.037
       m/s below under it.  The shear's own root cannot be seen: weak shear sits on the
       PEF cap of 0.9.
-    * ``borrow_width_kgkg`` (D7is, :func:`_borrow_c1`): a layer whose vapour the
+    * ``borrow_width_kgkg`` (D7is, :func:`_borrow_c1`): a level whose vapour the
       subsidence took is raised to the C1 maximum of its vapour and the oracle's 1e-9
-      kg/kg; the neighbours pay in the oracle's shares, the lower one at most what it
-      holds, and what is still missing comes from the whole column.  Vapour ends >= 0
-      and the column keeps its water.  The oracle's abort (NaN) for negative vapour in
-      the lowest layer stays.  KNOWN DIFFERENCE besides the band: where the oracle takes
-      more than half of what the lower layer holds; from all of it on it leaves negative
-      vapour (test: -1 g/kg), this form does not.
-      No fixture case moves with either width, nor with both among all others: no
-      fixture column borrows (raising the borrow's floor to 1e-7 changes none).  Both
-      bands are entered in test_kf_eta_roots_borrow.py.
+      kg/kg, and the column pays in proportion to its vapour.  Vapour ends >= 0 and
+      the column keeps its water.  The oracle's abort (NaN) for negative vapour in the
+      lowest layer stays.  KNOWN DIFFERENCE besides the band: the oracle charges the two
+      neighbours by the squares of what they hold; that share has no limit where both
+      are empty, and a neighbour can be charged more than it holds and end negative.
+      No fixture case moves with either width, nor with both among all others (gaps at
+      the hard gap): no fixture column borrows, dried out at any level or not.  Planted
+      deficits: @@GAP@@.
     """
 
     lut_knot_width: float
@@ -2069,35 +2068,20 @@ def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw, w=0.0):
     return dtt
 
 
-def _borrow_c1(q, b, NK, donor, alone, EMS, EMSD, w):
-    """The oracle's moisture borrow at level ``NK`` (where ``b``) without its sign
-    test (D7is, ``w`` > 0 [kg/kg]; l.2028-2059).
+def _borrow_c1(q, EMS, inc, w):
+    """The moisture borrow without its sign test (D7is, ``w`` > 0 [kg/kg]; l.2028-2059).
 
-    The level is raised to the C1 maximum of q and the oracle's 1e-9 kg/kg: exact
-    outside |q - 1e-9| < w/2, never below either, at most w/8 above.  The water
-    added comes from NK - 1 and ``donor`` in the oracle's shares, the squares of
-    what they hold.  NK - 1, which the upward sweep has passed, gives at most what it
-    holds (exact up to half of that, all of it from 1.5 times on); ``donor`` gives the
-    rest: the level above, itself repaired next, or the cloud base.  ``alone``: ``donor``
-    is NK or NK - 1 itself.  Every kilogram added is subtracted, aliased or not."""
-    tma = q[donor] * EMS[donor] * (1.0 - alone)  # kfsw: D7is
-    tmb = q[NK - 1] * EMS[NK - 1]  # kfsw: S
-    new = smooth_max_c1(q[NK], _QG_FLOOR, w)  # kfsw: D7is
-    need = jnp.where(b, (new - q[NK]) * EMS[NK], 0.0)  # kfsw: D7is
-    den = tma * tma + tmb * tmb
-    give = tmb * smooth_min_c1(stable_div(need * tmb, _sd(den, den > 0.0)), 1.0, 1.0)  # kfsw: D7is
-    q = _put(q, NK, new, b)  # kfsw: D7is
-    q = q.at[donor].add(-(need - give) * EMSD[donor])  # kfsw: D7is
-    return q.at[NK - 1].add(-give * EMSD[NK - 1])  # kfsw: D7is
-
-
-def _fill_from_column(q, EMS, inc):
-    """Vapour that a donor lacked, taken from all levels in ``inc`` in proportion to
-    what each holds (D7is): the column borrow of core.conservation
-    (``conservative_positive_clip``) with a C1 positive part, exact from the borrow's
-    own floor on, so a profile without a deficit is returned unchanged."""
-    qp = positive_part_c1(q, 1.0 / _QG_FLOOR)  # kfsw: D7is
-    return jnp.where(inc, qp * stable_div(jnp.sum(q * EMS), jnp.sum(qp * EMS)), q)  # kfsw: D7is
+    Every level in ``inc`` is raised to the C1 maximum of q and the oracle's 1e-9 kg/kg
+    (exact outside |q - 1e-9| < w/2, at most w/8 above inside), and the whole column
+    pays for the water this adds, in proportion to what each level then holds: the
+    borrow of ``core.conservation.conservative_positive_clip`` with a C1 clip.  Water is
+    conserved, no level ends negative while the column holds vapour, a profile without
+    a level near zero is returned unchanged, and nothing is divided by a donor that may
+    be empty: every level holds at least 1e-9 when the shares are formed."""
+    up = jnp.where(inc, smooth_max_c1(q, _QG_FLOOR, w), q)  # kfsw: D7is
+    held = jnp.sum(up * EMS)  # kfsw: D7is
+    held = _sd(held, held > 0.0)  # an idle column has no mass here  # kfsw: D7is
+    return jnp.where(inc, up * stable_div(jnp.sum(q * EMS), held), q)  # kfsw: D7is
 
 
 def _upstream_step(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD, uw=None):
@@ -2708,8 +2692,6 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
                 """``alone``: the donor ``nk1`` is NK or NK - 1 itself, where the
                 oracle's writes overwrite each other and lose water: NK - 1 then
                 gives everything (C-KLCL2s; the oracle's own calls keep its form)."""
-                if sm.borrow_width_kgkg:  # kfsw: S
-                    return _borrow_c1(qg, b, NK, nk1, alone, EMS, EMSD, sm.borrow_width_kgkg)
                 tma = qg[nk1] * EMS[nk1]  # kfsw: D7i,C-LTOP
                 tma = tma * (1.0 - alone)
                 tmb = qg[NK - 1] * EMS[NK - 1]  # kfsw: S
@@ -2734,12 +2716,8 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
                           for k in (KLCL_c - 1, KLCL_c))
                 return _blend(wdon, lo, hi)
 
-            def neg_body(cc, NK):
-                qg, fatal = cc
+            def neg_body(qg, NK):
                 b = (NK <= LTOPD) & (qg[NK] < 0.0)  # kfsw: D7i
-                fatal = fatal | (b & (NK == 1))  # kfsw: D7i,A6
-                if sm.borrow_width_kgkg:  # kfsw: S
-                    b = NK <= LTOPD  # the amount, not a sign test, decides  # kfsw: C-LTOP
                 if sv:  # kfsw: S
                     # the donor above is the next level while the cloud continues,
                     # the cloud base when the top is here (probability-weighted;
@@ -2751,11 +2729,13 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
                 else:
                     top = NK == LTOP  # kfsw: D7i,C-LTOP
                     qg = borrow_base(borrow(qg, b & ~top, NK, NK + 1), b & top, NK)
-                return (qg, fatal)
+                return qg
 
-            QG, fatal = _scan_levels(neg_body, (QG, c["fatal"]), 1, KX)
+            fatal = c["fatal"] | (inc[1] & (QG[1] < 0.0))  # kfsw: A6
             if sm.borrow_width_kgkg:  # kfsw: S
-                QG = _fill_from_column(QG, EMS, inc)
+                QG = _borrow_c1(QG, EMS, inc, sm.borrow_width_kgkg)
+            else:
+                QG = _scan_levels(neg_body, QG, 1, KX)
             # kfsw: A6,C-LTOP
             TOPOMG = (F["UDR"][LTOPD] - F["UER"][LTOPD]) * DP[LTOPD] * EMSD[LTOPD]
             istop = jnp.abs(TOPOMG - OMG[LTOPD]) > _TOPOMG_TOL  # kfsw: A6

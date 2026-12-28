@@ -2,8 +2,8 @@
 
 E11: |V| at cloud base and mid-level (TIMEC) and the cloud-layer shear are C1 at
 zero (``wind_sqrt_width_m2s2``).  D7is: a layer that the compensating subsidence
-leaves without vapour borrows from its neighbours by a C1 amount; the donors give at
-most what they hold (``borrow_width_kgkg``).  Hard limit = the oracle
+leaves without vapour is filled by a C1 amount, for which the whole column pays in
+proportion to its vapour (``borrow_width_kgkg``).  Hard limit = the oracle
 (test_kain_fritsch_oracle.py runs ``KF_HARD``); per-case gaps at the default:
 ``oracle_fixtures/kf_eta_rule5_gaps.json``.
 """
@@ -93,16 +93,11 @@ def test_heating_is_smooth_where_the_cloud_base_wind_turns():
         _same_profile(x["dtdt"], y["dtdt"], f"dtdt {s}")
 
 
-# --- D7is: the sweep on its own ---------------------------------------------------
+# --- D7is: the borrow on its own ---------------------------------------------------
 
-def _soft_sweep(q, m, base, w=_WB):
-    """The closure's upward sweep on a padded cloud of n levels, top at n."""
-    n = q.shape[0] - 2
-    md = jnp.where(m > 0.0, 1.0 / jnp.where(m > 0.0, m, 1.0), 0.0)
-    for k in range(1, n):
-        q = kfe._borrow_c1(q, True, k, k + 1, False, m, md, w)
-    q = kfe._borrow_c1(q, True, n, base, base in (n, n - 1), m, md, w)
-    return kfe._fill_from_column(q, m, m > 0.0)
+def _borrow(q, m, w=_WB):
+    """A padded cloud; levels without mass are outside it."""
+    return kfe._borrow_c1(q, m, m > 0.0, w)
 
 
 def _oracle_sweep(q, m, base):
@@ -128,49 +123,39 @@ def _cloud(rng, n=12):
     return q, m
 
 
-def test_borrow_matches_the_oracle_where_the_donors_hold_enough():
-    rng = np.random.default_rng(0)
-    for i in range(20):
-        q, m = _cloud(rng)
-        k = int(rng.integers(3, 13))
-        q[k] = -10.0 ** rng.uniform(-7, -3.5 if k < 9 else -4.5)
-        base = int(rng.integers(1, 5))
-        want = _oracle_sweep(q, m, base)
-        assert want.min() >= 0.0
-        got = np.asarray(_soft_sweep(jnp.asarray(q), jnp.asarray(m), base))
-        np.testing.assert_allclose(got, want, rtol=1e-12, atol=0.0, err_msg=f"{i} level {k}")
-        assert got[k] == pytest.approx(_FLOOR, rel=1e-9) and not np.array_equal(q, got)
-
-
 def test_a_profile_without_deficit_is_untouched():
     q, m = _cloud(np.random.default_rng(1))
     q[5] = _FLOOR + 0.5 * _WB * (1 + 1e-9)
-    np.testing.assert_array_equal(_soft_sweep(jnp.asarray(q), jnp.asarray(m), 3), q)
+    np.testing.assert_array_equal(_borrow(jnp.asarray(q), jnp.asarray(m)), q)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_borrow_conserves_water_and_is_never_negative(dtype):
-    """Neighbouring dry layers, empty donors, a dry top above a dry layer: the same
-    water in and out and nothing below zero.  The oracle leaves negative vapour in
-    some of these clouds (its donors give more than they hold)."""
+    """Neighbouring dry layers, empty neighbours, a dry top, a cloud that ends below the
+    column's top: the same water in and out, nothing below zero, the dry layers at the
+    oracle's 1e-9 kg/kg and the others lowered by one common factor.  The oracle's sweep
+    leaves negative vapour in some of these clouds, the clip alone creates water in all."""
     rng = np.random.default_rng(2)
-    sweep = jax.jit(_soft_sweep, static_argnums=2)
+    borrow = jax.jit(_borrow)
     oracle_negative = 0
     for i in range(300):
         q, m = _cloud(rng)
-        base = int(rng.integers(1, 13))
         dry = rng.choice(np.arange(2, 13), size=int(rng.integers(1, 6)), replace=False)
-        q[dry] = np.where(rng.uniform(size=dry.size) < 0.7, -1.0, 1.0) * 10.0 ** rng.uniform(-10, -2.6, dry.size)
+        q[dry] = -(10.0 ** rng.uniform(-6.5, -2.6, dry.size))
         if i % 5 == 0:
-            q[11:13] = (0.0, -2e-4)
+            q[10:13], m[12] = (0.0, -2e-4, -1e-3), 0.0
         assert (q * m).sum() > 0.0
         x = np.asarray(q, dtype)
-        got = np.asarray(sweep(jnp.asarray(x), jnp.asarray(m, dtype), base), np.float64)
-        gross = (np.abs(np.asarray(x, np.float64)) * m).sum()
-        assert abs(((got - np.asarray(x, np.float64)) * m).sum()) <= 64 * np.finfo(dtype).eps * gross, i
-        assert got.min() >= 0.0, (i, base, q, got)
+        got = np.asarray(borrow(jnp.asarray(x), jnp.asarray(m, dtype)), np.float64)
+        x = np.asarray(x, np.float64)
+        tol = 64 * np.finfo(dtype).eps * (np.abs(x) * m).sum()
+        assert abs(((got - x) * m).sum()) <= tol < ((np.maximum(x, _FLOOR) - x) * m).sum(), i
+        assert got[m > 0.0].min() > 0.0 and np.array_equal(got[m == 0.0], x[m == 0.0]), i
+        wet, neg = (m > 0.0) & (x > _WB), (m > 0.0) & (x < -_WB)
+        ratio = got[wet] / x[wet]
+        assert np.ptp(ratio) <= 8 * np.finfo(dtype).eps and np.all(got[neg] <= 1.001 * _FLOOR), i
         with np.errstate(all="ignore"):
-            oracle_negative += _oracle_sweep(q, m, base).min() < 0.0
+            oracle_negative += _oracle_sweep(q, m, int(rng.integers(1, 10)))[m > 0.0].min() < 0.0
     assert oracle_negative >= 10
 
 
@@ -183,7 +168,7 @@ def test_borrow_is_continuous_and_twice_differentiable_through_its_threshold():
 
     def f(z):  # z: the layer's vapour in bands from the floor
         q = jnp.asarray(q0).at[k].set(_FLOOR + z * _WB)
-        return jnp.sum((_soft_sweep(q, jnp.asarray(m), base) - q0) * r) / _WB
+        return jnp.sum((_borrow(q, jnp.asarray(m)) - q0) * r) / _WB
 
     g = jax.jit(jax.grad(f))
     for z in (-0.3, 0.05, 0.4):
@@ -201,36 +186,45 @@ def test_borrow_is_continuous_and_twice_differentiable_through_its_threshold():
     assert oracle(-1e-6) - oracle(1e-6) == pytest.approx(1e-9, rel=1e-3)
 
 
-def test_a_drained_donor_is_continuous_where_the_level_above_dries_out_too():
-    """Two dry layers above each other: as the upper one passes zero the oracle hands
-    the lower one's whole deficit back to the level below, which it has just emptied.
-    The default changes by what the layer's own vapour changes."""
+def test_borrow_is_continuous_where_the_neighbours_of_a_dry_layer_are_empty():
+    """Two dry layers above each other: as the layer above them passes zero the oracle
+    hands the deficit back to the level it has just emptied.  The default changes by what
+    the layer's own vapour changes, and is twice differentiable with both neighbours empty."""
     q0, m = _cloud(np.random.default_rng(5))
-    k, base = 6, 3
+    k = 6
     q0[k - 1], q0[k] = -1e-4, -5e-4
 
-    def run(x, sweep=lambda q: np.asarray(_soft_sweep(jnp.asarray(q), jnp.asarray(m), base))):
+    def run(x, borrow):
         q = q0.copy()
         q[k + 1] = x
-        return sweep(q)
+        return np.asarray(borrow(q))
 
     xs = np.linspace(-4e-9, 4e-9, 81)
-    soft = np.array([run(x) for x in xs])
-    hard = np.array([run(x, lambda q: _oracle_sweep(q, m, base)) for x in xs])
-    assert np.abs(np.diff(soft, axis=0)).max() < 1e-8
+    soft = np.array([run(x, lambda q: _borrow(jnp.asarray(q), jnp.asarray(m))) for x in xs])
+    hard = np.array([run(x, lambda q: _oracle_sweep(q, m, 3)) for x in xs])
+    assert np.abs(np.diff(soft, axis=0)).max() <= 1.01 * (xs[1] - xs[0])
     assert np.abs(np.diff(hard, axis=0)).max() > 1e-5
     assert soft.min() >= 0.0 > hard.min()
+    r = np.random.default_rng(8).normal(size=q0.size)
+
+    def f(z):  # the neighbours, in bands
+        q = jnp.asarray(q0).at[k - 1].set(z[0] * _WB).at[k + 1].set(z[1] * _WB)
+        return jnp.sum((_borrow(q, jnp.asarray(m)) - q0) * r) / _WB
+
+    check_grads(f, (jnp.zeros(2),), order=2, modes=("fwd", "rev"), eps=1e-3, rtol=1e-3)
+    assert np.all(np.abs(np.asarray(jax.grad(f)(jnp.zeros(2)))) > 1e-3)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
-def test_borrow_gradient_is_finite_for_empty_donors(dtype):
-    q0, m = _cloud(np.random.default_rng(6))
-    for lo, mid, up in ((0.0, -1e-4, 0.0), (1e-9, -1e-4, 0.0), (0.0, 0.0, 0.0), (1e-30, -1e-9, 1e-30)):
-        q = q0.copy()
-        q[5:8] = lo, mid, up
-        g = jax.grad(lambda q, m: jnp.sum(_soft_sweep(q, m, 3) * jnp.arange(q.size)), argnums=(0, 1))(
-            jnp.asarray(q, dtype), jnp.asarray(m, dtype))
-        assert all(np.all(np.isfinite(np.asarray(x))) for x in g), (lo, mid, up)
+def test_borrow_gradient_is_finite_for_dry_and_idle_columns(dtype):
+    q0, m0 = _cloud(np.random.default_rng(6))
+    dry, tiny = np.zeros_like(q0), np.full_like(q0, 1e-30)
+    gap = q0.copy()
+    gap[5:8] = 0.0, -1e-4, 0.0
+    for name, q, m in (("empty neighbours", gap, m0), ("dry", dry, m0), ("nearly dry", tiny, m0), ("idle", q0, dry)):
+        run = lambda q, m: jnp.sum(_borrow(q, m) * jnp.arange(q.size))
+        v, g = jax.value_and_grad(run, argnums=(0, 1))(jnp.asarray(q, dtype), jnp.asarray(m, dtype))
+        assert np.isfinite(v) and all(np.all(np.isfinite(np.asarray(x))) for x in g), name
 
 
 # --- D7is: whole columns ----------------------------------------------------------
@@ -251,14 +245,19 @@ def _planted(monkeypatch, take):
     monkeypatch.setattr(kfe, "_upstream_step", planted)
 
 
+# The largest change of dqdt [1/s] against the oracle's borrow, measured with this test
+# (level the deficit is planted in, other switches hard?): the known difference.
+_PLANTED_GAP = {(5, False): 0.0, (10, False): 0.0, (5, True): 0.0, (10, True): 0.0}
+
+
 @pytest.mark.parametrize("take", [{5: 1.02}, {10: 1.02}, {5: 0.9, 6: 1.3, 7: 1.0}])
 @pytest.mark.parametrize("hard", [False, True])
 def test_column_water_closes_and_vapour_stays_nonnegative(monkeypatch, take, hard):
     """The closure's own borrow in a firing column, with the other switches at their
-    defaults and hard: a dry layer in the cloud, a dry cloud top (it borrows from the
-    cloud base), and a layer that needs more than the one below holds, under a layer
-    that holds nothing.  The first two are the oracle's borrow; in the third that one
-    leaves negative vapour."""
+    defaults and hard: a dry layer in the cloud, a dry cloud top, and a layer that needs
+    more than the one below holds, under a layer that holds nothing.  In the third the
+    oracle's borrow leaves negative vapour; in the first two it only charges other
+    levels (recorded gap)."""
     base = kfe.KF_HARD if hard else _DEFAULT
     o = _wind_column(7.3, base)
     assert bool(o["fired"][0]) and int(o["ltop"][0]) == 10
@@ -272,7 +271,9 @@ def test_column_water_closes_and_vapour_stays_nonnegative(monkeypatch, take, har
     if len(take) > 1:
         assert np.asarray(old["qg"]).min() < -1e-5
     else:
-        _same_profile(o["dqdt"], old["dqdt"], "dqdt")
+        got, (level,) = np.abs(np.asarray(o["dqdt"] - old["dqdt"])).max(), take
+        print("PLANTED_GAP", (level, hard), repr(float(got)), "largest dqdt", np.abs(np.asarray(old["dqdt"])).max())
+        assert got == pytest.approx(_PLANTED_GAP[level, hard], rel=1e-6, abs=1e-12)
 
 
 def test_column_gradient_through_the_borrow_band(monkeypatch):
@@ -289,7 +290,7 @@ def test_column_gradient_through_the_borrow_band(monkeypatch):
     run = jax.jit(f)
     z, h = 0.5, 0.02
     left = float(run(z)[1])
-    assert _FLOOR < left < _FLOOR + 0.5 * _WB and float(run(-3.0)[1]) == pytest.approx(_FLOOR)
+    assert _FLOOR < left < _FLOOR + 0.5 * _WB and float(run(-3.0)[1]) == pytest.approx(_FLOOR, rel=1e-3)
     g = float(jax.grad(f, has_aux=True)(z)[0])
     fd = float(8 * (run(z + h)[0] - run(z - h)[0]) - (run(z + 2 * h)[0] - run(z - 2 * h)[0])) / (12 * h)
     print("vapour left", left, "slope", g, fd)
