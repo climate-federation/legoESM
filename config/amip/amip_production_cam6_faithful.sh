@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CAM-FAITHFUL forcing paths for amip_production_cam6_faithful.yaml: source
 # THIS file instead of amip_production.sh.  It names CAM6's own greenhouse-gas
-# set, ozone, terrain and sea surface, then sources the production launcher, whose
+# set, ozone, terrain, sea surface and plants, then sources the production launcher, whose
 # other paths are unchanged.  The launcher passes paths as flags, which override
 # the deck, so these cannot be deck keys.
 #
@@ -24,6 +24,12 @@
 #          the deck names its variables SST_cpl and ice_cov.  The PCMDI file differs
 #          by 0.02 to 0.05 K and 2 to 3 points of ice cover at the ice edge.
 #          sha256 e3eaf2c925c55f75642f50119eae24bcea804b05df9f37c138147baab77b7ed2
+#   PLANTS  the production surface file with the plants (cover, leaf and stem area,
+#          heights by month) of the original CESM 2.1 run of 1979, built from its land
+#          restarts by scripts/data/build_cam6_plants_surfdata.py.  Leaf area of a cell
+#          against the original's in July: 0.24 off (rms) instead of 1.45.  The cover is
+#          that of 1979 in every year.
+#          sha256 b7903a57723db79af27363dd741f5f7da16bf86b730db22da24a0724521bc79e
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
@@ -32,5 +38,6 @@ CAM6_SST=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sst_HadOIBl_bc_0.
 : "${SST:=${CAM6_SST}}"
 : "${SIC:=${CAM6_SST}}"
 : "${AMIP_SST_OFFSET:=273.15}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979plants.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"

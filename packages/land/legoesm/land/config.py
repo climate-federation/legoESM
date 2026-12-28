@@ -56,6 +56,7 @@ __param_spec__ = {
             "large_yeager_cd_cutoff_width": "numerics: RULE 5 smoothing band of the Large-Yeager 33 m/s drag cutoff [m/s]",
             "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
             "beta_min": "numerics: soil-water stress floor",
+            "dry_layer_smoothing": "numerics: factor on the RULE 5 smoothing widths of CLM5's dry surface layer (0 = CLM5's hard min / max)",
             "snow_melt_rate": "unreachable: degree-day melt coefficient read ONLY in the Q_net-is-None fallback of update_snow (snow_budget.py). The two callers that thread THIS config field (slab_land, multilayer_land) both pass an energy-limited Q_net, so jax.grad w.r.t. the config field is identically zero. (The coupler snow-albedo-feedback diagnostic in physics_pipeline.py does call update_snow with Q_net=None, but with the FUNCTION DEFAULT snow_melt_rate, not this config field, so it does not make the field trainable.)",
             "z_ref": "convention: reference height [m]",
         },
@@ -300,6 +301,13 @@ class MultiLayerLandConfig(NamedTuple):
     # that takes the four, and give ice sheets the snow albedo of CESM 2.1's
     # (``surface_albedo.ice_sheet_band_albedo``).  Off = one albedo.  Appended.
     albedo_by_band: bool = False
+    # Evaporation and heat exchange of the ground under the two-leaf canopy.
+    # "sellers" = exchange weight exp(-0.5 clumping leaf area), Sellers (1992) +
+    # litter resistance (the ``soil_evap_*`` fields above).  "clm5" = CLM5's: exchange
+    # weight exp(-(exposed leaf + stem area)) and the dry surface layer of Swenson &
+    # Lawrence (2014), no litter (``multilayer_land.dry_layer_evap_resistance``).
+    ground_exchange: str = "sellers"
+    dry_layer_smoothing: float = 1.0
 
 
 def resolve_land_config(land_mode: str, land_config=None):

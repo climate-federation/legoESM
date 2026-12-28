@@ -20,7 +20,7 @@ from legoesm.land.boundary_data.builders import build_canopy_params
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params, fill_land_param_gaps
 from legoesm.land.canopy import radiative_transfer, solver
 from legoesm.land.canopy.config import CanopyConfig
-from legoesm.land.canopy.energy_balance import _GS_MIN_MOL, _ball_berry_leaf_surface
+from legoesm.land.canopy.energy_balance import _GS_MIN_MOL, _ball_berry_leaf_surface, _medlyn_leaf_surface
 from legoesm.land.canopy.solver import canopy_forward, solve_canopy_closure_diag
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import init_multilayer_land_state, step_multilayer_land_with_diagnostics
@@ -185,6 +185,94 @@ def test_leaf_surface_layer_gradient_through_the_solve(monkeypatch, name, value,
     ad, fd = float(jax.grad(uptake)(value)), float(uptake(value + step) - uptake(value - step)) / (2 * step)
     assert fd != 0.0
     np.testing.assert_allclose(ad, fd, rtol=1e-4)
+
+
+# --- CLM5's Medlyn stomata ---------------------------------------------------------------------------------------
+
+MEDLYN = CanopyConfig(stomatal_model="medlyn_clm", max_iters=300)
+_C3_LEAF = dict(m=4.12, b0=1e-4)                                # Medlyn slope [kPa^0.5] and intercept
+
+
+def test_medlyn_closure_is_clm5s():
+    """PhotosynthesisMod.F90 ci_func_PHS: its quadratic in umol m-2 s-1, and the equation that it solves."""
+    A, D, gb, g0 = (v.ravel() for v in np.meshgrid([0.0, 0.5, 5.0, 15.0, 40.0], [0.05, 0.6, 2.0, 5.0],
+                                                   [0.2, 1.0, 5.0], [1e-4, 0.01]))
+    g1 = 4.12
+    gs, ci = map(np.asarray, _medlyn_leaf_surface(*map(jnp.asarray, (A, D)), CA, jnp.asarray(gb), g1, jnp.asarray(g0)))
+    cs = CA - 1.4 * A / gb
+    term = 1.6 * A / cs
+    b = -(2.0 * (g0 + term) + (g1 * term) ** 2 / (gb * D))
+    c = g0 * g0 + (2.0 * g0 + term * (1.0 - g1 * g1 / D)) * term
+    np.testing.assert_allclose(gs, 0.5 * (-b + np.sqrt(b * b - 4 * c)), rtol=1e-9)
+    np.testing.assert_allclose(gs, g0 + term * (1.0 + g1 / np.sqrt(D * gb / (gb + gs))), rtol=1e-9)
+    np.testing.assert_allclose(ci, cs - 1.6 * A / gs, rtol=1e-10, atol=1e-9)
+    asleep, _ = _medlyn_leaf_surface(jnp.asarray(-1.0), 1.0, CA, 1.0, g1, 1e-4)
+    assert float(asleep) == 1e-4
+
+
+@pytest.mark.parametrize("A, D, gb", [(5.0, 1.0, 1.0), (30.0, 0.3, 0.3), (0.5, 3.0, 4.0)])
+def test_medlyn_closure_derivatives(A, D, gb):
+    check_grads(lambda a, d, g, m: _medlyn_leaf_surface(a, d, CA, g, m, 1e-4), (A, D, gb, 4.12), order=2,
+                modes=("fwd", "rev"), rtol=1e-5)
+    assert np.isfinite(jax.grad(lambda a: _medlyn_leaf_surface(a, D, CA, gb, 4.12, 1e-4)[0])(1e-12))      # uptake ends
+
+
+# leaf temperature [K] and vapour pressure of the canopy air [Pa]; default smooth floor over CLM5's hard one,
+# relative (measured 2026-12-28)
+_DEFICIT = {"dry": (303.0, 1500.0, 0.0), "humid": (293.0, 2250.0, 0.17535465136238937),
+            "at the switch": (293.0, 2261.8590612386156, 0.32049171802990184),
+            "below the floor": (293.0, 2290.0, 0.11990112195375868),
+            "over-saturated": (283.0, 1300.0, 3.244176253192066e-06)}
+
+
+@pytest.mark.parametrize("name", _DEFICIT)
+def test_vapour_deficit_floor(name):
+    """RULE 5: CLM5's max(deficit, 50 Pa) at the hard limit, the default's recorded gap, a gradient through it."""
+    Tf, e, gap = _DEFICIT[name]
+    deficit = lambda e_, w: solver._stomatal_humidity("medlyn_clm", e_, 0.0, Tf, w)
+    ref = max(float(saturation_vapor_pressure_aerk(Tf)) - e, 50.0)
+    np.testing.assert_allclose(float(deficit(e, 1e-9)), ref, rtol=1e-6)
+    width = CanopyConfig().rh_cap_smoothing_width
+    np.testing.assert_allclose(float(deficit(e, width)) / ref - 1.0, gap, rtol=1e-6, atol=1e-12)
+    check_grads(lambda e_: deficit(e_, width), (e,), order=1, modes=("rev",), rtol=1e-5)
+    assert float(jax.grad(deficit)(e, width)) < 0.0
+
+
+@pytest.mark.parametrize("name, forcing", [
+    ("humid", dict(q_atm=0.016)), ("dry air", dict(q_atm=0.004)), ("calm", dict(ur=0.3)),
+    ("C4", dict(fC4=1.0, Vcmax25_Sun=0.0, Vcmax25_Sh=0.0, m=1.62, Vcmax25_C4Sun=30.0, Vcmax25_C4Sh=20.0))])
+def test_solved_canopy_satisfies_clm5s_medlyn_equations(name, forcing):
+    """At the solution: CO2 and vapour deficit at the leaf surface, the deficit against each leaf's OWN temperature."""
+    b, x, ok, out = _solve(MEDLYN, **{**_C3_LEAF, **forcing})
+    assert bool(ok)
+    Tc, e_c, ci = float(x[4]), float(vapor_pressure_from_specific_humidity(x[5], b.Ps)), np.asarray(x[2:4])
+    for k, leaf in enumerate(("Sun", "Sh")):
+        Tf, An, H = float(x[k]), float(out[f"An_{leaf}"]), float(out[f"H_{leaf}"])
+        assert abs(Tf - Tc) > 1e-5 and An > 0
+        mol = float(b.Ps) / (constants.R_universal * Tf)
+        gb = mol * H / (float(b.rhoa) * float(b.Cp) * (Tf - Tc))
+        gs, cs = mol * float(out[f"gs_{leaf}"]), float(b.Ca) - 1.4 * An / gb
+        D = (float(saturation_vapor_pressure_aerk(Tf)) - e_c) / 1000.0
+        assert D > 0.3                                                                       # clear of the smooth floor
+        np.testing.assert_allclose(cs - 1.6 * An / gs, ci[k], rtol=2e-3, atol=0.2)
+        want = float(b.b0) + 1.6 * An / cs * (1.0 + float(b.m) / np.sqrt(D * gb / (gb + gs)))
+        np.testing.assert_allclose(gs, want, rtol=2e-3)
+
+
+def test_drought_lowers_the_capacity_but_not_clm5s_slope(monkeypatch):
+    used = []
+    real = two_leaf_canopy.CanopyForcingBundle
+    monkeypatch.setattr(two_leaf_canopy, "CanopyForcingBundle", lambda **k: used.append(k) or real(**k))
+    slope = {"m_C3": jnp.full(6, 4.12), "m_C4": jnp.full(6, 1.62), "b0_C3": jnp.full(6, 1e-4), "b0_C4": jnp.full(6, 1e-4)}
+    _run(stomatal_model="medlyn_clm", w=0.4, lp_changes=slope)
+    clm5 = used[0]
+    used.clear()
+    _run(w=0.4)
+    np.testing.assert_allclose(clm5["m"], [4.12] * 4 + [1.62] * 2, rtol=1e-12)
+    np.testing.assert_allclose(clm5["b0"], 1e-4, rtol=1e-12)
+    assert (np.asarray(used[0]["m"]) < 0.5 * np.asarray([9.0] * 4 + [4.0] * 2)).all()
+    assert (np.asarray(used[0]["b0"]) < 0.5 * np.asarray([0.01] * 4 + [0.04] * 2)).all()    # the older forms stay stressed
+    np.testing.assert_array_equal(clm5["Vcmax25_Sun"], used[0]["Vcmax25_Sun"])
 
 
 def test_leaf_surface_layer_is_off_by_default():
