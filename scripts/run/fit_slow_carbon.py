@@ -230,6 +230,7 @@ def main(argv=None):
     observed_years = np.isin(years, seen_years) / len(seen_years)
     of_trees = np.stack(woody)[observed_years > 0] * (tape['C_veg'] - tape['C_wood'])[np.isin([SPINUP_YEAR, *known], seen_years)]
     fitted = np.load(a.fitted)
+    leaf.require_same_plants(fitted, ex)
     if not np.array_equal(fitted['by_type_place'], land):
         raise ValueError(f'{a.fitted}: fitted at other places')
     history = History(slow_flows(tape), np.interp(years, [SPINUP_YEAR, *known], np.arange(len(known) + 1.)), np.stack(left), np.stack(kind),

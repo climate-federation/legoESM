@@ -283,6 +283,12 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
     np.savez(tmp_path / 'parameters.npz', **{**fitted, 'LCMA': fitted['LCMA'] * 1.01})
     with pytest.raises(ValueError, match='other fitted parameters'):
         T.evaluate(cfg, tmp_path)
+    # Another processor sees another main plant type or another place: refused before anything is run.
+    for wrong in ({'main_type': np.where(np.arange(N - 1) == 7, 1 - fitted['main_type'], fitted['main_type'])},
+                  {'place': np.where(fitted['place'] == 4, 3, fitted['place'])}):
+        np.savez(tmp_path / 'parameters.npz', **{**fitted, **wrong})
+        with pytest.raises(ValueError, match='other vegetated places or plant types'):
+            T.evaluate(cfg, tmp_path)
 
 
 def test_score_is_weighted_and_refuses_a_missing_prediction():

@@ -386,6 +386,16 @@ def training_places(cfg, ex):
     return np.flatnonzero(ex.vegetated & ~held)
 
 
+def require_same_plants(fitted, ex):
+    """Raises where this processor sees other vegetated places or main plant types than the one that made the ``fitted`` file.
+
+    Rounding decides: an ocean cell with a land share of 7e-20 on a processor has none on a graphics card.
+    One cell more changes the draw of all held-out places, so places the fit has used would count as held out.
+    """
+    if not (np.array_equal(fitted['place'], np.flatnonzero(ex.vegetated)) and np.array_equal(fitted['main_type'], ex.pft[ex.vegetated])):
+        raise ValueError('other vegetated places or plant types than in the fit: run this on the kind of processor that made it')
+
+
 def identity(cfg):
     """Hash of configuration, code and inputs: contents, but size and time stamp for the forcing files."""
     lmip = load_config(cfg['lmip_config'])
@@ -430,7 +440,7 @@ def save_parameters(path, ex, network, reference, update, stamp):
     values = fitted(places, ex.pft[places])
     by_type = [fitted(land, np.full(len(land), k))['parameters'] for k in range(ex.n_pft)]
     part = path.with_suffix('.part.npz')
-    np.savez(part, update=update, identity=stamp, place=places, lat=np.rad2deg(ex.lat[places]), lon=np.rad2deg(ex.lon[places]),
+    np.savez(part, update=update, identity=stamp, place=places, main_type=ex.pft[places], lat=np.rad2deg(ex.lat[places]), lon=np.rad2deg(ex.lon[places]),
              **{k: np.asarray(v) for k, v in values['parameters'].items()},
              by_type_place=land, **{f'by_type_{k}': np.stack([np.asarray(v[k]) for v in by_type], axis=1) for k in PARAMETERS},
              **{f'initial_{k}': np.asarray(v) for k, v in values['initial'].items()})
@@ -529,6 +539,7 @@ def exposure(shares):
 def evaluate(cfg, out, stop_at=np.inf):
     """One free run over all years with the default and the fitted parameters side by side."""
     ex, fitted = Experiment(cfg), np.load(out / 'parameters.npz')
+    require_same_plants(fitted, ex)
     years, places = range(cfg['first_year'], cfg['last_year'] + 1), fitted['place']
     n = len(places)
     pair = lambda default, new: jnp.concatenate((jnp.full(n, default), jnp.asarray(new)))
