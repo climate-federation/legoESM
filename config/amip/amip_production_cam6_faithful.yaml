@@ -260,7 +260,8 @@ land_canopy_interception: true         # rain held on leaves evaporates first (C
 # July 0.47 -> 0.16 K, January 0.44 -> 0.16 K.  The snow layer with the soil left at
 # "calibrated" leaves January at 0.45 K; CLM5's soil without the snow layer makes the
 # frozen ground of Alaska lose 42 W/m2 on January nights against the original's 10
-# (with both: 15).
+# (with both: 15).  Ice sheets are left out of the snow layer: their ground already
+# stands for snow and firn (land_ice_sheet_firn_density_kg_m3 below).
 land_soil_heat_scheme: clm5
 land_snow_insulation: true
 # ---- sea ice (CICE 5) ---------------------------------------------------------
