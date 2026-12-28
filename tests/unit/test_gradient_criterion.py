@@ -1,0 +1,234 @@
+"""The gradient criterion of #2679 (scripts/validate/gradient_criterion.py) on functions
+whose derivative is known: a right gradient passes, every planted error is named WRONG
+in the field and window it sits in, and a planted switch is listed, never waved through.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+jax.config.update("jax_enable_x64", True)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "validate"))
+import gradient_criterion as gc  # noqa: E402
+
+STEPS = (1e-3, 1e-4, 1e-5)
+CELL = (1, 7, 2)            # window, column, level of every planted entry
+_KEY = jax.random.PRNGKey(3)
+X = {"T": 280.0 + 8.0 * jax.random.normal(_KEY, (2, 40, 5)),
+     "q_v": 0.005 + 0.002 * jax.random.uniform(jax.random.fold_in(_KEY, 1), (2, 40, 5))}
+V = {"T": 0.1 * jax.random.normal(jax.random.fold_in(_KEY, 2), (2, 40, 5)),
+     "q_v": 1e-3 * X["q_v"] * jax.random.normal(jax.random.fold_in(_KEY, 3), (2, 40, 5))}
+
+
+def model(x, heating=lambda a: a):
+    """Three fields of very different size; ``heating`` wraps one module's output."""
+    warm = x["T"] - 280.0
+    heat = heating(0.5 * jnp.tanh(0.3 * warm) * 200.0 * x["q_v"])
+    return {"T": x["T"] + heat + 0.1 * jnp.roll(x["T"], 1, axis=2),
+            "q_v": x["q_v"] * jnp.exp(-0.01 * warm) - 1e-4 * heat,
+            "N_i": 1e8 * x["q_v"] * (1.0 + 0.1 * jnp.sin(warm))}
+
+
+def scaled_derivative(a, factor):
+    """``a`` in value, ``factor`` times its derivative."""
+    return factor * a + jax.lax.stop_gradient((1.0 - factor) * a)
+
+
+def judge(fields, differentiated=None, x=X, v=V, steps=STEPS, seed=0):
+    """Verdicts of the gradient of ``differentiated`` (default: the right one)."""
+    @jax.jit
+    def grad(z, w):
+        return jax.grad(lambda y: sum(jnp.vdot(w[k], a) for k, a in (
+            differentiated or fields)(y).items()))(z)
+    rows = gc.judge_gradient(jax.jit(fields), grad, x, v, steps, seed)
+    return {(r["window"], r["field"]): r for r in rows}, gc.exit_code(rows)
+
+
+def verdicts(rows):
+    return {k: r["verdict"] for k, r in rows.items()}
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_the_right_gradient_is_right_in_every_field(seed):
+    rows, code = judge(model, seed=seed)
+    assert set(verdicts(rows).values()) == {gc.RIGHT} and code == 0
+    for r in rows.values():
+        assert r["error_below"] < 1e-5          # far inside the 1 % that is asked for
+        assert r["entries"] == dict(smooth=200, one_sided=0, undecided=0)
+
+
+def _one_cell(factor):
+    def bad(x):
+        out = model(x)
+        a = out["T"]
+        return {**out, "T": a.at[CELL].set(scaled_derivative(a[CELL], factor))}
+    return bad
+
+
+@pytest.mark.parametrize("bad,where", [
+    # one field, both windows: the sign, 1 % too much
+    (lambda x: {**model(x), "N_i": scaled_derivative(model(x)["N_i"], -1.0)}, "N_i"),
+    (lambda x: {**model(x), "T": scaled_derivative(model(x)["T"], 1.01)}, "T"),
+    # one module's gradient stopped: both fields it feeds
+    (lambda x: model(x, heating=jax.lax.stop_gradient), "T q_v"),
+    # one entry of one window, 1 % too much
+    (_one_cell(1.01), "T1"),
+], ids=["sign", "factor", "stopped_module", "one_cell"])
+def test_a_planted_error_is_wrong_where_it_sits_and_only_there(bad, where):
+    rows, code = judge(model, bad)
+    for (window, field), got in verdicts(rows).items():
+        hit = window == 1 if where == "T1" and field == "T" else field in where.split()
+        assert got == (gc.WRONG if hit else gc.RIGHT), (window, field)
+    assert code == 1
+
+
+def with_switch(add, field="T"):
+    """The model plus ``add(s)`` in one entry; ``s`` is the distance of that entry's
+    input from ``X`` in units of the direction ``V`` (0 at ``x``)."""
+    def f(x):
+        out = model(x)
+        s = (x["T"][CELL] - X["T"][CELL]) / V["T"][CELL]
+        return {**out, field: out[field].at[CELL].add(add(s))}
+    return f
+
+
+@pytest.mark.parametrize("where", [1e-6, -1e-6, 4e-6, 2e-4])
+def test_a_jump_on_one_side_is_listed_and_the_clean_side_decides(where):
+    """Also the case of the issue: a sub-step count that jumps on one side."""
+    f = with_switch(lambda s: jnp.where(jnp.sign(where) * s > abs(where), 0.3, 0.0))
+    rows, code = judge(f)
+    assert set(verdicts(rows).values()) == {gc.RIGHT} and code == 0
+    r = rows[1, "T"]
+    if abs(where) < min(STEPS) / 4.0:          # inside every step: no central difference
+        assert r["entries"]["one_sided"] == 1 and r["listed"][0]["at"] == list(CELL[1:])
+        jump, clean = (("right", "left") if where > 0 else ("left", "right"))
+        assert abs(r["listed"][0][jump]) > 1e4 > 1.0 > abs(r["listed"][0][clean])
+    # the entry is still judged: a wrong derivative there is found
+
+    def bad(x):
+        out = f(x)
+        return {**out, "T": out["T"].at[CELL].set(scaled_derivative(out["T"][CELL], 1.5))}
+    rows, code = judge(f, bad)
+    assert rows[1, "T"]["verdict"] == gc.WRONG and rows[0, "T"]["verdict"] == gc.RIGHT
+
+
+@pytest.mark.parametrize("add,entry_share", [
+    (lambda s: jnp.where(jnp.abs(s) > 1e-6, 0.3, 0.0), 1.0),       # jumps on both sides
+    (lambda s: 5.0 * jnp.abs(s), 0.5),                             # a kink exactly at x
+], ids=["jumps", "kink"])
+def test_an_entry_without_a_derivative_is_never_waved_through(add, entry_share):
+    rows, code = judge(with_switch(add))
+    r = rows[1, "T"]
+    assert r["verdict"] == gc.NOT_DECIDABLE and code == 3
+    assert r["entries"]["undecided"] == 1 and r["listed"][0]["at"] == list(CELL[1:])
+    assert r["norm_share"]["undecided"] > entry_share * 0.5
+    assert {k: v for k, v in verdicts(rows).items() if k != (1, "T")} == dict.fromkeys(
+        set(rows) - {(1, "T")}, gc.RIGHT)
+    # a wrong gradient elsewhere in the same field stays WRONG
+    f = with_switch(add)
+    rows, code = judge(f, lambda x: {**f(x), "T": scaled_derivative(f(x)["T"], -1.0)})
+    assert rows[1, "T"]["verdict"] == gc.WRONG and code == 1
+
+
+def test_a_negligible_undecided_entry_passes_unless_its_gradient_is_large():
+    def f(x, extra=0.0):
+        """One entry of T is 280 + 1e-3 |s|: a kink at x, 7e-4 of the field's response."""
+        s = (x["T"][CELL] - X["T"][CELL]) / V["T"][CELL]
+        out = model(x)
+        return {**out, "T": out["T"].at[CELL].set(280.0 + 1e-3 * jnp.abs(s) + extra * s)}
+    rows, code = judge(f)
+    assert rows[1, "T"]["verdict"] == gc.RIGHT and code == 0
+    assert rows[1, "T"]["entries"]["undecided"] == 1
+    assert rows[1, "T"]["listed"][0]["at"] == list(CELL[1:])
+    # same values at x and in every finite difference, but a gradient that blew up there
+    rows, code = judge(f, lambda x: f(x, extra=1.0))
+    assert rows[1, "T"]["verdict"] == gc.NOT_DECIDABLE and code == 3
+    assert rows[1, "T"]["norm_share"]["undecided"] < gc.LIMIT
+    assert rows[1, "T"]["undecided_share_gradient"] > gc.LIMIT
+
+
+def test_a_gradient_that_scatters_with_the_last_digit_is_not_called_wrong():
+    """The derivative of the ripple changes with every ulp of T, its value is far
+    below one ulp of the result: no finite difference can see it."""
+    def f(x):
+        return {"T": x["T"] + 1e-17 * jnp.sin(1e16 * x["T"])}
+    rows, code = judge(f)
+    assert set(verdicts(rows).values()) == {gc.NOT_DECIDABLE} and code == 3
+    assert "one-ulp" in rows[0, "T"]["reason"]
+
+
+def test_differences_below_the_rounding_error_decide_nothing():
+    """T moves by 0.1 on a constant of 1e14: one ulp of the result is 0.016."""
+    rows, code = judge(lambda x: {"T": x["T"] + 1e14})
+    assert set(verdicts(rows).values()) <= {gc.NOT_DECIDABLE, gc.NO_RESPONSE} and code in (3, 4)
+
+
+def test_exit_codes_and_a_field_that_does_not_move():
+    rows, code = judge(lambda x: {**model(x), "q_g": jnp.zeros((2, 40, 5))})
+    assert {k: v for k, v in verdicts(rows).items() if v != gc.RIGHT} == {
+        (0, "q_g"): gc.NO_RESPONSE, (1, "q_g"): gc.NO_RESPONSE} and code == 0
+    rows, code = judge(lambda x: {"q_g": 0.0 * x["T"]})
+    assert code == gc.EXIT_NOTHING_CHECKED == gc.exit_code([])
+    row = [dict(verdict=v) for v in (gc.RIGHT, gc.NOT_DECIDABLE, gc.WRONG)]
+    assert [gc.exit_code(row[:n]) for n in (1, 2, 3)] == [0, 3, 1]
+
+
+def test_non_finite_gradient_is_wrong_in_its_window_only():
+    def bad(x):
+        out = model(x)
+        return {**out, "T": out["T"].at[CELL].multiply(jnp.sqrt(0.0 * x["T"][CELL]) + 1.0)}
+    rows, code = judge(model, bad)
+    assert rows[1, "T"]["verdict"] == gc.WRONG and "finite" in rows[1, "T"]["reason"]
+    assert rows[0, "T"]["verdict"] == gc.RIGHT and code == 1
+
+
+def test_single_precision_is_refused():
+    with pytest.raises(SystemExit, match="float64"):
+        judge(lambda x: {"T": x["T"].astype(jnp.float32)})
+
+
+@pytest.mark.parametrize("ratio,converges", [(0.5, True), (0.66, True), (0.7, False), (2.0, False)])
+def test_convergence_ratio_and_the_bound_it_implies(ratio, converges):
+    """Quotients D(h) = 1 + ratio ** log2(1/h): the bound holds for every accepted ratio."""
+    order = -np.log2(ratio)
+    s = np.array(gc._POINTS)
+    step = np.where(s == 0.0, 1.0, np.abs(s))
+    df = (s * (1.0 + step ** order))[:, None]
+    cls, kink, ref, change, _, _ = gc.references(df, np.zeros(1), 1.0, 1.0)
+    assert (cls[0] == 0) == converges and not kink[0]
+    if converges:
+        # the one-sided extrapolation misses the limit 1 by at most the last change
+        d2, d3 = 1.0 + 0.5 ** order, 1.0 + 0.25 ** order
+        assert abs(2.0 * d3 - d2 - 1.0) <= abs(d3 - d2)
+
+
+def test_kessler_column_physics():
+    """A real column scheme (condensation, conversion, evaporation, rain fall)."""
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+    from legoesm.thermo import saturation_mixing_ratio
+    nlev = 12
+    p = jnp.broadcast_to(jnp.linspace(3.0e4, 9.8e4, nlev), (6, nlev))
+    dz = jnp.full((6, nlev), 700.0)
+    T = 230.0 + 65.0 * (p / 9.8e4) + jnp.arange(6.0)[:, None]
+    rho = p / (287.0 * T)       # const-ok: test profile, not physics
+    wet = jnp.linspace(0.6, 1.05, 6)[:, None]
+    x = {"T": T[None], "q_v": (wet * saturation_mixing_ratio(T, p))[None]}
+    q_c, q_r = jnp.full((6, nlev), 1.5e-3), jnp.full((6, nlev), 5.0e-4)
+    v = {"T": 0.1 * jax.random.normal(_KEY, (1, 6, nlev)),
+         "q_v": 1e-3 * x["q_v"] * jax.random.normal(_KEY, (1, 6, nlev))}
+
+    def scheme(z, freeze=lambda a: a):
+        T1, qv, qc, qr, rain = kessler_step_states(
+            z["T"][0], freeze(z["q_v"][0]), q_c, q_r, p, rho, dz, 300.0, KesslerConfig())[:5]
+        return {k: a[None] for k, a in dict(T=T1, q_v=qv, q_c=qc, q_r=qr, rain=rain).items()}
+    rows, code = judge(scheme, x=x, v=v)
+    assert set(verdicts(rows).values()) == {gc.RIGHT} and code == 0, verdicts(rows)
+    rows, code = judge(scheme, lambda z: scheme(z, jax.lax.stop_gradient), x=x, v=v)
+    assert rows[0, "q_v"]["verdict"] == rows[0, "T"]["verdict"] == gc.WRONG and code == 1

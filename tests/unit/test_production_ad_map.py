@@ -148,6 +148,90 @@ def test_window_verdict_refuses_the_training_gradient():
         pam.main(["--stage", "timing", "--check-windows", "--no-follow-trace-condensate"])
 
 
+def _run_check_windows(monkeypatch, *argv, derivative=1.0):
+    """``main`` on a three-line model; ``derivative`` scales the gradient of q_v."""
+    import collections
+    from types import SimpleNamespace
+
+    import legoesm.driver.mpas_diff_step as mds
+    from legoesm.core.field import Field
+    S = collections.namedtuple("S", "T tracers")
+
+    def field(a, name):
+        return Field(data=a, name=name, units="1")
+
+    def export(day):
+        T = 280.0 + day + jnp.arange(12.0).reshape(4, 3)
+        state = S(field(T, "T"), {"q_v": field(1e-3 + 1e-5 * T, "q_v"),
+                                  "q_r": field(jnp.zeros((4, 3)), "q_r")})
+        return dict(state=state, phys_state=jnp.zeros(()), forcing={"day": day},
+                    model=SimpleNamespace(mesh=None, sigma_coord=None), land_k=1,
+                    calendar=lambda step: (1.0, 0.0), phys_update_steps=1,
+                    rad_update_steps=1)
+
+    def segment(exp, s, p, n, forcing=None, clock=None, **kw):
+        T, q = s.T.data, s.tracers["q_v"].data
+        q1 = q * jnp.exp(-0.01 * n * (T - 280.0))
+        q1 = derivative * q1 + jax.lax.stop_gradient((1.0 - derivative) * q1)
+        return S(field(T + 100.0 * n * jnp.tanh(q), "T"),
+                 {"q_v": field(q1, "q_v"), "q_r": s.tracers["q_r"]}), p
+
+    def stack(exps, n):
+        one = [(e["state"], e["phys_state"], e["forcing"], {}) for e in exps]
+        return jax.tree_util.tree_map(lambda *a: jnp.stack(a), *one)
+
+    def driver(argv, resolution, n_steps):
+        day = float(argv[argv.index("--start-day") + 1]) if "--start-day" in argv else 0.0
+        return SimpleNamespace(export_mpas_step=lambda: export(day), config=SimpleNamespace(
+            rrtmgp_column_chunk_size=0, start_day=0.0))
+    monkeypatch.setattr(mds, "mpas_segment", segment)
+    monkeypatch.setattr(mds, "stack_windows", stack)
+    monkeypatch.setattr(pam, "build_driver", driver)
+    monkeypatch.setattr(pam, "install_spies", lambda rec: None)
+    return pam.main(["--stage", "timing", "--check-windows", "--timing-steps", "2",
+                     "--repeats", "1", *argv])
+
+
+_TWO = ("--batch", "2", "--schedule", "uniform", "--window-spacing-days", "3")
+
+
+@pytest.mark.parametrize("batch", [("--batch", "1"), (), _TWO], ids=["1", "default", "2"])
+def test_check_windows_judges_every_field_of_every_window(monkeypatch, capsys, batch):
+    """--batch 1 (the default) used to skip every check and exit 0 (#2679)."""
+    import json
+
+    def rows():
+        return {(r["window"], r["field"]): r["verdict"] for r in (
+            json.loads(ln.removeprefix("GRADIENT_VERDICT "))
+            for ln in capsys.readouterr().out.splitlines()
+            if ln.startswith("GRADIENT_VERDICT "))}
+    windows = (0, 1) if batch == _TWO else (0,)
+    want = {(b, k): v for b in windows for k, v in (
+        ("T", "RIGHT"), ("q_v", "RIGHT"), ("q_r", "NO_RESPONSE"))}
+    assert _run_check_windows(monkeypatch, *batch) == 0
+    assert rows() == want
+    assert _run_check_windows(monkeypatch, *batch, derivative=1.01) == 1
+    assert rows() == {k: "WRONG" if k[1] == "q_v" else v for k, v in want.items()}
+
+
+def test_check_windows_that_checks_nothing_fails(monkeypatch, capsys):
+    assert _run_check_windows(monkeypatch, "--timing-steps", "") == 4
+    assert "NOTHING WAS CHECKED" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="--stage timing"):
+        pam.main(["--stage", "step", "--check-windows"])
+
+
+@pytest.mark.parametrize("argv,h,fp64", [
+    (("--check-windows",), "1e-05", True), ((), "0.001", False),
+    (("--check-windows", "--h", "1e-4", "--no-rad-fp64"), "0.0001", False)])
+def test_finite_difference_defaults(monkeypatch, capsys, argv, h, fp64):
+    monkeypatch.setattr(pam, "install_spies", lambda rec: None)
+    monkeypatch.setattr(pam, "RAD_FP64", False)
+    _main_up_to_the_export(monkeypatch, "--stage", "timing", *argv)
+    assert f"h={h} rad_fp64={fp64} " in capsys.readouterr().out
+    assert pam.RAD_FP64 is fp64
+
+
 def test_state_roundtrip_helpers():
     import collections
 
