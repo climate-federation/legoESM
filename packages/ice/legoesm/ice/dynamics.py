@@ -529,8 +529,9 @@ def ice_stress_force(
     1 % cover beside close pack ice takes its neighbour's pull divided by 0.01, and
     its first solve is far from converged.  24 h from observed cover, largest speed
     of any cell: 0.5 m/s for single hours with EVP (120 and 960 subcycles), 1.0 m/s
-    with mEVP and 120 iterations, 0.6 m/s with 500, no jump with 2000.  Without such
-    cells, and with ``div(S)``, it is 0.17 m/s.
+    with mEVP and 120 iterations, 0.6 m/s with 500, no jump (0.17 m/s) with 2000.
+    It is 0.17 m/s with ``div(S)`` too, and with the cover averaged; averaging needs
+    the same weight on the wind and ocean stress that the ice hands over.
     """
     has_ice = concentration > _ICE_PRESENCE_THRESHOLD
     cover = jnp.where(has_ice, concentration, 0.0)
