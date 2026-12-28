@@ -592,4 +592,4 @@ class CarbonDiagnostics(NamedTuple):
     lai: jax.Array          # Leaf area index (C_fol / LCMA)
     fire: jax.Array         # Carbon burnt to the atmosphere
     wood_fire: jax.Array    # Wood lost in fire (burnt + killed)
-    som_active_fire: jax.Array   # Net fire gain of active SOM (killed wood and litter - burnt)
+    som_active_fire: jax.Array   # Net fire gain of active SOM (its share of the killed wood, killed litter - burnt)

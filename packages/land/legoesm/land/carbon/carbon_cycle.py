@@ -1104,9 +1104,10 @@ def step_carbon_differland(
     )
     fire_day = wood_fire_day = som_active_fire_day = jnp.zeros_like(NEE_day)
     if burning is not None:
-        new_state, *losses = burn(new_state, burning, config.fire)
-        fire_day, wood_fire_day, som_active_fire_day = (x * _inv_dt_days for x in losses)
-        NEE_day = NEE_day + fire_day
+        new_state, *losses = burn(new_state, burning, config.fire, config.cwd_humification_eff)
+        fire_day, dead_wood_day, wood_fire_day, som_active_fire_day = (x * _inv_dt_days for x in losses)
+        R_het_cwd = R_het_cwd + dead_wood_day
+        NEE_day = NEE_day + fire_day + dead_wood_day
     co2_flux = NEE_day / _SPD * _GC_TO_KG_CO2
 
     if not return_diagnostics:
