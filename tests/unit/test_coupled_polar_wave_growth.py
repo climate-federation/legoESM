@@ -18,7 +18,7 @@ from legoesm.grids.operators_latlon_cgrid import (  # noqa: E402
     interp_cell_to_uface, interp_cell_to_vface_halo)
 from legoesm.grids.vertical import create_sigma_coordinate  # noqa: E402
 from scripts.validate.coupled_polar_wave_growth import (  # noqa: E402
-    above_cutoff, add_former_residuals, step_energy)
+    above_cutoff, add_former_residuals, face_energy_weights, step_energy)
 
 DT, NLEV = 1800.0, 5
 
@@ -47,6 +47,24 @@ def test_step_energy_splits_the_change_exactly():
     start = 0.5 * jnp.sum(w * u0 * u0)
     assert abs(float(energy - start - dynamics - physics)) < 1e-13 * float(energy)
     assert float(step_energy(u0, u0 + d, u0 + d, w)[2]) == 0.0
+
+
+def test_face_weights_give_the_kinetic_energy_of_the_core():
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import latlon_trisk_kinetic_energy
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import latlon_face_ke_weights
+    rng = np.random.default_rng(2)
+    model = _model()
+    grid = model.grid
+    u = rng.normal(0, 10, (grid.n_lat, grid.n_lon + 1, NLEV))
+    u[:, -1] = u[:, 0]
+    u, v = jnp.asarray(u), model.wall_v(jnp.asarray(rng.normal(0, 10, (grid.n_lat + 1, grid.n_lon, NLEV))))
+    p_s = jnp.asarray(1.0e5 * rng.uniform(0.7, 1.0, (grid.n_lat, grid.n_lon)))
+    w_u, w_v = face_energy_weights(model, p_s)
+    area = jnp.asarray(grid.area)
+    K = latlon_trisk_kinetic_energy(u, v, *latlon_face_ke_weights(grid), area)
+    want = jnp.sum(area[..., None] * model.sigma_coord.layer_thickness_dp(p_s) * K) / constants.g / jnp.sum(area)
+    got = 0.5 * (jnp.sum(w_u * u[:, :-1] ** 2) + jnp.sum(w_v * v ** 2))
+    np.testing.assert_allclose(float(got), float(want), rtol=1e-13)
 
 
 def test_the_switches_give_the_former_increments_back():
@@ -104,9 +122,10 @@ def test_figure_series_stops_at_the_last_finite_step_and_draws(tmp_path):
     dynamics, physics = np.full(n, 0.25), np.array([0.25, 0.75, 1.75, 2.75, np.nan, np.nan])
     f = tmp_path / "a.npz"
     np.savez(f, status="BLOWUP at day 0.0", energy=energy, from_dynamics=dynamics, from_physics=physics,
-             u_row=np.ones((n, 4)), v_row=2.0 * np.ones((n, 5)), T_low_min=np.full(n, 250.0))
+             u_row=np.ones((n, 4)), v_row=2.0 * np.ones((n, 5)), T_low_min=np.full(n, 250.0), dt_s=450.0)
     s = series(f)
     assert len(s["day"]) == 4 and s["start"] == 0.5 and (s["wind"] == 2.0).all()
+    assert s["day"][-1] == 4 * 450.0 / 86400.0
     np.testing.assert_allclose(s["start"] + s["dynamics"] + s["physics"], energy[:4])
     assert main([str(tmp_path / "a.png"), "synthetic", f"x={f}"]) == 0
     assert (tmp_path / "a.png").stat().st_size > 1000

@@ -22,7 +22,7 @@ def series(path):
     n = int(np.argmin(np.isfinite(z["energy"]))) if not np.isfinite(z["energy"]).all() else len(z["energy"])
     start = z["energy"][0] - z["from_dynamics"][0] - z["from_physics"][0]
     wind = np.maximum(z["u_row"].max(1), z["v_row"].max(1))
-    return dict(day=np.arange(1, n + 1) / 96.0, energy=z["energy"][:n], start=start,
+    return dict(day=np.arange(1, n + 1) * float(z["dt_s"]) / 86400.0, energy=z["energy"][:n], start=start,
                 dynamics=np.cumsum(z["from_dynamics"][:n]), physics=np.cumsum(z["from_physics"][:n]),
                 wind=wind[:n], T_low=z["T_low_min"][:n], status=str(z["status"]))
 

@@ -8,7 +8,7 @@ The polar filter keeps, on each latitude row, the zonal waves the time step can
 carry.  It acts on the increments of the dynamics and of the physics, never on the
 state, so a wave above a row's cutoff that gets into the winds stays in them.
 This probe follows the kinetic energy of those waves [J/m2, global mean, layer
-masses of the first state]:
+masses of the first state, the core's own face weights]:
 
   energy    of the winds after every atmosphere step
   dynamics, physics   its change in the step, split by a second dynamics-only step
@@ -35,6 +35,19 @@ def above_cutoff(x, mask):
     hat = jnp.fft.rfft(x, axis=1)
     return jnp.fft.irfft(hat * (1.0 - jnp.asarray(mask, x.dtype))[:, :, None],
                          n=x.shape[1], axis=1)
+
+
+def face_energy_weights(dyn, p_s):
+    """``(w_u, w_v)`` [kg/m2]: ``sum(w u^2) / 2`` is the core's own kinetic energy
+    ``sum_f A_f h_f u_f^2 / 2`` per unit area of the sphere, u without the copied
+    east face."""
+    import jax.numpy as jnp
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as M
+    A_u, A_v = M.latlon_face_ke_weights(dyn.grid)
+    dp = dyn.sigma_coord.layer_thickness_dp(p_s) / constants.g / jnp.sum(jnp.asarray(dyn.grid.area))
+    return (A_u[:, None, None] * M.interp_cell_to_uface(dp)[:, :-1],
+            A_v[:, None, None] * M.interp_cell_to_vface_halo(dp))
 
 
 def step_energy(u0, u1, u2, w):
@@ -68,7 +81,7 @@ def add_former_residuals(dyn, wind=0.0, heat=0.0):
         if kw.get("polar_mask") is None or not wind:
             return du, dv, dT
         grid = kw["grid"]
-        dp = kw["sigma_coord"].layer_thickness_dp(p_s).astype(du.dtype)
+        dp = kw["sigma_coord"].layer_thickness_dp(p_s).astype(du_cell.dtype)
         fu, fv = former_faces(du_cell, dv_cell, dp, grid, kw["polar_mask"],
                               kw["polar_mask_v"], kw.get("pole_v_bc_masks"))
         du2, dv2 = du + wind * (fu - du), dv + wind * (fv - dv)
@@ -86,10 +99,11 @@ def add_former_residuals(dyn, wind=0.0, heat=0.0):
         dT = dt * tend.dT_dt.data
         dT_lift = dyn.lift_wind_increment(
             dt * tend.du_dt.data, dt * tend.dv_dt.data, state.u, state.v, state.p_s,
-            grid=grid, sigma_coord=sigma_coord, polar_mask=polar_mask, **kw)[2]
+            grid=grid, sigma_coord=sigma_coord, polar_mask=polar_mask, **kw)[2].astype(dT.dtype)
         former = M.fourier_filter_3d(dT, grid, polar_mask) + dT_lift
         now = M.polar_band_limit_heat(
-            dT + dT_lift, sigma_coord.layer_thickness_dp(state.p_s), grid, polar_mask)
+            dT + dT_lift, sigma_coord.layer_thickness_dp(state.p_s).astype(dT.dtype),
+            grid, polar_mask)
         return out._replace(T=out.T + heat * (former - now))
 
     dyn.lift_wind_increment, dyn._apply_physics_increment = lift_with, apply_with
@@ -107,7 +121,6 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     import jax
     import jax.numpy as jnp
-    from legoesm import constants
     from scripts.run.run_coupled import main as run_coupled_main
     d = run_coupled_main(["--config", args.deck, "--days", str(args.days),
                           "--output", tempfile.mkdtemp(), *deck_argv], build_only=True)
@@ -118,11 +131,7 @@ def main(argv=None) -> int:
         raise SystemExit("needs the lat-lon column lane with the polar filter on")
     add_former_residuals(dyn, args.residual_wind, args.residual_heat)
     mask, mask_v, grid = dyn._polar_mask, dyn._polar_mask_v, dyn.grid
-    area = jnp.asarray(grid.area)
-    dp = dyn.sigma_coord.layer_thickness_dp(
-        d._atm.state.native.p_s) / constants.g / jnp.sum(area)
-    w_u = area[..., None] * dp
-    w_v = jnp.concatenate([0.5 * w_u[:1], 0.5 * (w_u[:-1] + w_u[1:]), 0.5 * w_u[-1:]])
+    w_u, w_v = face_energy_weights(dyn, d._atm.state.native.p_s)
 
     @jax.jit
     def measure(n0, target, dt, n2):
@@ -144,7 +153,7 @@ def main(argv=None) -> int:
         new = inner(state, dt, **kw)
         rows.append(jax.device_get(
             measure(n0, model._target_mass, float(dt), new.native)))
-        if len(rows) % 96 == 0:
+        if len(rows) % 100 == 0:
             r = rows[-1]
             print(f"step {len(rows)}: energy above the cutoff {r['energy'][0]:.3e} J/m2, "
                   f"winds {max(r['u_row'].max(), r['v_row'].max()):.2f} m/s, lowest-level "
@@ -163,7 +172,7 @@ def main(argv=None) -> int:
           f"sums: dynamics {np.nansum(e[:, 1]):.6e}, physics {np.nansum(e[:, 2]):.6e}; "
           f"largest closure error {np.abs(closure[good]).max():.2e}")
     np.savez(args.out, status=status, energy=e[:, 0], from_dynamics=e[:, 1],
-             from_physics=e[:, 2], lat=np.asarray(grid.lat), lat_v=np.asarray(grid.lat_v),
+             from_physics=e[:, 2], dt_s=d._atm.config.dycore.dt, lat=np.asarray(grid.lat), lat_v=np.asarray(grid.lat_v),
              residual_wind=args.residual_wind, residual_heat=args.residual_heat, **table)
     return 0
 
