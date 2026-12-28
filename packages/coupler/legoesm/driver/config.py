@@ -2990,6 +2990,12 @@ class ExperimentConfig(NamedTuple):
     # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
     # skin temperature the ground's heat flux then swings a third as much.
     land_ice_sheet_firn_density_kg_m3: float | None = None
+    # Layers of the five-layer snowpack (land_snow_scheme="layered"): "equal_mass" =
+    # five of equal mass, conductivity after Sturm (1997), meltwater up to 5 % of the ice;
+    # "clm5" = thin upper layers as CLM5 keeps them (at most 1.5, 3.2, 6.8 and 14.2 cm),
+    # its conductivity (Jordan 1991: better in light snow) and its store of meltwater in
+    # the pores (1.5 to 6 times as much), which refreezes at night (SnowColumnConfig).
+    land_snow_layers: str = "equal_mass"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3963,6 +3969,12 @@ class ExperimentConfig(NamedTuple):
                 "land_ground_exchange='clm5' requires use_multilayer_land with "
                 "land_surface_scheme='two_leaf' (the canopy that takes it) and "
                 "land_params_refresh (only the refresh carries the stem area).")
+        if self.land_snow_layers not in ("equal_mass", "clm5"):
+            errors.append(f"Unknown land_snow_layers {self.land_snow_layers!r}; "
+                          "expected 'equal_mass' or 'clm5'.")
+        if self.land_snow_layers == "clm5" and self.land_snow_scheme != "layered":
+            errors.append("land_snow_layers='clm5' requires land_snow_scheme='layered': "
+                          "no other snowpack has layers.")
         if self.land_canopy_plant_constants not in ("calibrated", "clm5"):
             errors.append("Unknown land_canopy_plant_constants "
                           f"{self.land_canopy_plant_constants!r}; expected 'calibrated' or 'clm5'.")
@@ -3976,12 +3988,10 @@ class ExperimentConfig(NamedTuple):
         elif self.land_canopy_plant_types > 1 and not self.land_canopy_two_stream_albedo:
             errors.append("land_canopy_plant_types > 1 requires land_canopy_two_stream_albedo "
                           "(the types share the brightness of all plants of the cell).")
-        if self.land_canopy_snow and not (
-                self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"):
+        if self.land_canopy_snow and not self.land_canopy_snow_masking:
             errors.append(
-                "land_canopy_snow requires land_canopy_snow_masking and "
-                "land_snow_scheme='bulk': the canopy snow feeds the albedo through "
-                "the masking and unloads into the bulk snowpack.")
+                "land_canopy_snow requires land_canopy_snow_masking: the canopy snow "
+                "feeds the albedo through the masking.")
         _cs_over = {k: getattr(self, f"land_canopy_snow_{k}") for k in (
             "temperature_width_K", "relative_width", "fcansno_ramp")
             if getattr(self, f"land_canopy_snow_{k}") is not None}
@@ -3996,10 +4006,6 @@ class ExperimentConfig(NamedTuple):
                 validate_canopy_snow_config(CanopySnowConfig()._replace(**_cs_over))
             except ValueError as exc:
                 errors.append(f"land_canopy_snow_*: {exc}")
-        if self.land_canopy_snow_masking and self.land_snow_scheme == "layered":
-            errors.append(
-                "land_canopy_snow_masking is not supported with land_snow_scheme="
-                "'layered' yet (the masking would not read the pack's snow).")
         if self.land_snow_insulation and not self.use_multilayer_land:
             errors.append(
                 "land_snow_insulation requires use_multilayer_land: only the "
@@ -6404,13 +6410,6 @@ class ExperimentConfig(NamedTuple):
                                  ).validate()
                 except ValueError as exc:
                     errors.append(f"land_canopy_*: {exc}")
-        if (self.use_multilayer_land and self.land_surface_scheme == "two_leaf"
-                and self.land_snow_scheme == "layered"
-                and self.land_canopy_implicit_ground_flux is not False):
-            errors.append(
-                "land_canopy_implicit_ground_flux (on by default) is implemented for "
-                "the bulk snowpack only; with land_snow_scheme='layered' set "
-                "land_canopy_implicit_ground_flux: false")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
