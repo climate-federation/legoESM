@@ -150,6 +150,7 @@ def test_kuo_quiescent_gradient_finite_and_zero():
     assert jnp.all(jnp.isfinite(grad))
 
 
+@pytest.mark.usefixtures("float64")  # 1e-6 is below float32 cancellation in the sink
 def test_kuo_jit_matches_eager():
     T, qv, pf, ph, ptenq = build_sounding()
     cfg = KuoConfig()

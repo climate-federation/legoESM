@@ -41,7 +41,8 @@ def _restart(path, month):
 @pytest.fixture
 def files(tmp_path):
     base = xr.Dataset({"pft_frac": (("year", "pft", "lat", "lon"), np.full((1, 17, 2, 3), 2.0)),
-                       "f_land": (("year", "lat", "lon"), np.full((1, 2, 3), 80.0))}
+                       "f_land": (("year", "lat", "lon"), np.full((1, 2, 3), 80.0)),
+                       "organic": (("soil_layer", "lat", "lon"), np.full((1, 2, 3), 1.9), {"units": "kg m-3"})}
                       | {k: (("month", "pft", "lat", "lon"), np.full((12, 17, 2, 3), 7.0)) for k in builder.FIELDS},
                       coords={"lat": _LAT, "lon": _LON})
     base.to_netcdf(tmp_path / "base.nc")
@@ -62,6 +63,8 @@ def test_plants_come_from_the_restarts(files):
     builder.main(argv)
     out = xr.load_dataset(tmp / "out.nc")
     cover, leaf = out["pft_frac"].values[0], out["monthly_lai"].values
+    assert "organic" not in out and out["organic_carbon_pct"].attrs["units"] == "percent"  # the old label of a base file
+    np.testing.assert_array_equal(out["organic_carbon_pct"], 1.9)
     np.testing.assert_allclose(cover[[0, 4], 0, 0], [80 * 2 / 3, 80 / 3])                  # 0.2 and 0.1; the lake is not cover
     np.testing.assert_allclose(cover[[4, 15, 16], 0, 1], [0.0, 80 * 0.4 / 0.6, 80 * 0.2 / 0.6])
     np.testing.assert_allclose(cover.sum(0)[0, :2], 80.0)

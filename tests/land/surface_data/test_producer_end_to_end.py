@@ -125,6 +125,7 @@ def test_full_producer_chain(tmp_path):
     finite = np.isfinite(soil["sand_pct"][0])
     assert np.any(finite)
     assert np.allclose(soil["sand_pct"][0][finite], 68.0, atol=1e-6)
+    assert np.allclose(soil["organic_carbon_pct"][0][finite], 1.3, atol=1e-6)
     # intermediate NetCDF exists and has the soil group
     with xr.open_dataset(intermediate) as ds:
         assert "sand_pct" in ds and "soil_dz" in ds
@@ -145,6 +146,9 @@ def test_full_producer_chain(tmp_path):
                                    soil_grid=make_soil_grid(SoilGridConfig()))
     assert gsd.pft_frac.shape == (1, grid.ncol, N_PFT_CLM5)
     assert gsd.lai_monthly.shape == (12, grid.ncol, N_PFT_CLM5)
+    # 1.3 % organic carbon in 1400 kg/m3 of soil -> organic matter [kg/m3], 58 % carbon
+    organic = np.asarray(gsd.organic)[np.isfinite(gsd.organic)]
+    assert organic.size and np.allclose(organic, 0.013 * 1400.0 / 0.58)
     # BE-tropical PFT dominates everywhere with cover
     psum = jnp.sum(gsd.pft_frac[0], axis=-1)
     land = psum > 0.5

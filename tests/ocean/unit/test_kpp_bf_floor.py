@@ -149,9 +149,13 @@ def test_non_bool_switch_raises(bad):
 def test_fp32_column_finite_at_corner_fluxes(tau, actual):
     """float32 end to end through kpp_vertical_mixing at B_f in {0, -0, +-1e-20, +-1e-9, +-eps, +-(eps+1ulp),
     +-2e-7} (tau = 0 puts u* on the stress-path floor): K_v, A_v and d(sum K_v)/dB_f are finite in both modes."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
     from legoesm.ocean.eos import wright_eos
     from legoesm.ocean.vertical import create_ocean_z_star
 
+    # an x64 session runs under the fp64 policy (dd024e5af0), which would build the
+    # vertical grid in float64; conftest restores it after the test
+    set_policy(PrecisionPolicy.fp32())
     f32 = jnp.float32
     up = float(np.nextafter(np.float32(LEGACY), np.float32(1.0)))
     b = jnp.asarray([0.0, -0.0, 1e-20, -1e-20, 1e-9, -1e-9, LEGACY, -LEGACY, up, -up, 2e-7, -2e-7], f32)

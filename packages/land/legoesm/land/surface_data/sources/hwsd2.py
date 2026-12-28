@@ -71,7 +71,7 @@ _GCM3_TO_KGM3 = 1000.0
 _PROP_SPEC = (
     ("sand_pct", "SAND", 1.0),
     ("clay_pct", "CLAY", 1.0),
-    ("organic", "ORG_CARBON", 1.0),
+    ("organic_carbon_pct", "ORG_CARBON", 1.0),
     ("bulk_density", "BULK", _GCM3_TO_KGM3),
 )
 _PROP_NAMES = tuple(spec[0] for spec in _PROP_SPEC)
@@ -225,7 +225,7 @@ def build_hwsd2_surfdata(
     write_surfdata(
         out_path, lat=soil["lat"], lon=soil["lon"], soil_dz=HWSD2_LAYER_DZ,
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic=soil["organic"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
         source="FAO HWSD v2.0 (SHARE-weighted, area-aggregated)",
     )
     return soil

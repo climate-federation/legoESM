@@ -247,7 +247,7 @@ Vertical coordinate & \texttt{create\_*\_coordinate()} & sigma, hybrid $\sigma$-
 Time integrator & \texttt{dispatch\_integrator()} & ssp\_rk3, ssp\_rk3\_scan, ssp\_rk34, ssp\_rk54, ssp\_rk54\_scan, rk4 \\
 Radiation & \texttt{make\_radiation\_physics()} & gray (Frierson), simple LW, RRTMGP correlated-$k$, ecRad (IFS), 3-D Monte-Carlo (plane LES/CRM only) \\
 Convection & \texttt{make\_convection\_physics()} & Bechtold, Tiedtke, Kain--Fritsch, Zhang--McFarlane, Emanuel, Kuo, SBM, mass flux, EDMF, DCA \\
-Microphysics & \texttt{make\_microphysics\_physics()} & Kessler, Sundqvist, Morrison (MG2 / SAM flavours), Seifert--Beheng, Thompson, P3, fast SBM, SDM, IFS CLOUDSC, ML emulator \\
+Microphysics & \texttt{make\_microphysics\_physics()} & Kessler, Sundqvist, Morrison (MG2 / SAM flavours), Seifert--Beheng, Thompson (also aerosol-aware), P3, fast SBM, SDM, IFS CLOUDSC, ML emulator \\
 Turbulence / BL & \texttt{make\_turbulence\_physics()} & Louis, Holtslag--Boville, YSU, EDMF, TKE, MYNN-2.5, CLUBB (prognostic), CLUBB-lite, IFS vertical diffusion, Smagorinsky \\
 Gravity-wave drag & \texttt{make\_gwd\_physics()} & Lindzen, Hines, McFarlane, E3SM/CAM, Rayleigh, prognostic spectral, IFS non-orographic, ML; \texttt{+}-joined compositions \\
 Trained model variant & \texttt{build\_variant()} & classical, column\_nn, sfno\_physics, sfno\_full \\

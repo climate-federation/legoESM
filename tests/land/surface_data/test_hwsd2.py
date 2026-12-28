@@ -40,7 +40,7 @@ def _toy_layers():
 def test_share_weighted_join_and_missing():
     lut = build_smu_lookup(_toy_layers())
     assert isinstance(lut, SmuLookup)
-    assert lut.prop_names == _PROP_NAMES        # (sand_pct, clay_pct, organic, bulk_density)
+    assert lut.prop_names == _PROP_NAMES        # (sand_pct, clay_pct, organic_carbon_pct, bulk_density)
     s, c, o, b = range(4)
 
     # SMU 5, D1 sand = (70*80 + 30*40)/100 = 68 ; clay = (70*10+30*30)/100 = 16

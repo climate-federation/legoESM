@@ -76,6 +76,9 @@ class HydrometeorState(NamedTuple):
     N_h: jax.Array | None = None    # hail number [1/kg]
     qgl: jax.Array | None = None    # liquid subset of q_g [kg/kg]
     qhl: jax.Array | None = None    # liquid subset of q_h [kg/kg]
+    # WRF aerosol-aware Thompson: aerosol numbers per kg of MOIST air (as N_i)
+    nwfa: jax.Array | None = None   # water-friendly aerosols [1/kg]
+    nifa: jax.Array | None = None   # ice-friendly aerosols [1/kg]
 
 
 class MicrophysicsOutput(NamedTuple):
@@ -178,6 +181,9 @@ class MicrophysicsOutput(NamedTuple):
     # tendency at the nuclei limit [1/(kg s), >= 0]; the explicit sink of the
     # ice-number budget.  None unless MorrisonConfig.cirrus_number_cap is on.
     ni_cap_sink: jax.Array | None = None
+    # Aerosol numbers [1/(kg s)], per kg of moist air (HydrometeorState.nwfa / nifa).
+    dnwfa_dt: jax.Array | None = None
+    dnifa_dt: jax.Array | None = None
 
 
 def make_zero_hydrometeors(

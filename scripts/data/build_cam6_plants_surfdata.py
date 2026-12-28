@@ -27,6 +27,8 @@ import netCDF4 as nc
 import numpy as np
 import xarray as xr
 
+from legoesm.grids.surfdata_schema import with_organic_carbon_pct
+
 N_TYPES = 17
 C3_CROP, C4_CROP = 15, 16
 FIELDS = {"monthly_lai": "tlai", "monthly_sai": "tsai",
@@ -86,7 +88,7 @@ def main(argv=None):
     p.add_argument("--restarts", required=True, nargs=14, help="*.clm2.r.* of 14 months' first days, in order")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
-    base = xr.load_dataset(a.base, decode_times=False)
+    base = with_organic_carbon_pct(xr.load_dataset(a.base, decode_times=False))
     if base["pft_frac"].shape[0] != 1:
         raise SystemExit("--base must hold one year of plant cover")
     with nc.Dataset(a.param) as ds:

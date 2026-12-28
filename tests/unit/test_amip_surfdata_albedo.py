@@ -56,7 +56,7 @@ def _write_spatially_varying_surfdata(path, nlat=8, nlon=16, nlev=7):
     soil = lambda v: np.full((nlev, nlat, nlon), v)
     write_surfdata(
         path, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
-        sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0),
+        sand_pct=soil(40.0), clay_pct=soil(20.0), organic_carbon_pct=soil(5.0),
         bulk_density=soil(1300.0), soil_color=soil_color,
         year=np.array([2015.0]),
         f_land=f_land, f_lake=np.zeros((1, nlat, nlon)), f_glacier=f_glacier,

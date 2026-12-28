@@ -49,6 +49,7 @@ from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.halo_latlon import pad_halo_latlon
 from legoesm.grids.horizontal_kinematics import (
     cell_gradient_voronoi,
+    cubed_sphere_ice_stencil,
     cubed_sphere_tensor_divergence,
     strain_rates,
 )
@@ -475,12 +476,14 @@ def stress_divergence(
     sigma_22: jnp.ndarray,
     sigma_12: jnp.ndarray,
     grid,
+    stencil=None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     r"""Compute the divergence of the internal stress tensor.
 
     Grid-agnostic dispatcher:
-        * ``CubedSphereGrid`` → centered FD of the Cartesian tensor
-          components with the oblique grid-line Jacobian.
+        * ``CubedSphereGrid`` → exact adjoint of ``strain_rates``: no net
+          torque, work equals the loss (``cubed_sphere_ice_stencil``; pass its
+          result as ``stencil`` to build it once for many calls).
         * ``LatLonGrid`` → A-grid centered FD with periodic-lon +
           pole-fold halo.
         * ``VoronoiMesh`` → Green-Gauss cell-centered gradient.
@@ -492,7 +495,7 @@ def stress_divergence(
     if _is_latlon_grid(grid):
         return _stress_divergence_latlon(sigma_11, sigma_22, sigma_12, grid)
     if isinstance(grid, CubedSphereGrid):
-        return cubed_sphere_tensor_divergence(sigma_11, sigma_22, sigma_12, grid)
+        return cubed_sphere_tensor_divergence(sigma_11, sigma_22, sigma_12, grid, stencil)
     raise TypeError(f"unsupported grid {type(grid).__name__} for stress_divergence")
 
 
@@ -760,12 +763,15 @@ def evp_solver(
 
     # Ice mask: only compute dynamics where ice exists
     ice_mask = concentration > _ICE_PRESENCE_THRESHOLD
+    # Fixed geometry of the cube stencil: once per call, not per subcycle.
+    stencil = (cubed_sphere_ice_stencil(grid)
+               if isinstance(grid, CubedSphereGrid) else None)
 
     def substep_body(i, carry):
         u_c, v_c, s11_c, s22_c, s12_c = carry
 
         # 1. Strain rates from current velocity
-        eps_11, eps_22, eps_12 = strain_rates(u_c, v_c, grid)
+        eps_11, eps_22, eps_12 = strain_rates(u_c, v_c, grid, stencil)
 
         # 2. EVP stress update
         s11_new, s22_new, s12_new = evp_stress_update(
@@ -784,7 +790,7 @@ def evp_solver(
         )
 
         # 3. Stress divergence
-        Fx, Fy = stress_divergence(s11_new, s22_new, s12_new, grid)
+        Fx, Fy = stress_divergence(s11_new, s22_new, s12_new, grid, stencil)
 
         # 4. External forces (recomputed with current velocity).  Air
         #    stress stays explicit.  Ocean drag is split (Hunke &
@@ -3444,12 +3450,15 @@ def mevp_solver(
 
     # Ice mask — only update where ice exists
     ice_mask = concentration > _ICE_PRESENCE_THRESHOLD
+    # Fixed geometry of the cube stencil: once per call, not per subcycle.
+    stencil = (cubed_sphere_ice_stencil(grid)
+               if isinstance(grid, CubedSphereGrid) else None)
 
     def substep_body(i, carry):
         u_p, v_p, s11_p, s22_p, s12_p = carry
 
         # 1. Strain rates from pseudo-time velocity
-        eps_11, eps_22, eps_12 = strain_rates(u_p, v_p, grid)
+        eps_11, eps_22, eps_12 = strain_rates(u_p, v_p, grid, stencil)
 
         # 2. mEVP stress update toward VP target
         s11_new, s22_new, s12_new = mevp_stress_update(
@@ -3466,7 +3475,7 @@ def mevp_solver(
         )
 
         # 3. Stress divergence
-        Fx, Fy = stress_divergence(s11_new, s22_new, s12_new, grid)
+        Fx, Fy = stress_divergence(s11_new, s22_new, s12_new, grid, stencil)
 
         # 4. External stresses at u^p (Picard linearisation).  Air stress
         #    stays explicit; ocean drag is split — magnitude ``vrel`` at

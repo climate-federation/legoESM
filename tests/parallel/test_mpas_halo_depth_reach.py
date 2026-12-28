@@ -2,17 +2,16 @@
 
 ``_build_voronoi_partition_infra`` collects ``halo_depth`` rings by BFS and
 then ALWAYS runs two ``_close_halo_under_cellsOnEdge`` passes.  Measured
-2026-09-22 (subdivision 4, 4 devices, 3-5 steps, benchmark config with
-hyperdiffusion), max rel err in u against the single-device ``model.step``:
+2026-12-27 in float64 (subdivision 4, 4 devices, 3-5 steps, benchmark config
+with hyperdiffusion), max rel err in u against the single-device ``model.step``:
 
     path      depth  passes  err        note
-    default     1      1     1.0e-3     one closure pass is NOT enough at ANY depth
-    default     3      1     1.0e-3       (it repairs edge completeness; not a ring)
-    default     1      2     3.4e-6     == depth 3 + 2 passes TO THE BIT
-    default     3      2     3.4e-6     production per-evaluation fill
-    wide        1      2     2.9e-4     but 3e-5 off production: stage validity
-    wide        2      2     2.9e-4       shrinks by the TRUE reach (3 rings) per
-    wide        3      2     2.9e-4       evaluation; depth 3 x 3 evals is exact
+    default     3      1     1.4e-6     one closure pass is NOT enough
+    default     1      2     1.0e-14    == depth 3 + 2 passes TO THE BIT
+    default     3      2     1.0e-14    production per-evaluation fill
+
+(The one-pass error was 1.0e-3 in September.)  On the wide path stage validity
+shrinks by the TRUE reach (3 rings) per evaluation; depth 3 x 3 evals is exact.
 
 So SPMD_HALO_DEPTH = 3 is the per-evaluation reach, the wide GPU step's
 depth 9 is NOT spare (at most the two closure rings on top of it are), and
@@ -98,7 +97,7 @@ def _rel_err(got, truth):
             for k in truth}
 
 
-def test_default_path_carries_two_spare_rings(monkeypatch):
+def test_default_path_carries_two_spare_rings(float64, monkeypatch):
     _need_multi_device(4)
     n_steps, dt = 3, 600.0
     truth = _truth(4, n_steps, dt)
@@ -107,13 +106,14 @@ def test_default_path_carries_two_spare_rings(monkeypatch):
     short = _sharded(4, n_steps, dt, depth=3, passes=1, wide=False, monkeypatch=monkeypatch)
     print(f"[reach] default: prod={_rel_err(prod, truth)} lean={_rel_err(lean, truth)} "
           f"one-pass={_rel_err(short, truth)}")
-    assert _rel_err(short, truth)["u"] > 1e-4, "one closure pass matched single-device: instrument blind"
+    # The control sits five orders above the bound that production has to meet.
+    assert _rel_err(short, truth)["u"] > 1e-7, "one closure pass matched single-device: instrument blind"
     for k in prod:
         assert np.array_equal(lean[k], prod[k]), f"{k}: depth-1 halo != depth-3 on owned rows"
-    assert _rel_err(lean, truth)["u"] < 1e-5
+    assert _rel_err(lean, truth)["u"] < 1e-12
 
 
-def test_wide_path_needs_three_rings_per_evaluation(monkeypatch):
+def test_wide_path_needs_three_rings_per_evaluation(float64, monkeypatch):
     _need_multi_device(4)
     n_steps, dt = 5, 600.0
     prod = _sharded(4, n_steps, dt, depth=3, passes=2, wide=True, monkeypatch=monkeypatch)

@@ -794,9 +794,8 @@ class TestPhysicsParamsSpectral:
         # 104,413 on JAX 0.10.0 and 93,660 on 0.10.2; 161,137 on 0.10.2 before #3041.
         assert sum(counts.values()) < 130_000, counts
 
-    @pytest.mark.slow   # compiles for 12 min and peaks at 17 GiB
     def test_grad_through_rrtmgp(self, capsys):
-        """Trainable-physics rollout gradient through RRTMGP (#3041)."""
+        """Trainable-physics rollout gradient through RRTMGP; 2 min and 3 GiB (#3041)."""
         import resource
         import time
         from legoesm.training.neural_gcm_spectral import SPECTRAL_PHYSICS_TRAINABLE
