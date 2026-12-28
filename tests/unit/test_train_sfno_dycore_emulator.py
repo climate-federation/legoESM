@@ -1154,13 +1154,12 @@ def test_own_starts_refuse_what_does_not_fit(two_steps, tmp_path):
     refused(SystemExit, "1 pairs are missing", *start, "--own-starts", str(fewer))
     # three pieces in a row: read at the right place, in the right order only
     later, name = tmp_path / "later", "1957-01-01T00.zarr"
-    shutil.copytree(then, later)
-    meta = json.loads((later / name / "zarr.json").read_text())
-    meta["attributes"]["lead_hours"] = 6.0
-    (later / name / "zarr.json").write_text(json.dumps(meta))
+    reached = trainer.load_pair(then / name)[1]
+    xr.Dataset({k: (("lat", "lon", "channel"), v) for k, v in (("x", reached), ("y", 2 * reached))},
+               attrs={"hours": 3.0, "lead_hours": 6.0}).to_zarr(str(later / name))
     x, y = trainer.load_ahead(pairs / name, [then, later])
     np.testing.assert_array_equal(x, trainer.load_pair(pairs / name)[0])
-    np.testing.assert_array_equal(y, trainer.load_pair(later / name)[1])
+    np.testing.assert_array_equal(y, 2 * reached)
     for wrong in ([later], [then, then], [later, then]):
         with pytest.raises(ValueError, match="not continued"):
             trainer.load_ahead(pairs / name, wrong)
