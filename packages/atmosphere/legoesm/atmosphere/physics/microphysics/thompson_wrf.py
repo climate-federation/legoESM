@@ -1245,13 +1245,15 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
                                   nrten))
     rain_left = xrr > R1
     nrten = jnp.where(rain_left, nrten_c, -nr1d * odts)
-    qrten = jnp.where(rain_left, qrten, -qr1d * odts)
+    if not sm.close_water_budget:         # the last trace is dropped (else kept to the end)
+        qrten = jnp.where(rain_left, qrten, -qr1d * odts)
 
     qsten = (prs_iau + prs_sde + prs_sci + prs_scw + prs_rcs + prs_ide - prs_ihm - prr_sml) * orho
     qgten = (prg_scw + prg_rfz + prg_gde + prg_rcg + prg_gcw + prg_rci + prg_rcs - prg_ihm
              - prr_gml) * orho
     xrg = jnp.maximum(R1, (qg1d + qgten * dtsave) * rho)
-    qgten = jnp.where(xrg > R1, qgten, -qg1d * odts)
+    if not sm.close_water_budget:
+        qgten = jnp.where(xrg > R1, qgten, -qg1d * odts)
 
     tten_c = (lsub * ocp * (pri_new + pri_ide + prs_ide + prs_sde + prg_gde)
               + lfus2 * ocp * (pri_wfz + pri_rfz + prg_rfz + prs_scw + prg_scw + prg_gcw
