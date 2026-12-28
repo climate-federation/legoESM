@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "provenance": "Historical baseline: fp64 (JAX_ENABLE_X64=1) --quick atmosphere matrix, CPU, main-equivalent code of 2026-11-30 (upstream/main 635112fa93 lineage; the runs did not stamp a SHA); latlon from the newer rerun (identical drifts); one-off authorized round-3 refresh 2026-12-22: 48 PASS latlon/icosahedral cases from source-equivalent round-2 outputs plus three merged-source NH reruns (#3028); main model source efbeacc887/d9e316a685. Failed ico AMIP and all other grids retain their old entries; latlon rest_state_topo energy retains 1e-12. Full old/new values and execution context: /scratch/b/b381103/issue_logs/campaign_2026-12-14/i2750/round3/matrix_values.json and matrix_provenance.json. Second refresh 2026-12-22 (voted 3-0): the 19 spectral, cubed_sphere and icon cases that failed because their baselines predate float64 grids (#3019), plus the latlon/icosahedral/spectral amip rows from 300 K and latlon rest_state_topo at half step (owner decisions); drift limits only lowered, except the three amip temperature-proxy limits 0.11 to 0.15. Script and table: i2750/round6/refreeze. 2026-12-26: the TC2 and TC3 rows of icosahedral and the TC1, TC2 and TC3 rows of spectral re-measured (CPU, fp64) for the vertical-wind-only top sponge that returns its energy as heat and the moist-balanced TC3 start; the spectral TC1 and TC2 rows were already stale (terrain-balanced start of main): their drifts are now relative to a non-zero start, in absolute terms the same or, for the mean theta of TC2, that of the icosahedral row. 2026-12-27 (conserving cores): drift limits re-measured where the drift fell (CPU, fp64); cube, ICON, SPEEDY and spectral hydrostatic energies are constant to the CSV's 13 digits. Raised: SPEEDY steady p_s error 3.1 -> 5.3 Pa after 2 days (its momentum lost at the top now comes back; before, that loss hid part of the 8.8 Pa truncation error of the undamped core); spectral rotated steady p_s 0.71 -> 1.0 Pa (last frame of an oscillation whose mean over the run went from 0.85 to 0.95 Pa); spectral TC3 mean density 3.9e-12 -> 5.2e-12 (last printed digits). Spectral TC2 height is steady to round-off and no longer has to change between frames.",
+ "provenance": "Historical baseline: fp64 (JAX_ENABLE_X64=1) --quick atmosphere matrix, CPU, main-equivalent code of 2026-11-30 (upstream/main 635112fa93 lineage; the runs did not stamp a SHA); latlon from the newer rerun (identical drifts); one-off authorized round-3 refresh 2026-12-22: 48 PASS latlon/icosahedral cases from source-equivalent round-2 outputs plus three merged-source NH reruns (#3028); main model source efbeacc887/d9e316a685. Failed ico AMIP and all other grids retain their old entries; latlon rest_state_topo energy retains 1e-12. Full old/new values and execution context: /scratch/b/b381103/issue_logs/campaign_2026-12-14/i2750/round3/matrix_values.json and matrix_provenance.json. Second refresh 2026-12-22 (voted 3-0): the 19 spectral, cubed_sphere and icon cases that failed because their baselines predate float64 grids (#3019), plus the latlon/icosahedral/spectral amip rows from 300 K and latlon rest_state_topo at half step (owner decisions); drift limits only lowered, except the three amip temperature-proxy limits 0.11 to 0.15. Script and table: i2750/round6/refreeze. 2026-12-26: the TC2 and TC3 rows of icosahedral and the TC1, TC2 and TC3 rows of spectral re-measured (CPU, fp64) for the vertical-wind-only top sponge that returns its energy as heat and the moist-balanced TC3 start; the spectral TC1 and TC2 rows were already stale (terrain-balanced start of main): their drifts are now relative to a non-zero start, in absolute terms the same or, for the mean theta of TC2, that of the icosahedral row. 2026-12-27 (conserving cores): drift limits re-measured where the drift fell (CPU, fp64); cube, ICON, SPEEDY and spectral hydrostatic energies are constant to the CSV's 13 digits. Raised: SPEEDY steady p_s error 3.1 -> 5.3 Pa after 2 days (its momentum lost at the top now comes back; before, that loss hid part of the 8.8 Pa truncation error of the undamped core); spectral rotated steady p_s 0.71 -> 1.0 Pa (last frame of an oscillation whose mean over the run went from 0.85 to 0.95 Pa); spectral TC3 mean density 3.9e-12 -> 5.2e-12 (last printed digits). Spectral TC2 height is steady to round-off and no longer has to change between frames. 2026-12-28: icosahedral re-measured with the damping of both MPAS cores returning its energy; hydrostatic energy limits fall 20 to 5000 times. Raised: the steady T_3d error 0.0045 -> 0.0058 K after 2 days (p_s 1.06 -> 1.11 Pa), from the energy-conserving vertical form (as83) that sigma levels now use as hybrid ones did; the energy drift of that case falls from 2.0e-8 to 9.5e-11.",
  "budget_rule": "legacy: max over the run of |X(t)-X(0)|/|X(0)| (abs mode |X(t)-X(0)| when |X(0)|<1e-10) of the matrix mass_proxy/energy_proxy, x1.25, rounded up to 2 significant digits, floored at 1e-12 (the CSV's 13-digit resolution); frozen legacy debt, may only decrease. Many energy_proxy rows are forced or dissipative cases (Held-Suarez, W5, modons, AMIP): there the budget freezes the run's energy change, it is not a conservation claim.",
  "grids": {
   "cubed_sphere": {
@@ -25797,9 +25797,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 5.1124439034792175e-08,
-       "max": 6.4e-08,
-       "min": 2.5562219517396088e-08,
+       "measured": 1.1373200264092334e-10,
+       "max": 1.5e-10,
+       "min": 5.686600132046167e-11,
        "x0": 1.292512961439e+24
       }
      },
@@ -26840,9 +26840,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.1595070848620425e-07,
-       "max": 1.5e-07,
-       "min": 5.7975354243102124e-08,
+       "measured": 4.927627007658891e-11,
+       "max": 6.2e-11,
+       "min": 0.0,
        "x0": 1.29880189561e+24
       }
      },
@@ -27276,8 +27276,8 @@
      "reference_errors": {
       "steady snapshots_latlon.npz:T_3d": {
        "mode": "abs",
-       "measured": 0.004458379685981816,
-       "max": 0.0056
+       "measured": 0.005804001283691258,
+       "max": 0.0073
       },
       "steady snapshots_latlon.npz:p_s": {
        "mode": "abs",
@@ -27348,9 +27348,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.0220301215242585e-08,
-       "max": 2.6e-08,
-       "min": 1.0110150607621292e-08,
+       "measured": 9.51633140343593e-11,
+       "max": 1.2e-10,
+       "min": 0.0,
        "x0": 1.292512892619e+24
       }
      },
@@ -29405,9 +29405,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.1555954960257544e-07,
-       "max": 1.5e-07,
-       "min": 5.777977480128772e-08,
+       "measured": 5.004613775906426e-11,
+       "max": 6.3e-11,
+       "min": 0.0,
        "x0": 1.298802224671e+24
       }
      },
@@ -29933,9 +29933,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 6.974888321286341e-08,
-       "max": 8.8e-08,
-       "min": 3.487444160643171e-08,
+       "measured": 1.5399670934668297e-12,
+       "max": 2e-12,
+       "min": 0.0,
        "x0": 1.298802156969e+24
       }
      },
@@ -30457,9 +30457,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 8.433398523841565e-09,
-       "max": 1.1e-08,
-       "min": 4.216699261920783e-09,
+       "measured": 1.5682174313527601e-12,
+       "max": 2e-12,
+       "min": 0.0,
        "x0": 1.275405146422e+24
       }
      },
@@ -31450,9 +31450,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 9.447130467252477e-10,
-       "max": 1.2e-09,
-       "min": 4.723565233626238e-10,
+       "measured": 7.44341422897768e-12,
+       "max": 9.4e-12,
+       "min": 0.0,
        "x0": 6.582950685351e+19
       }
      },
@@ -31900,9 +31900,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.7959831301642224e-09,
-       "max": 3.5e-09,
-       "min": 1.3979915650821112e-09,
+       "measured": 1.2848476746263596e-10,
+       "max": 1.7e-10,
+       "min": 6.424238373131798e-11,
        "x0": 1.564387047737e+24
       }
      },
@@ -32356,9 +32356,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.1899676250579606e-08,
-       "max": 1.5e-08,
-       "min": 5.949838125289803e-09,
+       "measured": 1.321522576849582e-10,
+       "max": 1.7e-10,
+       "min": 6.60761288424791e-11,
        "x0": 1.505839290141e+24
       }
      },
@@ -32832,9 +32832,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 9.25601104525763e-09,
-       "max": 1.2e-08,
-       "min": 4.628005522628815e-09,
+       "measured": 2.2726550204608854e-11,
+       "max": 2.9e-11,
+       "min": 0.0,
        "x0": 1.276035621639e+24
       }
      },
@@ -33300,9 +33300,9 @@
       },
       "energy": {
        "mode": "abs",
-       "measured": 0.0006776546955188,
-       "max": 0.00085,
-       "min": 0.0003388273477594,
+       "measured": 3.836913210824e-05,
+       "max": 4.8e-05,
+       "min": 1.918456605412e-05,
        "x0": 0.0,
        "quantity": "mean_theta_prime"
       }
