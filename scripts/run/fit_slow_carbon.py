@@ -143,7 +143,7 @@ def read_tapes(paths, names, places):
     out = {n: [] for n in names}
     for p in paths:
         with netCDF4.Dataset(p) as d:
-            sea = np.ma.filled(d['land_fraction'][:], 0.).reshape(-1)[places] == 0.
+            sea = np.ma.filled(d['land_fraction'][:], np.nan).reshape(-1)[places] == 0.
             for n in names:
                 v = np.ma.filled(d[n][:].astype(float), np.nan)
                 if v.shape[0] != 1:

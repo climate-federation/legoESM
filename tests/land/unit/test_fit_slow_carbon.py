@@ -101,18 +101,19 @@ def test_unobserved_places_have_no_say_and_a_floor_limits_small_stocks():
 
 def test_yearly_output_must_be_complete_on_land(tmp_path):
     import netCDF4
-    def write(name, wood, times=1):
+    def write(name, wood, times=1, island=0.):
         with netCDF4.Dataset(tmp_path / name, 'w') as d:
             for dim, size in (('time', times), ('lat', 2), ('lon', 2)):
                 d.createDimension(dim, size)
-            d.createVariable('land_fraction', 'f8', ('lat', 'lon'))[:] = [[1., .3], [0., 0.]]
+            d.createVariable('land_fraction', 'f8', ('lat', 'lon'))[:] = [[1., .3], [island, 0.]]
             d.createVariable('C_wood', 'f8', ('time', 'lat', 'lon'))[:] = np.tile(np.array(wood, float).reshape(2, 2), (times, 1, 1))
         return tmp_path / name
     whole, gap = write('a.nc', [1., 2., np.nan, 4.]), write('b.nc', [1., np.nan, 3., 4.])
     got = S.read_tapes([whole, whole], ['C_wood'], np.array([0, 1, 2]))
     np.testing.assert_array_equal(got['C_wood'], [[1., 2., 0.]] * 2)
-    with pytest.raises(ValueError, match='missing values on land'):
-        S.read_tapes([whole, gap], ['C_wood'], np.array([0, 1, 2]))
+    for bad in (gap, write('d.nc', [1., 2., np.nan, 4.], island=np.nan)):
+        with pytest.raises(ValueError, match='missing values on land'):
+            S.read_tapes([whole, bad], ['C_wood'], np.array([0, 1, 2]))
     with pytest.raises(ValueError, match='one year'):
         S.read_tapes([write('c.nc', [1., 2., 3., 4.], times=2)], ['C_wood'], np.array([0]))
 

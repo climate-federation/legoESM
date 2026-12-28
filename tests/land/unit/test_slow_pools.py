@@ -99,9 +99,15 @@ def test_roots_that_were_never_there_are_taken_from_the_litter_of_several_years(
     missing = cleared_wood_to_soil(c) * (slow_equilibrium(flows, 1., 1., c).wood - slow_equilibrium(flows, 5., 1., c).wood)
     flows = flows._replace(litter_to_soil=missing / 3.)
     n = 60
-    got = slow_history(jax.tree.map(lambda f: f[None], flows), jnp.zeros(n), jnp.ones((n, 6)).at[0].set(0.), 5., 1., c)
-    assert np.all(missing > 1.) and np.all(got.active >= 0.)
-    np.testing.assert_allclose((got.active * flows.active).sum(0), n * flows.litter_to_soil - missing, rtol=1e-9)
+    history = lambda n: slow_history(jax.tree.map(lambda f: f[None], flows), jnp.zeros(n), jnp.ones((n, 6)).at[0].set(0.), 5., 1., c)
+    assert np.all(missing > 1.)
+    # First year: no litter for the soil, and two years' worth still to be taken.
+    start = slow_equilibrium(flows, 5., 1., c)
+    _, mean = slow_year(start._replace(wood=0. * start.wood), flows._replace(litter_to_soil=0. * missing), 5., 1., c)
+    np.testing.assert_allclose(history(1).active[0], mean.active - 2. / 3. * missing, rtol=1e-9)
+    # In the end: all taken (what is owed after the first and the second year does not decay).
+    owed = missing * (2. / 3. + 1. / 3.)
+    np.testing.assert_allclose((history(n).active * flows.active).sum(0), n * flows.litter_to_soil - missing - owed * flows.active, rtol=1e-9)
 
 
 def test_changed_turnover_matches_the_hourly_model():

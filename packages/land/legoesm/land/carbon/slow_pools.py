@@ -141,7 +141,8 @@ def slow_history(flows: SlowFlows, position, wood_left, wood_factor, soil_factor
     wood_left : ``(year, place)``, share of the wood that the land-use change of the New Year leaves standing.
         ``flows`` hold the litter of what the hourly run cleared.  Its wood is that of this model with factors
         of 1, which runs along; the soil gets the roots of what is cleared beyond that.  Where less is
-        cleared, their share is taken from the litter of this and, if that is not enough, the following years.
+        cleared, their share is taken from the litter of this and, if that is not enough, the following years;
+        what is still to be taken counts as missing from the active soil.
     wood_factor, soil_factor : ``(place,)`` or ``(year, place)``.
     """
     n = len(position)
@@ -155,10 +156,10 @@ def slow_history(flows: SlowFlows, position, wood_left, wood_factor, soil_factor
         (pools, hourly_wood, owed), (i, j, share, left, wood, soil) = carry, x
         now = jax.tree.map(lambda f: f[i] + share * (f[j] - f[i]), flows)
         due = now.litter_to_soil + owed + root_share * (1.0 - left) * (pools.wood - hourly_wood)
-        now = now._replace(litter_to_soil=jnp.maximum(due, 0.0))
+        now, owed = now._replace(litter_to_soil=jnp.maximum(due, 0.0)), jnp.minimum(due, 0.0)
         end, mean = slow_year(pools._replace(wood=pools.wood * left), now, wood, soil, config)
         hourly_wood, _, _ = _after(hourly_wood * left, now.wood_gain, now.wood_turnover + now.wood_other)
-        return (end, hourly_wood, jnp.minimum(due, 0.0)), mean
+        return (end, hourly_wood, owed), mean._replace(active=mean.active + owed)
     first = jax.tree.map(lambda f: f[0], flows)
     hourly_wood = slow_equilibrium(first, 1.0, 1.0, config).wood
     start = slow_equilibrium(first, factors[0][0], factors[1][0], config), hourly_wood, 0.0 * hourly_wood
