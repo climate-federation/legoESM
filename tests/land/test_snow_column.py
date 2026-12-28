@@ -98,6 +98,16 @@ def test_thin_upper_layers_have_a_finite_matching_gradient():
     assert np.isfinite(float(z))
 
 
+def test_the_stand_alone_step_takes_the_layer_limits():
+    """Half a metre of snow, one cold step: CLM5's thin upper layers, else equal masses."""
+    rho = jnp.full((1, 5), 250.0)
+    s = SnowColumnState(jnp.full((1, 5), 25.0), jnp.zeros((1, 5)), jnp.full((1, 5), _TF - 10.0), rho)
+    zero = jnp.zeros(1)
+    for cfg, want in ((CFG, [0.1] * 5), (CFG._replace(**CLM5_LAYERS), [*CLM5_TOP_M, 0.5 - sum(CLM5_TOP_M)])):
+        out, _, _ = step_snow_column(s, zero, zero + _TF - 10.0, zero, zero, 60.0, cfg, wind=_W)
+        np.testing.assert_allclose((out.swe_ice / out.density)[0], want, rtol=2e-3)      # a minute of settling
+
+
 def test_conductivity_choices():
     """"jordan" is CLM5's law (0.223 W/m/K at 250 kg/m3), "sturm" the default."""
     from legoesm.land.soil_thermal import snow_thermal_conductivity

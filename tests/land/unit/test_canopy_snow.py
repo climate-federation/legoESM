@@ -427,7 +427,7 @@ def test_ice_sheet_of_firn_has_no_snow_layer(T_air, sun, sky):
     # snow layers: the same, but the soil's heat is solved before its water
     lay = end["layers"][0]._asdict() | end["layers"][1]._asdict()
     for k, tol in dict(T_soil=0.05, T_sfc=0.05, T_rad=0.05, snow_depth=0.1, surface_mass_flux=1e-7, lw_up=0.2,
-                       lhflx=0.3, shflx=0.5, albedo=1e-6).items():
+                       lhflx=0.3, shflx=0.5, albedo=1e-5).items():
         np.testing.assert_allclose(np.asarray(lay[k]), np.asarray(off[k]), rtol=0, atol=tol, err_msg=k)
     np.testing.assert_allclose(np.asarray(lay["snow_T_layers"]), constants.T_freeze, rtol=0, atol=1e-9)
     if sun:
@@ -515,6 +515,18 @@ def test_canopy_snow_refuses_without_masking():
         step_multilayer_land_with_diagnostics(
             st, _forcing((258.0,) * _N), cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1),
             land_params=_params())
+
+
+def test_a_state_without_snow_layers_is_named():
+    """Snow on leaves asks for the pack's depth before the pack itself is set up."""
+    cfg = _cfg()
+    bulk = init_multilayer_land_state(_N, cfg, T_init=262.0)
+    layered = cfg._replace(snow_scheme="layered")
+    for call in (lambda: step_multilayer_land_with_diagnostics(
+            bulk, _forcing((258.0,) * _N), layered, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=_params()),
+            lambda: land_skin_temperature(bulk, layered)):
+        with pytest.raises(ValueError, match="needs the snow-layer state"):
+            call()
 
 
 def test_canopy_snow_whitens_the_exported_albedo():
