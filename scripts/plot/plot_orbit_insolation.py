@@ -143,7 +143,7 @@ def paleo_presets_figure(out: Path, sha: str) -> None:
         fig.colorbar(pc, ax=ax, label="insolation change [W m$^{-2}$]")
         ax.set(xticks=month, yticks=np.arange(-90, 91, 30), xlabel="month (fixed-day calendar, equinox 21 March noon)",
                ylabel="latitude [deg N]")
-        ax.set_title(f"{ka} ka minus 1850, monthly mean ({name})", pad=32)
+        ax.set_title(f"{ka} ka minus 1850, monthly mean ({name})", pad=40)
         if ka == 6:
             band = (lat >= 40) & (lat <= 50)
             stated = (f"Jul-Aug, 40-50N: published \u201cabout 25\u201d, here {dq[6:8, band].mean():.0f} "
@@ -166,9 +166,9 @@ def paleo_presets_figure(out: Path, sha: str) -> None:
             ax.plot(B78_LAT, table * B78_TO_W_M2, marker, color=colour, ms=6, mec="white", mew=0.8,
                     label=f"{season}: Berger (1978)")
         ax.axhline(0.0, color="#888888", lw=0.8)
-        ax.set(xticks=np.arange(-90, 91, 30), xlabel="latitude [deg N]",
-               ylabel="insolation change [W m$^{-2}$]",
-               title=f"{ka} ka minus 1950, equinoxes and solstices (table rounded to 0.5 W m$^{{-2}}$)")
+        ax.set(xticks=np.arange(-90, 91, 30), ylabel="insolation change [W m$^{-2}$]",
+               xlabel="latitude [deg N]  (table values are rounded to 0.5 W m$^{-2}$)",
+               title=f"{ka} ka minus 1950 at the equinoxes and solstices")
         ax.legend(fontsize=7.5, ncol=2, frameon=False)
     fig.suptitle(f"PMIP4 orbit presets: top-of-atmosphere insolation (legoESM {sha}, S$_0$ = {s0} W m$^{{-2}}$, "
                  "365 daily means)")

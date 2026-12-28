@@ -81,7 +81,9 @@ def test_presets_hold_the_printed_numbers(name):
             round(rows["orbit_long_perihelion_deg"] - 180.0, 2),
             rows["co2_ppmv"], rows["ch4_ppbv"], rows["n2o_ppbv"]) == PRINTED[name]
     assert rows["solar_s0"] == 1360.747        # total solar irradiance of piControl
-    assert rows["cfc11_pptv"] == rows["cfc12_pptv"] == 0.0
+    # 6 ka: "Other GHGs: 0"; 1850 and 21 ka: CFCs 0, CCl4 and CF4 of 1850
+    assert [rows[f"{gas}_pptv"] for gas in ("cfc11", "cfc12", "hcfc22", "ccl4", "cf4")] == (
+        [0.0] * 5 if name == "mid_holocene_6ka" else [0.0, 0.0, 0.0, 0.02500043, 34.04999924])
 
 
 @pytest.mark.parametrize("name", YEAR_AD)
