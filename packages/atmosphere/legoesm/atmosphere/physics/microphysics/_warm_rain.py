@@ -351,7 +351,8 @@ def _hard_saturation_rate_limit(condensation, q_v, dt, hard_max_heating_K, *,
 
 def hard_saturation_blend(condensation, T, q_v, p_full, dt, q_sat,
                           hard_threshold, hard_max_heating_K,
-                          sat_fn=saturation_specific_humidity, *, l_over_cp):
+                          sat_fn=saturation_specific_humidity, *, l_over_cp,
+                          hard_step=False):
     """Blend the on-curve hard adjustment into ``condensation`` + rate-limit.
 
     The ONE place the reviewed hard-adjustment logic lives, shared by
