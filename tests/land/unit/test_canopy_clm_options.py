@@ -332,7 +332,7 @@ def _land_step(T_air, snow, constant):
     _, r, _, so = step_multilayer_land_with_diagnostics(
         st, f, cfg, 1.0, 1800.0, lat=full(0.3), land_params=lp)
     assert int(np.asarray(so.n_held).sum()) == 0
-    return r, so
+    return r, st.T_soil[:, 0]
 
 
 @pytest.mark.parametrize("T_air, snow", [(303.0, 0.0), (255.0, 40.0)])
@@ -341,13 +341,13 @@ def test_constant_latent_heats_are_clm5s(T_air, snow):
     its vapour with (plus fusion from snow).  At the surface's temperature it is ~3 % less at
     30 degC.  The water itself hardly moves: its latent heat does."""
     on, _ = _land_step(T_air, snow, True)
-    off, _ = _land_step(T_air, snow, False)
+    off, charged_at = _land_step(T_air, snow, False)       # at the land's state before the step
     L, law = ((constants.L_s, latent_heat_sublimation) if snow else
               (constants.L_v, latent_heat_vaporization))
+    assert (constants.L_v, constants.L_f) == (2.501e6, 3.337e5)  # const-ok: CESM's shr_const_mod
     assert float(on.surface_mass_flux.min()) > 0.0
     rtol = 1e-5 if snow else 1e-9                          # 4e-5 of the ground shows no snow
     np.testing.assert_allclose(on.lhflx, L * on.surface_mass_flux, rtol=rtol)
-    charged_at = T_air - 1.0                               # the land's state before the step
     np.testing.assert_allclose(off.lhflx, law(charged_at) * off.surface_mass_flux, rtol=rtol)
     if not snow:
         np.testing.assert_allclose(on.surface_mass_flux, off.surface_mass_flux, rtol=0.03)
