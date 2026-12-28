@@ -17198,9 +17198,11 @@ class ModelDriver:
                 _t_air, _p_s = self.state.T.data[:, -1], self.state.p_s.data
                 _q_air = None if _qv_tr is None else _qv_tr.data[:, -1]
                 u_c = v_c = u_edge_last = None
-                if cfg.surface_coupler_air:
+                _held = getattr(_phys_state, "surface_air", None)
+                if _held is not None:
                     # the air this physics step's radiation left, as the sea's laws
-                    u_c, v_c, _t_air, _q_air, _p_s = _phys_state.surface_air.T
+                    # (carried when those read it; never empty here, see _sd above)
+                    u_c, v_c, _t_air, _q_air, _p_s = _held.T
                 elif self.state.v is not None:
                     u_c, v_c = _cell_winds(self.state, self.grid, level=-1)
                 else:
@@ -17595,6 +17597,8 @@ class ModelDriver:
                 # ice_cloud_fraction (2026-12-28): CAM6's AIST carry; zero is CAM's
                 # cold start, and only the first convection call reads the seed.
                 "ice_cloud_fraction",
+                # tropopause_level (2026-12-28): written before it is read.
+                "tropopause_level",
                 # surface_air (2026-12-28): zero = no step yet; the surface laws of
                 # the first step then read the current air.
                 "surface_air",

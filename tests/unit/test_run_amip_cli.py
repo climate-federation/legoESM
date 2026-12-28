@@ -6405,6 +6405,9 @@ def test_land_light_and_snow_brightness_round_trip_and_refusal():
     assert build("--no-land-constant-latent-heat").land_constant_latent_heat is False
     assert "land_constant_latent_heat" not in _errors_of(on)
     assert "land_constant_latent_heat=True requires" in _errors_of(on._replace(land_surface_scheme="simple_seb"))
+    # the coupler's air: with CICE's law for the ice of the split only
+    assert on.surface_coupler_air and "surface_coupler_air" not in _errors_of(on)
+    assert "surface_coupler_air=True needs" in _errors_of(on._replace(sea_ice_tile_law="ice_most"))
     # the brightness of the snow layers: by age by default, CLM5's in the CAM-like deck
     assert ExperimentConfig().land_snow_albedo_scheme == "age"
     assert on.land_snow_albedo_scheme == "snicar" and "land_snow_albedo_scheme" not in _errors_of(on)

@@ -361,6 +361,11 @@ class PhysicsState(NamedTuple):
     # coupler_air, else None), as CESM's coupler does; zeros = no step yet, the
     # laws then read the current air.  Appended LAST.
     surface_air: jnp.ndarray = None
+    # Layer (0-based from the top, (ncol,)) holding CAM's tropopause in the state that
+    # enters a turbulence sub-step.  The turbulence writes it, the microphysics after
+    # it reads it for that cover (CloudConfig.cam6_carried_cover, else None).
+    # Appended LAST.
+    tropopause_level: jnp.ndarray = None
 
 
 # State fields that are run-level INPUTS rather than physics memory.
@@ -629,6 +634,10 @@ def init_physics_state(
             else None),
         surface_air=(jnp.zeros((ncol, 5), dtype=dtype)
                      if reads_coupler_air(turb_cfg) else None),
+        tropopause_level=(
+            jnp.zeros((ncol,), dtype=dtype)
+            if getattr(physics_config.radiation.cloud_config, "cam6_carried_cover", False)
+            else None),
     ))
 
 
@@ -816,6 +825,7 @@ def update_physics_state(phys_state, updates, *, within_call=False):
         rad_heating_p_s=updates.get("rad_heating_p_s", phys_state.rad_heating_p_s),
         ice_cloud_fraction=updates.get("ice_cloud_fraction", phys_state.ice_cloud_fraction),
         surface_air=updates.get("surface_air", phys_state.surface_air),
+        tropopause_level=updates.get("tropopause_level", phys_state.tropopause_level),
         sfclay=updates.get("sfclay", phys_state.sfclay),
         five_carry=updates.get("five_carry", phys_state.five_carry),
         mf_cloudfrac=updates.get("mf_cloudfrac", phys_state.mf_cloudfrac),

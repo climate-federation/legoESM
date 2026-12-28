@@ -42,26 +42,35 @@ def _cam_heights_with_any_scheme(monkeypatch):
     monkeypatch.setattr(integration, "_require_height_form", lambda form, *a, **k: form)
 
 
-def _turbulence(coupler_air=True):
+def _turbulence(**surface):
     tc = materialize_sub_config(TurbulenceConfig(scheme="louis"))
     return tc._replace(louis=tc.louis._replace(surface=tc.louis.surface._replace(
-        bulk_scheme="large_yeager_cesm", ocean_q_sfc_saline=True, coupler_air=coupler_air)))
+        **{**dict(bulk_scheme="large_yeager_cesm", ocean_q_sfc_saline=True, coupler_air=True), **surface})))
 
 
-def _sea(cam, held):
-    """The sea fluxes of the MPAS lane on columns holding the original's current air."""
-    n, coord, tc = cam["T_sea"].size, make_cam6_l32_levels(), _turbulence()
+def _fluxes(cam, held, surface="sea"):
+    """Fluxes of the MPAS lane on columns holding the original's current air, up into the
+    air, stress on the air (as CAM's wsx, wsy; the lane reports the stress on the surface)."""
+    n, coord = cam["T_sea"].size, make_cam6_l32_levels()
+    tc = _turbulence(**({"sea_ice_tile_law": "cice"} if surface == "ice" else {}))
     layer = lambda k: Field(jnp.broadcast_to(cam[k + "_now"][:, None], (n, 32)))  # noqa: E731
     state = MPASHydrostaticState(
         u=layer("u"), v=layer("v"), T=layer("T"), p_s=Field(cam["p_s_now"]),
         phis=Field(jnp.zeros(n)), tracers={"q_v": layer("q_v")})
-    zero = jnp.zeros(n)
-    fn = make_turbulence_physics(tc, "mpas", 600.0, f_land=zero, height_form="cam_fv")
+    zero, one, cold = jnp.zeros(n), jnp.ones(n), jnp.minimum(cam["T_sea"], 270.0)
+    forcing = {"T_sfc": cam["T_sea"], "T_sfc_ocean": cam["T_sea"],
+               "shflx_land": zero, "lhflx_land": zero, "evap_land": zero}
+    if surface == "ice":
+        forcing.update(sea_ice_frac=0.7 * one, T_sfc_ice=cold - 8.0, T_sfc_water=271.35 * one)
+    elif surface == "prescribed_land":
+        forcing = {"T_sfc": cam["T_sea"], "T_sfc_land": cam["T_sea"] + 2.0, "T_sfc_nonland": cam["T_sea"],
+                   "prescribed_land_z0_m": jnp.asarray(0.1), "prescribed_land_phase_width_K": jnp.asarray(1.0)}
+    fn = make_turbulence_physics(tc, "mpas", 600.0, f_land=0.6 * one if "land" in surface else zero,
+                                 height_form="cam_fv")
     ps = init_physics_state(n, 32, PhysicsConfig(turbulence=tc))._replace(surface_air=held)
-    out = fn(state, None, coord, phys_state=ps, forcing={
-        "T_sfc": cam["T_sea"], "T_sfc_ocean": cam["T_sea"],
-        "shflx_land": zero, "lhflx_land": zero, "evap_land": zero})
-    return {k: getattr(out[0], k + "_sfc").data for k in ("shflx", "lhflx", "evap", "taux", "tauy")}
+    out = fn(state, None, coord, phys_state=ps, forcing=forcing)[0]
+    return {**{k: getattr(out, k + "_sfc").data for k in ("shflx", "lhflx", "evap")},
+            **{k: -getattr(out, k + "_sfc").data for k in ("taux", "tauy")}}
 
 
 def _air(cam, tag):
@@ -69,26 +78,49 @@ def _air(cam, tag):
 
 
 def test_sea_fluxes_equal_the_originals(cam):
-    ours = _sea(cam, _air(cam, "held"))
+    ours = _fluxes(cam, _air(cam, "held"))
     for k in ("lhflx", "evap", "taux", "tauy"):
         np.testing.assert_allclose(ours[k], cam[k], rtol=5e-4, atol=1e-3 * float(jnp.abs(cam[k]).max()),
                                    err_msg=k)
     np.testing.assert_allclose(ours["shflx"], cam["shflx"], rtol=0, atol=0.06)
     # the air entering the turbulence itself gives other fluxes
-    now = _sea(cam, _air(cam, "now"))
+    now = _fluxes(cam, _air(cam, "now"))
     stress = lambda f: float(jnp.mean(jnp.hypot(f["taux"], f["tauy"])))  # noqa: E731
     assert stress(now) > 1.05 * stress(cam)
 
 
+@pytest.mark.parametrize("surface", ["sea", "ice", "prescribed_land"])
+def test_no_flux_depends_on_the_current_air(cam, surface):
+    """Another wind, temperature, humidity and pressure in the column now: same fluxes, since
+    every law reads the held air alone (its own fluxes differ from those of the current air)."""
+    held = _air(cam, "held")
+    other = {**cam, "u_now": 1.4 * cam["u_now"], "v_now": cam["v_now"] - 2.0, "T_now": cam["T_now"] + 3.0,
+             "q_v_now": 0.7 * cam["q_v_now"], "p_s_now": 0.96 * cam["p_s_now"]}
+    a, b = _fluxes(cam, held, surface), _fluxes(other, held, surface)
+    for k in a:
+        np.testing.assert_allclose(b[k], a[k], rtol=1e-9, atol=1e-12, err_msg=k)
+    now = _fluxes(cam, _air(cam, "now"), surface)
+    assert float(jnp.abs(now["lhflx"] - a["lhflx"]).max()) > 1.0
+
+
+def test_ice_takes_cices_humidity(cam, monkeypatch):
+    from legoesm.atmosphere.physics.turbulence import integration
+    asked = []
+    monkeypatch.setattr(integration, "cesm_surface_humidity", lambda T, rho, *, ice=False: (
+        asked.append((ice, float(T.max()))), cesm_surface_humidity(T, rho, ice=ice))[1])
+    _fluxes(cam, _air(cam, "held"), "ice")
+    assert [T for ice, T in asked if ice] == [262.0] and any(not ice for ice, _ in asked)
+
+
 def test_without_a_step_before_the_current_air_is_read(cam):
-    first, now = _sea(cam, jnp.zeros((cam["T_sea"].size, 5))), _sea(cam, _air(cam, "now"))
+    first, now = _fluxes(cam, jnp.zeros((cam["T_sea"].size, 5))), _fluxes(cam, _air(cam, "now"))
     for k in first:
         np.testing.assert_array_equal(first[k], now[k], err_msg=k)
 
 
 def test_fluxes_keep_their_derivative_with_the_held_air(cam):
     held = _air(cam, "held")
-    total = lambda a: jnp.sum(_sea(cam, a)["lhflx"])  # noqa: E731
+    total = lambda a: jnp.sum(_fluxes(cam, a)["lhflx"])  # noqa: E731
     g = jax.grad(total)(held)
     step = jnp.zeros_like(held).at[:, 3].set(1.0e-8)
     np.testing.assert_allclose(jnp.sum(g[:, 3]) * 2.0e-8, total(held + step) - total(held - step), rtol=1e-5)

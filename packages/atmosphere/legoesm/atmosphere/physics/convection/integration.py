@@ -1042,7 +1042,7 @@ def _make_hydrostatic_convection(
                              if phys_state is not None
                              and getattr(phys_state, "pblh", None) is not None
                              else None)
-                    if _cf is not None and carried_cover_config is not None:
+                    if carried_cover_config is not None:
                         # CAM: pbuf CLD of the step before, min(max(ALST, AIST)
                         # + deepcu, 1) (clubb_intr.F90:2492-2586); the carried
                         # mass flux and in-cloud water are still that step's.
