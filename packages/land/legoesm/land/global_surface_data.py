@@ -615,6 +615,12 @@ def load_global_surface_data(
             o = _orient_latlon_last(ds[var], lat_dim, lon_dim)  # (lat, lon, 12, npft)
             return np.moveaxis(o, 2, 0)                          # (12, lat, lon, npft)
 
+        def _falls(ds, var):
+            """Soot or dust (12, lat, lon) [kg/m^2/s]; its unit is not guessed."""
+            if ds[var].attrs.get("units") != "kg m-2 s-1":
+                raise ValueError(f"{var} in {ds[var].attrs.get('units')!r}, expected 'kg m-2 s-1'")
+            return np.moveaxis(_orient_latlon_last(ds[var], lat_dim, lon_dim), -1, 0)
+
         years = (np.asarray(lds[config.year_var].values, dtype=np.float64)
                  if config.year_var in lds else np.array([0.0]))
 
@@ -644,8 +650,7 @@ def load_global_surface_data(
             hbot=_veg(vds, config.hbot_var),
             cell_area=(_orient_latlon_last(sds[config.area_var], lat_dim, lon_dim) * config.area_scale
                        if config.area_var in sds else None),
-            soot_dust=(np.stack([np.moveaxis(_orient_latlon_last(sds[v], lat_dim, lon_dim), -1, 0)
-                                 for v in (config.soot_var, config.dust_var)], axis=-1)
+            soot_dust=(np.stack([_falls(sds, v) for v in (config.soot_var, config.dust_var)], axis=-1)
                        if config.soot_var in sds and config.dust_var in sds else None),
         )
         return build_global_surface_data(raw, grid, config, soil_grid=soil_grid)
