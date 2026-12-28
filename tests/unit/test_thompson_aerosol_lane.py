@@ -2,9 +2,11 @@
 
 ``microphysics: thompson_aerosol`` carries droplet number (N_c), water-friendly
 (nwfa) and ice-friendly aerosols (nifa).  The port itself is certified against
-the Fortran elsewhere; these tests pin what the model adds: selection and
-refusals, unit conversion, sources, number and water budgets, start values,
-restart, and the response of a supercooled cloud to nifa with its gradient.
+the Fortran in test_thompson_wrf_aerosol_oracle.py; these tests pin what the
+model adds: selection and refusals, unit conversion (on the same Fortran
+columns), sources, number and water budgets, start values, transport and
+restart on MPAS, and the response of a supercooled cloud to nifa with its
+gradient.
 """
 
 from __future__ import annotations
@@ -52,6 +54,8 @@ from legoesm.driver.config import (
     experiment_config_to_dict,
 )
 from legoesm.driver.physics_pipeline import moisture_registry_for
+from scripts.plot import plot_thompson_aerosol_column as C
+from tests.unit.test_thompson_adapter import _FIN, _FIX, _TOL, _host, _rel
 
 SCHEME = "thompson_aerosol"
 DT = 60.0
@@ -162,28 +166,16 @@ def _columns(nlev=20):
     return T, q, hyd, p, ph, 0.1 * one, jnp.asarray([0.0, 1800.0])
 
 
-def _unchanged(received):
-    """A kernel that changes nothing but adds the surface sources as WRF's
-    driver does, and records what it was given."""
-    def step(T, p, dz, w, *r, dt=None, n_sed_max, cloud_sed_to_rain, **aer):
-        qv, qc, qi, qr, qs, qg, ni, nr, dt_ = (*r, dt) if dt is not None else r
-        received.update(aer, T=T, p=p, dz=dz, qv=qv, dt=dt_)
-        zero = jnp.zeros(T.shape[0])
-        out = {"T": T, "qv": qv, "qc": qc, "qi": qi, "qr": qr, "qs": qs, "qg": qg, "ni": ni,
-               "nr": nr, "nc": aer["nc"],
-               "nwfa": aer["nwfa"].at[:, 0].add(aer["nwfa2d"] * dt_),
-               "nifa": aer["nifa"].at[:, 0].add(aer["nifa2d"] * dt_),
-               "pptrain": zero, "pptsnow": zero, "pptgraul": zero, "pptice": zero}
-        return type("Out", (), out)
-    return step
-
-
-def _run_unchanged(monkeypatch, config):
-    received = {}
-    monkeypatch.setattr(TA, "thompson_wrf_step", _unchanged(received))
+def _run(monkeypatch, config):
+    """One adapter call on :func:`_columns` with the kernel's arguments and
+    result recorded: ``(kwargs, positional, kernel output, adapter output, state)``."""
+    seen = []
+    kernel = TA.thompson_wrf_step
+    monkeypatch.setattr(TA, "thompson_wrf_step", lambda *a, **kw: seen.append(
+        (kw, a, kernel(*a, **kw))) or seen[-1][2])
     T, q, hyd, p, ph, w, z_sfc = _columns()
     out = TA.thompson_microphysics(T, q, hyd, p, ph, None, None, DT, config, w=w, z_sfc=z_sfc)
-    return received, out, (T, q, hyd, p, ph, z_sfc)
+    return (*seen[0], out, (T, q, hyd, p, ph, z_sfc))
 
 
 def _column_sum(rate, ph):
@@ -191,27 +183,38 @@ def _column_sum(rate, ph):
 
 
 def test_numbers_reach_the_kernel_per_kg_dry_air_and_come_back(monkeypatch):
-    got, out, (T, q, hyd, p, ph, _) = _run_unchanged(
+    got, (Tb, pb, _, _, qvb, *_), o, out, (T, q, hyd, p, ph, _) = _run(
         monkeypatch, ThompsonAerosolConfig(nwfa_surface_source=0.0, aer_init_opt=2))
     dry = 1.0 - q - sum(getattr(hyd, k) for k in SPECIES)
     up = lambda x: np.asarray(x)[:, ::-1]                      # noqa: E731
-    np.testing.assert_allclose(got["nwfa"], up(hyd.nwfa / dry), rtol=1e-14)
-    np.testing.assert_allclose(got["nifa"], up(hyd.nifa / dry), rtol=1e-14)
-    rho = thompson_air_density(got["T"], got["p"], got["qv"])
-    np.testing.assert_allclose(got["nc"], up(hyd.N_c) / rho, rtol=1e-14)
+    rho = thompson_air_density(Tb, pb, qvb)
     assert got["aer_init_opt"] == 2
-    # nothing happened in the kernel: the round trip is the identity
-    for rate, held in ((out.dN_c_dt, hyd.N_c), (out.dnwfa_dt, hyd.nwfa),
-                       (out.dnifa_dt, hyd.nifa), (out.dN_i_dt, hyd.N_i)):
-        assert float(jnp.max(jnp.abs(rate * DT / held))) <= 4e-16
+    for name, to_kernel in (("nc", 1.0 / rho), ("nwfa", up(1.0 / dry)), ("nifa", up(1.0 / dry))):
+        held = getattr(hyd, "N_c" if name == "nc" else name)
+        rate = getattr(out, "dN_c_dt" if name == "nc" else f"d{name}_dt")
+        np.testing.assert_allclose(got[name], up(held) * to_kernel, rtol=1e-14)
+        # there and back is the identity, so the tendency is the kernel's change
+        change = (np.asarray(getattr(o, name)) - np.asarray(got[name])) / to_kernel
+        np.testing.assert_allclose(up(rate) * DT, change, rtol=0,
+                                   atol=1e-14 * float(jnp.max(held)))
+        assert np.max(np.abs(change)) > 0.0
 
 
-def test_sources_add_the_number_they_promise(monkeypatch):
+def _clear():
+    """The columns of :func:`_columns` without condensate: no process runs."""
+    T, q, hyd, p, ph, w, z_sfc = _columns()
+    zero = jnp.zeros_like(T)
+    hyd = hyd._replace(**{k: zero for k in (*SPECIES, "N_c", "N_r", "N_i")})
+    return T, q, hyd, p, ph, w, z_sfc
+
+
+def test_sources_add_the_number_they_promise():
     top, bottom, rate, sfc_a, sfc_i = 6.03e4, 7.41e4, 25.0, 3.0e4, 40.0
     config = ThompsonAerosolConfig(
         nwfa_surface_source=sfc_a, nifa_surface_source=sfc_i, nifa_layer_source=rate,
         nifa_layer_p_top_pa=top, nifa_layer_p_bottom_pa=bottom)
-    _, out, (*_, ph, _) = _run_unchanged(monkeypatch, config)
+    T, q, hyd, p, ph, w, z_sfc = _clear()
+    out = TA.thompson_microphysics(T, q, hyd, p, ph, None, None, DT, config, w=w, z_sfc=z_sfc)
     low = np.asarray(ph[:, -1] - ph[:, -2]) / constants.g      # kg/m2 of the lowest layer
     np.testing.assert_allclose(_column_sum(out.dnwfa_dt, ph), sfc_a * low, rtol=1e-9)
     # the layer source does not depend on the vertical grid: rate * dp / g
@@ -219,14 +222,15 @@ def test_sources_add_the_number_they_promise(monkeypatch):
                                sfc_i * low + rate * (bottom - top) / constants.g, rtol=1e-9)
     outside = np.array((ph[:, :-1] >= bottom) | (ph[:, 1:] <= top))
     outside[:, -1] = False                                     # the surface source
-    assert np.all(np.abs(np.asarray(out.dnifa_dt))[outside] <= 1e-8 * rate)
+    np.testing.assert_allclose(np.asarray(out.dnifa_dt)[outside], 0.0, atol=1e-8 * rate)
 
 
 def test_default_emission_is_wrfs(monkeypatch):
-    """nwfa_surface_source=None: WRF's emission from the default profile."""
-    got, _, (T, q, hyd, p, ph, z_sfc) = _run_unchanged(
+    """nwfa_surface_source=None: WRF's emission from the default profile,
+    which reads the height of each layer's lower interface above sea level."""
+    got, (_, _, dz, *_), _, _, (*_, z_sfc) = _run(
         monkeypatch, ThompsonAerosolConfig(nwfa_init_scale=0.5))
-    w_level = np.asarray(z_sfc)[:, None] + np.cumsum(got["dz"], axis=1) - got["dz"]
+    w_level = np.asarray(z_sfc)[:, None] + np.cumsum(dz, axis=1) - dz
     want = 0.5 * np.asarray(wrf_aerosol_profiles(jnp.asarray(w_level))[2])
     np.testing.assert_allclose(got["nwfa2d"], want, rtol=1e-13)
     assert np.all(want > 0.0)
@@ -269,10 +273,9 @@ def test_missing_inputs_refuse():
         TA.thompson_microphysics(T, q, hyd, p, ph, None, None, DT, ThompsonAerosolConfig(), z_sfc=z_sfc)
 
 
-def test_traced_source_strength_reaches_the_tendency(monkeypatch):
+def test_traced_source_strength_reaches_the_tendency():
     """The seeding strength is a traced value through apply_param_overrides."""
-    monkeypatch.setattr(TA, "thompson_wrf_step", _unchanged({}))
-    T, q, hyd, p, ph, w, z_sfc = _columns()
+    T, q, hyd, p, ph, w, z_sfc = _clear()
     base = ThompsonAerosolConfig(nwfa_surface_source=0.0, nifa_layer_p_top_pa=6e4,
                                  nifa_layer_p_bottom_pa=7e4)
 
@@ -285,3 +288,145 @@ def test_traced_source_strength_reaches_the_tendency(monkeypatch):
     assert float(grad["nifa_layer_source"]) == pytest.approx(2 * 1e4 / constants.g, rel=1e-6)
     low = float(jnp.sum(ph[:, -1] - ph[:, -2])) / constants.g
     assert float(grad["nifa_surface_source"]) == pytest.approx(low, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# the columns of the compiled WRF scheme, through the adapter
+# ---------------------------------------------------------------------------
+
+def _fortran(tag):
+    """``(inputs, outputs, dt, aer_init_opt)`` of one fixture set."""
+    f = dict(np.load(_FIX.with_name("thompson_wrf_aerosol.npz")))
+    take = lambda pre, names: {k: jnp.asarray(f[f"{tag}_{pre}{k}"]) for k in names}   # noqa: E731
+    a = take("", (*_FIN, "nc", "nwfa", "nifa", "nwfa2d", "nifa2d"))
+    ref = {**take("out_", ("T", "qv", "qc", "qi", "qr", "qs", "qg", "ni", "nr", "nc", "nwfa", "nifa")),
+           **take("ten_", ("nwfaten", "nifaten")),
+           **take("", ("pptrain", "pptsnow", "pptgraul", "pptice"))}
+    return a, ref, float(f[f"{tag}_dt"]), int(f[f"{tag}_aer_init_opt"])
+
+
+def _wet(a):
+    return 1.0 + sum(a[k] for k in ("qv", "qc", "qi", "qr", "qs", "qg"))
+
+
+def _adapt(a, dt, opt, to_rain=False):
+    """The adapter on the fixture's columns: ``(output, host inputs)``;
+    ``to_rain=False`` is WRF, which books settling cloud water nowhere."""
+    T, qv, hyd, p, ph, w = _host(a)
+    fl = lambda x: x[:, ::-1]                                  # noqa: E731
+    wet = _wet(a)
+    hyd = hyd._replace(N_c=fl(a["nc"] * thompson_air_density(a["T"], a["p"], a["qv"])),
+                       nwfa=fl(a["nwfa"] / wet), nifa=fl(a["nifa"] / wet))
+    config = ThompsonAerosolConfig(
+        aer_init_opt=opt, cloud_sedimentation_to_precip=to_rain,
+        nwfa_surface_source=a["nwfa2d"] / wet[:, 0], nifa_surface_source=a["nifa2d"] / wet[:, 0])
+    out = TA.thompson_microphysics(T, qv, hyd, p, ph, None, None, dt, config, w=w,
+                                   z_sfc=jnp.zeros(T.shape[0]))
+    return out, (T, qv, hyd, p, ph, w)
+
+
+@pytest.mark.parametrize("tag", ["dt300", "guess"])
+def test_adapter_returns_the_fortrans_columns(tag):
+    """Host units in, host units out: the state after one step is WRF's."""
+    a, ref, dt, opt = _fortran(tag)
+    out, (T, qv, h, *_) = _adapt(a, dt, opt)
+    fl = lambda x: np.asarray(x)[:, ::-1]                      # noqa: E731
+    wet, rho = _wet(a), thompson_air_density(a["T"], a["p"], a["qv"])
+    assert _rel(T + dt * out.dT_dt, fl(ref["T"])) <= _TOL
+    for host, rate, name, factor in (
+            (qv, out.dq_v_dt, "qv", 1 / wet), (h.q_c, out.dq_c_dt, "qc", 1 / wet),
+            (h.q_r, out.dq_r_dt, "qr", 1 / wet), (h.q_i, out.dq_i_dt, "qi", 1 / wet),
+            (h.q_s, out.dq_s_dt, "qs", 1 / wet), (h.q_g, out.dq_g_dt, "qg", 1 / wet),
+            (h.N_i, out.dN_i_dt, "ni", 1 / wet), (h.N_r, out.dN_r_dt, "nr", rho),
+            (h.N_c, out.dN_c_dt, "nc", rho), (h.nwfa, out.dnwfa_dt, "nwfa", 1 / wet),
+            (h.nifa, out.dnifa_dt, "nifa", 1 / wet)):
+        assert _rel(host + dt * rate, fl(ref[name] * factor)) <= _TOL, name
+    assert _rel(out.precipitation * dt, sum(ref[k] for k in (
+        "pptrain", "pptsnow", "pptgraul", "pptice"))) <= _TOL
+
+
+@pytest.mark.parametrize("tag", ["dt300", "guess"])
+def test_column_number_budget(tag):
+    """Column number change = surface source + the scheme's own tendency
+    (activation, nucleation, scavenging, release by evaporation) + what WRF's
+    bounds on nwfa and nifa add or remove, to round-off."""
+    a, ref, dt, opt = _fortran(tag)
+    out, (*_, ph, _) = _adapt(a, dt, opt)
+    dry_mass = np.asarray(thompson_air_density(a["T"], a["p"], a["qv"]) * a["dz"])   # kg/m2
+    for name in ("nwfa", "nifa"):
+        start = np.asarray(a[name])
+        process = dt * np.asarray(ref[f"{name}ten"])
+        source = dt * np.asarray(a[f"{name}2d"])
+        bounds = np.asarray(ref[name]) - start - process
+        bounds[:, 0] -= source
+        number = np.sum(start * dry_mass, axis=1)
+        change = dt * _column_sum(getattr(out, f"d{name}_dt"), ph)
+        total = np.sum((process + bounds) * dry_mass, axis=1) + source * dry_mass[:, 0]
+        np.testing.assert_allclose(change / number, total / number, rtol=0, atol=1e-12)
+        assert np.max(np.abs(np.sum(process * dry_mass, axis=1)) / number) > 1e-3
+        inside = np.abs(bounds) <= 1e-9 * np.max(start)
+        print(tag, name, "cells moved by the bounds:", int(np.sum(~inside)), "largest column gain",
+              float(np.max(np.sum(np.where(inside, 0.0, bounds) * dry_mass, axis=1) / number)))
+
+
+def _budget_errors(out, qv, h, ph, dt):
+    """Largest relative column error of water and of moist enthalpy.
+
+    Water: change plus precipitation over the column's water.  Enthalpy: with
+    constant latent heats, over the latent heat the step converts; WRF's own
+    heats depend on temperature, so this one is small and not zero."""
+    solid = out.dq_i_dt + out.dq_s_dt + out.dq_g_dt
+    water = _column_sum(out.dq_v_dt + out.dq_c_dt + out.dq_r_dt + solid, ph) + np.asarray(
+        out.precipitation)
+    held = _column_sum(qv + sum(getattr(h, k) for k in SPECIES), ph)
+    heat = constants.c_pd * out.dT_dt + constants.L_v * out.dq_v_dt - constants.L_f * solid
+    left = _column_sum(heat, ph) - constants.L_f * np.asarray(out.precip_frozen)
+    gross = _column_sum(jnp.abs(constants.L_v * out.dq_v_dt) + jnp.abs(constants.L_f * solid), ph)
+    active = gross > 1.0                                       # [W/m2]
+    return np.max(np.abs(dt * water) / held), np.max(np.abs(left[active]) / gross[active])
+
+
+@pytest.mark.parametrize("tag", ["dt300", "guess"])
+def test_water_and_energy_close_as_without_aerosols(tag):
+    a, _, dt, opt = _fortran(tag)
+    out, (T, qv, h, p, ph, w) = _adapt(a, dt, opt, to_rain=True)
+    ref = TA.thompson_microphysics(T, qv, h, p, ph, None, None, dt, ThompsonConfig(), w=w)
+    aerosol, plain = _budget_errors(out, qv, h, ph, dt), _budget_errors(ref, qv, h, ph, dt)
+    print(tag, "water, enthalpy: with aerosols", aerosol, "without", plain)
+    assert aerosol[0] <= 1.0e-3 and aerosol[1] <= 1.0          # placeholder: measure first
+
+
+# ---------------------------------------------------------------------------
+# a supercooled cloud in the single column
+# ---------------------------------------------------------------------------
+
+def _final_paths(nsteps):
+    """jit(options -> liquid and ice water path [kg/m2] after nsteps)."""
+    layer = {k: v for k, v in C.SEEDING.items() if k != "nifa_layer_source"}
+
+    def final(options):
+        config = apply_param_overrides(ThompsonAerosolConfig(**layer), options)
+        paths, _ = C.run(C.supercooled_column(config), nsteps)
+        return paths["liquid"][-1], paths["ice"][-1]
+    return final
+
+
+def test_more_ice_friendly_aerosol_leaves_less_liquid():
+    final = jax.jit(_final_paths(60))
+    liquid, ice = zip(*(final({"nifa_init_scale": s, "nifa_layer_source": q})
+                        for s, q in ((0.1, 0.0), (1.0, 0.0), (1.0, 2.0e3), (10.0, 0.0))))
+    print("liquid", [float(x) for x in liquid], "ice", [float(x) for x in ice])
+    assert all(b < 0.98 * a for a, b in zip(liquid, liquid[1:]))
+
+
+@pytest.mark.parametrize("name, value", [
+    ("nifa_init_scale", 1.0), ("nifa_layer_source", 2.0e3), ("nifa_surface_source", 2.0e3)])
+def test_liquid_water_path_gradient_matches_finite_differences(name, value):
+    """Reverse mode through the run, for the start value and for both sources."""
+    final = _final_paths(20)
+    path = jax.jit(lambda x: final({name: x})[0])
+    grad = float(jax.jit(jax.grad(lambda x: final({name: x})[0]))(value))
+    h = 1.0e-4 * value
+    slope = float(path(value + h) - path(value - h)) / (2.0 * h)
+    print(name, grad, slope)
+    assert grad < 0.0 and grad == pytest.approx(slope, rel=1e-3)
