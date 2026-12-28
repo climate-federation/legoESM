@@ -2700,6 +2700,8 @@ def implicit_vertical_advection_ocean(
     ``advective=True`` solves ``field_new + dt * w d(field_new)/dz = field``
     instead: the same off-diagonals with ``b = 1 - a - c``, so a field that is
     uniform in the vertical does not change and no new extremum can appear.
+    Both forms take the upwind side from the sign of ``w``, without the explicit
+    helper's blending below ``VERTICAL_UPWIND_WIDTH_M_S``.
 
     Solver-conditioning note
     ------------------------
@@ -2811,7 +2813,12 @@ def adaptive_implicit_vertical_momentum_advection(
     # CFL is governed separately by dt and the grid spacing.)
     w_top = w_half[..., :-1]
     w_bot = w_half[..., 1:]
-    cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+    if explicit_scheme == "upwind_advective":
+        # -w du/dz: a level changes with the water it receives, so its bound
+        # is the inflow (from below and from above).
+        cu_cell = dt * (jnp.maximum(w_bot, 0.0) - jnp.minimum(w_top, 0.0)) * inv_h
+    else:
+        cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
 
     # Interface Courant number = max over the two adjacent cells
     # (interior interfaces 1..nlev-1); pad the surface/bottom interfaces

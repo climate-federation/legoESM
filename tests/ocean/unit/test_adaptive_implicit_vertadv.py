@@ -238,7 +238,7 @@ class TestAdaptiveWrapper:
             _column_integral(out, h), _column_integral(field, h),
             rtol=0, atol=1e-9)
 
-    @pytest.mark.parametrize("scale", [1.0e-5, 1.0])   # explicit share only, implicit share only
+    @pytest.mark.parametrize("scale", [1.0e-5, 1.0e-3, 1.0])   # explicit, mixed, implicit share
     def test_advective_form_leaves_a_uniform_current_alone(self, scale):
         # The flux form changes it by -u dt dw/dz: a source next to the
         # vector-invariant horizontal terms.
@@ -253,6 +253,15 @@ class TestAdaptiveWrapper:
         assert np.abs(run("upwind", u) - 0.7).max() > 1e-3
         out, old = run("upwind_advective", field), np.asarray(field)
         assert old.min() - 1e-9 <= out.min() and out.max() <= old.max() + 1e-9   # no new extremum
+
+    def test_advective_split_counts_the_incoming_water(self):
+        # A thin level that receives water from both sides (Courant number 2)
+        # and loses none: with the outflow number the step stays explicit and
+        # turns 1 m/s into -1 m/s.
+        out = np.asarray(adaptive_implicit_vertical_momentum_advection(
+            jnp.asarray([[0.0, 1.0, 0.0]]), jnp.asarray([[0.0, -0.1, 0.1, 0.0]]),
+            jnp.asarray([[100.0, 1.0, 100.0]]), 10.0, explicit_scheme="upwind_advective"))
+        assert out.min() >= 0.0 and 0.0 < out[0, 1] < 1.0
 
     @pytest.mark.parametrize("form", ["upwind", "upwind_advective"])
     def test_differentiable(self, form):
