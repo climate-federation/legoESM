@@ -262,6 +262,8 @@ def compute_two_leaf_canopy_fluxes(
     canopy_seed: jnp.ndarray | None = None,  # (ncol, 6) warm start; see below
     ground_emissivity: jnp.ndarray | None = None,  # (ncol,) overrides cc.epss
     ground_latent_heat: jnp.ndarray | None = None,  # (ncol,) [J/kg] soil LE charge
+    soil_surface_resistance: jnp.ndarray | None = None,  # (ncol,) [s/m]
+    ground_bare_weight: jnp.ndarray | None = None,       # (ncol,) [-]
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -303,6 +305,12 @@ def compute_two_leaf_canopy_fluxes(
                     ``surface_latent_heat(T, snow weight)``, #1875); ``None``
                     charges ``L_v(T_soil_top)`` like the leaves.  Returned as
                     ``SurfaceFluxOutput.L_soil``.
+    soil_surface_resistance : optional resistance of the soil to evaporation, in
+                    place of the one from ``soil_surface_relsat`` (Sellers 1992 +
+                    litter).
+    ground_bare_weight : optional weight of the bare-ground transfer coefficient
+                    between ground and canopy air
+                    (``stability.compute_below_canopy_resistance``).
 
     Returns
     -------
@@ -352,7 +360,9 @@ def compute_two_leaf_canopy_fluxes(
     # (matches the ``use_prognostic_lai`` getattr gate above; the multilayer
     # path always carries the real bool).  Still a static Python bool → the
     # ``if`` is a compile-time feature gate, not a traced select.
-    if soil_surface_relsat is not None and getattr(
+    if soil_surface_resistance is not None:
+        r_soil_surface = soil_surface_resistance
+    elif soil_surface_relsat is not None and getattr(
             land_config, "soil_evap_series_resistance", False):
         # Litter cover is driven by a persistent STRUCTURAL LAI (a deciduous forest
         # floor keeps its litter through the leaf-off season); fall back to the live
@@ -570,6 +580,8 @@ def compute_two_leaf_canopy_fluxes(
                              else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
             leaf_share=leaf_share,
+            ground_bare_weight=(None if ground_bare_weight is None
+                                else _bcast(ground_bare_weight)),
         )
 
     def _solve_one_col(x0, bun):

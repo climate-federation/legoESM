@@ -1650,6 +1650,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "times the factors fitted offline per plant type "
                              "(default), or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-ground-exchange", dest="land_ground_exchange",
+                        choices=("sellers", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_ground_exchange,
+                        help="Evaporation and heat exchange of the ground under the "
+                             "two-leaf canopy: Sellers 1992 with a litter resistance "
+                             "(default), or CLM5's dry surface layer and exchange "
+                             "weight.")
     parser.add_argument("--surface-albedo-by-band",
                         dest="surface_albedo_by_band",
                         action=argparse.BooleanOptionalAction,
@@ -4223,6 +4230,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
         surface_albedo_by_band=args.surface_albedo_by_band,
         land_soil_heat_scheme=args.land_soil_heat_scheme,
+        land_ground_exchange=args.land_ground_exchange,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,

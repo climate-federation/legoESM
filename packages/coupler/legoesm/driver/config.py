@@ -2956,6 +2956,12 @@ class ExperimentConfig(NamedTuple):
     # land_snow_insulation: without it the frozen ground of Alaska loses 42 W/m2 on
     # January nights, against 10 in CESM2.
     land_soil_heat_scheme: str = "calibrated"
+    # Evaporation and heat exchange of the ground under the two-leaf canopy:
+    # "sellers" (resistance of the top soil layer by Sellers 1992, a litter resistance,
+    # exchange weight exp(-0.5 clumping leaf area)) or "clm5" (dry surface layer of
+    # Swenson & Lawrence 2014, no litter, exchange weight exp(-(leaf + stem area)));
+    # MultiLayerLandConfig.ground_exchange.
+    land_ground_exchange: str = "sellers"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3916,6 +3922,16 @@ class ExperimentConfig(NamedTuple):
         if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
             errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
                           "no other land has soil layers.")
+        if self.land_ground_exchange not in ("sellers", "clm5"):
+            errors.append(f"Unknown land_ground_exchange {self.land_ground_exchange!r}; "
+                          "expected 'sellers' or 'clm5'.")
+        if self.land_ground_exchange == "clm5" and not (
+                self.use_multilayer_land and self.land_surface_scheme == "two_leaf"
+                and self.land_params_refresh):
+            errors.append(
+                "land_ground_exchange='clm5' requires use_multilayer_land with "
+                "land_surface_scheme='two_leaf' (the canopy that takes it) and "
+                "land_params_refresh (only the refresh carries the stem area).")
         if self.land_canopy_snow and not (
                 self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"):
             errors.append(

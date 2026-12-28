@@ -228,6 +228,9 @@ class CanopyForcingBundle(NamedTuple):
     # (CanopyConfig.stems_in_canopy; ``Rb`` is then that of leaves and stems);
     # None = the canopy is all leaves.
     leaf_share: jax.Array | None = None
+    # Weight [-] of the bare-ground transfer coefficient under the canopy; None = the
+    # clumping formula of ``compute_below_canopy_resistance``.
+    ground_bare_weight: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +338,8 @@ def _canopy_residual(
 
     # ---- Boundary and below-canopy resistances ----
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
-    rah_below, raw_below = compute_below_canopy_resistance(uav, b.CI, b.LAI)
+    rah_below, raw_below = compute_below_canopy_resistance(
+        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight)
     # Soil evaporation (vapour) path adds the soil-surface resistance in SERIES
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
@@ -531,7 +535,8 @@ def canopy_forward(
         return_flux_obu=True)
 
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
-    rah_below, raw_below = compute_below_canopy_resistance(uav, b.CI, b.LAI)
+    rah_below, raw_below = compute_below_canopy_resistance(
+        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight)
     # Soil evaporation (vapour) path adds the soil-surface resistance in SERIES
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side

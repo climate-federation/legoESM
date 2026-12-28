@@ -346,6 +346,7 @@
   "land_cover_surfdata": "",
   "land_fraction_era5_zarr": "",
   "land_fraction_source": "topography",
+  "land_ground_exchange": "sellers",
   "land_gs_max": 0.3,
   "land_ic_path": "",
   "land_ice_sheet_firn_density_kg_m3": null,

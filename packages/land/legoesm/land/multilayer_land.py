@@ -36,6 +36,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
+from legoesm.core.smooth import smooth_max_c1
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
@@ -53,7 +54,7 @@ from legoesm.land.snow_column import (
     total_water,
 )
 from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
-from legoesm.land.soil_hydraulics import psi_from_theta
+from legoesm.land.soil_hydraulics import psi_from_theta, theta_from_psi
 from legoesm.land.soil_thermal import (
     compute_apparent_heat_capacity,
     compute_heat_capacity,
@@ -96,6 +97,9 @@ FINAL_THERMAL_SUBSTEPS = 6
 # magnitude.  User decision 2026-10-02 (20 K, 1000 W/m2).  Tier 0: never tuned.
 FALLBACK_MAX_TOP_SOIL_CHANGE_K = 20.0
 FALLBACK_MAX_FLUX_W_M2 = 1000.0
+from legoesm.land.canopy.clm_ml_backend.clm_src_biogeophys.SurfaceResistanceMod import (
+    soil_resistance_sl14,
+)
 from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
 from legoesm.land.canopy.config import CLMMLCanopyConfig
 from legoesm.land.canopy.interception import (
@@ -735,6 +739,18 @@ def _step_multilayer_land_impl(
         raise ValueError(
             "albedo_by_band exports the bands of canopy_two_stream_albedo and needs "
             "it on; alone it would be silently inert")
+    if config.ground_exchange not in ("sellers", "clm5"):
+        raise ValueError(
+            f"Unknown MultiLayerLandConfig.ground_exchange {config.ground_exchange!r}; "
+            "expected 'sellers' or 'clm5'.")
+    if config.ground_exchange == "clm5" and (
+            not isinstance(config.surface_scheme, TwoLeafCanopyConfig)
+            or any(getattr(land_params, k, None) is None
+                   for k in ("LAI", "SAI_dom", "hc", "hbot_dom", "pft_dom"))):
+        raise ValueError(
+            "ground_exchange='clm5' is implemented only for the two-leaf canopy with "
+            "land_params that carry leaf and stem area, canopy heights and plant type; "
+            "anywhere else it would be silently inert")
     _canopy_snow_on = config.canopy_snow is not None
     if _canopy_snow_on and (
             not config.canopy_snow_masking or config.snow_scheme != "bulk"
@@ -1080,6 +1096,13 @@ def _step_multilayer_land_impl(
             _v, _n = bands_absorbing(lp.ALB_VIS, lp.ALB_NIR, forcing.sw_down,
                                      forcing.sw_net)
             lp = lp._replace(ALB_VIS=_v, ALB_NIR=_n)
+        _r_dry = _w_bare = None
+        if config.ground_exchange == "clm5":
+            _r_dry = dry_layer_evap_resistance(
+                theta, theta_avail, T_soil, grid, config.hydraulics,
+                config.dry_layer_smoothing)
+            _w_bare = jnp.exp(-_canopy_exposed_vai(
+                lp, lp.LAI if LAI_override is None else LAI_override, snow, config))
         surface_out = compute_two_leaf_canopy_fluxes(
             T_soil_top=T_surface,
             forcing=forcing,
@@ -1124,11 +1147,14 @@ def _step_multilayer_land_impl(
             #         throttles the conductance but barely helps a surface that
             #         rewets to S_top~1.  exp=0 recovers Kelvin-only.
             w_frac_soil_evap=(
-                _h_r_top if config.soil_evap_series_resistance
+                _h_r_top if (config.soil_evap_series_resistance
+                             or _r_dry is not None)
                 # _S_top floored at 1e-6 keeps d(S_top**exp)/dS_top finite at the
                 # residual boundary for a trainable exp<1 (AD-safe; see above).
                 else _h_r_top * _S_top ** config.soil_evap_resistance_exp),
             soil_surface_relsat=_W1_top,
+            soil_surface_resistance=_r_dry,
+            ground_bare_weight=_w_bare,
             ground_emissivity=_eps_ground,
             ground_latent_heat=surface_latent_heat(T_surface, _w_ground_snow),
         )
@@ -2659,6 +2685,40 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
 
     return (held_state, held_response, held_carbon, bad, n_held,
             fallback, n_fallback, rejected, n_rejected)
+
+
+# Depth of CLM5's first soil layer [m]: its water sets the dry surface layer.
+_DRY_LAYER_DEPTH_M = 0.02
+# Matric potential of air-dry soil in CLM5's dry surface layer [m].
+_AIR_DRY_PSI_M = -1.0e4
+# Floor of the ice-free pore space there [-].
+_ICE_FREE_PORES_MIN = 0.01
+
+
+def dry_layer_evap_resistance(theta, theta_liq, T_soil, grid, hydraulics,
+                              smoothing=1.0):
+    """CLM5's resistance of the soil to evaporation [s/m], ``(ncol,)``: the dry
+    surface layer of Swenson & Lawrence (2014, SurfaceResistanceMod.F90
+    calc_soil_resistance_sl14) from liquid water, ice and temperature of the top 2 cm
+    (CLM5's first layer; thinner layers count by their thickness).
+
+    ``smoothing`` scales the widths of its switches (RULE 5; those of the CLM-ML
+    canopy); 0 = CLM5's hard min / max.  KNOWN DIFFERENCE: CLM5 lifts the resistance
+    for dew, here it holds both ways (no switch on the sign of the flux).
+    """
+    z = grid.z_interface
+    share = jnp.clip(jnp.minimum(z[1:], _DRY_LAYER_DEPTH_M) - z[:-1], 0.0)
+    top = lambda x: jnp.broadcast_to(x, theta.shape) @ (share / jnp.sum(share))
+    width = {k: smoothing * CLMMLCanopyConfig._field_defaults[f] for k, f in (
+        ("w_liq", "sl14_liq_floor_width_kg_m2"), ("w_num", "sl14_deficit_floor_width"),
+        ("w_dsl", "sl14_dsl_cap_width_mm"), ("w_rs", "sl14_rs_cap_width_s_m"))}
+    pores, liquid = top(hydraulics.theta_sat), top(theta_liq)
+    ice = (top(theta) - liquid) * constants.rho_water / constants.rho_ice
+    return soil_resistance_sl14(
+        liquid * _DRY_LAYER_DEPTH_M * constants.rho_water, _DRY_LAYER_DEPTH_M,
+        smooth_max_c1(pores - ice, _ICE_FREE_PORES_MIN, width["w_num"]), pores,
+        top(theta_from_psi(jnp.full_like(theta, _AIR_DRY_PSI_M), hydraulics)),
+        top(hydraulics.b_ch), top(T_soil), **width)[1]
 
 
 def soil_ice_log_impedance(
