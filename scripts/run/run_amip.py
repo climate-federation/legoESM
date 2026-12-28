@@ -152,6 +152,7 @@ from legoesm.driver.config import (
     GridConfig,
     OutputConfig,
     parse_gwd_spec,
+    scheme_block_from_dict,
 )
 from legoesm.driver.run_status import status_to_exit_code
 
@@ -2355,7 +2356,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         choices=["none", "kessler", "sundqvist",
                                  "seifert_beheng", "morrison", "thompson",
                                  "p3", "sdm", "fast_sbm", "ifs_cloudsc",
-                                 "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"])
+                                 "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
+                                 "thompson_aerosol"])
+    parser.add_argument("--thompson-aerosol", type=json.loads, default=None, metavar="JSON",
+                        help="Options of --microphysics thompson_aerosol as a JSON object, or a nested "
+                             "block in --config: aer_init_opt, nwfa_init_scale, nifa_init_scale, "
+                             "nwfa_surface_source, nifa_surface_source, nifa_layer_source [1/(kg s)] between "
+                             "nifa_layer_p_top_pa and nifa_layer_p_bottom_pa [Pa], smoothing (smooth, wrf or "
+                             "a block of widths) (ThompsonAerosolConfig)")
     parser.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
                         help="Warm-rain implementation for --microphysics kessler")
     parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
@@ -4155,6 +4163,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
         icon_2mom_lwf_bound_width_rel=args.icon_2mom_lwf_bound_width_rel,
         icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
+        thompson_aerosol=(None if args.thompson_aerosol is None
+                          else scheme_block_from_dict("thompson_aerosol", args.thompson_aerosol)),
         nc_from_aerosol=args.aerosol_ccn,
         subgrid_autoconversion=args.subgrid_autoconversion,
         hard_saturation_adjustment=args.hard_saturation_adjustment,
@@ -4966,6 +4976,7 @@ def _postprocess_args(args: argparse.Namespace, parser: argparse.ArgumentParser,
         # cannot miss it.
         _prog_microphys = args.microphysics in (
             "kessler", "sundqvist", "seifert_beheng", "morrison", "thompson",
+            "thompson_aerosol",
         )
         if args.fix_moisture and _prog_microphys:
             print(

@@ -122,6 +122,11 @@ MICROPHYSICS_REGISTRY: dict[str, _Entry] = {
         "legoesm.atmosphere.physics.microphysics.thompson",
         "thompson_microphysics",
     ),
+    # The same port with WRF's aerosol lines on, selected by its config type.
+    "thompson_aerosol": (
+        "legoesm.atmosphere.physics.microphysics.thompson",
+        "thompson_microphysics",
+    ),
     # P3 matches the standard kernel contract; its prognostic ice
     # properties reuse the 9-slot hydrometeor layout (q_s -> q_rim,
     # q_g -> B_rim — see model_driver's full moisture registry note).

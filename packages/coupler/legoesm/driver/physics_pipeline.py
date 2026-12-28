@@ -45,6 +45,7 @@ from legoesm.forcing.surface_utils import (
 from legoesm.core.bulk_flux import SURFACE_FLUX_WIDTH_DEFAULTS
 from legoesm.core.grid_adapters import SingleColumnGrid, make_adapter
 from legoesm.core.physics_output import PhysicsOutput  # shared tendency pytree (moved to core)
+from legoesm.core.tracers import THOMPSON_AEROSOL_SCHEME
 from legoesm.grids.protocol import mean_grid_spacing_m
 
 
@@ -5632,6 +5633,7 @@ def _resolve_microphysics(config):
         icon_2mom_lprogmelt=config.icon_2mom_lprogmelt,
         icon_2mom_luse_mu_Dm_rain=config.icon_2mom_luse_mu_Dm_rain,
         icon_2mom_lwf_bound_width_rel=config.icon_2mom_lwf_bound_width_rel,
+        thompson_aerosol=config.thompson_aerosol,
         hard_sat_adjust_threshold=_hs_thr,
         hard_sat_max_heating_K=_hs_cap,
         homogeneous_ice_nucleation=_hom_nuc,
@@ -6511,6 +6513,10 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
     """
     from legoesm.driver.config import icon_koe_pairing_errors, refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
+    if config.microphysics == THOMPSON_AEROSOL_SCHEME and not hasattr(grid, "edgesOnCell"):
+        raise ValueError(
+            f"microphysics={THOMPSON_AEROSOL_SCHEME!r} runs in the single column and on the "
+            "hydrostatic MPAS lane; the compiled grid lanes start no aerosol profile")
     icon_column_spacing = None
     icon_turb = config.turbulence == "icon_turb"
     icon_column = icon_turb and isinstance(grid, SingleColumnGrid)
