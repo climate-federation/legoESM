@@ -2097,10 +2097,10 @@ def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw, w=0.0):
 def _borrow_c1(q, EMS, inc, w):
     """The moisture borrow without its sign test (D7is, ``w`` > 0 [kg/kg]; l.2028-2059).
 
-    Every level in ``inc`` (those the oracle's sweep covers; the others still hold the
-    grid's vapour, at least 1e-6) is raised to the C1 maximum of q and the oracle's 1e-9
-    kg/kg (exact outside |q - 1e-9| < w/2, at most w/8 above inside).  They all pay for
-    the water this adds, in proportion to what each then holds: the borrow of
+    Every level in ``inc`` (those the oracle's sweep covers, all with mass; the others
+    still hold the grid's vapour, at least 1e-6) is raised to the C1 maximum of q and the
+    oracle's 1e-9 kg/kg (exact outside |q - 1e-9| < w/2, at most w/8 above inside).  They
+    all pay for the water this adds, in proportion to what each then holds: the borrow of
     ``core.conservation.conservative_positive_clip`` with a C1 clip.  Water is conserved,
     none of them ends negative while they hold vapour together, a profile above 1e-9 +
     w/2 everywhere is returned unchanged, and nothing is divided by a donor that may be
