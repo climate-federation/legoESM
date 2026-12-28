@@ -1,0 +1,421 @@
+"""Differentiable form of the aerosol-aware WRF Thompson step (``mp_physics=28``).
+
+WRF reads its tables with whole-number indices and starts several processes at a
+threshold, so the derivative of ice, cloud water and rain with respect to the
+dust number ``nifa``, the CCN number ``nwfa`` and the updraught ``w`` is zero
+almost everywhere and misses the jumps.  This module holds the smooth forms
+(default) and :data:`THOMPSON_HARD`, with which the step is WRF's own, bit for bit.
+``mp_physics=8`` (no aerosols) never comes here and keeps WRF's switches.
+
+Rules the forms follow
+----------------------
+* Only process RATES and the weight of a process are smoothed.  Each rate is one
+  number that leaves one budget and enters another, and it is limited by what is
+  available after the smoothing, as in WRF: mass, enthalpy and the number exchanged
+  between droplets, aerosols and crystals close exactly as in the hard form.
+* A table is interpolated in the logarithm of its entries, linearly in the
+  logarithms of its coordinates.  Where few drops freeze the entries are powers of
+  content, number and ``E = exp(x) - 1``, so there the interpolation is exact and its
+  slope has no steps.
+* The freezing tables depend on temperature and dust only through
+  ``x = -T_C - 3 + log10(N_IN)`` (WRF's ``k - T_adjust``).  The nodes are WRF's own
+  entries at whole ``x`` = 1..48; between them the entries follow ``ln E(x)``.
+* WRF ROUNDS temperature and droplet number to the nearest entry: the entry sits in
+  the middle, no mean shift.  It TRUNCATES contents, intercepts and ``N_IN`` to
+  the digit below, which makes them too small by a factor 1 to 2.  An
+  interpolation through the nodes would freeze about twice as much as WRF on
+  average.  The smooth form therefore subtracts the mean truncation of a decade
+  (0.190 in ``ln``, a constant): same mean as WRF, undisturbed slopes.
+  Truncated uniform bins (diameters) are shifted by half a bin.
+* Tests become C2 steps, minima, maxima and positive parts of the aerosol numbers C1.
+  All are exact outside their band and hard at width 0.
+
+KNOWN DIFFERENCE to WRF at the default widths: per fixture column in
+``tests/atmosphere/microphysics/oracle_fixtures/thompson_wrf_aerosol_smooth_gaps.json``.
+
+Switches on the paths of nwfa, nifa, nc and w (module_mp_thompson.F, v4.8.0)
+----------------------------------------------------------------------------
+Smooth here (line, variable, size of WRF's jump):
+
+==========  =======================================  ===============================
+2588        idx_IN, digit of the ice nuclei           freezing +5 % to +35 %
+2256        idx_tc, whole degree                      freezing x 2.7
+2271, 2278  idx_c (digit), idx_n (7 % bins)           freezing x 1.2 to x 4; 7 %
+2319, 2332  idx_r, idx_r1 (digits)                    rain freezing x 1.1 to x 4
+2595, 2607  rain, cloud > 1e-6 kg/m3                  freezing on or off
+2620        ice supersaturation 25 % / water          all dust nuclei of the step
+            saturation and T < -20 C                  (0.1 to 100 per litre)
+2635        Koop: T < 238 K, 40 %, < 999 per litre    up to 1000 per litre
+2171, 3002  nu_c = NINT(1e9/nc) + 2 (also 1832,       mean size 0.6 % to 5 %,
+            3658 and the final update)                autoconversion up to 20 %
+2201, 2407  INT(mvd_c), size bins of t_Efrw, t_Efsw   collection up to +0.2
+3414        clap > eps: droplet activation            all CCN active at w
+3445, 3459  idx_d, idx_c, idx_n of tnc_wev            evaporated number, digits
+3411        complete evaporation of the cloud         1 % of mass, all droplets
+3657        w < 0.1 m/s: droplets settle              the settling flux
+5222        k: nearest 10 K of the CCN table          active fraction, to 0.3
+5197, 5210  number and updraught at the table's end   8 % and 3 % of one cell
+==========  =======================================  ===============================
+
+Kinks smoothed here (no jump): the bounds of nwfa and nifa (1805, 1806, 3211, 3979,
+3981), dust below 0.5 per cm3 (5505), the crystal cap of Koop (5541), nu_c <= 15,
+``max(xnc - xni, 0)`` (2628) and ``max(xnc - nc, 0)`` (3420).
+
+Left hard on these paths, because they move at most a trace or only bend a slope: the
+trace floors R1, R2, nc >= 2 and nc <= Nt_c_max; the limits of a rate by the
+available water, vapour or number; the mean droplet size kept in 1 to 100 um (1835,
+3005); the kinks of the CCN table at its nodes; the start of inertial impaction in
+Eff_aero (4998); which collectors sweep aerosols (2197, 2443, 2460: rates below 1e-3
+of the number per step).
+
+Left hard because the scheme without aerosols has them too: T < T_0 (2554), T < HGFR
+(2601, 2613, 3957), T > T_0 (3948), the collection tables of rain with snow and
+graupel (idx_s, idx_g, idx_t, idx_r, idx_r1; 2257-2376), cloud ice to snow (idx_i,
+idx_i1; 2290, 2304), xDs > D0s (2404), riming efficiency (2423), autoconversion above
+1e-5 kg/m3 (2180), Hallett-Mossop (2739), rimed snow to graupel (2758), the rain
+evaporation short cut (3537), the number of sedimentation sub-steps and the top
+sedimenting level (3637-3776), precipitation counted above 1e-9 kg/m3 (3817-3936).
+"""
+from __future__ import annotations
+
+import functools
+import itertools
+import math
+from typing import NamedTuple
+
+import jax.numpy as jnp
+import numpy as np
+
+from legoesm.atmosphere.physics.microphysics import thompson_wrf_aerosol as WA
+from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
+from legoesm.core.smooth import (
+    min_rel,
+    positive_part_rel,
+    ramp_above_ln,
+    smooth_max_c1,
+    smooth_min_c1,
+    smoothstep_quintic,
+    validate_smoothing_width,
+)
+
+__physics_contract__ = {
+    "summary": (
+        "Smooth forms of the table look-ups and thresholds of the aerosol-aware WRF v4.8.0 "
+        "Thompson step: freezing of drops on dust, nucleation, droplet activation and "
+        "evaporation, droplet shape, collision efficiencies."
+    ),
+    "inputs": {
+        "rc": "kg/m^3", "rr": "kg/m^3", "nc": "1/m^3", "n0_exp": "1/m^4", "tempc": "degC",
+        "xni": "1/m^3", "dc2": "m^2",
+    },
+    "outputs": {
+        "freeze_cloud": "kg/m^3 and 1/m^3 per step", "freeze_rain": "kg/m^3 and 1/m^3 per step",
+        "evaporated_droplets": "1/m^3 per step", "weights": "1",
+    },
+    "sign_convention": "Every output is an amount, a number or a weight >= 0.",
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "Thompson & Eidhammer (2014), J. Atmos. Sci. 71, 3636-3658; "
+        "WRF v4.8.0 phys/module_mp_thompson.F"
+    ),
+    "idealized_test": (
+        "tests/atmosphere/microphysics/unit/test_thompson_wrf_smooth.py: the hard limit "
+        "equals the compiled WRF scheme, the default gap is stored per column, the "
+        "derivatives equal finite differences."
+    ),
+}
+
+
+class ThompsonSmoothing(NamedTuple):
+    """Widths of the smooth forms (static; 0 or ``False`` = WRF's own switch).
+
+    A width is the full band of its step: the smooth form equals WRF outside it.
+    """
+
+    #: Interpolate the tables and use a continuous droplet shape; ``False``: WRF's
+    #: whole-number indices [-].
+    table_interpolation: bool = True
+    #: Ice supersaturation tests at 0.25 (dust) and 0.40 (solution drops) [-].
+    ice_supersaturation_width: float = 0.05
+    #: Water supersaturation test of the dust nuclei, centred on 0 [-].
+    water_supersaturation_width: float = 0.005
+    #: Temperature tests at 253.15 K (dust) and 238 K (solution drops) [K].
+    temperature_width_K: float = 1.0
+    #: Bounds and positive parts of the aerosol, droplet and crystal numbers and of the
+    #: updraught in the CCN table, relative to the bound [-].
+    number_rel_width: float = 0.1
+    #: Cloud and rain content above which the freezing tables act, in ln(content) [-].
+    content_ln_width: float = 0.5
+    #: Condensed water over saturation vapour at which activation is complete [-].
+    activation_onset_width: float = 1.0e-3
+    #: Share of the cloud water left below which the last droplets evaporate [-].
+    evaporation_end_width: float = 0.05
+    #: Updraught test at 0.1 m/s below which droplets settle [m/s].
+    settling_updraught_width_ms: float = 0.02
+
+
+#: WRF v4.8.0's own switches and look-ups.
+THOMPSON_HARD = ThompsonSmoothing(False, *(0.0 for _ in ThompsonSmoothing._fields[1:]))
+
+__param_spec__ = {
+    "ThompsonSmoothing": {
+        "scheme_key": "thompson_smoothing",
+        "excluded": {
+            "ice_supersaturation_width": "smoothing width [1] of a WRF test, not physics",
+            "water_supersaturation_width": "smoothing width [1] of a WRF test, not physics",
+            "temperature_width_K": "smoothing width [K] of a WRF test, not physics",
+            "number_rel_width": "smoothing width [1] of WRF bounds, not physics",
+            "content_ln_width": "smoothing width [1, in ln] of a WRF test, not physics",
+            "activation_onset_width": "smoothing width [1] of a WRF test, not physics",
+            "evaporation_end_width": "smoothing width [1] of a WRF test, not physics",
+            "settling_updraught_width_ms": "smoothing width [m/s] of a WRF test, not physics",
+        },
+        "params": {},
+    },
+}
+#: Largest legal widths: above them a band reaches the next test or a zero of its variable.
+_WIDTH_MAX = {
+    "ice_supersaturation_width": 0.3, "water_supersaturation_width": 0.1,
+    "temperature_width_K": 10.0, "number_rel_width": 1.0, "content_ln_width": 2.0,
+    "activation_onset_width": 0.1, "evaporation_end_width": 0.5,
+    "settling_updraught_width_ms": 0.2,
+}
+
+# --- numerics of the interpolation ---------------------------------------------
+_LN10 = math.log(10.0)
+_LN_FLOOR = 1.0e-30                  # added to the table entries before ln [kg/m^3, 1/m^3]
+_LN_DIGITS = np.log(np.arange(1, 11, dtype=np.float64))
+#: Mean of ln(v / v_truncated) over a decade, v log-uniform: sum h_m^2 / (2 ln 10).
+_DECADE_SHIFT = float(np.sum(np.diff(_LN_DIGITS) ** 2) / (2.0 * _LN10))
+_X_LO, _X_HI = 1, 48                 # whole-degree nodes of the freezing tables
+_X_MIN = 0.01                        # E(x) held below (WRF: no freezing at x <= 0)
+_LOG10_IN_MAX, _T_ADJ = 6.0, 3.0     # Nt_IN(55) = 1e6; T_adjust = 3 - log10 N_IN
+_M_IN_1E3, _M_IN_1E6 = 28, 55        # ice-nuclei indices with T_adjust = 0 and -3
+
+
+def validate_thompson_smoothing(sm: ThompsonSmoothing) -> None:
+    """Refuse a switch that is not a bool and widths that are not static numbers in range."""
+    if not isinstance(sm.table_interpolation, bool):
+        raise ValueError("ThompsonSmoothing.table_interpolation must be True or False, "
+                         f"got {sm.table_interpolation!r}")
+    for name, top in _WIDTH_MAX.items():
+        width = getattr(sm, name)
+        validate_smoothing_width(f"ThompsonSmoothing.{name}", width)
+        if width > top:
+            raise ValueError(f"ThompsonSmoothing.{name} must be at most {top}; got {width}")
+
+
+# --- weights: a WRF test is a boolean at width 0, else a weight in [0, 1] --------
+def step(test, x, width):
+    """WRF's ``test`` (``x > 0`` up to ties) as a C2 step over ``|x| < width/2``."""
+    return test if width == 0 else smoothstep_quintic(0.5 + x / width)
+
+
+def both(a, b):
+    """``a and b`` of two tests or weights."""
+    if a.dtype == bool and b.dtype == bool:
+        return a & b
+    return a * b
+
+
+def either(a, b):
+    """``a or b`` of two tests or weights."""
+    if a.dtype == bool and b.dtype == bool:
+        return a | b
+    return a + b - a * b
+
+
+def neither(a):
+    """``not a`` of a test or weight."""
+    return ~a if a.dtype == bool else 1.0 - a
+
+
+def weigh(weight, rate):
+    """``rate`` where the test holds, its share under a weight, exactly 0 elsewhere."""
+    if weight.dtype == bool:
+        return jnp.where(weight, rate, 0.0)
+    return jnp.where(weight > 0.0, weight * rate, 0.0)
+
+
+def pick(weight, a, b):
+    """``a`` where the test holds, else ``b``; the mixture under a weight."""
+    if weight.dtype == bool:
+        return jnp.where(weight, a, b)
+    return jnp.where(weight >= 1.0, a, b + weight * (a - b))
+
+
+def activation_onset(test, condensed, width):
+    """Droplets activate where water condenses: a C2 step that starts at zero
+    condensation and is complete at ``condensed = width`` (over saturation vapour)."""
+    return test if width == 0 else smoothstep_quintic(condensed / width)
+
+
+def cloud_left(test, share, width):
+    """Some cloud water is left: a C2 step of the ``share`` left, complete at ``width``."""
+    return test if width == 0 else smoothstep_quintic(share / width)
+
+
+def bounded(x, lo, hi, width):
+    """``MAX(lo, MIN(hi, x))`` of a carried number.
+
+    The band lies OUTSIDE the bounds: unchanged inside them, held at
+    ``lo (1 - width/2)`` below ``lo (1 - width)`` and at ``hi (1 + width/2)`` above.  A
+    number that rests on WRF's bound keeps its value step after step and has slope 1.
+    """
+    if width == 0:
+        return jnp.maximum(lo, x if hi is None else jnp.minimum(hi, x))
+    if hi is not None:
+        x = smooth_min_c1(x, hi * (1.0 + 0.5 * width), hi * width)
+    return smooth_max_c1(x, lo * (1.0 - 0.5 * width), lo * width)
+
+
+def shortfall(target, have, width):
+    """``MAX(target - have, 0)``, how much is missing to ``target``."""
+    if width == 0:
+        return 0.5 * (target - have + jnp.abs(target - have))
+    return positive_part_rel(target - have, target, width)
+
+
+# --- droplet shape ---------------------------------------------------------------
+class DropShape(NamedTuple):
+    """Gamma shape ``nu_c`` with WRF's constants of it: ``cce2`` = nu + 4 and
+    ``ccg1..ccg5``, ``ocg1``, ``ocg2``.  They enter the scheme only as the ratios
+    ccg2 ocg1, ccg4 ocg1, ccg1 ocg2, ccg3 ocg2, ccg5 ocg2."""
+
+    nu: object
+    cce2: object
+    ccg1: object
+    ccg2: object
+    ccg3: object
+    ccg4: object
+    ccg5: object
+    ocg1: object
+    ocg2: object
+
+
+def drop_shape(nc, nu_ref, nu_max, width):
+    """Shape with the continuous ``nu = min(nu_max, nu_ref/nc + 2)``: WRF rounds it to
+    a whole number.  The ratios of gamma functions are polynomials of ``nu``, so the
+    values at whole ``nu`` are WRF's (``ocg1 = ocg2 = 1`` here)."""
+    nu = min_rel(nu_ref / nc + 2.0, nu_max, width)
+    low = (nu + 1.0) * (nu + 2.0)
+    high = (nu + 4.0) * (nu + 5.0)
+    return DropShape(nu, nu + 4.0, 1.0 / (low * (nu + 3.0)), low * (nu + 3.0),
+                     high * (nu + 6.0), low, high, 1.0, 1.0)
+
+
+# --- table look-ups ----------------------------------------------------------------
+@functools.lru_cache(maxsize=1)
+def _freezing_logs():
+    """ln of WRF's freezing entries at x = 1..48: rain (ntb_r, ntb_r1, 48, 4: mass to
+    ice, number to ice, mass to graupel, number to graupel), cloud (ntb_c, nbc, 48, 2)."""
+    cold = W.freeze_h2o(_M_IN_1E6)                      # x = 4..48
+    tabs = [np.concatenate([a, b[..., _X_LO - 1 - (_X_HI - W.N_TC):]], axis=-1)
+            for a, b in zip(W.freeze_h2o(_M_IN_1E3), cold)]
+    return (np.log(np.stack(tabs[:4], axis=-1) + _LN_FLOOR),
+            np.log(np.stack(tabs[4:], axis=-1) + _LN_FLOOR))
+
+
+def _corners(ln_tab, axes, dtype):
+    """exp of the multilinear interpolation of ``ln_tab``; ``axes`` holds the lower
+    node and the weight of the upper one for each leading dimension."""
+    flat = jnp.asarray(ln_tab.reshape(-1, ln_tab.shape[-1]), dtype)
+    out = 0.0
+    for corner in itertools.product((0, 1), repeat=len(axes)):
+        idx, weight = 0, 1.0
+        for (lo, t), n, up in zip(axes, ln_tab.shape, corner):
+            idx = idx * n + lo + up
+            weight = weight * (t if up else 1.0 - t)
+        out = out + weight[..., None] * flat[idx]
+    return jnp.exp(out)
+
+
+def _decade_axis(v, first, n):
+    """Position of ``v`` among the ``n`` nodes 1, 2, ..., 9 x 10^k from 10^``first``,
+    after taking off the mean truncation; held at both ends."""
+    ln = jnp.log(v) - _DECADE_SHIFT
+    decade = jnp.floor(ln / _LN10)
+    digit = jnp.clip(jnp.floor(jnp.exp(ln - decade * _LN10)), 1.0, 9.0)
+    lo = jnp.clip(digit - 1.0 + 9.0 * (decade - first), 0.0, n - 2.0).astype(jnp.int32)
+    nodes = jnp.asarray(_LN10 * (first + np.arange(n) // 9) + _LN_DIGITS[np.arange(n) % 9], v.dtype)
+    return lo, jnp.clip((ln - nodes[lo]) / (nodes[lo + 1] - nodes[lo]), 0.0, 1.0)
+
+
+def _number_axis(nc):
+    """Position in the droplet-number bins (WRF: NINT of the same coordinate)."""
+    c = W.init_constants()
+    q = jnp.clip(W.NBC * jnp.log(nc / c["t_Nc"][0]) / c["nic1"], 0.0, W.NBC - 1.0)
+    lo = jnp.minimum(jnp.floor(q), W.NBC - 2.0)
+    return lo.astype(jnp.int32), q - lo
+
+
+def _freeze_axis(tempc, xni):
+    """Position in x = -T_C - T_adjust(N_IN); below x = 1 the entries fall with E(x)."""
+    log_in = jnp.clip((jnp.log(xni) - _DECADE_SHIFT) / _LN10, 0.0, _LOG10_IN_MAX)
+    x = jnp.clip(-tempc, 1.0, float(W.N_TC)) - (_T_ADJ - log_in)
+    lo = jnp.clip(jnp.floor(x), _X_LO, _X_HI - 1).astype(jnp.int32) - _X_LO
+    nodes = jnp.asarray(np.log(np.expm1(np.arange(_X_LO, _X_HI + 1, dtype=np.float64))), x.dtype)
+    ln_e = jnp.log(jnp.expm1(jnp.maximum(x, _X_MIN)))
+    return lo, (ln_e - nodes[lo]) / (nodes[lo + 1] - nodes[lo])
+
+
+def freeze_cloud(rc, nc, tempc, xni):
+    """Cloud water [kg/m^3] and droplets [1/m^3] that freeze in a step (Bigg 1953):
+    ``tpi_qcfz``, ``tni_qcfz``."""
+    out = _corners(_freezing_logs()[1], (_decade_axis(rc, -6, W.NTB_C), _number_axis(nc),
+                                         _freeze_axis(tempc, xni)), rc.dtype)
+    return out[..., 0], out[..., 1]
+
+
+def freeze_rain(rr, n0_exp, tempc, xni):
+    """Rain that freezes in a step: ``tpi_qrfz``, ``tni_qrfz`` (mass and number to cloud
+    ice), ``tpg_qrfz``, ``tnr_qrfz`` (to graupel)."""
+    out = _corners(_freezing_logs()[0], (_decade_axis(rr, -6, W.NTB_R),
+                                         _decade_axis(n0_exp, 6, W.NTB_R1),
+                                         _freeze_axis(tempc, xni)), rr.dtype)
+    return tuple(out[..., i] for i in range(4))
+
+
+@functools.lru_cache(maxsize=1)
+def _evaporation_logs():
+    """ln of ``tnc_wev`` with a trailing axis of one field."""
+    return np.log(WA.drop_evap_number_table() + _LN_FLOOR)[..., None]
+
+
+def evaporated_droplets(dc2, rc, nc):
+    """Droplets [1/m^3] smaller than ``Dc_star = sqrt(dc2)`` [m]; 0 at ``dc2 = 0``.
+
+    WRF's entry i counts the bins up to i + 1/2 um and is read for i <= D < i + 1: it is
+    the value at i + 1/2.  Below the first entry the count keeps its power of D.
+    """
+    on = dc2 > 0.0
+    d = 1.0e6 * jnp.sqrt(jnp.where(on, dc2, 1.0e-12))     # coeff-ok: m -> um; 1 um where unused
+    lo = jnp.clip(jnp.floor(d - 0.5), 1.0, W.NBC - 1.0).astype(jnp.int32) - 1
+    nodes = jnp.asarray(np.log(np.arange(1, W.NBC + 1) + 0.5), d.dtype)
+    t = jnp.minimum((jnp.log(d) - nodes[lo]) / (nodes[lo + 1] - nodes[lo]), 1.0)
+    out = _corners(_evaporation_logs(), ((lo, t), _decade_axis(rc, -6, W.NTB_C),
+                                         _number_axis(nc)), d.dtype)[..., 0]
+    return jnp.where(on, out, 0.0)
+
+
+def efficiency(tab, q, mvd_c):
+    """Collision efficiency between the size bins; ``q`` is WRF's collector coordinate
+    before truncation (0 at the first bin), ``mvd_c`` the droplet diameter [m]."""
+    out = 0.0
+    axes = []
+    for pos, n in ((q - 0.5, tab.shape[0]), (1.0e6 * mvd_c - 1.5, tab.shape[1])):  # coeff-ok: um
+        pos = jnp.clip(pos, 0.0, n - 1.0)
+        lo = jnp.minimum(jnp.floor(pos), n - 2.0)
+        axes.append((lo.astype(jnp.int32), pos - lo))
+    (i, a), (j, b) = axes
+    for di, wi in ((0, 1.0 - a), (1, a)):
+        for dj, wj in ((0, 1.0 - b), (1, b)):
+            out = out + wi * wj * tab[i + di, j + dj]
+    return out
+
+
+def table_threshold(v, floor, ln_width):
+    """Weight of ``v > floor`` for the freezing tables: 0 at and below ``floor``, 1 from
+    ``floor exp(ln_width)``."""
+    return v > floor if ln_width == 0 else ramp_above_ln(v, floor, ln_width)
