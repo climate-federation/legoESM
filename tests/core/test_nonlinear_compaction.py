@@ -1,13 +1,15 @@
 """fp64 gates: small-batch Newton solves against the one-batch solver."""
 from __future__ import annotations
 
+import functools
+
 import jax
 import jax.numpy as jnp
 from jax.test_util import check_grads
 import numpy as np
 import pytest
 
-from legoesm.core.nonlinear import make_implicit_newton_solver
+from legoesm.core.nonlinear import ROOT, make_implicit_newton_solver
 
 pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="requires x64")
 
@@ -177,3 +179,30 @@ def test_resumed_iteration_sequence_matches_each_old_prefix():
                                    rtol=1e-10, atol=1e-12)
         jacobian = jax.vmap(jax.jacfwd(residual))(state.x, p)
         np.testing.assert_allclose(state.jacobian, jacobian, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_checkpoint_that_keeps_the_solutions_does_not_solve_again(batched):
+    solver = make_implicit_newton_solver(lambda x, p: x ** 3 + x - p, x_scale=[1.], f_scale=[1.], max_iters=50)
+    p = jnp.linspace(0.5, 4.0, 5)[:, None]
+
+    def solve(x, p):
+        return (solver.batched(x, p, batch_size=2, initial_passes=1) if batched else jax.vmap(solver)(x, p))[0]
+
+    def compiled(f, *args):
+        run = jax.jit(f).lower(*args).compile()
+        return run(*args), run.as_text().count(" while(")
+
+    def loss(p, checkpoint):
+        # Two levels, like the hours of the days of a year: each solve runs on the way there,
+        # when its day is run again, and when its hour is run again.  sin(x) makes both reruns necessary.
+        step = checkpoint(lambda x, _: (solve(x, p) * p + jnp.sin(x), None))
+        day = checkpoint(lambda x, _: jax.lax.scan(step, x, None, length=3))
+        return jnp.sum(jax.lax.scan(day, p, None, length=2)[0])
+
+    keep = functools.partial(jax.checkpoint, policy=jax.checkpoint_policies.save_only_these_names(ROOT))
+    again, loops_again = compiled(jax.grad(functools.partial(loss, checkpoint=jax.checkpoint)), p)
+    kept, loops_kept = compiled(jax.grad(functools.partial(loss, checkpoint=keep)), p)
+    np.testing.assert_allclose(kept, again, rtol=1e-14)
+    assert np.all(np.asarray(kept) != 0)
+    assert loops_again - loops_kept == 2 * compiled(solve, p, p)[1], "one of the three solves must be left"
