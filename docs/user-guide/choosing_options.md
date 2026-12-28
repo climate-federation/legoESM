@@ -136,7 +136,8 @@ flowchart TD
 | `ifs_cloudsc` | cloud fraction, liquid, ice, rain, snow | MPAS or a `column_lane` deck, with Bechtold convection |
 
 "Global lanes" leaves out the main lane of the cubed sphere, which takes, in its
-hydrostatic form, Kessler or an ICON two-moment scheme alone. `ml_emulator` is a learned scheme and needs a
+hydrostatic form, Kessler or an ICON two-moment scheme alone, and on the Gaussian grid Thompson needs pure
+sigma levels. `ml_emulator` is a learned scheme and needs a
 trained model.
 
 ### Thompson in three lines
