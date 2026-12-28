@@ -2142,7 +2142,8 @@ def finalize_split_step(carry, lz, statics):
         p_full = p_s_new[..., None] * statics.sigma_full
         # Converged on-curve adjustment, specific humidity vs specific
         # saturation, C1 at saturation (width statics.sat_adjust_rh_width).
-        l_v = constants.L_v  # latent-ok: reference energy definition; one value for the solve and the heating
+        # One latent heat for the solve and the heating.
+        l_v = constants.L_v  # latent-ok: reference energy definition
         excess = saturation_adjustment_increment(
             T_upd, q_v_upd, p_full, statics.dt,
             rh_width=statics.sat_adjust_rh_width, l_over_cp=l_v / constants.c_pd)

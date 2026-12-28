@@ -3273,7 +3273,8 @@ class ModelDriver:
             # Same converged adjustment as the compiled lane's tail.
             from legoesm.atmosphere.physics.microphysics._warm_rain import (
                 saturation_adjustment_increment)
-            l_v = constants.L_v  # latent-ok: reference energy definition; one value for the solve and the heating
+            # One latent heat for the solve and the heating.
+            l_v = constants.L_v  # latent-ok: reference energy definition
             excess = saturation_adjustment_increment(
                 new_T, moist["q_v"], lay.pressure_at_full(p_s), DT,
                 rh_width=self.config.sat_adjust_rh_width,
