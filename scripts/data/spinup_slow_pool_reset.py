@@ -82,8 +82,12 @@ def reset_slow_pools(pools, means, carbon_cfg, *, return_raw=False):
 
     jax.config.update("jax_enable_x64", True)     # restart stocks are float64
     from legoesm.land.carbon.config import CarbonState
+    from legoesm.land.carbon.fire import clm5_fire_params
     from legoesm.land.carbon.spinup import SlowPoolFluxes, analytic_slow_pool_equilibrium
 
+    every_type = clm5_fire_params(np.eye(17))
+    if np.any(every_type.killed_lit) or np.any(every_type.burnt_som_active):
+        raise ValueError("som_active_fire holds more than killed wood, the only part that scales with wood")
     ref = {f: jnp.asarray(pools[f]) for f in CarbonState._fields}
     ref.update({f: jnp.asarray(means[f]) for f in SLOW_POOLS})
     # Wood loses its litter, the respiration it pays (the NPP-deficit draw) and what

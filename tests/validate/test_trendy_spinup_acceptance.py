@@ -1,9 +1,12 @@
 """Direct tests of the strict TRENDY acceptance boundaries."""
 
+import json
+
 import numpy as np
 import pytest
 
 from scripts.validate import trendy_spinup_acceptance as mod
+from scripts.validate.land_carbon_flux_closure import FLUXES, POOLS
 from scripts.validate.trendy_spinup_acceptance import accepts_cycle
 
 
@@ -30,8 +33,8 @@ def cycle(tmp_path):
     grid = create_latlon_grid(4)
     shape = np.asarray(grid.area).shape
     seed = tmp_path / "seed.npz"
-    pools = {f"carbon_{p}": np.full(shape[0] * shape[1], 10.0) for p in mod.POOLS}
-    np.savez(seed, **pools, t_end_s=5 * 365 * 86400)
+    pools = {f"carbon_{p}": np.full(shape[0] * shape[1], 10.0) for p in POOLS}
+    np.savez(seed, **pools, metadata_json=json.dumps({"year": 1916}), t_end_s=5 * 365 * 86400)        # 1921: the end of a cycle
     for year in range(1901, 1921):
         segment_start = 1901 + (year - 1901) // 5 * 5
         seg = tmp_path / f"seg{segment_start}"
@@ -39,15 +42,17 @@ def cycle(tmp_path):
         if year == segment_start:
             (seg / "config.yaml").write_text(yaml.safe_dump({"restart": {"from": str(seed)}}))
         fields = {}
-        for key in mod.FLUXES + ("c_fire", "NBP"):
+        for key in FLUXES + ("c_fire", "NBP"):
             value = {"c_gpp": 1.0, "c_r_auto": 0.75, "c_fire": 0.25, "NBP": 0.01}.get(key, 0.0)
             fields[key] = (("time", "lat", "lon"), np.full((1,) + shape, value))
-        ds = xr.Dataset(fields | {"land_fraction": (("lat", "lon"), np.ones(shape))},
+        ds = xr.Dataset(fields | {"land_fraction": (("lat", "lon"), np.ones(shape)), "n_steps": ("time", [8760.0])},
                         coords={"time": [0], "lat": np.rad2deg(np.asarray(grid.lat2d)[:, 0]),
-                                "lon": np.rad2deg(np.asarray(grid.lon2d)[0])})
+                                "lon": np.rad2deg(np.asarray(grid.lon2d)[0])},
+                        attrs={"tape_freq": "annual", "tape_average": "mean", "year_label": str(year), "dt": 3600.0})
         ds.to_netcdf(seg / f"lmip_biophys.annual.{year}.nc")
         seed = seg / f"restart_{year + 1}_d000h00.npz"
-        np.savez(seed, **pools, t_end_s=(year - segment_start + 1) * 365 * 86400)
+        np.savez(seed, **pools, metadata_json=json.dumps({"year": segment_start}),
+                 t_end_s=(year - segment_start + 1) * 365 * 86400)
     return tmp_path
 
 
@@ -72,6 +77,26 @@ def test_planted_stock_leak_fails_independent_closure(cycle):
 def test_missing_year_cannot_pass(cycle):
     (cycle / "seg1916/lmip_biophys.annual.1920.nc").unlink()
     with pytest.raises(ValueError, match="exactly the 20"):
+        mod.checked_annual_nbp(cycle)
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"year_label": "1908"}, "do not bound"), ({"tape_average": "inst"}, "whole year"), ({"dt": 1800.0}, "whole year")])
+def test_a_tape_of_another_or_part_of_a_year_cannot_pass(cycle, change, message):
+    """Its fluxes would close all the same."""
+    import xarray as xr
+
+    path = cycle / "seg1906/lmip_biophys.annual.1907.nc"
+    with xr.open_dataset(path, decode_times=False) as ds:
+        ds.load().assign_attrs(change).to_netcdf(path.with_suffix(".tmp"))
+    path.with_suffix(".tmp").replace(path)
+    with pytest.raises(ValueError, match=message):
+        mod.checked_annual_nbp(cycle)
+
+
+def test_a_start_without_carbon_is_named(cycle):
+    np.savez(cycle / "seed.npz", metadata_json=json.dumps({"year": 1916}), t_end_s=5 * 365 * 86400)
+    with pytest.raises(ValueError, match="seed.npz: no carbon pools"):
         mod.checked_annual_nbp(cycle)
 
 
@@ -347,7 +372,7 @@ def test_bad_restart_clock_cannot_pass(cycle):
         data = dict(source)
     data["t_end_s"] = np.asarray(364 * 86400)
     np.savez(path, **data)
-    with pytest.raises(ValueError, match="restart clock"):
+    with pytest.raises(ValueError, match="do not bound"):
         mod.checked_annual_nbp(cycle)
 
 
@@ -358,15 +383,17 @@ def test_bad_restart_clock_cannot_pass(cycle):
 def test_controller_only_submits_after_continue(tmp_path, status, submissions, restart_kind, fail_at):
     import os
     from pathlib import Path
-    import shutil
     import subprocess
 
     root = Path(__file__).resolve().parents[2]
     repo = tmp_path / "repo"
     scripts = repo / "scripts/cluster/gcb2026"
     scripts.mkdir(parents=True)
+    default = "/work/bb1596/b381103/diffESM/venv_gcb2026/bin/python"
     for name in ("trendy_spinup_cycle.sh", "trendy_spinup_loop.sbatch"):
-        shutil.copyfile(root / "scripts/cluster/gcb2026" / name, scripts / name)
+        text = (root / "scripts/cluster/gcb2026" / name).read_text()
+        assert default in text
+        (scripts / name).write_text(text.replace(default, str(tmp_path / "bin/py")))
     runs = tmp_path / "runs"
     runs.mkdir()
     (runs / "cycle3").mkdir()
@@ -380,7 +407,7 @@ def test_controller_only_submits_after_continue(tmp_path, status, submissions, r
                   '  exit "$CHECK_STATUS"\nfi\ncat >/dev/null\n')
     sbatch = bin_dir / "sbatch"
     log = tmp_path / "submissions"
-    sbatch.write_text('#!/bin/bash\nprintf "%s\\n" "$* CYCLE=$CYCLE RESTART=$RESTART JAX_PLATFORMS=${JAX_PLATFORMS-unset}" >> "$SUBMISSION_LOG"\n'
+    sbatch.write_text('#!/bin/bash\nprintf "%s\\n" "$* CYCLE=$CYCLE RESTART=$RESTART JAX_PLATFORMS=${JAX_PLATFORMS-unset} PY=${PY-unset}" >> "$SUBMISSION_LOG"\n'
                       'count=$(wc -l < "$SUBMISSION_LOG")\n'
                       'if (( count == FAIL_SUBMISSION )); then exit 9; fi\n'
                       'echo "$count"\n')
@@ -388,10 +415,11 @@ def test_controller_only_submits_after_continue(tmp_path, status, submissions, r
         script.chmod(0o755)
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
                REPO=str(repo), SPINUP_ROOT=str(runs), CYCLE="3", MAX_CYCLE="5",
-               PY=str(py), SLURM_JOB_ID="123",
+               SLURM_JOB_ID="123",
                LOOP_SBATCH_ARGS="--partition=shared --time=00:30:00",
                CHECK_STATUS=str(status), SUBMISSION_LOG=str(log),
                CHECK_LOG=str(tmp_path / "checks"), FAIL_SUBMISSION=str(fail_at))
+    env.pop("PY", None)
     result = subprocess.run(["bash", str(scripts / "trendy_spinup_loop.sbatch")],
                             env=env, text=True, capture_output=True)
     assert result.returncode == (9 if fail_at else status if status in (1, 2) else 0), result.stderr
@@ -403,7 +431,9 @@ def test_controller_only_submits_after_continue(tmp_path, status, submissions, r
     if fail_at:
         assert (runs / "cycle4").is_dir()  # persistent partial-submission guard
     if submissions and not fail_at:
-        assert "--dependency=afterok:4" in lines[-1]
+        assert "--dependency=afterany:4" in lines[-1]              # runs also after a failure, to record it
+        assert all("--kill-on-invalid-dep=yes" in line for line in lines[1:4])
+        assert all(line.endswith(f"PY={py}") for line in lines), "the jobs use the interpreter of the controller"
         assert f"RESTART={next_restart}" in lines[0]
         assert "--dependency=afterok:1" in lines[1]
         assert "CYCLE=4" in lines[-1]
@@ -413,6 +443,35 @@ def test_controller_only_submits_after_continue(tmp_path, status, submissions, r
                                env=env, text=True, capture_output=True)
         assert again.returncode != 0
         assert len(log.read_text().splitlines()) == 5
+
+
+def test_the_first_cycle_starts_from_a_restart_with_carbon(tmp_path):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "sbatch").write_text('#!/bin/bash\necho "$*" >> "$LOG"\nwc -l < "$LOG"\n')
+    (tmp_path / "sbatch").chmod(0o755)
+
+    def submit(name, **pools):
+        np.savez(tmp_path / f"{name}.npz", T_soil=np.ones(3), **pools)
+        env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", PY=sys.executable, LOG=str(tmp_path / f"{name}.log"),
+                   CYCLE_DIR=str(tmp_path / name), RESTART=str(tmp_path / f"{name}.npz"), FINAL_JOB_FILE=str(tmp_path / f"{name}.job"))
+        return subprocess.run(["bash", str(root / "scripts/cluster/gcb2026/trendy_spinup_cycle.sh")], env=env, text=True, capture_output=True)
+
+    refused = submit("soil")
+    assert refused.returncode != 0 and "no carbon pools" in refused.stderr
+    assert not (tmp_path / "soil.log").exists(), "nothing submitted"
+    assert submit("carbon", carbon_C_wood=np.ones(3)).returncode == 0
+    assert (tmp_path / "carbon.job").read_text().strip() == "4"
+    configs = [yaml.safe_load((tmp_path / f"carbon/seg{y}/config.yaml").read_text()) for y in (1901, 1906, 1911, 1916)]
+    assert [c["restart"]["from"] for c in configs] == [str(tmp_path / "carbon.npz")] + [
+        str(tmp_path / f"carbon/seg{y}/restart_{y + 5}_d000h00.npz") for y in (1901, 1906, 1911)]
+    assert [(c["forcing"]["year_start"], c["forcing"]["year_end"], c["time"]["n_steps"]) for c in configs] == [
+        (y, y + 4, 43800) for y in (1901, 1906, 1911, 1916)]
 
 
 def test_shell_failure_reporting_retains_scored_metrics_and_best_pointer(loop):

@@ -1,15 +1,15 @@
 #!/bin/bash
-# Afterok follow-up for a FINISHED cycle, including the currently running cycle3.
-# Supply allocation resources explicitly to sbatch; no compute is run at launch.
-# See docs/land/gcb2026_trendy_spinup_loop.md for the hand-off command.
+# Runs when the last segment of a cycle has ended, well or not (afterany): checks and
+# records the cycle, then submits the next one with its own controller.
+# See docs/land/gcb2026_trendy_spinup_loop.md for the first command.
 set -euo pipefail
 : "${SLURM_JOB_ID:?run this driver in a SLURM allocation}"
 : "${REPO:?set REPO to the reviewed checkout}"
-: "${SPINUP_ROOT:?set SPINUP_ROOT to the directory containing cycle3}"
+: "${SPINUP_ROOT:?set SPINUP_ROOT to the directory containing the cycles}"
 : "${CYCLE:?set CYCLE to the cycle to check}"
 : "${MAX_CYCLE:?set an explicit maximum cycle number}"
 : "${LOOP_SBATCH_ARGS:?set explicit follow-up sbatch resource arguments}"
-PY="${PY:-/work/bb1596/b381103/diffESM/venv_gcb2026/bin/python}"
+export PY="${PY:-/work/bb1596/b381103/diffESM/venv_gcb2026/bin/python}"
 cd "${REPO}"
 export PYTHONPATH="${REPO}:${REPO}/src:${REPO}/packages/core:${REPO}/packages/land:${REPO}/packages/atmosphere:${REPO}/packages/coupler:${REPO}/packages/tools:${REPO}/packages/ml:${REPO}/packages/ocean:${REPO}/packages/ice${PYTHONPATH:+:${PYTHONPATH}}"
 export JAX_ENABLE_X64=1
@@ -68,7 +68,7 @@ export CYCLE="${next}"
 # Intentional word splitting: this variable contains sbatch options, no shell eval.
 # Clear the parent allocation's SLURM environment before exporting to the follow-up.
 for v in $(compgen -e | grep '^SLURM_'); do unset "$v"; done
-followup=$(sbatch --parsable ${LOOP_SBATCH_ARGS} --dependency="afterok:${last}" \
+followup=$(sbatch --parsable ${LOOP_SBATCH_ARGS} --dependency="afterany:${last}" \
   --export=ALL --output="${next_dir}/loop-%j.out" \
   "${REPO}/scripts/cluster/gcb2026/trendy_spinup_loop.sbatch")
 printf '%s\n' "${followup}" > "${next_dir}/followup_job_id"

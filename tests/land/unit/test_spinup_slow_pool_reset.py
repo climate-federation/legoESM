@@ -71,6 +71,17 @@ def test_zero_loss_and_nonfinite_columns_keep_restart_pools():
         assert new[f][2] == pools[f][2], f
 
 
+def test_fire_that_kills_litter_or_burns_soil_is_refused(monkeypatch):
+    """Those parts of som_active_fire do not scale with wood."""
+    from legoesm.land.carbon import fire
+    m, values = _mod(), fire.clm5_fire_params
+    pools, means = _case(2, np.random.default_rng(3))
+    for name in ("killed_lit", "burnt_som_active"):
+        monkeypatch.setattr(fire, "clm5_fire_params", lambda cover, name=name: values(cover)._replace(**{name: 0.1}))
+        with pytest.raises(ValueError, match="more than killed wood"):
+            m.reset_slow_pools(pools, means, CarbonConfig())
+
+
 def test_reset_runs_in_float64_without_x64_env():
     import os
     import subprocess

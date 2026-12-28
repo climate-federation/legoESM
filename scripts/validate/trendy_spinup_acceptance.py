@@ -20,9 +20,7 @@ if str(Path(__file__).resolve().parents[2]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.data.spinup_slow_pool_reset import cell_area_m2
-from scripts.validate.land_carbon_flux_closure import (
-    DAYS, DEFAULT_TOL, FLUXES, POOLS, closure, flux_budget,
-)
+from scripts.validate.land_carbon_flux_closure import DAYS, DEFAULT_TOL, check_year
 
 YEARS = np.arange(1901, 1921)
 
@@ -35,13 +33,10 @@ def accepts_cycle(nbp_mean_pgc_yr, drift_pgc_yr_century):
 
 
 def checked_annual_nbp(cycle_dir):
-    """Read all 20 annual tapes after independent per-year carbon closure.
+    """Net land uptake [PgC] of the 20 years of a cycle and the paths of its annual tapes.
 
-    Reuse each segment's actual configured restart, including the first cycle
-    seed. Driver clocks restart at zero per segment, so the existing single-
-    window CLI's clock subtraction cannot span segment boundaries. Budgets
-    instead use the annual slots and adjacent saved stocks. No reset enters
-    these differences. Returns the annual global NBP series and tape paths.
+    Every year must close on its own, between the restarts the segments really used, the first
+    of the cycle included (:func:`land_carbon_flux_closure.check_year`).
     """
     import xarray as xr
     import yaml
@@ -55,8 +50,7 @@ def checked_annual_nbp(cycle_dir):
     nbp = []
     previous_end = None
     for path, year in zip(expected, YEARS):
-        segment_start = 1901 + ((int(year) - 1901) // 5) * 5
-        if year == segment_start:
+        if (year - YEARS[0]) % 5 == 0:
             cfg = yaml.safe_load((path.parent / "config.yaml").read_text())
             start = Path(cfg["restart"]["from"])
             if not start.is_absolute():
@@ -66,26 +60,15 @@ def checked_annual_nbp(cycle_dir):
         else:
             start = previous_end
         end = path.parent / f"restart_{year + 1}_d000h00.npz"
-        with xr.open_dataset(path, decode_times=False) as ds:
-            if ds.sizes.get("time") != 1:
-                raise ValueError(f"{path}: expected one annual slot")
-            land = ds.land_fraction.transpose("lat", "lon").values.reshape(-1) > 0
-            area = (cell_area_m2(ds.lat.values, ds.lon.values)
-                    * ds.land_fraction.transpose("lat", "lon").values).reshape(-1)
-            rates = {k: np.asarray(ds[k].transpose("time", "lat", "lon").values,
-                                   dtype=np.float64).reshape(-1)
-                     for k in FLUXES + ("c_fire", "NBP")}
-        with np.load(start, allow_pickle=False) as a, np.load(end, allow_pickle=False) as b:
-            delta = sum(np.asarray(b[f"carbon_{p}"], dtype=float)
-                        - np.asarray(a[f"carbon_{p}"], dtype=float) for p in POOLS)
-            expected_time = (int(year) - segment_start + 1) * DAYS * 86400
-            if float(b["t_end_s"]) != expected_time:
-                raise ValueError(f"{end}: restart clock does not cover the annual tape")
-        budget = flux_budget(*(rates[k] for k in FLUXES), days=DAYS, fire=rates["c_fire"])
-        _, relative = closure(delta[land], budget[land], rates["c_gpp"][land] * DAYS)
+        _, relative, land = check_year(path, start, end, dated_start=year != YEARS[0])
         if relative.max() > DEFAULT_TOL:
             raise ValueError(f"{path}: FAIL carbon closure {relative.max():.6g} > {DEFAULT_TOL}")
-        nbp.append(float(np.sum((rates["NBP"] * area)[land]) * DAYS / 1e15))      # PgC
+        with xr.open_dataset(path, decode_times=False) as ds:
+            if str(year) != ds.attrs["year_label"]:
+                raise ValueError(f"{path}: holds the year {ds.attrs['year_label']}")
+            uptake = (ds.NBP.isel(time=0) * ds.land_fraction).transpose("lat", "lon").values
+            area = cell_area_m2(ds.lat.values, ds.lon.values)
+        nbp.append(float(np.sum((uptake * area).reshape(-1)[land])) * DAYS / 1e15)
         previous_end = end
     return np.asarray(nbp), expected
 

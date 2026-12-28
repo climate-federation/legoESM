@@ -32,9 +32,11 @@ export REPO=$PWD SPINUP_ROOT=/path/to/runs/trendy_spinup CYCLE=1 MAX_CYCLE=8
 export LOOP_SBATCH_ARGS="--account=... --partition=shared --time=00:30:00 --mem=40G --cpus-per-task=8"
 CYCLE_DIR=$SPINUP_ROOT/cycle1 RESTART=/path/to/start.npz FINAL_JOB_FILE=$SPINUP_ROOT/last \
     bash scripts/cluster/gcb2026/trendy_spinup_cycle.sh          # four chained jobs of five years
-sbatch $LOOP_SBATCH_ARGS --dependency=afterok:$(cat $SPINUP_ROOT/last) --export=ALL \
+sbatch $LOOP_SBATCH_ARGS --dependency=afterany:$(cat $SPINUP_ROOT/last) --export=ALL \
     scripts/cluster/gcb2026/trendy_spinup_loop.sbatch            # checks, then submits the next cycle
 ```
+The first restart must come from a run with carbon; the script looks before it submits.
+A failed segment cancels the later ones, and the controller then records the failure.
 One controller works on a folder at a time (lock file). An existing folder of the next
 cycle is refused: look at the submitted jobs before starting again.
 
