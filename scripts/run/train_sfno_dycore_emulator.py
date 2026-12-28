@@ -138,6 +138,19 @@ def forecast_loss(m, grid, x, y, w, *, stages):
                for p in ((result, guess) if stages == 2 else (result,))), result
 
 
+def move(tree, kind):
+    """The arrays of ``tree`` in the GPU's memory ("device") or the host's
+    ("pinned_host"); like a donated argument, ``tree`` itself is gone afterwards."""
+    import jax
+    if jax.default_backend() != "gpu":              # one memory
+        return tree
+    there = jax.block_until_ready(jax.device_put(tree, jax.sharding.SingleDeviceSharding(
+        jax.devices()[0], memory_kind=kind)))
+    for a in jax.tree.leaves(tree):
+        a.delete()
+    return there
+
+
 def two_step_gradient(one_step, onward, grid):
     """``f(m, x, (y, y2), w) -> (loss, gradient)`` for two forecasts in a row:
     ``one_step(m, grid, x, y, w)``, then the same on ``onward(grid, result, y2)``,
@@ -146,7 +159,8 @@ def two_step_gradient(one_step, onward, grid):
     In three compiled calls, because the layers of two forecasts do not fit in one
     GPU (one call asked for 104 GiB): forward; the second forecast's gradient with
     respect to ``m`` and the first result; and the first forecast's, with that as
-    the cotangent of its result.  The second one's waits in the host's memory."""
+    the cotangent of its result.  The second one's waits in the host's memory, and
+    what ``onward`` computes on the way is computed again for its gradient."""
     import jax
     import jax.numpy as jnp
     forward = eqx.filter_jit(lambda grid, m, x, y, w: one_step(m, grid, x, y, w))
@@ -154,7 +168,8 @@ def two_step_gradient(one_step, onward, grid):
     @eqx.filter_jit
     def second(grid, m, result, y2):
         return eqx.filter_value_and_grad(
-            lambda a: one_step(a[0], grid, *onward(grid, a[1], y2))[0])((m, result))
+            lambda a: one_step(a[0], grid, *eqx.filter_checkpoint(onward)(grid, a[1], y2))[0]
+        )((m, result))
 
     @eqx.filter_jit
     def first(grid, m, x, y, w, seed):
@@ -162,12 +177,6 @@ def two_step_gradient(one_step, onward, grid):
             loss, result = one_step(m, grid, x, y, w)
             return loss + jnp.vdot(result, seed)
         return eqx.filter_grad(f)(m)
-
-    def move(tree, kind):
-        if jax.default_backend() != "gpu":          # one memory
-            return tree
-        return jax.block_until_ready(jax.device_put(tree, jax.sharding.SingleDeviceSharding(
-            jax.devices()[0], memory_kind=kind)))
 
     def gradient(m, x, y, w):
         loss, result = forward(grid, m, x, y[0], w)
@@ -1005,8 +1014,9 @@ def main(argv=None):
             return eqx.apply_updates(m, updates), opt_state
 
         def step(m, opt_state, x, y, w):
+            waiting = move(opt_state, "pinned_host")    # its place is needed for the layers
             loss, grads = gradient(m, x, y, w)
-            return *update(m, opt_state, grads), loss
+            return *update(m, move(waiting, "device"), grads), loss
     else:
         step = make_train_step(optimizer, grid, trained_loss)
     validate = eqx.filter_jit(loss_of)
