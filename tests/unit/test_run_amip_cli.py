@@ -6318,6 +6318,28 @@ def test_surface_albedo_by_band_round_trip_and_refusal():
         assert refused(on._replace(**kw)), kw
 
 
+def test_land_soil_heat_scheme_round_trip_and_refusal():
+    """The calibrated soil by default, CLM5's soil with the insulating snow layer in
+    the CAM-like deck (also with snow on leaves); refused without soil layers."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_heat_scheme == "calibrated"
+    assert "land_soil_heat_scheme" not in load_yaml_config(
+        str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_soil_heat_scheme == "clm5"
+    assert on.land_snow_insulation and on.land_canopy_snow and on.land_canopy_implicit_ground_flux
+    assert build("--land-soil-heat-scheme", "calibrated").land_soil_heat_scheme == "calibrated"
+    assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow "))
+    assert "land_soil_heat_scheme" in _errors_of(on._replace(land_soil_heat_scheme="clm4"))
+    assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
+
+
 def _errors_of(cfg):
     try:
         cfg.validate_strict()
@@ -7257,15 +7279,19 @@ def test_prescribed_land_deck_selects_the_feature_explicitly():
     cfg.validate_strict()
 
 
-def test_two_leaf_implicit_ground_flux_with_snow_node_is_refused_strict():
-    """The implicit ground flux (default on) is bulk-snow-without-node only:
-    validate_strict names it unless the deck switches it off."""
+def test_two_leaf_implicit_ground_flux_is_refused_only_with_layered_snow():
+    """The implicit ground flux (default on) works over the bulk snowpack, with and
+    without its thermal layer; validate_strict names it for the layered snowpack
+    unless the deck switches it off."""
     parser = build_arg_parser()
     base = ["--dataset", "analytical", "--use-multilayer-land",
-            "--land-surface-scheme", "two_leaf", "--land-snow-insulation"]
-    cfg = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+            "--land-surface-scheme", "two_leaf"]
+    build = lambda *flags: build_config_from_args(
+        _postprocess_args(parser.parse_args(base + list(flags)), parser))
+    assert "implicit_ground_flux" not in _errors_of(build("--land-snow-insulation"))
+    base += ["--land-snow-scheme", "layered"]
     with pytest.raises(ValueError, match="implicit_ground_flux \\(on by default\\)"):
-        cfg.validate_strict()
+        build().validate_strict()
     off = build_config_from_args(_postprocess_args(parser.parse_args(
         base + ["--no-land-canopy-implicit-ground-flux"]), parser))
     try:          # this bare analytical deck fails other checks (no land mask)

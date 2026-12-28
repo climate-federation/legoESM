@@ -1824,7 +1824,8 @@ class ExperimentConfig(NamedTuple):
     # One-layer snow thermal node (SoilThermalConfig.snow_insulation): the
     # snowpack gets a temperature, ice heat capacity and Jordan (1991)
     # insulation between its surface and the soil, solved with the soil as in
-    # CLM5.  Off (default) = the heat-free snow bucket.  Opt-in A/B switch
+    # CLM5; ice sheets turned into firn by land_ice_sheet_firn_density_kg_m3 are
+    # left out.  Off (default) = the heat-free snow bucket.  Opt-in A/B switch
     # (northern-winter cold bias, 2026-10-03); decks set it explicitly.
     land_snow_insulation: bool = False
     # Run the multilayer land tile in EXACTLY the configuration its baked
@@ -2947,6 +2948,15 @@ class ExperimentConfig(NamedTuple):
     # Off = one albedo for the whole spectrum.  Needs radiation="rrtmg",
     # land_canopy_two_stream_albedo and sea_ice_albedo_scheme="snow_ponds".
     surface_albedo_by_band: bool = False
+    # Heat conductivity and capacity of the soil.  "calibrated" = texture times
+    # factors per plant type that were fitted offline to ERA5 skin temperature
+    # without an insulating snowpack; the daily swing of the ground's heat uptake is
+    # then two thirds of CESM2's (July 57 against 89 W/m2, January 50 against 74).
+    # "clm5" = CLM5's formulas (organic matter, frozen water conducts as ice;
+    # clm_surface_map.clm5_soil_thermal_config).  Use it together with
+    # land_snow_insulation: without it the frozen ground of Alaska loses 42 W/m2 on
+    # January nights, against 10 in CESM2.
+    land_soil_heat_scheme: str = "calibrated"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3901,14 +3911,18 @@ class ExperimentConfig(NamedTuple):
                 "surface_albedo_by_band requires radiation='rrtmg' (the solver that "
                 "takes it), land_canopy_two_stream_albedo and "
                 "sea_ice_albedo_scheme='snow_ponds' (the surfaces that give it).")
+        if self.land_soil_heat_scheme not in ("calibrated", "clm5"):
+            errors.append(f"Unknown land_soil_heat_scheme {self.land_soil_heat_scheme!r}; "
+                          "expected 'calibrated' or 'clm5'.")
+        if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
+            errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
+                          "no other land has soil layers.")
         if self.land_canopy_snow and not (
-                self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"
-                and not self.land_snow_insulation):
+                self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"):
             errors.append(
-                "land_canopy_snow requires land_canopy_snow_masking, "
-                "land_snow_scheme='bulk' and land_snow_insulation off: the canopy "
-                "snow feeds the albedo through the masking and unloads into the "
-                "heat-free bulk snow bucket.")
+                "land_canopy_snow requires land_canopy_snow_masking and "
+                "land_snow_scheme='bulk': the canopy snow feeds the albedo through "
+                "the masking and unloads into the bulk snowpack.")
         _cs_over = {k: getattr(self, f"land_canopy_snow_{k}") for k in (
             "temperature_width_K", "relative_width", "fcansno_ramp")
             if getattr(self, f"land_canopy_snow_{k}") is not None}
@@ -6308,14 +6322,12 @@ class ExperimentConfig(NamedTuple):
                 except ValueError as exc:
                     errors.append(f"land_canopy_*: {exc}")
         if (self.use_multilayer_land and self.land_surface_scheme == "two_leaf"
-                and (self.land_snow_scheme == "layered" or self.land_snow_insulation)
+                and self.land_snow_scheme == "layered"
                 and self.land_canopy_implicit_ground_flux is not False):
             errors.append(
                 "land_canopy_implicit_ground_flux (on by default) is implemented for "
-                "the bulk snowpack without the snow thermal node only; with "
-                f"land_snow_scheme={self.land_snow_scheme!r}, land_snow_insulation="
-                f"{self.land_snow_insulation!r} set land_canopy_implicit_ground_flux: "
-                "false")
+                "the bulk snowpack only; with land_snow_scheme='layered' set "
+                "land_canopy_implicit_ground_flux: false")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
