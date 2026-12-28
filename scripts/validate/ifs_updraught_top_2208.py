@@ -63,12 +63,13 @@ ENDS = ("kinetic energy", "overshoot limit", "no condensation", "mass flux")
 # ---------------------------------------------------------------------------
 # the port with its two stages exposed
 # ---------------------------------------------------------------------------
-def _with_stages(column, scale, base_buoyancy=False):
+def _with_stages(column, scale, base_buoyancy=False, trigger_freezing=1.0):
     """CUMASTRN for one column, returning the trigger's and the updraught's state
     in the (otherwise unused) ``koe_class_weights`` slot.  ``scale`` multiplies
     arguments of CUASCN by name (``entrorg``: organised entrainment of the
     updraught only).  ``base_buoyancy`` starts the updraught with the test parcel's
-    buoyancy at the cloud base, where CUASCN counts zero."""
+    buoyancy at the cloud base, where CUASCN counts zero.  ``trigger_freezing``
+    multiplies the heat of freezing of the test parcel only."""
     def call(*args, **kwargs):
         seen = {}
         loop = jax.lax.fori_loop
@@ -78,9 +79,10 @@ def _with_stages(column, scale, base_buoyancy=False):
             seen["loop"] = out                  # the outermost loop returns last
             return out
 
-        def trigger(*a, **k):
+        def trigger(th, *a, **k):
+            th = th._replace(RALFDCP=th.RALFDCP * trigger_freezing)
             with patch.object(jax.lax, "fori_loop", keep_loop):
-                out = cubasen(*a, **k)
+                out = cubasen(th, *a, **k)
             # the search stops writing at the departure level it selects, so its
             # final state is the selected parcel (valid where the trigger is deep)
             st = seen.pop("loop")
@@ -136,14 +138,13 @@ def ifs_geopotential(T, q_v, p_half):
     return tuple(lego_thermo().RG * z for z in cam_fv_heights(T, p_half, q_v))
 
 
-def run(col, *, config=None, constant=None, scale=None, geopotential=None,
-        base_buoyancy=False):
+def run(col, *, config=None, constant=None, scale=None, geopotential=None, **stages):
     """Host wrapper on a batch of columns.  Returns numpy trees (host output,
     CUMASTRN output, {"trigger", "ascent"}); the stage arrays keep the port's
     1-based padding (index = Fortran level).  ``config``: BechtoldConfig fields;
     ``constant``: module constants of the updraught port; ``scale``: factors on
     arguments of CUASCN; ``geopotential``: replaces the wrapper's function;
-    ``base_buoyancy``: see :func:`_with_stages`."""
+    ``stages``: see :func:`_with_stages`."""
     if not jax.config.jax_enable_x64:
         raise RuntimeError("#2208 requires JAX_ENABLE_X64=1")
     cfg = BechtoldConfig(use_ifs_ascent=True, dx_m=_DX, **(config or {}))
@@ -160,7 +161,7 @@ def run(col, *, config=None, constant=None, scale=None, geopotential=None,
         with ExitStack() as patches:
             patches.enter_context(patch.object(host, "cumastrn", keep))
             patches.enter_context(patch.object(master, "cumastrn_column",
-                                               _with_stages(column, scale or {}, base_buoyancy)))
+                                               _with_stages(column, scale or {}, **stages)))
             if geopotential is not None:
                 patches.enter_context(patch.object(host, "hydrostatic_geopotential", geopotential))
             for name, value in (constant or {}).items():
@@ -360,6 +361,9 @@ SCALED = {
     "... and buoyancy at the base": dict(constant=BUOYANCY_X3, scale=UNMIXED, base_buoyancy=True),
     "... and rain conversion x 10, threshold x 0.1": dict(
         constant=BUOYANCY_X3, scale=UNMIXED | LESS_LOAD, base_buoyancy=True),
+    # the test parcel counts the heat of freezing twice (:540 and :546)
+    "test parcel: heat of freezing x 0.5": dict(trigger_freezing=0.5),
+    "test parcel: no heat of freezing": dict(trigger_freezing=0.0),
     "IFS full-level height": dict(geopotential=ifs_geopotential),
 }
 
@@ -384,16 +388,17 @@ def _provenance():
                 jax=jax.__version__)
 
 
-def main_levels(out_dir):
+def main_levels(out_dir, only=None):
     out_dir = Path(out_dir)
     payload = dict(provenance=_provenance(), grids={})
-    for name in SYNTHETIC:
+    for name in only or SYNTHETIC:
         col = synthetic(name)
         g = payload["grids"][name] = dict(scaled={}, levels={})
         for label, kw in SCALED.items():
             _, o, st = run(col, config=OPENIFS, **kw)
             g["scaled"][label] = summary(o, st, col)
-            g["levels"][label] = level_table(st, constant=kw.get("constant"))
+            if g["scaled"][label]["trigger_type"] == 1:
+                g["levels"][label] = level_table(st, constant=kw.get("constant"))
         _, o, st = run(col)
         g["scaled"]["smooth default"] = summary(o, st, col)
         print(name, json.dumps(g["scaled"]), flush=True)
@@ -684,7 +689,7 @@ def main(argv=None):
                                           "report"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--era5", nargs="+", default=[])
-    ap.add_argument("--only", nargs="+", help="grid names of the columns part")
+    ap.add_argument("--only", nargs="+", help="grid names of the levels or the columns part")
     ap.add_argument("--build", help="folder with oracle.x (oracle/bechtold_ifs/build.sh)")
     ap.add_argument("--date", help="YYYY-MM-DD of the extract part")
     ap.add_argument("--hour", type=int, default=12, help="UTC hour of the extract part")
@@ -692,7 +697,7 @@ def main(argv=None):
     set_policy(PrecisionPolicy.fp64())      # x64 alone leaves the vertical grids in float32
     Path(a.out).mkdir(parents=True, exist_ok=True)
     if a.part == "levels":
-        main_levels(a.out)
+        main_levels(a.out, a.only)
     elif a.part == "extract":
         main_extract(a.out, a.date, a.hour)
     elif a.part == "openifs":

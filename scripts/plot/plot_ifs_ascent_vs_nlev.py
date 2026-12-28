@@ -236,7 +236,7 @@ def plot_updraught_top(out_dir, output):
                 label=f"{name}: updraught")
         ax.annotate("updraught ends", (up[-1]["buoy_k"], up[-1]["p_hpa"]), fontsize=8,
                     xytext=(0, 7), textcoords="offset points", ha="center")
-    ax.margins(x=0.12, y=0.1)
+    ax.margins(x=0.18, y=0.1)
     ax.axvline(0, c="k", lw=0.6)
     ax.set(xlabel="buoyancy (K, virtual temperature)", ylabel="pressure (hPa)",
            title="c. Buoyancy up to the end of the updraught")
