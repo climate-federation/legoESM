@@ -1,6 +1,6 @@
 # KF-Eta step 8: which source layer convects, as weighted complete solutions (#2280)
 
-Status: design, not built. It covers the rows A1, A2, A3, A4, B1, B2 and C-KCHECK of
+Status: design note, not built and not agreed; open points at the end. It covers the rows A1, A2, A3, A4, B1, B2 and C-KCHECK of
 `kf_eta_remaining_switch_audit.md`; C-KPBL and C-KLCL use the same mechanism later.
 
 ## What WRF does
@@ -160,3 +160,28 @@ sweep column.
    outputs are averaged: A1, A2, A3, A4, B1, B2, C-KCHECK.
 4. C-KPBL and C-KLCL: two neighbouring mixed-layer tops and LCL levels per layer become further
    members of the same list (up to four times the search cost).
+
+## Open points
+
+An adversarial review (codex, four rounds) refused the first three versions. Its findings, all checked
+against the code, and what became of them:
+
+| Finding | State |
+|---|---|
+| 0/0 where a search surely ends, where no cloud exists, where no member has weight | defined as 0 above; needs a gradient test |
+| rain over layer mass and the energy correction are not linear | members are averaged after the wrapper; the wrapper must be split for it |
+| today's `_post` keeps the cloud's probability in the mass fluxes and the source air | the member's top weights are normalised first; changes the default also with one member |
+| whether a layer is looked at depends on earlier looks | path sums; prototype and a unit test exist |
+| the smooth maximum of the cut must lie above the hard one and have a static width | done above |
+| the closure divides by the available energy | `w_A < 2` J/kg |
+| the limit of small widths fails at exact thresholds and ties | stated under "Width 0" |
+
+Still open:
+
+* The hard decisions inside a member stay: `KPBL` and `KLCL`, a closure that refuses to fire
+  (A0, A6), and the wrapper's mask and rain routing. With them the average still jumps when a member's
+  integers change.
+* Where three or more members have almost equal weight, M = 2 gives too little convection and a steep
+  slope. None of 117 real columns shows it; a longer sample is needed.
+* The widths 0.1 K, 50 m and 1 J/kg are proposals, checked only for the number of members.
+* The cost of M members is estimated from the present shares of search and closure, not measured.
