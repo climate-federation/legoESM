@@ -177,12 +177,23 @@ def main(argv=None):
     spread = np.sqrt(np.maximum(sums[4] / sums[0] - (sums[3] / sums[0]) ** 2, 0.0))
     coverage = sums[0] / (len(stores) * lat_w.sum() * grid.n_lon)
 
-    forward(model, *first[4:]).block_until_ready()      # compiled above; warm
-    times = []
-    for _ in range(args.timing_calls):
+    # a step from the state on the device: the extra inputs, then the network
+    extra = tr.extra_inputs(run, static, grid.weights.dtype)
+
+    @eqx.filter_jit
+    def inputs(g, x):
+        state = tr.unpack_native(x.astype(g.weights.dtype))
+        return [f(g, state) for f in extra.values()]
+
+    times, times_extra = [], []
+    for _ in range(args.timing_calls + 1):              # the first one only warms up
         tic = time.perf_counter()
+        if extra:
+            jax.block_until_ready(inputs(grid, first[5]))
+        times_extra.append(time.perf_counter() - tic)
         forward(model, *first[4:]).block_until_ready()
         times.append(time.perf_counter() - tic)
+    times, times_extra = times[1:], times_extra[1:]
 
     scores = {"run": str(run_dir), "checkpoint": newest.name, "epoch": int(epoch),
               "split": args.split, "data": str(data.resolve()), "n_samples": len(stores),
@@ -199,7 +210,8 @@ def main(argv=None):
                                               "std": float(np.std(energy_err)),
                                               "max_abs": float(np.max(np.abs(energy_err)))}}),
               "seconds_per_step": {"median": float(np.median(times)), "min": float(np.min(times)),
-                                   "calls": args.timing_calls},
+                                   "calls": args.timing_calls,
+                                   "extra_inputs": float(np.median(times_extra)) if extra else 0.0},
               "precision": args.precision, "trained_in": run["precision"]}
     (out / "scores.json").write_text(json.dumps(scores, indent=1))
     np.savez(out / "per_sample.npz", start=np.array([Path(s).stem for s in stores]),

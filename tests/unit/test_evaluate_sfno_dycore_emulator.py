@@ -178,3 +178,5 @@ def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_pat
         np.testing.assert_allclose(list(s["target_spread"].values()), spread, rtol=1e-6)
         np.testing.assert_allclose(list(s["scored_area_fraction"].values()), 1.0, rtol=1e-12)
         assert "energy_proxy_error_w_m2" not in s and (out / "skill.png").stat().st_size > 0
+        t = s["seconds_per_step"]                       # the extra inputs count
+        assert t["median"] > t["extra_inputs"] and (t["extra_inputs"] > 0.0) == bool(extra)
