@@ -269,6 +269,31 @@ def test_heat_and_water_follow_the_air_over_open_sea_only(setup):
                                    rtol=1e-4)
 
 
+def test_sea_fluxes_are_new_at_every_step(setup):
+    """The fluxes of step 2 are the law's for the air after step 1, not the start's."""
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import spectral_pe_to_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.training.wb_flux_climatology import open_sea_fluxes
+    grid, ncol, base, run, _ = setup
+    f = {**base, "T_sfc": jnp.linspace(285.0, 303.0, ncol),
+         "sfc_flux_frames": _heat_frames(ncol, 0.0, 0.0), "sfc_open_sea": jnp.ones((ncol,))}
+    kw = dict(return_phys_state=True, return_rad_tendency=True)
+    after_1, first, _ = run(f, n_steps=1, **kw)
+    _, second, _ = run(f, n_steps=2, **kw)
+    sigma = create_sigma_coordinate(NLEV)
+    air = spectral_pe_to_grid(after_1, grid, sigma)
+    low = [jnp.asarray(x)[..., -1].reshape(-1) for x in (
+        air["u"], air["v"], air["T"], _raw(after_1.tracers["q_v"]),
+        sigma.pressure_at_full(air["p_s"]))]
+    want = open_sea_fluxes(
+        *low, sigma.pressure_at_half(air["p_s"])[..., -2:].reshape(-1, 2), f["T_sfc"])
+    for slot, x in zip(("surface_shflx_override_w_m2", "surface_lhflx_override_w_m2",
+                        "surface_evap_override_kg_m2_s"), want, strict=True):
+        now = np.asarray(getattr(second, slot))
+        np.testing.assert_allclose(now, np.asarray(x), rtol=1e-5)
+        assert np.abs(now / np.asarray(getattr(first, slot)) - 1.0).max() > 1e-3
+
+
 def test_open_sea_does_not_read_the_climatology_heat(setup):
     """All open sea: the frames' heat planes no longer matter, a warmer sea warms
     the air more; without any open sea the run is the climatology's."""
@@ -372,6 +397,16 @@ def test_fluxes_following_air_gradient():
     check_grads(f, air, order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)
     by_air = jax.grad(lambda T: f(air[0], air[1], T, air[3], air[4]).sum())(air[2])
     assert bool(jnp.all(jnp.isfinite(by_air))) and bool(jnp.all(by_air[:3] < 0.0))
+    # Beside the open sea: the given heat, its water at the surface temperature,
+    # which without a sea temperature is the lowest air's.
+    from legoesm.thermo import charged_latent_heat
+    sh, lh, water = fluxes_following_air(
+        jnp.zeros(5), heat, 2 * heat, jnp.asarray([290.0, 295.0, 291.0, NO_SFC_T_OVERRIDE, 271.4]),
+        *air[:4], p_half.mean(-1), p_half)
+    np.testing.assert_array_equal(np.asarray(sh), np.asarray(heat))
+    np.testing.assert_array_equal(np.asarray(lh), np.asarray(2 * heat))
+    np.testing.assert_allclose(np.asarray(water), np.asarray(2 * heat / charged_latent_heat(
+        "constant", jnp.asarray([290.0, 295.0, 291.0, 280.0, 271.4]))), rtol=1e-12)
 
 
 def test_open_sea_guards(setup):
