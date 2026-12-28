@@ -1,7 +1,7 @@
 # WB smoke deck for the MPAS (Voronoi) training core: the wiring check the
 # gradient-access gate runs on real ERA5 (icosahedral level 4 = 2562 cells,
 # ~4.0 deg nominal, 8 levels, gray radiation via --smoke).  Same ERA5 store,
-# window and loss as cubed_sphere_smoke.yaml; level and dt voted
+# window and loss as spectral_smoke.yaml; level and dt voted
 # (Claude + codex + GLM, 2026-11-06).  neural_gcm only on this core.
 #   python scripts/run/train_weatherbench_scale.py --smoke --gate-only \
 #     --config config/wb/campaign/mpas_smoke.yaml \

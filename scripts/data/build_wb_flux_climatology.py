@@ -34,7 +34,7 @@ def build_parser():
     p.add_argument("--n-tasks", type=int, default=1, dest="n_tasks")
     p.add_argument("--field", choices=("flux", "sic"), default="flux")
     p.add_argument("--training-core", default="spectral", dest="training_core",
-                   choices=("spectral", "latlon", "cubed_sphere", "mpas"),
+                   choices=("spectral", "latlon", "mpas"),
                    help="the grid the store is built on (sic only for the "
                         "grid-point cores)")
     return p

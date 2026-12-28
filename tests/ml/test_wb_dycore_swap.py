@@ -11,7 +11,6 @@ import importlib.util
 from pathlib import Path
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 import pytest
 
@@ -26,7 +25,7 @@ _spec.loader.exec_module(_mod)
 N_STEPS = 2
 # --smoke only unlocks gray radiation; the grid is set here (32x64x8 lat-lon,
 # T10 spectral as in test_scale_build_spectral_core).
-_YML = {"n_lat": 32, "n_lon": 64, "cube_n": 12, "mpas_level": 2, "nlev": 8,
+_YML = {"n_lat": 32, "n_lon": 64, "mpas_level": 2, "nlev": 8,
         "dt": 300.0,
         "radiation": "gray",
         "convection": "sbm",
@@ -49,27 +48,7 @@ def _carry(core, grid, nlev):
             u=jnp.asarray(u), T=jnp.asarray(np.tile(250.0 + 40.0 * prof, (nc, 1))),
             p_s=jnp.full((nc,), 1.0e5), phis=jnp.zeros((nc,)),
             q_v=jnp.asarray(np.tile(5e-3 * (0.1 + 0.9 * prof), (nc, 1))))
-    if core != "cubed_sphere":
-        return _synthetic_carry(grid, nlev)
-
-    from legoesm.core.field import Field
-    from legoesm.core.state import HydrostaticState
-    from legoesm.driver.compiled_segments import pack_carry
-
-    lat = np.asarray(grid.grid_lat)                 # (6, n, n)
-    s3, prof = lat.shape + (nlev,), np.linspace(0.0, 1.0, nlev)
-    u = jnp.asarray(20.0 * np.cos(lat)[..., None] * (0.4 + 0.6 * prof))
-    T = jnp.asarray(np.broadcast_to(250.0 + 40.0 * prof, s3).copy())
-    q = jnp.asarray(np.broadcast_to(5e-3 * (0.1 + 0.9 * prof), s3).copy())
-    z3, z2 = jnp.zeros(s3), jnp.zeros(lat.shape)
-    state = HydrostaticState(
-        u=Field(u, name="u"), v=Field(z3, name="v"), T=Field(T, name="T"),
-        p_s=Field(jnp.full(lat.shape, 1.0e5), name="p_s"),
-        phis=Field(z2, name="phis"))
-    return pack_carry(state, q_v=q, q_c=z3, q_r=z3, held_dT_rad=z3,
-                      held_sw_net_sfc=z2, held_lw_net_sfc=z2,
-                      held_sw_up_toa=z2, held_lw_up_toa=z2,
-                      held_sw_down_toa=z2, step_index=0)
+    return _synthetic_carry(grid, nlev)
 
 
 def _forcing(core, cfg, yml, grid, k):
@@ -102,7 +81,7 @@ def _forcing(core, cfg, yml, grid, k):
 
 
 @pytest.mark.parametrize("core,loss", [
-    ("latlon", {}), ("spectral", {}), ("cubed_sphere", {}), ("mpas", {}),
+    ("latlon", {}), ("spectral", {}), ("mpas", {}),
     # lat-lon writes the network's OLR into the carry the flux loss reads, so
     # a scored OLR keeps that output row, and the gate proves it is live.
     ("latlon", {"w_flux_olr": 1.0}),
@@ -152,28 +131,6 @@ def test_wb_training_step_passes_the_gradient_gate(core, loss):
                                [arr, opt.init(arr)], opt, make_lr_schedule(tc),
                                optimizer_name="adamw")
     assert rep["k"] >= 1
-
-
-@pytest.mark.parametrize("mode,loss,match", [
-    ("neural_gcm", {"spectral_weight": 0.5}, "needs a Gaussian grid"),
-])
-def test_cube_core_refuses_what_it_cannot_build(mode, loss, match):
-    from legoesm.training.scale_build import build_mode_components
-
-    cfg = _mod.build_scale_config_from_args(
-        ["--mode", mode, "--smoke", "--training-core", "cubed_sphere"])
-    with pytest.raises(ValueError, match=match):
-        build_mode_components(cfg, {**_YML, "loss": loss})
-
-
-@pytest.mark.parametrize("bad", [None, 0, -4, 12.0, True, "24"])
-def test_cube_n_is_required_and_a_positive_int(bad):
-    from legoesm.training.scale_build import wb_cube_n
-
-    yml = {} if bad is None else {"cube_n": bad}
-    with pytest.raises(ValueError, match="cube_n"):
-        wb_cube_n(yml)
-    assert wb_cube_n({"cube_n": 24}) == 24
 
 
 @pytest.mark.parametrize("mode,loss,extra,match", [

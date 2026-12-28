@@ -112,8 +112,6 @@ def toa_incoming_sw(lat, lon, day_of_year, seconds_of_day, s_0=constants.S_0):
 # their ``LearnedPositionalFeatures``, then trained).
 N_COLUMN_STATIC_FEATURES = 4
 N_COLUMN_POS_EMBED = 8
-# Main's SFNO physics arm keeps its optional land-fraction input plane.
-N_SFNO_LAND_FRAC_CHANNELS = 1
 # Prescribed ERA5 surface fluxes as extra inputs: stress x/y, sensible, latent,
 # upwelling SW, upwelling LW — the order of ``SFC_FLUX_FORCING_KEYS``.
 N_SFC_FLUX_INPUT_CHANNELS = 6
@@ -312,8 +310,7 @@ class NeuralPhysics(eqx.Module):
     n_flux: int = eqx.field(static=True)
     # The output groups the network CREATES (``COLUMN_OUTPUT_GROUPS`` names,
     # layout order); every other group is emitted as exact zeros in the full
-    # ``nlev * 6 + 6`` WB layout (see __call__). None keeps main's
-    # four-tendency output layout and solar/moisture conventions.
+    # ``nlev * 6 + 6`` layout (see __call__).  ``None`` = every group.
     kept_outputs: tuple | None = eqx.field(static=True)
     # Learned per-grid-point embedding table, (n_columns, n_embed); None
     # unless ``spatial_embedding``.
@@ -368,7 +365,7 @@ class NeuralPhysics(eqx.Module):
         # with ``kept_outputs`` only those groups.  The final layer is
         # zero-initialised, so the surviving rows start exactly as the full
         # network's do and the dropped outputs were 0.
-        self.n_output = (nlev * 4 + 6 if kept_outputs is None else
+        self.n_output = (nlev * 6 + 6 if kept_outputs is None else
                          int(np.sum([column_output_index(g, nlev).size
                                      for g in kept_outputs])))
         self.residual_scale = residual_scale
@@ -437,7 +434,7 @@ class NeuralPhysics(eqx.Module):
                             self.residual_scale * cap * jnp.tanh(raw / cap),
                             raw * self.flux_output_scale)
             return jnp.zeros((self.nlev * 6 + 6,), raw.dtype).at[idx].set(val)
-        n_rate = self.nlev * 4 + 1  # main layout; WB sets kept_outputs explicitly
+        n_rate = self.nlev * 6 + 1  # tendencies + precip
         rate = self.residual_scale * cap * jnp.tanh(raw[:n_rate] / cap)
         return jnp.concatenate([rate, raw[n_rate:] * self.flux_output_scale])
 
@@ -515,14 +512,12 @@ def _unpack_column_output(
     # Moisture heads at moisture magnitudes, the spectral adapter's factor
     # (user 2026-11-06): at the temperature scale one optimizer step put
     # 0.49 kg/kg of cloud water into a 6 h grid-point rollout.
-    wb_outputs = y.shape[-1] == 6 * nlev + 6
-    moisture_scale = _Q_HEAD_TENDENCY_FACTOR if wb_outputs else 1.0
-    dq_v_dt = y[nlev:2 * nlev] * moisture_scale
-    dq_c_dt = y[2 * nlev:3 * nlev] * moisture_scale
-    dq_r_dt = y[3 * nlev:4 * nlev] * moisture_scale
-    du_dt = y[4 * nlev:5 * nlev] * _WIND_HEAD_TENDENCY_FACTOR if wb_outputs else None
-    dv_dt = y[5 * nlev:6 * nlev] * _WIND_HEAD_TENDENCY_FACTOR if wb_outputs else None
-    sfc = y[(6 if wb_outputs else 4) * nlev:]
+    dq_v_dt = y[nlev:2 * nlev] * _Q_HEAD_TENDENCY_FACTOR
+    dq_c_dt = y[2 * nlev:3 * nlev] * _Q_HEAD_TENDENCY_FACTOR
+    dq_r_dt = y[3 * nlev:4 * nlev] * _Q_HEAD_TENDENCY_FACTOR
+    du_dt = y[4 * nlev:5 * nlev] * _WIND_HEAD_TENDENCY_FACTOR
+    dv_dt = y[5 * nlev:6 * nlev] * _WIND_HEAD_TENDENCY_FACTOR
+    sfc = y[6 * nlev:]
     return PhysicsOutput(
         **build_physics_output_kwargs(
             dT_dt=dT_dt,
@@ -739,16 +734,9 @@ def make_neural_step_unified(
 
         # TOA incoming SW per column (seasonal + diurnal cycle + Earth-Sun
         # distance), the classical lane's computation.
-        if getattr(neural_physics, "kept_outputs", None) is not None:
-            solar_flat = toa_incoming_sw(
-                adapter.flatten_2d(lat), adapter.flatten_2d(lon),
-                day_of_year, seconds_of_day, s_0)
-        else:
-            from legoesm.core.solar import cos_zenith_angle
-            mu0 = cos_zenith_angle(
-                adapter.flatten_2d(lat), adapter.flatten_2d(lon),
-                day_of_year, seconds_of_day / 3600.0)
-            solar_flat = s_0 * jnp.maximum(mu0, 0.0)
+        solar_flat = toa_incoming_sw(
+            adapter.flatten_2d(lat), adapter.flatten_2d(lon),
+            day_of_year, seconds_of_day, s_0)
 
         # Shared column preprocessing + forward (see neural_column_forward):
         # SST->t_sfc proxy select, sea-ice sanitize, feature pack, vmap net.
@@ -1030,18 +1018,10 @@ def make_column_physics_fn(
         # constant insolation, NaN SST (-> lowest-air proxy in
         # neural_column_forward), zero sea-ice.
         if forcing is not None:
-            if getattr(neural_physics, "kept_outputs", None) is not None:
-                solar_col = toa_incoming_sw(
-                    jnp.broadcast_to(grid_.lat[:, None], (n_lat, n_lon)).reshape(-1),
-                    jnp.broadcast_to(grid_.lon[None, :], (n_lat, n_lon)).reshape(-1),
-                    forcing["day_of_year"], forcing["seconds_of_day"])
-            else:
-                from legoesm.core.solar import cos_zenith_angle
-                mu0 = cos_zenith_angle(
-                    jnp.broadcast_to(grid_.lat[:, None], (n_lat, n_lon)).reshape(-1),
-                    jnp.broadcast_to(grid_.lon[None, :], (n_lat, n_lon)).reshape(-1),
-                    forcing["day_of_year"], forcing["seconds_of_day"] / 3600.0)
-                solar_col = constants.S_0 * jnp.maximum(mu0, 0.0)
+            solar_col = toa_incoming_sw(
+                jnp.broadcast_to(grid_.lat[:, None], (n_lat, n_lon)).reshape(-1),
+                jnp.broadcast_to(grid_.lon[None, :], (n_lat, n_lon)).reshape(-1),
+                forcing["day_of_year"], forcing["seconds_of_day"])
             sst_col = forcing["T_sfc"]
             sic_col = forcing["sic"]
         else:
@@ -1122,16 +1102,15 @@ def make_column_physics_fn(
                     momentum_physics_fn(state, grid_, sigma_coord))
             vor_t = _mom.vor_hat.data
             div_t = _mom.div_hat.data
-        if y.shape[-1] == 6 * nlev + 6:
-            # Network wind head (outputs 4*nlev:6*nlev), ADDED to the drag.
-            du_dt = (y[:, 4 * nlev:5 * nlev] * _WIND_HEAD_TENDENCY_FACTOR
-                     ).reshape(n_lat, n_lon, nlev)
-            dv_dt = (y[:, 5 * nlev:6 * nlev] * _WIND_HEAD_TENDENCY_FACTOR
-                     ).reshape(n_lat, n_lon, nlev)
-            dvor_nn, ddiv_nn = vordiv_from_uv_exact_3d(
-                grid_, du_dt.astype(jnp.float64), dv_dt.astype(jnp.float64))
-            vor_t = vor_t + dvor_nn.astype(vor_t.dtype)
-            div_t = div_t + ddiv_nn.astype(div_t.dtype)
+        # Network wind head (outputs 4*nlev:6*nlev), ADDED to the drag.
+        du_dt = (y[:, 4 * nlev:5 * nlev] * _WIND_HEAD_TENDENCY_FACTOR
+                 ).reshape(n_lat, n_lon, nlev)
+        dv_dt = (y[:, 5 * nlev:6 * nlev] * _WIND_HEAD_TENDENCY_FACTOR
+                 ).reshape(n_lat, n_lon, nlev)
+        dvor_nn, ddiv_nn = vordiv_from_uv_exact_3d(
+            grid_, du_dt.astype(jnp.float64), dv_dt.astype(jnp.float64))
+        vor_t = vor_t + dvor_nn.astype(vor_t.dtype)
+        div_t = div_t + ddiv_nn.astype(div_t.dtype)
         # lnps stays ZERO regardless of the source — see the factory docstring
         # (a momentum source has no surface-pressure tendency, and injecting a
         # mean dlnps/dt here would break dry-mass conservation).

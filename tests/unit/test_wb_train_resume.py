@@ -876,7 +876,7 @@ def test_a_cloud_table_swap_refuses_the_resume(tmp_path, monkeypatch):
 
     # Runs that load no RRTMGP tables carry no identity (nothing to refuse):
     # neural_gcm replaces the physics on every core.
-    for core in ("spectral", "latlon", "cubed_sphere", "mpas"):
+    for core in ("spectral", "latlon", "mpas"):
         assert "cloud_tables_sha256" not in _run_fingerprint(
             _cfg_ns(mode="neural_gcm", training_core=core), yml,
             500, 12, 240, 1), core

@@ -573,16 +573,6 @@ def _validated_wb_radiation(cfg, yml) -> str:
     )
 
 
-def wb_cube_n(yml) -> int:
-    """The deck's ``cube_n`` (cells per face edge) for the cubed-sphere core;
-    required, an int > 0."""
-    n = yml.get("cube_n")
-    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
-        raise ValueError("training_core 'cubed_sphere' needs the deck key "
-                         f"cube_n (cells per face edge, int > 0); got {n!r}")
-    return n
-
-
 def wb_mpas_level(yml) -> int:
     """The deck's ``mpas_level`` (icosahedral subdivision level of the MPAS
     Voronoi mesh, nCells = 10*4**L + 2) for the MPAS core; required, an
@@ -596,14 +586,11 @@ def wb_mpas_level(yml) -> int:
 
 def _gridpoint_argv(cfg, yml):
     """run_amip grid flags for the grid-point training cores: lat-lon C-grid
-    (``n_lat``) or cubed-sphere CD-grid (``cube_n`` cells per face edge)."""
+    (``n_lat``) or the MPAS mesh (``mpas_level``)."""
     core = getattr(cfg, "training_core", "latlon")
     if core == "latlon":
         return ["--grid-type", "latlon", "--discretization", "latlon_cgrid",
                 "--resolution", str(int(yml["n_lat"]))]
-    if core == "cubed_sphere":
-        return ["--grid-type", "cubed_sphere", "--discretization", "cdgrid",
-                "--resolution", str(wb_cube_n(yml))]
     if core == "mpas":
         return ["--grid-type", "mpas", "--discretization", "mpas",
                 "--resolution", str(wb_mpas_level(yml))]
@@ -611,11 +598,11 @@ def _gridpoint_argv(cfg, yml):
 
 
 def build_latlon_config(cfg, yml):
-    """ExperimentConfig for a grid-point PE run (lat-lon C-grid or cubed-sphere
-    CD-grid, per ``cfg.training_core``), via run_amip's parser."""
+    """ExperimentConfig for a grid-point PE run (lat-lon C-grid or MPAS, per
+    ``cfg.training_core``), via run_amip's parser."""
     # Convection (user decisions 2026-11-06): MPAS runs Zhang-McFarlane, so a
     # deck naming none resolves to it, logged and written back into the deck
-    # (the run's resolved config).  The lat-lon / cubed-sphere PhysicsPipeline
+    # (the run's resolved config).  The lat-lon PhysicsPipeline
     # lane refuses ZM (it discards ZM's momentum transport) and the scheme
     # shapes the carry in every mode, so a deck there must name one.
     if getattr(cfg, "training_core", "latlon") == "mpas":
@@ -623,7 +610,7 @@ def build_latlon_config(cfg, yml):
         resolve_convection(yml, "convection")
     elif not str(yml.get("convection") or "").strip():
         raise ValueError(
-            "the grid-point (lat-lon / cubed-sphere) lane needs a named "
+            "the grid-point (lat-lon) lane needs a named "
             "convection scheme (top-level 'convection'); there is no default "
             "here: zhang_mcfarlane, the default elsewhere, is refused on this "
             "lane.")
@@ -705,7 +692,7 @@ def resolve_training_ice_skin(config):
 # whole campaign (v2 trained at 3e-4 while its deck said 1.5e-3), and a typo
 # like ``learning_rate`` would silently reintroduce exactly that.
 _WB_CONSUMED_TOP_KEYS = frozenset({
-    "classical", "convection", "n_val_windows", "cube_n", "dt",
+    "classical", "convection", "n_val_windows", "dt",
     "mpas_level", "ema_decay", "era5_cadence_hours",
     "cache_dir", "era5_cloud_condensate", "era5_cloud_zarr", "era5_flux_zarr",
     "era5_flux_climatology", "era5_soil_moisture", "era5_surface_fluxes",
@@ -1379,8 +1366,7 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
         # registry's vocabulary is AIMIP's. The WB-suite adapter retires the
         # aliases; until then map them here rather than teach the registry two
         # spellings.
-        from legoesm.atmosphere.physics.neural_physics import COLUMN_OUTPUT_GROUPS
-        _cn = {"kept_outputs": COLUMN_OUTPUT_GROUPS}
+        _cn = {}
         if "nn_hidden" in ov:
             _cn["nn_hidden_dim"] = int(ov["nn_hidden"])
         if "nn_layers" in ov:
@@ -2029,17 +2015,12 @@ def build_mode_components(cfg, yml, column_mesh=None):
                          f"training core; this run uses {core!r}.")
     if core == "mpas":
         return _build_mode_components_mpas(cfg, yml)
-    if core not in ("latlon", "cubed_sphere"):
+    if core != "latlon":
         raise ValueError(
             f"unknown training_core {core!r}; choose 'latlon' (explicit "
-            f"C-grid production core), 'cubed_sphere' (CD-grid), 'mpas' "
+            f"C-grid production core), 'mpas' "
             f"(Voronoi) or 'spectral' (Gaussian semi-implicit training core, "
             f"#817)")
-    if core == "cubed_sphere":
-        if float((yml.get("loss") or {}).get("spectral_weight", 0.0)) > 0.0:
-            raise ValueError("loss.spectral_weight > 0 needs a Gaussian grid "
-                             "(spherical-harmonic analysis); not on "
-                             "'cubed_sphere'.")
     config = build_latlon_config(cfg, yml)
     driver = ModelDriver(config)
     driver.setup()
@@ -2093,8 +2074,7 @@ def build_mode_components(cfg, yml, column_mesh=None):
         # key, era5_surface_fluxes is deck-global (the same key the loader
         # reads); the pos-embed table needs the column count.
         spatial_embedding = bool(ov.get("spatial_embedding", False))
-        from legoesm.atmosphere.physics.neural_physics import COLUMN_OUTPUT_GROUPS
-        kept = COLUMN_OUTPUT_GROUPS
+        kept = None
         if wb_prune_unused_weights(ov):
             from legoesm.atmosphere.physics.neural_physics import (
                 COLUMN_OUTPUT_GROUPS)
@@ -2169,7 +2149,7 @@ def _build_mode_components_mpas(cfg, yml):
     loss_config = make_loss_config(cfg, yml)
     ov = yml.get("neural_gcm", {})
     spatial_embedding = bool(ov.get("spatial_embedding", False))
-    kept = COLUMN_OUTPUT_GROUPS
+    kept = None
     if wb_prune_unused_weights(ov):
         # Derived from the exported MPAS state: its edge-normal u carries both
         # horizontal components; its tracers are the other prognostics.
@@ -3045,7 +3025,6 @@ def load_era5_samples(cfg, yml, grid, sigma, *,
     import jax.numpy as jnp
 
     from legoesm.training.era5_to_state import (
-        era5_to_cubedsphere_carry,
         era5_to_latlon_carry,
         era5_to_mpas_carry,
         open_era5_zarr,
@@ -3094,8 +3073,7 @@ def load_era5_samples(cfg, yml, grid, sigma, *,
     # The core's own ERA5 converter (same kwargs on both grid-point cores;
     # the MPAS converter builds no condensate / ice skin / convection carry).
     _core = getattr(cfg, "training_core", "latlon")
-    _to_carry = (era5_to_cubedsphere_carry if _core == "cubed_sphere"
-                 else era5_to_latlon_carry)
+    _to_carry = era5_to_latlon_carry
     if _core == "mpas":
         def _to_carry(s, grid, sigma, *, target_phis, **_unused):
             return era5_to_mpas_carry(s, grid, sigma, target_phis=target_phis)

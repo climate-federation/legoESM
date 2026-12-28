@@ -27,7 +27,7 @@ VALID_MODES = ("physics", "neural_gcm", "sfno_full")
 _DEFAULT_LR = 3.0e-4
 _DEFAULT_OPTIMIZER = "adamw"
 _DEFAULT_N_EPOCHS = 40
-VALID_TRAINING_CORES = ("latlon", "spectral", "cubed_sphere", "mpas")
+VALID_TRAINING_CORES = ("latlon", "spectral", "mpas")
 
 
 class ScaleConfig(NamedTuple):
@@ -808,9 +808,8 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
                    default="latlon", dest="training_core",
                    help="latlon = explicit C-grid production core; spectral = "
                         "Gaussian semi-implicit training core (#817 blocker 1: "
-                        "bounded adjoint, no pole-cell dt clamp); cubed_sphere = "
-                        "CD-grid cube (deck key cube_n); mpas = Voronoi mesh "
-                        "(deck key mpas_level, neural_gcm only).")
+                        "bounded adjoint, no pole-cell dt clamp); mpas = Voronoi "
+                        "mesh (deck key mpas_level, neural_gcm only).")
     # None = YAML ``n_epochs``, else the historical 40 (same contract as --lr).
     p.add_argument("--epochs", type=int, default=None, dest="n_epochs")
     p.add_argument("--n-days", type=int, default=None, dest="n_days",
@@ -912,11 +911,8 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
 
 
 def _yaml_resolution_deg(cfg, yml) -> float:
-    """Nominal grid spacing [deg] of the deck: 180/n_lat, 90/cube_n on the
-    cubed sphere (a face spans 90 degrees), sqrt(4 pi / nCells) on MPAS."""
-    if getattr(cfg, "training_core", "latlon") == "cubed_sphere":
-        from legoesm.training.scale_build import wb_cube_n
-        return 90.0 / float(wb_cube_n(yml))
+    """Nominal grid spacing [deg] of the deck: 180/n_lat,
+    sqrt(4 pi / nCells) on MPAS."""
     if getattr(cfg, "training_core", "latlon") == "mpas":
         # nominal: sqrt(mean cell area) on the unit sphere, nCells =
         # 10*4**L + 2 (not the minimum edge spacing; voted 3-0)
@@ -944,7 +940,7 @@ def _check_resolution_matches_yaml(cfg: ScaleConfig, yml: dict) -> float:
         raise SystemExit(
             f"--resolution {cfg.resolution_deg:g} deg does not match the YAML "
             f"grid ({derived:.3g} deg). The grid comes from the YAML; edit "
-            f"n_lat/n_lon or cube_n (and nlev) there "
+            f"n_lat/n_lon (and nlev) there "
             f"instead of passing --resolution.")
     return cfg.resolution_deg
 
@@ -1358,8 +1354,7 @@ def _main(argv=None):
              cfg.lr, cfg.optimizer, cfg.n_epochs, weight_decay, grad_clip_norm)
     # Resolution comes FROM the YAML grid; an explicit mismatched --resolution
     # is a hard error, not a silent no-op (#817 papercut). Under --smoke the
-    # lat-lon grid is forced to 32x64 (the cube keeps the deck's cube_n), so
-    # the derived value is used verbatim.
+    # lat-lon grid is forced to 32x64, so the derived value is used verbatim.
     res_deg = (_yaml_resolution_deg(cfg, yml) if cfg.smoke
                else _check_resolution_matches_yaml(cfg, yml))
     log.info("WB scale train: mode=%s core=%s res=%.2fdeg ranks=%d",
@@ -1923,7 +1918,7 @@ def _main(argv=None):
     # reads classical.convection in physics mode only.
     _resolved_schemes = {"convection": (
         yml.get("convection")
-        if cfg.training_core in ("latlon", "cubed_sphere", "mpas")
+        if cfg.training_core in ("latlon", "mpas")
         else (yml.get("classical") or {}).get("convection")
         if cfg.mode == "physics" else None)}
     opt_state = optimizer.init(arr)

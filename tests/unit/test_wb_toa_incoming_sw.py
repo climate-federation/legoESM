@@ -75,7 +75,6 @@ def test_spectral_column_network_reads_it(monkeypatch):
 
     monkeypatch.setattr(nph, "neural_column_forward", _capture)
     net = nph.build_column_physics(3, hidden_dim=8, n_layers=2,
-                                   kept_outputs=nph.COLUMN_OUTPUT_GROUPS,
                                    key=jax.random.PRNGKey(0))
     with pytest.raises(_Stop):
         nph.make_column_physics_fn(net, grid)(state, grid, sigma, forcing)

@@ -36,7 +36,6 @@ RAW_V = np.array([-0.3, -0.6, 0.9])
 
 def _net():
     return nph.build_column_physics(NLEV, hidden_dim=8, n_layers=2,
-                                    kept_outputs=nph.COLUMN_OUTPUT_GROUPS,
                                     key=jax.random.PRNGKey(0))
 
 

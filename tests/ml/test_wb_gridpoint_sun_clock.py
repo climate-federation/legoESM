@@ -51,7 +51,6 @@ def seen(monkeypatch):
 
 
 @pytest.mark.parametrize("core,mode", [("latlon", "neural_gcm"),
-                                       ("cubed_sphere", "neural_gcm"),
                                        ("latlon", "physics")])
 def test_sun_is_the_samples_own(core, mode, seen):
     from legoesm.training.scale_build import (
@@ -227,7 +226,7 @@ def test_aimip_latlon_variants_pass_the_sample_clock(variant, monkeypatch,
         turbulence="none", clouds="none", gravity_wave_drag="none",
         radiation="gray")
     from legoesm.driver.config import DycoreConfig
-    config = SimpleNamespace(convection="none", radiation="gray",
+    config = SimpleNamespace(convection="none", radiation="gray", microphysics="none",
                              turbulence="none", dycore=DycoreConfig())
     ra.train_variant(variant, None, None, None, pipeline, config, [], [], [],
                      ([], [], []), None, args, tmp_path)
