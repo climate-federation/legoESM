@@ -516,8 +516,9 @@ def ice_stress_force(
     ``S`` [N/m, tension positive] is per ice area, like the strength it comes from
     (``P* h`` with the thickness of the ice itself).  Two neighbours pull on each
     other with ``A S``, one value for both, so the ice as a whole gains no momentum:
-    ``sum(area A r x F)`` over the ice plus the same sum over the cells without ice
-    is the net torque of ``stress_divergence`` alone, zero on the cube (#3223).
+    ``sum(area A r x F)`` over the ice plus ``sum(area r x F)`` over the cells
+    without ice is the net torque of ``stress_divergence`` alone, zero on the cube
+    (#3223).
 
     Cells without ice (``A`` at or below ``_ICE_PRESENCE_THRESHOLD``) carry no
     stress.  There the function returns ``div(A S)`` [N/m^2 of the cell]: the pull
@@ -3350,9 +3351,9 @@ def mevp_solver(
         σ^(p+1) = (1 − 1/α) σ^p + (1/α) σ_VP(ε(u^p))
 
         (β + 1) m u^(p+1) + Δt · m f k × u^(p+1)
-            = β m u^p + m u^n + Δt · (∇·σ^(p+1) + τ_a + τ_o)
+            = β m u^p + m u^n + Δt · (∇·(A σ^(p+1)) / A + τ_a + τ_o)
 
-    where the air- and ocean-stress are evaluated at the current
+    per ice-covered area (``A`` = concentration, ``ice_stress_force``), where the air- and ocean-stress are evaluated at the current
     pseudo-time velocity ``u^p`` (Picard iteration) and the Coriolis
     term is treated implicitly on ``u^(p+1)``.  At convergence
     (``u^(p+1) ≈ u^p``) the discrete momentum balance with implicit VP
