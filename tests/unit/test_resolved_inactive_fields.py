@@ -44,18 +44,22 @@ def _cfg(warm_rain="kk2000", gwd="mcfarlane"):
         gravity_wave_drag=GravityWaveDragConfig(scheme=gwd))
 
 
+def _named(cfg, subgrid_orography):
+    """The frozen names this file is about; the Morrison rules on resolved
+    options are pinned in test_aimip_lane_inactive_fields.py."""
+    return (resolved_inactive_fields(cfg, subgrid_orography=subgrid_orography)
+            & (_MICRO | _KK | _SMAG | {_HTOPO}))
+
+
 def test_sets_follow_the_resolved_options():
-    assert resolved_inactive_fields(_cfg(), subgrid_orography=True) == (
+    assert _named(_cfg(), True) == (
         _MICRO | {_HTOPO} | _SMAG)
-    assert resolved_inactive_fields(_cfg(), subgrid_orography=False) == _MICRO | _SMAG
-    assert resolved_inactive_fields(
-        _cfg("kk2000_cam6"), subgrid_orography=False) == _MICRO | _SMAG
+    assert _named(_cfg(), False) == _MICRO | _SMAG
+    assert _named(_cfg("kk2000_cam6"), False) == _MICRO | _SMAG
     # "seifert_beheng" runs SB2001 as gSAM does since the 2026-10-20 oracle
     # port: k_au/k_ac/x_star are read by no law.
-    assert resolved_inactive_fields(
-        _cfg("seifert_beheng"), subgrid_orography=False) == _MICRO | _KK | _SMAG
-    assert resolved_inactive_fields(
-        _cfg("seifert_beheng_sb2001"), subgrid_orography=False) == _MICRO | _KK | _SMAG
+    assert _named(_cfg("seifert_beheng"), False) == _MICRO | _KK | _SMAG
+    assert _named(_cfg("seifert_beheng_sb2001"), False) == _MICRO | _KK | _SMAG
     assert _HTOPO not in resolved_inactive_fields(
         _cfg(gwd="lindzen"), subgrid_orography=True)
     assert _HTOPO in resolved_inactive_fields(

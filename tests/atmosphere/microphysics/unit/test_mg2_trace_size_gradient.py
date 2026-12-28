@@ -312,7 +312,7 @@ def _ice_number_after(q0, n0):
 def _without_the_limits_hold(monkeypatch):
     """Of morrison.py's own holds only the one in the ice limits depends on the humidity
     here (no rain, no snow); the hold in the ice fall speed lives in _warm_rain."""
-    monkeypatch.setattr(M, "mg2_absent_gradient_gate", lambda x, mass: x)
+    monkeypatch.setattr(M, "mg2_absent_gradient_gate", lambda x, *_: x)
 
 
 @pytest.fixture(scope="module")

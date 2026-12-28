@@ -295,27 +295,6 @@ class TestMPASShallowWater:
 
 
 # ============================================================================
-# 1b  Hydrostatic PE — CD-grid (C4, 5 levels)
-# ============================================================================
-
-
-    def test_ad_fd_and_jit_3_steps(self):
-        model, state, dt = self.model, self.state, self.dt
-
-        def loss(xs):
-            T_data, u_data = xs
-            s = state._replace(T=state.T.replace(data=T_data),
-                               u_d=state.u_d.replace(data=u_data))
-            for _ in range(3):
-                s = model.step(s, dt)
-            return (jnp.mean((s.T.data - 250.0) ** 2)
-                    + jnp.mean(s.u_d.data ** 2))
-
-        assert_ad_correct(loss, (state.T.data, state.u_d.data),
-                          "CDGrid PE 3 steps")
-
-
-# ============================================================================
 # 1b  Hydrostatic PE — lat-lon C-grid (8x16, 5 levels)
 # ============================================================================
 

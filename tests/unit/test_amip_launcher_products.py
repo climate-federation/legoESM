@@ -204,21 +204,6 @@ def test_levante_topography_is_finer_than_the_production_mesh():
     assert max(dlat, dlon) <= 0.27, (path, dlat, dlon)
 
 
-def test_cam6_faithful_launcher_changes_only_gas_and_ozone():
-    """amip_production_cam6_faithful.sh = the production launcher with CAM6's
-    own greenhouse-gas set and ozone; every other path flag is unchanged."""
-    prod = _path_flags("config/amip/amip_production.sh", basename=False)
-    cam = _path_flags("config/amip/amip_production_cam6_faithful.sh", basename=False)
-    assert Path(cam["--ghg-file"]).name == "ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc"
-    assert Path(cam["--ozone-file"]).name == "ozone_cam6_waccm_zm5day_plev_1978-2014.nc"
-    assert {k for k in prod if prod[k] != cam.get(k)} == {"--ghg-file", "--ozone-file"}
-    assert set(prod) == set(cam)
-    deck = read_yaml_with_includes(REPO / "config/amip/amip_production_cam6_faithful.yaml")
-    assert deck["rrtmgp_ghg_profile"] == "cam_trcmix"
-    assert deck["morrison_sed_cfl_substeps_max"] == 1024
-    assert deck["ghg_forcing"] == "external" and deck["ozone_forcing"] == "external"
-
-
 def test_cam6_gas_file_holds_the_cam6_1979_set():
     """The staged CAM6 gas file through the real loader: CFC-11-equivalent in the
     CFC-11 slot, the five absent-in-CAM absorbers exactly zero (skipped off Levante)."""

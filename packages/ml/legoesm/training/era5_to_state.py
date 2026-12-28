@@ -1316,12 +1316,13 @@ def prognostic_carry_seeds(
     # ``microphysics_config`` (the run's scheme config) decides the tenth
     # slot exactly as the driver's registry does (``moisture_registry_for``):
     # Morrison's CAM6 MG2 mode carries the snow number N_s.  Zero like the
-    # snow mass beside it (ERA5 has neither): no snow, no flakes.
+    # snow mass beside it (ERA5 has neither): no snow, no flakes.  Another
+    # scheme's tenth slot is an option tracer (``option_moisture``), not N_s.
     _need = required_microphysics_tracer_slots(microphysics, microphysics_config)
     if _need > 3:
         for _name in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
             seeds[_name] = jnp.zeros(shape_3d)
-        if _need > 9:
+        if _need > 9 and microphysics == "morrison":
             seeds["N_s"] = jnp.zeros(shape_3d)
 
     # Stateful turbulence: seed the prognostic energy carry (tke or qke).
