@@ -3353,7 +3353,8 @@ def mevp_solver(
         (β + 1) m u^(p+1) + Δt · m f k × u^(p+1)
             = β m u^p + m u^n + Δt · (∇·(A σ^(p+1)) / A + τ_a + τ_o)
 
-    per ice-covered area (``A`` = concentration, ``ice_stress_force``), where the air- and ocean-stress are evaluated at the current
+    per ice-covered area (``A`` is the concentration, see ``ice_stress_force``),
+    where the air- and ocean-stress are evaluated at the current
     pseudo-time velocity ``u^p`` (Picard iteration) and the Coriolis
     term is treated implicitly on ``u^(p+1)``.  At convergence
     (``u^(p+1) ≈ u^p``) the discrete momentum balance with implicit VP
