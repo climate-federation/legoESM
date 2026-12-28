@@ -47,7 +47,7 @@ __param_spec__ = {
             "k_ext": {"units": "1", "bounds": (0.165, 1.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
             "lab_lifespan": {"units": "1", "bounds": (1.05, 4.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990; lo>1 required (log(L-1) phenology undefined at L<=1)", "shape": None},
             "leaf_capacity_scale": {"units": "1", "bounds": (0.3, 3.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "range around the table value; spread within plant types: Kattge et al. 2009 (Glob. Change Biol. 15, 976)", "shape": None},
-            "stomatal_slope_scale": {"units": "1", "bounds": (0.4, 2.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "range around the table value; spread between and within plant types: Miner et al. 2017 (Plant Cell Environ. 40, 1214)", "shape": None},
+            "stomatal_slope_scale": {"units": "1", "bounds": (0.5, 2.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "factor around the table value; C3 plant types lie between 0.6 and 1.5 times their mean: De Kauwe et al. 2015 (Geosci. Model Dev. 8, 431), Table 1", "shape": None},
             "leaf_fall_period": {"units": "1", "bounds": (16.5, 150.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
             "leaf_lifespan": {"units": "1", "bounds": (1.05, 4.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990; lo>1 required (log(L-1) phenology undefined at L<=1)", "shape": None},
             "moist_modifier_max": {"units": "1", "bounds": (0.99, 9.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
@@ -198,7 +198,7 @@ class CarbonConfig(NamedTuple):
 
     # --- Leaf traits of the two-leaf canopy, on top of its table values per plant type ---
     # Here and not in the canopy's own set-up, because they are fitted per place together
-    # with the traits below (:func:`legoesm.land.multilayer_land.scale_leaf_traits`).
+    # with the traits below (``surface_scheme.two_leaf_canopy.scale_leaf_traits``).
     leaf_capacity_scale: float = 1.0     # Factor on Vcmax25 of C3 and C4 leaves [-]
     stomatal_slope_scale: float = 1.0    # Factor on the stomatal slope of C3 and C4 leaves [-]
 
