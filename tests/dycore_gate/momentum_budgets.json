@@ -666,7 +666,7 @@
   },
   "nh_mpas.fp64.flow": {
    "deck": {
-    "variant": "ico4L20 cfg=10bb1261e5",
+    "variant": "ico4L20 cfg=32cb4d4043",
     "mass0": 5.279660541984701e+18,
     "energy0": [
      1.409922685608915e+24
@@ -700,7 +700,7 @@
   },
   "nh_mpas.fp32.flow": {
    "deck": {
-    "variant": "ico4L20 cfg=a23d9d5300",
+    "variant": "ico4L20 cfg=cc13ad59c0",
     "mass0": 5.279660513850096e+18,
     "energy0": [
      1.4099226929939088e+24

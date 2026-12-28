@@ -659,11 +659,11 @@ def mpas_acoustic_substeps(
     mass flux ``sum dt_s J_edge rho_edge u`` [kg/m^2] (nEdges, nlev), the
     flux tracers must ride (:func:`mpas_conservative_tracer_stage`).
     ``return_energy_fluxes=True`` returns ``(state, mass_flux, (theta_flux,
-    up_mass, up_theta, theta_work, up_work, exner'))`` for
+    up_mass, up_theta, theta_work, up_theta_work, mass_work, up_mass_work))`` for
     :func:`mpas_stage_energy_outflow`: the time-integrated horizontal theta flux,
     the upward air and theta fluxes [kg/m^2, K kg/m^2] on interfaces, the sums of
-    each substep's two theta fluxes times the Exner perturbation on their face
-    (what sound waves carry), and the mean Exner perturbation.
+    each substep's theta and air fluxes times the Exner perturbation on their
+    face (what sound waves carry).
     """
     if terrain is None:
         terrain = has_terrain(terrain_metric)
@@ -822,10 +822,10 @@ def mpas_acoustic_substeps(
                 s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
 
         if return_energy_fluxes:
-            energy_c = tuple(a + b for a, b in zip(energy_c, (
-                dt_s * theta_flux, dt_s * rho_w, dt_s * rho_w_theta,
-                dt_s * theta_flux * cell_to_edge_avg_3d(pi_p, mesh),
-                dt_s * rho_w_theta * _interface_mean(pi_p), pi_p / n_substeps)))
+            pi_e, pi_h = cell_to_edge_avg_3d(pi_p, mesh), _interface_mean(pi_p)
+            energy_c = tuple(a + dt_s * b for a, b in zip(energy_c, (
+                theta_flux, rho_w, rho_w_theta, theta_flux * pi_e,
+                rho_w_theta * pi_h, mass_flux * pi_e, rho_w * pi_h), strict=True))
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux, energy_c)
 
@@ -833,7 +833,7 @@ def mpas_acoustic_substeps(
      energy_fluxes) = jax.lax.fori_loop(
         0, n_substeps, substep_body,
         (u_3d, w, theta_p, rho_p, jnp.zeros_like(u_3d),
-         tuple(jnp.zeros_like(x) for x in (u_3d, w, w, u_3d, w, theta_p))
+         tuple(jnp.zeros_like(x) for x in (u_3d, w, w, u_3d, w, u_3d, w))
          if return_energy_fluxes else ()),
     )
     if terrain:
@@ -911,7 +911,8 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
     water the 2-point values of :func:`mpas_conservative_tracer_stage`.  Every
     flux leaves one cell and enters its neighbour, so the global sum is zero.
     """
-    theta_flux, up_mass, up_theta, theta_work, up_work, pi_p = energy_fluxes
+    (theta_flux, up_mass, up_theta, theta_work, up_theta_work, mass_work,
+     up_mass_work) = energy_fluxes
     half = _interface_mean                      # nothing through lid and ground
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     dtype = mass_flux.dtype
@@ -926,9 +927,10 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
             w[:, :-1] ** 2 + w[:, 1:] ** 2)
 
     ke = 0.5 * (kinetic(stage_in) + kinetic(stage_out))
-    exner_ref = jnp.broadcast_to(height_coord.exner_ref, pi_p.shape)
-    heat = theta_flux * edge(exner_ref) + theta_work
-    up_heat = up_theta * half(exner_ref) + up_work
+    exner_ref = jnp.broadcast_to(height_coord.exner_ref, ke.shape)
+    exner_e, exner_h = edge(exner_ref), half(exner_ref)
+    heat = theta_flux * exner_e + theta_work
+    up_heat = up_theta * exner_h + up_theta_work
     air, up_air = mass_flux, up_mass
     tracers = eval_state.tracers.data
     theta = height_coord.theta_ref + eval_state.theta_prime.data
@@ -939,10 +941,13 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
             q = tracers[..., slot].astype(dtype)
             return mass_flux * edge(q), up_mass * half(q)
 
-        vapour, up_vapour = water(config.water_vapour_slot)
+        q_v = tracers[..., config.water_vapour_slot].astype(dtype)
         ratio = constants.R_v / constants.R_d       # theta_m = theta (1 + ratio q_v)
-        heat = heat + ratio * edge(theta) * vapour * edge(exner_ref + pi_p)
-        up_heat = up_heat + ratio * half(theta) * up_vapour * half(exner_ref + pi_p)
+        heat = heat + ratio * edge(theta) * edge(q_v) * (
+            mass_flux * exner_e + mass_work)
+        up_heat = up_heat + ratio * half(theta) * half(q_v) * (
+            up_mass * exner_h + up_mass_work)
+        vapour, up_vapour = water(config.water_vapour_slot)
         air, up_air = air + vapour, up_air + up_vapour
         for k in config.condensate_slots:
             if k < tracers.shape[-1]:

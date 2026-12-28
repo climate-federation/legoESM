@@ -73,7 +73,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "T21L20 cfg=2ecf7cf258"),
     "nh_mpas": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-        "ico4L20 cfg=10bb1261e5"),
+        "ico4L20 cfg=32cb4d4043"),
     "ocean_spectral": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
         "T21L8 aquaplanet cfg=55be443ae5",
@@ -89,6 +89,8 @@ FROZEN_LEGACY: dict[str, tuple] = {
 #: the reviewed exemptions (registry key -> category); a new exemption is a
 #: gate change (code-owner review), never a registry edit alone
 FROZEN_EXEMPT: dict[str, str] = {
+    # 2026-12-28 (main #2740): steps any gated ocean model with estimated parameters
+    "legoesm.da.control_vector.ParamModel": "wrapper",
     "legoesm.atmosphere.dynamics.gcm.spectral_column.SpectralColumnModel": "wrapper",
     "legoesm.atmosphere.dynamics.gcm.tracer_transport_spectral."
     "SpectralTracerTransportModel": "tracer_only",

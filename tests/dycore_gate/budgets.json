@@ -331,7 +331,7 @@
     "mass_rel_max": 5.822102816872272e-16,
     "energy_rel_max": 3.810823997915005e-16,
     "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-    "variant": "ico4L20 cfg=10bb1261e5"
+    "variant": "ico4L20 cfg=32cb4d4043"
    },
    "note": "exact dry total energy (K + c_v T + g z), closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },

@@ -21,7 +21,7 @@ from jax.test_util import check_grads
 
 from legoesm import constants as c
 from legoesm.atmosphere.dynamics.gcm import compressible_euler_mpas as nh
-from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+from legoesm.core.operators_voronoi import divergence_cell_3d, kinetic_energy_cell_3d
 from legoesm.core.state import MPASNonHydrostaticTendencies
 from tests.atmosphere.nonhydrostatic.test_mpas_nh_horizontal_acoustics import _tc2a
 
@@ -227,21 +227,44 @@ def test_the_ledger_sums_flux_times_pressure_over_the_sound_steps():
             model.terrain_metric, model.config, model.mesh, model._theta_coefs,
             theta_eval=start.theta_prime.data, return_energy_fluxes=True)
     c1, c2 = model.mesh.cellsOnEdge
-    whole, sums, s = run(start, 20)[2], [0.0, 0.0], start
+
+    def edge(x):
+        return 0.5 * (x[c1] + x[c2])
+
+    def half(x):
+        return np.pad(0.5 * (x[:, 1:] + x[:, :-1]), ((0, 0), (1, 1)))
+    s, sums, last = start, [0.0] * 4, None
     for _ in range(20):
-        out, _, (flux, _, up, *_) = run(s, 1)
+        out, air, (theta, up_air, up_theta, *_) = run(s, 1)
         pi = np.asarray(nh.compute_exner_perturbation(
             s.rho_prime.data, s.theta_prime.data, model._hc_dyn))
-        sums[0] = sums[0] + flux * 0.5 * (pi[c1] + pi[c2])
-        sums[1] = sums[1] + up[:, 1:-1] * 0.5 * (pi[:, 1:] + pi[:, :-1])
-        s = out
-    theta_flux, _, up_theta, work, up_work, pi = whole
-    naive = (theta_flux * 0.5 * (pi[c1] + pi[c2]),
-             up_theta[:, 1:-1] * 0.5 * (pi[:, 1:] + pi[:, :-1]))
-    for got, want, other in zip((work, up_work[:, 1:-1]), sums, naive):
+        sums = [a + f * p for a, f, p in zip(
+            sums, (theta, up_theta, air, up_air), (edge(pi), half(pi)) * 2)]
+        s, last = out, pi
+    _, air, (theta, up_air, up_theta, *work) = run(start, 20)
+    for got, want, flux, p in zip(work, sums, (theta, up_theta, air, up_air),
+                                  (edge(last), half(last)) * 2, strict=True):
         size = float(jnp.max(jnp.abs(want)))
         np.testing.assert_allclose(got, want, rtol=0, atol=1e-9 * size)
-        assert float(jnp.max(jnp.abs(other - want))) > 0.05 * size
+        assert float(jnp.max(jnp.abs(flux * p - want))) > 0.05 * size
+
+
+def test_vapour_carries_the_pressure_work_of_its_own_flux():
+    """Sound waves that move no net air still move vapour's share of the enthalpy."""
+    model, state = _tc2a(2, 8, u0=0.0, chain_h0=0.0)
+    state, mesh = _wet(state), model.mesh
+    c1, c2 = mesh.cellsOnEdge
+    zero_e, zero_h = jnp.zeros_like(state.u.data), jnp.zeros_like(state.w.data)
+    work = jnp.asarray(np.random.default_rng(6).standard_normal(zero_e.shape))
+    got = nh.mpas_stage_energy_outflow(
+        state, state, state, zero_e, (zero_e, zero_h, zero_h, zero_e, zero_h, work, zero_h),
+        model._hc_dyn, model.terrain_metric, mesh, model.config)
+    theta = model._hc_dyn.theta_ref + state.theta_prime.data
+    q_v = state.tracers.data[..., model.config.water_vapour_slot]
+    want = divergence_cell_3d(c.c_pd * c.R_v / c.R_d * 0.25 * (theta[c1] + theta[c2]) * (
+        q_v[c1] + q_v[c2]) * work, mesh)
+    assert float(jnp.max(jnp.abs(want))) > 0.0
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-12 * float(jnp.max(jnp.abs(want))))
 
 
 SOURCES = {"heat": ("theta_prime", 1.0e-3), "vapour": ("tracers", 1.0e-7),
