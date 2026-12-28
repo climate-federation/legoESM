@@ -25,16 +25,25 @@ profiles and surface emission ``thompson_init`` fills in when none are given.
 
 The dump build must return the same bits as the unpatched build (checked for
 every set).  ``meta`` holds the provenance and, per aerosol path, the number of
-columns and levels in which it acts (from the dump).
+columns and levels in which it acts (from the dump; in any step of ``seq``).
+
+DEFECT of WRF v4.8.0 that the reference contains: without the hail-aware option
+(mp_physics = 8 and 28) the rain-graupel tables are allocated with ONE graupel
+density, ``tcg_racg(37, 37, 1, 37, 37)``, but mp_thompson reads them at
+``idx_bg(k) = idx_bg1 = 5`` (lines 2527-2545).  In memory that is the entry four
+rows further in the rain intercept (``idx_r1 + 4``, carrying into the next rain
+content), and for ``idx_r = 37`` with ``idx_r1 > 33`` it lies past the end of the
+array: with rain above 1e-2 kg/m^3 and graupel the result can be anything.  No
+column here reads past the end (checked in every step, ``racg_row``).
 
 Usage (CPU node; needs gfortran, the WRF files and the package on the path)::
 
     python scripts/validate/oracle/thompson/make_aerosol_fixture.py --wrf <WRF> \\
         --build <bld> --run <scratch dir> --out <fixture dir>
 
-``<scratch dir>`` may hold the table caches (``*.dat``) of an earlier
-``make_fixture.py`` run of the same build: the scheme reads them instead of
-computing for minutes.
+``<scratch dir>`` may hold the table caches (``*.dat``) an earlier run wrote:
+the scheme reads them instead of computing for a quarter of an hour.  Only
+files with the recorded checksum are accepted, others are computed again.
 """
 from __future__ import annotations
 
@@ -68,6 +77,11 @@ STATE = mf.FOUT + ("nc", "nwfa", "nifa")
 PPT = ("pptrain", "pptsnow", "pptgraul", "pptice")
 CCN_FILE = "CCN_ACTIVATE.BIN"
 CCN_SHA256 = "f2b8d3916560f9046f89f8ac5f32c5292a1800498fd75301e422f147c82a3dbd"
+# the scheme's table caches as a from-scratch run of this build wrote them
+TABLES_SHA256 = {
+    "qr_acr_qg_V4.dat": "3d382bcce3e66c3256feb13864415b0c00b4f19b8e5127e98f62e3a4ae8df98c",
+    "qr_acr_qsV2.dat": "831a00d29cd663c7cb2a3cae29425987599da4103293c71bbe05e3fc03cc8c0f",
+    "freezeH2O.dat": "2dfe1e870cd18c64ca2fd93163e0cab3a9ed6b06b6d92afb417725060cd10c50"}
 CCN_SHAPE = (7, 9, 7, 5, 4)         # aerosol number, updraught, T, radius, kappa
 WEV_SHAPE = (100, 37, 100)          # idx_d, idx_c, idx_n of tnc_wev
 # The nodes of activ_ncloud's table (ta_Na [1/cm^3], ta_Ww [m/s], ta_Tk [K])
@@ -101,6 +115,10 @@ def _run(build, run, payload, tag):
         raise SystemExit(f"{tag}: non-finite oracle output")
     dmp = run / f"{tag}.dump.out.dmp"
     return res, (np.fromfile(dmp, np.float64) if dmp.exists() else None)
+
+
+def _sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def _i4(*x):
@@ -207,7 +225,7 @@ def functions_fixture(build, run, meta):
     pick = np.random.RandomState(1).choice(wev.size, 2000, replace=False)
     idx = np.stack(np.unravel_index(pick, WEV_SHAPE), axis=-1)
     data["tnc_wev_idx"], data["tnc_wev_val"] = idx.astype(np.int16), wev[tuple(idx.T)]
-    data["tnc_wev_sum"] = wev.sum(axis=0).sum(axis=1)    # one number per idx_c
+    data["tnc_wev_sum"] = wev.sum(axis=(0, 2))           # one number per idx_c
     hgt = terrain_heights()
     prof, _ = _run(build, run, [_i4(3, *hgt.shape), hgt], "profiles")
     data["profile_hgt"] = hgt
@@ -400,8 +418,9 @@ def build_columns():
 
 
 def build_points(ncol=40):
-    """Random levels that do not feed each other (dz = 1e9 m): wide coverage of
-    species, temperature, saturation, updraught and aerosol numbers."""
+    """Random levels, 1e9 m deep so that what falls into the next one is about
+    1e-8 of it: wide coverage of species, temperature, saturation, updraught
+    and aerosol numbers."""
     from legoesm import constants as C
     rng = np.random.RandomState(280)
     n = ncol * NZ
@@ -427,6 +446,8 @@ def build_points(ncol=40):
     qr = np.where(T > 233.0, some(0.5, lg(1e-9, 1.5e-2)), 0.0)
     qs, qg = np.where(T < 281.0, some(0.5, lg(1e-9, 5e-3)), 0.0), some(0.4, lg(1e-9, 2e-2))
     qg = np.where(T < 285.0, qg, 0.0)
+    # below the last rain content of the tables, see DEFECT in the module docstring
+    qr = np.minimum(qr, 0.99e-2 / (0.622 * p / (287.04 * T * (qv + 0.622))))  # const-ok: WRF's density
     v = dict(T=T, p=p, dz=np.full(n, 1.0e9), w=lg(3e-3, 150.0) * rng.choice([1, 1, 1, 1, -1], n),
              qv=qv, qc=qc, qi=qi, qr=qr, qs=qs, qg=qg,
              ni=np.where(qi > 0, qi / (np.pi / 6 * 890.0 * lg(4e-6, 4e-4) ** 3), 0.0),
@@ -437,6 +458,33 @@ def build_points(ncol=40):
     for i in range(ncol):
         c = {k: x[i * NZ:(i + 1) * NZ] if k == "qv" else f4(x[i * NZ:(i + 1) * NZ]) for k, x in v.items()}
         cols.append((f"points_{i:02d}", dict(c, nwfa2d=0.0, nifa2d=0.0)))
+    return cols
+
+
+def build_limits():
+    """Cells that do not feed each other (dz = 1e9 m) at two limits which the
+    other columns miss: solution drops freeze while deposition uses up the
+    vapour (ratio of line 2862), and droplets evaporate to between 99 and 100
+    per cent (the 0.99 of the evaporation branch)."""
+    from legoesm import constants as C
+    zero, one = np.zeros(NZ), np.ones(NZ)
+    base = dict({v: zero for v in ("qc", "qi", "qr", "qs", "qg", "ni", "nr", "nc", "dTdt")},
+                dz=1.0e9 * one, w=0.3 * one, nwfa2d=0.0, nifa2d=0.0)
+    T, p = np.linspace(222.0, 190.0, NZ), np.geomspace(3.0e4, 1.0e4, NZ)
+    ni = np.tile([1e5, 8e5], NZ // 2) / (p / (C.R_d * T))        # per kg, below 999e3 per m^3
+    cols = [("koop_vapour_limit", dict(
+        base, T=T, p=p, qv=np.linspace(1.55, 1.75, NZ) * mf._sat(p, T, True), ni=ni,
+        qi=np.pi / 6.0 * 890.0 * 60e-6 ** 3 * ni, nwfa=1e9 * one, nifa=1e5 * one))]
+    for T0, rh in ((290.0, 0.75), (268.0, 0.8)):
+        T, p = T0 * one, 9.0e4 * one
+        qs = mf._sat(p, T, False)
+        a = (2.5e6 - 2112.0 * (T - C.T_freeze)) ** 2 / (1004.0 * 461.5 * T * T)  # const-ok: WRF's values
+        gone = (1.0 - rh) * qs                      # solves qs*exp(-a*gone) + gone = rh*qs
+        for _ in range(8):
+            gone -= (qs * np.exp(-a * gone) - gone - rh * qs) / (-a * qs * np.exp(-a * gone) - 1.0)
+        cols.append((f"cloud_edge_{T0:.0f}", dict(
+            base, T=T, p=p, qv=rh * qs, qc=gone * np.linspace(0.97, 1.05, NZ), nc=5e8 * one,
+            nwfa=1e8 * one, nifa=1e5 * one)))
     return cols
 
 
@@ -452,72 +500,77 @@ def column_sets():
     return {"dt300": (still, 300.0, 1, 1, 1), "dt60": (still, 60.0, 1, 1, 1),
             "guess": (still, 60.0, 2, 1, 1), "points": (pts, 60.0, 1, 1, 1),
             "points_guess": (pts[: len(pts) // 2], 1200.0, 2, 1, 1),
+            "limits": (build_limits(), 300.0, 1, 1, 1),
             "seq": ([(n, by[n]) for n in SEQ], 20.0, 1, 60, 20)}
 
 
 def run_columns(build, run, tag, cols, dt, opt, nstep, nout):
-    """Returns (inputs, results, rates) of one set."""
-    ncol, nt = len(cols), nstep // nout
+    """Returns (inputs, results every nout steps, process rates of every step)."""
+    ncol = len(cols)
     x = {v: np.stack([np.asarray(c[v], dtype=np.float64) for _, c in cols])
          for v in FIN + ("dTdt", "nwfa2d", "nifa2d")}
-    payload = ([_i4(1, ncol, NZ, nstep, nout, opt), np.float64(dt)] +
+    payload = ([_i4(1, ncol, NZ, nstep, 1, opt), np.float64(dt)] +
                [x[v] for v in FIN + ("dTdt", "nwfa2d", "nifa2d")])
     res, dmp = _run(build, run, payload, tag)
     m = ncol * NZ
-    res = res.reshape(nt, len(STATE) * m + 3 * ncol)
-    dmp = dmp.reshape(nt, len(patch_dump.NAMES) * m + 4 * ncol)
+    res = res.reshape(nstep, len(STATE) * m + 3 * ncol)
+    dmp = dmp.reshape(nstep, len(patch_dump.NAMES) * m + 4 * ncol)
+    kept = slice(nout - 1, None, nout)
 
     def fields(a, names, shape):
         k = int(np.prod(shape))
         f = {n: np.stack([r[j * k:(j + 1) * k].reshape(shape, order="F") for r in a])
              for j, n in enumerate(names)}
-        return {n: (v if nt > 1 else v[0]) for n, v in f.items()}
+        return {n: (v if nstep > 1 else v[0]) for n, v in f.items()}
 
-    out = {f"out_{n}": v for n, v in fields(res, STATE, (ncol, NZ)).items()}
-    out |= fields(res[:, len(STATE) * m:], mf.PPT, (ncol,))
-    d = fields(dmp, patch_dump.NAMES, (ncol, NZ))
-    out |= {f"ten_{n}": d[n] for n in patch_dump.TEN}
-    out |= fields(dmp[:, len(patch_dump.NAMES) * m:], PPT, (ncol,))
+    out = {f"out_{n}": v for n, v in fields(res[kept], STATE, (ncol, NZ)).items()}
+    out |= fields(res[kept, len(STATE) * m:], mf.PPT, (ncol,))
+    out |= {f"ten_{n}": v for n, v in fields(dmp[kept], patch_dump.TEN, (ncol, NZ)).items()}
+    out |= fields(dmp[kept, len(patch_dump.NAMES) * m:], PPT, (ncol,))
     # the four amounts make up what mp_gt_driver returns
     np.testing.assert_allclose(out["pptrain"] + out["pptsnow"] + out["pptgraul"] + out["pptice"],
                                out["rainncv"], rtol=1e-12, atol=0.0)
-    return x, out, {n: d[n] for n in patch_dump.RATES}
+    d = fields(dmp, patch_dump.NAMES, (ncol, NZ))
+    if d["racg_row"].max() > 37 * 37:
+        raise SystemExit(f"{tag}: the Fortran read past the end of its rain-graupel tables")
+    return x, out, {n: d[n] for n in patch_dump.NAMES[len(patch_dump.TEN):]}
 
 
-def paths(x, out, r, dt, opt):
-    """{path: (ncol, nz) bool}, from the dump (last step of a sequence)."""
-    last = (lambda a: a[-1] if a.ndim == 3 else a)
-    r = {k: last(v) for k, v in r.items()}
-    T = last(out["out_T"])
-    one = out["out_T"].ndim == 2
-    rho = 0.622 * x["p"] / (287.04 * x["T"] * (np.maximum(1e-10, x["qv"]) + 0.622))  # const-ok: rho of mp_thompson
-    micro = np.any(np.abs(last(out["ten_tten"])) + np.abs(last(out["ten_nwfaten"])) > 0, axis=1)[:, None]
+def paths(x, out, d, dt, opt):
+    """{path: bool per (step,) column and level}: where each path acted, from
+    the dump ``d``.  What also needs the state before the step is counted for the
+    one-step sets only."""
     p = {}
     for s, t in (("rain", "r"), ("snow", "s"), ("graupel", "g")):
-        p[f"scavenging_{s}_ccn"] = r[f"pna_{t}ca"] > 0
-        p[f"scavenging_{s}_dust"] = r[f"pnd_{t}cd"] > 0
-    p["dust_freezing_cloud"] = (r["pni_wfz"] > 0) & (x["T"] >= 235.16)  # const-ok: HGFR
-    p["dust_freezing_rain"] = r["pnr_rfz"] + r["pni_rfz"] > 0
-    p["deposition_nucleation"] = r["pni_inu"] > 0
-    p["koop_freezing"] = r["pni_iha"] > 0
-    p["activation"] = r["pnc_wcd"] > 0
-    p["condensation_no_new_droplets"] = (r["prw_vcd"] > 0) & (r["pnc_wcd"] == 0)
-    gone = r["pnc_wcd"] < 0
-    all_gone = gone & (last(out["out_qc"]) == 0)
-    p["droplets_evaporate_partly"] = gone & ~all_gone
-    p["droplets_evaporate_all"] = all_gone
-    p["rain_evaporation_returns_number"] = r["pnr_rev"] > 0
-    p["droplet_fall"] = r["vtck"] > 0
-    if one:
-        p["ice_melts_to_droplets"] = (T > 273.15) & (x["qi"] > 1e-12) & (  # const-ok: T_0
-            out["ten_niten"] == -x["ni"] * (1.0 / dt))
-        p["droplets_freeze_homogeneously"] = (T < 235.16) & (x["qc"] > 1e-12) & (out["out_qc"] == 0)  # const-ok: HGFR
-        p["nc_unset"] = (x["qc"] > 1e-12) & (x["nc"] == 0)
-        for v, lo in (("nwfa", 11.1e6), ("nifa", 0.5e6 * 0.01)):
-            p[f"{v}_below_bound"] = micro & (x[v] * rho < lo)
-            p[f"{v}_above_bound"] = micro & (x[v] * rho > 9999.0e6)
-            p[f"{v}_kept_early_return"] = ~micro & ((x[v] < lo) | (x[v] > 9999.0e6))
-    p["surface_emission"] = np.zeros_like(micro) | ((x["nwfa2d"] + x["nifa2d"])[:, None] > 0)
+        p[f"scavenging_{s}_ccn"] = d[f"pna_{t}ca"] > 0
+        p[f"scavenging_{s}_dust"] = d[f"pnd_{t}cd"] > 0
+    p["deposition_nucleation"] = d["pni_inu"] > 0
+    p["koop_freezing"] = d["pni_iha"] > 0
+    p["activation"] = d["pnc_wcd"] > 0
+    p["condensation_no_new_droplets"] = (d["prw_vcd"] > 0) & (d["pnc_wcd"] == 0)
+    p["droplets_evaporate_partly"] = (d["pnc_wcd"] < 0) & (d["evap_all"] == 0)
+    p["droplets_evaporate_all"] = d["evap_all"] > 0
+    p["rain_evaporation_returns_number"] = d["pnr_rev"] > 0
+    p["droplet_fall"] = d["vtck"] > 0
+    p["ice_melts_to_droplets"] = d["melt_qi"] > 0
+    p["droplets_freeze_homogeneously"] = d["frz_qc"] > 0
+    p["surface_emission"] = (x["nwfa2d"] + x["nifa2d"])[:, None] > 0
+    if out["out_T"].ndim == 3:
+        return p
+    # mp_thompson's own density of the state it is given
+    rho = 0.622 * x["p"] / (287.04 * x["T"] * (np.maximum(1e-10, x["qv"]) + 0.622))  # const-ok: its literals
+    # the freezing tables, which the dust number indexes, serve contents above 1e-6 kg/m^3
+    p["dust_freezing_cloud"] = (d["pni_wfz"] > 0) & (x["qc"] * rho > 1e-6)
+    p["dust_freezing_rain"] = (d["pnr_rfz"] + d["pni_rfz"] > 0) & (x["qr"] * rho > 1e-6)
+    p["nc_unset"] = (x["qc"] > 1e-12) & (x["nc"] == 0)
+    done = d["rho"] > 0                                    # did not return early
+    p["early_return"] = ~done
+    for v, lo in (("nwfa", 11.1e6), ("nifa", 0.5e6 * 0.01)):
+        lo, hi = (lo, 9999.0e6) if opt < 2 else (0.0, np.inf)
+        for when, n in (("first", x[v] * rho), ("final", x[v] + out[f"ten_{v}ten"] * dt)):
+            p[f"{v}_raised_to_{when}_bound"] = done & (n < lo)
+            if opt < 2:
+                p[f"{v}_cut_to_{when}_bound"] = done & (n > hi)
     return p
 
 
@@ -533,6 +586,7 @@ def columns_fixture(build, run, meta, debug=None):
             data[f"{tag}_steps"] = np.arange(nout, nstep + 1, nout)
         info[tag] = dict(dt=dt, aer_init_opt=opt, nstep=nstep, ncol=len(cols))
         for k, v in paths(x, out, rates, dt, opt).items():
+            v = v.any(axis=0) if v.ndim == 3 else v
             counts.setdefault(k, {})[tag] = [int(v.any(axis=1).sum()), int(v.sum())]
         if debug:
             np.savez_compressed(Path(debug) / f"rates_{tag}.npz", names=np.array(names), **x, **out, **rates)
@@ -551,9 +605,13 @@ def main(argv=None):
     run, out = Path(a.run).resolve(), Path(a.out).resolve()
     run.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(a.wrf) / "run" / CCN_FILE, run / CCN_FILE)
-    ccn = hashlib.sha256((run / CCN_FILE).read_bytes()).hexdigest()
+    ccn = _sha(run / CCN_FILE)
     if ccn != CCN_SHA256:
         raise SystemExit(f"{CCN_FILE} sha256 {ccn}, expected {CCN_SHA256}")
+    for name, sha in TABLES_SHA256.items():
+        if (run / name).exists() and _sha(run / name) != sha:
+            print(f"{name} is not the recorded table: computing it again")
+            (run / name).unlink()
     meta = dict(mf.META, **mf.provenance(a.wrf), ccn_activate_sha256=ccn,
                 oracle="WRF phys/module_mp_thompson.F (mp_physics=28, wif_input_opt=1)",
                 driver="scripts/validate/oracle/thompson/thompson_aero_driver.F90 "
@@ -564,10 +622,12 @@ def main(argv=None):
     subprocess.run(["bash", str(HERE / "build.sh"), a.wrf, str(build)], check=True)
     if a.only != "columns":
         data, m = functions_fixture(build, run, meta)
+        m["tables_sha256"] = {n: _sha(run / n) for n in TABLES_SHA256}
         np.savez_compressed(out / "thompson_wrf_aerosol_functions.npz", meta=json.dumps(m), **data)
         print("FUNCTIONS_OK", (out / "thompson_wrf_aerosol_functions.npz").stat().st_size)
     if a.only != "functions":
         data, m = columns_fixture(build, run, meta, a.debug)
+        m["tables_sha256"] = {n: _sha(run / n) for n in TABLES_SHA256}
         np.savez_compressed(out / "thompson_wrf_aerosol.npz", meta=json.dumps(m), **data)
         print("COLUMNS_OK", (out / "thompson_wrf_aerosol.npz").stat().st_size)
         for k, v in m["paths_columns_levels"].items():
