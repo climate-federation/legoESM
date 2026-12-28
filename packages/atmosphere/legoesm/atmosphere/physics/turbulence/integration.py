@@ -98,7 +98,6 @@ from legoesm.atmosphere.physics.turbulence.mynn_wrf_adapter import (
 from legoesm.atmosphere.physics.turbulence.mynn_wrf_adapter import mynn_wrf_turbulence
 from legoesm.atmosphere.physics.turbulence.smagorinsky import smagorinsky_turbulence
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
-    beta_limited_surface_humidity,
     bottom_layer_surface_kick,
     handback_into_surface_flux,
     implicit_bulk_surface_fluxes,
@@ -109,7 +108,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 )
 from legoesm.atmosphere.physics.turbulence.tke import tke_turbulence
 from legoesm.atmosphere.physics.turbulence.ysu import SFCLAY_FIELDS, ysu_turbulence
-from legoesm.core.bulk_flux import ocean_surface_q_sat
+from legoesm.core.bulk_flux import beta_limited_surface_humidity, ocean_surface_q_sat
 from legoesm.core.field import Field
 from legoesm.core.operators_voronoi import cell_to_edge_avg_3d, divergence_cell_3d
 from legoesm.core.state import (

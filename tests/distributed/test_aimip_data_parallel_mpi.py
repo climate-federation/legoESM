@@ -21,7 +21,7 @@ from legoesm.core.state import HydrostaticState
 from legoesm.driver.compiled_segments import pack_carry
 from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.grids.vertical import create_sigma_coordinate
-from legoesm.ml.channel_packing import PE3DChannelSpec
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 from legoesm.ml.sfno import SFNO, SFNOConfig
 
 N_MAX, NLEV = 10, 3

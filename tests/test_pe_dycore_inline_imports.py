@@ -111,11 +111,8 @@ INLINE_IMPORT_BUDGET = {
     _LAND / "slab_land.py": 0,
     _LAND / "multilayer_land.py": 0,
     # Core modules (iter-247 sweep, in progress).  precision.py keeps
-    # 2 intentional inlines: importing runtime.backend at module level
-    # creates a circular import chain (runtime/precision.py and
-    # runtime/config.py both import core.precision; if core.precision
-    # then top-imports runtime.backend, the runtime package's
-    # __init__-time loading of runtime.precision deadlocks).
+    # 1 intentional inline: loading core.backend freezes an XLA flag read
+    # from the environment, so importing core.precision must not load it.
     _CORE / "precision.py": 1,
     _CORE / "field.py": 0,
     _CORE / "tracers.py": 0,

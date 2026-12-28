@@ -23,7 +23,7 @@ import numpy as np
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.ml.channel_packing import WB2_PRESSURE_LEVELS
+from legoesm.atmosphere.dynamics.neural.channel_packing import WB2_PRESSURE_LEVELS
 from legoesm.ml.data.era5_loader import (
     WB2_ERA5_ZARR,
     ERA5Config,

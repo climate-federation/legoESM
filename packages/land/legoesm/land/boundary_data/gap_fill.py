@@ -25,13 +25,13 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.land.surface_params import (
-    LandSurfaceParams,
+    LandSurfaceParams, N_PFT_CLM5,
     clm5_pft_table, array_to_params, PARAM_NAMES,
 )
 from legoesm.land.canopy.config import CanopyLandParams
 
 from legoesm.land.boundary_data._internals import (
-    CI_DEFAULT, KN_DEFAULT, ALF_DEFAULT,
+    CI_DEFAULT, ALF_DEFAULT,
     M_C3, M_C4, B0_C3, B0_C4,
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_BARE, RZ0M_BARE,
@@ -58,7 +58,8 @@ _BARE_PFT_INDEX = 0
 
 def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
                        soil_bounds: bool = False,
-                       canopy_structure: bool = False) -> CanopyLandParams:
+                       canopy_structure: bool = False,
+                       plant_types: bool = False) -> CanopyLandParams:
     """Bare (no-vegetation) :class:`CanopyLandParams` broadcast to ncol.
 
     ``pft_root_params`` (per-PFT length-17 tables, keys ``root_depth`` /
@@ -76,7 +77,8 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
 
     ``canopy_structure`` fills ``SAI_dom``/``hbot_dom``/``pft_dom`` with the
     bare values (0); same structure-matching rule (set it when those carry
-    ``SAI_dom``).
+    ``SAI_dom``).  ``plant_types`` the same for ``plant_types`` and
+    ``ice_sheet``: all bare ground.
     """
     full = lambda v: jnp.full(ncol, v)
     _bounds_kw = {}
@@ -89,7 +91,7 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
                     for k, v in pft_root_params.items()}
     return CanopyLandParams(
         LAI=full(0.0), hc=full(HC_MIN_M), fC4=full(0.0), FNonVeg=full(1.0),
-        CI=full(CI_DEFAULT), kn=full(KN_DEFAULT),
+        CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=full(0.0), Vcmax25_C4_leaf=full(0.0),
         m_C3=full(M_C3), m_C4=full(M_C4), b0_C3=full(B0_C3), b0_C4=full(B0_C4),
         alf=full(ALF_DEFAULT), TgC=full(TGC_DEFAULT_C),
@@ -98,6 +100,10 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
         **_root_kw, **_bounds_kw,
         **(dict(SAI_dom=full(0.0), hbot_dom=full(0.0), pft_dom=full(0.0))
            if canopy_structure else {}),
+        plant_types=(None if not plant_types else jnp.broadcast_to(
+            jnp.zeros((N_PFT_CLM5, 5)).at[0, 0].set(1.0).at[:, 3].set(HC_MIN_M),
+            (ncol, N_PFT_CLM5, 5))),
+        ice_sheet=full(0.0) if plant_types else None,
     )
 
 
@@ -153,6 +159,8 @@ def fill_land_param_gaps(land_params, gsd, f_land=None):
                              canopy_structure=land_params.SAI_dom is not None)
           if isinstance(land_params, CanopyLandParams)
           else bare_land_surface_params(ncol))
+    if getattr(land_params, "kn", None) is not None:
+        fb = fb._replace(kn=jnp.zeros(ncol))                # bare soil has no leaves to decay over
 
     def _fill(v, f):
         v = jnp.asarray(v)

@@ -111,6 +111,28 @@ def test_cold_fallback_flux_gradient_matches_finite_differences(monkeypatch):
     np.testing.assert_allclose(ad, fd, rtol=1e-3)
 
 
+def test_retained_iterate_flux_keeps_its_explicit_gradient():
+    """Only the solver cotangent is masked: the fluxes still respond to forcing."""
+    sch = TwoLeafCanopyConfig(max_iters=1, implicit_ground_flux=False)
+    cfg = MultiLayerLandConfig(
+        soil_grid=SoilGridConfig(n_layers=10, dz_top=0.025, growth_factor=2.0,
+                                 total_depth=3.0),
+        surface_scheme=sch)
+    st = ml.init_multilayer_land_state(_N, cfg, T_init=307.0, theta_init=0.12)
+
+    def fluxes(dT):
+        _, r, _, so = ml.step_multilayer_land_with_diagnostics(
+            st, _forcing(300.0 + dT), cfg, 1.0, 1800.0, lat=jnp.full(_N, -0.55))
+        return r.shflx + r.lhflx, so
+
+    _, so = jax.jit(fluxes)(jnp.zeros(_N))
+    acc = ~np.asarray(so.converged).astype(bool) & ~np.asarray(so.held).astype(bool)
+    assert acc.any()                                        # non-vacuity
+    g = np.asarray(jax.jit(jax.grad(lambda dT: fluxes(dT)[0].sum()))(jnp.zeros(_N)))
+    assert np.all(np.isfinite(g))
+    assert np.all(np.abs(g[acc]) > 1e-3)                    # W/m2/K
+
+
 def test_flag_on_by_default():
     assert TwoLeafCanopyConfig().fallback_from_last_iterate is True
     with pytest.raises(ValueError, match="fallback_from_last_iterate"):

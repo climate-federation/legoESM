@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from legoesm.runtime.backend import _nvidia_tf32_supported
+from legoesm.core.backend import _nvidia_tf32_supported
 
 
 class _Dev:

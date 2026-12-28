@@ -1,0 +1,14 @@
+# Test fixture only. No production config enables prognostic LAI.
+grid: {type: latlon, resolution: 4}
+physics:
+  land_mode: multilayer
+  surface_scheme: two_leaf_canopy
+  bulk_scheme: most
+  stomata_enabled: true
+  carbon_prognostic: true
+  use_prognostic_lai: true
+forcing: {source: synthetic, data_dir: '', year_start: 2001, year_end: 2001}
+surfdata: {path: ''}
+time: {dt: 3600.0, n_steps: 48, start_doy: 180.0}
+output:
+  tapes: [{name: step, freq: step, average: inst, vars: [T_sfc]}]

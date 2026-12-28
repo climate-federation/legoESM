@@ -451,7 +451,7 @@ def _ledger_level_weight(config, sigma):
             "budget_ledger_sigma_band needs a sigma vertical coordinate; this "
             "run's coordinate has no sigma_half, so a single band does not "
             "select one pressure range.")
-    from legoesm.diagnostics.process_ledger import sigma_band_weight
+    from legoesm.core.process_ledger import sigma_band_weight
     return sigma_band_weight(sigma.sigma_half, float(band[0]), float(band[1]))
 
 
@@ -1889,7 +1889,7 @@ def create_atmosphere_dycore(
             UCastPrimitiveEquationConfig,
             UCastPrimitiveEquationModel,
         )
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 
         # The default UCastConfig is sized for the 13-level ERA5 pressure
         # set (4*13+2 = 54 channels).  The driver knows the experiment's

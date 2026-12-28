@@ -196,7 +196,7 @@ def test_held_radiation_cache_and_ledger_route_through_the_loop(record_property)
         make_physics,
         physics_cache_seed,
     )
-    from legoesm.diagnostics.process_ledger import ROW_RADIATION
+    from legoesm.core.process_ledger import ROW_RADIATION
     mesh, sigma, state = _moist_setup()
     cfg = _cfg(rad="gray")
     ps = init_physics_state(*state.T.data.shape, cfg)
@@ -224,7 +224,7 @@ def test_held_radiation_cache_and_ledger_route_through_the_loop(record_property)
     np.testing.assert_allclose(np.asarray(t_held.dT_dt.data),
                                np.asarray(t_full.dT_dt.data), rtol=_RTOL, atol=_RTOL * _scale)
     # ledger rows sum to the applied column totals on both variants
-    from legoesm.diagnostics.process_ledger import ledger_entry_column
+    from legoesm.core.process_ledger import ledger_entry_column
     for t in (t_full, t_held):
         rows = t.ledger_rows
         assert rows is not None

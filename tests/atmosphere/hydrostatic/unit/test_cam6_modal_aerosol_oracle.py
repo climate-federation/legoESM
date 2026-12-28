@@ -65,12 +65,14 @@ def test_loadaer_grad_finite_at_empty_mode():
 @pytest.mark.skipif(not os.environ.get("LEGOESM_CAM6_AEROSOL_DIR"),
                     reason="set LEGOESM_CAM6_AEROSOL_DIR to the pinned CAM6 property-file folder")
 def test_property_files_give_the_oracle_constants():
-    """The loader (sha256-checked) reproduces the constants the oracle cases were built from."""
+    """The loader (sha256-checked) reproduces the constants the oracle cases were built from, except the size
+    distributions of the accumulation and the coarse mode: the cases hold those of the files without "sig" in
+    their name, the model reads the ones CAM6 runs with (width 1.6 up to 0.48 um; width 1.2 from 0.4 to 40 um)."""
     p = load_cam6_mode_props(os.environ["LEGOESM_CAM6_AEROSOL_DIR"])
     sig, lo, hi, cases, _ = _read()
-    np.testing.assert_array_equal(p.sigmag, sig)
-    np.testing.assert_array_equal(p.dgnumlo, lo)
-    np.testing.assert_array_equal(p.dgnumhi, hi)
+    np.testing.assert_array_equal(p.sigmag, [1.6, sig[1], 1.2, sig[3]])
+    np.testing.assert_array_equal(p.dgnumlo, [lo[0], lo[1], 0.4e-6, lo[3]])
+    np.testing.assert_array_equal(p.dgnumhi, [0.48e-6, hi[1], 40.0e-6, hi[3]])
     for m, _cs, _num, _mass, dens, hyg in cases:
         np.testing.assert_array_equal(p.specdens[m - 1], dens)
         np.testing.assert_array_equal(p.spechygro[m - 1], hyg)

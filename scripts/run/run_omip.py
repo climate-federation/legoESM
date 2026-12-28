@@ -7433,10 +7433,10 @@ def run_omip_single(grid_type: str, args) -> dict:
                 jra55_state["spmd_ice_ok"] = True   # gated above: thermo-only tile
         if _nd > 1:
             from functools import partial
+            from legoesm.ocean.mpas_config import halo_depth_for_config
             from legoesm.parallel.voronoi_spmd_ocean import (
                 build_mpas_ocean_spmd_layout,
                 gather_state_mpas_ocean_spmd,
-                halo_depth_for_config,
                 make_sharded_mpas_ocean_step,
                 n_real_cells,
                 shard_cell_stack_spmd,

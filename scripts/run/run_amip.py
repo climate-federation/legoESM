@@ -1633,6 +1633,51 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "increment only, no canopy snow). Default off. "
                              "Requires the two-leaf multilayer land with snow "
                              "albedo feedback.")
+    parser.add_argument("--land-canopy-two-stream-albedo",
+                        dest="land_canopy_two_stream_albedo",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_two_stream_albedo,
+                        help="Leaves and stems count in the land albedo also "
+                             "without snow (CLM5 two-stream over the soil and "
+                             "its snow, area mean over all plant types). "
+                             "Default off = the soil's albedo plus the snow "
+                             "increment. Requires --land-canopy-snow-masking "
+                             "and the refresh of the land parameters.")
+    parser.add_argument("--land-soil-heat-scheme", dest="land_soil_heat_scheme",
+                        choices=("calibrated", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_soil_heat_scheme,
+                        help="Heat conductivity and capacity of the soil: texture "
+                             "times the factors fitted offline per plant type "
+                             "(default), or CLM5's formulas with organic matter "
+                             "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-ground-exchange", dest="land_ground_exchange",
+                        choices=("sellers", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_ground_exchange,
+                        help="Evaporation and heat exchange of the ground under the "
+                             "two-leaf canopy: Sellers 1992 with a litter resistance "
+                             "(default), or CLM5's dry surface layer and exchange "
+                             "weight.")
+    parser.add_argument("--land-canopy-plant-types", dest="land_canopy_plant_types",
+                        type=int, default=_EXPERIMENT_DEFAULTS.land_canopy_plant_types,
+                        help="How many plant types of a cell, the largest by area, get "
+                             "their own two-leaf canopy over the cell's one soil "
+                             "(default 1 = the largest stands for the cell). More than "
+                             "1 requires --land-canopy-two-stream-albedo.")
+    parser.add_argument("--land-canopy-plant-constants", dest="land_canopy_plant_constants",
+                        choices=("calibrated", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_plant_constants,
+                        help="Leaf capacity and stomata of the plant types: the two-leaf "
+                             "canopy's own (default), or CLM5's with its Medlyn stomata.")
+    parser.add_argument("--surface-albedo-by-band",
+                        dest="surface_albedo_by_band",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.surface_albedo_by_band,
+                        help="The radiation gets the albedo of land and sea ice "
+                             "for visible and near-infrared, beam and diffuse light "
+                             "apart. Default off = one albedo. Requires --radiation "
+                             "rrtmg, "
+                             "--land-canopy-two-stream-albedo and "
+                             "--sea-ice-albedo-scheme snow_ponds.")
     parser.add_argument("--land-canopy-snow",
                         dest="land_canopy_snow",
                         action=argparse.BooleanOptionalAction,
@@ -3255,6 +3300,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Directory of the CAM6 PPE member-000 aerosol "
                              "climatology and MAM4 property files (sha256-pinned) "
                              "read by --morrison-prognostic-droplet-number.")
+    parser.add_argument("--cam6-activation-aerosol-file", type=str,
+                        default=ExperimentConfig._field_defaults["cam6_activation_aerosol_file"],
+                        dest="cam6_activation_aerosol_file",
+                        help="npz of one CAM6 year's interstitial MAM4 fields on the run's "
+                             "cells (scripts/data/build_cam6_hetfrz_aerosol.py --cam-h0) for "
+                             "the modal droplet activation, instead of the climatology in "
+                             "--cam6-aerosol-dir.")
+    parser.add_argument("--cam6-activation-cloudborne", choices=["zero", "droplets"],
+                        default=ExperimentConfig._field_defaults["cam6_activation_cloudborne"],
+                        dest="cam6_activation_cloudborne",
+                        help="Particles inside droplets at the start of every modal "
+                             "activation call: none, or as many as there are droplets "
+                             "(needs --cam6-activation-aerosol-file).")
     parser.add_argument("--morrison-cirrus-nucleation", choices=["fixed", "cam6_liu_penner"],
                         default=ExperimentConfig._field_defaults["morrison_cirrus_nucleation"],
                         dest="morrison_cirrus_nucleation",
@@ -3270,6 +3328,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                  "(rrtmgp, MPAS lane; replaces the external aerosol there): ")
     for _n, _kw in (
             ("bulk_file", dict(type=str, help=_cra_help + "CAM bulk aerosol climatology file (13 species).")),
+            ("optics_file", dict(type=str, help=_cra_help + "npz of the original CAM6's own monthly particle optics "
+                                 "(scripts/data/build_cam6_hetfrz_aerosol.py --optics-out), instead of the bulk and "
+                                 "stratospheric files.")),
             ("strat_file", dict(type=str, help=_cra_help + "CAM zonal-mean three-mode stratospheric sulfate file.")),
             ("strat_cyclic", dict(action=argparse.BooleanOptionalAction,
                                   help=_cra_help + "read the stratospheric file as a cyclic year (else serial).")),
@@ -3380,7 +3441,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "prognostic ice skin (default 2.0; bounds "
                              "[0.1, 10]). Requires --mpas-ice-skin-prognostic.")
     parser.add_argument("--sea-ice-albedo-scheme",
-                        choices=("auto", "constant", "maykut_untersteiner"),
+                        choices=("auto", "constant", "maykut_untersteiner",
+                                 "snow_ponds"),
                         default=None, action=_StoreOneSpelling,
                         dest="sea_ice_albedo_scheme",
                         help="Sea-ice shortwave albedo. 'auto' (default) = "
@@ -3390,7 +3452,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "everywhere; 'maykut_untersteiner' = melt ramp on "
                              "the prognostic ice skin, recomputed every step "
                              "(albedo-ice when cold, 0.50 at 0 C). Requires "
-                             "--mpas-ice-skin-prognostic.")
+                             "--mpas-ice-skin-prognostic; 'snow_ponds' = snow "
+                             "and melt ponds on the prescribed ice, as in "
+                             "CESM's prescribed-ice mode (MPAS lane, "
+                             "--sea-ice-tile-law cice).")
+    parser.add_argument("--sea-ice-snow-init-file", type=str,
+                        default=_EXPERIMENT_DEFAULTS.sea_ice_snow_init_file,
+                        dest="sea_ice_snow_init_file",
+                        help="npz of snow and pond water on the sea ice at each "
+                             "month's start (scripts/data/"
+                             "build_sea_ice_snow_init.py): the start of "
+                             "--sea-ice-albedo-scheme snow_ponds; unset = bare "
+                             "ice.")
     parser.add_argument("--ice-skin-melt-cap-width-K", type=float,
                         default=None, action=_StoreOneSpelling,
                         dest="ice_skin_melt_cap_width_K",
@@ -4165,6 +4238,12 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_stress_b0=args.land_canopy_stress_b0,
         land_canopy_interception=args.land_canopy_interception,
         land_canopy_snow_masking=args.land_canopy_snow_masking,
+        land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
+        surface_albedo_by_band=args.surface_albedo_by_band,
+        land_soil_heat_scheme=args.land_soil_heat_scheme,
+        land_ground_exchange=args.land_ground_exchange,
+        land_canopy_plant_types=args.land_canopy_plant_types,
+        land_canopy_plant_constants=args.land_canopy_plant_constants,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,
@@ -4299,6 +4378,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,
         cam6_aerosol_dir=args.cam6_aerosol_dir,
+        cam6_activation_aerosol_file=args.cam6_activation_aerosol_file,
+        cam6_activation_cloudborne=args.cam6_activation_cloudborne,
         morrison_cirrus_nucleation=args.morrison_cirrus_nucleation,
         cirrus_aerosol_file=args.cirrus_aerosol_file,
         **{k: getattr(args, k) for k in ExperimentConfig._fields if k.startswith("cam6_radiation_aerosol_")},
@@ -4379,6 +4460,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
             args.sea_ice_melt_ramp_width_K
             if args.sea_ice_melt_ramp_width_K is not None
             else _EXPERIMENT_DEFAULTS.sea_ice_melt_ramp_width_K),
+        sea_ice_snow_init_file=args.sea_ice_snow_init_file,
         ice_skin_melt_cap_width_K=(
             args.ice_skin_melt_cap_width_K
             if args.ice_skin_melt_cap_width_K is not None
@@ -5243,7 +5325,7 @@ def main(argv: list[str] | None = None):
     # Persistent cross-process XLA compile cache (RRTMGP cold-compile ~2600 s,
     # otherwise re-paid every launch).  Idempotent; before any jit.  run_amip
     # does not go through bootstrap()/configure_backend(), so wire it directly.
-    from legoesm.runtime.backend import enable_persistent_compile_cache
+    from legoesm.core.backend import enable_persistent_compile_cache
     enable_persistent_compile_cache()
 
     parser = build_arg_parser()

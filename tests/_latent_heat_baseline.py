@@ -200,7 +200,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'packages/ice/legoesm/ice/bitz_lipscomb.py': {
         'Bitz-Lipscomb mushy-ice enthalpy at the melting point (oracle thermodynamics)',
     },
-    'packages/tools/legoesm/diagnostics/process_ledger.py': {
+    'packages/core/legoesm/core/process_ledger.py': {
         'atmosphere moist-enthalpy reference L (constant by convention)',
     },
     'packages/tools/legoesm/diagnostics/energy_budget.py': {
@@ -384,7 +384,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/core/legoesm/core/bulk_flux.py': 1,
     'packages/ice/legoesm/ice/bitz_lipscomb.py': 6,
     'packages/tools/legoesm/diagnostics/energy_budget.py': 2,
-    'packages/tools/legoesm/diagnostics/process_ledger.py': 4,
+    'packages/core/legoesm/core/process_ledger.py': 4,
     'scripts/validate/oracle/bechtold_ifs/make_fixture.py': 3,
     'scripts/validate/oracle/cam6_ndrop_bam/make_fixture.py': 1,
     'scripts/validate/oracle/cam_qneg4/make_fixture.py': 2,
