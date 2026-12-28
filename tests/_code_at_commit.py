@@ -28,8 +28,9 @@ arrays = getattr(case, func)()
 tree = pathlib.Path.cwd().resolve()
 for name, module in tuple(sys.modules.items()):
     file = getattr(module, "__file__", None)
-    if name.startswith("legoesm.") and file:
-        assert pathlib.Path(file).resolve().is_relative_to(tree), (name, file)
+    if name.split(".")[0] in ("legoesm", "scripts") and file:
+        if not pathlib.Path(file).resolve().is_relative_to(tree):
+            raise SystemExit(f"{name} is today's code: {file}")
 np.savez(out, **arrays)
 """
 
@@ -37,7 +38,8 @@ np.savez(out, **arrays)
 def arrays_at(commit: str, file: str, func: str, tmp_path: Path,
               paths: tuple[str, ...] = ()) -> dict[str, np.ndarray]:
     """``func()`` of today's test ``file``, run in its own process on the
-    packages (plus the repository ``paths``) of ``commit``."""
+    packages (plus the repository ``paths``) of ``commit``.  Other test modules
+    it imports are today's; ``legoesm`` and ``scripts`` never are."""
     tree = tmp_path / commit
     tree.mkdir()
     archive = subprocess.run(["git", "archive", commit, "packages", "src", *paths],

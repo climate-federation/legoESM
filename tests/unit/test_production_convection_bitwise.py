@@ -5,9 +5,10 @@ CUMASTRN with the same deck's IFS settings and defaults for the two
 legacy-only overrides that CUMASTRN rejects. The MPAS production deck
 selects Zhang–McFarlane. Each arm uses the public column entry point.
 
-The reference commit renewed bechtold_sundqvist by rounding (#3080): the implicit
-transport solves for the change, which moved dT_dt, dq_v_dt and dq_r_conv_dt by at
-most 5.3e-12 relative from 65a8e07705.  Every other array is as at 65a8e07705.
+The reference commit is 986f299b92 (#3080).  Its arrays were then compared with those
+stored at 65a8e07705: equal bit for bit, except dT_dt, dq_v_dt and dq_r_conv_dt of
+bechtold_sundqvist, which the implicit transport of the change moved by at most
+5.3e-12 relative.
 """
 
 import contextlib
@@ -145,7 +146,7 @@ def base_outputs(tmp_path_factory):
 
 
 @pytest.mark.parametrize("case,groups", _CASES.items(), ids=_CASES)
-def test_convection_matches_merge_base(case, groups, base_outputs):
+def test_convection_matches_the_reference_commit(case, groups, base_outputs):
     active = False
     for group in groups:
         prefix = f"{case}/{group}/"
