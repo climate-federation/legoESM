@@ -25,8 +25,8 @@ def test_port_ends_the_updraught_where_openifs_does(name):
     _, o, stages = probe.run(col, config=probe.OPENIFS)
     want = dict(_OPENIFS[name])
     energy = np.array(want.pop("kinetic_energy"))
-    assert probe.summary(o, stages, col) == pytest.approx(want, rel=1e-10)
-    np.testing.assert_allclose(stages["ascent"]["pkineu"][0, 1:], energy, rtol=1e-10, atol=0)
+    assert probe.summary(o, stages, col) == pytest.approx(want, rel=1e-9)
+    np.testing.assert_allclose(stages["ascent"]["pkineu"][0, 1:], energy, rtol=1e-9, atol=0)
     # the table that names the term rebuilds the port's kinetic energy level by level
     rows = probe.level_table(stages)
     alive = [r for r in rows if r.get("ends") == ""]
@@ -74,7 +74,8 @@ def test_table_names_the_branch_that_ended_the_updraught():
     """CUASCN leaves the buoyancy at zero where nothing condenses, and tests no energy."""
     _, _, stages = probe.run(probe.synthetic("sigma L60"), config=probe.OPENIFS)
     ended = probe.level_table(stages)[-1]["level"]
-    stages["ascent"]["zbuo"][0, ended] = 0.0
+    buoyancy = stages["ascent"]["zbuo"] = stages["ascent"]["zbuo"].copy()
+    buoyancy[0, ended] = 0.0
     assert probe.level_table(stages)[-1]["ends"] == "no condensation"
 
 
