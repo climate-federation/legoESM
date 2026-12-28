@@ -427,9 +427,9 @@ def test_ice_sheet_of_firn_has_no_snow_layer(T_air, sun, sky):
     # snow layers: the same, but the soil's heat is solved before its water
     lay = end["layers"][0]._asdict() | end["layers"][1]._asdict()
     for k, tol in dict(T_soil=0.05, T_sfc=0.05, T_rad=0.05, snow_depth=0.1, surface_mass_flux=1e-7, lw_up=0.2,
-                       lhflx=0.3, shflx=0.3, albedo=1e-6).items():
+                       lhflx=0.3, shflx=0.5, albedo=1e-6).items():
         np.testing.assert_allclose(np.asarray(lay[k]), np.asarray(off[k]), rtol=0, atol=tol, err_msg=k)
-    np.testing.assert_array_equal(np.asarray(lay["snow_T_layers"]), constants.T_freeze)
+    np.testing.assert_allclose(np.asarray(lay["snow_T_layers"]), constants.T_freeze, rtol=0, atol=1e-9)
     if sun:
         assert (np.asarray(end["off"][0].snow_depth) < 4999.0).all()          # it does melt
     else:

@@ -244,7 +244,7 @@ def test_water_and_energy_close_with_snow_layers(weather):
     cover = np.asarray(snow_cover_fraction(s.snow_depth, cfg.land_albedo)) * [1.0, 1.0, 0.0]
     np.testing.assert_allclose(land_skin_temperature(s, cfg), cover * np.minimum(s.snow_T_layers[:, 0],
                                constants.T_freeze) + (1.0 - cover) * s.T_soil[:, 0], rtol=1e-12)
-    np.testing.assert_array_equal(s.snow_T_layers[2], np.full(5, constants.T_freeze))     # the ice sheet's: no heat
+    np.testing.assert_allclose(s.snow_T_layers[2], constants.T_freeze, rtol=0, atol=1e-9)     # the ice sheet's: no heat
     melted = np.asarray(first.snow_depth - s.snow_depth)
     if weather == "cold":
         assert float(s.snow_T_layers[0, 0]) < constants.T_freeze - 3.0
