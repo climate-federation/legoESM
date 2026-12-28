@@ -1,0 +1,19 @@
+# PMIP4-CMIP6 midHolocene (6 ka BP): orbit and trace gases; everything else as in
+# the pre-industrial control.  A forcing preset: use it as pi_1850.yaml says.
+#
+# Source: Otto-Bliesner et al. (2017), GMD 10, 3979-4003, Table 1 (p. 3983),
+# column "6 ka (midHolocene)"; solar constant "Same as piControl".
+include: pi_1850.yaml
+
+# Equal to the Berger (1978) orbit of 6 ka (orbit_year: -4050) to every printed
+# digit.  The paper cites Berger & Loutre (1991), whose own table has
+# e = 0.019249 at 6 ka.
+orbit_eccentricity: 0.018682
+orbit_obliquity_deg: 24.105
+orbit_long_perihelion_deg: 180.87  # table: perihelion - 180 = 0.87
+
+co2_ppmv: 264.4
+ch4_ppbv: 597.0
+n2o_ppbv: 262.0
+ccl4_pptv: 0.0                     # "Other GHGs: 0"
+cf4_pptv: 0.0

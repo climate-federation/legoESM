@@ -235,6 +235,8 @@ explicitly through `--config` (see above).
 - **Gravity-wave drag**: `--gravity-wave-drag` (default `mcfarlane`; `+`-joined compositions such as `hines+mcfarlane` accepted)
 - **Ozone**: `--ozone-source {standard,analytical,mls,none}` or `--ozone-forcing external --ozone-file …`
 - **GHG / aerosol**: `--ghg-forcing {constant,external}`, `--aerosol-forcing {off,external}`, `--aerosol-ccn`
+- **Paleoclimate**: `config/paleo/` holds the PMIP4 orbit, gases and solar constant of 1850, 6 ka and 21 ka;
+  see [forcing/paleoclimate.md](forcing/paleoclimate.md)
 - **Land**: `--use-multilayer-land` (interactive Richards land; production on; refused off the column loop)
 - **Surface**: Prescribed SST + SIC from NetCDF, blending surface temperature,
   albedo, and emissivity

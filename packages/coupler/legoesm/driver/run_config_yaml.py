@@ -61,7 +61,9 @@ def read_yaml_with_includes(path, _seen=None, renamed_keys=None) -> dict:
 
     Precedence: the including file's keys override the base it includes
     (base < file).  An ``include:`` path is resolved relative to the including
-    file.  Cycles and missing/non-mapping files raise.  Returns the merged raw
+    file.  A LIST of paths merges left to right (later wins): a run deck plus a
+    forcing preset, ``[../amip/amip_production.yaml, ../paleo/lgm_21ka.yaml]``.
+    Cycles and missing/non-mapping files raise.  Returns the merged raw
     dict; ``load_yaml_config`` then validates + type-coerces it.
     """
     import yaml
@@ -98,12 +100,14 @@ def read_yaml_with_includes(path, _seen=None, renamed_keys=None) -> dict:
     base_ref = doc.pop("include", None)
     merged: dict = {}
     if base_ref is not None:
-        if not isinstance(base_ref, str):
+        refs = base_ref if isinstance(base_ref, list) else [base_ref]
+        if not refs or not all(isinstance(r, str) for r in refs):
             raise SystemExit(
-                f"--config {path}: 'include' must be a single path string, "
-                f"got {type(base_ref).__name__}.")
-        merged.update(read_yaml_with_includes(p.parent / base_ref, _seen,
-                                             renamed_keys))
+                f"--config {path}: 'include' must be a path string or a list "
+                f"of path strings, got {base_ref!r}.")
+        for ref in refs:   # a later file overrides an earlier one
+            merged.update(read_yaml_with_includes(
+                p.parent / ref, set(_seen), renamed_keys))
     merged.update(doc)  # the including file overrides its base
     return merged
 
