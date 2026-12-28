@@ -1,7 +1,7 @@
 # Spin-up of the land carbon for the TRENDY runs
 
-The hourly land model runs 20-year cycles (weather of 1901-1920, CO2 of 1700, see
-`config/lmip/gcb2026_trendy_spinup.yaml`). After each cycle a controller job checks the
+The hourly land model runs 20-year cycles (weather of 1901-1920, CO2 and plant cover of
+1700, see `config/lmip/gcb2026_trendy_spinup.yaml`). After each cycle a controller job checks the
 cycle, resets wood and soil carbon to the balance of that cycle if they are still far
 from it, and submits the next one. It stops when the land carbon is steady.
 
@@ -25,6 +25,14 @@ from it, and submits the next one. It stops when the land carbon is steady.
 
 A reset is a new start state, not a flux. Its carbon (`analytic_reset_PgC`) is booked per
 pool in the restart and in the table below, never as uptake.
+
+## Land use
+The runs use one map with the plant cover of every year from 1700 to 2024
+(`scripts/data/build_luh2_surfdata.py`: CLM5's map in 2000, moved by the LUH3 land-use history).
+`surfdata.cover_year: 1700` holds the first one, here and in the runs without land-use change.
+Without that key every model year has its own cover; plants on land that changed its type leave
+the pools at New Year (`land_use_change.scheme: clearing`), and their carbon returns to the
+atmosphere from wood products (`f_luc`, part of `NBP`).
 
 ## Start and continue
 ```bash

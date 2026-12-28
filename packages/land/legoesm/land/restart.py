@@ -200,6 +200,8 @@ def save_land_restart(
     soil_dz=None,
     carbon_state=None,
     soil_frozen_fraction=None,
+    land_products=None,
+    cover_year: int | None = None,
     soil_hydraulics: dict[str, Any] | None = None,
     hydraulics=None,
 ) -> Path:
@@ -234,6 +236,11 @@ def save_land_restart(
         wrong depths.  BOTH stamps are written, from the one column given, so
         a reader that knows either spelling can check the file and the two can
         never disagree.
+
+    land_products : LandProducts, optional
+    cover_year : int, optional
+        Carbon of cleared plants that is still on its way to the atmosphere, and the year of the
+        plant cover the pools belong to (``land_use_change.scheme: clearing``).
 
     soil_hydraulics : dict, optional
         The :func:`soil_hydraulics_stamp` of the hydraulics this state was
@@ -302,6 +309,10 @@ def save_land_restart(
             payload[f"carbon_{field}"] = np.asarray(getattr(carbon_state, field))
     if soil_frozen_fraction is not None:
         payload["soil_frozen_fraction"] = np.asarray(soil_frozen_fraction)
+    if land_products is not None:
+        for field in land_products._fields:
+            payload[f"product_{field}"] = np.asarray(getattr(land_products, field))
+        payload["cover_year"] = np.array(int(cover_year), dtype=np.int64)
 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -490,6 +501,10 @@ def load_land_restart(
         raise ValueError(
             f"{path}: restart carries SOME carbon pools but is missing {_missing}; "
             "refusing to resume from a partially-written carbon state.")
+    from legoesm.land.land_use_change import LandProducts
+    products = None
+    if "cover_year" in data.files:
+        products = LandProducts(*(jnp.asarray(data[f"product_{f}"]) for f in LandProducts._fields))
     meta = {
         "restart_version": version,
         "land_mode": land_mode,
@@ -497,6 +512,8 @@ def load_land_restart(
         "n_steps_completed": int(data["n_steps_completed"]),
         "metadata": json.loads(str(data["metadata_json"])) if "metadata_json" in data.files else {},
         "carbon_state": carbon,
+        "land_products": products,
+        "cover_year": int(data["cover_year"]) if products is not None else None,
         "soil_frozen_fraction": (jnp.asarray(data["soil_frozen_fraction"])
                                  if "soil_frozen_fraction" in data.files else None),
         "soil_hydraulics": (json.loads(str(data["soil_hydraulics_json"]))

@@ -48,6 +48,7 @@ An experiment is fully described by a YAML file with this schema::
     surfdata:
       path: <path to a surfdata NetCDF (static CLM5 or transient LUH2/HYDE/...)>
       land_cover_dataset: clm5 | luh2 | luh3 | hyde | pongratz | kk10  # default clm5
+      cover_year: int             # optional: the plant cover of this year for the whole run
 
     time:
       dt: float                        # seconds
@@ -460,6 +461,12 @@ def validate_config(data: dict) -> LMIPConfig:
     if luc.get("scheme", "none") not in LUC_SCHEMES:
         raise ValueError(
             f"land_use_change.scheme={luc.get('scheme')!r} not in {LUC_SCHEMES}")
+    if luc.get("scheme") == "clearing" and not data["physics"].get("carbon_prognostic"):
+        raise ValueError("land_use_change.scheme=clearing needs physics.carbon_prognostic")
+    # The plant cover of this year for the whole run: a run without land-use change on a yearly map.
+    cover_year = surfdata.get("cover_year")
+    if cover_year is not None and (isinstance(cover_year, bool) or not isinstance(cover_year, int)):
+        raise ValueError(f"surfdata.cover_year must be a year (got {cover_year!r})")
     # A typo'd knob (e.g. clear_brun_frac) would otherwise be silently dropped and
     # the bookkeeping would run with defaults — a hard error instead.
     _luc_unknown = set(luc) - set(LandUseChangeConfig._fields)
