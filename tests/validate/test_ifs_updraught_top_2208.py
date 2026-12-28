@@ -10,6 +10,7 @@ import jax
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from scripts.validate import ifs_updraught_top_2208 as probe
@@ -70,6 +71,24 @@ def test_layer_means_and_split_keep_the_column():
     fine, edges = probe.split_layers(x, src, 4)
     assert fine.shape == (1, 32) and np.ptp(fine[0, 8:12]) > 0.1      # a profile, not a copy
     np.testing.assert_allclose(probe.layer_means(fine, edges, src), x, rtol=1e-12)
+
+
+def test_buoyancy_at_the_base_is_preset_and_not_taken_for_condensation():
+    col = probe.synthetic("sigma L60")
+    _, _, stages = probe.run(col, config=probe.OPENIFS, base_buoyancy=True)
+    t, a = stages["trigger"], stages["ascent"]
+    base = a["kcbot"][0]
+    assert a["zbuo"][0, base] == pytest.approx(
+        t["buoy"][0, base] * a["tvenh"][0, base] / constants.g, rel=1e-12)
+    assert a["zbuo"][0, base] > 0.1 and not a["condensed"][0, base]
+    rows = probe.level_table(stages)
+    np.testing.assert_allclose(*zip(*((r["k"], r["k_port"]) for r in rows if r.get("ends") == "")),
+                               rtol=1e-9)
+
+
+def test_top_layer_of_the_sounding_has_mass():
+    for n in (20, 101, 102, 140):
+        assert np.all(np.diff(np.asarray(_deep_column(nlev=n)[3])) > 0.0)
 
 
 def test_table_names_the_branch_that_ended_the_updraught():

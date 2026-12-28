@@ -274,7 +274,8 @@ def plot_updraught_top(out_dir, output):
 
     ax = axes[1, 2]
     ax.plot(x, get("heating_w_m2"), "o", c=blue, ms=8, label="mean of all columns")
-    ax.plot(x, [v or np.nan for v in get("heating_rms_difference_w_m2")], "s", c=orange, ms=8,
+    other = np.array(grids) != "L137"
+    ax.plot(x[other], np.array(get("heating_rms_difference_w_m2"))[other], "s", c=orange, ms=8,
             label="rms difference from L137, column by column")
     ax.set(ylabel="column heating (W m$^{-2}$)", ylim=(0, None), title="f. ERA5 columns: heating")
     ax.legend(fontsize=8)
