@@ -186,6 +186,7 @@ def run(a):
     import jax.numpy as jnp
     import numpy as np
     import yaml
+    from legoesm.atmosphere.dynamics.gcm.speedy_pe import SpeedyDycoreConfig
     from legoesm.training import scale_build as sb
     from legoesm.training.neural_gcm_spectral import spectral_state_to_carry
     from evaluations.wb_forecast import diagnose_and_regrid
@@ -272,7 +273,7 @@ def run(a):
                         deficit, needed = map(float, feasibility[j])
                         row.update(sink_deficit=deficit if np.isfinite(deficit) else None,
                                    substeps_needed=needed if np.isfinite(needed) else None,
-                                   native_feasibility=bool(np.isfinite([deficit, needed]).all() and deficit == 0. and needed <= 8))
+                                   native_feasibility=bool(np.isfinite([deficit, needed]).all() and deficit == 0. and needed <= SpeedyDycoreConfig().tracer_substeps))
                     if finite:
                         carry = jax.device_get(spectral_state_to_carry(state, grid, sigma))
                         extremes = {key: [float(np.min(getattr(carry, key))), float(np.max(getattr(carry, key)))]

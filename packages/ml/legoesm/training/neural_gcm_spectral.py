@@ -1465,27 +1465,18 @@ def spectral_rollout(
                    *(() if _open_sea is None else ("surface_evap_override_kg_m2_s",)))
 
     def _with_open_sea(shf, lhf, s):
-        """Heat [W/m2] and water [kg/m2/s] fluxes: the air-sea law with the air of
-        state ``s`` over open sea, the given climatology elsewhere."""
-        from legoesm.thermo import charged_latent_heat
-        from legoesm.training.wb_flux_climatology import open_sea_fluxes
+        """Heat [W/m2] and water [kg/m2/s] fluxes with the lowest air of state ``s``."""
+        from legoesm.training.wb_flux_climatology import fluxes_following_air
         f = spectral_pe_to_grid(s, grid, sigma_coord)
         q = s.tracers["q_v"]
         q = q.data if hasattr(q, "data") else q
 
         def low(x):
             return x[..., -1].reshape(-1)
-        is_sea, T_low = _open_sea > 0.5, low(f["T"])
-        # Columns without a sea temperature carry a sentinel; there the law sees
-        # the air's own temperature, so its unused branch keeps a finite gradient.
-        sea = open_sea_fluxes(
-            low(f["u"]), low(f["v"]), T_low, jnp.maximum(low(q), 0.0),
-            low(sigma_coord.pressure_at_full(f["p_s"])),
-            sigma_coord.pressure_at_half(f["p_s"])[..., -2:].reshape(-1, 2),
-            jnp.where(is_sea, _sfc_override, T_low))
-        # Elsewhere the water the turbulence scheme would derive itself.
-        rest = (shf, lhf, lhf / charged_latent_heat("constant", T_low))
-        return tuple(jnp.where(is_sea, a, b) for a, b in zip(sea, rest))
+        return fluxes_following_air(
+            _open_sea, shf, lhf, _sfc_override, low(f["u"]), low(f["v"]), low(f["T"]),
+            jnp.maximum(low(q), 0.0), low(sigma_coord.pressure_at_full(f["p_s"])),
+            sigma_coord.pressure_at_half(f["p_s"])[..., -2:].reshape(-1, 2))
 
     def _frames_at_step(step_idx):
         from legoesm.training.wb_flux_climatology import frames_at

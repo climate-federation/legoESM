@@ -155,10 +155,10 @@ def test_cached_sample_reads_the_climatology_not_its_own_fluxes(tmp_path, monkey
     assert set(without) == {"sfc_flux_frames"}
     # open sea: warmer than 272 K at the start, less than half land, finite
     sea = sb.with_flux_climatology(
-        {"T_sfc": np.array([300.0, 271.4, 290.0, np.nan, 272.5]),
-         "land_frac": np.array([0.0, 0.0, 0.7, 0.0, 0.4])}, SimpleNamespace(
+        {"T_sfc": np.array([300.0, 271.4, 290.0, np.nan, 272.5, np.inf]),
+         "land_frac": np.array([0.0, 0.0, 0.7, 0.0, 0.4, 0.0])}, SimpleNamespace(
         frames=_Clim().frames, drag_cd=None, interactive_sea=True), t[2], 1)
-    assert np.asarray(sea["sfc_open_sea"]).tolist() == [1.0, 0.0, 0.0, 0.0, 1.0]
+    assert np.asarray(sea["sfc_open_sea"]).tolist() == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
 
 
 def test_climatology_is_physics_only_and_needs_a_cache_dir():

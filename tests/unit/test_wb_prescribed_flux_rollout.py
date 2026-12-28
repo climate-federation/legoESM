@@ -249,9 +249,9 @@ def _sea_by_hand(grid, T_sfc):
 
 def test_heat_and_water_follow_the_air_over_open_sea_only(setup):
     """Open-sea columns get CESM's sensible heat, latent heat and water for the
-    step's own air; the other columns keep the climatology's heat and the water
-    that belongs to it."""
-    from legoesm import constants
+    step's own air; the other columns keep the climatology's heat and the water the
+    turbulence scheme derives from it."""
+    from legoesm.thermo import charged_latent_heat
     grid, ncol, base, run, _ = setup
     sea = np.arange(ncol) % 2 == 0
     _, ps, _ = run({**base, "sfc_flux_frames": _heat_frames(ncol, 150.0, 80.0),
@@ -263,7 +263,8 @@ def test_heat_and_water_follow_the_air_over_open_sea_only(setup):
     for got, law, clim in (
             (ps.surface_shflx_override_w_m2, sh, 150.0),
             (ps.surface_lhflx_override_w_m2, lh, 80.0),
-            (ps.surface_evap_override_kg_m2_s, water, 80.0 / constants.L_v)):
+            (ps.surface_evap_override_kg_m2_s, water,
+             80.0 / float(charged_latent_heat("constant", 300.0)))):
         np.testing.assert_allclose(np.asarray(got), np.where(sea, law, clim),
                                    rtol=1e-4)
 
@@ -285,78 +286,92 @@ def test_open_sea_does_not_read_the_climatology_heat(setup):
     clim = run({**base, "sfc_flux_frames": _heat_frames(ncol, 150.0, 80.0)})
     np.testing.assert_allclose(np.asarray(land.T_hat.data),
                                np.asarray(clim.T_hat.data), rtol=1e-6, atol=1e-5)
+    np.testing.assert_allclose(_raw(land.tracers["q_v"]), _raw(clim.tracers["q_v"]),
+                               rtol=1e-6)
     assert lowest_T(land) != lowest_T(a)
 
 
-def test_the_air_gets_the_heat_and_water_the_sea_gives(setup):
-    """Budget of the turbulence scheme under the three handed-over fluxes, area
-    means: column water gain = water flux, column heat gain = sensible + latent
-    heat less the reference latent heat of that water (no wind, so no friction
-    heat)."""
+@pytest.mark.parametrize("scheme, substeps, micro, heat_tol", [
+    ("louis", 1, "none", 1e-4), ("clubb", 2, "morrison", 2e-2)])
+def test_the_air_gets_the_heat_and_water_the_sea_gives(scheme, substeps, micro, heat_tol):
+    """Budget under the three handed-over fluxes, area means: column water gain =
+    the water flux itself (here half of what the latent heat would imply, so an
+    ignored water flux shows), column heat gain = sensible + latent heat less the
+    reference latent heat of that water.  Calm unsaturated air: no friction heat,
+    no condensation (CLUBB keeps a little of the heat as turbulent energy)."""
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig,
+        MorrisonConfig,
+    )
+    from legoesm.atmosphere.physics.physics_state import init_physics_state
+    from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.grids.vertical import create_sigma_coordinate
+
     from legoesm import constants
-    grid, ncol, _, _, _ = setup
-    carry, sigma = _mini_spectral_state(grid, NLEV)
-    state = carry_to_spectral_state(carry, grid)
-    physics, _ = make_aimip_classical_spectral_physics(
-        AIMIPClassicalParams.from_defaults(), grid, dt=DT, radiation="gray",
-        split_rad=True, turbulence_scheme="louis", convection_scheme="none",
-        gwd_scheme="none", microphysics_scheme="none", allow_unfilled_families=True)
-    sh, lh, water = _sea_by_hand(grid, 300.0)
-    ps = physics.init_phys_state(ncol, NLEV)._replace(
-        surface_T_sfc_override=jnp.full((ncol,), 300.0),
-        surface_shflx_override_w_m2=sh, surface_lhflx_override_w_m2=lh,
-        surface_evap_override_kg_m2_s=water, surface_cd_override=jnp.full((ncol,), 1.5e-3))
-    tend, _ = physics.with_phys_state(state, grid, sigma, ps)
+    grid, sigma = create_gaussian_grid(n_max=8), create_sigma_coordinate(6)
+    shape = (grid.n_lat, grid.n_lon, 6)
+    ncol, none = grid.n_lat * grid.n_lon, PhysicsConfig()
+    state = isothermal_rest_state_spectral(
+        grid, sigma, T_init=285.0, p_s_init=1.0e5, tracers={
+            "q_v": jnp.full(shape, 2.0e-3),
+            **{k: jnp.zeros(shape) for k in ("q_c", "q_i", "q_r")}})
+    cfg = PhysicsConfig(
+        radiation=none.radiation._replace(scheme="none"),
+        convection=none.convection._replace(scheme="none"),
+        gravity_wave_drag=none.gravity_wave_drag._replace(scheme="none"),
+        microphysics=MicrophysicsConfig(
+            scheme=micro, morrison=MorrisonConfig(warm_rain_scheme="kk2000")),
+        turbulence=TurbulenceConfig(scheme=scheme, clubb=CLUBBConfig(prognostic=True)))
+    sh, lh = 40.0, 100.0
+    water = 0.5 * lh / constants.L_v
+    ps = init_physics_state(ncol, 6, cfg)._replace(**{
+        k: jnp.full((ncol,), v) for k, v in (
+            ("surface_T_sfc_override", 290.0), ("surface_shflx_override_w_m2", sh),
+            ("surface_lhflx_override_w_m2", lh), ("surface_evap_override_kg_m2_s", water),
+            ("surface_cd_override", 1.5e-3))})
+    out = make_physics(cfg, model_type="spectral_pe", dt=DT,
+                       cld_macmic_num_steps=substeps)(state, grid, sigma, phys_state=ps)
+    tend = out[0] if isinstance(out, tuple) else out
     mass = np.asarray(jnp.diff(sigma.pressure_at_half(jnp.asarray(1.0e5)))) / constants.g
-    w = np.asarray(grid.weights)[:, None] * np.ones((1, len(grid.lon)))
+    w = np.asarray(grid.weights)[:, None] / (2.0 * grid.n_lon)
 
     def mean(x):
-        return float((np.asarray(x) * w).sum() / w.sum())
-    dq = _raw(tend.tracers["q_v"])
+        return float(((np.asarray(x) * mass).sum(-1) * w).sum())
+    gain = {k: mean(_raw(tend.tracers[k])) for k in state.tracers}
+    np.testing.assert_allclose(gain.pop("q_v"), water, rtol=1e-5)
+    np.testing.assert_allclose(list(gain.values()), 0.0, atol=1e-6 * water)
     dT = np.asarray(sh_synthesis_3d(grid, tend.T_hat.data)).real
-    np.testing.assert_allclose(mean((dq * mass).sum(-1)), mean(np.reshape(water, w.shape)),
-                               rtol=1e-5)
-    np.testing.assert_allclose(
-        constants.c_pd * mean((dT * mass).sum(-1)),
-        mean(np.reshape(sh + lh - constants.L_v * water, w.shape)), rtol=1e-4)
+    np.testing.assert_allclose(constants.c_pd * mean(dT), sh + lh - constants.L_v * water,
+                               rtol=heat_tol)
 
 
-def test_open_sea_law_gradient():
-    """Finite and right (against finite differences) in the air and the sea."""
+def test_fluxes_following_air_gradient():
+    """Right against finite differences in the air and the sea temperature, for open
+    sea, land without a sea temperature (sentinel) and sea ice."""
     import jax
     from jax.test_util import check_grads
-    from legoesm.training.wb_flux_climatology import open_sea_fluxes
+    from legoesm.atmosphere.physics.physics_state import NO_SFC_T_OVERRIDE
+    from legoesm.training.wb_flux_climatology import fluxes_following_air
     if not jax.config.jax_enable_x64:
         pytest.skip("finite differences need float64")
-    p_half = jnp.asarray([[9.7e4, 1.0e5]] * 3)
+    p_half = jnp.asarray([[9.7e4, 1.0e5]] * 5)
+    heat = jnp.asarray([10.0, 20.0, 30.0, 40.0, 50.0])
 
-    def f(u, v, T, q, ts):
-        sh, lh, water = open_sea_fluxes(u, v, T, q, p_half.mean(-1), p_half, ts)
-        return jnp.sum(sh + lh) / 100.0 + 1e4 * jnp.sum(water)
-    air = (jnp.asarray([5.0, -8.0, 2.0]), jnp.asarray([3.0, 1.0, -6.0]),
-           jnp.asarray([285.0, 296.0, 278.0]), jnp.asarray([5e-3, 1.2e-2, 2e-3]),
-           jnp.asarray([290.0, 295.0, 291.0]))
+    def f(u, v, T, q, warmer):
+        T_sfc = jnp.asarray([290.0, 295.0, 291.0, NO_SFC_T_OVERRIDE, 271.4]) + warmer
+        sh, lh, water = fluxes_following_air(
+            jnp.asarray([1.0, 1.0, 1.0, 0.0, 0.0]), heat, 2 * heat, T_sfc,
+            u, v, T, q, p_half.mean(-1), p_half)
+        return (sh + lh) / 100.0 + 1e4 * water
+    air = (jnp.asarray([5.0, -8.0, 2.0, 4.0, 3.0]), jnp.asarray([3.0, 1.0, -6.0, 2.0, 1.0]),
+           jnp.asarray([285.0, 296.0, 278.0, 280.0, 265.0]),
+           jnp.asarray([5e-3, 1.2e-2, 2e-3, 4e-3, 1e-3]), jnp.zeros(5))
     check_grads(f, air, order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)
-
-
-def test_gradient_passes_columns_without_a_sea_temperature(setup):
-    """Land columns have no sea temperature (NaN in the forcing): the gradient of a
-    step with open sea beside them stays finite and is not zero."""
-    import equinox as eqx
-    import jax
-    grid, ncol, base, run, _ = setup
-    carry, _ = _mini_spectral_state(grid, NLEV)
-    state = carry_to_spectral_state(carry, grid)
-    land = np.arange(ncol) % 3 == 0
-    f = {**base, "T_sfc": jnp.where(land, jnp.nan, 300.0),
-         "sfc_flux_frames": _heat_frames(ncol, 20.0, 60.0),
-         "sfc_open_sea": jnp.asarray(~land, jnp.float32)}
-
-    def warmth(s):
-        return jnp.sum(jnp.real(run(f, n_steps=1, init=s).T_hat.data[0]))
-    g = jax.tree.leaves(eqx.filter_grad(warmth)(state))
-    assert all(bool(jnp.all(jnp.isfinite(x))) for x in g)
-    assert max(float(jnp.max(jnp.abs(x))) for x in g) > 0.0
+    by_air = jax.grad(lambda T: f(air[0], air[1], T, air[3], air[4]).sum())(air[2])
+    assert bool(jnp.all(jnp.isfinite(by_air))) and bool(jnp.all(by_air[:3] < 0.0))
 
 
 def test_open_sea_guards(setup):

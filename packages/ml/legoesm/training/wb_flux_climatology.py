@@ -255,11 +255,13 @@ def frames_at(frames, elapsed_s):
 
 def open_sea_mask(T_sfc, land_frac):
     """``(n_columns,)`` float32: 1 where the column is open sea at the forecast
-    start (sea temperature [K] above ``OPEN_SEA_T_MIN``, less than half land)."""
+    start (finite sea temperature [K] above ``OPEN_SEA_T_MIN``, less than half
+    land)."""
     import jax.numpy as jnp
 
-    warm = jnp.nan_to_num(jnp.reshape(jnp.asarray(T_sfc), (-1,))) > OPEN_SEA_T_MIN
-    return (warm & (jnp.reshape(jnp.asarray(land_frac), (-1,)) < 0.5)).astype(jnp.float32)
+    t = jnp.reshape(jnp.asarray(T_sfc), (-1,))
+    sea = jnp.reshape(jnp.asarray(land_frac), (-1,)) < 0.5
+    return (jnp.isfinite(t) & (t > OPEN_SEA_T_MIN) & sea).astype(jnp.float32)
 
 
 def open_sea_fluxes(u, v, T, q_v, p_full, p_half, T_sfc):
@@ -283,6 +285,23 @@ def open_sea_fluxes(u, v, T, q_v, p_full, p_half, T_sfc):
     _, _, sensible, latent, _ = surface_fluxes_at_lowest_level(
         u, v, T, q_v, T_sfc, q_sfc, compute_rho(T, p_full, q_v), law, z_full[:, -1])
     return sensible, latent, latent / charged_latent_heat(law.bulk_scheme, T_sfc)
+
+
+def fluxes_following_air(open_sea, shf, lhf, T_sfc, u, v, T, q_v, p_full, p_half):
+    """Sensible heat [W/m2], latent heat [W/m2] and water [kg/m2/s], positive UP, of
+    every column: :func:`open_sea_fluxes` where ``open_sea`` is above 0.5, elsewhere
+    the given heat fluxes with the water the turbulence scheme itself derives from
+    them.  ``T_sfc``: the surface temperature override of the physics state; a column
+    without one (the sentinel) takes the lowest air's, as the scheme does, so the
+    law's unused branch there keeps a finite gradient."""
+    import jax.numpy as jnp
+    from legoesm.atmosphere.physics.physics_state import SFC_T_OVERRIDE_VALID_MIN
+    from legoesm.thermo import charged_latent_heat
+
+    T_srf = jnp.where(T_sfc > SFC_T_OVERRIDE_VALID_MIN, T_sfc, T)
+    sea = open_sea_fluxes(u, v, T, q_v, p_full, p_half, T_srf)
+    rest = (shf, lhf, lhf / charged_latent_heat("constant", T_srf))
+    return tuple(jnp.where(open_sea > 0.5, a, b) for a, b in zip(sea, rest, strict=True))
 
 
 class FluxClimatology:
