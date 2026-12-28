@@ -14760,9 +14760,8 @@ class ModelDriver:
             self._aerosol_lw_active, self._ghg_active, bool(self._experiment),
         ) or (cfg.nc_from_aerosol and self._aerosol_active))
 
-    def _log_sfc_export(self):
-        """Report the surface shortwave the coupler is handed, once per run."""
-        sw = self._carry_aux.get("held_sw_net_sfc")
+    def _log_sfc_export(self, sw):
+        """Report the surface shortwave ``sw`` the coupler is handed, once per run."""
         if sw is None or getattr(self, "_logged_sfc_export", False):
             return
         logger.info(
@@ -18252,7 +18251,8 @@ class ModelDriver:
                                             jnp.asarray(_sfc_diag[2].data
                                                         ).reshape(-1),
                                         ).reshape(jnp.shape(_sfc_diag[2].data)))
-                            self._log_sfc_export()
+                            self._log_sfc_export(
+                                self._carry_aux.get("held_sw_net_sfc"))
                         self._current_day = _force_day
                         self._segment_callback(self, _force_day, 86400.0)
                     # Sample the daily fields at the CANONICAL day boundary
@@ -19840,7 +19840,7 @@ class ModelDriver:
                                         _cpl_now[:2]):
                         if _v is not None:
                             self._carry_aux[_key] = jnp.reshape(_v, _shp)
-                    self._log_sfc_export()
+                    self._log_sfc_export(self._carry_aux.get("seg_sw_net_sfc"))
                     _cpl_day = (_DAY_ORIGIN
                                 + (start_step + step + 1) * DT / 86400.0)
                     self._current_day = _cpl_day
