@@ -128,6 +128,57 @@ def load_two_steps(store, directory):
     return *load_pair(store), then["y"].values
 
 
+def forecast_loss(m, grid, x, y, w, *, stages):
+    """``(loss, result)`` of one forecast.  With two stages the first guess is
+    trained as a forecast too: the rates are computed there."""
+    import jax
+    from legoesm.ml.loss import area_weighted_mse
+    result, guess = jax.vmap(lambda v: m(v, grid, guess=True))(x)
+    return sum(area_weighted_mse(p, y, grid.weights, w)
+               for p in ((result, guess) if stages == 2 else (result,))), result
+
+
+def two_step_gradient(one_step, onward, grid):
+    """``f(m, x, (y, y2), w) -> (loss, gradient)`` for two forecasts in a row:
+    ``one_step(m, grid, x, y, w)``, then the same on ``onward(grid, result, y2)``,
+    the inputs, target and weights that follow from its result.
+
+    In three compiled calls, because the layers of two forecasts do not fit in one
+    GPU (one call asked for 104 GiB): forward; the second forecast's gradient with
+    respect to ``m`` and the first result; and the first forecast's, with that as
+    the cotangent of its result.  The second one's waits in the host's memory."""
+    import jax
+    import jax.numpy as jnp
+    forward = eqx.filter_jit(lambda grid, m, x, y, w: one_step(m, grid, x, y, w))
+
+    @eqx.filter_jit
+    def second(grid, m, result, y2):
+        return eqx.filter_value_and_grad(
+            lambda a: one_step(a[0], grid, *onward(grid, a[1], y2))[0])((m, result))
+
+    @eqx.filter_jit
+    def first(grid, m, x, y, w, seed):
+        def f(m):
+            loss, result = one_step(m, grid, x, y, w)
+            return loss + jnp.vdot(result, seed)
+        return eqx.filter_grad(f)(m)
+
+    def move(tree, kind):
+        if jax.default_backend() != "gpu":          # one memory
+            return tree
+        return jax.block_until_ready(jax.device_put(tree, jax.sharding.SingleDeviceSharding(
+            jax.devices()[0], memory_kind=kind)))
+
+    def gradient(m, x, y, w):
+        loss, result = forward(grid, m, x, y[0], w)
+        later, (theirs, seed) = second(grid, m, result, y[1])
+        del result
+        theirs = move(theirs, "pinned_host")
+        ours = first(grid, m, x, y[0], w, seed)
+        return loss + later, jax.tree.map(jnp.add, ours, move(theirs, "device"))
+    return gradient
+
+
 def compute_stats(stores, lat_weights):
     """Per channel, over the valid cells of ``stores`` (area weighted): mean and
     std of the input state, of the 3 h change, and of the target state."""
@@ -891,23 +942,19 @@ def main(argv=None):
     def loss_of(m, grid, x, y, w):
         return area_weighted_mse(jax.vmap(lambda v: m(v, grid))(x), y, grid.weights, w)
 
-    def one_step(m, grid, x, y, w):
-        """``(loss, result)``.  With two stages the first guess is trained as a
-        forecast too: the rates are computed there."""
-        result, guess = jax.vmap(lambda v: m(v, grid, guess=True))(x)
-        return sum(area_weighted_mse(p, y, grid.weights, w)
-                   for p in ((result, guess) if args.stages == 2 else (result,))), result
+    one_step = functools.partial(forecast_loss, stages=args.stages)
 
     def trained_loss(m, grid, x, y, w):
-        if not args.second_step:
-            return one_step(m, grid, x, y, w)[0]
-        y, y2 = y
-        # recomputed in the backward pass: its layers would not fit beside the second step's
-        loss, result = eqx.filter_checkpoint(one_step)(m, grid, x, y, w)
+        return one_step(m, grid, x, y, w)[0]
+
+    if args.second_step:
         mean, std = normalisation(stats)
         normalise = make_normalise(stats, static, n_plev, extra)
-        return loss + one_step(m, grid, *jax.vmap(
-            lambda a, b: normalise(grid, a * std + mean, b))(result, y2))[0]
+        gradient = two_step_gradient(one_step, lambda grid, result, y2: jax.vmap(
+            lambda a, b: normalise(grid, a * std + mean, b))(result, y2), grid)
+    else:                                   # compiled: op by op it holds far more memory
+        def gradient(m, x, y, w):
+            return eqx.filter_jit(eqx.filter_value_and_grad(trained_loss))(m, grid, x, y, w)
 
     if args.start_from and not args.resume:
         template = shapes((model, eqx.filter_eval_shape(
@@ -917,9 +964,7 @@ def main(argv=None):
         print(f"[START] weights of {args.start_from}", flush=True)
     if not args.resume:                     # before the optimizer state takes its memory
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))
-        # compiled: op by op it holds far more memory than a training step
-        grads = eqx.filter_jit(eqx.filter_grad(trained_loss))(model, grid, *batch(
-            [load(train[i]) for i in order[:args.batch_size]]))
+        grads = gradient(model, *batch([load(train[i]) for i in order[:args.batch_size]]))[1]
         assert_no_inert(named_leaves(grads))
         require_finite(grads, "gradient at step one")
         print(f"[GRADCHECK] {len(named_leaves(grads))} trainable leaves, "
@@ -950,7 +995,17 @@ def main(argv=None):
                 raise SystemExit(f"--resume: {saved[-1]} holds epoch {int(done)}")
             print(f"[RESUME] {saved[-1].name}", flush=True)
 
-    step = make_train_step(optimizer, grid, trained_loss)
+    if args.second_step:
+        @eqx.filter_jit(donate="all")
+        def update(m, opt_state, grads):
+            updates, opt_state = optimizer.update(grads, opt_state, m)
+            return eqx.apply_updates(m, updates), opt_state
+
+        def step(m, opt_state, x, y, w):
+            loss, grads = gradient(m, x, y, w)
+            return *update(m, opt_state, grads), loss
+    else:
+        step = make_train_step(optimizer, grid, trained_loss)
     validate = eqx.filter_jit(loss_of)
     for epoch in range(first, args.epochs):
         tic = time.perf_counter()

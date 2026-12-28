@@ -944,25 +944,58 @@ def two_steps(native_data, tmp_path_factory):
     return pairs, then, top / "run"
 
 
+def _network(pairs, origin):
+    """``(model, grid, static, stats, extra inputs)`` of the trained run ``origin``."""
+    from legoesm.ml.training import load_checkpoint
+    static, stats = np.load(pairs / "grid_static.npz"), dict(np.load(origin / "stats.npz"))
+    run = json.loads((origin / "run.json").read_text())
+    grid = trainer.make_grid(static, "double")
+    const = np.flatnonzero(trainer.constant_inputs(stats))
+    model, optimizer = trainer.build(run, static["channels"].size, 0, const, grid, stats=stats,
+                                     static=static)
+    model = load_checkpoint((model, optimizer.init(eqx.filter(model, eqx.is_array)),
+                             jax.numpy.asarray(0)), origin / "epoch_0000.eqx")[0]
+    return model, grid, static, stats, trainer.extra_inputs(run, static, np.float64)
+
+
+def test_two_step_gradient_in_parts_is_that_of_the_whole(two_steps):
+    pairs, then, origin = two_steps
+    model, grid, static, stats, extra = _network(pairs, origin)
+    mean, std = trainer.normalisation(stats)
+    normalise = trainer.make_normalise(stats, static, 0, extra)
+    x, y, y2 = trainer.load_two_steps(trainer.split_stores(pairs)["train"][0], then)
+    x, y, w = (a[None] for a in trainer.make_features(stats, static, 0, extra, grid)(x, y))
+
+    def one_step(*a):
+        return trainer.forecast_loss(*a, stages=2)
+
+    def onward(grid, result, y2):
+        return jax.vmap(lambda a, b: normalise(grid, a * std + mean, b))(result, y2)
+
+    def whole(m, through):
+        loss, result = one_step(m, grid, x, y, w)
+        return loss + one_step(m, grid, *onward(grid, through(result), y2[None]))[0]
+    got_loss, got = trainer.two_step_gradient(one_step, onward, grid)(model, x, (y, y2[None]), w)
+    loss, want = eqx.filter_jit(eqx.filter_value_and_grad(whole))(model, lambda r: r)
+    np.testing.assert_allclose(got_loss, loss, rtol=1e-6)
+    cut = eqx.filter_jit(eqx.filter_grad(whole))(model, jax.lax.stop_gradient)
+    off = [float(np.abs(a - b).max() / np.abs(b).max()) for tree in (got, cut) for a, b in
+           zip(*(jax.tree.leaves(t) for t in (tree, want)), strict=True)]
+    half = len(off) // 2
+    assert max(off[:half]) < 1e-5 and max(off[half:]) > 1e-2       # without the way back: seen
+
+
 def test_second_step_starts_from_the_networks_own_result(two_steps, tmp_path):
     from legoesm.ml.loss import area_weighted_mse
-    from legoesm.ml.training import load_checkpoint
     pairs, then, origin = two_steps
     out = tmp_path / "out"
     # a learning rate of nothing: all losses are those of the start weights
     trainer.main(_args(pairs, out, 1, *TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"),
                        "--second-step", str(then), "--learning-rate", "1e-14"))
-    static, stats = np.load(pairs / "grid_static.npz"), dict(np.load(origin / "stats.npz"))
-    run = json.loads((origin / "run.json").read_text())
-    grid = trainer.make_grid(static, "double")
+    model, grid, static, stats, extra = _network(pairs, origin)
     const = np.flatnonzero(trainer.constant_inputs(stats))
     mean, std = trainer.normalisation(stats)
-    extra = trainer.extra_inputs(run, static, np.float64)
     features = trainer.make_features(stats, static, 0, extra, grid)
-    model, optimizer = trainer.build(run, static["channels"].size, 0, const, grid, stats=stats,
-                                     static=static)
-    model = load_checkpoint((model, optimizer.init(eqx.filter(model, eqx.is_array)),
-                             jax.numpy.asarray(0)), origin / "epoch_0000.eqx")[0]
     want = []
     for store in trainer.split_stores(pairs)["train"]:
         x, _ = trainer.load_pair(store)
