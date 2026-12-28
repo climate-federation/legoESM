@@ -130,8 +130,9 @@ class SnowColumnConfig(NamedTuple):
     """Multi-layer snowpack configuration."""
     n_layers: int = 5                    # fixed number of snow layers
     # Liquid a layer holds against draining: "ice_mass" = irreducible_liq_frac of its ice;
-    # "pore_volume" = CLM5's irreducible_pore_frac of its pores (at most the mass of its
-    # ice), 6 times as much at 100, 1.5 times at 300 kg/m3.
+    # "pore_volume" = CLM5's irreducible_pore_frac of its pores, 6 times as much at 100,
+    # 1.5 times at 300 kg/m3.  KNOWN DIFFERENCE: at most the mass of the layer's ice, which
+    # CLM5 does not ask for; it matters in a layer that has nearly melted away.
     liquid_holding: str = "ice_mass"
     irreducible_liq_frac: float = 0.05   # liquid held per unit ice mass [-]
     irreducible_pore_frac: float = 0.033  # share of the pore volume [-] (CTSM ssi)

@@ -6331,8 +6331,8 @@ def test_surface_albedo_by_band_round_trip_and_refusal():
 
 
 def test_land_soil_heat_scheme_round_trip_and_refusal():
-    """The calibrated soil by default, CLM5's soil with the insulating snow layer in
-    the CAM-like deck (also with snow on leaves); refused without soil layers."""
+    """The calibrated soil by default, CLM5's soil with its five snow layers in the
+    CAM-like deck (also with snow on leaves); refused without soil layers."""
     from legoesm.driver.config import ExperimentConfig
     from legoesm.driver.run_config_yaml import load_yaml_config
     p = build_arg_parser()
@@ -6345,9 +6345,10 @@ def test_land_soil_heat_scheme_round_trip_and_refusal():
         p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
     on = build()
     assert on.land_soil_heat_scheme == "clm5"
-    assert on.land_snow_insulation and on.land_canopy_snow and on.land_canopy_implicit_ground_flux
+    assert (on.land_snow_scheme, on.land_snow_layers, on.land_snow_insulation) == ("layered", "clm5", False)
+    assert on.land_canopy_snow and on.land_canopy_implicit_ground_flux
     assert build("--land-soil-heat-scheme", "calibrated").land_soil_heat_scheme == "calibrated"
-    assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow "))
+    assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow ", "land_snow_"))
     assert "land_soil_heat_scheme" in _errors_of(on._replace(land_soil_heat_scheme="clm4"))
     assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
 
