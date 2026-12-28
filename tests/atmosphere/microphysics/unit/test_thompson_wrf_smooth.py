@@ -136,7 +136,8 @@ CROSSINGS = {
                                                       interpolate_temperature=True) / 1e6,
     "dust floor": lambda s: WA.ice_demott(-20.0, 0.0, 0.0, 0.0, 1.29226, 5.0e5 * (1 + s),
                                           floor_width=0.1) / 1e2,
-    "activation": lambda s: SM.onset(None, 5.0e-4 + 1e-2 * s, DEF.activation_onset_width),
+    "activation": lambda s: SM.onset(None, DEF.activation_onset_width * (0.5 + 10.0 * s),
+                                     DEF.activation_onset_width),
     "first droplets lost": lambda s: SM.onset(None, 4e-5 + 1e-3 * s, DEF.evaporation_onset_width),
     "last droplets": lambda s: SM.onset(None, 0.02 + s, DEF.evaporation_end_width),
     "droplet deficit": lambda s: SM.shortfall(1.0, 0.95 * (1 + s), DEF.number_rel_width),
@@ -315,6 +316,43 @@ def test_past_the_end_of_the_graupel_tables():
     left = np.asarray(sum(getattr(o, v) - a[v] for v in WATER))
     print("qg", np.asarray(o.qg)[0, 0], "qr", np.asarray(o.qr)[0, 0], "water made", left[0, 0])
     assert np.abs(left).max() < 1e-11
+
+
+def test_a_slowly_condensing_cloud_keeps_its_droplets():
+    """A saturated cloud in which little condenses per step: WRF activates droplets as soon
+    as anything condenses.  60 steps of 20 s; with ``activation_onset_width = 1e-3`` the
+    cloud kept 43 % of WRF's water and 22 % of its droplets."""
+    a, _, opt = GEN.inputs(FX, "dt60")
+    j = [str(n) for n in FX["dt60_names"]].index("evaporating_cloud")
+    a = {v: x[j:j + 1] for v, x in a.items()}
+    mass = thompson_air_density(a["T"], a["p"], a["qv"]) * a["dz"]
+
+    def left(sm):
+        state, _ = GEN.sequence(a, 0.0, 20.0, opt, 60, 60, smoothing=sm)
+        return [float(jnp.sum(state[v][0] * mass)) for v in ("qc", "nc")]
+    wrf, mine = left(HARD), left(DEF)
+    print("cloud water [kg/m2] and droplets [1/m2]: hard", wrf, "smooth", mine)
+    np.testing.assert_allclose(mine, wrf, rtol=0.05)
+
+
+def test_a_limit_cuts_the_drop_number_with_the_mass():
+    """Graupel melts and is swept up by rain until it is gone: the drops made per kg of it
+    are those of a short step (1.4 times as many when a limit scales the masses only)."""
+    cell = dict(T=283.0, p=8.0e4, dz=1.0e18, w=0.2, qr=1.0e-3, nr=2.0e3, qg=1.0e-4,
+                nwfa=3.0e8, nifa=1.0e6)
+    a = {v: jnp.full((1, 4), cell.get(v, 0.0)) for v in GEN.FIN + GEN.AERO}
+    a |= {v: jnp.zeros(1) for v in ("nwfa2d", "nifa2d")}
+    a["qv"] = rslf(a["p"], a["T"])
+
+    def lost_and_made(dt):
+        o, dry = (GEN.step(dict(a, qg=g * a["qg"]), dt, 1, cloud_sed_to_rain=True)
+                  for g in (1.0, 0.0))
+        return float((a["qg"] - o.qg)[0, 0]), float((o.nr - dry.nr)[0, 0])
+    mass, drops = lost_and_made(1.0)
+    all_mass, all_drops = lost_and_made(1.4 * cell["qg"] / mass)
+    assert 0.0 < mass < all_mass == cell["qg"]
+    print("drops per kg, long / short step", all_drops / all_mass / (drops / mass))
+    np.testing.assert_allclose(all_drops / all_mass, drops / mass, rtol=1e-9)
 
 
 @pytest.mark.parametrize("tag", ONE_STEP)

@@ -63,12 +63,16 @@ compiled Fortran:
   column: ice number +14 % (Arctic cloud at 249 K with 1e8 dust per kg), cloud water +18 %
   (0.0111 for 0.0095 kg/m^2 in a thin frontal cloud), precipitation +3 % (melting snow).
 * 60 steps of 20 s, 8 columns: ice number +0.2 % together, +1.8 % at most; cloud water
-  +1 %, +4 % at most; precipitation within 0.1 % in five columns, +8 % in a cold Arctic
-  one (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for
+  -0.4 % together, 1 % at most; precipitation within 0.12 % in five columns, +8 % in a cold
+  Arctic one (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for
   31.4 kg/m^2).  That last difference is the water WRF makes: with
   ``close_water_budget=False`` the column rains 31.4 kg/m^2.
 * A cloud at the edge of vanishing (99 to 100 % evaporated or frozen out within the step)
   keeps 40 to 50 % less water than WRF: its last 5 % go smoothly.
+* WRF activates droplets as soon as anything condenses, the smooth form fully from 1e-5 of
+  the saturation vapour per step (ascent of about 0.5 mm/s with steps of 60 s).  A
+  saturated cloud without ascent or cooling, 20 minutes: cloud water +1.3 %, droplets -3 %
+  with steps of 20 s, -1.7 % and -25 % with steps of 40 s.
 
 What WRF's own scheme gives a seeding study
 -------------------------------------------
@@ -212,8 +216,8 @@ class ThompsonSmoothing(NamedTuple):
     number_rel_width: float = 0.1
     #: Cloud and rain content above which the freezing tables act, in ln(content) [-].
     content_ln_width: float = 0.5
-    #: Condensed water over saturation vapour at which activation is complete [-].
-    activation_onset_width: float = 1.0e-3
+    #: Condensed water of the step over saturation vapour at which activation is complete [-].
+    activation_onset_width: float = 1.0e-5
     #: Water subsaturation at which the loss of the smallest droplets is complete [-].
     evaporation_onset_width: float = 1.0e-4
     #: Share of the cloud water left below which the last droplets evaporate [-].
