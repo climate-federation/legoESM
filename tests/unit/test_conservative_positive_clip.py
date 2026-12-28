@@ -751,7 +751,8 @@ class TestConservingFormAlways:
         created = -p_s[0] * jnp.sum(raw["q_v"][0] * dsigma)
         np.testing.assert_allclose(out["p_s"], p_s.at[0].add(created), rtol=1e-12)
 
-    def test_per_step_saturation_adjustment_closes_energy_and_water(self):
+    @pytest.mark.parametrize("rh_width", [0.0, 1.0 / 300.0])   # hard, default
+    def test_per_step_saturation_adjustment_closes_energy_and_water(self, rh_width):
         """Condensing the excess keeps c_pd*T + L_v*q_v of every cell (constant
         L_v, the energy the driver budgets) while the rain is still in it.  The
         rain then leaves with its mass: the column loses exactly that water and,
@@ -770,7 +771,8 @@ class TestConservingFormAlways:
         out = {}
         driver = SimpleNamespace(
             sigma=sigma, state=SimpleNamespace(p_s=SimpleNamespace(data=p_s)),
-            config=SimpleNamespace(energy_consistent_moisture_clip=True),
+            config=SimpleNamespace(energy_consistent_moisture_clip=True,
+                                   sat_adjust_rh_width=rh_width),
             grid=None, _qv_smooth_coeff=0.0,
             _water_mass_names=lambda: WATER_MASS_SPECIES,
             _per_step_moist=lambda: raw,

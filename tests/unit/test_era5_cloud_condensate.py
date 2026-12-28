@@ -415,14 +415,18 @@ def test_the_surface_temperature_reload_does_not_touch_the_cloud_store():
     tree = ast.parse(pathlib.Path(
         "packages/ml/legoesm/training/scale_build.py").read_text())
     functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    # One function sets the flag; both loaders take their config from it.
+    config, = [n.value for n in ast.walk(functions["wb_state_cache_configs"])
+               if isinstance(n, ast.Assign)
+               and any(ast.unparse(t) == "sst_cfg" for t in n.targets)]
+    assert any(k.arg == "load_cloud_condensate" and ast.unparse(k.value) == "False"
+               for k in config.keywords)
     for loader in ("load_era5_samples", "_load_era5_samples_spectral"):
         body = functions[loader]
-        configs = [n.value for n in ast.walk(body) if isinstance(n, ast.Assign)
-                   and any(ast.unparse(t) == "sst_cfg" for t in n.targets)]
-        config, = configs
-        assert isinstance(config, ast.Call)
-        assert any(k.arg == "load_cloud_condensate" and ast.unparse(k.value) == "False"
-                   for k in config.keywords), loader
+        source, = [ast.unparse(n.value) for n in ast.walk(body) if isinstance(n, ast.Assign)
+                   and "sst_cfg" in [ast.unparse(e) for t in n.targets
+                                     for e in getattr(t, "elts", [t])]]
+        assert source == "wb_state_cache_configs(cfg, yml)", loader
         calls = [n for n in ast.walk(body) if isinstance(n, ast.Call)
                  and ast.unparse(n.func) == "_sample_inputs"]
         assert calls and all(ast.unparse(c.args[1]) == "sst_cfg" for c in calls), loader

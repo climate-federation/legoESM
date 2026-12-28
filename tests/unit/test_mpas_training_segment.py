@@ -30,7 +30,8 @@ def exp(tmp_path_factory):
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=2, nlev=4,
                         vertical_coord="sigma"),
-        dycore=DycoreConfig(dt=DT, discretization="mpas"),
+        # as the trainer builds it on sigma levels (the library default needs hybrid)
+        dycore=DycoreConfig(dt=DT, discretization="mpas", vertical_form="sb81_theta"),
         output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=0),
         days=1.0, start_day=0.0, dataset="analytical", radiation="gray",
         convection="none", turbulence="none", microphysics="kessler",
