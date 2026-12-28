@@ -1443,7 +1443,8 @@ def test_wall_default_surface_is_frozen():
 # None acts here at its default: besides allow-listed fields the closed lane reads
 # only microphysics options, and _spectral_micro_config hands those on only where
 # they differ from the default.  The allow-list gained one field, kessler_variant,
-# which this lane reads there.
+# which this lane reads there; at its default "escomp", the Kessler scheme this lane
+# ran before the field existed, apply_microphysics_experiment_flags changes nothing.
 _WALL_SURFACE_SHA256 = "01016e3c2ff02ca3d733824db5f61d25a3effd1463f16b1cb1b64f9717d9b03c"
 
 

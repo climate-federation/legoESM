@@ -318,13 +318,15 @@ def test_default_convection_bitwise_pin(current_pin):
     with np.load(current_pin) as actual, np.load(PIN_DATA) as expected:
         assert set(actual.files) == set(expected.files)
         for key in actual.files:
-            got, reference = actual[key], expected[key]
+            reference = expected[key]
             if key.endswith("_tree"):
-                # A None slot holds no output, and every new optional diagnostic adds
-                # one (energy_correction: 16c23fdc62).  Leaves and carries are pinned.
-                got, reference = (np.asarray(x.item().replace(", None", ""))
-                                  for x in (got, reference))
-            _bitwise(got, reference)
+                # The inactive KOE plume, four lightning diagnostics and the KF-Eta
+                # energy correction (16c23fdc62) are trailing None slots. Preserve
+                # the pinned leaves and carries.
+                fields, end, carries = reference.item().rpartition("]),")
+                assert end
+                reference = np.asarray(fields + ", None" * 6 + end + carries)
+            _bitwise(actual[key], reference)
 
 
 @pytest.fixture(scope="module")
