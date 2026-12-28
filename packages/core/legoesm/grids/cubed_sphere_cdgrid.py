@@ -1043,6 +1043,13 @@ def _build_cubed_sphere_cdgrid(
             else:
                 lat_corner = arr
 
+    # The longitude of a pole node is arbitrary, and the corner angles above are
+    # measured from the east direction of the extended lattice's own longitude.
+    # Store that longitude: position and angle must describe one basis, else
+    # the gradient matrix below is rotated at the pole (up to a reversed sign).
+    lon_corner = jnp.where(jnp.cos(lat_corner) < _EPS,
+                           corner_ext_lon[:, 1:-1, 1:-1], lon_corner)
+
     # --- area_corner from FV3 supergrid (sum of 4 supergrid quadrilaterals) ---
     area_corner = area_c_sg  # (6, n+1, n+1)
 
