@@ -138,6 +138,8 @@ from legoesm.land.surface_scheme import (
     compute_simple_seb_fluxes,
     compute_two_leaf_canopy_fluxes,
 )
+from legoesm.land.surface_scheme.patch_mosaic import (
+    compute_plant_type_fluxes, flat_plant_types)
 from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
     compute_prognostic_lai,
@@ -509,14 +511,20 @@ def _partition_latent_root_top(soil_evap, has_snow, f_veg, le_canopy, le_soil):
     return evap_bare, evap_transp
 
 
-def _canopy_exposed_vai(lp, lai, swe, config):
+def _canopy_exposed_vai(lp, lai, swe, config, by_type=False):
     """CLM5 exposed plant area ``elai + esai`` over the bulk snow ``swe`` (the
-    burial the canopy snow masking applies)."""
-    elai, esai = clm5_exposed_area(
-        jnp.broadcast_to(lai, swe.shape), lp.SAI_dom, lp.hc, lp.hbot_dom,
-        lp.pft_dom, snow_cover_fraction(swe, config.land_albedo),
-        swe / constants.rho_snow_land)
-    return elai + esai
+    burial the canopy snow masking applies).  With ``lp.tiles`` the area mean over
+    the plant types, or ``by_type`` each one's, (ncol, n), in place of ``lai``."""
+    cover, depth = snow_cover_fraction(swe, config.land_albedo), swe / constants.rho_snow_land
+    if lp.tiles is None:
+        elai, esai = clm5_exposed_area(
+            jnp.broadcast_to(lai, swe.shape), lp.SAI_dom, lp.hc, lp.hbot_dom,
+            lp.pft_dom, cover, depth)
+        return elai + esai
+    p = lp.tiles.params
+    elai, esai = clm5_exposed_area(p.LAI, p.SAI_dom, p.hc, p.hbot_dom, p.pft_dom,
+                                   cover[:, None], depth[:, None])
+    return elai + esai if by_type else jnp.sum(lp.tiles.share * (elai + esai), axis=1)
 
 
 def _canopy_snow_params(config):
@@ -636,6 +644,16 @@ def _step_multilayer_land_impl(
     snow_age = state.snow_age    # (ncol,)
 
     grid = make_soil_grid(config.soil_grid)
+
+    # The column's largest plant types, each with its own canopy over the one soil.
+    _n_types = (config.surface_scheme.n_plant_types
+                if isinstance(config.surface_scheme, TwoLeafCanopyConfig) else 1)
+    _tiles = getattr(lp, "tiles", None)
+    if (1 if _tiles is None else _tiles.share.shape[1]) != _n_types:
+        raise ValueError(
+            f"CanopyConfig.n_plant_types={_n_types} needs that many types in "
+            "CanopyLandParams.tiles (make_step_land_params_updater(plant_types=True)), got "
+            f"{None if _tiles is None else _tiles.share.shape[1]}")
 
     # Spatially-varying surface parameters (or config scalar fallbacks).
     _albedo_base = _get(lp, "albedo_veg", config.albedo_land)   # snow-free veg/soil base
@@ -949,6 +967,19 @@ def _step_multilayer_land_impl(
     # for the transpiration/bare-soil evaporation partition (f_veg).  Same
     # reduction the helper applies internally for beta_soil.
     w_frac_rz = jnp.clip(jnp.sum(root_frac * beta_root, axis=-1), 0.0, 1.0)
+    if _tiles is not None:
+        # Every type's own roots and moisture thresholds in the column's one soil water.
+        _lp_types = flat_plant_types(lp)
+        _each = lambda v: jnp.broadcast_to(jnp.asarray(v), (ncol * _n_types,))
+        _root_types = exponential_root_fraction(
+            grid.z_interface, _each(_get(_lp_types, "root_depth", config.root_depth)))
+        _root_types = _root_types * root_zone_beta_soil(
+            jnp.repeat(theta_avail, _n_types, axis=0), _root_types,
+            _each(resolve_plant_wilting_point(_lp_types, config)),
+            _each(_get(_lp_types, "theta_fc", config.theta_fc)),
+            config.beta_min, spatial=True)[1]                    # (ncol * n, n_layers)
+        _w_types = jnp.clip(jnp.sum(_root_types, axis=-1), 0.0, 1.0)
+        w_frac_rz = jnp.sum(_tiles.share * _w_types.reshape(ncol, _n_types), axis=1)
 
     # Top-layer effective saturation S_top = (theta0 - theta_r)/(theta_sat - theta_r),
     # used by BOTH surface schemes' bare-soil-evaporation resistance.  Compute it in
@@ -1019,6 +1050,8 @@ def _step_multilayer_land_impl(
         # precedence over any prescribed ``CanopyLandParams.LAI``.
         LAI_override = compute_prognostic_lai(
             carbon_state, config, config.surface_scheme)
+        if _tiles is not None and LAI_override is not None:
+            raise ValueError("n_plant_types > 1 takes prescribed leaf area only")
 
         # Kelvin pore relative humidity h_r = exp(psi_top g/(R_v T)) — the
         # thermodynamic vapour-pressure lowering of the drying surface (bites only
@@ -1113,28 +1146,19 @@ def _step_multilayer_land_impl(
                 theta, theta_avail, T_soil, grid, config.hydraulics,
                 config.dry_layer_smoothing)
             _w_bare = jnp.exp(-_canopy_exposed_vai(
-                lp, lp.LAI if LAI_override is None else LAI_override, snow, config))
-        surface_out = compute_two_leaf_canopy_fluxes(
+                lp, lp.LAI if LAI_override is None else LAI_override, snow, config,
+                by_type=_tiles is not None))
+        # What the ground, the air and the leaf water of the column prescribe ...
+        _by_column = dict(
             T_soil_top=T_surface,
             forcing=forcing,
-            canopy_config=config.surface_scheme,
-            land_config=config,
-            canopy_params=lp,
-            w_frac_rz=w_frac_rz,
             wind_speed=wind_speed,
             wind_dir_x=wind_dir_x,
             wind_dir_y=wind_dir_y,
-            soil_thermal_fn=_soil_thermal_cb,
-            dt=dt,
             TgC_override=TgC_override,
-            LAI_override=LAI_override,
             fwet=_fwet_pre,
             photoperiod=(photoperiod_factor(lat, doy) if lat is not None
                          and config.surface_scheme.photoperiod_capacity else None),
-            fwet_per_supply=_wet_per_supply,
-            # Warm start: the previous step's last converged canopy solution
-            # (None on a state that does not carry the cache -> cold start).
-            canopy_seed=state.canopy_x,
             # Bare-soil evaporation efficiency = TWO complementary top-layer
             # limiters, applied as a beta conductance efficiency in the canopy
             # soil energy balance (both tie evaporation to the fast-drying
@@ -1165,10 +1189,38 @@ def _step_multilayer_land_impl(
                 else _h_r_top * _S_top ** config.soil_evap_resistance_exp),
             soil_surface_relsat=_W1_top,
             soil_surface_resistance=_r_dry,
-            ground_bare_weight=_w_bare,
             ground_emissivity=_eps_ground,
             ground_latent_heat=surface_latent_heat(T_surface, _w_ground_snow),
         )
+        # ... and what the canopy itself brings.
+        _by_type = dict(canopy_params=lp, w_frac_rz=w_frac_rz,
+                        fwet_per_supply=_wet_per_supply, ground_bare_weight=_w_bare)
+        # Warm start: the previous step's last converged canopy solution
+        # (None on a state that does not carry the cache -> cold start).
+        _call = dict(canopy_config=config.surface_scheme, land_config=config, dt=dt,
+                     soil_thermal_fn=_soil_thermal_cb, canopy_seed=state.canopy_x)
+        if _tiles is None:
+            surface_out = compute_two_leaf_canopy_fluxes(
+                **_by_column, **_by_type, **_call, LAI_override=LAI_override)
+        else:
+            _by_type = dict(
+                # one brightness for the column, that of all its plant types
+                canopy_params=_lp_types._replace(
+                    ALB_VIS=jnp.repeat(lp.ALB_VIS, _n_types),
+                    ALB_NIR=jnp.repeat(lp.ALB_NIR, _n_types)),
+                w_frac_rz=_w_types,
+                fwet_per_supply=None, ground_bare_weight=(
+                    None if _w_bare is None else _w_bare.reshape(-1)))
+            if _wet_args is not None:
+                # The column's leaf water lies on the types in proportion to their plant
+                # area: one wetted fraction, and each type may evaporate its own part.
+                _area = (_canopy_exposed_vai(lp, None, snow, config, by_type=True)
+                         if _canopy_snow_on else _tiles.params.LAI)
+                _by_type["fwet_per_supply"] = (_wet_per_supply[:, None] * jnp.where(
+                    _area > 0.0, _wet_args[1][:, None] / jnp.where(_area > 0.0, _area, 1.0),
+                    0.0)).reshape(-1)
+            surface_out, _drawn_by = compute_plant_type_fluxes(
+                _tiles.share, by_column=_by_column, by_type=_by_type, **_call)
     elif isinstance(config.surface_scheme, CLMMLCanopyConfig):
         # CLM-ML-JAX multilayer canopy scheme (Phase 3 implementation).
         # Architectural constraints:
@@ -1808,9 +1860,13 @@ def _step_multilayer_land_impl(
     flux_top = (infil_rain + melt_rate - evap_bare) / rho_w
 
     E_pot_transp = jnp.maximum(evap_transp, 0.0) / rho_w
-    weight = root_frac * beta_root  # both are (ncol, n_layers)
+    weight = (root_frac * beta_root  # both are (ncol, n_layers)
+              if _tiles is None else _root_types)
     weight_sum = jnp.sum(weight, axis=-1, keepdims=True)
     weight_norm = weight / jnp.maximum(weight_sum, 1e-20)
+    if _tiles is not None:   # each type draws its share of the transpiration by its own roots
+        weight_norm = jnp.sum(_drawn_by[:, :, None] * weight_norm.reshape(
+            ncol, _n_types, -1), axis=1)
     sink = weight_norm * E_pot_transp[:, None] / dz[None, :]
 
     # --- Frozen-soil ice impedance (CLM5 IceImpedance), freeze/thaw lanes only ---
@@ -2930,7 +2986,9 @@ def init_multilayer_land_state(
         # ``lax.scan`` carry cannot change pytree structure mid-scan.  All-NaN
         # is the honest sentinel — the canopy tests it with ``isfinite`` and
         # cold-starts every column on the first step, exactly as before.
-        canopy_x=(jnp.full((ncol, 6), jnp.nan, dtype=_state_dtype)
+        # Six numbers per plant type with a canopy of its own.
+        canopy_x=(jnp.full((ncol, 6 * config.surface_scheme.n_plant_types), jnp.nan,
+                           dtype=_state_dtype)
                   if (isinstance(config.surface_scheme, TwoLeafCanopyConfig)
                       and not isinstance(config.surface_scheme,
                                          CLMMLCanopyConfig)) else None),

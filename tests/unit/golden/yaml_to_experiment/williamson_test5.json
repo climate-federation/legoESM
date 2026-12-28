@@ -332,6 +332,8 @@
   "land_canopy_interception": false,
   "land_canopy_max_iters": 60,
   "land_canopy_most_n_iters": null,
+  "land_canopy_plant_constants": "calibrated",
+  "land_canopy_plant_types": 1,
   "land_canopy_rh_cap_smoothing_width": null,
   "land_canopy_snow": false,
   "land_canopy_snow_fcansno_ramp": null,

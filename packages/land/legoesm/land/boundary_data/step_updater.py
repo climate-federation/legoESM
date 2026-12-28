@@ -28,7 +28,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.land.param_providers import PFTParamProvider
-from legoesm.land.canopy.config import CanopyLandParams
+from legoesm.land.canopy.config import CanopyLandParams, PlantTiles
 from legoesm.land.soil_albedo import (
     soil_albedo_bounds, soil_albedo_broadband, wet_soil_albedo)
 from legoesm.land.global_surface_data import interp_annual, interp_monthly
@@ -39,7 +39,7 @@ from legoesm.land.boundary_data._internals import (
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_VEG, RZ0M_BARE,
     GLACIER_ALB_VIS, GLACIER_ALB_NIR, GLACIER_ALBEDO_DEFAULT,
-    annual_leaf_area, leaf_mixture, pft_lookup_arrays,
+    annual_leaf_area, leaf_mixture, pft_lookup_arrays, plant_lookup_arrays,
 )
 from legoesm.land.boundary_data.builders import dominant_pft_index, glacier_mask
 from legoesm.land.boundary_data.gap_fill import (
@@ -123,21 +123,44 @@ class CanopyUpdaterInputs(NamedTuple):
     # (ncol, npft), None when they follow the year.
     types_monthly: jnp.ndarray | None = None
     types_frac: jnp.ndarray | None = None
+    # Stomatal slope and intercept per type (None = one value for all, M_C3 ...)
+    lut_slope: jnp.ndarray | None = None
+    lut_intercept: jnp.ndarray | None = None
+    # For CanopyLandParams.tiles: index and share of the largest types, (ncol, n)
+    tile_type: jnp.ndarray | None = None
+    tile_share: jnp.ndarray | None = None
+
+
+def _largest_types(fracs, n: int):
+    """``(index, share)``, both ``(ncol, n)``: the ``n`` largest plant types of every
+    column (ties: the lower index, as the dominant type's argmax), shares summing to 1.
+    A column with fewer types repeats its largest one with share 0."""
+    f = np.asarray(fracs)
+    top = np.argsort(-f, axis=1, kind="stable")[:, :n]
+    share = np.take_along_axis(f, top, axis=1)
+    top = np.where(share > 0.0, top, top[:, :1])
+    return jnp.asarray(top, jnp.int32), jnp.asarray(share / share.sum(axis=1, keepdims=True))
 
 
 def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
-                              plant_mixture=False,
-                              plant_types=False) -> CanopyUpdaterInputs:
+                              plant_mixture=False, plant_types=False,
+                              plant_constants="calibrated",
+                              n_plant_types=1) -> CanopyUpdaterInputs:
     """The setup-time, step-invariant half of the canopy per-step updater.
 
     ``plant_mixture`` (``CanopyConfig.plant_mixture``): capacity and C4 share of
     the leaves of all plant types of a column instead of the dominant type's.
     ``plant_types``: also carry area share, leaves, stems and heights of every
     type (``CanopyLandParams.plant_types``).
+    ``plant_constants``, ``n_plant_types``: the fields of ``CanopyConfig``.
     """
+    if n_plant_types > 1 and not (plant_types and np.shape(gsd.pft_frac)[0] == 1):
+        raise ValueError("n_plant_types > 1 needs plant_types=True and a surface file with "
+                         "one year of plant cover")
     _glac_vis = GLACIER_ALB_VIS if glacier_alb is None else float(glacier_alb[0])
     _glac_nir = GLACIER_ALB_NIR if glacier_alb is None else float(glacier_alb[1])
-    lut = pft_lookup_arrays()
+    lut = plant_lookup_arrays(plant_constants)
+    _tiles = (None, None)
     _rta = (None if pft_root_params is None
             else {k: jnp.asarray(np.asarray(v, dtype=np.float64))
                   for k, v in pft_root_params.items()})
@@ -151,6 +174,8 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         years = jnp.asarray(gsd.years)
         fracs = _cover_fracs_at_year(pft_raw, years, years[0])
         dom_idx = jnp.argmax(fracs, axis=-1).astype(jnp.int32)
+        if n_plant_types > 1:
+            _tiles = _largest_types(fracs, n_plant_types)
         lai_monthly = _select_dom_monthly(gsd.lai_monthly, dom_idx)
         htop_monthly = _select_dom_monthly(gsd.htop_monthly, dom_idx)
         sai_monthly = _select_dom_monthly(gsd.sai_monthly, dom_idx)
@@ -194,6 +219,9 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
             [jnp.asarray(getattr(gsd, f"{k}_monthly"))
              for k in ("lai", "sai", "htop", "hbot")], axis=-1),
         types_frac=fracs if plant_types else None,
+        lut_slope=jnp.asarray(lut["slope"]) if "slope" in lut else None,
+        lut_intercept=jnp.asarray(lut["intercept"]) if "slope" in lut else None,
+        tile_type=_tiles[0], tile_share=_tiles[1],
     )
 
 
@@ -233,7 +261,25 @@ def slice_canopy_updater(pre: CanopyUpdaterInputs, idx) -> CanopyUpdaterInputs:
         types_monthly=(None if pre.types_monthly is None
                        else pre.types_monthly[:, idx_jnp]),
         types_frac=None if pre.types_frac is None else pre.types_frac[idx_jnp],
+        tile_type=None if pre.tile_type is None else pre.tile_type[idx_jnp],
+        tile_share=None if pre.tile_share is None else pre.tile_share[idx_jnp],
     )
+
+
+def _tile_params(pre: CanopyUpdaterInputs, theta_top, doy, year) -> PlantTiles:
+    """The parameters of a column's largest plant types: the same rebuild with each of
+    them in the place of the dominant one."""
+    ncol, n = pre.tile_type.shape
+    m = jnp.take_along_axis(pre.types_monthly, pre.tile_type[None, :, :, None],
+                            axis=2).reshape(12, ncol * n, 4)
+    one = pre._replace(
+        types_monthly=None, types_frac=None, tile_type=None, tile_share=None,
+        bare_fb=pre.bare_fb._replace(plant_types=None, ice_sheet=None))
+    one = slice_canopy_updater(one, jnp.repeat(jnp.arange(ncol), n))._replace(
+        dom_idx=pre.tile_type.reshape(-1), lai_monthly=m[..., 0], sai_monthly=m[..., 1],
+        htop_monthly=m[..., 2], hbot_monthly=m[..., 3])
+    p, _ = apply_canopy_updater(one, jnp.repeat(theta_top, n), doy, year)
+    return PlantTiles(pre.tile_share, jax.tree.map(lambda x: x.reshape(ncol, n), p))
 
 
 def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
@@ -304,8 +350,10 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
         LAI=LAI, hc=hc, fC4=fC4, FNonVeg=1.0 - is_veg,
         CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=Vcmax25_C3, Vcmax25_C4_leaf=Vcmax25_C4,
-        m_C3=full(M_C3), m_C4=full(M_C4),
-        b0_C3=full(B0_C3), b0_C4=full(B0_C4),
+        m_C3=full(M_C3) if pre.lut_slope is None else pre.lut_slope[dom_idx],
+        m_C4=full(M_C4) if pre.lut_slope is None else pre.lut_slope[dom_idx],
+        b0_C3=full(B0_C3) if pre.lut_slope is None else pre.lut_intercept[dom_idx],
+        b0_C4=full(B0_C4) if pre.lut_slope is None else pre.lut_intercept[dom_idx],
         alf=full(ALF_DEFAULT), TgC=full(TGC_DEFAULT_C),
         ALB_VIS=av, ALB_NIR=an,
         emissivity=full(EMISS_VEG), rz0m=rz0m, rd=rd,
@@ -324,6 +372,11 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
                   else pre.lut_theta_fc[dom_idx]),
     )
     lp_filled = gap_fill_tree(lp, pre.bare_fb, pre.covered)
+    if pre.tile_type is not None:
+        tiles = _tile_params(pre, theta_top, doy, year)
+        lp_filled = lp_filled._replace(
+            tiles=tiles, LAI=jnp.sum(tiles.share * tiles.params.LAI, axis=1),
+            SAI_dom=jnp.sum(tiles.share * tiles.params.SAI_dom, axis=1))
     return lp_filled, lp_filled.LAI
 
 
@@ -381,7 +434,9 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
         pre = precompute_canopy_updater(gsd, glacier_alb=glacier_alb,
                                         pft_root_params=pft_root_params,
                                         plant_mixture=surface_scheme.plant_mixture,
-                                        plant_types=plant_types)
+                                        plant_types=plant_types,
+                                        plant_constants=surface_scheme.plant_constants,
+                                        n_plant_types=surface_scheme.n_plant_types)
 
         def _update_canopy(theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
             """Return ``(CanopyLandParams, lai_col)``: ``lai_col`` is the

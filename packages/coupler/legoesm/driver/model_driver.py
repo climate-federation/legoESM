@@ -2587,10 +2587,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     # calibration bake rebuilds ``surface_scheme`` at its library default.
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
         _sb0 = bool(config.land_canopy_stress_b0)
-        cfg = cfg._replace(
-            surface_scheme=cfg.surface_scheme._replace(stress_b0=_sb0))
+        _plants = config.land_canopy_plant_constants
+        cfg = cfg._replace(surface_scheme=cfg.surface_scheme._replace(
+            stress_b0=_sb0, n_plant_types=config.land_canopy_plant_types,
+            plant_constants=_plants,
+            stomatal_model=("medlyn_clm" if _plants == "clm5"
+                            else cfg.surface_scheme.stomatal_model)))
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
+        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s",
+                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model)
     if config.land_canopy_interception:
         from legoesm.land.canopy.interception import InterceptionConfig
         cfg = cfg._replace(interception=InterceptionConfig())

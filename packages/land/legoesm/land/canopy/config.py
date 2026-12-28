@@ -171,6 +171,8 @@ PFT_CANOPY_HEIGHT: dict[str, float] = {
 _VALID_STOMATAL_MODELS = ("ball_berry", "medlyn", "ball_berry_clm", "medlyn_clm")
 # CLM's forms: CO2 and humidity at the leaf surface, behind the leaf boundary layer
 LEAF_SURFACE_STOMATA = ("ball_berry_clm", "medlyn_clm")
+VALID_PLANT_CONSTANTS = ("calibrated", "clm5")
+_N_PLANT_TYPES_MAX = 17   # bare ground and CLM's sixteen
 VALID_SW_SCHEMES = ("ryu", "two_stream")
 VALID_LE_MODULES = ("BT", "PM")
 
@@ -366,6 +368,15 @@ class CanopyConfig(NamedTuple):
     # to the water stored on the leaves (0 = CLM5's hard min, <= 1).  Read only
     # when a canopy-water or canopy-snow store is on.  Appended.
     wet_supply_smoothing_width: float = 0.05
+    # Leaf capacity, stomatal slope and intercept of the plant types: "calibrated"
+    # = this model's own tables; "clm5" = CLM5's
+    # (``boundary_data._internals.clm5_plant_constants``), for stomatal_model
+    # "medlyn_clm" only.  Read where the gridded parameters are built.  Appended.
+    plant_constants: str = "calibrated"
+    # How many of a cell's plant types, the largest by area, get their own canopy
+    # over the cell's one soil and snow (``CanopyLandParams.tiles``), as in CLM.
+    # 1 = the dominant type stands for the cell.  Appended.
+    n_plant_types: int = 1
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.
@@ -421,6 +432,19 @@ class CanopyConfig(NamedTuple):
                    "photoperiod_capacity", "stems_in_canopy", "plant_mixture"):
             if not isinstance(getattr(self, _f), bool):
                 raise ValueError(f"{_f} must be a bool, got {getattr(self, _f)!r}")
+        if self.plant_constants not in VALID_PLANT_CONSTANTS:
+            raise ValueError(f"unknown plant_constants {self.plant_constants!r}; must be "
+                             f"one of {VALID_PLANT_CONSTANTS}")
+        if self.plant_constants == "clm5" and self.stomatal_model != "medlyn_clm":
+            raise ValueError("plant_constants='clm5' holds Medlyn slopes: it needs "
+                             f"stomatal_model='medlyn_clm', got {self.stomatal_model!r}")
+        if not (type(self.n_plant_types) is int
+                and 1 <= self.n_plant_types <= _N_PLANT_TYPES_MAX):
+            raise ValueError(f"n_plant_types must be an int in 1..{_N_PLANT_TYPES_MAX}, "
+                             f"got {self.n_plant_types!r}")
+        if self.plant_mixture and (self.n_plant_types > 1 or self.plant_constants != "calibrated"):
+            raise ValueError("plant_mixture averages the calibrated constants over a cell's "
+                             "types: not with n_plant_types > 1 or plant_constants='clm5'")
         return self
 
 
@@ -635,6 +659,12 @@ __param_spec__ = {
 # All array fields have shape (ncol,) and are provided externally
 # (MODIS seasonal cycle, satellite LAI, gridded canopy height maps, etc.)
 # ---------------------------------------------------------------------------
+class PlantTiles(NamedTuple):
+    """The largest plant types of every column (``CanopyConfig.n_plant_types``)."""
+    share: jax.Array            # (ncol, n) area share [-], sums to 1
+    params: "CanopyLandParams"  # each type's own, every array (ncol, n)
+
+
 class CanopyLandParams(NamedTuple):
     """Per-column (ncol,) prescribed land surface parameters for the canopy model.
 
@@ -755,6 +785,10 @@ class CanopyLandParams(NamedTuple):
     leaf_phi2: jax.Array | None = None
     leaf_kd: jax.Array | None = None
     leaf_cos2_theta: jax.Array | None = None
+
+    # The largest plant types of the column, each solved with its own canopy.  With
+    # it ``LAI`` and ``SAI_dom`` above are the area means over these types.
+    tiles: PlantTiles | None = None
 
 
 # NOTE: ``CanopyLandConfig`` has been removed.  Canopy is now a surface
