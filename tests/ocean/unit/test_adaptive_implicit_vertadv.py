@@ -422,9 +422,9 @@ def test_flag_on_reports_vertadv_but_keeps_only_its_depth_mean_in_du_dt(scheme):
 
 
 @pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
-def test_stage_leaves_the_depth_summed_tendency_unchanged(scheme):
-    """Over a stepped sea floor sum_k h du_dt is the same with the stage as with the whole term in
-    the tendency, to round-off: the part the stage cannot apply is handed over exactly once."""
+def test_stage_keeps_exactly_the_depth_mean_over_a_stepped_sea_floor(scheme):
+    """With the stage du_dt holds, instead of the whole term, its depth mean at every wet level, to
+    round-off: the part the stage cannot apply is handed over exactly once."""
     from legoesm.grids.latlon import create_latlon_geometry
     from legoesm.ocean.dynamics.latlon_cgrid_operators import min_cell_to_uface, min_cell_to_vface
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
@@ -453,11 +453,12 @@ def test_stage_leaves_the_depth_summed_tendency_unchanged(scheme):
     stage = latlon_cgrid_ocean_baroclinic_tendencies(
         state, grid, z_coord, cfg._replace(adaptive_implicit_vertadv=True))
     for k in h:
-        total = lambda f: (np.asarray(f.data) * h[k]).sum(-1)
-        term = np.abs(total(getattr(diag, f"vertadv_{k}"))).max()
-        assert term > 1e-6
-        diff = total(getattr(stage, f"d{k}_dt")) - total(getattr(whole, f"d{k}_dt"))
-        assert np.abs(diff).max() < 1e-9 * term
+        term, with_stage, without = (np.asarray(f.data) for f in (
+            getattr(diag, f"vertadv_{k}"), getattr(stage, f"d{k}_dt"), getattr(whole, f"d{k}_dt")))
+        mean = (term * h[k]).sum(-1, keepdims=True) / np.maximum(h[k].sum(-1, keepdims=True), 1e-10)
+        assert np.abs(mean).max() > 1e-9
+        kept = with_stage - without + term
+        assert np.abs((kept - mean) * (h[k] > 0)).max() < 1e-9 * np.abs(mean).max()
 
 
 def test_flag_off_pe_closure_bit_exact_after_refactor():
