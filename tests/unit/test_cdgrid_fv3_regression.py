@@ -10627,20 +10627,22 @@ class TestDSwNativeEndToEndGoldFileIter710(unittest.TestCase):
         # after step 1.  Both sums and KE shift by ~5e-2 / ~4e-1
         # respectively.  Interior point fingerprints are unchanged
         # (sync only touches cube-edge cells).
-        with self.subTest("u/v wind sum fingerprints (2026-07-10 rebaseline)"):
+        # 2026-12-28 (#2969): two intended fixes moved the sums and the energy; the
+        # single-cell values and h.sum() stayed.  hord=12 takes FV3's inline limiter
+        # branch (#1256, 8f5c72c3d2), and the cell angle near the poles (#2483,
+        # 97b16078ed).  The code before each still gives the older value.
+        with self.subTest("u/v wind sum fingerprints (2026-12-28 rebaseline)"):
             self.assertAlmostEqual(float(u_new.sum()),
-                -14.911488137049478, places=6,
-                msg="u_new.sum() fingerprint changed (2026-07-10 f3031be24 "
-                    "rebaseline — see interior-cell note).")
+                -14.779456258021229, places=6,
+                msg="u_new.sum() fingerprint changed (2026-12-28).")
             self.assertAlmostEqual(float(v_new.sum()),
-                18.171990202952124, places=6,
-                msg="v_new.sum() fingerprint changed (2026-07-10 f3031be24 rebaseline).")
-        with self.subTest("kinetic energy fingerprint (2026-07-10 rebaseline)"):
+                18.168487168583177, places=6,
+                msg="v_new.sum() fingerprint changed (2026-12-28).")
+        with self.subTest("kinetic energy fingerprint (2026-12-28 rebaseline)"):
             self.assertAlmostEqual(
                 float((u_new ** 2).sum() + (v_new ** 2).sum()),
-                828.5756039833157, places=4,
-                msg="u/v kinetic energy fingerprint changed (2026-07-10 "
-                    "f3031be24 rebaseline — see interior-cell note).")
+                828.5930492469204, places=4,
+                msg="u/v kinetic energy fingerprint changed (2026-12-28).")
 
     @pytest.mark.usefixtures("float32_policy")
     def test_d_sw_native_gold_file_damp_v_iter727(self):
@@ -10746,12 +10748,13 @@ class TestDSwNativeEndToEndGoldFileIter710(unittest.TestCase):
         # at step 7 and `(ut, vt)` at step 1.  Interior point
         # fingerprints at [0,4,4] and [3,2,6] unchanged (sync only
         # touches cube-edge cells).
-        with self.subTest("kinetic energy fingerprint (2026-07-10 rebaseline)"):
+        # 2026-12-28 (#2969): moved by #1256 and #2483, as in the nord1 sibling.
+        with self.subTest("kinetic energy fingerprint (2026-12-28 rebaseline)"):
             self.assertAlmostEqual(
                 float((u_new ** 2).sum() + (v_new ** 2).sum()),
-                802.9881441925331, places=4,
+                803.0045957463633, places=4,
                 msg="iter-727: u/v kinetic energy fingerprint changed "
-                    "(2026-07-10 f3031be24 rebaseline).")
+                    "(2026-12-28).")
 
         # Delta check: assert this result DIFFERS from the damp_v=0
         # baseline at `test_d_sw_native_gold_file_nord1` above.  A

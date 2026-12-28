@@ -153,6 +153,9 @@ def test_overlay_and_cli_round_trip():
         GravityWaveDragConfig().e3sm_cam)
 
 
+# Recorded under the float32 policy: held_suarez_init draws its temperature noise in
+# the policy's precision, so a float64 session would test another state.
+@pytest.mark.usefixtures("float32_policy")
 def test_legacy_composite_tendencies_are_unchanged():
     """The old mcfarlane+hines composite must still produce the same numbers.
 

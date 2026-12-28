@@ -116,10 +116,10 @@ def _snapshot(result):
     output, *carries = result
     fields = output._asdict()
     # The KOE plume, the lightning diagnostics and the Kain-Fritsch energy
-    # correction postdate the baseline and must be absent in these production
-    # configurations.
+    # correction are None in these production configurations; the reference commit
+    # has no energy correction yet.
     for name in ("icon_koe_convection", "lpi", "mlpi", "koi", "lfd", "energy_correction"):
-        assert fields.pop(name) is None
+        assert fields.pop(name, None) is None
     tree = {"output": fields, "carries": carries}
     leaves, _ = jax.tree_util.tree_flatten_with_path(tree, is_leaf=lambda x: x is None)
     snapshot = {}
