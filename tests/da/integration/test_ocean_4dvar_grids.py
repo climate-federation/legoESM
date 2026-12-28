@@ -431,9 +431,10 @@ def test_weak_constraint_twin_beats_strong(ocean):
     assert rmse_qa < rmse_q0
 
 
-# Energy after a start from grid-scale noise.  The moving sea surface stores and gives back up to
-# 4e15 J (8 J/m2, 2.3e-10 of the heat); it has no trend: 1.7e14 J after 8 days (docs/dycore_acceptance.md).
-# A cap on that swing, whatever the length of the run; salt and volume keep _BUDGET_RTOL.
+# Energy after a start from grid-scale noise swings by up to 4e15 J (8 J/m2, 2.3e-10 of the heat).
+# Hypothesis: the moving sea surface stores it, plus the centred flux of a density that is not
+# quadratic in T and S.  This caps the swing (and any leak above 2e-5 W/m2 in five days);
+# test_energy_of_a_noisy_ocean_has_no_trend bounds a slow drift.  Salt and volume keep _BUDGET_RTOL.
 _NOISY_ENERGY_RTOL = 3e-10
 _BUDGET_RTOL = 1e-12  # measured own non-conservation over 5 days: 5-6e-14 of storage
 
@@ -461,6 +462,29 @@ def _inventory_fn(o):
     return lambda s: ocean_inventory(s, o["z"], grid_type=o["grid"], grid=grid,
                                      rho_0=float(rho_0), c_p=float(c_p), g_val=float(c.g),
                                      eos_fn=make_eos_fn(c.eos, c.eos_linear))
+
+
+@pytest.mark.parametrize("ocean", ["latlon", "mpas"], indirect=True)
+def test_energy_of_a_noisy_ocean_has_no_trend(ocean):
+    """Unforced ocean from grid-scale noise, four days: the energy of days 3 and 4
+    equals that of days 1 and 2 (the swing averages out, a leak does not)."""
+    from legoesm import constants
+    o = ocean
+    model = o["model"]
+    noise = jax.random.normal(jax.random.PRNGKey(5), o["x_b"].shape, jnp.float64)
+    state = control_to_state(o["x_b"] + o["sigma"] * noise, o["spec"], o["background"])
+    inventory, step = _inventory_fn(o), jax.jit(lambda s: model.step(s, _DT))
+    every = _STEPS_PER_DAY // 4
+    energy = []
+    for n in range(4 * _STEPS_PER_DAY):
+        state = step(state)
+        if (n + 1) % every == 0:
+            energy.append(inventory(state)[0])
+    energy = jnp.asarray(energy)
+    trend = float(jnp.mean(energy[8:]) - jnp.mean(energy[:8])) / (
+        2.0 * 86400.0 * 4.0 * jnp.pi * constants.R_earth ** 2)
+    print(o["grid"], "energy trend", trend, "W/m2")
+    assert abs(trend) < 2e-5
 
 
 @pytest.mark.slow

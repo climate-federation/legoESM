@@ -1121,12 +1121,15 @@ diagnostics; see "Known debt"):
     was charged.  Cube, lat-lon and MPAS oceans lost 80 to 99 % of it, now 0.1 to
     0.5 % (`test_water_blended_by_the_advection_scheme_pays_for_its_density`).  In
     grid-scale noise (0.05 m/s, 0.5 K, 0.1 psu) the MPAS ocean lost 7e-5 W/m2.
-  - What is left in that noise swings and does not grow: at most 3e15 J (6 J/m2),
-    1.7e14 J after 8 days in the lat-lon ocean, 1e15 J after 4 days in the MPAS one
-    (-1.6e12 J with a linear density).  It needs a depth-mean flow over water whose
-    density varies along and across the layers, turns its sign with the flow and does
-    not depend on the time step.  Likely the density share of the surface force, which
-    the model and its energy both leave out (not proven).
+  - What is left in that noise swings by up to 3e15 J (6 J/m2) on three layers.  The
+    lat-lon ocean has no trend (1.7e14 J after 8 days).  The MPAS ocean drifts by
+    1.2e-5 W/m2, fading to 4e-6 after 12 days, on layers of 16, 167 and 317 m;
+    2.4e-6 on three even layers, below 2e-7 on 6 and 12, and none with a linear
+    density: a truncation error of thick layers with a nonlinear density.  The swing
+    turns its sign with a depth-mean flow and does not depend on the time step.
+    Hypothesis, not proven: the density share of the surface force, which the model
+    and its energy both leave out.  `test_energy_of_a_noisy_ocean_has_no_trend`
+    bounds the trend over four days to 2e-5 W/m2.
   - Heat alone is not conserved by an ocean step (friction warms it, mixing cools
     it); the budget of a data assimilation window counts energy (`ocean_inventory`).
 - Vertical mixing of heat and salt (`K_v`, KPP, TKE, convection) lifts water, and
