@@ -26,6 +26,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.smooth import smooth_max
 from legoesm.core.source_rounding import nemo_source_round as _sr
+from legoesm.thermo import latent_heat_fusion
 
 
 class FreshwaterForcing(NamedTuple):
@@ -204,7 +205,7 @@ def virtual_salt_flux(
 
 def surface_water_heat_flux(
     rain, snow, evap, T_sfc_C, T_air_C, *,
-    c_sw=constants.c_sw, L_f=constants.L_f, c_pi=constants.c_pi,
+    c_sw=constants.c_sw, L_f=latent_heat_fusion(constants.T_freeze), c_pi=constants.c_pi,
     array_namespace=jnp,
 ):
     """Heat that rain, snow and evaporation carry through the surface [W/m2, positive into ocean].
