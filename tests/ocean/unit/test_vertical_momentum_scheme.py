@@ -9,7 +9,8 @@ Veros (``core/momentum.py`` ``momentum_advection``) advects the FULL velocity
   (b) the upwind implicit vertical viscosity ``~|w|·dz/2`` damping shear.
 
 ``LatLonCGridOceanConfig.vertical_momentum_scheme`` selects:
-  - ``"upwind_perturbation"`` (DEFAULT, bit-identical) — current scheme;
+  - ``"upwind_perturbation"`` (DEFAULT) — first-order upwind of u', as -w·du'/dz next to the
+    vector-invariant horizontal terms and as a flux next to the flux-form ones;
   - ``"centered_full"`` (Veros-faithful) — 2nd-order centered flux of FULL u.
 
 This module validates: default-off bit-identity (both ab2 / forward-euler
@@ -297,9 +298,9 @@ def test_unknown_literal_raises():
             vertical_momentum_scheme="centred"))   # typo
 
 
-@pytest.mark.parametrize("scheme", ["centered_full", "upwind_advective"])
+@pytest.mark.parametrize("scheme", ["centered_full"])
 def test_explicit_scheme_with_adaptive_implicit_rejected(scheme):
-    """These schemes + adaptive_implicit_vertadv=True are
+    """centered_full + adaptive_implicit_vertadv=True is
     incompatible (the adaptive-implicit path replaces the explicit stage
     entirely) and must fail fast at config validation rather than silently
     no-op."""
@@ -548,7 +549,7 @@ def test_nemo_advective_with_adaptive_implicit_is_the_explicit_part():
 
 
 # ===========================================================================
-# 9. UPWIND ADVECTIVE FORM: partner of the vector-invariant horizontal terms
+# 9. DEFAULT NEXT TO THE VECTOR-INVARIANT TERMS: upwind -w du/dz
 # ===========================================================================
 def _columns(seed=0, nlev=12, w_scale=1.0e-4):
     """Six closed columns (w = 0 at top and bottom), two of them ending early."""
@@ -627,27 +628,3 @@ def test_upwind_advective_gradients():
     u, w, h, active = _columns(3, w_scale=1.0)
     check_grads(lambda *a: upwind_advective_vertical_momentum_advection(*a, active),
                 (jnp.asarray(u), jnp.asarray(w), jnp.asarray(h)), order=2)
-
-
-def test_upwind_advective_model_runs_differs_and_is_differentiable():
-    s_up, m_up = _basin("upwind_perturbation")
-    s_ad, m_ad = _basin("upwind_advective")
-    f_up, _ = m_up.integrate_scan(s_up, n_steps=8, dt=_DT)
-    f_ad, _ = m_ad.integrate_scan(s_ad, n_steps=8, dt=_DT)
-    assert np.all(np.isfinite(np.asarray(f_ad.u.data)))
-    assert float(jnp.max(jnp.abs(f_ad.u.data - f_up.u.data))) > 1e-6 * float(
-        jnp.max(jnp.abs(f_up.u.data)))
-
-    def loss(scale):
-        st = s_ad._replace(T=s_ad.T.replace(data=s_ad.T.data * scale))
-        f, _ = m_ad.integrate_scan(st, n_steps=2, dt=_DT)
-        return jnp.sum(f.u.data ** 2)
-
-    g = float(jax.grad(loss)(1.0))
-    assert np.isfinite(g) and g != 0.0
-
-
-@pytest.mark.parametrize("momentum", ["flux_form", "weno5"])
-def test_upwind_advective_needs_the_vector_invariant_form(momentum):
-    with pytest.raises(ValueError, match="partner of momentum_advection='vector_invariant'"):
-        _basin("upwind_advective", momentum_advection=momentum)

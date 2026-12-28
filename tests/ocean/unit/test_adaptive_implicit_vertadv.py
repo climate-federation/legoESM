@@ -238,10 +238,27 @@ class TestAdaptiveWrapper:
             _column_integral(out, h), _column_integral(field, h),
             rtol=0, atol=1e-9)
 
-    def test_differentiable(self):
+    @pytest.mark.parametrize("scale", [1.0e-5, 1.0])   # explicit share only, implicit share only
+    def test_advective_form_leaves_a_uniform_current_alone(self, scale):
+        # The flux form changes it by -u dt dw/dz: a source next to the
+        # vector-invariant horizontal terms.
+        field, w_half, h = _column(20, seed=8)
+        u = jnp.full_like(h, 0.7)
+
+        def run(form, v):
+            return np.asarray(adaptive_implicit_vertical_momentum_advection(
+                v, scale * w_half, h, 600.0, explicit_scheme=form))
+
+        np.testing.assert_allclose(run("upwind_advective", u), 0.7, rtol=1e-9)
+        assert np.abs(run("upwind", u) - 0.7).max() > 1e-3
+        out, old = run("upwind_advective", field), np.asarray(field)
+        assert old.min() - 1e-9 <= out.min() and out.max() <= old.max() + 1e-9   # no new extremum
+
+    @pytest.mark.parametrize("form", ["upwind", "upwind_advective"])
+    def test_differentiable(self, form):
         field, w_half, h = _column(10, seed=7)
-        loss = lambda f: jnp.sum(
-            adaptive_implicit_vertical_momentum_advection(f, w_half * 6.0, h, 600.0) ** 2)
+        loss = lambda f: jnp.sum(adaptive_implicit_vertical_momentum_advection(
+            f, w_half * 6.0, h, 600.0, explicit_scheme=form) ** 2)
         g = jax.grad(loss)(field)
         assert np.all(np.isfinite(np.asarray(g)))
 
@@ -466,24 +483,52 @@ def test_step_nemo_advective_with_aimp_runs_and_differs(small_model_pieces):
     assert float(jnp.max(jnp.abs(s_na.u.data - s_up.u.data))) > 0.0
 
 
-def test_step_nemo_advective_leaves_depth_mean_to_the_barotropic_solver(small_model_pieces):
+@pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
+def test_step_leaves_depth_mean_to_the_barotropic_solver(small_model_pieces, scheme):
     """The stage runs after the barotropic solve, so it must not move the
     column-mean velocity: after ONE step (the only difference between the two
     models is this stage) the thickness-weighted depth means must agree."""
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import _NEMOWSRK3TestHooks
     grid, z_coord, state, Config, Model = small_model_pieces
     u0 = np.asarray(state.u.data)
     jj, ii, kk = np.meshgrid(*(np.arange(n) for n in u0.shape), indexing="ij")
     u0 = 0.1 * np.sin(2 * np.pi * ii / u0.shape[1]) * np.cos(np.pi * kk / u0.shape[2])
     state = state._replace(u=state.u.replace(data=jnp.asarray(u0, state.u.data.dtype)))
-    up = Model(grid, z_coord, Config(adaptive_implicit_vertadv=True)).step(state, dt=600.0)
-    na = Model(grid, z_coord, Config(adaptive_implicit_vertadv=True,
-                                     vertical_momentum_scheme="nemo_advective")).step(state, dt=600.0)
+    cfg = Config(adaptive_implicit_vertadv=True, vertical_momentum_scheme=scheme)
+    on, off = (Model(grid, z_coord, cfg, _nemo_ws_test_hooks=_NEMOWSRK3TestHooks(
+        disable_adaptive_implicit_momentum=skip)).step(state, dt=600.0) for skip in (False, True))
     h = np.asarray(z_coord.dz_ref)[None, None, :]
     def dmean(x):
         x = np.asarray(x, float)
         return (x * h).sum(-1) / h.sum()
-    assert np.max(np.abs(np.asarray(na.u.data) - np.asarray(up.u.data))) > 1e-9
-    np.testing.assert_allclose(dmean(na.u.data), dmean(up.u.data), rtol=0, atol=1e-7)
+    assert np.max(np.abs(np.asarray(on.u.data) - np.asarray(off.u.data))) > 1e-9
+    np.testing.assert_allclose(dmean(on.u.data), dmean(off.u.data), rtol=0, atol=1e-7)
+
+
+def test_step_default_stage_is_the_explicit_term_at_small_courant_numbers(small_model_pieces):
+    """One 60-s step with the stage and with the in-tendency term: the same sheared change of the
+    current, to a small part of the vertical term itself.  A flux in the stage fails this."""
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        latlon_cgrid_ocean_baroclinic_tendencies,
+    )
+    grid, z_coord, state, Config, Model = small_model_pieces
+    u0 = np.asarray(state.u.data)
+    jj, ii, kk = np.meshgrid(*(np.arange(n) for n in u0.shape), indexing="ij")
+    u0 = (0.5 * np.sin(2 * np.pi * ii / (u0.shape[1] - 1)) * np.cos(np.pi * kk / u0.shape[2])
+          * np.asarray(state.u_mask.data)[..., None])
+    state, dt = state._replace(u=state.u.replace(data=jnp.asarray(u0))), 60.0
+    stage, explicit = (np.asarray(Model(grid, z_coord, Config(adaptive_implicit_vertadv=on)).step(
+        state, dt=dt).u.data) for on in (True, False))
+    _, diag = latlon_cgrid_ocean_baroclinic_tendencies(
+        state, grid, z_coord, Config(), dt=dt, momentum_only=True, diagnose_momentum=True)
+    h = np.asarray(z_coord.dz_ref) / np.sum(np.asarray(z_coord.dz_ref))
+
+    def shear(x):
+        return x - (x @ h)[..., None]
+
+    term = np.abs(dt * shear(np.asarray(diag.vertadv_u.data))).max()
+    assert term > 1e-7
+    assert np.abs(shear(stage) - shear(explicit)).max() < 0.05 * term
 
 
 def test_nemo_advective_threads_the_bottom_face_mask_mode():

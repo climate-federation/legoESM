@@ -96,7 +96,6 @@ from legoesm.ocean.vertical import (
     compute_layer_thickness,
     compute_ocean_jacobian,
     diagnose_w_from_flux_div,
-    flux_form_vertical_momentum_advection,
     nemo_advective_vertical_momentum_advection,
     upwind_advective_vertical_momentum_advection,
 )
@@ -479,10 +478,6 @@ def _mpas_tendencies_outside_core(
     _vms = getattr(config, "vertical_momentum_scheme", "upwind_perturbation")
     w_e = 0.5 * (w[c1] + w[c2])  # (nEdges, nlev+1); also a term diagnostic
     if _vms == "upwind_perturbation":
-        vert_adv_u = flux_form_vertical_momentum_advection(
-            u_prime_3d, w_e, h_e_3d,
-        )
-    elif _vms == "upwind_advective":
         vert_adv_u = upwind_advective_vertical_momentum_advection(
             u_prime_3d, w_e, h_e_3d, face_active=edge_mask_3d)
     elif _vms == "nemo_advective":
@@ -497,7 +492,7 @@ def _mpas_tendencies_outside_core(
     else:
         raise ValueError(
             f"MPASOceanConfig.vertical_momentum_scheme={_vms!r}: expected "
-            "'upwind_perturbation', 'upwind_advective' or 'nemo_advective'")
+            "'upwind_perturbation' or 'nemo_advective'")
 
     # Full nonlinear momentum tendency.  Use the per-level edge mask
     # (zero below the shallower neighbor's seafloor on partial cells)
@@ -1374,10 +1369,10 @@ def _outside_shared_core(z_coord, config) -> str | None:
             config.bottom_drag_r > 0 and (config.bottom_drag_bbl_thickness > 0
                                           or config.bottom_drag_bg_velocity > 0)):
         return "bottom drag other than linear bottom-level drag"
-    # The core runs the two upwind forms only (NEMO viscosity needs
+    # The core runs the upwind perturbation form only (NEMO viscosity needs
     # partial cells, already excluded above).
     vms = getattr(config, "vertical_momentum_scheme", "upwind_perturbation")
-    if vms not in ("upwind_perturbation", "upwind_advective"):
+    if vms != "upwind_perturbation":
         return f"vertical_momentum_scheme={vms!r}"
     return None
 
@@ -1419,10 +1414,8 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         h_e = ctx.h_face_metric[0]
         pv_flux = mpas_ocean_pv_flux(u_3d, ctx.h_k, h_e, z_coord, mesh, config)
         visc = mpas_ocean_momentum_viscosity(u_3d, mesh, config, halo_refresh)
-        vms = getattr(config, "vertical_momentum_scheme", "upwind_perturbation")
-        upwind = (upwind_advective_vertical_momentum_advection if vms == "upwind_advective"
-                  else flux_form_vertical_momentum_advection)
-        vert_adv = upwind(ctx.vel_prime[0], 0.5 * (ctx.w[c1] + ctx.w[c2]), h_e)
+        vert_adv = upwind_advective_vertical_momentum_advection(
+            ctx.vel_prime[0], 0.5 * (ctx.w[c1] + ctx.w[c2]), h_e)
         return ((dvel[0] + pv_flux + visc + vert_adv) * edge_mask_3d,)
 
     def finalize(dvel, ctx):

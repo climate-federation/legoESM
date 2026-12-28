@@ -6857,10 +6857,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--woa-t", type=str, default="data/woa18/woa18_decav_t00_01.nc")
     p.add_argument("--woa-s", type=str, default="data/woa18/woa18_decav_s00_01.nc")
     p.add_argument("--vertical-momentum-scheme", type=str, default=None,
-                   choices=["nemo_advective", "upwind_advective"],
-                   help="Tripole and MPAS: vertical momentum advection. 'upwind_advective' = "
-                        "-w du/dz with upwind faces (not with --adaptive-implicit-vertadv). "
-                        "'nemo_advective' "
+                   choices=["nemo_advective"],
+                   help="Tripole and MPAS: vertical momentum advection. 'nemo_advective' "
                         "= NEMO dynzad (centered advective form on the full velocity; "
                         "with --adaptive-implicit-vertadv it is the explicit part of "
                         "the Courant split, as ln_zad_Aimp). Default (None) keeps the "

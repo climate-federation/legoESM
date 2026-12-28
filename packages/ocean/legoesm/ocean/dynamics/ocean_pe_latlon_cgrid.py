@@ -273,14 +273,12 @@ UP3_REFERENCE_SELECTOR = {
 }
 # Stage-8 VERTICAL momentum-advection scheme (config.vertical_momentum_scheme),
 # independent of the HORIZONTAL momentum_advection dispatch above:
-#   "upwind_perturbation" (default, bit-identical) — 1st-order interface
-#     upwind of the BAROCLINIC PERTURBATION u' = u - U_bar.  Carries an
-#     implicit vertical viscosity ~|w|*dz/2 that damps baroclinic shear and
-#     omits the depth-integral-zero -d/dz(w*U_bar) redistribution term.
-#     A FLUX form: next to momentum_advection="vector_invariant" it adds the
-#     source +u' * div_h(h v) / h, which speeds up currents on diverging water.
-#   "upwind_advective" — the same upwind faces in ADVECTIVE form -w*du/dz, the
-#     partner of the vector-invariant form (no such source).
+#   "upwind_perturbation" (default) — 1st-order interface upwind of the
+#     BAROCLINIC PERTURBATION u' = u - U_bar, in the form that belongs to the
+#     horizontal terms: -w*du'/dz next to momentum_advection="vector_invariant",
+#     the flux -d/dz(w*u') next to "flux_form".  Carries an implicit vertical
+#     viscosity ~|w|*dz/2 that damps baroclinic shear; the flux form also omits
+#     the depth-integral-zero -d/dz(w*U_bar) redistribution term.
 #   "centered_full" (Veros-faithful) — 2nd-order CENTERED (energy-conserving,
 #     unlimited, dispersive) flux of the FULL velocity u, including the
 #     w*U_bar barotropic-redistribution part.  Stability rests on dt_mom +
@@ -299,8 +297,8 @@ UP3_REFERENCE_SELECTOR = {
 # The WENO momentum paths (momentum_advection in {weno5,weno7}) own their own
 # vertical reconstruction and ignore this field.
 VALID_VERTICAL_MOMENTUM_SCHEME = frozenset(
-    {"upwind_perturbation", "upwind_advective", "centered_full",
-     "nemo_advective", "nemo_up3", "none"}
+    {"upwind_perturbation", "centered_full", "nemo_advective", "nemo_up3",
+     "none"}
 )
 # Lateral (harmonic) momentum-viscosity operator form (config.lateral_viscosity_operator):
 # the default VECTOR Laplacian grad(div)−k×grad(curl), or Veros's component-wise
@@ -3280,10 +3278,9 @@ def _bc_vertical_momentum_advection(
     ``config.vertical_momentum_scheme`` selects the (non-WENO) explicit
     vertical-advection variant:
 
-    - ``"upwind_perturbation"`` (default, bit-identical) — 1st-order
-      interface upwind of the PERTURBATION velocity ``u_prime``/``v_prime``.
-    - ``"upwind_advective"`` — the same faces in the advective form
-      ``-w*du/dz`` that belongs to the vector-invariant horizontal terms.
+    - ``"upwind_perturbation"`` (default) — 1st-order interface upwind of the
+      PERTURBATION velocity ``u_prime``/``v_prime``: ``-w*du/dz`` next to the
+      vector-invariant horizontal terms, a flux next to the flux-form ones.
     - ``"centered_full"`` (Veros-faithful) — 2nd-order centered,
       energy-conserving FLUX of the FULL velocity ``u_full``/``v_full``
       (restoring the ``-d/dz(w*U_bar)`` barotropic-redistribution term and
@@ -3352,12 +3349,6 @@ def _bc_vertical_momentum_advection(
     if getattr(config, "vertical_momentum_scheme",
                "upwind_perturbation") == "none":
         return du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v
-    if (getattr(config, "vertical_momentum_scheme", None) == "upwind_advective"
-            and (_aimp_vertadv or _mom_adv != "vector_invariant")):
-        raise ValueError(
-            "vertical_momentum_scheme='upwind_advective' needs "
-            "momentum_advection='vector_invariant' and adaptive_implicit_vertadv=False; "
-            f"got {_mom_adv!r}, {_aimp_vertadv!r}")
     # Compute the explicit flux-form vertadv tendency when it is either
     # (a) part of the slow forcing (flag off), or (b) needed for the
     # momentum budget as the start-of-step estimate (flag on AND
@@ -3490,12 +3481,13 @@ def _bc_vertical_momentum_advection(
                     diag_vertadv_u = jax.lax.optimization_barrier(diag_vertadv_u)
                     diag_vertadv_v = jax.lax.optimization_barrier(diag_vertadv_v)
             else:
-                # 1st-order upwind of the PERTURBATION velocity, as a flux
-                # (default) or in advective form.  The implicit viscosity
-                # (~|w|*dz/2) damps baroclinic shear that explicit A_v=1e-5
-                # cannot.
+                # Default: 1st-order upwind of the PERTURBATION velocity in the
+                # form of the horizontal terms (a flux next to the
+                # vector-invariant ones would add u' * div_h(h v) / h).
+                # The implicit viscosity (~|w|*dz/2) damps baroclinic shear
+                # that explicit A_v=1e-5 cannot.
                 _upwind = (_upwind_advective_vertical_momentum_advection
-                           if _vert_mom_scheme == "upwind_advective"
+                           if _mom_adv == "vector_invariant"
                            else _flux_form_vertical_momentum_advection)
                 u_face_active = jnp.broadcast_to(u_mask_3d, u_prime.shape)
                 v_face_active = jnp.broadcast_to(v_mask_3d, v_prime.shape)

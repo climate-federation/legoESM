@@ -130,8 +130,6 @@ def _latlon_case(grid, z_coord, cname):
         return state, LatLonCGridOceanConfig.from_flat(), None
     if cname == "c2":
         return state, LatLonCGridOceanConfig.from_flat(ke_gradient_scheme="c2"), None
-    if cname == "upwind_advective":
-        return state, LatLonCGridOceanConfig.from_flat(vertical_momentum_scheme=cname), None
     sponge = _sponge(state.T.data, state.S.data, (state.u.data, state.v.data), 3)
     kw = dict(LL_ALL_ON, **(NO_LATERAL if cname == "no_lateral" else {}))
     return state, LatLonCGridOceanConfig.from_flat(**kw), sponge
@@ -143,8 +141,6 @@ def _mpas_case(mesh, z_coord, cname):
         return state, MPASOceanConfig(), None
     if cname in ("smc03", "ahh08"):   # partial-cell PGF schemes: inactive on z*
         return state, MPASOceanConfig(pgf_scheme=cname), None
-    if cname == "upwind_advective":
-        return state, MPASOceanConfig(vertical_momentum_scheme=cname), None
     sponge = _sponge(state.T.data, state.S.data, (state.u.data,), 4)
     kw = dict(MPAS_ALL_ON, **(NO_LATERAL if cname == "no_lateral" else {}))
     return state, MPASOceanConfig(**kw), sponge
@@ -168,7 +164,7 @@ def _check_oracle(new, old, fields, cname, kind):
             _close(getattr(new, f).data, getattr(old, f).data, f)
 
 
-@pytest.mark.parametrize("cname", ["default", "c2", "upwind_advective", "no_lateral", "all_on"])
+@pytest.mark.parametrize("cname", ["default", "c2", "no_lateral", "all_on"])
 def test_latlon_matches_model_tendency(grid, z_coord, cname):
     state, cfg, sponge = _latlon_case(grid, z_coord, cname)
     new = ll.latlon_ocean_pe_tendencies(state, grid, z_coord, cfg, sponge=sponge, dt=DT)
@@ -176,7 +172,7 @@ def test_latlon_matches_model_tendency(grid, z_coord, cname):
     _check_oracle(new, old, ("du_dt", "dv_dt", "dT_dt", "dS_dt", "deta_dt"), cname, "latlon")
 
 
-@pytest.mark.parametrize("cname", ["default", "smc03", "ahh08", "upwind_advective", "no_lateral", "all_on"])
+@pytest.mark.parametrize("cname", ["default", "smc03", "ahh08", "no_lateral", "all_on"])
 def test_mpas_matches_model_tendency(mesh, z_coord, cname):
     state, cfg, sponge = _mpas_case(mesh, z_coord, cname)
     new = mp.mpas_ocean_pe_tendencies(state, mesh, z_coord, cfg, sponge=sponge)
@@ -285,30 +281,38 @@ def test_gradients_and_jit_parity(kind, grid, mesh, z_coord):
 
 
 @pytest.mark.parametrize("kind", ["latlon", "mpas"])
-def test_depth_mean_of_the_advective_form_is_applied_once(kind, grid, mesh, z_coord):
-    """The advective form has a column sum, the flux form has none: over one 1-s step the
+def test_depth_mean_of_the_vertical_term_is_applied_once(kind, grid, mesh, z_coord, monkeypatch):
+    """-w du/dz has a column sum, the flux it replaced has none: over one 1-s step the
     change of form must move the depth-mean current by dt * column mean, once."""
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
     from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
+    from legoesm.ocean.vertical import flux_form_vertical_momentum_advection
     dt, w = 1.0, np.asarray(z_coord.dz_ref) / np.sum(np.asarray(z_coord.dz_ref))
-    tend, mean = {}, {}
-    for scheme in ("upwind_perturbation", "upwind_advective"):
+
+    def step():
+        jax.clear_caches()
         if kind == "latlon":
             state, _ = _latlon_state(grid, z_coord)
-            cfg = LatLonCGridOceanConfig.from_flat(
-                vertical_momentum_scheme=scheme, barotropic_solver="implicit_cn")
+            cfg = LatLonCGridOceanConfig.from_flat(barotropic_solver="implicit_cn")
             t = ll.latlon_cgrid_ocean_baroclinic_tendencies(state, grid, z_coord, cfg, dt=dt)
-            tend[scheme] = np.asarray(t.du_dt.data) @ w
+            tend = np.asarray(t.du_dt.data) @ w
             new = LatLonCGridOceanModel(grid, z_coord, cfg).step(state, dt)
         else:
-            state = _mpas_state(mesh, z_coord)
-            cfg = MPASOceanConfig(vertical_momentum_scheme=scheme)
-            tend[scheme] = np.asarray(
+            state, cfg = _mpas_state(mesh, z_coord), MPASOceanConfig()
+            tend = np.asarray(
                 mp.mpas_ocean_baroclinic_tendencies(state, mesh, z_coord, cfg).F_slow_u.data)
             new = MPASOceanModel(mesh, z_coord, cfg).step(state, dt)
-        mean[scheme] = np.asarray(new.u.data) @ w
-    want = dt * (tend["upwind_advective"] - tend["upwind_perturbation"])
-    got = mean["upwind_advective"] - mean["upwind_perturbation"]
+        return tend, np.asarray(new.u.data) @ w
+
+    tend, mean = step()
+    with monkeypatch.context() as m:
+        m.setattr(ll, "_upwind_advective_vertical_momentum_advection",
+                  flux_form_vertical_momentum_advection)
+        m.setattr(mp, "upwind_advective_vertical_momentum_advection",
+                  flux_form_vertical_momentum_advection)
+        tend_flux, mean_flux = step()
+    jax.clear_caches()
+    want, got = dt * (tend - tend_flux), mean - mean_flux
     assert np.abs(want).max() > 1e-9
     np.testing.assert_allclose(got, want, rtol=0.0, atol=0.02 * np.abs(want).max())
 
@@ -320,7 +324,7 @@ def _jet_over_upwelling(lon, lat):
             0.2 * np.sin(np.pi * y))
 
 
-def _advective_work(kind, grid, mesh, z_coord, scheme, sign):
+def _advective_work(kind, grid, mesh, z_coord, sign):
     """(net, gross) work of du/dt on the flow; return flow below, so no depth-mean current."""
     dz, prof = np.asarray(z_coord.dz_ref), np.array([1.0, 0.6, 0.0, -0.5, -0.2])
     prof = sign * (prof - prof @ dz / dz.sum())
@@ -339,8 +343,8 @@ def _advective_work(kind, grid, mesh, z_coord, scheme, sign):
         v = (v * np.asarray(s.v_mask.data))[..., None] * prof
         s = rest(s)._replace(u=s.u.replace(data=jnp.asarray(u)), v=s.v.replace(data=jnp.asarray(v)))
         t = ll.latlon_cgrid_ocean_baroclinic_tendencies(
-            s, grid, z_coord, LatLonCGridOceanConfig.from_flat(
-                vertical_momentum_scheme=scheme, A_h=0.0, ke_gradient_scheme="c2"), dt=DT)
+            s, grid, z_coord, LatLonCGridOceanConfig.from_flat(A_h=0.0, ke_gradient_scheme="c2"),
+            dt=DT)
         work = [(np.cos(lat)[:, None, None] * dz * u * np.asarray(t.du_dt.data))[:, :-1],
                 np.cos(lat_v)[:, None, None] * dz * v * np.asarray(t.dv_dt.data)]
     else:
@@ -351,7 +355,7 @@ def _advective_work(kind, grid, mesh, z_coord, scheme, sign):
         u = ((jet * np.cos(ang) + out * np.sin(ang)) * m[c1] * m[c2])[:, None] * prof
         t = mp.mpas_ocean_baroclinic_tendencies(
             rest(s)._replace(u=s.u.replace(data=jnp.asarray(u))), mesh, z_coord,
-            MPASOceanConfig(vertical_momentum_scheme=scheme, A_h=0.0))
+            MPASOceanConfig(A_h=0.0))
         du = np.asarray(t.du_dt.data) + np.asarray(t.F_slow_u.data)[:, None]
         work = [(np.asarray(mesh.dcEdge) * np.asarray(mesh.dvEdge))[:, None] * dz * u * du]
     return sum(q.sum() for q in work), sum(np.abs(q).sum() for q in work)
@@ -361,30 +365,29 @@ def _advective_work(kind, grid, mesh, z_coord, scheme, sign):
 def test_advection_as_a_whole_creates_no_kinetic_energy(kind, limit, grid, mesh, z_coord):
     """No friction, uniform water, flat surface: only advection and rotation act.  Their terms
     are odd in the velocity and cancel in the total, upwind mixing is even, so the odd part of
-    the work is energy created by advection.  Flux form: 0.54 to 0.58 of the gross work on both
-    grids at every resolution.  Advective form: second order, 0.0044, 0.0012, 0.0003 at 15, 7.5,
-    3.75 degrees and -0.042, -0.011, -0.0027, -0.0007 on MPAS levels 2 to 5."""
-    created = {}
-    for scheme in ("upwind_perturbation", "upwind_advective"):
-        (fwd, gross), (back, _) = (
-            _advective_work(kind, grid, mesh, z_coord, scheme, sign) for sign in (1.0, -1.0))
-        created[scheme] = 0.5 * (fwd - back) / gross
-        assert fwd + back < 0.0
-    assert created["upwind_perturbation"] > 0.5
-    assert abs(created["upwind_advective"]) < limit
+    the work is energy created by advection.  With -w du/dz it is a second-order error: 0.0044,
+    0.0012, 0.0003 of the gross work at 15, 7.5, 3.75 degrees and -0.042, -0.011, -0.0027, -0.0007
+    on MPAS levels 2 to 5.  With a vertical flux it is 0.54 to 0.58 at every resolution."""
+    (fwd, gross), (back, _) = (
+        _advective_work(kind, grid, mesh, z_coord, sign) for sign in (1.0, -1.0))
+    assert fwd + back < 0.0
+    assert abs(0.5 * (fwd - back)) < limit * gross
+
+
+@pytest.mark.parametrize("momentum", ["vector_invariant", "flux_form"])
+def test_the_vertical_form_follows_the_horizontal_one(momentum, grid, z_coord):
+    """Next to flux-form horizontal terms the vertical term only moves momentum within the
+    column; next to the vector-invariant ones it is -w du/dz, whose column sum is not zero."""
+    state, _ = _latlon_state(grid, z_coord)
+    _, diag = ll.latlon_cgrid_ocean_baroclinic_tendencies(
+        state, grid, z_coord, LatLonCGridOceanConfig.from_flat(momentum_advection=momentum),
+        dt=DT, momentum_only=True, diagnose_momentum=True)
+    term, dz = np.asarray(diag.vertadv_u.data), np.asarray(z_coord.dz_ref)
+    column = np.abs(term @ dz).max() / (np.abs(term) @ dz).max()
+    assert column < 1e-12 if momentum == "flux_form" else column > 0.1, column
 
 
 # --------------------------------------------------------------- refusals
-
-@pytest.mark.parametrize("kw", [dict(momentum_advection="weno5"),
-                                dict(momentum_advection="flux_form"),
-                                dict(adaptive_implicit_vertadv=True)])
-def test_direct_calls_refuse_the_advective_form_without_its_partner(grid, z_coord, kw):
-    state, _ = _latlon_state(grid, z_coord)
-    cfg = LatLonCGridOceanConfig.from_flat(vertical_momentum_scheme="upwind_advective", **kw)
-    with pytest.raises(ValueError, match="needs momentum_advection='vector_invariant'"):
-        ll.latlon_cgrid_ocean_baroclinic_tendencies(state, grid, z_coord, cfg, dt=DT)
-
 
 def test_refuses_outside_pilot(grid, mesh, z_coord):
     state, _ = _latlon_state(grid, z_coord)

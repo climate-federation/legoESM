@@ -37,10 +37,9 @@ def test_default_is_unchanged_upwind():
     assert MPASOceanConfig().vertical_momentum_scheme == "upwind_perturbation"
 
 
-@pytest.mark.parametrize("scheme", ["nemo_advective", "upwind_advective"])
-def test_advective_forms_run_and_differ_from_upwind(pieces, scheme):
+def test_nemo_advective_runs_and_differs_from_upwind(pieces):
     up = _run(pieces, "upwind_perturbation")
-    na = _run(pieces, scheme)
+    na = _run(pieces, "nemo_advective")
     assert bool(jnp.all(jnp.isfinite(na.u.data)))
     assert float(jnp.max(jnp.abs(na.u.data - up.u.data))) > 0.0
 

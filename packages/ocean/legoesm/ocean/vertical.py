@@ -2673,6 +2673,7 @@ def implicit_vertical_advection_ocean(
     h: jnp.ndarray,
     dt: float,
     face_active: jnp.ndarray | None = None,
+    advective: bool = False,
 ) -> jnp.ndarray:
     """Backward-Euler first-order-upwind vertical advection (one solve).
 
@@ -2695,6 +2696,10 @@ def implicit_vertical_advection_ocean(
     backward-Euler step is unconditionally stable and monotone, and the
     telescoping flux form conserves the column integral ``sum_k h[k]*field[k]``
     to machine precision (with the zero-flux top/bottom boundaries).
+
+    ``advective=True`` solves ``field_new + dt * w d(field_new)/dz = field``
+    instead: the same off-diagonals with ``b = 1 - a - c``, so a field that is
+    uniform in the vertical does not change and no new extremum can appear.
 
     Solver-conditioning note
     ------------------------
@@ -2738,7 +2743,8 @@ def implicit_vertical_advection_ocean(
 
     a = dt * jnp.minimum(w_top, 0.0) * inv_h
     c = -dt * jnp.maximum(w_bot, 0.0) * inv_h
-    b = 1.0 + dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+    b = (1.0 - a - c if advective else
+         1.0 + dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h)
 
     return thomas_solve(a, b, c, field)
 
@@ -2785,6 +2791,10 @@ def adaptive_implicit_vertical_momentum_advection(
         :func:`shchepetkin_implicit_fraction`).
     face_active : array | None, shape ``(..., nlev)``
         Per-level face-activity mask (1 = wet, 0 = below seafloor).
+    explicit_scheme : str
+        ``"upwind"`` = flux form, for horizontal terms in flux form;
+        ``"upwind_advective"`` = ``-w du/dz`` in both shares, for the
+        vector-invariant horizontal terms.
     """
     nlev = u.shape[-1]
     if nlev < 2:
@@ -2820,6 +2830,10 @@ def adaptive_implicit_vertical_momentum_advection(
         tend_exp = flux_form_vertical_momentum_advection(
             u, w_exp, h, face_active=face_active,
         )
+    elif explicit_scheme == "upwind_advective":
+        tend_exp = upwind_advective_vertical_momentum_advection(
+            u, w_exp, h, face_active=face_active,
+        )
     elif explicit_scheme == "nemo_up3":
         tend_exp = nemo_up3_vertical_momentum_advection(
             u, w_exp, h, face_active=face_active,
@@ -2837,13 +2851,15 @@ def adaptive_implicit_vertical_momentum_advection(
         )
     else:
         raise ValueError(
-            "explicit_scheme must be 'upwind', 'nemo_up3' or 'nemo_advective', got "
+            "explicit_scheme must be 'upwind', 'upwind_advective', 'nemo_up3' or "
+            "'nemo_advective', got "
             f"{explicit_scheme!r}")
     u_exp = u + dt * tend_exp
 
     # Implicit part: unconditionally-stable backward-Euler upwind solve.
     return implicit_vertical_advection_ocean(
         u_exp, w_imp, h, dt, face_active=face_active,
+        advective=explicit_scheme == "upwind_advective",
     )
 
 
