@@ -12,7 +12,7 @@ unstable for a thin pack at a 30-min land step, which is why the land model
 does not use it).
 
 Physics (fixed ``n_layers`` layers of equal SWE mass, or with
-``SnowColumnConfig.top_layer_max_kg_m2`` thinner ones on top; the pack is
+``SnowColumnConfig.top_layer_max_m`` thin ones on top; the pack is
 remapped to them each step, a conservative 1-D cumulative-mass remap so total
 ice, liquid, and enthalpy are preserved to machine precision while shapes stay
 static and differentiable):
@@ -117,11 +117,11 @@ _BIFALL_WIND_MIN_M_S = 0.1
 _BIFALL_WIND_AMP_KG_M3 = 266.861  # Liston et al. (2007) / Slater (2016) wind offset
 _BIFALL_WIND_SCALE_M_S = 5.0
 _BIFALL_WIND_EXP = 8.8
-# SnowColumnConfig fields of a pack like CLM5's.  Upper four layers: CTSM splits a layer
-# that has layers beneath at dzmax_u = 0.02, 0.05, 0.11, 0.23 m and merges it at
-# dzmin = 0.010, 0.015, 0.025, 0.055 m; the middle of the two at 150, 200, 250, 300 kg/m3.
+# SnowColumnConfig fields of a pack like CLM5's.  Upper four layers: the middle between
+# the thickness at which CTSM merges a layer, dzmin = 0.010, 0.015, 0.025, 0.055 m, and
+# the one at which it splits it (layers beneath), dzmax_u = 0.02, 0.05, 0.11, 0.23 m.
 CLM5_LAYERS = dict(conductivity="jordan", liquid_holding="pore_volume",
-                   top_layer_max_kg_m2=(2.5, 6.5, 17.0, 43.0))
+                   top_layer_max_m=(0.015, 0.0325, 0.0675, 0.1425))
 # Density given to a layer with no mass (never enters any flux; mixing is mass-weighted).
 _RHO_EMPTY_LAYER = 100.0
 
@@ -147,9 +147,9 @@ class SnowColumnConfig(NamedTuple):
     # (soil_thermal.snow_thermal_conductivity), which conducts 2.4 times better at 100
     # and 1.2 times better at 300 kg/m3.
     conductivity: str = "sturm"
-    # Largest mass of the upper layers, top first [kg/m2]; what is left is shared
+    # Largest thickness of the upper layers, top first [m]; what is left is shared
     # equally by the layers below.  () = all layers of equal mass; CLM5-like: CLM5_LAYERS.
-    top_layer_max_kg_m2: tuple[float, ...] = ()
+    top_layer_max_m: tuple[float, ...] = ()
 
 
 __param_spec__ = {
@@ -240,21 +240,24 @@ def _phase_from_w_H(w, H):
 
 
 def _remap_equal_mass(swe_ice, swe_liq, T, density, top_max=()):
-    """Conservative 1-D remap of the pack onto ``n`` layers of EQUAL SWE mass, the
-    upper ones no heavier than ``top_max`` [kg/m^2] (cumulative-mass coordinate).
+    """Conservative 1-D remap of the pack onto ``n`` layers of EQUAL SWE mass
+    (cumulative-mass coordinate), or with ``top_max`` [m] of equal THICKNESS, the
+    upper ones no thicker than that (cumulative thickness).
     Preserves total ice, total liquid, total enthalpy ``sum(H)`` and total thickness
     ``sum(mass/density)`` exactly.  All arrays ``(..., n)``.
     """
     n = swe_ice.shape[-1]
     mass = swe_ice + swe_liq
-    total = jnp.sum(mass, axis=-1, keepdims=True)
     enth = _enthalpy(swe_ice, swe_liq, T)                    # extensive, conserved
     # Thickness is conserved (as CLM's layer combination conserves dz), so a
     # merged layer's density is the mass-weighted HARMONIC mean of its parts.
-    thick = jnp.where(mass > _EPS, mass / jnp.maximum(density, _EPS), 0.0)
+    has = mass > _EPS
+    thick = jnp.where(has, mass / jnp.maximum(density, _EPS), 0.0)
 
-    cum = jnp.cumsum(mass, axis=-1)
-    lo_in = cum - mass
+    coord = thick if top_max else mass
+    total = jnp.sum(coord, axis=-1, keepdims=True)
+    cum = jnp.cumsum(coord, axis=-1)
+    lo_in = cum - coord
     if top_max:
         out_hi, left = [], total
         for i in range(n):
@@ -273,10 +276,8 @@ def _remap_equal_mass(swe_ice, swe_liq, T, density, top_max=()):
     hi = jnp.minimum(out_hi[..., :, None], cum[..., None, :])
     overlap = jnp.clip(hi - lo, 0.0, None)                   # (..., n_out, n_in)
     # True safe divide: contribute nothing from a zero-mass input layer.
-    frac = jnp.where(mass[..., None, :] > _EPS,
-                     overlap / jnp.where(mass[..., None, :] > _EPS,
-                                         mass[..., None, :], 1.0),
-                     0.0)
+    frac = jnp.where(has[..., None, :],
+                     overlap / jnp.where(has, coord, 1.0)[..., None, :], 0.0)
 
     def _g(x):
         return jnp.sum(frac * x[..., None, :], axis=-1)
@@ -485,9 +486,9 @@ def snow_compact(state: SnowColumnState, dt, wind):
 
 
 def snow_remap_compact(state: SnowColumnState, dt, wind, top_max=()):
-    """Remap to the layer masses (conserves water, enthalpy and thickness;
-    ``top_max``: ``SnowColumnConfig.top_layer_max_kg_m2``), then CLM5 compaction
-    (:func:`snow_compact`) with the wind speed ``wind`` [m/s]."""
+    """Remap to the layers (conserves water, enthalpy and thickness; ``top_max``:
+    ``SnowColumnConfig.top_layer_max_m``), then CLM5 compaction (:func:`snow_compact`)
+    with the wind speed ``wind`` [m/s]."""
     return snow_compact(SnowColumnState(*_remap_equal_mass(*state, top_max)), dt, wind)
 
 

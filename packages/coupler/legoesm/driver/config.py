@@ -2973,7 +2973,7 @@ class ExperimentConfig(NamedTuple):
     land_canopy_plant_constants: str = "calibrated"
     # Layers of the five-layer snowpack (land_snow_scheme="layered"): "equal_mass" =
     # five of equal mass, conductivity after Sturm (1997), meltwater up to 5 % of the ice;
-    # "clm5" = thin upper layers as CLM5 keeps them (2.5, 6.5, 17 and 43 kg/m2 at most),
+    # "clm5" = thin upper layers as CLM5 keeps them (at most 1.5, 3.2, 6.8 and 14.2 cm),
     # its conductivity (Jordan 1991: better in light snow) and its store of meltwater in
     # the pores (1.5 to 6 times as much), which refreezes at night (SnowColumnConfig).
     land_snow_layers: str = "equal_mass"

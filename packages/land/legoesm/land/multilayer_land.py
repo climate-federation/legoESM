@@ -903,7 +903,7 @@ def _step_multilayer_land_impl(
             forcing.u_lowest ** 2 + forcing.v_lowest ** 2, 1e-12))   # AD-safe at calm
         pack = snow_add_mass(pack, snow_to_ground * dt, _T_fresh,
                              rho_fresh=new_snow_bulk_density(forcing.T_lowest, _wind_air))
-        pack = snow_remap_compact(pack, dt, _wind_air, scc.top_layer_max_kg_m2)
+        pack = snow_remap_compact(pack, dt, _wind_air, scc.top_layer_max_m)
         # Pack-top temperature the surface fluxes are evaluated at (the Robin
         # linearisation point; sublimation and rain modify the pack afterwards).
         T_pack_top_ref = pack.T[:, 0]
