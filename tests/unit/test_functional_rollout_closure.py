@@ -7,10 +7,13 @@ round-off for water, momentum and energy (moist enthalpy + kinetic energy):
 * slab ocean, cell-centred winds: the slab's water and momentum accumulators;
 * slab ocean, C-grid winds (pole rows, unequal cell areas);
 * 3-D ocean with land and a surface current, same grid and cross grid: the
-  forcing handed to the ocean step, recorded.
+  forcing handed to the ocean step, recorded, and the heat the ocean gained,
+  with the heat of its rain, snow and evaporation.
 """
 
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -37,7 +40,7 @@ from legoesm.ocean.init_latlon_cgrid import (
 )
 from legoesm.ocean.simple_ocean import SimpleOceanConfig, init_slab_state
 from legoesm.ocean.state import LatLonCGridOceanConfig
-from legoesm.ocean.vertical import create_ocean_z_star
+from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
 
 from legoesm import constants
 
@@ -136,7 +139,7 @@ class _Recorder:
         sf, fw = surface_forcing, freshwater
         jax.debug.callback(
             lambda *a: self.log.append([np.asarray(x) for x in a]),
-            sf.q_net, sf.tau_x, sf.tau_y, fw.precip, fw.evap,
+            sf.q_net, sf.tau_x, sf.tau_y, fw.precip, fw.evap, sf.q_water_dilution,
         )
         return self.m._step_impl(st, dt, freshwater=fw, surface_forcing=sf)
 
@@ -162,7 +165,7 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross
     model = LatLonCGridOceanModel(o_grid, z, LatLonCGridOceanConfig.from_flat(
         barotropic_solver="explicit_substep", n_barotropic_substeps=3,
         momentum_time_integrator="euler", pgf_scheme="smc03",
-        implicit_vertical_mixing=True, A_h=2.0e4,
+        implicit_vertical_mixing=True, A_h=2.0e4, freshwater_closure="real_freshwater",
     ))
     ost = rest_state_latlon_cgrid_ocean(
         o_grid, z, T_water_init_C=16.0, T_deep=4.0, S_uniform=35.0,
@@ -184,7 +187,7 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross
     step = make_coupled_functional_step(
         atm_step_fn=lambda s, _dt: s, sigma=sigma, atm_dt=DT, n_atm_substeps=1,
         ocean_model=rec, ocean_dt=DT, sw_down=200.0, lw_down=330.0, precip_total=PRECIP,
-        **kw,
+        precip_snow=0.25 * PRECIP, **kw,
     )
     atm0 = _atm(False)
     q0 = jnp.full(atm0.T.shape, 0.008)
@@ -192,7 +195,7 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross
         CoupledFunctionalCarry(atm_state=atm0, ocean_state=ost, q_v=q0), step,
         n_segments=1, checkpoint=False,
     )
-    q_net, tx, ty, pr, ev = rec.log[-1]
+    q_net, tx, ty, pr, ev, q_dil = rec.log[-1]
     assert float(np.max(np.abs(pr))) > 0.0 and float(np.min(np.asarray(mask))) == 0.0
 
     dw, dmx, dmy = _water_and_momentum_change(atm0, q0, c1.atm_state, c1.q_v, sigma, a)
@@ -213,3 +216,27 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross
     dE_atm = _atm_energy(c1.atm_state, c1.q_v, sigma, a) - _atm_energy(atm0, q0, sigma, a)
     turb_into_ocean = np.sum(o_area * q_net) * DT - float(np.sum(o_area * c1.net_rad_abs_int))
     assert _rel(dE_atm + turb_into_ocean + work_into_ocean, turb_into_ocean) < 1e-8
+
+    # The same closure with the heat the ocean itself gained instead of the flux it was sent,
+    # and the size of the water's heat in it: a quarter of the rain is snow (issue #3157).
+    def ocean_heat(st):
+        h = np.asarray(compute_layer_thickness(st.eta.data, st.H_bathy.data, z))
+        return np.sum(o_area[..., None] * np.asarray(st.land_mask.data)[..., None]
+                      * constants.rho_ocean * constants.c_sw * h * np.asarray(st.T.data))
+    dH = ocean_heat(c1.ocean_state) - ocean_heat(ost)
+    rad = float(np.sum(o_area * c1.net_rad_abs_int))
+    assert abs(float(dE_atm) + dH + work_into_ocean - rad) < 1e-6 * abs(dH)
+    sst_C, air_C = np.asarray(ost.T.data)[..., 0], 285.0 - constants.T_freeze
+    water = (0.75 * pr * constants.c_sw * air_C - 0.25 * pr * constants.L_f
+             + 0.25 * pr * constants.c_pi * min(air_C, 0.0) - ev * constants.c_sw * sst_C)
+    assert abs(np.sum(o_area * water)) * DT > 1e-3 * abs(dH)     # seen by the checks above
+    np.testing.assert_allclose(q_dil, (pr - ev) * constants.c_sw * sst_C, rtol=1e-12)
+
+
+def test_a_tripole_ocean_is_refused():
+    """Its ocean-to-atmosphere weights average wet cells, which keeps no flux integral."""
+    model = SimpleNamespace(grid=SimpleNamespace(fold=SimpleNamespace(is_active=True)))
+    with pytest.raises(NotImplementedError, match="tripole"):
+        make_coupled_functional_step(
+            atm_step_fn=lambda s, _dt: s, sigma=create_sigma_coordinate(n_levels=N_LEV),
+            atm_dt=DT, n_atm_substeps=1, ocean_model=model)
