@@ -15,7 +15,9 @@
 """Utility functions for computing optical properties of atmospheric gases."""
 
 import collections
+import copy
 import math
+from functools import partial
 from typing import TypeAlias
 
 import jax
@@ -361,6 +363,26 @@ def compute_planck_sources(
 _SIDES = ('interp_high', 'interp_low')
 
 
+@partial(jax.custom_jvp, nondiff_argnums=(1,))
+def _fan_out(x, n: int) -> tuple:
+  """``n`` references to ``x``; reverse mode adds their cotangents in one reduction.
+
+  With plain reuse, reverse mode adds the contributions of all bands one after the
+  other and XLA's CPU backend fuses that chain, some 6000 operations, into one kernel.
+  Below 33 columns this took 5 of the 6 min of a compilation (#3041).
+  """
+  return (x,) * n
+
+
+@_fan_out.defjvp
+def _fan_out_jvp(n, primals, tangents):
+  # The transpose is a concatenation along the last axis, which XLA does not fuse when
+  # it has more than eight operands.  A sum over a stack would become a chain again.
+  (x,), (dx,) = primals, tangents
+  row = jnp.broadcast_to(dx[..., None, :], (*dx.shape[:-1], n, dx.shape[-1]))
+  return (x,) * n, tuple(jnp.split(row.reshape(*dx.shape[:-1], -1), n, axis=-1))
+
+
 class _Cells:
   """Per-cell interpolation state shared by every g-point."""
 
@@ -385,6 +407,19 @@ class _Cells:
     self._major_vmr = {}
     self._minor_vmr = {}
     self._corners = {}
+    self._groups = None
+
+  def groups(self) -> list['_Cells']:
+    """This state once per entry of ``_band_groups``; see ``_fan_out``."""
+    if self._groups is None:
+      names = ('temperature', 'p', 'vmr_fields', 't_interp', 'p_interp')
+      leaves, tree = jax.tree.flatten([getattr(self, name) for name in names])
+      n = len(_band_groups(self.lookup))
+      groups = [copy.copy(self) for _ in range(n)]
+      for group, copies in zip(groups, zip(*(_fan_out(x, n) for x in leaves))):
+        vars(group).update(zip(names, tree.unflatten(copies)), _mix={}, _major_vmr={}, _corners={})
+      self._groups = groups
+    return self._groups
 
   def mix(self, ibnd: int, scale_by_mixture: bool) -> dict[str, Interpolant]:
     """Relative-abundance interpolant at each temperature corner of band ``ibnd``."""
@@ -409,11 +444,13 @@ class _Cells:
 
   def minor_vmr(self, gas: int) -> Array:
     """One fixed-species VMR per state; dynamic major species use a separate cache."""
-    if gas not in self._minor_vmr:
-      self._minor_vmr[gas] = get_vmr(
+    # The band groups share the cache, except for gases that vary with the state.
+    key = (gas, id(self)) if gas in (self.vmr_fields or ()) else gas
+    if key not in self._minor_vmr:
+      self._minor_vmr[key] = get_vmr(
           self.lookup, self.vmr_lib, gas * jnp.ones_like(self.tropo_idx),
           self.vmr_fields).astype(self.temperature.dtype)
-    return self._minor_vmr[gas]
+    return self._minor_vmr[key]
 
 
 def prepare_interpolation(lookup, vmr_lib, temperature, p, vmr_fields):
@@ -585,9 +622,10 @@ def major_optical_depth_all_gpts(lookup, vmr_lib, molecules, temperature, p, vmr
   kmajor = jax.lax.optimization_barrier(lookup.kmajor)
   groups = _band_groups(lookup)
   return _in_gpt_order(
-      [(molecules / _M2_TO_CM2_FACTOR)[..., None]
-       * _rows_tpm(kmajor[..., gpts], cells, cells.mix(bands[0], True))
-       for bands, gpts in groups], groups)
+      [(mol / _M2_TO_CM2_FACTOR)[..., None]
+       * _rows_tpm(kmajor[..., gpts], c, c.mix(bands[0], True))
+       for (bands, gpts), c, mol in zip(
+           groups, cells.groups(), _fan_out(molecules, len(groups)))], groups)
 
 
 def minor_optical_depth_all_gpts(lookup, vmr_lib, molecules, temperature, p, vmr_fields=None,
@@ -597,10 +635,10 @@ def minor_optical_depth_all_gpts(lookup, vmr_lib, molecules, temperature, p, vmr
   lims = np.asarray(lookup.bnd_lims_gpt)
   groups = _band_groups(lookup)
   pieces = []
-  for bands, _ in groups:
+  for (bands, _), c, mol in zip(groups, cells.groups(), _fan_out(molecules, len(groups))):
     minors = []
     for b in bands:
-      minor = _minor_band(lookup, cells, molecules, b)
+      minor = _minor_band(lookup, c, mol, b)
       width = int(lims[b, 1] - lims[b, 0]) + 1
       minors.append(jnp.zeros(molecules.shape + (width,), temperature.dtype)
                     if minor is None else minor)
@@ -644,8 +682,8 @@ def planck_fraction_all_gpts(lookup, vmr_lib, p, temperature, vmr_fields=None,
     table = jax.lax.optimization_barrier(lookup.planck_fraction)
     groups = _band_groups(lookup)
     return _in_gpt_order(
-        [_rows_tpm(table[..., gpts], cells, cells.mix(bands[0], False))
-         for bands, gpts in groups], groups)
+        [_rows_tpm(table[..., gpts], c, c.mix(bands[0], False))
+         for (bands, gpts), c in zip(groups, cells.groups())], groups)
   return _tropo_blend(lookup, p, sharpness, fn)
 
 
@@ -662,11 +700,12 @@ def rayleigh_optical_depth_all_gpts(lkp, vmr_lib, molecules, temperature, p, vmr
   def fn(tropo):
     cells = (shared_cells if tropo is None else None) or _Cells(lkp, vmr_lib, temperature, p, vmr_fields, sharpness, tropo)
     pieces = []
-    for bands, gpts in groups:
-      mix = cells.mix(bands[0], False)
-      tau = jnp.where((cells.tropo_idx == 1)[..., None],
-                      _rows_te(upper[..., gpts], cells, mix),
-                      _rows_te(lower[..., gpts], cells, mix))
-      pieces.append((factor * molecules / _M2_TO_CM2_FACTOR)[..., None] * tau)
+    for (bands, gpts), c, column in zip(
+        groups, cells.groups(), _fan_out(factor * molecules / _M2_TO_CM2_FACTOR, len(groups))):
+      mix = c.mix(bands[0], False)
+      tau = jnp.where((c.tropo_idx == 1)[..., None],
+                      _rows_te(upper[..., gpts], c, mix),
+                      _rows_te(lower[..., gpts], c, mix))
+      pieces.append(column[..., None] * tau)
     return _in_gpt_order(pieces, groups)
   return _tropo_blend(lkp, p, sharpness, fn)

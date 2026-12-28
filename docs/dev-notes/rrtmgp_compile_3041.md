@@ -34,6 +34,30 @@ maximum, tracing included.
 Forward run time at 256 columns and 32 levels: 1.003 times the old code; the old
 code against itself gives 1.001. No GPU was measured.
 
+## Few columns
+
+With at most 32 columns and 32 levels, the gradient of one radiation call took 6 min to
+compile; with more of either it took 1 min, and the radiation alone 6 s at every size.
+
+- Reverse mode adds the contributions of all bands to one input as one chain. XLA's CPU
+  backend fused the chain into a single kernel of 6,541 operations.
+- A closing sum over at most 32 columns and 32 levels is fused into the same kernel. XLA's
+  fusion pass then recounts the kernel for each of about 1,100 inputs, over and over
+  (226 s), and LLVM needs 103 s for the kernel. A larger sum is split first and stays out.
+- Now every band group has its own reference to the inputs (`gas_optics._fan_out`). Reverse
+  mode joins the ten parts with a concatenation, which XLA does not fuse, and adds them
+  once. The largest kernel has 592 operations.
+- A plain stack or split does not help (482 s): XLA turns a sum over a stack back into the
+  chain.
+
+| Value and gradient of one call, 3 layers, JAX 0.10.0 | before | after |
+|---|---:|---:|
+| compile, 1 to 32 columns | 332 to 393 s | 15 to 19 s |
+| compile, 64 and 256 columns | 56 to 79 s | 16 to 18 s |
+| peak memory, 2 columns | 3.7 GiB | 1.6 GiB |
+
+Values are the same bit for bit; gradients differ by at most 1.3e-15 relative.
+
 ## Not reached
 
 The aim was 16 GB. The scanned integrator needs 16.8 GiB (18.0 GB) and the default
