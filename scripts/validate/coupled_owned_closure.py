@@ -845,7 +845,7 @@ def main(argv=None) -> int:
             atm_prev[0] = w_now
             rec["species"] = species_totals()
             if lw_ is not None:   # the physics' per-process water rows
-                from legoesm.diagnostics.process_ledger import (
+                from legoesm.core.process_ledger import (
                     LEDGER_PROCESSES)
                 rec["ledger"] = {pn: I(lw_[:, i]) * DT
                                  for i, pn in enumerate(LEDGER_PROCESSES)}

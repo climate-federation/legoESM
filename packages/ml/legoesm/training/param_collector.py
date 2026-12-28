@@ -50,6 +50,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.ice.constants_config",
     "legoesm.ice.si3_orca2_state",
     "legoesm.ice.shortwave",
+    "legoesm.ice.prescribed_cover",
     "legoesm.coupler.config",
     "legoesm.coupler.coupled_latlon_band",
     "legoesm.atmosphere.physics.radiation.icon_radheat",

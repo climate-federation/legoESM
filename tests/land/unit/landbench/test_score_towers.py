@@ -3,6 +3,7 @@ import functools
 import json
 import pathlib
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -184,6 +185,128 @@ def test_skill_uses_climatology_on_the_same_steps_and_days():
         st.score_window(o, {LE: clim[LE]}, {LE: np.where(np.arange(N)[:, None] == 9, np.nan, clim[LE])}, SUN, dt(30), DAYS)
 
 
+SOIL = "SWC_F_MDS_1"
+
+
+def process(obs, mod, met=None, minutes=30, clim=None):
+    met = {"VPD": np.tile(HOUR, (N, 1)), "SW_IN": SUN, "TA": np.repeat(-np.cos(W)[:, None], 48, 1), "VPD_flag": 0 * SUN, "SW_IN_flag": 0 * SUN, **(met or {})}
+    return {r["variable"]: r for r in st.process_rows(obs, mod, clim or {v: np.full((N, 48), 1.0) for v in mod}, met, SUN, dt(minutes), DAYS)}
+
+
+def every_step(x):
+    return np.repeat(np.asarray(x, float)[:, None], 48, 1)
+
+
+def moist_tower(rank_to_ef):
+    """Tower with Rnet 200 W m-2 whose LE / (LE + H) is a function of the rank (0 to 1) of its soil water."""
+    rank = np.random.default_rng(3).permutation(N) / (N - 1)
+    ef = every_step(rank_to_ef(rank))
+    return rank, {**{v: np.full((N, 48), 200.0) for v in st.UNITS}, SOIL: every_step(10 + 20 * rank), LE: 150 * ef, H: 150 * (1 - ef)}
+
+
+def test_evaporative_fraction_against_soil_water():
+    rank, obs = moist_tower(lambda r: 0.2 + 0.1 * np.floor(5 * r * (N - 1) / N))  # 0.2, 0.3 ... 0.6 in the five bins
+    r = process(obs, {**obs, SOIL: 3 * obs[SOIL] ** 2})["EF_SWC"]  # another level and scale: the same response
+    assert r["n_days"] == N and r["curve_rmse"] == pytest.approx(0, abs=1e-9) and r["soil_rank_corr"] == pytest.approx(1)
+    wrong_days = process(obs, {**obs, SOIL: 100 - obs[SOIL]})["EF_SWC"]  # 0.6 ... 0.2 instead of 0.2 ... 0.6
+    assert wrong_days["curve_rmse"] == pytest.approx(np.sqrt(0.08), abs=2e-3) and wrong_days["soil_rank_corr"] == pytest.approx(-1)
+    constant = process(obs, {**obs, SOIL: 0 * obs[SOIL]})["EF_SWC"]  # one ratio, 0.4, everywhere
+    assert constant["curve_rmse"] == pytest.approx(np.sqrt(0.02), abs=2e-3) and constant["soil_rank_corr"] == 0
+    none = process(obs, {**obs, LE: 0 * SUN, H: 0 * SUN})["EF_SWC"]["curve_rmse"]  # no flux: the end of EF_RANGE further from the tower, 2 or (for 0.6) -1
+    assert none == pytest.approx(np.sqrt(np.mean(np.array([1.8, 1.7, 1.6, 1.5, 1.6]) ** 2)), abs=2e-3)
+    assert "EF_SWC" not in process({**obs, LE: 0 * SUN + 150, H: 0 * SUN - 100}, obs)  # a measured fraction of 3
+    assert process(obs, {**obs, LE: 900 + SUN, H: -800 - SUN})["EF_SWC"]["curve_rmse"] == pytest.approx(np.sqrt(np.mean((2 - np.arange(2, 7) / 10) ** 2)), abs=2e-3)
+    ref = process(obs, obs, clim={**obs, SOIL: 0 * obs[SOIL]})["EF_SWC"]
+    assert ref["curve_rmse"] == 0 and ref["curve_rmse_clim"] == constant["curve_rmse"] and ref["soil_rank_corr_clim"] == 0
+
+
+def test_evaporative_fraction_uses_common_daytime_steps_and_sunny_days():
+    rank, obs = moist_tower(lambda r: 0.2 + 0.5 * r)
+    perfect = {v: x.copy() for v, x in obs.items()}
+    gap = np.random.default_rng(4).random((N, 48)) < 0.2
+    for v, g in ((LE, gap), (H, np.roll(gap, 5, 1)), (SOIL, np.roll(gap, 9, 1))):
+        obs[v] = np.where(g, np.nan, obs[v])
+        perfect[v] = np.where(g | (SUN == 0), 1e6, perfect[v])  # absurd at night and where the tower has no value
+    any_gap = gap | np.roll(gap, 5, 1) | np.roll(gap, 9, 1)
+    keep = (SUN > 0) & ~any_gap
+    n = (keep.sum(1) >= 0.5 * (SUN > 0).sum(1)).sum()
+    assert 200 < n < N
+    model = {v: np.where(keep, x, 1e6) for v, x in perfect.items()}  # one absurd value at a step not common to all would show
+    r = process(obs, model)["EF_SWC"]
+    assert r["n_days"] == n and r["curve_rmse"] == pytest.approx(0, abs=1e-9)
+    for count, there in ((199, False), (200, True)):
+        dark = {**obs, RN: every_step(np.where(np.arange(N) < N - count, 99.9, 100.1))}
+        assert ("EF_SWC" in process({**dark, LE: moist_tower(lambda r: r)[1][LE], H: moist_tower(lambda r: r)[1][H], SOIL: every_step(rank)}, perfect)) == there
+    few_levels = {**obs, SOIL: np.where(np.isnan(obs[SOIL]), np.nan, every_step(np.floor(4 * rank)))}  # four levels cannot fill five bins
+    assert "EF_SWC" not in process(few_levels, perfect)
+
+
+def test_photosynthesis_against_vpd():
+    vpd = np.random.default_rng(5).permutation(N * 48).reshape(N, 48) / 100.0
+    lit = SUN > 300
+    order = np.full((N, 48), np.nan)
+    order[lit] = st.bins(vpd[lit])
+    obs = {**{v: np.full((N, 48), np.nan) for v in st.UNITS}, GPP: np.where(lit, 12.0 - 2 * order, np.where(SUN > 0, 8.0, np.nan))}  # 12, 10 ... 4: mean 8
+    model = np.where(lit, obs[GPP], 1e6)
+    met = {"VPD": vpd}
+    r = process(obs, {GPP: 2 * model}, met)["GPP_VPD"]
+    assert r["n_steps"] == lit.sum() and r["curve_rmse"] == pytest.approx(0, abs=1e-9) and r["mean_ratio"] == pytest.approx(2)
+    flat = process(obs, {GPP: np.where(lit, 5.0, 1e6)}, met)["GPP_VPD"]
+    assert flat["curve_rmse"] == pytest.approx(np.sqrt(np.mean(np.array([4, 2, 0, -2, -4]) ** 2)) / 8, abs=2e-3)
+    assert process(obs, {GPP: 0 * SUN}, met)["GPP_VPD"]["curve_rmse"] == pytest.approx(np.sqrt(1 + np.mean(np.array([4, 2, 0, -2, -4]) ** 2) / 64), abs=2e-3)
+    # filled forcing, dull light and the days without growth stay out: absurd model values there change nothing
+    for name in ("VPD_flag", "SW_IN_flag"):
+        half = np.arange(N) % 2 == 1
+        r = process(obs, {GPP: np.where(half[:, None], 1e6, model)}, {**met, name: every_step(half)})["GPP_VPD"]
+        assert r["n_steps"] == lit[~half].sum() and r["mean_ratio"] == pytest.approx(1, abs=1e-2)
+    winter = np.arange(N) % 3 == 0
+    r = process({**obs, GPP: np.where(winter[:, None], 0.25 * obs[GPP], obs[GPP])}, {GPP: np.where(winter[:, None], 1e6, model)}, met)["GPP_VPD"]
+    assert r["n_steps"] == lit[~winter].sum() and r["mean_ratio"] == pytest.approx(1)
+    for count, there in ((999, False), (1000, True)):
+        measured = np.zeros(N * 48, bool)
+        measured[np.flatnonzero(lit.ravel())[:count]] = True
+        assert ("GPP_VPD" in process(obs, {GPP: model}, {**met, "VPD_flag": np.where(measured.reshape(N, 48), 0, 1)})) == there
+
+
+def test_errors_on_dry_days():
+    def dry_rows(*a):
+        return {k: v for k, v in process(*a).items() if "dry" in k}
+    rank = np.random.default_rng(6).permutation(N) / (N - 1)
+    warm = np.isin(DAYS.month, range(4, 10))  # with TA = -cos(annual phase)
+    obs = {**{v: np.full((N, 48), 50.0) for v in st.UNITS}, SOIL: every_step(10 + rank)}
+    dry = np.zeros(N, bool)
+    dry[warm] = rank[warm] <= np.quantile(rank[warm], 0.1)
+    model = {v: every_step(np.where(dry, 57.0, np.where(warm, 48.0, 1e3))) for v in (LE, GPP)}
+    r = dry_rows(obs, model)
+    assert set(r) == {"LE_dry_days", "GPP_dry_days"} and dry.sum() == 37
+    for x in r.values():
+        assert x["n_days"] == 37 and (x["bias_dry"], x["rmse_dry"], x["bias_dry_minus_other"], x["rmse_dry_minus_other"]) == pytest.approx((7, 7, 9, 5))
+        assert x["bias_dry_clim"] == pytest.approx(-49)
+    gaps = np.random.default_rng(7).random((N, 48)) < 0.2  # absurd model values where the tower has none
+    assert dry_rows({**obs, LE: np.where(gaps, np.nan, obs[LE])}, {LE: np.where(gaps, 1e6, model[LE])})["LE_dry_days"]["rmse_dry"] == pytest.approx(7)
+    south = dry_rows(obs, model, {"TA": np.repeat(np.cos(W)[:, None], 48, 1)})["LE_dry_days"]
+    assert south["bias_dry"] > 500  # there October to March is the warm half
+    assert process(obs, {v: x[:, 0] for v, x in model.items()}) == {}  # a daily submission
+    night = {**obs, LE: np.where(SUN > 0, obs[LE], np.nan)}  # daytime steps are enough; the model at night does not count
+    assert dry_rows(night, {LE: np.where(SUN > 0, model[LE], 1e6)})["LE_dry_days"]["bias_dry"] == pytest.approx(7)
+    for days, there in ((290, False), (291, True)):  # 29 or 30 dry days
+        few = np.where((np.cumsum(warm) <= days)[:, None], obs[SOIL], np.nan)
+        assert bool(dry_rows({**obs, SOIL: few}, model)) == there
+    assert dry_rows({**obs, SOIL: 0 * SUN}, model) == {}  # soil water that never changes has no dry days
+    for level, there in ((0.19, True), (0.21, False)):  # days that share the lowest value, up to twice the share DRY
+        assert bool(dry_rows({**obs, SOIL: every_step(np.maximum(rank, np.quantile(rank[warm], level)))}, model)) == there
+
+
+@pytest.mark.parametrize("name", ["EF_SWC", "GPP_VPD", "LE_dry_days", "GPP_dry_days"])
+def test_process_scores_of_an_hourly_tower(name):
+    """The tower reports hour means of what the model resolves by half-hours: a perfect model has no error."""
+    rank, obs = moist_tower(lambda r: 0.2 + 0.5 * r)
+    truth = {**obs, LE: obs[LE] + SUN / 50, GPP: 5 + SUN / 100 + every_step(rank)}
+    tower = {v: np.repeat(x.reshape(N, 24, 2).mean(2), 2, 1) * np.where(np.arange(48) % 2, np.nan, 1) for v, x in truth.items()}
+    r = process(tower, truth, minutes=60)[name]
+    assert {k: v for k, v in r.items() if "rmse" in k and "clim" not in k and "other" not in k} == pytest.approx({"curve_rmse" if "dry" not in name else "rmse_dry": 0}, abs=1e-9)
+
+
 def test_headline():
     share = {"NETRAD": .8, "LE_F_MDS": .6, "H_F_MDS": .4, "G_F_MDS": .2, "NEE_VUT_REF": .3, "GPP_NT_VUT_REF": .2, "RECO_NT_VUT_REF": .1,
              "SWC_F_MDS_1": -.7, "TS_F_MDS_1": -.1}  # energy .5, carbon .2, soil -.4
@@ -199,8 +322,73 @@ def test_headline():
     part = st.headline(rows[~rows.variable.isin(["SWC_F_MDS_1", *st.CARBON])])
     assert part.loc["soil", "new_time"] == pytest.approx(-0.05) and part.loc["carbon", "new_time"] == 0  # not scored = climatology
     assert part.loc["all", "new_time"] == pytest.approx(0.15) and np.isnan(part.loc[NEE, "new_time"])
+    dead = rows[rows.group != "both"], pd.DataFrame([{"site": "S0", "group": "both", "variable": LE, "skill": np.nan}])  # only a constant record there
+    assert st.headline(pd.concat(dead)).loc[["energy", "all"], "both"].tolist() == [0, 0] and np.isfinite(st.headline(pd.concat(dead)).loc["all", "overall"])
+    process = pd.DataFrame([{"site": "S0", "group": "both", "variable": "GPP_VPD", "curve_rmse": 0.1}])  # a group with nothing but a process score
+    assert "both" not in st.headline(pd.concat([rows[rows.group != "both"], process]))
     some = st.headline(rows[rows.group != "both"])
     assert np.isnan(some.loc["all", "overall"]) and some.loc["all", "new_place"] == pytest.approx(0.0, abs=1e-12)
+
+
+def skills(values, group="new_time", variable=RN):
+    return pd.DataFrame([{"site": s, "group": group, "variable": variable, "skill": x} for s, x in values.items()])
+
+
+def test_bootstrap_draws_whole_clusters():
+    splits = {"clusters": [["A", "B"]], "test_space": ["H1", "H2"]}
+    known, held = skills({"A": 0.0, "B": 10.0, "C": 4.0}), skills({"H1": 1.0, "H2": 2.0}, "both")
+    (b,) = st.bootstrap([pd.concat([known, held])], splits)
+    # two units, {A, B} and C: both draws the cluster (1/4) gives the median of 0, 0, 10, 10; else 4.  Single towers would also give 0, 2, 7, 10
+    share = b[RN, "new_time"].value_counts(normalize=True)
+    assert set(share.index) == {4.0, 5.0} and share[5.0] == pytest.approx(0.25, abs=0.04) and len(b) == st.N_DRAWS == 2000
+    share = b[RN, "both"].value_counts(normalize=True)  # the held-out towers are drawn apart, always two of them
+    assert set(share.index) == {1.0, 1.5, 2.0} and share[1.5] == pytest.approx(0.5, abs=0.04)
+    pd.testing.assert_frame_equal(b, st.bootstrap([pd.concat([known, held])], splits)[0])  # the same numbers every time
+    shifted = pd.concat([known, held]).assign(skill=lambda x: x.skill - 0.25)
+    b, c = st.bootstrap([pd.concat([known, held]), shifted], splits)  # the same draws for both models
+    assert np.allclose((b - c)[RN][["new_time", "both"]], 0.25)
+    process = pd.DataFrame([{"site": "A", "group": "both", "variable": "GPP_VPD", "curve_rmse": 0.1}])
+    pd.testing.assert_frame_equal(st.bootstrap([pd.concat([known, held, process])], splits)[0], b)
+
+
+def test_bootstrap_without_enough_towers():
+    splits = {"clusters": [["A", "B"]], "test_space": []}
+    rows = pd.concat([skills({"A": 0.1, "B": 0.3, "C": 0.2, "D": 0.2}), skills({"A": 0.5, "B": 0.6}, variable=LE), skills({"A": 0.4, "C": 0.6}, variable=GPP)])
+    (b,) = st.bootstrap([rows], splits)
+    b = b.xs("new_time", axis=1, level="group")
+    assert b[RN].notna().all() and b[LE].isna().all()  # LE rests on one cluster: no spread to see
+    assert 0 < b[GPP].isna().sum() < 400 and (b[GPP].isna() == b["carbon"].isna()).all()  # a draw of D alone (1 in 27) has no GPP: not 0
+    assert b["energy"].isna().all() and b["all"].isna().all() and (b["soil"] == 0).all()  # soil water and temperature were never scored
+    dead = pd.concat([rows, skills({x: np.nan for x in "ABCD"}, "both")])  # a site group with constant records only
+    assert (st.headline(dead).loc["all", "both"], st.bootstrap([dead], splits)[0]["all", "both"].isna().all()) == (0, True)
+    assert st.headline(rows).loc[["energy", "soil"], "new_time"].tolist() == pytest.approx([(0.2 + 0.55) / 4, 0])
+
+
+def test_compare(tmp_path):
+    x = np.arange(12) / 12
+    (tmp_path / "splits.json").write_text(json.dumps({"clusters": [], "test_space": []}))
+    run = {"towers": "t", "towers_built": "1", "climatology": "c", "climatology_git_sha": "g", "splits_sha256": st.digest(tmp_path / "splits.json")}
+    for name, y, change in (("a", x, {}), ("b", 0.3 + x ** 2, {}), ("c", x, {"splits_sha256": "other"}), ("d", x, {"splits_sha256": "other"}), ("e", x, {"towers": "other"}), ("f", x, {"towers_built": "2"})):
+        (tmp_path / name).mkdir()
+        skills({f"T{i}": v for i, v in enumerate(y)}).to_csv(tmp_path / name / "sites.csv", index=False)
+        (tmp_path / name / "run.json").write_text(json.dumps({**run, **change}))
+    ab, ba = (st.compare(tmp_path / p, tmp_path / q, tmp_path / "out.csv", tmp_path / "splits.json").loc[RN].loc["new_time"] for p, q in ("ab", "ba"))
+    assert ab.value == pytest.approx(5.5 / 12 - (0.3 + (25 + 36) / 288)) and ab.low < ab.value < ab.high < 0  # medians of the 6th and 7th tower
+    assert ba.tolist() == pytest.approx([-ab.value, -ab.high, -ab.low], abs=2e-3)
+    for other, what in (("c", "splits_sha256"), ("e", "'towers'"), ("f", "towers_built")):
+        with pytest.raises(ValueError, match=what):
+            st.compare(tmp_path / "a", tmp_path / other, tmp_path / "x.csv", tmp_path / "splits.json")
+    (tmp_path / "f/run.json").write_text(json.dumps({k: v for k, v in run.items() if k != "towers_built"}))
+    with pytest.raises(ValueError, match="towers_built"):  # neither says it: older scores
+        st.compare(tmp_path / "f", tmp_path / "f", tmp_path / "x.csv", tmp_path / "splits.json")
+    with pytest.raises(ValueError, match="splits_sha256"):  # alike, but not with this split
+        st.compare(tmp_path / "c", tmp_path / "d", tmp_path / "x.csv", tmp_path / "splits.json")
+
+
+def test_interval():
+    x = pd.DataFrame({("a", "g"): np.arange(1001.0), ("b", "g"): np.r_[np.nan, np.arange(1000.0)]})
+    r = st.interval(pd.Series({("a", "g"): 400.0, ("b", "g"): 1.0, ("c", "g"): np.nan}), x)
+    assert r.loc[("a", "g")].tolist() == [400, 25, 975] and r.loc[("b", "g"), "value"] == 1 and r.loc[("b", "g"), ["low", "high"]].isna().all() and len(r) == 2
 
 
 SITE = {"AA-New": 0, "AA-Tim": 1, "AA-Two": 2, "AA-Tri": 3, "BB-Hld": 4, "CC-Sou": 5}  # AA-New: no training record
@@ -225,13 +413,16 @@ def make_store(path, tweak=None):
     ds["dt_native_year"][SITE["AA-Two"]] = 60
     ds.attrs = {"time_convention": st.bt.TIME_CONVENTION, "run_start_utc": f"build of {path.name}"}
     ds.to_zarr(path, mode="w")
+    warmth = np.cos(w[None] + np.pi * (np.array(list(SITE)) == "CC-Sou")[:, None])
+    met = {"VPD": 10 + warmth, "SW_IN": np.tile(sun, (ns, 1)), "TA": 10 - 10 * warmth, "VPD_flag": 0 * warmth, "SW_IN_flag": 0 * warmth}
+    xr.Dataset({k: (("site", "time"), a.astype("float32")) for k, a in met.items()}, coords={"site": list(SITE), "time": time}).to_zarr(path.with_name("met.zarr"), mode="w")
     return ds
 
 
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     d = tmp_path_factory.mktemp("towers")
-    (d / "splits.json").write_text(json.dumps({"train": [x for x in SITE if x != "BB-Hld"], "test_space": ["BB-Hld"], "test_years": [2015, 2016]}))
+    (d / "splits.json").write_text(json.dumps({"train": [x for x in SITE if x != "BB-Hld"], "test_space": ["BB-Hld"], "test_years": [2015, 2016], "clusters": [["AA-Tim", "AA-Two"]]}))
     pd.DataFrame({"site": list(SITE), "lat": [50.0] * 5 + [-35.0]}).to_csv(d / "sites.csv", index=False)
     kw = {"splits": d / "splits.json", "sites": d / "sites.csv"}
     ds = make_store(d / "t.zarr")
@@ -240,13 +431,13 @@ def world(tmp_path_factory):
 
 
 def scoring(d, kw):
-    return {**kw, "towers": str(d / "t.zarr"), "climatology": str(d / "base/climatology.zarr")}
+    return {**kw, "towers": str(d / "t.zarr"), "climatology": str(d / "base/climatology.zarr"), "forcing": str(d / "met.zarr")}
 
 
 def test_groups_and_baseline_scores_from_the_command_line(world, monkeypatch, capsys):
     d, _, kw = world
-    for f in (st.score, st.baselines):  # the shared stores of the defaults do not exist in a test
-        monkeypatch.setattr(st, f.__name__, functools.partial(f, towers=str(d / "t.zarr"), **kw))
+    monkeypatch.setattr(st, "score", functools.partial(st.score, towers=str(d / "t.zarr"), forcing=str(d / "met.zarr"), **kw))  # the
+    monkeypatch.setattr(st, "baselines", functools.partial(st.baselines, towers=str(d / "t.zarr"), **kw))  # shared stores do not exist here
     st.main(["score", str(d / "base/persistence.zarr"), "--out", str(d / "cli"), "--uses-past-targets", "yes", "--groups", "new_time",
              "--climatology", str(d / "base/climatology.zarr")])
     run = json.loads((d / "cli/run.json").read_text())
@@ -257,7 +448,7 @@ def test_groups_and_baseline_scores_from_the_command_line(world, monkeypatch, ca
     assert (d / "base_cli/climatology.zarr").is_dir()
 
 
-def test_groups_and_baseline_scores(world):
+def test_groups_and_baseline_scores(world, monkeypatch):
     d, ds, kw = world
     kw = scoring(d, kw)
     st.score(str(d / "base/climatology.zarr"), d / "s", past_targets=False, **kw)
@@ -266,6 +457,10 @@ def test_groups_and_baseline_scores(world):
     got = r[r.variable == LE].set_index(["group", "site"]).n_days
     assert got.to_dict() == {("no_record", "AA-New"): 731, ("new_time", "AA-Tim"): 731, ("new_time", "AA-Two"): 731, ("new_time", "AA-Tri"): 731,
                              ("new_time", "CC-Sou"): 731, ("new_place", "BB-Hld"): 730, ("both", "BB-Hld"): 731}
+    process = r[~r.variable.isin(st.UNITS)].groupby("variable").apply(lambda x: sorted(set(x.group)), include_groups=False)
+    assert process.to_dict() == {k: ["both", "new_place", "new_time", "no_record"] for k in ("GPP_VPD", "LE_dry_days", "GPP_dry_days")}  # Rnet stays below MIN_RNET here
+    assert (r.curve_rmse == r.curve_rmse_clim).sum() == (r.variable == "GPP_VPD").sum() == 7 and (r.rmse_dry.dropna() == r.rmse_dry_clim.dropna()).all()
+    assert not set(process.index) & set(pd.read_csv(d / "s/headline.csv").skill)
     le = r[(r.variable == LE) & (r.group == "new_time")]
     assert le.bias.abs().max() < 0.05 and le.amp_ratio.between(0.98, 1.02).all() and (le.phase_days.abs() < 1).all() and (le.anom_corr.abs() < 0.2).all()
     # an unseen grassland gets the mean of the fitted grassland sites 1, 2, 3: level 22 against its own 20 and 24
@@ -278,11 +473,31 @@ def test_groups_and_baseline_scores(world):
     assert json.loads((d / "p/run.json").read_text())["uses_past_targets"] is True
     a, b = (pd.read_csv(d / x / "sites.csv").query("group == 'new_time' and variable == @LE").set_index("site").rmse for x in ("p", "s"))
     assert h.loc[LE, "new_time"] == pytest.approx((1 - a / b).median(), abs=1e-4) and abs(h.loc[LE, "new_time"]) > 0.01
+    u = pd.read_csv(d / "p/uncertainty.csv", index_col=["skill", "group"])
+    assert u.loc[("all", "new_time"), "value"] == h.loc["all", "new_time"] and u.loc[("all", "new_time"), ["low", "high"]].isna().all()  # one draw in 256 is AA-New alone
+    assert pd.read_csv(d / "s/uncertainty.csv", index_col=["skill", "group"]).loc[("all", "both")].isna().tolist() == [False, True, True]  # one held-out tower
+    monkeypatch.setattr(st, "SPLITS", None)
+    c = st.compare(d / "p", d / "s", d / "difference.csv", splits=kw["splits"])  # persistence minus climatology, whose skill is 0
+    assert set(c.index.get_level_values("group")) == {"new_time", "no_record"} and np.allclose(c.loc["all"].loc["new_time"], u.loc["all"].loc["new_time"], atol=1e-4, equal_nan=True)
+    assert len(pd.read_csv(d / "difference.csv")) == len(c)
+    (d / "s2").mkdir()
+    (d / "s2/run.json").write_text(json.dumps({**json.loads((d / "s/run.json").read_text()), "climatology_git_sha": "another"}))
+    with pytest.raises(ValueError, match="climatology_git_sha"):
+        st.compare(d / "p", d / "s2", d / "x.csv", splits=kw["splits"])
     p = zarr.open_group(d / "base/persistence.zarr", mode="r")[LE][SITE["AA-Two"]]
     np.testing.assert_array_equal(p[1::2], p[::2])  # an hourly value stands for both half-hours
     np.testing.assert_array_equal(p[48::2], ds[LE].values[SITE["AA-Two"], :-48:2])
     n = s[(s.variable == LE) & (s.score == "rmse")].set_index("group")
     assert n["count"].to_dict() == {"new_time": 4, "no_record": 1}
+
+
+def test_process_scores_alone_are_refused(world, monkeypatch):
+    d, _, kw = world
+    monkeypatch.setattr(st, "pool", lambda: ThreadPoolExecutor(1))  # other processes would not see the next line
+    monkeypatch.setattr(st, "MIN_DAYS", 10 ** 6)
+    with pytest.raises(ValueError, match="nothing scored"):
+        st.score(str(d / "base/climatology.zarr"), d / "none", past_targets=False, **scoring(d, kw))
+    assert not (d / "none").exists()
 
 
 def test_baselines_never_use_held_out_or_same_day_targets(world):
@@ -359,7 +574,7 @@ def test_submission_checks(world):
         with pytest.raises(ValueError, match="expected time only"):
             st.score(str(d / "dims.zarr"), **kw)
     day.assign(LE=day[LE]).to_zarr(d / "daily.zarr", mode="w")
-    st.score(str(d / "daily.zarr"), **kw)
+    st.score(str(d / "daily.zarr"), **{**kw, "forcing": str(d / "nowhere.zarr")})  # only the process scores of half-hourly values need it
     run = json.loads((d / "x/run.json").read_text())
     assert run["scored"] == [LE] and sorted(run["not_scored"]) == sorted([GPP, "LE"])
     assert run["not_submitted"] == [v for v in st.UNITS if v not in (LE, GPP)] and run["uses_past_targets"] is False

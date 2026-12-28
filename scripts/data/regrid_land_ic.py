@@ -61,8 +61,9 @@ _COPIED_FIELDS = ("restart_version", "land_mode", "t_end_s", "n_steps_completed"
                   "metadata_json", "soil_dz", "soil_z_interface",
                   "soil_hydraulics_json")
 # Belongs to the SOURCE grid's columns; a regridded state is converted in full
-# on load, so it is dropped rather than attached to the wrong columns.
-_DROPPED_FIELDS = ("soil_hydraulics_column_sig",)
+# on load, so it is dropped rather than attached to the wrong columns.  The
+# canopy solver's warm start holds no water or energy: the first step rebuilds it.
+_DROPPED_FIELDS = ("soil_hydraulics_column_sig", "canopy_x")
 
 # ERA5 (IFS) soil layer interfaces [m]: 0-7, 7-28, 28-100, 100-289 cm (IFS
 # documentation Part IV, land surface).  The GRIB stamps layer 4 as 100-255 cm

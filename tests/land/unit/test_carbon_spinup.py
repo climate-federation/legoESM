@@ -231,7 +231,7 @@ def _const_diag(ncol, **over):
              lab_release=0.0, leaf_litter=0.0, root_litter=0.0, wood_litter=5.0,
              wood_to_som=1.5, lit_to_som=20.0,
              som_active_loss=10.0, som_slow_loss=5.0, som_passive_loss=3.0,
-             lai=4.0)
+             lai=4.0, fire=0.0, wood_fire=0.0, som_active_fire=0.0)
     d.update(over)
     return CarbonDiagnostics(**{k: z(v) for k, v in d.items()})
 

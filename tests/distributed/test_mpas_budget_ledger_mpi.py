@@ -55,7 +55,7 @@ def test_ledger_runs_and_writes_global_rows_under_mpi():
         if not os.path.exists(path):
             verdict = "no budget_ledger_columns.npz was written under MPI"
         else:
-            from legoesm.diagnostics.process_ledger import ROW_DYNAMICS
+            from legoesm.core.process_ledger import ROW_DYNAMICS
             with np.load(path) as z:
                 rates = np.asarray(z["ledger_rates"])
                 area = np.asarray(z["area_cell"]) if "area_cell" in z else None

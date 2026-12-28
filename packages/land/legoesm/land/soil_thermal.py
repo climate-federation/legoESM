@@ -50,7 +50,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import min_c1
+from legoesm.core.smooth import min_c1, positive_part_c1
 from legoesm.land.soil_grid import SoilGrid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.thermo import latent_heat_fusion
@@ -76,6 +76,9 @@ __param_spec__ = {
             "sr_clip_min": "numerics: saturation-ratio floor",
             "C_ice_vol": "material: ice volumetric heat capacity (= rho_ice·c_pi)",
             "freeze_curve_width_K": "numerics: freezing-curve smoothing half-width [K]",
+            "organic_frac": "material: organic share of the soil solids (surface data)",
+            "kersten_smoothing_width": "numerics: smoothing width of the Kersten "
+                                       "number at zero (RULE 5; 0 = hard)",
             "snow_skin_cap_width_K": "numerics: smoothing width of the snow-node "
                                      "skin cap at T_freeze [K] (RULE 5; 0 = hard)",
             "snow_bulk_density_kg_m3": "material: fixed bulk snow density of the "
@@ -130,6 +133,10 @@ _JORDAN_TKAIR_W_M_K = 0.023
 _JORDAN_TKICE_W_M_K = 2.290
 _JORDAN_LIN_M3_KG = 7.75e-5
 _JORDAN_QUAD_M6_KG2 = 1.105e-6
+# --- organic soil (Farouki 1981, 1986; Lawrence and Slater 2008, as CLM5) ---
+K_ORGANIC_SOLID = 0.25       # [W/m/K] conductivity of the organic solids
+K_ORGANIC_DRY = 0.05         # [W/m/K] conductivity of dry organic soil
+C_ORGANIC_SOLID = 2.5e6      # [J/m3/K] heat capacity of the organic solids
 
 
 class SoilThermalConfig(NamedTuple):
@@ -176,6 +183,16 @@ class SoilThermalConfig(NamedTuple):
     # T_freeze (``core.smooth.min_c1``: exact at and above freezing and more
     # than this below it); 0 = the hard ``min(T_snow, T_freeze)``.
     snow_skin_cap_width_K: float = 0.1
+    # --- soil heat formulas -----------------------------------------------
+    # "calibrated": Johansen with the fields above (the offline fit's form);
+    # "clm5": :func:`_clm5_thermal_conductivity`, with ``k_solid`` and ``C_soil``
+    # from ``clm_surface_map.clm5_soil_thermal_config``.
+    scheme: str = "calibrated"
+    organic_frac: float = 0.0              # [-] organic share, () or (ncol, nlayers)
+    kersten_smoothing_width: float = 0.05  # [-] 0 = CLM5's hard max(0, Kersten)
+    # (ncol,) True where the ground itself stands for snow and firn
+    # (``clm_surface_map.firn_glacier_thermal``): no snow node on top of it.
+    firn_ground: jnp.ndarray | None = None
 
 
 def compute_heat_capacity(
@@ -404,14 +421,21 @@ def compute_thermal_conductivity(
     theta: jnp.ndarray,
     hydro_config: SoilHydraulicsConfig,
     thermal_config: SoilThermalConfig,
+    T_soil: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Compute effective thermal conductivity [W/m/K].
 
     Uses Johansen (1975):
         k_eff = k_dry + (k_sat - k_dry) · K_e(Sr)
 
-    where K_e is the Kersten number.
+    where K_e is the Kersten number.  ``scheme = "clm5"`` takes CLM5's form,
+    which also needs the soil temperature ``T_soil`` [K] (frozen water).
     """
+    if thermal_config.scheme == "clm5":
+        return _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config)
+    if thermal_config.scheme != "calibrated":
+        raise ValueError(f"Unknown SoilThermalConfig.scheme {thermal_config.scheme!r}; "
+                         "expected 'calibrated' or 'clm5'.")
     theta_sat = hydro_config.theta_sat
     theta_r = hydro_config.theta_r
 
@@ -450,6 +474,37 @@ def compute_thermal_conductivity(
     K_e = jnp.clip(K_e, 0.0, 1.0)
 
     return k_dry + (k_sat - k_dry) * K_e
+
+
+def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
+    """CLM5's soil conductivity [W/m/K] (SoilStateInitTimeConstMod.F90:464-494,
+    SoilTemperatureMod.F90:686-697): water share = water / pore space, frozen water
+    conducts as ice, dry conductivity from the soil's own bulk density and organic
+    share.  ``k_solid`` already holds the organic part.
+
+    KNOWN DIFFERENCES: pore space is this land's (CLM5 raises it with organic matter);
+    CLM5 switches the Kersten number at freezing, here it follows the frozen share of
+    the water (smooth in temperature, 5 % stays liquid); ``max(0, log10(S) + 1)`` is
+    rounded over ``kersten_smoothing_width`` (Kersten number at most 4/27 of the width
+    low, only for S between 0.1 and 0.112; 0 = CLM5).
+    """
+    if T_soil is None:
+        raise ValueError("SoilThermalConfig.scheme='clm5' needs the soil temperature")
+    pores, organic = hydro_config.theta_sat, thermal_config.organic_frac
+    share = jnp.clip(theta / pores, thermal_config.sr_clip_min, 1.0)
+    liquid = (liquid_water_content(T_soil, pores, thermal_config)[0] / pores  # a share: any water
+              if thermal_config.enable_freeze_thaw else 1.0)
+    rho_b = constants.rho_soil_particle * (1.0 - pores)
+    k_dry = ((thermal_config.k_dry_coeff_a * rho_b + thermal_config.k_dry_offset_w_per_m_k)
+             / (constants.rho_soil_particle - thermal_config.k_dry_density_coeff * rho_b)
+             * (1.0 - organic) + K_ORGANIC_DRY * organic)
+    k_sat = (thermal_config.k_solid ** (1.0 - pores)
+             * thermal_config.k_water ** (liquid * pores)
+             * _JORDAN_TKICE_W_M_K ** ((1.0 - liquid) * pores))
+    width = thermal_config.kersten_smoothing_width
+    thawed = jnp.log10(share) + 1.0
+    thawed = jnp.maximum(thawed, 0.0) if width == 0 else positive_part_c1(thawed, 1.0 / width)
+    return k_dry + (k_sat - k_dry) * (liquid * thawed + (1.0 - liquid) * share)
 
 
 def _hold_delivered_heat(T_old, T_lin, theta, grid, hydro_config, thermal_config):
@@ -491,15 +546,20 @@ def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt):
             T_soil, theta, hydro_config, thermal_config)      # (ncol, nlayers)
     else:
         C_eff = compute_heat_capacity(theta, hydro_config, thermal_config)  # (ncol, nlayers)
-    k_eff = compute_thermal_conductivity(theta, hydro_config, thermal_config)  # (ncol, nlayers)
+    k_eff = compute_thermal_conductivity(
+        theta, hydro_config, thermal_config, T_soil)  # (ncol, nlayers)
 
-    # Interface conductivity (harmonic mean for heat diffusion)
-    k_half = 2.0 * k_eff[:, :-1] * k_eff[:, 1:] / (
-        k_eff[:, :-1] + k_eff[:, 1:] + 1e-20
-    )  # (ncol, nlayers-1)
+    if thermal_config.scheme == "clm5":
+        # The two half layers in series (CLM5's interface conductivity).
+        coeff = 2.0 / (dz[:-1] / k_eff[:, :-1] + dz[1:] / k_eff[:, 1:])
+    else:
+        # Interface conductivity (harmonic mean for heat diffusion)
+        k_half = 2.0 * k_eff[:, :-1] * k_eff[:, 1:] / (
+            k_eff[:, :-1] + k_eff[:, 1:] + 1e-20
+        )  # (ncol, nlayers-1)
 
-    # Diffusion coefficient at interfaces
-    coeff = k_half / dz_if  # (ncol, nlayers-1)
+        # Diffusion coefficient at interfaces
+        coeff = k_half / dz_if  # (ncol, nlayers-1)
 
     # Build tridiagonal system for backward Euler:
     # C_eff * dz * (T_new - T_old) / dt = diffusion operator on T_new + source

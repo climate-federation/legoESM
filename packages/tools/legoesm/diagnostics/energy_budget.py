@@ -34,7 +34,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.core.column_integrals import column_water_vapor
-from legoesm.diagnostics.process_ledger import column_total_energy
+from legoesm.core.process_ledger import column_total_energy
 
 
 TOA_MINUS_DE_DT_KEY = "energy_toa_minus_dE_dt"

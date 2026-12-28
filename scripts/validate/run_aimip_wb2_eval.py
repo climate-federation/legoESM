@@ -608,7 +608,7 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
             SFNOPrimitiveEquationConfig,
             SFNOPrimitiveEquationModel,
         )
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
         from legoesm.ml.sfno import SFNOConfig
         channels = PE3DChannelSpec(nlev=spec_cfg.n_levels).n_channels
         dt_sfno = float(cfg.get("dt_sfno", 21600.0))

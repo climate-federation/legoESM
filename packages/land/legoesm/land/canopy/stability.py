@@ -530,13 +530,17 @@ def compute_below_canopy_resistance(
     CI: jax.Array,
     LAI: jax.Array,
     z0mg: float = _Z0MG_BARE,
+    bare_weight: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
-    """Below-canopy aerodynamic resistance using clumping-weighted Cs approach.
+    """Below-canopy aerodynamic resistance: the transfer coefficients of bare ground
+    and of a dense canopy, weighted by how open the canopy is.
 
-    From DifferBESS / CLM5:
-      w     = exp(-0.5 * CI * LAI)
       Cs    = Csbare * w + Csdense * (1 - w)
       rah = raw = 1 / (Cs * uav)
+
+    Both coefficients are CLM5's (CanopyFluxesMod.F90:802-822).  The weight
+    ``w = exp(-0.5 * CI * LAI)`` is DifferBESS'; CLM5's is ``exp(-(leaf + stem area))``,
+    which a caller passes as ``bare_weight``.
 
     Parameters
     ----------
@@ -544,6 +548,7 @@ def compute_below_canopy_resistance(
     CI   : clumping index [-]
     LAI  : leaf area index [m2/m2]
     z0mg : bare-soil roughness length [m]
+    bare_weight : ``w`` [-] in place of the formula above
 
     Returns
     -------
@@ -553,7 +558,7 @@ def compute_below_canopy_resistance(
     Csdense  = _CS_DENSE  # dense-canopy turbulent transfer coefficient
     Csbare   = constants.kappa_von_karman / _CS_BARE_COEF * (z0mg * jnp.maximum(uav, 1e-3) / nu) ** (-_CS_BARE_EXP)  # coeff-ok: 1e-3 m/s wind floor
 
-    w   = jnp.exp(-0.5 * CI * LAI)
+    w   = jnp.exp(-0.5 * CI * LAI) if bare_weight is None else bare_weight
     Cs  = Csbare * w + Csdense * (1.0 - w)
     res = 1.0 / jnp.maximum(Cs * uav, 1e-9)
     return res, res

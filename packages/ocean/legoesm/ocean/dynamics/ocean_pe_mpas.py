@@ -58,7 +58,7 @@ from legoesm.core.operators_voronoi import (
 )
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
 from legoesm.grids.operator_adapters import mpas_neighbour_operators
-from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+from legoesm.grids.mpas_fill import fill_land_cells_mpas
 from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
     compute_max_level_edge_bot,
     density_jacobian_pgf_smc03_mpas,

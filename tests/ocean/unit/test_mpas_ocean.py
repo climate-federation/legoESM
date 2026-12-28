@@ -740,7 +740,7 @@ class TestMPASLandFill:
         had before issue #164 — any land cell two or more edges from
         ocean stayed zero.
         """
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
         # Chain: ocean ocean ocean land land land
         field = jnp.array([1.0, 2.0, 3.0, 0.0, 0.0, 0.0])
@@ -759,7 +759,7 @@ class TestMPASLandFill:
         ocean get filled. This matches the lat-lon
         ``neumann_fill_cgrid`` 3-pass behaviour.
         """
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
         field = jnp.array([1.0, 2.0, 3.0, 0.0, 0.0, 0.0])
         mask = jnp.array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
@@ -779,7 +779,7 @@ class TestMPASLandFill:
         """2D (per-level) field: fill must not mutate ocean cells or
         collapse across levels.
         """
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
         nlev = 3
         field = jnp.stack(
@@ -807,7 +807,7 @@ class TestMPASLandFill:
         iterative fill — the 'proper' fix (precomputed nearest-ocean
         lookup) is still future work per issue #164's suggested fix.
         """
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
         # 6 ocean + 5 land; land cells 4..8 are 1..5 edges from ocean.
         n = 11
@@ -838,7 +838,7 @@ class TestMPASLandFill:
         dropped from both cells' edge tables: cell 3 fills from cell 2 only.
         Read unmasked, a -1 slot indexes the LAST edge (cells 4-5) and pulls
         in ocean cell 4's value (-> 6.0)."""
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
         field = jnp.array([1.0, 2.0, 3.0, 0.0, 9.0, 7.0])
         mask = jnp.array([1.0, 1.0, 1.0, 0.0, 1.0, 1.0])
@@ -854,7 +854,7 @@ class TestMPASLandFill:
         land cell 3, far cell of edge 3 (cells 3-4) cut to -1: cell 3 fills
         from cell 2 only.  Read as an index, -1 is the LAST cell (ocean, 7.0)
         and gives (3 + 7) / 2 = 5.0."""
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
         field = jnp.array([1.0, 2.0, 3.0, 0.0, 9.0, 7.0])
         mask = jnp.array([1.0, 1.0, 1.0, 0.0, 1.0, 1.0])
@@ -869,7 +869,7 @@ class TestMPASLandFill:
         agree to rounding (only the summation order differs)."""
         import numpy as np
         from legoesm.grids.voronoi import create_voronoi_mesh
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
         def scatter_ref(field, m, c1, c2, n_iter=3):
             filled = field
@@ -1374,7 +1374,7 @@ class TestMPASTVDAdvection:
 
     def test_upup_cell_shapes(self, mesh):
         """compute_upup_cells returns correct shapes."""
-        from legoesm.ocean.dynamics.advection_mpas import compute_upup_cells
+        from legoesm.grids.voronoi import compute_upup_cells
 
         upup_pos, upup_neg = compute_upup_cells(mesh)
         assert upup_pos.shape == (mesh.nEdges,)
@@ -1382,7 +1382,7 @@ class TestMPASTVDAdvection:
 
     def test_upup_cell_valid_indices(self, mesh):
         """Upup cell indices are within valid range."""
-        from legoesm.ocean.dynamics.advection_mpas import compute_upup_cells
+        from legoesm.grids.voronoi import compute_upup_cells
 
         upup_pos, upup_neg = compute_upup_cells(mesh)
         assert int(jnp.min(upup_pos)) >= 0
@@ -1396,7 +1396,7 @@ class TestMPASTVDAdvection:
         For most interior edges, the opposite-cell lookup should yield
         a cell that is distinct from both c1 and c2.
         """
-        from legoesm.ocean.dynamics.advection_mpas import compute_upup_cells
+        from legoesm.grids.voronoi import compute_upup_cells
 
         upup_pos, upup_neg = compute_upup_cells(mesh)
         c1 = mesh.cellsOnEdge[0]
@@ -1412,9 +1412,8 @@ class TestMPASTVDAdvection:
 
     def test_tvd_to_edges_shapes(self, mesh):
         """tvd_tracer_to_edges returns correct shapes."""
-        from legoesm.ocean.dynamics.advection_mpas import (
-            compute_upup_cells, tvd_tracer_to_edges,
-        )
+        from legoesm.grids.voronoi import compute_upup_cells
+        from legoesm.ocean.dynamics.advection_mpas import tvd_tracer_to_edges
 
         nlev = 5
         upup_pos, upup_neg = compute_upup_cells(mesh)
@@ -1426,9 +1425,8 @@ class TestMPASTVDAdvection:
 
     def test_tvd_recovers_constant_field(self, mesh):
         """TVD reconstruction of a uniform field is exact."""
-        from legoesm.ocean.dynamics.advection_mpas import (
-            compute_upup_cells, tvd_tracer_to_edges,
-        )
+        from legoesm.grids.voronoi import compute_upup_cells
+        from legoesm.ocean.dynamics.advection_mpas import tvd_tracer_to_edges
 
         nlev = 3
         upup_pos, upup_neg = compute_upup_cells(mesh)
@@ -1622,7 +1620,7 @@ class TestMPASLandFillBand:
         return np.asarray(x).view(np.uint64)
 
     def test_band_equals_full_for_exact_padded_and_short_capacity(self):
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas, land_fill_band_size
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas, land_fill_band_size
         _, mask, f2, conn = self._case()
         k = land_fill_band_size(mask, *conn)
         assert 0 < k < int((np.asarray(mask) < 0.5).sum())   # deep land exists
@@ -1635,7 +1633,7 @@ class TestMPASLandFillBand:
                 assert np.array_equal(self._bits(got), self._bits(ref)), cap
 
     def test_nan_in_deep_land_and_gradient_match(self):
-        from legoesm.ocean.dynamics.mpas_fill import (
+        from legoesm.grids.mpas_fill import (
             fill_land_cells_mpas, land_fill_band, land_fill_band_size)
         _, mask, f2, conn = self._case()
         k = land_fill_band_size(mask, *conn)
@@ -1655,7 +1653,7 @@ class TestMPASLandFillBand:
             np.testing.assert_allclose(jax.grad(loss)(f2, cap), g_ref, rtol=1e-12, atol=0)
 
     def test_float32_field_with_float64_mask_keeps_the_all_cells_dtype(self):
-        from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas, land_fill_band_size
+        from legoesm.grids.mpas_fill import fill_land_cells_mpas, land_fill_band_size
         _, mask, f2, conn = self._case()
         f = f2.astype(jnp.float32)
         k = land_fill_band_size(mask, *conn)
