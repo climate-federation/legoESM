@@ -993,8 +993,8 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
 
     if aero:                 # homogeneous freezing of solution drops
         xni_n = ns + ni_k + (pni_rfz + pni_wfz + pni_inu) * dtsave
-        koop = SM.both(SM.both(
-            SM.step(xni_n <= _NI_MAX, 1.0 - xni_n / _NI_MAX, sm.number_rel_width),
+        koop = SM.both(SM.both(SM.both(
+            cold, SM.step(xni_n <= _NI_MAX, 1.0 - xni_n / _NI_MAX, sm.number_rel_width)),
             SM.step(temp < _KOOP_T_MAX, _KOOP_T_MAX - temp, sm.temperature_width_K)),
             SM.step(ssati >= _KOOP_SSATI_MIN, ssati - _KOOP_SSATI_MIN,
                     sm.ice_supersaturation_width))
