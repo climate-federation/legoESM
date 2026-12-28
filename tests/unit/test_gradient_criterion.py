@@ -138,15 +138,15 @@ def test_an_entry_without_a_derivative_is_never_waved_through(add):
 
 def test_a_negligible_undecided_entry_passes_unless_its_gradient_is_large():
     def f(x, extra=0.0):
-        """One entry of T is 280 + 1e-3 |s|: a kink at x, 6e-4 of the field's response."""
+        """One entry of T is 280 + 1e-4 |s|: a kink at x, 6e-5 of the field's response."""
         s = (x["T"][CELL] - X["T"][CELL]) / V["T"][CELL]
         out = model(x)
-        return {**out, "T": out["T"].at[CELL].set(280.0 + 1e-3 * jnp.abs(s) + extra * s)}
+        return {**out, "T": out["T"].at[CELL].set(280.0 + 1e-4 * jnp.abs(s) + extra * s)}
     rows, code = judge(f)
     assert rows[1, "T"]["verdict"] == gc.RIGHT and code == 0
     assert rows[1, "T"]["entries"]["undecided"] == 1
     assert rows[1, "T"]["listed"][0]["at"] == list(CELL[1:])
-    assert 5e-4 < rows[1, "T"]["undecided"] < 1e-3
+    assert 5e-5 < rows[1, "T"]["undecided"] < gc.LIMIT
     # same values in every run, but a gradient that blew up in this entry
     rows, code = judge(f, lambda x: f(x, extra=1.0))
     assert rows[1, "T"]["verdict"] == gc.NOT_DECIDABLE and code == 3
@@ -198,10 +198,10 @@ def test_differences_below_the_rounding_error_decide_nothing():
 
 
 def test_a_response_lost_in_a_cancellation_is_not_called_wrong():
-    """(280 + q) - 280 is 0 in every run for q = 1e-15; its derivative is 1."""
-    tiny = {"T": jnp.full((1, 3), 1e-15)}
-    rows, code = judge(lambda x: {"T": (280.0 + x["T"]) - 280.0}, x=tiny,
-                       v={"T": jnp.full((1, 3), 1e-18)})
+    """(q + T) - q is 0 in every run for T = 1e-15 and q = 280; its derivative is 1."""
+    x = {"T": jnp.full((1, 3), 1e-15), "q_v": jnp.full((1, 3), 280.0)}
+    v = {"T": jnp.full((1, 3), 1e-18), "q_v": jnp.zeros((1, 3))}
+    rows, code = judge(lambda z: {"T": (z["q_v"] + z["T"]) - z["q_v"]}, x=x, v=v)
     assert verdicts(rows) == {(0, "T"): gc.NOT_DECIDABLE} and code == 3
     assert "no run moves" in rows[0, "T"]["reason"]
 
@@ -247,6 +247,16 @@ def test_convergence_ratio_and_the_bound_it_implies(ratio, converges):
     assert (cls[0] == 1) == converges
     if converges:
         assert abs(ref[0] - 1.0) <= change[0]
+
+
+@pytest.mark.parametrize("f", [
+    lambda s: s + 8 * s ** 2 - 5 / 16 * s ** 3 + s ** 5,    # C(1/2) = C(1/4) = 63/64
+    lambda s: 40 * (s < -1e-3) + s - 6 * s ** 2 + 8 * s ** 3 if s else 0.0,  # D(1/2) = D(1/4)
+], ids=["central", "one_sided"])
+def test_a_last_change_that_cancels_by_accident_is_not_the_bound(f):
+    """The derivative is 1; the last change is 0, the change before it is not."""
+    _, ref, bound = gc.best_references(_runs(f, (1.0,)), np.zeros(1), 1.0)
+    assert 1e-2 < abs(ref[0] - 1.0) <= bound[0]
 
 
 def _runs(f, steps=(1.0, 0.1)):

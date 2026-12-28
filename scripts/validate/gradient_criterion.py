@@ -14,7 +14,7 @@ CONVERGE: ``|D2 - D3| <= 2/3 |D1 - D2|`` + rounding.  Halving the step halves th
 for a differentiable function; a jump or a kink nearer than ``h/4`` doubles it.  2/3 is
 the largest ratio for which the limit of the sequence lies within ``|D2 - D3|`` of the
 extrapolated value ``2 D3 - D2``, if the ratio persists below ``h/4``: that change is taken
-as the bound for the error of the reference.
+as the bound for the error of the reference (or half the change before, if larger).
 
 - smooth: both sides converge to one value.  Reference: central difference at h/4,
   whose error is bounded by twice its last change (all that a ratio of 2/3 leaves).
@@ -45,6 +45,8 @@ ones with the middle of the range as reference and its half width as ``b``.
   reported (``mismatch`` above ``tolerance``), it does not matter for the verdict.
 - WRONG: not right, and ``r`` exceeds ``T`` on the entries with a reference by more than the
   scatter of the gradient itself under one-ulp moves of ``x``; or a value is not finite.
+  There is an error, and it is not certified to be below ``LIMIT``; ``mismatch`` estimates
+  it.  ``error_below`` is typically four times the error, so WRONG starts near LIMIT / 4.
 - NOT_DECIDABLE: neither.  The undecided entries could hide an error above ``LIMIT``, or
   the differences are too coarse to see it, or the gradient scatters by as much, or
   no run moves the field and yet its gradient is not zero (a leak, or a response
@@ -117,23 +119,25 @@ def references(df, noise, h, t):
         # noise belongs to a difference of two runs: sqrt(2) times that of one run
         return np.tensordot(w, df, 1) / h, np.linalg.norm(w) / np.sqrt(2.0) / h * noise
 
-    def error(change, ref, tail=1.0):
-        # ``tail`` last changes, raised to the rounding error of the reference where
-        # the reference is the noisier of the two
-        scale = max(tail, np.linalg.norm(ref) / np.linalg.norm(change))
-        return scale * np.abs(of(change)[0]), of(ref)[1]
+    def error(ref, last, before, order, tail=1.0):
+        # ``tail`` times the last change, or what the change before predicts for it (the
+        # last one can cancel by accident); at least the rounding error in the last
+        # change, scaled to the reference where the reference is the noisier of the two
+        scale = max(tail, np.linalg.norm(ref) / np.linalg.norm(last))
+        change = np.maximum(np.abs(of(last)[0]), np.abs(of(before)[0]) / 2.0 ** order)
+        return scale * change, of(ref)[1]
 
     side, quotients = [], []
     for sign in (-1.0, 1.0):
         d1, d2, d3 = (_quotient(sign * s) for s in (1.0, 0.5, 0.25))
         (e1, n1), (e2, n2) = of(d1 - d2), of(d2 - d3)
         side.append((np.abs(e2) <= MAX_RATIO * np.abs(e1) + t * (n2 + MAX_RATIO * n1),
-                     of(2.0 * d3 - d2)[0], *error(d2 - d3, 2.0 * d3 - d2)))
+                     of(2.0 * d3 - d2)[0], *error(2.0 * d3 - d2, d2 - d3, d1 - d2, 1)))
         quotients += [of(d)[0] for d in (d1, d2, d3)]
     (ok_l, ref_l, e_l, n_l), (ok_r, ref_r, e_r, n_r) = side
-    c2, c3 = ((_quotient(s) + _quotient(-s)) / 2.0 for s in (0.5, 0.25))
+    c1, c2, c3 = ((_quotient(s) + _quotient(-s)) / 2.0 for s in (1.0, 0.5, 0.25))
     # not extrapolated: what is left of a sequence with ratio r is r / (1 - r) changes
-    e_c, n_c = error(c2 - c3, c3, MAX_RATIO / (1.0 - MAX_RATIO))
+    e_c, n_c = error(c3, c2 - c3, c1 - c2, 2, MAX_RATIO / (1.0 - MAX_RATIO))
     agree = np.abs(ref_l - ref_r) <= e_l + e_r + t * (n_l + n_r)
     pick = [ok_l & ok_r & agree, ok_l & ~ok_r, ok_r & ~ok_l]
     return (np.select(pick, [0, 1, 1], 2), ok_l & ok_r & ~agree,
