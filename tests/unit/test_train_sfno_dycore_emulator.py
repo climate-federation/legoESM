@@ -724,24 +724,57 @@ def test_start_rates_on_a_gpu(monkeypatch):
     assert found and all(p is not None and set(p) == {jax.lax.Precision.HIGHEST} for p in found)
 
 
-@pytest.mark.parametrize("mode,rates", [("inputs", False), ("both", False), ("both", True), (None, True)])
-def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, rates):
+def test_rates_at_a_predicted_state(monkeypatch):
+    """The rates of ``state + change``, of which only the large scales count, and
+    their derivative (the second stage trains the first through them)."""
+    from jax.test_util import check_grads
+    grid = create_gaussian_grid(20, dealiasing="linear", run_dtype=jax.numpy.float64)
+    static = dict(ak_pa=np.linspace(3000.0, 0.0, KM + 1), bk=np.linspace(0.0, 1.0, KM + 1),
+                  surface_height_m=300.0 * np.cos(np.asarray(grid.lat))[:, None] ** 2
+                  * np.cos(2.0 * np.asarray(grid.lon))[None, :])
+    c, lon = np.cos(np.asarray(grid.lat))[:, None], np.asarray(grid.lon)[None, :]
+    wave = lambda m, size: size * c ** m * np.cos(m * lon + size)  # noqa: E731  degree m
+    state = _flow(grid, u=20.0 * c + wave(3, 5.0), t=280.0 + wave(2, 8.0), ps=1e5 + wave(4, 900.0),
+                  q=5e-3 + wave(3, 1e-3))
+    change = _flow(grid, u=wave(4, 2.0), t=wave(3, 1.0), ps=wave(2, 300.0), q=wave(5, 2e-4))
+    change["v"] = change["u"][:, ::-1]
+    rates = trainer.start_rates(static, jax.numpy.float64)
+    size = np.abs(np.asarray(rates(grid, state))).max((0, 1))
+    near = lambda a, b, tol: np.all(np.abs(np.asarray(a - b)).max((0, 1)) < tol * size)  # noqa: E731
+    later, moved = rates(grid, state, change), rates(grid, {**{k: state[k] + change[k] for k in state},
+                                                            "ps": state["ps"] * np.exp(change["ps"] / state["ps"])})
+    assert near(later, moved, 1e-10) and not near(later, rates(grid, state), 1e-2)
+    check_grads(lambda d: rates(grid, state, d) / size, (change,), order=1, modes=["rev"],
+                atol=1e-4, rtol=1e-4, eps=1e-4)
+    monkeypatch.setattr(trainer, "LATER_DEGREE", 6)
+    fine = {k: v + jax.numpy.asarray(wave(9, 1.0))[..., None] * (k == "t") if k != "ps" else v
+            for k, v in change.items()}
+    assert near(rates(grid, state, fine), rates(grid, state, change), 1e-10)
+
+
+@pytest.mark.parametrize("mode,rates,stages", [
+    ("inputs", False, 1), ("both", False, 1), ("both", True, 1), (None, True, 1), ("both", True, 2)])
+def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, rates,
+                                                  stages):
     for k in trainer.SH_ENV:
         monkeypatch.delenv(k, raising=False)
     root, _ = native_data
     flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex")
-    more = (*(("--wind-scalars", mode) if mode else ()), *(("--start-rates",) if rates else ()))
+    more = (*(("--wind-scalars", mode) if mode else ()), *(("--start-rates",) if rates else ()),
+            *(("--stages", "2", "--n-blocks", "2") if stages == 2 else ()))
     out = tmp_path / "run"
     trainer.main(_args(root, out, 2, *flag, *more))
     run, stats = json.loads((out / "run.json").read_text()), dict(np.load(out / "stats.npz"))
     assert run.get("wind_scalars") == mode and run.get("start_rates", False) is rates
+    assert run.get("stages", 1) == stages and ("stages" in run) == (stages == 2)
     size = {"wind_scalar_std": 4 * KM if mode else None, "start_rate_std": 4 * KM + 1 if rates else None}
     for k, n in size.items():
         assert (k in stats) == (n is not None) and (n is None or (stats[k].shape == (n,) and stats[k].min() > 0))
     n = np.load(root / "grid_static.npz")["channels"].size
     model, _ = trainer.build(run, n, 0, np.flatnonzero(trainer.constant_inputs(stats)),
                              trainer.make_grid(np.load(root / "grid_static.npz"), "double"),
-                             stats=stats)
+                             stats=stats, static=np.load(root / "grid_static.npz"))
+    assert (model.second is None) == (stages == 1) and len(model.net.blocks) == 1
     assert len(model.keep) == n - KM + trainer.N_STATIC + sum(k or 0 for k in size.values())
     assert model.net.decoder.weight.shape[0] == n + (2 * KM if mode == "both" else 0)
     whole = (out / "metrics.jsonl").read_text()
@@ -755,6 +788,8 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
         trainer.main(_args(root, out, 2, *flag, "--resume"))
     with pytest.raises(SystemExit, match="model-level"):
         trainer.main(_args(data[0], tmp_path / "b", 1, *more))
+    with pytest.raises(SystemExit, match="needs --start-rates"):
+        trainer.main(_args(root, tmp_path / "c", 1, *flag, "--stages", "2"))
 
 
 def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():

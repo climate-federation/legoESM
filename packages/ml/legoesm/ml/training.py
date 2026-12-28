@@ -355,7 +355,7 @@ def _muon_partitioned_optimizer(
     )
 
 
-def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid):
+def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid, loss_fn=None):
     """Build the JIT-compiled SFNO training step ONCE.
 
     ``optimizer`` and ``grid`` are captured as closure constants instead of
@@ -365,6 +365,9 @@ def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid)
     so donating them invalidated their buffers and triggered deleted-buffer
     reuse on a donating backend.  Only the per-step ``model`` / ``opt_state``
     (returned) and the consumed ``batch_*`` arrays remain donatable args.
+
+    ``loss_fn(model, batch_input, batch_target, batch_mask)`` replaces the
+    area-weighted MSE of ``model(x, grid)``.
 
     Returns
     -------
@@ -393,7 +396,9 @@ def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid)
         ``optimizer`` are closed over (NOT donatable args) so their reused
         buffers are never invalidated.
         """
-        def loss_fn(model):
+        def loss_of(model):
+            if loss_fn is not None:
+                return loss_fn(model, batch_input, batch_target, batch_mask)
             # vmap over batch dimension
             pred = jax.vmap(lambda x: model(x, grid))(batch_input)
             return area_weighted_mse(
@@ -402,7 +407,7 @@ def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid)
                 batch_mask,
             )
 
-        loss, grads = eqx.filter_value_and_grad(loss_fn)(model)
+        loss, grads = eqx.filter_value_and_grad(loss_of)(model)
         updates, opt_state = optimizer.update(grads, opt_state, model)
         model = eqx.apply_updates(model, updates)
 
