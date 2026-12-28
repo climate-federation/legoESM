@@ -334,8 +334,8 @@ def test_flag_off_bit_exact_regression(small_model_pieces):
 
 # ---------------------------------------------------------------------------
 # 5. Momentum-diagnostics observability (flag on: vertadv reported as the
-#    start-of-step estimate, NOT silently zero; excluded from du_dt slow
-#    forcing so the barotropic split is untouched).
+#    start-of-step estimate, NOT silently zero; only its depth mean is in the
+#    du_dt slow forcing, because the stage runs after the barotropic solve).
 # ---------------------------------------------------------------------------
 
 def _diag_state(grid, z_coord, **sea_floor):

@@ -2772,7 +2772,7 @@ class LatLonCGridOceanConfig(NamedTuple):
     # stable, monotone, and conservative.  The split uses the
     # barotropic-consistent ``w`` at the step level, so when enabled the
     # vertical momentum advection is applied AFTER the barotropic solve
-    # (and the in-tendency explicit ``vertadv`` term is skipped).
+    # (the tendency keeps only its depth mean, zero for a flux form).
     # Disabled by default (False) to preserve bit-exact regression on
     # legacy lat-lon configs; real eORCA/OMIP production runs enable it.
     adaptive_implicit_vertadv: bool = False

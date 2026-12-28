@@ -5145,7 +5145,7 @@ class LatLonCGridOceanModel:
                 "wzv_call2_evaluation='nemo_literal' requires "
                 "zad_qco_evaluation='nemo_literal'; second hdiv and "
                 "barotropic Kaa r3t are an inseparable QCO operand pair")
-        # Reject centered_full / nemo_advective + adaptive-implicit vertadv:
+        # Reject centered_full + adaptive-implicit vertadv:
         # the adaptive-implicit path (ln_zad_Aimp) replaces the explicit
         # in-tendency vertical momentum advection ENTIRELY with an upwind
         # backward-Euler solve at the step level, so an explicit-stage
@@ -10639,7 +10639,8 @@ class LatLonCGridOceanModel:
         #     limit and amplifies a spurious ``w`` super-exponentially in
         #     thin cells (the OMIP cold-start "vertadv" runaway).  When
         #     ``config.adaptive_implicit_vertadv`` is set, the PE tendency
-        #     skips that explicit term and it is applied here instead,
+        #     keeps only the depth mean of that term (zero for a flux form)
+        #     and the rest is applied here instead,
         #     after the barotropic solve, on the barotropic-consistent
         #     ``w_baro`` (the same vertical velocity that advects tracers).
         #     It acts on the baroclinic perturbation ``u' = u - U_bar``
