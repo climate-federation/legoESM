@@ -235,6 +235,8 @@ class CanopyForcingBundle(NamedTuple):
     # Extinction of longwave per unit of plant area [-]; None = the default of
     # canopy_longwave_rt.
     kd_lw: jax.Array | None = None
+    # Roughness length of the ground [m]; None = bare soil's.
+    z0mg: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +352,8 @@ def _canopy_residual(
     # ---- Boundary and below-canopy resistances ----
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
     rah_below, raw_below = compute_below_canopy_resistance(
-        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight)
+        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight,
+        **({} if b.z0mg is None else {"z0mg": b.z0mg}))
     # Soil evaporation (vapour) path adds the soil-surface resistance in SERIES
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
@@ -548,7 +551,8 @@ def canopy_forward(
 
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
     rah_below, raw_below = compute_below_canopy_resistance(
-        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight)
+        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight,
+        **({} if b.z0mg is None else {"z0mg": b.z0mg}))
     # Soil evaporation (vapour) path adds the soil-surface resistance in SERIES
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side

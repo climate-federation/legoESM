@@ -158,6 +158,44 @@ def test_the_step_divides_the_light_with_the_two_stream_of_its_brightness(monkey
         np.testing.assert_allclose(jnp.sum(share * own, axis=1), want, rtol=1e-12)
 
 
+def test_stems_make_the_canopy_rough_and_leaves_exchange_as_clm5s(monkeypatch):
+    """The roughness counts leaves and stems above the snow, and CLM5's leaves are 0.04 m
+    wide; this model's own light and plants keep the leaves alone and 0.025 m."""
+    from legoesm.land.surface_scheme import two_leaf_canopy
+    seen = {}
+    rough, bundle = two_leaf_canopy.compute_aerodynamics, two_leaf_canopy.CanopyForcingBundle
+    monkeypatch.setattr(two_leaf_canopy, "compute_aerodynamics",
+                        lambda hc, area, *a, **k: seen.update(area=area, **k) or rough(hc, area, *a, **k))
+    monkeypatch.setattr(two_leaf_canopy, "CanopyForcingBundle",
+                        lambda **k: seen.update(width=k["d_leaf"]) or bundle(**k))
+    lp = _lp(3)
+    leaves, stems = (np.asarray(getattr(lp.tiles.params, k)).ravel() for k in ("LAI", "SAI_dom"))
+    ours = _scheme(3, sw_scheme="ryu")._replace(plant_constants="calibrated", stomatal_model="ball_berry")
+    for scheme, area, width in ((_scheme(3, sw_scheme="clm5"), leaves + stems, 0.04),
+                                (_scheme(3, sw_scheme="ryu"), leaves, 0.04), (ours, leaves, 0.025)):
+        cfg = _cfg(3)._replace(surface_scheme=scheme)
+        step_multilayer_land_with_diagnostics(_start(cfg, 290.0), _DAY, cfg, 1.0, 1800.0,
+                                              lat=jnp.asarray([1.1, 0.1, 0.7]), land_params=lp)
+        np.testing.assert_allclose(np.asarray(seen["area"]).ravel(), area, rtol=1e-12)
+        np.testing.assert_allclose(np.asarray(seen["width"]).ravel(), width, rtol=1e-12)
+        np.testing.assert_allclose(seen["z0mg"], 0.01, rtol=1e-12)                  # no snow
+
+
+def test_the_exchange_below_the_canopy_feels_the_roughness_of_snow(monkeypatch):
+    """Deep snow, the canopy's own roughness held fixed: the ground under and beside the
+    plants exchanges more with the smoother surface (CLM5's coefficient ~ roughness^-0.45)."""
+    from legoesm.land.surface_scheme import two_leaf_canopy
+    rough = two_leaf_canopy.compute_aerodynamics
+    monkeypatch.setattr(two_leaf_canopy, "compute_aerodynamics", lambda *a, z0mg=None: rough(*a))
+    vapour = {}
+    for name in ("snow", "soil"):
+        if name == "soil":
+            monkeypatch.setattr(multilayer_land, "snowy_ground_roughness", lambda swe, width: 0.01 + 0.0 * swe)
+        vapour[name] = np.asarray(_step(_COLD._replace(sw_down=jnp.full(3, 300.0)), "clm5",
+                                        lambda c: _start(c, 270.0, snow=80.0))[3].LE_soil)
+    assert (np.abs(vapour["snow"]) > 1.05 * np.abs(vapour["soil"])).all(), vapour
+
+
 def test_leaves_and_ground_share_the_day():
     new, resp, _, so = _step(_DAY, "clm5", lambda c: _start(c, 290.0))
     leaves = np.asarray(so.sw_net - so.sw_ground)

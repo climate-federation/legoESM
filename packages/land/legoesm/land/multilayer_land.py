@@ -123,6 +123,7 @@ from legoesm.land.canopy.radiative_transfer import (
     clm5_exposed_area,
     split_sw_components,
 )
+from legoesm.land.canopy.stability import snowy_ground_roughness
 from legoesm.land.canopy.state import CanopyState
 from legoesm.land.snow_bands import (
     band_albedo,
@@ -1199,8 +1200,11 @@ def _step_multilayer_land_impl(
                     lp.LAI if LAI_override is None else LAI_override, snow, config,
                     _pack_depth(state, config)))
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
-        _r_dry = _w_bare = None
+        _r_dry = _w_bare = _z0_ground = None
         if config.ground_exchange == "clm5":
+            # Snow is saturated, whatever the soil beneath it (qg = f q_sat + (1-f) h_r q_sat).
+            _h_r_top = _h_r_top + (1.0 - _h_r_top) * _w_ground_snow
+            _z0_ground = snowy_ground_roughness(snow, config.snow_roughness_width)
             _r_dry = dry_layer_evap_resistance(
                 theta, theta_avail, T_soil, grid, config.hydraulics,
                 config.dry_layer_smoothing)
@@ -1248,6 +1252,7 @@ def _step_multilayer_land_impl(
                 else _h_r_top * _S_top ** config.soil_evap_resistance_exp),
             soil_surface_relsat=_W1_top,
             soil_surface_resistance=_r_dry,
+            ground_roughness=_z0_ground,
             ground_emissivity=_eps_ground,
             ground_latent_heat=surface_latent_heat(T_surface, _w_ground_snow),
         )

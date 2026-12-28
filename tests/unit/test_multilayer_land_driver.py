@@ -1631,3 +1631,16 @@ def test_bootstrap_then_regular_call_books_each_sample_once():
                                np.asarray(s[1].precip_total) * 0.5, rtol=1e-15)
     np.testing.assert_array_equal(np.asarray(boot2.sw_down),
                                   np.asarray(s[1].sw_down))
+
+
+def test_clm5_plants_bring_their_leaf_exchange(monkeypatch):
+    """``land_canopy_plant_constants: clm5`` sets CLM5's leaf transfer coefficient (0.01);
+    the calibrated plants keep the canopy's own."""
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+    _patch_land_loaders(monkeypatch)
+    base = _canopy_cfg()._replace(land_surface_scheme="two_leaf")
+    for plants, want in (("calibrated", TwoLeafCanopyConfig().cv), ("clm5", 0.01)):
+        cfg = build_multilayer_land_tile(base._replace(land_canopy_plant_constants=plants),
+                                         np.zeros(3), np.arange(3.0), None)["cfg"]
+        assert cfg.surface_scheme.cv == want != 0.0

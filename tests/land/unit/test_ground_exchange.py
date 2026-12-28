@@ -14,7 +14,8 @@ import pytest
 from jax.test_util import check_grads
 
 from legoesm import constants
-from legoesm.land.canopy.stability import compute_below_canopy_resistance
+from legoesm.land.canopy.stability import (
+    compute_aerodynamics, compute_below_canopy_resistance, snowy_ground_roughness)
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import (
     dry_layer_evap_resistance, init_multilayer_land_state,
@@ -100,6 +101,57 @@ def test_exchange_weight_is_clm5s():
     np.testing.assert_array_equal(np.asarray(old), np.asarray(compute_below_canopy_resistance(
         u, 0.8, area, bare_weight=jnp.exp(-0.5 * 0.8 * area))[0]))
     assert float(got[2] / old[2]) > 2.0          # dense canopy: far weaker than before
+
+
+# snow [kg/m2]: the default's roughness length over CLM5's, minus 1 (measured 2026-12-28)
+_SNOW_GAPS = {0.0: 0.0, 0.01: 3.1079179171300026, 1.0: 0.6904702884282041, 5.0: 0.009662215044879963, 100.0: 0.0}
+
+
+@pytest.mark.parametrize("swe", _SNOW_GAPS)
+def test_snow_makes_the_ground_smoother(swe):
+    """CLM5's 0.0024 m from the first flake on at the hard limit, 0.01 m without snow; the
+    default's recorded gap (RULE 5) and its gradient."""
+    ref, x = (0.0024 if swe > 0.0 else 0.01), jnp.asarray([swe])
+    assert float(snowy_ground_roughness(x, 0.0)[0]) == pytest.approx(ref, rel=1e-12)
+    np.testing.assert_allclose(float(snowy_ground_roughness(x, 1.0)[0]) / ref - 1.0, _SNOW_GAPS[swe],
+                               rtol=1e-6, atol=1e-12)
+    if 0.0 < swe < 50.0:
+        check_grads(lambda y: snowy_ground_roughness(y, 1.0), (x,), order=1, modes=["rev"], rtol=1e-6)
+        assert float(jax.grad(lambda y: snowy_ground_roughness(y, 1.0)[0])(x)[0]) < 0.0
+    assert np.isfinite(float(jax.grad(lambda y: snowy_ground_roughness(y, 1.0)[0])(x)[0]))
+
+
+def test_the_roughness_of_the_ground_enters_canopy_and_below():
+    """CanopyFluxesMod.F90:672-675 and 802-822 by hand with the roughness of snow."""
+    hc, area, z = np.asarray([17.0, 0.5]), np.asarray([1.2, 0.3]), 0.0024
+    egvf = (1.0 - np.exp(-area)) / (1.0 - np.exp(-2.0))
+    z0, d = compute_aerodynamics(*map(jnp.asarray, (hc, area)), jnp.full(2, 0.055), jnp.full(2, 0.67),
+                                 z0mg=jnp.full(2, z))
+    np.testing.assert_allclose(z0, np.exp(egvf * np.log(0.055 * hc) + (1.0 - egvf) * np.log(z)), rtol=1e-12)
+    np.testing.assert_allclose(d, 0.67 * hc * egvf, rtol=1e-12)
+    u = jnp.asarray([0.2, 0.7])
+    got, _ = compute_below_canopy_resistance(u, 1.0, jnp.asarray(area), z0mg=jnp.full(2, z),
+                                             bare_weight=jnp.exp(-jnp.asarray(area)))
+    bare = 0.4 / (0.13 * (z * np.asarray(u) / 1.5e-5) ** 0.45)
+    np.testing.assert_allclose(got, 1.0 / ((bare * np.exp(-area) + 0.004 * (1.0 - np.exp(-area)))
+                                           * np.asarray(u)), rtol=1e-12)
+
+
+def test_snow_is_saturated_whatever_the_soil_beneath():
+    """Deep snow over a dry and over a moist frozen soil: the ground gives off the same
+    vapour (over dry soil it was held back by the soil's pores); without snow it differs."""
+    f = _forcing((268.0, 268.0, 268.0))._replace(
+        precip_total=jnp.zeros(_N), precip_snow=jnp.zeros(_N), sw_down=jnp.full(_N, 300.0))
+    cfg, step = _land("clm5")
+    vapour = {}
+    for snow in (200.0, 0.0):
+        for theta in (0.03, 0.35):
+            s = init_multilayer_land_state(_N, cfg, T_init=268.0, theta_init=theta)._replace(
+                snow_depth=jnp.full(_N, snow))
+            vapour[snow, theta] = np.asarray(step(s, f)[3].LE_soil)
+    np.testing.assert_allclose(vapour[200.0, 0.03], vapour[200.0, 0.35], rtol=0.02)
+    assert (vapour[200.0, 0.03] > 1.0).all()
+    assert (vapour[0.0, 0.03] < 0.7 * vapour[0.0, 0.35]).all()
 
 
 def heat_gain(s, s2, cfg):
