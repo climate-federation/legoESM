@@ -280,8 +280,8 @@ def _live(jaxpr, wanted):
     return eqns, used
 
 
-def dropped_roundings(jaxpr) -> list[str]:
-    """Where a step narrows an fp64 number to fp32 with a plain cast, keeps the
+def dropped_roundings(closed) -> list[str]:
+    """Where a traced step narrows an fp64 number to fp32 with a plain cast, keeps the
     result AND widens it again.  A GPU may skip the rounding for the second use
     (XLA's ``allow_excess_precision``): the state is rounded, and the rest the
     step computes from the wide copy is zero.  The oceans lost 30 times their
@@ -294,25 +294,44 @@ def dropped_roundings(jaxpr) -> list[str]:
         return str(getattr(v.aval, "dtype", ""))
 
     def key(env, v):
-        return env.setdefault(v, object()) if isinstance(v, Var) else None
+        if isinstance(v, Var):
+            return env.setdefault(v, object())
+        if v.aval.shape:                    # jax_use_simplified_jaxpr_constants
+            return ("captured", id(v.val))
+        number = ("written", str(v.aval), repr(v.val))
+        held.add(number)                    # the compiler itself rounds it
+        return number
 
-    def walk(jaxpr, env):
-        for eqn in reversed(_live(jaxpr, [True] * len(jaxpr.outvars))[0]):
+    def captured(f):
+        """An array the function captured is one constant wherever it is used."""
+        return {v: ("captured", id(c)) for v, c in zip(
+            getattr(getattr(f, "jaxpr", None), "constvars", ()), getattr(f, "consts", ()))}
+
+    def walk(jaxpr, env, same, wanted=None):
+        eqns, used = _live(jaxpr, wanted or [True] * len(jaxpr.outvars))
+        for eqn in reversed(eqns):
             name, read = eqn.primitive.name, [key(env, v) for v in eqn.invars]
             inner = _inner_jaxprs(eqn)
             if (len(inner) == 1 and name not in ("scan", "while", "cond")
                     and len(inner[0].invars) == len(read)
                     and len(inner[0].outvars) == len(eqn.outvars)):
                 call = dict(zip(inner[0].invars, read))       # compiled inline
-                walk(inner[0], call)
+                for f in eqn.params.values():
+                    call.update(captured(f))
+                walk(inner[0], call, same, [v in used for v in eqn.outvars])
                 env.update((o, key(call, v)) for o, v in zip(eqn.outvars, inner[0].outvars)
                            if isinstance(v, Var))
                 continue
-            for body in inner:
-                own = {}
-                walk(body, own)
+            fixed = read[1:] if name == "cond" else read[:eqn.params.get("num_consts", 0)]
+            for body in inner:                      # a constant stays one inside
+                own = {v: k for v, k in zip(body.invars, fixed) if type(k) is tuple}
+                walk(body, own, {})
                 keep(key(own, v) for v in body.outvars)
             out = key(env, eqn.outvars[0]) if eqn.outvars else None
+            if len(eqn.outvars) == 1 and not (inner or eqn.effects):
+                # one formula written twice is one value (as compiled)
+                out = env[eqn.outvars[0]] = same.setdefault(
+                    (name, str(eqn.params), *read), out)
             if name == "reduce_precision" and (
                     eqn.params["exponent_bits"], eqn.params["mantissa_bits"]) == (8, 23):
                 held.add(out)
@@ -321,7 +340,7 @@ def dropped_roundings(jaxpr) -> list[str]:
                 before, after = dtype(eqn.invars[0]), dtype(eqn.outvars[0])
                 if (before, after) == ("float64", "float32"):
                     if read[0] not in held:
-                        narrowed[out] = eqn
+                        narrowed.setdefault(out, eqn)
                     move = "narrow"
                 elif (before, after) == ("float32", "float64"):
                     move = "wide"
@@ -332,9 +351,9 @@ def dropped_roundings(jaxpr) -> list[str]:
         for v in values:
             uses.setdefault(v, []).append(None)
 
-    top = {}
-    walk(jaxpr, top)
-    keep(key(top, v) for v in jaxpr.outvars)
+    top = captured(closed)
+    walk(closed.jaxpr, top, {})
+    keep(key(top, v) for v in closed.jaxpr.outvars)
     found = []
     for value, eqn in narrowed.items():
         todo, seen, ends = [value], set(), set()
@@ -391,11 +410,11 @@ def fp64_share(step, state) -> float:
                     n * _operations(eqn))
     # no argument: everything is staged out all the same, and a core that knows
     # the state it last returned (a leapfrog) still gets that one
-    traced = jax.make_jaxpr(lambda: step(state))().jaxpr
+    traced = jax.make_jaxpr(lambda: step(state))()
     if lost := dropped_roundings(traced):
         raise RuntimeError("fp32 rounding that a GPU skips where it is measured; use "
                            f"legoesm.core.precision.round_to at {lost}")
-    walk(traced, 1)
+    walk(traced.jaxpr, 1)
     return 1.0 if count[True] == math.inf else (
         count[True] / max(sum(count.values()), 1))
 

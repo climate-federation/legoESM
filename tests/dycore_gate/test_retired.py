@@ -125,8 +125,9 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # 2026-12-27: main forwards three MPAS transport options and moved two helpers;
 # the spectral core's inert p_floor is gone. Solver selection is unchanged.
 # 2026-12-28: main sizes the SFNO network to the experiment's levels. Solver
-# selection is unchanged.
-FROZEN_DRIVER_FACTORY_SOURCE = "52d58ce13ff4b2e6"
+# selection is unchanged.  Main 8ea6a291c2 asks FV3 for its pressure velocity
+# with Thompson microphysics too (needs_host_omega); no other change.
+FROZEN_DRIVER_FACTORY_SOURCE = "5ba8aa03e9f0eb5b"
 
 
 def driver_factory_source_hash() -> str:

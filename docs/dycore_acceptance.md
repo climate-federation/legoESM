@@ -997,6 +997,21 @@ diagnostics; see "Known debt"):
   the starting energy from the stored temperature.  SPEEDY flickers by 2e-8 per step,
   the last digit of its global mean temperature, and stands at 1e-7 after 160 steps:
   no trend found, declared.  The others: 7e-11 to 1.3e-8.
+- fp32 and fp64 on a GPU (RTX 5090 laptop, all 56 runs of the gate, fixers off),
+  measured 2026-12-28 against the limits, which come from the CPU.  All fp64 runs
+  pass.  In fp32 two numbers exceed their limit; the limits stay.
+  - Hydrostatic MPAS, mass: 4.52e-9 against 4.5e-9.  The drift is -4.5e-9 at step 20
+    and 4e-10 at step 160 (CPU: 1.0e-9 and -6.0e-9), the same in every GPU run.
+    Storing the surface pressure in fp32 can account for it: 2000 random walks with
+    one rounding per cell and step (2562 cells) reach 2.1e-9 in 20 steps (median;
+    2.0e-9 rms at step 20, 5.6e-9 at step 160), and 3 % of them exceed 4.5e-9.
+    Only a remainder field in the state, as the oceans have for T and S, would
+    remove it; at 2e-9 of the air mass it is not carried.
+  - SPEEDY, angular momentum: 1.5e-6 m/s in 20 steps against 1.1e-6.  Its GPU runs
+    differ from about step 5 on: six runs of one program end 160 steps between
+    -5.2e-6 and 2.9e-6 m/s, mean 0.5e-6, standard deviation 3e-6: no preferred
+    direction in six runs.  The CPU reaches -1.7e-6 at step 80.
+  The same runs in fp64 drift by at most 2e-16 and 1e-12 m/s: it is fp32 rounding.
 - fp32 with `JAX_ENABLE_X64=0`, no double-precision sum anywhere, 40 steps, measured
   2026-12-27 (`run_omip_core2.py --fp32` runs so).  Lat-lon and MPAS oceans: energy
   1.4e-6 (0.06 W/m2) to 1e-11 and salt 9e-9 to 1.4e-14, by taking the change of a layer

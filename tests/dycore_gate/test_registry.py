@@ -148,10 +148,12 @@ FROZEN_WRAPPER_SOURCE = {
     # convective surface diagnostics, #3012 option-tracer units and optional
     # omega handed to physics, and (ICON) heights on the physics coordinate.
     # All on the physics side; the step still delegates to the same core.
+    # 2026-12-28: main hands the core's pressure velocity to Thompson
+    # microphysics too (needs_host_omega), here and in the FV3 wrapper.
     "legoesm.atmosphere.dynamics.gcm.spectral_column.SpectralColumnModel":
-        "54cc86114c40a3f4",
+        "67d9cafee58a9666",
     "legoesm.atmosphere.dynamics.gcm.latlon_cgrid_column."
-    "LatLonCGridColumnModel": "7e91fa0edbf59cea",
+    "LatLonCGridColumnModel": "8acf2feef7e6e50e",
     # re-bound 2026-12-13 (#2756): the wrapper only gained the
     # water_mass_slots declaration forwarded to its physics coupling; the
     # dynamics is still delegated to its core. Re-bound 2026-12-19 (#2975):
@@ -159,7 +161,7 @@ FROZEN_WRAPPER_SOURCE = {
     # Round 3: #2949/#3012/#3014 option microphysics/kinematics/diagnostics;
     # dry core delegation and dry arithmetic unchanged (reviewed source diff).
     "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel":
-        "428e24107d03fa59",
+        "ff2bab188c1d7d94",
     # ICON-NH column lane (main #2754), reviewed 2026-12-14: step = the
     # core's step, then one column-physics evaluation applied through the
     # ICON water / energy coupling (docs/icon_nh.md); no dynamics of its own

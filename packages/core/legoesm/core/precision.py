@@ -376,8 +376,10 @@ def round_to(x: jax.Array, dtype) -> jax.Array:
     """``x.astype(dtype)`` for code that goes on to measure what the rounding
     dropped.  XLA may skip an fp64 to fp32 cast that is widened again
     (``xla_allow_excess_precision``; GPUs do, complex pairs they keep), so the
-    program would store the rounded number and measure a rest of zero."""
-    if x.dtype == jnp.float64 and dtype == jnp.float32:
+    program would store the rounded number and measure a rest of zero.
+    A result that fp32 could only hold as a subnormal (below 2**-126) becomes 0;
+    the measured rest then holds all of it."""
+    if x.dtype == jnp.float64 and jnp.dtype(dtype) == jnp.float32:
         x = jax.lax.reduce_precision(x, exponent_bits=8, mantissa_bits=23)
     return x.astype(dtype)
 

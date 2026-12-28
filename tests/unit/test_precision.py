@@ -911,5 +911,11 @@ def test_round_to_measures_its_own_rounding(wide):
         assert round_to(small, jnp.float16) == small
         if wide == "float64":
             assert "reduce_precision" in str(jax.make_jaxpr(split)(x))
+            assert "reduce_precision" in str(
+                jax.make_jaxpr(lambda x: round_to(x, "float32"))(x))
+            tiny = jnp.array([2.0 ** -126, 2.0 ** -127, 1e-300])    # the last two: all in the rest
+            kept, rest = split(tiny)
+            assert (kept == tiny * jnp.array([1, 0, 0])).all()
+            assert (rest == tiny * jnp.array([0, 1, 1])).all()
             g = jax.grad(lambda x: round_to(x, narrow).sum().astype(wide))(x)
             assert (g == 1.0).all()
