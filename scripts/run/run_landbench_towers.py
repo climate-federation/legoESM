@@ -52,7 +52,7 @@ from legoesm.land.multilayer_land import init_multilayer_land_state, liquid_soil
 from legoesm.land.soil_grid import make_soil_grid  # noqa: E402
 from legoesm.land.surface_params import CLM5_PFT_NAMES  # noqa: E402
 from scripts.run.run_ec_site import _CLM_PFT_BY_CLIMATE  # noqa: E402
-from scripts.run.run_lmip_biophys import _args_from_config, build_physics, physics_step  # noqa: E402
+from scripts.run.run_lmip_biophys import args_from_config, build_physics, physics_step  # noqa: E402
 
 FORCING = "/burg/glab/projects/LandBench/forcing/towers_met_hh.zarr"
 CO2 = _REPO / "docs/landbench/co2_global_monthly.csv"
@@ -95,7 +95,7 @@ class Towers:
     """The model at some towers: parameters, step function and start state."""
 
     def __init__(self, sites, lat, lon, igbp, koppen, surfdata=None):
-        args = _args_from_config(validate_config(configuration()), argparse.Namespace(output_dir="", n_devices=1, restart_from=""))
+        args = args_from_config(validate_config(configuration()), argparse.Namespace(output_dir="", n_devices=1, restart_from=""))
         cfg, self.step_fn, self.multilayer, glacier, roots = build_physics(args)
         grid = types.SimpleNamespace(lat=np.deg2rad(lat), lon=np.deg2rad(np.asarray(lon) % 360), grid_area=np.ones(len(sites)))
         self.cfg, _, gsd = init_land_surface_data(args.surfdata if surfdata is None else surfdata, grid, cfg, 1.0, glacier_alb=glacier, pft_root_params=roots)

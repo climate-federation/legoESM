@@ -24,7 +24,7 @@ a local ``_O_*`` literal here, canaried against the module constant
 SUT.  The numeric guard thresholds (night 89 deg, cos floor 0.01, sentinel 50,
 epsilons) have no named module symbol, so the oracle reproduces them raw purely
 to match the guard branches.  Departures (night guards, fSun clip, max(.,0)
-floors, profile guards, the tanh dusk ramp) are reproduced by the oracle so the
+floors, the tanh dusk ramp) are reproduced by the oracle so the
 pin stays exact, and are separately probed by dedicated canaries.
 """
 
@@ -91,7 +91,11 @@ _O_NIGHT_SZA_DEG = 89.0
 _O_COS_FLOOR = 0.01
 _O_NIGHT_KB_SENTINEL = 50.0
 _O_UV_SPLIT_EPS = 1e-5
-_O_PROFILE_EPS = 1e-6
+
+
+def _o_decay_mean(y):
+    """Mean of exp(-y s) over s in [0, 1]."""
+    return -math.expm1(-y) / y if y else 1.0
 
 
 def _erbs_fd(k_t):
@@ -220,14 +224,13 @@ def _sw_rt_oracle(PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV, SZA, LAI, CI,
 
     # Vcmax nitrogen-profile integral
     kn_kb_Lc = kn + kb * LAI
-    kn_CI_safe = max(kn * CI, _O_PROFILE_EPS)
     LAI_Vc3 = LAI * Vc3
-    Vc3Tot = LAI_Vc3 * (1.0 - math.exp(-kn * CI)) / kn_CI_safe
-    Vc3Sun = LAI_Vc3 * (1.0 - math.exp(-CI * kn_kb_Lc)) / max(kn_kb_Lc, _O_PROFILE_EPS)
+    Vc3Tot = LAI_Vc3 * _o_decay_mean(kn * CI)
+    Vc3Sun = LAI_Vc3 * CI * _o_decay_mean(CI * kn_kb_Lc)
     Vc3Sh = Vc3Tot - Vc3Sun
     LAI_Vc4 = LAI * Vc4
-    Vc4Tot = LAI_Vc4 * (1.0 - math.exp(-kn * CI)) / kn_CI_safe
-    Vc4Sun = LAI_Vc4 * (1.0 - math.exp(-CI * kn_kb_Lc)) / max(kn_kb_Lc, _O_PROFILE_EPS)
+    Vc4Tot = LAI_Vc4 * _o_decay_mean(kn * CI)
+    Vc4Sun = LAI_Vc4 * CI * _o_decay_mean(CI * kn_kb_Lc)
     Vc4Sh = Vc4Tot - Vc4Sun
 
     # LAI > 0 guard (NOT applied to ASW_Soil or fSun, matching production)
@@ -297,11 +300,12 @@ _SW_CASES = [
     # SZA>89 night sentinel (kb=kk_Pb=50) with NON-zero incident flux -> pins the
     # sentinel-extinction branch, not just a zero-in/zero-out identity.
     (50.0, 40.0, 55.0, 45.0, 3.0, 95.0, 3.0, 0.8, 0.08, 0.25, 60.0, 30.0, 0.30),
-    # kn -> ~0 engages the max(kn*CI, eps) profile guard (kn+kb*LAI ~ 2.3 here).
+    # kn -> 0: no decay, so the canopy total is LAI times the leaf value; also with
+    # tiny LAI, where both exponents vanish.  kn < 0: the tower fit above mean LAI 4.86.
+    (300.0, 90.0, 320.0, 95.0, 12.0, 30.0, 4.0, 0.8, 0.08, 0.25, 60.0, 30.0, 0.0),
     (300.0, 90.0, 320.0, 95.0, 12.0, 30.0, 4.0, 0.8, 0.08, 0.25, 60.0, 30.0, 1e-8),
-    # tiny LAI AND tiny kn -> engages BOTH profile denominators
-    # max(kn*CI, eps) and max(kn+kb*LAI, eps).
     (300.0, 90.0, 320.0, 95.0, 12.0, 30.0, 1e-7, 0.8, 0.08, 0.25, 60.0, 30.0, 1e-8),
+    (300.0, 90.0, 320.0, 95.0, 12.0, 30.0, 6.0, 0.8, 0.08, 0.25, 60.0, 30.0, -0.13),
     # tiny PAR (5e-6, comparable to the 1e-5 eps) with UV present -> the
     # total_PAR += 1e-5 UV-split eps is LOAD-BEARING in UV_dir=UV*PAR_dir/total_PAR
     # (UV/3 with the eps vs UV without it), so the pin actually depends on it.
@@ -347,8 +351,8 @@ def test_canopy_shortwave_sunlit_fraction_beer_law_and_vcmax_partition():
         # sunlit + shaded == total (partition closes) — total from the N-profile
         # integral with the SAME beam kb the production uses.
         kb = _O_KB_BEAM / math.cos(math.radians(SZA))
-        tot3 = LAI * Vc3 * (1.0 - math.exp(-kn * CI)) / max(kn * CI, _O_PROFILE_EPS)
-        tot4 = LAI * Vc4 * (1.0 - math.exp(-kn * CI)) / max(kn * CI, _O_PROFILE_EPS)
+        tot3 = LAI * Vc3 * _o_decay_mean(kn * CI)
+        tot4 = LAI * Vc4 * _o_decay_mean(kn * CI)
         assert (float(out.Vcmax25_C3Sun[0]) + float(out.Vcmax25_C3Sh[0])
                 == pytest.approx(tot3, rel=1e-9, abs=0.0))
         assert (float(out.Vcmax25_C4Sun[0]) + float(out.Vcmax25_C4Sh[0])
@@ -398,12 +402,11 @@ def test_rt_constants_match_published_literals():
     """Every Erbs / spectral-fraction / Sellers-Ryu SCHEME coefficient the oracle
     uses equals both the independent oracle literal and the module constant
     (module == _O_* == value) — no scheme coefficient is sourced from the SUT.
-    (The numeric guard thresholds — 89, 0.01, 50, 1e-5, 1e-6 — are module inline
+    (The numeric guard thresholds — 89, 0.01, 50, 1e-5 — are module inline
     `# coeff-ok` literals with no named symbol; the oracle reproduces them raw to
     match the guard branches.  Coverage: the SZA>89/cos-floor/kb-sentinel branch
-    is pinned by the nonzero-flux night case, the 1e-5 UV-split eps by the
-    tiny-PAR(5e-6)/UV case, and BOTH 1e-6 profile denominators by the
-    tiny-LAI/tiny-kn case in _SW_CASES.  The fSun clip to [0,1] is an unreachable safety FOR VALID
+    is pinned by the nonzero-flux night case and the 1e-5 UV-split eps by the
+    tiny-PAR(5e-6)/UV case in _SW_CASES.  The fSun clip to [0,1] is an unreachable safety FOR VALID
     physical inputs (0 <= CI <= 1): the Beer fraction (1-e^{-kb L_CI})/(kb LAI) is
     analytically in [0, CI] ⊆ [0,1], so it has no dedicated canary; it only guards
     against out-of-range CI, which is not runtime-constrained.)"""

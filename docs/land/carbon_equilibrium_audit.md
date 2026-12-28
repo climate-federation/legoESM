@@ -62,6 +62,9 @@ scaling alone. Fix: reorder the cascade to **labile → wood → root → foliag
 nightly draw whenever daily NPP>0); functional roots and the photosynthetic
 foliage are protected, touched only in genuine starvation. Conservation is
 untouched (the total drawn = deficit − unmet, independent of draw order).
+Since only the trees and shrubs of a column grow wood (section 3), wood and roots
+pay in the shares in which they grow: wood the woody share, roots the rest; where
+one runs out the other pays. Otherwise the few trees of a savanna pay for its grass.
 
 ### 3. PFT-blind allocation grew wood on grasslands — FIXED
 Allocation fractions were globally uniform, so herbaceous PFTs (grass, crop,

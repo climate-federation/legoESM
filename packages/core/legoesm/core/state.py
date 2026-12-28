@@ -265,6 +265,17 @@ class HydrostaticTendencies(NamedTuple):
     koi: Field | None = None
     lfd: Field | None = None
     cape: Field | None = None
+    # Downward SW at the surface [W/m^2] as visible beam, visible diffuse,
+    # near-infrared beam and near-infrared diffuse light (SW_DOWN_SFC_BANDS), from
+    # a solve with a surface albedo for each; None otherwise.  Appended LAST.
+    sw_down_sfc_vis_beam: Field | None = None
+    sw_down_sfc_vis_dif: Field | None = None
+    sw_down_sfc_nir_beam: Field | None = None
+    sw_down_sfc_nir_dif: Field | None = None
+
+
+# The four fields above, in the order of the surface albedo by band.
+SW_DOWN_SFC_BANDS = HydrostaticTendencies._fields[-4:]
 
 
 # Pressure velocity [Pa/s, top first] supplied by the host to column physics.
@@ -325,6 +336,9 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     "tofd_momentum_u_residual", "tofd_momentum_v_residual",
     # slots 32-36: prescribed-land tile exchange, atmospheric sign
     "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land",
+    # slots 37-40: the sunlight at the surface by band and beam, None without a
+    # surface albedo by band.  Appended at the END.
+    *SW_DOWN_SFC_BANDS,
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their

@@ -197,7 +197,7 @@ def test_stamp_only_adds_the_stamp_and_changes_nothing_else(tmp_path):
                   "--stamp-only"])
 
 
-def test_regridder_drops_the_source_grids_column_signature(tmp_path, monkeypatch):
+def test_regridder_drops_what_belongs_to_the_source_grids_columns(tmp_path, monkeypatch):
     from legoesm.land.restart import (
         HYDRAULICS_SOURCE_SURFDATA_COSBY, soil_hydraulics_stamp)
     pf = tmp_path / "cosby.nc"
@@ -208,10 +208,11 @@ def test_regridder_drops_the_source_grids_column_signature(tmp_path, monkeypatch
     monkeypatch.setattr(mod, "_source_land_mask",
                         lambda surfdata, grid, n: np.ones(n, dtype=bool))
     src = _source(tmp_path, stamp=stamp, extra={
-        "soil_hydraulics_column_sig": np.arange(32, dtype=np.uint64)})
+        "soil_hydraulics_column_sig": np.arange(32, dtype=np.uint64),
+        "canopy_x": np.full((32, 6), np.nan)})
     assert mod.main(_argv(src, tmp_path)) == 0
     out = np.load(tmp_path / "out.npz")
-    assert "soil_hydraulics_column_sig" not in out.files
+    assert not {"soil_hydraulics_column_sig", "canopy_x"} & set(out.files)
     assert "soil_hydraulics_json" in out.files
 # --- ERA5 soil-temperature mode ---------------------------------------------
 

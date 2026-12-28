@@ -18,6 +18,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.land.canopy import solver as canopy_solver
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import (
     init_multilayer_land_state, init_snow_temperature, land_skin_temperature,
@@ -315,7 +316,10 @@ def test_stored_heat_melt_conserves_enthalpy_and_leaves_pack_at_freezing():
     assert float(S3[0]) == 0.0 and float(h3[0]) > 0.0
 
 
-def test_full_step_gradient_wrt_snow_mass_is_finite_and_matches_fd():
+def test_full_step_gradient_wrt_snow_mass_is_finite_and_matches_fd(monkeypatch):
+    # The canopy solve stops ~1e-4 K from its root.  Differences amplify that (up to
+    # 1.5e-4 of this gradient), the implicit gradient does not see it: solve further.
+    monkeypatch.setattr(canopy_solver, "_LM_RTOL", 1e-12)
     cfg = MultiLayerLandConfig(
         soil_grid=SoilGridConfig(n_layers=10, total_depth=3.0), thermal=_TH,
         surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False))
@@ -334,7 +338,7 @@ def test_full_step_gradient_wrt_snow_mass_is_finite_and_matches_fd():
     eps = 1e-3
     fd = (lj(swe + eps) - lj(swe - eps)) / (2 * eps)
     assert np.isfinite(float(g[0])) and abs(float(g[0])) > 0.0
-    np.testing.assert_allclose(float(g[0]), float(fd), rtol=1e-4)
+    np.testing.assert_allclose(float(g[0]), float(fd), rtol=1e-6)
 
 
 def test_canopy_ground_node_is_the_snow_surface():
@@ -1107,13 +1111,15 @@ def test_simple_seb_melting_pack_skin_never_above_freezing():
 # cap form and width did not.  Two JAX builds (0.9.2, 0.10.0) agree to 1e-9.
 # Warm case re-measured 2026-12-25 (+0.03 %): the layer-integrated root fractions
 # (#2929) change its transpiration; its parent still gives the previous values.
+# Both re-measured 2026-12-27 (cold +0.003 %, warm +0.14 %): leaf capacity falls with
+# the leaf area above (#3179), so the leaves transpire less; cap form and width as before.
 _TWO_LEAF_CAP_GAPS = {
     "cold_in_band": (273.10, 268.0, dict(T=262.0),
-                     (4.5283149017905089e-04, 5.8189459196000826e-04,
-                      5.4440675882005962e-04)),
+                     (4.5284484622243326e-04, 5.8191182478140040e-04,
+                      5.4442287154188310e-04)),
     "warm_sun_in_band": (273.13, 270.0, dict(T=285.0, sw=700.0, lw=340.0),
-                         (5.0234300681495374e-04, 6.4432378945866733e-04,
-                          4.5651137321556234e-04)),
+                         (5.0303861434031200e-04, 6.4521929238026130e-04,
+                          4.5714613065683807e-04)),
     "cold_outside_band": (270.0, 268.0, dict(T=262.0), (0.0, 0.0, 0.0)),
 }
 

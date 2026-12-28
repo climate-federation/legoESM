@@ -247,6 +247,12 @@ cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 
 
 # ---- snow and trees (CLM5) ----------------------------------------------------
 land_canopy_snow_masking: true         # trees hide the snow on the ground
+# Leaves count in the land's brightness (CLM5 two-stream, all plant types of a cell).
+# Without this line snow-free land is as bright as its wet soil (on the original's
+# own July land 8 W/m2 too much reflected at 30-45 N, 3.5 too little at 60-80 N; with
+# it -0.6 and -0.2), and a snowy cell as dark as its dominant tree (January, plant
+# area 1.5 to 3: 26 % reflected against the original's 35; with it 37).
+land_canopy_two_stream_albedo: true
 land_canopy_snow: true                 # snow held on leaves and branches brightens them
 land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
 # ---- sea ice (CICE 5) ---------------------------------------------------------
@@ -255,6 +261,21 @@ land_canopy_interception: true         # rain held on leaves evaporates first (C
 # skin and gives half of the original's evaporation from Arctic sea ice in July
 # (4.5 against 9.5 W/m2 for the same air and skin).
 sea_ice_tile_law: cice
+# CESM's AMIP runs prescribe where the ice is and how thick (2 m north, 1 m south);
+# snow and melt ponds on it evolve and set its brightness.  Driven by the original's
+# own weather of 1979, the melt ramp of the other decks misses the sunlight the ice
+# reflects by -26 (June, Arctic) to +25 W/m2 (January, Antarctic), this rule by -5
+# (June) to +3.  The file holds the original's snow and ponds at each month's start
+# (scripts/data/build_sea_ice_snow_init.py); a checkpoint carries them.
+sea_ice_albedo_scheme: snow_ponds
+sea_ice_snow_init_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_icesnow_mpas6.npz
+emissivity_ice: 0.95                   # ice_constants.F90:44 (default 0.97)
+# The radiation gets the brightness of land and sea ice for visible and near-infrared,
+# beam and diffuse light apart, as CAM6's does (leaves 4, 5, 23 and 28 %; snow on ice
+# sheets 97, 97, 63 and 71 %).  With one value for all light, clear-sky sunlight
+# reflected to space is 3 to 4 W/m2 too much over rain forest and 2 to 4 too little
+# over deserts and ice sheets (daytime means).
+surface_albedo_by_band: true
 # ---- ice sheets (CLM5) --------------------------------------------------------
 # CLM5 has a snow and firn pack there.  Without this line the ice sheets take up
 # and release heat like deep ice: under the original's skin temperature of 1979

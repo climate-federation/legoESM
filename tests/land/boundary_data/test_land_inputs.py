@@ -163,6 +163,9 @@ def test_fill_land_param_gaps_uses_bare_fallback():
     cp = fill_land_param_gaps(build_canopy_params(gsd, 196.0, jnp.full(2, 0.2)), gsd)
     assert np.all(np.isfinite(np.asarray(cp.LAI)))
     assert float(cp.FNonVeg[1]) == 1.0 and float(cp.LAI[1]) == 0.0   # col1 -> bare
+    assert cp.kn is None
+    given = build_canopy_params(gsd, 196.0, jnp.full(2, 0.2))._replace(kn=jnp.asarray([0.6, np.nan]))
+    np.testing.assert_allclose(fill_land_param_gaps(given, gsd).kn, [0.6, 0.0], rtol=1e-6)
 
     sp = fill_land_param_gaps(
         surface_data_param_provider(gsd, 196.0, jnp.full(2, 0.2))(), gsd)

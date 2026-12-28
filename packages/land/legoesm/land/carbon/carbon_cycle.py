@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.land.carbon.config import (
@@ -24,6 +25,7 @@ from legoesm.land.carbon.config import (
     is_concrete,
     validate_som_transfer_fractions,
 )
+from legoesm.land.carbon.fire import Burning, burn
 
 # Fixed calendar / radiation constants (not tunable).
 _PAR_FRACTION_OF_SW = 0.48     # photosynthetically-active fraction of shortwave
@@ -297,7 +299,7 @@ def _freeze_modifier(
     (a bare Python branch is safe — feature-gating exception).
     """
     w = config.som_freeze_width_K
-    if not w > 0.0:
+    if not np.all(w > 0.0):
         raise ValueError(f"som_freeze_width_K must be > 0, got {w!r}.")
     floor = config.som_freeze_floor
     # ``floor`` may be a sigmoid-CONSTRAINED JAX leaf in the offline
@@ -306,7 +308,9 @@ def _freeze_modifier(
     # the transform and a Python bool on it -- even a concrete array lifted inside
     # the scan -- raises, so the fail-early check enforces on concretely-knowable
     # values only (host scalars AND concrete arrays; see is_concrete).
-    if is_concrete(floor) and not 0.0 <= floor < 1.0:
+    if is_concrete(floor) and not np.all(
+        (0.0 <= floor) & (floor < 1.0)
+    ):
         raise ValueError(
             f"som_freeze_floor must be in [0, 1), got {floor!r}.")
     # Floored sigmoid: f_freeze = floor + (1 - floor) * sigmoid(...), ranging
@@ -351,10 +355,12 @@ def _nsc_respiration_factor(
     # __param_spec__ bounds only constrain training).  ``is_concrete`` so a
     # sigmoid-constrained TRACED leaf in the calibration path is skipped.
     floor = config.r_maint_floor_frac
-    if is_concrete(floor) and not 0.0 <= floor <= 1.0:
+    if is_concrete(floor) and not np.all(
+        (0.0 <= floor) & (floor <= 1.0)
+    ):
         raise ValueError(f"r_maint_floor_frac must be in [0, 1], got {floor!r}.")
     days = config.nsc_reserve_days
-    if is_concrete(days) and not days > 0.0:
+    if is_concrete(days) and not np.all(days > 0.0):
         raise ValueError(f"nsc_reserve_days must be > 0, got {days!r}.")
     r_maint_demand = (config.r_maint_fol * C_fol
                       + config.r_maint_root * C_root
@@ -381,7 +387,7 @@ def _cold_deciduous_dormancy_factor(
     gating), so this returns the smooth factor unconditionally.
     """
     w = config.dormancy_transition_width_K
-    if not w > 0.0:
+    if not np.all(w > 0.0):
         raise ValueError(
             f"dormancy_transition_width_K must be > 0, got {w!r}.")
     z = (T - config.freeze_dormancy_threshold_K) / w
@@ -441,13 +447,17 @@ def perennial_frost_protection(
     p_min = config.permafrost_protection_min
     thr = config.permafrost_frozen_fraction_threshold
     w = config.permafrost_frozen_fraction_width
-    if not w > 0.0:
+    if not np.all(w > 0.0):
         raise ValueError(
             f"permafrost_frozen_fraction_width must be > 0, got {w!r}.")
-    if is_concrete(p_min) and not 0.0 < p_min <= 1.0:
+    if is_concrete(p_min) and not np.all(
+        (0.0 < p_min) & (p_min <= 1.0)
+    ):
         raise ValueError(
             f"permafrost_protection_min must be in (0, 1], got {p_min!r}.")
-    if is_concrete(thr) and not 0.0 < thr < 1.0:
+    if is_concrete(thr) and not np.all(
+        (0.0 < thr) & (thr < 1.0)
+    ):
         raise ValueError(
             f"permafrost_frozen_fraction_threshold must be in (0, 1), "
             f"got {thr!r}.")
@@ -498,7 +508,7 @@ def annual_frozen_fraction(
     :func:`perennial_frost_protection`.
     """
     w = config.som_freeze_width_K
-    if not w > 0.0:
+    if not np.all(w > 0.0):
         raise ValueError(f"som_freeze_width_K must be > 0, got {w!r}.")
     mat = jnp.asarray(mat_k)[..., None]
     amp = jnp.asarray(t_seasonal_amp_k)[..., None]
@@ -664,6 +674,7 @@ def step_carbon_differland(
     gpp_override: jnp.ndarray | None = None,
     return_diagnostics: bool = False,
     soil_frozen_fraction: jnp.ndarray | None = None,
+    burning: Burning | None = None,
 ) -> (
     tuple[CarbonState, jnp.ndarray]
     | tuple[CarbonState, jnp.ndarray, CarbonDiagnostics]
@@ -695,6 +706,9 @@ def step_carbon_differland(
         accumulate the observed deep permafrost SOC.  NOT applied to the surface
         litter path (fresh litter is not the deep freeze/frost-protected
         reservoir), matching the freeze-modifier treatment.
+    burning : Optional burned area of the step (:mod:`legoesm.land.carbon.fire`),
+        given exactly when ``config.fire`` is.  Fire acts on the pools after all
+        other fluxes of the step.
 
     Returns
     -------
@@ -708,6 +722,8 @@ def step_carbon_differland(
     validate_som_transfer_fractions(
         config.f_active_to_slow, config.f_slow_to_passive,
         config.cwd_humification_eff)
+    if (config.fire is None) != (burning is None):
+        raise ValueError("fire needs both its parameters (CarbonConfig.fire) and the step's burned area (burning)")
     # #1675 site 2 (GLM review): upcast the pools to the COMPUTE dtype (that of
     # the f64 forcing in mixed-storage mode) at entry, so the stiff CENTURY
     # semi-analytic SOM solve runs structurally in f64 — not reliant on
@@ -793,18 +809,13 @@ def step_carbon_differland(
     A_fol, A_lab, A_root_base, A_wood_raw = sequential_allocation(
         NPP_pos, config.f_fol, config.f_lab, config.f_root)
     A_wood_raw = jnp.maximum(A_wood_raw, 0.0)
-    # Woodiness is a static per-PFT flag -> Python branch (feature-gating
-    # exception, not a data-dependent jnp.where).  Herbaceous PFTs (grass,
-    # crop, tundra) have no wood: the structural fraction that would form wood
-    # is invested belowground (roots) instead, so a grassland does not silently
-    # grow a phantom multi-kgC tree pool.  Allocation still closes exactly
-    # (A_fol + A_lab + A_root + A_wood == NPP_pos) either way.
-    if config.woody:
-        A_root = A_root_base
-        A_wood = A_wood_raw
-    else:
-        A_root = A_root_base + A_wood_raw
-        A_wood = jnp.zeros_like(A_wood_raw)
+    # Herbaceous PFTs (grass, crop, tundra) have no wood: the structural
+    # fraction that would form wood is invested belowground (roots) instead, so
+    # a grassland does not silently grow a phantom multi-kgC tree pool.  A mixed
+    # column splits it by its woody share.  Allocation still closes exactly
+    # (A_fol + A_lab + A_root + A_wood == NPP_pos).
+    A_wood = config.woody * A_wood_raw
+    A_root = A_root_base + (1 - config.woody) * A_wood_raw
 
     # --- Phenology ---------------------------------------------------------
     lrf, lff = compute_phenology(jnp.asarray(doy), lat, config)
@@ -825,7 +836,9 @@ def step_carbon_differland(
     # zero that loss while the sibling pool still gained -> CREATED carbon with no
     # NEE change.  is_concrete so a sigmoid-constrained traced value still flows.
     _f_resorb = config.leaf_c_resorption_frac
-    if is_concrete(_f_resorb) and not 0.0 <= _f_resorb <= 1.0:
+    if is_concrete(_f_resorb) and not np.all(
+        (0.0 <= _f_resorb) & (_f_resorb <= 1.0)
+    ):
         raise ValueError(
             f"leaf_c_resorption_frac must be in [0, 1], got {_f_resorb!r}.")
     leaf_resorb = config.leaf_c_resorption_frac * leaf_litter  # gC/m2/day -> C_lab
@@ -850,10 +863,10 @@ def step_carbon_differland(
         # make the transfer negative and drive C_fol below 0 (clipped by
         # _soft_pos -> CREATED carbon).
         frac = config.leaf_bootstrap_frac
-        if is_concrete(frac) and not frac >= 0.0:
+        if is_concrete(frac) and not np.all(frac >= 0.0):
             raise ValueError(f"leaf_bootstrap_frac must be >= 0, got {frac!r}.")
         lai_min = config.leaf_bootstrap_lai
-        if is_concrete(lai_min) and not lai_min >= 0.0:
+        if is_concrete(lai_min) and not np.all(lai_min >= 0.0):
             raise ValueError(f"leaf_bootstrap_lai must be >= 0, got {lai_min!r}.")
         d_boot = _cold_deciduous_dormancy_factor(T, config)     # ~1 active, ~0 dormant
         fol_target = lai_min * config.LCMA                      # min leaf mass [gC/m2]
@@ -877,7 +890,7 @@ def step_carbon_differland(
     )
 
     # NPP deficit (NPP_day < 0, GPP cannot cover R_auto).  Cascade the draw
-    # C_lab → C_wood → C_root → C_fol so the atmosphere gain via NEE is matched
+    # C_lab → C_wood / C_root → C_fol so the atmosphere gain via NEE is matched
     # exactly by biomass loss, even if any single pool is exhausted.
     #
     # DRAW ORDER = mobile reserve first, PHOTOSYNTHETIC ORGANS last.  A
@@ -894,10 +907,11 @@ def step_carbon_differland(
     # most allocation-fed pool (also the plant's structural NSC store) — which
     # absorbs the diurnal deficit yet still net-accumulates because daytime
     # allocation (the wood share of NPP) exceeds the nighttime draw whenever
-    # daily NPP>0.  Roots and leaves are touched only in genuine starvation
-    # (labile+wood both exhausted, e.g. a leafless herbaceous column in polar
-    # winter), and the leaves strictly last.  This keeps every functional pool
-    # at a physical steady state instead of one pool cannibalising to zero.
+    # daily NPP>0.  Grass has its structural carbon in the roots, so there the
+    # roots take this part.  A mixed column pays in the shares in which it grows:
+    # wood the woody share, roots the rest -- otherwise the few trees of a savanna
+    # pay for its grass and vanish.  Where one store runs out the other pays, and
+    # the leaves strictly last.
     #
     # Each draw is capped at the **net** pool contents after natural turnover
     # flows (lab_release / leaf_litter / etc.) so the pool cannot go below 0
@@ -921,22 +935,25 @@ def step_carbon_differland(
         state.C_wood + (A_wood - wood_litter) * dt_days, 0.0,
     ) * _inv_dt_days
 
-    # Draw order: labile (mobile NSC) → wood (structural store/buffer)
-    # → root → foliage (photosynthetic organ, strictly last).
+    # Draw order: labile (mobile NSC) → wood and root by the woody share, then
+    # what is left of the wood → foliage (photosynthetic organ, strictly last).
     lab_deficit_draw = jnp.minimum(npp_deficit_day, lab_net_avail)
     remaining_after_lab = npp_deficit_day - lab_deficit_draw
-    wood_deficit_draw = jnp.minimum(remaining_after_lab, wood_net_avail)
+    wood_deficit_draw = jnp.minimum(config.woody * remaining_after_lab, wood_net_avail)
     remaining_after_wood = remaining_after_lab - wood_deficit_draw
     root_deficit_draw = jnp.minimum(remaining_after_wood, root_net_avail)
     remaining_after_root = remaining_after_wood - root_deficit_draw
-    fol_deficit_draw = jnp.minimum(remaining_after_root, fol_net_avail)
+    wood_for_root = jnp.minimum(remaining_after_root, wood_net_avail - wood_deficit_draw)
+    wood_deficit_draw = wood_deficit_draw + wood_for_root
+    remaining_structural = remaining_after_root - wood_for_root
+    fol_deficit_draw = jnp.minimum(remaining_structural, fol_net_avail)
     # Unmet NPP deficit: the part of the maintenance-respiration demand that
     # NO pool could supply (all biomass exhausted).  R_auto is charged to
     # the atmosphere via NEE below, so the flux MUST be reduced by this
     # undrawn remainder or NEE reports carbon that left no pool (atmosphere
     # gain > biomass loss).  See finding #5.
     unmet_npp_deficit_day = jnp.maximum(
-        remaining_after_root - fol_deficit_draw, 0.0,
+        remaining_structural - fol_deficit_draw, 0.0,
     )
 
     # --- Heterotrophic respiration & decomposition -------------------------
@@ -1085,6 +1102,11 @@ def step_carbon_differland(
         R_auto_day - unmet_npp_deficit_day
         + R_het_lit + R_het_som + R_het_cwd - gpp_day
     )
+    fire_day = wood_fire_day = som_active_fire_day = jnp.zeros_like(NEE_day)
+    if burning is not None:
+        new_state, *losses = burn(new_state, burning, config.fire)
+        fire_day, wood_fire_day, som_active_fire_day = (x * _inv_dt_days for x in losses)
+        NEE_day = NEE_day + fire_day
     co2_flux = NEE_day / _SPD * _GC_TO_KG_CO2
 
     if not return_diagnostics:
@@ -1116,6 +1138,9 @@ def step_carbon_differland(
         som_slow_loss=D_slow,
         som_passive_loss=D_passive,
         lai=LAI,
+        fire=fire_day,
+        wood_fire=wood_fire_day,
+        som_active_fire=som_active_fire_day,
     )
     return new_state, co2_flux, diag
 
@@ -1170,6 +1195,7 @@ def step_carbon(
     gpp_override: jnp.ndarray | None = None,
     return_diagnostics: bool = False,
     soil_frozen_fraction: jnp.ndarray | None = None,
+    burning: Burning | None = None,
 ) -> tuple[CarbonState | None, jnp.ndarray] | tuple[
     CarbonState | None, jnp.ndarray, CarbonDiagnostics
 ]:
@@ -1189,6 +1215,8 @@ def step_carbon(
         Per-column annual frozen fraction enabling the perennial-frost / anaerobic
         SOM protection in the ``differland`` step (see
         :func:`step_carbon_differland`).  ``None`` (default) -> no protection.
+    burning : Burning, optional
+        Burned area of the step, for the ``differland`` scheme with fire.
 
     Returns
     -------
@@ -1204,6 +1232,7 @@ def step_carbon(
             precip, config, dt, gpp_override=gpp_override,
             return_diagnostics=return_diagnostics,
             soil_frozen_fraction=soil_frozen_fraction,
+            burning=burning,
         )
         # #1675 site 2: preserve the pool STORAGE dtype across the step.  The
         # f64 forcing/lat/doy and the traced f64 carbon_phi promote the fp32
@@ -1221,6 +1250,8 @@ def step_carbon(
             _new = jax.tree.map(
                 lambda o, i: o.astype(i.dtype), _new, carbon_state)
         return (_new, *_out[1:])
+    if burning is not None:
+        raise ValueError(f"the {config.scheme!r} carbon scheme has no pools to burn")
     if return_diagnostics:
         raise ValueError(
             f"return_diagnostics is only supported for the 'differland' "
@@ -1251,9 +1282,8 @@ def init_carbon_state(
     disables both wood allocation AND the initial wood stock, so a grassland
     never carries a phantom tree that would otherwise respire, turn over, and
     feed CWD/SOM for decades from the ``C_wood_init`` default.  Woody configs
-    use ``C_wood_init`` unchanged.
+    use ``C_wood_init`` unchanged, mixed columns their woody share of it.
     """
-    C_wood_init = config.C_wood_init if config.woody else 0.0
     # Partition ``C_som_init`` across the three SOM pools by CENTURY-like
     # steady-state stock fractions (active small, passive dominant; Parton et al.
     # 1987, Koven et al. 2013).  The fractions sum to 1, so ``som_total`` of the
@@ -1265,7 +1295,7 @@ def init_carbon_state(
         C_lab=jnp.full(shape, config.C_lab_init),
         C_fol=jnp.full(shape, config.C_fol_init),
         C_root=jnp.full(shape, config.C_root_init),
-        C_wood=jnp.full(shape, C_wood_init),
+        C_wood=jnp.full(shape, config.C_wood_init * config.woody),
         C_lit=jnp.full(shape, config.C_lit_init),
         C_som_active=jnp.full(shape, C_som * _SOM_INIT_FRAC_ACTIVE),
         C_som_slow=jnp.full(shape, C_som * _SOM_INIT_FRAC_SLOW),

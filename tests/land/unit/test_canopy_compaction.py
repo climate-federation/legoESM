@@ -1,0 +1,101 @@
+"""Paired scheduling-only canopy and land budget gates, in x64."""
+import importlib.util
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm import constants
+from legoesm.land.canopy.config import CanopyConfig
+from legoesm.land.canopy.solver import solve_canopy_closure_diag
+from legoesm.land.soil_grid import make_soil_grid
+
+pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64, reason='requires x64')
+
+
+@pytest.fixture(autouse=True)
+def fp64_policy():
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    before = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    yield
+    set_policy(before)
+
+
+def _fixture_module(name):
+    path = Path(__file__).with_name(name + '.py')
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_recorded_canopy_parity_and_gradient():
+    fixture = _fixture_module('test_canopy_bare_leaf_nan')
+    x = jnp.stack([fixture._COLD] * 5)
+    bundle = jax.tree.map(lambda a: jnp.stack([a] * 5), fixture._B)
+    cfg = CanopyConfig(max_iters=50)
+    compact = cfg._replace(compact_batch_size=2, compact_initial_passes=3)
+    old = lambda b: jax.vmap(lambda xx, bb: solve_canopy_closure_diag(xx, bb, cfg))(x, b)
+    new = lambda b: solve_canopy_closure_diag(x, b, compact, batched=True)
+    for i, (a, b) in enumerate(zip(jax.jit(new)(bundle), jax.jit(old)(bundle), strict=True)):
+        if i in (1, 2, 6):
+            np.testing.assert_array_equal(a, b)
+        else:
+            np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12)
+    # Actual canopy IFT: compare forcing derivatives and a nonzero planted error.
+    def temperature(fn, ta):
+        return fn(bundle._replace(Ta=ta))[0][:, 4].sum()
+    a = jax.grad(lambda ta: temperature(new, ta))(bundle.Ta)
+    b = jax.grad(lambda ta: temperature(old, ta))(bundle.Ta)
+    assert np.any(np.asarray(b) != 0.)
+    np.testing.assert_allclose(a, b, rtol=2e-5, atol=2e-8)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(a + 1., b, rtol=2e-5, atol=2e-8)
+
+
+@pytest.mark.parametrize('max_iters', [1, 50])
+def test_whole_step_storage_flux_and_budget_parity(monkeypatch, max_iters):
+    fixture = _fixture_module('test_canopy_implicit_ground_flux')
+    old_cfg = fixture._cfg
+    old = fixture._step(monkeypatch, True, max_iters=max_iters)
+    def config(*args, **kwargs):
+        cfg = old_cfg(*args, **kwargs)
+        return cfg._replace(surface_scheme=cfg.surface_scheme._replace(
+            compact_batch_size=2, compact_initial_passes=0))
+    # Remove the old spy before wrapping the same soil function again.
+    monkeypatch.undo()
+    monkeypatch.setattr(fixture, '_cfg', config)
+    new = fixture._step(monkeypatch, True, max_iters=max_iters)
+    for a, b in zip(jax.tree.leaves(new[:6]), jax.tree.leaves(old[:6]), strict=True):
+        np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12, equal_nan=True)
+    cfg = old_cfg(True, max_iters)
+    dz = jnp.asarray(make_soil_grid(cfg.soil_grid).dz)
+    residuals = []
+    for st, after, response, surface, applied, *_ in (old, new):
+        energy = surface.Rn_ext - response.shflx - response.lhflx - applied - surface.residual_ext
+        np.testing.assert_allclose(energy, 0., rtol=0., atol=1e-9)
+        storage = lambda state: constants.rho_water * (
+            jnp.sum(dz * state.theta_soil, axis=-1) + state.surface_water)
+        exchange = -1800. * (response.surface_mass_flux + after.runoff_surface + after.runoff_subsurface)
+        water = storage(after) - storage(st) - exchange
+        # Existing Richards solver gate; not advertised as round-off closure.
+        np.testing.assert_allclose(water, 0., rtol=0., atol=1e-3)
+        residuals.append((energy, water))
+        with pytest.raises(AssertionError):
+            np.testing.assert_allclose(energy + 1., 0., rtol=0., atol=1e-9)
+        with pytest.raises(AssertionError):
+            np.testing.assert_allclose(water + 1., 0., rtol=0., atol=1e-3)
+    # Scheduling must preserve conserved totals to round-off, even where the
+    # existing soil scheme has a finite iterative closure residual.
+    for a, b in zip(residuals[1], residuals[0], strict=True):
+        np.testing.assert_allclose(a, b, rtol=0., atol=1e-9)
+
+
+def test_config_rejects_conflicting_or_invalid_schedules():
+    for kwargs in (dict(compact_batch_size=-1), dict(compact_initial_passes=-1),
+                   dict(compact_batch_size=2, solve_group=2)):
+        with pytest.raises(ValueError):
+            CanopyConfig(**kwargs).validate()

@@ -60,3 +60,7 @@ class RadiationOutput(NamedTuple):
     # for backends that do not compute it.  The energy budget's explicit sink.
     sw_absorbed_above_top: jax.Array | None = None
     lw_absorbed_above_top: jax.Array | None = None
+    # (ncol, 4) downward SW at the surface [W/m^2] as visible beam, visible
+    # diffuse, near-infrared beam, near-infrared diffuse light, when the solve
+    # got a surface albedo for each (``sfc_albedo_bands``); else None.
+    sw_flux_down_sfc_bands: jax.Array | None = None

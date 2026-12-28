@@ -22,9 +22,9 @@ hydraulics to a multilayer config, and returns the per-scheme land_params.
 
 The canopy PFT tables (:data:`PFT_VCMAX25_C3` etc.) are keyed by biome type
 (ENF/EBF/.../GRA/CRO) with three climate-zone columns ordered
-``[boreal, temperate, tropical]``; CLM5's 17 PFTs carry the climate zone in the
+``[tropical, temperate, boreal]``; CLM5's 17 PFTs carry the climate zone in the
 name, so ``_CLM5_TO_BIOME`` in :mod:`._internals` maps each CLM5 PFT to
-``(biome, zone_index, is_c4)``.  Host-side; not traced.
+``(biome, zone, is_c4)``.  Host-side; not traced.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ import jax
 import jax.numpy as jnp
 import equinox as eqx
 
-from legoesm.land.surface_params import LandSurfaceParams
+from legoesm.land.surface_params import LandSurfaceParams, woody_share
 from legoesm.land.param_providers import PFTParamProvider
 from legoesm.land.canopy.config import CanopyLandParams
 from legoesm.land.soil_albedo import (
@@ -44,13 +44,15 @@ from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.global_surface_data import interp_monthly
 
 from legoesm.land.boundary_data._internals import (
-    CI_DEFAULT, KN_DEFAULT, ALF_DEFAULT,
+    CI_DEFAULT, ALF_DEFAULT,
     M_C3, M_C4, B0_C3, B0_C4,
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_VEG, RZ0M_BARE,
     GLACIER_ALB_VIS, GLACIER_ALB_NIR, GLACIER_ALBEDO_DEFAULT,
     FALLBACK_SAND_PCT, FALLBACK_CLAY_PCT,
     THETA_TOP_DEFAULT,
+    annual_leaf_area,
+    leaf_mixture,
     pft_lookup_arrays,
     cover1d,
 )
@@ -104,6 +106,8 @@ def build_canopy_params(
     glacier_alb_nir: float = GLACIER_ALB_NIR,
     pft_root_params: dict | None = None,
     year=None,
+    plant_mixture: bool = False,
+    vcmax25_scale=None,
 ) -> CanopyLandParams:
     """Per-column :class:`CanopyLandParams` from surface data at ``day_of_year``.
 
@@ -127,10 +131,15 @@ def build_canopy_params(
     unset, so ``multilayer_land._get`` falls back to the scalar
     ``MultiLayerLandConfig`` values — bit-identical to the pre-existing
     behaviour.
+
+    ``plant_mixture`` (``CanopyConfig.plant_mixture``): C4 share and leaf capacity
+    of the leaves of all plant types instead of the dominant type's.
+    ``vcmax25_scale`` (``CanopyConfig.vcmax25_scale_per_pft``): factor on each
+    plant type's leaf capacity.
     """
     dom = dominant_pft_index(gsd, year)                     # (ncol,)
     ncol = dom.shape[0]
-    lut = pft_lookup_arrays()
+    lut = pft_lookup_arrays(vcmax25_scale)
 
     # LAI / canopy height of the dominant PFT at this day-of-year.
     lai_m = np.asarray(interp_monthly(gsd.lai_monthly, jnp.asarray(float(day_of_year))))
@@ -176,15 +185,20 @@ def build_canopy_params(
         _root_kw = {k: jnp.asarray(np.asarray(v, dtype=np.float64)[dom])
                     for k, v in pft_root_params.items()}
 
+    fC4, vc3, vc4 = (jnp.asarray(lut[k][dom]) for k in ("fc4", "vc3", "vc4"))
+    if plant_mixture:
+        fC4, vc3, vc4 = leaf_mixture(
+            jnp.asarray(cover_fracs(gsd, year)), annual_leaf_area(gsd),
+            *(jnp.asarray(lut[k]) for k in ("fc4", "vc3", "vc4"))).T
+
     full = lambda v: jnp.full(ncol, v)
     return CanopyLandParams(
         LAI=jnp.asarray(LAI),
         hc=jnp.asarray(hc_col),
-        fC4=jnp.asarray(lut["fc4"][dom]),
+        fC4=fC4,
         FNonVeg=jnp.asarray(1.0 - is_veg),       # bare-dominant columns -> non-veg
-        CI=full(CI_DEFAULT), kn=full(KN_DEFAULT),
-        Vcmax25_C3_leaf=jnp.asarray(lut["vc3"][dom]),
-        Vcmax25_C4_leaf=jnp.asarray(lut["vc4"][dom]),
+        CI=full(CI_DEFAULT), kn=None,
+        Vcmax25_C3_leaf=vc3, Vcmax25_C4_leaf=vc4,
         m_C3=full(M_C3), m_C4=full(M_C4), b0_C3=full(B0_C3), b0_C4=full(B0_C4),
         alf=full(ALF_DEFAULT), TgC=full(float(tgc_C)),
         ALB_VIS=jnp.asarray(alb_vis), ALB_NIR=jnp.asarray(alb_nir),
@@ -400,7 +414,9 @@ def surface_data_to_land_params(gsd, surface_scheme, day_of_year, theta_top, *,
             "glacier_alb_vis": float(glacier_alb[0]),
             "glacier_alb_nir": float(glacier_alb[1])}
         return build_canopy_params(gsd, day_of_year, theta_top, year=year,
-                                   pft_root_params=pft_root_params, **_gk)
+                                   pft_root_params=pft_root_params,
+                                   plant_mixture=surface_scheme.plant_mixture,
+                                   vcmax25_scale=surface_scheme.vcmax25_scale_per_pft, **_gk)
     # SEB / CLM-ML path: the provider takes a single BROADBAND ice albedo, which
     # is the 0.5/0.5 vis-NIR integral the canopy pair collapses to (see
     # GLACIER_ALBEDO_DEFAULT == 0.5*(GLACIER_ALB_VIS + GLACIER_ALB_NIR)).
@@ -422,7 +438,9 @@ def init_land_surface_data(surfdata_path, grid, land_config, day_of_year, *,
     ``(land_config, land_params, gsd)``: for a multilayer config the returned
     config also carries the per-(col, layer) Cosby soil hydraulics derived from
     the surfdata via :func:`build_soil_hydraulics` (params are ``(ncol, n_layer)``
-    arrays that align with the model's soil state cell-for-cell).
+    arrays that align with the model's soil state cell-for-cell), and with
+    prognostic carbon pools the share of trees and shrubs among the plants, which
+    alone grow wood.
     ``theta_top`` (top-layer wetness for the soil-colour albedo) defaults to a
     nominal 0.2 when no state exists yet.  ``year`` selects the transient cover
     slice for the returned ``land_params`` (None -> the legacy year-mean); the
@@ -463,6 +481,9 @@ def init_land_surface_data(surfdata_path, grid, land_config, day_of_year, *,
     if isinstance(land_config, MultiLayerLandConfig):
         land_config = land_config._replace(
             hydraulics=build_soil_hydraulics(gsd, base=land_config.hydraulics))
+        if land_config.carbon.scheme == "differland":
+            land_config = land_config._replace(carbon=land_config.carbon._replace(
+                woody=jnp.asarray(woody_share(cover_fracs(gsd, year)))))
 
     land_params = surface_data_to_land_params(
         gsd, land_config.surface_scheme, day_of_year, theta_top, year=year,

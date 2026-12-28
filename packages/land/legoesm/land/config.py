@@ -210,6 +210,13 @@ class MultiLayerLandConfig(NamedTuple):
     # snow-buried leaf + stem area; snow-free albedo unchanged).  Two-leaf canopy
     # only.  Off = the unmasked snow blend.
     canopy_snow_masking: bool = False
+    # With canopy_snow_masking: the column albedo is CLM5's two-stream of leaves and
+    # stems over the ground (soil and snow), area mean over ALL plant types of the
+    # column, also without snow.  Off = the soil's albedo plus the snow increment
+    # through the dominant plant: leaves do not count where there is no snow, and
+    # open ground between trees does not show.  The fluxes stay those of the
+    # dominant plant.
+    canopy_two_stream_albedo: bool = False
     # Intercepted canopy snow, CLM5.0 snowveg_flag ON_RAD (``land/canopy/
     # interception.py`` CanopySnowConfig): a prognostic ``W_canopy_snow`` store
     # that intercepts snowfall, sheds and unloads it to the ground snow,
@@ -288,6 +295,11 @@ class MultiLayerLandConfig(NamedTuple):
     large_yeager_cd_cutoff_width: float = NCAR_CD_CUTOFF_WIDTH
     # MOST smooth cap on |zeta| (RULE 5; 0 = hard clip at +-10); bulk_flux constant.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
+    # With canopy_two_stream_albedo: export the albedo for visible and near-infrared,
+    # beam and diffuse light too (``TileResponse.albedo_bands``), for a radiation
+    # that takes the four, and give ice sheets the snow albedo of CESM 2.1's
+    # (``surface_albedo.ice_sheet_band_albedo``).  Off = one albedo.  Appended.
+    albedo_by_band: bool = False
 
 
 def resolve_land_config(land_mode: str, land_config=None):

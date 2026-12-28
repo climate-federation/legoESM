@@ -19,6 +19,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 
 # =====================================================================
@@ -307,6 +308,17 @@ def is_woody(pft_name: str) -> bool:
     allocation) for a PFT's carbon archetype.
     """
     return not any(tag in pft_name for tag in _HERBACEOUS_PFT_TAGS)
+
+
+def woody_share(pft_cover) -> np.ndarray:
+    """Share of trees and shrubs among the plants of each column, by CLM5 cover ``(ncol, 17)``.
+
+    Bare ground does not count; a column without plants (or without data) has no wood: 0.
+    """
+    plants = np.nan_to_num(np.asarray(pft_cover, dtype=np.float64))[:, 1:]
+    cover = plants.sum(axis=1)
+    wood = plants[:, [is_woody(name) for name in CLM5_PFT_NAMES[1:]]].sum(axis=1)
+    return np.where(cover > 0, wood / np.where(cover > 0, cover, 1.0), 0.0)
 
 
 def is_evergreen(pft_name: str) -> bool:
