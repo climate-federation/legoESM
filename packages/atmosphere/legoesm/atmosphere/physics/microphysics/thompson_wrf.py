@@ -968,17 +968,17 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     # thin rain and cloud do not freeze by the tables, but at once below HGFR
     r_tab = SM.table_threshold(rr, W.R_R[0], sm.content_ln_width)
     c_tab = SM.table_threshold(rc, W.R_C[0], sm.content_ln_width)
-    rfz_hom = SM.both(cold & (rr > R1) & (temp < W.HGFR), SM.neither(r_tab))
-    wfz_hom = SM.both(cold & (rc > R1) & (temp < W.HGFR), SM.neither(c_tab))
+    rfz_hom = SM.both(SM.both(SM.both(cold, SM.neither(r_tab)), rr > R1), temp < W.HGFR)
+    wfz_hom = SM.both(SM.both(SM.both(cold, SM.neither(c_tab)), rc > R1), temp < W.HGFR)
     r_tab, c_tab = SM.both(cold, r_tab), SM.both(cold, c_tab)
     prg_rfz = SM.weigh(r_tab, rmg * odts)
-    pri_rfz = SM.weigh(r_tab, rmi * odts) + SM.weigh(rfz_hom, rr * odts)
-    pni_rfz = SM.weigh(r_tab, rni * odts) + SM.weigh(rfz_hom, nr_k * odts)
+    pri_rfz = SM.weigh(r_tab, rmi * odts, SM.weigh(rfz_hom, rr * odts))
+    pni_rfz = SM.weigh(r_tab, rni * odts, SM.weigh(rfz_hom, nr_k * odts))
     pnr_rfz = SM.weigh(r_tab, jnp.minimum(nr_k * odts, rng * odts))
     pri_wfz_t = jnp.minimum(rc * odts, cmi * odts)
     pni_wfz_t = jnp.minimum(jnp.minimum(nc * odts, pri_wfz_t / (2.0 * W.XM0I)), cni * odts)
-    pri_wfz = SM.weigh(c_tab, pri_wfz_t) + SM.weigh(wfz_hom, rc * odts)
-    pni_wfz = SM.weigh(c_tab, pni_wfz_t) + SM.weigh(wfz_hom, nc * odts)
+    pri_wfz = SM.weigh(c_tab, pri_wfz_t, SM.weigh(wfz_hom, rc * odts))
+    pni_wfz = SM.weigh(c_tab, pni_wfz_t, SM.weigh(wfz_hom, nc * odts))
 
     nuc = SM.both(cold, SM.either(
         SM.step(ssati >= _SSATI_DEPNUC, ssati - _SSATI_DEPNUC, sm.ice_supersaturation_width),
