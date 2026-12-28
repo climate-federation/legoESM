@@ -677,13 +677,15 @@ def _run_flags_off(route, output):
                 def wrapped(*args, **kwargs):
                     packed = pack(*args, **kwargs)
                     structure = str(tree_structure(packed))
-                    # The pinned main tree predates the inactive turbulence and KOE slots.
+                    # The pinned main tree predates the inactive snow-number slot.
                     if (pack.__name__ == "pack_carry"
                             and "icon_turb_state" in compiled_segments.SegmentCarry._fields):
                         assert type(packed) is compiled_segments.SegmentCarry
-                        assert packed._fields[-2:] == ("icon_turb_state", "qc_sgs")
-                        assert packed.icon_turb_state is None and packed.qc_sgs is None
-                        suffix = ", None, None]))"
+                        slots = ("icon_turb_state", "qc_sgs", "N_s")
+                        slots = slots if "N_s" in packed._fields else slots[:2]
+                        assert packed._fields[-len(slots):] == slots
+                        assert all(x is None for x in packed[-len(slots):])
+                        suffix = ", None" * len(slots) + "]))"
                         assert structure.endswith(suffix)
                         structure = structure.removesuffix(suffix) + "]))"
                     structures.setdefault(pack.__name__, []).append(structure)
