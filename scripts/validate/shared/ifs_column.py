@@ -12,7 +12,8 @@ def _deep_column(nlev=30, ps=101300.0):
 
     sig_h = np.linspace(0.0, 1.0, nlev + 1)
     p_half = (sig_h * ps)[None, :].astype(np.float32).copy()
-    p_half[0, 0] = max(p_half[0, 0], 1000.0)
+    # lid at 10 hPa, or inside the first layer where that is thinner (above 101 levels)
+    p_half[0, 0] = 1000.0 if p_half[0, 1] > 1000.0 else 0.5 * p_half[0, 1]
     p_full = 0.5 * (p_half[:, 1:] + p_half[:, :-1])
     pf = p_full[0].astype(np.float64)
     T0, q0 = 300.0, 0.017

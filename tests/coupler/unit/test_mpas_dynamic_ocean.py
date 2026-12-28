@@ -14,6 +14,7 @@ Small ico level-2 mesh (162 cells) — fast, CPU-only.
 """
 
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
@@ -177,25 +178,27 @@ class TestMPASDynamicOcean(unittest.TestCase):
             drv._init_dynamic_ocean(285.0)
 
     def test_ocean_checkpoint_restore_reset_handles_mpas_state(self):
-        """Regression (codex HIGH): the coupled checkpoint restore resets the
-        ocean's static geometry from the fresh init.  MPASOceanState carries
-        H_bathy + a cell land_mask but has NO edge u/v masks (its mesh geometry
-        lives on the model, not the state), so the latlon C-grid face-mask reset
-        must be hasattr-guarded — the unconditional _replace(u_mask=..., v_mask=
-        ...) crashed the voronoi dynamic-ocean checkpoint restore."""
+        """Regression (codex HIGH): load_coupled_checkpoint resets the ocean's
+        static geometry from the fresh init.  MPASOceanState carries H_bathy + a
+        cell land_mask but has NO edge u/v masks (its mesh geometry lives on the
+        model, not the state): an unguarded reset of the lat-lon C-grid face
+        masks crashed the voronoi dynamic-ocean restore."""
+        from legoesm.driver.coupled_esm_driver import _flatten_pytree_to_npz
         drv, _ = _build_mpas_driver()
+        drv._ocean_spmd_mesh = drv._sfc_state = None  # set by the constructor
         fresh = drv._ocean_state
-        # The MPAS state genuinely lacks the face masks -> the guard is
-        # load-bearing, and the pre-fix unconditional reset would crash.
         self.assertFalse(hasattr(fresh, "u_mask"))
-        with self.assertRaises(ValueError):
-            fresh._replace(u_mask=fresh.land_mask)
-        # The FIXED (guarded) reset round-trips geometry without raising.
-        restored = fresh._replace(
-            H_bathy=fresh.H_bathy, land_mask=fresh.land_mask)
-        if hasattr(fresh, "u_mask"):
-            restored = restored._replace(
-                u_mask=fresh.u_mask, v_mask=fresh.v_mask)
+        saved = fresh._replace(
+            T=fresh.T.replace(data=fresh.T.data + 1.5),
+            H_bathy=fresh.H_bathy.replace(data=fresh.H_bathy.data + 1.0))
+        with tempfile.TemporaryDirectory() as tmp:
+            np.savez(Path(tmp) / "coupled_day_0005.npz",
+                     _ckpt_version=drv._CKPT_VERSION,
+                     _ckpt_ocean3d_shape=saved.T.data.shape,
+                     **_flatten_pytree_to_npz(saved, "ocean3d_"))
+            drv.load_coupled_checkpoint(5.0, checkpoint_dir=tmp)
+        restored = drv._ocean_state
+        np.testing.assert_array_equal(restored.T.data, saved.T.data)
         self.assertIs(restored.land_mask, fresh.land_mask)
         self.assertIs(restored.H_bathy, fresh.H_bathy)
 

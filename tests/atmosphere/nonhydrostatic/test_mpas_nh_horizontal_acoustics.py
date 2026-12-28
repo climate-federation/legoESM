@@ -1,7 +1,7 @@
 """MPAS NH core: horizontal sound-wave terms live in the acoustic loop.
 
 With the horizontal pressure force and mass divergence held fixed over each
-RK stage the core amplified noise in a resting atmosphere and DCMIP-2025 TC2a
+RK stage the core amplified noise in a resting atmosphere and our mountain gap case
 blew up.
 """
 
@@ -18,13 +18,13 @@ from jax.test_util import check_grads
 from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
     MPASCompressibleEulerConfig, MPASCompressibleEulerModel,
     mpas_acoustic_substeps)
-from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import dcmip25_tc2_init_mpas
+from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import legoesm_tc2_init_mpas
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.timestepping.split_explicit import SplitExplicitConfig
 
 
 def _tc2a(level, n_levels, cfg=None, **params):
-    state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
+    state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
         create_voronoi_mesh(level), n_levels=n_levels, subcase="a", params=params)
     cfg = {"n_acoustic_substeps": 20, "fix_mass": False, "sponge_coeff": 0.0,
            "energy_fixer": False,          # test the scheme, not its fixer

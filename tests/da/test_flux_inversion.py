@@ -159,6 +159,25 @@ def test_flux_cost_gradient_finite_nonzero():
     assert jnp.any(jnp.abs(g) > 0.0)
 
 
+def test_flux_cost_and_grad_is_compiled():
+    """A minimiser calls it again and again: only the first call traces the step.
+    Run op by op, a land step's adjoint fills the process with compiled code."""
+    p = _make_problem()
+    calls = []
+
+    def step(state, forcing, dt):
+        calls.append(1)
+        return _step(state, forcing, dt)
+
+    bg = jnp.zeros_like(p["true_x"])
+    cost_and_grad = _cg({**p, "step": step}, bg)
+    cost_and_grad(bg)
+    n_traced = len(calls)
+    assert n_traced > 0
+    cost_and_grad(bg + 1.0)
+    assert len(calls) == n_traced
+
+
 def test_flux_cost_zero_at_truth():
     p = _make_problem()
     cost = build_flux_cost_fn(

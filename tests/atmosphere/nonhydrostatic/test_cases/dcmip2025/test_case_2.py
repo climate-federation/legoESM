@@ -1,5 +1,7 @@
-"""DCMIP-2025 Test Case 2: Mountain-triggered mesoscale flow phenomena.
+"""Mountain-triggered mesoscale flow: legoESM's own values, cubed sphere.
 
+NOT the published DCMIP-2025 case 2 (Andrews et al. 2026), whose gap flow is
+``dcmip2025_gap_flow_init_mpas`` in the package (#3119).
 Dry non-hydrostatic dynamics on a small Earth (radius/20) with two subcases:
 
 2a: Gap flow through a mountain chain
@@ -50,18 +52,18 @@ from legoesm import constants
 
 # Default parameters
 # Default parameters (single source of truth in the package; audit item 9).
-from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import TC2_PARAMS  # noqa: E402,F401
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import LEGOESM_TC2_PARAMS  # noqa: E402,F401
 
 
-def dcmip25_tc2a_topography(
+def legoesm_tc2a_topography(
     grid: CubedSphereGrid,
     params: dict | None = None,
 ) -> jnp.ndarray:
-    """Mountain chain with gap for Test Case 2a.
+    """Mountain chain with gap of our own case.
 
     Returns shape (6, n, n).
     """
-    p = {**TC2_PARAMS, **(params or {})}
+    p = {**LEGOESM_TC2_PARAMS, **(params or {})}
     return mountain_chain_with_gap(
         grid,
         h0=p["chain_h0"],
@@ -73,15 +75,15 @@ def dcmip25_tc2a_topography(
     )
 
 
-def dcmip25_tc2b_topography(
+def legoesm_tc2b_topography(
     grid: CubedSphereGrid,
     params: dict | None = None,
 ) -> jnp.ndarray:
-    """Isolated Gaussian mountain for Test Case 2b (vortex shedding).
+    """Isolated Gaussian mountain of our own case (vortex shedding).
 
     Returns shape (6, n, n).
     """
-    p = {**TC2_PARAMS, **(params or {})}
+    p = {**LEGOESM_TC2_PARAMS, **(params or {})}
     return gaussian_mountain(
         grid,
         h0=p["mountain_h0"],
@@ -149,13 +151,13 @@ def _gradient_wind_balanced_rho_prime(
     return rho_prime
 
 
-def dcmip25_tc2_init(
+def legoesm_tc2_init(
     grid: CubedSphereGrid,
     n_levels: int = 48,
     subcase: str = "a",
     params: dict | None = None,
 ) -> tuple[NonHydrostaticState, HeightCoordinate, TerrainMetric, CubedSphereGrid]:
-    """Initialize DCMIP-2025 Test Case 2.
+    """Initialize our own mountain flow (not the published DCMIP-2025 case).
 
     Parameters
     ----------
@@ -176,7 +178,7 @@ def dcmip25_tc2_init(
     small_grid : CubedSphereGrid
         Grid with small-Earth scaling applied.
     """
-    p = {**TC2_PARAMS, **(params or {})}
+    p = {**LEGOESM_TC2_PARAMS, **(params or {})}
 
     # Apply small-Earth scaling
     small_grid = apply_small_earth_scaling(
@@ -189,9 +191,9 @@ def dcmip25_tc2_init(
 
     # Topography (on small-Earth grid)
     if subcase == "a":
-        z_s = dcmip25_tc2a_topography(small_grid, p)
+        z_s = legoesm_tc2a_topography(small_grid, p)
     elif subcase == "b":
-        z_s = dcmip25_tc2b_topography(small_grid, p)
+        z_s = legoesm_tc2b_topography(small_grid, p)
     else:
         raise ValueError(f"Unknown subcase: {subcase!r}. Use 'a' or 'b'.")
 

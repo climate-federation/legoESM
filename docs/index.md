@@ -126,6 +126,7 @@ architecture/composability
 :caption: Examples
 
 user-guide/scm
+user-guide/ice_nuclei_seeding
 user-guide/amip
 user-guide/rcemip1_crm
 science/ml_physics_parameterization

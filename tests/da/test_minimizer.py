@@ -176,6 +176,14 @@ class TestLineSearchScaling:
         assert not bool(r.line_search_failed)
         assert float(r.fun) < 1e-20
 
+    def test_a_step_with_a_nan_cost_is_halved(self):
+        """10 x - log(x) from 0.5: the first step reaches x < 0, where the cost is NaN (like a model
+        that blew up).  The minimum is at 0.1."""
+        vg = jax.value_and_grad(lambda x: jnp.sum(10.0 * x - jnp.log(x)))
+        r = minimize_lbfgs(vg, jnp.array([0.5]), gtol=1e-3, ftol=0.0)
+        assert not bool(r.line_search_failed)
+        assert abs(float(r.x[0]) - 0.1) < 1e-4
+
     def test_cg_recurrence_uses_the_retried_direction(self, monkeypatch):
         """f = 0.5e8 x^2 from x0 = 0.75: the first search fails and the
         capped retry lands at x = -0.25. Every direction CG searches must be

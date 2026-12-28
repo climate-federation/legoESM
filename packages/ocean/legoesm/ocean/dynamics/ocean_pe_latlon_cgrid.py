@@ -2444,6 +2444,11 @@ def _nemo_hpg_tendency_from_pressure_or_direct(
     return -pressure_gradient / rho_0
 
 
+def _estimated_or_positive(coefficient) -> bool:
+    """Is this mixing term on?  A traced coefficient (parameter estimation) always is."""
+    return isinstance(coefficient, jax.core.Tracer) or coefficient > 0
+
+
 def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     """Stage 9: horizontal (Laplacian / biharmonic) + explicit vertical tracer
     diffusion for T and S. Pure verbatim extraction (Q8). Returns ``(dT_dt,
@@ -2496,7 +2501,7 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     #
     # Skipped when ``implicit_vertical_mixing`` is enabled — the
     # K_v floor is folded into the implicit K profile in the model step.
-    if (config.K_v > 0 and nlev_t >= 2
+    if (_estimated_or_positive(config.K_v) and nlev_t >= 2
             and not getattr(config, "implicit_vertical_mixing", False)):
         jac_v = jnp.maximum(J[..., jnp.newaxis], 1e-10)  # (n_lat, n_lon, 1)
         dz_actual_loc = z_coord.dz_ref * jac_v           # (n_lat, n_lon, nlev)
@@ -4818,7 +4823,7 @@ def _bc_explicit_vertical_viscosity(du_dt, dv_dt, u_prime, v_prime, u, J, z_coor
     # K profile downstream and applied unconditionally-stable.  The
     # KPP / Richardson / Constant scheme branches above are already
     # ``apply_diffusion=False`` in that mode.
-    if (config.A_v > 0
+    if (_estimated_or_positive(config.A_v)
             and u.shape[-1] >= 2
             and not getattr(config, "implicit_vertical_mixing", False)):
         jac_v_u = jnp.maximum(interp_cell_to_uface(J)[..., jnp.newaxis], 1e-10)

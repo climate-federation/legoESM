@@ -5,7 +5,8 @@ base-case du_d_dt = momentum(307-479) + center_to_dgrid_vector(vert_adv_uv_cc),
 added UNCONDITIONALLY).
 
 Base case (``use_fv3_a2b_ord4=False``): halo=1 ROTATING vector pad + the 4-pt
-corner average.  Coord-FREE (pure geometry).  Reference = the global
+corner average, with the mean of the two side halo cells at a cube vertex
+(#2976).  Coord-FREE (pure geometry).  Reference = the global
 ``center_to_dgrid_vector`` op.  Output corner-staggered, so the per-tile corner
 block is compared to the overlapping global staggered slice (the duplicated
 shared corner face validates lower-owns-shared) to an FMA-robust relative
@@ -102,6 +103,13 @@ def test_lift_compose_host_body(cdg):
                          + up[:, :-1, 1:, :] + up[:, 1:, 1:, :])
             vd = 0.25 * (vp[:, :-1, :-1, :] + vp[:, 1:, :-1, :]
                          + vp[:, :-1, 1:, :] + vp[:, 1:, 1:, :])
+            # A tile that owns a cube vertex holds both cells beside it.
+            # (node, halo row, own row) at the low and high end of the tile
+            low, high = (0, 0, 1), (nl, nl + 1, nl)
+            for i, hi, oi in [low] * (ti == 0) + [high] * (ti == kt - 1):
+                for j, hj, oj in [low] * (tj == 0) + [high] * (tj == kt - 1):
+                    ud[:, i, j] = 0.5 * (up[:, hi, oj] + up[:, oi, hj])
+                    vd[:, i, j] = 0.5 * (vp[:, hi, oj] + vp[:, oi, hj])
             gu = u_g[:, a_i:a_i + blk, a_j:a_j + blk]
             gv = v_g[:, a_i:a_i + blk, a_j:a_j + blk]
             wu = max(wu, float(np.max(np.abs(ud - gu))))

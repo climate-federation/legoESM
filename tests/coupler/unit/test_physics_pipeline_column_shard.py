@@ -155,10 +155,11 @@ def _loss_sharded(T_in):
     o = pipe_sharded.physics_step_no_rad(**kw)
     return jnp.sum(o.dT_dt ** 2) + jnp.sum(o.dq_v_dt ** 2) + jnp.sum(o.du_dt ** 2)
 
-hlo_sharded = _loss_sharded.lower(T).as_text()
-assert "sharding" in hlo_sharded and "devices=[2" in hlo_sharded, (
-    "expected sharding constraint annotations in JIT HLO for column_mesh"
-)
+# The compiled program holds half of the 24 columns per device.  (The text of the
+# lowered program names the constraint in the dialect of JAX's partitioner.)
+half = f"f64[12,{nlev}]"
+assert half in _loss_sharded.lower(T).compile().as_text(), "columns are not split"
+assert half not in _loss_serial.lower(T).compile().as_text()
 
 g_serial = jax.grad(_loss_serial)(T)
 g_sharded = jax.grad(_loss_sharded)(T)

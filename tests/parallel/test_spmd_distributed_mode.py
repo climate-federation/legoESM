@@ -20,7 +20,9 @@ def _cfg(grid_type="cubed_sphere", **kw):
             grid_type=grid_type, resolution=8, nlev=4,
             vertical_coord="hybrid", p_top_Pa=200.0, stretching=2.0,
         ),
-        dycore=DycoreConfig(discretization="centered", dt=600.0),
+        dycore=DycoreConfig(  # the cube's only solver since e137cbf996
+            discretization="fv3_duo" if grid_type == "cubed_sphere" else "centered",
+            dt=600.0),
         output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=0),
         days=1, dataset="analytical", radiation="gray",
         convection="none", turbulence="none", microphysics="none",

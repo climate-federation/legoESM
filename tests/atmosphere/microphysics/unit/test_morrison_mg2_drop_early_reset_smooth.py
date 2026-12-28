@@ -35,15 +35,18 @@ FXD = ROOT / "tests/atmosphere/microphysics/oracle_fixtures"
 WIDTH = 0.01
 # GAP: the early reset alone (every other switch at its hard limit), default
 # vs hard.  Measured 2026-11-01; re-measure on any change of the reset or its width.
+# Measured again 2026-12-28: _act, _sed and _melt
+# (changes of the scheme between 20 November and 13 December moved their values at
+# rounding level; the gaps above 3e-12 stayed).
 GAP = {
     "mg2_prognostic_nc": [1.4189689482087786e-16, 2.442677115339385e-15, 0.0,
                           1.4385008852956354e-16, 4.4403003651462774e-23, 0.0],
-    "mg2_prognostic_nc_act": [0.0, 7.724141148505623e-15, 0.0, 1.15079586576765e-15,
-                              3.3101195937839705e-16, 0.0, 0.0, 0.0, 1.8904448190317247e-05],
-    "mg2_prognostic_nc_sed": [0.0, 7.724141148505623e-15, 0.0, 1.15079586576765e-15,
-                              3.3101195937839705e-16, 0.0, 0.0, 0.0, 1.8904448190317247e-05,
-                              1.0014780483961052e-12, 0.0],
-    "mg2_prognostic_nc_melt": [0.0, 2.1536494514062063e-16],
+    "mg2_prognostic_nc_act": [0.0, 4.357207827362146e-15, 0.0, 1.15079586576765e-15,
+                              0.0, 0.0, 0.0, 1.817859298996771e-14, 1.8904448190481114e-05],
+    "mg2_prognostic_nc_sed": [0.0, 4.357207827362146e-15, 0.0, 1.15079586576765e-15,
+                              0.0, 0.0, 0.0, 1.817859298996771e-14, 1.8904448190481114e-05,
+                              6.701810172347674e-16, 0.0],
+    "mg2_prognostic_nc_melt": [0.0, 0.0],
     "mg2_prognostic_nc_icelim": [1.225183576030362e-08, 3.310093747954233e-16,
                                  2.0805266594234733e-15, 2.0568525968385814e-09,
                                  2.410809332404832e-16, 1.2501383963215426e-14,
