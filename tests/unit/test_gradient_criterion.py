@@ -164,9 +164,12 @@ def test_a_gradient_that_scatters_with_the_last_digit_is_not_called_wrong():
 
 
 def test_differences_below_the_rounding_error_decide_nothing():
-    """T moves by 0.1 on a constant of 1e14: one ulp of the result is 0.016."""
+    """Quotients of T + 1e14: its last digit, 0.016, over the steps is far above 0.1."""
     rows, code = judge(lambda x: {"T": x["T"] + 1e14})
-    assert set(verdicts(rows).values()) <= {gc.NOT_DECIDABLE, gc.NO_RESPONSE} and code in (3, 4)
+    assert set(verdicts(rows).values()) == {gc.NO_RESPONSE} and code == 4
+    # a response just above the rounding error: seen, but not to 1 %
+    rows, code = judge(lambda x: {"T": x["T"] + 1e10})
+    assert set(verdicts(rows).values()) == {gc.NOT_DECIDABLE} and code == 3
 
 
 def test_exit_codes_and_a_field_that_does_not_move():

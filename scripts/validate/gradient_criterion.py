@@ -39,7 +39,7 @@ chi2)`` with confidence ``1 - ALPHA``.
   of the response, or the undecided entries hold more than ``LIMIT`` of that norm, in
   the finite differences or in the gradient.  Also a residual within the scatter of
   the gradient itself under one-ulp moves of ``x``.
-- NO_RESPONSE: the field does not move; nothing was checked.
+- NO_RESPONSE: the field moves by no more than its tolerance; nothing was checked.
 - RIGHT: none of these: with confidence ``1 - ALPHA`` the error of the response along ``v``
   is below ``LIMIT``.  One-sided and undecided entries are counted and listed.
 
@@ -208,12 +208,13 @@ def judge_gradient(fields, grad, x, v, steps, seed=0):
             scatter = np.sqrt(np.mean([[(along(one_ulp(x, m), {k: a}) - q) ** 2
                                         for a, q in zip(decided, p)]
                                        for m in range(ULP_DRAWS)], axis=0))
+        seen = norm(ref)        # the response in the entries that have a reference
         for b in range(n_win):
-            rel = 1.0 / total[b] if total[b] > 0.0 else 0.0
-            share = {c: float(norm(np.where(cls == i, size, 0.0))[b] * rel)
+            of_all, of_seen = (1.0 / a[b] if a[b] > 0.0 else 0.0 for a in (total, seen))
+            share = {c: float(norm(np.where(cls == i, size, 0.0))[b] * of_all)
                      for i, c in enumerate(CLASSES)}
-            hidden_share = float(np.sqrt(np.sum(hidden[:, b] ** 2) / chi2) * rel)
-            below = float(np.sqrt(np.sum((r[:, b] + tol[b]) ** 2) / chi2) * rel)
+            hidden_share = float(np.sqrt(np.sum(hidden[:, b] ** 2) / chi2) * of_all)
+            below = float(np.sqrt(np.sum((r[:, b] + tol[b]) ** 2) / chi2) * of_seen)
             finite = all(np.all(np.isfinite(a)) for a in (
                 noise[b], p[:, b], hidden[:, b], *(d[:, b] for d in runs[k].values())))
             if not finite:
@@ -222,8 +223,8 @@ def judge_gradient(fields, grad, x, v, steps, seed=0):
                 verdict, reason = WRONG, "the residual exceeds the tolerance"
             elif np.any(r[:, b] > tol[b]):
                 verdict, reason = NOT_DECIDABLE, "one-ulp moves of x change the gradient as much"
-            elif total[b] == 0.0 and not np.any(hidden[:, b]):
-                verdict, reason = NO_RESPONSE, "the field does not move"
+            elif total[b] <= tol[b] and not np.any(hidden[:, b]):
+                verdict, reason = NO_RESPONSE, "the field moves less than its rounding error"
             elif max(share["undecided"], hidden_share) > LIMIT:
                 verdict, reason = NOT_DECIDABLE, f"entries without a reference hold over {LIMIT:g}"
             elif below > LIMIT:
@@ -234,8 +235,8 @@ def judge_gradient(fields, grad, x, v, steps, seed=0):
             order = np.argsort(-np.where(cls[b] > 0, size[b], -1.0), axis=None)
             row = dict(
                 window=b, field=k, verdict=verdict, reason=reason, response=float(total[b]),
-                mismatch=float(np.sqrt(np.mean(r[:, b] ** 2)) * rel),
-                tolerance=float(tol[b] * rel), error_below=below,
+                mismatch=float(np.sqrt(np.mean(r[:, b] ** 2)) * of_seen),
+                tolerance=float(tol[b] * of_seen), error_below=below,
                 undecided_share_gradient=hidden_share, norm_share=share,
                 entries={c: int(np.sum(cls[b] == i)) for i, c in enumerate(CLASSES)},
                 listed=[dict(at=[int(i) for i in np.unravel_index(j, cls[b].shape)],
