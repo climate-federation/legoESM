@@ -35,7 +35,7 @@ def leaf_balance(values, batch, start):
     leaf = pool / values['parameters']['LCMA'] * (1 + .1 * jnp.arange(12))[:, None]
     zero = jnp.zeros_like(pool)
     failed = zero if batch.model is None else batch.model
-    return dict(LAI=leaf, GPP=leaf, LE=leaf), dict(failed=failed, unsolved=zero, undone=zero), (state + 1, pool)
+    return dict(LAI=leaf, GPP=leaf, LE=leaf, biomass=pool[None]), dict(failed=failed, unsolved=zero, undone=zero), (state + 1, pool)
 
 
 class World:
@@ -46,6 +46,7 @@ class World:
         self.pft, self.land = np.arange(N) % 2, np.ones(N, bool)
         self.vegetated = np.arange(N) != 3
         self.area = 1. + np.arange(N) % 3
+        self.woody = np.ones(N)
         self.failing = {}
     def forcing(self, year, places):
         return (100. + 10. * (year - 2000) + np.arange(N)[places] / 10)[None] * np.ones((4, 1))     # unique per place-year
@@ -69,6 +70,9 @@ def cfg(monkeypatch):
     truth = {y: np.full((12, N), 1.5 + .1 * (y - 2000)) for y in YEARS}
     truth[2002][3, 5] = np.nan
     monkeypatch.setattr(T, 'load_leaf_area', lambda cfg, ex, years: {y: truth[y] for y in years})
+    biomass = np.where(np.arange(N) == 8, np.nan, np.linspace(75., 105., N))
+    monkeypatch.setattr(T, 'load_biomass', lambda cfg, ex: biomass)
+    monkeypatch.setattr(T, 'start_from_biomass', lambda start, observed, woody: (start[0], start[1] + .1 * np.nan_to_num(observed) * woody))
     return dict(first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, updates=6,
                 learning_rate=.01, adam_b1=.5, clip_norm=1., prior_weight=.01, remat_chunk_steps=1, kept_blocks=0, world=world)
 
@@ -134,16 +138,20 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
     x = T.static_predictors(world.lat[places], world.lon[places], jnp.asarray(world.pft[places]), 2)
     ref = init(x.shape[1], key=jax.random.PRNGKey(3)); assert len(calls) == 1
     assert float(T.prior(T.place_values(ref, ref, x))) > 1e-4
-    observed = np.stack([T.load_leaf_area(None, None, [y])[y][:, places] for y in range(2001, 2006)])
-    area = world.area[places]; w = np.isfinite(observed) * area
-    mean = np.nansum(observed * w) / w.sum(); var = np.nansum((observed - mean) ** 2 * w) / w.sum()
+    observed = dict(LAI=np.stack([T.load_leaf_area(None, None, [y])[y][:, places] for y in range(2001, 2006)]),
+                    biomass=np.stack([T.load_biomass(None, None)[None, places]] * 5))
+    area = world.area[places]; w = {k: np.isfinite(o) * area for k, o in observed.items()}
+    mean = {k: np.nansum(o * w[k]) / w[k].sum() for k, o in observed.items()}
+    var = {k: np.nansum((o - mean[k]) ** 2 * w[k]) / w[k].sum() for k, o in observed.items()}
     def direct(net):
         values, total = T.place_values(net, ref, x), .01 * T.prior(T.place_values(net, ref, x))
         for y in T.series_years(0, 2, 5):
             v = values if y == 0 else {**values, 'initial': {k: jnp.zeros(n) for k in values['initial']}}
-            leaf = leaf_balance(v, world.batch([world.forcing(2001 + y, places)], places, None), world.january(2001 + y, places)[0])[0]['LAI']
-            err = jnp.where(jnp.isfinite(observed[y]), leaf - jnp.nan_to_num(observed[y]), 0.) ** 2
-            total += jnp.sum(err * area) / w[y].sum() / var / 2
+            start = T.start_from_biomass(world.january(2001 + y, places)[0], T.load_biomass(None, None)[places], world.woody[places])
+            model = leaf_balance(v, world.batch([world.forcing(2001 + y, places)], places, None), start)[0]
+            for k, o in observed.items():
+                err = jnp.where(jnp.isfinite(o[y]), model[k] - jnp.nan_to_num(o[y]), 0.) ** 2
+                total += jnp.sum(err * area) / w[k][y].sum() / var[k] / 2
         return total
     want = eqx.filter_grad(direct)(ref)
     for a, b in zip(jax.tree.leaves(seen['g']), jax.tree.leaves(want), strict=True):
@@ -183,6 +191,8 @@ def test_interrupted_fit_ends_bit_identical_and_lowers_the_misfit(cfg, tmp_path,
     T.train({**cfg, 'updates': 60, 'learning_rate': .03}, long)
     r = rows(long)
     assert r[-1]['misfit'] < .3 * r[0]['misfit']
+    assert all(r[-1]['misfit_by_stream'][k] < .5 * r[0]['misfit_by_stream'][k] for k in ('LAI', 'biomass'))
+    assert all(abs(sum(line['misfit_by_stream'].values()) / line['misfit'] - 1) < 1e-12 for line in r)
 
 
 def test_nothing_starts_after_the_stop_time(cfg, tmp_path):
@@ -210,7 +220,7 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
     monkeypatch.setattr(T, 'misfit_gradient', eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True)))
     real = T.misfit_gradient
     def unobserved(values, batch, start, target, weight):
-        weight = np.where(np.asarray(batch.forcing[0]) == victim[0], 0., weight)
+        weight = {k: np.where(np.asarray(batch.forcing[0]) == victim[0], 0., w) for k, w in weight.items()}
         return real(values, batch, start, target, weight)
     monkeypatch.setattr(T, 'misfit_gradient', unobserved)
     T.train({**cfg, 'updates': 1}, tmp_path / 'b')
@@ -243,18 +253,20 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
     T.evaluate(cfg, tmp_path)
     whole = {k: v for k, v in np.load(tmp_path / 'free_run.npz').items()}
     scores = json.loads((tmp_path / 'scores.json').read_text())
-    assert whole['LAI'].shape == (7, 12, 2, N - 1) and 3 not in whole['place']
+    assert whole['LAI'].shape == (7, 12, 2, N - 1) and whole['biomass'].shape == (7, 1, 2, N - 1) and 3 not in whole['place']
     assert all(s['valid'] and s['broken_place_years'] == s['unsolved'] == s['undone'] == 0. for k, s in scores.items() if k != 'provenance')
     for places in ('training', 'held-out'):
         for years in ('training', 'held-out'):
-            assert scores[f'fitted, {places} places, {years} years']['rmse'] < scores[f'default, {places} places, {years} years']['rmse']
+            for stream in ('', ', biomass'):
+                assert scores[f'fitted, {places} places, {years} years{stream}']['rmse'] < scores[f'default, {places} places, {years} years{stream}']['rmse']
     # Free running: the default arm is the leaf balance applied seven times to the first start.
     world = cfg['world']; places = whole['place']; default = T.CarbonConfig()
     values = dict(parameters={k: jnp.full(N - 1, getattr(default, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(N - 1) for k in T.INITIAL_POOLS})
-    start = world.january(2001, places)[0]
+    start = T.start_from_biomass(world.january(2001, places)[0], T.load_biomass(None, None)[places], world.woody[places])
     for k, year in enumerate(YEARS):
         monthly, _, start = leaf_balance(values, world.batch([world.forcing(year, places)], places, None), start)
-        np.testing.assert_allclose(whole['LAI'][k, :, 0], monthly['LAI'], rtol=1e-13)
+        for stream in ('LAI', 'biomass'):
+            np.testing.assert_allclose(whole[stream][k, :, 0], monthly[stream], rtol=1e-13)
     (tmp_path / 'free_run.eqx').unlink()
     save, count = T.save_checkpoint, []
     def dies(payload, path):
@@ -271,6 +283,12 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
     np.savez(tmp_path / 'parameters.npz', **{**fitted, 'LCMA': fitted['LCMA'] * 1.01})
     with pytest.raises(ValueError, match='other fitted parameters'):
         T.evaluate(cfg, tmp_path)
+    # Another processor sees another main plant type or another place: refused before anything is run.
+    for wrong in ({'main_type': np.where(np.arange(N - 1) == 7, 1 - fitted['main_type'], fitted['main_type'])},
+                  {'place': np.where(fitted['place'] == 4, 3, fitted['place'])}):
+        np.savez(tmp_path / 'parameters.npz', **{**fitted, **wrong})
+        with pytest.raises(ValueError, match='other vegetated places or plant types'):
+            T.evaluate(cfg, tmp_path)
 
 
 def test_score_is_weighted_and_refuses_a_missing_prediction():
@@ -312,7 +330,8 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
         surface = NS(held=jnp.zeros(3, bool), fallback=unsolved, fallback_rejected=jnp.array([False, False, True]) & (t == 2),
                      gpp=jnp.where(unsolved, 9., 3.))
         response = NS(lhflx=jnp.where((t == 1) & (jnp.arange(3) == 1), jnp.nan, 7.))
-        return state, response, carbon_state, surface
+        lost = carbon_state.C_wood * (1 - (1 - model.carbon.tor_wood) ** (1 / 24))                 # no growth; unsolved hours keep the pools
+        return state, response, carbon_state._replace(C_wood=carbon_state.C_wood - jnp.where(surface.fallback | surface.fallback_rejected, 0., lost)), surface
     class State(T.NamedTuple):
         theta_soil: jnp.ndarray
         canopy_x: jnp.ndarray
@@ -331,9 +350,39 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     start = State(jnp.ones((3, 1)), jnp.full((3, 2), jnp.nan)), Carbon(*(jnp.full(3, 160.) for _ in range(4)))
     monthly, shares, _ = T.forward_year(values, batch, start)
     np.testing.assert_allclose(monthly['GPP'][0], np.array([.75, 1., .75]) * 3 * 86400)
+    np.testing.assert_allclose(monthly['biomass'], np.zeros((1, 3)), atol=1e-6)                    # no growth holds no wood
     np.testing.assert_allclose(shares['unsolved'], [.25, 0., .25])
     np.testing.assert_allclose(shares['undone'], [0., 0., .25])
     np.testing.assert_allclose(shares['failed'], [0., .25, 0.])
+
+
+def test_wood_at_rest_is_what_the_growth_of_a_year_holds_at_the_default_lifetime():
+    default, hours = T.CarbonConfig(), 365 * 24
+    growth, tor = np.array([1.2, .3, -.02]), default.tor_wood * np.array([1., 2.5, .4])          # gC/m2/day
+    lost = lambda tor: 1. - (1. - tor) ** (1. / 24)                                              # as in the land step
+    before = wood = np.array([25000., 900., 700.])
+    for _ in range(hours):
+        wood = wood * (1. - lost(tor)) + growth / 24
+    np.testing.assert_allclose(T.wood_at_rest(before, wood, tor, 365.), growth / 24 / lost(default.tor_wood), rtol=1e-5)
+
+
+def test_wood_starts_at_the_observed_biomass_where_trees_grow():
+    class Carbon(T.NamedTuple):
+        C_fol: np.ndarray
+        C_wood: np.ndarray
+    start = 'state', Carbon(np.arange(4.), np.full(4, 9000.))
+    state, carbon = T.start_from_biomass(start, np.array([4000., np.nan, 300., 0.]), np.array([1., 1., 0., .2]))
+    assert state == 'state' and carbon.C_wood.tolist() == [4000., 9000., 9000., 0.] and carbon.C_fol.tolist() == [0., 1., 2., 3.]
+
+
+def test_biomass_is_the_mean_of_the_training_years_and_needs_all_of_them(monkeypatch):
+    asked = []
+    def month(name):
+        asked.append(name)
+        return dict(biomass=NS(value=np.array([1., 2., np.nan if name == '2002-07' else 3.]) * int(name[3])))
+    monkeypatch.setattr(T, 'driver_months', lambda cfg, ex: month)
+    np.testing.assert_array_equal(T.load_biomass(dict(first_year=2001, held_out_from=2004), None), [2., 4., np.nan])
+    assert asked == ['2001-07', '2002-07', '2003-07']
 
 
 def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(monkeypatch):
@@ -359,7 +408,7 @@ def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(mon
     start = State(jnp.ones((n, 1)), jnp.zeros((n, 6))), init_carbon_state((n,), carbon)
     slopes = {}
     for kept, solved in ((0, 2), (2, 3), (3, 1), (240, 1)):                    # times each solve stands in the program, both parts of the year together
-        slope = jax.grad(lambda v: T.misfit(v, batch._replace(kept_blocks=kept), start, jnp.ones((12, n)), jnp.ones(n))[0])
+        slope = jax.grad(lambda v: T.misfit(v, batch._replace(kept_blocks=kept), start, dict(LAI=jnp.ones((12, n))), dict(LAI=jnp.ones(n)))[0])
         program, slopes[kept] = jax.make_jaxpr(slope)(values), slope(values)
         assert str(program).count('= sin ') == solved
         there = next(e for e in program.eqns if e.primitive.name == 'scan')
