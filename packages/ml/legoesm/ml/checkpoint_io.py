@@ -53,9 +53,10 @@ def knob_record_path(path) -> Path:
 
 
 def knob_record(model) -> dict | None:
-    """The knob record of the AIMIP parameter module(s) in ``model``, or None
-    when there is none.  Optimizer-moment copies (None / masked slots at
-    frozen knobs) are skipped; two different records in one tree raise."""
+    """The knob record of the AIMIP parameter module(s) in ``model`` and the
+    ranges of its spec-collected scheme parameters, or None when it has neither.
+    Optimizer-moment copies (None / masked slots at frozen knobs) are skipped;
+    two different records in one tree raise."""
     import jax.tree_util as jtu
 
     has = lambda x: hasattr(x, "knob_record")  # noqa: E731
@@ -63,13 +64,14 @@ def knob_record(model) -> dict | None:
     jtu.tree_map(lambda x: recs.append(x.knob_record()) if has(x) else None,
                  model, is_leaf=has)
     recs = [r for r in recs if r is not None]
-    if not recs:
+    schemes = _scheme_ranges(model)
+    if not recs and not schemes:
         return None
     if any(r != recs[0] for r in recs[1:]):
         raise ValueError("checkpoint holds AIMIP parameter modules with "
                          "different frozen sets or ranges; no single record")
-    rec = {"format": KNOB_RECORD_FORMAT, "version": KNOB_RECORD_VERSION, **recs[0]}
-    schemes = _scheme_ranges(model)
+    rec = {"format": KNOB_RECORD_FORMAT, "version": KNOB_RECORD_VERSION,
+           **(recs[0] if recs else {"frozen": [], "ranges": {}})}
     return rec | {"scheme_ranges": schemes} if schemes else rec
 
 
@@ -79,28 +81,30 @@ def _scheme_ranges(model) -> dict:
     import json
 
     import jax.tree_util as jtu
+    import numpy as np
 
     has = lambda x: hasattr(x, "range_record")  # noqa: E731
-    out = {}
-    jtu.tree_map(lambda x: out.update(x.range_record()) if has(x) else None,
-                 model, is_leaf=has)
-    return json.loads(json.dumps(out))
+    recs, out = [x.range_record() for x in jtu.tree_leaves(model, is_leaf=has)
+                 if has(x)], {}
+    for rec in json.loads(json.dumps(recs, default=lambda x: np.asarray(x).tolist())):
+        for name, how in rec.items():
+            if out.setdefault(name, how) != how:
+                raise ValueError(f"scheme parameter {name!r} has two ranges in one "
+                                 f"model: {out[name]} and {how}")
+    return out
 
 
 def _check_scheme_ranges(record, skeleton, path) -> None:
-    """Refuse a checkpoint whose scheme parameters had other names or ranges: a raw
-    value decodes through TODAY'S range, so a moved range changes the physics unsaid
-    (ice_nuc_radius, December 2026).  A record from before 2026-12-28 names none."""
-    now = _scheme_ranges(skeleton)
-    if record is None or not now:
-        return
-    saved = record.get("scheme_ranges")
-    if saved is None:
-        import logging
-        logging.getLogger(__name__).warning(
-            "%s: its record names no ranges of the scheme parameters; their raw values "
-            "are read with today's ranges", path)
-        return
+    """Refuse a checkpoint whose scheme parameters had other names or ranges, or whose
+    record names none (written before 2026-12-28): a raw value decodes through TODAY'S
+    range, so a moved range changes the physics unsaid (ice_nuc_radius, December 2026)."""
+    now, saved = _scheme_ranges(skeleton), (record or {}).get("scheme_ranges") or {}
+    if now and not saved:
+        raise ValueError(
+            f"no record names the ranges of the {len(now)} scheme parameters this "
+            f"checkpoint was trained with, so its raw values cannot be read. If the "
+            f"ranges are known, add them to {knob_record_path(path)} as "
+            f'"scheme_ranges": {{name: ["sigmoid", lo, hi] or [transform]}}')
     other = {k: (saved.get(k), now.get(k)) for k in sorted(saved.keys() | now.keys())
              if saved.get(k) != now.get(k)}
     if other:
@@ -111,7 +115,7 @@ def _check_scheme_ranges(record, skeleton, path) -> None:
 
 def write_knob_record(model, path) -> None:
     """Write ``model``'s knob record beside checkpoint ``path`` (atomic), or
-    remove a stale one when the model has no AIMIP knobs."""
+    remove a stale one when the model has nothing to record."""
     import json
     import os
 

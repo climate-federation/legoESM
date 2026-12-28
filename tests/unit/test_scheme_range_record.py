@@ -6,10 +6,11 @@ import json
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.ml.checkpoint_io import (
-    CheckpointStructureError, deserialise_knob_aware, knob_record_path,
+    CheckpointStructureError, deserialise_knob_aware, knob_record, knob_record_path,
     load_checkpoint_or_fail)
 from legoesm.ml.training import save_checkpoint
 from legoesm.training.aimip_params import AIMIPClassicalParams, AIMIPTrainableBundle
@@ -51,11 +52,41 @@ def test_a_moved_range_or_another_parameter_is_refused(tmp_path, other):
         load_checkpoint_or_fail(tmp_path / "c.eqx", _params(**other))
 
 
-def test_a_record_from_before_loads_with_a_warning(tmp_path, caplog):
-    save_checkpoint(_params(), tmp_path / "c.eqx")
+def test_a_model_with_scheme_parameters_alone_is_protected_too(tmp_path):
+    save_checkpoint(_params().schemes, tmp_path / "c.eqx")
+    assert _load(tmp_path / "c.eqx", _params().schemes)
+    with pytest.raises(ValueError, match="ice_nuc_radius"):
+        deserialise_knob_aware(tmp_path / "c.eqx", _params(lo=0.5e-6).schemes)
+    knob_record_path(tmp_path / "c.eqx").unlink()
+    with pytest.raises(ValueError, match="no record names the ranges"):
+        deserialise_knob_aware(tmp_path / "c.eqx", _params().schemes)
+
+
+def test_numpy_bounds_and_one_name_with_two_ranges():
+    same = _params(lo=np.float32(0.5), hi=np.int64(4)).schemes
+    assert knob_record((same, same))["scheme_ranges"][RADIUS] == ["sigmoid", 0.5, 4]
+    with pytest.raises(ValueError, match="two ranges in one model"):
+        knob_record((same, _params().schemes))
+
+
+def test_unknown_ranges_are_refused_until_the_record_names_them(tmp_path):
+    p = _params()
+    save_checkpoint(p, tmp_path / "c.eqx")
     side = knob_record_path(tmp_path / "c.eqx")
     rec = json.loads(side.read_text())
-    assert rec.pop("scheme_ranges")["cd"] == ["sigmoid", [0.0, 0.0], [1.0, 2.0]]
-    side.write_text(json.dumps(rec))
-    _load(tmp_path / "c.eqx", _params(lo=0.5e-6))
-    assert "names no ranges of the scheme parameters" in caplog.text
+    ranges = rec.pop("scheme_ranges")
+    assert ranges["cd"] == ["sigmoid", [0.0, 0.0], [1.0, 2.0]] and ranges["tau"] == ["softplus"]
+    side.write_text(json.dumps(rec))            # what was written before 2026-12-28
+    with pytest.raises(ValueError, match="no record names the ranges of the 3 scheme"):
+        deserialise_knob_aware(tmp_path / "c.eqx", p)
+    with pytest.raises(CheckpointStructureError, match=r"add them to .*c\.knobs\.json"):
+        load_checkpoint_or_fail(tmp_path / "c.eqx", p)
+    side.write_text(json.dumps(rec | {"scheme_ranges": ranges}))
+    _load(tmp_path / "c.eqx", p)
+
+
+def test_scheme_parameters_the_model_does_not_have_are_refused(tmp_path):
+    """Equinox stops at the skeleton's last leaf and would drop them unsaid."""
+    save_checkpoint(_params(), tmp_path / "c.eqx")
+    with pytest.raises(ValueError, match="ice_nuc_radius"):
+        deserialise_knob_aware(tmp_path / "c.eqx", _params().classical)

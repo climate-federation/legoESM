@@ -234,8 +234,9 @@ class TrainablePhysicsParams(eqx.Module):
         return result
 
     def range_record(self) -> dict[str, list]:
-        """``{name: [transform, lo, hi]}``: what turns each raw value into a
-        physical one, for the checkpoint's record (only a sigmoid has a range)."""
+        """``{name: [transform, lo, hi]}``: all that :meth:`as_dict` uses to turn a raw
+        value into a physical one (only a sigmoid reads the bounds), for the
+        checkpoint's record."""
         return {c.name: [c.transform, c.min_val, c.max_val]
                 if c.transform == "sigmoid" else [c.transform]
                 for c in self.constraints}
