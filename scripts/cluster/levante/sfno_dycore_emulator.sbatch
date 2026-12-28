@@ -1,6 +1,10 @@
 #!/bin/bash
 # Train the SFNO dycore emulator on one GPU; the arguments are the trainer's:
 #   sbatch scripts/cluster/levante/sfno_dycore_emulator.sbatch --data DIR --out-dir DIR ...     (--resume to go on)
+# As used for FV3 at C192 with 64 levels (75 GB, 1.8 s per update; --stages 2 is closer over a day and 1.3 times slower):
+#   --embed-dim 512 --n-blocks 8 --spectral-weights per_degree_complex --precision single --batch-size 1
+#   --epochs 6 --warmup-steps 500 --gradient-checkpoint --checkpoint-every-steps 500 --full-truncation
+#   --conserve-q-width 1e-8 --wind-scalars both --carry-hours 3
 #SBATCH --job-name=sfno_dycore_emu
 #SBATCH --account=bb1596_gpu
 #SBATCH --partition=gpu

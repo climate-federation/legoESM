@@ -31,9 +31,9 @@ of them at some levels) had no gradient, and the delivered vapour error on the
 training pairs was larger (median over levels 12.3 against 10.8 % of spread,
 width 256, 25 epochs, 20 pairs).
 
-Held-out whole years (vote author / GLM / codex, 2-1 for the spread):
-validation 1958, 1978, 1998, 2018; test 1959, 1979, 1999, 2020.  The test
-years are never read here.
+Held-out whole years, by the date of the start (vote author / GLM / codex, 2-1
+for the spread): validation 1958, 1978, 1998, 2018; test 1959, 1979, 1999,
+2020.  Forecasts from the test years are never read here.
 
 ``--extra-data`` adds further directories on the same grid (e.g. starts
 shifted by a uniform temperature change), split by the same year rule and
@@ -227,8 +227,9 @@ def carried_fields(static, dtype, hours):
     the two wind components and the wind's rotational and divergent part
     (:func:`wind_scalars`) would change if the start's own wind carried them along
     the levels for ``hours``.
-    With ``change`` (the same fields), a first guess: by how much one
+    With ``change`` (of every field of ``state``), a first guess: by how much one
     semi-Lagrangian step from the start towards ``state + change`` differs from it.
+    Surface pressure in it is kept above half of the start's.
 
     The network's filters hold one matrix per degree and its other layers act
     point by point: neither moves a pattern by a distance that differs from
@@ -355,8 +356,9 @@ class Emulator(eqx.Module):
     they stand for is added to the change of ``u`` and ``v``.
     With ``second`` that change is a first guess.  It joins the input of a second
     network, whose output corrects it, with what ``later`` (:func:`carried_fields`)
-    finds there; with ``guess`` the result is ``(state, first guess)``.
-    Given ``start``, the input state in physical units, the result is the
+    finds there; with ``guess`` the result is ``(state, first guess)`` as the
+    networks give them, for the training loss.
+    Otherwise, given ``start``, the input state in physical units, the result is the
     delivered state: ``project`` (:func:`make_projection`) is applied last."""
     net: eqx.Module
     keep: tuple = eqx.field(static=True)
