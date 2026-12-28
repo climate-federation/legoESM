@@ -1355,7 +1355,10 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_wid
     int]."""
     g = constants.g
     q_c, fc, fnc, lcldm = c0, f, fn, cldm
-    dt = jnp.asarray(dt, q_c.dtype)   # the state dtype rules, as in output._sedimentation_substepped
+    # The state's dtype rules, as in output._sedimentation_substepped.  A Python
+    # number does not promote and stays a constant: as an array it changes the
+    # last bits of MG2's result.
+    dt = float(dt) if isinstance(dt, (int, float)) else jnp.asarray(dt, q_c.dtype)
     pdel = p_half[:, 1:] - p_half[:, :-1]
     courant = jnp.max(jnp.maximum(fc, fnc) / pdel, axis=1) * dt
     nstep_req = 1 + jnp.floor(courant).astype(jnp.int32)
