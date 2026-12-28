@@ -14,6 +14,7 @@ References
 
 from __future__ import annotations
 
+import functools
 import os
 from typing import NamedTuple
 from pathlib import Path
@@ -355,56 +356,68 @@ def _muon_partitioned_optimizer(
     )
 
 
-def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid):
+def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid, loss_fn=None):
     """Build the JIT-compiled SFNO training step ONCE.
 
-    ``optimizer`` and ``grid`` are captured as closure constants instead of
-    being passed as call arguments, because :func:`eqx.filter_jit` with
-    ``donate="warn"`` marks EVERY array-leaf argument as donatable.  ``grid``
-    and the ``optimizer`` state are REUSED every iteration and never returned,
-    so donating them invalidated their buffers and triggered deleted-buffer
-    reuse on a donating backend.  Only the per-step ``model`` / ``opt_state``
-    (returned) and the consumed ``batch_*`` arrays remain donatable args.
+    ``grid`` is bound here and handed to the jitted function as its FIRST
+    argument, the one ``donate="warn-except-first"`` leaves alone:
+
+    * As a donatable argument its buffers would be deleted, and it is REUSED
+      every iteration (deleted-buffer reuse on a donating backend).
+    * As a closure its Legendre tables would be constants of the compiled
+      program.  A GPU loads those outside the memory JAX reserves; for T383
+      they did not fit (``Failed to load in-memory CUBIN``).
+
+    ``optimizer`` (functions only) is a closure.  The per-step ``model`` /
+    ``opt_state`` (returned) and the consumed ``batch_*`` arrays are donatable.
+
+    ``loss_fn(model, grid, batch_input, batch_target, batch_mask)`` replaces the
+    area-weighted MSE of ``model(x, grid)``.
 
     Returns
     -------
     callable
-        ``(model, opt_state, batch_input, batch_target) ->
-        (model, opt_state, loss)`` wrapped in ``eqx.filter_jit(donate="warn")``.
+        ``(model, opt_state, batch_input, batch_target, batch_mask=None) ->
+        (model, opt_state, loss)``.  ``batch_mask`` is :func:`area_weighted_mse`'s
+        ``mask`` (spatial, or of the prediction's shape: per-entry loss weights
+        in [0, 1]).
     """
 
-    @eqx.filter_jit(donate="warn")
+    @eqx.filter_jit(donate="warn-except-first")
     def train_step(
+        grid: GaussianGrid,
         model: eqx.Module,
         opt_state: optax.OptState,
         batch_input: jnp.ndarray,
         batch_target: jnp.ndarray,
+        batch_mask: jnp.ndarray | None = None,
     ) -> tuple[eqx.Module, optax.OptState, jnp.ndarray]:
         """Single JIT-compiled training step.
 
-        Donates the input ``model`` and ``opt_state`` buffers (``donate="warn"``)
-        so XLA can reuse the underlying device memory for the updated values
-        instead of holding both copies live until reassignment.  For SFNO with
-        typical (embed_dim=256, n_blocks=8) this halves the peak weight +
-        optimiser-state memory at every step on Levante.  ``grid`` and
-        ``optimizer`` are closed over (NOT donatable args) so their reused
-        buffers are never invalidated.
+        Donates the input ``model`` and ``opt_state`` buffers so XLA can reuse
+        the underlying device memory for the updated values instead of holding
+        both copies live until reassignment.  For SFNO with typical
+        (embed_dim=256, n_blocks=8) this halves the peak weight +
+        optimiser-state memory at every step on Levante.
         """
-        def loss_fn(model):
+        def loss_of(model):
+            if loss_fn is not None:
+                return loss_fn(model, grid, batch_input, batch_target, batch_mask)
             # vmap over batch dimension
             pred = jax.vmap(lambda x: model(x, grid))(batch_input)
             return area_weighted_mse(
                 pred, batch_target,
                 grid.weights,
+                batch_mask,
             )
 
-        loss, grads = eqx.filter_value_and_grad(loss_fn)(model)
+        loss, grads = eqx.filter_value_and_grad(loss_of)(model)
         updates, opt_state = optimizer.update(grads, opt_state, model)
         model = eqx.apply_updates(model, updates)
 
         return model, opt_state, loss
 
-    return train_step
+    return functools.partial(train_step, grid)
 
 
 def checkpoint_view(model):
