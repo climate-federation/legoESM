@@ -310,4 +310,4 @@ def test_refusals(monkeypatch):
         plant_lookup_arrays("clm4")
     monkeypatch.setattr(multilayer_land, "compute_prognostic_lai", lambda *a: jnp.ones(_N))
     with pytest.raises(ValueError, match="prescribed leaf area only"):
-        step_multilayer_land_with_diagnostics(s, _DAY, cfg, 1.0, 1800.0, land_params=_lp(3))
+        step_multilayer_land_with_diagnostics(s, _DAY, cfg, 1.0, 1800.0, lat=jnp.asarray([1.1, 0.1, 0.7]), land_params=_lp(3))
