@@ -41,10 +41,6 @@ TOWER_RANGE = {'gpp_fluxnet': (-1.0, 30.0), 'et_fluxnet': (-1.0, 15.0)}
 # 0.83), so it is divided by this, as if vapour missed the same share as heat.  FLUXNET's own correction is larger, a
 # median factor of 1.27 against 1.19 here.
 TOWER_ENERGY_CLOSURE = 0.84
-# Weather that the fluorescence relation takes besides photosynthesis, in the units of the driver file: sunlight, air
-# temperature, vapour pressure deficit.
-FLUORESCENCE_WEATHER = ('SOLR', 'T', 'VPD')
-
 
 class Target(NamedTuple):
     value: object
@@ -323,60 +319,14 @@ def tower_flux(read, name):
     return known / TOWER_ENERGY_CLOSURE if name == 'et_fluxnet' else known
 
 
-def fluorescence_weather(read):
-    """The driver's fields of ``FLUORESCENCE_WEATHER``."""
-    return read('SOLR'), (read('T_min') + read('T_max')) / 2, read('VPD')
+def fluorescence_slope(slopes, cover):
+    """Photosynthesis per fluorescence of cells, from that of each of ``DRIVER_PLANT_COVER``: the mean over their plants by cover (type, cell).
 
-
-class FluorescenceRelation(NamedTuple):
-    """Learned at flux towers by ``scripts/run/fit_fluorescence_relation.py``; frozen afterwards."""
-    weights: tuple                     # per layer (out, in); squared where photosynthesis passes
-    biases: tuple
-    plants: object                     # logarithm of a factor on photosynthesis per ``DRIVER_PLANT_COVER``
-    centre: object                     # of photosynthesis times that factor [gC/m2/day], and of the weather
-    scale: object
-    level: object                      # mean and standard deviation of the observed fluorescence
-    spread: object
-    lower: object                      # range of the weather the towers have seen
-    upper: object
-
-
-def fluorescence(relation, photosynthesis, weather, cover):
-    """Monthly fluorescence (LCSPP) from photosynthesis (..., place), weather (..., place, 3) and plant cover (place, type).
-
-    Every path from photosynthesis has squared weights and tanh rises, so no slope is negative.  Leaves of different
-    plants give different fluorescence for the same photosynthesis; a mixture counts by its share of the plant cover.
+    0 without plants: what bare ground shows is noise around zero.
     """
-    share = cover * (np.array(DRIVER_PLANT_COVER) != 'NVG')
-    total = share.sum(-1)
-    factor = jnp.where(total > 0, share @ jnp.exp(relation.plants) / jnp.where(total > 0, total, 1), 1)
-    x = (jnp.concatenate(((photosynthesis * factor)[..., None], weather), axis=-1) - relation.centre) / relation.scale
-    last = len(relation.weights) - 1
-    for i, (w, b) in enumerate(zip(relation.weights, relation.biases)):
-        w = w.at[:, 0].set(w[:, 0] ** 2) if i == 0 else w ** 2
-        x = x @ w.T + b
-        x = x if i == last else jnp.tanh(x)
-    return x[..., 0] * relation.spread + relation.level
-
-
-def weather_in_range(relation, weather):
-    """Whether weather (..., 3) lies within what the towers have seen; False for NaN."""
-    return np.all((weather >= np.asarray(relation.lower)) & (weather <= np.asarray(relation.upper)), axis=-1)
-
-
-def save_relation(path, relation, **more):
-    """``.npz`` of the relation and of anything else worth keeping with it."""
-    arrays = {f'{field}_{i}': v for field in ('weights', 'biases') for i, v in enumerate(getattr(relation, field))}
-    np.savez(path, **arrays, **{f: getattr(relation, f) for f in relation._fields[2:]}, **more)
-
-
-def load_relation(path):
-    """The relation of :func:`save_relation` and the dict of whatever else is in the file."""
-    with np.load(path) as z:
-        rest = {k: z[k] for k in z.files}
-    layers = [tuple(jnp.asarray(rest.pop(f'{field}_{i}')) for i in range(sum(k.startswith(field + '_') for k in rest)))
-              for field in ('weights', 'biases')]
-    return FluorescenceRelation(*layers, *(jnp.asarray(rest.pop(f)) for f in FluorescenceRelation._fields[2:])), rest
+    share = np.nan_to_num(cover) * (np.array(DRIVER_PLANT_COVER) != 'NVG')[:, None]
+    total = share.sum(0)
+    return np.divide(np.asarray(slopes) @ share, total, out=np.zeros(len(total)), where=total > 0)
 
 
 def fluxnet_holdout(pft, observed, *, fraction, seed):
@@ -407,7 +357,7 @@ def local_last_year_holdout(times):
 
 
 def load_driver_month(path, month, weights, eligible, *, model_land_fraction, groundwater_ok,
-                      glacier_columns, native_training=None):
+                      glacier_columns, native_training=None, fluorescence_slope=1.):
     """One read-only DifferLand month, conservative targets and product weights.
 
     ``month`` is a numpy datetime64-compatible YYYY-MM string. Biomass is given
@@ -428,6 +378,8 @@ def load_driver_month(path, month, weights, eligible, *, model_land_fraction, gr
     to cover at least half that model land area; unknown cover is not observed.
     Optional native_training removes held native cells before aggregation;
     coarse leakage protection remains mandatory for training losses.
+    ``fluorescence_slope`` (native cells) turns the fluorescence LCSPP into the
+    photosynthesis it stands for [gC/m2/day], cell by cell before the average.
     """
     import xarray as xr
     with xr.open_dataset(path) as ds:
@@ -442,6 +394,8 @@ def load_driver_month(path, month, weights, eligible, *, model_land_fraction, gr
             tower = name.endswith('_fluxnet')
             quality = read(name + '_weight') if tower else None
             data = tower_flux(read, name) if tower else read(name)
+            if name == 'LCSPP':
+                data = data * fluorescence_slope
             if name == 'LAI':
                 data = per_land_area(data, eligible)
             elif name == 'ET':
@@ -450,8 +404,6 @@ def load_driver_month(path, month, weights, eligible, *, model_land_fraction, gr
                 data = np.where(native_training, data, np.nan)
             streams[name] = aggregate_observations(data, weights, eligible,
                 min_coverage=0.0 if tower else 0.5, quality=quality)
-        for name, data in zip(FLUORESCENCE_WEATHER, fluorescence_weather(read)):
-            streams[name] = aggregate_observations(data, weights, eligible, min_coverage=0.5)
         lai = streams['LAI']
         ice = jnp.asarray(glacier_columns, dtype=bool)
         if ice.shape != lai.valid.shape:

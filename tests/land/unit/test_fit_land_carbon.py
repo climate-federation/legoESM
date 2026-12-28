@@ -35,7 +35,7 @@ def leaf_balance(values, batch, start):
     leaf = pool / values['parameters']['LCMA'] * (1 + .1 * jnp.arange(12))[:, None]
     zero = jnp.zeros_like(pool)
     failed = zero if batch.model is None else batch.model
-    return (dict(LAI=leaf, GPP=3. * leaf, ET=.7 * leaf ** 2, TWS=500. + 90. * leaf, LCSPP=.1 * leaf * (1. + batch.cover[:, 0]) + batch.weather[..., 0], biomass=pool[None]),
+    return (dict(LAI=leaf, GPP=3. * leaf, ET=.7 * leaf ** 2, TWS=500. + 90. * leaf, biomass=pool[None]),
             dict(failed=failed, unsolved=zero, undone=zero), (state + 1, pool))
 
 
@@ -50,7 +50,7 @@ def observations(cfg, ex, years, places):
     seen['GRACE'][y == 2004] = np.nan
     for name in T.TOWERS:
         seen[name][x % 10 != 7] = np.nan
-    return seen, .01 * np.stack([y - 2000. + m, x, x], axis=-1), np.stack([places, 0 * places], axis=-1) / N, np.asarray(places) != 17
+    return seen, np.asarray(places) != 17
 
 
 class World:
@@ -67,11 +67,10 @@ class World:
         return (100. + 10. * (year - 2000) + np.arange(N)[places] / 10)[None] * np.ones((4, 1))     # unique per place-year
     def january(self, year, places):
         return (np.zeros(len(places)), 50. + np.arange(N, dtype=float)[places]), None
-    def batch(self, forcings, weather, cover, places, frozen_fraction):
+    def batch(self, forcings, places, frozen_fraction):
         forcing = np.concatenate(forcings, axis=1)
         failed = jnp.asarray([self.failing.get((float(f), 0), 0.) for f in forcing[0]])
-        return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, jnp.concatenate(weather, axis=1),
-                       jnp.tile(cover, (len(forcings), 1)), None, None, 1, 0)
+        return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1, 0)
 
 
 @pytest.fixture
@@ -152,8 +151,8 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
     x = T.static_predictors(world.lat[places], world.lon[places], jnp.asarray(world.pft[places]), 2)
     ref = init(x.shape[1], key=jax.random.PRNGKey(3)); assert len(calls) == 1
     assert float(T.prior(T.place_values(ref, ref, x))) > 1e-4
-    observed, weather, cover, towers_ok = observations(None, None, range(2001, 2006), places)
-    field = dict(LAI='LAI', biomass='biomass', LCSPP='LCSPP', gpp_fluxnet='GPP', et_fluxnet='ET', GRACE='TWS')
+    observed, towers_ok = observations(None, None, range(2001, 2006), places)
+    field = dict(LAI='LAI', biomass='biomass', LCSPP='GPP', gpp_fluxnet='GPP', et_fluxnet='ET', GRACE='TWS')
     target, each, var = {}, {}, {}
     for k in streams:                                             # towers count the same, and only where no held-out one is near
         tower = k.endswith('fluxnet')
@@ -168,7 +167,7 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
         for y in T.series_years(0, 2, 5):
             v = values if y == 0 else {**values, 'initial': {k: jnp.zeros(n) for k in values['initial']}}
             start = T.start_from_biomass(world.january(2001 + y, places)[0], observed['biomass'][0, 0], world.woody[places])
-            model = leaf_balance(v, world.batch([world.forcing(2001 + y, places)], [weather[y]], cover, places, None), start)[0]
+            model = leaf_balance(v, world.batch([world.forcing(2001 + y, places)], places, None), start)[0]
             for k, o in target.items():
                 here, seen = model[field[k]], np.isfinite(o[y])
                 if k == 'GRACE':
@@ -283,9 +282,9 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
                 assert scores[f'fitted, {places} places, {years} years{stream}']['rmse'] < scores[f'default, {places} places, {years} years{stream}']['rmse']
     # Every other stream is scored as well: storage without the mean of each year, a tower next to a held-out one as held out.
     held, places, world = whole['years'] >= 2006, whole['place'], cfg['world']
-    seen, weather, cover, towers_ok = observations(None, None, YEARS, places)
+    seen, towers_ok = observations(None, None, YEARS, places)
     area, counted = world.area[places], 0
-    for name, field in (('ET', 'ET'), ('et_fluxnet', 'ET'), ('gpp_fluxnet', 'GPP'), ('LCSPP', 'LCSPP'), ('GRACE', 'TWS')):
+    for name, field in (('ET', 'ET'), ('et_fluxnet', 'ET'), ('gpp_fluxnet', 'GPP'), ('LCSPP', 'GPP'), ('GRACE', 'TWS')):
         tower = name.endswith('fluxnet')
         used, weight = whole['trained'] & (towers_ok | (not tower)), 0 * area + 1 if tower else area
         np.testing.assert_array_equal(whole[f'observed_{name}'], seen[name])
@@ -305,7 +304,7 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
     values = dict(parameters={k: jnp.full(N - 1, getattr(default, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(N - 1) for k in T.INITIAL_POOLS})
     start = T.start_from_biomass(world.january(2001, places)[0], seen['biomass'][0, 0], world.woody[places])
     for k, year in enumerate(YEARS):
-        monthly, _, start = leaf_balance(values, world.batch([world.forcing(year, places)], [weather[k]], cover, places, None), start)
+        monthly, _, start = leaf_balance(values, world.batch([world.forcing(year, places)], places, None), start)
         for stream in monthly:
             np.testing.assert_allclose(whole[stream][k, :, 0], monthly[stream], rtol=1e-13)
     (tmp_path / 'free_run.eqx').unlink()
@@ -392,14 +391,11 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].lhflx))
     values = dict(parameters={k: jnp.full(3, getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(3) for k in T.INITIAL_POOLS})
     # Fluorescence falls by a tenth per unit of its last input here, and rises with the square of a weight on photosynthesis.
-    relation = T.observations.FluorescenceRelation((jnp.array([[.1, 0., 0., -.1]]),), (jnp.zeros(1),), jnp.zeros(10), 0., 1., 0., 1., None, None)
-    weather, cover = jnp.zeros((12, 3, 3)).at[0, 2, 2].set(5.), jnp.ones((3, 10))
-    batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., relation, weather, cover, jnp.zeros(4, int),
+    batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., jnp.zeros(4, int),
                     jnp.array([4] + [1] * 11), 2, 1)
     start = State(jnp.ones((3, 1)), jnp.full((3, 2), jnp.nan)), Carbon(*(jnp.full(3, 160.) for _ in range(4)))
     monthly, shares, _ = T.forward_year(values, batch, start)
     np.testing.assert_allclose(monthly['GPP'][0], np.array([.75, 1., .75]) * 3 * 86400)
-    np.testing.assert_allclose(monthly['LCSPP'][0], .01 * np.asarray(monthly['GPP'][0]) - [0., 0., .5])
     np.testing.assert_allclose(monthly['TWS'][0], 500.)
     np.testing.assert_allclose(monthly['ET'][0, [0, 2]], 7. * 86400 / 2.501e6)                     # const-ok: written out to check W/m2 -> mm/day
     np.testing.assert_allclose(monthly['biomass'], np.zeros((1, 3)), atol=1e-6)                    # no growth holds no wood
@@ -429,22 +425,18 @@ def test_wood_starts_at_the_observed_biomass_where_trees_grow():
 
 def test_observations_come_in_calendar_order_at_the_places_asked_for(monkeypatch):
     """Value = stream, year, month and place in one number."""
-    names = [*T.COMPARED, *T.observations.FLUORESCENCE_WEATHER]
+    names = [*T.COMPARED]
     def month(name):
         read = {k: NS(value=1e6 * i + 100. * int(name.replace('-', '')) + np.arange(20)) for i, k in enumerate(names)}
         if name == '2003-07':
             read['biomass'].value[9] = np.nan
         return read
-    monkeypatch.setattr(T, 'driver_months', lambda cfg, ex: (month, np.arange(200).reshape(20, 10), np.arange(20) != 9))
-    # Weather up to April 2004 has been seen by the towers.
-    ex = NS(relation=NS(lower=np.full(3, -1e9), upper=np.array([1e9, 1e6 * names.index('T') + 20040499., 1e9])))
-    got, weather, cover, towers_ok = T.load_observed(dict(held_out_from=2004), ex, [2002, 2003, 2004], np.array([4, 9]))
-    assert set(got) == set(T.COMPARED) and towers_ok.tolist() == [True, False] and cover[:, 0].tolist() == [40, 90]
+    monkeypatch.setattr(T, 'driver_months', lambda cfg, ex: (month, np.arange(20) != 9))
+    got, towers_ok = T.load_observed(dict(held_out_from=2004), None, [2002, 2003, 2004], np.array([4, 9]))
+    assert set(got) == set(T.COMPARED) and towers_ok.tolist() == [True, False]
     for i, k in enumerate(names):
         if k in ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'LCSPP'):
             assert got[k].shape == (3, 12, 2) and got[k][2, 2].tolist() == [1e6 * i + 20040304, 1e6 * i + 20040309]
-    assert np.isfinite(got['LCSPP'][:2]).all() and np.isfinite(got['LCSPP'][2]).tolist() == [[m < 4] * 2 for m in range(12)]
-    assert weather.shape == (3, 12, 2, 3) and weather[2, 2, 1, 0] == 1e6 * names.index('SOLR') + 20040309 and np.all(weather[2, 4:] == 0.)
     i = 1e6 * names.index('biomass')                              # July, mean of the training years only, all of them needed
     assert got['biomass'].shape == (3, 1, 2) and got['biomass'][2, 0, 0] == i + 100 * (200207 + 200307) / 2 + 4 and np.isnan(got['biomass'][:, 0, 1]).all()
 
@@ -467,6 +459,32 @@ def test_water_storage_loses_its_trend_and_the_mean_of_each_year():
     np.testing.assert_allclose(got[:, :6, 2].mean(1), 0., atol=1e-9)
     gap = storage.copy(); gap[1, :7, 0] = np.nan                  # five months are too few for a mean of that year
     assert np.isnan(T.storage_targets(gap, np.arange(years) < 4)[1, :, 0]).all()
+
+
+def test_water_storage_counts_only_where_the_model_has_the_water():
+    """Rows of six columns around the globe; each limit is met by one column and broken by another."""
+    fine = dict(open_water=np.zeros(30), irrigated=np.zeros(30), rain=np.full(30, 800.), glacier=np.zeros(30))
+    fine['open_water'][[0, 1]], fine['irrigated'][[2, 3]], fine['rain'][[4, 5]] = (5., 5.1), (5., 5.1), (1500., 1501.)
+    fine['open_water'][11], fine['glacier'][[18, 27]] = np.nan, (.2, .01)                   # unknown; third row, first column; too little ice
+    kept = T.storage_places(**fine, rows=5).reshape(5, 6)
+    near_ice = [[r, c] for r in (2, 3, 4) for c in (5, 0, 1)]                               # across the seam of the map
+    assert sorted(np.argwhere(~kept).tolist()) == sorted([[0, 1], [0, 3], [0, 5], [1, 5], *near_ice])
+
+
+def test_irrigated_share_of_a_cell_adds_its_crops(tmp_path):
+    import xarray as xr
+    lat, lon = np.array([10.25, 10.]), np.array([-.25, 0., .25, 179.75])                   # the land-use files run from north to south
+    crops, r = ('c3ann', 'c4ann', 'c3per', 'c4per', 'c3nfx'), np.random.default_rng(5)
+    area, wet = ({c: r.random((3, 2, 4)) for c in crops} for _ in range(2))
+    area['c4per'][2, 0, 1] = np.nan                                                         # sea
+    for name, prefix, fields in (('states', '', area), ('management', 'irrig_', wet)):
+        xr.Dataset({prefix + c: (('time', 'lat', 'lon'), v) for c, v in fields.items()}, coords=dict(lat=lat, lon=lon)).to_netcdf(tmp_path / f'{name}.nc')
+    cfg = dict(land_use_states=tmp_path / 'states.nc', land_use_management=tmp_path / 'management.nc', held_out_from=853)
+    got = T.irrigated_share(cfg, np.array([10., 10.25]), np.array([0., .25, 179.75, 359.75])).reshape(2, 4)
+    whole = 100 * sum(np.nan_to_num(area[c][2] * wet[c][2]) for c in crops)
+    np.testing.assert_allclose(got, whole[::-1][:, [1, 2, 3, 0]])
+    with pytest.raises(KeyError):
+        T.irrigated_share(cfg, np.array([10.1]), np.array([0.]))
 
 
 def test_departures_ignore_the_amount_and_the_months_not_seen():
@@ -495,12 +513,11 @@ def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(mon
     monkeypatch.setattr(T, 'step_multilayer_land_with_diagnostics', step)
     monkeypatch.setattr(T, 'make_soil_grid', lambda grid: NS(dz=None))
     monkeypatch.setattr(T.observations, 'total_water_storage', lambda state, dz: jnp.zeros(n))
-    monkeypatch.setattr(T.observations, 'fluorescence', lambda relation, photosynthesis, weather, cover: photosynthesis)
     monkeypatch.setattr(T, 'apply_canopy_updater', lambda *a: (NS(FNonVeg=jnp.zeros(n)), None))
     monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.zeros(n, bool))
     carbon = T.CarbonConfig()
     values = dict(parameters={k: jnp.full(n, getattr(carbon, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
-    batch = T.Batch(jnp.zeros((days * hours, n)), None, None, Model(carbon), jnp.zeros(n), 3600., None, None, None, jnp.zeros(days * hours, int),
+    batch = T.Batch(jnp.zeros((days * hours, n)), None, None, Model(carbon), jnp.zeros(n), 3600., jnp.zeros(days * hours, int),
                     jnp.array([days * hours] + [1] * 11), hours, 0)
     start = State(jnp.ones((n, 1)), jnp.zeros((n, 6))), init_carbon_state((n,), carbon)
     slopes = {}
@@ -556,14 +573,15 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
 
 
 def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
-    names = ('lmip.yaml', 'driver.nc', 'relation.npz', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'weather/tmp.nc')
+    names = ('lmip.yaml', 'driver.nc', 'slopes.npz', 'states.nc', 'management.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'weather/tmp.nc')
     for name in names:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(name)
     monkeypatch.chdir(ROOT)
     monkeypatch.setattr(T, 'load_config', lambda path: NS(
         surfdata=dict(path=tmp_path / 'surface.nc'), forcing=dict(co2_file=tmp_path / 'co2.txt', data_dir=tmp_path / 'weather')))
-    cfg = dict(lmip_config=str(tmp_path / 'lmip.yaml'), driver_file=str(tmp_path / 'driver.nc'), fluorescence_relation=str(tmp_path / 'relation.npz'), restart_dir=str(tmp_path),
+    cfg = dict(lmip_config=str(tmp_path / 'lmip.yaml'), driver_file=str(tmp_path / 'driver.nc'), fluorescence_slopes=str(tmp_path / 'slopes.npz'), restart_dir=str(tmp_path),
+               land_use_states=str(tmp_path / 'states.nc'), land_use_management=str(tmp_path / 'management.nc'),
                first_year=2001, held_out_from=2002)
     seen = [T.identity(cfg).tobytes()]
     for name in names:

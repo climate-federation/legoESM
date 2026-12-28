@@ -67,7 +67,7 @@ def test_all_years_start_with_the_carbon_of_one_year_and_their_own_soil(tmp_path
                             model=SimpleNamespace(carbon=carbon))
     satellite = np.stack([np.full((12, 3), 2.), np.full((12, 3), 1.)])                          # 2001, 2016
     monkeypatch.setitem(sys.modules, 'fit_land_carbon', SimpleNamespace(
-        load_fit_config=lambda path: None, Experiment=lambda cfg: world, load_observed=lambda cfg, ex, years, places: ({'LAI': satellite[..., places]}, None, None)))
+        load_fit_config=lambda path: None, Experiment=lambda cfg: world, load_observed=lambda cfg, ex, years, places: ({'LAI': satellite[..., places]}, None)))
     with netCDF4.Dataset(tmp_path / 'map.nc', 'w') as d:
         for name, size in (('time', 12), ('lat', 1), ('lon', 3)):
             d.createDimension(name, size)

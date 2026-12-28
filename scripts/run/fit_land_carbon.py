@@ -7,10 +7,11 @@ network by one Adam step. No observation drives the model, so the fitted model c
 
 Observed, as monthly means (``COMPARED``): leaf area, live biomass, fluorescence, photosynthesis and
 evaporation at flux towers, and changes of water storage. Each counts as a share of its variance,
-times the weight that the configuration gives it. Fluorescence follows from the model's
-photosynthesis by a relation learned once at flux towers and frozen (``fit_fluorescence_relation.py``).
-A tower stands for its whole 2-degree cell; a fifth of them never enter, nor does any that shares a cell
-with one of these. Observations that the configuration does not name are only scored.
+times the weight that the configuration gives it; those it does not name are only scored. Fluorescence
+counts as the photosynthesis it stands for, by a slope per plant type learned once at flux towers
+(``fit_fluorescence_slopes.py``). A tower stands for its whole 2-degree cell; a fifth of them never
+enter, nor does any that shares a cell with one of these. Water storage is used only where the model
+has the water that GRACE weighs (``storage_places``), and as change within a year.
 
 Wood takes decades to follow its growth, so not the wood pool but the growth of a year is compared
 with the observed biomass: with the wood that this growth would hold at the model's default lifetime
@@ -182,9 +183,6 @@ class Batch(NamedTuple):
     model: Any
     lat: jax.Array
     dt: float
-    relation: Any                        # fluorescence of a month from photosynthesis, weather and plant cover
-    weather: jax.Array                   # (12, place-years, 3) that monthly weather
-    cover: jax.Array                     # (place-years, type) that plant cover
     month: jax.Array                     # month of every step
     steps_in_month: jax.Array
     chunk: int                           # steps per rematerialised block (a day)
@@ -246,7 +244,6 @@ def forward_year(values, batch, start):
             carry, _ = jax.lax.scan(remember(block), carry, blocks)
     state, carbon, monthly, hours = carry
     monthly = {k: v / batch.steps_in_month[:, None] for k, v in monthly.items()}
-    monthly['LCSPP'] = observations.fluorescence(batch.relation, monthly['GPP'], batch.weather, batch.cover)
     monthly['biomass'] = wood_at_rest(wood_before, carbon.C_wood, model.carbon.tor_wood,
                                       (steps - hours['unsolved']) * batch.dt / SECONDS_PER_DAY)[None]     # unsolved hours leave the pools alone
     return monthly, {k: v / steps for k, v in hours.items()}, (state, carbon)
@@ -254,10 +251,13 @@ def forward_year(values, batch, start):
 
 # Observed stream (its name in the satellite file) -> what the model has for it.  The configuration says which ones the
 # fit uses, with what weight; the others are only scored.
-COMPARED = {'LAI': 'LAI', 'biomass': 'biomass', 'LCSPP': 'LCSPP', 'gpp_fluxnet': 'GPP', 'et_fluxnet': 'ET', 'GRACE': 'TWS', 'ET': 'ET'}
+COMPARED = {'LAI': 'LAI', 'biomass': 'biomass', 'LCSPP': 'GPP', 'gpp_fluxnet': 'GPP', 'et_fluxnet': 'ET', 'GRACE': 'TWS', 'ET': 'ET'}
 TOWERS = ('gpp_fluxnet', 'et_fluxnet')
 STORAGE_TREND = 10.                      # [mm/year]
 STORAGE_MONTHS = 6                       # of a year that must be seen, on average and in the year itself
+MOST_OPEN_WATER = MOST_IRRIGATED = 5.    # [% of the column]
+MOST_RAIN = 1500.                        # [mm/year]
+MOST_ICE = .01                           # share of glaciers in the column or in one next to it
 
 
 def departures(storage, seen):
@@ -294,28 +294,53 @@ def select_places(tree, index, n):
 
 
 def driver_months(cfg, ex):
-    """Reader of the satellite file, ``'2001-07'`` -> its streams on the model grid; the plant cover (column, type) that goes
-    with its fluorescence; and the columns that no held-out tower touches."""
+    """Reader of the satellite file, ``'2001-07'`` -> its streams on the model grid, and the columns that no held-out tower touches."""
     import xarray as xr
     with xr.open_dataset(cfg['driver_file']) as ds:
         lat, lon = np.asarray(ds.lat), np.asarray(ds.lon)
-        water = np.asarray(ds['WATER']).reshape(-1)                     # percent of a whole native cell
+        water, rain = (np.asarray(ds[n]).reshape(-1) for n in ('WATER', 'MAP'))       # percent of a whole native cell, mm/yr
         cover = np.stack([np.asarray(ds[n]).reshape(-1) for n in DRIVER_PLANT_COVER])
     eligible = observations.native_land_fraction(water, np.all(np.isfinite(cover), axis=0))
     weights = observations.spatial_weights(lat, lon, np.unique(np.rad2deg(ex.lat)), np.unique(np.rad2deg(ex.lon)))
+    mean = lambda v, where: np.asarray(observations.aggregate_observations(v, weights, where, min_coverage=0.).value)
+    whole = np.ones(water.size)
+    storage = storage_places(mean(water + cover[DRIVER_PLANT_COVER.index('WET')], whole), mean(irrigated_share(cfg, lat, lon), whole),
+                             mean(rain, eligible), np.asarray(ex.gsd.f_glacier)[0], len(np.unique(ex.lat)))
     read = lambda month: observations.load_driver_month(
         cfg['driver_file'], month, weights, eligible, model_land_fraction=np.asarray(ex.gsd.f_land)[0],
-        groundwater_ok=np.ones(ex.n, bool), glacier_columns=glacier_mask(ex.gsd))[0]
-    return (read, np.nan_to_num(np.asarray(observations.aggregate_observations(cover, weights, eligible, min_coverage=0.).value)).T,
-            np.asarray(observations.uncontaminated_training_cells(weights, ex.held_towers)))
+        groundwater_ok=storage, glacier_columns=glacier_mask(ex.gsd),
+        fluorescence_slope=observations.fluorescence_slope(ex.fluorescence_slopes, cover))[0]
+    return read, np.asarray(observations.uncontaminated_training_cells(weights, ex.held_towers))
+
+
+def irrigated_share(cfg, lat, lon):
+    """Percent of every native cell that was irrigated in the last training year (land-use files that begin in the year 850)."""
+    import xarray as xr
+    with xr.open_dataset(cfg['land_use_states'], decode_times=False) as states, xr.open_dataset(cfg['land_use_management'], decode_times=False) as how:
+        cell = dict(lat=lat, lon=(lon + 180) % 360 - 180, method='nearest', tolerance=.01)
+        part = lambda v: np.nan_to_num(np.asarray(v.isel(time=cfg['held_out_from'] - 1 - 850).sel(**cell)))
+        return 100 * sum(part(states[crop]) * part(how['irrig_' + crop]) for crop in ('c3ann', 'c4ann', 'c3per', 'c4per', 'c3nfx')).reshape(-1)
+
+
+def storage_places(open_water, irrigated, rain, glacier, rows):
+    """Columns where the water that GRACE weighs is water that the model has, by facts that do not depend on the model.
+
+    The model keeps water in soil, snow, on leaves and in ponds.  It has no lakes, rivers, floodplains, glaciers or deep
+    aquifers, and nobody irrigates in it.  So a column needs little open water, wetland and irrigated land [%], no glacier in
+    or next to it, as GRACE sees some 300 km around, and less rain than MOST_RAIN [mm/yr]: where it is wetter, much of a
+    season's water waits in rivers, floodplains and aquifers (rivers and floodplains alone make a quarter of the changes
+    in the Amazon basin: Getirana et al. 2017, doi:10.1002/2017GL074684).
+    """
+    from scipy.ndimage import maximum_filter
+    ice = maximum_filter(np.asarray(glacier).reshape(rows, -1), size=3, mode=('nearest', 'wrap')).reshape(-1)
+    return (open_water <= MOST_OPEN_WATER) & (irrigated <= MOST_IRRIGATED) & (rain <= MOST_RAIN) & (ice <= MOST_ICE)
 
 
 def storage_targets(storage, trained):
-    """(year, 12, place) water storage [mm] as departures from the mean of each year, NaN where the model lacks what changed it.
+    """(year, 12, place) water storage [mm] as departures from the mean of each year.
 
-    The model has water in soil, snow, on leaves and in ponds.  Pumped aquifers, oil fields and melting glaciers are losses
-    from year to year: the linear trend of the ``trained`` years is removed, and a place with a trend above STORAGE_TREND
-    is not used at all.  @RULE@
+    Pumped aquifers, oil fields and shrinking lakes are losses from year to year that the model does not have: the linear
+    trend of the ``trained`` years is removed, and a place with a trend above STORAGE_TREND is not used at all.
     """
     flat = storage.reshape(-1, storage.shape[-1])
     t = np.arange(len(flat))[:, None] / 12.
@@ -330,21 +355,17 @@ def storage_targets(storage, trained):
 
 
 def load_observed(cfg, ex, years, places):
-    """{stream: (year, month or 1, place)}; the weather (year, 12, place, 3) and plant cover (place, type) of the
-    fluorescence relation; and whether a place's towers may be used, because no held-out one touches it.
+    """{stream: (year, month or 1, place)}, and whether a place's towers may be used, because no held-out one touches it.
 
     Biomass is the mean of the training years, NaN where one is missing.
     """
-    read, cover, towers_ok = driver_months(cfg, ex)
+    read, towers_ok = driver_months(cfg, ex)
     months = [read(f'{y}-{m:02d}') for y in years for m in range(1, 13)]
     field = lambda name: np.stack([np.asarray(r[name].value)[places] for r in months]).reshape(len(years), 12, -1)
     observed, trained = {name: field(name) for name in COMPARED}, np.asarray(years) < cfg['held_out_from']
     observed['biomass'] = np.tile(np.mean(observed['biomass'][trained, 6], axis=0), (len(years), 1, 1))
     observed['GRACE'] = storage_targets(observed['GRACE'], trained)
-    weather = np.stack([field(name) for name in observations.FLUORESCENCE_WEATHER], axis=-1)
-    known = observations.weather_in_range(ex.relation, weather)
-    observed['LCSPP'] = np.where(known, observed['LCSPP'], np.nan)
-    return observed, np.where(known[..., None], weather, 0.), cover[places], towers_ok[places]
+    return observed, towers_ok[places]
 
 
 def start_from_biomass(start, biomass, woody):
@@ -395,8 +416,8 @@ class Experiment:
         self.woody = np.broadcast_to(np.asarray(self.model.carbon.woody, float), (self.n,))
         self.vegetated = self.land & (np.asarray(self.canopy.lut_isveg)[self.pft] > 0)
         self.area = np.where(self.land, np.asarray(self.gsd.cell_area) * np.asarray(self.gsd.f_land)[0], 0.)
-        self.relation, about = observations.load_relation(cfg['fluorescence_relation'])
-        self.held_towers = about['held_cells']
+        with np.load(cfg['fluorescence_slopes']) as learned:
+            self.fluorescence_slopes, self.held_towers = learned['slopes'], learned['held_cells']
         self.co2 = load_annual_co2(self.args.co2_file, range(cfg['first_year'], cfg['last_year'] + 1))
         self.times = np.arange(round(DAYS_PER_YEAR * SECONDS_PER_DAY / self.args.dt)) * self.args.dt
         days = np.cumsum(observations.DAYS_IN_MONTH) * SECONDS_PER_DAY
@@ -440,13 +461,13 @@ class Experiment:
             state = state._replace(TgC=state.T_soil[:, 0] - constants.T_freeze)
         return jax.tree.map(np.asarray, select_places(((state, meta['carbon_state']), meta.get('soil_frozen_fraction')), places, self.n))
 
-    def batch(self, forcings, weather, cover, places, frozen_fraction):
+    def batch(self, forcings, places, frozen_fraction):
         """Lay the years side by side: place-years = [year 1 places, year 2 places, ...]."""
         index = np.tile(places, len(forcings))
         return Batch(jax.tree.map(lambda *a: np.concatenate(a, axis=1), *forcings),
                      None if frozen_fraction is None else jnp.tile(frozen_fraction, (len(forcings),) + (1,) * (frozen_fraction.ndim - 1)),
                      slice_canopy_updater(self.canopy, index), select_places(self.model, index, self.n), self.lat[index],
-                     self.args.dt, self.relation, jnp.concatenate(weather, axis=1), jnp.tile(cover, (len(forcings), 1)), jnp.asarray(self.month), jnp.asarray(np.bincount(self.month, minlength=12)),
+                     self.args.dt, jnp.asarray(self.month), jnp.asarray(np.bincount(self.month, minlength=12)),
                      self.cfg['remat_chunk_steps'], self.cfg['kept_blocks'])
 
 
@@ -475,7 +496,7 @@ def require_same_plants(fitted, ex):
 def identity(cfg):
     """Hash of configuration, code and inputs: contents, but size and time stamp for the forcing files."""
     lmip = load_config(cfg['lmip_config'])
-    files = [cfg['lmip_config'], cfg['driver_file'], cfg['fluorescence_relation'], lmip.surfdata['path'], lmip.forcing['co2_file'], __file__,
+    files = [cfg['lmip_config'], cfg['driver_file'], cfg['land_use_states'], cfg['land_use_management'], cfg['fluorescence_slopes'], lmip.surfdata['path'], lmip.forcing['co2_file'], __file__,
              build_land_model.__code__.co_filename,
              *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in range(cfg['first_year'], cfg['held_out_from'])),
              *sorted(Path('packages').rglob('*.py')), *sorted(Path('src').rglob('*.py'))]
@@ -529,7 +550,7 @@ def train(cfg, out, stop_at=np.inf):
     years = range(cfg['first_year'], cfg['held_out_from'])
     places = training_places(cfg, ex)
     n, series = len(places), cfg['series']
-    observed, weather, cover, towers_ok = load_observed(cfg, ex, years, places)
+    observed, towers_ok = load_observed(cfg, ex, years, places)
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
     weight = {name: w * stream_weight(name, observed[name], ex.area[places], series) for name, w in cfg['streams'].items()}
 
@@ -559,7 +580,7 @@ def train(cfg, out, stop_at=np.inf):
         is_first = np.repeat(np.asarray(ys) == 0, n)
         values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, predictors), is_first, series), network)
         (_, (each, _, shares, end)), g = misfit_gradient(
-            values, ex.batch([forcing[y] for y in ys], [weather[y] for y in ys], cover, places, frozen_fraction),
+            values, ex.batch([forcing[y] for y in ys], places, frozen_fraction),
             jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys)),
             *({name: np.concatenate([a[y] for y in ys], axis=-1) for name, a in d.items()} for d in (observed, weight)))
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
@@ -623,7 +644,7 @@ def evaluate(cfg, out, stop_at=np.inf):
     pair = lambda default, new: jnp.concatenate((jnp.full(n, default), jnp.asarray(new)))
     values = dict(parameters={k: pair(getattr(CarbonConfig(), k), fitted[k]) for k in PARAMETERS},
                   initial={k: pair(0., fitted[f'initial_{k}']) for k in INITIAL_POOLS})
-    observed, weather, cover, towers_ok = load_observed(cfg, ex, years, places)
+    observed, towers_ok = load_observed(cfg, ex, years, places)
     start, frozen_fraction = ex.january(years[0], places)
     start = start_from_biomass(start, observed['biomass'][0, 0], ex.woody[places])
     start = jax.tree.map(lambda a: np.concatenate((a, a)), start)
@@ -642,7 +663,7 @@ def evaluate(cfg, out, stop_at=np.inf):
             print(f'stopping before {years[k]}: not enough time left', flush=True)
             return
         now = values if k == 0 else {**values, 'initial': {p: jnp.zeros(2 * n) for p in INITIAL_POOLS}}
-        monthly, share, start = run_year(now, ex.batch([ex.forcing(years[k], places)] * 2, [weather[k]] * 2, cover, places, frozen_fraction), start)
+        monthly, share, start = run_year(now, ex.batch([ex.forcing(years[k], places)] * 2, places, frozen_fraction), start)
         start = jax.tree.map(np.asarray, start)
         for whole, part in ((result, monthly), (shares, share)):
             for name, v in part.items():
@@ -668,7 +689,7 @@ def evaluate(cfg, out, stop_at=np.inf):
     print(json.dumps(scores, indent=1), flush=True)
 
 
-KEYS = {'lmip_config', 'restart_dir', 'driver_file', 'fluorescence_relation', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
+KEYS = {'lmip_config', 'restart_dir', 'driver_file', 'land_use_states', 'land_use_management', 'fluorescence_slopes', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
         'series', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
 
 
