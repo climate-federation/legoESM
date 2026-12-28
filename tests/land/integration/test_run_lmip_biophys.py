@@ -866,8 +866,8 @@ def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
     from legoesm.land.lmip_config import validate_config
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
-    share = np.zeros((12, 8, 16)); share[0, :, ::2] = np.linspace(.05, .9, 8)[:, None]          # January, every other column
-    _write_burned_area(tmp_path / "ba.nc", 8, {1901: share})
+    share = np.zeros((12, 4, 8)); share[0, :, ::2] = np.linspace(.05, .9, 4)[:, None]           # January, every other column
+    _write_burned_area(tmp_path / "ba.nc", 4, {1901: share})
     names, tapes = ["c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het", "c_fire", "NBP", "C_wood", "wood_fire", "wood_deficit_draw"], {}
     for name in ("quiet", "fire"):
         extra = [] if name == "quiet" else [f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "forcing.burned_area_year=1901"]
