@@ -1034,13 +1034,15 @@ def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
     assert "1 land cells kept their state for 1 cell-steps" in capsys.readouterr().out
 
 
-def _write_weather(folder, years):
-    """Random weather of a mild climate on a 30-degree grid, other numbers every year."""
+def _write_weather(folder, years, snowstorm=False):
+    """Random weather of a mild climate, or of snowstorms with thaws, on a 30-degree grid, other numbers every year."""
     from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
     rng = np.random.default_rng(3)
     lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
     limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
               "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
+    if snowstorm:
+        limits |= {"tmp": (264.0, 277.0), "spfh": (5e-4, 1.5e-3), "pre": (10.0, 30.0), "dlwrf": (240.0, 320.0)}
     for year in years:
         _write_v4(folder, year, lat=lat, lon=lon,
                   value={k: rng.uniform(*v, (_NT, lat.size, lon.size)) for k, v in limits.items()})
@@ -1083,7 +1085,7 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
     import json
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
-    _write_weather(tmp_path / "weather", (1902, 1903))
+    _write_weather(tmp_path / "weather", (1902, 1903), snowstorm=snow == "layered")
 
     def run(name, years, start_doy, hours, restart_from=""):
         folder = tmp_path / name; folder.mkdir()
@@ -1106,6 +1108,11 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
     fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
     assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol", "product_C_decade"} <= set(fields)
     assert ({"snow_ice_layers", "snow_T_layers"} <= set(fields)) == (snow == "layered")
+    if snow == "layered":                  # the file handed over a pack partly wet, with its own profile
+        pack = {k: np.load(first)[f"snow_{k}_layers"] for k in ("ice", "liq", "T", "rho")}
+        assert pack["ice"].sum(axis=1).max() > 10.0 and pack["liq"].max() > 0.1
+        deep = pack["ice"].sum(axis=1) > 10.0
+        assert np.ptp(pack["T"][deep], axis=1).max() > 1.0 and np.ptp(pack["rho"][deep], axis=1).max() > 1.0
     assert (int(np.load(first)["cover_year"]), int(second["cover_year"]), int(whole["cover_year"])) == (1902, 1903, 1903) and whole["product_C_decade"].min() > 0
     assert not np.array_equal(whole["T_soil"], np.load(first)["T_soil"])
     for k in fields:

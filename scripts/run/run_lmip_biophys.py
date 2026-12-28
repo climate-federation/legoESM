@@ -964,6 +964,7 @@ def run(args) -> int:
                     + ("" if args.recycled_weather is None else f" (weather of {weather_years[0]}-{weather_years[-1]})")
                     + (f" CO2 {float(_co2_fixed)} ppm" if _co2_fixed is not None else ""))
     _ft = bool(getattr(getattr(config, "thermal", None), "enable_freeze_thaw", False))
+    _snow = "layered" if getattr(config, "snow_scheme", "") == "layered" else "single"
     # --- LULCC option: validate the declared land-cover dataset against the loaded
     # surfdata (fail fast on a declared-reconstruction / static-surfdata mismatch),
     # and validate the E_LUC bookkeeping config UP FRONT so a bad knob fails before
@@ -980,7 +981,7 @@ def run(args) -> int:
             LandUseChangeConfig(**{k: v for k, v in _luc_block.items() if k in _fields}))
     print(f"grid={args.grid_type} | {ncol} columns | surface={args.surface_scheme} | "
           f"carbon={config.carbon.scheme} | freeze_thaw={'on' if _ft else 'off'} | "
-          f"snow={getattr(config, 'snow_scheme', 'bulk')} | "
+          f"snow={_snow} | "
           f"cover={_lulcc_status}{'' if args.cover_year is None else f', held at {args.cover_year}'} | "
           f"land-use change={_luc_scheme} | "
           f"dt={dt:.0f}s | n_steps={args.n_steps} | forcing={forcing_desc}")
@@ -1537,7 +1538,7 @@ def run(args) -> int:
                 # Sourced from the CONSTRUCTED config (not args) so provenance
                 # reflects the physics actually run.
                 "enable_freeze_thaw": bool(config.thermal.enable_freeze_thaw),
-                "snow_scheme": getattr(config, "snow_scheme", "bulk"),
+                "snow_scheme": _snow,
                 "soil_ice_impedance_exponent": float(
                     config.richards.ice_impedance_exponent),
                 "year": year_start, "year_end": year_end, "dt": dt,

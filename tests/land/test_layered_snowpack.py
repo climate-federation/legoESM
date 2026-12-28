@@ -836,6 +836,25 @@ def test_land_restart_round_trips_snow_layers(tmp_path):
         np.testing.assert_allclose(getattr(merged, k), getattr(st, k))
 
 
+def test_a_land_restart_changes_the_snow_scheme_one_way_only():
+    """A state without layers starts them from its own snow, as cold as its own soil and at most at
+    freezing, not from the template's.  The other way the layers' heat and liquid water would be
+    lost: refused."""
+    from legoesm.land.restart import merge_land_restart_into_template
+    cfg = _cfg()
+    bulk = init_multilayer_land_state(3, _cfg("bulk"), T_init=265.0)
+    bulk = bulk._replace(snow_depth=jnp.array([4.0, 30.0, 7.0]),
+                         T_soil=bulk.T_soil.at[2].set(276.0))
+    template = init_multilayer_land_state(3, cfg, T_init=280.0)
+    merged = merge_land_restart_into_template(bulk, template, cfg)
+    np.testing.assert_allclose(jnp.sum(merged.snow_ice_layers + merged.snow_liq_layers, -1),
+                               [4.0, 30.0, 7.0], rtol=1e-14)
+    np.testing.assert_array_equal(merged.snow_T_layers[:, 0], [265.0, 265.0, constants.T_freeze])
+    np.testing.assert_array_equal(merged.snow_depth, bulk.snow_depth)
+    with pytest.raises(ValueError, match="layers of snow"):
+        merge_land_restart_into_template(merged, bulk)
+
+
 @pytest.mark.parametrize("drop", ["snow_ice_layers", "snow_rho_layers"])
 def test_partial_snow_layer_restart_is_refused(tmp_path, drop):
     """A restart (file or in-memory state) carrying only some of the four pack

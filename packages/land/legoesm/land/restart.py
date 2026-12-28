@@ -564,6 +564,10 @@ def merge_land_restart_into_template(loaded, template, config=None):
     _require_whole_snow_layer_set(
         [f for f in _SNOW_LAYER_FIELDS if getattr(loaded, f, None) is not None],
         "land restart state")
+    if getattr(loaded, "snow_T_layers", None) is not None and template.snow_T_layers is None:
+        raise ValueError(
+            "land restart carries layers of snow but this run has one store of snow; "
+            "refusing to discard their heat and their liquid water.")
     if getattr(loaded, "TgC", None) is not None:
         fields["TgC"] = loaded.TgC
     for name in _MULTILAYER_OPTIONAL_ARRAY_FIELDS:
