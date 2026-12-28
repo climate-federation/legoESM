@@ -101,10 +101,11 @@ disappear (measured: 2 to 0), with no change to model code.
   conserved tracer mass about 50 times worse than on the CPU (project
   measurement, 2026-12-09): conservation must be re-measured on any new
   backend.
-* float16 is tested nowhere in the project and cannot hold the state: its
-  largest value is 65,504, so surface pressure in pascals overflows, and it
-  resolves 300 K only to 0.25 K. Only network weights and matrix products
-  (with float32 sums) are candidates.
+* float16 holds no model state anywhere in the project (tests use it only for
+  single operators, such as flux divergence and the tridiagonal solve), and it
+  cannot: its largest value is 65,504, so surface pressure in pascals
+  overflows, and it resolves 300 K only to 0.25 K. Only network weights and
+  matrix products (with float32 sums) are candidates.
 
 ## What removes each blocker, by effort
 
@@ -117,11 +118,14 @@ disappear (measured: 2 to 0), with no change to model code.
    instead of a host round trip. No code.
 3. **Complex numbers** (SFNO, spectral dycore). Write the spherical-harmonic
    transform in real arithmetic: the Fourier and Legendre steps as real
-   matrix products. For the SFNO that is one transform and an equivalence
-   test; the FFTs, gathers, scatters and pads its lowered program contains
-   all sit in that transform, so the same change also clears most of what the
-   Neural Engine refuses. For the spectral dycore it is every spectral lane
-   plus a grid that builds without x64: the largest effort.
+   matrix products. For the SFNO that is the transform plus its spectral
+   convolution, whose weights are complex float64 today and which refuses
+   x64 off (`ml/spectral_conv.py`): real and imaginary float32 parts instead,
+   and an equivalence test against today's network. The FFTs, gathers,
+   scatters and pads in its lowered program sit in the transform, so the same
+   change also clears most of what the Neural Engine refuses. For the
+   spectral dycore it is every spectral lane plus a grid that builds without
+   x64: the largest effort.
 4. **Several devices.** MetalHLO has no `collective_permute`; the halo
    exchange cannot run. Single device only; nothing to change on our side.
 5. **Neural Engine for dynamics or physics.** float16 state, no loops or
@@ -131,9 +135,10 @@ disappear (measured: 2 to 0), with no change to model code.
 
 Worth one small step, not a port. Start with the SFNO emulator: it is a
 neural network, it tolerates float32, and its step has no loops and few
-operations. It needs a real-arithmetic transform whose matrices are float32
-(today its grid needs x64, and 54 % of its operations stay float64 under the
-float32 policy); then it would have no blocker on the Apple GPU. A zero-code
+operations. It needs its transform and spectral convolution in real
+float32 arithmetic (today its grid and weights need x64, and 54 % of its
+operations stay float64 under the float32 policy); then it would have no
+blocker on the Apple GPU. A zero-code
 smoke test can come first: the float32 lat-lon shallow-water step through
 MetalHLO's GPU path, compared with the CPU. The production model is not a
 candidate: land and microphysics need float64, the spectral dycore needs
@@ -143,8 +148,8 @@ For the owner:
 
 * Running MetalHLO needs a Mac and JAX 0.12; this model is tested up to
   JAX 0.10.
-* Building the real-arithmetic transform for the SFNO, behind a switch whose
-  default keeps today's complex transform.
+* Building the real-arithmetic transform and spectral convolution for the
+  SFNO, behind a switch whose default keeps today's complex path.
 * Whether NPU runs may use `EQX_ON_ERROR=nan`, so that a failed runtime
   check yields NaN instead of stopping the run.
 

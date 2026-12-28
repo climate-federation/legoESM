@@ -6,8 +6,9 @@ A block is lowered for the CPU (``jax.jit(f).trace(...).lower(...)``, no compile
 no run).  The census counts operations by kind, the element types they touch
 (and those of function signatures), loops, dynamic dimensions, custom calls and
 the largest constant.  A loop counts as counted when it is JAX's scan /
-fori_loop form, ``i < N`` with ``i`` from the constant 0 and N a constant; N is
-reported as its trip count (step 1, as JAX emits).  Each ``--target`` lists
+fori_loop form, ``i < N`` with ``i`` from the constant 0, N a constant and the
+body adding the constant 1 to ``i`` (the shape MetalHLO's unroller checks); N
+is reported as its trip count.  Each ``--target`` lists
 its blockers; the exit status is 1 when any listed target cannot run the block.
 
 Targets, read from MetalHLO (github.com/pedronahum/MetalHLO, commit 4461f6a,
@@ -69,6 +70,7 @@ _TT = re.compile(r"tensor<((?:[0-9?]+x)*)(complex<f\d+>|[a-z]+\d*[A-Za-z0-9]*)>"
 _INT = re.compile(r"\s*(%[\w#.]+) = stablehlo\.constant dense<(-?\d+)> : tensor<[iu]\d+>")
 _LT = re.compile(r"stablehlo\.compare\s+LT,\s*(%[\w#.]+),\s*(%[\w#.]+)")
 _ITER = re.compile(r"(%[\w#.]+) = (%[\w#.]+)")   # stablehlo.while(%iterArg = %init, ...)
+_ADD = re.compile(r"stablehlo\.add\s+(%[\w#.]+),\s*(%[\w#.]+)")
 _BYTES = {"f64": 8, "i64": 8, "ui64": 8, "complex<f64>": 16, "complex<f32>": 8,
           "f32": 4, "i32": 4, "ui32": 4, "f16": 2, "bf16": 2, "i16": 2, "ui16": 2}
 
@@ -78,17 +80,26 @@ def census(text: str) -> dict:
     loops, dynamic dims, custom-call targets, largest constant."""
     ops, by_type, calls = collections.Counter(), collections.Counter(), collections.Counter()
     n_dyn, big, bounds, cond, ints, init, sig = 0, (0, ""), [], None, {}, {}, set()
+    body = []  # [indent, iv, N] of loop bodies whose `iv + 1` is not seen yet
     for line in text.splitlines():
         k = _INT.match(line)
         if k:
             ints[k.group(1)] = int(k.group(2))
+        a = _ADD.search(line)
+        for e in [e for e in body if a and e[1] in a.groups()]:
+            if ints.get(a.group(2) if a.group(1) == e[1] else a.group(1)) == 1:
+                bounds.append(e[2])   # iv from 0, iv < N, iv + 1: N trips, as MetalHLO
+                body.remove(e)        # checks before it unrolls
+        end = re.match(r"(\s*)\}\s*$", line)
+        body = [e for e in body if not (end and len(end.group(1)) == e[0])]
         if cond is not None:  # cond region of a pretty-printed while
             lt = _LT.search(line)
             if lt and ints.get(init.get(lt.group(1))) == 0 and lt.group(2) in ints:
-                cond = ints[lt.group(2)]
-            if re.match(r"\s*\} do \{", line):
-                if isinstance(cond, int):
-                    bounds.append(cond)
+                cond = (lt.group(1), ints[lt.group(2)])
+            do = re.match(r"(\s*)\} do \{", line)
+            if do:
+                if isinstance(cond, tuple):
+                    body.append([len(do.group(1)), *cond])
                 cond = None
         m = _OP.match(line)
         if not m:
@@ -107,7 +118,8 @@ def census(text: str) -> dict:
         if r:
             ops[r.group(1)] += 1
         by_type.update({t for _, t in types})
-        if op[10:] in _BITWISE and {"i64", "ui64"} & {t for _, t in types}:
+        if ({op[10:], r.group(1)[10:] if r else ""} & _BITWISE
+                and {"i64", "ui64"} & {t for _, t in types}):
             by_type["64-bit integer bitwise"] += 1
         n_dyn += any("?" in d for d, _ in types)
         if op == "stablehlo.custom_call":
@@ -338,9 +350,9 @@ def lower_block(name: str, precision: str = "fp32", grad: bool = False,
     import jax, jax.numpy as jnp
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
     prev, prev_x64 = get_policy(), jax.config.jax_enable_x64
-    jax.config.update("jax_enable_x64", (precision == "fp64" or name in _NEEDS_X64)
-                      if x64 is None else x64)
     set_policy(PrecisionPolicy.fp64() if precision == "fp64" else PrecisionPolicy.fp32())
+    jax.config.update("jax_enable_x64", (precision == "fp64" or name in _NEEDS_X64)
+                      if x64 is None else x64)   # after set_policy, which turns x64 on
     try:
         f, args = BLOCKS[name]()
         if grad:  # d(sum of squares of the outputs)/d(first argument)

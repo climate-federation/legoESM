@@ -115,6 +115,17 @@ LOOPS = """module @loops {
     } do {
       stablehlo.return %iterArg : tensor<i32>
     }
+    %9 = stablehlo.while(%iterArg = %c) : tensor<i32>
+     cond {
+      %c_4 = stablehlo.constant dense<12> : tensor<i32>
+      %10 = stablehlo.compare  LT, %iterArg, %c_4,  SIGNED : (tensor<i32>, tensor<i32>) -> tensor<i1>
+      stablehlo.return %10 : tensor<i1>
+    } do {
+      %c_5 = stablehlo.constant dense<2> : tensor<i32>
+      %11 = stablehlo.add %iterArg, %c_5 : tensor<i32>
+      stablehlo.return %11 : tensor<i32>
+    }
+    %12 = stablehlo.reduce(%c64v init: %c64) applies stablehlo.or across dimensions = [0] : (tensor<3xi64>, tensor<i64>) -> tensor<i64>
     %3 = "stablehlo.while"(%c) ({
     ^bb0(%a: tensor<i32>):
       stablehlo.return %f : tensor<i1>
@@ -138,15 +149,18 @@ LOOPS = """module @loops {
 
 def test_loops_case_if_reducer_and_signature():
     c = m.census(LOOPS)
-    assert c["loops"] == {"while": 3, "case": 1, "if": 1}
-    # counted: i from constant 0 while i < 12; not: init 1, and the generic form
-    assert (c["while_trip_counts"], c["while_not_counted"]) == ([12], 2)
-    assert c["ops"]["stablehlo.or"] == 1                     # the compact reduce body
-    assert m.notes(c, "metalhlo") == ["2 loop(s) not unrollable: whole program on MPSGraph",
+    assert c["loops"] == {"while": 4, "case": 1, "if": 1}
+    # counted: i = 0, 1, ... while i < 12; not: start 1, step 2, the generic form
+    assert (c["while_trip_counts"], c["while_not_counted"]) == ([12], 3)
+    assert c["ops"]["stablehlo.or"] == 2                     # the compact reduce bodies
+    assert c["ops_by_type"]["64-bit integer bitwise"] == 1   # the i64 `or` reduce
+    assert m.notes(c, "metalhlo") == ["3 loop(s) not unrollable: whole program on MPSGraph",
                                       "unrolls 12 loop trips"]
-    assert "element type complex<f32> (signature ops)" in m.blockers(c, "metalhlo")
+    metal = m.blockers(c, "metalhlo")
+    assert {"element type complex<f32> (signature ops)",
+            "element type 64-bit integer bitwise (1 ops)"} <= set(metal)
     ane = m.blockers(c, "ane")
-    assert {"op stablehlo.or x1", "while x3", "case x1", "if x1"} <= set(ane)
+    assert {"op stablehlo.or x2", "while x4", "case x1", "if x1"} <= set(ane)
 
 
 def _lowered(f, *args):
