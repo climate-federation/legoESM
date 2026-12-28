@@ -1,4 +1,5 @@
 """Burned area on the model grid: conserving from native cells, and refused where the run cannot use it."""
+from calendar import monthrange
 import importlib.util
 from pathlib import Path
 
@@ -60,25 +61,53 @@ def test_the_reader_gives_the_columns_of_the_run_or_refuses(tmp_path):
             load_burned_area(tmp_path / "bad.nc", [2001, 2002], lat, lon)
 
 
-def test_the_builder_writes_what_the_reader_takes(tmp_path):
-    """Two years on a 10 degree native grid, water in percent and missing over the ocean, onto the 22.5 degree grid of a run."""
+def test_the_builder_joins_observations_and_emissions(tmp_path):
+    """A world whose fires are known: 1700-2025 comes back as written, without deforestation and per area of land."""
     path = Path(__file__).resolve().parents[3] / "scripts/data/build_burned_area.py"
     spec = importlib.util.spec_from_file_location("build_burned_area", path)
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
+    # Native cells of 10 degrees; every source has its own order of latitudes and start of longitudes, as the real ones.
     rng = np.random.default_rng(5)
-    water = np.where(rng.random((18, 36)) < .4, np.nan, 60 * rng.random((18, 36)))
-    burned = np.where(np.isfinite(water), rng.random((24, 18, 36)) * (1 - np.nan_to_num(water) / 100) * .9, np.nan)
-    with netCDF4.Dataset(tmp_path / "native.nc", "w") as ds:
-        for name, n in (("time", 24), ("lat", 18), ("lon", 36)):
+    land = np.where(rng.random((18, 36)) < .4, 0., .4 + .6 * rng.random((18, 36)))                    # south to north, 5 ... 355
+    land[9, 4] = 1.
+    years = np.arange(1750, 2024)
+    fires = land * .3 * rng.random((len(years), 12, 18, 36))                                         # share of the whole cell, no deforestation
+    fuel = .2                                                                                         # kg CO2 per burned m2
+    cleared = np.broadcast_to(.25 * np.repeat(np.arange(9) % 2, 2)[:, None], (18, 36))                 # deforestation, share of all fires; one value per cell of the run
+    west = lambda x: np.roll(x, 18, -1)                                                                # -175 ... 175
+    (tmp_path / "BA").mkdir()
+    def dims(ds, **sizes):
+        for name, n in sizes.items():
             ds.createDimension(name, n)
-        ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT[::-1], LON
-        ds.createVariable("WATER", "f8", ("lat", "lon"))[:] = water
-        ds.createVariable("BURNED_AREA", "f8", ("time", "lat", "lon"))[:] = burned
-    builder.build(tmp_path / "native.nc", tmp_path / "out.nc", 8)
-    lat, lon = (np.rad2deg(np.asarray(a)) for a in builder.grid_latlon_rad(builder.make_grid("latlon", 8)))
-    table = load_burned_area(tmp_path / "out.nc", [2002], lat, lon)
-    land = np.where(np.isfinite(water), 1 - np.nan_to_num(water) / 100, 0.)
-    model_land = burned_share_of_land(land, np.ones_like(land), LAT[::-1], LON, lat.reshape(8, 16)[:, 0], lon[:16])
-    native = (np.nan_to_num(burned[12:]) * _area(LAT[::-1], 10.)[:, None]).sum((1, 2)) * 10 / 22.5
-    np.testing.assert_allclose((table[0].reshape(12, 8, 16) * model_land * _area(lat.reshape(8, 16)[:, 0], 22.5)[:, None]).sum((1, 2)), native, rtol=1e-6)
+    for y in range(2001, 2021):
+        for m in range(12):
+            with netCDF4.Dataset(tmp_path / f"BA/BA{y}{m + 1:02d}.nc", "w") as ds:
+                dims(ds, time=1, lat=18, lon=36)
+                ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT, LON - 180
+                km2 = west(fires[y - 1750, m] / (1 - cleared)) * builder.cell_area(LAT, 36)
+                ds.createVariable("Total", "f8", ("time", "lat", "lon"))[0] = km2
+                ds.createVariable("Defo", "f8", ("time", "lat", "lon"))[0] = km2 * west(cleared)
+    with netCDF4.Dataset(tmp_path / "driver.nc", "w") as ds:
+        dims(ds, time=276, lat=18, lon=36)
+        ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT[::-1], LON - 180
+        ds.createVariable("WATER", "f8", ("lat", "lon"))[:] = west(np.where(land > 0, 100 * (1 - land), np.nan))[::-1]
+        ds.createVariable("BURNED_AREA", "f8", ("time", "lat", "lon"))[:] = west((fires[251:] / (1 - cleared)).reshape(276, 18, 36))[:, ::-1]
+    days = np.array([[monthrange(y, m)[1] for m in range(1, 13)] for y in years])[..., None, None] * 86400.
+    for name, first, last in (("CO2", 1750, 1899), ("CO2", 1900, 2023), ("CO2percentageDEFO", 1750, 2023)):
+        x = np.full(fires.shape, 30.) if "DEFO" in name else fires * fuel / days / .7
+        if first == 1750 and name == "CO2":
+            x[50, 0, 9, 4] *= 1e3                                                                      # more than its land can burn
+        with netCDF4.Dataset(tmp_path / f"{name}_input4MIPs_x_gn_{first}01-{last}12.nc", "w") as ds:
+            dims(ds, time=12 * (last - first + 1), latitude=18, longitude=36)
+            ds.createVariable("latitude", "f8", ("latitude",))[:], ds.createVariable("longitude", "f8", ("longitude",))[:] = LAT[::-1], LON
+            ds.createVariable(name, "f8", ("time", "latitude", "longitude"))[:] = x[first - 1750:last - 1749].reshape(-1, 18, 36)[:, ::-1]
+
+    builder.build(tmp_path / "BA", tmp_path, tmp_path / "driver.nc", tmp_path / "out.nc", 9)
+    lat, lon = (np.rad2deg(np.asarray(a)) for a in builder.grid_latlon_rad(builder.make_grid("latlon", 9)))
+    got = load_burned_area(tmp_path / "out.nc", [1700, 1749, 1750, 1800, 1899, 1900, 2000, 2001, 2020, 2021, 2023, 2025], lat, lon)
+    for k, y in enumerate((1750, 1750, 1750, 1800, 1899, 1900, 2000, 2001, 2020, 2021, 2023, 2023)):
+        want = burned_share_of_land(fires[y - 1750], land, LAT, LON, lat.reshape(9, 18)[:, 0], lon[:18])
+        if y == 1800:
+            want[0, 4, 2] = builder.MOST
+        np.testing.assert_allclose(got[k], want.reshape(12, -1), rtol=2e-6, atol=1e-7, err_msg=str(y))

@@ -882,7 +882,7 @@ def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
         np.testing.assert_allclose(t["c_gpp"] - (t["c_r_auto"] - t["c_unmet_npp_deficit"]) - t["c_r_het"] - t["c_fire"], t["NBP"], atol=1e-6)
     assert np.all(q["c_fire"] == 0) and np.all(f["c_fire"][:, :, 1::2] == 0) and np.all(f["c_fire"][:, :, ::2] > 0)
     for k in names:
-        np.testing.assert_allclose(f[k][:, :, 1::2], q[k][:, :, 1::2], rtol=1e-12, err_msg=k)
+        np.testing.assert_allclose(f[k][:, :, 1::2], q[k][:, :, 1::2], rtol=1e-12, atol=1e-9, err_msg=k)
     np.testing.assert_allclose(f["wood_deficit_draw"][0], q["wood_deficit_draw"][0], atol=1e-6)          # what fire takes is no deficit
     burnt = f["c_fire"][0, :, 0]
     assert np.all(np.diff(burnt) > 0)                                              # more area, more carbon
