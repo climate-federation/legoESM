@@ -525,10 +525,12 @@ def ice_stress_force(
     of the ice on the coast or on open water, the sink of the ice's momentum.
 
     KNOWN LIMIT: velocity, mass and cover sit at the same point.  B- and C-grid
-    models average the cover to the velocity point; here a cell of 1 % cover beside
-    close pack ice takes its neighbour's pull divided by 0.01, and the default 120
-    iterations are too few there.  24 h from observed cover: up to 0.34 m/s in cells
-    below 5 % cover with mEVP, 0.13 m/s with 500 iterations or with EVP.
+    models average the cover to the velocity point; here a cell that has just passed
+    1 % cover beside close pack ice takes its neighbour's pull divided by 0.01, and
+    its first solve is far from converged.  24 h from observed cover, largest speed
+    of any cell: 0.5 m/s for single hours with EVP (120 and 960 subcycles), 1.0 m/s
+    with mEVP and 120 iterations, 0.6 m/s with 500, no jump with 2000.  Without such
+    cells, and with ``div(S)``, it is 0.17 m/s.
     """
     has_ice = concentration > _ICE_PRESENCE_THRESHOLD
     cover = jnp.where(has_ice, concentration, 0.0)
