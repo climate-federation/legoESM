@@ -463,12 +463,15 @@ def test_mpas_lane_starts_transports_and_restarts(tmp_path):
     for name in ("nwfa", "nifa"):
         assert state.tracers[name].units == "1/kg"
         np.testing.assert_array_equal(state.tracers[name].data, start[name])
-    # dry air, so no process touches the numbers, and a pattern to transport
-    wave = 1.0 + 0.5 * jnp.sin(driver.grid.lonCell)[:, None]
+    # dry air, so no process touches the numbers; a wind and a pattern to move
+    mesh = driver.grid
+    wave = 1.0 + 0.5 * jnp.sin(4.0 * mesh.lonCell)[:, None]
+    wind = 50.0 * (jnp.cos(mesh.latEdge) * jnp.cos(mesh.angleEdge))[:, None]
     fields = dict(state.tracers)
     fields.update(q_v=fields["q_v"].replace(data=0.1 * fields["q_v"].data),
                   **{k: fields[k].replace(data=wave * fields[k].data) for k in start})
-    driver.state = state._replace(tracers=fields)
+    driver.state = state._replace(
+        tracers=fields, u=state.u.replace(data=jnp.broadcast_to(wind, state.u.data.shape)))
     before = {k: _global_number(driver, k) for k in start}
     assert driver.run(segment_callback=lambda *_: None) == "COMPLETED"
     saved = sorted((tmp_path / "run").glob("checkpoint_day_*.npz"))[-1]

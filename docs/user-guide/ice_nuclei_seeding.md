@@ -1,0 +1,72 @@
+# Seeding a cloud with ice nuclei
+
+`microphysics: thompson_aerosol` is the aerosol-aware Thompson scheme of WRF
+v4.8.0 (`mp_physics=28`). Besides water it carries three numbers, all per kg of
+moist air: cloud droplets (`N_c`), water-friendly aerosols (`nwfa`, they form
+droplets) and ice-friendly aerosols (`nifa`, dust, they form ice). Clouds use
+them up and give them back; the model transports them. The scheme runs in the
+single column and on the hydrostatic MPAS lane; every other lane refuses it.
+
+## A seeding run
+
+In a deck for `scripts/run/run_amip.py --config`:
+
+```yaml
+grid_type: mpas
+microphysics: thompson_aerosol
+thompson_aerosol:
+  nifa_layer_source: 5000.0         # 1/(kg s), per kg of moist air
+  nifa_layer_p_top_pa: 82000.0      # the seeded layer, Pa
+  nifa_layer_p_bottom_pa: 90000.0
+```
+
+or `--thompson-aerosol '{"nifa_layer_source": 5000.0, ...}'` on the command line.
+The source is constant in time. It gives each column
+`rate * (p_bottom - p_top) / g` particles per m² and second, whatever the
+vertical grid: here 5000 × 8000 / 9.81 = 4.1e6 per m² and second, 1.5e10 per m²
+and hour. `nifa_surface_source` [1/(kg s)] enters the lowest layer instead and
+gives `rate * dp / g` with that layer's `dp`.
+
+| option | default | meaning |
+|---|---|---|
+| `nwfa_init_scale`, `nifa_init_scale` | 1 | start value, times WRF's default profile |
+| `nwfa_surface_source` [1/(kg s)] | WRF's emission | source in the lowest layer |
+| `nifa_surface_source` [1/(kg s)] | 0 | source in the lowest layer |
+| `nifa_layer_source` [1/(kg s)] | 0 | source between the two pressures |
+| `aer_init_opt` | 0 | WRF's switch: 0 or 1 bound the aerosols on both sides, 2 only keeps them positive |
+
+`SingleColumnModel.create(..., number_profiles={"nifa": ..., "nwfa": ..., "N_c": ...})`
+starts from your own profiles [1/kg]. WRF's monthly aerosol climatology
+(`QNWFA_QNIFA_SIGMA_MONTHLY.dat`, about 60 MB) is a possible input; legoESM does
+not read it yet.
+
+## The gradient with respect to the seeding
+
+The strengths can be traced values. With the column of
+`scripts/plot/plot_thompson_aerosol_column.py`:
+
+```python
+from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
+from legoesm.core.param_overrides import apply_param_overrides
+from scripts.plot.plot_thompson_aerosol_column import SEEDING, run, supercooled_column
+
+def liquid_water_path(rate):
+    config = apply_param_overrides(ThompsonAerosolConfig(**SEEDING), {"nifa_layer_source": rate})
+    paths, _ = run(supercooled_column(config), nsteps=20)
+    return paths["liquid"][-1]
+
+jax.grad(liquid_water_path)(5000.0)    # kg/m2 per 1/(kg s)
+```
+
+## What to know
+
+- WRF's ice nucleation counts at least 0.5 dust particles per cm³. In cleaner
+  air neither the number nor its gradient has any effect until the seeding
+  passes that value.
+- With `aer_init_opt` 0 or 1 the scheme keeps `nifa` ≥ 5e3 and `nwfa` ≥ 1.11e7
+  per kg, as WRF does: where clouds remove more, it creates particles.
+- Droplets form with the model's resolved vertical velocity (at least 0.01 m/s),
+  so a coarse mesh forms few of them.
+- A restart needs a checkpoint written with this scheme.
+- Not included: black carbon, the hail variant (`mp_physics=38`), and the effect
+  of `nwfa` and `nifa` on radiation.

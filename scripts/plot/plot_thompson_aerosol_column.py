@@ -98,7 +98,7 @@ def main(argv=None):
     # Okabe-Ito
     curves = [(f"{s:g} x WRF default nifa", ThompsonAerosolConfig(nifa_init_scale=s), c, "-")
               for s, c in ((1.0, "#56B4E9"), (10.0, "#0072B2"), (100.0, "#D55E00"))]
-    curves.append((f"1 x default + seeding {rate:g} /(kg s) in cloud = {total:.1e} /m$^2$ per hour",
+    curves.append((f"1 x default + seeding {rate:g} /(kg s) in cloud ({total:.1e} /m$^2$ per hour)",
                    ThompsonAerosolConfig(**SEEDING), "#E69F00", "--"))
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), sharex=True)
     for label, config, colour, style in curves:
@@ -110,10 +110,10 @@ def main(argv=None):
     for ax, name in zip(axes, ("Liquid", "Ice")):
         ax.set(xlabel="time [h]", ylabel=f"{name} water path [g m$^{{-2}}$]", ylim=(0, None))
         ax.grid(alpha=0.3)
-    axes[0].legend(fontsize=8)
+    fig.legend(*axes[0].get_legend_handles_labels(), fontsize=8, ncol=4, loc="lower center")
     fig.suptitle("Aerosol-aware Thompson (WRF mp_physics=28), single column, synthetic "
                  f"supercooled cloud, {NLEV} levels, dt = {DT:g} s")
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
     fig.savefig(args.out, dpi=150)
 
 
