@@ -175,8 +175,10 @@ def cubed_sphere_ice_stencil(grid):
     missing where only three cells meet is spread along the edges, about 1/(4 n)
     per cell. ``loss_area`` is the cell area except there (3/4 at a cube corner).
 
-    The budgets hold on the symmetric cubes (equiangular and ed), not on one
-    stretched by a Schmidt transform, whose panel edges are not mirror planes.
+    Land and open water take part with zero wind and stress; the force computed
+    there is the reaction of the coast and the ice edge. The walls of a one-face
+    panel carry no stress. The budgets hold on the symmetric cubes (equiangular
+    and ed), not on a Schmidt-stretched one, whose panel edges are not mirror planes.
     """
     mpi = get_halo_backend() == "mpi"
     if mpi and get_mpi_topology().tiling != (1, 1):
@@ -268,7 +270,7 @@ def cubed_sphere_ice_stencil(grid):
                       0.5 * (wind_1 * slope_2 + wind_2 * slope_1)), axis=-2)
     weight = (share * area)[..., 0]
     if walled:                                         # the halo repeats the wall cells
-        pull = jnp.where((on_x | on_y)[..., None, None, None], 0.0, pull)
+        pull = jnp.where((on_x | on_y)[..., None, None], 0.0, pull)
         weight = jnp.where((on_x | on_y)[..., 0], 0.0, weight)
 
     # Collect the four corners of each cell.

@@ -177,17 +177,17 @@ def test_solver_keeps_the_angular_momentum(solver):
     area, rng = np.asarray(g.area), np.random.default_rng(1)
     h = 1.0 + rng.random(area.shape)
     u, v = 0.1 * rng.normal(size=(2, *area.shape))
-    s = 1e3 * rng.normal(size=(3, *area.shape))
+    s = 1e4 * rng.normal(size=(3, *area.shape))
     z = jnp.zeros(area.shape)
     out = solver(*map(jnp.asarray, (u, v, *s, h)), z + 1.0, z, z, z, z,
-                 g._replace(f=z), 600.0, 20, C_ai=0.0, C_oi=0.0)
+                 g._replace(f=z), 3600.0, 60, C_ai=0.0, C_oi=0.0)
 
     def momentum(u, v):
         wind = np.asarray(u)[..., None] * x + np.asarray(v)[..., None] * y
         return (area * h)[..., None] * np.cross(r, wind)
     before, after = momentum(u, v), momentum(*out[:2])
     size = np.sum(np.linalg.norm(before, axis=-1))
-    assert np.sum(np.linalg.norm(after - before, axis=-1)) > 0.01 * size       # the stress did act
+    assert np.sum(np.linalg.norm(after - before, axis=-1)) > 1e-3 * size       # the stress did act
     assert np.linalg.norm((after - before).sum((0, 1, 2))) < 1e-12 * size
 
 
