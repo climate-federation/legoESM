@@ -43,7 +43,7 @@ import numpy as np
 from legoesm.core.nonlinear import make_implicit_newton_solver
 from legoesm.core.smooth import max_rel, min_rel
 from legoesm.land.canopy.config import (
-    RH_CAP_WIDTH_MAX, VALID_LE_MODULES, ZETA_CAP_WIDTH_MAX, CanopyConfig)
+    LEAF_SURFACE_STOMATA, RH_CAP_WIDTH_MAX, VALID_LE_MODULES, ZETA_CAP_WIDTH_MAX, CanopyConfig)
 from legoesm.land.canopy.energy_balance import (
     canopy_air_update,
     canopy_met_variables,
@@ -69,6 +69,7 @@ from legoesm.thermo import saturation_vapor_pressure_aerk
 # tanh blend Tf_Sun -> Tf_Sh as the sunlit fraction shrinks; centred at
 # fSun = 0.08 with transition half-width 0.03 (differentiable replacement for
 # the old hard ``where(fSun < 0.05, ...)`` kink).
+_VPD_FLOOR_PA = 50.0         # [Pa] smallest vapour deficit of CLM5's Medlyn stomata
 _ANCHOR_FSUN_CENTER = 0.08   # [-] tanh centre in sunlit fraction
 _ANCHOR_FSUN_WIDTH  = 0.03   # [-] tanh transition half-width
 
@@ -228,6 +229,9 @@ class CanopyForcingBundle(NamedTuple):
     # (CanopyConfig.stems_in_canopy; ``Rb`` is then that of leaves and stems);
     # None = the canopy is all leaves.
     leaf_share: jax.Array | None = None
+    # Weight [-] of the bare-ground transfer coefficient under the canopy; None = the
+    # clumping formula of ``compute_below_canopy_resistance``.
+    ground_bare_weight: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -242,15 +246,22 @@ def condensate_latent_heat(b: CanopyForcingBundle) -> jax.Array:
 
 
 def _stomatal_humidity(stomatal_model, e_c, RH_c, Tf, rh_cap_width):
-    """Relative humidity handed to the stomata: the canopy air's, or, for CLM's form,
-    the canopy air's vapour pressure over saturation at the leaf's temperature."""
-    if stomatal_model != "ball_berry_clm":
+    """Relative humidity handed to the stomata: the canopy air's, or, for CLM's forms,
+    the canopy air's vapour pressure over saturation at the leaf's temperature
+    (Ball-Berry) or the deficit against it [Pa] (Medlyn; CLM5's floor of 50 Pa, smooth
+    over ``rh_cap_width`` of that saturation: at most 16 Pa too high at 20 degC, at the
+    floor itself, 0.1 Pa from a deficit of 170 Pa on)."""
+    if stomatal_model not in LEAF_SURFACE_STOMATA:
         return RH_c
-    return capped_relative_humidity(e_c, saturation_vapor_pressure_aerk(Tf), rh_cap_width)
+    es = saturation_vapor_pressure_aerk(Tf)
+    if stomatal_model == "medlyn_clm":
+        width = rh_cap_width * es
+        return _VPD_FLOOR_PA + width * jax.nn.softplus((es - e_c - _VPD_FLOOR_PA) / width)
+    return capped_relative_humidity(e_c, es, rh_cap_width)
 
 
 def _co2_row_factor(Ci, Ci_new, Ca):
-    """Factor of the leaf-CO2 rows for ``"ball_berry_clm"``.  A trial uptake can ask
+    """Factor of the leaf-CO2 rows for CLM's stomata.  A trial uptake can ask
     for more CO2 than the air holds and send ``Ci_new = Ca - drop`` far below zero;
     times ``Ci / (Ci + drop)`` the row stays within ``Ca``.  The factor is positive,
     so every root is that of the row itself."""
@@ -335,7 +346,8 @@ def _canopy_residual(
 
     # ---- Boundary and below-canopy resistances ----
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
-    rah_below, raw_below = compute_below_canopy_resistance(uav, b.CI, b.LAI)
+    rah_below, raw_below = compute_below_canopy_resistance(
+        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight)
     # Soil evaporation (vapour) path adds the soil-surface resistance in SERIES
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
@@ -457,7 +469,7 @@ def _canopy_residual(
     res_Ci_Sun = (anchor_weight * (Ci_Sun - Ci_Sh)
                   + (1.0 - anchor_weight) * (Ci_Sun - Ci_Sun_new))
     res_Ci_Sh = Ci_Sh - Ci_Sh_new
-    if stomatal_model == "ball_berry_clm":
+    if stomatal_model in LEAF_SURFACE_STOMATA:
         res_Ci_Sun = res_Ci_Sun * _co2_row_factor(Ci_Sun, Ci_Sun_new, b.Ca)
         res_Ci_Sh = res_Ci_Sh * _co2_row_factor(Ci_Sh, Ci_Sh_new, b.Ca)
 
@@ -531,7 +543,8 @@ def canopy_forward(
         return_flux_obu=True)
 
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
-    rah_below, raw_below = compute_below_canopy_resistance(uav, b.CI, b.LAI)
+    rah_below, raw_below = compute_below_canopy_resistance(
+        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight)
     # Soil evaporation (vapour) path adds the soil-surface resistance in SERIES
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side

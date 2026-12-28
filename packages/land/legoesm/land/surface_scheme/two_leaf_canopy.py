@@ -262,6 +262,8 @@ def compute_two_leaf_canopy_fluxes(
     canopy_seed: jnp.ndarray | None = None,  # (ncol, 6) warm start; see below
     ground_emissivity: jnp.ndarray | None = None,  # (ncol,) overrides cc.epss
     ground_latent_heat: jnp.ndarray | None = None,  # (ncol,) [J/kg] soil LE charge
+    soil_surface_resistance: jnp.ndarray | None = None,  # (ncol,) [s/m]
+    ground_bare_weight: jnp.ndarray | None = None,       # (ncol,) [-]
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -303,6 +305,12 @@ def compute_two_leaf_canopy_fluxes(
                     ``surface_latent_heat(T, snow weight)``, #1875); ``None``
                     charges ``L_v(T_soil_top)`` like the leaves.  Returned as
                     ``SurfaceFluxOutput.L_soil``.
+    soil_surface_resistance : optional resistance of the soil to evaporation, in
+                    place of the one from ``soil_surface_relsat`` (Sellers 1992 +
+                    litter).
+    ground_bare_weight : optional weight of the bare-ground transfer coefficient
+                    between ground and canopy air
+                    (``stability.compute_below_canopy_resistance``).
 
     Returns
     -------
@@ -352,7 +360,9 @@ def compute_two_leaf_canopy_fluxes(
     # (matches the ``use_prognostic_lai`` getattr gate above; the multilayer
     # path always carries the real bool).  Still a static Python bool → the
     # ``if`` is a compile-time feature gate, not a traced select.
-    if soil_surface_relsat is not None and getattr(
+    if soil_surface_resistance is not None:
+        r_soil_surface = soil_surface_resistance
+    elif soil_surface_relsat is not None and getattr(
             land_config, "soil_evap_series_resistance", False):
         # Litter cover is driven by a persistent STRUCTURAL LAI (a deciduous forest
         # floor keeps its litter through the leaf-off season); fall back to the
@@ -427,7 +437,11 @@ def compute_two_leaf_canopy_fluxes(
         Vc3_leaf, Vc4_leaf = Vc3_leaf * photoperiod, Vc4_leaf * photoperiod
     Vc3_leaf_stressed = Vc3_leaf * fStress_vcmax
     Vc4_leaf_stressed = Vc4_leaf * fStress_vcmax
-    m_eff  = m_C3  * fStress_vcmax
+    # CLM5's Medlyn slope and intercept are traits of the plant: drought lowers the
+    # capacity only, and ``stress_b0`` is not read.
+    _own_traits = cc.stomatal_model == "medlyn_clm"
+    _m_stress = 1.0 if _own_traits else fStress_vcmax
+    m_eff  = m_C3  * _m_stress
     # The Ball-Berry INTERCEPT b0 is the cuticular / residual minimum conductance.
     # ``cc.stress_b0`` (static Python bool) controls whether soil-moisture stress
     # down-regulates it too: True = legacy (b0 also stressed); False keeps the
@@ -435,9 +449,9 @@ def compute_two_leaf_canopy_fluxes(
     # photosynthesis-linked SLOPE m is still stressed).  ``_b0_stress`` is the
     # traced factor (1) or the plain scalar 1.0 — a compile-time branch, not a
     # traced select.
-    _b0_stress = fStress_vcmax if cc.stress_b0 else 1.0
+    _b0_stress = fStress_vcmax if cc.stress_b0 and not _own_traits else 1.0
     b0_eff = b0_C3 * _b0_stress
-    m_mix  = (1.0 - fC4) * m_eff  + fC4 * m_C4  * fStress_vcmax
+    m_mix  = (1.0 - fC4) * m_eff  + fC4 * m_C4  * _m_stress
     b0_mix = (1.0 - fC4) * b0_eff + fC4 * b0_C4 * _b0_stress
 
     # ---- Aerodynamics ----
@@ -571,6 +585,8 @@ def compute_two_leaf_canopy_fluxes(
                              else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
             leaf_share=leaf_share,
+            ground_bare_weight=(None if ground_bare_weight is None
+                                else _bcast(ground_bare_weight)),
         )
 
     def _solve_one_col(x0, bun):

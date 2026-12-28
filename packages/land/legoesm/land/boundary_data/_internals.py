@@ -95,6 +95,32 @@ def pft_lookup_arrays(vcmax25_scale=None) -> dict[str, np.ndarray]:
             "hc": hc, "fc4": fc4, "is_veg": is_veg}
 
 
+# --- CLM5's plant types, in the order of ``CLM5_PFT_NAMES`` ---
+# Medlyn slope [kPa^0.5] and intercept [mol m-2 s-1]: clm5_params.c171117 (corn for C4 crops).
+_CLM5_MEDLYN_SLOPE = (0.0, 2.35, 2.35, 2.35, 4.12, 4.12, 4.45, 4.45, 4.45, 4.70, 4.70, 4.70,
+                      2.22, 5.25, 1.62, 5.79, 1.79)
+_CLM5_MEDLYN_INTERCEPT = 1.0e-4
+# Leaf capacity at 25 degC at the top of the canopy [umol m-2 s-1].  CLM5 predicts it (its nitrogen
+# scheme LUNA); these are the leaf-area-weighted means of a CESM 2.1 run for July 1979.
+_CLM5_VCMAX25 = (0.0, 45.9, 54.5, 63.2, 51.3, 44.2, 41.0, 48.7, 52.2, 47.4, 47.8, 69.6,
+                 50.2, 37.0, 15.4, 64.3, 16.0)
+
+
+def plant_lookup_arrays(plant_constants: str, vcmax25_scale=None) -> dict[str, np.ndarray]:
+    """:func:`pft_lookup_arrays` for ``CanopyConfig.plant_constants``.  ``"clm5"`` replaces the
+    leaf capacity (``vc3``, ``vc4``; 0 for a type's other pathway) and adds the stomatal
+    ``slope`` and ``intercept`` of every type.  ``vcmax25_scale`` multiplies either capacity."""
+    lut = pft_lookup_arrays(vcmax25_scale)
+    if plant_constants == "clm5":
+        v, c4 = np.asarray(_CLM5_VCMAX25), lut["fc4"]
+        v = v if vcmax25_scale is None else v * np.asarray(vcmax25_scale)
+        lut |= {"vc3": v * (1.0 - c4), "vc4": v * c4, "slope": np.asarray(_CLM5_MEDLYN_SLOPE),
+                "intercept": np.full(N_PFT_CLM5, _CLM5_MEDLYN_INTERCEPT)}
+    elif plant_constants != "calibrated":
+        raise ValueError(f"unknown plant_constants {plant_constants!r}")
+    return lut
+
+
 def annual_leaf_area(gsd):
     """``(ncol, npft)`` annual-mean leaf area index of every plant type (missing = 0)."""
     lai = jnp.asarray(gsd.lai_monthly)
