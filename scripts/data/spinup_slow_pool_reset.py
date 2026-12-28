@@ -92,7 +92,7 @@ def reset_slow_pools(pools, means, carbon_cfg, *, return_raw=False):
     ref.update({f: jnp.asarray(means[f]) for f in SLOW_POOLS})
     # Wood loses its litter, the respiration it pays (the NPP-deficit draw) and what
     # fire burns or kills: its turnover uses the total loss L.  Of the equilibrium
-    # input a_wood the active soil gets the humified part of the litter and the wood
+    # input a_wood the active soil gets the humified part of the litter and of the wood
     # that fire killed (som_active_fire), each by its share of L.  The shared solver
     # hands it cwd_eff * a_wood, so the difference goes into lit_to_som.
     flux = {f: np.asarray(means[f], dtype=np.float64) for f in FLUXES}

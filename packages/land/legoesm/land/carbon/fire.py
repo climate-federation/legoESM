@@ -5,8 +5,10 @@ The equations are those of DALEC993 (Fang et al. 2026, doi:10.1038/s41467-026-73
 a month, a pool ``C`` loses
 
     A * C * burnt                    to the atmosphere,
-    A * C * (1 - burnt) * killed     to dead matter: labile, leaf and root carbon to litter,
-                                     wood and litter to the active soil pool.
+    A * C * (1 - burnt) * killed     to dead matter: labile, leaf and root carbon to litter, litter
+                                     to the active soil pool, wood where wood that dies without
+                                     fire goes (``cwd_humification_eff`` of it to the active soil
+                                     pool, the rest respired at once; there is no dead-wood pool).
 
 ``burnt`` is the combustion completeness and ``killed`` the share of the remainder that dies
 (DALEC993: one minus its resilience).  The land model steps by the hour, so a step that covers the
@@ -24,6 +26,7 @@ Known differences from DALEC993, which steps by the month:
 
 * carbon that fire moves to litter or soil can burn there later in the same month;
 * of the three soil pools only the active one burns (DALEC993 has a single soil pool);
+* DALEC993 sends all dead wood to the soil, killed by fire or not (``wood_to_soil = 1``);
 * the values are CLM5's per plant type and GFED3's tree mortality, not DALEC993's fitted ones.
 
 Not modelled: organic soil that burns, some 70 % of what boreal fires emit in GFED3 (its Table 4).
@@ -122,11 +125,12 @@ def clm5_fire_params(pft_frac, dead_trees) -> FireParams:
         killed_lab=killed_lab, killed_fol=killed_fol, killed_root=killed_root, killed_wood=killed_wood, killed_lit=zero))
 
 
-def burn(state: CarbonState, burning: Burning, fire: FireParams):
-    """One step of fire: ``(state, burnt, wood_loss, som_active_gain)``, all fluxes in gC/m2 over the step.
+def burn(state: CarbonState, burning: Burning, fire: FireParams, wood_to_soil):
+    """One step of fire: ``(state, burnt, respired, wood_loss, som_active_gain)``, all fluxes in gC/m2 over the step.
 
-    ``burnt`` goes to the atmosphere; ``wood_loss`` (burnt and killed) and ``som_active_gain`` (net)
-    are the fire terms of the slow pools' own budgets.
+    ``burnt`` and ``respired`` go to the atmosphere.  The soil keeps the share ``wood_to_soil`` of the
+    wood that fire killed; the rest is ``respired``.  ``wood_loss`` (burnt and killed) and
+    ``som_active_gain`` (net) are the fire terms of the slow pools' own budgets.
     """
     def losses(pool, burnt, killed):
         to_air, to_dead = burnt, (1. - burnt) * killed
@@ -146,12 +150,13 @@ def burn(state: CarbonState, burning: Burning, fire: FireParams):
     air_wood, dead_wood = losses(state.C_wood, fire.burnt_wood, fire.killed_wood)
     air_lit, dead_lit = losses(state.C_lit, fire.burnt_lit, fire.killed_lit)
     air_som, _ = losses(state.C_som_active, fire.burnt_som_active, 0.)
+    kept = wood_to_soil * dead_wood
     new = state._replace(
         C_lab=state.C_lab - air_lab - dead_lab,
         C_fol=state.C_fol - air_fol - dead_fol,
         C_root=state.C_root - air_root - dead_root,
         C_wood=state.C_wood - air_wood - dead_wood,
         C_lit=state.C_lit - air_lit - dead_lit + dead_lab + dead_fol + dead_root,
-        C_som_active=state.C_som_active - air_som + dead_wood + dead_lit)
-    return (new, air_lab + air_fol + air_root + air_wood + air_lit + air_som,
-            air_wood + dead_wood, dead_wood + dead_lit - air_som)
+        C_som_active=state.C_som_active - air_som + kept + dead_lit)
+    return (new, air_lab + air_fol + air_root + air_wood + air_lit + air_som, dead_wood - kept,
+            air_wood + dead_wood, kept + dead_lit - air_som)
