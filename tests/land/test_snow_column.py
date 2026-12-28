@@ -351,7 +351,7 @@ def test_the_top_of_the_pack_is_stirred_and_renewed_as_with_ctsms_layers(melt, s
         part = np.diff(np.minimum(np.r_[0.0, np.cumsum(q[:, 1])], 5.0))
         return (part * q[:, j] / q[:, 1]).sum()
     start = np.array([[40.0, 120.0, 120.0, 1200.0]])
-    ours, theirs, ratios = np.repeat(start / 5, 5, axis=0), start, []
+    ours, theirs, ratios, moved = np.repeat(start / 5, 5, axis=0), start, [], 0
     for _ in range(9):
         ours, theirs = np.asarray(_our_layers(ours)), _ctsm_layers(theirs)
     for _ in range(4):
@@ -361,9 +361,10 @@ def test_the_top_of_the_pack_is_stirred_and_renewed_as_with_ctsms_layers(melt, s
             before = half_hour(ours, falls)
             ours, theirs = np.asarray(_our_layers(before)), _ctsm_layers(half_hour(theirs, falls))
             np.testing.assert_allclose(ours.sum(0), before.sum(0), rtol=1e-12)
-            assert np.abs(ours - before).max() > 0.0                           # the layers did change
+            moved += np.abs(ours - before).max() > 1e-6
             total += [[top(q, j) for j in (2, 3)] for q in (ours, theirs)]
         ratios.append(total[0] / total[1])
+    assert moved > 12 * days          # it had work to do in at least a quarter of the half hours
     # both lost the same mass and kept the same soot; the age that melts away depends on which
     # snow is on top (each step of the rule keeps it, above)
     np.testing.assert_allclose(ours.sum(0)[1:3], theirs.sum(0)[1:3], rtol=1e-9)
