@@ -18,15 +18,19 @@ cycling : Sequential analysis-forecast cycling
 from legoesm.da.control_vector import (
     ControlEntry,
     ControlVectorSpec,
+    ParamModel,
+    augment_state,
     build_control_spec,
     control_to_increment,
     control_to_state,
+    split_state,
     state_to_control,
 )
 from legoesm.da.background_error import (
     DiagonalB,
     DiffusionB,
     HybridB,
+    ParamResponseB,
 )
 from legoesm.da.observation import (
     Observation,
@@ -40,6 +44,8 @@ from legoesm.da.observation import (
 from legoesm.da.cost_function import (
     build_cost_fn,
     build_weak_constraint_cost_fn,
+    analysis_injection,
+    assert_params_active,
     model_error_injections,
     build_cost_and_grad_fn,
     build_vspace_cost_fn,
@@ -63,14 +69,18 @@ __all__ = [
     # control_vector
     "ControlEntry",
     "ControlVectorSpec",
+    "ParamModel",
+    "augment_state",
     "build_control_spec",
     "control_to_increment",
     "control_to_state",
+    "split_state",
     "state_to_control",
     # background_error
     "DiagonalB",
     "DiffusionB",
     "HybridB",
+    "ParamResponseB",
     # observation
     "Observation",
     "DiagonalR",
@@ -82,6 +92,8 @@ __all__ = [
     # cost_function
     "build_cost_fn",
     "build_weak_constraint_cost_fn",
+    "analysis_injection",
+    "assert_params_active",
     "model_error_injections",
     "build_cost_and_grad_fn",
     "build_vspace_cost_fn",

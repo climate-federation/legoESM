@@ -7,6 +7,9 @@ differentiable.
 
 from __future__ import annotations
 
+import copy
+from collections import namedtuple
+from functools import lru_cache
 from math import prod as _prod
 from typing import NamedTuple
 
@@ -14,6 +17,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
+from legoesm.core.param_overrides import apply_param_overrides
 
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
 # Crossover for the two numerically-stable softplus-inverse branches.  Below it
@@ -38,6 +42,7 @@ class ControlEntry(NamedTuple):
     size: int
     shape: tuple[int, ...]
     transform: str  # "identity", "log", "softplus"
+    seam: bool = False  # last column = first one, stored twice (see build_control_spec)
 
 
 class ControlVectorSpec(NamedTuple):
@@ -85,6 +90,9 @@ def build_control_spec(
     wet_masks : dict, optional
         Per-field mask (> 0.5 = ocean cell / open face), of the field's shape or of its leading
         (horizontal) axes.  See :class:`ControlVectorSpec`.
+
+    ``u`` of a lat-lon C-grid ocean state holds the periodic face twice, ``u[:, 0]`` and
+    ``u[:, -1]``; the first column is the control and is copied to the last one.
 
     Returns
     -------
@@ -134,6 +142,7 @@ def build_control_spec(
                 size=size,
                 shape=shape,
                 transform=tfm,
+                seam=name == "u" and hasattr(state, "u_mask"),
             ))
             offset += size
 
@@ -218,10 +227,11 @@ def state_to_control(state, spec: ControlVectorSpec) -> jax.Array:
     return jnp.concatenate(parts)
 
 
-def _keep_dry(arr, wet, template_val):
-    if wet is None:
-        return arr
-    return jnp.where(wet, arr, template_val.data if isinstance(template_val, Field) else template_val)
+def _place(arr, entry, wet, dry):
+    """``dry`` where the mask is dry; the seam column copied."""
+    if wet is not None:
+        arr = jnp.where(wet, arr, dry.data if isinstance(dry, Field) else dry)
+    return arr.at[:, -1].set(arr[:, 0]) if entry.seam else arr
 
 
 def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
@@ -256,14 +266,14 @@ def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
             # Reconstruct Field with metadata from template
             template_container = getattr(template_state, parent)
             template_val = template_container[child]
-            arr = _keep_dry(arr, wet, template_val)
+            arr = _place(arr, entry, wet, template_val)
             if isinstance(template_val, Field):
                 tracer_replacements[parent][child] = template_val.replace(data=arr)
             else:
                 tracer_replacements[parent][child] = arr
         else:
             template_val = getattr(template_state, name)
-            arr = _keep_dry(arr, wet, template_val)
+            arr = _place(arr, entry, wet, template_val)
             if isinstance(template_val, Field):
                 replacements[name] = template_val.replace(data=arr)
             else:
@@ -301,9 +311,7 @@ def control_to_increment(dx: jax.Array, spec: ControlVectorSpec, template_state)
 
     for entry, wet in zip(spec.entries, _entry_masks(spec)):
         raw = jax.lax.dynamic_slice(dx, (entry.offset,), (entry.size,))
-        arr = raw.reshape(entry.shape)
-        if wet is not None:
-            arr = jnp.where(wet, arr, jnp.zeros((), arr.dtype))
+        arr = _place(raw.reshape(entry.shape), entry, wet, jnp.zeros((), raw.dtype))
 
         name = entry.field_name
         if "." in name:
@@ -330,6 +338,59 @@ def control_to_increment(dx: jax.Array, spec: ControlVectorSpec, template_state)
         replacements[parent] = new_container
 
     return zero_state._replace(**replacements)
+
+
+# ---------------------------------------------------------------------------
+# Joint state + parameter control (state augmentation)
+# ---------------------------------------------------------------------------
+#
+# Uncertain model parameters become one more field of the state, ``params``, a dict of
+# arrays.  Everything that takes a state then estimates both: name ``"params"`` in
+# ``build_control_spec(..., fields=...)`` and give the prior of a parameter through its
+# transform (``{"params.K_v": "log"}`` keeps it positive) and its entry of B.
+
+@lru_cache(maxsize=None)
+def _augmented_type(state_type):
+    cls = namedtuple(f"{state_type.__name__}WithParams", (*state_type._fields, "params"))
+    cls.state_type = state_type
+    return cls
+
+
+def augment_state(state, params: dict):
+    """``state`` with the extra field ``params`` = {name: array}; every other field is unchanged."""
+    return _augmented_type(type(state))(*state, {k: jnp.asarray(v) for k, v in params.items()})
+
+
+def split_state(augmented):
+    """``(state, params)`` of an :func:`augment_state` result."""
+    return augmented.state_type(*augmented[:-1]), augmented.params
+
+
+class ParamModel:
+    """``model`` stepping an augmented state: the ``model.config`` fields named in ``params`` are
+    read from the state (traced, so differentiable), and the parameters persist, d(params)/dt = 0.
+
+    ``fields`` lists what may be estimated: config fields that the step reads from ``model.config``
+    every time and that nothing copied at construction (such a copy, e.g. gravity inside a mixing
+    scheme, would keep the old value unnoticed).  The default holds for the lat-lon / tripolar and
+    MPAS oceans: background vertical diffusivity and viscosity.  A configuration can still ignore a
+    listed field; :func:`legoesm.da.cost_function.assert_params_active` raises on that.
+
+    ponytail: top-level config fields only; add dotted paths when a nested closure parameter is estimated.
+    """
+
+    def __init__(self, model, fields: tuple[str, ...] = ("K_v", "A_v")):
+        self.model, self.fields = model, fields
+
+    def step(self, augmented, dt):
+        state, params = split_state(augmented)
+        if not set(params) <= set(self.fields):
+            raise ValueError(f"parameters {sorted(set(params) - set(self.fields))} are not among the "
+                             f"config fields this model may take from the state: {self.fields}")
+        # A new clone per trace: the models jit their step with ``self`` static.
+        model = copy.copy(self.model)
+        model.config = apply_param_overrides(self.model.config, params)
+        return augment_state(model.step(state, dt), params)
 
 
 # ---------------------------------------------------------------------------

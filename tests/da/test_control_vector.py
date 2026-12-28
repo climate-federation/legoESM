@@ -8,10 +8,13 @@ from legoesm.core.field import Field
 from legoesm.core.state import ShallowWaterState, HydrostaticState
 from legoesm.ocean.state import OceanState
 from legoesm.da.control_vector import (
+    ParamModel,
+    augment_state,
     build_control_spec,
     state_to_control,
     control_to_state,
     control_to_increment,
+    split_state,
 )
 
 
@@ -254,3 +257,51 @@ def test_wet_masks_keep_dry_values_and_gradients_clean(transform):
         build_control_spec(template, wet_masks={"T": jnp.ones(2)})
     with pytest.raises(ValueError, match="leading axes"):
         build_control_spec(template, wet_masks={"q": jnp.ones(3)})
+
+
+def test_parameters_join_the_state_control():
+    """State augmentation on a decay model x' = -k x: the parameter is stepped with the state, its log
+    transform keeps it positive, and dJ/d ln k is the analytic -x0 k T exp(-k T)."""
+    from collections import namedtuple
+
+    State, Config = namedtuple("State", ("x",)), namedtuple("Config", ("k",))
+
+    class Decay:
+        config = Config(k=5.0)
+
+        def step(self, state, dt):
+            return State(state.x * jnp.exp(-self.config.k * dt))
+
+    model, state = Decay(), State(jnp.array([2.0]))
+    aug = augment_state(state, {"k": 0.3})
+    spec = build_control_spec(aug, fields=("x", "params"), transforms={"params.k": "log"})
+    assert [e.field_name for e in spec.entries] == ["x", "params.k"]
+
+    def end(control):
+        s = control_to_state(control, spec, aug)
+        joint = ParamModel(model, fields=("k",))
+        return jax.lax.scan(lambda c, _: (joint.step(c, 0.5), None), s, None, length=4)[0]
+
+    control = state_to_control(aug, spec)
+    out, params = split_state(end(control))
+    assert type(out) is State and jnp.allclose(out.x, 2.0 * jnp.exp(-0.6)) and jnp.allclose(params["k"], 0.3)
+    g = jax.grad(lambda c: end(c).x[0])(control)
+    assert jnp.allclose(g, jnp.array([jnp.exp(-0.6), -2.0 * 0.6 * jnp.exp(-0.6)]), rtol=1e-5)
+    assert model.config.k == 5.0
+    with pytest.raises(ValueError, match="not among"):       # only named fields may come from the state
+        ParamModel(model).step(aug, 0.5)
+
+
+def test_the_periodic_u_column_is_one_control():
+    """A lat-lon C-grid state stores the periodic u face twice; the step overwrites the second copy."""
+    from collections import namedtuple
+
+    State = namedtuple("State", ("u", "u_mask"))
+    state = State(jnp.zeros((2, 4)), jnp.ones((2, 4)))
+    spec = build_control_spec(state, fields=("u",))
+    x = jnp.arange(8.0)
+    u = control_to_state(x, spec, state).u
+    assert u.tolist() == [[0.0, 1.0, 2.0, 0.0], [4.0, 5.0, 6.0, 4.0]]
+    assert (control_to_increment(x, spec, state).u == u).all()
+    g = jax.grad(lambda c: jnp.sum(control_to_state(c, spec, state).u))(x)
+    assert g.tolist() == [2.0, 1.0, 1.0, 0.0, 2.0, 1.0, 1.0, 0.0]

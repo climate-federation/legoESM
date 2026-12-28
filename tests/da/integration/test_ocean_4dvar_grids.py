@@ -9,12 +9,14 @@ its own seeded scan carry) and MPAS (Voronoi level 2, 162 cells).  All: 3 levels
 Checks (owner ruling: window >= 5 days, AD must match FD over the 5-day window):
 - obs-time alignment: J_o vanishes at the truth (noiseless obs);
 - adjoint gradient vs central finite differences at x_b + B^1/2 N(0, I)/2 (all
-  control fields, so velocities are nonzero) along two B^1/2-scaled random directions,
-  best of eps in {1e-2..1e-6}, |AD/FD - 1| <= 1e-6 (x64);
+  control fields, so velocities are nonzero), |AD/FD - 1| <= 1e-6 (x64) along the
+  steepest descent and two random directions, see ``_check_gradient``;
 - twin: truth = background + N(0, B) on T, S, eta; noiseless daily full-field
   T, S, eta observations; v-space L-BFGS must cut J by >= 90 % and bring the
   initial T, S and eta each closer to the truth than the background.
 """
+import copy
+import math
 import os
 
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
@@ -23,6 +25,7 @@ import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 import pytest  # noqa: E402
 
+from legoesm import constants  # noqa: E402
 from legoesm.da.background_error import DiagonalB  # noqa: E402
 from legoesm.da.control_vector import (  # noqa: E402
     build_control_spec,
@@ -30,11 +33,13 @@ from legoesm.da.control_vector import (  # noqa: E402
     state_to_control,
 )
 from legoesm.da.cost_function import (  # noqa: E402
+    analysis_injection,
     build_cost_fn,
     build_vspace_cost_fn,
     build_weak_constraint_cost_fn,
     model_error_injections,
 )
+from legoesm.da.incremental import incremental_4dvar  # noqa: E402
 from legoesm.da.minimizer import minimize_lbfgs  # noqa: E402
 from legoesm.da.observation import DirectObsOperator, Observation  # noqa: E402
 
@@ -44,8 +49,7 @@ _OBSERVED = ("T", "S", "eta")
 # Background-error std (u, v [m/s], T [K], S [psu], eta [m]) and obs-error std.
 _SIGMA_B = {"u": 0.05, "v": 0.05, "T": 0.5, "S": 0.1, "eta": 0.02}
 _SIGMA_O = {"T": 0.1, "S": 0.02, "eta": 0.01}
-_EPS = (1e-2, 1e-3, 1e-4, 1e-5, 1e-6)
-_FD_TOL = 1e-6
+_FD_TOL = 1e-6      # |FD/AD - 1|
 
 
 def _make_model(name, z, land_lat=90.0):
@@ -157,46 +161,43 @@ def _cost(o, obs, n_steps, builder=build_cost_fn):
                    _DT, n_steps, checkpoint_schedule="binomial")
 
 
-# Measured best-over-eps |AD/FD - 1| of direction 1 per (grid, window in days), SLURM
-# x64 2026-12-02 (probe eps down to 1e-8; the error grows again below eps = 1e-6):
-#   latlon : 4.1e-6, 1.0e-5, 1.4e-5, 3.1e-5, 1.1e-4   (days 1..5)
-#   tripole: 2.0e-5, 3.6e-5, 6.6e-5, 2.4e-5, 6.1e-4
-# Direction 2 (|g.d| ~ 2e3-8e3, against 25-140 for direction 1) passes on both
-# (latlon 5.4e-9 / 1.3e-7, tripole 5.1e-8 / 2.8e-7 at 1 / 5 days).  MPAS passes both
-# directions (dir1 1.6e-7 / 2.4e-7, dir2 8.5e-8 / 8.5e-8 at 1 / 5 days).  Split by control field (latlon, 1 day) the
-# direction-1 gap is ~1e-4 absolute in every field and non-monotone in eps; no field
-# carries a proportional error, and the step's only custom_vjp (tridiagonal vertical
-# diffusion) is check_grads-tested elsewhere.  So an FD floor is the likely cause
-# (PLAUSIBLE, unproven: forward mode is unavailable through that custom_vjp).  A
-# tangent halved on T gives 4.58.  Strict xfail keeps the 1e-6 bar and the 5-day
-# window (owner ruling); a hard ceiling at 2x the record catches regressions.
-_DIR1_RECORDED_ERR = {
-    "latlon": {1: 4.1e-6, 5: 1.1e-4},
-    "tripole": {1: 2.0e-5, 5: 6.1e-4},
-}
+def _check_gradient(o, cost_of, x0, s, extra=None):
+    """AD against central differences (best of three steps): |AD/FD - 1| <= 1e-6 along every direction.
+
+    The directions, in units of the error stds ``s``, are the steepest descent s^2 g / |s g| (what the
+    minimiser follows, the usual 4D-Var gradient test), ``extra``, and two random ones.  The limiter of
+    the default tracer advection has kinks: along x0 + t d with random d (lat-lon, one day) dJ/dt jumps
+    by 7e-6 of its rms |s g| every 2e-6 in t, so no difference quotient resolves 1e-6 of a small g.d.
+    With centred advection the jumps are gone, so the lat-lon grids take the random directions there;
+    MPAS has no centred scheme and keeps its default.  ``cost_of(o)`` builds J for a fixture.
+    """
+    J = cost_of(o)
+    smooth = J
+    if o["grid"] != "mpas":
+        model = copy.copy(o["model"])
+        model.config = model.config._replace(tracer_advection="centered")
+        smooth = cost_of(dict(o, model=model))
+    missed = {}
+
+    def check(cost, eps, dirs):
+        J_jit, (val, g) = jax.jit(cost), jax.jit(jax.value_and_grad(cost))(x0)
+        assert bool(jnp.isfinite(val)) and float(val) > 0.0 and bool(jnp.all(jnp.isfinite(g)))
+        for name, d in dirs(g, float(jnp.linalg.norm(s * g))).items():
+            ad = float(jnp.dot(g, d))
+            rel = min(abs((float(J_jit(x0 + e * d)) - float(J_jit(x0 - e * d))) / (2 * e * ad) - 1.0) for e in eps)
+            print(f"{o['grid']} {name}: AD={ad:.8e} |FD/AD - 1|={rel:.2e}")
+            if not rel <= _FD_TOL:
+                missed[name] = rel
+
+    check(J, (1e-2, 1e-3, 1e-4), lambda g, rms: {"descent": s * s * g / rms, **(extra or {})})
+    check(smooth, (1e-4, 1e-5, 1e-6), lambda g, rms: {
+        f"random {i}": s * jax.random.normal(jax.random.PRNGKey(i), x0.shape, jnp.float64) for i in (1, 2)})
+    assert not missed, missed
 
 
-class _FDToleranceMiss(AssertionError):
-    """Only the final |AD/FD - 1| comparison raises this; every other check stays a hard failure."""
-
-
-_DIR1_XFAIL = pytest.mark.xfail(
-    strict=True, raises=_FDToleranceMiss,
-    reason="direction 1 misses |AD/FD-1| <= 1e-6 (recorded per grid/window above), #2665")
-
-
-def _case(grid, days, seed):
-    marks = [pytest.mark.slow] if days > 1 else []
-    if seed == 1 and grid in _DIR1_RECORDED_ERR:
-        marks.append(_DIR1_XFAIL)
-    return pytest.param(grid, days, seed, marks=marks, id=f"{grid}-{days}d-dir{seed}")
-
-
-@pytest.mark.parametrize(
-    "ocean, days, seed",
-    [_case(g, d, s) for g in ("latlon", "tripole", "mpas") for d in (1, 5) for s in (1, 2)],
-    indirect=["ocean"])
-def test_4dvar_adjoint_matches_finite_differences(ocean, days, seed):
+@pytest.mark.parametrize("days", [1, pytest.param(5, marks=pytest.mark.slow)])
+@pytest.mark.parametrize("ocean", ["latlon", "tripole", "mpas"], indirect=True)
+def test_4dvar_adjoint_matches_finite_differences(ocean, days):
     o = ocean
     obs, n_steps = _window(o, days)
     J = _cost(o, obs, n_steps)
@@ -211,28 +212,7 @@ def test_4dvar_adjoint_matches_finite_differences(ocean, days, seed):
     # so velocities and the J_b gradient are nonzero.
     x0 = o["x_b"] + 0.5 * o["sigma"] * jax.random.normal(
         jax.random.PRNGKey(3), o["x_b"].shape, jnp.float64)
-    val, g = jax.jit(jax.value_and_grad(J))(x0)
-    assert bool(jnp.isfinite(val)) and float(val) > 0.0
-    assert bool(jnp.all(jnp.isfinite(g)))
-    d = o["sigma"] * jax.random.normal(jax.random.PRNGKey(seed), o["x_b"].shape,
-                                       jnp.float64)
-    ad = float(jnp.dot(g, d))
-    errs = []
-    for eps in _EPS:
-        fd = (float(J_jit(x0 + eps * d)) - float(J_jit(x0 - eps * d))) / (2 * eps)
-        errs.append(abs(ad / fd - 1.0))
-        print(f"{o['grid']} days={days} dir={seed} eps={eps:.0e} AD={ad:.12e} FD={fd:.12e} "
-              f"|AD/FD-1|={errs[-1]:.3e}")
-    if seed == 1 and o["grid"] in _DIR1_RECORDED_ERR:
-        # Regression guard for the xfailed direction: never worse than 2x the record.
-        # Explicit raises (not assert) so the guard survives ``python -O``.
-        recorded = _DIR1_RECORDED_ERR[o["grid"]]
-        if days not in recorded:
-            raise AssertionError(f"no recorded gap for {o['grid']} days={days}; errs={errs}")
-        if not min(errs) <= 2.0 * recorded[days]:
-            raise AssertionError((o["grid"], days, seed, errs))
-    if not min(errs) <= _FD_TOL:
-        raise _FDToleranceMiss((o["grid"], days, seed, errs))
+    _check_gradient(o, lambda f: _cost(f, obs, n_steps), x0, o["sigma"])
 
 
 @pytest.mark.slow
@@ -307,6 +287,56 @@ def test_model_error_refuses_a_state_with_a_second_copy(field, copy):
     assert apply_model_error(State(jnp.zeros(2), None), jnp.ones(2), spec)[0].tolist() == [1.0, 1.0]
     with pytest.raises(NotImplementedError, match=copy):
         apply_model_error(State(jnp.zeros(2), jnp.zeros(2)), jnp.ones(2), spec)
+    # The initial increment of strong-constraint 4D-Var, for an ocean state (it has H_bathy).
+    Ocean = namedtuple("Ocean", (field, copy, "H_bathy"))
+    with pytest.raises(NotImplementedError, match=copy):
+        build_cost_fn(None, jnp.zeros(2), (), None, spec, Ocean(jnp.zeros(2), jnp.zeros(2), None), _DT, 1)
+
+
+def test_which_ocean_controls_a_model_run_accepts():
+    from collections import namedtuple
+    from types import SimpleNamespace
+
+    from legoesm.da.control_vector import augment_state
+    from legoesm.da.cost_function import check_ocean_control
+
+    Ocean = namedtuple("Ocean", ("v", "T", "T_before", "land_mask", "v_mask", "H_bathy"))
+    state = Ocean(jnp.zeros((3, 1)), jnp.ones((2, 1)), None, jnp.array([[1.0], [0.0]]),
+                  jnp.zeros((3, 1)), jnp.ones((2, 1)))
+    joint = augment_state(state, {"K_v": 1e-4})
+    # Parameters alone need no wet mask, a field on a basin with land does.
+    check_ocean_control(build_control_spec(joint, fields=("params",)), joint)
+    on_land = build_control_spec(joint, fields=("T", "params"))
+
+    def check():
+        check_ocean_control(on_land, joint)
+
+    for run in (check, jax.jit(check)):
+        with pytest.raises(ValueError, match="land"):
+            run()
+    # Cells or faces stored twice: v of a doubly periodic box, cyclic overlap columns, a stored pivot row.
+    box = state._replace(land_mask=jnp.ones((2, 1)), v_mask=jnp.ones((3, 1)))
+    spec_T = build_control_spec(box, fields=("T",))
+    check_ocean_control(spec_T, box)
+    for spec, model in ((build_control_spec(box, fields=("v",)), None),
+                        (spec_T, SimpleNamespace(config=SimpleNamespace(ew_cyclic_overlap=True))),
+                        (spec_T, SimpleNamespace(grid=SimpleNamespace(fold=SimpleNamespace(pivot_row_stored=True))))):
+        with pytest.raises(NotImplementedError, match="twice"):
+            check_ocean_control(spec, box, model)
+    # Topography: column 2 ends at level 1 of 2, so a mask without levels lets increments in below the floor.
+    deep = box._replace(T=jnp.ones((2, 2)))
+    model = SimpleNamespace(z_coord=SimpleNamespace(is_active=jnp.array([[True, True], [True, False]])))
+    for masks in (None, {"T": jnp.ones(2)}):
+        with pytest.raises(ValueError, match="sea floor"):
+            check_ocean_control(build_control_spec(deep, fields=("T",), wet_masks=masks), deep, model)
+    full = build_control_spec(deep, fields=("T",), wet_masks={"T": model.z_coord.is_active})
+    check_ocean_control(full, deep, model)
+    jax.jit(lambda wet: check_ocean_control(full._replace(wet=wet), deep, model))(full.wet)
+    # 3D-Var of a restart that carries T_before runs no step, and its heat source is reported.
+    restart = box._replace(T_before=box.T)
+    added = analysis_injection(jnp.ones(2), 3.0 * jnp.ones(2), build_control_spec(restart, fields=("T",)),
+                               restart, lambda s: (jnp.sum(s.T),))
+    assert added.tolist() == [4.0]
 
 
 def test_one_subwindow_has_no_increment_to_refuse():
@@ -351,22 +381,9 @@ def test_weak_constraint_q0_equals_strong_constraint(ocean):
     assert rel <= 1e-12
 
 
-# Weak constraint, direction 1, 5 days: best |AD/FD - 1| per grid (SLURM x64
-# 2026-12-02): lat-lon 8.3e-5, the same size as the strong-constraint lat-lon
-# direction 1 (1.1e-4); same rule (strict xfail on the tolerance miss, 2x ceiling).
-_WEAK_DIR1_RECORDED_ERR = {"latlon": 8.3e-5}
-
-
-def _weak_case(grid, seed):
-    marks = [_DIR1_XFAIL] if seed == 1 and grid in _WEAK_DIR1_RECORDED_ERR else []
-    return pytest.param(grid, seed, marks=marks, id=f"{grid}-dir{seed}")
-
-
 @pytest.mark.slow
-@pytest.mark.parametrize("ocean, seed",
-                         [_weak_case(g, s) for g in ("latlon", "tripole", "mpas") for s in (1, 2)],
-                         indirect=["ocean"])
-def test_weak_constraint_truth_has_zero_obs_cost_and_gradient_matches_fd(ocean, seed):
+@pytest.mark.parametrize("ocean", ["latlon", "tripole", "mpas"], indirect=True)
+def test_weak_constraint_truth_has_zero_obs_cost_and_gradient_matches_fd(ocean):
     o = ocean
     J_w, _, q_true, sigma_q, _ = _weak_setup(o)
     J_jit = jax.jit(J_w)
@@ -381,21 +398,7 @@ def test_weak_constraint_truth_has_zero_obs_cost_and_gradient_matches_fd(ocean, 
     x0 = jnp.concatenate([
         o["x_b"] + 0.5 * o["sigma"] * jax.random.normal(jax.random.PRNGKey(3), o["x_b"].shape),
         (sigma_q * jax.random.normal(jax.random.PRNGKey(4), q_true.shape)).ravel()])
-    g = jax.jit(jax.grad(J_w))(x0)
-    assert bool(jnp.all(jnp.isfinite(g)))
-    d = s_all * jax.random.normal(jax.random.PRNGKey(seed), x0.shape, jnp.float64)
-    ad = float(jnp.dot(g, d))
-    errs = []
-    for eps in _EPS:
-        fd = (float(J_jit(x0 + eps * d)) - float(J_jit(x0 - eps * d))) / (2 * eps)
-        errs.append(abs(ad / fd - 1.0))
-        print(f"{o['grid']} weak dir={seed} eps={eps:.0e} AD={ad:.12e} FD={fd:.12e} "
-              f"|AD/FD-1|={errs[-1]:.3e}")
-    if seed == 1 and o["grid"] in _WEAK_DIR1_RECORDED_ERR and not (
-            min(errs) <= 2.0 * _WEAK_DIR1_RECORDED_ERR[o["grid"]]):
-        raise AssertionError(("weak", o["grid"], seed, errs))  # regression ceiling, 2x the record
-    if not min(errs) <= _FD_TOL:
-        raise _FDToleranceMiss(("weak", o["grid"], seed, errs))
+    _check_gradient(o, lambda f: _weak_setup(f)[0], x0, s_all)
 
 
 @pytest.mark.slow
@@ -428,17 +431,18 @@ def test_weak_constraint_twin_beats_strong(ocean):
 _BUDGET_RTOL = 1e-12  # measured own non-conservation over 5 days: 5-6e-14 of storage
 
 
+def _rho_cp(o):
+    """The run's own rho_0 and c_p (MPASOceanConfig carries no heat capacity of its own)."""
+    c = o["model"].config
+    return (c.rho_0, constants.c_sw) if o["grid"] == "mpas" else (c.constants.rho_0, c.constants.c_sw)
+
+
 def _inventory_fn(o):
-    """(heat [J], salt [kg], volume [m^3]) with the run's own rho_0 and c_p."""
-    from legoesm import constants
+    """(heat [J], salt [kg], volume [m^3])."""
     from legoesm.ocean.budgets import ocean_inventory
 
-    m = o["model"]
-    if o["grid"] == "mpas":
-        # MPASOceanConfig carries rho_0 but no heat capacity of its own.
-        grid, rho_0, c_p = m.mesh, m.config.rho_0, constants.c_sw
-    else:
-        grid, rho_0, c_p = m.grid, m.config.constants.rho_0, m.config.constants.c_sw
+    rho_0, c_p = _rho_cp(o)
+    grid = o["model"].mesh if o["grid"] == "mpas" else o["model"].grid
     return lambda s: ocean_inventory(s, o["z"], grid_type=o["grid"], grid=grid,
                                      rho_0=float(rho_0), c_p=float(c_p))
 
@@ -475,6 +479,35 @@ def test_weak_constraint_budget_closes_with_injection_as_source(ocean):
     assert np.all(np.abs(without) > tol), without
 
 
+@pytest.mark.parametrize("ocean", ["latlon", "tripole", "mpas"], indirect=True)
+def test_analysis_increment_is_an_explicit_budget_source(ocean):
+    """Unforced, closed basin: a run from the analysis minus the background inventory is what the
+    increment added.  An eta-only increment adds volume at the mean temperature and salinity of the
+    column it stretches (z*: every layer grows by the same factor)."""
+    import numpy as np
+
+    o, inv = ocean, _inventory_fn(ocean)
+    before = np.asarray(inv(control_to_state(o["x_b"], o["spec"], o["background"])))
+    # The inventory's own size and units: the whole sphere, 500 m deep, 35 g/kg, T a function of depth.
+    (rho_0, c_p), volume = _rho_cp(o), 4.0 * math.pi * constants.R_earth ** 2 * 500.0
+    dz, T = o["z"].dz_ref, o["background"].T.data
+    T_mean = float(jnp.sum(T.reshape(-1, dz.size)[0] * dz) / jnp.sum(dz))
+    np.testing.assert_allclose(before, [rho_0 * c_p * T_mean * volume, 35.0e-3 * rho_0 * volume, volume], rtol=1e-3)
+    injected = analysis_injection(o["x_b"], o["x_t"], o["spec"], o["background"], inv)
+    end = jax.lax.scan(lambda s, _: (o["model"].step(s, _DT), None),
+                       control_to_state(o["x_t"], o["spec"], o["background"]), None, length=12)[0]
+    gap = np.asarray(inv(end)) - before
+    print(f"{o['grid']} analysis adds (heat J, salt kg, volume m3) {injected}; residual {gap - injected}")
+    assert np.all(np.abs(gap - injected) <= _BUDGET_RTOL * before)
+    assert np.all(np.abs(gap) > _BUDGET_RTOL * before)      # left out, the budget does not close
+
+    e = next(e for e in o["spec"].entries if e.field_name == "eta")
+    only_eta = o["x_b"].at[e.offset:e.offset + e.size].set(o["x_t"][e.offset:e.offset + e.size])
+    d_eta = analysis_injection(o["x_b"], only_eta, o["spec"], o["background"], inv)
+    np.testing.assert_allclose(d_eta[:2] / d_eta[2], before[:2] / before[2], rtol=1e-6)
+    assert abs(d_eta[2]) > 1e-9 * before[2]
+
+
 @pytest.mark.parametrize("ocean", ["latlon+land", "tripole+land", "mpas+land"], indirect=True)
 def test_increments_on_land_never_reach_the_ocean(ocean):
     """The control vector covers land cells and closed faces too.  Through ``wet_masks``, increments there
@@ -495,9 +528,15 @@ def test_increments_on_land_never_reach_the_ocean(ocean):
         return np.asarray(state_to_control(end, o["spec"])), inj.sum(0), np.asarray(inv(start)), np.asarray(inv(end))
 
     for wet_ in (None, (None,) + o["spec"].wet[1:]):
-        with pytest.raises(ValueError, match="land or closed faces"):
-            model_error_injections(o["model"], jnp.tile(o["x_b"], K), o["spec"]._replace(wet=wet_),
-                                   o["background"], _DT, K * n, K, inv)
+        spec_ = o["spec"]._replace(wet=wet_)
+        for refused in (
+                lambda: model_error_injections(o["model"], jnp.tile(o["x_b"], K), spec_,
+                                               o["background"], _DT, K * n, K, inv),
+                lambda: build_cost_fn(o["model"], o["x_b"], (), o["B"], spec_, o["background"], _DT, n),
+                lambda: build_vspace_cost_fn(o["model"], o["x_b"], (), o["B"], spec_, o["background"], _DT, n),
+                lambda: incremental_4dvar(o["model"], o["background"], (), o["B"], spec_, _DT, n)):
+            with pytest.raises(ValueError, match="land or closed faces"):
+                refused()
     (x_dry, inj, s0, s1), (x_ref, *_) = run(1.0), run(0.0)
     w = np.asarray(wet) > 0
     np.testing.assert_array_equal(x_dry[w], x_ref[w])

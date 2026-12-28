@@ -7,22 +7,30 @@ Two cost builders share one rollout core:
   vector is a time-varying surface forcing; the initial state is fixed and the
   forcing that best fits the observations is recovered.
 - :func:`build_weak_constraint_cost_fn` — WEAK-CONSTRAINT state inversion: the
-  initial state plus one model-error increment per later sub-window;
-  :func:`model_error_injections` reports what those increments inject into the
-  budgets (an explicit source term).
+  initial state plus one model-error increment per later sub-window.
 
-Both are pure functions of the control vector, differentiable by jax.grad, and
+All are pure functions of the control vector, differentiable by jax.grad, and
 share :func:`_obs_cost_rollout` so the adjoint-memory schedules and all
 dtype/observation-order/lax.cond guarantees are identical.
+
+Uncertain model PARAMETERS are estimated with the state by the same builders:
+see :func:`legoesm.da.control_vector.augment_state`; :func:`assert_params_active` tells
+an estimate from the first guess of a parameter that nothing reads.
+
+Increments do not conserve heat, salt or volume.  :func:`analysis_injection`
+(the jump from background to analysis) and :func:`model_error_injections` (the
+model-error increments) report what they add, an explicit source term of the budget.
 """
 
 from __future__ import annotations
 
 import numbers
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from legoesm.da.control_vector import (
     apply_forcing_slice,
     control_to_forcing_series,
@@ -34,6 +42,7 @@ from legoesm.training.checkpoint_schedule import (
     checkpointed_loop,
     offload_policy,
 )
+from legoesm.training.inert_params import assert_no_inert
 
 
 def _resolve_and_validate_dispatch(
@@ -263,6 +272,8 @@ def build_cost_fn(
     checkpoint_schedule = _resolve_and_validate_dispatch(
         checkpoint, checkpoint_schedule, storage, observations, n_steps
     )
+    if n_steps:
+        check_ocean_control(control_spec, template_state, model)
 
     def cost_fn(x: jax.Array) -> jax.Array:
         dx = x - background
@@ -300,6 +311,8 @@ def build_vspace_cost_fn(
     checkpoint_schedule = _resolve_and_validate_dispatch(
         checkpoint, checkpoint_schedule, storage, observations, n_steps
     )
+    if n_steps:
+        check_ocean_control(control_spec, template_state, model)
 
     def cost_fn(v: jax.Array) -> jax.Array:
         J_b = 0.5 * jnp.sum(v * v)
@@ -346,6 +359,15 @@ _CARRIED_COPIES = {
 }
 
 
+def _refuse_carried_copies(state, control_spec):
+    carried = [c for e in control_spec.entries for c in _CARRIED_COPIES.get(e.field_name, ())
+               if getattr(state, c, None) is not None]
+    if carried:
+        raise NotImplementedError(
+            f"increments are not supported on a state that also carries {', '.join(carried)}: the "
+            "next step starts from that copy, so part of the increment would vanish")
+
+
 def apply_model_error(state, q_k: jax.Array, control_spec):
     """Add one weak-constraint model-error increment ``q_k`` (control space) to ``state``.
 
@@ -356,27 +378,75 @@ def apply_model_error(state, q_k: jax.Array, control_spec):
     A state that carries a second copy of a controlled field (leapfrog before level, separately
     stepped barotropic mode, second-order moments) is refused: the next step would start from that
     copy, so part of the increment would vanish unreported."""
-    carried = [c for e in control_spec.entries for c in _CARRIED_COPIES.get(e.field_name, ())
-               if getattr(state, c, None) is not None]
-    if carried:
-        raise NotImplementedError(
-            f"model-error increments are not supported on a state that also carries {', '.join(carried)}")
+    _refuse_carried_copies(state, control_spec)
     return control_to_state(state_to_control(state, control_spec) + q_k, control_spec, state)
 
 
-def _require_wet_masks(control_spec, template_state):
-    """An ocean state with land or closed faces needs a mask for every controlled field: an increment
-    on a closed face reaches open faces through the viscosity, vorticity and kinetic-energy stencils."""
-    if not hasattr(template_state, "H_bathy"):
+def _anywhere(mask, condition, traced=False) -> bool:
+    """Does ``condition`` hold anywhere on this mask?  False when there is none, ``traced`` for a traced one.
+
+    NumPy, so that a concrete mask can also be checked while the cost is built inside ``jit``."""
+    mask = getattr(mask, "data", mask)
+    if mask is None or isinstance(mask, jax.core.Tracer):
+        return mask is not None and traced
+    return bool(np.any(condition(np.asarray(mask))))
+
+
+def check_ocean_control(control_spec, template_state, model=None):
+    """Raise unless a model run started from an increment of this ocean state sees all of it, once.
+
+    Refused: a carried second copy of a controlled field (:func:`apply_model_error`), and land or
+    closed faces without a mask for every controlled field, because an increment on a closed face
+    reaches open faces through the viscosity, vorticity and kinetic-energy stencils; likewise cells below
+    the sea floor (``model.z_coord.is_active``) without a mask that depends on the level.  Also refused:
+    cells or faces stored twice, where the step overwrites one copy or both evolve: cyclic overlap columns,
+    the stored pivot row of a tripolar fold, ``v`` with open faces in the first or last row (the
+    periodic column of ``u`` is copied by :func:`control_to_state`).  Model parameters (``params.*``)
+    need none of this.  Other states, and traced masks (checked by the caller on the concrete state), pass.
+    """
+    wet = control_spec.wet or (None,) * len(control_spec.entries)
+    state_entries = [(e, m) for e, m in zip(control_spec.entries, wet) if not e.field_name.startswith("params.")]
+    if not hasattr(template_state, "H_bathy") or not state_entries:
         return
-    if control_spec.wet is not None and all(m is not None for m in control_spec.wet):
-        return
-    controlled = {e.field_name for e in control_spec.entries}
-    names = ["land_mask"] + [f"{f}_mask" for f in ("u", "v") if f in controlled]
-    masks = [getattr(template_state, n, None) for n in names]
-    if any(m is not None and bool(jnp.any(jnp.asarray(getattr(m, "data", m)) < 0.5)) for m in masks):
+    _refuse_carried_copies(template_state, control_spec)
+    model = getattr(model, "model", model)     # inside a ParamModel
+    fold = getattr(getattr(model, "grid", None), "fold", None)
+    if (getattr(getattr(model, "config", None), "ew_cyclic_overlap", False)
+            or getattr(fold, "pivot_row_stored", False)
+            or "v" in {e.field_name for e, _ in state_entries}
+            and _anywhere(getattr(template_state, "v_mask", None), lambda m: m[[0, -1]] > 0.5)):
+        raise NotImplementedError("this grid stores some of the controlled cells or faces twice: an increment "
+                                  "in one copy would vanish or count twice")
+    unmasked = {e.field_name for e, m in state_entries if m is None}
+    masks = ["land_mask"] * bool(unmasked) + [f"{f}_mask" for f in ("u", "v") if f in unmasked]
+    if any(_anywhere(getattr(template_state, name, None), lambda m: m < 0.5) for name in masks):
         raise ValueError("this ocean state has land or closed faces: pass wet_masks for every "
                          "controlled field to build_control_spec")
+    active = getattr(getattr(model, "z_coord", None), "is_active", None)
+    if _anywhere(active, lambda a: a.any(-1, keepdims=True) & ~a):
+        level_blind = [e.field_name for e, m in state_entries
+                       if len(e.shape) == active.ndim and not _anywhere(m, lambda m: m != m[..., :1], traced=True)]
+        if level_blind:
+            raise ValueError(f"this model has cells below the sea floor: pass wet_masks of the full field "
+                             f"shape, with the levels, for {level_blind}")
+
+
+def assert_params_active(model, x: jax.Array, observations: tuple, control_spec, template_state,
+                         dt: float, n_steps: int) -> None:
+    """Raise if the observations do not depend on an estimated parameter (``params.*``) at the control ``x``.
+
+    A parameter that the configuration ignores (e.g. K_v under a mixing scheme with its own background) has
+    no gradient, and the minimiser returns its first guess as if it were an estimate.  Checked at the
+    analysis, with the observations displaced by random errors, so that a good fit does not hide a
+    sensitivity.  Costs one adjoint run; needed only for a parameter that the analysis left unchanged."""
+    key = jax.random.PRNGKey(0)
+    displaced = tuple(
+        o._replace(values=o.values + o.errors * jax.random.normal(jax.random.fold_in(key, i), jnp.shape(o.values)))
+        for i, o in enumerate(observations))
+    no_prior = SimpleNamespace(inv_multiply=jnp.zeros_like)
+    g = jax.jit(jax.grad(build_cost_fn(model, x, displaced, no_prior, control_spec, template_state, dt, n_steps)))(x)
+    assert_no_inert({e.field_name: g[e.offset:e.offset + e.size]
+                     for e in control_spec.entries if e.field_name.startswith("params.")})
 
 
 def _subwindow_length(n_steps, n_subwindows) -> int:
@@ -388,6 +458,29 @@ def _subwindow_length(n_steps, n_subwindows) -> int:
         raise ValueError(
             f"n_steps ({n_steps}) must be a multiple of n_subwindows ({n_subwindows})")
     return n_steps // n_subwindows
+
+
+def analysis_injection(x_b: jax.Array, x_a: jax.Array, control_spec, template_state, inventory_fn):
+    """Integrated amounts that replacing the background ``x_b`` by the analysis ``x_a`` adds.
+
+    An analysis is not conservative: at the analysis time the state jumps, and a budget that
+    starts from the background closes only with this explicit source term,
+
+        in - out - d(storage) + injected = 0,  injected = inventory(x_a) - inventory(x_b),
+
+    provided the next step sees the whole increment (:func:`check_ocean_control`).
+
+    Both controls are in the state control space of ``control_spec`` (3D-Var, or the initial state
+    of 4D-Var).  ``inventory_fn(state)`` returns a tuple of global inventories, e.g. ocean heat [J],
+    salt [kg] and volume [m^3] from :func:`legoesm.ocean.budgets.ocean_inventory`; the result is a
+    float64 array of the same length.  Momentum and kinetic energy have no such closure: the ocean
+    step itself exchanges them (Coriolis force, walls, friction).  Host-side, not differentiable,
+    one process.
+    """
+    after, before = (
+        np.asarray(inventory_fn(control_to_state(x, control_spec, template_state)), dtype=np.float64)
+        for x in (x_a, x_b))
+    return after - before
 
 
 def model_error_injections(model, x: jax.Array, control_spec, template_state, dt: float,
@@ -411,10 +504,8 @@ def model_error_injections(model, x: jax.Array, control_spec, template_state, dt
     not differentiable (host-side inventories), and for one process holding the whole domain:
     the inventories have no halo mask and no cross-rank sum.
     """
-    import numpy as np
-
     sub_len = _subwindow_length(n_steps, n_subwindows)
-    _require_wet_masks(control_spec, template_state)
+    check_ocean_control(control_spec, template_state, model)
     n_state = control_spec.total_size
     if x.ndim != 1 or x.shape[0] != n_subwindows * n_state:
         raise ValueError(
@@ -469,12 +560,13 @@ def build_weak_constraint_cost_fn(
     With every ``q_k = 0`` it equals :func:`build_cost_fn` (strong constraint).
     Budgets: each ``q_k`` deliberately adds or removes the T/S/eta/momentum it
     contains; that is the model-error estimate, and it is reported by the
-    control, not hidden.  ``Q`` needs ``.inv_multiply`` (e.g. DiagonalB over one
-    state-sized vector).  ``observations`` and the remaining arguments are as in
+    control, not hidden.  Model parameters in ``control_spec`` get increments too,
+    a random walk whose size their entry of ``Q`` sets.  ``Q`` needs ``.inv_multiply``
+    (e.g. DiagonalB over one state-sized vector).  ``observations`` and the remaining arguments are as in
     :func:`build_cost_fn`; ``n_steps`` must be a positive multiple of K.
     """
     sub_len = _subwindow_length(n_steps, n_subwindows)
-    _require_wet_masks(control_spec, template_state)
+    check_ocean_control(control_spec, template_state, model)
     n_state = control_spec.total_size
     background = jnp.asarray(background)
     if background.ndim != 1 or background.shape[0] != n_state:

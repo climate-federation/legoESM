@@ -97,14 +97,17 @@ def test_3dvar_twin_recovers_closed_form_blue(twin):
     t = twin
     J_v = build_vspace_cost_fn(None, t["x_b"], t["obs"], t["B"], t["spec"],
                                t["background"], dt=0.0, n_steps=0)
+    # The gradient cannot fall below its round-off, 4e-11 here (J = 3e2, measured), so a smaller
+    # gtol runs into the line search.  The Hessian of J_v is >= 1, so |grad| < 1e-9 bounds the
+    # error of v by 1e-9 and that of the increment by 5e-10 (largest sigma_b = 0.5).
     res = minimize_lbfgs(jax.jit(jax.value_and_grad(J_v)), jnp.zeros_like(t["x_b"]),
-                         max_iter=200, gtol=1e-11, ftol=0.0)
-    assert not bool(res.line_search_failed)
+                         max_iter=200, gtol=1e-9, ftol=0.0)
+    assert bool(res.converged)
     x_a = t["x_b"] + t["B"].sqrt_multiply(res.x)
 
     # Analysis increment equals the BLUE increment (absolute, x64).
     np.testing.assert_allclose(np.asarray(x_a - t["x_b"]),
-                               np.asarray(t["x_blue"] - t["x_b"]), rtol=0, atol=1e-8)
+                               np.asarray(t["x_blue"] - t["x_b"]), rtol=0, atol=1e-9)
     # Unobserved u, v stay at the background exactly (diagonal B).
     unobs = ~np.asarray(t["observed"])
     assert np.array_equal(np.asarray(x_a)[unobs], np.asarray(t["x_b"])[unobs])
