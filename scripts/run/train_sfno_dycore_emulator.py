@@ -607,8 +607,10 @@ def main(argv=None):
         ap.error("--learning-rate must be positive and finite")
     if args.start_from and args.stats_data:
         ap.error("--start-from brings its own statistics: no --stats-data")
-    if args.own_starts and not args.start_from:
-        ap.error("--own-starts needs --start-from: an untrained network's result is no start")
+    if args.own_starts:
+        if not args.start_from:
+            ap.error("--own-starts needs --start-from: an untrained network's result is no start")
+        args.hold_constant_inputs = True    # what the core has run has a vertical wind
 
     import jax
     import jax.numpy as jnp
@@ -726,8 +728,7 @@ def main(argv=None):
     else:
         run_file.write_text(json.dumps(run, indent=1))
     stats = dict(np.load(stats_file))
-    features = make_features(stats, static, n_plev, extra, grid,
-                             args.hold_constant_inputs or bool(args.own_starts))
+    features = make_features(stats, static, n_plev, extra, grid, args.hold_constant_inputs)
     const = np.flatnonzero(constant_inputs(stats))
     print(f"[INPUT] constant over the statistics' inputs, not fed to the network: "
           f"{[str(static['channels'][i]) for i in const]}", flush=True)
@@ -766,10 +767,10 @@ def main(argv=None):
             return made
 
     if args.start_from and not args.resume:
-        template = shapes((model, eqx.filter_eval_shape(
-            optimizer.init, eqx.filter(model, eqx.is_array)), jnp.asarray(0)))
+        template = shapes(model)
         del model                           # as below: no second copy on the device
-        model = load_checkpoint(template, args.start_from)[0]
+        # the weights come first in the file; what follows is that run's optimizer
+        model = eqx.tree_deserialise_leaves(args.start_from, template)
         print(f"[START] weights of {args.start_from}", flush=True)
     if not args.resume:                     # before the optimizer state takes its memory
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))

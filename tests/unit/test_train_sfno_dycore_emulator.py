@@ -818,6 +818,16 @@ def _network(pairs, origin):
     return model, grid, static, stats, trainer.extra_inputs(run, static, np.float64)
 
 
+def test_start_from_takes_the_weights_and_nothing_else(continued, tmp_path):
+    """Another optimizer (the cap adds the gradient's norm to its state), the same network."""
+    pairs, _, origin = continued
+    trainer.main(_args(pairs, tmp_path / "a", 1, *NATIVE, "--start-from", str(origin / "epoch_0000.eqx"),
+                       "--learning-rate", "1e-14", "--grad-clip-norm", "5"))
+    got, want = (json.loads((r / "metrics.jsonl").read_text())["validation_loss"]
+                 for r in (tmp_path / "a", origin))
+    np.testing.assert_allclose(got, want, rtol=1e-9)
+
+
 def _forecast(model, grid, static, stats, features, x, n):
     """The state after ``n`` steps on the network's own output, as the scorer makes them."""
     mean, std = trainer.normalisation(stats)
@@ -862,8 +872,9 @@ def test_own_starts_are_the_networks_own_forecasts(continued, tmp_path):
         want += [loss(*trainer.load_pair(then / name)) for name in names]
         np.testing.assert_allclose(mean_loss, np.mean(want), rtol=1e-6)
     assert seen == {0, 1, 2} and not n[2:].any()
-    assert trainer.trained_on(json.loads((out / "run.json").read_text())) == [
-        str(pairs), str(then), str(then), str(later), str(pairs)]
+    run = json.loads((out / "run.json").read_text())
+    assert trainer.trained_on(run) == [str(pairs), str(then), str(then), str(later), str(pairs)]
+    assert run["hold_constant_inputs"] is True          # the scorer reads it
 
 
 def test_own_starts_resume_exactly(continued, tmp_path):

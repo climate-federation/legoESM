@@ -14,6 +14,9 @@ the remapped stores it was trained on, and writes to ``--out-dir``:
 * ``loss.png`` (epoch means), ``skill.png`` (RMSE / persistence RMSE),
   ``maps.png`` (truth change, predicted change, error for one sample).
 
+With ``--then`` the emulator goes on from its own result, one step per directory, and
+all of this is about the end of that forecast.
+
 The emulator sees 13 pressure levels, so its energy is not the model's
 conserved total: the proxy is computed identically for prediction and truth
 and only their difference is reported.  For model-level data the emulator's
@@ -78,6 +81,9 @@ def main(argv=None):
     ap.add_argument("--hold-constant-inputs", action="store_true",
                     help="--data holds starts the core has already run, with a vertical wind the "
                     "run's own starts lack: the network does not see it (see the trainer)")
+    ap.add_argument("--then", nargs="+", default=[], metavar="DIR",
+                    help="model-level data: score a forecast of several steps. Each directory holds "
+                    "the continuation of the pairs of the one before, under the same names")
     ap.add_argument("--hours", type=float, required=True, help="length of the emulated step")
     ap.add_argument("--timing-calls", type=int, required=True)
     ap.add_argument("--precision", required=True, choices=("double", "single"),
@@ -107,7 +113,11 @@ def main(argv=None):
         raise SystemExit("--data is one of the run's own directories: score its splits instead")
     if not tr.same_grid(data / "grid_static.npz", Path(run["data"]) / "grid_static.npz"):
         raise SystemExit(f"{data} is not on the grid the run was trained on")
+    if not all(tr.same_grid(Path(d) / "grid_static.npz", data / "grid_static.npz") for d in args.then):
+        raise SystemExit("--then: not on the grid of the data")
     static = np.load(data / "grid_static.npz")
+    if args.then and "ak_pa" not in static.files:
+        raise SystemExit("--then needs model-level data")
     full = run.get("full_truncation", False)
     grid = tr.make_grid(static, args.precision, full)      # the precision evaluated
     plev, names = static["plev_pa"], [str(c) for c in static["channels"]]
@@ -116,7 +126,8 @@ def main(argv=None):
     mean, std = tr.normalisation(stats)
     features = tr.make_features(stats, static, n_plev,
                                 tr.extra_inputs(run, static, grid.weights.dtype), grid,
-                                args.hold_constant_inputs or run.get("hold_constant_inputs", False))
+                                args.hold_constant_inputs or run.get("hold_constant_inputs", False)
+                                or bool(args.then))
     const = np.flatnonzero(tr.constant_inputs(stats))
     native = "ak_pa" in static.files
     project = None
@@ -146,12 +157,13 @@ def main(argv=None):
     sums = np.zeros((5, n_state))
     per_store = []                       # the same five sums of each sample
     ps_err, energy_err, first = [], [], None
+    seconds = (1 + len(args.then)) * args.hours * 3600.0
     for store in stores:
-        x, y = (a.astype(np.float64) for a in tr.load_pair(store))
-        inp, _, _ = features(x, y)
-        start = jnp.asarray(x) if native else None
-        pred = np.asarray(forward(model, grid, jnp.asarray(inp), start),
-                          dtype=np.float64) * std + mean
+        x, y = (a.astype(np.float64) for a in tr.load_ahead(store, args.then))
+        pred = x
+        for _ in range(1 + len(args.then)):
+            inp, start = features(pred, y)[0], jnp.asarray(pred) if native else None
+            pred = np.asarray(forward(model, grid, inp, start), dtype=np.float64) * std + mean
         # scored where the target AND the input have a value, for both
         # (a missing input gives persistence nothing to persist)
         valid = np.isfinite(y) & np.isfinite(x)
@@ -169,14 +181,13 @@ def main(argv=None):
             budget["air_rel"].append(float(b["air"] / a["air"] - 1.0))
             budget["vapour_rel"].append(float(b["vapour"] / a["vapour"] - 1.0))
             budget["energy_w_m2"].append(float(b["energy"] - a["energy"])
-                                         / (geometry[3].sum() * args.hours * 3600.0))
+                                         / (geometry[3].sum() * seconds))
         else:
             ok = valid[..., 1 + n_plev:1 + 2 * n_plev]
             energy_err.append(float(area_mean(
-                column_energy(pred, plev, ok) - column_energy(y, plev, ok), lat_w))
-                / (args.hours * 3600.0))
+                column_energy(pred, plev, ok) - column_energy(y, plev, ok), lat_w)) / seconds)
         if first is None:
-            first = (store.name, x, y, pred, jnp.asarray(inp), start)
+            first = (store.name, x, y, pred, inp, start)
     rmse, rmse_p = np.sqrt(sums[1] / sums[0]), np.sqrt(sums[2] / sums[0])
     # area-weighted std of the targets over all scored samples: the 1 % bar's unit
     spread = np.sqrt(np.maximum(sums[4] / sums[0] - (sums[3] / sums[0]) ** 2, 0.0))
@@ -202,6 +213,7 @@ def main(argv=None):
 
     scores = {"run": str(run_dir), "checkpoint": newest.name, "epoch": int(epoch),
               "split": args.split, "data": str(data.resolve()), "n_samples": len(stores),
+              "steps": 1 + len(args.then), "then": [str(Path(d).resolve()) for d in args.then],
               "grid": [grid.n_lat, grid.n_lon], "device": str(jax.devices()[0]),
               "sh_env": sh_env, "scored_area_fraction": dict(zip(names, coverage.tolist())),
               "rmse": dict(zip(names, rmse.tolist())),
