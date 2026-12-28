@@ -296,3 +296,15 @@ def test_store_built_from_another_flux_source_is_refused(tmp_path):
     wfc.FluxClimatology(p, "gs://a")
     with pytest.raises(RuntimeError, match="built from 'gs://a'"):
         wfc.FluxClimatology(p, "gs://b")
+
+
+@pytest.mark.parametrize("core", ["latlon", "mpas"])
+@pytest.mark.parametrize("key", [
+    "era5_flux_climatology", "era5_drag_map", "interactive_sea_fluxes"])
+def test_other_cores_refuse_the_climatology_keys(core, key):
+    """Their loaders never read these keys: on, each would be ignored unsaid."""
+    from legoesm.training import scale_build as sb
+
+    cfg = SimpleNamespace(mode="physics", training_core=core)
+    with pytest.raises(ValueError, match=f"{key}.*only on the spectral"):
+        sb.build_mode_components(cfg, {"interactive_sea_fluxes": False, key: True})

@@ -2049,6 +2049,9 @@ def build_mode_components(cfg, yml, column_mesh=None):
         return _build_mode_components_spectral(cfg, yml, column_mesh)
     _spectral_only = [k for k in ("near_surface_head", "learned_position_embedding")
                       if k in yml]
+    _spectral_only += [k for k in (   # read by the spectral loader alone
+        "era5_flux_climatology", "era5_drag_map", "interactive_sea_fluxes")
+        if yml.get(k)]
     if _spectral_only:
         raise ValueError(f"{_spectral_only} are built only on the spectral "
                          f"training core; this run uses {core!r}.")
