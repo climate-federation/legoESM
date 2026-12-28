@@ -37,8 +37,20 @@ def test_grid_variables():
 def test_statements_about_the_grid_scorer():
     assert "within 100,000 mm of 0" in TEXT and sg.LIMITS["water_storage"] == (-1e5, 1e5)
     assert {k for k, t in sg.TARGETS.items() if t.demean} == {"soil_moisture", "soil_stations", "water_storage"}  # "compared without their mean"
+    late = TEXT.split("### Late test")[1].split("\n## ")[0]
+    assert "2021-01-01 to 2023-12-31" in late and sg.test_years(late=True) == [2021, 2022, 2023] and all(f"`{v}`" in late for k in sg.LATE for v in sg.TARGETS[k].model)
+    assert f"needs {sg.MIN_LATE} measured days in total, spread over at least two" in late
     assert sg.TARGETS["albedo"].model == ("sw_up", "sw_down")
     assert {"first", "last", "cells"} <= set(re.findall(r"self\.(\w+)", inspect.getsource(sg.Obs)))  # what the guide sends readers to
+
+
+def test_process_scores():
+    text = TEXT.split("### Process scores")[1].split("\n## ")[0]
+    code = (REPO / "scripts/validate/landbench/score_towers.py").read_text()
+    for row in ("EF_SWC", "GPP_VPD", "LE_dry_days", "GPP_dry_days"):
+        assert f"`{row}`" in text and f'"{row}"' in code
+    assert {f"{n}_{s}" for n in sg.MELT for s in ("mae", "failed")} <= set(re.findall(r"`(\w+)`", text)) and sg.MELT == {"half_melt": 0.5, "melt_out": 0.1}
+    assert st.N_BINS == 5 and st.DRY == 0.1 and "five classes" in text and "driest tenth" in text
 
 
 def test_headline():
@@ -66,9 +78,16 @@ def test_commands(monkeypatch):
 
     def reached(*a, **k):
         raise Reached(*a)
-    for name, mod, files in (("score_towers", st, ("MY_TOWERS.zarr", "MY_SCORES")), ("score_grid", sg, ("MY_GRID.zarr", f"{sg.ROOT}/baselines/grid/climatology", "MY_GRID_SCORES"))):
+    for name, mod, files in (("score_towers", st, ("MY_TOWERS.zarr", "MY_SCORES")), ("score_grid", sg, ("MY_GRID.zarr", f"{sg.ROOT}/baselines/grid/climatology", "MY_GRID_SCORES", False))):
         monkeypatch.setattr(mod, "score", reached)
         with pytest.raises(Reached) as e:
             mod.main(re.search(rf"^python scripts/validate/landbench/{name}.py (.*)$", TEXT, re.M).group(1).split())
         assert e.value.args == files
+    monkeypatch.setattr(st, "compare", reached)
+    with pytest.raises(Reached) as e:
+        st.main(re.search(r"^python scripts/validate/landbench/score_towers.py (compare .*)$", TEXT, re.M).group(1).split())
+    assert e.value.args == ("SCORES_A", "SCORES_B", "DIFFERENCE.csv") and "uncertainty.csv" in TEXT and st.INTERVAL == (0.025, 0.975)
+    with pytest.raises(Reached) as e:
+        sg.main("score m --climatology c --out o --late".split())
+    assert e.value.args == ("m", "c", "o", True)
     assert "was fitted for another store, split or rule" in TEXT and "was fitted for another store, split or rule" in (REPO / "scripts/validate/landbench/score_grid.py").read_text()

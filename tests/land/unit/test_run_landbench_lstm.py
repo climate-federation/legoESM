@@ -132,8 +132,8 @@ def test_validation_towers_come_in_whole_clusters(monkeypatch):
         assert 5 <= v.sum() <= 9 and all(v[k:k + 5].sum() in (0, 5) for k in range(0, 25, 5))
 
 
-def test_static_inputs(world):
-    _, train, daily, now, fixed = ls.inputs(world[0] / "towers.zarr", world[0] / "met.zarr")
+def test_static_inputs(world, monkeypatch):
+    _, train, daily, now, fixed, _ = ls.inputs(world[0] / "towers.zarr", world[0] / "met.zarr")
     assert train.tolist() == [True] * 10 + [False] * 2 and daily.shape == (12, 1096, 7) and now.shape == (12, 1096, 48, 9)
     classes = fixed[:, -3:]  # CSH, ENF, GRA; "" has none
     assert classes[:4].tolist() == [[0, 0, 1], [0, 1, 0], [0, 0, 0], [1, 0, 0]] and np.allclose(fixed[train, :-3].mean(0), 0, atol=1e-5) and np.allclose(fixed[train, :-3].std(0), 1, atol=1e-4)
@@ -143,7 +143,12 @@ def test_static_inputs(world):
     table, igbp = pd.read_csv(world[0] / "sites.csv"), ["GRA", "ENF", "", "CSHs"] * 3
     later = daily.copy()
     later[5, ~early] += 9  # the weather of the test year is not part of a tower's mean weather
-    np.testing.assert_array_equal(ls.static(table, igbp, later, train), ls.static(table, igbp, daily, train))
+    np.testing.assert_array_equal(ls.static(table, igbp, later, train)[0], ls.static(table, igbp, daily, train)[0])
+    with xr.open_dataset(world[0] / "surf.nc") as d:
+        d.assign(organic=0 * d.organic).to_netcdf(world[0] / "none.nc")
+    monkeypatch.setattr(ls, "SURFDATA", world[0] / "none.nc")
+    with pytest.raises(ValueError, match="same at all training towers"):
+        ls.static(table, igbp, daily, train)
 
 
 def test_it_learns_without_reading_held_out_values(world):
@@ -157,6 +162,31 @@ def test_it_learns_without_reading_held_out_values(world):
     for out, runs in (("0", [0]), ("1", [1]), ("p", [0, 1])):
         ls.predict(path / f"{out}.zarr", [path / f"{k}.eqx" for k in runs], path / "towers.zarr", path / "met.zarr")
     d, one, two = (xr.open_zarr(path / f"{k}.zarr") for k in ("p", "0", "1"))
+    assert d.attrs["fitted_on"] == ls.st.fitted_on(path / "towers.zarr", ls.st.load_split(ls.st.SPLITS, ls.st.SITES)[0])  # or the scorer refuses it
+    other = json.loads((path / "1.eqx.json").read_text())
+    other["fitted_on"]["train"] = [2000, 2002]
+    (path / "2.eqx.json").write_text(json.dumps(other))
+    (path / "2.eqx").write_bytes((path / "1.eqx").read_bytes())
+    with pytest.raises(ValueError, match="different tower stores or splits"):
+        ls.predict(path / "q.zarr", [path / "0.eqx", path / "2.eqx"], path / "towers.zarr", path / "met.zarr")
+    del other["fitted_on"]
+    (path / "2.eqx.json").write_text(json.dumps(other))
+    with pytest.raises(ValueError, match="do not say what they were fitted on"):
+        ls.predict(path / "q.zarr", [path / "2.eqx"], path / "towers.zarr", path / "met.zarr")
+    met = xr.open_zarr(path / "met.zarr").load()
+    met["WS"][:, met.time.dt.year.values == 2000] += 0.1  # corrected weather would reach the net through another scaling
+    met.to_zarr(path / "new.zarr")
+    with pytest.raises(ValueError, match="not those that the runs were trained on"):
+        ls.predict(path / "q.zarr", [path / "0.eqx"], path / "towers.zarr", path / "new.zarr")
+    with xr.open_dataset(path / "surf.nc") as s:
+        s.assign(clay_pct=s.clay_pct * 1.1).to_netcdf(path / "soil.nc")
+    with pytest.MonkeyPatch.context() as mp, pytest.raises(ValueError, match="not those that the runs were trained on"):
+        mp.setattr(ls, "SURFDATA", path / "soil.nc")
+        ls.predict(path / "q.zarr", [path / "0.eqx"], path / "towers.zarr", path / "met.zarr")
+    towers = xr.open_zarr(path / "towers.zarr").load()
+    towers.assign_attrs(run_start_utc="rebuilt").to_zarr(path / "rebuilt.zarr")  # its vegetation classes may be others
+    with pytest.raises(ValueError, match="different tower stores or splits"):
+        ls.predict(path / "q.zarr", [path / "0.eqx"], path / "rebuilt.zarr", path / "met.zarr")
     np.testing.assert_allclose(d.LE_F_MDS.values, (one.LE_F_MDS.values + two.LE_F_MDS.values) / 2, atol=1e-3)
     assert np.abs(one.LE_F_MDS.values - two.LE_F_MDS.values).max() > 1
     assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and all(np.isfinite(d[v].values).all() for v in ls.TARGETS)
@@ -165,3 +195,19 @@ def test_it_learns_without_reading_held_out_values(world):
     for i in (0, 10, 11):  # sunlight of the same half-hour and wind of the day before, at a known and at the held-out towers
         assert np.sqrt(np.mean((d.LE_F_MDS.values[i, test] - le[i, test]) ** 2)) < 0.25 * le[i, test].std()
         assert np.sqrt(np.mean((d.LE_F_MDS.values[i, -96:] - le[i, -96:]) ** 2)) < 0.4 * le[i, test].std()  # the last two days too
+
+
+def test_stores_that_are_refused(world):
+    path, _ = world
+    met, towers = (xr.open_zarr(path / k).load() for k in ("met.zarr", "towers.zarr"))
+    twice = np.arange(len(T))
+    twice[100] = 99  # one half-hour twice, the next one missing: the right number of steps
+    met.isel(time=twice).to_zarr(path / "twice.zarr")
+    with pytest.raises(ValueError, match="once and in order"):
+        ls.inputs(path / "towers.zarr", path / "twice.zarr")
+    towers["GPP_NT_VUT_REF"][:] = 0
+    towers.to_zarr(path / "flat.zarr")
+    (path / "k.eqx.json").write_text("{}")
+    with pytest.raises(ValueError, match="always the same"):
+        ls.train(path / "k.eqx", 0, 10, path / "flat.zarr", path / "met.zarr")
+    assert not (path / "k.eqx.json").exists()  # a run that dies leaves no description of an older one
