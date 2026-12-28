@@ -72,6 +72,7 @@ from legoesm.land.multilayer_land import (
     land_skin_temperature,
 )
 from legoesm.land.slab_land import step_land
+from legoesm.land.snow_column import CLM5_LAYERS
 from legoesm.land.boundary_data import cover_fracs, init_land_surface_data, make_step_land_params_updater
 from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
@@ -165,6 +166,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         g1=cfg.physics.get("g1", None),
         gs_max=cfg.physics.get("gs_max", None),
         snow_albedo=bool(cfg.physics.get("snow_albedo_feedback", True)),
+        snow_scheme=cfg.physics.get("snow_scheme", "single"),
         enable_freeze_thaw=bool(cfg.physics.get("enable_freeze_thaw", False)),
         soil_ice_impedance_exponent=cfg.physics.get("soil_ice_impedance_exponent"),
         albedo=cfg.physics.get("albedo") or {},
@@ -604,6 +606,9 @@ def build_physics(args):
         if _e_ice is not None:
             base_cfg = base_cfg._replace(richards=base_cfg.richards._replace(
                 ice_impedance_exponent=float(_e_ice)))
+        if getattr(args, "snow_scheme", "single") == "layered":
+            base_cfg = base_cfg._replace(
+                snow_scheme="layered", snow_column=base_cfg.snow_column._replace(**CLM5_LAYERS))
         # Diagnostics variant so the scan can tape GPP (the canopy's surface_out.gpp
         # is dropped from the TileResponse when carbon is off).  Same _impl as
         # step_multilayer_land — the 4th return (SurfaceFluxOutput) is already
@@ -959,6 +964,7 @@ def run(args) -> int:
                     + ("" if args.recycled_weather is None else f" (weather of {weather_years[0]}-{weather_years[-1]})")
                     + (f" CO2 {float(_co2_fixed)} ppm" if _co2_fixed is not None else ""))
     _ft = bool(getattr(getattr(config, "thermal", None), "enable_freeze_thaw", False))
+    _snow = "layered" if getattr(config, "snow_scheme", "") == "layered" else "single"
     # --- LULCC option: validate the declared land-cover dataset against the loaded
     # surfdata (fail fast on a declared-reconstruction / static-surfdata mismatch),
     # and validate the E_LUC bookkeeping config UP FRONT so a bad knob fails before
@@ -975,6 +981,7 @@ def run(args) -> int:
             LandUseChangeConfig(**{k: v for k, v in _luc_block.items() if k in _fields}))
     print(f"grid={args.grid_type} | {ncol} columns | surface={args.surface_scheme} | "
           f"carbon={config.carbon.scheme} | freeze_thaw={'on' if _ft else 'off'} | "
+          f"snow={_snow} | "
           f"cover={_lulcc_status}{'' if args.cover_year is None else f', held at {args.cover_year}'} | "
           f"land-use change={_luc_scheme} | "
           f"dt={dt:.0f}s | n_steps={args.n_steps} | forcing={forcing_desc}")
@@ -1075,7 +1082,7 @@ def run(args) -> int:
             # raises a carry pytree-structure mismatch.  Graft onto a canonical
             # cold-start template, as model_driver and run_land_spinup do.
             state = merge_land_restart_into_template(
-                loaded, init_multilayer_land_state(ncol, config, T_init=288.0))
+                loaded, init_multilayer_land_state(ncol, config, T_init=288.0), config)
             # A restart evolved on other soil hydraulics keeps its water, not
             # its matric potential.
             state, _conv = convert_ic_soil_water(
@@ -1531,6 +1538,7 @@ def run(args) -> int:
                 # Sourced from the CONSTRUCTED config (not args) so provenance
                 # reflects the physics actually run.
                 "enable_freeze_thaw": bool(config.thermal.enable_freeze_thaw),
+                "snow_scheme": _snow,
                 "soil_ice_impedance_exponent": float(
                     config.richards.ice_impedance_exponent),
                 "year": year_start, "year_end": year_end, "dt": dt,

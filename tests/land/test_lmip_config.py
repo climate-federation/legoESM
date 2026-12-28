@@ -29,6 +29,18 @@ def test_minimal_config_validates():
     assert cfg.land_frac_min == 0.0                        # default: any surfdata land (no arbitrary cutoff)
 
 
+def test_snow_layers_are_chosen_by_name_and_need_the_multilayer_land():
+    assert validate_config(_minimal()).physics["snow_scheme"] == "single"          # default applied
+    layered = _minimal()
+    layered["physics"]["snow_scheme"] = "layered"
+    assert validate_config(layered).physics["snow_scheme"] == "layered"
+    for wrong in ({"snow_scheme": "five"}, {"snow_scheme": "layered", "land_mode": "slab"}):
+        bad = _minimal()
+        bad["physics"].update(wrong)
+        with pytest.raises(ValueError, match="snow_scheme"):
+            validate_config(bad)
+
+
 def test_missing_required_field_raises():
     bad = _minimal()
     del bad["grid"]["resolution"]

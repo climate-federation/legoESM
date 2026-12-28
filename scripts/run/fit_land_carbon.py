@@ -456,7 +456,7 @@ class Experiment:
             raise ValueError(f'{path}: not a January-1 state of {year}')
         if meta.get('carbon_state') is None:
             raise ValueError(f'{path}: no carbon pools')
-        state = merge_land_restart_into_template(state, init_multilayer_land_state(self.n, self.model, T_init=288.0))
+        state = merge_land_restart_into_template(state, init_multilayer_land_state(self.n, self.model, T_init=288.0), self.model)
         state = state._replace(psi_soil=psi_from_theta(state.theta_soil, self.model.hydraulics))
         if not self.args.growth_temperature:
             state = state._replace(TgC=None)
