@@ -1872,7 +1872,7 @@ def _step_multilayer_land_impl(
         melt_rate = melt_rate + snow_drainage / dt
         snow_new = total_water(pack)
         snow_age_new = update_snow_age(
-            snow_new, snow_age, precip_snow_eff, dt, T_snow=T_surface,
+            snow_new, snow_age, snow_to_ground, dt, T_snow=T_surface,
             age_activation_K=config.land_albedo.snow_age_activation_K)
     flux_top = (infil_rain + melt_rate - evap_bare) / rho_w
 

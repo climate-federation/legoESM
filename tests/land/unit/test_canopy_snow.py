@@ -795,6 +795,23 @@ def test_fully_intercepted_snowfall_does_not_make_the_ground_snowy():
     np.testing.assert_allclose(float(so.L_soil[2]), L_s[2], rtol=1e-12)   # bare: all reaches it
 
 
+@pytest.mark.parametrize("snow", ["bulk", "layered"])
+def test_snow_caught_by_the_leaves_does_not_freshen_the_ground(snow):
+    """The age of the snow on the ground falls with the snow that reaches it: under a
+    canopy that catches all of the snowfall it runs on, on bare ground it drops."""
+    cfg = _cfg(True)._replace(snow_scheme=snow)
+    age = 20.0 * 86400.0
+    st = init_multilayer_land_state(_N, cfg, T_init=262.0)._replace(
+        snow_depth=jnp.full(_N, 5.0), snow_age=jnp.full(_N, age))
+    st = seed_snow_layers(st, cfg) if snow == "layered" else st
+    lp = _params()._replace(LAI=jnp.asarray([40.0, 2.0, 0.0]), SAI_dom=jnp.asarray([0.0, 0.6, 0.0]))
+    f = _forcing((258.0,) * _N)._replace(u_lowest=jnp.zeros(_N), v_lowest=jnp.zeros(_N))
+    new = step_multilayer_land_with_diagnostics(
+        st, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=lp)[0]
+    assert float(new.snow_age[0]) > age
+    assert float(new.snow_age[2]) == pytest.approx(age * 5.0 / 5.72, rel=2e-3)      # 0.72 kg/m2 fell
+
+
 def test_buried_canopy_with_snow_has_finite_gradients():
     """Zero exposed plant area (capacity 0) while the store still holds snow:
     the relative caps see a zero scale; values and gradients stay finite."""
