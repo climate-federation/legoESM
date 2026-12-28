@@ -884,8 +884,9 @@ CLUBB_HOST_CHOICES = {
     "clubb_levels": ("levels", ("release", "cesm")),
     "clubb_friction_heating": ("friction_heating", ("local", "column")),
 }
-# Of these, the ones that act on the cloud liquid of the closure and so need
-# clubb_liquid_partition.  The mixing diffuses the host's own tracers.
+# Of these, the ones that act only through the closure's cloud liquid and so need
+# clubb_liquid_partition.  The mixing diffuses the host's own tracers; the levels
+# also rule the fluxes of heat and water.
 CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {
     "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating"}
 ZM_CHOICE_FIELDS = {

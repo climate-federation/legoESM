@@ -51,6 +51,21 @@ def test_friction_heat_moves_within_the_column():
     assert np.all(np.abs(budget_t._energy_residual(kw, even, dt)) < 1e-7)
 
 
+def test_friction_heat_over_the_column_needs_the_fixer():
+    """The bare call hands over a dT_dt without that heat; a driver without the column
+    fixer would lose the wind energy, so it refuses the choice."""
+    from legoesm.atmosphere.physics._shared import ke_dissipation_heating
+    kw, dt = budget_t._column(), budget_t.CLUBB_DT
+    here, even = (_step(kw, _bare(friction_heating=f)) for f in ("local", "column"))
+    ke = np.asarray(ke_dissipation_heating(kw["u"], kw["v"], here[0], here[1], dt))
+    assert ke.max() > 1e-7
+    np.testing.assert_allclose(np.asarray(here[2] - even[2]), ke, atol=1e-9 * ke.max())
+    with pytest.raises(ValueError, match="no column energy fixer"):
+        clubb_mod.integrate_clubb_column(
+            kw["u"], kw["v"], kw["T"], kw["q_v"], kw["p_full"], kw["p_half"], kw["z_full"], kw["z_half"],
+            kw["T_sfc"], kw["q_sfc"], dt, 1, _bare(friction_heating="column"))
+
+
 # --- mixing_length_thvm --------------------------------------------------------
 def test_mixing_length_default_is_host_and_unchanged():
     assert clubb_mod.MIXING_LENGTH_THVM == ("host", "clubb")
