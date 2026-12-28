@@ -144,6 +144,7 @@ from legoesm.thermo import (
     charged_latent_heat,
     latent_heat_sublimation,
     mixing_ratio_to_specific_humidity,
+    prescribed_land_frozen_fraction,
     prescribed_land_latent_heat,
     saturation_specific_humidity,
     saturation_specific_humidity_ice,
@@ -1721,6 +1722,8 @@ def _make_mpas_turbulence(
         _ow_flux = None
         _hb_wh = 0.0
         _ice_flux = None
+        # Cover [-] of the non-land share whose tile charges its water L_s.
+        _ice_charged_Ls = None
         # Host-side check on the factory's concrete mask (a jnp reduction
         # here would be staged under jit); a traced mask is the driver's to
         # guard (it requires the land model wherever the run has land).
@@ -1890,6 +1893,8 @@ def _make_mpas_turbulence(
                 # u* from the cover-weighted stress (u*^2 ~ stress / rho).
                 _us = jnp.sqrt(_mix(_us_i * _us_i, _us_w * _us_w))
                 _ev_bulk = _mix(_ev_ice, _evap_of(_lh_w, _T_wat_t))
+                if _ice_tile_law in ("ice_most", "cice"):   # these laws charge L_s
+                    _ice_charged_Ls = _sic_c
                 _ice_flux = (_sh_ice, _lh_ice)
             # The surface law as the bulk call saw it (before the blended
             # water flux is pinned into ``step_config`` below).
@@ -1932,6 +1937,15 @@ def _make_mpas_turbulence(
                         else _zero_land if _hb_only else jnp.asarray(
                             forcing["evap_land"], dtype=q_sfc.dtype).reshape(nCells))
             _ev_land = jnp.where(_fl > 0.0, _ev_land, 0.0)
+            # The part of it that left snow or ice, charged L_s by the land.
+            _ev_land_fr = (
+                _ev_l * prescribed_land_frozen_fraction(
+                    _T_land, forcing["prescribed_land_phase_width_K"])
+                if _presc_tile and forcing.get("evap_land") is None
+                else forcing.get("evap_land_frozen"))
+            if _ev_land_fr is not None:
+                _ev_land_fr = jnp.where(_fl > 0.0, jnp.asarray(
+                    _ev_land_fr, dtype=q_sfc.dtype).reshape(nCells), 0.0)
             _lh_land = jnp.where(_fl > 0.0, _lh_land, 0.0)   # 0 * NaN would poison the blend
             # Coupled column lane with the atmosphere owning land and open
             # water (P5c): the bulk law covers only the open-water fraction
@@ -1950,9 +1964,12 @@ def _make_mpas_turbulence(
                                           _hb_cells("evap_hb"))
                 if forcing.get("water_heat_hb") is not None:
                     _hb_wh = _hb_cells("water_heat_hb")
+                _hb_ev_fr = (None if forcing.get("evap_frozen_hb") is None
+                             else _hb_cells("evap_frozen_hb"))
             else:
                 _w_bulk = 1.0 - _fl
                 _hb_sh = _hb_lh = _hb_ev = 0.0
+                _hb_ev_fr = None
             _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
             _sh_bulk = _sh   # the "ts_lh" land share keeps the unlimited value
             if getattr(_surf, "cam_dew_limiter", False):
@@ -1989,8 +2006,16 @@ def _make_mpas_turbulence(
                     _ice_flux = (_sh_ice, _lh_ice)
                 _ev_bulk = _ev_bulk + _d_area
                 _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
+                if _ice_charged_Ls is not None:
+                    _ev_ice = _ev_ice + _d_area
+            _frozen_parts = [_p for _p in (
+                None if _ice_charged_Ls is None else _w_bulk * _ice_charged_Ls * _ev_ice,
+                None if _ev_land_fr is None else _fl * _ev_land_fr,
+                _hb_ev_fr) if _p is not None]
             step_config = step_config._replace(surface=step_config.surface._replace(
-                prescribed_evap_kg_m2_s=_ev_blend))
+                prescribed_evap_kg_m2_s=_ev_blend,
+                prescribed_frozen_evap_kg_m2_s=(
+                    sum(_frozen_parts) if _frozen_parts else None)))
             if _lhf_only and forcing.get("T_sfc_ocean") is not None:
                 raise ValueError(
                     "forcing['lhflx_land'] without ['shflx_land'] takes the "

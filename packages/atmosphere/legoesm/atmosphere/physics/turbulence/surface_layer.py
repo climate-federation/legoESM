@@ -330,9 +330,9 @@ def surface_moisture_flux(config, lhflx, T_sfc):
     return lhflx / charged_latent_heat(config.bulk_scheme, T_sfc)
 
 
-def latent_enthalpy_correction(lhflx, evap):
+def latent_enthalpy_correction(lhflx, evap, surface_config=None):
     """Heat [W/m2, positive up] the atmosphere must ADD to its sensible flux so
-    that its energy intake equals the physical ``shflx + lhflx``.
+    that surface and air together keep the energy the surface paid.
 
     The atmosphere's moist enthalpy credits every kilogram of vapour with the
     reference ``constants.L_v`` (its constant-L convention, see
@@ -342,9 +342,17 @@ def latent_enthalpy_correction(lhflx, evap):
     booked into the diffusion's heat lower BC, never into the reported
     ``shflx``/``lhflx`` (those stay the physical fluxes).  Exactly zero when
     the surface charged the constant.
+
+    Water that leaves ICE was charged ``L_s = L_v + L_f``, but snow and ice count
+    ``-L_f`` per kilogram in the store they leave (they took it when they fell and
+    pay it when they melt), so the store already made up for ``L_f``: the air gets
+    none of it.  ``surface_config.prescribed_frozen_evap_kg_m2_s`` is that part of
+    ``evap`` (frost negative); None = no part.
     """
-    # moist-enthalpy reference L_v of the atmosphere
-    return lhflx - constants.L_v * evap   # latent-ok: reference energy definition
+    # moist-enthalpy references L_v and -L_f of the atmosphere (core.conservation)
+    heat = lhflx - constants.L_v * evap   # latent-ok: reference energy definition
+    frozen = getattr(surface_config, "prescribed_frozen_evap_kg_m2_s", None)
+    return heat if frozen is None else heat - constants.L_f * frozen  # latent-ok: reference energy definition
 
 
 # --- constant-coefficient bulk exchange (ExperimentConfig.C_H / C_E defaults) ---

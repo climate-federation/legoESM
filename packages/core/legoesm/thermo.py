@@ -1342,6 +1342,16 @@ def moist_air_cp(q_air: jax.Array) -> jax.Array:
     return constants.c_p_dry_air_nemo + constants.c_p_vapor_nemo * q_air
 
 
+def prescribed_land_frozen_fraction(T_sfc, phase_width_K=1.0):
+    """Part of a prescribed land's evaporation that leaves ice: 1 well below freezing,
+    0 well above, a tanh of ``phase_width_K`` between (0 = a switch at freezing)."""
+    T = jnp.asarray(T_sfc)
+    width = jnp.asarray(phase_width_K, dtype=T.dtype)
+    smooth = 0.5 * (1.0 - jnp.tanh((T - constants.T_freeze)
+                                  / jnp.where(width > 0, width, 1.0)))
+    return jnp.where(width == 0, (T < constants.T_freeze).astype(T.dtype), smooth)
+
+
 def prescribed_land_latent_heat(T_sfc, phase_width_K=1.0):
     """Phase-consistent prescribed heat/water conversion [J/kg].
 
@@ -1355,8 +1365,4 @@ def prescribed_land_latent_heat(T_sfc, phase_width_K=1.0):
     reservoir and converts the atmosphere's water flux.
     """
     T = jnp.asarray(T_sfc)
-    width = jnp.asarray(phase_width_K, dtype=T.dtype)
-    smooth = 0.5 * (1.0 - jnp.tanh((T - constants.T_freeze)
-                                  / jnp.where(width > 0, width, 1.0)))
-    frozen = jnp.where(width == 0, (T < constants.T_freeze).astype(T.dtype), smooth)
-    return surface_latent_heat(T, frozen)
+    return surface_latent_heat(T, prescribed_land_frozen_fraction(T, phase_width_K))

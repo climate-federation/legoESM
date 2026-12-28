@@ -450,7 +450,7 @@ def icon_turb_turbulence(cfg, column, surface, carry, *, dt, l_hori,
     # The host credits vapour with its reference latent enthalpy. The tile
     # can charge a different latent heat per kg, so book the difference in
     # the heat equation with the host's existing enthalpy convention.
-    heat_flux = shflx + latent_enthalpy_correction(lhflx, evap)
+    heat_flux = shflx + latent_enthalpy_correction(lhflx, evap, cfg.surface)
     vert = host_vertdiff(cfg, column, diff, dt, k1500m, kstart_cloud,
                          shflx=heat_flux, evap=evap, tau_x=tau_x, tau_y=tau_y)
     # Clear the consumed SSO tendencies. The enabled GWD producer exclusively

@@ -267,13 +267,14 @@ def _step(on, node):
 
 
 def _run(n_steps, T_air=(258.0, 274.0, 258.0), on=True, s_can0=(5.0, 12.0, 0.0),
-         node=False, ground=60.0):
+         node=False, ground=60.0, q_air=0.0006):
     cfg = _cfg(on, node)
     st = init_multilayer_land_state(_N, cfg, T_init=262.0)
     st = st._replace(snow_depth=jnp.full(_N, ground))
     if on:
         st = st._replace(W_canopy_snow=jnp.asarray(s_can0))
     f, dt = _forcing(T_air), 1800.0
+    f = f._replace(q_lowest=jnp.full(_N, q_air))
     dz = jnp.asarray(make_soil_grid(cfg.soil_grid).dz)
     step = _step(on, node)
 
@@ -301,6 +302,25 @@ def test_land_column_water_closes_with_canopy_snow():
     assert float(s_end[0]) > 5.0          # cold snowing spruce accumulates
     assert float(s_end[1]) < 12.0         # warm spruce unloads
     assert float(s_end[2]) == 0.0         # no plant area: nothing intercepted
+
+
+@pytest.mark.parametrize("q_air", [0.0002, 0.0020])
+def test_the_ice_a_cold_column_gives_the_air_is_what_its_snow_loses(q_air):
+    """RULE 0: ``frozen_mass_flux`` is the snow (on the ground and on the leaves) that went to the
+    air, frost negative.  The store it leaves counts it at -L_f, so the atmosphere takes the heat
+    of fusion out of the latent heat it books (surface_layer.latent_enthalpy_correction)."""
+    f, dt, _, out = _run(6, q_air=q_air)
+    cold, seen = np.asarray([0, 2]), []
+    for s, s2, r, so in out:
+        lost = f.precip_snow * dt - (s2.snow_depth + s2.W_canopy_snow - s.snow_depth - s.W_canopy_snow)
+        np.testing.assert_allclose(np.asarray(r.frozen_mass_flux * dt)[cold], np.asarray(lost)[cold], atol=1e-9)
+        seen.append(np.asarray(r.frozen_mass_flux)[cold])
+        # what is left of the water is liquid, and each part carries its own latent heat
+        T = so.T_surface
+        np.testing.assert_allclose(np.asarray(r.lhflx), np.asarray(
+            latent_heat_sublimation(T) * r.frozen_mass_flux
+            + latent_heat_vaporization(T) * (r.surface_mass_flux - r.frozen_mass_flux)), atol=1e-8)
+    assert np.all(np.sign(np.stack(seen)) == (1.0 if q_air < 0.001 else -1.0))
 
 
 def _node_step_terms(s, r, so, f, dt):

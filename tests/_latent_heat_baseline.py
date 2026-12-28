@@ -410,7 +410,7 @@ ORACLE_BUDGET: dict[str, int] = {
     # --- constant L defines the budgeted energy, or converts an observed/diagnosed flux (#2973 audit) ---
     'packages/atmosphere/legoesm/atmosphere/dynamics/gcm/icon_nh_column.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': 1,
-    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 2,
     'packages/core/legoesm/core/conservation.py': 6,
     'packages/coupler/legoesm/driver/compiled_segments.py': 1,
     'packages/coupler/legoesm/driver/functional_rollout.py': 3,

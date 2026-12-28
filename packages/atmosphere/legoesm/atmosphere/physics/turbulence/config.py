@@ -401,6 +401,10 @@ class SurfaceLayerConfig(NamedTuple):
     # the outbreak onset at -10 K, where its slope is infinite.
     cice_neutral_width: float = CICE_NEUTRAL_WIDTH
     cice_outbreak_width: float = CICE_OUTBREAK_WIDTH
+    # Part of prescribed_evap_kg_m2_s that left snow or ice and was charged L_s
+    # there [kg/m2/s, positive up, frost negative]: its heat of fusion stays with
+    # that store (surface_layer.latent_enthalpy_correction).  None = no such part.
+    prescribed_frozen_evap_kg_m2_s: float | None = None
 
 
 class SmagorinskyConfig(NamedTuple):

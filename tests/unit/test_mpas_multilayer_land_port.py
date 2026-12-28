@@ -688,6 +688,10 @@ def test_land_window_payload_roundtrip():
     got = land_window_from_checkpoint(old, 3, n_cells, land_sw_net=True)[0].sw_net
     np.testing.assert_array_equal(
         np.asarray(got), np.asarray(a2s.sw_down) * (1.0 - np.asarray(held[1])))
+    # a file from before the land told which part of its water left ice
+    old = {k: v for k, v in back.items() if k != "land_held_evap_frozen"}
+    assert land_window_from_checkpoint(old, 3, n_cells)[-1][
+        _LAND_HELD_NAMES.index("evap_frozen")] is None
     partial = {k: v for k, v in back.items() if k != "land_held_T_skin"}
     with pytest.raises(ValueError, match="incomplete land cadence state"):
         land_window_from_checkpoint(partial, 3, n_cells)

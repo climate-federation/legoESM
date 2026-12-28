@@ -318,9 +318,10 @@ def test_a_checkpoint_without_the_field_owes_nothing():
     H = SurfaceHandback(*(np.full(5, 1.0 + i) for i, _ in enumerate(SurfaceHandback._fields)))
     ck = surface_handback_payload(H)
     np.testing.assert_array_equal(surface_handback_from_payload(ck).water_heat, H.water_heat)
-    del ck["cpl_win_hb_water_heat"]
+    del ck["cpl_win_hb_water_heat"], ck["cpl_win_hb_evap_frozen"]
     old = surface_handback_from_payload(ck)
     assert np.all(np.asarray(old.water_heat) == 0.0) and float(old.shflx[0]) == 1.0
+    assert np.all(np.asarray(old.evap_frozen) == 0.0)
     del ck["cpl_win_hb_evap"]
     with pytest.raises(ValueError, match="partial"):
         surface_handback_from_payload(ck)

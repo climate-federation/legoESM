@@ -253,6 +253,11 @@ class TileResponse(NamedTuple):
     # near-infrared diffuse light, (ncol, 4), beside the broadband ``albedo``.
     # Land tile with ``MultiLayerLandConfig.albedo_by_band`` only.
     albedo_bands: jax.Array | None = None
+    # Part of ``surface_mass_flux`` that leaves the tile's ICE (snow or ice that
+    # sublimates; frost negative) [kg/m2/s, positive up].  The tile charged it L_s and
+    # its own store gives up ``-L_f`` per kilogram, so of the latent heat the air
+    # receives only ``L_v``.  None: the tile does not tell, nothing counts as ice.
+    frozen_mass_flux: jax.Array | None = None
 
 
 class SurfaceToAtm(NamedTuple):

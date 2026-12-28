@@ -351,8 +351,9 @@ def land_radiating_surface(T_sea, f_land, E_sea, T_rad_land, eps_land):
 
 
 # Per-cell fields of the MPAS land step tuple, after the state: T_sfc, albedo,
-# q_surface, shflx, lhflx, surface_mass_flux, stress, held, T_rad, emissivity.
-_LAND_STEP_N_CELL = 11
+# q_surface, shflx, lhflx, surface_mass_flux, frozen_mass_flux, stress, held,
+# T_rad, emissivity, 2 m temperature.
+_LAND_STEP_N_CELL = 12
 
 
 def gather_land_step(run, ncol, padded, proc, allgather):
@@ -2061,11 +2062,12 @@ def surface_handback_payload(H):
 def surface_handback_from_payload(payload):
     """The ``SurfaceHandback`` a checkpoint carries, or ``None`` when it
     carries none; a partial set is refused, except that a checkpoint written
-    before ``water_heat`` existed owes none (zero)."""
+    before ``water_heat`` or ``evap_frozen`` existed holds none (zero)."""
     from legoesm.coupler.coupler import SurfaceHandback
-    if "cpl_win_hb_shflx" in payload and "cpl_win_hb_water_heat" not in payload:
-        payload = {**payload, "cpl_win_hb_water_heat":
-                   np.zeros_like(payload["cpl_win_hb_shflx"])}
+    if "cpl_win_hb_shflx" in payload:
+        zero = np.zeros_like(payload["cpl_win_hb_shflx"])
+        payload = {"cpl_win_hb_water_heat": zero,
+                   "cpl_win_hb_evap_frozen": zero, **payload}
     keys = [f"cpl_win_hb_{f}" for f in SurfaceHandback._fields]
     have = [k for k in keys if k in payload]
     if not have:
@@ -2081,7 +2083,8 @@ def surface_handback_from_payload(payload):
 _LAND_HELD_BANDS = ("albedo_vis_beam", "albedo_vis_dif", "albedo_nir_beam",
                     "albedo_nir_dif")
 _LAND_HELD_NAMES = ("T_skin", "albedo", "qsfc_last", "qsfc", "shflx", "lhflx",
-                    "evap", "beta", "T_rad", "emis", *_LAND_HELD_BANDS)
+                    "evap", "beta", "T_rad", "emis", "evap_frozen",
+                    *_LAND_HELD_BANDS)
 # ``beta`` (R-ex): once the solved-humidity channel is live the loop stops
 # refreshing the traced beta, so it is NOT a function of the restored soil
 # state; without it a restart re-derives it and the restart set differs.
@@ -16510,6 +16513,7 @@ class ModelDriver:
         _land_shflx_cells = None       # (nCells,) land's own sensible flux
         _land_lhflx_cells = None       # (nCells,) land's own latent flux
         _land_evap_cells = None        # (nCells,) land's own water flux [kg/m2/s]
+        _land_evap_frozen_cells = None  # (nCells,) the part of it that left ice
         _land_taumag_cells = None      # (nCells,) land's last valid |stress| [Pa]
         _land_taumag_valid = None      # (nCells,) a land step has succeeded
         _land_taumag_fresh = None      # (nCells,) value from the LAST land step
@@ -17028,6 +17032,7 @@ class ModelDriver:
                                 for o in (
                                     resp.T_sfc, _alb_out, resp.q_surface,
                                     resp.shflx, resp.lhflx, resp.surface_mass_flux,
+                                    resp.frozen_mass_flux,
                                     _taumag, _held_f, resp.T_rad, _emis, *icon_exchange))
                             # 2 m T: NaN (= no land screen value) off the
                             # land columns, never a valid-looking 0 K
@@ -17037,6 +17042,7 @@ class ModelDriver:
                                _n_fb_rej, _n_unconv_land, _n_iter_max))
                 return (new_state, resp.T_sfc, _alb_out, resp.q_surface,
                         resp.shflx, resp.lhflx, resp.surface_mass_flux,
+                        resp.frozen_mass_flux,
                         _taumag, _held_f, resp.T_rad, _emis, *icon_exchange, _t2m,
                         _n_held, _n_held_land, _n_fb_land, _n_fb_rej,
                         _n_unconv_land, _n_iter_max)
@@ -17780,6 +17786,7 @@ class ModelDriver:
                 _land_shflx_cells = jnp.zeros_like(_q_air0)
                 _land_lhflx_cells = jnp.zeros_like(_q_air0)
                 _land_evap_cells = jnp.zeros_like(_q_air0)
+                _land_evap_frozen_cells = jnp.zeros_like(_q_air0)
                 if _icon_vdiff:
                     _icon_land_exchange = jnp.zeros((_q_air0.size, 2), dtype=_q_air0.dtype)
                 if _land_stress_on or _icon_vdiff:
@@ -17998,7 +18005,8 @@ class ModelDriver:
                 int(jnp.asarray(self.state.p_s.data).reshape(-1).shape[0]),
                 land_sw_net=_land_sw_exact)
             (_lw_T, _lw_alb, _lw_qlast, _lw_qs, _lw_sh, _lw_lh,
-             _lw_ev, _lw_beta, _lw_Trad, _lw_emis, *_lw_bands) = cast_pytree(
+             _lw_ev, _lw_beta, _lw_Trad, _lw_emis, _lw_evfr,
+             *_lw_bands) = cast_pytree(
                 _lw_held, None, "storage", allow_downcast=True)
             if _lw_T is not None:
                 _land_T_skin = self._land_T_skin_last = _lw_T
@@ -18025,6 +18033,9 @@ class ModelDriver:
             if _land_qsfc_cells is not None and _lw_qs is not None:
                 _land_qsfc_cells, _land_shflx_cells = _lw_qs, _lw_sh
                 _land_lhflx_cells, _land_evap_cells = _lw_lh, _lw_ev
+                # (a checkpoint from before it was kept: none until the next call)
+                _land_evap_frozen_cells = (
+                    jnp.zeros_like(_lw_ev) if _lw_evfr is None else _lw_evfr)
             if _land_beta_cells is not None and _lw_beta is not None:
                 _land_beta_cells = _lw_beta
             elif (_land_beta_cells is not None and _lw_T is not None
@@ -18163,22 +18174,26 @@ class ModelDriver:
             """Prescribed-land channels at simulated day ``_day``: (skin T
             [K], sensible heat or None, latent heat or None [W m-2, positive
             UPWARD, into the atmosphere], water flux or None [kg m-2 s-1,
-            positive upward = hfls / phase-aware latent heat at ts], albedo or None), host
-            interpolation, then the lane's dtype."""
+            positive upward = hfls / phase-aware latent heat at ts], the part of it
+            that left ice or None, albedo or None), host interpolation, then the
+            lane's dtype."""
             from legoesm.forcing.prescribed_land import prescribed_land_at_day
-            from legoesm.thermo import prescribed_land_latent_heat
+            from legoesm.thermo import (
+                prescribed_land_frozen_fraction, prescribed_land_latent_heat)
             _ts, _sh, _lh, _alb = prescribed_land_at_day(
                 self._land_presc, float(_day))
             _dt_ = self.state.p_s.data.dtype
             _ts = jnp.asarray(_ts, dtype=_dt_)
             _alb = None if _alb is None else jnp.asarray(_alb, dtype=_dt_)
             if not _land_presc_fluxes:
-                return _ts, None, None, None, _alb
+                return _ts, None, None, None, None, _alb
             _lh = jnp.asarray(_lh, dtype=_dt_)
+            _width = cfg.land_prescribed_phase_width_K
+            _ev = _lh / prescribed_land_latent_heat(_ts, _width)
             return (_ts,
                     jnp.asarray(_sh, dtype=_dt_) if _land_presc_sh else None,
-                    _lh, _lh / prescribed_land_latent_heat(
-                        _ts, cfg.land_prescribed_phase_width_K), _alb)
+                    _lh, _ev, _ev * prescribed_land_frozen_fraction(_ts, _width),
+                    _alb)
 
         self._prescribed_land_budget = None
         self._prescribed_land_budget_steps = 0
@@ -18204,7 +18219,8 @@ class ModelDriver:
             _land_presc_day = int(np.floor(
                 _DAY_ORIGIN + start_step * DT / 86400.0))
             (_land_T_skin, _land_shflx_cells, _land_lhflx_cells,
-             _land_evap_cells, _land_albedo_cells) = _presc_land_arrays(
+             _land_evap_cells, _land_evap_frozen_cells,
+             _land_albedo_cells) = _presc_land_arrays(
                 float(_land_presc_day))
             # The published ts / tas read the land skin from here; without it
             # they fall back to the ocean anchor over land.
@@ -18223,7 +18239,8 @@ class ModelDriver:
                 if _presc_day_now != _land_presc_day:
                     _land_presc_day = _presc_day_now
                     (_land_T_skin, _land_shflx_cells, _land_lhflx_cells,
-                     _land_evap_cells, _land_albedo_cells) = _presc_land_arrays(
+                     _land_evap_cells, _land_evap_frozen_cells,
+                     _land_albedo_cells) = _presc_land_arrays(
                         float(_land_presc_day))
                     self._land_T_skin_last = _land_T_skin
                     if _land_presc_z0m_on:
@@ -18713,6 +18730,7 @@ class ModelDriver:
                     _forcing["shflx_land"] = _land_shflx_cells
                     _forcing["lhflx_land"] = _land_lhflx_cells
                     _forcing["evap_land"] = _land_evap_cells
+                    _forcing["evap_land_frozen"] = _land_evap_frozen_cells
                     if _ice_sheet_bulk_w is not None:
                         # Prescribed 'ts_fluxes': land-tile-law sensible
                         # heat on the glacier-dominant cells.
@@ -18724,6 +18742,7 @@ class ModelDriver:
                     # turbulence keeps its bulk sensible heat over land.
                     _forcing["lhflx_land"] = _land_lhflx_cells
                     _forcing["evap_land"] = _land_evap_cells
+                    _forcing["evap_land_frozen"] = _land_evap_frozen_cells
                 if _land_presc_z0m_cells is not None:
                     # Prescribed land: the land fraction's stress from the
                     # land-tile law at the file's momentum roughness.
@@ -18769,6 +18788,7 @@ class ModelDriver:
                     for _k, _v in (("shflx_hb", _H.shflx),
                                    ("lhflx_hb", _H.lhflx),
                                    ("evap_hb", _H.evap),
+                                   ("evap_frozen_hb", _H.evap_frozen),
                                    ("taux_hb", _H.tau_x),
                                    ("tauy_hb", _H.tau_y),
                                    ("water_heat_hb", _H.water_heat)):
@@ -19184,6 +19204,7 @@ class ModelDriver:
                     (self._land_ml_state, _land_T_skin,
                      _land_albedo_cells, _land_qsfc_step,
                      _land_shflx_step, _land_lhflx_step, _land_evap_step,
+                     _land_evap_frozen_step,
                      _land_taumag_step, _land_held_step,
                      _land_Trad_cells, _land_emis_cells, *_icon_exchange_step,
                      _land_T2m_step,
@@ -19251,6 +19272,7 @@ class ModelDriver:
                         _land_shflx_cells = _land_shflx_step
                         _land_lhflx_cells = _land_lhflx_step
                         _land_evap_cells = _land_evap_step
+                        _land_evap_frozen_cells = _land_evap_frozen_step
                         if _icon_vdiff:
                             _new_exchange = jnp.stack(
                                 [jnp.asarray(v).reshape(-1) for v in _icon_exchange_step],
@@ -19289,7 +19311,8 @@ class ModelDriver:
                          _land_lhflx_cells, _land_evap_cells,
                          _land_beta_cells, _land_taumag_cells,
                          _land_taumag_valid, _land_taumag_fresh,
-                         _land_Trad_cells, _land_emis_cells
+                         _land_Trad_cells, _land_emis_cells,
+                         _land_evap_frozen_cells
                          ) = _exchange_halo_cell_fields(
                             self._voronoi_layout.halo_exchange,
                             (_land_T_skin, _land_albedo_cells,
@@ -19298,7 +19321,8 @@ class ModelDriver:
                              _land_evap_cells, _land_beta_cells,
                              _land_taumag_cells, _land_taumag_valid,
                              _land_taumag_fresh,
-                             _land_Trad_cells, _land_emis_cells))
+                             _land_Trad_cells, _land_emis_cells,
+                             _land_evap_frozen_cells))
                         if _by_band:
                             _land_bands_cells = jnp.stack(_exchange_halo_cell_fields(
                                 self._voronoi_layout.halo_exchange,
@@ -19323,7 +19347,7 @@ class ModelDriver:
                      getattr(self, "_land_qsfc_last", None),
                      _land_qsfc_cells, _land_shflx_cells,
                      _land_lhflx_cells, _land_evap_cells, _land_beta_cells,
-                     _land_Trad_cells, _land_emis_cells,
+                     _land_Trad_cells, _land_emis_cells, _land_evap_frozen_cells,
                      *(() if _land_bands_cells is None else _land_bands_cells.T)))
                 if _icon_land_exchange is not None:
                     self._land_window.update(zip(
@@ -19949,6 +19973,7 @@ class ModelDriver:
                         "_land_beta_cells", "_land_taumag_cells",
                         "_land_taumag_valid", "_land_taumag_fresh",
                         "_land_Trad_cells", "_land_emis_cells",
+                        "_land_evap_frozen_cells",
                         "_land_a2s_sum", "_land_a2s_n", "_land_cz_wsum",
                         "_land_w_sum",
                         *(("_cpl_sums", "_cpl_n") if _CPL_K is not None
