@@ -100,7 +100,8 @@ All notable changes to legoESM. Format roughly follows
   `adaptive_implicit_vertadv` it also hands the depth mean of the term to the barotropic solver, and
   that option is refused with `barotropic_solver="implicit_unsplit"`, which would skip the term.
   **Results change** for coupled, OMIP, MPAS and idealised runs with vector-invariant momentum that name
-  no vertical scheme or name `upwind_perturbation`; the old pairing can no longer be selected. The three
+  no vertical scheme, and equally for those that name `upwind_perturbation`: the name stays valid and now
+  means the new form. No setting brings the old pairing back; use an older version for it. The three
   OMIP production cards (`orca1_faithful_card`, `_fesom_orca1faithtint_d30`, `_mpas_orca1faithtint_d30`)
   name `nemo_advective` and do not change; the other OMIP cards name nothing and do, also the 1-degree
   standard card of August 2026. Known defect, not changed: `nemo_advective` with
