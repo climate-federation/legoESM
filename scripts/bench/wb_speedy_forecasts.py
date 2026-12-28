@@ -174,7 +174,7 @@ def prepare(a):
 
 def run(a):
     # Apply the same production backend defaults before any JAX initialization.
-    backend = Path('packages/core/legoesm/runtime/backend.py')
+    backend = Path('packages/core/legoesm/core/backend.py')
     spec = importlib.util.spec_from_file_location('forecast_backend', backend)
     policy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(policy)
