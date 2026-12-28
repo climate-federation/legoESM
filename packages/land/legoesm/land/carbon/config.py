@@ -198,7 +198,7 @@ class CarbonConfig(NamedTuple):
 
     # --- Leaf traits of the two-leaf canopy, on top of its table values per plant type ---
     # Here and not in the canopy's own set-up, because they are fitted per place together
-    # with the traits below (:func:`legoesm.land.multilayer_land.scale_leaf_traits`).
+    # with the traits below (``surface_scheme.two_leaf_canopy.scale_leaf_traits``).
     leaf_capacity_scale: float = 1.0     # Factor on Vcmax25 of C3 and C4 leaves [-]
     stomatal_slope_scale: float = 1.0    # Factor on the stomatal slope of C3 and C4 leaves [-]
 

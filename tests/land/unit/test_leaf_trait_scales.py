@@ -7,7 +7,10 @@ import numpy as np
 import pytest
 
 from legoesm.land.canopy.config import PlantTiles
-from legoesm.land.multilayer_land import scale_leaf_traits
+from legoesm.land.config import LandConfig
+from legoesm.land.slab_land import step_land_with_diagnostics
+from legoesm.land.surface_scheme.patch_mosaic import flat_plant_types
+from legoesm.land.surface_scheme.two_leaf_canopy import scale_leaf_traits
 from tests.land.integration.test_prognostic_lai_interception import _case, _step, fp64_policy  # noqa: F401
 from tests.land.integration.test_canopy_carbon_coupling import _canopy_params, _make_forcing
 
@@ -30,6 +33,11 @@ def test_each_factor_scales_its_trait_of_both_leaf_types_at_its_own_column():
                               cfg._replace(carbon=cfg.carbon._replace(leaf_capacity_scale=capacity, stomatal_slope_scale=slope))).tiles.params
     for name, factor in expected.items():
         np.testing.assert_array_equal(getattr(tiles, name), getattr(two, name) * factor[:, None])
+    # A type without a slope of its own has the column's, factor included.
+    bare = p._replace(tiles=PlantTiles(jnp.full((3, 2), 0.5), two._replace(m_C3=None)))
+    flat = flat_plant_types(scale_leaf_traits(bare, cfg._replace(carbon=cfg.carbon._replace(leaf_capacity_scale=capacity, stomatal_slope_scale=slope))))
+    np.testing.assert_array_equal(flat.m_C3, jnp.repeat(p.m_C3 * slope, 2))
+    np.testing.assert_array_equal(flat.m_C4, (two.m_C4 * slope[:, None]).ravel())
 
 
 @jax.jit
@@ -69,3 +77,9 @@ def test_refused_where_no_two_leaf_canopy_would_read_them():
         scale_leaf_traits(None, cfg)
     with pytest.raises(ValueError, match="two-leaf canopy"):
         scale_leaf_traits(params, cfg._replace(surface_scheme=object()))
+    with pytest.raises(ValueError, match="leaf capacity and slope"):       # a default slope would drop the factor
+        scale_leaf_traits(params._replace(m_C3=None), cfg)
+    # The slab land model asks the same function, whatever its surface scheme.
+    slab = LandConfig()
+    with pytest.raises(ValueError, match="two-leaf canopy"):
+        step_land_with_diagnostics(None, None, slab._replace(carbon=slab.carbon._replace(stomatal_slope_scale=1.1)), 1.0, 60.0)
