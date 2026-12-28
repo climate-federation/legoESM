@@ -85,7 +85,7 @@ def reset_slow_pools(pools, means, carbon_cfg, *, return_raw=False):
     from legoesm.land.carbon.fire import clm5_fire_params
     from legoesm.land.carbon.spinup import SlowPoolFluxes, analytic_slow_pool_equilibrium
 
-    every_type = clm5_fire_params(np.eye(17))
+    every_type = clm5_fire_params(np.eye(17), np.ones(17))
     if np.any(every_type.killed_lit) or np.any(every_type.burnt_som_active):
         raise ValueError("som_active_fire holds more than killed wood, the only part that scales with wood")
     ref = {f: jnp.asarray(pools[f]) for f in CarbonState._fields}
