@@ -43,6 +43,17 @@ def test_the_yield_is_found_through_the_scatter_of_towers():
     assert wrong(got) < .4 * wrong(np.full(len(light), got.mean()))                    # one number for all leaves more than twice the error
 
 
+def test_one_odd_tower_does_not_bend_the_response_to_weather():
+    """A stand that glows three times as much as the others, seen for years under a strong sun, says nothing about a strong sun."""
+    r, cell = np.random.default_rng(0), np.r_[np.repeat(np.arange(20), 24), np.full(240, 20)]
+    weather = np.stack([np.where(cell < 20, r.uniform(3, 30, len(cell)), r.uniform(24, 30, len(cell))), r.uniform(.2, .7, len(cell)),
+                        r.uniform(-5, 28, len(cell)), r.uniform(-1, 3, len(cell))], 1)
+    records = dict(photosynthesis=np.full(len(cell), 5.), weather=weather, cell=cell, fluorescence=np.where(cell < 20, .3, .9))
+    network = F.learn(records, np.zeros((10, 21)))
+    dim, bright = op.fluorescence_yield(network, np.array([[8., .45, 12., 1.], [27., .45, 12., 1.]]), np.zeros((10, 2)))
+    assert abs(np.log(bright / dim)) < .15
+
+
 def test_score_tells_the_level_in_both_directions(monkeypatch):
     cells = dict(kind=np.array([NF, CRO]), cover=np.zeros((10, 2)))
     records = dict(fluorescence=np.array([.1, .2, .3, .1, .2, .3]), photosynthesis=np.array([2., 4., 6., 4., 8., 12.]), weather=np.zeros((6, 4)), cell=np.repeat([0, 1], 3))

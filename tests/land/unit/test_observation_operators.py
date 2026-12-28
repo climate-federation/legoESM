@@ -353,12 +353,13 @@ def test_yield_of_the_fluorescence_network_is_the_geometric_mean_of_its_parts():
 
 
 def test_tropomi_and_its_yield_are_means_over_the_same_cells(tmp_path):
-    """Two cells to a column: one unseen, one with too few soundings, one half sea.  Photosynthesis times yield is then what is measured."""
+    """Two cells to a column: one unseen, one with too few soundings, one half sea, one without weather.  Photosynthesis times yield is then what is measured."""
     import xarray as xr
     r, shape, n = np.random.default_rng(2), (1, 2, 4), small_network()
     fields = {name: np.ones(shape) for name in ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'gpp_fluxnet_weight', 'et_fluxnet_weight', 'agb_yan', 'bgb_yan',
                                                 'LWE_normalized', 'LWE_uncertainty')}
     fields |= dict(SOLR=r.uniform(5, 20, shape), T_mean=r.uniform(0, 20, shape), VPD=r.uniform(1, 20, shape))
+    fields['VPD'][0, 1, 3] = np.nan
     cover = {k: r.uniform(0, 10, shape[1:]) for k in op.DRIVER_PLANT_COVER}
     where = dict(lat=[45., -45.], lon=[0., 90., 180., 270.])                          # from north to south
     xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in fields.items()} | {k: (('lat', 'lon'), v) for k, v in cover.items()},
@@ -369,6 +370,7 @@ def test_tropomi_and_its_yield_are_means_over_the_same_cells(tmp_path):
     grown = np.repeat([[5., 5., 2., 2., 9., 9., 0., 0.]], 2, axis=0)                   # photosynthesis of the four columns, the first two in the north
     seen, count = (grown * light).reshape(2, 2, 4), np.full((2, 2, 4), op.MIN_SOUNDINGS)
     seen[1, 0, 0], count[1, 0, 2], seen[1, 0, 2] = np.nan, op.MIN_SOUNDINGS - 1, 50.
+    seen[1, 1, 3] = 3.                                                                 # where no yield is known
     xr.Dataset(dict(fluorescence=(('time', 'lon', 'lat'), seen.transpose(0, 2, 1)), soundings=(('time', 'lon', 'lat'), count.transpose(0, 2, 1))),
                coords=dict(time=np.array(['2019-06-01', '2019-07-01'], 'datetime64[ns]'), **where)).to_netcdf(tmp_path / 'tropomi.nc')
     w = op.spatial_weights([45., -45.], where['lon'], [-45, 45], [45, 225])
@@ -376,7 +378,7 @@ def test_tropomi_and_its_yield_are_means_over_the_same_cells(tmp_path):
     how = dict(model_land_fraction=np.full(4, .5), groundwater_ok=np.ones(4, bool), glacier_columns=np.zeros(4, bool))
     got, _ = op.load_driver_month(tmp_path / 'driver.nc', '2019-07', w, land, fluorescence=(tmp_path / 'tropomi.nc', n), **how)
     value = lambda name: np.asarray(got[name].value)
-    close(value('yield'), [(light[4] + .5 * light[5]) / 1.5, (light[6] + light[7]) / 2, light[1], np.nan])      # south, then north: half of the last column's land is not enough
+    close(value('yield'), [(light[4] + .5 * light[5]) / 1.5, light[6], light[1], np.nan])      # south, then north: half of the last column's land is not enough
     np.testing.assert_allclose(value('TROPOMI'), value('yield') * [9., 0., 5., np.nan], rtol=1e-6)
     xr.open_dataset(tmp_path / 'tropomi.nc').isel(time=[0]).to_netcdf(tmp_path / 'other.nc')      # months without the satellite are empty, no error
     empty, _ = op.load_driver_month(tmp_path / 'driver.nc', '2019-07', w, land, fluorescence=(tmp_path / 'other.nc', n), **how)
