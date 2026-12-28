@@ -15,6 +15,7 @@ from legoesm.grids.topography import (
     load_real_topography,
 )
 from tests._code_at_commit import arrays_at, assert_same_bits
+from tests.unit import _loader_terrain_case
 
 _GEN = Path(__file__).resolve().parents[2] / "scripts" / "data" / "make_geography.py"
 _spec = importlib.util.spec_from_file_location("make_geography", _GEN)
@@ -838,61 +839,15 @@ def x64():
     jax.config.update("jax_enable_x64", orig)
 
 
-# The last commit whose terrain was checked to be the one before the geography
-# file existed (acd8798d83), and the one before "binned_max".
-_TERRAIN_BASE = "320a71ec53"
-
-
-def _loader_terrain(tmp_path=None):
-    """Terrain and land fraction of the topography loader and of the legacy
-    geography mode, on two grids: fp32 policy with x64 on."""
-    import tempfile
-
-    import jax
-    import xarray as xr
-    from legoesm.grids.latlon import create_latlon_grid
-    from legoesm.grids.voronoi import create_voronoi_mesh
-    from legoesm.core import precision
-    tmp_path = Path(tempfile.mkdtemp(dir=tmp_path))
-    jax.config.update("jax_enable_x64", True)
-    # other test modules change both at import; the autouse fixture restores them
-    precision.set_policy(precision.PrecisionPolicy.fp32())
-    precision.clear_module_overrides()
-    mesh = create_voronoi_mesh(3)
-    rng = np.random.default_rng(0)
-    lat_e, lon_e = np.arange(89.5, -90.0, -1.0), np.arange(-179.5, 180.0, 1.0)
-    z = rng.normal(0.0, 2000.0, (lat_e.size, lon_e.size))
-    lat_m, lon_m = np.arange(-89.0, 90.0, 2.0), np.arange(1.0, 360.0, 2.0)
-    f = (rng.uniform(0.0, 1.0, (lat_m.size, lon_m.size))
-         * (rng.uniform(size=(lat_m.size, lon_m.size)) > 0.5))
-    ep = _write(xr.Dataset({"z": (("latitude", "longitude"), z, {"units": "m"})},
-                           coords={"latitude": lat_e, "longitude": lon_e}), tmp_path, "e.nc")
-    mp = _write(xr.Dataset({"sftlf": (("lat", "lon"), f)},
-                           coords={"lat": lat_m, "lon": lon_m}), tmp_path, "m.nc")
-    g = xr.Dataset({"elevation": (("lat", "lon"), z, {"units": "m"}),
-                    "land_fraction": (("lat_lf", "lon_lf"), f)},
-                   coords={"lat": lat_e, "lon": lon_e, "lat_lf": lat_m, "lon_lf": lon_m})
-    g.attrs["legoesm_geography_version"] = 1
-    gp = _write(g, tmp_path, "g.nc")
-    cfg = TopographyConfig(source="file", path=ep, elev_var="z", lat_var="latitude",
-                           lon_var="longitude", smoothing_passes=4,
-                           land_mask_path=mp, land_mask_var="sftlf")
-    out = {}
-    for name, grid in (("mpas3", mesh), ("latlon", create_latlon_grid(45, 90))):
-        for lane, terrain in (("loader", load_real_topography(grid, config=cfg)),
-                              ("legacy", geo.geography_terrain(grid, gp, "legacy",
-                                                               smoothing_passes=4))):
-            for field, x in zip(("phis", "f_land"), terrain, strict=True):
-                out[f"{name}/{lane}/{field}"] = np.asarray(x)
-    return out
-
-
 def test_terrain_is_bitwise_the_pre_geography_loader(x64, tmp_path):
-    got = _loader_terrain(tmp_path)
-    assert_same_bits(got, arrays_at(_TERRAIN_BASE, __file__, "_loader_terrain", tmp_path,
-                                    paths=("scripts/data",)))
-    for key in got:
-        np.testing.assert_array_equal(got[key], got[key.replace("legacy", "loader")])
+    """The loader, and the legacy mode of a geography file, give what the loader
+    gave at acd8798d83, the last commit without geography files."""
+    before = arrays_at("acd8798d83", _loader_terrain_case.__file__, "loader_terrain", tmp_path)
+    grids, config, geography = _loader_terrain_case.terrain_case(tmp_path)
+    for terrain in (lambda g: load_real_topography(g, config=config),
+                    lambda g: geo.geography_terrain(g, geography, "legacy", smoothing_passes=4)):
+        assert_same_bits(_loader_terrain_case.as_arrays(
+            {name: terrain(grid) for name, grid in grids.items()}), before)
 
 
 _DEEPMIP = Path("/burg-archive/glab/users/pg2328/data/deepmip_eocene/"
@@ -1000,8 +955,9 @@ def _binned_terrain(tmp_path=None):
 
 
 def test_binned_terrain_is_bitwise_unchanged(x64, tmp_path):
+    """Unchanged since 320a71ec53, the commit before "binned_max"."""
     assert_same_bits(_binned_terrain(tmp_path),
-                     arrays_at(_TERRAIN_BASE, __file__, "_binned_terrain", tmp_path,
+                     arrays_at("320a71ec53", __file__, "_binned_terrain", tmp_path,
                                paths=("scripts/data",)))
 
 

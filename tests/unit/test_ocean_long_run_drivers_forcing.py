@@ -214,6 +214,7 @@ def test_driver_loops_step_through_the_forcing(script, argv, tmp_path,
     monkeypatch.setattr(m, "step_with_omip2_forcing", counted)
     driver = m if script == "run_omip2.py" else _load(
         f"_{script[:-3]}_1820", _REPO / "scripts/run/ocean_long_runs" / script)
+    # 3600 s: the ocean model refuses longer steps on these grids since #3129
     monkeypatch.setattr(sys, "argv", [script, "--smoke", "--dt", "3600",
                                       "--output", str(tmp_path), *argv]
                         + ([] if script == "run_bryan_thc.py"

@@ -187,8 +187,22 @@ def test_skin_temperature_blend_reaches_native_accumulator():
         dc._spatial_monthly.finalize(min_sample_fraction=0)['field_2d_ts'][0], actual)
 
 
-# The first CLM call fixes the precision of the lookup tables for the whole process.
-@pytest.mark.usefixtures("float64")
+@pytest.fixture
+def clm_in_float64(float64):
+    """CLM's tables take the precision of its first call in the process.  Set them up
+    again for this test, and let the next user set them up in its own precision."""
+    from legoesm.land.canopy import clm_ml_interface as clm
+
+    def forget():
+        clm._CLM_INITIALIZED = False
+        clm._PSIHAT_RSL = clm._APPLIED_TURBULENCE_SCHEME = None
+
+    forget()
+    yield
+    forget()
+
+
+@pytest.mark.usefixtures("clm_in_float64")
 def test_clm_warm_reference_geometry_is_traceable_and_correction_once():
     from legoesm.land.canopy.clm_ml_interface import (
         refresh_reference_height, _build_stubs, _ensure_clm_initialized)
@@ -221,7 +235,7 @@ def test_clm_warm_reference_geometry_is_traceable_and_correction_once():
     np.testing.assert_array_equal(stubs['frictionvel'].forc_hgt_u_patch[1:], heights[1:])
 
 
-@pytest.mark.usefixtures("float64")  # the canopy radiation closure check needs it
+@pytest.mark.usefixtures("clm_in_float64")  # the canopy radiation closure check needs it
 def test_clm_warm_step_uses_new_height_and_one_temperature_correction():
     from tests.land.integration.test_clm_ml_jit_forward import _warm_start, _forcing as clm_forcing
     from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
