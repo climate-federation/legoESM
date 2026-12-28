@@ -8,17 +8,24 @@ Tests each scheme individually for:
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 import jax
 import jax.numpy as jnp
 
-from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+from legoesm.atmosphere.physics import combined
+from legoesm.atmosphere.physics.combined import PhysicsConfig
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
-from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig, MorrisonConfig
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
 from legoesm.core.field import Field
+
+# One scheme at a time: since 278bfb8bbb a run without a turbulence scheme adds the
+# bulk surface exchange, which needs a surface temperature.
+make_physics = partial(combined.make_physics, surface_bulk_coeffs=None)
 
 
 def _make_hydrostatic_setup():
@@ -276,7 +283,9 @@ class TestMicrophysicsSchemes:
 
     def test_morrison(self):
         state, grid, sigma = _make_hydrostatic_setup()
-        cfg = _none_config(microphysics=MicrophysicsConfig(scheme="morrison"))
+        # the default warm rain (kk2000_cam6) needs CLUBB's relvar
+        cfg = _none_config(microphysics=MicrophysicsConfig(
+            scheme="morrison", morrison=MorrisonConfig(warm_rain_scheme="kk2000")))
         tend, _ = make_physics(cfg, "hydrostatic", dt=300.0)(state, grid, sigma)
         _check_tendencies(tend, "microphysics/morrison")
 
