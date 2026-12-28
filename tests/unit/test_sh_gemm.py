@@ -409,6 +409,20 @@ def test_sh_gemm_auto_enabled_on_gpu_tpu(monkeypatch):
         assert _sh_gemm_enabled() is False
 
 
+def test_2d_transforms_gemm_match_default(monkeypatch):
+    """With the GEMM path the 2-D transforms are one level of the 3-D ones."""
+    grid = _grid()
+    f, c = _rand_field(grid)[..., 0], _rand_coeffs(grid)[:, 0]
+    for name, fn, x in (("synthesis", sh_synthesis, c), ("synthesis H", sh_synthesis_H, c),
+                        ("analysis", sh_analysis, f)):
+        off, on = _parity_off_on(monkeypatch, lambda fn=fn, x=x: fn(grid, x))
+        assert off.shape == on.shape and off.dtype == on.dtype, name
+        _assert_close(off, on, label=name)
+        off, on = _parity_off_on(monkeypatch, lambda fn=fn, x=x: jax.grad(
+            lambda a: jnp.sum(jnp.abs(fn(grid, a)) ** 2))(x))
+        _assert_close(off, on, label=name + " gradient")
+
+
 def _looped_scatters(fn, *args):
     """complex128 scatters with several indices anywhere in the trace of ``fn``."""
     from jax.extend.core import jaxprs_in_params

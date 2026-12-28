@@ -167,6 +167,14 @@ def _in_parts(move, x: jax.Array) -> jax.Array:
     return jax.lax.complex(move(x.real), move(x.imag))
 
 
+def _one_level_as_3d() -> bool:
+    """True where the 2-D transforms run as one level of the 3-D ones: with the
+    GEMM path (the default on GPU and TPU).  Their own grouped sum adds many
+    values into one element, in an order that differs from run to run on a GPU.
+    The bf16 inference option keeps it, so the 2-D fields stay at full precision."""
+    return _sh_gemm_enabled() and not _sh_gemm_bf16_enabled()
+
+
 def _flat_to_bym(
     mat: jax.Array, ms: jax.Array, ls: jax.Array, n_max: int,
 ) -> jax.Array:
@@ -798,6 +806,8 @@ def sh_analysis(grid: GaussianGrid, field_grid: jax.Array) -> jax.Array:
     coeffs : complex array, shape (n_sh,)
         Spectral coefficients for m >= 0.
     """
+    if _one_level_as_3d():
+        return sh_analysis_3d(grid, field_grid[..., None])[:, 0]
     n_lon = grid.n_lon
     n_max = grid.n_max
 
@@ -854,6 +864,8 @@ def sh_synthesis(grid: GaussianGrid, coeffs: jax.Array) -> jax.Array:
     element-wise product but the segment_sum reduces it immediately,
     and XLA's buffer reuse typically avoids the peak allocation.
     """
+    if _one_level_as_3d():
+        return sh_synthesis_3d(grid, coeffs[:, None])[..., 0]
     n_lat = grid.n_lat
     n_lon = grid.n_lon
     n_max = grid.n_max
@@ -1008,6 +1020,8 @@ def sh_synthesis_H(grid: GaussianGrid, coeffs: jax.Array) -> jax.Array:
     Mirrors :func:`sh_synthesis`; this path is hit every spectral PE step
     via ``uv_from_vordiv``.
     """
+    if _one_level_as_3d():
+        return sh_synthesis_H_3d(grid, coeffs[:, None])[..., 0]
     n_lat = grid.n_lat
     n_lon = grid.n_lon
     n_max = grid.n_max
