@@ -483,13 +483,16 @@ def _partition_latent_root_top(soil_evap, has_snow, f_veg, le_canopy, le_soil):
     ``f_veg``) had its transpiration wrongly charged to bare-soil top-layer water
     (codex 2026-07-20).
 
-    Scope of the ratio (codex review): a single fraction of the NET stream can only
-    represent SIGN-CONSISTENT components.  We therefore use the ratio ONLY when both
-    components are evaporative (``le_canopy >= 0`` AND ``le_soil >= 0``); for
-    mixed-sign steps (transpiration with soil/leaf dew, and vice-versa — a dawn/dusk
-    edge case the model's storage-free canopy cannot route componentwise anyway) we
-    defer to ``f_veg``, matching the prior net-based behaviour there.  SimpleSEB and
-    any scheme reporting no split also use ``f_veg``.
+    Mixed signs: only the evaporating component draws water, so the net stream comes
+    from that side alone (transpiration over soil dew: all roots; soil evaporation
+    under leaf dew: all top boundary).  These are the limits of the ratio, so the
+    split has no jump where a component passes zero.  That matters for the budget: a
+    canopy flux that is all wet-leaf evaporation leaves a transpiration of zero up to
+    rounding, and the compiler may evaluate the split twice with different rounding.
+    With a jump there (``f_veg`` below zero, until 2026-12-28) the solver and the
+    reported flux took different sides, and up to 3e-3 kg/m2 per half hour left the
+    soil without reaching the air.  SimpleSEB and any scheme reporting no split use
+    ``f_veg``.
 
     Over snow the stream is pure canopy transpiration (the ground component already
     sublimated from the pack upstream), so it is drawn ENTIRELY from the root zone
@@ -501,11 +504,10 @@ def _partition_latent_root_top(soil_evap, has_snow, f_veg, le_canopy, le_soil):
     total withdrawal.
     """
     if le_canopy is not None and le_soil is not None:
-        _tot = le_canopy + le_soil
+        _up_canopy = jnp.maximum(le_canopy, 0.0)
+        _tot = _up_canopy + jnp.maximum(le_soil, 0.0)
         _safe_tot = jnp.where(_tot > 1e-12, _tot, 1.0)    # double-where AD guard
-        _both_evap = (le_canopy >= 0.0) & (le_soil >= 0.0)
-        _ratio = jnp.where(_tot > 1e-12, le_canopy / _safe_tot, f_veg)
-        transp_frac_veg = jnp.where(_both_evap, _ratio, f_veg)
+        transp_frac_veg = jnp.where(_tot > 1e-12, _up_canopy / _safe_tot, f_veg)
     else:
         transp_frac_veg = f_veg
     transp_frac = jnp.where(has_snow, 1.0, transp_frac_veg)
