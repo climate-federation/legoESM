@@ -1824,7 +1824,8 @@ class ExperimentConfig(NamedTuple):
     # One-layer snow thermal node (SoilThermalConfig.snow_insulation): the
     # snowpack gets a temperature, ice heat capacity and Jordan (1991)
     # insulation between its surface and the soil, solved with the soil as in
-    # CLM5.  Off (default) = the heat-free snow bucket.  Opt-in A/B switch
+    # CLM5; ice sheets turned into firn by land_ice_sheet_firn_density_kg_m3 are
+    # left out.  Off (default) = the heat-free snow bucket.  Opt-in A/B switch
     # (northern-winter cold bias, 2026-10-03); decks set it explicitly.
     land_snow_insulation: bool = False
     # Run the multilayer land tile in EXACTLY the configuration its baked

@@ -190,6 +190,9 @@ class SoilThermalConfig(NamedTuple):
     scheme: str = "calibrated"
     organic_frac: float = 0.0              # [-] organic share, () or (ncol, nlayers)
     kersten_smoothing_width: float = 0.05  # [-] 0 = CLM5's hard max(0, Kersten)
+    # (ncol,) True where the ground itself stands for snow and firn
+    # (``clm_surface_map.firn_glacier_thermal``): no snow node on top of it.
+    firn_ground: jnp.ndarray | None = None
 
 
 def compute_heat_capacity(

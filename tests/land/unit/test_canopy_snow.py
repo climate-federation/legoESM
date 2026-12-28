@@ -392,6 +392,38 @@ def test_snow_free_land_does_not_feel_the_snow_layer():
     np.testing.assert_allclose(end[True], end[False], rtol=0, atol=0.03)
 
 
+@pytest.mark.parametrize("T_air,sun,sky", [(230.0, 0.0, 100.0), (277.0, 700.0, 330.0)],
+                         ids=["polar night", "melting"])
+def test_ice_sheet_of_firn_has_no_snow_layer(T_air, sun, sky):
+    """Where the ground stands for firn, the layer switched on gives the bits of the layer
+    switched off, under five tonnes of snow and while it melts; without the mark the pack's
+    single temperature holds the surface still."""
+    lp, dt = _params()._replace(LAI=jnp.zeros(_N), SAI_dom=jnp.zeros(_N), pft_dom=jnp.zeros(_N)), 1800.0
+    f = _forcing((T_air,) * _N)._replace(
+        sw_down=jnp.full(_N, sun), lw_down=jnp.full(_N, sky), cos_zenith=jnp.full(_N, 0.5),
+        precip_total=jnp.zeros(_N), precip_snow=jnp.zeros(_N))
+    start, end = min(T_air + 10.0, 272.0), {}
+    for name, node, firn in (("off", False, None), ("firn", True, jnp.ones(_N, bool)), ("pack", True, None)):
+        cfg = _cfg(on=True)
+        cfg = cfg._replace(thermal=cfg.thermal._replace(snow_insulation=node, firn_ground=firn))
+        s = init_multilayer_land_state(_N, cfg, T_init=start)._replace(snow_depth=jnp.full(_N, 5000.0))
+        step = jax.jit(lambda s, cfg=cfg: step_multilayer_land_with_diagnostics(
+            s, f, cfg, 1.0, dt, lat=jnp.full(_N, 1.1), land_params=lp)[:2])
+        for _ in range(16):
+            s, r = step(s)
+        end[name] = (s, r)
+    for k in ("T_soil", "snow_depth", "theta_soil", "snow_age", "runoff_surface"):
+        np.testing.assert_array_equal(np.asarray(getattr(end["firn"][0], k)),
+                                      np.asarray(getattr(end["off"][0], k)), err_msg=k)
+    for a, b in zip(jax.tree.leaves(end["firn"][1]), jax.tree.leaves(end["off"][1])):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    if sun:
+        assert (np.asarray(end["off"][0].snow_depth) < 4999.0).all()          # it does melt
+    else:
+        assert np.abs(np.asarray(end["off"][0].T_soil[:, 0]) - start).min() > 5.0
+        assert np.abs(np.asarray(end["pack"][0].T_snow) - start).max() < 1.0
+
+
 def test_gradient_through_leaf_snow_the_snow_layer_and_the_implicit_ground():
     """d(snow surface temperature)/d(snow on the leaves) and /d(snow on the ground)
     of one full step: finite, not zero, equal to a central difference."""

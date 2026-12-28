@@ -143,6 +143,7 @@ def test_firn_keeps_its_values_under_clm5_formulas():
                                400.0 * constants.c_pi, rtol=1e-12)
     for k in ("k_solid", "C_soil"):
         np.testing.assert_array_equal(getattr(firn, k)[:2], getattr(th, k)[:2])    # no ice: untouched
+    assert np.asarray(firn.firn_ground).tolist() == [False, False, False, True]    # mostly ice only
 
 
 @pytest.mark.parametrize("swe", [0.0, 30.0])

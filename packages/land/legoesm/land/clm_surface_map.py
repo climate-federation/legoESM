@@ -657,7 +657,8 @@ def firn_glacier_thermal(thermal, surface_map: dict, hydraulics, density_kg_m3: 
     give these EFFECTIVE values in its own pore space with ``_GLACIER_PORE_WATER`` frozen in it (``thermal`` must have
     freeze/thaw on); other water contents shift them by the water's own share.  The glacier endpoints are exchanged
     after the bake: soil part, area weights and the offline default stay as they are.  Constant in time: the soil's
-    energy budget closes as before while the setting stays the same."""
+    energy budget closes as before while the setting stays the same.  Cells that are mostly ice sheet are marked
+    ``firn_ground``: the snow thermal node leaves them alone."""
     from legoesm.land.soil_thermal import (
         compute_apparent_heat_capacity, compute_thermal_conductivity, snow_thermal_conductivity)
     solid = 1.0 - hydraulics.theta_sat
@@ -676,7 +677,8 @@ def firn_glacier_thermal(thermal, surface_map: dict, hydraulics, density_kg_m3: 
     c_ice = constants.rho_ice * constants.c_pi * TUNED_GLACIER_CBOOST_MULTILAYER
     return thermal._replace(
         C_soil=thermal.C_soil + share * (c_firn - c_ice),
-        k_solid=thermal.k_solid + share * (ratio ** (1.0 / solid) - constants.k_ice_default))
+        k_solid=thermal.k_solid + share * (ratio ** (1.0 / solid) - constants.k_ice_default),
+        firn_ground=share[:, 0] > 0.5)
 
 
 def clm_multilayer_ch(surface_map: dict):
