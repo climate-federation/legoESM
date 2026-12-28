@@ -397,6 +397,10 @@ def test_fluxes_following_air_gradient():
     check_grads(f, air, order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)
     by_air = jax.grad(lambda T: f(air[0], air[1], T, air[3], air[4]).sum())(air[2])
     assert bool(jnp.all(jnp.isfinite(by_air))) and bool(jnp.all(by_air[:3] < 0.0))
+    # dead calm, where a bare square root of the wind has no gradient
+    calm = jax.grad(lambda *x: f(*x).sum(), argnums=(0, 1, 2, 3, 4))(
+        jnp.zeros(5), jnp.zeros(5), *air[2:])
+    assert all(bool(jnp.all(jnp.isfinite(g))) for g in calm)
     # Beside the open sea: the given heat, its water at the surface temperature,
     # which without a sea temperature is the lowest air's.
     from legoesm.thermo import charged_latent_heat
