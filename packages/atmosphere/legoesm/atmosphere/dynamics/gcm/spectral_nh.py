@@ -69,7 +69,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 )
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
     TC1_PARAMS,
-    TC2_PARAMS,
+    LEGOESM_TC2_PARAMS,
     TC3_PARAMS,
     isothermal_theta_ref,
     piecewise_lapse_theta_ref,
@@ -1944,14 +1944,15 @@ def nh_rest_state_spectral(
     return state
 
 
-def dcmip25_tc2_init_spectral(
+def legoesm_tc2_init_spectral(
     grid: GaussianGrid,
     n_levels: int = 48,
     subcase: str = "a",
     params: dict | None = None,
     dealiasing_fraction: float = SpectralNHConfig._field_defaults["dealiasing_fraction"],
 ) -> tuple['SpectralNHState', HeightCoordinate, 'TerrainMetric']:
-    """Initialize DCMIP-2025 TC2 (mountain flow) on Gaussian grid.
+    """Our own mountain flow on the Gaussian grid (not the published DCMIP-2025
+    case, whose values are ``DCMIP2025_GAP_FLOW_PARAMS``).
 
     Isothermal atmosphere with solid-body rotation and mountain topography
     on a small Earth (radius/20). Transforms to spectral space.
@@ -1972,7 +1973,7 @@ def dcmip25_tc2_init_spectral(
         Must equal the model's ``SpectralNHConfig.dealiasing_fraction``.
     """
 
-    p = {**TC2_PARAMS, **(params or {})}
+    p = {**LEGOESM_TC2_PARAMS, **(params or {})}
     factor = p["small_earth_factor"]
     # The rotation rate MUST be scaled the same way as on the cube and MPAS
     # (Omega*X preserves the Rossby number on a radius/X planet, which is the

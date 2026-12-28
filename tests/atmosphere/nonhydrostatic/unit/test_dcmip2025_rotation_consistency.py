@@ -30,7 +30,7 @@ jax.config.update("jax_enable_x64", True)
 
 from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-    TC2_PARAMS, TC3_PARAMS,
+    LEGOESM_TC2_PARAMS, TC3_PARAMS,
 )
 from legoesm.grids.cubed_sphere import (
     apply_small_earth_scaling, create_cubed_sphere,
@@ -52,8 +52,8 @@ def test_tc2_is_rotating_and_tc3_is_not():
     """Case definitions, not incidental defaults."""
     # Require the key EXPLICITLY: ``.get(..., True)`` would pass if the
     # entry were deleted, silently reverting the contract (codex r4 P2).
-    assert "rotating" in TC2_PARAMS and TC2_PARAMS["rotating"] is True, (
-        "DCMIP-2025 TC2 is a ROTATING small planet (radius/X, Omega*X). "
+    assert "rotating" in LEGOESM_TC2_PARAMS and LEGOESM_TC2_PARAMS["rotating"] is True, (
+        "Our mountain flow is, like DCMIP-2025 case 2, a ROTATING small planet (radius/X, Omega*X). "
         "The FV3 HIWPP Schaer cases that zero f0/fC are a different test.")
     assert "rotating" in TC3_PARAMS and TC3_PARAMS["rotating"] is False, (
         "DCMIP-2025 TC3 (squall line) specifies no Coriolis.")

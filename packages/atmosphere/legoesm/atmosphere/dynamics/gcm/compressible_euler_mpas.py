@@ -37,7 +37,7 @@ acoustic substeps for fast sound/gravity waves).  The horizontal pressure
 force (with its slope term) and the horizontal mass divergence are stepped
 inside the acoustic loop with the vertical terms, as in MPAS-A.  Held fixed
 over an RK stage instead, they amplify noise in a resting atmosphere: at
-11 km and dt = 6 s, 1 mm/s grew at 1.1e-2 1/s and DCMIP-2025 TC2a blew up
+11 km and dt = 6 s, 1 mm/s grew at 1.1e-2 1/s and our mountain gap case blew up
 after 1080 s.  The substep must resolve horizontal sound waves too:
 ``c_s dt_s K < 2`` with ``K`` about ``2.6/dx`` on these meshes.
 
@@ -432,7 +432,7 @@ def _vertical_momentum_transport(u, omega, rho_total, dz, J, c1, c2):
     momentum ``m u`` and kinetic energy are conserved exactly in the
     semi-discrete equations, over terrain too.  A velocity
     gradient times a level-mean Omega does not, and grew a one-level jet that
-    blew up DCMIP-2025 TC2a after 5.3 h.
+    blew up our mountain gap case after 5.3 h.
     """
     flux = (0.5 * (rho_total[:, :-1] + rho_total[:, 1:])) * omega[:, 1:-1]
     # F (u_above - u_below) at the inner interfaces; level 0 is the top.
