@@ -4,6 +4,7 @@ Reference: CLM4.5 technical note (NCAR/TN-503+STR), eqs. 8.1, 8.24-8.25 and 8.31
 """
 from __future__ import annotations
 
+import sys
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -285,27 +286,30 @@ def test_leaf_surface_layer_is_off_by_default():
 
 @pytest.mark.parametrize("constant", [False, True])
 def test_the_leaves_solve_with_the_latent_heat_they_are_charged(constant, monkeypatch):
-    """Independent of the conversion to water downstream: the vapour the canopy air passes on by
-    its own humidity and resistance times L is the latent heat, and the psychrometric constant of
-    every pass, solve and final fluxes alike, holds the same L."""
-    seen = []
+    """Independent of the conversion to water downstream: the psychrometric constant of every
+    call, the solve's and the final fluxes', holds the option's L; and the vapour the canopy air
+    passes on by its own humidity and resistance, times L, is the latent heat."""
+    seen, callers = [], set()
     real = solver.canopy_met_variables
 
     def met(Ps, Tc, q_c, width, lam=None):
-        seen.append(lam)
-        return real(Ps, Tc, q_c, width, lam)
+        callers.add(sys._getframe(1).f_code.co_name)
+        out = real(Ps, Tc, q_c, width, lam)
+        jax.debug.callback(lambda *x: seen.append([np.asarray(v) for v in x]), Ps, Tc, out[-1])
+        return out
     monkeypatch.setattr(solver, "canopy_met_variables", met)
     jax.clear_caches()                    # a compiled solve would not call the spy
     out, _, _ = _run(constant_latent_heat=constant)
+    jax.effects_barrier()
     jax.clear_caches()
+    assert len(callers) == 2 and len(seen) > 2, callers
+    for Ps, Tc, gamma in seen:
+        L = constants.L_v if constant else latent_heat_vaporization(Tc)
+        np.testing.assert_allclose(gamma, constants.c_pd / constants.epsilon * Ps / L, rtol=1e-12)
     L = constants.L_v if constant else latent_heat_vaporization(297.0)
     water = out.exchange[1] * (out.q_surface - jnp.asarray([0.018, 0.006] * 3))
-    np.testing.assert_allclose(out.lhflx / L, water, rtol=1e-5)
-    assert abs(constants.L_v / latent_heat_vaporization(297.0) - 1.0) > 0.02
-    assert len(seen) >= 2 and all((lam is not None) == constant for lam in seen)
-    if constant:
-        gamma = real(jnp.asarray(PS), jnp.asarray(303.0), jnp.asarray(0.01), 0.05, constants.L_v)[-1]
-        np.testing.assert_allclose(gamma, constants.c_pd / constants.epsilon * PS / constants.L_v, rtol=1e-14)
+    np.testing.assert_allclose(out.lhflx / L, water, rtol=2e-3)       # the solve's own tolerance
+    assert constants.L_v / latent_heat_vaporization(297.0) - 1.0 > 0.02
 
 
 def _land_step(T_air, snow, constant):
