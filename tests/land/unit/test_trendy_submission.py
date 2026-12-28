@@ -16,7 +16,7 @@ from scripts.run import trendy_runs as T
 GRID = create_latlon_grid(4)
 LAT, LON = np.rad2deg(np.asarray(GRID.lat2d)[:, 0]), np.rad2deg(np.asarray(GRID.lon2d)[0])
 LAND = np.where(LAT[:, None] < -60, 0.0, 0.5) * np.ones((4, 8))
-DAYS = np.array([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
+DAYS, MONTH = np.array([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]), np.arange(1, 13)
 FLUX = {"c_gpp": 8.64, "c_r_auto": 4.0, "c_unmet_npp_deficit": 0.5, "c_r_het": 2.0, "c_fire": 0.3, "f_luc": 0.2, "NBP": 2.64}
 TAPED = {v for tape in yaml.safe_load(T.TAPES.read_text())["tapes"] if tape["name"] == "monthly" for v in tape["vars"]}
 
@@ -35,7 +35,7 @@ def runs(tmp_path, monkeypatch):
         folder = tmp_path / run
         folder.mkdir(exist_ok=True)
         full = lambda v: (("time", "lat", "lon"), np.where(LAND > 0, np.broadcast_to(np.reshape(v, (-1, 1, 1)), (12, 4, 8)), np.nan))
-        data = {k: (*full(FLUX.get(k, scale if k.startswith("C_") else 3.0)), {"units": driver._VAR_META[k]["units"]}) for k in TAPED}
+        data = {k: (*full(FLUX.get(k, scale * MONTH if k == "C_fol" else scale if k.startswith("C_") else 3.0)), {"units": driver._VAR_META[k]["units"]}) for k in TAPED}
         data |= {k: (*full(v), data[k][2]) for k, v in changes.items()}
         xr.Dataset({**data, "n_steps": ("time", DAYS * 24.0), "land_fraction": (("lat", "lon"), LAND)}, coords={"lat": LAT, "lon": LON},
                    attrs={"year_label": str(year), "dt": 3600.0}).to_netcdf(folder / f"lmip_biophys.monthly.{year}.nc")
@@ -74,6 +74,8 @@ def test_units_signs_and_borrowed_years(runs):
         np.testing.assert_allclose(ds.cVeg.values[:, 2, 0], np.repeat([1e-3, 1e-1], 24), rtol=1e-6)
         assert ds.cVeg.units == "kg m-2" and ds.time.units == "days since 1700-01-01 00:00:00"
         np.testing.assert_allclose(ds.time.values[[0, 1, -1]], [219 * 365 + 15.5, 219 * 365 + 45, 223 * 365 - 15.5])
+    with read("cLeaf") as ds:                                                                                         # the mean of the days of a year
+        np.testing.assert_allclose(ds.cLeaf.values[:, 2, 0], np.array([1e-3, 1e-3, 1e-1, 1e-1]) * (DAYS * MONTH).sum() / 365, rtol=1e-6)
     with read("cSoilPools") as ds:
         assert ds.cSoilPools.shape == (4, 3, 4, 8) and list(ds.pool.values) == ["active", "slow", "passive"]
     with read("rhPools") as ds:
