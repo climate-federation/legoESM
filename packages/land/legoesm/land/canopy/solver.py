@@ -266,11 +266,11 @@ def _ground_vapour_path(raw_below, b):
     raw_soil = raw_below + b.r_soil_surface
     if b.ground_snow is None:
         return raw_soil, b.fStress_soil, condensate_latent_heat(b), None
-    soil = (1.0 - b.ground_snow) * b.fStress_soil * raw_below / raw_soil
-    whole = jnp.maximum(b.ground_snow + soil, 1e-12)
-    snow_flux = b.ground_snow * b.lam_snow
-    flux = snow_flux + soil * b.lam
-    return raw_below, whole, flux / whole, snow_flux / jnp.maximum(flux, 1e-6)
+    # The small number leaves a path, and with it the shares, where the soil is quite dry.
+    soil = (1.0 - b.ground_snow) * b.fStress_soil * raw_below / raw_soil + 1e-12
+    whole = b.ground_snow + soil
+    lam = (b.ground_snow * b.lam_snow + soil * b.lam) / whole
+    return raw_below, whole, lam, b.ground_snow * b.lam_snow / (whole * lam)
 
 
 def _stomatal_humidity(stomatal_model, e_c, RH_c, Tf, rh_cap_width):
@@ -697,7 +697,7 @@ def canopy_forward(
         An_Sun=An_Sun, An_Sh=An_Sh,
         Agross_Sun=Agross_Sun, Agross_Sh=Agross_Sh,
         LE_Sun=LE_Sun, LE_Sh=LE_Sh, LE_Soil=LE_Soil,
-        LE_snow=None if snow_part is None else snow_part * LE_Soil, L_ground=lam_ground,
+        **({} if snow_part is None else {"LE_snow": snow_part * LE_Soil}),
         LE_wet_Sun=LE_wet_Sun, LE_wet_Sh=LE_wet_Sh,
         H_Sun=H_Sun,   H_Sh=H_Sh,   H_Soil=H_Soil,
         Rn_Sun=Rn_Sun, Rn_Sh=Rn_Sh, Rn_Soil=Rn_Soil,

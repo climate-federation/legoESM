@@ -1601,8 +1601,9 @@ def _step_multilayer_land_impl(
     # T_lowest: hsub at or below freezing, hvap above), the two-leaf leaves at
     # L_v(T_surface).  Over snow every scheme charges the snow-covered ground
     # sublimation L_s(T_surface) INSIDE its solve (#1875): SimpleSEB through its
-    # L_eff / layered LE_snow, the canopy schemes through the snow weight of their
-    # ground charge ``surface_out.L_soil`` = (1-w) L_leaf + w L_s(T_surface).
+    # L_eff / layered LE_snow, the two-leaf canopy through the snow's own part
+    # ``LE_snow`` of the ground's flux, and a canopy without it through the snow weight
+    # of its ground charge ``surface_out.L_soil`` = (1-w) L_leaf + w L_s(T_surface).
     _T_charge = forcing.T_lowest if _lsch == "clm_ml" else T_surface
     _L_v_T = charged_latent_heat(_lsch, _T_charge)
     # Partial cover (layered pack or snow node): only the snow-covered fraction
@@ -1627,7 +1628,8 @@ def _step_multilayer_land_impl(
     else:
         # The ground's vapour mass is LE_soil / L_soil; its snow weight w leaves
         # the pack as ice at the L_s(T_surface) it was charged, the rest is soil
-        # water at L_leaf.  Canopy dew over snow (negative transpiration) is a
+        # water at L_leaf (a scheme that returns ``LE_snow`` has split them itself).
+        # Canopy dew over snow (negative transpiration) is a
         # LEAF flux charged L_leaf that frosts the pack, so it keeps an
         # (L_leaf - L_s) ground term below.
         if surface_out.LE_soil is None:
@@ -1644,7 +1646,7 @@ def _step_multilayer_land_impl(
         else:
             _E_snow_ground = jnp.where(has_snow, _E_ground, 0.0)
             _dew_to_snow = jnp.where(transp_to_snow, lhflx_transp, 0.0)
-        if surface_out.LE_snow is not None:     # snow and soil evaporate side by side
+        if surface_out.LE_snow is not None:
             _E_snow_ground = surface_out.LE_snow / _L_s_T
         snow_latent = _E_snow_ground * _L_s_T + _dew_to_snow - _cond_ice * _L_s_T
         sublim_demand = _E_snow_ground + _dew_to_snow / _L_v_T - _cond_ice

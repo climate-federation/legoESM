@@ -232,7 +232,8 @@ class SurfaceFluxOutput(NamedTuple):
     # Latent heat [J/kg] the canopy scheme charged its GROUND latent flux
     # ``LE_soil`` at, so ground vapour mass = LE_soil / L_soil exactly (appended
     # last, same positional reason).  Over snow it carries the sublimation share
-    # (#1875).  ``None`` for SimpleSEB.
+    # (#1875).  ``None`` for SimpleSEB.  With ``LE_snow`` it is only the mean by area:
+    # the vapour is LE_snow / L_s from the snow and (LE_soil - LE_snow) / L_v from the soil.
     L_soil: jax.Array | None = None
     # Columns whose soil-water (Richards) solve kept an unconverged last
     # iterate this step (any water left over is in RichardsOutput.water_created).
