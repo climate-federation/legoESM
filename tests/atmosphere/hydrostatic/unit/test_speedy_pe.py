@@ -1045,20 +1045,15 @@ def test_running_maxima_survive_the_trajectory(setup, monkeypatch):
     """integrate_carry returns the MAXIMUM sub-step need and sink deficit of
     the whole trajectory: a violation in an intermediate step (here the
     startup) is still visible in the final carry (review 2755)."""
-    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
     grid, sigma, cfg, _ = setup
-    real_need, real_step = fv.required_substeps, fv.transport_step
-    calls = {"n": 0}
-
-    def need(*a, **k):
-        calls["n"] += 1
-        return jnp.asarray(99.0) if calls["n"] == 1 else real_need(*a, **k)
+    real, calls = sp.speedy_tracer_step, {"n": 0}
 
     def step(*a, **k):
-        W, R, dfc = real_step(*a, **k)
-        return W, R, (jnp.asarray(5.0) if calls["n"] == 1 else dfc)
-    monkeypatch.setattr(fv, "required_substeps", need)
-    monkeypatch.setattr(fv, "transport_step", step)
+        W, end, need, R, dfc = real(*a, **k)
+        calls["n"] += 1
+        return (W, end, jnp.asarray(99.0), R, jnp.asarray(5.0)) if calls["n"] == 1 \
+            else (W, end, need, R, dfc)
+    monkeypatch.setattr(sp, "speedy_tracer_step", step)
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     c = m.integrate_carry(_wet_state(grid, sigma), 3, 2400.0)
     assert calls["n"] == 2                    # startup + the traced leapfrog
@@ -1066,18 +1061,55 @@ def test_running_maxima_survive_the_trajectory(setup, monkeypatch):
     assert float(c.tracer_sink_deficit) == 5.0
 
 
-def test_infeasible_sink_is_refused_by_step(setup, monkeypatch):
-    """A step whose physics sink exceeds the advanced inventory (transport's
-    deficit > 0) is refused by step() and not committed; no clipping."""
-    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
+def test_infeasible_sink_is_refused_by_step(setup):
+    """A step whose physics asks for more water than a cell holds is refused by
+    step() and not committed; no clipping."""
     grid, sigma, cfg, _ = setup
-    real_step = fv.transport_step
-    monkeypatch.setattr(fv, "transport_step",
-                        lambda *a, **k: (*real_step(*a, **k)[:2], jnp.asarray(1e-3)))
+
+    def too_dry(st, g, sg):
+        return _tend(st, grid)._replace(tracers={
+            "q_v": -1.1 * st.tracers["q_v"] / 2400.0,
+            "one": jnp.zeros_like(st.tracers["one"])})
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     with pytest.raises(RuntimeError, match="infeasible"):
-        m.step(_wet_state(grid, sigma), 2400.0)
+        m.step(_wet_state(grid, sigma), 2400.0, physics_fn=too_dry)
     assert m.carry is None
+
+
+def test_tracer_step_closes_its_budget_and_checks_its_sinks(setup):
+    """Water sink, explicit air sink of local composition and surface outflow
+    (a global air error of the dycore) account for every change of the masses;
+    a sink may drain a cell exactly, not more; a NaN mass is reported."""
+    grid, sigma, cfg, ops = setup
+    dt, a = 2400.0, np.asarray(grid.grid_area)
+    s = _moving_state(grid, sigma)._replace(tracers=_wet_state(grid, sigma).tracers)
+    end = s._replace(lnps_hat=s.lnps_hat.replace(data=sh_analysis(
+        grid, 1e-5 + sh_synthesis(grid, s.lnps_hat.data)
+        + 1e-3 * jnp.cos(grid.lat2d) ** 2 * jnp.cos(2 * grid.lon2d))))
+    W0, q = sp.speedy_tracer_mass(s, grid, ops.dhs), s.tracers["q_v"]
+
+    def run(share, masses=W0, air_sink=1e-4):
+        ph = _tend(s, grid, tracers={"q_v": -share * q / dt},
+                   lnps=jnp.full((48, 96), -air_sink / dt))
+        return sp.speedy_tracer_step(s, masses, end, grid, ops, cfg, dt, ph, s), ph
+    (W1, _, _, R, deficit), ph = run(0.5)
+    src, _, local = sp.speedy_physics_air_sources(ph, s, grid, ops)
+    air = sp._surface_pressure(s, grid)[..., None] * ops.dhs
+    for k, w in W0.items():
+        gain = dt * (src.get(k, 0.0) + w / air * local)
+        left = float((np.asarray(jnp.sum(W1[k] - w - gain, -1) + R[k]) * a).sum())
+        total = float((np.asarray(jnp.sum(w, -1)) * a).sum())
+        assert abs(left) < 1e-13 * total
+        assert abs(float((np.asarray(R[k]) * a).sum())) > 1e-7 * total
+    assert float(deficit) == 0.0
+    (W1, _, _, _, deficit), ph = run(1.0, air_sink=0.0)      # drained exactly:
+    taken = -dt * sp.speedy_physics_air_sources(ph, s, grid, ops)[0]["q_v"]
+    assert bool(jnp.any(taken > W0["q_v"]))                  # round-off above
+    assert float(deficit) == 0.0
+    assert float(jnp.abs(W1["q_v"]).max()) < 1e-14 * float(W0["q_v"].max())
+    assert float(run(1.0 + 1e-9, air_sink=0.0)[0][4]) > 0.0
+    bad = {**W0, "one": W0["one"].at[1, 2, 3].set(jnp.nan)}
+    assert np.isnan(float(run(0.5, bad)[0][4]))
 
 
 def test_infeasible_air_sink_is_refused_without_tracers(setup):
@@ -1324,7 +1356,7 @@ def test_unit_tracer_stays_one_over_20_days(setup):
     assert worst <= 1e-12, worst
 
 
-# --- physics coupling: level n, one shared increment after the filter --------
+# --- physics coupling: level n, before the dynamics --------------------------
 def _tend(s, grid, T=None, u=None, tracers=None, lnps=None):
     """Physics tendency of ``s``'s shape from grid heating [K/s], zonal wind
     acceleration [m/s2] and tracer rates."""
@@ -1361,11 +1393,12 @@ def _moving_state(grid, sigma):
 
 
 @pytest.mark.parametrize("air_source", [False, True])
-def test_physics_heat_and_momentum_reach_the_new_level(setup, air_source):
-    """Startup and leapfrog under a moving p_s, without and with a physics air
-    source: every layer of the new level gains ``dt int p_s(n) dT/dt`` of heat
+def test_physics_heat_and_momentum_reach_the_state(setup, air_source):
+    """Startup and leapfrog, without and with a physics air source: every layer
+    of the level the dynamics start from gains ``dt int p_s(n) dT/dt`` of heat
     to round-off and the angular-momentum impulse to the spectral truncation
-    (the increments at p_s(n+1); the source's own air is not part of them)."""
+    (the increments at p_s(n) + source; the source's own air is not part of
+    them)."""
     from legoesm.grids.gaussian import sh_synthesis_3d
     grid, sigma, _, _ = setup
     cfg = sp.SpeedyDycoreConfig(rob=0.2)
@@ -1381,12 +1414,12 @@ def test_physics_heat_and_momentum_reach_the_new_level(setup, air_source):
     acc_b = sp._grid_winds(ph, grid)[0]
     arm = jnp.cos(lat)
 
-    def check(new, dry, seen):
-        same_ps = np.array_equal(np.asarray(new.lnps_hat.data), np.asarray(dry.lnps_hat.data))
-        assert same_ps != air_source
+    def check(new, seen):
+        moved = np.abs(np.asarray(new.lnps_hat.data - seen.lnps_hat.data)).max()
+        assert moved > 1e-4 if air_source else moved < 1e-12
         ps0 = jnp.exp(sh_synthesis(grid, seen.lnps_hat.data))
-        dT = sh_synthesis_3d(grid, new.T_hat.data - dry.T_hat.data)
-        du = sp._grid_winds(new, grid)[0] - sp._grid_winds(dry, grid)[0]
+        dT = sh_synthesis_3d(grid, new.T_hat.data - seen.T_hat.data)
+        du = sp._grid_winds(new, grid)[0] - sp._grid_winds(seen, grid)[0]
         out = []
         for got, rate in ((dT, heat_b), (du * arm, acc_b * arm)):
             want = dt * _layer_sum(grid, sigma, None, rate, ps0)
@@ -1395,15 +1428,18 @@ def test_physics_heat_and_momentum_reach_the_new_level(setup, air_source):
                         np.max(np.abs(unscaled / want - 1))))
         print("COUPLING_RESIDUAL (scaled, unscaled) heat, momentum", out)
         (h, h0), (m, m0) = out
-        assert h < 1e-11 and h0 > 1e-6          # the mismatch is there to close
-        assert m < 1e-2 * m0 and m0 > 1e-6
+        assert h < 1e-11
+        if air_source:                          # a mismatch is there to close
+            assert h0 > 1e-6
+            assert m < 1e-2 * m0 and m0 > 1e-6
+        else:
+            assert m < 1e-9
 
-    x = sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph)
-    x0 = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
-    check(x.curr, x0.curr, s)
-    y = sp.speedy_leapfrog_step(x0, grid, sigma, ops, cfg, dt, physics_tend=ph)
-    y0 = sp.speedy_leapfrog_step(x0, grid, sigma, ops, cfg, dt)
-    check(y.curr, y0.curr, x0.curr)
+    check(sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph).prev, s)
+    c = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
+    _, curr, _, _ = sp._physics_first(ph, c.prev, c.curr, sp._quadrature_mass(
+        c.curr, grid), grid, ops, cfg, dt)
+    check(curr, c.curr)
 
 
 @pytest.mark.parametrize("rob", [0.05, 0.2])
