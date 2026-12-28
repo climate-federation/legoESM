@@ -207,6 +207,35 @@ def test_snow_partition_sign():
     assert warm == 0.0
 
 
+def test_air_holds_no_more_vapour_than_saturation():
+    """Over ice below freezing, over water above; drier air stays, and the density follows."""
+    t_air = constants.T_freeze + np.array([-20., -20., -20., 10., 10.])
+    saturated = np.array([103.2, 103.2, 103.2, 1227.9, 1227.9])    # Pa, over ice and over water (WMO)
+    share = np.array([1.03, 1.15, .7, 1.2, .9])
+    pressure, one = np.full(5, 9.8e4), np.ones(5)
+
+    def humidity(vapour):
+        return constants.epsilon * vapour / (pressure - (1. - constants.epsilon) * vapour)
+
+    def twice(values):
+        return np.tile(values, (2, 1))
+
+    clock = np.array([0., 6.]) * 3600.
+    cols = cru_jra.LandForcingColumns(
+        time_s=clock, time_s_solar=clock, fsds=twice(one), flds=twice(one), prectmms=twice(one),
+        tbot=twice(t_air), psrf=twice(pressure), qbot=twice(humidity(share * saturated)),
+        wind=twice(one))
+    limited = humidity(np.minimum(share, 1.) * saturated)
+    place = np.zeros(5), np.zeros(5)
+    for atm in (cru_jra.forcing_to_atm_surface(cols, *place, 0.),
+                cru_jra.disaggregate_forcing(cols, *place, np.array([0., 1800.]))):
+        q = np.asarray(atm.q_lowest)
+        np.testing.assert_allclose(q, np.broadcast_to(limited, q.shape), rtol=5e-3)
+        t_virtual = t_air * (1. + (1. / constants.epsilon - 1.) * q)
+        np.testing.assert_allclose(
+            np.asarray(atm.rho_lowest), pressure / (constants.R_d * t_virtual), rtol=1e-6)
+
+
 def test_nearest_time_selection_uses_both_clocks(tmp_path):
     f = cru_jra.synthetic_land_forcing(2000, n_time=4)
     lat, lon = _target_columns()
