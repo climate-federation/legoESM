@@ -41,7 +41,7 @@ def leaf_balance(values, batch, start):
 
 def observations(cfg, ex, years, places):
     """Leaf area and biomass near the leaf balance; for each other stream another field: fluorescence only from
-    2003 on, storage with one year missing, towers at four places, one of which a held-out tower touches."""
+    2003 on, storage with one year missing, towers at five places, one of which a held-out tower touches."""
     y, m, x = np.meshgrid(np.asarray(years), np.arange(12), places, indexing='ij')
     seen = {name: 1. + .1 * k + np.sin(x * (k + 1.) + m + y) for k, name in enumerate(T.COMPARED)}
     seen['LAI'] = np.where((y == 2002) & (m == 3) & (x == 5), np.nan, 1.5 + .1 * (y - 2000))
@@ -49,7 +49,7 @@ def observations(cfg, ex, years, places):
     seen['LCSPP'][y < 2003] = np.nan
     seen['GRACE'][y == 2004] = np.nan
     for name in T.TOWERS:
-        seen[name][~np.isin(x, (7, 17, 24, 37))] = np.nan             # 24 is a held-out place
+        seen[name][~np.isin(x, (7, 17, 24, 27, 37))] = np.nan         # 24 is a held-out place
     return seen, np.asarray(places) != 17
 
 
@@ -487,14 +487,14 @@ def test_observations_come_in_calendar_order_at_the_places_asked_for(monkeypatch
 
 
 def test_water_storage_loses_its_trend_and_the_mean_of_each_year():
-    """Places: seasonal swing with a slow loss; a fast loss; one seen only half a year at a time; one hardly ever seen."""
+    """Places: seasonal swing with a slow loss; a fast loss; one seen only half a year at a time; a steady one seen in a single year."""
     years, months = 6, np.arange(12)
     t = (np.arange(years)[:, None] + months / 12)[..., None]
     swing = 20. * np.sin(2 * np.pi * months / 12)[None, :, None]
     storage = 1000. + swing - t * np.array([4., 40., 4., 4.])
     storage[4:, :, 0] += 500.                                     # held-out years do not enter the trend
     storage[:, 6:, 2] = np.nan
-    storage[:, 3:, 3] = np.nan
+    storage[0, :, 3], storage[1:, :, 3] = 1000., np.nan
     got = T.storage_targets(storage, np.arange(years) < 4)
     wave = np.sin(2 * np.pi * months / 12)
     slope = np.polyfit(t[:4, :, 0].ravel(), np.tile(20. * wave, 4), 1)[0]                  # a swing leaves a small trend of its own
