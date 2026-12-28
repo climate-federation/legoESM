@@ -3339,25 +3339,18 @@ def _bc_vertical_momentum_advection(
     # explicit vertical momentum advection here is NOT added to ``du_dt``: a
     # separate operator-split stage at the step level
     # (``ocean_model_latlon_cgrid._step_impl``) applies it on the
-    # barotropic-consistent ``w``.  The explicit tendency is STILL computed and
-    # stored in ``diag_vertadv_{u,v}`` as the start-of-step estimate of
-    # the (otherwise implicit) vertical-advection term, so the momentum
-    # budget reports the term being stabilised rather than a silent zero
-    # (it matches the O(dt) start-of-step semantics already documented on
-    # ``tendencies_with_diagnostics``).
+    # barotropic-consistent ``w``.  The stage runs after the barotropic solve
+    # and cannot apply the depth mean of ``-w*du/dz`` (a flux has none), so
+    # ``du_dt`` keeps that part for the slow forcing, as NEMO's stp2d does
+    # with dyn_zad on the whole ``ww``.  When diagnosing, the whole explicit
+    # tendency is returned in ``diag_vertadv_{u,v}`` as the start-of-step
+    # estimate, so the momentum budget reports the term being stabilised
+    # rather than a silent zero (the O(dt) start-of-step semantics documented
+    # on ``tendencies_with_diagnostics``).
     #
     # Closure contract:
-    #   - flag OFF: ``vertadv`` is in ``du_dt``     -> Σ(terms) == du_dt.
-    #   - flag ON : ``vertadv`` is a diagnostic only -> Σ(terms) ==
-    #     du_dt + diag_vertadv (the vertadv slice is the start-of-step
-    #     estimate of the step-level implicit operator, excluded from the
-    #     slow forcing on purpose).  ``test_momentum_diagnostics_closure``
-    #     runs with the default (flag off) config, so the strict
-    #     ``Σ == du_dt`` identity it enforces is unaffected.
-    #     Exception: the depth mean of ``-w*du/dz`` (a flux has none).  The
-    #     stage runs after the barotropic solve and cannot apply it, so
-    #     ``du_dt`` keeps it for the slow forcing, as NEMO's stp2d does with
-    #     dyn_zad on the whole ``ww``.
+    #   - flag OFF: Σ(terms) == du_dt.
+    #   - flag ON : Σ(terms) == du_dt + (vertadv - its depth mean).
     refuse_weno_with_nemo_stage(config)
     _aimp_vertadv = getattr(config, "adaptive_implicit_vertadv", False)
     _vert_mom_scheme = getattr(
@@ -3374,12 +3367,10 @@ def _bc_vertical_momentum_advection(
     diag_vertadv_v = jnp.zeros_like(dv_dt)
     if _vert_mom_scheme == "none":
         return du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v
-    # Compute the explicit flux-form vertadv tendency when it is either
-    # (a) part of the slow forcing (flag off), or (b) needed for the
-    # momentum budget as the start-of-step estimate (flag on AND
-    # diagnosing).  When the flag is on and we are not diagnosing, skip it
-    # entirely so the hot step path adds no extra graph nodes (the actual
-    # vertical advection is applied at the step level instead).  These are
+    # Compute the explicit vertadv tendency when it is (a) part of the slow
+    # forcing (flag off), (b) needed for its depth mean (flag on, advective
+    # forms), or (c) needed for the momentum budget (diagnosing).  Otherwise
+    # skip it so the hot step path adds no extra graph nodes.  These are
     # Python ``if`` on static (compile-time) flags -- the feature-gating
     # exception, not ``jnp.where``.
     if (not _aimp_vertadv) or diagnose_momentum or _mean_to_slow:
@@ -3519,8 +3510,7 @@ def _bc_vertical_momentum_advection(
                 diag_vertadv_v = _upwind(
                     v_prime, w_v, h_v_old, face_active=v_face_active)
         if not _aimp_vertadv:
-            # Explicit path: vertadv is part of the slow baroclinic
-            # forcing.  (Flag on: it stays a diagnostic only.)
+            # Explicit path: vertadv is part of the slow baroclinic forcing.
             du_dt = du_dt + diag_vertadv_u
             dv_dt = dv_dt + diag_vertadv_v
         elif _mean_to_slow:
