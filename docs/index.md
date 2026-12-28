@@ -117,6 +117,7 @@ Zenodo-linked release mints the DOI. Full details on the [References](references
 
 Home <self>
 user-guide/getting_started
+user-guide/choosing_options
 user-guide/wizard
 architecture/composability
 ```

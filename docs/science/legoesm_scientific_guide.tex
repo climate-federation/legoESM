@@ -18,6 +18,26 @@
 \usepackage{natbib}
 \usepackage{multirow}
 \usepackage{tabularx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+
+% --- Schematics: same colours as the technical documentation ---
+\definecolor{legoatm}{RGB}{30,136,229}
+\definecolor{legoocn}{RGB}{0,137,123}
+\definecolor{legolnd}{RGB}{85,139,47}
+\definecolor{legoice}{RGB}{0,131,143}
+\definecolor{legoorc}{RGB}{142,36,170}
+\colorlet{legogrey}{black!60}
+\tikzset{
+  brick/.style={draw=#1,thick,rounded corners=2pt,fill=#1!8,align=center,
+                font=\small,inner sep=5pt,minimum height=9mm},
+  brick/.default=legogrey,
+  ask/.style={draw=black!60,thick,rounded corners=8pt,align=center,font=\small\itshape,
+              inner sep=5pt,fill=black!4},
+  go/.style={-{Stealth[length=2mm]},draw=black!60,thick},
+  both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]},draw=black!60,thick},
+  tag/.style={font=\scriptsize,text=black!75,align=center},
+}
 
 % --- Page style ---
 \pagestyle{fancy}
@@ -126,6 +146,28 @@ The model features:
   \item A \textbf{Spherical Fourier Neural Operator} (SFNO) for
     learned dynamics and physics emulation.
 \end{itemize}
+Figure~\ref{fig:components} shows how the components fit together.  Which kind
+of run, grid and scheme suits a question, and what to type, is in
+\texttt{docs/user-guide/choosing\_options.md}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=9mm and 12mm]
+\node[brick=legoatm,text width=6.4cm] (atm) {\textbf{Atmosphere}\\ dynamical core (Ch.~\ref{ch:dynamics}) and physics (Ch.~\ref{ch:physics})};
+\node[brick=legoorc,text width=6.4cm,below=of atm] (cpl) {\textbf{Coupler}\\ fluxes over ocean, ice, land and lake tiles};
+\node[brick=legoice,text width=3.2cm,below=of cpl] (ice) {\textbf{Sea ice}};
+\node[brick=legoocn,text width=3.2cm,left=of ice] (ocn) {\textbf{Ocean}\\ with biogeochemistry};
+\node[brick=legolnd,text width=3.2cm,right=of ice] (lnd) {\textbf{Land and lakes}\\ soil, snow, canopy, carbon};
+\node[brick,text width=2.7cm,left=14mm of atm] (frc) {\textbf{Forcing}\\ SST, gases, ozone, aerosol, ERA5};
+\node[brick,text width=2.7cm,right=14mm of atm] (out) {\textbf{Output}\\ fields, budgets, run manifest};
+\draw[go] (frc) -- (atm); \draw[go] (atm) -- (out);
+\draw[both] (atm) -- node[tag,right]{fluxes $\downarrow$ \quad surface state $\uparrow$} (cpl);
+\draw[both] (cpl) -- (ocn); \draw[both] (cpl) -- (ice); \draw[both] (cpl) -- (lnd);
+\end{tikzpicture}
+\caption{Components of legoESM.  Each model component can be
+swapped for another implementation or run alone, and \texttt{jax.grad} passes through all of them.}
+\label{fig:components}
+\end{figure}
 
 \section{What Is New in legoESM 1.0}
 \label{sec:whats-new}
@@ -707,12 +749,13 @@ atmosphere core \citep{Lin2004}.
 
 The \texttt{PhysicsPipeline} class composes all physical parameterisations
 into a single callable that is invoked once per physics step (every
-dynamics step unless a physics cadence is set; Section~\ref{sec:physics-cadence}).  The ordering
-is not arbitrary: each parameterisation operates on the state already updated by
-the preceding ones, so radiation sets the column heating that drives convection,
-convection conditions the moisture field seen by the microphysics, and the
-boundary layer mixes the resulting profiles before the surface fluxes close the
-column energy and water budgets.  The calling sequence within a single step is:
+dynamics step unless a physics cadence is set; Section~\ref{sec:physics-cadence}).
+By default the parameterisations are evaluated on the state the dynamics left,
+and their tendencies are added (Figure~\ref{fig:physics-step}); a process meets
+the changes of the others in the next step.  The exception is the
+macro/microphysics sub-cycle of Section~\ref{sec:physics-cadence}, where
+convection, turbulence and microphysics follow one another.  The calling
+sequence within a single step is:
 
 \begin{enumerate}[nosep]
   \item \textbf{Dynamics step}: Update winds, temperature, surface pressure,
@@ -730,6 +773,26 @@ column energy and water budgets.  The calling sequence within a single step is:
   \item \textbf{Conservation fixers}: Mass, moisture, and optionally energy.
   \item \textbf{Diagnostics}: Energy budget, monthly means, snapshots.
 \end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=3mm]
+\node[brick=legoatm,text width=2.4cm] (dyn) {\textbf{Dynamics}\\ winds, $T$, $p_s$, tracers};
+\node[brick,text width=3.6cm,right=16mm of dyn,yshift=24mm] (rad) {Radiation};
+\node[brick,text width=3.6cm,below=of rad] (cnv) {Convection};
+\node[brick,text width=3.6cm,below=of cnv] (mic) {Microphysics};
+\node[brick,text width=3.6cm,below=of mic] (tur) {Turbulence, surface fluxes};
+\node[brick,text width=3.6cm,below=of tur] (gwd) {Gravity-wave drag};
+\node[draw=black!60,thick,circle,right=50mm of dyn.east,xshift=20mm,font=\large] (sum) {$+$};
+\node[brick=legoorc,text width=2.5cm,right=9mm of sum] (fix) {\textbf{Fixers}\\ mass, water,\\ energy};
+\foreach \p in {rad,cnv,mic,tur,gwd} {\draw[go] (dyn.east) -- (\p.west); \draw[go] (\p.east) -- (sum);}
+\draw[go] (sum) -- (fix);
+\draw[go] (fix.south) -- ++(0,-30mm) -| node[tag,pos=0.25,below]{next step} (dyn.south);
+\end{tikzpicture}
+\caption{One step of the atmosphere.  All processes read the same state and
+their tendencies are added.  \texttt{none} switches a process off.}
+\label{fig:physics-step}
+\end{figure}
 
 \section{Radiation Sub-Cycling}
 
@@ -788,8 +851,8 @@ rather than a partial tendency.  Physics tendencies are computed from
 the dynamics-updated state and applied as a forward-Euler update.  In
 process-split coupling, by contrast, dynamics and physics tendencies are
 evaluated from the same time-level state and summed; the sequential update
-chosen here keeps each parameterisation consistent with the column the previous
-one produced, and is natural for the finite-volume dycores that remap onto a
+chosen here hands the physics a column the dynamics has finished with, and is
+natural for the finite-volume dycores that remap onto a
 Lagrangian vertical coordinate internally before physics is applied.
 
 
@@ -2339,6 +2402,29 @@ the single column and on the hydrostatic MPAS lane.  Black carbon and the hail
 variant are not ported.
 
 \subsection{Summary of Microphysics Schemes}
+\label{sec:micro-summary}
+
+Figure~\ref{fig:micro-choice} is a guide to the choice; the option is
+\texttt{microphysics}, and its value the name in typewriter font.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 9mm]
+\node[ask,text width=2.4cm] (q) {How much cloud detail?};
+\node[ask,text width=3.1cm,right=of q,yshift=32mm] (a) {simple and cheap};
+\node[ask,text width=3.1cm,right=of q] (b) {bulk scheme with ice};
+\node[ask,text width=3.1cm,right=of q,yshift=-38mm] (c) {drops resolved by size};
+\node[brick=legoatm,text width=7.2cm,right=of a] (a1) {\texttt{kessler} (warm rain)\\ \texttt{sundqvist} (large-scale condensation)};
+\node[brick=legoatm,text width=7.2cm,right=of b,yshift=14mm] (b1) {\texttt{morrison}: CAM6 MG2, used in production};
+\node[brick=legoorc,text width=7.2cm,below=3mm of b1] (b2) {\texttt{thompson}: WRF \texttt{mp\_physics=8}\\ \texttt{thompson\_aerosol}: \texttt{mp\_physics=28}, prognostic aerosols, for seeding and dust};
+\node[brick=legoatm,text width=7.2cm,below=3mm of b2] (b3) {\texttt{p3}: one free ice category\\ \texttt{ifs\_cloudsc}, \texttt{icon\_graupel}, \ldots: IFS and ICON};
+\node[brick=legoatm,text width=7.2cm,right=of c] (c1) {\texttt{sdm}: super-droplets\\ \texttt{fast\_sbm}: size bins};
+\foreach \x in {a,b,c} \draw[go] (q.east) -- (\x.west);
+\draw[go] (a) -- (a1); \foreach \x in {b1,b2,b3} \draw[go] (b.east) -- (\x.west); \draw[go] (c) -- (c1);
+\end{tikzpicture}
+\caption{Choosing a microphysics scheme.}
+\label{fig:micro-choice}
+\end{figure}
 
 \begin{center}
 \begin{tabular}{lllp{5cm}}

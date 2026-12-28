@@ -1102,12 +1102,12 @@ Six GWD schemes are available:
 \subsection{Cloud Microphysics}
 %-----------------------------------------------------------------------------
 
-Five microphysics schemes:
+Main microphysics schemes (full menu in Table~\ref{tab:dials}):
 \begin{itemize}[nosep]
   \item \textbf{Kessler (1969)}: Warm-rain autoconversion with threshold cloud water \citep{Kessler1969}.
   \item \textbf{Seifert--Beheng (2001)}: Two-moment warm rain with prognostic number concentration \citep{SeifertBeheng2001}.
   \item \textbf{Morrison (2005)}: Double-moment ice + liquid scheme \citep{Morrison2005}.
-  \item \textbf{Thompson}: Hybrid-moment scheme with ice crystal habits \citep{Thompson2008}.
+  \item \textbf{Thompson}: Hybrid-moment scheme with ice, snow and graupel, a port of WRF v4.8.0 \citep{Thompson2008}; selected by \texttt{thompson} (\texttt{mp\_physics=8}) or, with prognostic droplet and aerosol numbers, \texttt{thompson\_aerosol} (\texttt{mp\_physics=28}).
   \item \textbf{Sundqvist (1988)} and \textbf{Xu--Randall (1996)} cloud fraction diagnostics \citep{Sundqvist1989,XuRandall1996}.
 \end{itemize}
 \texttt{cloud\_fraction.compute\_cloud\_properties} dispatches on

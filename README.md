@@ -10,6 +10,23 @@ data assimilation, parameter estimation, sensitivity analysis and hybrid
 AI–physics modelling. Dynamical cores, physics schemes, grids, vertical
 coordinates and time integrators are swappable bricks, hence the "lego".
 
+```mermaid
+flowchart TB
+    F["forcing and start state<br/>SST, gases, ozone, aerosol, ERA5"] --> ATM
+    subgraph M["one JAX program"]
+        ATM["atmosphere<br/>core + physics"] <--> CPL["coupler<br/>fluxes over surface tiles"]
+        CPL <--> OCN["ocean"]
+        CPL <--> ICE["sea ice"]
+        CPL <--> LND["land and lakes"]
+    end
+    M --> OUT["output<br/>fields, budgets, manifest"]
+    M -.->|"jax.grad"| G["gradients: fit parameters,<br/>assimilate data, train networks"]
+```
+
+Each component can be swapped or run alone.
+[Choosing your options](docs/user-guide/choosing_options.md) shows, with pictures,
+which kind of run, grid and physics scheme fits your question.
+
 **Install** (Python ≥ 3.11): legoESM is not published on PyPI. Install it
 from a clone of this repository with `uv`, as
 [Getting started](#getting-started-about-one-hour) does, or with the pip-only
@@ -21,6 +38,11 @@ results plotted, in well under an hour. The feature inventory and reference
 material come after it.
 
 ## Getting started (about one hour)
+
+```mermaid
+flowchart LR
+    A["1. clone"] --> B["2. uv sync"] --> C["3. smoke test<br/>shallow water"] --> D["4. first run<br/>Held-Suarez, 10 days"] --> E["5. plot it"] --> F["6. change an option<br/>-o key=value"]
+```
 
 Steps 1–2 were run on a fresh clone of `main` on 2026-10-12, on a 2-core,
 3.9 GB slice of a Linux CPU node (DKRZ Levante); their disk, memory and time
@@ -225,6 +247,9 @@ More things to try:
   estimate, not timed.
 - **Read the template** (`config/templates/3d_idealized/held_suarez.yaml`) to
   see which fields exist: grid, dycore, physics switches, time, output.
+- **Another scheme or grid:**
+  [Choosing your options](docs/user-guide/choosing_options.md) has a decision
+  picture for each choice.
 - **List every template** and whether it validates:
   `python scripts/experiment/validate_templates.py`. Prints one PASS/FAIL line
   per template; all 33 pass on 2026-12-10. Atmosphere recipe templates are
@@ -346,7 +371,7 @@ component plugs into the matrix framework.
 - **Physics packages** (each with a config NamedTuple, factory dispatch in `integration.py`, and direct unit tests):
   - **Radiation**: gray (Frierson-style), RRTMGP correlated-k (LW + SW), and OpenIFS ecRad (`ecrad_ifs`, MPAS column lane only), with diurnal cycle, prescribed/transient ozone, aerosols (per-band SSA/asymmetry), solar TSI, and cloud–radiation coupling with McICA or maximum-random cloud overlap
   - **Convection**: Bechtold, Tiedtke, Kain–Fritsch, Zhang–McFarlane, Emanuel, Kuo, SBM, plus a deep convection adjustment (DCA) — sharing a unified mass-flux core with a stratospheric mass-flux gate
-  - **Microphysics**: Kessler, Sundqvist large-scale condensation, Morrison double-moment (CAM6 MG2 or SAM flavour), Seifert–Beheng, Thompson, P3, SDM, fast SBM, IFS CLOUDSC, plus an ML emulator path
+  - **Microphysics**: Kessler, Sundqvist large-scale condensation, Morrison double-moment (CAM6 MG2 or SAM flavour), Seifert–Beheng, Thompson (WRF `mp_physics=8`) and aerosol-aware Thompson (`mp_physics=28`, for cloud seeding), P3, SDM, fast SBM, IFS CLOUDSC, ICON graupel and cloud-ice schemes, plus an ML emulator path; [which one?](docs/user-guide/choosing_options.md#4-which-microphysics)
   - **Cloud fraction**: Sundqvist, Xu–Randall, and CAM6 CLUBB (PDF liquid fraction + CAM ice fraction)
   - **Boundary layer / turbulence**: Louis, Holtslag–Boville, YSU, EDMF, TKE 1.5-order, MYNN-2.5, CLUBB-lite, prognostic CLUBB, IFS VDF, Smagorinsky, surface-layer Monin–Obukhov, vertical diffusion, with PBL-height diagnosis
   - **Gravity-wave drag**: Lindzen, Hines, McFarlane, Rayleigh, E3SM/CAM (incl. frontogenesis source), prognostic spectral, IFS WMS, ML emulator; `+`-joined compositions (e.g. `hines+mcfarlane`)

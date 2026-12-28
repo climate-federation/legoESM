@@ -231,7 +231,7 @@ explicitly through `--config` (see above).
 - **Turbulence**: `--turbulence` (default `louis`; production `clubb`)
 - **Surface fluxes**: `--surface-bulk-scheme {constant,coare3,large_yeager,large_yeager_cesm,none}` (default `constant`)
 - **Clouds**: `--clouds {none,sundqvist,xu_randall,cam6_clubb,resolved}` (default `xu_randall`; `cam6_clubb` runs only on the column loop: MPAS or a `column_lane` deck)
-- **Microphysics**: `--microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,p3,sdm,fast_sbm,ifs_cloudsc}` (default `sundqvist`)
+- **Microphysics**: `--microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,thompson_aerosol,p3,sdm,fast_sbm,ifs_cloudsc,icon_graupel,icon_cloudice,icon_cloudice2mom,icon_aes_graupel}` (default `sundqvist`; production `morrison`). The options of the Thompson schemes go into a block `thompson:` or `thompson_aerosol:` of the deck, or `--thompson` / `--thompson-aerosol` as JSON; [which scheme?](choosing_options.md#4-which-microphysics)
 - **Gravity-wave drag**: `--gravity-wave-drag` (default `mcfarlane`; `+`-joined compositions such as `hines+mcfarlane` accepted)
 - **Ozone**: `--ozone-source {standard,analytical,mls,none}` or `--ozone-forcing external --ozone-file …`
 - **GHG / aerosol**: `--ghg-forcing {constant,external}`, `--aerosol-forcing {off,external}`, `--aerosol-ccn`
@@ -470,7 +470,7 @@ The driver writes no figures by default; pass `--plot`, or run
 | Experiment config | **Active** | JSON-serializable `AMIPExperimentConfig` |
 | Diurnal cycle | **Active** | Instantaneous cos(SZA) per column; `--diurnal-cycle` |
 | Cloud-radiation coupling | **Active** | `--clouds` cloud fraction → RRTMGP cloud optics |
-| Microphysics | **Active** | Sundqvist default; Kessler, Morrison (MG2/SAM), Thompson, P3, … via `--microphysics` |
+| Microphysics | **Active** | Sundqvist default; Kessler, Morrison (MG2/SAM), Thompson (also aerosol-aware), P3, … via `--microphysics` |
 | Ozone | **Active** | Standard (US Std Atm), analytical (lat-dependent), or MLS climatology; `--ozone-source` |
 | Dynamic albedo | **Active** | Temperature/zenith-dependent ice+snow albedo; `--dynamic-albedo` |
 | Energy budget | **Active** | Online column energy, TOA balance, residual tracking |
@@ -533,7 +533,7 @@ For a first run:
 --clouds {none,sundqvist,xu_randall,cam6_clubb,resolved}  Cloud fraction scheme (default: xu_randall)
 
 # Physics
---microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,p3,sdm,fast_sbm,ifs_cloudsc}
+--microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,thompson_aerosol,p3,sdm,fast_sbm,ifs_cloudsc,icon_graupel,icon_cloudice,icon_cloudice2mom,icon_aes_graupel}
                                            Microphysics (run_amip default: sundqvist; deck default: morrison)
 --convection NAME                 Convection scheme (default: tiedtke)
 --turbulence NAME                 Turbulence scheme (default: louis)

@@ -990,7 +990,8 @@ Supporting: `solar.py` — solar geometry (zenith angle, insolation).
 | **Sundqvist** | `sundqvist.py` | Large-scale condensation (Sundqvist 1989) |
 | **Seifert-Beheng** | `seifert_beheng.py` | Two-moment warm rain (Seifert & Beheng 2001) |
 | **Morrison** | `morrison.py` | Double-moment ice+liquid (Morrison et al. 2005) |
-| **Thompson** | `thompson.py` | Hybrid moment with graupel (Thompson et al. 2008) |
+| **Thompson** | `thompson.py`, `thompson_wrf.py` | Hybrid moment with graupel, port of WRF v4.8.0 `mp_physics=8` (Thompson et al. 2008) |
+| **Thompson, aerosol-aware** | same files, `scheme="thompson_aerosol"` | WRF v4.8.0 `mp_physics=28` (Thompson & Eidhammer 2014): droplet number and water- and ice-friendly aerosols; single column and hydrostatic MPAS |
 | **ML emulator** | `ml_emulator.py` | Neural network surrogate (Equinox MLP) |
 
 ##### Turbulence / Boundary Layer (`atmosphere/physics/turbulence/`)
@@ -1626,7 +1627,7 @@ Full AMIP simulation on the FV cubed-sphere dycore with operator-split physics:
 | **Ozone** | Standard (US Std Atm 1976), analytical (lat-dependent), or none |
 | **Clouds** | None (clear-sky), Sundqvist (RH-based), or Xu-Randall (RH+condensate) |
 | **Convection** | SBM (Frierson 2007, τ_c = 2 hr) |
-| **Microphysics** | None, Kessler, Sundqvist, Seifert-Beheng, Morrison, Thompson |
+| **Microphysics** | None, Kessler, Sundqvist, Seifert-Beheng, Morrison, Thompson (also aerosol-aware), P3, SDM, fast SBM, IFS CLOUDSC, ICON schemes |
 | **BL exchange** | Bulk aerodynamic (constant, COARE3, or Large-Yeager) |
 | **Surface albedo** | Constant or dynamic (snow feedback + ice T-dependent + ocean zenith) |
 | **Condensation** | Saturation adjustment (disabled when microphysics active) |
