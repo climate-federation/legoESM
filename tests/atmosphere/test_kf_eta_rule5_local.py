@@ -213,7 +213,12 @@ _UNEXERCISED = {"condload_sqrt_width_m2s2", "wtw_floor_width_m2s2", "q0_clip_wid
                 # counts: no fixture DX / VCONV lies in the TIMEC clip's bands and
                 # no two faces tie in the substep limit (gaps at the hard gap);
                 # covered in test_kf_eta_counts.py
-                "timec_clip_width_s", "substep_limit_width"}
+                "timec_clip_width_s", "substep_limit_width",
+                # E11, D7is (gaps at the hard gap): alone, 0.04 m/s of wind speed is
+                # hidden by the rounding of TIMEC to whole steps; no fixture column
+                # borrows vapour (raising the borrow's floor to 1e-7 changes none);
+                # covered in test_kf_eta_roots_borrow.py
+                "wind_sqrt_width_m2s2", "borrow_width_kgkg"}
 
 
 def _moved(stored, case):
