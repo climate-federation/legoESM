@@ -142,7 +142,7 @@ def implicit_caco3_dissolution(
     wet_contig = jnp.cumprod(wet_mask.astype(production.dtype), axis=-1)
     export = production * dz * wet_contig
     # Flux at the bottom interface of layer j before the sea-floor cut.
-    s_bot = jnp.einsum("...k,kj->...j", export, decay)
+    s_bot = jnp.einsum("...k,kj->...j", export, decay, precision="highest")
     _pad = ((0, 0),) * (wet_contig.ndim - 1)
     wet_next = jnp.pad(wet_contig[..., 1:], (*_pad, (0, 1)))
     f_bot = wet_next * s_bot

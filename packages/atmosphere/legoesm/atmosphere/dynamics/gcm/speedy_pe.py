@@ -410,6 +410,11 @@ def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
             fv=gaussian_fv_metrics(grid))
 
 
+#: ``a @ b`` in full precision: GPUs from Ampere on compute a plain fp32 product
+#: in TF32 (10-bit mantissa)
+_product = partial(jnp.matmul, precision="highest")
+
+
 def speedy_implicit_matrices(ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
                              dt: float):
     """Inverse implicit matrices ``(I + xi^2 l(l+1)/a^2 (R tref dhs^T - XD C))^-1``
@@ -417,7 +422,7 @@ def speedy_implicit_matrices(ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
     ``dt/2``, ``dt`` in the startup, ``2 dt`` in the leapfrog)."""
     xi = cfg.alph * dt
     kx = ops.fsg.shape[0]
-    G = cfg.rgas * jnp.outer(ops.tref, ops.dhs) - ops.XD @ ops.C
+    G = cfg.rgas * jnp.outer(ops.tref, ops.dhs) - _product(ops.XD, ops.C)
     A = (jnp.eye(kx)[None] + (xi * xi) * ops.eig_l[:, None, None] * G[None])
     return jnp.linalg.inv(A).astype(ops.fsg.dtype)
 
@@ -431,12 +436,13 @@ def speedy_implicit_terms(divdt, tdt, psdt, ops: SpeedyOperators,
     xi = cfg.alph * dt
     if Ainv is None:
         Ainv = speedy_implicit_matrices(ops, cfg, dt)
-    ye = tdt @ ops.XD.T + (cfg.rgas * ops.tref)[None, :] * psdt[:, None]
+    ye = _product(tdt, ops.XD.T) + (cfg.rgas * ops.tref)[None, :] * psdt[:, None]
     yf = divdt + (xi * ops.eig)[:, None] * ye
-    div_new = jnp.einsum("sij,sj->si", Ainv[ops.ls].astype(yf.dtype), yf)
+    div_new = jnp.einsum("sij,sj->si", Ainv[ops.ls].astype(yf.dtype), yf,
+                         precision="highest")
     div_new = jnp.where((ops.ls == 0)[:, None], 0.0, div_new)
-    psdt = psdt - xi * (div_new @ ops.dhs)
-    tdt = tdt + xi * (div_new @ ops.C.T)
+    psdt = psdt - xi * _product(div_new, ops.dhs)
+    tdt = tdt + xi * _product(div_new, ops.C.T)
     return div_new, tdt, psdt
 
 
@@ -633,7 +639,7 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
     psdt = sh_analysis(grid, psdt_g)
     # --- linear terms at level n-1 ---
     div_l = state_lin.div_hat.data
-    dmeanc = div_l @ dhs
+    dmeanc = _product(div_l, dhs)
     psdt = psdt - dmeanc
     if cfg.speedy_mean_lnps_invariant:   # faithful SPEEDY: psdt(1,1) = 0
         psdt = jnp.where(ops.ls == 0, 0.0, psdt)

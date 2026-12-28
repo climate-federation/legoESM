@@ -462,7 +462,8 @@ def si_correction(
 
     # M * D_old = (matrices - I) * D_old  (M = alpha^2*dt^2*eigenvalue*Gamma)
     I_nlev = jnp.eye(matrices.shape[-1], dtype=matrices.dtype)
-    M_times_D_old = jnp.einsum('...ij,...j->...i', matrices - I_nlev, div_hat_old)
+    M_times_D_old = jnp.einsum('...ij,...j->...i', matrices - I_nlev, div_hat_old,
+                               precision="highest")      # no TF32 on GPUs
 
     # Build RHS with the centering that matches the predictor (see docstring).
     # ``predictor`` is a static Python str (feature gate) -> a plain ``if`` is
@@ -491,7 +492,7 @@ def si_correction(
     # delta_div is (n_sh, nlev); (tau @ delta_div)[n,k] = sum_j tau[k,j]*delta_div[n,j]
     # = (delta_div @ tau^T)[n,k].  Reduces to the old -alpha*dt*T_ref*delta_div
     # only when tau = T_ref*I (the previous diagonal approximation, #960).
-    tau_delta_div = delta_div @ tau.T  # (n_sh, nlev)
+    tau_delta_div = jnp.matmul(delta_div, tau.T, precision="highest")  # (n_sh, nlev)
     T_hat_corrected = state_explicit.T_hat.data - alpha * dt * tau_delta_div
 
     # Surface pressure (lnps) correction:

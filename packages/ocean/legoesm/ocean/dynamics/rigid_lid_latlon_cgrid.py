@@ -538,7 +538,8 @@ def rigid_lid_step(psi, dpsi, dpsi_prev, dpsin, dpsin_prev,
     if rl_data.nisle > 1:
         ab2_isle = ab2_blend(dpsin_new, dpsin, eps)                    # (nisle,)
         # Σ_k ab2_isle[k] · psin[...,k]
-        psi_new = psi_new + dt * jnp.tensordot(rl_data.psin, ab2_isle, axes=([2], [0]))
+        psi_new = psi_new + dt * jnp.tensordot(
+            rl_data.psin, ab2_isle, axes=([2], [0]), precision="highest")
 
     # 6. Recover the new barotropic velocity from ψ^{n+1}.
     u_bt, v_bt = recover_velocity_from_streamfunction(

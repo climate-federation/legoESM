@@ -183,18 +183,19 @@ def make_implicit_newton_solver(
             for k in range(n):
                 v = jnp.concatenate([jnp.zeros(k, h.dtype),
                                      jnp.ones(1, h.dtype), h[k + 1:, k]])
-                qt_rhs = qt_rhs - taus[k] * jnp.dot(v, qt_rhs) * v
+                qt_rhs = qt_rhs - taus[k] * jnp.dot(v, qt_rhs, precision="highest") * v
             delta_z = jax.scipy.linalg.solve_triangular(
                 jnp.triu(h[:n, :]), qt_rhs[:n], lower=False
             )
-            predicted = residual + jacobian_z @ delta_z
+            predicted = residual + jnp.matmul(jacobian_z, delta_z, precision="highest")
             return delta_z, jnp.sum(predicted * predicted)
 
         def small(x, residual, jacobian_z, n_sq, n_sq_0):
             ok = n_sq <= atol + rtol * n_sq_0
             if float32_rounding_floor and work_dtype == jnp.float32:
                 z = x / x_scale_w
-                noise = 0.5 * jnp.finfo(work_dtype).eps * (jnp.abs(jacobian_z) @ jnp.abs(z))
+                noise = 0.5 * jnp.finfo(work_dtype).eps * jnp.matmul(
+                    jnp.abs(jacobian_z), jnp.abs(z), precision="highest")
                 correction, _ = step(jacobian_z, residual, lam_zero)
                 ok = ok | (
                     (n_sq <= jnp.sum(noise * noise))

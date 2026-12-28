@@ -352,7 +352,8 @@ def rotation_winds(gs, axis, *, n, ng):
 
     def along(a, b):
         c = jnp.cross(a, b)
-        return c @ jnp.asarray(axis, c.dtype) / jnp.sqrt(jnp.sum(c * c, axis=-1))
+        return (jnp.matmul(c, jnp.asarray(axis, c.dtype), precision="highest")
+                / jnp.sqrt(jnp.sum(c * c, axis=-1)))
     nb, m = xyz.shape[0], n + 2 * ng
     u = jnp.zeros((nb, m, m + 1), xyz.dtype).at[:, ng:ng + n, ng:ng + n + 1].set(
         along(xyz[:, :-1], xyz[:, 1:]))
@@ -378,7 +379,7 @@ def mountain_push(ctx, p_s, phis, gs, axis, *, radius, n, ng):
     if comm is not None:
         full = comm.refresh({"surface": full})["surface"]
     full = exchange_scalar_stack(full, ctx.tab, 2)
-    height = _corners(gs, n, ng) @ jnp.asarray(axis, p_s.dtype)
+    height = jnp.matmul(_corners(gs, n, ng), jnp.asarray(axis, p_s.dtype), precision="highest")
     # the eastward part of the edge normals (+i, +j), integrated along the edge
     ex = (height[:, :, 1:] - height[:, :, :-1])[..., None]
     ey = (height[:, :-1] - height[:, 1:])[..., None]

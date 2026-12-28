@@ -2033,6 +2033,31 @@ def _run_policy(precision: str = "fp64"):
         _run_dtypes = old[1]
 
 
+@contextlib.contextmanager
+def refuse_reduced_products():
+    """Refuse a single-precision matrix product that does not ask for full
+    precision: NVIDIA GPUs from Ampere on compute it in TF32, a 10-bit mantissa
+    (-1.8 % of a tracer's mass in 3 h, #3190).  Seen when a step is traced, so
+    a CPU run finds it."""
+    prim = jax.extend.core.primitives.dot_general_p
+    bind = prim.bind
+
+    def checked(a, b, **params):
+        asked = params.get("precision")
+        if {str(a.dtype), str(b.dtype)} & {"float32", "complex64", "bfloat16"} and (
+                asked is None or set(asked) != {jax.lax.Precision.HIGHEST}):
+            at = [f"{f.filename}:{f.lineno}" for f in traceback.extract_stack()
+                  if "/legoesm/" in f.filename]
+            raise RuntimeError("single-precision matrix product without precision="
+                               f"'highest' (TF32 on GPUs) at {at[-1] if at else '?'}")
+        return bind(a, b, **params)
+    prim.bind = checked
+    try:
+        yield
+    finally:
+        del prim.bind
+
+
 def _ocean_diags_fn(state0, z, area, energy, rho_0):
     """``state -> volume, (E, M, salt)``: the volume (mass) and three amounts,
     each bounded on its own (``energy_component_rel_max``).
@@ -2679,13 +2704,13 @@ def run_probe(name: str, precision: str = "fp64", **deck) -> ProbeResult:
     ``deck`` goes to the probe function (e.g. ``ic="wave"``)."""
     t0 = time.time()
     try:
-        with _run_policy(precision):
+        with _run_policy(precision), refuse_reduced_products():
             result = PROBES[name](**deck)
         if result.name != name:
             raise RuntimeError(f"probe {name!r} reported name {result.name!r}")
         return result
-    except Exception:  # noqa: BLE001 -- reported, and fails every budget
-        tb = traceback.format_exc().strip().splitlines()[-1]
+    except Exception as e:  # noqa: BLE001 -- reported, and fails every budget
+        tb = traceback.format_exception_only(e)[0].strip()      # without jax's own notes
         return ProbeResult(name=name, solver="?", variant="?",
                            mass_rel_max=math.nan, energy_rel_max=math.nan,
                            mass_rel_end=math.nan, energy_rel_end=math.nan,

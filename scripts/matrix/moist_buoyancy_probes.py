@@ -330,7 +330,7 @@ DRY_PARITY_COMPILED_REL: dict[str, dict[str, float]] = {
                       "u": 1e-14},
     # SPEEDY since its global integrals are carried beside the state (2026-12-27):
     # the uncompiled steps are bitwise equal; compiled, all four fields differ, by at
-    # most 2e-28 (T_hat), 5e-34 (div_hat), 3e-33 (lnps_hat) and 3e-32 (vor_hat: 5e-17
+    # most 3e-28 (T_hat), 5e-34 (div_hat), 3e-33 (lnps_hat) and 3e-32 (vor_hat: 5e-17
     # of a field that is itself round-off at rest); bounds of a few ulp
     "moist_pe_speedy": {"vor_hat": 1e-14, "div_hat": 1e-14, "T_hat": 1e-15,
                         "lnps_hat": 1e-15},

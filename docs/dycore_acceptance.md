@@ -78,11 +78,16 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
   - The declared prognostic set is complete per core: for the ocean, eta,
     velocities, T and S, with a salinity anomaly in the initial condition;
     for FV3, delp, pt, u, v and the tracer, plus w and delz for NH.
-  - A field "moves" only if its RMS change exceeds 64 ulps of its scale;
-    round-off alone does not count. In fp32 one changed bit counts; some
-    field must move in every step and every field once per run: a slow field moves less than one fp32
-    ulp per step.  An ocean's T and S count together with the remainder their
-    rounding left: salt may move by less than its last digit in a whole run.
+  - In fp64 a field "moves" only if its RMS change exceeds 64 ulps of its scale;
+    round-off alone does not count. In fp32 one changed bit counts instead, and
+    some field must move in every step and every field once per run: a slow field
+    moves less than one fp32 ulp per step.  An ocean's T and S count together
+    with the remainder their rounding left: salt may move by less than its last
+    digit in a whole run.
+  - Matrix products: an fp32 step may not hold a matrix product that does not
+    ask for full precision (`precision="highest"`).  NVIDIA GPUs from Ampere on
+    compute it in TF32 (10-bit mantissa); one such product cost the MPAS core
+    1.8 % of a tracer's mass in 3 h (#3190).  Seen while tracing, so CPU runs find it.
   - Liveness: the first step must move some prognostic. Every later step
     must move every declared prognostic. A field driven from rest may start
     on step 2. A core that stalls, entirely or in one field, fails. An exact

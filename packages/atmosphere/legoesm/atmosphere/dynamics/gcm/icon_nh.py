@@ -668,7 +668,7 @@ def diffused_heat(theta_v, exner, rho, kh_e, grid, m, cfg: ICONNHConfig):
             cell, side, hi].add(from_hi)
         looks_back = (nb[nb] == cell).astype(given.dtype)    # (nC, 3, 3)
         gain = gain + (jnp.sum(from_lo + from_hi, axis=1) - jnp.einsum(
-            "cjs,cjsk->ck", looks_back, given[nb])) / area
+            "cjs,cjsk->ck", looks_back, given[nb], precision="highest")) / area
     return gain / (rho * m.ddqz_z_full)
 
 

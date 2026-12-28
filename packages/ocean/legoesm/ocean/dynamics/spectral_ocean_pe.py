@@ -612,7 +612,8 @@ def spectral_ocean_tendencies(
     if config.frictional_heating:
         rest_depth = rest_cell_depth(H_bathy, z_coord)
         fu_cos, fv_cos = uv_from_vordiv_3d(grid, fric_vor, fric_div)
-        e_x, e_y = spectral_gradient_3d(grid, (E_hat @ dsigma)[:, jnp.newaxis])
+        e_x, e_y = spectral_gradient_3d(
+            grid, jnp.matmul(E_hat, dsigma, precision="highest")[:, jnp.newaxis])
         column_loss = (
             -jnp.sum(h_k.real * (u.real * fu_cos.real + v.real * fv_cos.real), axis=-1)
             / cos_lat_safe[..., 0]

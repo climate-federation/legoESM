@@ -143,7 +143,9 @@ def _legendre_contract(
     never has to represent a complex value. The result is upcast back to the
     field's dtype."""
     if not compute_bf16:
-        return jnp.einsum(spec, mat_real, field)
+        # "highest": GPUs from Ampere on compute plain fp32 products in TF32
+        # (10-bit mantissa), 1e-3 of every coefficient
+        return jnp.einsum(spec, mat_real, field, precision="highest")
     m16 = mat_real.astype(jnp.bfloat16)
     if jnp.iscomplexobj(field):
         re = jnp.einsum(spec, m16, field.real.astype(jnp.bfloat16),
