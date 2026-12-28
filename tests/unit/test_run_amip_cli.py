@@ -2938,25 +2938,22 @@ _SMOOTH_BECHTOLD_LEAF_PRE2249 = {
 
 def _sundqvist_l36_bechtold_decks():
     """Every config/amip deck whose include chain reaches amip_sundqvist_l36,
-    with ``include:`` read and resolved as the loader does (YAML value,
-    relative to the including file)."""
+    with ``include:`` read and resolved as the loader does (YAML value: a path or
+    a list of paths, relative to the including file)."""
     import yaml
     amip = (_repo_root() / "config" / "amip").resolve()
     base = amip / "amip_sundqvist_l36.yaml"
-    found = []
-    for f in sorted(amip.glob("*.yaml")):
-        cur, seen = f.resolve(), set()
-        while cur not in seen:
-            seen.add(cur)
-            doc = yaml.safe_load(cur.read_text(encoding="utf-8")) or {}
-            ref = doc.get("include") if isinstance(doc, dict) else None
-            if ref is None:
-                break
-            cur = (cur.parent / ref).resolve()
-            if cur == base:
-                found.append(f.name)
-                break
-    return found
+
+    def reaches_base(deck, seen):
+        doc = yaml.safe_load(deck.read_text(encoding="utf-8")) or {}
+        refs = (doc.get("include") if isinstance(doc, dict) else None) or []
+        paths = [(deck.parent / ref).resolve()
+                 for ref in (refs if isinstance(refs, list) else [refs])]
+        return base in paths or any(
+            reaches_base(p, seen | {p}) for p in paths if p not in seen)
+
+    return [f.name for f in sorted(amip.glob("*.yaml"))
+            if reaches_base(f.resolve(), {f.resolve()})]
 
 
 def _bechtold_leaf(deck):

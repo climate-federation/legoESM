@@ -20,6 +20,8 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.core.solar import daily_mean_insolation
+from legoesm.core.time_utils import NOLEAP_MONTH_STARTS
+from legoesm.diagnostics.monthly_means import MonthlyAccumulator
 from legoesm.driver.orbit import experiment_orbit
 from legoesm.driver.run_config_yaml import read_yaml_with_includes
 
@@ -30,7 +32,7 @@ JJA_DAYS = (152.0, 243.0)  # fixed-day 1 Jun - 31 Aug, noleap
 
 PRESET_DIR = Path(__file__).resolve().parents[2] / "config" / "paleo"
 # First day of each fixed-day (modern, noleap) month, and of the next January.
-MONTH_START = 1 + np.cumsum([0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
+MONTH_START = 1 + np.array(NOLEAP_MONTH_STARTS)
 
 # --- Berger (1978) daily insolation at the solar longitudes 0, 90, 180, 270 deg ---
 # (the mid-month March, June, September, December columns of BEIN1.DAT,
@@ -92,10 +94,11 @@ def preset(name):
 
 
 def monthly_insolation(orbit, lat_deg, s0):
-    """``(12, lat)`` means over the fixed-day months the model writes."""
-    q = insolation_map(orbit, lat_deg, np.arange(1.5, 366.0), s0)
-    return np.stack([q[a:b].mean(axis=0)
-                     for a, b in zip(MONTH_START[:-1] - 1, MONTH_START[1:] - 1)])
+    """``(12, lat)`` means over the months of the model's own monthly output."""
+    days = np.arange(1.5, 366.0)
+    month = np.array([MonthlyAccumulator.day_to_month(d) for d in days])
+    q = insolation_map(orbit, lat_deg, days, s0)
+    return np.stack([q[month == m].mean(axis=0) for m in range(1, 13)])
 
 
 def day_at_solar_longitude(lon_deg, orbit):

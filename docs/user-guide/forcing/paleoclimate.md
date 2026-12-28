@@ -36,9 +36,11 @@ A run deck selects a preset by listing it after its base deck; a later file wins
 include: [../amip/amip_production.yaml, ../paleo/lgm_21ka.yaml]
 ```
 
-This works on any `run_amip` or `run_coupled` deck. Compare a paleo run with the same deck
-plus `pi_1850.yaml`, not with the production run: that one has today's orbit and
-historical gases. A misspelt preset stops the run ("file not found"), and
+This works on `run_amip` and `run_coupled` decks with RRTMGP radiation. ecRad
+(`amip_ifs49r1.yaml`) refuses a preset, because it reads gases and sun from files;
+gray radiation feels only the orbit and the solar constant. Compare a paleo run with
+the same deck plus `pi_1850.yaml`, not with the production run: that one has today's
+orbit and historical gases. A misspelt preset stops the run ("file not found"), and
 `--experiment lgm` or `--experiment midHolocene` is refused, because those names
 are not in the CMIP experiment table: a name that set the gases but not the orbit
 would be a trap.
@@ -50,7 +52,7 @@ deck with 1850 files for them; `config/esoteric/deepmip_eocene_5x.yaml` shows su
 rows. CMIP output files carry the run deck's `experiment` name; the presets leave
 it empty, which the output module writes as `amip`.
 
-The land's photosynthesis reads the same CO2 as the radiation. Two other CO2
+With a preset, the land's photosynthesis reads the same CO2 as the radiation. Two other CO2
 values are separate and must be set by hand if a run uses those parts (K17,
 Sect. 4.1, asks for one value everywhere): the start of an interactive CO2 run
 (`--co2-init`) and ocean biogeochemistry (`pCO2_atm`).
@@ -98,7 +100,7 @@ day, so its files are listed from K17 and from search results.
 | Ice cover and plants (Sect. 4.5): control vegetation, extended onto the new land | `surfdata_fv1_lgm_ice6gc.nc` in the same set (CLM format) | 54 MB, MIT | CLM variables inside the geography file (`PCT_GLACIER`, `PCT_NAT_PFT`, ...) | The canopy parameters (`--surfdata`) are a second, present-day file and need the same extension. |
 | Dust (Sect. 4.6): control or one of three data sets | Albani et al. (2014, 2016) with optical depth, PMIP4 site; Lambert et al. (2015), deposition only, [PANGAEA 847983](https://doi.org/10.1594/PANGAEA.847983) | Albani: not checked. Lambert: 0.8 MB, CC-BY-3.0 | `aerosol_file` (optical depth by month, latitude, longitude) | Nothing for a first run: the control's dust is allowed. |
 | Ocean salinity +1 psu at the start (Sect. 4.8) | none needed | - | - | A key for the starting salinity; on the MPAS ocean only `ocean_ic: deepmip_eocene` sets one. |
-| Fresh water (Sect. 4.4): rivers reach the ocean, no unlimited snow on the ice sheets | none needed | - | Runoff already goes from each dry cell to the nearest ocean cell. The elevation-band snow scheme (`legoesm.land.snow_bands`) caps snow at 10 m of water and sends the rest to runoff. | The same cap for the bulk snow scheme, which the production decks use. |
+| Fresh water (Sect. 4.4): rivers reach the ocean, no unlimited snow on the ice sheets | none needed | - | Runoff already goes from each dry cell to the nearest ocean cell. The elevation-band snow scheme of coupled runs (`--elev-bands`) turns snow above 1 m of water into ice, limits the ice to 10 m of water and sends the excess to runoff. | The production decks run without it, and their snow has no limit. |
 | Same air mass as the control (Sect. 4.8) | none needed | - | - | The start state lowers surface pressure over high ground, so new ice sheets would remove air. The starting pressure has to be rescaled to the control's dry mass. |
 
 A smaller ocean volume follows from the lower sea level in the same geography file.

@@ -19,6 +19,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm.core.solar import solar_declination
+from legoesm.core.time_utils import day_to_calendar, day_to_date
 from legoesm.driver.orbit import experiment_orbit, orbit_from_year
 from legoesm.driver.run_config_yaml import load_yaml_config, read_yaml_with_includes
 
@@ -38,6 +39,11 @@ coupled = _load("_run_coupled_paleo", "scripts/run/run_coupled.py")
 ins = _load("_plot_orbit_paleo", "scripts/plot/plot_orbit_insolation.py")
 
 YEAR_AD = {"pi_1850": 1850, "mid_holocene_6ka": 1950 - 6000, "lgm_21ka": 1950 - 21000}
+# As printed in Table 1 of the two protocol papers: eccentricity, obliquity [deg],
+# perihelion - 180 [deg], CO2 [ppm], CH4 [ppb], N2O [ppb].
+PRINTED = {"pi_1850": (0.016764, 23.459, 100.33, 284.3, 808.2, 273.0),
+           "mid_holocene_6ka": (0.018682, 24.105, 0.87, 264.4, 597, 262),
+           "lgm_21ka": (0.018994, 22.949, 114.42, 190, 375, 200)}
 PALEO_NAMES = ("mid_holocene_6ka", "lgm_21ka")
 AMIP_DECKS = ("amip/amip_production.yaml", "amip/amip_production_latlon48.yaml")
 COUPLED_DECKS = ("cmip/cmip_ocean_slab.yaml", "cmip/cmip_ocean_3D.yaml")
@@ -67,6 +73,16 @@ def _area_mean(q_lat, lat_deg):
 
 
 # --- the presets as configuration ----------------------------------------------
+
+@pytest.mark.parametrize("name", YEAR_AD)
+def test_presets_hold_the_printed_numbers(name):
+    rows = read_yaml_with_includes(PALEO / f"{name}.yaml")
+    assert (rows["orbit_eccentricity"], rows["orbit_obliquity_deg"],
+            round(rows["orbit_long_perihelion_deg"] - 180.0, 2),
+            rows["co2_ppmv"], rows["ch4_ppbv"], rows["n2o_ppbv"]) == PRINTED[name]
+    assert rows["solar_s0"] == 1360.747        # total solar irradiance of piControl
+    assert rows["cfc11_pptv"] == rows["cfc12_pptv"] == 0.0
+
 
 @pytest.mark.parametrize("name", YEAR_AD)
 def test_published_elements_are_the_berger_1978_orbit(name):
@@ -277,8 +293,14 @@ def test_model_months_are_fixed_day_and_the_calendar_effect_is_the_published_one
     on 21 March.  Months of fixed solar longitude ("celestial") differ at 6 ka by
     Bartlein & Shafer's numbers and hardly at all at 21 ka (Kageyama et al. 2017,
     Fig. 2)."""
-    for name in YEAR_AD:                 # equinox at day 80.5 for every orbit
-        assert abs(float(solar_declination(80.5, orbit=ins.preset(name)[0]))) < 1e-7
+    assert day_to_date(79.5)[1:] == (3, 21, 12.0)        # 79.5 days after 1 January 00 UTC
+    for name in YEAR_AD:
+        orbit, s0 = ins.preset(name)
+        assert abs(float(solar_declination(day_to_calendar(79.5)[0], orbit=orbit))) < 1e-7
+    daily = ins.insolation_map(orbit, [45.0], np.arange(1.5, 366.0), s0)[:, 0]
+    np.testing.assert_allclose(                          # the output's months
+        ins.monthly_insolation(orbit, [45.0], s0)[:, 0],
+        [daily[a - 1:b - 1].mean() for a, b in zip(ins.MONTH_START, ins.MONTH_START[1:])])
     today = ins.MONTH_START.astype(float)
     mid_today = 0.5 * (today[:-1] + today[1:])
 
