@@ -5,7 +5,7 @@ arrives from above, so ``d(out)/dq`` is right only for changes smaller than the
 trace.  Gradient only: condensate below ``MG2_TRACE_GRADIENT_FLOOR`` is held at
 the scheme's entry, which every grid's wrapper goes through, and so is the slope
 in the MG2 fall speeds where the layer holds less than that after its own
-sources and sinks.
+sources and sinks, and the ice number where the step leaves less.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from legoesm.atmosphere.physics.microphysics import _warm_rain as W  # noqa: E40
 from legoesm.atmosphere.physics.microphysics import morrison as M  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState  # noqa: E402
+from legoesm.thermo import saturation_mixing_ratio_ice  # noqa: E402
 
 DT, LEV, NLEV = 200.0, 6, 10
 CFG = MorrisonConfig(warm_rain_scheme="kk2000", warm_rain_incloud=True,
@@ -293,3 +294,46 @@ def test_ice_cloud_fraction_ignores_the_trace_the_scheme_holds(monkeypatch):
     assert float(held) == 0.0 and float(jax.grad(fraction)(trace)) > 1.0e6
     assert float(kept) == float(jax.grad(fraction)(substantial))
     assert float(value) == float(fraction(trace)) > 0.0   # forward bitwise
+
+
+def _ice_number_after(q0, n0):
+    """Ice number after one step over the number before, as a function of the humidity;
+    second output the share of the ice mass that is left."""
+    z = jnp.zeros((1, NLEV))
+    hyd = HydrometeorState(*[z] * 9)._replace(
+        q_i=z.at[0, LEV].set(q0), N_i=z.at[0, LEV].set(n0))
+
+    def after(q_v):
+        o = _step(hyd, 250.0, q_v)
+        return (n0 + DT * o.dN_i_dt[0, LEV]) / n0, (q0 + DT * o.dq_i_dt[0, LEV]) / q0
+    return after
+
+
+def test_the_trace_sublimation_leaves_does_not_steer_the_ice_number(monkeypatch):
+    """The number is cut to the mass left.  Where sublimation takes 99.9 % of the ice that
+    mass is a small difference of two large numbers, and the exact derivative holds only
+    for humidity changes that alter this remainder a little."""
+    after = _ice_number_after(2.0e-7, 1.0e6)
+    fast = jax.jit(after)
+    lo, hi = 0.0, float(saturation_mixing_ratio_ice(250.0, 8.0e4))
+    for _ in range(50):   # humidity that leaves 0.1 % of the mass
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if float(fast(mid)[1]) < 1.0e-3 else (lo, mid)
+    value = float(fast(hi)[0])
+    real = max(abs(float(fast(hi * (1.0 + s))[0]) - value) for s in (-0.01, 0.01)) / (0.01 * hi)
+    slope = lambda: float(jax.jacfwd(lambda q: after(q)[0])(hi))  # noqa: E731
+    held, unjitted = slope(), float(after(hi)[0])
+    _unfix(monkeypatch)
+    exact = slope()
+    assert held == 0.0 and exact > 30.0 * real > 0.0, (held, exact, real)
+    assert float(after(hi)[0]) == unjitted > 0.0   # forward bitwise
+
+
+def test_the_number_of_substantial_ice_follows_its_mass(monkeypatch):
+    """Few large crystals: the number is raised to the mass; its gradient is kept."""
+    after, q_v = _ice_number_after(1.0e-5, 1.0), 7.0e-4
+    slope = lambda: float(jax.jacfwd(lambda q: after(q)[0])(q_v))  # noqa: E731
+    assert float(after(q_v)[0]) > 2.0   # the lower bound is active
+    kept = slope()
+    _unfix(monkeypatch)
+    assert kept == pytest.approx(slope(), rel=1.0e-12) and kept != 0.0

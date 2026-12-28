@@ -1668,8 +1668,11 @@ def mg2_absent_gradient_gate(x, mass, floor=None):
     and the floor the size slope ``(N/q)^(1/3)`` of a trace sets the vapour
     growth of the layer and the fall speed of everything that arrives from
     above, with one-call gains up to 1e13 where the real response saturates at
-    the trace amount.  Gated, the gradient does not pass through such an amount or slope;
-    it is discontinuous at the floor and does not cover tiny intermediates
+    the trace amount.  The mass in the end-of-step size limits of the ice
+    number is held the same way: where sublimation takes nearly all of the
+    ice, it is a small difference of two large numbers (one-call gains 350 to
+    1400).  Gated, the gradient does not pass through such an amount or slope;
+    it is discontinuous at the floor and does not cover other tiny intermediates
     created inside one call.  A held sedimentation slope drops everything that
     enters it, also where the layer held more than the floor on entry: density,
     process coefficients and the slope bounds (``lamr_max``) keep no gradient
