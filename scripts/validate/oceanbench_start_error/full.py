@@ -15,7 +15,7 @@ from legoesm.ocean.dynamics import ocean_pe_latlon_cgrid as PE
 
 FLUX = PE._flux_form_vertical_momentum_advection
 def advective(u, w, h, face_active=None): return FLUX(u, w, h, face_active=face_active) - u * FLUX(jnp.ones_like(u), w, h, face_active=face_active)          # -w du/dz with the same upwind faces and masks
-SETUP = json.loads(os.environ["SETUP"])                # {"static": {...}, "values": {...}, "smooth": true, "upwind_advective": true, "no_polar_filter": true}
+SETUP = json.loads(Path(P + "/setup_final.json").read_text() if Path(P + "/setup_final.json").exists() else os.environ["SETUP"])                # {"static": {...}, "values": {...}, "smooth": true, "upwind_advective": true, "no_polar_filter": true}
 COUNT, STEPS = int(os.environ.get("COUNT", 32)), int(os.environ.get("STEPS", 48))          # short mode, only to see that everything runs
 
 
@@ -75,8 +75,10 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
     new_dates = [q for q in T.sample_dates(2018, 2022, days, 64, 1) if all(abs((q - z) / np.timedelta64(1, "D")) > 7 for z in dates) and q < np.datetime64("2022-12-20")][:min(16, COUNT)]; fresh = []                                       # never looked at before
     for q in new_dates:
         x = T.build_sample(O, a.store, q, days, b["wet3"], b["um"], b["vm"], b["base"], b["place"])[0]; x["std"] = samples[0]["std"]; x["frc"] = T.forcing_arrays(a, q, days, b["lat_rad"], b["lon_rad"]); s = {k: np.asarray(x["ic"][k], np.float32) for k in O.FIELDS}; w = {k: np.asarray(x["w"][k], np.float32) for k in s}; o = x["tgt"]; F = {"nothing changes": {k: np.broadcast_to(s[k], o[k].shape) for k in s}}
-        for name, g, v, soft in (("present setup", present, num({}), False), ("new setup", go, val, SETUP["smooth"])):
-            m, top = forecast(g, v, x, soft); F[name] = m; ch = {k: flat(m[k] - s[k], w[k]) if k == "eta" else m[k] - s[k] for k in s}
+        for name, g, v, soft in (("present setup", present, num({}), False), ("new setup, start not smoothed", go, val, False), ("new setup", go, val, SETUP["smooth"])):
+            m, top = forecast(g, v, x, soft); F[name] = m
+            if "not smoothed" in name: continue
+            ch = {k: flat(m[k] - s[k], w[k]) if k == "eta" else m[k] - s[k] for k in s}
             F[name + ", corrected"] = {k: s[k] + np.stack([(share0[k][n] if name[0] == "p" else A["model only", k][n, 1]) * (ch[k][n] - (D0[f"{k}{n + 1}"] if name[0] == "p" else D[k][n])) for n in range(days)]).astype(np.float32) for k in s}
         fresh.append(dict(date=str(q), top=top, mae={g: mae(z, o, w) for g, z in F.items()})); print("FRESH", q, {g: round(six(z), 5) for g, z in fresh[-1]["mae"].items()}, "top", round(max(top), 2), round(time.time() - t0), "s", flush=True)
     data = json.loads((Path(out) / "full.json").read_text()); (Path(out) / "full.json").write_text(json.dumps(data | dict(fresh=fresh))); print("16 FRESH DATES, 6-day error:", {g: round(float(np.mean([six(z["mae"][g]) for z in fresh])), 5) for g in fresh[0]["mae"]}, "| dates on which the new setup is better: as it is", sum(six(z["mae"]["new setup"]) < six(z["mae"]["present setup"]) for z in fresh), "corrected", sum(six(z["mae"]["new setup, corrected"]) < six(z["mae"]["present setup, corrected"]) for z in fresh), "of", len(fresh))

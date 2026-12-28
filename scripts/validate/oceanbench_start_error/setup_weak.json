@@ -1,0 +1,1 @@
+{"name": "weak", "static": {"A_h_eq_boost": 1.0}, "values": {"A_h": 2000.0, "B_h": 100000000000000.0, "B_h_barotropic": 1000000000000.0}, "smooth": true, "upwind_advective": true}

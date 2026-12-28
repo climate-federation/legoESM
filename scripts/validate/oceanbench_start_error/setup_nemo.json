@@ -1,0 +1,1 @@
+{"name": "nemo shape", "static": {"A_h_eq_boost": 0.05, "A_h_eq_sigma_deg": 7.0, "ke_gradient_scheme": "hollingsworth"}, "values": {"B_h_barotropic": 1000000000000.0}, "smooth": true, "upwind_advective": true}

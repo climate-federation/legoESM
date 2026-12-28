@@ -512,3 +512,27 @@ Repair on main's code: branch fix/ocean-vertical-momentum-form (worktree wt_vert
   2-5): does not shrink with the grid. Matching form: 0.0044, 0.0012, 0.0003 and 0.042, 0.011, 0.0027, 0.0007: second order. (energy_probe.py used random noise, where the source averages out; not used.)
 2026-12-28 17:29 draft PR 3268 (branch fix/ocean-vertical-momentum-form, a7c3286416): option "upwind_advective" on both grids, default not moved. Codex CLEAN on that commit; GLM CLEAN on the change, last look pending (rate limit). vertmom/suite.sbatch: ocean tests as is (asis) and with
   the default name running the matching form (moved), to see what the default move would change.
+2026-12-28 17:34 weak friction with the two PRODUCTION forms (centred nemo_advective + hollingsworth; 30297099), 1993-05-31: 6-day error 0.12424, top 3.10 m/s in the deep passage 6N 120E (upwind variant: 0.12409, 1.95): with forward Euler and 1800 s the centred form is noisier.
+2026-12-28 17:38 WITHOUT THE POLAR FILTER, 15 days from 1999-09-27: as trained 2.16, 1.85, 2.38, 2.47 m/s; weak + matching form + corrected gradient 1.94, 1.81, 2.12, 2.16 m/s. Stable; the filter is not needed at 1800 s in these two cases. 6-day error on 1993-05-31: as trained 0.14058 ->
+  0.13827 (-1.6 %), weak 0.12410 -> 0.12344 (-0.5 %). P1 (2 % on all four dates) waits for the other three dates (30297098).
+2026-12-28 17:37 GLM: CLEAN on the coupled energy test. PR 3268 at a7c3286416 is validated by both; it waits for the owner's word on the default.
+2026-12-28 17:54 four runs on one card were too slow for the two-hour limit (95 s per 6-day forecast instead of about 40; the one-year runs save only at the end). full.py was stopped inside 30295073 after 3 of 32 training dates (folder full_weak_stopped) and submitted as its own GPU job, same setup and
+  rules. The stability test and the two one-year runs go on in 30295073.
+2026-12-28 17:57 (before the scores of the four training dates are complete) CHOICE OF THE FINAL SETUP for the held-out job 30298325: it reads setup_final.json when it starts. Two candidates, both without extra equatorial friction, with the matching form and little separate depth-mean friction:
+  "weak" (A_h 2e3, B_h 1e14) and "nemo shape" (A_h as trained, 26,050, reduced to 5 % at the equator over 7 deg, the shape of the OMIP production cards). RULE: the one with the lower mean 6-day error on the four TRAINING dates, if its 15-day run from 1999-09-27 stays below 3 m/s; within
+  0.5 % of each other "nemo shape" is taken, because it is the shape already in use. The held-out dates play no part in the choice.
+  Polar filter, as trained: 6-day error without it -1.6, -1.6, -1.2 % on the first three dates: P1 (2 %) will not be met.
+2026-12-28 18:12
+  P1 COMPLETE (30297098), as trained without the polar filter on the four training dates: 0.13827, 0.14469, 0.14106, 0.14876 against 0.14058, 0.14709, 0.14280, 0.15048: -1.6, -1.6, -1.2, -1.1 %. RULE P1 (2 % on every date): NO. Small but the same sign on all four.
+  Matching form alone, friction as trained (30295073): 0.14052, 0.14705, 0.14277: the score does not change (-0.03 %); what changes is that weaker friction becomes possible.
+  full.py: the 16 fresh dates now also run the new setup from the start as it is (not smoothed), to separate the benefit of the smoothed start. Added before any output of 30298325.
+2026-12-28 18:31
+  ONE-YEAR RUNS "weak" (30295073): both finished 365 days (score: year_score.py, NAME=weak). 30-day starts so far (matching form): 1999-09-27 as trained at most 2.03, no extra friction 2.06 m/s; 2005-10-06 weak 1.71, as trained 1.57, no extra friction 1.63; all falling to 1.35-1.6.
+  FOUR TRAINING DATES, mean 6-day error, matching form: weak 0.12700, as trained 0.14519, no extra friction 0.13784, NEMO's friction shape (with the hollingsworth gradient) 0.12693; nothing changes 0.08151. weak and NEMO's shape within 0.5 %: by the rule of 17:57 NEMO'S SHAPE is the final setup, if its
+  15-day run stays below 3 m/s. setup_final.json = setup_nemo.json (exactly the tested case: boost 0.05 over 7 deg, hollingsworth, depth mean 1e12, matching form). Its two one-year runs and five 30-day starts are submitted (year.sbatch nemo); same rules (below 3 m/s, 365 days).
+  RULE M2 (weak + matching at most 0.5 % above weak without it): YES, 0.12700 against 0.12718 (-0.1 %).
+2026-12-28 18:52
+  remedy.py COMPLETE (30295073). RULE M1 (the vertical form causes the runaway): YES. With the matching form all four 6-day dates and all fifteen 30-day runs (starts 1999-09-27, 2005-10-06, 2008-11-26, 2014-03-27, 2010-01-01; weak, as trained, no extra friction) stay at 2.1 m/s or less and end at 1.35-1.6;
+  without it weak friction and no extra friction exceed 3 m/s from both starts tried. RULE M2 (no skill cost): YES (-0.1 %). RULE M3 (the energy gradient matters): NO (no difference in speed or score). Weak friction with the two production forms (centred), 15 days: 2.49 m/s at most, calm; 6-day error 0.12715 (upwind 0.12700).
+  ONE YEAR, weak friction + matching form (year_weak.png): 365 days from both starts, daily surface currents at most 1.84 and 2.47 m/s: YEAR RULE of 17:10 YES. Kinetic energy 10-30 deg / ORAS5 (days 30-59, 211-240, 336-365): 1.10, 0.93, 0.92 and 1.03, 1.01, 1.00 (present setup 1.02, 0.87, 0.82 and
+  0.97, 0.91, 0.94). Temperatures within 0.03 K of the present setup. By the letter of the older rule (dec27/prereg.txt) the global surface error may not exceed the reference: -0.33 / -0.33 and -0.21 / -0.19 K, missed by 0.02 K or less.
