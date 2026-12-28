@@ -59,8 +59,8 @@ CPU node, double precision, JAX 0.10.0:
 | one call, 3 layers, 2 columns: peak memory | 3.7 GiB | 1.6 GiB |
 | one-step rollout, T10, 3 levels, `ssp_rk3_scan`: compile | 793 s | 107 s |
 | the same rollout: peak memory | 12.0 GiB | 3.0 GiB |
-| the rollout with `ssp_rk3` (default): compile | 829 s (JAX 0.10.2) | 142 s |
-| the same rollout: peak memory | 78.3 GiB (JAX 0.10.2) | 7.4 GiB |
+| the rollout with `ssp_rk3` (default), JAX 0.10.2: compile | 829 s | 163 s |
+| the same rollout, JAX 0.10.2: peak memory | 78.3 GiB | 7.6 GiB |
 | one call, 32 layers, 256 columns: run time | 1 | 0.98 |
 
 The run time is the median of 150 alternating pairs (95 % interval 0.974 to 0.996); the old
