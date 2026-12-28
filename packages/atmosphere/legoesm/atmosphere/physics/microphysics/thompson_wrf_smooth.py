@@ -1,10 +1,11 @@
-"""Differentiable form of the aerosol-aware WRF Thompson step (``mp_physics=28``).
+"""Differentiable form of the WRF Thompson steps (``mp_physics=28`` and 8).
 
 WRF reads its tables with whole-number indices and starts several processes at a
 threshold, so the derivative of ice, cloud water and rain with respect to the dust number
 ``nifa``, the CCN number ``nwfa`` and the updraught ``w`` misses every jump.  This module
 holds the smooth forms (default) and :data:`THOMPSON_HARD`, with which the step is WRF's
-own.  ``mp_physics=8`` (no aerosols) never comes here and keeps WRF's switches.
+own.  ``mp_physics=8`` (no aerosols) uses the same forms; its fixed droplet and nuclei
+numbers read the one entry WRF reads (:func:`fixed_numbers`).
 
 Rules the forms follow
 ----------------------
@@ -67,6 +68,12 @@ compiled Fortran:
   Arctic one (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for
   31.4 kg/m^2).  That last difference is the water WRF makes: with
   ``close_water_budget=False`` the column rains 31.4 kg/m^2.
+* ``mp_physics=8``, one step (``thompson_wrf_smooth_gaps.json``), ten columns together at 300
+  and 60 s: ice number +2.4 %, cloud water +0.1 % and +0.2 %, precipitation +0.8 % and 0.
+  Largest in one column: 3.3 times WRF's ice number in a front with a deep layer at 24 % ice
+  supersaturation (WRF nucleates from 25 % on, the smooth step from 22.5 %), precipitation
+  +3 % (melting snow) and -1.7 % (drizzle).  Single levels with snow and with ice: equal to
+  four digits.
 * A cloud at the edge of vanishing (99 to 100 % evaporated or frozen out within the step)
   keeps 40 to 50 % less water than WRF: its last 5 % go smoothly.
 * WRF activates droplets as soon as anything condenses, the smooth form fully from 1e-5 of
@@ -443,6 +450,18 @@ def _number_axis(nc):
     q = jnp.clip(W.NBC * jnp.log(nc / c["t_Nc"][0]) / c["nic1"], 0.0, W.NBC - 1.0)
     lo = jnp.minimum(jnp.floor(q), W.NBC - 2.0)
     return lo.astype(jnp.int32), q - lo
+
+
+@functools.lru_cache(maxsize=1)
+def fixed_numbers():
+    """Droplets and ice nuclei [1/m^3] of mp_physics=8 for the freezing look-ups.
+
+    WRF's prescribed ``Nt_c`` and 1000 nuclei always read the same entry, so no rounding
+    averages out: these are the numbers at which the axes below hit that entry."""
+    c = W.init_constants()
+    first, span = c["t_Nc"][0], c["nic1"] / W.NBC
+    return (float(first * math.exp(round(math.log(W.NT_C / first) / span) * span)),
+            1.0e3 * math.exp(_DECADE_SHIFT))
 
 
 def _freeze_axis(tempc, xni):

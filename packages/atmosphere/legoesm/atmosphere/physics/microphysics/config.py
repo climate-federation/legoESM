@@ -1446,9 +1446,9 @@ CIRRUS_MIXED_PHASE_STANDINS = ("cooper", "none", "cam6_bulk", "cam6_hetfrz")
 class ThompsonConfig(NamedTuple):
     """WRF v4.8.0 Thompson microphysics (``mp_physics=8``), the faithful port
     :func:`.thompson_wrf.thompson_wrf_step`.  The scheme's constants are the
-    oracle's (``thompson_wrf_tables``); nothing here is tunable.  One
-    departure from WRF, on by default (user 2026-11-09): see
-    ``cloud_sedimentation_to_precip``."""
+    oracle's (``thompson_wrf_tables``); nothing here is tunable.  Two
+    departures from WRF, on by default: ``cloud_sedimentation_to_precip``
+    (user 2026-11-09) and ``smoothing``."""
     # Static length of the sedimentation sub-step loop: the port runs WRF's own
     # per-species sub-step counts inside it and a column needing more is an
     # error (vote H1a: Morrison's ``sed_cfl_substeps_max`` default, same hard
@@ -1458,6 +1458,10 @@ class ThompsonConfig(NamedTuple):
     # False = WRF v4.8.0, which removes it from the column and books it
     # nowhere (2.86x the reported rain on the small MPAS test atmosphere).
     cloud_sedimentation_to_precip: bool = True
+    # Static, as ThompsonAerosolConfig.smoothing: "smooth" (default) closes the
+    # water budget and is differentiable; "wrf": WRF bit for bit, which makes
+    # water where rain meets snow or cloud ice below 0 C (issue 3217).
+    smoothing: str | ThompsonSmoothing = "smooth"
 
 
 class ThompsonAerosolConfig(NamedTuple):
@@ -1498,17 +1502,17 @@ class ThompsonAerosolConfig(NamedTuple):
 
 
 def thompson_smoothing(choice) -> ThompsonSmoothing:
-    """``ThompsonAerosolConfig.smoothing`` as the kernel's widths.  A deck may
+    """``smoothing`` of either Thompson config as the kernel's widths.  A deck may
     give a block of ThompsonSmoothing's fields; anything else raises."""
     if isinstance(choice, dict):
         unknown = set(choice).difference(ThompsonSmoothing._fields)
         if unknown:
-            raise ValueError(f"unknown thompson_aerosol.smoothing option(s): {', '.join(sorted(unknown))}")
+            raise ValueError(f"unknown Thompson smoothing option(s): {', '.join(sorted(unknown))}")
         choice = ThompsonSmoothing(**choice)
     elif isinstance(choice, str):
         choice = {"smooth": ThompsonSmoothing(), "wrf": THOMPSON_HARD}.get(choice, choice)
     if not isinstance(choice, ThompsonSmoothing):
-        raise ValueError("thompson_aerosol.smoothing must be 'smooth', 'wrf' or a "
+        raise ValueError("Thompson smoothing must be 'smooth', 'wrf' or a "
                          f"ThompsonSmoothing, got {choice!r}")
     validate_thompson_smoothing(choice)
     return choice
@@ -1721,6 +1725,7 @@ def apply_microphysics_experiment_flags(
     morrison_cirrus_mixed_phase_standin: str | None = None,
     morrison_cirrus_number_cap: str | None = None,
     thompson_aerosol: ThompsonAerosolConfig | None = None,
+    thompson: ThompsonConfig | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1758,10 +1763,11 @@ def apply_microphysics_experiment_flags(
         ``scheme_config`` with the requested flags applied (a new instance;
         unchanged when all switches are False).
     """
-    if thompson_aerosol is not None:
-        if scheme != "thompson_aerosol":
-            raise ValueError("The thompson_aerosol block requires microphysics='thompson_aerosol'")
-        scheme_config = thompson_aerosol
+    for name, block in (("thompson_aerosol", thompson_aerosol), ("thompson", thompson)):
+        if block is not None:
+            if scheme != name:
+                raise ValueError(f"The {name} block requires microphysics={name!r}")
+            scheme_config = block
     fields = getattr(scheme_config, "_fields", ())
     if kessler_variant != "escomp":
         if scheme != "kessler":

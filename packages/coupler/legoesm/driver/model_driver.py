@@ -1240,7 +1240,7 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
         icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
         icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
         icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
-        thompson_aerosol=cfg.thompson_aerosol,
+        thompson_aerosol=cfg.thompson_aerosol, thompson=cfg.thompson,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -15040,7 +15040,7 @@ class ModelDriver:
                     icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
                     icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
                     icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
-                    thompson_aerosol=cfg.thompson_aerosol,
+                    thompson_aerosol=cfg.thompson_aerosol, thompson=cfg.thompson,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(

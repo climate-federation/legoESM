@@ -302,8 +302,9 @@ def test_cloud_sedimentation_counts_as_rain():
     # the adapter reaches both settings through its config
     out_on, _ = _adapter(a, dt)
     out_off, _ = _adapter(a, dt, config=ThompsonConfig(cloud_sedimentation_to_precip=False))
-    assert _rel(out_on.precipitation * dt, ref_on.pptrain) <= _TOL
-    assert _rel(out_off.precipitation * dt, ref_off.pptrain) <= _TOL
+    for out, ref in ((out_on, ref_on), (out_off, ref_off)):
+        assert _rel(out.precipitation * dt,
+                    ref.pptrain + ref.pptsnow + ref.pptgraul + ref.pptice) <= _TOL
     assert ThompsonConfig().cloud_sedimentation_to_precip is True
 
 

@@ -48,16 +48,15 @@ on (``mp_physics=28``, no black carbon), selected by the config's type
   two pressures, so the column receives ``rate * (p_bottom - p_top) / g``
   [1/(m^2 s)].  Both are per kg of moist air, the tracers' own unit.
 
-KNOWN DIFFERENCES of the aerosol-aware scheme.  Its default is the smooth form
-(``ThompsonAerosolConfig.smoothing``); ``smoothing="wrf"`` is WRF bit for bit,
-and the gap is recorded per column with :mod:`.thompson_wrf_smooth`.  With
+KNOWN DIFFERENCES.  The default of both schemes is the smooth form with a closed
+water budget (``smoothing`` of their configs); ``smoothing="wrf"`` is WRF bit
+for bit, and the gap is recorded per column with :mod:`.thompson_wrf_smooth`.
+Of the aerosol-aware scheme: with
 ``nwfa_surface_source=None`` WRF computes its nwfa emission once, from the start
 state's layer heights; here every step uses the present ones, so a restart needs
 no extra field: the emission follows the relative change of the lowest layer's
 thickness, that is of its temperature.
 
-Without aerosols the scheme keeps WRF's hard switches (user-approved exception,
-2026-11-03).
 One departure from WRF, on by default (user 2026-11-09): cloud water settling
 out of the lowest level is surface rain (``ThompsonConfig.
 cloud_sedimentation_to_precip``); WRF removes it and books it nowhere, 2.86x
@@ -204,8 +203,7 @@ def _aerosol_inputs(h, config, dzb, dry, rho_n, z_sfc):
         nwfa2d = config.nwfa_surface_source / dry_sfc
     return dict(nc=_flip(h.N_c) / rho_n, nwfa=_flip(h.nwfa / dry), nifa=_flip(h.nifa / dry),
                 nwfa2d=nwfa2d, nifa2d=config.nifa_surface_source / dry_sfc,
-                aer_init_opt=int(config.aer_init_opt),
-                smoothing=thompson_smoothing(config.smoothing))
+                aer_init_opt=int(config.aer_init_opt))
 
 
 def nifa_layer_tendency(config: ThompsonAerosolConfig, p_half):
@@ -293,7 +291,7 @@ def thompson_microphysics(
         Tb, pb, dzb, _flip(w), *r,
         _flip(h.N_i / dry),
         _flip(h.N_r) / rho_n, dt,
-        n_sed_max=n_sed,
+        n_sed_max=n_sed, smoothing=thompson_smoothing(config.smoothing),
         cloud_sed_to_rain=bool(config.cloud_sedimentation_to_precip), **aer)
     r_new = (o.qv, o.qc, o.qi, o.qr, o.qs, o.qg)
     q_new = [_flip(x) * dry for x in r_new]   # input dry factor (V1b)
