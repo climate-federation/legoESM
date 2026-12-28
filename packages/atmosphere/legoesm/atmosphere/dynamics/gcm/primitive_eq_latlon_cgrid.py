@@ -2532,9 +2532,10 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             if polar_mask is not None:
                 # The latent heat of the stage, like every other increment of
                 # T: no wave above the cutoff, each row's heat kept.  Heat
-                # conservation outranks the guard T_min: only a row that
-                # already sits at T_min can end below it (by 0.0025 K beside a
-                # cell heated by 0.03 K), and the next step floors T as before.
+                # conservation outranks the guard T_min: the filter cools the
+                # neighbours of a heated cell a little (0.0025 K for a cell
+                # heated by 0.03 K), so a row at T_min or that close to it can
+                # end below it; the next step floors T as before.
                 _T_out = state.T + polar_band_limit_heat(
                     _T_out - state.T,
                     (_dp * grid.area[..., None]).astype(state.T.dtype),
