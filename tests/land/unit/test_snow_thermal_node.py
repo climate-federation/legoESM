@@ -32,6 +32,7 @@ from legoesm.land.soil_thermal import (
     solve_snow_node_soil_thermal, solve_soil_thermal)
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 from legoesm.surface_albedo import snow_cover_fraction
+from legoesm.thermo import latent_heat_sublimation
 
 pytestmark = pytest.mark.skipif(
     not jax.config.jax_enable_x64, reason="needs JAX_ENABLE_X64=1")
@@ -390,15 +391,16 @@ def test_flux_heats_the_node_and_melt_follows_from_its_enthalpy():
         # leaf flux excludes it.
         transp = sfc.lhflx + sfc.L_soil * sfc.condensation - sfc.LE_soil
         assert float(transp[0]) >= 0.0          # no canopy dew onto the pack
-        # Pack mass leaves at the latent heat the two-leaf scheme CHARGED, which
-        # since #1875 is the sublimation heat over snow (sfc.L_soil); the pack
-        # supplies the snow-covered share of the ground's latent flux, with the
-        # cover of the pack left after the step-start stored-heat melt.
+        # Pack mass leaves at the sublimation heat the scheme CHARGED for the pack's
+        # own part of the ground's latent flux (sfc.LE_snow); the canopy air's
+        # condensation falls on the cover of the pack left after the step-start
+        # stored-heat melt.
         m_store = (constants.c_pi * s0.snow_depth
                    * jnp.maximum(s0.T_snow - _TF, 0.0) / constants.L_f)
         fc = snow_cover_fraction(s0.snow_depth - m_store, cfg.land_albedo)
         # The snow-covered share of the canopy-air condensation frosts the pack.
-        sublim = fc * (sfc.LE_soil / sfc.L_soil - sfc.condensation)
+        T_skin = fc * jnp.minimum(s0.T_snow, _TF) + (1.0 - fc) * s0.T_soil[:, 0]
+        sublim = sfc.LE_snow / latent_heat_sublimation(T_skin) - fc * sfc.condensation
         return s0.snow_depth - s1.snow_depth - sublim * dt, s1, r1
 
     out1 = step(st)
