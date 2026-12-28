@@ -1078,3 +1078,49 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
     assert not np.array_equal(whole["T_soil"], np.load(first)["T_soil"])
     for k in fields:
         np.testing.assert_array_equal(second[k], whole[k], err_msg=k)
+
+
+def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
+    """A map with an ocean, run on its land columns and (``land_frac_min`` below zero) on all of them: the same land, with
+    forest cleared at New Year, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the state
+    the run started from, also when that came from a file."""
+    import netCDF4
+    import xarray as xr
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
+    with netCDF4.Dataset(sd, "a") as ds:
+        ds["f_land"][:, :, 4:12] = 0.0
+    _write_weather(tmp_path / "weather", (1902, 1903))
+    _write_burned_area(tmp_path / "ba.nc", 4, {1902: .2, 1903: .4})
+    lat, lon = (np.rad2deg(np.asarray(v)) for v in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
+    leaf_mass, place = np.random.default_rng(1).uniform(60.0, 120.0, (32, 17)), np.arange(32)
+    np.savez(tmp_path / "fit.npz", place=place, lat=lat, lon=lon, LCMA=leaf_mass[:, 4], by_type_place=place, by_type_LCMA=leaf_mass)
+    names = ["GPP", "ET", "LAI", "C_total", "c_fire", "f_luc", "T_soil_top"]
+
+    def run(name, least_land, start_doy=364.0, years=(1902, 1903), restart_from=""):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
+            "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
+            f"physics.carbon_parameters={tmp_path / 'fit.npz'}", f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "land_use_change.scheme=clearing",
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", f"land_frac_min={least_land}",
+            "time.dt=3600.0", f"time.n_steps={24 * (1 + years[1] - years[0])}", f"time.start_doy={start_doy}", "grid.resolution=4",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"])
+        assert _run_config(mod, cfg, folder / "out", restart_from=str(restart_from)) == 0
+        with xr.open_dataset(folder / "out" / "lmip_biophys.step.nc") as ds:
+            tapes = {k: ds[k].values.reshape(ds.sizes["time"], -1) for k in names}
+            return tapes, ds["land_fraction"].values.ravel() > 0, max((folder / "out").glob("restart_*.npz"))
+
+    (all_tapes, land, whole), (tapes, _, packed) = run("all", -1.0), run("land", 0.0)
+    assert 8 < land.sum() < 28 and tapes["f_luc"][24:, land].min() > 0 and tapes["c_fire"][:, land].max() > 0
+    for k in names:
+        assert np.all(np.isnan(tapes[k][:, ~land])) and np.all(np.isfinite(all_tapes[k])), k
+        np.testing.assert_allclose(tapes[k][:, land], all_tapes[k][:, land], rtol=1e-11, err_msg=k)
+    a, b, c = np.load(whole), np.load(packed), np.load(run("on", 0.0, 1.0, (1903, 1903), packed)[2])
+    columns = [k for k in a.files if a[k].dtype.kind == "f" and a[k].shape[:1] == land.shape]
+    assert {"T_soil", "theta_soil", "TgC", "carbon_C_wood", "product_C_decade"} <= set(columns)
+    for k in columns:
+        np.testing.assert_allclose(b[k][land], a[k][land], rtol=1e-9, atol=1e-12, err_msg=k)
+        np.testing.assert_array_equal(c[k][~land], b[k][~land], err_msg=k)
+    assert not np.array_equal(c["T_soil"][land], b["T_soil"][land])
