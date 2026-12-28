@@ -37,7 +37,8 @@ def _light(elai=ELAI, esai=ESAI, ground=GROUND, cosz=COSZ, alb=ALB, snow=0.0):
 def test_the_column_absorbs_what_its_brightness_leaves():
     x = _light(snow=jnp.asarray([0.0, 0.8, 0.0, 0.0]))
     total = jnp.sum(SHARE * (x.sw_sun + x.sw_sha + x.sw_ground), axis=1)
-    np.testing.assert_allclose(total, (1.0 - broadband_albedo(*ALB)) * SW, rtol=1e-13)
+    left = (1.0 - broadband_albedo(*ALB, "clm5")) * SW
+    np.testing.assert_allclose(total, left, rtol=1e-13)
     for name, v in x._asdict().items():
         assert np.isfinite(v).all() and (np.asarray(v) >= 0.0).all(), (name, v)
     bare = np.asarray(ELAI + ESAI) == 0.0
@@ -45,17 +46,18 @@ def test_the_column_absorbs_what_its_brightness_leaves():
         assert (np.asarray(v)[bare] == 0.0).all()                       # no plants: all of it to the ground
         if v is not x.fSun and v is not x.leaf_sun and v is not x.leaf_sha:
             assert (np.asarray(v)[2] == 0.0).all()                      # night
-    assert float(x.sw_ground[3, 0]) == pytest.approx(float((1.0 - broadband_albedo(*ALB)[3]) * SW[3]), rel=1e-13)
+    assert float(x.sw_ground[3, 0]) == pytest.approx(float(left[3]), rel=1e-13)
 
 
 def _own(sw, cosz, ground, elai, esai, kind, snow=0.0):
-    """Per band the light [W/m2] and each type's own two-stream albedo, nothing buried."""
-    par_dir, par_dif, nir_dir, nir_dif, _ = split_sw_components(sw, cosz)
+    """Per band the light [W/m2] and each type's own two-stream albedo, nothing buried.  The
+    visible band holds the ultraviolet (CLM5: all light up to 0.7 um)."""
+    par_dir, par_dif, nir_dir, nir_dif, uv = split_sw_components(sw, cosz)
     out, tall, free = [], jnp.full(sw.shape, 20.0), jnp.zeros(sw.shape)
     for band, (s_dir, s_dif) in enumerate(((par_dir, par_dif), (nir_dir, nir_dif))):
         light = s_dir + s_dif
         f_dif = jnp.where(light > 0.0, s_dif / jnp.where(light > 0.0, light, 1.0), 1.0)
-        out.append((light, jnp.stack([canopy_column_albedo(
+        out.append((light + (uv if band == 0 else 0.0), jnp.stack([canopy_column_albedo(
             ground[band], band, elai[:, k], esai[:, k], tall, 0.5 * tall, kind[:, k], free, free,
             cosz, f_dif, snow) for k in range(3)], 1)))
     return out
@@ -67,10 +69,8 @@ def test_a_type_absorbs_its_own_share_where_the_brightness_is_that_of_the_step()
     own = _own(SW, COSZ, GROUND, ELAI, ESAI, KIND)
     x = _light(alb=[jnp.sum(SHARE * a, axis=1) for _, a in own])
     vis, nir = ((1.0 - a) * light[:, None] for light, a in own)
-    uv = (1.0 - broadband_albedo(jnp.ones(4), jnp.ones(4))) * SW                  # what the UV band adds
-    share_uv = vis / jnp.where(SW > 0.0, jnp.sum(SHARE * vis, axis=1), 1.0)[:, None]
-    np.testing.assert_allclose(x.sw_sun + x.sw_sha + x.sw_ground, vis + nir + share_uv * uv[:, None],
-                               rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(x.sw_sun + x.sw_sha + x.sw_ground, vis + nir, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(sum(light for light, _ in own), SW, rtol=1e-12)
 
 
 @pytest.mark.parametrize("kind,sunlit_leaf_holds_it", [(_SPRUCE, True), (_C4, False), (_CROP, False)])
@@ -119,8 +119,8 @@ def test_smooth_where_the_two_extinctions_meet():
 
 
 def test_the_first_light_and_a_ground_that_reflects_all_of_a_band():
-    """What the column absorbs is (1 - brightness) S: its derivative at S = 0 too, and with a
-    visible band that is wholly reflected the ultraviolet still counts."""
+    """What the column absorbs is (1 - brightness) S: its derivative at S = 0 too, and with one
+    band or both wholly reflected."""
     one, cosz = jnp.ones((1, 1)), jnp.asarray([0.5])
 
     def absorbed(sw, vis, nir):
@@ -128,9 +128,9 @@ def test_the_first_light_and_a_ground_that_reflects_all_of_a_band():
         x = clm5_canopy_light(sw * jnp.ones(1), cosz, *alb, alb, one, 0.0 * one, 0.0 * one, _BARE * one)
         return (x.sw_sun + x.sw_sha + x.sw_ground)[0, 0]
     for vis, nir in ((0.1, 0.2), (1.0, 0.3), (1.0, 1.0)):
-        left = 1.0 - float(broadband_albedo(jnp.asarray(vis), jnp.asarray(nir)))
-        assert float(absorbed(300.0, vis, nir)) == pytest.approx(300.0 * left, rel=1e-12)
-        assert float(jax.grad(absorbed)(0.0, vis, nir)) == pytest.approx(left, rel=1e-12) and left > 0.0
+        left = 1.0 - float(broadband_albedo(jnp.asarray(vis), jnp.asarray(nir), "clm5"))
+        assert float(absorbed(300.0, vis, nir)) == pytest.approx(300.0 * left, rel=1e-12, abs=1e-12)
+        assert float(jax.grad(absorbed)(0.0, vis, nir)) == pytest.approx(left, rel=1e-12, abs=1e-12)
     alb = (jnp.asarray([0.1]), jnp.asarray([0.3]))
     spruce = lambda sw: jnp.stack(clm5_canopy_light(                               # noqa: E731
         sw * jnp.ones(1), cosz, *alb, alb, one, 3.0 * one, one, _SPRUCE * one)[3:6])[:, 0, 0]
@@ -153,13 +153,15 @@ def _step(weather, scheme, start, lp=None):
 
 
 def test_plants_hide_the_ground_and_a_buried_plant_takes_nothing():
-    """Same absorption with either scheme; under the clm5 one the snowy ground gets less of it."""
+    """Same absorption with either scheme, but for the ultraviolet that snow reflects under the
+    clm5 one; there the snowy ground gets less of it."""
     out = {s: _step(_COLD._replace(sw_down=jnp.full(3, 200.0)), s, lambda c: _start(c, 268.0, snow=150.0))
            for s in ("ryu", "clm5")}
     for new, resp, _, so in out.values():
         assert int(np.asarray(so.n_held).sum()) == 0
     a, b = out["ryu"][3], out["clm5"][3]
-    np.testing.assert_allclose(b.sw_net, a.sw_net, rtol=1e-10)
+    ultraviolet = np.asarray(a.sw_net - b.sw_net) / 200.0
+    assert (ultraviolet > 0.0).all() and (ultraviolet < 0.02 * 0.95).all(), ultraviolet
     assert float(b.sw_ground[0]) < 0.8 * float(a.sw_ground[0])           # spruce over snow
     # crops 0.6 m high under 0.6 m of snow: the ground absorbs all
     np.testing.assert_allclose(b.sw_ground[2], b.sw_net[2], rtol=1e-12)
@@ -170,9 +172,10 @@ def test_the_step_divides_the_light_with_the_two_stream_of_its_brightness(monkey
     step either (snow on the ground and on the leaves, crops half buried)."""
     seen, real = {}, multilayer_land.clm5_canopy_light
     monkeypatch.setattr(multilayer_land, "clm5_canopy_light", lambda *a: seen.update(a=a) or real(*a))
-    _step(_COLD._replace(sw_down=jnp.full(3, 200.0)), "clm5",
-          lambda c: _start(c, 268.0, snow=30.0)._replace(W_canopy_snow=jnp.asarray([4.0, 1.0, 0.0])))
+    so = _step(_COLD._replace(sw_down=jnp.full(3, 200.0)), "clm5",
+               lambda c: _start(c, 268.0, snow=30.0)._replace(W_canopy_snow=jnp.asarray([4.0, 1.0, 0.0])))[3]
     sw, cosz, vis, nir, ground, share, elai, esai, kind, snow = seen["a"]
+    np.testing.assert_allclose(so.sw_net, (1.0 - broadband_albedo(vis, nir, "clm5")) * sw, rtol=1e-12)
     assert float(snow[0]) > 0.0 and float(elai[2, 0]) < 3.0                        # leaf snow, burial
     for want, (_, own) in zip((vis, nir), _own(sw, cosz, ground, elai, esai, kind, snow)):
         np.testing.assert_allclose(jnp.sum(share * own, axis=1), want, rtol=1e-12)

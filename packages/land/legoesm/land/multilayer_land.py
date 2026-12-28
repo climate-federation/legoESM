@@ -1074,6 +1074,7 @@ def _step_multilayer_land_impl(
             _eps_ground = (f_snow * scc.emissivity_snow
                            + (1.0 - f_snow) * config.surface_scheme.epss)
     _alpha_applied = None    # set by the two-leaf branch: one albedo, absorbed + exported
+    _sw_scheme = getattr(config.surface_scheme, "sw_scheme", None)
     _lp_soil = None          # two-leaf: params with soil bands at start-of-step water
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
         # Canopy surface scheme: Newton closure with Picard loop that
@@ -1202,16 +1203,16 @@ def _step_multilayer_land_impl(
                                                   depth=_pack_depth(state, config))
                               for ib in (0, 1))
             lp = lp._replace(ALB_VIS=_vis(lp.ALB_VIS), ALB_NIR=_nir(lp.ALB_NIR))
-            _alpha_applied = broadband_albedo(lp.ALB_VIS, lp.ALB_NIR)
+            _alpha_applied = broadband_albedo(lp.ALB_VIS, lp.ALB_NIR, _sw_scheme)
         if forcing.sw_net is not None:
             # The solve reflected with the albedo of an earlier export (other sun,
             # snow and soil water): absorb what it delivered, not what today's
             # bands would.
             _v, _n = bands_absorbing(lp.ALB_VIS, lp.ALB_NIR, forcing.sw_down,
-                                     forcing.sw_net)
+                                     forcing.sw_net, _sw_scheme)
             lp = lp._replace(ALB_VIS=_v, ALB_NIR=_n)
         _light = _above = None
-        if config.surface_scheme.sw_scheme == "clm5":
+        if _sw_scheme == "clm5":
             # The light goes to leaves and ground, and heat is exchanged, as the plants
             # above the snow stand over the snowy ground at the start of the step.
             _share, *_above, _kind = _plants_above_snow(
@@ -2301,7 +2302,8 @@ def _step_multilayer_land_impl(
                         T_soil=T_soil_x, z_interface=grid.z_interface, f_dif=f_dif,
                         depth=depth_x)(a)
                 base = (lp_x.ALB_VIS, lp_x.ALB_NIR)
-                alpha = broadband_albedo(*(light(ib, a) for ib, a in enumerate(base)))
+                alpha = broadband_albedo(*(light(ib, a) for ib, a in enumerate(base)),
+                                         _sw_scheme)
                 if not config.albedo_by_band:
                     return alpha
                 return alpha, jnp.stack([light(ib, a, f_dif) for ib, a in enumerate(base)
@@ -2311,7 +2313,7 @@ def _step_multilayer_land_impl(
                 # water, i.e. what the next step absorbs with (same hand-off as
                 # above, minus snow).
                 lp_x = rewet_soil_bands(_lp_soil, theta_top)
-                return broadband_albedo(lp_x.ALB_VIS, lp_x.ALB_NIR)
+                return broadband_albedo(lp_x.ALB_VIS, lp_x.ALB_NIR, _sw_scheme)
             if config.snow_albedo_feedback and lat is not None:
                 # Per-cell base albedo (CLM PFT / trainable), consistent with the SEB.
                 return compute_land_albedo(
