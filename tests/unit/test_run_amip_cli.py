@@ -7322,25 +7322,18 @@ def test_prescribed_land_deck_selects_the_feature_explicitly():
     cfg.validate_strict()
 
 
-def test_two_leaf_implicit_ground_flux_is_refused_only_with_layered_snow():
+def test_two_leaf_implicit_ground_flux_is_accepted_over_every_snowpack():
     """The implicit ground flux (default on) works over the bulk snowpack, with and
-    without its thermal layer; validate_strict names it for the layered snowpack
-    unless the deck switches it off."""
+    without its thermal layer, and over snow layers."""
     parser = build_arg_parser()
     base = ["--dataset", "analytical", "--use-multilayer-land",
             "--land-surface-scheme", "two_leaf"]
     build = lambda *flags: build_config_from_args(
         _postprocess_args(parser.parse_args(base + list(flags)), parser))
-    assert "implicit_ground_flux" not in _errors_of(build("--land-snow-insulation"))
-    base += ["--land-snow-scheme", "layered"]
-    with pytest.raises(ValueError, match="implicit_ground_flux \\(on by default\\)"):
-        build().validate_strict()
-    off = build_config_from_args(_postprocess_args(parser.parse_args(
-        base + ["--no-land-canopy-implicit-ground-flux"]), parser))
-    try:          # this bare analytical deck fails other checks (no land mask)
-        off.validate_strict()
-    except ValueError as err:
-        assert "implicit_ground_flux (on by default)" not in str(err)
+    for snow in (["--land-snow-insulation"], ["--land-snow-scheme", "layered"]):
+        cfg = build(*snow)
+        assert cfg.land_canopy_implicit_ground_flux is True
+        assert "implicit_ground_flux" not in _errors_of(cfg)
 
 
 def test_spectral_production_selects_continuity_paired_sb():

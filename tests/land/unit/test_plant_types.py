@@ -24,6 +24,7 @@ from legoesm.land.snow_column import (
     CLM5_LAYERS, SnowColumnConfig, SnowColumnState, column_enthalpy)
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.land.soil_thermal import SoilThermalConfig, soil_layer_enthalpy
+from legoesm.surface_albedo import snow_cover_fraction
 from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig, patch_mosaic
 from legoesm.land.surface_scheme.patch_mosaic import (
@@ -238,8 +239,11 @@ def test_water_and_energy_close_with_snow_layers(weather):
             frost = (L_v * r.surface_mass_flux[2] - r.lhflx[2]) / (L_s - L_v)
             assert left[2] * 1800.0 / constants.L_f == pytest.approx(
                 float(s.snow_depth[2] - s2.snow_depth[2] + 1800.0 * frost), rel=1e-6, abs=1e-6)
-        np.testing.assert_array_equal(land_skin_temperature(s2, cfg), r.T_sfc)
         s = s2
+    # a restart hands the atmosphere the snow's surface, over the ice sheet the firn's
+    cover = np.asarray(snow_cover_fraction(s.snow_depth, cfg.land_albedo)) * [1.0, 1.0, 0.0]
+    np.testing.assert_allclose(land_skin_temperature(s, cfg), cover * np.minimum(s.snow_T_layers[:, 0],
+                               constants.T_freeze) + (1.0 - cover) * s.T_soil[:, 0], rtol=1e-12)
     np.testing.assert_array_equal(s.snow_T_layers[2], np.full(5, constants.T_freeze))     # the ice sheet's: no heat
     melted = np.asarray(first.snow_depth - s.snow_depth)
     if weather == "cold":

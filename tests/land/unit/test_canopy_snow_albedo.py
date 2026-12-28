@@ -705,7 +705,7 @@ def test_burial_takes_the_depth_of_the_snow_layers():
                                 canopy_snow_masking=True)
     cfg = bulk._replace(snow_scheme="layered")
     lp = bare_canopy_params(NCOL, canopy_structure=True)._replace(
-        LAI=jnp.full(NCOL, 1.5), SAI_dom=jnp.full(NCOL, 0.5), hc=jnp.full(NCOL, 0.5),
+        LAI=jnp.full(NCOL, 1.5), SAI_dom=jnp.full(NCOL, 0.5), hc=jnp.full(NCOL, 0.25),
         hbot_dom=jnp.zeros(NCOL), pft_dom=jnp.full(NCOL, 13.0),
         ALB_VIS=jnp.full(NCOL, 0.06), ALB_NIR=jnp.full(NCOL, 0.12))
     swe, albedo = jnp.full(NCOL, 40.0), {}

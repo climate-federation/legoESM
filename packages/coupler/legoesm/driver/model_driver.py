@@ -1976,7 +1976,7 @@ _LAND_WIN_PREFIXES = ("land_win_", "land_held_", "cpl_win_")
 
 # AtmToSurface fields a land call books as an amount over its step (mean rate
 # x DT_LAND); every other field is a state or flag the call reads as is.
-LAND_EXTENSIVE_FORCING = ("sw_down", "lw_down", "precip_total", "precip_snow")
+LAND_EXTENSIVE_FORCING = ("sw_down", "sw_net", "lw_down", "precip_total", "precip_snow")
 LAND_INTENSIVE_FORCING = ("T_lowest", "q_lowest", "u_lowest", "v_lowest",
                           "p_lowest", "p_surface", "rho_lowest", "cos_zenith",
                           "co2_ppmv", "has_radiation", "has_precipitation",
