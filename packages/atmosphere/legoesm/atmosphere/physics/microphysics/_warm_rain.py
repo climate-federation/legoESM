@@ -12,7 +12,10 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.output import sedimentation_tendency
+from legoesm.atmosphere.physics.microphysics.output import (
+    fading_substep,
+    sedimentation_tendency,
+)
 from legoesm.core.smooth import (max_rel, positive_part_c1, sigmoid_switch, smooth_clamp, smooth_max,
                                  smooth_min, smoothstep_quintic, stable_div)
 from legoesm.thermo import (
@@ -1277,7 +1280,7 @@ def mg2_droplet_fall_coefficients(q_c, N_c_kg, lcldm, T, rho, *, presence_top, *
 
 
 def mg2_cloud_sedimentation(q_c, N_c_kg, lcldm, T, rho, p_half, dt, n_substeps_max, *,
-                            presence_top, **widths):
+                            presence_top, count_width=0.0, **widths):
     """CAM6 MG2 cloud-droplet sedimentation (micro_mg2_0.F90:2056-2120,
     :2204-2216, :2319-2377) on the POST-process grid state.
 
@@ -1289,7 +1292,8 @@ def mg2_cloud_sedimentation(q_c, N_c_kg, lcldm, T, rho, p_half, dt, n_substeps_m
     ``fc = g rho acn G(4+bc+pgam)/(lamc^bc G(pgam+4))``,
     ``fnc = g rho acn G(1+bc+pgam)/(lamc^bc G(pgam+1))`` where in-cloud q_c >= qsmall.
     Sub-steps per column ``nstep = 1 + floor(max_k max(fc, fnc)/pdel * dt)``,
-    clipped to ``n_substeps_max``; flux ``F = fc q``; level k gains
+    clipped to ``n_substeps_max``, its jump smoothed over ``count_width``
+    (:func:`fading_substep`); flux ``F = fc q``; level k gains
     ``d F(k-1)`` with ``d = min(lcldm(k)/lcldm(k-1), 1)``; the inflow share
     ``(1-d) F(k-1)`` falling into clear air evaporates (vapour source, latent
     cooling ``L_v/c_pd``).  Returns ``(dq_c, dN_c_kg, dq_v, dT, sfc_flux,
@@ -1301,7 +1305,7 @@ def mg2_cloud_sedimentation(q_c, N_c_kg, lcldm, T, rho, p_half, dt, n_substeps_m
                                             presence_top=presence_top, **widths)
     n0 = mg2_presence(q_c, presence_top) * jnp.maximum(N_c_kg, 0.0)
     dqc, dn, dqv, sfc, nstep_req = mg2_cloud_fallout(q_c, n0, fc, fnc, lcldm, p_half, dt,
-                                                     n_substeps_max)
+                                                     n_substeps_max, count_width)
     return dqc, dn, dqv, -constants.L_v * dqv / constants.c_pd, sfc, nstep_req  # latent-ok: MG2 oracle constant
 
 
@@ -1331,27 +1335,36 @@ def mg2_ice_sedimentation(q_i, N_i_kg, icldm, rho, p_half, dt, n_substeps_max, c
     n0 = mg2_presence(q_i, presence_top) * jnp.maximum(N_i_kg, 0.0)
     f, fn = on * g * rho * vt, on * g * rho * vn
     dqi, dn, dqv, sfc, nstep_req = mg2_cloud_fallout(
-        q_i, n0, f, fn, icldm, p_half, dt, n_substeps_max)
+        q_i, n0, f, fn, icldm, p_half, dt, n_substeps_max,
+        config.sed_cfl_substeps_width)
     return dqi, dn, dqv, -constants.L_s * dqv / constants.c_pd, sfc, nstep_req  # latent-ok: MG2 oracle constant (xxls)
 
 
-def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max):
+def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_width=0.0):
     """MG2 sub-stepped fallout of a cloud species, droplets or ice
     (micro_mg2_0.F90:2232-2316 ice, :2319-2377 droplets): mass ``c0``
     [kg/kg] and number ``n0`` [1/kg], grid means; ``f``, ``fn`` the mass- and
     number-weighted ``g rho V`` [Pa/s], fixed over sub-steps; ``cldm`` the
     species' cloud fraction.  ``nstep = 1 + floor(max_k max(f, fn)/pdel *
-    dt)`` per column, clipped to ``n_substeps_max``; flux ``F = f c``; level
-    k gains ``d F(k-1)`` with ``d = min(cldm(k)/cldm(k-1), 1)``; the inflow
-    share ``(1-d) F(k-1)`` falling into clear air becomes vapour.  Returns
-    ``(dq, dn, dq_v, sfc_flux, nstep_required)`` [kg/kg/s, 1/(kg s),
-    kg/kg/s, kg/(m^2 s), int]."""
+    dt)`` per column, clipped to ``n_substeps_max``, its jump smoothed over
+    ``count_width`` sub-steps (:func:`fading_substep`; 0 = MG2's whole
+    number); flux ``F = f c``; level k gains ``d F(k-1)`` with
+    ``d = min(cldm(k)/cldm(k-1), 1)``; the inflow share ``(1-d) F(k-1)``
+    falling into clear air becomes vapour.  Returns ``(dq, dn, dq_v,
+    sfc_flux, nstep_required)`` [kg/kg/s, 1/(kg s), kg/kg/s, kg/(m^2 s),
+    int]."""
     g = constants.g
     q_c, fc, fnc, lcldm = c0, f, fn, cldm
+    # The state's dtype rules, as in output._sedimentation_substepped.  A Python
+    # number does not promote and stays a constant: as an array it changes the
+    # last bits of MG2's result.
+    dt = float(dt) if isinstance(dt, (int, float)) else jnp.asarray(dt, q_c.dtype)
     pdel = p_half[:, 1:] - p_half[:, :-1]
     courant = jnp.max(jnp.maximum(fc, fnc) / pdel, axis=1) * dt
     nstep_req = 1 + jnp.floor(courant).astype(jnp.int32)
     nsub = jnp.clip(nstep_req, 1, n_substeps_max)[:, None]
+    extra, slow = fading_substep((fc, fnc), dt / pdel, nsub, n_substeps_max, count_width)
+    fc, fnc = fc * slow, fnc * slow
     inv = 1.0 / nsub.astype(q_c.dtype)
     ratio = jnp.minimum(lcldm[:, 1:] / lcldm[:, :-1], 1.0)
     d = jnp.concatenate([jnp.zeros_like(lcldm[:, :1]), ratio], axis=1)   # also for one level
@@ -1359,9 +1372,9 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max):
     def _shift(x):  # value of the level above; nothing enters the top
         return jnp.concatenate([jnp.zeros_like(x[:, :1]), x[:, :-1]], axis=1)
 
-    def body(i, carry):
+    def body(on, carry, fc=fc, fnc=fnc):   # on: (ncol, 1), share of the sub-step's flux
         c, n, dqc, dn, dqv, sfc = carry
-        on = (i < nsub).astype(q_c.dtype)
+        on = on.astype(q_c.dtype)
         # Donor bound: a sub-step never exports more than the level holds.
         # MG2 never needs it (its nstep is uncapped, so fc dt/nstep <= pdel);
         # it binds only where n_substeps_max clips nstep, and is bitwise
@@ -1385,13 +1398,16 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max):
     @jax.checkpoint
     def chunk(k, carry):
         return jax.lax.fori_loop(
-            0, _FALLOUT_CHUNK, lambda j, x: body(k * _FALLOUT_CHUNK + j, x), carry)
+            0, _FALLOUT_CHUNK, lambda j, x: body(k * _FALLOUT_CHUNK + j < nsub, x), carry)
 
     z = jnp.zeros_like(q_c)
     carry = jax.lax.fori_loop(0, n_full, chunk, (c0, n0, z, z, z, jnp.zeros_like(q_c[:, 0])))
     if n_rem:
         carry = jax.checkpoint(lambda cr: jax.lax.fori_loop(
-            n_max - n_rem, n_max, body, cr))(carry)
+            n_max - n_rem, n_max, lambda i, x: body(i < nsub, x), cr))(carry)
+    if count_width > 0.0:   # speed 0 where it is unused: adds exact zeros, also to a non-finite column
+        used = extra > 0.0
+        carry = body(extra, carry, jnp.where(used, fc, 0.0), jnp.where(used, fnc, 0.0))
     _, _, dqc, dn, dqv, sfc = carry
     return dqc, dn, dqv, sfc, nstep_req
 

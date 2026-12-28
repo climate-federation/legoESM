@@ -1240,7 +1240,7 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
         icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
         icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
         icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
-        thompson_aerosol=cfg.thompson_aerosol,
+        thompson_aerosol=cfg.thompson_aerosol, thompson=cfg.thompson,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -1978,7 +1978,7 @@ _LAND_WIN_PREFIXES = ("land_win_", "land_held_", "cpl_win_")
 
 # AtmToSurface fields a land call books as an amount over its step (mean rate
 # x DT_LAND); every other field is a state or flag the call reads as is.
-LAND_EXTENSIVE_FORCING = ("sw_down", "lw_down", "precip_total", "precip_snow")
+LAND_EXTENSIVE_FORCING = ("sw_down", "sw_net", "lw_down", "precip_total", "precip_snow")
 LAND_INTENSIVE_FORCING = ("T_lowest", "q_lowest", "u_lowest", "v_lowest",
                           "p_lowest", "p_surface", "rho_lowest", "cos_zenith",
                           "co2_ppmv", "has_radiation", "has_precipitation",
@@ -2058,8 +2058,12 @@ def surface_handback_payload(H):
 
 def surface_handback_from_payload(payload):
     """The ``SurfaceHandback`` a checkpoint carries, or ``None`` when it
-    carries none; a partial set is refused."""
+    carries none; a partial set is refused, except that a checkpoint written
+    before ``water_heat`` existed owes none (zero)."""
     from legoesm.coupler.coupler import SurfaceHandback
+    if "cpl_win_hb_shflx" in payload and "cpl_win_hb_water_heat" not in payload:
+        payload = {**payload, "cpl_win_hb_water_heat":
+                   np.zeros_like(payload["cpl_win_hb_shflx"])}
     keys = [f"cpl_win_hb_{f}" for f in SurfaceHandback._fields]
     have = [k for k in keys if k in payload]
     if not have:
@@ -2517,8 +2521,11 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         snow_scheme=str(config.land_snow_scheme),
         snow_column=cfg.snow_column._replace(
             emissivity_snow=float(config.land_snow_emissivity)))
-    logger.info("  land snowpack: %s (snow emissivity %.3f)",
-                cfg.snow_scheme, cfg.snow_column.emissivity_snow)
+    if config.land_snow_layers == "clm5":
+        from legoesm.land.snow_column import CLM5_LAYERS
+        cfg = cfg._replace(snow_column=cfg.snow_column._replace(**CLM5_LAYERS))
+    logger.info("  land snowpack: %s, layers %s (snow emissivity %.3f)",
+                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.emissivity_snow)
     from legoesm.land.multilayer_land import FINAL_THERMAL_SUBSTEPS
     logger.info("  land soil thermal sub-steps per land step: %d",
                 FINAL_THERMAL_SUBSTEPS if _ft else 1)
@@ -15050,7 +15057,7 @@ class ModelDriver:
                     icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
                     icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
                     icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
-                    thompson_aerosol=cfg.thompson_aerosol,
+                    thompson_aerosol=cfg.thompson_aerosol, thompson=cfg.thompson,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(
@@ -18731,7 +18738,8 @@ class ModelDriver:
                                    ("lhflx_hb", _H.lhflx),
                                    ("evap_hb", _H.evap),
                                    ("taux_hb", _H.tau_x),
-                                   ("tauy_hb", _H.tau_y)):
+                                   ("tauy_hb", _H.tau_y),
+                                   ("water_heat_hb", _H.water_heat)):
                         _forcing[_k] = _hc(_v)
                     # Radiative boundary (plan L2'): land and open water emit
                     # at their own skin this step, ice and lake what the
@@ -21879,9 +21887,9 @@ class ModelDriver:
             _alb, _T, _emis = (None, None, None)
             if self.get_sfc_override is not None:
                 _alb, _T, _emis = self.get_sfc_override(day)
-            _shflx, _lhflx, _evap, _taux, _tauy = (None,) * 5
+            _shflx, _lhflx, _evap, _taux, _tauy, _wheat = (None,) * 6
             if self.get_sfc_flux_override is not None:
-                (_shflx, _lhflx, _evap, _taux, _tauy) = \
+                (_shflx, _lhflx, _evap, _taux, _tauy, _wheat) = \
                     self.get_sfc_flux_override(day)
             forcing = pack_forcing(
                 sst=jnp.asarray(sst), sic=jnp.asarray(sic),
@@ -21896,7 +21904,7 @@ class ModelDriver:
                 sfc_albedo_override=_alb, sfc_T_override=_T,
                 sfc_emissivity_override=_emis,
                 sfc_shflx_override=_shflx, sfc_lhflx_override=_lhflx,
-                sfc_evap_override=_evap,
+                sfc_evap_override=_evap, sfc_water_heat_override=_wheat,
                 # stress ON the atmosphere [Pa] (F38: coupler handback)
                 sfc_taux_override=_taux, sfc_tauy_override=_tauy,
             )
@@ -23209,10 +23217,11 @@ class ModelDriver:
             # When present the atmosphere consumes these instead of its own
             # bulk fluxes so the air-sea heat+water budget closes.
             (_sfc_shflx_ovr, _sfc_lhflx_ovr, _sfc_evap_ovr,
-             _sfc_taux_ovr, _sfc_tauy_ovr) = (None,) * 5
+             _sfc_taux_ovr, _sfc_tauy_ovr, _sfc_wheat_ovr) = (None,) * 6
             if self.get_sfc_flux_override is not None:
                 (_sfc_shflx_ovr, _sfc_lhflx_ovr, _sfc_evap_ovr,
-                 _sfc_taux_ovr, _sfc_tauy_ovr) = self.get_sfc_flux_override(day)
+                 _sfc_taux_ovr, _sfc_tauy_ovr, _sfc_wheat_ovr) = \
+                    self.get_sfc_flux_override(day)
 
             intervals = convective_sums = None
             if self._convective_window is not None:
@@ -23252,6 +23261,7 @@ class ModelDriver:
                 sfc_shflx_override=_sfc_shflx_ovr,
                 sfc_lhflx_override=_sfc_lhflx_ovr,
                 sfc_evap_override=_sfc_evap_ovr,
+                sfc_water_heat_override=_sfc_wheat_ovr,
                 # stress ON the atmosphere [Pa] (F38: coupler handback)
                 sfc_taux_override=_sfc_taux_ovr,
                 sfc_tauy_override=_sfc_tauy_ovr,

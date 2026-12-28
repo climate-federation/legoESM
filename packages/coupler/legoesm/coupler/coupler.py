@@ -145,6 +145,12 @@ class SurfaceHandback(NamedTuple):
     ``albedo_*``/``emissivity_*`` the per-tile values the tiles will apply at
     the start of the next exchange, so the atmosphere books the next window's
     radiation with what the tiles will absorb.
+
+    ``water_heat`` [W/m2, + up, per grid cell]: sensible heat of the water the
+    3-D ocean exchanged in this window (evaporation at the SST minus rain and
+    snow at the air temperature), written by the driver after the ocean step.
+    The atmosphere counts liquid water at zero enthalpy, so it books this at
+    its heat lower boundary; zero over a slab ocean, which stores no water.
     """
 
     shflx: jnp.ndarray
@@ -159,6 +165,7 @@ class SurfaceHandback(NamedTuple):
     albedo_lake: jnp.ndarray
     emissivity_ice: jnp.ndarray
     emissivity_lake: jnp.ndarray
+    water_heat: jnp.ndarray
 
 
 class OwnedOceanExchange(NamedTuple):
@@ -212,7 +219,7 @@ def initial_handback(sfc_state: SurfaceState, tile_config: TileConfig,
     fr = compute_tile_fractions(tile_config,
                                 sfc_state.ice.concentration.data)
     return SurfaceHandback(
-        shflx=z, lhflx=z, evap=z, tau_x=z, tau_y=z,
+        shflx=z, lhflx=z, evap=z, tau_x=z, tau_y=z, water_heat=z,
         **_tile_optics(sfc_state.ice, sfc_state.lake, fr, ice_config,
                        lake_config))
 
@@ -862,6 +869,7 @@ def make_coupler(
             evap=f_water * ice_r.surface_mass_flux + fk * lake_r.surface_mass_flux,
             tau_x=fi * ice_r.tau_x + fk * lake_r.tau_x,
             tau_y=fi * ice_r.tau_y + fk * lake_r.tau_y,
+            water_heat=jnp.zeros_like(fi),
             **_tile_optics(ice1, lake1, fr1, ice_config, lake_config),
         )
         to_ocean = OwnedOceanExchange(
