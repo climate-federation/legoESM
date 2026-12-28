@@ -312,7 +312,7 @@ c_p_wrf_thompson = 1004.0        # [J/(kg*K)] :205 Cp (times 1+0.887 q_v in use)
 L_s_wrf_thompson = 2.834e6       # [J/kg] :216 lsub
 L_v0_wrf_thompson = 2.5e6        # [J/kg] :217 lvap0 (lvap = lvap0 + (c_pi - c_pw) T_C)
 epsilon_wrf_thompson = 0.622     # [-] literal in rho (:1234, :1802), RSLF/RSIF, t_dew
-rho_not0_wrf_thompson = 101325.0 / (287.05 * 273.15)  # [kg/m^3] :5470 rho_not0 (iceDeMott)
+rho_not0_wrf_thompson = 101325.0 / (287.05 * 273.15)  # [kg/m^3] :5469 rho_not0 (iceDeMott)
 
 # SPEEDY v41 / speedy.f90 (physical_constants.f90) dynamical-core constants;
 # the faithful SPEEDY dycore (atmosphere/dynamics/gcm/speedy_pe.py) uses them.

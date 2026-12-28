@@ -173,6 +173,7 @@ def test_scalars_broadcast_and_unknown_species():
     D = jnp.full((2, 3), 1e-3, jnp.float32)
     out = A.eff_aero(D, 0.8e-6, 1.7e-5, 1.0, jnp.full((1, 3), 270.0, jnp.float32), "s")
     assert out.shape == (2, 3) and out.dtype == jnp.float32
+    assert A.activ_ncloud(273.0, 1.0, 1.0e8).shape == ()
     prof = A.wrf_aerosol_profiles(jnp.asarray([[0.0, 50.0, 200.0]], jnp.float32))
     assert [p.dtype for p in prof] == [jnp.float32] * 3 and prof[2].shape == (1,)
     with pytest.raises(ValueError, match="species"):

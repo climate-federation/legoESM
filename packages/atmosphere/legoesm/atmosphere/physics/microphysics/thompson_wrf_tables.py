@@ -603,8 +603,8 @@ def freeze_h2o_coordinate():
     """The distinct values of ``x = k - T_adjust``, ascending: the last axis of
     :func:`freeze_h2o_all`.
 
-    The temperature index ``k`` and the ice nuclei enter the freezing tables through
-    ``x`` alone; ``x = -tempc - 3 + log10(N_IN)`` within the bounds of ``T_adjust``.
+    The temperature index ``k`` (-tempc rounded, 1..45) and the ice nuclei enter the
+    freezing tables through ``x = k - 3 + log10(Nt_IN(m))`` alone (``T_adjust`` in -3..3).
     15 of the 466 neighbours are one ulp apart (the others >= 0.045): merge those
     before interpolating in ``x``.
     """

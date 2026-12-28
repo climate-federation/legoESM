@@ -17,9 +17,9 @@ aerosol part of ``thompson_init``     :func:`wrf_aerosol_profiles`
 Constants, gamma values and bins come from :mod:`.thompson_wrf_tables`.  Every
 Fortran IF is a ``jnp.where`` on the same condition, so these are the hard
 (piecewise-differentiable) forms.  Where the Fortran is undefined (a collector
-that does not fall, an air temperature at or above 0 C in ``iceDeMott``) the
-kernel never uses the value; the functions return a finite number with a zero
-gradient there, so that masked levels stay free of NaN.
+that does not fall, an air temperature above 0 C in ``iceDeMott``) the kernel
+never uses the value; the functions return a finite number with a zero gradient
+there, so that masked levels stay free of NaN.
 
 Facts of v4.8.0 that its comments or other versions of the scheme suggest otherwise:
 
@@ -88,7 +88,7 @@ TA_NA = (10.0, 31.6, 100.0, 316.0, 1000.0, 3160.0, 10000.0)               # CCN 
 TA_WW = (0.01, 0.0316, 0.1, 0.316, 1.0, 3.16, 10.0, 31.6, 100.0)          # updraught [m/s]
 NTB_ART, NTB_ARR, NTB_ARK = 7, 5, 4  # temperature, radius (0.01..0.16 um), kappa (0.2..0.8)
 _TA_TK1, _TA_TK_ODT = 243.15, 0.1    # first temperature [K], 1/(10 K)
-_IDX_RA, _IDX_KA = 3, 2              # :5228 fixed (1-based): 0.04 um, kappa 0.4
+_IDX_RA, _IDX_KA = 3, 2              # :5229 fixed (1-based): 0.04 um, kappa 0.4
 _NA_IN, _WW_IN = 1.0, 0.001          # step inside the table past either end (upper w: 1.0)
 CCN_ACTIVATE = Path(__file__).resolve().parent / "data" / "CCN_ACTIVATE.BIN"
 
@@ -103,7 +103,7 @@ _KOOP_LOGJ_MAX = 20.0
 _KOOP_VOLUME = 4. / 3. * W.PI * (2.5e-6) ** 3        # :213 ar_volume, radius 0.025 um [cm^3]
 _KOOP_N_MAX = 1000.0e3               # [1/m^3]
 
-# --- thompson_init: default aerosols (:98-101, 482-565) -------------------------
+# --- thompson_init: default aerosols (:94-97, 482-565) --------------------------
 NA_IN0, NA_CCN0, NA_CCN1 = 1.5e6, 300.0e6, 50.0e6    # [1/kg]; naIN1 is W.NA_IN1
 _H01_LOW, _H01_HIGH = 0.8, 0.01      # e-folding factor below 1000 m, above 2500 m
 _HGT_LOW, _HGT_HIGH = 1000.0, 2500.0
@@ -116,7 +116,7 @@ def eff_aero(D, Da, visc, rhoa, temp, species):
     aerosols of diameter ``Da``.  ``species`` (static): ``"r"``, ``"s"`` or ``"g"``.
 
     Where the collector does not fall (``D <= 0``; the rain polynomial is negative
-    below 21 um) the formula is undefined and its limit, 1, is returned.
+    below 20.8 um) the formula is undefined and its limit, 1, is returned.
     """
     falls = D > 0.0
     d = jnp.where(falls, D, W.D0R)
