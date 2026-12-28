@@ -447,16 +447,17 @@ def test_more_ice_friendly_aerosol_leaves_less_liquid():
 
 
 def test_liquid_water_path_gradient_matches_finite_differences():
-    """Reverse mode through the run, for the start value and for both sources."""
+    """Reverse mode through the run, for the start value and for the seeding
+    (the surface source stays below this cloud: the column has no mixing)."""
     final = _final_paths(20)
-    at = {"nifa_init_scale": 1.0, "nifa_layer_source": 2.0e3, "nifa_surface_source": 2.0e3}
+    at = {"nifa_init_scale": 1.0, "nifa_layer_source": 2.0e3}
     path = jax.jit(lambda x: final(x)[0])
     grad = jax.jit(jax.grad(lambda x: final(x)[0]))(at)
     for name, value in at.items():
         h = 1.0e-4 * value
         slope = float(path({**at, name: value + h}) - path({**at, name: value - h})) / (2.0 * h)
         print(name, float(grad[name]), slope)
-        assert slope < 0.0 and float(grad[name]) == pytest.approx(slope, rel=1e-3), name
+        assert slope < 0.0 and float(grad[name]) == pytest.approx(slope, rel=1e-3, abs=0.0), name
 
 
 def test_column_closes_water_and_energy_like_the_scheme_without_aerosols():

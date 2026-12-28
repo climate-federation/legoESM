@@ -24,7 +24,8 @@ or `--thompson-aerosol '{"nifa_layer_source": 5000.0, ...}'` on the command line
 The source is constant in time. It gives each column
 `rate * (p_bottom - p_top) / g` particles per m² and second, whatever the
 vertical grid: here 5000 × 8000 / 9.81 = 4.1e6 per m² and second, 1.5e10 per m²
-and hour. `nifa_surface_source` [1/(kg s)] enters the lowest layer instead and
+and hour. A part of the layer below the ground or above the model top gets
+nothing. `nifa_surface_source` [1/(kg s)] enters the lowest layer instead and
 gives `rate * dp / g` with that layer's `dp`.
 
 | option | default | meaning |
