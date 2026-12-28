@@ -173,7 +173,9 @@ def cubed_sphere_ice_stencil(grid):
     edge and at the eight cube corners. The grid lines kink there. The areas of the
     adjoint pair must still add up to the sphere, and the 3/8 of a cell that is
     missing where only three cells meet is spread along the edges, about 1/(4 n)
-    per cell. ``loss_area`` is the cell area except there (3/4 at a cube corner).
+    per cell. ``loss_area`` carries it: 3/4 of the cell at a cube corner, and inside
+    a face the cell area only up to O(1/n^2). The loss closes with it, not with
+    ``grid.area``.
     The force of a stress made from these strain rates (viscous ice) stays 1.4 %
     (rms) off beside the edges at any n, but the wind that solves the balance of
     forces converges at second order.
