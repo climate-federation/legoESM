@@ -367,6 +367,7 @@
   "land_prescribed_z0m_from_file": false,
   "land_snow_emissivity": 0.97,
   "land_snow_insulation": false,
+  "land_snow_layers": "equal_mass",
   "land_snow_scheme": "bulk",
   "land_snow_tau_days": 150.0,
   "land_soil_bucket": false,

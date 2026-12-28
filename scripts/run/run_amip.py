@@ -1587,6 +1587,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Multilayer-land snowpack: bulk (one SWE reservoir) "
                              "or layered (5-layer pack solved with the soil "
                              "column). Requires --use-multilayer-land.")
+    parser.add_argument("--land-snow-layers", dest="land_snow_layers",
+                        choices=("equal_mass", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_snow_layers,
+                        help="Layers of the layered snowpack: five of equal mass "
+                             "(default), or thin upper layers, the heat "
+                             "conductivity and the store of meltwater of CLM5. "
+                             "clm5 requires --land-snow-scheme layered.")
     parser.add_argument("--land-snow-emissivity", dest="land_snow_emissivity",
                         type=float,
                         default=_EXPERIMENT_DEFAULTS.land_snow_emissivity,
@@ -4270,6 +4277,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_prescribed_z0m_from_file=args.land_prescribed_z0m_from_file,
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
         land_snow_scheme=args.land_snow_scheme,
+        land_snow_layers=args.land_snow_layers,
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,
         land_soil_vg_air_entry_m=args.land_soil_vg_air_entry_m,
