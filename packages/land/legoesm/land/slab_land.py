@@ -58,6 +58,7 @@ from legoesm.land.surface_scheme import (
 from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
     compute_prognostic_lai,
+    scale_leaf_traits,
 )
 from legoesm.land.topmodel_runoff import partition_topmodel_runoff
 from legoesm.surface_albedo import land_albedo as compute_land_albedo
@@ -213,6 +214,7 @@ def step_land_with_diagnostics(
     multilayer lane does): their fluxes are the solver's fallback iterate and
     are used as-is, so callers that care must count them from ``converged``.
     """
+    land_params = scale_leaf_traits(land_params, config)
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
         result = _step_land_canopy(
             state, forcing, config, U_min, dt,
