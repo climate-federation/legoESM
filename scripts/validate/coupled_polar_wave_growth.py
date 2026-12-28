@@ -16,7 +16,8 @@ masses of the first state, the core's own face weights]:
 
 ``--residual-wind A`` and ``--residual-heat B`` add A and B times what the
 physics wind increment and the physics heating carried above the cutoff before
-the repair: 1 and 1 give the former model back, 2 doubles the suspected cause.
+the repair: 1 and 1 give the former model back; A alone (0.5, 1, 2) scales the
+suspected cause.
 """
 from __future__ import annotations
 
@@ -52,17 +53,20 @@ def face_energy_weights(dyn, p_s):
 
 def step_energy(u0, u1, u2, w):
     """``(energy of u2, dynamics, physics)`` for one wind component: ``u0`` before
-    the step, ``u1`` after the dynamics alone, ``u2`` after the whole step; exact
-    split with the mean of the two end states."""
+    the step, ``u1`` after the dynamics alone, ``u2`` after the whole step; the
+    last two are the energy changes of the two stages."""
     import jax.numpy as jnp
-    mean = 0.5 * (u0 + u2)
-    return jnp.stack([0.5 * jnp.sum(w * u2 * u2), jnp.sum(w * mean * (u1 - u0)),
-                      jnp.sum(w * mean * (u2 - u1))])
+    e0, e1, e2 = (0.5 * jnp.sum(w * u * u) for u in (u0, u1, u2))
+    return jnp.stack([e2, e1 - e0, e2 - e1])
 
 
 def add_former_residuals(dyn, wind=0.0, heat=0.0):
     """Give ``dyn`` back ``wind`` / ``heat`` times what the physics increments
-    carried above the polar filter's cutoff before the repair."""
+    carried above the polar filter's cutoff before the repair (1 and 1: the
+    former model).  ``wind`` scales that share of the winds exactly, and the
+    lift's heating always closes the energy of the winds applied; ``heat``
+    scales what the projection takes out of the heating at hand, so a scaling
+    test changes ``wind`` alone."""
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as M
     import jax.numpy as jnp
     lift, apply = dyn.lift_wind_increment, dyn._apply_physics_increment
