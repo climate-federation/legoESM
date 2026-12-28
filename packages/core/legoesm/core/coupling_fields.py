@@ -122,6 +122,10 @@ class AtmToSurface(NamedTuple):
     # Appended for positional compatibility. None denotes observed forcing
     # at the land config reference height; model-level producers supply metres.
     z_lowest: jax.Array | None = None
+    # Sunlight the radiation solve let this surface absorb [W/m2 of the surface].
+    # The surface then absorbs exactly that, whatever its own albedo has become
+    # since the solve.  None: it absorbs (1 - its albedo) * sw_down.
+    sw_net: jax.Array | None = None
 
 
 class TileResponse(NamedTuple):
@@ -245,6 +249,10 @@ class TileResponse(NamedTuple):
     # the open water the rest, ``(1 - this) * rain``, so the two sum to the
     # incident precip.  ``None`` for every other tile and the slab-ice paths.
     ice_concentration_precip: jax.Array | None = None
+    # Albedo [-] for visible beam, visible diffuse, near-infrared beam and
+    # near-infrared diffuse light, (ncol, 4), beside the broadband ``albedo``.
+    # Land tile with ``MultiLayerLandConfig.albedo_by_band`` only.
+    albedo_bands: jax.Array | None = None
 
 
 class SurfaceToAtm(NamedTuple):

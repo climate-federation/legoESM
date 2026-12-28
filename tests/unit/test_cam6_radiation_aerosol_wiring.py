@@ -37,6 +37,48 @@ def test_switches_default_off_and_refuse_half_set_configurations():
     for inert in ({P + "rh_cap_width": 0.0}, {P + "strat_use_chemtrop": True}):
         with pytest.raises(ValueError, match="silently inert"):
             ExperimentConfig(**inert).validate_strict()
+    own = dict(grid=GridConfig(grid_type="mpas"), radiation="rrtmgp", **{P + "optics_file": "/o.npz"})
+    ExperimentConfig(**own).validate_strict()
+    ExperimentConfig(**own, **{P + "delta_scale": False}).validate_strict()
+    for bad, msg in (({P + "bulk_file": "/b.nc", P + "physprops_dir": "/p"}, "set one or the other"),
+                     ({P + "physprops_dir": "/p"}, "silently inert"), ({P + "rh_cap_width": 0.0}, "silently inert"),
+                     ({P + "delta_scale": None}, "delta_scale set"), ({"radiation": "gray"}, "needs radiation")):
+        with pytest.raises(ValueError, match=msg):
+            ExperimentConfig(**{**own, **bad}).validate_strict()
+
+
+def test_prescribed_optics_reach_the_solver_per_band(tmp_path):
+    """Hand-made file: every band its own values.  Layer optics = value per Pa x layer thickness, delta-scaled once,
+    shortwave bands in the solver's order (RRTMG's last band first), linear in time."""
+    from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import cirrus_aerosol_forcing
+    ncol, nlevf = 3, 4
+    b = np.arange(1, 15)
+    per = {**{f"AERT{i:02d}": 1.0e-6 * i for i in b}, **{f"AERW{i:02d}": 0.9e-6 * i for i in b},
+           **{f"AERG{i:02d}": 0.6e-6 * i for i in b}, **{f"AERF{i:02d}": 0.4e-6 * i for i in b},
+           **{f"AERL{i:02d}": 0.1e-6 * i for i in range(1, 17)}}
+    assert set(per) == set(bao.OPTICS_FIELDS)
+    month = (1.0 + np.arange(12.0))[:, None, None] * np.ones((12, nlevf, ncol))
+    np.savez(tmp_path / "o.npz", PS=np.full((12, ncol), 1.0e5), hyam=np.zeros(nlevf), hybm=np.linspace(0.1, 0.9, nlevf),
+             P0=np.array(1.0e5), date=np.array(clim.CAM_CLIM_DATES), **{k: (v * month).astype(np.float32) for k, v in per.items()})
+    setup = bao.load_prescribed_optics(tmp_path / "o.npz", True)
+    t = 0.75 * setup.file.record_times[3] + 0.25 * setup.file.record_times[4]
+    _, aer = cirrus_aerosol_forcing(tmp_path / "o.npz", setup.file, t, fields=bao.OPTICS_FIELDS, suffix="")
+    ph = jnp.asarray(np.array([1.0e4, 3.0e4, 7.0e4, 1.0e5]) * np.ones((ncol, 1)))
+    pf = 0.5 * (ph[:, 1:] + ph[:, :-1])
+    T, q = jnp.full_like(pf, 280.0), jnp.full_like(pf, 5.0e-3)
+    (tau, w, g), lw = bao.cam6_radiation_aerosol_inputs(setup, {"cam6_aerosol_optics": aer}, T, pf, ph, q, None)
+    x = 4.25 * np.diff(np.asarray(ph), axis=1)[..., None] * 1.0e-6 * np.roll(b, 1)              # extinction, unscaled
+    f = 0.4 / 0.9
+    np.testing.assert_allclose(tau, x * (1.0 - 0.9 * f), rtol=1e-6)
+    np.testing.assert_allclose(w, 0.9 * (1.0 - f) / (1.0 - 0.9 * f), rtol=1e-6)
+    np.testing.assert_allclose(g, (0.6 / 0.9 - f) / (1.0 - f), rtol=1e-6)
+    np.testing.assert_allclose(lw, 4.25 * np.diff(np.asarray(ph), axis=1)[..., None] * 0.1e-6 * np.arange(1, 17), rtol=1e-6)
+    (raw, *_), _ = bao.cam6_radiation_aerosol_inputs(setup._replace(delta_scale=False), {"cam6_aerosol_optics": aer}, T, pf, ph, q, None)
+    np.testing.assert_allclose(raw, x, rtol=1e-6)
+    z = dict(np.load(tmp_path / "o.npz"))
+    np.savez(tmp_path / "bad.npz", **{k: v for k, v in z.items() if k != "AERF07"})
+    with pytest.raises(ValueError, match="AERF07"):
+        bao.load_prescribed_optics(tmp_path / "bad.npz", True)
 
 
 def test_cli_round_trip():
@@ -47,10 +89,12 @@ def test_cli_round_trip():
         "--cam6-radiation-aerosol-bulk-file", "/b.nc", "--cam6-radiation-aerosol-strat-file", "/s.nc",
         "--no-cam6-radiation-aerosol-strat-cyclic", "--cam6-radiation-aerosol-strat-use-chemtrop",
         "--cam6-radiation-aerosol-strat-cut-width-pa", "0", "--cam6-radiation-aerosol-physprops-dir", "/p",
-        "--cam6-radiation-aerosol-delta-scale", "--cam6-radiation-aerosol-rh-cap-width", "0.02"]), parser))
+        "--cam6-radiation-aerosol-delta-scale", "--cam6-radiation-aerosol-rh-cap-width", "0.02",
+        "--cam6-radiation-aerosol-optics-file", "/o.npz"]), parser))
     got = {k[len(P):]: getattr(c, k) for k in c._fields if k.startswith(P)}
     assert got == dict(bulk_file="/b.nc", strat_file="/s.nc", strat_cyclic=False, strat_use_chemtrop=True,
-                       strat_cut_width_pa=0.0, physprops_dir="/p", delta_scale=True, rh_cap_width=0.02)
+                       strat_cut_width_pa=0.0, physprops_dir="/p", delta_scale=True, rh_cap_width=0.02,
+                       optics_file="/o.npz")
     c = build_config_from_args(_postprocess_args(parser.parse_args(["--dataset", "analytical"]), parser))
     assert all(getattr(c, k) == c._field_defaults[k] for k in c._fields if k.startswith(P))
 

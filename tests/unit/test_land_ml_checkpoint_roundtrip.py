@@ -189,6 +189,23 @@ def test_canopy_warm_start_cache_is_not_a_checkpoint_field(tmp_path):
         np.testing.assert_allclose(getattr(dst._land_ml_state, f), want)
 
 
+def test_canopy_cache_of_another_number_of_plant_types_cold_starts():
+    """An older checkpoint that carries the cache of one plant type restarts a run with
+    five, or a run without a canopy cache; of the right shape it is taken."""
+    old = {f"land_ml_{f}": np.asarray(v) for f, v in _state(1.0)._asdict().items() if v is not None}
+    old["land_ml_canopy_x"] = np.full((4, 6), 7.0, np.float32)
+    for template, want in ((np.full((4, 30), np.nan, np.float32), np.nan), (None, None),
+                           (np.full((4, 6), np.nan, np.float32), 7.0)):
+        dst = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None, _carry_aux=dict(old),
+                              _land_ml_state=_state(99.0)._replace(canopy_x=template))
+        ModelDriver._restore_land_ml_from_carry_aux(dst)
+        got = dst._land_ml_state.canopy_x
+        assert got is None if want is None else got.shape == template.shape
+        if want is not None:
+            np.testing.assert_array_equal(np.asarray(got), np.full(template.shape, want, np.float32))
+        np.testing.assert_allclose(dst._land_ml_state.T_soil, _state(1.0).T_soil)
+
+
 def test_snow_node_initialised_when_checkpoint_lacks_it(tmp_path):
     """A run with the snow thermal node restarting from a checkpoint written
     without it: the restore initialises T_snow (top soil, capped at freezing

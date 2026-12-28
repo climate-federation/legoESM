@@ -1824,7 +1824,8 @@ class ExperimentConfig(NamedTuple):
     # One-layer snow thermal node (SoilThermalConfig.snow_insulation): the
     # snowpack gets a temperature, ice heat capacity and Jordan (1991)
     # insulation between its surface and the soil, solved with the soil as in
-    # CLM5.  Off (default) = the heat-free snow bucket.  Opt-in A/B switch
+    # CLM5; ice sheets turned into firn by land_ice_sheet_firn_density_kg_m3 are
+    # left out.  Off (default) = the heat-free snow bucket.  Opt-in A/B switch
     # (northern-winter cold bias, 2026-10-03); decks set it explicitly.
     land_snow_insulation: bool = False
     # Run the multilayer land tile in EXACTLY the configuration its baked
@@ -2627,6 +2628,11 @@ class ExperimentConfig(NamedTuple):
     #     prognostic ice skin, recomputed every step: albedo_ice when the skin
     #     is <= T_freeze - width, the scheme's melting bare-ice value at
     #     T_freeze, linear between.  Needs ice_skin_prognostic=True.
+    #   "snow_ponds"          -> ice.prescribed_cover: snow and melt ponds evolve on
+    #     the prescribed ice and set its brightness, as in CESM's prescribed-ice
+    #     mode (2 m thick north, 1 m south); lighter skin, charged with the ice's
+    #     own radiation.  Needs the ice tile's own fluxes and sea_ice_tile_law
+    #     "cice"; starts from sea_ice_snow_init_file.
     sea_ice_albedo_scheme: str = "auto"
     sea_ice_melt_ramp_width_K: float = _ICE_SFC_DEFAULTS[
         "sea_ice_melt_ramp_width_K"]   # melt-ramp width below T_freeze [K]
@@ -2909,6 +2915,62 @@ class ExperimentConfig(NamedTuple):
     # h2o_ch4ox: prescribed H2O source from CH4 oxidation (MPAS column lane);
     # None = off.
     cam6_h2o_ch4ox_file: str | None = None
+    # --- appended last (positional ABI) ---
+    # npz of the 19 interstitial MAM4 fields and PS on the run's cells, twelve
+    # months of one CAM6 year (scripts/data/build_cam6_hetfrz_aerosol.py
+    # --cam-h0): the modal activation reads its aerosol there; cam6_aerosol_dir
+    # still gives the mode properties.  None = the climatology in that directory.
+    cam6_activation_aerosol_file: str | None = None
+    # Particles inside droplets at the start of every modal activation call:
+    # "zero" (none) or "droplets" (as many as there are droplets, shared among
+    # the modes by the file's num_c1..num_c4; needs cam6_activation_aerosol_file).
+    cam6_activation_cloudborne: str = "zero"
+    # npz of the original CAM6's own monthly particle optics (14 shortwave, 16
+    # longwave bands, per Pa) on the run's cells (scripts/data/
+    # build_cam6_hetfrz_aerosol.py --optics-out): the radiation solver's aerosol,
+    # in place of the bulk and stratospheric files above.  None = those files.
+    cam6_radiation_aerosol_optics_file: str | None = None
+    # npz of snow and pond water per ice area on the run's cells at the first of
+    # each month of one CESM year (scripts/data/build_sea_ice_snow_init.py): the
+    # start of sea_ice_albedo_scheme="snow_ponds" where no checkpoint carries
+    # them.  None = the ice starts bare.
+    sea_ice_snow_init_file: str | None = None
+    # Leaves and stems count in the land's brightness also where there is no snow
+    # (MultiLayerLandConfig.canopy_two_stream_albedo): CLM5's two-stream over the
+    # soil and its snow, area mean over all plant types of the cell.  Off = the wet
+    # soil's brightness plus the snow increment through the dominant plant.  Needs
+    # land_canopy_snow_masking and land_params_refresh.
+    land_canopy_two_stream_albedo: bool = False
+    # The radiation gets the surface albedo for visible and near-infrared, beam and
+    # diffuse light apart, as CAM6's does, on the MPAS mesh: land
+    # (MultiLayerLandConfig.albedo_by_band, with its own snow albedo for ice sheets)
+    # and sea ice; open water by beam and diffuse only (dynamic_albedo).
+    # Off = one albedo for the whole spectrum.  Needs radiation="rrtmg",
+    # land_canopy_two_stream_albedo and sea_ice_albedo_scheme="snow_ponds".
+    surface_albedo_by_band: bool = False
+    # Heat conductivity and capacity of the soil.  "calibrated" = texture times
+    # factors per plant type that were fitted offline to ERA5 skin temperature
+    # without an insulating snowpack; the daily swing of the ground's heat uptake is
+    # then two thirds of CESM2's (July 57 against 89 W/m2, January 50 against 74).
+    # "clm5" = CLM5's formulas (organic matter, frozen water conducts as ice;
+    # clm_surface_map.clm5_soil_thermal_config).  Use it together with
+    # land_snow_insulation: without it the frozen ground of Alaska loses 42 W/m2 on
+    # January nights, against 10 in CESM2.
+    land_soil_heat_scheme: str = "calibrated"
+    # Evaporation and heat exchange of the ground under the two-leaf canopy:
+    # "sellers" (resistance of the top soil layer by Sellers 1992, a litter resistance,
+    # exchange weight exp(-0.5 clumping leaf area)) or "clm5" (dry surface layer of
+    # Swenson & Lawrence 2014, no litter, exchange weight exp(-(leaf + stem area)));
+    # MultiLayerLandConfig.ground_exchange.
+    land_ground_exchange: str = "sellers"
+    # Two-leaf canopy: how many plant types of a cell, the largest by area, get their
+    # own canopy over the cell's one soil and snow (CanopyConfig.n_plant_types); 1 =
+    # the largest type stands for the whole cell.  Five hold 99 % of the plant area.
+    land_canopy_plant_types: int = 1
+    # ... and leaf capacity, stomatal slope and intercept per plant type:
+    # "calibrated" = the two-leaf canopy's own with its Ball-Berry stomata, "clm5" =
+    # CLM5's with its Medlyn stomata at the leaf surface (CanopyConfig.plant_constants).
+    land_canopy_plant_constants: str = "calibrated"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3849,14 +3911,55 @@ class ExperimentConfig(NamedTuple):
                 "land_canopy_snow_masking requires use_multilayer_land, "
                 "snow_albedo_feedback and land_surface_scheme='two_leaf': it is "
                 "implemented only there and would be silently inert elsewhere.")
-        if self.land_canopy_snow and not (
-                self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"
-                and not self.land_snow_insulation):
+        if self.land_canopy_two_stream_albedo and not (
+                self.land_canopy_snow_masking and self.land_params_refresh):
             errors.append(
-                "land_canopy_snow requires land_canopy_snow_masking, "
-                "land_snow_scheme='bulk' and land_snow_insulation off: the canopy "
-                "snow feeds the albedo through the masking and unloads into the "
-                "heat-free bulk snow bucket.")
+                "land_canopy_two_stream_albedo requires land_canopy_snow_masking "
+                "(it is the whole-column form of that two-stream) and "
+                "land_params_refresh (only the refresh carries every plant type).")
+        if self.surface_albedo_by_band and not (
+                self.radiation in ("rrtmg", "rrtmgp")
+                and self.land_canopy_two_stream_albedo
+                and self.sea_ice_albedo_scheme == "snow_ponds"):
+            errors.append(
+                "surface_albedo_by_band requires radiation='rrtmg' (the solver that "
+                "takes it), land_canopy_two_stream_albedo and "
+                "sea_ice_albedo_scheme='snow_ponds' (the surfaces that give it).")
+        if self.land_soil_heat_scheme not in ("calibrated", "clm5"):
+            errors.append(f"Unknown land_soil_heat_scheme {self.land_soil_heat_scheme!r}; "
+                          "expected 'calibrated' or 'clm5'.")
+        if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
+            errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
+                          "no other land has soil layers.")
+        if self.land_ground_exchange not in ("sellers", "clm5"):
+            errors.append(f"Unknown land_ground_exchange {self.land_ground_exchange!r}; "
+                          "expected 'sellers' or 'clm5'.")
+        if self.land_ground_exchange == "clm5" and not (
+                self.use_multilayer_land and self.land_surface_scheme == "two_leaf"
+                and self.land_params_refresh):
+            errors.append(
+                "land_ground_exchange='clm5' requires use_multilayer_land with "
+                "land_surface_scheme='two_leaf' (the canopy that takes it) and "
+                "land_params_refresh (only the refresh carries the stem area).")
+        if self.land_canopy_plant_constants not in ("calibrated", "clm5"):
+            errors.append("Unknown land_canopy_plant_constants "
+                          f"{self.land_canopy_plant_constants!r}; expected 'calibrated' or 'clm5'.")
+        if self.land_canopy_plant_constants == "clm5" and not (
+                self.use_multilayer_land and self.land_surface_scheme == "two_leaf"):
+            errors.append("land_canopy_plant_constants='clm5' requires use_multilayer_land "
+                          "with land_surface_scheme='two_leaf': no other land reads it.")
+        if not 1 <= self.land_canopy_plant_types <= 17:
+            errors.append("land_canopy_plant_types must be 1 to 17 (bare ground and 16 "
+                          f"plant types), got {self.land_canopy_plant_types!r}.")
+        elif self.land_canopy_plant_types > 1 and not self.land_canopy_two_stream_albedo:
+            errors.append("land_canopy_plant_types > 1 requires land_canopy_two_stream_albedo "
+                          "(the types share the brightness of all plants of the cell).")
+        if self.land_canopy_snow and not (
+                self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"):
+            errors.append(
+                "land_canopy_snow requires land_canopy_snow_masking and "
+                "land_snow_scheme='bulk': the canopy snow feeds the albedo through "
+                "the masking and unloads into the bulk snowpack.")
         _cs_over = {k: getattr(self, f"land_canopy_snow_{k}") for k in (
             "temperature_width_K", "relative_width", "fcansno_ramp")
             if getattr(self, f"land_canopy_snow_{k}") is not None}
@@ -5419,7 +5522,7 @@ class ExperimentConfig(NamedTuple):
                 "ice_skin_prognostic=True (the override would be "
                 "silently inert)."
             )
-        _sia = ("auto", "constant", "maykut_untersteiner")
+        _sia = ("auto", "constant", "maykut_untersteiner", "snow_ponds")
         if self.sea_ice_albedo_scheme not in _sia:
             errors.append(
                 f"sea_ice_albedo_scheme={self.sea_ice_albedo_scheme!r} "
@@ -5429,6 +5532,29 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "sea_ice_albedo_scheme='maykut_untersteiner' reads the "
                 "prognostic ice skin; it requires ice_skin_prognostic=True.")
+        if self.sea_ice_albedo_scheme == "snow_ponds":
+            if normalize_grid_type(self.grid.grid_type) != "mpas":
+                errors.append(
+                    "sea_ice_albedo_scheme='snow_ponds' runs only on the MPAS "
+                    "mesh.")
+            if not (resolve_sea_ice_flux_split(self)
+                    and self.sea_ice_tile_law == "cice"):
+                errors.append(
+                    "sea_ice_albedo_scheme='snow_ponds' charges the ice its own "
+                    "fluxes, latent heat = L_s x vapour: it needs "
+                    "sea_ice_flux_split on "
+                    f"({sea_ice_flux_split_eligibility(self)[1] or 'eligible here'}) "
+                    "and sea_ice_tile_law='cice'.")
+            for _f in ("ice_thickness_m", "albedo_ice",
+                       "sea_ice_melt_ramp_width_K"):
+                if getattr(self, _f) != ExperimentConfig._field_defaults[_f]:
+                    errors.append(
+                        f"{_f}={getattr(self, _f)!r} would be silently inert: "
+                        "sea_ice_albedo_scheme='snow_ponds' has its own.")
+        elif self.sea_ice_snow_init_file:
+            errors.append(
+                "sea_ice_snow_init_file is read only with "
+                "sea_ice_albedo_scheme='snow_ponds'.")
         if not (math.isfinite(self.ice_skin_melt_cap_width_K)
                 and self.ice_skin_melt_cap_width_K >= 0.0):
             errors.append(
@@ -6233,14 +6359,12 @@ class ExperimentConfig(NamedTuple):
                 except ValueError as exc:
                     errors.append(f"land_canopy_*: {exc}")
         if (self.use_multilayer_land and self.land_surface_scheme == "two_leaf"
-                and (self.land_snow_scheme == "layered" or self.land_snow_insulation)
+                and self.land_snow_scheme == "layered"
                 and self.land_canopy_implicit_ground_flux is not False):
             errors.append(
                 "land_canopy_implicit_ground_flux (on by default) is implemented for "
-                "the bulk snowpack without the snow thermal node only; with "
-                f"land_snow_scheme={self.land_snow_scheme!r}, land_snow_insulation="
-                f"{self.land_snow_insulation!r} set land_canopy_implicit_ground_flux: "
-                "false")
+                "the bulk snowpack only; with land_snow_scheme='layered' set "
+                "land_canopy_implicit_ground_flux: false")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
@@ -6425,6 +6549,17 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        if self.cam6_activation_aerosol_file and not (
+                self.morrison_prognostic_droplet_number is True and _act == "cam6_modal"):
+            errors.append("cam6_activation_aerosol_file is read only with "
+                          "morrison_prognostic_droplet_number=True and "
+                          "morrison_droplet_activation='cam6_modal'.")
+        if self.cam6_activation_cloudborne not in ("zero", "droplets"):
+            errors.append(f"cam6_activation_cloudborne={self.cam6_activation_cloudborne!r}; "
+                          "choose 'zero' or 'droplets'")
+        elif self.cam6_activation_cloudborne == "droplets" and not self.cam6_activation_aerosol_file:
+            errors.append("cam6_activation_cloudborne='droplets' needs "
+                          "cam6_activation_aerosol_file (its num_c1..num_c4)")
         for _bn in ("morrison_bulk_activation_qc_log_width", "morrison_bulk_activation_cf_log_width"):
             _bw = getattr(self, _bn)
             if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))
@@ -6479,14 +6614,17 @@ class ExperimentConfig(NamedTuple):
             errors.append("cirrus_aerosol_file is read only under "
                           "morrison_cirrus_nucleation='cam6_liu_penner'.")
         _cra = "cam6_radiation_aerosol_"
-        _cra_on = bool(self.cam6_radiation_aerosol_bulk_file
-                       or self.cam6_radiation_aerosol_strat_file)
+        _cra_mass = bool(self.cam6_radiation_aerosol_bulk_file
+                         or self.cam6_radiation_aerosol_strat_file)
+        _cra_on = _cra_mass or bool(self.cam6_radiation_aerosol_optics_file)
+        if _cra_mass and self.cam6_radiation_aerosol_optics_file:
+            errors.append(f"{_cra}optics_file replaces {_cra}bulk_file and {_cra}strat_file: set one or the other")
         if _cra_on:
             if self.grid.grid_type != "mpas" and not self.dycore.column_lane:
                 errors.append(f"{_cra}*_file is wired on the MPAS / column lane only")
             if self.radiation not in ("rrtmg", "rrtmgp"):
                 errors.append(f"{_cra}*_file needs radiation rrtmg/rrtmgp, got {self.radiation!r}")
-            if not self.cam6_radiation_aerosol_physprops_dir:
+            if _cra_mass and not self.cam6_radiation_aerosol_physprops_dir:
                 errors.append(f"{_cra}*_file needs {_cra}physprops_dir")
             if self.cam6_radiation_aerosol_delta_scale is None:
                 errors.append(f"{_cra}*_file needs {_cra}delta_scale set (true or false)")
@@ -6497,13 +6635,13 @@ class ExperimentConfig(NamedTuple):
         for _n in ("strat_cyclic", "strat_use_chemtrop", "physprops_dir", "delta_scale"):
             if (getattr(self, _cra + _n) is not None
                     and getattr(self, _cra + _n) != ExperimentConfig._field_defaults[_cra + _n]
-                    and not _cra_on):
+                    and not (_cra_on if _n == "delta_scale" else _cra_mass)):
                 errors.append(f"{_cra}{_n} is read only with a {_cra}*_file (it would be silently inert)")
         for _n in ("strat_cut_width_pa", "rh_cap_width"):
             _w = getattr(self, _cra + _n)
             if isinstance(_w, bool) or not isinstance(_w, (int, float)) or not math.isfinite(_w) or _w < 0.0:
                 errors.append(f"{_cra}{_n} must be a finite float >= 0 (0 = CAM's hard form), got {_w!r}")
-            elif _w != ExperimentConfig._field_defaults[_cra + _n] and not _cra_on:
+            elif _w != ExperimentConfig._field_defaults[_cra + _n] and not _cra_mass:
                 errors.append(f"{_cra}{_n}={_w} is read only with a {_cra}*_file (it would be silently inert)")
         if (self.morrison_sed_cfl_substeps_strict is True
                 and self.morrison_sed_cfl_substeps is False):

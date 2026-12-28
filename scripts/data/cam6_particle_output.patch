@@ -1,0 +1,209 @@
+--- a/src/physics/cam/ndrop.F90
++++ b/src/physics/cam/ndrop.F90
+@@ -70,6 +70,7 @@
+ logical :: history_aerosol      ! Output the MAM aerosol tendencies
+ character(len=fieldname_len), allocatable :: fieldname(:)    ! names for drop nuc tendency output fields
+ character(len=fieldname_len), allocatable :: fieldname_cw(:) ! names for drop nuc tendency output fields
++character(len=16), allocatable :: gapname(:), gapname_cw(:) ! passive output: species names, both phases
+ 
+ ! local indexing for MAM
+ integer, allocatable :: mam_idx(:,:) ! table for local indexing of modal aero number and mmr
+@@ -179,6 +180,10 @@
+       fieldname(ncnst_tot),                 &
+       fieldname_cw(ncnst_tot)               )
+ 
++   allocate(gapname(ncnst_tot), gapname_cw(ncnst_tot))
++   call addfld('LWGT', (/ 'lev' /), 'A', '1', 'liquid cloud at droplet formation')
++   call addfld('LXGT', (/ 'lev' /), 'A', '1', 'larger liquid cloud of the layer and the one above')
++
+    ! Local indexing compresses the mode and number/mass indicies into one index.
+    ! This indexing is used by the pointer arrays used to reference state and pbuf
+    ! fields.
+@@ -213,6 +218,11 @@
+             call rad_cnst_get_info(0, m, l, spec_name=tmpname, spec_name_cw=tmpname_cw)
+          end if
+ 
++         gapname(mm) = trim(tmpname)
++         gapname_cw(mm) = trim(tmpname_cw)
++         call addfld(trim(gapname(mm))//'_LW',    (/ 'lev' /), 'A', 'x cloud', 'interstitial x liquid cloud')
++         call addfld(trim(gapname(mm))//'_LX',    (/ 'lev' /), 'A', 'x cloud', 'interstitial x liquid cloud here or just above')
++         call addfld(trim(gapname_cw(mm))//'_LW', (/ 'lev' /), 'A', 'x cloud', 'in droplets x liquid cloud')
+          fieldname(mm)    = trim(tmpname) // '_mixnuc1'
+          fieldname_cw(mm) = trim(tmpname_cw) // '_mixnuc1'
+ 
+@@ -351,6 +361,7 @@
+    real(r8) :: dtmin, tinv, dtt
+    real(r8) :: lcldn(pcols,pver)
+    real(r8) :: lcldo(pcols,pver)
++   real(r8) :: gapw(pcols,pver), gapt(pcols,pver) ! passive output
+ 
+    real(r8) :: zs(pver) ! inverse of distance between levels (m)
+    real(r8) :: qcld(pver) ! cloud droplet number mixing ratio (#/kg)
+@@ -498,6 +509,23 @@
+       end do
+    end do
+ 
++   ! passive output: particles where there is liquid cloud
++   gapw = 0._r8
++   gapw(:ncol,1) = lcldn(:ncol,1)
++   gapw(:ncol,2:pver) = max(lcldn(:ncol,2:pver), lcldn(:ncol,1:pver-1))
++   call outfld('LXGT', gapw, pcols, lchnk)
++   gapt = 0._r8
++   gapt(:ncol,:) = lcldn(:ncol,:)
++   call outfld('LWGT', gapt, pcols, lchnk)
++   do mm = 1, ncnst_tot
++      gapt(:ncol,:) = raer(mm)%fld(:ncol,:)*gapw(:ncol,:)
++      call outfld(trim(gapname(mm))//'_LX', gapt, pcols, lchnk)
++      gapt(:ncol,:) = raer(mm)%fld(:ncol,:)*lcldn(:ncol,:)
++      call outfld(trim(gapname(mm))//'_LW', gapt, pcols, lchnk)
++      gapt(:ncol,:) = qqcw(mm)%fld(:ncol,:)*lcldn(:ncol,:)
++      call outfld(trim(gapname_cw(mm))//'_LW', gapt, pcols, lchnk)
++   end do
++
+    called_from_spcam = (present(from_spcam)) 
+ 
+    if (called_from_spcam) then
+--- a/src/physics/cam/nucleate_ice_cam.F90
++++ b/src/physics/cam/nucleate_ice_cam.F90
+@@ -213,6 +213,20 @@
+    call addfld('NIIMM', (/ 'lev' /), 'A', '1/m3', 'Activated Ice Number Concentation due to immersion freezing')
+    call addfld('NIMEY', (/ 'lev' /), 'A', '1/m3', 'Activated Ice Number Concentation due to meyers deposition')
+ 
++   call addfld('EVWGT', (/ 'lev' /), 'A', '1', 'cirrus nucleation makes crystals')
++   call addfld('LNWGT', (/ 'lev' /), 'A', '1', 'ice nucleation called')
++   call addfld('EVnum_a1', (/ 'lev' /), 'A', '1', 'ln(num_a1), at cirrus nucleation')
++   call addfld('LNnum_a1', (/ 'lev' /), 'A', '1', 'ln(num_a1), where ice nucleation is called')
++   call addfld('EVnum_a2', (/ 'lev' /), 'A', '1', 'ln(num_a2), at cirrus nucleation')
++   call addfld('LNnum_a2', (/ 'lev' /), 'A', '1', 'ln(num_a2), where ice nucleation is called')
++   call addfld('EVnum_a3', (/ 'lev' /), 'A', '1', 'ln(num_a3), at cirrus nucleation')
++   call addfld('LNnum_a3', (/ 'lev' /), 'A', '1', 'ln(num_a3), where ice nucleation is called')
++   call addfld('EVdst_a3', (/ 'lev' /), 'A', '1', 'ln(dst_a3), at cirrus nucleation')
++   call addfld('LNdst_a3', (/ 'lev' /), 'A', '1', 'ln(dst_a3), where ice nucleation is called')
++   call addfld('EVncl_a3', (/ 'lev' /), 'A', '1', 'ln(ncl_a3), at cirrus nucleation')
++   call addfld('LNncl_a3', (/ 'lev' /), 'A', '1', 'ln(ncl_a3), where ice nucleation is called')
++   call addfld('EVso4_a3', (/ 'lev' /), 'A', '1', 'ln(so4_a3), at cirrus nucleation')
++   call addfld('LNso4_a3', (/ 'lev' /), 'A', '1', 'ln(so4_a3), where ice nucleation is called')
+    call addfld('NIREGM',(/ 'lev' /), 'A', 'C', 'Ice Nucleation Temperature Threshold for Regime')
+    call addfld('NISUBGRID',(/ 'lev' /), 'A', '', 'Ice Nucleation subgrid saturation factor')
+    call addfld('NITROP_PD',(/ 'lev' /), 'A', '', 'Chemical Tropopause probability')
+@@ -474,6 +488,7 @@
+    real(r8) :: nidep(pcols,pver) !output number conc of ice nuclei due to deoposion nucleation (hetero nuc) (1/m3)
+    real(r8) :: nimey(pcols,pver) !output number conc of ice nuclei due to meyers deposition (1/m3)
+    real(r8) :: regm(pcols,pver)  !output temperature thershold for nucleation regime
++   real(r8) :: gapev(pcols,pver), gapln(pcols,pver), gapt(pcols,pver) ! passive output
+ 
+ 
+    !-------------------------------------------------------------------------------
+@@ -819,6 +834,42 @@
+       end do
+    end do
+ 
++   ! passive output: logarithms of the particles the cirrus scheme reads (concentrations of this call; crystals in 1/m3)
++   gapev = 0._r8
++   gapln = 0._r8
++   do k = top_lev, pver
++      do i = 1, ncol
++         if (t(i,k) < tmelt - 5._r8) gapln(i,k) = 1._r8
++         if (nihf(i,k) + niimm(i,k) + nidep(i,k) > 0._r8) gapev(i,k) = 1._r8
++      end do
++   end do
++   call outfld('EVWGT', gapev, pcols, lchnk)
++   call outfld('LNWGT', gapln, pcols, lchnk)
++   gapt = 0._r8
++   gapt(:ncol,top_lev:pver) = log(max(num_accum(:ncol,top_lev:pver), 1.e-30_r8))
++   call outfld('EVnum_a1', gapt*gapev, pcols, lchnk)
++   call outfld('LNnum_a1', gapt*gapln, pcols, lchnk)
++   gapt = 0._r8
++   gapt(:ncol,top_lev:pver) = log(max(num_aitken(:ncol,top_lev:pver), 1.e-30_r8))
++   call outfld('EVnum_a2', gapt*gapev, pcols, lchnk)
++   call outfld('LNnum_a2', gapt*gapln, pcols, lchnk)
++   gapt = 0._r8
++   gapt(:ncol,top_lev:pver) = log(max(num_coarse(:ncol,top_lev:pver), 1.e-30_r8))
++   call outfld('EVnum_a3', gapt*gapev, pcols, lchnk)
++   call outfld('LNnum_a3', gapt*gapln, pcols, lchnk)
++   gapt = 0._r8
++   gapt(:ncol,top_lev:pver) = log(max(coarse_dust(:ncol,top_lev:pver), 1.e-30_r8))
++   call outfld('EVdst_a3', gapt*gapev, pcols, lchnk)
++   call outfld('LNdst_a3', gapt*gapln, pcols, lchnk)
++   gapt = 0._r8
++   gapt(:ncol,top_lev:pver) = log(max(coarse_nacl(:ncol,top_lev:pver), 1.e-30_r8))
++   call outfld('EVncl_a3', gapt*gapev, pcols, lchnk)
++   call outfld('LNncl_a3', gapt*gapln, pcols, lchnk)
++   gapt = 0._r8
++   gapt(:ncol,top_lev:pver) = log(max(coarse_so4(:ncol,top_lev:pver), 1.e-30_r8))
++   call outfld('EVso4_a3', gapt*gapev, pcols, lchnk)
++   call outfld('LNso4_a3', gapt*gapln, pcols, lchnk)
++
+    if (.not. clim_modal_aero) then
+ 
+       deallocate( &
+--- a/src/physics/rrtmg/radiation.F90
++++ b/src/physics/rrtmg/radiation.F90
+@@ -366,10 +366,24 @@
+    integer :: history_budget_histfile_num ! output history file number for budget fields
+    integer :: err
+ 
++   integer :: ib             ! passive output
++   character(len=2) :: gapb
+    integer :: dtime
+    !-----------------------------------------------------------------------
+     
+    call rad_solar_var_init()
++   call addfld('AERMU', horiz_only, 'A', '1', 'cosine of the solar zenith angle, 0 at night')
++   do ib = 1, nswbands   ! passive output: particle optics by band x cosine of the solar zenith angle
++      write(gapb,'(i2.2)') ib
++      call addfld('AERT'//gapb, (/ 'lev' /), 'A', '1', 'particle optical depth, RRTMG shortwave band')
++      call addfld('AERW'//gapb, (/ 'lev' /), 'A', '1', 'particle optical depth x albedo')
++      call addfld('AERG'//gapb, (/ 'lev' /), 'A', '1', 'particle optical depth x albedo x g')
++      call addfld('AERF'//gapb, (/ 'lev' /), 'A', '1', 'particle optical depth x albedo x f')
++   end do
++   do ib = 1, nlwbands
++      write(gapb,'(i2.2)') ib
++      call addfld('AERL'//gapb, (/ 'lev' /), 'A', '1', 'particle absorption optical depth, RRTMG longwave band')
++   end do
+    call rrtmg_state_init()
+    call rad_data_init(pbuf2d) ! initialize output fields for offline driver
+    call radsw_init()
+@@ -820,6 +834,8 @@
+    real(r8) :: aer_tau_w_g(pcols,0:pver,nswbands) ! aerosol assymetry parameter * w * tau
+    real(r8) :: aer_tau_w_f(pcols,0:pver,nswbands) ! aerosol forward scattered fraction * w * tau
+    real(r8) :: aer_lw_abs (pcols,pver,nlwbands)   ! aerosol absorption optics depth (LW)
++   character(len=2) :: gapb   ! passive output: band number
++   real(r8) :: gapm(pcols,pver)
+ 
+    real(r8) :: fns(pcols,pverp)     ! net shortwave flux
+    real(r8) :: fcns(pcols,pverp)    ! net clear-sky shortwave flux
+@@ -1097,6 +1113,20 @@
+                call aer_rad_props_sw(icall, state, pbuf, nnite, idxnite, &
+                                      aer_tau, aer_tau_w, aer_tau_w_g, aer_tau_w_f)
+                
++               if (icall == 0) then   ! passive output: particle optics by band x cosine of the solar zenith angle
++                  gapm = 0._r8
++                  do k = 1, pver
++                     gapm(:ncol,k) = max(coszrs(:ncol), 0._r8)
++                  end do
++                  call outfld('AERMU', gapm(:,1), pcols, lchnk)
++                  do i = 1, nswbands
++                     write(gapb,'(i2.2)') i
++                     call outfld('AERT'//gapb, gapm*aer_tau(:,1:pver,i),     pcols, lchnk)
++                     call outfld('AERW'//gapb, gapm*aer_tau_w(:,1:pver,i),   pcols, lchnk)
++                     call outfld('AERG'//gapb, gapm*aer_tau_w_g(:,1:pver,i), pcols, lchnk)
++                     call outfld('AERF'//gapb, gapm*aer_tau_w_f(:,1:pver,i), pcols, lchnk)
++                  end do
++               end if
+                rd%cld_tau_cloudsim(:ncol,:) = cld_tau(rrtmg_sw_cloudsim_band,:ncol,:)
+                rd%aer_tau550(:ncol,:)       = aer_tau(:ncol,:,idx_sw_diag)
+                rd%aer_tau400(:ncol,:)       = aer_tau(:ncol,:,idx_sw_diag+1)
+@@ -1149,6 +1179,12 @@
+                call  rrtmg_state_update( state, pbuf, icall, r_state)
+ 
+                call aer_rad_props_lw(icall, state, pbuf,  aer_lw_abs)
++               if (icall == 0) then
++                  do i = 1, nlwbands
++                     write(gapb,'(i2.2)') i
++                     call outfld('AERL'//gapb, aer_lw_abs(:,:,i), pcols, lchnk)
++                  end do
++               end if
+                   
+                call rad_rrtmg_lw( &
+                   lchnk, ncol, num_rrtmg_levs, r_state, state%pmid,  &

@@ -18,6 +18,7 @@ from legoesm.land.surface_params import (
     is_cold_deciduous,
     is_evergreen,
     is_woody,
+    woody_share,
 )
 
 
@@ -60,6 +61,17 @@ def test_is_woody_grasses_and_crops_false():
         "crop_c4",
     ):
         assert is_woody(name) is False, name
+
+
+def test_woody_share_counts_trees_and_shrubs_among_the_plants():
+    cover = np.zeros((6, len(CLM5_PFT_NAMES)))                       # percent; the first type is bare ground
+    cover[0, 4] = 100.0                                              # rainforest
+    cover[1, 14] = 100.0                                             # C4 grass
+    cover[2, [0, 9, 13]] = 50.0, 10.0, 40.0                          # shrub and grass on half-bare ground
+    cover[3, [1, 12, 15]] = 30.0, 60.0, 30.0                         # overlapping covers need not add up to 100
+    cover[4, 0] = 100.0                                              # no plants
+    cover[5] = np.nan                                                # no data
+    np.testing.assert_allclose(woody_share(cover), [1.0, 0.0, 0.2, 0.25, 0.0, 0.0], rtol=1e-15)
 
 
 def test_is_evergreen_truth_table():
