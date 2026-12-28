@@ -6,7 +6,6 @@ integer diagnostics alone are excluded. All rows depend on traced state.
 
 | IDs / seam | Still-hard operation | Status / planned step |
 |---|---|---|
-| D7i | Sign test and receiver of the negative-vapour borrowing (its cloud-base donor is averaged) | Open, needs a design: a smooth, conservative and positive transfer. Candidate: borrow `positive_part_c1(floor - q)` from both donors in proportion to their water, with the same amount removed and added |
 | C-KCHECK, B2 | Candidate spacing, first deep success and shallow re-pass | Step 8: candidate assembly |
 | C-KPBL, A2 | Mixed-layer top, averaging, extraction and insufficient-depth return | Step 8: coupled source/extraction representation |
 | C-KLCL, A3 | First LCL index, ascent start, masks and flux gathers; lid return | Step 8: coupled LCL assembly; value interpolation already smooth |
@@ -19,7 +18,6 @@ integer diagnostics alone are excluded. All rows depend on traced state.
 | A5, B4 | Residual deep/zero/support predicates around weighted closure | Review with closure/assembly; convergence arms already weighted |
 | D7f | Exact PROF5 endpoint overrides (a 2e-11 jump) | Open: only reached where the clipped mixing fraction is constant, so no gradient is lost |
 | D7k | Positive-precipitation FRC2 support, feedback and wrapper rain | Step 8: shared precipitation assembly |
-| E11 | Zero-wind/vector-shear square roots | Open, needs a width: candidate `sqrt_c1`, as in CONDLOAD, on the squared speeds and the squared shear |
 | E15 | Inflow support mask | Qualified nonbinding near recorded support; universal proof open; fold/cap already smooth |
 | D7c | CONDLOAD mean-speed zero guard | Qualified unreachable on supported hard plume; survival-call proof open |
 | D7h | Downdraft RH-adjustment predicate | False arm unreachable for positive descent layers; low-RH branch already smooth |
@@ -29,6 +27,14 @@ D5 (speed sign) and D6 (3/25 kft splices) are smooth through width fields.
 B5/C-ML physical melting, E17/E18/E19 closure clamps and the physical
 C-LDB/C-LET/C-LFS/C-LTOP mixtures already have smooth default readers;
 their retained hard oracle code does not add a row here.
+
+The wind speeds and the shear are C1 roots of their squares (E11). A layer that the
+subsidence left dry (D7i) is raised to the C1 maximum of its vapour and WRF's 1e-9
+kg/kg, and the whole column pays for it in proportion to its vapour, as in
+`core.conservation.conservative_positive_clip`. WRF charges the two neighbours by the
+squares of what they hold; that share has no limit where both are empty, and it can
+take more than a neighbour holds. Water is conserved and no level ends negative. Still
+hard there is only WRF's abort for negative vapour in the lowest layer (A6).
 
 The closure's whole numbers are smooth: TIMEC in time steps (C-NIC, with its
 bounds E12), the subsidence substeps (C-NSTEP, with their limit E16) and the
