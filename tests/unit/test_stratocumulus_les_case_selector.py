@@ -274,6 +274,9 @@ def test_sdm_initialization_conserves_water_and_enthalpy(drv, perturb):
     change = water_mass(out.tracers, sdm1) - inventory
     print(f"{perturb} SDM step water residual={change:.17e} kg")
     assert abs(change) <= 4 * np.spacing(inventory)
+    # the driver's own diagnostic counts the same water, up to its summation error
+    np.testing.assert_allclose(drv.total_water_mass(sdm1, out.tracers, g, ref.rho_c),
+                               inventory, rtol=1e-12)
     # Radiation's input must be freshly binned after each particle update.
     qc, qr = drv.diagnose_liquid_mixing_ratios(
         sdm1, g, ref.rho_c, cfg.r_rain, r_cloud=cfg.r_cloud,
