@@ -34,7 +34,7 @@ maximum, tracing included.
 Forward run time at 256 columns and 32 levels: 1.003 times the old code; the old
 code against itself gives 1.001. No GPU was measured.
 
-## Few columns
+## One long chain in reverse mode
 
 With at most 32 columns and 32 levels, the gradient of one radiation call took 6 min to
 compile; with more of either it took 1 min, and the radiation alone 6 s at every size.
@@ -50,20 +50,26 @@ compile; with more of either it took 1 min, and the radiation alone 6 s at every
 - A plain stack or split does not help (482 s): XLA turns a sum over a stack back into the
   chain.
 
-| Value and gradient of one call, 3 layers, JAX 0.10.0 | before | after |
+CPU node, double precision, JAX 0.10.0:
+
+| Value and gradient | before | after |
 |---|---:|---:|
-| compile, 1 to 32 columns | 332 to 393 s | 15 to 19 s |
-| compile, 64 and 256 columns | 56 to 79 s | 16 to 18 s |
-| peak memory, 2 columns | 3.7 GiB | 1.6 GiB |
+| one call, 3 layers, 1 to 32 columns: compile | 332 to 393 s | 15 to 19 s |
+| one call, 3 layers, 64 and 256 columns: compile | 56 to 79 s | 15 to 18 s |
+| one call, 3 layers, 2 columns: peak memory | 3.7 GiB | 1.6 GiB |
+| one-step rollout, T10, 3 levels, `ssp_rk3_scan`: compile | 793 s | 107 s |
+| the same rollout: peak memory | 12.0 GiB | 3.0 GiB |
+| one call, 32 layers, 256 columns: run time | 1 | 0.98 |
 
-Values are the same bit for bit; gradients differ by at most 1.3e-15 relative.
+The run time is the median of 150 alternating pairs (95 % interval 0.974 to 0.996); the old
+code against itself gives 1.006. JAX 0.10.2 with two cores, as in CI: the rollout compiles in
+155 s and peaks at 5.3 GiB (16.8 GiB above).
 
-## Not reached
+Values are the same bit for bit, and the compiled forward program has the same operations.
+Gradients differ by at most 9e-15 relative. No GPU was measured.
 
-The aim was 16 GB. The scanned integrator needs 16.8 GiB (18.0 GB) and the default
-one 78 GiB, so the gradient test is marked `slow` and does not run in CI. A
-trace-only test guards the equation count there. For one small radiation call the
-peak is higher than before.
+The scanned integrator is now below the aim of 16 GB, so its gradient test and the
+finite-difference test of the radiation gradient run in CI again.
 
 ## Tried and rejected
 
