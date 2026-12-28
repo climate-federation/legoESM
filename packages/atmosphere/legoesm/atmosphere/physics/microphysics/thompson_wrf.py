@@ -55,7 +55,13 @@ those of the compiled Fortran on the columns of ``thompson_wrf_aerosol.npz``):
   in the aimed columns, 10 % in one random level, 0.3 K at most.  Below 0 C the
   heat closes to 5e-4 of the gross heating.
 * cloud water that settles out of the lowest level is booked nowhere
-  (``cloud_sed_to_rain`` books it); a negative input species is set to zero.
+  (``cloud_sed_to_rain`` books it).
+* a negative input species is set to zero, vapour below 1e-10 to 1e-10 or, in a
+  column without microphysics, a negative one to 1e-7 or the mean of its
+  neighbours: 0.05 kg/m^2 of new water in the fixture's column ``dry``.  The
+  smooth default returns such an input as it came, with what the processes add.
+  The model's lanes cut negative water at zero before the call, so only a direct
+  caller sees a negative value.
 * out-of-bounds read (defect of v4.8.0): the rain-graupel tables are read with
   density index 5 on an axis of length 1.  With at least 1e-2 kg/m^3 of rain,
   an exponential rain intercept of at least 7e9 /m^4 and at least 1e-6 kg/m^3
@@ -1660,7 +1666,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
 
     # ---------------- final update ---------------------------
     t_out = T + tten * dt
-    qv_out = jnp.maximum(_QV_MIN, qv + qvten * dt)
+    # closed budget: a level that comes in below the floor is not lifted to it
+    qv_out = jnp.maximum(jnp.minimum(_QV_MIN, qv) if sm.close_water_budget else _QV_MIN,
+                         qv + qvten * dt)
     qc_out = qc1d + qcten * dt
     qc_out = jnp.where(qc_out <= R1, 0.0, qc_out)
     qi_out = qi1d + qiten * dt
@@ -1717,19 +1725,24 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     qs_out = sel(qs_out, qs1d)
     qg_out = sel(qg_out, qg1d)
     if sm.close_water_budget:
-        # the traces below R1 that WRF deletes, of the input and of the result, evaporate
+        # The traces below R1 that WRF deletes, of the input and of the result, evaporate.
+        # The processes read a negative input as 0 (vapour: 1e-10); it comes back as it
+        # came, with what they add.
         def lost(*species):
             return sum(jnp.maximum(0.0, x) + sel(ten * dt, 0.0) - out for x, ten, out in species)
         liquid = lost((qc, qcten, qc_out), (qr, qrten, qr_out))
         ice = lost((qi, qiten, qi_out), (qs, qsten, qs_out), (qg, qgten, qg_out))
         qv_out = qv_out + liquid + ice
         t_out = t_out - ocp * (lvap * liquid + lsub * ice)
+        qc_out, qi_out, qr_out, qs_out, qg_out = (out + jnp.minimum(0.0, x) for out, x in (
+            (qc_out, qc), (qi_out, qi), (qr_out, qr), (qs_out, qs), (qg_out, qg)))
     z = jnp.zeros_like(T)
     tens = [sel(x, z) for x in (tten, qvten, qcten, qiten, qrten, qsten, qgten, niten, nrten,
                                 ncten)]
     zc = jnp.zeros((ncol,), dtype)
     ppt = [jnp.where(no_micro, zc, x) for x in (pptrain, pptsnow, pptgraul, pptice)]
-    qv_out = _repair_negative_qv(qv_out, qv)
+    if not sm.close_water_budget:
+        qv_out = _repair_negative_qv(qv_out, qv)
     nsteps = jnp.stack([jnp.where(any_r[:, 0], n_r, 0), jnp.where(any_i[:, 0], n_i, 0),
                         jnp.where(any_s[:, 0], n_s, 0), jnp.where(any_g[:, 0], n_g, 0)], axis=-1)
     nsteps = jnp.where(no_micro[:, None], 0, nsteps)
