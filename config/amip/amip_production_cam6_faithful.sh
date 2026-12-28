@@ -30,7 +30,7 @@
 #          against the original's in July: 0.24 off (rms) instead of 1.45.  The cover is
 #          that of 1979 in every year.  With --deposition: the original's soot and dust of
 #          each month of 1979, which darken the snow.
-#          sha256 57e64cc8f51e29a24c9078681352fc99c8078db3e73363a93e3ff55526a08ad4
+#          sha256 686b980d747a05b47b512607acc20afdc791acd43bd93776848879ff9a95129a
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
@@ -39,6 +39,6 @@ CAM6_SST=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sst_HadOIBl_bc_0.
 : "${SST:=${CAM6_SST}}"
 : "${SIC:=${CAM6_SST}}"
 : "${AMIP_SST_OFFSET:=273.15}"
-: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979.nc}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_deposition.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"
