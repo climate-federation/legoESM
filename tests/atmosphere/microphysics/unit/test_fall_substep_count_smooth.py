@@ -205,7 +205,7 @@ def test_a_change_of_the_fastest_one_leaves_no_kink(pair):
     def share(x):
         c = 2.0 - 0.5 * WIDTH + x * jnp.asarray([[1.0, -1.0]])
         speeds = (c,) if pair == "two_levels" else (c[:, :1], c[:, 1:])
-        return O.fading_substep(speeds, 1.0, n, CAP, WIDTH)[0, 0]
+        return O.fading_substep(speeds, 1.0, n, CAP, WIDTH)[0][0, 0]
     h = 1.0e-5 * WIDTH
     middle, slope = float(share(0.0)), float((share(h) - share(0.0)) / h) * WIDTH
     assert 0.0 < middle < 1.0 and abs(slope) < 1.0e-3   # the largest C alone would give 1.9

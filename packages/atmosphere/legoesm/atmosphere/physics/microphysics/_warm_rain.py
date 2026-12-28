@@ -1363,8 +1363,9 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_wid
     courant = jnp.max(jnp.maximum(fc, fnc) / pdel, axis=1) * dt
     nstep_req = 1 + jnp.floor(courant).astype(jnp.int32)
     nsub = jnp.clip(nstep_req, 1, n_substeps_max)[:, None]
-    extra = fading_substep((fc, fnc), dt / pdel, nsub, n_substeps_max, count_width)
-    inv = 1.0 / (nsub + extra).astype(q_c.dtype)
+    extra, slow = fading_substep((fc, fnc), dt / pdel, nsub, n_substeps_max, count_width)
+    fc, fnc = fc * slow, fnc * slow
+    inv = 1.0 / nsub.astype(q_c.dtype)
     ratio = jnp.minimum(lcldm[:, 1:] / lcldm[:, :-1], 1.0)
     d = jnp.concatenate([jnp.zeros_like(lcldm[:, :1]), ratio], axis=1)   # also for one level
 
