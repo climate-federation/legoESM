@@ -59,7 +59,7 @@ def test_the_right_gradient_is_right_in_every_field(seed):
     rows, code = judge(model, seed=seed)
     assert set(verdicts(rows).values()) == {gc.RIGHT} and code == 0
     for r in rows.values():
-        assert r["error_below"] < 1e-5          # far inside the 1 % that is asked for
+        assert r["error_below"] < 1e-5          # far inside the 0.1 % that is asked for
         assert r["entries"] == dict(smooth=200, one_sided=0, undecided=0)
 
 
@@ -77,8 +77,8 @@ def _one_cell(factor):
     (lambda x: {**model(x), "T": scaled_derivative(model(x)["T"], 1.01)}, "T"),
     # one module's gradient stopped: both fields it feeds
     (lambda x: model(x, heating=jax.lax.stop_gradient), "T q_v"),
-    # one entry of one window, 1 % too much
-    (_one_cell(1.01), "T1"),
+    # the gradient of one entry of one window stopped
+    (_one_cell(0.0), "T1"),
 ], ids=["sign", "factor", "stopped_module", "one_cell"])
 def test_a_planted_error_is_wrong_where_it_sits_and_only_there(bad, where):
     rows, code = judge(model, bad)
@@ -138,7 +138,7 @@ def test_an_entry_without_a_derivative_is_never_waved_through(add):
 
 def test_a_negligible_undecided_entry_passes_unless_its_gradient_is_large():
     def f(x, extra=0.0):
-        """One entry of T is 280 + 1e-3 |s|: a kink at x, 7e-4 of the field's response."""
+        """One entry of T is 280 + 1e-3 |s|: a kink at x, 6e-4 of the field's response."""
         s = (x["T"][CELL] - X["T"][CELL]) / V["T"][CELL]
         out = model(x)
         return {**out, "T": out["T"].at[CELL].set(280.0 + 1e-3 * jnp.abs(s) + extra * s)}
@@ -160,13 +160,22 @@ def test_an_undecided_entry_counts_with_the_range_of_its_quotients():
     rows, code = judge(f)
     assert rows[1, "T"]["verdict"] == gc.RIGHT and code == 0
     assert rows[1, "T"]["entries"]["undecided"] == 1
-    assert rows[1, "T"]["norm_share"]["undecided"] > gc.LIMIT > 100 * rows[1, "T"]["undecided"]
+    assert rows[1, "T"]["norm_share"]["undecided"] > gc.LIMIT > 10 * rows[1, "T"]["undecided"]
 
     def bad(x):             # a wrong gradient in just this entry is not RIGHT
         out = f(x)
         return {**out, "T": out["T"].at[CELL].set(scaled_derivative(out["T"][CELL], -1.0))}
     rows, code = judge(f, bad)
     assert rows[1, "T"]["verdict"] == gc.NOT_DECIDABLE and code == 3
+
+
+def test_a_resolved_mismatch_below_the_limit_is_reported_not_condemned():
+    """The model holds traces constant on purpose: a mismatch of 2e-8 is no defect."""
+    rows, code = judge(model, lambda x: {**model(x), "T": scaled_derivative(
+        model(x)["T"], 1.0 + 1e-5)})
+    r = rows[0, "T"]
+    assert r["verdict"] == gc.RIGHT and code == 0
+    assert r["mismatch"] > r["tolerance"] and "resolved" in r["reason"]
 
 
 def test_a_gradient_that_scatters_with_the_last_digit_is_not_called_wrong():
@@ -183,8 +192,8 @@ def test_differences_below_the_rounding_error_decide_nothing():
     """Quotients of T + 1e14: its last digit, 0.016, over the steps is far above 0.1."""
     rows, code = judge(lambda x: {"T": x["T"] + 1e14})
     assert set(verdicts(rows).values()) == {gc.NO_RESPONSE} and code == 4
-    # a response just above the rounding error: seen, but not to 1 %
-    rows, code = judge(lambda x: {"T": x["T"] + 1e10})
+    # a response just above the rounding error: seen, but not to 0.1 %
+    rows, code = judge(lambda x: {"T": x["T"] + 1e9})
     assert set(verdicts(rows).values()) == {gc.NOT_DECIDABLE} and code == 3
 
 
@@ -260,7 +269,7 @@ def test_the_range_holds_every_quotient_not_only_the_last():
     """Two kinks cancel the last quotient on both sides: -300, -200 and 0."""
     def f(s):
         return 100.0 * s - 500.0 * max(0.0, abs(s) - 0.2) * np.sign(s)
-    cls, middle, half_width, _ = gc.best_references(_runs(f, (1.0,)), np.zeros(1), 1.0)
+    cls, middle, half_width = gc.best_references(_runs(f, (1.0,)), np.zeros(1), 1.0)
     assert (cls[0], middle[0], half_width[0]) == (2, -150.0, 150.0)
 
 

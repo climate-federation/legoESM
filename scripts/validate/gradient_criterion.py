@@ -24,39 +24,38 @@ as the bound for the error of the reference.
   two steps give references that differ by more than their bounds.  All that is known
   is the range of the quotients: its middle, plus or minus half its width.
 
-Each other entry takes the step whose reference has the smallest error bound.
+Each other entry takes the step whose reference has the smallest error bound ``b`` =
+last change with the step + rounding error times a Student t quantile.
 
 **2. The verdict.**  Reverse mode gives ``P(w) = <d(sum w f)/dx, v>`` for any weights
 ``w``.  Each field gets ``WEIGHT_DRAWS`` sets of standard normal weights.  Independent
 normal weights turn any vector ``e`` into a normal number with standard deviation
-``|e|``, whether ``e`` sits in all entries or in one.  So on the entries with a reference
+``|e|``, whether ``e`` sits in all entries or in one.  So for ``r = |P(w) - sum(w reference)|``
 
-- the residual ``r = |P(w) - sum(w reference)|`` of a right gradient stays below the
-  tolerance ``T`` = norm of the last changes with the step, times a normal quantile,
-  plus norm of the rounding errors, times a Student t quantile (total false-alarm
-  rate ``ALPHA``);
-- the error of the gradient's response is below ``sqrt(sum(r^2) / chi2) + T`` with
+- the residual ``r`` of a right gradient stays below the tolerance ``T = |b|`` times a
+  normal quantile (total false-alarm rate ``ALPHA``);
+- the gradient's response is off by less than ``sqrt(sum(r^2) / chi2) + |b|`` with
   confidence ``1 - ALPHA`` (for each window and field by itself).
 
-On the undecided entries the same bound holds with the middle of the range for the
-reference and the norm of the half widths for ``T``.  ``error_below`` is the sum of both
-bounds over the norm of the reference.  The verdict is
+The second bound is taken twice: on the entries with a reference, and on the undecided
+ones with the middle of the range as reference and its half width as ``b``.
+``error_below`` is the sum over the norm of the reference, and the verdict is
 
-- WRONG: a residual above its tolerance (entries with a reference only), or a value
-  that is not finite.
-- NOT_DECIDABLE: not wrong, but ``error_below`` exceeds ``LIMIT``: the undecided entries
-  could hide such an error, or the differences are too coarse to see it.  Also a
-  residual within the scatter of the gradient itself under one-ulp moves of ``x``, and
-  a gradient that is not zero where no run moves the field (a leak, or a response
+- RIGHT: ``error_below`` is at most ``LIMIT``.  A smaller mismatch that is resolved is
+  reported (``mismatch`` above ``tolerance``), it does not matter for the verdict.
+- WRONG: not right, and ``r`` exceeds ``T`` on the entries with a reference by more than the
+  scatter of the gradient itself under one-ulp moves of ``x``; or a value is not finite.
+- NOT_DECIDABLE: neither.  The undecided entries could hide an error above ``LIMIT``, or
+  the differences are too coarse to see it, or the gradient scatters by as much, or
+  no run moves the field and yet its gradient is not zero (a leak, or a response
   lost in a cancellation).
 - NO_RESPONSE: the field moves by no more than its tolerance; nothing was checked.
-- RIGHT: ``error_below`` is at most ``LIMIT``.  One-sided and undecided entries are
-  counted and listed.
 
-The undecided entries come from forward runs alone, so a wrong gradient cannot make
-itself undecided, and what it could hide in them is part of ``error_below``.  ``ALPHA``
-and ``LIMIT`` are what is asked of the check.  The tolerances are measured; the steps,
-the numbers of draws and the shape of the test are choices.
+One-sided and undecided entries are counted and listed.  Undecided entries come from
+forward runs alone, so a wrong gradient cannot make itself undecided, and what it could
+hide in them is part of ``error_below``.  ``ALPHA`` and ``LIMIT`` are what is asked of the
+check: 0.1 % is one wrong entry among a million.  The tolerances are measured; the
+steps, the numbers of draws and the shape of the test are choices.
 
 Limits, as for every finite-difference test.  One random direction ``v`` is tested, not
 the whole Jacobian.  Structure that leaves no trace at any of the points is not seen.
@@ -73,7 +72,7 @@ import numpy as np
 from scipy import stats
 
 ALPHA = 0.05        # false-alarm rate over all tests; 1 - confidence of each bound
-LIMIT = 0.01        # largest error, as a share of the response, that may stay unseen
+LIMIT = 1e-3        # largest error, as a share of the field's response, of a right gradient
 ULP_DRAWS = 8       # one-ulp runs behind each rounding estimate
 WEIGHT_DRAWS = 2    # independent projections per field
 MAX_RATIO = 2.0 / 3.0
@@ -147,19 +146,18 @@ def best_references(runs, noise, t):
     """:func:`references` at every step of ``runs`` (h -> ``df``); each entry takes the step
     with the smallest error bound.  Undecided: no step has a reference, some step shows
     a kink at ``x``, or two steps give references that differ by more than their bounds;
-    then the reference and its error are the middle and half the width of the range of
-    all quotients.  Returns ``(cls, ref, change, rounding)``."""
+    then the reference and its bound are the middle and half the width of the range of
+    all quotients.  Returns ``(cls, ref, bound)``."""
     out = [references(df, noise, h, t) for h, df in runs.items()]
     cls, kink, ref, change, rounding, low, high = (np.stack(a) for a in zip(*out))
     bound = np.where(cls < 2, change + t * rounding, np.inf)
     best = np.argmin(bound, axis=0)[None]
     disagree = np.max(ref - bound, axis=0) > np.min(ref + bound, axis=0)
-    cls, ref, change, rounding = (
-        np.take_along_axis(a, best, 0)[0] for a in (cls, ref, change, rounding))
+    cls, ref, bound = (np.take_along_axis(a, best, 0)[0] for a in (cls, ref, bound))
     cls = np.where(np.any(kink, axis=0) | disagree, 2, cls)
     low, high = np.min(low, axis=0), np.max(high, axis=0)
-    return (cls, np.where(cls < 2, ref, low + (high - low) / 2.0),
-            np.where(cls < 2, change, (high - low) / 2.0), np.where(cls < 2, rounding, 0.0))
+    half = (high - low) / 2.0
+    return cls, np.where(cls < 2, ref, low + half), np.where(cls < 2, bound, half)
 
 
 def judge_gradient(fields, grad, x, v, steps, seed=0):
@@ -173,13 +171,15 @@ def judge_gradient(fields, grad, x, v, steps, seed=0):
     def run(z):
         return {k: np.asarray(a) for k, a in fields(z).items()}
 
-    def along(z, k, w):
-        g = grad(z, {**zero, k: w})
-        return sum(np.sum((np.asarray(g[i]) * np.asarray(v[i])).reshape(n_win, -1), 1)
-                   for i in v)
+    def total(a):
+        return np.sum(np.reshape(a, (n_win, -1)), axis=1)
 
     def norm(a):
-        return np.sqrt(np.sum(np.square(a).reshape(n_win, -1), 1))
+        return np.sqrt(total(np.square(a)))
+
+    def along(z, k, w):
+        g = grad(z, {**zero, k: w})
+        return sum(total(np.asarray(g[i]) * np.asarray(v[i])) for i in v)
 
     base = run(x)
     single = [k for k, a in {**x, **base}.items() if a.dtype != np.float64]
@@ -207,65 +207,61 @@ def judge_gradient(fields, grad, x, v, steps, seed=0):
     rows = []
     for k, f0 in base.items():
         noise = np.maximum(np.sqrt(ulp[k]), np.spacing(np.abs(f0)))
-        cls, ref, change, rounding = best_references(runs[k], noise, t_entry)
-        known, open_ = cls < 2, cls == 2
-
-        def residual(w, _ref=ref, _k=k):
-            """``P(w) - sum(w ref)`` of every window for every weight vector, and ``P``."""
-            p = np.stack([along(x, _k, a) for a in w])
-            return p - np.stack([np.sum((a * _ref).reshape(n_win, -1), 1) for a in w]), p
-
+        cls, ref, bound = best_references(runs[k], noise, t_entry)
         draws = [rng.standard_normal(f0.shape) for _ in range(WEIGHT_DRAWS)]
-        w = [a * known for a in draws]
-        r, p = residual(w)
-        tol = z_proj * norm(change * known) + t_proj * norm(rounding)
-        far = np.zeros_like(r)      # of the gradient from the middle of the ranges
-        if np.any(open_):
-            far, _ = residual([a * open_ for a in draws])
-        width = norm(change * open_)
+        w = [a * (cls < 2) for a in draws]
+        p = np.stack([along(x, k, a) for a in w])
+        r = np.abs(p - np.stack([total(a * ref) for a in w]))
+        tol = z_proj * norm(bound * (cls < 2))
+        far = np.zeros_like(r)      # the gradient from the middle of the undecided ranges
+        if np.any(cls == 2):
+            w_open = [a * (cls == 2) for a in draws]
+            far = np.stack([along(x, k, a) - total(a * ref) for a in w_open])
+        seen = np.sqrt(np.sum(r ** 2, 0) / chi2) + norm(bound * (cls < 2))
+        hidden = np.sqrt(np.sum(far ** 2, 0) / chi2) + norm(bound * (cls == 2))
+        response = norm(ref * (cls < 2))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            below = np.where(seen + hidden > 0.0, (seen + hidden) / response, 0.0)
         scatter = np.zeros_like(r)
-        if np.any(np.abs(r) > tol):     # does the gradient itself move that much by rounding?
+        if np.any((r > tol) & (below > LIMIT)):     # how much does rounding move the gradient?
             scatter = np.sqrt(np.mean([[(along(one_ulp(x, m), k, a) - q) ** 2
                                         for a, q in zip(w, p)]
                                        for m in range(ULP_DRAWS)], axis=0))
-        response = norm(ref * known)
+        finite = np.isfinite(total(noise) + np.sum(p, 0) + np.sum(far, 0) + sum(
+            np.sum([total(a) for a in d], 0) for d in runs[k].values()))
+        moved = sum(np.sum([total(a != 0.0) for a in d], 0) for d in runs[k].values()) > 0
         for b in range(n_win):
-            rel = 1.0 / response[b] if response[b] > 0.0 else 0.0
-            seen = float((np.sqrt(np.sum(r[:, b] ** 2) / chi2) + tol[b]) * rel)
-            hidden = np.sqrt(np.sum(far[:, b] ** 2) / chi2) + width[b]
-            unseen = float(hidden * rel) if rel else (np.inf if hidden > 0.0 else 0.0)
-            worst = np.max(np.abs(r[:, b]) - t_proj * scatter[:, b])
-            moved = any(np.any(d[:, b] != 0.0) for d in runs[k].values())
-            if not all(np.all(np.isfinite(a)) for a in (
-                    noise[b], p[:, b], far[:, b], *(d[:, b] for d in runs[k].values()))):
+            off = r[:, b] > tol[b]
+            if not finite[b]:
                 verdict, reason = WRONG, "a value is not finite"
-            elif np.any(np.abs(r[:, b]) > tol[b]) and not moved:
-                verdict, reason = NOT_DECIDABLE, "no run moves the field, but its gradient is not 0"
-            elif worst > tol[b]:
-                verdict, reason = WRONG, "the residual exceeds the tolerance"
-            elif np.any(np.abs(r[:, b]) > tol[b]):
-                verdict, reason = NOT_DECIDABLE, "one-ulp moves of x change the gradient as much"
-            elif response[b] + hidden <= tol[b]:
+            elif response[b] + hidden[b] <= tol[b] and not np.any(off):
                 verdict, reason = NO_RESPONSE, "the field moves less than its rounding error"
-            elif seen + unseen <= LIMIT:
-                verdict, reason = RIGHT, ""
-            elif unseen > seen:
+            elif below[b] <= LIMIT:
+                verdict, reason = RIGHT, "resolved mismatch below the limit" if np.any(off) else ""
+            elif np.any(off) and not moved[b]:
+                verdict, reason = NOT_DECIDABLE, "no run moves the field, but its gradient is not 0"
+            elif np.any(r[:, b] > tol[b] + t_proj * scatter[:, b]):
+                verdict, reason = WRONG, "the residual exceeds the tolerance"
+            elif np.any(off):
+                verdict, reason = NOT_DECIDABLE, "one-ulp moves of x change the gradient as much"
+            elif hidden[b] > seen[b]:
                 verdict, reason = NOT_DECIDABLE, f"undecided entries could hide over {LIMIT:g}"
             else:
                 verdict, reason = NOT_DECIDABLE, f"too coarse to see an error of {LIMIT:g}"
+            rel = 1.0 / response[b] if response[b] > 0.0 else 0.0
             d, h = runs[k][min(steps)][:, b], min(steps)
-            size = np.where(open_[b], change[b], np.abs(ref[b]))
+            size = np.where(cls[b] == 2, bound[b], np.abs(ref[b]))
             order = np.argsort(-np.where(cls[b] > 0, size, -1.0), axis=None)
             row = dict(
                 window=b, field=k, verdict=verdict, reason=reason, response=float(response[b]),
-                mismatch=float(np.sqrt(np.mean(r[:, b] ** 2)) * rel),
-                tolerance=float(tol[b] * rel), error_below=seen + unseen, undecided=unseen,
+                mismatch=float(np.sqrt(np.mean(r[:, b] ** 2)) * rel), tolerance=float(tol[b] * rel),
+                error_below=float(below[b]), undecided=float(hidden[b] * rel),
                 norm_share={c: float(norm(ref * (cls == i))[b] * rel)
                             for i, c in enumerate(CLASSES)},
                 entries={c: int(np.sum(cls[b] == i)) for i, c in enumerate(CLASSES)},
                 listed=[dict(at=[int(i) for i in np.unravel_index(j, cls[b].shape)],
                              cls=CLASSES[cls[b].flat[j]], derivative=float(ref[b].flat[j]),
-                             plus_minus=float((change + rounding)[b].flat[j]),
+                             plus_minus=float(bound[b].flat[j]),
                              left=float(-4.0 / h * d[2].flat[j]),
                              right=float(4.0 / h * d[4].flat[j]))
                         for j in order[:min(LISTED, int(np.sum(cls[b] > 0)))]])
