@@ -320,6 +320,7 @@ LADDER = range(20, 141)     # level counts of the uniform sigma grid for OpenIFS
 # one term of the updraught at a time, by a known factor; last, all of the test parcel's
 # rules (full buoyancy work, next to no mixing)
 BUOYANCY_X3 = {"ZFACBUO": 3.0 * ascent.ZFACBUO}
+RAIN_X10 = {"rprcon": 10.0, "zdnoprc": 0.1}     # condensate leaves the updraught sooner
 SCALED = {
     "as is": {},
     "entrainment x 0.25": dict(scale={"entrorg": 0.25}),
@@ -327,6 +328,7 @@ SCALED = {
     "entrainment x 2": dict(scale={"entrorg": 2.0}),
     "buoyancy work x 3": dict(constant=BUOYANCY_X3),
     "form drag off": dict(constant={"Z_CWDRAG": 0.0}),
+    "rain formation x 10": dict(scale=RAIN_X10),
     "test parcel's rules": dict(constant=BUOYANCY_X3, scale={"entrorg": 0.01, "detrpen": 0.01}),
     "IFS full-level height": dict(geopotential=ifs_geopotential),
 }
@@ -340,6 +342,7 @@ COLUMN_ARMS = {
     "openifs, entrainment x 0.5": dict(config=OPENIFS, scale={"entrorg": 0.5}),
     "openifs, entrainment x 2": dict(config=OPENIFS, scale={"entrorg": 2.0}),
     "openifs, buoyancy work x 3": dict(config=OPENIFS, constant=BUOYANCY_X3),
+    "openifs, rain formation x 10": dict(config=OPENIFS, scale=RAIN_X10),
     "IFS full-level height": dict(geopotential=ifs_geopotential),
 }
 
