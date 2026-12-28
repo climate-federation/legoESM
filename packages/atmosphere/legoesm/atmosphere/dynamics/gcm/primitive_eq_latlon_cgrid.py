@@ -2315,11 +2315,11 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         ``apply_physics_water_mass`` (water species carry their mass;
         every tracer re-weighted onto the new layer masses; column dry
         mass exact).  The polar Fourier filter damps the T, p_s and wind
-        INCREMENTS with the same operators (masks) that damp the RK
-        tendencies, so the lifted equatorial-CFL dt keeps its polar
-        protection for the physics part; tracer increments pass
-        unfiltered (mass-exact against the scheme's precipitation); v is
-        re-walled at the poles afterwards.
+        INCREMENTS with the same masks that damp the RK tendencies (T and
+        wind keep each row's heat and momentum), so the lifted
+        equatorial-CFL dt keeps its polar protection for the physics
+        part; tracer increments pass unfiltered (mass-exact against the
+        scheme's precipitation); v is re-walled at the poles afterwards.
         """
         dT = dt * phys_tend.dT_dt.data
         dps = dt * phys_tend.dp_s_dt.data
@@ -2339,9 +2339,12 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         if polar_mask is not None:
             # The scheme's heating and the lift's together (each holds the
             # cell KE the other gives back): a share left unfiltered would
-            # stay in T above the cutoff for good.  Row heat kept (#2819).
-            dp = sigma_coord.layer_thickness_dp(state.p_s).astype(dT.dtype)
-            dT = polar_band_limit_heat(dT + dT_lift, dp, grid, polar_mask)
+            # stay in T above the cutoff for good.  Row heat kept (#2819),
+            # weighted with the cell area too: a stored-metric grid's area
+            # varies along the row.
+            dm = (sigma_coord.layer_thickness_dp(state.p_s)
+                  * grid.area[..., None]).astype(dT.dtype)
+            dT = polar_band_limit_heat(dT + dT_lift, dm, grid, polar_mask)
             dT_lift = 0.0
             dps = fourier_filter(dps, grid, polar_mask)
             # tracer increments are NOT filtered: a physics increment has

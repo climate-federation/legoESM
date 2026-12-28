@@ -105,9 +105,8 @@ def add_former_residuals(dyn, wind=0.0, heat=0.0):
             dt * tend.du_dt.data, dt * tend.dv_dt.data, state.u, state.v, state.p_s,
             grid=grid, sigma_coord=sigma_coord, polar_mask=polar_mask, **kw)[2].astype(dT.dtype)
         former = M.fourier_filter_3d(dT, grid, polar_mask) + dT_lift
-        now = M.polar_band_limit_heat(
-            dT + dT_lift, sigma_coord.layer_thickness_dp(state.p_s).astype(dT.dtype),
-            grid, polar_mask)
+        dm = (sigma_coord.layer_thickness_dp(state.p_s) * grid.area[..., None]).astype(dT.dtype)
+        now = M.polar_band_limit_heat(dT + dT_lift, dm, grid, polar_mask)
         return out._replace(T=out.T + heat * (former - now))
 
     dyn.lift_wind_increment, dyn._apply_physics_increment = lift_with, apply_with

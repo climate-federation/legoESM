@@ -45,6 +45,7 @@ from legoesm.grids.operators_latlon_cgrid import (  # noqa: E402
     interp_cell_to_vface_halo,
 )
 from legoesm.core.conservation import dry_surface_pressure  # noqa: E402
+from legoesm.core.field import Field  # noqa: E402
 from legoesm.core.state import HydrostaticTendencies  # noqa: E402
 from legoesm.grids.latlon import create_latlon_grid  # noqa: E402
 from legoesm.grids.vertical import create_sigma_coordinate  # noqa: E402
@@ -310,6 +311,30 @@ def test_physics_increments_add_no_wave_the_polar_filter_removes(setup):
     given = w * (constants.c_pd * dT + (u_c + 0.5 * du) * du + (v_c + 0.5 * dv) * dv)
     taken = w * (constants.c_pd * got["T"] + ke(out) - ke(ref))
     assert abs(taken.sum() - given.sum()) < 1e-11 * np.abs(given).sum()
+
+
+def test_physics_heat_of_a_row_counts_the_cell_area(setup):
+    """The filtered heating keeps ``sum(area dp dT)`` of every row and level, also
+    where the cell area varies along the row, as on a stored-metric grid (codex)."""
+    grid, sigma, state = setup
+    model = _model(grid, sigma, fix_mass=False, use_polar_filter=True)
+    rng = np.random.default_rng(11)
+    area, p_s = (jnp.asarray(x * rng.uniform(0.6, 1.0, (grid.n_lat, grid.n_lon)))
+                 for x in (np.asarray(grid.area), 1.0e5))
+    heating = jnp.asarray(1e-4 * rng.standard_normal(state.T.shape))
+    state = state._replace(u=jnp.zeros_like(state.u), p_s=p_s)
+    f = lambda x: Field(data=x, name="x", units="1")  # noqa: E731
+    out = model._apply_physics_increment(
+        state, HydrostaticTendencies(
+            du_dt=f(jnp.zeros_like(heating)), dv_dt=f(jnp.zeros_like(heating)), dT_dt=f(heating),
+            dp_s_dt=f(jnp.zeros_like(p_s)), dphis_dt=f(jnp.zeros_like(p_s))),
+        DT, grid=grid._replace(area=area), sigma_coord=sigma,
+        polar_mask=model._polar_mask, polar_mask_v=model._polar_mask_v)
+    m = np.asarray(area)[..., None] * np.asarray(sigma.layer_thickness_dp(p_s))
+    given = m * DT * np.asarray(heating)
+    assert np.abs(np.asarray(out.T - state.T) * m - given)[0].max() > 0.1 * np.abs(given[0]).max()   # filtered
+    np.testing.assert_allclose((m * np.asarray(out.T - state.T)).sum(1), given.sum(1),
+                               rtol=0, atol=1e-11 * np.abs(given).sum(1).max())
 
 
 def test_scalar_increments_are_dt_times_tendency_through_the_polar_filter(setup):
