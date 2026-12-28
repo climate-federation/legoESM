@@ -21,11 +21,14 @@ Rules the forms follow
   ``x = -T_C - 3 + log10(N_IN)`` (WRF's ``k - T_adjust``).  The nodes are WRF's own
   entries at whole ``x`` = 1..48; between them the entries follow ``ln E(x)``.
 * WRF ROUNDS temperature and droplet number to the nearest entry: the entry sits in
-  the middle, no mean shift.  It TRUNCATES contents, intercepts and ``N_IN`` to
-  the digit below, which makes them too small by a factor 1 to 2.  An
-  interpolation through the nodes would freeze about twice as much as WRF on
-  average.  The smooth form therefore subtracts the mean truncation of a decade
-  (0.190 in ``ln``, a constant): same mean as WRF, undisturbed slopes.
+  the middle, no mean shift.  It TRUNCATES contents, intercepts, crystal numbers and
+  ``N_IN`` to the digit below, which makes them too small by a factor 1 to 2.  The
+  smooth form moves all of them by one constant, 0.128 in ``ln`` (12 % less): the
+  shift with which a decade of contents, spread evenly in its logarithm, keeps the MEAN
+  content that WRF reads.  Slopes are not touched.  It is also the shift that gives
+  WRF's totals.  Frozen in one step over all levels of the fixture sets ``points`` and
+  ``points_guess``, smooth / WRF: cloud water 1.00 and 1.01, droplets 1.02 and 1.06,
+  rain water 1.01 and 0.97, rain drops 1.01 and 1.00 (no shift: 1.08 to 1.17).
   Truncated uniform bins (diameters) are shifted by half a bin.
 * Tests become C2 steps, minima, maxima and positive parts of the aerosol numbers C1.
   All are exact outside their band and hard at width 0.
@@ -190,8 +193,8 @@ _LN10 = math.log(10.0)
 _LN_FLOOR = 1.0e-30                  # added to the table entries before ln [kg/m^3, 1/m^3]
 _DIGITS = 9.0                         # nodes per decade: 1, 2, ..., 9
 _LN_DIGITS = np.log(np.arange(1, _DIGITS + 2))
-#: Mean of ln(v / v_truncated) over a decade, v log-uniform: sum h_m^2 / (2 ln 10).
-_DECADE_SHIFT = float(np.sum(np.diff(_LN_DIGITS) ** 2) / (2.0 * _LN10))
+#: ln of the mean of v over the mean of v truncated to its first digit, v log-uniform.
+_DECADE_SHIFT = math.log(_DIGITS / np.sum(np.arange(1, _DIGITS + 1) * np.diff(_LN_DIGITS)))
 _X_LO, _X_HI = 1, 48                 # whole-degree nodes of the freezing tables
 _X_MIN = 0.01                        # E(x) held below (WRF: no freezing at x <= 0)
 _LOG10_IN_MAX, _T_ADJ = 6.0, 3.0     # Nt_IN(55) = 1e6; T_adjust = 3 - log10 N_IN

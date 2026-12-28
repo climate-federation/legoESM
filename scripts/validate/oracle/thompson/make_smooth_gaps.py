@@ -3,14 +3,14 @@
 CLAUDE.md RULE 5: the smooth form is the default, the difference to the reference is
 recorded.  Reads the results of the compiled WRF v4.8.0 scheme (``mp_physics=28``) in
 ``thompson_wrf_aerosol.npz``, runs ``thompson_wrf_step`` with the default
-``ThompsonSmoothing`` on the same columns and writes, for every column,
+``ThompsonSmoothing`` on the same columns and writes for every set and column
 
-* ``max``: the largest ``|smooth - WRF|`` over the levels of each state variable and
+* ``gap``: the largest ``|smooth - WRF|`` over the levels of each state variable, and
   ``|smooth - WRF|`` of the four precipitation amounts [kg/m^2];
 * ``wrf``, ``smooth``: ice number [1/m^2], cloud water [kg/m^2] and surface
   precipitation [kg/m^2] of the column.
 
-One step for every set, and the 60 steps of the set ``seq`` (after 20, 40 and 60).
+One step for every set; a set of many steps (``seq``) after each of its stored times.
 
 Usage (SLURM; JAX_ENABLE_X64=1): ``python make_smooth_gaps.py [--out FILE]``.  Run it
 again, and say why in the pull request, whenever a form or a default width changes.
@@ -28,7 +28,6 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURES = ROOT / "tests/atmosphere/microphysics/oracle_fixtures"
 OUT = FIXTURES / "thompson_wrf_aerosol_smooth_gaps.json"
-SETS = ("dt300", "dt60", "guess", "points", "points_guess")
 FIN = ("T", "p", "dz", "w", "qv", "qc", "qi", "qr", "qs", "qg", "ni", "nr")
 AERO = ("nc", "nwfa", "nifa", "nwfa2d", "nifa2d")
 STATE = ("T", "qv", "qc", "qi", "qr", "qs", "qg", "ni", "nr", "nc", "nwfa", "nifa")
@@ -38,6 +37,12 @@ SUMS = ("ice_number", "cloud_water", "precipitation")
 
 def load():
     return dict(np.load(FIXTURES / "thompson_wrf_aerosol.npz"))
+
+
+def sets(fx):
+    """(sets of one step, sets of many steps) of the fixture."""
+    tags = sorted(k[:-len("_names")] for k in fx if k.endswith("_names"))
+    return [t for t in tags if f"{t}_steps" not in fx], [t for t in tags if f"{t}_steps" in fx]
 
 
 def inputs(fx, tag):
@@ -81,53 +86,58 @@ def column_sums(a, state, ppt):
             "precipitation": sum(ppt[v] for v in PPT)}
 
 
-def _compare(a, state, ppt, wrf_state, wrf_ppt, names):
-    mine, wrf = column_sums(a, state, ppt), column_sums(a, wrf_state, wrf_ppt)
-    out = {}
-    for i, name in enumerate(names):
-        gap = {v: float(np.max(np.abs(np.asarray(state[v][i]) - np.asarray(wrf_state[v][i]))))
-               for v in STATE}
-        gap |= {v: float(abs(ppt[v][i] - wrf_ppt[v][i])) for v in PPT}
-        out[str(name)] = {"max": gap, "wrf": {k: float(wrf[k][i]) for k in SUMS},
-                          "smooth": {k: float(mine[k][i]) for k in SUMS}}
-    return out
+def _record(a, mine, wrf, names):
+    """Per column, as lists in the order of ``names``; nine digits."""
+    def digits(x):
+        return [float(f"{v:.9g}") for v in np.asarray(x)]
+
+    return {"names": [str(n) for n in names],
+            "gap": {v: digits(jnp.max(jnp.abs(mine[v] - wrf[v]).reshape(len(names), -1), -1))
+                    for v in STATE + PPT},
+            "wrf": {k: digits(x) for k, x in column_sums(a, wrf, wrf).items()},
+            "smooth": {k: digits(x) for k, x in column_sums(a, mine, mine).items()}}
 
 
 def gaps():
-    """{set: {column: {"max": ..., "wrf": ..., "smooth": ...}}}"""
+    """{set: record}; a set of many steps gives one record per stored time."""
     fx, out = load(), {}
-    for tag in SETS:
+    one, many = sets(fx)
+
+    def wrf(tag, j=...):
+        return ({v: jnp.asarray(fx[f"{tag}_out_{v}"][j]) for v in STATE}
+                | {v: jnp.asarray(fx[f"{tag}_{v}"][j]) for v in PPT})
+
+    for tag in one:
         a, dt, opt = inputs(fx, tag)
-        o = jax.jit(lambda b, dt=dt, opt=opt: step(b, dt, opt))(a)._asdict()
-        out[tag] = _compare(a, o, o, {v: jnp.asarray(fx[f"{tag}_out_{v}"]) for v in STATE},
-                            {v: jnp.asarray(fx[f"{tag}_{v}"]) for v in PPT}, fx[f"{tag}_names"])
-    a, dt, opt = inputs(fx, "seq")
-    steps = [int(s) for s in fx["seq_steps"]]
-    heat = jnp.asarray(fx["seq_dTdt"]) * dt
-    state, ppt = jax.jit(lambda b: sequence(b, heat, dt, opt, steps[-1], steps[0]))(a)
-    for j, n in enumerate(steps):
-        assert n == (j + 1) * steps[0]
-        out[f"seq_{n}"] = _compare(
-            a, {v: x[j] for v, x in state.items()}, {v: x[j] for v, x in ppt.items()},
-            {v: jnp.asarray(fx[f"seq_out_{v}"][j]) for v in STATE},
-            {v: jnp.asarray(fx[f"seq_{v}"][j]) for v in PPT}, fx["seq_names"])
+        mine = jax.jit(lambda b, dt=dt, opt=opt: step(b, dt, opt))(a)._asdict()
+        out[tag] = _record(a, mine, wrf(tag), fx[f"{tag}_names"])
+    for tag in many:
+        a, dt, opt = inputs(fx, tag)
+        at = [int(s) for s in fx[f"{tag}_steps"]]
+        assert at == [(j + 1) * at[0] for j in range(len(at))]
+        heat = jnp.asarray(fx[f"{tag}_dTdt"]) * dt
+        state, ppt = jax.jit(lambda b, h, dt=dt, opt=opt, at=at: sequence(
+            b, h, dt, opt, at[-1], at[0]))(a, heat)
+        for j, n in enumerate(at):
+            mine = {v: x[j] for v, x in (state | ppt).items()}
+            out[f"{tag}_{n}"] = _record(a, mine, wrf(tag, j), fx[f"{tag}_names"])
     return out
 
 
 def summary(table):
-    """Sum over the columns of a set, smooth over WRF, and the middle and worst column."""
+    """Smooth over WRF per set: sum of all columns, middle column, worst column."""
     lines = []
-    for tag, cols in table.items():
+    for tag, rec in table.items():
         for k in SUMS:
-            s, w = (np.array([c[who][k] for c in cols.values()]) for who in ("smooth", "wrf"))
-            on = w > 1e-12 * max(w.max(), 1e-300)
+            s, w = np.array(rec["smooth"][k]), np.array(rec["wrf"][k])
+            on = w > 1e-9 * w.max()
             if not on.any():
                 continue
             r = s[on] / w[on]
             j = int(np.argmax(np.abs(np.log(np.maximum(r, 1e-300)))))
-            lines.append(f"{tag:13s} {k:14s} all columns {s.sum() / w.sum():7.3f}  middle column "
-                         f"{np.median(r):7.3f}  worst {r[j]:9.3g} ({np.array(list(cols))[on][j]}: "
-                         f"{s[on][j]:.3g} for {w[on][j]:.3g})")
+            lines.append(f"{tag:13s} {k:14s} all columns {s.sum() / w.sum():7.4f}  middle column "
+                         f"{np.median(r):7.4f}  worst {r[j]:8.3g} ({np.array(rec['names'])[on][j]}: "
+                         f"{s[on][j]:.4g} for {w[on][j]:.4g})")
     return "\n".join(lines)
 
 
@@ -137,7 +147,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     jax.config.update("jax_enable_x64", True)
     table = gaps()
-    args.out.write_text(json.dumps(table, indent=0, sort_keys=True) + "\n")
+    args.out.write_text(json.dumps(table, sort_keys=True).replace("}, ", "},\n") + "\n")
     print(summary(table))
 
 

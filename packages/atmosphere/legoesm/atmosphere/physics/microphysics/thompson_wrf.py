@@ -885,6 +885,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     r_oob = idx_r - 1 + r1_oob // W.NTB_R1
     r1_oob = r1_oob % W.NTB_R1
     past_end = r_oob >= W.NTB_R
+    if sm.table_interpolation:            # the smooth form stays on the table's last entry
+        r1_oob = jnp.where(past_end, W.NTB_R1 - 1, r1_oob)
+        past_end = jnp.zeros_like(past_end)
 
     def tgr(n):
         v = tab[n][idx_g1 - 1, idx_g - 1, r1_oob, jnp.minimum(r_oob, W.NTB_R - 1)]
