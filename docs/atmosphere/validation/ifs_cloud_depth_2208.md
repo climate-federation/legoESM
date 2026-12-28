@@ -156,12 +156,13 @@ is" change the updraught by known factors and leave the trigger alone.
 | ... and buoyancy at the base counted | 169 deep | 158 shallow | 152 deep | 135 deep | 253 shallow |
 | ... and less condensate carried | 169 deep | 158 shallow | 152 deep | 135 deep | 253 shallow |
 
-Every updraught here ends at the kinetic-energy test (`cuascn.F90:698`): what mixing leaves of
-its energy does not carry it through the next, negatively buoyant layer. What brings it there
-differs from grid to grid:
+As is, the updraught ends at the kinetic-energy test (`cuascn.F90:698`) on all five grids: what
+mixing leaves of its energy does not carry it through the next, negatively buoyant layer. So do
+the changed ones, except the three on sigma L60 that reach 135 hPa; those end at the -2 K limit
+for overshoot. What brings the updraught to its end differs from grid to grid:
 
 - **CAM L32, the deck's grid: a cloud without real buoyancy, and the heat of freezing in the
-  trigger (CONFIRMED).** The cloud starts at 413 hPa and stays within 0.2 K of neutral. The
+  trigger (CONFIRMED).** The cloud starts at 413 hPa, within about 0.2 K of neutral. The
   updraught has +0.12, -0.06 and -0.13 K at 351, 298 and 253 hPa; its energy, 1.2 m2 s-2, ends in
   the third layer. The test parcel has 0.23 K more buoyancy in the first layer, before the weight
   of its condensate: the heat of freezing of the 1.4 g/kg that condense there, counted twice
@@ -173,8 +174,8 @@ differs from grid to grid:
   lifts the top by one layer at most, and so do the full work, next to no mixing, the buoyancy at
   the base and less condensate together.
 - **Sigma L60: mixing (CONFIRMED).** The sounding is only about 1 K unstable. The updraught
-  starts with +1.7 K at 946 hPa, loses 0.3 to 0.4 K per layer, is neutral at 861 hPa and has used
-  up its energy at 794 hPa. Half the mixing lifts the top by 84 hPa, a quarter by 186 hPa, twice
+  starts with +1.7 K at 946 hPa, loses 0.3 to 0.4 K in each of the next layers, is neutral at 861
+  hPa and has used up its energy at 794 hPa. Half the mixing lifts the top by 84 hPa, a quarter by 186 hPa, twice
   the mixing lowers it by 68 hPa. The test parcel goes on to 658 hPa.
 - **Sigma L32: only the way the top is counted (CONFIRMED).** Both parcels stop in the same layer,
   at the sounding's tropopause (150 hPa), and no change of the updraught moves it. The trigger
@@ -187,7 +188,7 @@ OpenIFS on this sounding for every uniform grid from 20 to 140 levels: deep only
 40 and 53 levels, always for a cloud that starts near 360 hPa and clears the limit by 2.6 to
 10 hPa; from 57 levels up always shallow, from about 955 to 815 hPa. The sounding is not a deep
 case for this scheme at the resolution it was made for. The weak heating of the shallow cases
-(about 1 W m-2 with the deck's switches) is not a grid effect either: a shallow cloud is closed
+(1 to 5 W m-2 with the deck's switches) is not a grid effect either: a shallow cloud is closed
 on the heat and moisture supplied below its base, the test column supplies none, and the deck then
 sets the mass flux to almost zero.
 
