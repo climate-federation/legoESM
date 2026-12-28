@@ -276,6 +276,26 @@ def test_past_the_end_of_the_graupel_tables():
     assert np.abs(left).max() < 1e-11
 
 
+def test_a_limit_cuts_the_drop_number_with_the_mass():
+    """Graupel melts and is swept up by rain until it is gone: the drops made per kg of it
+    are those of a short step (1.4 times as many when a limit scales the masses only)."""
+    cell = dict(T=283.0, p=8.0e4, dz=1.0e18, w=0.2, qr=1.0e-3, nr=2.0e3, qg=1.0e-4,
+                nwfa=3.0e8, nifa=1.0e6)
+    a = {v: jnp.full((1, 4), cell.get(v, 0.0)) for v in GEN.FIN + GEN.AERO}
+    a |= {v: jnp.zeros(1) for v in ("nwfa2d", "nifa2d")}
+    a["qv"] = rslf(a["p"], a["T"])
+
+    def lost_and_made(dt):
+        o, dry = (GEN.step(dict(a, qg=g * a["qg"]), dt, 1, cloud_sed_to_rain=True)
+                  for g in (1.0, 0.0))
+        return float((a["qg"] - o.qg)[0, 0]), float((o.nr - dry.nr)[0, 0])
+    mass, drops = lost_and_made(1.0)
+    all_mass, all_drops = lost_and_made(1.4 * cell["qg"] / mass)
+    assert 0.0 < mass < all_mass == cell["qg"]
+    print("drops per kg, long / short step", all_drops / all_mass / (drops / mass))
+    np.testing.assert_allclose(all_drops / all_mass, drops / mass, rtol=1e-9)
+
+
 @pytest.mark.parametrize("tag", ONE_STEP)
 def test_reverse_derivatives_are_finite(tag):
     """With respect to every input but dz.  Not jitted: XLA needs minutes for the reverse
