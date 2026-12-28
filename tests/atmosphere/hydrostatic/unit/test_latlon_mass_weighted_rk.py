@@ -121,3 +121,13 @@ def test_gradient_through_the_mass_weighted_step_is_finite(fp64):
         return jnp.sum(out.tracers["q_v"] * out.T)
     gr = jax.grad(f)(jnp.asarray(1.0))
     assert np.isfinite(float(gr)) and float(gr) != 0.0
+
+
+def test_the_division_of_the_step_carries_the_water(fp64, monkeypatch):
+    """A division 1e-3 too large must show in the water of the 4 steps, so the one
+    without a GPU's bias (``core.precision.divide``) is the one that counts."""
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as core
+    monkeypatch.setattr(core, "divide", lambda a, b: 1.001 * a / b)
+    _, rel = _run("sigma", True)
+    for k, v in rel.items():
+        np.testing.assert_allclose(v, 1.001 ** 4 - 1.0, rtol=1e-2, err_msg=k)

@@ -75,7 +75,7 @@ from legoesm.core.operators_fv_latlon_3d import (
     cgrid_fv_flux_divergence_latlon_3d,
     cgrid_fv_scalar_advection_latlon_3d,
 )
-from legoesm.core.precision import (cast_pytree, finalize_to_storage,
+from legoesm.core.precision import (cast_pytree, divide, finalize_to_storage,
                                      match_leaf_dtypes)
 from legoesm.core.sponge import sponge_profile
 from legoesm.core.state import HydrostaticState, with_dyn_tendencies
@@ -2038,7 +2038,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                                           in state_c.tracers.items()}),
                 tendency_Q)
             dp1 = _dp(out_Q.p_s)
-            state_new = out_Q._replace(tracers={k: Q / dp1 for k, Q
+            state_new = out_Q._replace(tracers={k: divide(Q, dp1) for k, Q
                                                 in out_Q.tracers.items()})
         else:
             state_new, heat_acc = _integrate(state_c, tendency_aux)

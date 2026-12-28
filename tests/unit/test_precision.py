@@ -15,6 +15,7 @@ Covers:
 import pytest
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm.core.precision import (
     PrecisionPolicy,
@@ -919,3 +920,30 @@ def test_round_to_measures_its_own_rounding(wide):
             assert (rest == tiny * jnp.array([0, 1, 1])).all()
             g = jax.grad(lambda x: round_to(x, narrow).sum().astype(wide))(x)
             assert (g == 1.0).all()
+
+
+def test_divide_has_no_fp32_bias_on_any_device():
+    """On a GPU plain ``a / b`` fails the first two checks (26 % wrong, mean +3e-9)."""
+    from legoesm.core.precision import divide
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(0)
+        b = jnp.asarray(rng.uniform(1.0, 1.3e4, 400_000), jnp.float32)
+        a = jnp.asarray(np.exp(rng.uniform(-9, -4, b.size)), jnp.float32) * b
+        want = np.asarray(a, "f8") / np.asarray(b, "f8")
+        got = np.asarray(jax.jit(divide)(a, b))
+        assert got.dtype == np.float32
+        assert (got == want.astype("f4")).all()
+        assert abs((got / want - 1).mean()) < 4 * 3.5e-8 / b.size ** 0.5
+        assert divide(jnp.float32(0.0), b[0]) == 0.0
+        assert divide(jnp.float32(11184813), jnp.float32(11184811)) == np.float32(1 + 2**-23)
+        assert divide(jnp.float32(1.0), jnp.int32(2)) == 0.5
+        assert divide(jnp.float32(2e38), jnp.float32(2.0)) == jnp.float32(1e38)
+        for by in (b, b[0]):
+            got, plain = (jax.grad(lambda a, b: (f(a, b) * a[::-1]).sum(), (0, 1))(a, by)
+                          for f in (divide, lambda a, b: a / b))
+            for x, y in zip(got, plain):
+                np.testing.assert_allclose(x, y, rtol=3e-7)
+        assert "reduce_precision" in str(jax.make_jaxpr(divide)(a, b))
+        wide = a.astype("float64"), b.astype("float64")       # fp64: a / b itself
+        assert "reduce_precision" not in str(jax.make_jaxpr(divide)(*wide))
+        assert (divide(*wide) == wide[0] / wide[1]).all()

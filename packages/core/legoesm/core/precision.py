@@ -384,6 +384,31 @@ def round_to(x: jax.Array, dtype) -> jax.Array:
     return x.astype(dtype)
 
 
+def divide(a: jax.Array, b: jax.Array) -> jax.Array:
+    """``a / b``; in fp32 without a bias on a GPU too.
+
+    A GPU's own fp32 division misses the nearest number in 26 % of cases and is
+    3e-9 too large on average (RTX 5090; a CPU misses none).  A core that turns
+    layer mass back into a mixing ratio every step gained water that way: 4e-5 of
+    all of it per day at dt = 30 s.  Here the quotient is corrected by its
+    remainder, which is exact because quotient and divisor are multiplied in
+    halves of 12 bits.  A quotient that is already the nearest number keeps its
+    bits, so a CPU gives ``a / b`` itself; the derivative is that of ``a / b``.
+    For ``|a|``, ``|b|`` and ``|a / b|`` between 1e-30 and 1e30, and ``a = 0``."""
+    if jnp.result_type(a, b) != jnp.float32:
+        return a / b
+    a, b = jnp.asarray(a, jnp.float32), jnp.asarray(b, jnp.float32)
+
+    def half(x):
+        return jax.lax.reduce_precision(x, exponent_bits=8, mantissa_bits=11)
+    plain = a / b
+    a, b, q = jax.lax.stop_gradient((a, b, plain))
+    q_hi, b_hi = half(q), half(b)
+    q_lo, b_lo = q - q_hi, b - b_hi
+    rest = (((a - q_hi * b_hi) - q_hi * b_lo) - q_lo * b_hi) - q_lo * b_lo
+    return plain + rest / b
+
+
 def match_leaf_dtypes(pytree, reference):
     """Cast each array leaf of ``pytree`` to the dtype of the matching leaf of
     ``reference`` (same tree structure); non-array leaves pass through.

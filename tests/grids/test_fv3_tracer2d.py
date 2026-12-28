@@ -803,3 +803,15 @@ def test_default_departs_from_fortran_by_the_recorded_gap(jctx, courant,
     gap = float(np.abs(d / o - 1.0).max())
     want = _DP2_GAP[courant]
     assert abs(gap - want) <= max(1e-6 * want, 1e-12), (gap, want)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_the_division_of_the_step_carries_the_water(jctx, monkeypatch, batched):
+    """A division 1e-3 too large must show in the tracer: the one without a GPU's bias
+    (``core.precision.divide``) is the one that counts."""
+    level_amp, w = 0.3 * np.ones(KM), slice(NG, NG + N)
+    want = _run_jax(jctx, level_amp, batched=batched)
+    monkeypatch.setattr(jtr, "divide", lambda a, b: 1.001 * a / b)
+    got = _run_jax(jctx, level_amp, batched=batched)
+    assert _schedule(want) == [1] * KM
+    np.testing.assert_allclose(got["q"][:, :, w, w], 1.001 * want["q"][:, :, w, w], rtol=1e-12)

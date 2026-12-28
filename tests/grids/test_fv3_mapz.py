@@ -2854,3 +2854,17 @@ def test_w_limiter_heat_stays_in_source_column(limiter_heat_case):
     with pytest.raises(AssertionError):
         np.testing.assert_array_less(abs(wrong_stored-D), tol)
     print(f'#2857 heterogeneous closure_max={np.max(abs(stored-D))/f["grav"]:.17g} J/m2')
+
+
+def test_the_division_of_the_remap_carries_the_water(monkeypatch):
+    """A division 1e-3 too large must show in every layer that spans two old ones: the
+    one without a GPU's bias (``core.precision.divide``) is the one that counts."""
+    from legoesm.core import fv3_mapz
+    km = 8
+    pe1 = jnp.asarray(np.r_[0.0, np.linspace(0.0, 1e5, km + 1)][None])
+    pe2 = pe1.at[:, 2:-1].add(700.0)
+    q = jnp.linspace(1.0, 2.0, km + 1)[None]
+    want = fv3_mapz.map1_ppm(pe1, q, pe2, km, km, 0, 9)
+    monkeypatch.setattr(fv3_mapz, "divide", lambda a, b: 1.001 * a / b)
+    got = fv3_mapz.map1_ppm(pe1, q, pe2, km, km, 0, 9)
+    np.testing.assert_allclose(got[:, 1:-1], 1.001 * want[:, 1:-1], rtol=1e-12)

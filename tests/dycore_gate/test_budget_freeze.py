@@ -53,7 +53,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=b5385ab5d1"),
     "pe_latlon": (1e-13, 2.4e-11,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-        "36x72L8 cfg=60886abf93"),
+        "36x72L8 cfg=349b9d1d7d"),
     "pe_mpas": (1e-13, 2.1e-11,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
         "ico4L8 cfg=e8482d3c20"),

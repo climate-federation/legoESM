@@ -249,7 +249,7 @@
   },
   "pe_latlon.fp64.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=60886abf93",
+    "variant": "36x72L8 cfg=349b9d1d7d",
     "mass0": 5.201843945109937e+18,
     "energy0": [
      1.2943004563039083e+24
@@ -283,7 +283,7 @@
   },
   "pe_latlon.fp32.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=d837f679c4",
+    "variant": "36x72L8 cfg=ac216d4bd7",
     "mass0": 5.201843920902616e+18,
     "energy0": [
      1.2943004417210206e+24

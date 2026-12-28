@@ -542,7 +542,9 @@ def test_withheld_heat_reaches_the_caller_of_every_kind_of_step(monkeypatch):
     assert np.abs(pre["heat_budget"][..., 1]).max() < 1e-7 * cuts[0].max()
     monkeypatch.setattr(dynamics, "REMAP_MIN_NPZ", KM)
     monkeypatch.setattr(native_state, "MAX_KM_WITHOUT_REMAP", KM)
-    out = FV3DuoDynamicsModel(dyn.grid, dyn.config)._step_fn(
+    # the budgets close in the remap, so a column without one runs without them
+    out = FV3DuoDynamicsModel(dyn.grid, dyn.config._replace(
+        conserve_energy=False, conserve_momentum=False))._step_fn(
         b["state"], b["press"], b["q"], DT, b["omga"], b["nh"])
     assert out["pt_units"] == "theta_v"                      # the remap did not run
     np.testing.assert_allclose(np.asarray(out["heat_limiter_removed"]), cuts[0], rtol=1e-9)

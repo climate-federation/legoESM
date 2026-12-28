@@ -1012,6 +1012,29 @@ diagnostics; see "Known debt"):
     -5.2e-6 and 2.9e-6 m/s, mean 0.5e-6, standard deviation 3e-6: no preferred
     direction in six runs.  The CPU reaches -1.7e-6 at step 80.
   The same runs in fp64 drift by at most 2e-16 and 1e-12 m/s: it is fp32 rounding.
+- Total water in fp32 on a GPU (RTX 5090 laptop, 2026-12-28; moist deck of each
+  atmosphere core, no microphysics, no fixer).  The gate steps moist decks in fp64
+  only; these runs found a leak the CPU does not have.  A GPU's fp32 division is
+  3e-9 too large on average, and two cores divide each layer's tracer mass by the
+  layer mass at every step.  `core.precision.divide` has no such bias.
+  Relative change per step, mean +- standard error, 640 steps:
+
+  | core | before | after |
+  |---|---|---|
+  | lat-lon PE, dt 30 s | +1.4e-8 +- 1e-10, every step up | 3e-11 +- 1e-10 |
+  | FV3 cube PE, dt 1800 s | +2.5e-8 +- 1e-9 | -1e-10 +- 1e-9 |
+  | FV3 cube NH, dt 1800 s | +3.2e-8 +- 2e-9 (320 steps) | 1.4e-9 +- 1e-9 |
+  | MPAS PE, 5000 steps | -1.5e-11 +- 5e-11 | unchanged code |
+  | spectral PE | -2e-11 +- 5e-11 | unchanged code |
+  | SPEEDY | 6e-13 +- 5e-11 | unchanged code |
+  | ICON | -8e-11 +- 5e-11 | unchanged code |
+  | MPAS NH | 1e-11 +- 3e-11 | unchanged code |
+  | spectral NH | 6e-12 +- 3e-10 | unchanged code |
+  | plane NH | 5e-11 +- 7e-11 | unchanged code |
+  | spectral plane NH | 2e-12 +- 2e-12 | unchanged code |
+
+  In fp64 no core but the spectral ones moves by more than 3e-15 in 160 steps
+  (spectral PE 4e-12, spectral plane 3e-11).
 - fp32 with `JAX_ENABLE_X64=0`, no double-precision sum anywhere, 40 steps, measured
   2026-12-27 (`run_omip_core2.py --fp32` runs so).  Lat-lon and MPAS oceans: energy
   1.4e-6 (0.06 W/m2) to 1e-11 and salt 9e-9 to 1.4e-14, by taking the change of a layer
