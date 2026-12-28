@@ -497,8 +497,11 @@ class KFSmoothing(NamedTuple):
       fewer substeps than the oracle.  ``closure_lcl_width`` [fraction of the
       layer]: the closure's re-ascent (ABEG) and the borrow's cloud-base donor
       are averaged over the bases KLCL - 1 and KLCL while the adjusted LCL is in
-      the lowest ``w`` of its layer.  The lifetime NCA is averaged too; the
-      integer diagnostic nstep keeps the oracle's count.
+      the lowest ``w`` of its layer.  The lifetime NCA takes the same average,
+      but each solution still rounds an advective time shorter than TIMEC to
+      whole steps, so NCA keeps WRF's jump of one step there; no caller uses it
+      (the wrapper does not carry the hold).  The integer diagnostic nstep keeps
+      the oracle's count.
       KNOWN DIFFERENCE (fixture, max over columns and levels, vs the hard
       limit's gap): a column inside a band takes a share of the neighbouring
       count's solution, so the gap is that share of the oracle's own jump.  The

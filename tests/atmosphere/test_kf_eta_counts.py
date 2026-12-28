@@ -164,9 +164,12 @@ def test_timec_count_crossing_is_smooth_conserving_and_between_the_two_counts():
 
 
 def _same_profile(a, b, name):
-    """Equal to 1e-12 of the profile's largest value.  Two compiled programs round
-    differently, and a tendency is a difference of ~300 K temperatures over
-    TIMEC: 1e-16 K/s of rounding is 1e-10 of a level that hardly changes."""
+    """Equal to 1e-12 of the profile's largest value, zero on the same levels.
+    Two compiled programs round differently, and a tendency is a difference of
+    ~300 K temperatures over TIMEC: 1e-16 K/s of rounding is 1e-10 of a level
+    that hardly changes."""
+    a, b = np.asarray(a), np.asarray(b)
+    np.testing.assert_array_equal(a == 0.0, b == 0.0, err_msg=name)
     np.testing.assert_allclose(a, b, rtol=0.0, atol=1e-12 * np.max(np.abs(b)), err_msg=name)
 
 

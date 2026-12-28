@@ -33,5 +33,6 @@ their retained hard oracle code does not add a row here.
 The closure's whole numbers are smooth: TIMEC in time steps (C-NIC, with its
 bounds E12), the subsidence substeps (C-NSTEP, with their limit E16) and the
 base level of the closure's re-ascent (C-KLCL2) average the complete solutions of
-the two neighbouring counts with one C2 weight. The lifetime NCA is
-averaged with them; the reported `nstep` stays a whole number.
+the two neighbouring counts with one C2 weight. Two diagnostics that no caller
+uses stay whole numbers: the reported `nstep`, and the lifetime NCA where the
+advective time is shorter than TIMEC (it jumps by one time step, as in WRF).
