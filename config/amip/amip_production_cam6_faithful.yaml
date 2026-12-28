@@ -99,10 +99,11 @@ mpas_wind_vertical_scheme: ppm         # CAM-FV's parabolas for winds (te_map.F9
 clubb_mixing_length_thvm: clubb        # mixing length from CLUBB's own thvm
 clubb_rcm_supersat: cam21              # CESM 2.1: vapour left above saturation by the closure becomes cloud water
 # CESM 2.1's liquid-water potential temperature and its friction heat, both closed
-# by the column's energy fixer as in CAM.  On the 2.1 run's own states one CLUBB
-# call then heats the two lowest layers over land to 0.2-0.5 W/m2 (1.3-3 with the
-# CESM 2.2 form, which also makes 3 to 15 % more cloud water).  The price, CAM's
-# own: up to 19 W/m2 of latent heat go through the fixer in winter storms.
+# by the column's energy fixer as in CAM.  On the 2.1 run's own states over land the
+# rms error of one CLUBB call's heating in the two lowest layers is then 0.2-0.5 W/m2
+# (0.5-1.2 where the ground heats the air), with the CESM 2.2 form 1.1-3.0; that form
+# also makes 3 to 15 % more cloud water.  The price, CAM's own: up to 19 W/m2 of
+# latent heat go through the fixer in winter storms.
 clubb_host_thetal_form: cam21
 clubb_friction_heating: column         # evenly over the mixed column, not into the layer that lost the wind energy
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
@@ -208,7 +209,7 @@ morrison_prognostic_droplet_number: true
 morrison_droplet_activation: cam6_modal
 cam6_activation_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_particles_mpas6.npz
 cam6_activation_cloudborne: droplets
-cloud_cam6_rad_prognostic_nc: true             # radiation REL/effi from N_c in cloud (micro_mg_cam.F90:2539)
+cloud_cam6_rad_prognostic_nc: true             # radiation REL/effi from N_c in cloud (micro_mg_cam.F90:2539), convective cloud's fixed sizes (:2640)
 morrison_bulk_activation_qc_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
 morrison_bulk_activation_cf_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
 morrison_mg2_drop_readjust_log_width: 0.01     # NAMED, code default (RULE 5)
