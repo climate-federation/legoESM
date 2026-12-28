@@ -1013,6 +1013,9 @@ def test_second_step_refuses_what_does_not_fit(two_steps, tmp_path):
     refused(SystemExit, "2", *start, "--stats-data", str(pairs))
     refused(SystemExit, "embed_dim", *start, "--embed-dim", "6")
     refused(ValueError, "not continued", *start, "--second-step", str(pairs))
+    with pytest.raises(ValueError, match="not continued"):           # 3 to 6 h and then the same
+        trainer.main(_args(then, tmp_path / "again", 1, *TWO_STAGES, *start,
+                           "--second-step", str(then)))
     longer = tmp_path / "longer"
     shutil.copytree(then, longer)
     for store in longer.glob("*.zarr"):

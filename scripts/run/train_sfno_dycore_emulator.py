@@ -120,9 +120,10 @@ def load_two_steps(store, directory):
     of the same name in ``directory``, which must start where ``store`` ends and
     be as long."""
     import xarray as xr
+    first = xr.open_zarr(str(store)).attrs
     then = xr.open_zarr(str(Path(directory) / Path(store).name))
-    hours = xr.open_zarr(str(store)).attrs["hours"]
-    if not hours == then.attrs.get("lead_hours") == then.attrs["hours"]:
+    if (then.attrs["hours"], then.attrs.get("lead_hours")) != (
+            first["hours"], first.get("lead_hours", 0.0) + first["hours"]):
         raise ValueError(f"{store} is not continued by the pair in {directory}")
     return *load_pair(store), then["y"].values
 
