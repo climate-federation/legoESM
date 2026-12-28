@@ -2863,9 +2863,13 @@ boundary-layer parcel trigger at the lifting condensation level and blends
 deep and shallow branches with sigmoids.  It is not a smoothed form of the
 reference, and its gap to WRF is recorded in the code (no rain on the WRF
 fixture columns).  The opt-in \texttt{wrf\_kfeta} variant ports WRF v4.8.0
-KF-Eta and reproduces the compiled Fortran to round-off at the hard limit; a
+KF-Eta and reproduces the compiled Fortran to round-off at the hard limit with
+the energy correction below switched off; a
 subset of its state-dependent switches has smooth widths, the rest are still
-hard.
+hard.  WRF's scheme does not conserve column energy (open by
+up to 3.6\,kW\,m$^{-2}$ in the test columns); by default the port keeps its water
+tendencies and adds the missing heat in proportion to the updraft mass flux, so
+$\sum(c_{pd}\,\partial_tT+L_v\,\partial_tq_v)\,\Delta p/g=0$ in every column.
 
 The Emanuel scheme ports CONVECT version 4.3c \citep{Emanuel1991}: the parcel
 source is the level of maximum moist static energy, the cloud-base mass flux

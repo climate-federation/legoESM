@@ -254,3 +254,21 @@ def test_longwave_atmosphere_equivalent_reconstruction():
         # physical: column emissivity in (0,1], emission-only flux positive
         assert bool(jnp.all(out.eps_col > 0.0)) and bool(jnp.all(out.eps_col <= 1.0))
         assert bool(jnp.all(out.LW_emit > 0.0))
+
+
+@pytest.mark.parametrize("sza", [30.0, 95.0])
+def test_leafless_column_has_finite_gradient(sza):
+    """LAI = 0 is a real state of a prognostic canopy: its adjoint must not be 0/0."""
+    import equinox as eqx
+    from legoesm.land.canopy.radiative_transfer import canopy_shortwave_rt
+
+    def rt(lai):
+        fixed = [jnp.full_like(lai, v) for v in (200.0, 100.0, 200.0, 100.0, 20.0, sza)]
+        leaf = [jnp.full_like(lai, v) for v in (0.7, 0.05, 0.25, 60.0, 40.0, 0.5)]
+        return canopy_shortwave_rt(*fixed, lai, *leaf)
+
+    lai = jnp.array([0.0, 1e-6, 2.0])
+    _, vjp = eqx.filter_vjp(rt, lai)
+    (g,) = vjp(jax.tree.map(jnp.ones_like, rt(lai)))
+    assert np.isfinite(np.asarray(g)).all()
+    assert (np.asarray(g) != 0).all()

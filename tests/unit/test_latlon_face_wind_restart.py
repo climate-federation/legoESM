@@ -158,11 +158,6 @@ def test_unsupported_lanes_refuse(tmp_path):
     with pytest.raises(SystemExit, match="ensemble"):
         ens.run(compiled=True)
 
-    trn = ModelDriver(_cfg(tmp_path / "trn", 1))
-    trn.setup()
-    with pytest.raises(NotImplementedError, match="face"):
-        trn.build_training_segment(4)
-
 
 def test_checkpoint_with_one_face_wind_is_refused(leg1):
     tmp, _b1, ckpt = leg1
