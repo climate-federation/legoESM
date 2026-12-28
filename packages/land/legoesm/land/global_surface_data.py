@@ -613,8 +613,9 @@ def load_global_surface_data(
         sds = with_organic_carbon_pct(sds)
         organic = sds[config.organic_var]
         if config.organic_var == "organic_carbon_pct":
-            # Our own map holds organic CARBON in percent.  The product of two cell means
-            # runs high where a cell mixes light peat with heavy mineral soil.
+            # Our own map holds organic CARBON in percent.  Check this density before physics
+            # uses it: it puts 3060 Pg C into the top metre of land, CLM5's map 1150.  A part is
+            # the product of two cell means, light peat beside heavy mineral soil in one cell.
             organic = organic * s * sds[config.bulk_density_var] / OC_PER_OM
 
         raw = _RawSurfaceFields(
