@@ -217,7 +217,7 @@ def test_sources_add_the_number_they_promise(monkeypatch):
     # the layer source does not depend on the vertical grid: rate * dp / g
     np.testing.assert_allclose(_column_sum(out.dnifa_dt, ph),
                                sfc_i * low + rate * (bottom - top) / constants.g, rtol=1e-9)
-    outside = np.asarray((ph[:, :-1] >= bottom) | (ph[:, 1:] <= top))
+    outside = np.array((ph[:, :-1] >= bottom) | (ph[:, 1:] <= top))
     outside[:, -1] = False                                     # the surface source
     assert np.all(np.abs(np.asarray(out.dnifa_dt))[outside] <= 1e-8 * rate)
 
