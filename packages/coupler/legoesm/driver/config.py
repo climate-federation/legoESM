@@ -1794,11 +1794,6 @@ class ExperimentConfig(NamedTuple):
     # retention curve (Vogel et al. 2001; <= 0, 0 = the classic curve).  Default is
     # the land library's.
     land_soil_vg_air_entry_m: float = -0.02
-    # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
-    # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
-    # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
-    # skin temperature the ground's heat flux then swings a third as much.
-    land_ice_sheet_firn_density_kg_m3: float | None = None
     # Two-leaf canopy (land_surface_scheme="two_leaf"): whether soil-moisture
     # stress also down-regulates the Ball-Berry intercept b0
     # (TwoLeafCanopyConfig.stress_b0). Library default True (both stressed);
@@ -2982,6 +2977,11 @@ class ExperimentConfig(NamedTuple):
     # between the smooth form and WRF's own switches, all of
     # microphysics.config.ThompsonAerosolConfig.  None = that class's defaults.
     thompson_aerosol: ThompsonAerosolConfig | None = None
+    # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
+    # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
+    # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
+    # skin temperature the ground's heat flux then swings a third as much.
+    land_ice_sheet_firn_density_kg_m3: float | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
