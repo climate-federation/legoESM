@@ -55,9 +55,10 @@ def test_cover_and_factor_equal_the_original_on_its_own_columns(cam):
         np.testing.assert_allclose(cover, cam["aist"], rtol=0, atol=tol)
         np.testing.assert_allclose(jnp.maximum(jnp.minimum(q_v / q_s, 1.0), ramp),
                                    cam["qsatfac"], rtol=0, atol=tol)
-    # the fixed curve of latitude is not CAM's tropopause: covers off by tenths
-    fixed, _ = _cover(cam, troplev=None)
-    assert float(jnp.abs(fixed - cam["aist"]).max()) > 0.1
+    # the fixed curve of latitude is not CAM's tropopause: other layers take the stratosphere's
+    _, ramp = _cover(cam, troplev=None)
+    fixed = jnp.maximum(jnp.minimum(cam["q_v"] / q_s, 1.0), ramp)
+    assert float(jnp.abs(fixed - cam["qsatfac"]).max()) > 0.1
 
 
 def test_cover_keeps_its_derivative_with_the_level_given(cam):
@@ -227,7 +228,7 @@ def test_lanes_without_the_carry_refuse_it():
     from legoesm.atmosphere.physics.microphysics.integration import make_microphysics_physics
     for lane in ("spectral_pe", "hydrostatic"):
         with pytest.raises(ValueError, match="MPAS lane only"):
-            make_microphysics_physics(MicrophysicsConfig(scheme="morrison"), lane, 600.0,
+            make_microphysics_physics(MicrophysicsConfig(scheme="kessler"), lane, 600.0,
                                       cloud_config=CAM)
     with pytest.raises(ValueError, match="MPAS lane only"):
         make_convection_physics(ConvectionConfig(scheme="zhang_mcfarlane"), "hydrostatic", 600.0,
