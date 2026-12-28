@@ -1,83 +1,123 @@
 """Differentiable form of the aerosol-aware WRF Thompson step (``mp_physics=28``).
 
 WRF reads its tables with whole-number indices and starts several processes at a
-threshold, so the derivative of ice, cloud water and rain with respect to the
-dust number ``nifa``, the CCN number ``nwfa`` and the updraught ``w`` is zero
-almost everywhere and misses the jumps.  This module holds the smooth forms
-(default) and :data:`THOMPSON_HARD`, with which the step is WRF's own, bit for bit.
-``mp_physics=8`` (no aerosols) never comes here and keeps WRF's switches.
+threshold, so the derivative of ice, cloud water and rain with respect to the dust number
+``nifa``, the CCN number ``nwfa`` and the updraught ``w`` misses every jump.  This module
+holds the smooth forms (default) and :data:`THOMPSON_HARD`, with which the step is WRF's
+own.  ``mp_physics=8`` (no aerosols) never comes here and keeps WRF's switches.
 
 Rules the forms follow
 ----------------------
-* Only process RATES and the weight of a process are smoothed.  Each rate is one
-  number that leaves one budget and enters another, and it is limited by what is
-  available after the smoothing, as in WRF: mass, enthalpy and the number exchanged
-  between droplets, aerosols and crystals close exactly as in the hard form.
-* A table is interpolated in the logarithm of its entries, linearly in the
-  logarithms of its coordinates.  Where few drops freeze the entries are powers of
-  content, number and ``E = exp(x) - 1``, so there the interpolation is exact and its
-  slope has no steps.
+* Only process RATES and the weight of a process are smoothed.  Each rate is one number
+  that leaves one budget and enters another, and it is limited by what is available after
+  the smoothing: mass, enthalpy and the number exchanged between droplets, aerosols and
+  crystals close, and nothing becomes negative.
+* A table is interpolated in the logarithm of its entries, linearly in the logarithms of
+  its coordinates.  Where few drops freeze the entries are powers of content, number and
+  ``E = exp(x) - 1``, so there the interpolation is exact and its slope has no steps.
 * The freezing tables depend on temperature and dust only through
-  ``x = -T_C - 3 + log10(N_IN)`` (WRF's ``k - T_adjust``).  The nodes are WRF's own
-  entries at whole ``x`` = 1..48; between them the entries follow ``ln E(x)``.
-* WRF ROUNDS temperature and droplet number to the nearest entry: the entry sits in
-  the middle, no mean shift.  It TRUNCATES contents, intercepts, crystal numbers and
-  ``N_IN`` to the digit below, which makes them too small by a factor 1 to 2.  The
-  smooth form moves all of them by one constant, 0.128 in ``ln`` (12 % less): the
-  shift with which a decade of contents, spread evenly in its logarithm, keeps the MEAN
-  content that WRF reads.  Slopes are not touched.  It is also the shift that gives
-  WRF's totals.  Frozen in one step over all levels of the fixture sets ``points`` and
-  ``points_guess``, smooth / WRF: cloud water 1.00 and 1.01, droplets 1.02 and 1.06,
-  rain water 1.01 and 0.97, rain drops 1.01 and 1.00 (no shift: 1.08 to 1.17).
-  Truncated uniform bins (diameters) are shifted by half a bin.
-* Tests become C2 steps, minima, maxima and positive parts of the aerosol numbers C1.
-  All are exact outside their band and hard at width 0.
+  ``x = -T_C - 3 + log10(N_IN)`` (WRF's ``k - T_adjust``).  The nodes are WRF's own entries
+  at whole ``x`` = 1..48; between them the entries follow ``ln E(x)``.
+* WRF ROUNDS temperature and droplet number to the nearest entry: the entry sits in the
+  middle, no mean shift.  It TRUNCATES contents, intercepts, crystal numbers and ``N_IN``
+  to the digit below, which makes them too small by a factor 1 to 2.  The smooth form
+  moves all of them by one constant, 0.128 in ``ln`` (12 % less): the shift with which a
+  decade of contents, spread evenly in its logarithm, keeps the MEAN content that WRF
+  reads.  Slopes are not touched.  It also gives WRF's totals.  Frozen in one step, smooth
+  / WRF, over all levels of the fixture sets ``points`` and ``points_guess``: cloud water
+  1.00 and 1.01, droplets 1.02 and 1.06, rain water 1.01 and 0.97, rain drops 1.01 and 1.00
+  (no shift: 1.08 to 1.17).  By temperature, 200 000 random levels drawn like them: cloud
+  water and droplets 1.00 to 1.03 down to -25 C, up to 1.09 and 1.05 below -30 C; rain
+  water 0.88 to 0.90 above -15 C, 0.94 at -20 C, 0.98 to 1.00 colder; rain drops 0.92 to
+  1.03.
+* Truncated uniform bins (diameters) are shifted by half a bin.
+* Tests become C2 steps, minima, maxima and positive parts of the aerosol numbers C1.  All
+  are exact outside their band and hard at width 0.
+* Settling takes at most the cloud water of a level out of it.  WRF has no such limit where
+  w < 0.1 m/s: a 1 m level can lose several times its cloud water in 300 s.
+* Rain that collides with snow or cloud ice is ONE process with one extent
+  (``conserving_collisions``): what the rain loses is what snow and graupel gain.  WRF
+  limits and scales the three masses one by one and makes water, up to 2.8 kg/m^2 in one
+  60 s step of a deep column (7.7 % of its condensate).
+* Heavy rain of many small drops with graupel, where WRF reads past the end of its
+  rain-graupel tables (module docstring of :mod:`.thompson_wrf`): the last entry is kept.
 
-KNOWN DIFFERENCE to WRF at the default widths: per fixture column in
-``tests/atmosphere/microphysics/oracle_fixtures/thompson_wrf_aerosol_smooth_gaps.json``.
+KNOWN DIFFERENCE to WRF at the default widths
+---------------------------------------------
+Stored for every column of the oracle fixture in
+``tests/atmosphere/microphysics/oracle_fixtures/thompson_wrf_aerosol_smooth_gaps.json``
+(``scripts/validate/oracle/thompson/make_smooth_gaps.py``).  In plain numbers, against the
+compiled Fortran:
+
+* One step of 60 or 300 s, 35 columns together: ice number +0.8 %, cloud water +-0.1 %,
+  surface precipitation 0.0 %.  Largest in one column: ice number +14 % (Arctic cloud at
+  249 K with 1e8 dust per kg), cloud water +18 % (0.0111 for 0.0095 kg/m^2 in a thin
+  frontal cloud), precipitation -1.7 % (drizzle).
+* 60 steps of 20 s, 8 columns: ice number +0.2 % together, +2 % at most; cloud water +1 %,
+  +4 % at most; precipitation within 0.1 % in six columns, +8 % in a cold Arctic one
+  (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for 31.4 kg/m^2).
+  That last difference is the water WRF makes: with ``conserving_collisions=False`` the
+  column rains 31.4 kg/m^2.
+* A cloud at the edge of vanishing (99 to 100 % evaporated or frozen out within the step)
+  keeps 40 to 50 % less water than WRF: its last 5 % go smoothly.
+
+What WRF's own scheme gives a seeding study
+-------------------------------------------
+These are properties of the original, not of the smoothing, and are not widened here:
+
+* Dust counts as at least 0.5 particles per cm^3 (at standard density; 3.9e5 per kg).  Below
+  that more dust does nothing.  WRF's default profile lies above it (5e5 per kg aloft).
+* New crystals form on dust at water supersaturation below 253.15 K or at 25 % ice
+  supersaturation.  In a warmer cloud dust acts only through the freezing tables, and a
+  frozen amount below 1e-12 kg/m^3 is dropped.  At -15 to -19 C a change of the dust from
+  1e4 to 1e8 per kg changes the ice number of one 60 s step by about 1e-6 of it.
 
 Switches on the paths of nwfa, nifa, nc and w (module_mp_thompson.F, v4.8.0)
 ----------------------------------------------------------------------------
 Smooth here (line, variable, size of WRF's jump):
 
 ==========  =======================================  ===============================
-2588        idx_IN, digit of the ice nuclei           freezing +5 % to +35 %
+2588        idx_IN, digit of the ice nuclei           freezing x 1.05 to x 1.35
 2256        idx_tc, whole degree                      freezing x 2.7
-2271, 2278  idx_c (digit), idx_n (7 % bins)           freezing x 1.2 to x 4; 7 %
-2319, 2332  idx_r, idx_r1 (digits)                    rain freezing x 1.1 to x 4
+2271, 2278  idx_c (digit), idx_n (7 % bins)           frozen cloud x 1.2 to x 4; 7 %
+2319, 2332  idx_r, idx_r1 (digits)                    frozen rain x 1.2 to x 3.4;
+                                                      x 1.1 to x 1.7
 2595, 2607  rain, cloud > 1e-6 kg/m3                  freezing on or off
+2290, 2304  idx_i, idx_i1 (digits)                    cloud ice turned into snow
 2620        ice supersaturation 25 % / water          all dust nuclei of the step
-            saturation and T < -20 C                  (0.1 to 100 per litre)
+            saturation and T < -20 C                  (0.6 to 500 per litre)
 2635        Koop: T < 238 K, 40 %, < 999 per litre    up to 1000 per litre
-2171, 3002  nu_c = NINT(1e9/nc) + 2 (also 1832,       mean size 0.6 % to 5 %,
-            3658 and the final update)                autoconversion up to 20 %
-2201, 2407  INT(mvd_c), size bins of t_Efrw, t_Efsw   collection up to +0.2
+2171, 3002  nu_c = NINT(1e9/nc) + 2 (also 1832,       droplet size 0.6 % to 7 %, rain
+            3658 and the final update)                formation 6 % to all of it
+2201, 2407  INT(mvd_c), size bins of t_Efrw, t_Efsw   efficiency, up to 0.95 of 1
 3414        clap > eps: droplet activation            all CCN active at w
-3445, 3459  idx_d, idx_c, idx_n of tnc_wev            evaporated number, digits
+3423        ssatw < -1e-6: droplets are lost          the smallest droplets
+3445, 3459  idx_d, idx_c, idx_n of tnc_wev            up to 12 % of the droplets
 3411        complete evaporation of the cloud         1 % of mass, all droplets
 3657        w < 0.1 m/s: droplets settle              the settling flux
-5222        k: nearest 10 K of the CCN table          active fraction, to 0.3
+5222        k: nearest 10 K of the CCN table          active fraction, up to 0.1
 5197, 5210  number and updraught at the table's end   8 % and 3 % of one cell
 ==========  =======================================  ===============================
 
-Kinks smoothed here (no jump): the bounds of nwfa and nifa (1805, 1806, 3211, 3979,
-3981), dust below 0.5 per cm3 (5505), the crystal cap of Koop (5541), nu_c <= 15,
+Kinks smoothed here (no jump): the bounds of nwfa and nifa (1805, 1806, 3211, 3979, 3981),
+dust below 0.5 per cm3 (5505), the crystal cap of Koop (5541), nu_c <= 15,
 ``max(xnc - xni, 0)`` (2628) and ``max(xnc - nc, 0)`` (3420).
 
 Left hard on these paths, because they move at most a trace or only bend a slope: the
-trace floors R1, R2, nc >= 2 and nc <= Nt_c_max; the limits of a rate by the
-available water, vapour or number; the mean droplet size kept in 1 to 100 um (1835,
-3005); the kinks of the CCN table at its nodes; the start of inertial impaction in
-Eff_aero (4998); which collectors sweep aerosols (2197, 2443, 2460: rates below 1e-3
-of the number per step).
+trace floors R1, R2, nc >= 2 and nc <= Nt_c_max; the limits of a rate by the available
+water, vapour or number; the mean droplet size kept in 1 to 100 um (1835, 3005); the kinks
+of the CCN table at its nodes, where the slope changes by up to a factor 2 (w = 0.01,
+0.0316, 0.1, ... m/s); the start of inertial impaction in Eff_aero (4998); which collectors
+sweep aerosols (2197, 2443, 2460: rates below 1e-3 of the number per step).
 
 Left hard because the scheme without aerosols has them too: T < T_0 (2554), T < HGFR
-(2601, 2613, 3957), T > T_0 (3948), the collection tables of rain with snow and
-graupel (idx_s, idx_g, idx_t, idx_r, idx_r1; 2257-2376), cloud ice to snow (idx_i,
-idx_i1; 2290, 2304), xDs > D0s (2404), riming efficiency (2423), autoconversion above
-1e-5 kg/m3 (2180), Hallett-Mossop (2739), rimed snow to graupel (2758), the rain
-evaporation short cut (3537), the number of sedimentation sub-steps and the top
-sedimenting level (3637-3776), precipitation counted above 1e-9 kg/m3 (3817-3936).
+(2601, 2613, 3957), T > T_0 (3948), the collection tables of rain with snow and graupel
+(idx_s, idx_g, idx_t, idx_r, idx_r1; 2257-2376), when all or no cloud ice turns to snow
+(2676), xDs > D0s (2404), riming efficiency (2423), autoconversion above 1e-5 kg/m3 (2180),
+Hallett-Mossop (2739), rimed snow to graupel (2758), the rain evaporation short cut (3537),
+the number of sedimentation sub-steps and the top sedimenting level (3637-3776),
+precipitation counted above 1e-9 kg/m3 (3817-3936).  In deep convection these make the
+derivative with respect to nwfa a local one: it need not describe a change of 20 %.
 """
 from __future__ import annotations
 
