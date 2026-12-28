@@ -79,10 +79,9 @@ def _air(cam, tag):
 
 def test_sea_fluxes_equal_the_originals(cam):
     ours = _fluxes(cam, _air(cam, "held"))
-    for k in ("lhflx", "evap", "taux", "tauy"):
-        np.testing.assert_allclose(ours[k], cam[k], rtol=5e-4, atol=1e-3 * float(jnp.abs(cam[k]).max()),
+    for k in ours:
+        np.testing.assert_allclose(ours[k], cam[k], rtol=5e-4, atol=1e-4 * float(jnp.abs(cam[k]).max()),
                                    err_msg=k)
-    np.testing.assert_allclose(ours["shflx"], cam["shflx"], rtol=0, atol=0.06)
     # the air entering the turbulence itself gives other fluxes
     now = _fluxes(cam, _air(cam, "now"))
     stress = lambda f: float(jnp.mean(jnp.hypot(f["taux"], f["tauy"])))  # noqa: E731
@@ -134,45 +133,55 @@ def test_surface_humidities_are_cesms():
                                11637800.0 * np.exp(-5897.8 / 250.0) / 1.4, rtol=1e-14)
 
 
-@pytest.mark.parametrize("held_radiation", [False, True])
-def test_the_surface_gets_the_air_between_radiation_and_the_drags(native, monkeypatch, held_radiation):  # noqa: F811
+def _tendency(st, du=0.0, heat=0.0):
+    return HydrostaticTendencies(
+        du_dt=st.u.replace(data=jnp.zeros_like(st.u.data) + du),
+        dT_dt=st.T.replace(data=jnp.zeros_like(st.T.data) + heat),
+        dp_s_dt=st.p_s.replace(data=jnp.zeros_like(st.p_s.data)),
+        dphis_dt=st.phis.replace(data=jnp.zeros_like(st.phis.data)))
+
+
+def _step(native, monkeypatch, turbulence, drag, dt, need_rad=True):  # noqa: F811
+    """The sequential step with stand-ins for turbulence (twice), radiation (0.002 K/s) and
+    gravity waves; the form drag is the real one.  Returns it with a state and a memory."""
     import legoesm.atmosphere.physics.combined as combined
     from legoesm.atmosphere.physics.gravity_wave_drag import GravityWaveDragConfig
     from legoesm.atmosphere.physics.radiation import RadiationConfig
-    from legoesm.atmosphere.physics.tofd import make_tofd_physics
     mesh, sig, s = native
     s = s._replace(tracers={"q_v": s.T.replace(data=jnp.full(s.T.data.shape, 3.0e-3))})
-    dt, seen, read = 120.0, {}, []
-
-    def tendency(st, du=0.0, heat=0.0):
-        return HydrostaticTendencies(
-            du_dt=st.u.replace(data=jnp.zeros_like(st.u.data) + du),
-            dT_dt=st.T.replace(data=jnp.zeros_like(st.T.data) + heat),
-            dp_s_dt=st.p_s.replace(data=jnp.zeros_like(st.p_s.data)),
-            dphis_dt=st.phis.replace(data=jnp.zeros_like(st.phis.data)))
-
-    def turbulence(st, grid, sc, phys_state=None):
-        read.append(np.asarray(phys_state.surface_air))
-        return tendency(st, du=-0.001), None
-
-    def drag(st, grid, sc, phys_state=None):
-        seen["drag"] = st
-        return tendency(st), None
-
     monkeypatch.setattr(combined, "make_turbulence_physics", lambda *a, **k: turbulence)
     monkeypatch.setattr(combined, "make_radiation_physics",
-                        lambda *a, **k: lambda st, grid, sc: tendency(st, heat=0.002))
+                        lambda *a, **k: lambda st, grid, sc: _tendency(st, heat=0.002))
     monkeypatch.setattr(combined, "make_gwd_physics", lambda *a, **k: drag)
     cfg = bare_config()._replace(
         tofd_beljaars=True, radiation=RadiationConfig(scheme="gray"),
         gravity_wave_drag=GravityWaveDragConfig(scheme="rayleigh"), turbulence=_turbulence(),
         module_checkpoint=False)             # the spies read concrete inputs
     n, nlev = s.T.data.shape
-    before = jnp.arange(5.0 * n).reshape(n, 5)
     ps = init_physics_state(n, nlev, cfg)._replace(
-        rad_heating=jnp.full((n, nlev), 0.002), surface_air=before)
-    got, out = make_physics(cfg, model_type="mpas", dt=dt, need_rad=not held_radiation,
-                            cld_macmic_num_steps=2, surface_bulk_coeffs=None)(s, mesh, sig, phys_state=ps)
+        rad_heating=jnp.full((n, nlev), 0.002), surface_air=jnp.arange(5.0 * n).reshape(n, 5))
+    fn = make_physics(cfg, model_type="mpas", dt=dt, need_rad=need_rad, cld_macmic_num_steps=2,
+                      surface_bulk_coeffs=None)
+    return (lambda state, memory: fn(state, mesh, sig, phys_state=memory)), s, ps
+
+
+@pytest.mark.parametrize("held_radiation", [False, True])
+def test_the_surface_gets_the_air_between_radiation_and_the_drags(native, monkeypatch, held_radiation):  # noqa: F811
+    from legoesm.atmosphere.physics.tofd import make_tofd_physics
+    mesh, sig, _ = native
+    dt, seen, read = 120.0, {}, []
+
+    def turbulence(st, grid, sc, phys_state=None):
+        read.append(np.asarray(phys_state.surface_air))
+        return _tendency(st, du=-0.001), None
+
+    def drag(st, grid, sc, phys_state=None):
+        seen["drag"] = st
+        return _tendency(st), None
+
+    step, s, ps = _step(native, monkeypatch, turbulence, drag, dt, need_rad=not held_radiation)
+    n, before = s.T.data.shape[0], ps.surface_air
+    got, out = step(s, ps)
     assert len(read) == 2                    # both sub-steps read the step before
     for a in read:
         np.testing.assert_array_equal(a, before)
@@ -184,6 +193,31 @@ def test_the_surface_gets_the_air_between_radiation_and_the_drags(native, monkey
     form_drag = make_tofd_physics(dt)(warmed, mesh, sig)
     np.testing.assert_allclose(got.du_dt.data, -0.001 + form_drag.du_dt.data, rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(seen["drag"].u.data, advance(warmed, form_drag, dt).u.data, rtol=1e-12)
+
+
+def test_the_next_step_keeps_its_derivative_through_the_store(native, monkeypatch):  # noqa: F811
+    """Two steps, the second from an unchanged state: what it does depends on the first one's
+    state through the stored air alone.  A detached or misplaced store fails."""
+    def law(st, grid, sc, phys_state=None):
+        a = phys_state.surface_air
+        return _tendency(st, heat=1.0e-6 * (a[:, 0] ** 2 + a[:, 1] + a[:, 2] ** 2 + 1.0e4 * a[:, 3]
+                                            + 1.0e-3 * a[:, 4])[:, None]), None
+    step, s, ps = _step(native, monkeypatch, law, lambda st, grid, sc, phys_state=None: (_tendency(st), None), 120.0)
+    rng = np.random.default_rng(1)
+    w = jnp.asarray(rng.normal(size=s.T.data.shape))
+    way = {k: scale * jnp.asarray(rng.normal(size=x.shape)) for k, scale, x in (
+        ("u", 1.0, s.u.data), ("T", 1.0, s.T.data), ("q_v", 1.0e-4, s.T.data), ("p_s", 100.0, s.p_s.data))}
+
+    def after(h, k):
+        d = {j: h * v if j == k else 0.0 * v for j, v in way.items()}
+        first = s._replace(u=s.u.replace(data=s.u.data + d["u"]), T=s.T.replace(data=s.T.data + d["T"]),
+                           p_s=s.p_s.replace(data=s.p_s.data + d["p_s"]),
+                           tracers={"q_v": s.T.replace(data=s.tracers["q_v"].data + d["q_v"])})
+        return jnp.sum(w * step(s, step(first, ps)[1])[0].dT_dt.data)
+    for k in way:
+        g = jax.grad(after)(0.0, k)
+        assert abs(g) > 1.0e-9, k
+        np.testing.assert_allclose(g, (after(1.0e-3, k) - after(-1.0e-3, k)) / 2.0e-3, rtol=1e-6, err_msg=k)
 
 
 def test_lanes_that_cannot_hold_the_air_refuse_it(cam):
