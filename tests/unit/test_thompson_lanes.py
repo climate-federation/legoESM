@@ -62,8 +62,10 @@ def test_thompson_runs_and_reads_the_vertical_velocity(lane, coord, tmp_path, mo
 
 
 @pytest.mark.parametrize("coord", ["hybrid", "sigma"])
-@pytest.mark.parametrize("lane", ["mpas", "latlon", "gaussian"])
-def test_pressure_velocity_is_the_material_derivative(lane, coord, tmp_path):
+@pytest.mark.parametrize("lane, form", [
+    ("mpas", "auto"), ("latlon", "auto"), ("latlon", "sb81_theta"), ("latlon", "legacy"), ("gaussian", "auto"),
+    ("cube", "auto")])
+def test_pressure_velocity_is_the_material_derivative(lane, form, coord, tmp_path):
     """A solid-body rotation carries a surface-pressure wave along: a parcel keeps its
     pressure, so omega = 0.  Without v . grad p it is -v . grad p, up to 0.06 Pa/s here."""
     from legoesm import constants
@@ -71,7 +73,10 @@ def test_pressure_velocity_is_the_material_derivative(lane, coord, tmp_path):
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import spectral_host_omega, spectral_pe_to_grid
     from legoesm.grids.gaussian import sh_analysis_3d
     grid_kw, dycore = LANES[lane]
-    grid_kw = {**grid_kw, "resolution": {"mpas": 4, "latlon": 32, "gaussian": 21}[lane]}
+    grid_kw = {**grid_kw, "resolution": {"mpas": 4, "latlon": 32, "gaussian": 21, "cube": 16}[lane]}
+    dycore = {**dycore, "vertical_form": form}
+    if lane == "cube" and coord == "sigma":
+        pytest.skip("the cube's column lane has FV3's hybrid levels")
     if coord == "sigma" and lane == "mpas":
         dycore = {**dycore, "vertical_form": "sb81_theta"}
     driver = ModelDriver(ExperimentConfig(
@@ -102,6 +107,20 @@ def test_pressure_velocity_is_the_material_derivative(lane, coord, tmp_path):
         hs = hs._replace(p_s=hs.p_s.replace(data=p_s), v=hs.v.replace(data=jnp.zeros(shape)),
                          u=hs.u.replace(data=jnp.broadcast_to(U * jnp.cos(g.lat2d)[..., None], shape)))
         omega = cell.host_pressure_velocity(LL.hydrostatic_to_cgrid(hs, g), 300.0)
+    elif lane == "cube":
+        # FV3's omga is the pressure tendency of its Lagrangian surfaces, here -v . grad p
+        model = driver.model
+        mesh, b = model.mesh, model.sigma_coord.B_full
+        lat, lon = mesh.latCell, mesh.lonCell
+        cols = model._view3(state.native)[0]
+        shape = cols.u.data.shape
+        cols = cols._replace(
+            p_s=cols.p_s.replace(data=wave(lat, lon)), v=cols.v.replace(data=jnp.zeros(shape)),
+            u=cols.u.replace(data=jnp.broadcast_to(U * jnp.cos(lat)[:, None], shape)))
+        rate = U * 0.05 * 1.0e5 * 2.0 / mesh.radius * jnp.cos(lat) ** 2 * jnp.sin(2.0 * lon)
+        n = model.ng
+        omga = jnp.pad((b * rate[:, None]).reshape(6, model.n, model.n, -1), ((0, 0), (n, n), (n, n), (0, 0)))
+        omega = model._option_pressure_velocity({"omga": omga}, cols)
     else:
         p_s = wave(g.lat2d, g.lon2d)
         vor = jnp.broadcast_to(2.0 * U / g.radius * jnp.sin(g.lat2d)[..., None], (*p_s.shape, 10))

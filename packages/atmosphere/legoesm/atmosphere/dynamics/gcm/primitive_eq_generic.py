@@ -83,7 +83,6 @@ from legoesm.grids.vertical import (
     pressure_from_hybrid,
     pressure_from_sigma,
     sb81_full_level_ln_p,
-    sb81_omega_over_p_dyn,
     sigma_as_hybrid,
     vertical_advection,
     vertical_advection_hybrid,
@@ -815,15 +814,12 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
     result = du, dv, dT, dps, tt
     if not include_host_omega:
         return result
+    # Dp/Dt at the full-level pressure A p0 + B p_s, one form for every vertical_form:
+    # the continuity part, then v . grad p = B v . grad p_s
     if ctx["hybrid"]:
-        if vertical_form == "sb81_theta" and config.sb81_omega_conversion:
-            omega = ctx["p_full"] * sb81_omega_over_p_dyn(
-                ctx["cumsum_dp"], sigma_coord, state.p_s, dp_s_dt=ctx["dps_raw"])
-        else:
-            omega = compute_omega_hybrid(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
+        omega = compute_omega_hybrid(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
     else:
         omega = compute_pressure_velocity(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
-    # Dp/Dt = the continuity part above + v . grad p
     b = sigma_coord.B_full if ctx["hybrid"] else sigma_coord.sigma_full
     return (*result, omega + b * ctx["v_grad_ps"])
 

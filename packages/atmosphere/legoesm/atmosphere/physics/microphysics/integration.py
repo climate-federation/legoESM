@@ -741,6 +741,11 @@ def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
     return diagnose_grid_w_from_omega(omega, T_col, p_full_col, q_v_col)
 
 
+#: The advected tracer holding IFS CLOUDSC's prognostic cloud fraction
+#: (registry: physics_pipeline.moisture_registry_for).
+CLOUDSC_CF_TRACER = "cloud_fraction_ifs"
+
+
 def _cloudsc_lane_kwargs(state, grid, ncol, forcing, get_tracer):
     """CLOUDSC's lane inputs (votes VC2-VC21): the advected cloud fraction,
     the lane's land fraction (the one CUMASTRN reads) and this step's
