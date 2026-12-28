@@ -79,12 +79,16 @@ def test_droplet_numbers_are_transported_per_mass(tmp_path, monkeypatch, float64
 
     numbers, rate, dt = ("N_c", "N_r", "N_i"), 1.0e-3, 75
     scheme = morrison.morrison_microphysics
+    per_kg = {}   # the count profile the watched dynamics hands back
 
-    def losing_numbers(T, q_v, hydro, *args, **kwargs):
+    def losing_numbers(T, q_v, hydro, p_full, p_half, rho, *args, **kwargs):
         # Only the number budget is under test: every count decays at `rate`.
+        # Quadratic, so a number handed over in the wrong unit decays at another one.
         assert isinstance(hydro, HydrometeorState)
-        return scheme(T, q_v, hydro, *args, **kwargs)._replace(
-            **{f"d{n}_dt": -rate * getattr(hydro, n) for n in numbers})
+        due = {"N_c": per_kg["profile"] * rho, "N_r": per_kg["profile"] * rho,
+               "N_i": per_kg["profile"]}
+        return scheme(T, q_v, hydro, p_full, p_half, rho, *args, **kwargs)._replace(
+            **{f"d{n}_dt": -rate * getattr(hydro, n) ** 2 / due[n] for n in numbers})
 
     monkeypatch.setattr(morrison, "morrison_microphysics", losing_numbers)
     build = component_factory.create_atmosphere_dycore
@@ -92,7 +96,8 @@ def test_droplet_numbers_are_transported_per_mass(tmp_path, monkeypatch, float64
     def watched(config, grid, sigma):
         model = build(config, grid, sigma)
         shape = (*grid.grid_area.shape, sigma.sigma_full.size)
-        profile = jnp.broadcast_to(1.0e8 * (1.0 + sigma.sigma_full), shape)
+        per_kg["profile"] = 1.0e8 * (1.0 + sigma.sigma_full)
+        profile = jnp.broadcast_to(per_kg["profile"], shape)
 
         def counts(state):
             """Area-integrated column count of each number tracer."""
