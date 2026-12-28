@@ -48,6 +48,26 @@ def test_round_trip_bit_identical(tmp_path):
     assert meta["metadata"] == {"tag": "hello"}
 
 
+def test_a_job_killed_while_writing_leaves_the_last_restart(tmp_path, monkeypatch):
+    def write(seed):
+        return save_land_restart(tmp_path / "r.npz", _fake_state(seed=seed), land_mode="multilayer", t_end_s=float(seed), n_steps_completed=seed)
+
+    def killed(file, **arrays):
+        with open(file, "wb") as f:
+            f.write(b"half a file")
+        raise KeyboardInterrupt
+
+    write(1)
+    monkeypatch.setattr(np, "savez_compressed", killed)
+    with pytest.raises(KeyboardInterrupt):
+        write(2)
+    monkeypatch.undo()
+    load = lambda: load_land_restart(tmp_path / "r.npz", expected_land_mode="multilayer", expected_ncol=_NCOL, expected_n_layers=_NLAY)[1]["t_end_s"]
+    assert load() == 1.0
+    write(3)
+    assert load() == 3.0 and [p.name for p in tmp_path.iterdir()] == ["r.npz"]
+
+
 def test_load_without_tgc(tmp_path):
     st = _fake_state(seed=2, with_tgc=False)
     save_land_restart(tmp_path / "r.npz", st, land_mode="multilayer",

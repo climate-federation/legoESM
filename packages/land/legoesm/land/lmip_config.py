@@ -39,6 +39,8 @@ An experiment is fully described by a YAML file with this schema::
       suffix: <optional after-year suffix>
       year_start: int
       year_end: int                    # >= year_start; == year_start for single-year
+      recycled_weather: [int, int]     # optional: the weather of these years (first, last) over and over,
+      recycled_until: <int or null>    #   in step with the calendar, up to this model year (null -> the whole run)
       k_neighbors: int                 # forcing regrid IDW neighbours (default 4)
       co2_file: <path or "">           # annual "year ppmv" text (TRENDY global_co2_ann); "" -> fixed CO2
       co2_fixed_ppm: <float or null>   # one CO2 for every year (spin-up); exclusive with co2_file
@@ -429,6 +431,11 @@ def validate_config(data: dict) -> LMIPConfig:
                              "(one CO2 source per run)")
         if not float(forcing["co2_fixed_ppm"]) > 0.0:
             raise ValueError(f"forcing.co2_fixed_ppm={forcing['co2_fixed_ppm']} must be > 0")
+    again = forcing.setdefault("recycled_weather", None)
+    if again is not None and not (isinstance(again, list) and [type(y) for y in again] == [int, int] and again[0] <= again[1]):
+        raise ValueError(f"forcing.recycled_weather must be [first year, last year] (got {again!r})")
+    if forcing.setdefault("recycled_until", None) is not None and again is None:
+        raise ValueError("forcing.recycled_until needs forcing.recycled_weather")
     if (forcing["source"] == "crujra_v4_trendy") != bool(forcing["cache_dir"]):
         raise ValueError("forcing.cache_dir is required for, and only for, "
                          "source='crujra_v4_trendy'")
