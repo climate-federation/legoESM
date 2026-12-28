@@ -253,9 +253,10 @@ def test_f38_handback_is_segment_mean_and_closes_the_integral():
     shape, n_sub = (3, 4), 6
     stub = _hook_stub(shape, n_sub)
     CoupledESMDriver._override_sfc_fluxes(stub)
-    assert stub._atm.get_sfc_flux_override(0.0) == (None,) * 5
+    assert stub._atm.get_sfc_flux_override(0.0) == (None,) * 6
     CoupledESMDriver._segment_hook(stub, None, 1.0, n_sub * 3600.0)
-    sh, lh, ev, tx, ty = stub._atm.get_sfc_flux_override(1.0)
+    sh, lh, ev, tx, ty, wh = stub._atm.get_sfc_flux_override(1.0)
+    assert np.all(np.asarray(wh) == 0.0)      # no 3-D ocean stepped: no water heat
     sent = {n: sum(float(getattr(_response(shape, k), n)[0, 0]) * 3600.0
                    for k in range(n_sub))
             for n in ("shflx", "lhflx", "surface_mass_flux", "tau_x", "tau_y")}

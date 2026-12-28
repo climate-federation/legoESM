@@ -212,6 +212,12 @@ def test_soil_targets_loader_masks_sigma_and_coordinates(tmp_path):
     assert not got['wosis'][2][0,1] and not got['wosis'][2][0,2]
     close(got['wosis'][0][1,0],20.)
     close(got['hwsd'][1][1,0],5.)
+    assert 'hwsd_mineral' not in got
+    fields.update(hwsd_mineral_stock=a/2,hwsd_mineral_sigma=sigma,hwsd_mineral_frac=fraction[::-1])
+    np.savez(path,**fields)
+    mineral=op.load_soil_targets(path)['hwsd_mineral']
+    close(mineral[0][1,0],5.)
+    assert not mineral[2][89,0] and mineral[2][0,0] and not mineral[2][0,1]
     fields['lon']=np.arange(1,361,2)
     np.savez(path,**fields)
     with pytest.raises(ValueError,match='coordinates'):
@@ -296,7 +302,7 @@ def test_driver_month_loader_weights_biomass_and_grace_sigma(tmp_path):
                                      model_land_fraction=np.ones(4),
                                      groundwater_ok=jnp.array([True,False,True,True]),
                                      glacier_columns=np.zeros(4,bool))
-    close(streams['biomass'].value,[3.,7.,11.,15.])
+    close(streams['biomass'].value,[1.5,3.5,5.5,7.5])          # half of the dry matter is carbon
     close(streams['gpp_fluxnet'].weight,[3.,3.,3.,3.])
     close(np.asarray(sigma)[[0,2,3]],[4.,4.,4.])  # no sqrt(N)
     assert not streams['GRACE'].valid[1] and np.isnan(sigma[1])
@@ -313,7 +319,7 @@ def test_driver_month_loader_weights_biomass_and_grace_sigma(tmp_path):
 
 
 def test_driver_targets_are_on_the_land_area_basis(tmp_path):
-    """Land LAI 4, biomass 10, SIF 3, ET 2; ET is contaminated where water is open."""
+    """Land LAI 4, biomass 10 (5 of it carbon), SIF 3, ET 2; ET is contaminated where water is open."""
     import xarray as xr
     land = np.array([1.0, 0.96, 0.6, 0.4])
     cell = lambda v: (('time', 'lat', 'lon'), np.tile(np.asarray(v, float), (1, 2, 1)))
@@ -331,7 +337,7 @@ def test_driver_targets_are_on_the_land_area_basis(tmp_path):
                                   model_land_fraction=np.tile(land, 2),
                                   groundwater_ok=np.ones(8, bool), glacier_columns=np.zeros(8, bool))
     close(np.asarray(got['LAI'].value)[:3], [4., 4., 4.])
-    close(np.asarray(got['biomass'].value)[:3], [10., 10., 10.])
+    close(np.asarray(got['biomass'].value)[:3], [5., 5., 5.])
     assert not got['LAI'].valid[3] and not got['biomass'].valid[3]
     close(got['LCSPP'].value, np.full(8, 3.))
     close(np.asarray(got['ET'].value)[:2], [2., 2.])
@@ -368,7 +374,7 @@ def test_driver_month_requires_observed_model_land(tmp_path):
         assert np.isnan(np.asarray(target.value)[[0, 2]]).all(), name
         assert np.array_equal(np.asarray(target.weight)[[0, 2]], [0., 0.]), name
         # Existing aggregation is the bit-for-bit baseline on retained support.
-        data = x.ravel() * (2 if name == 'biomass' else 1)
+        data = x.ravel()                           # biomass: half of twice x
         if name in ('LAI', 'biomass'):
             data = op.per_land_area(data, land)
         baseline = op.aggregate_observations(data, w, land, min_coverage=.5)

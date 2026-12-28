@@ -222,6 +222,30 @@ def _get(lp, name: str, fallback):
     return fallback if got is None else got
 
 
+def scale_leaf_traits(land_params, config):
+    """``land_params`` with leaf capacity and stomatal slope times the factors of ``config.carbon``.
+
+    Capacity is Vcmax25, from which the canopy derives electron transport and leaf respiration; C3
+    and C4 leaves share a factor.  A plant type of a column that leaves a trait unset has the
+    column's.  The default, a plain 1.0 for both, returns ``land_params`` itself.
+    """
+    capacity, slope = config.carbon.leaf_capacity_scale, config.carbon.stomatal_slope_scale
+    if all(isinstance(v, (int, float)) and v == 1 for v in (capacity, slope)):
+        return land_params
+    factors = dict(Vcmax25_C3_leaf=capacity, Vcmax25_C4_leaf=capacity, m_C3=slope, m_C4=slope)
+    if (not isinstance(config.surface_scheme, TwoLeafCanopyConfig)
+            or any(getattr(land_params, name, None) is None for name in factors)):
+        raise ValueError("leaf_capacity_scale and stomatal_slope_scale act on the two-leaf canopy "
+                         "with land_params that hold leaf capacity and slope")
+    out = land_params._replace(**{name: getattr(land_params, name) * f for name, f in factors.items()})
+    tiles = getattr(land_params, "tiles", None)
+    if tiles is not None:                                       # the types are the last axis
+        own = {name: getattr(tiles.params, name) * (f if jnp.ndim(f) == 0 else f[..., None])
+               for name, f in factors.items() if getattr(tiles.params, name) is not None}
+        out = out._replace(tiles=tiles._replace(params=tiles.params._replace(**own)))
+    return out
+
+
 def photoperiod_factor(lat, doy):
     """``(day length / longest day of the year)^2`` in [0.01, 1]: how leaf capacity
     follows the season in CLM (CLM4.5 technical note eqs. 8.24-8.25).
