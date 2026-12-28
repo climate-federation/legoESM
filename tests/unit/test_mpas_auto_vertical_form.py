@@ -43,7 +43,7 @@ def test_mpas_driver_model_resolves_form_and_executes():
             assert bool(jnp.all(jnp.isfinite(out.T.data)))
 
 
-def test_pressure_work_probe_matches_analytic_and_detects_missing_compensation():
+def test_pressure_work_probe_closes_and_detects_missing_compensation():
     """Directly exercises the production probe on a small synthetic terrain state."""
     from scripts.validate.mpas_pressure_filter_budget import pressure_filter_budget
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
@@ -63,13 +63,13 @@ def test_pressure_work_probe_matches_analytic_and_detects_missing_compensation()
     rows = pressure_filter_budget(state, mesh, coord, cfg)
     assert rows[0]['energy_W_m2'] == rows[0]['water_kg_m2_s'] == 0
     for row in rows[1:]:
-        np.testing.assert_allclose(row['energy_W_m2'], row['analytic_W_m2'],
-                                   rtol=1e-12, atol=1e-15)
-        assert abs(row['energy_W_m2']) > 1e-12
+        assert abs(row['energy_W_m2']) <= 1e-12 * row['gross_energy_W_m2']
+        # Planted violation: air that leaves its energy behind fails this gate.
+        assert abs(row['uncarried_W_m2']) > 1e-6 * row['gross_energy_W_m2']
         assert abs(row['water_kg_m2_s']) <= 1e-12 * row['gross_water_kg_m2_s']
         # Planted violation: dropping the tracer compensation fails this same gate.
         assert abs(row['uncompensated_water_kg_m2_s']) > 1e-12 * row['gross_water_kg_m2_s']
-    np.testing.assert_allclose(rows[1]['energy_W_m2'], .5 * rows[2]['energy_W_m2'],
+    np.testing.assert_allclose(rows[1]['uncarried_W_m2'], .5 * rows[2]['uncarried_W_m2'],
                                rtol=1e-12, atol=1e-15)
 
 

@@ -1,5 +1,10 @@
 # MPAS auto → AS83 (#2977)
 
+> **2026-12-27:** the surface-pressure filter's air now carries its enthalpy, kinetic
+> and potential energy along, so the filter's work measured below (0.174 W m-2 on the
+> day-5 state) is zero by construction, and the wind damping heats the cells it acts
+> in.  The numbers below describe the code before that; the probe now checks for zero.
+
 Owner-approved 2026-12-18. Preregistered before measurement.
 
 ## Measurement contract

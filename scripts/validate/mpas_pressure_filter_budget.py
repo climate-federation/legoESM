@@ -1,6 +1,9 @@
 """Offline #2977 pressure-filter census; positive work adds dry total energy.
 
-Uses #2832's JVP/analytic energy-work check and per-species mass closure.
+The filter's air carries its enthalpy, kinetic and potential energy along, so its
+work must vanish (``energy_W_m2``); ``uncarried_W_m2`` is what moving the air alone
+would add (0.17 W/m^2 on the #2977 production state, before 2026-12-27).
+Uses #2832's JVP energy work and per-species mass closure.
 An existing production checkpoint supplies the state, not synthetic noise.
 No physics, new energy sink, or climate-drift inference is involved.
 """
@@ -59,9 +62,9 @@ def pressure_filter_budget(state, mesh, coord, cfg, scales=(0.0, 0.5, 1.0)):
         dT = tend.dT_dt.data - base.dT_dt.data
         ddp = dB * dps[:, None]
         work = jax.jvp(energy, (u, T, ps), (du, dT, dps))[1]
-        expected = jnp.sum(weights * (jnp.sum((constants.c_pd * T + ke) * ddp, axis=-1)
-                                      + state.phis.data * dps)) / constants.g
-        # The three parts of ``expected``: enthalpy, kinetic, terrain potential.
+        rate = jnp.sum((constants.c_pd * T + ke) * ddp, axis=-1) + state.phis.data * dps
+        uncarried = jnp.sum(weights * rate) / constants.g
+        # The three parts of ``uncarried``: enthalpy, kinetic, terrain potential.
         parts = [jnp.sum(weights * x) / constants.g for x in (
             jnp.sum(constants.c_pd * T * ddp, axis=-1), jnp.sum(ke * ddp, axis=-1),
             state.phis.data * dps)]
@@ -78,7 +81,8 @@ def pressure_filter_budget(state, mesh, coord, cfg, scales=(0.0, 0.5, 1.0)):
             water += jnp.sum(weights[:, None] * (dp * dq + q * ddp)) / constants.g
             gross_water += jnp.sum(weights[:, None] * jnp.abs(q * ddp)) / constants.g
             uncompensated += jnp.sum(weights[:, None] * q * ddp) / constants.g
-        values = dict(scale=scale, energy_W_m2=float(work), analytic_W_m2=float(expected),
+        values = dict(scale=scale, energy_W_m2=float(work), uncarried_W_m2=float(uncarried),
+                      gross_energy_W_m2=float(jnp.sum(weights * jnp.abs(rate)) / constants.g),
                       enthalpy_W_m2=float(parts[0]), kinetic_W_m2=float(parts[1]),
                       terrain_W_m2=float(parts[2]),
                       air_kg_m2_s=float(air), water_kg_m2_s=float(water),
@@ -137,8 +141,7 @@ def main():
     print('STATE', {name: (x.shape, str(x.dtype)) for name, x in arrays.items()}, flush=True)
     rows = pressure_filter_budget(state, mesh, coord, model.config)
     for row in rows:
-        np.testing.assert_allclose(row['energy_W_m2'], row['analytic_W_m2'],
-                                   rtol=1e-12, atol=1e-15)
+        assert abs(row['energy_W_m2']) <= 1e-12 * row['gross_energy_W_m2']
         if row['scale']:
             assert row['gross_air_kg_m2_s'] > 0
             assert abs(row['air_kg_m2_s']) <= 1e-12 * row['gross_air_kg_m2_s']
@@ -148,7 +151,7 @@ def main():
             assert abs(row['uncompensated_water_kg_m2_s']) > 1e-12 * row['gross_water_kg_m2_s']
         else:
             assert row['energy_W_m2'] == row['water_kg_m2_s'] == row['air_kg_m2_s'] == 0
-    np.testing.assert_allclose(rows[1]['energy_W_m2'], 0.5 * rows[2]['energy_W_m2'],
+    np.testing.assert_allclose(rows[1]['uncarried_W_m2'], 0.5 * rows[2]['uncarried_W_m2'],
                                rtol=1e-12, atol=1e-15)
     weights = jnp.asarray(mesh.areaCell) / jnp.sum(mesh.areaCell)
 
