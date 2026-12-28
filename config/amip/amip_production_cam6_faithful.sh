@@ -29,8 +29,9 @@
 #          restarts by scripts/data/build_cam6_plants_surfdata.py.  Leaf area of a cell
 #          against the original's in July: 0.24 off (rms) instead of 1.45.  The cover is
 #          that of 1979 in every year.  With --deposition: the original's soot and dust of
-#          each month of 1979, which darken the snow.
-#          sha256 686b980d747a05b47b512607acc20afdc791acd43bd93776848879ff9a95129a
+#          each month of 1979, which darken the snow; with --slope: its saturated part of
+#          the soil by month and its mean slope, for the water on the ground.
+#          sha256 6ad7cd89f02f599a211a69ff485f8575fd9267356833be17dc90ad6585954100
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
@@ -39,6 +40,6 @@ CAM6_SST=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sst_HadOIBl_bc_0.
 : "${SST:=${CAM6_SST}}"
 : "${SIC:=${CAM6_SST}}"
 : "${AMIP_SST_OFFSET:=273.15}"
-: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_deposition.nc}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_wet.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"

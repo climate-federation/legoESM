@@ -1459,7 +1459,9 @@ def test_wall_default_surface_is_frozen():
 # Without it the surface gives the digest before (496b0b32...).
 # And 1 ADDED, land_snow_albedo_scheme ("age", as before), refused on this lane when set.
 # Without it the surface gives the digest before (448ff75f...).
-_WALL_SURFACE_SHA256 = "f2362489b393ced6ae32d8d32d06f55fd9c66e2865e662d0f924083d465c9bb1"
+# And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
+# Without it the surface gives the digest before (f2362489...).
+_WALL_SURFACE_SHA256 = "1605e70442843100fb494347a492b6233c45cd8ae9823e1cee4613a29d1db028"
 
 
 def test_wall_leaf_types_are_scalar():

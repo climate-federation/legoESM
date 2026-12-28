@@ -278,6 +278,11 @@ land_snow_layers: clm5
 # sensible heat 10.1 -> 9.1, evaporation 9.4 -> 9.5 W/m2, 2 m temperature 0.28 -> 0.20 K
 # (with the original's own brightness: 9.5, 7.6, 9.0, 9.5, 0.21).
 land_snow_albedo_scheme: snicar
+# Water on the ground as CLM5's: a saturated part of the ground sheds rain and meltwater,
+# ice in the top 12 cm holds back what may enter the soil, the rest stands on a part of the
+# cell, runs off from a depth set by the slope (up to 75 mm) and freezes into the snow.
+# The surface file of the launcher brings the original's saturated area by month and its slope.
+land_surface_water_scheme: clm5
 land_snow_insulation: false            # the one-layer alternative; refused with layers
 # Plants and ground evaporation as CLM5's; use the three together, with the original's
 # plants (AMIP_SURFDATA in the launcher) and a start file whose soil water was spun up
