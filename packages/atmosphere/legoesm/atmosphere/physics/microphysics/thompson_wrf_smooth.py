@@ -299,11 +299,16 @@ def neither(a):
     return ~a if a.dtype == bool else 1.0 - a
 
 
-def weigh(weight, rate):
-    """``rate`` where the test holds, its share under a weight, exactly 0 elsewhere."""
+def weigh(weight, rate, other=None):
+    """``rate`` where the test holds, its share under a weight, exactly 0 elsewhere.
+
+    ``other`` is the rate of WRF's ``ELSE`` branch.  It carries its own weight and is 0
+    where the test holds.
+    """
     if weight.dtype == bool:
-        return jnp.where(weight, rate, 0.0)
-    return jnp.where(weight > 0.0, weight * rate, 0.0)
+        return jnp.where(weight, rate, 0.0 if other is None else other)
+    share_ = jnp.where(weight > 0.0, weight * rate, 0.0)
+    return share_ if other is None else share_ + other
 
 
 def pick(weight, a, b):
