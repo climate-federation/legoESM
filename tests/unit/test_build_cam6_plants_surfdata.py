@@ -78,7 +78,7 @@ def test_plants_come_from_the_restarts(files):
     np.testing.assert_array_equal(cover[:, 1, :], 2.0)
 
 
-def test_soot_and_dust_come_from_the_monthly_history(files):
+def test_soot_dust_and_wet_ground_come_from_the_monthly_history(files):
     argv, tmp = files
     history = []
     for m in range(12):
@@ -94,8 +94,28 @@ def test_soot_and_dust_come_from_the_monthly_history(files):
                 v = ds.createVariable(name, "f4", ("time", "lat", "lon"), fill_value=1e36)
                 v.units = "kg/m^2/s"
                 v[:] = np.ma.masked_array(scale * (m + 1) * np.array([[[9, 5, 5], [1, 5, 3]]]), [[[1, 0, 0], [0, 0, 0]]])
+            ds.createVariable("FSAT", "f4", ("time", "lat", "lon"), fill_value=1e36)[:] = np.ma.masked_array(
+                0.01 * (m + 1) * np.array([[[9, 1, 2], [3, 4, 9]]]), [[[1, 0, 0], [0, 0, 1]]])      # the last cell is ice
+    with nc.Dataset(tmp / "clm.nc", "w") as ds:
+        for d, k in (("lsmlat", 2), ("lsmlon", 3)):
+            ds.createDimension(d, k)
+        for name, x in (("LATIXY", np.tile(_LAT[:, None], 3)), ("LONGXY", np.tile(_LON, (2, 1))),
+                        ("SLOPE", np.array([[0.0, 1.0, 2.0], [3.0, 4.0, 99.0]]))):
+            ds.createVariable(name, "f8", ("lsmlat", "lsmlon"))[:] = x
+        ds["SLOPE"].units = "degrees"
     builder.main([*argv, "--deposition", *history])
+    assert "saturated_area" not in xr.load_dataset(tmp / "out.nc")
+    builder.main([*argv, "--deposition", *history, "--slope", str(tmp / "clm.nc")])
     out = xr.load_dataset(tmp / "out.nc")
+    # sea and ice take the nearest soil's: at 10-11 N a row (1 degree) is nearer than a column (1.25)
+    np.testing.assert_allclose(out["saturated_area"].values[4], 0.05 * np.array([[3, 1, 2], [3, 4, 2]]), rtol=1e-6)
+    np.testing.assert_allclose(out["topographic_slope"].values, [[3, 1, 2], [3, 4, 2]])
+    with pytest.raises(SystemExit, match="needs the monthly history"):
+        builder.main([*argv, "--slope", str(tmp / "clm.nc")])
+    with nc.Dataset(tmp / "clm.nc", "a") as ds:
+        ds["LONGXY"][:] += 1.0
+    with pytest.raises(ValueError, match="clm.nc: lon is not that of --base"):
+        builder.main([*argv, "--deposition", *history, "--slope", str(tmp / "clm.nc")])
     for name, scale in (("soot_deposition", 1e-13), ("dust_deposition", 1e-11)):
         want = scale * np.arange(1, 13)
         np.testing.assert_allclose(out[name].values[:, 1, 2], 3 * want, rtol=1e-6)

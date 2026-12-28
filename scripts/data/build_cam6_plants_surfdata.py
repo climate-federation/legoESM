@@ -17,11 +17,14 @@ irrigate (the original of 1979 does, with up to 30 W/m2 of evaporation over nort
 May and 1 W/m2 over all land).
 
 With ``--deposition`` the file also gets the soot and dust that fell on the land in each month
-(``BCDEP``, ``DSTDEP`` of the run's monthly land history), which darken the snow.
+(``BCDEP``, ``DSTDEP`` of the run's monthly land history), which darken the snow.  With
+``--slope`` as well: the share of the soil that is saturated in each month (``FSAT`` of the
+same files) and the mean slope of the ground (``SLOPE`` of the run's surface file), which
+decide what runs off and what stands on the ground.
 
     python build_cam6_plants_surfdata.py --base SURF.nc --param clm5_params.nc --out OUT.nc \\
         --restarts r.1979-01-01.nc r.1979-02-01.nc ... r.1980-02-01.nc \\
-        --deposition h0.1979-01.nc ... h0.1979-12.nc
+        --deposition h0.1979-01.nc ... h0.1979-12.nc --slope surfdata.nc
 """
 from __future__ import annotations
 
@@ -87,12 +90,19 @@ def replace_plants(base, restarts):
     return out
 
 
+def _nearest_known(surface, values, known):
+    """``values`` ``(..., lat, lon)``, where not ``known`` those of the nearest known cell."""
+    lat, lon = np.meshgrid(*(np.radians(surface[k].values) for k in ("lat", "lon")), indexing="ij")
+    at = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1)
+    out = values.copy()
+    out[..., ~known] = values[..., known][..., cKDTree(at[known]).query(at[~known])[1]]
+    return out
+
+
 def with_deposition(surface, history):
     """``surface`` with the soot and dust of 12 monthly ``history`` files, January first; the
     sea takes the nearest land's, for coastal cells of a model with another coast."""
     dims = (surface["monthly_lai"].dims[0], "lat", "lon")
-    lat, lon = np.meshgrid(*(np.radians(surface[k].values) for k in ("lat", "lon")), indexing="ij")
-    at = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1)
     for m, path in enumerate(history):
         with nc.Dataset(path) as ds:
             if int(ds["mcdate"][0]) // 100 % 100 != (m + 1) % 12 + 1:       # written as the month ends
@@ -110,9 +120,30 @@ def with_deposition(surface, history):
                 land = np.ma.filled(ds["landfrac"][:], 0.0) > 0.0
                 if not np.isfinite(months[-1][land]).all():
                     raise ValueError(f"{path}: {var} is missing over land")
-        months = np.stack(months)
-        months[:, ~land] = months[:, land][:, cKDTree(at[land]).query(at[~land])[1]]
-        surface[name] = (dims, months, {"units": "kg m-2 s-1"})
+        surface[name] = (dims, _nearest_known(surface, np.stack(months), land), {"units": "kg m-2 s-1"})
+    return surface
+
+
+def with_wet_ground(surface, history, slope):
+    """``surface`` with the saturated share of the soil in each of the 12 months of ``history``
+    (files checked by :func:`with_deposition`) and the mean slope of the surface file ``slope``;
+    ice, lakes and sea take the nearest soil's."""
+    months = []
+    for path in history:
+        with nc.Dataset(path) as ds:
+            months.append(np.ma.filled(ds["FSAT"][0].astype(float), np.nan))
+    months = np.stack(months)
+    soil = np.isfinite(months).all(0)
+    with nc.Dataset(slope) as ds:
+        if ds["SLOPE"].units != "degrees":
+            raise ValueError(f"{slope}: SLOPE in {ds['SLOPE'].units!r}, expected degrees")
+        for k, x in (("lat", ds["LATIXY"][:, 0]), ("lon", ds["LONGXY"][0])):
+            if x.shape != surface[k].shape or np.abs(x - surface[k].values).max() > 1e-3:
+                raise ValueError(f"{slope}: {k} is not that of --base")
+        tilt = np.ma.filled(ds["SLOPE"][:].astype(float), np.nan)
+    surface["saturated_area"] = ((surface["monthly_lai"].dims[0], "lat", "lon"),
+                                 _nearest_known(surface, months, soil), {"units": "1"})
+    surface["topographic_slope"] = (("lat", "lon"), _nearest_known(surface, tilt, soil), {"units": "degree"})
     return surface
 
 
@@ -122,8 +153,11 @@ def main(argv=None):
     p.add_argument("--param", required=True, help="clm5_params file of the run (c3psn)")
     p.add_argument("--restarts", required=True, nargs=14, help="*.clm2.r.* of 14 months' first days, in order")
     p.add_argument("--deposition", nargs=12, help="*.clm2.h0.* of January to December")
+    p.add_argument("--slope", help="surface file of the run (SLOPE); needs --deposition")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
+    if a.slope and not a.deposition:
+        raise SystemExit("--slope needs the monthly history of --deposition")
     base = with_organic_carbon_pct(xr.load_dataset(a.base, decode_times=False))
     if base["pft_frac"].shape[0] != 1:
         raise SystemExit("--base must hold one year of plant cover")
@@ -141,6 +175,9 @@ def main(argv=None):
     if a.deposition:
         out = with_deposition(out, a.deposition)
         out.attrs["source"] += f"; soot and dust of {a.deposition[0]} ... {a.deposition[-1]}"
+    if a.slope:
+        out = with_wet_ground(out, a.deposition, a.slope)
+        out.attrs["source"] += f"; saturated soil of the same files, slope of {a.slope}"
     out.to_netcdf(a.out)
     print(f"wrote {a.out}")
 

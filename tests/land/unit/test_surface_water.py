@@ -21,7 +21,7 @@ _DT = 1800.0
 def _ctsm(h2osfc, top_soil, evap, qinmax, fsat, slope, frac_sno):
     """One column in mm and mm/s: SurfaceRunoff, FracH2OSfc and Infiltration of
     release-clm5.0; ``evap`` per area of ground without snow."""
-    pc, mu = 0.4, 0.13889
+    pc, mu, slope = 0.4, 0.13889, max(slope, 0.2)        # initVerticalMod: topo_slope
     sigma = 1e3 * (slope + 0.4 ** (-1.0 / 3.0)) ** (-3.0)
     volume = lambda d: (0.5 * d * (1.0 + math.erf(d / (sigma * math.sqrt(2.0))))  # noqa: E731
                         + sigma / math.sqrt(2.0 * math.pi) * math.exp(-d**2 / (2.0 * sigma**2)))
@@ -94,7 +94,7 @@ def test_no_water_is_lost(smoothing):
 
 
 def test_puddles_cover_what_their_volume_fills():
-    slope = jnp.asarray([0.05, 0.5, 5.0])
+    slope = jnp.asarray([0.2, 0.5, 5.0])
     cover = jnp.stack([covered_fraction(jnp.full(3, h), slope) for h in (0.0, 1e-3, 1e-2, 1e-1)])
     assert float(cover[0].max()) < 5e-5 and (jnp.diff(cover, axis=0) > 0.0).all()
     assert (jnp.diff(cover, axis=1) > -1e-12).all()        # steeper ground is smoother: thin water spreads

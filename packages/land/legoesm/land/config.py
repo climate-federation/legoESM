@@ -58,6 +58,7 @@ __param_spec__ = {
             "beta_min": "numerics: soil-water stress floor",
             "dry_layer_smoothing": "numerics: factor on the RULE 5 smoothing widths of CLM5's dry surface layer (0 = CLM5's hard min / max)",
             "snow_roughness_width": "numerics: RULE 5 smoothing width of CLM5's switch from the roughness of soil to that of snow [kg/m2] (0 = CLM5's hard switch)",
+            "surface_water_smoothing": "numerics: RULE 5 relative band of the minima of CLM5's surface water and width [K] of the onset of its freezing (0 = hard)",
             "snow_melt_rate": "unreachable: degree-day melt coefficient read ONLY in the Q_net-is-None fallback of update_snow (snow_budget.py). The two callers that thread THIS config field (slab_land, multilayer_land) both pass an energy-limited Q_net, so jax.grad w.r.t. the config field is identically zero. (The coupler snow-albedo-feedback diagnostic in physics_pipeline.py does call update_snow with Q_net=None, but with the FUNCTION DEFAULT snow_melt_rate, not this config field, so it does not make the field trainable.)",
             "z_ref": "convention: reference height [m]",
         },
@@ -314,8 +315,9 @@ class MultiLayerLandConfig(NamedTuple):
     # Water on the ground.  "pond" = part of the Richards solve, over the whole column, up to
     # ``richards.pond_max``.  "clm5" = CLM5's (``surface_water.py``): runoff from a saturated
     # area, infiltration held back by ice in the top 12 cm, a store that covers a part of the
-    # cell and runs off from a threshold; reads ``land_params.saturated_area`` and
-    # ``topographic_slope_deg``.  ``surface_water_smoothing``: relative band of its switches.
+    # cell, runs off from a threshold and freezes into the snow; reads
+    # ``land_params.saturated_area`` and ``topographic_slope_deg``.
+    # ``surface_water_smoothing``: relative band of its switches (0 = CLM5's hard ones).
     surface_water_scheme: str = "pond"
     surface_water_smoothing: float = 0.1
 

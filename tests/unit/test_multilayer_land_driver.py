@@ -1245,6 +1245,30 @@ def test_snow_brightness_refuses_a_surface_file_without_soot_and_dust(monkeypatc
             build_multilayer_land_tile(cfg, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
 
 
+def test_surface_water_reaches_the_tile_and_refuses_a_file_without_its_fields(monkeypatch):
+    """``land_surface_water_scheme="clm5"`` reads saturated area and slope from the surface file."""
+    import legoesm.land.boundary_data as bd
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    fake = bd.init_land_surface_data
+    cfg = _small_cfg()._replace(land_surface_scheme="two_leaf", land_snow_scheme="layered",
+                                land_soil_freeze_thaw=True)
+    tile = lambda c: build_multilayer_land_tile(c, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+    assert tile(cfg)["cfg"].surface_water_scheme == "pond"
+    area, slope = np.full((12, 3), 0.1), np.ones(3)
+    for wet in ((None, slope), (area, None), (np.where(area == area[0, 0], np.nan, 0.0), slope), (area, slope)):
+        def loader(*args, wet=wet, **kwargs):
+            cfg, params, gsd = fake(*args, **kwargs)
+            return cfg, params, SimpleNamespace(**vars(gsd), saturated_area_monthly=wet[0], slope_deg=wet[1])
+        monkeypatch.setattr(bd, "init_land_surface_data", loader)
+        on = cfg._replace(land_surface_water_scheme="clm5")
+        if wet[0] is area and wet[1] is slope:
+            assert tile(on)["cfg"].surface_water_scheme == "clm5"
+        else:
+            with pytest.raises(ValueError, match="no saturated_area and topographic_slope, or gaps"):
+                tile(on)
+
+
 def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_path):
     """``land_canopy_stress_b0`` / ``land_canopy_interception`` must survive
     the calibration bake, which rebuilds the surface scheme at its library

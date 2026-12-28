@@ -3017,6 +3017,12 @@ class ExperimentConfig(NamedTuple):
     # gradient and meltwater) and from the soot and dust on the snow, which the surface
     # file brings (soot_deposition, dust_deposition); SnowColumnConfig.albedo.
     land_snow_albedo_scheme: str = "age"
+    # Water that stands on the land.  "pond" = up to 50 mm over the whole column; "clm5" =
+    # CLM5's: rain and meltwater run off a saturated part of the ground, ice in the top soil
+    # holds back what may enter, the rest stands on a part of the cell, runs off from a depth
+    # set by the slope and freezes into the snow.  Reads saturated_area and topographic_slope
+    # from the surface file; MultiLayerLandConfig.surface_water_scheme.
+    land_surface_water_scheme: str = "pond"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4006,6 +4012,16 @@ class ExperimentConfig(NamedTuple):
                           "(its layers hold the grains), surface_albedo_by_band, "
                           "land_canopy_snow_masking and land_params_refresh (it brings the "
                           "soot and dust that fall on the snow).")
+        if self.land_surface_water_scheme not in ("pond", "clm5"):
+            errors.append(f"Unknown land_surface_water_scheme {self.land_surface_water_scheme!r}; "
+                          "expected 'pond' or 'clm5'.")
+        if self.land_surface_water_scheme == "clm5" and not (
+                self.land_snow_scheme == "layered" and self.land_soil_freeze_thaw
+                and self.land_surface_scheme == "two_leaf" and self.land_params_refresh):
+            errors.append("land_surface_water_scheme='clm5' requires land_snow_scheme='layered' "
+                          "(it takes the water that freezes), land_soil_freeze_thaw, "
+                          "land_surface_scheme='two_leaf' and land_params_refresh (it brings the "
+                          "saturated area of the month).")
         if self.land_canopy_sw_scheme not in ("ryu", "clm5"):
             errors.append(f"Unknown land_canopy_sw_scheme {self.land_canopy_sw_scheme!r}; "
                           "expected 'ryu' or 'clm5'.")

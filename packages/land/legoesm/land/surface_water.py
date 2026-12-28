@@ -6,10 +6,11 @@ CanopyHydrologyMod (FracH2OSfc), SoilHydrologyInitTimeConstMod and initVerticalM
 and roughness of the ground).  All depths [m of water], all fluxes [m/s], positive as named.
 
 KNOWN DIFFERENCES.  The switches are smooth over a relative band (``smoothing``; 0 = CLM5's
-hard minima).  The saturated area comes in from outside: CLM5's water table lies mostly at
-bedrock, below our 3 m of soil; the part it adds above a frost table while the ground thaws
-(0.05 to 0.12 of the cell in May to July at 60-75 N) is missing.  CLM5 drops outflows below
-1e-8 mm/s and moves stores below 1e-8 mm into the soil.
+hard minima).  The saturated area is given, by month: CLM5 finds it from its water table,
+which lies mostly at bedrock, below our 3 m of soil.  Its store has a temperature and a
+surface balance of its own; ours stands at freezing and freezes by the heat the top soil
+layer draws (``soil_thermal.solve_snow_soil_thermal``).  CLM5 drops outflows below 1e-8 mm/s
+and moves stores below 1e-8 mm into the soil.
 """
 
 import math
@@ -30,8 +31,8 @@ __physics_contract__ = {
     "idealized_test": "tests/land/unit/test_surface_water.py",
 }
 
-# --- roughness of the ground (initVerticalMod: slopemax, slopebeta) ---
-_WIDEST_M, _SLOPE_POWER = 0.4, 3.0
+# --- roughness of the ground (initVerticalMod: topo_slope, slopemax, slopebeta) ---
+_LEAST_SLOPE_DEG, _WIDEST_M, _SLOPE_POWER = 0.2, 0.4, 3.0
 # --- connected puddles (clm_varcon: pc, mu; SoilHydrologyMod: k_wet) ---
 _CONNECTED, _CONNECTIVITY = 0.4, 0.13889
 _OUTFLOW_PER_S = 1.0e-4
@@ -53,7 +54,8 @@ _STORED = _CONNECTED * _X_CONNECTED + math.exp(-_X_CONNECTED**2 / 2) / math.sqrt
 
 def ground_roughness(slope_deg):
     """Width [m] of the heights within a cell (CLM5 micro_sigma) from its mean slope [deg]."""
-    return (slope_deg + _WIDEST_M ** (-1.0 / _SLOPE_POWER)) ** -_SLOPE_POWER
+    return (jnp.maximum(slope_deg, _LEAST_SLOPE_DEG)
+            + _WIDEST_M ** (-1.0 / _SLOPE_POWER)) ** -_SLOPE_POWER
 
 
 def covered_fraction(water, slope_deg):
@@ -103,7 +105,8 @@ def surface_water_step(water, inflow, evaporation, capacity, f_sat, slope_deg, f
     runs = above > 0.0
     linked = jnp.where(runs, jnp.maximum(free - _CONNECTED, 1e-12), 1.0) ** _CONNECTIVITY
     outflow = jnp.where(runs, above, 0.0) * jnp.minimum(
-        _OUTFLOW_PER_S * jnp.sin(jnp.deg2rad(slope_deg)) * linked, 1.0 / dt)
+        _OUTFLOW_PER_S * jnp.sin(jnp.deg2rad(jnp.maximum(slope_deg, _LEAST_SLOPE_DEG))) * linked,
+        1.0 / dt)
     filled = water + dt * (f * (inflow - over) - evap_store + (to_soil - taken) - outflow)
     lack = jnp.minimum(filled, 0.0)              # evaporation the store could not give: the soil's
     filled = filled - lack

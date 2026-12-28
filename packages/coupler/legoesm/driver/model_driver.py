@@ -2485,6 +2485,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
     cfg = cfg._replace(ground_exchange=config.land_ground_exchange)
     logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
+    cfg = cfg._replace(surface_water_scheme=config.land_surface_water_scheme)
+    logger.info("  land water on the ground: %s", config.land_surface_water_scheme)
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")
@@ -2692,6 +2694,13 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             if not np.isfinite(np.asarray(_gsd.soot_dust_monthly)).all():
                 raise ValueError(f"land_snow_albedo_scheme='snicar': {_sd_path} has missing values "
                                  "in soot_deposition or dust_deposition; the snow there would stay clean")
+        if cfg.surface_water_scheme == "clm5":
+            _wet = (_gsd.saturated_area_monthly, _gsd.slope_deg)
+            if any(x is None or not np.isfinite(np.asarray(x)).all() for x in _wet):
+                raise ValueError(
+                    f"land_surface_water_scheme='clm5': {_sd_path} has no saturated_area and "
+                    "topographic_slope, or gaps in them. Add them with "
+                    "scripts/data/build_cam6_plants_surfdata.py --slope.")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater
