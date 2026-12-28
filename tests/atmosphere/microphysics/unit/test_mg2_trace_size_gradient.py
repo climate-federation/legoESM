@@ -166,31 +166,56 @@ def _ice_number_after(q0, n0):
     return after
 
 
-def test_the_trace_sublimation_leaves_does_not_steer_the_ice_number(monkeypatch):
-    """The number is cut to the mass left.  Where sublimation takes 99.9 % of the ice that
-    mass is a small difference of two large numbers, and the exact derivative holds only
-    for humidity changes that alter this remainder a little."""
-    after = _ice_number_after(2.0e-7, 1.0e6)
-    fast = jax.jit(after)
+def _without_the_limits_hold(monkeypatch):
+    """Of morrison.py's own holds only the one in the ice limits depends on the humidity
+    here (no rain, no snow); the hold in the ice fall speed lives in _warm_rain."""
+    monkeypatch.setattr(M, "mg2_absent_gradient_gate", lambda x, mass: x)
+
+
+@pytest.fixture(scope="module")
+def nearly_gone():
+    """Humidity in which sublimation takes 99.9 % of 2e-7 kg/kg of ice (many crystals,
+    so the number is cut to the mass left), and the real response to 1 % humidity."""
+    after = jax.jit(_ice_number_after(2.0e-7, 1.0e6))
     lo, hi = 0.0, float(saturation_mixing_ratio_ice(250.0, 8.0e4))
-    for _ in range(50):   # humidity that leaves 0.1 % of the mass
+    for _ in range(50):
         mid = 0.5 * (lo + hi)
-        lo, hi = (mid, hi) if float(fast(mid)[1]) < 1.0e-3 else (lo, mid)
-    value = float(fast(hi)[0])
-    real = max(abs(float(fast(hi * (1.0 + s))[0]) - value) for s in (-0.01, 0.01)) / (0.01 * hi)
-    slope = lambda: float(jax.jacfwd(lambda q: after(q)[0])(hi))  # noqa: E731
-    held, unjitted = slope(), float(after(hi)[0])
-    _unfix(monkeypatch)
-    exact = slope()
+        lo, hi = (mid, hi) if float(after(mid)[1]) < 1.0e-3 else (lo, mid)
+    value = float(after(hi)[0])
+    assert 0.0 < value < 0.5
+    return hi, max(abs(float(after(hi * (1.0 + s))[0]) - value)
+                   for s in (-0.01, 0.01)) / (0.01 * hi)
+
+
+@pytest.mark.parametrize("derivative", (jax.jacfwd, lambda f: jax.jit(jax.grad(f))),
+                         ids=("forward", "reverse-compiled"))
+def test_the_trace_sublimation_leaves_does_not_steer_the_ice_number(
+        derivative, nearly_gone, monkeypatch):
+    """The mass left is a small difference of two large numbers: the exact derivative of
+    the number holds only for humidity changes that alter this remainder a little."""
+    q_v, real = nearly_gone
+    number = lambda: (lambda q: _ice_number_after(2.0e-7, 1.0e6)(q)[0])  # noqa: E731
+    held, value = float(derivative(number())(q_v)), float(number()(q_v))
+    _without_the_limits_hold(monkeypatch)
+    exact = float(derivative(number())(q_v))
     assert held == 0.0 and exact > 30.0 * real > 0.0, (held, exact, real)
-    assert float(after(hi)[0]) == unjitted > 0.0   # forward bitwise
+    assert float(number()(q_v)) == value > 0.0   # forward bitwise
+
+
+@pytest.mark.parametrize("dtype", (jnp.float32, jnp.float64))
+@pytest.mark.parametrize("share", (0.5, 1.0))   # 0.5: the scheme's own limit leaves 1e-5 of the ice
+def test_the_held_ice_number_has_a_finite_gradient(share, dtype, nearly_gone):
+    after = _ice_number_after(jnp.asarray(2.0e-7, dtype), jnp.asarray(1.0e6, dtype))
+    number, slope = jax.value_and_grad(lambda q: after(q)[0])(
+        jnp.asarray(share * nearly_gone[0], dtype))
+    assert float(slope) == 0.0 and 0.0 < float(number) < 0.5, (number, slope)
 
 
 def test_the_number_of_substantial_ice_follows_its_mass(monkeypatch):
     """Few large crystals: the number is raised to the mass; its gradient is kept."""
     after, q_v = _ice_number_after(1.0e-5, 1.0), 7.0e-4
     slope = lambda: float(jax.jacfwd(lambda q: after(q)[0])(q_v))  # noqa: E731
-    assert float(after(q_v)[0]) > 2.0   # the lower bound is active
+    assert float(after(q_v)[0]) > 2.0   # the lower limit is active
     kept = slope()
-    _unfix(monkeypatch)
+    _without_the_limits_hold(monkeypatch)
     assert kept == pytest.approx(slope(), rel=1.0e-12) and kept != 0.0
