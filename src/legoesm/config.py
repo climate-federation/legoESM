@@ -47,6 +47,7 @@ _LEGACY_DYNAMICS: dict[str, str] = {
 # ``to_experiment_config``.  The YAML spellings mirror run_amip's flags (so
 # ``clouds`` -> ExperimentConfig.cloud_scheme), keeping the two dialects
 # consistent for a user moving between them.
+_SCHEME_BLOCKS = ("icon_koe", "thompson", "thompson_aerosol")
 _PHYSICS_KEYS: frozenset[str] = frozenset({
     "forcing",
     "convection",
@@ -55,6 +56,8 @@ _PHYSICS_KEYS: frozenset[str] = frozenset({
     "clouds",
     "gravity_wave_drag",
     "radiation",
+    # Options of one scheme, a nested block named like the scheme.
+    *_SCHEME_BLOCKS,
 })
 
 # Recognized children of the nested ``atmosphere:`` block — every one is mapped
@@ -463,6 +466,7 @@ class Config:
             "turbulence": physics.get("turbulence", "none"),
             "cloud_scheme": physics.get("clouds", "none"),
             "gravity_wave_drag": physics.get("gravity_wave_drag", "none"),
+            **{k: physics[k] for k in _SCHEME_BLOCKS if k in physics},
             "held_suarez_forcing": _forcing == "held_suarez",
             "T_init": float(surface.get("T_init", 300.0)),
             "rh_init": float(surface.get("rh_init", surface.get("RH_init", 0.7))),
