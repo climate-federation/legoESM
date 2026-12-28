@@ -1,4 +1,4 @@
-"""One long semi-Lagrangian step on a Gaussian grid (semi_lagrangian_gaussian.py)."""
+"""Transport by the wind over hours on a Gaussian grid (semi_lagrangian_gaussian.py)."""
 
 import jax
 import jax.numpy as jnp
@@ -9,8 +9,6 @@ from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import (
     _sample,
     carried,
     departure_points,
-    level_shift,
-    semi_lagrangian_step,
 )
 from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.grids.vertical import create_hybrid_coordinate, pressure_from_hybrid
@@ -31,24 +29,6 @@ def x64():
 def _levels(n, dtype=jnp.float64):
     s = np.linspace(0.0, 1.0, n + 1)
     return create_hybrid_coordinate(n, 0.02 * (1.0 - s), s, 1e5, dtype=dtype)
-
-
-def _step(grid, start, end, force_degree=42):
-    dtype, n = start["u"].dtype, start["u"].shape[-1]
-    return semi_lagrangian_step(grid, _levels(n, dtype), start, end, DT,
-                                jnp.zeros((grid.n_lat, grid.n_lon), dtype), force_degree)
-
-
-def _steady(grid, n, dtype=jnp.float64, speed=30.0):
-    """Solid-body rotation of an isothermal atmosphere over a flat surface: an exact
-    steady solution.  Humidity depends on latitude and level only."""
-    t0, s = 280.0, np.sin(np.asarray(grid.lat))[:, None]
-    ps = 1e5 * np.exp(-(grid.radius * grid.omega * speed + speed**2 / 2.0) * s**2
-                      / (constants.R_d * t0)) * np.ones((1, grid.n_lon))
-    full = lambda a: jnp.asarray(np.broadcast_to(a, (grid.n_lat, grid.n_lon, n)), dtype)  # noqa: E731
-    u = speed * np.cos(np.asarray(grid.lat))[:, None, None]
-    q = 1e-2 * np.exp(-3.0 * s[..., None] ** 2) * np.linspace(0.1, 1.0, n)
-    return dict(ps=jnp.asarray(ps, dtype), u=full(u), v=full(0.0), t=full(t0), q=full(q))
 
 
 def test_air_moves_over_the_pole():
@@ -88,84 +68,20 @@ def test_air_moves_over_the_pole():
                                    atol=2e-3 * speed)
 
 
-@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
-def test_a_steady_flow_stays(dtype):
-    grid = create_gaussian_grid(42, run_dtype=dtype)
-    s = _steady(grid, 8, dtype)
-    out = _step(grid, s, s)
-    for k in ("u", "v"):
-        assert out[k].dtype == dtype
-        assert float(jnp.abs(out[k] - s[k]).max()) < 0.1, k      # of 30 m/s
-    assert float(jnp.abs(out["q"] - s["q"]).max()) < 1e-5        # of 1e-2
-    assert float(jnp.abs(out["t"] - s["t"]).max()) < 0.01
-
-
-def test_the_pressure_force_asks_for_full_precision_products(monkeypatch):
-    """In single precision a GPU keeps 10 bits of a matrix product unless asked not to:
-    on an A100 the wind after the step was then wrong by more than its change."""
-    monkeypatch.setenv("LEGOESM_SH_GEMM", "1")                   # the transforms' path on a GPU
-    grid = create_gaussian_grid(10, run_dtype=jnp.float32)
-    s, levels = _steady(grid, 4, jnp.float32), _levels(4, jnp.float32)
-    with jax.default_matmul_precision("tensorfloat32"):          # what configure_backend selects
-        text = jax.jit(lambda a: semi_lagrangian_step(grid, levels, a, a, DT, 0.0 * a["ps"], 10)
-                       ).lower(s).as_text()
-    assert text.count("dot_general") == text.count("precision = [HIGHEST, HIGHEST]") > 0
-
-
-def test_without_the_forces_the_steady_flow_turns():
-    """The test above can fail: the Coriolis term alone turns the wind by 30 m/s."""
-    grid = create_gaussian_grid(42)
-    s = _steady(grid, 8)
-    flat = {**s, "ps": jnp.full_like(s["ps"], 1e5)}               # no pressure gradient
-    out = _step(grid, flat, flat)
-    assert float(jnp.abs(out["v"]).max()) > 5.0
-
-
-def test_forces_act_at_large_scales_only():
-    """A temperature wave of degree 30 in the forecast pushes the wind only if asked to."""
-    grid = create_gaussian_grid(42)
-    s = _steady(grid, 8)
-    wave = jnp.cos(grid.lat)[:, None] ** 30 * jnp.cos(30.0 * grid.lon)[None, :]
-    wavy = {**s, "t": s["t"] + 2.0 * wave[..., None]}
-    change = [float(jnp.abs(_step(grid, s, wavy, n)["u"] - _step(grid, s, s, n)["u"]).max())
-              for n in (20, 42)]
-    assert change[0] < 1e-3 and change[1] > 0.5, change
-
-
-def test_air_comes_from_the_level_of_its_potential_temperature():
-    """Sinking by 1.5 levels: the humidity of 1.5 levels further up arrives."""
-    grid, n = create_gaussian_grid(10), 20
-    k = np.arange(n)
-    ps = jnp.full((grid.n_lat, grid.n_lon), 1e5)
-    exner = np.asarray((pressure_from_hybrid(_levels(n), ps) / constants.p_ref)[0, 0]
-                       ** (constants.R_d / constants.c_pd))
-    full = lambda a: jnp.asarray(np.broadcast_to(a, (grid.n_lat, grid.n_lon, n)))  # noqa: E731
-    theta = lambda j: 500.0 - 10.0 * j                                             # noqa: E731
-    start = dict(ps=ps, u=full(0.0), v=full(0.0), t=full(theta(k) * exner), q=full(1e-3 * k))
-    end = {**start, "t": full(theta(k - 1.5) * exner)}
-    out = _step(grid, start, end)
-    np.testing.assert_allclose(np.asarray(out["q"])[:, :, 2:], np.broadcast_to(
-        1e-3 * (k - 1.5), out["q"].shape)[:, :, 2:], rtol=1e-9)
-    np.testing.assert_allclose(np.asarray(level_shift(full(theta(k)), end["t"] / exner))[0, 0, 2:],
-                               -1.5, rtol=1e-9)
-    np.testing.assert_allclose(np.asarray(out["t"]), np.asarray(start["t"]), rtol=1e-12)
-
-
 def test_gradients():
     grid, n = create_gaussian_grid(10), 6
-    s = _steady(grid, n)
     lat, lon = np.meshgrid(np.asarray(grid.lat), np.asarray(grid.lon), indexing="ij")
-    wave = jnp.asarray(np.cos(lat) ** 2 * np.cos(2.0 * lon))
-    s["t"] = s["t"] + jnp.linspace(8.0, 0.0, n) + wave[..., None]
-    s["v"] = s["v"] + 5.0 * wave[..., None]
+    wave = jnp.asarray(np.cos(lat) ** 2 * np.cos(2.0 * lon))[..., None]
     key = np.random.default_rng(0)
     pick = {k: jnp.asarray(key.standard_normal((grid.n_lat, grid.n_lon, n))) / w
             for k, w in (("u", 10.0), ("v", 10.0), ("q", 1e-2), ("t", 100.0))}
 
-    def f(a, b):
-        state = lambda c: {**s, "t": s["t"] + c * wave[..., None], "u": s["u"] + 3.0 * c,  # noqa: E731
-                           "ps": s["ps"] * (1.0 + 1e-3 * c * wave)}
-        out = _step(grid, state(a), state(b))
+    def f(c):
+        state = {"ps": 1e5 * (1.0 + 1e-3 * c * wave[..., 0]), "v": 5.0 * wave * jnp.ones(n),
+                 "u": 30.0 * jnp.cos(grid.lat)[:, None, None] * jnp.ones_like(pick["u"]) + 3.0 * c,
+                 "t": 280.0 + jnp.linspace(8.0, 0.0, n) + (1.0 + c) * wave,
+                 "q": 5e-3 * (1.0 + c * wave) * jnp.linspace(0.1, 1.0, n)}
+        out = carried(grid, _levels(n), state, DT)
         return sum((out[k] * pick[k]).sum() for k in pick)
 
     # air that comes from a pole or from right beside it
@@ -174,4 +90,4 @@ def test_gradients():
         slope = jax.grad(lambda r: _sample(rows, grid.lat, r[None, None, None], cubic=True).sum())(
             jnp.array(r))
         assert float(jnp.abs(slope).max()) < 1.0
-    check_grads(f, (0.1, 0.2), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)
+    check_grads(f, (0.1,), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)
