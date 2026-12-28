@@ -580,9 +580,10 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     temperature of the two layers), so moving water inside the column makes none.
     Water crossing the column's boundary does so at the temperature of its layer.
     This heat, the fusion heat of :func:`moisture_fusion_heat_source` and ``heat_top``
-    [J/m2, into the top layer] are conducted through the soil in one backward-Euler step
-    without boundary fluxes: left in the 3 mm top layer, the heat of water drawn into
-    it as it freezes held cold nights 2 K too warm.
+    [J/m2, into the top layer: heat above liquid at ``T_freeze`` alone, the water that
+    freezes here pays its fusion through the former] are conducted through the soil in one
+    backward-Euler step without boundary fluxes: left in the 3 mm top layer, the heat of
+    water drawn into it as it freezes held cold nights 2 K too warm.
 
     KNOWN DIFFERENCE: in CLM5, and in the bulk-snow path here, moved water takes the
     temperature of its new layer and the heat this makes or loses is booked nowhere.
