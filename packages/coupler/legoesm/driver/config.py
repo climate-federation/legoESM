@@ -880,6 +880,9 @@ CLUBB_HOST_CHOICES = {
     "clubb_rcm_supersat": ("rcm_supersat", ("off", "cam21")),
     "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
 }
+# Of these, the ones that act on the cloud liquid of the closure and so need
+# clubb_liquid_partition.  The mixing diffuses the host's own tracers.
+CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {"clubb_hydrometeor_mixing"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -2880,8 +2883,8 @@ class ExperimentConfig(NamedTuple):
     # test.  None = the scheme default (1e-3).  Needs clubb_rcm_supersat="cam21".
     clubb_rcm_supersat_rel_width: float | None = None
     # CLUBBConfig.hydrometeor_mixing: "off" | "cam6" (CLUBB's eddy diffusivity
-    # also mixes cloud ice, rain, snow and their numbers).  None = the scheme
-    # default ("off").  Prognostic CLUBB on the MPAS lane only.
+    # also mixes cloud ice, rain, snow, their numbers, nwfa and nifa).  None = the
+    # scheme default ("off").  Prognostic CLUBB on the MPAS lane only.
     clubb_hydrometeor_mixing: str | None = None
     # CAM6 ridge table (scripts/data/build_cam6_ridges.py) for
     # gravity_wave_drag="cam6_ridge"; required by that scheme, unused otherwise.
@@ -3143,11 +3146,12 @@ class ExperimentConfig(NamedTuple):
                 errors.append(f"{_f} must be one of {CLUBB_HOST_CHOICES[_f][1]}; "
                               f"got {_v!r}")
             elif (self.turbulence != "clubb" or not self.clubb_prognostic
-                    or not self.clubb_liquid_partition
+                    or (_f in CLUBB_LIQUID_CHOICES and not self.clubb_liquid_partition)
                     or self.turbulence_override is not None):
                 errors.append(
-                    f"{_f} is read only by prognostic CLUBB with the liquid "
-                    f"partition; got turbulence={self.turbulence!r}, "
+                    f"{_f} is read only by prognostic CLUBB"
+                    + (" with the liquid partition" if _f in CLUBB_LIQUID_CHOICES else "")
+                    + f"; got turbulence={self.turbulence!r}, "
                     f"clubb_prognostic={self.clubb_prognostic!r}, "
                     f"clubb_liquid_partition={self.clubb_liquid_partition!r}"
                     + (" and a turbulence_override, which bypasses the "
