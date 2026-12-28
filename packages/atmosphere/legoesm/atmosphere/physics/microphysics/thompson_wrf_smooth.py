@@ -44,7 +44,9 @@ Rules the forms follow
     step.  WRF divides the fluxes by the density after the heating of the step: up to
     0.14 kg/m^2 in one 300 s step;
   - settling takes at most the cloud water of a level out of it.  WRF has no such limit
-    where w < 0.1 m/s: a 1 m level can lose several times its cloud water in 300 s;
+    where w < 0.1 m/s: a 1 m level can lose several times its cloud water in 300 s.  What
+    settles on the ground counts as rain with ``cloud_sed_to_rain=True`` (as the model
+    calls the step); WRF does not count it;
   - traces below 1e-12 kg/kg of a species, which WRF deletes, evaporate.
 * Heavy rain of many small drops with graupel, where WRF reads past the end of its
   rain-graupel tables (module docstring of :mod:`.thompson_wrf`): the last entry is kept.
@@ -297,6 +299,11 @@ def either(a, b):
 def neither(a):
     """``not a`` of a test or weight."""
     return ~a if a.dtype == bool else 1.0 - a
+
+
+def some(a):
+    """Where a test holds or a weight is not 0."""
+    return a if a.dtype == bool else a > 0.0
 
 
 def weigh(weight, rate, other=None):

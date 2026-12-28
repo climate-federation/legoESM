@@ -993,12 +993,12 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
 
     if aero:                 # homogeneous freezing of solution drops
         xni_n = ns + ni_k + (pni_rfz + pni_wfz + pni_inu) * dtsave
-        koop = SM.both(SM.both(
-            SM.step(xni_n <= _NI_MAX, 1.0 - xni_n / _NI_MAX, sm.number_rel_width),
+        koop = SM.both(SM.both(SM.both(
+            cold, SM.step(xni_n <= _NI_MAX, 1.0 - xni_n / _NI_MAX, sm.number_rel_width)),
             SM.step(temp < _KOOP_T_MAX, _KOOP_T_MAX - temp, sm.temperature_width_K)),
             SM.step(ssati >= _KOOP_SSATI_MIN, ssati - _KOOP_SSATI_MIN,
                     sm.ice_supersaturation_width))
-        xnc_n = WA.ice_koop(jnp.where(koop > 0, temp, _KOOP_T_MAX), qv_l, qvs, nwfa_k, dtsave,
+        xnc_n = WA.ice_koop(jnp.where(SM.some(koop), temp, _KOOP_T_MAX), qv_l, qvs, nwfa_k, dtsave,
                             cap_width=sm.number_rel_width)
         pri_iha = SM.weigh(koop, jnp.minimum(rate_max, _XM0I_KOOP * (xnc_n * odts)))
         pni_iha = pri_iha / _XM0I_KOOP
@@ -1488,13 +1488,13 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     cum_prev = jnp.concatenate([jnp.zeros_like(cum[:, :1]), cum[:, :-1]], axis=-1)
     scanned = (cum_prev <= _HGT_CLOUD_SED) & (kidx < nz - 1)
     ksed_c = jnp.max(jnp.where(scanned & (rc > R2), kidx, 0), axis=-1)
-    c_on = (kidx <= ksed_c[:, None]) & (rc > R1) & any_c
+    c_on = SM.both(SM.both(
+        (kidx <= ksed_c[:, None]) & (rc > R1),
+        SM.step(w < _W_CLOUD_SED, _W_CLOUD_SED - w, sm.settling_updraught_width_ms)), any_c)
     dsh = drop_shape(nc)
-    rc_q = jnp.where(c_on, rc, 1.0)
+    rc_q = jnp.where(SM.some(c_on), rc, 1.0)
     lamx = (nc * AM_R * dsh.ccg2 * dsh.ocg1 / rc_q) ** obmr
     ilamc = 1.0 / lamx
-    c_on = SM.both(c_on, SM.step(w < _W_CLOUD_SED, _W_CLOUD_SED - w,
-                                 sm.settling_updraught_width_ms))
     vtck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg5 * dsh.ocg2 * ilamc ** W.BV_C)
     vtnck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg4 * dsh.ocg1 * ilamc ** W.BV_C)
     if sm.close_water_budget:
