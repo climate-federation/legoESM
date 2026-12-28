@@ -42,6 +42,7 @@ TOWER_RANGE = {'gpp_fluxnet': (-1.0, 30.0), 'et_fluxnet': (-1.0, 15.0)}
 # median factor of 1.27 against 1.19 here.
 TOWER_ENERGY_CLOSURE = 0.84
 
+
 class Target(NamedTuple):
     value: object
     valid: object

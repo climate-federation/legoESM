@@ -49,7 +49,7 @@ def observations(cfg, ex, years, places):
     seen['LCSPP'][y < 2003] = np.nan
     seen['GRACE'][y == 2004] = np.nan
     for name in T.TOWERS:
-        seen[name][x % 10 != 7] = np.nan
+        seen[name][~np.isin(x, (7, 17, 24, 37))] = np.nan             # 24 is a held-out place
     return seen, np.asarray(places) != 17
 
 
@@ -104,6 +104,11 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
     for name, v in moved['parameters'].items():
         lo, hi = T.__param_spec__['CarbonConfig']['params'][name]['bounds']
         assert np.all((v >= lo) & (v <= hi)) and np.ptp(v) > 0
+    # The same step away from the default costs more where the table values are well known, and less for wood.
+    step = lambda group, name, v: float(T.prior({**values, group: {**values[group], name: v}}))
+    for name, width in (('LCMA', 1.), ('leaf_capacity_scale', .35), ('stomatal_slope_scale', .25)):
+        np.testing.assert_allclose(step('parameters', name, values['parameters'][name] * np.exp(.1)), (.1 / width) ** 2, rtol=1e-9)
+    np.testing.assert_allclose([step('initial', 'C_wood', jnp.full(9, .1)), step('initial', 'C_fol', jnp.full(9, .1))], [.05 ** 2, .1 ** 2], rtol=1e-9)
     # Every layer receives a gradient although all outputs are still at the defaults.
     grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x))))(net)
     T.assert_no_inert({jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(grad)})
@@ -216,6 +221,13 @@ def test_interrupted_fit_ends_bit_identical_and_lowers_the_misfit(cfg, tmp_path,
     assert all(abs(sum(line['misfit_by_stream'].values()) / line['misfit'] - 1) < 1e-12 for line in r)
 
 
+def test_trees_start_with_the_observed_biomass_also_when_it_does_not_train(cfg, tmp_path, monkeypatch):
+    start, given = T.start_from_biomass, []
+    monkeypatch.setattr(T, 'start_from_biomass', lambda s, biomass, woody: given.append(biomass) or start(s, biomass, woody))
+    T.train({**cfg, 'updates': 1, 'streams': dict(LAI=1.)}, tmp_path)
+    assert len(given) == 5 and np.nanmax(given[0]) > 100. and set(rows(tmp_path)[0]['misfit_by_stream']) == {'LAI'}
+
+
 def test_nothing_starts_after_the_stop_time(cfg, tmp_path):
     T.train(cfg, tmp_path, stop_at=0.)
     assert not (tmp_path / 'latest.eqx').exists()
@@ -280,15 +292,17 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
         for years in ('training', 'held-out'):
             for stream in ('', ', biomass'):
                 assert scores[f'fitted, {places} places, {years} years{stream}']['rmse'] < scores[f'default, {places} places, {years} years{stream}']['rmse']
-    # Every other stream is scored as well: storage without the mean of each year, a tower next to a held-out one as held out.
+    # Every other stream is scored as well: storage without the mean of each year; of the towers only held-out ones as such,
+    # because one at a held-out place (24) has taught the slopes of fluorescence.
     held, places, world = whole['years'] >= 2006, whole['place'], cfg['world']
     seen, towers_ok = observations(None, None, YEARS, places)
     area, counted = world.area[places], 0
     for name, field in (('ET', 'ET'), ('et_fluxnet', 'ET'), ('gpp_fluxnet', 'GPP'), ('LCSPP', 'GPP'), ('GRACE', 'TWS')):
         tower = name.endswith('fluxnet')
-        used, weight = whole['trained'] & (towers_ok | (not tower)), 0 * area + 1 if tower else area
+        used, kept_out = (whole['trained'] & towers_ok, ~towers_ok) if tower else (whole['trained'], ~whole['trained'])
+        weight = 0 * area + 1 if tower else area
         np.testing.assert_array_equal(whole[f'observed_{name}'], seen[name])
-        for where, p in (('training', used), ('held-out', ~used)):
+        for where, p in (('training', used), ('held-out', kept_out)):
             for years, t in (('training', ~held), ('held-out', held)):
                 key, o, here = f'fitted, {where} places, {years} years, {name}', seen[name][t][..., p], whole[field][t][:, :, 1][..., p]
                 assert (key in scores) == bool(np.isfinite(o).any())             # nothing seen, no score
@@ -390,7 +404,6 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monkeypatch.setattr(T, 'apply_canopy_updater', lambda *a: (NS(FNonVeg=jnp.zeros(3)), None))
     monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].lhflx))
     values = dict(parameters={k: jnp.full(3, getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(3) for k in T.INITIAL_POOLS})
-    # Fluorescence falls by a tenth per unit of its last input here, and rises with the square of a weight on photosynthesis.
     batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., jnp.zeros(4, int),
                     jnp.array([4] + [1] * 11), 2, 1)
     start = State(jnp.ones((3, 1)), jnp.full((3, 2), jnp.nan)), Carbon(*(jnp.full(3, 160.) for _ in range(4)))
@@ -421,6 +434,38 @@ def test_wood_starts_at_the_observed_biomass_where_trees_grow():
     start = 'state', Carbon(np.arange(4.), np.full(4, 9000.))
     state, carbon = T.start_from_biomass(start, np.array([4000., np.nan, 300., 0.]), np.array([1., 1., 0., .2]))
     assert state == 'state' and carbon.C_wood.tolist() == [4000., 9000., 9000., 0.] and carbon.C_fol.tolist() == [0., 1., 2., 3.]
+
+
+def test_reader_brings_slopes_tower_correction_and_storage_rule_to_their_columns(tmp_path):
+    """Two rows of eight columns with four native cells each; every rule bites at another column."""
+    import xarray as xr
+    lat, lon, everywhere = np.arange(.5, 4.), np.arange(.5, 16.), lambda v: np.full((4, 16), v)
+    at = lambda row, column: np.s_[2 * row:2 * row + 2, 2 * column:2 * column + 2]
+    month = {k: everywhere(1.) for k in ('LAI', 'ET', 'agb_yan', 'bgb_yan', 'LWE_uncertainty', 'gpp_fluxnet_weight', 'et_fluxnet_weight')}
+    month |= dict(LCSPP=everywhere(.1), LWE_normalized=everywhere(7.), gpp_fluxnet=everywhere(np.nan), et_fluxnet=everywhere(np.nan))
+    month['et_fluxnet'][at(0, 0)] = 2.1
+    still = {k: everywhere(0.) for k in (*T.DRIVER_PLANT_COVER, 'WATER')} | dict(MAP=everywhere(800.), GRA=everywhere(80.))
+    still['GRA'][:2, 2], still['EBF'][:2, 2] = 0., 80.                                       # the west of column 1 is forest
+    still['WATER'][at(0, 2)], still['WET'][at(1, 2)], still['MAP'][at(0, 3)] = 10., 10., 2000.
+    xr.Dataset({k: (('time', 'lat', 'lon'), v[None]) for k, v in month.items()} | {k: (('lat', 'lon'), v) for k, v in still.items()},
+               coords=dict(time=[np.datetime64('2010-01-16')], lat=lat, lon=lon)).to_netcdf(tmp_path / 'driver.nc')
+    crops, wet = ('c3ann', 'c4ann', 'c3per', 'c4per', 'c3nfx'), everywhere(0.)
+    wet[at(0, 4)] = .4
+    for name, prefix, v in (('states', '', everywhere(.1)), ('management', 'irrig_', wet)):  # a fifth of column 4 is irrigated
+        xr.Dataset({prefix + c: (('time', 'lat', 'lon'), np.stack([v] * 3)) for c in crops}, coords=dict(lat=lat, lon=lon)).to_netcdf(tmp_path / f'{name}.nc')
+    cfg = dict(driver_file=tmp_path / 'driver.nc', land_use_states=tmp_path / 'states.nc', land_use_management=tmp_path / 'management.nc', held_out_from=853)
+    ice, held = np.zeros((1, 16)), np.zeros((4, 16), bool)
+    ice[0, 8 + 6], held[3, 3] = .3, True
+    ex = NS(lat=np.deg2rad(np.repeat([1., 3.], 8)), lon=np.deg2rad(np.tile(np.arange(1., 16., 2.), 2)), held_towers=held.reshape(-1),
+            fluorescence_slopes=np.where(np.array(T.DRIVER_PLANT_COVER) == 'EBF', 40., 20.), gsd=NS(f_land=1 - ice, f_glacier=ice, f_lake=0 * ice))
+    read, towers_ok = T.driver_months(cfg, ex)
+    got = {k: np.asarray(v.value).reshape(2, 8) for k, v in read('2010-01').items()}
+    np.testing.assert_allclose(got['LCSPP'], np.where(np.arange(16).reshape(2, 8) == 1, 3., 2.))
+    np.testing.assert_allclose(got['et_fluxnet'][0, 0], 2.5)
+    assert np.isnan(got['et_fluxnet']).sum() == 15 and np.flatnonzero(~towers_ok).tolist() == [8 + 1]
+    kept = np.ones((2, 8), bool)
+    kept[0, 2:5] = kept[1, 2] = kept[:, 5:] = False                                           # water, rain, irrigation; wetland; near ice
+    np.testing.assert_array_equal(np.isfinite(got['GRACE']), kept)
 
 
 def test_observations_come_in_calendar_order_at_the_places_asked_for(monkeypatch):

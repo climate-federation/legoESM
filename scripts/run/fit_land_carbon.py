@@ -326,10 +326,10 @@ def storage_places(open_water, irrigated, rain, glacier, rows):
     """Columns where the water that GRACE weighs is water that the model has, by facts that do not depend on the model.
 
     The model keeps water in soil, snow, on leaves and in ponds.  It has no lakes, rivers, floodplains, glaciers or deep
-    aquifers, and nobody irrigates in it.  So a column needs little open water, wetland and irrigated land [%], no glacier in
-    or next to it, as GRACE sees some 300 km around, and less rain than MOST_RAIN [mm/yr]: where it is wetter, much of a
-    season's water waits in rivers, floodplains and aquifers (rivers and floodplains alone make a quarter of the changes
-    in the Amazon basin: Getirana et al. 2017, doi:10.1002/2017GL074684).
+    aquifers, and nobody irrigates in it.  So a column needs little open water, wetland and irrigated land [%], at most
+    MOST_ICE of glaciers in it and in each column next to it, as GRACE sees some 300 km around, and less rain than
+    MOST_RAIN [mm/yr]: where it is wetter, much of a season's water waits in rivers, floodplains and aquifers (rivers and
+    floodplains alone make a quarter of the changes in the Amazon basin: Getirana et al. 2017, doi:10.1002/2017GL074684).
     """
     from scipy.ndimage import maximum_filter
     ice = maximum_filter(np.asarray(glacier).reshape(rows, -1), size=3, mode=('nearest', 'wrap')).reshape(-1)
@@ -377,7 +377,7 @@ def start_from_biomass(start, biomass, woody):
 def stream_weight(name, observed, area, series):
     """(year, place): makes the squared error of a stream, averaged over ``series`` years, a share of its variance.
 
-    Every value counts by its area, every tower the same, whatever the year.
+    Every month seen counts by the area of its column, but where there are towers all columns count the same.
     """
     each = place_weight(name, area)
     seen = np.isfinite(observed) * each
@@ -551,11 +551,12 @@ def train(cfg, out, stop_at=np.inf):
     places = training_places(cfg, ex)
     n, series = len(places), cfg['series']
     observed, towers_ok = load_observed(cfg, ex, years, places)
+    wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
     weight = {name: w * stream_weight(name, observed[name], ex.area[places], series) for name, w in cfg['streams'].items()}
 
     january = [ex.january(y, places) for y in years]
-    starts, frozen_fraction = [start_from_biomass(start, observed['biomass'][0, 0], ex.woody[places]) for start, _ in january], january[0][1]
+    starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
     forcing = [ex.forcing(y, places) for y in years]
     predictors = static_predictors(ex.lat[places], ex.lon[places], jnp.asarray(ex.pft[places]), ex.n_pft)
     network = reference = init_network(predictors.shape[1], key=jax.random.PRNGKey(cfg['seed']))
@@ -678,8 +679,9 @@ def evaluate(cfg, out, stop_at=np.inf):
               | exposure({k: v[t][:, i][:, p] for k, v in shares.items()})
               for name in COMPARED
               for i, arm in enumerate(('default', 'fitted'))
-              for used in [trained & towers_ok if name in TOWERS else trained]
-              for place, p in (('training', used), ('held-out', ~used))
+              # Towers at the held-out places have taught the slopes of fluorescence: they are neither.
+              for used, kept_out in [(trained & towers_ok, ~towers_ok) if name in TOWERS else (trained, ~trained)]
+              for place, p in (('training', used), ('held-out', kept_out))
               for when, t in (('training', ~held_year), ('held-out', held_year))
               for target in [observed[name][t][..., p]] for seen in [np.isfinite(target)] if seen.any()}
     scores['provenance'] = dict(fit=fitted['identity'].tobytes().hex(), evaluation=identity(cfg).tobytes().hex(), update=int(fitted['update']))
