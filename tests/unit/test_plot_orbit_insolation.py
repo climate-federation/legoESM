@@ -18,3 +18,4 @@ def test_map_shape_and_obliquity_override(tmp_path):
     np.testing.assert_allclose(q[:, 0], q[:, 2], rtol=0.05)  # no seasons, symmetric
     mod.main(str(tmp_path))
     assert (tmp_path / "insolation_6ka_minus_1850.png").exists()
+    assert (tmp_path / "insolation_paleo_presets.png").exists()

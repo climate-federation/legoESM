@@ -350,6 +350,25 @@ def fv_scalar_advection_3d(
 # Vertical operators for height-based coordinates (non-hydrostatic)
 # ==============================================================================
 
+def vertical_transport_mass_flux(
+    field_full: jax.Array, mass_flux: jax.Array, layer_mass: jax.Array,
+) -> jax.Array:
+    """Vertical transport of a specific quantity on continuity's mass flux.
+
+    ``m df/dt = -d(F f) + f dF`` with 2-point interface values.  With
+    ``dm/dt = -dF`` from continuity, the column sums of ``m f`` and
+    ``m f^2 / 2`` are unchanged by it (momentum and kinetic energy).
+
+    ``field_full`` ``(..., nlev)``, level 0 at the top; ``mass_flux``
+    ``(..., nlev-1)`` [kg/m^2/s] positive UPWARD through the inner interfaces
+    (none through the lid and the ground); ``layer_mass`` ``(..., nlev)``
+    [kg/m^2].  Returns the tendency [field/s].
+    """
+    work = mass_flux * (field_full[..., :-1] - field_full[..., 1:])
+    work = jnp.pad(work, ((0, 0),) * (work.ndim - 1) + ((1, 1),))
+    return -0.5 * (work[..., :-1] + work[..., 1:]) / layer_mass
+
+
 def vertical_advection_height(
     field_full: jax.Array,
     w_half: jax.Array,

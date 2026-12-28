@@ -224,8 +224,8 @@ def select_places(tree, index, n):
     return jax.tree.map(lambda a: a[index] if getattr(a, 'ndim', 0) and a.shape[0] == n else a, tree)
 
 
-def load_leaf_area(cfg, ex, years):
-    """Observed monthly leaf area on the model grid, {year: (12, place)}; NaN where not seen."""
+def driver_months(cfg, ex):
+    """Reader of the satellite file: ``'2001-07'`` -> its streams on the model grid."""
     import xarray as xr
     with xr.open_dataset(cfg['driver_file']) as ds:
         lat, lon = np.asarray(ds.lat), np.asarray(ds.lon)
@@ -233,12 +233,15 @@ def load_leaf_area(cfg, ex, years):
         supported = np.all(np.isfinite(np.stack([np.asarray(ds[n]).reshape(-1) for n in DRIVER_PLANT_COVER])), axis=0)
     eligible = observations.native_land_fraction(water, supported)
     weights = observations.spatial_weights(lat, lon, np.unique(np.rad2deg(ex.lat)), np.unique(np.rad2deg(ex.lon)))
-    def month(name):
-        streams, _ = observations.load_driver_month(
-            cfg['driver_file'], name, weights, eligible, model_land_fraction=np.asarray(ex.gsd.f_land)[0],
-            groundwater_ok=np.zeros(ex.n, bool), glacier_columns=glacier_mask(ex.gsd))
-        return np.asarray(streams['LAI'].value)
-    return {y: np.stack([month(f'{y}-{m:02d}') for m in range(1, 13)]) for y in years}
+    return lambda month: observations.load_driver_month(
+        cfg['driver_file'], month, weights, eligible, model_land_fraction=np.asarray(ex.gsd.f_land)[0],
+        groundwater_ok=np.zeros(ex.n, bool), glacier_columns=glacier_mask(ex.gsd))[0]
+
+
+def load_leaf_area(cfg, ex, years):
+    """Observed monthly leaf area on the model grid, {year: (12, place)}; NaN where not seen."""
+    month = driver_months(cfg, ex)
+    return {y: np.stack([np.asarray(month(f'{y}-{m:02d}')['LAI'].value) for m in range(1, 13)]) for y in years}
 
 
 class Experiment:
@@ -331,6 +334,16 @@ def training_places(cfg, ex):
     return np.flatnonzero(ex.vegetated & ~held)
 
 
+def require_same_plants(fitted, ex):
+    """Raises where this processor sees other vegetated places or main plant types than the one that made the ``fitted`` file.
+
+    Rounding decides: an ocean cell with a land share of 7e-20 on a processor has none on a graphics card.
+    One cell more changes the draw of all held-out places, so places the fit has used would count as held out.
+    """
+    if not (np.array_equal(fitted['place'], np.flatnonzero(ex.vegetated)) and np.array_equal(fitted['main_type'], ex.pft[ex.vegetated])):
+        raise ValueError('other vegetated places or plant types than in the fit: run this on the kind of processor that made it')
+
+
 def identity(cfg):
     """Hash of configuration, code and inputs: contents, but size and time stamp for the forcing files."""
     lmip = load_config(cfg['lmip_config'])
@@ -375,7 +388,7 @@ def save_parameters(path, ex, network, reference, update, stamp):
     values = fitted(places, ex.pft[places])
     by_type = [fitted(land, np.full(len(land), k))['parameters'] for k in range(ex.n_pft)]
     part = path.with_suffix('.part.npz')
-    np.savez(part, update=update, identity=stamp, place=places, lat=np.rad2deg(ex.lat[places]), lon=np.rad2deg(ex.lon[places]),
+    np.savez(part, update=update, identity=stamp, place=places, main_type=ex.pft[places], lat=np.rad2deg(ex.lat[places]), lon=np.rad2deg(ex.lon[places]),
              **{k: np.asarray(v) for k, v in values['parameters'].items()},
              by_type_place=land, **{f'by_type_{k}': np.stack([np.asarray(v[k]) for v in by_type], axis=1) for k in PARAMETERS},
              **{f'initial_{k}': np.asarray(v) for k, v in values['initial'].items()})
@@ -478,6 +491,7 @@ def exposure(shares):
 def evaluate(cfg, out, stop_at=np.inf):
     """One free run over all years with the default and the fitted parameters side by side."""
     ex, fitted = Experiment(cfg), np.load(out / 'parameters.npz')
+    require_same_plants(fitted, ex)
     years, places = range(cfg['first_year'], cfg['last_year'] + 1), fitted['place']
     n = len(places)
     pair = lambda default, new: jnp.concatenate((jnp.full(n, default), jnp.asarray(new)))

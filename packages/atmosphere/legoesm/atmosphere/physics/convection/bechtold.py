@@ -2275,6 +2275,11 @@ def bechtold_convection(
             "diurnal correction subtracts from the closure's ZCAPE); "
             "enable both or neither."
         )
+    # Checked here because rain formed in the plume (the default) skips the split.
+    if config.precip_split_scheme not in ("constant", "autoconversion"):
+        raise ValueError(
+            f"unknown precip_split_scheme {config.precip_split_scheme!r}; "
+            "expected 'constant' or 'autoconversion'")
 
     # -- Column geometry, moist adiabat, CAPE ------------------------------
     # Pass q_v so dz / rho / z use virtual-temperature moist hydrostatic
@@ -3070,14 +3075,10 @@ def bechtold_convection(
         if config.precip_split_scheme == "constant":
             dq_c_conv_dt, dq_r_conv_dt = split_convective_rain(
                 dq_c_conv_dt, config.precip_efficiency)
-        elif config.precip_split_scheme == "autoconversion":
+        else:
             dq_c_conv_dt, dq_r_conv_dt = convective_autoconversion_split(
                 dq_c_conv_dt, plume.q_c_u,
                 config.autoconv_q_c_crit, config.autoconv_pe_max)
-        else:
-            raise ValueError(
-                f"unknown precip_split_scheme {config.precip_split_scheme!r}; "
-                "expected 'constant' or 'autoconversion'")
         _split_done = True
 
     # -- Optional downdraft (RH-dependent) ---------------------------------
@@ -3323,14 +3324,10 @@ def bechtold_convection(
     elif config.precip_split_scheme == "constant":
         dq_c_conv_dt, dq_r_conv_dt = split_convective_rain(
             dq_c_conv_dt, config.precip_efficiency)
-    elif config.precip_split_scheme == "autoconversion":
+    else:
         dq_c_conv_dt, dq_r_conv_dt = convective_autoconversion_split(
             dq_c_conv_dt, plume.q_c_u,
             config.autoconv_q_c_crit, config.autoconv_pe_max)
-    else:
-        raise ValueError(
-            f"unknown precip_split_scheme {config.precip_split_scheme!r}; "
-            "expected 'constant' or 'autoconversion'")
 
     # Sanitize the returned carry + diagnostics too — M_u_new is a real
     # physics-state carry (feeds next step's relaxation), so a non-finite here

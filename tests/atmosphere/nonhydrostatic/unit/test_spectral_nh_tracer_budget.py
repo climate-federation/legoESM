@@ -244,12 +244,12 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
     ahead of the spectral projection broke the J-weighted integral: dry and
     tracer mass both drifted +1.887e-10 in these 5 steps (+4.5e-11 per
     step, all from the horizontal slow-tendency projection)."""
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import TC2_PARAMS
+    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import LEGOESM_TC2_PARAMS
     from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
-        dcmip25_tc2_init_spectral,
+        legoesm_tc2_init_spectral,
     )
-    x = float(TC2_PARAMS["small_earth_factor"])
-    state, hc, tm = dcmip25_tc2_init_spectral(
+    x = float(LEGOESM_TC2_PARAMS["small_earth_factor"])
+    state, hc, tm = legoesm_tc2_init_spectral(
         create_gaussian_grid(_N_MAX), n_levels=_NLEV, subcase="a")
     J = tm.jacobian
     assert float(J.min()) < 0.95                    # terrain is present
@@ -265,7 +265,7 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
         n_acoustic_substeps=20, semi_implicit_acoustic=True,
         sponge_width=15000.0, sponge_coeff=1.0 / (0.1 * 86400.0),
         hyperdiff_coeff=2.338e15 * 4.0 / x ** 4, small_earth_factor=x,
-        rotating=bool(TC2_PARAMS.get("rotating", True)), fix_mass=False)
+        rotating=bool(LEGOESM_TC2_PARAMS.get("rotating", True)), fix_mass=False)
     model = SpectralCompressibleEulerModel(g, hc, tm, cfg)
     t0 = float(model.compute_tracer_mass(state)[0])
     m0 = float(model.compute_dry_mass(state))

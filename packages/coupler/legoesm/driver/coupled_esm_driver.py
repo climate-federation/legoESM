@@ -2330,10 +2330,11 @@ class CoupledESMDriver:
             # Well-mixed box: the surface sees the global scalar everywhere.
             co2_ppmv = jnp.full_like(p_s, self._co2_box_vmr() * 1.0e6)
         else:
-            # Radiation's CO2 (GHG file / experiment trajectory, else config).
+            # Radiation's CO2 (GHG file / experiment trajectory, else the atmosphere
+            # driver's config: a fixed experiment replaces its gases at setup).
             from legoesm.core.coupling_fields import land_co2_ppmv
             co2_ppmv = jnp.full_like(p_s, land_co2_ppmv(
-                self._atm.radiation_ghg_vmr(day), self.atm_config.co2_ppmv))
+                self._atm.radiation_ghg_vmr(day), self._atm.config.co2_ppmv))
 
         from legoesm.core.coupling_fields import lowest_level_height
         return AtmToSurface(

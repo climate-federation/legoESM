@@ -44,7 +44,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
-from legoesm.core.tracers import N_INACT_TRACER
+from legoesm.core.tracers import N_INACT_TRACER, THOMPSON_AEROSOL_TRACERS
 from legoesm.core.state import (
     MPAS_SFC_DIAG_CONVECTIVE_KEYS,
     SW_DOWN_SFC_BANDS,
@@ -116,6 +116,9 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
 )
 
 
+_NUMBER_OPTION_TRACERS = (N_INACT_TRACER, *(t.name for t in THOMPSON_AEROSOL_TRACERS))
+
+
 class PhysicsConfig(NamedTuple):
     """Unified physics configuration.
 
@@ -137,7 +140,7 @@ class PhysicsConfig(NamedTuple):
         "ysu", "edmf", "none").
     microphysics : MicrophysicsConfig
         Microphysics configuration (schemes: "kessler", "sundqvist",
-        "seifert_beheng", "morrison", "thompson", "p3", "sdm",
+        "seifert_beheng", "morrison", "thompson", "thompson_aerosol", "p3", "sdm",
         "fast_sbm", "ml_emulator", "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
         "none").
     gravity_wave_drag : GravityWaveDragConfig
@@ -1728,7 +1731,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             tracer_tends_out = {
                 k: Field(data=v, name=f"d{k}_dt_phys",
                          dims=first.dT_dt.dims,
-                         units="1/(kg s)" if k == N_INACT_TRACER else "kg/kg/s")
+                         units="1/(kg s)" if k in _NUMBER_OPTION_TRACERS else "kg/kg/s")
                 for k, v in combined_tracer_tends.items()
             }
         combined_dv_dt = None

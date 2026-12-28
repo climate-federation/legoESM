@@ -50,21 +50,32 @@ def test_falls_back_to_fveg_when_no_split():
     np.testing.assert_allclose(float(t), 3.0, atol=1e-10)   # 0.3 * 10
 
 
-def test_mixed_sign_components_fall_back_to_fveg():
-    """codex: transpiration (LE_canopy>0) with soil dew (LE_soil<0) cannot be
-    routed by one fraction of the net stream -> defer to f_veg (no worse than the
-    prior net-based behaviour), NOT the (wrong) all-to-root ratio=1."""
-    b, t = _call(10.0, f_veg=0.3, le_c=20.0, le_s=-10.0)
-    np.testing.assert_allclose(float(t), 3.0, atol=1e-10)   # f_veg fallback, not 10
-    assert abs(float(t) - 10.0) > 1.0
+def test_mixed_signs_draw_from_the_evaporating_side():
+    """The net stream of transpiration over soil dew comes from the roots, that of
+    soil evaporation under leaf dew from the top boundary, whatever f_veg says."""
+    np.testing.assert_allclose(_call(10.0, 0.3, 20.0, -10.0), (0.0, 10.0), atol=1e-12)
+    np.testing.assert_allclose(_call(10.0, 0.3, -10.0, 20.0), (10.0, 0.0), atol=1e-12)
 
 
-def test_zero_total_le_falls_back_and_grad_finite():
-    """LE_canopy==LE_soil==0 -> fall back to f_veg, and AD stays finite (the
-    double-where guard prevents a 0/0 NaN gradient)."""
-    b, t = _call(4.0, f_veg=0.6, le_c=0.0, le_s=0.0)
-    np.testing.assert_allclose(float(t), 2.4, atol=1e-10)   # 0.6 * 4 (fallback)
+def test_no_jump_where_a_component_passes_zero():
+    """A transpiration (or soil flux) of zero up to rounding must not change the
+    split: a compiled step may evaluate it twice with different rounding, and the
+    soil then loses water that no flux reports."""
+    for le in ((1e-11, 50.0), (50.0, 1e-11)):
+        plus = _call(10.0, 0.6, *le)
+        for sign in (0.0, -1.0):
+            other = _call(10.0, 0.6, *(x if x > 1.0 else sign * x for x in le))
+            np.testing.assert_allclose(other, plus, atol=1e-10)
 
+
+def test_no_jump_where_both_components_vanish():
+    """Down to no flux at all the share moves continuously to the top boundary."""
+    lc = np.array([1.001e-12, 1e-12, 0.999e-12, 1e-14, 0.0, -1e-14])
+    t = np.array([_call(1.0, 0.6, x, 0.0)[1] for x in lc])
+    np.testing.assert_allclose(t, np.clip(lc / 1e-12, 0.0, 1.0), atol=1e-9)
+
+
+def test_grad_finite_without_any_flux():
     def loss(le_c):
         _, tt = _partition_latent_root_top(
             jnp.asarray([4.0]), _NO, jnp.asarray([0.6]),

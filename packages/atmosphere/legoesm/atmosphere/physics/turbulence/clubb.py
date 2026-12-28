@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7909)
+Table of contents (sections, in order; flag reference table at line 7924)
 -----------------------------------------------------------------------------
   1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -50,7 +50,7 @@ Table of contents (sections, in order; flag reference table at line 7909)
   18. [line  5692] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6536] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6551] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -1266,11 +1266,11 @@ MIXING_LENGTH_THVM = ("host", "clubb")
 HOST_THETAL_FORMS = ("cam21", "cam22")
 RCM_SUPERSAT_FORMS = ("off", "cam21")
 HYDROMETEOR_MIXING_FORMS = ("off", "cam6")
-# What "cam6" mixes: CAM6's transported constituents that this model carries as
-# host tracers (clubb_intr.F90:675-706, lq).  Not among them: vapour and cloud
-# liquid (closure), droplet number (lq(ixnumliq) = .false., mixed by the
-# activation scheme).  Graupel, which CAM6 does not have, goes with snow.
-MIXED_HYDROMETEORS = ("q_i", "q_r", "q_s", "q_g", "N_i", "N_r", "N_s")
+# What "cam6" mixes: CAM6's transported constituents carried here as host tracers
+# (clubb_intr.F90:675-706, lq).  Not among them: vapour and cloud liquid (closure),
+# droplet number (lq(ixnumliq) = .false., activation scheme).  Graupel (not in CAM6)
+# goes with snow.  nwfa, nifa: aerosols that only aerosol-aware Thompson carries.
+MIXED_HYDROMETEORS = ("q_i", "q_r", "q_s", "q_g", "N_i", "N_r", "N_s", "nwfa", "nifa")
 
 
 def host_thetal_form(config) -> str:

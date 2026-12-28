@@ -137,13 +137,17 @@ class TestScalingReadiness:
         assert rt.local_device_count >= 1
 
     def test_c16_compile_and_run(self, tmp_path):
-        """C16/L10 compile + 1-day run completes and reports timing."""
+        """C16/L32 compile + 1-day run completes and reports timing."""
+        # Since e137cbf996 the cube runs physics on the column lane, in fp64.  Its 5 and
+        # 10 levels are FV3's shallow-water tables with the lid at 500 hPa, too low for
+        # convection; L32 is the lane's full-depth table.
         cfg = ExperimentConfig(
-            grid=GridConfig(resolution=16, nlev=10),
-            dycore=DycoreConfig(energy_fixer=False, dt=600.0),
+            grid=GridConfig(resolution=16, nlev=32),
+            dycore=DycoreConfig(column_lane=True, energy_fixer=False, dt=600.0),
             output=OutputConfig(diag_days=1),
             days=1,
             dataset="analytical",
+            precision="fp64",
         )
         driver = ModelDriver(cfg, output_dir=tmp_path)
         driver.setup()
@@ -153,8 +157,8 @@ class TestScalingReadiness:
         wall = time.monotonic() - t0
 
         assert status == "COMPLETED"
-        sypd = 1.0 / (wall / 86400.0)  # simulated years per day
-        print(f"\n  C16/L10: {wall:.1f}s wall time, ~{sypd:.0f} SYPD")
+        sypd = 86400.0 / wall / 365.0  # simulated years per day; the run is one day
+        print(f"\n  C16/L32: {wall:.1f}s wall time, ~{sypd:.1f} SYPD")
 
     def test_all_carry_leaves_are_arrays(self):
         """Every leaf in SegmentCarry is a JAX array (no Python objects)."""

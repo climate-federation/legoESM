@@ -7,6 +7,9 @@ differentiable.
 
 from __future__ import annotations
 
+import copy
+from collections import namedtuple
+from functools import lru_cache
 from math import prod as _prod
 from typing import NamedTuple
 
@@ -14,6 +17,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
+from legoesm.core.param_overrides import apply_param_overrides
 
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
 # Crossover for the two numerically-stable softplus-inverse branches.  Below it
@@ -27,7 +31,7 @@ _SOFTPLUS_INV_CROSSOVER = 20.0
 # Fields that are never included in the control vector (boundary conditions).
 _STATIC_FIELDS = frozenset({
     "phis", "h_s", "H_bathy", "land_mask",
-    "H_bathy_hat", "land_mask_grid", "phis_hat",
+    "H_bathy_hat", "land_mask_grid", "phis_hat", "u_mask", "v_mask",
 })
 
 
@@ -38,12 +42,19 @@ class ControlEntry(NamedTuple):
     size: int
     shape: tuple[int, ...]
     transform: str  # "identity", "log", "softplus"
+    seam: bool = False  # last column = first one, stored twice (see build_control_spec)
 
 
 class ControlVectorSpec(NamedTuple):
-    """Specification mapping state fields to control vector slices."""
+    """Specification mapping state fields to control vector slices.
+
+    ``wet`` (optional): one boolean array per entry, or None for an unmasked entry.  Where it is
+    False (land cells, closed faces) :func:`control_to_state` keeps the template's value and
+    :func:`control_to_increment` gives 0, so the control there has no effect and no gradient.
+    """
     entries: tuple[ControlEntry, ...]
     total_size: int
+    wet: tuple | None = None
 
 
 def _field_names(state) -> tuple[str, ...]:
@@ -61,6 +72,7 @@ def build_control_spec(
     grid=None,
     fields: tuple[str, ...] | None = None,
     transforms: dict[str, str] | None = None,
+    wet_masks: dict | None = None,
 ) -> ControlVectorSpec:
     """Build control vector specification from a template state.
 
@@ -75,6 +87,12 @@ def build_control_spec(
     transforms : dict, optional
         Per-field transforms. Keys are field names, values are
         "identity", "log", or "softplus".
+    wet_masks : dict, optional
+        Per-field mask (> 0.5 = ocean cell / open face), of the field's shape or of its leading
+        (horizontal) axes.  See :class:`ControlVectorSpec`.
+
+    ``u`` of a lat-lon C-grid ocean state holds the periodic face twice, ``u[:, 0]`` and
+    ``u[:, -1]``; the first column is the control and is copied to the last one.
 
     Returns
     -------
@@ -124,10 +142,31 @@ def build_control_spec(
                 size=size,
                 shape=shape,
                 transform=tfm,
+                seam=name == "u" and hasattr(state, "u_mask"),
             ))
             offset += size
 
-    return ControlVectorSpec(entries=tuple(entries), total_size=offset)
+    wet = None
+    if wet_masks is not None:
+        unknown = set(wet_masks) - {e.field_name for e in entries}
+        if unknown:
+            raise ValueError(f"wet_masks given for {sorted(unknown)}, not in the control vector")
+        wet = tuple(_expand_mask(wet_masks.get(e.field_name), e) for e in entries)
+    return ControlVectorSpec(entries=tuple(entries), total_size=offset, wet=wet)
+
+
+def _expand_mask(mask, entry: ControlEntry):
+    if mask is None:
+        return None
+    mask = jnp.asarray(mask.data if isinstance(mask, Field) else mask) > 0.5
+    if mask.shape != entry.shape[:mask.ndim]:
+        raise ValueError(f"wet mask of {entry.field_name} has shape {mask.shape}; expected the "
+                         f"leading axes of {entry.shape}")
+    return jnp.broadcast_to(mask.reshape(mask.shape + (1,) * (len(entry.shape) - mask.ndim)), entry.shape)
+
+
+def _entry_masks(spec: ControlVectorSpec) -> tuple:
+    return spec.wet if spec.wet is not None else (None,) * len(spec.entries)
 
 
 def _forward_transform(x: jax.Array, transform: str) -> jax.Array:
@@ -188,6 +227,21 @@ def state_to_control(state, spec: ControlVectorSpec) -> jax.Array:
     return jnp.concatenate(parts)
 
 
+def _acting_controls(raw, entry, wet):
+    """Controls of one entry in its shape: the seam column repeats the first one, dry ones are 0.  Before
+    the transform, so that a control without effect cannot overflow in exp() and give a NaN gradient."""
+    raw = raw.reshape(entry.shape)
+    if entry.seam:
+        raw = raw.at[:, -1].set(raw[:, 0])
+    return raw if wet is None else jnp.where(wet, raw, jnp.zeros((), raw.dtype))
+
+
+def _keep_dry(arr, wet, template_val):
+    if wet is None:
+        return arr
+    return jnp.where(wet, arr, template_val.data if isinstance(template_val, Field) else template_val)
+
+
 def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
     """Unflatten 1D control vector to state NamedTuple. Differentiable.
 
@@ -204,9 +258,9 @@ def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
     replacements = {}
     tracer_replacements = {}
 
-    for entry in spec.entries:
+    for entry, wet in zip(spec.entries, _entry_masks(spec)):
         raw = jax.lax.dynamic_slice(x, (entry.offset,), (entry.size,))
-        arr = _inverse_transform(raw.reshape(entry.shape), entry.transform)
+        arr = _inverse_transform(_acting_controls(raw, entry, wet), entry.transform)
 
         name = entry.field_name
         if "." in name:
@@ -216,12 +270,14 @@ def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
             # Reconstruct Field with metadata from template
             template_container = getattr(template_state, parent)
             template_val = template_container[child]
+            arr = _keep_dry(arr, wet, template_val)
             if isinstance(template_val, Field):
                 tracer_replacements[parent][child] = template_val.replace(data=arr)
             else:
                 tracer_replacements[parent][child] = arr
         else:
             template_val = getattr(template_state, name)
+            arr = _keep_dry(arr, wet, template_val)
             if isinstance(template_val, Field):
                 replacements[name] = template_val.replace(data=arr)
             else:
@@ -257,9 +313,9 @@ def control_to_increment(dx: jax.Array, spec: ControlVectorSpec, template_state)
     replacements = {}
     tracer_replacements = {}
 
-    for entry in spec.entries:
+    for entry, wet in zip(spec.entries, _entry_masks(spec)):
         raw = jax.lax.dynamic_slice(dx, (entry.offset,), (entry.size,))
-        arr = raw.reshape(entry.shape)
+        arr = _acting_controls(raw, entry, wet)
 
         name = entry.field_name
         if "." in name:
@@ -286,6 +342,59 @@ def control_to_increment(dx: jax.Array, spec: ControlVectorSpec, template_state)
         replacements[parent] = new_container
 
     return zero_state._replace(**replacements)
+
+
+# ---------------------------------------------------------------------------
+# Joint state + parameter control (state augmentation)
+# ---------------------------------------------------------------------------
+#
+# Uncertain model parameters become one more field of the state, ``params``, a dict of
+# arrays.  Everything that takes a state then estimates both: name ``"params"`` in
+# ``build_control_spec(..., fields=...)`` and give the prior of a parameter through its
+# transform (``{"params.K_v": "log"}`` keeps it positive) and its entry of B.
+
+@lru_cache(maxsize=None)
+def _augmented_type(state_type):
+    cls = namedtuple(f"{state_type.__name__}WithParams", (*state_type._fields, "params"))
+    cls.state_type = state_type
+    return cls
+
+
+def augment_state(state, params: dict):
+    """``state`` with the extra field ``params`` = {name: array}; every other field is unchanged."""
+    return _augmented_type(type(state))(*state, {k: jnp.asarray(v) for k, v in params.items()})
+
+
+def split_state(augmented):
+    """``(state, params)`` of an :func:`augment_state` result."""
+    return augmented.state_type(*augmented[:-1]), augmented.params
+
+
+class ParamModel:
+    """``model`` stepping an augmented state: the ``model.config`` fields named in ``params`` are
+    read from the state (traced, so differentiable), and the parameters persist, d(params)/dt = 0.
+
+    ``fields`` lists what may be estimated: config fields that the step reads from ``model.config``
+    every time and that nothing copied at construction (such a copy, e.g. gravity inside a mixing
+    scheme, would keep the old value unnoticed).  The default holds for the lat-lon / tripolar and
+    MPAS oceans: background vertical diffusivity and viscosity.  A configuration can still ignore a
+    listed field; :func:`legoesm.da.cost_function.assert_params_active` raises on that.
+
+    ponytail: top-level config fields only; add dotted paths when a nested closure parameter is estimated.
+    """
+
+    def __init__(self, model, fields: tuple[str, ...] = ("K_v", "A_v")):
+        self.model, self.fields = model, fields
+
+    def step(self, augmented, dt):
+        state, params = split_state(augmented)
+        if not set(params) <= set(self.fields):
+            raise ValueError(f"parameters {sorted(set(params) - set(self.fields))} are not among the "
+                             f"config fields this model may take from the state: {self.fields}")
+        # A new clone per trace: the models jit their step with ``self`` static.
+        model = copy.copy(self.model)
+        model.config = apply_param_overrides(self.model.config, params)
+        return augment_state(model.step(state, dt), params)
 
 
 # ---------------------------------------------------------------------------

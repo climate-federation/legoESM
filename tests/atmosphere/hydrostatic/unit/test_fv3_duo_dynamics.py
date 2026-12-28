@@ -1435,7 +1435,19 @@ def test_wall_default_surface_is_frozen():
 # surface + only dycore.w_limiter_heat_return=True. Historical drift is
 # recorded, not re-approved. False is allowed and routed to both model
 # constructors and both remap execution paths.
-_WALL_SURFACE_SHA256 = "e81a2d4dd08200294a648baa72b9a2d64ef8664b6795ef9acad4967ca37c1024"
+#
+# 2026-12-28 (#2969): the surfaces of deca2e893b, whose tree reproduces the old
+# literal, and of today were compared field by field: 491 -> 610 paths, 0 REMOVED,
+# 1 MOVED (land_beta 1.0 -> None, b14c87b617), 119 ADDED (cam6_*, clubb_*, tofd.*,
+# land_*, morrison_*, rrtmgp_*, trace gases, mpas_* dycore knobs, scheme variants).
+# None acts here at its default: besides allow-listed fields the closed lane reads
+# only microphysics options, and _spectral_micro_config hands those on only where
+# they differ from the default.  The allow-list gained one field, kessler_variant,
+# which this lane reads there; at its default "escomp", the Kessler scheme this lane
+# ran before the field existed, apply_microphysics_experiment_flags changes nothing.
+# Later that day: 1 ADDED, thompson_aerosol (None; #3228), refused on this lane when
+# set.  Without it the surface gives the digest before (01016e3c...).
+_WALL_SURFACE_SHA256 = "5686996d85325a443f662590fae8bb9c30774e918e2c99b66822a5bda773db2e"
 
 
 def test_wall_leaf_types_are_scalar():
