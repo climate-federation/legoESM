@@ -66,8 +66,11 @@ def supercooled_column(config=ThompsonAerosolConfig(), *, ascent=ASCENT):
         number_profiles={"N_c": N_DROPLETS})
 
 
-def run(scm, nsteps):
-    """``({name: path [kg/m2] after every step}, final state)``."""
+def run(scm, nsteps, *, scan=True):
+    """``({name: path [kg/m2] after every step}, final state)``.
+
+    ``scan=False`` steps in Python, for ``jax.grad``: its compiled loop over this
+    scheme takes 13 minutes and 45 GB to compile (CPU)."""
     dp = scm.sigma_coord.layer_thickness_dp(scm.state.p_s.data)
 
     def path(state, names):
@@ -79,9 +82,16 @@ def run(scm, nsteps):
         carry = (state, phys if new_phys is None else new_phys, t + scm.dt)
         return carry, {"liquid": path(state, LIQUID), "ice": path(state, ICE)}
 
-    (final, _, _), paths = jax.lax.scan(
-        body, (scm.state, scm.phys_state, scm.t_seconds), None, length=nsteps)
-    return paths, final
+    carry = (scm.state, scm.phys_state, scm.t_seconds)
+    if scan:
+        carry, paths = jax.lax.scan(body, carry, None, length=nsteps)
+    else:
+        steps = []
+        for _ in range(nsteps):
+            carry, out = body(carry, None)
+            steps.append(out)
+        paths = jax.tree.map(lambda *x: jnp.stack(x), *steps)
+    return paths, carry[0]
 
 
 def main(argv=None):
