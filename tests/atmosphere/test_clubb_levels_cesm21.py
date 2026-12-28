@@ -110,6 +110,26 @@ def test_gradient_reaches_length_and_skewness():
     assert float(jnp.abs(jax.grad(f)(L, jnp.asarray(Skw))).max()) > 0.0
 
 
+@pytest.mark.parametrize("levels", C.LEVEL_FORMS)
+def test_each_interface_hears_only_the_layer_under_it(levels):
+    """d C6thl(interface k) / d Lscale(layer j): in "cesm" only j = k - 1, with the damping's own
+    slope; in "release" the layer above counts as well."""
+    _, (p, zt, Lscale, Skw, _, gr) = _coefficients(levels)
+    cfg = C.CLUBBConfig(levels=levels)
+
+    def c6(L):
+        L = jnp.asarray(Lscale).at[0].set(L)
+        return C.compute_C6_C7_Skw_fnc(jnp.asarray(Skw), jnp.maximum(C.zt2zm(L, gr), 0.0), cfg, gr, L)[1][0]
+    J = np.asarray(jax.jacobian(c6)(jnp.asarray(Lscale[0])))                    # (interface, layer)
+    k, j = np.nonzero(J)
+    assert k.size >= 2
+    if levels == "cesm":
+        assert np.array_equal(j, k - 1) and np.all(zt[0, j] > 100.0) and np.all(Lscale[0, j] < p.wpxp_L_thresh)
+        np.testing.assert_allclose(J[k, j], (p.C6thl - p.C6thl_Lscale0) / p.wpxp_L_thresh, rtol=1e-12)
+    else:
+        assert np.any(j == k)
+
+
 def test_unknown_or_unread_choices_are_refused():
     with pytest.raises(ValueError, match="levels must be one of"):
         C.level_form(C.CLUBBConfig(levels="ground"))
