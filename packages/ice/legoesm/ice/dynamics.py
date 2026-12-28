@@ -3,11 +3,13 @@
 Solves the ice momentum equation using Elastic-Viscous-Plastic (EVP)
 subcycling (Hunke & Dukowicz 1997):
 
-    m du/dt = tau_air + tau_ocean - mfk x u + div(sigma)
+    m du/dt = tau_air + tau_ocean - mfk x u + div(A sigma) / A
 
-where m = rho_ice * h is ice mass per unit area, tau_air and tau_ocean
-are wind and ocean drag stresses, f is the Coriolis parameter,
-and sigma is the internal stress tensor from the VP/EVP rheology.
+per unit ICE-COVERED area: m = rho_ice * h is the ice mass, tau_air and
+tau_ocean are wind and ocean drag stresses, f is the Coriolis parameter,
+sigma is the internal stress tensor from the VP/EVP rheology and A the ice
+concentration.  Times A this is the equation of CICE and NEMO SI3 per
+grid-cell area (Connolley et al. 2004); see ``ice_stress_force``.
 
 The sea-surface-tilt / ocean-pressure-gradient force ``- m g grad(eta_ocean)``
 (H&D97 eq. 2; CICE ``strtltx``) is implemented as an OPTIONAL ``-g grad(eta)``
@@ -32,6 +34,8 @@ References
 ----------
 - Hunke, E. C. & Dukowicz, J. K. (1997): An elastic-viscous-plastic model
   for sea ice dynamics. J. Phys. Oceanogr., 27, 1849-1867.
+- Connolley, W. M., et al. (2004): On the consistent scaling of terms in the
+  sea-ice dynamics equation. J. Phys. Oceanogr., 34, 1776-1780.
 """
 
 from __future__ import annotations
@@ -499,6 +503,34 @@ def stress_divergence(
     raise TypeError(f"unsupported grid {type(grid).__name__} for stress_divergence")
 
 
+def ice_stress_force(
+    sigma_11: jnp.ndarray,
+    sigma_22: jnp.ndarray,
+    sigma_12: jnp.ndarray,
+    concentration: jnp.ndarray,
+    grid,
+    stencil=None,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Force of the ice stress per ice-covered area [N/m^2]: ``+ div(A S) / A``.
+
+    ``S`` [N/m, tension positive] is per ice area, like the strength it comes from
+    (``P* h`` with the thickness of the ice itself).  Two neighbours pull on each
+    other with ``A S``, one value for both, so the ice as a whole gains no momentum:
+    ``sum(area A r x F)`` over the ice plus the same sum over the cells without ice
+    is the net torque of ``stress_divergence`` alone, zero on the cube (#3223).
+
+    Cells without ice (``A`` at or below ``_ICE_PRESENCE_THRESHOLD``) carry no
+    stress.  There the function returns ``div(A S)`` [N/m^2 of the cell]: the pull
+    of the ice on the coast or on open water, the sink of the ice's momentum.
+    """
+    has_ice = concentration > _ICE_PRESENCE_THRESHOLD
+    cover = jnp.where(has_ice, concentration, 0.0)
+    fx, fy = stress_divergence(
+        cover * sigma_11, cover * sigma_22, cover * sigma_12, grid, stencil)
+    per_ice_area = 1.0 / jnp.where(has_ice, concentration, 1.0)
+    return fx * per_ice_area, fy * per_ice_area
+
+
 # ==============================================================================
 # Free-drift velocity
 # ==============================================================================
@@ -743,10 +775,11 @@ def evp_solver(
 
     # Ice mass per unit ice-covered area: rho_ice · h.  In the CICE
     # equation of motion, both the wind/ocean stress AND the mass scale
-    # by concentration A: m_grid · du/dt = A · tau_a + A · tau_o + ...,
-    # which simplifies to rho_ice · h · du/dt = tau_a + tau_o + ...
+    # by concentration A: m_grid · du/dt = A · tau_a + A · tau_o + div(A · S),
+    # which simplifies to rho_ice · h · du/dt = tau_a + tau_o + div(A · S) / A
     # because air_ice_stress / ocean_ice_stress already return stress
-    # per unit ice-covered area (no A factor).  Including concentration
+    # per unit ice-covered area (no A factor); the stress S of the rheology is
+    # per ice area too, see ``ice_stress_force``.  Including concentration
     # in m_ice without also weighting the stresses introduces a 1/A
     # over-acceleration in the marginal-ice zone.  An earlier audit
     # iteration claimed the original ``rho_ice · max(h, 0.01)`` was
@@ -789,8 +822,11 @@ def evp_solver(
             Delta_min,
         )
 
-        # 3. Stress divergence
-        Fx, Fy = stress_divergence(s11_new, s22_new, s12_new, grid, stencil)
+        # 3. Force of the ice stress, + div(A S) / A [N/m^2 of ice], the unit of
+        #    the air and ocean stress below.  In cells without ice it is the
+        #    reaction of the coast; it leaves with their velocity (mask below).
+        Fx, Fy = ice_stress_force(
+            s11_new, s22_new, s12_new, concentration, grid, stencil)
 
         # 4. External forces (recomputed with current velocity).  Air
         #    stress stays explicit.  Ocean drag is split (Hunke &
@@ -3474,8 +3510,11 @@ def mevp_solver(
             Delta_min,
         )
 
-        # 3. Stress divergence
-        Fx, Fy = stress_divergence(s11_new, s22_new, s12_new, grid, stencil)
+        # 3. Force of the ice stress, + div(A S) / A [N/m^2 of ice], the unit of
+        #    the air and ocean stress below.  In cells without ice it is the
+        #    reaction of the coast; it leaves with their velocity (mask below).
+        Fx, Fy = ice_stress_force(
+            s11_new, s22_new, s12_new, concentration, grid, stencil)
 
         # 4. External stresses at u^p (Picard linearisation).  Air stress
         #    stays explicit; ocean drag is split — magnitude ``vrel`` at
