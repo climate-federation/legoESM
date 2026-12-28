@@ -113,8 +113,24 @@ def test_smooth_where_the_two_extinctions_meet():
     flat = lambda c: jnp.concatenate([jnp.stack(x) for x in ground(c)])  # noqa: E731
     at, below, above = (np.asarray(flat(jnp.asarray(cz + d))) for d in (0.0, -1e-3, 1e-3))
     np.testing.assert_allclose(at, 0.5 * (below + above), rtol=0, atol=1e-6)
-    slope = np.asarray(jax.jacfwd(flat)(jnp.asarray(cz + 1e-4)))
-    np.testing.assert_allclose(slope, (above - below) / 2e-3, rtol=0, atol=1e-3)
+    for d in (0.0, 1e-4):                                     # at the point itself and beside it
+        slope = np.asarray(jax.jacfwd(flat)(jnp.asarray(cz + d)))
+        np.testing.assert_allclose(slope, (above - below) / 2e-3, rtol=0, atol=1e-3)
+
+
+def test_the_first_light_and_a_ground_that_reflects_all_of_a_band():
+    """What the column absorbs is (1 - brightness) S: its derivative at S = 0 too, and with a
+    visible band that is wholly reflected the ultraviolet still counts."""
+    one, cosz = jnp.ones((1, 1)), jnp.asarray([0.5])
+
+    def absorbed(sw, vis, nir):
+        alb = (jnp.asarray([vis]), jnp.asarray([nir]))
+        x = clm5_canopy_light(sw * jnp.ones(1), cosz, *alb, alb, one, 0.0 * one, 0.0 * one, _BARE * one)
+        return (x.sw_sun + x.sw_sha + x.sw_ground)[0, 0]
+    for vis, nir in ((0.1, 0.2), (1.0, 0.3), (1.0, 1.0)):
+        left = 1.0 - float(broadband_albedo(jnp.asarray(vis), jnp.asarray(nir)))
+        assert float(absorbed(300.0, vis, nir)) == pytest.approx(300.0 * left, rel=1e-12)
+        assert float(jax.grad(absorbed)(0.0, vis, nir)) == pytest.approx(left, rel=1e-12) and left > 0.0
 
 
 def test_gradients():
