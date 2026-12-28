@@ -69,10 +69,11 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
     # Native cells of 10 degrees; every source has its own order of latitudes and start of longitudes, as the real ones.
     rng = np.random.default_rng(5)
     land = np.where(rng.random((18, 36)) < .4, 0., .4 + .6 * rng.random((18, 36)))                    # south to north, 5 ... 355
-    land[9, 4] = 1.
+    land[9, 4] = land[4:6, 9:11] = 1.
     years = np.arange(1750, 2024)
     fires = land * .3 * rng.random((len(years), 12, 18, 36))                                         # share of the whole cell, no deforestation
-    fuel = .2                                                                                         # kg CO2 per burned m2
+    fuel = np.full((18, 36), .2)                                                                      # kg CO2 per burned m2
+    fuel[4:6, 9:11] = 1e-6                                                                            # emissions that tell nothing
     cleared = np.broadcast_to(.25 * np.repeat(np.arange(9) % 2, 2)[:, None], (18, 36))                 # deforestation, share of all fires; one value per cell of the run
     west = lambda x: np.roll(x, 18, -1)                                                                # -175 ... 175
     (tmp_path / "BA").mkdir()
@@ -106,8 +107,11 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
     builder.build(tmp_path / "BA", tmp_path, tmp_path / "driver.nc", tmp_path / "out.nc", 9)
     lat, lon = (np.rad2deg(np.asarray(a)) for a in builder.grid_latlon_rad(builder.make_grid("latlon", 9)))
     got = load_burned_area(tmp_path / "out.nc", [1700, 1749, 1750, 1800, 1899, 1900, 2000, 2001, 2020, 2021, 2023, 2025], lat, lon)
+    share = lambda x: burned_share_of_land(x, land, LAT, LON, lat.reshape(9, 18)[:, 0], lon[:18])
     for k, y in enumerate((1750, 1750, 1750, 1800, 1899, 1900, 2000, 2001, 2020, 2021, 2023, 2023)):
-        want = burned_share_of_land(fires[y - 1750], land, LAT, LON, lat.reshape(9, 18)[:, 0], lon[:18])
+        want = share(fires[y - 1750])
+        if y < 2001:
+            want[:, 2, 5] = share(fires[251:271].mean(0))[:, 2, 5]
         if y == 1800:
             want[0, 4, 2] = builder.MOST
         np.testing.assert_allclose(got[k], want.reshape(12, -1), rtol=2e-6, atol=1e-7, err_msg=str(y))

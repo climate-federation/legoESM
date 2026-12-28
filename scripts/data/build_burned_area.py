@@ -7,9 +7,10 @@ Deforestation fires are left out (land-use change counts them); crop-residue and
   scaled to GFED5), minus the deforestation share of 2016-2020 of each cell and calendar month.
 * 1750-2000: CO2 emissions of the CMIP7 fires (BB4CMIP7, without deforestation) divided by the emission per
   burned area of the same cell over 2001-2020.  Changes of the fuel therefore count as changes of area.
+  Cells that emit less than ``LEAST_FUEL`` keep their mean year of 2001-2020: their emissions tell nothing.
 * 1700-1749 repeat 1750; 2024 and 2025 repeat 2023.
 
-A month that would burn more than ``MOST`` of the land (a cell with next to no emission per burned area) is cut
+A month that would burn more than ``MOST`` of the land (coasts, where the products disagree on the land) is cut
 there; the lost area is printed.
 
 Usage::
@@ -36,6 +37,7 @@ from legoesm.land.observation_operators import DAYS_IN_MONTH
 FIRST, EMISSIONS, OBSERVED, DRIVER, LAST = 1700, range(1750, 2024), range(2001, 2021), range(2021, 2024), 2025
 RECENT = 5                                   # last observed years whose deforestation share 2021-2023 take
 MOST = .9
+LEAST_FUEL = .02                             # [kg CO2 per burned m2]; 99 % of the area that burns emits more than .08
 
 
 def cell_area(lat, nlon):
@@ -105,8 +107,9 @@ def build(gfed5, emissions, driver, out, resolution):
     emission, *native = emission_reader(emissions)
     emitted = {y: mean(emission(y), native) for y in EMISSIONS if y <= OBSERVED[-1]}
     reference = sum(emitted[y].sum(0) for y in OBSERVED)
-    per_emission = np.where(reference > 0, burned.sum((0, 1)) / np.where(reference > 0, reference, 1.), 0.)
-    area |= {y: emitted[y] * per_emission for y in EMISSIONS if y < OBSERVED[0]}
+    usable = reference > LEAST_FUEL * burned.sum((0, 1))
+    per_emission = np.where(usable, burned.sum((0, 1)) / np.where(usable, reference, 1.), 0.)
+    area |= {y: np.where(usable, emitted[y] * per_emission, burned.mean(0)) for y in EMISSIONS if y < OBSERVED[0]}
 
     km2 = land * cell_area(lat, len(lon))
     with netCDF4.Dataset(out, 'w') as ds:
