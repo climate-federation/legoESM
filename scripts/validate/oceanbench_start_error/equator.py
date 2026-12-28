@@ -17,19 +17,22 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
     d = inside(deterministic); base_cfg, state0, day_inputs, run_day = (d[k] for k in ("base_cfg", "state0", "day_inputs", "run_day")); r = inside(run_day); day_forcing, step = r["day_forcing"], r["step"]
     b = inside(build_stat); a = b["a"]; std = protocol["normalizers"]; lv = base_cfg.lateral_viscosity; ref = dict({k: float(v) for k, v in params.as_dict().items()}, B_h_barotropic=float(lv.B_h_barotropic)); assert (lv.A_h_eq_boost, lv.A_h_eq_sigma_deg, ref["B_h_barotropic"]) == (4., 5., 1e14)
     print("PARAMETERS", ref, "| A_h_floor", float(lv.A_h_floor), "scaled with latitude:", lv.A_h_lat_scaling, lv.A_h_cos_power, flush=True); la = {"u": jnp.linspace(-89.5, 89.5, 180)[:, None, None], "v": jnp.linspace(-90, 90, 181)[:, None, None]}
-    day = {n: jax.jit(lambda c, v, f, cfg=base_cfg.replace_flat(**s): jax.lax.fori_loop(0, 48, lambda i, c_: step(c_, cfg.replace_flat(**v), *day_forcing(c_, f)), c)) for n, (s, _) in ARMS.items()}
+    def walk(cfg):                                     # a day of 48 steps; also the largest velocity component over all steps (NaN stays NaN)
+        def one(ct, v, f): c = step(ct[0], cfg.replace_flat(**v), *day_forcing(ct[0], f)); return c, jnp.maximum(ct[1], jnp.maximum(abs(c.u.data).max(), abs(c.v.data).max()))
+        return jax.jit(lambda c, v, f: jax.lax.fori_loop(0, 48, lambda i, ct: one(ct, v, f), (c, jnp.float64(0.))))
+    day = {n: walk(base_cfg.replace_flat(**s)) for n, (s, _) in ARMS.items()}
     values = lambda n: {k: jnp.float64(v) for k, v in (ref | ARMS[n][1]).items()}
 
     @jax.jit
-    def judge(s, t, w):                                # the scorer's errors; currents within 10 deg of the equator and outside; top speed
+    def judge(s, t, w):                                # the scorer's errors; currents within 10 deg of the equator and outside
         near = {c: w[c] * (abs(la[c]) <= 10) for c in "uv"}; far = {c: w[c] - near[c] for c in "uv"}; l1 = lambda q: sum((q[c] * abs(s[c] - t[c])).sum() / q[c].sum() / std[c] for c in "uv") / 2
-        return O.field_mae(s, t, w), l1(near), l1(far), jnp.maximum(abs(s["u"]).max(), abs(s["v"]).max())
+        return O.field_mae(s, t, w), l1(near), l1(far)
     rows, long = [], []
 
     def score(n, x, date, kind):
         c, f = O.set_state_fields(state0, x["ic"]), day_inputs(x)
         for k in range(6):
-            c = day[n](c, values(n), jax.tree.map(lambda q: q[k], f)); m, near, far, top = judge(O.state_fields(c), *({q: x[z][q][k] for q in O.FIELDS} for z in ("tgt", "w")))
+            c, top = day[n](c, values(n), jax.tree.map(lambda q: q[k], f)); m, near, far = judge(O.state_fields(c), *({q: x[z][q][k] for q in O.FIELDS} for z in ("tgt", "w")))
             rows.append(dict(kind=kind, arm=n, date=str(date), day=k + 1, mae={q: float(v) for q, v in m.items()}, near=float(near), far=float(far), top=float(top)))
         e = [sum(r_["mae"][q] / std[q] for q in std) / 5 for r_ in rows[-6:]]; print(kind, date, n, "6-day error", round(float(np.mean(e)), 5), "currents near / away from the equator, day 1", round(rows[-6]["near"], 4), round(rows[-6]["far"], 4), "top speed", round(rows[-1]["top"], 2), round(time.time() - t0), "s", flush=True)
     t0 = time.time(); save = lambda: (Path(out) / "equator.json").write_text(json.dumps(dict(spread=std, parameters=ref, rows=rows, long=long)))
@@ -37,15 +40,15 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
     save(); train = [q for q in T.sample_dates(1993, 2017, 6, 16, 0)]; assert max(train) < min(dates)
     for q in train:
         x = T.build_sample(O, a.store, q, 6, b["wet3"], b["um"], b["vm"], b["base"], b["place"])[0]; x["std"] = samples[0]["std"]; x["frc"] = T.forcing_arrays(a, q, 6, b["lat_rad"], b["lon_rad"])
-        for k in range(6): m, near, far, _ = judge({z: x["ic"][z] for z in O.FIELDS}, *({y: x[z][y][k] for y in O.FIELDS} for z in ("tgt", "w"))); rows.append(dict(kind="train", arm="nothing changes", date=str(q), day=k + 1, mae={y: float(v) for y, v in m.items()}, near=float(near), far=float(far)))
+        for k in range(6): m, near, far = judge({z: x["ic"][z] for z in O.FIELDS}, *({y: x[z][y][k] for y in O.FIELDS} for z in ("tgt", "w"))); rows.append(dict(kind="train", arm="nothing changes", date=str(q), day=k + 1, mae={y: float(v) for y, v in m.items()}, near=float(near), far=float(far)))
         for n in ARMS: score(n, x, q, "train")
         save()
     for q in STARTS:
         q = np.datetime64(q); ic = T.build_sample(O, a.store, q, 1, b["wet3"], b["um"], b["vm"], b["base"], b["place"])[0]["ic"]; f = T.forcing_arrays(a, q, LONG, b["lat_rad"], b["lon_rad"])
-        for n in ("no extra friction", "NEMO's shape", "NEMO's shape, less depth-mean friction"):
+        for n in ARMS:
             c, top = O.set_state_fields(state0, ic), []
             for k in range(LONG):
-                c = day[n](c, values(n), jax.tree.map(lambda z: z[k], f)); s = O.state_fields(c); top.append(float(jnp.maximum(abs(s["u"]).max(), abs(s["v"]).max())))      # NaN stays NaN
+                c, t = day[n](c, values(n), jax.tree.map(lambda z: z[k], f)); s = O.state_fields(c); top.append(float(t))
                 if not all(bool(jnp.isfinite(s[z]).all()) for z in O.FIELDS): top[-1] = float("nan"); break
             long.append(dict(arm=n, date=str(q), top=top)); print("30 DAYS", q, n, len(top), "days, top speed", np.round(top[::5] + top[-1:], 2).tolist(), round(time.time() - t0), "s", flush=True)
         save()

@@ -308,3 +308,57 @@ QUESTION: DOES THE STOPGAP STILL HAVE A REASON, AND WHAT DOES IT COST? (equator.
 GLM ON THE EQUATOR TEST (13:46), before any output: NEMO's 1-degree grid is refined to about 1/3 deg in latitude at the equator, ours is 1 deg, so its low friction need not be safe here (grid Reynolds number of a 1 m/s current: 1 with
 the stopgap, 4 without it, 55 at 2000 m2/s); 30 days from five starts is a screen, not a clearance; 6-day skill is not the climate of the undercurrent. Taken over as limits on what E1-E3 may claim: before any adoption the one-year runs
 (existing rule) and the speed of the equatorial undercurrent against ORAS5 are needed. "NEMO's shape" stays as a bound, not as the candidate.
+
+CODEX ON THE EQUATOR TEST (review/equator.answer, 13:47), taken over before the job started: the present friction also runs 30 days from the five starts; top speed = largest velocity component over every step; the control is enforced in
+equator_plot.py (no rule is read if it fails); E2 reads "passes this screen", not "safe". Background friction at the equator in the four arms: 104,196 / 26,049 / 2,000 / 2,000 m2/s; Smagorinsky, B_h and (arms 1-3) the depth-mean
+friction stay on in all of them. lead.py: the store starts on 1993-01-01, so the usual field uses 1994-2009.
+
+2026-12-28 13:50 RESULT OF own.py (own.png, both dates, 25-65 deg, depth-varying currents, squared): "nothing changes" 0.016 / 0.010, model on day 1 0.113 / 0.107, the model's own response from rest 0.143 / 0.137.
+  RULE H7: YES (1.26, 1.27): the currents that the model builds from ORAS5's averaged density, sea level and wind differ from ORAS5's currents by more than its day-1 forecast does (allowed reading: only that; see 13:39).
+  Their size is right (1.06 of ORAS5's), the pattern is not (part along ORAS5's 0.84, so correlation 0.79; the start 0.97).
+  CONTROL to clear: the start differs by up to 0.14 m/s between start.py (processor) and mae.py (graphics card). Expected: only at edges of the 6 cells where the two coastlines differ (known). own_where.py counts them.
+
+HYPOTHESIS H8 (own_where.py, written before its output): THE FIRST-DAY JUMP OF THE DEPTH-VARYING CURRENTS IS THE MOVE FROM ORAS5'S STATE TO THE MODEL'S OWN BALANCE, and it sits where the sea floor is steep.
+  (a) correlation, 25-65 deg, of the change (model day 1 - start) with (own - start): 0.7 or more on both dates YES, below 0.4 NO. Both contain the start, which alone gives a positive correlation; so it is also printed for each class and
+      with the start's own noise removed: the same with ORAS5's day 1 in place of the start in the second factor.
+  (b) the misfit of "own" near steep floors (step above 10 % within a cell) is at least 3 times that over the rest, per volume.
+  own_where.py also prints (added 13:53, before it ran; describes, no rule) the same errors after smoothing over 3, 5 and 9 cells, as share of ORAS5's energy at that smoothness.
+
+2026-12-28 14:00 HYPOTHESIS H9 (adjust.py, written before its output): THE MISFIT BETWEEN ORAS5'S AVERAGED CURRENTS AND THE MODEL'S OWN PRESSURE FORCE IS THE MAIN CAUSE OF THE FIRST-DAY LOSS. Both reviewers named this as the deciding
+test (review/torque.answer point 3; GLM 13:18 and 13:39). ORAS5's temperature, salinity and sea level are changed as little as possible until the model's own pressure force, sea-level slope, advection and Coriolis force on ORAS5's
+currents cancel (least squares, below 100 m, tapered to nothing within 8 deg of the equator; the model's own operators and their derivatives). The currents of the start stay as scored.
+  Weights: temperature 0.1 K at the surface falling to 0.01 K over 1000 m, salinity a tenth of that number, sea level 1 cm, currents 0.5 cm/s.
+  Control 1: the pressure push of the script equals the depth-varying acceleration of the model's own first step from rest (difference below 1 % rms, below 100 m).
+  Control 2: the misfit falls to half or less; otherwise the test says nothing.
+  H9 YES if, without lateral friction, the day-1 gap of the currents to "nothing changes" (score's edges) shrinks by at least 50 % on both dates against the same run from the unchanged start (start_J/start.json); NO if by less than 25 %.
+  USABLE AS A START (separate question): with friction as scored, the 5-variable error falls on days 1, 2 and 3 on both dates, the start error of temperature, salinity and sea level included.
+  Using such a start in OceanBench would change what is started and scored: the user's decision.
+
+2026-12-28 14:05 RESULTS: own_where.py, first date: H8a 0.76 (0.71 with ORAS5's day 1 in the second factor): after one day the model has gone 67 % of the way from ORAS5's depth-varying currents to its own balance. H8b NO: the misfit per
+volume is 2.1 times larger near steep floors, not 3. The control difference (0.14 m/s) sits only in the 5-6 columns that are closed in one of the two coastlines: cleared.
+  NEW: smoothed over 3 cells the misfit of the model's own balance falls from 44 % to 13 % of the currents' energy (the day-1 forecast's from 35 % to 13 %). The misfit is a matter of 2 to 4 cells.
+lead.py (lead.png; new model, 26 Dec parameters, starts 1 Jan and 1 Jul 2010): surface temperature beats "nothing changes" from day 2-4, T at 97 m from day 15, surface salinity from day 15-40, sea level from day 30, surface currents from
+  day 20-60. Against the usual field of the calendar day: surface temperature better until about day 90-150, sea level until about day 60, surface currents only on days 1-2.
+
+HYPOTHESIS H10 (arms "smoothed density" in adjust.py, written before its output): THE FOUR-POINT AVERAGE IN THE MODEL'S CORIOLIS FORCE makes balanced currents of 2-4 cells far too strong (factor 1 / ((k / tan k) cos^2 k): 1.1 at 10 cells,
+1.5 at 6, 2.6 at 4, 6.6 at 3, no balance at all at 2). H4 had the factor right (H4c) but its cure (sharper currents) treats the wrong side. Cure: smooth the start's temperature, salinity and sea level with the weights
+1/6, 2/3, 1/6 in both directions, whose factor is nearly the needed one (0.88 for 0.87 at 10 cells, 0.69 for 0.68 at 6, 0.44 for 0.39 at 4, 0.25 for 0.15 at 3). Written as an exchange between neighbours, so heat, salt and volume of the start
+stay the same.
+  H10 YES if, without lateral friction, the day-1 gap of the currents shrinks by at least 40 % on both dates; NO if by less than 15 %. USABLE by the same rule as H9.
+Control 1 is loosened before any output from 1 % to 5 %: vertical mixing acts within the first step; the Coriolis part of that step is taken out by hand.
+
+2026-12-28 14:08 own_where.py, both dates: RULE H8a YES (0.76, 0.76; 0.71 and 0.73 with ORAS5's day 1 in the second factor): the first-day jump of the depth-varying currents is the move from ORAS5's state to the model's own balance, two
+thirds of the way in one day. RULE H8b NO (2.1, 2.1). Second date smoothed over 3 cells: misfit of the own balance 42 % -> 12 % of the energy.
+
+2026-12-28 14:02 PARTIAL, start.py: the balanced start (H5) closes 0 % of the day-1 gap at the centres on 2018-01-05 (0.306 against 0.305) and on 2019-05-17 (0.295 / 0.295): H5 will read NOT. The scored friction removes such currents as well.
+  Judged at the CELL CENTRES the run without lateral friction closes 46 % of the day-1 gap (0.218 against 0.305, "nothing changes" 0.115; 2018-01-05), at the EDGES only 20 %: without friction the edges carry noise of 2 cells that the
+  average to the centres removes. So the reading of 28 Dec 10:40 "friction is refuted as the main cause" holds for the scored edges, not for the flow itself. Friction and the grid-scale misfit act together; adjust.py separates them.
+
+CODEX ON adjust.py (review/adjust.answer, 14:01), taken over before the jobs started: depth averages use the true thickness of the open edges on both sides of the seam; the smoothing exchanges only through open edges (heat, salt and volume
+of the reference layers are kept; the free-surface stretch, 1e-4, is not followed); the cost is printed for every round. A YES could come from weaker currents alone: adjust_plot.py therefore prints size, pattern correlation and error at
+2-4 cells and at larger scales, and the errors at the cell centres. "Right reason" needs a higher correlation at 2-4 cells, not only a smaller size. Its advice for a lasting fix: a remapping that keeps pressure and Coriolis force consistent
+first, another Coriolis average second; the smoothed start is a provisional treatment.
+
+GLM ON H10 (14:03): "algebra error" OVERRULED: pressure difference of cell means = (sin k_x / k_x) of the true slope, four-point average = cos k_x cos k_y, so the model's balanced v is tan k_x / (k_x cos k_y) times the cell-mean current, and
+the start (averaged once more in y) is k_x cot k_x cos^2 k_y of it: the formula used, confirmed by codex from the code. TAKEN OVER: for waves along one grid axis the factor is only k cot k (0.91 at 6 cells, 0.79 at 4), so the smoothing
+(0.83, 0.67) is too strong for them and right for diagonal ones. Its ranking: a Coriolis average consistent with the pressure difference first, remapping second, smoothed start last.

@@ -1,0 +1,25 @@
+"""H8: is the first-day jump the move to the model's own balance, and does the misfit sit at steep floors? (README.txt)"""
+import json
+import numpy as np
+P = "/work/bb1596/b381103/diffESM/oceanbench_retrain/persist27"; ns = {}; exec(compile(open(f"{P}/split.py").read().split("class Flow")[0], "split_head", "exec"), ns); std, zc = ns["std"], ns["zc"]
+lat = {"u": np.linspace(-89.5, 89.5, 180)[:, None], "v": np.linspace(-90, 90, 181)[:, None]}; cu = np.cos(np.deg2rad(np.linspace(-89.5, 89.5, 180)))[:, None]; res = {}
+for j, d in ((0, "2018-01-05"), (8, "2019-05-17")):
+    s, w = np.load(f"{P}/start_{j}/starts.npz"), np.load(f"{P}/model_oldparams_s8/fields_{d}.npz"); W = {c: w[f"w_{c}"].astype(float) for c in "uv"}; H = {c: W[c].sum(-1) for c in "uv"}
+    for c in "uv": q = np.where(W[c] > 0, np.abs(s[f"old_{c}"] - w[f"start_{c}"]), 0) > 1e-5; one0 = q & ((s[f"old_{c}"] == 0) != (w[f"start_{c}"] == 0)); print(d, c, "scored edges where the two starts differ:", int(q.sum()), "in", int(q.any(-1).sum()), "columns of", int((H[c] > 0).sum()), "| of these closed in one of the two:", int(one0.sum())); W[c] = W[c] * ~q.any(-1)[..., None]
+    H = {c: W[c].sum(-1) for c in "uv"}; get = lambda z, f: {c: np.where(W[c] > 0, z[f.format(c)], 0.).astype(float) for c in "uv"}; dv = lambda x: {c: (x[c] - np.divide((W[c] * x[c]).sum(-1), H[c], out=np.zeros(H[c].shape), where=H[c] > 0)[..., None]) * (W[c] > 0) for c in "uv"}
+    S, O1, M, OWN = dv(get(w, "start_{}")), dv(get(w, "oras1_{}")), dv(get(w, "model1_{}")), dv(get(s, "own_{}"))
+    h = w["w_T"].astype(float).sum(-1) / cu; st = {"u": np.abs(h - np.roll(h, 1, 1)) / np.maximum(np.maximum(h, np.roll(h, 1, 1)), 1.), "v": np.concatenate([np.zeros((1, 360)), np.abs(h[1:] - h[:-1]) / np.maximum(np.maximum(h[1:], h[:-1]), 1.), np.zeros((1, 360))])}
+    wide = lambda a: np.maximum.reduce([np.roll(np.roll(a, i, 1), k, 0) for i in (-1, 0, 1) for k in (-1, 0, 1)]); steep = {c: wide(st[c]) for c in "uv"}; steep["u"] = np.concatenate([steep["u"], steep["u"][:, :1]], 1); mid = {c: (abs(lat[c]) >= 25) & (abs(lat[c]) < 65) for c in "uv"}
+    R = {"all": mid, "steep floor": {c: mid[c] & (steep[c] > .1) for c in "uv"}, "rest": {c: mid[c] & (steep[c] <= .1) for c in "uv"}, "flat (step below 3 %)": {c: mid[c] & (steep[c] <= .03) for c in "uv"}}; res[d] = {}
+    for r, m in R.items():
+        dot = lambda a, b, lo=0, hi=9999: sum((q := W[c] * m[c][..., None] * ((zc > lo) & (zc <= hi))).ravel() @ (a[c] * b[c]).ravel() / q.sum() / std[c] ** 2 for c in "uv") / 2; sub = lambda a, b: {c: a[c] - b[c] for c in "uv"}
+        ch, to, to1 = sub(M, S), sub(OWN, S), sub(OWN, O1); cor = lambda a, b: float(dot(a, b) / np.sqrt(dot(a, a) * dot(b, b))); E = lambda a, b: round(float(dot(sub(a, b), sub(a, b))), 4)
+        res[d][r] = dict(share=round(float(sum((W[c] * m[c][..., None]).sum() / (W[c] * mid[c][..., None]).sum() for c in "uv") / 2), 2), energy=round(float(dot(O1, O1)), 4), still=E(S, O1), model=E(M, O1), own=E(OWN, O1), own_model=E(OWN, M), corr_move=round(cor(ch, to), 2), corr_move_day1=round(cor(ch, to1), 2), way=round(float(dot(ch, to) / dot(to, to)), 2), corr_own=round(cor(OWN, O1), 2), corr_model=round(cor(M, O1), 2), own_by_depth=[round(float(dot(to1, to1, a, b)), 4) for a, b in ((100, 1000), (1000, 9999))])
+        print(d, r, res[d][r], flush=True)
+    def box(a, r):                                     # sum over (2r+1)^2 cells, periodic in longitude, (lat, lon, level)
+        a = np.concatenate([a[:, -r:], a, a[:, :r]], 1); a = np.pad(a, ((r + 1, r), (1, 0), (0, 0))).cumsum(0).cumsum(1); n = 2 * r + 1; return a[n:, n:] - a[:-n, n:] - a[n:, :-n] + a[:-n, :-n]
+    for r in (0, 1, 2, 4):                             # smoothed over 1, 3, 5 and 9 cells
+        V = {c: W[c][:, :360] for c in "uv"}; sm = lambda x: {c: x[c][:, :360] if r == 0 else np.divide(b_ := box(V[c] * x[c][:, :360], r), q := box(V[c], r), out=np.zeros(b_.shape), where=q > 0) for c in "uv"}; Y = {n: sm(x) for n, x in (("still", S), ("model", M), ("own", OWN), ("oras", O1))}
+        e = lambda x, y: sum((q := V[c] * mid[c][..., None]).ravel() @ ((x[c] - y[c]) ** 2).ravel() / q.sum() / std[c] ** 2 for c in "uv") / 2; z0 = {c: 0 * V[c] for c in "uv"}; en = e(Y["oras"], z0); res[d][f"smoothed over {2 * r + 1}"] = {n: float(e(Y[n], Y["oras"])) for n in ("still", "model", "own")} | dict(energy=float(en)); print(d, f"smoothed over {2 * r + 1} cells: energy of ORAS5's {en:.4f}, error / energy:", {n: round(float(e(Y[n], Y["oras"]) / en), 3) for n in ("still", "model", "own")}, flush=True)
+a = [res[d]["all"]["corr_move"] for d in res]; b = [res[d]["steep floor"]["own"] / res[d]["rest"]["own"] for d in res]; print("RULE H8a the jump is the move to the model's own balance:", "YES" if min(a) >= .7 else "NO" if max(a) < .4 else "PARTLY", a, "with ORAS5's day 1 in the second factor", [res[d]["all"]["corr_move_day1"] for d in res]); print("RULE H8b the misfit sits at steep floors:", "YES" if min(b) >= 3 else "NO", [round(x, 1) for x in b])
+json.dump(res, open(f"{P}/own_where.json", "w")); print("WHERE_DONE")
