@@ -1269,8 +1269,9 @@ HYDROMETEOR_MIXING_FORMS = ("off", "cam6")
 # What "cam6" mixes: CAM6's transported constituents that this model carries as
 # host tracers (clubb_intr.F90:675-706, lq).  Not among them: vapour and cloud
 # liquid (closure), droplet number (lq(ixnumliq) = .false., mixed by the
-# activation scheme).  Graupel, which CAM6 does not have, goes with snow.
-MIXED_HYDROMETEORS = ("q_i", "q_r", "q_s", "q_g", "N_i", "N_r", "N_s")
+# activation scheme).  Graupel, which CAM6 does not have, goes with snow; so do the
+# aerosol numbers nwfa and nifa, which only the aerosol-aware Thompson scheme carries.
+MIXED_HYDROMETEORS = ("q_i", "q_r", "q_s", "q_g", "N_i", "N_r", "N_s", "nwfa", "nifa")
 
 
 def host_thetal_form(config) -> str:

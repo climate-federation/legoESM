@@ -100,10 +100,15 @@ difference of the two forms is stored for every test column in
   ([issue 3218](https://github.com/climate-federation/legoESM/issues/3218)). Every
   form keeps that reading; the right one changes the rain at the ground by up to
   10 % per 300 s step where rain and graupel meet.
+- Turbulence lifts `nwfa` and `nifa` only in the prognostic CLUBB scheme
+  (`turbulence: clubb`, `clubb_prognostic: true`) with `clubb_hydrometeor_mixing:
+  cam6`; WRF does it in its MYNN scheme (`bl_mynn_mixaerosols`). With every other
+  setting only the resolved wind carries them, so a surface source stays in the
+  lowest layer of a calm column. The droplet number is never mixed by turbulence.
 - Droplets form with the model's resolved vertical velocity (at least 0.01 m/s),
   so a coarse mesh forms few of them.
-- A restart needs a checkpoint written with this scheme, and takes the numbers
-  from it: the start scales then have no effect.
+- A restart needs a checkpoint written with this scheme; the numbers come from it.
+  `nwfa_init_scale` still scales WRF's emission and must stay above 0.
 - Radiation (`rrtmgp`) reads the droplet and crystal numbers, so seeding also
   changes the particle sizes it sees. The sizes follow the size distributions of
   the Morrison scheme, not WRF's own radii for this scheme. Snow and graupel are
