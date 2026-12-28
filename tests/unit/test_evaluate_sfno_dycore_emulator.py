@@ -14,6 +14,7 @@ from tests.unit.test_train_sfno_dycore_emulator import (  # noqa: F401
     data,
     native_data,
     trainer,
+    with_vertical_wind,
 )
 
 _spec = importlib.util.spec_from_file_location(
@@ -180,3 +181,17 @@ def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_pat
         assert "energy_proxy_error_w_m2" not in s and (out / "skill.png").stat().st_size > 0
         t = s["seconds_per_step"]                       # the extra inputs count
         assert t["median"] > t["extra_inputs"] and (t["extra_inputs"] > 0.0) == bool(extra)
+
+
+def test_scores_starts_the_core_has_already_run(native_data, tmp_path):  # noqa: F811
+    root, _ = native_data
+    run = tmp_path / "run"
+    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8"))
+    run_on = with_vertical_wind(root, tmp_path / "run_on")
+    args = ["--run", str(run), "--split", "all", "--data", str(run_on), "--hours", "3",
+            "--timing-calls", "1", "--precision", "double", "--out-dir", str(tmp_path / "e")]
+    with pytest.raises(ValueError, match="varies here"):
+        ev.main(args)
+    ev.main([*args, "--hold-constant-inputs"])
+    b = json.loads((tmp_path / "e" / "scores.json").read_text())["budget_max_abs"]
+    assert b["energy_w_m2"] < 1e-8, b                  # of the start with its vertical wind

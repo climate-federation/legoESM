@@ -314,12 +314,13 @@ def extra_input_std(stores, grid, extra):
     return {k: np.sqrt(m[1] - m[0] ** 2) for k, m in mean.items()}
 
 
-def make_features(stats, static, n_plev, extra=None, grid=None):
+def make_features(stats, static, n_plev, extra=None, grid=None, hold=False):
     """``(x, y) -> (network input, target, loss weights)``, all fp32, computed
     on the device (in numpy it took ten times the training step).
     The input keeps every state channel (zeros for the constant ones, see
     :class:`Emulator`), then the level flags, the fixed fields and the
-    :func:`extra_inputs` on ``grid`` over their std."""
+    :func:`extra_inputs` on ``grid`` over their std.  ``hold``: the constant
+    channels may have other values in ``x``; the input is the same."""
     import jax.numpy as jnp
     const = constant_inputs(stats)
     mean, std = normalisation(stats)
@@ -353,7 +354,8 @@ def make_features(stats, static, n_plev, extra=None, grid=None):
 
     def features(x, y):
         held = x[..., const]                # not shown to the network: must really be constant
-        if np.any(np.isfinite(held) & (held != stats["mean"][const].astype(x.dtype))):
+        if not hold and np.any(
+                np.isfinite(held) & (held != stats["mean"][const].astype(x.dtype))):
             raise ValueError("an input channel constant over the training statistics varies here")
         return normalise(grid if extra else None, x, y)
 
@@ -674,6 +676,10 @@ def main(argv=None):
                     help="model-level data only: apply the network so many times in a row, to its "
                     "own result, for one forecast of the data, and train it through all of them "
                     "on the state at the end")
+    ap.add_argument("--hold-constant-inputs", action="store_true",
+                    help="the data also hold starts the core has already run: there the state "
+                    "channels that are constant over the statistics (the vertical wind of ERA5 "
+                    "starts) vary, and the network gets them as constant, as on its own output")
     ap.add_argument("--full-truncation", action="store_true",
                     help="spectral filters up to degree n_lat - 1 instead of the data's "
                     "dealiased truncation")
@@ -763,7 +769,8 @@ def main(argv=None):
               if k not in ("resume", "keep_checkpoints") and (
                   k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
-                            "wind_scalars", "start_rates", "carry_hours") or v)
+                            "wind_scalars", "start_rates", "carry_hours",
+                            "hold_constant_inputs") or v)
               if not (k in ("stages", "substeps") and v == 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
@@ -784,9 +791,9 @@ def main(argv=None):
     else:
         run_file.write_text(json.dumps(run, indent=1))
     stats = dict(np.load(stats_file))
-    features = make_features(stats, static, n_plev, extra, grid)
+    features = make_features(stats, static, n_plev, extra, grid, args.hold_constant_inputs)
     const = np.flatnonzero(constant_inputs(stats))
-    print(f"[INPUT] constant in every training input, not fed to the network: "
+    print(f"[INPUT] constant over the statistics' inputs, not fed to the network: "
           f"{[str(static['channels'][i]) for i in const]}", flush=True)
 
     def batch(pairs):

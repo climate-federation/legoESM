@@ -883,3 +883,37 @@ def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():
         for v in trainer.prefetch(lambda i: 1 / (3 - i), range(6)):
             got.append(v)
     assert len(got) == 3
+
+
+def with_vertical_wind(src, dst):
+    """A copy whose starts have a vertical wind, as states the core has run."""
+    import shutil
+    w = slice(1 + 4 * KM, 1 + 5 * KM)
+    shutil.copytree(src, dst)
+    for k, store in enumerate(sorted(dst.glob("*.zarr"))):
+        x, y = trainer.load_pair(store)
+        x = x.copy()
+        x[..., w] = np.random.default_rng(k).normal(size=x[..., w].shape)
+        shutil.rmtree(store)
+        xr.Dataset({"x": (("lat", "lon", "channel"), x), "y": (("lat", "lon", "channel"), y)},
+                   attrs={"hours": 3.0}).to_zarr(str(store), mode="w")
+    return dst
+
+
+def test_starts_the_core_has_run_are_shown_without_their_vertical_wind(native_data, tmp_path,
+                                                                       monkeypatch):
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, _ = native_data
+    run_on = with_vertical_wind(root, tmp_path / "run_on")
+    common = ("--conserve-q-width", "1e-8", "--start-rates", "--stats-data", str(root))
+    with pytest.raises(ValueError, match="varies here"):
+        trainer.main(_args(run_on, tmp_path / "refused", 1, *common))
+    trainer.main(_args(run_on, tmp_path / "a", 1, *common, "--hold-constant-inputs"))
+    trainer.main(_args(root, tmp_path / "b", 1, *common))
+    a, b = (json.loads((tmp_path / r / "run.json").read_text()) for r in "ab")
+    assert a["hold_constant_inputs"] is True and "hold_constant_inputs" not in b
+    # the vertical wind of the start changes nothing, neither the input nor the target
+    la, lb = ([json.loads(q)["validation_loss"] for q in
+               (tmp_path / r / "metrics.jsonl").read_text().splitlines()] for r in "ab")
+    assert la == lb

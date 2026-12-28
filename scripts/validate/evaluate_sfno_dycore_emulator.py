@@ -75,6 +75,9 @@ def main(argv=None):
                     help="another remapped directory on the run's grid (e.g. shifted "
                     "ERA5 starts) to score instead of the run's own data; only with "
                     "--split all, and never the run's own directory (its test years)")
+    ap.add_argument("--hold-constant-inputs", action="store_true",
+                    help="--data holds starts the core has already run, with a vertical wind the "
+                    "run's own starts lack: the network does not see it (see the trainer)")
     ap.add_argument("--hours", type=float, required=True, help="length of the emulated step")
     ap.add_argument("--timing-calls", type=int, required=True)
     ap.add_argument("--precision", required=True, choices=("double", "single"),
@@ -113,7 +116,8 @@ def main(argv=None):
     stats = dict(np.load(run_dir / "stats.npz"))
     mean, std = tr.normalisation(stats)
     features = tr.make_features(stats, static, n_plev,
-                                tr.extra_inputs(run, static, grid.weights.dtype), grid)
+                                tr.extra_inputs(run, static, grid.weights.dtype), grid,
+                                args.hold_constant_inputs or run.get("hold_constant_inputs", False))
     const = np.flatnonzero(tr.constant_inputs(stats))
     native = "ak_pa" in static.files
     project = None
@@ -135,7 +139,8 @@ def main(argv=None):
               else [data / name for name in run[args.split]])
     if not stores:
         raise SystemExit(f"the run has no {args.split} samples")
-    forward = eqx.filter_jit(lambda m, x, start: m(x, grid, start))
+    # the grid as an argument: its tables as constants would not fit beside a preallocated pool
+    forward = eqx.filter_jit(lambda m, g, x, start: m(x, g, start))
     lat_w = np.asarray(grid.weights, dtype=np.float64)   # sums in fp64 at either precision
 
     # weight, emulator, persistence, target, target squared
@@ -146,7 +151,8 @@ def main(argv=None):
         x, y = (a.astype(np.float64) for a in tr.load_pair(store))
         inp, _, _ = features(x, y)
         start = jnp.asarray(x) if native else None
-        pred = np.asarray(forward(model, jnp.asarray(inp), start), dtype=np.float64) * std + mean
+        pred = np.asarray(forward(model, grid, jnp.asarray(inp), start),
+                          dtype=np.float64) * std + mean
         # scored where the target AND the input have a value, for both
         # (a missing input gives persistence nothing to persist)
         valid = np.isfinite(y) & np.isfinite(x)
@@ -191,7 +197,7 @@ def main(argv=None):
         if extra:
             jax.block_until_ready(inputs(grid, first[5]))
         times_extra.append(time.perf_counter() - tic)
-        forward(model, *first[4:]).block_until_ready()
+        forward(model, grid, *first[4:]).block_until_ready()
         times.append(time.perf_counter() - tic)
     times, times_extra = times[1:], times_extra[1:]
 
