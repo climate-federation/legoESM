@@ -1,4 +1,4 @@
-"""Faithful JAX port of WRF v4.8.0 Thompson microphysics (``mp_physics=8``).
+"""Faithful JAX port of WRF v4.8.0 Thompson microphysics (``mp_physics=8`` and 28).
 
 Oracle: WRF ``phys/module_mp_thompson.F``, tag v4.8.0, commit
 06d4240ae989cc3e50af412bb472df3d9048783c: the per-column part of
@@ -9,6 +9,17 @@ cloud ice, one-moment snow (Field et al. 2005 moments) and graupel (diagnosed
 intercept, density ``rho_g(idx_bg1)``), not aerosol-aware, not hail-aware.
 Constants, gamma values and lookup tables come from
 :mod:`.thompson_wrf_tables` (the ``thompson_init`` half).
+
+With aerosol numbers in the call the same routine is WRF's ``mp_physics=28``
+(Thompson and Eidhammer 2014, not hail-aware): the droplet number and the
+numbers of water-friendly (``nwfa``, CCN) and ice-friendly (``nifa``, dust)
+aerosols are carried; droplets form on CCN and give them back when they
+evaporate, dust sets the freezing of drops and the deposition nucleation,
+solution drops freeze homogeneously, precipitation collects both.  Every line
+of it sits behind the static flag ``aero``, so a call without aerosols traces
+to the same program as before.  Its functions and tables are in
+:mod:`.thompson_wrf_aerosol`.  Black carbon (``wif_input_opt=2``) is not
+ported: ``nbca = 0``.
 
 Everything is in the ORACLE's representation: water species are MIXING
 RATIOS [kg/kg dry air], ``ni``/``nr`` are per kg, arrays are ``(ncol, nz)``
@@ -25,9 +36,9 @@ tables enter as piecewise constants.  The only departure from a line-by-line
 transcription is the sedimentation sub-step loop: WRF runs ``nstep`` sub-steps
 per species and column, here a static ``n_sed_max`` masked loop runs; it is
 exact while ``nstep <= n_sed_max`` and a column needing more is an error
-(user decision 2026-10-20: the Morrison scheme's strict fixed-maximum gate).  Dead code for ``mp_physics=8`` (aerosol scavenging and
-activation, Koop freezing, graupel number/volume sedimentation, radar and
-effective radii) is not ported because none of it reaches these outputs.
+(user decision 2026-10-20: the Morrison scheme's strict fixed-maximum gate).  Dead code of both configurations
+(graupel number/volume sedimentation, radar and effective radii) is not ported
+because none of it reaches these outputs.
 """
 from __future__ import annotations
 
@@ -45,7 +56,8 @@ from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
 
 __physics_contract__ = {
     "summary": (
-        "WRF v4.8.0 Thompson bulk microphysics, mp_physics=8, one column step "
+        "WRF v4.8.0 Thompson bulk microphysics, mp_physics=8 (28 with aerosol "
+        "numbers), one column step "
         "in the oracle's own variables (mixing ratios, per-kg numbers, level 0 "
         "at the surface): warm rain, ice/snow/graupel processes, saturation "
         "adjustment, rain evaporation, sub-stepped sedimentation."
@@ -54,10 +66,13 @@ __physics_contract__ = {
         "T": "K", "p": "Pa", "dz": "m", "w": "m/s", "qv": "kg/kg",
         "qc": "kg/kg", "qi": "kg/kg", "qr": "kg/kg", "qs": "kg/kg",
         "qg": "kg/kg", "ni": "1/kg", "nr": "1/kg", "dt": "s",
+        "nc": "1/kg", "nwfa": "1/kg", "nifa": "1/kg", "nwfa2d": "1/kg/s",
+        "nifa2d": "1/kg/s",
     },
     "outputs": {
         "T": "K", "qv": "kg/kg", "qc": "kg/kg", "qi": "kg/kg", "qr": "kg/kg",
         "qs": "kg/kg", "qg": "kg/kg", "ni": "1/kg", "nr": "1/kg",
+        "nc": "1/kg", "nwfa": "1/kg", "nifa": "1/kg",
         "tten": "K/s", "qvten": "kg/kg/s", "pptrain": "kg/m^2",
         "pptsnow": "kg/m^2", "pptgraul": "kg/m^2", "pptice": "kg/m^2",
     },
@@ -71,10 +86,12 @@ __physics_contract__ = {
     "differentiable": True,
     "reference": (
         "Thompson, Field, Rasmussen & Hall (2008), Mon. Wea. Rev. 136, "
-        "5095-5115; WRF v4.8.0 phys/module_mp_thompson.F"
+        "5095-5115; Thompson & Eidhammer (2014), J. Atmos. Sci. 71, 3636-3658; "
+        "WRF v4.8.0 phys/module_mp_thompson.F"
     ),
     "idealized_test": (
-        "tests/atmosphere/microphysics/unit/test_thompson_wrf_oracle.py: "
+        "tests/atmosphere/microphysics/unit/test_thompson_wrf_oracle.py and "
+        "test_thompson_wrf_aerosol_oracle.py: "
         "columns run through the compiled WRF v4.8.0 scheme reproduce its "
         "final state, tendencies and precipitation to 1e-10 relative (fp64)."
     ),
@@ -430,8 +447,9 @@ def _ksed_nstep(vt, dz, dt, nz):
     return ksed, jnp.max(ns, axis=-1)
 
 
-def _evap_prefactor(rvs, otemp, lvap, diffu, tcond, xsat):
-    """Srivastava & Coen (1992) evaporation prefactor ``t1_evap``."""
+def _evap_prefactor(rvs, otemp, lvap, diffu, tcond, ssatw):
+    """Srivastava & Coen (1992) evaporation prefactor ``t1_evap`` in
+    subsaturated air."""
     orv = W.ORV
     rvs_p = rvs * otemp * (lvap * otemp * orv - 1.0)
     rvs_pp = rvs * (otemp * (lvap * otemp * orv - 1.0)
@@ -442,6 +460,7 @@ def _evap_prefactor(rvs, otemp, lvap, diffu, tcond, xsat):
     alphsc = (0.5 * (gamsc / (1.0 + gamsc)) * (gamsc / (1.0 + gamsc))
               * rvs_pp / rvs_p * rvs / rvs_p)
     alphsc = jnp.maximum(_ALPH_MIN, alphsc)
+    xsat = jnp.minimum(-_XSAT_MIN, ssatw)
     return (2.0 * W.PI * (1.0 - alphsc * xsat
                           + 2.0 * alphsc * alphsc * xsat * xsat
                           - _SC_C3 * alphsc * alphsc * alphsc * xsat * xsat * xsat)
@@ -867,9 +886,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         idx_in = jnp.where(seen, _decade_index(jnp.where(seen, xn_dust, 1.0), c["niIN2"],
                                                W.NTB_IN), 1)
         k_fz = tab["idx_fz"][idx_tc - 1, idx_in - 1]
+        tfz = lambda n, i0, i1: tab[n][i0 - 1, i1 - 1, k_fz]  # noqa: E731
     else:
-        k_fz = idx_tc - 1
-    tfz = lambda n, i0, i1: tab[n][i0 - 1, i1 - 1, k_fz]  # noqa: E731
+        tfz = lambda n, i0, i1: tab[n][i0 - 1, i1 - 1, idx_tc - 1]  # noqa: E731
     rfz_tab = cold & (rr > W.R_R[0])
     rfz_hom = cold & ~(rr > W.R_R[0]) & (rr > R1) & (temp < W.HGFR)
     prg_rfz = jnp.where(rfz_tab, tfz("tpg_qrfz", idx_r, idx_r1) * odts, 0.0)
@@ -1135,10 +1154,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     xrg = jnp.maximum(R1, (qg1d + qgten * dtsave) * rho)
     qgten = jnp.where(xrg > R1, qgten, -qg1d * odts)
 
-    sump = pri_inu + pri_ide + prs_ide + prs_sde + prg_gde
-    if aero:
-        sump = sump + pri_iha
-    tten_c = (lsub * ocp * sump
+    tten_c = (lsub * ocp * (pri_new + pri_ide + prs_ide + prs_sde + prg_gde)
               + lfus2 * ocp * (pri_wfz + pri_rfz + prg_rfz + prs_scw + prg_scw + prg_gcw
                                + prg_rcs + prs_rcs + prr_rci + prg_rcg)) * orho
     tten_w = (W.LFUS * ocp * (-prr_sml - prr_gml - prr_rcg - prr_rcs)
@@ -1289,8 +1305,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     tcond = (_TCOND_A + _TCOND_B * tempc) * _TCOND_S
     ocp_e = 1.0 / (W.CP * (1.0 + _CP_QV * qv_n))
     rvs = rho * qvs
-    t1_evap = _evap_prefactor(rvs, otemp, lvap_e, diffu, tcond,
-                              jnp.minimum(-_XSAT_MIN, ssatw))
+    t1_evap = _evap_prefactor(rvs, otemp, lvap_e, diffu, tcond, ssatw)
     lamr_b = 1.0 / ilamr
     fast = (qv_n / qvs < _EVAP_RH_FAST) & (rr * orho <= _EVAP_RR_FAST)
     prv = (t1_evap * diffu * (-ssatw) * n0_r * rvs
