@@ -42,6 +42,8 @@ An experiment is fully described by a YAML file with this schema::
       k_neighbors: int                 # forcing regrid IDW neighbours (default 4)
       co2_file: <path or "">           # annual "year ppmv" text (TRENDY global_co2_ann); "" -> fixed CO2
       co2_fixed_ppm: <float or null>   # one CO2 for every year (spin-up); exclusive with co2_file
+      burned_area_file: <path or "">   # monthly burned share of the land on the run's grid; "" -> no fire
+      burned_area_year: <int or null>  # one year of that file for the whole run (spin-up); null -> the run's years
 
     surfdata:
       path: <path to a surfdata NetCDF (static CLM5 or transient LUH2/HYDE/...)>
@@ -416,6 +418,10 @@ def validate_config(data: dict) -> LMIPConfig:
     forcing.setdefault("co2_file", "")
     forcing.setdefault("co2_fixed_ppm", None)
     forcing.setdefault("cache_dir", "")
+    forcing.setdefault("burned_area_file", "")
+    forcing.setdefault("burned_area_year", None)
+    if forcing["burned_area_year"] is not None and not forcing["burned_area_file"]:
+        raise ValueError("forcing.burned_area_year needs forcing.burned_area_file")
     if forcing["co2_fixed_ppm"] is not None:
         if forcing["co2_file"]:
             raise ValueError("forcing.co2_fixed_ppm and forcing.co2_file are exclusive "

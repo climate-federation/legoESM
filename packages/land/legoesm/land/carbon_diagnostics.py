@@ -52,6 +52,7 @@ def reconstruct_carbon_diagnostics(
     land_params=None,
     soil_frozen_fraction: jnp.ndarray | None = None,
     gpp_override: jnp.ndarray | None = None,
+    burning=None,
 ):
     """Return the :class:`CarbonDiagnostics` for one coupled land step.
 
@@ -99,6 +100,8 @@ def reconstruct_carbon_diagnostics(
         then use byte-identical GPP.  ``None`` re-derives GPP through the
         big-leaf :func:`compute_effective_beta`, which is only consistent with
         the coupled step when the surface scheme is SimpleSEB+stomata.
+    burning : Burning or None
+        The burned area the coupled step was given.
     """
     T_sfc_new = new_state.T_soil[:, 0]
     beta_soil_new, _ = root_zone_beta_soil(
@@ -113,13 +116,13 @@ def reconstruct_carbon_diagnostics(
         carbon_state, forcing.sw_down, T_sfc_new, forcing.co2_ppmv,
         beta_soil_new, lat, doy, forcing.precip_total, config.carbon, dt,
         gpp_override=gpp_override, return_diagnostics=True,
-        soil_frozen_fraction=soil_frozen_fraction)
+        soil_frozen_fraction=soil_frozen_fraction, burning=burning)
     return diag
 
 
 def multilayer_step_carbon_diagnostics(
     new_state, forcing, carbon_state, config, land_params, lat, doy, dt,
-    *, soil_frozen_fraction=None, gpp_override=None,
+    *, soil_frozen_fraction=None, gpp_override=None, burning=None,
 ):
     """:func:`reconstruct_carbon_diagnostics` for one multilayer-land step, with
     the root profile, PLANT wilting point and field capacity resolved exactly as
@@ -140,4 +143,4 @@ def multilayer_step_carbon_diagnostics(
     return reconstruct_carbon_diagnostics(
         new_state, forcing, carbon_state, config, root_frac, theta_wp, theta_fc,
         config.beta_min, lat, doy, dt, spatial=True, land_params=land_params,
-        soil_frozen_fraction=soil_frozen_fraction, gpp_override=gpp_override)
+        soil_frozen_fraction=soil_frozen_fraction, gpp_override=gpp_override, burning=burning)

@@ -25,6 +25,7 @@ from legoesm.land.carbon.config import (
     is_concrete,
     validate_som_transfer_fractions,
 )
+from legoesm.land.carbon.fire import Burning, burn
 
 # Fixed calendar / radiation constants (not tunable).
 _PAR_FRACTION_OF_SW = 0.48     # photosynthetically-active fraction of shortwave
@@ -673,6 +674,7 @@ def step_carbon_differland(
     gpp_override: jnp.ndarray | None = None,
     return_diagnostics: bool = False,
     soil_frozen_fraction: jnp.ndarray | None = None,
+    burning: Burning | None = None,
 ) -> (
     tuple[CarbonState, jnp.ndarray]
     | tuple[CarbonState, jnp.ndarray, CarbonDiagnostics]
@@ -704,6 +706,9 @@ def step_carbon_differland(
         accumulate the observed deep permafrost SOC.  NOT applied to the surface
         litter path (fresh litter is not the deep freeze/frost-protected
         reservoir), matching the freeze-modifier treatment.
+    burning : Optional burned area of the step (:mod:`legoesm.land.carbon.fire`),
+        given exactly when ``config.fire`` is.  Fire acts on the pools after all
+        other fluxes of the step.
 
     Returns
     -------
@@ -717,6 +722,8 @@ def step_carbon_differland(
     validate_som_transfer_fractions(
         config.f_active_to_slow, config.f_slow_to_passive,
         config.cwd_humification_eff)
+    if (config.fire is None) != (burning is None):
+        raise ValueError("fire needs both its parameters (CarbonConfig.fire) and the step's burned area (burning)")
     # #1675 site 2 (GLM review): upcast the pools to the COMPUTE dtype (that of
     # the f64 forcing in mixed-storage mode) at entry, so the stiff CENTURY
     # semi-analytic SOM solve runs structurally in f64 — not reliant on
@@ -1091,6 +1098,11 @@ def step_carbon_differland(
         R_auto_day - unmet_npp_deficit_day
         + R_het_lit + R_het_som + R_het_cwd - gpp_day
     )
+    fire_day = wood_fire_day = som_active_fire_day = jnp.zeros_like(NEE_day)
+    if burning is not None:
+        new_state, *losses = burn(new_state, burning, config.fire)
+        fire_day, wood_fire_day, som_active_fire_day = (x * _inv_dt_days for x in losses)
+        NEE_day = NEE_day + fire_day
     co2_flux = NEE_day / _SPD * _GC_TO_KG_CO2
 
     if not return_diagnostics:
@@ -1122,6 +1134,9 @@ def step_carbon_differland(
         som_slow_loss=D_slow,
         som_passive_loss=D_passive,
         lai=LAI,
+        fire=fire_day,
+        wood_fire=wood_fire_day,
+        som_active_fire=som_active_fire_day,
     )
     return new_state, co2_flux, diag
 
@@ -1176,6 +1191,7 @@ def step_carbon(
     gpp_override: jnp.ndarray | None = None,
     return_diagnostics: bool = False,
     soil_frozen_fraction: jnp.ndarray | None = None,
+    burning: Burning | None = None,
 ) -> tuple[CarbonState | None, jnp.ndarray] | tuple[
     CarbonState | None, jnp.ndarray, CarbonDiagnostics
 ]:
@@ -1195,6 +1211,8 @@ def step_carbon(
         Per-column annual frozen fraction enabling the perennial-frost / anaerobic
         SOM protection in the ``differland`` step (see
         :func:`step_carbon_differland`).  ``None`` (default) -> no protection.
+    burning : Burning, optional
+        Burned area of the step, for the ``differland`` scheme with fire.
 
     Returns
     -------
@@ -1210,6 +1228,7 @@ def step_carbon(
             precip, config, dt, gpp_override=gpp_override,
             return_diagnostics=return_diagnostics,
             soil_frozen_fraction=soil_frozen_fraction,
+            burning=burning,
         )
         # #1675 site 2: preserve the pool STORAGE dtype across the step.  The
         # f64 forcing/lat/doy and the traced f64 carbon_phi promote the fp32
@@ -1227,6 +1246,8 @@ def step_carbon(
             _new = jax.tree.map(
                 lambda o, i: o.astype(i.dtype), _new, carbon_state)
         return (_new, *_out[1:])
+    if burning is not None:
+        raise ValueError(f"the {config.scheme!r} carbon scheme has no pools to burn")
     if return_diagnostics:
         raise ValueError(
             f"return_diagnostics is only supported for the 'differland' "
