@@ -311,6 +311,13 @@ class MultiLayerLandConfig(NamedTuple):
     ground_exchange: str = "sellers"
     dry_layer_smoothing: float = 1.0
     snow_roughness_width: float = 1.0
+    # Water on the ground.  "pond" = part of the Richards solve, over the whole column, up to
+    # ``richards.pond_max``.  "clm5" = CLM5's (``surface_water.py``): runoff from a saturated
+    # area, infiltration held back by ice in the top 12 cm, a store that covers a part of the
+    # cell and runs off from a threshold; reads ``land_params.saturated_area`` and
+    # ``topographic_slope_deg``.  ``surface_water_smoothing``: relative band of its switches.
+    surface_water_scheme: str = "pond"
+    surface_water_smoothing: float = 0.1
 
 
 def resolve_land_config(land_mode: str, land_config=None):

@@ -807,6 +807,10 @@ class CanopyLandParams(NamedTuple):
     # Soot and dust that fall on the column [kg/m2/s], (ncol, 2); None = none.  Read ONLY
     # by the layered snow whose brightness follows from its grains.
     soot_dust_deposition: jax.Array | None = None
+    # Part of the cell whose ground is saturated [-] and its mean slope [deg], (ncol,).  Read
+    # ONLY by ``MultiLayerLandConfig.surface_water_scheme = "clm5"``.
+    saturated_area: jax.Array | None = None
+    topographic_slope_deg: jax.Array | None = None
 
     # ---- Canopy band albedo and leaf emissivity (per-column; optional) ----
     # Snow-free band albedo of the vegetation itself.  When set (with the

@@ -71,6 +71,12 @@ from legoesm.land.soil_thermal import (
 )
 from legoesm.land.state import MultiLayerLandState
 from legoesm.land.stomata_utils import compute_effective_beta
+from legoesm.land.surface_water import (
+    beside_snow,
+    covered_fraction,
+    infiltration_capacity,
+    surface_water_step,
+)
 from legoesm.thermo import (
     charged_latent_heat,
     latent_heat_fusion,
@@ -869,6 +875,18 @@ def _step_multilayer_land_impl(
             "ground_exchange='clm5' is implemented only for the two-leaf canopy with "
             "land_params that carry leaf and stem area, canopy heights and plant type; "
             "anywhere else it would be silently inert")
+    if config.surface_water_scheme not in ("pond", "clm5"):
+        raise ValueError(
+            f"Unknown MultiLayerLandConfig.surface_water_scheme {config.surface_water_scheme!r}; "
+            "expected 'pond' or 'clm5'.")
+    _water_store = config.surface_water_scheme == "clm5"
+    if _water_store and (
+            not config.thermal.enable_freeze_thaw or state.surface_water is None
+            or any(getattr(land_params, k, None) is None
+                   for k in ("saturated_area", "topographic_slope_deg"))):
+        raise ValueError(
+            "surface_water_scheme='clm5' needs soil freeze/thaw, a state that carries "
+            "surface_water and land_params with saturated_area and topographic_slope_deg")
     _canopy_snow_on = config.canopy_snow is not None
     if _canopy_snow_on and (
             not config.canopy_snow_masking or state.W_canopy_snow is None):
@@ -1240,8 +1258,14 @@ def _step_multilayer_land_impl(
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
         _r_dry = _w_bare = _z0_ground = None
         if config.ground_exchange == "clm5":
-            # Snow is saturated, whatever the soil beneath it (qg = f q_sat + (1-f) h_r q_sat).
-            _h_r_top = _h_r_top + (1.0 - _h_r_top) * _w_ground_snow
+            # Snow is saturated, whatever the soil beneath it (qg = f q_sat + (1-f) h_r q_sat);
+            # so is water on the ground.
+            _w_wet = _w_ground_snow
+            if _water_store:
+                _w_wet = jnp.minimum(_w_wet + beside_snow(
+                    covered_fraction(state.surface_water, land_params.topographic_slope_deg),
+                    _w_ground_snow, config.surface_water_smoothing), 1.0)
+            _h_r_top = _h_r_top + (1.0 - _h_r_top) * _w_wet
             _z0_ground = snowy_ground_roughness(snow, config.snow_roughness_width)
             _r_dry = dry_layer_evap_resistance(
                 theta, theta_avail, T_soil, grid, config.hydraulics,
@@ -1983,13 +2007,33 @@ def _step_multilayer_land_impl(
                   if config.thermal.enable_freeze_thaw else None)
 
     # --- Richards equation (+ coupled surface ponding cell, #671) ---
+    _pond, _richards = state.surface_water, config.richards
+    if _water_store:
+        # The store decides what enters the soil; what the soil then refuses returns to it.
+        _reaches = (infil_rain + melt_rate) / rho_w
+        _store, flux_top, _overland = surface_water_step(
+            state.surface_water, jnp.maximum(_reaches, 0.0),
+            evap_bare / rho_w - jnp.minimum(_reaches, 0.0),
+            infiltration_capacity(config.hydraulics.K_sat, _log_imped, grid.z_interface,
+                                  land_params.saturated_area, config.surface_water_smoothing),
+            land_params.saturated_area, land_params.topographic_slope_deg, _w_ground_snow, dt,
+            config.surface_water_smoothing)
+        _pond, _richards = jnp.zeros_like(_store), _richards._replace(pond_max=jnp.inf)
     richards_out = solve_richards(
         psi, theta, grid,
-        config.hydraulics, config.richards,
+        config.hydraulics, _richards,
         flux_top, sink, dt,
-        surface_water=state.surface_water,
+        surface_water=_pond,
         log_impedance=_log_imped,
     )
+    # Water that entered the soil [kg/m2], past the pond
+    _water_in = None if _pond is None else (
+        flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (
+        richards_out.surface_water - _pond)
+    if _water_store:
+        richards_out = richards_out._replace(
+            surface_water=_store + richards_out.surface_water,
+            runoff_surface=richards_out.runoff_surface + _overland * rho_w)
     # NB (#671): the former "evaporation water budget closure" — a clip of
     # theta_new to [theta_r, theta_sat] — is removed.  It was a non-conservative
     # band-aid for the old infiltration/evap mismatch; theta_from_psi is now
@@ -2059,8 +2103,6 @@ def _step_multilayer_land_impl(
                 # T_freeze reference
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
-            _water_in = (flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (
-                richards_out.surface_water - state.surface_water)     # kg/m2 past the pond
             T_soil_new, _moved_sensible = add_moved_water_heat(
                 T_soil_new, theta, richards_out.theta_new, _water_in, rho_w * dt * sink * dz,
                 snow_drain_sensible, grid, config.hydraulics, config.thermal, dt)
