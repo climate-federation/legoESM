@@ -75,6 +75,14 @@ def require_momentum_setup(config):
         raise ValueError(f"model momentum setup {got} is not the trainer's {want}")
 
 
+def model_setup(config):
+    """What gives a training's saved raw numbers their meaning: momentum setup and parameter limits."""
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE
+    return {"momentum": {k: config.flat_get(k) for k in (*EQ_VISC_TRAIN, *MOMENTUM_TRAIN, "A_h_floor")},
+            "limits": {s.constraint.name: [s.constraint.min_val, s.constraint.max_val]
+                       for s in LATLON_DYNAMICS_TRAINABLE}}
+
+
 def wall_call(phase, call, **metadata):
     """Opt-in synchronized wall timestamps; no change to computed values."""
     if not os.environ.get("OWB_WALL_TIMING"):
@@ -775,10 +783,14 @@ def save_checkpoint(path, ep, params, ema, opt_state, meta):
     tmp.replace(path)
 
 
-def load_checkpoint(path):
+def load_checkpoint(path, setup):
+    """Refuses a state saved with another ``model_setup``: its raw numbers mean other parameters here."""
     import pickle
     with open(path, "rb") as fh:
-        return pickle.load(fh)
+        ck = pickle.load(fh)
+    if ck.get("model_setup") != setup:
+        raise ValueError(f"{path}: saved with model setup {ck.get('model_setup')}, now {setup}")
+    return ck
 
 
 def restart_schedule(opt_state):
@@ -1445,8 +1457,8 @@ def main(argv=None):
         visbeck=base_cfg.gm_redi.visbeck._replace(enabled=False)))
     print(f"[{label}] eddy mixing: constant coefficient kappa_GM {base_cfg.gm_redi.kappa_GM} "
           f"kappa_Redi {base_cfg.gm_redi.kappa_Redi} (Visbeck adaptive coefficient off)", flush=True)
-    print(f"[{label}] momentum setup: "
-          f"{ {k: base_cfg.flat_get(k) for k in (*EQ_VISC_TRAIN, *MOMENTUM_TRAIN, 'A_h_floor')} }", flush=True)
+    setup = model_setup(base_cfg)
+    print(f"[{label}] model setup: {setup}", flush=True)
     print(f"[{label}] polar filter: use {base_cfg.polar_filter.use_polar_filter}, "
           f"tracers {base_cfg.polar_filter.polar_filter_tracers}, "
           f"sea level {base_cfg.polar_filter.polar_filter_eta}", flush=True)
@@ -1604,6 +1616,8 @@ def main(argv=None):
         if scale_receipt["source"] != training["energy_source"] or not same_model_source(
                 training["energy_source"], energy_source):
             raise ValueError("energy evaluation source differs from training/BEFORE scales")
+        if training.get("model_setup") != setup:
+            raise ValueError(f"trained with model setup {training.get('model_setup')}, evaluated with {setup}")
         if scale_receipt["train_dates"] != training["dates"]:
             raise ValueError("BEFORE scale training dates differ from training metadata")
         if not all(np.isfinite(scales[k]) and scales[k] > 0 for k in STAT_TERMS):
@@ -1612,7 +1626,7 @@ def main(argv=None):
         if scale_receipt["start_values"] != training["start_values"]:
             raise ValueError("statistical scales were not measured at START parameters")
         if a.energy_eval_arm != "before":
-            ck = load_checkpoint(a.energy_training_dir / "checkpoint.pkl")
+            ck = load_checkpoint(a.energy_training_dir / "checkpoint.pkl", setup)
             if ck["epoch"] + 1 != ck["end_epoch"] or ck["stat_scale"] != scales:
                 raise ValueError("incomplete training or checkpoint/BEFORE scales mismatch")
             raw = ck["raw"] if a.energy_eval_arm == "final" else ck["ema_raw"]
@@ -1985,7 +1999,8 @@ def main(argv=None):
     ema = init_ema(params) if resume_row is None else TrainableOceanParams.from_values(
         resume_row["ema_params"], LATLON_DYNAMICS_TRAINABLE)
     ck_meta = {"total_steps": steps, "warmup": a.warmup, "lr": a.lr, "seed": a.seed,
-               "ema_decay": a.ema_decay, "dates": [str(d) for d in dates], "names": list(kn)}
+               "ema_decay": a.ema_decay, "dates": [str(d) for d in dates], "names": list(kn),
+               "model_setup": setup}
     energy_start = {n: float(v) for n, v in params.as_dict().items()}
     if a.energy_stage2:
         excluded = {"out", "dz_file", "resume_history", "resume_checkpoint"}
@@ -2002,7 +2017,7 @@ def main(argv=None):
     if a.resume_checkpoint is not None:
         if a.resume_history is not None:
             raise SystemExit("--resume-checkpoint and --resume-history are exclusive")
-        ck = load_checkpoint(a.resume_checkpoint)
+        ck = load_checkpoint(a.resume_checkpoint, setup)
         bad = {k: (ck.get(k), v) for k, v in ck_meta.items() if ck.get(k) != v}
         bad.update({k: (ck[k], None) for k in ("curriculum", "stat") if k in ck and k not in ck_meta})
         if bad:
@@ -2030,7 +2045,7 @@ def main(argv=None):
     if a.continue_checkpoint is not None:
         if a.resume_checkpoint is not None or a.resume_history is not None:
             raise SystemExit("--continue-checkpoint excludes the other resume flags")
-        ck = load_checkpoint(a.continue_checkpoint)
+        ck = load_checkpoint(a.continue_checkpoint, setup)
         bad = {k: (ck.get(k), ck_meta[k]) for k in ("dates", "names", "seed")
                if ck.get(k) != ck_meta[k]}
         if bad:
@@ -2050,7 +2065,7 @@ def main(argv=None):
                             capture_output=True, text=True).stdout.strip()
     energy_write_json(a.out / "run_meta.json", {   # atomic: held-out scoring may read it meanwhile
         "label": label, "forcing": a.forcing, "commit": commit, "dates": [str(d) for d in dates],
-        "energy_source": energy_source, "normalizers": std,
+        "energy_source": energy_source, "normalizers": std, "model_setup": setup,
         **({"historical_source_metadata": {k: resume_row[k] for k in
             ("train_loss", "mae_by_lead") if k in resume_row}} if a.energy_stage2 and resume_row else {}),
         "args": saved_args(a), "omip_argv": argv_omip,

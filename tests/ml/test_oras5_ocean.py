@@ -389,9 +389,11 @@ def test_trainer_momentum_setup_reaches_the_model_and_nothing_else_is_trained():
     rebuilt = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "replace_flat"
                    and "physics" in {k.arg for k in n.keywords})
     assert "MOMENTUM_TRAIN" in {getattr(k.value, "id", None) for k in rebuilt.keywords if k.arg is None}
-    good = LatLonCGridOceanConfig().replace_flat(**T.EQ_VISC_TRAIN, **T.MOMENTUM_TRAIN)
+    good = LatLonCGridOceanConfig().replace_flat(
+        A_h_eq_boost=0.05, A_h_eq_sigma_deg=7.0, A_h_scale_placement="inside", B_h_barotropic=1e12,
+        vertical_momentum_scheme="upwind_advective", ke_gradient_scheme="hollingsworth")
     T.require_momentum_setup(good)
-    for bad in (dict(A_h_eq_sigma_deg=4.0), dict(A_h_scale_placement="outside"), dict(B_h_barotropic=1e14),
+    for bad in (dict(A_h_eq_boost=4.0), dict(A_h_eq_sigma_deg=4.0), dict(A_h_scale_placement="outside"), dict(B_h_barotropic=1e14),
                 dict(vertical_momentum_scheme="upwind_perturbation"), dict(ke_gradient_scheme="centered")):
         with pytest.raises(ValueError, match="momentum setup"):
             T.require_momentum_setup(good.replace_flat(**bad))
@@ -399,6 +401,26 @@ def test_trainer_momentum_setup_reaches_the_model_and_nothing_else_is_trained():
     start = json.loads((T.REPO / "scripts/cluster/ocean_wb/energy_start_ema.jsonl").read_text())
     for k in ("params", "ema_params"):
         TrainableOceanParams.from_values(start[k], LATLON_DYNAMICS_TRAINABLE)
+
+
+def test_saved_state_of_another_model_setup_is_refused(tmp_path):
+    """The raw numbers in a checkpoint are positions between the parameter limits."""
+    import inspect, json
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+    cfg = LatLonCGridOceanConfig().replace_flat(**T.EQ_VISC_TRAIN, **T.MOMENTUM_TRAIN)
+    now, p = T.model_setup(cfg), TrainableOceanParams.from_defaults(LATLON_DYNAMICS_TRAINABLE)
+    assert json.loads(json.dumps(now)) == now
+    T.save_checkpoint(tmp_path / "now.pkl", 7, p, p, (), {"model_setup": now})
+    assert T.load_checkpoint(tmp_path / "now.pkl", now)["epoch"] == 7
+    for name, meta in (("before_the_record", {}),
+                       ("old_term", {"model_setup": T.model_setup(cfg.replace_flat(vertical_momentum_scheme="upwind_perturbation"))}),
+                       ("old_limit", {"model_setup": {**now, "limits": {**now["limits"], "A_h": [1.0, 2.0]}}})):
+        T.save_checkpoint(tmp_path / name, 7, p, p, (), meta)
+        with pytest.raises(ValueError, match="model setup"):
+            T.load_checkpoint(tmp_path / name, now)
+    src = inspect.getsource(T.main)
+    assert src.count('"model_setup": setup') == 2 and 'training.get("model_setup") != setup' in src
 
 
 def test_trainer_convection_switch_spares_weakly_stable_water():
@@ -448,7 +470,7 @@ def test_checkpoint_resume_reproduces_an_uninterrupted_run(tmp_path):
     def save(ep, loss, p, e, o):
         T.save_checkpoint(tmp_path / "ck.pkl", ep, p, e, o, meta)
     T.run_epochs(vg, p0, p0, opt, opt.init(p0), samples, range(1), 0, 0.99, on_epoch=save)
-    ck = T.load_checkpoint(tmp_path / "ck.pkl")
+    ck = T.load_checkpoint(tmp_path / "ck.pkl", None)
     p1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["raw"]))
     e1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["ema_raw"]))
     pb, eb, ob = T.run_epochs(vg, p1, e1, opt, jax.tree.map(jnp.asarray, ck["opt_state"]), samples,
@@ -683,7 +705,7 @@ def test_run_epochs_takes_per_epoch_samples_and_resumes_exactly(tmp_path):
     pa, _, _ = T.run_epochs(vg, p0, p0, opt, opt.init(p0), prov, range(3), 0, 0.99)
     T.run_epochs(vg, p0, p0, opt, opt.init(p0), prov, range(2), 0, 0.99,
                  on_epoch=lambda ep, l, p, e, o: T.save_checkpoint(tmp_path / "c.pkl", ep, p, e, o, {}))
-    ck = T.load_checkpoint(tmp_path / "c.pkl")
+    ck = T.load_checkpoint(tmp_path / "c.pkl", None)
     p1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["raw"]))
     e1 = eqx.tree_at(lambda q: q.raw, p0, jnp.asarray(ck["ema_raw"]))
     pb, _, _ = T.run_epochs(vg, p1, e1, opt, jax.tree.map(jnp.asarray, ck["opt_state"]), prov,
@@ -1243,7 +1265,7 @@ def test_actual_epoch_callback_saves_full_energy_resume_metadata(tmp_path):
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),
                  '<actual epoch callback>','exec'),env)
     env['on_epoch'](35,1.,p,p,dict(count=jnp.array(4),mu=jnp.arange(8.),nu=jnp.ones(8)))
-    ck=T.load_checkpoint(tmp_path/'checkpoint.pkl')
+    ck=T.load_checkpoint(tmp_path/'checkpoint.pkl', None)
     for key in ('raw','ema_raw','opt_state','epoch','stat_scale','sample_order',
                 'next_sample_order','normalizers','noise_recipe','energy_start','energy_scales_sha256'):
         assert key in ck
