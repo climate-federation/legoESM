@@ -329,7 +329,7 @@ def icon_turb_column_step(cfg, column, surface, carry, *, dt, l_hori, coord,
     return icon_turb_turbulence(
         cfg.kernel, column, surface, carry, dt=dt, l_hori=l_hori,
         k1500m=k1500m, kstart_cloud=kstart_cloud, hdef2=hdef2, hdiv=hdiv,
-        surface_flux=surface_flux, evap=evap,
+        surface_flux=surface_flux, evap=evap, surface_config=cfg.surface,
     )
 
 
@@ -426,11 +426,12 @@ def icon_half_level_kinematics(cfg, hdef2, hdiv, z_full, z_half, l_hori):
 
 def icon_turb_turbulence(cfg, column, surface, carry, *, dt, l_hori,
                          k1500m, kstart_cloud, hdef2, hdiv,
-                         surface_flux, evap):
+                         surface_flux, evap, surface_config=None):
     """Run turbdiff, conservative host vertdiff, and next-step turbtran.
 
     ``surface_flux`` is the host tuple ``(tau_x, tau_y, SH, LH, ustar)``.
-    ``evap`` is the host's water flux in kg/m²/s. TKE's SSO input is lagged
+    ``evap`` is the host's water flux in kg/m²/s; ``surface_config`` says how much
+    of it left ice (``latent_enthalpy_correction``). TKE's SSO input is lagged
     in ``carry`` and is replaced by the GWD producer after turbulence.
     """
     tau_x, tau_y, shflx, lhflx, ustar = surface_flux
@@ -450,7 +451,7 @@ def icon_turb_turbulence(cfg, column, surface, carry, *, dt, l_hori,
     # The host credits vapour with its reference latent enthalpy. The tile
     # can charge a different latent heat per kg, so book the difference in
     # the heat equation with the host's existing enthalpy convention.
-    heat_flux = shflx + latent_enthalpy_correction(lhflx, evap, cfg.surface)
+    heat_flux = shflx + latent_enthalpy_correction(lhflx, evap, surface_config)
     vert = host_vertdiff(cfg, column, diff, dt, k1500m, kstart_cloud,
                          shflx=heat_flux, evap=evap, tau_x=tau_x, tau_y=tau_y)
     # Clear the consumed SSO tendencies. The enabled GWD producer exclusively

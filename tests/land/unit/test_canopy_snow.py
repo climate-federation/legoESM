@@ -316,7 +316,7 @@ def test_the_ice_a_cold_column_gives_the_air_is_what_its_snow_loses(q_air):
         np.testing.assert_allclose(np.asarray(r.frozen_mass_flux * dt)[cold], np.asarray(lost)[cold], atol=1e-9)
         seen.append(np.asarray(r.frozen_mass_flux)[cold])
         # what is left of the water is liquid, and each part carries its own latent heat
-        T = so.T_surface
+        T = s.T_soil[:, 0]                # where the step takes them
         np.testing.assert_allclose(np.asarray(r.lhflx), np.asarray(
             latent_heat_sublimation(T) * r.frozen_mass_flux
             + latent_heat_vaporization(T) * (r.surface_mass_flux - r.frozen_mass_flux)), atol=1e-8)
