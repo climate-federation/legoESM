@@ -82,6 +82,7 @@ from legoesm.core.conservation import (
     fix_mass_nonhydrostatic_mpas,
     nh_energy_fixer_dT_mpas,
 )
+from legoesm.core.operators_3d import vertical_transport_mass_flux
 from legoesm.core.operators_voronoi import (
     # 3D-native operators (loop-free per-level computation).
     divergence_cell_3d,
@@ -435,12 +436,9 @@ def _vertical_momentum_transport(u, omega, rho_total, dz, J, c1, c2):
     blew up DCMIP-2025 TC2a after 5.3 h.
     """
     flux = (0.5 * (rho_total[:, :-1] + rho_total[:, 1:])) * omega[:, 1:-1]
-    # F (u_above - u_below) at the inner interfaces; level 0 is the top.
-    work = 0.5 * (flux[c1] + flux[c2]) * (u[:, :-1] - u[:, 1:])
-    work = jnp.pad(work, ((0, 0), (1, 1)))
     J_rho = J[:, None] * rho_total
     mass = 0.5 * (J_rho[c1] + J_rho[c2]) * dz
-    return -0.5 * (work[:, :-1] + work[:, 1:]) / mass
+    return vertical_transport_mass_flux(u, 0.5 * (flux[c1] + flux[c2]), mass)
 
 
 def _vertical_advection_height_1d(field_3d, w, dz, dz_half, J):
