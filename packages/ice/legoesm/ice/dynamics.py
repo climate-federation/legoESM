@@ -522,6 +522,12 @@ def ice_stress_force(
     Cells without ice (``A`` at or below ``_ICE_PRESENCE_THRESHOLD``) carry no
     stress.  There the function returns ``div(A S)`` [N/m^2 of the cell]: the pull
     of the ice on the coast or on open water, the sink of the ice's momentum.
+
+    KNOWN LIMIT: velocity, mass and cover sit at the same point.  B- and C-grid
+    models average the cover to the velocity point; here a cell of 1 % cover beside
+    close pack ice takes its neighbour's pull divided by 0.01, and the default 120
+    iterations are too few there.  24 h from observed cover: up to 0.34 m/s in cells
+    below 5 % cover with mEVP, 0.13 m/s with 500 iterations or with EVP.
     """
     has_ice = concentration > _ICE_PRESENCE_THRESHOLD
     cover = jnp.where(has_ice, concentration, 0.0)
