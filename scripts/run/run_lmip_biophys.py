@@ -77,7 +77,9 @@ from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
     CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, stage_forcing, stage_forcing_years)
+from legoesm.land.global_surface_data import interp_annual
 from legoesm.land.observation_operators import lai_grid_mean
+from legoesm.land.surface_params import woody_share
 from legoesm.land.output_tapes import (
     accumulate_tape_step, build_slot_indices, finalize_tape,
     init_tape_accumulator, load_output_config,
@@ -566,7 +568,7 @@ def build_physics(args):
             land_albedo=_land_albedo,
             # Soil-water latent zero-curtain: off is bit-identical sensible-only
             # heat; on stabilises freezing boreal/Arctic columns.  Preserved
-            # through init_land_surface_data (which only _replace()s hydraulics).
+            # through init_land_surface_data (which only _replace()s hydraulics and the woody share).
             thermal=SoilThermalConfig(enable_freeze_thaw=bool(args.enable_freeze_thaw)))
         # A land initial condition is only meaningful for the model it was
         # equilibrated under, so a spin-up feeding a calibrated coupled run has to
@@ -608,8 +610,8 @@ def build_land_model(args, grid):
     config, nominal params, surfdata, glacier pair and root tables."""
     base_cfg, _, _, glacier_alb, pft_root = build_physics(args)
     config, params, gsd = init_land_surface_data(
-        args.surfdata, grid, base_cfg, args.start_doy, glacier_alb=glacier_alb,
-        pft_root_params=pft_root)
+        args.surfdata, grid, base_cfg, args.start_doy, year=float(args.year),
+        glacier_alb=glacier_alb, pft_root_params=pft_root)
     return config, params, gsd, glacier_alb, pft_root
 
 
@@ -865,7 +867,7 @@ def run(args) -> int:
             args.burned_area_file, [args.burned_area_year] if args.burned_area_year else range(year_start, year_end + 1),
             np.rad2deg(np.asarray(lat_rad)), np.rad2deg(np.asarray(lon_rad))))
         config = config._replace(carbon=config.carbon._replace(
-            fire=clm5_fire_params(np.nan_to_num(np.asarray(cover_fracs(gsd))))))
+            fire=clm5_fire_params(np.nan_to_num(np.asarray(cover_fracs(gsd, year_start))))))
         _burned_area_of_run = f"{args.burned_area_file}, year {args.burned_area_year or 'of the run'}"
         print(f"fire from the burned area of {_burned_area_of_run}")
     # Empty co2_file keeps the loader's fixed default CO2; otherwise one value per
@@ -1284,6 +1286,13 @@ def run(args) -> int:
             )
             _carbon_phi = shard_columns_axis(jnp.asarray(_carbon_phi), col_mesh, axis=0)
 
+    # Where the map has yearly plant cover, the woody share and the fire values follow it as the canopy does.
+    _carbon_by_year = None
+    if _carbon_prognostic and gsd_step.pft_frac.shape[0] > 1:
+        _carbon_by_year = jax.tree.map(lambda *years: jnp.asarray(years), *(
+            {"woody": woody_share(cover), **({} if burned_area is None else {"fire": clm5_fire_params(np.nan_to_num(cover))})}
+            for cover in np.asarray(gsd_step.pft_frac)))
+
     # ----- scan body: (state, tape_accums, ledger, carbon) -> next. -----
     def _step_body_with_static(carry, xs, cfg_in, lat_in, cstate_in, cphi_in):
         state, accums, ledger, carbon = carry
@@ -1299,6 +1308,9 @@ def run(args) -> int:
                 ),
                 land_params_t,
             )
+        if _carbon_by_year is not None:
+            cfg_in = cfg_in._replace(carbon=cfg_in.carbon._replace(**jax.tree.map(
+                lambda by_year: interp_annual(by_year, gsd_step.years, year_t), _carbon_by_year)))
         new_state, carbon_next, _, values, _ = physics_step(
             step_fn, is_multilayer, state, forcing_t, cfg_in, dt, lat_in,
             land_params_t, lai_diag, doy_t, carbon,

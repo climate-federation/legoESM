@@ -809,18 +809,13 @@ def step_carbon_differland(
     A_fol, A_lab, A_root_base, A_wood_raw = sequential_allocation(
         NPP_pos, config.f_fol, config.f_lab, config.f_root)
     A_wood_raw = jnp.maximum(A_wood_raw, 0.0)
-    # Woodiness is a static per-PFT flag -> Python branch (feature-gating
-    # exception, not a data-dependent jnp.where).  Herbaceous PFTs (grass,
-    # crop, tundra) have no wood: the structural fraction that would form wood
-    # is invested belowground (roots) instead, so a grassland does not silently
-    # grow a phantom multi-kgC tree pool.  Allocation still closes exactly
-    # (A_fol + A_lab + A_root + A_wood == NPP_pos) either way.
-    if config.woody:
-        A_root = A_root_base
-        A_wood = A_wood_raw
-    else:
-        A_root = A_root_base + A_wood_raw
-        A_wood = jnp.zeros_like(A_wood_raw)
+    # Herbaceous PFTs (grass, crop, tundra) have no wood: the structural
+    # fraction that would form wood is invested belowground (roots) instead, so
+    # a grassland does not silently grow a phantom multi-kgC tree pool.  A mixed
+    # column splits it by its woody share.  Allocation still closes exactly
+    # (A_fol + A_lab + A_root + A_wood == NPP_pos).
+    A_wood = config.woody * A_wood_raw
+    A_root = A_root_base + (1 - config.woody) * A_wood_raw
 
     # --- Phenology ---------------------------------------------------------
     lrf, lff = compute_phenology(jnp.asarray(doy), lat, config)
@@ -1283,9 +1278,8 @@ def init_carbon_state(
     disables both wood allocation AND the initial wood stock, so a grassland
     never carries a phantom tree that would otherwise respire, turn over, and
     feed CWD/SOM for decades from the ``C_wood_init`` default.  Woody configs
-    use ``C_wood_init`` unchanged.
+    use ``C_wood_init`` unchanged, mixed columns their woody share of it.
     """
-    C_wood_init = config.C_wood_init if config.woody else 0.0
     # Partition ``C_som_init`` across the three SOM pools by CENTURY-like
     # steady-state stock fractions (active small, passive dominant; Parton et al.
     # 1987, Koven et al. 2013).  The fractions sum to 1, so ``som_total`` of the
@@ -1297,7 +1291,7 @@ def init_carbon_state(
         C_lab=jnp.full(shape, config.C_lab_init),
         C_fol=jnp.full(shape, config.C_fol_init),
         C_root=jnp.full(shape, config.C_root_init),
-        C_wood=jnp.full(shape, C_wood_init),
+        C_wood=jnp.full(shape, config.C_wood_init * config.woody),
         C_lit=jnp.full(shape, config.C_lit_init),
         C_som_active=jnp.full(shape, C_som * _SOM_INIT_FRAC_ACTIVE),
         C_som_slow=jnp.full(shape, C_som * _SOM_INIT_FRAC_SLOW),

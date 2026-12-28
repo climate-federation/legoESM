@@ -28,18 +28,20 @@ def _load_driver():
     return mod
 
 
-def _write_surfdata(path, nlat=8, nlon=16, nlev=7):
+def _write_surfdata(path, nlat=8, nlon=16, nlev=7, types=(4,)):
+    """One plant type everywhere, and one year of the map per entry of ``types`` (from 2000 on if several)."""
     lat = np.linspace(-85, 85, nlat); lon = np.linspace(0, 337.5, nlon)
-    pft = np.zeros((1, N_PFT_CLM5, nlat, nlon)); pft[0, 4] = 100.0
-    lai = np.zeros((12, N_PFT_CLM5, nlat, nlon)); lai[:, 4] = 4.0
+    n = len(types)
+    pft = np.zeros((n, N_PFT_CLM5, nlat, nlon)); pft[np.arange(n), types] = 100.0
+    lai = np.zeros((12, N_PFT_CLM5, nlat, nlon)); lai[:, types] = 4.0
     soil = lambda v: np.full((nlev, nlat, nlon), v)
     write_surfdata(
         path, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
         sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0),
         bulk_density=soil(1300.0), soil_color=np.full((nlat, nlon), 8.0),
-        year=np.array([2015.0]),
-        f_land=np.full((1, nlat, nlon), 100.0),
-        f_lake=np.zeros((1, nlat, nlon)), f_glacier=np.zeros((1, nlat, nlon)),
+        year=np.array([2015.0]) if n == 1 else 2000.0 + np.arange(n),
+        f_land=np.full((n, nlat, nlon), 100.0),
+        f_lake=np.zeros((n, nlat, nlon)), f_glacier=np.zeros((n, nlat, nlon)),
         pft_frac=pft, monthly_lai=lai, monthly_sai=np.zeros_like(lai),
         monthly_height_top=np.zeros_like(lai), monthly_height_bot=np.zeros_like(lai),
     )
@@ -686,6 +688,47 @@ def test_fixed_co2_and_slow_pool_tapes(tmp_path):
     assert float(np.nansum(hi["GPP"].values)) > float(np.nansum(lo["GPP"].values))
 
 
+def test_only_trees_and_shrubs_grow_wood(tmp_path):
+    """Rainforest, grassland and a half-and-half column from the surface map, start pool and growth."""
+    import netCDF4
+    from legoesm.land.carbon.config import CarbonConfig
+    _write_surfdata(str(tmp_path / "sd.nc"))
+    with netCDF4.Dataset(tmp_path / "sd.nc", "a") as ds:
+        ds["pft_frac"][0, :, :, 6:] = 0.0                                    # west: rainforest only
+        ds["pft_frac"][0, 14, :, 11:] = 100.0                                # east: C4 grass only
+        ds["pft_frac"][0, [4, 14], :, 6:11] = 40.0                           # between: both on 80 % of the ground
+        ds["pft_frac"][0, 0, :, 6:11] = 20.0
+        ds["monthly_lai"][:, 14] = 4.0
+    run = _carbon_run(tmp_path, "mixed", 400.0, ["C_wood", "a_wood", "c_gpp"])
+    wood, growth = (np.asarray(run[k].values)[0] for k in ("C_wood", "a_wood"))
+    lon = np.asarray(run["lon"].values)
+    west, middle, east = (lon > 20) & (lon < 100), (lon > 150) & (lon < 210), (lon > 280) & (lon < 330)
+    start = CarbonConfig().C_wood_init
+    np.testing.assert_allclose(wood[:, west], start, rtol=2e-3)
+    np.testing.assert_allclose(wood[:, middle], start / 2, rtol=2e-3)
+    assert np.asarray(run["c_gpp"].values)[0][:, east].max() > 1             # gC/m2/day: the grass grows, but no wood
+    assert np.all(wood[:, east] == 0) and np.all(growth[:, east] == 0)
+    assert growth[:, west].max() > 0 and growth[:, middle].max() > 0
+
+
+def test_wood_and_fire_follow_the_year(tmp_path):
+    """Rainforest in 2000, C4 grass and fire in 2001: the run starts with a forest's wood, which stops growing at New Year."""
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14))
+    _write_burned_area(tmp_path / "ba.nc", 4, {1999: .9, 2000: 0., 2001: .4})
+    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "grid.resolution=4", "forcing.year_end=2001", "time.dt=21600.0", "time.n_steps=1464",           # 2000 and one day of 2001
+        f"forcing.burned_area_file={tmp_path / 'ba.nc'}",
+        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp, c_fire]}]"]), tmp_path / "out") == 0
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
+        growth, wood, gpp, fire = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp", "c_fire"))
+    np.testing.assert_allclose(wood[0], CarbonConfig().C_wood_init, rtol=1e-3)
+    assert growth[1456:1460].max() > 1 and gpp[1460:].max() > 1 and np.all(growth[1460:] == 0) and wood[1460:].min() > 0
+    assert np.all(fire[:1460] == 0) and np.all(fire[1460:] > 0)
+
+
 def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
     """YAML compact_* keys reach the constructed CanopyConfig; absent = (0, 0)."""
     from argparse import Namespace
@@ -805,13 +848,26 @@ def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
                                lai["default"].reshape(len(lai["default"]), -1)[:, others], rtol=1e-13)
 
 
+def _write_burned_area(path, resolution, by_year):
+    """One share, or (month, lat, lon) shares, per year on the grid of the run."""
+    import netCDF4
+    mod = _load_driver()
+    lat, lon = (np.rad2deg(np.asarray(a)).reshape(resolution, -1) for a in mod.grid_latlon_rad(mod.make_grid("latlon", resolution)))
+    with netCDF4.Dataset(path, "w") as ds:
+        for dim, values in (("year", np.array(list(by_year))), ("month", np.arange(1, 13)), ("lat", lat[:, 0]), ("lon", lon[0])):
+            ds.createDimension(dim, len(values)); ds.createVariable(dim, values.dtype, (dim,))[:] = values
+        ds.createVariable("burned_area", "f8", ("year", "month", "lat", "lon"))[:] = np.stack(
+            [np.broadcast_to(share, (12,) + lat.shape) for share in by_year.values()])
+
+
 def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
     """NBP is the change of the pools; the process fluxes must add up to it at every step, fire included."""
-    import netCDF4
     import xarray as xr
     from legoesm.land.lmip_config import validate_config
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    share = np.zeros((12, 8, 16)); share[0, :, ::2] = np.linspace(.05, .9, 8)[:, None]          # January, every other column
+    _write_burned_area(tmp_path / "ba.nc", 8, {1901: share})
     names, tapes = ["c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het", "c_fire", "NBP", "C_wood", "wood_fire", "C_total"], {}
     for name in ("quiet", "fire"):
         extra = [] if name == "quiet" else [f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "forcing.burned_area_year=1901"]
@@ -819,14 +875,8 @@ def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
             f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]", *extra]), tmp_path / name) == 0
         with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
-            tapes[name], lat, lon, used, dt = {k: ds[k].values.astype(float) for k in names}, ds["lat"].values, ds["lon"].values, ds.attrs["burned_area"], ds.attrs["dt"]
+            tapes[name], used, dt = {k: ds[k].values.astype(float) for k in names}, ds.attrs["burned_area"], ds.attrs["dt"]
         assert used == ("" if name == "quiet" else f"{tmp_path / 'ba.nc'}, year 1901")
-        if name == "quiet":
-            share = np.zeros((1, 12, len(lat), len(lon))); share[0, 0, :, ::2] = np.linspace(.05, .9, len(lat))[:, None]      # January, every other column
-            with netCDF4.Dataset(tmp_path / "ba.nc", "w") as ds:
-                for dim, values in (("year", np.array([1901])), ("month", np.arange(1, 13)), ("lat", lat), ("lon", lon)):
-                    ds.createDimension(dim, len(values)); ds.createVariable(dim, values.dtype, (dim,))[:] = values
-                ds.createVariable("burned_area", "f8", ("year", "month", "lat", "lon"))[:] = share
     f, q = tapes["fire"], tapes["quiet"]
     for t in (f, q):
         np.testing.assert_allclose(t["c_gpp"] - (t["c_r_auto"] - t["c_unmet_npp_deficit"]) - t["c_r_het"] - t["c_fire"], t["NBP"], atol=1e-6)
@@ -836,7 +886,7 @@ def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
     burnt = f["c_fire"][0, :, 0]
     assert np.all(np.diff(burnt) > 0)                                              # more area, more carbon
     # Evergreen tropical trees (type 4): 27 % of the wood on burned ground burns and 13 % of the rest dies.
-    month, day = share[0, 0, :, 0] * (.27 + .73 * .13), 86400. / dt
+    month, day = share[0, :, 0] * (.27 + .73 * .13), 86400. / dt
     np.testing.assert_allclose(f["wood_fire"][0, :, 0] / f["C_wood"][0, :, 0], day * (1 - (1 - month) ** (1 / (31 * day))), rtol=1e-3)
     with pytest.raises(ValueError, match="needs forcing.burned_area_file"):
         _write_smoke_config(tmp_path, sd, extra_overrides=["forcing.burned_area_year=1901"])
