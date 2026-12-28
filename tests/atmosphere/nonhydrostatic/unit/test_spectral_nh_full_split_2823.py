@@ -85,10 +85,17 @@ def test_mass_and_tracer_budgets(semi_implicit, nonflat):
 
 
 @pytest.mark.parametrize("semi_implicit", [False, True])
-def test_both_splits_have_the_same_tendency(semi_implicit):
+@pytest.mark.parametrize("case", ["dry_hill", "moist_mountain"])
+def test_both_splits_have_the_same_tendency(semi_implicit, case):
     """They differ only in how the step is split: O(dt^2) per step.  A term
-    missing, doubled or of the wrong sign would leave an O(dt) difference."""
-    model, state = terrain_case(semi_implicit=semi_implicit, moving=True)
+    missing, doubled or of the wrong sign would leave an O(dt) difference.  The
+    moist state carries vapour and cloud water, which enter the pressure force."""
+    fields = ["vor_hat", "div_hat", "w_hat", "theta_prime_hat", "jrho_prime_hat"]
+    if case == "dry_hill":
+        model, state = terrain_case(semi_implicit=semi_implicit, moving=True)
+    else:
+        model, state = t29_spectral_fixture(semi_implicit, nonflat=True)
+        fields.append("tracers_hat")
     split = SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
         model.config._replace(substep_horizontal_acoustic=True))
@@ -96,10 +103,10 @@ def test_both_splits_have_the_same_tendency(semi_implicit):
     def gap(dt):
         a, b = model.step(state, dt), split.step(state, dt)
         return np.array([jnp.max(jnp.abs(getattr(a, f).data - getattr(b, f).data))
-                         for f in ("vor_hat", "div_hat", "jrho_prime_hat")])
+                         for f in fields])
 
     coarse, fine = gap(0.2), gap(0.1)
-    print("difference of one step, dt 0.2 / 0.1 s:", semi_implicit, coarse, fine)
+    print("difference of one step, dt 0.2 / 0.1 s:", case, semi_implicit, coarse, fine)
     assert np.all(fine > 0) and np.all(fine < 0.3 * coarse)
 
 

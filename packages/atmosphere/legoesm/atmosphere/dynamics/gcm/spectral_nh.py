@@ -226,9 +226,9 @@ class SpectralNHConfig(NamedTuple):
     # substeps, as in the MPAS core, whose energy fixer returns it.
     substep_horizontal_acoustic: bool = False
     # Vertical transport of the horizontal wind.  "mass_flux": on the mass flux
-    # of continuity (the MPAS core's form), which conserves column momentum and
-    # kinetic energy on the grid; the truncation of the tendency to the active
-    # band leaves a small residual.  "upwind": first-order advective form, which
+    # of continuity (the MPAS core's form), whose tendency conserves column
+    # momentum and kinetic energy on the grid; its truncation to the active band
+    # leaves a small residual.  "upwind": first-order advective form, which
     # conserves neither and CREATES energy: it ends the undamped #2823 run at
     # day 3.2.
     vertical_momentum_form: str = "upwind"
@@ -500,7 +500,8 @@ def spectral_nh_slow_tendencies(
     # call and a single batched dmu call instead of 4+4 = 8 sequential
     # SH analyses.
     if config.vertical_momentum_form == "mass_flux":
-        # Upward flux rho_half * Omega: the one the acoustic loop moves rho with.
+        # Upward flux rho_half * Omega at the start of the stage; the acoustic loop
+        # moves rho with the same expression, averaged over its substeps.
         flux = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:]) * omega[..., 1:-1]
         layer_mass = J[..., None] * rho_total * dz
         vert_adv_u = vertical_transport_mass_flux(u, flux, layer_mass)
