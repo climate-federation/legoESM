@@ -72,11 +72,11 @@ layout runs natively and emulated: where cuBLAS expects a gain (the effect of th
 to 8,192 are the control: if the emulation does not gain on native with size there, the run is inconclusive. "Native" is
 the faster of the two layouts.
 
-- **Helps:** an emulated row at least 1.1 times faster than native at one of the sizes, with errors at rounding level
-  (below 1e-14). Then measure a whole step (10 % is the bar in `acceptance_contract.md`).
-- **Does not help:** at every size all emulated rows and the 15 INT8 products alone take at least 1.1 times as long as
-  native. Then the switch is out, and so is a version of our own on cuBLAS's 8-bit products, to which the conversions
-  would come on top.
+- **Helps:** an emulated row at least 1.1 times faster than native at one of the model's sizes, with errors at rounding
+  level (below 1e-14). Then measure a whole step (10 % is the bar in `acceptance_contract.md`).
+- **Does not help:** at all of the model's sizes every emulated row and the 15 INT8 products alone take at least 1.1
+  times as long as native. Then the switch is out, and so is a version of our own on cuBLAS's 8-bit products, to which
+  the conversions would come on top.
 - **In between:** the switch does not help; our own version would have to do all conversions in the time left over.
 
 This does not judge hand-written GPU kernels. The project has turned down a library of that kind for the transforms

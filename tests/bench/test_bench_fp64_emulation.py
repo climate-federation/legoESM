@@ -8,6 +8,7 @@ import sys
 from fractions import Fraction
 from math import gcd, prod
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -60,6 +61,8 @@ class FakeCuda:
         return 0
 
     def cudaMemcpy(self, dst, src, size, kind):
+        device = {1: dst, 2: src}[kind]  # cudaMemcpyKind: to the device, from the device
+        assert size.value == len(self.buffers[device.value])
         ctypes.memmove(dst, src, size)
         return 0
 
@@ -72,7 +75,8 @@ class FakeBlas:
 
     It knows only names that the library exports (the short ones are macros of its header)."""
 
-    def __init__(self):
+    def __init__(self, buffers):
+        self.buffers = buffers
         self.switches, self.log, self.mode = [None] * 3, set(), None
 
     def cublasCreate_v2(self, handle):
@@ -100,10 +104,9 @@ class FakeBlas:
 
     def gemm(self, dtype, ta, tb, m, n, k, alpha, a, lda, sa, b, ldb, sb, beta, c, ldc, sc, batch):
         def memory(p, dtype, ld, stride, rows, cols):
-            count = stride * (batch - 1) + ld * (cols - 1) + rows
-            chars = (ctypes.c_char * (count * np.dtype(dtype).itemsize)).from_address(p.value)
             index = np.arange(rows)[:, None] + ld * np.arange(cols)
-            return np.frombuffer(chars, dtype), index + stride * np.arange(batch)[:, None, None]
+            index = index + stride * np.arange(batch)[:, None, None]
+            return np.frombuffer(self.buffers[p.value], dtype), index  # out of it: IndexError
 
         def operand(p, ld, stride, transposed, rows, cols):
             data, index = memory(
@@ -144,7 +147,8 @@ class FakeBlas:
 @pytest.fixture
 def lib(monkeypatch):
     """The benchmark's own calls, on the stand-ins; the log also gets the name of the mode."""
-    cuda, blas, set_mode = FakeCuda(), FakeBlas(), bench.Cublas.mode
+    cuda, set_mode = FakeCuda(), bench.Cublas.mode
+    blas = FakeBlas(cuda.buffers)
 
     def mode(self, name):
         blas.mode = name
@@ -154,12 +158,12 @@ def lib(monkeypatch):
     monkeypatch.setattr(bench.ctypes, "CDLL", libraries.__getitem__)
     monkeypatch.setattr(bench, "WORKSPACE", 64)
     monkeypatch.setattr(bench.Cublas, "mode", mode)
-    monkeypatch.setenv("CUBLAS_EMULATION_STRATEGY", "eager")
-    lib = bench.Cublas()
-    assert "CUBLAS_EMULATION_STRATEGY" not in os.environ
-    ((address, buffer),) = cuda.buffers.items()
-    assert blas.workspace == (address, 64) and len(buffer) == 64
-    return lib
+    with mock.patch.dict(os.environ, {"CUBLAS_EMULATION_STRATEGY": "eager"}):
+        lib = bench.Cublas()
+        assert not [x for x in os.environ if x.startswith("CUBLAS_")]
+        ((address, buffer),) = cuda.buffers.items()
+        assert blas.workspace == (address, 64) and len(buffer) == 64
+        yield lib
 
 
 def test_eight_bit_call_multiplies_its_operands(lib):
