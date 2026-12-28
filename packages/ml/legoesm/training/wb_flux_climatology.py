@@ -9,9 +9,9 @@ fluxes are down minus net before averaging) are regridded to the model grid with
 the loader's regridder, averaged per (day of year, UTC hour) over the five
 years with 29 February dropped, then smoothed by a centred 61-day running
 mean that wraps at the year end.  A forecast reads the climatology at each
-step's valid time: linear in hour, the slot's own day; a 29 February valid
-time reads 28 February.  The same climatology serves training, the 2014
-validation and the 2020 evaluation.
+step's valid time: linear between the middles of the hours (:func:`frames_at`),
+the slot's own day; a 29 February valid time reads 28 February.  The same
+climatology serves training, the 2014 validation and the 2020 evaluation.
 
 Store: ``<state_cache_dir>/era5_flux_clim_<tag>.zarr``, array ``clim`` of
 shape (365, 24, 7, n_columns) float32, one chunk per day.  Slot ``(d, h)``
@@ -242,11 +242,13 @@ def window_frames(clim, t0, n_hours):
 
 
 def frames_at(frames, elapsed_s):
-    """Linear interpolation of hourly ``frames`` at ``elapsed_s`` seconds
-    after the first frame (traced; clamped to the frames)."""
+    """The fluxes ``elapsed_s`` seconds (traced) after ``t0``, linear in time
+    between the hourly ``frames`` of :func:`window_frames` and clamped to them.
+    Frame ``k`` is the mean over the hour ENDING at ``t0 + k`` hours, so its value
+    belongs to the middle of that hour, ``t0 + k - 1/2`` hours."""
     import jax.numpy as jnp
 
-    x = jnp.asarray(elapsed_s, jnp.float64) / 3600.0
+    x = jnp.asarray(elapsed_s, jnp.float64) / 3600.0 + 0.5
     n = frames.shape[0]
     i0 = jnp.clip(jnp.floor(x), 0, n - 2).astype(jnp.int32)
     w = jnp.clip(x - i0, 0.0, 1.0).astype(frames.dtype)
