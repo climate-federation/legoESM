@@ -1847,6 +1847,8 @@ def _step_multilayer_land_impl(
     # not raw precip, since interception removed the intercepted part upstream.
     max_soil_evap = jnp.maximum(
         extractable_water / dt + infil_rain + melt_rate, 0.0)
+    if _water_store:
+        max_soil_evap = max_soil_evap + state.surface_water * rho_w / dt
     # The canopy's own stores supply the wet-leaf evaporation (phase 2 below), so a
     # frozen or dry root zone does not block it.  It is reserved here, outside the
     # soil cap and the bare/root partition below (whose canopy share excludes it),

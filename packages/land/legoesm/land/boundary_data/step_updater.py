@@ -77,6 +77,10 @@ def _select_dom_monthly(table, dom_idx: jnp.ndarray) -> jnp.ndarray:
     """Gather the dominant PFT's monthly values for each column."""
     return jnp.take_along_axis(table, dom_idx[None, :, None], axis=2)[:, :, 0]
 
+# Meltwater on an ice sheet leaves within hours, as in CLM5 (qflx_qrgwl, at once): the water on
+# the ground of land.surface_water runs off with the slope, and none stays back at this one.
+_ICE_SHEET_SLOPE_DEG = 90.0
+
 
 class CanopyUpdaterInputs(NamedTuple):
     """Host-precomputed, step-invariant inputs of the canopy per-step updater —
@@ -131,8 +135,8 @@ class CanopyUpdaterInputs(NamedTuple):
     tile_share: jnp.ndarray | None = None
     # For CanopyLandParams.soot_dust_deposition, (12, ncol, 2) (None = the file has none)
     soot_dust_monthly: jnp.ndarray | None = None
-    # For CanopyLandParams.saturated_area, (12, ncol), 1 on ice sheets (what melts there runs
-    # off), and topographic_slope_deg, (ncol,) (None = the file has none)
+    # For CanopyLandParams.saturated_area, (12, ncol), and topographic_slope_deg, (ncol,)
+    # (None = the file has none); on ice sheets 0 and _ICE_SHEET_SLOPE_DEG
     saturated_area_monthly: jnp.ndarray | None = None
     slope_deg: jnp.ndarray | None = None
 
@@ -233,8 +237,9 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         tile_type=_tiles[0], tile_share=_tiles[1],
         soot_dust_monthly=gsd.soot_dust_monthly,
         saturated_area_monthly=(None if gsd.saturated_area_monthly is None else
-                                jnp.where(glacier_mask(gsd), 1.0, gsd.saturated_area_monthly)),
-        slope_deg=gsd.slope_deg,
+                                jnp.where(glacier_mask(gsd), 0.0, gsd.saturated_area_monthly)),
+        slope_deg=(None if gsd.slope_deg is None else
+                   jnp.where(glacier_mask(gsd), _ICE_SHEET_SLOPE_DEG, gsd.slope_deg)),
     )
 
 

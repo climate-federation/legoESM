@@ -354,8 +354,8 @@ def test_soot_and_dust_of_the_day_reach_every_column():
 
 
 def test_saturated_area_of_the_day_and_slope_reach_every_column():
-    """Both come from the surface file (None without them); on an ice sheet all is saturated:
-    what melts there runs off."""
+    """Both come from the surface file (None without them); an ice sheet has no soil to
+    saturate and is so steep that its meltwater leaves within hours."""
     gsd = _stationary_edge_columns()
     n = int(gsd.soil_color.shape[0])
     at = (jnp.full(n, 0.2), jnp.asarray(196.0), jnp.asarray(2000.0))          # 15 July
@@ -366,11 +366,11 @@ def test_saturated_area_of_the_day_and_slope_reach_every_column():
     area = 0.02 * jnp.arange(12.0)[:, None] * jnp.ones(n) + 0.01 * jnp.arange(n)
     pre = precompute_canopy_updater(gsd._replace(saturated_area_monthly=area, slope_deg=jnp.arange(1.0, n + 1)))
     lp = apply_canopy_updater(pre, *at)[0]
-    np.testing.assert_allclose(lp.saturated_area, np.where(ice, 1.0, area[6]), rtol=0.02)
-    np.testing.assert_array_equal(lp.topographic_slope_deg, np.arange(1.0, n + 1))
+    np.testing.assert_allclose(lp.saturated_area, np.where(ice, 0.0, area[6]), rtol=0.02)
+    np.testing.assert_array_equal(lp.topographic_slope_deg, np.where(ice, 90.0, np.arange(1.0, n + 1)))
     one = apply_canopy_updater(slice_canopy_updater(pre, jnp.asarray([2, 1])), at[0][:2], *at[1:])[0]
     np.testing.assert_array_equal(one.saturated_area, lp.saturated_area[jnp.asarray([2, 1])])
-    np.testing.assert_array_equal(one.topographic_slope_deg, [3.0, 2.0])
+    np.testing.assert_array_equal(one.topographic_slope_deg, lp.topographic_slope_deg[jnp.asarray([2, 1])])
 
 
 def test_transient_precompute_preserves_3d_tables():

@@ -102,6 +102,20 @@ def test_puddles_cover_what_their_volume_fills():
                                [0.2, 0.01, 0.005])
 
 
+def test_nothing_stays_on_an_ice_sheet():
+    """At the slope given to ice sheets, 20 mm of meltwater a day hold less than 4 mm on the
+    ground, which cover it all, and are gone a day after the last melt."""
+    water, one = jnp.zeros(1), jnp.ones(1)
+    for step in range(144):
+        water, soaks, runs = surface_water_step(
+            water, (step < 96) * 0.02 / 86400.0 * one, 0.0 * one, 0.0 * one, 0.0 * one, 90.0 * one,
+            0.0 * one, _DT, 0.1)
+        if step == 95:
+            assert 1e-3 < float(water[0]) < 4e-3 and float(covered_fraction(water, 90.0)[0]) == 1.0
+            np.testing.assert_allclose(runs, 0.02 / 86400.0, rtol=1e-3)
+    assert float(water[0]) < 2e-5 and float(soaks[0]) == 0.0
+
+
 def test_the_iciest_of_the_top_layers_limits():
     z = jnp.asarray([0.0, 0.02, 0.06, 0.12, 0.3])
     ice = -6.0 * math.log(10.0) * jnp.asarray([[0.0, 0.5, 0.1, 0.9], [0.0, 0.0, 0.0, 0.9]])
