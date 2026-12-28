@@ -61,12 +61,13 @@ def liquid_water_path(rate, **how):
 
 # a few strengths: forward mode, one minute to compile
 path, slope = jax.jit(lambda r: jax.jvp(liquid_water_path, (r,), (1.0,)))(5000.0)
-# many strengths at once: reverse mode, stepped in Python
+# many strengths at once: reverse mode, stepped in Python (0.4 GB per step)
 slope = jax.grad(lambda r: liquid_water_path(r, scan=False))(5000.0)
 ```
 
-A compiled reverse mode of the whole loop gives the same numbers, but on a CPU its
-compilation takes about ten minutes and 45 GB of memory.
+Both give the same slope; the block takes a few minutes on a CPU. A compiled
+reverse mode of the whole loop also agrees, but its compilation takes about ten
+minutes and 45 GB of memory.
 
 ## Smooth form and WRF's own
 
