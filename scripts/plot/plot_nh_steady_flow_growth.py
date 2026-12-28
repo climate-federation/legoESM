@@ -66,9 +66,9 @@ def main(argv=None):
         if log:
             x.set_yscale("log")
         x.set(xlabel="day", ylabel=ylabel, title=f"{title} (x = last finite sample)")
-    ax[3].set_ylim(0, 120)
+    ax[3].set_ylim(0, 160)             # room for the legend above the curves
     for x in ax:
-        x.legend(fontsize=9)
+        x.legend(fontsize=9, loc="upper right" if x is ax[3] else "best")
         x.grid(alpha=0.3)
     fig.suptitle(a["title"])
     Path(a["out"]).parent.mkdir(parents=True, exist_ok=True)
