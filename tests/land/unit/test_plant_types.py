@@ -192,10 +192,10 @@ def test_water_and_energy_close(weather, max_iters):
 
 
 def _snowy(n=3, firn=(False, False, False)):
-    """The deck's land with CLM5-like snow layers; ``firn`` marks ice sheets."""
+    """The deck's land with CLM5-like snow layers and brightness; ``firn`` marks ice sheets."""
     return _cfg(n)._replace(
         thermal=SoilThermalConfig(enable_freeze_thaw=True, firn_ground=jnp.asarray(firn)),
-        snow_scheme="layered", snow_column=SnowColumnConfig(**CLM5_LAYERS))
+        snow_scheme="layered", snow_column=SnowColumnConfig(albedo="snicar", **CLM5_LAYERS))
 
 
 def _layers(s):

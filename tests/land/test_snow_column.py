@@ -4,7 +4,8 @@ Covers: the equal-mass remap conservation (water + enthalpy), water-mass
 conservation over a run, the FULL energy budget through liquid heat capacity /
 melt / refreeze / boundary fluxes / drainage (including the all-liquid,
 above-freezing drainage edge case), accumulation, melt->drainage, empty-pack
-safety, and JIT + differentiability.
+safety, and JIT + differentiability; the grains, soot and dust that the layers carry for
+their brightness.
 """
 
 import jax
@@ -22,12 +23,17 @@ from legoesm.land.snow_column import (
     _remap_equal_mass,
     column_enthalpy,
     initial_snow_state,
+    seed_snow_state,
+    snow_add_mass,
+    snow_albedo_by_band,
+    snow_grains,
     snow_phase_and_percolate,
     snow_remap_compact,
     snow_thermal_props,
     step_snow_column,
     total_water,
 )
+from legoesm.land.snow_optics import DUST_WASHED, RADIUS_MIN_UM, SOOT_WASHED
 
 jax.config.update("jax_enable_x64", True)
 
@@ -52,7 +58,7 @@ def test_remap_conserves_water_and_enthalpy():
     """The equal-mass remap conserves total WATER and total ENTHALPY (the
     ice/liquid split re-equilibrates from the conserved pair)."""
     s = _packed_state()
-    ice2, liq2, T2, _ = _remap_equal_mass(s.swe_ice, s.swe_liq, s.T, s.density)
+    ice2, liq2, T2 = _remap_equal_mass(s)[:3]
     assert jnp.allclose(jnp.sum(ice2 + liq2, -1),
                         jnp.sum(s.swe_ice + s.swe_liq, -1), rtol=1e-10)
     assert jnp.allclose(jnp.sum(_enthalpy(ice2, liq2, T2), -1),
@@ -71,7 +77,7 @@ def test_thin_upper_layers_keep_their_limits_and_conserve():
     s = s._replace(swe_ice=s.swe_ice * jnp.asarray([[0.0], [0.3], [8.0], [90.0]]),
                    swe_liq=s.swe_liq * jnp.asarray([[0.0], [0.3], [8.0], [90.0]]),
                    density=s.density * jnp.asarray([0.4, 0.8, 1.0, 1.2, 1.5]))
-    r = SnowColumnState(*_remap_equal_mass(*s, CLM5_TOP_M))
+    r = _remap_equal_mass(s, CLM5_TOP_M)
     np.testing.assert_allclose(total_water(r), total_water(s), rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(column_enthalpy(r), column_enthalpy(s), rtol=1e-10, atol=1e-9)
     thick = lambda p: np.asarray((p.swe_ice + p.swe_liq) / p.density)
@@ -82,7 +88,7 @@ def test_thin_upper_layers_keep_their_limits_and_conserve():
     np.testing.assert_allclose(dz[1], total[1] / 5, rtol=1e-12)         # 2 cm: all equal
     np.testing.assert_allclose(dz[3, :4], top, rtol=1e-12)              # deep: all at the limit
     assert dz[3, 4] == pytest.approx(total[3] - top.sum())
-    again = _remap_equal_mass(*r, CLM5_TOP_M)
+    again = _remap_equal_mass(r, CLM5_TOP_M)
     np.testing.assert_allclose(again[0], r.swe_ice, rtol=1e-9, atol=1e-12)
 
 
@@ -94,7 +100,7 @@ def test_thin_upper_layers_have_a_finite_matching_gradient():
     assert np.isfinite(g) and g == pytest.approx(float((f(3.0 + h) - f(3.0 - h)) / (2 * h)), rel=1e-5)
     empty = initial_snow_state((1,), CFG)
     z = jax.grad(lambda x: jnp.sum(jnp.stack(_remap_equal_mass(
-        *empty._replace(swe_ice=empty.swe_ice + x), CLM5_TOP_M))))(0.0)
+        empty._replace(swe_ice=empty.swe_ice + x), CLM5_TOP_M)[:4])))(0.0)
     assert np.isfinite(float(z))
 
 
@@ -239,3 +245,120 @@ def test_jit_and_differentiable():
     assert jnp.all(jnp.isfinite(out.T))
     g = jax.grad(lambda q: jnp.mean(step(s, jnp.full((3,), q))[0].T))(40.0)
     assert jnp.isfinite(g)
+
+
+# --- grains, soot and dust in the layers (albedo = "snicar") ---
+
+SNICAR = CFG._replace(albedo="snicar", **CLM5_LAYERS)
+
+
+def _dirty(**kw):
+    s, k = _packed_state(**kw), jnp.arange(1.0, 6.0)
+    return s._replace(radius=100.0 * k + 0.0 * s.T, soot=1e-7 * k * s.swe_ice, dust=1e-5 / k * s.swe_ice)
+
+
+def _clean(s):
+    return s._replace(radius=None, soot=None, dust=None)
+
+
+@pytest.mark.parametrize("top", [(), CLM5_TOP_M])
+def test_remap_mixes_grains_soot_and_dust_by_mass(top):
+    s = _dirty(ncol=4)
+    s = s._replace(**{k: getattr(s, k) * jnp.asarray([[0.0], [0.3], [8.0], [90.0]])
+                      for k in ("swe_ice", "swe_liq", "soot", "dust")})
+    r, plain = _remap_equal_mass(s, top), _remap_equal_mass(_clean(s), top)
+    for a, b in zip(_clean(r), plain):
+        assert a is b is None or np.array_equal(a, b)                          # the snow itself: no difference
+    mass = lambda p: p.swe_ice + p.swe_liq  # noqa: E731
+    for total in (lambda p: p.soot, lambda p: p.dust, lambda p: p.radius * mass(p)):
+        np.testing.assert_allclose(jnp.sum(total(r), -1)[1:], jnp.sum(total(s), -1)[1:], rtol=1e-12)
+    np.testing.assert_allclose(r.radius[0], RADIUS_MIN_UM)                     # no snow
+    assert (r.radius[1:] >= 100.0 - 1e-9).all() and (r.radius[1:] <= 500.0 + 1e-9).all()
+
+
+def test_new_snow_and_frozen_water_change_the_grains():
+    cold = SnowColumnState(*(jnp.asarray([[x]]) for x in (4.0, 0.0, _TF - 15.0, 200.0, 300.0, 1e-7, 1e-5)))
+    one = SNICAR._replace(n_layers=1)
+    s = snow_add_mass(cold, jnp.asarray([1.0]), jnp.asarray([_TF - 15.0]), rho_fresh=100.0)
+    assert float(s.radius[0, 0]) == pytest.approx((4.0 * 300.0 + 129.526) / 5.0)
+    assert float(s.soot[0, 0]) == 1e-7                                         # the snow falls clean
+    # rain that freezes in cold snow, and liquid water that freezes in a layer: large grains
+    wet = snow_add_mass(cold, 0.0, jnp.asarray([_TF]), rain=jnp.asarray([0.2]))
+    assert float(wet.swe_liq[0, 0]) == 0.0
+    assert float(wet.radius[0, 0]) == pytest.approx((4.0 * 300.0 + 0.2 * 1000.0) / 4.2)
+    s, _, _ = snow_phase_and_percolate(cold._replace(swe_liq=jnp.asarray([[0.1]])), one)
+    frozen = 0.1 - float(s.swe_liq[0, 0])
+    assert frozen > 0.05 and float(s.radius[0, 0]) == pytest.approx((300.0 * (4.1 - frozen) + 1000.0 * frozen) / 4.1)
+    # snow that melts keeps its grains
+    s, _, _ = snow_phase_and_percolate(cold._replace(T=jnp.asarray([[_TF + 20.0]])), one)
+    assert float(s.swe_liq[0, 0]) > 0.0 and float(s.radius[0, 0]) == 300.0
+
+
+def test_meltwater_takes_little_soot_and_dust_along():
+    """By hand in CLM5's order: each layer first receives what comes from above, then gives the
+    washed share of its content per mass of water left, never more than it holds."""
+    s = SnowColumnState(swe_ice=jnp.asarray([[2.0, 5.0], [0.01, 5.0]]), swe_liq=jnp.asarray([[3.0, 1.0], [2.0, 0.0]]),
+                        T=jnp.full((2, 2), _TF), density=jnp.full((2, 2), 300.0), radius=jnp.full((2, 2), 500.0),
+                        soot=jnp.asarray([[4e-7, 1e-7], [4e-7, 1e-7]]), dust=jnp.asarray([[2e-5, 1e-5], [2e-5, 1e-5]]))
+    new, drain, _ = snow_phase_and_percolate(s, SNICAR._replace(n_layers=2))
+    left = np.asarray(new.swe_ice + new.swe_liq)
+    d1 = np.asarray(s.swe_ice + s.swe_liq)[:, 0] - left[:, 0]
+    d2 = np.asarray(drain)
+    assert (d1 > 1.0).all() and (d2 > 0.0).all()
+    for k, share in (("soot", SOOT_WASHED), ("dust", DUST_WASHED)):
+        a, b = np.asarray(getattr(s, k)).T
+        out1 = np.minimum(share * d1 / left[:, 0], 1.0) * a
+        out2 = np.minimum(share * d2 / left[:, 1], 1.0) * (b + out1)
+        np.testing.assert_allclose(getattr(new, k), np.stack([a - out1, b + out1 - out2], 1), rtol=1e-12)
+    assert float(new.soot[1, 0]) == 0.0                                        # a thin wet layer loses all of it
+    gone, _, _ = snow_phase_and_percolate(s._replace(T=jnp.full((2, 2), _TF + 400.0)), SNICAR._replace(n_layers=2))
+    assert float(jnp.sum(gone.swe_ice)) == 0.0
+
+
+def test_the_water_and_heat_do_not_feel_the_grains():
+    """The same pack with and without grains, soot and dust, twenty steps of snowfall and melt."""
+    a, b = _dirty(), _clean(_dirty())
+    zero, dt = jnp.zeros(3), 1800.0
+    soot, melted = jnp.sum(a.soot, -1), jnp.zeros(3)
+    for k in range(20):
+        w = (jnp.full(3, 1e-4), jnp.full(3, _TF - 2.0), jnp.full(3, -20.0 if k < 10 else 60.0), zero, dt)
+        a, drain, _ = step_snow_column(a, *w, SNICAR, wind=_W)
+        b, _, _ = step_snow_column(b, *w, SNICAR._replace(albedo="age"), wind=_W)
+        for x, y in zip(_clean(a), b):
+            assert x is y is None or np.array_equal(x, y)
+        melted = melted + drain
+        if k < 9:
+            np.testing.assert_allclose(jnp.sum(a.soot, -1), soot, rtol=1e-12)  # nothing drains: nothing leaves
+            assert (melted == 0.0).all()
+    assert (melted > 0.0).all() and (jnp.sum(a.soot, -1) < soot).all()
+
+
+def test_the_end_of_the_step():
+    """Soot and dust settle on the top layer where snow lies; warm and wet snow grows faster."""
+    s = _dirty()._replace(T=jnp.asarray([[_TF - 40.0] * 5, [_TF - 2.0] * 5, [_TF] * 5]))
+    s = s._replace(swe_ice=s.swe_ice.at[0].set(0.0), swe_liq=jnp.asarray([[0.0]] * 2 + [[0.3]]) * jnp.ones(5),
+                   soot=s.soot.at[0].set(0.0))
+    new = snow_grains(s, jnp.full(3, 0.7), jnp.full(3, _TF - 1.0), 0.02, jnp.full(3, 1e-9), jnp.full(3, 1e-7), 1800.0, SNICAR)
+    np.testing.assert_allclose(new.soot - s.soot, [[0.0] * 5] + [[1e-9, 0, 0, 0, 0]] * 2, atol=1e-20)
+    np.testing.assert_allclose(jnp.sum(new.dust - s.dust, -1), [0.0, 1e-7, 1e-7], rtol=1e-9)
+    grown = np.asarray(new.radius - s.radius)[1:]
+    assert (grown >= 0.0).all() and grown[1, 0] > 2.0 * grown[0, 0]
+
+
+def test_who_carries_grains():
+    for state in (initial_snow_state((2,), SNICAR), seed_snow_state(jnp.asarray([0.0, 30.0]), jnp.asarray([260.0] * 2), SNICAR)):
+        np.testing.assert_allclose(state.radius, RADIUS_MIN_UM)
+        assert float(jnp.sum(state.soot + state.dust)) == 0.0
+    assert initial_snow_state((2,), CFG)[4:] == (None, None, None)
+    with pytest.raises(ValueError, match="SnowColumnConfig.albedo"):
+        initial_snow_state((2,), CFG._replace(albedo="bright"))
+
+
+def test_brightness_of_a_pack():
+    """Thick clean fresh snow is bright; soot darkens the visible; no snow shows the ground."""
+    ground = jnp.asarray([[0.1, 0.25]] * 3)
+    s = seed_snow_state(jnp.asarray([0.0, 60.0, 60.0]), jnp.full(3, 260.0), SNICAR)
+    s = s._replace(soot=s.soot.at[2].set(5e-7 * s.swe_ice[2]))
+    a = np.asarray(snow_albedo_by_band(s, jnp.full(3, 0.5), ground, SNICAR))
+    np.testing.assert_allclose(a[0], np.asarray(ground[0])[:, None] * np.ones(2), atol=0.01)
+    assert (a[1, 0] > 0.95).all() and (a[1, 1] > 0.6).all() and (a[1, 0] - a[2, 0] > 0.03).all()

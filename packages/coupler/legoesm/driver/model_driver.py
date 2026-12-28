@@ -2678,6 +2678,12 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             year=(None if getattr(config, "start_year", None) is None
                   else float(config.start_year)),
             pft_root_params=_pft_root, glacier_alb=_glacier_alb)
+        if cfg.snow_column.albedo == "snicar" and _gsd.soot_dust_monthly is None:
+            raise ValueError(
+                f"land_snow_albedo_scheme='snicar': {_sd_path} has no soot_deposition and "
+                "dust_deposition; without them the snow of 33-60 N reflects up to 0.1 too much "
+                "visible light. Add them with scripts/data/build_cam6_plants_surfdata.py "
+                "--deposition.")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater
@@ -3609,8 +3615,8 @@ class ModelDriver:
                     if getattr(template, f) is not None
                     and f not in _LAND_ML_CACHE_FIELDS}
         got = set(popped) - set(_LAND_ML_CACHE_FIELDS)
-        _snow_layer_fields = {"snow_ice_layers", "snow_liq_layers",
-                              "snow_T_layers", "snow_rho_layers"}
+        _snow_layer_fields = {f for f in expected
+                              if f.startswith("snow_") and f.endswith("_layers")}
         # A BULK-snow checkpoint restarting a LAYERED run: build the pack from
         # the restored snow water, as a land IC without layers does (user
         # 2026-10-06), once the rest of the state is restored (below).
@@ -3679,6 +3685,9 @@ class ModelDriver:
         if "W_canopy_snow" in _init_missing:
             logger.info("  land_ml restore: checkpoint has no canopy snow store; "
                         "starting it empty (no mass)")
+        if "snow_radius_layers" in _init_missing:
+            logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
+                        "starting with clean snow of the smallest grains")
         if "T_snow" in _init_missing:
             from legoesm.land.multilayer_land import init_snow_temperature
             self._land_ml_state = init_snow_temperature(self._land_ml_state)

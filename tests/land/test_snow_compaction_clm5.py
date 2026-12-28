@@ -194,7 +194,7 @@ def test_remap_conserves_thickness():
     """Merging layers of different density keeps the total thickness (CLM's
     layer combination conserves dz), so the remap itself never densifies."""
     st = _state("fresh_cold")._replace(swe_ice=jnp.asarray([[1.0, 9.0, 3.0, 4.0, 13.0]]))
-    ice, liq, T, rho = _remap_equal_mass(*st)
+    ice, liq, T, rho = _remap_equal_mass(st)[:4]
     thick0 = float(jnp.sum((st.swe_ice + st.swe_liq) / st.density))
     thick1 = float(jnp.sum((ice + liq) / rho))
     assert thick1 == pytest.approx(thick0, rel=1e-12)

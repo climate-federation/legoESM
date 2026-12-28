@@ -3983,10 +3983,11 @@ class ExperimentConfig(NamedTuple):
                           "expected 'age' or 'snicar'.")
         if self.land_snow_albedo_scheme == "snicar" and not (
                 self.land_snow_scheme == "layered" and self.surface_albedo_by_band
-                and self.land_canopy_snow_masking):
+                and self.land_canopy_snow_masking and self.land_params_refresh):
             errors.append("land_snow_albedo_scheme='snicar' requires land_snow_scheme='layered' "
-                          "(its layers hold the grains), surface_albedo_by_band and "
-                          "land_canopy_snow_masking.")
+                          "(its layers hold the grains), surface_albedo_by_band, "
+                          "land_canopy_snow_masking and land_params_refresh (it brings the "
+                          "soot and dust that fall on the snow).")
         if self.land_canopy_sw_scheme not in ("ryu", "clm5"):
             errors.append(f"Unknown land_canopy_sw_scheme {self.land_canopy_sw_scheme!r}; "
                           "expected 'ryu' or 'clm5'.")

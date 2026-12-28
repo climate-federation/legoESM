@@ -78,6 +78,29 @@ def test_plants_come_from_the_restarts(files):
     np.testing.assert_array_equal(cover[:, 1, :], 2.0)
 
 
+def test_soot_and_dust_come_from_the_monthly_history(files):
+    argv, tmp = files
+    history = []
+    for m in range(12):
+        history.append(str(tmp / f"h{m:02d}.nc"))
+        with nc.Dataset(history[-1], "w") as ds:
+            for d, k in (("time", 1), ("lat", 2), ("lon", 3)):
+                ds.createDimension(d, k)
+            for name, scale in (("BCDEP", 1e-13), ("DSTDEP", 1e-11)):
+                v = ds.createVariable(name, "f4", ("time", "lat", "lon"), fill_value=1e36)
+                v.units = "kg/m^2/s"
+                v[:] = np.ma.masked_array(np.full((1, 2, 3), scale * (m + 1)), [[[1, 0, 0], [0, 0, 0]]])
+    builder.main([*argv, "--deposition", *history])
+    out = xr.load_dataset(tmp / "out.nc")
+    for name, scale in (("soot_deposition", 1e-13), ("dust_deposition", 1e-11)):
+        assert np.isnan(out[name].values[:, 0, 0]).all()                                   # the sea
+        np.testing.assert_allclose(out[name].values[:, 1, 2], scale * np.arange(1, 13), rtol=1e-6)
+    with nc.Dataset(history[3], "a") as ds:
+        ds["DSTDEP"].units = "g/m2/s"
+    with pytest.raises(ValueError, match="DSTDEP in 'g/m2/s'"):
+        builder.main([*argv, "--deposition", *history])
+
+
 def test_another_grid_is_refused(files):
     argv, tmp = files
     xr.load_dataset(tmp / "base.nc").assign_coords(lon=_LON + 0.5).to_netcdf(tmp / "shifted.nc")

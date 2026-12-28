@@ -10,8 +10,9 @@ Grain growth (Flanner and Zender 2006, doi:10.1029/2005JD006834; ``SnowAge_grain
 growth by temperature, temperature gradient and density from a table, wet growth by the
 liquid share (Brun 1989), new snow and refrozen water mixed in by mass.
 
-KNOWN DIFFERENCES from CESM2: the tables are interpolated (CESM2 takes the nearest entry;
-``table="nearest"`` does too), so that the brightness has a slope in the state; CESM2
+KNOWN DIFFERENCES from CESM2: the tables are interpolated, so that the brightness and the
+growth have a slope in the state (``table="nearest"`` takes the nearest entry as CESM2, and
+drops the floor :data:`_GROWN_MIN_UM`); CESM2
 repeats a band with another closure where a layer absorbs less than nothing (bands of
 strong absorption only), this does not; one kind of soot and one of dust instead of two
 and four (:data:`_SOOT_OF`).
@@ -51,11 +52,14 @@ _NIR_WEIGHTS = np.array([[0.49352158521175, 0.18099494230665, 0.12094898498813, 
 _N_BANDS_WITH_SOOT = 3         # "aerosols can reap havoc on these absorptive bands": none in 4, 5
 SPECIES = ("bcphil", "bcphob", "ocphil", "ocphob", "dust01", "dust02", "dust03", "dust04")
 _SQRT3 = math.sqrt(3.0)
+# First node and step of the growth table: temperature [K], its gradient [K/m], density [kg/m3]
+_AGE_AXES = ((223.0, 5.0), (0.0, 10.0), (50.0, 50.0))
+_S_PER_H = 3600.0
 # Numerics: the least water of a layer [kg/m2] and the lowest sun the solve sees; the least
-# growth so far the dry rate sees [um] (its slope there is infinite; the radius changes by
-# 3 um at most in the first hour, by 0.5 um after 30 days)
-_MASS_MIN, _MU_MIN, _GROWN_MIN_UM = 1.0e-4, 1.0e-3, 1.0
-_DZ_MIN_M = 1.0e-6             # least thickness of a layer, least cover
+# thickness of a layer [m] and the least cover; the least growth so far that the interpolated
+# dry rate sees [um] (its slope at no growth is infinite; this changes the radius by at most
+# 3 um in the first hour and 0.5 um after 30 days)
+_MASS_MIN, _MU_MIN, _DZ_MIN_M, _GROWN_MIN_UM = 1.0e-4, 1.0e-3, 1.0e-6, 1.0
 
 
 class SnowTables(NamedTuple):
@@ -146,7 +150,8 @@ def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
     # square root of gamma1^2 - gamma2^2 is written with the co-albedo (no cancellation).
     mu = jnp.clip(mu, _MU_MIN, 1.0)[:, None]
     visible = jnp.arange(5)[:, None, None] == 0
-    gamma1 = jnp.where(visible, 0.25 * (7.0 - omega * (4.0 + 3.0 * g)), 2.0 - omega * (1.0 + g))
+    gamma1 = jnp.where(visible, 0.25 * (7.0 - omega * (4.0 + 3.0 * g)),  # coeff-ok: Eddington closure
+                       2.0 - omega * (1.0 + g))
     gamma2 = jnp.where(visible, -0.25 * (1.0 - omega * (4.0 - 3.0 * g)), omega * (1.0 - g))
     gamma3 = jnp.where(visible, 0.25 * (2.0 - 3.0 * g * mu), 0.5 * (1.0 - _SQRT3 * g * mu))
     lam = jnp.sqrt(jnp.where(visible, 3.0, 4.0) * coalb * (1.0 - omega * g))
@@ -221,10 +226,9 @@ def grown_radius(radius, T, T_ground, dz, dz_ground, cover, density, liquid_shar
              / (lies[:, :-1] + lies[:, 1:]))
     over = jnp.concatenate([T[:, :1], joint[:, :-1]], axis=-1)      # the top layer's own above
     gradient = jnp.abs(over - joint) / dz
-    n_T, n_g, n_d = t.age_tau.shape
-    axes = [_at(x, n, table) for x, n in (((T - 223.0) / 5.0, n_T), (gradient / 10.0, n_g),
-                                          ((density - 50.0) / 50.0, n_d))]
-    grown = jnp.maximum(radius - RADIUS_MIN_UM, _GROWN_MIN_UM)
+    axes = [_at((x - first) / step, n, table)
+            for x, (first, step), n in zip((T, gradient, density), _AGE_AXES, t.age_tau.shape)]
+    grown = jnp.maximum(radius - RADIUS_MIN_UM, _GROWN_MIN_UM if table == "linear" else 0.0)
     rate = 0.0
     for corner in np.ndindex(2, 2, 2):          # the RATE is interpolated, not its parameters
         at = tuple(i + c for (i, _), c in zip(axes, corner))
@@ -232,4 +236,4 @@ def grown_radius(radius, T, T_ground, dz, dz_ground, cover, density, liquid_shar
         tau, kappa, first = (jnp.asarray(v, T.dtype)[at] for v in (t.age_tau, t.age_kappa, t.age_rate))
         rate = rate + share * first * (tau / (grown + tau)) ** (1.0 / kappa)
     wet = _WET_GROWTH * jnp.minimum(liquid_share, _WET_SHARE_MAX) ** 3 / radius**2
-    return jnp.clip(radius + rate * dt / 3600.0 + wet * dt, RADIUS_MIN_UM, RADIUS_MAX_UM)
+    return jnp.clip(radius + rate * dt / _S_PER_H + wet * dt, RADIUS_MIN_UM, RADIUS_MAX_UM)

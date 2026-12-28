@@ -566,6 +566,9 @@ def _pack_albedo(pack, lp, forcing, config):
     where the snow's brightness follows its age."""
     if config.snow_scheme != "layered" or config.snow_column.albedo == "age":
         return None
+    if pack.radius is None:
+        raise ValueError("snow_column.albedo='snicar' needs the grains of the snow layers in the "
+                         "state; build it with init_multilayer_land_state or seed_snow_layers")
     return snow_albedo_by_band(pack, forcing.cos_zenith, jnp.stack([lp.ALB_VIS, lp.ALB_NIR], axis=-1),
                                config.snow_column)
 
@@ -835,6 +838,12 @@ def _step_multilayer_land_impl(
             "canopy_snow_masking is implemented only for the two-leaf canopy with "
             "snow_albedo_feedback on, a latitude field, canopy land_params and no "
             "elevation bands; anywhere else it would be silently inert")
+    if config.snow_column.albedo != "age" and not (
+            config.snow_scheme == "layered" and config.canopy_snow_masking):
+        raise ValueError(
+            f"snow_column.albedo={config.snow_column.albedo!r} is the brightness of the "
+            "layered snowpack under the two-leaf canopy and needs snow_scheme='layered' "
+            "and canopy_snow_masking; anywhere else it would be silently inert")
     if config.canopy_two_stream_albedo and not config.canopy_snow_masking:
         raise ValueError(
             "canopy_two_stream_albedo is the whole-column form of "

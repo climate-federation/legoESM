@@ -268,8 +268,7 @@ def _phase_from_w_H(w, H):
     return ice, liq, T
 
 
-def _remap_equal_mass(swe_ice, swe_liq, T, density, radius=None, soot=None, dust=None,
-                      top_max=()):
+def _remap_equal_mass(state: SnowColumnState, top_max=()) -> SnowColumnState:
     """Conservative 1-D remap of the pack onto ``n`` layers of EQUAL SWE mass
     (cumulative-mass coordinate), or with ``top_max`` [m] of equal THICKNESS, the
     upper ones no thicker than that (cumulative thickness).
@@ -277,6 +276,7 @@ def _remap_equal_mass(swe_ice, swe_liq, T, density, radius=None, soot=None, dust
     ``sum(mass/density)`` exactly, and soot, dust and ``sum(mass*radius)`` where the pack
     has them.  All arrays ``(..., n)``.
     """
+    swe_ice, swe_liq, T, density, radius, soot, dust = state
     n = swe_ice.shape[-1]
     mass = swe_ice + swe_liq
     enth = _enthalpy(swe_ice, swe_liq, T)                    # extensive, conserved
@@ -540,7 +540,7 @@ def snow_remap_compact(state: SnowColumnState, dt, wind, top_max=()):
     """Remap to the layers (conserves water, enthalpy and thickness; ``top_max``:
     ``SnowColumnConfig.top_layer_max_m``), then CLM5 compaction (:func:`snow_compact`)
     with the wind speed ``wind`` [m/s]."""
-    return snow_compact(_remap_equal_mass(*state, top_max), dt, wind)
+    return snow_compact(_remap_equal_mass(state, top_max), dt, wind)
 
 
 def snow_thermal_props(state: SnowColumnState, config: SnowColumnConfig,
