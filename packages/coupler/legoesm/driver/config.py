@@ -24,6 +24,8 @@ from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
                                       NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    ThompsonAerosolConfig, thompson_smoothing)
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
 from legoesm.land import snow_column as _snow_column
@@ -711,6 +713,7 @@ VALID_MICROPHYSICS = (
     "none", "kessler", "sundqvist", "seifert_beheng",
     "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
     "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
+    "thompson_aerosol",
 )
 
 _CLUBB_LITE_WARNED = False  # one stand-in warning per process
@@ -2966,6 +2969,11 @@ class ExperimentConfig(NamedTuple):
     # "calibrated" = the two-leaf canopy's own with its Ball-Berry stomata, "clm5" =
     # CLM5's with its Medlyn stomata at the leaf surface (CanopyConfig.plant_constants).
     land_canopy_plant_constants: str = "calibrated"
+    # Options of microphysics="thompson_aerosol" (WRF mp_physics=28): start
+    # profiles, surface sources, the ice-nuclei seeding layer and the choice
+    # between the smooth form and WRF's own switches, all of
+    # microphysics.config.ThompsonAerosolConfig.  None = that class's defaults.
+    thompson_aerosol: ThompsonAerosolConfig | None = None
     # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
     # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
     # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
@@ -3224,10 +3232,12 @@ class ExperimentConfig(NamedTuple):
                           "convection='bechtold' with bechtold_ifs_variant='icon'")
         if (self.convection == "bechtold" and self.bechtold_use_ifs_ascent
                 and self.microphysics not in ("morrison", "thompson",
+                                              "thompson_aerosol",
                                               "ifs_cloudsc")):
             errors.append(
                 f"bechtold_use_ifs_ascent needs a microphysics that carries "
-                f"rain and snow (morrison, thompson, ifs_cloudsc) for the "
+                f"rain and snow (morrison, thompson, thompson_aerosol, "
+                f"ifs_cloudsc) for the "
                 f"detrained precipitation, not {self.microphysics!r}")
         # IFS CLOUDSC reads CUMASTRN's raw detrainment and mass fluxes (vote
         # VC19a: refuse any other convection), and only the MPAS column lane
@@ -4597,6 +4607,23 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "physics_parameterization='ml' replaces the microphysics "
                 "kernel with learned tendencies and has no ICON Kessler model.")
+        if self.thompson_aerosol is not None:
+            from legoesm.atmosphere.physics.microphysics.config import (
+                validate_thompson_aerosol_config,
+            )
+            if self.microphysics != "thompson_aerosol":
+                errors.append("the thompson_aerosol block requires microphysics='thompson_aerosol'")
+            try:
+                validate_thompson_aerosol_config(self.thompson_aerosol)
+            except (ValueError, TypeError) as exc:
+                errors.append(str(exc))
+        if self.microphysics == "thompson_aerosol" and not (
+                normalize_grid_type(g.grid_type) == "mpas" and d.model_type == "hydrostatic"
+                and not d.column_lane):
+            errors.append(
+                "microphysics='thompson_aerosol' runs on the hydrostatic MPAS lane "
+                "(grid_type='mpas', model_type='hydrostatic') and in the single column; "
+                "no other lane starts its aerosol numbers from a profile")
         if self.seifert_beheng_variant not in ("gsam_m2005", "icon_2mom"):
             errors.append("seifert_beheng_variant must be 'gsam_m2005' or 'icon_2mom', "
                           f"got {self.seifert_beheng_variant!r}")
@@ -7547,8 +7574,9 @@ class ExperimentConfig(NamedTuple):
             raise ValueError(
                 "to_amip_config: the legacy AMIP config format cannot carry "
                 f"physics_gradient={self.physics_gradient!r}; it would be dropped.")
-        if self.icon_koe is not None:
-            raise ValueError("to_amip_config: the legacy AMIP config format cannot carry icon_koe")
+        for name in ("icon_koe", "thompson_aerosol"):
+            if getattr(self, name) is not None:
+                raise ValueError(f"to_amip_config: the legacy AMIP config format cannot carry {name}")
         from legoesm.forcing.amip_config import AMIPExperimentConfig
         _amip_kwargs = dict(
             resolution=self.grid.resolution,
@@ -7768,6 +7796,24 @@ from legoesm.driver.run_config_yaml import (  # noqa: E402
     RENAMED_CONFIG_KEYS, migrate_renamed_keys)
 
 
+# Optional nested scheme blocks of ExperimentConfig: {} in YAML/JSON, None = unset.
+_OPTIONAL_SCHEME_BLOCKS = {
+    "icon_koe": IconCloudCoverConfig, "thompson_aerosol": ThompsonAerosolConfig}
+
+
+def scheme_block_from_dict(key: str, block):
+    """The nested scheme block ``key`` from its named options; unknown ones raise."""
+    cls = _OPTIONAL_SCHEME_BLOCKS[key]
+    if not isinstance(block, dict):
+        raise ValueError(f"{key} must contain named options of the scheme")
+    unknown = set(block).difference(cls._fields)
+    if unknown:
+        raise ValueError(f"unknown {key} option(s): {', '.join(sorted(unknown))}")
+    if isinstance(block.get("smoothing"), dict):      # a block of widths
+        block = {**block, "smoothing": thompson_smoothing(block["smoothing"])}
+    return cls(**block)
+
+
 def experiment_config_to_dict(config: ExperimentConfig) -> dict:
     """Serialize ExperimentConfig to a JSON-safe dict.
 
@@ -7778,10 +7824,12 @@ def experiment_config_to_dict(config: ExperimentConfig) -> dict:
     positional list (NamedTuple is a tuple), losing field names.
     """
     d = config._asdict()
-    if d["icon_koe"] is None:
-        del d["icon_koe"]
-    else:
-        d["icon_koe"] = config.icon_koe._asdict()
+    for key in _OPTIONAL_SCHEME_BLOCKS:
+        if d[key] is None:
+            del d[key]
+        else:
+            d[key] = {k: v._asdict() if hasattr(v, "_asdict") else v
+                      for k, v in d[key]._asdict().items()}
     # ``turbulence_override`` is a RUNTIME-ONLY injection (it may carry a
     # per-column JAX array C_K) — it is NOT persisted: the serialized config is
     # the base config, and the override is re-applied in memory after load (the
@@ -7858,14 +7906,9 @@ def experiment_config_from_dict(d: dict, *, strict: bool = False) -> ExperimentC
     filtered = _lists_to_tuples(
         ExperimentConfig, {k: v for k, v in d.items() if k in known})
     filtered.update(sub_values)
-    icon_koe = filtered.get("icon_koe")
-    if icon_koe is not None:
-        if not isinstance(icon_koe, dict):
-            raise ValueError("icon_koe must contain named ICON KOE options")
-        unknown_koe = set(icon_koe).difference(IconCloudCoverConfig._fields)
-        if unknown_koe:
-            raise ValueError(f"unknown icon_koe option(s): {', '.join(sorted(unknown_koe))}")
-        filtered["icon_koe"] = IconCloudCoverConfig(**icon_koe)
+    for key in _OPTIONAL_SCHEME_BLOCKS:
+        if filtered.get(key) is not None:
+            filtered[key] = scheme_block_from_dict(key, filtered[key])
 
     # Legacy migration: ``morrison_dep_coeff`` was declared 1e-8 (1e5 OFF the
     # real MorrisonConfig.dep_coeff=1e-3) while UNWIRED, so every serialized
