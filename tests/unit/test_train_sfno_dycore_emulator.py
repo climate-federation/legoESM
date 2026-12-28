@@ -1079,8 +1079,8 @@ def test_second_step_refuses_what_does_not_fit(two_steps, tmp_path):
 def _forecast(model, grid, stats, features, x, n):
     """The state after ``n`` steps on the network's own output, as the scorer makes them."""
     mean, std = trainer.normalisation(stats)
+    x = x.astype(np.float64)
     for _ in range(n):
-        x = x.astype(np.float64)
         x = np.asarray(model(features(x, x)[0], grid, start=jax.numpy.asarray(x))) * std + mean
     return x.astype(np.float32)
 
@@ -1088,11 +1088,17 @@ def _forecast(model, grid, stats, features, x, n):
 def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
     from legoesm.ml.loss import area_weighted_mse
     pairs, then, origin = two_steps
-    out = tmp_path / "out"
+    out, later = tmp_path / "out", tmp_path / "later"       # later: 6 to 9 h
+    later.mkdir()
+    (later / "grid_static.npz").write_bytes((then / "grid_static.npz").read_bytes())
+    for store in then.glob("*.zarr"):
+        x, y = trainer.load_pair(store)
+        xr.Dataset({k: (("lat", "lon", "channel"), v) for k, v in (("x", y), ("y", 2 * y - x))},
+                   attrs={"hours": 3.0, "lead_hours": 6.0}).to_zarr(str(later / store.name))
     # a learning rate of nothing: all losses are those of the start weights.  The pairs of
     # --extra-data (3 to 6 h) are trained as they are.
-    trainer.main(_args(pairs, out, 4, *TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"),
-                       "--own-starts", str(then), "--learning-rate", "1e-14",
+    trainer.main(_args(pairs, out, 5, *TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"),
+                       "--own-starts", str(then), str(later), "--learning-rate", "1e-14",
                        "--extra-data", str(then)))
     model, grid, static, stats, extra = _network(pairs, origin)
     features = trainer.make_features(stats, static, 0, extra, grid, True)
@@ -1105,15 +1111,16 @@ def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
     got = [json.loads(q)["train_loss"] for q in (out / "metrics.jsonl").read_text().splitlines()]
     seen = set()
     for epoch, mean_loss in enumerate(got):
-        n = trainer.own_lengths(3, epoch, 2, 4, 1)
+        n = trainer.own_lengths(3, epoch, 2, 4, 2)
         seen |= set(n[:2])
         want = [loss(_forecast(model, grid, stats, features, trainer.load_pair(pairs / name)[0], k),
-                     trainer.load_pair((pairs, then)[k] / name)[1]) for name, k in zip(names, n)]
+                     trainer.load_pair((pairs, then, later)[k] / name)[1])
+                for name, k in zip(names, n)]
         want += [loss(*trainer.load_pair(then / name)) for name in names]
         np.testing.assert_allclose(mean_loss, np.mean(want), rtol=1e-6)
-    assert seen == {0, 1} and not n[2:].any()
+    assert seen == {0, 1, 2} and not n[2:].any()
     assert trainer.trained_on(json.loads((out / "run.json").read_text())) == [
-        str(pairs), str(then), str(then), str(pairs)]
+        str(pairs), str(then), str(then), str(later), str(pairs)]
 
 
 def test_own_starts_resume_exactly(two_steps, tmp_path):
