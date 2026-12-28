@@ -100,6 +100,18 @@ def test_a_steady_flow_stays(dtype):
     assert float(jnp.abs(out["t"] - s["t"]).max()) < 0.01
 
 
+def test_the_pressure_force_asks_for_full_precision_products(monkeypatch):
+    """In single precision a GPU keeps 10 bits of a matrix product unless asked not to:
+    on an A100 the wind after the step was then wrong by more than its change."""
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "1")                   # the transforms' path on a GPU
+    grid = create_gaussian_grid(10, run_dtype=jnp.float32)
+    s, levels = _steady(grid, 4, jnp.float32), _levels(4, jnp.float32)
+    with jax.default_matmul_precision("tensorfloat32"):          # what configure_backend selects
+        text = jax.jit(lambda a: semi_lagrangian_step(grid, levels, a, a, DT, 0.0 * a["ps"], 10)
+                       ).lower(s).as_text()
+    assert text.count("dot_general") == text.count("precision = [HIGHEST, HIGHEST]") > 0
+
+
 def test_without_the_forces_the_steady_flow_turns():
     """The test above can fail: the Coriolis term alone turns the wind by 30 m/s."""
     grid = create_gaussian_grid(42)

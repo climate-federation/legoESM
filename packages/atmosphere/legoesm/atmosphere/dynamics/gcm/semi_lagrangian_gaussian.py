@@ -155,8 +155,11 @@ def _pressure_force(grid, levels, ps, t, surface_geopotential):
     """Eastward and northward acceleration [m/s2] by the hydrostatic pressure force,
     ``-grad(Phi) - R_d T grad(ln p)`` as in the spectral core."""
     phi = compute_geopotential_hybrid(t, ps, levels, surface_geopotential)
-    east, north = spectral_gradient_3d(grid, sh_analysis_3d(grid, jnp.concatenate(
-        [phi, sb81_full_level_ln_p(levels, ps)], axis=-1)))
+    # a GPU's default for these products in single precision (TF32, 10 bits) loses the
+    # gradient in the rounding of the geopotential
+    with jax.default_matmul_precision("highest"):
+        east, north = spectral_gradient_3d(grid, sh_analysis_3d(grid, jnp.concatenate(
+            [phi, sb81_full_level_ln_p(levels, ps)], axis=-1)))
     n = t.shape[-1]
     return tuple((-g[..., :n] - constants.R_d * t * g[..., n:]).astype(t.dtype)
                  for g in (east, north))
@@ -165,8 +168,9 @@ def _pressure_force(grid, levels, ps, t, surface_geopotential):
 def _large_scales(grid, u, v, degree):
     """The vector field ``u, v`` without the degrees above ``degree``."""
     keep, dtype = (grid.ls <= degree)[:, None], jnp.result_type(u.dtype, jnp.complex64)
-    parts = uv_from_vordiv_3d(grid, *(jnp.where(keep, a, 0.0).astype(dtype)
-                                      for a in vordiv_from_uv_3d(grid, u, v)))
+    with jax.default_matmul_precision("highest"):
+        parts = uv_from_vordiv_3d(grid, *(jnp.where(keep, a, 0.0).astype(dtype)
+                                          for a in vordiv_from_uv_3d(grid, u, v)))
     return tuple((a / grid.cos_lat[:, None, None]).astype(u.dtype) for a in parts)
 
 
