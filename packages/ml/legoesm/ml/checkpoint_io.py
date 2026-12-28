@@ -101,9 +101,10 @@ def _check_scheme_ranges(record, skeleton, path) -> None:
     now, saved = _scheme_ranges(skeleton), (record or {}).get("scheme_ranges") or {}
     if now and not saved:
         raise ValueError(
-            f"no record beside {path} names the ranges its {len(now)} scheme parameters "
-            f"were trained with, so their raw values cannot be read; if the ranges are "
-            f"known, record them: write_knob_record(<a model with these ranges>, path)")
+            f"no record beside {path} names ranges for this model's {len(now)} scheme "
+            f"parameters, so raw values cannot be read. If it was trained with them and "
+            f"the ranges are known, record them: "
+            f"write_knob_record(<a model with those ranges>, path)")
     other = {k: (saved.get(k), now.get(k)) for k in sorted(saved.keys() | now.keys())
              if saved.get(k) != now.get(k)}
     if other:
