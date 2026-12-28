@@ -1382,18 +1382,22 @@ def load_finidat_carbon_ic_at_point(path, lat_deg, lon_deg, *,
     return carbon_pt, phi_pt, match
 
 
-def with_fitted_parameters(config, path, lat_deg, lon_deg):
+def with_fitted_parameters(config, path, lat_deg, lon_deg, main_type=None):
     """``config`` (:class:`CarbonConfig`) with the parameters fitted at single places,
     and the md5 of the file they came from.
 
     ``path``: ``.npz`` of a fit on the run's own grid.  ``place`` holds the column
     numbers, ``lat``/``lon`` [deg] their centres, every other entry named after a
     field one value per place; all other columns keep the value of ``config``.
-    ``initial_*`` (the fit's own start states), ``by_type_*`` (values under other
-    plant types), ``update`` and ``identity`` are not used.  Refused: another grid, a
-    field that cannot differ between columns, and a value outside its
-    ``__param_spec__`` range, which the carbon step does not check.
+    ``initial_*`` (the fit's own start states), ``update`` and ``identity`` are not
+    used.  Refused: another grid, a field that cannot differ between columns, and a
+    value outside its ``__param_spec__`` range, which the carbon step does not check.
     A subset of the fields is allowed.
+
+    ``main_type`` (..., ncol): the main plant type of every column, for yearly plant
+    cover in every year.  The fields get this shape and come from the fit's table of
+    all plant types, ``by_type_<field>`` (place, type) at the places ``by_type_place``;
+    bare ground (type 0) keeps the value of ``config``.
     """
     import hashlib
     import io
@@ -1406,7 +1410,8 @@ def with_fitted_parameters(config, path, lat_deg, lon_deg):
     lat_deg, lon_deg = (np.asarray(v, dtype=np.float64).reshape(-1) for v in (lat_deg, lon_deg))
     raw = Path(path).read_bytes()                  # once: a running fit replaces its file after every update
     with np.load(io.BytesIO(raw)) as z:
-        entries = {k: z[k] for k in z.files if not k.startswith(("initial_", "by_type_")) and k not in ("update", "identity")}
+        entries = {k: z[k] for k in z.files if not k.startswith("initial_") and k not in ("update", "identity")}
+    table = {k.removeprefix("by_type_"): entries.pop(k) for k in list(entries) if k.startswith("by_type_")}
     place, lat, lon = (entries.pop(k) for k in ("place", "lat", "lon"))
     if (not place.size or len(np.unique(place)) != place.size or place.min() < 0 or place.max() >= lat_deg.size
             or not np.abs(lat - lat_deg[place]).max() <= _COORD_MATCH_ATOL_DEG            # "not <=" refuses NaN too
@@ -1414,13 +1419,21 @@ def with_fitted_parameters(config, path, lat_deg, lon_deg):
         raise ValueError(f"{path}: the fitted places are not columns of this run's grid")
     if not entries or set(entries) - set(PER_COLUMN_FIELDS):
         raise ValueError(f"{path}: expected fields of PER_COLUMN_FIELDS, got {sorted(entries)}")
+    kind = None
+    if main_type is not None:
+        if set(table) != {"place", *entries}:
+            raise ValueError(f"{path}: yearly plant cover needs the values under every plant type (by_type_*)")
+        place, entries = table.pop("place"), table
+        kind = np.asarray(main_type)[..., place]
     columns = {}
     for name, value in entries.items():
         low, high = __param_spec__["CarbonConfig"]["params"][name]["bounds"]
-        if value.shape != place.shape or value.dtype.kind != "f" or not np.all((low <= value) & (value <= high)):
-            raise ValueError(f"{path}: {name} must be one value in [{low}, {high}] per place")
-        column = np.full(lat_deg.size, getattr(config, name), dtype=np.float64)
-        column[place] = value
+        if (value.shape[:1] != place.shape or value.ndim != (1 if kind is None else 2) or value.dtype.kind != "f"
+                or not np.all((low <= value) & (value <= high))):
+            raise ValueError(f"{path}: {name} must be one value in [{low}, {high}] per place" + ("" if kind is None else " and plant type"))
+        default = getattr(config, name)
+        column = np.full(lat_deg.size if kind is None else np.shape(main_type), default, dtype=np.float64)
+        column[..., place] = value if kind is None else np.where(kind > 0, value[np.arange(place.size), kind], default)
         columns[name] = jnp.asarray(column)
     return config._replace(**columns), hashlib.md5(raw).hexdigest()
 

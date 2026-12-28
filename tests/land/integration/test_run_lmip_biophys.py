@@ -711,19 +711,27 @@ def test_only_trees_and_shrubs_grow_wood(tmp_path):
     assert growth[:, west].max() > 0 and growth[:, middle].max() > 0
 
 
-def test_wood_and_fire_follow_the_year(tmp_path):
-    """Rainforest in 2000, C4 grass and fire in 2001: the run starts with a forest's wood, which stops growing at New Year."""
+def test_wood_fire_and_fitted_leaves_follow_the_year(tmp_path):
+    """Rainforest in 2000, C4 grass and fire in 2001: the run starts with a forest's wood, which stops growing at New Year.
+    The fit gives the forest three times the leaf mass per area of the grass, so the same leaves cover three times the ground."""
     import xarray as xr
     from legoesm.land.carbon.config import CarbonConfig
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14))
     _write_burned_area(tmp_path / "ba.nc", 4, {1999: .9, 2000: 0., 2001: .4})
-    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+    mod = _load_driver()
+    lat, lon = (np.rad2deg(np.asarray(v)) for v in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
+    leaf_mass, place = np.full((32, 17), 100.0), np.arange(32)
+    leaf_mass[:, 4], leaf_mass[:, 14] = 90.0, 30.0
+    np.savez(tmp_path / "fit.npz", place=place, lat=lat, lon=lon, LCMA=leaf_mass[:, 4], by_type_place=place, by_type_LCMA=leaf_mass)
+    assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
         "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "physics.use_prognostic_lai=true", f"physics.carbon_parameters={tmp_path / 'fit.npz'}",
         "grid.resolution=4", "forcing.year_end=2001", "time.dt=21600.0", "time.n_steps=1464",           # 2000 and one day of 2001
         f"forcing.burned_area_file={tmp_path / 'ba.nc'}",
-        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp, c_fire]}]"]), tmp_path / "out") == 0
+        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp, c_fire, LAI]}]"]), tmp_path / "out") == 0
     with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
-        growth, wood, gpp, fire = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp", "c_fire"))
+        growth, wood, gpp, fire, leaves = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp", "c_fire", "LAI"))
+    np.testing.assert_allclose(leaves[1460] / leaves[1459], 3.0, rtol=0.05)
     np.testing.assert_allclose(wood[0], CarbonConfig().C_wood_init, rtol=1e-3)
     assert growth[1456:1460].max() > 1 and gpp[1460:].max() > 1 and np.all(growth[1460:] == 0) and wood[1460:].min() > 0
     assert np.all(fire[:1460] == 0) and np.all(fire[1460:] > 0)

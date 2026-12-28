@@ -862,12 +862,11 @@ def run(args) -> int:
     carbon_parameters = "default"
     if args.carbon_parameters:
         from legoesm.land.carbon.global_init import with_fitted_parameters
-        _carbon, _md5 = with_fitted_parameters(
-            config.carbon, args.carbon_parameters, np.rad2deg(np.asarray(lat_rad, dtype=np.float64)),
-            np.rad2deg(np.asarray(lon_rad, dtype=np.float64)))
+        _default_carbon, _degrees = config.carbon, [np.rad2deg(np.asarray(v, dtype=np.float64)) for v in (lat_rad, lon_rad)]
+        _carbon, _md5 = with_fitted_parameters(_default_carbon, args.carbon_parameters, *_degrees)
         config = config._replace(carbon=_carbon)
         carbon_parameters = f"{args.carbon_parameters} md5 {_md5}"
-        fitted = [k for k in config.carbon._fields if getattr(getattr(config.carbon, k), "ndim", 0)]
+        fitted = [k for k in _carbon._fields if getattr(_carbon, k) is not getattr(_default_carbon, k)]
         print(f"carbon parameters per place: {', '.join(fitted)} from {carbon_parameters}")
     is_multilayer = args.land_mode == "multilayer"
     step_fn = step_multilayer_land_with_diagnostics if is_multilayer else step_land
@@ -1328,13 +1327,21 @@ def run(args) -> int:
         if col_mesh is not None:
             _products, _, _ = pad_columns_repeat(_products, ncol_real, n_devices)
 
-    # Where the map has yearly plant cover, the woody share and the fire values follow it as the canopy
-    # does: taken from the cover of every year of the run.
+    # Where the map has yearly plant cover, the woody share, the fire values and the fitted parameters follow
+    # it as the canopy does: taken from the cover (the main plant type) of every year of the run.
     _carbon_by_year = None
     if _carbon_prognostic and gsd_step.pft_frac.shape[0] > 1:
+        _covers = [np.asarray(cover_fracs(gsd_step, cover_year_of(args, y))) for y in range(year_start, year_end + 1)]
         _carbon_by_year = jax.tree.map(lambda *years: jnp.asarray(years), *(
             {"woody": woody_share(cover), **({} if burned_area is None else {"fire": clm5_fire_params(np.nan_to_num(cover), dead_trees)})}
-            for cover in (np.asarray(cover_fracs(gsd_step, cover_year_of(args, y))) for y in range(year_start, year_end + 1))))
+            for cover in _covers))
+        if args.carbon_parameters:
+            _of_type, _again = with_fitted_parameters(_default_carbon, args.carbon_parameters, *_degrees,
+                                                      main_type=np.argmax(_covers, axis=-1)[:, :ncol_real])
+            if _again != _md5:
+                raise SystemExit(f"{args.carbon_parameters} changed while it was read: use a copy of a running fit's file")
+            _carbon_by_year |= {k: getattr(_of_type, k) if col_mesh is None else pad_columns_repeat_axis(
+                getattr(_of_type, k), ncol_real, n_devices, axis=1)[0] for k in fitted}
 
     # ----- scan body: (state, tape_accums, ledger, carbon) -> next. -----
     def _step_body_with_static(carry, xs, cfg_in, lat_in, cstate_in, cphi_in):
