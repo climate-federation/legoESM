@@ -22,7 +22,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm import constants
-from legoesm.diagnostics.process_ledger import (
+from legoesm.core.process_ledger import (
     column_store_snapshot_column,
     column_total_energy,
     total_energy_entry_column,

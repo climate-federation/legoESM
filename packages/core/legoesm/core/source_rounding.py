@@ -85,7 +85,26 @@ def nemo_fortran_min(first: jax.Array, second: jax.Array) -> jax.Array:
     return jnp.where(first < second, first, second)
 
 
+def nemo_ddpdd_sum_2d(values, mask):
+    """NEMO reproducible masked sum in Fortran ``ji``-inner order."""
+    sr = nemo_source_round
+    terms = sr(jnp.ravel(values) * jnp.ravel(mask).astype(values.dtype))
+    zero = jnp.asarray(0.0, dtype=values.dtype)
+
+    def add_doublet(carry, addend):
+        high, low = carry
+        zt1 = sr(addend + high)
+        zerr = sr(zt1 - addend)
+        zt2 = sr(sr(sr(high - zerr) + sr(addend - sr(zt1 - zerr))) + low)
+        normalized = sr(zt1 + zt2)
+        return (normalized, sr(zt2 - sr(normalized - zt1))), None
+
+    (high, _), _ = jax.lax.scan(add_doublet, (zero, zero), terms)
+    return high
+
+
 __all__ = (
+    "nemo_ddpdd_sum_2d",
     "nemo_fortran_max",
     "nemo_fortran_min",
     "nemo_fortran_sign",

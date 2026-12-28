@@ -379,11 +379,51 @@ def compute_mosaic_canopy_fluxes(
     return _area_weight(out, fracs)
 
 
-def _area_weight(out: SurfaceFluxOutput, fracs: jnp.ndarray) -> SurfaceFluxOutput:
-    """Area-weight-reduce a patch-axis ``SurfaceFluxOutput`` to one grid column.
+def flat_plant_types(lp):
+    """The parameters of ``lp.tiles`` one plant type after the other, ``(ncol * n,)``;
+    a field the types leave unset is the column's."""
+    ncol, n = lp.tiles.share.shape
+    own = {f: x.reshape(ncol * n) for f, x in lp.tiles.params._asdict().items() if x is not None}
+    column = {f: jnp.repeat(x, n) for f, x in lp._asdict().items()
+              if f not in own and f not in ("tiles", "plant_types") and x is not None}
+    return type(lp)(**{f: None for f in lp._fields} | column | own)
 
-    ``x_grid = sum_i frac_i * x_i`` over the leading (patch) axis, keeping the
-    ``ncol=1`` dimension.  Exact for per-area fluxes; the area-mean for intensive
+
+def compute_plant_type_fluxes(share, *, by_column: dict, by_type: dict, soil_thermal_fn,
+                              canopy_seed, **fixed) -> tuple[SurfaceFluxOutput, jnp.ndarray]:
+    """The two-leaf canopy of each of a column's plant types over the column's ONE ground.
+
+    ``share`` ``(ncol, n)`` [-], summing to 1.  ``by_column`` / ``by_type``: arguments of
+    :func:`compute_two_leaf_canopy_fluxes` that are the column's, leading axis ``ncol``, or
+    each type's, leading axis ``ncol * n`` (one type after the other); ``fixed``: the rest.
+    ``soil_thermal_fn`` gets the area mean of the types' ground heat fluxes, so every pass
+    finds and linearises them at one common ground temperature.  ``canopy_seed``
+    ``(ncol, 6 n)``.
+
+    Returns the area mean (:func:`_area_weight`; ``canopy_x`` stays each type's own,
+    ``(ncol, 6 n)``) and the types' shares ``(ncol, n)`` of the column's transpiration
+    (their area shares where nothing transpires).  A column with an unsolved type carries
+    that type's finite fallback fluxes and reports ``converged = False``; its energy
+    mismatch is the area mean of ``Rn_ext - (SH + LE + G)``.
+    """
+    ncol, n = share.shape
+    each = lambda t: jax.tree.map(lambda x: jnp.repeat(x, n, axis=0) if jnp.ndim(x) else x, t)
+    out = compute_two_leaf_canopy_fluxes(
+        **each(by_column), **by_type, **fixed,
+        soil_thermal_fn=lambda G, dt: jnp.repeat(
+            soil_thermal_fn(jnp.sum(share * G.reshape(ncol, n), axis=1), dt), n, axis=0),
+        canopy_seed=None if canopy_seed is None else canopy_seed.reshape(ncol * n, -1))
+    drawn = share * jnp.maximum(out.LE_canopy - out.LE_wet_canopy, 0.0).reshape(ncol, n)
+    total = jnp.sum(drawn, axis=1, keepdims=True)
+    drawn = jnp.where(total > 0.0, drawn / jnp.where(total > 0.0, total, 1.0), share)
+    return _area_weight(out, share)._replace(canopy_x=out.canopy_x.reshape(ncol, -1)), drawn
+
+
+def _area_weight(out: SurfaceFluxOutput, share: jnp.ndarray) -> SurfaceFluxOutput:
+    """Area-weight-reduce a ``SurfaceFluxOutput`` over the patches of every column.
+
+    ``x_grid = sum_i frac_i * x_i``, ``share`` ``(ncol, n)`` (``(n,)`` for one column)
+    and the leaves ``(ncol * n, ...)``.  Exact for per-area fluxes; the area-mean for intensive
     state (albedo, ...).  Two fields are reduced non-linearly so the output stays
     self-consistent:
 
@@ -395,16 +435,22 @@ def _area_weight(out: SurfaceFluxOutput, fracs: jnp.ndarray) -> SurfaceFluxOutpu
       of ``T_surface`` would emit the wrong grid longwave.
     * ``n_iters`` is a solver iteration COUNT, not a flux — reduced by ``max`` (the
       worst-case patch), keeping it an integer count so a single unit patch is
-      identical to the direct canopy call.
+      identical to the direct canopy call; so are the solver's residuals and cap flag.
+      Patches without area do not count, here and for ``converged``.
     * ``converged`` is a per-column flag — reduced by ``all``: a column is converged
       only when every patch's root solve converged (an area-weighted boolean would
       report a column with a failed patch as e.g. 0.6 "converged").
 
     ``None`` fields pass through.
     """
+    share = jnp.atleast_2d(share)
+
+    def types(x):
+        return x.reshape(share.shape + jnp.shape(x)[1:])
+
     def w(x):
-        weights = fracs.reshape((-1,) + (1,) * (jnp.ndim(x) - 1))
-        return jnp.sum(weights * x, axis=0, keepdims=True)
+        return jnp.sum(share.reshape(share.shape + (1,) * (jnp.ndim(x) - 1)) * types(x), axis=1)
+
     agg = jax.tree_util.tree_map(w, out)
     if out.T_surface is not None and out.emissivity is not None:
         eps_grid = w(out.emissivity)
@@ -414,8 +460,10 @@ def _area_weight(out: SurfaceFluxOutput, fracs: jnp.ndarray) -> SurfaceFluxOutpu
             _has_t4, t4 / jnp.where(_has_t4, eps_grid, 1.0), 1.0
         )
         agg = agg._replace(T_surface=jnp.where(_has_t4, _safe_t4 ** 0.25, 0.0))
-    if out.n_iters is not None:
-        agg = agg._replace(n_iters=jnp.max(out.n_iters, axis=0, keepdims=True))
+    for f in ("n_iters", "canopy_resid_sq", "canopy_resid_rel", "canopy_hit_cap"):
+        if getattr(out, f) is not None:
+            agg = agg._replace(**{f: jnp.max(
+                jnp.where(share > 0.0, types(getattr(out, f)), 0), axis=1)})
     if out.converged is not None:
-        agg = agg._replace(converged=jnp.all(out.converged, axis=0, keepdims=True))
+        agg = agg._replace(converged=jnp.all(types(out.converged) | (share <= 0.0), axis=1))
     return agg

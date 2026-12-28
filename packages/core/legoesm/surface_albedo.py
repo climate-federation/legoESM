@@ -30,6 +30,7 @@ from typing import NamedTuple
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.smooth import smooth_min_c1
 
 
 # =========================================================================
@@ -235,6 +236,30 @@ def snow_albedo(
     b = config.snow_zenith_b
     f_zen = jnp.maximum((1.0 / b) * ((1.0 + b) / (1.0 + 2.0 * b * mu) - 1.0), 0.0)
     return alpha_diffuse + config.snow_zenith_factor * f_zen * (1.0 - alpha_diffuse)
+
+
+# --- Snow on ice sheets (CESM 2.1 land output, 1979, Greenland and Antarctica) ---
+# albedo = a + b mu + c exp(T / width): (a, b, c) for beam and diffuse light, visible
+# then near infrared; mu the sun's cosine, c the coarser grains of warmer snow.
+# Fitted to the monthly means of 47,000 points; for all light together 0.7 points rms
+# over Antarctica, 1.3 over Greenland.
+_ICE_SHEET_ALBEDO = (((0.9870, -0.0124, -0.0358), (0.9776, 0.0, -0.0382)),
+                     ((0.7613, -0.1712, -0.2031), (0.7572, 0.0, -0.1910)))
+_ICE_SHEET_WARM_WIDTH_K = 10.0
+_ICE_SHEET_MELT_WIDTH_K = 1.0        # the snow's temperature levels off at 0 C over this
+
+
+def ice_sheet_band_albedo(band: int, cos_zenith, T_snow, f_diffuse):
+    """Albedo of an ice sheet's snow in one band (0 visible, 1 near infrared) for
+    light of which the share ``f_diffuse`` is diffuse.
+
+    ``T_snow`` [K]: a temperature that follows the days, not the hours (the fit
+    used monthly means; grains do not follow the daily cycle).  Snow is 0 C at
+    most: above, the value at 0 C."""
+    T = smooth_min_c1(T_snow, constants.T_freeze, _ICE_SHEET_MELT_WIDTH_K)
+    warm = jnp.exp((T - constants.T_freeze) / _ICE_SHEET_WARM_WIDTH_K)
+    beam, diffuse = (a + b * cos_zenith + c * warm for a, b, c in _ICE_SHEET_ALBEDO[band])
+    return beam + f_diffuse * (diffuse - beam)
 
 
 def snow_cover_fraction(

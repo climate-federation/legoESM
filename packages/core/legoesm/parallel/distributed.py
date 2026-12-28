@@ -47,7 +47,7 @@ from legoesm.parallel.mesh import (
     set_active_config,
 )
 from legoesm.parallel.reductions import require_mpi_stack
-from legoesm.runtime.backend import tpu_pod_process_count
+from legoesm.core.backend import tpu_pod_process_count
 
 _active_topology: CommTopology | None = None
 _active_layout: DistributedLayout | SingleRankLayout | None = None

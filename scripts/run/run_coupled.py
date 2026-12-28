@@ -1188,7 +1188,7 @@ def main(argv=None, *, build_only=False):
         # Persistent cross-process XLA compile cache (GPU/TPU; CPU-gated off
         # unless LEGOESM_ALLOW_CPU_COMPILE_CACHE=1; opt-out via
         # LEGOESM_JIT_CACHE_DIR="").  Idempotent; runs before any JIT compile.
-        from legoesm.runtime.backend import enable_persistent_compile_cache
+        from legoesm.core.backend import enable_persistent_compile_cache
         enable_persistent_compile_cache()
 
     # --minimal-physics: collapse the full-physics defaults to a cheap

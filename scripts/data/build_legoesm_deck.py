@@ -1395,7 +1395,7 @@ def slide_neural_gcm():
             "SFNO (Bonev 2023 + Watt-Meyer / Clark / Henn ACE 2023) in ml/sfno.py",
             "Encoder → N SFNOBlocks (spectral conv + MLP) → decoder + big-skip residual",
             "Defaults: embed_dim=256 · n_blocks=8 · mlp_expansion=4 · per-block gradient_checkpoint",
-            "Channel packing (ml/channel_packing.py): state ↔ tensor for SW / PE-3D / Ocean · WB2 pressure levels",
+            "Channel packing (atmosphere/dynamics/neural, ocean/dynamics): state ↔ tensor for SW / PE-3D / Ocean · WB2 pressure levels",
             "Conservation correctors post-network: dry mass / moisture / ocean volume / heat / salt",
             "Drop-in replacement for any dycore in compiled_segments — same SegmentCarry",
         ], size=11.5, line_spacing=1.18, space_after_pt=3)))

@@ -348,6 +348,148 @@ def test_setup_refuses_bad_ratio(tmp_path):
         H.load_hetfrz_setup(path, top_lev=0)
 
 
+# ---------------------------------------------------------------- particles inside droplets from the file
+def test_immersed_numbers_per_cloudy_air_give_the_ratio_form():
+    """The number per kg of cloudy air that equals ratio x interstitial / cloud fraction gives the same three rates;
+    a quarter of it lowers the immersion rate and leaves contact and deposition alone."""
+    q = {k: _col(F[k]) for k in ("T", "p", "q_c", "n_c", "ast")}
+    aer, on = {k: _col(F[f"aer_{k}"]) for k in H.HETFRZ_FIELDS}, F["ast"] > 0.0
+    rho = q["p"] / (C.R_d * q["T"])
+    n = H.get_aer_num({k: v * rho for k, v in aer.items()}, {k: META["ratio"] * v * rho for k, v in aer.items()},
+                      rho, PROPS)["total_cloudborne_aer_num"]
+    per_kg = n * 1.0e6 / jnp.where(q["ast"] > 0.0, q["ast"] * rho, 1.0)[..., None]
+    go = lambda f: H.cam6_hetfrz_rates(  # noqa: E731
+        *q.values(), {**aer, **{k: f * per_kg[..., i] for i, k in enumerate(H.HETFRZ_IMMERSED_FIELDS)}}, None, PROPS,
+        META["dt"], 0, DECK_T_W, DECK_REL_W)
+    want = _rates(DECK_T_W, DECK_REL_W)
+    for got, w in zip(go(1.0), want):
+        np.testing.assert_allclose(np.asarray(got)[on, 0], w[on], rtol=1e-12, atol=1e-300)
+    less = [np.asarray(x)[:, 0] for x in go(0.25)]
+    live = on & (want[0] > 1e-12)
+    assert live.sum() > 20 and (less[0][live] < 0.9 * want[0][live]).all()
+    np.testing.assert_array_equal(less[1], np.asarray(go(1.0)[1])[:, 0])
+
+
+def test_immersed_numbers_gradient_in_cloud_fraction():
+    i = int(np.argmax(np.where(F["ast"] > 0.2, _rates(DECK_T_W, DECK_REL_W)[0], 0.0)))
+    q = {k: _col(F[k])[i:i + 1] for k in ("T", "p", "q_c", "n_c")}
+    aer = {k: _col(F[f"aer_{k}"])[i:i + 1] for k in H.HETFRZ_FIELDS}
+    aer |= {k: jnp.full((1, 1), 1.0e5) for k in H.HETFRZ_IMMERSED_FIELDS}
+    f = lambda a: H.cam6_hetfrz_rates(*q.values(), jnp.full((1, 1), a), aer, None, PROPS, META["dt"], 0, DECK_T_W,  # noqa: E731
+                                      DECK_REL_W)[0].sum() * 1e6
+    g = float(jax.grad(f)(0.5))
+    assert np.isfinite(g) and g > 0.0
+    check_grads(f, (0.5,), order=1, modes=("rev",), rtol=1e-5)
+
+
+def test_file_carries_one_form_of_particles_inside_droplets(tmp_path):
+    path, z = _npz(tmp_path, drop="cloudborne_ratio")
+    n = {k: 1.0e5 * z["dst_a1"] / z["dst_a1"].max() for k in H.HETFRZ_IMMERSED_FIELDS}
+    np.savez(path, **z, **n)
+    s = H.load_hetfrz_setup(path, top_lev=0)
+    assert s.cloudborne_ratio is None and s.fields == H.HETFRZ_FIELDS + H.HETFRZ_IMMERSED_FIELDS
+    _, f = CA.cirrus_aerosol_forcing(path, s.aerosol, 90.0, fields=s.fields, suffix="")
+    assert set(CA.cirrus_aerosol_at_model_levels(f, s.aerosol, np.full((5, 3), 5.0e4), log=False)) == set(s.fields)
+    np.savez(path, **z, **n, cloudborne_ratio=np.array(0.1))
+    with pytest.raises(ValueError, match="both"):
+        H.load_hetfrz_setup(path, top_lev=0)
+    for bad in (-n["n_imm_dst3"], n["n_imm_dst3"][:, :-1], np.where(n["n_imm_dst3"] > 0, np.nan, 0.0), None):
+        np.savez(path, **z, **{k: v for k, v in {**n, "n_imm_dst3": bad}.items() if v is not None})
+        with pytest.raises(ValueError, match="n_imm_dst3"):
+            H.load_hetfrz_setup(path, top_lev=0)
+
+
+def test_builder_reads_a_cam6_history_year(tmp_path):
+    from netCDF4 import Dataset
+    from scripts.data import build_cam6_hetfrz_aerosol as BLD
+    paths = []
+    for m in range(12):
+        paths.append(str(tmp_path / f"x.cam.h0.1979-{m + 1:02d}.nc"))
+        with Dataset(paths[-1], "w") as d:
+            for k, n in (("time", 1), ("nbnd", 2), ("lev", 2), ("ilev", 3), ("lat", 2), ("lon", 3)):
+                d.createDimension(k, n)
+            d.createVariable("time", "f8", ("time",))[:] = 30.4 * (m + 1)
+            d["time"].units, d["time"].calendar = "days since 1979-01-01 00:00:00", "noleap"
+            d.createVariable("time_bnds", "f8", ("time", "nbnd"))[:] = [[30.4 * m, 30.4 * (m + 1)]]
+            for k, v in (("lat", [-45.0, 45.0]), ("lon", [0.0, 120.0, 240.0])):
+                d.createVariable(k, "f8", (k,))[:] = v
+            d.createVariable("hyam", "f8", ("lev",))[:], d.createVariable("hybm", "f8", ("lev",))[:] = [0.2, 0.0], [0.3, 1.0]
+            d.createVariable("hyai", "f8", ("ilev",))[:], d.createVariable("hybi", "f8", ("ilev",))[:] = [0.1, 0.2, 0.0], [0.0, 0.3, 1.0]
+            d.createVariable("P0", "f8", ())[...] = 1.0e5
+            d.createVariable("PS", "f4", ("time", "lat", "lon"))[:] = 1.0e5
+            # no sun in months 6 to 8 at the first latitude; optical depth = month number, moments and longwave 2
+            sun = np.array([0.0 if m in (5, 6, 7) else 0.25, 0.5])[None, :, None] * np.ones((1, 2, 3))
+            d.createVariable("AERMU", "f8", ("time", "lat", "lon"))[:] = sun
+            for k in BLD.OPTICS_FIELDS:
+                x = 2.0 if k.startswith("AERL") else sun[:, None] * (m + 1.0 if k.startswith("AERT") else 2.0)
+                d.createVariable(k, "f8", ("time", "lev", "lat", "lon"))[:] = x
+            inside = tuple(f"num_c{i}_LW" for i in range(1, 5))
+            log = tuple(p + k for p in ("EV", "LN") for k in BLD.CIRRUS_FIELDS)
+            for k in (BLD.ACTIVATION_FIELDS + tuple(f"{k}_LW" for k in BLD.ACTIVATION_FIELDS) + inside + log
+                      + ("T", "CLOUD", "CONCLD", "LWGT", "EVWGT", "LNWGT") + tuple(BLD.IMMERSED_H0.values())):
+                d.createVariable(k, "f8", ("time", "lev", "lat", "lon"))[:] = {
+                    "T": 250.0, "CLOUD": 0.35, "CONCLD": 0.1, "LWGT": 0.2, "EVWGT": 0.1, "LNWGT": 0.5}.get(
+                        k, 0.2 * 3.0 if k.endswith("_LW") else -0.1 * 7.0 if k.startswith("EV") else
+                        -0.5 * 5.0 if k.startswith("LN") else m + 1.0)
+                d[k].units = "#/cm3"
+            d["CLOUD"][0, 1, 0, 0] = 0.1
+            for k in ("LWGT", "EVWGT", "LNWGT") + tuple(v for v in d.variables if v.endswith("_LW")) + log:
+                d[k][0, 1, 1, 1] = 0.0                                 # neither cloud nor cirrus all month
+    f, ps, *_ = BLD.read_cam_history(paths)
+    want = (np.arange(12) + 1.0) * 1.0e6 * C.R_d * 250.0 / 5.0e4 / 0.25
+    np.testing.assert_allclose(f["n_imm_dst3"][:, 0, 1, 1], want, rtol=1e-12)
+    np.testing.assert_allclose(f["n_imm_bc"][:, 1, 0, 0], want * 0.5 * 0.25 / BLD.COVER_MIN, rtol=1e-12)
+    assert ps.shape == (12, 2, 3)
+    e = BLD.WEIGHT_MIN
+    np.testing.assert_allclose(f["num_a1"][3, 0, 0, 0], (0.6 + e * 4.0) / (0.2 + e), rtol=1e-12)    # in cloud: 3
+    np.testing.assert_allclose(f["num_c2"][3, 0, 0, 0], 0.6 / (0.2 + e), rtol=1e-12)
+    every = (-2.5 + e * np.log(4.0)) / (0.5 + e)
+    np.testing.assert_allclose(f["dst_a3_logm"][3, 0, 0, 0], (-0.7 + e * every) / (0.1 + e), rtol=1e-12)     # -7
+    assert f["num_a1"][0, 1, 1, 1] == 1.0 and f["num_c2"][0, 1, 1, 1] == 0.0      # no cloud: the plain mean
+    np.testing.assert_allclose(f["num_a1_logm"][0, 1, 1, 1], np.log(1.0), atol=1e-15)
+    assert set(f) == set(BLD.ACTIVATION_FIELDS + BLD.CLOUDBORNE_NUMBER_FIELDS + H.HETFRZ_IMMERSED_FIELDS
+                         + tuple(f"{k}_logm" for k in BLD.CIRRUS_FIELDS)) > set(H.HETFRZ_FIELDS)
+    o, ps, *_ = BLD.read_cam_optics(paths)
+    dp = np.array([4.0e4, 5.0e4])                                      # [Pa] of the two layers
+    assert set(o) == set(BLD.OPTICS_FIELDS) and o["AERT01"].dtype == np.float32 and ps.shape == (12, 2, 3)
+    np.testing.assert_allclose(o["AERL16"][3, :, 1, 1], 2.0 / dp, rtol=1e-6)
+    np.testing.assert_allclose(o["AERG14"][3, :, 1, 1], 2.0 / dp, rtol=1e-6)            # sunlit mean, not 2 x sun
+    np.testing.assert_allclose(o["AERT07"][2, :, 0, 0], 3.0 / dp, rtol=1e-6)            # month 3 between 2 and 4
+    np.testing.assert_allclose(o["AERT07"][[5, 7], 0, 0, 0] * dp[0], [5.0, 9.0], rtol=1e-6)      # dark: the lit neighbour
+    np.testing.assert_allclose(o["AERT07"][[4, 6], 0, 0, 0] * dp[0], [(5.0 + e * 4.0) / (1.0 + e), 0.0], rtol=1e-6)
+    with pytest.raises(ValueError, match="month 2"):
+        BLD.read_cam_history(paths[:1] + paths[2:] + paths[1:2])
+    from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import aerosol_layer_optics
+    w = np.full((1, 300_000), 0.5, np.float32)
+    m = {"AERW02": w, "AERG02": w * np.float32(0.7), "AERF02": w * np.float32(0.5)}
+    m["AERG02"][0, 0], m["AERF02"][0, 0], m["AERG02"][0, 1] = 0.5004, 0.5, -0.01     # g > 1, f = 1; g < 0 stays
+    assert not np.isfinite(aerosol_layer_optics(w + 0.5, *(m[f"AER{k}02"] for k in "WGF"))[2]).all()
+    BLD.bound_moments(m)
+    assert (np.abs(m["AERG02"]) < w).all() and (m["AERF02"] < w).all() and m["AERG02"][0, 1] == np.float32(-0.01)
+    assert np.isfinite(aerosol_layer_optics(w + 0.5, *(m[f"AER{k}02"] for k in "WGF"))).all()
+    m["AERF02"][0, :10] = 0.6
+    with pytest.raises(ValueError, match="too many"):
+        BLD.bound_moments(m)
+
+    def refused(v, change, match):
+        with Dataset(paths[5], "a") as d:
+            keep = np.array(d[v][:])
+            d[v][:] = change(keep)
+        with pytest.raises(ValueError, match=match):
+            BLD.read_cam_history(paths)
+        with Dataset(paths[5], "a") as d:
+            d[v][:] = keep
+    refused("lon", lambda x: x[::-1], "grid")
+    refused("dst_c3_num", lambda x: np.ma.masked_equal(np.arange(x.size).reshape(x.shape), 0), "missing")
+    refused("hybm", lambda x: np.ma.masked_equal(x, x[0]), "missing")
+    refused("time_bnds", lambda x: x + 365.0, "1979")
+    BLD.read_cam_history(paths)
+    with Dataset(paths[5], "a") as d:
+        d.renameVariable("LWGT", "other")
+    with pytest.raises(ValueError, match="cam6_particle_output.patch"):
+        BLD.read_cam_history(paths)
+
+
 # ---------------------------------------------------------------- driver config and CLI
 def test_cli_round_trip_and_driver_validation():
     from legoesm.driver.config import ExperimentConfig

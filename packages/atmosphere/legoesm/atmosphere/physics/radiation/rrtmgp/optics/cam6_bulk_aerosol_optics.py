@@ -40,6 +40,12 @@ the July day-180 state: 700 of 1.3 million layers carry negative vapour (down
 to -7e-6 kg/kg); there the two differ by up to 39 % of the largest layer
 optical depth, elsewhere by 1.5e-5 relative (constants).
 
+PRESCRIBED OPTICS (:class:`Cam6PrescribedOptics`): in place of species and
+tables, the layer optics the original CAM6 itself handed to RRTMG, as monthly
+means per pascal (sunlit means weighted with the cosine of the solar zenith
+angle; the humidity growth of the particles and the volcanic part are already
+in them).
+
 The property files stay outside the repo (CESM inputdata
 ``atm/cam/physprops``).  Prescribed aerosol: no model mass or energy is touched.
 """
@@ -47,6 +53,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -301,7 +308,40 @@ def cam6_radiation_aerosol_mmr(setup: Cam6RadiationAerosol, forcing, T, p_full, 
     return jnp.stack([mmr[n] for n in setup.names]).astype(T.dtype), rad
 
 
-def cam6_radiation_aerosol_inputs(setup: Cam6RadiationAerosol, forcing, T, p_full, p_half, q_v, lat_rad):
+OPTICS_FIELDS = tuple(f"AER{q}{b + 1:02d}" for q in "TWGF" for b in range(N_SW_BANDS)) + tuple(
+    f"AERL{b + 1:02d}" for b in range(N_LW_BANDS))
+
+
+class Cam6PrescribedOptics(NamedTuple):
+    """Start-up constants of the prescribed particle optics: the file's hybrid coefficients and record times
+    (``CirrusAerosolSetup``).  OPTICS_FIELDS [1/Pa]: extinction optical depth (T), times single-scattering albedo
+    (W), times asymmetry (G), times forward fraction (F) in RRTMG's 14 shortwave bands, and absorption optical depth
+    (L) in its 16 longwave bands."""
+    file: object
+    delta_scale: bool
+
+
+def load_prescribed_optics(npz_path, delta_scale: bool) -> Cam6PrescribedOptics:
+    """``cam6_radiation_aerosol_optics_file``; refuses a file without all of OPTICS_FIELDS."""
+    from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import load_activation_setup
+    return Cam6PrescribedOptics(load_activation_setup(npz_path, 0, OPTICS_FIELDS), bool(delta_scale))
+
+
+def _prescribed_optics_inputs(setup: Cam6PrescribedOptics, forcing, p_full, p_half, dtype):
+    """:func:`cam6_radiation_aerosol_inputs` from ``forcing["cam6_aerosol_optics"]``: linear in time and pressure
+    (CAM ``tracer_data``), times the layer's pressure thickness."""
+    from legoesm.atmosphere.physics.microphysics import cam6_aerosol_climatology as clim
+    aer, f = forcing["cam6_aerosol_optics"], setup.file
+    per_pa = jax.vmap(lambda r: clim.interpolate_to_model(r[0].T, r[1].T, aer["PS"][0], aer["PS"][1], aer["fact1"],
+                                                          f.hyam, f.hybm, f.p0, p_full), out_axes=-1)(
+        jnp.stack([aer["rec"][k] for k in OPTICS_FIELDS]))
+    x = (per_pa * (p_half[:, 1:] - p_half[:, :-1])[..., None]).astype(dtype)
+    tau, tau_w, tau_w_g, tau_w_f = (x[..., i * N_SW_BANDS:(i + 1) * N_SW_BANDS] for i in range(4))
+    return (tau, tau_w, tau_w_g, tau_w_f), x[..., 4 * N_SW_BANDS:]
+
+
+def cam6_radiation_aerosol_inputs(setup: Cam6RadiationAerosol | Cam6PrescribedOptics, forcing, T, p_full, p_half,
+                                  q_v, lat_rad):
     """The solver's per-band aerosol for one radiation call, columns top-down:
     ``(optical depth, single-scattering albedo, asymmetry)`` (ncol, nlev, 14) in
     the SOLVER's shortwave band order and the longwave absorption optical depth
@@ -312,11 +352,14 @@ def cam6_radiation_aerosol_inputs(setup: Cam6RadiationAerosol, forcing, T, p_ful
     model water, mass or energy is changed here."""
     from legoesm import constants
     from legoesm.thermo import saturation_specific_humidity_cam_table
-    mmr, rad = cam6_radiation_aerosol_mmr(setup, forcing, T, p_full, p_half, lat_rad)
-    dry = (p_half[:, 1:] - p_half[:, :-1]) * (1.0 - q_v) / constants.g
-    mass = mmr * dry
-    radius = {i: rad[r].astype(T.dtype) for i, r in enumerate(setup.radius_names) if r is not None}
-    rh = q_v / saturation_specific_humidity_cam_table(T, p_full)
-    tau, tau_w, tau_w_g, tau_w_f, lw = cam6_aerosol_optics(setup.species, mass, rh, radius, setup.optics_config)
+    if isinstance(setup, Cam6PrescribedOptics):
+        (tau, tau_w, tau_w_g, tau_w_f), lw = _prescribed_optics_inputs(setup, forcing, p_full, p_half, T.dtype)
+    else:
+        mmr, rad = cam6_radiation_aerosol_mmr(setup, forcing, T, p_full, p_half, lat_rad)
+        dry = (p_half[:, 1:] - p_half[:, :-1]) * (1.0 - q_v) / constants.g
+        mass = mmr * dry
+        radius = {i: rad[r].astype(T.dtype) for i, r in enumerate(setup.radius_names) if r is not None}
+        rh = q_v / saturation_specific_humidity_cam_table(T, p_full)
+        tau, tau_w, tau_w_g, tau_w_f, lw = cam6_aerosol_optics(setup.species, mass, rh, radius, setup.optics_config)
     t, w, g = aerosol_layer_optics(tau, tau_w, tau_w_g, tau_w_f if setup.delta_scale else None)
     return tuple(rrtmg_sw_to_solver_bands(x) for x in (t, w, g)), lw

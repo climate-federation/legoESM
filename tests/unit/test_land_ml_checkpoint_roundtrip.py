@@ -19,6 +19,8 @@ from legoesm import constants
 from legoesm.driver.model_driver import ModelDriver
 from legoesm.land.state import MultiLayerLandState
 
+DEEP_ICE = SimpleNamespace(land_ice_sheet_firn_density_kg_m3=None)
+
 
 def _state(scale: float) -> MultiLayerLandState:
     # 9 distinct arrays so a dropped/swapped field is caught, not masked.
@@ -46,7 +48,7 @@ def test_land_ml_survives_carry_aux_npz_roundtrip(tmp_path):
     loaded = dict(np.load(tmp_path / "c.npz"))
 
     # Restart lands on the cold-start state; restore must overwrite it.
-    dst = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+    dst = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
                           _carry_aux=loaded, _land_ml_state=_state(99.0))
     ModelDriver._restore_land_ml_from_carry_aux(dst)
 
@@ -78,7 +80,7 @@ def test_none_optional_fields_survive_roundtrip(tmp_path):
     np.savez(tmp_path / "c.npz", **aux)      # must not need allow_pickle
     loaded = dict(np.load(tmp_path / "c.npz"))
 
-    dst = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+    dst = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
                           _carry_aux=loaded,
                           _land_ml_state=_state(99.0)._replace(TgC=None))
     ModelDriver._restore_land_ml_from_carry_aux(dst)
@@ -90,7 +92,7 @@ def test_restore_is_noop_for_slab_land():
     # Slab run (_land_ml_state None) must ignore any stray land_ml_* keys AND
     # strip them, so they never leak forward into the next slab checkpoint.
     dst = SimpleNamespace(
-        _check_land_soil_dz=lambda dz: None,
+        config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
         _carry_aux={"land_ml_T_soil": np.ones(3)}, _land_ml_state=None)
     ModelDriver._restore_land_ml_from_carry_aux(dst)
     assert dst._land_ml_state is None
@@ -111,7 +113,7 @@ def test_partial_checkpoint_raises(tmp_path):
     )
     aux = ModelDriver._checkpoint_carry_aux(src)
     del aux["land_ml_snow_depth"]                    # simulate a dropped column
-    dst = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+    dst = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
                           _carry_aux=dict(aux), _land_ml_state=_state(99.0))
     with pytest.raises(ValueError, match="does not match"):
         ModelDriver._restore_land_ml_from_carry_aux(dst)
@@ -119,7 +121,7 @@ def test_partial_checkpoint_raises(tmp_path):
 
 def test_unknown_field_raises():
     dst = SimpleNamespace(
-        _check_land_soil_dz=lambda dz: None,
+        config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
         _carry_aux={f"land_ml_{f}": np.ones((4, 6) if i < 3 else (4,),
                                             dtype=np.float32)
                     for i, f in enumerate(MultiLayerLandState._fields[:7])}
@@ -136,7 +138,7 @@ def test_shape_mismatch_raises():
             for i, f in enumerate(MultiLayerLandState._fields[:7])}
     good["land_ml_T_soil"] = np.ones((4, 8), dtype=np.float32)   # 8 != 6 layers
     dst = SimpleNamespace(
-        _check_land_soil_dz=lambda dz: None,
+        config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
         _carry_aux=good,
         _land_ml_state=_state(99.0)._replace(TgC=None, surface_water=None))
     with pytest.raises(ValueError, match="shape"):
@@ -172,7 +174,7 @@ def test_canopy_warm_start_cache_is_not_a_checkpoint_field(tmp_path):
 
     np.savez(tmp_path / "c.npz", **aux)
     loaded = dict(np.load(tmp_path / "c.npz"))
-    dst = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+    dst = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
                           _carry_aux=loaded,
                           _land_ml_state=_state(99.0)._replace(canopy_x=cache))
     ModelDriver._restore_land_ml_from_carry_aux(dst)   # must not raise
@@ -185,6 +187,23 @@ def test_canopy_warm_start_cache_is_not_a_checkpoint_field(tmp_path):
             assert getattr(dst._land_ml_state, f) is None
             continue
         np.testing.assert_allclose(getattr(dst._land_ml_state, f), want)
+
+
+def test_canopy_cache_of_another_number_of_plant_types_cold_starts():
+    """An older checkpoint that carries the cache of one plant type restarts a run with
+    five, or a run without a canopy cache; of the right shape it is taken."""
+    old = {f"land_ml_{f}": np.asarray(v) for f, v in _state(1.0)._asdict().items() if v is not None}
+    old["land_ml_canopy_x"] = np.full((4, 6), 7.0, np.float32)
+    for template, want in ((np.full((4, 30), np.nan, np.float32), np.nan), (None, None),
+                           (np.full((4, 6), np.nan, np.float32), 7.0)):
+        dst = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None, _carry_aux=dict(old),
+                              _land_ml_state=_state(99.0)._replace(canopy_x=template))
+        ModelDriver._restore_land_ml_from_carry_aux(dst)
+        got = dst._land_ml_state.canopy_x
+        assert got is None if want is None else got.shape == template.shape
+        if want is not None:
+            np.testing.assert_array_equal(np.asarray(got), np.full(template.shape, want, np.float32))
+        np.testing.assert_allclose(dst._land_ml_state.T_soil, _state(1.0).T_soil)
 
 
 def test_snow_node_initialised_when_checkpoint_lacks_it(tmp_path):
@@ -206,7 +225,7 @@ def test_snow_node_initialised_when_checkpoint_lacks_it(tmp_path):
     np.savez(tmp_path / "c.npz", **aux)
     loaded = dict(np.load(tmp_path / "c.npz"))
     tmpl = _state(99.0)._replace(T_snow=np.zeros(4, np.float32))
-    dst = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+    dst = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
                           _carry_aux=dict(loaded), _land_ml_state=tmpl)
     ModelDriver._restore_land_ml_from_carry_aux(dst)
     tf = constants.T_freeze
@@ -214,7 +233,7 @@ def test_snow_node_initialised_when_checkpoint_lacks_it(tmp_path):
                                [280.0, tf, 280.0, tf], rtol=1e-6)
     # Other prognostic fields are still mandatory.
     short = {k: v for k, v in loaded.items() if k != "land_ml_snow_age"}
-    dst2 = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+    dst2 = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
                            _carry_aux=short, _land_ml_state=tmpl)
     with pytest.raises(ValueError, match="snow_age"):
         ModelDriver._restore_land_ml_from_carry_aux(dst2)
@@ -236,7 +255,7 @@ def test_canopy_snow_store_starts_empty_when_checkpoint_lacks_it(tmp_path):
     np.savez(tmp_path / "c.npz", **aux)
     loaded = dict(np.load(tmp_path / "c.npz"))
     tmpl = _state(99.0)._replace(W_canopy_snow=np.zeros(4, np.float32))
-    dst = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+    dst = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
                           _carry_aux=dict(loaded), _land_ml_state=tmpl)
     ModelDriver._restore_land_ml_from_carry_aux(dst)
     np.testing.assert_array_equal(np.asarray(dst._land_ml_state.W_canopy_snow), 0.0)
@@ -245,7 +264,26 @@ def test_canopy_snow_store_starts_empty_when_checkpoint_lacks_it(tmp_path):
     src.__dict__["_land_ml_state"] = with_store
     aux2 = ModelDriver._checkpoint_carry_aux(src)
     assert "land_ml_W_canopy_snow" in aux2
-    dst2 = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
+    dst2 = SimpleNamespace(config=DEEP_ICE, _check_land_soil_dz=lambda dz: None,
                            _carry_aux=dict(aux2), _land_ml_state=_state(99.0))
     with pytest.raises(ValueError, match="W_canopy_snow"):
         ModelDriver._restore_land_ml_from_carry_aux(dst2)
+
+
+@pytest.mark.parametrize("wrote, runs, warns", [(None, None, False), (400.0, 400.0, False), (None, 400.0, True),
+                                                (400.0, None, True), (350.0, 400.0, True),
+                                                (np.float32(400.1), 400.1, False), (400.1, 400.2, True)])
+def test_restart_with_other_ice_sheets_is_announced(wrote, runs, warns, caplog):
+    """The state stores temperatures; other heat values of the ice sheets change the stored heat at the restart."""
+    src = SimpleNamespace(
+        state=SimpleNamespace(), _carry_aux={}, _land_ml_state=_state(1.0), _double_moment_step_inputs=lambda: {},
+        _land_soil_dz=lambda: np.zeros(6), config=SimpleNamespace(
+            convection="none", land_ice_sheet_firn_density_kg_m3=wrote))
+    aux = ModelDriver._checkpoint_carry_aux(src)
+    assert ("land_ice_sheet_firn" in aux) is (wrote is not None)      # other checkpoints keep their contents
+    dst = SimpleNamespace(config=SimpleNamespace(land_ice_sheet_firn_density_kg_m3=runs),
+                          _check_land_soil_dz=lambda dz: None, _carry_aux=dict(aux), _land_ml_state=_state(9.0))
+    with caplog.at_level("WARNING"):
+        ModelDriver._restore_land_ml_from_carry_aux(dst)
+    assert ("heat stored in the ice" in caplog.text) is warns
+    assert "land_ice_sheet_firn" not in dst._carry_aux

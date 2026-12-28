@@ -78,6 +78,9 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "surface_unstable_scheme",  # membership check in validate_strict
         "land_surface_scheme",
         "land_snow_scheme",
+        "land_soil_heat_scheme",
+        "land_ground_exchange",
+        "land_canopy_plant_constants",
         "gravity_wave_drag",
         "e3sm_cam_source",  # membership check in validate_strict (background source)
         "physics_parameterization",
@@ -92,6 +95,8 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         # advection ("upwind" | "van_leer"); membership + silently-inert refusal.
         "mpas_vert_advection_scheme",
         "mpas_tracer_horizontal_scheme",
+        "mpas_wind_vertical_scheme",
+        "mpas_theta_horizontal_scheme",
         "tracer_vertical_scheme",
         # nested dycore.latlon_vert_advection_scheme — lat-lon vertical T
         # transport ("auto" | "upwind" | "sb"); membership + inert refusal.
@@ -319,6 +324,8 @@ def _bogus_is_rejected(field: str) -> bool:
         "dycore": (DycoreConfig, ("model_type", "discretization",
                                   "time_integrator", "mpas_vert_advection_scheme",
                                   "mpas_tracer_horizontal_scheme",
+                                  "mpas_wind_vertical_scheme",
+                                  "mpas_theta_horizontal_scheme",
                                   "tracer_vertical_scheme",
                                   "latlon_vert_advection_scheme")),
         "output": (OutputConfig, ("checkpoint_format",)),
@@ -351,7 +358,9 @@ def test_default_config_is_valid() -> None:
         EXPECTED_VALIDATED
         # nested DycoreConfig / GridConfig fields; tested separately below
         - {"model_type", "discretization", "mpas_vert_advection_scheme",
-           "mpas_tracer_horizontal_scheme", "tracer_vertical_scheme", "vertical_coord",
+           "mpas_tracer_horizontal_scheme", "mpas_wind_vertical_scheme",
+           "mpas_theta_horizontal_scheme",
+           "tracer_vertical_scheme", "vertical_coord",
            "latlon_vert_advection_scheme"}
         | EQUALITY_VALIDATED
     ),

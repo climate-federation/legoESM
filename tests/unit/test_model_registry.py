@@ -175,7 +175,7 @@ def test_sfno_full_does_not_zero_init_its_decoder(grid):
 def test_channel_counts_follow_the_variant(grid):
     """sfno_physics carries three forcing planes on the input side; sfno_full
     carries (1 + history) copies of the state and no forcing planes."""
-    from legoesm.ml.channel_packing import PE3DChannelSpec
+    from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
     from legoesm.training.neural_gcm_spectral import N_SFNO_FORCING_CHANNELS
 
     n_state = PE3DChannelSpec(nlev=_NLEV).n_channels
