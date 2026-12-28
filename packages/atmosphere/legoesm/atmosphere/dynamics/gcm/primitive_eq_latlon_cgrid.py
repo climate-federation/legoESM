@@ -2218,9 +2218,15 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         face mass ``avg(dp)`` the continuity equation uses, so the face
         column momentum ``sum_k dp_f du_f`` is the mean of the two cells'
         column momenta (exactly zero for a column-conserving scheme).  The
-        polar Fourier filter (when on) acts on the face momentum
-        ``avg(du dp)``: its mask is level-independent and it keeps the zonal
-        mean, so the level sum and the row total survive filtering.  Pole v
+        polar Fourier filter (when on) acts on the VELOCITY increment
+        ``du_f`` and keeps each row's momentum ``sum_i dp_f du_f`` per level
+        (:func:`polar_band_limit_heat`), so the winds receive no wave above
+        the row's cutoff.  Filtering the momentum ``avg(du dp)`` and then
+        dividing by ``dp_f`` closes every column too, but over terrain the
+        division puts waves above the cutoff into the winds at every physics
+        step; the dynamics tendencies and the physics increments are both
+        filtered there, so nothing ever took them out again (12 m/s after
+        one day at 86 S on 24x48, blow-up on day 6).  Pole v
         faces: numerator and mass both copy the edge row (finite ratio),
         then the wall zeroes them (zero face length: no momentum/energy).
 
@@ -2247,15 +2253,16 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         if u_cell is None:
             u_cell, v_cell = face_to_cell_winds(u_face, v_face)
         dp = sigma_coord.layer_thickness_dp(p_s).astype(du_cell.dtype)
-        m_u = interp_cell_to_uface(du_cell * dp)
-        m_v = interp_cell_to_vface_halo(dv_cell * dp)
+        dp_u, dp_v = interp_cell_to_uface(dp), interp_cell_to_vface_halo(dp)
+        du = interp_cell_to_uface(du_cell * dp) / dp_u
+        dv = interp_cell_to_vface_halo(dv_cell * dp) / dp_v
         if polar_mask is not None:
-            m_int = fourier_filter_3d(m_u[:, :-1, :], grid, polar_mask)
-            m_u = jnp.concatenate(
-                [m_int, pad_lon_cgrid(m_int, halo=1)[:, -1:, :]], axis=1)
-            m_v = fourier_filter_3d(m_v, grid, polar_mask_v)
-        du = m_u / interp_cell_to_uface(dp)
-        dv = self.wall_v(m_v / interp_cell_to_vface_halo(dp), pole_v_bc_masks)
+            d_int = polar_band_limit_heat(
+                du[:, :-1, :], dp_u[:, :-1, :], grid, polar_mask)
+            du = jnp.concatenate(
+                [d_int, pad_lon_cgrid(d_int, halo=1)[:, -1:, :]], axis=1)
+            dv = polar_band_limit_heat(dv, dp_v, grid, polar_mask_v)
+        dv = self.wall_v(dv, pole_v_bc_masks)
         if is_tripolar(grid) or reads_stored_vface_metric(grid):
             # KNOWN NON-CONSERVING PATH (#2862, vote D7 author B / codex A /
             # GLM B): the TRiSK face-KE metrics exist for regular lat-lon
@@ -2318,8 +2325,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         # PhysicsTendencies.dv_dt is Optional (state.py); du_dt is not
         dv_phys = dt * (phys_tend.dv_dt.data if phys_tend.dv_dt is not None
                         else jnp.zeros_like(du_phys))
-        # mass-weighted lift + the face-KE heating that closes energy
-        # (#2862); the heating is added after the dT filter below
+        # mass-weighted lift + the face-KE heating that closes energy (#2862)
         du, dv, dT_lift = self.lift_wind_increment(
             du_phys, dv_phys, state.u, state.v, state.p_s, grid=grid,
             sigma_coord=sigma_coord, polar_mask=polar_mask,
@@ -2327,15 +2333,21 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         tt = phys_tend.tracer_tendencies
         dq_dt = ({k: f.data for k, f in tt.items() if k in state.tracers}
                  if (tt is not None and state.tracers) else {})
+        dT_lift = dT_lift.astype(dT.dtype)
         if polar_mask is not None:
-            dT = fourier_filter_3d(dT, grid, polar_mask)
+            # The scheme's heating and the lift's together (each holds the
+            # cell KE the other gives back): a share left unfiltered would
+            # stay in T above the cutoff for good.  Row heat kept (#2819).
+            dp = sigma_coord.layer_thickness_dp(state.p_s).astype(dT.dtype)
+            dT = polar_band_limit_heat(dT + dT_lift, dp, grid, polar_mask)
+            dT_lift = 0.0
             dps = fourier_filter(dps, grid, polar_mask)
             # tracer increments are NOT filtered: a physics increment has
             # no advective CFL (the filter protects transport at the
             # lifted equatorial dt), and filtering the water increment
             # would remove a different mass than the scheme's diagnosed
             # precipitation at the polar rows (codex 2026-09-28)
-        T_new = state.T + dT + dT_lift.astype(dT.dtype)
+        T_new = state.T + dT + dT_lift
         u_new = state.u + du
         v_new = state.v + dv
         p_s_new = state.p_s
