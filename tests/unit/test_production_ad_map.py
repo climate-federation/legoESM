@@ -23,6 +23,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "valida
 import production_ad_map as pam  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _model_as_it_was(monkeypatch):
+    """The tool changes two model modules in place; put them back after each test."""
+    from legoesm.atmosphere.physics.clouds import subcolumns
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)
+    monkeypatch.setattr(_warm_rain, "MG2_TRACE_GRADIENT_FLOOR",
+                        _warm_rain.MG2_TRACE_GRADIENT_FLOOR)
+
+
 def test_grad_check_on_a_known_linear_map():
     A = jnp.asarray([[1.0, 2.0], [3.0, -1.0]])
     x = {"T": jnp.asarray([0.5, -0.25]), "q_v": jnp.asarray([2.0, 1.0])}
@@ -62,7 +72,7 @@ def test_spies_record_first_concrete_call_and_keep_markers(monkeypatch):
     assert float(args[0][0]) == 1.0 and kw == {"scale": 2.0}
 
 
-def test_held_cloud_sample_does_not_see_the_pressure(monkeypatch):
+def test_held_cloud_sample_does_not_see_the_pressure():
     from legoesm.atmosphere.physics.clouds import subcolumns
     p = jnp.asarray([[5.0e4, 1.0e5 + 0.25], [5.0e4, 1.0e5 + 0.25]])
     cf = jnp.asarray([[0.3, 0.6], [0.3, 0.6]])
@@ -71,7 +81,6 @@ def test_held_cloud_sample_does_not_see_the_pressure(monkeypatch):
         return subcolumns.generate_subcolumns(cf, 8, subcolumns.cam_seed_shift(p), width=1e-3)
 
     assert not jnp.array_equal(mask(p), mask(p + 0.3))      # production: a new draw
-    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)   # restored after the test
     pam.hold_cloud_sample()
     assert jnp.array_equal(mask(p), mask(p + 0.3))
     assert not jnp.array_equal(mask(p)[:, 0], mask(p)[:, 1])   # columns still differ
@@ -80,30 +89,63 @@ def test_held_cloud_sample_does_not_see_the_pressure(monkeypatch):
     assert not parse(["--stage", "step", "--no-hold-cloud-sample"]).hold_cloud_sample
 
 
-def test_held_cloud_sample_refuses_radiation_column_chunks(monkeypatch):
+class _Exported(Exception):
+    """main() got as far as exporting the model's step."""
+
+
+def _main_up_to_the_export(monkeypatch, *argv, chunk=0):
     from types import SimpleNamespace
 
-    from legoesm.atmosphere.physics.clouds import subcolumns
-    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)   # restored after the test
-
-    class Exported(Exception):
-        pass
-
     def export():
-        raise Exported
+        raise _Exported
 
-    def run(chunk, *flags):
-        monkeypatch.setattr(pam, "build_driver", lambda *a: SimpleNamespace(
-            config=SimpleNamespace(rrtmgp_column_chunk_size=chunk),
-            export_mpas_step=export))
-        pam.main(["--stage", "step", *flags])
+    monkeypatch.setattr(pam, "build_driver", lambda *a: SimpleNamespace(
+        config=SimpleNamespace(rrtmgp_column_chunk_size=chunk),
+        export_mpas_step=export))
+    with pytest.raises(_Exported):
+        pam.main(list(argv))
 
+
+def test_held_cloud_sample_refuses_radiation_column_chunks(monkeypatch):
     with pytest.raises(SystemExit, match="radiation-column-chunk"):
-        run(64)
-    with pytest.raises(Exported):
-        run(0)
-    with pytest.raises(Exported):
-        run(64, "--no-hold-cloud-sample")
+        _main_up_to_the_export(monkeypatch, "--stage", "step", chunk=64)
+    _main_up_to_the_export(monkeypatch, "--stage", "step")
+    _main_up_to_the_export(monkeypatch, "--stage", "step", "--no-hold-cloud-sample", chunk=64)
+
+
+def test_followed_trace_condensate_has_the_exact_derivative():
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+
+    def slope(q):
+        return float(jax.grad(lambda q: _warm_rain.mg2_absent_gradient_gate(q, q))(q))
+
+    assert slope(1.0e-10) == 0.0        # the model: a trace is held
+    pam.follow_trace_condensate()
+    assert slope(2.0e-18) == 1.0
+    assert slope(0.5e-18) == 0.0        # absent for the scheme itself: still held
+    assert _warm_rain.mg2_number_floor("N_r") == _warm_rain.MG2_QSMALL
+
+
+@pytest.mark.parametrize("argv,follows", [
+    (["--stage", "step"], True),
+    (["--stage", "step", "--no-follow-trace-condensate"], False),
+    (["--stage", "timing"], False),
+    (["--stage", "timing", "--check-windows"], True),
+    (["--stage", "memory"], False),
+    (["--stage", "memory", "--follow-trace-condensate"], True)])
+def test_trace_condensate_is_followed_where_finite_differences_judge(
+        monkeypatch, argv, follows):
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+    model = _warm_rain.MG2_TRACE_GRADIENT_FLOOR
+    assert model > _warm_rain.MG2_QSMALL
+    _main_up_to_the_export(monkeypatch, *argv)
+    assert _warm_rain.MG2_TRACE_GRADIENT_FLOOR == (
+        _warm_rain.MG2_QSMALL if follows else model)
+
+
+def test_window_verdict_refuses_the_training_gradient():
+    with pytest.raises(SystemExit, match="trace condensate"):
+        pam.main(["--stage", "timing", "--check-windows", "--no-follow-trace-condensate"])
 
 
 def test_state_roundtrip_helpers():
