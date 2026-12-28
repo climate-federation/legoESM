@@ -212,6 +212,38 @@ def test_rest_stays_at_rest_exactly():
     np.testing.assert_array_equal(out.theta_prime.data, state.theta_prime.data)
 
 
+def test_the_ledger_sums_flux_times_pressure_over_the_sound_steps():
+    """Work of each substep's theta fluxes at that substep's face pressure; over
+    a sound wave it is not the summed flux at the mean pressure."""
+    from legoesm.timestepping.split_explicit import SplitExplicitConfig
+    model, state = _tc2a(2, 8, u0=0.0, chain_h0=0.0)
+    noise = np.random.default_rng(5).standard_normal
+    start = state._replace(theta_prime=state.theta_prime.replace(
+        data=jnp.asarray(noise(state.theta_prime.data.shape))))
+
+    def run(s, n):
+        return nh.mpas_acoustic_substeps(
+            s, None, 6.0, n, SplitExplicitConfig(), model._hc_dyn,
+            model.terrain_metric, model.config, model.mesh, model._theta_coefs,
+            theta_eval=start.theta_prime.data, return_energy_fluxes=True)
+    c1, c2 = model.mesh.cellsOnEdge
+    whole, sums, s = run(start, 20)[2], [0.0, 0.0], start
+    for _ in range(20):
+        out, _, (flux, _, up, *_) = run(s, 1)
+        pi = np.asarray(nh.compute_exner_perturbation(
+            s.rho_prime.data, s.theta_prime.data, model._hc_dyn))
+        sums[0] = sums[0] + flux * 0.5 * (pi[c1] + pi[c2])
+        sums[1] = sums[1] + up[:, 1:-1] * 0.5 * (pi[:, 1:] + pi[:, :-1])
+        s = out
+    theta_flux, _, up_theta, work, up_work, pi = whole
+    naive = (theta_flux * 0.5 * (pi[c1] + pi[c2]),
+             up_theta[:, 1:-1] * 0.5 * (pi[:, 1:] + pi[:, :-1]))
+    for got, want, other in zip((work, up_work[:, 1:-1]), sums, naive):
+        size = float(jnp.max(jnp.abs(want)))
+        np.testing.assert_allclose(got, want, rtol=0, atol=1e-9 * size)
+        assert float(jnp.max(jnp.abs(other - want))) > 0.05 * size
+
+
 SOURCES = {"heat": ("theta_prime", 1.0e-3), "vapour": ("tracers", 1.0e-7),
            "air": ("rho_prime", 1.0e-7), "wind": ("u", 1.0e-3)}
 

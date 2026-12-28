@@ -239,9 +239,10 @@ class SpectralNHConfig(NamedTuple):
     # False: also relaxes vorticity, divergence and theta' to zero, a momentum
     # and energy sink.
     sponge_w_only: bool = True
-    # Every column cell keeps its total-energy budget in flux form over the step
+    # Every cell keeps its total-energy budget in flux form over the step
     # (``_close_energy``): what the wind equation, averaging, damping, truncation
-    # and time stepping do not pay back becomes heat there.  Included is the
+    # and time stepping do not pay back becomes heat there.  Exact for each level;
+    # within a level the heat is as local as the active band holds.  Included is the
     # reference column's own imbalance, second order in the level spacing: heat
     # linear in w worth 0.1 % of the stratification at 20 levels.
     conserve_energy: bool = True
@@ -1901,7 +1902,9 @@ class SpectralCompressibleEulerModel:
 
         The change is built from the transformed increments ``new - old``, so
         single precision keeps it.  The heating is cut to the active band level
-        by level (:meth:`_band_limited_warming`), which keeps the global sum."""
+        by level (:meth:`_band_limited_warming`), which keeps each level's sum;
+        cell by cell it is off by the share of the heat that ``J rho T``, varying
+        along the level, moves out of the band."""
         new = match_leaf_dtypes(new, old)       # as stored: rounding heats too
         cfg, cvd = self.config, constants.c_vd
         gamma = constants.c_pd / cvd

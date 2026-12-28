@@ -659,9 +659,11 @@ def mpas_acoustic_substeps(
     mass flux ``sum dt_s J_edge rho_edge u`` [kg/m^2] (nEdges, nlev), the
     flux tracers must ride (:func:`mpas_conservative_tracer_stage`).
     ``return_energy_fluxes=True`` returns ``(state, mass_flux, (theta_flux,
-    up_mass, up_theta, exner'))``: the time-integrated horizontal theta flux,
-    the upward air and theta fluxes [kg/m^2, K kg/m^2] on interfaces, and the
-    mean Exner perturbation, for :func:`mpas_stage_energy_outflow`.
+    up_mass, up_theta, theta_work, up_work, exner'))`` for
+    :func:`mpas_stage_energy_outflow`: the time-integrated horizontal theta flux,
+    the upward air and theta fluxes [kg/m^2, K kg/m^2] on interfaces, the sums of
+    each substep's two theta fluxes times the Exner perturbation on their face
+    (what sound waves carry), and the mean Exner perturbation.
     """
     if terrain is None:
         terrain = has_terrain(terrain_metric)
@@ -822,7 +824,8 @@ def mpas_acoustic_substeps(
         if return_energy_fluxes:
             energy_c = tuple(a + b for a, b in zip(energy_c, (
                 dt_s * theta_flux, dt_s * rho_w, dt_s * rho_w_theta,
-                pi_p / n_substeps)))
+                dt_s * theta_flux * cell_to_edge_avg_3d(pi_p, mesh),
+                dt_s * rho_w_theta * _interface_mean(pi_p), pi_p / n_substeps)))
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux, energy_c)
 
@@ -830,7 +833,7 @@ def mpas_acoustic_substeps(
      energy_fluxes) = jax.lax.fori_loop(
         0, n_substeps, substep_body,
         (u_3d, w, theta_p, rho_p, jnp.zeros_like(u_3d),
-         tuple(jnp.zeros_like(x) for x in (u_3d, w, w, theta_p))
+         tuple(jnp.zeros_like(x) for x in (u_3d, w, w, u_3d, w, theta_p))
          if return_energy_fluxes else ()),
     )
     if terrain:
@@ -892,6 +895,11 @@ def mpas_nh_energy_terms(fields, height_coord, terrain_metric, mesh, config):
     return ke + config.g * z, loading, rho, theta_m, T_m
 
 
+def _interface_mean(x):
+    """2-point mean on interfaces, zero on lid and ground."""
+    return jnp.pad(0.5 * (x[:, :-1] + x[:, 1:]), ((0, 0), (1, 1)))
+
+
 def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
                               energy_fluxes, height_coord, terrain_metric, mesh,
                               config):
@@ -903,7 +911,8 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
     water the 2-point values of :func:`mpas_conservative_tracer_stage`.  Every
     flux leaves one cell and enters its neighbour, so the global sum is zero.
     """
-    theta_flux, up_mass, up_theta, pi_p = energy_fluxes
+    theta_flux, up_mass, up_theta, theta_work, up_work, pi_p = energy_fluxes
+    half = _interface_mean                      # nothing through lid and ground
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     dtype = mass_flux.dtype
     z_half = terrain_metric.z_half_3d.astype(dtype)
@@ -911,16 +920,15 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
     def edge(x):
         return 0.5 * (x[c1] + x[c2])
 
-    def half(x):                    # interfaces; none through lid and ground
-        return jnp.pad(0.5 * (x[:, :-1] + x[:, 1:]), ((0, 0), (1, 1)))
-
     def kinetic(s):
         u, w = s.u.data.astype(dtype), s.w.data.astype(dtype)
         return kinetic_energy_cell_3d(u, mesh) + 0.25 * (
             w[:, :-1] ** 2 + w[:, 1:] ** 2)
 
     ke = 0.5 * (kinetic(stage_in) + kinetic(stage_out))
-    enthalpy = constants.c_pd * (height_coord.exner_ref + pi_p)
+    exner_ref = jnp.broadcast_to(height_coord.exner_ref, pi_p.shape)
+    heat = theta_flux * edge(exner_ref) + theta_work
+    up_heat = up_theta * half(exner_ref) + up_work
     air, up_air = mass_flux, up_mass
     tracers = eval_state.tracers.data
     theta = height_coord.theta_ref + eval_state.theta_prime.data
@@ -933,16 +941,16 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
 
         vapour, up_vapour = water(config.water_vapour_slot)
         ratio = constants.R_v / constants.R_d       # theta_m = theta (1 + ratio q_v)
-        theta_flux = theta_flux + ratio * edge(theta) * vapour
-        up_theta = up_theta + ratio * half(theta) * up_vapour
+        heat = heat + ratio * edge(theta) * vapour * edge(exner_ref + pi_p)
+        up_heat = up_heat + ratio * half(theta) * up_vapour * half(exner_ref + pi_p)
         air, up_air = air + vapour, up_air + up_vapour
         for k in config.condensate_slots:
             if k < tracers.shape[-1]:
                 q, up_q = water(k)
                 air, up_air = air + q, up_air + up_q
     z = 0.5 * (z_half[:, :-1] + z_half[:, 1:])
-    flux = theta_flux * edge(enthalpy) + air * (edge(ke) + config.g * edge(z))
-    up = up_theta * half(enthalpy) + up_air * (half(ke) + config.g * z_half)
+    flux = constants.c_pd * heat + air * (edge(ke) + config.g * edge(z))
+    up = constants.c_pd * up_heat + up_air * (half(ke) + config.g * z_half)
     return divergence_cell_3d(flux.astype(dtype), mesh) + (
         up[:, :-1] - up[:, 1:]) / height_coord.dz
 
