@@ -1,6 +1,6 @@
 """MPAS NH core: theta rides the acoustic mass flux in flux form.
 
-Budget: with no physics and no sponge, sum(area J dz rho) and
+Budget: with no physics, damping or momentum return, sum(area J dz rho) and
 sum(area J dz rho theta) are constant to round-off (fp64), over terrain too.
 """
 
@@ -42,8 +42,7 @@ def _drift(model, state, steps=20):
 
 
 @pytest.mark.parametrize("cfg", [
-    {}, {"K_h": 1.0e5}, {"outer_integrator": "ssp_rk34"},
-    {"outer_integrator": "ssp_rk34", "K_h": 1.0e5},
+    {}, {"outer_integrator": "ssp_rk34"},
     {"outer_integrator": "ws_rk3", "n_acoustic_substeps": 24}])
 @pytest.mark.parametrize("n_tracers", [0, 1])
 def test_heat_closes_over_mountain(cfg, n_tracers):
@@ -52,6 +51,23 @@ def test_heat_closes_over_mountain(cfg, n_tracers):
     q = jnp.full((*state.rho_prime.data.shape, n_tracers), 0.3, jnp.float64)
     state = state._replace(tracers=state.tracers.replace(data=q))
     assert _drift(model, state) < 1e-14
+
+
+def test_diffusive_flux_keeps_heat_over_mountain():
+    """The K_h flux of the acoustic loop alone; the step also returns its work as
+    heat (test_mpas_damping_energy.py)."""
+    model, state = _tc2a(3, 12)
+    h0, out = _heat(model, state), []
+    for K_h in (0.0, 1.0e5):
+        s = state
+        for _ in range(20):
+            s = nh.mpas_acoustic_substeps(
+                s, None, 0.3, 20, nh.SplitExplicitConfig(), model._hc_dyn,
+                model.terrain_metric, model.config._replace(K_h=K_h), model.mesh,
+                model._theta_coefs)
+        assert abs(_heat(model, s) / h0 - 1.0) < 1e-14
+        out.append(s.theta_prime.data)
+    assert float(jnp.max(jnp.abs(out[1] - out[0]))) > 1e-3
 
 
 def test_unweighted_stage_blend_is_caught(monkeypatch):
