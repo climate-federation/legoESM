@@ -30,6 +30,11 @@ Standard-card numbers quoted above predate the switch; the next standard
 run re-baselines.  Follow-up: locate the residual MLD banding source
 (remaining nearest-sampled static maps).
 Change ONE flag per new run and A/B against this card; never edit it in place.
+DEFAULTS HAVE MOVED SINCE: the card names neither the Coriolis time step (centred by
+default since 2026-12) nor the vertical momentum scheme (`-w du/dz` by default since
+2026-12-28), so the validated numbers need a commit from before.  The production cards
+since 2026-10-06 (`orca1_faithful_card.sbatch`, `_fesom_orca1faithtint_d30.sbatch`,
+`_mpas_orca1faithtint_d30.sbatch`) name their vertical scheme.
 Cross-grid caveat: MPAS cannot take `--dm2dc --isf --bbl-adv --sw-rgb-chl
 --iwm --nemo-monthly-init` (driver hard-errors), and it silently IGNORES
 `--adaptive-implicit-vertadv`/`--momentum-rk3` (builder does not forward
