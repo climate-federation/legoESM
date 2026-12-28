@@ -69,7 +69,8 @@ def test_frames_at_puts_an_hourly_mean_in_the_middle_of_its_hour():
 def test_frames_at_follows_a_daily_cycle_without_delay():
     """Exact means over the hours ending at 0, 1, 2 ... h of a daily cycle: read
     back within 1.2 % of its amplitude at every step (13 % when each mean is taken
-    as the value at the end of its hour), and the day's sum is kept."""
+    as the value at the end of its hour); over the full cycle the sum is the
+    cycle's own (zero)."""
     w = 2 * np.pi / 24.0
     end = np.arange(26.0)
     means = (np.cos(w * (end - 1.0)) - np.cos(w * end)) / w     # of sin(w t)

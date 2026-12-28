@@ -176,8 +176,12 @@ def test_climatology_frames_guards(setup):
         run({**base, "sfc_flux_frames": jnp.zeros((2, 3, ncol))})
     with pytest.raises(ValueError, match="expected"):
         run({**base, "sfc_flux_frames": jnp.zeros((1, 7, ncol))})
+    # The step at 2400 s reads past the middle of the last hour the frames hold
+    # (x = 1.17); the one at 1800 s reads exactly the last frame.
+    two = {**base, "sfc_flux_frames": _frames(ncol, [0.0, 0.0])}
     with pytest.raises(ValueError, match="cover 1 h"):
-        run({**base, "sfc_flux_frames": _frames(ncol, [0.0, 0.0])}, n_steps=7)
+        run(two, n_steps=5)
+    run(two, n_steps=4)
 
 
 def _wind(grid, sigma, state):
