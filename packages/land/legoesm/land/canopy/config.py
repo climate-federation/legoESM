@@ -168,7 +168,9 @@ PFT_CANOPY_HEIGHT: dict[str, float] = {
 # ---------------------------------------------------------------------------
 # Valid values for the static leaf-gas-exchange dispatch field.  Kept next to
 # the config so the fail-early validator and the config default cannot drift.
-_VALID_STOMATAL_MODELS = ("ball_berry", "medlyn", "ball_berry_clm")
+_VALID_STOMATAL_MODELS = ("ball_berry", "medlyn", "ball_berry_clm", "medlyn_clm")
+# CLM's forms: CO2 and humidity at the leaf surface, behind the leaf boundary layer
+LEAF_SURFACE_STOMATA = ("ball_berry_clm", "medlyn_clm")
 VALID_SW_SCHEMES = ("ryu", "two_stream")
 VALID_LE_MODULES = ("BT", "PM")
 
@@ -220,9 +222,11 @@ class CanopyConfig(NamedTuple):
     # and intercept; "medlyn" interprets ``m`` as the Medlyn g1 slope
     # [kPa^0.5] and ``b0`` as g0 [mol/m2/s]; "ball_berry_clm" is Ball-Berry
     # with CO2 and humidity at the leaf SURFACE, behind the leaf boundary
-    # layer, as CLM solves it ("ball_berry" takes both from the canopy air).
+    # layer, as CLM solves it ("ball_berry" takes both from the canopy air);
+    # "medlyn_clm" is Medlyn that way, as CLM5 (dry soil lowers the leaf
+    # capacity, not the slope).
     # Captured as a static Python string via functools.partial — never traced.
-    stomatal_model: str = "ball_berry"      # "ball_berry" | "medlyn" | "ball_berry_clm"
+    stomatal_model: str = "ball_berry"      # one of _VALID_STOMATAL_MODELS
     use_ta_for_photosynthesis: bool = False  # use Ta (True) or Tf (False) for photosynthesis
     # Energy-balance latent-heat cap that keeps the leaf-temperature Newton
     # solve from diverging (NaN leaf T -> NaN fluxes) under hot/dry/high-VPD
