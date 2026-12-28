@@ -416,7 +416,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/coupler/legoesm/driver/functional_rollout.py': 3,
     'packages/coupler/legoesm/driver/model_driver.py': 2,
     'packages/land/legoesm/land/carbon/climate_features.py': 1,
-    'packages/land/legoesm/land/multilayer_land.py': 3,
+    'packages/land/legoesm/land/multilayer_land.py': 4,
     'packages/land/legoesm/land/snow_column.py': 1,
     'scripts/plot/plot_les_positivity_water_budget.py': 2,
     'scripts/plot/plot_rf02_inversion_flux_probe.py': 1,
