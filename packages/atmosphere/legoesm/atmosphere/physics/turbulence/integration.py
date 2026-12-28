@@ -32,6 +32,7 @@ from legoesm.atmosphere.physics._shared import (
     ke_dissipation_heating,
     mpas_midpoint_work_heating,
 )
+from legoesm.atmosphere.physics.clouds.cloud_fraction import cam_chem_tropopause_level
 from legoesm.atmosphere.physics.convection.integration import (
     diagnose_omega_columns_hydrostatic,
     land_fraction_for_columns,
@@ -2493,6 +2494,11 @@ def _make_mpas_turbulence(
                 for _k, _v in zip(("shflx_ice", "lhflx_ice"), _ice_flux)}),
         )
         updates = _carry_update_with_cloud_fraction(carry_field, tke_out, turb_out)
+        if getattr(phys_state, "tropopause_level", None) is not None:
+            # CAM finds it in the state entering CLUBB (clubb_intr.F90:1611).
+            updates["tropopause_level"] = cam_chem_tropopause_level(
+                T_col, p_full_col, p_half_col, jnp.asarray(mesh.latCell).reshape(nCells)
+            ).astype(phys_state.tropopause_level.dtype)
         if icon_vdiff:
             updates.pop("pblh")  # diagnostic only, no lagged convection input
         return tendencies, updates

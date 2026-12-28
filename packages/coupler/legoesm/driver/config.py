@@ -3017,6 +3017,13 @@ class ExperimentConfig(NamedTuple):
     # gradient and meltwater) and from the soot and dust on the snow, which the surface
     # file brings (soot_deposition, dust_deposition); SnowColumnConfig.albedo.
     land_snow_albedo_scheme: str = "age"
+    # Cloud covers as CAM6 carries them (CloudConfig.cam6_carried_cover): radiation
+    # reads the ice cover of the last macrophysics sub-step, its stratosphere above
+    # the tropopause of the column, and the next step's deep convection evaporates
+    # its rain outside the total cloud cover.  False: the ice cover is computed again
+    # for radiation, its stratosphere above a fixed curve of latitude, and convection
+    # reads the liquid cover.  cloud_scheme='cam6_clubb' on the MPAS lane.
+    cloud_cam6_carried_cover: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6479,6 +6486,15 @@ class ExperimentConfig(NamedTuple):
                 f"{', '.join(_cam6_rh_set)} set but cloud_scheme="
                 f"{self.cloud_scheme!r}: the CAM6 aist ramp is read only by "
                 "cloud_scheme='cam6_clubb' (otherwise silently inert).")
+        if self.cloud_cam6_carried_cover and (
+                self.cloud_scheme != "cam6_clubb"
+                or not self.morrison_warm_rain_incloud
+                or self.dycore.discretization != "mpas"):
+            errors.append(
+                "cloud_cam6_carried_cover=True needs cloud_scheme='cam6_clubb', "
+                "morrison_warm_rain_incloud=True and the MPAS lane; got "
+                f"{self.cloud_scheme!r}, {self.morrison_warm_rain_incloud!r}, "
+                f"{self.dycore.discretization!r}.")
         if self.cloud_cam6_do_subgrid_growth and (
                 self.cloud_scheme != "cam6_clubb" or self.microphysics != "morrison"):
             errors.append(

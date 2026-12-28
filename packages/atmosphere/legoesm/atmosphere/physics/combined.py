@@ -557,6 +557,9 @@ def make_physics(
                              "state, before the adjustment)")
         if cam6_radiation_aerosol is not None:
             raise ValueError("FIVE is not built with CAM's prescribed radiation aerosol")
+        if getattr(config.radiation.cloud_config, "cam6_carried_cover", False):
+            raise ValueError("FIVE does not map the carried ice cover "
+                             "(CloudConfig.cam6_carried_cover) to its fine levels")
         # Refused before the host build (votes: GLM/Claude refuse, codex allow).
         if config.convection.zhang_mcfarlane.positivity_after_zm:
             raise ValueError("FIVE is not built with positivity_after_zm (the fine "
@@ -1279,7 +1282,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             detrained_snow_species=(
                 "q_s" if "q_s" in condensate_mass_species(
                     config.microphysics.scheme) else "q_i"),
-            height_form=config.height_form)
+            height_form=config.height_form,
+            cloud_config=config.radiation.cloud_config)
             if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
         _conv_entry = tagged_fns[-1]
