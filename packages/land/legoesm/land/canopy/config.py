@@ -124,6 +124,11 @@ PFT_LEAF_WIDTH: dict[str, float] = {
     "WET": 0.02,
 }
 
+# CLM5's leaf boundary layer, the same for all plant types (clm5_params.c171117: cv, dleaf):
+# transfer coefficient [m s-0.5] and leaf width [m].  Exchange 1.7 times weaker than with
+# ``CanopyConfig.cv`` = 0.0135 and 0.025 m.
+CLM5_LEAF_CV, CLM5_LEAF_WIDTH = 0.01, 0.04
+
 # --- Leaf optics per PFT for the two-stream shortwave (CLM5 Tech Note Table 2.3.1) ---
 # (rho_vis, tau_vis, rho_nir, tau_nir, chi_L): leaf reflectance / transmittance per
 # band and the Ross-Goudriaan leaf-angle index, exactly as DifferBESS
@@ -396,8 +401,8 @@ class CanopyConfig(NamedTuple):
     # transport and leaf respiration keep their ratios to it.  Read where the
     # gridded canopy parameters are built (not by the tower driver).  Appended.
     vcmax25_scale_per_pft: tuple[float, ...] | None = None
-    # Leaf capacity, stomatal slope and intercept of the plant types: "calibrated"
-    # = this model's own tables; "clm5" = CLM5's
+    # Leaf capacity, stomatal slope and intercept of the plant types, and the width of a
+    # leaf: "calibrated" = this model's own tables; "clm5" = CLM5's
     # (``boundary_data._internals.plant_lookup_arrays``), for stomatal_model
     # "medlyn_clm" only.  Read where the gridded parameters are built.  Appended.
     plant_constants: str = "calibrated"

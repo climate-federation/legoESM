@@ -94,6 +94,7 @@ _ZETA_NEUTRAL_FLOOR = 1.0e-6
 _CONV_BDY_HEIGHT = 1000.0  # convective boundary layer height [m]
 _SCREEN_HEIGHT_M = 2.0     # CMIP tas / CLM5 t_ref2m height above d + z0h [m]
 _Z0MG_BARE = 0.01          # bare-soil momentum roughness length [m]
+_Z0MG_SNOW = 0.0024        # that of snow [m], CLM5 (clm_varcon zsno)
 
 # --- CLM5 Monin-Obukhov similarity-theory (MOST) constants ---
 _MOST_GAMMA_UNSTABLE = 16.0   # Businger-Dyer (1 - 16 ζ) unstable-branch factor
@@ -164,6 +165,7 @@ def compute_aerodynamics(
     LAI: jax.Array,
     rz0m: jax.Array,
     rd: jax.Array,
+    z0mg: float | jax.Array = _Z0MG_BARE,
 ) -> tuple[jax.Array, jax.Array]:
     """Compute roughness length z0m and displacement height d from hc and LAI.
 
@@ -173,9 +175,10 @@ def compute_aerodynamics(
     Parameters
     ----------
     hc    : canopy height [m], shape (ncol,)
-    LAI   : leaf area index [m2/m2], shape (ncol,)
+    LAI   : leaf area index [m2/m2], shape (ncol,); CLM5 counts the stems in
     rz0m  : z0m / hc ratio (PFT-specific), shape (ncol,)
     rd    : displacement height / hc ratio (PFT-specific), shape (ncol,)
+    z0mg  : roughness length of the ground [m]
 
     Returns
     -------
@@ -187,11 +190,25 @@ def compute_aerodynamics(
     egvf = (1.0 - jnp.exp(-LAI_filt)) / (1.0 - jnp.exp(-LAI_CRIT))
 
     displa = hc * rd * egvf
+    # The floor keeps the log of a bare column finite; a constant, so that snow on the
+    # ground (z0mg) moves z0m without a kink.
     z0m = jnp.exp(
         egvf * jnp.log(jnp.maximum(hc * rz0m, _Z0MG_BARE))
-        + (1.0 - egvf) * jnp.log(_Z0MG_BARE)
+        + (1.0 - egvf) * jnp.log(z0mg)
     )
     return z0m, displa
+
+
+def snowy_ground_roughness(swe: jax.Array, width: float) -> jax.Array:
+    """Roughness length [m] of ground under ``swe`` [kg m-2] of snow: that of soil without
+    snow, that of snow above a few ``width`` [kg m-2].
+
+    KNOWN DIFFERENCE: CLM5 switches at the first flake (CanopyTemperatureMod:
+    ``frac_sno > 0``), which is ``width = 0``; with 1 kg m-2 the length is 4.1, 1.7 and
+    1.0 times CLM5's at 0.01, 1 and 10 kg m-2."""
+    snowy = (jnp.asarray(swe > 0.0, swe.dtype) if width == 0.0
+             else -jnp.expm1(-swe / width))
+    return _Z0MG_BARE * (_Z0MG_SNOW / _Z0MG_BARE) ** snowy
 
 
 # ---------------------------------------------------------------------------
@@ -529,7 +546,7 @@ def compute_below_canopy_resistance(
     uav: jax.Array,
     CI: jax.Array,
     LAI: jax.Array,
-    z0mg: float = _Z0MG_BARE,
+    z0mg: float | jax.Array = _Z0MG_BARE,
     bare_weight: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Below-canopy aerodynamic resistance: the transfer coefficients of bare ground
@@ -547,7 +564,7 @@ def compute_below_canopy_resistance(
     uav  : mean wind speed [m/s]
     CI   : clumping index [-]
     LAI  : leaf area index [m2/m2]
-    z0mg : bare-soil roughness length [m]
+    z0mg : roughness length of the ground [m]
     bare_weight : ``w`` [-] in place of the formula above
 
     Returns
