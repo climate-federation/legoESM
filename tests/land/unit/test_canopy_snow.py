@@ -296,45 +296,50 @@ def test_land_column_water_closes_with_canopy_snow():
     assert float(s_end[2]) == 0.0         # no plant area: nothing intercepted
 
 
-def _node_step_terms(s, s2, r, so, f, dt):
+def _node_step_terms(s, r, so, f, dt):
     """One step of ``_run(node=True)`` rebuilt from its outputs: heat sent down
-    [W/m2], start temperature of the snow layer, snow that slid off the leaves and
-    snow that reached the ground [kg/m2]."""
+    [W/m2], snow melted by the heat the layer held above freezing, start temperature
+    of the snow layer, snow that slid off the leaves and snow that reached the ground
+    [kg/m2]."""
     cfg = _cfg(node=True)
     vai = _params().LAI + _params().SAI_dom          # 17 m trees: never buried
     wind = jnp.hypot(f.u_lowest, f.v_lowest)
     _, ground = canopy_snow_step(s.W_canopy_snow, f.precip_snow, f.T_lowest, wind, vai,
                                  dt, canopy_snow_water_params(cfg.canopy_snow), cfg.canopy_snow)
     slid = (ground - f.precip_snow * jnp.exp(-0.5 * vai)) * dt
-    T0 = jnp.minimum(jnp.where(s.snow_depth > 0.0, s.T_snow, s.T_soil[:, 0]), constants.T_freeze)
+    held = constants.c_pi * s.snow_depth * jnp.maximum(s.T_snow - constants.T_freeze, 0.0)
+    melt = jnp.minimum(held / constants.L_f, s.snow_depth)
+    T0 = jnp.minimum(jnp.where(s.snow_depth > melt, s.T_snow, s.T_soil[:, 0]), constants.T_freeze)
     # what the scheme sent down plus every flux the step took back from the air
     down = so.G_soil + (so.lhflx + so.shflx) - (r.lhflx + r.shflx)
-    return down, T0, slid, ground * dt
+    return down, melt, T0, slid, ground * dt
 
 
 @pytest.mark.parametrize("ground", [60.0, 0.0])
 def test_snow_layer_energy_closes_with_snow_on_leaves_and_implicit_ground(ground):
     """RULE 0.  Soil and snow layer gain exactly what the surface sends down plus the
-    geothermal heat.  The one term beside it is the recorded cold content of mass that
-    crosses the land's border at the layer's temperature (the atmosphere's snowfall,
-    frost, sublimation).  Snow sliding off the leaves brings none, also where it makes
-    a new pack on bare ground."""
+    geothermal heat, less the heat that melted snow.  The one term beside it is the
+    recorded cold content of mass that crosses the land's border at the layer's
+    temperature (the atmosphere's snowfall, frost, sublimation).  Snow sliding off the
+    leaves brings none, also where it makes a new pack on bare ground."""
     f, dt, _, out = _run(6, node=True, ground=ground)
     cfg = _cfg(node=True)
     dz, tf, ci = make_soil_grid(cfg.soil_grid).dz, constants.T_freeze, constants.c_pi
-    moved = 0.0
+    moved = melted = 0.0
     for s, s2, r, so in out:
         assert int(np.asarray(so.n_held).sum()) == 0
-        down, T0, slid, _ = _node_step_terms(s, s2, r, so, f, dt)
-        assert (np.asarray(T0) < tf).all()                      # no stored-heat melt here
+        down, melt, T0, slid, _ = _node_step_terms(s, r, so, f, dt)
         C = compute_heat_capacity(s2.theta_soil, cfg.hydraulics, cfg.thermal)
         gain = (jnp.sum(C * dz * (s2.T_soil - s.T_soil), -1)
-                + ci * (s2.snow_depth * (s2.T_snow - tf) - s.snow_depth * (T0 - tf)))
-        border = ci * (s2.snow_depth - s.snow_depth - slid) * (T0 - tf)
-        np.testing.assert_allclose(np.asarray(gain - border),
-                                   np.asarray((down + cfg.thermal.Q_geothermal) * dt), atol=1e-3)
+                + ci * (s2.snow_depth * (s2.T_snow - tf) - s.snow_depth * (s.T_snow - tf)))
+        border = ci * (s2.snow_depth - (s.snow_depth - melt) - slid) * (T0 - tf)
+        np.testing.assert_allclose(
+            np.asarray(gain - border + constants.L_f * melt),
+            np.asarray((down + cfg.thermal.Q_geothermal) * dt), atol=1e-3)
         moved = max(moved, float(jnp.max(ci * slid * (tf - T0))))
+        melted = max(melted, float(melt.max()))
     assert moved > 1.0e4        # J/m2 in one step that a missing term would lose
+    assert (melted > 0.0) == (ground == 0.0)    # the thin new pack melts, the deep one not
 
 
 def test_implicit_ground_flux_over_the_snow_layer_is_the_consistent_one():
@@ -346,7 +351,7 @@ def test_implicit_ground_flux_over_the_snow_layer_is_the_consistent_one():
     cfg = _cfg(node=True)
     grid = make_soil_grid(cfg.soil_grid)
     for s, s2, r, so in out:
-        down, T0, _, fell = _node_step_terms(s, s2, r, so, f, dt)
+        down, _, T0, _, fell = _node_step_terms(s, r, so, f, dt)
         cover = snow_cover_fraction(s.snow_depth + fell, cfg.land_albedo)
         Ts, Tg = solve_snow_node_soil_thermal(
             T0, s.snow_depth, s.T_soil, s.theta_soil, grid, cfg.hydraulics, cfg.thermal,
@@ -361,7 +366,9 @@ def test_implicit_ground_flux_over_the_snow_layer_is_the_consistent_one():
 
 
 def test_snow_free_land_does_not_feel_the_snow_layer():
-    """No snow anywhere: the layer on or off gives the same soil to round-off."""
+    """No snow anywhere: the layer on or off gives nearly the same soil.  Not the same
+    bits: with the layer the implicit flux is found on the soil water at the start of
+    the step, without it at the end (0.025 K after four steps that warm by 4 K)."""
     lp, dt = _params(), 1800.0
     f = _forcing((285.0, 290.0, 280.0))._replace(precip_snow=jnp.zeros(_N))
     end = {}
@@ -374,8 +381,8 @@ def test_snow_free_land_does_not_feel_the_snow_layer():
         for _ in range(4):
             s = step(s)
         end[node] = np.asarray(s.T_soil)
-    assert np.abs(end[True][:, 0] - 283.0).max() > 0.1
-    np.testing.assert_allclose(end[True], end[False], atol=1e-7)
+    assert np.abs(end[True][:, 0] - 283.0).max() > 2.0
+    np.testing.assert_allclose(end[True], end[False], rtol=0, atol=0.03)
 
 
 def test_gradient_through_leaf_snow_the_snow_layer_and_the_implicit_ground():
