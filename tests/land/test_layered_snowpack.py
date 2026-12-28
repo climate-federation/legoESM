@@ -414,8 +414,8 @@ def test_sublimation_clamped_to_top_layer_and_water_closes():
 
 def test_moved_water_heat_conducts_and_closes():
     """Water drawn from below into a frozen top layer: the column's enthalpy rises by
-    the returned sensible heat and the top heat only (no water gained), and the freed
-    fusion heat has left the 3 mm layer instead of warming it."""
+    the top heat only (no water crossed its boundary), and the freed fusion heat has left
+    the 3 mm layer instead of warming it."""
     _, _, _, hc, tc = _column_inputs(True)
     grid = make_soil_grid(_PROD_GRID)
     T = jnp.full((1, 10), TF - 6.0)
@@ -424,8 +424,10 @@ def test_moved_water_heat_conducts_and_closes():
     th1 = th0.at[0, 0].add(0.02).at[0, 3].add(-up / grid.dz[3])
     E = lambda t, th: jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc), -1)   # noqa: E731
     for heat_top in (0.0, 5.0e3):
-        T1, sensible = add_moved_water_heat(T, th0, th1, jnp.full(1, heat_top), grid, hc, tc, 1800.0)
-        np.testing.assert_allclose(E(T1, th1) - E(T, th0), sensible + heat_top, atol=1e-3)
+        T1, sensible = add_moved_water_heat(T, th0, th1, jnp.zeros(1), jnp.zeros_like(T),
+                                            jnp.full(1, heat_top), grid, hc, tc, 1800.0)
+        np.testing.assert_allclose(sensible, 0.0, atol=1e-6)
+        np.testing.assert_allclose(E(T1, th1) - E(T, th0), heat_top, atol=1e-3)
         if heat_top == 0.0:
             in_place = invert_soil_layer_enthalpy(
                 soil_layer_enthalpy(T, th1, grid.dz, hc, tc) + 1800.0 * moisture_fusion_heat_source(
@@ -434,20 +436,44 @@ def test_moved_water_heat_conducts_and_closes():
             assert 0.0 < float(T1[0, 0] - T[0, 0]) < 0.3 * float(in_place[0, 0] - T[0, 0])
 
 
-def test_moved_water_reports_the_sensible_heat_it_carried():
-    """1 kg/m2 leaves a 290 K layer and enters the 300 K top one, each at its layer's
-    temperature: the column gains (C_water - C_air) x 1 mm x 10 K, no layer's
-    temperature changes; the way back loses the same."""
+@pytest.mark.parametrize("T_top, T_below", [(300.0, 290.0), (290.0, 300.0), (TF - 4.0, TF + 6.0)])
+def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below):
+    """1 kg/m2 moves from the fourth layer into the top one and back, across a step of
+    10 K: nothing crossed the boundary, so the column's enthalpy stays (it changed by
+    42 kJ/m2 while water took the temperature of its new layer), and the top layer goes
+    towards the temperature of the water that arrives."""
     _, _, _, hc, tc = _column_inputs(True)
     grid = make_soil_grid(_PROD_GRID)
-    T = jnp.full((1, 10), 290.0).at[0, 0].set(300.0)
-    wet = jnp.full_like(T, 0.2)
-    dry_below = wet.at[0, 0].add(1e-3 / grid.dz[0]).at[0, 3].add(-1e-3 / grid.dz[3])
-    want = (tc.C_water_vol - tc.C_air) * 1e-3 * 10.0
-    for old, new, sign in ((wet, dry_below, 1.0), (dry_below, wet, -1.0)):
-        T1, sensible = add_moved_water_heat(T, old, new, jnp.zeros(1), grid, hc, tc, 1800.0)
-        np.testing.assert_allclose(sensible, sign * want, rtol=1e-6)
-        np.testing.assert_allclose(T1, T, atol=1e-6)
+    T = jnp.full((1, 10), T_below).at[0, 0].set(T_top)
+    lo = jnp.full_like(T, 0.2)
+    hi = lo.at[0, 0].add(1e-3 / grid.dz[0]).at[0, 3].add(-1e-3 / grid.dz[3])
+    E = lambda t, th: float(jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc)))   # noqa: E731
+    for old, new in ((lo, hi), (hi, lo)):
+        T1, sensible = add_moved_water_heat(T, old, new, jnp.zeros(1), jnp.zeros_like(T),
+                                            jnp.zeros(1), grid, hc, tc, 1800.0)
+        assert float(sensible[0]) == pytest.approx(0.0, abs=1e-6)
+        assert E(T1, new) - E(T, old) == pytest.approx(0.0, abs=1e-3)
+        if new is hi and T_top > TF:
+            assert (float(T1[0, 0]) - T_top) * (T_below - T_top) > 0.0
+
+
+def test_water_crossing_the_boundary_brings_the_heat_of_its_layer():
+    """2 kg/m2 of rain in, 0.5 to the roots of the third layer, 0.5 out at the base, 1
+    stays in the top layer: enthalpy gained = L_f x 1 kg + c_w x (2 x_top - 0.5 x_third
+    - 0.5 x_base), reckoned here by hand."""
+    _, _, _, hc, tc = _column_inputs(True)
+    grid = make_soil_grid(_PROD_GRID)
+    T = jnp.linspace(303.0, 285.0, 10)[None, :]
+    old = jnp.full_like(T, 0.2)
+    new = old.at[0, 0].add(1e-3 / grid.dz[0])
+    draw = jnp.zeros_like(T).at[0, 2].set(0.5)
+    T1, sensible = add_moved_water_heat(T, old, new, jnp.full(1, 2.0), draw, jnp.zeros(1),
+                                        grid, hc, tc, 1800.0)
+    x, c_w = np.asarray(T[0]) - TF, tc.C_water_vol / constants.rho_water
+    want = c_w * (2.0 * x[0] - 0.5 * x[2] - 0.5 * x[-1])
+    np.testing.assert_allclose(float(sensible[0]), want, rtol=1e-10)
+    E = lambda t, th: float(jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc)))   # noqa: E731
+    assert E(T1, new) - E(T, old) == pytest.approx(constants.L_f * 1.0 + want, rel=1e-9)   # latent-ok: reference energy
 
 
 def test_canopy_flux_needs_its_conductance_and_returns_what_was_not_taken():

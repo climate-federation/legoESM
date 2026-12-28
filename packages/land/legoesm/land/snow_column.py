@@ -544,7 +544,9 @@ def snow_phase_and_percolate(state: SnowColumnState,
     """Enthalpy re-equilibration (melt + refreeze) of every layer at its solved
     ``T``, then percolation of liquid beyond the irreducible holding capacity
     (``config.liquid_holding``).  A layer that loses water shrinks with it; water that
-    arrives from above fills pores and leaves the thickness as it is (CTSM).
+    arrives from above fills pores and leaves the thickness as it is (CTSM).  Its pores
+    are those it had before it shrinks, in CTSM's order (SnowWater, then SnowCompaction):
+    what the smaller pores cannot hold leaves in the next step.
 
     Returns ``(state, drainage [kg/m^2], drainage_heat [J/m^2])`` — the liquid
     leaving the base and its enthalpy relative to ice at ``T_freeze``
