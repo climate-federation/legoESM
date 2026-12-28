@@ -1224,6 +1224,24 @@ def test_snow_layers_reach_the_land_tile(monkeypatch):
         assert (cfg.snow_scheme, cfg.snow_column) == ("layered", want)
 
 
+def test_snow_brightness_refuses_a_surface_file_without_soot_and_dust(monkeypatch):
+    """``land_snow_albedo_scheme="snicar"`` reads what falls on the snow from the surface file;
+    without it the snow would silently stay clean."""
+    import legoesm.land.boundary_data as bd
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    fake = bd.init_land_surface_data
+
+    def no_deposition(*args, **kwargs):
+        cfg, params, gsd = fake(*args, **kwargs)
+        return cfg, params, SimpleNamespace(**vars(gsd), soot_dust_monthly=None)
+    monkeypatch.setattr(bd, "init_land_surface_data", no_deposition)
+    cfg = _small_cfg()._replace(land_surface_scheme="two_leaf", land_snow_scheme="layered",
+                                land_snow_albedo_scheme="snicar")
+    with pytest.raises(ValueError, match="has no soot_deposition"):
+        build_multilayer_land_tile(cfg, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+
+
 def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_path):
     """``land_canopy_stress_b0`` / ``land_canopy_interception`` must survive
     the calibration bake, which rebuilds the surface scheme at its library
