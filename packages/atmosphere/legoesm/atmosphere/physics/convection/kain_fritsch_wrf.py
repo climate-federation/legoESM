@@ -278,7 +278,7 @@ def kain_fritsch_wrf_convection(
     # column energy [W/m2, + = created]; an idle column has no residual, its
     # weight 1 only keeps the divisor finite
     mass = dp / constants.g
-    residual = jnp.sum(mass * (constants.c_pd * dT + constants.L_v * dq_v), axis=-1)  # latent-ok: host energy reference constant
+    residual = jnp.sum(mass * (kc.cp * dT + kc.xlv0 * dq_v), axis=-1)
     if config.wrf_enthalpy_correction == "exact":
         dT = dT + column_energy_fixer_heating(
             residual, mass, jnp.where(fired[:, None], flip(o["umf"]), 1.0))
