@@ -1171,9 +1171,9 @@ def run(args) -> int:
             return whole
         return jax.tree.map(put, tree, start)
 
-    # Columns are the first axis of the soil, the last of the covers and the last but one of the plant types' fields.
+    # Columns are the first axis of the soil, the last of the covers, and the last but one of the fields by plant type or by soot and dust.
     first = ("sand_frac", "clay_frac", "organic", "bulk_density", "soil_color", "cell_area")
-    by_type = ("pft_frac", "lai_monthly", "sai_monthly", "htop_monthly", "hbot_monthly")
+    by_type = ("pft_frac", "lai_monthly", "sai_monthly", "htop_monthly", "hbot_monthly", "soot_dust_monthly")
     gsd_step = gsd._replace(
         **{k: pick(getattr(gsd, k)) for k in first},
         **{k: pick(getattr(gsd, k), np.ndim(getattr(gsd, k)) - 1) for k in ("f_land", "f_lake", "f_glacier")},
