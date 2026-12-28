@@ -165,33 +165,37 @@ def _check_gradient(o, cost_of, x0, s, extra=None):
     """AD against central differences (best of three steps): |AD/FD - 1| <= 1e-6 along every direction.
 
     The directions, in units of the error stds ``s``, are the steepest descent s^2 g / |s g| (what the
-    minimiser follows, the usual 4D-Var gradient test), ``extra``, and two random ones.  The limiter of
-    the default tracer advection has kinks: along x0 + t d with random d (lat-lon, one day) dJ/dt jumps
-    by 7e-6 of its rms |s g| every 2e-6 in t, so no difference quotient resolves 1e-6 of a small g.d.
-    With centred advection the jumps are gone, so the lat-lon grids take the random directions there;
-    MPAS has no centred scheme and keeps its default.  ``cost_of(o)`` builds J for a fixture.
+    minimiser follows, the usual 4D-Var gradient test), ``extra``, and two random ones.  Random direction 1
+    is nearly orthogonal to g on the lat-lon grids, and the limiter of the default tracer advection has
+    kinks: along x0 + t d (one day) dJ/dt jumps by 7e-6 of its rms |s g| every 2e-6 in t, so no difference
+    quotient resolves 1e-6 of that small g.d.  With centred advection the jumps are gone, so the lat-lon
+    grids take both random directions there as well and leave out only direction 1 with the limiter.
+    MPAS has no centred scheme and needs none.  ``cost_of(o)`` builds J for a fixture.
     """
-    J = cost_of(o)
-    smooth = J
-    if o["grid"] != "mpas":
-        model = copy.copy(o["model"])
-        model.config = model.config._replace(tracer_advection="centered")
-        smooth = cost_of(dict(o, model=model))
-    missed = {}
+    missed, coarse, fine = {}, (1e-2, 1e-3, 1e-4), (1e-4, 1e-5, 1e-6)
 
-    def check(cost, eps, dirs):
+    def random(*seeds):
+        return {f"random {i}": (s * jax.random.normal(jax.random.PRNGKey(i), x0.shape, jnp.float64), fine)
+                for i in seeds}
+
+    def check(label, cost, dirs):
         J_jit, (val, g) = jax.jit(cost), jax.jit(jax.value_and_grad(cost))(x0)
         assert bool(jnp.isfinite(val)) and float(val) > 0.0 and bool(jnp.all(jnp.isfinite(g)))
-        for name, d in dirs(g, float(jnp.linalg.norm(s * g))).items():
+        for name, (d, steps) in {"descent": (s * s * g / jnp.linalg.norm(s * g), coarse), **dirs}.items():
             ad = float(jnp.dot(g, d))
-            rel = min(abs((float(J_jit(x0 + e * d)) - float(J_jit(x0 - e * d))) / (2 * e * ad) - 1.0) for e in eps)
-            print(f"{o['grid']} {name}: AD={ad:.8e} |FD/AD - 1|={rel:.2e}")
+            rel = min(abs((float(J_jit(x0 + e * d)) - float(J_jit(x0 - e * d))) / (2 * e * ad) - 1.0) for e in steps)
+            print(f"{o['grid']}{label} {name}: AD={ad:.8e} |FD/AD - 1|={rel:.2e}")
             if not rel <= _FD_TOL:
-                missed[name] = rel
+                missed[name + label] = rel
 
-    check(J, (1e-2, 1e-3, 1e-4), lambda g, rms: {"descent": s * s * g / rms, **(extra or {})})
-    check(smooth, (1e-4, 1e-5, 1e-6), lambda g, rms: {
-        f"random {i}": s * jax.random.normal(jax.random.PRNGKey(i), x0.shape, jnp.float64) for i in (1, 2)})
+    extra = {name: (d, coarse) for name, d in (extra or {}).items()}
+    if o["grid"] == "mpas":
+        check("", cost_of(o), {**extra, **random(1, 2)})
+    else:
+        check("", cost_of(o), {**extra, **random(2)})
+        model = copy.copy(o["model"])
+        model.config = model.config._replace(tracer_advection="centered")
+        check(", centred advection", cost_of(dict(o, model=model)), random(1, 2))
     assert not missed, missed
 
 
