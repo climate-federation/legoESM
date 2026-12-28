@@ -387,6 +387,11 @@ def hard_saturation_blend(condensation, T, q_v, p_full, dt, q_sat,
        where a cap binds, where the per-step condensation is constant (correctly
        zero sensitivity).
 
+    ``hard_step=True`` replaces the ramp
+    ``sigmoid(_HARD_SAT_MASK_SHARPNESS * (RH - hard_threshold))`` by the step
+    ``RH > hard_threshold`` (the exact on-curve adjustment; used by
+    :func:`saturation_adjustment_increment`).
+
     Returns the final condensation rate [kg/kg/s].
     """
     if jax.config.jax_enable_x64:
@@ -400,12 +405,75 @@ def hard_saturation_blend(condensation, T, q_v, p_full, dt, q_sat,
         cond_hard = _hard_saturation_condensation(T, q_v, p_full, dt, q_sat,
                                                   sat_fn=sat_fn, l_over_cp=l_over_cp)
     rel_humidity = q_v / jnp.maximum(q_sat, _HARD_SAT_QSAT_FLOOR)
-    activation = jax.nn.sigmoid(
-        _HARD_SAT_MASK_SHARPNESS * (rel_humidity - hard_threshold))
+    if hard_step:
+        activation = (rel_humidity > hard_threshold).astype(cond_hard.dtype)
+    else:
+        activation = jax.nn.sigmoid(
+            _HARD_SAT_MASK_SHARPNESS * (rel_humidity - hard_threshold))
     blended = condensation + activation * (cond_hard - condensation)
     condensation = jnp.minimum(blended, cond_hard)     # no overshoot past curve
     return _hard_saturation_rate_limit(condensation, q_v, dt, hard_max_heating_K,
                                        l_over_cp=l_over_cp)
+
+
+# Default width of the segment-tail adjustment's C1 smoothing (RULE 5), as a
+# fraction of q_sat: 1/300 (re-vote r18, Claude + codex over GLM's 1/100,
+# 2026-11-06: the 720-step lat-lon adjoint is the same for widths 0..1/10, so
+# the smallest swept width, least under-condensation).  0.0 = exact.
+SEGMENT_SAT_ADJUST_RH_WIDTH = 1.0 / 300.0
+
+
+def saturation_adjustment_increment(T, q_v, p_full, dt, *, rh_width, l_over_cp,
+                                    max_heating_K=_DEFAULT_HARD_SAT_MAX_HEATING_K):
+    """Vapour condensed [kg/kg] (>= 0) by the post-step saturation adjustment
+    that the grid-point segment tails run when no microphysics scheme is
+    selected (``microphysics == "none"``).
+
+    ``T`` [K], ``q_v`` SPECIFIC humidity [kg/kg] (the model state's), ``p_full``
+    [Pa].  ``l_over_cp`` [K per kg/kg] is the caller's ``L_v / c_pd``, the
+    SAME value its ``T += L_v/c_pd * dq`` applies (so ``c_pd T + L_v q_v`` is
+    conserved with one latent heat at both ends).  The converged on-curve
+    solve of :func:`hard_saturation_blend` (implicit-function gradient),
+    compared like with like against
+    ``saturation_specific_humidity``, the reviewed 5 K per-step heating cap,
+    and the switch at saturation smoothed to C1 (3-way vote 2026-11-06)::
+
+        dq = d * (1 - exp(-d / s)),   s = rh_width * q_sat(T)
+
+    with ``d`` the capped exact drain (0 at RH <= 1).  ``dq`` is exactly 0 in
+    sub-saturated air, has zero slope at saturation and tends to ``d`` for
+    ``d >> s``; ``rh_width = 0`` gives ``d`` (the exact adjustment).
+
+    Replaces ``dq = max(q_v - r_sat(T), 0)``, which condensed the whole excess
+    at the pre-adjustment temperature (no ``1/(1 + gamma)``): it overshot to
+    sub-saturation and its tangent map grew by ~gamma (up to ~5) per step in
+    cells adjusted on consecutive steps -- a 1e77 gradient after 720 lat-lon
+    steps (2026-11-06).
+
+    KNOWN DIFFERENCE from the exact adjustment (``rh_width = 0``): a cell
+    slightly above saturation (``d`` not >> ``s``) drains only part of its
+    excess per step and stays slightly super-saturated; the per-case gaps are
+    stored in tests/unit/test_segment_saturation_adjustment.py.
+    """
+    rh_width = float(rh_width)      # static: selects the hard/smooth branch
+    if not (math.isfinite(rh_width) and rh_width >= 0.0):
+        raise ValueError(
+            f"saturation adjustment rh_width must be finite and >= 0 "
+            f"(0.0 = hard step), got {rh_width!r}")
+    q_sat = saturation_specific_humidity(T, p_full)
+    d = dt * hard_saturation_blend(
+        jnp.zeros_like(q_v), T, q_v, p_full, dt, q_sat, 1.0, max_heating_K,
+        sat_fn=saturation_specific_humidity, hard_step=True,
+        l_over_cp=l_over_cp)
+    if rh_width == 0.0:
+        return d
+    # Where a tiny width leaves s**2 unrepresentable (vote r13: no NaN, else
+    # unchanged) the result is the w -> 0 limit d; the double where keeps the
+    # s-gradient (~d/s**2) out of that branch.
+    s = rh_width * jnp.maximum(q_sat, _HARD_SAT_QSAT_FLOOR)
+    ok = s > jnp.sqrt(jnp.finfo(s.dtype).tiny)
+    s_safe = jnp.where(ok, s, 1.0)
+    return jnp.where(ok, -d * jnp.expm1(-d / s_safe), d)
 
 
 def hard_saturation_drain(T, q_v, p_full, dt,

@@ -27,6 +27,8 @@ from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverCon
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
 from legoesm.land import snow_column as _snow_column
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    SEGMENT_SAT_ADJUST_RH_WIDTH)
 from legoesm.ice import shortwave as _ice_sw
 
 # Snow emissivity: ONE default and ONE legal range, both owned by the snow
@@ -1635,6 +1637,11 @@ class ExperimentConfig(NamedTuple):
     # floor ADDS the clipped water (announced at dycore build); with the
     # default borrow it is ignored there.
     energy_consistent_moisture_clip: bool = False
+    # Segment-tail saturation adjustment (runs only with microphysics='none'):
+    # width [fraction of q_sat] of the C1 smoothing at saturation.
+    # Default 1/300 (3-way re-vote 2026-11-06); 0.0 = the exact adjustment.  See
+    # microphysics._warm_rain.saturation_adjustment_increment (KNOWN DIFFERENCE).
+    sat_adjust_rh_width: float = SEGMENT_SAT_ADJUST_RH_WIDTH
     # Resolved-wind moisture advection (issue #771): attach q_v/q_c/q_r/q_i/
     # q_s/q_g (+ the per-mass ice number N_i) to the dycore state each step so
     # the primitive-equation step advects them.  Without it, cube moisture is
@@ -7324,6 +7331,8 @@ class ExperimentConfig(NamedTuple):
             fix_moisture=getattr(amip_cfg, 'fix_moisture', False),
             energy_consistent_moisture_clip=getattr(
                 amip_cfg, 'energy_consistent_moisture_clip', False),
+            sat_adjust_rh_width=getattr(
+                amip_cfg, "sat_adjust_rh_width", SEGMENT_SAT_ADJUST_RH_WIDTH),
             moisture_advection=getattr(amip_cfg, 'moisture_advection', False),
             topography=amip_cfg.topography,
             topo_smoothing=amip_cfg.topo_smoothing,
@@ -7575,6 +7584,7 @@ class ExperimentConfig(NamedTuple):
             gravity_wave_drag=self.gravity_wave_drag,
             fix_moisture=self.fix_moisture,
             energy_consistent_moisture_clip=self.energy_consistent_moisture_clip,
+            sat_adjust_rh_width=self.sat_adjust_rh_width,
             topography=self.topography,
             topo_smoothing=self.topo_smoothing,
             T_init=self.T_init,
