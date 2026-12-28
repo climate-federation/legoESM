@@ -48,6 +48,7 @@ from legoesm.land.snow_column import (
     new_snow_bulk_density,
     pack_thickness,
     seed_snow_state,
+    snow_add_base_ice,
     snow_add_mass,
     snow_albedo_by_band,
     snow_grains,
@@ -881,12 +882,14 @@ def _step_multilayer_land_impl(
             "expected 'pond' or 'clm5'.")
     _water_store = config.surface_water_scheme == "clm5"
     if _water_store and (
-            not config.thermal.enable_freeze_thaw or state.surface_water is None
+            not config.thermal.enable_freeze_thaw or config.snow_scheme != "layered"
+            or state.surface_water is None
             or any(getattr(land_params, k, None) is None
                    for k in ("saturated_area", "topographic_slope_deg"))):
         raise ValueError(
-            "surface_water_scheme='clm5' needs soil freeze/thaw, a state that carries "
-            "surface_water and land_params with saturated_area and topographic_slope_deg")
+            "surface_water_scheme='clm5' needs soil freeze/thaw, the layered snowpack (which "
+            "takes the water that freezes), a state that carries surface_water and "
+            "land_params with saturated_area and topographic_slope_deg")
     _canopy_snow_on = config.canopy_snow is not None
     if _canopy_snow_on and (
             not config.canopy_snow_masking or state.W_canopy_snow is None):
@@ -1957,7 +1960,12 @@ def _step_multilayer_land_impl(
         # apparent heat capacity of its start, a 3 mm layer near 0 C takes up far
         # more heat than its ice can use and overshoots by 20-40 K.
         _G0 = G_surface + _sublim_cost
-        T_pack_solved, T_soil_new, _robin_flux = solve_snow_soil_thermal(
+        _standing = None if not _water_store else (
+            state.surface_water,
+            beside_snow(covered_fraction(state.surface_water, land_params.topographic_slope_deg),
+                        f_pack, config.surface_water_smoothing),
+            config.surface_water_smoothing)
+        T_pack_solved, T_soil_new, _robin_flux, *_unfrozen = solve_snow_soil_thermal(
             pack.T, C_s, coeff_s, rb_s, f_pack, T_soil, theta, grid,
             config.hydraulics, config.thermal, _G0, dt,
             surface_conductance=surface_out.surface_conductance,
@@ -1965,7 +1973,7 @@ def _step_multilayer_land_impl(
             skin_ref=surface_out.surface_conductance_T_ref,
             n_substeps=(FINAL_THERMAL_SUBSTEPS
                         if config.thermal.enable_freeze_thaw else 1),
-            return_robin_flux=True)
+            return_robin_flux=True, pond=_standing)
         snow_T_top_excess = jnp.maximum(
             T_pack_solved[:, 0] - constants.T_freeze, 0.0)
         # Ground heat flux the column actually received [W/m^2].  The semi-implicit
@@ -1975,8 +1983,14 @@ def _step_multilayer_land_impl(
         # UP); SH positive up.
         snow_ground_heat_applied = _G0 - _robin_flux
         shflx = shflx + _robin_flux
-        pack, snow_drainage, snow_drainage_heat = snow_phase_and_percolate(
-            pack._replace(T=T_pack_solved), scc)
+        pack = pack._replace(T=T_pack_solved)
+        if _water_store:
+            # What froze joins the pack; its heat of fusion went into the soil row above.
+            _standing_water = _unfrozen[0]
+            _pond_ice = (state.surface_water - _standing_water) * rho_w              # kg/m2
+            pack = snow_add_base_ice(pack, _pond_ice)
+            snow_advected_heat = snow_advected_heat + _pond_ice * constants.L_f  # latent-ok: reference energy definition
+        pack, snow_drainage, snow_drainage_heat = snow_phase_and_percolate(pack, scc)
         snow_drain_sensible = None   # handed to the soil only with freeze/thaw (below)
         # Meltwater leaves the pack base into the soil top (no sensible heat,
         # the same convention as rain infiltration).
@@ -2012,7 +2026,7 @@ def _step_multilayer_land_impl(
         # The store decides what enters the soil; what the soil then refuses returns to it.
         _reaches = (infil_rain + melt_rate) / rho_w
         _store, flux_top, _overland = surface_water_step(
-            state.surface_water, jnp.maximum(_reaches, 0.0),
+            _standing_water, jnp.maximum(_reaches, 0.0),
             evap_bare / rho_w - jnp.minimum(_reaches, 0.0),
             infiltration_capacity(config.hydraulics.K_sat, _log_imped, grid.z_interface,
                                   land_params.saturated_area, config.surface_water_smoothing),
