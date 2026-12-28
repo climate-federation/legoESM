@@ -37,7 +37,7 @@ _SOILS = {"dry": ((0.05, 0.07, 0.09), 1.0, 300.0), "moist": ((0.20, 0.22, 0.25),
           # inside the smoothing band of the ice-free pore floor (0.01)
           "ice floor": ((0.44 * 0.917 / 0.995,) * 3, 0.005, 250.0)}
 # default smoothing against CLM5's hard min / max, relative (measured 2026-12-28)
-_GAPS = {}
+_GAPS = {"ice floor": 0.00014663184771257498}          # exact outside the switches' bands
 
 
 def _columns(name):
@@ -55,7 +55,7 @@ def _by_hand(name):
     watsat, b, liquid, ice = 0.45, 6.0, w @ liq, w @ (theta - liq) * 1000.0 / 917.0
     eff = max(0.01, watsat - min(watsat, ice))
     aird = watsat * (300.0 / 1.0e7) ** (1.0 / b)
-    d0 = 2.12e-5 * (T[0] / 273.15) ** 1.75
+    d0 = 2.12e-5 * (T[0] / constants.T_freeze) ** 1.75
     eps = watsat - aird
     dg = eps * d0 * (eps / watsat) ** (3.0 / max(3.0, b))
     dsl = 15.0 * max(0.001, 0.8 * eff - liquid) / max(0.001, 0.8 * watsat - aird)
@@ -70,7 +70,7 @@ def test_dry_layer_of_the_top_two_centimetres(name):
     hard = float(dry_layer_evap_resistance(*args, 0.0)[0])
     np.testing.assert_allclose(hard, ref, rtol=1e-12)
     gap = float(dry_layer_evap_resistance(*args)[0]) / ref - 1.0
-    np.testing.assert_allclose(gap, _GAPS[name], rtol=1e-6, atol=1e-12)
+    np.testing.assert_allclose(gap, _GAPS.get(name, 0.0), rtol=1e-6, atol=1e-12)
 
 
 def test_dry_layer_gradients():
