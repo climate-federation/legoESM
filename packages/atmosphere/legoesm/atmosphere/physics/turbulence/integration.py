@@ -1719,6 +1719,7 @@ def _make_mpas_turbulence(
         icon_tiles = []
         icon_glacier_exchange = None
         _ow_flux = None
+        _hb_wh = 0.0
         _ice_flux = None
         # Host-side check on the factory's concrete mask (a jnp reduction
         # here would be staged under jit); a traced mask is the driver's to
@@ -1947,6 +1948,8 @@ def _make_mpas_turbulence(
                 _hb_sh, _hb_lh, _hb_ev = (_hb_cells("shflx_hb"),
                                           _hb_cells("lhflx_hb"),
                                           _hb_cells("evap_hb"))
+                if forcing.get("water_heat_hb") is not None:
+                    _hb_wh = _hb_cells("water_heat_hb")
             else:
                 _w_bulk = 1.0 - _fl
                 _hb_sh = _hb_lh = _hb_ev = 0.0
@@ -2039,7 +2042,10 @@ def _make_mpas_turbulence(
                     "with forcing['shflx_land_bulk_weight'].")
             _surface_flux = (
                 _tx, _ty,
-                _w_bulk * _sh + _fl * _sh_land + _hb_sh,
+                # + the sensible heat of rain and evaporated water, which the
+                # atmosphere's energy has no store for: into the heat lower
+                # boundary, taken out of the reported flux again below.
+                _w_bulk * _sh + _fl * _sh_land + _hb_sh + _hb_wh,
                 _w_bulk * _lh + _fl * _lh_land + _hb_lh,
                 _us,
             )
@@ -2434,6 +2440,8 @@ def _make_mpas_turbulence(
         # surface fluxes (or turbulence "none") simply leaves the fields
         # unset, byte-identical to the pre-export tendency.
         _shf = getattr(turb_out, "shflx", None)
+        if _shf is not None:
+            _shf = _shf - _hb_wh
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
         # Surface stress on the surface [Pa, +east/north]: minus the column

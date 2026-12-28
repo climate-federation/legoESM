@@ -426,8 +426,8 @@ class TestCoupledDriverWiring:
         CoupledESMDriver._override_sfc_fluxes(drv)
         assert atm.get_sfc_flux_override is not None
 
-        # Nothing coupled yet -> five None -> atmosphere uses its own bulk flux.
-        assert atm.get_sfc_flux_override(0.0) == (None,) * 5
+        # Nothing coupled yet -> six None -> atmosphere uses its own bulk flux.
+        assert atm.get_sfc_flux_override(0.0) == (None,) * 6
         # Once the segment hook stored the segment-mean handback (F38), the
         # SH/LH/water flux and the surface STRESS flow through untouched.
         sh = jnp.full((6, 4, 4), 22.0)
@@ -435,9 +435,10 @@ class TestCoupledDriverWiring:
         ev = jnp.full((6, 4, 4), 3.1e-5)
         tx = jnp.full((6, 4, 4), -0.12)
         ty = jnp.full((6, 4, 4), 0.04)
-        drv._sfc_flux_handback = (sh, lh, ev, tx, ty)
+        wh = jnp.full((6, 4, 4), 1.5)
+        drv._sfc_flux_handback = (sh, lh, ev, tx, ty, wh)
         got = atm.get_sfc_flux_override(0.0)
-        for g, want in zip(got, (sh, lh, ev, tx, ty)):
+        for g, want in zip(got, (sh, lh, ev, tx, ty, wh), strict=True):
             assert jnp.array_equal(g, want)
 
     def test_hook_closes_water_and_energy_together(self):
@@ -459,9 +460,9 @@ class TestCoupledDriverWiring:
         drv = SimpleNamespace(
             coupled_cfg=CoupledConfig(couple_surface_fluxes=True),
             _atm=atm, _sfc_flux_handback=(
-                resp.shflx, resp.lhflx, resp.surface_mass_flux, None, None))
+                resp.shflx, resp.lhflx, resp.surface_mass_flux, None, None, None))
         CoupledESMDriver._override_sfc_fluxes(drv)
-        sh, lh, ev, _, _ = atm.get_sfc_flux_override(0.0)
+        sh, lh, ev, *_ = atm.get_sfc_flux_override(0.0)
         np.testing.assert_allclose(ev, evap, rtol=1e-12)
         heat_in = sh + latent_enthalpy_correction(lh, ev) + constants.L_v * ev
         np.testing.assert_allclose(heat_in, resp.shflx + resp.lhflx, rtol=1e-12)

@@ -232,6 +232,10 @@ morrison_sed_cfl_substeps: true  # MG2 micro_mg2_0.F90 sedimentation loop:
                                  # Rain and snow sediment the POST-source state
                                  # as MG2 (:2204, via warm_rain_incloud); ice/
                                  # graupel still sediment PRE-source pools.
+morrison_sed_cfl_substeps_width: 0.1  # RULE 5 width [sub-steps] of the jump
+                                 # of nstep: one more sub-step fades in over
+                                 # the last 0.1 below the Courant number where
+                                 # MG2's whole number jumps.  0 = MG2.
 morrison_sed_cfl_substeps_strict: false # the abort path is an equinox error_if,
                                         # i.e. a host callback, and the GPU lane
                                         # runs JAX_PLATFORMS=cuda with no CPU

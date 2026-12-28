@@ -48,16 +48,15 @@ on (``mp_physics=28``, no black carbon), selected by the config's type
   two pressures, so the column receives ``rate * (p_bottom - p_top) / g``
   [1/(m^2 s)].  Both are per kg of moist air, the tracers' own unit.
 
-KNOWN DIFFERENCES of the aerosol-aware scheme.  Its default is the smooth form
-(``ThompsonAerosolConfig.smoothing``); ``smoothing="wrf"`` is WRF bit for bit,
-and the gap is recorded per column with :mod:`.thompson_wrf_smooth`.  With
+KNOWN DIFFERENCES.  The default of both schemes is the smooth form with a closed
+water budget (``smoothing`` of their configs); ``smoothing="wrf"`` is WRF bit
+for bit, and the gap is recorded per column with :mod:`.thompson_wrf_smooth`.
+Of the aerosol-aware scheme: with
 ``nwfa_surface_source=None`` WRF computes its nwfa emission once, from the start
 state's layer heights; here every step uses the present ones, so a restart needs
 no extra field: the emission follows the relative change of the lowest layer's
 thickness, that is of its temperature.
 
-Without aerosols the scheme keeps WRF's hard switches (user-approved exception,
-2026-11-03).
 One departure from WRF, on by default (user 2026-11-09): cloud water settling
 out of the lowest level is surface rain (``ThompsonConfig.
 cloud_sedimentation_to_precip``); WRF removes it and books it nowhere, 2.86x
@@ -71,11 +70,11 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.config import (
-    SED_CFL_SUBSTEPS_MAX_LIMIT,
     ThompsonAerosolConfig,
     ThompsonConfig,
     thompson_smoothing,
     validate_thompson_aerosol_config,
+    validate_thompson_config,
 )
 from legoesm.atmosphere.physics.microphysics.output import (
     HydrometeorState,
@@ -204,8 +203,7 @@ def _aerosol_inputs(h, config, dzb, dry, rho_n, z_sfc):
         nwfa2d = config.nwfa_surface_source / dry_sfc
     return dict(nc=_flip(h.N_c) / rho_n, nwfa=_flip(h.nwfa / dry), nifa=_flip(h.nifa / dry),
                 nwfa2d=nwfa2d, nifa2d=config.nifa_surface_source / dry_sfc,
-                aer_init_opt=int(config.aer_init_opt),
-                smoothing=thompson_smoothing(config.smoothing))
+                aer_init_opt=int(config.aer_init_opt))
 
 
 def nifa_layer_tendency(config: ThompsonAerosolConfig, p_half):
@@ -243,11 +241,7 @@ def thompson_microphysics(
     del dz
     aerosol = isinstance(config, ThompsonAerosolConfig)
     name = THOMPSON_AEROSOL_SCHEME if aerosol else "thompson"
-    n_sed = int(config.sed_substeps_max)
-    if not 1 <= n_sed <= SED_CFL_SUBSTEPS_MAX_LIMIT:
-        raise ValueError(
-            f"{type(config).__name__}.sed_substeps_max={n_sed} must lie in "
-            f"[1, {SED_CFL_SUBSTEPS_MAX_LIMIT}]")
+    (validate_thompson_aerosol_config if aerosol else validate_thompson_config)(config)
     if w is None:
         raise ValueError(
             f"microphysics={name!r} (WRF port) needs the resolved vertical "
@@ -265,7 +259,6 @@ def thompson_microphysics(
         raise ValueError(
             f"microphysics={name!r} needs the carried N_r and N_i")
     if aerosol:
-        validate_thompson_aerosol_config(config)
         if any(x is None for x in (h.N_c, h.nwfa, h.nifa, rho, z_sfc)):
             raise ValueError(
                 f"microphysics={name!r} needs the carried N_c, nwfa and nifa, the density "
@@ -293,8 +286,8 @@ def thompson_microphysics(
         Tb, pb, dzb, _flip(w), *r,
         _flip(h.N_i / dry),
         _flip(h.N_r) / rho_n, dt,
-        n_sed_max=n_sed,
-        cloud_sed_to_rain=bool(config.cloud_sedimentation_to_precip), **aer)
+        n_sed_max=config.sed_substeps_max, smoothing=thompson_smoothing(config.smoothing),
+        cloud_sed_to_rain=config.cloud_sedimentation_to_precip, **aer)
     r_new = (o.qv, o.qc, o.qi, o.qr, o.qs, o.qg)
     q_new = [_flip(x) * dry for x in r_new]   # input dry factor (V1b)
     rate = [(qn - qo) / dt for qn, qo in zip(q_new, qs)]

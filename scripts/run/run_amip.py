@@ -2367,6 +2367,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "nwfa_surface_source, nifa_surface_source, nifa_layer_source [1/(kg s)] between "
                              "nifa_layer_p_top_pa and nifa_layer_p_bottom_pa [Pa], smoothing (smooth, wrf or "
                              "a block of widths) (ThompsonAerosolConfig)")
+    parser.add_argument("--thompson", type=json.loads, default=None, metavar="JSON",
+                        help="Options of --microphysics thompson as a JSON object, or a nested block in "
+                             "--config: smoothing (smooth: water budget closed, or wrf: WRF bit for bit), "
+                             "cloud_sedimentation_to_precip, sed_substeps_max (ThompsonConfig)")
     parser.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
                         help="Warm-rain implementation for --microphysics kessler")
     parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
@@ -3394,6 +3398,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "10 ms, 16 -> 24 ms, 96 -> 59 ms, 256 -> 131 ms). "
                              "Required counts: 8 on production sigma-36 at "
                              "112.5 s, 90 on CAM L32 at 600 s.")
+    parser.add_argument("--morrison-sed-cfl-substeps-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_sed_cfl_substeps_width"],
+                        help="RULE 5 width [sub-steps] of the jump of the "
+                             "whole-number fall sub-step counts; 0 = MG2's "
+                             "whole numbers.")
     parser.add_argument("--morrison-sed-cfl-substeps-strict", action="store_true",
                         default=False, dest="morrison_sed_cfl_substeps_strict",
                         help="With --morrison-sed-cfl-substeps: abort the run "
@@ -4182,6 +4192,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
         thompson_aerosol=(None if args.thompson_aerosol is None
                           else scheme_block_from_dict("thompson_aerosol", args.thompson_aerosol)),
+        thompson=(None if args.thompson is None
+                  else scheme_block_from_dict("thompson", args.thompson)),
         nc_from_aerosol=args.aerosol_ccn,
         subgrid_autoconversion=args.subgrid_autoconversion,
         hard_saturation_adjustment=args.hard_saturation_adjustment,
@@ -4385,6 +4397,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_cirrus_rel_width=args.morrison_cirrus_rel_width,
         morrison_sed_cfl_substeps=args.morrison_sed_cfl_substeps,
         morrison_sed_cfl_substeps_max=args.morrison_sed_cfl_substeps_max,
+        morrison_sed_cfl_substeps_width=args.morrison_sed_cfl_substeps_width,
         morrison_sed_cfl_substeps_strict=args.morrison_sed_cfl_substeps_strict,
         morrison_do_graupel=args.morrison_do_graupel,
         morrison_warm_rain_incloud=args.morrison_warm_rain_incloud,

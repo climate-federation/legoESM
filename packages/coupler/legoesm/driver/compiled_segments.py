@@ -950,6 +950,10 @@ class SegmentForcing(NamedTuple):
     # PHYSICAL latent heat (each tile's own L(T, phase)) for the heat
     # consumers.  None (ERA5-prescribed heat only) -> lhflx / L_v(T_sfc).
     sfc_evap_override: jax.Array | None = None
+    # The part of sfc_shflx_override [W/m2, positive up] that is the sensible
+    # heat of the ocean's rain and evaporated water, not turbulence: the heat
+    # boundary books it, the reported sensible flux leaves it out.  None: none.
+    sfc_water_heat_override: jax.Array | None = None
     # Prescribed ERA5 / coupler surface MOMENTUM fluxes — the surface stress
     # [Pa, stress ON THE ATMOSPHERE, opposite in sign to the wind — the
     # convention of surface_layer.compute_surface_fluxes] for this segment.
@@ -1057,6 +1061,7 @@ def pack_forcing(
     sfc_shflx_override=None,
     sfc_lhflx_override=None,
     sfc_evap_override=None,
+    sfc_water_heat_override=None,
     sfc_taux_override=None,
     sfc_tauy_override=None,
     sfc_lw_up=None,
@@ -1094,6 +1099,10 @@ def pack_forcing(
         (default) leaves the atmosphere computing its own bulk surface fluxes —
         byte-identical for AMIP / standalone runs.  When present the atmosphere
         surface tendency consumes these instead, closing the air-sea budget.
+    sfc_water_heat_override : jax.Array or None
+        Sensible heat of the ocean's rain and evaporated water [W/m2, positive
+        UP], ADDED here to ``sfc_shflx_override`` so that every consumer of
+        that flux books it; carried along so the reported flux can leave it out.
     sfc_taux_override, sfc_tauy_override : jax.Array or None
         Prescribed surface momentum flux [Pa, stress ON THE ATMOSPHERE,
         opposite in sign to the wind] for this segment (grid-shaped, like
@@ -1156,6 +1165,8 @@ def pack_forcing(
         sfc_shflx_override=(
             None if sfc_shflx_override is None
             else jnp.asarray(sfc_shflx_override)
+            if sfc_water_heat_override is None
+            else jnp.asarray(sfc_shflx_override) + sfc_water_heat_override
         ),
         sfc_lhflx_override=(
             None if sfc_lhflx_override is None
@@ -1164,6 +1175,10 @@ def pack_forcing(
         sfc_evap_override=(
             None if sfc_evap_override is None
             else jnp.asarray(sfc_evap_override)
+        ),
+        sfc_water_heat_override=(
+            None if sfc_water_heat_override is None
+            else jnp.asarray(sfc_water_heat_override)
         ),
         sfc_taux_override=(
             None if sfc_taux_override is None
@@ -1213,6 +1228,7 @@ GRID_SHAPED_FORCING_FIELDS = (
     "sst", "sic", "solar_weights", "o3_vmr", "aerosol_od", "aerosol_lw_od",
     "sfc_albedo_override", "sfc_T_override", "sfc_emissivity_override",
     "sfc_shflx_override", "sfc_lhflx_override", "sfc_evap_override",
+    "sfc_water_heat_override",
     "sfc_taux_override", "sfc_tauy_override",
     "sfc_lw_up", "sfc_sw_up", "sfc_sw_down", "land_frac", "aerosol_ccn_aod",
     "o3_top_vmr", "aerosol_sw_volc",
@@ -1833,6 +1849,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         sfc_shflx_override=statics.forcing.sfc_shflx_override,
         sfc_lhflx_override=statics.forcing.sfc_lhflx_override,
         sfc_evap_override=statics.forcing.sfc_evap_override,
+        sfc_water_heat_override=statics.forcing.sfc_water_heat_override,
         sfc_taux_override=statics.forcing.sfc_taux_override,
         sfc_tauy_override=statics.forcing.sfc_tauy_override,
         sfc_lw_up=statics.forcing.sfc_lw_up,
@@ -2944,6 +2961,7 @@ def build_segment_fn(
                     sfc_shflx_override=forcing.sfc_shflx_override,
                     sfc_lhflx_override=forcing.sfc_lhflx_override,
                     sfc_evap_override=forcing.sfc_evap_override,
+                    sfc_water_heat_override=forcing.sfc_water_heat_override,
                     sfc_taux_override=forcing.sfc_taux_override,
                     sfc_tauy_override=forcing.sfc_tauy_override,
                     sfc_lw_up=forcing.sfc_lw_up,

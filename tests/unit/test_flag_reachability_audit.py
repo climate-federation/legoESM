@@ -62,7 +62,10 @@ import pytest
 from jax import tree_util
 from legoesm.atmosphere.physics.clouds.config import CloudConfig
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig
-from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    ThompsonAerosolConfig,
+    ThompsonConfig,
+)
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
@@ -395,6 +398,8 @@ def _candidates(field, value) -> list:
         return [4e-4]
     if field == "thompson_aerosol":
         return [ThompsonAerosolConfig(nifa_init_scale=2.0)]
+    if field == "thompson":
+        return [ThompsonConfig(smoothing="wrf")]
     if field in _STRING_ALTS:
         alt = _STRING_ALTS[field]
         return [] if alt == value else [alt]
