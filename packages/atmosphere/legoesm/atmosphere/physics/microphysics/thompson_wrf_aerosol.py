@@ -17,9 +17,9 @@ aerosol part of ``thompson_init``     :func:`wrf_aerosol_profiles`
 Constants, gamma values and bins come from :mod:`.thompson_wrf_tables`.  Every
 Fortran IF is a ``jnp.where`` on the same condition, so these are the hard
 (piecewise-differentiable) forms.  Where the Fortran is undefined (a collector
-that does not fall, an air temperature at or above 0 C in ``iceDeMott``) the
-kernel never uses the value; the functions return a finite number with a zero
-gradient there, so that masked levels stay free of NaN.
+that does not fall, an air temperature above 0 C in ``iceDeMott``) the kernel
+never uses the value; the functions return a finite number with a zero gradient
+there, so that masked levels stay free of NaN.
 
 Facts of v4.8.0 that its comments or other versions of the scheme suggest otherwise:
 
@@ -29,11 +29,14 @@ Facts of v4.8.0 that its comments or other versions of the scheme suggest otherw
 * ``activ_ncloud`` returns ``NCCN*fraction``, without a lower limit on the fraction or
   a cap; the fractions of the table lie between 3.3e-4 and 0.9993.
 
-Black carbon (``wif_input_opt = 2``) is not ported.
+Not ported: black carbon (``wif_input_opt = 2``) and ``calc_effectRad``, the effective
+radii for WRF's radiation (legoESM's radiation derives its own from the carried droplet
+and crystal numbers).
 """
 from __future__ import annotations
 
 import functools
+import math
 from pathlib import Path
 
 import jax.numpy as jnp
@@ -88,23 +91,22 @@ TA_NA = (10.0, 31.6, 100.0, 316.0, 1000.0, 3160.0, 10000.0)               # CCN 
 TA_WW = (0.01, 0.0316, 0.1, 0.316, 1.0, 3.16, 10.0, 31.6, 100.0)          # updraught [m/s]
 NTB_ART, NTB_ARR, NTB_ARK = 7, 5, 4  # temperature, radius (0.01..0.16 um), kappa (0.2..0.8)
 _TA_TK1, _TA_TK_ODT = 243.15, 0.1    # first temperature [K], 1/(10 K)
-_IDX_RA, _IDX_KA = 3, 2              # :5228 fixed (1-based): 0.04 um, kappa 0.4
+_IDX_RA, _IDX_KA = 3, 2              # :5229 fixed (1-based): 0.04 um, kappa 0.4
 _NA_IN, _WW_IN = 1.0, 0.001          # step inside the table past either end (upper w: 1.0)
 CCN_ACTIVATE = Path(__file__).resolve().parent / "data" / "CCN_ACTIVATE.BIN"
 
 # --- iceDeMott: DeMott et al. (2010, PNAS 107, 11217) --------------------------
-_RHO_NOT0 = constants.p_atm_std / (constants.R_d * constants.T_freeze)    # :5470 rho_not0
 _DM_A, _DM_B, _DM_C, _DM_D = 5.94e-5, 3.33, -0.0264, 0.0033
 _DM_NIFA_MIN = 0.5                   # [1/cm^3 at standard conditions]
 
-# --- iceKoop: Koop et al. (2000, Nature 406, 611), rate cut by 100 --------------
+# --- iceKoop: Koop et al. (2000, Nature 406, 611) -------------------------------
 _KOOP_MU = (210368.0, 131.438, 3.32373e6, 41729.1)   # chemical potential, ice - pure water
 _KOOP_J = (-906.7, 8502.0, 26924.0, 29180.0)         # log10 J(delta a_w)
 _KOOP_LOGJ_MAX = 20.0
 _KOOP_VOLUME = 4. / 3. * W.PI * (2.5e-6) ** 3        # :213 ar_volume, radius 0.025 um [cm^3]
 _KOOP_N_MAX = 1000.0e3               # [1/m^3]
 
-# --- thompson_init: default aerosols (:98-101, 482-565) -------------------------
+# --- thompson_init: default aerosols (:94-97, 482-565) --------------------------
 NA_IN0, NA_CCN0, NA_CCN1 = 1.5e6, 300.0e6, 50.0e6    # [1/kg]; naIN1 is W.NA_IN1
 _H01_LOW, _H01_HIGH = 0.8, 0.01      # e-folding factor below 1000 m, above 2500 m
 _HGT_LOW, _HGT_HIGH = 1000.0, 2500.0
@@ -117,7 +119,7 @@ def eff_aero(D, Da, visc, rhoa, temp, species):
     aerosols of diameter ``Da``.  ``species`` (static): ``"r"``, ``"s"`` or ``"g"``.
 
     Where the collector does not fall (``D <= 0``; the rain polynomial is negative
-    below 21 um) the formula is undefined and its limit, 1, is returned.
+    below 20.8 um) the formula is undefined and its limit, 1, is returned.
     """
     falls = D > 0.0
     d = jnp.where(falls, D, W.D0R)
@@ -158,7 +160,9 @@ def ccn_activation_table():
     """
     shape = (len(TA_NA), len(TA_WW), NTB_ART, NTB_ARR, NTB_ARK)
     raw = np.frombuffer(CCN_ACTIVATE.read_bytes(), dtype=">f4", count=int(np.prod(shape)), offset=4)
-    return raw.reshape(shape, order="F").astype(np.float32)
+    tab = raw.reshape(shape, order="F").astype(np.float32)
+    tab.setflags(write=False)                  # one cached array for every caller
+    return tab
 
 
 def _cell(x, edges):
@@ -223,9 +227,10 @@ def ice_demott(tempc, qv, qvs, qvsi, rho, nifa, *, floor_width=0.0):
     del qv, qvs, qvsi
     cold = tempc < 0.0
     tc = jnp.where(cold, tempc, -1.0)
-    nifa_cc = max_rel(_DM_NIFA_MIN, nifa * _RHO_NOT0 * 1.0e-6 / rho, floor_width)
+    rho_not0 = constants.rho_not0_wrf_thompson
+    nifa_cc = max_rel(_DM_NIFA_MIN, nifa * rho_not0 * 1.0e-6 / rho, floor_width)
     xni = (_DM_A * (-tc) ** _DM_B) * nifa_cc ** (_DM_C * tc + _DM_D)
-    xni = xni * rho / _RHO_NOT0 * 1000.
+    xni = xni * rho / rho_not0 * 1000.
     return jnp.where(cold, jnp.maximum(0., xni), 0.)
 
 
@@ -264,15 +269,18 @@ def delta_p(yy, y1, y2, aa, bb):
 def drop_evap_number_table():
     """``table_dropEvap``: ``tnc_wev[idx_d, idx_c, idx_n]``, the droplets [1/m^3] of the
     spectrum (``r_c(idx_c)``, ``t_Nc(idx_n)``) not larger than ``Dc(idx_d)``."""
-    return np.moveaxis(np.cumsum(W.cloud_psd(W.init_constants()), axis=-1), -1, 0)
+    tab = np.moveaxis(np.cumsum(W.cloud_psd(W.init_constants()), axis=-1), -1, 0)
+    tab.setflags(write=False)                  # one cached array for every caller
+    return tab
 
 
 def wrf_aerosol_profiles(hgt):
     """Aerosols ``thompson_init`` fills in when the input has none.
 
-    ``hgt`` (ncol, nz) [m] is the height above sea level, level 0 at the bottom.
-    Returns ``nwfa`` and ``nifa`` [1/kg] (ncol, nz) and the surface source
-    ``nwfa2d`` [1/kg/s] (ncol,) of the water-friendly aerosols.
+    ``hgt`` (ncol, nz) [m] is the height above sea level of the LOWER interface of each
+    layer (WRF's ``z_at_q``; ``hgt[:, 0]`` is the terrain).  Returns ``nwfa`` and ``nifa``
+    [1/kg] (ncol, nz) and the surface source ``nwfa2d`` [1/kg/s] (ncol,) of the
+    water-friendly aerosols; ``thompson_init`` has no source of ``nifa``.
     """
     h1 = hgt[..., 0]
     h_01 = jnp.where(h1 <= _HGT_LOW, _H01_LOW,
@@ -281,7 +289,7 @@ def wrf_aerosol_profiles(hgt):
     above = above.at[..., 0].set(above[..., 1])      # the lowest level takes level 2's value
 
     def profile(na0, na1):
-        decay = -1.0 * np.log(na1 / na0) / h_01
+        decay = -1.0 * math.log(na1 / na0) / h_01
         return na1 + na0 * jnp.exp(-(above / 1000.) * decay[..., None])
 
     nwfa = profile(NA_CCN0, NA_CCN1)
