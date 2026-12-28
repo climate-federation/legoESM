@@ -55,6 +55,44 @@ def test_corrected_roots_are_near_the_balance_of_the_hourly_model(T):
     assert np.all(turnover_only[2:] > 1.3 * own[2:]), 'without their respiration the roots start far too large'
 
 
+def test_all_years_start_with_the_carbon_of_one_year_and_their_own_soil(tmp_path, monkeypatch):
+    """Three places: a larch that dies until 2016, a forest too leafy for the satellite, sea."""
+    import netCDF4
+    import sys
+    from types import SimpleNamespace
+    from legoesm.land.carbon.config import CarbonConfig
+    lat, lon = np.array([60.]), np.array([0., 120., 240.])
+    carbon = CarbonConfig(LCMA=50., woody=np.array([1., .5, 0.]))
+    world = SimpleNamespace(lat=np.radians(np.repeat(lat, 3)), lon=np.radians(lon), area=np.ones(3), land=np.array([True, True, False]),
+                            model=SimpleNamespace(carbon=carbon))
+    satellite = {2001: np.full((12, 3), 2.), 2016: np.full((12, 3), 1.)}
+    monkeypatch.setitem(sys.modules, 'fit_land_carbon', SimpleNamespace(
+        load_fit_config=lambda path: None, Experiment=lambda cfg: world, load_leaf_area=lambda cfg, ex, years: satellite))
+    with netCDF4.Dataset(tmp_path / 'map.nc', 'w') as d:
+        for name, size in (('time', 12), ('lat', 1), ('lon', 3)):
+            d.createDimension(name, size)
+        d.createVariable('lat', 'f8', 'lat')[:], d.createVariable('lon', 'f8', 'lon')[:] = lat, lon
+        d.createVariable('LAI', 'f8', ('time', 'lat', 'lon'))[:] = 1.
+    (tmp_path / 'run').mkdir()
+    for year, leaves in ((2001, [40., 200., 0.]), (2016, [0., 300., 0.])):
+        pools = dict(C_lab=[10., 20., 0.], C_fol=leaves, C_root=[170., 90., 0.], C_wood=[4000., 800., 0.], C_lit=[5., 5., 0.],
+                     C_som_active=[7., 7., 0.], C_som_slow=[8., 8., 0.], C_som_passive=[9., 9., 0.])
+        np.savez(tmp_path / 'run' / f'restart_{year}_d000h00.npz', T_soil=np.full((3, 2), 270. + (year - 2000)),
+                 **{f'carbon_{k}': np.array(v) * (1. if year == 2001 or k == 'C_fol' else .1) for k, v in pools.items()})
+    monkeypatch.setattr(sys, 'argv', ['build', '--config', '-', '--prescribed', str(tmp_path / 'map.nc'), '--source', str(tmp_path / 'run'),
+                                      '--out', str(tmp_path / 'out'), '--years', '2001', '2016', '--carbon-of', '2001', '--all-plants-grew-wood'])
+    B.main()
+    first, last = (np.load(tmp_path / 'out' / f'restart_{y}_d000h00.npz') for y in (2001, 2016))
+    np.testing.assert_allclose(first['T_soil'], 271.)
+    np.testing.assert_allclose(last['T_soil'], 286.)                                            # the soil of its own year
+    np.testing.assert_allclose(last['carbon_C_fol'], [40., 50., 0.])                            # larch alive; forest at the satellite's leaf area of 2016
+    np.testing.assert_allclose(first['carbon_C_fol'], [40., 100., 0.])
+    np.testing.assert_allclose(last['carbon_C_lit'], [5., 5. + 150. + 15., 0.])
+    np.testing.assert_allclose(last['carbon_C_wood'], [4000., 400., 0.])                        # the trees' share of the wood of 2001
+    np.testing.assert_allclose(last['carbon_C_root'][0], 170.)
+    np.testing.assert_allclose(last['carbon_C_som_slow'], [8., 8., 0.])
+
+
 def test_missing_satellite_months_take_the_map():
     obs, pre = np.full((12, 1), 3.), np.full((12, 1), 1.)
     obs[:6] = np.nan
