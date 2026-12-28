@@ -89,6 +89,7 @@ from legoesm.core.conservation import (
     column_angular_momentum,
     conservation_accumulator,
     log_mean_pressure,
+    order_free_sum,
     planet_rotation,
     return_angular_momentum,
 )
@@ -997,6 +998,16 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         axis, planet, radius = rotation
         turn_gs = {k: _stack(k) for k in ("grid_lon", "grid_lat")}
         turn = rotation_winds(turn_gs, axis, n=n, ng=ng)
+        # a sum over the sphere: on tiled faces the cells each window owns, and
+        # the same bits for every split over devices
+        lay = getattr(getattr(ctx.tab, "window_comm", None), "lay", None)
+        n_face = n if lay is None else lay.n
+
+        def _totals(columns):
+            if lay is not None:
+                columns = [jnp.where(lay.owned_cells(), x, 0.0) for x in columns]
+            return [order_free_sum(x, 6 * n_face * n_face) if x.dtype == jnp.float64
+                    else jnp.sum(x) for x in columns]
 
         def _column_ke(st):
             acc = conservation_accumulator(st["delp"])
@@ -1359,7 +1370,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         if last_step and rotation is not None:
             missing = spin0 - _momentum(st) + 0.5 * bdt * (push0 + _push(st))
             u, v = return_angular_momentum(
-                _column_ke(st), (st["u"], st["v"]), turn, missing)
+                _column_ke(st), (st["u"], st["v"]), turn, missing, _totals)
             st = {**st, "u": u, "v": v}
         if last_step and conserve_energy:
             # what the wind equations, the damping and the remap lost or made

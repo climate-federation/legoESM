@@ -141,6 +141,12 @@ class WindowLayout:
                            self.kt - 1))
         return int(min(f_padded // self.nl, self.kt - 1))
 
+    def owned_cells(self):
+        """Host bool ``(nb, n_w, n_w)`` on the windows' compute cells: each
+        cell of the sphere is true in exactly one window.  A sum over the
+        sphere takes these; the others are copies, or not filled at all."""
+        return np.stack([_owner_mask(self, w, self.n, self.n) for w in range(self.nb)])
+
     def __repr__(self):                                  # pragma: no cover
         return (f"WindowLayout(n={self.n}, ng={self.ng}, kt={self.kt}, "
                 f"pad={self.pad}, W={self.W}, nb={self.nb}, "
