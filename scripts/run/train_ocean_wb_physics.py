@@ -47,14 +47,18 @@ KPP_TRAIN_WIDTHS = {"bl_edge_width": 0.3, "conv_n2_width": 4e-6, "zeta_join_widt
 FD_GATE_EPS = (1e-5, 1e-6)   # both must agree: 1e-4 is finite-difference truncation noise for A_v
 KPP_TRAIN_ARGV = [*(f"--kpp-{k.replace('_', '-')}={v}" for k, v in KPP_TRAIN_WIDTHS.items()),
                   "--kpp-crossing-linear-interp"]
-# Equatorial A_h multiplier 1 + 3 exp(-(lat/5deg)^2).  The trainer's A_h lower bound relies on it:
-# without it run-5's A_h 2.72e4 goes NaN on day 8 from 1999-09-27; with it 5 of 5 dates are finite.
+# Equatorial A_h multiplier 1 - 0.95 exp(-(lat/7deg)^2), the shape of the OMIP production cards.
 # "inside": the varying A_h sits inside the divergence and curl, so on full-thickness layers
 # friction only removes energy (no thickness weighting at partial bottom cells).
-EQ_VISC_TRAIN = {"A_h_eq_boost": 4.0, "A_h_eq_sigma_deg": 5.0, "A_h_scale_placement": "inside"}
+EQ_VISC_TRAIN = {"A_h_eq_boost": 0.05, "A_h_eq_sigma_deg": 7.0, "A_h_scale_placement": "inside"}
 EQ_VISC_TRAIN_ARGV = [f"--A-h-eq-boost={EQ_VISC_TRAIN['A_h_eq_boost']}",
                       f"--A-h-eq-sigma={EQ_VISC_TRAIN['A_h_eq_sigma_deg']}",
                       f"--A-h-scale-placement={EQ_VISC_TRAIN['A_h_scale_placement']}"]
+# -w du/dz is the vertical partner of the vector-invariant core.  The flux form adds u' div_h(h v) / h,
+# which made friction this weak run away within 6 to 15 days: the A_h lower bound relies on this.
+# run_omip gives the depth mean a biharmonic friction of its own, 1e14; here it is next to none.
+MOMENTUM_TRAIN = {"vertical_momentum_scheme": "upwind_advective",
+                  "ke_gradient_scheme": "hollingsworth", "B_h_barotropic": 1e12}
 
 # Convection switch on the true (adiabatic) stability, 10 times sharper than the model default,
 # which is made for in-situ density: at 1e6, water stable by N2 = 1e-6 s-2 mixes at a quarter of
@@ -63,11 +67,12 @@ EQ_VISC_TRAIN_ARGV = [f"--A-h-eq-boost={EQ_VISC_TRAIN['A_h_eq_boost']}",
 CONV_TRAIN = {"n2_mode": "adiabatic", "sigmoid_sharpness": 1e7}
 
 
-def require_eq_visc(config):
-    """Refuse a built model without the equatorial boost the A_h lower bound relies on."""
-    got = {k: getattr(config.lateral_viscosity, k) for k in EQ_VISC_TRAIN}
-    if got != EQ_VISC_TRAIN:
-        raise ValueError(f"model equatorial viscosity {got} is not the trainer's {EQ_VISC_TRAIN}")
+def require_momentum_setup(config):
+    """Refuse a built model without the friction shape and momentum forms the A_h lower bound relies on."""
+    want = {**EQ_VISC_TRAIN, **MOMENTUM_TRAIN}
+    got = {k: config.flat_get(k) for k in want}
+    if got != want:
+        raise ValueError(f"model momentum setup {got} is not the trainer's {want}")
 
 
 def wall_call(phase, call, **metadata):
@@ -1373,8 +1378,6 @@ def main(argv=None):
              closed_kind=np.array([c[0] for c in closed]),
              closed_row_col_levels=np.array([c[1:] for c in closed]).reshape(-1, 3))
     model, state0, grid, z_coord, dt_run = capture_model(argv_omip)
-    if not extra:
-        require_eq_visc(model.config)
     assert not model.config.use_conservation_fixer, "OceanBench trains with the global fixer off"
     assert float(dt_run) == a.dt, dt_run
     O.check_levels(a.store, z_coord.z_full_ref)
@@ -1421,8 +1424,11 @@ def main(argv=None):
         _ph = _ph._replace(vertical_mixing=_ph.vertical_mixing._replace(
             kpp=_ph.vertical_mixing.kpp._replace(**_ov)))
     fresh = {} if a.forcing == "none" else {**FRESHWATER, "runoff_depth_spread_map": river_depth}
-    model = type(model)(model.grid, model.z_coord, model.config.replace_flat(physics=_ph, **fresh),
+    model = type(model)(model.grid, model.z_coord,
+                        model.config.replace_flat(physics=_ph, **MOMENTUM_TRAIN, **fresh),
                         iwm_forcing=getattr(model, "_iwm_forcing", None))
+    if not extra:
+        require_momentum_setup(model.config)
     kpp = model.config.physics.vertical_mixing.kpp
     assert extra or os.environ.get("OWB_KPP_OVERRIDE") or all(getattr(kpp, k) == v for k, v in KPP_TRAIN_WIDTHS.items()) and kpp.crossing_linear_interp, kpp
     conv = model.config.physics.convection.enhanced_diffusion
@@ -1439,6 +1445,8 @@ def main(argv=None):
         visbeck=base_cfg.gm_redi.visbeck._replace(enabled=False)))
     print(f"[{label}] eddy mixing: constant coefficient kappa_GM {base_cfg.gm_redi.kappa_GM} "
           f"kappa_Redi {base_cfg.gm_redi.kappa_Redi} (Visbeck adaptive coefficient off)", flush=True)
+    print(f"[{label}] momentum setup: "
+          f"{ {k: base_cfg.flat_get(k) for k in (*EQ_VISC_TRAIN, *MOMENTUM_TRAIN, 'A_h_floor')} }", flush=True)
     print(f"[{label}] polar filter: use {base_cfg.polar_filter.use_polar_filter}, "
           f"tracers {base_cfg.polar_filter.polar_filter_tracers}, "
           f"sea level {base_cfg.polar_filter.polar_filter_eta}", flush=True)

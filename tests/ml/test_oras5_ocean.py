@@ -372,8 +372,8 @@ def test_trainer_kpp_flags_reach_the_kpp_config():
     assert kpp.crossing_linear_interp
 
 
-def test_trainer_equatorial_viscosity_reaches_run_omip_and_covers_the_lower_bound():
-    """The low A_h bound is only safe with the equatorial boost: about 1e5 at the equator."""
+def test_trainer_momentum_setup_reaches_the_model_and_nothing_else_is_trained():
+    """The low A_h bound is only safe with -w du/dz as the vertical momentum term."""
     import ast, inspect, json
     from legoesm.ocean.state import LatLonCGridOceanConfig
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
@@ -385,17 +385,17 @@ def test_trainer_equatorial_viscosity_reaches_run_omip_and_covers_the_lower_boun
     argv = next(n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
                 and getattr(n.targets[0], "id", None) == "argv_omip")
     assert "EQ_VISC_TRAIN_ARGV" in {e.value.id for e in argv.elts if isinstance(e, ast.Starred)}
-    assert "require_eq_visc" in {getattr(n.func, "id", None) for n in ast.walk(tree) if isinstance(n, ast.Call)}
-    cfg = LatLonCGridOceanConfig()
-    T.require_eq_visc(cfg.replace_flat(**T.EQ_VISC_TRAIN))
-    for bad in (cfg, cfg.replace_flat(**{**T.EQ_VISC_TRAIN, "A_h_eq_sigma_deg": 4.0}),
-                cfg.replace_flat(**{**T.EQ_VISC_TRAIN, "A_h_scale_placement": "outside"})):
-        with pytest.raises(ValueError, match="equatorial viscosity"):
-            T.require_eq_visc(bad)
-    a_h = next(s.constraint for s in LATLON_DYNAMICS_TRAINABLE if s.constraint.name == "A_h")
-    row = np.cos(np.deg2rad(0.5)) * (1 + (T.EQ_VISC_TRAIN["A_h_eq_boost"] - 1)
-                                     * np.exp(-(0.5 / T.EQ_VISC_TRAIN["A_h_eq_sigma_deg"]) ** 2))
-    assert a_h.min_val * row >= 0.99e5   # the two velocity rows nearest the equator
+    assert "require_momentum_setup" in {getattr(n.func, "id", None) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    rebuilt = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "replace_flat"
+                   and "physics" in {k.arg for k in n.keywords})
+    assert "MOMENTUM_TRAIN" in {getattr(k.value, "id", None) for k in rebuilt.keywords if k.arg is None}
+    good = LatLonCGridOceanConfig().replace_flat(**T.EQ_VISC_TRAIN, **T.MOMENTUM_TRAIN)
+    T.require_momentum_setup(good)
+    for bad in (dict(A_h_eq_sigma_deg=4.0), dict(A_h_scale_placement="outside"), dict(B_h_barotropic=1e14),
+                dict(vertical_momentum_scheme="upwind_perturbation"), dict(ke_gradient_scheme="centered")):
+        with pytest.raises(ValueError, match="momentum setup"):
+            T.require_momentum_setup(good.replace_flat(**bad))
+    assert not {*T.EQ_VISC_TRAIN, *T.MOMENTUM_TRAIN} & {s.constraint.name for s in LATLON_DYNAMICS_TRAINABLE}
     start = json.loads((T.REPO / "scripts/cluster/ocean_wb/energy_start_ema.jsonl").read_text())
     for k in ("params", "ema_params"):
         TrainableOceanParams.from_values(start[k], LATLON_DYNAMICS_TRAINABLE)
