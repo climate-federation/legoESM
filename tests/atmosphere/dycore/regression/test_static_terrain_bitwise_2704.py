@@ -19,6 +19,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.core.field import Field
+from legoesm.core.precision import PrecisionPolicy, set_policy
 
 SSP = ["ssp_rk3", "ssp_rk3_scan", "ssp_rk34", "ssp_rk54", "ssp_rk54_scan"]
 RK = SSP + ["rk4"]
@@ -207,11 +208,16 @@ LANES = {
 # fp32 state on its fp64 grid (its terrain band-limit check refuses the fp32
 # runtime: 9.1e-8 > 1e-10) and runs no scan integrator
 FP32_RUNTIME = ("spectral_pe", "spectral_sw")
+# lanes whose stages promote an fp32 state on a grid built under the fp64 policy
+# (the policy of an x64 session); conftest restores the policy after each test
+FP32_POLICY = ("latlon_sw", "mpas_sw", "mpas_pe")
 
 
 def _build(lane, integ, prec):
     if lane in FP32_RUNTIME:
         return LANES[lane][0](integ, prec)
+    if prec == "fp32" and lane in FP32_POLICY:
+        set_policy(PrecisionPolicy.fp32())
     return LANES[lane][0](integ)
 
 
