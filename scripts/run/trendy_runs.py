@@ -122,6 +122,12 @@ def next_piece(root, run, n_years):
     return path
 
 
+def rows(folder):
+    """The finished years of a run, as :func:`check` wrote them."""
+    table = Path(folder) / "years.csv"
+    return list(csv.DictReader(table.open())) if table.exists() else []
+
+
 def check(root, run, finished=False):
     """Adds the finished years of ``run`` to its table ``years.csv`` (PgC a year, PgC).
 
@@ -132,8 +138,7 @@ def check(root, run, finished=False):
     from scripts.data.spinup_slow_pool_reset import cell_area_m2
     from scripts.validate.land_carbon_flux_closure import DAYS, DEFAULT_TOL, check_year
     folder, at = Path(root) / run, states(Path(root) / run)
-    table = folder / "years.csv"
-    done = {int(r["year"]) for r in csv.DictReader(table.open())} if table.exists() else set()
+    table, done = folder / "years.csv", {int(r["year"]) for r in rows(folder)}
     for year in sorted(set(at) - done):
         tape = folder / f"lmip_biophys.annual.{year}.nc"
         if year + 1 not in at:

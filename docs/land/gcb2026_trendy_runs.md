@@ -48,3 +48,16 @@ respiration, fire, release from cleared plants (PgC a year) and the carbon stock
 ## Output
 `config/output/gcb2026_trendy_runs.yaml`: monthly means of what the protocol's variables are made of, and
 annual means for the checks. Per land area of a cell; `land_fraction` is in every file.
+
+```bash
+python scripts/data/trendy_submission.py --root $ROOT --run S3 --out $SUBMISSION
+```
+writes one NetCDF file per variable of the protocol's list
+([variables](https://zenodo.org/records/23561904)) for 1701-2025, and the yearly uptake by latitude band
+(`zonalNBP.txt`) as other models deliver it. It refuses a run with unfinished or unchecked years, months
+whose fluxes do not add up to `nbp`, and months that do not add up to the checked year. The record gives
+neither a rule for file names nor for the area the values refer to: here `<MODEL>_<RUN>_<variable>.nc`,
+per area of land, with `oceanCoverFrac` for the rest.
+
+Not available: nitrogen, values per plant type (all plants of a cell share one set of carbon pools), root
+respiration, fire by pool, dead wood (what dies is split at once: respired or into the soil), daily leaf area.
