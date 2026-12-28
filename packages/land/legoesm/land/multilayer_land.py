@@ -183,6 +183,31 @@ def _get(lp, name: str, fallback):
     return fallback if v is None else v
 
 
+def scale_leaf_traits(land_params, config):
+    """``land_params`` with leaf capacity and stomatal slope times the factors of ``config.carbon``.
+
+    Capacity is Vcmax25, from which the canopy derives electron transport and leaf respiration;
+    C3 and C4 leaves share a factor.  Factors left at 1.0 return ``land_params`` itself.
+    """
+    capacity, slope = config.carbon.leaf_capacity_scale, config.carbon.stomatal_slope_scale
+    if all(isinstance(v, (int, float)) and v == 1 for v in (capacity, slope)):
+        return land_params
+    if land_params is None or not isinstance(config.surface_scheme, TwoLeafCanopyConfig):
+        raise ValueError("leaf_capacity_scale and stomatal_slope_scale act on the two-leaf canopy "
+                         "with land_params only")
+
+    def scaled(p, factor):
+        c, s = factor(capacity), factor(slope)
+        return p._replace(Vcmax25_C3_leaf=p.Vcmax25_C3_leaf * c, Vcmax25_C4_leaf=p.Vcmax25_C4_leaf * c,
+                          m_C3=p.m_C3 * s, m_C4=p.m_C4 * s)
+
+    out = scaled(land_params, lambda v: v)
+    if getattr(land_params, "tiles", None) is not None:          # every type of a column, (ncol, n)
+        out = out._replace(tiles=land_params.tiles._replace(params=scaled(
+            land_params.tiles.params, lambda v: v if jnp.ndim(v) == 0 else v[:, None])))
+    return out
+
+
 def solved_stress_magnitude(surface_out, response):
     """The land's solved surface stress magnitude [Pa] per column.
 
@@ -639,7 +664,7 @@ def _step_multilayer_land_impl(
     parameters flow through the standard land rollout.  All three are ignored by
     the non-CLM-ML schemes and by forward-only runs.
     """
-    lp = land_params
+    lp = scale_leaf_traits(land_params, config)
     T_soil = state.T_soil        # (ncol, n_layers)
     psi = state.psi_soil         # (ncol, n_layers)
     theta = state.theta_soil     # (ncol, n_layers)

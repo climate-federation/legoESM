@@ -46,6 +46,8 @@ __param_spec__ = {
             "f_root": {"units": "1", "bounds": (0.0825, 0.75), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
             "k_ext": {"units": "1", "bounds": (0.165, 1.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
             "lab_lifespan": {"units": "1", "bounds": (1.05, 4.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990; lo>1 required (log(L-1) phenology undefined at L<=1)", "shape": None},
+            "leaf_capacity_scale": {"units": "1", "bounds": (0.3, 3.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "range around the table value; spread within plant types: Kattge et al. 2009 (Glob. Change Biol. 15, 976)", "shape": None},
+            "stomatal_slope_scale": {"units": "1", "bounds": (0.4, 2.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "range around the table value; spread between and within plant types: Miner et al. 2017 (Plant Cell Environ. 40, 1214)", "shape": None},
             "leaf_fall_period": {"units": "1", "bounds": (16.5, 150.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
             "leaf_lifespan": {"units": "1", "bounds": (1.05, 4.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990; lo>1 required (log(L-1) phenology undefined at L<=1)", "shape": None},
             "moist_modifier_max": {"units": "1", "bounds": (0.99, 9.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
@@ -101,6 +103,7 @@ PER_COLUMN_FIELDS = (
     "tor_litter", "decomp_rate", "tor_som_active", "tor_som_slow",
     "tor_som_passive", "Q10_het_exp", "moisture_factor", "LCMA", "Bday",
     "Fday", "clab_release_period", "leaf_fall_period",
+    "leaf_capacity_scale", "stomatal_slope_scale",
 )
 
 
@@ -127,7 +130,7 @@ class CarbonConfig(NamedTuple):
 
     The fields of ``PER_COLUMN_FIELDS`` accept a scalar or an ``(ncol,)`` array,
     concrete or traced. Boolean flags remain static scalars, except ``woody``.
-    These 18 fields have no runtime range checks, as in the scalar model.
+    They have no runtime range checks, as in the scalar model.
     Per-column training values must be bounded by the upstream sigmoid using
     the ``__param_spec__`` contract; the trainer must assert that contract.
 
@@ -192,6 +195,12 @@ class CarbonConfig(NamedTuple):
     # C_lab -> C_fol transfer (carbon_cycle: added to lab_release), conserving.
     leaf_bootstrap_lai: float = 0.5      # target min LAI regrown from labile [m2/m2]
     leaf_bootstrap_frac: float = 0.1     # max fraction of C_lab drawn per step [-]
+
+    # --- Leaf traits of the two-leaf canopy, on top of its table values per plant type ---
+    # Here and not in the canopy's own set-up, because they are fitted per place together
+    # with the traits below (:func:`legoesm.land.multilayer_land.scale_leaf_traits`).
+    leaf_capacity_scale: float = 1.0     # Factor on Vcmax25 of C3 and C4 leaves [-]
+    stomatal_slope_scale: float = 1.0    # Factor on the stomatal slope of C3 and C4 leaves [-]
 
     # --- NPP allocation (sequential partition) ---
     f_fol: float = 0.15           # Fraction NPP -> foliage
