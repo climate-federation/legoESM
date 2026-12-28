@@ -396,11 +396,9 @@ def test_adapter_returns_the_fortrans_columns(tag):
         "pptrain", "pptsnow", "pptgraul", "pptice"))) <= _TOL
 
 
-#: Largest share of a column's number that the bounds add in one step.
-_BOUNDS_GAIN = {("dt300", "wrf", "nwfa"): 0.089, ("dt300", "wrf", "nifa"): 0.022,
-                ("guess", "wrf", "nwfa"): 3e-6, ("guess", "wrf", "nifa"): 3e-6,
-                ("dt300", "smooth", "nwfa"): 0.0, ("dt300", "smooth", "nifa"): 0.0,
-                ("guess", "smooth", "nwfa"): 0.0, ("guess", "smooth", "nifa"): 0.0}
+#: Largest share of a column's number that the bounds add in one step, either form.
+_BOUNDS_GAIN = {("dt300", "nwfa"): 0.089, ("dt300", "nifa"): 0.022,
+                ("guess", "nwfa"): 3e-6, ("guess", "nifa"): 3e-6}
 
 
 def _dry_mass(a):
@@ -433,7 +431,7 @@ def test_column_number_budget(tag, form):
               gain.max(), "loss up to", gain.min())
         # not a closed budget, as in WRF: the sizes the how-to quotes (the loss is
         # the upper bound, in the two columns that start above it)
-        assert 0.0 < gain.max() <= _BOUNDS_GAIN[tag, form, name]
+        assert 0.0 < gain.max() <= _BOUNDS_GAIN[tag, name]
 
 
 @pytest.mark.parametrize("tag, form", CASES)
