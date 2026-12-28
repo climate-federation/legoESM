@@ -142,6 +142,10 @@ def test_cover_comes_from_the_runs_own_files(files):
     np.testing.assert_allclose(cover.sum(0)[[0, 0, 1, 1], [0, 1, 0, 1]], [30.0, 100.0, 0.0, 20.0])
     np.testing.assert_allclose(cover[[0, 4], 0, 0], [20.0, 10.0])      # 0.2 and 0.1 of the restart
     np.testing.assert_allclose(cover[:, 1, 2], [50.0] + 16 * [0.0])     # the base file's plants are not the run's
+    with nc.Dataset(tmp / "surf.nc", "a") as ds:
+        ds["PCT_LAKE"][1, 0] = 1.0
+    with pytest.raises(ValueError, match="more than the whole land"):
+        builder.main([*argv, "--cover", str(tmp / "surf.nc"), str(tmp / "domain.nc")])
     with nc.Dataset(tmp / "domain.nc", "a") as ds:
         ds["yc"][1, 2] += 1.0
     with pytest.raises(ValueError, match="not on the grid"):

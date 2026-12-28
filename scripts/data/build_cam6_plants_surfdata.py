@@ -99,7 +99,9 @@ def with_cover(base, surfdata, domain):
                 raise ValueError(f"{path}: not on the grid of --base")
         share = np.ma.filled(dom["frac"][:].astype(float), 0.0)
         lake, ice = (np.ma.filled(ds[k][:].astype(float), 0.0) for k in ("PCT_LAKE", "PCT_GLACIER"))
-    out, soil = base.copy(deep=True), 100.0 - lake - ice
+    if (lake + ice).max() > 100.0 + 1e-6:
+        raise ValueError(f"{surfdata}: lakes and glaciers cover more than the whole land of a cell")
+    out, soil = base.copy(deep=True), np.maximum(100.0 - lake - ice, 0.0)
     out["pft_frac"].values[0] = 0.0
     out["pft_frac"].values[0, 0] = share * soil
     for name, x in (("f_land", soil), ("f_lake", lake), ("f_glacier", ice)):
