@@ -115,8 +115,9 @@ CROSSINGS = {
                                                       interpolate_temperature=True) / 1e6,
     "dust floor": lambda s: WA.ice_demott(-20.0, 0.0, 0.0, 0.0, 1.29226, 5.0e5 * (1 + s),
                                           floor_width=0.1) / 1e2,
-    "activation": lambda s: SM.activation_onset(None, 5.0e-4 + 1e-2 * s, DEF.activation_onset_width),
-    "last droplets": lambda s: SM.cloud_left(None, 0.02 + s, DEF.evaporation_end_width),
+    "activation": lambda s: SM.onset(None, 5.0e-4 + 1e-2 * s, DEF.activation_onset_width),
+    "first droplets lost": lambda s: SM.onset(None, 4e-5 + 1e-3 * s, DEF.evaporation_onset_width),
+    "last droplets": lambda s: SM.onset(None, 0.02 + s, DEF.evaporation_end_width),
     "droplet deficit": lambda s: SM.shortfall(1.0, 0.95 * (1 + s), DEF.number_rel_width),
 }
 

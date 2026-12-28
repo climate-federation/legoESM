@@ -149,6 +149,8 @@ class ThompsonSmoothing(NamedTuple):
     content_ln_width: float = 0.5
     #: Condensed water over saturation vapour at which activation is complete [-].
     activation_onset_width: float = 1.0e-3
+    #: Water subsaturation at which the loss of the smallest droplets is complete [-].
+    evaporation_onset_width: float = 1.0e-4
     #: Share of the cloud water left below which the last droplets evaporate [-].
     evaporation_end_width: float = 0.05
     #: Updraught test at 0.1 m/s below which droplets settle [m/s].
@@ -168,6 +170,7 @@ __param_spec__ = {
             "number_rel_width": "smoothing width [1] of WRF bounds, not physics",
             "content_ln_width": "smoothing width [1, in ln] of a WRF test, not physics",
             "activation_onset_width": "smoothing width [1] of a WRF test, not physics",
+            "evaporation_onset_width": "smoothing width [1] of a WRF test, not physics",
             "evaporation_end_width": "smoothing width [1] of a WRF test, not physics",
             "settling_updraught_width_ms": "smoothing width [m/s] of a WRF test, not physics",
         },
@@ -178,8 +181,8 @@ __param_spec__ = {
 _WIDTH_MAX = {
     "ice_supersaturation_width": 0.3, "water_supersaturation_width": 0.1,
     "temperature_width_K": 10.0, "number_rel_width": 1.0, "content_ln_width": 2.0,
-    "activation_onset_width": 0.1, "evaporation_end_width": 0.5,
-    "settling_updraught_width_ms": 0.2,
+    "activation_onset_width": 0.1, "evaporation_onset_width": 0.01,
+    "evaporation_end_width": 0.5, "settling_updraught_width_ms": 0.2,
 }
 
 # --- numerics of the interpolation ---------------------------------------------
@@ -246,15 +249,10 @@ def pick(weight, a, b):
     return jnp.where(weight >= 1.0, a, b + weight * (a - b))
 
 
-def activation_onset(test, condensed, width):
-    """Droplets activate where water condenses: a C2 step that starts at zero
-    condensation and is complete at ``condensed = width`` (over saturation vapour)."""
-    return test if width == 0 else smoothstep_quintic(condensed / width)
-
-
-def cloud_left(test, share, width):
-    """Some cloud water is left: a C2 step of the ``share`` left, complete at ``width``."""
-    return test if width == 0 else smoothstep_quintic(share / width)
+def onset(test, x, width):
+    """WRF's ``test`` (``x`` above a trace) as a C2 step that starts at ``x = 0`` and is
+    complete at ``x = width``: a process begins together with what drives it."""
+    return test if width == 0 else smoothstep_quintic(x / width)
 
 
 def bounded(x, lo, hi, width):

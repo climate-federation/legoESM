@@ -1291,13 +1291,13 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         xnc = jnp.maximum(_NC_MIN, WA.activ_ncloud(
             temp, w, nwfa_k, clip_width=sm.number_rel_width,
             interpolate_temperature=sm.table_interpolation))
-        onset = SM.activation_onset(clap > EPS, clap / qvs, sm.activation_onset_width)
-        pnc_wcd = SM.weigh(onset, SM.shortfall(xnc, nc, sm.number_rel_width) * odts * orho)
+        act = SM.onset(clap > EPS, clap / qvs, sm.activation_onset_width)
+        pnc_wcd = SM.weigh(act, SM.shortfall(xnc, nc, sm.number_rel_width) * odts * orho)
         # drops smaller than Dc_star evaporate within the step
-        if sm.table_interpolation:       # the interpolated count starts at 0 by itself
+        wev = (clap < -EPS) & (ssatw < _WEV_SSATW_MAX)
+        shrink = SM.onset(wev, -ssatw, sm.evaporation_onset_width)
+        if sm.evaporation_onset_width > 0:
             wev = (clap < 0.0) & (ssatw < 0.0)
-        else:
-            wev = (clap < -EPS) & (ssatw < _WEV_SSATW_MAX)
         rvs = rho * qvs
         t1_evap = _evap_prefactor(rvs, otemp, lvap, diffu, tcond, ssatw)
         dc2 = (-2.0 * dt * t1_evap / (2.0 * W.PI) * 4.0 * diffu * ssatw * rvs / W.RHO_W)
@@ -1310,10 +1310,10 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
             n_gone = tab["tnc_wev"][idx_d - 1, idx_c - 1, idx_n - 1]
         prw_vcd = jnp.where(wev, jnp.maximum(-rc * _WEV_FRAC_MAX * orho * odt, clap * odt),
                             clap * odt)
-        pnc_wcd = jnp.where(wev, jnp.maximum(-nc * _WEV_FRAC_MAX * orho * odt,
-                                             -n_gone * orho * odt), pnc_wcd)
+        pnc_wcd = jnp.where(wev, SM.weigh(shrink, jnp.maximum(
+            -nc * _WEV_FRAC_MAX * orho * odt, -n_gone * orho * odt)), pnc_wcd)
         # nothing left: the whole cloud goes
-        left = SM.cloud_left(xrc > R1, xrc / rc, sm.evaporation_end_width)
+        left = SM.onset(xrc > R1, xrc / rc, sm.evaporation_end_width)
         prw_vcd = SM.pick(left, prw_vcd, -rc * orho * odt)
         pnc_wcd = SM.pick(left, pnc_wcd, -nc * orho * odt)
     else:
