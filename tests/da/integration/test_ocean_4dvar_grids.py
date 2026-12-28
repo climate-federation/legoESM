@@ -433,7 +433,7 @@ def test_weak_constraint_twin_beats_strong(ocean):
 
 # Energy after a start from grid-scale noise swings by up to 4e15 J (8 J/m2, 2.3e-10 of the heat).
 # Hypothesis: the moving sea surface stores it, plus the centred flux of a density that is not
-# quadratic in T and S.  This caps the swing (and any leak above 2e-5 W/m2 in five days);
+# quadratic in T and S.  This caps the net change, 2.3e-5 W/m2 averaged over five days;
 # test_energy_of_a_noisy_ocean_has_no_trend bounds a slow drift.  Salt and volume keep _BUDGET_RTOL.
 _NOISY_ENERGY_RTOL = 3e-10
 _BUDGET_RTOL = 1e-12  # measured own non-conservation over 5 days: 5-6e-14 of storage
