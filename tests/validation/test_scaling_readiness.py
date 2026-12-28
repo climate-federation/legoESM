@@ -140,11 +140,12 @@ class TestScalingReadiness:
         """C16/L10 compile + 1-day run completes and reports timing."""
         cfg = ExperimentConfig(
             grid=GridConfig(resolution=16, nlev=10),
-            # The cube runs physics on the column lane since e137cbf996.
+            # Since e137cbf996 the cube runs physics on the column lane, in fp64.
             dycore=DycoreConfig(column_lane=True, energy_fixer=False, dt=600.0),
             output=OutputConfig(diag_days=1),
             days=1,
             dataset="analytical",
+            precision="fp64",
         )
         driver = ModelDriver(cfg, output_dir=tmp_path)
         driver.setup()
