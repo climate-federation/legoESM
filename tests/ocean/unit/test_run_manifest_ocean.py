@@ -292,8 +292,8 @@ def test_codec_old_kpp_record_keeps_the_legacy_buoyancy_floor():
 
 @pytest.mark.parametrize("module, name, recorded", [
     ("legoesm.core.ocean_constants", "ConstantsConfig", "legoesm.ocean.constants_config"),
-    ("legoesm.core.solar", "OrbitalParameters", "legoesm.core.solar"),
-    ("legoesm.core.normalization", "NormalizationStats", "legoesm.core.normalization"),
+    ("legoesm.core.solar", "OrbitalParameters", "legoesm.atmosphere.physics.radiation.solar"),
+    ("legoesm.core.normalization", "NormalizationStats", "legoesm.ml.normalization"),
 ])
 def test_moved_config_type_keeps_its_recorded_tag(module, name, recorded):
     """A config class that changed module (#2957) must still load from an old
