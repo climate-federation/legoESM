@@ -329,8 +329,8 @@ def _our_layers(q):
 
 
 @pytest.mark.parametrize("melt, snow, days, soot_off, age_off",
-                         [(5.0, 0.0, 20, (1.0, 1.35), (1.0, 1.0)), (3.0, 1.0, 40, (1.0, 1.35), (0.97, 1.06)),
-                          (0.0, 1.0, 60, (1.0, 1.4), (1.0, 1.3)), (0.0, 0.05, 60, (0.99, 1.01), (0.99, 1.01))])
+                         [(5.0, 0.0, 20, (1.0, 1.34), (1.0, 1.0)), (3.0, 1.0, 40, (1.0, 1.34), (0.97, 1.06)),
+                          (0.0, 1.0, 60, (1.0, 1.34), (1.0, 1.26)), (0.0, 0.05, 60, (0.99, 1.01), (0.99, 1.01))])
 def test_the_top_of_the_pack_is_stirred_and_renewed_as_with_ctsms_layers(melt, snow, days, soot_off, age_off):
     """Soot, and the age of the snow, of the top 5 kg/m2 over CTSM's own rules for merging and
     splitting layers: 120 kg/m2 that melt from the top and leave their soot, or lie under
@@ -361,7 +361,10 @@ def test_the_top_of_the_pack_is_stirred_and_renewed_as_with_ctsms_layers(melt, s
             ours, theirs = np.asarray(_our_layers(half_hour(ours, falls))), _ctsm_layers(half_hour(theirs, falls))
             total += [[top(q, j) for j in (2, 3)] for q in (ours, theirs)]
         ratios.append(total[0] / total[1])
+    # both lost the same mass and kept the same soot; the age that melts away depends on which
+    # snow is on top, so its total agrees only through the rule itself, which moves nothing out
     np.testing.assert_allclose(ours.sum(0)[1:3], theirs.sum(0)[1:3], rtol=1e-9)
+    np.testing.assert_allclose(np.asarray(_our_layers(ours)).sum(0), ours.sum(0), rtol=1e-12)
     for got, (low, high) in zip(np.transpose(ratios), (soot_off, age_off)):
         assert low - 1e-6 <= got.min() and got.max() <= high + 1e-6, ratios
 

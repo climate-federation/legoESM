@@ -703,9 +703,10 @@ def snow_phase_and_percolate(state: SnowColumnState,
 def snow_grains(state: SnowColumnState, f_snow, T_ground, dz_ground, soot_in, dust_in, dt,
                 config: SnowColumnConfig):
     """End of a step: soot and dust [kg/m^2] settle on the uppermost layer that has snow
-    (CLM5: all that falls on the column, there just before its layers are merged, here before
-    the next step's; where no snow lies it is not followed), then the grains grow
-    (``grown_radius``).
+    (CLM5: all that falls on the column; where no snow lies it is not followed), then the
+    grains grow (``grown_radius``).  The layers are merged next, at the start of the following
+    step (``snow_remap_compact``), as in CLM5 before any more water percolates; CLM5 merges
+    between the deposit and the growth, here the growth and the new step's snowfall come first.
     ``f_snow``: snow cover; ``T_ground`` [K], ``dz_ground`` [m]: the top soil layer."""
     mass = state.swe_ice + state.swe_liq
     has = mass > _EPS

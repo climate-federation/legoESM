@@ -164,12 +164,14 @@ def test_full_producer_chain(tmp_path):
     dims = (surface["monthly_lai"].dims[0], *lat.dims, *lon.dims)
     for name, scale in (("soot_deposition", 1e-13), ("dust_deposition", 1e-11)):
         surface[name] = (dims, scale * falls, {"units": "kg m-2 s-1"})
-    load = lambda: load_global_surface_data(cfg, grid, soil_grid=make_soil_grid(SoilGridConfig()),  # noqa: E731
-                                            surf_ds=surface, landuse_ds=surface, veg_ds=surface)
-    got = np.asarray(load().soot_dust_monthly)
+    def load(name):
+        surface.to_netcdf(tmp_path / name)
+        return load_global_surface_data(cfg._replace(surf_path=str(tmp_path / name)), grid,
+                                        soil_grid=make_soil_grid(SoilGridConfig()))
+    got = np.asarray(load("falls.nc").soot_dust_monthly)
     away = np.abs(grid.lat2d.ravel()) > np.deg2rad(60.0)
     want = np.arange(1.0, 13.0)[:, None] * np.where(grid.lat2d.ravel() > 0, 1.0, 2.0)
     np.testing.assert_allclose(got[:, away], (want[..., None] * [1e-13, 1e-11])[:, away], rtol=1e-5)
     surface["dust_deposition"].attrs["units"] = "g m-2 s-1"
     with pytest.raises(ValueError, match="dust_deposition in 'g m-2 s-1'"):
-        load()
+        load("grams.nc")
