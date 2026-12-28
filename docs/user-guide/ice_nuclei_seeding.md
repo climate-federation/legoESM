@@ -89,6 +89,7 @@ difference of the two forms is stored for every test column in
   per kg of dry air, as WRF does: where clouds remove more, it creates particles. In the
   test columns one 300 s step adds up to 8.9 % (`nwfa`, a warm rain shower) and
   2.1 % (`nifa`, cirrus) of a column's number; with `aer_init_opt: 2` at most 3e-6.
+  A run without dust (`nifa_init_scale: 0`) starts from that lower bound.
 - WRF makes water where rain meets snow or cloud ice (up to 2.8 kg per m² in one
   step of a deep test column,
   [issue 3217](https://github.com/climate-federation/legoESM/issues/3217)) and a
