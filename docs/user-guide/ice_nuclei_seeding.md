@@ -101,7 +101,8 @@ difference of the two forms is stored for every test column in
   10 % per 300 s step where rain and graupel meet.
 - Droplets form with the model's resolved vertical velocity (at least 0.01 m/s),
   so a coarse mesh forms few of them.
-- A restart needs a checkpoint written with this scheme.
+- A restart needs a checkpoint written with this scheme, and takes the numbers
+  from it: the start scales then have no effect.
 - Radiation (`rrtmgp`) reads the droplet and crystal numbers, so seeding also
   changes the particle sizes it sees. The sizes follow the size distributions of
   the Morrison scheme, not WRF's own radii for this scheme. Snow and graupel are
