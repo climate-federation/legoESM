@@ -168,6 +168,11 @@ def _compiler_flags(route, devices, mode):
         flags += " --xla_disable_hlo_passes=algsimp"
     if mode != "off" and route.startswith("latlon-step"):
         flags += " --xla_cpu_use_fusion_emitters=false"
+    if route == "duo-window":
+        # XLA's concurrent schedule for CPUs runs two of the step's exchanges at once.
+        # JAX 0.10 gives all exchanges one channel id, so they meet in one rendezvous
+        # and XLA aborts ("Unexpected number of participants").
+        flags += " --xla_cpu_enable_concurrency_optimized_scheduler=false"
     return flags
 
 
