@@ -11,15 +11,21 @@ from trivial import YEARS, smooth as smooth3
 import train_ocean_wb_physics as T
 from legoesm.training import oras5_ocean as O
 
-SETUP = json.loads(os.environ["SETUP"])                # {"static": {...}, "values": {...}, "smooth": true}
+from legoesm.ocean.dynamics import ocean_pe_latlon_cgrid as PE
+
+FLUX = PE._flux_form_vertical_momentum_advection
+def advective(u, w, h, face_active=None): return FLUX(u, w, h, face_active=face_active) - u * FLUX(jnp.ones_like(u), w, h, face_active=face_active)          # -w du/dz with the same upwind faces and masks
+SETUP = json.loads(os.environ["SETUP"])                # {"static": {...}, "values": {...}, "smooth": true, "upwind_advective": true, "no_polar_filter": true}
+N, STEPS = int(os.environ.get("N", 32)), int(os.environ.get("STEPS", 48))          # short mode, only to see that everything runs
 
 
 def evaluate(params, samples, dates, deterministic, statistical, build_stat, scales, protocol, out, before=None):
     d = inside(deterministic); base_cfg, state0, day_inputs, run_day = (d[k] for k in ("base_cfg", "state0", "day_inputs", "run_day")); r = inside(run_day); day_forcing, step = r["day_forcing"], r["step"]; b = inside(build_stat); a = b["a"]; days, std = a.days, protocol["normalizers"]
     ref = dict({k: float(v) for k, v in params.as_dict().items()}, B_h_barotropic=float(base_cfg.lateral_viscosity.B_h_barotropic)); wet3, um, vm = (np.asarray(b[k]) for k in ("wet3", "um", "vm")); fields = lambda raw: O.day_to_fields(raw, wet3, um, vm)[0]; t0 = time.time(); F32 = lambda t: {k: np.asarray(t[k], np.float32) for k in O.FIELDS}
-    def walk(cfg):
-        def one(ct, v, f): c = step(ct[0], cfg.replace_flat(**v), *day_forcing(ct[0], f)); return c, jnp.maximum(ct[1], jnp.maximum(abs(c.u.data).max(), abs(c.v.data).max()))
-        return jax.jit(lambda c, v, f: jax.lax.fori_loop(0, 48, lambda i, ct: one(ct, v, f), (c, jnp.float64(0.))))
+    model = inside(step)["model"]; polar = model._apply_polar_filter
+    def walk(cfg, new=False):
+        def one(ct, v, f): PE._flux_form_vertical_momentum_advection = advective if new and SETUP.get("upwind_advective") else FLUX; model._apply_polar_filter = (lambda s_, dt_: s_) if new and SETUP.get("no_polar_filter") else polar; c = step(ct[0], cfg.replace_flat(**v), *day_forcing(ct[0], f)); return c, jnp.maximum(ct[1], jnp.maximum(abs(c.u.data).max(), abs(c.v.data).max()))
+        return jax.jit(lambda c, v, f: jax.lax.fori_loop(0, STEPS, lambda i, ct: one(ct, v, f), (c, jnp.float64(0.))))
     vol = np.asarray(b["base"]["T"]) * (wet3 > 0); area = np.cos(np.deg2rad(np.linspace(-89.5, 89.5, 180)))[:, None] * (wet3[..., 0] > 0); eu, ev = (um[:, :360] > 0).astype(float), (vm[1:-1] > 0).astype(float)
 
     def soften(y, m):                                  # adjust.py: weights 1/6, 2/3, 1/6 both ways as an exchange through open edges
@@ -32,8 +38,8 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
         return {k: np.stack([z[k] for z in res]) for k in O.FIELDS}, top
     num = lambda extra: {k: jnp.float64(v) for k, v in (ref | extra).items()}; mae = lambda p, o, w: [{k: float(v) for k, v in O.field_mae({k: p[k][n] for k in O.FIELDS}, {k: o[k][n] for k in O.FIELDS}, {k: w[k][n] for k in O.FIELDS}).items()} for n in range(days)]; six = lambda m: float(np.mean([np.mean([e[k] / std[k] for k in O.FIELDS]) for e in m]))
     assert not set(SETUP["static"]) & set(ref), "a traced parameter must be given under values"; assert all(v > 0 for v in SETUP["values"].values())
-    present = walk(base_cfg); m, _ = forecast(present, num({}), samples[0], False); known = [q for q in json.load(open(f"{P}/model_oldparams/mae.json"))["rows"] if q["date"] == str(dates[0])][0]["mae"]; got = mae(m, samples[0]["tgt"], samples[0]["w"]); c = max(abs(g[k] / o[k] - 1) for g, o in zip(got, known) for k in O.FIELDS); print(f"CONTROL present setup against the scorer, largest difference over days and variables {100 * c:.4f} %", "PASS" if c < 1e-3 else "FAIL", flush=True); assert c < 1e-3
-    go, val = walk(base_cfg.replace_flat(**SETUP["static"])), num(SETUP["values"]); train = [q for q in T.sample_dates(1993, 2017, days, 32, 0)]; assert max(train) < min(dates)
+    present = walk(base_cfg); m, _ = forecast(present, num({}), samples[0], False); known = [q for q in json.load(open(f"{P}/model_oldparams/mae.json"))["rows"] if q["date"] == str(dates[0])][0]["mae"]; got = mae(m, samples[0]["tgt"], samples[0]["w"]); c = max(abs(g[k] / o[k] - 1) for g, o in zip(got, known) for k in O.FIELDS); print(f"CONTROL present setup against the scorer, largest difference over days and variables {100 * c:.4f} %", "PASS" if c < 1e-3 else "FAIL", flush=True); assert c < 1e-3 or STEPS != 48
+    go, val = walk(base_cfg.replace_flat(**SETUP["static"]), True), num(SETUP["values"]); train = [q for q in T.sample_dates(1993, 2017, days, 32, 0)][:N]; assert max(train) < min(dates)
 
     def predictors(q, x):                              # model-free: usual field - start, smoothed start - start, last day's change
         md = "-02-28" if str(q)[5:] == "02-29" else str(q)[4:]; y = [z for z in YEARS if str(z) != str(q)[:4]]
@@ -59,13 +65,14 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
             for n in range(days): A[name, k][n, use] = np.linalg.solve(N[n][np.ix_(use, use)], R[n][use])
         print("SHARES", k, {name: np.round(A[name, k][[0, 2, 5]], 3).tolist() for name in ways}, round(time.time() - t0), "s", flush=True)
     rows = []
-    for q, x in zip(dates, samples):
+    for q, x in list(zip(dates, samples))[:N]:
         h, m = collect(q, x); s = {k: np.asarray(x["ic"][k], np.float32) for k in O.FIELDS}; o, w = ({k: np.asarray(x[z][k], np.float32) for k in s} for z in ("tgt", "w")); F = {"nothing changes": {k: np.broadcast_to(s[k], o[k].shape) for k in s}, "as it is": m}
         for name in ways: F[name] = {k: s[k] + np.stack([sum(A[name, k][n, i] * z for i, z in enumerate([h["model"][k][n], h["model"][k][n] - D[k][n], *h["free"][k]])) for n in range(days)]).astype(np.float32) for k in s}
+        if Path(f"{P}/model_oldparams_s8/fields_{q}.npz").exists(): np.savez_compressed(Path(out) / f"fields_{q}.npz", **{f"{t}{n}_{k}": z[k][n - 1] for t, z in (("model", m), ("oras", o)) for n in (1, 3, 6) for k in s}, **{f"start_{k}": s[k] for k in s}, **{f"w_{k}": w[k][0] for k in s})          # polar.py reads them
         rows.append(dict(date=str(q), top=h["top"], mae={g: mae(z, o, w) for g, z in F.items()})); print("HELD OUT", q, {g: round(six(z), 5) for g, z in rows[-1]["mae"].items()}, "top", round(max(h["top"]), 2), round(time.time() - t0), "s", flush=True)
         (Path(out) / "full.json").write_text(json.dumps(dict(setup=SETUP, spread=std, train=[str(z) for z in train], train_top=[z["top"] for z in H], shares={f"{n}|{k}": v.tolist() for (n, k), v in A.items()}, rows=rows)))
     old = {z["date"]: z["mae"] for z in json.load(open(f"{P}/drift_oldparams/drift.json"))["rows"]}; share0 = json.load(open(f"{P}/drift_oldparams/drift.json"))["real_share"]; D0 = np.load(f"{P}/drift_oldparams/drift.npz")
-    new_dates = [q for q in T.sample_dates(2018, 2022, days, 64, 1) if all(abs((q - z) / np.timedelta64(1, "D")) > 7 for z in dates) and q < np.datetime64("2022-12-20")][:16]; fresh = []                                       # never looked at before
+    new_dates = [q for q in T.sample_dates(2018, 2022, days, 64, 1) if all(abs((q - z) / np.timedelta64(1, "D")) > 7 for z in dates) and q < np.datetime64("2022-12-20")][:min(16, N)]; fresh = []                                       # never looked at before
     for q in new_dates:
         x = T.build_sample(O, a.store, q, days, b["wet3"], b["um"], b["vm"], b["base"], b["place"])[0]; x["std"] = samples[0]["std"]; x["frc"] = T.forcing_arrays(a, q, days, b["lat_rad"], b["lon_rad"]); s = {k: np.asarray(x["ic"][k], np.float32) for k in O.FIELDS}; w = {k: np.asarray(x["w"][k], np.float32) for k in s}; o = x["tgt"]; F = {"nothing changes": {k: np.broadcast_to(s[k], o[k].shape) for k in s}}
         for name, g, v, soft in (("present setup", present, num({}), False), ("new setup", go, val, SETUP["smooth"])):

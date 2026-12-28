@@ -476,3 +476,33 @@ SIZE OF THE EXTRA TERM WORLDWIDE (extra.py, extra.png; forecasts with the presen
 2026-12-28 16:20 feed.py, 12 h more from the state of hour 144, surface u at 0.5N 130.5E (start -5.35 m/s): as it is -5.75 (factor 1.08); matching vertical form alone -2.41 (0.45). The extra term computed by hand from the state, u x divergence, is -14.7 m/s
   per day there (divergence 2.75 per day) and equals the difference of the two forms in the model's own budget (-13.97 against +0.25). The rule asked for a factor above 1.1 without the change; it is 1.08, so feed.py's rule is NOT met by the letter
   (the runaway is saturating on day 7). The deciding test is remedy_cpu / remedy.py, which start before the runaway (GLM asks for the same).
+
+2026-12-28 16:37 feed.py COMPLETE (feed.png), surface u at 0.5N 130.5E after 12 h more (start -5.35): as it is -5.75; matching vertical form, centred -2.41, upwind -2.36; both + corrected energy gradient -2.47 / -2.42, + mean of squares -2.15; energy
+  gradient alone: corrected -5.26, mean of squares -5.62; flow-dependent friction -4.71; friction 26,000 -5.47, with 4 x at the equator -4.03. By the letter of the rule NO (as it is 1.076, the rule asked for 1.1); in substance every case with the matching
+  vertical form falls by more than half, no other change does. The form of the energy gradient hardly matters here.
+remedy_cpu.py, first date (1993-05-31, 6 days), top speed and 6-day error: no extra friction 6-day 0.13381, 2.30 m/s -> matching form 0.13374, 1.61 (+ corrected energy gradient 0.13374, 1.56); weak friction 0.12424, 5.54 m/s -> matching form 0.12409,
+  1.68 m/s, u at the bad spot -1.25 (ORAS5 -1.1). The fastest point is now the deep passage at 6N 120E (1000 m), a false connection of the Sulu and Celebes Seas (basins.py).
+
+2026-12-28 16:39 THE POLAR FILTER (read off the code and the resolved settings): use_polar_filter = True, cutoff 60 deg, polar_filter_max_wave_speed = 300 m/s, safety 0.85, applied to u and v at every step of 1800 s (tracers and sea level: off). It keeps zonal
+  wavenumbers up to 0.85 sqrt(3) R cos(lat) / (300 x 1800) = 17.4 cos(lat): 8.7 waves around the globe at 60 deg, 5.9 at 70, 3.0 at 80. All shorter waves of the currents (wavelengths below 41, 61, 120 cells) are removed. 300 m/s is the external gravity
+  wave, which our implicit free surface does not limit; the fastest explicit waves (internal, about 3 m/s) would allow more than 180 waves up to 80 deg, i.e. nothing to remove. No issue names it.
+polar.py (existing forecasts, describes): error by latitude and what is left of the zonal scales after a day. remedy.py gets two arms without the filter (alone, and with weak friction + matching forms). RULE before output:
+  P1 THE FILTER COSTS SKILL if without it (friction and forms as trained) the 6-day error of the four dates is at least 2 % lower and lower on all four; it may go if the five 30-day runs stay below 3 m/s.
+The cases "as trained" and "weak friction" are dropped from the GPU list: equator.json has them (same code, dates and starts).
+2026-12-28 16:40 polar.py (polar.png; four held-out dates, forecasts with the present settings): poleward of 60 deg 11 % of the extra error (day 1 and day 6) on 7 % of the scored volume; sea level 35-38 % of its extra error. Energy of u left after a day / ORAS5, zonal
+  wavelengths > 36, 36-12, 12-6, 6-3, 3-2 cells: 61-75 S 0.60, 0.00, 0.00, 0.00, 0.03; 61-75 N 0.06, 0.01, 0.00, 0.00, 0.01 (ORAS5 1.0-1.2): the filter erases the currents there. 40-59 S 0.87, 0.67, 0.52, 0.47, 1.79; 40-59 N 0.91, 0.87, 0.65, 0.65,
+  2.00: friction takes the middle scales, and at 2-3 cells the model has twice ORAS5's energy (grid noise). 35-60 S holds 38 % of the extra error on day 1.
+  The two cases without the filter also run on ordinary nodes (remedy_cpu trained_nofilter, weak_both_nofilter).
+2026-12-28 16:42 CODEX ON THE FILTER (review/filter.answer): HOLDS WITH A CORRECTION. The cap is as stated (8 waves just poleward of 60 deg, 3 at 78 and 80); the implicit surface removes the external-wave limit; Laplacian at 80 deg 0.69 (Euler limit 2), scaled
+  biharmonic 0.02, GM/Redi 0.036, advection Courant 0.093 per m/s (0.28 at 3 m/s). Not proven: that nothing breaks without it (the filter's own guarantee is for RK3, we run forward Euler). Its recommendation: no external-wave filtering with an implicit surface,
+  after a stability test. That test is remedy_cpu trained_nofilter and weak_both_nofilter (30296531, 30296532; rule P1 above).
+2026-12-28 16:57 remedy_cpu nofric_match (30295194), 15 days from 1999-09-27, no extra equatorial friction WITH the matching vertical form: top speed 2.06 m/s on day 1, 1.62-1.66 later, finite, highest point 2.5S 119E at level 21; the same without it (equator.json): above
+  3 m/s from day 5, 7.1 on day 7, 11.3 on day 8.
+Repair on main's code: branch fix/ocean-vertical-momentum-form (worktree wt_vertmom), new option "upwind_advective" for the lat-lon and MPAS oceans, default NOT moved. Codex (review/vm1.answer): sign, masks, boundaries correct; two points: (1) three-stage momentum
+  integrator hands only the first stage's depth mean to the free surface: existing design for every term, left; (2) direct calls skipped the refusals: guard + test added. GLM: CLEAN. 79 tests pass; with the old form put back 7 of the new ones fail.
+2026-12-28 17:07 remedy_cpu, 15 days from 1999-09-27 (top speed on days 1, 6, 11, 15): no extra friction + matching form + corrected energy gradient 1.91, 1.58, 1.68, 1.74; WEAK FRICTION + MATCHING FORM 2.07, 1.83, 1.78, 1.85 m/s (highest at 0.5N 130.5E, surface: the old
+  bad spot, now bounded). Without the matching form weak friction reached 4.7 on day 6, 126 on day 9, non-finite on day 10 (equator.json).
+2026-12-28 17:10 (before output) THE GPU JOB 30295073 now runs, on one card: remedy.py with three cases (weak + matching form; as trained + matching form; no extra friction + matching form) on four dates and five 30-day starts, and beside it (partners.sh) the FINAL
+  SETUP "weak": no extra equatorial friction, A_h 2e3, B_h 1e14 (depth mean 1e12), matching vertical form (upwind), smoothed start in the score: full.py (rules F1, F2 above) and one-year runs from 2010-01-01 and 2010-07-01 with the 26 Dec parameters otherwise.
+  YEAR RULE: stable if both runs finish 365 days with the daily surface currents below 3 m/s. On ordinary nodes: the case without the polar filter on all four dates (P1) and weak friction with the two production forms (centred) on four dates + 15 days.
+  "weak + corrected form + no filter", 1993-05-31: 6-day error 0.12344 against 0.12410 with the filter (0.5 % lower), top 1.68 m/s; "as trained, no polar filter" 0.13827.

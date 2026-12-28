@@ -20,7 +20,8 @@ NEMO = dict(A_h_eq_boost=.05, A_h_eq_sigma_deg=7.); WEAK = dict(A_h=2e3, B_h=1e1
 # name: (settings, values, upwind advective vertical form)
 ALL = {"as trained": ({}, {}, False), "as trained, matching vertical form": ({}, {}, True), "as trained, matching form + mean of squares": (C2, {}, True), "no extra friction": (NO, {}, False), "no extra friction, matching vertical form": (NO, {}, True), "no extra friction, matching form + mean of squares": (NO | C2, {}, True),
        "weak friction": (NO, WEAK, False), "weak, matching vertical form": (NO, WEAK, True), "weak, matching form, centred": (NO | ZAD, WEAK, False), "weak, matching form + mean of squares": (NO | C2, WEAK, True), "weak, matching form + corrected energy gradient": (NO | HW, WEAK, True), "weak, mean of squares": (NO | C2, WEAK, False),
-       "weak, production forms": (NO | ZAD | HW, WEAK, False), "NEMO's friction shape, production forms": (NEMO | ZAD | HW, dict(B_h_barotropic=1e12), False), "NEMO's friction shape, matching form + corrected energy gradient": (NEMO | HW, dict(B_h_barotropic=1e12), True), "no extra friction, matching form + corrected energy gradient": (NO | HW, {}, True)}
+       "weak, production forms": (NO | ZAD | HW, WEAK, False), "NEMO's friction shape, production forms": (NEMO | ZAD | HW, dict(B_h_barotropic=1e12), False), "NEMO's friction shape, matching form + corrected energy gradient": (NEMO | HW, dict(B_h_barotropic=1e12), True), "no extra friction, matching form + corrected energy gradient": (NO | HW, {}, True),
+       "as trained, no polar filter": ({}, {}, False), "weak, matching form + corrected energy gradient, no polar filter": (NO | HW, WEAK, True)}
 ARMS = {k: ALL[k] for k in (os.environ.get("ARMS") or Path(P + "/remedy_arms.txt").read_text()).replace("|", "\n").split("\n") if k.strip()}; SHORT, DAYS = int(os.environ.get("SHORT", 4)), int(os.environ.get("DAYS", 30))
 FLUX = PE._flux_form_vertical_momentum_advection
 def advective(u, w, h, face_active=None): return FLUX(u, w, h, face_active=face_active) - u * FLUX(jnp.ones_like(u), w, h, face_active=face_active)          # -w du/dz with the same upwind faces and masks
@@ -35,12 +36,13 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
         return jax.jit(lambda c, v, f: jax.lax.fori_loop(0, 48, lambda i, ct: one(ct, v, f), (c, jnp.float64(0.))))
     judge = jax.jit(O.field_mae); cfgs = {n: base_cfg.replace_flat(**q[0]) for n, q in ARMS.items()}; day = {n: walk(c) for n, c in cfgs.items()}; num = lambda n: {k: jnp.float64(v) for k, v in (ref | ARMS[n][1]).items()}
 
-    def form(n): PE._flux_form_vertical_momentum_advection = advective if ARMS[n][2] else FLUX          # looked up while an arm is traced (its first call)
+    polar = model._apply_polar_filter
+    def form(n): PE._flux_form_vertical_momentum_advection = advective if ARMS[n][2] else FLUX; model._apply_polar_filter = (lambda s_, dt_: s_) if "no polar filter" in n else polar          # both looked up while an arm is traced (its first call)
 
     def budget(n, c, f):                               # the model's own split of the momentum equation at the fast spot, m/s per day
         if model is None: return None
         _, q = jax.jit(lambda c_, v: model.tendencies_with_diagnostics(c_, day_forcing(c_, f)[1], dt=1800., config=cfgs[n].replace_flat(**v)))(c, num(n)); return {f"{u}{j},{i}": {k: [round(86400 * float(np.asarray(getattr(q, k).data)[j, i, l]), 3) for l in (0, 5, 10, 15)] for k in q._fields if k.endswith("_" + u) and getattr(q, k) is not None and float(abs(np.asarray(getattr(q, k).data)[j, i]).max()) > 0} for u, j, i in SPOT}
-    train = [q for q in T.sample_dates(1993, 2017, 6, 16, 0)]; use = [train[0], train[4], train[1], train[8]][:SHORT]; assert max(use) < min(dates); print("DATES", [str(q) for q in use], flush=True)
+    train = [q for q in T.sample_dates(1993, 2017, 6, 16, 0)]; use = [train[0], train[4], train[1], train[8]][:SHORT]; assert max(use) < min(dates); print("DATES", [str(q) for q in use], flush=True); samples.clear() if isinstance(samples, list) else None          # not used here; frees about 80 GB for the partners
     for q in use:
         x = T.build_sample(O, a.store, q, 6, b["wet3"], b["um"], b["vm"], b["base"], b["place"])[0]; f = T.forcing_arrays(a, q, 6, b["lat_rad"], b["lon_rad"]); still = [{k: float(v) for k, v in judge({z: x["ic"][z] for z in O.FIELDS}, *({y: x[z][y][k_] for y in O.FIELDS} for z in ("tgt", "w"))).items()} for k_ in range(6)]; rows.append(dict(arm="nothing changes", date=str(q), mae=still))
         for n in ARMS:
@@ -64,5 +66,9 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
 
 
 if __name__ == "__main__":
+    import subprocess
+    mate = subprocess.Popen(["bash", P + "/partners.sh"]) if os.environ.get("JAX_PLATFORMS") == "cuda" else None          # the held-out score and the one-year runs share this job's card
     T.energy_evaluate = evaluate
-    T.main(sys.argv[1:])
+    try: T.main(sys.argv[1:])
+    finally:
+        if mate: mate.wait()
