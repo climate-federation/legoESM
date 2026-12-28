@@ -729,9 +729,12 @@ def main(argv=None):
             if abs(ke) > abs(lim["worst"][0]):
                 lim["worst"] = (ke, i + 1)
         if heat_diag:
-            cut = np.asarray(host(stepper.last_pre_remap["heat_limiter_removed"]))
-            if not np.isfinite(cut).all():
+            cut = np.asarray(host(stepper.last_heat_withheld))
+            heat = np.asarray(host(stepper.last_pre_remap["heat_budget"]))
+            if not (np.isfinite(cut).all() and np.isfinite(heat).all()):
                 raise SystemExit(f"non-finite withheld heat at step {i + 1}")
+            for k, name in enumerate(("asked_j", "returned_j")):
+                lim[name] = lim.get(name, 0.0) + float(np.sum(heat[..., k] * area6) / FV3_GRAV)
             lim["heat_j"] = lim.get("heat_j", 0.0) + float(np.sum(cut[..., 0] * area6) / FV3_GRAV)
             lim["heat_abs_j"] = lim.get("heat_abs_j", 0.0) + float(
                 np.sum(cut[..., 1] * area6) / FV3_GRAV
@@ -818,9 +821,11 @@ def main(argv=None):
             say(
                 f"[WHERE] t={g('t_s') / 3600.0:.2f} h: max |w| {g('max_w'):.2f} m/s at "
                 f"lat {g('w_lat'):+.1f} lon {g('w_lon'):.1f} level {g('w_level'):.0f} "
-                f"({g('w_p_hpa'):.2f} hPa reference), cells at the w limiter {g('w_cells_at_limiter'):.0f}; "
+                f"({g('w_p_hpa'):.2f} hPa reference), "
+                f"cells at the w limiter {g('w_cells_at_limiter'):.0f}; "
                 f"max wind {g('max_wind'):.1f} m/s at lat {g('wind_lat'):+.1f} lon "
-                f"{g('wind_lon'):.1f} level {g('wind_level'):.0f} ({g('wind_p_hpa'):.2f} hPa reference); "
+                f"{g('wind_lon'):.1f} level {g('wind_level'):.0f} "
+                f"({g('wind_p_hpa'):.2f} hPa reference); "
                 f"above 2 hPa: wind 99th percentile {g('top_wind_p99'):.1f} m/s, "
                 f"T 99th percentile {g('top_t_p99'):.1f} K, T max {g('top_t_max'):.1f} K"
             )
@@ -858,13 +863,13 @@ def main(argv=None):
             f"{lim['heat_cols']} column-steps; net heat withheld {lim['heat_j']:.3e} J = "
             f"{lim['heat_j'] / cell_s:.2e} W/m2 mean, sum of magnitudes "
             f"{lim['heat_abs_j']:.3e} J = {lim['heat_abs_j'] / cell_s:.2e} W/m2 "
-            f"(heat the damping removed and the limiter did not return"
-            + (
-                "; FV3's line deposits cp/cv times the heat it applies, an excess "
-                "that is not in this number)"
-                if args.d_con_nh_closure == "fortran"
-                else ")"
-            )
+            f"(heat the damping removed and the limiter did not return)"
+        )
+        created = lim["returned_j"] - (lim["asked_j"] - lim["heat_j"])
+        say(
+            f"[HEATBUDGET] closure {args.d_con_nh_closure}: heat asked for "
+            f"{lim['asked_j'] / cell_s:.4e} W/m2, returned {lim['returned_j'] / cell_s:.4e}, "
+            f"withheld {lim['heat_j'] / cell_s:.2e}, created {created / cell_s:.2e}"
         )
     if args.pre_remap_diag:
         parts = {}

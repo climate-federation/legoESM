@@ -28,6 +28,9 @@ the Gaussian cell's east and north, so the poles need no special case.
 
 The target grid is an argument (``--n-max``, ``--dealiasing``); nothing here
 depends on which one is chosen.
+
+Run it on a finished directory.  Each shard ends with the number of stores that
+are still missing in ``--out-dir``; a rerun does those and skips the finished ones.
 """
 from __future__ import annotations
 
@@ -109,7 +112,8 @@ def remap_state(get, n_plev, cube_lon, cube_lat, grid, weights):
     ``ps`` ``(cell,)`` or a level variable ``(cell, plev)``."""
     shape = cube_lon.shape
     lev = lambda name: np.asarray(get(name), dtype=np.float64).T.reshape((n_plev,) + shape)  # noqa: E731
-    out = {"ps": remap_scalar(np.asarray(get("ps"), dtype=np.float64).reshape(shape), weights)[None]}
+    ps = np.asarray(get("ps"), dtype=np.float64).reshape(shape)
+    out = {"ps": remap_scalar(ps, weights)[None]}
     for name in ("z", "t", "w", "q"):
         out[name] = remap_scalar(lev(name), weights)
     out["u"], out["v"] = remap_wind(lev("u"), lev("v"), cube_lon, cube_lat,
@@ -282,6 +286,11 @@ def main(argv=None):
         os.rename(tmp / store.name, done)
         print(f"[REMAP] {store.name} -> {done}", flush=True)
     shutil.rmtree(tmp, ignore_errors=True)
+    # shards split the stores by their position in the list each one read: a source
+    # still growing, or a sibling shard still running, shows here
+    left = [p.name for p in src.glob("*.zarr") if not (out / p.name).exists()]
+    print(f"[REMAP] shard {args.shard} done, {len(left)} stores of {src} not remapped yet",
+          flush=True)
 
 
 if __name__ == "__main__":

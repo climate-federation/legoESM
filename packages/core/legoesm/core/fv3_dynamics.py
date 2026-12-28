@@ -833,6 +833,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         st = ac["state"]
         nhc = ac["nh"]
         g = ac["press"]
+        # NH d_con: what this cycle's rate limiter withheld, and (with
+        # pre_remap_diag) the heat asked for, returned and withheld
+        heat_out = (ac.get("heat_limiter_removed"), ac.get("heat_budget"))
         if nq > 0:
             # :517/:528-540 tracer_2d_1L on the accumulated capacitors
             # (inline_q is refused above, so the gate is just nq)
@@ -902,9 +905,10 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     .set(g["pk"])
             # SEVEN elements, like the other return: the carry gained
             # nsplt/nsplt_exceeded and this early branch was missed.
-            # THREE aux elements, like the other return (no remap: no
-            # pre-remap diagnostics, so no withheld-heat one either)
-            return (st, newpr, qq, om, nhc, nspl, nexc), (ac["stages"], None, None)
+            # FOUR aux elements, like the other return (no remap: no
+            # pre-remap state)
+            return (st, newpr, qq, om, nhc, nspl, nexc), (
+                ac["stages"], None, *heat_out)
 
         # press refresh hoisted out of the spec's per-face loop: each
         # face's update touches only that face's slices and no face reads
@@ -1139,11 +1143,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                                  fixer_on=apply_heat)
                     for t in range(nb)])
 
-        # NH d_con: the heat this cycle's rate limiter withheld (diagnostic)
-        hcut = ac.get("heat_limiter_removed") if pre_remap_diag else None
         return (st, pr, qq, om, nhc, nspl, nexc), (
-            ac["stages"], pre_remap, hcut,
-            ac.get('heat_budget') if pre_remap_diag else None)
+            ac["stages"], pre_remap, *heat_out)
 
     # nsplt seeds at 1 (a schedule of all-ones is "no sub-cycling", the
     # correct answer when nq == 0 and the tracer routine never runs) and
@@ -1168,12 +1169,13 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             hcut = hcut + jnp.sum(hmid, axis=0)
         if hbudget is not None:
             hbudget = hbudget + jnp.sum(bmid, axis=0)
-    if hcut is not None:
-        pre_remap = {**pre_remap, "heat_limiter_removed": hcut}
     if hbudget is not None:
-        pre_remap = {**pre_remap, 'heat_budget': hbudget}
+        pre_remap = {**(pre_remap or {}), "heat_limiter_removed": hcut,
+                     "heat_budget": hbudget}
     state, press, q, omga, nh, nsplt, nsplt_exceeded = carry
     extra = {"pre_remap": pre_remap} if (omega_diag or pre_remap_diag) else {}
+    if hcut is not None:                 # with or without diagnostics: energy
+        extra["heat_limiter_removed"] = hcut       # taken out and not returned
     return {**extra, "state": state, "press": press, "q": q, "omga": omga, "nh": nh,
             # C5, propagated: check_nsplt_schedule(out) is the caller's
             # gate and works on this dict unchanged.
@@ -1280,7 +1282,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             # unconstrained makes GSPMD resolve it REPLICATED, i.e. a
             # full gather of every stage array at each step's boundary.
             _face_roots = ("state", "press", "q", "omga", "nh", "stages",
-                           "pre_remap")
+                           "pre_remap", "heat_limiter_removed")
             out = {**out,
                    **{k: jax.tree.map(
                           lambda x: jax.lax.with_sharding_constraint(

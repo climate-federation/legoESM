@@ -236,7 +236,7 @@ def build_era5_ic_zarr(
             # The Gaussian fill interpolates along each reduced row.  Surface
             # height is filled linearly, so p_s is filled linearly in ln(p_s):
             # a linear fill is up to 4.5 hPa above the log-linear one between
-            # raw points (era5_pool_fill_check.py, 2020-01-01 00 UTC).  KNOWN
+            # raw points (measured on 2020-01-01 00 UTC).  KNOWN
             # DIFFERENCE: the log-linear fill's global mean p_s is 0.0064 hPa
             # (6.5e-6) below the raw rows'; the linear fill's is +0.0002 hPa.
             log_fill = grid == "gaussian" and varname == "surface_pressure"

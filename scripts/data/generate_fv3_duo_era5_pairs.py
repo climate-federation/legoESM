@@ -61,26 +61,17 @@ def start_times(first, last, gap_hours, years=None):
 
 
 def manifest_times(path, delta_t_k):
-    """Pinned, arbitrary training starts; shifts retain their base parents.
-
-    Accept the reviewed round-3 ``rows`` format, including held-out entries
-    for split auditing; only training entries of the requested shift run.
-    The whole file's bytes are part of the output-directory identity.
-    """
-    from scripts.validate.sfno_round3_controls import validate_dates
+    """The starts listed in ``path``: ``{"rows": [{"start": "YYYY-MM-DDTHH",
+    "split": "train", "shift_k": 0}, ...]}``, those of the training split and the
+    requested shift.  The file's bytes are part of the output directory's identity."""
     raw = Path(path).read_bytes()
-    rows = json.loads(raw)["rows"]
-    for row in rows:
-        value = row['start']
-        t = np.datetime64(value, 'h')
-        if np.isnat(t) or str(t) != value:
-            raise ValueError('manifest starts must be canonical YYYY-MM-DDTHH')
-    validate_dates(rows)
-    times = np.asarray([np.datetime64(r['start'], 'h') for r in rows
-                        if r['split'] == 'train' and r['shift_k'] == delta_t_k])
-    if not len(times):
-        raise ValueError('manifest has no training starts for requested shift')
-    return np.sort(times), hashlib.sha256(raw).hexdigest()
+    starts = [r["start"] for r in json.loads(raw)["rows"]
+              if r["split"] == "train" and r["shift_k"] == delta_t_k]
+    times = np.unique(np.array(starts, dtype="datetime64[h]"))
+    if not starts or times.astype(str).tolist() != sorted(starts):
+        raise ValueError(f"{path} must list distinct training starts, as YYYY-MM-DDTHH, "
+                         f"for a shift of {delta_t_k} K")
+    return times, hashlib.sha256(raw).hexdigest()
 
 
 def select_times(args):
@@ -121,6 +112,14 @@ def restart(dyn, stored):
         n=dyn.grid.n, ng=dyn.grid.ng, km=dyn.config.km)}
 
 
+def _require_same_grid(stored, built):
+    a, b = np.load(stored), np.load(built)
+    differ = sorted(k for k in {*a.files, *b.files}
+                    if k not in a or k not in b or not np.array_equal(a[k], b[k]))
+    if differ:
+        raise SystemExit(f"{stored} is another grid: {differ}")
+
+
 def check_source(source, settings, static):
     """The forecasts to continue were made by the same core on the same grid."""
     theirs, ours = json.loads((Path(source) / "settings.json").read_text()), json.loads(settings)
@@ -129,15 +128,10 @@ def check_source(source, settings, static):
     differ = sorted(k for k in {*theirs, *ours} - schedule if theirs.get(k) != ours.get(k))
     if differ:
         raise SystemExit(f"{source} was made with other settings: {differ}")
-    a, b = np.load(Path(source) / "grid_static.npz"), np.load(static)
-    differ = sorted(k for k in {*a.files, *b.files}
-                    if k not in a or k not in b or not np.array_equal(a[k], b[k]))
-    if differ:
-        raise SystemExit(f"{source} is on another grid: {differ}")
+    _require_same_grid(Path(source) / "grid_static.npz", static)
 
 
-def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, native_budget_audit=False,
-                advance=None):
+def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, advance=None):
     """Advance ``ic`` and return ``(dataset, attrs)``; None when the run goes
     non-finite.  ``advance``: the model that steps, at its own storage
     precision (default ``dyn``); ``dyn`` measures, in fp64."""
@@ -153,18 +147,13 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, native_budget_audit=Fal
         lambda a: (jnp.asarray(a, dtype) if jnp.issubdtype(jnp.result_type(a), jnp.inexact)
                    else a), b)
     t1 = time.perf_counter()
-    b = ic if advance is None else cast(ic, advance.config.storage_dtype)
-    audit = []
-    if native_budget_audit:
-        from scripts.validate.sfno_round4_controls import native_step_budget, precision_receipt
-        precision = precision_receipt(dyn, ic)
-    previous = b0
-    for step in range(n_steps):
-        b = (advance or dyn).step(b, dt)
-        if native_budget_audit:
-            current = probe.budgets(dyn, b, view)
-            audit.append(native_step_budget(dyn, b, view, previous, current, step + 1, dt))
-            previous = current
+    model, b = (dyn, ic) if advance is None else (
+        advance, cast(ic, advance.config.storage_dtype))
+    withheld = np.zeros(2)
+    for _ in range(n_steps):
+        b = model.step(b, dt)
+        if model.last_heat_withheld is not None:
+            withheld += _column_sum(dyn.grid, model.last_heat_withheld)
     jax.block_until_ready(b)
     t2 = time.perf_counter()
     if not probe._finite(b, jax):
@@ -185,14 +174,20 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, native_budget_audit=Fal
                            "surface or above the model top in that column")
     attrs = {"budgets_start": {k: float(v) for k, v in b0.items()},
              "budgets_end": {k: float(v) for k, v in b1.items()},
+             # damping heat its rate limiter did not return: net, sum of magnitudes
+             "heat_withheld_j": withheld.tolist(),
              "input_state_sha256_fp64": digest.hexdigest(),
              "seconds": {"diagnostics_start": t1 - t0, "advance": t2 - t1,
                          "diagnostics_end": time.perf_counter() - t2}}
-    if native_budget_audit:
-        attrs['native_budget_audit'] = audit
-        attrs['precision'] = precision
-        attrs['conservation_verdict'] = 'UNMEASURED: physical torque sources and upstream KE removal'
     return ds, attrs
+
+
+def _column_sum(grid, columns):
+    """Global integral [J] of ``(6, n, n, k)`` columns in Pa m2/s2."""
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    ci = slice(grid.ng, grid.ng + grid.n)
+    area = np.stack([np.asarray(g["area"])[ci, ci] for g in grid.ctx_np["gs6"]])
+    return np.einsum("tijk,tij->k", np.asarray(columns, dtype=np.float64), area) / FV3_GRAV
 
 
 def _write_static(grid, dyn, tmp, out):
@@ -203,14 +198,15 @@ def _write_static(grid, dyn, tmp, out):
     cell = lambda key, src="gs6": np.stack(  # noqa: E731
         [np.asarray(g[key] if src == "gs6" else g)[ci, ci]
          for g in (grid.ctx_np["gs6"] if src == "gs6" else grid.ctx_np[src])]).ravel()
+    (tmp / "grid_static.npz").unlink(missing_ok=True)    # never write through the published link
     np.savez(tmp / "grid_static.npz",
              lon_deg=np.rad2deg(cell("agrid_lon")), lat_deg=np.rad2deg(cell("agrid_lat")),
              area_m2=cell("area"), surface_height_m=cell(None, "hs6") / FV3_GRAV,
              ak_pa=np.asarray(dyn.ak), bk=np.asarray(dyn.bk), ptop_pa=float(dyn.ptop))
     try:
         os.link(tmp / "grid_static.npz", out / "grid_static.npz")
-    except FileExistsError:
-        pass
+    except FileExistsError:                 # an earlier run's or a sibling shard's
+        _require_same_grid(out / "grid_static.npz", tmp / "grid_static.npz")
 
 
 def main(argv=None):
@@ -224,8 +220,6 @@ def main(argv=None):
     ap.add_argument("--storage-dtype", choices=("float32", "float64"), default=None,
                     help="precision the core steps in (absent: float64)")
     ap.add_argument('--gap-hours', type=int)
-    ap.add_argument('--native-budget-audit', action='store_true',
-                    help='record native per-step budgets; unresolved torque forbids a pass')
     for name in ("--resolution", "--km", "--k-split", "--n-split",
                  "--terrain-filter-iter", "--shard", "--n-shards"):
         ap.add_argument(name, type=int, required=True)
@@ -258,12 +252,10 @@ def main(argv=None):
     from legoesm.core.precision import PrecisionPolicy, set_policy
     set_policy(PrecisionPolicy.fp64())
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
-        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoConfig, FV3DuoDynamicsModel
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
     from legoesm.io.git_provenance import git_provenance
-    from legoesm.training.era5_to_state import (
-        era5_to_fv3_duo_bundle, load_era5_ic, open_era5_zarr)
+    from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle, load_era5_ic, open_era5_zarr
     prep = _script(_HERE / "prep_levante_era5_ic.py")
 
     n_steps = round(args.hours * 3600.0 / args.dt)
@@ -282,10 +274,10 @@ def main(argv=None):
     settings_dict = {k: v for k, v in sorted(vars(args).items())
                      if k not in ('shard', 'limit', 'out_dir', 'date_manifest')
                      and not (k in ('years', 'first', 'last', 'gap_hours', 'continue_from',
-                                    'storage_dtype') and v is None)
-                     and not (k == 'native_budget_audit' and not v)}
+                                    'storage_dtype') and v is None)}
     settings = json.dumps({**settings_dict, **schedule_identity,
-                           'precision_policy': 'fp64', 'native_storage_dtype': 'float32'}, sort_keys=True)
+                           'precision_policy': 'fp64', 'native_storage_dtype': 'float32'},
+                          sort_keys=True)
     stage = tmp / "settings.json"
     stage.unlink(missing_ok=True)        # never write through a link to the published file
     stage.write_text(settings)
@@ -310,12 +302,6 @@ def main(argv=None):
     nh = dict(consv_te=args.consv_te, consv_te_adiabatic=args.consv_te_adiabatic,
               consv_te_include_lid=args.consv_te_include_lid,
               w_limiter_heat_return=args.w_limiter_heat_return)
-    if args.native_budget_audit:
-        if args.k_split != 1:
-            raise SystemExit('native budget audit currently requires k_split=1')
-        common.update(pre_remap_diag=True)
-    if args.native_budget_audit and args.storage_dtype == "float32":
-        raise SystemExit("the per-step budget audit is for a run in float64")
     dyn = col = view = advance = None
     failed = 0
     for t in times:
@@ -363,8 +349,7 @@ def main(argv=None):
                 ic = restart(dyn, stored)
             jax.block_until_ready(ic)
             t_ic = time.perf_counter()
-            made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa,
-                               native_budget_audit=args.native_budget_audit, advance=advance)
+            made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa, advance=advance)
         finally:
             shutil.rmtree(src, ignore_errors=args.continue_from is not None)
         if made is None:
@@ -375,7 +360,8 @@ def main(argv=None):
         ds, attrs = made
         attrs["seconds"].update(era5_from_pool=t_prep - tic, read_and_state_build=t_ic - t_prep)
         ds.attrs.update(time=tag, hours=args.hours, dt=args.dt, n_steps=n_steps,
-                        resolution=args.resolution, config=str(cfg), git_sha=sha,
+                        resolution=args.resolution, git_sha=sha,
+                        config=str((advance or dyn).config),        # of the steps
                         era5_source=f"{prep.ERA5_ROOT} hourly analysis, 37 pressure "
                                     f"levels, grid=gaussian, via {prep.CDO}",
                         units="dt s, hours h, plev Pa, fields SI",

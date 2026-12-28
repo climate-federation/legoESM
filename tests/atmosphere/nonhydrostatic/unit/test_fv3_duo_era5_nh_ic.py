@@ -15,12 +15,19 @@ jax.config.update("jax_enable_x64", True)
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
-
 from legoesm.grids.factory import create_fv3_duo_grid  # noqa: E402
 from legoesm.grids.fv3_native_gridstruct import (  # noqa: E402
-    FV3_GRAV, FV3_OMEGA, FV3_RADIUS_M, FV3_RDGAS)
+    FV3_GRAV,
+    FV3_OMEGA,
+    FV3_RADIUS_M,
+    FV3_RDGAS,
+)
+
 from tests.atmosphere.hydrostatic.unit.test_fv3_duo_era5_orography import (  # noqa: E402
-    Q_CONST, _era5_phis_fn, _synthetic_era5)
+    Q_CONST,
+    _era5_phis_fn,
+    _synthetic_era5,
+)
 
 N, NG, KM = 12, 3, 5
 CI = slice(NG, NG + N)
@@ -35,8 +42,7 @@ _spec.loader.exec_module(probe)
 
 def _build(moist=False, n=N, u_solid=0.0, delta_t_k=0.0, **cfg):
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
-        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoConfig, FV3DuoDynamicsModel
     from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle
     e = _synthetic_era5(2000.0)
     e = e._replace(u=np.broadcast_to(
@@ -83,8 +89,7 @@ def test_nh_ic_delz_uses_virtual_temperature_when_moist():
 
 def test_nh_ic_refuses_a_foreign_model(dry):
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
-        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoConfig, FV3DuoDynamicsModel
     from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle
     dyn, b = dry
     e = _synthetic_era5(2000.0)
@@ -162,8 +167,7 @@ def test_hydrostatic_arm_energy_matches_the_nh_total_at_rest_start(dry):
     the NH total (cv T + geopotential + KE) -- not NH + lid, which is 20 %
     larger on this 500 hPa-lid column -- and sees a wind (non-vacuity)."""
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
-        FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoConfig, FV3DuoDynamicsModel
     from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
     from legoesm.training.era5_to_state import era5_to_fv3_duo_bundle
     dyn, b = dry
@@ -348,8 +352,7 @@ def test_nh_dissipative_heating_returns_the_damped_energy_and_only_warms(monkeyp
 
 
 def test_hord_dyn_is_the_deck_unless_set_and_then_changes_the_step():
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
-        FV3DuoDynamicsModel, duo_sw_deck)
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel, duo_sw_deck
     kw = dict(nord=1, d4_bg=0.05)
     deck = duo_sw_deck(**kw)
     assert duo_sw_deck(hord_dyn=None, **kw) == deck == duo_sw_deck(hord_dyn=6, **kw)
@@ -472,10 +475,11 @@ def test_l64_table_holds_high_terrain_where_l40_cannot():
     >= 100 Pa down to p_s ~ 320 hPa, while FV3's default L40 needs 533 hPa
     (its second-lowest layer is 0.0157 p_s - 737 Pa) -- above the 505.5 hPa
     the 4-pass ERA5 terrain reaches over Tibet at C384 (job 29585251)."""
-    from legoesm import constants
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import duo_eta_table
     from legoesm.grids.vertical import create_hybrid_coordinate
     from legoesm.training.era5_to_state import _hybrid_p_s_floor
+
+    from legoesm import constants
     floors = {}
     for eta, km in (("fv3_l40", 40), ("fv3_l64_gfs", 64)):
         ak, bk, _ = duo_eta_table(eta, km)
@@ -507,9 +511,48 @@ def test_withheld_heat_is_summed_over_the_remap_cycles(monkeypatch):
         assert (budget[..., 2] == float(k_split)).all()
 
 
+def test_withheld_heat_reaches_the_caller_of_every_kind_of_step(monkeypatch):
+    """A rate limit of nearly zero withholds all heat.  No diagnostic is asked for,
+    and it is still reported: by a step, by a compiled segment (the sum over its
+    steps) and by a step whose column is too shallow for a remap."""
+    import legoesm.core.fv3_acoustic_3d as acoustic
+    import legoesm.core.fv3_dynamics as dynamics
+    import legoesm.core.fv3_native_state_3d as native_state
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel
+    monkeypatch.setattr(acoustic, "FV3_DELT_MAX", 1e-30)
+    dyn, b = _build(u_solid=30.0, d_con=1.0, d_con_nh_closure="energy")
+    cuts, state = [], b
+    for _ in range(3):
+        state = dyn.step(state, DT)
+        cuts.append(np.asarray(dyn.last_heat_withheld))
+    assert dyn.last_pre_remap is None and cuts[0].shape == (6, N, N, 2)
+    assert (cuts[0][..., 1] > 0.0).all()
+    dyn.make_segment_fn(3, DT)(b)
+    close = dict(rtol=1e-6, atol=1e-9 * cuts[0].max())
+    np.testing.assert_allclose(np.asarray(dyn.last_heat_withheld), sum(cuts), **close)
+    assert dyn.last_pre_remap is None
+    # with the diagnostic a segment also keeps the last pre-remap state and the budget
+    diag = FV3DuoDynamicsModel(dyn.grid, dyn.config._replace(pre_remap_diag=True))
+    diag.make_segment_fn(3, DT)(b)
+    pre = {k: np.asarray(v) for k, v in diag.last_pre_remap.items()}
+    assert {"u", "v", "pt", "delp", "w", "delz"} < set(pre)
+    np.testing.assert_allclose(pre["heat_budget"][..., 0], sum(cuts)[..., 0], **close)
+    np.testing.assert_allclose(pre["heat_budget"][..., 2], sum(cuts)[..., 0], **close)
+    # none returned: the round-off of an internal energy of 1e9 Pa m2/s2
+    assert np.abs(pre["heat_budget"][..., 1]).max() < 1e-7 * cuts[0].max()
+    monkeypatch.setattr(dynamics, "REMAP_MIN_NPZ", KM)
+    monkeypatch.setattr(native_state, "MAX_KM_WITHOUT_REMAP", KM)
+    out = FV3DuoDynamicsModel(dyn.grid, dyn.config)._step_fn(
+        b["state"], b["press"], b["q"], DT, b["omga"], b["nh"])
+    assert out["pt_units"] == "theta_v"                      # the remap did not run
+    np.testing.assert_allclose(np.asarray(out["heat_limiter_removed"]), cuts[0], rtol=1e-9)
+
+
 def test_temperature_shift_holds_relative_humidity():
     from legoesm.thermo import (
-        saturation_vapor_pressure_trans, vapor_pressure_from_specific_humidity)
+        saturation_vapor_pressure_trans,
+        vapor_pressure_from_specific_humidity,
+    )
     from legoesm.training.era5_to_state import shift_temperature_fixed_rh
     T = np.array([200.0, 240.0, 263.0, 275.0, 300.0])
     p = np.array([5e3, 2e4, 5e4, 8.5e4, 1e5])

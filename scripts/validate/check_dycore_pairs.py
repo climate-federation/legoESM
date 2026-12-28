@@ -3,9 +3,11 @@
 
 ``--dir SHIFT=PATH`` (repeatable) names the directory of each temperature
 shift; every training start of that shift in ``--manifest`` must be there,
-nothing else, finite and with its native input.  Conservation is read from
-the fp64 end-point budgets in the attributes (computed before the fp32
-write): dry air, vapour, and energy plus the lid's p*V as a global-mean flux.
+nothing else, finite and with its native input, the pressure-level fields at
+both ends (missing only outside the column), all stores with the same arrays
+and by one commit.  Conservation is read from the fp64 end-point budgets in the
+attributes (computed before the fp32 write): dry air, vapour, and energy plus
+the lid's p*V as a global-mean flux.
 Seconds are the stored stages (ERA5 read to final diagnostics, not the store
 write); the first start of each directory compiles and is left out.
 Exit status 1 when any bar is missed.
@@ -21,6 +23,7 @@ import numpy as np
 import xarray as xr
 
 NATIVE = {f"state_{k}" for k in ("delp", "delz", "pt", "q", "u", "v", "w")}
+LEVELS = {"ps", "z", "t", "u", "v", "w", "q"}            # at pressure levels, in_* and out_*
 
 
 def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n_planned):
@@ -32,7 +35,7 @@ def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n
     failures = []
     if set(want) != set(dirs):
         failures.append(f"shifts {sorted(dirs)} given, manifest has {sorted(want)}")
-    rows, warm = [], []
+    rows, warm, commits = [], [], set()
     for shift, d in sorted(dirs.items()):
         d = Path(d)
         starts = sorted(want.get(shift, []))
@@ -41,9 +44,16 @@ def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n
             failures.append(f"{d.name}: starts {found} are not the manifest's {starts}")
         if bad := sorted(p.stem for p in d.glob("*.NONFINITE")):
             failures.append(f"{d.name}: non-finite runs {bad}")
-        area = float(np.load(d / "grid_static.npz")["area_m2"].astype(np.float64).sum())
+        grid = np.load(d / "grid_static.npz")
+        area = float(grid["area_m2"].astype(np.float64).sum())
+        layout = None
         for i, t in enumerate(found):
             ds = xr.open_zarr(str(d / f"{t}.zarr"))
+            commits.add(ds.attrs.get("git_sha"))
+            shapes = {k: ds[k].shape for k in ds}
+            layout = layout or shapes
+            if shapes != layout:
+                failures.append(f"{shift:+g} K {t}: other arrays than {found[0]}")
             a = json.loads(ds.attrs["sample"])
             b0, b1 = a["budgets_start"], a["budgets_end"]
             native = [k for k in ds if k.startswith(("in_state_", "state_"))]
@@ -62,6 +72,25 @@ def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n
             if not inputs == outputs == NATIVE:
                 failures.append(f"{shift:+g} K {t}: native input {sorted(inputs)} "
                                 f"and output {sorted(outputs)} are not {sorted(NATIVE)}")
+            start, end = ({k.split("_", 1)[1] for k in {*ds} - {*native}
+                           if k.startswith(tag)} for tag in ("in_", "out_"))
+            if not start == end == LEVELS:
+                failures.append(f"{shift:+g} K {t}: pressure-level input {sorted(start)} "
+                                f"and output {sorted(end)} are not {sorted(LEVELS)}")
+            else:
+                for tag in ("in_", "out_"):
+                    v = {k: ds[tag + k].values for k in LEVELS}
+                    outside = np.isnan(v["t"])         # below the surface or above the top
+                    edge = grid["ak_pa"] + grid["bk"] * v["ps"][:, None].astype(np.float64)
+                    mid = 0.5 * (edge[:, 1:] + edge[:, :-1])       # a level at its rim: either
+                    inside = ((ds["plev"].values > mid[:, :1] * (1 + 1e-5))
+                              & (ds["plev"].values < mid[:, -1:] * (1 - 1e-5)))
+                    if (any(np.isinf(x).any() for x in v.values()) or np.isnan(v["ps"]).any()
+                            or (outside & inside).any()
+                            or (np.isnan(v["z"]) & ~outside).any()
+                            or any(not np.array_equal(np.isnan(v[k]), outside) for k in "uvwq")):
+                        failures.append(f"{shift:+g} K {t}: gaps or infinities in the "
+                                        f"pressure-level {tag[:-1]}put")
             if not all(np.isfinite(ds[k].values).all() for k in native):
                 failures.append(f"{shift:+g} K {t}: non-finite native state")
             for k, bar in (("dry_rel", mass_rel), ("vapour_rel", mass_rel),
@@ -70,6 +99,8 @@ def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n
                     failures.append(f"{shift:+g} K {t}: {k} {row[k]:.3e} beyond {bar:g}")
             if i:
                 warm.append(row["seconds"])
+    if len(commits) > 1:
+        failures.append(f"made by {len(commits)} commits: {sorted(map(str, commits))}")
     summary = dict(n=len(rows), n_warm=len(warm),
                    warm_median_s=float(np.median(warm)) if warm else float("nan"),
                    planned_bytes=n_planned * max((r["bytes"] for r in rows), default=0))
@@ -97,8 +128,9 @@ def main(argv=None):
     Path(a.out_json).write_text(json.dumps(
         dict(bars=bars, summary=summary, failures=failures, rows=rows), indent=1))
     for r in rows:
-        print(f"{r['shift_k']:+g} K {r['start']} {r['seconds']:7.1f} s{' cold' if r['cold'] else ''} "
-              f"{r['bytes'] / 1e6:.0f} MB dry {r['dry_rel']:+.1e} vapour {r['vapour_rel']:+.1e} "
+        print(f"{r['shift_k']:+g} K {r['start']} {r['seconds']:7.1f} s"
+              f"{' cold' if r['cold'] else ''} {r['bytes'] / 1e6:.0f} MB "
+              f"dry {r['dry_rel']:+.1e} vapour {r['vapour_rel']:+.1e} "
               f"energy+lid {r['energy_w_m2']:+.2e} W/m2")
     print(summary)
     print("\n".join(f"MISSED {f}" for f in failures) or f"all bars met, {len(rows)} samples")

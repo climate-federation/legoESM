@@ -697,6 +697,9 @@ class FV3DuoDynamicsModel:
         #: the D-grid ``u``/``v`` the last step handed its remap
         #: (``omega_diag`` only; None otherwise)
         self.last_pre_remap = None
+        # d_con > 0, hydrostatic=False: heat the rate limiter withheld in the
+        # last step or segment, per column (net, sum of magnitudes; Pa m2/s2)
+        self.last_heat_withheld = None
         self.step_face_batched = bool(step_face_batched)
 
     @property
@@ -781,6 +784,7 @@ class FV3DuoDynamicsModel:
         # jax.distributed it must be identical on every process)
         self.last_nsplt = np.asarray(out["nsplt"])
         self.last_pre_remap = out.get("pre_remap")
+        self.last_heat_withheld = out.get("heat_limiter_removed")
         if out["pt_units"] != "K":
             # unreachable while km in {5,10} (> REMAP_MIN_NPZ = 4), but a
             # future km table below 5 would hand back theta_v — fail loudly.
@@ -802,7 +806,10 @@ class FV3DuoDynamicsModel:
         and ``segment`` raises ``ValueError`` before returning the state.
 
         ``segment.raw(state) -> (state, nsplt_exceeded, max_nsplt, last_pre_remap)``
-        exposes the un-jitted, non-donating scan for ``jax.grad`` callers.
+        exposes the un-jitted, non-donating scan for ``jax.grad`` callers;
+        with ``d_con`` on the nonhydrostatic core the last entry also holds
+        ``heat_limiter_removed``.  The heat entries are sums over the segment,
+        the pre-remap state is the last step's.
         ``donate_state=True`` is for forward-only runs where the caller
         treats the input bundle as consumed.
         """
@@ -817,6 +824,8 @@ class FV3DuoDynamicsModel:
                 f"FV3DuoDynamicsModel.make_segment_fn: dt must be > 0, "
                 f"got {dt!r}")
 
+        diag = self.config.omega_diag or self.config.pre_remap_diag
+
         def _one_step(st):
             out = self._step_fn(
                 st["state"], st["press"], st["q"],
@@ -830,7 +839,10 @@ class FV3DuoDynamicsModel:
             nxt = {k: out[k] for k in FV3_DUO_STATE_KEYS}
             step_exc = jnp.asarray(out["nsplt_exceeded"], dtype=jnp.bool_)
             step_ns = jnp.asarray(out["nsplt"], dtype=jnp.int32)
-            pre_remap = out.get("pre_remap") if self.config.omega_diag else None
+            pre_remap = out.get("pre_remap") if diag else None
+            if "heat_limiter_removed" in out:
+                pre_remap = {**(pre_remap or {}),
+                             "heat_limiter_removed": out["heat_limiter_removed"]}
             return nxt, step_exc, step_ns, pre_remap
 
         def _raw_segment(state):
@@ -842,8 +854,11 @@ class FV3DuoDynamicsModel:
                 return st0, exc0, ns0, pre0
 
             def _scan_body(carry, _):
-                st, exceeded, max_nsplt, _prev_pre = carry
+                st, exceeded, max_nsplt, prev_pre = carry
                 nxt, step_exc, step_ns, pre = _one_step(st)
+                if pre is not None:
+                    pre = {**pre, **{k: prev_pre[k] + pre[k] for k in
+                                     ("heat_limiter_removed", "heat_budget") if k in pre}}
                 return (
                     nxt,
                     jnp.logical_or(exceeded, step_exc),
@@ -871,9 +886,10 @@ class FV3DuoDynamicsModel:
                 {"nsplt_exceeded": any_exceeded, "nsplt": max_nsplt}
             )
             # Per-level maximum nsplt across the segment; last_pre_remap is the
-            # final step's pre-remap diagnostic when omega_diag=True, else None.
+            # final step's pre-remap diagnostic when one is asked for, else None.
             self.last_nsplt = np.asarray(max_nsplt)
-            self.last_pre_remap = last_pre
+            self.last_pre_remap = last_pre if diag else None
+            self.last_heat_withheld = (last_pre or {}).get("heat_limiter_removed")
             return final_state
 
         segment.raw = _raw_segment

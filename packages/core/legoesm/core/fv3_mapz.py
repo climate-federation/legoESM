@@ -1964,8 +1964,8 @@ map1_q2_jit = make_map1_q2_jit()
 _L2E_STATIC = (
     "ptop", "akap", "cp", "r_vir", "km", "n", "ng", "kord_mt", "kord_tm",
     "kord_tr", "sphum_index", "last_step", "hydrostatic", "adiabatic",
-    "consv", "kord_wz", "w_limiter", "w_limiter_diag", "w_limiter_heat_return", "rdgas", "grav", "fill",
-    "do_sat_adj", "do_inline_mp", "do_adiabatic_init")
+    "consv", "kord_wz", "w_limiter", "w_limiter_diag", "w_limiter_heat_return",
+    "rdgas", "grav", "fill", "do_sat_adj", "do_inline_mp", "do_adiabatic_init")
 
 
 def make_lagrangian_to_eulerian_jit(fn=lagrangian_to_eulerian):

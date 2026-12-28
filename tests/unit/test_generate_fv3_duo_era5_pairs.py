@@ -105,6 +105,21 @@ def test_years_keep_only_those_start_times_and_the_1482_h_grid_is_the_old_shards
                                            [1958, 1978, 1998, 2018])])
 
 
+def test_a_date_list_gives_its_training_starts_of_the_shift(tmp_path):
+    f = tmp_path / "dates.json"
+    row = lambda start, split="train", shift=0: dict(start=start, split=split, shift_k=shift)  # noqa: E731
+    rows = [row("1961-02-03T05"), row("1960-01-01T00"), row("1958-01-01T00", "validation"),
+            row("1960-01-01T00", shift=2)]
+    f.write_text(json.dumps({"rows": rows}))
+    t, sha = gen.manifest_times(f, 0.0)
+    assert t.astype(str).tolist() == ["1960-01-01T00", "1961-02-03T05"] and len(sha) == 64
+    assert gen.manifest_times(f, 2.0)[0].astype(str).tolist() == ["1960-01-01T00"]
+    for bad in (rows + [row("1960-01-01T00")], rows + [row("1962-01-01")], []):
+        f.write_text(json.dumps({"rows": bad}))
+        with pytest.raises(ValueError, match="distinct training starts"):
+            gen.manifest_times(f, 0.0)
+
+
 CORE = dict(d_con=1.0, d_con_nh_closure="energy", consv_te=1.0, consv_te_adiabatic=True,
             consv_te_include_lid=True, w_limiter_heat_return=True)
 
@@ -154,6 +169,25 @@ def test_a_sample_stepped_in_single_precision_is_measured_in_double():
     assert 0.0 < abs(n["budgets_end"]["dry_mass"] / m["budgets_end"]["dry_mass"] - 1.0) < 1e-6
 
 
+def test_a_sample_records_the_heat_its_limiter_withheld(monkeypatch):
+    import legoesm.core.fv3_acoustic_3d as acoustic
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV, FV3_RADIUS_M
+    monkeypatch.setattr(acoustic, "FV3_DELT_MAX", 1e-30)             # nothing is returned
+    dyn, ic = _build(u_solid=20.0, **CORE)
+    view = gen.probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
+    _, attrs = gen.make_sample(dyn, view, ic, DT, 2, [6.0e4])
+    b, want = ic, np.zeros(2)
+    for _ in range(2):
+        b = dyn.step(b, DT)
+        want += gen._column_sum(dyn.grid, dyn.last_heat_withheld)
+    assert want[0] > 0.0
+    np.testing.assert_allclose(attrs["heat_withheld_j"], want, rtol=1e-12)
+    n = dyn.grid.n                                                   # 1 Pa m2/s2 everywhere
+    np.testing.assert_allclose(gen._column_sum(dyn.grid, np.ones((6, n, n, 1))),
+                               4.0 * np.pi * FV3_RADIUS_M ** 2 / FV3_GRAV, rtol=1e-10)
+
+
 def _args(**given):
     return SimpleNamespace(**{**dict(continue_from=None, date_manifest=None, first=None, last=None,
                                      gap_hours=None, years=None, delta_t_k=0.0), **given})
@@ -194,3 +228,18 @@ def test_only_forecasts_of_the_same_core_and_grid_are_continued(tmp_path):
         source({**same, "d_con": 1.0})
     with pytest.raises(SystemExit, match=r"another grid: \['surface_height_m'\]"):
         source(same, surface_height_m=np.arange(6.0) + 1e-9)
+
+
+def test_a_directory_keeps_one_grid(tmp_path):
+    dyn, _ = _build()
+    tmp, out = tmp_path / "tmp", tmp_path / "out"
+    tmp.mkdir()
+    out.mkdir()
+    gen._write_static(dyn.grid, dyn, tmp, out)
+    published = (out / "grid_static.npz").read_bytes()
+    assert np.load(out / "grid_static.npz")["area_m2"].sum() == pytest.approx(5.1e14, rel=1e-2)
+    gen._write_static(dyn.grid, dyn, tmp, out)                       # the same shard, resumed
+    other = SimpleNamespace(ak=dyn.ak, bk=dyn.bk, ptop=0.0)
+    with pytest.raises(SystemExit, match=r"another grid: \['ptop_pa'\]"):
+        gen._write_static(dyn.grid, other, tmp, out)
+    assert (out / "grid_static.npz").read_bytes() == published
