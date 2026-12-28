@@ -1642,5 +1642,5 @@ def test_clm5_plants_bring_their_leaf_exchange(monkeypatch):
     base = _canopy_cfg()._replace(land_surface_scheme="two_leaf")
     for plants, want in (("calibrated", TwoLeafCanopyConfig().cv), ("clm5", 0.01)):
         cfg = build_multilayer_land_tile(base._replace(land_canopy_plant_constants=plants),
-                                         np.zeros(3), np.arange(3.0), None)["cfg"]
+                                         np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))["cfg"]
         assert cfg.surface_scheme.cv == want
