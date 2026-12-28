@@ -5116,7 +5116,14 @@ class LatLonCGridOceanModel:
                 "adaptive_implicit_vertadv=True is not threaded through the "
                 "implicit_unsplit step (it skips the adaptive stage), so dynzad "
                 "would never be applied. Use barotropic_solver='implicit_cn'.")
-        if (_vert_mom_scheme == "centered_full"
+        if (_vert_mom_scheme == "upwind_advective"
+                and config.momentum_advection != "vector_invariant"):
+            raise ValueError(
+                "vertical_momentum_scheme='upwind_advective' (-w du/dz) is the "
+                "partner of momentum_advection='vector_invariant'; got "
+                f"{config.momentum_advection!r}, whose vertical part is a flux "
+                "or its own reconstruction.")
+        if (_vert_mom_scheme in ("centered_full", "upwind_advective")
                 and getattr(config, "adaptive_implicit_vertadv", False)):
             raise ValueError(
                 f"vertical_momentum_scheme={_vert_mom_scheme!r} is "

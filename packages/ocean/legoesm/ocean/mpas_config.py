@@ -623,7 +623,9 @@ class MPASOceanConfig(NamedTuple):
 
     # Vertical momentum advection (appended at the END: positional callers stay
     # valid). "upwind_perturbation" (default, bit-identical) = 1st-order upwind
-    # flux form of u' = u - u_bar; "nemo_advective" = NEMO dynzad, centered
+    # flux form of u' = u - u_bar, which next to the vector-invariant horizontal
+    # form adds the source +u' * div_h(v); "upwind_advective" = the same faces as
+    # -w*du/dz, without it; "nemo_advective" = NEMO dynzad, centered
     # advective form w*du/dz on the FULL velocity with the cell-area-weighted w
     # at the edge (NEMO ln_dynadv_vec; explicit, as NEMO is below Aimp's Courant
     # threshold).
