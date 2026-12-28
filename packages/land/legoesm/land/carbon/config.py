@@ -104,6 +104,24 @@ PER_COLUMN_FIELDS = (
 )
 
 
+class FireParams(NamedTuple):
+    """What fire does to each pool on burned ground: ``burnt_*`` is the share that goes to the
+    atmosphere, ``killed_*`` the share of the rest that becomes dead matter, both 0-1, scalar or
+    ``(ncol,)``.  See :mod:`legoesm.land.carbon.fire`; :func:`~legoesm.land.carbon.fire.clm5_fire_params`
+    gives CLM5's values per plant type."""
+    burnt_lab: jax.Array
+    burnt_fol: jax.Array
+    burnt_root: jax.Array
+    burnt_wood: jax.Array
+    burnt_lit: jax.Array
+    burnt_som_active: jax.Array
+    killed_lab: jax.Array
+    killed_fol: jax.Array
+    killed_root: jax.Array
+    killed_wood: jax.Array
+    killed_lit: jax.Array
+
+
 class CarbonConfig(NamedTuple):
     """Carbon cycle configuration.
 
@@ -359,6 +377,9 @@ class CarbonConfig(NamedTuple):
     C_lit_init: float = 100.0
     C_som_init: float = 10000.0
 
+    # --- Fire (scheme="differland") ---
+    fire: FireParams | None = None      # None: no fire; else every step also needs its burned area
+
     # --- Seasonal cycle (scheme="seasonal") ---
     nee_amplitude: float = 5e-8   # Peak NEE amplitude [kgCO2/m2/s]
     nee_peak_day: float = 200.0   # Day of peak uptake (NH)
@@ -532,7 +553,7 @@ class CarbonDiagnostics(NamedTuple):
     positive = source to the atmosphere (same as the returned ``co2_flux``).
 
     The breakdown satisfies, by construction (see ``step_carbon_differland``):
-        nee == r_auto - unmet_npp_deficit + r_het - gpp
+        nee == r_auto - unmet_npp_deficit + r_het + fire - gpp
         r_het == r_het_lit + r_het_som + r_het_cwd
         a_fol + a_lab + a_root + a_wood == max(npp, 0)   (allocation closes)
         npp == gpp - r_auto
@@ -567,3 +588,6 @@ class CarbonDiagnostics(NamedTuple):
     som_slow_loss: jax.Array     # Slow SOM total decomposition D_slow
     som_passive_loss: jax.Array  # Passive SOM total decomposition D_passive
     lai: jax.Array          # Leaf area index (C_fol / LCMA)
+    fire: jax.Array         # Carbon burnt to the atmosphere
+    wood_fire: jax.Array    # Wood lost in fire (burnt + killed)
+    som_active_fire: jax.Array   # Net fire gain of active SOM (killed wood and litter - burnt)

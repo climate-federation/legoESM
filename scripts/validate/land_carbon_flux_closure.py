@@ -3,14 +3,15 @@
 
 The driver's NBP is the column pool difference itself, so ``dC - NBP`` closes by
 construction and cannot catch a leak.  This check instead integrates the step's
-carbon process fluxes (``c_gpp``, ``c_r_auto``, ``c_r_het``,
+carbon process fluxes (``c_gpp``, ``c_r_auto``, ``c_r_het``, ``c_fire``,
 ``c_unmet_npp_deficit`` tapes, re-derived each step from the start-of-step pools)
 and compares them with the change in the eight carbon pools between two restarts:
 
-    dC_total = sum_t (GPP - (R_auto - unmet) - R_het) * dt        (no fire / LUC)
+    dC_total = sum_t (GPP - (R_auto - unmet) - R_het - fire) * dt        (no LUC)
 
 ``unmet`` is the maintenance respiration no pool could supply, which the carbon
-step removes from the CO2 it charges (``carbon_cycle.step_carbon`` NEE).  The
+step removes from the CO2 it charges (``carbon_cycle.step_carbon`` NEE).  A tape
+without ``c_fire`` is one of a run without fire.  The
 tape must hold the means of one year, and the restarts must be of January 1 of
 that year and of the next.
 
@@ -36,11 +37,11 @@ DEFAULT_TOL = 1e-6
 DAYS = 365.0                                       # the driver's calendar has no leap years
 
 
-def flux_budget(gpp, r_auto, r_het, unmet, days):
+def flux_budget(gpp, r_auto, r_het, unmet, days, fire=0.):
     """Integrated column carbon change implied by the process fluxes [gC m-2]
     from window-MEAN rates [gC m-2 day-1] over ``days``."""
     return (np.asarray(gpp) - (np.asarray(r_auto) - np.asarray(unmet))
-            - np.asarray(r_het)) * days
+            - np.asarray(r_het) - np.asarray(fire)) * days
 
 
 def closure(d_pools, budget, gpp_total):
@@ -74,6 +75,7 @@ def main(argv=None) -> int:
             raise SystemExit(f"{args.tape}: needs the means of one whole year")
         f = {k: np.asarray(ds[k].values, dtype=np.float64).reshape(-1) for k in FLUXES}
         land = np.asarray(ds.land_fraction.values).reshape(-1) > 0
+        fire = np.asarray(ds["c_fire"].values, dtype=np.float64).reshape(-1) if "c_fire" in ds else np.zeros(land.size)
     a, b = np.load(args.restart_start), np.load(args.restart_end)
     # t_end_s counts from January 1 of the first year of the run that wrote the file
     dates = [json.loads(str(z["metadata_json"]))["year"] + float(z["t_end_s"]) / 86400.0 / DAYS for z in (a, b)]
@@ -82,7 +84,7 @@ def main(argv=None) -> int:
     d = sum(np.asarray(b[f"carbon_{p}"], float) - np.asarray(a[f"carbon_{p}"], float)
             for p in POOLS)
     budget = flux_budget(f["c_gpp"], f["c_r_auto"], f["c_r_het"], f["c_unmet_npp_deficit"],
-                         DAYS)
+                         DAYS, fire)
     resid, rel = closure(d[land], budget[land], f["c_gpp"][land] * DAYS)
     worst = int(np.argmax(rel))
     print(f"land columns {land.sum()} | max |dC - flux budget| {np.abs(resid).max():.3e} gC m-2 "

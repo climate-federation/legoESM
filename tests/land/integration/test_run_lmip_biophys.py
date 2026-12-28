@@ -805,6 +805,45 @@ def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
                                lai["default"].reshape(len(lai["default"]), -1)[:, others], rtol=1e-13)
 
 
+def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
+    """NBP is the change of the pools; the process fluxes must add up to it at every step, fire included."""
+    import netCDF4
+    import xarray as xr
+    from legoesm.land.lmip_config import validate_config
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    names, tapes = ["c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het", "c_fire", "NBP", "C_wood", "wood_fire", "C_total"], {}
+    for name in ("quiet", "fire"):
+        extra = [] if name == "quiet" else [f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "forcing.burned_area_year=1901"]
+        assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]", *extra]), tmp_path / name) == 0
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            tapes[name], lat, lon, used, dt = {k: ds[k].values.astype(float) for k in names}, ds["lat"].values, ds["lon"].values, ds.attrs["burned_area"], ds.attrs["dt"]
+        assert used == ("" if name == "quiet" else f"{tmp_path / 'ba.nc'}, year 1901")
+        if name == "quiet":
+            share = np.zeros((1, 12, len(lat), len(lon))); share[0, 0, :, ::2] = np.linspace(.05, .9, len(lat))[:, None]      # January, every other column
+            with netCDF4.Dataset(tmp_path / "ba.nc", "w") as ds:
+                for dim, values in (("year", np.array([1901])), ("month", np.arange(1, 13)), ("lat", lat), ("lon", lon)):
+                    ds.createDimension(dim, len(values)); ds.createVariable(dim, values.dtype, (dim,))[:] = values
+                ds.createVariable("burned_area", "f8", ("year", "month", "lat", "lon"))[:] = share
+    f, q = tapes["fire"], tapes["quiet"]
+    for t in (f, q):
+        np.testing.assert_allclose(t["c_gpp"] - (t["c_r_auto"] - t["c_unmet_npp_deficit"]) - t["c_r_het"] - t["c_fire"], t["NBP"], atol=1e-6)
+    assert np.all(q["c_fire"] == 0) and np.all(f["c_fire"][:, :, 1::2] == 0) and np.all(f["c_fire"][:, :, ::2] > 0)
+    for k in names:
+        np.testing.assert_allclose(f[k][:, :, 1::2], q[k][:, :, 1::2], rtol=1e-12, err_msg=k)
+    burnt = f["c_fire"][0, :, 0]
+    assert np.all(np.diff(burnt) > 0)                                              # more area, more carbon
+    # Evergreen tropical trees (type 4): 27 % of the wood on burned ground burns and 13 % of the rest dies.
+    month, day = share[0, 0, :, 0] * (.27 + .73 * .13), 86400. / dt
+    np.testing.assert_allclose(f["wood_fire"][0, :, 0] / f["C_wood"][0, :, 0], day * (1 - (1 - month) ** (1 / (31 * day))), rtol=1e-3)
+    with pytest.raises(ValueError, match="needs forcing.burned_area_file"):
+        _write_smoke_config(tmp_path, sd, extra_overrides=["forcing.burned_area_year=1901"])
+    with pytest.raises(SystemExit, match="burned_area_file needs"):                # prescribed pools cannot burn
+        _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[f"forcing.burned_area_file={tmp_path / 'ba.nc'}"]), tmp_path / "no")
+
+
 def test_fitted_carbon_parameters_need_prognostic_carbon(tmp_path):
     with pytest.raises(ValueError, match="carbon_parameters needs"):
         _write_smoke_config(tmp_path, "sd.nc", extra_overrides=["physics.carbon_parameters=fit.npz"])

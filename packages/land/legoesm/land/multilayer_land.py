@@ -332,6 +332,7 @@ def step_multilayer_land_with_diagnostics(
     clm_ml_vcmaxpft_jax=None,
     clm_ml_g1_medlyn_jax=None,
     soil_frozen_fraction: jnp.ndarray | None = None,
+    burning=None,
 ):
     """Like :func:`step_multilayer_land` but also returns the ``SurfaceFluxOutput``.
 
@@ -341,6 +342,9 @@ def step_multilayer_land_with_diagnostics(
     flux / radiation / state fields for both schemes).  Intended for
     offline diagnostic runs — no performance cost beyond the extra pytree
     allocation.
+
+    ``burning`` (:class:`legoesm.land.carbon.fire.Burning`) is the step's burned
+    area, given exactly when ``config.carbon.fire`` is.
     """
     return _step_multilayer_land_impl(
         state, forcing, config, U_min, dt,
@@ -349,7 +353,7 @@ def step_multilayer_land_with_diagnostics(
         clm_ml_pft_per_col=clm_ml_pft_per_col,
         clm_ml_vcmaxpft_jax=clm_ml_vcmaxpft_jax,
         clm_ml_g1_medlyn_jax=clm_ml_g1_medlyn_jax,
-        soil_frozen_fraction=soil_frozen_fraction)
+        soil_frozen_fraction=soil_frozen_fraction, burning=burning)
 
 
 def root_zone_beta_soil(
@@ -587,6 +591,7 @@ def _step_multilayer_land_impl(
     clm_ml_vcmaxpft_jax=None,
     clm_ml_g1_medlyn_jax=None,
     soil_frozen_fraction: jnp.ndarray | None = None,
+    burning=None,
 ):
     """Internal 4-tuple (new_state, TileResponse, carbon, SurfaceFluxOutput).
 
@@ -2241,7 +2246,7 @@ def _step_multilayer_land_impl(
             carbon_state, forcing.sw_down, T_surface_new, forcing.co2_ppmv,
             beta_soil_new, lat_arr, doy, forcing.precip_total, config.carbon,
             dt, gpp_override=gpp_override,
-            soil_frozen_fraction=soil_frozen_fraction,
+            soil_frozen_fraction=soil_frozen_fraction, burning=burning,
         )
     else:
         carbon_state_new = carbon_state
