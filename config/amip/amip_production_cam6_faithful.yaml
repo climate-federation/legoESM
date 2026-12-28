@@ -114,6 +114,12 @@ morrison_mg2_snow_accretes_ice: true   # prai / nprai
 morrison_mg2_snow_accretes_rain: true  # pracs / npracs
 cloud_cam6_do_subgrid_growth: true     # ice super-saturation factor passed to MG2
 
+# ---- cloud covers -----------------------------------------------------------
+# As CAM's physics buffer carries them: one ice cover per turbulence sub-step, its
+# stratosphere above the tropopause found in the column; radiation reads the last
+# one, and convective rain evaporates outside the total cover of the step before.
+cloud_cam6_carried_cover: true
+
 # ---- what radiation sees ----------------------------------------------------
 cloud_cam6_conv_water_in_rad: 1
 cloud_cam6_conv_water_frac_limit: 0.01 # NAMED, equals the code default (CAM6 namelist)

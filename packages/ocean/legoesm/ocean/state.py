@@ -2591,12 +2591,18 @@ class LatLonCGridOceanConfig(NamedTuple):
     momentum_flux_scheme: str = "upwind"
     # Stage-8 VERTICAL momentum-advection scheme (independent of the HORIZONTAL
     # momentum_advection dispatch). Selects how -d/dz(w·u) is discretized:
-    #   "upwind_perturbation" (DEFAULT, BIT-IDENTICAL) — 1st-order interface
-    #     upwind of the BAROCLINIC PERTURBATION u' = u - U_bar. Carries an
-    #     implicit vertical viscosity ~|w|·dz/2 that damps baroclinic shear,
-    #     and OMITS the depth-integral-zero redistribution term -d/dz(w·U_bar)
-    #     (advecting only the perturbation drops the barotropic-momentum part).
-    #     Both effects push the column toward barotropic.
+    #   "upwind_perturbation" (DEFAULT) — 1st-order interface upwind of the
+    #     BAROCLINIC PERTURBATION u' = u - U_bar, in the form that belongs to
+    #     the horizontal terms: -w·du'/dz next to momentum_advection=
+    #     "vector_invariant", the flux -d/dz(w·u') next to "flux_form".
+    #     Carries an implicit vertical viscosity ~|w|·dz/2 that damps
+    #     baroclinic shear. The flux form also OMITS the depth-integral-zero
+    #     redistribution term -d/dz(w·U_bar) (advecting only the perturbation
+    #     drops the barotropic-momentum part).
+    #     Until 2026-12 the flux was used next to the vector-invariant terms
+    #     too: a source +u' * div_h(h v) / h (1-degree lat-lon ocean, weak
+    #     friction: +14 m/s per day on a 5 m/s equatorial surface current,
+    #     which ran away).
     #   "centered_full" (VEROS-FAITHFUL) — 2nd-order CENTERED, energy-conserving
     #     flux of the FULL velocity u (= u' + U_bar), matching the vertical part
     #     of Veros core/momentum.py momentum_advection
@@ -2613,10 +2619,9 @@ class LatLonCGridOceanConfig(NamedTuple):
     # The WENO momentum paths (momentum_advection in {weno5,weno7}) own their own
     # vertical reconstruction and ignore this field. Literal default -> safe
     # after `constants`. Validated at config construction; unknown -> ValueError.
-    # REJECTED in combination with adaptive_implicit_vertadv=True (that path
-    # replaces the explicit in-tendency vertical advection entirely with an
-    # upwind backward-Euler solve, so "centered_full"/"nemo_advective" would be
-    # a silent no-op).
+    # "centered_full" is REJECTED in combination with
+    # adaptive_implicit_vertadv=True (that path replaces the explicit
+    # in-tendency vertical advection entirely, so it would be a silent no-op).
     vertical_momentum_scheme: str = "upwind_perturbation"
     # #1226 level-29-onset fix (zad_level29_onset_walk.py, commit b6d0d9877):
     # ONLY consumed by vertical_momentum_scheme="nemo_advective". Selects how

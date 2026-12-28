@@ -505,6 +505,16 @@ class CloudConfig(NamedTuple):
     # Goff liquid + Flatau ice) or "goff_gratch" (CAM's qsat_water, svp_water,
     # svp_ice; cloud_fraction.cam6_ice_stratus_fraction).
     cam6_saturation_curves: str = "legoesm"
+    # Cloud covers as CAM's physics buffer holds them.  True: the ice stratus
+    # (AIST) of the last macrophysics sub-step, with its stratosphere above the
+    # tropopause of the column (tropopause_findChemTrop, clubb_intr.F90:1611,
+    # 2535-2560), is what the radiation reads, and the next step's deep convection
+    # evaporates its rain outside CLD = min(max(ALST, AIST) + deepcu, 1)
+    # (clubb_intr.F90:2575-2586; zm_conv_intr.F90 zm_conv_evap).  False: the
+    # radiation computes AIST again from the state after the microphysics, both
+    # with a stratosphere above a fixed curve of latitude, and convection reads the
+    # liquid cover alone.  MPAS lane, CLUBB and MG2 with warm_rain_incloud.
+    cam6_carried_cover: bool = False
 
 
 def build_cloud_config(
@@ -554,6 +564,7 @@ def build_cloud_config(
     mf_cldfrac_fac: float | None = None,
     rad_incloud_cf_floor: float | None = None,
     cam6_saturation_curves: str | None = None,
+    cam6_carried_cover: bool | None = None,
 ) -> "CloudConfig":
     """Assemble a ``CloudConfig`` from the ``ExperimentConfig``-level cloud
     fields (``cloud_scheme`` + the optional ``cloud_rh_crit`` /
@@ -623,7 +634,8 @@ def build_cloud_config(
                         ("clubb_mf_cloud", clubb_mf_cloud),
                         ("mf_cldfrac_fac", mf_cldfrac_fac),
                         ("rad_incloud_cf_floor", rad_incloud_cf_floor),
-                        ("cam6_saturation_curves", cam6_saturation_curves)):
+                        ("cam6_saturation_curves", cam6_saturation_curves),
+                        ("cam6_carried_cover", cam6_carried_cover)):
         if _val is not None:
             overrides[_name] = _val
     for _name, _val in (("cap_floor_on", cap_floor_on), ("cap_floor_lat_deg", cap_floor_lat_deg),

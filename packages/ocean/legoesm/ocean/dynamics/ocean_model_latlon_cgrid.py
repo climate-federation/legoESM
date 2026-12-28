@@ -5151,14 +5151,13 @@ class LatLonCGridOceanModel:
         # option here would be a silent no-op.  Fail fast rather than mislead.
         # nemo_advective IS supported: the step-level adaptive stage takes it
         # as its explicit part (NEMO ln_dynadv_vec + ln_zad_Aimp).
-        if (_vert_mom_scheme == "nemo_advective"
-                and getattr(config, "adaptive_implicit_vertadv", False)
+        if (getattr(config, "adaptive_implicit_vertadv", False)
                 and config.barotropic.barotropic_solver == "implicit_unsplit"):
             raise ValueError(
-                "vertical_momentum_scheme='nemo_advective' with "
                 "adaptive_implicit_vertadv=True is not threaded through the "
-                "implicit_unsplit step (it skips the adaptive stage), so dynzad "
-                "would never be applied. Use barotropic_solver='implicit_cn'.")
+                "implicit_unsplit step (it skips the adaptive stage), so the "
+                "vertical momentum advection would never be applied. Use "
+                "barotropic_solver='implicit_cn'.")
         if (_vert_mom_scheme == "centered_full"
                 and getattr(config, "adaptive_implicit_vertadv", False)):
             raise ValueError(
@@ -10645,7 +10644,8 @@ class LatLonCGridOceanModel:
         #     It acts on the baroclinic perturbation ``u' = u - U_bar``
         #     (depth-mean removed — the barotropic mode is owned by the
         #     barotropic solver), exactly like the explicit scheme, then
-        #     restores ``U_bar``.  Unconditionally stable + conservative.
+        #     restores ``U_bar``.  Unconditionally stable.  Advective form next
+        #     to the vector-invariant horizontal terms, else a flux.
         #     No-op (and bit-exact) when the flag is off.
         #     SKIPPED under the prescribed-flow lever: this block is
         #     momentum-ONLY (it rewrites state_new.u/v, which the lever pins),
@@ -10667,6 +10667,17 @@ class LatLonCGridOceanModel:
             v_face_active = jnp.broadcast_to(v_mask_3d_tracer, v_3d.shape)
             _vertical_scheme = getattr(
                 _cfg_b, "vertical_momentum_scheme", "upwind_perturbation")
+
+            # An advective form has a non-zero column integral, and this
+            # stage runs AFTER the barotropic solve (NEMO feeds dynzad's
+            # depth mean to dynspg_ts). Remove the stage's depth-mean
+            # change so transport stays consistent with eta.
+            def _keep_depth_mean(new, old, h, act):
+                hw = h * act
+                d = jnp.sum((new - old) * hw, -1, keepdims=True) / jnp.maximum(
+                    jnp.sum(hw, -1, keepdims=True), 1e-10)
+                return new - d * act
+
             if _vertical_scheme == "nemo_up3":
                 # NEMO dynadv_up3 advects full uu/vv.  Its adaptive split
                 # partitions only the vertical transport (stprk3_stg.F90:
@@ -10696,17 +10707,16 @@ class LatLonCGridOceanModel:
                     bottom_face_mask_mode=_zad_mask,
                     w_area_half=interp_cell_to_vface(_area_w, _grid),
                     face_area=(_grid.dx_v * _grid.dy_v)[..., jnp.newaxis])
-                # The advective form has a non-zero column integral, and this
-                # stage runs AFTER the barotropic solve (NEMO feeds dynzad's
-                # depth mean to dynspg_ts). Remove the stage's depth-mean
-                # change so transport stays consistent with eta.
-                def _keep_depth_mean(new, old, h, act):
-                    hw = h * act
-                    d = jnp.sum((new - old) * hw, -1, keepdims=True) / jnp.maximum(
-                        jnp.sum(hw, -1, keepdims=True), 1e-10)
-                    return new - d * act
                 u_adv = _keep_depth_mean(u_adv, u_3d, h_u_old, u_face_active)
                 v_adv = _keep_depth_mean(v_adv, v_3d, h_v_old, v_face_active)
+            elif _cfg_b.momentum_advection == "vector_invariant":
+                u_adv, v_adv = (_keep_depth_mean(
+                    adaptive_implicit_vertical_momentum_advection(
+                        vel, w_half, h_old, dt, face_active=active,
+                        explicit_scheme="upwind_advective"),
+                    vel, h_old, active) for vel, w_half, h_old, active in (
+                        (u_3d, w_u_half, h_u_old, u_face_active),
+                        (v_3d, w_v_half, h_v_old, v_face_active)))
             else:
                 u_adv = adaptive_implicit_vertical_momentum_advection(
                     u_3d - U_bar, w_u_half, h_u_old, dt,

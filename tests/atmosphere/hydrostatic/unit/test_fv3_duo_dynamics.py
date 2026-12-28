@@ -1459,7 +1459,9 @@ def test_wall_default_surface_is_frozen():
 # Without it the surface gives the digest before (496b0b32...).
 # And 1 ADDED, land_snow_albedo_scheme ("age", as before), refused on this lane when set.
 # Without it the surface gives the digest before (448ff75f...).
-_WALL_SURFACE_SHA256 = "f2362489b393ced6ae32d8d32d06f55fd9c66e2865e662d0f924083d465c9bb1"
+# And 1 ADDED, cloud_cam6_carried_cover (False, as before), refused off the MPAS lane when
+# set.  Without it the surface gives the digest before (f2362489...).
+_WALL_SURFACE_SHA256 = "ae126d384e8e01fe8e2af3e3adf714056da332d0782a632e30a4800c55c90f96"
 
 
 def test_wall_leaf_types_are_scalar():

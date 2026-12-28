@@ -373,7 +373,8 @@ def test_microphysics_reads_clubbs_cloud_fraction_from_the_same_substep(monkeypa
     from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
     _c = CLUBBConfig()
     assert all(k == dict(trop_cloud_top_press=_c.trop_cloud_top_press,
-                         trop_cloud_taper_lnp_width=_c.trop_cloud_taper_lnp_width)
+                         trop_cloud_taper_lnp_width=_c.trop_cloud_taper_lnp_width,
+                         troplev=None)
                for k in aist_kw)
     for w, r, ai in zip(written, read, aists):
         np.testing.assert_array_equal(
