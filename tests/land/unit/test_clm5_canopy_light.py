@@ -131,6 +131,10 @@ def test_the_first_light_and_a_ground_that_reflects_all_of_a_band():
         left = 1.0 - float(broadband_albedo(jnp.asarray(vis), jnp.asarray(nir)))
         assert float(absorbed(300.0, vis, nir)) == pytest.approx(300.0 * left, rel=1e-12)
         assert float(jax.grad(absorbed)(0.0, vis, nir)) == pytest.approx(left, rel=1e-12) and left > 0.0
+    alb = (jnp.asarray([0.1]), jnp.asarray([0.3]))
+    spruce = lambda sw: jnp.stack(clm5_canopy_light(                               # noqa: E731
+        sw * jnp.ones(1), cosz, *alb, alb, one, 3.0 * one, one, _SPRUCE * one)[3:6])[:, 0, 0]
+    np.testing.assert_allclose(jax.jacfwd(spruce)(0.0), spruce(1e-6) / 1e-6, rtol=1e-6)     # all light is diffuse then
 
 
 def test_gradients():
