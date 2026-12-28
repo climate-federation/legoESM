@@ -1,0 +1,102 @@
+"""Surface file of the two-leaf land with the plants of an original CAM6/CLM5 run.
+
+Cover, leaf area, stem area and heights of every plant type come from the run's own land
+restarts (``*.clm2.r.*``, first of each month); soil, cover classes and every other field stay
+those of ``--base`` (the harmonized surface file, on the original's own 0.9 x 1.25 degree grid).
+
+Types 0 (bare ground) to 14 are CLM's natural ones, 15 collects its C3 crops and 16 its C4
+crops (``c3psn`` of the parameter file).  A month is the mean of the restarts at its two ends,
+weighted with the type's area; January takes the first and the thirteenth month too, so that
+the year closes.  The cover is that of 1 July.  A type a cell does not have stays missing, so
+that a regridding skips it.  Cells without plants in the original keep the base file's values.
+
+    python build_cam6_plants_surfdata.py --base SURF.nc --param clm5_params.nc --out OUT.nc \\
+        --restarts r.1979-01-01.nc r.1979-02-01.nc ... r.1980-02-01.nc
+"""
+from __future__ import annotations
+
+import argparse
+
+import netCDF4 as nc
+import numpy as np
+import xarray as xr
+
+N_TYPES = 17
+C3_CROP, C4_CROP = 15, 16
+FIELDS = {"monthly_lai": "tlai", "monthly_sai": "tsai",
+          "monthly_height_top": "htop", "monthly_height_bot": "hbot"}
+_N_CLM, _SOIL, _CROP = 79, 1, 2          # CLM5's plant types; its land units with plants
+_MIN_AREA = 1e-9                         # share of a grid cell below which a type is absent
+
+
+def _values(ds, name):
+    x = np.ma.filled(ds[name][:].astype(float), np.nan)
+    return x.reshape(x.shape[0], -1)[:, 0]
+
+
+def types_of_restart(path, c3psn, shape):
+    """``(area, {field: area x value})``, each ``(lat, lon, 17)``; area as a share of the cell."""
+    with nc.Dataset(path) as ds:
+        clm = _values(ds, "pfts1d_itypveg").astype(int)
+        area = _values(ds, "pfts1d_wtxy")
+        use = ((_values(ds, "pfts1d_active") == 1) & (area > 0.0) & (clm < _N_CLM)
+               & np.isin(_values(ds, "pfts1d_ityplun"), (_SOIL, _CROP)))
+        clm, area = clm[use], area[use]
+        kind = np.where(clm < C3_CROP, clm, np.where(c3psn[clm] > 0.5, C3_CROP, C4_CROP))
+        row = _values(ds, "pfts1d_jxy")[use].astype(int) - 1
+        col = _values(ds, "pfts1d_ixy")[use].astype(int) - 1
+        at = np.ravel_multi_index((row, col, kind), (*shape, N_TYPES))
+
+        def total(x):
+            return np.bincount(at, np.nan_to_num(x), np.prod(shape) * N_TYPES).reshape(*shape, N_TYPES)
+
+        return total(area), {out: total(area * _values(ds, v)[use]) for out, v in FIELDS.items()}
+
+
+def replace_plants(base, restarts):
+    """``base`` (xarray) with the plants of the 14 ``restarts`` (``types_of_restart``)."""
+    if len(restarts) != 14:
+        raise ValueError(f"need the restarts of 14 months' first days, got {len(restarts)}")
+    area = restarts[6][0]                                        # 1 July
+    total = area.sum(-1)
+    plants = total > 1e-6
+    out = base.copy(deep=True)
+    share = np.moveaxis(area / np.where(plants, total, 1.0)[..., None], -1, 0)
+    out["pft_frac"].values[0] = np.where(
+        plants, share * np.nan_to_num(base["f_land"].values[0]), np.nan_to_num(base["pft_frac"].values[0]))
+    for name in FIELDS:
+        for month in range(12):
+            ends = [restarts[k] for k in ((0, 1, 12, 13) if month == 0 else (month, month + 1))]
+            weight, value = sum(a for a, _ in ends), sum(f[name] for _, f in ends)
+            mean = np.where(weight > _MIN_AREA, value / np.maximum(weight, _MIN_AREA), np.nan)
+            out[name].values[month] = np.where(plants, np.moveaxis(mean, -1, 0), base[name].values[month])
+    return out
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--base", required=True)
+    p.add_argument("--param", required=True, help="clm5_params file of the run (c3psn)")
+    p.add_argument("--restarts", required=True, nargs=14, help="*.clm2.r.* of 14 months' first days, in order")
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    base = xr.load_dataset(a.base, decode_times=False)
+    if base["pft_frac"].shape[0] != 1:
+        raise SystemExit("--base must hold one year of plant cover")
+    with nc.Dataset(a.param) as ds:
+        c3psn = np.ma.filled(ds["c3psn"][:].astype(float), 1.0).reshape(-1)[:_N_CLM]
+    shape = (base.sizes["lat"], base.sizes["lon"])
+    with nc.Dataset(a.restarts[0]) as ds:
+        row, col = (_values(ds, f"pfts1d_{k}xy").astype(int) - 1 for k in "ji")
+        off = max(np.nanmax(np.abs(_values(ds, "pfts1d_lat") - base["lat"].values[row])),
+                  np.nanmax(np.abs(_values(ds, "pfts1d_lon") % 360 - base["lon"].values[col])))
+    if off > 1e-3:
+        raise SystemExit(f"the restarts are on another grid than --base (up to {off:.3f} degrees apart)")
+    out = replace_plants(base, [types_of_restart(r, c3psn, shape) for r in a.restarts])
+    out.attrs["source"] = f"{base.attrs.get('source', a.base)}; plants of {a.restarts[0]} ... {a.restarts[-1]}"
+    out.to_netcdf(a.out)
+    print(f"wrote {a.out}")
+
+
+if __name__ == "__main__":
+    main()
