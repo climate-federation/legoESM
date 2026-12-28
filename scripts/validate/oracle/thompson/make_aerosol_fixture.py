@@ -77,11 +77,6 @@ STATE = mf.FOUT + ("nc", "nwfa", "nifa")
 PPT = ("pptrain", "pptsnow", "pptgraul", "pptice")
 CCN_FILE = "CCN_ACTIVATE.BIN"
 CCN_SHA256 = "f2b8d3916560f9046f89f8ac5f32c5292a1800498fd75301e422f147c82a3dbd"
-# the scheme's table caches as a from-scratch run of this build wrote them
-TABLES_SHA256 = {
-    "qr_acr_qg_V4.dat": "3d382bcce3e66c3256feb13864415b0c00b4f19b8e5127e98f62e3a4ae8df98c",
-    "qr_acr_qsV2.dat": "831a00d29cd663c7cb2a3cae29425987599da4103293c71bbe05e3fc03cc8c0f",
-    "freezeH2O.dat": "2dfe1e870cd18c64ca2fd93163e0cab3a9ed6b06b6d92afb417725060cd10c50"}
 CCN_SHAPE = (7, 9, 7, 5, 4)         # aerosol number, updraught, T, radius, kappa
 WEV_SHAPE = (100, 37, 100)          # idx_d, idx_c, idx_n of tnc_wev
 # The nodes of activ_ncloud's table (ta_Na [1/cm^3], ta_Ww [m/s], ta_Tk [K])
@@ -115,10 +110,6 @@ def _run(build, run, payload, tag):
         raise SystemExit(f"{tag}: non-finite oracle output")
     dmp = run / f"{tag}.dump.out.dmp"
     return res, (np.fromfile(dmp, np.float64) if dmp.exists() else None)
-
-
-def _sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def _i4(*x):
@@ -418,9 +409,9 @@ def build_columns():
 
 
 def build_points(ncol=40):
-    """Random levels, 1e9 m deep so that what falls into the next one is about
-    1e-8 of it: wide coverage of species, temperature, saturation, updraught
-    and aerosol numbers."""
+    """Random levels, 1e9 m deep so that only the fraction fall speed * dt / 1e9 m
+    of a level falls into the next one: wide coverage of species, temperature,
+    saturation, updraught and aerosol numbers."""
     from legoesm import constants as C
     rng = np.random.RandomState(280)
     n = ncol * NZ
@@ -462,10 +453,10 @@ def build_points(ncol=40):
 
 
 def build_limits():
-    """Cells that do not feed each other (dz = 1e9 m) at two limits which the
-    other columns miss: solution drops freeze while deposition uses up the
-    vapour (ratio of line 2862), and droplets evaporate to between 99 and 100
-    per cent (the 0.99 of the evaporation branch)."""
+    """Levels 1e9 m deep (see build_points) at two limits which the other columns
+    miss: solution drops freeze while deposition uses up the vapour (ratio of
+    line 2862), and droplets evaporate to between 99 and 100 per cent (the 0.99
+    of the evaporation branch)."""
     from legoesm import constants as C
     zero, one = np.zeros(NZ), np.ones(NZ)
     base = dict({v: zero for v in ("qc", "qi", "qr", "qs", "qg", "ni", "nr", "nc", "dTdt")},
@@ -479,7 +470,7 @@ def build_limits():
         T, p = T0 * one, 9.0e4 * one
         qs = mf._sat(p, T, False)
         a = (2.5e6 - 2112.0 * (T - C.T_freeze)) ** 2 / (1004.0 * 461.5 * T * T)  # const-ok: WRF's values
-        gone = (1.0 - rh) * qs                      # solves qs*exp(-a*gone) + gone = rh*qs
+        gone = (1.0 - rh) * qs                      # solves qs*exp(-a*gone) - gone = rh*qs
         for _ in range(8):
             gone -= (qs * np.exp(-a * gone) - gone - rh * qs) / (-a * qs * np.exp(-a * gone) - 1.0)
         cols.append((f"cloud_edge_{T0:.0f}", dict(
@@ -605,13 +596,10 @@ def main(argv=None):
     run, out = Path(a.run).resolve(), Path(a.out).resolve()
     run.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(a.wrf) / "run" / CCN_FILE, run / CCN_FILE)
-    ccn = _sha(run / CCN_FILE)
+    ccn = mf.sha256(run / CCN_FILE)
     if ccn != CCN_SHA256:
         raise SystemExit(f"{CCN_FILE} sha256 {ccn}, expected {CCN_SHA256}")
-    for name, sha in TABLES_SHA256.items():
-        if (run / name).exists() and _sha(run / name) != sha:
-            print(f"{name} is not the recorded table: computing it again")
-            (run / name).unlink()
+    mf.drop_unknown_caches(run)
     meta = dict(mf.META, **mf.provenance(a.wrf), ccn_activate_sha256=ccn,
                 oracle="WRF phys/module_mp_thompson.F (mp_physics=28, wif_input_opt=1)",
                 driver="scripts/validate/oracle/thompson/thompson_aero_driver.F90 "
@@ -622,12 +610,12 @@ def main(argv=None):
     subprocess.run(["bash", str(HERE / "build.sh"), a.wrf, str(build)], check=True)
     if a.only != "columns":
         data, m = functions_fixture(build, run, meta)
-        m["tables_sha256"] = {n: _sha(run / n) for n in TABLES_SHA256}
+        m["tables_sha256"] = {n: mf.sha256(run / n) for n in mf.TABLES_SHA256}
         np.savez_compressed(out / "thompson_wrf_aerosol_functions.npz", meta=json.dumps(m), **data)
         print("FUNCTIONS_OK", (out / "thompson_wrf_aerosol_functions.npz").stat().st_size)
     if a.only != "functions":
         data, m = columns_fixture(build, run, meta, a.debug)
-        m["tables_sha256"] = {n: _sha(run / n) for n in TABLES_SHA256}
+        m["tables_sha256"] = {n: mf.sha256(run / n) for n in mf.TABLES_SHA256}
         np.savez_compressed(out / "thompson_wrf_aerosol.npz", meta=json.dumps(m), **data)
         print("COLUMNS_OK", (out / "thompson_wrf_aerosol.npz").stat().st_size)
         for k, v in m["paths_columns_levels"].items():

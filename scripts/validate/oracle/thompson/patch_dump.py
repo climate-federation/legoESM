@@ -4,9 +4,10 @@ The copy differs from the shipped file only by insertions: ``USE thom_dump``
 in the module header; immediately before mp_thompson's final "apply and pass
 back" loop, copies of the arrays ``TEN`` and ``RATES`` into
 ``thom_dump::dmp(ii, k, :)`` and of the four surface precipitation amounts
-into ``dmp_ppt(ii, :)``; and one line in each of the branches of ``FLAGS``.  Nothing is read back, so the scheme's results cannot change; the
-fixture scripts check that the dump build's final state is bitwise identical
-to the unpatched build on every column.
+into ``dmp_ppt(ii, :)``; and one line in each of the branches of ``FLAGS``.
+Nothing is read back, so the scheme's results cannot change; the fixture
+scripts check that the dump build's final state is bitwise identical to the
+unpatched build on every column.
 
 usage: python patch_dump.py <WRF>/phys/module_mp_thompson.F <out.F>
 """
