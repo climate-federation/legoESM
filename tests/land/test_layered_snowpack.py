@@ -598,15 +598,16 @@ def test_moist_cold_night_follows_the_short_step_solution():
 
 
 def test_rain_on_hot_soil_does_not_chill_it_to_freezing_water():
-    """Two hours of rain on soil at 317 K: it enters at the temperature of its layer, as
-    with bulk snow and in CLM5.  Top layer -12.63 K with 60 s steps, -12.56 K here;
-    -19.4 K while moved water was booked at 0 C."""
+    """Two hours of rain on soil at 317 K: it enters at the temperature of the top layer
+    and carries its heat down.  Top layer -13.32 K with 60 s steps, -13.47 K here; -19.4 K
+    while moved water was booked at 0 C, -12.6 K where water takes the temperature of its
+    new layer, as in CLM5."""
     cfg = _cfg_ft(scheme=TwoLeafCanopyConfig(implicit_ground_flux=True))
     st0 = seed_snow_layers(init_multilayer_land_state(1, cfg, T_init=317.0, theta_init=0.12), cfg)
     f = _forcing(1, T_air=303.0, rain=2e-3, sw=0.0, lw=400.0, q=0.015)
     st, _ = _run(cfg, st0, f, 4, 1800.0, lp=bare_canopy_params(1)._replace(LAI=jnp.full(1, 0.5)))
     assert float((st.theta_soil - st0.theta_soil)[0, 0]) > 0.05                  # it soaked in
-    assert float((st.T_soil - st0.T_soil)[0, 0]) == pytest.approx(-12.63, abs=0.5)
+    assert float((st.T_soil - st0.T_soil)[0, 0]) == pytest.approx(-13.32, abs=0.3)
 
 
 def test_gradient_through_the_sub_stepped_canopy_flux_matches_fd():
