@@ -355,12 +355,20 @@ class PhysicsState(NamedTuple):
     # convection of the next step read it (CloudConfig.cam6_carried_cover, else
     # None).  Zero at cold start, as in CAM.  Appended LAST.
     ice_cloud_fraction: jnp.ndarray = None
+<<<<<<< HEAD
     # Air of the lowest layer after the radiation of the step, (ncol, 5): eastward
     # and northward wind [m/s], T [K], q_v [kg/kg], surface pressure [Pa].  Read by
     # the surface laws and the land of the NEXT step (SurfaceLayerConfig.
     # coupler_air, else None), as CESM's coupler does; zeros = no step yet, the
     # laws then read the current air.  Appended LAST.
     surface_air: jnp.ndarray = None
+=======
+    # Layer (0-based from the top, (ncol,)) holding CAM's tropopause in the state that
+    # enters a turbulence sub-step.  The turbulence writes it, the microphysics after
+    # it reads it for that cover (CloudConfig.cam6_carried_cover, else None).
+    # Appended LAST.
+    tropopause_level: jnp.ndarray = None
+>>>>>>> 6b92f8ff381e5b678f08008ae696fe0ecd239732
 
 
 # State fields that are run-level INPUTS rather than physics memory.
@@ -627,8 +635,15 @@ def init_physics_state(
             jnp.zeros((ncol, nlev), dtype=dtype)
             if getattr(physics_config.radiation.cloud_config, "cam6_carried_cover", False)
             else None),
+<<<<<<< HEAD
         surface_air=(jnp.zeros((ncol, 5), dtype=dtype)
                      if reads_coupler_air(turb_cfg) else None),
+=======
+        tropopause_level=(
+            jnp.zeros((ncol,), dtype=dtype)
+            if getattr(physics_config.radiation.cloud_config, "cam6_carried_cover", False)
+            else None),
+>>>>>>> 6b92f8ff381e5b678f08008ae696fe0ecd239732
     ))
 
 
@@ -815,7 +830,11 @@ def update_physics_state(phys_state, updates, *, within_call=False):
         zc_p_s_prev=updates.get("zc_p_s_prev", phys_state.zc_p_s_prev),
         rad_heating_p_s=updates.get("rad_heating_p_s", phys_state.rad_heating_p_s),
         ice_cloud_fraction=updates.get("ice_cloud_fraction", phys_state.ice_cloud_fraction),
+<<<<<<< HEAD
         surface_air=updates.get("surface_air", phys_state.surface_air),
+=======
+        tropopause_level=updates.get("tropopause_level", phys_state.tropopause_level),
+>>>>>>> 6b92f8ff381e5b678f08008ae696fe0ecd239732
         sfclay=updates.get("sfclay", phys_state.sfclay),
         five_carry=updates.get("five_carry", phys_state.five_carry),
         mf_cloudfrac=updates.get("mf_cloudfrac", phys_state.mf_cloudfrac),

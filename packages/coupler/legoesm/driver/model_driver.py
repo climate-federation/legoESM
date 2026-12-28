@@ -17592,6 +17592,8 @@ class ModelDriver:
                 # ice_cloud_fraction (2026-12-28): CAM6's AIST carry; zero is CAM's
                 # cold start, and only the first convection call reads the seed.
                 "ice_cloud_fraction",
+                # tropopause_level (2026-12-28): written before it is read.
+                "tropopause_level",
                 # surface_air (2026-12-28): zero = no step yet; the surface laws of
                 # the first step then read the current air.
                 "surface_air",
