@@ -1451,7 +1451,11 @@ def test_wall_default_surface_is_frozen():
 # sat_adjust_rh_width (1/300; read only by the compiled, split and per-step lanes with
 # microphysics="none"), both refused on this lane when set to another value.  Without
 # them the surface gives the digest before (5686996d...).
-_WALL_SURFACE_SHA256 = "fff4f055071d4297e88305d4e7b0dc52cb80c9533db6121af8f66a88714a1fdc"
+# Main's #3231, #3241 and #3261 on the same day: 3 ADDED, morrison_sed_cfl_substeps_width
+# (0.1, MorrisonConfig's own default), thompson (None, ThompsonConfig's defaults) and
+# land_snow_layers ("equal_mass", as before), all refused on this lane when set.
+# Without them the digest is fff4f055...
+_WALL_SURFACE_SHA256 = "496b0b3219a34345f38f9be9753404bc75e786a8f0dc0a39cf6499c9025445bb"
 
 
 def test_wall_leaf_types_are_scalar():
