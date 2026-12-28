@@ -570,6 +570,33 @@ def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt):
     return diag, coeff, rhs, k_eff
 
 
+def add_moved_water_heat(T_soil, theta_old, theta_new, heat_top, grid, hydro_config,
+                         thermal_config, dt):
+    """Soil temperature [K] after water moved ``theta_old -> theta_new`` at ``T_soil``.
+
+    Water arrives and leaves at the temperature of its layer, the convention of
+    :func:`moisture_fusion_heat_source` (CLM5's too), whose fusion heat and
+    ``heat_top`` [J/m2, into the top layer] are conducted through the soil in one
+    backward-Euler step without boundary fluxes: left in the 3 mm top layer, the
+    heat of water drawn into it as it freezes held cold nights 2 K too warm.
+
+    Returns ``(T_new, sensible)``; ``sensible`` [J/m2 per column, + = in] is the heat
+    above liquid at ``T_freeze`` that the moved water carried, so column enthalpy
+    changes by ``rho_w L_f`` times the water gained plus ``sensible + heat_top``.
+    """
+    dz = grid.dz
+    fusion = moisture_fusion_heat_source(T_soil, theta_old, theta_new, dz, thermal_config, dt)
+    diag, coeff, _, _ = _soil_heat_system(
+        T_soil, theta_new, grid, hydro_config, thermal_config, dt)
+    dT = thomas_solve(jnp.pad(-coeff, ((0, 0), (1, 0))), diag,
+                      jnp.pad(-coeff, ((0, 0), (0, 1))), fusion.at[:, 0].add(heat_top / dt))
+    E = lambda th: soil_layer_enthalpy(T_soil, th, dz, hydro_config, thermal_config)  # noqa: E731
+    sensible = jnp.sum(E(theta_new) - E(theta_old) + fusion * dt
+                       - constants.rho_water * _L_F_FREEZE * dz * (theta_new - theta_old), axis=-1)
+    return _hold_delivered_heat(T_soil, T_soil + dT, theta_new, grid, hydro_config,
+                                thermal_config), sensible
+
+
 def solve_soil_thermal(
     T_soil: jnp.ndarray,
     theta: jnp.ndarray,
@@ -707,7 +734,9 @@ def solve_snow_soil_thermal(
     layer_source: jnp.ndarray | None = None,
     n_substeps: int = 1,
     linear: bool = False,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
+    return_robin_flux: bool = False,
+    skin_ref: jnp.ndarray | None = None,
+) -> tuple[jnp.ndarray, ...]:
     """ONE implicit (backward-Euler) heat solve of a snowpack stacked on the soil.
 
     Rows ``0..ns-1`` are the pack layers (top first) with sensible heat capacity
@@ -737,22 +766,33 @@ def solve_snow_soil_thermal(
     capacity is re-evaluated at each sub-step's start; fluxes are rates held
     over the step; the Robin terms stay linearised about the step's original
     temperatures).  Defaults (``None``, 1) leave the single solve unchanged.
-    ``linear`` as in :func:`solve_soil_thermal`, for the soil rows; required with
-    a Robin surface under freeze/thaw, whose flux the caller can only rebuild
-    from the linear temperatures.
+    ``linear`` as in :func:`solve_soil_thermal`, for the soil rows.
 
-    Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``.
+    ``skin_ref`` [K]: ``surface_conductance`` belongs to ONE flux over the cover
+    blend of pack and soil top, evaluated at that skin (the two-leaf canopy).  Each
+    sub-step then solves :func:`robin_ground_flux`, the skin capped at freezing
+    inside, so melting snow keeps the flux of a surface at 0 C.
+
+    Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``, and with
+    ``return_robin_flux`` the step-mean Robin term [W/m^2] as well: the column
+    received ``G_surface`` minus it (zero without ``surface_conductance``).
     """
-    if (surface_conductance is not None and not linear
+    if (surface_conductance is not None and not linear and not return_robin_flux
             and thermal_config.enable_freeze_thaw):
         raise ValueError(
             "solve_snow_soil_thermal: surface_conductance with freeze/thaw needs "
-            "linear=True (the applied surface flux is not returned).")
+            "return_robin_flux=True (or linear=True): the applied flux cannot be "
+            "rebuilt from the temperatures.")
+    if skin_ref is not None and (surface_conductance is None or not return_robin_flux):
+        raise ValueError(
+            "solve_snow_soil_thermal: skin_ref needs surface_conductance and "
+            "return_robin_flux=True, or the flux the column did not take is lost.")
     ns = T_snow.shape[-1]
     dt_sub = dt / n_substeps
     T_ref = T_snow[:, 0] if T_snow_top_ref is None else T_snow_top_ref
     T_g_ref = T_soil[:, 0]
     T_s, T_g = T_snow, T_soil
+    robin = jnp.zeros_like(G_surface)
     for _ in range(n_substeps):
         d_soil, c_soil, r_soil, k_soil = _soil_heat_system(
             T_g, theta, grid, hydro_config, thermal_config, dt_sub)
@@ -766,9 +806,10 @@ def solve_snow_soil_thermal(
         diag = diag.at[:, 1:ns + 1].add(coeff[:, :ns])
         diag = diag.at[:, :ns].add(coeff[:, :ns])
         rhs = jnp.concatenate([C_snow * T_s / dt_sub, r_soil], axis=-1)
-        rhs = rhs.at[:, 0].add(f_snow * G_surface)
-        rhs = rhs.at[:, ns].add((1.0 - f_snow) * G_surface)
-        if surface_conductance is not None:
+        G_split = jnp.zeros_like(rhs).at[:, 0].set(f_snow).at[:, ns].set(1.0 - f_snow)
+        if skin_ref is None:
+            rhs = rhs + G_split * G_surface[:, None]
+        if surface_conductance is not None and skin_ref is None:
             lam_s = f_snow * surface_conductance
             lam_g = (1.0 - f_snow) * surface_conductance
             diag = diag.at[:, 0].add(lam_s).at[:, ns].add(lam_g)
@@ -779,10 +820,21 @@ def solve_snow_soil_thermal(
         a = jnp.pad(-coeff, ((0, 0), (1, 0)))
         c = jnp.pad(-coeff, ((0, 0), (0, 1)))
         T_new = thomas_solve(a, diag, c, rhs)
+        if skin_ref is not None:
+            dT_dG = thomas_solve(a, diag, c, G_split)
+            G, _ = robin_ground_flux(
+                G_surface, surface_conductance, skin_ref,
+                lambda g: (T_new[:, 0] + g * dT_dG[:, 0], T_new[:, ns] + g * dT_dG[:, ns]),
+                f_snow, thermal_config.snow_skin_cap_width_K)
+            T_new = T_new + G[:, None] * dT_dG
+            robin = robin + (G_surface - G) / n_substeps
+        elif surface_conductance is not None:
+            robin = robin + (lam_s * (T_new[:, 0] - T_ref)
+                             + lam_g * (T_new[:, ns] - T_g_ref)) / n_substeps
         T_s = T_new[:, :ns]
         T_g = T_new[:, ns:] if linear else _hold_delivered_heat(
             T_g, T_new[:, ns:], theta, grid, hydro_config, thermal_config)
-    return T_s, T_g
+    return (T_s, T_g, robin) if return_robin_flux else (T_s, T_g)
 
 
 def snow_thermal_conductivity(rho_snow):
@@ -926,43 +978,51 @@ def snow_node_robin_ground_flux(
     thermal_config: SoilThermalConfig, dt: float, *,
     snow_cover, empty_cover_swe: float, n_newton: int = 3,
 ):
-    """Ground heat flux [W/m2, + into the ground] of a semi-implicit surface
-    (SimpleSEB) over the snow node, with the skin cap INSIDE the solve.
+    """:func:`robin_ground_flux` of a SimpleSEB surface over the snow node: the
+    tentative solve is :func:`solve_snow_node_soil_thermal` on the start-of-step
+    state, as the two-leaf canopy's Picard callback."""
+    def _tops(G):
+        T_node, T_g = solve_snow_node_soil_thermal(
+            T_snow, snow_swe, T_soil, theta, grid, hydro_config,
+            thermal_config, G, dt, snow_cover=snow_cover,
+            empty_cover_swe=empty_cover_swe, linear=True)   # affine in G
+        return T_node, T_g[:, 0]
+
+    return robin_ground_flux(G0, surface_conductance, skin_ref, _tops, snow_cover,
+                             thermal_config.snow_skin_cap_width_K, n_newton)
+
+
+def robin_ground_flux(G0, surface_conductance, skin_ref, tops, snow_cover,
+                      cap_width_K: float, n_newton: int = 3):
+    """Ground heat flux [W/m2, + into the ground] of a semi-implicit surface over
+    snow and soil, with the skin cap INSIDE the solve.
 
     The surface gives ``G(skin) = G0 - lambda * (skin - skin_ref)``, linearised
     about the skin it was evaluated at.  The skin is the cover blend of the
-    capped node and the top soil of the tentative node + soil solve
-    (:func:`solve_snow_node_soil_thermal` on the start-of-step state, as the
-    two-leaf canopy's Picard callback).  That solve is affine in its explicit
-    ground flux, ``T_node = a + b G`` and ``T_soil0 = c + d G`` (one backward-
+    capped snow top and the top soil.  ``tops(G) -> (T_snow_top, T_soil_top)`` is
+    one snow + soil step under the explicit flux ``G`` and must be affine in it,
+    ``T_snow_top = a + b G`` and ``T_soil_top = c + d G`` (one backward-
     Euler step whose coefficients, the apparent heat capacity with freeze/thaw
     included, are evaluated at the start-of-step temperatures; two solves, at
     ``G = 0`` and ``G = 1``, give all four), so the consistent flux is the
     root of the scalar,
     ``F(G) = G - G0 + lambda * (skin(G) - skin_ref)``.  Start: the
-    exact root of the hard cap (piecewise linear: unclamped, else the node
+    exact root of the hard cap (piecewise linear: unclamped, else the snow top
     pinned at ``T_freeze``); then ``n_newton`` Newton steps on the smooth cap.
-    ``lambda >= 0`` (SimpleSEB clamps each slope) and ``b, d >= 0`` give
-    ``F' >= 1``: one root, and both hard-cap pieces meet at the node reaching
+    ``lambda >= 0`` (both surface schemes clamp it) and ``b, d >= 0`` give
+    ``F' >= 1``: one root, and both hard-cap pieces meet at the snow top reaching
     ``T_freeze``.  The caller applies the returned flux EXPLICITLY in its
-    final node solve.
+    final solve.
 
     Returns ``(G, residual)``, ``residual = F(G)`` [W/m2] (diagnostic).
     """
     f = snow_cover
     lam = surface_conductance
-    width = thermal_config.snow_skin_cap_width_K
-
-    def _tent(G):
-        return solve_snow_node_soil_thermal(
-            T_snow, snow_swe, T_soil, theta, grid, hydro_config,
-            thermal_config, G, dt, snow_cover=f,
-            empty_cover_swe=empty_cover_swe, linear=True)   # affine in G
 
     # (two solves, not a forward tangent: the tridiagonal solver is custom_vjp)
-    Ts0, Tg0 = _tent(jnp.zeros_like(G0))
-    Ts1, Tg1 = _tent(jnp.ones_like(G0))
-    a, b, c, d = Ts0, Ts1 - Ts0, Tg0[:, 0], Tg1[:, 0] - Tg0[:, 0]
+    a, c = tops(jnp.zeros_like(G0))
+    a1, c1 = tops(jnp.ones_like(G0))
+    b, d = a1 - a, c1 - c
     tf = constants.T_freeze
     G_free = (G0 + lam * (skin_ref - f * a - (1.0 - f) * c)) / (
         1.0 + lam * (f * b + (1.0 - f) * d))
@@ -971,7 +1031,7 @@ def snow_node_robin_ground_flux(
     G = jnp.where(a + b * G_free <= tf, G_free, G_pin)
 
     def _F(G):
-        return G - G0 + lam * (f * snow_skin_cap(a + b * G, width)
+        return G - G0 + lam * (f * snow_skin_cap(a + b * G, cap_width_K)
                                + (1.0 - f) * (c + d * G) - skin_ref)
 
     for _ in range(n_newton):

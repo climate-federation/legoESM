@@ -81,6 +81,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "land_soil_heat_scheme",
         "land_ground_exchange",
         "land_canopy_plant_constants",
+        "land_snow_layers",
         "gravity_wave_drag",
         "e3sm_cam_source",  # membership check in validate_strict (background source)
         "physics_parameterization",
