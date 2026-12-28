@@ -40,9 +40,12 @@ This works on `run_amip` and `run_coupled` decks with RRTMGP radiation. ecRad
 (`amip_ifs49r1.yaml`) refuses a preset, because it reads gases and sun from files.
 `amip_production_cam6_faithful.yaml` needs `rrtmgp_ghg_profile: uniform` beside a preset,
 because its gas profiles belong to the gas file. Gray radiation feels only the orbit and
-the solar constant. Compare a paleo run with
-the same deck plus `pi_1850.yaml`, not with the production run: that one has today's
-orbit and historical gases. A misspelt preset stops the run ("file not found"), and
+the solar constant. Flags on the command line still win over every file: the launchers'
+path flags (`AMIP_PATH_FLAGS`) are safe, but `--ghg-forcing`, `--solar-source` or
+`--experiment` would undo part of a preset.
+
+Compare a paleo run with the same deck plus `pi_1850.yaml`, not with the production run:
+that one has today's orbit and historical gases. A misspelt preset stops the run ("file not found"), and
 `--experiment lgm` or `--experiment midHolocene` is refused, because those names
 are not in the CMIP experiment table: a name that set the gases but not the orbit
 would be a trap.
