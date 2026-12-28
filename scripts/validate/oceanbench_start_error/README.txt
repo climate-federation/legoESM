@@ -1,0 +1,238 @@
+2026-12-28 09:25 DOES THE MODEL BEAT "NOTHING CHANGES" OVER SIX DAYS?   (written before any output)
+
+Why: the 6-day error of the new model is 0.123 on day 1 and 0.183 on day 6 (32 held-out dates). An error that is
+two thirds of its day-6 size after one day looks like a jump at the start, not like slow growth. No held-out score so
+far had a persistence line.
+
+Measured: mae.py runs the unchanged held-out scorer (code f6776a6621, same 32 dates, start states, weights, scales).
+  persist          the model step returns its input: the model's own start state is the forecast of days 1..6 (CPU)
+  model_oldparams  the new model with the parameters of 26 Dec (GPU), 6-day runs only
+Errors are weighted mean absolute errors per variable (T, S, u, v, sea level) and lead day, weights = area x layer
+thickness, so all 75 levels count by volume.
+
+Controls, all must hold or no number is quoted:
+  C1 per date and day: mean over the five variables of (error / scale) = the scorer's own daily error, to 1e-9
+  C2 model_oldparams reproduces the daily errors stored in f6776a6621/oldparams/final/energy_eval.json, to 1e-6
+     (separate GPU jobs)
+  C3 same dates, scales and wet cells in both and in the stored score; same sums of the weights in both
+  C4 in persist every day's T, S, u, v and sea level equal the start state bit for bit; in the model run they do not
+     (added 09:08 after codex, before any output; mae.py stops if it fails)
+
+Reading rule: per variable and lead day the model BEATS persistence if its mean error is lower and lower on at least
+24 of 32 dates, LOSES if higher and higher on at least 24 of 32, else UNDECIDED. The same for the 6-day error.
+What it would mean if it loses: with these parameters, letting the model run makes this score worse than holding its
+own start state fixed. It does not bound what training could reach and does not name the cause.
+Nothing about the running training changes: its rule compares models with each other.
+
+Reviews (before any output): codex review/persist.answer: persistence is right in both functions and fair (same start
+state); asked for C4 and for a weaker meaning ("cannot be the main lever" was too strong): both done 09:08. The 32 dates
+are not independent (two starts are one day apart), so per variable and day the verdicts describe, they do not test;
+the 6-day error over all variables is the main number.
+
+ADDED 09:15, still before any output: the share of each variable in both scores. Reason: in the older model (eval5a, same
+32 dates) currents make 88-94 % of the 6-day error, temperature and salinity together 2-4 %, because each variable is
+divided by its spread over the whole ocean and all depths (4.5 K, 0.41 psu, 4.7 and 3.5 cm/s, 63 cm). For the training's
+own score mae.py returns, next to the unchanged value, the value if only one variable counted (its other spreads set to
+1e30). Control C5: in the model run the unchanged value equals the stored one to 1e-6. Claim to test: temperature and
+salinity together make less than 5 % of the energy score's mean term, so the training can hardly see what the mixing
+parameters do to them. Refuted if 5 % or more, in the model run.
+The model run 30287850 (all 32 dates) had read mae.py at 09:06, after C4 was added and before the split of the energy
+score: it gives the 6-day errors only. The split for the model comes from a separate run on every 8th date (4 dates).
+
+GLM (2026-12-28 09:23, runs under way, no output looked at yet): baseline and controls sound (sea level is a model state
+variable and part of C4: FIELDS = T, S, u, v, eta). Two corrections taken over:
+  - d_k^2 / sum d_k^2 is the share of the SQUARED DISTANCE in the energy score's mean term, not of the score; for a small
+    part it is about an upper bound of its share.
+  - Claim (b) was too strong. New wording: in the energy score's mean term temperature and salinity together make less than
+    5 % of the squared distance, so getting them right earns little there directly; the mixing parameters act on this score
+    mainly through the currents (via density) and through the surface spectra term, which counts all five variables equally.
+  - If the loss is ever changed (the user's decision): scales from the training years, not from these 32 dates; per depth
+    level with a floor is GLM's choice, one number per variable leaves the deep ocean invisible.
+
+2026-12-28 09:50 CONTROL C3 FAILED for the CPU run: 6 of 39873 ocean cells differ (bathymetry smoothing rounds differently on
+CPU and GPU), weights differ by 1.0e-4, spreads by 1.0e-4. Closed by c3.py (C3b): the error of "nothing changes" on day 6
+recomputed with plain numpy on the GPU run's own wet cells; PASS if within 1 % of the CPU run for every variable (written
+before its first output). The comparison it must support is a factor 1.7.
+
+2026-12-28 09:55 RESULT, CONFIRMED (C1, C2, C4 pass; C3 closed by c3.py: 0.007 %): over 32 held-out dates "nothing changes"
+has a 6-day error of 0.0917, the new model (26 Dec parameters) 0.1599 (1.74 x), the 26 Dec model 0.1635 (1.78 x); the model
+loses on 32 of 32 dates, in all five variables on every day. 94 % of the gap is currents. The gap is largest on day 1
+(0.075) and shrinks to 0.060 on day 6. Figure persist.png.
+WHERE (2 of 4 dates, where.py): the model's currents lose energy: total 0.68 (u) / 0.66 (v) of ORAS5's after one day, 0.40 /
+0.32 after six; depth-mean flow 0.52 / 0.44 after one day, 0.30 / 0.20 after six. ORAS5's own energy stays within 1 %.
+
+TEST: WHAT TAKES THE ENERGY OUT (decay.py; rule written before its output)
+Same two dates, days 1-3, everything as scored but one thing: (1) no friction on the depth-mean flow (B_h_barotropic, a
+fixed stabiliser of 1e14 m4/s that no training touches), (2) no other lateral friction (A_h 2.6e4 m2/s, B_h, Smagorinsky),
+(3) neither, (4) no bottom drag, (5) no wind, heat or water flux.
+Measure: gap = error of u and v (each divided by its spread, averaged) of the model minus that of "nothing changes", day 1.
+  LATERAL FRICTION IS THE MAIN CAUSE if (3) closes at least half of the gap of day 1 on both dates and leaves at least
+  0.85 of the energy of the depth-mean flow after one day; REFUTED if it closes less than a quarter; else PARTLY.
+  THE DEPTH-MEAN FRICTION IS THE LARGER PART if (1) closes more of the gap than (2) on both dates.
+  What (3) leaves is the error that remains without these lateral friction terms, whatever its cause.
+Control: the unchanged run reproduces the scorer's errors of days 1-3 within 0.5 % (CPU, 6 cells differ).
+Paper estimate: depth-mean currents 300 km across lose half their energy in about 5 h to the depth-mean friction and in
+about 9 h to A_h; 500 km across in 39 h and 24 h.
+(At low latitudes. A_h falls with cos(lat) and is 4 x larger at the equator, the depth-mean friction falls with cos^4(lat).)
+Not a proposal: the friction is there for stability; a run without it may blow up after days.
+
+ADDED 10:05 after GLM, before any output of decay.py. GLM: the start currents may not fit this model's depths and density; the
+implicit free surface then removes their divergent part within hours, and friction may only clean up what the adjustment
+leaves. So the test also records: energy of the depth-mean flow smooth over 3 and 5 cells and the finer rest; the imbalance
+(rms of the sea-level change per day that the depth-integrated flow would force); and one more arm, (6) everything as scored
+but started from the state that arm (3), without friction, has reached after one day: balanced in the model, energy kept.
+  THE START STATE'S IMBALANCE IS A MAIN CAUSE if arm (6) keeps at least 0.2 more of its depth-mean energy over one day than
+  the scored run does from ORAS5; NOT if the difference is below 0.1.
+
+CODEX (review/decay.answer, 10:06, before any output): the switches reach the model (off = negligible, 1-4 m2/s left); still on
+in arm (3): bottom drag, off-centred free surface (0.55), polar filter on the currents, vertical mixing, upwind vertical
+momentum advection. Taken over: arm (7) = arm (3) with a centred free surface (0.5), one day; smoothing without the repeated
+u column, smoothed + rest are not shares; closure = (E_scored - E_arm) / (E_scored - E_nothing changes) per date, same
+weights; "main cause" means: most of the excess day-1 current error on these two dates, not a work budget; dates that
+disagree = PARTLY; a run that is not finite = no verdict. decay_plot.py checks the control and the thresholds. Two dates do
+not justify a lower friction in production.
+
+2026-12-28 10:05 WHERE, 4 dates (where.png): energy of the model's currents relative to ORAS5's after 1 / 3 / 6 days: u 0.69 / 0.49 /
+0.40, v 0.66 / 0.41 / 0.31; depth-mean flow u 0.52 / 0.35 / 0.29, v 0.44 / 0.24 / 0.19. The depth-mean error looks alike on
+the four dates (rms of the mean over dates 0.77 of the rms of one date; 0.50 if unrelated): steady currents fade too.
+
+QUESTION: IS THE COMPARISON UNFAIR TO A 1-DEGREE MODEL? (scale.py, written before its output)
+The errors of model and "nothing changes" are smoothed over 3, 5 and 9 cells (both fields alike, wet cells, area x thickness
+weights) before they are averaged. If the model loses only through eddies it cannot hold, it wins (ratio < 1) at 5 cells or
+more. If the ratio stays above 1 at 9 cells, scale is no excuse.
+RESULT 10:07 (scale.png): error of the model / error of "nothing changes" on day 6 at 1 / 3 / 5 / 9 cells: temperature 1.36 / 1.15 /
+1.05 / 0.99, salinity 1.33 / 1.18 / 1.13 / 1.14, eastward current 1.48 / 1.20 / 1.06 / 1.00, northward current 1.20 / 0.98 / 0.88 / 0.81,
+sea level 1.25 / 1.18 / 1.17 / 1.20. So small scales make most of the loss, but scale is no excuse: at 5 to 9 cells only the
+northward current beats "nothing changes" (4 of 4 dates), salinity and sea level still lose (4 of 4 and 4 of 4 at 9 cells).
+On day 1 the model wins in nothing at any scale (sea level 1.56 at 9 cells: a large-scale jump at the start).
+
+ADDED 10:20, before any output (job held meanwhile): HOW DAYS ARE LINED UP (read off the code). The start is ORAS5's mean of day 0,
+i.e. noon; the model state 24 h x k later is compared with ORAS5's mean of day k: the times fit, but (a) a snapshot is compared
+with a daily mean, so short oscillations of the model count as error, and (b) model day k is driven by ERA5's mean of day
+k - 1, whose middle lies 12 h before the middle of that model day. So decay.py also scores the 24-hour mean around each target
+time, scores the currents and temperature of the top 14 m apart, and runs arm (8): ERA5's daily means interpolated in time
+from noon to noon.
+  THE SNAPSHOT MATTERS if the 24-hour mean of the scored run closes more than 10 % of the day-1 gap on both dates.
+  THE WIND'S TIMING MATTERS if arm (8) lowers the error of the currents in the top 14 m by more than 5 % on days 1 and 2 on
+  both dates.  Using either in training changes the score or the forcing: the user's decision.
+
+2026-12-28 12:31 RESULT OF decay.py (job 30289039, 2 dates; control 0.001 % PASS; decay.png). CONFIRMED on these two dates:
+  - Friction takes the energy: depth-mean energy kept after one day 0.48 / 0.49 as scored, 0.96 / 0.97 without lateral friction,
+    0.55 / 0.56 without the depth-mean friction only, 0.74 / 0.75 without the other lateral friction only, 0.56 / 0.57 without bottom drag.
+  - Friction is NOT the main cause of the day-1 current error: REFUTED (switching it all off closes 20 % / 18 % of the gap to
+    "nothing changes" on day 1, 25 % / 24 % on day 2, 25 % / 23 % on day 3; limit for "main cause" was 50 %, for "refuted" 25 %).
+    The depth-mean friction (11 %) and the other lateral friction (12 %) count alike. No bottom drag: 4 % worse.
+  - Start imbalance as cause of the ENERGY loss: NO (0.01 / 0.00). It says nothing about the ERROR (see below).
+  - Snapshot against daily mean: 9 % / 8 % of the day-1 gap, 4 % and 3 % later: NO by the rule.
+  - The wind's timing: YES. ERA5's daily means interpolated in time (noon to noon) instead of lagging 12 h: errors of the top 14 m on day 1 / day 2
+    lower by 15 / 18 % (u), 17 / 19 % (v), 10 / 4 % (T) on 2018-01-05 and 16 / 17 %, 14 / 15 %, 10 / 5 % on 2019-05-17; of the whole gap only 1 %,
+    since the top 14 m weigh next to nothing in this score.
+  My explanation "friction is why the model loses" was wrong for the error, right for the energy.
+  Imbalance of the start (sea-level change the depth-integrated flow would force): 38 m/day rms at the start, 26 / 14 / 9 / 6 / 1.8 after
+  0.5 / 1 / 2 / 4 / 8 h, 0.6 after a day. The model removes it at once, "nothing changes" keeps it.
+
+QUESTION: WHAT IS THE OTHER 80 % OF THE DAY-1 ERROR? (split.py, offline on the saved fields of 4 dates; written before its output)
+  H1 THE START CURRENTS DO NOT FIT THE MODEL'S DEPTHS. "Nothing changes" is scored once more, from the same start currents without
+     the divergent part of their depth-integrated flow (least-energy correction, the same at all depths of a face; dry or unscored
+     faces are walls). MAIN CAUSE if this alone adds at least half of the gap (E_projected - E_still) / (E_model - E_still) of
+     the currents on day 1 on all 4 dates; REFUTED if less than a quarter on all 4; else PARTLY.
+  H2 THE DEPTH-VARYING FLOW ADJUSTS. The model's day-1 currents are scored once more with their depth-mean part, once with their
+     depth-varying part, taken from the start state instead. The part whose replacement closes more of the gap on all 4 dates is the larger one.
+  Also without a rule: which latitudes, depths and cells next to the sea floor or a coast carry the gap; start and target both without the
+  divergent part ("only what the model can hold").
+  Controls: errors of model and "nothing changes" recomputed here equal mae.json within 0.1 %; the imbalance of the start equals decay.json's
+  38.00 / 38.26 m/day within 2 % on the two common dates; after the correction it is below 0.01 m/day.
+
+2026-12-28 12:36 RESULT OF split.py (4 dates, controls PASS): H1 REFUTED: without their divergent part (0.43-0.47 cm/s rms) the start currents are only
+14 % of the gap worse on day 1 (4 of 4 dates). H2: the depth-mean flow is the larger part: taken from the start it closes 45-46 % of the day-1 gap (54-60 % on days
+3 and 6), the depth-varying flow 28 % (14-17 %). In squared terms half of the model's day-1 error is depth-mean flow (0.133 of 0.264; "nothing changes" 0.009 of 0.053).
+The gap is spread over all depths like the volume; 45-65 deg has 36 % of it in 18 % of the volume; cells next to a slope 19 % in 10 %.
+SIDE FINDING: ORAS5 itself jumps between 2020-12-31 and 2021-01-01 in this store (start 2020-12-29: "nothing changes" 0.44 on day 3 against 0.18-0.20 on the other dates).
+One of the 32 held-out dates is hit from day 3 on.
+
+QUESTION: WHY DOES THE DEPTH-MEAN FLOW CHANGE SO FAST? Two candidates, read off the code and files:
+  (a) FALSE PRESSURE FORCE over partial bottom cells: init_latlon_cgrid.py speaks of ~1e-6 m/s2 for water at rest, which balances about 1 cm/s at 45 deg.
+  (b) THE WRONG SEA FLOOR: data/bathymetry/etopo_1deg.nc is ETOPO1 with stride 60 (its own history attribute): one 2-km spot per degree, not a
+      cell mean; the model interpolates it, smooths it twice and cuts it at ORAS5's deepest level. ORAS5's currents follow ORAS5's depth contours.
+floor_cmp.py (offline, no rule, only describes): model depth against ORAS5's own depth (mesh_mask.nc, area mean of the wet 0.25-degree points per cell);
+  how strongly the start's depth-mean flow crosses the contours of f / depth of either floor.
+floor.py (model runs, written before their output):
+  R1 THE FALSE PRESSURE FORCE IS A MAIN CAUSE if water at rest with the horizontal mean T and S of ORAS5, placed as the real start is, without wind, heat, water and
+     lateral friction, moves after one day with at least half of the day-1 gap of the currents (score's units: gap 0.177 and 0.179, so 0.09); SMALL if below 0.03; else PARTLY.
+     Control: water of one temperature and salinity stays at rest (below 1e-6 of the same units).
+  R2 THE SEA FLOOR MATTERS if ORAS5's own depth in the same wet cells, all else as scored, lowers the day-1 gap of the currents by at least 25 % on both dates;
+     NOT if by less than 10 %; else A LITTLE. "Nothing changes" is scored again on the new floor (weights follow the depth).
+     Controls: the wet cells of the surface agree within 1 %; with the ETOPO floor the same script reproduces decay.json within 0.1 %.
+
+2026-12-28 12:46 floor_cmp.py (floor_cmp.png): model depth against ORAS5's own 1-degree mean: rms 404 m, median 102 m, more than 500 m off in 12 % of the area, more than
+20 % off in 16 %; mean 46 m deeper. ORAS5's own depth varies by 298 m rms inside a cell. Single ETOPO1 spots agree with the nearest 0.25-degree ORAS5 depth (265 m rms, r 0.985): the
+error comes from taking one spot per degree and smoothing, not from another map. Crossing the contours alone would change the spin of the depth-mean flow by 0.7-0.8e-6 1/s a day
+on the model floor and 1.0-1.1e-6 on ORAS5's rougher floor, against 0.62-0.64e-6 of the flow itself: so in both the density has to hold the flow against the floor to about a tenth, and
+this estimate does NOT say that ORAS5's floor would help. Only the model run (R2) can.
+Rest water in floor.py: horizontal mean potential temperature made monotone, salinity 34.7 everywhere (stable by construction), not the mean salinity.
+
+2026-12-28 12:52 WHY THE MODEL IS TOO DEEP ALONG THE CONTINENTAL SLOPES (read off the code and the setup log): run_omip's --r-factor-max default 0.2 calls
+apply_meo_r_factor_cap (Mellor-Ezer-Oey), which DEEPENS every wet cell to at least 80 % of its deepest neighbour, over and over. From 5000 m the floor can rise by 20 % per
+1-degree cell only, so slopes and shelves are dug out for about ten cells; only the cap at ORAS5's deepest level per cell limits it. The rule belongs to terrain-following
+coordinates; the model has depth levels with partial bottom cells. On top: +-15 deg are smoothed 30 more times ("for stability"). Setup log of decay.py: 39867 ocean cells, 2 smoothing
+passes, r_max 0.2, equatorial smoothing 30 passes, 7512 cells made shallower by the depth cap, 12078 cells snapped.
+floor.py with FLOOR=oras5 replaces the depth after all of this, so it tests spot sampling, slope limit and smoothing together, not one by one.
+
+CODEX ON floor.py (review/floor.answer, 12:48), taken over BEFORE ANY OUTPUT of the model runs:
+  - R1 is a screen, not a proof of cause: read "main cause" as LARGE ENOUGH TO MATTER (0.09 or more), SMALL (below 0.03), IN BETWEEN. Only a change inside the scored run that closes
+    at least half of its gap may be called a main cause.
+  - R2 "NOT" means "this replacement of the floor did not help", not "the sea floor does not matter".
+  - Both floors are read with the same spreads (those of the present floor), and once more (2018-01-05, day 1) in the volume that both floors have in common, with one set of weights.
+  - Not isolated: vertical mixing and convection stay on in the water at rest; its first hours (1 and 4 h) show the pressure force before mixing can matter. ORAS5's depth is used where it is
+    at least H_min; the depth cap and the thin-cell snap still act on it (coverage in the log).
+  - Third explanation, next if neither helps: the remapped currents, density and sea level do not balance each other, also in the part without divergence.
+
+GLM ON floor.py (12:56), taken over before any output: the rest test only excites the part of the pressure error that comes from the geometry, so SMALL does not clear the scheme for real,
+sloping density; the floor test is composite (depth, water below ORAS5's deepest level, alignment with the scored cells). A slope limit of 0.2 is a rule for terrain-following coordinates
+and has no place in a depth-level model (GLM; codex does not object).
+
+QUESTION: IS THE LOSS A REPEATABLE DRIFT AFTER THE START, WITH FORECAST SKILL BENEATH IT? (drift.py, GPU, written before its output)
+  The shock pattern looks alike on the four dates (0.77). 32 start dates of the training years 1993-2017 (the trainer's own sampler, seed 0) give, per cell, variable and day, the mean of
+  model minus ORAS5 = DRIFT. On the 32 held-out dates (2018-2022) four forecasts are scored with the unchanged errors:
+    nothing changes; the model; the model minus the drift; nothing changes + a x (change predicted by the model, minus the drift).
+  a is one number per variable and day, the least-squares fit on the 32 training dates (weights of the score): it says how much of the predicted change is real. Nothing is fitted on held-out dates.
+  THE DRIFT IS THE MAIN PART if subtracting it closes at least half of the 6-day gap (0.1599 - 0.0917); SMALL if less than a quarter; else PARTLY.
+  THE MODEL HAS FORECAST SKILL if the fourth forecast has a lower 6-day error than "nothing changes" on average and on at least 24 of the 32 dates.
+  Controls: "nothing changes" and the model reproduce persist/mae.json and model_oldparams/mae.json within 0.1 %; the drift fitted on 16 of the training dates and on the other 16 agree
+  (pattern correlation of the day-1 currents above 0.8), else 32 dates are too few to call it a drift.
+  This is a diagnosis. Scoring forecasts with such a correction, or training with it, changes what is scored: the user's decision.
+
+CODEX ON drift.py (review/drift.answer, 13:07), taken over before the job started: masks and counts of each training date are used in the fits (not a held-out date's weights); a is fitted
+crosswise (each half of the training dates with the drift of the other half; the same-dates value is printed beside it); one more reference, "nothing changes + mean observed change of the
+training dates", because a mean increment alone could help; the correlation of the two halves is centred. "6-day error" is the mean of days 1-6, as in every score before.
+ALLOWED CLAIM if the rule is met: "this forecast, corrected with training years only, beats 'nothing changes' on these held-out dates under this score and forcing". Skill of the model's own
+dynamics may only be claimed if it also beats "nothing changes + mean observed change".
+
+2026-12-28 13:08 FIRST OUTPUT OF floor.py (water at rest): after a day the false currents are 0.0005 of the score's units, 0.3 % of the day-1 gap (0.178), on both floors; the other pressure scheme
+is worse from the first hour. The control "one kind of water" moves too (0.0002, limit was 1e-6): FAILED as written. Its density still depends on pressure, so it feels a small false force of the
+same kind; both numbers are hundreds of times below what matters. floor_plot.py prints the rules although this control failed (changed after seeing it).
+
+2026-12-28 13:12 HOW FAST THE CURRENTS LEAVE THE START (floor_oras5, 2018-01-05, as scored; score's units, ORAS5's own change in a day is 0.105): 0.106 after 0.5 h, 0.081, 0.117, 0.155 after 1, 2, 4 h, 0.220
+after 8 h, 0.253 after 12 h, 0.299 after 24 h, 0.360 and 0.395 after 2 and 3 days. Half of the first day's change within 4 h, 85 % within 12 h: a jump to another state, not a slow drift.
+Sea level moves 3.4 cm in the first half hour, 2.4 cm in a day. First date of the floor test: extra day-1 error 0.176 on ORAS5's own floor against 0.178: the floor is not the cause either.
+
+HYPOTHESIS H4 (read off the code: oras5_ocean.day_to_fields): ORAS5's currents are averaged to 1-degree cells and then AGAIN over two cells to the cell edges where the model carries them; its density
+and sea level only once. So the start currents are weaker than the ones that balance the density, and the model restores the balance within hours. For a wave of L cells (k = pi / L in both directions) the ratio
+start current / balanced current of the model's own grid is (k / tan k) cos^2 k: 0.95 at 16 cells, 0.87 at 10, 0.68 at 6, 0.39 at 4. The currents the model is compared with carry the same extra averaging.
+PREDICTIONS, written before any check:
+  H4a (centre.py, saved fields, 4 dates) judged at the cell centres (model's edge currents averaged to the centres, ORAS5's cell means as they are, cells with four open edges) the day-1 gap of the currents falls by at
+      least 25 % on all 4 dates: AVERAGING TWICE MATTERS for the comparison; NOT if by less than 10 %.
+  H4b (centre.py) start currents sharpened so that their average at the centres gives back ORAS5's cell means (3 rounds of adding back the misfit) have at most half of the imbalance (38 m a day).
+  H4c (spectrum.py, frictionless run after a day) the size of the depth-varying currents against ORAS5's grows with the wave number like 1 / ((k / tan k) cos^2 k), within 30 % between 6 and 12 cells.
+  H4d (start.py, model runs) from the sharpened start the currents move at least 30 % less in the first 12 h, and the day-1 gap at the centres falls by at least a further 25 %, on both dates.
+
+CODEX ON H4 (review/twice.answer, 13:14), taken over before any output of centre.py: the ratio is right in the open ocean away from the equator, by component u: ky cot ky cos^2 kx, v: kx cot kx cos^2 ky (kx, ky = pi / cells);
+place_ts also fills and interpolates density, so "once" holds away from coasts. centre.py: seam edge repaired, gaps at edges and centres on the same cells, the model's own unchanged start as a second reference.
+These checks can support H4, not prove it the only cause; H4b is about continuity, not pressure balance. H4d (the changed start in the model) is the decisive one. Sharpening is an experiment, not a fix: it amplifies
+short waves; the clean way would be edge transports taken from the 0.25-degree currents, or a start that uses the model's own pressure, Coriolis and continuity terms.
+
+GLM ON H4 (13:18), taken over before any output of start.py: ratio right for equal wave numbers; sharpening still leaves the start short of balance and amplifies noise; use the model's own balance. New run in start.py:
+"balanced start" = the depth-varying currents that the model builds from ORAS5's density, sea level and the wind (from rest, no lateral friction, mean of hours 12-36; ORAS5's sharpened currents within 8 deg of the
+equator, blended to 12 deg) + ORAS5's depth-mean flow (sharpened, free of divergence). Temperature, salinity and sea level stay ORAS5's.
+  H5 THE START'S MISSING BALANCE IS A MAIN CAUSE if the balanced start lowers the day-1 gap of the currents, judged at the cell centres, by at least half on both dates; NOT if by less than a quarter. It says nothing
+  about how good such a start is as a forecast: the error of the start itself at the centres is printed, and the rule for "better forecast" is the 6-variable error at the edges on days 1-3 on both dates.
