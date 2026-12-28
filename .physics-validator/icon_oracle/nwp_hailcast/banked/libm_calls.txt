@@ -1,0 +1,19 @@
+# gfortran 10.2 -O0 object: external call sites per routine (sites, not executed calls).
+<__mo_diag_hailcast_MOD_breakup>: pow 1
+<__mo_diag_hailcast_MOD_hailstone_driver>: exp 1
+<__mo_diag_hailcast_MOD_hailstone_driver>: free 8
+<__mo_diag_hailcast_MOD_hailstone_driver>: lround 2
+<__mo_diag_hailcast_MOD_hailstone_driver>: malloc 8
+<__mo_diag_hailcast_MOD_hailstone_driver>: __mo_loopindices_MOD_get_indices_c 2
+<__mo_diag_hailcast_MOD_hailstone_driver>: pow 2
+<__mo_diag_hailcast_MOD_hailstone_driver>: sin 1
+<__mo_diag_hailcast_MOD_heatbud>: pow 1
+<__mo_diag_hailcast_MOD_massagr>: exp 1
+<__mo_diag_hailcast_MOD_massagr>: log10 1
+<__mo_diag_hailcast_MOD_massagr>: pow 24
+<__mo_diag_hailcast_MOD_melt>: exp 3
+<__mo_diag_hailcast_MOD_melt>: log 1
+<__mo_diag_hailcast_MOD_melt>: pow 3
+<__mo_diag_hailcast_MOD_terminl>: log10 2
+<__mo_diag_hailcast_MOD_terminl>: pow 10
+<__mo_diag_hailcast_MOD_vaporclose>: exp 4

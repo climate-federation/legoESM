@@ -308,6 +308,8 @@ def diagnose_w_grid_columns_hydrostatic(
     ``need_concrete`` (Kain-Fritsch reads ``w_grid`` unconditionally) or
     ``None`` otherwise (Kuo then raises if it is given a moisture
     convergence: it needs a real ``w``, not a spurious zero-w gate).
+    A single column has no horizontal divergence: its resolved ``w`` is
+    zero, like its moisture convergence, and Kuo rests there.
 
     Shared by the hydrostatic bridge below and the unified driver
     pipeline.
@@ -320,7 +322,7 @@ def diagnose_w_grid_columns_hydrostatic(
         return diagnose_grid_w_from_omega(
             omega_col, T_col, p_full_col, q_v_col,
         ).astype(dtype)
-    if need_concrete:
+    if need_concrete or getattr(grid, "grid_n_columns", None) == 1:
         return jnp.zeros((ncol, nlev), dtype=dtype)
     return None
 

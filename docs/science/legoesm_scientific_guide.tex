@@ -2315,6 +2315,22 @@ WRF is on by default: cloud water settling out of the lowest level is counted
 as surface rain (\texttt{cloud\_sedimentation\_to\_precip}); WRF removes it
 from the column without booking it.
 
+\paragraph{Aerosol-aware variant.}
+\texttt{thompson\_aerosol} \citep{ThompsonEidhammer2014} runs the same port in
+the \texttt{mp\_physics=28} configuration, with its own oracle test.  The
+numbers of cloud droplets $N_c$, water-friendly aerosols
+(\texttt{nwfa}) and ice-friendly aerosols (\texttt{nifa}) are carried per kg of
+moist air, transported, and changed by droplet activation, ice nucleation,
+collection by precipitation and evaporation.  The aerosols start from WRF's
+default profiles; \texttt{nwfa} has WRF's surface emission, and \texttt{nifa}
+an optional source at the surface or between two pressures for seeding
+experiments (\texttt{docs/user-guide/ice\_nuclei\_seeding.md}).  By default the
+table look-ups and thresholds are smooth, so that derivatives with respect to
+the aerosols exist, and the column water closes; \texttt{smoothing: wrf} selects
+the Fortran's own switches, which the oracle test certifies.  The scheme runs in
+the single column and on the hydrostatic MPAS lane.  Black carbon and the hail
+variant are not ported.
+
 \subsection{Summary of Microphysics Schemes}
 
 \begin{center}
@@ -2325,7 +2341,8 @@ Scheme & Moments & Species & Key features \\
 Kessler & 1 & $q_c,q_r$ & Warm rain only; ESCOMP port \\
 Seifert--Beheng & 2 (rain) & $q_c,q_r,N_r$ & gSAM M2005 liquid, SB2001 warm rain, specified $N_c$ \\
 Morrison & 2 & $q_c,q_r,q_i,q_s,q_g,N_c,N_r,N_i$ & Full mixed-phase; MG2 or M2005 flavour \\
-Thompson & Hybrid & $q_c,q_r,q_i,q_s,q_g,N_r,N_i$ & WRF v4.8.0, \texttt{mp\_physics=8} \\
+Thompson & Hybrid & $q_c,q_r,q_i,q_s,q_g,N_r,N_i$ & WRF v4.8.0, \texttt{mp\_physics=8}; not aerosol-aware \\
+Thompson, aerosol-aware & Hybrid & as Thompson, and $N_c$, \texttt{nwfa}, \texttt{nifa} & WRF v4.8.0, \texttt{mp\_physics=28}; seeding source of \texttt{nifa} \\
 Sundqvist & 1 & cloud condensate & Zhao--Carr condensation and precipitation \citep{ZhaoCarr1997} \\
 P3 & 2 (ice) & $q_c,q_r,N_r$, one free ice category & WRF v4.8.0 P3 v4.5.2, \texttt{mp\_physics=50} \\
 IFS CLOUDSC & 1 & cloud fraction, $q_l,q_i,q_r,q_s$ & OpenIFS cycle 49r1 \\
@@ -5907,6 +5924,12 @@ Thompson, G., P.R.~Field, R.M.~Rasmussen, and W.D.~Hall, 2008:
 Explicit forecasts of winter precipitation using an improved bulk
 microphysics scheme. Part~II: Implementation of a new snow parameterization.
 \textit{Mon.\ Wea.\ Rev.}, \textbf{136}, 5095--5115.
+
+\bibitem[Thompson and Eidhammer(2014)]{ThompsonEidhammer2014}
+Thompson, G., and T.~Eidhammer, 2014:
+A study of aerosol impacts on clouds and precipitation development in a large
+winter cyclone.
+\textit{J.\ Atmos.\ Sci.}, \textbf{71}, 3636--3658.
 
 \bibitem[Thorndike et al.(1975)]{Thorndike1975}
 Thorndike, A.S., D.A.~Rothrock, G.A.~Maykut, and R.~Colony, 1975:

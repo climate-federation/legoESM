@@ -220,11 +220,59 @@ def _a2b_ord4_corner_from_padded(f_pad, n):
     return 0.5 * (qxx + qyy)
 
 
+def _wind_halo_offsets(grid):
+    """Halo offsets for the wind lift, true at the ends of a strip too.
+
+    On the ``ed`` grid ``halo_interp_offsets`` is 0 at both ends of a strip,
+    which copies the neighbour's end cell; the halo cell beside a cube corner
+    lies about half a cell further along.  With the copy the winds at the edge
+    nodes next to the vertex are first order (#2976).  The offsets are smooth
+    along a strip, so its ends follow from their three neighbours (to 2e-4
+    cells at C24).
+
+    Winds only: half a cell off, the 3-point rule has a negative weight and
+    reads three cells along the strip.  A layer thickness, a wet mask or thin
+    ice must stay positive and keeps the copy.  KNOWN GAP: scalars are
+    therefore still first order in that halo cell.
+    """
+    o = grid.halo_interp_offsets
+    # Below five cells an end has no three inner neighbours.
+    if grid.gnomonic_form != "ed" or grid.bounded_domain or grid.n < 5:
+        return o
+    o = o.at[..., 0].set(3.0 * (o[..., 1] - o[..., 2]) + o[..., 3])
+    return o.at[..., -1].set(3.0 * (o[..., -2] - o[..., -3]) + o[..., -4])
+
+
+def _set_cube_vertices(w_d, w_pad):
+    """Cube vertices: mean of the two halo cells beside the vertex.
+
+    Only three cells meet at a cube vertex.  The halo fills the missing
+    diagonal cell with the mean of its two neighbours, which belongs to the
+    vertex itself, not to the diagonal cell: the 4-point mean is then O(dx)
+    off.  The circulation divides that by dx, so the vorticity error of the
+    corner cells never shrank with resolution (#2976).  In the coordinates of
+    the face the two side cells lie opposite each other across the vertex:
+    their mean is second order.
+    """
+    n = w_d.shape[1] - 1
+    own = max(n - 1, 1)                 # first to last own row; one row on C1
+    side = 0.5 * (w_pad[:, ::n + 1, 1:-1:own] + w_pad[:, 1:-1:own, ::n + 1])
+    return w_d.at[:, ::n, ::n].set(side)
+
+
 def center_to_dgrid_vector(u_cc, v_cc, cdgrid, use_fv3_a2b_ord4: bool = False):
     """Interpolate cell-centre wind vectors to D-grid corners.
 
-    Default (``use_fv3_a2b_ord4=False``): halo=1 vector pad + 4-pt
-    arithmetic average (2nd-order).
+    Default (``use_fv3_a2b_ord4=False``): halo=1 vector pad at the true halo
+    positions (:func:`_wind_halo_offsets`) + 4-pt arithmetic average
+    (2nd-order), with its own rule at the cube vertices
+    (:func:`_set_cube_vertices`; not on a single-face panel, which has none,
+    and not on a Duo-Grid).  The equiangular Duo-Grid extrapolates the
+    diagonal cell and needs no rule.  KNOWN GAP: the ``ed`` Duo-Grid averages
+    it like the plain halo (``corner_xp`` is None), so the vorticity error of
+    its corner cells does not shrink with resolution: 402, 420, 430e-9 /s at
+    C24, C48, C96 for a 30 m/s rotation about x (35, 18, 9 with the rule).
+    No supported run lifts winds there: the FV3 atmosphere has its own lift.
 
     FV3_3D iter 696 path (``use_fv3_a2b_ord4=True``): halo=2 vector
     pad with cross-face rotation, then 4th-order PPM-volume +
@@ -236,7 +284,7 @@ def center_to_dgrid_vector(u_cc, v_cc, cdgrid, use_fv3_a2b_ord4: bool = False):
     """
     grid = cdgrid.base
     dg = grid.duogrid
-    offsets = None if dg is not None else grid.halo_interp_offsets
+    offsets = None if dg is not None else _wind_halo_offsets(grid)
     offsets_h2 = (None if dg is not None
                   else getattr(grid, "halo_interp_offsets_h2", None))
 
@@ -262,7 +310,9 @@ def center_to_dgrid_vector(u_cc, v_cc, cdgrid, use_fv3_a2b_ord4: bool = False):
                        + u_pad[:, :-1, 1:] + u_pad[:, 1:, 1:])
         v_d = 0.25 * (v_pad[:, :-1, :-1] + v_pad[:, 1:, :-1]
                        + v_pad[:, :-1, 1:] + v_pad[:, 1:, 1:])
-        return u_d, v_d
+        if grid.bounded_domain:
+            return u_d, v_d
+        return _set_cube_vertices(u_d, u_pad), _set_cube_vertices(v_d, v_pad)
 
     # 4D
     if use_fv3_a2b_ord4:
@@ -286,7 +336,9 @@ def center_to_dgrid_vector(u_cc, v_cc, cdgrid, use_fv3_a2b_ord4: bool = False):
                    + u_pad[:, :-1, 1:, :] + u_pad[:, 1:, 1:, :])
     v_d = 0.25 * (v_pad[:, :-1, :-1, :] + v_pad[:, 1:, :-1, :]
                    + v_pad[:, :-1, 1:, :] + v_pad[:, 1:, 1:, :])
-    return u_d, v_d
+    if grid.bounded_domain:
+        return u_d, v_d
+    return _set_cube_vertices(u_d, u_pad), _set_cube_vertices(v_d, v_pad)
 
 
 def dgrid_to_center_vector(u_d, v_d):

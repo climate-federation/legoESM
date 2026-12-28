@@ -69,6 +69,7 @@ import numpy as np
 import optax
 
 from legoesm import constants
+from legoesm.grids.surfdata_schema import OC_PER_OM
 from legoesm.ml.loss import area_weighted_mse
 from legoesm.ml.training import (
     TrainingConfig,
@@ -85,11 +86,6 @@ CARBON_SCHEME_KEY = "land.carbon"  # param_collector scheme_key for CarbonConfig
 SIF_SCHEME_KEY = "land.canopy.sif"  # param_collector scheme_key for SIFConfig (--with-sif)
 STOMATA_SCHEME_KEY = "land.stomata"  # param_collector scheme_key for StomataConfig (--with-d13c)
 D13C_SCHEME_KEY = "land.d13c"        # param_collector scheme_key for D13CConfig (--with-d13c; C4 phi)
-# Organic-CARBON per organic-MATTER fraction (van Bemmelen 1/1.724 = 0.58): the
-# raw CLM5 surfdata ORGANIC field is organic MATTER density (its units attribute
-# declares 0.58 gC/gOM). The harmonized legoesm_surfdata "organic" derives from
-# HWSD ORG_CARBON (already carbon) -> factor 1.0. --om-to-oc overrides either.
-_VAN_BEMMELEN_OC_PER_OM = 0.58
 
 # The SOM fields Stage-B v1 calibrates (traced through the spin-up); the same set
 # B1's gradient smoke proved a finite, non-zero jax.grad for.
@@ -930,16 +926,10 @@ def _scale_updates(updates, scale: float):
 # Observed-SOC target assembly (fixed, built once, non-diff)
 # ===========================================================================
 def _resolve_om_to_oc(args) -> float:
-    """Preset-aware organic-matter->carbon factor (``--om-to-oc`` overrides).
-
-    Default depends on the surfdata source: raw CLM5 ``ORGANIC`` is organic MATTER
-    -> ``_VAN_BEMMELEN_OC_PER_OM`` (0.58); harmonized ``legoesm_surfdata``
-    ``organic`` derives from HWSD ORG_CARBON (already carbon) -> 1.0.  An explicit
-    ``--om-to-oc`` wins for a source whose convention differs.
-    """
-    if args.om_to_oc is not None:
-        return float(args.om_to_oc)
-    return _VAN_BEMMELEN_OC_PER_OM if args.surfdata_preset == "clm5_surfdata" else 1.0
+    """Organic-matter->carbon factor: ``OC_PER_OM`` (0.58, van Bemmelen), as CLM5's
+    ``ORGANIC`` is organic MATTER.  An explicit ``--om-to-oc`` wins for a source whose
+    convention differs."""
+    return OC_PER_OM if args.om_to_oc is None else float(args.om_to_oc)
 
 
 def _load_surfdata_organic(surf_path: str, *, om_to_oc: float,
@@ -964,15 +954,13 @@ def _load_surfdata_organic(surf_path: str, *, om_to_oc: float,
 
     ds = xr.open_dataset(surf_path, decode_times=False)
     try:
-        # Raw CLM5 surfdata names the field "ORGANIC"; the harmonized
-        # legoesm_surfdata schema uses lowercase "organic" -- accept either.
-        var = next((v for v in ("ORGANIC", "organic") if v in ds), None)
-        if var is None:
+        if "ORGANIC" not in ds:
             raise SystemExit(
-                f"surfdata {surf_path} has no ORGANIC/organic variable; available "
+                f"surfdata {surf_path} has no ORGANIC [kg/m3] (our own legoesm_surfdata "
+                f"holds organic carbon in mass percent, no density); available "
                 f"soil vars: {sorted(v for v in ds.data_vars if 'ORG' in v.upper() or 'SOIL' in v.upper())}"
                 f" (full: {sorted(ds.data_vars)[:40]}...)")
-        org = np.asarray(ds[var].values, dtype=float)   # (nlev, nlat, nlon)
+        org = np.asarray(ds["ORGANIC"].values, dtype=float)   # (nlev, nlat, nlon)
     finally:
         ds.close()
     if org.ndim != 3:
@@ -2141,9 +2129,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # --- observed-SOC target ---
     p.add_argument("--om-to-oc", type=float, default=None,
                    help="organic-matter -> organic-carbon factor for ORGANIC "
-                        "(default: preset-aware -- 0.58 van Bemmelen for "
-                        "clm5_surfdata organic MATTER, 1.0 for legoesm_surfdata "
-                        "HWSD carbon)")
+                        "(default: 0.58, van Bemmelen)")
     # --- observed-SIF target (--with-sif) ---
     p.add_argument("--with-sif", dest="with_sif", action="store_true",
                    help="add the SIF (solar-induced fluorescence) observation stream: a "

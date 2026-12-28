@@ -70,6 +70,7 @@ from legoesm.core.smooth import (
     smoothstep_cubic,
     smoothstep_quintic,
     sqrt_c1,
+    stable_div,
     validate_smoothing_width,
 )
 
@@ -149,7 +150,7 @@ KF_SWITCHES = {
     "C-NSTEP": ("C", "hard", "subsidence sub-step count NSTEP and its step mask"),
     "C-NSTEPs": ("C", "smooth", "complete substepped transports for two neighbouring counts, averaged"),
     "D1": ("D", "smooth", "DTLCL = 0 for WKL < 1e-4"),
-    "D2": ("D", "hard", "DTRH three-way split on RHLCL"),
+    "D2": ("D", "smooth", "DTRH three-way split on RHLCL"),
     "D3": ("D", "smooth", "WLCL = 1 unless DTTOT > 1e-4"),
     "D4": ("D", "smooth", "entrainment selection cold / vb / tiny (ee2, ud2, eqfrc)"),
     "D5": ("D", "smooth", "shear sign SHSIGN"),
@@ -164,6 +165,7 @@ KF_SWITCHES = {
     "D7h": ("D", "hard", "downdraft RH adjustment: low (qsrh < qd) and adj (rhh < 1)"),
     "D7hs": ("D", "smooth", "downdraft RH adjustment low (qsrh < qd) blended"),
     "D7i": ("D", "hard", "subsidence moisture borrow where QG < 0"),
+    "D7is": ("D", "smooth", "moisture borrow: C1 amount, paid by the whole column"),
     "D7j": ("D", "hard", "closure mixed-layer supersaturation adjustment (sup)"),
     "D7js": ("D", "smooth", "closure supersaturation branch blended over qmix - qss"),
     "D7k": ("D", "hard", "CPR > 0 guard of the precipitation feedback ratio FRC2"),
@@ -177,7 +179,7 @@ KF_SWITCHES = {
     "E8": ("E", "smooth", "ee2 >= 0.5"),
     "E9": ("E", "smooth", "CHMIN temperature ramp between 273 and 293 K"),
     "E10": ("E", "smooth", "upstream direction OMG <= 0 in the subsidence advection (C1 flux split)"),
-    "E11": ("E", "hard", "square root kink at zero: GDT, wind speed, shear"),
+    "E11": ("E", "smooth", "square root kink at zero: GDT, wind speed, shear"),
     "E11c": ("E", "smooth", "CONDLOAD square roots of WTW and G1"),
     "E12": ("E", "hard", "TIMEC = DX/VCONV clamped to [timec_min, timec_max], VCONV > 0"),
     "E12s": ("E", "smooth", "TIMEC inside [timec_min, timec_max], one-sided C1"),
@@ -512,6 +514,29 @@ class KFSmoothing(NamedTuple):
       5.3e-6 K/s and the base width by 4.8e-6 K/s (sweep column 58); the TIMEC
       clip and the substep fold move no fixture case.  An x below 1/2 (a time step
       above twice TIMEC) keeps the oracle's count 0 and its non-finite result.
+    * ``wind_sqrt_width_m2s2`` (E11): the wind speeds behind TIMEC and the shear as C1
+      roots of the squared speed, exact from sqrt(width) = 0.1 m/s on, at most 0.037
+      m/s below under it.  The shear's own root cannot be seen: weak shear sits on the
+      PEF cap of 0.9.
+    * ``borrow_width_kgkg`` (D7is, :func:`_borrow_c1`): a level whose vapour the
+      subsidence took is raised to the C1 maximum of its vapour and the oracle's 1e-9
+      kg/kg, and the column pays in proportion to its vapour.  Vapour ends >= 0 and
+      the column keeps its water.  The oracle's abort (NaN) for negative vapour in the
+      lowest layer stays.  KNOWN DIFFERENCE besides the band: the oracle charges the two
+      neighbours by the squares of what they hold; that share has no limit where both
+      are empty, and a neighbour can be charged more than it holds and end negative.
+      No fixture case moves with either width, nor with both among all others (gaps at
+      the hard gap): no fixture column borrows, not even dried out at one level or
+      above it.  Planted in a real column, a deficit of 2 % of a level's vapour per
+      subsidence step moves dqdt by at most 7.7e-09 1/s (0.4 % of its maximum).
+    * ``rh_trigger_width`` (D2, :func:`_dtrh`): trigger 3's humidity perturbation DTRH,
+      whose ramp sets in over (0.75, 0.75 + width) and which blends into its upper
+      formula over 0.95 -+ width/2 [relative humidity at the LCL].  It is part of the
+      trigger test (A1, hard) and of the parcel's first updraft speed.
+      KNOWN DIFFERENCE at the default 0.01 and qmix/(dqs/dT) = 16 K: up to 0.011 K below
+      the oracle at the onset, 0.02 K beside its jump at 0.95.  No fixture case moves
+      (gaps at the hard gap): where a candidate's humidity is inside a band, its
+      updraft starts at the 3 m/s cap or it does not trigger.
     """
 
     lut_knot_width: float
@@ -562,6 +587,9 @@ class KFSmoothing(NamedTuple):
     substep_count_width: float
     substep_limit_width: float
     closure_lcl_width: float
+    wind_sqrt_width_m2s2: float
+    borrow_width_kgkg: float
+    rh_trigger_width: float
 
 
 KF_HARD = KFSmoothing(*(0.0 for _ in KFSmoothing._fields))
@@ -627,7 +655,9 @@ def validate_kf_smoothing(sm: KFSmoothing) -> None:
                      # identity range, the base's inside its layer
                      ("timec_count_width", 0.5), ("substep_count_width", 0.5),
                      ("timec_clip_width_s", _TIMEC_CLIP_WIDTH_MAX_S), ("substep_limit_width", 1),
-                     ("closure_lcl_width", 1)):
+                     ("closure_lcl_width", 1),
+                     # vapour the subsidence never touched (Q0 >= 1e-6) borrows nothing
+                     ("borrow_width_kgkg", 2.0 * (_Q0_FLOOR - _QG_FLOOR))):
         if getattr(sm, name) > hi:  # kfsw: S
             raise ValueError(f"KFSmoothing.{name} must be 0 or in (0, {hi}]; "
                              f"got {getattr(sm, name)!r}")  # kfsw: S
@@ -1013,6 +1043,26 @@ def _dtlcl(wkl, coeff, expo, w):
     return jnp.where(small, 0.0, coeff * _sd(wkl, ~small) ** expo)  # kfsw: D1
 
 
+def _dtrh(rh, qmix, dqssdt, prm, w):
+    """DTRH (D2, trigger 3): the temperature perturbation for a moist environment at
+    the LCL, qmix/(dqs/dT) times 0 below rh = 0.75, 0.25 (rh - 0.75) up to 0.95 and
+    1/rh - 1 above: a kink at 0.75 and a jump of 0.0026 (about 0.04 K) at 0.95 (w = 0).
+    The C2 form lets the ramp set in over (0.75, 0.75 + w), so it is never negative and
+    never above the oracle's there, and blends the two upper formulas over
+    |rh - 0.95| < w/2; :func:`kf_eta_para` refuses a width at which the two meet."""
+    if w:  # kfsw: S
+        x = rh - prm["rh_u00"]
+        ramp = prm["rh_slope"] * x * smoothstep_quintic(x / w)  # kfsw: D2
+        up = _step_c2(rh - prm["rh_max"], w)
+        rh_up = _sd(rh, rh > prm["rh_max"] - w)  # no reciprocal where up = 0  # kfsw: D2
+        return (ramp + up * (1.0 / rh_up - 1.0 - ramp)) * qmix / dqssdt
+    mid = (rh >= prm["rh_u00"]) & (rh <= prm["rh_max"])  # kfsw: D2
+    # kfsw: D2
+    return jnp.where(
+        mid, prm["rh_slope"] * (rh - prm["rh_u00"]) * qmix / dqssdt,
+        jnp.where(rh > prm["rh_max"], (1.0 / rh - 1.0) * qmix / dqssdt, 0.0))
+
+
 def _wlcl(dttot, gdt, gdt0, w):
     """WLCL before its 3 m/s cap (D3): the oracle's 1 below DTTOT = 1e-4 K and
     1 + sqrt(GDT)/2 above, a 0.03 m/s jump (w = 0); the C1 form ramps the
@@ -1074,6 +1124,13 @@ def _clip_inside_c1(x, lo, hi, w):
     if w:  # kfsw: S
         return _cap_c1(-_cap_c1(-x, -lo, w), hi, w)
     return jnp.minimum(jnp.maximum(x, lo), hi)  # kfsw: E13
+
+
+def _speed(u, v, w):
+    """|(u, v)| (E11): the oracle's square root (w = 0), whose slope jumps from -1 to
+    1 as a wind component crosses zero in calm air, or the C1 root of u^2 + v^2:
+    exact from |(u, v)| = sqrt(w) on, flat at zero, at most 0.37 sqrt(w) below."""
+    return sqrt_c1(u * u + v * v, w)  # kfsw: E11
 
 
 def _shear_sign(speed_difference, w):
@@ -1563,7 +1620,7 @@ def _column(u0, v0, t0, qv0, p0, dzq, w0, rhoe, *, dt, dx, kc, lut, prm, trigger
     # --- persistent state of the USL loop ---
     zf = jnp.zeros(NP, dtype)
     S = dict(
-        THETEU=zf, WU=zf, UMF=zf, RATIO2=zf, UER=zf, TU=zf, TVU=zf, QU=zf, EQFRC=zf,
+        THETEU=zf, UMF=zf, RATIO2=zf, UER=zf, TU=zf, TVU=zf, QU=zf, EQFRC=zf,
         QLIQ=zf, QICE=zf, QLQOUT=zf, QICOUT=zf, DETLQ=zf, DETIC=zf, PPTLIQ=zf,
         PPTICE=zf, THETEE=zf, TVQU=zf, UDR=zf, DILFRC=jnp.ones(NP, dtype), QDT=zf,
         CLDHGT=zf, E1=zf, E2=zf, CW=zf, UPO=zf, UPN=zf, DABE=zf,
@@ -1634,11 +1691,7 @@ def _column(u0, v0, t0, qv0, p0, dzq, w0, rhoe, *, dt, dx, kc, lut, prm, trigger
             QSLCL = gz(QES)
             RHLCL = QENV / QSLCL
             DQSSDT = QMIX * (CLIQ - BLIQ * DLIQ) / ((TLCL - DLIQ) * (TLCL - DLIQ))
-            mid = (RHLCL >= prm["rh_u00"]) & (RHLCL <= prm["rh_max"])  # kfsw: D2
-            # kfsw: D2
-            DTRH = jnp.where(
-                mid, prm["rh_slope"] * (RHLCL - prm["rh_u00"]) * QMIX / DQSSDT,
-                jnp.where(RHLCL > prm["rh_max"], (1.0 / RHLCL - 1.0) * QMIX / DQSSDT, 0.0))
+            DTRH = _dtrh(RHLCL, QMIX, DQSSDT, prm, sm.rh_trigger_width)
         else:
             DTRH = zero
         go0 = act & ~ret1 & ~ret2
@@ -1671,7 +1724,6 @@ def _column(u0, v0, t0, qv0, p0, dzq, w0, rhoe, *, dt, dx, kc, lut, prm, trigger
         u_vmf = VMFLCL
         A = dict(S)
         A["THETEU"] = _put(A["THETEU"], K, th_k, go)  # kfsw: A1,C-KLCL
-        A["WU"] = _put(A["WU"], K, WLCL, go)  # kfsw: A1,C-KLCL
         A["UMF"] = _put(A["UMF"], K, VMFLCL, go)  # kfsw: A1,C-KLCL
         for nm, val in (("RATIO2", zero), ("UER", zero), ("TU", TLCL), ("TVU", TVLCL),
                         ("QU", QMIX), ("EQFRC", one), ("QLIQ", zero), ("QICE", zero),
@@ -1813,7 +1865,6 @@ def _column(u0, v0, t0, qv0, p0, dzq, w0, rhoe, *, dt, dx, kc, lut, prm, trigger
             B["QLIQ"] = _put(B["QLIQ"], NK1, _w(wa3, qliq_m, qliq), wa)  # kfsw: C-LTOP
             B["QICE"] = _put(B["QICE"], NK1, _w(wa3, qice_m, qice), wa)  # kfsw: C-LTOP
             # writes between the two exits
-            B["WU"] = _put(B["WU"], NK1, _safe_sqrt(wtw), wa2)  # kfsw: C-LTOP,E11
             B["THETEE"] = _put(B["THETEE"], NK1, thetee, wa2)  # kfsw: C-LTOP
             B["TVQU"] = _put(B["TVQU"], NK1, tvqu, wa2)  # kfsw: C-LTOP
             B["EQFRC"] = _put(B["EQFRC"], NK1, eqfrc, wa2)  # kfsw: C-LTOP
@@ -2043,6 +2094,23 @@ def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw, w=0.0):
     return dtt
 
 
+def _borrow_c1(q, EMS, inc, w):
+    """The moisture borrow without its sign test (D7is, ``w`` > 0 [kg/kg]; l.2028-2059).
+
+    Every level in ``inc`` (those the oracle's sweep covers, all with mass; the others
+    still hold the grid's vapour, at least 1e-6) is raised to the C1 maximum of q and the
+    oracle's 1e-9 kg/kg (exact outside |q - 1e-9| < w/2, at most w/8 above inside).  They
+    all pay for the water this adds, in proportion to what each then holds: the borrow of
+    ``core.conservation.conservative_positive_clip`` with a C1 clip.  Water is conserved,
+    none of them ends negative while they hold vapour together, a profile above 1e-9 +
+    w/2 everywhere is returned unchanged, and nothing is divided by a donor that may be
+    empty: every level holds at least 1e-9 when the shares are formed."""
+    up = jnp.where(inc, smooth_max_c1(q, _QG_FLOOR, w), q)  # kfsw: D7is
+    held = jnp.sum(up * EMS)  # kfsw: D7is
+    held = _sd(held, held > 0.0)  # an idle column has no mass here  # kfsw: D7is
+    return jnp.where(inc, up * stable_div(jnp.sum(q * EMS), held), q)  # kfsw: D7is
+
+
 def _upstream_step(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD, uw=None):
     """One upstream/forward step of the KF vertical advection (l.1990-2018,
     l.2336-2375): THFXIN/THFXOUT built exactly as the oracle accumulates them.
@@ -2112,7 +2180,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     DETLQ, DETIC, PPTLIQ, PPTICE = S["DETLQ"], S["DETIC"], S["PPTLIQ"], S["PPTICE"]
     QLIQ, QICE, QLQOUT, QICOUT = S["QLIQ"], S["QICE"], S["QLQOUT"], S["QICOUT"]
     # kfsw: S
-    TU, QU, WU, QDT, DILFRC, EQFRC, RATIO2 = (S[x] for x in ("TU", "QU", "WU", "QDT", "DILFRC", "EQFRC", "RATIO2"))
+    TU, QU, QDT, DILFRC, EQFRC, RATIO2 = (S[x] for x in ("TU", "QU", "QDT", "DILFRC", "EQFRC", "RATIO2"))
     THETEE = S["THETEE"]
     TRPPT = sc["TRPPT"]
     UPOLD = _sd(sc["UPOLD"], fired0)  # kfsw: A0
@@ -2216,7 +2284,6 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     # kfsw: C-KLCL,C-KPBL,C-KCHECK
     TU = jnp.where(blw, jnp.where(inlc, TMIX + (Z0 - ZMIX) * GDRY, 0.0), TU)
     QU = jnp.where(blw, jnp.where(inlc, QMIX, 0.0), QU)  # kfsw: C-KLCL,C-KPBL,C-KCHECK
-    WU = jnp.where(blw, jnp.where(inlc, sc["WLCL"], 0.0), WU)  # kfsw: C-KLCL,C-KPBL,C-KCHECK
     for_zero = (UDR, QDT, QLIQ, QICE, QLQOUT, QICOUT, PPTLIQ, PPTICE, DETLQ, DETIC, RATIO2)
     (UDR, QDT, QLIQ, QICE, QLQOUT, QICOUT, PPTLIQ, PPTICE, DETLQ, DETIC, RATIO2) = (
         jnp.where(blw, 0.0, a) for a in for_zero)  # kfsw: C-KLCL,C-KPBL
@@ -2233,7 +2300,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
         (UMF, UDR, UER, QDT, QLIQ, QICE, QLQOUT, QICOUT, DETLQ, DETIC, PPTLIQ, PPTICE) = (
             jnp.where(above, 0.0, a) for a in
             (UMF, UDR, UER, QDT, QLIQ, QICE, QLQOUT, QICOUT, DETLQ, DETIC, PPTLIQ, PPTICE))
-        TU, QU, WU = (jnp.where(above2, 0.0, a) for a in (TU, QU, WU))  # kfsw: C-LTOP
+        TU, QU = (jnp.where(above2, 0.0, a) for a in (TU, QU))  # kfsw: C-LTOP
         inc, LTOPD = valid & (kk <= LTOP), LTOP  # kfsw: C-LTOP
     EMS = jnp.where(inc, DP * DXSQ / G, 0.0)  # kfsw: C-LTOP
     EMSD = jnp.where(inc, 1.0 / _sd(EMS, inc), 0.0)  # kfsw: C-LTOP
@@ -2243,7 +2310,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
 
     # --- convective time scale and precipitation efficiency (l.1588-1632) ---
     def wspd(k):
-        return _safe_sqrt(U0[k] * U0[k] + V0[k] * V0[k])  # kfsw: E11
+        return _speed(U0[k], V0[k], sm.wind_sqrt_width_m2s2)  # kfsw: C-KLCL
 
     if sv:  # kfsw: S
         # top scalars given convection (members with a top above KLCL)
@@ -2269,11 +2336,9 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
         TIMEC = jnp.minimum(prm["timec_max"], TIMEC)  # kfsw: E12
     TIMEC_RAW = jnp.where(sh, _TIMEC_SHALLOW_S, TIMEC)  # kfsw: B1
     SHSIGN = _shear_sign(WS_LTOP - WS_KLCL, sm.shear_sign_width_ms)
-    du = U_T - U0[KLCL]  # kfsw: C-KLCL
-    dv = V_T - V0[KLCL]  # kfsw: C-KLCL
-    VWS = du * du + dv * dv
+    shear = _speed(U_T - U0[KLCL], V_T - V0[KLCL], sm.wind_sqrt_width_m2s2)  # kfsw: C-KLCL
     dzc = Z_T - Z0[LCL]  # kfsw: C-KLCL
-    VWS = _VWS_SCALE * SHSIGN * _safe_sqrt(VWS) / _sd(dzc, dzc != 0.0)  # kfsw: E11,C-LTOP
+    VWS = _VWS_SCALE * SHSIGN * shear / _sd(dzc, dzc != 0.0)  # kfsw: C-LTOP
     PEF = _PEF_C0 + VWS * (_PEF_C1 + VWS * (_PEF_C2 - VWS * _PEF_C3))
     PEF = _clip_inside_c1(PEF, _PEF_MIN, _PEF_MAX, sm.pef_clip_width)
     CBH = (sc["ZLCL"] - Z0[1]) * _CBH_FT_PER_M
@@ -2678,10 +2743,8 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
                           for k in (KLCL_c - 1, KLCL_c))
                 return _blend(wdon, lo, hi)
 
-            def neg_body(cc, NK):
-                qg, fatal = cc
+            def neg_body(qg, NK):
                 b = (NK <= LTOPD) & (qg[NK] < 0.0)  # kfsw: D7i
-                fatal = fatal | (b & (NK == 1))  # kfsw: D7i,A6
                 if sv:  # kfsw: S
                     # the donor above is the next level while the cloud continues,
                     # the cloud base when the top is here (probability-weighted;
@@ -2693,9 +2756,13 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
                 else:
                     top = NK == LTOP  # kfsw: D7i,C-LTOP
                     qg = borrow_base(borrow(qg, b & ~top, NK, NK + 1), b & top, NK)
-                return (qg, fatal)
+                return qg
 
-            QG, fatal = _scan_levels(neg_body, (QG, c["fatal"]), 1, KX)
+            fatal = c["fatal"] | (inc[1] & (QG[1] < 0.0))  # kfsw: A6
+            if sm.borrow_width_kgkg:  # kfsw: S
+                QG = _borrow_c1(QG, EMS, inc, sm.borrow_width_kgkg)
+            else:
+                QG = _scan_levels(neg_body, QG, 1, KX)
             # kfsw: A6,C-LTOP
             TOPOMG = (F["UDR"][LTOPD] - F["UER"][LTOPD]) * DP[LTOPD] * EMSD[LTOPD]
             istop = jnp.abs(TOPOMG - OMG[LTOPD]) > _TOPOMG_TOL  # kfsw: A6
@@ -3082,6 +3149,11 @@ def kf_eta_para(u, v, t, qv, p, dzq, w0avg, rhoe, *, dt, dx, constants: KFConsta
     sm = kf_smoothing(KainFritschConfig()) if smoothing is None else KFSmoothing(*smoothing)
     validate_kf_smoothing(sm)
     sm = KFSmoothing(*(float(w) for w in sm))
+    room = prm["rh_max"] - prm["rh_u00"]  # fixed thresholds; traced ones cannot be checked
+    if trigger == 3 and isinstance(room, float) and 3.0 * sm.rh_trigger_width > 2.0 * room:
+        raise ValueError(
+            f"KFSmoothing.rh_trigger_width: the bands above rh_u00 and about rh_max overlap; it must "
+            f"be at most 2/3 of rh_max - rh_u00 = {room}, got {sm.rh_trigger_width!r}")
     lut = _kf_tables(constants, dtype, sm)
     col = functools.partial(
         _column, dt=dt, dx=dx, kc=constants, lut=lut, prm=prm, trigger=trigger,

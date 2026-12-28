@@ -228,6 +228,7 @@ def _assert_state_close(got, want, *, moist: bool, label: str):
 
 class TestNativeFullProductionParity:
 
+    @pytest.mark.usefixtures("float64")  # _TOLS is the double precision envelope
     @pytest.mark.parametrize("halo_strategy", ["ppermute", "allgather"])
     def test_moist_kessler_matches_serial(self, halo_strategy):
         """Moist BCW + Kessler microphysics: tracers ride the packed
@@ -357,6 +358,7 @@ class TestNativeFullProductionParity:
         )
         assert bool(jnp.all(jnp.isfinite(out.p_s.data)))
 
+    @pytest.mark.usefixtures("float64")  # _TOLS is the double precision envelope
     def test_traced_forcing_threaded_no_retrace(self):
         """Per-step forcing values thread through as TRACED args: the
         native step matches serial under the same forcing sequence,
@@ -432,6 +434,7 @@ class TestNativeFullProductionParity:
             "the no-retrace assertion above is vacuous"
         )
 
+    @pytest.mark.usefixtures("float64")  # _TOLS is the double precision envelope
     def test_stateful_carry_threaded(self):
         """``return_phys_state=True`` threads the prognostic physics
         carry exactly like the serial step (which stashes it eagerly on
@@ -501,6 +504,7 @@ class TestNativeFullProductionParity:
         )
 
 
+    @pytest.mark.usefixtures("float64")  # _TOLS is the double precision envelope
     @pytest.mark.parametrize("form", ["as83", "as83_logmean", "sb81_theta"])
     def test_vertical_form_matches_serial(self, form):
         """Every shared-core vertical form runs the sharded step (with the

@@ -34,6 +34,37 @@ class DiagonalB(NamedTuple):
 
 
 # ---------------------------------------------------------------------------
+# State + parameter B with cross-covariance
+# ---------------------------------------------------------------------------
+
+class ParamResponseB(NamedTuple):
+    """B of a background that is a forecast made with uncertain parameters.
+
+    Its error is ``dx = N dp + e`` with ``dp ~ N(0, diag(sigma_p^2))`` and ``e ~ N(0, B_x)``
+    independent, ``N = response`` = d(background state)/d(parameters) in control space:
+
+        B = [[B_x + N P N^T, N P], [P N^T, P]],  P = diag(sigma_p^2).
+
+    The cross term N P is the only way 3D-Var (no model in the cost) can correct a parameter
+    from observations of the state (Smith et al. 2013, doi:10.1002/qj.1944).  The
+    parameters are the LAST entries of the control vector.
+    """
+    B_x: object            # state part, with sqrt_multiply / inv_multiply
+    sigma_p: jax.Array     # (n_param,)
+    response: jax.Array    # (n_state, n_param)
+
+    def sqrt_multiply(self, x: jax.Array) -> jax.Array:
+        n = self.response.shape[0]
+        dp = self.sigma_p * x[n:]
+        return jnp.concatenate([self.B_x.sqrt_multiply(x[:n]) + self.response @ dp, dp])
+
+    def inv_multiply(self, x: jax.Array) -> jax.Array:
+        n = self.response.shape[0]
+        r = self.B_x.inv_multiply(x[:n] - self.response @ x[n:])
+        return jnp.concatenate([r, x[n:] / self.sigma_p ** 2 - self.response.T @ r])
+
+
+# ---------------------------------------------------------------------------
 # Diffusion-based B (Weaver & Courtier 2001)
 # ---------------------------------------------------------------------------
 

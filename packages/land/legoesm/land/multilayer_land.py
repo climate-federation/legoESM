@@ -1999,10 +1999,10 @@ def _step_multilayer_land_impl(
     if layered:
         if config.thermal.enable_freeze_thaw:
             # Soil freeze/thaw: the solve left every layer on its freezing curve at
-            # the start-of-step water; the water Richards moved adds its fusion heat
-            # now, the source the bulk lane charges in its solve.  Pack + soil energy
-            # closes exactly (to float64 roundoff in tests) with the sensible heat
-            # that water carried; the surface flux stays the one booked by the solve.
+            # the start-of-step water; the water Richards moved brings its heat now.
+            # Pack + soil energy closes exactly (to float64 roundoff in tests) with
+            # the heat of the water that crossed the column's boundary; the surface
+            # flux stays the one booked by the solve.
             # The pack's drainage leaves it with c_liq (T - T_freeze) + L_f per
             # kg; the L_f of what the soil takes in is booked with the moved water.
             # The sensible part (nonzero only from an all-liquid layer above
@@ -2012,9 +2012,11 @@ def _step_multilayer_land_impl(
                 # T_freeze reference
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
+            _water_in = (flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (
+                richards_out.surface_water - state.surface_water)     # kg/m2 past the pond
             T_soil_new, _moved_sensible = add_moved_water_heat(
-                T_soil_new, theta, richards_out.theta_new, snow_drain_sensible, grid,
-                config.hydraulics, config.thermal, dt)
+                T_soil_new, theta, richards_out.theta_new, _water_in, rho_w * dt * sink * dz,
+                snow_drain_sensible, grid, config.hydraulics, config.thermal, dt)
 
     # --- Soil thermal diffusion (final, with converged G) ---
     # Semi-implicit surface conductance (Robin BC): the SimpleSEB scheme returns a

@@ -218,9 +218,9 @@ class SurfaceFluxOutput(NamedTuple):
     # sensible energy change by dt*(snow_ground_heat_applied + geothermal) +
     # snow_advected_heat.  Melt water enters the soil carrying no heat (same
     # convention as rain infiltration), so the drainage enthalpy leaves the column.
-    # With freeze/thaw the energy is the soil enthalpy (moved water at rho_w L_f per
-    # m3) and the advected heat includes the sensible heat of the water moved, taken
-    # at the temperature of its layer.
+    # With freeze/thaw the energy is the soil enthalpy (water gained at rho_w L_f per
+    # m3) and the advected heat includes the sensible heat of the water that entered or
+    # left the soil, taken at the temperature of its layer.
     snow_advected_heat: jax.Array | None = None
     snow_ground_heat_applied: jax.Array | None = None
     # The scheme's solved surface stress MAGNITUDE rho*u*^2 [Pa] (appended

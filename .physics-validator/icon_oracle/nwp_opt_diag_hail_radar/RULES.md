@@ -684,4 +684,4 @@ Next: the third audit, on what changed since commit 439064c288.
 OPEN FOR COORDINATOR
 1. The hail energy flux of ICON lacks the factor rho (see "ICON's own oddities"). The hard form keeps ICON's formula; whether a corrected default is wanted is not decided here.
 2. ICON's one-moment reflectivity takes droplet numbers per m3 for numbers per kg (same place). Kept in the hard form; the callers of the port have to pass them per m3.
-3. hailcast (`mo_diag_hailcast`) stays unported (vote Y6), so `compute_hail_statistics` has no source for its five diameters in this repository yet.
+3. hailcast (`mo_diag_hailcast`) stays unported (vote Y6), so `compute_hail_statistics` has no source for its five diameters in this repository yet.  SETTLED: `icon_hailcast.py` computes them (`../nwp_hailcast/RULES.md`).

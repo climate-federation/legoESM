@@ -91,6 +91,26 @@ class TestCostFunction:
         assert jnp.all(jnp.isfinite(g))
         assert g.shape == x_b.shape
 
+    def test_cost_and_grad_is_compiled(self, setup):
+        """A minimiser calls it again and again: only the first call traces the step."""
+        state, spec, x_b, B, _ = setup
+        calls = []
+
+        class CountingModel(_DecayModel):
+            def step(self, state, dt):
+                calls.append(1)
+                return super().step(state, dt)
+
+        cost_and_grad = build_cost_and_grad_fn(
+            CountingModel(), x_b, observations=(), B=B,
+            control_spec=spec, template_state=state, dt=1.0, n_steps=2,
+        )
+        cost_and_grad(x_b)
+        n_traced = len(calls)
+        assert n_traced > 0
+        cost_and_grad(x_b + 1.0)
+        assert len(calls) == n_traced
+
     def test_gradient_correctness_finite_diff(self, setup):
         """AD gradient should match finite differences."""
         jax.config.update("jax_enable_x64", True)
