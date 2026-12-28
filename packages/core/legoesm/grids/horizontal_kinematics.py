@@ -176,7 +176,7 @@ def cubed_sphere_ice_stencil(grid):
     per cell. ``loss_area`` carries it: 3/4 of the cell at a cube corner, and inside
     a face the cell area only up to O(1/n^2). The loss closes with it, not with
     ``grid.area``.
-    The force of a stress made from these strain rates (viscous ice) stays 1.4 %
+    The force of a stress made from these strain rates (viscous ice) stays about 1 %
     (rms) off beside the edges at any n, but the wind that solves the balance of
     forces converges at second order.
 
