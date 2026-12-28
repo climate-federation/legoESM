@@ -2141,6 +2141,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
                              "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
                              "scheme's own (cam21).")
+    parser.add_argument("--clubb-levels", type=str, default=None,
+                        choices=("release", "cesm"),
+                        dest="clubb_levels",
+                        help="CLUBBConfig.levels: how CLUBB reads the levels near "
+                             "the ground; cesm = as the release inside CESM 2.1 and "
+                             "2.2 (no damping of the heat and water flux above the "
+                             "lowest layer in stable air; cloud at the ground closed "
+                             "with the lowest layer's pressure), release = "
+                             "clubb_release. Default: the scheme's own (release).")
     parser.add_argument("--clubb-rcm-supersat", type=str, default=None,
                         choices=("off", "cam21"),
                         dest="clubb_rcm_supersat",
@@ -4374,6 +4383,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_rcm_supersat=args.clubb_rcm_supersat,
         clubb_rcm_supersat_rel_width=args.clubb_rcm_supersat_rel_width,
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
+        clubb_levels=args.clubb_levels,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,

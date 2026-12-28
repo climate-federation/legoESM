@@ -881,10 +881,13 @@ CLUBB_HOST_CHOICES = {
     "clubb_host_thetal_form": ("host_thetal_form", ("cam21", "cam22")),
     "clubb_rcm_supersat": ("rcm_supersat", ("off", "cam21")),
     "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
+    "clubb_levels": ("levels", ("release", "cesm")),
 }
-# Of these, the ones that act on the cloud liquid of the closure and so need
-# clubb_liquid_partition.  The mixing diffuses the host's own tracers.
-CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {"clubb_hydrometeor_mixing"}
+# Of these, the ones that act only through the closure's cloud liquid and so need
+# clubb_liquid_partition.  The mixing diffuses the host's own tracers; the levels
+# also rule the fluxes of heat and water.
+CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {
+    "clubb_hydrometeor_mixing", "clubb_levels"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -3034,6 +3037,12 @@ class ExperimentConfig(NamedTuple):
     # Latent heats the two-leaf land charges: False = at the surface's temperature; True =
     # CLM5's constants, the values at freezing (CanopyConfig.constant_latent_heat).
     land_constant_latent_heat: bool = False
+    # CLUBBConfig.levels: "release" | "cesm" (how CLUBB reads the levels near the ground:
+    # "cesm" = as the release inside CESM 2.1 and 2.2 does, which leaves the heat and water
+    # flux above the lowest layer undamped in stable air and closes the cloud at the ground
+    # with the lowest layer's pressure).  None = the scheme default ("release").
+    # Prognostic CLUBB only.
+    clubb_levels: str | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
