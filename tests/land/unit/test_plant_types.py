@@ -116,6 +116,13 @@ def test_every_type_gets_the_parameters_of_a_cell_it_has_to_itself():
     np.testing.assert_allclose(lp.SAI_dom, [0.5 * 1 + 0.3 * 0.4, 0.6 * 0.8 + 0.4 * 0.5, 0.3], rtol=1e-6)
 
 
+@pytest.mark.parametrize("constants", ["calibrated", "clm5"])
+def test_leaf_capacity_factor_acts_on_either_set_of_constants(constants):
+    factor = tuple(np.linspace(0.5, 2.1, 17)); plain, scaled = (plant_lookup_arrays(constants, f) for f in (None, factor))
+    for k in plain:
+        np.testing.assert_array_equal(scaled[k], plain[k] * (np.asarray(factor) if k in ("vc3", "vc4") else 1.0))
+
+
 def test_types_survive_packing_of_the_land_columns():
     pre, idx = (precompute_canopy_updater(_surface(), pft_root_params=_ROOTS, plant_types=True, n_plant_types=3),
                 np.array([2, 0, 0]))

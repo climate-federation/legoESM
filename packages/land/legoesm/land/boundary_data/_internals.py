@@ -70,8 +70,9 @@ _CLM5_TO_BIOME: dict[str, tuple] = {
 }
 
 
-def pft_lookup_arrays() -> dict[str, np.ndarray]:
-    """Per-CLM5-PFT (length-17) lookups built from the canopy biome tables."""
+def pft_lookup_arrays(vcmax25_scale=None) -> dict[str, np.ndarray]:
+    """Per-CLM5-PFT (length-17) lookups built from the canopy biome tables;
+    ``vcmax25_scale`` (``CanopyConfig.vcmax25_scale_per_pft``) multiplies both capacities."""
     vc3 = np.zeros(N_PFT_CLM5); vc4 = np.zeros(N_PFT_CLM5)
     rz0m = np.zeros(N_PFT_CLM5); rd = np.zeros(N_PFT_CLM5)
     hc = np.zeros(N_PFT_CLM5); fc4 = np.zeros(N_PFT_CLM5); is_veg = np.zeros(N_PFT_CLM5)
@@ -88,6 +89,8 @@ def pft_lookup_arrays() -> dict[str, np.ndarray]:
         rz0m[i] = PFT_AERO_PARAMS[biome]["rz0m"]
         rd[i] = PFT_AERO_PARAMS[biome]["rd"]
         hc[i] = PFT_CANOPY_HEIGHT[biome]
+    if vcmax25_scale is not None:
+        vc3, vc4 = vc3 * np.asarray(vcmax25_scale), vc4 * np.asarray(vcmax25_scale)
     return {"vc3": vc3, "vc4": vc4, "rz0m": rz0m, "rd": rd,
             "hc": hc, "fc4": fc4, "is_veg": is_veg}
 
@@ -103,13 +106,14 @@ _CLM5_VCMAX25 = (0.0, 45.9, 54.5, 63.2, 51.3, 44.2, 41.0, 48.7, 52.2, 47.4, 47.8
                  50.2, 37.0, 15.4, 64.3, 16.0)
 
 
-def plant_lookup_arrays(plant_constants: str) -> dict[str, np.ndarray]:
+def plant_lookup_arrays(plant_constants: str, vcmax25_scale=None) -> dict[str, np.ndarray]:
     """:func:`pft_lookup_arrays` for ``CanopyConfig.plant_constants``.  ``"clm5"`` replaces the
     leaf capacity (``vc3``, ``vc4``; 0 for a type's other pathway) and adds the stomatal
-    ``slope`` and ``intercept`` of every type."""
-    lut = pft_lookup_arrays()
+    ``slope`` and ``intercept`` of every type.  ``vcmax25_scale`` multiplies either capacity."""
+    lut = pft_lookup_arrays(vcmax25_scale)
     if plant_constants == "clm5":
         v, c4 = np.asarray(_CLM5_VCMAX25), lut["fc4"]
+        v = v if vcmax25_scale is None else v * np.asarray(vcmax25_scale)
         lut |= {"vc3": v * (1.0 - c4), "vc4": v * c4, "slope": np.asarray(_CLM5_MEDLYN_SLOPE),
                 "intercept": np.full(N_PFT_CLM5, _CLM5_MEDLYN_INTERCEPT)}
     elif plant_constants != "calibrated":
@@ -123,16 +127,15 @@ def annual_leaf_area(gsd):
     return jnp.mean(jnp.where(jnp.isfinite(lai), lai, 0.0), axis=0)
 
 
-def leaf_mixture(fracs, leaf_area_pft):
+def leaf_mixture(fracs, leaf_area_pft, fc4, vc3, vc4):
     """``(ncol, 3)``: C4 share of a column's leaf area and the mean C3 and C4 leaf
     capacity [umol m-2 s-1] of its plant types (``CanopyConfig.plant_mixture``).
 
     A canopy's capacity is the sum over its leaves, so a type counts with its
     cover ``fracs`` (ncol, npft) times its leaf area.  A pathway without leaves
-    gets capacity 0; its weight in the canopy is 0 as well.
+    gets capacity 0; its weight in the canopy is 0 as well.  ``fc4, vc3, vc4``:
+    the per-type values of :func:`pft_lookup_arrays`.
     """
-    lut = pft_lookup_arrays()
-    fc4, vc3, vc4 = (jnp.asarray(lut[k]) for k in ("fc4", "vc3", "vc4"))
     leaves = fracs * leaf_area_pft
     c3, c4 = jnp.sum(leaves * (1.0 - fc4), -1), jnp.sum(leaves * fc4, -1)
     part = lambda a, whole: a / jnp.where(whole > 0.0, whole, 1.0)

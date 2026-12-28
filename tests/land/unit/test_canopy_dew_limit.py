@@ -71,6 +71,73 @@ def test_no_condensation_below_saturation():
         assert float(cond) == 0.0, (rh, float(cond))
 
 
+@pytest.mark.parametrize("leaf_K", [-2.748, 0.0, 27.103, 30.0])
+def test_near_empty_leaf_class_cannot_overflow_the_canopy_air(leaf_K):
+    """The sunlit class of a dusk canopy (Rb ~ 4e4 s/m) gets trial temperatures
+    near 0 K, where the Magnus exponent overflows; one such hour (29N 88E,
+    2001-11-14) made the whole land column non-finite.  Inputs are from there."""
+    def air(leaf):
+        return jnp.stack(canopy_air_update(*(jnp.asarray(v) for v in (
+            274.4077, 1.4737e-3)), leaf, *(jnp.asarray(v) for v in (
+                269.4334, 271.6789, 4.3017e-5, 4.3017e-5, 39623.1, 125.557,
+                215.022, 215.022, 24.44, 3330.9, 0.0, 56566.29, 273.4077,
+                2503333.4, constants.c_pd)), CanopyConfig().rh_cap_smoothing_width))
+    out, slope = jax.jvp(air, (jnp.asarray(leaf_K),), (jnp.asarray(1.0),))
+    assert np.isfinite(np.asarray(out)).all() and np.isfinite(np.asarray(slope)).all()
+    # A frozen-dry leaf only dilutes: same canopy air as a 150 K leaf.
+    np.testing.assert_allclose(np.asarray(out)[1:], np.asarray(air(jnp.asarray(150.0)))[1:], rtol=1e-12)
+
+
+_DUSK = (  # captured from the free runs: (29N 88E, 2001-11-14 12 UTC), (31N 88E, 2002-01-10 12 UTC)
+    dict(LAI=0.300275914, SZA=90.0, La=157.131554, epsf=0.97, epss=0.96, fSun=0.00315877901,
+         APAR_Sun=0.0, APAR_Sh=0.0, Vcmax25_Sun=0.164074734, Vcmax25_Sh=2.0859464,
+         Vcmax25_C4Sun=0.0, Vcmax25_C4Sh=0.0, ASW_Sun=0.0, ASW_Sh=0.0, ASW_Soil=0.0,
+         Ts_bc=272.16629, Ca=370.57, Ps=56566.2895, Ta=274.407718, lam=2503333.36, Cp=constants.c_pd,
+         rhoa=0.717488612, Tv_atm=274.653494, q_atm=0.00147368214, m=0.963039903,
+         b0=0.00107004434, alf=0.3, TgC=25.0, fC4=0.0, fStress_soil=0.0, ur=2.02117242,
+         CI=0.75, z0m=0.0171172282, displa=0.101994785, z0=10.0, cv=0.0135, d_leaf=0.025,
+         r_soil_surface=3306.47211, fwet=0.0, lam_soil=2503333.36),
+    dict(LAI=0.331161032, SZA=90.0, La=113.327761, epsf=0.97, epss=0.96, fSun=0.00286420665,
+         APAR_Sun=0.0, APAR_Sh=0.0, Vcmax25_Sun=0.0023896987, Vcmax25_Sh=0.033685564,
+         Vcmax25_C4Sun=0.0, Vcmax25_C4Sh=0.0, ASW_Sun=0.0, ASW_Sh=0.0, ASW_Soil=0.0,
+         Ts_bc=256.373481, Ca=372.58, Ps=55293.824, Ta=261.234121, lam=2540793.9, Cp=constants.c_pd,
+         rhoa=0.73713661, Tv_atm=261.319064, q_atm=0.00053500556, m=0.0140006583,
+         b0=1.5556287e-05, alf=0.3, TgC=25.0, fC4=0.0, fStress_soil=0.0, ur=1.92633948,
+         CI=0.75, z0m=0.0179351125, displa=0.110851709, z0=10.0, cv=0.0135, d_leaf=0.025,
+         r_soil_surface=3541.32341, fwet=0.0, lam_soil=2839061.89),
+)
+_DUSK_X = (  # the canopy state those hours were evaluated at: [Tf_Sun, Tf_Sh, Ci_Sun, Ci_Sh, Tc, q_c]
+    [275.16567, 270.703973, 317.003444, 333.513, 272.693135, 0.0018826582],
+    [260.25525, 256.876351, 335.322, 335.322, 258.86609, 0.00058337448],
+)
+
+
+@pytest.mark.parametrize("hour", [0, 1])
+def test_dusk_hours_that_overflowed_solve_and_close(hour):
+    """Full closure on the two captured hours: before the 150 K floor of the
+    saturation curve the fluxes at the recorded state, and so the solve, were NaN."""
+    d = _DUSK[hour]; b = CanopyForcingBundle(**{k: jnp.asarray(v) for k, v in d.items()})
+    cfg = CanopyConfig()
+    def fluxes(x):
+        return canopy_forward(x, b, cfg.LE_module, cfg.stomatal_model, cfg.le_cap_mode,
+                              cfg.use_ta_for_photosynthesis, cfg.rh_cap_smoothing_width,
+                              cfg.zeta_cap_smoothing_width, cfg.most_n_iters)
+    seed = jnp.asarray(_DUSK_X[hour])
+    assert not [k for k, v in fluxes(seed).items() if not np.isfinite(np.asarray(v)).all()]
+    x, _n, conv = solve_canopy_closure_diag(seed, b, cfg)[:3]
+    assert bool(conv)
+    f = {k: float(v) for k, v in fluxes(x).items() if np.ndim(v) == 0}
+    assert np.isfinite(list(f.values())).all()
+    C = f["condensation"]
+    E_top = d["rhoa"] * (float(x[5]) - d["q_atm"]) / f["raw_above"]
+    E_surf = (f["LE_Sun"] + f["LE_Sh"]) / d["lam"] + f["LE_Soil"] / d["lam_soil"]
+    H_top = d["rhoa"] * d["Cp"] * (float(x[4]) - d["Ta"]) / f["rah_above"]
+    H_surf = f["H_Sun"] + f["H_Sh"] + f["H_Soil"] + d["lam_soil"] * C
+    print("closure", hour, E_top - (E_surf - C), H_top - H_surf)
+    assert abs(E_top - (E_surf - C)) < 5e-7, (E_top, E_surf, C)      # tolerances of the
+    assert abs(H_top - H_surf) < 5e-2, (H_top, H_surf)               # night test below
+
+
 def test_top_of_canopy_fluxes_close_with_condensation():
     """Air-side top fluxes == surface sums shifted by the condensation, to the
     solver's tolerance: water (kg m-2 s-1) and energy (W m-2) both conserved."""

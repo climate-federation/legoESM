@@ -365,11 +365,12 @@ def compute_two_leaf_canopy_fluxes(
     elif soil_surface_relsat is not None and getattr(
             land_config, "soil_evap_series_resistance", False):
         # Litter cover is driven by a persistent STRUCTURAL LAI (a deciduous forest
-        # floor keeps its litter through the leaf-off season); fall back to the live
-        # LAI when the caller does not supply ``litter_LAI``.
+        # floor keeps its litter through the leaf-off season); fall back to the
+        # prescribed LAI when the caller does not supply ``litter_LAI``;
+        # diagnostic live foliage must not remove persistent litter cover.
         _litter_LAI = getattr(lp, "litter_LAI", None) if lp is not None else None
         if _litter_LAI is None:
-            _litter_LAI = LAI
+            _litter_LAI = _get(lp, "LAI", jnp.full(ncol, _DEFAULT_LAI))
         r_soil_surface = soil_surface_evap_resistance(
             soil_surface_relsat, LAI, land_config.soil_evap_litter_resistance_s_m,
             litter_LAI=_litter_LAI)
@@ -634,6 +635,8 @@ def compute_two_leaf_canopy_fluxes(
     # Columns per batch (0 = all of them in one vmap): a batch iterates until
     # its slowest column stops; see CanopyConfig.solve_group.
     def _solve_all(args):
+        if cc.compact_batch_size:
+            return solve_canopy_closure_diag(*args, cc, batched=True)
         if cc.solve_group == 0:
             return jax.vmap(_solve_one_col)(*args)
         return jax.lax.map(lambda a: _solve_one_col(*a), args,
