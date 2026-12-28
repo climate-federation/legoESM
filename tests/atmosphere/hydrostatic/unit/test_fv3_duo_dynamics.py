@@ -1447,7 +1447,11 @@ def test_wall_default_surface_is_frozen():
 # ran before the field existed, apply_microphysics_experiment_flags changes nothing.
 # Later that day: 1 ADDED, thompson_aerosol (None; #3228), refused on this lane when
 # set.  Without it the surface gives the digest before (01016e3c...).
-_WALL_SURFACE_SHA256 = "5686996d85325a443f662590fae8bb9c30774e918e2c99b66822a5bda773db2e"
+# And the WeatherBench lane: 2 ADDED, morrison_mg2_berg_eff_factor (1.0) and
+# sat_adjust_rh_width (1/300; read only by the compiled, split and per-step lanes with
+# microphysics="none"), both refused on this lane when set to another value.  Without
+# them the surface gives the digest before (5686996d...).
+_WALL_SURFACE_SHA256 = "fff4f055071d4297e88305d4e7b0dc52cb80c9533db6121af8f66a88714a1fdc"
 
 
 def test_wall_leaf_types_are_scalar():
