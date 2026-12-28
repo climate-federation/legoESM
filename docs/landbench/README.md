@@ -34,8 +34,8 @@ Also allowed: maps of land cover, vegetation class and soil. Physical land model
 | Train on | sites in `train`, years 2000-2014 | cells with code 0, years 2000-2014 |
 | Never train on | sites in `test_space`, any year | codes 1 (held out), 2 (buffer) and 3 (beside a held-out tower), any year; 4 is ice, not used |
 
-- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some satellite values stand for many days (albedo 16, leaf area 14, water storage about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day. `Obs(target)` in `score_grid.py` gives the exact days as `first` and `last`; those of leaf area can end a few days after its 14-day period.
-- Radiation (1 degree) and water storage (3 degrees) come on larger cells that can mix training and held-out land: train only where `Obs(target).cells["code"]` is 0.
+- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some values stand for many days (albedo 16, leaf area 14, water storage and runoff about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day. `Obs(target)` in `score_grid.py` gives the exact days as `first` and `last`; those of leaf area can end a few days after its 14-day period. For runoff they are the ends of the month, and `valid` holds the days measured, which are local days compared with your UTC days; whether a month has a value can depend on the nine days after it, so use one as past input only from the eleventh day after its month on.
+- Radiation (1 degree), water storage (3 degrees) and runoff (river basins) come on larger areas that can mix training and held-out land: train only where `Obs(target).cells["code"]` is 0.
 - Training on towers and grid together: also leave out the towers that `grid_split_v1.json` lists inside held-out blocks and in the buffer.
 - A machine-learning model may read measured targets of EARLIER days at places it may train on, never of the same or a later day, and never at held-out places. The tower scorer always asks: `--uses-past-targets yes` or `no`.
 - Gap-filled or modelled products (FLUXCOM-X, GLEAM, CSIF, filled leaf area) are no training targets. Photosynthesis and respiration of the towers are allowed: they are split from measured carbon exchange, and the tower store keeps only steps with a measured one.
@@ -76,6 +76,7 @@ Values are means over the day and over the cell, except the surface temperatures
 | `snow_cover` | % | `snow_terra`, `snow_aqua` | covered part of the cell |
 | `swe` | mm | `swe_stations` | snow water equivalent |
 | `water_storage` | mm | `water_storage` | all water on and in the land; any constant offset that keeps it within 100,000 mm of 0 |
+| `runoff` | mm d-1 | `runoff` | all water leaving the cell to rivers, at the surface and below |
 | `sw_up` | W m-2 | `sw_up`, `albedo` | reflected shortwave |
 | `sw_down` | W m-2 | `albedo` | incoming shortwave of the model's forcing; needed with `sw_up` for the albedo, not scored alone |
 | `lw_up` | W m-2 | `lw_up` | emitted and reflected longwave |
@@ -110,7 +111,7 @@ If the grid scorer says that the climatology "was fitted for another store, spli
 
 Each writes into a new folder `headline.csv` (the numbers to quote) and `summary.csv` (every score with its spread over places).
 
-**Skill = 1 - error of the model / error of the climatology.** 1 is perfect, 0 is no better than the seasonal cycle of 2000-2014, below 0 is worse. It is computed per place, then the median is taken over places (on the grid weighted by land area; at the snow and soil stations every cell counts the same, shared by its stations), then plain means over the targets of a unit, the units of a group, the groups, and the kinds of places:
+**Skill = 1 - error of the model / error of the climatology.** 1 is perfect, 0 is no better than the seasonal cycle of 2000-2014, below 0 is worse. It is computed per place, then the median is taken over places (on the grid weighted by land area; river basins by their whole area, but all basins in a box of 5 degrees together by at most the land area of the box; at the snow and soil stations every cell counts the same, shared by its stations), then plain means over the targets of a unit, the units of a group, the groups, and the kinds of places:
 
 | Column | Places | Years |
 |---|---|---|
@@ -127,12 +128,42 @@ Groups at the towers: energy, carbon, soil. Groups on the grid, with their units
 | water | soil_moisture | `soil_moisture`, `soil_stations` |
 | water | snow | `snow_terra`, `snow_aqua`, `swe_stations` |
 | water | storage | `water_storage` |
+| water | runoff | `runoff` |
 | energy | radiation | `sw_up`, `lw_up`, `net_radiation` |
 | energy | albedo | `albedo` |
 | energy | surface_temperature | `lst_1030`, `lst_1330`, `lst_2230`, `lst_0130` |
 | vegetation | canopy | `lai`, `fpar` |
 | vegetation | sif | `sif` |
 <!-- end -->
+
+### Late test
+
+For the years after the main test: a second grid store with `swe`, `soil_moisture` or both from 2021-01-01 to 2023-12-31, scored with `--late` at the snow and soil stations.
+The climatology is the same, fitted on 2000-2014. A station needs 365 measured days in total, spread over at least two of the three years.
+It writes `late_test.csv` instead of `headline.csv`: the skill in 2021-2023 per target, in the columns `new_time` and `both`. A variable left out has no row, and nothing of it counts in the headline.
+
+### Is the difference between two models real?
+
+`uncertainty.csv` of the tower scorer gives every headline number with a 95 % interval: how far it would move with another sample of such towers (groups of neighbouring towers are redrawn as a whole). To rank two models compare them directly; towers that are hard for both then cancel:
+
+```bash
+python scripts/validate/landbench/score_towers.py compare SCORES_A SCORES_B --out DIFFERENCE.csv
+```
+
+An interval that contains 0 means that these towers cannot tell the two models apart. An empty interval means that too few independent groups of towers were scored to give one, and with a dozen or so towers (`count` in `summary.csv`) it is rough. It does not cover the choice of years or the random seed of a trained model. The grid scorer has no such interval yet.
+
+### Process scores
+
+`summary.csv` holds further scores that never count in the headline. Read each against the same score of the climatology (`..._clim`).
+
+| Row | Question | Main score |
+|---|---|---|
+| `EF_SWC` (towers) | How does evaporation respond to drying soil? | `curve_rmse`: error of the evaporative fraction in five classes of soil water |
+| `GPP_VPD` (towers) | How does photosynthesis respond to dry air? | `curve_rmse`: error of GPP, relative to its own mean, in five classes of vapour pressure deficit; `mean_ratio`: that mean, model / tower. A model with far too little GPP can still have the right curve |
+| `LE_dry_days`, `GPP_dry_days` (towers) | How large are the errors on the driest tenth of the warm days? | `rmse_dry`, `bias_dry` |
+| `swe_stations` (grid) | When does the snow melt? | `half_melt_mae`, `melt_out_mae`: error in days of the date when half, and nine tenths, of the peak has gone |
+
+The tower rows need a half-hourly submission. At the evaporation curve, tower and model are each sorted by their own soil water; `soil_rank_corr` tells whether the model is dry on the right days. `half_melt_failed` and `melt_out_failed` give the share of years in which the model has no such date: those years are missing in the error, so quote both.
 
 ## Reading the scores
 
@@ -142,6 +173,6 @@ Groups at the towers: energy, carbon, soil. Groups on the grid, with their units
 - On the grid, soil moisture (satellite and stations) and water storage are compared without their mean, because layers and levels differ. At the towers the mean of soil water counts.
 - Snow and soil stations lie in the United States only, and the snow stations are those within 200 m of the mean height of their cell.
 - Fluorescence starts in 2018, so its climatology is fitted on the other test years; it is never a training target.
-- River runoff is not scored yet.
+- Runoff is scored as monthly means of river basins of 1,000 to 50,000 km2 in the United States and Canada, the records at hand that flag estimated days. Those days are left out, so cold rivers lack most winter months. Gauges reached by tide or the level of a lake, where the flow turns negative, are left out. A basin counts with at least 36 months in 2015-2020 and a climatology that errs by at least 0.05 mm/day. `kge` stands beside the skill.
 
 Rules, thresholds and the votes behind them are in the docstrings of the two scorers and of the builders in `scripts/data/landbench`.

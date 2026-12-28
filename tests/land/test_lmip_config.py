@@ -498,6 +498,17 @@ def test_co2_fixed_ppm_must_be_positive():
         validate_config(_v4(co2_fixed_ppm=0.0))
 
 
+def test_recycled_weather_is_a_pair_of_years():
+    forcing = validate_config(_v4(recycled_weather=[1901, 1920], recycled_until=1900)).forcing
+    assert (forcing["recycled_weather"], forcing["recycled_until"]) == ([1901, 1920], 1900)
+    assert validate_config(_v4()).forcing["recycled_weather"] is None
+    for bad in ([1920, 1901], [1901], 1901, [1901.0, 1920], [True, 1920]):
+        with pytest.raises(ValueError, match="recycled_weather"):
+            validate_config(_v4(recycled_weather=bad))
+    with pytest.raises(ValueError, match="recycled_until needs"):
+        validate_config(_v4(recycled_until=1900))
+
+
 def test_cache_dir_only_for_crujra_v4():
     bad = _v4()
     del bad["forcing"]["cache_dir"]
@@ -525,8 +536,7 @@ def test_gcb2026_spinup_and_start_states_share_one_physics():
     folder = Path(__file__).resolve().parents[2] / "config/lmip"
     spinup, starts = (dict(validate_config(yaml.safe_load((folder / f"gcb2026_{n}.yaml").read_text())).physics)
                       for n in ("trendy_spinup", "lai_restart_library"))
-    assert (spinup.pop("use_prognostic_lai"), starts.pop("use_prognostic_lai")) == (False, True)
-    assert spinup == starts
+    assert spinup == starts and spinup["use_prognostic_lai"] is True
     assert spinup["plant_mixture"] is spinup["growth_temperature"] is True
     assert len(spinup["vcmax25_scale_per_pft"]) == 17
     # Boreal conifer, larch, boreal deciduous, boreal shrub, arctic grass: roots above the frozen soil.

@@ -316,7 +316,9 @@ def save_land_restart(
 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(str(out), **payload)
+    part = out.with_name(out.stem + ".part.npz")           # a job killed here leaves no broken restart to continue from
+    np.savez_compressed(part, **payload)
+    part.replace(out)
     return out
 
 

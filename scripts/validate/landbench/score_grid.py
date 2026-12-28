@@ -3,7 +3,7 @@
 A submission is a zarr store with dims (time, cell): every UTC day of the test years, the ERA5 land cells in their order
 (cell_index), and its attribute day = "UTC".  Variables (absent = skill 0), as means over the UTC day:
   soil_moisture [m3 m-3] surface layer; snow_cover [%] of the cell; water_storage [mm] all water on and in the land (snow, canopy,
-  soil, groundwater, rivers and lakes if modelled), any constant offset; swe [mm] snow water equivalent, cell mean; lai [m2 m-2]; fpar [1]; sif [mW m-2 sr-1 nm-1] at 740 nm;
+  soil, groundwater, rivers and lakes if modelled), any constant offset; runoff [mm d-1] all water leaving the cell to rivers, surface and below; swe [mm] snow water equivalent, cell mean; lai [m2 m-2]; fpar [1]; sif [mW m-2 sr-1 nm-1] at 740 nm;
   sw_up, sw_down, lw_up, net_radiation [W m-2], net positive downward;
   lst_1030, lst_1330, lst_2230, lst_0130 [K]: radiometric surface temperature at that local solar time (UTC + longitude / 15 h)
   within the UTC day.
@@ -15,25 +15,36 @@ days D-1 and D (a file holds noon to noon UTC).  Leaf area, FPAR: the days of th
 14-day value, equally weighted (the product pools their good pixels, whose number differs).  Albedo: reflected over incoming
 shortwave of the 16-day retrieval window, against the mean of white-sky and black-sky albedo.  SIF (day-length corrected):
 the 8-day period.  Radiation: the model's land cells averaged to the 1-degree cells of CERES.  Water storage: averaged
-over the days of a GRACE solution and the land of a mascon.  Snow water and soil moisture stations: the cell that
+over the days of a GRACE solution and the land of a mascon.  Runoff: averaged over the land cells of a river basin and those days of
+the month on which the gauge has a value that is not an estimate; no routing.  Snow water and soil moisture stations: the cell that
 holds the station, on its local date; the stations report soil moisture at 5 cm in unfrozen soil only.
 Groups: new_time = cells trained on, both = held-out cells, test years only.  Buffer, ice and, outside the held-out
 regions, cells beside held-out towers are not scored; a 1-degree cell counts if all its land cells have one code and land
-covers at least MIN_LAND of it; a mascon likewise with MIN_MASCON, and at most MAX_GLACIER of its land under glaciers.
+covers at least MIN_LAND of it; a mascon likewise with MIN_MASCON, and at most MAX_GLACIER of its land under glaciers; a basin as a mascon, and the basins of a box of BOX degrees weigh together at most as much as its land.
 Skill per cell = 1 - rmse / rmse of the climatology on the same days (soil moisture, water storage: each error series minus its mean, because
 layers and levels differ; the bias of soil moisture is reported).  Then the median over cells weighted by land area, the mean over HEADLINE's targets of
 a unit, its units, and the three groups of variables.
 Water storage only: mascons where the climatology errs by less than the product's own uncertainty are not scored; ceiling = 1 - uncertainty /
 rmse of the climatology, about what a perfect model would reach; skill_detrended = the skill without the linear trend of each error series.
 anom_corr: correlation of the differences from the climatology; 0 for a model whose differences vary less than FLAT times
-the measured ones, as at the towers.
+the measured ones, as at the towers.  Runoff also: kge, the Kling-Gupta efficiency of the months scored, and kge_clim, that of the climatology.
 Climatology: mean, annual and semi-annual harmonics per cell, fitted on its training years.  Where a cell is not trained on or has too
 few values: one regression on all training values of its Koppen class (of all
 cells if fewer than MIN_CLASS cells of the class have their own fit, or without a class), the south shifted by half a year.  Clipped to the range of
 the values it was fitted on.  SIF has no training years: each year against a fit of the cell's other two, a retrospective
 reference.
 
-Run (Slurm): score_grid.py fit --out CLIMATOLOGY [--targets ...] | score_grid.py score MODEL.zarr --climatology CLIMATOLOGY --out DIR
+Snowmelt timing at the snow stations, in summary.csv beside the skill and never in the headline: half_melt and melt_out are the days on
+which the snow has fallen to the share MELT of its own peak and stays there for the next BELOW measured days; between two
+measured days the middle counts.  Water years (October to July) inside the test years, measured on MIN_YEAR of the days, with a
+measured peak of MIN_PEAK mm; the model is read on the measured days.  Per station with MIN_MELTS such years: _mae and _bias in
+days (positive = model late) over the years in which the model has a date, _failed = share of years in which it has none (no
+snow, less than a tenth of the measured peak, or no end of it).  _clim: the same for the climatology.
+
+Late test (--late): the stations of LATE in 2021-2023, for a submission that covers those years instead.  Same rules and the same
+climatology of 2000-2014, at least MIN_LATE days; shown beside the headline, never part of it.
+
+Run (Slurm): score_grid.py fit --out CLIMATOLOGY [--targets ...] | score_grid.py score MODEL.zarr --climatology CLIMATOLOGY --out DIR [--late]
 """
 from __future__ import annotations
 
@@ -45,6 +56,7 @@ import json
 import os
 import pathlib
 import sys
+import warnings
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from multiprocessing import get_context
 from typing import NamedTuple
@@ -53,6 +65,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 import zarr
+from legoesm import constants
 
 _REPO = pathlib.Path(__file__).resolve().parents[3]
 for _p in ("scripts/data/landbench", "scripts/data/landbench/download", "scripts/validate/landbench"):
@@ -82,6 +95,8 @@ class Target(NamedTuple):
 _LST, _SNOW = ("raw/modis_cmg/{}11C1.zarr", "LST_{}_CMG"), ("raw/modis_cmg/{}10C1.zarr", ("Day_CMG_Snow_Cover",), ("snow_cover",))
 _CERES, _LAI = "raw/ceres_syn1deg_day.zarr", "raw/modis_lai/MOD15A2H.zarr"
 _GRACE, _SNOTEL, _SOIL = "targets/water_storage_grace.zarr", "targets/swe_snotel.zarr", "targets/soil_moisture_stations.zarr"
+_RIVER = "targets/runoff_rivers.zarr"
+PERIODS = ("sif", "water_storage", "runoff")  # their stores say which days a value stands for
 NET = ("adj_all_sw_dn", "adj_all_sw_up", "adj_all_lw_dn", "adj_all_lw_up")
 TARGETS = {
     "soil_moisture": Target("targets/soil_moisture_cci.zarr", ("sm",), ("soil_moisture",), (-1, 0), demean=True),
@@ -98,28 +113,34 @@ TARGETS = {
     "water_storage": Target(_GRACE, ("tws",), ("water_storage",), min_n=48, demean=True),
     "swe_stations": Target(_SNOTEL, ("swe",), ("swe",), min_n=730, floor=10.0),
     "soil_stations": Target(_SOIL, ("sm",), ("soil_moisture",), min_n=730, floor=0.01, demean=True),
+    "runoff": Target(_RIVER, ("runoff",), ("runoff",), min_n=36, floor=0.05),
 }
-HEADLINE = {"water": {"soil_moisture": ("soil_moisture", "soil_stations"), "snow": ("snow_terra", "snow_aqua", "swe_stations"), "storage": ("water_storage",)},
+HEADLINE = {"water": {"soil_moisture": ("soil_moisture", "soil_stations"), "snow": ("snow_terra", "snow_aqua", "swe_stations"), "storage": ("water_storage",), "runoff": ("runoff",)},
             "energy": {"radiation": ("sw_up", "lw_up", "net_radiation"), "albedo": ("albedo",),
                        "surface_temperature": ("lst_1030", "lst_1330", "lst_2230", "lst_0130")},
             "vegetation": {"canopy": ("lai", "fpar"), "sif": ("sif",)}}
-UNITS = {"soil_moisture": "m3 m-3", "water_storage": "mm", "swe": "mm", "snow_cover": "%", "lai": "m2 m-2", "fpar": "1", "sif": "mW m-2 sr-1 nm-1",
+UNITS = {"soil_moisture": "m3 m-3", "water_storage": "mm", "runoff": "mm d-1", "swe": "mm", "snow_cover": "%", "lai": "m2 m-2", "fpar": "1", "sif": "mW m-2 sr-1 nm-1",
          **dict.fromkeys(("sw_up", "sw_down", "lw_up", "net_radiation"), "W m-2"), **dict.fromkeys(("lst_1030", "lst_1330", "lst_2230", "lst_0130"), "K")}
 # No daily mean on Earth lies outside: catches wrong units, and values so large that sums of squares lose their meaning.
-LIMITS = {"soil_moisture": (0, 1), "water_storage": (-1e5, 1e5), "swe": (0, 1e5), "snow_cover": (0, 100), "lai": (0, 20), "fpar": (0, 1), "sif": (-10, 20), "sw_up": (0, 700), "sw_down": (0, 700),
+LIMITS = {"soil_moisture": (0, 1), "water_storage": (-1e5, 1e5), "runoff": (-50, 2000), "swe": (0, 1e5), "snow_cover": (0, 100), "lai": (0, 20), "fpar": (0, 1), "sif": (-10, 20), "sw_up": (0, 700), "sw_down": (0, 700),
           "lw_up": (30, 1000), "net_radiation": (-500, 700), **dict.fromkeys(("lst_1030", "lst_1330", "lst_2230", "lst_0130"), (150, 400))}
 GROUPS = {"new_time": 0, "both": gs.HELD_OUT}
 MIN_LAND = 0.9      # land part of a scored 1-degree cell
 MIN_MASCON = 0.8    # and of a scored mascon
 MAX_GLACIER = 0.01  # glacier share of its land
+BOX = 5             # degrees: the basins of a box weigh at most as much as its land
 MIN_CLASS = 30      # training cells with their own fit for a class climatology, else all training cells
 MIN_OTHER = 20      # SIF: values in the other two years
+MELT = {"half_melt": 0.5, "melt_out": 0.1}
+MIN_YEAR, MIN_PEAK, MIN_MELTS, BELOW = 0.9, 50, 3, 5
+LATE = ("swe_stations", "soil_stations")
+MIN_LATE = 365      # scored days per station in the late test
 NO_COMPOSITE = ("2000-02-10", "2001-06-18", "2001-06-26", "2016-02-18", "2022-10-16")  # 8-day LAI composites that do not exist (download records)
 SOUTH = np.array([1, -1, -1, 1, 1])  # half a year later: the annual terms change sign
 
 
-def test_years() -> list[int]:
-    return json.loads((DOCS / "splits_v2.json").read_text())["test_years"]
+def test_years(late=False) -> list[int]:
+    return json.loads((DOCS / "splits_v2.json").read_text())["late_test_years" if late else "test_years"]
 
 
 @functools.lru_cache(1)
@@ -150,13 +171,19 @@ def one_degree(cell_1deg: tuple) -> dict:
     return coarse(src, w, lat, np.cos(np.deg2rad(lat)), MIN_LAND)
 
 
-@functools.lru_cache(3)
+@functools.lru_cache(4)
 def listed(store) -> dict:
     """The mascons of GRACE, the snow or the soil stations, whose stores list their ERA5 cells; as one_degree()."""
     g = zarr.open_group(f"{ROOT}/{store}", mode="r")
-    m = coarse(g["land_cell"][:], g["weight"][:], g["lat"][:], g["area"][:] if store == _GRACE else 1.0, MIN_MASCON, by_land=False)
-    if store == _GRACE:
+    m = coarse(g["land_cell"][:], g["weight"][:], g["lat"][:], g["area"][:] if store in (_GRACE, _RIVER) else 1.0, MIN_MASCON, by_land=False)
+    if store in (_GRACE, _RIVER):
         m["code"][g["glacier"][:] > MAX_GLACIER] = 255
+    if store == _RIVER:
+        c, box = land(), lambda lat, lon: ((90 - lat) // BOX * 360 + lon % 360 // BOX).astype(int)
+        size = np.bincount(box(c["lat"], 0.25 * (c["cell"] % 1440)), c["area"], minlength=180 // BOX * 360 + 360) * (0.25 * np.deg2rad(1) * constants.R_earth / 1000) ** 2
+        m["area"] = g["area"][:]  # all of it drains to the gauge
+        m["box"] = box(m["lat"], g["lon"][:])
+        m["box_area"] = size[m["box"]]
     return m
 
 
@@ -179,6 +206,8 @@ def coarse(src, w, lat, area, least, by_land=True) -> dict:
 
 def weights(c, use) -> np.ndarray:
     """Area of the cells c; stations in one land cell share its weight among those in use, so that neither an unused one nor test years count."""
+    if "box" in c:  # basins, many of them inside one another where gauges are dense
+        return c["area"] * np.minimum(1, c["box_area"] / np.maximum(np.bincount(c["box"], c["area"] * use, minlength=c["box"].max() + 1)[c["box"]], 1e-9))
     if "w" not in c or c["w"].shape[1] > 1:
         return c["area"]
     at = c["idx"][:, 0]
@@ -186,7 +215,7 @@ def weights(c, use) -> np.ndarray:
 
 
 def cells_of(store, cell_index) -> dict:
-    return one_degree(tuple(cell_index.tolist())) if store == _CERES else listed(store) if store in (_GRACE, _SNOTEL, _SOIL) else land()
+    return one_degree(tuple(cell_index.tolist())) if store == _CERES else listed(store) if store in (_GRACE, _SNOTEL, _SOIL, _RIVER) else land()
 
 
 def composites(times) -> tuple[pd.DatetimeIndex, pd.DatetimeIndex]:
@@ -215,12 +244,18 @@ class Obs:
         first, last = time + a, time + b
         if self.t.store == _LAI:
             first, last = composites(time)
-        if name in ("sif", "water_storage"):
+        if name in PERIODS:
             end = pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"e": ("time", g["period_end"][:], dict(g["period_end"].attrs))})).e.values)
             last = end - pd.Timedelta(days=1)  # the end is the first day after the period
-        if name == "water_storage":
+        if name in ("water_storage", "runoff"):
             first = pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"e": ("time", g["period_start"][:], dict(g["period_start"].attrs))})).e.values)
         self.day, self.first, self.last = (x[self.at] for x in (time, first, last))
+        if name == "runoff":
+            self.valid = pd.DataFrame(g["valid"][:] == 1, pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"d": ("day", g["day"][:], dict(g["day"].attrs))})).d.values))
+            self.valid = self.valid.reindex(pd.date_range(self.first[0], self.last[-1]), fill_value=False)
+            n = np.stack([self.valid.loc[a:b].values.sum(0) for a, b in zip(self.first, self.last)])
+            if not np.array_equal(n, g["days"][:][self.at]) or (np.isfinite(g["runoff"][:][self.at]) & (n == 0)).any():
+                raise ValueError(f"{self.t.store}: months without the days behind their value")
         if (self.last < self.first).any():
             raise ValueError(f"{self.t.store}: a value without days")
         self.cells = cells_of(self.t.store, g["cell_index"][:])
@@ -317,7 +352,7 @@ def fitted_on(name) -> dict:
     """What the climatology depends on; a value changed in place, without a new store, is not noticed."""
     g = zarr.open_group(f"{ROOT}/{TARGETS[name].store}", mode="r")
     c = cells_of(TARGETS[name].store, g["cell_index"][:])
-    axes = [g[k][:].tobytes() for k in ("time", "cell_index", "day_status", "period_start", "period_end") if k in g] + [c["area"].tobytes(), "|".join(c["koppen"]).encode(), c["code"].tobytes()]
+    axes = [g[k][:].tobytes() for k in ("time", "cell_index", "day_status", "period_start", "period_end") if k in g] + [c[k].tobytes() for k in ("area", "box", "box_area") if k in c] + ["|".join(c["koppen"]).encode(), c["code"].tobytes()]
     axes = hashlib.sha256(b"".join(axes) + "".join(map(inspect.getsource, (composites, Obs, solve, weights, fit))).encode()).hexdigest()
     return {"root": ROOT, "store": TARGETS[name].store, "created": str(g.attrs.get("created_utc", "")), "axes": axes, "rule": str(TARGETS[name]),
             "test_years": test_years(), "limits": [MIN_LAND, MIN_MASCON, MAX_GLACIER, MIN_CLASS, MIN_OTHER, *NO_COMPOSITE]}
@@ -340,8 +375,8 @@ class Climatology:
 class Model:
     """Window means of a submission on the cells of a target."""
 
-    def __init__(self, path, obs):
-        g, self.o, y = xr.open_zarr(path, chunks=None), obs, test_years()
+    def __init__(self, path, obs, late=False):
+        g, self.o, y = xr.open_zarr(path, chunks=None), obs, test_years(late)
         self.days = pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")
         self.vars = {v: g[v] for v in obs.t.model}
         for v, a in self.vars.items():
@@ -358,6 +393,10 @@ class Model:
     def __call__(self, k) -> np.ndarray:
         a, b = (self.days.get_indexer(x[k]) for x in (self.o.first, self.o.last))
         x = [self.days_of(v, int(a.min()), int(b.max()) + 1) for v in self.vars]
+        if self.o.name == "runoff":  # each basin over its own measured days
+            c, ok = self.o.cells, self.o.valid.loc[self.days[a.min()]:self.days[b.max()]].values
+            d = np.stack([np.where(c["w"] > 0, y[c["idx"]] * c["w"], 0).sum(1) for y in x[0]])
+            return np.stack([np.where(ok[i:j], d[i:j], 0).sum(0) / np.maximum(ok[i:j].sum(0), 1) for i, j in zip(a - a.min(), b - a.min() + 1)])
         x = [np.stack([v[i - a.min():j - a.min() + 1].mean(0) for i, j in zip(a, b)]) for v in x]
         if self.o.name == "albedo":
             (up, down), slack = x, 1e-3
@@ -368,18 +407,63 @@ class Model:
         return x[0]
 
 
+def melt_day(t, z, left, floor=0.0) -> float:
+    """Day on which z falls to the share left of its peak and stays there for the next BELOW values; NaN if never, or without a peak of at least floor."""
+    p = int(np.argmax(z))
+    low = z <= left * z[p] * (1 + 1e-6)  # gauges report in steps of 0.1 inch: exactly a tenth of the peak is common, and float32 and float64 must agree on it
+    stays = [i for i in range(p + 1, len(z) - BELOW) if low[i:i + BELOW + 1].all()]
+    return (t[stays[0] - 1] + t[stays[0]]) / 2 if stays and z[p] > 0 and z[p] >= floor * (1 - 1e-6) else np.nan
+
+
+def melt_scores(o, model, clim, use, years) -> dict:
+    """Snowmelt timing (see the top): score -> (cell,); model and clim: samples k, days -> (sample, cell)."""
+    rows = []
+    for y in years[1:]:
+        season = pd.date_range(f"{y - 1}-10-01", f"{y}-07-31")
+        k = np.flatnonzero(o.day.isin(season))
+        z = threads(lambda i: o.read(i, 0), k)
+        x, c, t = np.concatenate([model(b) for b in batches(k, 64)]), clim(o.day[k]), (o.day[k] - season[0]).days.values
+        ok = np.isfinite(z)
+        for j in np.flatnonzero(use & (ok.sum(0) >= MIN_YEAR * len(season)) & (np.where(ok, z, 0).max(0) >= MIN_PEAK)):
+            i, peak = ok[:, j], z[ok[:, j], j].max()
+            for name, left in MELT.items():
+                if np.isfinite(a := melt_day(t[i], z[i, j], left)):
+                    rows += [(j, f"{name}_{{}}{who}", melt_day(t[i], v[i, j], left, 0.1 * peak) - a) for who, v in (("", x), ("_clim", c))]
+    out = {}
+    for (name, j), e in pd.DataFrame(rows, columns=["cell", "name", "error"]).groupby(["name", "cell"]).error:
+        if len(e) >= MIN_MELTS:
+            for s, v in (("mae", e.abs().mean()), ("bias", e.mean()), ("failed", e.isna().mean())):
+                out.setdefault(name.format(s), np.full(len(use), np.nan))[j] = v
+    return out
+
+
+def kge(y, x) -> np.ndarray:
+    """(cell,) Kling-Gupta efficiency of x (sample, cell) against y, over the samples where y is finite; NaN for a constant y or a mean y of 0; a constant x has correlation 0."""
+    with warnings.catch_warnings(), np.errstate(divide="ignore", invalid="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)
+        y, x = np.asarray(y, float), np.where(np.isfinite(y), np.asarray(x, float), np.nan)
+        my, mx, sy, sx = np.nanmean(y, 0), np.nanmean(x, 0), np.nanstd(y, 0), np.nanstd(x, 0)
+        flat_y, flat_x = (np.nanmax(z, 0) - np.nanmin(z, 0) <= 1e-12 * np.nanmax(np.abs(z), 0) for z in (y, x))  # rounding gives a constant some spread
+        sy = np.where(flat_y, 0, sy)
+        r = np.where(flat_x, 0, np.nanmean((y - my) * (x - mx), 0) / (sy * sx))
+        k = 1 - np.sqrt((r - 1) ** 2 + (sx / sy - 1) ** 2 + (mx / my - 1) ** 2)
+    return np.where(np.isfinite(k), k, np.nan)
+
+
 def score_target(args) -> dict:
     """Per-cell scores of one target: n, bias, rmse, rmse_clim, skill (NaN where not scored) and anom_corr; water storage: ceiling, skill_detrended."""
-    name, model, climatology = args
+    name, model, climatology, *late = args
     o, clim = Obs(name), Climatology(climatology, name)
-    m, test, use = Model(model, o), test_years(), np.isin(o.cells["code"], list(GROUPS.values()))
+    m, test, use = Model(model, o, *late), test_years(*late), np.isin(o.cells["code"], list(GROUPS.values()))
     k = o.within(test[0], test[-1])
-    s, n, lost = np.zeros((12, len(use))), np.zeros((len(test), len(use))), np.zeros(len(use), int)
+    s, n, lost, kept = np.zeros((12, len(use))), np.zeros((len(test), len(use))), np.zeros(len(use), int), []
     for b in batches(k, max(1, 64 // int((o.last - o.first).days.max() + 1))):
         y, c, x = threads(lambda i: o.read(i, clim.full), b), clim(o.day[b]), m(b)
         ok = np.isfinite(y) & np.isfinite(c) & use
         lost += (ok & ~np.isfinite(x)).sum(0)
         x = np.where(np.isfinite(x), x, 0)
+        if name == "runoff":
+            kept.append((np.where(ok, y, np.nan), x, c))
         e, r, p, q, t = (np.where(ok, z, 0) for z in (x - y, c - y, y - c, x - c, ((o.day[b] - o.day[k[0]]) / pd.Timedelta(days=365.25)).values[:, None]))
         s += np.stack([z.sum(0) for z in (e, e * e, r, r * r, q, p * q, p * p, q * q, t, t * t, t * e, t * r)])
         for i, yr in enumerate(test):
@@ -394,7 +478,7 @@ def score_target(args) -> dict:
         corr = np.where(vp <= 1e-9 * pp, np.nan, np.where(vq <= FLAT ** 2 * vp, 0.0, (pq - p * q) / np.sqrt(vp * vq)))
         noise = o.noise(k) if name == "water_storage" else np.zeros(len(use))
         free = [np.sqrt(np.maximum(v - (tz - t * z) ** 2 / (tt - t ** 2), 0)) for v, tz, z in ((mse, te, e), (ref, tr, r))]  # rmse without the trend
-    scored = (total >= o.t.min_n) & ((n > 0).sum(0) >= 2) & (base > 0) & (base >= np.maximum(o.t.floor, noise))
+    scored = (total >= (MIN_LATE if any(late) else o.t.min_n)) & ((n > 0).sum(0) >= 2) & (base > 0) & (base >= np.maximum(o.t.floor, noise))
     if (lost[scored] > 0).any():
         raise ValueError(f"{name}: no valid model value at {int(lost[scored].sum())} measured days of {int((lost[scored] > 0).sum())} scored cells, first cell {np.flatnonzero(scored & (lost > 0))[0]}")
     if not np.isfinite(rmse[scored]).all():
@@ -404,7 +488,14 @@ def score_target(args) -> dict:
     f = {"bias": e, "rmse": rmse, "rmse_clim": base, "skill": 1 - rmse / np.where(base > 0, base, 1), "anom_corr": corr}
     if name == "water_storage":
         f |= {"bias": np.full(len(use), np.nan), "ceiling": 1 - noise / np.where(base > 0, base, 1), "skill_detrended": 1 - free[0] / np.where(free[1] > 0, free[1], np.nan)}
-    return {"n": total, "code": o.cells["code"], "lat": o.cells["lat"], "area": weights(o.cells, scored), **{a: np.where(scored, b, np.nan) for a, b in f.items()}}
+    if name == "runoff":
+        y, x, c = (np.concatenate(z) for z in zip(*kept))
+        f |= {"kge": kge(y, x), "kge_clim": kge(y, c)}
+    if name == "swe_stations":
+        f |= melt_scores(o, m, clim, scored, test)
+    f = {a: np.where(scored, b, np.nan) for a, b in f.items()}
+    fewer = {f"area_{a}": weights(o.cells, np.isfinite(b)) for a, b in f.items() if not np.isfinite(b[scored]).all()}  # a score that some stations lack: the others share the cell
+    return {"n": total, "code": o.cells["code"], "lat": o.cells["lat"], "area": weights(o.cells, scored), **fewer, **f}
 
 
 def quantiles(x, w, q=(0.25, 0.5, 0.75)) -> np.ndarray:
@@ -418,10 +509,10 @@ def summary(cells: dict) -> pd.DataFrame:
     rows = []
     for name, r in cells.items():
         for g, code in GROUPS.items():
-            for s in (x for x in ("skill", "rmse", "rmse_clim", "bias", "anom_corr", "ceiling", "skill_detrended") if x in r):
+            for s in (x for x in ("skill", "rmse", "rmse_clim", "bias", "anom_corr", "ceiling", "skill_detrended", "kge", "kge_clim", *(x for x in r if x.startswith(tuple(MELT)))) if x in r):
                 ok = (r["code"] == code) & np.isfinite(r[s])
                 if ok.any():
-                    rows.append((g, name, s, int(ok.sum()), *quantiles(r[s][ok], r["area"][ok])))
+                    rows.append((g, name, s, int(ok.sum()), *quantiles(r[s][ok], r.get(f"area_{s}", r["area"])[ok])))
     return pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"])
 
 
@@ -442,25 +533,25 @@ def pool():
     return ProcessPoolExecutor(int(os.environ.get("SLURM_CPUS_PER_TASK", 1)), mp_context=get_context("spawn"))
 
 
-def score(model, climatology, out) -> pd.DataFrame:
-    g, out, y = xr.open_zarr(model, chunks=None), pathlib.Path(out), test_years()
+def score(model, climatology, out, late=False) -> pd.DataFrame:
+    g, out, y = xr.open_zarr(model, chunks=None), pathlib.Path(out), test_years(late)
     if g.attrs.get("day") != "UTC" or not g.indexes["time"].equals(pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")):
         raise ValueError(f"{model}: needs every UTC day of {y[0]}-{y[-1]} and the attribute day = 'UTC'")
     if g["cell_index"].dims != ("cell",) or not np.array_equal(g["cell_index"].values, land()["cell"]):
         raise ValueError(f"{model}: cell_index along the dimension cell must be the ERA5 land cells in their order")
-    names = [k for k, t in TARGETS.items() if all(v in g for v in t.model)]
+    names = [k for k, t in TARGETS.items() if all(v in g for v in t.model) and (k in LATE or not late)]
     if not names:
-        raise ValueError(f"{model}: none of {list(UNITS)}")
+        raise ValueError(f"{model}: none of {sorted({v for k in LATE for v in TARGETS[k].model}) if late else list(UNITS)}")
     with pool() as ex:
-        cells = dict(zip(names, ex.map(score_target, [(k, model, climatology) for k in names])))
+        cells = dict(zip(names, ex.map(score_target, [(k, model, climatology, late) for k in names])))
     table = summary(cells)
-    head = headline(table)
+    head = table[table.score == "skill"].pivot(index="target", columns="group", values="50%") if late else headline(table)
     run = json.dumps({"model": str(model), "climatology": str(climatology), "targets": names, "test_years": y, "git_sha": bt._git_sha()}, indent=1)
     out.mkdir(parents=True)
     for k, r in cells.items():
         np.savez_compressed(out / f"{k}.npz", **r)
     table.to_csv(out / "summary.csv", index=False, float_format="%.5g")
-    head.to_csv(out / "headline.csv", float_format="%.4f")
+    head.to_csv(out / ("late_test.csv" if late else "headline.csv"), float_format="%.4f")
     (out / "run.json").write_text(run + "\n")
     return head
 
@@ -475,13 +566,14 @@ def main(argv=None):
     q.add_argument("model")
     q.add_argument("--climatology", required=True)
     q.add_argument("--out", required=True)
+    q.add_argument("--late", action="store_true", help="the stations in the late test years, beside the headline")
     a = p.parse_args(argv)
     if a.cmd == "fit":
         pathlib.Path(a.out).mkdir(parents=True, exist_ok=True)
         for k in a.targets:
             fit(k, a.out)
     else:
-        print(score(a.model, a.climatology, a.out).round(3).to_string())
+        print(score(a.model, a.climatology, a.out, a.late).round(3).to_string())
 
 
 if __name__ == "__main__":

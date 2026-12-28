@@ -133,6 +133,11 @@ class ConvectionOutput(NamedTuple):
     mlpi: jax.Array | None = None  # modified lightning potential index [J/kg]
     koi: jax.Array | None = None   # equivalent potential temperature index [K]
     lfd: jax.Array | None = None   # flash density [flashes day-1 km-2]
+    energy_correction: jax.Array | None = None
+    """Optional column heat [W/m^2, positive = added], shape (ncol,), that the
+    scheme put into ``dT_dt`` to close its own column energy budget (the WRF
+    Kain-Fritsch port).  Diagnostic only: it is already in ``dT_dt``.
+    ``None`` = not published."""
 
     def lightning_diagnostics(self, *, lpi: bool, lfd: bool) -> dict[str, jax.Array] | None:
         """The enabled ICON diagnostics, including the scheme's CAPE."""
