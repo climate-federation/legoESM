@@ -616,7 +616,7 @@ def step_snow_column(
     """
     state = snow_add_mass(state, precip_snow * dt, T_air,
                           rho_fresh=new_snow_bulk_density(T_air, wind))
-    state = snow_remap_compact(state, dt, wind)
+    state = snow_remap_compact(state, dt, wind, config.top_layer_max_m)
     C, coeff, _ = snow_thermal_props(state, config, 1.0, 0.0)   # stand-alone: whole cell
     diag = C / dt
     diag = diag.at[..., 1:].add(coeff)

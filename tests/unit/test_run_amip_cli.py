@@ -7351,7 +7351,7 @@ def test_two_leaf_implicit_ground_flux_is_accepted_over_every_snowpack():
         _postprocess_args(parser.parse_args(base + list(flags)), parser))
     for snow in (["--land-snow-insulation"], ["--land-snow-scheme", "layered"]):
         cfg = build(*snow)
-        assert cfg.land_canopy_implicit_ground_flux is True
+        assert cfg.land_canopy_implicit_ground_flux is None                # the scheme's default, on
         assert "implicit_ground_flux" not in _errors_of(cfg)
 
 

@@ -577,6 +577,10 @@ def _pack_depth(state, config):
 
 def _state_pack(state):
     """The state's snow layers as a :class:`SnowColumnState`."""
+    if state.snow_T_layers is None:
+        raise ValueError(
+            "snow_scheme='layered' needs the snow-layer state; build the state "
+            "with init_multilayer_land_state(config=...) or seed_snow_layers().")
     return SnowColumnState(swe_ice=state.snow_ice_layers, swe_liq=state.snow_liq_layers,
                            T=state.snow_T_layers, density=state.snow_rho_layers)
 
@@ -910,10 +914,6 @@ def _step_multilayer_land_impl(
             raise ValueError(
                 "snow_scheme='layered' is not supported with the CLM-ML canopy "
                 "scheme (it runs its own soil/snow boundary).")
-        if state.snow_T_layers is None:
-            raise ValueError(
-                "snow_scheme='layered' needs the snow-layer state; build the state "
-                "with init_multilayer_land_state(config=...) or seed_snow_layers().")
         scc = config.snow_column
         pack = _state_pack(state)
         # Enthalpy [J/m^2, relative to ice at T_freeze] carried INTO the pack by

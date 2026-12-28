@@ -258,9 +258,9 @@ land_canopy_interception: true         # rain held on leaves evaporates first (C
 # Soil heat as CLM5's, and a snowpack that insulates; use them together: CLM5's soil
 # without one makes the frozen ground of Alaska lose 42 W/m2 on January nights against
 # the original's 10.  Our land alone under the original's own weather, error of the 2 m
-# temperature over 18 regions: July 0.47 -> 0.16 K, January 0.44 -> 0.16 K.  Ice sheets
-# keep a pack without heat of its own: their ground already stands for snow and firn
-# (land_ice_sheet_firn_density_kg_m3 below).
+# temperature over 18 regions, with one snow layer: July 0.47 -> 0.16 K, January 0.44 ->
+# 0.16 K.  Ice sheets keep a pack without heat of its own: their ground already stands
+# for snow and firn (land_ice_sheet_firn_density_kg_m3 below).
 # Five layers with CLM5's thin upper ones, conductivity and store of meltwater, because
 # one layer melts too early and keeps the winter ground too warm.  438 columns north of
 # 33 N under the original's weather, original | one layer (land_snow_insulation) | five:
