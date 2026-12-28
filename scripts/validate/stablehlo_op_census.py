@@ -6,9 +6,9 @@ A block is lowered for the CPU (``jax.jit(f).trace(...).lower(...)``, no compile
 no run).  The census counts operations by kind, the element types they touch
 (and those of function signatures), loops, dynamic dimensions, custom calls and
 the largest constant.  A loop counts as counted when it is JAX's scan /
-fori_loop form, ``i < N`` with ``i`` from the constant 0, N a constant and the
-body adding the constant 1 to ``i`` (the shape MetalHLO's unroller checks); N
-is reported as its trip count.  Each ``--target`` lists
+fori_loop form: ``i`` from the constant 0, ``i < N`` with N a constant, and the
+body returning ``i + 1`` for ``i``; N is then its trip count.  (MetalHLO's own
+unroller is looser: it requires an add that mentions the counter.)  Each ``--target`` lists
 its blockers; the exit status is 1 when any listed target cannot run the block.
 
 Targets, read from MetalHLO (github.com/pedronahum/MetalHLO, commit 4461f6a,
@@ -70,7 +70,8 @@ _TT = re.compile(r"tensor<((?:[0-9?]+x)*)(complex<f\d+>|[a-z]+\d*[A-Za-z0-9]*)>"
 _INT = re.compile(r"\s*(%[\w#.]+) = stablehlo\.constant dense<(-?\d+)> : tensor<[iu]\d+>")
 _LT = re.compile(r"stablehlo\.compare\s+LT,\s*(%[\w#.]+),\s*(%[\w#.]+)")
 _ITER = re.compile(r"(%[\w#.]+) = (%[\w#.]+)")   # stablehlo.while(%iterArg = %init, ...)
-_ADD = re.compile(r"stablehlo\.add\s+(%[\w#.]+),\s*(%[\w#.]+)")
+_ADD = re.compile(r"\s*(%[\w#.]+) = stablehlo\.add\s+(%[\w#.]+),\s*(%[\w#.]+)")
+_RET = re.compile(r"(\s*)stablehlo\.return\s+(.*?)\s*:")
 _BYTES = {"f64": 8, "i64": 8, "ui64": 8, "complex<f64>": 16, "complex<f32>": 8,
           "f32": 4, "i32": 4, "ui32": 4, "f16": 2, "bf16": 2, "i16": 2, "ui16": 2}
 
@@ -79,19 +80,23 @@ def census(text: str) -> dict:
     """Counts from StableHLO text: ops by kind, ops touching each element type,
     loops, dynamic dims, custom-call targets, largest constant."""
     ops, by_type, calls = collections.Counter(), collections.Counter(), collections.Counter()
+    bodies = collections.Counter()  # compact `reduce ... applies <op>` bodies
     n_dyn, big, bounds, cond, ints, init, sig = 0, (0, ""), [], None, {}, {}, set()
-    body = []  # [indent, iv, N] of loop bodies whose `iv + 1` is not seen yet
+    body = []  # [indent, iv, N, position of iv, name of iv + 1] of open loop bodies
     for line in text.splitlines():
         k = _INT.match(line)
         if k:
             ints[k.group(1)] = int(k.group(2))
-        a = _ADD.search(line)
-        for e in [e for e in body if a and e[1] in a.groups()]:
-            if ints.get(a.group(2) if a.group(1) == e[1] else a.group(1)) == 1:
-                bounds.append(e[2])   # iv from 0, iv < N, iv + 1: N trips, as MetalHLO
-                body.remove(e)        # checks before it unrolls
-        end = re.match(r"(\s*)\}\s*$", line)
-        body = [e for e in body if not (end and len(end.group(1)) == e[0])]
+        a, rt = _ADD.match(line), _RET.match(line)
+        for e in body[:]:
+            if a and e[1] in a.group(2, 3) and ints.get(
+                    a.group(3) if a.group(2) == e[1] else a.group(2)) == 1:
+                e[4] = a.group(1)
+            if rt and len(rt.group(1)) == e[0] + 2:  # the body's own return
+                v = [x.strip() for x in rt.group(2).split(",")]
+                if e[4] and e[3] < len(v) and v[e[3]] == e[4]:
+                    bounds.append(e[2])  # carries iv + 1 forward: N trips
+                body.remove(e)
         if cond is not None:  # cond region of a pretty-printed while
             lt = _LT.search(line)
             if lt and ints.get(init.get(lt.group(1))) == 0 and lt.group(2) in ints:
@@ -99,7 +104,8 @@ def census(text: str) -> dict:
             do = re.match(r"(\s*)\} do \{", line)
             if do:
                 if isinstance(cond, tuple):
-                    body.append([len(do.group(1)), *cond])
+                    body.append([len(do.group(1)), cond[0], cond[1], list(init).index(cond[0]),
+                                 None])
                 cond = None
         m = _OP.match(line)
         if not m:
@@ -116,7 +122,7 @@ def census(text: str) -> dict:
             continue
         r = re.search(r"\) applies ((?:stablehlo|chlo)\.\w+)", line)  # compact reduce body
         if r:
-            ops[r.group(1)] += 1
+            bodies[r.group(1)] += 1
         by_type.update({t for _, t in types})
         if ({op[10:], r.group(1)[10:] if r else ""} & _BITWISE
                 and {"i64", "ui64"} & {t for _, t in types}):
@@ -133,7 +139,7 @@ def census(text: str) -> dict:
             nb = math.prod(int(d) for d in dims.split("x") if d) * _BYTES.get(t, 1)
             big = max(big, (nb, f"tensor<{dims}{t}>"))
     return dict(n_ops=sum(v for k, v in ops.items() if k not in _STRUCT),
-                ops=dict(ops.most_common()), ops_by_type=dict(by_type),
+                ops=dict(ops.most_common()), reduce_bodies=dict(bodies), ops_by_type=dict(by_type),
                 signature_types=sorted(sig), custom_calls=dict(calls), dynamic_shape_ops=n_dyn,
                 loops={k: ops.get("stablehlo." + k, 0) for k in ("while", "case", "if")},
                 while_trip_counts=sorted(bounds),
@@ -144,7 +150,8 @@ def census(text: str) -> dict:
 def blockers(c: dict, target: str, allow_demotion: bool = False) -> list[str]:
     """What stops ``target`` running a block with census ``c`` (empty = none)."""
     t = TARGETS[target]
-    out = [f"op {k} x{v}" for k, v in c["ops"].items() if k not in t["ops"] and k not in _STRUCT
+    kinds = collections.Counter(c["ops"]) + collections.Counter(c.get("reduce_bodies", {}))
+    out = [f"op {k} x{v}" for k, v in kinds.items() if k not in t["ops"] and k not in _STRUCT
            and (k.startswith("stablehlo.") or target == "ane" and k.startswith("chlo."))]
     types = dict(c["ops_by_type"])
     types.update({k: "signature" for k in c.get("signature_types", ()) if k not in types})
@@ -335,10 +342,38 @@ def _sfno():
     return (lambda p, x: eqx.combine(p, static)(x, g)), (p, x)
 
 
+def _mpas_step(cam6):
+    """One production-path MPAS step (dycore + physics + post-step), exported from
+    the run loop: res 2, L8, analytical aquaplanet; CAM6 suite or simple physics."""
+    import tempfile
+    import jax.numpy as jnp
+    from legoesm.core.precision import get_policy
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
+    from legoesm.driver.model_driver import ModelDriver
+    from legoesm.driver.mpas_diff_step import mpas_segment
+    phys = (dict(radiation="rrtmg", convection="zhang_mcfarlane", turbulence="clubb",
+                 microphysics="morrison", zm_land_fraction="none", cld_macmic_num_steps=3,
+                 clubb_prognostic=True, clubb_liquid_partition=True, cloud_q_c_diagnostic=0.0)
+            if cam6 else dict(radiation="gray", convection="sbm", turbulence="tke",
+                              microphysics="kessler"))
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=2, nlev=8, vertical_coord="hybrid"),
+        dycore=DycoreConfig(dt=600.0, discretization="mpas"),
+        output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=0),
+        days=1.5 * 600.0 / 86400.0, dataset="analytical", physics_update_steps=1,
+        rad_update_steps=1, distributed=False,
+        precision="fp64" if get_policy().storage == jnp.float64 else "fp32", **phys)
+    d = ModelDriver(cfg, output_dir=tempfile.mkdtemp())
+    d.setup()
+    exp = d.export_mpas_step()
+    return (lambda s, p: mpas_segment(exp, s, p, 1)), (exp["state"], exp["phys_state"])
+
+
 BLOCKS = {"latlon_sw": _latlon_sw, "cube_fv3": _cube_fv3, "mpas_pe": _mpas_pe,
           "spectral_pe": _spectral_pe, "rrtmgp": _rrtmgp, "zm": _zm, "clubb": _clubb,
           "morrison": lambda: _micro("morrison"), "kessler": lambda: _micro("kessler"),
-          "ocean": _ocean, "sfno": _sfno}
+          "ocean": _ocean, "sfno": _sfno, "mpas_step_simple": lambda: _mpas_step(False),
+          "mpas_step_cam6": lambda: _mpas_step(True)}
 _NEEDS_X64 = {"spectral_pe", "sfno"}  # Gaussian grids refuse x64 off, even at float32
 
 

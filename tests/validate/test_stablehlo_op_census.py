@@ -122,6 +122,7 @@ LOOPS = """module @loops {
       stablehlo.return %10 : tensor<i1>
     } do {
       %c_5 = stablehlo.constant dense<2> : tensor<i32>
+      %13 = stablehlo.add %iterArg, %c_1 : tensor<i32>
       %11 = stablehlo.add %iterArg, %c_5 : tensor<i32>
       stablehlo.return %11 : tensor<i32>
     }
@@ -150,9 +151,10 @@ LOOPS = """module @loops {
 def test_loops_case_if_reducer_and_signature():
     c = m.census(LOOPS)
     assert c["loops"] == {"while": 4, "case": 1, "if": 1}
-    # counted: i = 0, 1, ... while i < 12; not: start 1, step 2, the generic form
+    # counted: i = 0, 1, ... while i < 12; not: start 1, step 2 (although the body
+    # also computes i + 1), the generic form
     assert (c["while_trip_counts"], c["while_not_counted"]) == ([12], 3)
-    assert c["ops"]["stablehlo.or"] == 2                     # the compact reduce bodies
+    assert c["reduce_bodies"]["stablehlo.or"] == 2 and "stablehlo.or" not in c["ops"]
     assert c["ops_by_type"]["64-bit integer bitwise"] == 1   # the i64 `or` reduce
     assert m.notes(c, "metalhlo") == ["3 loop(s) not unrollable: whole program on MPSGraph",
                                       "unrolls 12 loop trips"]
