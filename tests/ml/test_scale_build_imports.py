@@ -50,22 +50,3 @@ def test_run_amip_parser_available():
     except ImportError as exc:
         pytest.skip(f"run_amip parser needs current-main config API ({exc})")
     assert hasattr(ra, "build_arg_parser") and hasattr(ra, "build_config_from_args")
-
-
-def test_sfno_mode_symbols_resolve():
-    # HARD assertion, no skip: the old skip-on-missing masked the sfno
-    # factory referencing a nonexistent API for weeks (the symbol was never
-    # on main; the "stale worktree" comment was wrong) — the sfno smoke then
-    # died on ImportError (#797). Every symbol the factory uses must import.
-    from legoesm.training.sfno_dycore_coupling import (      # noqa: F401
-        SFNOPhysics, make_sfno_step_unified_latlon,
-    )
-    from legoesm.grids.gaussian import create_gaussian_grid  # noqa: F401
-    from legoesm.grids.regridding import (                   # noqa: F401
-        compute_latlon_to_voronoi_weights, regrid_scalar,
-    )
-    from legoesm.ml.sfno import SFNO, SFNOConfig             # noqa: F401
-    # the wired signature: (sfno_physics, w_ll2g, w_g2ll)
-    import inspect
-    params = list(inspect.signature(make_sfno_step_unified_latlon).parameters)
-    assert params == ["sfno_physics", "w_latlon_to_gauss", "w_gauss_to_latlon"]

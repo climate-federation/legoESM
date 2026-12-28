@@ -8,7 +8,6 @@ Provides two training modes:
 from legoesm.training.training_driver import (  # noqa: F401
     train_physics_params,
     train_neural_gcm,
-    train_sfno_coupled,
 )
 from legoesm.training.vertical_interp import (  # noqa: F401
     interp_pressure_to_sigma,

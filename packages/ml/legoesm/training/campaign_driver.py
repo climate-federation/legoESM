@@ -26,7 +26,7 @@ TRAINING_CORES = ("spectral", "latlon")
 RESERVED_CORES = ("cubed_sphere", "mpas")
 
 # Variant/mode vocabulary across both campaigns.
-AIMIP_VARIANTS = ("classical", "column_nn", "sfno_physics", "sfno_full")
+AIMIP_VARIANTS = ("classical", "column_nn", "sfno_full")
 WB_MODES = ("physics", "neural_gcm")
 
 # The ONE radiation backend a WB or AIMIP run may use, for every variant.

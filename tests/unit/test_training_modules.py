@@ -523,9 +523,9 @@ class TestNeuralPhysics:
         assert hasattr(nn, '__call__')
 
     def test_produces_tendencies(self):
-        from legoesm.atmosphere.physics.neural_physics import NeuralPhysics, COLUMN_OUTPUT_GROUPS
+        from legoesm.atmosphere.physics.neural_physics import NeuralPhysics
         key = jax.random.PRNGKey(0)
-        nn = NeuralPhysics(nlev=NLEV, key=key, kept_outputs=COLUMN_OUTPUT_GROUPS)
+        nn = NeuralPhysics(nlev=NLEV, key=key)
         # NeuralPhysics takes a single packed column vector
         # T, u, v, q per level + p_s + solar + T_sfc + sic
         n_input = NLEV * 4 + 4
@@ -1041,53 +1041,6 @@ class TestTrainingAPISignatures:
         assert phys_out.du_dt.shape == _make_state().T.data.shape
         assert len(held) == 6
 
-
-    def test_sfno_step_unified_no_grid_param(self):
-        """make_sfno_step_unified must NOT accept a grid positional argument."""
-        from legoesm.training.sfno_dycore_coupling import make_sfno_step_unified
-        import inspect
-
-        sig = inspect.signature(make_sfno_step_unified)
-        params = list(sig.parameters.keys())
-        assert "grid" not in params
-        assert params == ["sfno_physics", "mode", "traditional_step_unified"]
-
-    def test_sfno_correction_mode_requires_pipeline(self):
-        """train_sfno_coupled with mode='correction' must require physics_pipeline."""
-        from legoesm.training.training_driver import train_sfno_coupled
-        import inspect
-
-        sig = inspect.signature(train_sfno_coupled)
-        assert "physics_pipeline" in sig.parameters
-
-    def test_sfno_replacement_mode_no_pipeline(self):
-        """train_sfno_coupled with mode='replacement' should not require physics_pipeline."""
-        from legoesm.training.training_driver import train_sfno_coupled
-        import inspect
-
-        sig = inspect.signature(train_sfno_coupled)
-        # physics_pipeline should default to None
-        assert sig.parameters["physics_pipeline"].default is None
-
-    def test_sfno_step_unified_accepts_optional_conv_prog_slot(self):
-        from legoesm.training.sfno_dycore_coupling import make_sfno_step_unified
-
-        class MockSFNOPhysics:
-            spatial_embedding = False
-            era5_surface_fluxes = False
-
-            def __call__(self, T, u, v, q_v, p_s, phis, dt,
-                         land_frac=None, sfc_fluxes=None):
-                del u, v, q_v, phis, dt, land_frac, sfc_fluxes
-                return PhysicsOutput(**_zero_physics_output(T, p_s))
-
-        step = make_sfno_step_unified(MockSFNOPhysics(), mode="replacement")
-
-        phys_out, held = step(*_step_unified_args(include_conv_prog=True))
-
-        assert phys_out.du_dt.shape == _make_state().T.data.shape
-        assert len(held) == 6
-
 # ---------------------------------------------------------------------------
 # 10. trainable_params scheme awareness
 # ---------------------------------------------------------------------------
@@ -1200,10 +1153,3 @@ class TestTrainableParamsSchemeAware:
         ]
         assert "C_H" in names_off and "C_E" in names_off
         assert "C_H" not in names_on and "C_E" not in names_on
-
-
-class TestSFNOCoupling:
-
-    def test_import(self):
-        from legoesm.training.sfno_dycore_coupling import SFNOPhysics
-        assert SFNOPhysics is not None

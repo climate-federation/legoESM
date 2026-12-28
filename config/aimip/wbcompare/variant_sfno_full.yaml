@@ -1,6 +1,6 @@
 # WB2 forecast-scorecard variant: SFNO_FULL emulator.
 #
-# The FULL SFNO atmospheric emulator (NOT sfno_physics). SFNO replaces
+# The FULL SFNO atmospheric emulator. SFNO replaces
 # BOTH the dynamical core AND the physics: it maps state_t -> state_{t+1}
 # directly at the macro step dt_sfno via
 # SFNOPrimitiveEquationModel.step(state, dt_sfno) in "state_update"
@@ -15,7 +15,8 @@
 #        grid, key=PRNGKey(sfno_seed))
 # and wrapped in SFNOPrimitiveEquationModel(mode="state_update",
 # dt_sfno=..., correct_mass=True, correct_moisture_budget=False,
-# clip_q=False, use_normalization=True) — matching
+# clip_q=True, clip_q_width_kg_kg=sfno_clip_q_width_kg_kg,
+# use_normalization=True) — matching
 # neural_gcm_spectral.train_sfno_full_spectral exactly.
 #
 # Normalization: training computes per-channel Z-score stats from the ERA5
@@ -38,6 +39,11 @@ sfno_seed: 0
 # standard SFNO/FourCastNet cadence. WB2 leads are converted to SFNO
 # steps as round(lead_hours * 3600 / dt_sfno).
 dt_sfno: 21600.0
+
+# Width [kg/kg] of the smooth C1 humidity clip after every macro step
+# (user 2026-11-09: smooth default for both sfno_full pipelines; 0.0 = the
+# old hard max(q, 0)). Runs before this key used the hard clip.
+sfno_clip_q_width_kg_kg: 1.0e-7
 
 # Stability: the full 68M-param emulator NaN'd at epoch-0 sample-3 with the
 # shared aimip_lr=3e-4 (samples 0-2 finite -> LR-driven weight blow-up, not a

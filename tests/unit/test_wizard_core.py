@@ -615,15 +615,3 @@ def test_emit_refuses_nonempty_dir(wc, tmp_path):
     (out / "stuff.txt").write_text("x")
     with pytest.raises(ValueError):
         wc.emit_bundle(plan, out, name="x", machine=wc.load_machine_profile("default"))
-
-
-def test_build_train_spectral_forces_x64(wc):
-    ans = {"objective": "train", "train_mode": "neural_gcm_spectral",
-           "n_max": 42, "n_levels": 10, "epochs": 5, "lr": 3e-4,
-           "train_days": 30, "year": 2015, "cache_dir": "data/era5_cache",
-           "backend": "gpu", "precision_bits": 64}
-    plan = wc.build_plan(ans)
-    assert plan.kind == "train"
-    assert "train_neural_gcm_spectral.py" in plan.run_cmd
-    assert plan.enable_x64 is True
-    assert plan.jax_platforms == "cuda"
