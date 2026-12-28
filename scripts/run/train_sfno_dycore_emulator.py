@@ -45,8 +45,8 @@ reported per directory (votes author / codex / GLM recorded in the commit).
 trains through two forecasts in a row, the second from the network's own result:
 on its own output a network trained on single steps only grows its small-scale
 errors from step to step.  ``--own-starts`` trains on such states without a gradient
-through the steps that lead there: the network makes a forecast of its own, and its
-next step has to reach the core's state of that hour.
+through the steps that lead there: the network makes a forecast of its own, and from
+its end one more step has to reach the core's state at the end of that step.
 
 Every epoch writes ``epoch_NNNN.eqx`` = (model, optimizer state, epoch): a
 full resumable state. With ``--checkpoint-every-steps N``, an atomic rolling
@@ -847,9 +847,10 @@ def main(argv=None):
     ap.add_argument("--own-starts", nargs="+", default=None, metavar="DIR",
                     help="with --start-from: a pair of --data starts from the network's own forecast "
                     "from there, 0 to as many steps long as directories are given (drawn anew in "
-                    "every epoch, no gradient through them), and ends at the core's state of that "
-                    "hour: the end of the pair of the same name in the last DIR reached, each of "
-                    "which continues the pairs of the one before")
+                    "every epoch, no gradient through them), and ends at the core's state one step "
+                    "later: after no own steps the pair's own end, after n the end of the pair of "
+                    "the same name in the n-th DIR, each of which continues the pairs of the one "
+                    "before")
     ap.add_argument("--full-truncation", action="store_true",
                     help="spectral filters up to degree n_lat - 1 instead of the data's "
                     "dealiased truncation")
