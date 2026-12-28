@@ -98,9 +98,12 @@ def test_single_precision_and_no_snow():
     one, two = (np.asarray(_albedo("linear", dtype=t)) for t in (jnp.float32, jnp.float64))
     assert one.dtype == np.float32
     np.testing.assert_allclose(one, two, rtol=0, atol=2e-3)
-    bare = so.snow_layer_albedo(jnp.zeros((2, 5)), jnp.full((2, 5), so.RADIUS_MIN_UM), jnp.asarray([0.5, -0.2]),
-                                jnp.asarray([[0.1, 0.2], [0.3, 0.4]]))
-    np.testing.assert_allclose(bare, np.asarray([[[0.1] * 2, [0.2] * 2], [[0.3] * 2, [0.4] * 2]]), atol=0.02)
+    # no snow: the ground (at night, second column, only the diffuse light means anything)
+    bare = np.asarray(so.snow_layer_albedo(jnp.zeros((2, 5)), jnp.full((2, 5), so.RADIUS_MIN_UM),
+                                           jnp.asarray([0.5, -0.2]), jnp.asarray([[0.1, 0.2], [0.3, 0.4]])))
+    np.testing.assert_allclose(bare[0], [[0.1] * 2, [0.2] * 2], atol=0.002)
+    np.testing.assert_allclose(bare[1, :, 1], [0.3, 0.4], atol=0.002)
+    assert np.isfinite(bare).all()
     assert np.isfinite(jax.grad(lambda w: jnp.sum(so.snow_layer_albedo(
         w, jnp.full((2, 5), 100.0), jnp.asarray([0.5, -0.2]), jnp.full((2, 2), 0.1))))(jnp.zeros((2, 5)))).all()
 
