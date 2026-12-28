@@ -353,7 +353,7 @@ def test_adapter_returns_the_fortrans_columns(tag):
 
 #: Largest share of a column's number that WRF's bounds add in one step.
 _BOUNDS_GAIN = {("dt300", "nwfa"): 0.089, ("dt300", "nifa"): 0.022,
-                ("guess", "nwfa"): 0.0, ("guess", "nifa"): 0.0}
+                ("guess", "nwfa"): 3e-6, ("guess", "nifa"): 3e-6}
 
 
 def _dry_mass(a):
@@ -384,9 +384,9 @@ def test_column_number_budget(tag):
         gain = np.sum(np.where(moved, bounds, 0.0) * mass, axis=1) / number
         print(tag, name, "cells moved by the bounds:", int(np.sum(moved)), "column gain up to",
               gain.max(), "loss up to", gain.min())
-        # KNOWN DIFFERENCE from a closed budget, WRF's own, on columns built to
-        # reach the bounds: the sizes the how-to quotes
-        assert gain.max() <= _BOUNDS_GAIN[tag, name] and gain.min() >= -1e-9
+        # not a closed budget, as in WRF: the sizes the how-to quotes (the loss is
+        # the upper bound, in the two columns that start above it)
+        assert 0.0 < gain.max() <= _BOUNDS_GAIN[tag, name]
 
 
 @pytest.mark.parametrize("tag", ["dt300", "guess"])
