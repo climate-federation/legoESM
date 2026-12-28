@@ -2365,6 +2365,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "nwfa_surface_source, nifa_surface_source, nifa_layer_source [1/(kg s)] between "
                              "nifa_layer_p_top_pa and nifa_layer_p_bottom_pa [Pa], smoothing (smooth, wrf or "
                              "a block of widths) (ThompsonAerosolConfig)")
+    parser.add_argument("--thompson", type=json.loads, default=None, metavar="JSON",
+                        help="Options of --microphysics thompson as a JSON object, or a nested block in "
+                             "--config: smoothing (smooth: water budget closed, or wrf: WRF bit for bit), "
+                             "cloud_sedimentation_to_precip, sed_substeps_max (ThompsonConfig)")
     parser.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
                         help="Warm-rain implementation for --microphysics kessler")
     parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
@@ -4172,6 +4176,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
         thompson_aerosol=(None if args.thompson_aerosol is None
                           else scheme_block_from_dict("thompson_aerosol", args.thompson_aerosol)),
+        thompson=(None if args.thompson is None
+                  else scheme_block_from_dict("thompson", args.thompson)),
         nc_from_aerosol=args.aerosol_ccn,
         subgrid_autoconversion=args.subgrid_autoconversion,
         hard_saturation_adjustment=args.hard_saturation_adjustment,

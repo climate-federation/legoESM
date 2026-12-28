@@ -7813,6 +7813,34 @@ def test_icon_koe_cli_round_trip_and_cadence_guard():
     cfg._replace(rad_update_steps=2).validate_strict()
 
 
+def test_thompson_block_from_flag_and_deck(tmp_path):
+    """The form of microphysics=thompson arrives from --thompson and from a nested block of
+    --config; the default is the smooth form, an unknown form is refused."""
+    from legoesm.atmosphere.physics.microphysics.config import ThompsonConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    base = ["--dataset", "analytical", "--microphysics", "thompson", "--grid-type", "mpas"]
+
+    def config(parser, argv):
+        return build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+
+    assert config(build_arg_parser(), base).thompson is None and ThompsonConfig().smoothing == "smooth"
+    cfg = config(build_arg_parser(), [*base, "--thompson", '{"smoothing": "wrf"}'])
+    assert cfg.thompson == ThompsonConfig(smoothing="wrf")
+    deck = tmp_path / "thompson.yaml"
+    deck.write_text("thompson:\n  smoothing: wrf\n")
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    assert config(parser, base).thompson == cfg.thompson
+    with pytest.raises(ValueError, match="must be 'smooth', 'wrf'"):
+        cfg._replace(thompson=ThompsonConfig(smoothing="exact")).validate_strict()
+    with pytest.raises(ValueError, match="requires microphysics='thompson'"):
+        cfg._replace(microphysics="kessler").validate_strict()
+    null = config(build_arg_parser(), [*base, "--thompson", '{"cloud_sedimentation_to_precip": null}'])
+    with pytest.raises(ValueError, match="cloud_sedimentation_to_precip must be True or False"):
+        null.validate_strict()
+
+
 def test_thompson_aerosol_block_from_flag_and_deck(tmp_path):
     """The seeding options arrive from --thompson-aerosol and from a nested
     block of --config; an unknown option raises."""

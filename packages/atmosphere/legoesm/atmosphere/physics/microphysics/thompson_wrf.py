@@ -40,9 +40,10 @@ exact while ``nstep <= n_sed_max`` and a column needing more is an error
 (graupel number/volume sedimentation, radar and effective radii) is not ported
 because none of it reaches these outputs.
 
-What WRF v4.8.0 itself does wrong or does not close is KEPT here (KNOWN
-DIFFERENCES to a conserving scheme, both configurations unless noted; sizes are
-those of the compiled Fortran on the columns of ``thompson_wrf_aerosol.npz``):
+What WRF v4.8.0 itself does wrong or does not close is KEPT in the hard form
+(KNOWN DIFFERENCES to a conserving scheme, both configurations unless noted;
+sizes are those of the compiled Fortran on the columns of
+``thompson_wrf_aerosol.npz``):
 
 * water is created where rain meets snow or cloud ice at a wet bulb below 0 C:
   the gains and losses of one collision are limited one by one, and the graupel
@@ -66,7 +67,8 @@ those of the compiled Fortran on the columns of ``thompson_wrf_aerosol.npz``):
   density index 5 on an axis of length 1.  With at least 1e-2 kg/m^3 of rain,
   an exponential rain intercept of at least 7e9 /m^4 and at least 1e-6 kg/m^3
   of graupel the read leaves the table; WRF then uses whatever lies in memory,
-  the port returns NaN.
+  the port returns NaN.  Elsewhere it is the entry of a rain intercept 1.7 to 5
+  times too large.  The smooth default reads the right entry.
 * single precision with long steps: graupel that melts completely leaves a rest
   of rounding, about 1e-9 kg/kg, above the cut-off of 1e-12.  The level falls at
   the speed of that rest, and graupel from above piles up in it.  One step of
@@ -542,12 +544,11 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     to the lowest level after the step (default: none).  ``aer_init_opt`` is
     WRF's namelist switch: 0 or 1 (constant profile or climatology) bounds the
     aerosol numbers from both sides, 2 (first guess) only keeps them >= 0.
-    ``smoothing`` (static, read by the aerosol-aware step only) selects the
-    differentiable forms of :mod:`.thompson_wrf_smooth`; ``THOMPSON_HARD`` is WRF.
+    ``smoothing`` (static) selects the differentiable, water-conserving forms of
+    :mod:`.thompson_wrf_smooth` in both schemes; ``THOMPSON_HARD`` is WRF.
     """
     aero = nwfa is not None
-    # mp_physics=8 keeps WRF's switches (owner's decision 2026-11-03)
-    sm = smoothing if aero else SM.THOMPSON_HARD
+    sm = smoothing
     SM.validate_thompson_smoothing(sm)
     if aero and (nc is None or nifa is None):
         raise ValueError("the aerosol-aware WRF Thompson step (nwfa given) needs nc and nifa")
@@ -933,8 +934,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     # rows further on, (idx_g1, idx_g, idx_r1 + 4, idx_r), carrying into the
     # rain-mass index; this reproduces that read.  Past the end of the
     # allocation (idx_r = ntb_r and idx_r1 > ntb_r1 - 4) the oracle reads memory
-    # that is not the table, so the port returns NaN there.
-    r1_oob = idx_r1 - 1 + (W.IDX_BG1 - 1)
+    # that is not the table, so the port returns NaN there.  ``own_graupel_entry``
+    # reads the entry (idx_g1, idx_g, idx_r1, idx_r) of the level itself.
+    r1_oob = idx_r1 - 1 + (0 if sm.own_graupel_entry else W.IDX_BG1 - 1)
     r_oob = idx_r - 1 + r1_oob // W.NTB_R1
     r1_oob = r1_oob % W.NTB_R1
     past_end = r_oob >= W.NTB_R
@@ -971,10 +973,12 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         tfz = lambda n, i0, i1: tab[n][i0 - 1, i1 - 1, idx_tc - 1]  # noqa: E731
     rfz_tab, wfz_tab = cold & (rr > W.R_R[0]), cold & (rc > W.R_C[0])
     if sm.table_interpolation:
-        t_fz, xn_fz = jnp.where(cold, tempc, -1.0), jnp.where(cold, xn_dust, 1.0)
+        t_fz = jnp.where(cold, tempc, -1.0)
+        nc_fz, xn_fz = (nc, jnp.where(cold, xn_dust, 1.0)) if aero else (
+            jnp.full_like(rc, x) for x in SM.fixed_numbers())
         rmi, rni, rmg, rng = SM.freeze_rain(jnp.where(rfz_tab, rr, 1.0),
                                             jnp.where(rfz_tab, n0_exp_r, 1.0), t_fz, xn_fz)
-        cmi, cni = SM.freeze_cloud(jnp.where(wfz_tab, rc, 1.0), nc, t_fz, xn_fz)
+        cmi, cni = SM.freeze_cloud(jnp.where(wfz_tab, rc, 1.0), nc_fz, t_fz, xn_fz)
     else:
         rmi, rni, rmg, rng = (tfz(n, idx_r, idx_r1) for n in ("tpi_qrfz", "tni_qrfz", "tpg_qrfz",
                                                               "tnr_qrfz"))
@@ -998,8 +1002,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         SM.step(ssati >= _SSATI_DEPNUC, ssati - _SSATI_DEPNUC, sm.ice_supersaturation_width),
         SM.both(SM.step(ssatw > EPS, ssatw, sm.water_supersaturation_width),
                 SM.step(temp < _T_DEPNUC, _T_DEPNUC - temp, sm.temperature_width_K))))
-    xnc_n = xn_dust if aero else jnp.minimum(
-        _XNC_MAX, W.TNO * jnp.exp(W.ATO * (T_0 - jnp.where(nuc, temp, T_0))))
+    xnc_n = xn_dust if aero else SM.min_rel(
+        _XNC_MAX, W.TNO * jnp.exp(W.ATO * (T_0 - jnp.where(SM.some(nuc), temp, T_0))),
+        sm.number_rel_width)
     xni_n = ni_k + (pni_rfz + pni_wfz) * dtsave
     pni_inu = SM.shortfall(xnc_n, xni_n, sm.number_rel_width) * odts
     pri_inu = SM.weigh(nuc, jnp.minimum(rate_max, W.XM0I * pni_inu))
@@ -1394,9 +1399,10 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         left = SM.onset(xrc > R1, xrc / rc, sm.evaporation_end_width)
         prw_vcd = SM.pick(left, prw_vcd, -rc * orho * odt)
         pnc_wcd = SM.pick(left, pnc_wcd, -nc * orho * odt)
-    else:                    # WRF's own, statement by statement
+    else:                    # WRF's own, statement by statement; without aerosols in both forms
         pos = xrc > R1
-        prw_vcd = jnp.where(pos, clap * odt, -rc * orho * odt)
+        left = pos if sm == SM.THOMPSON_HARD else SM.onset(pos, xrc / rc, sm.evaporation_end_width)
+        prw_vcd = SM.pick(left, clap * odt, -rc * orho * odt)
         nucl = pos & (clap > EPS)
         xnc = jnp.maximum(_NC_MIN, WA.activ_ncloud(temp, w, nwfa_k)) if aero else W.NT_C
         pnc_wcd = jnp.where(pos, jnp.where(nucl, 0.5 * (xnc - nc + jnp.abs(xnc - nc)) * odts

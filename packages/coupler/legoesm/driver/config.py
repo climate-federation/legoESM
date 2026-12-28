@@ -25,7 +25,7 @@ from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.microphysics.config import (
-    ThompsonAerosolConfig, thompson_smoothing)
+    ThompsonAerosolConfig, ThompsonConfig, thompson_smoothing, validate_thompson_config)
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
 from legoesm.land import snow_column as _snow_column
@@ -2981,6 +2981,10 @@ class ExperimentConfig(NamedTuple):
     # between the smooth form and WRF's own switches, all of
     # microphysics.config.ThompsonAerosolConfig.  None = that class's defaults.
     thompson_aerosol: ThompsonAerosolConfig | None = None
+    # Options of microphysics="thompson" (WRF mp_physics=8), above all smoothing:
+    # "smooth" (default: water budget closed, differentiable) or "wrf" (bit for
+    # bit): microphysics.config.ThompsonConfig.  None = that class's defaults.
+    thompson: ThompsonConfig | None = None
     # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
     # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
     # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
@@ -4623,6 +4627,13 @@ class ExperimentConfig(NamedTuple):
                 errors.append("the thompson_aerosol block requires microphysics='thompson_aerosol'")
             try:
                 validate_thompson_aerosol_config(self.thompson_aerosol)
+            except (ValueError, TypeError) as exc:
+                errors.append(str(exc))
+        if self.thompson is not None:
+            if self.microphysics != "thompson":
+                errors.append("the thompson block requires microphysics='thompson'")
+            try:
+                validate_thompson_config(self.thompson)
             except (ValueError, TypeError) as exc:
                 errors.append(str(exc))
         if self.microphysics == "thompson_aerosol" and not (
@@ -7586,7 +7597,7 @@ class ExperimentConfig(NamedTuple):
             raise ValueError(
                 "to_amip_config: the legacy AMIP config format cannot carry "
                 f"physics_gradient={self.physics_gradient!r}; it would be dropped.")
-        for name in ("icon_koe", "thompson_aerosol"):
+        for name in ("icon_koe", "thompson_aerosol", "thompson"):
             if getattr(self, name) is not None:
                 raise ValueError(f"to_amip_config: the legacy AMIP config format cannot carry {name}")
         from legoesm.forcing.amip_config import AMIPExperimentConfig
@@ -7811,7 +7822,8 @@ from legoesm.driver.run_config_yaml import (  # noqa: E402
 
 # Optional nested scheme blocks of ExperimentConfig: {} in YAML/JSON, None = unset.
 _OPTIONAL_SCHEME_BLOCKS = {
-    "icon_koe": IconCloudCoverConfig, "thompson_aerosol": ThompsonAerosolConfig}
+    "icon_koe": IconCloudCoverConfig, "thompson_aerosol": ThompsonAerosolConfig,
+    "thompson": ThompsonConfig}
 
 
 def scheme_block_from_dict(key: str, block):
