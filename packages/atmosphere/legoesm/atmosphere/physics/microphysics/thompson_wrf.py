@@ -1351,7 +1351,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         clap = clap - fcd / dfcd
     orho = 1.0 / rho
     xrc = rc + clap * rho
-    if aero:
+    if aero and sm != SM.THOMPSON_HARD:
         xnc = jnp.maximum(_NC_MIN, WA.activ_ncloud(
             temp, w, nwfa_k, clip_width=sm.number_rel_width,
             interpolate_temperature=sm.table_interpolation))
@@ -1380,13 +1380,28 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         left = SM.onset(xrc > R1, xrc / rc, sm.evaporation_end_width)
         prw_vcd = SM.pick(left, prw_vcd, -rc * orho * odt)
         pnc_wcd = SM.pick(left, pnc_wcd, -nc * orho * odt)
-    else:
+    else:                    # WRF's own, statement by statement
         pos = xrc > R1
         prw_vcd = jnp.where(pos, clap * odt, -rc * orho * odt)
         nucl = pos & (clap > EPS)
-        pnc_wcd = jnp.where(pos, jnp.where(nucl, 0.5 * (W.NT_C - nc + jnp.abs(W.NT_C - nc)) * odts
+        xnc = jnp.maximum(_NC_MIN, WA.activ_ncloud(temp, w, nwfa_k)) if aero else W.NT_C
+        pnc_wcd = jnp.where(pos, jnp.where(nucl, 0.5 * (xnc - nc + jnp.abs(xnc - nc)) * odts
                                            * orho, 0.0),
                             -nc * orho * odt)
+        if aero:
+            # drops smaller than Dc_star evaporate within the step
+            wev = pos & (clap < -EPS) & (ssatw < _WEV_SSATW_MAX)
+            rvs = rho * qvs
+            t1_evap = _evap_prefactor(rvs, otemp, lvap, diffu, tcond, ssatw)
+            dc2 = (-2.0 * dt * t1_evap / (2.0 * W.PI) * 4.0 * diffu * ssatw * rvs / W.RHO_W)
+            dc_star = jnp.sqrt(jnp.where(wev, dc2, 1.0))
+            idx_d = jnp.maximum(1, jnp.minimum(_int(_UM_PER_M * dc_star), W.NBC))
+            idx_c, idx_n = cloud_index(rc, nc)
+            n_gone = tab["tnc_wev"][idx_d - 1, idx_c - 1, idx_n - 1]
+            prw_vcd = jnp.where(wev, jnp.maximum(-rc * _WEV_FRAC_MAX * orho * odt, prw_vcd),
+                                prw_vcd)
+            pnc_wcd = jnp.where(wev, jnp.maximum(-nc * _WEV_FRAC_MAX * orho * odt,
+                                                 -n_gone * orho * odt), pnc_wcd)
     prw_vcd = jnp.where(cnd, prw_vcd, 0.0)
     pnc_wcd = jnp.where(cnd, pnc_wcd, 0.0)
     qvten = qvten - prw_vcd
