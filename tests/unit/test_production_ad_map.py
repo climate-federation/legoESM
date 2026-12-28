@@ -152,8 +152,9 @@ def test_window_verdict_refuses_the_training_gradient():
         pam.main(["--stage", "timing", "--check-windows", "--no-follow-trace-condensate"])
 
 
-def _run_check_windows(monkeypatch, *argv, derivative=1.0):
-    """``main`` on a three-line model; ``derivative`` scales the gradient of q_v."""
+def _run_check_windows(monkeypatch, *argv, derivative=1.0, started=None):
+    """``main`` on a three-line model; ``derivative`` scales the gradient of q_v and
+    ``started`` collects the step each segment starts from."""
     import collections
     from types import SimpleNamespace
 
@@ -173,7 +174,9 @@ def _run_check_windows(monkeypatch, *argv, derivative=1.0):
                     calendar=lambda step: (1.0, 0.0), phys_update_steps=1,
                     rad_update_steps=1)
 
-    def segment(exp, s, p, n, forcing=None, clock=None, **kw):
+    def segment(exp, s, p, n, forcing=None, clock=None, step0=0, **kw):
+        if started is not None:
+            started.append(step0)
         temp, q = s.T.data, s.tracers["q_v"].data
         q1 = q * jnp.exp(-0.01 * n * (temp - 280.0))
         q1 = derivative * q1 + jax.lax.stop_gradient((1.0 - derivative) * q1)
@@ -215,6 +218,12 @@ def test_check_windows_judges_every_field_of_every_window(monkeypatch, capsys, b
     assert rows() == want
     assert _run_check_windows(monkeypatch, *batch, derivative=1.01) == 1
     assert rows() == {k: "WRONG" if k[1] == "q_v" else v for k, v in want.items()}
+
+
+def test_a_window_from_a_later_step_keeps_its_clock(monkeypatch):
+    started = []
+    assert _run_check_windows(monkeypatch, "--at-step", "3", started=started) == 0
+    assert started[0] == 0 and set(started[1:]) == {3}      # the spin-up, then the window
 
 
 def test_check_windows_that_checks_nothing_fails(monkeypatch, capsys):

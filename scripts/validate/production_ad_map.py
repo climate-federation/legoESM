@@ -1329,7 +1329,8 @@ def main(argv=None):
                        storage=a.storage))
             if nb == 1:
                 def end(x, _n=n):
-                    return mpas_segment(exp, _with_x(state0, x), ps0, _n, **kw)[0]
+                    return mpas_segment(exp, _with_x(state0, x), ps0, _n,
+                                        step0=a.at_step, **kw)[0]
 
                 def fwd(x):
                     return _proj_loss(end(x))

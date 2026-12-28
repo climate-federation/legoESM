@@ -118,16 +118,16 @@ def test_a_jump_on_one_side_is_listed_and_the_clean_side_decides(where):
     assert rows[1, "T"]["verdict"] == gc.WRONG and rows[0, "T"]["verdict"] == gc.RIGHT
 
 
-@pytest.mark.parametrize("add,entry_share", [
-    (lambda s: jnp.where(jnp.abs(s) > 1e-6, 0.3, 0.0), 1.0),       # jumps on both sides
-    (lambda s: 5.0 * jnp.abs(s), 0.5),                             # a kink exactly at x
+@pytest.mark.parametrize("add", [
+    lambda s: jnp.where(jnp.abs(s) > 1e-6, 0.3, 0.0),       # jumps on both sides
+    lambda s: 5.0 * jnp.abs(s),                             # a kink exactly at x
 ], ids=["jumps", "kink"])
-def test_an_entry_without_a_derivative_is_never_waved_through(add, entry_share):
+def test_an_entry_without_a_derivative_is_never_waved_through(add):
     rows, code = judge(with_switch(add))
     r = rows[1, "T"]
     assert r["verdict"] == gc.NOT_DECIDABLE and code == 3
     assert r["entries"]["undecided"] == 1 and r["listed"][0]["at"] == list(CELL[1:])
-    assert r["norm_share"]["undecided"] > entry_share * 0.5
+    assert r["undecided"] > 1.0 and "undecided entries" in r["reason"]
     assert {k: v for k, v in verdicts(rows).items() if k != (1, "T")} == dict.fromkeys(
         set(rows) - {(1, "T")}, gc.RIGHT)
     # a wrong gradient elsewhere in the same field stays WRONG
@@ -146,11 +146,27 @@ def test_a_negligible_undecided_entry_passes_unless_its_gradient_is_large():
     assert rows[1, "T"]["verdict"] == gc.RIGHT and code == 0
     assert rows[1, "T"]["entries"]["undecided"] == 1
     assert rows[1, "T"]["listed"][0]["at"] == list(CELL[1:])
-    # same values at x and in every finite difference, but a gradient that blew up there
+    assert 5e-4 < rows[1, "T"]["undecided"] < 1e-3
+    # same values in every run, but a gradient that blew up in this entry
     rows, code = judge(f, lambda x: f(x, extra=1.0))
     assert rows[1, "T"]["verdict"] == gc.NOT_DECIDABLE and code == 3
-    assert rows[1, "T"]["norm_share"]["undecided"] < gc.LIMIT
-    assert rows[1, "T"]["undecided_share_gradient"] > gc.LIMIT
+    assert rows[1, "T"]["undecided"] > gc.LIMIT
+
+
+def test_an_undecided_entry_counts_with_the_range_of_its_quotients():
+    """A tiny kink on an ordinary slope: undecided, but known to 1e-5.  Its full size
+    would be 5 % of the response; only what is unknown about it counts."""
+    f = with_switch(lambda s: 0.1 * s + 1e-5 * jnp.abs(s))
+    rows, code = judge(f)
+    assert rows[1, "T"]["verdict"] == gc.RIGHT and code == 0
+    assert rows[1, "T"]["entries"]["undecided"] == 1
+    assert rows[1, "T"]["norm_share"]["undecided"] > gc.LIMIT > 100 * rows[1, "T"]["undecided"]
+
+    def bad(x):             # a wrong gradient in just this entry is not RIGHT
+        out = f(x)
+        return {**out, "T": out["T"].at[CELL].set(scaled_derivative(out["T"][CELL], -1.0))}
+    rows, code = judge(f, bad)
+    assert rows[1, "T"]["verdict"] == gc.NOT_DECIDABLE and code == 3
 
 
 def test_a_gradient_that_scatters_with_the_last_digit_is_not_called_wrong():
@@ -170,6 +186,15 @@ def test_differences_below_the_rounding_error_decide_nothing():
     # a response just above the rounding error: seen, but not to 1 %
     rows, code = judge(lambda x: {"T": x["T"] + 1e10})
     assert set(verdicts(rows).values()) == {gc.NOT_DECIDABLE} and code == 3
+
+
+def test_a_response_lost_in_a_cancellation_is_not_called_wrong():
+    """(280 + q) - 280 is 0 in every run for q = 1e-15; its derivative is 1."""
+    tiny = {"T": jnp.full((1, 3), 1e-15)}
+    rows, code = judge(lambda x: {"T": (280.0 + x["T"]) - 280.0}, x=tiny,
+                       v={"T": jnp.full((1, 3), 1e-18)})
+    assert verdicts(rows) == {(0, "T"): gc.NOT_DECIDABLE} and code == 3
+    assert "no run moves" in rows[0, "T"]["reason"]
 
 
 def test_exit_codes_and_a_field_that_does_not_move():
@@ -203,12 +228,16 @@ def test_convergence_ratio_and_the_bound_it_implies(ratio, converges):
     s = np.array(gc._POINTS)
     step = np.where(s == 0.0, 1.0, np.abs(s))
     df = (s * (1.0 + step ** order))[:, None]
-    cls, kink, ref, change, _, _ = gc.references(df, np.zeros(1), 1.0, 1.0)
+    cls, kink, ref, change, *_ = gc.references(df, np.zeros(1), 1.0, 1.0)
     assert (cls[0] == 0) == converges and not kink[0]
     if converges:
-        # the one-sided extrapolation misses the limit 1 by at most the last change
-        d2, d3 = 1.0 + 0.5 ** order, 1.0 + 0.25 ** order
-        assert abs(2.0 * d3 - d2 - 1.0) <= abs(d3 - d2)
+        assert 0.0 < abs(ref[0] - 1.0) <= change[0]             # the central difference
+    # the same on the right side only: the extrapolated quotient of that side
+    cls, _, ref, change, *_ = gc.references(
+        np.where(s < 0.0, 1.0, df[:, 0])[:, None], np.zeros(1), 1.0, 1.0)
+    assert (cls[0] == 1) == converges
+    if converges:
+        assert abs(ref[0] - 1.0) <= change[0]
 
 
 def _runs(f, steps=(1.0, 0.1)):
@@ -221,19 +250,18 @@ def test_two_steps_that_contradict_each_other_leave_the_entry_undecided():
     at h = 1 with the limit 0.625; h = 0.1 sees the true slope, 0."""
     def f(s):
         return max(0.0, s - 1 / 16) - 1.2 * max(0.0, s - 0.75) - 5.0 * (s < -1e-3)
-    for steps, cls, ref in (((1.0,), 1, 0.625), ((0.1,), 1, 0.0), ((1.0, 0.1), 2, 0.0)):
+    # the range of all quotients is 0 to 200
+    for steps, cls, ref in (((1.0,), 1, 0.625), ((0.1,), 1, 0.0), ((1.0, 0.1), 2, 100.0)):
         got = gc.best_references(_runs(f, steps), np.zeros(1), 1.0)
         assert (got[0][0], round(float(got[1][0]), 6)) == (cls, ref), steps
 
 
-def test_an_undecided_entry_is_as_large_as_its_largest_quotient():
-    """Two kinks cancel the last quotient on both sides; the entry still counts."""
+def test_the_range_holds_every_quotient_not_only_the_last():
+    """Two kinks cancel the last quotient on both sides: -300, -200 and 0."""
     def f(s):
         return 100.0 * s - 500.0 * max(0.0, abs(s) - 0.2) * np.sign(s)
-    quotients = [f(s) / s for s in (1.0, 0.5, 0.25)]
-    assert abs(quotients[2]) < abs(quotients[1]) < abs(quotients[0]) == 300.0
-    cls, *_, size = gc.best_references(_runs(f, (1.0,)), np.zeros(1), 1.0)
-    assert cls[0] == 2 and size[0] == 300.0
+    cls, middle, half_width, _ = gc.best_references(_runs(f, (1.0,)), np.zeros(1), 1.0)
+    assert (cls[0], middle[0], half_width[0]) == (2, -150.0, 150.0)
 
 
 def test_kessler_column_physics():
