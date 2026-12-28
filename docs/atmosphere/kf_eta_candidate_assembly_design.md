@@ -40,7 +40,7 @@ be a solution of neither.
 | `t` | trigger fires (A1) | `s(m / w_T)`, `w_T` = 0.1 K |
 | `r` | the search is left here (A2, A3) | from `s((ZLCL - Ztop) / w_z)`, and the 50 hPa likewise |
 | `P(j,l)` | equilibrium level `j`, cloud top `l` | exists (`_top_weights`); its sum is A4 |
-| `d(l)` | a cloud with top `l` is deep (B1) | `s((Z_l - ZLCL - CHMIN)/w_H) s((ABE_l - 1)/w_A)`, `w_H` = 50 m |
+| `d(l)` | a cloud with top `l` is deep (B1) | `s((Z_l - ZLCL - CHMIN)/w_H) s((ABE_l - 1)/w_A)`, `w_H` = 50 m, `w_A` = 1 J/kg |
 | `D`, `S` | deep, shallow | `t sum P d`, `t sum P (1 - d)`; so `D + S <= 1` |
 | `h(n)` | looked at, after `n` earlier looks (C-KCHECK) | `s((p_1 - 15 hPa n - p_k)/w_p)`, 1 for `k = 1`; times the 300 hPa bound |
 
@@ -81,8 +81,8 @@ and the rain feedback. These weights are divided by their sum (`stable_div`, 0 w
 `_post` forms anything from them: the member is the solution given that this cloud exists, and
 its probability is in `W` alone. Today's `_post` leaves the probability of a cloud in the mass
 fluxes and in the air taken from the source layer; kept there it would count twice. A deep member has
-`ABE >= 1 - w_A/2` and a depth of at least `CHMIN - w_H/2` for every top it contains, so its closure is
-as well posed as today's.
+`ABE >= 1 - w_A/2` and a depth of at least `CHMIN - w_H/2` for every top it contains. The width check
+must therefore refuse `w_A >= 2` J/kg: the closure divides by that energy.
 
 ## Continuity
 
@@ -96,8 +96,10 @@ as well posed as today's.
 * **All M+1 heaviest tie:** the sum goes to 0, the maximum bounds the quotient, and `w` goes to
   0. The result stays continuous, at the price of too little convection where the M+1
   weights agree to about 10 %. This is where the fixed cost is paid.
-* Result: continuous everywhere; C1 where at most M members have weight. With more members the slope
-  has kinks and can be steep near such a tie.
+* Result: the choice of the source layer is continuous everywhere, and C1 where at most M members
+  have weight. With more members the slope has kinks and can be steep near such a tie. The
+  hard decisions inside a member (its integers, and a closure that refuses to fire, A0 and A6)
+  are other rows of the audit; here they are only multiplied by its weight.
 
 Checked with a plain prototype of these formulas: 0/1 weights give WRF's choice in all of 20,000
 random tables of eight layers. Along 120 random paths through the bands with up to ten members, for
