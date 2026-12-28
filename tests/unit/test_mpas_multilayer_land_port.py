@@ -607,7 +607,7 @@ def test_land_reads_the_air_the_radiation_left(monkeypatch, tmp_path):
 
     monkeypatch.setattr(_mll, "step_multilayer_land_with_diagnostics", _capture)
     d = _build_driver(str(tmp_path), TWO_STEPS_DAYS, surface_coupler_air=True,
-                      surface_bulk_scheme="large_yeager_cesm",
+                      surface_bulk_scheme="large_yeager_cesm", sea_ice_tile_law="cice",
                       cld_macmic_num_steps=2, **_LS_KW)
     assert d.run() == "COMPLETED"
     held = np.asarray(d._mpas_phys_state.surface_air)

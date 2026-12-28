@@ -1437,14 +1437,18 @@ def _held_surface_air(held, sigma_coord, height_form, current):
     """The lowest layer's ``(u, v, T, q_v, rho, z, p, p_s)`` as CESM's coupler has it:
     from ``PhysicsState.surface_air`` of the step before, from ``current`` (u, v, T,
     q_v, p_s) where no step has been; ``rho = p / (R_d T)`` without the vapour
-    (camsrfexch.F90 ``cam_out%rho``), ``z`` above the surface [m]."""
+    (camsrfexch.F90 ``cam_out%rho``), ``z`` above the surface [m].  ``T`` is handed so
+    that the laws' potential temperature, ``T + g z / c_p``, is CESM's ``T (p_s/p)^kappa``
+    (``cam_out%thbot``); it moves by less than 0.01 K."""
     seen = held[:, 2] > 0.0
     u, v, T, q_v, p_s = (jnp.where(seen, held[:, i].astype(c.dtype), c)
                          for i, c in enumerate(current))
     z_full, _ = _compute_heights_from_sigma(
         T[:, None], sigma_coord.pressure_at_half(p_s)[:, -2:], q_v=q_v[:, None], form=height_form)
-    p = sigma_coord.pressure_at_full(p_s)[:, -1]
-    return u, v, T, q_v, p / (constants.R_d * T), z_full[:, 0], p, p_s
+    z, p = z_full[:, 0], sigma_coord.pressure_at_full(p_s)[:, -1]
+    rho = p / (constants.R_d * T)
+    T = T * (p_s / p) ** constants.kappa - constants.g / constants.c_pd * z
+    return u, v, T, q_v, rho, z, p, p_s
 
 
 def _make_mpas_turbulence(

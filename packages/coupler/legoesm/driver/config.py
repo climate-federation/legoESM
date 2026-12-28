@@ -6496,10 +6496,12 @@ class ExperimentConfig(NamedTuple):
         if self.surface_coupler_air and (
                 self.surface_bulk_scheme != "large_yeager_cesm"
                 or (self.sea_ice_flux_split and self.sea_ice_tile_law != "cice")
+                or self.surface_z_ref_model_level is False
                 or not self.use_multilayer_land or self.cld_macmic_num_steps < 2
                 or self.dycore.discretization != "mpas"):
             errors.append(
-                "surface_coupler_air=True needs surface_bulk_scheme='large_yeager_cesm', "
+                "surface_coupler_air=True needs surface_bulk_scheme='large_yeager_cesm' at the "
+                "model level's height, "
                 "sea_ice_tile_law='cice' for the ice of sea_ice_flux_split, "
                 "use_multilayer_land=True, cld_macmic_num_steps >= 2 and the MPAS lane; got "
                 f"{self.surface_bulk_scheme!r}, {self.sea_ice_tile_law!r}, {self.use_multilayer_land!r}, "
