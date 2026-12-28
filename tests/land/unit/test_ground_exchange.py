@@ -21,6 +21,7 @@ from legoesm.land.multilayer_land import (
     step_multilayer_land_with_diagnostics)
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
+from legoesm.land.soil_thermal import compute_heat_capacity
 from legoesm.land.surface_scheme import SimpleSEBConfig
 from tests.land.unit.test_canopy_snow import _cfg, _forcing, _N, _params
 
@@ -69,6 +70,8 @@ def test_dry_layer_of_the_top_two_centimetres(name):
     ref = _by_hand(name)
     hard = float(dry_layer_evap_resistance(*args, 0.0)[0])
     np.testing.assert_allclose(hard, ref, rtol=1e-12)
+    single = dry_layer_evap_resistance(*(x.astype(jnp.float32) for x in args[:3]), *args[3:])
+    np.testing.assert_allclose(float(single[0]), float(dry_layer_evap_resistance(*args)[0]), rtol=2e-3)
     gap = float(dry_layer_evap_resistance(*args)[0]) / ref - 1.0
     np.testing.assert_allclose(gap, _GAPS.get(name, 0.0), rtol=1e-6, atol=1e-12)
 
@@ -99,6 +102,12 @@ def test_exchange_weight_is_clm5s():
     assert float(got[2] / old[2]) > 2.0          # dense canopy: far weaker than before
 
 
+def heat_gain(s, s2, cfg):
+    """Heat a snow-free soil column gained in a step [J/m2]."""
+    C = compute_heat_capacity(s2.theta_soil, cfg.hydraulics, cfg.thermal)
+    return np.asarray(jnp.sum(C * make_soil_grid(cfg.soil_grid).dz * (s2.T_soil - s.T_soil), -1))
+
+
 def _land(exchange, **kw):
     cfg = _cfg(node=True)._replace(ground_exchange=exchange, **kw)
     return cfg, jax.jit(lambda s, f: step_multilayer_land_with_diagnostics(
@@ -107,8 +116,8 @@ def _land(exchange, **kw):
 
 def test_land_step_closes_and_evaporates_less_from_the_ground():
     """Snow-free moist soil under two spruces and on bare ground, eight warm steps:
-    water closes, the surface energy balance closes, and the ground under the trees
-    loses less water than with the old exchange."""
+    water closes, the energy of the surface and of the soil column closes, and the
+    ground under the trees loses less water than with the old exchange."""
     f = _forcing((295.0, 290.0, 295.0))._replace(
         precip_total=jnp.zeros(_N), precip_snow=jnp.zeros(_N), sw_down=jnp.full(_N, 600.0),
         lw_down=jnp.full(_N, 350.0), q_lowest=jnp.full(_N, 0.006))
@@ -128,6 +137,8 @@ def test_land_step_closes_and_evaporates_less_from_the_ground():
             np.testing.assert_allclose(np.asarray(res), 0.0, atol=1e-9)
             rn = so.sw_net + so.lw_net
             np.testing.assert_allclose(np.asarray(so.shflx + so.lhflx + so.G_soil), np.asarray(rn), atol=1e-6)
+            np.testing.assert_allclose(heat_gain(s, s2, cfg), np.asarray(
+                rn - r.shflx - r.lhflx + cfg.thermal.Q_geothermal) * 1800.0, atol=1e-3)
             total, s = total + np.asarray(so.LE_soil), s2
         lost[ex] = total / 8
     assert (lost["clm5"][:2] < 0.5 * lost["sellers"][:2]).all(), lost

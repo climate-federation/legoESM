@@ -249,7 +249,8 @@ def _stomatal_humidity(stomatal_model, e_c, RH_c, Tf, rh_cap_width):
     """Relative humidity handed to the stomata: the canopy air's, or, for CLM's forms,
     the canopy air's vapour pressure over saturation at the leaf's temperature
     (Ball-Berry) or the deficit against it [Pa] (Medlyn; CLM5's floor of 50 Pa, smooth
-    over ``rh_cap_width`` of that saturation)."""
+    over ``rh_cap_width`` of that saturation: at most 16 Pa too high at 20 degC, at the
+    floor itself, 0.1 Pa from a deficit of 170 Pa on)."""
     if stomatal_model not in LEAF_SURFACE_STOMATA:
         return RH_c
     es = saturation_vapor_pressure_aerk(Tf)

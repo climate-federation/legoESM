@@ -26,6 +26,7 @@ from legoesm.land.surface_scheme.patch_mosaic import (
     compute_plant_type_fluxes, flat_plant_types)
 from tests.land.boundary_data.test_land_inputs import _gsd
 from tests.land.unit.test_canopy_snow import _forcing, _N
+from tests.land.unit.test_ground_exchange import heat_gain
 
 pytestmark = pytest.mark.skipif(
     not jax.config.read("jax_enable_x64"), reason="float64 budgets; JAX_ENABLE_X64=1")
@@ -151,6 +152,9 @@ def test_water_and_energy_close(weather, max_iters):
         held = np.asarray(so.n_held)
         np.testing.assert_allclose(np.asarray(so.shflx + so.lhflx + so.G_soil)[held == 0],
                                    np.asarray(so.sw_net + so.lw_net)[held == 0], atol=1e-6)
+        if weather == "wet leaves":                      # no snow: all of it is in the soil
+            np.testing.assert_allclose(heat_gain(s, s2, cfg)[held == 0], np.asarray(
+                so.sw_net + so.lw_net - r.shflx - r.lhflx + cfg.thermal.Q_geothermal)[held == 0] * 1800.0, atol=1e-3)
         assert (np.asarray(s2.W_canopy) >= 0.0).all() and s2.canopy_x.shape == (_N, 18)
         wet, solved, s = wet + np.asarray(so.LE_wet_canopy), solved and bool(np.asarray(so.converged).all()), s2
     assert solved is (max_iters == 60)

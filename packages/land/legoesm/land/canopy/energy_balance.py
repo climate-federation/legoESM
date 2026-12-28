@@ -252,8 +252,13 @@ def _medlyn_leaf_surface(An, D_kPa, Ca, gb, g1, g0):
     CTSM release-clm5.0 ``PhotosynthesisMod`` ``ci_func_PHS``: ``gs = g0 + s (1 + g1/sqrt(Ds))``,
     ``s = 1.6 An/Cs``, ``Cs`` as in :func:`_ball_berry_leaf_surface` and
     ``Ds = D gb/(gb + gs)`` the deficit at the leaf surface.  The same quadratic in
-    ``gs``; its larger root, in a form that does not cancel and has a finite
-    derivative where the uptake ends.
+    ``gs``; its larger root, in a form that does not cancel.  Like every stomatal
+    model here (and CLM5) it has a kink where the uptake ends, finite on both sides.
+
+    KNOWN DIFFERENCES: ``Cs`` is floored at 1 ppm (CLM5: 1e-4 ppm; both catch trial
+    states only); at night and in drought ``gs`` never falls below ``_GS_MIN_MOL``
+    (CLM5 scales ``g0`` = 1e-4 with the soil moisture stress down to 1e-6); the 50 Pa
+    floor of ``D`` is smooth (``solver._stomatal_humidity``).
 
     ``D_kPa``: saturation at LEAF temperature minus the canopy air's vapour pressure
     [kPa], positive; ``g1`` [kPa^0.5]; the rest and the returned ``(gs, Ci)`` as there.

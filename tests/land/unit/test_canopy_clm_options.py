@@ -220,7 +220,8 @@ def test_medlyn_closure_derivatives(A, D, gb):
 # leaf temperature [K] and vapour pressure of the canopy air [Pa]; default smooth floor over CLM5's hard one,
 # relative (measured 2026-12-28)
 _DEFICIT = {"dry": (303.0, 1500.0, 0.0), "humid": (293.0, 2250.0, 0.17535465136238937),
-            "at the floor": (293.0, 2290.0, 0.11990112195375868),
+            "at the switch": (293.0, 2261.8590612386156, 0.32049171802990184),
+            "below the floor": (293.0, 2290.0, 0.11990112195375868),
             "over-saturated": (283.0, 1300.0, 3.244176253192066e-06)}
 
 
