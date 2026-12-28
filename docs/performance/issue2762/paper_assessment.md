@@ -5,7 +5,8 @@ arXiv:2609.37693v1 (29 Sep 2026), read in full (PR 2992 had read the abstract an
 
 **Answer: do not write it ourselves.** The new part needs GPUs we do not have, our matrices are small for it, it does not
 make results more accurate, and NVIDIA's library already holds the method behind a switch. The peak rates of our GPUs
-point to a factor of two if all conversions were free; the same factor is available without it (end of section 2).
+point to a factor of two if all conversions were free; a similar factor is in reach without it (end of section 2, so far
+measured on a CPU).
 
 ## 1. What the paper does
 
@@ -30,7 +31,7 @@ native result. Speed-up over native FP64, smallest to largest n (Fig. 7; the pro
 
 **Limits the authors state:** conversions cost n² against n³ for the products, so all three dimensions must be large (at
 n = 8,192 the products are 49–56 % of a call on B200); a result can be *less* accurate than native when a row mixes large
-and small entries; FP8 sums are not exact on Hopper GPUs.
+and small entries; on Hopper and Ada GPUs the FP8 sums are not exact, which would make the product wrong.
 
 ## 2. Where it would fit
 
@@ -74,6 +75,8 @@ the faster of the two layouts.
 
 - **Helps:** an emulated row at least 1.1 times faster than native at one of the model's sizes, with errors at rounding
   level (below 1e-14). Then measure a whole step (10 % is the bar in `acceptance_contract.md`).
+- **Fast but wrong:** an emulated row that beats native but misses the error limit proves nothing about speed; NVIDIA's
+  known defect (section 2) is the likely cause. Leave the row out and call the run inconclusive for the switch.
 - **Does not help:** at all of the model's sizes every emulated row and the 15 INT8 products alone take at least 1.1
   times as long as native. Then the switch is out, and so is a version of our own on cuBLAS's 8-bit products, to which
   the conversions would come on top.
