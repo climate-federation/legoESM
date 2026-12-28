@@ -90,6 +90,13 @@ def with_deposition(surface, history):
     """``surface`` with the soot and dust of 12 monthly ``history`` files, January first; the
     sea stays missing."""
     dims = (surface["monthly_lai"].dims[0], "lat", "lon")
+    for m, path in enumerate(history):
+        with nc.Dataset(path) as ds:
+            if int(ds["mcdate"][0]) // 100 % 100 != (m + 1) % 12 + 1:       # written as the month ends
+                raise ValueError(f"{path}: ends on {int(ds['mcdate'][0])}, expected month {m + 1} of the year")
+            for k in ("lat", "lon"):
+                if ds[k].shape != surface[k].shape or np.abs(ds[k][:] - surface[k].values).max() > 1e-3:
+                    raise ValueError(f"{path}: {k} is not that of --base")
     for name, var in DEPOSITION.items():
         months = []
         for path in history:

@@ -128,6 +128,9 @@ _BIFALL_WIND_EXP = 8.8
 # the one at which it splits it (layers beneath), dzmax_u = 0.02, 0.05, 0.11, 0.23 m.
 CLM5_LAYERS = dict(conductivity="jordan", liquid_holding="pore_volume",
                    top_layer_max_m=(0.015, 0.0325, 0.0675, 0.1425))
+# The part of its mean thickness that CTSM's top layer loses from one merge with the next
+# layer to the following one: from dzmax_u = 0.02 to dzmin = 0.010 m, mean 0.015 m.
+_THINS_PER_MERGE = 2.0 / 3.0
 # Density given to a layer with no mass (never enters any flux; mixing is mass-weighted).
 _RHO_EMPTY_LAYER = 100.0
 
@@ -268,10 +271,35 @@ def _phase_from_w_H(w, H):
     return ice, liq, T
 
 
+def _merged(share, taken, thick):
+    """Mean effect of CTSM's layer merges on ``share`` (..., n_out, n_in), the part of each
+    old layer in each new one of thickness ``thick`` (..., n) [m].
+
+    CTSM (CombineSnowLayers, DivideSnowLayers) lets the top layer thin to dzmin, merges it with
+    the next, keeps dzmax_u of the mixture and passes the rest on into the layer beneath, and
+    so on down the pack.  This stirs in what a melting surface leaves behind; in layers of
+    fixed thickness soot and dust would pile up in the top one, in half a metre of melting
+    snow to 5-8 times as much as in CTSM.  Every step does the part of a merge that is due:
+    ``taken`` (...) [m], what the top layer took from below in this step, over what it takes
+    between two merges.  Known difference: the mean over the cycle, not its jumps; the soot of
+    the top 2 cm is within 25 % of CTSM's rules (tests/land/test_snow_column.py).
+    """
+    pool, whole = share[..., 0, :], []
+    for k in range(thick.shape[-1] - 1):
+        pool = pool + share[..., k + 1, :]
+        both = thick[..., k] + thick[..., k + 1]
+        keep = jnp.where(both > 0.0, thick[..., k] / jnp.where(both > 0.0, both, 1.0), 0.0)[..., None]
+        whole.append(keep * pool)
+        pool = (1.0 - keep) * pool
+    top = _THINS_PER_MERGE * thick[..., 0]
+    due = -jnp.expm1(-taken / jnp.where(top > 0.0, top, 1.0))[..., None, None]
+    return share + due * (jnp.stack([*whole, pool], axis=-2) - share)
+
+
 def _remap_equal_mass(state: SnowColumnState, top_max=()) -> SnowColumnState:
     """Conservative 1-D remap of the pack onto ``n`` layers of EQUAL SWE mass
     (cumulative-mass coordinate), or with ``top_max`` [m] of equal THICKNESS, the
-    upper ones no thicker than that (cumulative thickness).
+    upper ones no thicker than that (cumulative thickness) and stirred (:func:`_merged`).
     Preserves total ice, total liquid, total enthalpy ``sum(H)`` and total thickness
     ``sum(mass/density)`` exactly, and soot, dust and ``sum(mass*radius)`` where the pack
     has them.  All arrays ``(..., n)``.
@@ -309,6 +337,8 @@ def _remap_equal_mass(state: SnowColumnState, top_max=()) -> SnowColumnState:
     # True safe divide: contribute nothing from a zero-mass input layer.
     frac = jnp.where(has[..., None, :],
                      overlap / jnp.where(has, coord, 1.0)[..., None, :], 0.0)
+    if top_max:
+        frac = _merged(frac, jnp.sum(overlap[..., 0, 1:], axis=-1), out_hi - out_lo)
 
     def _g(x):
         return jnp.sum(frac * x[..., None, :], axis=-1)
@@ -327,7 +357,9 @@ def _remap_equal_mass(state: SnowColumnState, top_max=()) -> SnowColumnState:
     if radius is not None:
         radius = jnp.where(empty, RADIUS_MIN_UM,
                            _g(radius * mass) / jnp.where(empty, 1.0, new_mass))
-        soot, dust = _g(soot), _g(dust)
+        # what lay on a layer that is gone lies on what is left of the pack
+        soot, dust = (_g(x).at[..., 0].add(jnp.where(
+            jnp.any(has, axis=-1), jnp.sum(jnp.where(has, 0.0, x), axis=-1), 0.0)) for x in (soot, dust))
     return SnowColumnState(out_ice, out_liq, out_T, new_density, radius, soot, dust)
 
 
@@ -421,9 +453,9 @@ def snow_add_mass(state: SnowColumnState, snowfall, T_snow, rho_fresh=None,
         return new
     share = snowfall / jnp.maximum(top_w, _EPS)
     top = state.radius[..., 0]
-    top = top + share * (fresh_snow_radius(T_snow) - top)
     refrozen = ti - swe_ice[..., 0] - snowfall
-    return new._replace(radius=state.radius.at[..., 0].set(_coarsened(top, top_w, refrozen)))
+    return new._replace(radius=state.radius.at[..., 0].set(
+        _coarsened(top, top_w, refrozen) + share * (fresh_snow_radius(T_snow) - top)))
 
 
 def _coarsened(radius, water, refrozen):

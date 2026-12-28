@@ -2682,12 +2682,18 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             year=(None if getattr(config, "start_year", None) is None
                   else float(config.start_year)),
             pft_root_params=_pft_root, glacier_alb=_glacier_alb)
-        if cfg.snow_column.albedo == "snicar" and _gsd.soot_dust_monthly is None:
-            raise ValueError(
-                f"land_snow_albedo_scheme='snicar': {_sd_path} has no soot_deposition and "
-                "dust_deposition; without them the snow of 33-60 N reflects up to 0.1 too much "
-                "visible light. Add them with scripts/data/build_cam6_plants_surfdata.py "
-                "--deposition.")
+        if cfg.snow_column.albedo == "snicar":
+            if _gsd.soot_dust_monthly is None:
+                raise ValueError(
+                    f"land_snow_albedo_scheme='snicar': {_sd_path} has no soot_deposition and "
+                    "dust_deposition; without them the snow of 33-60 N reflects up to 0.1 too much "
+                    "visible light. Add them with scripts/data/build_cam6_plants_surfdata.py "
+                    "--deposition.")
+            _gaps = (~np.isfinite(np.asarray(_gsd.soot_dust_monthly)).all((0, 2))
+                     & (np.asarray(_gsd.f_land) > 0.0).any(0))
+            if _gaps.any():
+                raise ValueError(f"land_snow_albedo_scheme='snicar': {_sd_path} has no soot or dust "
+                                 f"deposition in {int(_gaps.sum())} columns with land")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater
