@@ -230,6 +230,9 @@ def test_non_finite_gradient_is_wrong_in_its_window_only():
 def test_single_precision_is_refused():
     with pytest.raises(SystemExit, match="float64"):
         judge(lambda x: {"T": x["T"].astype(jnp.float32)})
+    with pytest.raises(SystemExit, match="float64"):    # an input named like an output
+        judge(lambda x: {"T": x["T"].astype(jnp.float64)},
+              x={**X, "T": X["T"].astype(jnp.float32)})
 
 
 @pytest.mark.parametrize("ratio,converges", [(0.5, True), (0.66, True), (0.7, False), (2.0, False)])

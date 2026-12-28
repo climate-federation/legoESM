@@ -184,7 +184,7 @@ def judge_gradient(fields, grad, x, v, steps, seed=0):
         return sum(total(np.asarray(g[i]) * np.asarray(v[i])) for i in v)
 
     base = run(x)
-    single = [k for k, a in {**x, **base}.items() if a.dtype != np.float64]
+    single = [k for d in (x, base) for k, a in d.items() if a.dtype != np.float64]
     if single:
         raise SystemExit(f"judge_gradient needs float64; not so: {single}")
     n_win = len(next(iter(base.values())))
