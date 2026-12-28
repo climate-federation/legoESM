@@ -123,7 +123,7 @@
     "mass_rel_max": 1.6096006808988932e-16,
     "energy_rel_max": 1.240649656685666e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=e745effd74"
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=61043bc9b7"
    },
    "note": "energy H = te + p_top Phi_top, what a column under a constant top pressure conserves; closed column by column (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -188,7 +188,7 @@
     "mass_rel_max": 1.6096006808988932e-16,
     "energy_rel_max": 1.6532582659218558e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=cd964ed44b"
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d46f028363"
    },
    "note": "energy H = te + p_top Phi_top (cv T + g z + w^2/2 + K), closed column by column (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },

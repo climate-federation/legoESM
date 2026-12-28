@@ -206,7 +206,7 @@
   },
   "pe_cubed_sphere.fp32": {
    "deck": {
-    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=c82614d09a",
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=fc555702b5",
     "mass0": 5.08946103949388e+19,
     "energy0": [
      1.2982010812767453e+24
@@ -385,7 +385,7 @@
   },
   "nh_cubed_sphere.fp32": {
    "deck": {
-    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=36908a3fde",
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=3b3086dd69",
     "mass0": 5.0894610799678456e+19,
     "energy0": [
      1.2989402174056907e+24
