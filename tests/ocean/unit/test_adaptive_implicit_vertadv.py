@@ -506,7 +506,7 @@ def test_step_leaves_depth_mean_to_the_barotropic_solver(small_model_pieces, sch
     grid, z_coord, state, Config, Model = small_model_pieces
     u0 = np.asarray(state.u.data)
     jj, ii, kk = np.meshgrid(*(np.arange(n) for n in u0.shape), indexing="ij")
-    u0 = 0.1 * np.sin(2 * np.pi * ii / u0.shape[1]) * np.cos(np.pi * kk / u0.shape[2])
+    u0 = 0.1 * np.sin(2 * np.pi * ii / (u0.shape[1] - 1)) * np.cos(np.pi * kk / u0.shape[2])
     state = state._replace(u=state.u.replace(data=jnp.asarray(u0, state.u.data.dtype)))
     cfg = Config(adaptive_implicit_vertadv=True, vertical_momentum_scheme=scheme)
     on, off = (Model(grid, z_coord, cfg, _nemo_ws_test_hooks=_NEMOWSRK3TestHooks(
