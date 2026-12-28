@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm import thermo
+from legoesm import constants, thermo
 from legoesm.atmosphere.physics.clouds.cloud_fraction import (
     cam6_deep_convective_fraction, cam6_ice_stratus_fraction, cam_chem_tropopause_level,
     compute_cloud_properties)
@@ -30,9 +30,9 @@ def cam():
         return {k: jnp.asarray(z[k]) for k in z.files}
 
 
-def _cover(c, *, troplev, q_v=None):
+def _cover(c, *, troplev, q_v=None, q_i=None):
     return cam6_ice_stratus_fraction(
-        c["q_v"] if q_v is None else q_v, c["T"], c["p_full"], c["q_i"],
+        c["q_v"] if q_v is None else q_v, c["T"], c["p_full"], c["q_i"] if q_i is None else q_i,
         jnp.radians(c["lat"]), CAM, c["p_half"][:, :-1], trop_cloud_top_press=0.0,
         trop_cloud_taper_lnp_width=0.1, return_qsatfac=True, troplev=troplev)
 
@@ -42,12 +42,19 @@ def _levels(c, T):
 
 
 def test_cover_and_factor_equal_the_original_on_its_own_columns(cam):
+    """KNOWN DIFFERENCE: the codebase's ratio of gas constants is 1.5e-5 above CAM's, so
+    the relative humidity is that much lower and the cover, whose slope is 10 at
+    saturation, up to 1.5e-4.  With the water scaled by it the original's values follow
+    to its single precision."""
     level = _levels(cam, cam["T_before"])
-    cover, ramp = _cover(cam, troplev=level)
-    np.testing.assert_allclose(cover, cam["aist"], rtol=0, atol=2e-5)
     q_s = thermo.saturation_specific_humidity_goff_gratch(cam["T"], cam["p_full"])
-    np.testing.assert_allclose(jnp.maximum(jnp.minimum(cam["q_v"] / q_s, 1.0), ramp),
-                               cam["qsatfac"], rtol=0, atol=2e-5)
+    ratio = constants.epsilon / (18.016 / 28.966)     # shr_const_mod.F90 molecular weights
+    for scale, tol in ((1.0, 2e-4), (ratio, 5e-6)):
+        q_v, q_i = scale * cam["q_v"], scale * cam["q_i"]
+        cover, ramp = _cover(cam, troplev=level, q_v=q_v, q_i=q_i)
+        np.testing.assert_allclose(cover, cam["aist"], rtol=0, atol=tol)
+        np.testing.assert_allclose(jnp.maximum(jnp.minimum(q_v / q_s, 1.0), ramp),
+                                   cam["qsatfac"], rtol=0, atol=tol)
     # the fixed curve of latitude is not CAM's tropopause: covers off by tenths
     fixed, _ = _cover(cam, troplev=None)
     assert float(jnp.abs(fixed - cam["aist"]).max()) > 0.1
