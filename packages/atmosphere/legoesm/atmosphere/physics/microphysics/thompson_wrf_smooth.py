@@ -185,7 +185,8 @@ _WIDTH_MAX = {
 # --- numerics of the interpolation ---------------------------------------------
 _LN10 = math.log(10.0)
 _LN_FLOOR = 1.0e-30                  # added to the table entries before ln [kg/m^3, 1/m^3]
-_LN_DIGITS = np.log(np.arange(1, 11, dtype=np.float64))
+_DIGITS = 9.0                         # nodes per decade: 1, 2, ..., 9
+_LN_DIGITS = np.log(np.arange(1, _DIGITS + 2))
 #: Mean of ln(v / v_truncated) over a decade, v log-uniform: sum h_m^2 / (2 ln 10).
 _DECADE_SHIFT = float(np.sum(np.diff(_LN_DIGITS) ** 2) / (2.0 * _LN10))
 _X_LO, _X_HI = 1, 48                 # whole-degree nodes of the freezing tables
@@ -294,15 +295,19 @@ class DropShape(NamedTuple):
     ocg2: object
 
 
+def _gamma_ratio(x, n):
+    """``Gamma(x + n) / Gamma(x)`` for a whole ``n``."""
+    return math.prod((x + i for i in range(1, n)), start=x)
+
+
 def drop_shape(nc, nu_ref, nu_max, width):
     """Shape with the continuous ``nu = min(nu_max, nu_ref/nc + 2)``: WRF rounds it to
     a whole number.  The ratios of gamma functions are polynomials of ``nu``, so the
     values at whole ``nu`` are WRF's (``ocg1 = ocg2 = 1`` here)."""
     nu = min_rel(nu_ref / nc + 2.0, nu_max, width)
-    low = (nu + 1.0) * (nu + 2.0)
-    high = (nu + 4.0) * (nu + 5.0)
-    return DropShape(nu, nu + 4.0, 1.0 / (low * (nu + 3.0)), low * (nu + 3.0),
-                     high * (nu + 6.0), low, high, 1.0, 1.0)
+    mass = _gamma_ratio(nu + 1.0, 3)
+    return DropShape(nu, nu + 4.0, 1.0 / mass, mass, _gamma_ratio(nu + 4.0, 3),
+                     _gamma_ratio(nu + 1.0, 2), _gamma_ratio(nu + 4.0, 2), 1.0, 1.0)
 
 
 # --- table look-ups ----------------------------------------------------------------
@@ -341,9 +346,10 @@ def _decade_axis(v, first, n):
     after taking off the mean truncation; held at both ends."""
     ln = jnp.log(v) - _DECADE_SHIFT
     decade = jnp.floor(ln / _LN10)
-    digit = jnp.clip(jnp.floor(jnp.exp(ln - decade * _LN10)), 1.0, 9.0)
-    lo = jnp.clip(digit - 1.0 + 9.0 * (decade - first), 0.0, n - 2.0).astype(jnp.int32)
-    nodes = jnp.asarray(_LN10 * (first + np.arange(n) // 9) + _LN_DIGITS[np.arange(n) % 9], v.dtype)
+    digit = jnp.clip(jnp.floor(jnp.exp(ln - decade * _LN10)), 1.0, _DIGITS)
+    lo = jnp.clip(digit - 1.0 + _DIGITS * (decade - first), 0.0, n - 2.0).astype(jnp.int32)
+    k, m = np.divmod(np.arange(n), int(_DIGITS))
+    nodes = jnp.asarray(_LN10 * (first + k) + _LN_DIGITS[m], v.dtype)
     return lo, jnp.clip((ln - nodes[lo]) / (nodes[lo + 1] - nodes[lo]), 0.0, 1.0)
 
 
@@ -382,6 +388,23 @@ def freeze_rain(rr, n0_exp, tempc, xni):
                                          _decade_axis(n0_exp, 6, W.NTB_R1),
                                          _freeze_axis(tempc, xni)), rr.dtype)
     return tuple(out[..., i] for i in range(4))
+
+
+@functools.lru_cache(maxsize=1)
+def _ice_to_snow_logs():
+    """ln of the share of vapour that stays cloud ice, of the mass and of the number of
+    crystals larger than D0s, on the last axis: ``tpi_ide``, ``tps_iaus``, ``tni_iaus``."""
+    tps, tni, tpi = W.qi_aut_qs()
+    return np.log(np.stack([tpi, tps, tni], axis=-1) + _LN_FLOOR)
+
+
+def ice_to_snow(ri, ni):
+    """Share of the vapour growth that stays cloud ice, cloud ice [kg/m^3] and crystals
+    [1/m^3] that turn into snow in a step."""
+    ri, ni = _arrays(ri, ni)
+    out = _corners(_ice_to_snow_logs(), (_decade_axis(ri, -10, W.NTB_I),
+                                         _decade_axis(ni, 0, W.NTB_I1)), ri.dtype)
+    return jnp.minimum(out[..., 0], 1.0), out[..., 1], out[..., 2]
 
 
 @functools.lru_cache(maxsize=1)

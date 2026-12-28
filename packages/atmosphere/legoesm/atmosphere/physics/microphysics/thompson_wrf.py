@@ -295,8 +295,9 @@ class ThompsonWRFStep(NamedTuple):
 def _tables(dtype_name: str, aero: bool = False):
     """Lookup tables as NumPy arrays of ``dtype_name`` (host cache; they enter a
     trace as constants).  The last axis of the freezing tables is the
-    temperature index at the one ice-nuclei index ``_IDX_IN``, or with aerosols
-    the entry ``idx_fz[temperature index, ice-nuclei index]``."""
+    temperature index at the one ice-nuclei index ``_IDX_IN``, or with ``aero`` (the
+    aerosol-aware scheme's whole-number look-ups) the entry ``idx_fz[temperature index,
+    ice-nuclei index]``."""
     tg = W.qr_acr_qg()
     ts = W.qr_acr_qs()
     *tf, idx_fz = W.freeze_h2o_all() if aero else (*W.freeze_h2o(_IDX_IN), None)
@@ -517,7 +518,8 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     dtype = T.dtype
     # dt may be traced (the coupled pipeline jits it): no Python float (X1a)
     dt = jnp.asarray(dt, dtype)
-    tab = {k: jnp.asarray(v) for k, v in _tables(jnp.dtype(dtype).name, aero).items()}
+    tab = {k: jnp.asarray(v) for k, v in _tables(
+        jnp.dtype(dtype).name, aero and not sm.table_interpolation).items()}
     c = W.init_constants()
     ncol, nz = T.shape
     kidx = jnp.arange(nz)
@@ -903,6 +905,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         # tables and xnc of the deposition nucleation below
         xn_dust = WA.ice_demott(jnp.where(cold, tempc, -1.0), qv_l, qvs, qvsi, rho, nifa_k,
                                 floor_width=sm.number_rel_width)
+    if aero and not sm.table_interpolation:
         seen = xn_dust > W.NT_IN[0]
         idx_in = jnp.where(seen, _decade_index(jnp.where(seen, xn_dust, 1.0), c["niIN2"],
                                                W.NTB_IN), 1)
@@ -970,7 +973,11 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     pri_ide_n = jnp.maximum(jnp.maximum(-ri * odts, pri_ide0), rate_max)
     pni_ide_n = jnp.maximum(-ni_k * odts, pri_ide_n * oxmi)
     pri_ide_p = jnp.minimum(pri_ide0, rate_max)
-    tpi = tab["tpi_ide"][idx_i - 1, idx_i1 - 1]
+    if sm.table_interpolation:
+        tpi, tps, tni = SM.ice_to_snow(ri, ni_k)
+    else:
+        tpi, tps, tni = (tab[n][idx_i - 1, idx_i1 - 1] for n in ("tpi_ide", "tps_iaus",
+                                                                 "tni_iaus"))
     prs_ide_p = (1.0 - tpi) * pri_ide_p
     pri_ide_p = tpi * pri_ide_p
     ide_on = cold & L_qi
@@ -981,12 +988,10 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     no_aut = xdi < _DI_AUT_MIN * W.D0S
     prs_iau = jnp.where(all_snow, ri * _FRAC_AUT_Q * odts,
                         jnp.where(no_aut, 0.0,
-                                  jnp.minimum(ri * _FRAC_AUT_Q * odts,
-                                              tab["tps_iaus"][idx_i - 1, idx_i1 - 1] * odts)))
+                                  jnp.minimum(ri * _FRAC_AUT_Q * odts, tps * odts)))
     pni_iau = jnp.where(all_snow, ni_k * _FRAC_AUT_N * odts,
                         jnp.where(no_aut, 0.0,
-                                  jnp.minimum(ni_k * _FRAC_AUT_N * odts,
-                                              tab["tni_iaus"][idx_i - 1, idx_i1 - 1] * odts)))
+                                  jnp.minimum(ni_k * _FRAC_AUT_N * odts, tni * odts)))
     prs_iau = jnp.where(ide_on, prs_iau, 0.0)
     pni_iau = jnp.where(ide_on, pni_iau, 0.0)
 
@@ -1289,7 +1294,10 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         onset = SM.activation_onset(clap > EPS, clap / qvs, sm.activation_onset_width)
         pnc_wcd = SM.weigh(onset, SM.shortfall(xnc, nc, sm.number_rel_width) * odts * orho)
         # drops smaller than Dc_star evaporate within the step
-        wev = (clap < -EPS) & (ssatw < _WEV_SSATW_MAX)
+        if sm.table_interpolation:       # the interpolated count starts at 0 by itself
+            wev = (clap < 0.0) & (ssatw < 0.0)
+        else:
+            wev = (clap < -EPS) & (ssatw < _WEV_SSATW_MAX)
         rvs = rho * qvs
         t1_evap = _evap_prefactor(rvs, otemp, lvap, diffu, tcond, ssatw)
         dc2 = (-2.0 * dt * t1_evap / (2.0 * W.PI) * 4.0 * diffu * ssatw * rvs / W.RHO_W)
@@ -1410,6 +1418,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
                                  sm.settling_updraught_width_ms))
     vtck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg5 * dsh.ocg2 * ilamc ** W.BV_C)
     vtnck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg4 * dsh.ocg1 * ilamc ** W.BV_C)
+    if sm.settling_updraught_width_ms > 0:
+        # at most the content of a level leaves it (WRF: no limit, the rest is made up)
+        vtck, vtnck = jnp.minimum(vtck, dz * odt), jnp.minimum(vtnck, dz * odt)
 
     any_i = jnp.any(L_qi, axis=-1, keepdims=True)
     i_on = ri > R1
