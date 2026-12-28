@@ -1,0 +1,99 @@
+"""Controls of the #2208 updraught probe (scripts/validate/ifs_updraught_top_2208.py).
+
+``oracle_fixtures/bechtold_ifs_2208.json``: OpenIFS 8f6f722 CUMASTRN on the probe's five
+synthetic columns (part ``openifs``): type, base, top [hPa], heating [W m-2] and the
+kinetic energy of the updraught [m2 s-2]."""
+import json
+from pathlib import Path
+
+import jax
+import numpy as np
+import pytest
+
+from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection
+from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+from scripts.validate import ifs_updraught_top_2208 as probe
+from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs
+
+_OPENIFS = json.loads((Path(__file__).parents[1] / "atmosphere" / "oracle_fixtures"
+                       / "bechtold_ifs_2208.json").read_text())
+
+
+@pytest.mark.parametrize("name", probe.SYNTHETIC)
+def test_port_ends_the_updraught_where_openifs_does(name):
+    col = probe.synthetic(name)
+    _, o, stages = probe.run(col, config=probe.OPENIFS)
+    want = dict(_OPENIFS[name])
+    energy = np.array(want.pop("kinetic_energy"))
+    assert probe.summary(o, stages, col) == pytest.approx(want, rel=1e-10)
+    np.testing.assert_allclose(stages["ascent"]["pkineu"][0, 1:], energy, rtol=1e-10, atol=0)
+    # the table that names the term rebuilds the port's kinetic energy level by level
+    rows = probe.level_table(stages)
+    alive = [r for r in rows if r.get("ends") == ""]
+    assert len(alive) == np.count_nonzero(energy) - 1          # all but the cloud base
+    np.testing.assert_allclose([r["k"] for r in alive], [r["k_port"] for r in alive], rtol=1e-9)
+    assert rows[-1]["ends"] == "kinetic energy" and rows[-1]["k"] < 0.0
+
+
+def test_scaled_entrainment_moves_the_updraught_and_not_the_trigger():
+    col = probe.synthetic("sigma L60")
+    base, less = (probe.summary(*probe.run(col, config=probe.OPENIFS, scale=k)[1:], col)
+                  for k in (None, {"entrorg": 0.5}))
+    for k in ("trigger_type", "trigger_base", "trigger_top", "departure", "base"):
+        assert less[k] == base[k]
+    assert (base["type"], less["type"]) == (2, 1)
+    assert less["top"] < base["top"] - 50.0
+
+
+def test_probe_only_observes():
+    col = probe.synthetic("sigma L32")
+    out, _, _ = probe.run(col)
+    T, q, pf, ph = (np.asarray(a, np.float64) for a in _deep_column(nlev=32))
+    plain, _, _ = bechtold_convection(
+        T, q, pf, ph, config=BechtoldConfig(use_ifs_ascent=True, dx_m=_DX), **_kwargs(*T.shape))
+    for a, b in zip(jax.tree.leaves(out), jax.tree.leaves(plain), strict=True):
+        np.testing.assert_allclose(a, b, rtol=1e-10, atol=0)
+
+
+def test_layer_means_and_split_keep_the_column():
+    src = np.array([[100.0, 300.0, 600.0, 1000.0]])
+    x = np.array([[1.0, 2.0, 5.0]])
+    np.testing.assert_allclose(probe.layer_means(x, src, np.array([[100.0, 450.0, 1000.0]])),
+                               [[(200.0 * 1 + 150.0 * 2) / 350.0, (150.0 * 2 + 400.0 * 5) / 550.0]],
+                               rtol=1e-14)
+    with pytest.raises(ValueError, match="does not cover"):
+        probe.layer_means(x, src, np.array([[50.0, 1000.0]]))
+    src = np.linspace(200.0, 1.0e5, 9)[None]
+    x = 280.0 + 10.0 * np.sin(np.arange(8.0))[None]
+    fine, edges = probe.split_layers(x, src, 4)
+    assert fine.shape == (1, 32) and np.ptp(fine[0, 8:12]) > 0.1      # a profile, not a copy
+    np.testing.assert_allclose(probe.layer_means(fine, edges, src), x, rtol=1e-12)
+
+
+def test_ifs_geopotential_keeps_dry_static_energy_of_an_isothermal_layer():
+    """The mass-weighted mean of phi over a layer is exact for constant Tv."""
+    ph = np.array([[2.0e4, 3.0e4, 5.0e4, 1.0e5]])
+    T = np.full((1, 3), 250.0)
+    full, half = (np.asarray(a) for a in probe.ifs_geopotential(T, 0.0 * T, ph))
+    p = np.linspace(ph[0, 1], ph[0, 2], 200001)
+    phi = half[0, 2] + (half[0, 1] - half[0, 2]) * np.log(p[-1] / p) / np.log(p[-1] / p[0])
+    mean = np.sum(0.5 * (phi[1:] + phi[:-1]) * np.diff(p)) / (p[-1] - p[0])
+    assert full[0, 1] == pytest.approx(mean, rel=1e-9)
+
+
+def test_comparison_counts_what_it_says():
+    """Four columns by hand: kept deep, lost by one layer, lost by more, new deep."""
+    nan = np.nan
+    ref = dict(type=np.array([1, 1, 1, 2]), top=np.array([300.0, 300.0, 300.0, 850.0]),
+               heating=np.array([100.0, 100.0, 100.0, 0.0]))
+    s = dict(type=np.array([1, 2, 0, 1]), trigger_type=np.array([1, 1, 1, 1]),
+             base=np.array([900.0, 900.0, nan, 900.0]), top=np.array([350.0, 720.0, nan, 600.0]),
+             next_top=np.array([320.0, 690.0, nan, 560.0]), rain=np.zeros(4),
+             heating=np.array([100.0, 0.0, 0.0, 100.0]))
+    r = probe.compare_columns(s, ref)
+    assert r["types"] == [1, 2, 1, 0]
+    assert (r["trigger_deep_lost"], r["lost_by_one_layer"], r["deep_in_both"]) == (2, 1, 1)
+    assert r["reference_deep_not_deep"] == dict(trigger=0, one_layer=1, more_than_one_layer=1)
+    assert r["deep_not_in_reference"] == 1 and r["same_type"] == 0.25
+    assert r["top_minus_reference_hpa"][1] == 50.0
+    assert r["heating_rms_difference_w_m2"] == pytest.approx(np.sqrt(3.0) * 50.0)
