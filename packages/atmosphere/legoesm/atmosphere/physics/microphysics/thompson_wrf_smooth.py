@@ -49,8 +49,10 @@ Rules the forms follow
     settles on the ground counts as rain with ``cloud_sed_to_rain=True`` (as the model
     calls the step); WRF does not count it;
   - traces below 1e-12 kg/kg of a species, which WRF deletes, evaporate.
-* Heavy rain of many small drops with graupel, where WRF reads past the end of its
-  rain-graupel tables (module docstring of :mod:`.thompson_wrf`): the last entry is kept.
+* Rain meeting graupel reads its tables at the entry of its own spectrum
+  (``own_graupel_entry``), not four rows further on as WRF does by a wrong index (module
+  docstring of :mod:`.thompson_wrf`).  With WRF's index the last entry is kept where WRF
+  reads past the end of the tables.
 
 KNOWN DIFFERENCE to WRF at the default widths
 ---------------------------------------------
@@ -60,20 +62,21 @@ Stored for every column of the oracle fixture in
 compiled Fortran:
 
 * One step of 60 or 300 s, 35 columns together: ice number +0.8 %, cloud water +-0.1 %,
-  surface precipitation -0.9 % and -0.5 % (the closed water budget).  Largest in one
-  column: ice number +14 % (Arctic cloud at 249 K with 1e8 dust per kg), cloud water +18 %
-  (0.0111 for 0.0095 kg/m^2 in a thin frontal cloud), precipitation +3 % (melting snow).
+  surface precipitation +0.8 % and -0.2 % (closed water budget and right rain-graupel
+  entry).  Largest in one column: ice number +14 % (Arctic cloud at 249 K with 1e8 dust per
+  kg), cloud water +18 % (0.0111 for 0.0095 kg/m^2 in a thin frontal cloud), precipitation
+  +13 % (graupel falling through a melting layer; +3 % with WRF's table entry).
 * 60 steps of 20 s, 8 columns: ice number +0.2 % together, +1.8 % at most; cloud water
-  -0.4 % together, 1 % at most; precipitation within 0.12 % in five columns, +8 % in a cold
-  Arctic one (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for
-  31.4 kg/m^2).  That last difference is the water WRF makes: with
-  ``close_water_budget=False`` the column rains 31.4 kg/m^2.
+  +5 %, +12 % at most (-0.4 % and 1 % with WRF's table entry); precipitation within 0.5 %
+  in five columns, +8 % in a cold Arctic one (0.0135 for 0.0125 kg/m^2) and -10 % in the
+  deep convective one (28.2 for 31.4 kg/m^2).  That last difference is the water WRF
+  makes: with its own limits and table entry the column rains 31.4 kg/m^2.
 * ``mp_physics=8``, one step (``thompson_wrf_smooth_gaps.json``), ten columns together at 300
-  and 60 s: ice number +2.4 %, cloud water +0.1 % and +0.2 %, precipitation +0.8 % and 0.
+  and 60 s: ice number +2.4 %, cloud water +0.5 % and +0.3 %, precipitation +3.0 % and 0.
   Largest in one column: 3.3 times WRF's ice number in a front with a deep layer at 24 % ice
   supersaturation (WRF nucleates from 25 % on, the smooth step from 22.5 %), precipitation
-  +3 % (melting snow) and -1.7 % (drizzle).  Single levels with snow and with ice: equal to
-  four digits.
+  +13 % (graupel falling through a melting layer; +3 % with WRF's table entry) and -1.7 %
+  (drizzle).  Single levels with snow and with ice: equal to four digits.
 * A cloud at the edge of vanishing (99 to 100 % evaporated or frozen out within the step)
   keeps 40 to 50 % less water than WRF: its last 5 % go smoothly.
 * WRF activates droplets as soon as anything condenses, the smooth form fully from 1e-5 of
@@ -212,6 +215,9 @@ class ThompsonSmoothing(NamedTuple):
     #: Close the water budget where WRF leaves it open (rain colliding with snow and cloud
     #: ice, falling water); ``False``: WRF's own limits and densities [-].
     close_water_budget: bool = True
+    #: Read the rain-graupel collision tables at the level's own rain spectrum; ``False``:
+    #: WRF v4.8.0's index, four intercept rows further on (issue 3218) [-].
+    own_graupel_entry: bool = True
     #: Ice supersaturation tests at 0.25 (dust) and 0.40 (solution drops) [-].
     ice_supersaturation_width: float = 0.05
     #: Water supersaturation test of the dust nuclei, centred on 0 [-].
@@ -234,7 +240,8 @@ class ThompsonSmoothing(NamedTuple):
 
 
 #: WRF v4.8.0's own switches and look-ups.
-THOMPSON_HARD = ThompsonSmoothing(False, False, *(0.0 for _ in ThompsonSmoothing._fields[2:]))
+THOMPSON_HARD = ThompsonSmoothing(False, False, False,
+                                  *(0.0 for _ in ThompsonSmoothing._fields[3:]))
 
 __param_spec__ = {
     "ThompsonSmoothing": {
@@ -276,7 +283,7 @@ _M_IN_1E3, _M_IN_1E6 = 28, 55        # ice-nuclei indices with T_adjust = 0 and 
 
 def validate_thompson_smoothing(sm: ThompsonSmoothing) -> None:
     """Refuse a switch that is not a bool and widths that are not static numbers in range."""
-    for name in ("table_interpolation", "close_water_budget"):
+    for name in ("table_interpolation", "close_water_budget", "own_graupel_entry"):
         if not isinstance(getattr(sm, name), bool):
             raise ValueError(f"ThompsonSmoothing.{name} must be True or False, "
                              f"got {getattr(sm, name)!r}")

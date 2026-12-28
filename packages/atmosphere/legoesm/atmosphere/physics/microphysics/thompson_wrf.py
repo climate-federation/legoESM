@@ -67,7 +67,8 @@ sizes are those of the compiled Fortran on the columns of
   density index 5 on an axis of length 1.  With at least 1e-2 kg/m^3 of rain,
   an exponential rain intercept of at least 7e9 /m^4 and at least 1e-6 kg/m^3
   of graupel the read leaves the table; WRF then uses whatever lies in memory,
-  the port returns NaN.
+  the port returns NaN.  Elsewhere it is the entry of a rain intercept 1.7 to 5
+  times too large.  The smooth default reads the right entry.
 * single precision with long steps: graupel that melts completely leaves a rest
   of rounding, about 1e-9 kg/kg, above the cut-off of 1e-12.  The level falls at
   the speed of that rest, and graupel from above piles up in it.  One step of
@@ -933,8 +934,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     # rows further on, (idx_g1, idx_g, idx_r1 + 4, idx_r), carrying into the
     # rain-mass index; this reproduces that read.  Past the end of the
     # allocation (idx_r = ntb_r and idx_r1 > ntb_r1 - 4) the oracle reads memory
-    # that is not the table, so the port returns NaN there.
-    r1_oob = idx_r1 - 1 + (W.IDX_BG1 - 1)
+    # that is not the table, so the port returns NaN there.  ``own_graupel_entry``
+    # reads the entry (idx_g1, idx_g, idx_r1, idx_r) of the level itself.
+    r1_oob = idx_r1 - 1 + (0 if sm.own_graupel_entry else W.IDX_BG1 - 1)
     r_oob = idx_r - 1 + r1_oob // W.NTB_R1
     r1_oob = r1_oob % W.NTB_R1
     past_end = r_oob >= W.NTB_R

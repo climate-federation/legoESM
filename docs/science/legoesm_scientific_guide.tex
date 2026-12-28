@@ -2306,9 +2306,11 @@ The \texttt{thompson} scheme \citep{Thompson2008} is a port of WRF v4.8.0
 one-moment cloud water with the prescribed droplet number
 $N_{t,c}=10^{8}$\,m$^{-3}$, two-moment rain and cloud ice, one-moment snow and
 graupel, not aerosol-aware.  By default its thresholds and table look-ups are
-smooth and the column water closes.  \texttt{smoothing: wrf} selects the
+smooth, the column water closes, and rain meeting graupel reads the collision
+tables at its own size distribution.  \texttt{smoothing: wrf} selects the
 Fortran's own switches, which an oracle test matches to the running WRF code;
-that form creates water where rain meets snow or cloud ice below $0\,^\circ$C.
+that form creates water where rain meets snow or cloud ice below $0\,^\circ$C,
+and a wrong index makes it read the rain--graupel tables four rows too far.
 The host adapter converts specific
 humidities to mixing ratios per kg of dry air and back with the input total
 water, so the host's water budget equals the scheme's.  One more departure from

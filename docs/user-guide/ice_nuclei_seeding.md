@@ -100,11 +100,12 @@ and 9 instead of 17 g/m² of cloud water.
   step of a deep test column,
   [issue 3217](https://github.com/climate-federation/legoESM/issues/3217)) and a
   little where rain falls. The default form closes the column water to round-off;
-  `smoothing: wrf` and `microphysics: thompson` keep WRF's errors.
+  `smoothing: wrf` keeps WRF's errors.
 - WRF v4.8.0 reads its rain-graupel tables at the wrong place
-  ([issue 3218](https://github.com/climate-federation/legoESM/issues/3218)). Every
-  form keeps that reading; the right one changes the rain at the ground by up to
-  10 % per 300 s step where rain and graupel meet.
+  ([issue 3218](https://github.com/climate-federation/legoESM/issues/3218)). The
+  default reads the right one, which changes the rain at the ground by up to 10 %
+  per 300 s step where rain and graupel meet; `smoothing: wrf`, or the block
+  `smoothing: {own_graupel_entry: false}`, keeps WRF's reading.
 - In a run turbulence does not mix `nwfa`, `nifa` or the droplet number with this
   scheme: only the resolved wind carries them, so a surface source stays in the
   lowest layer of a calm column. Put the source into the cloud layer. CLUBB could
