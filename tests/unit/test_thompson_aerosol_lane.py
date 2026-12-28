@@ -510,10 +510,10 @@ def test_liquid_water_path_gradient_matches_finite_differences():
     path = jax.jit(lambda x: final(x)[0])
     grad = jax.jit(jax.grad(lambda x: final(x)[0]))(at)
     for name, value in at.items():
-        h = 1.0e-4 * value
+        h = 1.0e-3 * value
         slope = float(path({**at, name: value + h}) - path({**at, name: value - h})) / (2.0 * h)
         print(name, float(grad[name]), slope)
-        assert slope < 0.0 and float(grad[name]) == pytest.approx(slope, rel=1e-3, abs=0.0), name
+        assert slope < 0.0 and float(grad[name]) == pytest.approx(slope, rel=1e-6, abs=0.0), name
 
 
 def test_column_closes_water_and_energy_like_the_scheme_without_aerosols():
