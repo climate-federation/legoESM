@@ -137,13 +137,19 @@ def _start(cfg, T, snow=0.0, leaf_water=0.0):
 
 
 @pytest.mark.parametrize("max_iters", [60, 1])
-@pytest.mark.parametrize("weather", ["wet leaves", "snow"])
+@pytest.mark.parametrize("weather", ["wet leaves", "snow", "one type without usable water"])
 def test_water_and_energy_close(weather, max_iters):
-    """Eight steps; with one Newton iteration no canopy is solved and the fallback has to close."""
+    """Eight steps; with one Newton iteration no canopy is solved and the fallback has to close.
+    What a type transpires that its roots cannot draw leaves as sensible heat."""
     cfg, step = _step(3, max_iters)
-    f, s = ((_DAY, _start(cfg, 290.0, leaf_water=0.05)) if weather == "wet leaves"
-            else (_COLD, _start(cfg, 270.0, snow=40.0)))
+    f, s = ((_COLD, _start(cfg, 270.0, snow=40.0)) if weather == "snow"
+            else (_DAY, _start(cfg, 290.0, leaf_water=0.05)))
     water, lp, wet, solved = _store(cfg), _lp(3), 0.0, True
+    if weather == "one type without usable water":
+        p = lp.tiles.params
+        lp = lp._replace(tiles=lp.tiles._replace(params=p._replace(
+            theta_wp=p.theta_wp.at[:, 0].set(0.5), theta_fc=p.theta_fc.at[:, 0].set(0.6),
+            b0_C3=p.b0_C3.at[:, 0].set(0.05))))
     for _ in range(8):
         s2, r, _, so = step(s, f, lp)
         res = water(s2) - water(s) + (r.surface_mass_flux + s2.runoff_surface + s2.runoff_subsurface
@@ -152,7 +158,7 @@ def test_water_and_energy_close(weather, max_iters):
         held = np.asarray(so.n_held)
         np.testing.assert_allclose(np.asarray(so.shflx + so.lhflx + so.G_soil)[held == 0],
                                    np.asarray(so.sw_net + so.lw_net)[held == 0], atol=1e-6)
-        if weather == "wet leaves":                      # no snow: all of it is in the soil
+        if weather != "snow":                            # all of it is in the soil
             np.testing.assert_allclose(heat_gain(s, s2, cfg)[held == 0], np.asarray(
                 so.sw_net + so.lw_net - r.shflx - r.lhflx + cfg.thermal.Q_geothermal)[held == 0] * 1800.0, atol=1e-3)
         assert (np.asarray(s2.W_canopy) >= 0.0).all() and s2.canopy_x.shape == (_N, 18)
@@ -160,6 +166,8 @@ def test_water_and_energy_close(weather, max_iters):
     assert solved is (max_iters == 60)
     if weather == "wet leaves" and max_iters == 60:
         assert (wet > 1.0).all()
+    if weather == "one type without usable water":            # it did lose water it could not draw
+        assert (np.asarray(so.lhflx - r.lhflx) > 0.5).any(), np.asarray(so.lhflx - r.lhflx)
 
 
 def test_identical_types_are_one_type():
@@ -185,7 +193,7 @@ def test_order_of_the_types_and_a_type_without_area_do_not_matter():
     turned = lp._replace(tiles=jax.tree.map(lambda x: x[:, turn], lp.tiles))
     grass = lp.tiles.params._replace(LAI=lp.tiles.params.LAI.at[1, 2].set(4.0))              # its share is 0
     a, b, c = (step(s, _DAY, p)[3] for p in (lp, turned, lp._replace(tiles=lp.tiles._replace(params=grass))))
-    for name in ("shflx", "lhflx", "G_soil", "gpp", "T_2m", "LE_wet_canopy"):
+    for name in ("shflx", "lhflx", "G_soil", "gpp", "T_2m", "LE_wet_canopy", "n_iters", "converged"):
         np.testing.assert_allclose(getattr(b, name), getattr(a, name), rtol=1e-9, err_msg=name)
         np.testing.assert_allclose(getattr(c, name), getattr(a, name), rtol=1e-12, err_msg=name)
 

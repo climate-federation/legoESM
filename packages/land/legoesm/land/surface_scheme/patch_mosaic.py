@@ -411,7 +411,7 @@ def compute_plant_type_fluxes(share, *, by_column: dict, by_type: dict, soil_the
     out = compute_two_leaf_canopy_fluxes(
         **each(by_column), **by_type, **fixed,
         soil_thermal_fn=lambda G, dt: jnp.repeat(
-            soil_thermal_fn(jnp.sum(share * G.reshape(ncol, n), axis=1), dt), n),
+            soil_thermal_fn(jnp.sum(share * G.reshape(ncol, n), axis=1), dt), n, axis=0),
         canopy_seed=None if canopy_seed is None else canopy_seed.reshape(ncol * n, -1))
     drawn = share * jnp.maximum(out.LE_canopy - out.LE_wet_canopy, 0.0).reshape(ncol, n)
     total = jnp.sum(drawn, axis=1, keepdims=True)
@@ -436,6 +436,7 @@ def _area_weight(out: SurfaceFluxOutput, share: jnp.ndarray) -> SurfaceFluxOutpu
     * ``n_iters`` is a solver iteration COUNT, not a flux — reduced by ``max`` (the
       worst-case patch), keeping it an integer count so a single unit patch is
       identical to the direct canopy call; so are the solver's residuals and cap flag.
+      Patches without area do not count, here and for ``converged``.
     * ``converged`` is a per-column flag — reduced by ``all``: a column is converged
       only when every patch's root solve converged (an area-weighted boolean would
       report a column with a failed patch as e.g. 0.6 "converged").
@@ -461,7 +462,8 @@ def _area_weight(out: SurfaceFluxOutput, share: jnp.ndarray) -> SurfaceFluxOutpu
         agg = agg._replace(T_surface=jnp.where(_has_t4, _safe_t4 ** 0.25, 0.0))
     for f in ("n_iters", "canopy_resid_sq", "canopy_resid_rel", "canopy_hit_cap"):
         if getattr(out, f) is not None:
-            agg = agg._replace(**{f: jnp.max(types(getattr(out, f)), axis=1)})
+            agg = agg._replace(**{f: jnp.max(
+                jnp.where(share > 0.0, types(getattr(out, f)), 0), axis=1)})
     if out.converged is not None:
-        agg = agg._replace(converged=jnp.all(types(out.converged), axis=1))
+        agg = agg._replace(converged=jnp.all(types(out.converged) | (share <= 0.0), axis=1))
     return agg
