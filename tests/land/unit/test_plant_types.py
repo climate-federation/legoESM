@@ -21,7 +21,7 @@ from legoesm.land.multilayer_land import (
     init_multilayer_land_state, step_multilayer_land_with_diagnostics)
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.land.soil_thermal import SoilThermalConfig
-from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+from legoesm.land.surface_scheme import TwoLeafCanopyConfig, patch_mosaic
 from legoesm.land.surface_scheme.patch_mosaic import (
     compute_plant_type_fluxes, flat_plant_types)
 from tests.land.boundary_data.test_land_inputs import _gsd
@@ -211,6 +211,13 @@ def test_each_type_draws_water_with_its_own_roots(monkeypatch):
         seen.update(drawn=drawn, stress=k["by_type"]["w_frac_rz"])
         return out, drawn
     monkeypatch.setattr(multilayer_land, "compute_plant_type_fluxes", types)
+    real_canopy = patch_mosaic.compute_two_leaf_canopy_fluxes
+
+    def canopy(**k):
+        out = real_canopy(**k)
+        seen.update(transpired=out.LE_canopy - out.LE_wet_canopy)
+        return out
+    monkeypatch.setattr(patch_mosaic, "compute_two_leaf_canopy_fluxes", canopy)
     cfg, lp = _cfg(3), _lp(3)
     s = _start(cfg, 295.0)
     # dry on top, moist below: the shallow C4 grass and the deep trees do not feel the same soil
@@ -221,8 +228,10 @@ def test_each_type_draws_water_with_its_own_roots(monkeypatch):
     def run(s):
         seen.clear()
         so = step_multilayer_land_with_diagnostics(s, _DAY, cfg, 1.0, 1800.0, lat=jnp.full(_N, 0.5), land_params=lp)[3]
-        return so, seen["sink"], seen["drawn"], seen["stress"]
-    so, sink, drawn, stress = run(s)
+        return seen["sink"], seen["drawn"], seen["stress"], seen["transpired"]
+    sink, drawn, stress, transpired = run(s)
+    transpired = np.asarray(lp.tiles.share) * np.asarray(transpired).reshape(_N, 3)
+    np.testing.assert_allclose(drawn, transpired / transpired.sum(1, keepdims=True), rtol=1e-12)
     grid = make_soil_grid(cfg.soil_grid)
     z, dz = np.asarray(grid.z_interface), np.asarray(grid.dz)
     types = ((_SPRUCE, _ARCTIC, _BARE), (_TROPICAL, _C4, _TROPICAL), (_CROP,) * 3)
@@ -237,7 +246,6 @@ def test_each_type_draws_water_with_its_own_roots(monkeypatch):
             want += float(drawn[c, k]) * root * beta / (root * beta).sum()
         got = np.asarray(sink[c] * dz)
         np.testing.assert_allclose(got / got.sum(), want, rtol=1e-9)
-    np.testing.assert_allclose(np.asarray(drawn).sum(1), 1.0, rtol=1e-12)
     assert 0.02 < float(drawn[1, 1]) < 0.6 and float(drawn[1, 2]) == 0.0
 
 
