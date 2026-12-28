@@ -68,8 +68,45 @@ def knob_record(model) -> dict | None:
     if any(r != recs[0] for r in recs[1:]):
         raise ValueError("checkpoint holds AIMIP parameter modules with "
                          "different frozen sets or ranges; no single record")
-    return {"format": KNOB_RECORD_FORMAT, "version": KNOB_RECORD_VERSION,
-            **recs[0]}
+    rec = {"format": KNOB_RECORD_FORMAT, "version": KNOB_RECORD_VERSION, **recs[0]}
+    schemes = _scheme_ranges(model)
+    return rec | {"scheme_ranges": schemes} if schemes else rec
+
+
+def _scheme_ranges(model) -> dict:
+    """``{name: [transform, lo, hi]}`` of every spec-collected parameter in ``model``
+    (``TrainablePhysicsParams.range_record``), as JSON holds it."""
+    import json
+
+    import jax.tree_util as jtu
+
+    has = lambda x: hasattr(x, "range_record")  # noqa: E731
+    out = {}
+    jtu.tree_map(lambda x: out.update(x.range_record()) if has(x) else None,
+                 model, is_leaf=has)
+    return json.loads(json.dumps(out))
+
+
+def _check_scheme_ranges(record, skeleton, path) -> None:
+    """Refuse a checkpoint whose scheme parameters had other names or ranges: a raw
+    value decodes through TODAY'S range, so a moved range changes the physics unsaid
+    (ice_nuc_radius, December 2026).  A record from before 2026-12-28 names none."""
+    now = _scheme_ranges(skeleton)
+    if record is None or not now:
+        return
+    saved = record.get("scheme_ranges")
+    if saved is None:
+        import logging
+        logging.getLogger(__name__).warning(
+            "%s: its record names no ranges of the scheme parameters; their raw values "
+            "are read with today's ranges", path)
+        return
+    other = {k: (saved.get(k), now.get(k)) for k in sorted(saved.keys() | now.keys())
+             if saved.get(k) != now.get(k)}
+    if other:
+        raise ValueError(
+            f"checkpoint trained with other scheme parameters or ranges (then, now): "
+            f"{other}; convert its raw values through the physical ones first")
 
 
 def write_knob_record(model, path) -> None:
@@ -282,6 +319,7 @@ def knob_filter_spec(path, skeleton):
     import jax.tree_util as jtu
 
     record = read_knob_record(path)
+    _check_scheme_ranges(record, skeleton, path)
     has = lambda x: hasattr(x, "checkpoint_load_spec")  # noqa: E731
     return jtu.tree_map(
         lambda x: (x.checkpoint_load_spec(record) if has(x)

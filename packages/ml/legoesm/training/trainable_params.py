@@ -233,6 +233,13 @@ class TrainablePhysicsParams(eqx.Module):
                 result[c.name] = raw
         return result
 
+    def range_record(self) -> dict[str, list]:
+        """``{name: [transform, lo, hi]}``: what turns each raw value into a
+        physical one, for the checkpoint's record (only a sigmoid has a range)."""
+        return {c.name: [c.transform, c.min_val, c.max_val]
+                if c.transform == "sigmoid" else [c.transform]
+                for c in self.constraints}
+
     def to_segment_kwargs(self) -> dict[str, jax.Array]:
         """Return kwargs compatible with ``build_segment_fn`` (legacy flat path).
 
