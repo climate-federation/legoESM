@@ -277,3 +277,42 @@ def test_two_device_workflow_rejects_incomplete_runs(tmp_path, outcome, accepted
         "tests/parallel/test_latlon_dry_default_digests.py",
         "tests/parallel/test_icon_nh_spmd_parity.py",
     }
+
+
+@pytest.mark.parametrize("changed, needed", [("docs/a.md", "false"), ("packages/x.py", "true")])
+def test_a_pull_request_is_compared_with_the_main_it_is_merged_into(tmp_path, changed, needed):
+    """Main moved on after the PR's last event: its commits are not the PR's."""
+    jobs, repo = _jobs(), tmp_path / "repo"
+    tier1 = jobs["dycore-gate-part"]["steps"][-1]["env"]["DYCORE_GATE_BASE_REF"]
+    assert tier1.startswith("${{ github.event_name == 'pull_request' && 'HEAD^1' || ")
+    git = lambda *a: subprocess.run(  # noqa: E731
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+         *a], cwd=repo, check=True, capture_output=True)
+
+    def commit(name, text="x"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+        git("add", name)
+        git("commit", "-qm", name)
+
+    repo.mkdir()
+    git("init", "-qb", "main")
+    rule = "scripts/matrix/dycore_gate.py"
+    commit(rule, (Path(__file__).resolve().parents[2] / rule).read_text())
+    git("tag", "opened")
+    git("checkout", "-qb", "pr")
+    commit(changed)
+    git("checkout", "-q", "main")
+    commit("packages/of_main.py")
+    git("merge", "-q", "--no-ff", "-m", "merge", "pr")
+    script = (jobs["classify"]["steps"][-1]["run"]
+              .replace("${{ github.event_name }}", "pull_request")
+              .replace("${{ github.event.pull_request.base.sha }}", "opened"))
+    assert "${{" not in script
+    (tmp_path / "bin").mkdir()          # the step's `python` (setup-python's)
+    (tmp_path / "bin/python").symlink_to(sys.executable)
+    out = tmp_path / "out"
+    subprocess.run(["bash", "-c", script], cwd=repo, check=True, capture_output=True,
+                   env={**os.environ, "GITHUB_OUTPUT": str(out), "RUNNER_TEMP": str(tmp_path),
+                        "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})
+    assert out.read_text() == f"run={needed}\n"
