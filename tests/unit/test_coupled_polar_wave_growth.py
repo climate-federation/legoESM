@@ -1,5 +1,5 @@
 """scripts/validate/coupled_polar_wave_growth.py: the numbers it reports, and that
-its ``--residual-*`` switches give back the former physics increments."""
+its ``--former-share`` switch adds the former waves alone."""
 import jax
 
 jax.config.update("jax_enable_x64", True)
@@ -18,7 +18,7 @@ from legoesm.grids.operators_latlon_cgrid import (  # noqa: E402
     interp_cell_to_uface, interp_cell_to_vface_halo)
 from legoesm.grids.vertical import create_sigma_coordinate  # noqa: E402
 from scripts.validate.coupled_polar_wave_growth import (  # noqa: E402
-    above_cutoff, add_former_residuals, face_energy_weights, step_energy)
+    above_cutoff, add_former_waves, face_energy_weights, step_energy)
 
 DT, NLEV = 1800.0, 5
 
@@ -67,9 +67,9 @@ def test_face_weights_give_the_kinetic_energy_of_the_core():
     np.testing.assert_allclose(float(got), float(want), rtol=1e-13)
 
 
-def test_the_switches_give_the_former_increments_back():
-    """1 and 1: the filtered face momentum over the layer mass, and the scheme's
-    filtered heat plus the lift's unfiltered one; 2: twice the difference."""
+def test_former_share_adds_the_former_waves_above_the_cutoff_and_nothing_else():
+    """Winds: ``share`` times what ``filtered momentum / layer mass`` carries above
+    the cutoff, the kept waves unchanged; heating: the same total energy."""
     rng = np.random.default_rng(1)
     model = _model()
     grid, sigma, mask, mask_v = model.grid, model.sigma_coord, model._polar_mask, model._polar_mask_v
@@ -85,34 +85,34 @@ def test_the_switches_give_the_former_increments_back():
     tend = HydrostaticTendencies(du_dt=f(du), dv_dt=f(dv), dT_dt=f(dT),
                                  dp_s_dt=f(jnp.zeros(s3[:2])), dphis_dt=f(jnp.zeros(s3[:2])))
     kw = dict(grid=grid, sigma_coord=sigma, polar_mask=mask, polar_mask_v=mask_v)
-    now = model._apply_physics_increment(st, tend, DT, **kw)
+    dp = sigma.layer_thickness_dp(st.p_s)
 
     def keep(x, m):
-        return np.fft.irfft(np.fft.rfft(np.asarray(x), axis=1) * np.asarray(m)[..., None],
-                            n=s3[1], axis=1)
-    dp = sigma.layer_thickness_dp(st.p_s)
-    want_u = DT * keep(interp_cell_to_uface(du * dp)[:, :-1], mask) / np.asarray(
-        interp_cell_to_uface(dp)[:, :-1])
-    want_v = DT * keep(interp_cell_to_vface_halo(dv * dp), mask_v) / np.asarray(
-        interp_cell_to_vface_halo(dp))
-    got = {}
-    for share in (0.0, 1.0, 2.0):
-        m = _model()
-        add_former_residuals(m, share, share)
+        return np.fft.irfft(np.fft.rfft(np.asarray(x), axis=1) * np.asarray(m)[..., None], n=s3[1], axis=1)
+
+    def former_waves(x, to_face, m):
+        x = DT * keep(np.asarray(to_face(x * dp))[:, :s3[1]], m) / np.asarray(to_face(dp))[:, :s3[1]]
+        return x - keep(x, m)
+    want = (former_waves(du, interp_cell_to_uface, mask),
+            former_waves(dv, interp_cell_to_vface_halo, mask_v)[1:-1])
+    assert min(np.abs(w).max() for w in want) > 1e-3
+    w_u, w_v = face_energy_weights(model, st.p_s)
+    area = np.asarray(grid.area)[..., None] / np.asarray(grid.area).sum()
+
+    def increments(m):
         out = m._apply_physics_increment(st, tend, DT, **kw)
-        got[share] = (np.asarray(out.u - st.u)[:, :-1], np.asarray(out.v - st.v)[1:-1])
-        if share == 0.0:
-            for a, b in zip((out.u, out.v, out.T), (now.u, now.v, now.T)):
-                np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-        if share == 1.0:
-            lift = m.lift_wind_increment(DT * du, DT * dv, st.u, st.v, st.p_s, **kw)[2]
-            np.testing.assert_allclose(np.asarray(out.T - st.T), DT * keep(dT, mask) + np.asarray(lift),
-                                       rtol=0, atol=1e-12)
-    np.testing.assert_allclose(got[1.0][0], want_u, rtol=0, atol=1e-13)
-    np.testing.assert_allclose(got[1.0][1], want_v[1:-1], rtol=0, atol=1e-13)
-    for zero, one, two in zip(got[0.0], got[1.0], got[2.0]):
-        assert np.abs(one - zero).max() > 1e-4      # the former share is there
-        np.testing.assert_allclose(two - zero, 2.0 * (one - zero), rtol=0, atol=1e-13)
+        np.testing.assert_array_equal(np.asarray(out.u)[:, 0], np.asarray(out.u)[:, -1])
+        energy = (float(jnp.sum(w_u * out.u[:, :-1] ** 2) + jnp.sum(w_v * out.v ** 2)) / 2
+                  + constants.c_pd / constants.g * float((area * np.asarray(dp) * np.asarray(out.T - st.T)).sum()))
+        return np.asarray(out.u - st.u)[:, :-1], np.asarray(out.v - st.v)[1:-1], energy
+    now = increments(model)
+    for share in (0.5, 1.0, 2.0):
+        m = _model()
+        add_former_waves(m, share)
+        got = increments(m)
+        for a, b, w in zip(got, now, want):
+            np.testing.assert_allclose(a - b, share * w, rtol=0, atol=1e-13)
+        assert abs(got[2] - now[2]) < 1e-11 * now[2]
 
 
 def test_figure_series_stops_at_the_last_finite_step_and_draws(tmp_path):
@@ -122,9 +122,10 @@ def test_figure_series_stops_at_the_last_finite_step_and_draws(tmp_path):
     dynamics, physics = np.full(n, 0.25), np.array([0.25, 0.75, 1.75, 2.75, np.nan, np.nan])
     f = tmp_path / "a.npz"
     np.savez(f, status="BLOWUP at day 0.0", energy=energy, from_dynamics=dynamics, from_physics=physics,
-             u_row=np.ones((n, 4)), v_row=2.0 * np.ones((n, 5)), T_low_min=np.full(n, 250.0), dt_s=450.0)
+             u_row=np.ones((n, 4)), v_row=2.0 * np.ones((n, 5)), u_max=np.full(n, 30.0), v_max=np.full(n, 20.0), dt_s=450.0)
     s = series(f)
-    assert len(s["day"]) == 4 and s["start"] == 0.5 and (s["wind"] == 2.0).all()
+    assert len(s["day"]) == 4 and s["start"] == 0.5
+    assert (s["wind"] == 2.0).all() and (s["any_wind"] == 30.0).all()
     assert s["day"][-1] == 4 * 450.0 / 86400.0
     np.testing.assert_allclose(s["start"] + s["dynamics"] + s["physics"], energy[:4])
     assert main([str(tmp_path / "a.png"), "synthetic", f"x={f}"]) == 0
