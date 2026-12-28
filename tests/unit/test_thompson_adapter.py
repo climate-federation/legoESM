@@ -30,7 +30,11 @@ import pytest
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
-from legoesm.atmosphere.physics.microphysics.config import ThompsonConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    ThompsonAerosolConfig,
+    ThompsonConfig,
+    validate_thompson_aerosol_config,
+)
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
 from legoesm.atmosphere.physics.microphysics.thompson import thompson_microphysics
 from legoesm.atmosphere.physics.microphysics.thompson_wrf import (
@@ -170,6 +174,20 @@ def test_refusals(case):
     with pytest.raises(ValueError, match="sed_substeps_max"):
         thompson_microphysics(T, qv, hyd, p, ph, None, None, 300.0,
                               ThompsonConfig(sed_substeps_max=2000), w=w)
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("sed_substeps_max", 2.5), ("sed_substeps_max", True), ("sed_substeps_max", 0),
+    ("cloud_sedimentation_to_precip", None), ("cloud_sedimentation_to_precip", "false"),
+    ("smoothing", "exact"), ("smoothing", None)])
+def test_unusable_settings_are_refused(case, field, bad):
+    """Not converted: None would switch the booking of settling cloud water off."""
+    T, qv, hyd, p, ph, w = _host(case)
+    with pytest.raises(ValueError, match=field):
+        thompson_microphysics(T, qv, hyd, p, ph, None, None, 300.0,
+                              ThompsonConfig(**{field: bad}), w=w)
+    with pytest.raises(ValueError, match=field):
+        validate_thompson_aerosol_config(ThompsonAerosolConfig(**{field: bad}))
 
 
 def test_lane_kwargs_only_for_thompson():

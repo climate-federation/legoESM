@@ -25,7 +25,7 @@ from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.microphysics.config import (
-    ThompsonAerosolConfig, ThompsonConfig, thompson_smoothing)
+    ThompsonAerosolConfig, ThompsonConfig, thompson_smoothing, validate_thompson_config)
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
 from legoesm.land import snow_column as _snow_column
@@ -4625,7 +4625,7 @@ class ExperimentConfig(NamedTuple):
             if self.microphysics != "thompson":
                 errors.append("the thompson block requires microphysics='thompson'")
             try:
-                thompson_smoothing(self.thompson.smoothing)
+                validate_thompson_config(self.thompson)
             except (ValueError, TypeError) as exc:
                 errors.append(str(exc))
         if self.microphysics == "thompson_aerosol" and not (

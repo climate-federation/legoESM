@@ -143,7 +143,7 @@ of the CCN table at its nodes, where the slope changes by up to a factor 2 (w = 
 0.0316, 0.1, ... m/s); the start of inertial impaction in Eff_aero (4998); which collectors
 sweep aerosols (2197, 2443, 2460: rates below 1e-3 of the number per step).
 
-Left hard because the scheme without aerosols has them too: T < T_0 (2554), T < HGFR
+Left hard in both schemes (none of them tests an aerosol number): T < T_0 (2554), T < HGFR
 (2601, 2613, 3957), T > T_0 (3948), the collection tables of rain with snow and graupel
 (idx_s, idx_g, idx_t, idx_r, idx_r1; 2257-2376), when all or no cloud ice turns to snow
 (2676), xDs > D0s (2404), riming efficiency (2423), autoconversion above 1e-5 kg/m3 (2180),

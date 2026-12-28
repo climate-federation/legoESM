@@ -7839,6 +7839,9 @@ def test_thompson_block_from_flag_and_deck(tmp_path):
         cfg._replace(thompson=ThompsonConfig(smoothing="exact")).validate_strict()
     with pytest.raises(ValueError, match="requires microphysics='thompson'"):
         cfg._replace(microphysics="kessler").validate_strict()
+    null = config(build_arg_parser(), [*base, "--thompson", '{"cloud_sedimentation_to_precip": null}'])
+    with pytest.raises(ValueError, match="cloud_sedimentation_to_precip must be True or False"):
+        null.validate_strict()
 
 
 def test_thompson_aerosol_block_from_flag_and_deck(tmp_path):

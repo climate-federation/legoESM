@@ -1518,16 +1518,27 @@ def thompson_smoothing(choice) -> ThompsonSmoothing:
     return choice
 
 
+def validate_thompson_config(config: ThompsonConfig | ThompsonAerosolConfig) -> None:
+    """Raise on an unusable value of a setting that both Thompson configs have."""
+    name, n_sed = type(config).__name__, config.sed_substeps_max
+    if (not isinstance(n_sed, numbers.Integral) or isinstance(n_sed, bool)
+            or not 1 <= n_sed <= SED_CFL_SUBSTEPS_MAX_LIMIT):
+        raise ValueError(f"{name}.sed_substeps_max={n_sed!r} must be a whole number in "
+                         f"[1, {SED_CFL_SUBSTEPS_MAX_LIMIT}]")
+    if not isinstance(config.cloud_sedimentation_to_precip, bool):
+        raise ValueError(f"{name}.cloud_sedimentation_to_precip must be True or False, "
+                         f"got {config.cloud_sedimentation_to_precip!r}")
+    thompson_smoothing(config.smoothing)
+
+
 def validate_thompson_aerosol_config(config: ThompsonAerosolConfig) -> None:
     """Raise on an unusable setting.  Traced or array sources are not checked."""
     def number(x):
         return isinstance(x, numbers.Real) and not isinstance(x, bool)
 
-    thompson_smoothing(config.smoothing)
+    validate_thompson_config(config)
     if config.aer_init_opt not in (0, 1, 2) or isinstance(config.aer_init_opt, bool):
         raise ValueError(f"thompson_aerosol.aer_init_opt must be 0, 1 or 2, got {config.aer_init_opt!r}")
-    if not isinstance(config.cloud_sedimentation_to_precip, bool):
-        raise ValueError("thompson_aerosol.cloud_sedimentation_to_precip must be a bool")
     for name in ("nwfa_init_scale", "nifa_init_scale", "nwfa_surface_source", "nifa_surface_source",
                  "nifa_layer_source", "nifa_layer_p_top_pa", "nifa_layer_p_bottom_pa"):
         x = getattr(config, name)

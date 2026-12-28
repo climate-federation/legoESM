@@ -2305,9 +2305,12 @@ The \texttt{thompson} scheme \citep{Thompson2008} is a port of WRF v4.8.0
 \texttt{module\_mp\_thompson.F} in the \texttt{mp\_physics=8} configuration:
 one-moment cloud water with the prescribed droplet number
 $N_{t,c}=10^{8}$\,m$^{-3}$, two-moment rain and cloud ice, one-moment snow and
-graupel, not aerosol-aware.  By default its thresholds and table look-ups are
-smooth, the column water closes, and rain meeting graupel reads the collision
-tables at its own size distribution.  \texttt{smoothing: wrf} selects the
+graupel, not aerosol-aware.  By default the freezing tables are interpolated,
+ice nucleation starts and cloud evaporation ends smoothly, the column water
+closes, and rain meeting graupel reads the collision tables at its own size
+distribution.  Other switches stay hard, among them the whole entries of the
+collision tables (list in \texttt{thompson\_wrf\_smooth.py}).
+\texttt{smoothing: wrf} selects the
 Fortran's own switches, which an oracle test matches to the running WRF code;
 that form creates water where rain meets snow or cloud ice below $0\,^\circ$C,
 and a wrong index makes it read the rain--graupel tables four rows too far.
@@ -2328,8 +2331,9 @@ collection by precipitation and evaporation.  The aerosols start from WRF's
 default profiles; \texttt{nwfa} has WRF's surface emission, and \texttt{nifa}
 an optional source at the surface or between two pressures for seeding
 experiments (\texttt{docs/user-guide/ice\_nuclei\_seeding.md}).  By default the
-table look-ups and thresholds are smooth, so that derivatives with respect to
-the aerosols exist, and the column water closes; \texttt{smoothing: wrf} selects
+table look-ups and thresholds on the paths of the aerosols are smooth, so that
+derivatives with respect to them exist, and the column water closes;
+\texttt{smoothing: wrf} selects
 the Fortran's own switches, which the oracle test certifies.  The scheme runs in
 the single column and on the hydrostatic MPAS lane.  Black carbon and the hail
 variant are not ported.
