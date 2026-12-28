@@ -37,9 +37,9 @@ def _number(k, trace):
     return lam ** 3 * trace / (np.pi * density)
 
 
-def _step(hyd, T, q_v):
-    one = jnp.ones((1, NLEV))
-    p_half = 8.0e4 + constants.g * 200.0 * jnp.arange(NLEV + 1.0)[None, :]
+def _step(hyd, T, q_v, dtype=None):
+    one = jnp.ones((1, NLEV), dtype)
+    p_half = 8.0e4 + constants.g * 200.0 * jnp.arange(NLEV + 1.0, dtype=dtype)[None, :]
     return M.morrison_microphysics(T * one, q_v * one, hyd, 8.0e4 * one, p_half, one,
                                    200.0 * one, DT, CFG, cloud_fraction=0.0 * one)
 
@@ -296,15 +296,16 @@ def test_ice_cloud_fraction_ignores_the_trace_the_scheme_holds(monkeypatch):
     assert float(value) == float(fraction(trace)) > 0.0   # forward bitwise
 
 
-def _ice_number_after(q0, n0):
+def _ice_number_after(q0, n0, dtype=None):
     """Ice number after one step over the number before, as a function of the humidity;
     second output the share of the ice mass that is left."""
-    z = jnp.zeros((1, NLEV))
+    z = jnp.zeros((1, NLEV), dtype)
     hyd = HydrometeorState(*[z] * 9)._replace(
         q_i=z.at[0, LEV].set(q0), N_i=z.at[0, LEV].set(n0))
 
     def after(q_v):
-        o = _step(hyd, 250.0, q_v)
+        o = _step(hyd, 250.0, q_v, dtype)
+        assert dtype is None or o.dN_i_dt.dtype == dtype
         return (n0 + DT * o.dN_i_dt[0, LEV]) / n0, (q0 + DT * o.dq_i_dt[0, LEV]) / q0
     return after
 
@@ -348,7 +349,7 @@ def test_the_trace_sublimation_leaves_does_not_steer_the_ice_number(
 @pytest.mark.parametrize("dtype", (jnp.float32, jnp.float64))
 @pytest.mark.parametrize("share", (0.5, 1.0))   # 0.5: the scheme's own limit leaves 1e-5 of the ice
 def test_the_held_ice_number_has_a_finite_gradient(share, dtype, nearly_gone):
-    after = _ice_number_after(jnp.asarray(2.0e-7, dtype), jnp.asarray(1.0e6, dtype))
+    after = _ice_number_after(2.0e-7, 1.0e6, dtype)
     number, slope = jax.value_and_grad(lambda q: after(q)[0])(
         jnp.asarray(share * nearly_gone[0], dtype))
     assert float(slope) == 0.0 and 0.0 < float(number) < 0.5, (number, slope)

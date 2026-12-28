@@ -61,7 +61,8 @@ class EvalConfig(NamedTuple):
 def set_saved_norm_stats(make_run_seg, grid, sigma, checkpoint) -> bool:
     """sfno_full: hand the builder the run's saved input normalisation
     (``norm_stats.npz`` beside the checkpoint); refused when missing or not
-    the one the weights were trained with, never recomputed.  No-op (False) for modes without normalisation stats."""
+    the one the weights were trained with, never recomputed.  No-op (False)
+    for modes without normalisation stats."""
     import os
 
     if not hasattr(make_run_seg, "set_norm_stats"):
