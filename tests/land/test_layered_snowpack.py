@@ -827,17 +827,17 @@ def test_layered_checkpoint_without_grains_starts_with_clean_small_ones():
     from legoesm.driver.model_driver import ModelDriver
     cfg = _cfg(snow_column=SnowColumnConfig(albedo="snicar"))
     old = _state(_cfg(), 2, T_soil=268.0, swe=12.0)
+    saved = {f"land_ml_{k}": np.asarray(v) for k, v in old._asdict().items() if v is not None and k != "canopy_x"}
     run = SimpleNamespace(_check_land_soil_dz=lambda dz: None,
                           config=SimpleNamespace(land_ice_sheet_firn_density_kg_m3=None),
-                          _carry_aux={f"land_ml_{k}": np.asarray(v) for k, v in old._asdict().items()
-                                      if v is not None and k != "canopy_x"},
+                          _carry_aux=dict(saved),
                           _land_ml_state=init_multilayer_land_state(2, cfg),
                           physics=SimpleNamespace(land_ml_cfg=cfg))
     ModelDriver._restore_land_ml_from_carry_aux(run)
     np.testing.assert_array_equal(run._land_ml_state.snow_ice_layers, old.snow_ice_layers)
     np.testing.assert_allclose(run._land_ml_state.snow_radius_layers, 54.526)
     assert float(jnp.sum(run._land_ml_state.snow_soot_layers + run._land_ml_state.snow_dust_layers)) == 0.0
-    run._carry_aux["land_ml_snow_radius_layers"] = np.full((2, 5), 300.0)       # some of the three only
+    run._carry_aux = {**saved, "land_ml_snow_radius_layers": np.full((2, 5), 300.0)}      # some of the three only
     with pytest.raises(ValueError, match="missing=.'snow_dust_layers', 'snow_soot_layers'"):
         ModelDriver._restore_land_ml_from_carry_aux(run)
 
