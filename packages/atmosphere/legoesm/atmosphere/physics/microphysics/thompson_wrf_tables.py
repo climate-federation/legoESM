@@ -17,9 +17,11 @@ Two tables are evaluated only where ``mp_physics=8`` can read them:
 ``qr_acr_qg`` for the one graupel density ``idx_bg1`` (``dimNRHG=1``, exactly
 as WRF allocates it) and ``freezeH2O`` for the one ice-nuclei index the
 scheme looks up (``xni = 1000 /m^3`` is a constant when not aerosol-aware);
-:func:`freeze_h2o` evaluates any index for the oracle comparison.
-``tpc_wev/tnc_wev`` (aerosol-aware evaporation only) and ``tnccn_act`` are not
-built.  ``WRF_THOMPSON_TABLES`` lists every table this module provides.
+:func:`freeze_h2o` evaluates any index, :func:`freeze_h2o_all` all of them.
+The two tables only the aerosol-aware scheme reads (``tnc_wev``, ``tnccn_act``)
+are in :mod:`.thompson_wrf_aerosol`; ``tpc_wev`` is read by commented-out lines
+only and is not built.  ``WRF_THOMPSON_TABLES`` lists every table this module
+provides.
 """
 from __future__ import annotations
 
@@ -394,7 +396,8 @@ def _rain_psd(c):
     return (n0r[..., None] * dr ** MU_R * np.exp(-lamr[..., None] * dr) * c["dtr"])
 
 
-def _vr(dr):
+def rain_fall_speed(dr):
+    """Rain terminal speed polynomial of the collection tables, Ef_rw and Eff_aero [m/s]."""
     return (_VR_POLY[0] + _VR_POLY[1] * dr + _VR_POLY[2] * dr * dr
             + _VR_POLY[3] * dr * dr * dr + _VR_POLY[4] * dr * dr * dr * dr)
 
@@ -417,7 +420,7 @@ def qr_acr_qg():
     c = init_constants()
     dr, dg = c["Dr"], c["Dg"]
     ib = IDX_BG1 - 1
-    vr = _vr(dr)
+    vr = rain_fall_speed(dr)
     vg = c["av_g"][ib] * dg ** c["bv_g"][ib]
     nr = _rain_psd(c)
     n0e = N0G_EXP[:, None]
@@ -482,7 +485,7 @@ def qr_acr_qs():
     """
     c = init_constants()
     dr, ds = c["Dr"], c["Ds"]
-    vr = _vr(dr)
+    vr = rain_fall_speed(dr)
     vs = _VR_RATIO_SNOW * AV_S * ds ** BV_S * np.exp(-FV_S * ds)
     nr = _rain_psd(c)
     ns = _snow_moments_tab(c)
@@ -528,6 +531,60 @@ def _bigg_prob(vol, texp):
     return np.array([max(0.0, 1.0 - math.exp(_BIGG_A * v * _BIGG_B * texp)) for v in vol])
 
 
+def cloud_psd(c):
+    """N_c(n) of every (r_c(i), t_Nc(j)) droplet spectrum, shape (ntb_c, nbc, nbc)."""
+    dc, tnc = c["Dc"], c["t_Nc"]
+    nu_c = nu_c_of(tnc)                                            # (nbc,)
+    lamc = (tnc[None, :] * AM_R * c["ccg"][1, nu_c - 1] * c["ocg1"][nu_c - 1]
+            / R_C[:, None]) ** c["obmr"]                           # (ntb_c, nbc)
+    n0c = tnc[None, :] * c["ocg1"][nu_c - 1] * lamc ** c["cce"][0, nu_c - 1]
+    return (n0c[..., None] * dc[None, None, :] ** nu_c[None, :, None]
+            * np.exp(-lamc[..., None] * dc) * c["dtc"])
+
+
+@functools.lru_cache(maxsize=1)
+def _freeze_spectra():
+    """Bin masses, the graupel-sized flag's complement and the number spectra of
+    freezeH2O, largest bin first (the order the oracle sums in)."""
+    c = init_constants()
+    massr = AM_R * c["Dr"] ** BM_R
+    massc = AM_R * c["Dc"] ** BM_R
+    nr = np.transpose(_rain_psd(c), (1, 0, 2))                     # (ntb_r, ntb_r1, nbr)
+    return tuple(np.ascontiguousarray(a[..., ::-1]) for a in (
+        massr, massc, massr < c["xm0g"], nr, cloud_psd(c)))        # last: (ntb_c, nbc, nbc)
+
+
+def _freeze_texp(m_index):
+    """Texp of freezeH2O at k = 1..45 for ice-nuclei index ``m_index`` (1-based)."""
+    t_adjust = max(-_T_ADJ_MAX, min(_T_ADJ_MAX - math.log10(NT_IN[m_index - 1]), _T_ADJ_MAX))
+    return [math.exp(float(k + 1) - t_adjust * 1.0) - 1.0 for k in range(N_TC)]
+
+
+def _freeze_at(texp):
+    """The six freezing tables at one ``Texp``: four (ntb_r, ntb_r1), two (ntb_c, nbc)."""
+    massr, massc, small, nr, ncb = _freeze_spectra()
+    orho_w = 1. / RHO_W
+
+    def pick(a, stop):
+        return np.take_along_axis(a, stop[..., None], axis=-1)[..., 0]
+
+    # rain, summed from the largest bin down (loop EXITs once the frozen
+    # mass reaches r_r(i))
+    pn = _bigg_prob(massr * orho_w, texp) * nr
+    pm = pn * massr
+    cs1 = np.cumsum(np.where(small, pm, 0.0), axis=-1)
+    cs2 = np.cumsum(np.where(small, 0.0, pm), axis=-1)
+    stop = _first_exceed(cs1 + cs2, R_R[:, None, None])
+    tni_qrfz = pick(np.cumsum(np.where(small, pn, 0.0), axis=-1), stop)
+    tnr_qrfz = pick(np.cumsum(np.where(small, 0.0, pn), axis=-1), stop)
+    # cloud water
+    pnc = _bigg_prob(massc * orho_w, texp) * ncb
+    cm = np.cumsum(pnc * massc, axis=-1)
+    stopc = _first_exceed(cm, R_C[:, None, None])
+    tni_qcfz = np.minimum(init_constants()["t_Nc"], pick(np.cumsum(pnc, axis=-1), stopc))
+    return pick(cs1, stop), tni_qrfz, pick(cs2, stop), tnr_qrfz, pick(cm, stopc), tni_qcfz
+
+
 def freeze_h2o(m_index):
     """Bigg (1953) freezing tables for ice-nuclei index ``m_index``
     (1-based, WRF's ``m``) at every temperature index ``k`` = 1..45.
@@ -535,51 +592,21 @@ def freeze_h2o(m_index):
     Returns tpi_qrfz, tni_qrfz, tpg_qrfz, tnr_qrfz shaped (ntb_r, ntb_r1, 45)
     and tpi_qcfz, tni_qcfz shaped (ntb_c, nbc, 45).
     """
-    c = init_constants()
-    dr, dc = c["Dr"], c["Dc"]
-    massr = AM_R * dr ** BM_R
-    massc = AM_R * dc ** BM_R
-    orho_w = 1. / RHO_W
-    t_adjust = max(-_T_ADJ_MAX, min(_T_ADJ_MAX - math.log10(NT_IN[m_index - 1]), _T_ADJ_MAX))
-    nr = np.transpose(_rain_psd(c), (1, 0, 2))[..., ::-1]           # (ntb_r, ntb_r1, nbr), largest bin first
-    tnc = c["t_Nc"]
-    nu_c = nu_c_of(tnc)                                            # (nbc,)
-    lamc = (tnc[None, :] * AM_R * c["ccg"][1, nu_c - 1] * c["ocg1"][nu_c - 1]
-            / R_C[:, None]) ** c["obmr"]                           # (ntb_c, nbc)
-    n0c = tnc[None, :] * c["ocg1"][nu_c - 1] * lamc ** c["cce"][0, nu_c - 1]
-    ncb = (n0c[..., None] * dc[None, None, :] ** nu_c[None, :, None]
-           * np.exp(-lamc[..., None] * dc) * c["dtc"])[..., ::-1]  # (ntb_c, nbc, nbc), largest first
-    small = (massr < c["xm0g"])[::-1]
-    massr_d, massc_d = massr[::-1], massc[::-1]
-    out = [np.empty((NTB_R, NTB_R1, N_TC)) for _ in range(4)]
-    out += [np.empty((NTB_C, NBC, N_TC)) for _ in range(2)]
+    return tuple(np.stack(a, axis=-1)
+                 for a in zip(*(_freeze_at(t) for t in _freeze_texp(m_index))))
 
-    def pick(a, stop):
-        return np.take_along_axis(a, stop[..., None], axis=-1)[..., 0]
 
-    for k in range(N_TC):
-        texp = math.exp(float(k + 1) - t_adjust * 1.0) - 1.0
-        # rain, summed from the largest bin down (loop EXITs once the frozen
-        # mass reaches r_r(i))
-        prob = _bigg_prob(massr_d * orho_w, texp)
-        pn = prob * nr
-        pm = pn * massr_d
-        cs1 = np.cumsum(np.where(small, pm, 0.0), axis=-1)
-        cs2 = np.cumsum(np.where(small, 0.0, pm), axis=-1)
-        stop = _first_exceed(cs1 + cs2, R_R[:, None, None])
-        out[0][..., k] = pick(cs1, stop)
-        out[1][..., k] = pick(np.cumsum(np.where(small, pn, 0.0), axis=-1), stop)
-        out[2][..., k] = pick(cs2, stop)
-        out[3][..., k] = pick(np.cumsum(np.where(small, 0.0, pn), axis=-1), stop)
-        # cloud water
-        probc = _bigg_prob(massc_d * orho_w, texp)
-        pnc = probc * ncb
-        cm = np.cumsum(pnc * massc_d, axis=-1)
-        stop = _first_exceed(cm, R_C[:, None, None])
-        out[4][..., k] = pick(cm, stop)
-        out[5][..., k] = pick(np.minimum(tnc[None, :, None], np.cumsum(pnc, axis=-1)), stop)
-    tpi_qrfz, tni_qrfz, tpg_qrfz, tnr_qrfz, tpi_qcfz, tni_qcfz = out
-    return tpi_qrfz, tni_qrfz, tpg_qrfz, tnr_qrfz, tpi_qcfz, tni_qcfz
+@functools.lru_cache(maxsize=1)
+def freeze_h2o_all():
+    """:func:`freeze_h2o` for every ice-nuclei index m = 1..ntb_IN on a new last
+    axis (WRF's full tables, which only the aerosol-aware scheme reads).
+
+    ``k`` and ``m`` enter through ``Texp`` alone, so each distinct value is summed once.
+    """
+    texp = np.array([_freeze_texp(m) for m in range(1, NTB_IN + 1)]).T       # (45, ntb_IN)
+    uniq, inv = np.unique(texp, return_inverse=True)
+    return tuple(np.stack(a, axis=-1)[..., inv.reshape(texp.shape)]
+                 for a in zip(*(_freeze_at(t) for t in uniq.tolist())))
 
 
 @functools.lru_cache(maxsize=1)
@@ -645,7 +672,7 @@ def table_efrw():
          + _EF_RW_C3B[3] + zero],
         _EF_RW_C3C[0] * x * x * x + _EF_RW_C3C[1] * x * x + _EF_RW_C3C[2] * x
         + _EF_RW_C3C[3] + zero)
-    vtr = _vr(dr)
+    vtr = rain_fall_speed(dr)
     stokes = dc * dc * vtr * RHO_W / (_STOKES_C * _VISC_EF * dr)
     with np.errstate(invalid="ignore", divide="ignore"):
         bg = _ef_bg(stokes, p)
