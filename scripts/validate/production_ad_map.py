@@ -167,12 +167,12 @@ def _with_x(state, x):
 
 def state_fields(state):
     """The float arrays of a model state by name (``T``, ``p_s``, ``q_r``, ...), without
-    the wrappers around them (``.tracers['q_r'].data``)."""
+    the wrappers around them (``.tracers['q_r']`` and the one leaf of a ``Field``)."""
     out = {}
     for path, a in jax.tree_util.tree_leaves_with_path(state):
         if jnp.issubdtype(jnp.result_type(a), jnp.inexact) and jnp.ndim(a):
-            words = [str(getattr(p, "key", getattr(p, "name", p))) for p in path]
-            name = ".".join(w for w in words if w not in ("tracers", "data"))
+            words = (str(getattr(p, "key", getattr(p, "name", p))) for p in path)
+            name = ".".join(w for w in words if w != "tracers" and not w.isdigit())
             if name in out:
                 raise ValueError(f"state_fields: two leaves are called {name!r}")
             out[name] = a
@@ -184,13 +184,13 @@ def judge_windows(run, x, rest, h):
 
     ``run(x, *rest)``: the final state of every window, window on axis 0 of every leaf.
     The gradient is the reverse mode of that same function; the finite differences use
-    the steps ``100 h, 10 h, h``: the large ones for fields that respond weakly, the
-    small one where a switch is near."""
+    the steps ``h``, ``h / 10`` and ``h / 100``: the large one for fields that respond
+    weakly, the small one where a switch of the physics is near."""
     fwd = jax.jit(lambda z, *r: state_fields(run(z, *r)))
     grad = jax.jit(jax.grad(lambda z, w, *r: sum(
         jnp.sum(w[k] * a) for k, a in state_fields(run(z, *r)).items())))
     return judge_gradient(lambda z: fwd(z, *rest), lambda z, w: grad(z, w, *rest),
-                          x, _direction(x), (100.0 * h, 10.0 * h, h))
+                          x, _direction(x), (h, h / 10.0, h / 100.0))
 
 
 def make_grad_stash(n_steps, example, step0=0):
@@ -1071,11 +1071,10 @@ def build_parser():
                          "the physics call's order) to trace")
     ap.add_argument("--resolution", type=int, default=3)
     ap.add_argument("--n-steps", type=int, default=16)
-    ap.add_argument("--h", type=float, default=None,
+    ap.add_argument("--h", type=float, default=1e-3,
                     help="finite-difference step in units of the direction "
-                         "(0.1 K, 1e-3 of a tracer); default 1e-3, with "
-                         "--check-windows 1e-5: larger steps cross switches of "
-                         "the physics (#2679)")
+                         "(0.1 K, 1e-3 of a tracer); the verdicts of "
+                         "--check-windows also use h/10 and h/100")
     ap.add_argument("--h-sweep", action="store_true",
                     help="FD at h x {100, 10, 1, 0.1, 0.01}")
     ap.add_argument("--direction", default="both",
@@ -1184,8 +1183,6 @@ def main(argv=None):
         raise SystemExit(f"--direction {a.direction!r} is not T or an --x-tracers")
     if a.check_windows and a.stage != "timing":
         raise SystemExit("--check-windows belongs to --stage timing")
-    if a.h is None:
-        a.h = 1e-5 if a.check_windows else 1e-3
     if a.rad_fp64 is None:
         a.rad_fp64 = a.check_windows
     RAD_FP64 = a.rad_fp64
@@ -1204,7 +1201,7 @@ def main(argv=None):
           f"schedule={a.schedule} checkpoints={a.checkpoints} "
           f"storage={a.storage} hold_cloud_sample={a.hold_cloud_sample} "
           f"follow_trace_condensate={a.follow_trace_condensate} "
-          f"h={a.h:g} rad_fp64={a.rad_fp64} sha={_git_sha()}", flush=True)
+          f"rad_fp64={a.rad_fp64} sha={_git_sha()}", flush=True)
     print(f"CODE {code_provenance()}", flush=True)
     if a.stash_modules and a.stage != "physics":
         raise SystemExit("--stash-modules applies to --stage physics only")
@@ -1643,11 +1640,11 @@ def main(argv=None):
     if a.check_windows:
         code = 1 if failed else exit_code(judged)
         count = collections.Counter(r["verdict"] for r in judged)
-        print(f"CHECK_WINDOWS gradient against finite differences, (window, "
-              f"field) pairs: {dict(count)}" + (
+        print(f"CHECK_WINDOWS exit={code}; gradient against finite differences, "
+              f"(window, field) pairs: {dict(count)}" + (
                   "; NOTHING WAS CHECKED" if code == EXIT_NOTHING_CHECKED else ""),
               flush=True)
-    print(f"PROBE_DONE exit={code}", flush=True)
+    print("PROBE_DONE", flush=True)
     return code
 
 

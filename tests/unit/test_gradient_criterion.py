@@ -213,10 +213,11 @@ def test_convergence_ratio_and_the_bound_it_implies(ratio, converges):
 
 def test_kessler_column_physics():
     """A real column scheme (condensation, conversion, evaporation, rain fall)."""
-    from legoesm import constants
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
     from legoesm.thermo import saturation_mixing_ratio
+
+    from legoesm import constants
     nlev = 12
     p = jnp.broadcast_to(jnp.linspace(3.0e4, 9.8e4, nlev), (6, nlev))
     dz = jnp.full((6, nlev), 700.0)

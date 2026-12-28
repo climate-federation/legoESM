@@ -25,12 +25,16 @@ import production_ad_map as pam  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _model_as_it_was(monkeypatch):
-    """The tool changes two model modules in place; put them back after each test."""
+    """The tool changes model modules in place; put them back after each test."""
+    import legoesm.atmosphere.physics.combined as comb
     from legoesm.atmosphere.physics.clouds import subcolumns
     from legoesm.atmosphere.physics.microphysics import _warm_rain
     monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)
     monkeypatch.setattr(_warm_rain, "MG2_TRACE_GRADIENT_FLOOR",
                         _warm_rain.MG2_TRACE_GRADIENT_FLOOR)
+    monkeypatch.setattr(pam, "RAD_FP64", pam.RAD_FP64)
+    for name in pam._SPIED:
+        monkeypatch.setattr(comb, name, getattr(comb, name))
 
 
 def test_grad_check_on_a_known_linear_map():
@@ -187,7 +191,6 @@ def _run_check_windows(monkeypatch, *argv, derivative=1.0):
     monkeypatch.setattr(mds, "mpas_segment", segment)
     monkeypatch.setattr(mds, "stack_windows", stack)
     monkeypatch.setattr(pam, "build_driver", driver)
-    monkeypatch.setattr(pam, "install_spies", lambda rec: None)
     return pam.main(["--stage", "timing", "--check-windows", "--timing-steps", "2",
                      "--repeats", "1", *argv])
 
@@ -221,14 +224,12 @@ def test_check_windows_that_checks_nothing_fails(monkeypatch, capsys):
         pam.main(["--stage", "step", "--check-windows"])
 
 
-@pytest.mark.parametrize("argv,h,fp64", [
-    (("--check-windows",), "1e-05", True), ((), "0.001", False),
-    (("--check-windows", "--h", "1e-4", "--no-rad-fp64"), "0.0001", False)])
-def test_finite_difference_defaults(monkeypatch, capsys, argv, h, fp64):
-    monkeypatch.setattr(pam, "install_spies", lambda rec: None)
-    monkeypatch.setattr(pam, "RAD_FP64", False)
+@pytest.mark.parametrize("argv,fp64", [
+    (("--check-windows",), True), ((), False), (("--rad-fp64",), True),
+    (("--check-windows", "--no-rad-fp64"), False)])
+def test_radiation_is_double_where_finite_differences_judge(monkeypatch, capsys, argv, fp64):
     _main_up_to_the_export(monkeypatch, "--stage", "timing", *argv)
-    assert f"h={h} rad_fp64={fp64} " in capsys.readouterr().out
+    assert f"rad_fp64={fp64} " in capsys.readouterr().out
     assert pam.RAD_FP64 is fp64
 
 
@@ -241,6 +242,7 @@ def test_state_roundtrip_helpers():
     S = collections.namedtuple("S", "T tracers")
     st = S(T=T, tracers={"q_v": q})
     x = pam._state_x(st)
+    assert set(pam.state_fields(st)) == {"T", "q_v"}
     x2 = {"T": x["T"] + 1.0, "q_v": x["q_v"] * 2.0}
     st2 = pam._with_x(st, x2)
     assert float(st2.T.data[0, 0]) == 2.0
