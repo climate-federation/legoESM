@@ -8,7 +8,11 @@ Wood takes decades to follow its growth, so not the wood pool but the growth of 
 with the observed biomass: with the wood that this growth would hold at the model's default lifetime
 of wood, 27 years (tropical plots: median 50 for stems alone, Galbraith et al. 2013, Plant Ecol.
 Divers. 6, 139; shorter with branches and coarse roots). Growth has to be right here, because it
-shares its carbon with leaves and roots; the lifetime is refined later (``fit_slow_carbon.py``). The
+shares its carbon with leaves and roots; the lifetime is refined later (``fit_slow_carbon.py``) with
+the same map, which fixes growth times lifetime, not each. What supports this split: per area of
+trees the target asks for 508 gC/m2/yr at ten Amazonian plots that measure 432 (260 to 580; stems,
+branches and coarse roots, Aragao et al. 2009, Biogeosciences 6, 2759, Table 3), while the default
+parameters grow 1,113. Compare the fitted growth with such plots before the lifetime is refined. The
 wood pools start at the observed biomass, so that they respire what they should. Leaves and fine
 roots, some 5 to 10 % of the observed biomass, count as wood.
 
