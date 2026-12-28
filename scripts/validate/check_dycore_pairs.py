@@ -35,7 +35,7 @@ def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n
     failures = []
     if set(want) != set(dirs):
         failures.append(f"shifts {sorted(dirs)} given, manifest has {sorted(want)}")
-    rows, warm, commits = [], [], set()
+    rows, warm, commits, layout = [], [], set(), None
     for shift, d in sorted(dirs.items()):
         d = Path(d)
         starts = sorted(want.get(shift, []))
@@ -46,14 +46,13 @@ def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n
             failures.append(f"{d.name}: non-finite runs {bad}")
         grid = np.load(d / "grid_static.npz")
         area = float(grid["area_m2"].astype(np.float64).sum())
-        layout = None
         for i, t in enumerate(found):
             ds = xr.open_zarr(str(d / f"{t}.zarr"))
             commits.add(ds.attrs.get("git_sha"))
             shapes = {k: ds[k].shape for k in ds}
             layout = layout or shapes
             if shapes != layout:
-                failures.append(f"{shift:+g} K {t}: other arrays than {found[0]}")
+                failures.append(f"{shift:+g} K {t}: other arrays than the first store")
             a = json.loads(ds.attrs["sample"])
             b0, b1 = a["budgets_start"], a["budgets_end"]
             native = [k for k in ds if k.startswith(("in_state_", "state_"))]
@@ -99,7 +98,7 @@ def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n
                     failures.append(f"{shift:+g} K {t}: {k} {row[k]:.3e} beyond {bar:g}")
             if i:
                 warm.append(row["seconds"])
-    if len(commits) > 1:
+    if len(commits) > 1 or None in commits:
         failures.append(f"made by {len(commits)} commits: {sorted(map(str, commits))}")
     summary = dict(n=len(rows), n_warm=len(warm),
                    warm_median_s=float(np.median(warm)) if warm else float("nan"),
