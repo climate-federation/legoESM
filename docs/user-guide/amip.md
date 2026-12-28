@@ -231,7 +231,7 @@ explicitly through `--config` (see above).
 - **Turbulence**: `--turbulence` (default `louis`; production `clubb`)
 - **Surface fluxes**: `--surface-bulk-scheme {constant,coare3,large_yeager,large_yeager_cesm,none}` (default `constant`)
 - **Clouds**: `--clouds {none,sundqvist,xu_randall,cam6_clubb,resolved}` (default `xu_randall`; `cam6_clubb` runs only on the column loop: MPAS or a `column_lane` deck)
-- **Microphysics**: `--microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,thompson_aerosol,p3,sdm,fast_sbm,ifs_cloudsc,icon_graupel,icon_cloudice,icon_cloudice2mom,icon_aes_graupel}` (default `sundqvist`; production `morrison`). The options of the Thompson schemes go into a block `thompson:` or `thompson_aerosol:` of the deck, or `--thompson` / `--thompson-aerosol` as JSON; [which scheme?](choosing_options.md#4-which-microphysics)
+- **Microphysics**: `--microphysics {none,kessler,sundqvist,seifert_beheng,morrison,thompson,thompson_aerosol,p3,sdm,fast_sbm,ifs_cloudsc,icon_graupel,icon_cloudice,icon_cloudice2mom,icon_aes_graupel}` (default `sundqvist`; production `morrison`). `thompson_aerosol` runs on the hydrostatic MPAS grid only, and both Thompson schemes need `--precision fp64` or another 64-bit mode. Their options go into a block `thompson:` or `thompson_aerosol:` of the deck, or `--thompson` / `--thompson-aerosol` as JSON; [which scheme?](choosing_options.md#4-which-microphysics)
 - **Gravity-wave drag**: `--gravity-wave-drag` (default `mcfarlane`; `+`-joined compositions such as `hines+mcfarlane` accepted)
 - **Ozone**: `--ozone-source {standard,analytical,mls,none}` or `--ozone-forcing external --ozone-file …`
 - **GHG / aerosol**: `--ghg-forcing {constant,external}`, `--aerosol-forcing {off,external}`, `--aerosol-ccn`

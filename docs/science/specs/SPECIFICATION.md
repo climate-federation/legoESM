@@ -1627,7 +1627,7 @@ Full AMIP simulation on the FV cubed-sphere dycore with operator-split physics:
 | **Ozone** | Standard (US Std Atm 1976), analytical (lat-dependent), or none |
 | **Clouds** | None (clear-sky), Sundqvist (RH-based), or Xu-Randall (RH+condensate) |
 | **Convection** | SBM (Frierson 2007, τ_c = 2 hr) |
-| **Microphysics** | None, Kessler, Sundqvist, Seifert-Beheng, Morrison, Thompson (also aerosol-aware), P3, SDM, fast SBM, IFS CLOUDSC, ICON schemes |
+| **Microphysics** | None, Kessler, Sundqvist, Seifert-Beheng, Morrison, Thompson |
 | **BL exchange** | Bulk aerodynamic (constant, COARE3, or Large-Yeager) |
 | **Surface albedo** | Constant or dynamic (snow feedback + ice T-dependent + ocean zenith) |
 | **Condensation** | Saturation adjustment (disabled when microphysics active) |

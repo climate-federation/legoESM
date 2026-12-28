@@ -72,9 +72,9 @@ scm = SingleColumnModel.create(
 final_state, history = scm.run(nsteps=288, save_every=12)
 ```
 
-Any other microphysics is one word: `MicrophysicsConfig(scheme="thompson")`,
+Another microphysics is one word (all but `ifs_cloudsc`, which needs the MPAS lane): `MicrophysicsConfig(scheme="thompson")`,
 `"morrison"`, `"p3"`, ... ([which one?](choosing_options.md#4-which-microphysics)).
-`"thompson_aerosol"` also starts the aerosol numbers from WRF's profiles; give
+The Thompson schemes need `JAX_ENABLE_X64=1`. `"thompson_aerosol"` also starts the aerosol numbers from WRF's profiles; give
 your own with `SingleColumnModel.create(..., number_profiles=...)`
 ([ice_nuclei_seeding.md](ice_nuclei_seeding.md)).
 

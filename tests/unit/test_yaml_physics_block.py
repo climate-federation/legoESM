@@ -117,6 +117,13 @@ def test_thompson_and_its_options_are_selectable(scheme, option, value):
     assert getattr(getattr(ec, scheme), option) == value
     with pytest.raises(ValueError, match="unknown"):
         _ec({**run, "physics": {"microphysics": scheme, scheme: {"no_such_option": 1}}})
+    with pytest.raises(ValueError, match=f"{scheme} block requires"):
+        _ec({**run, "physics": {"microphysics": "kessler", scheme: block}}).validate_strict()
+
+
+def test_icon_cloud_cover_block_reaches_experiment_config():
+    ec = _ec({"physics": {"clouds": "icon_koe", "icon_koe": {}}})
+    assert ec.icon_koe == type(ec.icon_koe)() and ec.icon_koe is not None
 
 
 def test_absent_physics_block_preserves_defaults():

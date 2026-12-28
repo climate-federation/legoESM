@@ -750,12 +750,17 @@ atmosphere core \citep{Lin2004}.
 The \texttt{PhysicsPipeline} class composes all physical parameterisations
 into a single callable that is invoked once per physics step (every
 dynamics step unless a physics cadence is set; Section~\ref{sec:physics-cadence}).
-By default the parameterisations are evaluated on the state the dynamics left,
-and their tendencies are added (Figure~\ref{fig:physics-step}); a process meets
-the changes of the others in the next step.  The exception is the
-macro/microphysics sub-cycle of Section~\ref{sec:physics-cadence}, where
-convection, turbulence and microphysics follow one another.  The calling
-sequence within a single step is:
+By default the parameterisations read one common state and their tendencies are
+added (Figure~\ref{fig:physics-step}); a process meets the changes of the others
+in the next step.  On the finite-volume and MPAS cores the common state is the one
+the dynamics left; the spectral core evaluates the physics inside its own time
+step, with leapfrog at the previous time level.  Four choices bring an order of
+their own: with two or more macro/microphysics sub-steps
+(Section~\ref{sec:physics-cadence}) the processes follow one another as in CAM;
+IFS CLOUDSC reads the state after the convection; the ICON cloud cover reads the
+increments of convection and turbulence; and the turbulent orographic form drag
+of Beljaars acts after turbulence and microphysics.  The calling sequence within a
+single step is:
 
 \begin{enumerate}[nosep]
   \item \textbf{Dynamics step}: Update winds, temperature, surface pressure,
@@ -789,8 +794,8 @@ sequence within a single step is:
 \draw[go] (sum) -- (fix);
 \draw[go] (fix.south) -- ++(0,-30mm) -| node[tag,pos=0.25,below]{next step} (dyn.south);
 \end{tikzpicture}
-\caption{One step of the atmosphere.  All processes read the same state and
-their tendencies are added.  \texttt{none} switches a process off.}
+\caption{One step of the atmosphere in the default order: all processes read the
+same state and their tendencies are added.  The text names the exceptions.  \texttt{none} switches a process off.}
 \label{fig:physics-step}
 \end{figure}
 
@@ -845,12 +850,13 @@ discretisation.
 
 \section{Time-Split vs Process-Split}
 
-legoESM uses \textbf{time-split} coupling: dynamics and physics operate
+Between dynamics and physics, legoESM uses \textbf{time-split} coupling on every
+core but the spectral one: the two operate
 sequentially within each timestep, so the physics sees the fully advected state
 rather than a partial tendency.  Physics tendencies are computed from
 the dynamics-updated state and applied as a forward-Euler update.  In
-process-split coupling, by contrast, dynamics and physics tendencies are
-evaluated from the same time-level state and summed; the sequential update
+process-split coupling, by contrast, the tendencies of the dynamics and of the
+physics are evaluated from the same time-level state and summed; the sequential update
 chosen here hands the physics a column the dynamics has finished with, and is
 natural for the finite-volume dycores that remap onto a
 Lagrangian vertical coordinate internally before physics is applied.
@@ -2416,7 +2422,7 @@ Figure~\ref{fig:micro-choice} is a guide to the choice; the option is
 \node[ask,text width=3.1cm,right=of q,yshift=-38mm] (c) {drops resolved by size};
 \node[brick=legoatm,text width=7.2cm,right=of a] (a1) {\texttt{kessler} (warm rain)\\ \texttt{sundqvist} (large-scale condensation)};
 \node[brick=legoatm,text width=7.2cm,right=of b,yshift=14mm] (b1) {\texttt{morrison}: CAM6 MG2, used in production};
-\node[brick=legoorc,text width=7.2cm,below=3mm of b1] (b2) {\texttt{thompson}: WRF \texttt{mp\_physics=8}\\ \texttt{thompson\_aerosol}: \texttt{mp\_physics=28}, prognostic aerosols, for seeding and dust};
+\node[brick=legoatm,text width=7.2cm,below=3mm of b1] (b2) {\texttt{thompson}: WRF \texttt{mp\_physics=8}\\ \texttt{thompson\_aerosol}: \texttt{mp\_physics=28}, prognostic aerosols, for seeding and dust};
 \node[brick=legoatm,text width=7.2cm,below=3mm of b2] (b3) {\texttt{p3}: one free ice category\\ \texttt{ifs\_cloudsc}, \texttt{icon\_graupel}, \ldots: IFS and ICON};
 \node[brick=legoatm,text width=7.2cm,right=of c] (c1) {\texttt{sdm}: super-droplets\\ \texttt{fast\_sbm}: size bins};
 \foreach \x in {a,b,c} \draw[go] (q.east) -- (\x.west);

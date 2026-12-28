@@ -12,13 +12,13 @@ coordinates and time integrators are swappable bricks, hence the "lego".
 
 ```mermaid
 flowchart TB
-    F["forcing and start state<br/>SST, gases, ozone, aerosol, ERA5"] --> ATM
     subgraph M["one JAX program"]
         ATM["atmosphere<br/>core + physics"] <--> CPL["coupler<br/>fluxes over surface tiles"]
         CPL <--> OCN["ocean"]
         CPL <--> ICE["sea ice"]
         CPL <--> LND["land and lakes"]
     end
+    F["forcing and start state<br/>SST, gases, ozone, aerosol, ERA5"] --> ATM
     M --> OUT["output<br/>fields, budgets, manifest"]
     M -.->|"jax.grad"| G["gradients: fit parameters,<br/>assimilate data, train networks"]
 ```
@@ -359,7 +359,7 @@ component plugs into the matrix framework.
 ### Atmosphere
 
 - **Dynamical cores** (canonical entries in `supported_matrix.py`):
-  - **Cubed-sphere FV3 duo-grid** (`fv3_duo`, the only cubed-sphere atmosphere core): one solver with a static hydrostatic / non-hydrostatic switch. The main lane runs dry dynamics plus, at most, Held–Suarez forcing or Kessler microphysics alone (hydrostatic only); full column physics runs on the column lane (`dycore.column_lane`). `float32` storage, MPI decomposition and other legacy options refuse; see [docs/architecture/cube_duo_only_retirement.md](docs/architecture/cube_duo_only_retirement.md)
+  - **Cubed-sphere FV3 duo-grid** (`fv3_duo`, the only cubed-sphere atmosphere core): one solver with a static hydrostatic / non-hydrostatic switch. The main lane runs dry dynamics plus, at most, Held–Suarez forcing, or Kessler or an ICON two-moment scheme alone (hydrostatic only); full column physics runs on the column lane (`dycore.column_lane`). `float32` storage, MPI decomposition and other legacy options refuse; see [docs/architecture/cube_duo_only_retirement.md](docs/architecture/cube_duo_only_retirement.md)
   - **Spectral / Gaussian grid** (semi-implicit, spherical-harmonic transforms, `complex128`): shallow water, hydrostatic, non-hydrostatic
   - **Lat-lon C-grid** (finite volume): shallow water, hydrostatic
   - **MPAS / Voronoi icosahedral**: hydrostatic, non-hydrostatic
@@ -371,7 +371,7 @@ component plugs into the matrix framework.
 - **Physics packages** (each with a config NamedTuple, factory dispatch in `integration.py`, and direct unit tests):
   - **Radiation**: gray (Frierson-style), RRTMGP correlated-k (LW + SW), and OpenIFS ecRad (`ecrad_ifs`, MPAS column lane only), with diurnal cycle, prescribed/transient ozone, aerosols (per-band SSA/asymmetry), solar TSI, and cloud–radiation coupling with McICA or maximum-random cloud overlap
   - **Convection**: Bechtold, Tiedtke, Kain–Fritsch, Zhang–McFarlane, Emanuel, Kuo, SBM, plus a deep convection adjustment (DCA) — sharing a unified mass-flux core with a stratospheric mass-flux gate
-  - **Microphysics**: Kessler, Sundqvist large-scale condensation, Morrison double-moment (CAM6 MG2 or SAM flavour), Seifert–Beheng, Thompson (WRF `mp_physics=8`) and aerosol-aware Thompson (`mp_physics=28`, for cloud seeding), P3, SDM, fast SBM, IFS CLOUDSC, ICON graupel and cloud-ice schemes, plus an ML emulator path; [which one?](docs/user-guide/choosing_options.md#4-which-microphysics)
+  - **Microphysics**: Kessler, Sundqvist large-scale condensation, Morrison double-moment (CAM6 MG2 or SAM flavour), Seifert–Beheng, Thompson (WRF `mp_physics=8`) and aerosol-aware Thompson (`mp_physics=28`, for cloud seeding; single column and hydrostatic MPAS), P3, SDM, fast SBM, IFS CLOUDSC, ICON graupel and cloud-ice schemes, plus an ML emulator path; [which one?](docs/user-guide/choosing_options.md#4-which-microphysics)
   - **Cloud fraction**: Sundqvist, Xu–Randall, and CAM6 CLUBB (PDF liquid fraction + CAM ice fraction)
   - **Boundary layer / turbulence**: Louis, Holtslag–Boville, YSU, EDMF, TKE 1.5-order, MYNN-2.5, CLUBB-lite, prognostic CLUBB, IFS VDF, Smagorinsky, surface-layer Monin–Obukhov, vertical diffusion, with PBL-height diagnosis
   - **Gravity-wave drag**: Lindzen, Hines, McFarlane, Rayleigh, E3SM/CAM (incl. frontogenesis source), prognostic spectral, IFS WMS, ML emulator; `+`-joined compositions (e.g. `hines+mcfarlane`)

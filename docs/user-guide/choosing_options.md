@@ -55,11 +55,11 @@ flowchart LR
     G["gaussian"] --> G1["spectral core<br/>needs 64 bit"]
     K["cubed_sphere"] --> K1["FV3 duo-grid core"]
 
-    M1 --> F["all column physics<br/>production AMIP runs here"]
+    M1 -->|"hydrostatic"| F["all column physics<br/>production AMIP runs here"]
     X1 --> P["most column physics"]
     G1 --> P
-    K1 -->|"main lane"| H["dry, Held-Suarez,<br/>or Kessler alone"]
-    K1 -->|"dycore.column_lane: true"| F2["full column physics"]
+    K1 -->|"main lane"| H["dry, Held-Suarez, or<br/>Kessler alone"]
+    K1 -->|"dycore.column_lane: true"| F2["full column physics<br/>without thompson_aerosol"]
 ```
 
 Start with `mpas` when you want full physics, and with `latlon` when you want a
@@ -68,11 +68,12 @@ start with a message that names the reason. It never falls back to something els
 
 ## 3. Which physics?
 
-One physics step evaluates one scheme per process and adds up what they change:
+You choose one scheme per process. Normally all of them read the same state, and
+what they change is added:
 
 ```mermaid
 flowchart LR
-    ST["state after<br/>the dynamics"] --> R["radiation"]
+    ST["state of<br/>the atmosphere"] --> R["radiation"]
     ST --> V["convection"]
     ST --> B["turbulence"]
     ST --> I["microphysics"]
@@ -85,9 +86,10 @@ flowchart LR
     SUM --> N["new state"]
 ```
 
-`none` switches a process off. With `cld_macmic_num_steps` of 2 or more
-(production AMIP uses 3) turbulence and microphysics run in turn after the
-convection, several times per step, as in CAM.
+`none` switches a process off. A few choices bring their own order instead: with
+`cld_macmic_num_steps` of 2 or more (production AMIP uses 3) the processes follow
+one another as in CAM, and turbulence and microphysics alternate; `ifs_cloudsc`,
+the `icon_koe` cloud cover and `tofd_beljaars` run after the processes they need.
 
 | Process | YAML run file (`legoesm run`) | AMIP deck and flag | Names |
 |---|---|---|---|
@@ -133,41 +135,47 @@ flowchart TD
 | `p3` | cloud, rain, one ice category with free properties | global lanes, single column, LES |
 | `ifs_cloudsc` | cloud fraction, liquid, ice, rain, snow | MPAS or a `column_lane` deck, with Bechtold convection |
 
-"Global lanes" leaves out the main lane of the cubed sphere, which takes Kessler
-only.
+"Global lanes" leaves out the main lane of the cubed sphere, which takes Kessler or
+an ICON two-moment scheme, alone. `ml_emulator` is a learned scheme and needs a
+trained model.
 
 ### Thompson in three lines
 
-Every way of starting a run knows both names:
+Every way of starting a run knows both names. The scheme computes in 64 bit, so ask
+for it; without it the run stops and says so.
 
 ```bash
 # template run
 python scripts/experiment/init_experiment.py 3d_idealized/hydrostatic_gray_1yr \
     --name thompson --output-dir runs/thompson \
     -o grid.resolution=3 -o time.duration_hours=24 \
+    -o hardware.precision.mode=fp64 \
     -o physics.microphysics=thompson
 ```
 
 ```yaml
 # deck for run_amip.py --config (or: --microphysics thompson_aerosol)
 grid_type: mpas
+precision: fp64
 microphysics: thompson_aerosol
 ```
 
 ```python
-# single column
+# single column, started with JAX_ENABLE_X64=1
 from legoesm.atmosphere.physics import MicrophysicsConfig
 MicrophysicsConfig(scheme="thompson")
 ```
 
-The options of a scheme go into a block with the scheme's name: under `physics:`
-in a `legoesm run` file, at the top level of an AMIP deck.
+The options go into a block with the scheme's name, `thompson:` or
+`thompson_aerosol:`: under `physics:` in a `legoesm run` file, at the top level of an
+AMIP deck. (Of the other schemes, a `legoesm run` file takes a block only for the
+`icon_koe` cloud cover; an AMIP deck has flat keys such as `morrison_...`.)
 
 ```mermaid
 flowchart LR
     T["thompson or<br/>thompson_aerosol"] --> S{"smoothing"}
     S -->|"smooth (default)"| A["water budget closes,<br/>gradients work"]
-    S -->|"wrf"| B["same numbers as WRF v4.8.0,<br/>with its hard switches"]
+    S -->|"wrf"| B["WRF v4.8.0 with<br/>its hard switches"]
     A --> U1["use it for climate,<br/>training, sensitivities"]
     B --> U2["use it to compare<br/>with WRF"]
 ```
@@ -183,7 +191,9 @@ physics:
 ```
 
 WRF's own form creates water where rain meets snow or cloud ice below 0 °C and
-reads its rain-graupel tables at a wrong row; the default form does neither.
+reads its rain-graupel tables at a wrong row; the default form does neither. In both
+forms cloud water that settles out of the lowest level counts as rain, which WRF
+leaves out: for WRF's own rain also set `cloud_sedimentation_to_precip: false`.
 All seeding options and limits are in
 [ice_nuclei_seeding.md](ice_nuclei_seeding.md).
 

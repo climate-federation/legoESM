@@ -29,13 +29,13 @@ codebase.
 
 ```mermaid
 flowchart TB
-    F["forcing and start state<br/>SST, gases, ozone, aerosol, ERA5"] --> ATM
     subgraph M["one JAX program"]
         ATM["atmosphere<br/>core + physics"] <--> CPL["coupler<br/>fluxes over surface tiles"]
         CPL <--> OCN["ocean"]
         CPL <--> ICE["sea ice"]
         CPL <--> LND["land and lakes"]
     end
+    F["forcing and start state<br/>SST, gases, ozone, aerosol, ERA5"] --> ATM
     M --> OUT["output<br/>fields, budgets, manifest"]
     M -.->|"jax.grad"| G["gradients: fit parameters,<br/>assimilate data, train networks"]
 ```
