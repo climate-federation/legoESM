@@ -73,10 +73,11 @@ def test_years_in_between_are_interpolated_and_clearing_takes_wood():
     got = slow_history(flows, position, left, 1.3, .8, C)
     pools, _ = slow_year(slow_equilibrium(known[0], 1.3, .8, C), known[0], 1.3, .8, C)
     between = jax.tree.map(lambda a, b: .75 * a + .25 * b, *known)
-    # 60 % of the wood is cleared, where the hourly run lost 60 % of its own; the soil gets the coarse roots of the difference.
+    # 60 % of the wood is cleared, where the hourly run (factors 1) lost 60 % of its own; the soil gets the coarse roots of the difference.
     np.testing.assert_allclose(cleared_wood_to_soil(C), .3 / 1.3 * C.decomp_rate / (C.decomp_rate + C.tor_litter), rtol=1e-12)
-    more = .6 * (pools.wood - between.wood / .4)
-    assert np.any(more > 100.) or np.any(more < -100.)
+    hourly, _ = slow_year(slow_equilibrium(known[0], 1., 1., C), known[0], 1., 1., C)
+    more = .6 * (pools.wood - hourly.wood)
+    assert np.any(np.abs(more) > 100.)
     between = between._replace(litter_to_soil=jnp.maximum(between.litter_to_soil + cleared_wood_to_soil(C) * more, 0.))
     pools, mean = slow_year(pools._replace(wood=.4 * pools.wood), between, 1.3, .8, C)
     for g, w in zip(got, mean):
@@ -94,7 +95,7 @@ def test_gradient():
 
 
 def test_changed_turnover_matches_the_hourly_model():
-    """Thirty years of the hourly carbon equations with other turnover rates, from the output of a run with the default ones."""
+    """The hourly carbon equations with other turnover rates for 30 and 150 years, from the output of a run with the default ones."""
     woody = np.array([1., .5, .1])
     full = lambda v: jnp.full(3, v)
     fire = clm5_fire_params(np.eye(17)[[4, 6, 14]], np.array([.6, .1, .01]))
@@ -119,15 +120,16 @@ def test_changed_turnover_matches_the_hourly_model():
     default = CarbonConfig(scheme="differland", woody=jnp.asarray(woody), fire=fire)
     start = CarbonState(full(20.), full(60.), full(200.), jnp.asarray(6000. * woody), full(80.), full(300.), full(3e3), full(6e3))
     start, _ = years(default, start, 6)
-    _, known = years(default, start, 30)
+    _, known = years(default, start, 150)
     changed = default._replace(tor_wood=2. * default.tor_wood, tor_som_slow=.6 * default.tor_som_slow, tor_som_passive=.6 * default.tor_som_passive)
-    _, want = years(changed, start, 30)
+    _, want = years(changed, start, 150)
     flows = slow_flows(known)
     end = SlowPools(start.C_wood, start.C_som_active, start.C_som_slow, start.C_som_passive)
-    for y in range(30):
-        end, mean = slow_year(end, jax.tree.map(lambda f: f[y], flows), 2., .6, default)
     # Half the wood respires less and so grows 4 % more in the forest, which the yearly model leaves out;
-    # the active soil gets the litter of that wood.
-    for name, got, tolerance in zip(("C_wood", "C_som_active", "C_som_slow", "C_som_passive"), mean, (.05, .05, .02, .02)):
-        assert np.all(np.abs(want[name][-1] / known[name][-1] - 1.) > .01), f"{name}: the changed rates must matter"
-        np.testing.assert_allclose(got, want[name][-1], rtol=tolerance, err_msg=name)
+    # active and slow soil get the litter of that wood.
+    limits = {29: (.05, .05, .02, .02), 149: (.08, .07, .07, .02)}
+    for y in range(150):
+        end, mean = slow_year(end, jax.tree.map(lambda f: f[y], flows), 2., .6, default)
+        for name, got, limit in zip(("C_wood", "C_som_active", "C_som_slow", "C_som_passive"), mean, limits.get(y, ())):
+            assert np.all(np.abs(want[name][y] / known[name][y] - 1.) > .01), f"{name}: the changed rates must matter"
+            np.testing.assert_allclose(got, want[name][y], rtol=limit, err_msg=f"{name} after {y + 1} years")

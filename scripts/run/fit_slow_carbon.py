@@ -220,8 +220,7 @@ def main(argv=None):
                       of_trees.mean(0), observed_years, fitted['by_type_tor_wood'])
 
     month = leaf.driver_months(cfg, ex)
-    with np.errstate(invalid='ignore'):
-        biomass = np.nanmean([np.asarray(month(f'{y}-07')['biomass'].value)[land] for y in seen_years], axis=0)
+    biomass = np.mean([np.asarray(month(f'{y}-07')['biomass'].value)[land] for y in seen_years], axis=0)     # NaN where a year is missing
     soil = observations.load_soil_targets(a.soil)['hwsd_mineral'][0].reshape(-1)[land] * observations.GRAMS_PER_KG
     plants = ex.vegetated[land]
     observed = {'biomass': np.where(plants, biomass, np.nan), 'soil': np.where(plants, soil, np.nan)}

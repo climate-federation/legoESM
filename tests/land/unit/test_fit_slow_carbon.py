@@ -64,6 +64,20 @@ def test_true_factors_are_found_and_hold_at_places_left_out():
         assert after[name]['log_rmse'] < .06 < .25 < before[name]['log_rmse'], (name, before, after)
 
 
+def test_every_year_uses_the_factors_of_its_plant_type():
+    history, _, kind = world(n=18)
+    one = np.ones((18, 17))
+    grass = one.copy()
+    grass[:, 14] = 3.
+    before, after = (S.stocks(f, one, history, CarbonConfig())['biomass'] - 800. for f in (one, grass))
+    always, cut = kind == 14, np.arange(18) % 9 == 0
+    assert not np.any(always & cut)
+    np.testing.assert_allclose(after[~always & ~cut], before[~always & ~cut], rtol=1e-12)
+    # Grass from the first year on: near a third of the wood.  From year 20 on: the wood of the trees is still going.
+    assert np.all(after[always] < .45 * before[always])
+    assert np.all((.45 * before[cut] < after[cut]) & (after[cut] < .95 * before[cut]))
+
+
 def test_factors_start_at_one_and_stay_inside_the_declared_bounds():
     history, predictors, _ = world(n=9)
     net = S.init_dense_mlp(predictors.shape[-1], 2, 32, 3, key=jax.random.PRNGKey(0))
@@ -104,3 +118,7 @@ def test_new_rates_join_the_parameters_of_the_first_stage(tmp_path):
     np.testing.assert_allclose(got.tor_som_passive[1], default.tor_som_passive * np.array([soil[0, 14], 1., soil[1, 13], soil[2, 2]]))
     with pytest.raises(ValueError, match='other places'):
         S.write_parameters(tmp_path / 'x.npz', tmp_path / 'first.npz', kind, land + 1, wood, soil)
+    (tmp_path / 'parameters.npz').touch()
+    needed = [x for name in ('config', 'run-config', 'fitted', 'start', 'years', 'soil') for x in (f'--{name}', 'x')]
+    with pytest.raises(FileExistsError):
+        S.main([*needed, '--out', str(tmp_path)])
