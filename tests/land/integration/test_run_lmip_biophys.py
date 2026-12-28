@@ -28,18 +28,20 @@ def _load_driver():
     return mod
 
 
-def _write_surfdata(path, nlat=8, nlon=16, nlev=7):
+def _write_surfdata(path, nlat=8, nlon=16, nlev=7, types=(4,)):
+    """One plant type everywhere, and one year of the map per entry of ``types`` (from 2000 on if several)."""
     lat = np.linspace(-85, 85, nlat); lon = np.linspace(0, 337.5, nlon)
-    pft = np.zeros((1, N_PFT_CLM5, nlat, nlon)); pft[0, 4] = 100.0
-    lai = np.zeros((12, N_PFT_CLM5, nlat, nlon)); lai[:, 4] = 4.0
+    n = len(types)
+    pft = np.zeros((n, N_PFT_CLM5, nlat, nlon)); pft[np.arange(n), types] = 100.0
+    lai = np.zeros((12, N_PFT_CLM5, nlat, nlon)); lai[:, types] = 4.0
     soil = lambda v: np.full((nlev, nlat, nlon), v)
     write_surfdata(
         path, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
         sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0),
         bulk_density=soil(1300.0), soil_color=np.full((nlat, nlon), 8.0),
-        year=np.array([2015.0]),
-        f_land=np.full((1, nlat, nlon), 100.0),
-        f_lake=np.zeros((1, nlat, nlon)), f_glacier=np.zeros((1, nlat, nlon)),
+        year=np.array([2015.0]) if n == 1 else 2000.0 + np.arange(n),
+        f_land=np.full((n, nlat, nlon), 100.0),
+        f_lake=np.zeros((n, nlat, nlon)), f_glacier=np.zeros((n, nlat, nlon)),
         pft_frac=pft, monthly_lai=lai, monthly_sai=np.zeros_like(lai),
         monthly_height_top=np.zeros_like(lai), monthly_height_bot=np.zeros_like(lai),
     )
@@ -694,9 +696,8 @@ def test_only_trees_and_shrubs_grow_wood(tmp_path):
     with netCDF4.Dataset(tmp_path / "sd.nc", "a") as ds:
         ds["pft_frac"][0, :, :, 6:] = 0.0                                    # west: rainforest only
         ds["pft_frac"][0, 14, :, 11:] = 100.0                                # east: C4 grass only
-        ds["pft_frac"][0, 4, :, 6:11] = 30.0                                 # between: both on 60 % of the ground
-        ds["pft_frac"][0, 14, :, 6:11] = 30.0
-        ds["pft_frac"][0, 0, :, 6:11] = 40.0
+        ds["pft_frac"][0, [4, 14], :, 6:11] = 40.0                           # between: both on 80 % of the ground
+        ds["pft_frac"][0, 0, :, 6:11] = 20.0
         ds["monthly_lai"][:, 14] = 4.0
     run = _carbon_run(tmp_path, "mixed", 400.0, ["C_wood", "a_wood", "c_gpp"])
     wood, growth = (np.asarray(run[k].values)[0] for k in ("C_wood", "a_wood"))
@@ -708,6 +709,21 @@ def test_only_trees_and_shrubs_grow_wood(tmp_path):
     assert np.asarray(run["c_gpp"].values)[0][:, east].max() > 1             # gC/m2/day: the grass grows, but no wood
     assert np.all(wood[:, east] == 0) and np.all(growth[:, east] == 0)
     assert growth[:, west].max() > 0 and growth[:, middle].max() > 0
+
+
+def test_wood_growth_follows_yearly_plant_cover(tmp_path):
+    """Rainforest in 2000, C4 grass in 2001: the run starts with a forest's wood, which stops growing at New Year."""
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14))
+    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "grid.resolution=4", "forcing.year_end=2001", "time.dt=21600.0", "time.n_steps=1464",           # 2000 and one day of 2001
+        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp]}]"]), tmp_path / "out") == 0
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
+        growth, wood, gpp = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp"))
+    np.testing.assert_allclose(wood[0], CarbonConfig().C_wood_init, rtol=1e-3)
+    assert growth[1456:1460].max() > 1 and gpp[1460:].max() > 1 and np.all(growth[1460:] == 0) and wood[1460:].min() > 0
 
 
 def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
