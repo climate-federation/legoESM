@@ -554,7 +554,7 @@ def native_data(tmp_path_factory):
 @pytest.mark.parametrize("precision", ["double", "single"])
 def test_native_model_output_has_the_input_totals(native_data, precision):
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
-    from legoesm.ml.conservation import native_totals
+    from legoesm.grids.neural_conservation import native_totals
     root, grid = native_data
     stores = trainer.split_stores(root)["train"]
     stats, static = trainer.compute_stats(stores, grid.weights), np.load(root / "grid_static.npz")

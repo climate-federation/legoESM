@@ -8,7 +8,7 @@ import pytest
 from jax.test_util import check_grads
 from legoesm.grids.fv3_native_gridstruct import FV3_GRAV, FV3_RADIUS_M, FV3_RDGAS
 from legoesm.grids.gaussian import create_gaussian_grid
-from legoesm.ml.conservation import conserve_native_totals, native_totals
+from legoesm.grids.neural_conservation import conserve_native_totals, native_totals
 
 pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="needs x64")
 KM = 6

@@ -122,7 +122,7 @@ def main(argv=None):
     project = None
     if native:
         from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
-        from legoesm.ml.conservation import native_totals
+        from legoesm.grids.neural_conservation import native_totals
         geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
                     static["ak_pa"], static["bk"],
                     np.asarray(tr.make_grid(static, "double").grid_area))

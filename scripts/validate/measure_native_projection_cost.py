@@ -33,7 +33,7 @@ def projection_cost(start, end, geometry, q_width, hours):
     """``(record, cost)``: budget changes and corrections, and per field the
     area-weighted RMSE of the correction over the output's spread, per level
     (None where the output has no spread)."""
-    from legoesm.ml.conservation import conserve_native_totals, native_totals
+    from legoesm.grids.neural_conservation import conserve_native_totals, native_totals
     area = np.asarray(geometry[3], dtype=np.float64)
     a, b = (native_totals(s, *geometry) for s in (start, end))
     fixed = conserve_native_totals(end, a, *geometry, q_width=q_width)

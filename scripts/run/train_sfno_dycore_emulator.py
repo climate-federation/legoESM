@@ -277,7 +277,10 @@ def carried_fields(static, dtype, hours):
     place to place."""
     import jax
     import jax.numpy as jnp
-    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import carried, semi_lagrangian_step
+    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import (
+        carried,
+        semi_lagrangian_step,
+    )
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     levels, seconds = native_levels(static, dtype), 3600.0 * hours
     ground = jnp.asarray(FV3_GRAV * static["surface_height_m"], dtype)
@@ -528,7 +531,7 @@ def make_projection(static, stats, q_width):
     ``start``, the input state in physical units."""
     import jax.numpy as jnp
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
-    from legoesm.ml.conservation import conserve_native_totals, native_totals
+    from legoesm.grids.neural_conservation import conserve_native_totals, native_totals
     mean, std = normalisation(stats)
     geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
                 static["ak_pa"], static["bk"],
