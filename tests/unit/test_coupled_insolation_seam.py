@@ -19,7 +19,8 @@ jax.config.update("jax_enable_x64", True)
 
 
 def _coupled_driver(insolation_start_doy, *, diurnal=False, orbit_options=None,
-                    surface_radiation=False, precision=None, output_dir=None):
+                    surface_radiation=False, precision=None, output_dir=None,
+                    experiment=""):
     from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
     from legoesm.driver.coupled_config import CoupledConfig
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
@@ -29,7 +30,7 @@ def _coupled_driver(insolation_start_doy, *, diurnal=False, orbit_options=None,
         dycore=DycoreConfig(energy_fixer=False, dt=600.0, model_type="hydrostatic",
                             discretization="latlon_cgrid"),
         radiation="gray", convection="none", turbulence="none", days=1,
-        insolation_start_doy=insolation_start_doy,
+        insolation_start_doy=insolation_start_doy, experiment=experiment,
         diurnal_cycle=diurnal, **(orbit_options or {}),
         **({} if precision is None else {"precision": precision}))
     drv = CoupledESMDriver(atm, CoupledConfig(couple_surface_radiation=surface_radiation),
@@ -259,7 +260,7 @@ def test_weighted_sun_for_other_segment_lengths_and_the_year_boundary(
     np.testing.assert_allclose(actual, expected, rtol=0.0, atol=6e-5)
 
 
-def _earth_system_driver(insolation_start_doy, tmp_path):
+def _earth_system_driver(insolation_start_doy, tmp_path, experiment=""):
     from legoesm.driver.config import (
         DycoreConfig,
         ExperimentConfig,
@@ -274,7 +275,7 @@ def _earth_system_driver(insolation_start_doy, tmp_path):
                             discretization="latlon_cgrid"),
         radiation="gray", convection="none", turbulence="none",
         output=OutputConfig(diag_days=1), days=1, dataset="analytical", precision="fp64",
-        insolation_start_doy=insolation_start_doy)
+        insolation_start_doy=insolation_start_doy, experiment=experiment)
     drv = EarthSystemDriver(cfg, output_dir=tmp_path)
     drv.setup()
     return _as_after_one_segment(drv)
@@ -304,3 +305,16 @@ def test_coupled_land_co2_is_the_radiation_co2(tmp_path):
         np.testing.assert_allclose(
             np.asarray(drv._build_atm_forcing(0.0).co2_ppmv), 337.0, rtol=1e-12)
         assert fixed != 337.0
+
+
+@pytest.mark.parametrize("make", [
+    lambda tmp: _coupled_driver(None, precision="fp64", experiment="abrupt-4xCO2"),
+    lambda tmp: _earth_system_driver(None, tmp, experiment="abrupt-4xCO2")],
+    ids=["coupled_esm", "earth_system"])
+def test_fixed_experiment_gives_the_land_its_co2(make, tmp_path):
+    """The experiment replaces the gases of the atmosphere driver's config only; the
+    land used to keep the value of the deck."""
+    drv = make(tmp_path)
+    assert drv._atm.radiation_ghg_vmr(0.0) is None          # fixed, no daily gases
+    np.testing.assert_allclose(
+        np.asarray(drv._build_atm_forcing(0.0).co2_ppmv), 4.0 * 284.3, rtol=1e-12)
