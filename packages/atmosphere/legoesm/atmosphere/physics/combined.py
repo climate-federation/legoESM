@@ -2116,7 +2116,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if _coupler_air:
             # CAM: radiation ends tphysbc, cam_export hands that air to the
             # surface, tphysac's drags follow, Beljaars first.
-            _n_rad = sum(f is _rad_entry for f, _ in _after)
+            _n_rad = 1 + max((i for i, (f, _) in enumerate(_after)
+                              if f is _rad_entry), default=-1)
             _after = _after[:_n_rad] + [None] + sel["tofd"] + _after[_n_rad:]
         for _fr in _after:
             if _fr is None:
