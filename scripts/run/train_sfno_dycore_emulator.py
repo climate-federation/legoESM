@@ -369,6 +369,9 @@ class Emulator(eqx.Module):
     network, whose output corrects it, with what the functions ``later`` find there
     (:func:`start_rates`, :func:`carried_fields`); with ``guess`` the result is
     ``(state, first guess)``.
+    With ``steps`` > 1 the forecast is made in as many equal steps: the network is
+    applied again to its own result, with the inputs ``later`` recomputed there and
+    the constant state channels back at their constant.
     Given ``start``, the input state in physical units, the result is the
     delivered state: ``project`` (:func:`make_projection`) is applied last."""
     net: eqx.Module
@@ -379,16 +382,30 @@ class Emulator(eqx.Module):
     second: eqx.Module = None
     later: tuple = eqx.field(static=True, default=())
     scales: tuple = eqx.field(static=True, default=())    # state mean, state std, std of ``later``
+    steps: int = eqx.field(static=True, default=1)
 
     def __call__(self, x, grid, start=None, guess=False):
         import jax.numpy as jnp
         shown = x[..., jnp.asarray(self.keep)]
         first = change = self.change(self.net(shown, grid), grid)
-        if self.second is not None:
+        if self.scales:
             mean, std, later_std = (jnp.asarray(a, x.dtype) for a in self.scales)
-            state, there = unpack_native(x[..., :self.n_state] * std + mean), unpack_native(change * std)
-            later = jnp.concatenate([eqx.filter_checkpoint(f)(grid, state, there)
-                                     for f in self.later], axis=-1) / later_std
+
+            def seen(*state):
+                return jnp.concatenate([eqx.filter_checkpoint(f)(grid, *state)
+                                        for f in self.later], axis=-1) / later_std
+        for _ in range(self.steps - 1):
+            held = sorted(set(range(self.n_state)) - set(self.keep))
+            change = change.at[..., jnp.asarray(held, int)].set(0.0)
+            there = x[..., :self.n_state] + change
+            state = unpack_native(there * std + mean)
+            # keeps ``later`` finite in a network's worst moments: ps changes by 0.2 % in 3 h
+            state["ps"] = jnp.maximum(state["ps"], 0.5 * (x[..., 0] * std[0] + mean[0]))
+            again = jnp.concatenate([there, x[..., self.n_state:x.shape[-1] - later_std.size],
+                                     *([seen(state)] if self.later else [])], axis=-1)
+            change = change + self.change(self.net(again[..., jnp.asarray(self.keep)], grid), grid)
+        if self.second is not None:
+            later = seen(unpack_native(x[..., :self.n_state] * std + mean), unpack_native(change * std))
             change = change + self.change(self.second(
                 jnp.concatenate([shown, change, later], axis=-1), grid), grid)
         y = x[..., :self.n_state] + change
@@ -488,7 +505,7 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
     ``grad_clip_norm`` in ``run``, the first element of the optimizer state is
     the last gradient's global norm before the cap.  ``stats`` is needed for a
     run with wind scalars, and ``static`` (the grid file) for two stages, which
-    share the blocks."""
+    share the blocks, and for ``substeps``, which use the same ones."""
     import jax
     import jax.numpy as jnp
     import optax
@@ -520,18 +537,21 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
           flush=True)
     # same initial weights in either precision (drawn in double, then cast)
     net, more = SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), {}
-    if stages == 2:
+    steps = run.get("substeps", 1)
+    if stages == 2 or steps > 1:
         # a small first guess: the rates of a random one would be far out of range
         net = eqx.tree_at(lambda m: (m.decoder.weight, m.decoder.bias), net,
                           (0.01 * net.decoder.weight, 0.01 * net.decoder.bias))
-        extra = extra_inputs({**run, "wind_scalars": None}, static, grid.weights.dtype)
-        later_std = np.concatenate([stats[k] for k in extra])
+        # a new step needs all inputs anew; the second network sees the start's wind scalars
+        extra = extra_inputs({**run, "wind_scalars": run.get("wind_scalars") if steps > 1 else None},
+                             static, grid.weights.dtype)
+        later_std = np.concatenate([np.zeros(0), *(stats[k] for k in extra)])
+        more = dict(later=tuple(extra.values()), steps=steps, scales=tuple(
+            tuple(np.asarray(a, np.float64).tolist()) for a in (*normalisation(stats), later_std)))
+    if stages == 2:
         config = config._replace(in_channels=len(keep) + n_state + later_std.size)
         print(f"[CONFIG] second stage {config}", flush=True)
-        more = dict(second=SFNO(config, grid, key=jax.random.PRNGKey(run["seed"] + 1)),
-                    later=tuple(extra.values()), scales=tuple(
-                        tuple(np.asarray(a, np.float64).tolist())
-                        for a in (*normalisation(stats), later_std)))
+        more["second"] = SFNO(config, grid, key=jax.random.PRNGKey(run["seed"] + 1))
     model = Emulator(net, keep, n_state, project, wind_std, **more)
     optimizer = create_optimizer(tconf)
     if cap is not None:
@@ -643,12 +663,17 @@ def main(argv=None):
                     "equations change the start (temperature, humidity, wind, surface pressure)")
     ap.add_argument("--carry-hours", type=float, default=None,
                     help="model-level data only: show the network how the start would change if its "
-                    "own wind carried it along the levels for this long, the data's forecast length")
+                    "own wind carried it along the levels for this long: the length of the network's "
+                    "step (the data's forecast length over --substeps)")
     ap.add_argument("--stages", type=int, choices=(1, 2), default=1,
                     help="2: half of the blocks make a first guess, the other half corrects it and "
                     "also sees the rates of --start-rates there and with --carry-hours a "
                     "semi-Lagrangian step towards it; the training loss is the sum of both "
                     "errors, the validation loss the final one")
+    ap.add_argument("--substeps", type=int, default=1,
+                    help="model-level data only: apply the network so many times in a row, to its "
+                    "own result, for one forecast of the data, and train it through all of them "
+                    "on the state at the end")
     ap.add_argument("--full-truncation", action="store_true",
                     help="spectral filters up to degree n_lat - 1 instead of the data's "
                     "dealiased truncation")
@@ -677,6 +702,9 @@ def main(argv=None):
         raise SystemExit("--conserve-q-width goes with model-level data, and only with it")
     if args.conserve_q_width is not None and not 0.0 < args.conserve_q_width < np.inf:
         raise SystemExit("--conserve-q-width must be positive and finite")
+    if args.substeps != 1 and (args.substeps < 1 or args.stages == 2
+                               or "ak_pa" not in static.files):
+        raise SystemExit("--substeps: at least 1, for model-level data, not with --stages 2")
     if args.wind_scalars or args.start_rates or args.carry_hours is not None:
         if "ak_pa" not in static.files:
             raise SystemExit("--wind-scalars, --start-rates and --carry-hours need model-level data")
@@ -703,8 +731,9 @@ def main(argv=None):
     if args.carry_hours is not None:
         import xarray as xr
         length = {float(xr.open_zarr(split[d]["train"][0]).attrs["hours"]) for d in dirs}
-        if length != {args.carry_hours}:
-            raise SystemExit(f"--carry-hours {args.carry_hours}: the data's forecasts are {length} h")
+        if length != {args.carry_hours * args.substeps}:
+            raise SystemExit(f"--carry-hours {args.carry_hours} in {args.substeps} step(s): "
+                             f"the data's forecasts are {length} h")
     train = [p for d in dirs for p in split[d]["train"]]
     val = [p for d in dirs for p in split[d]["validation"]]
     for d in dirs:
@@ -735,7 +764,7 @@ def main(argv=None):
                   k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
                             "wind_scalars", "start_rates", "carry_hours") or v)
-              if not (k == "stages" and v == 1)},
+              if not (k in ("stages", "substeps") and v == 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
            "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],

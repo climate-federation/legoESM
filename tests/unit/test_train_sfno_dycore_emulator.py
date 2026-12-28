@@ -1,6 +1,7 @@
 """The dycore-emulator trainer: split, statistics, features, checkpoints, resume."""
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import sys
@@ -793,25 +794,28 @@ def test_rates_at_a_predicted_state(monkeypatch):
     assert near(rates(grid, state, fine), rates(grid, state, change), 1e-10)
 
 
-@pytest.mark.parametrize("mode,rates,stages,carry", [
-    ("inputs", False, 1, None), ("both", False, 1, None), ("both", True, 1, None), (None, True, 1, None),
-    ("both", True, 2, None), ("both", True, 1, 3.0), (None, False, 1, 3.0), ("both", True, 2, 3.0),
-    ("both", False, 2, 3.0)])
+@pytest.mark.parametrize("mode,rates,stages,carry,substeps", [
+    ("inputs", False, 1, None, 1), ("both", False, 1, None, 1), ("both", True, 1, None, 1),
+    (None, True, 1, None, 1), ("both", True, 2, None, 1), ("both", True, 1, 3.0, 1),
+    (None, False, 1, 3.0, 1), ("both", True, 2, 3.0, 1), ("both", False, 2, 3.0, 1),
+    ("both", True, 1, 1.5, 2), (None, False, 1, None, 3)])
 def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, rates,
-                                                  stages, carry):
+                                                  stages, carry, substeps):
     for k in trainer.SH_ENV:
         monkeypatch.delenv(k, raising=False)
     root, _ = native_data
     flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex")
     more = (*(("--wind-scalars", mode) if mode else ()), *(("--start-rates",) if rates else ()),
             *(("--stages", "2", "--n-blocks", "2") if stages == 2 else ()),
-            *(("--carry-hours", str(carry)) if carry else ()))
+            *(("--carry-hours", str(carry)) if carry else ()),
+            *(("--substeps", str(substeps)) if substeps > 1 else ()))
     out = tmp_path / "run"
     trainer.main(_args(root, out, 2, *flag, *more))
     run, stats = json.loads((out / "run.json").read_text()), dict(np.load(out / "stats.npz"))
     assert run.get("wind_scalars") == mode and run.get("start_rates", False) is rates
     assert run.get("stages", 1) == stages and ("stages" in run) == (stages == 2)
     assert run.get("carry_hours") == carry and ("carry_hours" in run) == bool(carry)
+    assert run.get("substeps", 1) == substeps and ("substeps" in run) == (substeps > 1)
     size = {"wind_scalar_std": 4 * KM if mode else None, "start_rate_std": 4 * KM + 1 if rates else None,
             "carried_std": 6 * KM if carry else None}
     for k, n in size.items():
@@ -821,6 +825,7 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
                              trainer.make_grid(np.load(root / "grid_static.npz"), "double"),
                              stats=stats, static=np.load(root / "grid_static.npz"))
     assert (model.second is None) == (stages == 1) and len(model.net.blocks) == 1
+    assert model.steps == substeps
     if stages == 2:             # the first input, the guess, the rates there, the step towards it
         assert model.second.encoder.weight.shape[1] == (
             len(model.keep) + n + (4 * KM + 1) * rates + 6 * KM * bool(carry))
@@ -841,6 +846,34 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
         trainer.main(_args(root, tmp_path / "c", 1, *flag, "--stages", "2"))
     with pytest.raises(SystemExit, match="forecasts are"):
         trainer.main(_args(root, tmp_path / "d", 1, *flag, "--carry-hours", "6"))
+
+
+def test_two_steps_are_the_network_applied_to_its_own_result(native_data, tmp_path, monkeypatch):
+    """Two steps in one forecast against the one-step network, its result put through the
+    trainer's own input pipeline, and the same network again."""
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, _ = native_data
+    out = tmp_path / "run"
+    trainer.main(_args(root, out, 1, "--conserve-q-width", "1e-8", "--wind-scalars", "both",
+                       "--start-rates", "--carry-hours", "1.5", "--substeps", "2"))
+    run, stats = json.loads((out / "run.json").read_text()), dict(np.load(out / "stats.npz"))
+    static = np.load(root / "grid_static.npz")
+    grid, const = trainer.make_grid(static, "double"), np.flatnonzero(trainer.constant_inputs(stats))
+    mean, std = trainer.normalisation(stats)
+    two, _ = trainer.build(run, static["channels"].size, 0, const, grid, stats=stats, static=static)
+    two = eqx.tree_at(lambda m: m.net.decoder.weight, two, replace_fn=lambda w: 30.0 * w)
+    one = dataclasses.replace(two, steps=1)
+    features = trainer.make_features(stats, static, 0, trainer.extra_inputs(
+        run, static, grid.weights.dtype), grid)
+    x = trainer.load_pair(run["train"][0])[0].astype(np.float64)
+    first = features(x, x)[0].astype(np.float64)
+    middle = np.asarray(one(first, grid)) * std + mean
+    assert np.abs((middle - x) / std)[..., 0].max() > 1e-3          # not a trivial first step
+    middle[..., const] = stats["mean"][const]
+    by_hand = one(features(middle, middle)[0].astype(np.float64), grid)
+    np.testing.assert_allclose(two(first, grid), by_hand, atol=1e-5)          # the inputs are fp32
+    assert np.abs(np.asarray(two(first, grid)) - np.asarray(one(first, grid))).max() > 1e-3
 
 
 def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():
