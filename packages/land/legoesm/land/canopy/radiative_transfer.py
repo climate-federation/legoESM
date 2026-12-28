@@ -779,6 +779,7 @@ _CLM_MPE = 1.0e-6            # rho/tau and weight floors (823-831)
 _CLM_OMEGA_SNOW = (0.8, 0.4)  # omegas(vis, nir), clm_varcon 207-208
 _CLM_BETA_SNOW = 0.5         # betads = betais, clm_varcon 205-206
 _CLM_LEAF_N_DECAY = 0.30     # extkn, nitrogen (capacity) decay per unit of leaf area above
+# CLM5 counts bare ground 0, trees 1-8, shrubs 9-11, C3 grasses 12-13, C4 grass 14, crops from 15.
 _CLM_FIRST_TOP_CAPACITY = 14 # C4 grass and crops: capacity at the canopy top; LUNA's types before it
 
 
