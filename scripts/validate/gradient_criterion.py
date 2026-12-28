@@ -33,13 +33,14 @@ normal weights turn any vector ``e`` into a normal number with standard deviatio
 ``|e|``, whether ``e`` sits in all entries or in one.  So for ``r = |P(w) - sum(w reference)|``
 
 - the residual ``r`` of a right gradient stays below the tolerance ``T = |b|`` times a
-  normal quantile (total false-alarm rate ``ALPHA``);
-- the gradient's response is off by less than ``sqrt(sum(r^2) / chi2) + |b|`` with
-  confidence ``1 - ALPHA`` (for each window and field by itself).
+  normal quantile, taken over the entries with a reference (false-alarm rate at most
+  ``ALPHA`` for the whole table);
+- while the bounds ``b`` hold, the gradient's response is off by less than
+  ``sqrt(sum(r^2) / chi2) + |b|`` with confidence ``1 - ALPHA`` (each window and field by
+  itself), taken over all entries: an undecided one has the middle of its range as
+  reference and half the width as ``b``.
 
-The second bound is taken twice: on the entries with a reference, and on the undecided
-ones with the middle of the range as reference and its half width as ``b``.
-``error_below`` is the sum over the norm of the reference, and the verdict is
+``error_below`` is the second over the norm of the reference, and the verdict is
 
 - RIGHT: ``error_below`` is at most ``LIMIT``.  A smaller mismatch that is resolved is
   reported (``mismatch`` above ``tolerance``), it does not matter for the verdict.
@@ -120,12 +121,9 @@ def references(df, noise, h, t):
         return np.tensordot(w, df, 1) / h, np.linalg.norm(w) / np.sqrt(2.0) / h * noise
 
     def error(ref, last, before, order, tail=1.0):
-        # ``tail`` times the last change, or what the change before predicts for it (the
-        # last one can cancel by accident); at least the rounding error in the last
-        # change, scaled to the reference where the reference is the noisier of the two
-        scale = max(tail, np.linalg.norm(ref) / np.linalg.norm(last))
+        # the last change can cancel by accident: at least what the change before predicts
         change = np.maximum(np.abs(of(last)[0]), np.abs(of(before)[0]) / 2.0 ** order)
-        return scale * change, of(ref)[1]
+        return tail * change, of(ref)[1]
 
     side, quotients = [], []
     for sign in (-1.0, 1.0):
@@ -201,11 +199,11 @@ def judge_gradient(fields, grad, x, v, steps, seed=0):
     for m in range(ULP_DRAWS):
         out = run(one_ulp(x, m))
         ulp = {k: ulp[k] + (out[k] - base[k]) ** 2 / ULP_DRAWS for k in base}
-    # one share of ALPHA for every entry, and one for every projection
+    # a third of ALPHA each: bounds of all entries, all projections, their own scatter
     n_proj = n_win * len(base) * WEIGHT_DRAWS
-    t_entry = stats.t.ppf(1.0 - ALPHA / 2.0 / sum(a.size for a in base.values()), ULP_DRAWS)
-    t_proj = stats.t.ppf(1.0 - ALPHA / 2.0 / n_proj, ULP_DRAWS)
-    z_proj = stats.norm.ppf(1.0 - ALPHA / 2.0 / n_proj)
+    t_entry = stats.t.ppf(1.0 - ALPHA / 6.0 / sum(a.size for a in base.values()), ULP_DRAWS)
+    t_proj = stats.t.ppf(1.0 - ALPHA / 6.0 / n_proj, ULP_DRAWS)
+    z_proj = stats.norm.ppf(1.0 - ALPHA / 6.0 / n_proj)
     chi2 = stats.chi2.ppf(ALPHA, WEIGHT_DRAWS)
     rng = np.random.default_rng(seed)
     rows = []
@@ -215,18 +213,19 @@ def judge_gradient(fields, grad, x, v, steps, seed=0):
         draws = [rng.standard_normal(f0.shape) for _ in range(WEIGHT_DRAWS)]
         w = [a * (cls < 2) for a in draws]
         p = np.stack([along(x, k, a) for a in w])
-        r = np.abs(p - np.stack([total(a * ref) for a in w]))
+        r = p - np.stack([total(a * ref) for a in w])
         tol = z_proj * norm(bound * (cls < 2))
         far = np.zeros_like(r)      # the gradient from the middle of the undecided ranges
         if np.any(cls == 2):
             w_open = [a * (cls == 2) for a in draws]
             far = np.stack([along(x, k, a) - total(a * ref) for a in w_open])
-        seen = np.sqrt(np.sum(r ** 2, 0) / chi2) + norm(bound * (cls < 2))
-        hidden = np.sqrt(np.sum(far ** 2, 0) / chi2) + norm(bound * (cls == 2))
+        error, seen, hidden = (
+            np.sqrt(np.sum(e ** 2, 0) / chi2) + norm(bound * on)
+            for e, on in ((r + far, cls >= 0), (r, cls < 2), (far, cls == 2)))
         response = norm(ref * (cls < 2))
         with np.errstate(divide="ignore", invalid="ignore"):
-            below = np.where(seen + hidden > 0.0, (seen + hidden) / response, 0.0)
-        scatter = np.zeros_like(r)
+            below = np.where(error > 0.0, error / response, 0.0)
+        r, scatter = np.abs(r), np.zeros_like(r)
         if np.any((r > tol) & (below > LIMIT)):     # how much does rounding move the gradient?
             scatter = np.sqrt(np.mean([[(along(one_ulp(x, m), k, a) - q) ** 2
                                         for a, q in zip(w, p)]
