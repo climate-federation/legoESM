@@ -71,6 +71,7 @@ from legoesm.grids.regridding import (
     regrid_scalar,
     regrid_scalar_nan_aware,
 )
+from legoesm.grids.surfdata_schema import OC_PER_OM, with_organic_carbon_pct
 from legoesm.land.soil_grid import SoilGrid, SoilGridConfig, make_soil_grid
 
 # Number of months in the monthly vegetation climatology.
@@ -104,7 +105,7 @@ class GlobalSurfaceDataConfig(NamedTuple):
     # --- soil (static) ---
     sand_var: str = "PCT_SAND"          # (nlevsoi, nlat, nlon) percent
     clay_var: str = "PCT_CLAY"          # (nlevsoi, nlat, nlon) percent
-    organic_var: str = "ORGANIC"        # (nlevsoi, nlat, nlon) kg/m^3
+    organic_var: str = "ORGANIC"        # (nlevsoi, nlat, nlon) organic matter, kg/m^3
     bulk_density_var: str = "BULK_DENSITY"
     color_var: str = "SOIL_COLOR"       # (nlat, nlon) int class
     soil_depth_var: str = "DZSOI"       # (nlevsoi,) source layer thicknesses [m]
@@ -160,7 +161,7 @@ class GlobalSurfaceData(NamedTuple):
     # ---- static soil properties (model soil layers) ----
     sand_frac: jnp.ndarray       # (ncol, n_soil_layers) [0-1]
     clay_frac: jnp.ndarray       # (ncol, n_soil_layers) [0-1]
-    organic: jnp.ndarray         # (ncol, n_soil_layers) [kg/m^3]
+    organic: jnp.ndarray         # (ncol, n_soil_layers) organic matter [kg/m^3]
     bulk_density: jnp.ndarray    # (ncol, n_soil_layers) [kg/m^3]
     soil_color: jnp.ndarray      # (ncol,) int class
 
@@ -199,7 +200,7 @@ class _RawSurfaceFields(NamedTuple):
 
     sand: np.ndarray             # (nlat, nlon, n_src_layer) [0-1]
     clay: np.ndarray             # (nlat, nlon, n_src_layer) [0-1]
-    organic: np.ndarray          # (nlat, nlon, n_src_layer) [kg/m^3]
+    organic: np.ndarray          # (nlat, nlon, n_src_layer) organic matter [kg/m^3]
     bulk_density: np.ndarray     # (nlat, nlon, n_src_layer) [kg/m^3]
     soil_color: np.ndarray       # (nlat, nlon) int class
 
@@ -233,7 +234,7 @@ def get_surfdata_preset(name: str) -> GlobalSurfaceDataConfig:
         # Clean 1-D lat/lon coords; cell_area already in m^2 (area_scale=1.0).
         return GlobalSurfaceDataConfig(
             dataset="legoesm_surfdata",
-            sand_var="sand_pct", clay_var="clay_pct", organic_var="organic",
+            sand_var="sand_pct", clay_var="clay_pct", organic_var="organic_carbon_pct",
             bulk_density_var="bulk_density", color_var="soil_color",
             soil_depth_var="soil_dz",
             land_frac_var="f_land", lake_var="f_lake", glacier_var="f_glacier",
@@ -609,11 +610,19 @@ def load_global_surface_data(
         years = (np.asarray(lds[config.year_var].values, dtype=np.float64)
                  if config.year_var in lds else np.array([0.0]))
 
+        if config.organic_var == "organic_carbon_pct":
+            # Our own map holds organic CARBON in percent.  The product of two cell means
+            # runs high where a cell mixes light peat with heavy mineral soil.
+            sds = with_organic_carbon_pct(sds)
+            organic = sds[config.organic_var] * s * sds[config.bulk_density_var] / OC_PER_OM
+        else:
+            organic = sds[config.organic_var]
+
         raw = _RawSurfaceFields(
             src_lat=src_lat, src_lon=src_lon, src_soil_depth=src_soil_depth,
             sand=_orient_latlon_last(sds[config.sand_var], lat_dim, lon_dim) * s,
             clay=_orient_latlon_last(sds[config.clay_var], lat_dim, lon_dim) * s,
-            organic=_orient_latlon_last(sds[config.organic_var], lat_dim, lon_dim),
+            organic=_orient_latlon_last(organic, lat_dim, lon_dim),
             bulk_density=_orient_latlon_last(sds[config.bulk_density_var], lat_dim, lon_dim),
             soil_color=_orient_latlon_last(sds[config.color_var], lat_dim, lon_dim),
             years=years,

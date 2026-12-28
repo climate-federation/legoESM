@@ -11,6 +11,7 @@ import pytest
 
 xr = pytest.importorskip("xarray")
 
+from legoesm.land.boundary_data import surface_params_at_point
 from legoesm.land.surface_data.assemble import build_v1_surfdata
 from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
@@ -52,7 +53,7 @@ def _write_hwsd_soil(path, nlev=7, nlat=8, nlon=16, bulk=1300.0):
         path, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
         sand_pct=np.full((nlev, nlat, nlon), 40.0),
         clay_pct=np.full((nlev, nlat, nlon), 20.0),
-        organic=np.full((nlev, nlat, nlon), 5.0),
+        organic_carbon_pct=np.full((nlev, nlat, nlon), 5.0),
         bulk_density=np.full((nlev, nlat, nlon), bulk),
     )
 
@@ -81,9 +82,34 @@ def test_build_v1_and_load(tmp_path):
     # HWSD soil came through (CLM had no bulk density): ~1300 kg/m3 everywhere
     assert jnp.allclose(gsd.bulk_density, 1300.0, rtol=1e-2)
     assert jnp.allclose(gsd.sand_frac, 0.40, atol=1e-2)            # 40% -> fraction
+    # 5 % organic carbon in 1300 kg/m3 of soil -> organic matter, 58 % carbon
+    np.testing.assert_allclose(gsd.organic, 0.05 * 1300.0 / 0.58, rtol=1e-2)
     # land cells: PFT composition sums to 1 and BE-tropical dominates
     psum = jnp.sum(gsd.pft_frac[0], axis=-1)
     land = psum > 0.5
     assert jnp.allclose(psum[land], 1.0, atol=1e-4)
     be = CLM5_PFT_NAMES.index("broadleaf_evergreen_tropical")
     assert jnp.all(jnp.argmax(gsd.pft_frac[0][land], axis=-1) == be)
+
+
+def test_files_with_the_old_label_read_the_same(tmp_path):
+    """Until 2026-12-28 our files called the percent of organic carbon "organic", labelled organic matter in kg m-3"""
+    def old(path):
+        with xr.open_dataset(path) as ds:
+            ds = ds.load().rename(organic_carbon_pct="organic")
+        ds["organic"].attrs.update(units="kg m-3", long_name="soil organic matter density per layer")
+        ds.to_netcdf(path.replace(".nc", "_old.nc"))
+        return path.replace(".nc", "_old.nc")
+
+    clm, soil, new = (str(tmp_path / f"{n}.nc") for n in ("clm", "soil", "v1"))
+    _write_clm(clm)
+    _write_hwsd_soil(soil)
+    build_v1_surfdata(clm, old(soil), new)
+    with xr.open_dataset(new) as ds:
+        assert "organic" not in ds and ds["organic_carbon_pct"].attrs["units"] == "percent"
+        np.testing.assert_allclose(ds["organic_carbon_pct"], 5.0, rtol=1e-6)
+    files = new, old(new)
+    cfg = get_surfdata_preset("legoesm_surfdata")
+    a, b = (load_global_surface_data(cfg._replace(surf_path=f), _ToyGrid()) for f in files)
+    np.testing.assert_array_equal(a.organic, b.organic)
+    assert [surface_params_at_point(f, 10.0, 20.0).organic_carbon_pct for f in files] == pytest.approx([5.0, 5.0])
