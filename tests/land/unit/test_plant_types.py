@@ -199,8 +199,9 @@ def test_order_of_the_types_and_a_type_without_area_do_not_matter():
         np.testing.assert_allclose(getattr(c, name), getattr(a, name), rtol=1e-12, err_msg=name)
 
 
-def test_each_type_draws_water_with_its_own_roots(monkeypatch):
-    """The cell's uptake is the sum over its types: area share, transpiration and rooted, moist layers of each."""
+def test_each_type_draws_water_with_its_own_roots_and_leaves(monkeypatch):
+    """The cell's uptake is the sum over its types: area share, transpiration and rooted, moist layers of each.
+    The water on the leaves is split by plant area: together the types may evaporate it once."""
     seen = {}
     real_soil, real_types = multilayer_land.solve_richards, multilayer_land.compute_plant_type_fluxes
     monkeypatch.setattr(multilayer_land, "solve_richards", lambda psi, theta, grid, h, r, top, sink, *a, **k: (
@@ -208,7 +209,10 @@ def test_each_type_draws_water_with_its_own_roots(monkeypatch):
 
     def types(share, **k):
         out, drawn = real_types(share, **k)
-        seen.update(drawn=drawn, stress=k["by_type"]["w_frac_rz"])
+        # the leaf water [kg/m2] each type's canopy may evaporate in this step
+        per = k["by_type"]["fwet_per_supply"]
+        may = jnp.where(per > 0.0, jnp.repeat(k["by_column"]["fwet"], 3) / jnp.where(per > 0.0, per, 1.0), 0.0) * 1800.0
+        seen.update(drawn=drawn, stress=k["by_type"]["w_frac_rz"], may=may.reshape(share.shape))
         return out, drawn
     monkeypatch.setattr(multilayer_land, "compute_plant_type_fluxes", types)
     real_canopy = patch_mosaic.compute_two_leaf_canopy_fluxes
@@ -219,7 +223,7 @@ def test_each_type_draws_water_with_its_own_roots(monkeypatch):
         return out
     monkeypatch.setattr(patch_mosaic, "compute_two_leaf_canopy_fluxes", canopy)
     cfg, lp = _cfg(3), _lp(3)
-    s = _start(cfg, 295.0)
+    s = _start(cfg, 295.0, leaf_water=0.05)
     # dry on top, moist below: the shallow C4 grass and the deep trees do not feel the same soil
     theta = jnp.broadcast_to(jnp.linspace(0.08, 0.30, s.theta_soil.shape[1]), s.theta_soil.shape)
     s = s._replace(theta_soil=theta, psi_soil=multilayer_land.psi_from_theta(theta, cfg.hydraulics))
@@ -227,10 +231,13 @@ def test_each_type_draws_water_with_its_own_roots(monkeypatch):
     @jax.jit
     def run(s):
         seen.clear()
-        so = step_multilayer_land_with_diagnostics(s, _DAY, cfg, 1.0, 1800.0, lat=jnp.full(_N, 0.5), land_params=lp)[3]
-        return seen["sink"], seen["drawn"], seen["stress"], seen["transpired"]
-    sink, drawn, stress, transpired = run(s)
-    transpired = np.asarray(lp.tiles.share) * np.asarray(transpired).reshape(_N, 3)
+        step_multilayer_land_with_diagnostics(s, _DAY, cfg, 1.0, 1800.0, lat=jnp.full(_N, 0.5), land_params=lp)
+        return tuple(seen[k] for k in ("sink", "drawn", "stress", "transpired", "may"))
+    sink, drawn, stress, transpired, may = run(s)
+    share, area = np.asarray(lp.tiles.share), np.asarray(lp.tiles.params.LAI + lp.tiles.params.SAI_dom)
+    np.testing.assert_allclose((share * may).sum(1), 0.05, rtol=1e-9)
+    np.testing.assert_allclose(may * area[:, :1], np.asarray(may)[:, :1] * area, rtol=1e-9)
+    transpired = share * np.asarray(transpired).reshape(_N, 3)
     np.testing.assert_allclose(drawn, transpired / transpired.sum(1, keepdims=True), rtol=1e-12)
     grid = make_soil_grid(cfg.soil_grid)
     z, dz = np.asarray(grid.z_interface), np.asarray(grid.dz)
