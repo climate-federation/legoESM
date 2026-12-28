@@ -351,17 +351,13 @@ def test_land_fluxes_actually_reach_every_scheme_the_guard_admits(
 
     # Of the latent heat of ICE the air gets L_v alone: told that 1e-4 kg/m2/s of
     # the water left snow, the layer warms less (33 W/m2) and moistens the same.
-    # YSU and MYNN book no difference between charged and carried latent heat.
     iced = fn(mpas_state, mpas_mesh, sigma_coord, phys_state,
               forcing={**_land_flux_forcing(scheme, _land_forcing(ncell, 400.0, 400.0)),
                        "evap_land_frozen": jnp.full((ncell,), 1.0e-4)})
     iced = iced[0] if isinstance(iced, tuple) else iced
     dT_iced, dT_wetter = (np.asarray(x.dT_dt.data)[:, -1] for x in (iced, wetter))
     np.testing.assert_allclose(np.asarray(iced.tracer_tendencies["q_v"])[:, -1], dq_wetter, rtol=1e-6)
-    if scheme in ("ysu", "mynn25"):
-        np.testing.assert_array_equal(dT_iced, dT_wetter)
-    else:
-        assert (dT_iced < dT_wetter).all(), scheme
+    assert (dT_iced < dT_wetter).all(), scheme
 
 
 def test_icon_tmx_is_refused_off_the_icon_grid(mpas_mesh, sigma_coord, mpas_state):
