@@ -306,13 +306,17 @@ from legoesm.atmosphere.physics._shared import require_height_form
 def _incloud_liquid_cloud_fraction(phys_state, q_v_col, T_col, p_full_col,
                                    p_half_col, q_i_col, lat_col, cloud_config,
                                    clubb_config):
-    """CAM6 MG2 liquid cloud fraction ``ast = max(alst, aist)``, (ncol, nlev).
+    """CAM6 MG2 liquid cloud fraction ``ast = max(alst, aist)``, (ncol, nlev),
+    the ramp term of qsatfac (or None) and ``aist``.
 
     CAM6 micro_mg_cam.F90:1809-1810 liqcldf = ast, with clubb_intr.F90:2575
     ast = max(alst, aist).  ``alst`` is CLUBB's PDF cloud fraction, written
     into the carry by the turbulence sub-step that precedes this one in the
     macmic loop (clubb_tend_cam, then MG2); ``aist`` is cldfrc2m aist_vector
     on the post-CLUBB state (:2556), which is this sub-step's input state.
+    With ``cloud_config.cam6_carried_cover`` its stratosphere starts at CAM's
+    tropopause of the column.  KNOWN DIFFERENCE: found here from the state after
+    CLUBB, in CAM from the one before it (:1611).
     """
     _cf = (None if phys_state is None
            else getattr(phys_state, "cloud_fraction", None))
@@ -331,12 +335,14 @@ def _incloud_liquid_cloud_fraction(phys_state, q_v_col, T_col, p_full_col,
         p_half_col[:, :-1],
         trop_cloud_top_press=clubb_config.trop_cloud_top_press,
         trop_cloud_taper_lnp_width=clubb_config.trop_cloud_taper_lnp_width,
+        troplev=(cam_chem_tropopause_level(T_col, p_full_col, p_half_col, lat_col)
+                 if getattr(cloud_config, "cam6_carried_cover", False) else None),
         **({"return_qsatfac": True} if _sub_growth else {}))
     _ramp = None
     if _sub_growth:
         _aist, _ramp = _aist
     return (jnp.maximum(jnp.clip(_cf.reshape(T_col.shape), 0.0, 1.0), _aist),
-            _ramp)
+            _ramp, _aist)
 
 
 def _check_incloud_cloud_config(scheme_config, cloud_config,
@@ -353,6 +359,10 @@ def _check_incloud_cloud_config(scheme_config, cloud_config,
             "CloudConfig.cam6_do_subgrid_growth feeds MG2's qsfm and is read "
             "only by morrison with warm_rain_incloud=True (silently inert "
             "otherwise).")
+    if getattr(cloud_config, "cam6_carried_cover", False) and not _incloud:
+        raise ValueError(
+            "CloudConfig.cam6_carried_cover: the ice cover is carried from "
+            "morrison with warm_rain_incloud=True; without it nothing writes it.")
     if _incloud and clubb_config is None:
         raise ValueError(
             "warm_rain_incloud=True needs the run's CLUBBConfig "
@@ -855,6 +865,7 @@ def _make_hydrostatic_microphysics(
             "relvar_scheme='boutle2014' needs the CLUBB liquid-partition lane with "
             "warm_rain_scheme='kk2000_cam6' (relvar_from_clubb) and warm_rain_incloud=True.")
 
+    _carried_cover = bool(getattr(cloud_config, "cam6_carried_cover", False))
     _prog_nc = bool(getattr(scheme_config, "prognostic_droplet_number", False))
     if _prog_nc and not _incloud:
         # the scheme refuses this too (morrison.py start-up guard); fail at build
@@ -1085,12 +1096,13 @@ def _make_hydrostatic_microphysics(
             )
         else:
             _kw = {}
+            _aist = None
             if _incloud:
                 if not hasattr(grid, "latCell"):
                     raise ValueError(
                         "warm_rain_incloud=True: the aist tropopause switch "
                         "needs cell latitudes (MPAS mesh latCell).")
-                _kw["cloud_fraction"], _ramp = _incloud_liquid_cloud_fraction(
+                _kw["cloud_fraction"], _ramp, _aist = _incloud_liquid_cloud_fraction(
                     phys_state, q_v_col, T_col, p_full_col, p_half_col,
                     hydrometeors.q_i, jnp.asarray(grid.latCell).reshape(ncol),
                     cloud_config, clubb_config)
@@ -1280,9 +1292,15 @@ def _make_hydrostatic_microphysics(
                         shape_2d + micro_out.sed_flux_half.shape[-2:]),
                     name="sed_flux_half", dims=(), units="kg/m^2/s")),
         )
-        if _prog_nc:
-            return tend, {"cloud_fraction_old": _cldo_new.reshape(
-                phys_state.cloud_fraction_old.shape)}
+        if _prog_nc or _carried_cover:
+            _carry = {}
+            if _prog_nc:
+                _carry["cloud_fraction_old"] = _cldo_new.reshape(
+                    phys_state.cloud_fraction_old.shape)
+            if _carried_cover:
+                _carry["ice_cloud_fraction"] = _aist.reshape(
+                    phys_state.ice_cloud_fraction.shape)
+            return tend, _carry
         if _sundqvist:
             return tend, sundqvist_carry_update(micro_out, phys_state)
         return tend
@@ -1302,8 +1320,8 @@ def _make_hydrostatic_microphysics(
         # reads the CUMASTRN hand-off forcing["ifs_cloudsc_conv"], or the
         # dycore's pressure velocity (Thompson)
         physics_fn._wants_forcing = True
-    if _prog_nc:
-        # Writes the CLDO carry: the accumulator calls it as a carry module
+    if _prog_nc or _carried_cover:
+        # Writes the CLDO / AIST carry: the accumulator calls it as a carry module
         # (accepts_ps, see make_hydrostatic combined) with the forcing.
         physics_fn._wants_forcing = True
         physics_fn._writes_phys_state = True
@@ -2236,7 +2254,7 @@ def _make_spectral_pe_microphysics(
                 _lat_col = jnp.broadcast_to(
                     jnp.asarray(grid.lat)[:, None], (n_lat, n_lon)
                 ).reshape(ncol)
-                _kw["cloud_fraction"], _ramp = _incloud_liquid_cloud_fraction(
+                _kw["cloud_fraction"], _ramp, _ = _incloud_liquid_cloud_fraction(
                     phys_state, q_v_col, T_col, p_full_col, p_half_col,
                     hydrometeors.q_i, _lat_col, cloud_config, clubb_config)
                 if _ramp is not None:
