@@ -483,15 +483,19 @@ def _partition_latent_root_top(soil_evap, has_snow, f_veg, le_canopy, le_soil):
     ``f_veg``) had its transpiration wrongly charged to bare-soil top-layer water
     (codex 2026-07-20).
 
-    Mixed signs: only the evaporating component draws water, so the net stream comes
-    from that side alone (transpiration over soil dew: all roots; soil evaporation
-    under leaf dew: all top boundary).  These are the limits of the ratio, so the
-    split has no jump where a component passes zero.  That matters for the budget: a
-    canopy flux that is all wet-leaf evaporation leaves a transpiration of zero up to
-    rounding, and the compiler may evaluate the split twice with different rounding.
-    With a jump there (``f_veg`` below zero, until 2026-12-28) the solver and the
-    reported flux took different sides, and up to 3e-3 kg/m2 per half hour left the
-    soil without reaching the air.  SimpleSEB and any scheme reporting no split use
+    Mixed signs: the NET stream comes from the evaporating component alone
+    (transpiration over soil dew: roots; soil evaporation under leaf dew: top
+    boundary).  An approximation of the storage-free canopy: 20 up from the leaves and
+    10 down onto the soil draws 10 from the roots, not 20 from the roots with 10 added
+    on top; the net is exact, the exchange between the layers is missing.
+
+    The split has no jump at any value of the two fluxes.  The budget needs that: one
+    of them is often zero up to rounding (the leaf flux when it is all wet-leaf
+    evaporation, the snow-free ground's when snow covers everything), and one compiled
+    step can evaluate the split more than once with different rounding.  With the former
+    jump to ``f_veg`` there (until 2026-12-28) the solver and the reported flux could
+    take different sides: up to 3e-3 kg/m2 per half hour left the soil without reaching
+    the air (offline land on CPU).  SimpleSEB and any scheme reporting no split use
     ``f_veg``.
 
     Over snow the stream is pure canopy transpiration (the ground component already
@@ -505,9 +509,8 @@ def _partition_latent_root_top(soil_evap, has_snow, f_veg, le_canopy, le_soil):
     """
     if le_canopy is not None and le_soil is not None:
         _up_canopy = jnp.maximum(le_canopy, 0.0)
-        _tot = _up_canopy + jnp.maximum(le_soil, 0.0)
-        _safe_tot = jnp.where(_tot > 1e-12, _tot, 1.0)    # double-where AD guard
-        transp_frac_veg = jnp.where(_tot > 1e-12, _up_canopy / _safe_tot, f_veg)
+        transp_frac_veg = _up_canopy / jnp.maximum(
+            _up_canopy + jnp.maximum(le_soil, 0.0), 1e-12)
     else:
         transp_frac_veg = f_veg
     transp_frac = jnp.where(has_snow, 1.0, transp_frac_veg)
