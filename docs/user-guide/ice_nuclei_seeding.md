@@ -63,8 +63,12 @@ jax.grad(liquid_water_path)(5000.0)    # kg/m2 per 1/(kg s)
 - WRF's ice nucleation counts at least 0.5 dust particles per cm³. In cleaner
   air neither the number nor its gradient has any effect until the seeding
   passes that value.
+- Warmer than -20 °C dust acts only through the tables for the freezing of
+  drops, so the original scheme responds weakly to seeding there.
 - With `aer_init_opt` 0 or 1 the scheme keeps `nifa` ≥ 5e3 and `nwfa` ≥ 1.11e7
-  per kg, as WRF does: where clouds remove more, it creates particles.
+  per kg, as WRF does: where clouds remove more, it creates particles. In the
+  test columns, built to reach these bounds, one 300 s step adds up to 8.9 %
+  (`nwfa`) and 2.1 % (`nifa`) of a column's number. `aer_init_opt: 2` adds none.
 - Droplets form with the model's resolved vertical velocity (at least 0.01 m/s),
   so a coarse mesh forms few of them.
 - A restart needs a checkpoint written with this scheme.
