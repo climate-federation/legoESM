@@ -408,3 +408,15 @@ from 0.076 to 0.037 on day 1 and from 0.074 to 0.037 on day 3 (half), but the to
 
 FRICTION TEST, FIRST DATE (1993-05-31): as trained 0.1406; no extra friction at the equator 0.1338, top speed 2.3 m/s; NEMO's shape NOT FINITE within six days; with less depth-mean friction 345 m/s; fourth-order 1e14 0.1292 but 5.4 m/s.
 So weak friction fails in some places. QUESTION (hot.py, processor, describes, no rule): where do the largest speeds sit in the first six days, and what is special there (latitude, depth, bottom cell, coast, layer thickness, ice)?
+
+2026-12-28 15:22 adjust_plot.py, both dates (adjust.png). RULE H10 YES (47, 45 %); H9 PARTLY (39, 38 %; control 1 failed, not read); USABLE with the present friction: smoothed NO, least squares YES but by 0.1 % on day 3.
+  Right reason: at 2-4 cells the pattern correlation with ORAS5 rises from 0.79 to 0.85 and the size falls from 1.22 to 1.04 (no lateral friction, 2018-01-05). At the cell centres, both sides averaged alike, day-1 error: nothing changes
+  0.100 / 0.092, as scored 0.234 / 0.227, no lateral friction 0.170, smoothed start and no lateral friction 0.130 / 0.127: 77 / 74 % of the gap closed.
+FRICTION TEST, second date (1994-01-09): as trained 0.1428, no extra friction 0.1360, NEMO's shape 0.1312 (3.8 m/s), fourth-order 1e14 0.1312 (2.1 m/s), fourth-order 1e14 with little separate depth-mean friction 0.1256 (1.9 m/s, -12 %).
+  So the runaway of 1993-05-31 belongs to that date or season.
+
+PLAN: full.py (GPU, about 1.5 GPU-hours) for ONE final setup (friction that passes the screen + smoothed start), 32 training starts and the 32 held-out starts: score as it is and with the learned correction (drift, share, and the three
+model-free predictors in one regression; GLM's ablation without the drift). The friction is chosen on training dates only. Rules, before any output:
+  F1 THE NEW SETUP IS BETTER if its 6-day error on the held-out starts is at least 10 % below 0.1599 and lower on at least 28 of 32 dates.
+  F2 THE CORRECTED NEW SETUP IS BETTER if, with the same kind of correction (drift + share), its 6-day error is below 0.0849 on average and on at least 24 of 32 dates; the version with the simple predictors is reported beside it.
+  Then the one-year runs (rule of dec27/prereg.txt). Adoption and training stay the user's decision.
