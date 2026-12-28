@@ -5,6 +5,13 @@
 # fp64 everywhere (-fdefault-real-8 -fdefault-double-8), as the tier-2 audit
 # ran its oracle; gfortran 8.5.0 for the committed fixture.  The free-form
 # .F sources go through cpp with neither DM_PARALLEL nor WRF_CHEM defined.
+# thompson_driver runs mp_physics=8, thompson_aero_driver mp_physics=28.
+# The latter reads WRF's run/CCN_ACTIVATE.BIN (big-endian 4-byte reals, and
+# tnccn_act is REAL(KIND=4) in the scheme, so the fp64 build reads it as it
+# is).  WRF compiles with -fconvert=big-endian; here the file must sit in the
+# working directory and GFORTRAN_CONVERT_UNIT=big_endian:20 must be set, for
+# table_ccnAct opens the first free unit from 20 on and the table caches
+# (unit 63) stay in native order.
 set -euo pipefail
 WRF=$(realpath "$1")
 mkdir -p "$2"
@@ -20,9 +27,11 @@ for v in orig dump; do
   if [ $v = orig ]; then
     gfortran $FF -c "$WRF/phys/module_mp_thompson.F"
     gfortran $FF -o thompson_driver "$HERE/thompson_driver.F90" *.o
+    gfortran $FF -o thompson_aero_driver "$HERE/thompson_aero_driver.F90" *.o
   else
     gfortran $FF -c module_mp_thompson_dump.F
     gfortran $FF -DTHOM_DUMP -o thompson_driver "$HERE/thompson_driver.F90" *.o
+    gfortran $FF -DTHOM_DUMP -o thompson_aero_driver "$HERE/thompson_aero_driver.F90" *.o
   fi
 done
 echo BUILD_OK

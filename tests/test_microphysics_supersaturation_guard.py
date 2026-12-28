@@ -69,8 +69,9 @@ BASELINE_EXEMPT = frozenset({"sdm", "fast_sbm", "none", "seifert_beheng",
                              "kessler",
                              # faithful OpenIFS 49r1 CLOUDSC (own supersatcheck)
                              "ifs_cloudsc",
-                             # faithful WRF Thompson (own saturation adjustment)
-                             "thompson",
+                             # faithful WRF Thompson (own saturation adjustment),
+                             # without and with its aerosol lines
+                             "thompson", "thompson_aerosol",
                              # ccpp zhaocarr_gscond port (2026-11-04, no guard)
                              "sundqvist",
                              # ICON graupel between two repo saturation

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 import sys
 
@@ -4763,7 +4764,7 @@ def test_hard_saturation_adjustment_requires_a_guarded_scheme():
     )
     parser = build_arg_parser()
     assert set(HARD_SAT_GUARD_EXEMPT) == {"sdm", "fast_sbm", "none", "kessler",
-                                          "seifert_beheng", "thompson",
+                                          "seifert_beheng", "thompson", "thompson_aerosol",
                                           "ifs_cloudsc", "sundqvist",
                                           "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"}
     for micro in sorted(HARD_SAT_GUARD_EXEMPT):
@@ -7813,6 +7814,30 @@ def test_icon_koe_cli_round_trip_and_cadence_guard():
     assert cfg.cloud_scheme == "icon_koe"
     assert cfg.turbulence == "icon_turb"
     cfg._replace(rad_update_steps=2).validate_strict()
+
+
+def test_thompson_aerosol_block_from_flag_and_deck(tmp_path):
+    """The seeding options arrive from --thompson-aerosol and from a nested
+    block of --config; an unknown option raises."""
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    block = {"nifa_layer_source": 20.0, "nifa_layer_p_top_pa": 85000.0,
+             "nifa_layer_p_bottom_pa": 92500.0}
+    base = ["--dataset", "analytical", "--microphysics", "thompson_aerosol", "--grid-type", "mpas"]
+
+    def config(parser, argv):
+        return build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+
+    cfg = config(build_arg_parser(), [*base, "--thompson-aerosol", json.dumps(block)])
+    assert {k: getattr(cfg.thompson_aerosol, k) for k in block} == block
+    assert config(build_arg_parser(), base).thompson_aerosol is None
+    deck = tmp_path / "seeding.yaml"
+    deck.write_text("thompson_aerosol:\n" + "".join(f"  {k}: {v}\n" for k, v in block.items()))
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    assert config(parser, base).thompson_aerosol == cfg.thompson_aerosol
+    with pytest.raises(ValueError, match="nifa_rate"):
+        config(build_arg_parser(), [*base, "--thompson-aerosol", '{"nifa_rate": 1.0}'])
 
 
 def test_amip_icon_turb_deck_loads_and_validates():

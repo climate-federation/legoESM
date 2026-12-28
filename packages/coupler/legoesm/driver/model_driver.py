@@ -35,6 +35,7 @@ from legoesm.core.conservation import (
     conservative_positive_clip,
 )
 from legoesm.core.tracers import (
+    THOMPSON_AEROSOL_SCHEME,
     TracerRegistry,
     checkpoint_option_tracers,
     init_tracers,
@@ -1239,6 +1240,7 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
         icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
         icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
         icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
+        thompson_aerosol=cfg.thompson_aerosol,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -3118,7 +3120,39 @@ class ModelDriver:
         absent = set(checkpoint_option_tracers(saved_names)).difference(expected)
         if absent:
             raise ValueError(f"Checkpoint carries option tracers {sorted(absent)} absent from the configured run.")
-        return expected.difference(saved_names)
+        missing = expected.difference(saved_names)
+        if missing and self.config.microphysics == THOMPSON_AEROSOL_SCHEME:
+            # zeros mean "no activated nuclei" for the ICON schemes; no aerosols
+            # at all is no start state for this one
+            raise ValueError(
+                f"Checkpoint has no aerosol numbers {sorted(missing)}, which "
+                f"microphysics={THOMPSON_AEROSOL_SCHEME!r} carries; restart from a "
+                "checkpoint written with them or start cold.")
+        return missing
+
+    def _init_thompson_aerosol(self) -> None:
+        """Start the numbers of the aerosol-aware Thompson scheme on the finished
+        initial state as WRF does: nwfa and nifa from its default profiles, N_c
+        where there is cloud water.  A restart replaces them by the checkpoint's."""
+        if self.config.microphysics != THOMPSON_AEROSOL_SCHEME:
+            return
+        from legoesm.atmosphere.physics._shared import compute_rho
+        from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
+        from legoesm.atmosphere.physics.microphysics.thompson import (
+            initial_aerosol_numbers, initial_droplet_number, require_aerosols)
+        T, p_s = self.state.T.data, self.state.p_s.data
+        q_v, q_c = self.tracers["q_v"], self.tracers["q_c"]
+        p_full = self.sigma.pressure_at_full(p_s)
+        numbers = initial_aerosol_numbers(
+            T, q_v, q_c, p_full, self.sigma.pressure_at_half(p_s), self.state.phis.data / constants.g,
+            self.config.thompson_aerosol or ThompsonAerosolConfig())
+        require_aerosols(numbers["nwfa"])
+        numbers["N_c"] = initial_droplet_number(
+            q_c, numbers["nwfa"], compute_rho(T, p_full, q_v)).astype(T.dtype)
+        self.tracers.update(numbers)
+        self.state = self.state._replace(tracers={
+            **self.state.tracers,
+            **{k: self.state.tracers[k].replace(data=v) for k, v in numbers.items()}})
 
     def _option_moisture(self):
         """The selected microphysics' extra named tracers, or None."""
@@ -3885,6 +3919,7 @@ class ModelDriver:
             raise ValueError(_ck_rad_err)
         self._create_forcing()
         self._init_state()
+        self._init_thompson_aerosol()
         self._create_ensemble()
         # External forcing FIRST: it applies the CMIP experiment's GHG to
         # self.config, which the compiled pipeline bakes into its radiation
@@ -10385,6 +10420,7 @@ class ModelDriver:
                     raise ValueError(
                         f"MPAS checkpoint {path.name} carries option tracers "
                         f"{sorted(absent)} absent from the configured run.")
+                self._checkpoint_missing_option_tracers(saved_names)
             _icon_key = ICON_VDIFF_CHECKPOINT_KEY
             ncol, nlev = self.state.T.data.shape
             if self._voronoi_layout is not None:
@@ -15004,6 +15040,7 @@ class ModelDriver:
                     icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
                     icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
                     icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
+                    thompson_aerosol=cfg.thompson_aerosol,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(
