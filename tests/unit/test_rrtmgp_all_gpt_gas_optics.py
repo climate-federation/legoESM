@@ -87,11 +87,14 @@ def test_fan_out_only_reorders_the_reverse_sum():
     def plain(y):
         return total((y,) * 3)
 
-    x = jnp.linspace(0.3, 1.1, 24, dtype=jnp.float64).reshape(2, 3, 4)
-    for transform in (lambda f: f, jax.vmap, lambda f: jax.grad(lambda y: f(y).sum()),
-                      lambda f: lambda y: jax.jvp(f, (y,), (jnp.cos(y),))[1]):
-        np.testing.assert_allclose(transform(fanned)(x), transform(plain)(x), rtol=1e-14)
-    check_grads(fanned, (x,), order=2)
+    cells = jnp.linspace(0.3, 1.1, 24, dtype=jnp.float64)
+    for x in (cells.reshape(2, 3, 4), cells[0]):
+        for transform in (lambda f: f, lambda f: jax.grad(lambda y: f(y).sum()),
+                          lambda f: lambda y: jax.jvp(f, (y,), (jnp.cos(y),))[1]):
+            np.testing.assert_allclose(transform(fanned)(x), transform(plain)(x), rtol=1e-14)
+        check_grads(fanned, (x,), order=2)
+    np.testing.assert_allclose(jax.vmap(jax.grad(fanned))(cells), jax.vmap(jax.grad(plain))(cells),
+                               rtol=1e-14)
 
 
 def test_reading_gas_optics_needs_the_matching_spectrum_bound():

@@ -379,8 +379,8 @@ def _fan_out_jvp(n, primals, tangents):
   # The transpose is a concatenation along the last axis, which XLA does not fuse when
   # it has more than eight operands.  A sum over a stack would become a chain again.
   (x,), (dx,) = primals, tangents
-  row = jnp.broadcast_to(dx[..., None, :], (*dx.shape[:-1], n, dx.shape[-1]))
-  return (x,) * n, tuple(jnp.split(row.reshape(*dx.shape[:-1], -1), n, axis=-1))
+  copies = jnp.split(jnp.tile(dx, n), n, axis=-1)
+  return (x,) * n, tuple(c.reshape(dx.shape) for c in copies)
 
 
 class _Cells:
