@@ -215,16 +215,16 @@ def make_lr_schedule(config: TrainingConfig):
 
 
 def _parts(tree) -> dict:
-    """``{top-level field: its leaves}``, in flatten order."""
+    """``{path of a top-level field: its leaves}``, in flatten order."""
     out = {}
     for path, leaf in jax.tree_util.tree_leaves_with_path(tree):
-        out.setdefault(jax.tree_util.keystr(path[:1]).strip(".[]'"), []).append(leaf)
+        out.setdefault(jax.tree_util.keystr(path[:1]), []).append(leaf)
     return out
 
 
 @jax.jit
 def part_norms(grad) -> dict:
-    """``{top-level field: global norm}`` of a gradient."""
+    """``{path of a top-level field: global norm}`` of a gradient."""
     return {k: optax.global_norm(v) for k, v in _parts(grad).items()}
 
 

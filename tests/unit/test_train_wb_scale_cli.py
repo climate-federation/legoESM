@@ -756,6 +756,7 @@ def test_a_run_that_goes_on_from_another_flags_and_fingerprint(tmp_path):
     assert not {"init_from_crc32", "first_sample"} & set(fp(base))
     first = fp(cfg)
     assert first["first_sample"] == 1000
+    assert fp(cfg._replace(init_from=str(tmp_path / "other"))) == first   # .eqx implied
     ckpt.write_bytes(b"other parameters")
     assert fp(cfg)["init_from_crc32"] != first["init_from_crc32"]
 

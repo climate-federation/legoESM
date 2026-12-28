@@ -75,7 +75,7 @@ def test_each_part_is_cut_by_itself():
     from legoesm.ml.training import clip_by_part_norm, part_norms
 
     grad = _head_is_loud()
-    assert {k: float(v) for k, v in part_norms(grad).items()} == {"core": 5.0, "head": 200.0}
+    assert [float(v) for v in part_norms(grad).values()] == [5.0, 200.0]
     together, apart = optax.clip_by_global_norm(0.7), clip_by_part_norm(0.7)
     cut = apart.update(grad, apart.init(grad))[0]
     assert jax.tree.structure(cut) == jax.tree.structure(grad)
@@ -88,6 +88,21 @@ def test_each_part_is_cut_by_itself():
     assert float(optax.global_norm(slowed["core"])) < 0.02
     small = {**grad, "core": {"a": jnp.array([0.3, 0.4]), "b": jnp.zeros(1), "frozen": None}}
     np.testing.assert_array_equal(apart.update(small, None)[0]["core"]["a"], small["core"]["a"])
+
+
+def test_a_loose_cut_changes_nothing_whatever_the_names():
+    """``.a`` and ``a`` are two parts: merged, their leaves would come back swapped."""
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from legoesm.ml.training import clip_by_part_norm
+
+    for grad in ({".a": jnp.ones(2), "Z": jnp.full(2, 2.0), "a": jnp.full(2, 3.0)},
+                 (jnp.ones(2), None, {"x": jnp.zeros(1)}), jnp.arange(3.0)):
+        cut = clip_by_part_norm(jnp.inf).update(grad, None)[0]
+        assert jax.tree.structure(cut) == jax.tree.structure(grad)
+        jax.tree.map(np.testing.assert_array_equal, cut, grad)
 
 
 def test_the_optimizer_cuts_per_part_and_still_passes_the_gate():

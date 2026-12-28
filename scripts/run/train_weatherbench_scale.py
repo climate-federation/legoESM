@@ -497,7 +497,8 @@ def _run_fingerprint(cfg, yml, warmup, roll_steps, n_global_samples, nproc):
     if getattr(cfg, "probe_scenes", None) is not None:
         fp["probe_scenes"] = int(cfg.probe_scenes)
     if getattr(cfg, "init_from", None):
-        fp["init_from_crc32"] = _file_crc(cfg.init_from)
+        from legoesm.ml.checkpoint_io import checkpoint_path
+        fp["init_from_crc32"] = _file_crc(checkpoint_path(cfg.init_from))
     if getattr(cfg, "first_sample", 0):
         fp["first_sample"] = int(cfg.first_sample)
     # The scored leads are an objective change the deck hash alone can miss

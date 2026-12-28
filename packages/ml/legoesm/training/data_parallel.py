@@ -578,7 +578,7 @@ def mpi_data_parallel_train_step(value_and_grad_fn, params, opt_state, optimizer
     import logging
     from legoesm.ml.training import part_norms
     logging.getLogger(__name__).info("gradient size before the cut: %s", " ".join(
-        f"{k or 'all'} {float(v):.6g}" for k, v in part_norms(grad).items()))
+        f"{k.strip(".[]'") or 'all'} {float(v):.6g}" for k, v in part_norms(grad).items()))
     params, opt_state, _ = optimizer_step(optimizer, grad, opt_state, params)
     phases("optimizer_update", params)
     if num_processes > 1:
