@@ -943,14 +943,6 @@ class MorrisonConfig(NamedTuple):
     bergeron_rate: float = 1e-3      # heuristic Bergeron conversion rate [1/s]
     T_center: float = 258.0          # Bergeron T window center [K]
     T_width: float = 10.0            # Bergeron T window width [K]
-    # CAM MG2 micro_mg_berg_eff_factor (micro_mg_utils.F90:1531, :1540):
-    # multiplies both MG2 Bergeron transfers (liquid -> cloud ice, liquid ->
-    # snow) before the q_c limiter.  CAM6 namelist value 1.  MG2 path only.
-    # KNOWN DIFFERENCE: MG2 then scales vap_dep by (1 - qc limiter ratio)
-    # (micro_mg2_0.F90:1588-1593), zeroing direct deposition in liquid cloud
-    # when the limiter is inactive; legoESM does not, so this factor moves
-    # mixed-phase ice less than it does in CAM.
-    mg2_berg_eff_factor: float = 1.0
     # Riming
     rime_coeff: float = 1.0          # Riming collection efficiency
     # Rain freezing (Bigg 1953 immersion freezing of supercooled rain):
@@ -1408,6 +1400,14 @@ class MorrisonConfig(NamedTuple):
     # fields so cirrus tuning cannot move the CNT freezing (vote 20 B7).
     hetfrz_T_width_K: float = 0.1
     hetfrz_rel_width: float = 0.01
+    # CAM MG2 micro_mg_berg_eff_factor (micro_mg_utils.F90:1531, :1540):
+    # multiplies both MG2 Bergeron transfers (liquid -> cloud ice, liquid ->
+    # snow) before the q_c limiter.  CAM6 namelist value 1.  MG2 path only.
+    # KNOWN DIFFERENCE: MG2 then scales vap_dep by (1 - qc limiter ratio)
+    # (micro_mg2_0.F90:1588-1593), zeroing direct deposition in liquid cloud
+    # when the limiter is inactive; legoESM does not, so this factor moves
+    # mixed-phase ice less than it does in CAM.
+    mg2_berg_eff_factor: float = 1.0
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")

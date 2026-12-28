@@ -192,9 +192,6 @@ class AMIPExperimentConfig(NamedTuple):
     # Issue #323: the q_v floor also books each cell's latent heat (per-cell
     # moist-static-energy-conserving borrow).  Opt-in for kessler+sbm.
     energy_consistent_moisture_clip: bool = False
-    # Segment-tail saturation adjustment switch width (microphysics none);
-    # mirrors ExperimentConfig.sat_adjust_rh_width.
-    sat_adjust_rh_width: float = SEGMENT_SAT_ADJUST_RH_WIDTH
 
     # Topography
     topography: str = "flat"  # "flat", "gaussian", or path to NetCDF file
@@ -266,6 +263,9 @@ class AMIPExperimentConfig(NamedTuple):
     cam_dry_adjustment_gate_width_K: float = 0.1  # RULE 5 width [K]; 0 = CAM's hard test
     cam_dew_limiter: bool = False  # CAM6 qneg4 on the land-coupled MPAS surface flux
     cam_dew_limiter_rel_width: float = 0.01  # RULE 5 band, fraction of |limit|; 0 = CAM
+    # Segment-tail saturation adjustment switch width (microphysics none);
+    # mirrors ExperimentConfig.sat_adjust_rh_width.
+    sat_adjust_rh_width: float = SEGMENT_SAT_ADJUST_RH_WIDTH
 
 
 def config_to_dict(config) -> dict:

@@ -173,6 +173,29 @@ class LossConfig(NamedTuple):
     wind_resid_scale: float = 3.0  # m/s — ERA5 6 h |Δu|,|Δv| std
     q_resid_scale: float = 5.0e-4  # kg/kg — ERA5 6 h |Δq| std
     ps_resid_scale: float = 200.0  # Pa — ERA5 6 h |Δps| std
+    # Radiation-flux supervision (TOA + surface) — drives cross-climate
+    # generalization by constraining the radiative response, not just the
+    # instantaneous state.  Reads the SegmentCarry ``held_*`` flux fields
+    # (rsut = held_sw_up_toa, OLR = held_lw_up_toa, surface net SW/LW =
+    # held_sw_net_sfc / held_lw_net_sfc) against ERA5-loaded targets on the
+    # target carry.  ``w_flux_*`` are MSE weights; ``w_bias_flux_*`` add a
+    # squared area-mean (global-energy-balance) penalty so the model's mean
+    # OLR / reflected-SW / surface fluxes match ERA5 — the term that
+    # actually transfers across climate states.  All default 0.0 → no-op
+    # (byte-identical legacy behaviour); the term is only active when a
+    # weight is >0 AND the target carry's ``held_*`` fields hold real ERA5
+    # fluxes (``TrainingERA5Config.load_radiation_fluxes=True``).  rsdt
+    # (held_sw_down_toa) is prescribed insolation, not predicted, so it is
+    # NOT penalized; constraining rsut+OLR pins the TOA net radiation.
+    w_flux_rsut: float = 0.0        # TOA reflected SW (held_sw_up_toa)
+    w_flux_olr: float = 0.0         # TOA outgoing LW / OLR (held_lw_up_toa)
+    w_flux_sfc_sw: float = 0.0      # surface net SW (held_sw_net_sfc)
+    w_flux_sfc_lw: float = 0.0      # surface net LW (held_lw_net_sfc)
+    w_bias_flux_rsut: float = 0.0
+    w_bias_flux_olr: float = 0.0
+    w_bias_flux_sfc_sw: float = 0.0
+    w_bias_flux_sfc_lw: float = 0.0
+    flux_scale: float = 20.0        # W/m² — typical radiative-flux anomaly scale
     # Per-LEVEL 6 h residual scales (one entry per model level, top->bottom),
     # used instead of the scalar ``T/wind/q_resid_scale`` when non-empty and
     # ``residual_normalize`` is on.  Measured, never defaulted: empty = off.
@@ -205,29 +228,6 @@ class LossConfig(NamedTuple):
     u10_resid_scale: float = 0.0
     v10_resid_scale: float = 0.0
     mslp_resid_scale: float = 0.0
-    # Radiation-flux supervision (TOA + surface) — drives cross-climate
-    # generalization by constraining the radiative response, not just the
-    # instantaneous state.  Reads the SegmentCarry ``held_*`` flux fields
-    # (rsut = held_sw_up_toa, OLR = held_lw_up_toa, surface net SW/LW =
-    # held_sw_net_sfc / held_lw_net_sfc) against ERA5-loaded targets on the
-    # target carry.  ``w_flux_*`` are MSE weights; ``w_bias_flux_*`` add a
-    # squared area-mean (global-energy-balance) penalty so the model's mean
-    # OLR / reflected-SW / surface fluxes match ERA5 — the term that
-    # actually transfers across climate states.  All default 0.0 → no-op
-    # (byte-identical legacy behaviour); the term is only active when a
-    # weight is >0 AND the target carry's ``held_*`` fields hold real ERA5
-    # fluxes (``TrainingERA5Config.load_radiation_fluxes=True``).  rsdt
-    # (held_sw_down_toa) is prescribed insolation, not predicted, so it is
-    # NOT penalized; constraining rsut+OLR pins the TOA net radiation.
-    w_flux_rsut: float = 0.0        # TOA reflected SW (held_sw_up_toa)
-    w_flux_olr: float = 0.0         # TOA outgoing LW / OLR (held_lw_up_toa)
-    w_flux_sfc_sw: float = 0.0      # surface net SW (held_sw_net_sfc)
-    w_flux_sfc_lw: float = 0.0      # surface net LW (held_lw_net_sfc)
-    w_bias_flux_rsut: float = 0.0
-    w_bias_flux_olr: float = 0.0
-    w_bias_flux_sfc_sw: float = 0.0
-    w_bias_flux_sfc_lw: float = 0.0
-    flux_scale: float = 20.0        # W/m² — typical radiative-flux anomaly scale
 
 
 def level_weights(
