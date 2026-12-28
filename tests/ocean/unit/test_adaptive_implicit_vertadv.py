@@ -557,11 +557,12 @@ def test_nemo_advective_threads_the_bottom_face_mask_mode():
         np.testing.assert_allclose(np.asarray(out), np.asarray(want), rtol=0, atol=1e-15)
 
 
-def test_nemo_advective_aimp_refused_with_implicit_unsplit(small_model_pieces):
+@pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
+def test_aimp_refused_with_implicit_unsplit(small_model_pieces, scheme):
     grid, z_coord, state, Config, Model = small_model_pieces
     base = Config()
     cfg = base.replace_flat(adaptive_implicit_vertadv=True,
-                            vertical_momentum_scheme="nemo_advective",
+                            vertical_momentum_scheme=scheme,
                             barotropic_solver="implicit_unsplit")
     with pytest.raises(ValueError, match="implicit_unsplit"):
         Model(grid, z_coord, cfg)

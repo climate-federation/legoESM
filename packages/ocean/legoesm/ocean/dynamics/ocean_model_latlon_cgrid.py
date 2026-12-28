@@ -5151,14 +5151,13 @@ class LatLonCGridOceanModel:
         # option here would be a silent no-op.  Fail fast rather than mislead.
         # nemo_advective IS supported: the step-level adaptive stage takes it
         # as its explicit part (NEMO ln_dynadv_vec + ln_zad_Aimp).
-        if (_vert_mom_scheme == "nemo_advective"
-                and getattr(config, "adaptive_implicit_vertadv", False)
+        if (getattr(config, "adaptive_implicit_vertadv", False)
                 and config.barotropic.barotropic_solver == "implicit_unsplit"):
             raise ValueError(
-                "vertical_momentum_scheme='nemo_advective' with "
                 "adaptive_implicit_vertadv=True is not threaded through the "
-                "implicit_unsplit step (it skips the adaptive stage), so dynzad "
-                "would never be applied. Use barotropic_solver='implicit_cn'.")
+                "implicit_unsplit step (it skips the adaptive stage), so the "
+                "vertical momentum advection would never be applied. Use "
+                "barotropic_solver='implicit_cn'.")
         if (_vert_mom_scheme == "centered_full"
                 and getattr(config, "adaptive_implicit_vertadv", False)):
             raise ValueError(
