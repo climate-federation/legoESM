@@ -100,6 +100,9 @@ _RESOLVERS = {
         [_CLUBB, dict(_CLUBB, clubb_mf=True),
          # the dew-limit band is read only with the limiter on
          dict(_CLUBB, cam_dew_limiter=True),
+         # the coupler's air is legal only with CESM's sea law and the land model
+         dict(_CLUBB, surface_bulk_scheme="large_yeager_cesm", use_multilayer_land=True,
+              land_beta_soil=True, topography="elevation.nc"),
          dict(turbulence="clubb", clubb_q_flux_scale=1.5,
               clubb_q_flux_scale_sigma_band=(0.5, 0.9)),
          dict(turbulence="louis", surface_bulk_scheme="coare3", land_mask_path="land.nc"),

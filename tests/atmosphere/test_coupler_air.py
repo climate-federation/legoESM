@@ -35,6 +35,13 @@ def cam():
         return {k: jnp.asarray(z[k]) for k in z.files}
 
 
+@pytest.fixture(autouse=True)
+def _cam_heights_with_any_scheme(monkeypatch):
+    """The surface laws belong to the lane, not to the scheme: Louis compiles in seconds."""
+    from legoesm.atmosphere.physics.turbulence import integration
+    monkeypatch.setattr(integration, "_require_height_form", lambda form, *a, **k: form)
+
+
 def _turbulence(coupler_air=True):
     tc = materialize_sub_config(TurbulenceConfig(scheme="louis"))
     return tc._replace(louis=tc.louis._replace(surface=tc.louis.surface._replace(
