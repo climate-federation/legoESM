@@ -130,6 +130,7 @@ def _load_parent_commit_modules(
         ("legoesm.ice.bitz_lipscomb", parent_commit, "packages/ice/legoesm/ice/bitz_lipscomb.py"),
         ("legoesm.ice.snow", parent_commit, "packages/ice/legoesm/ice/snow.py"),
         ("legoesm.ice.itd", parent_commit, "packages/ice/legoesm/ice/itd.py"),
+        ("legoesm.ice.rheology", parent_commit, "packages/ice/legoesm/ice/rheology.py"),
         ("legoesm.ice.sea_ice", parent_commit, "packages/ice/legoesm/ice/sea_ice.py"),
         ("legoesm.ice.c1d_omip_l3", parent_commit, "packages/ice/legoesm/ice/c1d_omip_l3.py"),
         ("legoesm.ice.scm", parent_commit, "packages/ice/legoesm/ice/scm.py"),
@@ -151,6 +152,9 @@ def _load_parent_commit_modules(
             ).replace(
                 "from legoesm.ocean.eos import nemo_eos_fzp\n",
                 "from legoesm.core.seawater_freezing import nemo_eos_fzp\n",
+            ).replace(
+                "from legoesm.ocean.fidelity.nemo_recipe import nemo_ddpdd_sum_2d\n",
+                "from legoesm.core.source_rounding import nemo_ddpdd_sum_2d\n",
             )
             mod = types.ModuleType(mod_name)
             mod.__file__ = f"<git:{rev}:{rel_path}>"
