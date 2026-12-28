@@ -6,8 +6,9 @@ A block is lowered for the CPU (``jax.jit(f).trace(...).lower(...)``, no compile
 no run).  The census counts operations by kind, the element types they touch
 (and those of function signatures), loops, dynamic dimensions, custom calls and
 the largest constant.  A loop counts as counted when it is JAX's scan /
-fori_loop form: ``i`` from the constant 0, ``i < N`` with N a constant, and the
-body returning ``i + 1`` for ``i``; N is then its trip count.  (MetalHLO's own
+fori_loop form: ``i`` from the constant 0, the condition returning ``i < N``
+itself with N a constant, and the body returning ``i + 1`` for ``i``; N is
+then its trip count.  (MetalHLO's own
 unroller is looser: it requires an add that mentions the counter.)  Each ``--target`` lists
 its blockers; the exit status is 1 when any listed target cannot run the block.
 
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import json
 import math
 import re
@@ -68,7 +70,7 @@ TARGETS = {"metalhlo": dict(ops=_METAL, ok={"f32", "f16", "bf16", "i1", "i8", "i
 _OP = re.compile(r'^\s*(?:%[^=]*=\s*)?"?((?:stablehlo|chlo|mhlo|func|sdy)\.\w+|call(?= @))')
 _TT = re.compile(r"tensor<((?:[0-9?]+x)*)(complex<f\d+>|[a-z]+\d*[A-Za-z0-9]*)>")
 _INT = re.compile(r"\s*(%[\w#.]+) = stablehlo\.constant dense<(-?\d+)> : tensor<[iu]\d+>")
-_LT = re.compile(r"stablehlo\.compare\s+LT,\s*(%[\w#.]+),\s*(%[\w#.]+)")
+_LT = re.compile(r"\s*(%[\w#.]+) = stablehlo\.compare\s+LT,\s*(%[\w#.]+),\s*(%[\w#.]+)")
 _ITER = re.compile(r"(%[\w#.]+) = (%[\w#.]+)")   # stablehlo.while(%iterArg = %init, ...)
 _ADD = re.compile(r"\s*(%[\w#.]+) = stablehlo\.add\s+(%[\w#.]+),\s*(%[\w#.]+)")
 _RET = re.compile(r"(\s*)stablehlo\.return\s+(.*?)\s*:")
@@ -98,12 +100,14 @@ def census(text: str) -> dict:
                     bounds.append(e[2])  # carries iv + 1 forward: N trips
                 body.remove(e)
         if cond is not None:  # cond region of a pretty-printed while
-            lt = _LT.search(line)
-            if lt and ints.get(init.get(lt.group(1))) == 0 and lt.group(2) in ints:
-                cond = (lt.group(1), ints[lt.group(2)])
+            lt = _LT.match(line)
+            if lt and ints.get(init.get(lt.group(2))) == 0 and lt.group(3) in ints:
+                cond = (lt.group(2), ints[lt.group(3)], lt.group(1))
+            if rt:  # the last return before `} do {` is the condition's own
+                ret = rt.group(2)
             do = re.match(r"(\s*)\} do \{", line)
             if do:
-                if isinstance(cond, tuple):
+                if isinstance(cond, tuple) and ret == cond[2]:  # it returns `iv < N` itself
                     body.append([len(do.group(1)), cond[0], cond[1], list(init).index(cond[0]),
                                  None])
                 cond = None
@@ -113,7 +117,7 @@ def census(text: str) -> dict:
         op = "func.call" if m.group(1) == "call" else m.group(1)
         ops[op] += 1
         if op == "stablehlo.while" and "stablehlo.while(" in line:
-            cond, init = "", dict(_ITER.findall(line.split("stablehlo.while(", 1)[1]))
+            cond, ret, init = "", None, dict(_ITER.findall(line.split("stablehlo.while(", 1)[1]))
         types = [(d, t) for d, t in _TT.findall(line) if t != "index"]  # index: layout attrs
         if op == "func.func":
             sig.update(t for _, t in types)
@@ -411,7 +415,8 @@ def main(argv=None) -> int:
     ap.add_argument("--target", action="append", choices=sorted(TARGETS))
     ap.add_argument("--allow-demotion", action="store_true")
     a = ap.parse_args(argv)
-    text = open(a.mlir).read() if a.mlir else lower_block(a.block, a.precision, a.grad)
+    with contextlib.redirect_stdout(sys.stderr):  # builders print; stdout is the JSON
+        text = open(a.mlir).read() if a.mlir else lower_block(a.block, a.precision, a.grad)
     c = census(text)
     tg = a.target or ("metalhlo",)
     c["blockers"] = {t: blockers(c, t, a.allow_demotion) for t in tg}
