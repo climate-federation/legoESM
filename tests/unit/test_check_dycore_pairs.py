@@ -34,7 +34,8 @@ def _store(d, start, *, shift=0.0, energy=0.0, dry=0.0, vapour=0.0, seconds=200.
         data[k][1][0] = hole[1]
     sample = json.dumps(dict(budgets_start=b0, budgets_end=b1, seconds=dict(advance=seconds)))
     ds = xr.Dataset(data, coords=dict(plev=[5e4, 1e5]),
-                    attrs=dict(hours=3.0, delta_t_k=shift, git_sha=sha, sample=sample))
+                    attrs=dict(hours=3.0, delta_t_k=shift, sample=sample,
+                               **({"git_sha": sha} if sha else {})))
     ds.to_zarr(str(d / f"{start}.zarr"), mode="w")
 
 
@@ -93,19 +94,28 @@ def test_each_planted_defect_is_missed(case, defect, message):
     assert len(failures) == 1 and message in failures[0]
 
 
-def test_a_store_of_another_size_is_missed(case):
+@pytest.mark.parametrize("shift, start", [(0.0, 1), (-4.0, 0)])   # -4 K: its directory's only one
+def test_a_store_of_another_size_is_missed(case, shift, start):
     dirs, m, starts = case
-    store = dirs[0.0] / f"{starts[1]}.zarr"
+    store = dirs[shift] / f"{starts[start]}.zarr"
     ds = xr.open_zarr(str(store)).load()
     ds.isel(x=slice(0, 2)).to_zarr(str(store), mode="w")          # all fields there, finite
     failures = check(dirs, m, **BARS)[2]
-    assert len(failures) == 1 and "other arrays than" in failures[0]
+    assert failures and all("other arrays than" in f for f in failures)
 
 
 def test_directories_by_different_commits_are_missed(case):
     dirs, m, starts = case
     _store(dirs[-4.0], starts[0], shift=-4.0, sha="b")            # each directory by one commit
     assert check(dirs, m, **BARS)[2] == ["made by 2 commits: ['a', 'b']"]
+
+
+def test_stores_without_a_recorded_commit_are_missed(case):
+    dirs, m, starts = case
+    for s in starts:
+        _store(dirs[0.0], s, sha=None)
+    _store(dirs[-4.0], starts[0], shift=-4.0, sha=None)
+    assert check(dirs, m, **BARS)[2] == ["made by 1 commits: ['None']"]
 
 
 def test_missing_extra_nonfinite_and_oversized_sets_are_refused(case):
