@@ -78,6 +78,44 @@ def test_plants_come_from_the_restarts(files):
     np.testing.assert_array_equal(cover[:, 1, :], 2.0)
 
 
+def test_soot_and_dust_come_from_the_monthly_history(files):
+    argv, tmp = files
+    history = []
+    for m in range(12):
+        history.append(str(tmp / f"h{m:02d}.nc"))
+        with nc.Dataset(history[-1], "w") as ds:
+            for d, k in (("time", 1), ("lat", 2), ("lon", 3)):
+                ds.createDimension(d, k)
+            for name, d, x in (("lat", "lat", _LAT), ("lon", "lon", _LON),
+                               ("mcdate", "time", 19790000 + 100 * (m + 2) + 1 if m < 11 else 19800101)):
+                ds.createVariable(name, "f8", (d,))[:] = x
+            ds.createVariable("landfrac", "f4", ("lat", "lon"), fill_value=1e36)[:] = np.ma.masked_array(np.ones((2, 3)), [[1, 0, 0], [0, 0, 0]])
+            for name, scale in (("BCDEP", 1e-13), ("DSTDEP", 1e-11)):
+                v = ds.createVariable(name, "f4", ("time", "lat", "lon"), fill_value=1e36)
+                v.units = "kg/m^2/s"
+                v[:] = np.ma.masked_array(scale * (m + 1) * np.array([[[9, 5, 5], [1, 5, 3]]]), [[[1, 0, 0], [0, 0, 0]]])
+    builder.main([*argv, "--deposition", *history])
+    out = xr.load_dataset(tmp / "out.nc")
+    for name, scale in (("soot_deposition", 1e-13), ("dust_deposition", 1e-11)):
+        want = scale * np.arange(1, 13)
+        np.testing.assert_allclose(out[name].values[:, 1, 2], 3 * want, rtol=1e-6)
+        np.testing.assert_allclose(out[name].values[:, 0, 0], want, rtol=1e-6)            # the sea: its nearest land
+    with nc.Dataset(history[3], "a") as ds:
+        ds["DSTDEP"].units = "g/m2/s"
+    with pytest.raises(ValueError, match="DSTDEP in 'g/m2/s'"):
+        builder.main([*argv, "--deposition", *history])
+    with pytest.raises(ValueError, match="ends on 19790301, expected month 1"):
+        builder.main([*argv, "--deposition", history[1], history[0], *history[2:]])
+    with nc.Dataset(history[5], "a") as ds:
+        ds["BCDEP"][0, 1, 1] = np.ma.masked
+    with pytest.raises(ValueError, match="h05.nc: BCDEP is missing over land"):
+        builder.main([*argv, "--deposition", *history])
+    with nc.Dataset(history[0], "a") as ds:
+        ds["lat"][:] = _LAT[::-1]
+    with pytest.raises(ValueError, match="lat is not that of --base"):
+        builder.main([*argv, "--deposition", *history])
+
+
 def test_another_grid_is_refused(files):
     argv, tmp = files
     xr.load_dataset(tmp / "base.nc").assign_coords(lon=_LON + 0.5).to_netcdf(tmp / "shifted.nc")

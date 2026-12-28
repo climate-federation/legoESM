@@ -102,10 +102,10 @@ CANOPY_SWITCHES = ("photoperiod_capacity", "stems_in_canopy", "plant_mixture")
 _GROWTH_TEMPERATURE = "growth_temperature"
 # Factor on each plant type's leaf capacity (CanopyConfig field of the same name).
 _VCMAX25_SCALE = "vcmax25_scale_per_pft"
-# Snow thermal scheme.  Only the single-node bulk SWE budget exists on this
-# lane today; the key is validated so a config naming the (future) multilayer
-# snow column fails loudly here instead of silently running different physics.
-_SNOW_SCHEMES = ("single",)
+# "single": one store of snow water without heat of its own, melted at the skin of the
+# soil, which it does not insulate.  "layered": five layers as in CLM5
+# (``snow_column.CLM5_LAYERS``), solved together with the soil.
+_SNOW_SCHEMES = ("single", "layered")
 # Per-PFT root tables are indexed by the CLM5 17-PFT axis (bare + 16 veg).
 _N_PFT_CLM5 = 17
 # The three per-PFT root-zone lists travel together (the builders gather all
@@ -263,13 +263,12 @@ def validate_config(data: dict) -> LMIPConfig:
         raise ValueError(
             "physics.compact_batch_size needs surface_scheme two_leaf_canopy and "
             "land_mode multilayer")
-    # Snow thermal scheme: "single" (single-node bulk SWE) is the only scheme on
-    # this lane; the key exists so configs are explicit and a future scheme name
-    # fails here rather than silently running different physics.
     physics.setdefault("snow_scheme", "single")
     if physics["snow_scheme"] not in _SNOW_SCHEMES:
         raise ValueError(
             f"physics.snow_scheme={physics['snow_scheme']!r} not in {_SNOW_SCHEMES}")
+    if physics["snow_scheme"] == "layered" and physics["land_mode"] != "multilayer":
+        raise ValueError("physics.snow_scheme=layered needs land_mode multilayer")
     # Retired selector keys fail loudly: silently ignoring them would run an
     # old calibrated config with the uncalibrated defaults.
     for _rk in _RETIRED_SELECTOR_KEYS:
