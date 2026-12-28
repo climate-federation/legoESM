@@ -917,3 +917,118 @@ def test_starts_the_core_has_run_are_shown_without_their_vertical_wind(native_da
     la, lb = ([json.loads(q)["validation_loss"] for q in
                (tmp_path / r / "metrics.jsonl").read_text().splitlines()] for r in "ab")
     assert la == lb
+
+
+TWO_STAGES = ("--conserve-q-width", "1e-8", "--wind-scalars", "both", "--start-rates",
+              "--stages", "2", "--n-blocks", "2", "--batch-size", "1")
+
+
+@pytest.fixture(scope="module")
+def two_steps(native_data, tmp_path_factory):
+    """``(pairs, their continuations, a trained run)``: two training starts, one validation."""
+    import shutil
+    top = tmp_path_factory.mktemp("two_steps")
+    pairs, then = top / "pairs", top / "then"
+    shutil.copytree(native_data[0], pairs)
+    for tag in ("1957-06-01T06", "1959-01-01T00"):
+        shutil.rmtree(pairs / f"{tag}.zarr")
+    then.mkdir()
+    shutil.copy(pairs / "grid_static.npz", then)
+    rng = np.random.default_rng(5)
+    for store in pairs.glob("*.zarr"):
+        x, y = trainer.load_pair(store)
+        y2 = y + (0.1 * (y - x) * rng.normal(size=x.shape)).astype(np.float32)
+        xr.Dataset({"x": (("lat", "lon", "channel"), y), "y": (("lat", "lon", "channel"), y2)},
+                   attrs={"hours": 3.0, "lead_hours": 3.0}).to_zarr(str(then / store.name))
+    trainer.main(_args(pairs, top / "run", 1, *TWO_STAGES))
+    return pairs, then, top / "run"
+
+
+def test_second_step_starts_from_the_networks_own_result(two_steps, tmp_path):
+    from legoesm.ml.loss import area_weighted_mse
+    from legoesm.ml.training import load_checkpoint
+    pairs, then, origin = two_steps
+    out = tmp_path / "out"
+    # a learning rate of nothing: all losses are those of the start weights
+    trainer.main(_args(pairs, out, 1, *TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"),
+                       "--second-step", str(then), "--learning-rate", "1e-14"))
+    static, stats = np.load(pairs / "grid_static.npz"), dict(np.load(origin / "stats.npz"))
+    run = json.loads((origin / "run.json").read_text())
+    grid = trainer.make_grid(static, "double")
+    const = np.flatnonzero(trainer.constant_inputs(stats))
+    mean, std = trainer.normalisation(stats)
+    extra = trainer.extra_inputs(run, static, np.float64)
+    features = trainer.make_features(stats, static, 0, extra, grid)
+    model, optimizer = trainer.build(run, static["channels"].size, 0, const, grid, stats=stats,
+                                     static=static)
+    model = load_checkpoint((model, optimizer.init(eqx.filter(model, eqx.is_array)),
+                             jax.numpy.asarray(0)), origin / "epoch_0000.eqx")[0]
+    want = []
+    for store in trainer.split_stores(pairs)["train"]:
+        x, _ = trainer.load_pair(store)
+        total = 0.0
+        for y in (trainer.load_pair(store)[1], trainer.load_pair(then / store.name)[1]):
+            inp, target, w = features(x, y)
+            ends = model(inp, grid, guess=True)
+            total += sum(float(area_weighted_mse(e[None], target[None], grid.weights, w[None]))
+                         for e in ends)
+            x = np.asarray(ends[0], np.float64) * std + mean      # its result, not FV3's state
+            x[..., const] = stats["mean"][const]
+        want.append(total)
+    got, before = (json.loads((r / "metrics.jsonl").read_text()) for r in (out, origin))
+    np.testing.assert_allclose(got["train_loss"], np.mean(want), rtol=1e-6)
+    np.testing.assert_allclose(got["validation_loss"], before["validation_loss"], rtol=1e-9)
+    assert trainer.trained_on(json.loads((out / "run.json").read_text())) == [
+        str(pairs), str(then), str(pairs)]
+
+
+def test_two_step_run_resumes_exactly(two_steps, tmp_path):
+    import shutil
+    pairs, then, run = two_steps
+    origin, a, full = (tmp_path / k for k in ("origin", "a", "full"))
+    shutil.copytree(run, origin)
+    args = [*TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"), "--second-step", str(then)]
+    trainer.main(_args(pairs, a, 2, *args))
+    shutil.rmtree(origin)                       # not needed any more
+    shutil.copytree(a, full)
+    (a / "epoch_0001.eqx").unlink()             # as if stopped after the first epoch
+    (a / "metrics.jsonl").write_text((full / "metrics.jsonl").read_text().splitlines()[0] + "\n")
+    trainer.main(_args(pairs, a, 2, *args, "--resume"))
+    assert (a / "epoch_0001.eqx").read_bytes() == (full / "epoch_0001.eqx").read_bytes()
+    straight, resumed = ([json.loads(q)["validation_loss"] for q in
+                          (r / "metrics.jsonl").read_text().splitlines()] for r in (full, a))
+    assert straight == resumed and straight[0] != straight[1]        # the second epoch did train
+
+
+def test_second_step_refuses_what_does_not_fit(two_steps, tmp_path):
+    import shutil
+    pairs, then, origin = two_steps
+    start = ("--start-from", str(origin / "epoch_0000.eqx"))
+    k = iter(range(9))
+
+    def refused(error, match, *extra):
+        with pytest.raises(error, match=match):
+            trainer.main(_args(pairs, tmp_path / str(next(k)), 1, *TWO_STAGES, *extra))
+    refused(SystemExit, "2", "--second-step", str(then))                     # no trained network
+    refused(SystemExit, "2", *start, "--stats-data", str(pairs))
+    refused(SystemExit, "embed_dim", *start, "--embed-dim", "6")
+    refused(ValueError, "not continued", *start, "--second-step", str(pairs))
+    longer = tmp_path / "longer"
+    shutil.copytree(then, longer)
+    for store in longer.glob("*.zarr"):
+        meta = json.loads((store / "zarr.json").read_text())
+        meta["attributes"]["hours"] = 6.0
+        (store / "zarr.json").write_text(json.dumps(meta))
+    refused(ValueError, "not continued", *start, "--second-step", str(longer))
+    other = tmp_path / "other"                               # the same sizes, another meaning
+    shutil.copytree(origin, other)
+    shutil.copytree(pairs, tmp_path / "swapped")
+    static = dict(np.load(pairs / "grid_static.npz"))
+    np.savez(tmp_path / "swapped/grid_static.npz", **{**static, "channels": static["channels"][::-1]})
+    record = json.loads((origin / "run.json").read_text())
+    (other / "run.json").write_text(json.dumps({**record, "data": str(tmp_path / "swapped")}))
+    refused(SystemExit, "channels", "--start-from", str(other / "epoch_0000.eqx"))
+    fewer = tmp_path / "fewer"
+    shutil.copytree(then, fewer)
+    shutil.rmtree(fewer / "1957-01-01T00.zarr")
+    refused(SystemExit, "1 pairs lack one", *start, "--second-step", str(fewer))

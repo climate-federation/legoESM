@@ -41,6 +41,11 @@ mixed uniformly into the training samples; the normalisation statistics come
 from the training samples of ``--data`` only, and the validation loss is also
 reported per directory (votes author / codex / GLM recorded in the commit).
 
+``--start-from`` continues from another run's weights and ``--second-step`` then
+trains through two forecasts in a row, the second from the network's own result:
+on its own output a network trained on single steps only grows its small-scale
+errors from step to step.
+
 Every epoch writes ``epoch_NNNN.eqx`` = (model, optimizer state, epoch): a
 full resumable state. With ``--checkpoint-every-steps N``, an atomic rolling
 ``partial.eqx`` also preserves the exact next batch, permutation, shuffle RNG,
@@ -52,6 +57,7 @@ has an identically zero or non-finite gradient.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -67,6 +73,9 @@ VALIDATION_YEARS = (1958, 1978, 1998, 2018)
 TEST_YEARS = (1959, 1979, 1999, 2020)
 N_STATIC = 3  # surface height, sin(lat), cos(lat)
 WIND_SCALARS = ("inputs", "both")
+# the settings that say what a network's weights mean
+NETWORK = ("embed_dim", "n_blocks", "spectral_weights", "precision", "full_truncation",
+           "wind_scalars", "start_rates", "carry_hours", "stages", "substeps")
 # two stages: highest degree (470 km) of the predicted change that the rates see, and of the forces
 # in the semi-Lagrangian step
 LATER_DEGREE = 85
@@ -94,10 +103,28 @@ def same_grid(a, b):
         np.array_equal(a[k], b[k]) for k in a.files if k != "source_settings")
 
 
+def trained_on(run):
+    """Every data directory the run recorded in ``run`` (run.json) has learnt from."""
+    return [run["data"], *run.get("extra_data", []), *filter(None, [run.get("second_step")]),
+            *run.get("trained_before_on", [])]
+
+
 def load_pair(store):
     import xarray as xr
     ds = xr.open_zarr(str(store))
     return ds["x"].values, ds["y"].values
+
+
+def load_two_steps(store, directory):
+    """``(x, y, y2)``: the pair ``store`` and the end of its continuation, the pair
+    of the same name in ``directory``, which must start where ``store`` ends and
+    be as long."""
+    import xarray as xr
+    then = xr.open_zarr(str(Path(directory) / Path(store).name))
+    hours = xr.open_zarr(str(store)).attrs["hours"]
+    if not hours == then.attrs.get("lead_hours") == then.attrs["hours"]:
+        raise ValueError(f"{store} is not continued by the pair in {directory}")
+    return *load_pair(store), then["y"].values
 
 
 def compute_stats(stores, lat_weights):
@@ -314,13 +341,9 @@ def extra_input_std(stores, grid, extra):
     return {k: np.sqrt(m[1] - m[0] ** 2) for k, m in mean.items()}
 
 
-def make_features(stats, static, n_plev, extra=None, grid=None, hold=False):
-    """``(x, y) -> (network input, target, loss weights)``, all fp32, computed
-    on the device (in numpy it took ten times the training step).
-    The input keeps every state channel (zeros for the constant ones, see
-    :class:`Emulator`), then the level flags, the fixed fields and the
-    :func:`extra_inputs` on ``grid`` over their std.  ``hold``: the constant
-    channels may have other values in ``x``; the input is the same."""
+def make_normalise(stats, static, n_plev, extra=None):
+    """``(grid, x, y) -> (network input, target, loss weights)`` of physical states,
+    see :func:`make_features`; ``x`` may be a result of the network itself."""
     import jax.numpy as jnp
     const = constant_inputs(stats)
     mean, std = normalisation(stats)
@@ -351,6 +374,19 @@ def make_features(stats, static, n_plev, extra=None, grid=None, hold=False):
             state = unpack_native(x.astype(grid.weights.dtype))
             more = [(f(grid, state) / stats[k]).astype(jnp.float32) for k, f in extra.items()]
         return jnp.concatenate([xn, flags, fixed, *more], axis=-1), yn, valid_y * cw
+
+    return normalise
+
+
+def make_features(stats, static, n_plev, extra=None, grid=None, hold=False):
+    """``(x, y) -> (network input, target, loss weights)``, all fp32, computed
+    on the device (in numpy it took ten times the training step).
+    The input keeps every state channel (zeros for the constant ones, see
+    :class:`Emulator`), then the level flags, the fixed fields and the
+    :func:`extra_inputs` on ``grid`` over their std.  ``hold``: the constant
+    channels may have other values in ``x``; the input is the same."""
+    const = constant_inputs(stats)
+    normalise = make_normalise(stats, static, n_plev, extra)
 
     def features(x, y):
         held = x[..., const]                # not shown to the network: must really be constant
@@ -531,6 +567,8 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
     steps_per_epoch = -(-len(run["train"]) // run["batch_size"])
     tconf = TrainingConfig(warmup_steps=run["warmup_steps"],
                            total_steps=run["epochs"] * steps_per_epoch)
+    if run.get("learning_rate"):
+        tconf = tconf._replace(lr=run["learning_rate"])
     cap = run.get("grad_clip_norm")
     if cap is not None:
         tconf = tconf._replace(grad_clip_norm=cap)
@@ -680,6 +718,15 @@ def main(argv=None):
                     help="the data also hold starts the core has already run: there the state "
                     "channels that are constant over the statistics (the vertical wind of ERA5 "
                     "starts) vary, and the network gets them as constant, as on its own output")
+    ap.add_argument("--start-from", default=None, metavar="CHECKPOINT",
+                    help="epoch file of another run: its weights and statistics to start with, "
+                    "the same network settings, a new optimizer and schedule")
+    ap.add_argument("--learning-rate", type=float, default=None,
+                    help="peak learning rate, instead of the default")
+    ap.add_argument("--second-step", default=None, metavar="DIR",
+                    help="train through two steps, with --start-from: the second starts from the "
+                    "network's own result, its target is the end of the pair of the same name "
+                    "in DIR, which starts where the first pair ends")
     ap.add_argument("--full-truncation", action="store_true",
                     help="spectral filters up to degree n_lat - 1 instead of the data's "
                     "dealiased truncation")
@@ -691,6 +738,12 @@ def main(argv=None):
         ap.error("checkpoint cadence and count must be >=0; batch size and epochs must be >0")
     if args.grad_clip_norm is not None and not 0.0 < args.grad_clip_norm < np.inf:
         ap.error("--grad-clip-norm must be positive and finite")
+    if args.learning_rate is not None and not 0.0 < args.learning_rate < np.inf:
+        ap.error("--learning-rate must be positive and finite")
+    if args.start_from and args.stats_data:
+        ap.error("--start-from brings its own statistics: no --stats-data")
+    if args.second_step and not args.start_from:
+        ap.error("--second-step needs --start-from: an untrained network's result is no start")
 
     import jax
     import jax.numpy as jnp
@@ -741,6 +794,18 @@ def main(argv=None):
             raise SystemExit(f"--carry-hours {args.carry_hours} in {args.substeps} step(s): "
                              f"the data's forecasts are {length} h")
     train = [p for d in dirs for p in split[d]["train"]]
+    load = load_pair
+    if args.start_from:
+        args.start_from = str(Path(args.start_from).resolve())
+    if args.second_step:
+        args.second_step = str(Path(args.second_step).resolve())
+        if "ak_pa" not in static.files or not same_grid(Path(args.second_step) / "grid_static.npz",
+                                                        data / "grid_static.npz"):
+            raise SystemExit("--second-step: for model-level data, on the same grid")
+        lacking = [p.name for p in train if not (Path(args.second_step) / p.name).exists()]
+        if lacking:
+            raise SystemExit(f"--second-step: {len(lacking)} pairs lack one: {lacking[:3]}")
+        load = functools.partial(load_two_steps, directory=args.second_step)
     val = [p for d in dirs for p in split[d]["validation"]]
     for d in dirs:
         if not split[d]["train"]:
@@ -758,11 +823,14 @@ def main(argv=None):
     if not args.resume:
         if saved or partial.exists() or run_file.exists():
             raise SystemExit(f"{out} holds a run; pass --resume or use a new directory")
-        sample = split_stores(stats_data)["train"] if args.stats_data else split[data]["train"]
-        computed = compute_stats(sample, grid.weights)
-        if extra:                           # scales, not statistics the loss uses
-            computed.update(extra_input_std(sample[:16], grid, extra))
-        np.savez(stats_file, **computed)
+        if args.start_from:
+            stats_file.write_bytes((Path(args.start_from).parent / "stats.npz").read_bytes())
+        else:
+            sample = split_stores(stats_data)["train"] if args.stats_data else split[data]["train"]
+            computed = compute_stats(sample, grid.weights)
+            if extra:                       # scales, not statistics the loss uses
+                computed.update(extra_input_std(sample[:16], grid, extra))
+            np.savez(stats_file, **computed)
     elif not ((saved or partial.exists()) and run_file.exists() and stats_file.exists()):
         raise SystemExit(f"--resume: no complete run (checkpoint, run.json, stats.npz) in {out}")
     run = {**{k: v for k, v in vars(args).items()
@@ -770,7 +838,8 @@ def main(argv=None):
                   k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
                             "wind_scalars", "start_rates", "carry_hours",
-                            "hold_constant_inputs") or v)
+                            "hold_constant_inputs", "start_from", "learning_rate",
+                            "second_step") or v)
               if not (k in ("stages", "substeps") and v == 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
@@ -785,6 +854,16 @@ def main(argv=None):
         run["shuffle_numpy_version"] = np.__version__
     if run["sh_env"]["LEGOESM_SH_GEMM_BF16"] not in ("", "0"):
         raise SystemExit("LEGOESM_SH_GEMM_BF16 is for inference only; unset it to train")
+    if args.start_from and args.resume:     # that run may be gone by now
+        run["trained_before_on"] = json.loads(run_file.read_text()).get("trained_before_on")
+    elif args.start_from:
+        origin = json.loads((Path(args.start_from).parent / "run.json").read_text())
+        differ = [k for k in NETWORK if run.get(k) != origin.get(k)]
+        if not same_grid(Path(origin["data"]) / "grid_static.npz", data / "grid_static.npz"):
+            differ.append("grid or channels")
+        if differ:
+            raise SystemExit(f"--start-from: another network, {differ} differ")
+        run["trained_before_on"] = trained_on(origin)
     if args.resume:
         if json.loads(run_file.read_text()) != run:
             raise SystemExit(f"--resume: settings, samples or statistics differ from {run_file}")
@@ -797,8 +876,13 @@ def main(argv=None):
           f"{[str(static['channels'][i]) for i in const]}", flush=True)
 
     def batch(pairs):
-        cols = zip(*(features(*p) for p in pairs))
-        return tuple(jnp.stack(c) for c in cols)
+        cols = zip(*(features(*p[:2]) for p in pairs))
+        x, y, w = (jnp.stack(c) for c in cols)
+        return x, (y, jnp.stack([p[2] for p in pairs])) if len(pairs[0]) == 3 else y, w
+
+    def shapes(tree):
+        return jax.tree.map(lambda v: jax.ShapeDtypeStruct(v.shape, v.dtype)
+                            if eqx.is_array(v) else v, tree)
 
     model, optimizer = build(run, n_state, n_plev, const, grid, stats=stats, static=static)
     # the grid is an argument: as a closure its tables would be constants of each
@@ -806,17 +890,35 @@ def main(argv=None):
     def loss_of(m, grid, x, y, w):
         return area_weighted_mse(jax.vmap(lambda v: m(v, grid))(x), y, grid.weights, w)
 
-    def two_stage_loss(m, grid, x, y, w):
-        """The first guess is trained as a forecast too: the rates are computed there."""
+    def one_step(m, grid, x, y, w):
+        """``(loss, result)``.  With two stages the first guess is trained as a
+        forecast too: the rates are computed there."""
+        result, guess = jax.vmap(lambda v: m(v, grid, guess=True))(x)
         return sum(area_weighted_mse(p, y, grid.weights, w)
-                   for p in jax.vmap(lambda v: m(v, grid, guess=True))(x))
+                   for p in ((result, guess) if args.stages == 2 else (result,))), result
 
-    trained_loss = two_stage_loss if args.stages == 2 else loss_of
+    def trained_loss(m, grid, x, y, w):
+        if not args.second_step:
+            return one_step(m, grid, x, y, w)[0]
+        y, y2 = y
+        # recomputed in the backward pass: its layers would not fit beside the second step's
+        loss, result = eqx.filter_checkpoint(one_step)(m, grid, x, y, w)
+        mean, std = normalisation(stats)
+        normalise = make_normalise(stats, static, n_plev, extra)
+        return loss + one_step(m, grid, *jax.vmap(
+            lambda a, b: normalise(grid, a * std + mean, b))(result, y2))[0]
+
+    if args.start_from and not args.resume:
+        template = shapes((model, eqx.filter_eval_shape(
+            optimizer.init, eqx.filter(model, eqx.is_array)), jnp.asarray(0)))
+        del model                           # as below: no second copy on the device
+        model = load_checkpoint(template, args.start_from)[0]
+        print(f"[START] weights of {args.start_from}", flush=True)
     if not args.resume:                     # before the optimizer state takes its memory
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))
         # compiled: op by op it holds far more memory than a training step
         grads = eqx.filter_jit(eqx.filter_grad(trained_loss))(model, grid, *batch(
-            [load_pair(train[i]) for i in order[:args.batch_size]]))
+            [load(train[i]) for i in order[:args.batch_size]]))
         assert_no_inert(named_leaves(grads))
         require_finite(grads, "gradient at step one")
         print(f"[GRADCHECK] {len(named_leaves(grads))} trainable leaves, "
@@ -828,8 +930,7 @@ def main(argv=None):
     if args.resume:
         # Shapes only: a second copy of the state on the device, even if freed,
         # fragments its memory and the medium model's step no longer fits.
-        template = jax.tree.map(lambda v: jax.ShapeDtypeStruct(v.shape, v.dtype)
-                                if eqx.is_array(v) else v, (model, opt_state))
+        template = shapes((model, opt_state))
         del model, opt_state
         first = int(saved[-1].stem.removeprefix("epoch_")) + 1 if saved else 0
         if partial.exists():
@@ -848,7 +949,7 @@ def main(argv=None):
                 raise SystemExit(f"--resume: {saved[-1]} holds epoch {int(done)}")
             print(f"[RESUME] {saved[-1].name}", flush=True)
 
-    step = make_train_step(optimizer, grid, two_stage_loss if args.stages == 2 else None)
+    step = make_train_step(optimizer, grid, trained_loss)
     validate = eqx.filter_jit(loss_of)
     for epoch in range(first, args.epochs):
         tic = time.perf_counter()
@@ -859,7 +960,7 @@ def main(argv=None):
         firsts = range(start, len(train), args.batch_size)
         norms = []                          # since the last (re)start, logged only
         for s, pairs in zip(firsts, prefetch(
-                lambda s: [load_pair(train[i]) for i in order[s:s + args.batch_size]], firsts)):
+                lambda s: [load(train[i]) for i in order[s:s + args.batch_size]], firsts)):
             model, opt_state, loss = step(model, opt_state, *batch(pairs))
             losses.append(float(loss))
             if not np.isfinite(losses[-1]):

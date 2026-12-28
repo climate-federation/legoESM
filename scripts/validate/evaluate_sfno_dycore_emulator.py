@@ -103,8 +103,7 @@ def main(argv=None):
     data = Path(args.data or run["data"])
     if (args.split == "all") != (args.data is not None):
         raise SystemExit("--split all goes with --data, and --data with --split all")
-    trained_on = [run["data"], *run.get("extra_data", [])]  # runs before --extra-data lack it
-    if args.data is not None and data.resolve() in {Path(d).resolve() for d in trained_on}:
+    if args.data is not None and data.resolve() in {Path(d).resolve() for d in tr.trained_on(run)}:
         raise SystemExit("--data is one of the run's own directories: score its splits instead")
     if not tr.same_grid(data / "grid_static.npz", Path(run["data"]) / "grid_static.npz"):
         raise SystemExit(f"{data} is not on the grid the run was trained on")
