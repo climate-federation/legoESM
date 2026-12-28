@@ -122,7 +122,7 @@ lai = np.zeros((12, N_PFT_CLM5, nlat, nlon)); lai[:, 4] = 4.0
 soil = lambda v: np.full((nlev, nlat, nlon), v)
 write_surfdata(
     str(sd_path), lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
-    sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0),
+    sand_pct=soil(40.0), clay_pct=soil(20.0), organic_carbon_pct=soil(5.0),
     bulk_density=soil(1300.0), soil_color=np.full((nlat, nlon), 8.0),
     year=np.array([2015.0]),
     f_land=np.full((1, nlat, nlon), 100.0),
@@ -228,7 +228,7 @@ lai = np.zeros((12, N_PFT_CLM5, nlat, nlon)); lai[:, 4] = 4.0; lai[:, 1] = 2.0
 soil = lambda v: np.full((nlev, nlat, nlon), v)
 write_surfdata(
     str(sd_path), lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
-    sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0),
+    sand_pct=soil(40.0), clay_pct=soil(20.0), organic_carbon_pct=soil(5.0),
     bulk_density=soil(1300.0), soil_color=np.full((nlat, nlon), 8.0),
     year=np.array([2000.0, 2001.0]),
     f_land=np.full((2, nlat, nlon), 100.0),

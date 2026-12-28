@@ -175,11 +175,12 @@ def test_function_scope_consumers_import_the_shared_symbols():
 
 
 def test_latlon_pe_sponge_calls_the_shared_profile(monkeypatch):
-    """Spy: the lat-lon PE dissipation must call the shared sponge_profile
-    when its sponge is on."""
+    """Spy: the lat-lon PE dissipation (a top-level import since 4e807cfe48) must
+    call legoesm.core.sponge.sponge_profile when its sponge is on."""
     from tests.atmosphere.dycore.regression.test_latlon_frictional_heating import (
         _cfg, _coord, _random_state)
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as pel
+    assert pel.sponge_profile is sponge.sponge_profile
     real, calls = sponge.sponge_profile, []
 
     def spy(*a, **k):

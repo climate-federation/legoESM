@@ -34,6 +34,7 @@ _REPO = pathlib.Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(_REPO), str(_REPO / "scripts/validate/landbench"), str(_REPO / "scripts/data/landbench")]
 import build_tower_store as bt  # noqa: E402
 import score_towers as st  # noqa: E402
+from legoesm.grids.surfdata_schema import with_organic_carbon_pct  # noqa: E402
 from legoesm.land.boundary_data.point import surface_params_at_point  # noqa: E402
 from legoesm.land.forcing.landbench import UNITS as WEATHER  # noqa: E402
 from legoesm.ml.training import TrainingConfig, create_optimizer  # noqa: E402
@@ -100,9 +101,9 @@ def static(listed, igbp, daily, train) -> tuple[np.ndarray, np.ndarray]:
     cls = np.array([str(k)[:3] for k in igbp])
     names = sorted(set(cls[train]) - {""})
     with xr.open_dataset(SURFDATA) as ds:
-        ds = ds[["pft_frac", "monthly_lai", "sand_pct", "clay_pct", "organic", "soil_color"]].load()
+        ds = with_organic_carbon_pct(ds)[["pft_frac", "monthly_lai", "sand_pct", "clay_pct", "organic_carbon_pct", "soil_color"]].load()
         soil = [surface_params_at_point("", a, b, dataset=ds) for a, b in zip(listed.lat, listed.lon)]
-    x = np.array([[a, abs(a), p.sand_pct, p.clay_pct, p.organic] for a, p in zip(listed.lat, soil)])
+    x = np.array([[a, abs(a), p.sand_pct, p.clay_pct, p.organic_carbon_pct] for a, p in zip(listed.lat, soil)])
     x = np.concatenate([x, daily[:, days_of(FIRST_DAY, LAST_DAY).year <= max(st_years())].mean(1)], 1)
     m, s = scale(x[train], 0)
     if not (s > 0).all():

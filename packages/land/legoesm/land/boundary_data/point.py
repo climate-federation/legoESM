@@ -14,6 +14,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from legoesm.grids.surfdata_schema import with_organic_carbon_pct
+
 
 class PointSurfaceParams(NamedTuple):
     """Surface parameters at one gridcell of a harmonized surfdata file."""
@@ -25,7 +27,7 @@ class PointSurfaceParams(NamedTuple):
     lai_monthly: np.ndarray      # (12,) LAI of the dominant PFT [m2/m2]
     sand_pct: float              # column-mean percent sand
     clay_pct: float              # column-mean percent clay
-    organic: float               # column-mean organic
+    organic_carbon_pct: float    # column-mean percent organic carbon (mass)
     soil_color: int              # CLM soil-colour class (1..20)
 
 
@@ -58,15 +60,17 @@ def surface_params_at_point(
         dom = int(np.argmax(pft))
         lai = np.asarray(ds["monthly_lai"].isel(npft=dom, lat=i, lon=j).values, dtype=np.float64)
 
+        named = with_organic_carbon_pct(ds)
+
         def soil_mean(var):
-            return float(np.nanmean(np.asarray(ds[var].isel(lat=i, lon=j).values)))
+            return float(np.nanmean(np.asarray(named[var].isel(lat=i, lon=j).values)))
 
         return PointSurfaceParams(
             lat=float(lat[i]), lon=float(lon[j]),
             dominant_pft=CLM5_PFT_NAMES[dom], dominant_pft_index=dom,
             lai_monthly=lai,
             sand_pct=soil_mean("sand_pct"), clay_pct=soil_mean("clay_pct"),
-            organic=soil_mean("organic"),
+            organic_carbon_pct=soil_mean("organic_carbon_pct"),
             soil_color=int(round(float(ds["soil_color"].isel(lat=i, lon=j).values))),
         )
     finally:

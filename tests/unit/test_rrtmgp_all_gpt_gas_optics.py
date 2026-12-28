@@ -3,6 +3,7 @@
 Their numerics are held to the Fortran oracle in tests/atmosphere/test_rrtmgp_rte_oracle.py.
 """
 import importlib.util
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -53,12 +54,16 @@ def radiation_gradient_probe():
     return x, loss, vg, counts
 
 
-@pytest.mark.slow   # one radiation gradient compiles for 7 min
 def test_default_radiation_temperature_and_humidity_gradients_match_fd(radiation_gradient_probe):
     """Both table-interpolation inputs retain their adjoint at CI size."""
     x, loss, vg, counts = radiation_gradient_probe
     assert sum(counts.values()) < 60_000, counts
-    value, gradient = jax.jit(vg)(x)
+    compiled = jax.jit(vg).lower(x).compile()
+    # The size of the largest fused kernel drives the compile time (#3041): 6541
+    # operations and 6 min when the adjoint adds all bands in one chain, now 592 and 17 s.
+    kernels = re.findall(r"\n%fused_computation[^\n]*\{\n(.*?)\n\}", compiled.as_text(), re.S)
+    assert kernels and max(k.count("\n") + 1 for k in kernels) < 1_500
+    value, gradient = compiled(x)
     assert np.isfinite(value) and np.isfinite(gradient).all()
     assert np.all(np.asarray(gradient) != 0)
     evaluate = jax.jit(loss)
@@ -67,6 +72,29 @@ def test_default_radiation_temperature_and_humidity_gradients_match_fd(radiation
         delta = jnp.zeros_like(x).at[i].set(step)
         fd.append((evaluate(x + delta) - evaluate(x - delta)) / (2 * step))
     np.testing.assert_allclose(gradient, fd, rtol=1e-6, atol=1e-8)
+
+
+def test_fan_out_only_reorders_the_reverse_sum():
+    """Values, both AD modes, second order and vmap equal plain reuse of the input."""
+    from jax.test_util import check_grads
+
+    def total(copies):
+        return sum(w * jnp.sin(c) ** (w - 1) for w, c in zip((2, 3, 5), copies))
+
+    def fanned(y):
+        return total(gas_optics._fan_out(y, 3))
+
+    def plain(y):
+        return total((y,) * 3)
+
+    cells = jnp.linspace(0.3, 1.1, 24, dtype=jnp.float64)
+    for x in (cells.reshape(2, 3, 4), cells[0]):
+        for transform in (lambda f: f, lambda f: jax.grad(lambda y: f(y).sum()),
+                          lambda f: lambda y: jax.jvp(f, (y,), (jnp.cos(y),))[1]):
+            np.testing.assert_allclose(transform(fanned)(x), transform(plain)(x), rtol=1e-14)
+        check_grads(fanned, (x,), order=2)
+    np.testing.assert_allclose(jax.vmap(jax.grad(fanned))(cells), jax.vmap(jax.grad(plain))(cells),
+                               rtol=1e-14)
 
 
 def test_reading_gas_optics_needs_the_matching_spectrum_bound():

@@ -21,8 +21,10 @@ carries are active (see the generator docstring).
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -70,7 +72,11 @@ def _cfg(fx):
 
 
 def test_fixture_provenance_and_inputs_reproduce():
-    """The committed generator rebuilds the fixture's inputs bit-for-bit."""
+    """The committed generator rebuilds the fixture's inputs bit-for-bit, but for the
+    four column fields behind numpy's power function: its last bit is another on
+    processors with AVX-512, where the file was made (T 1 ulp, q_v 1e-14 relative)."""
+    assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == (
+        "3f6c49785e78be216ca11f14443c39ce3f4481b8c1fc762cb11297883e41e50e")
     fx = _fx()
     meta = json.loads(str(fx["meta"]))
     assert meta["tag"] == "cam_cesm2_1_rel_60"
@@ -80,7 +86,9 @@ def test_fixture_provenance_and_inputs_reproduce():
     spec.loader.exec_module(gen)
     cols = gen.build_columns()
     for k in gen.COL_FIELDS:
-        np.testing.assert_array_equal(np.stack([c[k] for c in cols]), fx[f"col_{k}"])
+        np.testing.assert_allclose(
+            np.stack([c[k] for c in cols]), fx[f"col_{k}"], atol=0.0,
+            rtol=2e-14 if k in ("T", "q_v", "N_r", "rho") else 0.0)
     pts = gen.build_points()
     for i, k in enumerate(gen.PT_IN):
         np.testing.assert_array_equal(pts[:, i], fx[f"pt_in_{k}"])
@@ -184,13 +192,19 @@ def test_sam_bigg_gate_below_minus_four():
     assert np.all(np.asarray(m[2:]) == 0.0) and np.all(np.asarray(n[2:]) == 0.0)
 
 
-def test_whole_call_snow_matches_mg2():
+def test_whole_call_snow_matches_mg2(monkeypatch):
     """Whole micro_mg_tend vs morrison_microphysics on the snow columns,
     production deck config (kk2000_cam6 at the fixture relvar), hard limit:
     snow mass and number tendencies (instantaneous melts, riming, Bergeron,
     sublimation, self-aggregation, limiters, post-source sedimentation at MG2
     fall speeds, final re-adjustment), rain mass and number tendencies, the
     riming and Bergeron totals, and the surface snow and rain fluxes."""
+    from legoesm.atmosphere.physics.microphysics import morrison
+    # The corners of the ice-splinter window have no width in the config.  Since
+    # 461a79e00b their tails (4e-35 kg/kg/s here) are no longer lost to rounding.
+    splinters = morrison.mg2_secondary_ice_production
+    monkeypatch.setattr(morrison, "mg2_secondary_ice_production",
+                        lambda rime, T, _: splinters(rime, T, math.inf))
     fx = _fx()
     out = _run_columns(fx, _cfg(fx))
     qb = out.qc_budget

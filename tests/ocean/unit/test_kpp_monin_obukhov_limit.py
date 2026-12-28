@@ -46,7 +46,12 @@ CASES = BINDING + IN_BAND + [(0.007, -5e-11), (0.01, 0.0), (0.007, 2e-7)]
 def _column(nlev=40):
     """Weakly stratified cold column with an inertial current: without the limit
     the layer goes ~360 m deep under stable forcing."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
     from legoesm.ocean.vertical import create_z_star_from_thicknesses
+    # The gaps below were measured on a single-precision grid (free depth 370.8 m,
+    # 369.2 m on a double one).  Since dd024e5af0 an x64 session builds the double
+    # one by default; conftest restores its policy after the test.
+    set_policy(PrecisionPolicy.fp32())
     dz = np.concatenate([np.full(20, 5.0), np.full(nlev - 20, 20.0)])
     zc = create_z_star_from_thicknesses(jnp.asarray(dz))
     z = np.cumsum(dz) - 0.5 * dz
