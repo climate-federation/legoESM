@@ -1566,6 +1566,9 @@ def morrison_microphysics(
     #     on in-precip snow, grid = rate*precip_frac.  Rain mass freezes onto
     #     snow (+L_f); the collected drops leave the rain number (per volume
     #     here: x rho); no snow-number source.  Static gate on the config.
+    if config.mg2_cam_inputs and not mg2_snow:
+        raise ValueError("MorrisonConfig.mg2_cam_inputs=True is read only in the CAM6 MG2 "
+                         "mode (warm_rain_incloud=True with a prognostic snow number).")
     if config.mg2_snow_accretes_rain and not mg2_snow:
         # inputs the switch-off path never reads are refused (user decision 2026-10-20)
         raise ValueError("MorrisonConfig.mg2_snow_accretes_rain=True is read only in the CAM6 MG2 "
@@ -2121,11 +2124,11 @@ def morrison_microphysics(
         dq_i_nuc = dq_i_nuc * qv_scale
         dN_i_nuc = dN_i_nuc * qv_scale
     else:
-        # MG2 deposition limits (user decisions 2026-10-21 S10.6 10a, 13a).
+        # MG2 deposition limits (user decisions 2026-10-21 S10.6 10a, 13a; mg2_cam_inputs = MG2's own number).
         _dep, dq_i_nuc, dN_i_nuc = mg2_deposition_limiter(
             q_v, T, q_sat_i_mg2, q_c, qc_scale, jnp.maximum(dq_i_dep, 0.0), dq_i_nuc,
             dN_i_nuc, dt, 1.0 / MG2_CAP_SHARPNESS,
-            presence_top=config.mg2_presence_ramp_top)
+            presence_top=config.mg2_presence_ramp_top, keep_number=config.mg2_cam_inputs)
         dq_i_dep = _dep + jnp.minimum(dq_i_dep, 0.0)
 
     if config.warm_rain_incloud:

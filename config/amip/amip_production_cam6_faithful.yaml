@@ -115,6 +115,7 @@ positivity_after_zm: true              # conservative positivity where CAM runs 
 morrison_melt_sharpness: 40.0          # 0.1 K melt/freeze ramp (user ruling 2026-12-03)
 morrison_mg2_snow_accretes_ice: true   # prai / nprai
 morrison_mg2_snow_accretes_rain: true  # pracs / npracs
+morrison_mg2_cam_inputs: true          # density p/(R_d T); new crystals keep their number where the vapour limits their mass
 cloud_cam6_do_subgrid_growth: true     # ice super-saturation factor passed to MG2
 
 # ---- cloud covers -----------------------------------------------------------

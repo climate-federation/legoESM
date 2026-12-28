@@ -3296,6 +3296,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 accrete_rain_snow: snow collects rain "
                              "below freezing (pracs/npracs). Read only in the CAM6 "
                              "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--morrison-mg2-cam-inputs",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_cam_inputs"],
+                        dest="morrison_mg2_cam_inputs",
+                        help="MG2 on the density without vapour and with new ice crystals "
+                             "that keep their number where the vapour limits their mass, as "
+                             "inside CAM6. Read only in the CAM6 MG2 mode.")
     parser.add_argument("--morrison-cirrus-number-cap",
                         choices=["none", "mg2_nimax"],
                         default=ExperimentConfig._field_defaults[
@@ -4481,6 +4489,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_bulk_activation_qc_log_width=args.morrison_bulk_activation_qc_log_width,
         morrison_bulk_activation_cf_log_width=args.morrison_bulk_activation_cf_log_width,
         morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
+        morrison_mg2_cam_inputs=args.morrison_mg2_cam_inputs,
         morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
         hetfrz_aerosol_file=args.hetfrz_aerosol_file,
         morrison_cirrus_number_cap=args.morrison_cirrus_number_cap,

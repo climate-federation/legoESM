@@ -49,6 +49,23 @@ def test_snow_fields_match_the_fortran():
     assert np.any((fx["des"] == 0) & (fx["qs"] > 0)) and np.any(fx["des"] > 0)
 
 
+def test_fraction_and_path_take_the_snow_that_went_into_mg2():
+    """CAM's qsout is qs before the sub-step's tendencies (micro_mg2_0.F90:1990); the
+    diameter reads the updated snow (micro_mg_cam.F90:2576-2583)."""
+    fx = dict(np.load(FIX))
+    args = [jnp.asarray(fx[k]) for k in ("cld", "deepcu", "qliq", "qs", "ns", "T", "p", "pdel")]
+    before = jnp.roll(args[3], 7)
+    now, moved = list(args), list(args)
+    moved[3] = before
+    for w in (0.0, 0.01):
+        want_f, want_path, _ = cam6_snow_for_radiation(*moved, log_width=w)
+        _, _, want_d = cam6_snow_for_radiation(*now, log_width=w)
+        got = cam6_snow_for_radiation(*now, log_width=w, q_snow_in=before)
+        for g, x in zip(got, (want_f, want_path, want_d)):
+            np.testing.assert_array_equal(np.asarray(g), np.asarray(x))
+    assert np.any(np.asarray(want_path) != np.asarray(cam6_snow_for_radiation(*now, log_width=w)[1]))
+
+
 def test_zero_snow_number_gives_no_snow_optics():
     one = jnp.ones(2)
     _, _, des = cam6_snow_for_radiation(0.5 * one, 0 * one, 1e-4 * one,

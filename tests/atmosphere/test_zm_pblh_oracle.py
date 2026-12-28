@@ -150,7 +150,8 @@ def test_convtran_covers_the_cam6_convtran1_set_and_conserves_columns(fx):
     carries; each transport is zero outside deep columns and conserves its
     column (flux form, convtran's netflux round-off guard aside; checked at
     the oracle-match tolerance)."""
-    assert CONVTRAN1_TRACERS == tuple(nm for _, nm, _ in TRACERS)
+    # NUMSNO: not in the fixture; the transport is linear and the same for every constituent
+    assert CONVTRAN1_TRACERS == tuple(nm for _, nm, _ in TRACERS) + ("N_s",)
     out, _ = _wrapper(fx)
     dp = np.diff(fx["p_half"], axis=1)
     deep = fx["oracle_ideep"]
@@ -162,6 +163,19 @@ def test_convtran_covers_the_cam6_convtran1_set_and_conserves_columns(fx):
         assert np.max(np.abs(d[deep])) > 0.0, nm
     no_tr, _ = _wrapper(fx, tracers=False)
     assert no_tr.tracer_transport is None
+
+
+def test_the_host_hands_over_the_snow_number(fx):
+    from legoesm.atmosphere.physics.convection.integration import _convtran1_columns
+    ncol, nlev = fx["nr"].shape
+    cols = _convtran1_columns({"N_s": jnp.asarray(fx["nr"]), "q_v": jnp.asarray(fx["q"])}, ncol, nlev)
+    assert list(cols) == ["N_s"]
+    out, _ = zhang_mcfarlane_convection(
+        jnp.asarray(fx["T"]), jnp.asarray(fx["q"]), jnp.asarray(fx["p_full"]), jnp.asarray(fx["p_half"]),
+        jnp.asarray(fx["u"]), jnp.asarray(fx["v"]), jnp.zeros_like(jnp.asarray(fx["T"])), float(fx["dt"]), HARD,
+        land_frac=jnp.asarray(fx["land"]), cld_frac=jnp.asarray(fx["cld"]), pblh=jnp.asarray(fx["pblh"]),
+        pref_edge=jnp.asarray(fx["pref_edge"]), tracers=cols)
+    assert _rel(out.tracer_transport["N_s"], fx["oracle_dnr_convtran"]) <= TOL      # as the rain number
 
 
 def test_evaporation_saturation_is_the_cam_qsat_table():

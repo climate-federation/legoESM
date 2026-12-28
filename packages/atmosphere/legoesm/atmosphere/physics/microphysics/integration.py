@@ -860,6 +860,7 @@ def _make_hydrostatic_microphysics(
     if _relvar_scheme not in RELVAR_SCHEMES:
         raise ValueError(f"Unknown relvar_scheme {_relvar_scheme!r}; choose one of {RELVAR_SCHEMES}.")
     _boutle = _relvar_scheme == "boutle2014"
+    _mg2_cam = bool(getattr(scheme_config, "mg2_cam_inputs", False))
     if _boutle and not (relvar_from_clubb and _incloud):
         # Boutle's FSD needs CLUBB's PDF cloud fraction (the warm_rain_incloud
         # carry) and replaces the relvar CLUBB hands to the kk2000_cam6 law.
@@ -993,7 +994,9 @@ def _make_hydrostatic_microphysics(
         if _rho_dz is not None:
             rho, dz = (jnp.asarray(a_, dtype=rho.dtype).reshape(rho.shape)
                        for a_ in _rho_dz)
-        elif options:
+        elif options or _mg2_cam:
+            if _mg2_cam:
+                rho = p_full_col / (constants.R_d * T_col)     # MG2's: without the vapour
             # Close the fallout budget on the host's layer mass dp/g. The
             # hypsometric thickness and full-level density are sampled
             # differently, so their product need not equal that layer mass.

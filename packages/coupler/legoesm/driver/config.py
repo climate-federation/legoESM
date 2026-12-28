@@ -3049,6 +3049,10 @@ class ExperimentConfig(NamedTuple):
     # turbulence: into the layer that lost it, or evenly over the mixed column as in CAM).
     # None = the scheme default ("local").  Prognostic CLUBB only.
     clubb_friction_heating: str | None = None
+    # MorrisonConfig.mg2_cam_inputs: MG2 on the density without vapour and with new crystals
+    # that keep their number where the vapour limits their mass, as inside CAM6.  Read only
+    # in the CAM6 MG2 mode (morrison_warm_rain_incloud).
+    morrison_mg2_cam_inputs: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6498,7 +6502,7 @@ class ExperimentConfig(NamedTuple):
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
                     "morrison_mg2_snow_accretes_ice",
-                    "morrison_mg2_snow_accretes_rain"):
+                    "morrison_mg2_snow_accretes_rain", "morrison_mg2_cam_inputs"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")

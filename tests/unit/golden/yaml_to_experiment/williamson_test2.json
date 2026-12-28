@@ -433,6 +433,7 @@
   "morrison_k_au": 600.0,
   "morrison_melt_sharpness": 2.0,
   "morrison_mg2_berg_eff_factor": 1.0,
+  "morrison_mg2_cam_inputs": false,
   "morrison_mg2_drop_early_reset_log_width": 0.01,
   "morrison_mg2_drop_readjust_log_width": 0.01,
   "morrison_mg2_drop_sed_reset_log_width": 0.01,

@@ -1083,7 +1083,7 @@ _CONV_ICE_DEI_M = 50.0e-6    # deicon = 50, in micron (history dei_cloud), diame
 
 
 def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
-                            log_width=0.0):
+                            log_width=0.0, q_snow_in=None):
     """CAM6 snow fields the radiation reads: ``(cldfsnow, icswp, des)``.
 
     micro_mg_cam.F90 (cam_cesm2_1_rel_60): cldfsnow at :2309-2319 (starts
@@ -1096,18 +1096,23 @@ def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
     CLUBB's cloud_frac still equal to alst there.  ``n_snow`` is per kg;
     ``rho = p/(R_d T)`` as CAM (it cancels in the diameter).
 
+    ``q_snow_in``: the snow mass of the fraction and the path, CAM's ``qsout``: what went
+    into the last MG2 sub-step (``qsout = qs``, micro_mg2_0.F90:1990), while the diameter
+    reads the snow that came out of it.  ``None`` = ``q_snow`` for all.
+
     One guard beyond CAM: a cell with snow mass but zero snow number (MG2
     keeps the number bounded away from zero, legoESM's tracer need not)
     gets des = 0, i.e. no snow optics, instead of an infinite diameter.
     """
     rho = p_full / (constants.R_d * T)
+    q_snow_in = q_snow if q_snow_in is None else q_snow_in
     if log_width == 0:
         concld = jnp.minimum(deepcu, _SN_CONCLD_MAX)
         cldfsnow = jnp.where((cld > _SN_MINCLD) & (concld < _SN_MINCLD)
                              & (q_liq < _SN_QLIQ_MIN), 0.0, cld)
-        cldfsnow = jnp.where((cldfsnow <= _SN_MINCLD) & (q_snow > _SN_QS_FRAC),
+        cldfsnow = jnp.where((cldfsnow <= _SN_MINCLD) & (q_snow_in > _SN_QS_FRAC),
                              _SN_FRAC_NOCLD, cldfsnow)
-        icswp = q_snow / jnp.maximum(_SN_MINCLD, cldfsnow) * dp / constants.g
+        icswp = q_snow_in / jnp.maximum(_SN_MINCLD, cldfsnow) * dp / constants.g
         on = (q_snow >= _SN_QS_DES) & (n_snow > 0.0)
         qs_on = jnp.where(on, q_snow, 1.0)
         n_on = jnp.where(on, n_snow, 1.0)
@@ -1125,9 +1130,9 @@ def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
     r = functools.partial(ramp_above_ln, log_width=w)
     zero_w = r(cld, _SN_MINCLD) * (1.0 - r(deepcu, _SN_MINCLD)) * (1.0 - r(q_liq, _SN_QLIQ_MIN))
     cldfsnow = cld * (1.0 - zero_w)
-    nocld_w = (1.0 - r(cldfsnow, _SN_MINCLD)) * r(q_snow, _SN_QS_FRAC)
+    nocld_w = (1.0 - r(cldfsnow, _SN_MINCLD)) * r(q_snow_in, _SN_QS_FRAC)
     cldfsnow = cldfsnow + nocld_w * (_SN_FRAC_NOCLD - cldfsnow)
-    icswp = q_snow / floor_ln(cldfsnow, _SN_MINCLD, w) * dp / constants.g
+    icswp = q_snow_in / floor_ln(cldfsnow, _SN_MINCLD, w) * dp / constants.g
     on = n_snow > 0.0
     qs_on = jnp.where(on, jnp.maximum(q_snow, _SN_QS_DES), 1.0)
     n_on = jnp.where(on, n_snow, 1.0)
@@ -1234,6 +1239,7 @@ def compute_cloud_properties(
     n_cloud_specified: float | None = None,
     icon_koe_clouds=None,
     ice_stratus_fraction: jnp.ndarray | None = None,
+    q_snow_in: jnp.ndarray | None = None,
 ) -> CloudProperties:
     """Compute diagnostic cloud fraction and cloud optical properties.
 
@@ -1267,6 +1273,9 @@ def compute_cloud_properties(
     ice_stratus_fraction : jnp.ndarray or None
         CAM's AIST of the last macrophysics sub-step (ncol, nlev), read by
         ``cam6_clubb`` with ``config.cam6_carried_cover`` in place of its own.
+    q_snow_in : jnp.ndarray or None
+        Snow mass that went into the last MG2 sub-step (ncol, nlev), read by
+        ``config.cam6_snow_in_rad`` (:func:`cam6_snow_for_radiation`).
     n_cloud_in_cloud : bool
         True when ``n_cloud`` is an IN-CLOUD droplet number (the aerosol/CCN
         activated number, CAM6 MG2 ``nccons`` convention ``ncic = ncnst/rho``),
@@ -1719,7 +1728,8 @@ def compute_cloud_properties(
         _cldfsnow, _icswp, _des = cam6_snow_for_radiation(
             cf, _deepcu_cam6, q_c, jnp.maximum(q_snow, 0.0),
             jnp.maximum(n_snow, 0.0), T, p_full, dp,
-            log_width=config.cam6_rad_gate_log_width)
+            log_width=config.cam6_rad_gate_log_width,
+            q_snow_in=None if q_snow_in is None else jnp.maximum(q_snow_in, 0.0))
 
     # Effective radii (constant for now): ``broadcast_to`` produces a
     # zero-copy logical view, whereas ``jnp.full_like(T, scalar)``

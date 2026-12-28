@@ -741,6 +741,11 @@ def _specified_droplet_number(radiation_config, micro_leaf, nc_from_aerosol):
     return float(micro_leaf.Nc_0)
 
 
+# Forcing key: snow mass [kg/kg] as it went into the last MG2 sub-step of this physics
+# step, handed over by the macmic loop (CloudConfig.cam6_snow_in_rad).
+SNOW_INTO_MG2_KEY = "snow_into_mg2"
+
+
 def _extract_snow_columns(state, ncol, nlev):
     """Snow mass q_s [kg/kg] and number N_s [1/kg] columns for CAM6 snow in
     the radiation; raises when the state carries no two-moment snow."""
@@ -1037,6 +1042,7 @@ def _call_radiation_backend(
     icon_koe_clouds=None,
     sfc_albedo_bands: jnp.ndarray | None = None,
     ice_stratus_fraction: jnp.ndarray | None = None,
+    q_snow_in: jnp.ndarray | None = None,
 ):
     """Call configured radiation backend with a unified integration interface.
 
@@ -1262,6 +1268,7 @@ def _call_radiation_backend(
             n_cloud_specified=n_cloud_specified,
             icon_koe_clouds=icon_koe_clouds,
             ice_stratus_fraction=ice_stratus_fraction,
+            q_snow_in=q_snow_in,
         )
         cloud_props = apply_stop_site("cloud_properties", cloud_props, gradient)
         if cloud_config.cap_floor_on:
@@ -2106,9 +2113,12 @@ def _make_hydrostatic_radiation(
                 rho_col=_rho_for_number_conversion(
                     state, ncol, nlev, T_col, p_full_col))
         )
-        q_snow_col = n_snow_col = None
+        q_snow_col = n_snow_col = _snow_in_col = None
         if _cam6_snow_active:
             q_snow_col, n_snow_col = _extract_snow_columns(state, ncol, nlev)
+            _snow_in_col = (forcing or {}).get(SNOW_INTO_MG2_KEY)
+            if _snow_in_col is not None:
+                _snow_in_col = _snow_in_col.reshape(ncol, nlev)
 
         # Aerosol-CCN droplet number for the cloud-optics PSD (Twomey first
         # indirect effect): override the (dead-zeros / constant-r_eff) N_c
@@ -2290,6 +2300,8 @@ def _make_hydrostatic_radiation(
             if q_snow_col is not None:
                 q_snow_col = shard_columns(q_snow_col, column_mesh)
                 n_snow_col = shard_columns(n_snow_col, column_mesh)
+            if _snow_in_col is not None:
+                _snow_in_col = shard_columns(_snow_in_col, column_mesh)
             if _conv_precip_col is not None:
                 _conv_precip_col = shard_columns(_conv_precip_col, column_mesh)
 
@@ -2344,6 +2356,7 @@ def _make_hydrostatic_radiation(
             ghg_vmr_override=_ghg_ext,
             cloud_fraction_override=_cf_ovr,
             ice_stratus_fraction=_aist_col,
+            q_snow_in=_snow_in_col,
             conv_precip=_conv_precip_col,
             conv_mass_flux_up=_conv_mf_col,
             conv_icwmr=_conv_icwmr_col,

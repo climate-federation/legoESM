@@ -72,6 +72,7 @@ from legoesm.atmosphere.physics.radiation.ozone_cariolle import (
     OzoneCariolleConfig, make_cariolle_physics)
 
 from legoesm.atmosphere.physics.radiation.integration import (
+    SNOW_INTO_MG2_KEY,
     make_radiation_physics,
 )
 from legoesm.atmosphere.physics.convection.integration import (
@@ -1199,6 +1200,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         )
     _use_clubb_cf = config.radiation.use_clubb_cloud_fraction
     _coupler_air = reads_coupler_air(config.turbulence)
+    _snow_in_rad = bool(getattr(config.radiation.cloud_config, "cam6_snow_in_rad", False))
     _check_warm_rain_incloud(config, _n_macmic)
     # The run's resolved CLUBBConfig (None unless CLUBB runs): the cam6_clubb
     # ice-stratus fraction is cut at CLUBB's top (clubb_intr.F90:2535) in
@@ -2076,8 +2078,11 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         # Each sub-cycled module is applied (state AND carry) before the next
         # one runs: CAM physics_update after clubb_tend_cam, then
         # microp_driver_tend on the updated state (physpkg.F90:2097-2101).
+        _snow_in = None
         for _i in range(_n_macmic):
             for _fr in sel["sub"]:
+                if _snow_in_rad and _fr[0] is _micro_entry:
+                    _snow_in = state_m.tracers["q_s"].data
                 if _turb_extra and _fr[0] is _turb_entry:
                     r_sub = _run([_fr], state_m, ps_m,
                                  {**(forcing or {}), **_turb_extra})
@@ -2123,7 +2128,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             if _fr is None:
                 _air = _lowest_air(state_m, grid).astype(phys_state.surface_air.dtype)
                 continue
-            r_o = _run([_fr], state_m, ps_m)
+            r_o = _run([_fr], state_m, ps_m, forcing if _snow_in is None or _fr[0] is not _rad_entry
+                       else {**(forcing or {}), SNOW_INTO_MG2_KEY: _snow_in})
             state_m = _advance_state(state_m, r_o[0], r_o[1], r_o[2],
                                      r_o[3], r_o[5], dt)
             ps_m = _carry_within_call(ps_m, r_o[6])

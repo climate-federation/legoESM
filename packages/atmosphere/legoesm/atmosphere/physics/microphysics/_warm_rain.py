@@ -2836,14 +2836,14 @@ def mg2_ice_fall_speeds(lami, rho, config):
 
 
 def mg2_deposition_limiter(q_v, T, qvi, q_c, qcrat, vap_dep, mnuccd, nnuccd, dt,
-                           width, *, presence_top):
+                           width, *, presence_top, keep_number=False):
     """MG2 cloud-ice deposition limits (micro_mg2_0.F90:1591-1621), grid rates
     [kg/kg/s, #/kg/s]: deposition keeps the part of the step without liquid,
     ``vap_dep (1 - qcrat)`` where ``qc >= qsmall``; then deposition +
     nucleation may take at most the vapour above ice saturation,
     ``(q - qvi)/(1 + L_s^2 qvi/(c_p R_v T^2))/dt``, shared pro rata, the
-    nucleated number scaled with its mass (user decision 2026-10-21 S10.6 10a;
-    MG2 leaves its own number unscaled).  The factor is
+    nucleated number scaled with its mass (user decision 2026-10-21 S10.6 10a) or,
+    with ``keep_number``, left as it is, as MG2 does.  The factor is
     :func:`mg2_qi_conservation_ratio`'s smooth min of 1 and cap/(vap_dep +
     mnuccd) at ``width`` (approved sharpness 100 = width 0.01; ``width -> 0``
     is MG2's hard form).  Returns ``(vap_dep, mnuccd, nnuccd)``."""
@@ -2856,7 +2856,7 @@ def mg2_deposition_limiter(q_v, T, qvi, q_c, qcrat, vap_dep, mnuccd, nnuccd, dt,
     # (cap >= MG2_QSMALL) only bites at the cap = 0 kink of max(., 0).
     f = jnp.maximum(mg2_qi_conservation_ratio(cap, jnp.zeros_like(cap), vap_dep + mnuccd,
                                               dt, 1.0, width=width), 0.0)
-    return vap_dep * f, mnuccd * f, nnuccd * f
+    return vap_dep * f, mnuccd * f, nnuccd if keep_number else nnuccd * f
 
 
 def mg2_qi_conservation_ratio(q_avail, src, snk, dt, omsm, width=0.0):

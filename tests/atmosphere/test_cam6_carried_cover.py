@@ -95,7 +95,7 @@ class _Captured(Exception):
     """Raised by the spy at the last call once it has its arguments."""
 
 
-def _lane(carried, monkeypatch, seen, radiation="rrtmgp"):
+def _lane(carried, monkeypatch, seen, radiation="rrtmgp", **clouds):
     """The physics step of the MPAS lane: convection, three sub-steps of CLUBB and MG2,
     radiation; spies on the cover handed to convection, on the tropopause found before
     each CLUBB call, on every ice cover computed and on the radiation's cloud call,
@@ -138,14 +138,22 @@ def _lane(carried, monkeypatch, seen, radiation="rrtmgp"):
 
     def cloud(*a, **k):
         seen["radiation"].append(k["ice_stratus_fraction"])
+        seen["snow"].append((k["q_snow_in"], k["q_snow"]))
         raise _Captured
 
+    real_micro = mi.morrison_microphysics
+
+    def micro(*a, **k):
+        seen["snow_into_mg2"].append(np.asarray(a[2].q_s))
+        return real_micro(*a, **k)
+
     monkeypatch.setattr(mi, "cam6_ice_stratus_fraction", aist)
+    monkeypatch.setattr(mi, "morrison_microphysics", micro)
     monkeypatch.setattr(ci, "_get_convection_fn", get)
     monkeypatch.setattr(ri, "compute_cloud_properties", cloud)
     monkeypatch.setattr(ti, "cam_chem_tropopause_level", level)
     _, cfg = _mpas_physics(True)
-    cloud_config = CloudConfig(scheme="cam6_clubb", cam6_carried_cover=carried)
+    cloud_config = CloudConfig(scheme="cam6_clubb", cam6_carried_cover=carried, **clouds)
     cfg = cfg._replace(
         module_checkpoint=False,         # the spies read concrete values
         convection=ConvectionConfig(scheme="zhang_mcfarlane", zhang_mcfarlane=ZhangMcFarlaneConfig(
@@ -159,7 +167,8 @@ def _lane(carried, monkeypatch, seen, radiation="rrtmgp"):
 
 
 def _seen():
-    return {k: [] for k in ("aist", "troplev", "T_level", "T_cover", "cld_frac", "radiation")}
+    return {k: [] for k in ("aist", "troplev", "T_level", "T_cover", "cld_frac", "radiation", "snow",
+                            "snow_into_mg2")}
 
 
 def _total(liquid, ice, ps, cfg):
@@ -195,6 +204,25 @@ def test_the_step_hands_each_cover_to_its_reader(carried, monkeypatch):
         np.testing.assert_array_equal(seen["cld_frac"][0], liquid)
         assert seen["radiation"] == [None] and seen["troplev"] == [None] * 3
         assert seen["T_level"] == []
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_radiation_gets_the_snow_that_went_into_the_last_microphysics(on, monkeypatch):
+    seen = _seen()
+    fn, mesh, sigma, state, ps, _ = _lane(True, monkeypatch, seen, cam6_snow_in_rad=on)
+    snow = state.T.replace(data=jnp.full_like(state.T.data, 1.0e-5), name="q_s")
+    number = state.T.replace(data=jnp.full_like(state.T.data, 1.0e4), name="N_s")
+    state = state._replace(tracers={**state.tracers, "q_s": snow, "N_s": number})
+    with pytest.raises(_Captured):
+        fn(state, mesh, sigma, phys_state=ps)
+    given, after = seen["snow"][0]
+    if not on:
+        assert given is None
+        return
+    assert len(seen["snow_into_mg2"]) == 3
+    np.testing.assert_array_equal(np.asarray(given), seen["snow_into_mg2"][2])
+    assert np.abs(np.asarray(given) - seen["snow_into_mg2"][1]).max() > 0.0
+    assert np.abs(np.asarray(given) - np.asarray(after)).max() > 0.0
 
 
 def test_the_next_step_rains_through_the_last_covers(monkeypatch):
