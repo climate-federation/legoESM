@@ -454,7 +454,7 @@ def _errors(cfg, name):
 ])
 def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
-    from legoesm.driver.config import CLUBB_HOST_CHOICES
+    from legoesm.driver.config import CLUBB_HOST_CHOICES, CLUBB_LIQUID_CHOICES
     from legoesm.driver.physics_pipeline import turbulence_config_for
     assert CLUBB_HOST_CHOICES[field] == (leaf, (default, value))
     cfg = _exp([flag, value])
@@ -468,13 +468,20 @@ def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
         _exp([flag, "nonsense"])
     for bad in (cfg._replace(**{field: "nonsense"}),
                 cfg._replace(turbulence="louis", clubb_prognostic=False, clubb_liquid_partition=False),
-                cfg._replace(clubb_liquid_partition=False),
                 cfg._replace(clubb_prognostic=False, clubb_liquid_partition=False)):
         assert _errors(bad, field), bad
-    with pytest.raises(ValueError, match=field):
-        turbulence_config_for(cfg._replace(**{field: "nonsense"}))
-    with pytest.raises(ValueError, match=field):
-        turbulence_config_for(cfg._replace(clubb_liquid_partition=False))
+        with pytest.raises(ValueError, match=field):
+            turbulence_config_for(bad)
+    # all but the mixing of the host's own tracers act on the closure's cloud liquid
+    assert (field in CLUBB_LIQUID_CHOICES) == (field != "clubb_hydrometeor_mixing")
+    bare = cfg._replace(clubb_liquid_partition=False)
+    if field in CLUBB_LIQUID_CHOICES:
+        assert _errors(bare, field)
+        with pytest.raises(ValueError, match=field):
+            turbulence_config_for(bare)
+    else:
+        assert not _errors(bare, field)
+        assert getattr(turbulence_config_for(bare).clubb, leaf) == value
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
     with pytest.raises(ValueError, match=field):
         turbulence_config_for(cfg._replace(turbulence_override=TurbulenceConfig(

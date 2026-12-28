@@ -5932,7 +5932,7 @@ def turbulence_config_for(config):
                 saturation_formula=CAM_SATURATION_CURVES[_sc]))
         # Host-interface choices of prognostic CLUBB (CLUBB_HOST_CHOICES):
         # same threading and refusal.  None => CLUBBConfig's own value.
-        from legoesm.driver.config import CLUBB_HOST_CHOICES
+        from legoesm.driver.config import CLUBB_HOST_CHOICES, CLUBB_LIQUID_CHOICES
         _hc_given = [f for f in CLUBB_HOST_CHOICES
                      if getattr(config, f, None) is not None]
         _hc = {CLUBB_HOST_CHOICES[f][0]: getattr(config, f) for f in _hc_given}
@@ -5945,11 +5945,15 @@ def turbulence_config_for(config):
                 leaf, legal = CLUBB_HOST_CHOICES[f]
                 if _hc[leaf] not in legal:
                     raise ValueError(f"{f} must be one of {legal}; got {_hc[leaf]!r}")
-            if (tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False)
-                    or not getattr(config, "clubb_liquid_partition", False)):
+            if tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False):
                 raise ValueError(
-                    f"{_hc_given} are read only by prognostic CLUBB with the "
-                    f"liquid partition; got turbulence={tc.scheme!r}.")
+                    f"{_hc_given} are read only by prognostic CLUBB; got "
+                    f"turbulence={tc.scheme!r}.")
+            _liquid = [f for f in _hc_given if f in CLUBB_LIQUID_CHOICES]
+            if _liquid and not getattr(config, "clubb_liquid_partition", False):
+                raise ValueError(
+                    f"{_liquid} are read only by prognostic CLUBB with the "
+                    "liquid partition; got clubb_liquid_partition=False.")
             from legoesm.atmosphere.physics.turbulence.integration import (
                 materialize_sub_config,
             )

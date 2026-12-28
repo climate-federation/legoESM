@@ -2121,7 +2121,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="clubb_hydrometeor_mixing",
                         help="CLUBBConfig.hydrometeor_mixing: cam6 = CLUBB's "
                              "eddy diffusivity also mixes cloud ice, rain, snow "
-                             "and their numbers (as in CAM6); off = only vapour "
+                             "and their numbers (as in CAM6), and nwfa and nifa of "
+                             "thompson_aerosol; off = only vapour "
                              "and cloud liquid move. Default: the scheme's own "
                              "(off).")
     parser.add_argument("--physics-height-form",
