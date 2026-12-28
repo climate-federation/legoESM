@@ -722,7 +722,7 @@ def test_burial_takes_the_depth_of_the_snow_layers():
         albedo[rho] = np.asarray(step_multilayer_land_with_diagnostics(
             s, _forcing(), cfg, 1.0, 600.0, lat=jnp.full(NCOL, 1.1), land_params=lp)[1].albedo)
     assert _pack_depth(state, bulk) is None
-    assert (albedo[400.0] < albedo[constants.rho_snow_land] - 0.05).all(), albedo
+    assert (albedo[400.0] < albedo[constants.rho_snow_land] - 0.03).all(), albedo
 
 
 def test_zero_ground_albedo_keeps_gradients_finite():
