@@ -118,10 +118,11 @@ def test_the_gradient_is_that_of_the_unrounded_sum():
 @pytest.mark.parametrize("wide", [jnp.float32, jnp.float64])
 def test_the_sum_is_exact_when_the_change_is_the_larger(wide):
     """Salt entering nearly fresh water, and salt leaving almost whole: ``new - q``
-    rounds as well.  The transport hands over its change in double precision."""
+    rounds as well.  The transport hands over its change in double precision.
+    Compiled: there a GPU skips a rounding done by a plain cast."""
     q = jnp.asarray([2.0 ** -25, 3e-7, 2.0, 35.0], jnp.float32)
     d = jnp.asarray([1.0, 35.0, -2.0 + 2.0 ** -24, -35.0 + 1e-9], wide)
-    new, lo = add(q, d, 0 * q)
+    new, lo = jax.jit(add)(q, d, 0 * q)
     np.testing.assert_array_equal(np.asarray(new, float) + np.asarray(lo, float),
                                   np.asarray(q, float) + np.asarray(d, float))
 

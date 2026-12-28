@@ -19,6 +19,8 @@ import warnings
 
 import jax.numpy as jnp
 
+from legoesm.core.precision import round_to
+
 __all__ = ["TRACERS", "add", "remainders", "seeded", "settle", "step", "stretch", "whole"]
 
 TRACERS = ("T", "S")
@@ -47,7 +49,7 @@ def remainders(state):
 def add(q, change, lo, dtype=None):
     """``q + change`` in ``dtype`` (that of ``q``), and ``lo`` with what that dropped
     (Knuth's two-sum: exact whichever of the two is larger, in the wider dtype)."""
-    new = (q + change).astype(dtype or q.dtype)
+    new = round_to(q + change, dtype or q.dtype)
     if lo is None:
         return new, None
     taken = new.astype(jnp.result_type(q, change)) - q

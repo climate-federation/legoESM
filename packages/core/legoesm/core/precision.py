@@ -372,12 +372,23 @@ def const(value: float, module: str | None, role: str) -> jax.Array:
     return jnp.array(value, dtype=target)
 
 
+def round_to(x: jax.Array, dtype) -> jax.Array:
+    """``x.astype(dtype)`` for code that goes on to measure what the rounding
+    dropped.  XLA may skip an fp64 to fp32 cast that is widened again
+    (``xla_allow_excess_precision``; GPUs do, complex pairs they keep), so the
+    program would store the rounded number and measure a rest of zero."""
+    if x.dtype == jnp.float64 and dtype == jnp.float32:
+        x = jax.lax.reduce_precision(x, exponent_bits=8, mantissa_bits=23)
+    return x.astype(dtype)
+
+
 def match_leaf_dtypes(pytree, reference):
     """Cast each array leaf of ``pytree`` to the dtype of the matching leaf of
-    ``reference`` (same tree structure); non-array leaves pass through."""
+    ``reference`` (same tree structure); non-array leaves pass through.
+    Energy closures measure what this rounding does (:func:`round_to`)."""
     def _cast(x, r):
         if hasattr(x, "dtype") and hasattr(r, "dtype") and x.dtype != r.dtype:
-            return x.astype(r.dtype)
+            return round_to(x, r.dtype)
         return x
     return jax.tree.map(_cast, pytree, reference)
 

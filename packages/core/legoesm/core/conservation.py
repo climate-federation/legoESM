@@ -36,7 +36,7 @@ from legoesm import constants
 from legoesm.core.operators import global_integral, is_distributed
 from legoesm.core.operators_voronoi import kinetic_energy_cell, kinetic_energy_cell_3d
 from legoesm.grids.halo import get_halo_backend, get_mpi_topology, get_spmd_mesh
-from legoesm.core.precision import resolve_dtype, get_policy
+from legoesm.core.precision import resolve_dtype, get_policy, round_to
 from legoesm.core.smooth import smooth_min_c1, stable_div
 from legoesm.core.state import ShallowWaterState, HydrostaticState
 from legoesm.grids.cubed_sphere import CubedSphereGrid
@@ -559,8 +559,11 @@ def conservative_positive_clip(q, weight, axis=-1, eps=1e-30, clip_fn=None):
             "conservation (degenerate columns could create O(g/kg) mass). "
             "Use float32/bfloat16 or wider.")
     q_clip = jnp.maximum(q, 0.0) if clip_fn is None else clip_fn(q)
-    before = jnp.sum(q * w, axis=axis, keepdims=True)
     after = jnp.sum(q_clip * w, axis=axis, keepdims=True)
+    # What the clip added, not a second total: exactly 0 where it changed nothing.
+    # The ratio of the two totals is not 1 there on a GPU, which rounds the two
+    # sums differently; capped at 1 it took water from every column at every call.
+    added = jnp.sum((q_clip - q) * w, axis=axis, keepdims=True)
     created = jnp.sum(jnp.maximum(-q, 0.0) * w)
     # factor <= 1 removes the borrowed mass from the positives.  Degenerate
     # columns (after <= eps_eff): keep the plain clip when the integral is
@@ -571,8 +574,8 @@ def conservative_positive_clip(q, weight, axis=-1, eps=1e-30, clip_fn=None):
     # keeps ``after**2`` in the quotient VJP above the underflow floor.
     live = after > eps_eff
     safe_after = jnp.where(live, after, 1.0)
-    factor = jnp.where(live, before / safe_after,
-                       jnp.where(before > 0.0, 1.0, 0.0))
+    factor = jnp.where(live, 1.0 - added / safe_after,
+                       jnp.where(after > added, 1.0, 0.0))
     if clip_fn is None:
         return q_clip * jnp.clip(factor, 0.0, 1.0), created
     # A smooth clip_fn returns less than q in its band, so a degenerate
@@ -580,7 +583,7 @@ def conservative_positive_clip(q, weight, axis=-1, eps=1e-30, clip_fn=None):
     # the hard clip there (exact for an all-positive column, eps_eff-bounded
     # otherwise -- the default's contract).
     out = q_clip * jnp.clip(factor, 0.0, None)
-    return jnp.where(live, out, jnp.where(before > 0.0, jnp.maximum(q, 0.0),
+    return jnp.where(live, out, jnp.where(after > added, jnp.maximum(q, 0.0),
                                           0.0)), created
 
 
@@ -632,20 +635,19 @@ def conservative_positive_clip_global(q, weight, axis=-1, eps=1e-30,
         w = w * (a / ref)[..., None]
     s = sum_fn if sum_fn is not None else jnp.sum
     eps_eff = max(float(eps), float(jnp.finfo(q.dtype).tiny) ** 0.5)
-    # ONE reduction per quantity (two total): pos_total reused for the
-    # residual so the two nominally-identical q_col sums cannot differ by
-    # reduction roundoff, and the MPI closure issues exactly two allreduces
-    # per tracer (codex 2026-07-28 global-residual review).
-    # Global sums in the budget accumulator (fp64 under x64): the residual
-    # is the difference of two near-equal totals over every cell, and on an
-    # fp32 lane that cancellation would otherwise carry ~1e-7 x total mass
-    # of noise into the redistribution (GLM 2026-10-02).  Column sums stay
+    # ONE reduction per quantity (two total): the MPI closure issues exactly
+    # two allreduces per tracer (codex 2026-07-28 global-residual review).
+    # The residual is summed from what changed, exactly 0 where nothing did:
+    # two totals of the same numbers differ by rounding on a GPU.
+    # Global sums in the budget accumulator (fp64 under x64): over every cell
+    # an fp32 sum would carry ~1e-7 x total mass of noise into the
+    # redistribution (GLM 2026-10-02).  Column sums stay
     # in tracer dtype (one 2-D promotion, not a 3-D one); ``keepdims`` keeps
     # the MPI owned-mask broadcast ``(n, 1)`` valid.
     acc = conservation_accumulator()
     pos_total = s(jnp.sum(q_col * w, axis=axis, keepdims=True).astype(acc))
     resid = jnp.maximum(
-        pos_total - s(jnp.sum(q * w, axis=axis, keepdims=True).astype(acc)), 0.0)
+        s(jnp.sum((q_col - q) * w, axis=axis, keepdims=True).astype(acc)), 0.0)
     live = pos_total > eps_eff
     safe_total = jnp.where(live, pos_total, 1.0)
     # Degenerate-but-positive global total: KEEP the column result (error
@@ -2706,7 +2708,7 @@ def voronoi_momentum_return(mass_old, mass_new, u_old, u_new, push, mesh, planet
                - column_angular_momentum(new, wind, turn, speed)
                + jnp.where(mass_new[:, 0] > 0.0, push.astype(acc), 0.0))
     # in the dtype it is stored in: only what that wind loses heats
-    kept = return_angular_momentum(new, wind, turn, missing, totals).astype(u_new.dtype)
+    kept = round_to(return_angular_momentum(new, wind, turn, missing, totals), u_new.dtype)
     # K(kept) - K(u_new) of the winds as stored, in one pass
     return kept, jax.jvp(lambda u: kinetic_energy_cell_3d(u, mesh),
                          (0.5 * (kept.astype(acc) + wind),), (kept.astype(acc) - wind,))[1]

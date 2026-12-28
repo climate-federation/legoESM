@@ -260,6 +260,99 @@ def _operations(eqn) -> int:
     return size
 
 
+def _inner_jaxprs(eqn) -> list:
+    """The traced functions an equation calls (loop bodies, jitted calls)."""
+    found = [getattr(x, "jaxpr", x) for v in eqn.params.values()
+             for x in (v if isinstance(v, (tuple, list)) else (v,))]
+    return [x for x in found if hasattr(x, "eqns")]
+
+
+def _live(jaxpr, wanted):
+    """Equations the wanted results need (the compiler drops the others
+    too), last first, and every variable those equations read."""
+    used = {v for v, w in zip(jaxpr.outvars, wanted, strict=True)
+            if w and isinstance(v, Var)}
+    eqns = []
+    for eqn in reversed(jaxpr.eqns):
+        if eqn.effects or used.intersection(eqn.outvars):
+            eqns.append(eqn)
+            used.update(v for v in eqn.invars if isinstance(v, Var))
+    return eqns, used
+
+
+def dropped_roundings(jaxpr) -> list[str]:
+    """Where a step narrows an fp64 number to fp32 with a plain cast, keeps the
+    result AND widens it again.  A GPU may skip the rounding for the second use
+    (XLA's ``allow_excess_precision``): the state is rounded, and the rest the
+    step computes from the wide copy is zero.  The oceans lost 30 times their
+    fp32 energy limit that way, on the GPU only.
+    ``legoesm.core.precision.round_to`` rounds for certain.  Not followed across
+    the edge of a loop or a branch: its operands and results are stored in fp32."""
+    narrowed, uses, held = {}, {}, set()
+
+    def dtype(v):
+        return str(getattr(v.aval, "dtype", ""))
+
+    def key(env, v):
+        return env.setdefault(v, object()) if isinstance(v, Var) else None
+
+    def walk(jaxpr, env):
+        for eqn in reversed(_live(jaxpr, [True] * len(jaxpr.outvars))[0]):
+            name, read = eqn.primitive.name, [key(env, v) for v in eqn.invars]
+            inner = _inner_jaxprs(eqn)
+            if (len(inner) == 1 and name not in ("scan", "while", "cond")
+                    and len(inner[0].invars) == len(read)
+                    and len(inner[0].outvars) == len(eqn.outvars)):
+                call = dict(zip(inner[0].invars, read))       # compiled inline
+                walk(inner[0], call)
+                env.update((o, key(call, v)) for o, v in zip(eqn.outvars, inner[0].outvars)
+                           if isinstance(v, Var))
+                continue
+            for body in inner:
+                own = {}
+                walk(body, own)
+                keep(key(own, v) for v in body.outvars)
+            out = key(env, eqn.outvars[0]) if eqn.outvars else None
+            if name == "reduce_precision" and (
+                    eqn.params["exponent_bits"], eqn.params["mantissa_bits"]) == (8, 23):
+                held.add(out)
+            move = None if name not in _MOVES else out
+            if name == "convert_element_type":
+                before, after = dtype(eqn.invars[0]), dtype(eqn.outvars[0])
+                if (before, after) == ("float64", "float32"):
+                    if read[0] not in held:
+                        narrowed[out] = eqn
+                    move = "narrow"
+                elif (before, after) == ("float32", "float64"):
+                    move = "wide"
+            for r in read:
+                uses.setdefault(r, []).append(move)
+
+    def keep(values):
+        for v in values:
+            uses.setdefault(v, []).append(None)
+
+    top = {}
+    walk(jaxpr, top)
+    keep(key(top, v) for v in jaxpr.outvars)
+    found = []
+    for value, eqn in narrowed.items():
+        todo, seen, ends = [value], set(), set()
+        while todo:                          # through reshapes, slices, ...
+            v = todo.pop()
+            if v in seen:
+                continue
+            seen.add(v)
+            for use in uses.get(v, ()):
+                todo.append(use) if type(use) is object else ends.add(use)
+        if {"wide", None} <= ends:
+            trace = eqn.source_info.traceback
+            found.append(next((f"{f.file_name}:{f.line_num}"
+                               for f in (trace.frames if trace else ())
+                               if "/legoesm/" in f.file_name), "?"))
+    return found
+
+
 def fp64_share(step, state) -> float:
     """Part of the floating-point arithmetic of ``step(state)`` (operations in
     its trace that reach what it returns, loops counted by their length, no
@@ -269,37 +362,18 @@ def fp64_share(step, state) -> float:
     tell."""
     count = {False: 0, True: 0}
 
-    def inner(params):
-        for v in params.values():
-            for x in v if isinstance(v, (tuple, list)) else (v,):
-                x = getattr(x, "jaxpr", x)
-                if hasattr(x, "eqns"):
-                    yield x
-
-    def live(jaxpr, wanted):
-        """Equations the wanted results need (the compiler drops the others
-        too), last first, and every variable those equations read."""
-        used = {v for v, w in zip(jaxpr.outvars, wanted, strict=True)
-                if w and isinstance(v, Var)}
-        eqns = []
-        for eqn in reversed(jaxpr.eqns):
-            if eqn.effects or used.intersection(eqn.outvars):
-                eqns.append(eqn)
-                used.update(v for v in eqn.invars if isinstance(v, Var))
-        return eqns, used
-
     def walk(jaxpr, times, wanted=None):
-        eqns, used = live(jaxpr, wanted or [True] * len(jaxpr.outvars))
+        eqns, used = _live(jaxpr, wanted or [True] * len(jaxpr.outvars))
         for eqn in eqns:
             n = times * (eqn.params["length"] if eqn.primitive.name == "scan" else 1)
-            subs = list(inner(eqn.params))
+            subs = _inner_jaxprs(eqn)
             wanted = [v in used for v in eqn.outvars]
             if eqn.primitive.name == "scan":    # a carry another one needs
                 body, before = subs[0], None
                 carry = body.invars[eqn.params["num_consts"]:][
                     :eqn.params["num_carry"]]
                 while wanted != before:
-                    before, (_, needs) = wanted, live(body, wanted)
+                    before, (_, needs) = wanted, _live(body, wanted)
                     wanted = [w or (i < len(carry) and carry[i] in needs)
                               for i, w in enumerate(wanted)]
             loop, before = eqn.primitive.name == "while", count[True]
@@ -317,7 +391,11 @@ def fp64_share(step, state) -> float:
                     n * _operations(eqn))
     # no argument: everything is staged out all the same, and a core that knows
     # the state it last returned (a leapfrog) still gets that one
-    walk(jax.make_jaxpr(lambda: step(state))().jaxpr, 1)
+    traced = jax.make_jaxpr(lambda: step(state))().jaxpr
+    if lost := dropped_roundings(traced):
+        raise RuntimeError("fp32 rounding that a GPU skips where it is measured; use "
+                           f"legoesm.core.precision.round_to at {lost}")
+    walk(traced, 1)
     return 1.0 if count[True] == math.inf else (
         count[True] / max(sum(count.values()), 1))
 

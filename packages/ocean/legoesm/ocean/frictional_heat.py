@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.precision import round_to
 from legoesm.ocean.vertical import compute_layer_thickness
 
 __all__ = ["add_heat_to_column", "add_shares", "column_heat_capacity", "face_friction_loss", "flush_heat_residual",
@@ -150,7 +151,7 @@ def flush_heat_residual(state, z_coord, config, dtype):
     dtype = dtype if state.T_lo is None else field.data.dtype
     old = jnp.asarray(field.data, f64)
     dT = jnp.where(wet > 0.0, q / jnp.where(wet > 0.0, col, 1.0), 0.0)
-    warmed = (old + dT[..., None] * (h > 0.0)).astype(dtype)    # no water below the floor
+    warmed = round_to(old + dT[..., None] * (h > 0.0), dtype)    # no water below the floor
     q_left = (q - jnp.sum(h * (warmed.astype(f64) - old), axis=-1)) * wet
     return state._replace(
         **{into: field.replace(data=warmed)},

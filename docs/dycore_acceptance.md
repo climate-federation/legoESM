@@ -88,6 +88,12 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     ask for full precision (`precision="highest"`).  NVIDIA GPUs from Ampere on
     compute it in TF32 (10-bit mantissa); one such product cost the MPAS core
     1.8 % of a tracer's mass in 3 h (#3190).  Seen while tracing, so CPU runs find it.
+  - Measured rounding: an fp32 step may not narrow an fp64 number with a plain
+    cast, keep it, and widen it again.  A GPU skips that rounding for the wide
+    copy, so what the step measures as dropped is zero: the lat-lon, cube and MPAS
+    oceans drifted 1.5e-6 to 2.6e-6 of their energy in 20 steps on a GPU, against
+    4e-12 on a CPU.  `legoesm.core.precision.round_to` rounds for certain.  Seen
+    while tracing as well.
   - Liveness: the first step must move some prognostic. Every later step
     must move every declared prognostic. A field driven from rest may start
     on step 2. A core that stalls, entirely or in one field, fails. An exact

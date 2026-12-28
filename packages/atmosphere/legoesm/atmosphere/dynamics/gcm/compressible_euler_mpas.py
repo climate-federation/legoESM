@@ -113,7 +113,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     compute_exner_perturbation,
     moist_theta_factors,
 )
-from legoesm.core.precision import match_leaf_dtypes
+from legoesm.core.precision import match_leaf_dtypes, round_to
 from legoesm.core.sponge import sponge_profile, w_sponge_rate, w_sponge_step
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_damping_with_heat
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient
@@ -1259,7 +1259,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         if config.sponge_w_only and config.sponge_coeff > 0.0:
             _, loading, _, _, T_m = energy_terms(_energy_fields(state_new))
             # in the dtype it is stored in: only what that wind loses heats
-            w = state_new.w.data.astype(state.w.data.dtype)
+            w = round_to(state_new.w.data, state.w.data.dtype)
             decay, dtheta = w_sponge_step(
                 w, theta_ref + state_new.theta_prime.data, T_m,
                 w_sponge_rate(self._hc_dyn.z_half, self._hc_dyn.H,

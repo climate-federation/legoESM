@@ -41,6 +41,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.conservation import conservation_accumulator
+from legoesm.core.precision import round_to
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.ocean.eos import compute_hydrostatic_pressure
 from legoesm.ocean.freshwater import (
@@ -83,7 +84,7 @@ def tracer_change_by_transport(tracer, gain, eta_old, eta_new, H_bathy, z_coord,
     the sea level as it is stored; the change of the layer from the change of the
     sea level, or fp32 without 64 bits loses 0.06 W/m2."""
     acc = conservation_accumulator(tracer)
-    old, new, H = (x.astype(acc) for x in (eta_old, eta_new.astype(eta_old.dtype), H_bathy))
+    old, new, H = (x.astype(acc) for x in (eta_old, round_to(eta_new, eta_old.dtype), H_bathy))
     h_new = compute_layer_thickness(new, H, z_coord, min_water_column_m=min_water_column_m)
     dh = layer_thickness_change(old, new, H, z_coord, min_water_column_m)
     return (gain - dh * tracer) / jnp.maximum(h_new, 1e-10)

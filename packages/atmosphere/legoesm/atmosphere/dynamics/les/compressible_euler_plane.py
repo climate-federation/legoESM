@@ -61,6 +61,7 @@ from legoesm.atmosphere.physics.turbulence.amd import (
     AMD_DENOM_FLOOR_WIDTH, AMD_FLOOR_WIDTH, amd_nu_t as _amd_nu_t_core)
 from legoesm.core.conservation import CONDENSATE_SLOTS
 from legoesm.core.field import Field
+from legoesm.core.precision import round_to
 from legoesm.core.state import (
     PlaneNonHydrostaticState,
     PlaneNonHydrostaticTendencies,
@@ -3780,7 +3781,7 @@ class PlaneCompressibleEulerModel:
         if not cfg.sponge_w_only or cfg.sponge_coeff <= 0.0:
             return out
         # in the dtype it is stored in: only what that wind loses heats
-        w = out.w.data.astype(state.w.data.dtype)
+        w = round_to(out.w.data, state.w.data.dtype)
         theta_p = out.theta_prime.data
         theta = hc.theta_ref + theta_p
         decay, dtheta = w_sponge_step(
