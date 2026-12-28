@@ -236,7 +236,7 @@ def main(argv=None):
     history = History(slow_flows(tape), np.interp(years, [SPINUP_YEAR, *known], np.arange(len(known) + 1.)), np.stack(left), np.stack(kind),
                       of_trees.mean(0), observed_years, fitted['by_type_tor_wood'])
 
-    month = leaf.driver_months(cfg, ex)
+    month = leaf.driver_months(cfg, ex)[0]
     biomass = np.mean([np.asarray(month(f'{y}-07')['biomass'].value)[land] for y in seen_years], axis=0)     # NaN where a year is missing
     soil = observations.load_soil_targets(a.soil)['hwsd_mineral'][0].reshape(-1)[land] * observations.GRAMS_PER_KG
     plants = ex.vegetated[land]

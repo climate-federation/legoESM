@@ -32,6 +32,15 @@ TOWER_MIN_VALID_FRACTION = 0.8
 # fraction to be put on a land basis; ET, which rises with open water, needs more.
 MIN_LAND_FRACTION = 0.5
 MIN_LAND_FRACTION_ET = 0.95
+# Monthly tower means outside these are processing errors, not fluxes: photosynthesis of -31 to 40 gC/m2/day occurs
+# (14 of 10,844 months), as does its evaporation [mm/day].
+TOWER_RANGE = {'gpp_fluxnet': (-1.0, 30.0), 'et_fluxnet': (-1.0, 15.0)}
+# Towers catch only part of the energy that leaves the ground: heat and vapour add up to 0.84 +- 0.20 of what is
+# available (173 towers, Stoy et al. 2013, doi:10.1016/j.agrformet.2012.11.004).  The driver's evaporation is as
+# measured (closer to the measured than to the corrected flux at 45 of 51 PLUMBER2 towers, whose median closure is
+# 0.83), so it is divided by this, as if vapour missed the same share as heat.  FLUXNET's own correction is larger, a
+# median factor of 1.27 against 1.19 here.
+TOWER_ENERGY_CLOSURE = 0.84
 
 
 class Target(NamedTuple):
@@ -300,6 +309,27 @@ def add_representativeness_error(sigma, representativeness_sigma):
     return jnp.where((s > 0) & (r >= 0), jnp.sqrt(s * s + r * r), jnp.nan)
 
 
+def tower_flux(read, name):
+    """Monthly tower flux on the driver's cells, evaporation for a closed energy balance.
+
+    NaN without a tower, at zero quality and outside ``TOWER_RANGE``.
+    """
+    value, quality = read(name), read(name + '_weight')
+    low, high = TOWER_RANGE[name]
+    known = np.where((quality > 0) & (value >= low) & (value <= high), value, np.nan)
+    return known / TOWER_ENERGY_CLOSURE if name == 'et_fluxnet' else known
+
+
+def fluorescence_slope(slopes, cover):
+    """Photosynthesis per fluorescence of cells, from that of each of ``DRIVER_PLANT_COVER``: the mean over their plants by cover (type, cell).
+
+    0 without plants: what bare ground shows is noise around zero.
+    """
+    share = np.nan_to_num(cover) * (np.array(DRIVER_PLANT_COVER) != 'NVG')[:, None]
+    total = share.sum(0)
+    return np.divide(np.asarray(slopes) @ share, total, out=np.zeros(len(total)), where=total > 0)
+
+
 def fluxnet_holdout(pft, observed, *, fraction, seed):
     """Deterministic PFT-stratified native-cell holdout, reused for all years."""
     pft, observed = np.asarray(pft), np.asarray(observed, dtype=bool)
@@ -328,7 +358,7 @@ def local_last_year_holdout(times):
 
 
 def load_driver_month(path, month, weights, eligible, *, model_land_fraction, groundwater_ok,
-                      glacier_columns, native_training=None):
+                      glacier_columns, native_training=None, fluorescence_slope=1.):
     """One read-only DifferLand month, conservative targets and product weights.
 
     ``month`` is a numpy datetime64-compatible YYYY-MM string. Biomass is given
@@ -349,6 +379,8 @@ def load_driver_month(path, month, weights, eligible, *, model_land_fraction, gr
     to cover at least half that model land area; unknown cover is not observed.
     Optional native_training removes held native cells before aggregation;
     coarse leakage protection remains mandatory for training losses.
+    ``fluorescence_slope`` (native cells) turns the fluorescence LCSPP into the
+    photosynthesis it stands for [gC/m2/day], cell by cell before the average.
     """
     import xarray as xr
     with xr.open_dataset(path) as ds:
@@ -360,16 +392,19 @@ def load_driver_month(path, month, weights, eligible, *, model_land_fraction, gr
             return np.asarray(ds[name].isel(time=int(pick[0])).transpose('lat', 'lon').values, dtype=float).reshape(-1)
         streams = {}
         for name in ('LAI', 'ET', 'LCSPP', 'gpp_fluxnet', 'et_fluxnet'):
-            quality = read(name + '_weight') if name.endswith('_fluxnet') else None
-            data = read(name)
+            tower = name.endswith('_fluxnet')
+            quality = read(name + '_weight') if tower else None
+            data = tower_flux(read, name) if tower else read(name)
+            if name == 'LCSPP':
+                data = data * fluorescence_slope
             if name == 'LAI':
                 data = per_land_area(data, eligible)
             elif name == 'ET':
                 data = np.where(np.asarray(eligible) >= MIN_LAND_FRACTION_ET, data, np.nan)
-            if native_training is not None and name.endswith('_fluxnet'):
+            if native_training is not None and tower:
                 data = np.where(native_training, data, np.nan)
             streams[name] = aggregate_observations(data, weights, eligible,
-                min_coverage=0.0 if quality is not None else 0.5, quality=quality)
+                min_coverage=0.0 if tower else 0.5, quality=quality)
         lai = streams['LAI']
         ice = jnp.asarray(glacier_columns, dtype=bool)
         if ice.shape != lai.valid.shape:

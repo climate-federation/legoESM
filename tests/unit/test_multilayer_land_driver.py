@@ -1224,6 +1224,27 @@ def test_snow_layers_reach_the_land_tile(monkeypatch):
         assert (cfg.snow_scheme, cfg.snow_column) == ("layered", want)
 
 
+def test_snow_brightness_refuses_a_surface_file_without_soot_and_dust(monkeypatch):
+    """``land_snow_albedo_scheme="snicar"`` reads what falls on the snow from the surface file;
+    without it the snow would silently stay clean."""
+    import legoesm.land.boundary_data as bd
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    fake = bd.init_land_surface_data
+
+    cfg = _small_cfg()._replace(land_surface_scheme="two_leaf", land_snow_scheme="layered",
+                                land_snow_albedo_scheme="snicar")
+    gap = np.zeros((12, 3, 2))
+    gap[4, 1, 0] = np.nan
+    for falls, message in ((None, "has no soot_deposition"), (gap, "has missing values")):
+        def loader(*args, falls=falls, **kwargs):
+            cfg, params, gsd = fake(*args, **kwargs)
+            return cfg, params, SimpleNamespace(**vars(gsd), soot_dust_monthly=falls)
+        monkeypatch.setattr(bd, "init_land_surface_data", loader)
+        with pytest.raises(ValueError, match=message):
+            build_multilayer_land_tile(cfg, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+
+
 def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_path):
     """``land_canopy_stress_b0`` / ``land_canopy_interception`` must survive
     the calibration bake, which rebuilds the surface scheme at its library
@@ -1631,3 +1652,16 @@ def test_bootstrap_then_regular_call_books_each_sample_once():
                                np.asarray(s[1].precip_total) * 0.5, rtol=1e-15)
     np.testing.assert_array_equal(np.asarray(boot2.sw_down),
                                   np.asarray(s[1].sw_down))
+
+
+def test_clm5_plants_bring_their_leaf_exchange(monkeypatch):
+    """``land_canopy_plant_constants: clm5`` sets CLM5's leaf transfer coefficient (0.01);
+    the calibrated plants keep the canopy's own."""
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+    _patch_land_loaders(monkeypatch)
+    base = _canopy_cfg()._replace(land_surface_scheme="two_leaf")
+    for plants, want in (("calibrated", TwoLeafCanopyConfig().cv), ("clm5", 0.01)):
+        cfg = build_multilayer_land_tile(base._replace(land_canopy_plant_constants=plants),
+                                         np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))["cfg"]
+        assert cfg.surface_scheme.cv == want
