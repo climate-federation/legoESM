@@ -1670,6 +1670,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "their own two-leaf canopy over the cell's one soil "
                              "(default 1 = the largest stands for the cell). More than "
                              "1 requires --land-canopy-two-stream-albedo.")
+    parser.add_argument("--land-canopy-sw-scheme", dest="land_canopy_sw_scheme",
+                        choices=("ryu", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_sw_scheme,
+                        help="Two-leaf canopy: how leaves and ground share the sunlight "
+                             "the column absorbs: ryu (default, extinction in clumped "
+                             "leaves) or clm5 (its two-stream over the leaves and stems "
+                             "above the snow; requires --land-canopy-two-stream-albedo "
+                             "and --land-canopy-plant-constants clm5).")
     parser.add_argument("--land-canopy-plant-constants", dest="land_canopy_plant_constants",
                         choices=("calibrated", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_canopy_plant_constants,
@@ -4252,6 +4260,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_ground_exchange=args.land_ground_exchange,
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,
+        land_canopy_sw_scheme=args.land_canopy_sw_scheme,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,

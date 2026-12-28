@@ -114,6 +114,7 @@ class SurfaceFluxOutput(NamedTuple):
     # flux sourced from the canopy-water store (two-leaf interception path).
     # ``None`` when interception is off.
     LE_wet_canopy: jax.Array | None = None
+    sw_ground: jax.Array | None = None     # sunlight absorbed by the ground [W/m^2]
     LE_soil: jax.Array | None = None
     # Canopy-air condensation (dew limit) [kg m-2 s-1, >= 0], already netted
     # out of ``lhflx`` (at the snow-weighted ground charge ``L_soil``) and added
