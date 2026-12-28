@@ -79,6 +79,7 @@ from legoesm.atmosphere.physics.microphysics.thompson_wrf import (
 from legoesm.atmosphere.physics.microphysics.thompson_wrf_aerosol import (
     wrf_aerosol_profiles,
 )
+from legoesm.atmosphere.physics.microphysics.thompson_wrf_tables import AM_R
 from legoesm.core.tracers import THOMPSON_AEROSOL_SCHEME
 
 __physics_contract__ = {
@@ -109,6 +110,15 @@ __physics_contract__ = {
     "reference": "WRF v4.8.0 phys/module_mp_thompson.F (Thompson et al. 2008)",
     "idealized_test": "tests/unit/test_thompson_adapter.py",
 }
+
+
+# --- Start value of the droplet number (WRF v4.8.0 dyn_em/module_initialize_real.F,
+# make_DropletNumber, :9127-9166, the branch with aerosols) ---
+_NC_NWFA_MIN, _NC_NWFA_MAX = 99.0e6, 5.0e10   # [1/m^3] range of nwfa it reads
+_NC_SHAPE_SCALE = 2.5e10                      # [1/m^3] nu_c = this / nwfa, rounded
+_NC_SHAPE_MIN, _NC_SHAPE_MAX = 2, 15          # [1]
+_NC_D_CLEAN, _NC_D_SLOPE = 30.0e-6, 20.0e-6 / 9.0   # [m] mean size, and per 1e9 aerosols/m^3
+_NC_AEROSOL_UNIT, _NC_AEROSOL_TOP = 1.0e9, 10.0     # [1/m^3], [1] where the size stops shrinking
 
 
 def _flip(x):
@@ -143,6 +153,19 @@ def initial_aerosol_numbers(T, q_v, p_full, p_half, z_sfc,
     nwfa, nifa, _ = _wrf_profiles(_port_layer_thickness(rho_p, p_half, dry), z_sfc)
     return {"nwfa": (config.nwfa_init_scale * _flip(nwfa) * dry).astype(out_dtype),
             "nifa": (config.nifa_init_scale * _flip(nifa) * dry).astype(out_dtype)}
+
+
+def initial_droplet_number(q_c, nwfa, rho):
+    """Droplet number [1/kg] WRF gives a start state that holds cloud water but
+    no number: mean droplets of 30 um in clean and 10 um in polluted air.
+
+    ``q_c`` [kg/kg], ``nwfa`` [1/kg] and the density ``rho`` [kg/m^3] refer to
+    the same air.  Zero where there is no cloud water."""
+    n = jnp.clip(nwfa * rho, _NC_NWFA_MIN, _NC_NWFA_MAX)
+    nu = jnp.clip(jnp.round(_NC_SHAPE_SCALE / n), _NC_SHAPE_MIN, _NC_SHAPE_MAX)
+    x = jnp.clip(n / _NC_AEROSOL_UNIT, 1.0, _NC_AEROSOL_TOP) - 1.0
+    lam = (4.0 + nu) / (_NC_D_CLEAN - _NC_D_SLOPE * x)
+    return q_c * lam**3 / ((nu + 1.0) * (nu + 2.0) * (nu + 3.0) * AM_R)
 
 
 def require_aerosols(nwfa):
