@@ -1269,12 +1269,14 @@ def test_canopy_snow_reaches_the_mpas_land(monkeypatch, tmp_path):
     )
     got = {}
     for arm, kw in {"off": {}, "on": dict(
-            land_canopy_snow=True, land_canopy_snow_temperature_width_K=0.25)}.items():
+            land_canopy_snow=True, land_canopy_snow_temperature_width_K=0.25,
+            land_canopy_two_stream_albedo=True)}.items():
         cfg = base._replace(**kw)
         cfg.validate_strict()
         drv = ModelDriver(cfg, output_dir=tmp_path / arm)
         drv.setup()
         cs = drv.physics.land_ml_cfg.canopy_snow
+        assert drv.physics.land_ml_cfg.canopy_two_stream_albedo is (arm == "on")
         got[arm] = (cs, drv._land_ml_state.W_canopy_snow is not None)
     assert got["off"] == (None, False)
     assert got["on"] == (CanopySnowConfig(temperature_width_K=0.25), True)

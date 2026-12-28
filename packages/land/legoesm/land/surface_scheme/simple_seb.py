@@ -23,11 +23,8 @@ from legoesm import constants
 from legoesm.thermo import (
     latent_heat_sublimation, latent_heat_vaporization, saturation_mixing_ratio,
     saturation_mixing_ratio_ice)
-from legoesm.atmosphere.physics.turbulence.surface_layer import (
-    beta_limited_surface_humidity,
-)
 from legoesm.core.bulk_flux import (
-    simple_bulk_fluxes, compute_most_fluxes, surface_flux_widths,
+    beta_limited_surface_humidity, simple_bulk_fluxes, compute_most_fluxes, surface_flux_widths,
     surface_reference_state)
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.surface_energy import surface_radiation_fluxes

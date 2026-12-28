@@ -56,12 +56,13 @@ stored carbon. The old cascade drew **foliage second** (labile→foliage→…):
 once the labile reserve emptied (which the seasonal leaf-fall guarantees),
 nightly maintenance ate the leaves → LAI→0 → GPP→0 → the whole column died.
 **All seven pixels collapsed to a dead biosphere at year 100** with canopy
-scaling alone. Fix: reorder the cascade to **labile → wood → root → foliage**
-— maintenance is paid from the mobile reserve then the largest storage pool
-(wood, which also net-accumulates because its allocation share exceeds the
-nightly draw whenever daily NPP>0); functional roots and the photosynthetic
-foliage are protected, touched only in genuine starvation. Conservation is
-untouched (the total drawn = deficit − unmet, independent of draw order).
+scaling alone. Fix: reorder the cascade to **labile → wood and root → foliage**
+— maintenance is paid from the mobile reserve, then from the stores in the shares
+in which they grow (section 3): wood the woody share of the column, roots the rest;
+where one runs out the other pays. Both still gain, because their allocation exceeds
+the nightly draw whenever daily NPP>0. Without the split the few trees of a savanna
+pay for its grass. The photosynthetic foliage is touched only in genuine starvation.
+Conservation is untouched (the total drawn = deficit − unmet, independent of draw order).
 
 ### 3. PFT-blind allocation grew wood on grasslands — FIXED
 Allocation fractions were globally uniform, so herbaceous PFTs (grass, crop,

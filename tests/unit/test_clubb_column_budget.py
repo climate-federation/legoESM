@@ -41,7 +41,7 @@ from legoesm.atmosphere.physics.turbulence.clubb import (  # noqa: E402
     init_clubb_moments,
     pack_clubb_moments,
 )
-from legoesm.diagnostics.process_ledger import column_total_energy  # noqa: E402
+from legoesm.core.process_ledger import column_total_energy  # noqa: E402
 
 DT = 600.0          # the production CLUBB call (1800 s / 3 macmic)
 CLUBB_DT = 300.0    # -> 2 sub-steps, the production sub-cycle
