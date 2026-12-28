@@ -300,7 +300,8 @@ def test_end_to_end_finite_scorecard(tmp_path):
     ckpt = tmp_path / "epoch_0000.eqx"
     save_checkpoint(params, ckpt)
     (tmp_path / "epoch_0000.frozen.json").write_text(json.dumps(
-        {"fingerprint": {"config_sha256": deck_digest(yml)}}))
+        {"fingerprint": {"config_sha256": deck_digest(yml), "mode": "physics",
+                         "training_core": "spectral"}}))
 
     ds = _synthetic_era5(n_time=3, n_lat=24, n_lon=48).assign(
         land_sea_mask=(("lat", "lon"), np.zeros((24, 48))))
@@ -316,7 +317,7 @@ def test_end_to_end_finite_scorecard(tmp_path):
     on_disk = json.loads(out_path.read_text())
     assert set(on_disk) == {"meta", "model", "persistence", "climatology"}
     assert on_disk["meta"]["mode"] == "physics"
-    assert on_disk["meta"]["training_deck"].startswith("the deck")
+    assert on_disk["meta"]["training_setup"] == "trained with this deck, mode and core"
     assert "NOT comparable" in on_disk["meta"]["climatology_note"]
 
     from evaluations.wb_forecast import HEADLINE_FIELD_KEYS

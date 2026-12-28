@@ -109,7 +109,7 @@ def test_nest_scorecard():
     ("epoch_0003_ema.eqx", "epoch_0003.frozen.json"),
     ("partial.e0001.s000040.eqx", "partial.json"),
     ("partial.e0001.s000040.ema.eqx", "partial.json")])
-def test_another_deck_than_the_training_deck_is_named(tmp_path, weights, record):
+def test_another_setup_than_the_training_one_is_named(tmp_path, weights, record):
     """The weights of the sea-flux deck fit the deck without it leaf by leaf."""
     import json
 
@@ -118,19 +118,29 @@ def test_another_deck_than_the_training_deck_is_named(tmp_path, weights, record)
     deck = {"interactive_sea_fluxes": True, "lr": 0.0015, "names": {"b", "a"}}
     # the digest every run record so far was written with
     assert deck_digest(deck) == "0c532f344aed244509565d7b26e00849"
-    status = lambda yml: mod.training_deck_status(tmp_path / weights, yml)  # noqa: E731
-    assert status(deck).startswith("unknown")
+
+    def status(yml=deck, name=weights):
+        cfg = mod.build_eval_config_from_args(
+            ["--config", "c.yaml", "--mode", "physics",
+             "--checkpoint", str(tmp_path / name)])
+        return mod.training_setup_status(cfg, yml)
+
+    assert status().startswith("unknown")
     for broken in ("[]", "{}", "{", '{"fingerprint": null}'):
         (tmp_path / record).write_text(broken)
-        assert status(deck).startswith("unknown")
+        assert status().startswith("unknown")
     # the trainer's rolling record names the save it belongs to
     saved = {"params_file": "partial.e0001.s000040.eqx",
              "ema_file": "partial.e0001.s000040.ema.eqx"} if "partial" in record else {}
-    (tmp_path / record).write_text(json.dumps(
-        {"fingerprint": {"config_sha256": deck_digest(deck)}, **saved}))
+    run = {"config_sha256": deck_digest(deck), "mode": "physics",
+           "training_core": "spectral"}
+    (tmp_path / record).write_text(json.dumps({"fingerprint": run, **saved}))
     if saved:
-        assert mod.training_deck_status(
-            tmp_path / weights.replace("40", "20"), deck).startswith("unknown")
-    assert status(dict(reversed(deck.items()))).startswith("the deck")
-    assert status(deck | {"interactive_sea_fluxes": False}).startswith("ANOTHER")
-    assert status({k: v for k, v in deck.items() if "sea" not in k}).startswith("ANOTHER")
+        assert status(name=weights.replace("40", "20")).startswith("unknown")
+    assert status(dict(reversed(deck.items()))) == "trained with this deck, mode and core"
+    assert "ANOTHER deck;" in status(deck | {"interactive_sea_fluxes": False})
+    assert "ANOTHER deck;" in status({k: v for k, v in deck.items() if "sea" not in k})
+    # the evaluation has only the spectral core
+    (tmp_path / record).write_text(json.dumps(
+        {"fingerprint": run | {"training_core": "latlon"}, **saved}))
+    assert "ANOTHER core;" in status()

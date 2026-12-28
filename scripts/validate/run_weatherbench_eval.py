@@ -74,28 +74,31 @@ def set_saved_norm_stats(make_run_seg, grid, sigma, checkpoint) -> bool:
     return True
 
 
-def training_deck_status(checkpoint, yml) -> str:
-    """Are these weights scored with the deck they were trained with?  Another one is
-    allowed (trained physics is scored in other solvers) but never unsaid: the trees
-    can agree while the surface fluxes or a scheme option differ."""
+def training_setup_status(cfg, yml) -> str:
+    """Are these weights scored with the deck, mode and core they were trained with?
+    Others are allowed (trained physics is scored in other solvers) but never unsaid:
+    the trees can agree while the surface fluxes or a scheme option differ."""
     import json
 
     from legoesm.training.scale_build import deck_digest
 
-    p = Path(checkpoint)
+    p = Path(cfg.checkpoint)
     record = p.with_name("partial.json" if p.name.startswith("partial.")
                          else p.name.split(".")[0].removesuffix("_ema") + ".frozen.json")
+    now = {"deck": deck_digest(yml), "mode": cfg.mode, "core": cfg.training_core}
     try:
         rec = json.loads(record.read_text())
-        trained = rec["fingerprint"]["config_sha256"]
+        fp = rec["fingerprint"]
+        trained = {"deck": fp["config_sha256"], "mode": fp["mode"],
+                   "core": fp["training_core"]}
         if record.name == "partial.json" and p.name not in (
                 rec["params_file"], rec.get("ema_file")):
             return f"unknown: {record.name} belongs to {rec['params_file']}"
     except (OSError, KeyError, TypeError, ValueError):
-        return f"unknown: {record.name} beside the weights names no deck"
-    return ("the deck these weights were trained with" if trained == deck_digest(yml)
-            else "ANOTHER deck than these weights were trained with; its physics "
-                 "settings may differ")
+        return f"unknown: {record.name} beside the weights names no setup"
+    other = [k for k in now if now[k] != trained[k]]
+    return ("trained with this deck, mode and core" if not other else
+            f"trained with ANOTHER {' and '.join(other)}; the physics may differ")
 
 
 class _ModeCfg(NamedTuple):
@@ -262,9 +265,9 @@ def main(argv=None, ds=None):
     trained = load_checkpoint_or_fail(
         cfg.checkpoint, params, what=f"WB mode {cfg.mode}")
     set_saved_norm_stats(make_run_seg, grid, sigma, cfg.checkpoint)
-    deck_status = training_deck_status(cfg.checkpoint, yml)
-    if not deck_status.startswith("the deck"):
-        log.warning("%s: %s", cfg.config_path, deck_status)
+    setup_status = training_setup_status(cfg, yml)
+    if not setup_status.startswith("trained with this"):
+        log.warning("%s: %s", cfg.checkpoint, setup_status)
     run_seg = make_run_seg(trained)   # built ONCE (no closure churn in the loop)
 
     def rollout_fn(state, physics_fn, grid_, sigma_, pe_config_, dt_, n_steps,
@@ -321,7 +324,7 @@ def main(argv=None, ds=None):
         "training_core": cfg.training_core,
         "config": cfg.config_path,
         "checkpoint": cfg.checkpoint,
-        "training_deck": deck_status,
+        "training_setup": setup_status,
         "eval_year": eval_year,
         "leads_hours": list(cfg.leads_hours),
         "n_inits": len(cases),
