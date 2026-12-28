@@ -69,6 +69,8 @@ Measured by `diag_bare_dycore_stability.py` with same Wing 2018 IC production dr
 
 **Per-step amplification ratio at dt=2 s** ≈ 1.30 (constant step 50 to 100). Mode period ≈ Brunt-Väisälä N⁻¹ ≈ 70 s. Saturates ~180 m/s independent of initial bubble amplitude (tested 0.05 K vs 0.5 K) — classic numerical mode saturation, not physical growth.
 
+**Update 2026-12-28.** The table describes the core before 2026-12-26. The flux-form, energy-conserving core is stable in this deck, still with the legacy split (`substep_horizontal_acoustic=False`), at 1.5, 2 and 3 s (max|w| at step 100: 1.2, 1.5 and 2.1 x 10⁻² m/s) and blows up at 4 s (NaN by step 70). The full split, the default, is stable at 4 s. Pinned in `test_plane_crm_dt_stability.py`.
+
 ### F2. KW78 implicit buoyancy at *substep* level too small to help
 
 (KW78 = Klemp & Wilhelmson 1978 time-split compressible scheme; SK08 = Skamarock & Klemp 2008 off-centered forward-backward acoustic substep, used elsewhere in this doc.)
