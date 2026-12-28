@@ -1454,9 +1454,10 @@ CIRRUS_MIXED_PHASE_STANDINS = ("cooper", "none", "cam6_bulk", "cam6_hetfrz")
 class ThompsonConfig(NamedTuple):
     """WRF v4.8.0 Thompson microphysics (``mp_physics=8``), the faithful port
     :func:`.thompson_wrf.thompson_wrf_step`.  The scheme's constants are the
-    oracle's (``thompson_wrf_tables``); nothing here is tunable.  Two
+    oracle's (``thompson_wrf_tables``); nothing here is tunable.  Three
     departures from WRF, on by default: ``cloud_sedimentation_to_precip``
-    (user 2026-11-09) and ``smoothing``."""
+    (user 2026-11-09), ``smoothing``, and with it the right row of the
+    rain-graupel tables (``own_graupel_entry``, issue 3218)."""
     # Static length of the sedimentation sub-step loop: the port runs WRF's own
     # per-species sub-step counts inside it and a column needing more is an
     # error (vote H1a: Morrison's ``sed_cfl_substeps_max`` default, same hard
