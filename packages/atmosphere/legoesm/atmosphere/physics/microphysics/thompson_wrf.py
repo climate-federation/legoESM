@@ -1156,19 +1156,23 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     pri_ide, prs_iau, prs_sci, pri_rci = limit(
         sump, -ri * odts, L_qi, [pri_ide, prs_iau, prs_sci, pri_rci])
     if sm.close_water_budget:
-        # as WRF, but a limit scales every term of a collision, not only that of the
-        # species which runs out; a gain that a later limit may cut does not count
+        # as WRF, but a limit scales every term of a process (masses and drop numbers), not
+        # only the mass of the species which runs out; a gain that a later limit may cut
+        # does not count
         sump = (-prg_rfz - pri_rfz - prr_rci + jnp.minimum(prr_rcs, 0.0)
                 + jnp.minimum(prr_rcg, 0.0))
-        prg_rfz, pri_rfz, prr_rci, prr_rcs, prs_rcs, prg_rcs, pnr_rcs, prr_rcg, prg_rcg = limit(
-            sump, -rr * odts, L_qr,
-            [prg_rfz, pri_rfz, prr_rci, prr_rcs, prs_rcs, prg_rcs, pnr_rcs, prr_rcg, prg_rcg])
+        (prg_rfz, pri_rfz, pni_rfz, pnr_rfz, prr_rci, pnr_rci, prr_rcg, prg_rcg, pnr_rcg,
+         prr_rcs, prs_rcs, prg_rcs, pnr_rcs) = limit(sump, -rr * odts, L_qr, [
+             prg_rfz, pri_rfz, pni_rfz, pnr_rfz, prr_rci, pnr_rci, prr_rcg, prg_rcg, pnr_rcg,
+             prr_rcs, prs_rcs, prg_rcs, pnr_rcs])
         sump = prs_sde - prs_ihm - prr_sml + prs_rcs
-        prs_sde, prs_ihm, prr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs = limit(
-            sump, -rs * odts, L_qs, [prs_sde, prs_ihm, prr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs])
+        prs_sde, prs_ihm, prr_sml, pnr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs = limit(
+            sump, -rs * odts, L_qs,
+            [prs_sde, prs_ihm, prr_sml, pnr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs])
         sump = prg_gde - prg_ihm - prr_gml + prg_rcg
-        prg_gde, prg_ihm, prr_gml, prr_rcg, prg_rcg = limit(
-            sump, -rg * odts, L_qg, [prg_gde, prg_ihm, prr_gml, prr_rcg, prg_rcg])
+        prg_gde, prg_ihm, prr_gml, pnr_gml, prr_rcg, prg_rcg, pnr_rcg = limit(
+            sump, -rg * odts, L_qg,
+            [prg_gde, prg_ihm, prr_gml, pnr_gml, prr_rcg, prg_rcg, pnr_rcg])
         prg_rci = pri_rci + prr_rci
     else:
         sump = -prg_rfz - pri_rfz - prr_rci + prr_rcs + prr_rcg
@@ -1347,7 +1351,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         clap = clap - fcd / dfcd
     orho = 1.0 / rho
     xrc = rc + clap * rho
-    if aero:
+    if aero and sm != SM.THOMPSON_HARD:
         xnc = jnp.maximum(_NC_MIN, WA.activ_ncloud(
             temp, w, nwfa_k, clip_width=sm.number_rel_width,
             interpolate_temperature=sm.table_interpolation))
@@ -1376,13 +1380,28 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         left = SM.onset(xrc > R1, xrc / rc, sm.evaporation_end_width)
         prw_vcd = SM.pick(left, prw_vcd, -rc * orho * odt)
         pnc_wcd = SM.pick(left, pnc_wcd, -nc * orho * odt)
-    else:
+    else:                    # WRF's own, statement by statement
         pos = xrc > R1
         prw_vcd = jnp.where(pos, clap * odt, -rc * orho * odt)
         nucl = pos & (clap > EPS)
-        pnc_wcd = jnp.where(pos, jnp.where(nucl, 0.5 * (W.NT_C - nc + jnp.abs(W.NT_C - nc)) * odts
+        xnc = jnp.maximum(_NC_MIN, WA.activ_ncloud(temp, w, nwfa_k)) if aero else W.NT_C
+        pnc_wcd = jnp.where(pos, jnp.where(nucl, 0.5 * (xnc - nc + jnp.abs(xnc - nc)) * odts
                                            * orho, 0.0),
                             -nc * orho * odt)
+        if aero:
+            # drops smaller than Dc_star evaporate within the step
+            wev = pos & (clap < -EPS) & (ssatw < _WEV_SSATW_MAX)
+            rvs = rho * qvs
+            t1_evap = _evap_prefactor(rvs, otemp, lvap, diffu, tcond, ssatw)
+            dc2 = (-2.0 * dt * t1_evap / (2.0 * W.PI) * 4.0 * diffu * ssatw * rvs / W.RHO_W)
+            dc_star = jnp.sqrt(jnp.where(wev, dc2, 1.0))
+            idx_d = jnp.maximum(1, jnp.minimum(_int(_UM_PER_M * dc_star), W.NBC))
+            idx_c, idx_n = cloud_index(rc, nc)
+            n_gone = tab["tnc_wev"][idx_d - 1, idx_c - 1, idx_n - 1]
+            prw_vcd = jnp.where(wev, jnp.maximum(-rc * _WEV_FRAC_MAX * orho * odt, prw_vcd),
+                                prw_vcd)
+            pnc_wcd = jnp.where(wev, jnp.maximum(-nc * _WEV_FRAC_MAX * orho * odt,
+                                                 -n_gone * orho * odt), pnc_wcd)
     prw_vcd = jnp.where(cnd, prw_vcd, 0.0)
     pnc_wcd = jnp.where(cnd, pnc_wcd, 0.0)
     qvten = qvten - prw_vcd
@@ -1648,11 +1667,6 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     qs_out = jnp.where(qs_out <= R1, 0.0, qs_out)
     qg_out = qg1d + qgten * dt
     qg_out = jnp.where(qg_out <= R1, 0.0, qg_out)
-    if sm.close_water_budget:
-        # traces below R1, dropped from the input and from the result, go to the vapour
-        qv_out = qv_out + sum(jnp.maximum(0.0, x) + ten * dt - out for x, ten, out in (
-            (qc, qcten, qc_out), (qi, qiten, qi_out), (qr, qrten, qr_out), (qs, qsten, qs_out),
-            (qg, qgten, qg_out)))
     if aero:
         nc_out = jnp.maximum(_NC_MIN / rho, jnp.minimum(nc1d + ncten * dt, W.NT_C_MAX))
         qc_pos = qc_out > R1
@@ -1681,6 +1695,14 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     nr_out = sel(nr_out, nr1d)
     qs_out = sel(qs_out, qs1d)
     qg_out = sel(qg_out, qg1d)
+    if sm.close_water_budget:
+        # the traces below R1 that WRF deletes, of the input and of the result, evaporate
+        def lost(*species):
+            return sum(jnp.maximum(0.0, x) + sel(ten * dt, 0.0) - out for x, ten, out in species)
+        liquid = lost((qc, qcten, qc_out), (qr, qrten, qr_out))
+        ice = lost((qi, qiten, qi_out), (qs, qsten, qs_out), (qg, qgten, qg_out))
+        qv_out = qv_out + liquid + ice
+        t_out = t_out - ocp * (lvap * liquid + lsub * ice)
     z = jnp.zeros_like(T)
     tens = [sel(x, z) for x in (tten, qvten, qcten, qiten, qrten, qsten, qgten, niten, nrten,
                                 ncten)]
