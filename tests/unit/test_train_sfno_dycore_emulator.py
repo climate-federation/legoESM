@@ -958,7 +958,8 @@ def _network(pairs, origin):
     return model, grid, static, stats, trainer.extra_inputs(run, static, np.float64)
 
 
-def test_two_step_gradient_in_parts_is_that_of_the_whole(two_steps):
+@pytest.mark.parametrize("stages", [1, 2])
+def test_two_step_gradient_in_parts_is_that_of_the_whole(two_steps, stages):
     pairs, then, origin = two_steps
     model, grid, static, stats, extra = _network(pairs, origin)
     mean, std = trainer.normalisation(stats)
@@ -966,16 +967,17 @@ def test_two_step_gradient_in_parts_is_that_of_the_whole(two_steps):
     x, y, y2 = trainer.load_two_steps(trainer.split_stores(pairs)["train"][0], then)
     x, y, w = (a[None] for a in trainer.make_features(stats, static, 0, extra, grid)(x, y))
 
-    def one_step(*a):
-        return trainer.forecast_loss(*a, stages=2)
-
-    def onward(grid, result, y2):
-        return jax.vmap(lambda a, b: normalise(grid, a * std + mean, b))(result, y2)
+    def onward(result, grid, x, y, w):
+        return jax.vmap(lambda a, b: normalise(grid, a * std + mean, b))(result, y[1])
 
     def whole(m, through):
-        loss, result = one_step(m, grid, x, y, w)
-        return loss + one_step(m, grid, *onward(grid, through(result), y2[None]))[0]
-    got_loss, got = trainer.two_step_gradient(one_step, onward, grid)(model, x, (y, y2[None]), w)
+        loss, result = trainer.forecast_loss(m, grid, x, y, w, stages=stages)
+        return loss + trainer.forecast_loss(
+            m, grid, *onward(through(result), grid, x, (y, y2[None]), w), stages=stages)[0]
+    parts = [*trainer.forecast_parts(lambda _, grid, x, y, w: (x, y[0], w), stages),
+             *trainer.forecast_parts(onward, stages)]
+    assert len(parts) == 2 * stages
+    got_loss, got = trainer.gradient_in_parts(parts)(model, grid, x, (y, y2[None]), w)
     loss, want = eqx.filter_jit(eqx.filter_value_and_grad(whole))(model, lambda r: r)
     np.testing.assert_allclose(got_loss, loss, rtol=1e-6)
     cut = eqx.filter_jit(eqx.filter_grad(whole))(model, jax.lax.stop_gradient)

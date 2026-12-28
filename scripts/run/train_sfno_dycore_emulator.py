@@ -151,40 +151,63 @@ def move(tree, kind):
     return there
 
 
-def two_step_gradient(one_step, onward, grid):
-    """``f(m, x, (y, y2), w) -> (loss, gradient)`` for two forecasts in a row:
-    ``one_step(m, grid, x, y, w)``, then the same on ``onward(grid, result, y2)``,
-    the inputs, target and weights that follow from its result.
+def forecast_parts(start, stages):
+    """One forecast as parts for :func:`gradient_in_parts`.  ``start(carry, grid, *data)``
+    gives its input, target and loss weights.  The losses add up to :func:`forecast_loss`."""
+    import jax
+    from legoesm.ml.loss import area_weighted_mse
 
-    In three compiled calls, because the layers of two forecasts do not fit in one
-    GPU (one call asked for 104 GiB): forward; the second forecast's gradient with
-    respect to ``m`` and the first result; and the first forecast's, with that as
-    the cotangent of its result.  The second one's waits in the host's memory, and
-    what ``onward`` computes on the way is computed again for its gradient."""
+    def whole(m, carry, grid, *data):
+        x, y, w = start(carry, grid, *data)
+        result = jax.vmap(lambda v: m(v, grid))(x)
+        return area_weighted_mse(result, y, grid.weights, w), result
+
+    def guess(m, carry, grid, *data):
+        x, y, w = start(carry, grid, *data)
+        change = jax.vmap(lambda v: m.first_guess(v, grid))(x)
+        return (area_weighted_mse(x[..., :m.n_state] + change, y, grid.weights, w),
+                (x, y, w, change))
+
+    def correct(m, carry, grid, *data):
+        x, y, w, change = carry
+        result = jax.vmap(lambda v, c: m(v, grid, first=c))(x, change)
+        return area_weighted_mse(result, y, grid.weights, w), result
+    return [guess, correct] if stages == 2 else [whole]
+
+
+def gradient_in_parts(parts):
+    """``f(m, *data) -> (loss, gradient)`` of ``parts`` that run one after another,
+    each ``(m, carry, *data) -> (loss, carry)`` with the carry of the one before
+    (None for the first); the losses are added.
+
+    Every part is differentiated in a compiled call of its own, with the gradient
+    of what follows as the cotangent of its carry: only its own layers have to fit
+    in the GPU's memory (two forecasts in one call asked for 104 GiB)."""
     import jax
     import jax.numpy as jnp
-    forward = eqx.filter_jit(lambda grid, m, x, y, w: one_step(m, grid, x, y, w))
 
-    @eqx.filter_jit
-    def second(grid, m, result, y2):
-        return eqx.filter_value_and_grad(
-            lambda a: one_step(a[0], grid, *eqx.filter_checkpoint(onward)(grid, a[1], y2))[0]
-        )((m, result))
+    def backward(part):
+        def f(m, carry, seed, *data):
+            def total(a):
+                loss, out = part(*a, *data)
+                pull = [jnp.vdot(o, s) for o, s in zip(jax.tree.leaves(out), jax.tree.leaves(seed),
+                                                       strict=True)] if seed is not None else []
+                return loss + sum(pull), loss
+            (_, loss), (grads, seed) = eqx.filter_value_and_grad(total, has_aux=True)((m, carry))
+            return loss, grads, seed
+        return eqx.filter_jit(f)
+    ahead, back = [eqx.filter_jit(p) for p in parts[:-1]], [backward(p) for p in parts]
+    add = eqx.filter_jit(lambda a, b: jax.tree.map(jnp.add, a, b), donate="all")
 
-    @eqx.filter_jit
-    def first(grid, m, x, y, w, seed):
-        def f(m):
-            loss, result = one_step(m, grid, x, y, w)
-            return loss + jnp.vdot(result, seed)
-        return eqx.filter_grad(f)(m)
-
-    def gradient(m, x, y, w):
-        loss, result = forward(grid, m, x, y[0], w)
-        later, (theirs, seed) = second(grid, m, result, y[1])
-        del result
-        theirs = move(theirs, "pinned_host")
-        ours = first(grid, m, x, y[0], w, seed)
-        return loss + later, jax.tree.map(jnp.add, ours, move(theirs, "device"))
+    def gradient(m, *data):
+        carries = [None]
+        for f in ahead:
+            carries.append(f(m, carries[-1], *data)[1])
+        total, grads, seed = 0.0, None, None
+        for f in reversed(back):
+            loss, more, seed = f(m, carries.pop(), seed, *data)
+            total, grads = total + loss, more if grads is None else add(grads, more)
+        return total, grads
     return gradient
 
 
@@ -474,6 +497,7 @@ class Emulator(eqx.Module):
     With ``steps`` > 1 the forecast is made in as many equal steps: the network is
     applied again to its own result, with the inputs ``later`` recomputed there and
     the constant state channels back at their constant.
+    ``first`` is the :meth:`first_guess`, if it is known already.
     Given ``start``, the input state in physical units, the result is the
     delivered state: ``project`` (:func:`make_projection`) is applied last."""
     net: eqx.Module
@@ -486,10 +510,15 @@ class Emulator(eqx.Module):
     scales: tuple = eqx.field(static=True, default=())    # state mean, state std, std of ``later``
     steps: int = eqx.field(static=True, default=1)
 
-    def __call__(self, x, grid, start=None, guess=False):
+    def first_guess(self, x, grid):
+        """The first network's change of the state."""
+        import jax.numpy as jnp
+        return self.change(self.net(x[..., jnp.asarray(self.keep)], grid), grid)
+
+    def __call__(self, x, grid, start=None, guess=False, first=None):
         import jax.numpy as jnp
         shown = x[..., jnp.asarray(self.keep)]
-        first = change = self.change(self.net(shown, grid), grid)
+        first = change = self.first_guess(x, grid) if first is None else first
         if self.scales:
             mean, std, later_std = (jnp.asarray(a, x.dtype) for a in self.scales)
 
@@ -962,8 +991,15 @@ def main(argv=None):
     if args.second_step:
         mean, std = normalisation(stats)
         normalise = make_normalise(stats, static, n_plev, extra)
-        gradient = two_step_gradient(one_step, lambda grid, result, y2: jax.vmap(
-            lambda a, b: normalise(grid, a * std + mean, b))(result, y2), grid)
+        def onward(result, grid, x, y, w):  # the inputs that follow from the first result
+            return jax.vmap(lambda a, b: normalise(grid, a * std + mean, b))(result, y[1])
+
+        in_parts = gradient_in_parts(
+            [*forecast_parts(lambda _, grid, x, y, w: (x, y[0], w), args.stages),
+             *forecast_parts(onward, args.stages)])
+
+        def gradient(m, x, y, w):
+            return in_parts(m, grid, x, y, w)
     else:                                   # compiled: op by op it holds far more memory
         def gradient(m, x, y, w):
             return eqx.filter_jit(eqx.filter_value_and_grad(trained_loss))(m, grid, x, y, w)
