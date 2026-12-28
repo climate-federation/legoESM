@@ -755,6 +755,9 @@ class CanopyLandParams(NamedTuple):
     # type 0 = bare ground), leaf area, stem area, height of the canopy's top and
     # bottom [m].  Read ONLY by ``MultiLayerLandConfig.canopy_two_stream_albedo``.
     plant_types: jax.Array | None = None
+    # 1 on ice sheets, else 0, built with ``plant_types``.  Read ONLY by
+    # ``MultiLayerLandConfig.albedo_by_band``.
+    ice_sheet: jax.Array | None = None
 
     # ---- Canopy band albedo and leaf emissivity (per-column; optional) ----
     # Snow-free band albedo of the vegetation itself.  When set (with the
