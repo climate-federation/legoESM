@@ -59,6 +59,8 @@ CPU node, double precision, JAX 0.10.0:
 | one call, 3 layers, 2 columns: peak memory | 3.7 GiB | 1.6 GiB |
 | one-step rollout, T10, 3 levels, `ssp_rk3_scan`: compile | 793 s | 107 s |
 | the same rollout: peak memory | 12.0 GiB | 3.0 GiB |
+| the rollout with `ssp_rk3` (default): compile | 829 s (JAX 0.10.2) | 142 s |
+| the same rollout: peak memory | 78.3 GiB (JAX 0.10.2) | 7.4 GiB |
 | one call, 32 layers, 256 columns: run time | 1 | 0.98 |
 
 The run time is the median of 150 alternating pairs (95 % interval 0.974 to 0.996); the old
@@ -68,7 +70,7 @@ code against itself gives 1.006. JAX 0.10.2 with two cores, as in CI: the rollou
 Values are the same bit for bit, and the compiled forward program has the same operations.
 Gradients differ by at most 9e-15 relative. No GPU was measured.
 
-The scanned integrator is now below the aim of 16 GB, so its gradient test and the
+Both integrators are now below the aim of 16 GB. The rollout gradient test and the
 finite-difference test of the radiation gradient run in CI again.
 
 ## Tried and rejected
