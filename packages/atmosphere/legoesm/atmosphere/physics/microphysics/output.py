@@ -366,22 +366,21 @@ def _required_substeps(V_t, dz, dt, cfl_speed, dz_floor=True):
 
 def fading_substep(speeds, per_speed, nstep, n_max, width):
     """RULE 5 form of the whole-number fall sub-step count ``nstep = 1 +
-    floor(max C)``: ``(extra, slow)``, each (ncol, 1).
+    floor(max C)``: ``extra``, (ncol, 1).
 
     ``speeds`` are the fall speeds that set the count (mass, number), each
     (ncol, nlev); ``per_speed`` is the full-step Courant number C per unit
     speed (``dt/dz``); ``nstep`` is the column's clipped count, (ncol, 1).  The
     count jumps where C passes a whole number.  In the last ``width`` below it
     one more sub-step fades in: ``extra`` rises from 0 at ``max C = nstep -
-    width`` to 1 at ``max C = nstep``.  The caller runs its ``nstep`` sub-steps and
-    then one more with ``extra`` times its flux, all at ``slow = nstep/(nstep +
-    extra)`` times the fall speed, so the column falls as far as before; at
+    width`` to 1 at ``max C = nstep``.  The caller cuts the time step into
+    ``nstep + extra`` sub-steps of equal length: ``nstep`` whole ones and then one
+    with ``extra`` times its flux, so the column falls as far as before; at
     ``extra = 1`` that is ``nstep + 1`` equal sub-steps, what the next count
     does.  Every sub-step moves mass in flux form, so the budget closes as
     before, and none has a larger Courant number than the hard one (below 1).
     The extra one is a single pass after the loop for all columns, exact zeros
-    where ``extra`` is 0; a weight inside the loop doubled the run time of the
-    gradient.
+    where ``extra`` is 0.
     Every level and speed has a C2 step e(C) of its own, and they combine as
     ``extra = 1 - prod(1 - e)``, not through the largest C: which one is the
     fastest may change without a kink.
@@ -398,7 +397,7 @@ def fading_substep(speeds, per_speed, nstep, n_max, width):
     if width > 1.0:
         raise ValueError(f"fall sub-step count width must be at most 1, got {width!r}")
     if width == 0.0:
-        return 0.0, 1.0
+        return 0.0
     live = nstep < n_max
     for v in speeds:
         live = live & jnp.all(jnp.isfinite(v), axis=1, keepdims=True)
@@ -407,8 +406,7 @@ def fading_substep(speeds, per_speed, nstep, n_max, width):
         c = jnp.where(live, v, 0.0) * per_speed
         stay = stay * jnp.prod(1.0 - smoothstep_quintic((c - nstep) / width + 1.0),
                                axis=1, keepdims=True)
-    extra = jnp.where(live, 1.0 - stay, 0.0)   # again: no cotangent of such a column returns
-    return extra, jnp.where(live, 1.0 / (1.0 + extra / nstep), 1.0)
+    return jnp.where(live, 1.0 - stay, 0.0)   # again: no cotangent of such a column returns
 
 
 # Compiled once per (shapes, flags): called eagerly, the loop closures below
@@ -446,11 +444,10 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     # and the lane dies at trace time (found by the coupled-voronoi driver
     # test: mixed precision, f32 state under JAX_ENABLE_X64).
     _dtype = q_pos.dtype
-    extra, slow = (jnp.asarray(x, _dtype) for x in fading_substep(
-        (V_t,) if cfl_speed is None else (V_t, cfl_speed), dt / dz_safe, nstep, n_max,
-        count_width))
-    V_t = V_t * slow
-    dt_s = (dt / nstep).astype(_dtype)
+    extra = fading_substep((V_t,) if cfl_speed is None else (V_t, cfl_speed),
+                           dt / dz_safe, nstep, n_max, count_width)
+    n_sub = nstep + extra
+    dt_s = (dt / n_sub).astype(_dtype)
     reserve = ((extra_sink * dt).astype(_dtype)
                if extra_sink is not None else None)
 
@@ -464,8 +461,8 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
         flux_in = jnp.pad(flux[:, :-1], ((0, 0), (1, 0)))
         tend = (flux_in - flux) / (rho * dz_safe)
         q_dum = (q_dum + dt_s * tend).astype(_dtype)
-        return (q_dum, (tend_acc + tend / nstep).astype(_dtype),
-                (sfc_acc + flux[:, -1] / nstep[:, 0]).astype(_dtype))
+        return (q_dum, (tend_acc + tend / n_sub).astype(_dtype),
+                (sfc_acc + flux[:, -1] / n_sub[:, 0]).astype(_dtype))
 
     # Passes past every column's nstep add exact zeros, so stop after the
     # chunk holding max(nstep): bit-identical to running all n_max, and the
