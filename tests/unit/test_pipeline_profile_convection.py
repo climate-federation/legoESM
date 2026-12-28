@@ -727,8 +727,8 @@ def test_pipeline_numbers_match_bridge(scheme, ccn):
 
 # RULE 0 closure of the lat-lon C-grid physics wind lift (#2862): the schemes
 # close their heating against the CELL kinetic energy; the lift is
-# mass-weighted (face column momentum = mean of the cells' column momenta,
-# the polar filter acting on the face momentum) and returns the heating
+# mass-weighted (face column momentum = mean of the cells' column momenta; the
+# polar filter, where it acts, keeps each row's momentum) and returns the heating
 # -(dK_face - dK_cell)/c_pd, so energy closes against the dycore's TRiSK FACE
 # kinetic energy per column.  Before the fix (2-point average, no heating;
 # 16x32 L8, 600 s, filter off): energy -2.6e-4 W/m2 global / 0.56 W/m2 max
@@ -747,6 +747,7 @@ def test_zm_cmt_latlon_face_lift_closes(fp64, polar_filter):
 
     cs = zm_cmt_latlon_lift_case(polar_filter)
     grid, sigma, model = cs.grid, cs.sigma, cs.model
+    nlon = grid.n_lon
     u_f, v_f, p_s, du, dv, heat = cs.u_f, cs.v_f, cs.p_s, cs.du, cs.dv, cs.heat
     assert (model._polar_mask is not None) == polar_filter
     du_f, dv_f, dT_lift = model.lift_wind_increment(
@@ -777,9 +778,20 @@ def test_zm_cmt_latlon_face_lift_closes(fp64, polar_filter):
     dp_v = jnp.concatenate([dp[:1], 0.5 * (dp[:-1] + dp[1:]), dp[-1:]], axis=0)
     # (round-off scale = the largest face column |momentum|, as T1: a face
     # the filter only touches at FFT round-off has no meaningful own scale)
-    for d, m in ((du_f, dp_u), (dv_f, dp_v)):
-        res = float(jnp.max(jnp.abs(jnp.sum(d * m, -1))))
-        assert res < 1e-10 * float(jnp.max(jnp.sum(jnp.abs(d) * m, -1)))
+    # Rows the polar filter acts on: the row is closed at every level, and with
+    # it the sum over its columns.  A velocity increment without the waves the
+    # filter removes cannot close each column over terrain as well.
+    masks = ((None, None) if model._polar_mask is None
+             else (model._polar_mask, model._polar_mask_v))
+    for d, m, mask in ((du_f, dp_u, masks[0]), (dv_f, dp_v, masks[1])):
+        scale = 1e-10 * float(jnp.max(jnp.sum(jnp.abs(d) * m, -1)))
+        column = jnp.sum(d * m, -1)
+        if mask is not None:
+            whole = jnp.all(mask == 1, axis=1)
+            assert bool(jnp.any(whole)) and not bool(jnp.all(whole))
+            assert float(jnp.max(jnp.abs(jnp.sum(column[:, :nlon], 1)))) < nlon * scale
+            column = column[whole]
+        assert float(jnp.max(jnp.abs(column))) < scale
     # the filter changes the lifted increment where it acts (non-vacuous ON)
     if polar_filter:
         raw = model.lift_wind_increment(DT * du, DT * dv, u_f, v_f, p_s)[0]

@@ -173,6 +173,15 @@ def test_other_driver_lanes_refuse(grid, dycore):
         _experiment(grid=grid, dycore=dycore).validate_strict()
 
 
+def test_clubb_may_mix_the_aerosols_of_a_run():
+    """The how-to's settings for a source at the surface pass the driver's checks and
+    reach CLUBB (what the mixing does: test_clubb_hydrometeor_mixing.py)."""
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    cfg = _experiment(turbulence="clubb", clubb_prognostic=True, clubb_hydrometeor_mixing="cam6")
+    cfg.validate_strict()
+    assert turbulence_config_for(cfg).clubb.hydrometeor_mixing == "cam6"
+
+
 @pytest.mark.parametrize("model_type", ["nonhydrostatic", "plane", "mpas_nh", "spectral_pe"])
 def test_other_factory_lanes_refuse(model_type):
     with pytest.raises(ValueError, match="hydrostatic/mpas lanes only"):

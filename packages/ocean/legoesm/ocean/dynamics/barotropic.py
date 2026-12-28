@@ -59,11 +59,11 @@ def fill_land_cells(
     filled = field
     effective_mask = mask
     for _ in range(n_passes):
-        f_pad = pad_field(filled, interp_offsets=grid.halo_interp_offsets)
-        # Binary {0,1} mask must NOT be interpolated — Lagrange
-        # interpolation produces fractional values (0.3-0.7) at face
-        # boundaries, corrupting the neighbor-count logic.
-        m_pad = pad_halo(effective_mask, interp_offsets=None)
+        # Across a seam read the true neighbour cell, for the field as for the
+        # {0,1} mask.  Interpolation along the seam would mix land values into
+        # a wet neighbour and make the neighbour count fractional.
+        f_pad = pad_field(filled)
+        m_pad = pad_halo(effective_mask)
 
         # 4-connected neighbour stencil — slicing patterns drop axes 1, 2
         # and keep any trailing nlev axis implicit.

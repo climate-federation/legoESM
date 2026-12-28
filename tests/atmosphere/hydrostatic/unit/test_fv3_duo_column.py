@@ -391,9 +391,13 @@ def test_refuses_kt1_windows_and_nh(grid, dry):
 
 def test_louis_turbulence_runs_and_moves_both_wind_components(moist):
     from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
     dyn, col, ic = moist
-    fn = make_physics(PhysicsConfig(turbulence=TurbulenceConfig(scheme="louis")),
+    # no convection: the default scheme returns NaN, as documented, where a parcel is
+    # still buoyant at the model top, here 500 hPa (since 356c82bdec)
+    fn = make_physics(PhysicsConfig(turbulence=TurbulenceConfig(scheme="louis"),
+                                    convection=ConvectionConfig(scheme="none")),
                       model_type="mpas", dt=DT)
     st0 = col.from_bundle(ic)
     forcing = {"T_sfc": st0.T.data[:, -1] + 2.0}
@@ -526,13 +530,16 @@ def test_driver_column_lane_is_the_closed_lane_bitwise(tmp_path):
                       do_pert=True)["state"]["pt"])).max() > 0.0
 
 
-@pytest.mark.xfail(strict=True, reason="OPEN FINDING (#2405, measured x64 2026-11-11): with Kessler on, the column and closed lanes end 8.6e-8 (u, v), 1.9e-8 (pt), 2.1e-9 (delp) of peak apart, IDENTICALLY at the default and at the hard limit, so this is lane plumbing, not the smooth saturation switch; the docstring premise that Kessler is exactly zero on these columns no longer holds. Dry mass agrees to 1.6e-13.")
 def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path):
     """Kessler through the MPAS lane's own physics package on the column
     model vs the closed lane's bridge, same IC, same dt: the two runs
     agree to 1e-12 of peak.  On the (unsaturated) DCMIP16 columns
     Kessler's tendency is exactly zero on both lanes (MEASURED
-    2026-09-26), so this is the PLUMBING identity of the moist deck
+    2026-09-26; true again since fe2803391c, 2026-12-21, which lets clear
+    air below saturation condense nothing.  In between it condensed a
+    little, and the lanes ended up to 8.6e-8 of peak apart: OPEN FINDING
+    #2405, not seen here any more), so this is the PLUMBING identity of
+    the moist deck
     (moist dycore arm, three tracers, the physics package called every
     step, no fixer); the physics identity is the M2 rung.  The dry-mass
     drift is the dycore's own on both lanes (the moist arm creates ~7e-7

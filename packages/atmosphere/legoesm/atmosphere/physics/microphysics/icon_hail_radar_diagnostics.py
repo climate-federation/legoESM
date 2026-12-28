@@ -79,8 +79,9 @@ Not as in ICON, outside its range of use: a NaN in a column passes to the maxima
 default widths, through the thresholds (for ICON a NaN is below them); without a level to search, max(``kstart_moist``, 1) >= nlev,
 the echo tops stop with an error (ICON returns the stored values).
 
-Not ported: the EMVORADO arms of ``compute_field_dbz3d_lin``; hailcast (``compute_field_dhail``), whose five diameters are an
-input here; the block and column loops.  ICON leaves the reflectivity above ``kstart_moist`` undefined, here it is 0.
+Not ported: the EMVORADO arms of ``compute_field_dbz3d_lin``; the block and column loops.  The five diameters of hailcast
+(``compute_field_dhail``) are an input here; ``icon_hailcast.py`` computes them.  ICON leaves the reflectivity above
+``kstart_moist`` undefined, here it is 0.
 """
 from __future__ import annotations
 

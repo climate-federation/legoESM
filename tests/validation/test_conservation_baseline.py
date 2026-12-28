@@ -1,7 +1,7 @@
 """Conservation baseline validation.
 
 Runs a short AMIP integration and checks that mass, energy, and
-moisture budgets close properly.  The short run (5 days at C8/L5)
+moisture budgets close properly.  The short run (5 days at 16x32/L10)
 serves as a smoke test; the full 365-day baseline is run via
 scripts/run/run_amip.py --conservation-audit.
 
@@ -29,11 +29,13 @@ class TestConservationBaseline:
 
     @pytest.fixture(scope="class")
     def run_result(self, tmp_path_factory):
-        """Run a 5-day C8/L5 AMIP with fp64 and return (driver, output_dir)."""
+        """Run a 5-day 16x32/L10 AMIP with fp64 and return (driver, output_dir)."""
         out = tmp_path_factory.mktemp("conservation")
         cfg = ExperimentConfig(
-            grid=GridConfig(resolution=8, nlev=5),
-            dycore=DycoreConfig(energy_fixer=False, dt=600.0, fix_mass=True),
+            # Since e137cbf996 the cube has no segment dry-mass fixer; the lat-lon grid has.
+            grid=GridConfig(grid_type="latlon", resolution=16, nlev=10),
+            dycore=DycoreConfig(discretization="latlon_cgrid", energy_fixer=False,
+                                dt=600.0, fix_mass=True),
             output=OutputConfig(diag_days=1, output_dir=str(out)),
             days=5,
             dataset="analytical",

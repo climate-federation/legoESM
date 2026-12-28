@@ -2121,7 +2121,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="clubb_hydrometeor_mixing",
                         help="CLUBBConfig.hydrometeor_mixing: cam6 = CLUBB's "
                              "eddy diffusivity also mixes cloud ice, rain, snow "
-                             "and their numbers (as in CAM6); off = only vapour "
+                             "and their numbers (as in CAM6), and nwfa and nifa of "
+                             "thompson_aerosol; off = only vapour "
                              "and cloud liquid move. Default: the scheme's own "
                              "(off).")
     parser.add_argument("--physics-height-form",
@@ -3388,6 +3389,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "10 ms, 16 -> 24 ms, 96 -> 59 ms, 256 -> 131 ms). "
                              "Required counts: 8 on production sigma-36 at "
                              "112.5 s, 90 on CAM L32 at 600 s.")
+    parser.add_argument("--morrison-sed-cfl-substeps-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_sed_cfl_substeps_width"],
+                        help="RULE 5 width [sub-steps] of the jump of the "
+                             "whole-number fall sub-step counts; 0 = MG2's "
+                             "whole numbers.")
     parser.add_argument("--morrison-sed-cfl-substeps-strict", action="store_true",
                         default=False, dest="morrison_sed_cfl_substeps_strict",
                         help="With --morrison-sed-cfl-substeps: abort the run "
@@ -4372,6 +4379,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_cirrus_rel_width=args.morrison_cirrus_rel_width,
         morrison_sed_cfl_substeps=args.morrison_sed_cfl_substeps,
         morrison_sed_cfl_substeps_max=args.morrison_sed_cfl_substeps_max,
+        morrison_sed_cfl_substeps_width=args.morrison_sed_cfl_substeps_width,
         morrison_sed_cfl_substeps_strict=args.morrison_sed_cfl_substeps_strict,
         morrison_do_graupel=args.morrison_do_graupel,
         morrison_warm_rain_incloud=args.morrison_warm_rain_incloud,

@@ -14503,8 +14503,8 @@ class LatLonCGridOceanModel:
                     _tke_p_sh2 = _tke_p_sh2_result
                 _kprof = compute_vertical_K_profiles(
                     cc_state, _zc, surface_forcing, physics_config,
-                    A_v_background=float(_cfg_b.A_v),
-                    K_v_background=float(_cfg_b.K_v),
+                    A_v_background=_cfg_b.A_v,
+                    K_v_background=_cfg_b.K_v,
                     eos_fn=_vmix_eos_fn,
                     tke_old=tke_old,
                     dt_tke=(tke_rn_dt if (
@@ -14578,8 +14578,8 @@ class LatLonCGridOceanModel:
             else:
                 K_v_cell, A_v_cell = compute_vertical_K_profiles(
                     cc_state, _zc, surface_forcing, physics_config,
-                    A_v_background=float(_cfg_b.A_v),
-                    K_v_background=float(_cfg_b.K_v),
+                    A_v_background=_cfg_b.A_v,
+                    K_v_background=_cfg_b.K_v,
                     eos_fn=_vmix_eos_fn,
                     # ePBL's per-timestep energy budget takes the same step
                     # dt CATKE gets above (dt_mom: leapfrog 2*dt, dt on the

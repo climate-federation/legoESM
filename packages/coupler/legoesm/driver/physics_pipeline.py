@@ -1221,7 +1221,7 @@ class PhysicsPipeline:
                             T_land=None, aerosol_od=None, aerosol_ccn_aod=None,
                             sfc_shflx_override=None, sfc_lhflx_override=None,
                             sfc_taux_override=None, sfc_tauy_override=None,
-                            sfc_evap_override=None,
+                            sfc_evap_override=None, sfc_water_heat_override=None,
                             tke=None, qke=None, gwd_spectrum=None,
                             w_land=None, snow=None, land_ml=None,
                             land_ml_params=None, cloud_fraction=None,
@@ -3073,7 +3073,9 @@ class PhysicsPipeline:
             dN_r_dt=dN_r_dt,
             dN_i_dt=dN_i_dt,
             conv_prog=conv_prog_out,
-            shflx=shflx,
+            # without the water's heat that sfc_shflx_override carries
+            shflx=(shflx if sfc_water_heat_override is None
+                   else shflx - sfc_water_heat_override),
             lhflx=lhflx,
             evap_sfc=evap_sfc,
             # Carry dtype stability: pin each updated carry to its INPUT
@@ -4030,7 +4032,7 @@ class PhysicsPipeline:
                          sfc_emissivity_override=None,
                          sfc_shflx_override=None,
                          sfc_lhflx_override=None,
-                         sfc_evap_override=None,
+                         sfc_evap_override=None, sfc_water_heat_override=None,
                          sfc_taux_override=None, sfc_tauy_override=None,
                          sfc_lw_up=None, sfc_sw_up=None, sfc_sw_down=None,
                          land_frac=None, phis=None,
@@ -4099,7 +4101,7 @@ class PhysicsPipeline:
                  q_i, q_s, q_g, N_c, N_r, N_i,
                  sfc_albedo_override, sfc_T_override, sfc_emissivity_override,
                  sfc_shflx_override, sfc_lhflx_override,
-                 sfc_taux_override, sfc_tauy_override, sfc_evap_override,
+                 sfc_taux_override, sfc_tauy_override, sfc_evap_override, sfc_water_heat_override,
                  sfc_lw_up, sfc_sw_up, sfc_sw_down,
                  land_frac, phis,
                  tke, qke, gwd_spectrum,
@@ -4183,6 +4185,7 @@ class PhysicsPipeline:
                     sfc_shflx_override=sfc_shflx_override,
                     sfc_lhflx_override=sfc_lhflx_override,
                     sfc_evap_override=sfc_evap_override,
+                    sfc_water_heat_override=sfc_water_heat_override,
                     sfc_taux_override=sfc_taux_override,
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
@@ -4259,7 +4262,7 @@ class PhysicsPipeline:
                  q_i, q_s, q_g, N_c, N_r, N_i,
                  sfc_albedo_override, sfc_T_override, sfc_emissivity_override,
                  sfc_shflx_override, sfc_lhflx_override,
-                 sfc_taux_override, sfc_tauy_override, sfc_evap_override,
+                 sfc_taux_override, sfc_tauy_override, sfc_evap_override, sfc_water_heat_override,
                  sfc_lw_up, sfc_sw_up, sfc_sw_down,
                  land_frac, phis,
                  tke, qke, gwd_spectrum,
@@ -4284,6 +4287,7 @@ class PhysicsPipeline:
                     sfc_shflx_override=sfc_shflx_override,
                     sfc_lhflx_override=sfc_lhflx_override,
                     sfc_evap_override=sfc_evap_override,
+                    sfc_water_heat_override=sfc_water_heat_override,
                     sfc_taux_override=sfc_taux_override,
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
@@ -4342,7 +4346,7 @@ class PhysicsPipeline:
                     q_i, q_s, q_g, N_c, N_r, N_i,
                     sfc_albedo_override, sfc_T_override, sfc_emissivity_override,
                     sfc_shflx_override, sfc_lhflx_override,
-                    sfc_taux_override, sfc_tauy_override, sfc_evap_override,
+                    sfc_taux_override, sfc_tauy_override, sfc_evap_override, sfc_water_heat_override,
                     sfc_lw_up, sfc_sw_up, sfc_sw_down,
                     land_frac, phis,
                     tke, qke, gwd_spectrum,
@@ -5378,6 +5382,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
          getattr(config, "morrison_mg2_drop_sed_reset_log_width", None)),
         ("morrison_mg2_slope_floor_rel_width", "mg2_slope_floor_rel_width",
          getattr(config, "morrison_mg2_slope_floor_rel_width", None)),
+        ("morrison_sed_cfl_substeps_width", "sed_cfl_substeps_width",
+         getattr(config, "morrison_sed_cfl_substeps_width", None)),
         ("morrison_qsfm_freeze_ramp_K", "qsfm_freeze_ramp_K",
          getattr(config, "morrison_qsfm_freeze_ramp_K", None)),
         ("morrison_cirrus_T_width_K", "cirrus_T_width_K",
@@ -5932,7 +5938,7 @@ def turbulence_config_for(config):
                 saturation_formula=CAM_SATURATION_CURVES[_sc]))
         # Host-interface choices of prognostic CLUBB (CLUBB_HOST_CHOICES):
         # same threading and refusal.  None => CLUBBConfig's own value.
-        from legoesm.driver.config import CLUBB_HOST_CHOICES
+        from legoesm.driver.config import CLUBB_HOST_CHOICES, CLUBB_LIQUID_CHOICES
         _hc_given = [f for f in CLUBB_HOST_CHOICES
                      if getattr(config, f, None) is not None]
         _hc = {CLUBB_HOST_CHOICES[f][0]: getattr(config, f) for f in _hc_given}
@@ -5945,11 +5951,15 @@ def turbulence_config_for(config):
                 leaf, legal = CLUBB_HOST_CHOICES[f]
                 if _hc[leaf] not in legal:
                     raise ValueError(f"{f} must be one of {legal}; got {_hc[leaf]!r}")
-            if (tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False)
-                    or not getattr(config, "clubb_liquid_partition", False)):
+            if tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False):
                 raise ValueError(
-                    f"{_hc_given} are read only by prognostic CLUBB with the "
-                    f"liquid partition; got turbulence={tc.scheme!r}.")
+                    f"{_hc_given} are read only by prognostic CLUBB; got "
+                    f"turbulence={tc.scheme!r}.")
+            _liquid = [f for f in _hc_given if f in CLUBB_LIQUID_CHOICES]
+            if _liquid and not getattr(config, "clubb_liquid_partition", False):
+                raise ValueError(
+                    f"{_liquid} are read only by prognostic CLUBB with the "
+                    "liquid partition; got clubb_liquid_partition=False.")
             from legoesm.atmosphere.physics.turbulence.integration import (
                 materialize_sub_config,
             )

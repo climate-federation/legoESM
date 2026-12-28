@@ -2521,6 +2521,7 @@ def morrison_microphysics(
             f"linear in it), got {config.sed_cfl_substeps_max!r}")
     _nsub_max = int(config.sed_cfl_substeps_max)
     _nsub = (_nsub_max if config.sed_cfl_substeps else 1)
+    _wsub = config.sed_cfl_substeps_width  # RULE 5, see output.fading_substep
     dN_i_subl = jnp.maximum(-dq_i_dep, 0.0) * _ni_pos / _qi_floor
     if mg2_snow:
         dN_i_subl = jnp.zeros_like(dN_i_subl)    # MG2 sublim_factor = 0 (S10.6 4a)
@@ -2560,6 +2561,7 @@ def morrison_microphysics(
         return_surface_flux=True,
         extra_sink=rain_sed_reserve,
         n_substeps_max=_nsub, cfl_speed=V_n_r, return_substeps=True,
+        count_width=_wsub,
     )
     if not _mg2_ice_sed:
         sed_i, precip_i, _req_i = sedimentation_tendency(
@@ -2567,11 +2569,13 @@ def morrison_microphysics(
             extra_sink=(aggregation + prai + melt_ice
                         + jnp.maximum(-dq_i_dep, 0.0)),
             n_substeps_max=_nsub, cfl_speed=V_n_i, return_substeps=True,
+            count_width=_wsub,
         )
     sed_s, precip_s, _req_s = sedimentation_tendency(
         q_s_sed, rho, V_t_s, dz, dt=dt, return_surface_flux=True,
         extra_sink=snow_sed_reserve,
         n_substeps_max=_nsub, cfl_speed=V_n_s, return_substeps=True,
+        count_width=_wsub,
     )
     # Graupel sedimentation. In-column q_g sinks sharing the step are melting
     # AND sublimation (the negative PRDG branch); both reserve mass so sed +
@@ -2580,6 +2584,7 @@ def morrison_microphysics(
         q_g, rho, V_t_g, dz, dt=dt, return_surface_flux=True,
         extra_sink=melt_graupel + jnp.maximum(-prdg, 0.0),
         n_substeps_max=_nsub, cfl_speed=V_n_g, return_substeps=True,
+        count_width=_wsub,
     )
     # Required (unclipped) count, max over species; the number calls below
     # share each species' count (cfl_speed pairs mass and number speeds).
@@ -2614,7 +2619,7 @@ def morrison_microphysics(
     rho_eff = jnp.maximum(rho, _RHO_FLOOR)
     sed_N_r = rho_eff * sedimentation_tendency(
         jnp.clip(N_r_sed, 0.0) / rho_eff, rho_eff, V_n_r, dz, dt=dt,
-        n_substeps_max=_nsub, cfl_speed=V_t_r)
+        n_substeps_max=_nsub, cfl_speed=V_t_r, count_width=_wsub)
     # Ice-NUMBER sinks sharing this step with number sedimentation — melt,
     # sublimation (both mass-proportional; melt_ice / dq_i_dep are FINAL
     # donor-clamped values here) and the ice->snow autoconversion number
@@ -2630,17 +2635,17 @@ def morrison_microphysics(
         sed_N_i = sedimentation_tendency(
             jnp.clip(N_i, 0.0), rho, V_n_i, dz, dt=dt,
             extra_sink=dN_i_melt + dN_i_subl + dN_i_autoconv + nprai,
-            n_substeps_max=_nsub, cfl_speed=V_t_i)
+            n_substeps_max=_nsub, cfl_speed=V_t_i, count_width=_wsub)
     if snow_double_moment:
         # N_s is per-mass ⇒ same flux form as q (UNS number-weighted speed).
         sed_N_s = sedimentation_tendency(
             jnp.clip(N_s_sed, 0.0), rho, V_n_s, dz, dt=dt,
-            n_substeps_max=_nsub, cfl_speed=V_t_s)
+            n_substeps_max=_nsub, cfl_speed=V_t_s, count_width=_wsub)
     if graupel_double_moment:
         # N_g per-mass ⇒ same flux form as q (UNG number-weighted speed).
         sed_N_g = sedimentation_tendency(
             jnp.clip(N_g, 0.0), rho, V_n_g, dz, dt=dt,
-            n_substeps_max=_nsub, cfl_speed=V_t_g)
+            n_substeps_max=_nsub, cfl_speed=V_t_g, count_width=_wsub)
 
 
     # === LATENT HEATING ===
@@ -2806,6 +2811,7 @@ def morrison_microphysics(
          _req_c) = mg2_cloud_sedimentation(
             q_c + dq_c_dt * dt, _nc_sed_kg, cf_eff, T, rho,
             p_half, dt, _nsub, presence_top=config.mg2_presence_ramp_top,
+            count_width=_wsub,
             # RULE 5: the fall-speed size reset rounded by its width (0 = MG2's
             # hard clip; KNOWN DIFFERENCE in mg2_droplet_fall_coefficients)
             number_cap_log_width=config.mg2_drop_sed_reset_log_width,

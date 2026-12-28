@@ -336,6 +336,7 @@ __param_spec__ = {
             "cirrus_rel_width": "numerics: relative smoothing width of the cirrus nucleation switches (RULE 5), not a closure",
             "hetfrz_T_width_K": "numerics: smoothing width of the CNT freezing temperature switches (RULE 5), not a closure",
             "hetfrz_rel_width": "numerics: relative smoothing width of the CNT freezing switches (RULE 5), not a closure",
+            "sed_cfl_substeps_width": "numerics: smoothing width of the fall sub-step counts (RULE 5), not a closure",
             "nuc_T_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "nuc_rh_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
@@ -1423,6 +1424,13 @@ class MorrisonConfig(NamedTuple):
     # fields so cirrus tuning cannot move the CNT freezing (vote 20 B7).
     hetfrz_T_width_K: float = 0.1
     hetfrz_rel_width: float = 0.01
+    # RULE 5 width [sub-steps] of the jump of the whole-number fall sub-step
+    # counts (rain, snow, graupel, cloud ice, droplets; APPENDED AT THE TUPLE
+    # END, positional ABI): one more sub-step fades in while the column's
+    # largest Courant number is in the last ``width`` below the whole number
+    # where MG2's count jumps.  In [0, 1]; 0 = MG2's whole numbers (KNOWN
+    # DIFFERENCE in output.fading_substep).
+    sed_cfl_substeps_width: float = 0.1
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")

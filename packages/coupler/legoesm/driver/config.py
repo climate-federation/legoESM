@@ -880,6 +880,9 @@ CLUBB_HOST_CHOICES = {
     "clubb_rcm_supersat": ("rcm_supersat", ("off", "cam21")),
     "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
 }
+# Of these, the ones that act on the cloud liquid of the closure and so need
+# clubb_liquid_partition.  The mixing diffuses the host's own tracers.
+CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {"clubb_hydrometeor_mixing"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -1791,11 +1794,6 @@ class ExperimentConfig(NamedTuple):
     # retention curve (Vogel et al. 2001; <= 0, 0 = the classic curve).  Default is
     # the land library's.
     land_soil_vg_air_entry_m: float = -0.02
-    # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
-    # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
-    # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
-    # skin temperature the ground's heat flux then swings a third as much.
-    land_ice_sheet_firn_density_kg_m3: float | None = None
     # Two-leaf canopy (land_surface_scheme="two_leaf"): whether soil-moisture
     # stress also down-regulates the Ball-Berry intercept b0
     # (TwoLeafCanopyConfig.stress_b0). Library default True (both stressed);
@@ -2880,8 +2878,8 @@ class ExperimentConfig(NamedTuple):
     # test.  None = the scheme default (1e-3).  Needs clubb_rcm_supersat="cam21".
     clubb_rcm_supersat_rel_width: float | None = None
     # CLUBBConfig.hydrometeor_mixing: "off" | "cam6" (CLUBB's eddy diffusivity
-    # also mixes cloud ice, rain, snow and their numbers).  None = the scheme
-    # default ("off").  Prognostic CLUBB on the MPAS lane only.
+    # also mixes cloud ice, rain, snow, their numbers, nwfa and nifa).  None = the
+    # scheme default ("off").  Prognostic CLUBB on the MPAS lane only.
     clubb_hydrometeor_mixing: str | None = None
     # CAM6 ridge table (scripts/data/build_cam6_ridges.py) for
     # gravity_wave_drag="cam6_ridge"; required by that scheme, unused otherwise.
@@ -2974,6 +2972,10 @@ class ExperimentConfig(NamedTuple):
     # "calibrated" = the two-leaf canopy's own with its Ball-Berry stomata, "clm5" =
     # CLM5's with its Medlyn stomata at the leaf surface (CanopyConfig.plant_constants).
     land_canopy_plant_constants: str = "calibrated"
+    # MorrisonConfig.sed_cfl_substeps_width: RULE 5 width [sub-steps] of the jump
+    # of the whole-number fall sub-step counts (morrison_sed_cfl_substeps=True); 0 =
+    # MG2's whole numbers.  Range [0, 1], checked in validate_strict.
+    morrison_sed_cfl_substeps_width: float = 0.1
     # Options of microphysics="thompson_aerosol" (WRF mp_physics=28): start
     # profiles, surface sources, the ice-nuclei seeding layer and the choice
     # between the smooth form and WRF's own switches, all of
@@ -2983,6 +2985,11 @@ class ExperimentConfig(NamedTuple):
     # "smooth" (default: water budget closed, differentiable) or "wrf" (bit for
     # bit): microphysics.config.ThompsonConfig.  None = that class's defaults.
     thompson: ThompsonConfig | None = None
+    # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
+    # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
+    # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
+    # skin temperature the ground's heat flux then swings a third as much.
+    land_ice_sheet_firn_density_kg_m3: float | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3147,11 +3154,12 @@ class ExperimentConfig(NamedTuple):
                 errors.append(f"{_f} must be one of {CLUBB_HOST_CHOICES[_f][1]}; "
                               f"got {_v!r}")
             elif (self.turbulence != "clubb" or not self.clubb_prognostic
-                    or not self.clubb_liquid_partition
+                    or (_f in CLUBB_LIQUID_CHOICES and not self.clubb_liquid_partition)
                     or self.turbulence_override is not None):
                 errors.append(
-                    f"{_f} is read only by prognostic CLUBB with the liquid "
-                    f"partition; got turbulence={self.turbulence!r}, "
+                    f"{_f} is read only by prognostic CLUBB"
+                    + (" with the liquid partition" if _f in CLUBB_LIQUID_CHOICES else "")
+                    + f"; got turbulence={self.turbulence!r}, "
                     f"clubb_prognostic={self.clubb_prognostic!r}, "
                     f"clubb_liquid_partition={self.clubb_liquid_partition!r}"
                     + (" and a turbulence_override, which bypasses the "
@@ -6540,6 +6548,9 @@ class ExperimentConfig(NamedTuple):
                                    or self.morrison_specified_nc_droplet_sedimentation is True),
                 "microphysics='morrison' and morrison_prognostic_droplet_number=True "
                 "or morrison_specified_nc_droplet_sedimentation=True"),
+            "morrison_sed_cfl_substeps_width": (
+                lambda: _morr and self.morrison_sed_cfl_substeps is True,
+                "microphysics='morrison' and morrison_sed_cfl_substeps=True"),
             "morrison_qsfm_freeze_ramp_K": (
                 lambda: _morr and self.cloud_cam6_do_subgrid_growth is True,
                 "microphysics='morrison' and cloud_cam6_do_subgrid_growth=True"),
@@ -7348,6 +7359,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps=amip_cfg.morrison_sed_cfl_substeps,
             morrison_sed_cfl_substeps_max=amip_cfg.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=amip_cfg.morrison_sed_cfl_substeps_strict,
+            morrison_sed_cfl_substeps_width=amip_cfg.morrison_sed_cfl_substeps_width,
             morrison_do_graupel=amip_cfg.morrison_do_graupel,
             unfused_radiation=getattr(amip_cfg, 'unfused_radiation', False),
             diurnal_cycle=amip_cfg.diurnal_cycle,
@@ -7618,6 +7630,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps=self.morrison_sed_cfl_substeps,
             morrison_sed_cfl_substeps_max=self.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=self.morrison_sed_cfl_substeps_strict,
+            morrison_sed_cfl_substeps_width=self.morrison_sed_cfl_substeps_width,
             morrison_do_graupel=self.morrison_do_graupel,
             diurnal_cycle=self.diurnal_cycle,
             co2_ppmv=self.co2_ppmv,

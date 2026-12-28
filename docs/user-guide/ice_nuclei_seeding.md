@@ -106,12 +106,12 @@ and 9 instead of 17 g/m² of cloud water.
   default reads the right one, which changes the rain at the ground by up to 10 %
   per 300 s step where rain and graupel meet; `smoothing: wrf`, or the block
   `smoothing: {own_graupel_entry: false}`, keeps WRF's reading.
-- In a run turbulence does not mix `nwfa`, `nifa` or the droplet number with this
-  scheme: only the resolved wind carries them, so a surface source stays in the
-  lowest layer of a calm column. Put the source into the cloud layer. CLUBB could
-  mix the two aerosols (`clubb_hydrometeor_mixing: cam6`), but the driver accepts
-  that option only with `clubb_liquid_partition`, which it refuses for this scheme.
-  WRF mixes them in its MYNN scheme (`bl_mynn_mixaerosols`).
+- For a source at the surface let turbulence mix the aerosols: `turbulence: clubb`,
+  `clubb_prognostic: true` and `clubb_hydrometeor_mixing: cam6`, on MPAS. It then
+  also mixes cloud ice, rain, snow and their numbers. With every other setting only
+  the resolved wind carries `nwfa` and `nifa`, and the source stays in the lowest
+  layers. The droplet number is never mixed by turbulence. WRF mixes the aerosols in
+  its MYNN scheme (`bl_mynn_mixaerosols`).
 - Droplets form with the model's resolved vertical velocity (at least 0.01 m/s),
   so a coarse mesh forms few of them.
 - A restart needs a checkpoint written with this scheme; the numbers come from it.

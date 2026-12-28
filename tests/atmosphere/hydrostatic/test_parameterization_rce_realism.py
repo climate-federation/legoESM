@@ -163,7 +163,8 @@ def test_crm_clear_sky_subsidence_profile_is_area_weighted_and_closed(tmp_path):
 
 def test_campaign_rollout_applies_selected_subsidence_forcing():
     nlev = 8
-    z_m = np.linspace(8000.0, 550.0, nlev)
+    # Since dae5901bd6 every run is scored up to the reference's cold point (12-25 km).
+    z_m = np.linspace(16000.0, 550.0, nlev)
     z_half = np.empty(nlev + 1)
     z_half[0] = z_m[0] + 0.5 * (z_m[0] - z_m[1])
     z_half[1:-1] = 0.5 * (z_m[:-1] + z_m[1:])
