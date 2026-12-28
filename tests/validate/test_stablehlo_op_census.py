@@ -65,7 +65,8 @@ def test_census_counts_a_known_module():
                                  "xla_ffi_python_cpu_callback": 1}
     assert c["ops_by_type"]["complex<f64>"] == 1
     assert c["ops_by_type"]["f32"] == 2 and c["ops_by_type"]["i1"] == 1
-    assert c["dynamic_shape_ops"] == 1
+    assert c["dynamic_shape_ops"] == 2           # the signature and the abs
+    assert c["signature_types"] == ["f32", "f64"]
     assert (c["largest_constant_bytes"], c["largest_constant"]) == (512, "tensor<16x8xf32>")
 
 
@@ -79,14 +80,73 @@ def test_blockers_per_target():
     assert not any("dpotrf" in b for b in metal)                 # routed (Cholesky)
     assert "custom_call @xla_ffi_python_cpu_callback:returns x1" in metal
     assert "custom_call @xla_ffi_python_cpu_callback x1" not in metal    # dropped
-    assert "dynamic shapes (1 ops)" in metal
+    assert "dynamic shapes (2 ops)" in metal
     assert "element type 64-bit integer bitwise (1 ops)" in metal
     assert not any("chlo" in b or "while" in b for b in metal)
     assert not any(b.startswith("f64") for b in m.blockers(c, "metalhlo", allow_demotion=True))
     ane = m.blockers(c, "ane")
-    assert {"op stablehlo.cosine x1", "while x1", "custom_call @lapack_dpotrf_ffi x1",
-            "element type i32 (5 ops)"} <= set(ane)
-    assert m.notes(c, "metalhlo") == ["1 loop(s) not unrollable: whole program on MPSGraph"]
+    assert {"op stablehlo.cosine x1", "op chlo.acos x1", "while x1",
+            "custom_call @lapack_dpotrf_ffi x1", "element type i32 (5 ops)"} <= set(ane)
+    assert not any(b.startswith("op stablehlo.add") for b in ane)   # add runs there
+    assert m.notes(c, "metalhlo") == ["1 loop(s) not unrollable: whole program on MPSGraph",
+                                      "decomposed: chlo.acos"]
+
+
+LOOPS = """module @loops {
+  func.func public @main(%arg0: tensor<4xi1>, %arg1: tensor<4xcomplex<f32>>) -> (tensor<4xcomplex<f32>>) {
+    %c = stablehlo.constant dense<0> : tensor<i32>
+    %c_1 = stablehlo.constant dense<1> : tensor<i32>
+    %f = stablehlo.constant dense<false> : tensor<i1>
+    %0 = stablehlo.reduce(%arg0 init: %f) applies stablehlo.or across dimensions = [0] : (tensor<4xi1>, tensor<i1>) -> tensor<i1>
+    %1 = stablehlo.while(%iterArg = %c) : tensor<i32>
+     cond {
+      %c_2 = stablehlo.constant dense<12> : tensor<i32>
+      %5 = stablehlo.compare  LT, %iterArg, %c_2,  SIGNED : (tensor<i32>, tensor<i32>) -> tensor<i1>
+      stablehlo.return %5 : tensor<i1>
+    } do {
+      %6 = stablehlo.add %iterArg, %c_1 : tensor<i32>
+      stablehlo.return %6 : tensor<i32>
+    }
+    %2 = stablehlo.while(%iterArg = %c_1) : tensor<i32>
+     cond {
+      %c_3 = stablehlo.constant dense<12> : tensor<i32>
+      %7 = stablehlo.compare  LT, %iterArg, %c_3,  SIGNED : (tensor<i32>, tensor<i32>) -> tensor<i1>
+      stablehlo.return %7 : tensor<i1>
+    } do {
+      stablehlo.return %iterArg : tensor<i32>
+    }
+    %3 = "stablehlo.while"(%c) ({
+    ^bb0(%a: tensor<i32>):
+      stablehlo.return %f : tensor<i1>
+    }, {
+    ^bb0(%a: tensor<i32>):
+      stablehlo.return %a : tensor<i32>
+    }) : (tensor<i32>) -> tensor<i32>
+    %4 = "stablehlo.case"(%c) ({
+      stablehlo.return %c : tensor<i32>
+    }) : (tensor<i32>) -> tensor<i32>
+    %8 = "stablehlo.if"(%0) ({
+      stablehlo.return %c : tensor<i32>
+    }, {
+      stablehlo.return %c_1 : tensor<i32>
+    }) : (tensor<i1>) -> tensor<i32>
+    return %arg1 : tensor<4xcomplex<f32>>
+  }
+}
+"""
+
+
+def test_loops_case_if_reducer_and_signature():
+    c = m.census(LOOPS)
+    assert c["loops"] == {"while": 3, "case": 1, "if": 1}
+    # counted: i from constant 0 while i < 12; not: init 1, and the generic form
+    assert (c["while_trip_counts"], c["while_not_counted"]) == ([12], 2)
+    assert c["ops"]["stablehlo.or"] == 1                     # the compact reduce body
+    assert m.notes(c, "metalhlo") == ["2 loop(s) not unrollable: whole program on MPSGraph",
+                                      "unrolls 12 loop trips"]
+    assert "element type complex<f32> (signature ops)" in m.blockers(c, "metalhlo")
+    ane = m.blockers(c, "ane")
+    assert {"op stablehlo.or x1", "while x3", "case x1", "if x1"} <= set(ane)
 
 
 def _lowered(f, *args):

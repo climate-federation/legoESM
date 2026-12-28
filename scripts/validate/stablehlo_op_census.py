@@ -2,22 +2,27 @@
 """Operation census of a model building block lowered to StableHLO, checked
 against what a neural-processor / Apple-GPU StableHLO target can run (#2713).
 
-A block is lowered on the CPU with ``jax.jit(f).lower(*args).as_text()`` (no
-compile, no run).  The census counts operations by kind, the element types the
-operations touch, loops (with the trip count of JAX's counted ``iv < N`` loops),
-dynamic dimensions, custom calls and the largest constant.  Each ``--target`` then lists its blockers; the exit status is 1 when
-any listed target cannot run the block.
+A block is lowered for the CPU (``jax.jit(f).trace(...).lower(...)``, no compile,
+no run).  The census counts operations by kind, the element types they touch
+(and those of function signatures), loops, dynamic dimensions, custom calls and
+the largest constant.  A loop counts as counted when it is JAX's scan /
+fori_loop form, ``i < N`` with ``i`` from the constant 0 and N a constant; N is
+reported as its trip count (step 1, as JAX emits).  Each ``--target`` lists
+its blockers; the exit status is 1 when any listed target cannot run the block.
 
 Targets, read from MetalHLO (github.com/pedronahum/MetalHLO, commit 4461f6a,
 2026-12-23), a StableHLO compiler and PJRT plugin for Apple silicon:
-  metalhlo  its GPU path: the operation kinds of HLOOpKind.swift.  It has no
-            complex element type, and it computes float64 as float32 (Metal has
-            no double), which counts as a blocker unless --allow-demotion.
+  metalhlo  its GPU path: the operation kinds of HLOOpKind.swift, the six LAPACK
+            custom calls it routes and the result-less debug callbacks it drops.
+            No complex element type; float64 is computed as float32 (Metal has
+            no double), a blocker unless --allow-demotion.  CHLO operations are
+            not blockers: VHLO, the format a plugin receives, carries StableHLO
+            only, so they arrive decomposed (listed under notes).
   ane       its Neural Engine (CoreML MIL) path: the 27 operation kinds of
-            MILOpTranslator.isSupported, every value in float16.
-CHLO operations are listed apart: the serialisation a PJRT plugin receives
-decomposes most of them into basic StableHLO.  LAPACK custom calls are CPU
-lowerings; another platform gets JAX's generic lowering where one exists.
+            MILOpTranslator.isSupported (so no boolean and/or, also as a reduce
+            body), every value float16, no loops, no custom calls, no CHLO.
+LAPACK custom calls in a CPU lowering are CPU-specific; another platform gets
+JAX's generic lowering where one exists.
 
 USE  (anything that imports the model runs through SLURM)
   python scripts/validate/stablehlo_op_census.py --block mpas_pe --precision fp64
@@ -36,37 +41,34 @@ _STRUCT = {"func.func", "func.return", "func.call", "stablehlo.return"}
 _BITWISE = {"and", "or", "xor", "not", "popcnt", "count_leading_zeros", "shift_left",
             "shift_right_arithmetic", "shift_right_logical"}
 _METAL = {"stablehlo." + k for k in (
-    "add subtract multiply divide remainder maximum minimum power negate abs "
-    "exponential log sqrt rsqrt sine cosine tanh floor ceil sign not and or xor "
-    "count_leading_zeros tan atan2 logistic is_finite exponential_minus_one "
-    "log_plus_one cbrt round_nearest_afz round_nearest_even popcnt shift_left "
-    "shift_right_arithmetic shift_right_logical complex real imag convert "
-    "bitcast_convert reduce_precision dot dot_general transpose reshape "
-    "broadcast_in_dim dynamic_broadcast_in_dim dynamic_reshape reverse "
-    "convolution reduce all_reduce reduce_window select_and_scatter "
-    "triangular_solve cholesky batch_norm_inference batch_norm_training "
-    "batch_norm_grad fft sort compare select clamp slice dynamic_slice "
-    "dynamic_update_slice pad dynamic_pad gather dynamic_gather scatter "
-    "concatenate rng rng_bit_generator constant while if case iota dynamic_iota "
-    "map uniform_quantize uniform_dequantize tuple get_tuple_element "
-    "optimization_barrier custom_call composite fma top_k").split()}
+    "add subtract multiply divide remainder maximum minimum power negate abs exponential log "
+    "sqrt rsqrt sine cosine tanh floor ceil sign not and or xor count_leading_zeros tan atan2 "
+    "logistic is_finite exponential_minus_one log_plus_one cbrt round_nearest_afz "
+    "round_nearest_even popcnt shift_left shift_right_arithmetic shift_right_logical complex "
+    "real imag convert bitcast_convert reduce_precision dot dot_general transpose reshape "
+    "broadcast_in_dim dynamic_broadcast_in_dim dynamic_reshape reverse convolution reduce "
+    "all_reduce reduce_window select_and_scatter triangular_solve cholesky "
+    "batch_norm_inference batch_norm_training batch_norm_grad fft sort compare select clamp "
+    "slice dynamic_slice dynamic_update_slice pad dynamic_pad gather dynamic_gather scatter "
+    "concatenate rng rng_bit_generator constant while if case iota dynamic_iota map "
+    "uniform_quantize uniform_dequantize tuple get_tuple_element optimization_barrier "
+    "custom_call composite fma").split()}
 _ANE = {"stablehlo." + k for k in (
-    "constant add subtract multiply divide maximum minimum reshape transpose "
-    "broadcast_in_dim dot dot_general convolution negate abs exponential tanh "
-    "logistic reduce concatenate slice compare select power log sqrt "
-    "rsqrt").split()}
-# custom-call targets MetalHLO routes (LAPACK FFI) or drops (debug callbacks)
+    "constant add subtract multiply divide maximum minimum reshape transpose broadcast_in_dim "
+    "dot dot_general convolution negate abs exponential tanh logistic reduce concatenate "
+    "slice compare select power log sqrt rsqrt").split()}
 _METAL_CALLS = re.compile(r"lapack_[sd](potrf|trsm|gesdd|syevd|geqrf|orgqr)_ffi|"
-                          r"fused_\w+|xla_ffi_python_cpu_callback")
-TARGETS = {"metalhlo": dict(ops=_METAL, ok={"f32", "f16", "bf16", "i1", "i8", "i16",
-                                             "i32", "i64", "ui8", "ui16", "ui32", "ui64"},
+                          r"xla_ffi_python_cpu_callback")  # result-less only (see census)
+TARGETS = {"metalhlo": dict(ops=_METAL, ok={"f32", "f16", "bf16", "i1", "i8", "i16", "i32",
+                                             "i64", "ui8", "ui16", "ui32", "ui64"},
                             demote={"f64": "f32"}),
            "ane": dict(ops=_ANE, ok={"f16", "i1"},
                        demote={"f64": "f16", "f32": "f16", "bf16": "f16"})}
 _OP = re.compile(r'^\s*(?:%[^=]*=\s*)?"?((?:stablehlo|chlo|mhlo|func|sdy)\.\w+|call(?= @))')
 _TT = re.compile(r"tensor<((?:[0-9?]+x)*)(complex<f\d+>|[a-z]+\d*[A-Za-z0-9]*)>")
 _INT = re.compile(r"\s*(%[\w#.]+) = stablehlo\.constant dense<(-?\d+)> : tensor<[iu]\d+>")
-_LT = re.compile(r"stablehlo\.compare\s+LT,\s*%[\w#.]+,\s*(%[\w#.]+)")
+_LT = re.compile(r"stablehlo\.compare\s+LT,\s*(%[\w#.]+),\s*(%[\w#.]+)")
+_ITER = re.compile(r"(%[\w#.]+) = (%[\w#.]+)")   # stablehlo.while(%iterArg = %init, ...)
 _BYTES = {"f64": 8, "i64": 8, "ui64": 8, "complex<f64>": 16, "complex<f32>": 8,
           "f32": 4, "i32": 4, "ui32": 4, "f16": 2, "bf16": 2, "i16": 2, "ui16": 2}
 
@@ -75,27 +77,35 @@ def census(text: str) -> dict:
     """Counts from StableHLO text: ops by kind, ops touching each element type,
     loops, dynamic dims, custom-call targets, largest constant."""
     ops, by_type, calls = collections.Counter(), collections.Counter(), collections.Counter()
-    n_dyn, big, bounds, cond, ints = 0, (0, ""), [], None, {}
+    n_dyn, big, bounds, cond, ints, init, sig = 0, (0, ""), [], None, {}, {}, set()
     for line in text.splitlines():
         k = _INT.match(line)
         if k:
             ints[k.group(1)] = int(k.group(2))
-        if cond is not None:  # in a while's cond region: JAX's counted loop is
-            lt = _LT.search(line)            # `iv < N` with N an integer constant
-            cond = lt.group(1) if lt else cond
+        if cond is not None:  # cond region of a pretty-printed while
+            lt = _LT.search(line)
+            if lt and ints.get(init.get(lt.group(1))) == 0 and lt.group(2) in ints:
+                cond = ints[lt.group(2)]
             if re.match(r"\s*\} do \{", line):
-                bounds.append(ints.get(cond) if isinstance(cond, str) else None)
+                if isinstance(cond, int):
+                    bounds.append(cond)
                 cond = None
         m = _OP.match(line)
         if not m:
             continue
         op = "func.call" if m.group(1) == "call" else m.group(1)
         ops[op] += 1
-        if op == "stablehlo.while":
-            cond = 0
+        if op == "stablehlo.while" and "stablehlo.while(" in line:
+            cond, init = "", dict(_ITER.findall(line.split("stablehlo.while(", 1)[1]))
+        types = [(d, t) for d, t in _TT.findall(line) if t != "index"]  # index: layout attrs
+        if op == "func.func":
+            sig.update(t for _, t in types)
+            n_dyn += any("?" in d for d, _ in types)
         if op in _STRUCT:
             continue
-        types = [(d, t) for d, t in _TT.findall(line) if t != "index"]  # index: layout attrs
+        r = re.search(r"\) applies ((?:stablehlo|chlo)\.\w+)", line)  # compact reduce body
+        if r:
+            ops[r.group(1)] += 1
         by_type.update({t for _, t in types})
         if op[10:] in _BITWISE and {"i64", "ui64"} & {t for _, t in types}:
             by_type["64-bit integer bitwise"] += 1
@@ -110,21 +120,23 @@ def census(text: str) -> dict:
             dims, t = types[-1]
             nb = math.prod(int(d) for d in dims.split("x") if d) * _BYTES.get(t, 1)
             big = max(big, (nb, f"tensor<{dims}{t}>"))
-    n = sum(v for k, v in ops.items() if k not in _STRUCT)
-    return dict(n_ops=n, ops=dict(ops.most_common()), ops_by_type=dict(by_type),
-                custom_calls=dict(calls), dynamic_shape_ops=n_dyn,
+    return dict(n_ops=sum(v for k, v in ops.items() if k not in _STRUCT),
+                ops=dict(ops.most_common()), ops_by_type=dict(by_type),
+                signature_types=sorted(sig), custom_calls=dict(calls), dynamic_shape_ops=n_dyn,
                 loops={k: ops.get("stablehlo." + k, 0) for k in ("while", "case", "if")},
-                while_trip_counts=sorted(b for b in bounds if b is not None),
-                while_not_counted=bounds.count(None),
+                while_trip_counts=sorted(bounds),
+                while_not_counted=ops["stablehlo.while"] - len(bounds),
                 largest_constant_bytes=big[0], largest_constant=big[1])
 
 
 def blockers(c: dict, target: str, allow_demotion: bool = False) -> list[str]:
     """What stops ``target`` running a block with census ``c`` (empty = none)."""
     t = TARGETS[target]
-    out = [f"op {k} x{v}" for k, v in c["ops"].items()
-           if k.startswith("stablehlo.") and k not in t["ops"] and k not in _STRUCT]
-    for ty, v in c["ops_by_type"].items():
+    out = [f"op {k} x{v}" for k, v in c["ops"].items() if k not in t["ops"] and k not in _STRUCT
+           and (k.startswith("stablehlo.") or target == "ane" and k.startswith("chlo."))]
+    types = dict(c["ops_by_type"])
+    types.update({k: "signature" for k in c.get("signature_types", ()) if k not in types})
+    for ty, v in types.items():
         if ty in t["ok"]:
             continue
         if ty in t["demote"]:
@@ -143,14 +155,18 @@ def blockers(c: dict, target: str, allow_demotion: bool = False) -> list[str]:
 
 
 def notes(c: dict, target: str) -> list[str]:
-    """Not blockers, costs: MetalHLO unrolls counted loops of at most 1000 trips
-    and sends a program with any other loop whole to Apple's MPSGraph."""
+    """Costs, not blockers.  Through the PJRT plugin MetalHLO unrolls counted loops
+    of at most 1000 trips (PJRTExecutable.swift unrollStaticWhileLoops; its Swift
+    API alone stops at 256) and sends a program with any other loop whole to
+    Apple's MPSGraph."""
     if target != "metalhlo":
         return []
     long = [n for n in c["while_trip_counts"] if n > 1000]
     n = c["while_not_counted"] + len(long)
+    chlo = sorted(k for k in c["ops"] if k.startswith("chlo."))
     return ([f"{n} loop(s) not unrollable: whole program on MPSGraph"] if n else []) + (
-        [f"unrolls {sum(c['while_trip_counts']) - sum(long)} loop trips"] if c["while_trip_counts"] else [])
+        [f"unrolls {sum(c['while_trip_counts']) - sum(long)} loop trips"]
+        if c["while_trip_counts"] else []) + ([f"decomposed: {', '.join(chlo)}"] if chlo else [])
 
 
 # --- building blocks: name -> () -> (f, args), smallest sizes the code takes ---
@@ -180,10 +196,13 @@ def _latlon_sw():
 
 
 def _cube_fv3():
+    import jax.numpy as jnp
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3_DUO_STATE_KEYS, FV3DuoConfig, FV3DuoDynamicsModel)
+    from legoesm.core.precision import get_policy
     from legoesm.grids.factory import create_fv3_duo_grid
-    m = FV3DuoDynamicsModel(create_fv3_duo_grid(12), FV3DuoConfig(km=5, hydrostatic=True))
+    m = FV3DuoDynamicsModel(create_fv3_duo_grid(12), FV3DuoConfig(
+        km=5, hydrostatic=True, storage_dtype=jnp.dtype(get_policy().storage).name))
 
     def f(st):  # the jitted step the public step() wraps (as the phase bench)
         out = m._step_fn(st["state"], st["press"], st["q"], 300.0, st["omga"], st["nh"])
@@ -195,12 +214,12 @@ def _mpas_pe():
     import jax, jax.numpy as jnp
     from legoesm import constants
     from legoesm.core.field import Field
+    from legoesm.core.precision import get_policy
     from legoesm.core.state import MPASHydrostaticState
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig, MPASPrimitiveEquationModel)
-    from legoesm.core.precision import get_policy
     mesh, nl, dt = create_voronoi_mesh(2, lloyd_iterations=3), 8, get_policy().storage
     c, e = ("nCells", "nlev"), ("nEdges", "nlev")
     s0 = MPASHydrostaticState(  # resting isothermal atmosphere plus random winds
@@ -215,12 +234,11 @@ def _mpas_pe():
 
 
 def _spectral_pe():
-    import jax
+    from legoesm.core.precision import get_policy
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPEConfig, SpectralPrimitiveEquationModel, isothermal_rest_state_spectral)
-    from legoesm.core.precision import get_policy
     dt = get_policy().storage
     g = create_gaussian_grid(10, allow_unsupported_backend=True, run_dtype=dt)
     sig = create_sigma_coordinate(8, dtype=dt)
@@ -250,18 +268,6 @@ def _zm():
         pblh=pblh)[0]), (T, q)
 
 
-def _micro(name):
-    import jax.numpy as jnp
-    from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
-    from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
-    from legoesm.atmosphere.physics.microphysics.morrison import morrison_microphysics
-    T, q, pf, ph, rho, dz = _cols()
-    z = jnp.zeros_like(T)
-    h = HydrometeorState(q_c=z + 1e-4, q_r=z, q_i=z, q_s=z, q_g=z, N_c=z + 1e8, N_r=z, N_i=z)
-    fn = morrison_microphysics if name == "morrison" else kessler_microphysics
-    return (lambda T, q, h: fn(T, q, h, pf, ph, rho, dz, 600.0)), (T, q, h)
-
-
 def _clubb():
     import jax.numpy as jnp
     from legoesm import constants
@@ -278,6 +284,18 @@ def _clubb():
         lat=lat)), (T, q, mom)
 
 
+def _micro(name):
+    import jax.numpy as jnp
+    from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
+    from legoesm.atmosphere.physics.microphysics.morrison import morrison_microphysics
+    T, q, pf, ph, rho, dz = _cols()
+    z = jnp.zeros_like(T)
+    h = HydrometeorState(q_c=z + 1e-4, q_r=z, q_i=z, q_s=z, q_g=z, N_c=z + 1e8, N_r=z, N_i=z)
+    fn = morrison_microphysics if name == "morrison" else kessler_microphysics
+    return (lambda T, q, h: fn(T, q, h, pf, ph, rho, dz, 600.0)), (T, q, h)
+
+
 def _ocean():
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
@@ -285,8 +303,8 @@ def _ocean():
     from legoesm.ocean.state import LatLonCGridOceanConfig
     from legoesm.ocean.vertical import create_ocean_z_star
     g, z = create_latlon_grid(n_lat=16, n_lon=32), create_ocean_z_star(5, H_max=4000.0)
-    m = LatLonCGridOceanModel(g, z, LatLonCGridOceanConfig.from_flat(
-        enable_runtime_checks=False, differentiable_barotropic=True))
+    m = LatLonCGridOceanModel(g, z, LatLonCGridOceanConfig.from_flat(  # barotropic loop as a
+        enable_runtime_checks=False, differentiable_barotropic=True))  # scan, so grad lowers
     s0 = rest_state_latlon_cgrid_ocean(g, z, land_lat_threshold=90.0)
     m.prime_step_caches(s0)
     return (lambda s: m._step_impl(s, 1800.0)), (s0,)
@@ -309,13 +327,19 @@ BLOCKS = {"latlon_sw": _latlon_sw, "cube_fv3": _cube_fv3, "mpas_pe": _mpas_pe,
           "spectral_pe": _spectral_pe, "rrtmgp": _rrtmgp, "zm": _zm, "clubb": _clubb,
           "morrison": lambda: _micro("morrison"), "kessler": lambda: _micro("kessler"),
           "ocean": _ocean, "sfno": _sfno}
+_NEEDS_X64 = {"spectral_pe", "sfno"}  # Gaussian grids refuse x64 off, even at float32
 
 
-def lower_block(name: str, precision: str = "fp32", grad: bool = False) -> str:
-    """StableHLO text of block ``name`` (of its gradient when ``grad``)."""
+def lower_block(name: str, precision: str = "fp32", grad: bool = False,
+                x64: bool | None = None) -> str:
+    """StableHLO text of block ``name`` (of its gradient when ``grad``), lowered
+    for the CPU.  x64 is on for fp64 and for the blocks that need it, else off
+    (``x64`` overrides); the caller's x64 flag and precision policy are restored."""
     import jax, jax.numpy as jnp
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-    prev = get_policy()
+    prev, prev_x64 = get_policy(), jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", (precision == "fp64" or name in _NEEDS_X64)
+                      if x64 is None else x64)
     set_policy(PrecisionPolicy.fp64() if precision == "fp64" else PrecisionPolicy.fp32())
     try:
         f, args = BLOCKS[name]()
@@ -324,9 +348,10 @@ def lower_block(name: str, precision: str = "fp32", grad: bool = False) -> str:
             sq = lambda o: sum(jnp.sum(jnp.abs(x) ** 2) for x in jax.tree.leaves(o)  # noqa: E731
                                if jnp.issubdtype(x.dtype, jnp.inexact))
             f = jax.grad(lambda *a: sq(f0(*a)), allow_int=True)
-        return jax.jit(f).lower(*args).as_text()
+        return jax.jit(f).trace(*args).lower(lowering_platforms=("cpu",)).as_text()
     finally:
         set_policy(prev)
+        jax.config.update("jax_enable_x64", prev_x64)
 
 
 def main(argv=None) -> int:
