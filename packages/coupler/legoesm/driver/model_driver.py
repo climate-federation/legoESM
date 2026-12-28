@@ -1978,7 +1978,7 @@ _LAND_WIN_PREFIXES = ("land_win_", "land_held_", "cpl_win_")
 
 # AtmToSurface fields a land call books as an amount over its step (mean rate
 # x DT_LAND); every other field is a state or flag the call reads as is.
-LAND_EXTENSIVE_FORCING = ("sw_down", "lw_down", "precip_total", "precip_snow")
+LAND_EXTENSIVE_FORCING = ("sw_down", "sw_net", "lw_down", "precip_total", "precip_snow")
 LAND_INTENSIVE_FORCING = ("T_lowest", "q_lowest", "u_lowest", "v_lowest",
                           "p_lowest", "p_surface", "rho_lowest", "cos_zenith",
                           "co2_ppmv", "has_radiation", "has_precipitation",
@@ -2521,8 +2521,11 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         snow_scheme=str(config.land_snow_scheme),
         snow_column=cfg.snow_column._replace(
             emissivity_snow=float(config.land_snow_emissivity)))
-    logger.info("  land snowpack: %s (snow emissivity %.3f)",
-                cfg.snow_scheme, cfg.snow_column.emissivity_snow)
+    if config.land_snow_layers == "clm5":
+        from legoesm.land.snow_column import CLM5_LAYERS
+        cfg = cfg._replace(snow_column=cfg.snow_column._replace(**CLM5_LAYERS))
+    logger.info("  land snowpack: %s, layers %s (snow emissivity %.3f)",
+                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.emissivity_snow)
     from legoesm.land.multilayer_land import FINAL_THERMAL_SUBSTEPS
     logger.info("  land soil thermal sub-steps per land step: %d",
                 FINAL_THERMAL_SUBSTEPS if _ft else 1)
