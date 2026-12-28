@@ -6,16 +6,16 @@ side for ALL training places, takes the gradient of the misfit through every hou
 network by one Adam step. Monthly leaf area and biomass, each over its variance, have equal weight.
 Wood takes decades to follow its growth, so not the wood pool but the growth of a year is compared
 with the observed biomass: with the wood that this growth would hold at the model's default lifetime
-of wood, 27 years. (Tropical plots: 23 to 129 years, median 50, for stems alone, Galbraith et al. 2013,
-Plant Ecol. Divers. 6, 139; shorter with branches and coarse roots. Wood takes 39 +- 10 % of net
-production there, Malhi et al. 2011, Phil. Trans. R. Soc. B 366, 3225; by default 41 to 56 % here.)
-Growth has to be right here, because it shares its carbon with leaves and roots; the lifetime is
-refined later (``fit_slow_carbon.py``). The wood pools start at the observed biomass, so that they
-respire what they should. Leaves and fine roots, some 5 to 10 % of the observed biomass, count as wood.
-Each of these series then hands its end state on:
-its next update continues with the following year, so the fit works on states its own parameters
-made, and no separate replay is needed. Gradients do not cross a year boundary. The score is the
-free-running 2001-2023 run (``--evaluate``), never the training misfit.
+of wood, 27 years (tropical plots: median 50 for stems alone, Galbraith et al. 2013, Plant Ecol.
+Divers. 6, 139; shorter with branches and coarse roots). Growth has to be right here, because it
+shares its carbon with leaves and roots; the lifetime is refined later (``fit_slow_carbon.py``). The
+wood pools start at the observed biomass, so that they respire what they should. Leaves and fine
+roots, some 5 to 10 % of the observed biomass, count as wood.
+
+Each series then hands its end state on: its next update continues with the following year, so the
+fit works on states its own parameters made, and no separate replay is needed. Gradients do not
+cross a year boundary. The score is the free-running 2001-2023 run (``--evaluate``), never the
+training misfit.
 
 The batch is this large because the land step costs nearly the same for 4,096 as for 16,384 places
 (0.47 against 0.54 s per model hour with its gradient on an A100, measured 2026-12-25).
