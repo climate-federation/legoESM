@@ -6077,6 +6077,20 @@ def test_land_snow_scheme_and_emissivity_round_trip_and_decks():
         assert cfg.land_snow_scheme == want, deck
 
 
+def test_land_snow_layers_round_trip_and_refusal():
+    """Five equal layers by default, CLM5's with "clm5"; refused with a snowpack without
+    layers and for an unknown name."""
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    build = lambda *flags: build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--use-multilayer-land", *flags]), parser))
+    assert ExperimentConfig().land_snow_layers == build().land_snow_layers == "equal_mass"
+    on = build("--land-snow-scheme", "layered", "--land-snow-layers", "clm5")
+    assert on.land_snow_layers == "clm5" and "land_snow_layers" not in _errors_of(on)
+    assert "land_snow_layers='clm5' requires" in _errors_of(on._replace(land_snow_scheme="bulk"))
+    assert "Unknown land_snow_layers" in _errors_of(on._replace(land_snow_layers="clm4"))
+
+
 @pytest.mark.parametrize("argv, match", [
     (["--land-snow-scheme", "layered"], "use_multilayer_land"),
     (["--use-multilayer-land", "--land-snow-emissivity", "0.9"], "land_snow_emissivity"),

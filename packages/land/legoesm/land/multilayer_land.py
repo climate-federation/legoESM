@@ -2675,11 +2675,14 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
     lw_up = eps * constants.sigma_sb * T_prev ** 4 + (1.0 - eps) * lw_down
     # Snowfall leaves as water at T_freeze.  Its cold content counts as in the step:
     # the layered pack takes snow in at the air temperature, the one-node pack at the
-    # node's (a new pack at the top soil's), the plain bulk pack at T_freeze.
+    # node's (a new pack at the top soil's), the plain bulk pack and the heat-free one
+    # of ice sheets at T_freeze.
     melt = constants.L_f                         # latent-ok: reference energy definition
     if state.snow_T_layers is not None or state.T_snow is not None:
         T_fall = T_air if state.T_snow is None else jnp.where(
             state.snow_depth > 0.0, state.T_snow, state.T_soil[:, 0])
+        if config.thermal.firn_ground is not None:
+            T_fall = jnp.where(config.thermal.firn_ground, constants.T_freeze, T_fall)
         melt = melt + constants.c_pi * jnp.maximum(constants.T_freeze - T_fall, 0.0)
     # W/m2, positive up: what the surface absorbed and what the soil column gets from
     # below, less that melt

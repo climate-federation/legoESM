@@ -220,7 +220,7 @@ from legoesm.land.multilayer_land import (  # noqa: E402
     MultiLayerLandConfig, init_multilayer_land_state,
     step_multilayer_land_with_diagnostics)
 from legoesm.land.soil_grid import make_soil_grid  # noqa: E402
-from legoesm.land.multilayer_land import land_skin_temperature  # noqa: E402
+from legoesm.land.multilayer_land import land_skin_temperature, seed_snow_layers  # noqa: E402
 from legoesm.land.soil_thermal import (  # noqa: E402
     SoilThermalConfig, compute_heat_capacity, snow_skin_cap, solve_snow_node_soil_thermal)
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig  # noqa: E402
@@ -403,10 +403,14 @@ def test_ice_sheet_of_firn_has_no_snow_layer(T_air, sun, sky):
         sw_down=jnp.full(_N, sun), lw_down=jnp.full(_N, sky), cos_zenith=jnp.full(_N, 0.5),
         precip_total=jnp.zeros(_N), precip_snow=jnp.zeros(_N))
     start, end = min(T_air + 10.0, 272.0), {}
-    for name, node, firn in (("off", False, None), ("firn", True, jnp.ones(_N, bool)), ("pack", True, None)):
+    ice = jnp.ones(_N, bool)
+    for name, node, firn, snow in (("off", False, None, "bulk"), ("firn", True, ice, "bulk"),
+                                   ("pack", True, None, "bulk"), ("layers", False, ice, "layered")):
         cfg = _cfg(on=True)
-        cfg = cfg._replace(thermal=cfg.thermal._replace(snow_insulation=node, firn_ground=firn))
+        cfg = cfg._replace(thermal=cfg.thermal._replace(snow_insulation=node, firn_ground=firn), snow_scheme=snow,
+                           snow_column=cfg.snow_column._replace(emissivity_snow=cfg.surface_scheme.epss))
         s = init_multilayer_land_state(_N, cfg, T_init=start)._replace(snow_depth=jnp.full(_N, 5000.0))
+        s = seed_snow_layers(s, cfg) if snow == "layered" else s
         step = jax.jit(lambda s, cfg=cfg: step_multilayer_land_with_diagnostics(
             s, f, cfg, 1.0, dt, lat=jnp.full(_N, 1.1), land_params=lp)[:2])
         for _ in range(16):
@@ -420,6 +424,12 @@ def test_ice_sheet_of_firn_has_no_snow_layer(T_air, sun, sky):
                        albedo=1e-9).items():
         np.testing.assert_allclose(np.asarray(on[k]), np.asarray(off[k]), rtol=0, atol=tol, err_msg=k)
     np.testing.assert_allclose(np.asarray(on["T_snow"]), np.asarray(on["T_soil"][:, 0]), rtol=0, atol=1e-4)
+    # snow layers: the same, but the soil's heat is solved before its water
+    lay = end["layers"][0]._asdict() | end["layers"][1]._asdict()
+    for k, tol in dict(T_soil=0.05, T_sfc=0.05, T_rad=0.05, snow_depth=0.1, surface_mass_flux=1e-7, lw_up=0.2,
+                       lhflx=0.3, shflx=0.3, albedo=1e-6).items():
+        np.testing.assert_allclose(np.asarray(lay[k]), np.asarray(off[k]), rtol=0, atol=tol, err_msg=k)
+    np.testing.assert_array_equal(np.asarray(lay["snow_T_layers"]), constants.T_freeze)
     if sun:
         assert (np.asarray(end["off"][0].snow_depth) < 4999.0).all()          # it does melt
     else:

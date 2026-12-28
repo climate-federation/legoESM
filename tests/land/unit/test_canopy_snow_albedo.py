@@ -693,19 +693,36 @@ def test_masking_uses_clm5_optics_of_the_band():
         np.testing.assert_allclose(got, 0.06 + (ts_(0.74) - ts_(0.06)), rtol=1e-12)
 
 
-def test_switch_with_layered_snow_raises():
-    cfg = MultiLayerLandConfig(snow_albedo_feedback=True,
-                               surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False),
-                               canopy_snow_masking=True, snow_scheme="layered")
-    # A consistent layered state, so the only raise path is the masking refusal
-    # (a bulk state would raise the unrelated missing-snow-layer error).
-    state = init_multilayer_land_state(NCOL, cfg, T_init=265.0)
-    lp = bare_canopy_params(NCOL, canopy_structure=True)
-    with pytest.raises(ValueError,
-                       match="canopy_snow_masking is not supported with snow_scheme='layered'"):
-        step_multilayer_land_with_diagnostics(
-            state, _forcing(), cfg, 1.0, 600.0, lat=jnp.full(NCOL, 1.1),
-            land_params=lp)
+def test_burial_takes_the_depth_of_the_snow_layers():
+    """40 kg/m2 on short grass (CLM5 buries it at 0.2 m): layers at the bulk density bury
+    as the bulk pack does, at 400 kg/m3 (0.1 m) half of the covered grass stays above the
+    snow, and the step exports a darker cell."""
+    from legoesm import constants
+    from legoesm.land.multilayer_land import (
+        _canopy_exposed_vai, _pack_depth, seed_snow_layers)
+    from legoesm.surface_albedo import snow_cover_fraction
+    bulk = MultiLayerLandConfig(snow_albedo_feedback=True, surface_scheme=TwoLeafCanopyConfig(),
+                                canopy_snow_masking=True)
+    cfg = bulk._replace(snow_scheme="layered")
+    lp = bare_canopy_params(NCOL, canopy_structure=True)._replace(
+        LAI=jnp.full(NCOL, 1.5), SAI_dom=jnp.full(NCOL, 0.5), hc=jnp.full(NCOL, 0.5),
+        hbot_dom=jnp.zeros(NCOL), pft_dom=jnp.full(NCOL, 13.0),
+        ALB_VIS=jnp.full(NCOL, 0.06), ALB_NIR=jnp.full(NCOL, 0.12))
+    swe, albedo = jnp.full(NCOL, 40.0), {}
+    state = init_multilayer_land_state(NCOL, cfg, T_init=265.0)._replace(snow_depth=swe)
+    for rho in (constants.rho_snow_land, 400.0):
+        s = seed_snow_layers(state, cfg._replace(snow_column=cfg.snow_column._replace(seed_density=rho)))
+        np.testing.assert_allclose(_pack_depth(s, cfg), 40.0 / rho, rtol=1e-12)
+        got = _canopy_exposed_vai(lp, lp.LAI, swe, cfg, depth=_pack_depth(s, cfg))
+        if rho == 400.0:
+            f = snow_cover_fraction(swe, cfg.land_albedo)
+            np.testing.assert_allclose(got, 2.0 * (1.0 - f + 0.5 * f), rtol=1e-12)
+        else:
+            np.testing.assert_allclose(got, _canopy_exposed_vai(lp, lp.LAI, swe, bulk), rtol=1e-12)
+        albedo[rho] = np.asarray(step_multilayer_land_with_diagnostics(
+            s, _forcing(), cfg, 1.0, 600.0, lat=jnp.full(NCOL, 1.1), land_params=lp)[1].albedo)
+    assert _pack_depth(state, bulk) is None
+    assert (albedo[400.0] < albedo[constants.rho_snow_land] - 0.05).all(), albedo
 
 
 def test_zero_ground_albedo_keeps_gradients_finite():

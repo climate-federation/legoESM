@@ -10,14 +10,20 @@ safety, and JIT + differentiability.
 import jax
 import jax.numpy as jnp
 
+import numpy as np
+import pytest
+
 from legoesm import constants
 from legoesm.land.snow_column import (
+    CLM5_TOP_LAYERS_KG_M2,
     SnowColumnConfig,
     SnowColumnState,
     _enthalpy,
     _remap_equal_mass,
     column_enthalpy,
     initial_snow_state,
+    snow_remap_compact,
+    snow_thermal_props,
     step_snow_column,
     total_water,
 )
@@ -53,6 +59,54 @@ def test_remap_conserves_water_and_enthalpy():
     assert jnp.allclose(m, m[..., :1], rtol=1e-9)   # equal SWE-mass layers
     assert jnp.all((liq2 < 1e-9) | (T2 >= _TF - 1e-6))   # no liquid below freezing
     assert jnp.all((ice2 < 1e-9) | (T2 <= _TF + 1e-6))   # no ice above freezing
+
+
+def test_thin_upper_layers_keep_their_limits_and_conserve():
+    """CLM5-like layers: no upper layer above its limit, a thin pack stays in equal
+    layers, and water, enthalpy and thickness are kept as with equal layers."""
+    top = np.asarray(CLM5_TOP_LAYERS_KG_M2)
+    s = _packed_state(ncol=4)
+    s = s._replace(swe_ice=s.swe_ice * jnp.asarray([[0.0], [0.3], [8.0], [90.0]]),
+                   swe_liq=s.swe_liq * jnp.asarray([[0.0], [0.3], [8.0], [90.0]]))
+    r = SnowColumnState(*_remap_equal_mass(*s, CLM5_TOP_LAYERS_KG_M2))
+    m = np.asarray(r.swe_ice + r.swe_liq)
+    total = np.asarray(total_water(s))
+    np.testing.assert_allclose(m.sum(-1), total, rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(column_enthalpy(r), column_enthalpy(s), rtol=1e-10, atol=1e-9)
+    thick = lambda p: np.asarray(jnp.sum((p.swe_ice + p.swe_liq) / p.density, -1))
+    np.testing.assert_allclose(thick(r), thick(s), rtol=1e-12, atol=1e-15)
+    assert (m[:, :4] <= top * (1 + 1e-12)).all()
+    np.testing.assert_allclose(m[0], 0.0, atol=1e-15)
+    np.testing.assert_allclose(m[1], total[1] / 5, rtol=1e-12)          # 3 kg/m2: all equal
+    np.testing.assert_allclose(m[3, :4], top, rtol=1e-12)               # deep: all at the limit
+    assert m[3, 4] == pytest.approx(total[3] - top.sum())
+    again = _remap_equal_mass(*r, CLM5_TOP_LAYERS_KG_M2)
+    np.testing.assert_allclose(again[0], r.swe_ice, rtol=1e-9, atol=1e-12)
+
+
+def test_thin_upper_layers_have_a_finite_matching_gradient():
+    s = _packed_state(ncol=1)
+    f = lambda x: jnp.sum(jnp.arange(1.0, 6.0) * snow_remap_compact(
+        s._replace(swe_ice=s.swe_ice * x), 1800.0, jnp.asarray([4.0]), CLM5_TOP_LAYERS_KG_M2).T)
+    g, h = float(jax.grad(f)(3.0)), 1e-6
+    assert np.isfinite(g) and g == pytest.approx(float((f(3.0 + h) - f(3.0 - h)) / (2 * h)), rel=1e-5)
+    empty = initial_snow_state((1,), CFG)
+    z = jax.grad(lambda x: jnp.sum(jnp.stack(_remap_equal_mass(
+        *empty._replace(swe_ice=empty.swe_ice + x), CLM5_TOP_LAYERS_KG_M2))))(0.0)
+    assert np.isfinite(float(z))
+
+
+def test_conductivity_choices():
+    """"jordan" is CLM5's law (0.223 W/m/K at 250 kg/m3), "sturm" the default."""
+    from legoesm.land.soil_thermal import snow_thermal_conductivity
+    s = _packed_state()._replace(density=jnp.full((3, 5), 250.0))
+    r_base = lambda c: np.asarray(snow_thermal_props(s, CFG._replace(conductivity=c), 1.0, 0.0)[2])
+    dz = np.asarray((s.swe_ice + s.swe_liq)[:, -1] / 250.0)
+    np.testing.assert_allclose(r_base("jordan"), dz / (2 * float(snow_thermal_conductivity(250.0))), rtol=1e-12)
+    assert float(snow_thermal_conductivity(250.0)) == pytest.approx(0.223, abs=5e-4)
+    assert (r_base("sturm") > 1.2 * r_base("jordan")).all()
+    with pytest.raises(ValueError, match="conductivity"):
+        r_base("jordann")
 
 
 def test_water_mass_conservation_with_drainage():
