@@ -145,8 +145,9 @@ def test_joint_gradient_matches_finite_differences(ocean, days):  # noqa: F811
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("ocean", ["latlon"], indirect=True)
+@pytest.mark.parametrize("ocean", ["latlon", "tripole"], indirect=True)
 def test_4dvar_recovers_state_and_parameter(ocean):  # noqa: F811
+    """On the tripolar grid one trial step of the minimiser blows the model up (K_v far too large, NaN cost)."""
     obs, n_steps = _window(_truth(ocean), 5)
     j = _joint(ocean, "log")
     J_v = jax.jit(jax.value_and_grad(_cost(j, obs, n_steps, build_vspace_cost_fn)))
