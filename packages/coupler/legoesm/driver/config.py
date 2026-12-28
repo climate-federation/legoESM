@@ -24,7 +24,8 @@ from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
                                       NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
-from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    ThompsonAerosolConfig, thompson_smoothing)
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
 from legoesm.land import snow_column as _snow_column
@@ -2974,7 +2975,8 @@ class ExperimentConfig(NamedTuple):
     # CLM5's with its Medlyn stomata at the leaf surface (CanopyConfig.plant_constants).
     land_canopy_plant_constants: str = "calibrated"
     # Options of microphysics="thompson_aerosol" (WRF mp_physics=28): start
-    # profiles, surface sources and the ice-nuclei seeding layer of
+    # profiles, surface sources, the ice-nuclei seeding layer and the choice
+    # between the smooth form and WRF's own switches, all of
     # microphysics.config.ThompsonAerosolConfig.  None = that class's defaults.
     thompson_aerosol: ThompsonAerosolConfig | None = None
 
@@ -7807,6 +7809,8 @@ def scheme_block_from_dict(key: str, block):
     unknown = set(block).difference(cls._fields)
     if unknown:
         raise ValueError(f"unknown {key} option(s): {', '.join(sorted(unknown))}")
+    if isinstance(block.get("smoothing"), dict):      # a block of widths
+        block = {**block, "smoothing": thompson_smoothing(block["smoothing"])}
     return cls(**block)
 
 
@@ -7824,7 +7828,8 @@ def experiment_config_to_dict(config: ExperimentConfig) -> dict:
         if d[key] is None:
             del d[key]
         else:
-            d[key] = d[key]._asdict()
+            d[key] = {k: v._asdict() if hasattr(v, "_asdict") else v
+                      for k, v in d[key]._asdict().items()}
     # ``turbulence_override`` is a RUNTIME-ONLY injection (it may carry a
     # per-column JAX array C_K) — it is NOT persisted: the serialized config is
     # the base config, and the override is re-applied in memory after load (the

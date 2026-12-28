@@ -48,12 +48,16 @@ on (``mp_physics=28``, no black carbon), selected by the config's type
   two pressures, so the column receives ``rate * (p_bottom - p_top) / g``
   [1/(m^2 s)].  Both are per kg of moist air, the tracers' own unit.
 
-KNOWN DIFFERENCE (``nwfa_surface_source=None``): WRF computes its nwfa
-emission once, from the start state's layer heights; here every step uses the
-present ones, so a restart needs no extra field.  The emission follows the
-relative change of the lowest layer's thickness, that is of its temperature.
+KNOWN DIFFERENCES of the aerosol-aware scheme.  Its default is the smooth form
+(``ThompsonAerosolConfig.smoothing``); ``smoothing="wrf"`` is WRF bit for bit,
+and the gap is recorded per column with :mod:`.thompson_wrf_smooth`.  With
+``nwfa_surface_source=None`` WRF computes its nwfa emission once, from the start
+state's layer heights; here every step uses the present ones, so a restart needs
+no extra field: the emission follows the relative change of the lowest layer's
+thickness, that is of its temperature.
 
-The scheme keeps WRF's hard switches (user-approved exception, 2026-11-03).
+Without aerosols the scheme keeps WRF's hard switches (user-approved exception,
+2026-11-03).
 One departure from WRF, on by default (user 2026-11-09): cloud water settling
 out of the lowest level is surface rain (``ThompsonConfig.
 cloud_sedimentation_to_precip``); WRF removes it and books it nowhere, 2.86x
@@ -70,6 +74,7 @@ from legoesm.atmosphere.physics.microphysics.config import (
     SED_CFL_SUBSTEPS_MAX_LIMIT,
     ThompsonAerosolConfig,
     ThompsonConfig,
+    thompson_smoothing,
     validate_thompson_aerosol_config,
 )
 from legoesm.atmosphere.physics.microphysics.output import (
@@ -142,17 +147,18 @@ def _wrf_profiles(dzb, z_sfc):
     return wrf_aerosol_profiles(z_sfc[:, None] + jnp.cumsum(dzb, axis=-1) - dzb)
 
 
-def initial_aerosol_numbers(T, q_v, p_full, p_half, z_sfc,
+def initial_aerosol_numbers(T, q_v, q_c, p_full, p_half, z_sfc,
                             config: ThompsonAerosolConfig = ThompsonAerosolConfig()):
     """``{"nwfa", "nifa"}`` [1/kg moist air] of WRF's default profiles times the
-    config's scales, for ``(ncol, nlev)`` top-down columns without condensate.
+    config's scales, for ``(ncol, nlev)`` top-down columns whose only condensate
+    is cloud water.
 
     ``z_sfc``: surface height above sea level [m], ``(ncol,)``."""
     validate_thompson_aerosol_config(config)
     out_dtype = T.dtype
-    T, q_v, p_full, p_half, z_sfc = (
-        jnp.asarray(x, jnp.float64) for x in (T, q_v, p_full, p_half, z_sfc))
-    dry = 1.0 - q_v
+    T, q_v, q_c, p_full, p_half, z_sfc = (
+        jnp.asarray(x, jnp.float64) for x in (T, q_v, q_c, p_full, p_half, z_sfc))
+    dry = 1.0 - q_v - q_c
     rho_p = thompson_air_density(_flip(T), _flip(p_full), _flip(q_v / dry))
     nwfa, nifa, _ = _wrf_profiles(_port_layer_thickness(rho_p, p_half, dry), z_sfc)
     return {"nwfa": (config.nwfa_init_scale * _flip(nwfa) * dry).astype(out_dtype),
@@ -196,7 +202,8 @@ def _aerosol_inputs(h, config, dzb, dry, rho_n, z_sfc):
         nwfa2d = config.nwfa_surface_source / dry_sfc
     return dict(nc=_flip(h.N_c) / rho_n, nwfa=_flip(h.nwfa / dry), nifa=_flip(h.nifa / dry),
                 nwfa2d=nwfa2d, nifa2d=config.nifa_surface_source / dry_sfc,
-                aer_init_opt=int(config.aer_init_opt))
+                aer_init_opt=int(config.aer_init_opt),
+                smoothing=thompson_smoothing(config.smoothing))
 
 
 def nifa_layer_tendency(config: ThompsonAerosolConfig, p_half):

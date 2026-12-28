@@ -29,6 +29,11 @@ import numbers
 from typing import NamedTuple
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics.thompson_wrf_smooth import (
+    THOMPSON_HARD,
+    ThompsonSmoothing,
+    validate_thompson_smoothing,
+)
 from legoesm.core.conservation import CONDENSATE_TRACERS, CONDENSATE_SLOTS
 from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
 from legoesm.atmosphere.physics.microphysics._icon_2mom import Icon2momConfig
@@ -1486,6 +1491,27 @@ class ThompsonAerosolConfig(NamedTuple):
     nifa_layer_source: float = 0.0
     nifa_layer_p_top_pa: float = 0.0
     nifa_layer_p_bottom_pa: float = 0.0
+    # Static.  "smooth" (default): differentiable look-ups and thresholds
+    # (thompson_wrf_smooth.py, with the measured gap to WRF); "wrf": WRF's own,
+    # bit for bit; or a ThompsonSmoothing with other widths.
+    smoothing: str | ThompsonSmoothing = "smooth"
+
+
+def thompson_smoothing(choice) -> ThompsonSmoothing:
+    """``ThompsonAerosolConfig.smoothing`` as the kernel's widths.  A deck may
+    give a block of ThompsonSmoothing's fields; anything else raises."""
+    if isinstance(choice, dict):
+        unknown = set(choice).difference(ThompsonSmoothing._fields)
+        if unknown:
+            raise ValueError(f"unknown thompson_aerosol.smoothing option(s): {', '.join(sorted(unknown))}")
+        choice = ThompsonSmoothing(**choice)
+    elif isinstance(choice, str):
+        choice = {"smooth": ThompsonSmoothing(), "wrf": THOMPSON_HARD}.get(choice, choice)
+    if not isinstance(choice, ThompsonSmoothing):
+        raise ValueError("thompson_aerosol.smoothing must be 'smooth', 'wrf' or a "
+                         f"ThompsonSmoothing, got {choice!r}")
+    validate_thompson_smoothing(choice)
+    return choice
 
 
 def validate_thompson_aerosol_config(config: ThompsonAerosolConfig) -> None:
@@ -1493,6 +1519,7 @@ def validate_thompson_aerosol_config(config: ThompsonAerosolConfig) -> None:
     def number(x):
         return isinstance(x, numbers.Real) and not isinstance(x, bool)
 
+    thompson_smoothing(config.smoothing)
     if config.aer_init_opt not in (0, 1, 2) or isinstance(config.aer_init_opt, bool):
         raise ValueError(f"thompson_aerosol.aer_init_opt must be 0, 1 or 2, got {config.aer_init_opt!r}")
     if not isinstance(config.cloud_sedimentation_to_precip, bool):

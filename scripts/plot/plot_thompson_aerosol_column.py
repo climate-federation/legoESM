@@ -6,12 +6,14 @@ SYNTHETIC column, not an observed case: a liquid cloud between 820 and 900 hPa
 at -18 to -23 C that a slow ascent keeps condensing.  The curves differ only in
 the ice-friendly aerosol number (``nifa_init_scale`` times WRF's default
 profile), plus one run with the default aerosols and a seeding layer in the
-cloud.  Plots liquid and ice water path against time.
+cloud.  Plots liquid and ice water path against time, thick for the model's
+smooth default and thin for WRF's own switches (``smoothing="wrf"``).
 
 WRF's ice nucleation reads at least 0.5 dust particles per cm^3 (DeMott et al.
 2010 as coded there), about the default profile aloft: fewer change nothing.
 
-Usage (SLURM batch): plot_thompson_aerosol_column.py --out FIGURE.png [--hours 6]
+Usage (SLURM batch):
+    plot_thompson_aerosol_column.py --out FIGURE.png [--hours 6] [--seeding 5000]
 """
 
 from __future__ import annotations
@@ -86,6 +88,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True)
     ap.add_argument("--hours", type=float, default=6.0)
+    ap.add_argument("--seeding", type=float, default=SEEDING["nifa_layer_source"],
+                    help="ice nuclei released in the cloud layer [1/(kg s)]")
     args = ap.parse_args(argv)
     import matplotlib
     matplotlib.use("Agg")
@@ -93,26 +97,30 @@ def main(argv=None):
 
     nsteps = round(args.hours * 3600.0 / DT)
     hours = np.arange(1, nsteps + 1) * DT / 3600.0
-    rate = SEEDING["nifa_layer_source"]
+    rate = args.seeding
     total = rate * (CLOUD_BASE - CLOUD_TOP) / constants.g * 3600.0
     # Okabe-Ito
     curves = [(f"{s:g} x WRF default nifa", ThompsonAerosolConfig(nifa_init_scale=s), c, "-")
               for s, c in ((1.0, "#56B4E9"), (10.0, "#0072B2"), (100.0, "#D55E00"))]
     curves.append((f"1 x default + seeding {rate:g} /(kg s) in cloud ({total:.1e} /m$^2$ per hour)",
-                   ThompsonAerosolConfig(**SEEDING), "#E69F00", "--"))
+                   ThompsonAerosolConfig(**{**SEEDING, "nifa_layer_source": rate}), "#E69F00", "--"))
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), sharex=True)
     for label, config, colour, style in curves:
-        paths, final = run(supercooled_column(config), nsteps)
-        for ax, name in zip(axes, ("liquid", "ice")):
-            ax.plot(hours, np.asarray(paths[name]) * 1e3, style, color=colour, label=label)
-        print(f"{label}: liquid {float(paths['liquid'][-1]) * 1e3:.2f} g/m2, "
-              f"ice {float(paths['ice'][-1]) * 1e3:.2f} g/m2 after {hours[-1]:g} h")
+        for form, width in (("smooth", 2.2), ("wrf", 0.8)):
+            paths, _ = run(supercooled_column(config._replace(smoothing=form)), nsteps)
+            for ax, name in zip(axes, ("liquid", "ice")):
+                ax.plot(hours, np.asarray(paths[name]) * 1e3, style, color=colour, lw=width,
+                        label=label if form == "smooth" else None)
+            print(f"{label}, {form}: " + "; ".join(
+                f"{name} " + " ".join(f"{float(x) * 1e3:.1f}" for x in paths[name][59::60])
+                for name in paths) + " g/m2 at the end of each hour")
     for ax, name in zip(axes, ("Liquid", "Ice")):
         ax.set(xlabel="time [h]", ylabel=f"{name} water path [g m$^{{-2}}$]", ylim=(0, None))
         ax.grid(alpha=0.3)
     fig.legend(*axes[0].get_legend_handles_labels(), fontsize=8, ncol=4, loc="lower center")
-    fig.suptitle("Aerosol-aware Thompson (WRF mp_physics=28), single column, synthetic "
-                 f"supercooled cloud, {NLEV} levels, dt = {DT:g} s")
+    fig.suptitle("Aerosol-aware Thompson (WRF mp_physics=28), single column, synthetic supercooled "
+                 f"cloud, {NLEV} levels, dt = {DT:g} s\nthick: smooth form (default), thin: WRF's own switches",
+                 fontsize=11)
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     fig.savefig(args.out, dpi=150)
 

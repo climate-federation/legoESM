@@ -3140,14 +3140,15 @@ class ModelDriver:
         from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
         from legoesm.atmosphere.physics.microphysics.thompson import (
             initial_aerosol_numbers, initial_droplet_number, require_aerosols)
-        T, p_s, q_v = self.state.T.data, self.state.p_s.data, self.tracers["q_v"]
+        T, p_s = self.state.T.data, self.state.p_s.data
+        q_v, q_c = self.tracers["q_v"], self.tracers["q_c"]
         p_full = self.sigma.pressure_at_full(p_s)
         numbers = initial_aerosol_numbers(
-            T, q_v, p_full, self.sigma.pressure_at_half(p_s), self.state.phis.data / constants.g,
+            T, q_v, q_c, p_full, self.sigma.pressure_at_half(p_s), self.state.phis.data / constants.g,
             self.config.thompson_aerosol or ThompsonAerosolConfig())
         require_aerosols(numbers["nwfa"])
         numbers["N_c"] = initial_droplet_number(
-            self.tracers["q_c"], numbers["nwfa"], compute_rho(T, p_full, q_v)).astype(T.dtype)
+            q_c, numbers["nwfa"], compute_rho(T, p_full, q_v)).astype(T.dtype)
         self.tracers.update(numbers)
         self.state = self.state._replace(tracers={
             **self.state.tracers,

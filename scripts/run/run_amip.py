@@ -2362,7 +2362,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Options of --microphysics thompson_aerosol as a JSON object, or a nested "
                              "block in --config: aer_init_opt, nwfa_init_scale, nifa_init_scale, "
                              "nwfa_surface_source, nifa_surface_source, nifa_layer_source [1/(kg s)] between "
-                             "nifa_layer_p_top_pa and nifa_layer_p_bottom_pa [Pa] (ThompsonAerosolConfig)")
+                             "nifa_layer_p_top_pa and nifa_layer_p_bottom_pa [Pa], smoothing (smooth, wrf or "
+                             "a block of widths) (ThompsonAerosolConfig)")
     parser.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
                         help="Warm-rain implementation for --microphysics kessler")
     parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),

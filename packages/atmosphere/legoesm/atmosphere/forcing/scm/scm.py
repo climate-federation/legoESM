@@ -296,7 +296,7 @@ def _start_aerosol_numbers(state, sigma_coord, config, profiles):
         state.T, state.tracers["q_v"], state.tracers["q_c"]))
     p_full = sigma_coord.pressure_at_full(p_s)
     start = initial_aerosol_numbers(
-        T, q_v, p_full, sigma_coord.pressure_at_half(p_s),
+        T, q_v, q_c, p_full, sigma_coord.pressure_at_half(p_s),
         state.phis.data.reshape(1) / constants.g, config)
     unknown = set(profiles).difference({*start, "N_c"})
     if unknown:

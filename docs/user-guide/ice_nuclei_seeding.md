@@ -30,11 +30,12 @@ gives `rate * dp / g` with that layer's `dp`.
 
 | option | default | meaning |
 |---|---|---|
-| `nwfa_init_scale`, `nifa_init_scale` | 1 | start value, times WRF's default profile |
+| `nwfa_init_scale`, `nifa_init_scale` | 1 | start value, times WRF's default profile; `nwfa_init_scale` also scales WRF's emission |
 | `nwfa_surface_source` [1/(kg s)] | WRF's emission | source in the lowest layer |
 | `nifa_surface_source` [1/(kg s)] | 0 | source in the lowest layer |
 | `nifa_layer_source` [1/(kg s)] | 0 | source between the two pressures |
 | `aer_init_opt` | 0 | WRF's switch: 0 or 1 bound the aerosols on both sides, 2 only keeps them positive |
+| `smoothing` | `smooth` | `smooth`: differentiable; `wrf`: WRF's own switches, bit for bit; or a block with widths of `ThompsonSmoothing` |
 
 `SingleColumnModel.create(..., number_profiles={"nifa": ..., "nwfa": ..., "N_c": ...})`
 starts from your own profiles [1/kg]. WRF's monthly aerosol climatology
@@ -59,6 +60,16 @@ def liquid_water_path(rate):
 jax.grad(liquid_water_path)(5000.0)    # kg/m2 per 1/(kg s)
 ```
 
+## Smooth form and WRF's own
+
+WRF reads its tables with whole-number indices and starts ice nucleation at
+thresholds, so its derivatives with respect to the aerosols are zero almost
+everywhere. The default interpolates the tables and turns the thresholds into
+narrow smooth steps. `smoothing: wrf` returns the compiled WRF scheme to
+round-off, but use it for comparison only: its gradients miss the jumps. The
+difference of the two forms is stored for every test column in
+`tests/atmosphere/microphysics/oracle_fixtures/thompson_wrf_aerosol_smooth_gaps.json`.
+
 ## What to know
 
 - WRF's ice nucleation counts at least 0.5 dust particles per cm³. In cleaner
@@ -67,11 +78,15 @@ jax.grad(liquid_water_path)(5000.0)    # kg/m2 per 1/(kg s)
 - Warmer than -20 °C dust acts only through the tables for the freezing of
   drops, so the original scheme responds weakly to seeding there.
 - With `aer_init_opt` 0 or 1 the scheme keeps `nifa` ≥ 5e3 and `nwfa` ≥ 1.11e7
-  per kg, as WRF does: where clouds remove more, it creates particles. In the
+  per kg of dry air, as WRF does: where clouds remove more, it creates particles. In the
   test columns one 300 s step adds up to 8.9 % (`nwfa`, a warm rain shower) and
   2.1 % (`nifa`, cirrus) of a column's number; with `aer_init_opt: 2` at most 3e-6.
 - Droplets form with the model's resolved vertical velocity (at least 0.01 m/s),
   so a coarse mesh forms few of them.
 - A restart needs a checkpoint written with this scheme.
-- Not included: black carbon, the hail variant (`mp_physics=38`), and the effect
-  of `nwfa` and `nifa` on radiation.
+- Radiation (`rrtmgp`) reads the droplet and crystal numbers, so seeding also
+  changes the particle sizes it sees. The sizes follow the size distributions of
+  the Morrison scheme, not WRF's own radii for this scheme. Snow and graupel are
+  invisible to it: ice that grows into snow leaves the radiation.
+- Not included: black carbon, the hail variant (`mp_physics=38`), and scattering
+  or absorption of light by the aerosols themselves.

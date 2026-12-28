@@ -6,7 +6,8 @@ the Fortran in test_thompson_wrf_aerosol_oracle.py; these tests pin what the
 model adds: selection and refusals, unit conversion (on the same Fortran
 columns), sources, number and water budgets, start values, transport and
 restart on MPAS, and the response of a supercooled cloud to nifa with its
-gradient.
+gradient.  Comparisons with the Fortran select ``smoothing="wrf"``; everything
+else runs the smooth default (its own tests: test_thompson_wrf_smooth.py).
 """
 
 from __future__ import annotations
@@ -38,8 +39,15 @@ from legoesm.atmosphere.physics.microphysics.integration import (
     require_thompson_tracers,
 )
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
-from legoesm.atmosphere.physics.microphysics.thompson_wrf import thompson_air_density
+from legoesm.atmosphere.physics.microphysics.thompson_wrf import (
+    thompson_air_density,
+    thompson_wrf_step,
+)
 from legoesm.atmosphere.physics.microphysics.thompson_wrf_aerosol import wrf_aerosol_profiles
+from legoesm.atmosphere.physics.microphysics.thompson_wrf_smooth import (
+    THOMPSON_HARD,
+    ThompsonSmoothing,
+)
 from legoesm.core.conservation import is_borrow_eligible_tracer
 from legoesm.core.param_overrides import apply_param_overrides
 from legoesm.core.tracers import (
@@ -100,10 +108,24 @@ def test_dispatch_registry_and_units():
     ({"nifa_layer_source": 5.0, "nifa_layer_p_top_pa": 9e4, "nifa_layer_p_bottom_pa": 8e4},
      "nifa_layer_p_top_pa"),
     ({"cloud_sedimentation_to_precip": 1}, "cloud_sedimentation_to_precip"),
+    ({"smoothing": "hard"}, "smoothing must be 'smooth', 'wrf'"),
+    ({"smoothing": 0.0}, "smoothing must be 'smooth', 'wrf'"),
+    ({"smoothing": {"temperature_width": 1.0}}, "temperature_width"),
+    ({"smoothing": ThompsonSmoothing(temperature_width_K=-1.0)}, "temperature_width_K"),
 ])
 def test_unusable_settings_raise(bad, match):
     with pytest.raises(ValueError, match=match):
         validate_thompson_aerosol_config(ThompsonAerosolConfig(**bad))
+
+
+@pytest.mark.parametrize("choice, want", [
+    ({}, ThompsonSmoothing()),
+    ({"smoothing": "wrf"}, THOMPSON_HARD),
+    ({"smoothing": ThompsonSmoothing(number_rel_width=0.2)}, ThompsonSmoothing(number_rel_width=0.2)),
+])
+def test_smoothing_choice_reaches_the_kernel(monkeypatch, choice, want):
+    """The default is the smooth form; WRF's own switches are asked for."""
+    assert _run(monkeypatch, ThompsonAerosolConfig(**choice))[0]["smoothing"] == want
 
 
 def _experiment(**kw):
@@ -126,6 +148,12 @@ def test_experiment_block_round_trips_and_refuses():
     stored = json.loads(json.dumps(experiment_config_to_dict(cfg)))
     assert experiment_config_from_dict(stored).thompson_aerosol == block
     assert "thompson_aerosol" not in experiment_config_to_dict(_experiment())
+    # a block of widths, as a deck gives it, comes back as the same widths
+    stored["thompson_aerosol"]["smoothing"] = {"temperature_width_K": 2.0}
+    wide = experiment_config_from_dict(stored)
+    assert wide.thompson_aerosol.smoothing == ThompsonSmoothing(temperature_width_K=2.0)
+    again = json.loads(json.dumps(experiment_config_to_dict(wide)))
+    assert experiment_config_from_dict(again) == wide
     stored["thompson_aerosol"]["nifa_layer_rate"] = 1.0
     with pytest.raises(ValueError, match="nifa_layer_rate"):
         experiment_config_from_dict(stored)
@@ -242,9 +270,10 @@ def test_default_emission_is_wrfs(monkeypatch):
 
 
 def test_start_values_follow_wrfs_profile():
-    T, q, _, p, ph, *_, z_sfc = _columns()
-    start = TA.initial_aerosol_numbers(T, q, p, ph, z_sfc, ThompsonAerosolConfig(nifa_init_scale=10.0))
-    dry = 1.0 - q
+    T, q, h, p, ph, *_, z_sfc = _columns()
+    start = TA.initial_aerosol_numbers(
+        T, q, h.q_c, p, ph, z_sfc, ThompsonAerosolConfig(nifa_init_scale=10.0))
+    dry = 1.0 - q - h.q_c
     rho = thompson_air_density(T[:, ::-1], p[:, ::-1], (q / dry)[:, ::-1])
     dz = ((ph[:, 1:] - ph[:, :-1]) * dry)[:, ::-1] / (constants.g * rho)
     nwfa, nifa, _ = wrf_aerosol_profiles(z_sfc[:, None] + jnp.cumsum(dz, axis=1) - dz)
@@ -301,6 +330,10 @@ def test_traced_source_strength_reaches_the_tendency():
 # the columns of the compiled WRF scheme, through the adapter
 # ---------------------------------------------------------------------------
 
+#: (fixture set, smoothing): the budgets of both forms on the Fortran's columns.
+CASES = [("dt300", "wrf"), ("guess", "wrf"), ("dt300", "smooth"), ("guess", "smooth")]
+
+
 def _fortran(tag):
     """``(inputs, outputs, dt, aer_init_opt)`` of one fixture set."""
     f = np.load(_AEROSOL_FIX)
@@ -312,11 +345,23 @@ def _fortran(tag):
     return a, ref, float(f[f"{tag}_dt"]), int(f[f"{tag}_aer_init_opt"])
 
 
+def _reference(tag, form):
+    """:func:`_fortran`, with the kernel's own outputs for the smooth form."""
+    a, ref, dt, opt = _fortran(tag)
+    if form == "smooth":
+        numbers = {k: a[k] for k in ("nc", "nwfa", "nifa", "nwfa2d", "nifa2d")}
+        o = thompson_wrf_step(
+            *(a[k] for k in _FIN), dt, **numbers, aer_init_opt=opt, cloud_sed_to_rain=False,
+            n_sed_max=ThompsonAerosolConfig().sed_substeps_max)
+        ref = {k: getattr(o, k) for k in ref}
+    return a, ref, dt, opt
+
+
 def _wet(a):
     return 1.0 + sum(a[k] for k in ("qv", "qc", "qi", "qr", "qs", "qg"))
 
 
-def _adapt(a, dt, opt, to_rain=False):
+def _adapt(a, dt, opt, form="wrf", to_rain=False):
     """The adapter on the fixture's columns: ``(output, host inputs)``;
     ``to_rain=False`` is WRF, which books settling cloud water nowhere."""
     T, qv, hyd, p, ph, w = _host(a)
@@ -324,7 +369,7 @@ def _adapt(a, dt, opt, to_rain=False):
     wet, rho = _wet(a), thompson_air_density(a["T"], a["p"], a["qv"])
     hyd = hyd._replace(N_c=fl(a["nc"] * rho), nwfa=fl(a["nwfa"] / wet), nifa=fl(a["nifa"] / wet))
     config = ThompsonAerosolConfig(
-        aer_init_opt=opt, cloud_sedimentation_to_precip=to_rain,
+        aer_init_opt=opt, cloud_sedimentation_to_precip=to_rain, smoothing=form,
         nwfa_surface_source=a["nwfa2d"] / wet[:, 0], nifa_surface_source=a["nifa2d"] / wet[:, 0])
     out = TA.thompson_microphysics(T, qv, hyd, p, ph, fl(rho * wet), None, dt, config, w=w,
                                    z_sfc=jnp.zeros(T.shape[0]))
@@ -351,9 +396,11 @@ def test_adapter_returns_the_fortrans_columns(tag):
         "pptrain", "pptsnow", "pptgraul", "pptice"))) <= _TOL
 
 
-#: Largest share of a column's number that WRF's bounds add in one step.
-_BOUNDS_GAIN = {("dt300", "nwfa"): 0.089, ("dt300", "nifa"): 0.022,
-                ("guess", "nwfa"): 3e-6, ("guess", "nifa"): 3e-6}
+#: Largest share of a column's number that the bounds add in one step.
+_BOUNDS_GAIN = {("dt300", "wrf", "nwfa"): 0.089, ("dt300", "wrf", "nifa"): 0.022,
+                ("guess", "wrf", "nwfa"): 3e-6, ("guess", "wrf", "nifa"): 3e-6,
+                ("dt300", "smooth", "nwfa"): 0.0, ("dt300", "smooth", "nifa"): 0.0,
+                ("guess", "smooth", "nwfa"): 0.0, ("guess", "smooth", "nifa"): 0.0}
 
 
 def _dry_mass(a):
@@ -361,13 +408,13 @@ def _dry_mass(a):
     return np.asarray(thompson_air_density(a["T"], a["p"], a["qv"]) * a["dz"])
 
 
-@pytest.mark.parametrize("tag", ["dt300", "guess"])
-def test_column_number_budget(tag):
+@pytest.mark.parametrize("tag, form", CASES)
+def test_column_number_budget(tag, form):
     """Column number change = surface source + the scheme's own tendency
-    (activation, nucleation, scavenging, release by evaporation) + what WRF's
+    (activation, nucleation, scavenging, release by evaporation) + what the
     bounds on nwfa and nifa add or remove, to round-off."""
-    a, ref, dt, opt = _fortran(tag)
-    out, (_, _, h, ph) = _adapt(a, dt, opt)
+    a, ref, dt, opt = _reference(tag, form)
+    out, (_, _, h, ph) = _adapt(a, dt, opt, form)
     mass = _dry_mass(a)
     for name in ("nwfa", "nifa"):
         start = np.asarray(a[name])
@@ -382,19 +429,19 @@ def test_column_number_budget(tag):
         assert np.max(np.abs(np.sum(process * mass, axis=1)) / number) > 1e-3
         moved = np.abs(bounds) > 1e-9 * np.max(start)
         gain = np.sum(np.where(moved, bounds, 0.0) * mass, axis=1) / number
-        print(tag, name, "cells moved by the bounds:", int(np.sum(moved)), "column gain up to",
+        print(tag, form, name, "cells moved by the bounds:", int(np.sum(moved)), "column gain up to",
               gain.max(), "loss up to", gain.min())
         # not a closed budget, as in WRF: the sizes the how-to quotes (the loss is
         # the upper bound, in the two columns that start above it)
-        assert 0.0 < gain.max() <= _BOUNDS_GAIN[tag, name]
+        assert 0.0 < gain.max() <= _BOUNDS_GAIN[tag, form, name]
 
 
-@pytest.mark.parametrize("tag", ["dt300", "guess"])
-def test_numbers_change_hands_without_loss(tag):
+@pytest.mark.parametrize("tag, form", CASES)
+def test_numbers_change_hands_without_loss(tag, form):
     """What droplets, rain and crystals gain in the host's column is what the
     scheme gave them, on the same layer mass as the aerosols."""
-    a, ref, dt, opt = _fortran(tag)
-    out, (_, _, h, ph) = _adapt(a, dt, opt)
+    a, ref, dt, opt = _reference(tag, form)
+    out, (_, _, h, ph) = _adapt(a, dt, opt, form)
     mass = _dry_mass(a)
     rho = np.asarray(thompson_air_density(a["T"], a["p"], a["qv"]) * _wet(a))[:, ::-1]
     for name, rate in (("nc", out.dN_c_dt / rho), ("nr", out.dN_r_dt / rho), ("ni", out.dN_i_dt)):
@@ -403,19 +450,19 @@ def test_numbers_change_hands_without_loss(tag):
         np.testing.assert_allclose(dt * _column_sum(rate, ph) / scale, given / scale, rtol=0, atol=1e-10)
 
 
-@pytest.mark.parametrize("tag", ["dt300", "guess"])
-def test_water_error_is_the_fortrans_own(tag):
-    """The adapter adds no water error to WRF's own on any column; that one is
-    round-off in the Arctic clouds.  Booking the settling cloud water as rain
-    closes the fog column, where WRF loses it."""
-    a, ref, dt, opt = _fortran(tag)
+@pytest.mark.parametrize("tag, form", CASES)
+def test_water_error_is_the_schemes_own(tag, form):
+    """The adapter adds no water error to the scheme's own on any column; that
+    one is round-off in the Arctic clouds.  Booking the settling cloud water as
+    rain closes the fog column, where WRF loses it."""
+    a, ref, dt, opt = _reference(tag, form)
     names = [str(n) for n in np.load(_AEROSOL_FIX)[f"{tag}_names"]]
     sp = ("qv", "qc", "qi", "qr", "qs", "qg")
     wrf = np.sum(np.asarray(sum(ref[k] - a[k] for k in sp)) * _dry_mass(a), axis=1) + np.asarray(
         sum(ref[k] for k in ("pptrain", "pptsnow", "pptgraul", "pptice")))
 
     def error(to_rain):
-        out, (_, qv, h, ph) = _adapt(a, dt, opt, to_rain)
+        out, (_, qv, h, ph) = _adapt(a, dt, opt, form, to_rain)
         rates = (out.dq_v_dt, out.dq_c_dt, out.dq_r_dt, out.dq_i_dt, out.dq_s_dt, out.dq_g_dt)
         return (dt * (_column_sum(sum(rates), ph) + np.asarray(out.precipitation)),
                 _column_sum(qv + sum(getattr(h, k) for k in SPECIES), ph))
@@ -426,7 +473,7 @@ def test_water_error_is_the_fortrans_own(tag):
     fog = names.index("fog")
     assert len(arctic) >= 5 and np.max(np.abs(left[arctic])) < 1e-6      # [kg/m2] of 1.5 to 4
     booked = error(True)[0]
-    print(tag, "fog", left[fog], booked[fog], "largest", names[int(np.argmax(np.abs(left)))],
+    print(tag, form, "fog", left[fog], booked[fog], "largest", names[int(np.argmax(np.abs(left)))],
           left[np.argmax(np.abs(left))])
     assert left[fog] < -5e-4 and abs(booked[fog]) < 1e-6
 
@@ -519,8 +566,9 @@ def test_mpas_lane_starts_transports_and_restarts(tmp_path):
     assert tuple(state.tracers) == moisture_registry_for(SCHEME).names
     p_s = state.p_s.data
     start = TA.initial_aerosol_numbers(
-        state.T.data, state.tracers["q_v"].data, driver.sigma.pressure_at_full(p_s),
-        driver.sigma.pressure_at_half(p_s), state.phis.data / constants.g)
+        state.T.data, state.tracers["q_v"].data, state.tracers["q_c"].data,
+        driver.sigma.pressure_at_full(p_s), driver.sigma.pressure_at_half(p_s),
+        state.phis.data / constants.g)
     for name in ("nwfa", "nifa"):
         assert state.tracers[name].units == "1/kg"
         np.testing.assert_array_equal(state.tracers[name].data, start[name])
