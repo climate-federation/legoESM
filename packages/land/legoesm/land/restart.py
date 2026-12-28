@@ -527,7 +527,7 @@ def load_land_restart(
     return state, meta
 
 
-def merge_land_restart_into_template(loaded, template):
+def merge_land_restart_into_template(loaded, template, config=None):
     """Return ``template`` with its prognostic fields replaced by ``loaded``'s.
 
     A restart round-trips the core prognostic fields (``_MULTILAYER_FIELDS`` +
@@ -544,6 +544,9 @@ def merge_land_restart_into_template(loaded, template):
     template carry it (same feature enabled on both ends); a v1 restart (no
     reservoirs) or a bands-off template falls back to the template's value, so
     no mass is invented and pytree structure is preserved.
+
+    With the run's ``config`` a restart without snow layers starts a layered pack from
+    its snow water; the template's layers belong to the template's snow.
 
     Mirrors the land-ml CHECKPOINT restore in ``model_driver`` (``template.
     _replace(**fields)``), with a shape check per field so a resolution /
@@ -597,6 +600,10 @@ def merge_land_restart_into_template(loaded, template):
         # snow, user decision 2026-10-03), never the template's cold-start value.
         from legoesm.land.multilayer_land import init_snow_temperature
         merged = init_snow_temperature(merged)
+    if (config is not None and config.snow_scheme == "layered"
+            and getattr(loaded, "snow_T_layers", None) is None):
+        from legoesm.land.multilayer_land import seed_snow_layers
+        merged = seed_snow_layers(merged, config)
     return merged
 
 # --- soil-hydraulics stamp ------------------------------------------------

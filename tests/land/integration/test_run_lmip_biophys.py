@@ -659,6 +659,35 @@ def test_carbon_only_failure_is_taped_as_reverted_carbon(tmp_path, monkeypatch):
     assert np.all(flat("NBP")[:, land][:, held] == 0.0)
 
 
+def test_layered_snow_takes_over_the_snow_of_a_file_without_layers(tmp_path):
+    """50 mm of snow on ground at 250 K, from a run with one store of snow: five layers as in CLM5 hold it, and next
+    to nothing is lost in four hours."""
+    import jax.numpy as jnp
+    from legoesm.land.restart import (
+        HYDRAULICS_SOURCE_SURFDATA_COSBY, load_land_restart, save_land_restart, soil_hydraulics_stamp)
+    from legoesm.land.state import MultiLayerLandState
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    soil, one = jnp.ones((32, 8)), jnp.ones(32)
+    seed = MultiLayerLandState(
+        T_soil=250.0 * soil, psi_soil=-1.0 * soil, theta_soil=0.3 * soil, runoff_surface=0.0 * one,
+        runoff_subsurface=0.0 * one, snow_depth=50.0 * one, snow_age=0.0 * one)
+    save_land_restart(tmp_path / "seed.npz", seed, land_mode="multilayer", t_end_s=0.0, n_steps_completed=0,
+                      soil_hydraulics=soil_hydraulics_stamp("clapp_hornberger", HYDRAULICS_SOURCE_SURFDATA_COSBY, str(sd)))
+    cfg = _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.snow_scheme=layered",
+        "physics.enable_freeze_thaw=true"])
+    assert _run_config(mod, cfg, tmp_path / "out", restart_from=str(tmp_path / "seed.npz")) == 0
+    end, meta = load_land_restart(next((tmp_path / "out").glob("restart_*.npz")), expected_land_mode="multilayer",
+                                  expected_ncol=32, expected_n_layers=None)
+    layers = np.asarray(end.snow_ice_layers + end.snow_liq_layers)
+    assert layers.shape == (32, 5) and meta["metadata"]["snow_scheme"] == "layered"
+    np.testing.assert_allclose(layers.sum(axis=1), np.asarray(end.snow_depth), rtol=1e-12)
+    frozen = np.asarray(end.T_soil)[:, 0] < 273.0
+    assert frozen.any() and np.asarray(end.snow_depth)[frozen].min() > 45.0
+    assert np.ptp(layers[frozen], axis=1).min() > 1.0       # thin layers on top, not five equal ones
+
+
 def _carbon_run(tmp_path, name, co2_ppm, vars_):
     import yaml
     from legoesm.land.lmip_config import validate_config
@@ -1046,10 +1075,11 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
     assert "year 1905: missing" in capsys.readouterr().err
 
 
-def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
+@pytest.mark.parametrize("snow", ["single", "layered"])
+def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, snow):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
     year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
-    forest cleared at New Year)."""
+    forest cleared at New Year, layers of snow)."""
     import json
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
@@ -1061,6 +1091,7 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
             "physics.compact_batch_size=8", "physics.compact_initial_passes=2", "land_use_change.scheme=clearing",
+            f"physics.snow_scheme={snow}",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
             "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
@@ -1074,6 +1105,7 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
     assert (date(np.load(first)), date(second), date(whole)) == (1903 * 365, 1903 * 365 + 1, 1903 * 365 + 1)
     fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
     assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol", "product_C_decade"} <= set(fields)
+    assert ({"snow_ice_layers", "snow_T_layers"} <= set(fields)) == (snow == "layered")
     assert (int(np.load(first)["cover_year"]), int(second["cover_year"]), int(whole["cover_year"])) == (1902, 1903, 1903) and whole["product_C_decade"].min() > 0
     assert not np.array_equal(whole["T_soil"], np.load(first)["T_soil"])
     for k in fields:
