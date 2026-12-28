@@ -90,7 +90,12 @@ def sigma():
     return create_sigma_coordinate(NLEV)
 
 
-@pytest.fixture(params=["ssp_rk3", "ssp_rk54_scan"])
+#: Every damping of the core, each with the heat it returns.
+DAMPED = dict(nu_del2=1e5, nu_del4=1e16, nu_div4=1e16, K_h=1e5,
+              K_h_pressure_surfaces=True, nu_del4_ps=1e15)
+
+
+@pytest.fixture(params=["ssp_rk3", "ssp_rk54_scan", "damped"])
 def config(request):
     """MPAS PE config, parametrized over the integrators that ship under MPI.
 
@@ -103,6 +108,8 @@ def config(request):
     mpi4jax 0.9.x; the ``_xfail_mpi_stack`` guard above only fires on a
     genuinely-incompatible CROSS pairing, not on this shipped production path.)
     """
+    if request.param == "damped":
+        return MPASPrimitiveEquationConfig(fix_mass=True, time_integrator="ssp_rk3", **DAMPED)
     return MPASPrimitiveEquationConfig(
         nu_del4=0.0,
         nu_del4_ps=0.0,

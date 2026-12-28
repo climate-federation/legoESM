@@ -7,7 +7,10 @@ import pytest
 from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm import compressible_euler_mpas as ce
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import mpas_pe_tendencies
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+    MPASPrimitiveEquationConfig,
+    mpas_damping_with_heat,
+)
 from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
 from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
 from legoesm.grids.vertical import make_cam6_l32_levels
@@ -53,6 +56,20 @@ def hydrostatic():
 def test_hydrostatic_damping_keeps_energy(hydrostatic, damping):
     # the unreturned losses were 0.02 to 2 W/m^2 (wind), 1e-4 to 1e-2 (heat, p_s)
     assert abs(hydrostatic(**damping) - hydrostatic()) < 1e-7
+
+
+@pytest.mark.parametrize("mesh_dtype", ["float32", "float64"])
+def test_heat_of_a_float32_wind(mesh_dtype):
+    """A float32 wind on either mesh: the same heat to float32 round-off."""
+    mesh = create_voronoi_mesh(3)
+    config = MPASPrimitiveEquationConfig(nu_del2=1e5)
+    u = jax.random.normal(jax.random.PRNGKey(0), (mesh.nEdges, 3), jnp.float64)
+    want = mpas_damping_with_heat(u, mesh, config)[1]
+    mesh = jax.tree.map(lambda x: x.astype(mesh_dtype) if hasattr(x, "dtype")
+                        and jnp.issubdtype(x.dtype, jnp.floating) else x, mesh)
+    got = mpas_damping_with_heat(u.astype(jnp.float32), mesh, config)[1]
+    assert got.dtype == mesh_dtype
+    assert float(jnp.max(jnp.abs(got - want))) < 1e-5 * float(jnp.max(jnp.abs(want)))
 
 
 def test_nonhydrostatic_damping_keeps_energy():

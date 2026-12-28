@@ -226,9 +226,12 @@ def test_pressure_scale_fixer_off_budgets(form):
         else:
             assert float(work) == float(air) == float(water) == 0.0
         rows.append(dict(scale=scale, air_kg_m2_s=float(air),
+                         gross_air_kg_m2_s=float(gross_air),
                          dry_air_kg_m2_s=float(air - water), water_kg_m2_s=float(water),
                          energy_W_m2=float(work), euler_water_30s_kg_m2=float(euler[30.0]),
                          euler_water_15s_kg_m2=float(euler[15.0])))
+    np.testing.assert_allclose(rows[1]["gross_air_kg_m2_s"],
+                               0.5 * rows[2]["gross_air_kg_m2_s"], rtol=1e-12)
     np.testing.assert_allclose(rows[1]["energy_W_m2"], 0.5 * rows[2]["energy_W_m2"],
                                rtol=1e-12, atol=1e-12)
     if form == "as83":

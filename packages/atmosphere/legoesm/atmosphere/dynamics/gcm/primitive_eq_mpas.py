@@ -721,7 +721,9 @@ def mpas_damping_with_heat(u_3d, mesh, config, scales=None):
     du = mpas_momentum_dissipation(still, u_3d, mesh, config, scales)
     if du is still:
         return None, None
-    return du, -jax.jvp(lambda u: kinetic_energy_cell_3d(u, mesh), (u_3d,), (du,))[1]
+    # a float64 mesh promotes the tendency of a float32 wind
+    return du, -jax.jvp(lambda u: kinetic_energy_cell_3d(u, mesh),
+                        (u_3d.astype(du.dtype),), (du,))[1]
 
 
 def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
@@ -1430,6 +1432,10 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             getattr(sigma_coord, "n_levels", 0),
             where="MPASPrimitiveEquationModel")
         self.config = config or MPASPrimitiveEquationConfig()
+        if self.config.vertical_form == "legacy" and not self.config.energy_fixer:
+            warnings.warn("MPAS vertical_form='legacy' loses energy: its pressure work does "
+                          "not balance and its damping returns no heat; it is kept for "
+                          "comparison, the default 'as83' conserves", stacklevel=2)
         if self.config.sponge_del2_base > 0 and not self.config.energy_fixer:
             raise ValueError("sponge_del2_base > 0 requires energy_fixer=True "
                              "to return damping energy as heat")
