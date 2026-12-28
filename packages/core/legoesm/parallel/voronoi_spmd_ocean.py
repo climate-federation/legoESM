@@ -31,12 +31,16 @@ step:
    global reduction and ``psum`` over the ``"device"`` axis as the reducer,
 3. returns the owned rows.
 
+``halo_transport="ragged"`` (opt-in, or ``LEGOESM_MPAS_RAGGED_HALO=1``) moves the
+same cell and edge rows in one ``ragged_all_to_all`` per entity class instead of
+the coloured rounds; the vertex lane keeps its rounds.
+
 Reductions inside the step (barotropic PCG dots, eta-floor redistribution,
 conservation fixer) route through the ``"spmd"`` halo backend armed on the
 device mesh (:func:`legoesm.parallel.reductions.spmd_reduce_axis`).
 
 Refusals (loud, at build time — never a silent serial fallback): a mesh not
-prepared for ``n_devices``; ``use_baroclinic_rho_ref`` (a device-local
+prepared for ``n_devices``; a ragged request on a backend without the operation; ``use_baroclinic_rho_ref`` (a device-local
 horizontal mean); ``runoff_depth_spread_map`` (a per-cell static the model
 bakes in at construction).  ``normalize_freshwater`` IS supported: its eta and
 virtual-salt means take the owned-masked psum through the refresh context.
@@ -108,10 +112,7 @@ class MPASOceanSPMDLayout(NamedTuple):
     mesh_statics: dict      # Python ints/floats re-applied to the local mesh in-body
     halo_depth: int = DEFAULT_HALO_DEPTH   # cell rings every refresh fills
     complete_cell_rings: int = 0  # voronoi_partition.complete_cell_rings
-    halo_transport: str = "ppermute"  # resolved transport: "ppermute" | "ragged"
-    halo_transport_requested: str = ""  # raw LEGOESM_MPAS_RAGGED_HALO or explicit arg
-    has_cell_halo: bool = True
-    has_edge_halo: bool = True
+    halo_transport: str = "ppermute"  # cell/edge exchange: "ppermute" | "ragged"
 
     @property
     def cell_sharding(self) -> NamedSharding:
@@ -194,44 +195,38 @@ def _build_vertex_ppermute_schedule(partitions, n_dev, vertex_owner, max_lv):
     return perms_out, args_out
 
 
-def _resolve_ocean_halo_transport(
-    n_dev: int,
-    mesh_devices,
-    halo_transport: str | None = None,
-) -> tuple[str, str]:
-    """Resolve the cell/edge halo transport for the ocean SPMD lane.
+#: Platforms whose XLA backend cannot compile ``ragged-all-to-all`` (jaxlib
+#: 0.10.0: "not supported by XLA:CPU ThunkEmitter").
+RAGGED_HALO_UNSUPPORTED = frozenset({"cpu"})
 
-    Returns ``(resolved, requested)`` where ``resolved`` is ``"ppermute"`` or
-    ``"ragged"``.  When ``halo_transport`` is ``None``, reads
-    ``LEGOESM_MPAS_RAGGED_HALO`` via :func:`resolve_ragged_halo` (note:
-    ``"auto"`` currently reuses the atmosphere's ``<= 32`` device ceiling
-    until ocean GPU A/B receipts set an ocean-specific cutoff; unset/``"0"``
-    keeps ``"ppermute"`` as the default) and gates on
-    CUDA/GPU devices (XLA:CPU has no ``ragged-all-to-all`` thunk, so an env
-    request on CPU resolves to ``"ppermute"`` with a warning rather than
-    crashing).  Passing ``halo_transport="ragged"`` explicitly bypasses the
-    platform gate so CPU CI can ``.lower()`` and inspect StableHLO / Shardy.
+
+def _resolve_ocean_halo_transport(halo_transport: str | None, n_dev: int,
+                                  devices) -> str:
+    """Cell/edge halo transport of the layout: ``"ppermute"`` (coloured rounds,
+    the default) or ``"ragged"`` (one ``ragged_all_to_all`` per entity class).
+
+    ``None`` reads ``LEGOESM_MPAS_RAGGED_HALO``: ``"1"`` asks for ragged,
+    unset / ``"0"`` keeps ppermute, ``"auto"`` takes ragged up to the
+    atmosphere lane's device ceiling where the backend has the operation.
+    A direct request (``"1"`` or the argument) on a backend without it raises.
     """
-    if halo_transport is not None:
-        if halo_transport not in ("ppermute", "ragged"):
-            raise ValueError(
-                f"halo_transport={halo_transport!r}: must be 'ppermute' or 'ragged'")
-        return halo_transport, halo_transport
-
-    env_val = os.environ.get("LEGOESM_MPAS_RAGGED_HALO", "")
-    want_ragged = resolve_ragged_halo(env_val, n_dev)
-    if not want_ragged:
-        return "ppermute", env_val
-
-    platforms = {str(getattr(d, "platform", "")).lower() for d in np.asarray(mesh_devices).flat}
-    if not platforms.issubset({"gpu", "cuda", "rocm"}):
-        logger.warning(
-            "LEGOESM_MPAS_RAGGED_HALO=%r requested ragged halo on non-GPU "
-            "platform(s) %s; falling back to 'ppermute' (XLA:CPU has no "
-            "ragged-all-to-all execution thunk).",
-            env_val, sorted(platforms))
-        return "ppermute", env_val
-    return "ragged", env_val
+    env = os.environ.get("LEGOESM_MPAS_RAGGED_HALO", "")
+    auto = halo_transport is None and env == "auto"
+    if halo_transport is None:
+        halo_transport = "ragged" if resolve_ragged_halo(env, n_dev) else "ppermute"
+    if halo_transport not in ("ppermute", "ragged"):
+        raise ValueError(
+            f"halo_transport={halo_transport!r}: must be 'ppermute' or 'ragged'")
+    missing = {d.platform for d in devices} & RAGGED_HALO_UNSUPPORTED
+    if halo_transport == "ragged" and missing:
+        if auto:
+            return "ppermute"
+        raise NotImplementedError(
+            "MPAS ocean SPMD: the ragged halo exchange (halo_transport='ragged' "
+            "or LEGOESM_MPAS_RAGGED_HALO=1) needs XLA's ragged-all-to-all, which "
+            f"the {'/'.join(sorted(missing))} backend cannot compile; use "
+            "'ppermute' (the default) or LEGOESM_MPAS_RAGGED_HALO=auto.")
+    return halo_transport
 
 
 def _refuse_ppermute_measurement_knobs_in_ragged() -> None:
@@ -295,27 +290,20 @@ def build_mpas_ocean_spmd_layout(
 
     stacked_dev = jax.tree.map(_put, stacked)
 
-    resolved_transport, requested_transport = _resolve_ocean_halo_transport(
-        n_dev, dev.mesh.devices, halo_transport=halo_transport)
-    if resolved_transport == "ragged":
+    halo_transport = _resolve_ocean_halo_transport(
+        halo_transport, n_dev, dev.mesh.devices.flat)
+    if halo_transport == "ragged":
         rsched = build_ragged_halo_schedule(
             partitions, cell_owner, n_dev, cells_per, edges_per, max_lc, max_le)
-        c_ent, e_ent = rsched["cells"], rsched["edges"]
-        has_cell_halo = bool(int(c_ent["send_sz"].sum()) > 0)
-        has_edge_halo = bool(int(e_ent["send_sz"].sum()) > 0)
-        halo_args = (
-            tuple(_put(c_ent[k]) for k in ("send_idx", "in_off", "send_sz",
-                                           "out_off", "recv_sz", "recv_pos")),
-            tuple(_put(e_ent[k]) for k in ("send_idx", "in_off", "send_sz",
-                                           "out_off", "recv_sz", "recv_pos")),
-        )
+        halo_args = tuple(
+            tuple(_put(rsched[ent][k]) for k in ("send_idx", "in_off", "send_sz",
+                                                 "out_off", "recv_sz", "recv_pos"))
+            for ent in ("cells", "edges"))
         ppermute_perms: list = []
     else:
         sched = build_ppermute_schedule(
             partitions, cell_owner, n_dev, cells_per, edges_per, max_lc, max_le,
             cell_width=3 * nlev + 8, edge_width=nlev)
-        has_cell_halo = bool(sched["n_rounds"] > 0)
-        has_edge_halo = bool(sched["n_rounds"] > 0)
         halo_args = tuple(
             (_put(sched["send_cell_idx"][r]), _put(sched["recv_cell_pos"][r]),
              _put(sched["send_edge_idx"][r]), _put(sched["recv_edge_pos"][r]))
@@ -352,7 +340,7 @@ def build_mpas_ocean_spmd_layout(
     logger.info(
         "MPAS ocean SPMD layout: %d devices, cells_per=%d (max local %d), "
         "edges_per=%d (max local %d), transport=%s (%d ppermute rounds, +%d vertex rounds)",
-        n_dev, cells_per, max_lc, edges_per, max_le, resolved_transport,
+        n_dev, cells_per, max_lc, edges_per, max_le, halo_transport,
         len(ppermute_perms), len(vperms))
     return MPASOceanSPMDLayout(
         dev_config=dev, n_devices=n_dev,
@@ -370,10 +358,7 @@ def build_mpas_ocean_spmd_layout(
         mesh_statics=_mesh_statics(mesh, max_lc, max_le, max_lv),
         halo_depth=int(halo_depth),
         complete_cell_rings=complete_cell_rings(mesh, partitions),
-        halo_transport=resolved_transport,
-        halo_transport_requested=requested_transport,
-        has_cell_halo=has_cell_halo,
-        has_edge_halo=has_edge_halo,
+        halo_transport=halo_transport,
     )
 
 
@@ -656,37 +641,20 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
                 "MPAS ocean SPMD: model.config carries a per-cell/per-edge array "
                 f"leaf of shape {tuple(x.shape)} that is not localised per device")
 
-    halo_transport = str(layout.halo_transport)
-    has_cell_halo = bool(layout.has_cell_halo)
-    has_edge_halo = bool(layout.has_edge_halo)
-    if halo_transport == "ragged":
+    ragged = layout.halo_transport == "ragged"
+    if ragged:
         _refuse_ppermute_measurement_knobs_in_ragged()
 
     def _fill_cells_edges(cell_owned, edge_owned, halo_sl):
-        """Owned buffers -> (owned+halo) local buffers.
-
-        In ``"ragged"`` mode, branches statically on ``cell_owned`` /
-        ``edge_owned`` presence (and globally non-empty halo traffic) so a
-        cell-only or edge-only refresh emits at most ONE ``ragged_all_to_all``
-        (never a zero-width dummy).  In ``"ppermute"`` mode, zero-width
-        dummies stand in for an absent entity class across the coloured rounds.
-        """
-        if halo_transport == "ragged":
-            _refuse_ppermute_measurement_knobs_in_ragged()
+        """Owned buffers -> (owned+halo) local buffers; ``None`` stands for an
+        absent entity class: no collective in ragged mode, a zero-width dummy
+        in the coloured rounds."""
+        if ragged:
             c_sl, e_sl = halo_sl
-            if cell_owned is None:
-                c_loc = None
-            elif not has_cell_halo:
-                c_loc = jnp.pad(cell_owned, ((0, max_lc - cell_owned.shape[0]), (0, 0)))
-            else:
-                c_loc = ragged_halo_fill_entity(cell_owned, *c_sl, max_lc)
-            if edge_owned is None:
-                e_loc = None
-            elif not has_edge_halo:
-                e_loc = jnp.pad(edge_owned, ((0, max_le - edge_owned.shape[0]), (0, 0)))
-            else:
-                e_loc = ragged_halo_fill_entity(edge_owned, *e_sl, max_le)
-            return c_loc, e_loc
+            return (None if cell_owned is None
+                    else ragged_halo_fill_entity(cell_owned, *c_sl, max_lc),
+                    None if edge_owned is None
+                    else ragged_halo_fill_entity(edge_owned, *e_sl, max_le))
         if cell_owned is None:
             cell_owned = jnp.zeros((cells_per, 0), dtype=edge_owned.dtype)
         if edge_owned is None:
@@ -708,8 +676,6 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
 
         def _both(edge_fields, cell_fields):
             edge_fields, cell_fields = tuple(edge_fields), tuple(cell_fields)
-            if not edge_fields and not cell_fields:
-                return (), ()
             dt_ = jnp.result_type(*[f.dtype for f in edge_fields + cell_fields])
             ebuf, emeta = _pack([f[:edges_per] for f in edge_fields], dt_)
             cbuf, cmeta = _pack([f[:cells_per] for f in cell_fields], dt_)
@@ -850,7 +816,7 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
     def spmd_step(state: MPASOceanState, dt, aux=None, *, freshwater=None,
                   surface_forcing=None, sponge=None):
         nonlocal model_state_template
-        if halo_transport == "ragged":
+        if ragged:   # a warm compiled step would not see the knob
             _refuse_ppermute_measurement_knobs_in_ragged()
         if aux is None:
             aux = default_aux

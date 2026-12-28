@@ -1,27 +1,17 @@
-"""Tests for ragged (grouped-P2P) halo transport in MPAS ocean SPMD.
+"""Ragged (``ragged_all_to_all``) against coloured ``ppermute`` halo exchange of the MPAS ocean SPMD lane.
 
-XLA:CPU has no ``ragged-all-to-all`` execution thunk, so CPU CI verifies:
-  1. Schedule equivalence (cell + edge transfer multisets match coloured
-     ``ppermute`` on a padded Voronoi mesh) WITH a planted-bug non-vacuity
-     control that proves the check fires.
-  2. Env-var dispatch + CPU platform gate (``LEGOESM_MPAS_RAGGED_HALO=1``
-     resolves cleanly to ``ppermute`` on CPU; invalid values raise).
-  3. Loud refusal of ppermute-only measurement knobs in ragged mode,
-     including ``BALLAST="0"`` and knobs set AFTER a warm JIT compilation.
-  4. Fresh-subprocess StableHLO + Shardy + ``jax.grad`` lowering on 4 emulated
-     CPU devices (``JAX_USE_SHARDY_PARTITIONER=1``, ``-W error::DeprecationWarning``):
-     - direct per-entity ragged calls emit 1 ``ragged_all_to_all`` (0
-       ``collective_permute``) for cell-only / edge-only and 2 for ``_both``;
-     - non-vacuous backward transpose check: linear halo-only loss lowers
-       ``ragged_all_to_all`` purely from the VJP transpose, and stopping
-       gradients through the halo drops the backward ``ragged_all_to_all``
-       count to 0;
-     - full ``spmd_step`` (with explicit ``aux`` operand) lowers with
-       ``ragged_all_to_all`` and fewer ``collective_permute`` ops than
-       ``ppermute`` (only CPU butterfly scalar reductions remain);
-     - end-to-end ``ppermute`` execution + ``jax.grad`` under Shardy.
-  5. GPU-only execution gate (skipped on CPU): forward bit-parity and
-     ``jax.grad`` parity of ragged vs ``ppermute`` on >= 2 CUDA GPUs.
+XLA:CPU cannot compile ``ragged-all-to-all``.  The CPU tests run in a fresh
+process with 4 host devices (Shardy, ``-W error::DeprecationWarning``):
+
+* ``check_fill`` / ``check_step`` give JAX's OWN ``ragged_all_to_all`` primitive
+  a CPU lowering with the semantics its docstring states (``emulate_on_cpu``).
+  Schedules, packing, JAX's JVP and transpose rule and the whole ocean step
+  execute; only the collective itself is emulated.
+* the lowering test counts collectives in the StableHLO of the real operation.
+* on a CPU without the emulation the lane refuses ragged.
+
+``test_gpu_*`` runs ``check_fill`` and ``check_step`` on the real collective
+(needs >= 2 CUDA GPUs, skipped elsewhere).
 """
 from __future__ import annotations
 
@@ -37,167 +27,288 @@ jax = pytest.importorskip("jax")
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
-def _has_multi_cuda() -> bool:
+def _n_cuda() -> int:
     try:
-        devs = jax.devices("cuda")
-        return len(devs) >= 2
-    except Exception:
-        return False
+        return len(jax.devices("cuda"))
+    except RuntimeError:
+        return 0
 
 
-def _run_4dev_subprocess(script: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    env["JAX_PLATFORMS"] = "cpu"
-    env["JAX_USE_SHARDY_PARTITIONER"] = "1"
-    env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=4"
-    if extra_env:
-        env.update(extra_env)
-    return subprocess.run(
-        [sys.executable, "-W", "error::DeprecationWarning", "-c", script],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def test_ocean_ragged_schedule_matches_ppermute_with_nonvacuity():
-    """Ragged and ppermute ocean layouts transfer the exact same cell and edge
-    (src, dst, owned_row, local_pos) multisets; corrupting one recv_pos fails."""
-    script = """
-import collections
-import numpy as np
-from legoesm.grids.voronoi import create_voronoi_mesh
-from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
-from legoesm.parallel.voronoi_spmd_ocean import (
-    build_mpas_ocean_spmd_layout,
-    disarm_mpas_ocean_spmd,
-    n_real_cells,
-)
-
-n_dev = 4
-mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=2), n_dev)
-n_real = n_real_cells(mesh)
-try:
-    lay_pp = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, halo_transport="ppermute")
-    lay_rg = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, halo_transport="ragged")
-finally:
-    disarm_mpas_ocean_spmd()
-
-assert lay_pp.halo_transport == "ppermute"
-assert lay_rg.halo_transport == "ragged"
-assert lay_rg.ppermute_perms == []
-assert len(lay_rg.halo_args) == 2
-assert lay_rg.has_cell_halo and lay_rg.has_edge_halo
-
-def pp_multiset(lay, entity):
-    max_l = lay.max_lc if entity == "cells" else lay.max_le
-    c = collections.Counter()
-    for r, perm in enumerate(lay.ppermute_perms):
-        sc, rc, se, re = lay.halo_args[r]
-        sa = np.asarray(sc if entity == "cells" else se)
-        ra = np.asarray(rc if entity == "cells" else re)
-        for src, dst in perm:
-            for j in range(sa.shape[1]):
-                pos = int(ra[dst, j])
-                if pos < max_l:
-                    c[(src, dst, int(sa[src, j]), pos)] += 1
-    return c
-
-def rg_multiset(ent_args, max_l):
-    si, io, ss, oo, rs, rp = (np.asarray(a) for a in ent_args)
-    assert (ss == rs.T).all()
-    c = collections.Counter()
-    for src in range(n_dev):
-        for dst in range(n_dev):
-            n = int(ss[src, dst])
-            if n == 0:
-                continue
-            i0, o0 = int(io[src, dst]), int(oo[src, dst])
-            for k in range(n):
-                pos = int(rp[dst, o0 + k])
-                assert pos < max_l
-                c[(src, dst, int(si[src, i0 + k]), pos)] += 1
-    for d in range(n_dev):
-        assert (rp[d, int(rs[d].sum()):] == max_l).all()
-    return c
-
-for idx, (ent, max_l) in enumerate((("cells", lay_pp.max_lc), ("edges", lay_pp.max_le))):
-    ms_pp = pp_multiset(lay_pp, ent)
-    ms_rg = rg_multiset(lay_rg.halo_args[idx], max_l)
-    assert len(ms_pp) > 0, f"vacuous {ent} schedule"
-    assert ms_pp == ms_rg, f"{ent} transfer multiset mismatch"
-
-# Non-vacuity control: corrupt one real recv_pos entry and prove the check fires
-bad_args = list(lay_rg.halo_args[0])
-rp_bad = np.asarray(bad_args[5]).copy()
-rp_bad[0, 0] = (rp_bad[0, 0] + 1) % lay_pp.max_lc
-bad_args[5] = rp_bad
-assert pp_multiset(lay_pp, "cells") != rg_multiset(tuple(bad_args), lay_pp.max_lc), (
-    "planted recv_pos corruption was not detected"
-)
-"""
-    res = _run_4dev_subprocess(script)
+def _run_4dev_subprocess(script: str) -> None:
+    env = os.environ | {"JAX_PLATFORMS": "cpu", "JAX_USE_SHARDY_PARTITIONER": "1",
+                        "XLA_FLAGS": "--xla_force_host_platform_device_count=4"}
+    env.pop("LEGOESM_MPAS_RAGGED_HALO", None)
+    prelude = "import sys; sys.path.insert(0, 'tests/parallel')\nimport test_mpas_ocean_spmd_ragged as t\n"
+    res = subprocess.run([sys.executable, "-W", "error::DeprecationWarning", "-c", prelude + script],
+                         cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, check=False)
+    print(res.stdout)
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 
 
-def test_ocean_ragged_env_cpu_fallback_and_validation():
-    """LEGOESM_MPAS_RAGGED_HALO=1 resolves to ppermute on CPU; invalid values raise."""
-    script = """
+def _emulated_ragged_all_to_all(operand, output, input_offsets, send_sizes, output_offsets,
+                                recv_sizes, *, axis_name, axis_index_groups):
+    """The semantics stated in the docstring of ``jax.lax.ragged_all_to_all``.
+    Rows a receiver expects beyond what the sender sends come out as NaN."""
+    import jax.numpy as jnp
+    assert axis_index_groups is None
+    me = jax.lax.axis_index(axis_name)
+    rows, i_off, n_sent, o_off = (jax.lax.all_gather(x, axis_name)
+                                  for x in (operand, input_offsets, send_sizes, output_offsets))
+    for src in range(rows.shape[0]):
+        k = jnp.arange(output.shape[0]) - o_off[src, me]
+        got = rows[src][jnp.clip(i_off[src, me] + k, 0, operand.shape[0] - 1)]
+        got = jnp.where((k < n_sent[src, me])[:, None], got, jnp.nan)
+        output = jnp.where(((k >= 0) & (k < recv_sizes[src]))[:, None], got, output)
+    return output
+
+
+def allow_ragged_on_cpu() -> None:
+    """Lift the lane's refusal in this process (lowering needs no backend support)."""
+    from legoesm.parallel import voronoi_spmd_ocean
+    voronoi_spmd_ocean.RAGGED_HALO_UNSUPPORTED = frozenset()
+
+
+def emulate_on_cpu() -> None:
+    """Let ``jax.lax.ragged_all_to_all`` compile on this process's CPU devices."""
+    from jax.interpreters import mlir
+    mlir.register_lowering(jax.lax.ragged_all_to_all_p,
+                           mlir.lower_fun(_emulated_ragged_all_to_all, multiple_results=False),
+                           platform="cpu")
+    allow_ragged_on_cpu()
+
+
+def _precision():
+    """float64 states under x64 (x64 alone leaves them float32), float32 otherwise."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp64() if jax.config.jax_enable_x64 else PrecisionPolicy.fp32())
+
+
+def check_fill(depth: int, n_dev: int) -> None:
+    """Every local row (owned and halo) of a cell and an edge buffer, and the
+    gradient of a quadratic loss over those rows, are the same bits after both
+    exchanges, and equal the values picked from the global arrays.  Small
+    integers keep every sum exact, so no tolerance is needed."""
+    import jax.numpy as jnp
+    import numpy as np
+    from jax.sharding import PartitionSpec as P
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.parallel.shard_map_compat import shard_map
+    from legoesm.parallel.sharded_dynamics import ppermute_halo_fill, ragged_halo_fill_entity
+    from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
+    from legoesm.parallel.voronoi_spmd_ocean import (
+        build_mpas_ocean_spmd_layout, disarm_mpas_ocean_spmd)
+
+    _precision()
+    mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=3), n_dev, edge_order="block")
+    rng = np.random.default_rng(depth)
+    dtype = jnp.result_type(float)
+    glob = [rng.integers(1, 100, (n, w)).astype(dtype) for n, w in ((mesh.nCells, 3), (mesh.nEdges, 2))]
+    res = {}
+    try:
+        for transport in ("ppermute", "ragged"):
+            lay = build_mpas_ocean_spmd_layout(mesh, n_dev, halo_depth=depth, halo_transport=transport)
+            assert lay.halo_transport == transport
+            sizes = lay.max_lc, lay.max_le
+            weight = [rng_w.integers(1, 9, (n_dev, m, g.shape[1])).astype(dtype)
+                      for rng_w in [np.random.default_rng(9)] for m, g in zip(sizes, glob)]
+
+            def body(c, e, sl, lay=lay):
+                if lay.halo_transport == "ragged":
+                    c = ragged_halo_fill_entity(c, *sl[0], lay.max_lc)
+                    e = ragged_halo_fill_entity(e, *sl[1], lay.max_le)
+                else:
+                    c, e = ppermute_halo_fill(c, e, sl, lay.ppermute_perms, lay.max_lc, lay.max_le)
+                return c[None], e[None]
+
+            fill = shard_map(body, mesh=lay.dev_config.mesh, out_specs=P("device"), check_vma=False,
+                             in_specs=(P("device"), P("device"),
+                                       jax.tree.map(lambda _: P("device"), lay.halo_args)))
+            owned = [jax.device_put(g, lay.cell_sharding) for g in glob]
+            loc = jax.jit(fill)(*owned, lay.halo_args)
+            grad = jax.jit(jax.grad(lambda x, sl: sum(
+                jnp.sum(w * a ** 2) for w, a in zip(weight, fill(*x, sl)))))(owned, lay.halo_args)
+            res[transport] = [np.asarray(a) for a in (*loc, *grad)]
+    finally:
+        disarm_mpas_ocean_spmd()
+    for name, a, b in zip(("cells", "edges", "cell gradient", "edge gradient"),
+                          res["ragged"], res["ppermute"]):
+        np.testing.assert_array_equal(a, b, err_msg=name)
+    for loc, grad, g, idx, w, per in zip(res["ragged"][:2], res["ragged"][2:], glob,
+                                         (lay.gather_cells, lay.gather_edges), weight,
+                                         (lay.cells_per, lay.edges_per)):
+        filled = loc[..., 0] != 0
+        n_halo = filled[:, per:].sum(axis=1)
+        print(f"depth {depth}: {per} owned rows, halo rows per device {n_halo.tolist()} of {g.shape[0]}")
+        assert (n_halo > 0).all()
+        np.testing.assert_array_equal(loc[filled], g[idx[filled]])
+        expected = np.zeros_like(g)
+        np.add.at(expected, idx[filled], 2 * (w * loc)[filled])
+        np.testing.assert_array_equal(grad, expected)
+
+
+def check_step(depth: int, n_dev: int, n_steps: int) -> None:
+    """``n_steps`` ocean steps from a state that varies in space: the owned rows
+    are the same bits with both exchanges, the gradient with respect to cells
+    (T) and edges (u) agrees to round-off, and the warm ragged step refuses the
+    knobs that only the coloured rounds honour."""
+    import jax.numpy as jnp
+    import numpy as np
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
+    from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+    from legoesm.ocean.mpas_config import MPASOceanConfig
+    from legoesm.ocean.vertical import create_ocean_z_star
+    from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
+    from legoesm.parallel.voronoi_spmd_ocean import (
+        build_mpas_ocean_spmd_layout, disarm_mpas_ocean_spmd, make_sharded_mpas_ocean_step,
+        mask_padded_cells, n_real_cells, shard_state_mpas_ocean_spmd)
+
+    _precision()
+    mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=2), n_dev, edge_order="block")
+    n_real = n_real_cells(mesh)
+    z_coord = create_ocean_z_star(n_levels=4, H_max=1000.0)
+    config = MPASOceanConfig(
+        barotropic_solver="implicit_cn",
+        barotropic_implicit_pcg_variant="standard",
+        barotropic_implicit_pcg_precond="gpoly",
+        barotropic_implicit_pcg_poly_sweeps=min(4, depth + 2),   # what this depth allows
+        barotropic_implicit_pcg_fixed_iters=4,
+    )
+    state = mask_padded_cells(rest_state_mpas_ocean(mesh, z_coord, H_max=1000.0), n_real)
+    # A row in the wrong halo slot must change the result.
+    rng = np.random.default_rng(42)
+    dtype = state.T.data.dtype
+    assert dtype == jnp.result_type(float)
+    mask_c = np.asarray(state.land_mask.data)
+    c1, c2 = (np.asarray(c) for c in mesh.cellsOnEdge)
+    mask_e = np.where((c1 >= 0) & (c2 >= 0), mask_c[np.maximum(c1, 0)] * mask_c[np.maximum(c2, 0)], 0.0)
+    noise = {f: jnp.asarray(amp * rng.standard_normal(getattr(state, f).data.shape)
+                            * (m if f == "eta" else m[:, None]), dtype)
+             for f, amp, m in (("T", 1.5, mask_c), ("S", 0.3, mask_c), ("eta", 0.2, mask_c), ("u", 0.1, mask_e))}
+    state = state._replace(**{f: getattr(state, f).replace(data=getattr(state, f).data + d)
+                              for f, d in noise.items()})
+    model = MPASOceanModel(mesh, z_coord, config)
+    w = {f: jnp.asarray(rng.standard_normal(getattr(state, f).data.shape), dtype) for f in ("T", "u", "eta")}
+
+    def run(transport):
+        lay = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, nlev=4,
+                                           halo_depth=depth, halo_transport=transport)
+        step = make_sharded_mpas_ocean_step(model, lay, land_mask=state.land_mask.data)
+        st = shard_state_mpas_ocean_spmd(state, lay)
+
+        def rollout(t_arr, u_arr, aux):
+            cur = st._replace(T=st.T.replace(data=t_arr), u=st.u.replace(data=u_arr))
+            for _ in range(n_steps):
+                cur = step(cur, 60.0, aux=aux)
+            return cur
+
+        def loss(t_arr, u_arr, aux):
+            cur = rollout(t_arr, u_arr, aux)
+            return sum(jnp.sum(getattr(cur, f).data * w[f]) for f in w)
+
+        out = rollout(st.T.data, st.u.data, step.aux)
+        if transport == "ragged":     # compiled and run: the next call only hits the warm cache
+            for knob, value in (("LEGOESM_MPAS_HALO_NOCOMM", "1"), ("LEGOESM_MPAS_HALO_NOSTAGE", "1"),
+                                ("LEGOESM_MPAS_HALO_BALLAST", "2"), ("LEGOESM_MPAS_HALO_BALLAST", "0")):
+                os.environ[knob] = value
+                try:
+                    with pytest.raises(NotImplementedError, match=knob):
+                        step(st, 60.0, aux=step.aux)
+                    with pytest.raises(NotImplementedError, match=knob):
+                        make_sharded_mpas_ocean_step(model, lay)
+                finally:
+                    del os.environ[knob]
+        return out, jax.jit(jax.grad(loss, argnums=(0, 1)))(st.T.data, st.u.data, step.aux)
+
+    try:
+        out_pp, g_pp = run("ppermute")
+        out_rg, g_rg = run("ragged")
+    finally:
+        disarm_mpas_ocean_spmd()
+    for f in ("u", "T", "S", "eta", "w"):
+        a, b = (np.asarray(getattr(o, f).data) for o in (out_rg, out_pp))
+        assert np.isfinite(b).all() and np.ptp(b) > 0, f
+        np.testing.assert_array_equal(a, b, err_msg=f)
+    tol = 1e-12 if jax.config.jax_enable_x64 else 1e-5
+    for a, b in zip(g_rg, g_pp):
+        a, b = np.asarray(a), np.asarray(b)
+        print(f"depth {depth}, {n_steps} steps, {dtype}: largest gradient {np.abs(b).max():.3e}, "
+              f"largest difference {np.abs(a - b).max():.3e}")
+        assert np.abs(b).max() > 0
+        np.testing.assert_allclose(a, b, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("depth", [1, 3])
+def test_fill_rows_and_gradient_equal_ppermute(depth):
+    _run_4dev_subprocess(f"t.emulate_on_cpu(); t.check_fill({depth}, 4)")
+
+
+@pytest.mark.parametrize("depth", [1, 3])
+def test_ocean_step_and_gradient_equal_ppermute(depth):
+    _run_4dev_subprocess(f"t.emulate_on_cpu(); t.check_step({depth}, 4, 2)")
+
+
+@pytest.fixture
+def _restore_policy():
+    from legoesm.core.precision import get_policy, set_policy
+    prev = get_policy()
+    yield
+    set_policy(prev)
+
+
+@pytest.mark.skipif(_n_cuda() < 2, reason="requires >= 2 CUDA GPUs")
+@pytest.mark.parametrize("depth", [1, 3])
+def test_gpu_fill_rows_and_gradient_equal_ppermute(depth, _restore_policy):
+    check_fill(depth, min(_n_cuda(), 4))
+
+
+@pytest.mark.skipif(_n_cuda() < 2, reason="requires >= 2 CUDA GPUs")
+def test_gpu_ocean_step_and_gradient_equal_ppermute(_restore_policy):
+    check_step(2, min(_n_cuda(), 4), 3)
+
+
+def test_ragged_is_refused_where_the_backend_lacks_it():
+    """CPU: a direct request raises, ``auto`` and the default keep ppermute, typos raise."""
+    _run_4dev_subprocess("""
 import os
 import pytest
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
-from legoesm.parallel.voronoi_spmd_ocean import (
-    build_mpas_ocean_spmd_layout,
-    disarm_mpas_ocean_spmd,
-    n_real_cells,
-)
+from legoesm.parallel.voronoi_spmd_ocean import build_mpas_ocean_spmd_layout, disarm_mpas_ocean_spmd
 
-n_dev = 4
-mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=2), n_dev)
-n_real = n_real_cells(mesh)
-try:
-    os.environ["LEGOESM_MPAS_RAGGED_HALO"] = "1"
-    lay = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real)
-    assert lay.halo_transport == "ppermute"
-    assert lay.halo_transport_requested == "1"
-    assert len(lay.ppermute_perms) > 0
+mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=2), 4)
 
-    os.environ["LEGOESM_MPAS_RAGGED_HALO"] = "bogus"
-    with pytest.raises(ValueError, match="LEGOESM_MPAS_RAGGED_HALO"):
-        build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real)
-
-    os.environ["LEGOESM_MPAS_RAGGED_HALO"] = "0"
-    with pytest.raises(ValueError, match="halo_transport"):
-        build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, halo_transport="bogus")
-finally:
+def transport(env=None, **kw):
     os.environ.pop("LEGOESM_MPAS_RAGGED_HALO", None)
+    if env is not None:
+        os.environ["LEGOESM_MPAS_RAGGED_HALO"] = env
+    lay = build_mpas_ocean_spmd_layout(mesh, 4, **kw)
+    assert len(lay.ppermute_perms) > 0
+    return lay.halo_transport
+
+try:
+    assert [transport(e) for e in (None, "", "0", "auto")] == ["ppermute"] * 4
+    assert transport("1", halo_transport="ppermute") == "ppermute"
+    with pytest.raises(NotImplementedError, match="cpu backend cannot compile"):
+        transport("1")
+    with pytest.raises(NotImplementedError, match="cpu backend cannot compile"):
+        transport(halo_transport="ragged")
+    with pytest.raises(ValueError, match="LEGOESM_MPAS_RAGGED_HALO"):
+        transport("bogus")
+    with pytest.raises(ValueError, match="halo_transport"):
+        transport(halo_transport="bogus")
+finally:
     disarm_mpas_ocean_spmd()
-"""
-    res = _run_4dev_subprocess(script)
-    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+""")
 
 
-def test_ocean_ragged_shardy_hlo_counts_grad_and_knob_refusal():
-    """Under Shardy (JAX_USE_SHARDY_PARTITIONER=1, -W error::DeprecationWarning):
-    - direct per-entity ragged fills emit 1 ragged_all_to_all (0 collective_permute)
-      for cell-only / edge-only and 2 for _both;
-    - non-vacuous VJP transpose check: linear halo-only loss lowers ragged_all_to_all
-      in backward, and stop_gradient on the received halo drops it to 0;
-    - full spmd_step (explicit aux operand) forward & jax.grad lower cleanly with
-      ragged_all_to_all and fewer collective_permute ops than ppermute;
-    - ppermute-only measurement knobs (including BALLAST=0 and post-compile env
-      changes) fail loudly in ragged mode;
-    - end-to-end ppermute execution + jax.grad run cleanly under Shardy.
-    """
-    script = """
-import os
+def test_ragged_collectives_in_the_lowered_step():
+    """StableHLO of the real operation: one ``ragged_all_to_all`` per entity
+    class, one in the transpose (none when the halo carries no gradient), and
+    a whole step whose halo ``collective_permute`` rounds are gone."""
+    _run_4dev_subprocess("""
 import jax
 import jax.numpy as jnp
-import numpy as np
-import pytest
 from jax.sharding import PartitionSpec as P
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
@@ -208,143 +319,60 @@ from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.parallel.sharded_dynamics import ragged_halo_fill_entity
 from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
 from legoesm.parallel.voronoi_spmd_ocean import (
-    build_mpas_ocean_spmd_layout,
-    disarm_mpas_ocean_spmd,
-    make_sharded_mpas_ocean_step,
-    mask_padded_cells,
-    n_real_cells,
-    shard_state_mpas_ocean_spmd,
-)
+    build_mpas_ocean_spmd_layout, disarm_mpas_ocean_spmd, make_sharded_mpas_ocean_step,
+    mask_padded_cells, n_real_cells, shard_state_mpas_ocean_spmd)
 
 assert jax.config.jax_use_shardy_partitioner is True
-
+t.allow_ragged_on_cpu()       # lowering only: XLA:CPU could not compile these programs
 n_dev = 4
-mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=2), n_dev)
-n_real = n_real_cells(mesh)
+mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=2), n_dev, edge_order="block")
 z_coord = create_ocean_z_star(n_levels=4, H_max=1000.0)
 config = MPASOceanConfig(
-    barotropic_solver="implicit_cn",
-    barotropic_implicit_pcg_variant="standard",
-    barotropic_implicit_pcg_precond="gpoly",
-    barotropic_implicit_pcg_fixed_iters=2,
-    K_zeta_bih=0.0,
-)
-state = mask_padded_cells(rest_state_mpas_ocean(mesh, z_coord, H_max=1000.0), n_real)
+    barotropic_solver="implicit_cn", barotropic_implicit_pcg_variant="standard",
+    barotropic_implicit_pcg_precond="gpoly", barotropic_implicit_pcg_fixed_iters=2, K_zeta_bih=0.0)
+state = mask_padded_cells(rest_state_mpas_ocean(mesh, z_coord, H_max=1000.0), n_real_cells(mesh))
 model = MPASOceanModel(mesh, z_coord, config)
 
+def count(fn, *args):
+    txt = jax.jit(fn).lower(*args).as_text()
+    return txt.count("ragged_all_to_all"), txt.count("collective_permute")
+
 try:
-    # 1. Direct per-entity ragged lowering counts (observing received halo rows)
-    lay_rg = build_mpas_ocean_spmd_layout(
-        mesh, n_dev, n_cells_real=n_real, nlev=4, halo_transport="ragged")
-    c_spec = jax.tree.map(lambda _: P("device"), lay_rg.halo_args[0])
-    e_spec = jax.tree.map(lambda _: P("device"), lay_rg.halo_args[1])
+    step_counts = {}
+    for transport in ("ppermute", "ragged"):
+        lay = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real_cells(mesh), nlev=4,
+                                           halo_transport=transport)
+        step = make_sharded_mpas_ocean_step(model, lay, land_mask=state.land_mask.data)
+        st = shard_state_mpas_ocean_spmd(state, lay)
+        step_counts[transport] = count(lambda s, aux: step(s, 60.0, aux=aux), st, step.aux)
+    loss = lambda T, aux: jnp.sum(step(st._replace(T=st.T.replace(data=T)), 60.0, aux=aux).T.data ** 2)
+    n_grad, _ = count(jax.grad(loss), st.T.data, step.aux)
+    print("step (ragged_all_to_all, collective_permute):", step_counts, "gradient:", n_grad)
+    assert step_counts["ppermute"][0] == 0 and step_counts["ragged"][0] >= 10
+    assert step_counts["ragged"][1] < step_counts["ppermute"][1]
+    assert n_grad > step_counts["ragged"][0]          # forward and transpose
 
-    def _cell_only(x, c_sl):
-        loc = ragged_halo_fill_entity(x, *c_sl, lay_rg.max_lc)
-        return jnp.sum(loc[lay_rg.cells_per:], axis=0, keepdims=True)
-
-    def _edge_only(u, e_sl):
-        loc = ragged_halo_fill_entity(u, *e_sl, lay_rg.max_le)
-        return jnp.sum(loc[lay_rg.edges_per:], axis=0, keepdims=True)
-
-    def _both_fn(x, u, c_sl, e_sl):
-        xc = ragged_halo_fill_entity(x, *c_sl, lay_rg.max_lc)
-        ue = ragged_halo_fill_entity(u, *e_sl, lay_rg.max_le)
-        return (jnp.sum(xc[lay_rg.cells_per:], axis=0, keepdims=True),
-                jnp.sum(ue[lay_rg.edges_per:], axis=0, keepdims=True))
-
-    sh_c = jax.jit(shard_map(_cell_only, mesh=lay_rg.dev_config.mesh,
-                             in_specs=(P("device"), c_spec), out_specs=P("device"), check_vma=False))
-    sh_e = jax.jit(shard_map(_edge_only, mesh=lay_rg.dev_config.mesh,
-                             in_specs=(P("device"), e_spec), out_specs=P("device"), check_vma=False))
-    sh_b = jax.jit(shard_map(_both_fn, mesh=lay_rg.dev_config.mesh,
-                             in_specs=(P("device"), P("device"), c_spec, e_spec),
-                             out_specs=(P("device"), P("device")), check_vma=False))
-
-    st_sh = shard_state_mpas_ocean_spmd(state, lay_rg)
-    c_txt = sh_c.lower(st_sh.T.data, lay_rg.halo_args[0]).as_text()
-    e_txt = sh_e.lower(st_sh.u.data, lay_rg.halo_args[1]).as_text()
-    b_txt = sh_b.lower(st_sh.T.data, st_sh.u.data, lay_rg.halo_args[0], lay_rg.halo_args[1]).as_text()
-    assert c_txt.count("ragged_all_to_all") == 1 and "collective_permute" not in c_txt
-    assert e_txt.count("ragged_all_to_all") == 1 and "collective_permute" not in e_txt
-    assert b_txt.count("ragged_all_to_all") == 2 and "collective_permute" not in b_txt
-
-    # 1b. Non-vacuous VJP transpose check: linear halo-only loss needs NO forward
-    #     ragged_all_to_all for backward; stopping gradients drops count to 0.
-    def _cell_halo_stopped(x, c_sl):
-        loc = ragged_halo_fill_entity(x, *c_sl, lay_rg.max_lc)
-        return jnp.sum(jax.lax.stop_gradient(loc[lay_rg.cells_per:]), axis=0, keepdims=True)
-
-    sh_c_stop = jax.jit(shard_map(_cell_halo_stopped, mesh=lay_rg.dev_config.mesh,
-                                  in_specs=(P("device"), c_spec), out_specs=P("device"), check_vma=False))
-    vjp_ok = jax.jit(jax.grad(lambda x, c_sl: jnp.sum(sh_c(x, c_sl)))).lower(
-        st_sh.T.data, lay_rg.halo_args[0]).as_text()
-    vjp_stop = jax.jit(jax.grad(lambda x, c_sl: jnp.sum(sh_c_stop(x, c_sl)))).lower(
-        st_sh.T.data, lay_rg.halo_args[0]).as_text()
-    assert vjp_ok.count("ragged_all_to_all") == 1
-    assert vjp_stop.count("ragged_all_to_all") == 0
-
-    # 2. Full ocean spmd_step forward + jax.grad lowering under Shardy (explicit aux)
-    step_rg = make_sharded_mpas_ocean_step(model, lay_rg, land_mask=state.land_mask.data)
-    aux_rg = step_rg.aux
-
-    def _fwd(st, aux):
-        return step_rg(st, 60.0, aux=aux)
-
-    fwd_txt = jax.jit(_fwd).lower(st_sh, aux_rg).as_text()
-    assert fwd_txt.count("ragged_all_to_all") >= 10
-
-    def _loss(T_arr, aux):
-        st2 = st_sh._replace(T=st_sh.T.replace(data=T_arr))
-        out = step_rg(st2, 60.0, aux=aux)
-        return jnp.sum(out.T.data ** 2) + jnp.sum(out.eta.data ** 2)
-
-    bwd_txt = jax.jit(jax.grad(_loss)).lower(st_sh.T.data, aux_rg).as_text()
-    assert "ragged_all_to_all" in bwd_txt
-
-    # 3. Ppermute-only measurement knobs fail loudly at build AND after warm compile
-    for k, v in (("LEGOESM_MPAS_HALO_NOCOMM", "1"),
-                 ("LEGOESM_MPAS_HALO_NOSTAGE", "1"),
-                 ("LEGOESM_MPAS_HALO_BALLAST", "2"),
-                 ("LEGOESM_MPAS_HALO_BALLAST", "0")):
-        os.environ[k] = v
-        try:
-            with pytest.raises(NotImplementedError, match=k):
-                make_sharded_mpas_ocean_step(model, lay_rg, land_mask=state.land_mask.data)
-            with pytest.raises(NotImplementedError, match=k):
-                step_rg(st_sh, 60.0, aux=aux_rg)
-        finally:
-            os.environ.pop(k, None)
-
-    # 4. End-to-end ppermute execution + jax.grad under Shardy (zero DeprecationWarning),
-    #    warm-cache dtype sensitivity (bf16 after fp32 preserves bf16), and verify
-    #    ragged eliminated all halo collective_permute ops vs ppermute.
-    lay_pp = build_mpas_ocean_spmd_layout(
-        mesh, n_dev, n_cells_real=n_real, nlev=4, halo_transport="ppermute")
-    step_pp = make_sharded_mpas_ocean_step(model, lay_pp, land_mask=state.land_mask.data)
-    st_pp = shard_state_mpas_ocean_spmd(state, lay_pp)
-    fwd_pp_txt = jax.jit(lambda s, a: step_pp(s, 60.0, aux=a)).lower(st_pp, step_pp.aux).as_text()
-    assert fwd_pp_txt.count("ragged_all_to_all") == 0
-    assert fwd_txt.count("collective_permute") < fwd_pp_txt.count("collective_permute")
-    out_pp = step_pp(st_pp, 60.0, aux=step_pp.aux)
-    assert bool(jnp.all(jnp.isfinite(out_pp.T.data)))
-    g_pp = jax.jit(jax.grad(
-        lambda t, a: jnp.sum(step_pp(st_pp._replace(T=st_pp.T.replace(data=t)), 60.0, aux=a).T.data ** 2)
-    ))(st_pp.T.data, step_pp.aux)
-    assert bool(jnp.all(jnp.isfinite(g_pp)))
+    for x, sl, m, per in ((st.T.data, lay.halo_args[0], lay.max_lc, lay.cells_per),
+                          (st.u.data, lay.halo_args[1], lay.max_le, lay.edges_per)):
+        def halo_sum(stop, x, sl, m=m, per=per):
+            def body(x, sl):
+                halo = ragged_halo_fill_entity(x, *sl, m)[per:]
+                return jnp.sum(jax.lax.stop_gradient(halo) if stop else halo, axis=0, keepdims=True)
+            return jnp.sum(shard_map(body, mesh=lay.dev_config.mesh, out_specs=P("device"), check_vma=False,
+                                     in_specs=(P("device"), jax.tree.map(lambda _: P("device"), sl)))(x, sl))
+        assert count(lambda x, sl: halo_sum(False, x, sl), x, sl) == (1, 0)
+        # a linear loss needs no forward exchange, so the one left is the transpose
+        assert count(jax.grad(lambda x, sl: halo_sum(False, x, sl)), x, sl) == (1, 0)
+        assert count(jax.grad(lambda x, sl: halo_sum(True, x, sl)), x, sl) == (0, 0)
 finally:
     disarm_mpas_ocean_spmd()
-"""
-    res = _run_4dev_subprocess(script)
-    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+""")
 
 
-def test_ocean_spmd_empty_both_and_dtype_cache_key():
-    """Verify (1) MPASOceanHaloRefresh.both((), ()) returns ((), ()) without
-    calling jnp.result_type() on an empty sequence, and (2) spmd_step's JIT
-    cache key includes per-field dtypes so switching T from float32 to bfloat16
-    on a warm step unpacks T as bfloat16 inside _step_impl."""
-    script = """
+def test_step_cache_key_holds_the_field_dtypes():
+    """Switching T from float32 to bfloat16 on a warm step unpacks T as
+    bfloat16 inside ``_step_impl`` (the packed buffer keeps its dtype)."""
+    _run_4dev_subprocess("""
 import jax.numpy as jnp
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
@@ -372,14 +400,10 @@ config = MPASOceanConfig(
     barotropic_implicit_pcg_fixed_iters=2,
 )
 state = mask_padded_cells(rest_state_mpas_ocean(mesh, z_coord, H_max=1000.0), n_real)
-seen_empty = []
 seen_T_dtypes = []
 
 class _ProbeModel(MPASOceanModel):
     def _step_impl(self, local_state, dt, **kwargs):
-        hr = kwargs.get("halo_refresh")
-        assert hr is not None
-        seen_empty.append(hr.both((), ()))
         seen_T_dtypes.append(local_state.T.data.dtype)
         return local_state
 
@@ -397,11 +421,8 @@ try:
 finally:
     disarm_mpas_ocean_spmd()
 
-assert seen_empty == [((), ()), ((), ())]
 assert seen_T_dtypes == [jnp.float32, jnp.bfloat16]
-"""
-    res = _run_4dev_subprocess(script)
-    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+""")
 
 
 def test_ab_matrix_launcher_drift_gate_runs(tmp_path):
@@ -420,96 +441,3 @@ def test_ab_matrix_launcher_drift_gate_runs(tmp_path):
                              capture_output=True, text=True)
         assert (run.returncode == 0) is ok, run.stderr
         assert "gate: ms=1.5 transport=ragged" in run.stdout, run.stderr
-
-
-@pytest.mark.skipif(not _has_multi_cuda(), reason="requires >= 2 CUDA GPUs for ragged_all_to_all execution")
-def test_ocean_ragged_vs_ppermute_gpu_parity_and_grad():
-    """On >= 2 CUDA GPUs, ragged and ppermute ocean steps on a spatially varying
-    state (non-uniform T, S, u, eta) over 3 steps must be bit-identical forward
-    and match in jax.grad w.r.t. both cells (T) and edges (u) to round-off."""
-    import jax.numpy as jnp
-    import numpy as np
-    from legoesm.grids.voronoi import create_voronoi_mesh
-    from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
-    from legoesm.ocean.init_mpas import rest_state_mpas_ocean
-    from legoesm.ocean.mpas_config import MPASOceanConfig
-    from legoesm.ocean.vertical import create_ocean_z_star
-    from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
-    from legoesm.parallel.voronoi_spmd_ocean import (
-        build_mpas_ocean_spmd_layout,
-        disarm_mpas_ocean_spmd,
-        make_sharded_mpas_ocean_step,
-        mask_padded_cells,
-        n_real_cells,
-        shard_state_mpas_ocean_spmd,
-    )
-
-    n_dev = 2
-    mesh = reorder_voronoi_for_sharding(create_voronoi_mesh(subdivision_level=2), n_dev)
-    n_real = n_real_cells(mesh)
-    z_coord = create_ocean_z_star(n_levels=4, H_max=1000.0)
-    config = MPASOceanConfig(
-        barotropic_solver="implicit_cn",
-        barotropic_implicit_pcg_variant="standard",
-        barotropic_implicit_pcg_precond="gpoly",
-        barotropic_implicit_pcg_fixed_iters=4,
-    )
-    state = mask_padded_cells(rest_state_mpas_ocean(mesh, z_coord, H_max=1000.0), n_real)
-    # Spatially varying perturbations on T, S, eta, u so a mis-routed halo slot
-    # changes the result (non-vacuous parity + AD).
-    rng = np.random.default_rng(42)
-    mask_c = np.asarray(state.land_mask.data)
-    c1, c2 = np.asarray(mesh.cellsOnEdge[0]), np.asarray(mesh.cellsOnEdge[1])
-    mask_e = np.where((c1 >= 0) & (c2 >= 0), mask_c[np.maximum(c1, 0)] * mask_c[np.maximum(c2, 0)], 0.0)
-    T0 = np.asarray(state.T.data) + 1.5 * rng.standard_normal(state.T.data.shape) * mask_c[:, None]
-    S0 = np.asarray(state.S.data) + 0.3 * rng.standard_normal(state.S.data.shape) * mask_c[:, None]
-    eta0 = 0.2 * rng.standard_normal(state.eta.data.shape) * mask_c
-    u0 = 0.1 * rng.standard_normal(state.u.data.shape) * mask_e[:, None]
-    state = state._replace(
-        T=state.T.replace(data=jnp.asarray(T0, dtype=state.T.data.dtype)),
-        S=state.S.replace(data=jnp.asarray(S0, dtype=state.S.data.dtype)),
-        eta=state.eta.replace(data=jnp.asarray(eta0, dtype=state.eta.data.dtype)),
-        u=state.u.replace(data=jnp.asarray(u0, dtype=state.u.data.dtype)),
-    )
-    model = MPASOceanModel(mesh, z_coord, config)
-    w_T = jnp.asarray(rng.standard_normal(state.T.data.shape), dtype=state.T.data.dtype)
-    w_u = jnp.asarray(rng.standard_normal(state.u.data.shape), dtype=state.u.data.dtype)
-    w_eta = jnp.asarray(rng.standard_normal(state.eta.data.shape), dtype=state.eta.data.dtype)
-
-    def _run(transport):
-        lay = build_mpas_ocean_spmd_layout(mesh, n_dev, n_cells_real=n_real, nlev=4, halo_transport=transport)
-        step = make_sharded_mpas_ocean_step(model, lay, land_mask=state.land_mask.data)
-        st = shard_state_mpas_ocean_spmd(state, lay)
-
-        def _rollout(t_arr, u_arr, a):
-            cur = st._replace(T=st.T.replace(data=t_arr), u=st.u.replace(data=u_arr))
-            for _ in range(3):
-                cur = step(cur, 60.0, aux=a)
-            return cur
-
-        out = _rollout(st.T.data, st.u.data, step.aux)
-
-        def _loss(t_arr, u_arr, a):
-            cur = _rollout(t_arr, u_arr, a)
-            return (jnp.sum(cur.T.data * w_T)
-                    + jnp.sum(cur.u.data * w_u)
-                    + jnp.sum(cur.eta.data * w_eta))
-
-        g_T, g_u = jax.jit(jax.grad(_loss, argnums=(0, 1)))(st.T.data, st.u.data, step.aux)
-        return out, g_T, g_u
-
-    try:
-        out_pp, gT_pp, gu_pp = _run("ppermute")
-        out_rg, gT_rg, gu_rg = _run("ragged")
-    finally:
-        disarm_mpas_ocean_spmd()
-
-    for fld in ("u", "T", "S", "eta", "w"):
-        np.testing.assert_array_equal(
-            np.asarray(getattr(out_rg, fld).data),
-            np.asarray(getattr(out_pp, fld).data),
-            err_msg=f"ragged vs ppermute forward mismatch on {fld}",
-        )
-    tol = 1e-12 if jax.config.jax_enable_x64 else 1e-5
-    np.testing.assert_allclose(np.asarray(gT_rg), np.asarray(gT_pp), rtol=tol, atol=tol)
-    np.testing.assert_allclose(np.asarray(gu_rg), np.asarray(gu_pp), rtol=tol, atol=tol)

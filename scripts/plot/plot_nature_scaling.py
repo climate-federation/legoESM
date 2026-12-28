@@ -233,9 +233,9 @@ def load(dirs):
                     # inert and they stay comparable across the change.
                     solver = extra.get("pcg_solver_path")
                     pre = (extra.get("pcg_precond"), extra.get("pcg_poly_sweeps"))
-                    # single_reduce / ragged is a different recurrence or halo
-                    # transport; a best-of key would silently splice it onto
-                    # the baseline curve.
+                    # single_reduce is a different recurrence, ragged another
+                    # halo exchange than the default (both opt-in); a best-of
+                    # key would silently pick them over the default's row.
                     variant = extra.get("pcg_variant", "standard")
                     transport = extra.get("halo_transport")
                     if (variant != "standard"
