@@ -57,14 +57,14 @@ Stored for every column of the oracle fixture in
 compiled Fortran:
 
 * One step of 60 or 300 s, 35 columns together: ice number +0.8 %, cloud water +-0.1 %,
-  surface precipitation 0.0 %.  Largest in one column: ice number +14 % (Arctic cloud at
-  249 K with 1e8 dust per kg), cloud water +18 % (0.0111 for 0.0095 kg/m^2 in a thin
-  frontal cloud), precipitation -1.7 % (drizzle).
-* 60 steps of 20 s, 8 columns: ice number +0.2 % together, +2 % at most; cloud water +1 %,
-  +4 % at most; precipitation within 0.1 % in six columns, +8 % in a cold Arctic one
-  (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for 31.4 kg/m^2).
-  That last difference is the water WRF makes: with ``close_water_budget=False`` the
-  column rains 31.4 kg/m^2.
+  surface precipitation -0.9 % and -0.6 % (the closed water budget).  Largest in one
+  column: ice number +14 % (Arctic cloud at 249 K with 1e8 dust per kg), cloud water +18 %
+  (0.0111 for 0.0095 kg/m^2 in a thin frontal cloud), precipitation -1.7 % (drizzle).
+* 60 steps of 20 s, 8 columns: ice number +0.2 % together, +1.8 % at most; cloud water
+  +1 %, +4 % at most; precipitation within 0.1 % in five columns, +8 % in a cold Arctic
+  one (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for
+  31.4 kg/m^2).  That last difference is the water WRF makes: with
+  ``close_water_budget=False`` the column rains 31.4 kg/m^2.
 * A cloud at the edge of vanishing (99 to 100 % evaporated or frozen out within the step)
   keeps 40 to 50 % less water than WRF: its last 5 % go smoothly.
 
@@ -76,8 +76,18 @@ These are properties of the original, not of the smoothing, and are not widened 
   that more dust does nothing.  WRF's default profile lies above it (5e5 per kg aloft).
 * New crystals form on dust at water supersaturation below 253.15 K or at 25 % ice
   supersaturation.  In a warmer cloud dust acts only through the freezing tables, and a
-  frozen amount below 1e-12 kg/m^3 is dropped.  At -15 to -19 C a change of the dust from
-  1e4 to 1e8 per kg changes the ice number of one 60 s step by about 1e-6 of it.
+  frozen amount below 1e-12 kg/m^3 is dropped.  In a cloud at -15 to -19 C a change of the
+  dust from 1e4 to 1e8 per kg changes the ice number of one 60 s step by 1.2e-6 of it in
+  WRF, and by 5e-4 here, where the cloud top is just inside the band of the 253.15 K test.
+
+Derivatives
+-----------
+The derivatives of ice number, cloud water and precipitation after 60 steps with respect
+to dust, CCN and updraught equal finite differences to better than 1e-4 in the Arctic
+fixture columns.  When the dust of a plume at the cloud top is varied over four decades
+they follow WRF's own response to +-20 % dust with a median miss of 8 % (ice number, cloud
+water) and 13 % (precipitation); the derivatives of WRF's hard form miss it by 37 %, 18 %
+and have the wrong sign for the precipitation.
 
 Switches on the paths of nwfa, nifa, nc and w (module_mp_thompson.F, v4.8.0)
 ----------------------------------------------------------------------------

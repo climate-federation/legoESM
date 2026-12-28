@@ -1156,19 +1156,23 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     pri_ide, prs_iau, prs_sci, pri_rci = limit(
         sump, -ri * odts, L_qi, [pri_ide, prs_iau, prs_sci, pri_rci])
     if sm.close_water_budget:
-        # as WRF, but a limit scales every term of a collision, not only that of the
-        # species which runs out; a gain that a later limit may cut does not count
+        # as WRF, but a limit scales every term of a process (masses and drop numbers), not
+        # only the mass of the species which runs out; a gain that a later limit may cut
+        # does not count
         sump = (-prg_rfz - pri_rfz - prr_rci + jnp.minimum(prr_rcs, 0.0)
                 + jnp.minimum(prr_rcg, 0.0))
-        prg_rfz, pri_rfz, prr_rci, prr_rcs, prs_rcs, prg_rcs, pnr_rcs, prr_rcg, prg_rcg = limit(
-            sump, -rr * odts, L_qr,
-            [prg_rfz, pri_rfz, prr_rci, prr_rcs, prs_rcs, prg_rcs, pnr_rcs, prr_rcg, prg_rcg])
+        (prg_rfz, pri_rfz, pni_rfz, pnr_rfz, prr_rci, pnr_rci, prr_rcg, prg_rcg, pnr_rcg,
+         prr_rcs, prs_rcs, prg_rcs, pnr_rcs) = limit(sump, -rr * odts, L_qr, [
+             prg_rfz, pri_rfz, pni_rfz, pnr_rfz, prr_rci, pnr_rci, prr_rcg, prg_rcg, pnr_rcg,
+             prr_rcs, prs_rcs, prg_rcs, pnr_rcs])
         sump = prs_sde - prs_ihm - prr_sml + prs_rcs
-        prs_sde, prs_ihm, prr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs = limit(
-            sump, -rs * odts, L_qs, [prs_sde, prs_ihm, prr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs])
+        prs_sde, prs_ihm, prr_sml, pnr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs = limit(
+            sump, -rs * odts, L_qs,
+            [prs_sde, prs_ihm, prr_sml, pnr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs])
         sump = prg_gde - prg_ihm - prr_gml + prg_rcg
-        prg_gde, prg_ihm, prr_gml, prr_rcg, prg_rcg = limit(
-            sump, -rg * odts, L_qg, [prg_gde, prg_ihm, prr_gml, prr_rcg, prg_rcg])
+        prg_gde, prg_ihm, prr_gml, pnr_gml, prr_rcg, prg_rcg, pnr_rcg = limit(
+            sump, -rg * odts, L_qg,
+            [prg_gde, prg_ihm, prr_gml, pnr_gml, prr_rcg, prg_rcg, pnr_rcg])
         prg_rci = pri_rci + prr_rci
     else:
         sump = -prg_rfz - pri_rfz - prr_rci + prr_rcs + prr_rcg
@@ -1648,11 +1652,6 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     qs_out = jnp.where(qs_out <= R1, 0.0, qs_out)
     qg_out = qg1d + qgten * dt
     qg_out = jnp.where(qg_out <= R1, 0.0, qg_out)
-    if sm.close_water_budget:
-        # traces below R1, dropped from the input and from the result, go to the vapour
-        qv_out = qv_out + sum(jnp.maximum(0.0, x) + ten * dt - out for x, ten, out in (
-            (qc, qcten, qc_out), (qi, qiten, qi_out), (qr, qrten, qr_out), (qs, qsten, qs_out),
-            (qg, qgten, qg_out)))
     if aero:
         nc_out = jnp.maximum(_NC_MIN / rho, jnp.minimum(nc1d + ncten * dt, W.NT_C_MAX))
         qc_pos = qc_out > R1
@@ -1681,6 +1680,14 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     nr_out = sel(nr_out, nr1d)
     qs_out = sel(qs_out, qs1d)
     qg_out = sel(qg_out, qg1d)
+    if sm.close_water_budget:
+        # the traces below R1 that WRF deletes, of the input and of the result, evaporate
+        def lost(*species):
+            return sum(jnp.maximum(0.0, x) + sel(ten * dt, 0.0) - out for x, ten, out in species)
+        liquid = lost((qc, qcten, qc_out), (qr, qrten, qr_out))
+        ice = lost((qi, qiten, qi_out), (qs, qsten, qs_out), (qg, qgten, qg_out))
+        qv_out = qv_out + liquid + ice
+        t_out = t_out - ocp * (lvap * liquid + lsub * ice)
     z = jnp.zeros_like(T)
     tens = [sel(x, z) for x in (tten, qvten, qcten, qiten, qrten, qsten, qgten, niten, nrten,
                                 ncten)]

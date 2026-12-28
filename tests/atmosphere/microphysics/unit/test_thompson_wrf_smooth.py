@@ -181,8 +181,8 @@ def test_gap_to_wrf_is_the_recorded_one():
 
 
 def _deep(a):
-    """Levels 1e15 m deep: nothing that falls leaves its level or changes the next."""
-    return dict(a, dz=jnp.full_like(a["dz"], 1.0e15), nwfa2d=0.0 * a["nwfa2d"],
+    """Levels 1e18 m deep: what falls out of a level in a step is below round-off."""
+    return dict(a, dz=jnp.full_like(a["dz"], 1.0e18), nwfa2d=0.0 * a["nwfa2d"],
                 nifa2d=0.0 * a["nifa2d"])
 
 
