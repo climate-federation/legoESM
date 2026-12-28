@@ -230,6 +230,9 @@ _NUC_T_THRESHOLD_K = 265.15      # heterogeneous ice-nucleation T threshold [K]
 _NUC_RH_ICE_THRESHOLD = 1.08     # ice-nucleation RH_ice gate
 _NUC_RH_LIQ_THRESHOLD = 0.999    # liquid-nucleation RH_liq gate
 _MG2_OMSM = 1.0 - 1.0e-5           # MG2 limiter round-off margin omsm, micro_mg_utils.F90:117
+# Gradient only: ice of which less than this fraction is left after the step is a small
+# difference of two large numbers; it does not steer the ice number (end-of-step limits).
+_ICE_LEFT_FRACTION = 0.1
 _MG2_ACCRETION_VARCOEF_EXP = 1.15  # MG2 accrete_cloud_water_rain var_coef(relvar, 1.15), micro_mg_utils.F90:1317
 # MG2 ice nucleation from naai (micro_mg2_0.F90:334, :1117-1118; microp_aero.F90:73)
 _MG2_ICENUCT_OFFSET_K = 5.0        # icenuct = tmelt - 5
@@ -3085,8 +3088,10 @@ def morrison_microphysics(
     # alternated 0 <-> lami_min across steps, and a q_i floor in the lower
     # bound created number in CLEAR AIR — both codex 2026-07-28 round 1).
     q_i_new = jnp.maximum(jnp.clip(q_i, 0.0) + dq_i_dt * dt, 0.0)
-    # Gradient only: the trace that sublimation leaves must not steer the number.
-    _q_i_lim = mg2_absent_gradient_gate(q_i_new, q_i_new)
+    # Gradient only: what is left where the step takes nearly all of the ice must
+    # not steer the number (new ice, from splinters for example, does).
+    _q_i_lim = mg2_absent_gradient_gate(
+        q_i_new, q_i_new, _ICE_LEFT_FRACTION * jnp.clip(q_i, 0.0))
     _ci_psd = jnp.pi * config.rho_cloud_ice
     n_i_hi = lami_hi ** 3 * _q_i_lim / _ci_psd
     n_i_lo = lami_lo ** 3 * _q_i_lim / _ci_psd
