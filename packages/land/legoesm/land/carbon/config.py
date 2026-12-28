@@ -108,7 +108,7 @@ class FireParams(NamedTuple):
     """What fire does to each pool on burned ground: ``burnt_*`` is the share that goes to the
     atmosphere, ``killed_*`` the share of the rest that becomes dead matter, both 0-1, scalar or
     ``(ncol,)``.  See :mod:`legoesm.land.carbon.fire`; :func:`~legoesm.land.carbon.fire.clm5_fire_params`
-    gives CLM5's values per plant type."""
+    gives CLM5's values per plant type, with the trees that survive left alone."""
     burnt_lab: jax.Array
     burnt_fol: jax.Array
     burnt_root: jax.Array

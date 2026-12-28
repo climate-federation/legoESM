@@ -7,7 +7,7 @@ import pytest
 
 from legoesm.land.carbon import CarbonConfig, CarbonState, init_carbon_state, step_carbon
 from legoesm.land.carbon.config import FireParams, som_total
-from legoesm.land.carbon.fire import _CLM5_FIRE, _SERIES_BELOW, Burning, burn, burning_at, clm5_fire_params
+from legoesm.land.carbon.fire import _CLM5_FIRE, _SERIES_BELOW, Burning, burn, burning_at, clm5_fire_params, tree_mortality
 from legoesm.land.surface_params import CLM5_PFT_NAMES
 
 pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="requires x64")
@@ -146,17 +146,41 @@ def test_clm5_values_follow_the_plants_of_a_column():
     cover[1, 0] = .4                                      # bare ground does not count
     cover[2, 0] = 1.                                      # nothing but bare ground: finite, whatever it is
     cover[3, names.index("needleleaf_evergreen_boreal")] = .2
-    p = jax.tree.map(np.asarray, clm5_fire_params(cover))
-    np.testing.assert_allclose(p.burnt_wood[[1, 3]], [.27, .3])             # wood is the trees' alone
-    np.testing.assert_allclose(p.killed_wood[[1, 3]], [.10, .15])
-    np.testing.assert_allclose(p.killed_root[[0, 1, 3]], [.2, (.2 + .1) / 2, .15])
-    np.testing.assert_allclose(p.killed_lab[[0, 1, 3]], [.8, (.8 + .35) / 2, .5])
+    dead = np.array([.5, .02, .3, .6])
+    p = jax.tree.map(np.asarray, clm5_fire_params(cover, dead))
+    lost = {q: getattr(p, "burnt_" + q) + (1 - getattr(p, "burnt_" + q)) * getattr(p, "killed_" + q) for q in ("lab", "fol", "root", "wood")}
+    np.testing.assert_allclose(p.burnt_wood[[1, 3]], [.02 * .27, .6 * .3])            # wood is the trees' alone
+    np.testing.assert_allclose(lost["wood"][[1, 3]], [.02, .6])                       # a dead tree loses everything, a living one nothing
+    np.testing.assert_allclose(p.burnt_fol[[0, 1, 3]], [.8, (.8 + .02 * .8) / 2, .6 * .8])
+    np.testing.assert_allclose(lost["fol"][[0, 1, 3]], [.96, (.96 + .02) / 2, .6])
+    np.testing.assert_allclose(lost["root"][[0, 1, 3]], [.2, (.2 + .02) / 2, .6])
+    np.testing.assert_allclose(lost["lab"][[0, 1, 3]], [.96, (.96 + .02) / 2, .6])
     np.testing.assert_allclose((p.burnt_root, p.burnt_som_active, p.killed_lit), 0.)
     np.testing.assert_allclose(p.burnt_lit, .5)
     assert all(np.all(np.isfinite(v)) and np.shape(v) == (4,) for v in p)
     for wrong in (cover[:, :-1], np.where(cover == 0, np.nan, cover), -cover):
         with pytest.raises(ValueError, match="CLM5 plant types"):
-            clm5_fire_params(wrong)
+            clm5_fire_params(wrong, dead)
+    for wrong in (dead[:-1], .5, dead + .5, np.where(dead > .5, np.nan, dead)):
+        with pytest.raises(ValueError, match="one share of dead trees per column"):
+            clm5_fire_params(cover, wrong)
+
+
+def test_grass_and_shrubs_burn_with_clm5s_values_however_many_trees_survive():
+    others = [k for k, name in enumerate(CLM5_PFT_NAMES) if k and ("shrub" in name or not name.startswith(("needleleaf", "broadleaf")))]
+    assert len(others) == 8
+    for dead in (0., .7):
+        p = jax.tree.map(np.asarray, clm5_fire_params(np.eye(len(CLM5_PFT_NAMES))[others], np.full(8, dead)))
+        for got, column in ((p.burnt_fol, 0), (p.burnt_lab, 2), (p.killed_fol, 3), (p.killed_root, 5), (p.killed_lab, 6)):
+            np.testing.assert_allclose(got, np.array(_CLM5_FIRE)[others, column], rtol=1e-12)
+        shrubs = ["shrub" in CLM5_PFT_NAMES[k] for k in others]
+        np.testing.assert_allclose(p.burnt_wood[shrubs], .35), np.testing.assert_allclose(p.killed_wood[shrubs], .17)
+
+
+def test_trees_die_in_forests_and_survive_in_savannas():
+    """GFED3 (van der Werf et al. 2010, sec. 2.4.4): 1 % in savannas, more from 30 % tree cover, 60 % above 70 %."""
+    np.testing.assert_allclose(tree_mortality(np.array([0., .1, .5, .9, 1.])), [.01, .01, .01 + .59 / 2, .6, .6], atol=1e-4)
+    assert tree_mortality(.3) < .02 and tree_mortality(.7) > .59 and np.all(np.diff(tree_mortality(np.linspace(0, 1, 50))) > 0)
 
 
 def test_every_hour_reads_its_own_month_and_the_shares_fill_it():
