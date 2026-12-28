@@ -263,7 +263,7 @@ def plot_updraught_top(out_dir, output):
     ax.legend(fontsize=8, ncol=2, loc="upper left")
 
     ax = axes[1, 1]
-    q = np.array(get("top_minus_reference_hpa"))
+    q = np.array([v or [np.nan] * 3 for v in get("top_minus_reference_hpa")])
     ax.axhline(0, c="k", lw=0.6)
     ax.vlines(x, q[:, 0], q[:, 2], color=blue, lw=6, alpha=0.35, label="middle half")
     ax.plot(x, q[:, 1], "o", c=blue, ms=8, label="median")

@@ -88,21 +88,29 @@ def _with_stages(column, scale):
                 w2=st["zwu2h"], buoy=st["zbuoh"], lu=st["zlu"], tu=st["ztu"])
             return out
 
-        def keep_entrainment(lo, hi, body, init):
+        def keep_level(lo, hi, body, init):
+            """What cuascn does not return: ZDMFEN (it returns PDMFEN, less the detrainment)
+            and whether water condensed, the only case in which it writes ZBUO(JK)."""
             def level(i, st):
-                out = body(i, st)       # level JK = hi + 2 - i; cuascn returns only PDMFEN,
-                return dict(out, entrained=out["entrained"].at[hi + 2 - i].set(out["zdmfen"]))
-            return loop(lo, hi, level, dict(init, entrained=jnp.zeros_like(init["pmfu"])))
+                jk = hi + 2 - i
+                out = body(i, dict(st, zbuo=st["zbuo"].at[jk].set(jnp.inf)))
+                b = out["zbuo"][jk]
+                unwritten = jnp.isposinf(b)
+                return dict(out, entrained=out["entrained"].at[jk].set(out["zdmfen"]),
+                            condensed=out["condensed"].at[jk].set(~unwritten),
+                            zbuo=out["zbuo"].at[jk].set(jnp.where(unwritten, 0.0, b)))
+            zero = jnp.zeros_like(init["pmfu"])
+            return loop(lo, hi, level, dict(init, entrained=zero, condensed=zero > 0.0))
 
         def updraught(*a, **k):
             x = inspect.signature(cuascn).bind(*a, **k).arguments
             x.update({n: x[n] * f for n, f in scale.items()})
-            with patch.object(jax.lax, "fori_loop", keep_entrainment):
-                out = cuascn(**x)       # the entrainment minus the first-guess detrainment
+            with patch.object(jax.lax, "fori_loop", keep_level):
+                out = cuascn(**x)
             seen["ascent"] = dict(
                 {n: out[n] for n in ("kcbot", "kctop", "ktype", "ldcum", "pmfu", "zbuo",
                                      "pkineu", "plu", "plrain", "ptu", "pdmfen", "entrained",
-                                     "ptenh", "pqenh", "pmfude_rate")},
+                                     "condensed", "ptenh", "pqenh", "pmfude_rate")},
                 **{n: x[n] for n in ("paph", "pgeo", "pgeoh", "pten", "pqen", "pqsen")},
                 entry_ktype=x["ktype"],
                 tvenh=x["ptenh"] * (1.0 + x["th"].RETV * x["pqenh"]))
@@ -266,8 +274,8 @@ def level_table(stages, i=0, *, constant=None):
             if not m1 > 0.0:
                 break
             en = a["entrained"][jk]
-            turbulent = en - a["pdmfen"][jk]        # the first-guess detrainment
-            d = min(1.0, (1.0 + const("Z_CWDRAG")) * (en if en > 0.0 else turbulent)
+            first_guess = en - a["pdmfen"][jk]      # turbulent detrainment and the flux cap
+            d = min(1.0, (1.0 + const("Z_CWDRAG")) * (en if en > 0.0 else first_guess)
                     / max(ascent.RMFCMIN, m1))
             tv = a["ptenh"][jk] * (1.0 + th.RETV * a["pqenh"][jk])
             mean_b = 0.5 * (a["zbuo"][jk] + a["zbuo"][jk + 1])
@@ -278,14 +286,15 @@ def level_table(stages, i=0, *, constant=None):
             row.update(
                 buoy_k=a["zbuo"][jk],
                 load_k=a["ptu"][jk] * (a["plu"][jk + 1] + a["plrain"][jk + 1]),
-                # fractions of the mass flux from below; the detrainment is turbulent plus organised
+                # fractions of the mass flux from below; organised detrainment is the excess
+                # of the total over the first guess
                 entrained=en / m1, detrained=a["pmfude_rate"][jk] / m1,
-                detrained_turbulent=turbulent / m1,
+                detrained_first_guess=first_guess / m1,
                 mass_flux_ratio=a["pmfu"][jk] / m1, k_kept=kept, k_buoy=work, k=kept + work,
                 k_port=a["pkineu"][jk],
-                # the buoyancy is written, and the energy test made, only where water condenses
+                # the energy test is made only where water condenses
                 ends=("" if a["pmfu"][jk] > 0.0 else
-                      ENDS[2] if a["zbuo"][jk] == 0.0 else
+                      ENDS[2] if not a["condensed"][jk] else
                       ENDS[0] if kept + work <= 0.0 else
                       ENDS[1] if a["zbuo"][jk] <= ascent.ZBUO_TOP and lapse >= ascent.ZLAPSE_TOP
                       else ENDS[3]))
@@ -366,7 +375,6 @@ def _provenance():
 
 def main_levels(out_dir):
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     payload = dict(provenance=_provenance(), grids={})
     for name in SYNTHETIC:
         col = synthetic(name)
@@ -418,7 +426,6 @@ def main_extract(folder, date, hour, n=1000):
     """``n`` columns of the hourly ERA5 model-level analysis (DKRZ pool): the grid points
     nearest to points drawn uniformly on the sphere between 60S and 60N (seed = date)."""
     folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
     draw, edge = random.Random(int(date.replace("-", ""))), math.sin(math.radians(60.0))
     lat = [math.degrees(math.asin(draw.uniform(-edge, edge))) for _ in range(n)]
     lon = [draw.uniform(0.0, 360.0) for _ in range(n)]
@@ -529,7 +536,6 @@ def main_openifs(out_dir, build, folders):
     """OpenIFS itself on the synthetic sounding at every level count, and the port
     (exact switches) against it on the issue's grids and on the ERA5 columns."""
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     rows, port, reference = [], {}, {}
     for n in LADDER:
         col = synthetic(f"sigma L{n}")
@@ -559,7 +565,6 @@ def main_openifs(out_dir, build, folders):
 
 def main_columns(out_dir, folders, only=None):
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     c = read_folders(folders)
     for name, g in grids(c).items():
         if only and name not in only:
@@ -675,6 +680,7 @@ def main(argv=None):
     ap.add_argument("--hour", type=int, default=12, help="UTC hour of the extract part")
     a = ap.parse_args(argv)
     set_policy(PrecisionPolicy.fp64())      # x64 alone leaves the vertical grids in float32
+    Path(a.out).mkdir(parents=True, exist_ok=True)
     if a.part == "levels":
         main_levels(a.out)
     elif a.part == "extract":
