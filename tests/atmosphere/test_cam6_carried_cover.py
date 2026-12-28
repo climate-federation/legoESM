@@ -99,7 +99,7 @@ def _lane(carried, monkeypatch, seen):
 
     from legoesm.atmosphere.physics.combined import make_physics
     from legoesm.atmosphere.physics.convection import integration as ci
-    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig, ZhangMcFarlaneConfig
     from legoesm.atmosphere.physics.microphysics import integration as mi
     from legoesm.atmosphere.physics.physics_state import init_physics_state
     from legoesm.atmosphere.physics.radiation import RadiationConfig
@@ -134,7 +134,8 @@ def _lane(carried, monkeypatch, seen):
     cloud_config = CloudConfig(scheme="cam6_clubb", cam6_carried_cover=carried)
     cfg = cfg._replace(
         module_checkpoint=False,         # the spies read concrete values
-        convection=ConvectionConfig(scheme="zhang_mcfarlane"),
+        convection=ConvectionConfig(scheme="zhang_mcfarlane", zhang_mcfarlane=ZhangMcFarlaneConfig(
+            land_fraction="none")),
         radiation=RadiationConfig(scheme="rrtmgp", cloud_scheme="cam6_clubb",
                                   cloud_config=cloud_config, use_clubb_cloud_fraction=True,
                                   rrtmgp=RRTMGPConfig(include_clouds=True)))
@@ -191,7 +192,7 @@ def test_lanes_without_the_carry_refuse_it():
                                 cloud_config=CAM)
     with pytest.raises(ValueError, match="nothing writes it"):
         make_microphysics_physics(MicrophysicsConfig(scheme="morrison"), "mpas", 600.0,
-                                  cloud_config=CAM)
+                                  cloud_config=CAM, relvar_from_clubb=True)
     from legoesm.driver.config import ExperimentConfig
     with pytest.raises(ValueError, match="cloud_cam6_carried_cover=True needs"):
         ExperimentConfig(cloud_cam6_carried_cover=True).validate_strict()
