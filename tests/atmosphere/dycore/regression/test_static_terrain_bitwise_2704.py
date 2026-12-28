@@ -185,9 +185,9 @@ def _spectral_nh(integ):
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
         SpectralCompressibleEulerModel, SpectralNHConfig,
-        dcmip25_tc2_init_spectral)
+        legoesm_tc2_init_spectral)
     grid = create_gaussian_grid(10, allow_unsupported_backend=True)
-    s0, hc, tm = dcmip25_tc2_init_spectral(grid, n_levels=10)
+    s0, hc, tm = legoesm_tc2_init_spectral(grid, n_levels=10)
     m = SpectralCompressibleEulerModel(grid, hc, tm, SpectralNHConfig(),
                                        allow_unsupported_backend=True)
     return (lambda s: m.step(s, 2.0), s0, lambda s: s.phis_hat.data,
