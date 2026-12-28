@@ -9,7 +9,7 @@ from legoesm.land.restart import file_md5
 LAT, LON = (v.ravel() for v in np.meshgrid([-45.0, 45.0], [0.0, 90.0, 180.0, 270.0], indexing="ij"))
 PLACE = np.array([1, 6, 3])
 FIT = {"place": PLACE, "lat": LAT[PLACE], "lon": LON[PLACE], "LCMA": np.array([30.0, 60.0, 90.0]),
-       "leaf_lifespan": np.array([1.2, 2.0, 4.0]), "initial_C_fol": np.zeros(3), "update": 40, "identity": np.zeros(4, np.uint8)}
+       "leaf_lifespan": np.array([1.2, 2.0, 4.0]), "by_type_place": np.arange(8), "by_type_LCMA": np.full((8, 17), 40.0), "initial_C_fol": np.zeros(3), "update": 40, "identity": np.zeros(4, np.uint8)}
 
 
 def read(tmp_path, **changes):

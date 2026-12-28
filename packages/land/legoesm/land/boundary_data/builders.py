@@ -54,6 +54,7 @@ from legoesm.land.boundary_data._internals import (
     annual_leaf_area,
     leaf_mixture,
     pft_lookup_arrays,
+    plant_lookup_arrays,
     cover1d,
 )
 
@@ -108,6 +109,7 @@ def build_canopy_params(
     year=None,
     plant_mixture: bool = False,
     vcmax25_scale=None,
+    plant_constants: str = "calibrated",
 ) -> CanopyLandParams:
     """Per-column :class:`CanopyLandParams` from surface data at ``day_of_year``.
 
@@ -136,10 +138,11 @@ def build_canopy_params(
     of the leaves of all plant types instead of the dominant type's.
     ``vcmax25_scale`` (``CanopyConfig.vcmax25_scale_per_pft``): factor on each
     plant type's leaf capacity.
+    ``plant_constants``: the field of ``CanopyConfig``.
     """
     dom = dominant_pft_index(gsd, year)                     # (ncol,)
     ncol = dom.shape[0]
-    lut = pft_lookup_arrays(vcmax25_scale)
+    lut = plant_lookup_arrays(plant_constants, vcmax25_scale)
 
     # LAI / canopy height of the dominant PFT at this day-of-year.
     lai_m = np.asarray(interp_monthly(gsd.lai_monthly, jnp.asarray(float(day_of_year))))
@@ -192,6 +195,9 @@ def build_canopy_params(
             *(jnp.asarray(lut[k]) for k in ("fc4", "vc3", "vc4"))).T
 
     full = lambda v: jnp.full(ncol, v)
+    stomata = (full(M_C3), full(M_C4), full(B0_C3), full(B0_C4))
+    if "slope" in lut:
+        stomata = [jnp.asarray(lut[k][dom]) for k in ("slope", "slope", "intercept", "intercept")]
     return CanopyLandParams(
         LAI=jnp.asarray(LAI),
         hc=jnp.asarray(hc_col),
@@ -199,7 +205,7 @@ def build_canopy_params(
         FNonVeg=jnp.asarray(1.0 - is_veg),       # bare-dominant columns -> non-veg
         CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=vc3, Vcmax25_C4_leaf=vc4,
-        m_C3=full(M_C3), m_C4=full(M_C4), b0_C3=full(B0_C3), b0_C4=full(B0_C4),
+        m_C3=stomata[0], m_C4=stomata[1], b0_C3=stomata[2], b0_C4=stomata[3],
         alf=full(ALF_DEFAULT), TgC=full(float(tgc_C)),
         ALB_VIS=jnp.asarray(alb_vis), ALB_NIR=jnp.asarray(alb_nir),
         emissivity=full(EMISS_VEG),
@@ -416,7 +422,8 @@ def surface_data_to_land_params(gsd, surface_scheme, day_of_year, theta_top, *,
         return build_canopy_params(gsd, day_of_year, theta_top, year=year,
                                    pft_root_params=pft_root_params,
                                    plant_mixture=surface_scheme.plant_mixture,
-                                   vcmax25_scale=surface_scheme.vcmax25_scale_per_pft, **_gk)
+                                   vcmax25_scale=surface_scheme.vcmax25_scale_per_pft,
+                                   plant_constants=surface_scheme.plant_constants, **_gk)
     # SEB / CLM-ML path: the provider takes a single BROADBAND ice albedo, which
     # is the 0.5/0.5 vis-NIR integral the canopy pair collapses to (see
     # GLACIER_ALBEDO_DEFAULT == 0.5*(GLACIER_ALB_VIS + GLACIER_ALB_NIR)).

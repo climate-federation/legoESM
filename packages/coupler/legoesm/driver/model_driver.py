@@ -2475,6 +2475,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         cfg = cfg._replace(thermal=clm5_soil_thermal_config(
             surface_map, make_soil_grid(cfg.soil_grid).z_node))
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
+    cfg = cfg._replace(ground_exchange=config.land_ground_exchange)
+    logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")
@@ -2585,10 +2587,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     # calibration bake rebuilds ``surface_scheme`` at its library default.
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
         _sb0 = bool(config.land_canopy_stress_b0)
-        cfg = cfg._replace(
-            surface_scheme=cfg.surface_scheme._replace(stress_b0=_sb0))
+        _plants = config.land_canopy_plant_constants
+        cfg = cfg._replace(surface_scheme=cfg.surface_scheme._replace(
+            stress_b0=_sb0, n_plant_types=config.land_canopy_plant_types,
+            plant_constants=_plants,
+            stomatal_model=("medlyn_clm" if _plants == "clm5"
+                            else cfg.surface_scheme.stomatal_model)))
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
+        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s",
+                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model)
     if config.land_canopy_interception:
         from legoesm.land.canopy.interception import InterceptionConfig
         cfg = cfg._replace(interception=InterceptionConfig())
@@ -3608,6 +3616,8 @@ class ModelDriver:
         for name, val in popped.items():
             arr = _to_local(jnp.asarray(val))
             ref = getattr(template, name)
+            if name in _LAND_ML_CACHE_FIELDS and arr.shape != getattr(ref, "shape", None):
+                continue   # e.g. another number of plant types: the cache cold-starts
             if arr.shape != ref.shape:
                 raise ValueError(
                     f"land_ml checkpoint field '{name}' has shape "

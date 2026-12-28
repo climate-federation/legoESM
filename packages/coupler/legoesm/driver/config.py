@@ -2959,6 +2959,20 @@ class ExperimentConfig(NamedTuple):
     # land_snow_insulation: without it the frozen ground of Alaska loses 42 W/m2 on
     # January nights, against 10 in CESM2.
     land_soil_heat_scheme: str = "calibrated"
+    # Evaporation and heat exchange of the ground under the two-leaf canopy:
+    # "sellers" (resistance of the top soil layer by Sellers 1992, a litter resistance,
+    # exchange weight exp(-0.5 clumping leaf area)) or "clm5" (dry surface layer of
+    # Swenson & Lawrence 2014, no litter, exchange weight exp(-(leaf + stem area)));
+    # MultiLayerLandConfig.ground_exchange.
+    land_ground_exchange: str = "sellers"
+    # Two-leaf canopy: how many plant types of a cell, the largest by area, get their
+    # own canopy over the cell's one soil and snow (CanopyConfig.n_plant_types); 1 =
+    # the largest type stands for the whole cell.  Five hold 99 % of the plant area.
+    land_canopy_plant_types: int = 1
+    # ... and leaf capacity, stomatal slope and intercept per plant type:
+    # "calibrated" = the two-leaf canopy's own with its Ball-Berry stomata, "clm5" =
+    # CLM5's with its Medlyn stomata at the leaf surface (CanopyConfig.plant_constants).
+    land_canopy_plant_constants: str = "calibrated"
     # MorrisonConfig.mg2_berg_eff_factor = CAM micro_mg_berg_eff_factor; read
     # only on the MG2 snow path (needs morrison_warm_rain_incloud).
     morrison_mg2_berg_eff_factor: float = 1.0
@@ -3927,6 +3941,29 @@ class ExperimentConfig(NamedTuple):
         if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
             errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
                           "no other land has soil layers.")
+        if self.land_ground_exchange not in ("sellers", "clm5"):
+            errors.append(f"Unknown land_ground_exchange {self.land_ground_exchange!r}; "
+                          "expected 'sellers' or 'clm5'.")
+        if self.land_ground_exchange == "clm5" and not (
+                self.use_multilayer_land and self.land_surface_scheme == "two_leaf"
+                and self.land_params_refresh):
+            errors.append(
+                "land_ground_exchange='clm5' requires use_multilayer_land with "
+                "land_surface_scheme='two_leaf' (the canopy that takes it) and "
+                "land_params_refresh (only the refresh carries the stem area).")
+        if self.land_canopy_plant_constants not in ("calibrated", "clm5"):
+            errors.append("Unknown land_canopy_plant_constants "
+                          f"{self.land_canopy_plant_constants!r}; expected 'calibrated' or 'clm5'.")
+        if self.land_canopy_plant_constants == "clm5" and not (
+                self.use_multilayer_land and self.land_surface_scheme == "two_leaf"):
+            errors.append("land_canopy_plant_constants='clm5' requires use_multilayer_land "
+                          "with land_surface_scheme='two_leaf': no other land reads it.")
+        if not 1 <= self.land_canopy_plant_types <= 17:
+            errors.append("land_canopy_plant_types must be 1 to 17 (bare ground and 16 "
+                          f"plant types), got {self.land_canopy_plant_types!r}.")
+        elif self.land_canopy_plant_types > 1 and not self.land_canopy_two_stream_albedo:
+            errors.append("land_canopy_plant_types > 1 requires land_canopy_two_stream_albedo "
+                          "(the types share the brightness of all plants of the cell).")
         if self.land_canopy_snow and not (
                 self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"):
             errors.append(
