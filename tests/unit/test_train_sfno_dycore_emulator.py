@@ -545,7 +545,7 @@ def native_data(tmp_path_factory):
             260.0 + noise(10.0), -3000.0 + noise(50.0), noise(d), np.abs(noise(5e-3))], axis=-1)
         x, y = fields(0.0), fields(0.1)
         xr.Dataset({"x": (("lat", "lon", "channel"), x.astype(np.float32)),
-                    "y": (("lat", "lon", "channel"), y.astype(np.float32))}
+                    "y": (("lat", "lon", "channel"), y.astype(np.float32))}, attrs={"hours": 3.0}
                    ).to_zarr(str(root / f"{tag}.zarr"), mode="w")
     return root, grid
 
@@ -752,22 +752,26 @@ def test_rates_at_a_predicted_state(monkeypatch):
     assert near(rates(grid, state, fine), rates(grid, state, change), 1e-10)
 
 
-@pytest.mark.parametrize("mode,rates,stages", [
-    ("inputs", False, 1), ("both", False, 1), ("both", True, 1), (None, True, 1), ("both", True, 2)])
+@pytest.mark.parametrize("mode,rates,stages,carry", [
+    ("inputs", False, 1, None), ("both", False, 1, None), ("both", True, 1, None), (None, True, 1, None),
+    ("both", True, 2, None), ("both", True, 1, 3.0), (None, False, 1, 3.0), ("both", True, 2, 3.0)])
 def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, rates,
-                                                  stages):
+                                                  stages, carry):
     for k in trainer.SH_ENV:
         monkeypatch.delenv(k, raising=False)
     root, _ = native_data
     flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex")
     more = (*(("--wind-scalars", mode) if mode else ()), *(("--start-rates",) if rates else ()),
-            *(("--stages", "2", "--n-blocks", "2") if stages == 2 else ()))
+            *(("--stages", "2", "--n-blocks", "2") if stages == 2 else ()),
+            *(("--carry-hours", str(carry)) if carry else ()))
     out = tmp_path / "run"
     trainer.main(_args(root, out, 2, *flag, *more))
     run, stats = json.loads((out / "run.json").read_text()), dict(np.load(out / "stats.npz"))
     assert run.get("wind_scalars") == mode and run.get("start_rates", False) is rates
     assert run.get("stages", 1) == stages and ("stages" in run) == (stages == 2)
-    size = {"wind_scalar_std": 4 * KM if mode else None, "start_rate_std": 4 * KM + 1 if rates else None}
+    assert run.get("carry_hours") == carry and ("carry_hours" in run) == bool(carry)
+    size = {"wind_scalar_std": 4 * KM if mode else None, "start_rate_std": 4 * KM + 1 if rates else None,
+            "carried_std": 6 * KM if carry else None}
     for k, n in size.items():
         assert (k in stats) == (n is not None) and (n is None or (stats[k].shape == (n,) and stats[k].min() > 0))
     n = np.load(root / "grid_static.npz")["channels"].size
@@ -790,6 +794,8 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
         trainer.main(_args(data[0], tmp_path / "b", 1, *more))
     with pytest.raises(SystemExit, match="needs --start-rates"):
         trainer.main(_args(root, tmp_path / "c", 1, *flag, "--stages", "2"))
+    with pytest.raises(SystemExit, match="forecasts are"):
+        trainer.main(_args(root, tmp_path / "d", 1, *flag, "--carry-hours", "6"))
 
 
 def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():

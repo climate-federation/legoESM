@@ -176,6 +176,36 @@ def wind_from_scalars(grid, scalars):
     return tuple((a / grid.cos_lat[:, None, None]).astype(scalars.dtype) for a in parts)
 
 
+def native_levels(static, dtype):
+    from legoesm.grids.vertical import create_hybrid_coordinate
+    p_ref = 1e5
+    return create_hybrid_coordinate(static["bk"].size - 1, static["ak_pa"] / p_ref, static["bk"],
+                                    p_ref, dtype=dtype)
+
+
+def carried_fields(static, dtype, hours):
+    """``(grid, state) -> (lat, lon, 6 level)``: how temperature, humidity, the two wind
+    components and the wind's rotational and divergent part (:func:`wind_scalars`)
+    would change if the start's own wind carried them along the levels for ``hours``.
+
+    The network's filters hold one matrix per degree and its other layers act
+    point by point: neither moves a pattern by a distance that differs from
+    place to place."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import carried
+    levels = native_levels(static, dtype)
+
+    def change(grid, state):
+        new = carried(grid, levels, state, 3600.0 * hours)
+        d = {k: new[k] - state[k] for k in ("t", "q", "u", "v")}
+        with jax.default_matmul_precision("highest"):
+            parts = wind_scalars(grid, d["u"], d["v"])[..., :2 * d["u"].shape[-1]]
+        return jnp.concatenate([*d.values(), parts], axis=-1)
+
+    return change
+
+
 def start_rates(static, dtype):
     """``(grid, state, change=None) -> (lat, lon, 4 level + 1)``: how fast the hydrostatic
     primitive equations change a model-level state: temperature, humidity, the rotational
@@ -205,9 +235,7 @@ def start_rates(static, dtype):
         sh_synthesis_3d,
         vordiv_from_uv_3d,
     )
-    from legoesm.grids.vertical import create_hybrid_coordinate
-    p_ref, n = 1e5, static["bk"].size - 1
-    levels = create_hybrid_coordinate(n, static["ak_pa"] / p_ref, static["bk"], p_ref, dtype=dtype)
+    n, levels = static["bk"].size - 1, native_levels(static, dtype)
     height = jnp.asarray(static["surface_height_m"], dtype)[..., None]
     config = SpectralPEConfig(dealiasing_fraction=0.0)      # the mask is applied here
 
@@ -250,6 +278,8 @@ def extra_inputs(run, static, dtype):
         extra["wind_scalar_std"] = lambda grid, state: wind_scalars(grid, state["u"], state["v"])
     if run.get("start_rates"):
         extra["start_rate_std"] = start_rates(static, dtype)
+    if run.get("carry_hours"):
+        extra["carried_std"] = carried_fields(static, dtype, run["carry_hours"])
     return extra
 
 
@@ -451,7 +481,8 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
     from legoesm.ml.training import TrainingConfig, create_optimizer
     drop = set(np.asarray(const).tolist())
     n_lev = (n_state - 1) // 6
-    n_extra = 4 * n_lev * bool(run.get("wind_scalars")) + (4 * n_lev + 1) * bool(run.get("start_rates"))
+    n_extra = (4 * n_lev * bool(run.get("wind_scalars")) + (4 * n_lev + 1) * bool(run.get("start_rates"))
+               + 6 * n_lev * bool(run.get("carry_hours")))
     keep = tuple(i for i in range(n_state + n_plev + N_STATIC + n_extra) if i not in drop)
     wind_std = ()
     if run.get("wind_scalars") == "both":
@@ -593,6 +624,9 @@ def main(argv=None):
     ap.add_argument("--start-rates", action="store_true",
                     help="model-level data only: show the network how fast the primitive "
                     "equations change the start (temperature, humidity, wind, surface pressure)")
+    ap.add_argument("--carry-hours", type=float, default=None,
+                    help="model-level data only: show the network how the start would change if its "
+                    "own wind carried it along the levels for this long, the data's forecast length")
     ap.add_argument("--stages", type=int, choices=(1, 2), default=1,
                     help="2: half of the blocks make a first guess, the rates of --start-rates "
                     "are computed again there, and the other half corrects it; the training loss "
@@ -625,11 +659,12 @@ def main(argv=None):
         raise SystemExit("--conserve-q-width goes with model-level data, and only with it")
     if args.conserve_q_width is not None and not 0.0 < args.conserve_q_width < np.inf:
         raise SystemExit("--conserve-q-width must be positive and finite")
-    if args.wind_scalars or args.start_rates:
+    if args.wind_scalars or args.start_rates or args.carry_hours is not None:
         if "ak_pa" not in static.files:
-            raise SystemExit("--wind-scalars and --start-rates need model-level data")
+            raise SystemExit("--wind-scalars, --start-rates and --carry-hours need model-level data")
         if not np.allclose(np.sin(np.deg2rad(static["lat_deg"])), grid.sin_lat, atol=1e-5):
-            raise SystemExit("--wind-scalars, --start-rates: the data's rows do not run as the grid's")
+            raise SystemExit("--wind-scalars, --start-rates, --carry-hours: the data's rows do "
+                             "not run as the grid's")
     if args.stages == 2 and (not args.start_rates or args.n_blocks % 2):
         raise SystemExit("--stages 2 needs --start-rates and an even --n-blocks")
     extra = extra_inputs(vars(args), static, grid.weights.dtype)
@@ -647,6 +682,11 @@ def main(argv=None):
             raise SystemExit(f"no training samples in {stats_data}")
         args.stats_data = str(stats_data.resolve())
     split = {d: split_stores(d) for d in dirs}
+    if args.carry_hours is not None:
+        import xarray as xr
+        length = {float(xr.open_zarr(split[d]["train"][0]).attrs["hours"]) for d in dirs}
+        if length != {args.carry_hours}:
+            raise SystemExit(f"--carry-hours {args.carry_hours}: the data's forecasts are {length} h")
     train = [p for d in dirs for p in split[d]["train"]]
     val = [p for d in dirs for p in split[d]["validation"]]
     for d in dirs:
@@ -676,7 +716,7 @@ def main(argv=None):
               if k not in ("resume", "keep_checkpoints") and (
                   k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
-                            "wind_scalars", "start_rates") or v)
+                            "wind_scalars", "start_rates", "carry_hours") or v)
               if not (k == "stages" and v == 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],

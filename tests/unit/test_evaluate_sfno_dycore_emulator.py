@@ -153,7 +153,7 @@ def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa
         ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "y")])
 
 
-@pytest.mark.parametrize("extra", [(), ("--wind-scalars", "both", "--start-rates"), (
+@pytest.mark.parametrize("extra", [(), ("--wind-scalars", "both", "--start-rates"), ("--carry-hours", "3"), (
     "--wind-scalars", "both", "--start-rates", "--stages", "2", "--n-blocks", "2")])
 def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_path, extra):  # noqa: F811
     root, grid = native_data
