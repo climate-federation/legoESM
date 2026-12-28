@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 
 import jax
@@ -258,6 +259,13 @@ def _params():
         ALB_VIS=jnp.full(_N, 0.05), ALB_NIR=jnp.full(_N, 0.22))
 
 
+@lru_cache(maxsize=None)
+def _step(on, node):
+    cfg, lp = _cfg(on, node), _params()
+    return jax.jit(lambda s, f: step_multilayer_land_with_diagnostics(
+        s, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=lp))
+
+
 def _run(n_steps, T_air=(258.0, 274.0, 258.0), on=True, s_can0=(5.0, 12.0, 0.0),
          node=False, ground=60.0):
     cfg = _cfg(on, node)
@@ -265,10 +273,9 @@ def _run(n_steps, T_air=(258.0, 274.0, 258.0), on=True, s_can0=(5.0, 12.0, 0.0),
     st = st._replace(snow_depth=jnp.full(_N, ground))
     if on:
         st = st._replace(W_canopy_snow=jnp.asarray(s_can0))
-    lp, f, dt = _params(), _forcing(T_air), 1800.0
+    f, dt = _forcing(T_air), 1800.0
     dz = jnp.asarray(make_soil_grid(cfg.soil_grid).dz)
-    step = jax.jit(lambda s: step_multilayer_land_with_diagnostics(
-        s, f, cfg, 1.0, dt, lat=jnp.full(_N, 1.1), land_params=lp))
+    step = _step(on, node)
 
     def water(s):
         wc = 0.0 if s.W_canopy_snow is None else s.W_canopy_snow
@@ -277,7 +284,7 @@ def _run(n_steps, T_air=(258.0, 274.0, 258.0), on=True, s_can0=(5.0, 12.0, 0.0),
 
     out = []
     for _ in range(n_steps):
-        s2, r, _, so = step(st)
+        s2, r, _, so = step(st, f)
         out.append((st, s2, r, so))
         st = s2
     return f, dt, water, out
