@@ -338,11 +338,11 @@ def test_flag_off_bit_exact_regression(small_model_pieces):
 #    forcing so the barotropic split is untouched).
 # ---------------------------------------------------------------------------
 
-def _diag_state(grid, z_coord):
+def _diag_state(grid, z_coord, **sea_floor):
     from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
     state = rest_state_latlon_cgrid_ocean(
         grid, z_coord,
-        T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0, H_max=4000.0,
+        T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0, H_max=4000.0, **sea_floor,
     )
     rng = np.random.default_rng(7)
     n_lat, n_lon = grid.n_lat, grid.n_lon
@@ -366,14 +366,14 @@ def test_flag_on_reports_vertadv_but_keeps_only_its_depth_mean_in_du_dt(scheme):
     # a NON-zero vertadv term (the start-of-step explicit estimate of the
     # step-level implicit operator) AND only its depth mean may be in du_dt:
     # the stage runs after the barotropic solve and cannot apply that part.
-    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.latlon import create_latlon_geometry
     from legoesm.ocean.vertical import create_ocean_z_star
     from legoesm.ocean.state import LatLonCGridOceanConfig
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
         latlon_cgrid_ocean_baroclinic_tendencies,
     )
 
-    grid = create_latlon_grid(n_lat=24, n_lon=48)
+    grid = create_latlon_geometry(24, 48)
     z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
     state = _diag_state(grid, z_coord)
 
@@ -419,6 +419,45 @@ def test_flag_on_reports_vertadv_but_keeps_only_its_depth_mean_in_du_dt(scheme):
         # total_* mirrors du_dt (the slow forcing).
         np.testing.assert_allclose(total, d_dt, rtol=0, atol=1e-12)
         np.testing.assert_allclose(s, total + shear(va), rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
+def test_stage_leaves_the_depth_summed_tendency_unchanged(scheme):
+    """Over a stepped sea floor sum_k h du_dt is the same with the stage as with the whole term in
+    the tendency, to round-off: the part the stage cannot apply is handed over exactly once."""
+    from legoesm.grids.latlon import create_latlon_geometry
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import min_cell_to_uface, min_cell_to_vface
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        latlon_cgrid_ocean_baroclinic_tendencies,
+    )
+    from legoesm.ocean.init_latlon_cgrid import make_partial_cell_latlon
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+
+    grid = create_latlon_geometry(24, 48)
+    wet = np.ones((24, 48))
+    wet[[0, -1]] = wet[8:14, 10:20] = 0.0
+    depth = wet * (1000.0 + 3000.0 * np.random.default_rng(3).random(wet.shape))
+    z_coord, depth, wet = make_partial_cell_latlon(
+        create_ocean_z_star(n_levels=10, H_max=4000.0), depth, wet, smoothing_passes=0)
+    state = _diag_state(grid, z_coord, land_mask_override=jnp.asarray(wet),
+                        H_bathy_override=jnp.asarray(depth))
+    h = compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord)
+    h = {"u": np.asarray(min_cell_to_uface(h)), "v": np.asarray(min_cell_to_vface(h, grid))}
+    state = state._replace(**{k: getattr(state, k).replace(
+        data=getattr(state, k).data * (h[k] > 0)) for k in h})
+    cfg = LatLonCGridOceanConfig.from_flat(
+        A_h=1.0e4, A_v=0.0, bottom_drag_r=0.0, vertical_momentum_scheme=scheme)
+    whole, diag = latlon_cgrid_ocean_baroclinic_tendencies(
+        state, grid, z_coord, cfg, diagnose_momentum=True)
+    stage = latlon_cgrid_ocean_baroclinic_tendencies(
+        state, grid, z_coord, cfg._replace(adaptive_implicit_vertadv=True))
+    for k in h:
+        total = lambda f: (np.asarray(f.data) * h[k]).sum(-1)
+        term = np.abs(total(getattr(diag, f"vertadv_{k}"))).max()
+        assert term > 1e-6
+        diff = total(getattr(stage, f"d{k}_dt")) - total(getattr(whole, f"d{k}_dt"))
+        assert np.abs(diff).max() < 1e-9 * term
 
 
 def test_flag_off_pe_closure_bit_exact_after_refactor():
@@ -523,7 +562,8 @@ def test_step_leaves_depth_mean_to_the_barotropic_solver(small_model_pieces, sch
 
 # momentum settings of the tripole production card (orca1_faithful_card.sbatch)
 _TRIPOLE_CARD = dict(vertical_momentum_scheme="nemo_advective", momentum_time_integrator="rk3",
-                     ke_gradient_scheme="hollingsworth", barotropic_solver="implicit_cn")
+                     ke_gradient_scheme="hollingsworth", barotropic_solver="implicit_cn",
+                     barotropic_slow_forcing_depth_evaluation="min_rule_live")
 
 
 @pytest.mark.parametrize("tripole, options", [
@@ -533,13 +573,13 @@ def test_step_stage_is_the_explicit_term_at_small_courant_numbers(
         small_model_pieces, tripole, options):
     """One 60-s step with the stage and with the in-tendency term: the same change of the current,
     shear and depth mean, to a small part of the vertical term itself."""
+    from legoesm.grids.latlon import create_latlon_geometry
     from legoesm.grids.tripole import create_synthetic_tripole
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
         latlon_cgrid_ocean_baroclinic_tendencies,
     )
-    grid, z_coord, state, Config, Model = small_model_pieces
-    if tripole:
-        grid = create_synthetic_tripole(n_lat=20, n_lon=40)
+    _, z_coord, state, Config, Model = small_model_pieces
+    grid = (create_synthetic_tripole if tripole else create_latlon_geometry)(20, 40)
     config = Config().replace_flat(**options)
     u0 = np.asarray(state.u.data)
     jj, ii, kk = np.meshgrid(*(np.arange(n) for n in u0.shape), indexing="ij")
@@ -585,8 +625,13 @@ def test_aimp_refused_with_implicit_unsplit(small_model_pieces, scheme):
 
 
 def test_aimp_refused_with_weno_and_the_nemo_form(small_model_pieces):
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        latlon_cgrid_ocean_baroclinic_tendencies,
+    )
     grid, z_coord, state, Config, Model = small_model_pieces
     cfg = Config().replace_flat(adaptive_implicit_vertadv=True, momentum_advection="weno5",
                                 vertical_momentum_scheme="nemo_advective")
     with pytest.raises(ValueError, match="WENO tendency builds"):
         Model(grid, z_coord, cfg)
+    with pytest.raises(ValueError, match="WENO tendency builds"):
+        latlon_cgrid_ocean_baroclinic_tendencies(state, grid, z_coord, cfg)

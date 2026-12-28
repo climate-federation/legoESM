@@ -3266,6 +3266,21 @@ def _bc_wall_grid_filter(du_dt, dv_dt, u, v, u_mask_3d, v_mask_3d, rate_s, _mom_
     return du_dt, dv_dt
 
 
+def refuse_weno_with_nemo_stage(config) -> None:
+    """The adaptive stage leaves the depth mean of ``"nemo_advective"`` to the
+    barotropic solver; the WENO tendency has no such term to hand over."""
+    if (getattr(config, "adaptive_implicit_vertadv", False)
+            and getattr(config, "vertical_momentum_scheme",
+                        "upwind_perturbation") == "nemo_advective"
+            and config.momentum_advection.startswith("weno")):
+        raise ValueError(
+            "vertical_momentum_scheme='nemo_advective' with "
+            "adaptive_implicit_vertadv=True needs momentum_advection="
+            "'vector_invariant' or 'flux_form': the WENO tendency builds its "
+            "own vertical term, so the depth mean the adaptive stage leaves "
+            "to the barotropic solver would be lost.")
+
+
 def _bc_vertical_momentum_advection(
     du_dt, dv_dt, u_prime, v_prime, w, h_u, h_v, u_mask_3d, v_mask_3d,
     grid, _mom_adv, _weno_order, config, diagnose_momentum=False,
@@ -3343,6 +3358,7 @@ def _bc_vertical_momentum_advection(
     #     stage runs after the barotropic solve and cannot apply it, so
     #     ``du_dt`` keeps it for the slow forcing, as NEMO's stp2d does with
     #     dyn_zad on the whole ``ww``.
+    refuse_weno_with_nemo_stage(config)
     _aimp_vertadv = getattr(config, "adaptive_implicit_vertadv", False)
     _vert_mom_scheme = getattr(
         config, "vertical_momentum_scheme", "upwind_perturbation")

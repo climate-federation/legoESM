@@ -107,6 +107,7 @@ from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
     interp_to_v_points,
     interp_to_v_points_multi,
     latlon_cgrid_ocean_baroclinic_tendencies,
+    refuse_weno_with_nemo_stage,
     latlon_cgrid_explicit_tracer_sources,
     nemo_bottom_drag_rate_faces,
     nemo_drg_residual_increment,
@@ -5168,15 +5169,7 @@ class LatLonCGridOceanModel:
                 "step level), so the explicit tendency would never be "
                 "applied. Choose one.",
             )
-        if (_vert_mom_scheme == "nemo_advective"
-                and getattr(config, "adaptive_implicit_vertadv", False)
-                and config.momentum_advection.startswith("weno")):
-            raise ValueError(
-                "vertical_momentum_scheme='nemo_advective' with "
-                "adaptive_implicit_vertadv=True needs momentum_advection="
-                "'vector_invariant' or 'flux_form': the WENO tendency builds "
-                "its own vertical term, so the depth mean the adaptive stage "
-                "leaves to the barotropic solver would be lost.")
+        refuse_weno_with_nemo_stage(config)
 
         # The lat-lon C-grid applies OceanSurfaceForcing.tau/q_net/salt DIRECTLY
         # in its dynamics (+ the freshwater= arg for eta + virtual salt), so it
