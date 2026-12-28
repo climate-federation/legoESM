@@ -29,15 +29,15 @@ def test_each_factor_scales_its_trait_of_both_leaf_types_at_its_own_column():
     for name, before, after in zip(p._fields, p, scaled(p, capacity, slope)):
         if before is not None:
             np.testing.assert_array_equal(after, before * expected.get(name, 1.0), err_msg=name)
-    # The largest types of a column share its factor, on a flat axis and on a grid of faces.
+    # The largest types of a column share its factor, on a flat axis and on a grid.
     traits = {k: jnp.stack([getattr(p, k), 3.0 * getattr(p, k)], axis=-1) for k in expected}
     types = lambda **own: p._replace(tiles=PlantTiles(jnp.full((3, 2), 0.5), type(p)(**{**dict.fromkeys(p._fields), **own})))
-    grid = lambda x: x.reshape((3, 1, 1) + x.shape[1:])
-    on_faces = scaled(jax.tree.map(grid, types(**traits)), grid(capacity), grid(slope)).tiles.params
+    grid = lambda x: x.reshape((1, 3) + x.shape[1:])
+    on_grid = scaled(jax.tree.map(grid, types(**traits)), grid(capacity), grid(slope)).tiles.params
     for name, factor in expected.items():
         by_hand = traits[name] * factor[:, None]
         np.testing.assert_array_equal(getattr(scaled(types(**traits), capacity, slope).tiles.params, name), by_hand)
-        np.testing.assert_array_equal(getattr(on_faces, name), grid(by_hand))
+        np.testing.assert_array_equal(getattr(on_grid, name), grid(by_hand))
     # A type without a slope of its own has the column's, factor included.
     flat = flat_plant_types(scaled(types(**{k: v for k, v in traits.items() if k != "m_C3"}), capacity, slope))
     np.testing.assert_array_equal(flat.m_C3, jnp.repeat(p.m_C3 * slope, 2))
