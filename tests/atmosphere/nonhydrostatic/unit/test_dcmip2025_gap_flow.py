@@ -11,7 +11,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
-    MPASCompressibleEulerConfig, MPASCompressibleEulerModel)
+    MPASCompressibleEulerConfig, MPASCompressibleEulerModel, cross_surface_velocity)
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
     DCMIP2025_GAP_FLOW_PARAMS as P, dcmip2025_gap_flow_orography,
     dcmip2025_gap_flow_z_half, isothermal_solid_body_pressure, isothermal_theta_ref)
@@ -79,6 +79,11 @@ def test_initial_state_is_the_published_isothermal_balance(rotating):
     np.testing.assert_allclose(p / (rho * constants.R_d), 288.0, rtol=1e-12)
     np.testing.assert_allclose(p, isothermal_solid_body_pressure(
         mesh.latCell[:, None], tm.z_full_3d, mesh.radius, omega, P), rtol=1e-12)
+    # the ground w is the one the core itself derives from the wind
+    _, w_ground, _ = cross_surface_velocity(
+        state.u.data, state.w.data, rho, tm.z_half_3d, hc.dz, mesh)
+    assert float(jnp.max(jnp.abs(w_ground))) > 0.1
+    np.testing.assert_allclose(state.w.data[:, -1], w_ground, rtol=0, atol=1e-13)
     # Eq. 2: at sea level the pressure of the poles is 1000 hPa and rises towards
     # the equator by exp(u0 (u0 + 2 Omega a) / (2 R T))
     at = lambda lat: float(isothermal_solid_body_pressure(lat, 0.0, RADIUS, omega, P))  # noqa: E731

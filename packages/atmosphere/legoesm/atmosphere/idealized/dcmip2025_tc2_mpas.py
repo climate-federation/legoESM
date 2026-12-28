@@ -103,7 +103,7 @@ def _solid_body_state(u0, theta_prime, rho_prime, z_s, mesh, height_coord,
     # Ground w is kinematic, u.grad(z_s) (MPAS-A init, "for including terrain").
     w_data = jnp.zeros((mesh.nCells, n_levels + 1))
     _, w_sfc, _ = cross_surface_velocity(
-        u_data, w_data, base_state.rho, terrain_metric.z_half_3d,
+        u_data, w_data, base_state.rho + rho_prime, terrain_metric.z_half_3d,
         height_coord.dz, mesh)
     return MPASNonHydrostaticState(
         u=Field(data=u_data, name="u", dims=("nEdges", "level"), units="m/s"),
