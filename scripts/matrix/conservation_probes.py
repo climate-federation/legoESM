@@ -1436,7 +1436,7 @@ def _mpas_momentum(u_edge, layer_mass, mesh):
 #: surface without torque.  Every hydrostatic core then runs ONE initial
 #: state, the DCMIP-2016 baroclinic wave the cube probes always run.
 FLOW_DECKS = ("pe_spectral", "pe_speedy", "pe_latlon", "pe_mpas", "nh_icon",
-              "nh_plane", "nh_plane_spectral")
+              "nh_plane", "nh_plane_spectral", "nh_spectral", "nh_mpas")
 
 
 def _pe_ic(ic, rest, flow):
@@ -2314,12 +2314,28 @@ _NH_NOTE = ("energy = EXACT dry total energy (compute_nh_energy exact form: "
             "pi') with pi' the core's own EOS compute_exner_perturbation, "
             "w KE 0.25(w_lo^2 + w_hi^2)); rigid lid, dry (no tracers); "
             "flat terrain (mountain_height=0) so z_full is the physical "
-            "height; sponge (w only, its KE returned as heat) + del-4 "
-            "hyperdiffusion ON (matrix TC1 settings): del-4 dissipates KE "
-            "without returning it as heat, so the drift is the core's real energy change, not round-off")
+            "height; sponge + del-4 hyperdiffusion ON (matrix TC1 settings), "
+            "their loss returned as heat in the same cell (conserve_energy)")
 
 
-def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
+#: start states of the two global DCMIP TC1 probes, by deck
+_TC1_NOTE = {"rest": "DCMIP25 TC1 flat (20 m/s wind on a resting atmosphere)",
+             "flow": "20 m/s solid-body wind, balanced; its start sends "
+                     "vertical sound waves through every column"}
+
+
+def _tc1_flow(ic, state, hc, tm, sin_lat, radius, put):
+    """``state`` of the flat TC1 with the balanced theta', rho' of its own wind
+    (``ic="flow"``); ``put(state, theta', rho')`` stores them."""
+    def flow():
+        from scripts.validate.nh_steady_flow_growth import balanced_flow
+
+        from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import TC1_PARAMS
+        return put(state, *balanced_flow(hc, tm, sin_lat, TC1_PARAMS["u0"], radius))
+    return _pe_ic(ic, lambda: state, flow)
+
+
+def probe_nh_spectral(n_steps=20, n_max=21, nlev=20, ic="rest"):
     """Spectral NH (DCMIP-2025 TC1 flat, T21), matrix TC1 settings
     (``run_nonhydrostatic`` spectral arm), fixers off."""
     from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
@@ -2327,13 +2343,27 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
         SpectralNHConfig,
         dcmip25_tc1_init_spectral,
     )
-    from legoesm.grids.gaussian import create_gaussian_grid, sh_synthesis_3d, uv_from_vordiv_3d
+    from legoesm.grids.gaussian import (
+        create_gaussian_grid,
+        dealiasing_mask,
+        sh_analysis_3d,
+        sh_synthesis_3d,
+        uv_from_vordiv_3d,
+    )
 
     grid = create_gaussian_grid(n_max, run_dtype=_run_dtypes[0])
     df = SpectralNHConfig._field_defaults["dealiasing_fraction"]
     state, hc, tm = dcmip25_tc1_init_spectral(
         grid, n_levels=nlev, params={"mountain_height": 0.0},
         dealiasing_fraction=df)
+    cut = dealiasing_mask(grid, df)[:, None]
+    state = _tc1_flow(
+        ic, state, hc, tm, jnp.sin(grid.lat2d), grid.radius,
+        lambda s, th, rho: s._replace(
+            theta_prime_hat=s.theta_prime_hat.replace(
+                data=cut * sh_analysis_3d(grid, th)),
+            jrho_prime_hat=s.jrho_prime_hat.replace(
+                data=cut * sh_analysis_3d(grid, rho))))
     hc, tm = to_run_precision((hc, tm))
     # matrix TC1 (sef=1): dt = max(0.5, 6*21/N), nu4 = 2.338e15*(21/N)^4
     dt = max(0.5, 6.0 * (21.0 / n_max))
@@ -2345,12 +2375,18 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
         fix_mass=False, anchor_mass_to_initial=False,
         dealiasing_fraction=df)
     model = SpectralCompressibleEulerModel(grid, hc, tm, cfg)
-    g = model.grid
+    # measured on fp64 transforms: fp32 ones round 1e-9 of the energy
+    g = create_gaussian_grid(n_max)
     jac = tm.jacobian
     area = g.grid_area
     cos3 = g.cos_lat[:, None, None]
 
+    def fp64(s):
+        return jax.tree.map(lambda x: x.astype(
+            jnp.complex128 if jnp.iscomplexobj(x) else jnp.float64), s)
+
     def diags(s):
+        s = fp64(s)
         u_c, v_c = uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data)
         w = sh_synthesis_3d(g, s.w_hat.data)
         th = sh_synthesis_3d(g, s.theta_prime_hat.data)
@@ -2359,6 +2395,7 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
         return model.compute_dry_mass(s), e
 
     def momentum(s):
+        s = fp64(s)
         u_c = uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data)[0]
         rho_p = sh_synthesis_3d(g, s.jrho_prime_hat.data) / jac[..., None]
         return _axial_momentum(
@@ -2372,11 +2409,11 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
                      model=model, variant=f"T{n_max}L{nlev}",
                      state=to_run_precision(state),
                      diags=diags, n_steps=n_steps, dt=dt,
-                     notes=f"DCMIP25 TC1 flat, fixers off; {_NH_NOTE}",
+                     notes=f"{_TC1_NOTE[ic]}, fixers off; {_NH_NOTE}",
                      energy_diagnostic="exact")
 
 
-def probe_nh_mpas(n_steps=20, level=4, nlev=20):
+def probe_nh_mpas(n_steps=20, level=4, nlev=20, ic="rest"):
     """MPAS NH (DCMIP-2025 TC1 flat), matrix TC1 settings
     (``run_nonhydrostatic`` icosahedral arm), fixers off."""
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
@@ -2392,6 +2429,11 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
     mesh = probe_mesh(level)
     state, hc, tm, base_state = dcmip25_tc1_init_mpas(
         mesh, n_levels=nlev, params={"mountain_height": 0.0})
+    state = _tc1_flow(
+        ic, state, hc, tm, jnp.sin(mesh.latCell), mesh.radius,
+        lambda s, th, rho: s._replace(
+            theta_prime=s.theta_prime.replace(data=th),
+            rho_prime=s.rho_prime.replace(data=rho)))
     hc, tm, base_state = to_run_precision((hc, tm, base_state))
     dx_mean = float(jnp.sqrt(4.0 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
     dt = min(max(0.2, 6.0 * (200.0 / (dx_mean / 1000.0))), 6.0)
@@ -2420,7 +2462,7 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
                      evolving=lambda st: (st.u, st.w, st.theta_prime, st.rho_prime), model=model,
                      variant=f"ico{level}L{nlev}", state=to_run_precision(state),
                      diags=diags, n_steps=n_steps, dt=dt,
-                     notes=("DCMIP25 TC1 flat, fixers off; energy = the "
+                     notes=(f"{_TC1_NOTE[ic]}, fixers off; energy = the "
                             "matrix's _mpas_nh_dry_energy_fn (EXACT: EOS "
                             "temperature, physical height, TRiSK KE; "
                             "staggered w KE 0.25 (w_lo^2 + w_hi^2)); sponge (w only, its "

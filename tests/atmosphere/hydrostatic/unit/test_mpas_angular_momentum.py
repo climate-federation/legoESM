@@ -118,7 +118,7 @@ def test_nonhydrostatic():
 
     def run(on):
         model = nh.MPASCompressibleEulerModel(mesh, hc, tm, nh.MPASCompressibleEulerConfig(
-            energy_fixer=False, conserve_momentum=on), base_state=base)
+            conserve_energy=False, energy_fixer=False, conserve_momentum=on), base_state=base)
         turn, s, left = voronoi_rotation_wind(mesh, _planet(mesh)[0]), start, []
 
         def books(s):
@@ -168,3 +168,37 @@ def test_mountain_push(mesh):
     assert float(jnp.abs(divergence_cell(turn, mesh)).max()) * mesh.radius < 1e-12
     axis, omega = planet_rotation(mesh.lonEdge, mesh.latEdge, mesh.fEdge)
     np.testing.assert_allclose((*axis, omega), (0.0, 0.0, 1.0, constants.Omega), atol=1e-14)
+
+
+def test_nonhydrostatic_keeps_the_torque_of_the_physics():
+    """Friction inside the step brakes the planet's wind: the return of the
+    scheme's own loss must not hand it back."""
+    from legoesm.core.state import MPASNonHydrostaticTendencies
+    from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
+        dcmip25_tc1_init_mpas,
+    )
+    mesh = create_voronoi_mesh(3)
+    s, hc, tm, base = dcmip25_tc1_init_mpas(
+        mesh, n_levels=10, params={"mountain_height": 0.0})
+    model = nh.MPASCompressibleEulerModel(
+        mesh, hc, tm, nh.MPASCompressibleEulerConfig(sponge_coeff=0.0), base_state=base)
+    rate = 1e-4 * (jnp.arange(10) == 9)                     # lowest layer [1/s]
+
+    def friction(x, *_):
+        z = jax.tree.map(jnp.zeros_like, x)
+        return MPASNonHydrostaticTendencies(
+            du_dt=z.u.replace(data=-rate * x.u.data), dw_dt=z.w,
+            dtheta_prime_dt=z.theta_prime, drho_prime_dt=z.rho_prime,
+            dphis_dt=z.phis, dtracers_dt=z.tracers)
+
+    turn = voronoi_rotation_wind(mesh, _planet(mesh)[0])
+
+    def spin(x, layers=slice(None)):
+        rho = (model._hc_dyn.rho_ref + x.rho_prime.data)[:, layers]  # noqa: SLF001
+        return _momentum(rho * hc.dz[layers], x.u.data[:, layers], mesh,
+                         _planet(mesh), turn)[0]
+    out = model.step(s, 6.0, physics_fn=friction)
+    resting = spin(s._replace(u=s.u.replace(data=0.0 * s.u.data)), slice(9, None))
+    expect = -6.0 * 1e-4 * (spin(s, slice(9, None)) - resting)
+    assert expect < 0.0
+    np.testing.assert_allclose(spin(out) - spin(s), expect, rtol=1e-3)

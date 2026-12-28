@@ -298,7 +298,10 @@ def test_mixed_precision_switch_changes_nothing_in_fp64():
 def test_mixed_step_gradient_flows_and_matches_fp64():
     """jax.grad through one mixed dynamics step (with its fp64 fixer sums) is
     finite, nonzero and close to fp64. Dynamics only: reverse mode through
-    Morrison at this size does not fit a compile budget."""
+    Morrison at this size does not fit a compile budget.
+
+    XLA's CPU fusion pass blows up on the backward slow tendency (13 min and
+    15 to over 22 GB); without it the program compiles in 20 s and 1.5 GB."""
     grads = {}
     for precision in ("float64", "mixed"):
         a, grid, hc, tm, cfg, state, _, _ = _build(precision, nx=8, nlev=16)
@@ -310,8 +313,9 @@ def test_mixed_step_gradient_flows_and_matches_fp64():
             out = model.step(s, dt=a.dt)
             return jnp.sum(out.theta_prime.data.astype(jnp.float64) ** 2)
 
-        grads[precision] = np.asarray(
-            jax.grad(loss)(state.theta_prime.data), np.float64)
+        theta = state.theta_prime.data
+        grads[precision] = np.asarray(jax.jit(jax.grad(loss)).lower(theta).compile(
+            compiler_options={"xla_disable_hlo_passes": "fusion"})(theta), np.float64)
     g32, g64 = grads["mixed"], grads["float64"]
     assert np.all(np.isfinite(g32)) and np.abs(g32).max() > 0.0
     rel = np.linalg.norm(g32 - g64) / np.linalg.norm(g64)

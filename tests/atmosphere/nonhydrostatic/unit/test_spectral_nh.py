@@ -518,7 +518,8 @@ def test_semi_implicit_acoustic_matches_shared_kernel_on_stretched_grid():
     """On a stretched vertical grid the spectral semi-implicit w solve and
     continuity update must equal the shared column kernel's (stretched-grid
     metric; both couplings kept on the diagonal next to the rigid lid).  The
-    θ' update differs only on the top/bottom levels by design (docstring)."""
+    θ' update is in flux form here (the shared kernel's is advective): each
+    column keeps its heat."""
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         semi_implicit_acoustic_column_kernel,
     )
@@ -542,12 +543,15 @@ def test_semi_implicit_acoustic_matches_shared_kernel_on_stretched_grid():
 
     w_s, th_s, rho_s = _acoustic_substeps_grid_semi_implicit(
         w, theta_p, rho_p, dt_s, 1, hc, tm, cfg)
-    w_k, th_k, rho_k = semi_implicit_acoustic_column_kernel(
+    w_k, _, rho_k = semi_implicit_acoustic_column_kernel(
         w, theta_p, rho_p, hc, tm.jacobian, dt_s, 0.0, cfg.g)
     np.testing.assert_allclose(np.asarray(w_s), np.asarray(w_k), rtol=1e-12, atol=1e-14)
     np.testing.assert_allclose(np.asarray(rho_s), np.asarray(rho_k), rtol=1e-12, atol=1e-16)
-    np.testing.assert_allclose(np.asarray(th_s[..., 1:-1]), np.asarray(th_k[..., 1:-1]),
-                               rtol=1e-12, atol=1e-14)
+    def heat(th, rho):
+        return np.asarray(((hc.rho_ref + rho) * (hc.theta_ref + th) * hc.dz).sum(-1))
+
+    assert np.abs(np.asarray(th_s - theta_p)).max() > 1e-3
+    np.testing.assert_allclose(heat(th_s, rho_s), heat(theta_p, rho_p), rtol=1e-14)
 
 
 # T29 (main #2641/#2682) guarantees, ported to the J-weighted tracer
@@ -723,8 +727,8 @@ class TestT29SpectralMass:
             # The tendency's global integral, same quadrature as the mass.
             return np.asarray(model.compute_tracer_mass(tend))
 
-        def build(physics_fn=None):
-            slow, acoustic = original_build(physics_fn)
+        def build(physics_fn=None, ledger=None):
+            slow, acoustic = original_build(physics_fn, ledger)
 
             def observed_slow(s):
                 tend = slow(s)

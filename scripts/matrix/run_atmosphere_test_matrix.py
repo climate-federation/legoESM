@@ -7678,9 +7678,8 @@ def mpas_nh_matrix_config(test_case: str, dx_mean: float, dt: float):
     """The MPAS NH core's configuration for the matrix DCMIP rows (``tc1``,
     ``tc2a``, ``dcmip2025_gap_flow``, ``tc3``; ``dx_mean`` [m] the mean cell
     spacing, ``dt`` [s] the time step): sponge,
-    acoustic substeps, del-4, the anchored MASS fixer (on in every row) and,
-    for ``tc2a`` only, the global ENERGY fixer off (that row gates the
-    scheme's dry total energy, which the fixer would close)."""
+    acoustic substeps, del-4 and the anchored MASS fixer (on in every row).
+    Energy closes cell by cell (``conserve_energy``, the core's default)."""
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
         MPASCompressibleEulerConfig)
     # Sponge config per test case
@@ -7713,14 +7712,7 @@ def mpas_nh_matrix_config(test_case: str, dx_mean: float, dt: float):
         nu_del4=_nu_del4,
         # iter-8: opt into anchored mass fixer (same on/off semantics
         # as the cubed-sphere NH config in iter-7).
-        fix_mass=True, anchor_mass_to_initial=True,
-        # TC2 gates the scheme's dry TOTAL energy drift: the global
-        # ENERGY fixer (default on since main #3040) is off there so it
-        # cannot close the budget it measures (codex vote 2026-12-23); the
-        # anchored MASS fixer stays on (measured 2026-12-23 with it off
-        # too: the total-energy series is identical at CSV precision, 13
-        # digits, drift 1.2479e-6 both); TC1/TC3 keep the default energy fixer
-        **({"energy_fixer": False} if test_case == "tc2a" else {}))
+        fix_mass=True, anchor_mass_to_initial=True)
     return nh_config
 
 

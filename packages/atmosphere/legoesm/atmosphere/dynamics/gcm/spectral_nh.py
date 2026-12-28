@@ -127,6 +127,7 @@ from legoesm.parallel.metal import place_spectral_grid
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
 from legoesm.timestepping.split_explicit import (
+    STAGE_WEIGHTS,
     SplitExplicitConfig,
     split_explicit_step,
 )
@@ -220,11 +221,11 @@ class SpectralNHConfig(NamedTuple):
     # True: the horizontal pressure force and mass divergence are stepped in
     # the acoustic loop with the vertical terms (as in the MPAS core and the
     # plane core's switch of the same name).  False holds them over each RK
-    # stage, which AMPLIFIES a resting atmosphere (#2823).
-    # KNOWN ENERGY ERROR of True: a steady 20 m/s flow gains 0.010 W/m^2 more
-    # than with False at dt = 5 s, half of that at 2.5 s, the same with 4 or 8
-    # substeps (T10, 10 levels).  The slow tendency is added once before the
-    # substeps, as in the MPAS core, whose energy fixer returns it.
+    # stage, which AMPLIFIES a resting atmosphere (#2823, open): energy stays
+    # closed there, the growing waves take theirs from the heat.
+    # KNOWN MOMENTUM ERROR of True: a balanced 20 m/s flow gains 1e-5 of its
+    # axial angular momentum in 100 steps of 6 s (T21), against 1e-13 with
+    # False.  Without ``conserve_energy`` it also gains 0.010 W/m^2 more.
     substep_horizontal_acoustic: bool = False
     # Vertical transport of the horizontal wind.  "mass_flux": on the mass flux
     # of continuity (the MPAS core's form), whose tendency conserves column
@@ -232,12 +233,18 @@ class SpectralNHConfig(NamedTuple):
     # leaves a small residual.  "upwind": first-order advective form, which
     # conserves neither and CREATES energy: it ends the undamped #2823 run at
     # day 3.2.
-    vertical_momentum_form: str = "upwind"
+    vertical_momentum_form: str = "mass_flux"
     # True: the top sponge damps w only, once after the RK step, and returns its
     # kinetic energy as heat (no mass, horizontal momentum or energy removed).
     # False: also relaxes vorticity, divergence and theta' to zero, a momentum
     # and energy sink.
     sponge_w_only: bool = True
+    # Every column cell keeps its total-energy budget in flux form over the step
+    # (``_close_energy``): what the wind equation, averaging, damping, truncation
+    # and time stepping do not pay back becomes heat there.  Included is the
+    # reference column's own imbalance, second order in the level spacing: heat
+    # linear in w worth 0.1 % of the stratification at 20 levels.
+    conserve_energy: bool = True
 
 
 # =============================================================================
@@ -323,6 +330,7 @@ def spectral_nh_slow_tendencies(
     terrain_metric: TerrainMetric,
     config: SpectralNHConfig,
     physics_tendency: SpectralNHState | None = None,
+    return_energy_parts: bool = False,
 ) -> SpectralNHState:
     """Compute slow tendencies for the spectral NH model.
 
@@ -330,7 +338,9 @@ def spectral_nh_slow_tendencies(
     are done in grid space. Returns tendencies in the same pytree
     structure as state.  ``state.jrho_prime_hat`` / ``state.tracers_hat``
     are the J-weighted J*rho' / J*rho*q (units ``kg/m^3``); so are the
-    returned tendencies.
+    returned tendencies.  ``return_energy_parts=True`` also returns the grid
+    fields :func:`_stage_energy_outflow` needs: ``(J rho u cos, J rho v cos,
+    c_p theta_rho, Exner, u^2/2 + w^2/2)``.
     """
     _require_tracer_density(state)
     a = grid.radius
@@ -672,7 +682,7 @@ def spectral_nh_slow_tendencies(
     )
     dtracers_hat = dtracers_hat * _dealias_tr
 
-    return SpectralNHState(
+    tendency = SpectralNHState(
         vor_hat=state.vor_hat.replace(data=dvor_hat),
         div_hat=state.div_hat.replace(data=ddiv_hat),
         w_hat=state.w_hat.replace(data=dw_hat),
@@ -681,6 +691,10 @@ def spectral_nh_slow_tendencies(
         phis_hat=state.phis_hat.replace(data=jnp.zeros_like(state.phis_hat.data)),
         tracers_hat=state.tracers_hat.replace(data=dtracers_hat),
     )
+    if not return_energy_parts:
+        return tendency
+    return tendency, (rho_u_cos, rho_v_cos, c_p * theta_pgf,
+                      height_coord.exner_ref + pi_p, _specific_kinetic(u, v, w))
 
 
 # =============================================================================
@@ -706,11 +720,20 @@ def _moist_acoustic_terms(rho_p, theta_p, theta_total, water, height_coord, conf
             moist[1], theta_p + (moist[1] - theta_total))
 
 
+def _heat_flux(rho_w, theta, exner):
+    """``F theta pi`` on interfaces, zero where ``F = rho_w`` is (top, ground)."""
+    def half(x):
+        return 0.5 * (x[..., :-1] + x[..., 1:])
+    return rho_w * jnp.pad(half(theta) * half(exner),
+                           (*((0, 0),) * (rho_w.ndim - 1), (1, 1)))
+
+
 def _acoustic_substeps_grid(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
     height_coord, terrain_metric, config,
-    *, return_mass_flux=False, water=None, terrain_projection=None,
+    *, return_mass_flux=False, return_heat_flux=False, water=None,
+    terrain_projection=None,
 ):
     """Run acoustic substeps in grid space.
 
@@ -724,6 +747,9 @@ def _acoustic_substeps_grid(
     rho'. Here Omega=w on flat terrain and Omega=w-u.grad(z) over terrain.
     The model advances J*rho' and the tracer densities with its
     divergence (:func:`_tracer_vertical_flux_divergence`).
+    ``return_heat_flux=True`` (with ``return_mass_flux``) appends
+    ``sum_s dt_s F theta_half pi_half``, each substep's flux with the theta it
+    moved and the exner that pushed it, for :func:`_stage_energy_outflow`.
     """
     g = config.g
     c_p = constants.c_pd
@@ -781,40 +807,34 @@ def _acoustic_substeps_grid(
         rho_p_new = rho_p_c - dt_s * vert_div
 
         # --- Backward: update theta' ---
-        w_full = 0.5 * (omega[..., :-1] + omega[..., 1:])
-        nlev_local = theta_total.shape[-1]
-        if nlev_local > 2:
-            dz_half_val = height_coord.dz_half
-            dz_centered = dz_half_val[:-1] + dz_half_val[1:]
-            inner_grad = (
-                theta_total[..., :-2] - theta_total[..., 2:]
-            ) / dz_centered
-            theta_pad_axes = ((0, 0),) * (theta_total.ndim - 1)
-            dtheta_dz = jnp.pad(inner_grad, (*theta_pad_axes, (1, 1)))
-        else:
-            dtheta_dz = jnp.zeros_like(theta_total)
-        theta_p_new = theta_p_c - dt_s * w_full / J[..., None] * dtheta_dz
+        # Flux form on the mass flux that moved rho', solved for theta: the
+        # column integral of J rho theta is unchanged, end levels included.
+        theta_p_new = theta_p_c + dt_s * vertical_transport_mass_flux(
+            theta_total, rho_w[..., 1:-1],
+            J[..., None] * (rho_0 + rho_p_new) * dz)
 
+        out = (w_new, theta_p_new, rho_p_new)
         if return_mass_flux:
             # Positive upward, indexed top to bottom: density uses
             # -(F_top - F_bottom)/(J*dz) at this exact backward update.
-            return (w_new, theta_p_new, rho_p_new, carry[3] + dt_s * rho_w)
-        return (w_new, theta_p_new, rho_p_new)
+            out = (*out, carry[3] + dt_s * rho_w)
+        if return_heat_flux:
+            out = (*out, carry[4] + dt_s * _heat_flux(
+                rho_w, theta_total, height_coord.exner_ref + pi_p))
+        return out
 
-    initial = (w_grid, theta_p_grid, rho_p_grid)
-    if return_mass_flux:
-        initial = (*initial, jnp.zeros_like(w_grid))
+    initial = (w_grid, theta_p_grid, rho_p_grid) + (
+        jnp.zeros_like(w_grid),) * (return_mass_flux + return_heat_flux)
     result = jax.lax.fori_loop(0, n_substeps, substep_body, initial)
-    if return_mass_flux:
-        return result[:3], result[3]
-    return result
+    return (result[:3], *result[3:]) if return_mass_flux else result
 
 
 def _acoustic_substeps_grid_semi_implicit(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
     height_coord, terrain_metric, config,
-    *, return_mass_flux=False, water=None, terrain_projection=None,
+    *, return_mass_flux=False, return_heat_flux=False, water=None,
+    terrain_projection=None,
 ):
     """Semi-implicit acoustic substeps in grid space (tridiagonal w solve).
 
@@ -824,13 +844,12 @@ def _acoustic_substeps_grid_semi_implicit(
     bands come from the shared :func:`precompute_si_tridiag_bands`
     (stretched-grid metric, both couplings on the boundary diagonal).  The
     substep body is not delegated to ``semi_implicit_acoustic_column_kernel``
-    because this model's θ' update zeroes ``∂θ/∂z`` on the top and bottom
-    levels where the shared kernel uses one-sided differences.
+    because this model moves theta in flux form where the shared kernel uses
+    the advective form.
     """
     g = config.g
     c_p = constants.c_pd
     dz = height_coord.dz
-    dz_half = height_coord.dz_half
     theta_0 = height_coord.theta_ref
     rho_0 = height_coord.rho_ref
     J = terrain_metric.jacobian
@@ -893,29 +912,26 @@ def _acoustic_substeps_grid_semi_implicit(
         rho_p_new = rho_p_c - dt_s * vert_div
 
         # --- Backward: update theta' ---
-        w_full = 0.5 * (omega[..., :-1] + omega[..., 1:])
-        if nlev > 2:
-            dz_centered = dz_half[:-1] + dz_half[1:]
-            inner_grad = (theta_total[..., :-2] - theta_total[..., 2:]) / dz_centered
-            theta_pad_axes = ((0, 0),) * (theta_total.ndim - 1)
-            dtheta_dz = jnp.pad(inner_grad, (*theta_pad_axes, (1, 1)))
-        else:
-            dtheta_dz = jnp.zeros_like(theta_total)
-        theta_p_new = theta_p_c - dt_s * w_full / J[..., None] * dtheta_dz
+        # Flux form on the mass flux that moved rho', solved for theta: the
+        # column integral of J rho theta is unchanged, end levels included.
+        theta_p_new = theta_p_c + dt_s * vertical_transport_mass_flux(
+            theta_total, rho_w[..., 1:-1],
+            J[..., None] * (rho_0 + rho_p_new) * dz)
 
+        out = (w_new, theta_p_new, rho_p_new)
         if return_mass_flux:
             # Positive upward, indexed top to bottom: density uses
             # -(F_top - F_bottom)/(J*dz) at this exact backward update.
-            return (w_new, theta_p_new, rho_p_new, carry[3] + dt_s * rho_w)
-        return (w_new, theta_p_new, rho_p_new)
+            out = (*out, carry[3] + dt_s * rho_w)
+        if return_heat_flux:
+            out = (*out, carry[4] + dt_s * _heat_flux(
+                rho_w, theta_total, height_coord.exner_ref + pi_p))
+        return out
 
-    initial = (w_grid, theta_p_grid, rho_p_grid)
-    if return_mass_flux:
-        initial = (*initial, jnp.zeros_like(w_grid))
+    initial = (w_grid, theta_p_grid, rho_p_grid) + (
+        jnp.zeros_like(w_grid),) * (return_mass_flux + return_heat_flux)
     result = jax.lax.fori_loop(0, n_substeps, substep_body, initial)
-    if return_mass_flux:
-        return result[:3], result[3]
-    return result
+    return (result[:3], *result[3:]) if return_mass_flux else result
 
 
 def _flux_divergence_hat(grid, fu_cos, fv_cos):
@@ -938,9 +954,10 @@ def _acoustic_substeps_full_split(
     divergence leaves a stationary mode growing like n(n+1) (rest state, T10,
     10 levels, dt 20 s: 5e-9 n(n+1) 1/s explicit, 5e-10 implicit; with this
     order < 1e-12).  Returns
-    ``(vor_hat, div_hat, w, theta'), (Fu cos, Fv cos, Fw)`` with the
-    substep-integrated mass fluxes: horizontal ``J rho v`` [kg/m^2/s * s] and
+    ``(vor_hat, div_hat, w, theta'), (Fu cos, Fv cos, Fw, Fw theta pi)`` with
+    the substep-integrated mass fluxes: horizontal ``J rho v`` [kg/m^2/s * s] and
     upward ``rho Omega``.  Their divergences are the whole change of J*rho'.
+    The last is :func:`_heat_flux`.
     """
     J = terrain_metric.jacobian[..., None]
     cos_lat = grid.cos_lat[:, None, None]
@@ -954,7 +971,7 @@ def _acoustic_substeps_full_split(
     full_factor = 1.0 - height_coord.z_full / height_coord.H
 
     def substep_body(i, carry):
-        vor_c, div_c, w_c, theta_p_c, rho_p_c, fu, fv, fw = carry
+        vor_c, div_c, w_c, theta_p_c, rho_p_c, fu, fv, fw, fh = carry
         theta_total, rho_total = sanitize_theta_rho(
             height_coord.theta_ref + theta_p_c, height_coord.rho_ref + rho_p_c)
         pi_p, theta_pgf, _ = _moist_acoustic_terms(
@@ -982,22 +999,60 @@ def _acoustic_substeps_full_split(
                 u_cos / cos_safe, v_cos / cos_safe, grid, height_coord,
                 terrain_metric, grad_h)
             w_c = w_c.at[..., 0].set(0.0).at[..., -1].set(projection[..., -1])
-        (w_n, theta_p_n, rho_p_n), fw_i = vertical(
+        (w_n, theta_p_n, rho_p_n), fw_i, fh_i = vertical(
             w_c, theta_p_c, rho_p_c, dt_s, 1, height_coord, terrain_metric,
-            config, return_mass_flux=True, water=water,
+            config, return_mass_flux=True, return_heat_flux=True, water=water,
             terrain_projection=projection)
         # Density, horizontal part: d(J rho)/dt = -div_h(J rho v)
         fu_i, fv_i = J * rho_total * u_cos, J * rho_total * v_cos
         rho_p_n = rho_p_n - dt_s * sh_synthesis_3d(
             grid, mask * _flux_divergence_hat(grid, fu_i, fv_i)) / J
         return (vor_n, div_n, w_n, theta_p_n, rho_p_n,
-                fu + dt_s * fu_i, fv + dt_s * fv_i, fw + fw_i)
+                fu + dt_s * fu_i, fv + dt_s * fv_i, fw + fw_i, fh + fh_i)
 
     zero = jnp.zeros_like(theta_p_grid)
     out = jax.lax.fori_loop(0, n_substeps, substep_body, (
         vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid,
-        zero, zero, jnp.zeros_like(w_grid)))
+        zero, zero, jnp.zeros_like(w_grid), jnp.zeros_like(w_grid)))
     return out[:4], out[5:]
+
+
+def _specific_kinetic(u, v, w):
+    """``(u^2 + v^2)/2`` plus the interface mean of ``w^2/2`` [J/kg]."""
+    return 0.5 * (u * u + v * v) + 0.25 * (w[..., :-1] ** 2 + w[..., 1:] ** 2)
+
+
+def _stage_energy_outflow(parts, horizontal_flux, up_mass, up_heat, q, dz, grid,
+                          terrain_metric, config, mask):
+    """Total energy [J/m^3 of ``dz dA``] that leaves each cell in one RK stage::
+
+        div(F_theta_rho c_p pi + F (K + g z))
+
+    on the mass fluxes of the stage: ``horizontal_flux`` ``(J rho u cos,
+    J rho v cos)`` and ``up_mass`` through interfaces, both integrated over the
+    stage, as is ``up_heat`` (:func:`_heat_flux`); the mass fractions ``q`` give
+    the donor-cell water that moved with it.  A flux divergence: its global sum
+    is zero.
+    """
+    _, _, cp_theta, exner, kinetic = parts
+    z_half = terrain_metric.z_half_3d
+    z_full = terrain_metric.z_full_3d
+    energy = cp_theta * exner + kinetic + config.g * z_full
+
+    def mean(x):
+        return 0.5 * (x[..., :-1] + x[..., 1:])
+
+    f, heat = up_mass[..., 1:-1], up_heat[..., 1:-1]
+    moist = None if q is None else moist_theta_factors(
+        heat, _donor(q, f), config.water_vapour_slot,
+        config.condensate_slots, density="total")
+    if moist is not None:
+        heat = moist[1]                         # of theta_rho
+    up = constants.c_pd * heat + f * (mean(kinetic) + config.g * z_half[..., 1:-1])
+    up = jnp.pad(up, (*((0, 0),) * (up.ndim - 1), (1, 1)))
+    return sh_synthesis_3d(grid, mask * _flux_divergence_hat(
+        grid, *(x * energy for x in horizontal_flux))) + (
+        up[..., :-1] - up[..., 1:]) / dz
 
 
 # Encoding markers (Field.name) of the J-weighted mass prognostics.  States
@@ -1034,6 +1089,12 @@ def _require_tracer_density(state) -> None:
             "Migrate: grid rho' and rho*q times J, analysed back.")
 
 
+def _donor(q, f):
+    """Upwind-cell ``q`` (..., nlev, n_tr) on the inner interfaces of the upward
+    flux ``f`` (..., nlev-1); interface i sits between level i-1 (above) and i."""
+    return jnp.where(f[..., None] > 0, q[..., 1:, :], q[..., :-1, :])
+
+
 def _tracer_vertical_flux_divergence(rq, rho_total, mass_flux, dz):
     """Stage increment of the J-weighted tracer density J*rho*q from the
     vertical flux-form transport of ``rq = rho*q``.
@@ -1066,11 +1127,9 @@ def _tracer_vertical_flux_divergence(rq, rho_total, mass_flux, dz):
     tracer increment is exactly q times the J*rho' increment.
     """
     q = rq / rho_total[..., None]
-    f = mass_flux[..., 1:-1, None]                     # interior interfaces
-    # Interface i (1..nlev-1) sits between level i-1 (above) and i (below).
-    q_up = jnp.where(f > 0, q[..., 1:, :], q[..., :-1, :])
+    f = mass_flux[..., 1:-1]                           # interior interfaces
     pad = ((0, 0),) * (rq.ndim - 2)
-    fq = jnp.pad(f * q_up, (*pad, (1, 1), (0, 0)))
+    fq = jnp.pad(f[..., None] * _donor(q, f), (*pad, (1, 1), (0, 0)))
     return (fq[..., 1:, :] - fq[..., :-1, :]) / dz[:, None]
 
 
@@ -1553,7 +1612,7 @@ class SpectralCompressibleEulerModel:
             jrho_prime_hat=state.jrho_prime_hat.replace(data=jrho_hat_new),
         )
 
-    def _build_se_functions(self, physics_fn=None):
+    def _build_se_functions(self, physics_fn=None, ledger=None):
         """Build slow tendency and acoustic update functions for split-explicit.
 
         ``physics_fn(state, grid, height_coord, terrain_metric)`` (optional)
@@ -1574,7 +1633,13 @@ class SpectralCompressibleEulerModel:
         (:func:`tag_tracer_tendency_encoding`; checked in :meth:`step`).
         Physics written for the former convention (q and unweighted rho'
         in, ``dq/dt`` out) is run through :func:`mixing_ratio_physics_adapter`.
+
+        ``ledger`` (a dict of two lists, or None): each RK stage appends the
+        energy that left every cell (``"outflow"`` [W/m^3]) and the power of the
+        physics (``"power"`` [W/m^3]), for :meth:`_close_energy`.
         """
+        parts = []              # of the stage in progress
+
         def slow_tendency_fn(s):
             phys = None
             if physics_fn is not None:
@@ -1583,10 +1648,17 @@ class SpectralCompressibleEulerModel:
                 )
                 phys = (_phys_result[0] if type(_phys_result) is tuple
                         else _phys_result)
-            return spectral_nh_slow_tendencies(
-                s, self.grid, self.height_coord,
-                self.terrain_metric, self.config, phys,
-            )
+            if ledger is None:
+                return spectral_nh_slow_tendencies(
+                    s, self.grid, self.height_coord,
+                    self.terrain_metric, self.config, phys)
+            if phys is not None:
+                ledger["power"].append(self._physics_power(s, phys))
+            tendency, stage_parts = spectral_nh_slow_tendencies(
+                s, self.grid, self.height_coord, self.terrain_metric,
+                self.config, phys, return_energy_parts=True)
+            parts[:] = [stage_parts]
+            return tendency
 
         def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
             # Convert acoustic variables from spectral to grid.  Theta_p
@@ -1646,19 +1718,30 @@ class SpectralCompressibleEulerModel:
             horizontal_flux = None
             if self.config.substep_horizontal_acoustic:
                 ((vor_new, div_new, w_new, theta_p_new),
-                 (*horizontal_flux, mass_flux)) = _acoustic_substeps_full_split(
+                 (*horizontal_flux, mass_flux, heat_flux)) = _acoustic_substeps_full_split(
                     vor_new, div_new, w_grid, theta_p_grid, rho_p_grid,
                     dt_s, n_sub, self.grid, self.height_coord,
                     self.terrain_metric, self.config, water=q_stage)
+                heat_flux = [heat_flux]
             else:
-                (w_new, theta_p_new, _), mass_flux = acoustic_fn(
+                (w_new, theta_p_new, _), mass_flux, *heat_flux = acoustic_fn(
                     w_grid, theta_p_grid, rho_p_grid,
                     dt_s, n_sub,
                     self.height_coord, self.terrain_metric, self.config,
                     return_mass_flux=True,
+                    return_heat_flux=ledger is not None,
                     water=q_stage,
                     terrain_projection=terrain_projection,
                 )
+            if ledger is not None:
+                ledger["outflow"].append(_stage_energy_outflow(
+                    parts[0],
+                    [dt_s * n_sub * x for x in parts[0][:2]]
+                    if horizontal_flux is None else horizontal_flux,
+                    mass_flux, *heat_flux, q_stage, self.height_coord.dz, self.grid,
+                    self.terrain_metric, self.config,
+                    dealiasing_mask(self.grid, self.config.dealiasing_fraction)
+                    [:, None]) / (n_sub * dt_s))
             # J*rho' increment from the stage-integrated vertical mass flux
             # (positive upward, top-to-bottom index): bottom minus top over
             # dz, no /J (#2682).  The tracer increment below is the same
@@ -1724,41 +1807,40 @@ class SpectralCompressibleEulerModel:
         return slow_tendency_fn, acoustic_update_fn
 
     def _damp_w(self, state: SpectralNHState, dt, stored) -> SpectralNHState:
-        """The w-only top sponge: ``w`` decays, its kinetic energy heats.  The
-        heating is cut to the active band; what the cut drops of its energy
-        comes back as a uniform warming of the level.  ``stored``: the complex
-        dtype ``w_hat`` is stored in; only what that wind loses heats."""
+        """The w-only top sponge: ``w`` decays, its kinetic energy heats
+        (:meth:`_band_limited_warming`).  ``stored``: the complex dtype
+        ``w_hat`` is stored in; only what that wind loses heats."""
         cfg, hc = self.config, self.height_coord
         if not cfg.sponge_w_only or cfg.sponge_coeff <= 0.0:
             return state
         w_hat = state.w_hat.data.astype(stored)
-        theta_hat, tr_hat = state.theta_prime_hat.data, state.tracers_hat.data
-        nlev = theta_hat.shape[-1]
-        theta_p, jrho_p, w, jrho_q = jnp.split(sh_synthesis_3d(
-            self.grid, jnp.concatenate(
-                [theta_hat, state.jrho_prime_hat.data, w_hat,
-                 tr_hat.reshape(tr_hat.shape[0], -1)], axis=-1)),
-            [nlev, 2 * nlev, 3 * nlev + 1], axis=-1)
+        theta_hat = state.theta_prime_hat.data
+        theta_p, jrho_p, w, jrho_q, _, _ = self._grid_fields(
+            state._replace(w_hat=state.w_hat.replace(data=w_hat)))
         theta = hc.theta_ref + theta_p
-        jac = self.terrain_metric.jacobian[..., None]
-        jrho = jac * hc.rho_ref + jrho_p
-        # c_v T_rho, T_rho = theta_rho exner, is the energy of the moist core;
-        # theta_rho / theta depends on the water only
-        pi_p, theta_rho, _ = _moist_acoustic_terms(
-            jrho_p / jac, theta_p, theta,
-            jrho_q.reshape(*theta.shape, tr_hat.shape[-1]) / jrho[..., None],
-            hc, cfg)
-        T = theta_rho * (hc.exner_ref + pi_p)
+        # c_v T_rho is the energy of the moist core; theta_rho / theta depends
+        # on the water only
+        jrho, T = self._thermal(theta_p, jrho_p, jrho_q)
         decay, dtheta = w_sponge_step(
             w.astype(w_hat.real.dtype), theta, T,
             w_sponge_rate(hc.z_half, hc.H, cfg.sponge_width, cfg.sponge_coeff),
             dt)
+        return state._replace(
+            w_hat=state.w_hat.replace(data=w_hat * decay),
+            theta_prime_hat=state.theta_prime_hat.replace(
+                data=theta_hat + self._band_limited_warming(
+                    dtheta, theta, jrho * T)))
+
+    def _band_limited_warming(self, dtheta, theta, jrho_T):
+        """Spectral theta increment for the grid increment ``dtheta``: cut to the
+        active band; what the cut drops of its energy comes back as a uniform
+        warming of the level.  ``jrho_T`` = J rho T_rho before the warming."""
         dtheta_hat = sh_analysis_3d(self.grid, dtheta)
         if self._dealias_state is not None:
             dtheta_hat = dtheta_hat * self._dealias_state[:, None]
         kept = sh_synthesis_3d(self.grid, dtheta_hat)
         gamma = constants.c_pd / constants.c_vd      # T ~ theta^gamma
-        heat = jrho * T * self.grid.grid_area[..., None]
+        heat = jrho_T * self.grid.grid_area[..., None]
 
         def warmed(x):
             return jnp.expm1(gamma * jnp.log1p(x / theta))
@@ -1769,11 +1851,102 @@ class SpectralCompressibleEulerModel:
                 heat * (warmed(dtheta) - warmed(x)), axis=(0, 1)) / jnp.sum(
                 heat * gamma * (1.0 + warmed(x)) / (theta + x), axis=(0, 1))
         # P_0^0 = 1/sqrt(4 pi)
-        dtheta_hat = dtheta_hat.at[0].add(jnp.sqrt(4.0 * jnp.pi) * uniform)
-        return state._replace(
-            w_hat=state.w_hat.replace(data=w_hat * decay),
-            theta_prime_hat=state.theta_prime_hat.replace(
-                data=theta_hat + dtheta_hat))
+        return dtheta_hat.at[0].add(jnp.sqrt(4.0 * jnp.pi) * uniform)
+
+    def _grid_fields(self, s):
+        """``(theta', J rho', w, J rho q, u, v)`` on the grid; linear in ``s``."""
+        theta_hat, tr_hat = s.theta_prime_hat.data, s.tracers_hat.data
+        nlev = theta_hat.shape[-1]
+        theta_p, jrho_p, w, jrho_q = jnp.split(sh_synthesis_3d(
+            self.grid, jnp.concatenate(
+                [theta_hat, s.jrho_prime_hat.data, s.w_hat.data,
+                 tr_hat.reshape(tr_hat.shape[0], -1)], axis=-1)),
+            [nlev, 2 * nlev, 3 * nlev + 1], axis=-1)
+        cos_lat = self.grid.cos_lat[:, None, None]
+        u, v = (x / cos_lat for x in uv_from_vordiv_3d(
+            self.grid, s.vor_hat.data, s.div_hat.data))
+        return theta_p, jrho_p, w, jrho_q.reshape(
+            *theta_p.shape, tr_hat.shape[-1]), u, v
+
+    def _thermal(self, theta_p, jrho_p, jrho_q):
+        """``(J rho, T_rho)``: the energy of this core is
+        ``J rho (c_v T_rho + K + g z)``, rho the total density."""
+        hc, jac = self.height_coord, self.terrain_metric.jacobian[..., None]
+        jrho = jac * hc.rho_ref + jrho_p
+        pi_p, theta_rho, _ = _moist_acoustic_terms(
+            jrho_p / jac, theta_p, hc.theta_ref + theta_p,
+            jrho_q / jrho[..., None], hc, self.config)
+        return jrho, theta_rho * (hc.exner_ref + pi_p)
+
+    def _physics_power(self, s, phys):
+        """Energy the physics tendencies ``phys`` put into each cell of ``s``
+        [W/m^3 of ``dz dA``]; the step applies no w tendency of theirs."""
+        def energy(fields):
+            theta_p, jrho_p, w, jrho_q, u, v = fields
+            jrho, T = self._thermal(theta_p, jrho_p, jrho_q)
+            return jrho * (constants.c_vd * T + _specific_kinetic(u, v, w)
+                           + self.config.g * self.terrain_metric.z_full_3d)
+
+        rates = self._apply_state_truncation(phys._replace(
+            w_hat=s.w_hat.replace(data=jnp.zeros_like(s.w_hat.data))))
+        fields = self._grid_fields(s)
+        return jax.jvp(energy, (fields,), (tuple(
+            jnp.broadcast_to(x, f.shape).astype(f.dtype)
+            for x, f in zip(self._grid_fields(rates), fields)),))[1]
+
+    def _close_energy(self, old, new, ledger, dt):
+        """``new`` with the heat that closes every cell's total-energy budget::
+
+            d(J rho (c_v T_rho + K + g z)) = dt sum_i b_i (power_i - outflow_i)
+
+        The change is built from the transformed increments ``new - old``, so
+        single precision keeps it.  The heating is cut to the active band level
+        by level (:meth:`_band_limited_warming`), which keeps the global sum."""
+        new = match_leaf_dtypes(new, old)       # as stored: rounding heats too
+        cfg, cvd = self.config, constants.c_vd
+        gamma = constants.c_pd / cvd
+        theta_p, jrho_p, w, jrho_q, u, v = self._grid_fields(old)
+        d_theta, d_jrho, d_w, d_jrho_q, d_u, d_v = self._grid_fields(
+            jax.tree.map(jnp.subtract, new, old))
+        theta = self.height_coord.theta_ref + theta_p
+        jrho, T = self._thermal(theta_p, jrho_p, jrho_q)
+        jrho_new = jrho + d_jrho
+
+        def lightness(q):               # theta_rho / theta: of the water alone
+            moist = moist_theta_factors(jnp.ones_like(theta), q, cfg.water_vapour_slot,
+                                        cfg.condensate_slots, density="total")
+            return 0.0 if moist is None else jnp.log(moist[1])
+
+        water = (lightness((jrho_q + d_jrho_q) / jrho_new[..., None])
+                 - lightness(jrho_q / jrho[..., None]))
+        # internal energy ~ (J rho theta_rho)^gamma
+        grown = jnp.expm1(gamma * (jnp.log1p(d_jrho / jrho)
+                                   + jnp.log1p(d_theta / theta) + water))
+        d_kinetic = (u * d_u + v * d_v + 0.5 * (d_u ** 2 + d_v ** 2) + sum(
+            0.25 * (2.0 * a + b) * b for a, b in (
+                (w[..., :-1], d_w[..., :-1]), (w[..., 1:], d_w[..., 1:]))))
+        gained = (jrho_new * d_kinetic + cvd * jrho * T * grown + d_jrho * (
+            _specific_kinetic(u, v, w) + cfg.g * self.terrain_metric.z_full_3d))
+
+        def over_stages(x):
+            return sum(b * p for b, p in zip(STAGE_WEIGHTS["ssp_rk3"], x, strict=True))
+
+        heat = -gained - dt * over_stages(ledger["outflow"])
+        if ledger["power"]:
+            heat = heat + dt * over_stages(ledger["power"])
+        # What the band cannot hold is truncation of the height-weighted mass
+        # increments, not heat: cut it before it is divided by the mass.
+        heat_hat = sh_analysis_3d(self.grid, heat)
+        if self._dealias_state is not None:
+            heat_hat = heat_hat * self._dealias_state[:, None]
+        jrho_T = jrho * T * (1.0 + grown)
+        theta_now = theta + d_theta
+        warm = theta_now * jnp.expm1(jnp.log1p(
+            sh_synthesis_3d(self.grid, heat_hat) / (cvd * jrho_T)) / gamma)
+        hat = new.theta_prime_hat.data
+        return new._replace(theta_prime_hat=new.theta_prime_hat.replace(
+            data=(hat + self._band_limited_warming(warm, theta_now, jrho_T))
+            .astype(hat.dtype)))
 
     def step(self, state: SpectralNHState, dt: float,
              physics_fn=None) -> SpectralNHState:
@@ -1797,6 +1970,34 @@ class SpectralCompressibleEulerModel:
         return match_leaf_dtypes(
             self._step_jit(state, dt, physics_fn), state)
 
+    def _dynamics(self, start, dt, physics_fn=None, target_mass=None):
+        """One step: split-explicit RK3, the top sponge, the ground w, the dry-mass
+        anchor (``target_mass``, None = off), the energy closure.
+
+        2/3-rule STATE truncation (see __init__) of the incoming state (IC /
+        restart upper band) first; the stages then stay in the band (masked slow
+        tendencies, truncated acoustic update), so the returned state is
+        band-limited.  n=0 is kept: masses unchanged.  What the truncation takes
+        is in the budget too."""
+        state = self._apply_state_truncation(start)
+        ledger = ({"outflow": [], "power": []} if self.config.conserve_energy
+                  else None)
+        slow_tendency_fn, acoustic_update_fn = self._build_se_functions(
+            physics_fn, ledger)
+        slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
+        # static terrain (#2704): the SSP-RK stage combinations move phis_hat by
+        # ULPs; the step returns the input bytes
+        new = split_explicit_step(
+            state, slow_tendency_fn, acoustic_update_fn, dt, SplitExplicitConfig(
+                n_substeps=self.config.n_acoustic_substeps),
+        )._replace(phis_hat=state.phis_hat)
+        new = _with_ground_w(
+            self._damp_w(new, dt, state.w_hat.data.dtype), self.grid,
+            self.height_coord, self.terrain_metric, self._dealias_state)
+        if target_mass is not None:
+            new = self._apply_mass_fixer(new, target_mass)
+        return new if ledger is None else self._close_energy(start, new, ledger, dt)
+
     @partial(jax.jit, static_argnums=(0, 3))
     def _step_jit(self, state: SpectralNHState, dt: float,
                   physics_fn=None) -> SpectralNHState:
@@ -1805,49 +2006,19 @@ class SpectralCompressibleEulerModel:
         Slow tendencies use spectral horizontal operators.
         Acoustic substeps run in grid space (purely vertical).
         """
-        se_config = SplitExplicitConfig(
-            n_substeps=self.config.n_acoustic_substeps,
-        )
-        slow_tendency_fn, acoustic_update_fn = self._build_se_functions(
-            physics_fn)
-        slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
-        # 2/3-rule STATE truncation (see __init__) of the incoming state
-        # (IC / restart upper band); the stages then stay in the band
-        # (masked slow tendencies, truncated acoustic update), so the
-        # returned state is band-limited.  n=0 is kept: masses unchanged.
-        # Applied on the execution device (the mask lives with self.grid).
-        if self._use_cpu_for_spectral:
-            state_cpu = self._apply_state_truncation(
-                jax.device_put(state, self._cpu_device))
-            # static terrain (#2704): the SSP-RK stage combinations move
-            # phis_hat by ULPs; the step returns the input bytes
-            result_cpu = split_explicit_step(
-                state_cpu, slow_tendency_fn, acoustic_update_fn,
-                dt, se_config,
-            )._replace(phis_hat=state_cpu.phis_hat)
-            result_cpu = _with_ground_w(
-                self._damp_w(result_cpu, dt, state.w_hat.data.dtype),
-                self.grid, self.height_coord,
-                self.terrain_metric, self._dealias_state)
-            state_new = jax.device_put(result_cpu, self._default_device)
-        else:
-            state_new = split_explicit_step(
-                self._apply_state_truncation(state), slow_tendency_fn,
-                acoustic_update_fn, dt, se_config,
-            )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
-            state_new = _with_ground_w(
-                self._damp_w(state_new, dt, state.w_hat.data.dtype),
-                self.grid, self.height_coord,
-                self.terrain_metric, self._dealias_state)
-
         # iter-9: anchored dry-mass fixer.  ``_target_mass`` is None
         # when disabled OR before the first ``step()`` call (snapshot
         # happens in the Python wrapper).  When set, it's a fp64 scalar
         # that JIT captures as a closure constant.
-        if (self.config.fix_mass
-                and self.config.anchor_mass_to_initial
-                and self._target_mass is not None):
-            state_new = self._apply_mass_fixer(state_new)
+        target = (self._target_mass if self.config.fix_mass
+                  and self.config.anchor_mass_to_initial else None)
+        # The truncation mask lives with self.grid, on the execution device.
+        if self._use_cpu_for_spectral:
+            state_new = jax.device_put(self._dynamics(
+                jax.device_put(state, self._cpu_device), dt, physics_fn, target),
+                self._default_device)
+        else:
+            state_new = self._dynamics(state, dt, physics_fn, target)
 
         return state_new
 
@@ -1864,23 +2035,10 @@ class SpectralCompressibleEulerModel:
         compiled closure, ignoring a later ``set_target_mass``.
         ``_integrate_on_cpu`` takes the snapshot before the loop.
         """
-        se_config = SplitExplicitConfig(
-            n_substeps=self.config.n_acoustic_substeps,
-        )
-        slow_tendency_fn, acoustic_update_fn = self._build_se_functions()
-        slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
-        state_new = split_explicit_step(
-            self._apply_state_truncation(state), slow_tendency_fn,
-            acoustic_update_fn, dt, se_config,
-        )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
-        state_new = self._damp_w(state_new, dt, state.w_hat.data.dtype)
-        if (self.config.fix_mass
-                and self.config.anchor_mass_to_initial
-                and target_mass is not None):
-            state_new = self._apply_mass_fixer(state_new, target_mass)
+        if not (self.config.fix_mass and self.config.anchor_mass_to_initial):
+            target_mass = None
         return match_leaf_dtypes(
-            _with_ground_w(state_new, self.grid, self.height_coord,
-                           self.terrain_metric, self._dealias_state), state)
+            self._dynamics(state, dt, None, target_mass), state)
 
     def integrate(
         self,

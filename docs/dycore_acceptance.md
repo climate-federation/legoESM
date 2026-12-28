@@ -913,12 +913,35 @@ diagnostics; see "Known debt"):
   comes back as a uniform warming of the level, and the ground wind, a
   boundary condition, is not damped; in the cores, with 1 m/s of `w` in the sponge, the energy
   lost to it goes from 1.4e-11 to under 1e-14 (relative, 0.2 s;
-  `test_sponge_energy.py`).  The spectral core moves theta vertically in
-  advective form, an energy error linear in `w` (3e-12 in 0.1 s for a uniform
-  1 m/s updraft): it cancels when the mean `w` is zero.  The MPAS probe steps
-  main #3040's default-on `energy_fixer` off (fixers off).
+  `test_sponge_energy.py`).
+- Spectral and MPAS NH, balanced 20 m/s wind (deck `flow`, since 2026-12-28).  The
+  TC1 start puts a 20 m/s wind on a resting atmosphere whose columns begin in
+  balance, so little moves vertically and it HID two leaks: from the balanced
+  start the MPAS core made 0.033 W/m2, hour after hour (its global fixer, on in
+  production, took that out again as uniform cooling), and the spectral core 14
+  J/m2 in its first step and 36 in 2 minutes (vertical sound waves: no heat
+  transport at the end levels, an upwind wind transport that makes energy).
+  Now heat moves in flux form on the air's own mass flux, the spectral core's
+  wind on that flux too, and each cell keeps its total energy budget in flux
+  form (`conserve_energy=True`, as ICON's): what the wind equation, damping,
+  truncation and time stepping do not pay back becomes heat in that cell.  Both
+  close to 2e-16 (MPAS) and 2e-15 (spectral) in 20 steps, with terrain,
+  water, sponge and physics too; over 12 h the spectral core drifts by 2e-9
+  W/m2.  Part of the returned heat is the reference column's own imbalance on
+  the grid, second order in the level spacing (0.1 % of the stratification at 20
+  levels).  MPAS-A does none of this; `conserve_energy=False` with
+  `energy_fixer=True` is the former uniform heating.
+- Spectral NH `substep_horizontal_acoustic=False` (default) still amplifies a
+  resting atmosphere (#2823, open): energy stays closed, the growing waves take
+  theirs from the heat.  True is stable but gains axial angular momentum, 1e-5 in
+  100 steps of 6 s against 1e-13, so the default is not changed here.
 - The FESOM adapter has no probe: it needs `fesom_jax`, which is not
   installed (EXEMPT `external_adapter`).
+- The gradient through one plane NH step compiles badly on the CPU: XLA's
+  instruction fusion pass takes 13 min and 15 GB (main) or over 22 GB (here) on
+  the backward slow tendency, at any grid size.  With
+  `XLA_FLAGS=--xla_disable_hlo_passes=fusion` it takes 18 s and 1.5 GB.  Barriers
+  or rematerialisation around the stages do not help.  Not tried on a GPU.
 - The plane NH cores conserve mass to round-off and the exact energy to 3e-15
   (10 s, warm bubble at rest) and 1.4e-12 with wind; the spectral one to 1.5e-10.
   Until 2026-12-26 it was 2.5e-8 / 2.8e-7, and the
@@ -1159,10 +1182,6 @@ diagnostics; see "Known debt"):
   1.2041 -> 3.0643 (1.6 -> 3.9); the pre-#2756 tree reproduces the old
   values exactly, and the head tree with the core's water slots made
   passive gives 1.0362 / 1.2048.
-- nh_mpas inviscid exact energy: 1.35e-11 / 20 steps (default ssp_rk3) is
-  the O(dt) SSP-blend + front-loaded-slow splitting error from #3028, not
-  round-off and not #3040/#3053; ws_rk3 gives O(dt/n) ~ 5.6e-13 at 12
-  substeps (opt-in, PR #3062; the gate budgets the default).
 - Icosahedral DCMIP TC1 (`nonhydrostatic/dcmip_tc1/height`), re-frozen
   2026-12-23 by the legacy rule after main #3040: the default-on energy
   fixer returns the sponge and del-4 dissipation as uniform heating (mean

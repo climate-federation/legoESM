@@ -46,8 +46,11 @@ def tc3():
     return model, state, hcoord
 
 
-def _leaves(s):
-    return [np.asarray(x) for x in jax.tree_util.tree_leaves(s)]
+def _assert_same_step(a, b):
+    """Equal to rounding: with physics the compiled program is another one."""
+    for x, y in zip(*map(jax.tree_util.tree_leaves, (a, b)), strict=True):
+        x, y = np.asarray(x), np.asarray(y)
+        np.testing.assert_allclose(x, y, rtol=0, atol=1e-13 * np.abs(y).max() + 1e-18)
 
 
 def test_zero_physics_fn_equals_plain_step(tc3):
@@ -57,10 +60,8 @@ def test_zero_physics_fn_equals_plain_step(tc3):
     def zero_fn(s, grid, hcoord, tmetric):
         return jax.tree_util.tree_map(jnp.zeros_like, s)
 
-    plain = _leaves(model.step(state, _DT))
-    with_zero = _leaves(model.step(state, _DT, physics_fn=zero_fn))
-    for a, b in zip(plain, with_zero):
-        np.testing.assert_array_equal(a, b)
+    _assert_same_step(model.step(state, _DT, physics_fn=zero_fn),
+                      model.step(state, _DT))
 
 
 def test_kessler_physics_fn_changes_step(tc3):
@@ -96,9 +97,7 @@ def test_physics_fn_evaluated_at_every_rk_stage(tc3):
 
     out = model.step(state, _DT, physics_fn=counting_zero_fn)
     assert len(calls) == 3
-    plain = _leaves(model.step(state, _DT))
-    for a, b in zip(plain, _leaves(out)):
-        np.testing.assert_array_equal(a, b)
+    _assert_same_step(out, model.step(state, _DT))
 
 
 def _terrain_metric(model, hcoord):

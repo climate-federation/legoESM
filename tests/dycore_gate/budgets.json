@@ -307,17 +307,17 @@
     ]
    },
    "measured": {
-    "mass_rel_max": 3.493261690123367e-15,
-    "energy_rel_max": 4.801637856195198e-14,
+    "mass_rel_max": 3.881401877914853e-15,
+    "energy_rel_max": 3.6202825106233635e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-    "variant": "T21L20 cfg=2721dbde52"
+    "variant": "T21L20 cfg=2ecf7cf258"
    },
-   "note": "exact dry total energy; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+   "note": "exact dry total energy, closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
   "nh_mpas": {
    "kind": "legacy",
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 1.7e-11,
+   "energy_rel_max": 1e-13,
    "energy_diagnostic": "exact",
    "deck": {
     "n_steps": 20,
@@ -328,12 +328,12 @@
     ]
    },
    "measured": {
-    "mass_rel_max": 3.881401877914848e-16,
-    "energy_rel_max": 1.3386471998675933e-11,
+    "mass_rel_max": 5.822102816872272e-16,
+    "energy_rel_max": 3.810823997915005e-16,
     "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-    "variant": "ico4L20 cfg=98866355ee"
+    "variant": "ico4L20 cfg=004bdc3eb2"
    },
-   "note": "exact dry total energy (K + c_v T + g z); the probe steps with energy_fixer=False. What is left comes from the vertical transport of w; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+   "note": "exact dry total energy (K + c_v T + g z), closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
   "ocean_spectral": {
    "kind": "legacy",

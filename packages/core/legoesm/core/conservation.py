@@ -2647,11 +2647,30 @@ def voronoi_mountain_push(p_s, phis, mesh, turn):
     return 0.5 * jnp.sum(jnp.where(eoc >= 0, edge[jnp.maximum(eoc, 0)], 0.0), axis=0)
 
 
+def _voronoi_kinetic(mass, mesh, dtype):
+    """Kinetic energy [J] per column of a wind on the edges, for layer masses
+    [kg]: squares in ``dtype``, sums over the planet in fp64."""
+    acc = conservation_accumulator()
+    mass = mass.astype(acc)
+    return lambda u: jnp.sum(mass * kinetic_energy_cell_3d(
+        u.astype(dtype), mesh).astype(acc), axis=-1)
+
+
+def voronoi_angular_momentum(mass, u, mesh, planet):
+    """:func:`column_angular_momentum` of layer masses [kg] and an edge wind."""
+    acc = conservation_accumulator()
+    axis, speed = planet
+    return column_angular_momentum(
+        _voronoi_kinetic(mass, mesh, u.dtype), u.astype(acc),
+        voronoi_rotation_wind(mesh, axis).astype(acc)[:, None], speed)
+
+
 def voronoi_momentum_return(mass_old, mass_new, u_old, u_new, push, mesh, planet,
                             totals=_sum_each):
     """``(u, kinetic energy per mass it cost [J/kg] per cell and layer)``: the
     wind after a step whose axial angular momentum changed by ``push`` alone
-    (time integral of :func:`voronoi_mountain_push`), for every MPAS core.
+    (time integral of :func:`voronoi_mountain_push` and of any torque the step's
+    physics applied), for every MPAS core.
 
     ``mass_*``: layer mass of each cell [kg], zero in the cells another device
     owns; every edge of a weighted cell must hold a valid wind.  ``planet =
@@ -2660,11 +2679,7 @@ def voronoi_momentum_return(mass_old, mass_new, u_old, u_new, push, mesh, planet
     axis, speed = planet
     turn = voronoi_rotation_wind(mesh, axis).astype(acc)[:, None]
 
-    def kinetic(mass):
-        # squares in the wind's own precision, sums over the planet in fp64
-        return lambda u: jnp.sum(mass * kinetic_energy_cell_3d(
-            u.astype(u_new.dtype), mesh).astype(acc), axis=-1)
-    old, new = kinetic(mass_old.astype(acc)), kinetic(mass_new.astype(acc))
+    old, new = (_voronoi_kinetic(m, mesh, u_new.dtype) for m in (mass_old, mass_new))
     wind = u_new.astype(acc)
     missing = (column_angular_momentum(old, u_old.astype(acc), turn, speed)
                - column_angular_momentum(new, wind, turn, speed)

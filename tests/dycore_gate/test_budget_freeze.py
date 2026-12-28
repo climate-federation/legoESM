@@ -70,10 +70,10 @@ FROZEN_LEGACY: dict[str, tuple] = {
         (2e-11, 5.6e-08, 1e-13)),
     "nh_spectral": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-        "T21L20 cfg=2721dbde52"),
-    "nh_mpas": (1e-13, 1.7e-11,
+        "T21L20 cfg=2ecf7cf258"),
+    "nh_mpas": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-        "ico4L20 cfg=98866355ee"),
+        "ico4L20 cfg=004bdc3eb2"),
     "ocean_spectral": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
         "T21L8 aquaplanet cfg=55be443ae5",
@@ -261,9 +261,11 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # DycoreConfig.energy_fixer; False on this deck), theta_coef_3rd_order
     # = 0.25 and theta_upwind_width_ms = 1e-3; the canonical config without
     # those three fields hashes to dcc2f320fa exactly
-    ('nonhydrostatic', 'mpas', 'mpas'): "817665297b",
+    # re-bound 2026-12-28: conserve_energy (both, default on) and the spectral
+    # core's vertical_momentum_form default "mass_flux"
+    ('nonhydrostatic', 'mpas', 'mpas'): "a5ae663cc9",
     ('nonhydrostatic', 'plane', 'plane'): "a5ec155a4b",
-    ('nonhydrostatic', 'spectral', 'gaussian'): "801196228c",
+    ('nonhydrostatic', 'spectral', 'gaussian'): "d610c13107",
     ('shallow_water', 'centered', 'latlon'): "69b4c595ec",
     ('shallow_water', 'finite_volume', 'latlon'): "69b4c595ec",
     ('shallow_water', 'latlon_cgrid', 'latlon'): "69b4c595ec",
@@ -472,31 +474,22 @@ def test_energy_upgrades_match_the_budgets_and_the_freeze():
         assert list(frz[4]) == rev["energy_component_rel_max"], name
 
 
-def test_tc2_row_runs_energy_fixer_off_mass_fixer_on():
-    """The configuration the matrix hands the MPAS NH core: TC2 (which
-    gates the dry total energy) runs with the ENERGY fixer off and the
-    anchored MASS fixer on; TC1 / TC3 keep the default (energy fixer on).
-    A model built from it carries the same flags."""
-    from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
-        MPASCompressibleEulerConfig)
+def test_mpas_nh_rows_close_energy_in_the_scheme():
+    """The configurations the matrix hands the MPAS NH core close energy cell by
+    cell, never by the uniform global heating, with the anchored MASS fixer on."""
     from scripts.matrix.run_atmosphere_test_matrix import (
         mpas_nh_matrix_config)
-    default = MPASCompressibleEulerConfig().energy_fixer
-    assert default is True          # main #3040: default-on
-    dx = 240e3
-    tc2 = mpas_nh_matrix_config("tc2a", dx, 6.0)
-    assert tc2.energy_fixer is False
-    assert tc2.fix_mass is True and tc2.anchor_mass_to_initial is True
-    for case in ("tc1", "tc3"):
-        c = mpas_nh_matrix_config(case, dx, 6.0)
-        assert c.energy_fixer is default and c.fix_mass is True, case
+    for case in ("tc1", "tc2a", "dcmip2025_gap_flow", "tc3"):
+        c = mpas_nh_matrix_config(case, 240e3, 6.0)
+        assert c.conserve_energy is True, case
+        assert c.fix_mass is True and c.anchor_mass_to_initial is True, case
 
 
 def test_tc2_total_energy_budget_rejects_planted_violations():
     """The frozen TC2 dry-total-energy budget, through the gate's own
-    scalar check: the frozen measurement passes; a fixer-closed drift
-    (4.5e-10, what the energy fixer gave), a drift above 1.25 x, and a
-    changed initial integral each fail."""
+    scalar check: the frozen measurement passes; the drift of the scheme
+    without its cell-by-cell closure (1.2479e-6), a drift above the limit, and
+    a changed initial integral each fail."""
     import json
     from pathlib import Path
 
@@ -514,14 +507,13 @@ def test_tc2_total_energy_budget_rejects_planted_violations():
         return scalar_budget_failures(frozen, g, label="dry total energy",
                                       column="total_energy")
     assert check(got(frozen["measured"])) == []
-    assert any("below the evolution floor" in e for e in check(got(4.5e-10)))
-    assert any("exceeds its budget" in e
-               for e in check(got(1.01 * frozen["max"])))
+    for drift in (1.2479e-6, 1.01 * frozen["max"]):
+        assert any("exceeds its budget" in e for e in check(got(drift)))
     assert any("initial integral" in e
                for e in check(got(frozen["measured"], 2 * frozen["x0"])))
 
 
-def test_tc2_runner_hands_the_model_the_energy_fixer_off_config(
+def test_tc2_runner_hands_the_model_the_matrix_config(
         monkeypatch, tmp_path):
     """WIRING: the matrix's own TC2 runner (run_nonhydrostatic, icosahedral)
     builds the MPAS NH model from that config -- the model class is spied,
@@ -546,6 +538,6 @@ def test_tc2_runner_hands_the_model_the_energy_fixer_off_config(
         pass
     assert len(seen) == 1, seen
     c = seen[0]
-    assert c.energy_fixer is False
+    assert c.conserve_energy is True
     assert c.fix_mass is True and c.anchor_mass_to_initial is True
     assert c.n_acoustic_substeps == 20 and c.sponge_width == 15000.0

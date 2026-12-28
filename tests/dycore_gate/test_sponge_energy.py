@@ -47,6 +47,9 @@ def _final_energy(name, monkeypatch, precision="fp64", steps=2, dt=0.1,
 
     def integrate(_name, *, model, state, diags, **deck):
         hc = model.height_coord
+        if hasattr(model.config, "conserve_energy"):    # it would return the
+            model.config = model.config._replace(       # sponge's loss itself
+                conserve_energy=False)
 
         def energy(s):
             return float(diags(cp._cast(s, cp.PRECISIONS["fp64"]))[1])

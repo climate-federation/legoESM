@@ -334,6 +334,11 @@ DRY_PARITY_COMPILED_REL: dict[str, dict[str, float]] = {
     # of a field that is itself round-off at rest); bounds of a few ulp
     "moist_pe_speedy": {"vor_hat": 1e-14, "div_hat": 1e-14, "T_hat": 1e-15,
                         "lnps_hat": 1e-15},
+    # spectral NH since each cell closes its energy budget (2026-12-28): the
+    # uncompiled steps are bitwise equal; compiled, theta' differs by at most
+    # 5.3e-15 of its largest value, w 2e-16, the others less; ~100x that
+    "moist_nh_spectral": {"vor_hat": 1e-15, "div_hat": 1e-15, "w_hat": 2e-14,
+                          "theta_prime_hat": 5e-13, "jrho_prime_hat": 1e-15},
 }
 
 
@@ -1121,6 +1126,7 @@ def probe_moist_nh_spectral(n_max=21, nlev=20, *, cfg=None, dry_cfg=None):
         moisture=moisture,
         water_mass=lambda st: float(jnp.sum(model.compute_tracer_mass(st))),
         convention="total_density", variant=f"T{n_max}L{nlev}",
+        dry_parity_eager=True,
         notes="DCMIP25 TC1 flat; tracers J*rho*q (total rho) [q_v,q_c,q_r]")
 
 

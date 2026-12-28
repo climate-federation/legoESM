@@ -1294,7 +1294,8 @@ def test_mpas_probe_refuses_fp32_geometry(monkeypatch):
 #: the probes whose zero-moisture parity is checked EAGERLY (the scheme's
 #: arithmetic, op by op; jitted, XLA rounds the q = 0 and dry step graphs
 #: differently).  Reviewed per probe: a new entry is a gate change.
-FROZEN_EAGER_DRY_PARITY = {"probe_moist_nh_mpas", "probe_moist_pe_speedy"}
+FROZEN_EAGER_DRY_PARITY = {"probe_moist_nh_mpas", "probe_moist_pe_speedy",
+                           "probe_moist_nh_spectral"}
 
 
 def test_eager_dry_parity_is_the_reviewed_scope():
@@ -1367,6 +1368,8 @@ FROZEN_DRY_PARITY_COMPILED_REL = {
                       "u": 1e-14},
     "moist_pe_speedy": {"vor_hat": 1e-14, "div_hat": 1e-14, "T_hat": 1e-15,
                         "lnps_hat": 1e-15},
+    "moist_nh_spectral": {"vor_hat": 1e-15, "div_hat": 1e-15, "w_hat": 2e-14,
+                          "theta_prime_hat": 5e-13, "jrho_prime_hat": 1e-15},
 }
 
 

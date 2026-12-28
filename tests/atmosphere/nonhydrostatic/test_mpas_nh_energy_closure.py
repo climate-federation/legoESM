@@ -1,4 +1,5 @@
-"""MPAS NH core: total energy closes every step.
+"""MPAS NH core: total energy closes every step, cell by cell
+(``conserve_energy``) or, without it, by a uniform heating (``energy_fixer``).
 
 Budget: E(after) - E(before) - (work done by physics) = 0 to round-off, with
 damping, moisture, terrain and the dry-mass fixer on.  E is recomputed here in
@@ -25,7 +26,10 @@ from legoesm.core.state import MPASNonHydrostaticTendencies
 from tests.atmosphere.nonhydrostatic.test_mpas_nh_horizontal_acoustics import _tc2a
 
 DAMPED = {"sponge_coeff": 0.02, "sponge_width": 15000.0, "nu_del2": 1.0e4,
-          "energy_fixer": True}
+          "conserve_energy": True}
+CLOSURES = {"local": {"conserve_energy": True},
+            "uniform": {"conserve_energy": False, "energy_fixer": True},
+            "none": {"conserve_energy": False, "energy_fixer": False}}
 
 
 def _energy(model, s):
@@ -71,13 +75,13 @@ def _wet(state):
     {"fix_mass": True, "anchor_mass_to_initial": True}])
 def test_energy_closes_over_mountain_with_damping(wet, extra):
     rel = {}
-    for on in (True, False):
+    for name, closure in CLOSURES.items():
         model, state = _tc2a(3, 12, cfg={**DAMPED, "condensate_slots": (1,), **extra,
-                                         "energy_fixer": on})
+                                         **closure})
         state = _wet(state) if wet else state
-        rel[on] = abs(_change(model, state, _run(model, state)))
-    assert rel[False] > 1e-8, rel              # the leak is there without it
-    assert rel[True] < 1e-14, rel
+        rel[name] = abs(_change(model, state, _run(model, state)))
+    assert rel["none"] > 1e-8, rel              # the leak is there without it
+    assert rel["local"] < 1e-14 and rel["uniform"] < 1e-14, rel
 
 
 def test_energy_closes_across_a_real_mass_correction():
@@ -130,30 +134,80 @@ def test_forcing_the_diagnosed_ground_w_does_no_work():
 
 
 def test_rank_local_partition_is_refused(monkeypatch):
-    model, state = _tc2a(2, 6, cfg={"energy_fixer": True})
+    model, state = _tc2a(2, 6, cfg={"conserve_energy": True})
     monkeypatch.setattr(nh, "get_matching_voronoi_layout", lambda mesh: object())
     with pytest.raises(ValueError, match="one rank's Voronoi partition"):
         model.step(state, 6.0)
 
 
-def test_only_temperature_is_touched():
-    (on, state), (off, _) = (_tc2a(3, 12, cfg={**DAMPED, "energy_fixer": e})
-                             for e in (True, False))
+@pytest.mark.parametrize("closure", ["local", "uniform"])
+def test_only_temperature_is_touched(closure):
+    (on, state), (off, _) = (_tc2a(3, 12, cfg={**DAMPED, **CLOSURES[e]})
+                             for e in (closure, "none"))
     a, b = on.step(state, 6.0), off.step(state, 6.0)
-    for f in ("u", "w", "rho_prime", "tracers"):
-        np.testing.assert_array_equal(getattr(a, f).data, getattr(b, f).data, err_msg=f)
-    # The correction (of either sign) is the same dT everywhere.
+    for f in ("u", "w", "rho_prime", "tracers"):    # two programs: to rounding
+        np.testing.assert_allclose(getattr(a, f).data, getattr(b, f).data,
+                                   rtol=0, atol=1e-13, err_msg=f)
     T = [(on._hc_dyn.theta_ref + s.theta_prime.data) * (
         c.R_d * (on._hc_dyn.rho_ref + s.rho_prime.data)
         * (on._hc_dyn.theta_ref + s.theta_prime.data) / c.p_ref) ** (c.R_d / c.c_vd)
         for s in (a, b)]
     dT = np.asarray(T[0] - T[1])
-    assert np.abs(dT).min() > 1e-7
-    np.testing.assert_allclose(dT, dT.mean(), atol=1e-12)
+    if closure == "uniform":        # the same dT everywhere, of either sign
+        assert np.abs(dT).min() > 1e-7
+        np.testing.assert_allclose(dT, dT.mean(), atol=1e-12)
+    else:                           # heat where the loss is, none far from it
+        assert np.abs(dT).max() > 10.0 * np.median(np.abs(dT)) > 0.0
+
+
+def _heating_linear_in_w(wet, drop_water=False, monkeypatch=None, **cfg):
+    """Largest part [K] of one step's closing heat that changes sign with ``w``:
+    a slow wave of vertical wind in a column at rest."""
+    model, state = _tc2a(2, 12, cfg={"condensate_slots": (1,), "conserve_energy": True, **cfg},
+                         u0=0.0, chain_h0=0.0)
+    lat, lon = model.mesh.latCell, model.mesh.lonCell
+    z = model.height_coord.z_half / model.height_coord.H
+    w = 0.01 * (jnp.cos(lat) * jnp.sin(2.0 * lon))[:, None] * jnp.sin(jnp.pi * z)
+    if wet:         # vapour and the condensate that cancels its buoyancy, at
+        r = c.R_v / c.R_d                                # the dry air's pressure
+        q = jnp.broadcast_to(jnp.linspace(1e-3, 2e-2, 12), state.rho_prime.data.shape)
+        state = state._replace(
+            tracers=state.tracers.replace(data=jnp.stack([q, (r - 1.0) * q], -1)),
+            rho_prime=state.rho_prime.replace(
+                data=-model._hc_dyn.rho_ref * r * q / (1.0 + r * q)))
+    if drop_water:                  # planted: the budget forgets the water flux
+        real = nh.mpas_stage_energy_outflow
+        monkeypatch.setattr(nh, "mpas_stage_energy_outflow", lambda *a: real(
+            *a[:-1], a[-1]._replace(water_vapour_slot=None)))
+    off = nh.MPASCompressibleEulerModel(
+        model.mesh, model.height_coord, model.terrain_metric,
+        model.config._replace(**CLOSURES["none"]))
+
+    def heat(sign):
+        s = state._replace(w=state.w.replace(data=sign * w))
+        return np.asarray(model.step(s, 6.0).theta_prime.data
+                          - off.step(s, 6.0).theta_prime.data)
+
+    assert np.abs(heat(1.0)).max() > 0.0
+    return np.abs(heat(1.0) - heat(-1.0)).max() / 2.0
+
+
+@pytest.mark.parametrize("cfg", [
+    {}, {"outer_integrator": "ssp_rk34"},       # its stages step dt / 2
+    {"outer_integrator": "ws_rk3", "n_acoustic_substeps": 24}])
+def test_no_flux_error_heats_a_cell(cfg, monkeypatch):
+    """The budget's height and enthalpy terms (1e5 J/kg) must cancel cell by cell,
+    not only in the sum.  Kinetic energy is quadratic in the wind; a mismatch
+    between the budget's fluxes and those that moved the mass is linear."""
+    dry, wet = _heating_linear_in_w(False, **cfg), _heating_linear_in_w(True, **cfg)
+    planted = _heating_linear_in_w(True, True, monkeypatch, **cfg)
+    print("K/day dry %.2e wet %.2e planted %.2e" % tuple(
+        x / 6.0 * 86400.0 for x in (dry, wet, planted)))
+    assert max(dry, wet) < 0.05 * planted
 
 
 def test_rest_stays_at_rest_exactly():
-    model, state = _tc2a(3, 12, cfg={"energy_fixer": True}, u0=0.0, chain_h0=0.0)
+    model, state = _tc2a(3, 12, cfg={"conserve_energy": True}, u0=0.0, chain_h0=0.0)
     out = _run(model, state, 3)
     np.testing.assert_array_equal(out.theta_prime.data, state.theta_prime.data)
 
@@ -165,7 +219,7 @@ SOURCES = {"heat": ("theta_prime", 1.0e-3), "vapour": ("tracers", 1.0e-7),
 @pytest.mark.parametrize("integrator", ["ssp_rk3", "ssp_rk34", "ws_rk3"])
 @pytest.mark.parametrize("name", SOURCES)
 def test_physics_work_is_kept(name, integrator):
-    """The energy a physics source brings stays in; the fixer must not undo it.
+    """The energy a physics source brings stays in; the closure must not undo it.
 
     Reference: the source applied alone to the initial state (NumPy energy).
     """

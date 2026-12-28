@@ -1,0 +1,247 @@
+"""Spectral NH core: total energy closes every step, level by level where the
+loss is (``conserve_energy``), and heat moves in flux form."""
+from __future__ import annotations
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+
+from legoesm import constants as c
+from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
+from legoesm.grids.gaussian import (
+    create_gaussian_grid, sh_analysis_3d, sh_synthesis_3d, uv_from_vordiv_3d)
+
+SPONGE = {"sponge_coeff": 0.02, "sponge_width": 15000.0, "hyperdiff_coeff": 2.0e15}
+
+
+def _setup(h=0.0, wet=False, nlev=12, **cfg):
+    """20 m/s over a mountain of height ``h``, warm and moist blobs in the flow."""
+    grid = create_gaussian_grid(10)
+    s, hc, tm = nh.dcmip25_tc1_init_spectral(grid, n_levels=nlev, params={
+        "mountain_height": h, "mountain_halfwidth": 2.0e6})
+    model = nh.SpectralCompressibleEulerModel(
+        grid, hc, tm, nh.SpectralNHConfig(**{
+            "sponge_coeff": 0.0, "n_acoustic_substeps": 6, "condensate_slots": (1,), **cfg}))
+    g = model.grid
+    lat, lon = g.lat2d[..., None], g.lon2d[..., None]
+    x = jnp.sin(jnp.pi * hc.z_full / hc.H)
+    blob = jnp.cos(lat) * jnp.sin(lon) * x
+    s = s._replace(theta_prime_hat=s.theta_prime_hat.replace(
+        data=s.theta_prime_hat.data + sh_analysis_3d(g, 3.0 * blob)))
+    if wet:
+        jrho = tm.jacobian[..., None] * hc.rho_ref + sh_synthesis_3d(g, s.jrho_prime_hat.data)
+        q = jnp.stack([1e-2 + 5e-3 * blob, 1e-3 + 5e-4 * blob], -1) * jrho[..., None]
+        s = s._replace(tracers_hat=s.tracers_hat.replace(data=sh_analysis_3d(
+            g, q.reshape(*blob.shape[:2], -1)).reshape(-1, nlev, 2)))
+    return model, model._apply_state_truncation(s)
+
+
+def _energy(model, s):
+    """``J rho (c_v T_rho + K + g z) dz dA`` [J] per cell, from the definition."""
+    g, hc, tm = model.grid, model.height_coord, model.terrain_metric
+    f = lambda x: np.asarray(sh_synthesis_3d(g, x))  # noqa: E731
+    jac = np.asarray(tm.jacobian)[..., None]
+    jrho = jac * np.asarray(hc.rho_ref) + f(s.jrho_prime_hat.data)
+    theta = np.asarray(hc.theta_ref) + f(s.theta_prime_hat.data)
+    if s.tracers_hat.data.shape[-1] == 2:
+        rq = f(s.tracers_hat.data.reshape(g.n_sh, -1)).reshape(*theta.shape, 2)
+        q = rq / jrho[..., None]
+        theta = theta * (1.0 + (c.R_v / c.R_d - 1.0) * q[..., 0] - q[..., 1])
+    T = theta * (c.R_d * jrho / jac * theta / c.p_ref) ** (c.R_d / c.c_vd)
+    u, v = (np.asarray(x) / np.asarray(g.cos_lat)[:, None, None]
+            for x in uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data))
+    w = f(s.w_hat.data)
+    k = 0.5 * (u ** 2 + v ** 2) + 0.25 * (w[..., 1:] ** 2 + w[..., :-1] ** 2)
+    return (jrho * (c.c_vd * T + k + c.g * np.asarray(tm.z_full_3d))
+            * np.asarray(hc.dz) * np.asarray(g.grid_area)[..., None])
+
+
+def _change(model, a, b):
+    ea = _energy(model, a)
+    return float((_energy(model, b) - ea).sum() / ea.sum())
+
+
+def _run(model, s, steps=10, dt=10.0, **kw):
+    for _ in range(steps):
+        s = model.step(s, dt, **kw)
+    return s
+
+
+@pytest.mark.parametrize("wet", [False, True])
+@pytest.mark.parametrize("h", [0.0, 1000.0])
+@pytest.mark.parametrize("cfg", [
+    {}, {"semi_implicit_acoustic": True}, {**SPONGE, "sponge_w_only": False},
+    {"semi_implicit_acoustic": True, "substep_horizontal_acoustic": True}])
+def test_energy_closes(h, wet, cfg):
+    rel = {}
+    for on in (True, False):
+        model, s = _setup(h, wet, **{**SPONGE, **cfg, "conserve_energy": on})
+        rel[on] = abs(_change(model, s, _run(model, s)))
+    assert rel[False] > 1e-9, rel               # the leak is there without it
+    assert rel[True] < 2e-14, rel
+
+
+@pytest.mark.parametrize("semi_implicit", [False, True])
+def test_vertical_heat_transport_conserves_heat(semi_implicit):
+    """Column sum of J rho theta over an acoustic step, end levels included."""
+    model, _ = _setup()
+    hc, tm = model.height_coord, model.terrain_metric
+    noise = np.random.default_rng(1).standard_normal
+    shape = (*tm.jacobian.shape, 12)
+    w = jnp.pad(jnp.asarray(noise((*shape[:2], 11))), ((0, 0), (0, 0), (1, 1)))
+    th, rho = jnp.asarray(noise(shape)), 1e-3 * hc.rho_ref * noise(shape)
+    kernel = (nh._acoustic_substeps_grid_semi_implicit if semi_implicit
+              else nh._acoustic_substeps_grid)
+    _, th1, rho1 = kernel(w, th, rho, 1.0, 5, hc, tm, model.config)
+    heat = [((hc.rho_ref + r) * (hc.theta_ref + t) * hc.dz) for r, t in (
+        (rho, th), (rho1, th1))]
+    assert float(jnp.max(jnp.abs(th1 - th)[..., (0, -1)])) > 1e-3   # they move
+    np.testing.assert_allclose(heat[1].sum(-1), heat[0].sum(-1), rtol=1e-14)
+
+
+SOURCES = {"heat": "theta_prime_hat", "air": "jrho_prime_hat",
+           "wind": "vor_hat", "water": "tracers_hat"}
+
+
+@pytest.mark.parametrize("name", SOURCES)
+def test_physics_work_is_kept(name):
+    """Reference: the source applied alone to the start state."""
+    model, s = _setup(1000.0, wet=True)
+    field = SOURCES[name]
+
+    def source(x):
+        z = jax.tree.map(jnp.zeros_like, x)
+        d = getattr(x, field).data
+        if name == "wind":
+            d = 1e-4 * d
+        else:                                   # K/s, kg/m^3/s
+            d = jnp.zeros_like(d).at[0].set({"heat": 1e-3, "air": 1e-7, "water": 1e-8}[name])
+        return z._replace(**{field: getattr(z, field).replace(data=d)})
+
+    physics = nh.tag_tracer_tendency_encoding(lambda x, *_: source(x))
+    alone = jax.tree.map(lambda a, b: a + 10.0 * b, s, source(s))
+    expect = _change(model, s, alone)
+    assert abs(expect) > 1e-10
+    np.testing.assert_allclose(
+        _change(model, s, _run(model, s, 1, physics_fn=physics)), expect, rtol=1e-2)
+
+
+def _heating_linear_in_w(nlev=12, planted=None):
+    """Largest part [K/day] of one step's closing heat that changes sign with a
+    slow wave of vertical wind in air at rest."""
+    model, s = _setup(wet=True, nlev=nlev)
+    off, _ = _setup(wet=True, nlev=nlev, conserve_energy=False)
+    s = jax.tree.map(jnp.zeros_like, s)
+    g, hc = model.grid, model.height_coord
+    qv = jnp.linspace(1e-3, 2e-2, nlev)       # and the condensate that cancels
+    q = jnp.stack([qv, (c.R_v / c.R_d - 1.0) * qv], -1)         # its buoyancy
+    q = jnp.broadcast_to(q * hc.rho_ref[:, None], (*g.lat2d.shape, nlev, 2))
+    s = s._replace(tracers_hat=s.tracers_hat.replace(data=sh_analysis_3d(
+        g, q.reshape(*g.lat2d.shape, -1)).reshape(-1, nlev, 2)))
+    w = 0.01 * (jnp.cos(g.lat2d) * jnp.sin(g.lon2d))[..., None] * jnp.sin(
+        jnp.pi * hc.z_half / hc.H)
+
+    def heat(sign):
+        x = s._replace(w_hat=s.w_hat.replace(data=sh_analysis_3d(g, sign * w)))
+        end = off.step(x, 6.0)
+        with pytest.MonkeyPatch.context() as m:
+            if planted:
+                m.setattr(nh, *planted)
+            closed = nh.SpectralCompressibleEulerModel(
+                g, hc, model.terrain_metric, model.config).step(x, 6.0)
+        return np.asarray(sh_synthesis_3d(
+            g, closed.theta_prime_hat.data - end.theta_prime_hat.data))
+
+    return np.abs(heat(1.0) - heat(-1.0)).max() / 2.0 / 6.0 * 86400.0
+
+
+def test_no_flux_error_heats_a_cell():
+    """Kinetic energy is quadratic in ``w``; a mismatch between the budget's
+    height and enthalpy fluxes (1e5 J/kg) and those that moved the mass is linear.
+    What is left is the reference column's: its exner steps balance gravity to
+    second order in the level spacing."""
+    real = nh._stage_energy_outflow
+    planted = ("_stage_energy_outflow", lambda parts, across, up, *a: real(
+        parts, across, 1.01 * up, *a))
+    coarse, fine = _heating_linear_in_w(), _heating_linear_in_w(24)
+    wrong = _heating_linear_in_w(planted=planted)
+    print("K/day: %.2e, 24 levels %.2e, planted %.2e" % (coarse, fine, wrong))
+    assert coarse < 0.2 * wrong
+    assert fine < 0.4 * coarse
+
+
+@pytest.mark.parametrize("semi_implicit", [False, True])
+def test_heat_flux_is_the_one_each_sound_step_moved(semi_implicit):
+    """Sum over the substeps of flux x theta x exner, across reversals of the
+    flux, where the summed flux times one theta is wrong."""
+    model, _ = _setup()
+    hc, tm = model.height_coord, model.terrain_metric
+    noise = np.random.default_rng(1).standard_normal
+    shape = (*tm.jacobian.shape, 12)
+    now = (jnp.zeros((*shape[:2], 13)), jnp.asarray(noise(shape)),
+           1e-3 * hc.rho_ref * noise(shape))
+    kernel = (nh._acoustic_substeps_grid_semi_implicit if semi_implicit
+              else nh._acoustic_substeps_grid)
+    got = kernel(*now, 3.0, 12, hc, tm, model.config,
+                 return_mass_flux=True, return_heat_flux=True)[2]
+    expect, first, fluxes = 0.0, None, []
+    for _ in range(12):
+        theta, rho = hc.theta_ref + now[1], hc.rho_ref + now[2]
+        face = 0.25 * (theta[..., 1:] + theta[..., :-1]) * sum(
+            (c.R_d * r * t / c.p_ref) ** (c.R_d / c.c_vd) for r, t in (
+                (rho[..., 1:], theta[..., 1:]), (rho[..., :-1], theta[..., :-1])))
+        first = face if first is None else first
+        now, flux = kernel(*now, 3.0, 1, hc, tm, model.config, return_mass_flux=True)
+        fluxes.append(flux[..., 1:-1])
+        expect = expect + flux[..., 1:-1] * face
+    size = float(jnp.max(jnp.abs(expect)))
+    np.testing.assert_allclose(got[..., 1:-1], expect, atol=1e-6 * size)
+    assert float(jnp.max(jnp.abs(sum(fluxes) * first - expect))) > 1e-4 * size
+    assert np.mean(np.min(fluxes, 0) * np.max(fluxes, 0) < 0.0) > 0.5
+
+
+def test_energy_closes_across_a_real_mass_correction():
+    model, s = _setup(1000.0, wet=True, fix_mass=True, anchor_mass_to_initial=True)
+    dry = model.compute_dry_mass(s)
+    model.set_target_mass(dry * (1.0 + 1e-4))
+    out = model.step(s, 10.0)
+    assert abs(float(model.compute_dry_mass(out) / dry) - 1.0 - 1e-4) < 1e-12
+    assert abs(_change(model, s, out)) < 1e-14
+
+
+def test_energy_closes_across_the_cut_of_the_start_state():
+    """A wind above the active band is cut on entry: its energy is heat."""
+    model, s = _setup()
+    high = int(np.argmax(np.where(np.asarray(model.grid.ms) == 0,
+                                  np.asarray(model.grid.ls), -1)))
+    assert model._dealias_state[high] == 0.0
+    s = s._replace(vor_hat=s.vor_hat.replace(
+        data=s.vor_hat.data.at[high].add(2e-5)))
+    lost = _energy(model, s).sum() - _energy(model, model._apply_state_truncation(s)).sum()
+    assert lost / _energy(model, s).sum() > 1e-6
+    assert abs(_change(model, s, model.step(s, 10.0))) < 1e-14
+
+
+def test_rest_stays_at_rest():
+    model, s = _setup(wet=False)
+    rest = nh.nh_rest_state_spectral(model.grid, model.height_coord)
+    out = model.step(rest, 10.0)
+    assert float(jnp.max(jnp.abs(out.theta_prime_hat.data))) < 1e-10
+
+
+def test_gradient_through_the_closure():
+    model, s = _setup(1000.0, wet=True, n_acoustic_substeps=2)
+    weight = np.random.default_rng(3).standard_normal(s.theta_prime_hat.data.shape)
+
+    def loss(x):
+        out = model.step(s._replace(theta_prime_hat=s.theta_prime_hat.replace(
+            data=s.theta_prime_hat.data * x)), 10.0)
+        return jnp.sum(weight * jnp.real(out.theta_prime_hat.data))
+
+    assert abs(float(jax.grad(loss)(1.0))) > 0.0
+    check_grads(loss, (1.0,), order=1, modes=("rev",), eps=1e-5)
