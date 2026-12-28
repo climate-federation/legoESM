@@ -236,6 +236,9 @@ def test_the_column_is_not_warmed_by_the_fusion_heat_of_sublimated_ice(scheme, k
     for name in ("shflx_sfc", "lhflx_sfc", "evap_sfc"):
         np.testing.assert_allclose(getattr(b, name).data, getattr(a, name).data, rtol=1e-12,
                                    err_msg=name)
+    # told on, for the energy budget of the run
+    assert a.evap_frozen_sfc is None
+    np.testing.assert_allclose(b.evap_frozen_sfc.data, share * np.asarray(frozen), rtol=1e-12)
 
 
 @pytest.mark.parametrize("surface", ["cice", "ice_most", "tiled", "prescribed_land"])

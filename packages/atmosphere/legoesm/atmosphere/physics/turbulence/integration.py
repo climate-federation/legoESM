@@ -2469,6 +2469,8 @@ def _make_mpas_turbulence(
             _shf = _shf - _hb_wh
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
+        _evp_frozen = getattr(getattr(step_config, "surface", None),
+                              "prescribed_frozen_evap_kg_m2_s", None)
         # Surface stress on the surface [Pa, +east/north]: minus the column
         # integral of the momentum tendency (flux form, no flux at the top),
         # i.e. all the stress this scheme applied, form drag included (as
@@ -2496,6 +2498,9 @@ def _make_mpas_turbulence(
                 units="W/m^2"),
             evap_sfc=None if _evp is None else state.p_s.replace(
                 data=_evp.reshape(p_s.shape), name="evap_sfc_turb",
+                units="kg/m^2/s"),
+            evap_frozen_sfc=None if _evp_frozen is None else state.p_s.replace(
+                data=_evp_frozen.reshape(p_s.shape), name="evap_frozen_sfc_turb",
                 units="kg/m^2/s"),
             taux_sfc=state.p_s.replace(
                 data=_taux.reshape(p_s.shape), name="taux_sfc_turb", units="Pa"),

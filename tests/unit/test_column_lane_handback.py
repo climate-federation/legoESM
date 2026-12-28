@@ -449,7 +449,7 @@ def _H(ncol, f_ice=0.2, f_lake=0.1, sh=5.0):
         f_ice=f_ice * one, f_lake=f_lake * one,
         albedo_ice=0.6 * one, albedo_lake=0.1 * one,
         emissivity_ice=0.97 * one, emissivity_lake=0.95 * one,
-        water_heat=0.0 * one)
+        water_heat=0.0 * one, evap_frozen=0.0 * one)
 
 
 def test_driver_feeds_the_handback_from_the_first_step(tmp_path, monkeypatch):

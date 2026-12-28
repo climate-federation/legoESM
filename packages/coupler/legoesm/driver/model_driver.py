@@ -1564,7 +1564,8 @@ class _MPASSfcFluxAccum:
     # 25 = rad_absorbed_above_top (energy-budget sink), averaged like the
     # TOA fluxes; NOT in ENERGY_SLOTS, so a backend that does not publish it
     # leaves the energy sample's interval means intact (the term is NaN).
-    SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 22, 23, 24, 25)
+    # 41 = evap_frozen_sfc (the part of slot 13 that left ice), averaged alike.
+    SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 22, 23, 24, 25, 41)
     #: The slots the column energy budget reads (sw/lw net sfc, lw_up, sw_up,
     #: sw_dn, hfss, hfls).  After the first radiation call every one of them
     #: is non-None on EVERY step (the MPAS model holds the last radiation
@@ -11826,8 +11827,9 @@ class ModelDriver:
     # Optional area-mean terms of the energy sample, in the order the serial
     # and partitioned paths carry them.  The last two close the atmospheric
     # budget: net radiation absorbed ABOVE the model top (the CAM overhead
-    # layer's discarded heating, a sink) and L_f x frozen surface precip (the
-    # tracker's column energy carries -L_f*q_frozen, which snowfall removes).
+    # layer's discarded heating, a sink) and L_f x the frozen water the surface
+    # received (the tracker's column energy carries -L_f*q_frozen, which snowfall
+    # removes; hfls charges sublimated ice L_s, of which the air got L_v).
     _ENERGY_OPT_KEYS = ("hfss", "hfls", "evspsbl",
                         "energy_rad_above_top", "energy_snowfall_fusion")
     _ENERGY_SERIES_KEYS = ("energy_toa_net", "energy_dE_dt",
@@ -11910,6 +11912,10 @@ class ModelDriver:
                 return _slot(i)
             _atop = _closure_slot(_sfc_diag_slot("rad_absorbed_above_top"))
             _pfz = _closure_slot(_sfc_diag_slot("precip_frozen"))
+            _efz_slot = _sfc_diag_slot("evap_frozen_sfc")
+            if _pfz is not None and len(_sd) > _efz_slot and _sd[_efz_slot] is not None:
+                _efz = _closure_slot(_efz_slot)
+                _pfz = None if _efz is None else _pfz - _efz
             _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: reference energy definition
             _rad = (_sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns)
         except Exception as exc:  # noqa: BLE001

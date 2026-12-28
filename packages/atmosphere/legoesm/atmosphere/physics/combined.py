@@ -1594,6 +1594,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         *TOFD_DIAGNOSTICS,
                         "shflx_land", "lhflx_land", "evap_land",
                         "taux_land", "tauy_land", *SW_DOWN_SFC_BANDS,
+                        "evap_frozen_sfc",
                         *MPAS_SFC_DIAG_CONVECTIVE_KEYS)
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
 
