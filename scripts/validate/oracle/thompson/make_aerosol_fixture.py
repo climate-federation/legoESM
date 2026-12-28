@@ -110,8 +110,9 @@ def _i4(*x):
 # ------------------------------------------------------------- the functions
 
 def function_samples():
-    """Arguments per function: wide random samples plus the edges of every IF."""
-    rng = np.random.default_rng(28)
+    """Arguments per function: wide random samples plus the edges of every IF.
+    (RandomState: its stream does not change between NumPy versions.)"""
+    rng = np.random.RandomState(28)
 
     def lg(lo, hi, n):
         return 10.0 ** rng.uniform(np.log10(lo), np.log10(hi), n)
@@ -203,7 +204,7 @@ def functions_fixture(build, run, meta):
     assert np.array_equal(raw, act)                     # the file's own numbers
     data["tnc_wev_idx_d"] = np.array([0, 1, 4, 9, 19, 49, 99])
     data["tnc_wev_slices"] = wev[data["tnc_wev_idx_d"]]  # all (idx_c, idx_n)
-    pick = np.random.default_rng(1).choice(wev.size, 2000, replace=False)
+    pick = np.random.RandomState(1).choice(wev.size, 2000, replace=False)
     idx = np.stack(np.unravel_index(pick, WEV_SHAPE), axis=-1)
     data["tnc_wev_idx"], data["tnc_wev_val"] = idx.astype(np.int16), wev[tuple(idx.T)]
     data["tnc_wev_sum"] = wev.sum(axis=0).sum(axis=1)    # one number per idx_c
@@ -288,7 +289,7 @@ def build_columns():
     z = 0.5 * (zf[1:] + zf[:-1])
     cloud = (z > 400.0) & (z < 900.0)
 
-    def stratus(Ts, **kw):
+    def stratus(Ts, zf=zf, z=z, cloud=cloud, **kw):
         T = np.where(z < 900.0, Ts - 8.0e-3 * z,
                      np.minimum(Ts - 7.2 + 0.05 * (z - 900.0), Ts - 2.2 - 4.0e-3 * (z - 1000.0)))
         d = dict(rhl=np.where(cloud, 1.002, np.where(z < 400.0, 0.92, 0.6)),
@@ -379,10 +380,11 @@ def build_columns():
                            qc=np.where(np.abs(Tm - 273.15) < 2, 1e-4, 0.0), nc=80e6,  # const-ok: 0 C
                            qs=np.where(Tm < 276, 3e-4, 0.0), qg=np.where(Tm < 277, 2e-4, 0.0),
                            qr=np.where(Tm > 274, 2e-4, 0.0)), 400e6, 3e6)
-    # aerosols outside the bounds: with cloud, in clear ice-supersaturated air
-    # and in dry air (mp_thompson returns early and only the emission acts)
-    odd_w = np.tile([0.0, 1e3, 1e6, 2e7, 9.5e9, 1.2e10, 4e10, 3e8], NZ // 8)
-    odd_i = np.tile([0.0, 1.0, 4e3, 2e4, 1e6, 9.9e9, 2e10, 5e10], NZ // 8)
+    # aerosols outside the bounds, also below zero as advection can leave them:
+    # with cloud, in clear ice-supersaturated air and in dry air (mp_thompson
+    # returns early and only the emission acts)
+    odd_w = np.tile([0.0, -2e5, 1e6, 2e7, 9.5e9, 1.2e10, 4e10, 3e8], NZ // 8)
+    odd_i = np.tile([0.0, -3.0, 4e3, 2e4, 1e6, 9.9e9, 2e10, 5e10], NZ // 8)
     add("bounds_cloud", stratus(261.0), odd_w, odd_i, nwfa2d=5e4, nifa2d=300.0)
     add("bounds_clear_ice", stratus(247.0, qc=0.0, qi=0.0, qs=0.0, rhl=0.0, rhi=1.03), odd_i, odd_w,
         nwfa2d=5e4, nifa2d=300.0)
@@ -401,41 +403,45 @@ def build_points(ncol=40):
     """Random levels that do not feed each other (dz = 1e9 m): wide coverage of
     species, temperature, saturation, updraught and aerosol numbers."""
     from legoesm import constants as C
-    rng = np.random.default_rng(280)
+    rng = np.random.RandomState(280)
     n = ncol * NZ
 
     def lg(lo, hi):
         return 10.0 ** rng.uniform(np.log10(lo), np.log10(hi), n)
 
     def some(p, x):
-        return np.where(rng.random(n) < p, x, 0.0)
+        return np.where(rng.rand(n) < p, x, 0.0)
 
-    T = rng.uniform(200.0, 303.0, n)
-    p = np.maximum(1.0e5 * (T / 288.0) ** (C.g / (C.R_d * 0.0065)), 1.0e4)  # coeff-ok: std lapse
-    kind = rng.random(n)
+    def f4(x):                        # 24-bit numbers: half the size once compressed
+        return np.asarray(x, dtype=np.float32).astype(np.float64)
+
+    T = f4(rng.uniform(200.0, 303.0, n))
+    p = f4(np.maximum(1.0e5 * (T / 288.0) ** (C.g / (C.R_d * 0.0065)), 1.0e4))  # coeff-ok: std lapse
+    kind = rng.rand(n)
     near = 1.0 + rng.choice([-1.0, 1.0], n) * lg(1e-7, 2e-2)
     rhl = np.where(kind < 0.4, near, rng.uniform(0.3, 1.0, n))
     qsl, qsi = mf._sat(p, T, False), mf._sat(p, T, True)
     ice = (kind > 0.7) & (T < C.T_freeze)
     qv = np.where(ice, np.minimum(rng.uniform(0.7, 1.75, n) * qsi, 1.02 * qsl), rhl * qsl)
-    qc, qi = some(0.5, lg(1e-8, 3e-3)), np.where(T < 279.0, some(0.5, lg(1e-9, 1e-3)), 0.0)
-    qr = np.where(T > 233.0, some(0.5, lg(1e-9, 5e-3)), 0.0)
-    qs, qg = np.where(T < 281.0, some(0.5, lg(1e-9, 5e-3)), 0.0), some(0.4, lg(1e-9, 1e-2))
+    qc, qi = some(0.5, lg(1e-8, 3e-3)), np.where(T < 279.0, some(0.5, lg(1e-9, 6e-3)), 0.0)
+    qr = np.where(T > 233.0, some(0.5, lg(1e-9, 1.5e-2)), 0.0)
+    qs, qg = np.where(T < 281.0, some(0.5, lg(1e-9, 5e-3)), 0.0), some(0.4, lg(1e-9, 2e-2))
     qg = np.where(T < 285.0, qg, 0.0)
     v = dict(T=T, p=p, dz=np.full(n, 1.0e9), w=lg(3e-3, 150.0) * rng.choice([1, 1, 1, 1, -1], n),
              qv=qv, qc=qc, qi=qi, qr=qr, qs=qs, qg=qg,
              ni=np.where(qi > 0, qi / (np.pi / 6 * 890.0 * lg(4e-6, 4e-4) ** 3), 0.0),
-             nr=np.where(qr > 0, qr / (np.pi / 6 * 1000.0 * lg(5e-5, 3e-3) ** 3), 0.0),
+             nr=np.where(qr > 0, qr / (np.pi / 6 * 1000.0 * lg(1.2e-5, 3e-3) ** 3), 0.0),
              nc=np.where(qc > 0, some(0.95, lg(1e6, 2.5e9)), 0.0), nwfa=lg(3e6, 3e10),
              nifa=lg(1e3, 3e10), dTdt=np.zeros(n))
     cols = []
     for i in range(ncol):
-        c = {k: x[i * NZ:(i + 1) * NZ] for k, x in v.items()}
+        c = {k: x[i * NZ:(i + 1) * NZ] if k == "qv" else f4(x[i * NZ:(i + 1) * NZ]) for k, x in v.items()}
         cols.append((f"points_{i:02d}", dict(c, nwfa2d=0.0, nifa2d=0.0)))
     return cols
 
 
-SEQ = ("arctic_sc_mid", "arctic_seeded", "deep_polluted", "marine_sc", "ice_melting")
+SEQ = ("arctic_sc_mid", "arctic_seeded", "arctic_cold_hi", "cirrus_koop_polluted", "riming",
+       "deep_polluted", "marine_sc", "ice_melting")
 
 
 def column_sets():
@@ -445,7 +451,7 @@ def column_sets():
     by = dict(cols)
     return {"dt300": (still, 300.0, 1, 1, 1), "dt60": (still, 60.0, 1, 1, 1),
             "guess": (still, 60.0, 2, 1, 1), "points": (pts, 60.0, 1, 1, 1),
-            "points_guess": (pts[: len(pts) // 2], 180.0, 2, 1, 1),
+            "points_guess": (pts[: len(pts) // 2], 1200.0, 2, 1, 1),
             "seq": ([(n, by[n]) for n in SEQ], 20.0, 1, 60, 20)}
 
 
