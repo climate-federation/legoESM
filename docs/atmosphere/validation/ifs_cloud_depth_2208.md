@@ -166,12 +166,12 @@ differs from grid to grid:
   the third layer. The test parcel has 0.23 K more buoyancy in the first layer, before the weight
   of its condensate: the heat of freezing of the 1.4 g/kg that condense there, counted twice
   (`cubasen.F90:540` and :546; the port copies this). The updraught freezes only water that comes
-  from below (`cuascn.F90:601`). With the full work of the buoyancy the test
-  parcel then coasts to 131 hPa. With this heat counted once, or not at all, the parcel from 413
-  hPa is no longer deep; the trigger takes the parcel from 351 hPa instead, and that updraught
-  ends 196 hPa higher, still shallow. Nothing we changed in the updraught makes the column deep:
-  each change lifts the top by one layer at most, and so do all the rules of the test parcel
-  together.
+  from below (`cuascn.F90:601`). With the full work of the buoyancy the test parcel then coasts to
+  131 hPa. With this heat counted once, or not at all, the parcel from 413 hPa is no longer deep;
+  the trigger takes the parcel from 351 hPa instead, and that updraught ends at 155 hPa: a cloud
+  of 196 hPa, still shallow. Nothing we changed in the updraught makes the column deep. Each change
+  lifts the top by one layer at most, and so do the full work, next to no mixing, the buoyancy at
+  the base and less condensate together.
 - **Sigma L60: mixing (CONFIRMED).** The sounding is only about 1 K unstable. The updraught
   starts with +1.7 K at 946 hPa, loses 0.3 to 0.4 K per layer, is neutral at 861 hPa and has used
   up its energy at 794 hPa. Half the mixing lifts the top by 84 hPa, a quarter by 186 hPa, twice
@@ -211,7 +211,7 @@ a climate.
 | Final type deep / shallow / mid-level | 145 / 861 / 191 | 149 / 878 / 192 | 161 / 946 / 196 | 158 / 812 / 201 | 169 / 882 / 223 | 174 / 607 / 316 | 189 / 713 / 292 |
 | Deep here and on L137 | 102 | 105 | 127 | 131 | 147 | 161 | - |
 | Same type as on L137 (%) | 64 | 61 | 68 | 77 | 79 | 82 | - |
-| Cloud top minus L137, median (hPa) | +58 | +63 | +39 | +21 | +19 | +6 | - |
+| Cloud top minus L137 where both are deep, median (hPa) | +58 | +63 | +39 | +21 | +19 | +6 | - |
 | Mean heating (W m-2) | 118 | 112 | 116 | 86 | 111 | 55 | 72 |
 | ... by deep / shallow columns | 30 / 87 | 29 / 81 | 30 / 85 | 28 / 56 | 30 / 80 | 25 / 28 | 28 / 43 |
 | RMS heating difference from L137 (W m-2) | 385 | 373 | 293 | 232 | 338 | 121 | - |
@@ -265,7 +265,6 @@ Batch CPU job, `JAX_ENABLE_X64=1`; `BUILD` holds `oracle.x` of
     $P columns --out OUT --era5 E1 E2; $P cost --out OUT --era5 E1 E2; $P report --out OUT
     python scripts/plot/plot_ifs_ascent_vs_nlev.py --updraught-top OUT figure.png
 
-Checks: the kinetic energy rebuilt level by level from the table equals the port's to 1e-13
-m2 s-2 in all 2,432 updraughts of the trigger-deep columns; the statistics of OpenIFS and the port
-agree as said above; 13 mutants of the probe each fail its tests
-(`tests/validate/test_ifs_updraught_top_2208.py`).
+Checks: in every layer the updraught passes, the kinetic energy rebuilt from the table equals the
+port's to 1e-12 m2 s-2 (all 2,432 updraughts of the trigger-deep columns); 14 mutants of the probe
+each fail its tests (`tests/validate/test_ifs_updraught_top_2208.py`).
