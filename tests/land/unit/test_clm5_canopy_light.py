@@ -180,7 +180,8 @@ def test_the_step_divides_the_light_with_the_two_stream_of_its_brightness(monkey
 
 def test_stems_make_the_canopy_rough_and_leaves_exchange_as_clm5s(monkeypatch):
     """The roughness counts leaves and stems above the snow, and CLM5's leaves are 0.04 m
-    wide; this model's own light and plants keep the leaves alone and 0.025 m."""
+    wide; this model's own light and plants keep the leaves alone and 0.025 m.  A width
+    that comes with the plants (tower sites) wins over both."""
     from legoesm.land.surface_scheme import two_leaf_canopy
     seen = {}
     rough, bundle = two_leaf_canopy.compute_aerodynamics, two_leaf_canopy.CanopyForcingBundle
@@ -188,11 +189,15 @@ def test_stems_make_the_canopy_rough_and_leaves_exchange_as_clm5s(monkeypatch):
                         lambda hc, area, *a, **k: seen.update(area=area, **k) or rough(hc, area, *a, **k))
     monkeypatch.setattr(two_leaf_canopy, "CanopyForcingBundle",
                         lambda **k: seen.update(width=k["d_leaf"]) or bundle(**k))
-    lp = _lp(3)
-    leaves, stems = (np.asarray(getattr(lp.tiles.params, k)).ravel() for k in ("LAI", "SAI_dom"))
+    plain = _lp(3)
+    leaves, stems = (np.asarray(getattr(plain.tiles.params, k)).ravel() for k in ("LAI", "SAI_dom"))
+    own = plain._replace(tiles=plain.tiles._replace(params=plain.tiles.params._replace(
+        d_leaf=jnp.full_like(plain.tiles.params.LAI, 0.002))))
     ours = _scheme(3, sw_scheme="ryu")._replace(plant_constants="calibrated", stomatal_model="ball_berry")
-    for scheme, area, width in ((_scheme(3, sw_scheme="clm5"), leaves + stems, 0.04),
-                                (_scheme(3, sw_scheme="ryu"), leaves, 0.04), (ours, leaves, 0.025)):
+    for scheme, lp, area, width in ((_scheme(3, sw_scheme="clm5"), plain, leaves + stems, 0.04),
+                                    (_scheme(3, sw_scheme="ryu"), plain, leaves, 0.04),
+                                    (_scheme(3, sw_scheme="clm5"), own, leaves + stems, 0.002),
+                                    (ours, plain, leaves, 0.025)):
         cfg = _cfg(3)._replace(surface_scheme=scheme)
         step_multilayer_land_with_diagnostics(_start(cfg, 290.0), _DAY, cfg, 1.0, 1800.0,
                                               lat=jnp.asarray([1.1, 0.1, 0.7]), land_params=lp)

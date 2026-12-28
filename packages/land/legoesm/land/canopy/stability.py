@@ -205,7 +205,7 @@ def snowy_ground_roughness(swe: jax.Array, width: float) -> jax.Array:
     ``frac_sno > 0``), which is ``width = 0``; with 1 kg m-2 the length is 4.1, 1.7 and
     1.0 times CLM5's at 0.01, 1 and 10 kg m-2."""
     snowy = (jnp.asarray(swe > 0.0, swe.dtype) if width == 0.0
-             else -jnp.expm1(-jnp.maximum(swe, 0.0) / width))
+             else -jnp.expm1(-swe / width))
     return _Z0MG_BARE * (_Z0MG_SNOW / _Z0MG_BARE) ** snowy
 
 

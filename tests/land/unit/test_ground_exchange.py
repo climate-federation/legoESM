@@ -116,10 +116,9 @@ def test_snow_makes_the_ground_smoother(swe):
     assert float(snowy_ground_roughness(x, 0.0)[0]) == pytest.approx(ref, rel=1e-12)
     np.testing.assert_allclose(float(snowy_ground_roughness(x, 1.0)[0]) / ref - 1.0, _SNOW_GAPS[swe],
                                rtol=1e-6, atol=1e-12)
-    if 0.0 < swe < 50.0:
+    if swe < 50.0:                                            # at the first flake too
         check_grads(lambda y: snowy_ground_roughness(y, 1.0), (x,), order=1, modes=["rev"], rtol=1e-6)
         assert float(jax.grad(lambda y: snowy_ground_roughness(y, 1.0)[0])(x)[0]) < 0.0
-    assert np.isfinite(float(jax.grad(lambda y: snowy_ground_roughness(y, 1.0)[0])(x)[0]))
 
 
 def test_the_roughness_of_the_ground_enters_canopy_and_below():

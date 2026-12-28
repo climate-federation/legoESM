@@ -405,8 +405,9 @@ def compute_two_leaf_canopy_fluxes(
     ALB_NIR    = _get(lp, "ALB_NIR",  jnp.full(ncol, _DEFAULT_ALB_NIR))
     rz0m       = _get(lp, "rz0m",     jnp.full(ncol, _DEFAULT_RZ0M))
     rd         = _get(lp, "rd",       jnp.full(ncol, _DEFAULT_RD))
-    # Characteristic leaf width [m]; None (field absent or unset) -> 0.025 m
-    # (Schuepp 1993 midrange), matching PFT_LEAF_WIDTH's default leaf class, or CLM5's.
+    # Characteristic leaf width [m]: a width given per column (tower sites bring theirs)
+    # wins; None (the driver's plant map has none) -> 0.025 m (Schuepp 1993 midrange),
+    # matching PFT_LEAF_WIDTH's default leaf class, or CLM5's with its plant constants.
     _epsf_col = _get(lp, "epsf", None)   # per-column leaf emissivity, else cc.epsf
     _d_leaf_in = _get(lp, "d_leaf", None)
     d_leaf = (jnp.full(ncol, CLM5_LEAF_WIDTH if cc.plant_constants == "clm5" else _DEFAULT_D_LEAF)
