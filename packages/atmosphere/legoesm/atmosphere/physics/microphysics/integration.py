@@ -439,6 +439,9 @@ def make_microphysics_physics(
     require_relvar_for_kk2000_cam6(microphysics_config, relvar_from_clubb)
     require_relvar_scheme_lane(microphysics_config, model_type)
     require_height_form(height_form, model_type)
+    if getattr(cloud_config, "cam6_carried_cover", False) and model_type != "mpas":
+        raise ValueError("CloudConfig.cam6_carried_cover runs on the MPAS lane only; "
+                         f"got model_type={model_type!r}.")
     if model_type not in ("hydrostatic", "mpas"):
         require_default_gradient(gradient, f"the {model_type!r} microphysics lane")
     elif gradient is not None:
