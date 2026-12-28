@@ -2,16 +2,21 @@
 
 usage: python make_fixture.py <columns.npz> <build dir> <out.npz>
        python make_fixture.py --band <fixture.npz> <build dir> <out.npz>
+       python make_fixture.py --host <fixture.npz> <build dir> <out_host.npz>
 
 ``--band`` appends the BAND columns (below) to the sweep of an existing fixture.
+``--host`` runs the oracle on what the wrapper feeds the port for the audit
+columns taken as HOST columns (specific humidity, moist layer mass; #3102):
+QV = q/(1 - q) and RHO = (1 - q) dp/(G*DZ), for the arms the wrapper can select.
 
 <columns.npz> is the tier-1/tier-2 audit column set
 (oracle_audit/zm_deep_convection/inputs/columns.npz: 3 real L32 MPAS AMIP
 columns and 12 constructed soundings, top-down, specific humidity ``q``).
 <build dir> holds kf_driver.x and lut_dump.x from build.sh.
 
-The oracle is fed exactly what ``kain_fritsch_wrf_convection`` (``KainFritschConfig.variant="wrf_kfeta"``) feeds the port:
-levels flipped to bottom-up, QV = the model's ``q`` unchanged, DZ = the
+Without ``--host`` the oracle is fed the columns read as WRF columns (QV = ``q``
+unchanged): these arms certify the port itself.  Inputs:
+levels flipped to bottom-up, QV = ``q``, DZ = the
 hypsometric layer depth of ``compute_column_geometry`` and RHO = dp/(G*DZ) so
 the oracle's DP = RHO*G*DZ is the model's dp, W0AVG = ``w_grid``,
 DX = 25 km x ``dtlcl_dx_scale`` (default 1).  Arms vary the constant set
@@ -212,23 +217,10 @@ def add_band(fix_path, build, out_path):
     print("wrote", out_path, Path(out_path).stat().st_size, "bytes")
 
 
-def main(col_path, build, out_path):
-    c = np.load(col_path)
-    T, q, pf, ph = (np.asarray(c[k], np.float64) for k in ("T", "q", "p_full", "p_half"))
+def add_arms(fix, arms, build, T, q, pf, dz):
+    """Run the arms on the columns (top-down) and add their outputs to ``fix``."""
     ncol, nlev = T.shape
-    dz = geometry(T, q, pf, ph)
-    dp = ph[:, 1:] - ph[:, :-1]
-    bu = lambda a: a[:, ::-1].copy()  # noqa: E731  top-down -> bottom-up
-    fix = dict(names=np.array([str(n) for n in c["names"]]), T=T, q=q, p_full=pf, p_half=ph,
-               u_nat=np.asarray(c["u"], np.float64), v_nat=np.asarray(c["v"], np.float64),
-               dz_bu=bu(dz), const_order=np.array(CONST_ORDER),
-               consts_L=np.array([LEGO[k] for k in CONST_ORDER]),
-               consts_W=np.array([WRF[k] for k in CONST_ORDER]), dx=np.float64(DX),
-               cudt=np.float64(CUDT))
-    for cs, K in (("L", LEGO), ("W", WRF)):
-        fix[f"rhoe_{cs}_bu"] = bu(dp / (K["G"] * dz))
-    fix["arm_names"] = np.array(list(ARMS))
-    for arm, (cs, winds, w, dt, trig, warm, fqi, fqs) in ARMS.items():
+    for arm, (cs, winds, w, dt, trig, warm, fqi, fqs) in arms.items():
         K = LEGO if cs == "L" else WRF
         u = np.full_like(T, 20.0) if winds == "u20" else fix["u_nat"]
         v = np.zeros_like(T) if winds == "u20" else fix["v_nat"]
@@ -258,6 +250,46 @@ def main(col_path, build, out_path):
         print(arm, "fired", int(sum(cc["fired"] for cc in cols)), "shallow",
               int(sum(cc["ishall"] == 1 for cc in cols)), "fatal",
               int(sum(cc["nfatal"] for cc in cols)), "stderr_lines", len(res.stderr.splitlines()))
+
+
+# arms kain_fritsch_wrf_convection can run: legoESM constants, warm rain
+HOST_ARMS = {a: x for a, x in ARMS.items() if x[0] == "L" and x[5] == 1}
+
+
+def make_host(fix_path, build, out_path):
+    fix = dict(np.load(fix_path))
+    T, q, pf, ph = (fix[k] for k in ("T", "q", "p_full", "p_half"))
+    dz = fix["dz_bu"][:, ::-1]
+    # the build reproduces a stored arm first
+    chk = {k: fix[k] for k in ("u_nat", "v_nat", "rhoe_L_bu")}
+    add_arms(chk, {"L_nat_w05": ARMS["L_nat_w05"]}, build, T, q, pf, dz)
+    for k in OUT_ARRAYS + ("pratec",):
+        np.testing.assert_array_equal(chk[f"L_nat_w05_{k}"], fix[f"L_nat_w05_{k}"])
+    dry = 1.0 - q
+    host = dict(u_nat=fix["u_nat"], v_nat=fix["v_nat"],
+                rhoe_L_bu=((ph[:, 1:] - ph[:, :-1]) * dry / (LEGO["G"] * dz))[:, ::-1])
+    add_arms(host, HOST_ARMS, build, T, q / dry, pf, dz)
+    np.savez_compressed(out_path, **host)
+    print("wrote", out_path, Path(out_path).stat().st_size, "bytes")
+
+
+def main(col_path, build, out_path):
+    c = np.load(col_path)
+    T, q, pf, ph = (np.asarray(c[k], np.float64) for k in ("T", "q", "p_full", "p_half"))
+    ncol, nlev = T.shape
+    dz = geometry(T, q, pf, ph)
+    dp = ph[:, 1:] - ph[:, :-1]
+    bu = lambda a: a[:, ::-1].copy()  # noqa: E731  top-down -> bottom-up
+    fix = dict(names=np.array([str(n) for n in c["names"]]), T=T, q=q, p_full=pf, p_half=ph,
+               u_nat=np.asarray(c["u"], np.float64), v_nat=np.asarray(c["v"], np.float64),
+               dz_bu=bu(dz), const_order=np.array(CONST_ORDER),
+               consts_L=np.array([LEGO[k] for k in CONST_ORDER]),
+               consts_W=np.array([WRF[k] for k in CONST_ORDER]), dx=np.float64(DX),
+               cudt=np.float64(CUDT))
+    for cs, K in (("L", LEGO), ("W", WRF)):
+        fix[f"rhoe_{cs}_bu"] = bu(dp / (K["G"] * dz))
+    fix["arm_names"] = np.array(list(ARMS))
+    add_arms(fix, ARMS, build, T, q, pf, dz)
     # randomised-sweep columns (see SWEEP_PICK)
     cells = make_sweep(T, q, pf, ph, fix["u_nat"], fix["v_nat"])
     sw = {k: [] for k in ("cell", "col", "combo", "dt", "dx", "T", "q", "p", "dz", "rhoe", "u", "v",
@@ -305,5 +337,7 @@ def main(col_path, build, out_path):
 if __name__ == "__main__":
     if sys.argv[1] == "--band":
         add_band(*sys.argv[2:5])
+    elif sys.argv[1] == "--host":
+        make_host(*sys.argv[2:5])
     else:
         main(*sys.argv[1:4])
