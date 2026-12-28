@@ -149,8 +149,9 @@ def paleo_presets_figure(out: Path, sha: str) -> None:
             stated = (f"Jul-Aug, 40-50N: published \u201cabout 25\u201d, here {dq[6:8, band].mean():.0f} "
                       f"(July {dq[6, band].mean():.0f})")
         else:
-            polar = np.abs(lat) >= 60
-            stated = (f"summer, high latitudes: published \u201cdecrease over 10\u201d, here {-dq[:, polar].min():.0f}  [W m$^{{-2}}$]\n"
+            north, south = -dq[5:8, lat >= 60].min(), -dq[[11, 0, 1]][:, lat <= -60].min()
+            stated = (f"summer, high latitudes: published \u201cdecrease over 10\u201d, "
+                      f"here {north:.0f} north, {south:.0f} south  [W m$^{{-2}}$]\n"
                       f"40N, Oct-Apr: published \u201cincrease reaching 3\u201d, here "
                       f"{dq[[9, 10, 11, 0, 1, 2, 3], np.argmin(abs(lat - 40))].max():.0f}")
         ax.text(0.5, 1.015, stated + "  [W m$^{-2}$]", transform=ax.transAxes, fontsize=9,

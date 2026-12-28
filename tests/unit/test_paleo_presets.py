@@ -246,14 +246,14 @@ def test_mid_holocene_pattern():
 
 
 def test_last_glacial_maximum_pattern():
-    """Kageyama et al. (2017), Sect. 4.2: summer decrease at high latitudes
-    "over 10 W m-2"; a mild increase (3 W m-2 is the top contour of their
+    """Kageyama et al. (2017), Sect. 4.2: decrease at high latitudes of the summer
+    hemisphere (June-August, December-February) "over 10 W m-2"; a mild increase (3 W m-2 is the top contour of their
     Fig. 2) in October-April at 40N, December-June at the equator and
     mid-January-August at 40S."""
     q, q_pi = _monthly_change("lgm_21ka")
     dq = q - q_pi
     assert -20.0 < dq[5:8, LAT > 60].min() < -10.0
-    assert -20.0 < dq[[10, 11, 0]][:, LAT < -60].min() < -10.0
+    assert -20.0 < dq[[11, 0, 1]][:, LAT < -60].min() < -10.0
 
     def gains(lat):          # calendar months with more sun than in 1850
         return {m + 1 for m in range(12) if np.interp(lat, LAT, dq[m]) > 0.0}
