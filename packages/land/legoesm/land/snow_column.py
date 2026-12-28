@@ -280,7 +280,8 @@ def _merged(share, taken, thick):
     and dust pile up in the top layer, in half a metre of melting snow to 2-5 times as much as
     in CTSM.  Here the top layer stays at dzmin while the pack thins, and every step does the
     part of a merge that is due: ``taken`` (...) [m], what that layer took from below in this
-    step, over the dzmax_u - dzmin = dzmin it takes in CTSM between two merges.  Known
+    step, over the dzmax_u - dzmin = dzmin it takes in CTSM between two merges (a pack too thin
+    for these limits, of which CTSM merges whole layers, has both in proportion).  Known
     difference: the mean over the cycle, not its jumps; the top 5 kg/m2 hold up to a third more
     soot than with CTSM's rules and are up to a quarter older (tests/land/test_snow_column.py).
     """
@@ -703,7 +704,8 @@ def snow_grains(state: SnowColumnState, f_snow, T_ground, dz_ground, soot_in, du
                 config: SnowColumnConfig):
     """End of a step: soot and dust [kg/m^2] settle on the uppermost layer that has snow
     (CLM5: all that falls on the column, there just before its layers are merged, here before
-    the next step's), then the grains grow (``grown_radius``).
+    the next step's; where no snow lies it is not followed), then the grains grow
+    (``grown_radius``).
     ``f_snow``: snow cover; ``T_ground`` [K], ``dz_ground`` [m]: the top soil layer."""
     mass = state.swe_ice + state.swe_liq
     has = mass > _EPS

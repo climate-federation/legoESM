@@ -271,10 +271,17 @@ def test_remap_mixes_grains_soot_and_dust_by_mass(top):
     for a, b in zip(_clean(r), plain):
         assert a is b is None or np.array_equal(a, b)                          # the snow itself: no difference
     mass = lambda p: p.swe_ice + p.swe_liq  # noqa: E731
-    for total in (lambda p: p.soot, lambda p: p.dust, lambda p: p.radius * mass(p)):
+    for total in (lambda p: p.soot, lambda p: p.dust):
         np.testing.assert_allclose(jnp.sum(total(r), -1)[1:], jnp.sum(total(s), -1)[1:], rtol=1e-12)
     np.testing.assert_allclose(r.radius[0], RADIUS_MIN_UM)                     # no snow
-    assert (r.radius[1:] >= 100.0 - 1e-9).all() and (r.radius[1:] <= 500.0 + 1e-9).all()
+    dry = s._replace(swe_ice=mass(s), swe_liq=0.0 * s.swe_liq, T=jnp.minimum(s.T, _TF - 1.0))
+    d = _remap_equal_mass(dry, top)
+    np.testing.assert_allclose(jnp.sum(d.radius * mass(d), -1)[1:], jnp.sum(dry.radius * mass(dry), -1)[1:], rtol=1e-12)
+    assert (d.radius[1:] >= 100.0 - 1e-9).all() and (d.radius[1:] <= 500.0 + 1e-9).all()
+    # water that freezes as it is mixed with colder snow makes large grains
+    froze = jnp.sum(r.swe_ice - s.swe_ice, -1)[1:]
+    grew = jnp.sum(r.radius * mass(r) - s.radius * mass(s), -1)[1:]
+    assert (froze > 0.0).all() and (grew >= 500.0 * froze).all() and (grew <= 900.0 * froze).all()
     # soot that fell on a top layer which is gone stays in the pack; without a pack nothing holds it
     gone = jnp.asarray([0.0, 1.0, 1.0, 1.0, 1.0])
     s = s._replace(swe_ice=s.swe_ice * gone, swe_liq=s.swe_liq * gone)
