@@ -837,6 +837,9 @@ def test_layered_checkpoint_without_grains_starts_with_clean_small_ones():
     np.testing.assert_array_equal(run._land_ml_state.snow_ice_layers, old.snow_ice_layers)
     np.testing.assert_allclose(run._land_ml_state.snow_radius_layers, 54.526)
     assert float(jnp.sum(run._land_ml_state.snow_soot_layers + run._land_ml_state.snow_dust_layers)) == 0.0
+    run._carry_aux["land_ml_snow_radius_layers"] = np.full((2, 5), 300.0)       # some of the three only
+    with pytest.raises(ValueError, match="missing=.'snow_dust_layers', 'snow_soot_layers'"):
+        ModelDriver._restore_land_ml_from_carry_aux(run)
 
 
 def test_land_restart_round_trips_snow_layers(tmp_path):

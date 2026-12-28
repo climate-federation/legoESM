@@ -281,8 +281,8 @@ def _merged(share, taken, thick):
     in CTSM.  Here the top layer stays at dzmin while the pack thins, and every step does the
     part of a merge that is due: ``taken`` (...) [m], what that layer took from below in this
     step, over the dzmax_u - dzmin = dzmin it takes in CTSM between two merges.  Known
-    difference: the mean over the cycle, not its jumps; soot of the top 5 kg/m2 up to 30 % more
-    than with CTSM's rules (tests/land/test_snow_column.py).
+    difference: the mean over the cycle, not its jumps; the top 5 kg/m2 hold up to a third more
+    soot than with CTSM's rules and are up to a quarter older (tests/land/test_snow_column.py).
     """
     pool, whole = share[..., 0, :], []
     for k in range(thick.shape[-1] - 1):
@@ -358,8 +358,8 @@ def _remap_equal_mass(state: SnowColumnState, top_max=()) -> SnowColumnState:
     new_density = jnp.where(empty, _RHO_EMPTY_LAYER,
                             new_mass / jnp.maximum(new_thick, _EPS))
     if radius is not None:
-        radius = jnp.where(empty, RADIUS_MIN_UM,
-                           _g(radius * mass) / jnp.where(empty, 1.0, new_mass))
+        radius = jnp.where(empty, RADIUS_MIN_UM, _coarsened(
+            _g(radius * mass) / jnp.where(empty, 1.0, new_mass), new_mass, out_ice - new_ice))
         # what lay on a layer that is gone lies on what is left of the pack
         soot, dust = (_g(x).at[..., 0].add(jnp.where(
             jnp.any(has, axis=-1), jnp.sum(jnp.where(has, 0.0, x), axis=-1), 0.0)) for x in (soot, dust))
@@ -702,7 +702,8 @@ def snow_phase_and_percolate(state: SnowColumnState,
 def snow_grains(state: SnowColumnState, f_snow, T_ground, dz_ground, soot_in, dust_in, dt,
                 config: SnowColumnConfig):
     """End of a step: soot and dust [kg/m^2] settle on the uppermost layer that has snow
-    (CLM5: all that falls on the column), then the grains grow (``grown_radius``).
+    (CLM5: all that falls on the column, there just before its layers are merged, here before
+    the next step's), then the grains grow (``grown_radius``).
     ``f_snow``: snow cover; ``T_ground`` [K], ``dz_ground`` [m]: the top soil layer."""
     mass = state.swe_ice + state.swe_liq
     has = mass > _EPS

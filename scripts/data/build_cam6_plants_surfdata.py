@@ -107,8 +107,10 @@ def with_deposition(surface, history):
                 if ds[var].units.replace(" ", "") not in ("kg/m^2/s", "kg/m2/s"):
                     raise ValueError(f"{path}: {var} in {ds[var].units!r}, expected kg/m^2/s")
                 months.append(np.ma.filled(ds[var][0].astype(float), np.nan))
+                land = np.ma.filled(ds["landfrac"][:], 0.0) > 0.0
+                if not np.isfinite(months[-1][land]).all():
+                    raise ValueError(f"{path}: {var} is missing over land")
         months = np.stack(months)
-        land = np.isfinite(months).all(0)
         months[:, ~land] = months[:, land][:, cKDTree(at[land]).query(at[~land])[1]]
         surface[name] = (dims, months, {"units": "kg m-2 s-1"})
     return surface

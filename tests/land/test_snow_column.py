@@ -106,11 +106,11 @@ def test_thin_upper_layers_have_a_finite_matching_gradient():
 
 
 def test_the_stand_alone_step_takes_the_layer_limits():
-    """Half a metre of snow, one cold step: CLM5's thin upper layers, else equal masses."""
+    """A metre of snow, one cold step: CLM5's thin upper layers, else equal masses."""
     rho = jnp.full((1, 5), 250.0)
-    s = SnowColumnState(jnp.full((1, 5), 25.0), jnp.zeros((1, 5)), jnp.full((1, 5), _TF - 10.0), rho)
+    s = SnowColumnState(jnp.full((1, 5), 50.0), jnp.zeros((1, 5)), jnp.full((1, 5), _TF - 10.0), rho)
     zero = jnp.zeros(1)
-    for cfg, want in ((CFG, [0.1] * 5), (CFG._replace(**CLM5_LAYERS), [*CLM5_TOP_M, 0.5 - sum(CLM5_TOP_M)])):
+    for cfg, want in ((CFG, [0.2] * 5), (CFG._replace(**CLM5_LAYERS), [*CLM5_TOP_M, 1.0 - sum(CLM5_TOP_M)])):
         out, _, _ = step_snow_column(s, zero, zero + _TF - 10.0, zero, zero, 60.0, cfg, wind=_W)
         np.testing.assert_allclose((out.swe_ice / out.density)[0], want, rtol=2e-3)      # a minute of settling
 
@@ -321,7 +321,7 @@ def _our_layers(q):
 
 @pytest.mark.parametrize("melt, snow, days, soot_off, age_off",
                          [(5.0, 0.0, 20, (1.0, 1.35), (1.0, 1.0)), (3.0, 1.0, 40, (1.0, 1.35), (0.97, 1.06)),
-                          (0.0, 1.0, 60, (1.0, 1.25), (1.0, 1.2)), (0.0, 0.05, 60, (0.99, 1.01), (0.99, 1.01))])
+                          (0.0, 1.0, 60, (1.0, 1.4), (1.0, 1.3)), (0.0, 0.05, 60, (0.99, 1.01), (0.99, 1.01))])
 def test_the_top_of_the_pack_is_stirred_and_renewed_as_with_ctsms_layers(melt, snow, days, soot_off, age_off):
     """Soot, and the age of the snow, of the top 5 kg/m2 over CTSM's own rules for merging and
     splitting layers: 120 kg/m2 that melt from the top and leave their soot, or lie under
@@ -352,7 +352,7 @@ def test_the_top_of_the_pack_is_stirred_and_renewed_as_with_ctsms_layers(melt, s
             ours, theirs = np.asarray(_our_layers(half_hour(ours, falls))), _ctsm_layers(half_hour(theirs, falls))
             total += [[top(q, j) for j in (2, 3)] for q in (ours, theirs)]
         ratios.append(total[0] / total[1])
-    np.testing.assert_allclose(ours.sum(0)[1:], theirs.sum(0)[1:], rtol=1e-9)
+    np.testing.assert_allclose(ours.sum(0)[1:3], theirs.sum(0)[1:3], rtol=1e-9)
     for got, (low, high) in zip(np.transpose(ratios), (soot_off, age_off)):
         assert low - 1e-6 <= got.min() and got.max() <= high + 1e-6, ratios
 

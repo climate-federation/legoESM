@@ -89,6 +89,7 @@ def test_soot_and_dust_come_from_the_monthly_history(files):
             for name, d, x in (("lat", "lat", _LAT), ("lon", "lon", _LON),
                                ("mcdate", "time", 19790000 + 100 * (m + 2) + 1 if m < 11 else 19800101)):
                 ds.createVariable(name, "f8", (d,))[:] = x
+            ds.createVariable("landfrac", "f4", ("lat", "lon"), fill_value=1e36)[:] = np.ma.masked_array(np.ones((2, 3)), [[1, 0, 0], [0, 0, 0]])
             for name, scale in (("BCDEP", 1e-13), ("DSTDEP", 1e-11)):
                 v = ds.createVariable(name, "f4", ("time", "lat", "lon"), fill_value=1e36)
                 v.units = "kg/m^2/s"
@@ -105,6 +106,10 @@ def test_soot_and_dust_come_from_the_monthly_history(files):
         builder.main([*argv, "--deposition", *history])
     with pytest.raises(ValueError, match="ends on 19790301, expected month 1"):
         builder.main([*argv, "--deposition", history[1], history[0], *history[2:]])
+    with nc.Dataset(history[5], "a") as ds:
+        ds["BCDEP"][0, 1, 1] = np.ma.masked
+    with pytest.raises(ValueError, match="h05.nc: BCDEP is missing over land"):
+        builder.main([*argv, "--deposition", *history])
     with nc.Dataset(history[0], "a") as ds:
         ds["lat"][:] = _LAT[::-1]
     with pytest.raises(ValueError, match="lat is not that of --base"):

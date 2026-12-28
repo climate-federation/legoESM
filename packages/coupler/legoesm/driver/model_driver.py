@@ -1945,8 +1945,8 @@ _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # vote 2026-11-22); the grains, soot and dust of the snow layers -> clean snow of the
 # smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", "snow_radius_layers",
-                            "snow_soot_layers", "snow_dust_layers")
+_SNOW_GRAIN_FIELDS = {"snow_radius_layers", "snow_soot_layers", "snow_dust_layers"}
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", *_SNOW_GRAIN_FIELDS)
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -3649,6 +3649,8 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
+        if not _SNOW_GRAIN_FIELDS <= _init_missing:
+            _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
         if got != expected:
             raise ValueError(
