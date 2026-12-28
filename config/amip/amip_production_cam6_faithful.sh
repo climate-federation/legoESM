@@ -35,8 +35,10 @@
 #          restarts by scripts/data/build_cam6_plants_surfdata.py.  Leaf area of a cell
 #          against the original's in July: 0.24 off (rms) instead of 1.45.  The cover is
 #          that of 1979 in every year.  With --deposition: the original's soot and dust of
-#          each month of 1979, which darken the snow.
-#          sha256 686b980d747a05b47b512607acc20afdc791acd43bd93776848879ff9a95129a
+#          each month of 1979, which darken the snow.  With --cover: soil, lakes and ice
+#          sheets of the original's own surface file on its land share, 87.3, 1.8 and 10.9 %
+#          of the land; the ice shelves around Antarctica are ice.
+#          sha256 809012d674e281a302b91f5c7916dd49264aa0324afa031d203e9228ccea3fb6
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
@@ -46,6 +48,6 @@ CAM6_SST=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sst_HadOIBl_bc_0.
 : "${SIC:=${CAM6_SST}}"
 : "${AMIP_SST_OFFSET:=273.15}"
 : "${AMIP_LAND_MASK:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sftlf_cesm_fv0.9x1.25_gx1v7.nc}"
-: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_deposition.nc}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_cover.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"

@@ -91,19 +91,17 @@ def replace_plants(base, restarts):
 
 def with_cover(base, surfdata, domain):
     """``base`` with the soil, lakes and glaciers of the run's ``surfdata`` on the land share of
-    its ``domain`` file, percent of the grid cell.  Soil the base file has no plants for is bare."""
+    its ``domain`` file, percent of the grid cell.  The soil is bare until the run's plants come."""
+    at = np.meshgrid(base["lat"].values, base["lon"].values, indexing="ij")
     with nc.Dataset(surfdata) as ds, nc.Dataset(domain) as dom:
-        for path, lat, lon in ((surfdata, ds["LATIXY"][:, 0], ds["LONGXY"][0]), (domain, dom["yc"][:, 0], dom["xc"][0])):
-            if (lat.shape != base["lat"].shape or lon.shape != base["lon"].shape
-                    or max(np.abs(lat - base["lat"].values).max(), np.abs(lon - base["lon"].values).max()) > 1e-3):
+        for path, own in ((surfdata, (ds["LATIXY"], ds["LONGXY"])), (domain, (dom["yc"], dom["xc"]))):
+            if any(x.shape != a.shape or np.abs(x[:] - a).max() > 1e-3 for x, a in zip(own, at)):
                 raise ValueError(f"{path}: not on the grid of --base")
         share = np.ma.filled(dom["frac"][:].astype(float), 0.0)
         lake, ice = (np.ma.filled(ds[k][:].astype(float), 0.0) for k in ("PCT_LAKE", "PCT_GLACIER"))
     out, soil = base.copy(deep=True), 100.0 - lake - ice
-    was, plants = np.nan_to_num(base["f_land"].values[0]), np.nan_to_num(base["pft_frac"].values[0])
-    bare = np.zeros_like(plants)
-    bare[0] = 1.0
-    out["pft_frac"].values[0] = share * soil * np.where(was > 0.0, plants / np.where(was > 0.0, was, 1.0), bare)
+    out["pft_frac"].values[0] = 0.0
+    out["pft_frac"].values[0, 0] = share * soil
     for name, x in (("f_land", soil), ("f_lake", lake), ("f_glacier", ice)):
         out[name].values[0] = share * x
     return out

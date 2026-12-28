@@ -1039,6 +1039,8 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
     column lane filters on its faces).  ``cell_reduce="max"`` takes the
     elevation as the cell MAXIMUM of the owned source points (peaks kept);
     the land fraction stays the area-weighted mean."""
+    if smoothing_passes > 0 and not zero_over_sea:
+        raise ValueError("the terrain filter stops at the coast: zero_over_sea=False needs smoothing_passes=0")
     elev = np.asarray(elev_m, dtype=np.float64)
     area = getattr(grid, "grid_area", None)
     if area is None:

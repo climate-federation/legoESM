@@ -241,6 +241,8 @@ class TestBinning(unittest.TestCase):
         npt.assert_array_equal(kept[~sea], cut[~sea])
         self.assertEqual(float(np.abs(cut[sea]).max()), 0.0)
         self.assertGreater(float(kept[sea].max()), 500.0)
+        with self.assertRaisesRegex(ValueError, "stops at the coast"):
+            grid_terrain_product(grid, lat, lon, elev, f_land_override=land, zero_over_sea=False)
 
     def test_gaussian_boxes_use_the_quadrature_edges(self):
         """On a Gaussian grid the boxes are the quadrature cells, so the
