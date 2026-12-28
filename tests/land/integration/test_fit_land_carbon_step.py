@@ -94,9 +94,11 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
             v[group][name] = v[group][name].at[1].add(h * scale)
             return float(loss(v))
         ad = float(g[group][name][1]) * scale
-        errors = [abs((moved(h) - moved(-h)) / (2 * h) - ad) / abs(ad) for h in (1e-3, 1e-4, 1e-5)]
-        print(f'GRADIENT {name}: {ad:.10g}, relative difference {errors}', flush=True)
-        error[name] = min(errors) if ad != 0 else np.inf
+        errors = [abs((moved(h) - moved(-h)) / (2 * h) - ad) for h in (1e-3, 1e-4, 1e-5)]
+        print(f'GRADIENT {name}: {ad:.10g}, difference {errors}', flush=True)
+        # Rounding in the solvers leaves 1e-9 in the differences.  Leaves hardly fall in January, so the slope of their
+        # lifespan is 2e-6 where the others are .01 to 2: it is held to the same absolute size as a slope of .001.
+        error[name] = min(errors) / max(abs(ad), 1e-3) if ad != 0 else np.inf
     assert max(error.values()) < 1e-5, error
     # Place 0 loses its humidity for an hour: it is reported, and place 1 keeps misfit and gradient.
     broken = batch._replace(forcing=batch.forcing._replace(q_lowest=batch.forcing.q_lowest.at[0, 0].set(jnp.nan)))
