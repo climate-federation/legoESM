@@ -257,14 +257,17 @@ def level_table(stages, i=0, *, constant=None):
         dz = z(jk) - z(jk + 1)
         row = dict(level=jk, p_hpa=a["paph"][jk] / 100.0, dz_m=dz,
                    trigger_buoy_k=t["buoy"][jk] * a["tvenh"][jk] / th.RG,
-                   trigger_w2=t["w2"][jk], trigger_load_g_kg=1e3 * t["lu"][jk])
+                   trigger_w2=t["w2"][jk], trigger_load_g_kg=1e3 * t["lu"][jk],
+                   # cubasen.F90:489, the fraction mixed in over this layer
+                   trigger_mixed=(ascent.ZMIX_DEEP * ascent.ENTRORG * dz * min(
+                       1.0, (a["pqsen"][jk] / a["pqsen"][-1]) ** 3) if jk < t["kdpl"] else 0.0))
         if jk < a["kcbot"]:
             m1, k1 = a["pmfu"][jk + 1], a["pkineu"][jk + 1]
             if not m1 > 0.0:
                 break
             en = a["entrained"][jk]
-            d = min(1.0, (1.0 + const("Z_CWDRAG")) * (en if en > 0.0 else en - a["pdmfen"][jk])
-                    / m1)
+            turbulent = en - a["pdmfen"][jk]        # the first-guess detrainment
+            d = min(1.0, (1.0 + const("Z_CWDRAG")) * (en if en > 0.0 else turbulent) / m1)
             tv = a["ptenh"][jk] * (1.0 + th.RETV * a["pqenh"][jk])
             mean_b = 0.5 * (a["zbuo"][jk] + a["zbuo"][jk + 1])
             work = th.RG * dz * const("ZFACBUO") * mean_b / tv / (1.0 + d)
@@ -274,7 +277,9 @@ def level_table(stages, i=0, *, constant=None):
             row.update(
                 buoy_k=a["zbuo"][jk],
                 load_k=a["ptu"][jk] * (a["plu"][jk + 1] + a["plrain"][jk + 1]),
+                # fractions of the mass flux from below; the detrainment is turbulent plus organised
                 entrained=en / m1, detrained=a["pmfude_rate"][jk] / m1,
+                detrained_turbulent=turbulent / m1,
                 mass_flux_ratio=a["pmfu"][jk] / m1, k_kept=kept, k_buoy=work, k=kept + work,
                 k_port=a["pkineu"][jk],
                 # the buoyancy is written, and the energy test made, only where water condenses
