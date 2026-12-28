@@ -2216,18 +2216,18 @@ def _make_spectral_pe_microphysics(
             )
         else:
             _kw = {}
-            if options:
-                def option_w():
-                    if "div" not in fields:
-                        raise ValueError(f"microphysics={scheme_name!r} needs spectral grid "
-                                         "divergence to diagnose resolved w.")
-                    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
-                        omega = spectral_host_omega(state, grid, sigma_coord, fields)
-                        return diagnose_grid_w_from_omega(
-                            omega.reshape(ncol, nlev), T_col, p_full_col, q_v_col)
-                    return _spectral_w(fields, p_s, sigma_coord, T_col, p_full_col,
-                                       q_v_col, ncol, nlev, scheme_name)
+            def option_w():
+                if "div" not in fields:
+                    raise ValueError(f"microphysics={scheme_name!r} needs spectral grid "
+                                     "divergence to diagnose resolved w.")
+                if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+                    omega = spectral_host_omega(state, grid, sigma_coord, fields)
+                    return diagnose_grid_w_from_omega(
+                        omega.reshape(ncol, nlev), T_col, p_full_col, q_v_col)
+                return _spectral_w(fields, p_s, sigma_coord, T_col, p_full_col,
+                                   q_v_col, ncol, nlev, scheme_name)
 
+            if options:
                 hydrometeors, _kw = _named_option_inputs(
                     hydrometeors, options, state, grid, dz, option_w, fields.get("phis"), scheme_name)
             if _incloud:
@@ -2248,9 +2248,7 @@ def _make_spectral_pe_microphysics(
                     scheme_name, grid, ncol,
                     state.tracers is not None and "q_i" in state.tracers,
                     phys_state),
-                **thompson_lane_kwargs(scheme_name, lambda: _spectral_w(
-                    fields, p_s, sigma_coord, T_col, p_full_col, q_v_col,
-                    ncol, nlev)),
+                **thompson_lane_kwargs(scheme_name, option_w),
             )
 
         dT_dt = micro_out.dT_dt.reshape(n_lat, n_lon, nlev)

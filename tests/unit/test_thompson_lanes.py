@@ -29,7 +29,7 @@ LANES = {
 @pytest.mark.parametrize("lane, coord", [
     ("mpas", "hybrid"), ("mpas", "sigma"), ("cube", "hybrid"), ("latlon", "hybrid"), ("latlon", "sigma"),
     ("latlon_column", "hybrid"), ("latlon_column", "sigma"),
-    ("gaussian", "sigma"), ("gaussian_column", "sigma"), ("gaussian_column", "hybrid"),
+    ("gaussian", "sigma"), ("gaussian", "hybrid"), ("gaussian_column", "sigma"), ("gaussian_column", "hybrid"),
     pytest.param("latlon_2_devices", "hybrid", marks=pytest.mark.skipif(
         jax.device_count() < 2, reason="needs XLA_FLAGS=--xla_force_host_platform_device_count=2"))])
 def test_thompson_runs_and_reads_the_vertical_velocity(lane, coord, tmp_path, monkeypatch):
