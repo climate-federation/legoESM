@@ -150,7 +150,7 @@ KF_SWITCHES = {
     "C-NSTEP": ("C", "hard", "subsidence sub-step count NSTEP and its step mask"),
     "C-NSTEPs": ("C", "smooth", "complete substepped transports for two neighbouring counts, averaged"),
     "D1": ("D", "smooth", "DTLCL = 0 for WKL < 1e-4"),
-    "D2": ("D", "hard", "DTRH three-way split on RHLCL"),
+    "D2": ("D", "smooth", "DTRH three-way split on RHLCL"),
     "D3": ("D", "smooth", "WLCL = 1 unless DTTOT > 1e-4"),
     "D4": ("D", "smooth", "entrainment selection cold / vb / tiny (ee2, ud2, eqfrc)"),
     "D5": ("D", "smooth", "shear sign SHSIGN"),
@@ -528,6 +528,11 @@ class KFSmoothing(NamedTuple):
       No fixture case moves with either width, nor with both among all others (gaps at
       the hard gap): no fixture column borrows, dried out at any level or not.  Planted
       deficits: @@GAP@@.
+    * ``rh_trigger_width`` (D2, :func:`_dtrh`): trigger 3's humidity perturbation DTRH,
+      whose ramp sets in over (0.75, 0.75 + width) and which blends into its upper
+      formula over 0.95 -+ width/2 [relative humidity at the LCL].  It is part of the
+      trigger test (A1, hard) and of the parcel's first updraft speed.
+      KNOWN DIFFERENCE (fixture, vs the hard limit's gap): @@GAPS@@
     """
 
     lut_knot_width: float
@@ -580,6 +585,7 @@ class KFSmoothing(NamedTuple):
     closure_lcl_width: float
     wind_sqrt_width_m2s2: float
     borrow_width_kgkg: float
+    rh_trigger_width: float
 
 
 KF_HARD = KFSmoothing(*(0.0 for _ in KFSmoothing._fields))
@@ -618,6 +624,7 @@ def _descent_base_weights(h, lev):
 _PROF5_WIDTH_MAX = 0.1
 # kfsw: S
 assert _PROF5_WIDTH_MAX < 1.0 / _P5_P  # the branch continuations' pole stays outside the blend
+_RH_TRIGGER_WIDTH_MAX = 0.1  # half of [0.75, 0.95]
 _TIMEC_CLIP_WIDTH_MAX_S = 900.0  # half of [1800, 3600] s: the floor's and the cap's bands never meet
 
 
@@ -647,7 +654,9 @@ def validate_kf_smoothing(sm: KFSmoothing) -> None:
                      ("timec_clip_width_s", _TIMEC_CLIP_WIDTH_MAX_S), ("substep_limit_width", 1),
                      ("closure_lcl_width", 1),
                      # vapour the subsidence never touched (Q0 >= 1e-6) borrows nothing
-                     ("borrow_width_kgkg", 2.0 * (_Q0_FLOOR - _QG_FLOOR))):
+                     ("borrow_width_kgkg", 2.0 * (_Q0_FLOOR - _QG_FLOOR)),
+                     # the onset's and the splice's bands never meet (0.75 to 0.95)
+                     ("rh_trigger_width", _RH_TRIGGER_WIDTH_MAX)):
         if getattr(sm, name) > hi:  # kfsw: S
             raise ValueError(f"KFSmoothing.{name} must be 0 or in (0, {hi}]; "
                              f"got {getattr(sm, name)!r}")  # kfsw: S
@@ -1031,6 +1040,25 @@ def _dtlcl(wkl, coeff, expo, w):
         return on * coeff * jnp.maximum(wkl, _WKL_MIN) ** expo  # kfsw: D1
     small = wkl < _WKL_MIN  # kfsw: D1
     return jnp.where(small, 0.0, coeff * _sd(wkl, ~small) ** expo)  # kfsw: D1
+
+
+def _dtrh(rh, qmix, dqssdt, prm, w):
+    """DTRH (D2, trigger 3): the temperature perturbation for a moist environment at
+    the LCL, qmix/(dqs/dT) times 0 below rh = 0.75, 0.25 (rh - 0.75) up to 0.95 and
+    1/rh - 1 above: a kink at 0.75 and a jump of 0.0026 (about 0.04 K) at 0.95 (w = 0).
+    The C2 form lets the ramp set in over (0.75, 0.75 + w), so it is never negative and
+    never above the oracle's there, and blends the two upper formulas over
+    |rh - 0.95| < w/2."""
+    if w:  # kfsw: S
+        x = rh - prm["rh_u00"]
+        ramp = prm["rh_slope"] * x * smoothstep_quintic(x / w)  # kfsw: D2
+        up = _step_c2(rh - prm["rh_max"], w)
+        return (ramp + up * (1.0 / rh - 1.0 - ramp)) * qmix / dqssdt
+    mid = (rh >= prm["rh_u00"]) & (rh <= prm["rh_max"])  # kfsw: D2
+    # kfsw: D2
+    return jnp.where(
+        mid, prm["rh_slope"] * (rh - prm["rh_u00"]) * qmix / dqssdt,
+        jnp.where(rh > prm["rh_max"], (1.0 / rh - 1.0) * qmix / dqssdt, 0.0))
 
 
 def _wlcl(dttot, gdt, gdt0, w):
@@ -1661,11 +1689,7 @@ def _column(u0, v0, t0, qv0, p0, dzq, w0, rhoe, *, dt, dx, kc, lut, prm, trigger
             QSLCL = gz(QES)
             RHLCL = QENV / QSLCL
             DQSSDT = QMIX * (CLIQ - BLIQ * DLIQ) / ((TLCL - DLIQ) * (TLCL - DLIQ))
-            mid = (RHLCL >= prm["rh_u00"]) & (RHLCL <= prm["rh_max"])  # kfsw: D2
-            # kfsw: D2
-            DTRH = jnp.where(
-                mid, prm["rh_slope"] * (RHLCL - prm["rh_u00"]) * QMIX / DQSSDT,
-                jnp.where(RHLCL > prm["rh_max"], (1.0 / RHLCL - 1.0) * QMIX / DQSSDT, 0.0))
+            DTRH = _dtrh(RHLCL, QMIX, DQSSDT, prm, sm.rh_trigger_width)
         else:
             DTRH = zero
         go0 = act & ~ret1 & ~ret2
