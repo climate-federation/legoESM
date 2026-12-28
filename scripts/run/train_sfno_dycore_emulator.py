@@ -67,7 +67,9 @@ VALIDATION_YEARS = (1958, 1978, 1998, 2018)
 TEST_YEARS = (1959, 1979, 1999, 2020)
 N_STATIC = 3  # surface height, sin(lat), cos(lat)
 WIND_SCALARS = ("inputs", "both")
-LATER_DEGREE = 85  # two stages: highest degree of the predicted change the rates see (470 km)
+# two stages: highest degree (470 km) of the predicted change that the rates see, and of the forces
+# in the semi-Lagrangian step
+LATER_DEGREE = 85
 # Environment switches that change how the transforms are summed; part of the
 # run's identity.
 PRECISIONS = ("double", "single")
@@ -184,26 +186,38 @@ def native_levels(static, dtype):
 
 
 def carried_fields(static, dtype, hours):
-    """``(grid, state) -> (lat, lon, 6 level)``: how temperature, humidity, the two wind
-    components and the wind's rotational and divergent part (:func:`wind_scalars`)
-    would change if the start's own wind carried them along the levels for ``hours``.
+    """``(grid, state, change=None) -> (lat, lon, 6 level)``: how temperature, humidity,
+    the two wind components and the wind's rotational and divergent part
+    (:func:`wind_scalars`) would change if the start's own wind carried them along
+    the levels for ``hours``.
+    With ``change`` (the same fields), a first guess: by how much one
+    semi-Lagrangian step from the start towards ``state + change`` differs from it.
 
     The network's filters hold one matrix per degree and its other layers act
     point by point: neither moves a pattern by a distance that differs from
     place to place."""
     import jax
     import jax.numpy as jnp
-    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import carried
-    levels = native_levels(static, dtype)
+    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import carried, semi_lagrangian_step
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    levels, seconds = native_levels(static, dtype), 3600.0 * hours
+    ground = jnp.asarray(FV3_GRAV * static["surface_height_m"], dtype)
 
-    def change(grid, state):
-        new = carried(grid, levels, state, 3600.0 * hours)
-        d = {k: new[k] - state[k] for k in ("t", "q", "u", "v")}
+    def fields(grid, state, change=None):
+        # as in start_rates: TF32 would lose the pressure force of the small scales
         with jax.default_matmul_precision("highest"):
+            if change is None:
+                old, new = state, carried(grid, levels, state, seconds)
+            else:
+                old = {k: state[k] + change[k] for k in ("ps", "t", "q", "u", "v")}
+                old["ps"] = jnp.maximum(old["ps"], 0.5 * state["ps"])   # finite for any guess
+                new = semi_lagrangian_step(grid, levels, state, old, seconds, ground,
+                                           LATER_DEGREE)
+            d = {k: new[k] - old[k] for k in ("t", "q", "u", "v")}
             parts = wind_scalars(grid, d["u"], d["v"])[..., :2 * d["u"].shape[-1]]
         return jnp.concatenate([*d.values(), parts], axis=-1)
 
-    return change
+    return fields
 
 
 def start_rates(static, dtype):
@@ -351,9 +365,10 @@ class Emulator(eqx.Module):
     channels are not shown to the network and get the correction alone.
     With ``wind_std`` the network's last channels are wind scalars, and the wind
     they stand for is added to the change of ``u`` and ``v``.
-    With ``second`` that change is a first guess.  The equations' ``rates`` there
-    (:func:`start_rates`) and the guess join the input of a second network, whose
-    output corrects it; with ``guess`` the result is ``(state, first guess)``.
+    With ``second`` that change is a first guess.  It joins the input of a second
+    network, whose output corrects it, with what the functions ``later`` find there
+    (:func:`start_rates`, :func:`carried_fields`); with ``guess`` the result is
+    ``(state, first guess)``.
     Given ``start``, the input state in physical units, the result is the
     delivered state: ``project`` (:func:`make_projection`) is applied last."""
     net: eqx.Module
@@ -362,18 +377,18 @@ class Emulator(eqx.Module):
     project: object = eqx.field(static=True, default=None)
     wind_std: tuple = eqx.field(static=True, default=())  # scalars (2 level), then u, v (2 level)
     second: eqx.Module = None
-    rates: object = eqx.field(static=True, default=None)
-    scales: tuple = eqx.field(static=True, default=())    # state mean, state std, std of the rates
+    later: tuple = eqx.field(static=True, default=())
+    scales: tuple = eqx.field(static=True, default=())    # state mean, state std, std of ``later``
 
     def __call__(self, x, grid, start=None, guess=False):
         import jax.numpy as jnp
         shown = x[..., jnp.asarray(self.keep)]
         first = change = self.change(self.net(shown, grid), grid)
         if self.second is not None:
-            mean, std, rate_std = (jnp.asarray(a, x.dtype) for a in self.scales)
-            later = eqx.filter_checkpoint(self.rates)(
-                grid, unpack_native(x[..., :self.n_state] * std + mean),
-                unpack_native(change * std)) / rate_std
+            mean, std, later_std = (jnp.asarray(a, x.dtype) for a in self.scales)
+            state, there = unpack_native(x[..., :self.n_state] * std + mean), unpack_native(change * std)
+            later = jnp.concatenate([eqx.filter_checkpoint(f)(grid, state, there)
+                                     for f in self.later], axis=-1) / later_std
             change = change + self.change(self.second(
                 jnp.concatenate([shown, change, later], axis=-1), grid), grid)
         y = x[..., :self.n_state] + change
@@ -509,12 +524,14 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
         # a small first guess: the rates of a random one would be far out of range
         net = eqx.tree_at(lambda m: (m.decoder.weight, m.decoder.bias), net,
                           (0.01 * net.decoder.weight, 0.01 * net.decoder.bias))
-        config = config._replace(in_channels=len(keep) + n_state + 4 * n_lev + 1)
+        extra = extra_inputs({**run, "wind_scalars": None}, static, grid.weights.dtype)
+        later_std = np.concatenate([stats[k] for k in extra])
+        config = config._replace(in_channels=len(keep) + n_state + later_std.size)
         print(f"[CONFIG] second stage {config}", flush=True)
         more = dict(second=SFNO(config, grid, key=jax.random.PRNGKey(run["seed"] + 1)),
-                    rates=start_rates(static, grid.weights.dtype), scales=tuple(
+                    later=tuple(extra.values()), scales=tuple(
                         tuple(np.asarray(a, np.float64).tolist())
-                        for a in (*normalisation(stats), stats["start_rate_std"])))
+                        for a in (*normalisation(stats), later_std)))
     model = Emulator(net, keep, n_state, project, wind_std, **more)
     optimizer = create_optimizer(tconf)
     if cap is not None:
@@ -629,8 +646,9 @@ def main(argv=None):
                     "own wind carried it along the levels for this long, the data's forecast length")
     ap.add_argument("--stages", type=int, choices=(1, 2), default=1,
                     help="2: half of the blocks make a first guess, the rates of --start-rates "
-                    "are computed again there, and the other half corrects it; the training loss "
-                    "is the sum of both errors, the validation loss the final one")
+                    "are computed again there (with --carry-hours also a semi-Lagrangian step "
+                    "towards it), and the other half corrects it; the training loss is the sum "
+                    "of both errors, the validation loss the final one")
     ap.add_argument("--full-truncation", action="store_true",
                     help="spectral filters up to degree n_lat - 1 instead of the data's "
                     "dealiased truncation")

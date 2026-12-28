@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import (
+    _sample,
     carried,
     departure_points,
     level_shift,
@@ -32,10 +33,10 @@ def _levels(n, dtype=jnp.float64):
     return create_hybrid_coordinate(n, 0.02 * (1.0 - s), s, 1e5, dtype=dtype)
 
 
-def _step(grid, start, end):
+def _step(grid, start, end, force_degree=42):
     dtype, n = start["u"].dtype, start["u"].shape[-1]
     return semi_lagrangian_step(grid, _levels(n, dtype), start, end, DT,
-                                jnp.zeros((grid.n_lat, grid.n_lon), dtype))
+                                jnp.zeros((grid.n_lat, grid.n_lon), dtype), force_degree)
 
 
 def _steady(grid, n, dtype=jnp.float64, speed=30.0):
@@ -108,6 +109,17 @@ def test_without_the_forces_the_steady_flow_turns():
     assert float(jnp.abs(out["v"]).max()) > 5.0
 
 
+def test_forces_act_at_large_scales_only():
+    """A temperature wave of degree 30 in the forecast pushes the wind only if asked to."""
+    grid = create_gaussian_grid(42)
+    s = _steady(grid, 8)
+    wave = jnp.cos(grid.lat)[:, None] ** 30 * jnp.cos(30.0 * grid.lon)[None, :]
+    wavy = {**s, "t": s["t"] + 2.0 * wave[..., None]}
+    change = [float(jnp.abs(_step(grid, s, wavy, n)["u"] - _step(grid, s, s, n)["u"]).max())
+              for n in (20, 42)]
+    assert change[0] < 1e-3 and change[1] > 0.5, change
+
+
 def test_air_comes_from_the_level_of_its_potential_temperature():
     """Sinking by 1.5 levels: the humidity of 1.5 levels further up arrives."""
     grid, n = create_gaussian_grid(10), 20
@@ -144,4 +156,10 @@ def test_gradients():
         out = _step(grid, state(a), state(b))
         return sum((out[k] * pick[k]).sum() for k in pick)
 
+    # air that comes from a pole or from right beside it
+    rows = jnp.asarray(key.standard_normal((grid.n_lat + 4, grid.n_lon, 1, 1)))
+    for r in ([0.0, 0.0, 1.0], [1e-7, -1e-7, -1.0]):
+        slope = jax.grad(lambda r: _sample(rows, grid.lat, r[None, None, None], cubic=True).sum())(
+            jnp.array(r))
+        assert float(jnp.abs(slope).max()) < 1.0
     check_grads(f, (0.1, 0.2), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)

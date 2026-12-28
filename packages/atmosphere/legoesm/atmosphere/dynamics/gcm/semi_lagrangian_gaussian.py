@@ -2,8 +2,9 @@
 
 Given a state and any model's forecast of the state ``dt`` later, air is followed
 back along the mean of the two winds.  Humidity, potential temperature and momentum
-after the step are those found where the air came from; the wind also gets the
-pressure force and the Coriolis term, each averaged over the two ends of the path.
+after the step are those found where the air came from; at large scales the wind also
+gets the pressure force and the Coriolis term, averaged over the two ends of the path.
+At small scales the two ends show gravity waves that reverse within the step.
 What transport decides is then no longer up to the forecast, only the path is.
 
 Potential temperature is kept (dry adiabatic flow), so the air arriving at a level
@@ -22,9 +23,16 @@ paths on the sphere in Cartesian coordinates.
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
-from legoesm.grids.gaussian import GaussianGrid, sh_analysis_3d, spectral_gradient_3d
+from legoesm.grids.gaussian import (
+    GaussianGrid,
+    sh_analysis_3d,
+    spectral_gradient_3d,
+    uv_from_vordiv_3d,
+    vordiv_from_uv_3d,
+)
 from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     compute_geopotential_hybrid,
@@ -35,6 +43,7 @@ from legoesm.grids.vertical import (
 from legoesm import constants
 
 _BEYOND = 2             # rows kept beyond each pole: the reach of the cubic stencil
+_POLE = 1e-4            # sine of the angle to a pole
 _PATH_ITERATIONS = 4
 _SHIFT_ITERATIONS = 6
 _LARGEST_SHIFT = 4.0    # levels
@@ -79,14 +88,23 @@ def _sample(rows, lat, points, cubic):
     """``rows`` (lat and rows beyond, lon, level, field) at unit vectors
     ``points`` (lat, lon, level, 3), each on its own level."""
     x, y, z = jnp.moveaxis(points, -1, 0)
+    # next to a pole (600 m) longitude is held at 0: its derivative grows without bound there
+    near = x * x + y * y < _POLE**2
+    across = jnp.sqrt(jnp.where(near, _POLE**2, x * x + y * y))
+    lon = jnp.arctan2(jnp.where(near, 0.0, y), jnp.where(near, 1.0, x))
     n_lon, level = rows.shape[1], jnp.arange(rows.shape[2])
-    row = jnp.interp(jnp.arctan2(z, jnp.hypot(x, y)), _rows_lat(lat),
+    row = jnp.interp(jnp.arctan2(z, across), _rows_lat(lat),
                      jnp.arange(rows.shape[0], dtype=lat.dtype))
-    col = jnp.arctan2(y, x) * (n_lon / (2.0 * np.pi))
+    col = lon * (n_lon / (2.0 * np.pi))
     i, j = jnp.floor(row), jnp.floor(col)
     a, b = row - i, col - j
     i, j = i.astype(jnp.int32), j.astype(jnp.int32)
-    return sum((wp * wq)[..., None] * rows[i + p, (j + q) % n_lon, level]
+
+    @jax.checkpoint                         # reverse mode reads again instead of keeping 16 copies
+    def part(rows, weight, i, j):
+        return weight[..., None] * rows[i, j % n_lon, level]
+
+    return sum(part(rows, wp * wq, i + p, j + q)
                for p, wp in _weights(a, cubic) for q, wq in _weights(b, cubic))
 
 
@@ -144,6 +162,14 @@ def _pressure_force(grid, levels, ps, t, surface_geopotential):
                  for g in (east, north))
 
 
+def _large_scales(grid, u, v, degree):
+    """The vector field ``u, v`` without the degrees above ``degree``."""
+    keep, dtype = (grid.ls <= degree)[:, None], jnp.result_type(u.dtype, jnp.complex64)
+    parts = uv_from_vordiv_3d(grid, *(jnp.where(keep, a, 0.0).astype(dtype)
+                                      for a in vordiv_from_uv_3d(grid, u, v)))
+    return tuple((a / grid.cos_lat[:, None, None]).astype(u.dtype) for a in parts)
+
+
 def _exner(levels, ps, dtype):
     return ((pressure_from_hybrid(levels, ps) / constants.p_ref)
             ** (constants.R_d / constants.c_pd)).astype(dtype)
@@ -172,11 +198,13 @@ def carried(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: di
 
 
 def semi_lagrangian_step(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate,
-                         start: dict, end: dict, dt: float, surface_geopotential) -> dict:
+                         start: dict, end: dict, dt: float, surface_geopotential,
+                         force_degree: int) -> dict:
     """The state ``dt`` seconds after ``start`` from one semi-Lagrangian step.
 
     ``start`` and ``end`` (a forecast): ``ps`` [Pa] (lat, lon) and ``u``, ``v`` [m/s],
-    ``t`` [K], ``q`` [kg/kg] (lat, lon, level).  Returns ``u``, ``v`` and ``q``, and in
+    ``t`` [K], ``q`` [kg/kg] (lat, lon, level).  The pressure force and the Coriolis
+    term act on degrees up to ``force_degree``.  Returns ``u``, ``v`` and ``q``, and in
     ``t`` the temperature that the air would have without any vertical motion."""
     dtype = start["u"].dtype
     _, east, north = _basis(grid, dtype)
@@ -184,14 +212,15 @@ def semi_lagrangian_step(grid: GaussianGrid, levels: HybridSigmaPressureCoordina
     u, v, h = start["u"], start["v"], dt / 2.0
     points = departure_points(grid, (u + end["u"]) / 2.0, (v + end["v"]) / 2.0, dt)
     fx, fy = _pressure_force(grid, levels, start["ps"], start["t"], surface_geopotential)
-    along = _carry(grid, points, u + h * (fx + f * v), v + h * (fy - f * u),
+    fx, fy = _large_scales(grid, fx + f * v, fy - f * u, force_degree)
+    along = _carry(grid, points, u + h * fx, v + h * fy,
                    start["t"] / _exner(levels, start["ps"], dtype), start["q"])
 
     theta, scale = along[..., 3], _exner(levels, end["ps"], dtype)
     came = _at_level(along, level_shift(theta, end["t"] / scale))
+    a, b = (jnp.sum(came[..., :3] * unit, axis=-1) for unit in (east, north))
     fx, fy = _pressure_force(grid, levels, end["ps"], end["t"], surface_geopotential)
-    a = jnp.sum(came[..., :3] * east, axis=-1) + h * fx
-    b = jnp.sum(came[..., :3] * north, axis=-1) + h * fy
-    r = h * f                               # u - r v = a, v + r u = b
-    return {"u": (a + r * b) / (1.0 + r * r), "v": (b - r * a) / (1.0 + r * r),
-            "q": came[..., 4], "t": theta * scale}
+    p, q, r = a + h * fx, b + h * fy, h * f         # u - r v = p, v + r u = q
+    du, dv = _large_scales(grid, (p + r * q) / (1.0 + r * r) - a, (q - r * p) / (1.0 + r * r) - b,
+                           force_degree)
+    return {"u": a + du, "v": b + dv, "q": came[..., 4], "t": theta * scale}

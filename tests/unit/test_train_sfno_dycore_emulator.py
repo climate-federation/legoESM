@@ -700,6 +700,47 @@ def test_start_rates_of_known_flows(precision, tol):
           _flow(grid, ps=1e5 * np.exp(-FV3_GRAV * hill / (constants.R_d * 280.0))))
 
 
+def test_carried_fields_of_known_flows():
+    from legoesm import constants
+    grid = create_gaussian_grid(20, dealiasing="linear")
+    lat, lon = (np.asarray(a, np.float64) for a in (grid.lat, grid.lon))
+    s, c, lon = np.sin(lat)[:, None], np.cos(lat)[:, None], lon[None, :]
+    static = dict(ak_pa=np.linspace(3000.0, 0.0, KM + 1), bk=np.linspace(0.0, 1.0, KM + 1),
+                  surface_height_m=0.0 * s * lon)
+    fields, wind = trainer.carried_fields(static, jax.numpy.float64, 3.0), 20.0
+    part = lambda a, i: a[..., i * KM:(i + 1) * KM]                       # noqa: E731
+
+    # solid-body rotation: every field turns by the same angle, the wind vector too
+    turn = wind * 10800.0 / constants.R_earth
+    humid = lambda lon: 5e-3 * (1.0 + 0.5 * c ** 2 * np.sin(2.0 * lon))   # noqa: E731
+    got = np.asarray(fields(grid, _flow(grid, u=wind * c * np.ones_like(lon), q=humid(lon))))
+    assert got.shape == (grid.n_lat, grid.n_lon, 6 * KM)
+    for i, (want, tol) in enumerate((
+            (0.0 * lon * c, 1e-3), (humid(lon - turn) - humid(lon), 1e-6),
+            (wind * c * (np.cos(turn) - 1.0) * np.ones_like(lon), 1e-3),
+            (-wind * s * c * np.sin(turn) * np.ones_like(lon), 1e-3))):
+        assert np.abs(want).max() > 10.0 * tol or i == 0
+        assert np.abs(part(got, i) - want[..., None]).max() < tol, i
+    parts = trainer.wind_scalars(grid, *(jax.numpy.asarray(part(got, i)) for i in (2, 3)))
+    np.testing.assert_allclose(got[..., 4 * KM:], np.asarray(parts)[..., :2 * KM], atol=1e-12)
+
+    # a balanced flow is its own forecast: the step has nothing to correct ...
+    state = _flow(grid, u=wind * c * np.ones_like(lon), q=5e-3 * c ** 2 * np.ones_like(lon),
+                  ps=1e5 * np.exp(-(constants.R_earth * constants.Omega * wind + wind ** 2 / 2.0)
+                                  * s ** 2 / (constants.R_d * 280.0)) * np.ones_like(lon))
+    zero = {k: 0.0 * v for k, v in state.items()}
+    got = np.asarray(fields(grid, state, zero))
+    for i, tol in enumerate((0.01, 1e-6, 0.05, 0.05)):
+        assert np.abs(part(got, i)).max() < tol, i
+    # ... but it takes back a wrong humidity and most of a wrong wind
+    got = np.asarray(fields(grid, state, {**zero, "q": zero["q"] + 1e-3, "v": zero["v"] + 1.0}))
+    assert np.abs(part(got, 1) + 1e-3).max() < 1e-5
+    wild = {k: -3.0 * v if k == "ps" else 100.0 * (v + 1.0) for k, v in state.items()}
+    assert np.isfinite(np.asarray(fields(grid, state, wild))).all()
+    middle = np.abs(lat) < 1.0
+    assert -1.3 < part(got, 3)[middle].min() and part(got, 3)[middle].max() < -0.7
+
+
 def test_start_rates_on_a_gpu(monkeypatch):
     """Products default to TF32 on an A100, too coarse for the pressure force; the
     grid's transform tables as constants would not fit beside the reserved memory."""
@@ -779,6 +820,8 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
                              trainer.make_grid(np.load(root / "grid_static.npz"), "double"),
                              stats=stats, static=np.load(root / "grid_static.npz"))
     assert (model.second is None) == (stages == 1) and len(model.net.blocks) == 1
+    if stages == 2:             # the first input, the guess, the rates there, the step towards it
+        assert model.second.encoder.weight.shape[1] == len(model.keep) + n + 4 * KM + 1 + 6 * KM * bool(carry)
     assert len(model.keep) == n - KM + trainer.N_STATIC + sum(k or 0 for k in size.values())
     assert model.net.decoder.weight.shape[0] == n + (2 * KM if mode == "both" else 0)
     whole = (out / "metrics.jsonl").read_text()
