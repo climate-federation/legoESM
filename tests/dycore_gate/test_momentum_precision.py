@@ -161,6 +161,9 @@ def test_fp64_share_sees_inside_the_step():
     # nor does moving numbers about; a contraction counts what it sums
     assert cp.fp64_share(lambda x: (step(x, jnp.float64), jnp.broadcast_to(
         x[:1], (10**6,))), x) > 0.9
+    # nor does taking a complex number apart and putting it together
+    assert cp.fp64_share(lambda x: (step(x, jnp.float32), jax.lax.complex(*(
+        f(jnp.ones(10**6, jnp.complex128)) for f in (jnp.real, jnp.imag)))), x) == 0.0
     a = jnp.ones((100, 100), jnp.float32)
     assert cp.fp64_share(lambda a: ((a @ a), a.astype(jnp.float64) + 1), a) < 0.02
 

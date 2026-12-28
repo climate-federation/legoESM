@@ -242,9 +242,10 @@ def start_fields(fields) -> list:
 
 #: primitives that move or convert numbers and compute none
 _MOVES = frozenset((
-    "broadcast_in_dim", "concatenate", "convert_element_type", "copy", "copy_p",
-    "dynamic_slice", "dynamic_update_slice", "gather", "pad", "reshape", "rev",
-    "select_n", "slice", "split", "squeeze", "stop_gradient", "transpose"))
+    "broadcast_in_dim", "complex", "concatenate", "convert_element_type", "copy",
+    "copy_p", "dynamic_slice", "dynamic_update_slice", "gather", "imag", "pad",
+    "real", "reshape", "rev", "select_n", "slice", "split", "squeeze",
+    "stop_gradient", "transpose"))
 
 
 def _operations(eqn) -> int:
