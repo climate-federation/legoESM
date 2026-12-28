@@ -18,8 +18,8 @@ Targets, read from MetalHLO (github.com/pedronahum/MetalHLO, commit 4461f6a,
             custom calls it routes and the result-less debug callbacks it drops.
             No complex element type; float64 is computed as float32 (Metal has
             no double), a blocker unless --allow-demotion.  CHLO operations are
-            not blockers: VHLO, the format a plugin receives, carries StableHLO
-            only, so they arrive decomposed (listed under notes).
+            listed under notes, not as blockers: its parser refuses erf, square
+            and acos unless JAX or the plugin decomposes them first (not tried).
   ane       its Neural Engine (CoreML MIL) path: the 27 operation kinds of
             MILOpTranslator.isSupported (so no boolean and/or, also as a reduce
             body), every value float16, no loops, no custom calls, no CHLO.
