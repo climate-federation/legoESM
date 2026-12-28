@@ -116,6 +116,15 @@ def load_pair(store):
     return ds["x"].values, ds["y"].values
 
 
+def step_hours(stores):
+    """The length [h] of the forecasts in ``stores``, which must be the same in all."""
+    import xarray as xr
+    hours = {float(xr.open_zarr(str(s)).attrs["hours"]) for s in stores}
+    if len(hours) != 1:
+        raise ValueError(f"forecasts of different lengths: {sorted(hours)} h")
+    return hours.pop()
+
+
 def load_ahead(store, directories):
     """``(x, y)``: the start of the pair ``store`` and the state its forecast has reached
     at the end of the last of ``directories``.  Each holds a pair of the same name, which
@@ -714,12 +723,10 @@ def main(argv=None):
             raise SystemExit(f"no training samples in {stats_data}")
         args.stats_data = str(stats_data.resolve())
     split = {d: split_stores(d) for d in dirs}
-    if args.carry_hours is not None:
-        import xarray as xr
-        length = {float(xr.open_zarr(split[d]["train"][0]).attrs["hours"]) for d in dirs}
-        if length != {args.carry_hours}:
-            raise SystemExit(f"--carry-hours {args.carry_hours}: the data's forecasts are {length} h")
     train = [p for d in dirs for p in split[d]["train"]]
+    if args.carry_hours is not None and step_hours(train) != args.carry_hours:
+        raise SystemExit(f"--carry-hours {args.carry_hours}: the data's forecasts are "
+                         f"{step_hours(train)} h")
     if args.start_from:
         args.start_from = str(Path(args.start_from).resolve())
     if args.own_starts:
@@ -820,9 +827,7 @@ def main(argv=None):
     if args.own_starts:
         mean, std = normalisation(stats)
         normalise = make_normalise(stats, static, n_plev, extra)
-        import xarray as xr
-        project = make_projection(static, stats, args.conserve_q_width,
-                                  float(xr.open_zarr(train[0]).attrs["hours"]))
+        project = make_projection(static, stats, args.conserve_q_width, step_hours(train))
 
         @eqx.filter_jit
         def ahead(m, grid, x):              # one step of a forecast: the delivered state

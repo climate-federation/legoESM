@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from tests.unit.test_train_sfno_dycore_emulator import (  # noqa: F401
     _args,
@@ -199,6 +200,10 @@ def test_scores_starts_the_core_has_already_run(native_data, tmp_path):  # noqa:
     ev.main([*args, "--hold-constant-inputs"])
     b = json.loads((tmp_path / "e" / "scores.json").read_text())["budget_max_abs"]
     assert b["energy_w_m2"] < 1e-8, b                  # of the start with its vertical wind
+    last = sorted(run_on.glob("*.zarr"))[-1]            # not only the first forecast's length counts
+    xr.open_zarr(str(last)).load().assign_attrs(hours=6.0).to_zarr(str(last), mode="w")
+    with pytest.raises(ValueError, match="different lengths"):
+        ev.main([*args, "--hold-constant-inputs"])
 
 
 def test_scores_the_end_of_a_forecast_of_two_steps(continued, data, tmp_path):  # noqa: F811

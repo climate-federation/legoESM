@@ -146,11 +146,8 @@ def main(argv=None):
               else [data / name for name in run[args.split]])
     if not stores:
         raise SystemExit(f"the run has no {args.split} samples")
-    if native:                          # the mountains' torque acts for this long
-        import xarray as xr
-        length = float(xr.open_zarr(stores[0]).attrs["hours"])
-        if length != args.hours:
-            raise SystemExit(f"--hours {args.hours}: the data's forecasts are {length} h")
+    if native and tr.step_hours(stores) != args.hours:   # the mountains' torque acts for this long
+        raise SystemExit(f"--hours {args.hours}: the data's forecasts are {tr.step_hours(stores)} h")
     # the grid as an argument: its tables as constants would not fit beside a preallocated pool
     forward = eqx.filter_jit(lambda m, g, x, start: m(x, g, start))
     lat_w = np.asarray(grid.weights, dtype=np.float64)   # sums in fp64 at either precision

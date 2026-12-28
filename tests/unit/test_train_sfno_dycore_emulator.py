@@ -763,6 +763,15 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
         trainer.main(_args(root, tmp_path / "d", 1, *flag, "--carry-hours", "6"))
 
 
+def test_the_length_of_every_forecast_counts(native_data, tmp_path):
+    stores = sorted(native_data[0].glob("*.zarr"))
+    assert trainer.step_hours(stores) == 3.0
+    longer = tmp_path / stores[-1].name
+    xr.open_zarr(str(stores[-1])).load().assign_attrs(hours=6.0).to_zarr(str(longer))
+    with pytest.raises(ValueError, match="different lengths"):
+        trainer.step_hours([*stores, longer])
+
+
 def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():
     assert list(trainer.prefetch(lambda i: i * i, range(7))) == [i * i for i in range(7)]
     got = []
