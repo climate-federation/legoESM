@@ -129,6 +129,13 @@ def test_the_roughness_of_the_ground_enters_canopy_and_below():
                                  z0mg=jnp.full(2, z))
     np.testing.assert_allclose(z0, np.exp(egvf * np.log(0.055 * hc) + (1.0 - egvf) * np.log(z)), rtol=1e-12)
     np.testing.assert_allclose(d, 0.67 * hc * egvf, rtol=1e-12)
+    # plants of 0.1 m: smooth in the snow beneath them, also where its roughness passes theirs
+    short = lambda swe: compute_aerodynamics(jnp.full(1, 0.1), jnp.ones(1), jnp.full(1, 0.05), jnp.full(1, 0.67),   # noqa: E731
+                                             z0mg=snowy_ground_roughness(swe, 1.0))[0]
+    for swe in (0.3, 0.66, 0.67, 2.0):
+        slope = float(jax.jacfwd(short)(jnp.asarray([swe]))[0, 0] / short(jnp.asarray([swe]))[0])
+        want = np.log(0.24) * np.exp(-swe) * (1.0 - (1.0 - np.exp(-1.0)) / (1.0 - np.exp(-2.0)))
+        assert slope == pytest.approx(want, rel=1e-10)
     u = jnp.asarray([0.2, 0.7])
     got, _ = compute_below_canopy_resistance(u, 1.0, jnp.asarray(area), z0mg=jnp.full(2, z),
                                              bare_weight=jnp.exp(-jnp.asarray(area)))

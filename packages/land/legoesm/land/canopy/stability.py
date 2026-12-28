@@ -190,8 +190,10 @@ def compute_aerodynamics(
     egvf = (1.0 - jnp.exp(-LAI_filt)) / (1.0 - jnp.exp(-LAI_CRIT))
 
     displa = hc * rd * egvf
+    # The floor keeps the log of a bare column finite; a constant, so that snow on the
+    # ground (z0mg) moves z0m without a kink.
     z0m = jnp.exp(
-        egvf * jnp.log(jnp.maximum(hc * rz0m, z0mg))
+        egvf * jnp.log(jnp.maximum(hc * rz0m, _Z0MG_BARE))
         + (1.0 - egvf) * jnp.log(z0mg)
     )
     return z0m, displa
