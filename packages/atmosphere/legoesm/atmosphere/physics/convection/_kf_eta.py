@@ -150,7 +150,7 @@ KF_SWITCHES = {
     "C-NSTEP": ("C", "hard", "subsidence sub-step count NSTEP and its step mask"),
     "C-NSTEPs": ("C", "smooth", "complete substepped transports for two neighbouring counts, averaged"),
     "D1": ("D", "smooth", "DTLCL = 0 for WKL < 1e-4"),
-    "D2": ("D", "hard", "DTRH three-way split on RHLCL"),
+    "D2": ("D", "smooth", "DTRH three-way split on RHLCL"),
     "D3": ("D", "smooth", "WLCL = 1 unless DTTOT > 1e-4"),
     "D4": ("D", "smooth", "entrainment selection cold / vb / tiny (ee2, ud2, eqfrc)"),
     "D5": ("D", "smooth", "shear sign SHSIGN"),
@@ -529,6 +529,14 @@ class KFSmoothing(NamedTuple):
       the hard gap): no fixture column borrows, not even dried out at one level or
       above it.  Planted in a real column, a deficit of 2 % of a level's vapour per
       subsidence step moves dqdt by at most 7.7e-09 1/s (0.4 % of its maximum).
+    * ``rh_trigger_width`` (D2, :func:`_dtrh`): trigger 3's humidity perturbation DTRH,
+      whose ramp sets in over (0.75, 0.75 + width) and which blends into its upper
+      formula over 0.95 -+ width/2 [relative humidity at the LCL].  It is part of the
+      trigger test (A1, hard) and of the parcel's first updraft speed.
+      KNOWN DIFFERENCE at the default 0.01 and qmix/(dqs/dT) = 16 K: up to 0.011 K below
+      the oracle at the onset, 0.02 K beside its jump at 0.95.  No fixture case moves
+      (gaps at the hard gap): where a candidate's humidity is inside a band, its
+      updraft starts at the 3 m/s cap or it does not trigger.
     """
 
     lut_knot_width: float
@@ -581,6 +589,7 @@ class KFSmoothing(NamedTuple):
     closure_lcl_width: float
     wind_sqrt_width_m2s2: float
     borrow_width_kgkg: float
+    rh_trigger_width: float
 
 
 KF_HARD = KFSmoothing(*(0.0 for _ in KFSmoothing._fields))
@@ -1032,6 +1041,26 @@ def _dtlcl(wkl, coeff, expo, w):
         return on * coeff * jnp.maximum(wkl, _WKL_MIN) ** expo  # kfsw: D1
     small = wkl < _WKL_MIN  # kfsw: D1
     return jnp.where(small, 0.0, coeff * _sd(wkl, ~small) ** expo)  # kfsw: D1
+
+
+def _dtrh(rh, qmix, dqssdt, prm, w):
+    """DTRH (D2, trigger 3): the temperature perturbation for a moist environment at
+    the LCL, qmix/(dqs/dT) times 0 below rh = 0.75, 0.25 (rh - 0.75) up to 0.95 and
+    1/rh - 1 above: a kink at 0.75 and a jump of 0.0026 (about 0.04 K) at 0.95 (w = 0).
+    The C2 form lets the ramp set in over (0.75, 0.75 + w), so it is never negative and
+    never above the oracle's there, and blends the two upper formulas over
+    |rh - 0.95| < w/2; :func:`kf_eta_para` refuses a width at which the two meet."""
+    if w:  # kfsw: S
+        x = rh - prm["rh_u00"]
+        ramp = prm["rh_slope"] * x * smoothstep_quintic(x / w)  # kfsw: D2
+        up = _step_c2(rh - prm["rh_max"], w)
+        rh_up = _sd(rh, rh > prm["rh_max"] - w)  # no reciprocal where up = 0  # kfsw: D2
+        return (ramp + up * (1.0 / rh_up - 1.0 - ramp)) * qmix / dqssdt
+    mid = (rh >= prm["rh_u00"]) & (rh <= prm["rh_max"])  # kfsw: D2
+    # kfsw: D2
+    return jnp.where(
+        mid, prm["rh_slope"] * (rh - prm["rh_u00"]) * qmix / dqssdt,
+        jnp.where(rh > prm["rh_max"], (1.0 / rh - 1.0) * qmix / dqssdt, 0.0))
 
 
 def _wlcl(dttot, gdt, gdt0, w):
@@ -1662,11 +1691,7 @@ def _column(u0, v0, t0, qv0, p0, dzq, w0, rhoe, *, dt, dx, kc, lut, prm, trigger
             QSLCL = gz(QES)
             RHLCL = QENV / QSLCL
             DQSSDT = QMIX * (CLIQ - BLIQ * DLIQ) / ((TLCL - DLIQ) * (TLCL - DLIQ))
-            mid = (RHLCL >= prm["rh_u00"]) & (RHLCL <= prm["rh_max"])  # kfsw: D2
-            # kfsw: D2
-            DTRH = jnp.where(
-                mid, prm["rh_slope"] * (RHLCL - prm["rh_u00"]) * QMIX / DQSSDT,
-                jnp.where(RHLCL > prm["rh_max"], (1.0 / RHLCL - 1.0) * QMIX / DQSSDT, 0.0))
+            DTRH = _dtrh(RHLCL, QMIX, DQSSDT, prm, sm.rh_trigger_width)
         else:
             DTRH = zero
         go0 = act & ~ret1 & ~ret2
@@ -2072,10 +2097,10 @@ def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw, w=0.0):
 def _borrow_c1(q, EMS, inc, w):
     """The moisture borrow without its sign test (D7is, ``w`` > 0 [kg/kg]; l.2028-2059).
 
-    Every level in ``inc`` (those the oracle's sweep covers; the others still hold the
-    grid's vapour, at least 1e-6) is raised to the C1 maximum of q and the oracle's 1e-9
-    kg/kg (exact outside |q - 1e-9| < w/2, at most w/8 above inside).  They all pay for
-    the water this adds, in proportion to what each then holds: the borrow of
+    Every level in ``inc`` (those the oracle's sweep covers, all with mass; the others
+    still hold the grid's vapour, at least 1e-6) is raised to the C1 maximum of q and the
+    oracle's 1e-9 kg/kg (exact outside |q - 1e-9| < w/2, at most w/8 above inside).  They
+    all pay for the water this adds, in proportion to what each then holds: the borrow of
     ``core.conservation.conservative_positive_clip`` with a C1 clip.  Water is conserved,
     none of them ends negative while they hold vapour together, a profile above 1e-9 +
     w/2 everywhere is returned unchanged, and nothing is divided by a donor that may be
@@ -3124,6 +3149,11 @@ def kf_eta_para(u, v, t, qv, p, dzq, w0avg, rhoe, *, dt, dx, constants: KFConsta
     sm = kf_smoothing(KainFritschConfig()) if smoothing is None else KFSmoothing(*smoothing)
     validate_kf_smoothing(sm)
     sm = KFSmoothing(*(float(w) for w in sm))
+    room = prm["rh_max"] - prm["rh_u00"]  # fixed thresholds; traced ones cannot be checked
+    if trigger == 3 and isinstance(room, float) and 3.0 * sm.rh_trigger_width > 2.0 * room:
+        raise ValueError(
+            f"KFSmoothing.rh_trigger_width: the bands above rh_u00 and about rh_max overlap; it must "
+            f"be at most 2/3 of rh_max - rh_u00 = {room}, got {sm.rh_trigger_width!r}")
     lut = _kf_tables(constants, dtype, sm)
     col = functools.partial(
         _column, dt=dt, dx=dx, kc=constants, lut=lut, prm=prm, trigger=trigger,

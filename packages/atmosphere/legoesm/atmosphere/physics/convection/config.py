@@ -280,6 +280,7 @@ __param_spec__ = {
             "wrf_pefcbh_cap_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_wind_sqrt_width_m2s2": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_borrow_width_kgkg": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_rh_trigger_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "cloud_depth_min": "trigger: fixed shallow/deep cloud-depth split (not sigmoid-tunable, fix via config)",
             "cloud_depth_sharpness": "numerics: sigmoid sharpness on the deep/shallow blend",
             "cloud_top_detrainment_fraction": "fixed KF-Eta cloud-top detrainment-level fraction (structural detrainment profile, not a tunable closure rate)",
@@ -1103,6 +1104,7 @@ class KainFritschConfig(NamedTuple):
     wrf_closure_lcl_width: float = 0.1  # fraction of the LCL's layer; <= 1
     wrf_wind_sqrt_width_m2s2: float = 0.01  # squared speed and shear: exact from 0.1 m/s on
     wrf_borrow_width_kgkg: float = 1.0e-7  # full band about the borrow's 1e-9 kg/kg; <= 2e-6
+    wrf_rh_trigger_width: float = 0.01  # humidity at the LCL (1); <= 2/3 (rhmax - u00)
 
 
 class EmanuelConfig(NamedTuple):
