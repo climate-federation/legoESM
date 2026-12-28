@@ -119,6 +119,7 @@ from legoesm.land.canopy.radiative_transfer import (
     broadband_albedo,
     canopy_column_albedo,
     canopy_masked_snow_albedo,
+    clm5_canopy_light,
     clm5_exposed_area,
     split_sw_components,
 )
@@ -524,17 +525,49 @@ def _canopy_exposed_vai(lp, lai, swe, config, by_type=False, depth=None):
     burial the canopy snow masking applies).  With ``lp.tiles`` the area mean over
     the plant types, or ``by_type`` each one's, (ncol, n), in place of ``lai``.
     ``depth`` [m]: the layered pack's thickness; None = the bulk density's."""
-    cover = snow_cover_fraction(swe, config.land_albedo)
-    depth = swe / constants.rho_snow_land if depth is None else depth
-    if lp.tiles is None:
-        elai, esai = clm5_exposed_area(
-            jnp.broadcast_to(lai, swe.shape), lp.SAI_dom, lp.hc, lp.hbot_dom,
-            lp.pft_dom, cover, depth)
-        return elai + esai
-    p = lp.tiles.params
-    elai, esai = clm5_exposed_area(p.LAI, p.SAI_dom, p.hc, p.hbot_dom, p.pft_dom,
-                                   cover[:, None], depth[:, None])
-    return elai + esai if by_type else jnp.sum(lp.tiles.share * (elai + esai), axis=1)
+    share, elai, esai, _ = _plants_above_snow(lp, lai, swe, config, depth)
+    return elai + esai if by_type else jnp.sum(share * (elai + esai), axis=1)
+
+
+def _plants_above_snow(lp, lai, swe, config, depth=None):
+    """The canopy's plant types as they stand above the snow ``swe`` (CLM5 burial):
+    ``(share, elai, esai, kind)``, ``(ncol, n)`` each; without ``lp.tiles`` the one
+    dominant type with leaf area ``lai``.  ``depth`` as in :func:`_canopy_exposed_vai`."""
+    cover = snow_cover_fraction(swe, config.land_albedo)[:, None]
+    depth = (swe / constants.rho_snow_land if depth is None else depth)[:, None]
+    share, p = ((jnp.ones_like(cover), lp._replace(LAI=lai)) if lp.tiles is None
+                else lp.tiles)
+    each = lambda x: x if jnp.ndim(x) == 2 else jnp.broadcast_to(x, swe.shape)[:, None]
+    leaves, stems, top, bottom, kind = map(each, (p.LAI, p.SAI_dom, p.hc, p.hbot_dom, p.pft_dom))
+    return (share, *clm5_exposed_area(leaves, stems, top, bottom, kind, cover, depth), kind)
+
+
+def _diffuse_share(forcing, band):
+    """This step's diffuse share of a band's light, from the SAME Erbs split the canopy
+    RT absorbs with; 1 without light."""
+    par_dir, par_dif, nir_dir, nir_dif, _ = split_sw_components(
+        forcing.sw_down, forcing.cos_zenith)
+    s_dir, s_dif = (par_dir, par_dif) if band == 0 else (nir_dir, nir_dif)
+    tot = s_dir + s_dif
+    return jnp.where(tot > 0.0, s_dif / jnp.where(tot > 0.0, tot, 1.0), 1.0)
+
+
+def _snowy_canopy_share(snocan, lp, lai, swe, config, depth):
+    """Share of the plants above the snow that intercepted snow whitens (CLM5 ON_RAD)."""
+    return 0.0 if snocan is None else canopy_snow_fraction(
+        snocan, _canopy_exposed_vai(lp, lai, swe, config, depth=depth),
+        _canopy_snow_params(config), config.canopy_snow)
+
+
+def _ground_albedo(a, band, snowy_fn, lp, config, forcing, f_dif, T_soil, z_interface):
+    """Albedo of the ground under the plants in one band: snow on the soil's ``a``; with
+    ``albedo_by_band`` ice sheets take their own, from ``T_soil`` (ncol, layer) at depth."""
+    ground = snowy_fn(a)
+    if not config.albedo_by_band:
+        return ground
+    deep = T_soil[:, jnp.argmax(z_interface[1:] > _ICE_SHEET_ALBEDO_DEPTH_M)]
+    return jnp.where(lp.ice_sheet > 0.0, ice_sheet_band_albedo(
+        band, jnp.clip(forcing.cos_zenith, 0.0, 1.0), deep, f_dif), ground)
 
 
 def _pack_depth(state, config):
@@ -582,18 +615,9 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
     # Snow depth [m] for the CLM5 burial of short plants: the layered pack's own,
     # else SWE over a bulk density.
     depth = swe / constants.rho_snow_land if depth is None else depth
-    # This step's diffuse share of the band, from the SAME Erbs split the canopy
-    # RT absorbs with; no light (night) -> diffuse albedo.
-    par_dir, par_dif, nir_dir, nir_dif, _ = split_sw_components(
-        forcing.sw_down, forcing.cos_zenith)
-    s_dir, s_dif = (par_dir, par_dif) if band == 0 else (nir_dir, nir_dif)
-    tot = s_dir + s_dif
-    f_dif = (jnp.where(tot > 0.0, s_dif / jnp.where(tot > 0.0, tot, 1.0), 1.0)
-             if f_dif is None else jnp.full_like(tot, f_dif))
-    # Intercepted canopy snow (CLM5 ON_RAD) whitens the exposed canopy.
-    fcansno = (0.0 if snocan is None else canopy_snow_fraction(
-        snocan, _canopy_exposed_vai(lp, lai, swe, config, depth=depth),
-        _canopy_snow_params(config), config.canopy_snow))
+    f_dif = (_diffuse_share(forcing, band) if f_dif is None
+             else jnp.full_like(forcing.sw_down, f_dif))
+    fcansno = _snowy_canopy_share(snocan, lp, lai, swe, config, depth)
     if config.canopy_two_stream_albedo:
         if lp.plant_types is None or LAI_override is not None:
             raise ValueError(
@@ -607,11 +631,8 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
         def mixed(a):
             # Area mean of the types over one ground; written around the ground so
             # that it is exact where no plant shows.
-            ground = snowy_fn(a)
-            if config.albedo_by_band:
-                deep = T_soil[:, jnp.argmax(z_interface[1:] > _ICE_SHEET_ALBEDO_DEPTH_M)]
-                ground = jnp.where(lp.ice_sheet > 0.0, ice_sheet_band_albedo(
-                    band, jnp.clip(forcing.cos_zenith, 0.0, 1.0), deep, f_dif), ground)
+            ground = _ground_albedo(a, band, snowy_fn, lp, config, forcing, f_dif,
+                                    T_soil, z_interface)
             return ground + jnp.sum(share * (canopy_column_albedo(
                 col(ground), band, lai_p, sai_p, top_p, bot_p, kinds, col(f_snow),
                 col(depth), col(forcing.cos_zenith), col(f_dif), col(fcansno))
@@ -792,6 +813,10 @@ def _step_multilayer_land_impl(
         raise ValueError(
             "canopy_two_stream_albedo is the whole-column form of "
             "canopy_snow_masking and needs it on; alone it would be silently inert")
+    if (isinstance(config.surface_scheme, TwoLeafCanopyConfig)
+            and config.surface_scheme.sw_scheme == "clm5" and not config.canopy_two_stream_albedo):
+        raise ValueError("sw_scheme='clm5' divides the light the two-stream albedo leaves: it "
+                         "needs canopy_two_stream_albedo=True")
     if config.albedo_by_band and not config.canopy_two_stream_albedo:
         raise ValueError(
             "albedo_by_band exports the bands of canopy_two_stream_albedo and needs "
@@ -1158,6 +1183,23 @@ def _step_multilayer_land_impl(
             _v, _n = bands_absorbing(lp.ALB_VIS, lp.ALB_NIR, forcing.sw_down,
                                      forcing.sw_net)
             lp = lp._replace(ALB_VIS=_v, ALB_NIR=_n)
+        _light = _above = None
+        if config.surface_scheme.sw_scheme == "clm5":
+            # The light goes to leaves and ground, and heat is exchanged, as the plants
+            # above the snow stand over the snowy ground at the start of the step.
+            _share, *_above, _kind = _plants_above_snow(
+                lp, lp.LAI if LAI_override is None else LAI_override, snow, config,
+                _pack_depth(state, config))
+            _light = clm5_canopy_light(
+                forcing.sw_down, forcing.cos_zenith, lp.ALB_VIS, lp.ALB_NIR,
+                [_ground_albedo(a, ib, _band, lp, config, forcing, _diffuse_share(forcing, ib),
+                                state.T_soil, grid.z_interface)
+                 for ib, a in enumerate((_lp_soil.ALB_VIS, _lp_soil.ALB_NIR))],
+                _share, *_above, _kind, _snowy_canopy_share(
+                    state.W_canopy_snow if _canopy_snow_on else None, lp,
+                    lp.LAI if LAI_override is None else LAI_override, snow, config,
+                    _pack_depth(state, config)))
+            _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
         _r_dry = _w_bare = None
         if config.ground_exchange == "clm5":
             _r_dry = dry_layer_evap_resistance(
@@ -1211,7 +1253,8 @@ def _step_multilayer_land_impl(
             ground_latent_heat=surface_latent_heat(T_surface, _w_ground_snow),
         )
         # ... and what the canopy itself brings.
-        _by_type = dict(canopy_params=lp, w_frac_rz=w_frac_rz,
+        _standing = lambda p: p if _above is None else p._replace(LAI=_above[0], SAI_dom=_above[1])
+        _by_type = dict(canopy_params=_standing(lp), w_frac_rz=w_frac_rz, canopy_light=_light,
                         fwet_per_supply=_wet_per_supply, ground_bare_weight=_w_bare)
         # Warm start: the previous step's last converged canopy solution
         # (None on a state that does not carry the cache -> cold start).
@@ -1219,14 +1262,15 @@ def _step_multilayer_land_impl(
                      soil_thermal_fn=_soil_thermal_cb, canopy_seed=state.canopy_x)
         if _tiles is None:
             surface_out = compute_two_leaf_canopy_fluxes(
-                **_by_column, **_by_type, **_call, LAI_override=LAI_override)
+                **_by_column, **_by_type, **_call,
+                LAI_override=LAI_override if _above is None else None)
         else:
             _by_type = dict(
                 # one brightness for the column, that of all its plant types
-                canopy_params=_lp_types._replace(
+                canopy_params=_standing(_lp_types._replace(
                     ALB_VIS=jnp.repeat(lp.ALB_VIS, _n_types),
-                    ALB_NIR=jnp.repeat(lp.ALB_NIR, _n_types)),
-                w_frac_rz=_w_types,
+                    ALB_NIR=jnp.repeat(lp.ALB_NIR, _n_types))),
+                w_frac_rz=_w_types, canopy_light=_light,
                 fwet_per_supply=None, ground_bare_weight=(
                     None if _w_bare is None else _w_bare.reshape(-1)))
             if _wet_args is not None:

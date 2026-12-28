@@ -75,7 +75,8 @@ def _cfg(n, **kw):
     return MultiLayerLandConfig(
         snow_albedo_feedback=True, canopy_snow_masking=True, canopy_two_stream_albedo=True,
         albedo_by_band=True, thermal=SoilThermalConfig(snow_insulation=True), ground_exchange="clm5",
-        canopy_snow=CanopySnowConfig(), interception=InterceptionConfig(), surface_scheme=_scheme(n, **kw))
+        canopy_snow=CanopySnowConfig(), interception=InterceptionConfig(),
+        surface_scheme=_scheme(n, **{"sw_scheme": "clm5", **kw}))
 
 
 @lru_cache(maxsize=None)

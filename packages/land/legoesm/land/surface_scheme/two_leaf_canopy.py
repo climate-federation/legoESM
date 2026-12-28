@@ -37,8 +37,8 @@ from legoesm.land.canopy.config import (
 )
 from legoesm.land.canopy.photosynthesis import co2_compensation_point
 from legoesm.land.canopy.radiative_transfer import (
-    split_sw_components, canopy_shortwave_rt, canopy_shortwave_two_stream,
-    TwoStreamLeafOptics,
+    APAR_CONVERSION, CanopyLight, CanopySWOutput, TwoStreamLeafOptics,
+    canopy_shortwave_rt, canopy_shortwave_two_stream, split_sw_components,
 )
 from legoesm.land.canopy.sif import two_leaf_canopy_sif
 from legoesm.land.canopy.stability import (
@@ -288,6 +288,7 @@ def compute_two_leaf_canopy_fluxes(
     ground_latent_heat: jnp.ndarray | None = None,  # (ncol,) [J/kg] soil LE charge
     soil_surface_resistance: jnp.ndarray | None = None,  # (ncol,) [s/m]
     ground_bare_weight: jnp.ndarray | None = None,       # (ncol,) [-]
+    canopy_light: CanopyLight | None = None,             # (ncol,) each
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -335,6 +336,10 @@ def compute_two_leaf_canopy_fluxes(
     ground_bare_weight : optional weight of the bare-ground transfer coefficient
                     between ground and canopy air
                     (``stability.compute_below_canopy_resistance``).
+    canopy_light : the sunlight absorbed by leaves and ground
+                    (``radiative_transfer.clm5_canopy_light``), required by
+                    ``canopy_config.sw_scheme = "clm5"`` and read only then; the leaf and
+                    stem areas of ``canopy_params`` are then those above the snow.
 
     Returns
     -------
@@ -365,7 +370,12 @@ def compute_two_leaf_canopy_fluxes(
         LAI    = jnp.full(ncol, _DEFAULT_LAI) if _lp_lai is None else _lp_lai
     hc         = _get(lp, "hc",       jnp.full(ncol, _DEFAULT_HC))
     fC4        = _get(lp, "fC4",      jnp.zeros(ncol))
-    CI         = _get(lp, "CI",       jnp.full(ncol, _DEFAULT_CI))
+    _clm5_light = cc.sw_scheme == "clm5"
+    if _clm5_light and canopy_light is None:
+        raise ValueError("sw_scheme='clm5' needs the caller's canopy_light, which the "
+                         "multilayer land step builds with canopy_two_stream_albedo")
+    CI         = (jnp.ones(ncol) if _clm5_light      # CLM5's plants are not clumped
+                  else _get(lp, "CI", jnp.full(ncol, _DEFAULT_CI)))
     kn         = _get(lp, "kn",       _KN_PER_LEAF_AREA * LAI / jnp.maximum(CI, 1e-6))
 
     # ---- Below-canopy soil-surface evaporation resistance [s/m] ----
@@ -503,10 +513,13 @@ def compute_two_leaf_canopy_fluxes(
     # capacity of the leaves, so sunlit leaves get more than the capacity at the
     # canopy top (19 % at leaf area 1, stem area 0.8 without nitrogen decay).
     canopy_area, leaf_share = LAI, None
-    if cc.stems_in_canopy:
+    if _clm5_light:       # the capacity of leaves alone, sunlit and shaded
+        _capacity = [v * a for v in (Vc3_leaf_stressed, Vc4_leaf_stressed)
+                     for a in (canopy_light.leaf_sun, canopy_light.leaf_sha)]
+    if cc.stems_in_canopy or _clm5_light:
         stems = _get(lp, "SAI_dom", None)
         if stems is None:
-            raise ValueError("stems_in_canopy needs CanopyLandParams.SAI_dom")
+            raise ValueError("stems_in_canopy and sw_scheme='clm5' need CanopyLandParams.SAI_dom")
         canopy_area = LAI + stems
         # the floor keeps a leafless canopy finite; it holds no capacity then
         leaf_share = jnp.maximum(LAI / jnp.maximum(canopy_area, 1e-6), 1e-6)
@@ -529,10 +542,15 @@ def compute_two_leaf_canopy_fluxes(
             SZA, canopy_area, CI, ALB_VIS, ALB_NIR,
             Vc3_leaf_stressed, Vc4_leaf_stressed, kn,
             TwoStreamLeafOptics(*_optics), cc.two_stream_clip_width)
+    elif _clm5_light:
+        sw_rt = CanopySWOutput(
+            canopy_light.fSun, canopy_light.par_sun * APAR_CONVERSION,
+            canopy_light.par_sha * APAR_CONVERSION, canopy_light.sw_sun,
+            canopy_light.sw_sha, canopy_light.sw_ground, *_capacity)
     else:
         raise ValueError(f"unknown sw_scheme {cc.sw_scheme!r}; must be one of "
-                         "('ryu', 'two_stream')")
-    if cc.stems_in_canopy:
+                         "('ryu', 'two_stream', 'clm5')")
+    if cc.stems_in_canopy or _clm5_light:
         sw_rt = sw_rt._replace(APAR_Sun=sw_rt.APAR_Sun * leaf_share,
                                APAR_Sh=sw_rt.APAR_Sh * leaf_share)
 
@@ -611,6 +629,7 @@ def compute_two_leaf_canopy_fluxes(
             leaf_share=leaf_share,
             ground_bare_weight=(None if ground_bare_weight is None
                                 else _bcast(ground_bare_weight)),
+            kd_lw=_bcast(1.0) if _clm5_light else None,      # CLM5: emv = 1 - exp(-(L + S))
         )
 
     def _solve_one_col(x0, bun):
@@ -809,8 +828,10 @@ def compute_two_leaf_canopy_fluxes(
     # SW_net and the (conservative) external LW_net = La − LW_out.
     # Below 1 W/m2 the exported albedo is albedo_land (no ratio of vanishing
     # fluxes), so sw_net is the absorption itself there (#2650).
-    sw_net = jnp.where(forcing.sw_down < 1.0, sw_absorbed,
-                       (1.0 - alpha_canopy) * forcing.sw_down)
+    # One type of several may take a little more than falls on its area (the column's
+    # total is what counts), so CLM5's light is not passed through the clipped ratio.
+    sw_net = sw_absorbed if _clm5_light else jnp.where(
+        forcing.sw_down < 1.0, sw_absorbed, (1.0 - alpha_canopy) * forcing.sw_down)
     lw_net = forcing.lw_down - LW_out_col
     lw_up_out = LW_out_col   # true top-of-canopy upward LW (emission + reflection)
 
@@ -891,6 +912,7 @@ def compute_two_leaf_canopy_fluxes(
         Ts_solve=Ts_cvg,
         LE_canopy=LE_canopy_d,
         LE_wet_canopy=LE_wet_canopy_d,
+        sw_ground=sw_rt.ASW_Soil,
         LE_soil=LE_Soil,
         H_canopy=H_canopy_d,
         H_soil=H_Soil,

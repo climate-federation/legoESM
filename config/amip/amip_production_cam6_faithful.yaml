@@ -283,6 +283,14 @@ land_snow_insulation: false            # the one-layer alternative; refused with
 land_ground_exchange: clm5
 land_canopy_plant_types: 5             # 99 % of the plant area
 land_canopy_plant_constants: clm5
+# Sunlight shared between sunlit leaves, shaded leaves and ground by the same two-stream
+# that gives the brightness (CLM5), instead of a clumped canopy that lets most of it
+# through.  Land alone under the original's own weather, mean difference over 18 belts in
+# January, April, July and October 1979, before and after: sunlight on the ground 24 and
+# 3 W/m2, sensible heat of the ground 7.7 and 2.3 W/m2, surface temperature 0.57 and
+# 0.27 K; worse: evaporation 1.8 and 2.0 W/m2, photosynthesis 0.27 and 0.42 gC/m2/day
+# (our leaves' capacity is higher than the original's, which dim leaves had hidden).
+land_canopy_sw_scheme: clm5
 # ---- sea ice (CICE 5) ---------------------------------------------------------
 # Air-ice fluxes by CESM2's own ice law: one roughness of 0.5 mm, saturation over
 # ice, heat of sublimation.  Without this line the open-sea law runs on the ice
