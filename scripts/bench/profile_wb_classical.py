@@ -81,7 +81,7 @@ def main(argv=None):
     if os.environ.get("JAX_PLATFORMS") == "cuda":
         # Loading the leaf file avoids runtime/__init__ and its model imports:
         # the distributed initializer must precede those imports too.
-        backend_path = Path("packages/core/legoesm/runtime/backend.py")
+        backend_path = Path("packages/core/legoesm/core/backend.py")
         policy_spec = importlib.util.spec_from_file_location("profile_backend", backend_path)
         policy = importlib.util.module_from_spec(policy_spec)
         policy_spec.loader.exec_module(policy)
