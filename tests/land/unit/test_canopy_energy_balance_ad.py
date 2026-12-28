@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.thermo import (
@@ -155,3 +156,22 @@ def test_canopy_met_over_ice_below_freezing():
     Tc = jnp.array(constants.T_freeze - 20.0)
     _, es_c, _, _, _, _, _ = canopy_met_variables(Ps, Tc, q_c, _RHW)
     assert float(es_c) < 0.9 * float(saturation_vapor_pressure(Tc))
+
+
+def test_saturation_curve_is_finite_near_its_poles_and_unchanged_above_150K():
+    """The three AERK functions never overflow (Magnus poles at 30.1 K and
+    -0.7 K), in either precision, and keep the published curve from 150 K up.
+    Below, the derivative functions keep their non-zero 150 K value (the
+    Penman-Monteith quadratic divides by the second derivative)."""
+    for dtype, f in ((d, f) for d in (jnp.float32, jnp.float64) for f in (saturation_vapor_pressure_aerk, d_saturation_vapor_pressure_aerk,
+              dd_saturation_vapor_pressure_aerk)):
+        T = jnp.linspace(-50.0, 149.9, 4001, dtype=dtype)
+        v = np.asarray(f(T))
+        assert np.isfinite(v).all() and (v == np.asarray(f(jnp.asarray(150.0, dtype)))).all() and (v != 0).all()
+        assert np.isfinite(np.asarray(jax.vmap(jax.grad(f))(T))).all()
+    T = np.linspace(150.0, 340.0, 400)
+    c = T - constants.T_freeze
+    w = np.asarray(jax.nn.sigmoid(jnp.asarray(c)))
+    want = (w * 610.94 * np.exp(17.625 * c / (c + 243.04))      # satcurve-ok: published AERK coefficients, independent check
+            + (1 - w) * 611.21 * np.exp(22.587 * c / (c + 273.86)))     # satcurve-ok: as above
+    np.testing.assert_allclose(np.asarray(saturation_vapor_pressure_aerk(jnp.asarray(T))), want, rtol=1e-13)

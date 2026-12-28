@@ -11510,7 +11510,7 @@ _reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2214-2370', 'packages/ice
 _reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2318-2370', 'packages/ice/legoesm/ice/si3_orca2_state.py:2439-2474', extent=36)
 _reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2229-2257', 'packages/ice/legoesm/ice/si3_orca2_state.py:2386-2414')
 _reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2261-2315', 'packages/ice/legoesm/ice/si3_orca2_state.py:2417-2435', anchors=['def si3_glob_2dsum_ddpdd(', 'jnp.transpose(smask0_i[nis0:nie0, njs0:nje0]),', 19])
-_reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2285-2293', 'packages/ice/legoesm/ice/si3_orca2_state.py:42', anchors='from legoesm.ocean.fidelity.nemo_recipe import nemo_ddpdd_sum_2d')
+_reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2285-2293', 'packages/ice/legoesm/ice/si3_orca2_state.py:42', anchors='from legoesm.core.source_rounding import nemo_ddpdd_sum_2d')
 _reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2373-2661', 'packages/ice/legoesm/ice/si3_orca2_state.py:2477-2768', extent=292)
 _reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2373-2621', 'packages/ice/legoesm/ice/si3_orca2_state.py:2477-2665', anchors=['def si3_o2_scalar_initial_state(', 'vt_i = fortran_sum_categories(v_i_fit, axis=-1)', 189])
 _reanchor('packages/ice/legoesm/ice/si3_orca2_state.py:2601-2615', 'packages/ice/legoesm/ice/si3_orca2_state.py:2706-2720')
@@ -18666,6 +18666,9 @@ for _key, _lines, _extent in _C24_RELINES:
         else (_anchors if len(_anchors) > 1 else _anchors[0])
     )
     _resume3_reline(_key, _lines, _extent, anchors=_stored_anchors)
+
+# The compensated sum above it moved to core.source_rounding (#2957).
+_merge_resolution_repin('fidelity/nemo_recipe.py:1014', '994')
 
 # D239 main catch-up citation repins.
 for _citation, _lines in (

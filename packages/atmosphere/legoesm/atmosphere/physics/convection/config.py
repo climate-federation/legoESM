@@ -1037,11 +1037,12 @@ class KainFritschConfig(NamedTuple):
     # = the smooth surrogate above; "wrf_kfeta" = the faithful WRF v4.8.0
     # KF-Eta port (kain_fritsch_wrf.py), OPT-IN and NOT RULE 5 compliant (its
     # traced-state switches are hard; #2280).  Any other value raises.
-    # KNOWN NON-CONSERVING PATH: wrf_kfeta host frozen-MSE residual reaches
-    # -2441.528904155 W/m2 (warm-rain fixture col 10, trigger 1, default widths,
-    # dt=300 s; hard max magnitude 2422.030210102). Signed per-column regression
-    # records in kf_eta_rule5_gaps.json (energy section) are defect tracking, not closure.
     variant: str = "smooth"
+    # Column energy of variant="wrf_kfeta" (#3102): "exact" (default) adds the
+    # heat WRF's scheme loses, so c_pd*dT + L_v*dq_v closes to round-off in every
+    # column; "off" = WRF as written (up to 3.6 kW/m2 open).  Size per column:
+    # ConvectionOutput.energy_correction.
+    wrf_enthalpy_correction: str = "exact"
     # RULE 5 widths of the variant="wrf_kfeta" port (#2280; forms and values
     # voted author/GLM/codex); 0 = the oracle's hard switch.  Read only by that
     # variant (kain_fritsch_wrf.py -> _kf_eta.KFSmoothing).

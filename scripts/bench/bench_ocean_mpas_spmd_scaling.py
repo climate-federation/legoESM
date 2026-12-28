@@ -192,11 +192,11 @@ def main() -> int:
 
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
+    from legoesm.ocean.mpas_config import halo_depth_for_config
     from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
     from legoesm.parallel.voronoi_spmd_ocean import (
         build_mpas_ocean_spmd_layout,
         disarm_mpas_ocean_spmd,
-        halo_depth_for_config,
         make_sharded_mpas_ocean_step,
         n_real_cells,
         shard_state_mpas_ocean_spmd,

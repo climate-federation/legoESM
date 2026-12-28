@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import jax
+import numpy as np
 
 from legoesm import constants
 
@@ -94,8 +95,41 @@ __param_spec__ = {
 }
 
 
+# CarbonConfig fields that may differ between columns.
+PER_COLUMN_FIELDS = (
+    "f_fol", "f_root", "f_lab", "leaf_lifespan", "tor_wood", "tor_root",
+    "tor_litter", "decomp_rate", "tor_som_active", "tor_som_slow",
+    "tor_som_passive", "Q10_het_exp", "moisture_factor", "LCMA", "Bday",
+    "Fday", "clab_release_period", "leaf_fall_period",
+)
+
+
+class FireParams(NamedTuple):
+    """What fire does to each pool on burned ground: ``burnt_*`` is the share that goes to the
+    atmosphere, ``killed_*`` the share of the rest that becomes dead matter, both 0-1, scalar or
+    ``(ncol,)``.  See :mod:`legoesm.land.carbon.fire`; :func:`~legoesm.land.carbon.fire.clm5_fire_params`
+    gives CLM5's values per plant type, with the trees that survive left alone."""
+    burnt_lab: jax.Array
+    burnt_fol: jax.Array
+    burnt_root: jax.Array
+    burnt_wood: jax.Array
+    burnt_lit: jax.Array
+    burnt_som_active: jax.Array
+    killed_lab: jax.Array
+    killed_fol: jax.Array
+    killed_root: jax.Array
+    killed_wood: jax.Array
+    killed_lit: jax.Array
+
+
 class CarbonConfig(NamedTuple):
     """Carbon cycle configuration.
+
+    The fields of ``PER_COLUMN_FIELDS`` accept a scalar or an ``(ncol,)`` array,
+    concrete or traced. Boolean flags remain static scalars, except ``woody``.
+    These 18 fields have no runtime range checks, as in the scalar model.
+    Per-column training values must be bounded by the upstream sigmoid using
+    the ``__param_spec__`` contract; the trainer must assert that contract.
 
     scheme="none"       : disabled (default, backward compatible)
     scheme="differland" : DALEC-based prognostic 6-pool model (DifferLand v1.0)
@@ -164,9 +198,11 @@ class CarbonConfig(NamedTuple):
     f_lab: float = 0.10           # Fraction (NPP-fol) -> labile
     f_root: float = 0.25          # Fraction (NPP-fol-lab) -> roots
     # remainder -> wood (woody PFTs) or roots (herbaceous PFTs)
-    woody: bool = True            # False for herbaceous PFTs (grass/crop):
+    woody: bool | jax.Array = True   # False for herbaceous PFTs (grass/crop):
     # no wood pool — the structural fraction that would form wood is invested
     # belowground (roots) instead, so a grassland does not grow a phantom tree.
+    # A column of several plant types takes its share of trees and shrubs, (ncol,)
+    # values between 0 and 1: ``surface_params.woody_share``.
 
     # --- Turnover rates [day^-1] ---
     tor_wood: float = 1e-4
@@ -343,6 +379,9 @@ class CarbonConfig(NamedTuple):
     C_lit_init: float = 100.0
     C_som_init: float = 10000.0
 
+    # --- Fire (scheme="differland") ---
+    fire: FireParams | None = None      # None: no fire; else every step also needs its burned area
+
     # --- Seasonal cycle (scheme="seasonal") ---
     nee_amplitude: float = 5e-8   # Peak NEE amplitude [kgCO2/m2/s]
     nee_peak_day: float = 200.0   # Day of peak uptake (NH)
@@ -415,37 +454,23 @@ def som_total(state: CarbonState) -> jax.Array:
 
 
 def is_concrete(*values) -> bool:
-    """True iff EVERY argument can be evaluated in a Python boolean context, so
-    the fail-early bound checks below -- :func:`validate_som_transfer_fractions`
-    and the ``som_freeze_floor`` guard in ``carbon_cycle._freeze_modifier`` -- can
-    enforce it.
+    """Whether every argument's reduced equality can be Python-checked.
 
-    A value is concrete when a Python ``bool`` accepts it: a host scalar, a NumPy
-    scalar / 0-d array, OR a materialised ``jax.Array`` outside a trace.  For all
-    of these an out-of-range value still fails LOUD (production, a direct
-    ``CarbonConfig(f_active_to_slow=1.5)``, AND a stray concrete
-    ``jnp.asarray(1.5)`` all raise) -- the fail-early guard is NOT weakened for
-    any concretely-knowable value.
+    This is a truthability probe, not permission to convert values to NumPy.
+    Concrete Python, NumPy and JAX values support it, including multi-element
+    arrays. Eager AD comparison primals can also be concrete even when the
+    value is a tracer: consumers must compare and reduce with native operators
+    so valid eager grad/jvp paths and their fail-early bounds remain intact.
 
-    A value is NOT concrete when it is a tracer, OR a concrete ``jax`` constant
-    lifted into an enclosing trace -- e.g. the ``lax.scan`` spin-up body of the
-    differentiable calibration path
-    (:func:`legoesm.land.carbon.global_init.equilibrate_archetypes_traced`): a
-    Python ``bool`` on it raises ``TracerBoolConversionError`` (an
-    ``isinstance(_, jax.core.Tracer)`` test MISSES the lifted-constant case,
-    which is why boolability is probed directly).  Such abstract values are left
-    unchecked here because a Python fail-early on a traced value is impossible by
-    construction of automatic differentiation; their bound is instead guaranteed
-    STRUCTURALLY UPSTREAM by the ``__param_spec__`` constraint transform (a
-    sigmoid maps every raw input onto ``(lo, hi)``), which is how the sanctioned
-    producer ``training.param_collector.build_trainable_params(...).to_overrides()``
-    supplies the SOM overrides -- see
-    :func:`legoesm.land.carbon.global_init.equilibrate_archetypes_traced` for the
-    override-bound contract.
+    Abstract tracers, and JAX constants lifted into an enclosing jit/scan,
+    raise TracerBoolConversionError on the reduced-equality probe. Those
+    values cannot be Python-checked; the upstream __param_spec__ sigmoid
+    guarantees their training bounds (see global_init's override contract).
     """
     try:
         for v in values:
-            bool(v == v)
+            equal = v == v
+            bool(equal.all() if hasattr(equal, "all") else equal)
     except jax.errors.TracerBoolConversionError:
         return False
     return True
@@ -493,21 +518,25 @@ def validate_som_transfer_fractions(
     # spin-up body of the differentiable-calibration path -- whose bound is
     # guaranteed upstream by the __param_spec__ sigmoid transform and cannot be
     # Python-checked (see :func:`is_concrete`).
-    if not is_concrete(f_active_to_slow, f_slow_to_passive, cwd_humification_eff):
-        return
-    if not (0.0 <= f_active_to_slow <= 1.0):
+    if is_concrete(f_active_to_slow) and not np.all(
+        (0.0 <= f_active_to_slow) & (f_active_to_slow <= 1.0)
+    ):
         raise ValueError(
             "f_active_to_slow must be in [0, 1] (the fraction of "
             "active-SOM decomposition humified onward to the slow pool), "
             f"got {f_active_to_slow!r}."
         )
-    if not (0.0 <= f_slow_to_passive <= 1.0):
+    if is_concrete(f_slow_to_passive) and not np.all(
+        (0.0 <= f_slow_to_passive) & (f_slow_to_passive <= 1.0)
+    ):
         raise ValueError(
             "f_slow_to_passive must be in [0, 1] (the fraction of "
             "slow-SOM decomposition humified onward to the passive pool), "
             f"got {f_slow_to_passive!r}."
         )
-    if not (0.0 <= cwd_humification_eff <= 1.0):
+    if is_concrete(cwd_humification_eff) and not np.all(
+        (0.0 <= cwd_humification_eff) & (cwd_humification_eff <= 1.0)
+    ):
         raise ValueError(
             "cwd_humification_eff must be in [0, 1] (the fraction of "
             "coarse-woody-debris turnover humified to stable SOM; the "
@@ -526,7 +555,7 @@ class CarbonDiagnostics(NamedTuple):
     positive = source to the atmosphere (same as the returned ``co2_flux``).
 
     The breakdown satisfies, by construction (see ``step_carbon_differland``):
-        nee == r_auto - unmet_npp_deficit + r_het - gpp
+        nee == r_auto - unmet_npp_deficit + r_het + fire - gpp
         r_het == r_het_lit + r_het_som + r_het_cwd
         a_fol + a_lab + a_root + a_wood == max(npp, 0)   (allocation closes)
         npp == gpp - r_auto
@@ -561,3 +590,6 @@ class CarbonDiagnostics(NamedTuple):
     som_slow_loss: jax.Array     # Slow SOM total decomposition D_slow
     som_passive_loss: jax.Array  # Passive SOM total decomposition D_passive
     lai: jax.Array          # Leaf area index (C_fol / LCMA)
+    fire: jax.Array         # Carbon burnt to the atmosphere
+    wood_fire: jax.Array    # Wood lost in fire (burnt + killed)
+    som_active_fire: jax.Array   # Net fire gain of active SOM (its share of the killed wood, killed litter - burnt)

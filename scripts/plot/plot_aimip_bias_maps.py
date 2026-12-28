@@ -139,7 +139,7 @@ def _load_column_nn(ckpt_path: Path, spec_cfg):
 
 
 def _load_sfno(ckpt_path: Path, spec_cfg, grid, variant="sfno_physics"):
-    from legoesm.ml.channel_packing import PE3DChannelSpec
+    from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
     from legoesm.ml.sfno import SFNO, SFNOConfig
     from legoesm.ml.training import load_checkpoint
     from legoesm.training.neural_gcm_spectral import N_SFNO_FORCING_CHANNELS

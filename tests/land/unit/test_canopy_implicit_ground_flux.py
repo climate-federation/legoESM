@@ -257,6 +257,76 @@ def test_singular_canopy_air_jacobian_gives_finite_gradient(monkeypatch):
     assert np.isfinite(float(g))
 
 
+@pytest.mark.parametrize("singular_value", [1.0, 1e-6])
+def test_guarded_two_by_two_matches_vendor_on_batches(monkeypatch, singular_value):
+    from collections import namedtuple
+    from legoesm.land.canopy import solver as S
+
+    cfg = TwoLeafCanopyConfig()
+    Bundle = namedtuple("Bundle", "Ts_bc")
+    rng = np.random.default_rng(16)
+    u, _ = np.linalg.qr(rng.normal(size=(8, 2, 2)))
+    v, _ = np.linalg.qr(rng.normal(size=(8, 2, 2)))
+    matrices = jnp.asarray((u * [1., singular_value]) @ np.swapaxes(v, -1, -2))
+    ft = jnp.asarray([0.3, -0.8])
+    ga = jnp.asarray([1.2, 0.1])
+    gt = -2.
+
+    def conductance(matrix, converged):
+        # Patch only the physical equations; exercise the production guard and
+        # guarded solve with exact, controllable Jacobians.
+        def residual(xx, b, **kwargs):
+            return jnp.concatenate((jnp.zeros(4), matrix @ xx[4:6] + ft * b.Ts_bc))
+        def forward(xx, b, *args):
+            return {"G": ga @ xx[4:6] + gt * b.Ts_bc}
+        with monkeypatch.context() as mp:
+            mp.setattr(S, "_canopy_residual", residual)
+            mp.setattr(S, "canopy_forward", forward)
+            return S.ground_heat_conductance(jnp.ones(6), Bundle(jnp.array(300.)),
+                                             cfg, converged)
+
+    # A finite inverse action can lose cond(A)*epsilon in the ill-conditioned
+    # case. A real-state canopy parity threshold remains pending January data.
+    old = -(gt - jnp.einsum("i,bi->b", ga, jax.vmap(jnp.linalg.solve)(
+        matrices, jnp.broadcast_to(ft, (8, 2)))))
+    new = jax.jit(jax.vmap(lambda m: conductance(m, jnp.array(True))))(matrices)
+    # Reuse the pre-existing one-step fp64 solve tolerances. This does not
+    # establish a production canopy flux/temperature acceptance threshold.
+    np.testing.assert_allclose(new, old, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(jax.vmap(lambda m: conductance(m, jnp.array(False)))(
+        matrices), -gt, rtol=0, atol=1e-12)
+    for matrix in (jnp.zeros((2, 2)), jnp.full((2, 2), jnp.nan),
+                   jnp.full((2, 2), jnp.inf)):
+        assert float(conductance(matrix, jnp.array(True))) == -gt
+
+
+def test_restored_qr_keeps_the_applied_energy_budget(monkeypatch):
+    _, _, r, so, applied, _, _ = _step(monkeypatch, True)
+    assert bool(jnp.all(so.converged)) and int(so.n_held) == 0
+    defect = np.asarray(so.Rn_ext - r.shflx - r.lhflx - applied - so.residual_ext)
+    np.testing.assert_allclose(defect, 0, rtol=0, atol=1e-9)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(defect - 1., 0, rtol=0, atol=1e-9)
+
+
+def test_restored_qr_preserves_storage_budgets(monkeypatch):
+    dz = jnp.asarray(make_soil_grid(_cfg(True).soil_grid).dz)
+    st, new, r, so, applied, _, _ = _step(monkeypatch, True)
+    assert bool(jnp.all(so.converged)) and int(so.n_held) == 0
+    energy = so.Rn_ext - r.shflx - r.lhflx - applied - so.residual_ext
+    np.testing.assert_allclose(energy, 0, rtol=0, atol=1e-9)
+    # Same soil+pond storage and water exchange as the previous paired test.
+    before = constants.rho_water * (
+        jnp.sum(dz * st.theta_soil, axis=-1) + st.surface_water)
+    after = constants.rho_water * (
+        jnp.sum(dz * new.theta_soil, axis=-1) + new.surface_water)
+    exchange = -1800.0 * (r.surface_mass_flux + new.runoff_surface + new.runoff_subsurface)
+    water = after - before - exchange
+    np.testing.assert_allclose(water, 0, rtol=0, atol=1e-3)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(water + 1., 0, rtol=0, atol=1e-3)
+
+
 def test_unconverged_columns_close_with_the_implicit_flux(monkeypatch):
     """Cap-stopped columns (last-iterate fallback, partial lambda) close the land
     boundary with the flux the soil received: Rn_ext = SH + LE + G_applied."""

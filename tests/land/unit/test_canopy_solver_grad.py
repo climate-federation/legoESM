@@ -124,7 +124,15 @@ def test_nonconverged_returns_zero_gradient():
     assert float(g) == 0.0
 
 
-@pytest.mark.parametrize("solver", [solve_canopy_closure, solve_canopy_closure_diag])
+def _batched_single_column(x0, bundle, cfg):
+    cfg = cfg._replace(compact_batch_size=1, compact_initial_passes=1)
+    out = solve_canopy_closure_diag(
+        x0[None], jax.tree.map(jnp.atleast_1d, bundle), cfg, batched=True)
+    return tuple(v[0] for v in out)
+
+
+@pytest.mark.parametrize(
+    "solver", [solve_canopy_closure, solve_canopy_closure_diag, _batched_single_column])
 def test_retained_last_iterate_never_gets_a_root_adjoint(solver):
     cfg = CanopyConfig(max_iters=1, fallback_from_last_iterate=True)
     forcing = _a(350.0)

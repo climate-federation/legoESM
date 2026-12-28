@@ -130,6 +130,17 @@ _AERK_C1_ICE,   _AERK_A_ICE,   _AERK_B_ICE   = 611.21, 22.587, 273.86  # satcurv
 _AERK_BLEND_HALFWIDTH_C = 1.0   # logistic blend half-width [degC]
 
 
+def _aerk_celsius(T):
+    """Temperature [degC], floored at 150 K as in :func:`saturation_vapor_pressure`:
+    the Magnus poles sit at 30.1 K (water) and -0.7 K (ice) and ``exp`` overflows
+    beside them.  A near-empty leaf class of the canopy solve does get trial
+    temperatures there.  Unchanged for T >= 150 K.  Below, the two analytic
+    derivative functions keep their (tiny, non-zero) 150 K value instead of the
+    floored curve's 0, because the Penman-Monteith quadratic divides by the
+    second derivative."""
+    return jnp.clip(T, 150.0, None) - constants.T_freeze
+
+
 def _aerk_magnus(C1, A, B, Tc):
     return C1 * jnp.exp(A * Tc / (Tc + B))
 
@@ -159,7 +170,7 @@ def saturation_vapor_pressure_aerk(T: jax.Array) -> jax.Array:
     matters (the canopy energy balance) — the over-water form over-estimates e_s
     by ~10-60 % below -10 degC.
     """
-    Tc = T - constants.T_freeze
+    Tc = _aerk_celsius(T)
     w  = _aerk_w(Tc)
     ew = _aerk_magnus(_AERK_C1_WATER, _AERK_A_WATER, _AERK_B_WATER, Tc)
     ei = _aerk_magnus(_AERK_C1_ICE,   _AERK_A_ICE,   _AERK_B_ICE,   Tc)
@@ -168,7 +179,7 @@ def saturation_vapor_pressure_aerk(T: jax.Array) -> jax.Array:
 
 def d_saturation_vapor_pressure_aerk(T: jax.Array) -> jax.Array:
     """First derivative d e_s/dT [Pa K-1] of the AERK blend (analytic)."""
-    Tc = T - constants.T_freeze
+    Tc = _aerk_celsius(T)
     w  = _aerk_w(Tc)
     dw = w * (1.0 - w) / _AERK_BLEND_HALFWIDTH_C
     ew  = _aerk_magnus(_AERK_C1_WATER, _AERK_A_WATER, _AERK_B_WATER, Tc)
@@ -184,7 +195,7 @@ def dd_saturation_vapor_pressure_aerk(T: jax.Array) -> jax.Array:
     Uses the saturation curve only (no actual vapour pressure) — fixing the
     historical ``e_c``-instead-of-``e_s`` Penman-Monteith bug at the source.
     """
-    Tc  = T - constants.T_freeze
+    Tc  = _aerk_celsius(T)
     w   = _aerk_w(Tc)
     dw  = w * (1.0 - w) / _AERK_BLEND_HALFWIDTH_C
     ddw = w * (1.0 - w) * (1.0 - 2.0 * w) / _AERK_BLEND_HALFWIDTH_C ** 2

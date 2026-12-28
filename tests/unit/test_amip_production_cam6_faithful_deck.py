@@ -22,7 +22,11 @@ _CAM6 = {
     "morrison_cirrus_mixed_phase_standin": "cam6_hetfrz", "morrison_ice_nuc_radius": 1.0e-6,
     "cam_dry_adjustment": True, "cam_dew_limiter": True, "topo_smoothing": 0,
     "land_canopy_snow_masking": True, "land_canopy_snow": True,
-    "land_canopy_interception": True,
+    "land_canopy_two_stream_albedo": True, "surface_albedo_by_band": True,
+    "land_soil_heat_scheme": "clm5", "land_snow_insulation": True, "land_ground_exchange": "clm5",
+    "land_canopy_plant_types": 5, "land_canopy_plant_constants": "clm5",
+    "land_canopy_interception": True, "cam6_activation_cloudborne": "droplets",
+    "sst_var": "SST_cpl", "sic_var": "ice_cov", "sic_scale": 1.0,
 }
 
 _PATHS = [w for f in ("ic-path", "forcing-path", "sic-path", "solar-file", "ozone-file", "ghg-file",
@@ -61,7 +65,8 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
             for c in (prod, f)] == [("advective", "form"), ("flux_fct3", "mpas3")]
     assert f.dycore.mpas_tracer_coef_3rd_order == 1.0
     for k in ("cam6_h2o_ch4ox_file", "hetfrz_aerosol_file", "oro_ridge_path",
-              "cam6_radiation_aerosol_bulk_file", "cirrus_aerosol_file"):
+              "cam6_radiation_aerosol_optics_file", "cirrus_aerosol_file", "cam6_activation_aerosol_file",
+              "sea_ice_snow_init_file"):
         assert getattr(f, k) and not getattr(prod, k), k
 
 

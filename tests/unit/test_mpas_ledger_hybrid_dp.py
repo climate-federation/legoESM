@@ -22,7 +22,7 @@ from legoesm.atmosphere.physics.convection.config import ConvectionConfig  # noq
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig  # noqa: E402
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig  # noqa: E402
 from legoesm.core.conservation import conservation_accumulator  # noqa: E402
-from legoesm.diagnostics.process_ledger import (  # noqa: E402
+from legoesm.core.process_ledger import (  # noqa: E402
     LEDGER_WATER_SPECIES, column_store_snapshot_column,
 )
 
@@ -112,7 +112,7 @@ def test_physics_module_rows_use_true_layer_masses(monkeypatch, convection, n_ma
     dp == layer_thickness_dp(p_s).  The step-total test above cannot see
     this, because the closure residual goes to other_physics.  Row routing
     is main's and is not changed here."""
-    import legoesm.diagnostics.process_ledger as pl
+    import legoesm.core.process_ledger as pl
     model, state, coord = _hybrid_model_and_state()
     real = pl.ledger_entry_column
     has_dp, diffs = [], []

@@ -430,12 +430,10 @@ modules = [
 unmatched_ignore_imports_alerting = "error"
 # frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
-    "legoesm.ice.si3_orca2_state -> legoesm.ocean.fidelity.nemo_recipe",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_finalize",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_orca2_state",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_o17",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.dynamics",
-    "legoesm.land.surface_scheme.simple_seb -> legoesm.atmosphere.physics.turbulence.surface_layer",
 ]
 
 [[tool.importlinter.contracts]]
@@ -482,17 +480,11 @@ ignore_imports = [
     # into gcm/les/crm/shared/neural) — the pre-reorg flat paths matched nothing
     # and, with unmatched_ignore_imports_alerting = "error", broke lint-imports.
     "legoesm.atmosphere.dynamics.neural.sfno_sw -> legoesm.ml.sfno",
-    "legoesm.atmosphere.dynamics.neural.sfno_sw -> legoesm.ml.channel_packing",
     "legoesm.atmosphere.dynamics.neural.sfno_pe -> legoesm.ml.sfno",
-    "legoesm.atmosphere.dynamics.neural.sfno_pe -> legoesm.ml.channel_packing",
     "legoesm.atmosphere.dynamics.neural.ucast_pe -> legoesm.ml.ucast",
-    "legoesm.atmosphere.dynamics.neural.ucast_pe -> legoesm.ml.channel_packing",
     "legoesm.atmosphere.physics.ml_parameterization -> legoesm.ml.physics.io",
     "legoesm.atmosphere.physics.ml_parameterization -> legoesm.ml.physics.model",
     "legoesm.ocean.dynamics.sfno_ocean -> legoesm.ml.sfno",
-    "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas -> legoesm.diagnostics.process_ledger",
-    "legoesm.atmosphere.physics.combined -> legoesm.diagnostics.process_ledger",
-    "legoesm.parallel.voronoi_mpi -> legoesm.diagnostics.process_ledger",
 ]
 
 [[tool.importlinter.contracts]]
@@ -557,8 +549,4 @@ ignore_imports = [
     # state_checkpoint) + the pure state-digest (io.state_digest), and the
     # config codec now lives canonically in driver.config.  io imports nothing
     # above it.
-    "legoesm.parallel.voronoi_mpi -> legoesm.diagnostics.process_ledger",
-    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.dynamics.advection_mpas",
-    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.dynamics.mpas_fill",
-    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.mpas_config",
 ]

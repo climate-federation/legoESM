@@ -567,6 +567,18 @@ def test_mixed_precision_certificate_reflects_returned_fp32_state(x64):
     assert not bool(conv_adm)
 
 
+def test_restored_vendor_implicit_lm_gradient(x64):
+    from jax.test_util import check_grads
+
+    def residual(x, p):
+        return jnp.asarray([[2.0, 0.3], [0.2, 1.5]]) @ x + 0.01 * x**3 - p
+
+    solve = _solver(residual, x_scale=[1., 1.], f_scale=[1., 1.])
+    p = jnp.asarray([0.6, -0.8])
+    assert bool(solve(jnp.zeros(2), p)[2])
+    check_grads(lambda pp: solve(jnp.zeros(2), pp)[0], (p,), order=1, modes=["rev"])
+
+
 @pytest.mark.parametrize("floor", (False, True))
 def test_float32_rounding_floor_accepts_a_root_at_float32_resolution(floor):
     """The seed is one float32 spacing from the root, so 1e-8 is out of reach."""

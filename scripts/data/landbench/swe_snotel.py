@@ -50,30 +50,45 @@ def values() -> pd.DataFrame:
     return d.assign(date=pd.to_datetime(d.date)).pivot(index="date", columns="station", values="value_mm").reindex(DAYS).astype("float32")  # a day given twice is an error
 
 
+def locate(s) -> pd.Series:
+    """Number of the ERA5 cell that holds each station (latitude, longitude)."""
+    return (np.rint((90 - s.latitude) * 4) * 1440 + np.rint(s.longitude % 360 * 4) % 1440).astype(int)
+
+
+def publish(store, name, x, s, units, **attrs) -> None:
+    """Store of station values: x (day, station) under name; s: number, cell, latitude, longitude, index = station."""
+    if s.number.duplicated().any():
+        raise ValueError("two stations with one number")
+    more = {k: ("cell", s[k].values, {"units": "m"}) for k in ("height", "cell_height") if k in s}
+    xr.Dataset({name: (("time", "cell"), x.values.astype("float32"), {"units": units}), "land_cell": (("cell", "part"), s.cell.values[:, None]), "weight": (("cell", "part"), np.ones((len(s), 1))),
+                "lat": ("cell", s.latitude.values), "lon": ("cell", s.longitude.values), "station": ("cell", np.array(list(s.index))), **more},
+               coords={"time": x.index.values, "cell_index": ("cell", s.number.values)},
+               attrs={**attrs, "git_sha": ed.git_sha(), "created_utc": ed.utcnow()}).chunk({"time": 366}).to_zarr(store, mode="w-", consolidated=False)
+
+
+def in_place(g) -> None:
+    """Every station of the store g lies in its cell."""
+    i, j = np.divmod(g.land_cell.values[:, 0], 1440)
+    if (abs(90 - i / 4 - g.lat) > 0.1251).any() or (abs((g.lon - j / 4 + 180) % 360 - 180) > 0.1251).any():
+        raise RuntimeError("a station outside its cell")
+
+
 def build(store) -> None:
     x = values()
     s = pd.DataFrame(json.loads(pathlib.Path(f"{ROOT}/raw/snotel/stations.json").read_text())).set_index("stationTriplet").loc[x.columns]
-    row, col = np.rint((90 - s.latitude) * 4).astype(int), np.rint(s.longitude % 360 * 4).astype(int) % 1440
-    s["cell"], s["height"] = row * 1440 + col, s.elevation * FOOT
+    s["cell"], s["height"], s["number"] = locate(s), s.elevation * FOOT, s.stationId.astype(int)
     s["cell_height"] = cell_height()[s.cell]
     land, info = ed.era5_land(f"{ROOT}/raw/era5_land_hourly.zarr")
     keep = ((s.height - s.cell_height).abs() <= MAX_DZ) & s.cell.isin(land) & x.notna().any().values
     s, x = s[keep.values], x.loc[:, keep.values]
-    xr.Dataset({"swe": (("time", "cell"), x.values, {"units": "mm"}), "land_cell": (("cell", "part"), s.cell.values[:, None]), "weight": (("cell", "part"), np.ones((len(s), 1))),
-                "lat": ("cell", s.latitude.values), "lon": ("cell", s.longitude.values),
-                "height": ("cell", s.height.values, {"units": "m"}), "cell_height": ("cell", s.cell_height.values, {"units": "m"}), "station": ("cell", np.array(list(s.index)))},
-               coords={"time": DAYS, "cell_index": ("cell", s.stationId.astype(int).values)},
-               attrs={"title": "LandBench snow water target", "source": "SNOTEL, NRCS AWDB, element WTEQ, flags V and E", **info,
-                      "git_sha": ed.git_sha(), "created_utc": ed.utcnow()}).chunk({"time": 366}).to_zarr(store, mode="w-", consolidated=False)
+    publish(store, "swe", x, s, "mm", title="LandBench snow water target", source="SNOTEL, NRCS AWDB, element WTEQ, flags V and E", **info)
     print("stations with snow water", len(keep), "| within", MAX_DZ, "m of the cell height", len(s), "| cells", s.cell.nunique())
 
 
 def check(store, n=20, seed=0) -> None:
     """Every value of n random stations against the files read line by line; every station lies in its cell."""
     g = xr.open_zarr(store, consolidated=False).load()
-    i, j = np.divmod(g.land_cell.values[:, 0], 1440)
-    if (abs(90 - i / 4 - g.lat) > 0.1251).any() or (abs((g.lon - j / 4 + 180) % 360 - 180) > 0.1251).any():
-        raise RuntimeError("a station outside its cell")
+    in_place(g)
     pick = np.random.default_rng(seed).permutation(g.sizes["cell"])[:n]
     want = {str(g.station.values[k]): np.full(len(DAYS), np.nan) for k in pick}
     for f in glob.glob(f"{ROOT}/raw/snotel/snotel_daily_*.csv"):

@@ -2438,7 +2438,7 @@ class MultiLayerLandState(NamedTuple):
 - <code>sfno_block.py</code> — SFNO block: spectral convolution + MLP
 - <code>spectral_conv.py</code> — Spherical spectral convolution layer
 - <code>normalization.py</code> — Channel normalization</p>
-<h4 id="472-state-packing-mlchannel_packingpy">4.7.2 State Packing (<code>ml/channel_packing.py</code>)</h4>
+<h4 id="472-state-packing-mlchannel_packingpy">4.7.2 State Packing (<code>atmosphere/dynamics/neural/channel_packing.py</code>)</h4>
 <p>Converts model state (SW/PE/Ocean) to/from ML channel format for SFNO input/output.</p>
 <h4 id="473-conservation-correction-mlconservationpy">4.7.3 Conservation Correction (<code>grids/neural_conservation.py</code>)</h4>
 <p>Post-hoc conservation filters for ML predictions:
@@ -3391,7 +3391,6 @@ legoesm wizard
 │   │   ├── sfno_block.py                   # SFNO block architecture
 │   │   ├── spectral_conv.py                # Spherical spectral convolution
 │   │   ├── normalization.py                # Channel normalization
-│   │   ├── channel_packing.py              # State ↔ ML channels
 │   │   ├── conservation.py                 # Conservation correction filters
 │   │   ├── loss.py                         # Training loss functions
 │   │   ├── training.py                     # Training utilities
