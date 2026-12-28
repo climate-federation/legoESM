@@ -58,6 +58,8 @@ def _n_sed_max():
 
 def _call(a, dt, opt, aero=AERO, **kw):
     from legoesm.atmosphere.physics.microphysics.thompson_wrf import thompson_wrf_step
+    from legoesm.atmosphere.physics.microphysics.thompson_wrf_smooth import THOMPSON_HARD
+    kw.setdefault("smoothing", THOMPSON_HARD)       # WRF's own switches (RULE 5 hard limit)
     return thompson_wrf_step(*(a[v] for v in FIN), dt, n_sed_max=_n_sed_max(),
                              cloud_sed_to_rain=False, aer_init_opt=opt,
                              **{v: a[v] for v in aero}, **kw)

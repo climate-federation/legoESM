@@ -41,6 +41,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
+from legoesm.core.smooth import max_rel, min_rel
 
 __physics_contract__ = {
     "summary": (
@@ -166,51 +167,72 @@ def _cell(x, edges):
     return jnp.clip(i, 0, len(edges) - 2)
 
 
-def activ_ncloud(temp, w, nccn):
+def activ_ncloud(temp, w, nccn, *, clip_width=0.0, interpolate_temperature=False):
     """``activ_ncloud``: droplets [1/m^3] activated from ``nccn`` [1/m^3] at updraught ``w``.
 
     Bilinear in the logarithms of number and updraught between the table entries,
     nearest entry in temperature, fixed size and hygroscopicity.  Values outside
     the table are moved a fixed step inside it, so at ``w <= 0.01`` m/s (zero and
     downward motion included) the scheme activates as at 0.011 m/s.
+
+    Differentiable form (static arguments, :mod:`.thompson_wrf_smooth`): with
+    ``clip_width > 0`` number and updraught are held at those inner values by C1 bounds
+    of that relative width; ``interpolate_temperature`` is linear between the 10 K nodes.
     """
     dtype = jnp.result_type(temp, w, nccn)
     temp, w, nccn = (jnp.asarray(x, dtype) for x in (temp, w, nccn))
     n_local = nccn * 1.0e-6
-    n_local = jnp.where(n_local >= TA_NA[-1], TA_NA[-1] - _NA_IN,
-                        jnp.where(n_local <= TA_NA[0], TA_NA[0] + _NA_IN, n_local))
-    w_local = jnp.where(w >= TA_WW[-1], TA_WW[-1] - 1.0,
-                        jnp.where(w <= TA_WW[0], TA_WW[0] + _WW_IN, w))
+    if clip_width > 0:
+        n_local = min_rel(max_rel(n_local, TA_NA[0] + _NA_IN, clip_width),
+                          TA_NA[-1] - _NA_IN, clip_width)
+        w_local = min_rel(max_rel(w, TA_WW[0] + _WW_IN, clip_width),
+                          TA_WW[-1] - 1.0, clip_width)
+    else:
+        n_local = jnp.where(n_local >= TA_NA[-1], TA_NA[-1] - _NA_IN,
+                            jnp.where(n_local <= TA_NA[0], TA_NA[0] + _NA_IN, n_local))
+        w_local = jnp.where(w >= TA_WW[-1], TA_WW[-1] - 1.0,
+                            jnp.where(w <= TA_WW[0], TA_WW[0] + _WW_IN, w))
     i = _cell(n_local, TA_NA)
     j = _cell(w_local, TA_WW)
     k = jnp.clip(jnp.floor((temp - _TA_TK1) * _TA_TK_ODT + 0.5).astype(jnp.int32), 0, NTB_ART - 1)
+    if interpolate_temperature:
+        q = jnp.clip((temp - _TA_TK1) * _TA_TK_ODT, 0.0, NTB_ART - 1.0)
+        k = jnp.minimum(jnp.floor(q), NTB_ART - 2.0).astype(jnp.int32)
     tab = jnp.asarray(ccn_activation_table()[..., _IDX_RA - 1, _IDX_KA - 1], dtype)
     log_na = jnp.asarray(np.log(TA_NA), dtype)
     log_ww = jnp.asarray(np.log(TA_WW), dtype)
     t = (jnp.log(n_local) - log_na[i]) / (log_na[i + 1] - log_na[i])
     u = (jnp.log(w_local) - log_ww[j]) / (log_ww[j + 1] - log_ww[j])
-    fraction = ((1.0 - t) * (1.0 - u) * tab[i, j, k] + t * (1.0 - u) * tab[i + 1, j, k]
+
+    def at(k):
+        return ((1.0 - t) * (1.0 - u) * tab[i, j, k] + t * (1.0 - u) * tab[i + 1, j, k]
                 + t * u * tab[i + 1, j + 1, k] + (1.0 - t) * u * tab[i, j + 1, k])
+
+    fraction = at(k)
+    if interpolate_temperature:
+        fraction = fraction + (q - k) * (at(k + 1) - fraction)
     return nccn * fraction
 
 
-def ice_demott(tempc, qv, qvs, qvsi, rho, nifa):
+def ice_demott(tempc, qv, qvs, qvsi, rho, nifa, *, floor_width=0.0):
     """``iceDeMott``: ice nuclei [1/m^3] active on ``nifa`` [1/m^3] dust particles at
     ``tempc`` [degC]; 0 at and above 0 C.  ``qv``, ``qvs``, ``qvsi`` have no effect
     in v4.8.0 (module docstring) and are kept for the oracle's argument list.
+    ``floor_width > 0`` (static) makes the lower bound of the dust number C1.
     """
     del qv, qvs, qvsi
     cold = tempc < 0.0
     tc = jnp.where(cold, tempc, -1.0)
-    nifa_cc = jnp.maximum(_DM_NIFA_MIN, nifa * _RHO_NOT0 * 1.0e-6 / rho)
+    nifa_cc = max_rel(_DM_NIFA_MIN, nifa * _RHO_NOT0 * 1.0e-6 / rho, floor_width)
     xni = (_DM_A * (-tc) ** _DM_B) * nifa_cc ** (_DM_C * tc + _DM_D)
     xni = xni * rho / _RHO_NOT0 * 1000.
     return jnp.where(cold, jnp.maximum(0., xni), 0.)
 
 
-def ice_koop(temp, qv, qvs, naero, dt):
+def ice_koop(temp, qv, qvs, naero, dt, *, cap_width=0.0):
     """``iceKoop``: solution drops [1/m^3] of the ``naero`` [1/m^3] aerosols that
-    freeze homogeneously within ``dt`` [s]."""
+    freeze homogeneously within ``dt`` [s].  ``cap_width > 0`` (static) makes the cap of
+    1000 per litre C1."""
     satw = qv / qvs
     mu_diff = (_KOOP_MU[0] + (_KOOP_MU[1] * temp) - (_KOOP_MU[2] / temp)
                - (_KOOP_MU[3] * jnp.log(temp)))
@@ -221,7 +243,8 @@ def ice_koop(temp, qv, qvs, naero, dt):
                   + (_KOOP_J[3] * delta_aw * delta_aw * delta_aw))
     j_rate = 10. ** jnp.minimum(_KOOP_LOGJ_MAX, log_j_rate)              # [1/cm^3/s]
     prob_h = jnp.minimum(1. - jnp.exp(-j_rate * _KOOP_VOLUME * dt), 1.)
-    return jnp.maximum(0.0, jnp.where(prob_h > 0., jnp.minimum(prob_h * naero, _KOOP_N_MAX), 0.0))
+    return jnp.maximum(0.0, jnp.where(
+        prob_h > 0., min_rel(prob_h * naero, _KOOP_N_MAX, cap_width), 0.0))
 
 
 def delta_p(yy, y1, y2, aa, bb):

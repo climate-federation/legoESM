@@ -52,6 +52,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics import thompson_wrf_aerosol as WA
+from legoesm.atmosphere.physics.microphysics import thompson_wrf_smooth as SM
 from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
 
 __physics_contract__ = {
@@ -294,8 +295,9 @@ class ThompsonWRFStep(NamedTuple):
 def _tables(dtype_name: str, aero: bool = False):
     """Lookup tables as NumPy arrays of ``dtype_name`` (host cache; they enter a
     trace as constants).  The last axis of the freezing tables is the
-    temperature index at the one ice-nuclei index ``_IDX_IN``, or with aerosols
-    the entry ``idx_fz[temperature index, ice-nuclei index]``."""
+    temperature index at the one ice-nuclei index ``_IDX_IN``, or with ``aero`` (the
+    aerosol-aware scheme's whole-number look-ups) the entry ``idx_fz[temperature index,
+    ice-nuclei index]``."""
     tg = W.qr_acr_qg()
     ts = W.qr_acr_qs()
     *tf, idx_fz = W.freeze_h2o_all() if aero else (*W.freeze_h2o(_IDX_IN), None)
@@ -477,7 +479,9 @@ def thompson_air_density(T, p, qv):
 def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
                       *, n_sed_max: int, cloud_sed_to_rain: bool,
                       nc=None, nwfa=None, nifa=None, nwfa2d=None, nifa2d=None,
-                      aer_init_opt: int = 1) -> ThompsonWRFStep:
+                      aer_init_opt: int = 1,
+                      smoothing: SM.ThompsonSmoothing = SM.ThompsonSmoothing()
+                      ) -> ThompsonWRFStep:
     """One WRF v4.8.0 ``mp_gt_driver`` column step (``mp_physics=8``, or 28
     when the aerosol numbers are given).
 
@@ -497,8 +501,13 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     to the lowest level after the step (default: none).  ``aer_init_opt`` is
     WRF's namelist switch: 0 or 1 (constant profile or climatology) bounds the
     aerosol numbers from both sides, 2 (first guess) only keeps them >= 0.
+    ``smoothing`` (static, read by the aerosol-aware step only) selects the
+    differentiable forms of :mod:`.thompson_wrf_smooth`; ``THOMPSON_HARD`` is WRF.
     """
     aero = nwfa is not None
+    # mp_physics=8 keeps WRF's switches (owner's decision 2026-11-03)
+    sm = smoothing if aero else SM.THOMPSON_HARD
+    SM.validate_thompson_smoothing(sm)
     if aero and (nc is None or nifa is None):
         raise ValueError("the aerosol-aware WRF Thompson step (nwfa given) needs nc and nifa")
     if not aero and any(x is not None for x in (nc, nifa, nwfa2d, nifa2d)):
@@ -509,7 +518,8 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     dtype = T.dtype
     # dt may be traced (the coupled pipeline jits it): no Python float (X1a)
     dt = jnp.asarray(dt, dtype)
-    tab = {k: jnp.asarray(v) for k, v in _tables(jnp.dtype(dtype).name, aero).items()}
+    tab = {k: jnp.asarray(v) for k, v in _tables(
+        jnp.dtype(dtype).name, aero and not sm.table_interpolation).items()}
     c = W.init_constants()
     ncol, nz = T.shape
     kidx = jnp.arange(nz)
@@ -535,6 +545,14 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     AM_R, BM_R, AM_I, BM_I = W.AM_R, W.BM_R, W.AM_I, W.BM_I
     MU_R, MU_G, MU_I = W.MU_R, W.MU_G, W.MU_I
 
+    def drop_shape(n):
+        """Droplet shape nu_c and the gamma constants WRF tabulates for it."""
+        if sm.table_interpolation:
+            return SM.drop_shape(n, _NU_C_REF, float(_NU_C_MAX), sm.number_rel_width)
+        nu = _nu_c(n)
+        return SM.DropShape(nu, cce[1][nu - 1], *(ccg[i][nu - 1] for i in range(5)),
+                            ocg1[nu - 1], ocg2[nu - 1])
+
     # ---------------- mp_gt_driver per-column preamble -------
     rho_d = W.EPS_WRF * p / (W.R_DRY * T * (qv + W.EPS_WRF))
     nc1d = nc if aero else W.NT_C / rho_d
@@ -556,26 +574,26 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     rho = W.EPS_WRF * pres / (W.R_DRY * temp * (qv_l + W.EPS_WRF))
     rho_in = rho
 
-    def nc_in_bounds(n, q, nu, n_max):
+    def nc_in_bounds(n, q, g, n_max):
         """Droplet number of the mass ``q`` with the mean size kept between
-        D0c and 2 D0r and the number below ``n_max``."""
-        lam = (n * AM_R * ccg[1][nu - 1] * ocg1[nu - 1] / q) ** obmr
-        xd = (BM_R + nu + 1.0) / lam
-        lam = jnp.where(xd < W.D0C, cce[1][nu - 1] / W.D0C,
-                        jnp.where(xd > W.D0R * 2.0, cce[1][nu - 1] / (W.D0R * 2.0), lam))
-        return jnp.minimum(n_max, ccg[0][nu - 1] * ocg2[nu - 1] * q / AM_R * lam ** BM_R)
+        D0c and 2 D0r and the number below ``n_max``; ``g`` the droplet shape."""
+        lam = (n * AM_R * g.ccg2 * g.ocg1 / q) ** obmr
+        xd = (BM_R + g.nu + 1.0) / lam
+        lam = jnp.where(xd < W.D0C, g.cce2 / W.D0C,
+                        jnp.where(xd > W.D0R * 2.0, g.cce2 / (W.D0R * 2.0), lam))
+        return jnp.minimum(n_max, g.ccg1 * g.ocg2 * q / AM_R * lam ** BM_R)
 
     L_qc = qc > R1
     rc = jnp.where(L_qc, qc * rho, R1)
     if aero:
         if aer_init_opt < 2:
-            nwfa_k = jnp.maximum(_NWFA_MIN, jnp.minimum(_NAERO_MAX, nwfa * rho))
-            nifa_k = jnp.maximum(_NIFA_MIN, jnp.minimum(_NAERO_MAX, nifa * rho))
+            nwfa_k = SM.bounded(nwfa * rho, _NWFA_MIN, _NAERO_MAX, sm.number_rel_width)
+            nifa_k = SM.bounded(nifa * rho, _NIFA_MIN, _NAERO_MAX, sm.number_rel_width)
         else:
             nwfa_k = jnp.maximum(0.0, nwfa * rho)
             nifa_k = jnp.maximum(0.0, nifa * rho)
         nc_ = jnp.maximum(_NC_MIN, jnp.minimum(nc1d * rho, W.NT_C_MAX))
-        nc = jnp.where(L_qc, nc_in_bounds(nc_, jnp.where(L_qc, rc, 1.0), _nu_c(nc_),
+        nc = jnp.where(L_qc, nc_in_bounds(nc_, jnp.where(L_qc, rc, 1.0), drop_shape(nc_),
                                           W.NT_C_MAX), _NC_MIN)
     else:
         nc = jnp.where(L_qc, W.NT_C, _NC_MIN)     # Nt_c when not aerosol-aware
@@ -700,14 +718,14 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     # ---------------- warm rain ------------------------------
     ef_rr = 1.0 - jnp.exp(_EF_RR_A * (mvd_r - _EF_RR_B))
     pnr_rcr = jnp.where(L_qr & (mvd_r > W.D0R), ef_rr * 2.0 * nr_k * rr, 0.0)
-    nu_c = _nu_c(nc)
+    dsh = drop_shape(nc)
     rc_s = jnp.where(L_qc, rc, 1.0)
     xdc = jnp.maximum(W.D0C * _UM_PER_M, ((rc_s / (AM_R * nc)) ** obmr) * _UM_PER_M)
-    lamc = (nc * AM_R * ccg[1][nu_c - 1] * ocg1[nu_c - 1] / rc_s) ** obmr
-    mvd_c = jnp.maximum(W.D0C, jnp.minimum((3.0 + nu_c + _MVD_OFFSET) / lamc, W.D0R))
+    lamc = (nc * AM_R * dsh.ccg2 * dsh.ocg1 / rc_s) ** obmr
+    mvd_c = jnp.maximum(W.D0C, jnp.minimum((3.0 + dsh.nu + _MVD_OFFSET) / lamc, W.D0R))
     mvd_c = jnp.where(L_qc, mvd_c, W.D0C)
     auto = rc > _AUTO_QC
-    dc_g = ((ccg[2][nu_c - 1] * ocg2[nu_c - 1]) ** obmr / lamc) * _UM_PER_M
+    dc_g = ((dsh.ccg3 * dsh.ocg2) ** obmr / lamc) * _UM_PER_M
     dcb_arg = xdc * xdc * xdc * dc_g * dc_g * dc_g - xdc * xdc * xdc * xdc * xdc * xdc
     dc_b = jnp.where(auto, dcb_arg, 1.0) ** (1.0 / 6.0)
     z1a = _BR_ZETA_A * xdc * dc_b * dc_b * dc_b - _BR_ZETA_B
@@ -720,7 +738,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     taud = jnp.where(auto, 0.5 * (tda + jnp.abs(tda)) + R1, 1.0)
     tau = _BR_TAU_B / (rc_a * taud)
     prr_wau = jnp.minimum(rc * odts, zeta / tau)
-    pnr_wau = prr_wau / (AM_R * nu_c * _BR_NR * W.D0R * W.D0R * W.D0R)
+    pnr_wau = prr_wau / (AM_R * dsh.nu * _BR_NR * W.D0R * W.D0R * W.D0R)
     pnc_wau = jnp.minimum(nc * odts, prr_wau / (AM_R * mvd_c * mvd_c * mvd_c))
     prr_wau = jnp.where(auto, prr_wau, 0.0)
     pnr_wau = jnp.where(auto, pnr_wau, 0.0)
@@ -729,11 +747,16 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     rcw = L_qr & (mvd_r > W.D0R) & (mvd_c > W.D0C)
     lamr_b = 1.0 / ilamr
     dr_ = c["Dr"]
-    idx = 1 + _int(W.NBR * jnp.log(jnp.where(rcw, mvd_r, dr_[0]) / dr_[0])
-                   / np.log(dr_[-1] / dr_[0]))
-    idx = jnp.minimum(idx, W.NBR)
     jdx = _int(mvd_c * _UM_PER_M)           # mvd_c in [D0c, D0r]: 1..50
-    ef_rw = tab["t_Efrw"][idx - 1, jdx - 1]
+
+    def efficiency(name, q, n):
+        """Collision efficiency at the collector coordinate ``q`` (0..n)."""
+        if sm.table_interpolation:
+            return SM.efficiency(tab[name], q, mvd_c)
+        return tab[name][jnp.minimum(1 + _int(q), n) - 1, jdx - 1]
+
+    ef_rw = efficiency("t_Efrw", W.NBR * jnp.log(jnp.where(rcw, mvd_r, dr_[0]) / dr_[0])
+                       / np.log(dr_[-1] / dr_[0]), W.NBR)
     fr9 = (lamr_b + W.FV_R) ** (-cre[8])
     prr_rcw = jnp.where(rcw, jnp.minimum(rc * odts, rhof * c["t1_qr_qc"] * ef_rw * rc * n0_r * fr9),
                         0.0)
@@ -808,9 +831,8 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     # snow collecting cloud water
     ds_ = c["Ds"]
     scw = L_qc & (mvd_c > W.D0C) & (xds > W.D0S)
-    idxs = 1 + _int(W.NBS * jnp.log(jnp.where(scw, xds, ds_[0]) / ds_[0]) / np.log(ds_[-1] / ds_[0]))
-    idxs = jnp.minimum(idxs, W.NBS)
-    ef_sw = tab["t_Efsw"][idxs - 1, jdx - 1]
+    ef_sw = efficiency("t_Efsw", W.NBS * jnp.log(jnp.where(scw, xds, ds_[0]) / ds_[0])
+                       / np.log(ds_[-1] / ds_[0]), W.NBS)
     prs_scw = jnp.where(scw, jnp.minimum(rc * odts, rhof * c["t1_qs_qc"] * ef_sw * rc * smoe), 0.0)
     pnc_scw = jnp.where(scw, jnp.minimum(nc * odts, rhof * c["t1_qs_qc"] * ef_sw * nc * smoe), 0.0)
 
@@ -863,6 +885,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     r_oob = idx_r - 1 + r1_oob // W.NTB_R1
     r1_oob = r1_oob % W.NTB_R1
     past_end = r_oob >= W.NTB_R
+    if sm.table_interpolation:            # the smooth form stays on the table's last entry
+        r1_oob = jnp.where(past_end, W.NTB_R1 - 1, r1_oob)
+        past_end = jnp.zeros_like(past_end)
 
     def tgr(n):
         v = tab[n][idx_g1 - 1, idx_g - 1, r1_oob, jnp.minimum(r_oob, W.NTB_R - 1)]
@@ -881,7 +906,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     if aero:
         # iceDeMott reads neither qv nor qvs: this is xni of the freezing
         # tables and xnc of the deposition nucleation below
-        xn_dust = WA.ice_demott(jnp.where(cold, tempc, -1.0), qv_l, qvs, qvsi, rho, nifa_k)
+        xn_dust = WA.ice_demott(jnp.where(cold, tempc, -1.0), qv_l, qvs, qvsi, rho, nifa_k,
+                                floor_width=sm.number_rel_width)
+    if aero and not sm.table_interpolation:
         seen = xn_dust > W.NT_IN[0]
         idx_in = jnp.where(seen, _decade_index(jnp.where(seen, xn_dust, 1.0), c["niIN2"],
                                                W.NTB_IN), 1)
@@ -889,37 +916,52 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         tfz = lambda n, i0, i1: tab[n][i0 - 1, i1 - 1, k_fz]  # noqa: E731
     else:
         tfz = lambda n, i0, i1: tab[n][i0 - 1, i1 - 1, idx_tc - 1]  # noqa: E731
-    rfz_tab = cold & (rr > W.R_R[0])
-    rfz_hom = cold & ~(rr > W.R_R[0]) & (rr > R1) & (temp < W.HGFR)
-    prg_rfz = jnp.where(rfz_tab, tfz("tpg_qrfz", idx_r, idx_r1) * odts, 0.0)
-    pri_rfz = jnp.where(rfz_tab, tfz("tpi_qrfz", idx_r, idx_r1) * odts,
-                        jnp.where(rfz_hom, rr * odts, 0.0))
-    pni_rfz = jnp.where(rfz_tab, tfz("tni_qrfz", idx_r, idx_r1) * odts,
-                        jnp.where(rfz_hom, nr_k * odts, 0.0))
-    pnr_rfz = jnp.where(rfz_tab, jnp.minimum(nr_k * odts, tfz("tnr_qrfz", idx_r, idx_r1) * odts),
-                        0.0)
-    wfz_tab = cold & (rc > W.R_C[0])
-    wfz_hom = cold & ~(rc > W.R_C[0]) & (rc > R1) & (temp < W.HGFR)
-    pri_wfz_t = jnp.minimum(rc * odts, tfz("tpi_qcfz", idx_c, idx_n) * odts)
-    pni_wfz_t = jnp.minimum(jnp.minimum(nc * odts, pri_wfz_t / (2.0 * W.XM0I)),
-                            tfz("tni_qcfz", idx_c, idx_n) * odts)
-    pri_wfz = jnp.where(wfz_tab, pri_wfz_t, jnp.where(wfz_hom, rc * odts, 0.0))
-    pni_wfz = jnp.where(wfz_tab, pni_wfz_t, jnp.where(wfz_hom, nc * odts, 0.0))
+    rfz_tab, wfz_tab = cold & (rr > W.R_R[0]), cold & (rc > W.R_C[0])
+    if sm.table_interpolation:
+        t_fz, xn_fz = jnp.where(cold, tempc, -1.0), jnp.where(cold, xn_dust, 1.0)
+        rmi, rni, rmg, rng = SM.freeze_rain(jnp.where(rfz_tab, rr, 1.0),
+                                            jnp.where(rfz_tab, n0_exp_r, 1.0), t_fz, xn_fz)
+        cmi, cni = SM.freeze_cloud(jnp.where(wfz_tab, rc, 1.0), nc, t_fz, xn_fz)
+    else:
+        rmi, rni, rmg, rng = (tfz(n, idx_r, idx_r1) for n in ("tpi_qrfz", "tni_qrfz", "tpg_qrfz",
+                                                              "tnr_qrfz"))
+        cmi, cni = tfz("tpi_qcfz", idx_c, idx_n), tfz("tni_qcfz", idx_c, idx_n)
+    # thin rain and cloud do not freeze by the tables, but at once below HGFR
+    r_tab = SM.table_threshold(rr, W.R_R[0], sm.content_ln_width)
+    c_tab = SM.table_threshold(rc, W.R_C[0], sm.content_ln_width)
+    rfz_hom = SM.both(cold & (rr > R1) & (temp < W.HGFR), SM.neither(r_tab))
+    wfz_hom = SM.both(cold & (rc > R1) & (temp < W.HGFR), SM.neither(c_tab))
+    r_tab, c_tab = SM.both(cold, r_tab), SM.both(cold, c_tab)
+    prg_rfz = SM.weigh(r_tab, rmg * odts)
+    pri_rfz = SM.weigh(r_tab, rmi * odts) + SM.weigh(rfz_hom, rr * odts)
+    pni_rfz = SM.weigh(r_tab, rni * odts) + SM.weigh(rfz_hom, nr_k * odts)
+    pnr_rfz = SM.weigh(r_tab, jnp.minimum(nr_k * odts, rng * odts))
+    pri_wfz_t = jnp.minimum(rc * odts, cmi * odts)
+    pni_wfz_t = jnp.minimum(jnp.minimum(nc * odts, pri_wfz_t / (2.0 * W.XM0I)), cni * odts)
+    pri_wfz = SM.weigh(c_tab, pri_wfz_t) + SM.weigh(wfz_hom, rc * odts)
+    pni_wfz = SM.weigh(c_tab, pni_wfz_t) + SM.weigh(wfz_hom, nc * odts)
 
-    nuc = cold & ((ssati >= _SSATI_DEPNUC) | ((ssatw > EPS) & (temp < _T_DEPNUC)))
+    nuc = SM.both(cold, SM.either(
+        SM.step(ssati >= _SSATI_DEPNUC, ssati - _SSATI_DEPNUC, sm.ice_supersaturation_width),
+        SM.both(SM.step(ssatw > EPS, ssatw, sm.water_supersaturation_width),
+                SM.step(temp < _T_DEPNUC, _T_DEPNUC - temp, sm.temperature_width_K))))
     xnc_n = xn_dust if aero else jnp.minimum(
         _XNC_MAX, W.TNO * jnp.exp(W.ATO * (T_0 - jnp.where(nuc, temp, T_0))))
     xni_n = ni_k + (pni_rfz + pni_wfz) * dtsave
-    pni_inu = 0.5 * (xnc_n - xni_n + jnp.abs(xnc_n - xni_n)) * odts
-    pri_inu = jnp.where(nuc, jnp.minimum(rate_max, W.XM0I * pni_inu), 0.0)
+    pni_inu = SM.shortfall(xnc_n, xni_n, sm.number_rel_width) * odts
+    pri_inu = SM.weigh(nuc, jnp.minimum(rate_max, W.XM0I * pni_inu))
     pni_inu = pri_inu / W.XM0I
 
     if aero:                 # homogeneous freezing of solution drops
         xni_n = ns + ni_k + (pni_rfz + pni_wfz + pni_inu) * dtsave
-        koop = (cold & (xni_n <= _NI_MAX) & (temp < _KOOP_T_MAX)
-                & (ssati >= _KOOP_SSATI_MIN))
-        xnc_n = WA.ice_koop(jnp.where(koop, temp, _KOOP_T_MAX), qv_l, qvs, nwfa_k, dtsave)
-        pri_iha = jnp.where(koop, jnp.minimum(rate_max, _XM0I_KOOP * (xnc_n * odts)), 0.0)
+        koop = SM.both(SM.both(
+            SM.step(xni_n <= _NI_MAX, 1.0 - xni_n / _NI_MAX, sm.number_rel_width),
+            SM.step(temp < _KOOP_T_MAX, _KOOP_T_MAX - temp, sm.temperature_width_K)),
+            SM.step(ssati >= _KOOP_SSATI_MIN, ssati - _KOOP_SSATI_MIN,
+                    sm.ice_supersaturation_width))
+        xnc_n = WA.ice_koop(jnp.where(koop > 0, temp, _KOOP_T_MAX), qv_l, qvs, nwfa_k, dtsave,
+                            cap_width=sm.number_rel_width)
+        pri_iha = SM.weigh(koop, jnp.minimum(rate_max, _XM0I_KOOP * (xnc_n * odts)))
         pni_iha = pri_iha / _XM0I_KOOP
 
     # cloud ice deposition / sublimation and ice -> snow
@@ -934,7 +976,11 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     pri_ide_n = jnp.maximum(jnp.maximum(-ri * odts, pri_ide0), rate_max)
     pni_ide_n = jnp.maximum(-ni_k * odts, pri_ide_n * oxmi)
     pri_ide_p = jnp.minimum(pri_ide0, rate_max)
-    tpi = tab["tpi_ide"][idx_i - 1, idx_i1 - 1]
+    if sm.table_interpolation:
+        tpi, tps, tni = SM.ice_to_snow(ri, ni_k)
+    else:
+        tpi, tps, tni = (tab[n][idx_i - 1, idx_i1 - 1] for n in ("tpi_ide", "tps_iaus",
+                                                                 "tni_iaus"))
     prs_ide_p = (1.0 - tpi) * pri_ide_p
     pri_ide_p = tpi * pri_ide_p
     ide_on = cold & L_qi
@@ -945,12 +991,10 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     no_aut = xdi < _DI_AUT_MIN * W.D0S
     prs_iau = jnp.where(all_snow, ri * _FRAC_AUT_Q * odts,
                         jnp.where(no_aut, 0.0,
-                                  jnp.minimum(ri * _FRAC_AUT_Q * odts,
-                                              tab["tps_iaus"][idx_i - 1, idx_i1 - 1] * odts)))
+                                  jnp.minimum(ri * _FRAC_AUT_Q * odts, tps * odts)))
     pni_iau = jnp.where(all_snow, ni_k * _FRAC_AUT_N * odts,
                         jnp.where(no_aut, 0.0,
-                                  jnp.minimum(ni_k * _FRAC_AUT_N * odts,
-                                              tab["tni_iaus"][idx_i - 1, idx_i1 - 1] * odts)))
+                                  jnp.minimum(ni_k * _FRAC_AUT_N * odts, tni * odts)))
     prs_iau = jnp.where(ide_on, prs_iau, 0.0)
     pni_iau = jnp.where(ide_on, pni_iau, 0.0)
 
@@ -1104,13 +1148,13 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     ncten = (-pnc_wau - pnc_rcw - pni_wfz - pnc_scw - pnc_gcw) * orho
     xrc = jnp.maximum(R1, (qc1d + qcten * dtsave) * rho)
     xnc = jnp.maximum(_NC_MIN, (nc1d + ncten * dtsave) * rho)
-    nu_x = _nu_c(xnc)
-    lamc = (xnc * AM_R * ccg[1][nu_x - 1] * ocg1[nu_x - 1] / rc) ** obmr
-    xdc = (BM_R + nu_x + 1.0) / lamc
-    lam_lo_c = cce[1][nu_x - 1] / W.D0C
-    lam_hi_c = cce[1][nu_x - 1] / (W.D0R * 2.0)
-    xnc_lo = ccg[0][nu_x - 1] * ocg2[nu_x - 1] * xrc / AM_R * lam_lo_c ** BM_R
-    xnc_hi = ccg[0][nu_x - 1] * ocg2[nu_x - 1] * xrc / AM_R * lam_hi_c ** BM_R
+    dsh = drop_shape(xnc)
+    lamc = (xnc * AM_R * dsh.ccg2 * dsh.ocg1 / rc) ** obmr
+    xdc = (BM_R + dsh.nu + 1.0) / lamc
+    lam_lo_c = dsh.cce2 / W.D0C
+    lam_hi_c = dsh.cce2 / (W.D0R * 2.0)
+    xnc_lo = dsh.ccg1 * dsh.ocg2 * xrc / AM_R * lam_lo_c ** BM_R
+    xnc_hi = dsh.ccg1 * dsh.ocg2 * xrc / AM_R * lam_hi_c ** BM_R
     ncten_c = jnp.where(xdc < W.D0C, (xnc_lo - nc1d * rho) * odts * orho,
                         jnp.where(xdc > W.D0R * 2.0, (xnc_hi - nc1d * rho) * odts * orho, ncten))
     ncten = jnp.where(xrc > R1, ncten_c, -nc1d * odts)
@@ -1190,7 +1234,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
             return jnp.maximum(_NC_MIN, jnp.minimum((nc1d + ncten * dt) * rho, W.NT_C_MAX))
 
         # (sic) the lower bound holds for every aer_init_opt here
-        nwfa_k = jnp.maximum(_NWFA_MIN, (nwfa + nwfaten * dt) * rho)
+        nwfa_k = SM.bounded((nwfa + nwfaten * dt) * rho, _NWFA_MIN, None, sm.number_rel_width)
         nc = jnp.where(L_qc, nc_after(ncten, rho), _NC_MIN)
     else:
         nc = jnp.where(L_qc, W.NT_C, _NC_MIN)
@@ -1246,26 +1290,42 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         clap = clap - fcd / dfcd
     orho = 1.0 / rho
     xrc = rc + clap * rho
-    pos = xrc > R1
-    prw_vcd = jnp.where(pos, clap * odt, -rc * orho * odt)
-    nucl = pos & (clap > EPS)
-    xnc = jnp.maximum(_NC_MIN, WA.activ_ncloud(temp, w, nwfa_k)) if aero else W.NT_C
-    pnc_wcd = jnp.where(pos, jnp.where(nucl, 0.5 * (xnc - nc + jnp.abs(xnc - nc)) * odts
-                                       * orho, 0.0),
-                        -nc * orho * odt)
     if aero:
+        xnc = jnp.maximum(_NC_MIN, WA.activ_ncloud(
+            temp, w, nwfa_k, clip_width=sm.number_rel_width,
+            interpolate_temperature=sm.table_interpolation))
+        act = SM.onset(clap > EPS, clap / qvs, sm.activation_onset_width)
+        pnc_wcd = SM.weigh(act, SM.shortfall(xnc, nc, sm.number_rel_width) * odts * orho)
         # drops smaller than Dc_star evaporate within the step
-        wev = pos & (clap < -EPS) & (ssatw < _WEV_SSATW_MAX)
+        wev = (clap < -EPS) & (ssatw < _WEV_SSATW_MAX)
+        shrink = SM.onset(wev, -ssatw, sm.evaporation_onset_width)
+        if sm.evaporation_onset_width > 0:
+            wev = (clap < 0.0) & (ssatw < 0.0)
         rvs = rho * qvs
         t1_evap = _evap_prefactor(rvs, otemp, lvap, diffu, tcond, ssatw)
         dc2 = (-2.0 * dt * t1_evap / (2.0 * W.PI) * 4.0 * diffu * ssatw * rvs / W.RHO_W)
-        dc_star = jnp.sqrt(jnp.where(wev, dc2, 1.0))
-        idx_d = jnp.maximum(1, jnp.minimum(_int(_UM_PER_M * dc_star), W.NBC))
-        idx_c, idx_n = cloud_index(rc, nc)
-        n_gone = tab["tnc_wev"][idx_d - 1, idx_c - 1, idx_n - 1]
-        prw_vcd = jnp.where(wev, jnp.maximum(-rc * _WEV_FRAC_MAX * orho * odt, prw_vcd), prw_vcd)
-        pnc_wcd = jnp.where(wev, jnp.maximum(-nc * _WEV_FRAC_MAX * orho * odt,
-                                             -n_gone * orho * odt), pnc_wcd)
+        dc2 = jnp.where(wev, dc2, 1.0)
+        if sm.table_interpolation:
+            n_gone = SM.evaporated_droplets(dc2, rc, nc)
+        else:
+            idx_d = jnp.maximum(1, jnp.minimum(_int(_UM_PER_M * jnp.sqrt(dc2)), W.NBC))
+            idx_c, idx_n = cloud_index(rc, nc)
+            n_gone = tab["tnc_wev"][idx_d - 1, idx_c - 1, idx_n - 1]
+        prw_vcd = jnp.where(wev, jnp.maximum(-rc * _WEV_FRAC_MAX * orho * odt, clap * odt),
+                            clap * odt)
+        pnc_wcd = jnp.where(wev, SM.weigh(shrink, jnp.maximum(
+            -nc * _WEV_FRAC_MAX * orho * odt, -n_gone * orho * odt)), pnc_wcd)
+        # nothing left: the whole cloud goes
+        left = SM.onset(xrc > R1, xrc / rc, sm.evaporation_end_width)
+        prw_vcd = SM.pick(left, prw_vcd, -rc * orho * odt)
+        pnc_wcd = SM.pick(left, pnc_wcd, -nc * orho * odt)
+    else:
+        pos = xrc > R1
+        prw_vcd = jnp.where(pos, clap * odt, -rc * orho * odt)
+        nucl = pos & (clap > EPS)
+        pnc_wcd = jnp.where(pos, jnp.where(nucl, 0.5 * (W.NT_C - nc + jnp.abs(W.NT_C - nc)) * odts
+                                           * orho, 0.0),
+                            -nc * orho * odt)
     prw_vcd = jnp.where(cnd, prw_vcd, 0.0)
     pnc_wcd = jnp.where(cnd, pnc_wcd, 0.0)
     qvten = qvten - prw_vcd
@@ -1352,14 +1412,18 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     cum_prev = jnp.concatenate([jnp.zeros_like(cum[:, :1]), cum[:, :-1]], axis=-1)
     scanned = (cum_prev <= _HGT_CLOUD_SED) & (kidx < nz - 1)
     ksed_c = jnp.max(jnp.where(scanned & (rc > R2), kidx, 0), axis=-1)
-    c_on = (kidx <= ksed_c[:, None]) & (rc > R1) & (w < _W_CLOUD_SED) & any_c
-    nu_v = _nu_c(nc)
+    c_on = (kidx <= ksed_c[:, None]) & (rc > R1) & any_c
+    dsh = drop_shape(nc)
     rc_q = jnp.where(c_on, rc, 1.0)
-    lamx = (nc * AM_R * ccg[1][nu_v - 1] * ocg1[nu_v - 1] / rc_q) ** obmr
+    lamx = (nc * AM_R * dsh.ccg2 * dsh.ocg1 / rc_q) ** obmr
     ilamc = 1.0 / lamx
-    vtck = jnp.where(c_on, rhof * W.AV_C * ccg[4][nu_v - 1] * ocg2[nu_v - 1] * ilamc ** W.BV_C, 0.0)
-    vtnck = jnp.where(c_on, rhof * W.AV_C * ccg[3][nu_v - 1] * ocg1[nu_v - 1] * ilamc ** W.BV_C,
-                      0.0)
+    c_on = SM.both(c_on, SM.step(w < _W_CLOUD_SED, _W_CLOUD_SED - w,
+                                 sm.settling_updraught_width_ms))
+    vtck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg5 * dsh.ocg2 * ilamc ** W.BV_C)
+    vtnck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg4 * dsh.ocg1 * ilamc ** W.BV_C)
+    if sm.settling_updraught_width_ms > 0:
+        # at most the content of a level leaves it (WRF: no limit, the rest is made up)
+        vtck, vtnck = jnp.minimum(vtck, dz * odt), jnp.minimum(vtnck, dz * odt)
 
     any_i = jnp.any(L_qi, axis=-1, keepdims=True)
     i_on = ri > R1
@@ -1516,12 +1580,12 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         nc_out = jnp.maximum(_NC_MIN / rho, jnp.minimum(nc1d + ncten * dt, W.NT_C_MAX))
         qc_pos = qc_out > R1
         nc_out = jnp.where(qc_pos, nc_in_bounds(nc_out, jnp.where(qc_pos, qc_out, 1.0),
-                                                _nu_c(nc_out * rho), W.NT_C_MAX / rho), 0.0)
+                                                drop_shape(nc_out * rho), W.NT_C_MAX / rho), 0.0)
         # (sic) the per-m^3 bounds act on the per-kg numbers here
         nwfa_out, nifa_out = nwfa + nwfaten * dt, nifa + nifaten * dt
         if aer_init_opt < 2:
-            nwfa_out = jnp.maximum(_NWFA_MIN, jnp.minimum(_NAERO_MAX, nwfa_out))
-            nifa_out = jnp.maximum(_NIFA_MIN, jnp.minimum(_NAERO_MAX, nifa_out))
+            nwfa_out = SM.bounded(nwfa_out, _NWFA_MIN, _NAERO_MAX, sm.number_rel_width)
+            nifa_out = SM.bounded(nifa_out, _NIFA_MIN, _NAERO_MAX, sm.number_rel_width)
         else:
             nwfa_out, nifa_out = jnp.maximum(0.0, nwfa_out), jnp.maximum(0.0, nifa_out)
 
