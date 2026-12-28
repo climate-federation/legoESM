@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.scipy.sparse.linalg import cg
 from jax.test_util import check_grads
 
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
@@ -130,6 +131,27 @@ def test_error_converges(error, form):
         assert coarse[kind] / fine[kind] > ratio, (kind, coarse, fine)
 
 
+def test_viscous_balance_converges_at_second_order():
+    """10 u - R^2 div(2 eps(u)) = 20 u for u = r x grad(xyz). Beside the panel edges
+    the force of this stress is off by 1 % at any n; the wind that balances it is not."""
+    def error(n):
+        g, r, x, y = _frame(n, "ed")
+        wind = np.cross(r, r[..., [1, 2, 0]] * r[..., [2, 0, 1]])
+        exact = jnp.asarray(np.stack([np.sum(wind * b, -1) for b in (x, y)]))
+        half, fixed = jnp.sqrt(g.area), stencil(g)        # q = half u: a symmetric system
+
+        def balance(q):
+            eps = strain_rates(*(q / half), g, fixed)
+            force = stress_divergence(*(2.0 * e for e in eps), g, fixed)
+            return 10.0 * q - half * g.radius**2 * jnp.stack(force)
+
+        q, _ = cg(balance, 20.0 * half * exact, tol=1e-10, maxiter=1000)
+        return _relative(g, q / half, exact)["all"]
+
+    coarse, fine = error(12), error(24)
+    assert fine < 1.25 * 2.88e-3 and coarse / fine > 3.4, (coarse, fine)     # measured at C24
+
+
 @pytest.mark.parametrize("error", ERRORS)
 def test_float32_is_as_accurate(error):
     ref = error(48)["all"]
@@ -229,3 +251,18 @@ def test_gradient():
         return 1e12 * jnp.sum(fx**2 + fy**2) * 1e12
 
     check_grads(f, (1.3,), order=2, modes=("fwd", "rev"))
+
+
+@pytest.mark.parametrize("form", ["equiangular", "one face"])
+def test_gradient_to_the_grid_is_finite(form):
+    """The masked corners (cube corner, panel wall) must not divide by zero."""
+    g = _frame(6, form)[0]
+
+    def f(x_cart):
+        moved = g._replace(x_cart=x_cart)
+        out = (*strain_rates(g.lat, g.lon, moved),
+               *stress_divergence(g.lat, g.lon, g.lat, moved))
+        return sum(jnp.sum((1e6 * e) ** 2) for e in out)
+
+    slope = jax.grad(f)(g.x_cart)
+    assert np.all(np.isfinite(slope)) and np.any(np.asarray(slope) != 0)

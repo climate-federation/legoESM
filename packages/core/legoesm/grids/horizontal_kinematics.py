@@ -174,11 +174,15 @@ def cubed_sphere_ice_stencil(grid):
     adjoint pair must still add up to the sphere, and the 3/8 of a cell that is
     missing where only three cells meet is spread along the edges, about 1/(4 n)
     per cell. ``loss_area`` is the cell area except there (3/4 at a cube corner).
+    The force of a stress made from these strain rates (viscous ice) stays 1.4 %
+    (rms) off beside the edges at any n, but the wind that solves the balance of
+    forces converges at second order.
 
     Land and open water take part with zero wind and stress; the force computed
     there is the reaction of the coast and the ice edge. The walls of a one-face
-    panel carry no stress. The budgets hold on the symmetric cubes (equiangular
-    and ed), not on a Schmidt-stretched one, whose panel edges are not mirror planes.
+    panel carry no stress. The panel edges must be mirror planes, as on the
+    equiangular and the ed cube (``create_cubed_sphere(stretch_fac=...)`` moves the
+    cells but keeps the areas and angles of the plain cube: no operator closes there).
     """
     mpi = get_halo_backend() == "mpi"
     if mpi and get_mpi_topology().tiling != (1, 1):
@@ -203,6 +207,8 @@ def cubed_sphere_ice_stencil(grid):
     if not walled:
         lost[[0, n, n, 0], [0, 0, n, n], np.arange(4)] = True
     cell = jnp.where(lost, 0.5 * (jnp.roll(cell, 1, axis=3) + jnp.roll(cell, -1, axis=3)), cell)
+    if walled:       # the halo repeats the wall cells: any real ring will do, it is masked below
+        cell = jnp.where(on_x | on_y, cell[:, 1:2, 1:2], cell)
 
     # Centres of the faces on the panel edges, extrapolated from both sides.
     faces = []
@@ -269,7 +275,7 @@ def cubed_sphere_ice_stencil(grid):
     pull = jnp.stack((wind_1 * slope_1, wind_2 * slope_2,
                       0.5 * (wind_1 * slope_2 + wind_2 * slope_1)), axis=-2)
     weight = (share * area)[..., 0]
-    if walled:                                         # the halo repeats the wall cells
+    if walled:                                         # no stress on the walls
         pull = jnp.where((on_x | on_y)[..., None, None], 0.0, pull)
         weight = jnp.where((on_x | on_y)[..., 0], 0.0, weight)
 
