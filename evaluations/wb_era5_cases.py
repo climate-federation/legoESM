@@ -99,7 +99,7 @@ def _read_surface_native(ds_t, var):
     return np.asarray(da.values, dtype=np.float64)
 
 
-def _build_verification(ds, time_idx, resolution_deg):
+def _build_verification(ds, time_idx, resolution_deg, *, include_surface_pressure=False):
     """WB2-grid headline verification (fields + all-True valid) at ``time_idx``.
 
     Reads the native ERA5 headline fields, computes ``wind_speed_10m`` as the
@@ -118,11 +118,13 @@ def _build_verification(ds, time_idx, resolution_deg):
         native[key] = field
     for key, var in _SURFACE_KEYS.items():
         native[key] = _read_surface_native(ds_t, var)
+    if include_surface_pressure:
+        native['ps'] = _read_surface_native(ds_t, 'surface_pressure')
     # hypot on the native grid THEN regrid (matches diagnose_headline_fields).
     native["wind_speed_10m"] = np.hypot(native["u10"], native["v10"])
 
     fields_wb2, valid_wb2 = {}, {}
-    for key in HEADLINE_FIELD_KEYS:
+    for key in (*HEADLINE_FIELD_KEYS, *(('ps',) if include_surface_pressure else ())):
         f_wb2, _, _ = regrid_to_wb2(
             native[key], src_lat, src_lon, resolution_deg=resolution_deg)
         fields_wb2[key] = f_wb2
@@ -136,7 +138,9 @@ def build_forecast_cases(
     era5_cfg, grid, sigma, *, leads_hours, eval_year, n_inits,
     init_stride_hours, resolution_deg, ds=None, smoothing_passes=4,
     aerosol=None,
-    microphysics="none", cloud_ds=None,
+    microphysics="none", microphysics_config=None, cloud_ds=None, flux_climatology=None,
+    sea_ice_climatology=None,
+    include_surface_pressure=False,
 ):
     """Build the WB2 forecast-eval cases for one eval year.
 
@@ -166,9 +170,19 @@ def build_forecast_cases(
     microphysics : str
         Scheme the initial state is seeded for, as in training
         (``scale_build.wb_ic_microphysics``).
+    microphysics_config : optional
+        That scheme's config (``scale_build.wb_ic_microphysics_config``): CAM6
+        MG2 mode adds the snow number to the state. Required for ``"morrison"``.
     cloud_ds : xarray.Dataset, optional
         Pre-opened condensate store; ``None`` opens ``era5_cfg.cloud_zarr``
         when ``era5_cfg.load_cloud_condensate``.
+    flux_climatology : FluxClimatology, optional
+        ``scale_build.wb_flux_climatology(...)``: the CAM6 arm's prescribed
+        fluxes, read over the longest lead (as in training).
+    sea_ice_climatology : SeaIceClimatology, optional
+        ``scale_build.wb_sea_ice_climatology(...)``: the learned arms'
+        sea-ice plane (training-years climatology), read at the init's day
+        (as in training).
 
     Returns
     -------
@@ -184,8 +198,18 @@ def build_forecast_cases(
         open_era5_zarr,
     )
     from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
-    from legoesm.training.scale_build import build_spectral_forcing
+    from legoesm.training.scale_build import (
+        build_spectral_forcing,
+        with_flux_climatology,
+        with_sea_ice_climatology,
+    )
 
+    if microphysics == "morrison" and microphysics_config is None:
+        # Without it a CAM6 MG2 run would silently use single-moment snow.
+        raise ValueError(
+            "build_forecast_cases(microphysics='morrison') needs the run's "
+            "microphysics_config: it decides whether the state carries the "
+            "snow number N_s.")
     cadence = int(era5_cfg.dt_hours)
     leads = [int(x) for x in leads_hours]
     for lead in leads:
@@ -235,7 +259,8 @@ def build_forecast_cases(
         # a trained model is scored from the state it was trained from.
         tp = era5_terrain_product(ic_slice, grid, passes=smoothing_passes)
         init_carry = era5_to_spectral_carry(
-            ic_slice, grid, sigma, target_phis=tp, microphysics=microphysics)
+            ic_slice, grid, sigma, target_phis=tp, microphysics=microphysics,
+            microphysics_config=microphysics_config)
         init_state = carry_to_spectral_state(init_carry, grid)
 
         # The SAME forcing the training loader builds (prescribed SST, and
@@ -244,6 +269,12 @@ def build_forecast_cases(
         forcing = build_spectral_forcing(ic_slice, grid, times[i_ic], eval_year,
                                          aerosol=aerosol, sigma=sigma,
                                          ic_carry=init_carry)
+        if flux_climatology is not None:
+            forcing = with_flux_climatology(forcing, flux_climatology,
+                                            times[i_ic], max(leads))
+        if sea_ice_climatology is not None:
+            forcing = with_sea_ice_climatology(forcing, sea_ice_climatology,
+                                               times[i_ic])
 
         verif_by_lead = {}
         for lead in leads:
@@ -254,7 +285,8 @@ def build_forecast_cases(
                     f"{i_verif}) is beyond the ERA5 store (n_times={n_times}); "
                     "shorten --leads or pick earlier inits.")
             fields_wb2, valid_wb2 = _build_verification(
-                ds, i_verif, resolution_deg)
+                ds, i_verif, resolution_deg,
+                include_surface_pressure=include_surface_pressure)
             verif_by_lead[int(lead)] = {"fields": fields_wb2, "valid": valid_wb2}
 
         cases.append(ForecastCase(

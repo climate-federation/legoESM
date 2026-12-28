@@ -211,6 +211,7 @@ def test_aimip_factory_seifert_beheng_variant_requires_matching_scheme(monkeypat
     with pytest.raises(ValueError, match="requires microphysics='seifert_beheng'"):
         make_aimip_classical_spectral_physics(
             AIMIPClassicalParams.from_defaults(), None, 1.0,
+            convection_scheme="zhang_mcfarlane",
             microphysics_scheme="sundqvist", seifert_beheng_variant="icon_2mom")
 
 

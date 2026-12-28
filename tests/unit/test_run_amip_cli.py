@@ -6075,6 +6075,20 @@ def test_land_snow_scheme_and_emissivity_round_trip_and_decks():
         assert cfg.land_snow_scheme == want, deck
 
 
+def test_land_snow_layers_round_trip_and_refusal():
+    """Five equal layers by default, CLM5's with "clm5"; refused with a snowpack without
+    layers and for an unknown name."""
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    build = lambda *flags: build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--use-multilayer-land", *flags]), parser))
+    assert ExperimentConfig().land_snow_layers == build().land_snow_layers == "equal_mass"
+    on = build("--land-snow-scheme", "layered", "--land-snow-layers", "clm5")
+    assert on.land_snow_layers == "clm5" and "land_snow_layers" not in _errors_of(on)
+    assert "land_snow_layers='clm5' requires" in _errors_of(on._replace(land_snow_scheme="bulk"))
+    assert "Unknown land_snow_layers" in _errors_of(on._replace(land_snow_layers="clm4"))
+
+
 @pytest.mark.parametrize("argv, match", [
     (["--land-snow-scheme", "layered"], "use_multilayer_land"),
     (["--use-multilayer-land", "--land-snow-emissivity", "0.9"], "land_snow_emissivity"),
@@ -6317,8 +6331,8 @@ def test_surface_albedo_by_band_round_trip_and_refusal():
 
 
 def test_land_soil_heat_scheme_round_trip_and_refusal():
-    """The calibrated soil by default, CLM5's soil with the insulating snow layer in
-    the CAM-like deck (also with snow on leaves); refused without soil layers."""
+    """The calibrated soil by default, CLM5's soil with its five snow layers in the
+    CAM-like deck (also with snow on leaves); refused without soil layers."""
     from legoesm.driver.config import ExperimentConfig
     from legoesm.driver.run_config_yaml import load_yaml_config
     p = build_arg_parser()
@@ -6331,9 +6345,10 @@ def test_land_soil_heat_scheme_round_trip_and_refusal():
         p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
     on = build()
     assert on.land_soil_heat_scheme == "clm5"
-    assert on.land_snow_insulation and on.land_canopy_snow and on.land_canopy_implicit_ground_flux
+    assert (on.land_snow_scheme, on.land_snow_layers, on.land_snow_insulation) == ("layered", "clm5", False)
+    assert on.land_canopy_snow and on.land_canopy_implicit_ground_flux
     assert build("--land-soil-heat-scheme", "calibrated").land_soil_heat_scheme == "calibrated"
-    assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow "))
+    assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow ", "land_snow_"))
     assert "land_soil_heat_scheme" in _errors_of(on._replace(land_soil_heat_scheme="clm4"))
     assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
 
@@ -6365,6 +6380,26 @@ def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
                       (dict(land_canopy_plant_types=18), "land_canopy_plant_types must be"),
                       (dict(land_canopy_two_stream_albedo=False), "land_canopy_plant_types > 1 requires")):
         assert name in _errors_of(on._replace(**bad)), bad
+
+
+def test_land_canopy_sw_scheme_round_trip_and_refusal():
+    """Ryu's light by default, CLM5's in the CAM-like deck; refused without the brightness
+    and the plant constants it shares."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_canopy_sw_scheme == "ryu"
+    assert "land_canopy_sw_scheme" not in load_yaml_config(str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_canopy_sw_scheme == "clm5" and "land_canopy_sw_scheme" not in _errors_of(on)
+    assert build("--land-canopy-sw-scheme", "ryu").land_canopy_sw_scheme == "ryu"
+    assert "Unknown land_canopy_sw_scheme" in _errors_of(on._replace(land_canopy_sw_scheme="clm4"))
+    for off in (dict(land_canopy_two_stream_albedo=False), dict(land_canopy_plant_constants="calibrated")):
+        assert "land_canopy_sw_scheme='clm5' requires" in _errors_of(on._replace(**off)), off
 
 
 def _errors_of(cfg):
@@ -6925,6 +6960,18 @@ def test_large_yeager_width_flags_thread_to_config():
     assert cfg.surface_large_yeager_cd_cutoff_width == 0.25
 
 
+def test_sat_adjust_rh_width_flag_flows_to_config():
+    from legoesm.atmosphere.physics.microphysics._warm_rain import (
+        SEGMENT_SAT_ADJUST_RH_WIDTH)
+    parser = build_arg_parser()
+    cfg_def = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical", "--convection", "tiedtke"]), parser))
+    assert cfg_def.sat_adjust_rh_width == SEGMENT_SAT_ADJUST_RH_WIDTH
+    cfg_hard = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--convection", "tiedtke", "--sat-adjust-rh-width", "0.0"]), parser))
+    assert cfg_hard.sat_adjust_rh_width == 0.0
+
+
 def test_cam_dew_limiter_round_trips():
     """--cam-dew-limiter and its band reach ExperimentConfig, survive the AMIP
     flat round-trip and are validated."""
@@ -7306,25 +7353,18 @@ def test_prescribed_land_deck_selects_the_feature_explicitly():
     cfg.validate_strict()
 
 
-def test_two_leaf_implicit_ground_flux_is_refused_only_with_layered_snow():
+def test_two_leaf_implicit_ground_flux_is_accepted_over_every_snowpack():
     """The implicit ground flux (default on) works over the bulk snowpack, with and
-    without its thermal layer; validate_strict names it for the layered snowpack
-    unless the deck switches it off."""
+    without its thermal layer, and over snow layers."""
     parser = build_arg_parser()
     base = ["--dataset", "analytical", "--use-multilayer-land",
             "--land-surface-scheme", "two_leaf"]
     build = lambda *flags: build_config_from_args(
         _postprocess_args(parser.parse_args(base + list(flags)), parser))
-    assert "implicit_ground_flux" not in _errors_of(build("--land-snow-insulation"))
-    base += ["--land-snow-scheme", "layered"]
-    with pytest.raises(ValueError, match="implicit_ground_flux \\(on by default\\)"):
-        build().validate_strict()
-    off = build_config_from_args(_postprocess_args(parser.parse_args(
-        base + ["--no-land-canopy-implicit-ground-flux"]), parser))
-    try:          # this bare analytical deck fails other checks (no land mask)
-        off.validate_strict()
-    except ValueError as err:
-        assert "implicit_ground_flux (on by default)" not in str(err)
+    for snow in (["--land-snow-insulation"], ["--land-snow-scheme", "layered"]):
+        cfg = build(*snow)
+        assert cfg.land_canopy_implicit_ground_flux is None                # the scheme's default, on
+        assert "implicit_ground_flux" not in _errors_of(cfg)
 
 
 def test_spectral_production_selects_continuity_paired_sb():
@@ -7811,6 +7851,34 @@ def test_icon_koe_cli_round_trip_and_cadence_guard():
     assert cfg.cloud_scheme == "icon_koe"
     assert cfg.turbulence == "icon_turb"
     cfg._replace(rad_update_steps=2).validate_strict()
+
+
+def test_thompson_block_from_flag_and_deck(tmp_path):
+    """The form of microphysics=thompson arrives from --thompson and from a nested block of
+    --config; the default is the smooth form, an unknown form is refused."""
+    from legoesm.atmosphere.physics.microphysics.config import ThompsonConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    base = ["--dataset", "analytical", "--microphysics", "thompson", "--grid-type", "mpas"]
+
+    def config(parser, argv):
+        return build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+
+    assert config(build_arg_parser(), base).thompson is None and ThompsonConfig().smoothing == "smooth"
+    cfg = config(build_arg_parser(), [*base, "--thompson", '{"smoothing": "wrf"}'])
+    assert cfg.thompson == ThompsonConfig(smoothing="wrf")
+    deck = tmp_path / "thompson.yaml"
+    deck.write_text("thompson:\n  smoothing: wrf\n")
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    assert config(parser, base).thompson == cfg.thompson
+    with pytest.raises(ValueError, match="must be 'smooth', 'wrf'"):
+        cfg._replace(thompson=ThompsonConfig(smoothing="exact")).validate_strict()
+    with pytest.raises(ValueError, match="requires microphysics='thompson'"):
+        cfg._replace(microphysics="kessler").validate_strict()
+    null = config(build_arg_parser(), [*base, "--thompson", '{"cloud_sedimentation_to_precip": null}'])
+    with pytest.raises(ValueError, match="cloud_sedimentation_to_precip must be True or False"):
+        null.validate_strict()
 
 
 def test_thompson_aerosol_block_from_flag_and_deck(tmp_path):

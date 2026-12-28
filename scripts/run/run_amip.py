@@ -154,6 +154,8 @@ from legoesm.driver.config import (
     parse_gwd_spec,
     scheme_block_from_dict,
 )
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    SEGMENT_SAT_ADJUST_RH_WIDTH)
 from legoesm.driver.run_status import status_to_exit_code
 
 from legoesm import constants
@@ -1585,6 +1587,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Multilayer-land snowpack: bulk (one SWE reservoir) "
                              "or layered (5-layer pack solved with the soil "
                              "column). Requires --use-multilayer-land.")
+    parser.add_argument("--land-snow-layers", dest="land_snow_layers",
+                        choices=("equal_mass", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_snow_layers,
+                        help="Layers of the layered snowpack: five of equal mass "
+                             "(default), or thin upper layers, the heat "
+                             "conductivity and the store of meltwater of CLM5. "
+                             "clm5 requires --land-snow-scheme layered.")
     parser.add_argument("--land-snow-emissivity", dest="land_snow_emissivity",
                         type=float,
                         default=_EXPERIMENT_DEFAULTS.land_snow_emissivity,
@@ -1664,6 +1673,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "their own two-leaf canopy over the cell's one soil "
                              "(default 1 = the largest stands for the cell). More than "
                              "1 requires --land-canopy-two-stream-albedo.")
+    parser.add_argument("--land-canopy-sw-scheme", dest="land_canopy_sw_scheme",
+                        choices=("ryu", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_sw_scheme,
+                        help="Two-leaf canopy: how leaves and ground share the sunlight "
+                             "the column absorbs: ryu (default, extinction in clumped "
+                             "leaves) or clm5 (its two-stream over the leaves and stems "
+                             "above the snow; requires --land-canopy-two-stream-albedo "
+                             "and --land-canopy-plant-constants clm5).")
     parser.add_argument("--land-canopy-plant-constants", dest="land_canopy_plant_constants",
                         choices=("calibrated", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_canopy_plant_constants,
@@ -2365,6 +2382,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "nwfa_surface_source, nifa_surface_source, nifa_layer_source [1/(kg s)] between "
                              "nifa_layer_p_top_pa and nifa_layer_p_bottom_pa [Pa], smoothing (smooth, wrf or "
                              "a block of widths) (ThompsonAerosolConfig)")
+    parser.add_argument("--thompson", type=json.loads, default=None, metavar="JSON",
+                        help="Options of --microphysics thompson as a JSON object, or a nested block in "
+                             "--config: smoothing (smooth: water budget closed, or wrf: WRF bit for bit), "
+                             "cloud_sedimentation_to_precip, sed_substeps_max (ThompsonConfig)")
     parser.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
                         help="Warm-rain implementation for --microphysics kessler")
     parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
@@ -3117,6 +3138,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Multiplier on kk2000 accretion of cloud by "
                              "rain (MG2 accre_enhan; 1.0 = unscaled). "
                              "kk2000 only.")
+    parser.add_argument("--morrison-mg2-berg-eff-factor", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_berg_eff_factor"],
+                        dest="morrison_mg2_berg_eff_factor",
+                        help="CAM MG2 micro_mg_berg_eff_factor: multiplier on "
+                             "both MG2 Bergeron transfers (1.0 = CAM6). "
+                             "MG2 path only.")
     parser.add_argument("--morrison-mg2-drop-readjust-log-width", type=float,
                         default=ExperimentConfig._field_defaults[
                             "morrison_mg2_drop_readjust_log_width"],
@@ -3385,6 +3413,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "10 ms, 16 -> 24 ms, 96 -> 59 ms, 256 -> 131 ms). "
                              "Required counts: 8 on production sigma-36 at "
                              "112.5 s, 90 on CAM L32 at 600 s.")
+    parser.add_argument("--morrison-sed-cfl-substeps-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_sed_cfl_substeps_width"],
+                        help="RULE 5 width [sub-steps] of the jump of the "
+                             "whole-number fall sub-step counts; 0 = MG2's "
+                             "whole numbers.")
     parser.add_argument("--morrison-sed-cfl-substeps-strict", action="store_true",
                         default=False, dest="morrison_sed_cfl_substeps_strict",
                         help="With --morrison-sed-cfl-substeps: abort the run "
@@ -3537,6 +3571,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # convection (the kessler+sbm wind blow-up).  Default off => unchanged.
     parser.add_argument("--energy-consistent-moisture-clip",
                         action="store_true", default=False)
+    # Segment-tail saturation adjustment width (microphysics none only):
+    # width [fraction of q_sat] of the C1 smoothing; 0.0 = exact adjustment.
+    parser.add_argument("--sat-adjust-rh-width", type=float,
+                        default=SEGMENT_SAT_ADJUST_RH_WIDTH,
+                        help="Width [fraction of q_sat] of the smoothing of "
+                             "the saturation adjustment used with "
+                             "--microphysics none (0.0 = exact adjustment).")
     # Resolved-wind moisture advection through the cdgrid dycore (issue #771).
     # OPT-IN / experimental (advective form, not discretely mass-conserving) —
     # default OFF is bit-identical to the legacy column-locked moisture path.
@@ -4166,6 +4207,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
         thompson_aerosol=(None if args.thompson_aerosol is None
                           else scheme_block_from_dict("thompson_aerosol", args.thompson_aerosol)),
+        thompson=(None if args.thompson is None
+                  else scheme_block_from_dict("thompson", args.thompson)),
         nc_from_aerosol=args.aerosol_ccn,
         subgrid_autoconversion=args.subgrid_autoconversion,
         hard_saturation_adjustment=args.hard_saturation_adjustment,
@@ -4242,6 +4285,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_prescribed_z0m_from_file=args.land_prescribed_z0m_from_file,
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
         land_snow_scheme=args.land_snow_scheme,
+        land_snow_layers=args.land_snow_layers,
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,
         land_soil_vg_air_entry_m=args.land_soil_vg_air_entry_m,
@@ -4255,6 +4299,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_ground_exchange=args.land_ground_exchange,
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,
+        land_canopy_sw_scheme=args.land_canopy_sw_scheme,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,
@@ -4265,6 +4310,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         convective_cloud=args.convective_cloud,
         fix_moisture=args.fix_moisture,
         energy_consistent_moisture_clip=args.energy_consistent_moisture_clip,
+        sat_adjust_rh_width=args.sat_adjust_rh_width,
         moisture_advection=args.moisture_advection,
         topography=args.topography,
         topo_smoothing=args.topo_smoothing,
@@ -4358,6 +4404,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_autocon_fact=args.morrison_autocon_fact,
         morrison_ice_snow_d_auto=args.morrison_ice_snow_d_auto,
         morrison_accre_enhan_fact=args.morrison_accre_enhan_fact,
+        morrison_mg2_berg_eff_factor=args.morrison_mg2_berg_eff_factor,
         morrison_mg2_drop_readjust_log_width=args.morrison_mg2_drop_readjust_log_width,
         morrison_mg2_drop_early_reset_log_width=args.morrison_mg2_drop_early_reset_log_width,
         morrison_mg2_drop_sed_reset_log_width=args.morrison_mg2_drop_sed_reset_log_width,
@@ -4367,6 +4414,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_cirrus_rel_width=args.morrison_cirrus_rel_width,
         morrison_sed_cfl_substeps=args.morrison_sed_cfl_substeps,
         morrison_sed_cfl_substeps_max=args.morrison_sed_cfl_substeps_max,
+        morrison_sed_cfl_substeps_width=args.morrison_sed_cfl_substeps_width,
         morrison_sed_cfl_substeps_strict=args.morrison_sed_cfl_substeps_strict,
         morrison_do_graupel=args.morrison_do_graupel,
         morrison_warm_rain_incloud=args.morrison_warm_rain_incloud,

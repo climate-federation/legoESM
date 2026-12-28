@@ -232,7 +232,8 @@ def test_clip_q_removes_negative_moisture(grid_t8, sigma_coord, sfno_config):
     """A randomly-initialised net readily emits q<0; clip_q must remove it."""
     state = _state(grid_t8, sigma_coord)
     off = _model(grid_t8, sigma_coord, sfno_config, clip_q=False)
-    on = _model(grid_t8, sigma_coord, sfno_config, clip_q=True)
+    on = _model(grid_t8, sigma_coord, sfno_config, clip_q=True,
+                conserve_water_clip=False)
     q_off = np.asarray(off.step(state, _DT_SFNO).tracers["q_v"].data)
     q_on = np.asarray(on.step(state, _DT_SFNO).tracers["q_v"].data)
     assert q_off.min() < 0.0, (
@@ -241,6 +242,65 @@ def test_clip_q_removes_negative_moisture(grid_t8, sigma_coord, sfno_config):
     assert q_on.min() >= 0.0
     # Only the negatives moved.
     np.testing.assert_allclose(q_on, np.maximum(q_off, 0.0))
+
+
+def _total_water(out, grid, sigma):
+    """Global area-weighted water sum(q dsigma p_s w_lat) of a state (the
+    1/g and the planet's area are common factors)."""
+    from legoesm.grids.gaussian import sh_synthesis
+    ps = np.asarray(jnp.exp(sh_synthesis(grid, out.lnps_hat.data)))
+    q = np.asarray(out.tracers["q_v"].data, dtype=np.float64)
+    col = np.tensordot(q, np.asarray(sigma.dsigma), axes=([2], [0])) * ps
+    return float(np.sum(np.asarray(grid.weights)[:, None] * col))
+
+
+def _noisy_moist_state(grid, sigma, seed=0):
+    """Moist state with many negative cells and some net-negative columns but
+    a POSITIVE global total (the regime the conserving clip claims), plus
+    values inside the smoothing band."""
+    rng = np.random.default_rng(seed)
+    q = 2e-3 + 3e-3 * rng.standard_normal((grid.n_lat, grid.n_lon,
+                                            sigma.n_levels))
+    q[0, :3, :] = 5e-8                                   # inside the band
+    st = _state(grid, sigma)
+    return st._replace(tracers={"q_v": st.tracers["q_v"].replace(
+        data=jnp.asarray(q))})
+
+
+def test_conserving_clip_keeps_the_global_water(grid_t8, sigma_coord,
+                                                sfno_config):
+    """RULE 0: with conserve_water_clip (the default) the post-step clip keeps
+    exactly the water it was handed, every value >= 0; the plain clip ADDS
+    water on the same state (the defect this removes)."""
+    raw = _noisy_moist_state(grid_t8, sigma_coord)
+    q_raw = np.asarray(raw.tracers["q_v"].data)
+    w_raw = _total_water(raw, grid_t8, sigma_coord)
+    col = np.tensordot(q_raw, np.asarray(sigma_coord.dsigma), axes=([2], [0]))
+    assert q_raw.min() < 0.0 and col.min() < 0.0 and w_raw > 0.0, "vacuous"
+    fixed = _model(grid_t8, sigma_coord, sfno_config, clip_q=True
+                   )._apply_postprocess(raw, raw)
+    plain = _model(grid_t8, sigma_coord, sfno_config, clip_q=True,
+                   conserve_water_clip=False)._apply_postprocess(raw, raw)
+    assert SFNOPrimitiveEquationConfig().conserve_water_clip is True
+    assert np.asarray(fixed.tracers["q_v"].data).min() >= 0.0
+    np.testing.assert_allclose(_total_water(fixed, grid_t8, sigma_coord),
+                               w_raw, rtol=1e-12)
+    assert _total_water(plain, grid_t8, sigma_coord) > w_raw * (1 + 1e-3)
+
+
+def test_conserving_clip_is_differentiable(grid_t8, sigma_coord, sfno_config):
+    """The rescale is a guarded quotient: the gradient of a loss on the
+    clipped moisture w.r.t. the predicted moisture is finite and non-zero."""
+    raw = _noisy_moist_state(grid_t8, sigma_coord)
+    model = _model(grid_t8, sigma_coord, sfno_config, clip_q=True)
+
+    def loss(q):
+        st = raw._replace(tracers={"q_v": raw.tracers["q_v"].replace(data=q)})
+        return jnp.sum(model._apply_postprocess(st, st).tracers["q_v"].data
+                       ** 2)
+
+    g = jax.grad(loss)(raw.tracers["q_v"].data)
+    assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.abs(g).sum()) > 0.0
 
 
 def test_clip_q_is_a_noop_without_tracers(grid_t8, sigma_coord, sfno_config):

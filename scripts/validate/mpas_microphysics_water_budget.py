@@ -44,7 +44,7 @@ for _pv in filter(None, EXTRA.pop("patch_thompson", "").split(",")):
     _n, _v = _pv.split(":")
     print("PATCH thompson_wrf", _n, getattr(_TW, _n), "->", float(_v))
     setattr(_TW, _n, float(_v))
-# thompson_wrf_exact=1: run Thompson with WRF's cloud-sedimentation loss.
+# thompson_wrf_exact=1: run Thompson as WRF does, cloud-sedimentation loss included.
 WRF_EXACT = EXTRA.pop("thompson_wrf_exact", "0") == "1"
 DT = 600.0
 phys = dict(radiation="gray", rad_update_steps=1, convection="none",
@@ -154,10 +154,10 @@ _orig_micro = getattr(MI, _MICRO_FN)
 def micro(T, q_v, h, p_full, p_half, rho, dz, dt, *a, **kw):
     if WRF_EXACT:
         if a:
-            a = (a[0]._replace(cloud_sedimentation_to_precip=False),) + a[1:]
+            a = (a[0]._replace(cloud_sedimentation_to_precip=False, smoothing="wrf"),) + a[1:]
         else:
             kw["config"] = kw.get("config", ThompsonConfig())._replace(
-                cloud_sedimentation_to_precip=False)
+                cloud_sedimentation_to_precip=False, smoothing="wrf")
     o = _orig_micro(T, q_v, h, p_full, p_half, rho, dz, dt, *a, **kw)
     mass = (p_half[:, 1:] - p_half[:, :-1]) / constants.g
     a_c = area.reshape(-1)

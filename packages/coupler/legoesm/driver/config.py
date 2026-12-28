@@ -25,10 +25,12 @@ from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.microphysics.config import (
-    ThompsonAerosolConfig, thompson_smoothing)
+    ThompsonAerosolConfig, ThompsonConfig, thompson_smoothing, validate_thompson_config)
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
 from legoesm.land import snow_column as _snow_column
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    SEGMENT_SAT_ADJUST_RH_WIDTH)
 from legoesm.ice import shortwave as _ice_sw
 
 # Snow emissivity: ONE default and ONE legal range, both owned by the snow
@@ -48,7 +50,7 @@ _ICE_MELT_WIDTH_BOUNDS = (_ice_sw.__param_spec__["PrescribedIceSurfaceConfig"]
 # Empty string = not an AIMIP run (preserves backward-compat for
 # existing AMIP configs).
 AIMIP_VARIANTS: tuple[str, ...] = (
-    "", "classical", "column_nn", "sfno_physics", "sfno_full",
+    "", "classical", "column_nn", "sfno_full",
 )
 
 
@@ -2262,7 +2264,7 @@ class ExperimentConfig(NamedTuple):
     # When set, ``scripts/run/run_aimip.py`` dispatches to the matching
     # training entry point and ``validate_strict`` enforces the
     # corresponding scheme prerequisites.
-    aimip_variant: str = ""  # "", classical, column_nn, sfno_physics, sfno_full
+    aimip_variant: str = ""  # "", classical, column_nn, sfno_full
 
     # Performance
     precision: str = "fp32"           # fp32, fp64, mixed, or mixed_fp64_storage
@@ -2972,16 +2974,43 @@ class ExperimentConfig(NamedTuple):
     # "calibrated" = the two-leaf canopy's own with its Ball-Berry stomata, "clm5" =
     # CLM5's with its Medlyn stomata at the leaf surface (CanopyConfig.plant_constants).
     land_canopy_plant_constants: str = "calibrated"
+    # MorrisonConfig.sed_cfl_substeps_width: RULE 5 width [sub-steps] of the jump
+    # of the whole-number fall sub-step counts (morrison_sed_cfl_substeps=True); 0 =
+    # MG2's whole numbers.  Range [0, 1], checked in validate_strict.
+    morrison_sed_cfl_substeps_width: float = 0.1
     # Options of microphysics="thompson_aerosol" (WRF mp_physics=28): start
     # profiles, surface sources, the ice-nuclei seeding layer and the choice
     # between the smooth form and WRF's own switches, all of
     # microphysics.config.ThompsonAerosolConfig.  None = that class's defaults.
     thompson_aerosol: ThompsonAerosolConfig | None = None
+    # Options of microphysics="thompson" (WRF mp_physics=8), above all smoothing:
+    # "smooth" (default: water budget closed, differentiable) or "wrf" (bit for
+    # bit): microphysics.config.ThompsonConfig.  None = that class's defaults.
+    thompson: ThompsonConfig | None = None
     # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
     # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
     # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
     # skin temperature the ground's heat flux then swings a third as much.
     land_ice_sheet_firn_density_kg_m3: float | None = None
+    # Layers of the five-layer snowpack (land_snow_scheme="layered"): "equal_mass" =
+    # five of equal mass, conductivity after Sturm (1997), meltwater up to 5 % of the ice;
+    # "clm5" = thin upper layers as CLM5 keeps them (at most 1.5, 3.2, 6.8 and 14.2 cm),
+    # its conductivity (Jordan 1991: better in light snow) and its store of meltwater in
+    # the pores (1.5 to 6 times as much), which refreezes at night (SnowColumnConfig).
+    land_snow_layers: str = "equal_mass"
+    # MorrisonConfig.mg2_berg_eff_factor = CAM micro_mg_berg_eff_factor; read
+    # only on the MG2 snow path (needs morrison_warm_rain_incloud).
+    morrison_mg2_berg_eff_factor: float = 1.0
+    # Segment-tail saturation adjustment (runs only with microphysics='none'):
+    # width [fraction of q_sat] of the C1 smoothing at saturation.
+    # Default 1/300 (3-way re-vote 2026-11-06); 0.0 = the exact adjustment.  See
+    # microphysics._warm_rain.saturation_adjustment_increment (KNOWN DIFFERENCE).
+    sat_adjust_rh_width: float = SEGMENT_SAT_ADJUST_RH_WIDTH
+    # Who absorbs the sunlight that the two-leaf canopy does not reflect: "ryu" =
+    # exponential extinction in clumped leaves, the ground takes the rest; "clm5" =
+    # CLM5's two-stream over the leaves and stems above the snow, between sunlit leaves,
+    # shaded leaves and the (snowy) ground (CanopyConfig.sw_scheme).
+    land_canopy_sw_scheme: str = "ryu"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3955,6 +3984,20 @@ class ExperimentConfig(NamedTuple):
                 "land_ground_exchange='clm5' requires use_multilayer_land with "
                 "land_surface_scheme='two_leaf' (the canopy that takes it) and "
                 "land_params_refresh (only the refresh carries the stem area).")
+        if self.land_snow_layers not in ("equal_mass", "clm5"):
+            errors.append(f"Unknown land_snow_layers {self.land_snow_layers!r}; "
+                          "expected 'equal_mass' or 'clm5'.")
+        if self.land_snow_layers == "clm5" and self.land_snow_scheme != "layered":
+            errors.append("land_snow_layers='clm5' requires land_snow_scheme='layered': "
+                          "no other snowpack has layers.")
+        if self.land_canopy_sw_scheme not in ("ryu", "clm5"):
+            errors.append(f"Unknown land_canopy_sw_scheme {self.land_canopy_sw_scheme!r}; "
+                          "expected 'ryu' or 'clm5'.")
+        if self.land_canopy_sw_scheme == "clm5" and not (
+                self.land_canopy_two_stream_albedo and self.land_canopy_plant_constants == "clm5"):
+            errors.append("land_canopy_sw_scheme='clm5' requires land_canopy_two_stream_albedo "
+                          "(it divides the light which that brightness leaves) and "
+                          "land_canopy_plant_constants='clm5' (their leaf capacities).")
         if self.land_canopy_plant_constants not in ("calibrated", "clm5"):
             errors.append("Unknown land_canopy_plant_constants "
                           f"{self.land_canopy_plant_constants!r}; expected 'calibrated' or 'clm5'.")
@@ -3968,12 +4011,10 @@ class ExperimentConfig(NamedTuple):
         elif self.land_canopy_plant_types > 1 and not self.land_canopy_two_stream_albedo:
             errors.append("land_canopy_plant_types > 1 requires land_canopy_two_stream_albedo "
                           "(the types share the brightness of all plants of the cell).")
-        if self.land_canopy_snow and not (
-                self.land_canopy_snow_masking and self.land_snow_scheme == "bulk"):
+        if self.land_canopy_snow and not self.land_canopy_snow_masking:
             errors.append(
-                "land_canopy_snow requires land_canopy_snow_masking and "
-                "land_snow_scheme='bulk': the canopy snow feeds the albedo through "
-                "the masking and unloads into the bulk snowpack.")
+                "land_canopy_snow requires land_canopy_snow_masking: the canopy snow "
+                "feeds the albedo through the masking.")
         _cs_over = {k: getattr(self, f"land_canopy_snow_{k}") for k in (
             "temperature_width_K", "relative_width", "fcansno_ramp")
             if getattr(self, f"land_canopy_snow_{k}") is not None}
@@ -3988,10 +4029,6 @@ class ExperimentConfig(NamedTuple):
                 validate_canopy_snow_config(CanopySnowConfig()._replace(**_cs_over))
             except ValueError as exc:
                 errors.append(f"land_canopy_snow_*: {exc}")
-        if self.land_canopy_snow_masking and self.land_snow_scheme == "layered":
-            errors.append(
-                "land_canopy_snow_masking is not supported with land_snow_scheme="
-                "'layered' yet (the masking would not read the pack's snow).")
         if self.land_snow_insulation and not self.use_multilayer_land:
             errors.append(
                 "land_snow_insulation requires use_multilayer_land: only the "
@@ -4619,6 +4656,13 @@ class ExperimentConfig(NamedTuple):
                 errors.append("the thompson_aerosol block requires microphysics='thompson_aerosol'")
             try:
                 validate_thompson_aerosol_config(self.thompson_aerosol)
+            except (ValueError, TypeError) as exc:
+                errors.append(str(exc))
+        if self.thompson is not None:
+            if self.microphysics != "thompson":
+                errors.append("the thompson block requires microphysics='thompson'")
+            try:
+                validate_thompson_config(self.thompson)
             except (ValueError, TypeError) as exc:
                 errors.append(str(exc))
         if self.microphysics == "thompson_aerosol" and not (
@@ -6274,6 +6318,7 @@ class ExperimentConfig(NamedTuple):
             ("morrison_ice_nuc_radius", 5.0e-7, 3.0e-5),
             ("morrison_autocon_fact", 0.1, 20.0),
             ("morrison_accre_enhan_fact", 0.1, 10.0),
+            ("morrison_mg2_berg_eff_factor", 0.0, 1.5),
         ):
             _v = getattr(self, _f)
             if _v is None and _f == "morrison_ice_snow_d_auto":
@@ -6310,6 +6355,14 @@ class ExperimentConfig(NamedTuple):
                 "morrison_hom_ice_nuc_N override requires "
                 "homogeneous_ice_nucleation=True — the leaf is consumed only "
                 "by the hom-nucleation branch and would be silently inert.")
+        # ponytail: checks the in-cloud warm-rain switch only; the MG2 snow
+        # path also needs a prognostic snow number, known only from the state.
+        if ("morrison_mg2_berg_eff_factor" in _morrison_touched
+                and not self.morrison_warm_rain_incloud):
+            raise ValueError(
+                "morrison_mg2_berg_eff_factor override requires "
+                "morrison_warm_rain_incloud=True (MG2 path); elsewhere it "
+                "would be silently inert.")
         _wrs = ("kk2000", "kk2000_cam6", "seifert_beheng",
                 "seifert_beheng_sb2001")
         if self.morrison_warm_rain_scheme not in (None, *_wrs):
@@ -6389,13 +6442,6 @@ class ExperimentConfig(NamedTuple):
                                  ).validate()
                 except ValueError as exc:
                     errors.append(f"land_canopy_*: {exc}")
-        if (self.use_multilayer_land and self.land_surface_scheme == "two_leaf"
-                and self.land_snow_scheme == "layered"
-                and self.land_canopy_implicit_ground_flux is not False):
-            errors.append(
-                "land_canopy_implicit_ground_flux (on by default) is implemented for "
-                "the bulk snowpack only; with land_snow_scheme='layered' set "
-                "land_canopy_implicit_ground_flux: false")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
@@ -6533,6 +6579,9 @@ class ExperimentConfig(NamedTuple):
                                    or self.morrison_specified_nc_droplet_sedimentation is True),
                 "microphysics='morrison' and morrison_prognostic_droplet_number=True "
                 "or morrison_specified_nc_droplet_sedimentation=True"),
+            "morrison_sed_cfl_substeps_width": (
+                lambda: _morr and self.morrison_sed_cfl_substeps is True,
+                "microphysics='morrison' and morrison_sed_cfl_substeps=True"),
             "morrison_qsfm_freeze_ramp_K": (
                 lambda: _morr and self.cloud_cam6_do_subgrid_growth is True,
                 "microphysics='morrison' and cloud_cam6_do_subgrid_growth=True"),
@@ -7341,6 +7390,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps=amip_cfg.morrison_sed_cfl_substeps,
             morrison_sed_cfl_substeps_max=amip_cfg.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=amip_cfg.morrison_sed_cfl_substeps_strict,
+            morrison_sed_cfl_substeps_width=amip_cfg.morrison_sed_cfl_substeps_width,
             morrison_do_graupel=amip_cfg.morrison_do_graupel,
             unfused_radiation=getattr(amip_cfg, 'unfused_radiation', False),
             diurnal_cycle=amip_cfg.diurnal_cycle,
@@ -7392,6 +7442,8 @@ class ExperimentConfig(NamedTuple):
             fix_moisture=getattr(amip_cfg, 'fix_moisture', False),
             energy_consistent_moisture_clip=getattr(
                 amip_cfg, 'energy_consistent_moisture_clip', False),
+            sat_adjust_rh_width=getattr(
+                amip_cfg, "sat_adjust_rh_width", SEGMENT_SAT_ADJUST_RH_WIDTH),
             moisture_advection=getattr(amip_cfg, 'moisture_advection', False),
             topography=amip_cfg.topography,
             topo_smoothing=amip_cfg.topo_smoothing,
@@ -7578,7 +7630,7 @@ class ExperimentConfig(NamedTuple):
             raise ValueError(
                 "to_amip_config: the legacy AMIP config format cannot carry "
                 f"physics_gradient={self.physics_gradient!r}; it would be dropped.")
-        for name in ("icon_koe", "thompson_aerosol"):
+        for name in ("icon_koe", "thompson_aerosol", "thompson"):
             if getattr(self, name) is not None:
                 raise ValueError(f"to_amip_config: the legacy AMIP config format cannot carry {name}")
         from legoesm.forcing.amip_config import AMIPExperimentConfig
@@ -7611,6 +7663,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps=self.morrison_sed_cfl_substeps,
             morrison_sed_cfl_substeps_max=self.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=self.morrison_sed_cfl_substeps_strict,
+            morrison_sed_cfl_substeps_width=self.morrison_sed_cfl_substeps_width,
             morrison_do_graupel=self.morrison_do_graupel,
             diurnal_cycle=self.diurnal_cycle,
             co2_ppmv=self.co2_ppmv,
@@ -7644,6 +7697,7 @@ class ExperimentConfig(NamedTuple):
             gravity_wave_drag=self.gravity_wave_drag,
             fix_moisture=self.fix_moisture,
             energy_consistent_moisture_clip=self.energy_consistent_moisture_clip,
+            sat_adjust_rh_width=self.sat_adjust_rh_width,
             topography=self.topography,
             topo_smoothing=self.topo_smoothing,
             T_init=self.T_init,
@@ -7802,7 +7856,8 @@ from legoesm.driver.run_config_yaml import (  # noqa: E402
 
 # Optional nested scheme blocks of ExperimentConfig: {} in YAML/JSON, None = unset.
 _OPTIONAL_SCHEME_BLOCKS = {
-    "icon_koe": IconCloudCoverConfig, "thompson_aerosol": ThompsonAerosolConfig}
+    "icon_koe": IconCloudCoverConfig, "thompson_aerosol": ThompsonAerosolConfig,
+    "thompson": ThompsonConfig}
 
 
 def scheme_block_from_dict(key: str, block):

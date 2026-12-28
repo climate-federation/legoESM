@@ -6,7 +6,7 @@ These correctors adjust SFNO predictions to preserve:
 Atmosphere:
 - Global dry air mass (via uniform surface pressure correction)
 - Global moisture budget (via proportional humidity correction)
-- Non-negative humidity (clipping)
+- Non-negative humidity (smooth C1 clipping; width 0 = hard clip)
 
 Ocean:
 - Global ocean volume (via uniform eta correction)
@@ -123,20 +123,48 @@ def correct_moisture(
     return q_new * ratio
 
 
-def clip_humidity(q: jnp.ndarray) -> jnp.ndarray:
-    """Enforce non-negative specific humidity.
+def clip_humidity(q: jnp.ndarray, *, width_kg_kg: float) -> jnp.ndarray:
+    """Non-negative specific humidity: a C1 smooth clip, ONE function for both
+    sfno_full pipelines (AIMIP and WeatherBench; user 2026-11-09).
+
+    ``width_kg_kg == 0`` is exactly the hard clip ``jnp.maximum(q, 0)``.
+    ``width_kg_kg > 0`` is :func:`legoesm.core.smooth.positive_part_c1` with
+    sharpness ``1 / width_kg_kg``: exactly 0 for ``q <= 0``, exactly ``q`` for
+    ``q >= width_kg_kg``, and a cubic ramp ``q**2 (2 - q/w) / w`` in between
+    whose value and slope match at both ends.
+
+    KNOWN DIFFERENCE (repo RULE 5: differentiability is not traded for the
+    hard clip): the hard clip (ACE2 corrector step 1) sets negative q to zero
+    and leaves everything else unchanged, and its derivative is a 0/1 step.
+    Inside the band ``0 < q < w`` the smooth clip returns slightly LESS than
+    ``max(q, 0)``. The shortfall is at most ``4 w / 27`` (at ``q = w/3``), so
+    at the default ``w = 1e-7 kg/kg`` it is at most 1.48e-8 kg/kg; the
+    per-case values are pinned in tests/unit/test_clip_humidity_smooth.py.
+    Invariant broken: the output is not ``max(q, 0)`` inside the band. It is
+    never negative and never above ``max(q, 0)``: relative to the hard clip it
+    removes slightly more water inside the band, never less. (Like the hard
+    clip, it ADDS water wherever ``q < 0``, by setting it to zero.)
+    ``width_kg_kg = 0`` recovers the hard clip exactly.
 
     Parameters
     ----------
     q : array
-        Specific humidity (any shape).
+        Specific humidity [kg/kg] (any shape).
+    width_kg_kg : float
+        Width of the smoothing band [kg/kg]; static Python float >= 0.
 
     Returns
     -------
     array
-        Clipped humidity with q >= 0.
+        Clipped humidity, ``>= 0``.
     """
-    return jnp.maximum(q, 0.0)
+    from legoesm.core.smooth import positive_part_c1
+
+    if not width_kg_kg >= 0.0:
+        raise ValueError(f"width_kg_kg must be >= 0, got {width_kg_kg!r}")
+    if width_kg_kg == 0.0:
+        return jnp.maximum(q, 0.0)
+    return positive_part_c1(q, 1.0 / width_kg_kg)
 
 
 # ============================================================================

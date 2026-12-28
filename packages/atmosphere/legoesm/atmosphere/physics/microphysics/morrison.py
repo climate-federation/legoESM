@@ -126,6 +126,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     mg2_ice_lambda_bounds,
     mg2_ice_sedimentation,
     mg2_ice_slope,
+    mg2_limited_sink,
     mg2_qi_conservation_ratio,
     div_gated_tangent,
     mg2_snow_number_limiter,
@@ -229,6 +230,9 @@ _NUC_T_THRESHOLD_K = 265.15      # heterogeneous ice-nucleation T threshold [K]
 _NUC_RH_ICE_THRESHOLD = 1.08     # ice-nucleation RH_ice gate
 _NUC_RH_LIQ_THRESHOLD = 0.999    # liquid-nucleation RH_liq gate
 _MG2_OMSM = 1.0 - 1.0e-5           # MG2 limiter round-off margin omsm, micro_mg_utils.F90:117
+# Gradient only: ice of which less than this fraction is left after the step is a small
+# difference of two large numbers; it does not steer the ice number (end-of-step limits).
+_ICE_LEFT_FRACTION = 0.1
 _MG2_ACCRETION_VARCOEF_EXP = 1.15  # MG2 accrete_cloud_water_rain var_coef(relvar, 1.15), micro_mg_utils.F90:1317
 # MG2 ice nucleation from naai (micro_mg2_0.F90:334, :1117-1118; microp_aero.F90:73)
 _MG2_ICENUCT_OFFSET_K = 5.0        # icenuct = tmelt - 5
@@ -1359,7 +1363,7 @@ def morrison_microphysics(
     # The legacy "bergeron_heuristic" over-glaciates (~50× faster than the
     # deposition physics supports). M2, iter-13.
     if mg2_snow:
-        bergeron = _berg
+        bergeron = _berg * config.mg2_berg_eff_factor
     elif config.wbf_scheme == "emergent":
         bergeron = jnp.zeros_like(q_c)
     elif config.wbf_scheme == "bergeron_heuristic":
@@ -1432,7 +1436,7 @@ def morrison_microphysics(
     #     1527-1531): cloud liquid -> snow, grid = bergs*lcldm (:1894).
     if mg2_snow and config.do_snow_deposition:
         bergs = mg2_bergeron_snow(T, q_c_ic, q_sic, q_sat_mg2, q_sat_i_mg2, eps_s,
-                                  RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness) * cf_eff
+                                  RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness) * cf_eff * config.mg2_berg_eff_factor
     else:
         bergs = jnp.zeros_like(q_c)
 
@@ -2148,20 +2152,22 @@ def morrison_microphysics(
             # approved smooth min at sharpness 100.  nsubi = 0.
             _nisrc = (dN_i_nuc + nsacwi + het_frz_ni
                       + freeze_N_to_ice / jnp.clip(rho, _RHO_FLOOR))
-            # Gradient gate keys on the stock N_i (a number) against the mass
-            # threshold, so it practically never closes here: keying it on
-            # q_i instead was MEASURED to bring the physics-call adjoint back
-            # to 1e75 (stopping only the factor's derivative breaks the exact
-            # sink x (stock/sink) cancellation and exposes nprci's own
-            # derivative at near-zero q_i; .physics-validator/
-            # mg2_absent_gradient_gate/README.md, section 5).
-            # nprai (mg2_snow_accretes_ice; 0 when off) shares the ratio
-            # with nprci, as in MG2.
-            _ni_ratio = mg2_qi_conservation_ratio(
-                jnp.clip(N_i, 0.0), _nisrc, nprci_ferrier + nprai, dt,
+            # The limited sink with its exact product derivative
+            # (mg2_limited_sink): a gate on the factor alone drops the
+            # sink x (stock/sink) cancellation, and the gate keyed on the
+            # stock N_i closed exactly at N_i = 0 with q_i > 0, where the
+            # post-process number then carried a tangent 1e5 too large
+            # (.physics-validator/mg2_absent_gradient_gate/README.md, s. 7).
+            # nprai (mg2_snow_accretes_ice; 0 when off) shares the limiter
+            # with nprci, as in MG2: both are parts of the one total sink.
+            _ni_stock = jnp.clip(N_i, 0.0)
+            _ni_snk = nprci_ferrier + nprai
+            dN_i_autoconv = mg2_limited_sink(
+                nprci_ferrier, _ni_stock, _nisrc, _ni_snk, dt,
                 _MG2_OMSM, width=1.0 / MG2_CAP_SHARPNESS)
-            dN_i_autoconv = nprci_ferrier * _ni_ratio
-            nprai = nprai * _ni_ratio
+            nprai = mg2_limited_sink(
+                nprai, _ni_stock, _nisrc, _ni_snk, dt,
+                _MG2_OMSM, width=1.0 / MG2_CAP_SHARPNESS)
         else:
             dN_i_autoconv = jnp.minimum(nprci_ferrier * qi_scale,
                                         jnp.clip(N_i, 0.0) / jnp.clip(dt, 1.0))
@@ -2521,6 +2527,7 @@ def morrison_microphysics(
             f"linear in it), got {config.sed_cfl_substeps_max!r}")
     _nsub_max = int(config.sed_cfl_substeps_max)
     _nsub = (_nsub_max if config.sed_cfl_substeps else 1)
+    _wsub = config.sed_cfl_substeps_width  # RULE 5, see output.fading_substep
     dN_i_subl = jnp.maximum(-dq_i_dep, 0.0) * _ni_pos / _qi_floor
     if mg2_snow:
         dN_i_subl = jnp.zeros_like(dN_i_subl)    # MG2 sublim_factor = 0 (S10.6 4a)
@@ -2560,6 +2567,7 @@ def morrison_microphysics(
         return_surface_flux=True,
         extra_sink=rain_sed_reserve,
         n_substeps_max=_nsub, cfl_speed=V_n_r, return_substeps=True,
+        count_width=_wsub,
     )
     if not _mg2_ice_sed:
         sed_i, precip_i, _req_i = sedimentation_tendency(
@@ -2567,11 +2575,13 @@ def morrison_microphysics(
             extra_sink=(aggregation + prai + melt_ice
                         + jnp.maximum(-dq_i_dep, 0.0)),
             n_substeps_max=_nsub, cfl_speed=V_n_i, return_substeps=True,
+            count_width=_wsub,
         )
     sed_s, precip_s, _req_s = sedimentation_tendency(
         q_s_sed, rho, V_t_s, dz, dt=dt, return_surface_flux=True,
         extra_sink=snow_sed_reserve,
         n_substeps_max=_nsub, cfl_speed=V_n_s, return_substeps=True,
+        count_width=_wsub,
     )
     # Graupel sedimentation. In-column q_g sinks sharing the step are melting
     # AND sublimation (the negative PRDG branch); both reserve mass so sed +
@@ -2580,6 +2590,7 @@ def morrison_microphysics(
         q_g, rho, V_t_g, dz, dt=dt, return_surface_flux=True,
         extra_sink=melt_graupel + jnp.maximum(-prdg, 0.0),
         n_substeps_max=_nsub, cfl_speed=V_n_g, return_substeps=True,
+        count_width=_wsub,
     )
     # Required (unclipped) count, max over species; the number calls below
     # share each species' count (cfl_speed pairs mass and number speeds).
@@ -2614,7 +2625,7 @@ def morrison_microphysics(
     rho_eff = jnp.maximum(rho, _RHO_FLOOR)
     sed_N_r = rho_eff * sedimentation_tendency(
         jnp.clip(N_r_sed, 0.0) / rho_eff, rho_eff, V_n_r, dz, dt=dt,
-        n_substeps_max=_nsub, cfl_speed=V_t_r)
+        n_substeps_max=_nsub, cfl_speed=V_t_r, count_width=_wsub)
     # Ice-NUMBER sinks sharing this step with number sedimentation — melt,
     # sublimation (both mass-proportional; melt_ice / dq_i_dep are FINAL
     # donor-clamped values here) and the ice->snow autoconversion number
@@ -2630,17 +2641,17 @@ def morrison_microphysics(
         sed_N_i = sedimentation_tendency(
             jnp.clip(N_i, 0.0), rho, V_n_i, dz, dt=dt,
             extra_sink=dN_i_melt + dN_i_subl + dN_i_autoconv + nprai,
-            n_substeps_max=_nsub, cfl_speed=V_t_i)
+            n_substeps_max=_nsub, cfl_speed=V_t_i, count_width=_wsub)
     if snow_double_moment:
         # N_s is per-mass ⇒ same flux form as q (UNS number-weighted speed).
         sed_N_s = sedimentation_tendency(
             jnp.clip(N_s_sed, 0.0), rho, V_n_s, dz, dt=dt,
-            n_substeps_max=_nsub, cfl_speed=V_t_s)
+            n_substeps_max=_nsub, cfl_speed=V_t_s, count_width=_wsub)
     if graupel_double_moment:
         # N_g per-mass ⇒ same flux form as q (UNG number-weighted speed).
         sed_N_g = sedimentation_tendency(
             jnp.clip(N_g, 0.0), rho, V_n_g, dz, dt=dt,
-            n_substeps_max=_nsub, cfl_speed=V_t_g)
+            n_substeps_max=_nsub, cfl_speed=V_t_g, count_width=_wsub)
 
 
     # === LATENT HEATING ===
@@ -2806,6 +2817,7 @@ def morrison_microphysics(
          _req_c) = mg2_cloud_sedimentation(
             q_c + dq_c_dt * dt, _nc_sed_kg, cf_eff, T, rho,
             p_half, dt, _nsub, presence_top=config.mg2_presence_ramp_top,
+            count_width=_wsub,
             # RULE 5: the fall-speed size reset rounded by its width (0 = MG2's
             # hard clip; KNOWN DIFFERENCE in mg2_droplet_fall_coefficients)
             number_cap_log_width=config.mg2_drop_sed_reset_log_width,
@@ -3083,9 +3095,13 @@ def morrison_microphysics(
     # alternated 0 <-> lami_min across steps, and a q_i floor in the lower
     # bound created number in CLEAR AIR — both codex 2026-07-28 round 1).
     q_i_new = jnp.maximum(jnp.clip(q_i, 0.0) + dq_i_dt * dt, 0.0)
+    # Gradient only: what is left where the step takes nearly all of the ice must
+    # not steer the number (new ice, from splinters for example, does).
+    _q_i_lim = mg2_absent_gradient_gate(
+        q_i_new, q_i_new, _ICE_LEFT_FRACTION * jnp.clip(q_i, 0.0))
     _ci_psd = jnp.pi * config.rho_cloud_ice
-    n_i_hi = lami_hi ** 3 * q_i_new / _ci_psd
-    n_i_lo = lami_lo ** 3 * q_i_new / _ci_psd
+    n_i_hi = lami_hi ** 3 * _q_i_lim / _ci_psd
+    n_i_lo = lami_lo ** 3 * _q_i_lim / _ci_psd
     _n_i_post = jnp.clip(N_i, 0.0) + dN_i_dt * dt
     n_i_new = jnp.clip(_n_i_post, n_i_lo, n_i_hi)
     n_i_new = jnp.where(q_i_new > 1.0e-14, n_i_new, 0.0)

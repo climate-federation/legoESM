@@ -4,7 +4,9 @@ program ts_oracle
   ! 830-831 (weighted rho/tau), 1320-1338 (preamble) and 1381-1518 (per-band albedo)
   ! on one patch.  Only edits: patch%itype(p) -> 1 (one PFT row).  mpe = 1e-6 (clm_varcon).
   ! Input row: elai esai xl coszen fcansno rhol_v rhol_n taul_v taul_n rhos_v rhos_n taus_v taus_n albg_v albg_n
-  ! Output row: albd_vis albi_vis albd_nir albi_nir.  Feeds tests/land/unit/test_canopy_snow_albedo.py::FORTRAN.
+  ! Output rows: albd_vis albi_vis albd_nir albi_nir, then per band (vis, nir)
+  ! fabd_sun fabd_sha ground_d fabi_sun fabi_sha ground_i (ground = (1-albgr) x transmitted).
+  ! Feeds tests/land/unit/test_canopy_snow_albedo.py::FORTRAN, FORTRAN_ABSORBED.
   implicit none
   integer, parameter :: r8 = selected_real_kind(12)
   integer, parameter :: numrad = 2
@@ -201,5 +203,10 @@ program ts_oracle
           end if
     end do
     write(*,'(4es25.16)') albd(1,1), albi(1,1), albd(1,2), albi(1,2)
+    do ib = 1, numrad
+      write(*,'(6es25.16)') fabd_sun(1,ib), fabd_sha(1,ib), &
+        (1._r8-albgrd(1,ib))*ftdd(1,ib) + (1._r8-albgri(1,ib))*ftid(1,ib), &
+        fabi_sun(1,ib), fabi_sha(1,ib), (1._r8-albgri(1,ib))*ftii(1,ib)
+    end do
   end do
 end program ts_oracle

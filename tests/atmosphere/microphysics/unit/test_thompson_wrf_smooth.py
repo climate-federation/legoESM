@@ -300,7 +300,8 @@ def test_settling_takes_no_more_cloud_than_there_is():
 
 def test_past_the_end_of_the_graupel_tables():
     """Heavy rain of many small drops with graupel: WRF reads past its rain-graupel tables
-    (the hard form returns NaN); the smooth form keeps their last entry."""
+    (the hard form returns NaN); the smooth form reads the right entry, and with WRF's
+    index it keeps the last one."""
     cell = {v: jnp.full((1, 4), x) for v, x in dict(
         T=262.0, p=6.0e4, dz=1.0e15, w=0.2, qv=2.0e-3, qr=1.6e-2, nr=1.0e7, qg=1.0e-3,
         nwfa=3.0e8, nifa=1.0e6).items()}              # rain 1.2e-2 kg/m^3, idx_r1 > 33
@@ -308,14 +309,45 @@ def test_past_the_end_of_the_graupel_tables():
     a |= {v: jnp.zeros(1) for v in ("nwfa2d", "nifa2d")}
     assert np.isnan(np.asarray(GEN.step(a, 60.0, 1, smoothing=HARD).T)).all()
 
-    def frozen(qr):
-        o = GEN.step(dict(a, qr=qr), 60.0, 1, cloud_sed_to_rain=True)
-        return jnp.sum(o.qg + o.qi), o
-    (total, o), slope = jax.value_and_grad(frozen, has_aux=True)(a["qr"])
-    assert np.isfinite(float(total)) and np.all(np.isfinite(slope)) and np.any(slope != 0.0)
-    left = np.asarray(sum(getattr(o, v) - a[v] for v in WATER))
-    print("qg", np.asarray(o.qg)[0, 0], "qr", np.asarray(o.qr)[0, 0], "water made", left[0, 0])
-    assert np.abs(left).max() < 1e-11
+    for own in (True, False):
+        def frozen(qr, own=own):
+            o = GEN.step(dict(a, qr=qr), 60.0, 1, cloud_sed_to_rain=True,
+                         smoothing=DEF._replace(own_graupel_entry=own))
+            return jnp.sum(o.qg + o.qi), o
+        (total, o), slope = jax.value_and_grad(frozen, has_aux=True)(a["qr"])
+        assert np.isfinite(float(total)) and np.all(np.isfinite(slope)) and np.any(slope != 0.0)
+        left = np.asarray(sum(getattr(o, v) - a[v] for v in WATER))
+        print("own entry", own, "qg", np.asarray(o.qg)[0, 0], "qr", np.asarray(o.qr)[0, 0],
+              "water made", left[0, 0])
+        assert np.abs(left).max() < 1e-11
+
+
+@pytest.mark.parametrize("T,table", [(262.0, "tmr_racg"), (285.0, "tcg_racg")])
+def test_own_graupel_entry_belongs_to_the_rain_of_the_level(T, table, monkeypatch):
+    """The derivative with respect to the table shows the one entry a step reads: that of
+    the level's rain content and exponential intercept, WRF's is four intercepts further."""
+    from legoesm.atmosphere.physics.microphysics import thompson_wrf as TW
+    a = {v: jnp.full((1, 4), x) for v, x in dict(
+        {v: 0.0 for v in GEN.FIN + GEN.AERO}, T=T, p=8.0e4, dz=1.0e15, w=0.2, qr=1.0e-3, nr=3.0e4,
+        qg=1.0e-3, nwfa=3.0e8, nifa=1.0e6).items()}
+    a |= {v: jnp.zeros(1) for v in ("nwfa2d", "nifa2d")}
+    a["qv"] = rslf(a["p"], a["T"])
+    tables = TW._tables
+
+    def read(own):
+        def graupel(t):
+            monkeypatch.setattr(TW, "_tables", lambda *x: dict(tables(*x), **{table: t}))
+            return GEN.step(a, 1.0, 1, smoothing=HARD._replace(own_graupel_entry=own)).qg[0, 0]
+        at = np.argwhere(np.asarray(jax.grad(graupel)(jnp.asarray(tables("float64", True)[table]))))
+        assert len(at) == 1, at
+        return at[0]
+    own, wrf = read(True), read(False)
+    rho = float(thompson_air_density(a["T"], a["p"], a["qv"])[0, 0])
+    rain, drops = 1.0e-3 * rho, 3.0e4 * rho
+    intercept = drops * (np.pi * W.RHO_W * drops / rain) ** (1.0 / 3.0)    # N0 = N lambda
+    assert W.R_R[own[3]] <= rain < W.R_R[own[3] + 1]
+    assert W.N0R_EXP[own[2]] <= intercept < W.N0R_EXP[own[2] + 1]
+    assert tuple(wrf) == (own[0], own[1], own[2] + W.IDX_BG1 - 1, own[3])
 
 
 def test_a_slowly_condensing_cloud_keeps_its_droplets():

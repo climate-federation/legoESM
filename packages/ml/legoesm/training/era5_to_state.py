@@ -41,6 +41,9 @@ _ERA5_VAR_ALIASES = {
     'specific_cloud_liquid_water_content': 'clwc',
     'specific_cloud_ice_water_content': 'ciwc',
     'land_sea_mask': 'lsm',
+    '10m_u_component_of_wind': 'u10', '10m_v_component_of_wind': 'v10',
+    'mean_sea_level_pressure': 'msl',
+    'volumetric_soil_water_layer_1': 'swvl1',
     'mean_surface_sensible_heat_flux': 'msshf',
     'mean_surface_latent_heat_flux': 'mslhf',
     'mean_eastward_turbulent_surface_stress': 'metss',
@@ -296,6 +299,13 @@ class TrainingERA5Config(NamedTuple):
     # Read only the static land_sea_mask (0..1); implied by
     # load_surface_fluxes.
     load_land_frac: bool = False
+    # WB2 near-surface verification fields (2 m temperature, 10 m wind,
+    # mean sea-level pressure) as surface-loss TARGETS; a missing or
+    # non-finite field is a hard error.
+    load_surface_targets: bool = False
+    # ERA5 top-layer volumetric soil moisture (m3/m3) as a prescribed input
+    # plane, held at its initial-time value; non-finite is a hard error.
+    load_soil_moisture: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -617,6 +627,12 @@ class ERA5Slice(NamedTuple):
     sfc_sw_down: np.ndarray = None  # downwelling SW at the surface [W/m^2], positive DOWN
     sfc_lw_up: np.ndarray = None    # upwelling LW at the surface [W/m^2], positive UP
     land_frac: np.ndarray = None    # static land-sea fraction, dimensionless [0..1]
+    # --- WB2 near-surface targets (None unless load_surface_targets) ---
+    t2m: np.ndarray = None          # 2 m temperature [K]
+    u10: np.ndarray = None          # 10 m eastward wind [m/s]
+    v10: np.ndarray = None          # 10 m northward wind [m/s]
+    msl: np.ndarray = None          # mean sea-level pressure [Pa]
+    soil_moisture: np.ndarray = None  # top-layer volumetric soil water [m3/m3]
 
 
 def _assert_required_era5_vars(ds_t, ds) -> None:
@@ -967,13 +983,10 @@ def load_era5_slice(
             _swn = _flux_2d("mean_surface_net_short_wave_radiation_flux", "load_surface_fluxes")
             _lwd = _flux_2d("mean_surface_downward_long_wave_radiation_flux", "load_surface_fluxes")
             _lwn = _flux_2d("mean_surface_net_long_wave_radiation_flux", "load_surface_fluxes")
-            sfc_shf = -_mssfhf / acc
-            sfc_lhf = -_mslhf / acc
-            sfc_tau_x = -_ewss / acc
-            sfc_tau_y = -_nsss / acc
-            sfc_sw_up = (_swd - _swn) / acc
-            sfc_sw_down = _swd / acc
-            sfc_lw_up = (_lwd - _lwn) / acc
+            sfc_shf, sfc_lhf, sfc_tau_x, sfc_tau_y = era5_turbulent_flux_planes(
+                _mssfhf, _mslhf, _ewss, _nsss, acc)
+            sfc_sw_up, sfc_sw_down, sfc_lw_up = era5_radiation_flux_planes(
+                _swd, _swn, _lwd, _lwn, acc)
             # A non-finite plane would become a zero flux (classical anchor)
             # or a NaN input (learned arm) downstream, where nothing can
             # raise; ERA5 has none, so a NaN here is a store defect.
@@ -1112,6 +1125,26 @@ def load_era5_slice(
         q_i_spec = _get_3d("specific_cloud_ice_water_content",
                            src=cds_t, flip_lat=_cflip)
 
+    optional_fields = {}   # near-surface targets and input planes, by flag
+    if config.load_surface_targets:
+        for key, name in (("t2m", "2m_temperature"),
+                          ("u10", "10m_u_component_of_wind"),
+                          ("v10", "10m_v_component_of_wind"),
+                          ("msl", "mean_sea_level_pressure")):
+            f = _get_2d(name, required=True)
+            if not np.all(np.isfinite(f)):
+                raise ValueError(
+                    f"load_era5_slice: surface target {name!r} has non-finite "
+                    f"values at time index {time_idx}; refusing to train on it.")
+            optional_fields[key] = f
+
+    if config.load_soil_moisture:
+        _sm = _get_2d("volumetric_soil_water_layer_1", required=True)
+        if not np.all(np.isfinite(_sm)):
+            raise ValueError("load_era5_slice: volumetric_soil_water_layer_1 has "
+                             f"non-finite values at time index {time_idx}.")
+        optional_fields["soil_moisture"] = _sm
+
     return ERA5Slice(
         T=_get_3d("temperature"),
         u=_get_3d("u_component_of_wind"),
@@ -1133,6 +1166,7 @@ def load_era5_slice(
         sfc_tau_x=sfc_tau_x, sfc_tau_y=sfc_tau_y,
         sfc_sw_up=sfc_sw_up, sfc_sw_down=sfc_sw_down, sfc_lw_up=sfc_lw_up,
         land_frac=land_frac,
+        **optional_fields,
     )
 
 
@@ -1222,6 +1256,7 @@ def prognostic_carry_seeds(
     turbulence: str,
     shape_3d,
     convection: str = "none",
+    microphysics_config=None,
 ):
     """Extra ``pack_carry`` kwargs seeding the conditional prognostic carries.
 
@@ -1278,9 +1313,17 @@ def prognostic_carry_seeds(
     # [3]=q_i [4]=q_s [5]=q_g [6]=N_c [7]=N_r [8]=N_i.  ``>3`` is the
     # warm-rain guard: kessler / sundqvist (3 slots) and SDM's default
     # condensation-only path (2 slots) keep these ``None``.
-    if required_microphysics_tracer_slots(microphysics) > 3:
+    # ``microphysics_config`` (the run's scheme config) decides the tenth
+    # slot exactly as the driver's registry does (``moisture_registry_for``):
+    # Morrison's CAM6 MG2 mode carries the snow number N_s.  Zero like the
+    # snow mass beside it (ERA5 has neither): no snow, no flakes.  Another
+    # scheme's tenth slot is an option tracer (``option_moisture``), not N_s.
+    _need = required_microphysics_tracer_slots(microphysics, microphysics_config)
+    if _need > 3:
         for _name in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
             seeds[_name] = jnp.zeros(shape_3d)
+        if _need > 9 and microphysics == "morrison":
+            seeds["N_s"] = jnp.zeros(shape_3d)
 
     # Stateful turbulence: seed the prognostic energy carry (tke or qke).
     # Diagnostic schemes (louis / smagorinsky / ysu / holtslag_boville /
@@ -1439,8 +1482,12 @@ def era5_to_spectral_carry(
     microphysics: str = "none",
     turbulence: str = "none",
     convection: str = "none",
+    microphysics_config=None,
 ):
     """Convert ERA5 slice to SegmentCarry on a spectral (Gaussian) grid.
+
+    ``microphysics_config``: the run's scheme config, forwarded to
+    :func:`prognostic_carry_seeds` (decides the snow-number slot).
 
     The ERA5 lat-lon data is directly analyzed into spherical harmonics
     (since the Gaussian grid is also lat-lon), then vertically
@@ -1548,7 +1595,7 @@ def era5_to_spectral_carry(
         held_sw_down_toa=jnp.zeros(shape_2d),
         step_index=0,
         **_with_ice(prognostic_carry_seeds(microphysics, turbulence, shape_3d,
-                                           convection),
+                                           convection, microphysics_config),
                     q_i_model),
     )
 
@@ -1886,6 +1933,11 @@ class MPASCarry(NamedTuple):
     p_s: jnp.ndarray    # (nCells,) surface pressure [Pa]
     phis: jnp.ndarray   # (nCells,) surface geopotential [m^2/s^2]
     q_v: jnp.ndarray    # (nCells, nlev) specific humidity [kg/kg]
+    # Cloud water / rain the MPAS state carries (Kessler tracers): None in an
+    # ERA5 sample (zero at initialisation, voted 3-0), filled by a rollout so a
+    # chained segment does not reset its condensate.
+    q_c: jnp.ndarray | None = None
+    q_r: jnp.ndarray | None = None
 
 
 def era5_to_mpas_carry(
@@ -2265,21 +2317,9 @@ def era5_terrain_product(era5: ERA5Slice, grid, passes: int = 4):
     the product passes the driver's ``_phis_data`` instead.  Shapes follow
     the grid: ``(6, n, n)`` cube, ``(n_lat, n_lon)`` structured, ``(nCells,)``
     Voronoi."""
-    from legoesm.grids.regridding import regrid_scalar
     from legoesm.grids.topography import neighbour_table, masked_diffusion
-    lat = np.asarray(grid.grid_lat)
-    if lat.ndim == 3:
-        raw = regrid_scalar(jnp.asarray(np.asarray(era5.phis).ravel()),
-                            _get_cs_weights(era5.lat, era5.lon, grid))
-    elif lat.ndim == 2:
-        raw = regrid_2d_to_gaussian(era5.phis, era5.lat, era5.lon, grid)
-    else:
-        from legoesm.grids.regridding import compute_latlon_to_voronoi_weights
-        w = compute_latlon_to_voronoi_weights(
-            np.asarray(era5.lat), np.asarray(era5.lon),
-            np.asarray(grid.latCell), np.asarray(grid.lonCell))
-        raw = regrid_scalar(jnp.asarray(era5.phis), w)
-    raw = np.asarray(raw, dtype=np.float64)
+    raw = np.asarray(regrid_2d_to_grid(era5.phis, era5.lat, era5.lon, grid),
+                     dtype=np.float64)
     nb, area = neighbour_table(grid)
     out = masked_diffusion(raw.ravel(), np.ones(area.shape), nb, area, passes=passes)
     return jnp.asarray(out.reshape(raw.shape))
@@ -2471,6 +2511,57 @@ def regrid_3d_to_gaussian(field_3d, era5_lat, era5_lon, grid):
         )
         out[:, :, k] = interp((lat_g, lon_g))
     return out
+
+
+# ERA5 variables of era5_turbulent_flux_planes, in its argument order.
+ERA5_TURBULENT_FLUX_VARS = (
+    "mean_surface_sensible_heat_flux", "mean_surface_latent_heat_flux",
+    "mean_eastward_turbulent_surface_stress",
+    "mean_northward_turbulent_surface_stress")
+
+
+def era5_turbulent_flux_planes(mssfhf, mslhf, ewss, nsss, acc):
+    """``(shf, lhf, tau_x, tau_y)`` in legoESM's signs from the ERA5 means.
+
+    ERA5 heat fluxes are positive DOWN, legoESM's positive UP; ERA5 stress is
+    the stress ON the surface, legoESM's the stress ON the atmosphere; so all
+    four flip sign.  ``acc`` converts accumulations to rates (1 for means)."""
+    return -mssfhf / acc, -mslhf / acc, -ewss / acc, -nsss / acc
+
+
+# ERA5 variables of era5_radiation_flux_planes, in its argument order.
+ERA5_RADIATION_FLUX_VARS = (
+    "mean_surface_downward_short_wave_radiation_flux",
+    "mean_surface_net_short_wave_radiation_flux",
+    "mean_surface_downward_long_wave_radiation_flux",
+    "mean_surface_net_long_wave_radiation_flux")
+
+
+def era5_radiation_flux_planes(swd, swn, lwd, lwn, acc):
+    """``(sw_up, sw_down, lw_up)``, positive as named, from the ERA5 means:
+    ERA5 net = down - up (positive down), so up = down - net."""
+    return (swd - swn) / acc, swd / acc, (lwd - lwn) / acc
+
+
+def regrid_2d_to_grid(field_2d, era5_lat, era5_lon, grid):
+    """Regrid a 2-D ERA5 lat-lon scalar field to ``grid``, dispatching on the
+    grid's shape: cubed sphere ``(6, n, n)`` -> the KD-tree weights the
+    cube IC converter uses; structured ``(n_lat, n_lon)`` ->
+    :func:`regrid_2d_to_gaussian`; Voronoi ``(nCells,)`` -> the lat-lon to
+    Voronoi weights.  SCALARS only: a vector component (e.g. a surface
+    stress) is in the geographic frame and needs rotating on the cube."""
+    from legoesm.grids.regridding import regrid_scalar
+    lat = np.asarray(grid.grid_lat)
+    if lat.ndim == 3:
+        return regrid_scalar(jnp.asarray(np.asarray(field_2d).ravel()),
+                             _get_cs_weights(era5_lat, era5_lon, grid))
+    if lat.ndim == 2:
+        return regrid_2d_to_gaussian(field_2d, era5_lat, era5_lon, grid)
+    from legoesm.grids.regridding import compute_latlon_to_voronoi_weights
+    w = compute_latlon_to_voronoi_weights(
+        np.asarray(era5_lat), np.asarray(era5_lon),
+        np.asarray(grid.latCell), np.asarray(grid.lonCell))
+    return regrid_scalar(jnp.asarray(field_2d), w)
 
 
 def regrid_2d_to_gaussian(field_2d, era5_lat, era5_lon, grid):

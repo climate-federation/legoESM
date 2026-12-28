@@ -232,6 +232,9 @@ class CanopyForcingBundle(NamedTuple):
     # Weight [-] of the bare-ground transfer coefficient under the canopy; None = the
     # clumping formula of ``compute_below_canopy_resistance``.
     ground_bare_weight: jax.Array | None = None
+    # Extinction of longwave per unit of plant area [-]; None = the default of
+    # canopy_longwave_rt.
+    kd_lw: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -360,7 +363,8 @@ def _canopy_residual(
 
     # ---- Longwave radiation ----
     lw_out  = canopy_longwave_rt(
-        b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss)
+        b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss,
+        **({} if b.kd_lw is None else {"kd": b.kd_lw}))
     ALW_Sun, ALW_Sh, ALW_Soil = lw_out.ALW_Sun, lw_out.ALW_Sh, lw_out.ALW_Soil
 
     # ---- Photosynthesis ----
@@ -552,7 +556,8 @@ def canopy_forward(
     raw_soil_evap = raw_below + b.r_soil_surface
 
     lw_out  = canopy_longwave_rt(
-        b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss)
+        b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss,
+        **({} if b.kd_lw is None else {"kd": b.kd_lw}))
     ALW_Sun, ALW_Sh, ALW_Soil = lw_out.ALW_Sun, lw_out.ALW_Sh, lw_out.ALW_Soil
     Ls = lw_out.Ls
     Lcanopy_up = lw_out.Lcanopy_up

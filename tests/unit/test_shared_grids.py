@@ -130,7 +130,7 @@ def test_gaussian_grid_shared_by_sfno_atmosphere_and_ocean() -> None:
     grid = create_grid("gaussian", 32)  # one Gaussian grid for both neural cores
     k_atm, k_ocn = jax.random.split(jax.random.PRNGKey(0))
 
-    atm = SFNOPrimitiveEquationModel(grid, create_sigma_coordinate(4), key=k_atm)
+    atm = SFNOPrimitiveEquationModel(grid, create_sigma_coordinate(13), key=k_atm)  # the default network's nlev
     ocn = SFNOOceanModel(grid, create_ocean_z_star(n_levels=4), key=k_ocn)
 
     assert hasattr(atm, "step") and hasattr(ocn, "step")

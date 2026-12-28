@@ -336,6 +336,7 @@ __param_spec__ = {
             "cirrus_rel_width": "numerics: relative smoothing width of the cirrus nucleation switches (RULE 5), not a closure",
             "hetfrz_T_width_K": "numerics: smoothing width of the CNT freezing temperature switches (RULE 5), not a closure",
             "hetfrz_rel_width": "numerics: relative smoothing width of the CNT freezing switches (RULE 5), not a closure",
+            "sed_cfl_substeps_width": "numerics: smoothing width of the fall sub-step counts (RULE 5), not a closure",
             "nuc_T_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "nuc_rh_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
@@ -378,6 +379,7 @@ __param_spec__ = {
             "q_i_min_growth": {"units": "kg/kg", "bounds": (3e-10, 3e-09), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             "rho_cloud_ice": {"units": "kg/m^3", "bounds": (100.0, 917.0), "tunable_tier": 3, "transform": "sigmoid", "category": "size_distribution", "reference": "Morrison et al. (2005)", "shape": None},
             "bergeron_rate": {"units": "1/s", "bounds": (0.0001, 0.01), "tunable_tier": 2, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
+            "mg2_berg_eff_factor": {"units": "1", "bounds": (0.0, 1.5), "tunable_tier": 2, "transform": "sigmoid", "category": "condensation", "reference": "Gettelman & Morrison (2015) MG2, micro_mg_berg_eff_factor", "shape": None},
             "T_center": {"units": "K", "bounds": (248.0, 268.0), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             "T_width": {"units": "K", "bounds": (3.0, 30.0), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             # --- Riming ---
@@ -1288,6 +1290,7 @@ class MorrisonConfig(NamedTuple):
     sb2001_accretion_qc_ramp_top: float = 2.0e-8
     # MG2's CAM Goff-Gratch q_sat = 1 cap (RULE 5, limiter class): sharpness
     # on e_sat/p; math.inf = CAM's hard cap.  Value approved by user 2026-10-21.
+    # Also rounds the min(1, limited/original) of mg2_precip_sublimation_limiter.
     cam_qsat_cap_sharpness: float = CAM_QSAT_CAP_SHARPNESS
     # RULE 5 smoothing widths of two CAM6 MG2 limits (0 = MG2's hard form;
     # values approved by user 2026-10-21, see the KNOWN DIFFERENCE in _warm_rain.py):
@@ -1423,6 +1426,21 @@ class MorrisonConfig(NamedTuple):
     # fields so cirrus tuning cannot move the CNT freezing (vote 20 B7).
     hetfrz_T_width_K: float = 0.1
     hetfrz_rel_width: float = 0.01
+    # RULE 5 width [sub-steps] of the jump of the whole-number fall sub-step
+    # counts (rain, snow, graupel, cloud ice, droplets; APPENDED AT THE TUPLE
+    # END, positional ABI): one more sub-step fades in while the column's
+    # largest Courant number is in the last ``width`` below the whole number
+    # where MG2's count jumps.  In [0, 1]; 0 = MG2's whole numbers (KNOWN
+    # DIFFERENCE in output.fading_substep).
+    sed_cfl_substeps_width: float = 0.1
+    # CAM MG2 micro_mg_berg_eff_factor (micro_mg_utils.F90:1531, :1540):
+    # multiplies both MG2 Bergeron transfers (liquid -> cloud ice, liquid ->
+    # snow) before the q_c limiter.  CAM6 namelist value 1.  MG2 path only.
+    # KNOWN DIFFERENCE: MG2 then scales vap_dep by (1 - qc limiter ratio)
+    # (micro_mg2_0.F90:1588-1593), zeroing direct deposition in liquid cloud
+    # when the limiter is inactive; legoESM does not, so this factor moves
+    # mixed-phase ice less than it does in CAM.
+    mg2_berg_eff_factor: float = 1.0
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1446,9 +1464,10 @@ CIRRUS_MIXED_PHASE_STANDINS = ("cooper", "none", "cam6_bulk", "cam6_hetfrz")
 class ThompsonConfig(NamedTuple):
     """WRF v4.8.0 Thompson microphysics (``mp_physics=8``), the faithful port
     :func:`.thompson_wrf.thompson_wrf_step`.  The scheme's constants are the
-    oracle's (``thompson_wrf_tables``); nothing here is tunable.  One
-    departure from WRF, on by default (user 2026-11-09): see
-    ``cloud_sedimentation_to_precip``."""
+    oracle's (``thompson_wrf_tables``); nothing here is tunable.  Three
+    departures from WRF, on by default: ``cloud_sedimentation_to_precip``
+    (user 2026-11-09), ``smoothing``, and with it the right row of the
+    rain-graupel tables (``own_graupel_entry``, issue 3218)."""
     # Static length of the sedimentation sub-step loop: the port runs WRF's own
     # per-species sub-step counts inside it and a column needing more is an
     # error (vote H1a: Morrison's ``sed_cfl_substeps_max`` default, same hard
@@ -1458,6 +1477,10 @@ class ThompsonConfig(NamedTuple):
     # False = WRF v4.8.0, which removes it from the column and books it
     # nowhere (2.86x the reported rain on the small MPAS test atmosphere).
     cloud_sedimentation_to_precip: bool = True
+    # Static, as ThompsonAerosolConfig.smoothing: "smooth" (default) closes the
+    # water budget and is differentiable; "wrf": WRF bit for bit, which makes
+    # water where rain meets snow or cloud ice below 0 C (issue 3217).
+    smoothing: str | ThompsonSmoothing = "smooth"
 
 
 class ThompsonAerosolConfig(NamedTuple):
@@ -1498,20 +1521,33 @@ class ThompsonAerosolConfig(NamedTuple):
 
 
 def thompson_smoothing(choice) -> ThompsonSmoothing:
-    """``ThompsonAerosolConfig.smoothing`` as the kernel's widths.  A deck may
+    """``smoothing`` of either Thompson config as the kernel's widths.  A deck may
     give a block of ThompsonSmoothing's fields; anything else raises."""
     if isinstance(choice, dict):
         unknown = set(choice).difference(ThompsonSmoothing._fields)
         if unknown:
-            raise ValueError(f"unknown thompson_aerosol.smoothing option(s): {', '.join(sorted(unknown))}")
+            raise ValueError(f"unknown Thompson smoothing option(s): {', '.join(sorted(unknown))}")
         choice = ThompsonSmoothing(**choice)
     elif isinstance(choice, str):
         choice = {"smooth": ThompsonSmoothing(), "wrf": THOMPSON_HARD}.get(choice, choice)
     if not isinstance(choice, ThompsonSmoothing):
-        raise ValueError("thompson_aerosol.smoothing must be 'smooth', 'wrf' or a "
+        raise ValueError("Thompson smoothing must be 'smooth', 'wrf' or a "
                          f"ThompsonSmoothing, got {choice!r}")
     validate_thompson_smoothing(choice)
     return choice
+
+
+def validate_thompson_config(config: ThompsonConfig | ThompsonAerosolConfig) -> None:
+    """Raise on an unusable value of a setting that both Thompson configs have."""
+    name, n_sed = type(config).__name__, config.sed_substeps_max
+    if (not isinstance(n_sed, numbers.Integral) or isinstance(n_sed, bool)
+            or not 1 <= n_sed <= SED_CFL_SUBSTEPS_MAX_LIMIT):
+        raise ValueError(f"{name}.sed_substeps_max={n_sed!r} must be a whole number in "
+                         f"[1, {SED_CFL_SUBSTEPS_MAX_LIMIT}]")
+    if not isinstance(config.cloud_sedimentation_to_precip, bool):
+        raise ValueError(f"{name}.cloud_sedimentation_to_precip must be True or False, "
+                         f"got {config.cloud_sedimentation_to_precip!r}")
+    thompson_smoothing(config.smoothing)
 
 
 def validate_thompson_aerosol_config(config: ThompsonAerosolConfig) -> None:
@@ -1519,11 +1555,9 @@ def validate_thompson_aerosol_config(config: ThompsonAerosolConfig) -> None:
     def number(x):
         return isinstance(x, numbers.Real) and not isinstance(x, bool)
 
-    thompson_smoothing(config.smoothing)
+    validate_thompson_config(config)
     if config.aer_init_opt not in (0, 1, 2) or isinstance(config.aer_init_opt, bool):
         raise ValueError(f"thompson_aerosol.aer_init_opt must be 0, 1 or 2, got {config.aer_init_opt!r}")
-    if not isinstance(config.cloud_sedimentation_to_precip, bool):
-        raise ValueError("thompson_aerosol.cloud_sedimentation_to_precip must be a bool")
     for name in ("nwfa_init_scale", "nifa_init_scale", "nwfa_surface_source", "nifa_surface_source",
                  "nifa_layer_source", "nifa_layer_p_top_pa", "nifa_layer_p_bottom_pa"):
         x = getattr(config, name)
@@ -1721,6 +1755,7 @@ def apply_microphysics_experiment_flags(
     morrison_cirrus_mixed_phase_standin: str | None = None,
     morrison_cirrus_number_cap: str | None = None,
     thompson_aerosol: ThompsonAerosolConfig | None = None,
+    thompson: ThompsonConfig | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1758,10 +1793,11 @@ def apply_microphysics_experiment_flags(
         ``scheme_config`` with the requested flags applied (a new instance;
         unchanged when all switches are False).
     """
-    if thompson_aerosol is not None:
-        if scheme != "thompson_aerosol":
-            raise ValueError("The thompson_aerosol block requires microphysics='thompson_aerosol'")
-        scheme_config = thompson_aerosol
+    for name, block in (("thompson_aerosol", thompson_aerosol), ("thompson", thompson)):
+        if block is not None:
+            if scheme != name:
+                raise ValueError(f"The {name} block requires microphysics={name!r}")
+            scheme_config = block
     fields = getattr(scheme_config, "_fields", ())
     if kessler_variant != "escomp":
         if scheme != "kessler":

@@ -152,6 +152,38 @@ def test_flux_anchor_slots_are_declared_inputs_not_physics_memory():
     assert names <= set(PHYSSTATE_INPUT_FIELDS)
 
 
+def test_drag_coefficient_slot_makes_the_stress_follow_the_wind():
+    """``surface_cd_override``: tau = -rho Cd |U| U per column, heat fluxes as
+    prescribed; the slot is a declared input and is carried."""
+    u, v, T, q_v, T_sfc, q_sfc, rho = _bulk_inputs()
+    cd = np.linspace(8e-4, 2e-2, NCOL)
+    ps = _make_phys_state(surface_cd_override=cd, surface_shflx_override_w_m2=31.0)
+    cfg = _resolve_prescribed_surface_fluxes(LouisConfig(), ps, np.full((NCOL, 4), 1.2))
+    for k in (1.0, 2.0):
+        tx, ty, sh, _, us = compute_surface_fluxes(
+            k * u, k * v, T, q_v, T_sfc, q_sfc, rho, cfg.surface)
+        speed = np.hypot(k * u, k * v)
+        np.testing.assert_allclose(tx, -rho * cd * speed * k * u, rtol=1e-4)
+        np.testing.assert_allclose(ty, -rho * cd * speed * k * v, rtol=1e-4)
+        np.testing.assert_allclose(us, np.sqrt(cd) * speed, rtol=1e-4)
+        np.testing.assert_allclose(sh, 31.0)
+    assert "surface_cd_override" in PHYSSTATE_INPUT_FIELDS
+    assert update_physics_state(ps, {"tke": ps.tke}).surface_cd_override is cd
+
+
+@pytest.mark.parametrize("surface, slots, match", [
+    ({}, {"surface_tau_x_override_pa": 0.1}, "exactly one"),
+    ({"prescribed_tau_y_pa": 0.0}, {}, "exactly one"),
+    ({"bulk_scheme": "large_yeager_cesm"}, {}, "would ignore it"),
+])
+def test_drag_coefficient_refuses_a_second_stress_or_another_law(surface, slots, match):
+    cfg = LouisConfig()
+    cfg = cfg._replace(surface=cfg.surface._replace(**surface))
+    ps = _make_phys_state(surface_cd_override=np.full(NCOL, 1e-3), **slots)
+    with pytest.raises(ValueError, match=match):
+        _resolve_prescribed_surface_fluxes(cfg, ps, np.full((NCOL, 4), 1.2))
+
+
 def test_zero_prescribed_stress_has_a_finite_ustar_gradient():
     """A calm ERA5 column (|tau| = 0) must not poison the adjoint: the nested
     roots in ustar are 0/0 there without the floor."""

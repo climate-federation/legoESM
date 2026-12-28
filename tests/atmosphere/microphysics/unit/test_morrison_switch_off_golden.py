@@ -9,7 +9,8 @@ rebase onto main (bit-identical to main) and 2026-10-22 for the smooth Bigg -4 C
 step (user decision 3a: cold column set only, max relative change 1.8e-3), and
 2026-11-01 at 3db9432886 for the smooth specified-number early droplet size reset
 (#2216, user decision RULE 3; the two kk2000_cam6 configs only, every changed leaf
-<= 3.2e-14 of its array maximum).
+<= 3.2e-14 of its array maximum).  It runs at ``sed_cfl_substeps_width`` 0, MG2's
+whole-number fall sub-step counts, with which it was recorded.
 """
 from __future__ import annotations
 
@@ -69,7 +70,7 @@ def test_switch_defaults_off():
     # readjust, early-reset and sedimentation-reset widths of 2026-11-01 (#2216),
     # then the specified-number droplet sedimentation switch, the qsfm and cirrus
     # fields, then the opt-in Boutle (2014) relvar fields
-    assert MorrisonConfig._fields[-20:-6] == (
+    assert MorrisonConfig._fields[-22:-8] == (
         "prognostic_droplet_number", "mg2_presence_ramp_top", "mg2_frozen_rain_ice_ramp_frac",
         "mg2_drop_readjust_log_width", "mg2_drop_early_reset_log_width",
         "mg2_drop_sed_reset_log_width", "specified_nc_droplet_sedimentation",
@@ -77,12 +78,16 @@ def test_switch_defaults_off():
         "relvar_scheme", "boutle_fsd_factor", "boutle_overcast_ramp_width")
     assert MorrisonConfig._field_defaults["relvar_scheme"] == "cam6_clubb"
     # then MG2 snow-collects-ice (CAM6 prai/nprai), enabled by B25
-    assert MorrisonConfig._fields[-6] == "mg2_snow_accretes_ice"
+    assert MorrisonConfig._fields[-8] == "mg2_snow_accretes_ice"
     assert MorrisonConfig._field_defaults["mg2_snow_accretes_ice"] is True
-    # then the CAM6 collection / freezing options, all at main's behaviour
-    assert MorrisonConfig._fields[-5:] == (
+    # then the CAM6 collection / freezing options, all at main's behaviour, and
+    # the width of the fall sub-step counts
+    assert MorrisonConfig._fields[-7:-1] == (
         "mg2_snow_accretes_rain", "cirrus_mixed_phase_standin", "cirrus_number_cap",
-        "hetfrz_T_width_K", "hetfrz_rel_width")
+        "hetfrz_T_width_K", "hetfrz_rel_width", "sed_cfl_substeps_width")
     assert MorrisonConfig._field_defaults["mg2_snow_accretes_rain"] is False
     assert MorrisonConfig._field_defaults["cirrus_mixed_phase_standin"] == "cooper"
     assert MorrisonConfig._field_defaults["cirrus_number_cap"] == "none"
+    # then the factor on snow growing from cloud water by vapour (CAM's own 1)
+    assert MorrisonConfig._fields[-1] == "mg2_berg_eff_factor"
+    assert MorrisonConfig._field_defaults["mg2_berg_eff_factor"] == 1.0

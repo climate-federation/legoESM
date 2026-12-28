@@ -219,6 +219,14 @@ def test_checkpoint_dycore_mismatch_refused(tmp_path):
     with pytest.raises(ValueError, match="wrong shape"):
         d2.load_checkpoint(bad2)
     assert d2.state is state0 and d2.model.carry is carry0
+    # a history written with the physics inside the leapfrog (no stamp)
+    with np.load(ck) as z:
+        old = {k: z[k] for k in z.files if k != "speedy_physics_coupling"}
+    bad3 = os.path.join(os.path.dirname(ck), "old_coupling.npz")
+    np.savez(bad3, **old)
+    with pytest.raises(ValueError, match="inside the leapfrog"):
+        d2.load_checkpoint(bad3)
+    assert d2.state is state0 and d2.model.carry is carry0
 
 
 def test_config_speedy_levels_validated():
@@ -268,7 +276,7 @@ def test_model_driver_moist_speedy_smoke(tmp_path):
 
 def test_stateful_physics_carry_once_per_step():
     """Prognostic physics (phys_state): evaluated once per step at SPEEDY's
-    physics level (level 0 in the startup, n-1 after), its advanced carry
+    physics level (level n), its advanced carry
     published on the model, dynamics tendencies supplied when q_v exists."""
     from typing import NamedTuple
 
@@ -302,9 +310,7 @@ def test_stateful_physics_carry_once_per_step():
     s2 = m.step(s1, 2400.0, physics_fn=phys, phys_state=ps)
     assert int(m._phys_state.count) == 2 and len(seen) == 2
     assert seen[0][0] is s0                 # startup: physics at level 0
-    # the leapfrog step's physics level is n-1 = the startup's level 0
-    np.testing.assert_array_equal(np.asarray(seen[1][0].T_hat.data),
-                                  np.asarray(s0.T_hat.data))
+    assert seen[1][0] is s1                 # leapfrog: physics at level n
     assert seen[1][1].dyn_tendency_T.shape == (48, 96, 8)
     assert np.all(np.isfinite(np.asarray(seen[1][1].dyn_tendency_qv)))
     del s2

@@ -329,6 +329,21 @@ def test_grass_tree_knob_reaches_diagnostic_mode(tmp_path):
     assert hi["GPP"]["bias"] != base["GPP"]["bias"]
 
 
+def test_fitted_leaf_traits_reach_diagnostic_mode(tmp_path):
+    """The factors that a global fit puts into the carbon configuration act as on the leaf itself."""
+    driver_nc = str(tmp_path / "SAV-Test_driver_v2.nc")
+    _make_driver(driver_nc, igbp=8.0, fc4=0.5)
+    mod = _load_driver_module()
+    d, canopy = mod.read_ec_site_driver(driver_nc), mod.TwoLeafCanopyConfig()
+    land = mod.MultiLayerLandConfig(surface_scheme=canopy)
+    fitted = land._replace(carbon=land.carbon._replace(leaf_capacity_scale=0.5, stomatal_slope_scale=1.5))
+    by_factor = mod._diagnostic_fluxes(d, canopy, fitted, 96)
+    by_hand = mod._diagnostic_fluxes(mod._scale_two_leaf_params(d, 0.5, 0.5, 1.5, 1.5), canopy, land, 96)
+    for a, b in zip(by_factor, by_hand):
+        np.testing.assert_allclose(a, b, rtol=1e-6)
+    assert by_factor[0].sum() < 0.95 * mod._diagnostic_fluxes(d, canopy, land, 96)[0].sum()
+
+
 def _single_step_canopy_inputs(driver_nc):
     """Read a driver and return the (T_soil, forcing, params, w_frac, wind) tuple
     for one daytime timestep (ncol=1), mirroring run_ec_site._diagnostic_fluxes."""
