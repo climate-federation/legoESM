@@ -58,7 +58,7 @@ flowchart LR
     M1 -->|"hydrostatic"| F["all column physics<br/>production AMIP runs here"]
     X1 --> P["most column physics"]
     G1 --> P
-    K1 -->|"main lane"| H["dry, Held-Suarez, or<br/>Kessler alone"]
+    K1 -->|"main lane"| H["dry, or one of these alone:<br/>Held-Suarez, Kessler,<br/>ICON two-moment"]
     K1 -->|"dycore.column_lane: true"| F2["full column physics<br/>without thompson_aerosol"]
 ```
 
@@ -126,7 +126,7 @@ flowchart TD
 
 | Name | Carries | Where it runs |
 |---|---|---|
-| `kessler` | cloud water, rain | every lane |
+| `kessler` | cloud water, rain | every lane but the nonhydrostatic main lane of the cubed sphere |
 | `sundqvist` | cloud condensate | global lanes, single column, compressible plane; the spectral LES refuses it |
 | `seifert_beheng` | rain with number | global lanes, single column, LES |
 | `morrison` | cloud, rain, ice, snow, graupel; numbers of cloud, rain, ice | global lanes, single column, LES |
@@ -135,14 +135,16 @@ flowchart TD
 | `p3` | cloud, rain, one ice category with free properties | global lanes, single column, LES |
 | `ifs_cloudsc` | cloud fraction, liquid, ice, rain, snow | MPAS or a `column_lane` deck, with Bechtold convection |
 
-"Global lanes" leaves out the main lane of the cubed sphere, which takes Kessler or
-an ICON two-moment scheme, alone. `ml_emulator` is a learned scheme and needs a
+"Global lanes" leaves out the main lane of the cubed sphere, which takes, in its
+hydrostatic form, Kessler or an ICON two-moment scheme alone. `ml_emulator` is a learned scheme and needs a
 trained model.
 
 ### Thompson in three lines
 
 Every way of starting a run knows both names. The scheme computes in 64 bit, so ask
-for it; without it the run stops and says so.
+for it; without it the run stops and says so. (If your machine profile is 64 bit
+already, as for a MacBook, leave the `precision` line out: `init_experiment.py`
+refuses an `-o` that changes nothing.)
 
 ```bash
 # template run

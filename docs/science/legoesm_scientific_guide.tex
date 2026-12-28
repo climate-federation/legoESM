@@ -759,8 +759,8 @@ their own: with two or more macro/microphysics sub-steps
 (Section~\ref{sec:physics-cadence}) the processes follow one another as in CAM;
 IFS CLOUDSC reads the state after the convection; the ICON cloud cover reads the
 increments of convection and turbulence; and the turbulent orographic form drag
-of Beljaars acts after turbulence and microphysics.  The calling sequence within a
-single step is:
+of Beljaars acts after turbulence and microphysics.  In the default order the
+calling sequence within a single step is:
 
 \begin{enumerate}[nosep]
   \item \textbf{Dynamics step}: Update winds, temperature, surface pressure,
