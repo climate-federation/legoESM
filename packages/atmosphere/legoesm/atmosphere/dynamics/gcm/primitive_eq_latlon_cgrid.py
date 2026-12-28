@@ -806,6 +806,8 @@ def polar_band_limit_heat(H, dp, grid, polar_mask):
     ``sum_i dp_i P(H)_i = sum_i dp_i H_i`` exactly, also where ``dp`` varies
     zonally (terrain).  Plain ``F(H)`` loses ``sum dp (H - F(H))`` there;
     ``F(dp H) / dp`` keeps the sum but re-injects power above the cutoff.
+    The physics wind increments use it too (``dp`` the face layer mass: each
+    row keeps its momentum).
     The zonal means go through :func:`fourier_filter_3d` with a k = 0 mask,
     so a longitude-split run reuses the filter's own gather."""
     F = fourier_filter_3d(H, grid, polar_mask)
