@@ -11,9 +11,12 @@ import pytest
 
 from tests.unit.test_train_sfno_dycore_emulator import (  # noqa: F401
     _args,
+    _forecast,
+    _network,
     data,
     native_data,
     trainer,
+    two_steps,
     with_vertical_wind,
 )
 
@@ -195,3 +198,26 @@ def test_scores_starts_the_core_has_already_run(native_data, tmp_path):  # noqa:
     ev.main([*args, "--hold-constant-inputs"])
     b = json.loads((tmp_path / "e" / "scores.json").read_text())["budget_max_abs"]
     assert b["energy_w_m2"] < 1e-8, b                  # of the start with its vertical wind
+
+
+def test_scores_the_end_of_a_forecast_of_two_steps(two_steps, data, tmp_path):  # noqa: F811
+    pairs, then, run = two_steps
+    args = ["--run", str(run), "--split", "validation", "--hours", "3", "--timing-calls", "1",
+            "--precision", "double"]
+    ev.main([*args, "--then", str(then), "--out-dir", str(tmp_path / "two")])
+    s = json.loads((tmp_path / "two" / "scores.json").read_text())
+    model, grid, static, stats, extra = _network(pairs, run)
+    features = trainer.make_features(stats, static, 0, extra, grid, True)
+    name = "1958-01-01T00.zarr"
+    x, end = trainer.load_pair(pairs / name)[0], trainer.load_pair(then / name)[1].astype(np.float64)
+    rms = lambda d: np.sqrt((d ** 2 * np.asarray(grid.weights)[:, None, None]).sum((0, 1))  # noqa: E731
+                            / (np.asarray(grid.weights).sum() * grid.n_lon))
+    got = _forecast(model, grid, static, stats, features, x, 2)
+    np.testing.assert_allclose(list(s["rmse"].values()), rms(got - end), rtol=1e-4)
+    np.testing.assert_allclose(list(s["rmse_persistence"].values()), rms(x - end), rtol=1e-6)
+    b = s["budget_max_abs"]
+    assert s["steps"] == 2 and b["air_rel"] < 1e-12 and b["vapour_rel"] < 1e-12 and b["energy_w_m2"] < 1e-8
+    with pytest.raises(ValueError, match="not continued"):
+        ev.main([*args, "--then", str(then), str(then), "--out-dir", str(tmp_path / "x")])
+    with pytest.raises(SystemExit, match="grid"):
+        ev.main([*args, "--then", str(data[0]), "--out-dir", str(tmp_path / "y")])
