@@ -605,10 +605,12 @@ def freeze_h2o_coordinate():
 
     The temperature index ``k`` (-tempc rounded, 1..45) and the ice nuclei enter the
     freezing tables through ``x = k - 3 + log10(Nt_IN(m))`` alone (``T_adjust`` in -3..3).
-    15 of the 466 neighbours are one ulp apart (the others >= 0.045): merge those
-    before interpolating in ``x``.
+    15 of the 466 neighbours are one ulp apart (the others >= 0.045): an interpolation
+    in ``x`` must leave out one of each such pair, while ``idx`` refers to all 466.
     """
-    return np.unique([_freeze_x(m) for m in range(1, NTB_IN + 1)])
+    x = np.unique([_freeze_x(m) for m in range(1, NTB_IN + 1)])
+    x.setflags(write=False)                    # one cached array for every caller
+    return x
 
 
 @functools.lru_cache(maxsize=1)
@@ -616,13 +618,18 @@ def freeze_h2o_all():
     """:func:`freeze_h2o` for every ice-nuclei index, as the aerosol-aware scheme reads it.
 
     Returns the six arrays of :func:`freeze_h2o` with the values of
-    :func:`freeze_h2o_coordinate` on the last axis, and the integers ``idx`` (45, ntb_IN):
-    WRF's ``table(..., k, m)`` is ``tab[..., idx[k, m]]`` (0-based) bit for bit, at a fifth
-    of the memory of the full 45 x 55 tables.
+    :func:`freeze_h2o_coordinate` on the last axis, and the integers ``idx`` (45, ntb_IN).
+    WRF's ``table(..., k, m)`` is ``tab[..., idx[k, m]]`` (0-based): bit for bit the arrays
+    of :func:`freeze_h2o`, at a fifth of the memory of the full 45 x 55 tables.  Against the
+    table file of the compiled Fortran the rain tables are bit-equal and the cloud tables
+    differ by at most 1.1e-15 (all 31.9 million entries).
     """
     x = freeze_h2o_coordinate()
     idx = np.stack([np.searchsorted(x, _freeze_x(m)) for m in range(1, NTB_IN + 1)], axis=-1)
-    return tuple(np.stack(a, axis=-1) for a in zip(*(_freeze_at(v) for v in x.tolist()))) + (idx,)
+    out = tuple(np.stack(a, axis=-1) for a in zip(*(_freeze_at(v) for v in x.tolist()))) + (idx,)
+    for a in out:
+        a.setflags(write=False)                # one cached array for every caller
+    return out
 
 
 @functools.lru_cache(maxsize=1)

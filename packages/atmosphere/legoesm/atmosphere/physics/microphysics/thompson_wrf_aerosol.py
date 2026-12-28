@@ -29,7 +29,9 @@ Facts of v4.8.0 that its comments or other versions of the scheme suggest otherw
 * ``activ_ncloud`` returns ``NCCN*fraction``, without a lower limit on the fraction or
   a cap; the fractions of the table lie between 3.3e-4 and 0.9993.
 
-Black carbon (``wif_input_opt = 2``) is not ported.
+Not ported: black carbon (``wif_input_opt = 2``) and ``calc_effectRad``, the effective
+radii for WRF's radiation (legoESM's radiation derives its own from the carried droplet
+and crystal numbers).
 """
 from __future__ import annotations
 
@@ -157,7 +159,9 @@ def ccn_activation_table():
     """
     shape = (len(TA_NA), len(TA_WW), NTB_ART, NTB_ARR, NTB_ARK)
     raw = np.frombuffer(CCN_ACTIVATE.read_bytes(), dtype=">f4", count=int(np.prod(shape)), offset=4)
-    return raw.reshape(shape, order="F").astype(np.float32)
+    tab = raw.reshape(shape, order="F").astype(np.float32)
+    tab.setflags(write=False)                  # one cached array for every caller
+    return tab
 
 
 def _cell(x, edges):
@@ -242,7 +246,9 @@ def delta_p(yy, y1, y2, aa, bb):
 def drop_evap_number_table():
     """``table_dropEvap``: ``tnc_wev[idx_d, idx_c, idx_n]``, the droplets [1/m^3] of the
     spectrum (``r_c(idx_c)``, ``t_Nc(idx_n)``) not larger than ``Dc(idx_d)``."""
-    return np.moveaxis(np.cumsum(W.cloud_psd(W.init_constants()), axis=-1), -1, 0)
+    tab = np.moveaxis(np.cumsum(W.cloud_psd(W.init_constants()), axis=-1), -1, 0)
+    tab.setflags(write=False)                  # one cached array for every caller
+    return tab
 
 
 def wrf_aerosol_profiles(hgt):
