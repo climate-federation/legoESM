@@ -300,6 +300,9 @@ classical:
       # CAM6 kk2000_cam6 law under mg, which needs CLUBB relvar this lane lacks.
       warm_rain_scheme: kk2000
       warm_rain_incloud: true  # AMIP production (CAM6 MG2 in-cloud warm rain)
+      # Snow does not collect cloud ice: the setting of every WB run so far.
+      # CAM6 does it, and it is the library default since 2026-12-18.
+      mg2_snow_accretes_ice: false
       nc_from_aerosol: true  # AMIP production --aerosol-ccn
       # CAM6 clubb_do_liqsupersat = .false.: no condensation step after the
       # physics, and no ice-curve blend of it. Matches the MPAS production
