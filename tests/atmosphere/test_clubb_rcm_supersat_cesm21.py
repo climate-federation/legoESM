@@ -29,19 +29,24 @@ FX = np.load(Path(__file__).parent / "oracle_fixtures" / "clubb_cesm21_call.npz"
 DT = 600.0
 
 
-def _gain(**choice):
-    """Column cloud water gained in the call [g/m2]; cloud water [kg/kg] and temperature [K] of the layers after it."""
-    x = {k: jnp.asarray(FX[k]) for k in FX.files}
+def call(fx, **choice):
+    """One call of our scheme on the recorded state, moments and fluxes ``fx``: ``(output, moments)``."""
+    x = {k: jnp.asarray(fx[k]) for k in fx.files}
     p_full = 0.5 * (x["p_half"][:, 1:] + x["p_half"][:, :-1])
     z_full, z_half = compute_heights_from_sigma(x["T"], x["p_half"], q_v=x["q_v"])
     rho = compute_rho(x["T"], p_full, q_v=x["q_v"])
     ustar = jnp.sqrt(jnp.hypot(x["tau_x"], x["tau_y"]) / rho[:, -1])
     cfg = C.CLUBBConfig(prognostic=True, clubb_dt=300.0, saturation_formula="gfdl", mixing_length_thvm="clubb",
                         host_thetal_form="cam21", surface=SurfaceLayerConfig(prescribed_evap_kg_m2_s=x["evap"]), **choice)
-    out, _ = C.clubb_turbulence_prognostic(
+    return C.clubb_turbulence_prognostic(
         x["u"], x["v"], x["T"], x["q_v"], x["moments"], p_full, x["p_half"], z_full, z_half, x["T_sfc"],
         saturation_mixing_ratio(x["T_sfc"], x["p_half"][:, -1]), rho, DT, cfg, q_c=x["q_c"], lat=x["lat"], omega=x["omega"],
         omega_cam_layer_density=True, surface_flux=(x["tau_x"], x["tau_y"], x["shf"], x["lhf"], ustar))
+
+
+def _gain(**choice):
+    """Column cloud water gained in the call [g/m2]; cloud water [kg/kg] and temperature [K] of the layers after it."""
+    out, _ = call(FX, **choice)
     dq_c = DT * np.asarray(out.dq_c_dt)
     dp = np.diff(FX["p_half"], axis=1)
     return 1e3 * (dq_c * dp).sum(1) / constants.g, FX["q_c"] + dq_c, FX["T"] + DT * np.asarray(out.dT_dt)
