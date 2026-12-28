@@ -2148,7 +2148,7 @@ def _make_mpas_turbulence(
                     _surface_flux, _cells("taumag_land"),
                     jnp.asarray(forcing["taumag_land_valid"]).reshape(nCells),
                     _cells("z0m_land"), _cells("d_land"),
-                    _air_u, _air_v, _air_z, _fl, rho[:, -1])
+                    _air_u, _air_v, _air_z, _fl, _air_rho)
             if _hb is not None:
                 _surface_flux = handback_into_surface_flux(
                     _surface_flux, _tx, _ty, 1.0 - _fl - _w_bulk,
