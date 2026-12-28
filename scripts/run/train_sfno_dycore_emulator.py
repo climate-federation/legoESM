@@ -175,8 +175,8 @@ def wind_from_scalars(grid, scalars):
     return tuple((a / grid.cos_lat[:, None, None]).astype(scalars.dtype) for a in parts)
 
 
-def start_rates(grid, static):
-    """``state -> (lat, lon, 4 level + 1)``: how fast the hydrostatic primitive
+def start_rates(static, dtype):
+    """``(grid, state) -> (lat, lon, 4 level + 1)``: how fast the hydrostatic primitive
     equations change a model-level state: temperature, humidity, the rotational
     and the divergent part of the wind (:func:`wind_scalars`) and log surface
     pressure, per second.  The spectral core's own tendencies without damping,
@@ -202,13 +202,13 @@ def start_rates(grid, static):
         vordiv_from_uv_3d,
     )
     from legoesm.grids.vertical import create_hybrid_coordinate
-    dtype, p_ref, n = grid.weights.dtype, 1e5, static["bk"].size - 1
+    p_ref, n = 1e5, static["bk"].size - 1
     levels = create_hybrid_coordinate(n, static["ak_pa"] / p_ref, static["bk"], p_ref, dtype=dtype)
-    resolved = dealiasing_mask(grid)[:, None].astype(dtype)
     height = jnp.asarray(static["surface_height_m"], dtype)[..., None]
     config = SpectralPEConfig(dealiasing_fraction=0.0)      # the mask is applied here
 
-    def rates(state):
+    def rates(grid, state):
+        resolved = dealiasing_mask(grid)[:, None].astype(dtype)
         # in TF32, a GPU's default for these products, the pressure force of the
         # small scales is lost in the rounding of the geopotential
         with jax.default_matmul_precision("highest"):
@@ -228,42 +228,42 @@ def start_rates(grid, static):
     return rates
 
 
-def extra_inputs(run, static, grid):
-    """``{statistics key: state -> (lat, lon, channel)}``: the inputs beyond the
-    state itself that ``run`` (run.json) asks for."""
+def extra_inputs(run, static, dtype):
+    """``{statistics key: (grid, state) -> (lat, lon, channel)}``: the inputs beyond
+    the state itself that ``run`` (run.json) asks for.  The grid is an argument
+    because its transform tables, as constants of a compiled function, do not fit
+    beside the memory that JAX reserves on a GPU."""
     extra = {}
     if run.get("wind_scalars"):
-        extra["wind_scalar_std"] = lambda state: wind_scalars(grid, state["u"], state["v"])
+        extra["wind_scalar_std"] = lambda grid, state: wind_scalars(grid, state["u"], state["v"])
     if run.get("start_rates"):
-        extra["start_rate_std"] = start_rates(grid, static)
+        extra["start_rate_std"] = start_rates(static, dtype)
     return extra
 
 
 def extra_input_std(stores, grid, extra):
     """``{statistics key: std}``, area-weighted, of each channel over ``stores``."""
-    import jax
     import jax.numpy as jnp
-    w = jnp.asarray(grid.weights, jnp.float64)[:, None, None]
 
-    @jax.jit
-    def moments(x):
+    @eqx.filter_jit                         # the grid holds plain integers: static
+    def moments(grid, x):
+        w = grid.weights.astype(jnp.float64)[:, None, None]
         state = unpack_native(x.astype(grid.weights.dtype))
         return {k: jnp.stack([(a * w).sum((0, 1)), (a * a * w).sum((0, 1))])
                 / (w.sum() * grid.n_lon)
-                for k, a in ((k, f(state).astype(jnp.float64)) for k, f in extra.items())}
+                for k, a in ((k, f(grid, state).astype(jnp.float64)) for k, f in extra.items())}
 
-    all_moments = [moments(load_pair(p)[0]) for p in stores]
+    all_moments = [moments(grid, load_pair(p)[0]) for p in stores]
     mean = {k: np.mean([np.asarray(m[k]) for m in all_moments], axis=0) for k in extra}
     return {k: np.sqrt(m[1] - m[0] ** 2) for k, m in mean.items()}
 
 
-def make_features(stats, static, n_plev, extra=None, dtype=None):
+def make_features(stats, static, n_plev, extra=None, grid=None):
     """``(x, y) -> (network input, target, loss weights)``, all fp32, computed
     on the device (in numpy it took ten times the training step).
     The input keeps every state channel (zeros for the constant ones, see
     :class:`Emulator`), then the level flags, the fixed fields and the
-    :func:`extra_inputs`, computed in ``dtype``, over their std."""
-    import jax
+    :func:`extra_inputs` on ``grid`` over their std."""
     import jax.numpy as jnp
     const = constant_inputs(stats)
     mean, std = normalisation(stats)
@@ -280,8 +280,8 @@ def make_features(stats, static, n_plev, extra=None, dtype=None):
     fixed = np.stack(np.broadcast_arrays(oro / oro.std(), np.sin(lat), np.cos(lat)),
                      axis=-1).astype(np.float32)
 
-    @jax.jit
-    def normalise(x, y):
+    @eqx.filter_jit                         # the grid holds plain integers: static
+    def normalise(grid, x, y):
         valid_y = jnp.isfinite(y)
         xn = jnp.where(jnp.isfinite(x) & ~const, (x.astype(jnp.float64) - mean) / std,
                        0.0).astype(jnp.float32)
@@ -291,15 +291,15 @@ def make_features(stats, static, n_plev, extra=None, dtype=None):
         flags = jnp.isfinite(x[..., 1 + n_plev:1 + 2 * n_plev]).astype(jnp.float32)
         more = []
         if extra:
-            state = unpack_native(x.astype(dtype))
-            more = [(f(state) / stats[k]).astype(jnp.float32) for k, f in extra.items()]
+            state = unpack_native(x.astype(grid.weights.dtype))
+            more = [(f(grid, state) / stats[k]).astype(jnp.float32) for k, f in extra.items()]
         return jnp.concatenate([xn, flags, fixed, *more], axis=-1), yn, valid_y * cw
 
     def features(x, y):
         held = x[..., const]                # not shown to the network: must really be constant
         if np.any(np.isfinite(held) & (held != stats["mean"][const].astype(x.dtype))):
             raise ValueError("an input channel constant over the training statistics varies here")
-        return normalise(x, y)
+        return normalise(grid if extra else None, x, y)
 
     return features
 
@@ -581,7 +581,7 @@ def main(argv=None):
             raise SystemExit("--wind-scalars and --start-rates need model-level data")
         if not np.allclose(np.sin(np.deg2rad(static["lat_deg"])), grid.sin_lat, atol=1e-5):
             raise SystemExit("--wind-scalars, --start-rates: the data's rows do not run as the grid's")
-    extra = extra_inputs(vars(args), static, grid)
+    extra = extra_inputs(vars(args), static, grid.weights.dtype)
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):
         raise SystemExit("a data directory is given twice")
@@ -645,7 +645,7 @@ def main(argv=None):
     else:
         run_file.write_text(json.dumps(run, indent=1))
     stats = dict(np.load(stats_file))
-    features = make_features(stats, static, n_plev, extra, grid.weights.dtype)
+    features = make_features(stats, static, n_plev, extra, grid)
     const = np.flatnonzero(constant_inputs(stats))
     print(f"[INPUT] constant in every training input, not fed to the network: "
           f"{[str(static['channels'][i]) for i in const]}", flush=True)

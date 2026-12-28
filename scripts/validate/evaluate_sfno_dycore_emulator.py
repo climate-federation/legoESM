@@ -112,8 +112,8 @@ def main(argv=None):
     n_plev, n_state = plev.size, len(names)
     stats = dict(np.load(run_dir / "stats.npz"))
     mean, std = tr.normalisation(stats)
-    features = tr.make_features(stats, static, n_plev, tr.extra_inputs(run, static, grid),
-                                grid.weights.dtype)
+    features = tr.make_features(stats, static, n_plev,
+                                tr.extra_inputs(run, static, grid.weights.dtype), grid)
     const = np.flatnonzero(tr.constant_inputs(stats))
     native = "ak_pa" in static.files
     project = None

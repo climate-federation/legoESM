@@ -663,7 +663,7 @@ def test_start_rates_of_known_flows(precision, tol):
                 surface_height_m=0.0 * s * lon)
 
     def check(static, state, **want):          # per second; not named = 0
-        got = np.asarray(trainer.start_rates(grid, static)(state), np.float64)
+        got = np.asarray(trainer.start_rates(static, grid.weights.dtype)(grid, state), np.float64)
         assert got.shape == (grid.n_lat, grid.n_lon, 4 * KM + 1)
         size = dict(t=1e-4, q=1e-7, rotational=1e-3, divergent=1e-3, lnps=1e-5)
         for i, (name, scale) in enumerate(size.items()):
@@ -679,14 +679,15 @@ def test_start_rates_of_known_flows(precision, tol):
     q = 5e-3 * (1.0 + 0.5 * c ** 2 * np.sin(2.0 * lon))      # passive: no effect on the wind
     check(flat, _flow(grid, u=wind * c * np.ones_like(lon), q=q), divergent=push,
           q=-5e-3 * wind / a * c ** 2 * np.cos(2.0 * lon))
-    got = np.asarray(trainer.start_rates(grid, flat)(_flow(
+    got = np.asarray(trainer.start_rates(flat, grid.weights.dtype)(grid, _flow(
         grid, u=wind * c * np.ones_like(lon), t=280.0 + 3.0 * c ** 2 * np.cos(2.0 * lon), q=q)))
     want = (6.0 * wind / a * c ** 2 * np.sin(2.0 * lon), -5e-3 * wind / a * c ** 2 * np.cos(2.0 * lon))
     for i, w in enumerate(want):
         assert np.abs(got[..., i * KM:(i + 1) * KM] - w[..., None]).max() < tol * np.abs(w).max()
     # what is finer than the truncation has no effect, not through products either
     wavy, fine = wind * c + 5.0 * c ** 10 * np.cos(10.0 * lon), 1e-3 * c ** 18 * np.cos(18.0 * lon)
-    got = [np.asarray(trainer.start_rates(grid, flat)(_flow(grid, u=wavy, q=q + z)))[..., KM:2 * KM]
+    got = [np.asarray(trainer.start_rates(flat, grid.weights.dtype)(
+        grid, _flow(grid, u=wavy, q=q + z)))[..., KM:2 * KM]
            for z in (0.0, fine)]
     assert np.abs(got[1] - got[0]).max() < tol * np.abs(got[0]).max()
     # at rest: the force down a surface pressure wave of degree 2 ...
@@ -699,8 +700,9 @@ def test_start_rates_of_known_flows(precision, tol):
           _flow(grid, ps=1e5 * np.exp(-FV3_GRAV * hill / (constants.R_d * 280.0))))
 
 
-def test_start_rates_ask_for_full_precision_products(monkeypatch):
-    """On an A100 products default to TF32, too coarse for the pressure force."""
+def test_start_rates_on_a_gpu(monkeypatch):
+    """Products default to TF32 on an A100, too coarse for the pressure force; the
+    grid's transform tables as constants would not fit beside the reserved memory."""
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     grid = create_gaussian_grid(20, dealiasing="linear", run_dtype=jax.numpy.float32)
     static = dict(ak_pa=np.linspace(3000.0, 0.0, KM + 1), bk=np.linspace(0.0, 1.0, KM + 1),
@@ -715,7 +717,10 @@ def test_start_rates_ask_for_full_precision_products(monkeypatch):
                     yield from products(v.jaxpr)
 
     with jax.default_matmul_precision("tensorfloat32"):
-        found = list(products(jax.make_jaxpr(trainer.start_rates(grid, static))(_flow(grid)).jaxpr))
+        traced, _, _ = eqx.filter_make_jaxpr(trainer.start_rates(static, jax.numpy.float32))(
+            grid, _flow(grid))
+    assert max(np.size(c) for c in traced.consts) <= grid.n_lat * grid.n_lon < grid.n_lat * grid.ls.size
+    found = list(products(traced.jaxpr))
     assert found and all(p is not None and set(p) == {jax.lax.Precision.HIGHEST} for p in found)
 
 
