@@ -7,6 +7,7 @@ Atmosphere:
 - Global dry air mass (via uniform surface pressure correction)
 - Global moisture budget (via proportional humidity correction)
 - Non-negative humidity (smooth C1 clipping; width 0 = hard clip)
+- Air, vapour, energy and angular momentum of FV3's native levels, together
 
 Ocean:
 - Global ocean volume (via uniform eta correction)
@@ -24,7 +25,13 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 from legoesm.core.fv3_dynamics import fv3_nh_column_energy
-from legoesm.grids.fv3_native_gridstruct import FV3_CP_AIR, FV3_GRAV, FV3_RDGAS
+from legoesm.grids.fv3_native_gridstruct import (
+    FV3_CP_AIR,
+    FV3_GRAV,
+    FV3_OMEGA,
+    FV3_RADIUS_M,
+    FV3_RDGAS,
+)
 from legoesm.grids.gaussian import GaussianGrid
 
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
@@ -177,17 +184,24 @@ def _fp64(*arrays):
     return tuple(jnp.asarray(a, dtype=jnp.float64) for a in arrays)
 
 
-def native_totals(state, phis, ak, bk, area):
-    """Global air mass [kg], vapour mass [kg] and closed energy [J] (fp64).
+def native_totals(state, phis, ak, bk, area, lat):
+    """Global air mass [kg], vapour mass [kg], closed energy [J] and axial angular
+    momentum [kg m2/s], and the torque of the mountains [N m] on the air (fp64).
 
     ``state``: ``ps`` (lat, lon) [Pa]; ``u v t delz w q`` (lat, lon, level),
     level 0 at the top, ``delz`` [m] negative (FV3), ``t`` [K], ``q`` per moist
     mass.  Layer mass is the hybrid coordinate's, ``d(ak) + d(bk) ps``: FV3
     remaps to it at the end of every step.  Energy is FV3's non-hydrostatic
     column energy with cell-centred winds plus the lid's work ``ptop * z_top``,
-    the total the dycore conserves.  ``phis`` [m2/s2], ``area`` [m2].
+    the total the dycore conserves.  ``phis`` [m2/s2], ``area`` [m2], ``lat``
+    [rad] of the rows, whose cells are evenly spaced around the circle.
+
+    Angular momentum is FV3's (``compute_aam``): the eastward wind's and that of
+    the air turning with the Earth.  The torque is ``-ps dz/dlon`` over the
+    sphere, positive when it speeds the air up eastward: without friction
+    nothing else changes the angular momentum.
     """
-    phis, ak, bk, area = _fp64(phis, ak, bk, area)
+    phis, ak, bk, area, lat = _fp64(phis, ak, bk, area, lat)
     s = dict(zip(state, _fp64(*state.values())))
     delp = jnp.diff(ak) + jnp.diff(bk) * s["ps"][..., None]
     kinetic = 0.5 * (s["u"] ** 2 + s["v"] ** 2)
@@ -196,33 +210,50 @@ def native_totals(state, phis, ak, bk, area):
         lambda e: jnp.sum(delp * (e + kinetic), axis=-1), cv=_FV3_CV, grav=FV3_GRAV)
     column = column + ak[0] * (phis - FV3_GRAV * jnp.sum(s["delz"], axis=-1))
     total = lambda c: jnp.sum(c * area) / FV3_GRAV  # noqa: E731
+    arm = _arm(lat)
+    waves = jnp.fft.rfft(phis, axis=1)
+    slope = jnp.fft.irfft(1j * jnp.arange(waves.shape[1]) * waves, n=phis.shape[1], axis=1)
     return {"air": total(jnp.sum(delp, axis=-1)),
-            "vapour": total(jnp.sum(delp * s["q"], axis=-1)), "energy": total(column)}
+            "vapour": total(jnp.sum(delp * s["q"], axis=-1)), "energy": total(column),
+            "momentum": total(arm * jnp.sum(delp * (s["u"] + FV3_OMEGA * arm[..., None]), axis=-1)),
+            "torque": -total(s["ps"] * slope)}
 
 
-def conserve_native_totals(state, target, phis, ak, bk, area, *, q_width):
-    """``state`` (fp64) with exactly the ``target`` totals of
-    :func:`native_totals`, normally those of the step's input.
+def _arm(lat):
+    """Distance [m] of the rows from the Earth's axis."""
+    return FV3_RADIUS_M * jnp.cos(lat)[:, None]
+
+
+def conserve_native_totals(state, target, phis, ak, bk, area, lat, *, q_width, seconds):
+    """``state`` (fp64), ``seconds`` after a start with the ``target`` totals of
+    :func:`native_totals`, with exactly those totals; the angular momentum has
+    changed by what the mountains' torque, averaged over both ends, gives in that time.
 
     In order: a uniform surface-pressure increment sets the air mass; ``q``
     is made positive by ``softplus(q / q_width)`` and one factor
     on it sets the vapour (so dry air follows, and what the positivity adds is
-    taken back from all of ``q``); a uniform temperature increment sets the
-    energy.  Later corrections leave the earlier totals alone; ``delz`` and
-    the winds are not changed.  Axial angular momentum is not constrained:
-    mountains change it.  Chained steps must carry this fp64 state: casting
+    taken back from all of ``q``); a solid-body rotation, as in FV3's
+    ``consv_am``, sets the angular momentum; a uniform temperature increment sets
+    the energy.  Later corrections leave the earlier totals alone; ``delz``, ``v``
+    and ``w`` are not changed.  There is no torque by surface friction: the
+    core has none.  Chained steps must carry this fp64 state: casting
     it to fp32 breaks the closure (cast only what the network reads).
     """
-    phis, ak, bk, area = _fp64(phis, ak, bk, area)
+    phis, ak, bk, area, lat = _fp64(phis, ak, bk, area, lat)
     s = dict(zip(state, _fp64(*state.values())))
-    totals = lambda: native_totals(s, phis, ak, bk, area)  # noqa: E731
+    totals = lambda: native_totals(s, phis, ak, bk, area, lat)  # noqa: E731
     s["ps"] = s["ps"] + (target["air"] - totals()["air"]) * FV3_GRAV / jnp.sum(area)
     # through the logarithm: where every q is far below -q_width the softplus
     # itself underflows, its ratios do not (log softplus(x) -> x)
     x = s["q"] / q_width
     log_q = jnp.where(x > -30.0, jnp.log(jax.nn.softplus(jnp.maximum(x, -30.0))), x)
     s["q"] = jnp.exp(log_q - jax.lax.stop_gradient(jnp.max(log_q)))
-    s["q"] = s["q"] * (target["vapour"] / totals()["vapour"])
+    now = totals()
+    s["q"] = s["q"] * (target["vapour"] / now["vapour"])
+    missing = target["momentum"] + seconds * (target["torque"] + now["torque"]) / 2.0 - now["momentum"]
+    column = (ak[-1] - ak[0] + (bk[-1] - bk[0]) * s["ps"]) * area / FV3_GRAV
+    arm = _arm(lat)
+    s["u"] = s["u"] + (missing / jnp.sum(column * arm ** 2) * arm)[..., None]
     now = totals()
     s["t"] = s["t"] + (target["energy"] - now["energy"]) / (_FV3_CV * now["air"])
     return s

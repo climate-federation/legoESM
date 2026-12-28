@@ -25,7 +25,8 @@ and no missing value is scored.
 Model-level data (``remap ... --native``: no missing values, no level flags)
 needs ``--conserve-q-width``: the state the emulator delivers passes through
 ``conserve_native_totals``, which gives it exactly the input's global air mass,
-vapour mass and closed energy.  The loss is on the network's raw output.  With
+vapour mass and closed energy, and the angular momentum that the mountains'
+torque leaves it.  The loss is on the network's raw output.  With
 that step inside the loss, vapour cells predicted below zero (10 % of all, half
 of them at some levels) had no gradient, and the delivered vapour error on the
 training pairs was larger (median over levels 12.3 against 10.8 % of spread,
@@ -403,22 +404,29 @@ def unpack_native(state):
     return {"ps": state[..., 0], **dict(zip(("u", "v", "t", "delz", "w", "q"), parts))}
 
 
-def make_projection(static, stats, q_width):
+def native_geometry(static):
+    """``phis, ak, bk, area, lat`` for :func:`native_totals`, in fp64 whatever the run's precision."""
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    grid = make_grid(static, "double")
+    return (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64), static["ak_pa"],
+            static["bk"], np.asarray(grid.grid_area), np.asarray(grid.lat))
+
+
+def make_projection(static, stats, q_width, hours):
     """``(y, start) -> y`` in normalised units and fp64 (casting it down breaks
     the closure), with the global air mass, vapour mass and closed energy of
-    ``start``, the input state in physical units."""
+    ``start``, the input state in physical units, and its angular momentum
+    changed by the mountains' torque over the step of ``hours``."""
     import jax.numpy as jnp
-    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     from legoesm.grids.neural_conservation import conserve_native_totals, native_totals
     mean, std = normalisation(stats)
-    geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
-                static["ak_pa"], static["bk"],
-                np.asarray(make_grid(static, "double").grid_area))   # whatever the run's precision
+    geometry = native_geometry(static)
 
     def project(y, start):
         fixed = conserve_native_totals(
             unpack_native(y.astype(jnp.float64) * std + mean),
-            native_totals(unpack_native(start), *geometry), *geometry, q_width=q_width)
+            native_totals(unpack_native(start), *geometry), *geometry, q_width=q_width,
+            seconds=3600.0 * hours)
         out = jnp.concatenate([fixed["ps"][..., None]] + [
             fixed[k] for k in ("u", "v", "t", "delz", "w", "q")], axis=-1)
         return (out - mean) / std
@@ -812,7 +820,9 @@ def main(argv=None):
     if args.own_starts:
         mean, std = normalisation(stats)
         normalise = make_normalise(stats, static, n_plev, extra)
-        project = make_projection(static, stats, args.conserve_q_width)
+        import xarray as xr
+        project = make_projection(static, stats, args.conserve_q_width,
+                                  float(xr.open_zarr(train[0]).attrs["hours"]))
 
         @eqx.filter_jit
         def ahead(m, grid, x):              # one step of a forecast: the delivered state

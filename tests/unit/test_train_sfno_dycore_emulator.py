@@ -553,7 +553,6 @@ def native_data(tmp_path_factory):
 
 @pytest.mark.parametrize("precision", ["double", "single"])
 def test_native_model_output_has_the_input_totals(native_data, precision):
-    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     from legoesm.grids.neural_conservation import native_totals
     root, grid = native_data
     stores = trainer.split_stores(root)["train"]
@@ -566,19 +565,20 @@ def test_native_model_output_has_the_input_totals(native_data, precision):
     const = np.flatnonzero(trainer.constant_inputs(stats))
     assert const.tolist() == list(range(1 + 4 * KM, 1 + 5 * KM))         # w
     mean, std = trainer.normalisation(stats)
-    geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
-                static["ak_pa"], static["bk"], np.asarray(grid.grid_area))
+    geometry = trainer.native_geometry(static)
     start = jax.numpy.asarray(pair[0], dtype=np.float64)          # the stored input itself
     run_grid = trainer.make_grid(static, precision)
     want = native_totals(trainer.unpack_native(start), *geometry)
     error = {}
     model, _ = trainer.build(run, n_state, 0, const, run_grid,
-                             trainer.make_projection(static, stats, 1e-8))
+                             trainer.make_projection(static, stats, 1e-8, 3.0))
     for delivered in (True, False):
         out = np.asarray(model(jax.numpy.asarray(inp), run_grid, start if delivered else None),
                          np.float64) * std + mean
         got = native_totals(trainer.unpack_native(out), *geometry)
-        error[delivered] = {k: abs(float(got[k] / want[k]) - 1.0) for k in want}
+        turned = 5400.0 * (want["torque"] + got["torque"])
+        error[delivered] = {k: abs(float((got[k] - turned * (k == "momentum")) / want[k]) - 1.0)
+                            for k in ("air", "vapour", "energy", "momentum")}
     assert max(error[True].values()) < 1e-12, error
     assert min(error[False].values()) > 1e-6, error            # the raw output: not closed
 
@@ -888,7 +888,7 @@ def test_start_from_takes_the_weights_and_nothing_else(continued, tmp_path):
 def _forecast(model, grid, static, stats, features, x, n):
     """The state after ``n`` steps on the network's own output, as the scorer makes them."""
     mean, std = trainer.normalisation(stats)
-    model = dataclasses.replace(model, project=trainer.make_projection(static, stats, 1e-8))
+    model = dataclasses.replace(model, project=trainer.make_projection(static, stats, 1e-8, 3.0))
     x = x.astype(np.float64)
     for _ in range(n):
         x = np.asarray(model(features(x, x)[0], grid, start=jax.numpy.asarray(x))) * std + mean

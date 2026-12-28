@@ -132,13 +132,10 @@ def main(argv=None):
     native = "ak_pa" in static.files
     project = None
     if native:
-        from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
         from legoesm.grids.neural_conservation import native_totals
-        geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
-                    static["ak_pa"], static["bk"],
-                    np.asarray(tr.make_grid(static, "double").grid_area))
-        project = tr.make_projection(static, stats, run["conserve_q_width"])
-        budget = {"air_rel": [], "vapour_rel": [], "energy_w_m2": []}
+        geometry = tr.native_geometry(static)
+        project = tr.make_projection(static, stats, run["conserve_q_width"], args.hours)
+        budget = {"air_rel": [], "vapour_rel": [], "energy_w_m2": [], "momentum_rel": []}
     model, optimizer = tr.build(run, n_state, n_plev, const,
                                 tr.make_grid(static, run["precision"], full), project, stats, static)
     newest = sorted(run_dir.glob("epoch_*.eqx"))[-1]
@@ -160,10 +157,13 @@ def main(argv=None):
     seconds = (1 + len(args.then)) * args.hours * 3600.0
     for store in stores:
         x, y = (a.astype(np.float64) for a in tr.load_ahead(store, args.then))
-        pred = x
+        pred, totals = x, []
         for _ in range(1 + len(args.then)):
             inp, start = features(pred, y)[0], jnp.asarray(pred) if native else None
             pred = np.asarray(forward(model, grid, inp, start), dtype=np.float64) * std + mean
+            if native:
+                totals += [native_totals(tr.unpack_native(jnp.asarray(s)), *geometry)
+                           for s in (start, pred)]
         # scored where the target AND the input have a value, for both
         # (a missing input gives persistence nothing to persist)
         valid = np.isfinite(y) & np.isfinite(x)
@@ -177,11 +177,15 @@ def main(argv=None):
         sums += per_store[-1]
         ps_err.append(float(area_mean(pred[..., 0] - y[..., 0], lat_w)))
         if native:
-            a, b = (native_totals(tr.unpack_native(jnp.asarray(s)), *geometry) for s in (x, pred))
+            a, b = totals[0], totals[-1]
             budget["air_rel"].append(float(b["air"] / a["air"] - 1.0))
             budget["vapour_rel"].append(float(b["vapour"] / a["vapour"] - 1.0))
             budget["energy_w_m2"].append(float(b["energy"] - a["energy"])
                                          / (geometry[3].sum() * seconds))
+            # what the mountains' torque (mean of each step's two ends) does not explain
+            turned = sum(1800.0 * args.hours * float(t["torque"]) for t in totals)
+            budget["momentum_rel"].append(
+                float(b["momentum"] - a["momentum"] - turned) / float(a["momentum"]))
         else:
             ok = valid[..., 1 + n_plev:1 + 2 * n_plev]
             energy_err.append(float(area_mean(
