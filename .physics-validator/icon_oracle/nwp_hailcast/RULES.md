@@ -210,6 +210,9 @@ Read in the source by the author of stage A; "measured" names the evidence.
 
 11. :507-508, :961-964. `TSm1` is set to the new temperature at the end of a step, so the next step mixes the present temperature (weights 0.6 and 0.2) with that of ONE earlier step (0.2), not with
     "two passed time steps" as the declaration (:118) says. Read in the source; measured: storing the old `TS` instead of `TSm1` changes no diameter of `levels65` (job 11949961).
+12. :1056-1074. First guess of the wet bulb in `MELT`: `b / LOG(a*eps/(r*p))` is a dew point in K, used as degC, and `gamma` is in Pa/K beside `delta` in hPa/K, so the guess is about the temperature of the air.
+    With item 3 the loop then ends after its first pass: the wet bulb that melts the stone is 0.3 to 4.6 K above the converged one, and a stone of 20 mm ends 0.006 to 0.11 mm smaller; with the units repaired
+    the first pass is within 0.3 K. Measured with the formulas alone: six layers of 283 to 303 K with 4 to 12 g/kg, 2500 m deep, 22 m/s (author, 2026-12-28).
 
 ## UNCOVERED
 
@@ -360,7 +363,7 @@ Evidence (second machine; python 3.11, jax 0.9.1, numpy 2.4.3, glibc 2.28):
 | rule checks of the repository, on the merge with main 2ea55eff7a | `19541 passed, 3245 skipped` |
 | `ruff check src packages scripts tests --select E9,F63,F7,F82` | `All checks passed!` |
 
-GLM WAS NOT AVAILABLE for stages C and D (its tool does not exist on this machine). A local model, Inkling 2 Mini, voted and reviewed in its place. It is weaker than GLM; the reviews below should be read with that in mind.
+GLM WAS NOT AVAILABLE for stages C and D (its tool does not exist on this machine; it read the finished module on 2026-12-28, last section before HANDOFF). A local model, Inkling 2 Mini, voted and reviewed in its place. It is weaker than GLM; the reviews below should be read with that in mind.
 
 Vote D, stage C, before the code was written (the author's column written before the other answers were read):
 
