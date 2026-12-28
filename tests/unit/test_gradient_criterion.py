@@ -211,6 +211,31 @@ def test_convergence_ratio_and_the_bound_it_implies(ratio, converges):
         assert abs(2.0 * d3 - d2 - 1.0) <= abs(d3 - d2)
 
 
+def _runs(f, steps=(1.0, 0.1)):
+    """Runs of the scalar ``f(s)`` at every step, as ``best_references`` takes them."""
+    return {h: np.array([f(s * h) - f(0.0) for s in gc._POINTS])[:, None] for h in steps}
+
+
+def test_two_steps_that_contradict_each_other_leave_the_entry_undecided():
+    """The left side always jumps.  On the right two kinks happen to pass the ratio test
+    at h = 1 with the limit 0.625; h = 0.1 sees the true slope, 0."""
+    def f(s):
+        return max(0.0, s - 1 / 16) - 1.2 * max(0.0, s - 0.75) - 5.0 * (s < -1e-3)
+    for steps, cls, ref in (((1.0,), 1, 0.625), ((0.1,), 1, 0.0), ((1.0, 0.1), 2, 0.0)):
+        got = gc.best_references(_runs(f, steps), np.zeros(1), 1.0)
+        assert (got[0][0], round(float(got[1][0]), 6)) == (cls, ref), steps
+
+
+def test_an_undecided_entry_is_as_large_as_its_largest_quotient():
+    """Two kinks cancel the last quotient on both sides; the entry still counts."""
+    def f(s):
+        return 100.0 * s - 500.0 * max(0.0, abs(s) - 0.2) * np.sign(s)
+    quotients = [f(s) / s for s in (1.0, 0.5, 0.25)]
+    assert abs(quotients[2]) < abs(quotients[1]) < abs(quotients[0]) == 300.0
+    cls, *_, size = gc.best_references(_runs(f, (1.0,)), np.zeros(1), 1.0)
+    assert cls[0] == 2 and size[0] == 300.0
+
+
 def test_kessler_column_physics():
     """A real column scheme (condensation, conversion, evaporation, rain fall)."""
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
