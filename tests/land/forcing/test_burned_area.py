@@ -1,5 +1,4 @@
 """Burned area on the model grid: conserving from native cells, and refused where the run cannot use it."""
-from calendar import monthrange
 import importlib.util
 from pathlib import Path
 
@@ -93,13 +92,14 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
         ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT[::-1], LON - 180
         ds.createVariable("WATER", "f8", ("lat", "lon"))[:] = west(np.where(land > 0, 100 * (1 - land), np.nan))[::-1]
         ds.createVariable("BURNED_AREA", "f8", ("time", "lat", "lon"))[:] = west((fires[251:] / (1 - cleared)).reshape(276, 18, 36))[:, ::-1]
-    days = np.array([[monthrange(y, m)[1] for m in range(1, 13)] for y in years])[..., None, None] * 86400.
+    days = np.array([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])[:, None, None] * 86400.             # no leap days in these files
     for name, first, last in (("CO2", 1750, 1899), ("CO2", 1900, 2023), ("CO2percentageDEFO", 1750, 2023)):
         x = np.full(fires.shape, 30.) if "DEFO" in name else fires * fuel / days / .7
         if first == 1750 and name == "CO2":
             x[50, 0, 9, 4] *= 1e3                                                                      # more than its land can burn
         with netCDF4.Dataset(tmp_path / f"{name}_input4MIPs_x_gn_{first}01-{last}12.nc", "w") as ds:
             dims(ds, time=12 * (last - first + 1), latitude=18, longitude=36)
+            ds.createVariable("time", "f8", ("time",)).calendar = "noleap"
             ds.createVariable("latitude", "f8", ("latitude",))[:], ds.createVariable("longitude", "f8", ("longitude",))[:] = LAT[::-1], LON
             ds.createVariable(name, "f8", ("time", "latitude", "longitude"))[:] = x[first - 1750:last - 1749].reshape(-1, 18, 36)[:, ::-1]
 

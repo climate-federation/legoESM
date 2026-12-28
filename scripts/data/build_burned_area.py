@@ -20,7 +20,6 @@ Usage::
 from __future__ import annotations
 
 import argparse
-from calendar import monthrange
 from pathlib import Path
 import sys
 
@@ -32,6 +31,7 @@ from run_lmip_biophys import grid_latlon_rad, make_grid
 
 from legoesm import constants
 from legoesm.grids.regridding import conservative_regrid_latlon
+from legoesm.land.observation_operators import DAYS_IN_MONTH
 
 FIRST, EMISSIONS, OBSERVED, DRIVER, LAST = 1700, range(1750, 2024), range(2001, 2021), range(2021, 2024), 2025
 RECENT = 5                                   # last observed years whose deforestation share 2021-2023 take
@@ -50,7 +50,10 @@ def emission_reader(folder):
     def variable(name):
         parts = {}
         for path in sorted(Path(folder).rglob(f'{name}_input4MIPs_*.nc')):
-            v = netCDF4.Dataset(path)[name]
+            ds = netCDF4.Dataset(path)
+            if ds['time'].calendar not in ('noleap', '365_day'):
+                raise ValueError(f'{path}: expected months of a 365-day year')
+            v = ds[name]
             v.set_var_chunk_cache(size=2 ** 31, nelems=4001)              # a chunk holds many years
             parts[int(path.stem[-13:-9])] = v
         if not parts:
@@ -61,8 +64,8 @@ def emission_reader(folder):
         return year, next(iter(parts.values())).group()
     co2, grid = variable('CO2')
     share, _ = variable('CO2percentageDEFO')
+    seconds = 86400. * np.array(DAYS_IN_MONTH)[:, None, None]
     def emission(y):
-        seconds = 86400. * np.array([monthrange(y, m)[1] for m in range(1, 13)])[:, None, None]
         return co2(y) * (1 - share(y) / 100) * seconds
     return emission, np.asarray(grid['latitude'][:], float), np.asarray(grid['longitude'][:], float)
 

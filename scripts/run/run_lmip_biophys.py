@@ -77,7 +77,6 @@ from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
     CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, stage_forcing, stage_forcing_years)
-from legoesm.land.global_surface_data import interp_annual
 from legoesm.land.observation_operators import lai_grid_mean
 from legoesm.land.surface_params import woody_share
 from legoesm.land.output_tapes import (
@@ -1286,12 +1285,13 @@ def run(args) -> int:
             )
             _carbon_phi = shard_columns_axis(jnp.asarray(_carbon_phi), col_mesh, axis=0)
 
-    # Where the map has yearly plant cover, the woody share and the fire values follow it as the canopy does.
+    # Where the map has yearly plant cover, the woody share and the fire values follow it as the canopy
+    # does: taken from the cover of every year of the run.
     _carbon_by_year = None
     if _carbon_prognostic and gsd_step.pft_frac.shape[0] > 1:
         _carbon_by_year = jax.tree.map(lambda *years: jnp.asarray(years), *(
             {"woody": woody_share(cover), **({} if burned_area is None else {"fire": clm5_fire_params(np.nan_to_num(cover))})}
-            for cover in np.asarray(gsd_step.pft_frac)))
+            for cover in (np.asarray(cover_fracs(gsd_step, y)) for y in range(year_start, year_end + 1))))
 
     # ----- scan body: (state, tape_accums, ledger, carbon) -> next. -----
     def _step_body_with_static(carry, xs, cfg_in, lat_in, cstate_in, cphi_in):
@@ -1308,15 +1308,15 @@ def run(args) -> int:
                 ),
                 land_params_t,
             )
+        run_year = (year_t - year_start).astype(int)
         if _carbon_by_year is not None:
-            cfg_in = cfg_in._replace(carbon=cfg_in.carbon._replace(**jax.tree.map(
-                lambda by_year: interp_annual(by_year, gsd_step.years, year_t), _carbon_by_year)))
+            cfg_in = cfg_in._replace(carbon=cfg_in.carbon._replace(**jax.tree.map(lambda v: v[run_year], _carbon_by_year)))
         new_state, carbon_next, _, values, _ = physics_step(
             step_fn, is_multilayer, state, forcing_t, cfg_in, dt, lat_in,
             land_params_t, lai_diag, doy_t, carbon,
             carbon_prognostic=_carbon_prognostic, cstate=cstate_in, cphi=cphi_in,
             slow_pools=_slow_pool_taped, burning=None if burned_area is None else burning_at(
-                burned_area[0 if args.burned_area_year else (year_t - year_start).astype(int)], doy_t, dt))
+                burned_area[0 if args.burned_area_year else run_year], doy_t, dt))
         ledger = {"revert_count": ledger["revert_count"] + values["reverted"],
                   "step_held_count": ledger["step_held_count"] + values["step_held"],
                   "held_water_kg_m2": ledger["held_water_kg_m2"] + values["held_water"] * dt,

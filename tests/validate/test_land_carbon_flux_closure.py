@@ -37,7 +37,7 @@ def test_closure_refuses_nan_column():
 
 
 @pytest.mark.parametrize("change, message", [
-    ({}, None), ({"fire": 0.5, "wood_end": 547.5}, None), ({"tape_average": "inst"}, "whole year"), ({"tape_freq": "monthly"}, "whole year"), ({"year_label": "all"}, "whole year"),
+    ({}, None), ({"fire": 0.5, "wood_end": 547.5, "burned_area": "ba.nc"}, None), ({"burned_area": "ba.nc"}, "no c_fire"), ({"tape_average": "inst"}, "whole year"), ({"tape_freq": "monthly"}, "whole year"), ({"year_label": "all"}, "whole year"),
     ({"n_steps": 4380.0}, "whole year"),                                                    # the run covered half of the year
     ({"year_label": "1903"}, "do not bound"), ({"start": 465.0}, "do not bound"), ({"end": 565.0}, "do not bound"),
     ({"end": 730.0 + 10.0 / 1440.0}, "do not bound")])                                       # ten minutes into the next year
@@ -48,7 +48,7 @@ def test_tape_and_restarts_must_cover_the_same_whole_year(tmp_path, change, mess
     flux = {"c_gpp": 3.0, "c_r_auto": 1.0, "c_r_het": 0.0, "c_unmet_npp_deficit": 0.0}
     if "fire" in change:
         flux["c_fire"] = change["fire"]
-    attrs = {k: change.get(k, d) for k, d in (("tape_freq", "annual"), ("tape_average", "mean"), ("year_label", "1902"), ("dt", 3600.0))}
+    attrs = {k: change.get(k, d) for k, d in (("tape_freq", "annual"), ("tape_average", "mean"), ("year_label", "1902"), ("dt", 3600.0), ("burned_area", ""))}
     xr.Dataset({**{k: (("time", "ncol"), np.full((1, 2), x)) for k, x in flux.items()}, "land_fraction": ("ncol", np.ones(2)),
                 "n_steps": ("time", [change.get("n_steps", 8760.0)])}, attrs=attrs).to_netcdf(tmp_path / "tape.nc")
     for name, day, wood in (("start", 365.0, 0.0), ("end", 730.0, change.get("wood_end", 730.0))):                   # days since January 1, 1901

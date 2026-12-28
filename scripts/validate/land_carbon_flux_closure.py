@@ -75,6 +75,8 @@ def main(argv=None) -> int:
             raise SystemExit(f"{args.tape}: needs the means of one whole year")
         f = {k: np.asarray(ds[k].values, dtype=np.float64).reshape(-1) for k in FLUXES}
         land = np.asarray(ds.land_fraction.values).reshape(-1) > 0
+        if ds.attrs.get("burned_area") and "c_fire" not in ds:
+            raise SystemExit("the run had fire, but its tape has no c_fire")
         fire = np.asarray(ds["c_fire"].values, dtype=np.float64).reshape(-1) if "c_fire" in ds else np.zeros(land.size)
     a, b = np.load(args.restart_start), np.load(args.restart_end)
     # t_end_s counts from January 1 of the first year of the run that wrote the file
