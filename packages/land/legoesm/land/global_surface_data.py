@@ -610,13 +610,12 @@ def load_global_surface_data(
         years = (np.asarray(lds[config.year_var].values, dtype=np.float64)
                  if config.year_var in lds else np.array([0.0]))
 
+        sds = with_organic_carbon_pct(sds)
+        organic = sds[config.organic_var]
         if config.organic_var == "organic_carbon_pct":
             # Our own map holds organic CARBON in percent.  The product of two cell means
             # runs high where a cell mixes light peat with heavy mineral soil.
-            sds = with_organic_carbon_pct(sds)
-            organic = sds[config.organic_var] * s * sds[config.bulk_density_var] / OC_PER_OM
-        else:
-            organic = sds[config.organic_var]
+            organic = organic * s * sds[config.bulk_density_var] / OC_PER_OM
 
         raw = _RawSurfaceFields(
             src_lat=src_lat, src_lon=src_lon, src_soil_depth=src_soil_depth,

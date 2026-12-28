@@ -112,4 +112,6 @@ def test_files_with_the_old_label_read_the_same(tmp_path):
     cfg = get_surfdata_preset("legoesm_surfdata")
     a, b = (load_global_surface_data(cfg._replace(surf_path=f), _ToyGrid()) for f in files)
     np.testing.assert_array_equal(a.organic, b.organic)
+    with pytest.raises(KeyError, match="organic"):             # never the percent as a density
+        load_global_surface_data(cfg._replace(surf_path=files[1], organic_var="organic"), _ToyGrid())
     assert [surface_params_at_point(f, 10.0, 20.0).organic_carbon_pct for f in files] == pytest.approx([5.0, 5.0])
