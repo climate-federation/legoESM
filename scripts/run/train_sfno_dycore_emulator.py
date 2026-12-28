@@ -175,8 +175,72 @@ def wind_from_scalars(grid, scalars):
     return tuple((a / grid.cos_lat[:, None, None]).astype(scalars.dtype) for a in parts)
 
 
-def wind_scalar_std(stores, grid):
-    """Area-weighted std of each wind scalar over ``stores`` (model-level data)."""
+def start_rates(grid, static):
+    """``state -> (lat, lon, 4 level + 1)``: how fast the hydrostatic primitive
+    equations change a model-level state: temperature, humidity, the rotational
+    and the divergent part of the wind (:func:`wind_scalars`) and log surface
+    pressure, per second.  The spectral core's own tendencies without damping,
+    for the scales up to 2/3 of ``grid``'s degree, whose products do not alias.
+    Humidity is carried along only, as in the FV3 runs that are learned
+    (``zvir = 0``): it does not change the weight of the air.
+
+    Advection and the pressure force are products of gradients, which filters
+    with one matrix per degree and pointwise layers do not form by themselves."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+        SpectralHydrostaticState,
+        SpectralPEConfig,
+        spectral_pe_tendencies,
+    )
+    from legoesm.core.field import Field
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    from legoesm.grids.gaussian import (
+        dealiasing_mask,
+        sh_analysis_3d,
+        sh_synthesis_3d,
+        vordiv_from_uv_3d,
+    )
+    from legoesm.grids.vertical import create_hybrid_coordinate
+    dtype, p_ref, n = grid.weights.dtype, 1e5, static["bk"].size - 1
+    levels = create_hybrid_coordinate(n, static["ak_pa"] / p_ref, static["bk"], p_ref, dtype=dtype)
+    resolved = dealiasing_mask(grid)[:, None].astype(dtype)
+    height = jnp.asarray(static["surface_height_m"], dtype)[..., None]
+    config = SpectralPEConfig(dealiasing_fraction=0.0)      # the mask is applied here
+
+    def rates(state):
+        # in TF32, a GPU's default for these products, the pressure force of the
+        # small scales is lost in the rounding of the geopotential
+        with jax.default_matmul_precision("highest"):
+            hat = resolved * sh_analysis_3d(grid, jnp.concatenate(
+                [state["t"], state["q"], jnp.log(state["ps"])[..., None], FV3_GRAV * height], axis=-1))
+            t, q, lnps, phis = jnp.split(hat, (n, 2 * n, 2 * n + 1), axis=-1)
+            vor, div = (resolved * a for a in vordiv_from_uv_3d(grid, state["u"], state["v"]))
+            d = spectral_pe_tendencies(SpectralHydrostaticState(
+                Field(vor), Field(div), Field(t), Field(lnps[:, 0]), Field(phis[:, 0]),
+                {"passive": Field(sh_synthesis_3d(grid, q))}), grid, levels, config)
+            scale = _degree_scale(grid)[:, None]
+            out = resolved * jnp.concatenate(
+                [d.T_hat.data, sh_analysis_3d(grid, d.tracers["passive"].data),
+                 scale * d.vor_hat.data, scale * d.div_hat.data, d.lnps_hat.data[:, None]], axis=-1)
+            return sh_synthesis_3d(grid, out.astype(jnp.result_type(dtype, jnp.complex64)))
+
+    return rates
+
+
+def extra_inputs(run, static, grid):
+    """``{statistics key: state -> (lat, lon, channel)}``: the inputs beyond the
+    state itself that ``run`` (run.json) asks for."""
+    extra = {}
+    if run.get("wind_scalars"):
+        extra["wind_scalar_std"] = lambda state: wind_scalars(grid, state["u"], state["v"])
+    if run.get("start_rates"):
+        extra["start_rate_std"] = start_rates(grid, static)
+    return extra
+
+
+def extra_input_std(stores, grid, extra):
+    """``{statistics key: std}``, area-weighted, of each channel over ``stores``."""
     import jax
     import jax.numpy as jnp
     w = jnp.asarray(grid.weights, jnp.float64)[:, None, None]
@@ -184,19 +248,21 @@ def wind_scalar_std(stores, grid):
     @jax.jit
     def moments(x):
         state = unpack_native(x.astype(grid.weights.dtype))
-        a = wind_scalars(grid, state["u"], state["v"]).astype(jnp.float64)
-        return jnp.stack([(a * w).sum((0, 1)), (a * a * w).sum((0, 1))]) / (w.sum() * grid.n_lon)
+        return {k: jnp.stack([(a * w).sum((0, 1)), (a * a * w).sum((0, 1))])
+                / (w.sum() * grid.n_lon)
+                for k, a in ((k, f(state).astype(jnp.float64)) for k, f in extra.items())}
 
-    m = np.mean([np.asarray(moments(load_pair(p)[0])) for p in stores], axis=0)
-    return np.sqrt(m[1] - m[0] ** 2)
+    all_moments = [moments(load_pair(p)[0]) for p in stores]
+    mean = {k: np.mean([np.asarray(m[k]) for m in all_moments], axis=0) for k in extra}
+    return {k: np.sqrt(m[1] - m[0] ** 2) for k, m in mean.items()}
 
 
-def make_features(stats, static, n_plev, wind_grid=None):
+def make_features(stats, static, n_plev, extra=None, dtype=None):
     """``(x, y) -> (network input, target, loss weights)``, all fp32, computed
     on the device (in numpy it took ten times the training step).
     The input keeps every state channel (zeros for the constant ones, see
-    :class:`Emulator`), then the level flags, the fixed fields and, given the
-    grid as ``wind_grid``, the :func:`wind_scalars` over their std."""
+    :class:`Emulator`), then the level flags, the fixed fields and the
+    :func:`extra_inputs`, computed in ``dtype``, over their std."""
     import jax
     import jax.numpy as jnp
     const = constant_inputs(stats)
@@ -223,12 +289,11 @@ def make_features(stats, static, n_plev, wind_grid=None):
         # level validity: the temperature channels (u, v, w, q have the same
         # pattern; z is valid wherever they are, and slightly further down)
         flags = jnp.isfinite(x[..., 1 + n_plev:1 + 2 * n_plev]).astype(jnp.float32)
-        extra = []
-        if wind_grid is not None:
-            state = unpack_native(x.astype(wind_grid.weights.dtype))
-            extra = [(wind_scalars(wind_grid, state["u"], state["v"])
-                      / stats["wind_scalar_std"]).astype(jnp.float32)]
-        return jnp.concatenate([xn, flags, fixed, *extra], axis=-1), yn, valid_y * cw
+        more = []
+        if extra:
+            state = unpack_native(x.astype(dtype))
+            more = [(f(state) / stats[k]).astype(jnp.float32) for k, f in extra.items()]
+        return jnp.concatenate([xn, flags, fixed, *more], axis=-1), yn, valid_y * cw
 
     def features(x, y):
         held = x[..., const]                # not shown to the network: must really be constant
@@ -351,11 +416,11 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None):
     from legoesm.ml.sfno import SFNO, SFNOConfig
     from legoesm.ml.training import TrainingConfig, create_optimizer
     drop = set(np.asarray(const).tolist())
-    wind = run.get("wind_scalars")
-    n_lev = (n_state - 1) // 6 if wind else 0
-    keep = tuple(i for i in range(n_state + n_plev + N_STATIC + 4 * n_lev) if i not in drop)
+    n_lev = (n_state - 1) // 6
+    n_extra = 4 * n_lev * bool(run.get("wind_scalars")) + (4 * n_lev + 1) * bool(run.get("start_rates"))
+    keep = tuple(i for i in range(n_state + n_plev + N_STATIC + n_extra) if i not in drop)
     wind_std = ()
-    if wind == "both":
+    if run.get("wind_scalars") == "both":
         wind_std = tuple(np.concatenate([stats["wind_scalar_std"][:2 * n_lev],
                                          normalisation(stats)[1][1:1 + 2 * n_lev]]).tolist())
     config = SFNOConfig(in_channels=len(keep), out_channels=n_state + len(wind_std) // 2,
@@ -480,6 +545,9 @@ def main(argv=None):
                     help="model-level data only: show the network the rotational and divergent "
                     "parts of the wind and of its Coriolis force; 'both' also lets it change "
                     "the wind through them")
+    ap.add_argument("--start-rates", action="store_true",
+                    help="model-level data only: show the network how fast the primitive "
+                    "equations change the start (temperature, humidity, wind, surface pressure)")
     ap.add_argument("--full-truncation", action="store_true",
                     help="spectral filters up to degree n_lat - 1 instead of the data's "
                     "dealiased truncation")
@@ -508,11 +576,12 @@ def main(argv=None):
         raise SystemExit("--conserve-q-width goes with model-level data, and only with it")
     if args.conserve_q_width is not None and not 0.0 < args.conserve_q_width < np.inf:
         raise SystemExit("--conserve-q-width must be positive and finite")
-    if args.wind_scalars:
+    if args.wind_scalars or args.start_rates:
         if "ak_pa" not in static.files:
-            raise SystemExit("--wind-scalars needs model-level data")
+            raise SystemExit("--wind-scalars and --start-rates need model-level data")
         if not np.allclose(np.sin(np.deg2rad(static["lat_deg"])), grid.sin_lat, atol=1e-5):
-            raise SystemExit("--wind-scalars: the data's rows do not run as the grid's")
+            raise SystemExit("--wind-scalars, --start-rates: the data's rows do not run as the grid's")
+    extra = extra_inputs(vars(args), static, grid)
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):
         raise SystemExit("a data directory is given twice")
@@ -547,8 +616,8 @@ def main(argv=None):
             raise SystemExit(f"{out} holds a run; pass --resume or use a new directory")
         sample = split_stores(stats_data)["train"] if args.stats_data else split[data]["train"]
         computed = compute_stats(sample, grid.weights)
-        if args.wind_scalars:               # a scale, not a statistic the loss uses
-            computed["wind_scalar_std"] = wind_scalar_std(sample[:16], grid)
+        if extra:                           # scales, not statistics the loss uses
+            computed.update(extra_input_std(sample[:16], grid, extra))
         np.savez(stats_file, **computed)
     elif not ((saved or partial.exists()) and run_file.exists() and stats_file.exists()):
         raise SystemExit(f"--resume: no complete run (checkpoint, run.json, stats.npz) in {out}")
@@ -556,7 +625,7 @@ def main(argv=None):
               if k not in ("resume", "keep_checkpoints") and (
                   k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
-                            "wind_scalars") or v)},
+                            "wind_scalars", "start_rates") or v)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
            "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],
@@ -576,7 +645,7 @@ def main(argv=None):
     else:
         run_file.write_text(json.dumps(run, indent=1))
     stats = dict(np.load(stats_file))
-    features = make_features(stats, static, n_plev, grid if args.wind_scalars else None)
+    features = make_features(stats, static, n_plev, extra, grid.weights.dtype)
     const = np.flatnonzero(constant_inputs(stats))
     print(f"[INPUT] constant in every training input, not fed to the network: "
           f"{[str(static['channels'][i]) for i in const]}", flush=True)

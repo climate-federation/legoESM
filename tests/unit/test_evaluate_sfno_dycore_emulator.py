@@ -153,11 +153,11 @@ def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa
         ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "y")])
 
 
-@pytest.mark.parametrize("wind", [(), ("--wind-scalars", "both")])
-def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_path, wind):  # noqa: F811
+@pytest.mark.parametrize("extra", [(), ("--wind-scalars", "both", "--start-rates")])
+def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_path, extra):  # noqa: F811
     root, grid = native_data
     run = tmp_path / "run"
-    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8", "--full-truncation", *wind))
+    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8", "--full-truncation", *extra))
     static = np.load(root / "grid_static.npz")
     fine, data_grid = (trainer.make_grid(static, "double", f) for f in (True, False))
     assert fine.n_max == fine.n_lat - 1 > data_grid.n_max == int(static["n_max"])

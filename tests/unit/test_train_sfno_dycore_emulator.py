@@ -643,33 +643,113 @@ def test_wind_scalars_of_known_winds_and_back(precision, tol):
                   - np.asarray(turned)).max() < 100 * tol * size
 
 
-@pytest.mark.parametrize("mode", trainer.WIND_SCALARS)
-def test_wind_scalar_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode):
+def _flow(grid, u=0.0, t=280.0, ps=1e5, q=0.0):
+    column = lambda a: np.broadcast_to(  # noqa: E731
+        np.asarray(a, np.float64)[..., None], (grid.n_lat, grid.n_lon, KM))
+    fields = dict(u=column(u), v=column(0.0), t=column(t), q=column(q),
+                  ps=np.broadcast_to(np.asarray(ps, np.float64), (grid.n_lat, grid.n_lon)))
+    return {k: jax.numpy.asarray(a, grid.weights.dtype) for k, a in fields.items()}
+
+
+@pytest.mark.parametrize("precision,tol", [("double", 1e-9), ("single", 2e-3)])
+def test_start_rates_of_known_flows(precision, tol):
+    from legoesm import constants
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    grid = create_gaussian_grid(20, dealiasing="linear", run_dtype={
+        "double": jax.numpy.float64, "single": jax.numpy.float32}[precision])
+    lat, lon = (np.asarray(a, np.float64) for a in (grid.lat, grid.lon))
+    s, c, lon = np.sin(lat)[:, None], np.cos(lat)[:, None], lon[None, :]
+    flat = dict(ak_pa=np.linspace(3000.0, 0.0, KM + 1), bk=np.linspace(0.0, 1.0, KM + 1),
+                surface_height_m=0.0 * s * lon)
+
+    def check(static, state, **want):          # per second; not named = 0
+        got = np.asarray(trainer.start_rates(grid, static)(state), np.float64)
+        assert got.shape == (grid.n_lat, grid.n_lon, 4 * KM + 1)
+        size = dict(t=1e-4, q=1e-7, rotational=1e-3, divergent=1e-3, lnps=1e-5)
+        for i, (name, scale) in enumerate(size.items()):
+            x = got[..., i * KM:(i + 1) * KM]
+            w = np.broadcast_to(want.get(name, 0.0), got.shape[:2])[..., None]
+            assert np.abs(x - w).max() < tol * scale, (name, np.abs(x - w).max(), scale)
+
+    # solid-body rotation carries T and q round; its Coriolis and centrifugal
+    # force, -C sin(lat) cos(lat) northward, is a gradient: divergent part only
+    wind, a = 20.0, constants.R_earth
+    force = wind ** 2 / a + 2.0 * constants.Omega * wind
+    push = force * (3.0 * s ** 2 - 1.0) / np.sqrt(6.0)
+    q = 5e-3 * (1.0 + 0.5 * c ** 2 * np.sin(2.0 * lon))      # passive: no effect on the wind
+    check(flat, _flow(grid, u=wind * c * np.ones_like(lon), q=q), divergent=push,
+          q=-5e-3 * wind / a * c ** 2 * np.cos(2.0 * lon))
+    got = np.asarray(trainer.start_rates(grid, flat)(_flow(
+        grid, u=wind * c * np.ones_like(lon), t=280.0 + 3.0 * c ** 2 * np.cos(2.0 * lon), q=q)))
+    want = (6.0 * wind / a * c ** 2 * np.sin(2.0 * lon), -5e-3 * wind / a * c ** 2 * np.cos(2.0 * lon))
+    for i, w in enumerate(want):
+        assert np.abs(got[..., i * KM:(i + 1) * KM] - w[..., None]).max() < tol * np.abs(w).max()
+    # what is finer than the truncation has no effect, not through products either
+    wavy, fine = wind * c + 5.0 * c ** 10 * np.cos(10.0 * lon), 1e-3 * c ** 18 * np.cos(18.0 * lon)
+    got = [np.asarray(trainer.start_rates(grid, flat)(_flow(grid, u=wavy, q=q + z)))[..., KM:2 * KM]
+           for z in (0.0, fine)]
+    assert np.abs(got[1] - got[0]).max() < tol * np.abs(got[0]).max()
+    # at rest: the force down a surface pressure wave of degree 2 ...
+    wave = 1e-3 * c ** 2 * np.cos(2.0 * lon)
+    check(flat, _flow(grid, ps=1e5 * np.exp(wave)),
+          divergent=constants.R_d * 280.0 * np.sqrt(6.0) / a * wave)
+    # ... and none where the pressure falls with the height of the ground
+    hill = 500.0 * c ** 2 * np.cos(2.0 * lon)
+    check({**flat, "surface_height_m": hill},
+          _flow(grid, ps=1e5 * np.exp(-FV3_GRAV * hill / (constants.R_d * 280.0))))
+
+
+def test_start_rates_ask_for_full_precision_products(monkeypatch):
+    """On an A100 products default to TF32, too coarse for the pressure force."""
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
+    grid = create_gaussian_grid(20, dealiasing="linear", run_dtype=jax.numpy.float32)
+    static = dict(ak_pa=np.linspace(3000.0, 0.0, KM + 1), bk=np.linspace(0.0, 1.0, KM + 1),
+                  surface_height_m=np.zeros((grid.n_lat, grid.n_lon)))
+
+    def products(jaxpr):
+        for e in jaxpr.eqns:
+            if e.primitive.name == "dot_general":
+                yield e.params["precision"]
+            for v in e.params.values():
+                if hasattr(v, "jaxpr"):
+                    yield from products(v.jaxpr)
+
+    with jax.default_matmul_precision("tensorfloat32"):
+        found = list(products(jax.make_jaxpr(trainer.start_rates(grid, static))(_flow(grid)).jaxpr))
+    assert found and all(p is not None and set(p) == {jax.lax.Precision.HIGHEST} for p in found)
+
+
+@pytest.mark.parametrize("mode,rates", [("inputs", False), ("both", False), ("both", True), (None, True)])
+def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, rates):
     for k in trainer.SH_ENV:
         monkeypatch.delenv(k, raising=False)
     root, _ = native_data
     flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex")
+    more = (*(("--wind-scalars", mode) if mode else ()), *(("--start-rates",) if rates else ()))
     out = tmp_path / "run"
-    trainer.main(_args(root, out, 2, *flag, "--wind-scalars", mode))
-    run, stats = json.loads((out / "run.json").read_text()), np.load(out / "stats.npz")
-    assert run["wind_scalars"] == mode and stats["wind_scalar_std"].shape == (4 * KM,)
-    assert np.all(stats["wind_scalar_std"] > 0)
+    trainer.main(_args(root, out, 2, *flag, *more))
+    run, stats = json.loads((out / "run.json").read_text()), dict(np.load(out / "stats.npz"))
+    assert run.get("wind_scalars") == mode and run.get("start_rates", False) is rates
+    size = {"wind_scalar_std": 4 * KM if mode else None, "start_rate_std": 4 * KM + 1 if rates else None}
+    for k, n in size.items():
+        assert (k in stats) == (n is not None) and (n is None or (stats[k].shape == (n,) and stats[k].min() > 0))
     n = np.load(root / "grid_static.npz")["channels"].size
     model, _ = trainer.build(run, n, 0, np.flatnonzero(trainer.constant_inputs(stats)),
                              trainer.make_grid(np.load(root / "grid_static.npz"), "double"),
                              stats=stats)
-    assert len(model.keep) == n - KM + trainer.N_STATIC + 4 * KM
+    assert len(model.keep) == n - KM + trainer.N_STATIC + sum(k or 0 for k in size.values())
     assert model.net.decoder.weight.shape[0] == n + (2 * KM if mode == "both" else 0)
     whole = (out / "metrics.jsonl").read_text()
     (out / "epoch_0001.eqx").unlink()
-    trainer.main(_args(root, out, 2, *flag, "--wind-scalars", mode, "--resume"))
+    trainer.main(_args(root, out, 2, *flag, *more, "--resume"))
     keep = lambda text: [{k: v for k, v in json.loads(q).items() if "loss" in k}  # noqa: E731
                          for q in text.splitlines()]
+    assert np.isfinite([q[k] for q in keep(whole) for k in ("train_loss", "validation_loss")]).all()
     assert keep(whole) == keep((out / "metrics.jsonl").read_text())
     with pytest.raises(SystemExit, match="differ"):
         trainer.main(_args(root, out, 2, *flag, "--resume"))
     with pytest.raises(SystemExit, match="model-level"):
-        trainer.main(_args(data[0], tmp_path / "b", 1, "--wind-scalars", mode))
+        trainer.main(_args(data[0], tmp_path / "b", 1, *more))
 
 
 def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():
