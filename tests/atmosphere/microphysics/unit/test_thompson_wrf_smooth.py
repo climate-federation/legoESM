@@ -174,7 +174,7 @@ def test_gap_to_wrf_is_the_recorded_one():
                     if kind == "gap" else max(w)
                 miss = np.abs(np.array(got[tag][kind][v]) - w)
                 over = miss / (1e-6 * np.abs(w) + 1e-12 * top + 1e-300)
-                if over.max() > 1.0:
+                if not over.max() <= 1.0:                 # also true for a NaN
                     j = int(over.argmax())
                     bad[tag, kind, v, rec["names"][j]] = (float(over[j]), w[j])
     assert not bad, bad
