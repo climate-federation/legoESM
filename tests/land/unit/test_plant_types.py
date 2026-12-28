@@ -254,9 +254,9 @@ def test_water_and_energy_close_with_snow_layers(weather):
 
 
 def test_gradient_through_the_snow_layers_with_everything_on():
-    """d(snow and soil surface temperature)/d(snow on the ground, snow on the leaves): finite,
-    not zero, and equal to a central difference."""
-    cfg, lp = _snowy(), _lp(3)
+    """d(snow and soil surface temperature)/d(snow on the ground, snow on the leaves), the
+    third cell an ice sheet: finite, not zero, and equal to a central difference."""
+    cfg, lp = _snowy(firn=(False, False, True)), _lp(3)
     base = seed_snow_layers(_start(cfg, 266.0, snow=30.0), cfg)
 
     @jax.jit
