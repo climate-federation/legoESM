@@ -358,13 +358,15 @@ def test_the_top_of_the_pack_is_stirred_and_renewed_as_with_ctsms_layers(melt, s
         total = np.zeros((2, 2))
         for t in range(12 * days):
             falls = snow * 3 / 12 if t % 144 < 12 else 0.0
-            ours, theirs = np.asarray(_our_layers(half_hour(ours, falls))), _ctsm_layers(half_hour(theirs, falls))
+            before = half_hour(ours, falls)
+            ours, theirs = np.asarray(_our_layers(before)), _ctsm_layers(half_hour(theirs, falls))
+            np.testing.assert_allclose(ours.sum(0), before.sum(0), rtol=1e-12)
+            assert np.abs(ours - before).max() > 0.0                           # the layers did change
             total += [[top(q, j) for j in (2, 3)] for q in (ours, theirs)]
         ratios.append(total[0] / total[1])
     # both lost the same mass and kept the same soot; the age that melts away depends on which
-    # snow is on top, so its total agrees only through the rule itself, which moves nothing out
+    # snow is on top (each step of the rule keeps it, above)
     np.testing.assert_allclose(ours.sum(0)[1:3], theirs.sum(0)[1:3], rtol=1e-9)
-    np.testing.assert_allclose(np.asarray(_our_layers(ours)).sum(0), ours.sum(0), rtol=1e-12)
     for got, (low, high) in zip(np.transpose(ratios), (soot_off, age_off)):
         assert low - 1e-6 <= got.min() and got.max() <= high + 1e-6, ratios
 
