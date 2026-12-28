@@ -496,15 +496,16 @@ def test_water_flowing_through_makes_no_new_extremes(water_in):
 
 
 def test_gradient_through_the_turn_of_the_flow():
-    """d(top temperature)/d(water through the surface) at no flow and on either side of it."""
+    """d(second layer's temperature)/d(water through the surface) at no flow and on either
+    side of it."""
     _, _, _, hc, tc = _column_inputs(True)
     grid, theta = make_soil_grid(_PROD_GRID), jnp.full((1, 10), 0.2)
     T = jnp.linspace(300.0, 280.0, 10)[None, :]
-    top = lambda w: add_moved_water_heat(T, theta, theta, w * jnp.ones(1), jnp.zeros_like(T),   # noqa: E731
-                                         jnp.zeros(1), grid, hc, tc, 1800.0)[0][0, 1]
+    second = lambda w: add_moved_water_heat(T, theta, theta, w * jnp.ones(1), jnp.zeros_like(T),   # noqa: E731
+                                            jnp.zeros(1), grid, hc, tc, 1800.0)[0][0, 1]
     for w in (0.0, 2.0e-4, -2.0e-4, 1.0):
-        g, h = float(jax.grad(top)(w)), 1.0e-6
-        assert g == pytest.approx(float(top(w + h) - top(w - h)) / (2 * h), rel=1e-3) and abs(g) > 1e-6
+        g, h = float(jax.grad(second)(w)), 1.0e-6
+        assert g == pytest.approx(float(second(w + h) - second(w - h)) / (2 * h), rel=1e-3) and abs(g) > 1e-6
 
 
 def test_canopy_flux_needs_its_conductance_and_returns_what_was_not_taken():
