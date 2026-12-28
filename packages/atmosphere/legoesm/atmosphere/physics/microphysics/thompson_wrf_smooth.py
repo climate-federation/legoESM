@@ -139,6 +139,9 @@ class ThompsonSmoothing(NamedTuple):
     #: Interpolate the tables and use a continuous droplet shape; ``False``: WRF's
     #: whole-number indices [-].
     table_interpolation: bool = True
+    #: Close the water of rain colliding with snow and cloud ice, which WRF leaves open;
+    #: ``False``: WRF's own limits [-].
+    conserving_collisions: bool = True
     #: Ice supersaturation tests at 0.25 (dust) and 0.40 (solution drops) [-].
     ice_supersaturation_width: float = 0.05
     #: Water supersaturation test of the dust nuclei, centred on 0 [-].
@@ -161,7 +164,7 @@ class ThompsonSmoothing(NamedTuple):
 
 
 #: WRF v4.8.0's own switches and look-ups.
-THOMPSON_HARD = ThompsonSmoothing(False, *(0.0 for _ in ThompsonSmoothing._fields[1:]))
+THOMPSON_HARD = ThompsonSmoothing(False, False, *(0.0 for _ in ThompsonSmoothing._fields[2:]))
 
 __param_spec__ = {
     "ThompsonSmoothing": {
@@ -203,9 +206,10 @@ _M_IN_1E3, _M_IN_1E6 = 28, 55        # ice-nuclei indices with T_adjust = 0 and 
 
 def validate_thompson_smoothing(sm: ThompsonSmoothing) -> None:
     """Refuse a switch that is not a bool and widths that are not static numbers in range."""
-    if not isinstance(sm.table_interpolation, bool):
-        raise ValueError("ThompsonSmoothing.table_interpolation must be True or False, "
-                         f"got {sm.table_interpolation!r}")
+    for name in ("table_interpolation", "conserving_collisions"):
+        if not isinstance(getattr(sm, name), bool):
+            raise ValueError(f"ThompsonSmoothing.{name} must be True or False, "
+                             f"got {getattr(sm, name)!r}")
     for name, top in _WIDTH_MAX.items():
         width = getattr(sm, name)
         validate_smoothing_width(f"ThompsonSmoothing.{name}", width)
@@ -270,6 +274,12 @@ def bounded(x, lo, hi, width):
     if hi is not None:
         x = smooth_min_c1(x, hi * (1.0 + 0.5 * width), hi * width)
     return smooth_max_c1(x, lo * (1.0 - 0.5 * width), lo * width)
+
+
+def share(loss, available):
+    """The part of ``loss`` (0 to 1) for which ``available`` >= 0 is enough."""
+    over = loss > available
+    return jnp.where(over, available / jnp.where(over, loss, 1.0), 1.0)
 
 
 def shortfall(target, have, width):

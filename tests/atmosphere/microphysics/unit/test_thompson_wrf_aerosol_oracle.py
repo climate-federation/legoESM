@@ -7,10 +7,10 @@ own ``thompson_init`` + ``mp_gt_driver`` with ``nc``, ``nwfa``, ``nifa`` and
 their surface sources (``scripts/validate/oracle/thompson/make_aerosol_fixture.py``;
 provenance and the number of cells in which each path acts are in ``meta``).
 
-Tolerance: ``|port - oracle| <= 1e-10 * max(|port|, |oracle|) + ATOL``.  The
-floors ``ATOL`` are the round-off of the numbers a result is the difference
-of, not of the result: a species that a process removes completely is left as
-the last bits of what was there.  They are a few hundred units in the last place of the
+Tolerance: ``|port - oracle| <= 1e-10 * max(|port|, |oracle|) + floor``.  The
+floors are the round-off of the numbers a result is the difference of, not of
+the result: a species that a process removes completely is left as the last
+bits of what was there.  They are a few hundred units in the last place of the
 largest value each variable takes in the fixture, listed next to it below.
 """
 from __future__ import annotations
@@ -43,7 +43,13 @@ STATE = {"T": ("tten", 1.0e-11), "qv": ("qvten", 1.0e-16), "qc": ("qcten", 1.0e-
          "qi": ("qiten", 1.0e-16), "qr": ("qrten", 1.0e-16), "qs": ("qsten", 1.0e-16),
          "qg": ("qgten", 1.0e-16), "ni": ("niten", 1.0e-8), "nr": ("nrten", 1.0e-8),
          "nc": ("ncten", 1.0e-4), "nwfa": ("nwfaten", 1.0e-4), "nifa": ("nifaten", 1.0e-4)}
-SETS = ("dt300", "dt60", "guess", "points", "points_guess")
+#: floors of compiled against eager code.  The compiler fuses multiply and add,
+#: so every last bit differs, and a small cloud left between qv and qvs carries
+#: that of the vapour; a number is known no better than its mass.  1e-16 kg/kg
+#: (the floor of the masses) is 0.3 to 0.5 droplets of the smallest mean size of
+#: the scheme (D0c), 1e-4 new crystals (xm0i) or 1.5e-6 drops of D0r; droplets
+#: and crystals are taken from and given back to the aerosols one by one.
+FLOORS_COMPILED = {"nc": 0.3, "nwfa": 0.3, "ni": 1.0e-4, "nifa": 1.0e-4, "nr": 1.5e-6}
 
 
 @functools.lru_cache(maxsize=1)
@@ -51,18 +57,32 @@ def _fx():
     return dict(np.load(FIXTURE))
 
 
+@functools.lru_cache(maxsize=1)
+def _meta():
+    return json.loads(str(_fx()["meta"]))
+
+
+#: every one-step set of the file
+SETS = tuple(t for t, info in _meta()["sets"].items() if info["nstep"] == 1)
+
+
 def _n_sed_max():
     from legoesm.atmosphere.physics.microphysics.config import ThompsonConfig
     return ThompsonConfig().sed_substeps_max
 
 
-def _call(a, dt, opt, aero=AERO, **kw):
+def _call(a, dt, opt, aero=AERO, form="wrf"):
+    """The one place that calls the kernel: with WRF's own switches (the hard limit of
+    RULE 5), or with ``form="smooth"`` in the differentiable default."""
     from legoesm.atmosphere.physics.microphysics.thompson_wrf import thompson_wrf_step
-    from legoesm.atmosphere.physics.microphysics.thompson_wrf_smooth import THOMPSON_HARD
-    kw.setdefault("smoothing", THOMPSON_HARD)       # WRF's own switches (RULE 5 hard limit)
+    from legoesm.atmosphere.physics.microphysics.thompson_wrf_smooth import (
+        THOMPSON_HARD,
+        ThompsonSmoothing,
+    )
     return thompson_wrf_step(*(a[v] for v in FIN), dt, n_sed_max=_n_sed_max(),
                              cloud_sed_to_rain=False, aer_init_opt=opt,
-                             **{v: a[v] for v in aero}, **kw)
+                             smoothing={"wrf": THOMPSON_HARD, "smooth": ThompsonSmoothing()}[form],
+                             **{v: a[v] for v in aero})
 
 
 def _inputs(tag, dtype=jnp.float64):
@@ -78,10 +98,11 @@ def _miss(a, b, atol):
     return np.abs(a - b) / (TOL * np.maximum(np.abs(a), np.abs(b)) + atol)
 
 
-def _compare(out, ref, dt, names, what):
+def _compare(out, ref, dt, names, what, floors=None):
     """Worst cell of every variable; ``out`` and ``ref`` map names to arrays."""
     worst = {}
     for v, (t, atol) in STATE.items():
+        atol = (floors or {}).get(v, atol)
         worst[v] = _miss(out[v], ref[v], atol)
         if t in ref:
             worst[t] = _miss(out[t], ref[t], atol / dt)
@@ -116,8 +137,7 @@ def test_step_matches_oracle(tag):
 def test_every_aerosol_path_acts_in_the_fixture():
     """Not a happy path: the oracle's own process rates say in how many
     columns and levels each aerosol path acts."""
-    fx = _fx()
-    meta = json.loads(str(fx["meta"]))
+    fx, meta = _fx(), _meta()
     assert meta["tag"] == "v4.8.0"
     assert meta["sha"] == "06d4240ae989cc3e50af412bb472df3d9048783c"
     assert meta["dump_matches_unpatched_bitwise"] is True
@@ -149,7 +169,7 @@ def test_jit_equals_eager(tag):
     ref = _call(a, dt, opt)
     out = jax.jit(lambda x: _call(x, dt, opt))(a)
     _compare(out._asdict(), {k: np.asarray(v) for k, v in ref._asdict().items()}, dt,
-             _fx()[f"{tag}_names"], f"{tag} compiled")
+             _fx()[f"{tag}_names"], f"{tag} compiled", FLOORS_COMPILED)
 
 
 def test_missing_numbers_are_refused():
@@ -240,15 +260,16 @@ def _cells():
     }
 
 
+@pytest.mark.parametrize("form", ["wrf", "smooth"])
 @pytest.mark.parametrize("name", ["koop", "dust", "activation", "evaporation"])
-def test_new_paths_close_water_heat_and_number(name):
+def test_new_paths_close_water_heat_and_number(name, form):
     """Each aerosol path alone, in a cell where nothing else acts: the mass
     that leaves one species arrives in the other, its latent heat warms the air
     of heat capacity cp(1+0.887 qv), and every new crystal or droplet is taken
     from (or an evaporated one given back to) the aerosol it came from."""
     from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
     a, heat, src, dst, n_src, n_dst = _cells()[name]
-    out = _call(a, 60.0, 1)
+    out = _call(a, 60.0, 1, form=form)
     d = {v: np.asarray(getattr(out, v) - a[v]) for v in STATE}
     moved = d[dst]
     assert np.all(moved > 0.0), d
@@ -259,3 +280,37 @@ def test_new_paths_close_water_heat_and_number(name):
     np.testing.assert_allclose(d["T"] * cp, heat * moved, rtol=1e-6)
     np.testing.assert_allclose(-sum(d[n] for n in n_src), d[n_dst], rtol=1e-6)
     assert np.all(d[n_dst] > 0.0)
+
+
+@pytest.mark.parametrize("form", ["wrf", "smooth"])
+@pytest.mark.parametrize("tag", SETS)
+def test_water_and_heat_close_in_every_level(tag, form):
+    """All processes of a level together, for every level of the fixture, made
+    1e15 m deep so that nothing falls out.  Left out is what WRF itself does
+    not close (list with sizes in the module docstring of thompson_wrf): levels
+    in which rain meets snow or cloud ice (these close in the smooth form),
+    negative input and, for the heat,
+    levels above 0 C.  Bounds: a species below R1 = 1e-12 kg/kg is dropped at
+    the start and at the end of the step (five species); every stage takes the
+    latent heat of its own temperature, 8e-4 of it per K."""
+    from legoesm import constants
+    from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
+    a, dt, opt = _inputs(tag)
+    a = dict(a, dz=jnp.full_like(a["dz"], 1.0e15))
+    out = _call(a, dt, opt, form=form)
+    x = {v: np.asarray(a[v]) for v in STATE}
+    d = {v: np.asarray(getattr(out, v)) - x[v] for v in STATE}
+    closes = np.all([x[q] >= 0.0 for q in WATER], axis=0)
+    if form == "wrf":
+        closes &= ~((x["qr"] > W.R1) & ((x["qs"] > W.R1) | (x["qi"] > W.R1)))
+    water = np.abs(sum(d[q] for q in WATER))[closes]
+    ice, liquid = d["qi"] + d["qs"] + d["qg"], d["qc"] + d["qr"]
+    lvap = W.LVAP0 + (constants.c_pi - constants.c_pw) * (x["T"] - W.T_0)
+    miss = np.abs(W.CP * (1.0 + 0.887 * x["qv"]) * d["T"] - W.LSUB * ice - lvap * liquid)
+    gross = W.LSUB * np.abs(ice) + lvap * np.abs(liquid)
+    cold = closes & (x["T"] < W.T_0) & (gross > 1.0)          # 1 J/kg is 1 mK
+    print(tag, form, f"{closes.sum()} of {closes.size} levels, water {water.max():.1e} kg/kg;",
+          f"{cold.sum()} levels, heat {(miss / np.where(cold, gross, 1.0))[cold].max(initial=0.0):.1e}")
+    assert closes.sum() >= closes.size // 2
+    assert np.all(water <= 10.0 * W.R1)
+    assert np.all(miss[cold] <= 1.0e-3 * gross[cold])
