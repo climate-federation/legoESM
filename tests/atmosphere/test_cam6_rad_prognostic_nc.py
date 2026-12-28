@@ -47,7 +47,8 @@ def _stratiform(props):
 def test_convective_cloud_has_cams_fixed_sizes():
     """Below a stratiform cover of 1e-4 CAM sets mu = 5.3, lambda = 6.3/25 um and an ice
     diameter of 50 um (micro_mg_cam.F90:2640-2643), whatever trace of stratiform water is left:
-    the optics' lambda is (mu + 3)/(2 r), their ice diameter 2 r 500/917."""
+    the optics' lambda is (mu + 3)/(2 r), their ice diameter 2 r 500/917.  CAM's history
+    writes 50 there for dei_cloud, "ice radiative effective diameter in cloud", in micrometers."""
     c = cc.columns(6)
     trace = c["q_i"] == 0.0                         # crystals of 1 um, which MG2 would hand the optics
     c = dict(c, q_i=jnp.where(trace, 1e-15, c["q_i"]), n_i=jnp.where(trace, 1e3, c["n_i"]))
@@ -66,6 +67,16 @@ def _band(x, width=0.01):
     c = cc.columns(6)
     return dict(c, q_i=jnp.zeros_like(c["q_i"]), n_i=jnp.zeros_like(c["n_i"]), q_c=jnp.full_like(c["q_c"], 1e-8),
                 alst=jnp.full_like(c["alst"], 1e-4) * jnp.exp(width * x))
+
+
+def test_the_threshold_itself_belongs_to_the_stratiform_cloud():
+    """CAM's test is ast < 1e-4."""
+    at, above, below = (_props(cc.cloud_config(cam6_rad_prognostic_nc=True, cam6_rad_gate_log_width=0.0), c, c["n_c_tracer"])
+                        for c in (_band(0.0), _band(1e-10), _band(-1e-10)))
+    assert float(at.ast.min()) == float(at.ast.max()) == 1.0e-4
+    np.testing.assert_allclose(np.asarray(at.liq_mu), np.asarray(above.liq_mu), rtol=1e-9)
+    np.testing.assert_allclose(np.asarray(below.liq_mu), 5.3, rtol=1e-12)
+    assert np.all(np.abs(np.asarray(at.liq_mu) / 5.3 - 1.0) > 1e-3)
 
 
 @pytest.mark.parametrize("x, weight", [(0.25, 0.103515625), (0.5, 0.5), (0.75, 0.896484375), (1.5, 1.0)])

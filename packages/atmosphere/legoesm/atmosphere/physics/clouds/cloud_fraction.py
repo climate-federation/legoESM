@@ -1075,11 +1075,11 @@ _MG2_RHOSN = 250.0           # micro_mg_utils rhosn, bulk snow density [kg/m3]
 _MG2_RHOWS = 917.0           # micro_mg_utils rhows, solid ice density [kg/m3]
 # Particles of a layer with hardly any stratiform cloud (micro_mg_cam.F90:1637-1639,
 # :2640-2643): its condensate is deep convection's, for which MG2 holds no sizes.
-_CONV_AST_MAX = 1.0e-4       # stratiform cover below which they apply
+_CONV_AST_MAX = math.nextafter(1.0e-4, 0.0)  # CAM tests cover < 1e-4: at 1e-4 the sizes are MG2's
 _CONV_DROP_MU = 5.3          # mucon, droplet shape; slope (mucon + 1)/dcon
 _CONV_DROP_D_M = 25.0e-6     # dcon [m]
 _CONV_DROP_R_M = 0.5 * (_CONV_DROP_MU + 3.0) * _CONV_DROP_D_M / (_CONV_DROP_MU + 1.0)
-_CONV_ICE_DEI_M = 50.0e-6    # deicon, effective diameter of solid ice [m]
+_CONV_ICE_DEI_M = 50.0e-6    # deicon = 50, in micron (history dei_cloud), diameter of solid ice [m]
 
 
 def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
