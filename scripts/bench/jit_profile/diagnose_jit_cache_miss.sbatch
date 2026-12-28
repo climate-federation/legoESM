@@ -85,7 +85,7 @@ import jax
 sys.path.insert(0, "/burg-archive/glab/users/pg2328/legoESM/src")
 
 # Re-import legoesm with the cache config from env.
-from legoesm.runtime.backend import _configure_persistent_jit_cache
+from legoesm.core.backend import _configure_persistent_jit_cache
 _configure_persistent_jit_cache()
 
 from legoesm import constants
@@ -152,7 +152,7 @@ ${PY} - <<'PYEOF'
 import os, sys, time
 import jax
 sys.path.insert(0, "/burg-archive/glab/users/pg2328/legoESM/src")
-from legoesm.runtime.backend import _configure_persistent_jit_cache
+from legoesm.core.backend import _configure_persistent_jit_cache
 _configure_persistent_jit_cache()
 
 from legoesm import constants
@@ -209,7 +209,7 @@ PYTHONHASHSEED=0 ${PY} - <<'PYEOF'
 import os, sys, time
 import jax
 sys.path.insert(0, "/burg-archive/glab/users/pg2328/legoESM/src")
-from legoesm.runtime.backend import _configure_persistent_jit_cache
+from legoesm.core.backend import _configure_persistent_jit_cache
 _configure_persistent_jit_cache()
 
 from legoesm import constants

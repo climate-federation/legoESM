@@ -6273,6 +6273,110 @@ def test_land_canopy_snow_masking_round_trip_and_refusal():
         bad.validate_strict()
 
 
+def test_land_canopy_two_stream_albedo_round_trip_and_refusal():
+    """Off by default and absent from the production deck; the flag reaches
+    ExperimentConfig; without the masking or the refresh of the land parameters it
+    would be inert and is refused."""
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    rows = load_yaml_config(
+        str(_repo_root() / "config" / "amip" / "amip_production.yaml"), p)
+    assert "land_canopy_two_stream_albedo" not in rows
+    p.set_defaults(**rows)
+    prod = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    assert prod().land_canopy_two_stream_albedo is False
+    on = prod("--land-canopy-snow-masking", "--land-canopy-two-stream-albedo")
+    assert on.land_canopy_two_stream_albedo is True
+    on.validate_strict()
+    with pytest.raises(ValueError, match="land_canopy_two_stream_albedo"):
+        prod("--land-canopy-two-stream-albedo").validate_strict()
+    with pytest.raises(ValueError, match="land_canopy_two_stream_albedo"):
+        on._replace(land_params_refresh=False).validate_strict()
+
+
+def test_surface_albedo_by_band_round_trip_and_refusal():
+    """Off by default and in the production deck, on in the CAM-like deck; refused
+    without a surface that gives both bands or a solver that takes them."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().surface_albedo_by_band is False
+    assert "surface_albedo_by_band" not in load_yaml_config(
+        str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.surface_albedo_by_band is True
+    assert build("--no-surface-albedo-by-band").surface_albedo_by_band is False
+    refused = lambda c: "surface_albedo_by_band requires" in _errors_of(c)
+    assert not refused(on)
+    for kw in (dict(radiation="gray"), dict(land_canopy_two_stream_albedo=False),
+               dict(sea_ice_albedo_scheme="maykut_untersteiner")):
+        assert refused(on._replace(**kw)), kw
+
+
+def test_land_soil_heat_scheme_round_trip_and_refusal():
+    """The calibrated soil by default, CLM5's soil with the insulating snow layer in
+    the CAM-like deck (also with snow on leaves); refused without soil layers."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_heat_scheme == "calibrated"
+    assert "land_soil_heat_scheme" not in load_yaml_config(
+        str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_soil_heat_scheme == "clm5"
+    assert on.land_snow_insulation and on.land_canopy_snow and on.land_canopy_implicit_ground_flux
+    assert build("--land-soil-heat-scheme", "calibrated").land_soil_heat_scheme == "calibrated"
+    assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow "))
+    assert "land_soil_heat_scheme" in _errors_of(on._replace(land_soil_heat_scheme="clm4"))
+    assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
+
+
+def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
+    """This model's ground exchange, one plant type and its own constants by default, CLM5's
+    with five types in the CAM-like deck; refused where nothing reads them."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    names = ("land_ground_exchange", "land_canopy_plant_types", "land_canopy_plant_constants")
+    of = lambda c: tuple(getattr(c, n) for n in names)
+    assert of(ExperimentConfig()) == ("sellers", 1, "calibrated")
+    assert not set(names) & set(load_yaml_config(str(deck.with_name("amip_production.yaml")), p))
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert of(on) == ("clm5", 5, "clm5")
+    assert of(build("--land-ground-exchange", "sellers", "--land-canopy-plant-types", "1",
+                    "--land-canopy-plant-constants", "calibrated")) == ("sellers", 1, "calibrated")
+    assert not any(n in _errors_of(on) for n in names)
+    for bad, name in ((dict(land_ground_exchange="clm4"), "land_ground_exchange"),
+                      (dict(land_params_refresh=False), "land_ground_exchange='clm5' requires"),
+                      (dict(land_surface_scheme="simple_seb"), "land_canopy_plant_constants='clm5' requires"),
+                      (dict(land_canopy_plant_constants="clm4"), "land_canopy_plant_constants"),
+                      (dict(land_canopy_plant_types=0), "land_canopy_plant_types must be"),
+                      (dict(land_canopy_plant_types=18), "land_canopy_plant_types must be"),
+                      (dict(land_canopy_two_stream_albedo=False), "land_canopy_plant_types > 1 requires")):
+        assert name in _errors_of(on._replace(**bad)), bad
+
+
+def _errors_of(cfg):
+    try:
+        cfg.validate_strict()
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
 def test_land_canopy_snow_round_trip_widths_and_refusal():
     """Canopy snow (CLM5 ON_RAD): off by default and absent from the production
     deck; the switch and both widths reach ExperimentConfig and the land
@@ -6895,6 +6999,18 @@ def test_cam6_h2o_ch4ox_file_round_trips():
     assert off.cam6_h2o_ch4ox_file is None
 
 
+def test_snow_on_prescribed_sea_ice_round_trips():
+    """--sea-ice-albedo-scheme snow_ponds and its start file reach ExperimentConfig."""
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--sea-ice-albedo-scheme", "snow_ponds",
+        "--sea-ice-snow-init-file", "/x/snow.npz"]), parser))
+    assert (on.sea_ice_albedo_scheme, on.sea_ice_snow_init_file) == ("snow_ponds", "/x/snow.npz")
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert (off.sea_ice_albedo_scheme, off.sea_ice_snow_init_file) == ("auto", None)
+
+
 def test_ifs_ozone_chem_round_trips():
     """--ifs-ozone-chem reaches ExperimentConfig and the AMIP round-trip."""
     from legoesm.driver.config import ExperimentConfig
@@ -7192,15 +7308,19 @@ def test_prescribed_land_deck_selects_the_feature_explicitly():
     cfg.validate_strict()
 
 
-def test_two_leaf_implicit_ground_flux_with_snow_node_is_refused_strict():
-    """The implicit ground flux (default on) is bulk-snow-without-node only:
-    validate_strict names it unless the deck switches it off."""
+def test_two_leaf_implicit_ground_flux_is_refused_only_with_layered_snow():
+    """The implicit ground flux (default on) works over the bulk snowpack, with and
+    without its thermal layer; validate_strict names it for the layered snowpack
+    unless the deck switches it off."""
     parser = build_arg_parser()
     base = ["--dataset", "analytical", "--use-multilayer-land",
-            "--land-surface-scheme", "two_leaf", "--land-snow-insulation"]
-    cfg = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+            "--land-surface-scheme", "two_leaf"]
+    build = lambda *flags: build_config_from_args(
+        _postprocess_args(parser.parse_args(base + list(flags)), parser))
+    assert "implicit_ground_flux" not in _errors_of(build("--land-snow-insulation"))
+    base += ["--land-snow-scheme", "layered"]
     with pytest.raises(ValueError, match="implicit_ground_flux \\(on by default\\)"):
-        cfg.validate_strict()
+        build().validate_strict()
     off = build_config_from_args(_postprocess_args(parser.parse_args(
         base + ["--no-land-canopy-implicit-ground-flux"]), parser))
     try:          # this bare analytical deck fails other checks (no land mask)

@@ -9,6 +9,24 @@ import jax.numpy as jnp
 from legoesm import constants
 
 
+def init_dense_mlp(n_input, n_output, hidden_dim, n_layers, *, key):
+    """Shared dense column network; the apply helper selects the activation."""
+    if n_layers <= 0:
+        raise ValueError("n_layers must be > 0")
+    keys = jax.random.split(key, n_layers + 1)
+    dims = [n_input] + [hidden_dim] * n_layers
+    layers = tuple(eqx.nn.Linear(dims[i], dims[i + 1], key=keys[i])
+                   for i in range(n_layers))
+    return layers, eqx.nn.Linear(hidden_dim, n_output, key=keys[-1])
+
+
+def apply_dense_mlp(layers, head, x, *, activation=jax.nn.gelu):
+    """Apply the shared MLP to one feature vector (use vmap for batches)."""
+    for layer in layers:
+        x = activation(layer(x))
+    return head(x)
+
+
 class PhysicsParameterizationModel(eqx.Module):
     """Monolithic column MLP predicting ``Km``, ``Kh``, and ``M_eq``."""
 
@@ -40,18 +58,11 @@ class PhysicsParameterizationModel(eqx.Module):
             nlev,
             microphysics_scheme=self.microphysics_scheme,
         )
-        keys = jax.random.split(key, n_layers + 1)
-        dims = [self.n_input] + [hidden_dim] * n_layers
-        self.layers = tuple(
-            eqx.nn.Linear(dims[i], dims[i + 1], key=keys[i])
-            for i in range(n_layers)
-        )
-        self.head = eqx.nn.Linear(hidden_dim, self.n_output, key=keys[-1])
+        self.layers, self.head = init_dense_mlp(
+            self.n_input, self.n_output, hidden_dim, n_layers, key=key)
 
     def __call__(self, x: jax.Array) -> jax.Array:
-        for layer in self.layers:
-            x = jax.nn.gelu(layer(x))
-        return self.head(x)
+        return apply_dense_mlp(self.layers, self.head, x)
 
 
 def _validate_microphysics_scheme(microphysics_scheme: str) -> str:

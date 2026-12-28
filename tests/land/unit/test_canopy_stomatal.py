@@ -117,7 +117,7 @@ class TestMedlyn(unittest.TestCase):
 
 
 class TestTwoLeafSelectorDispatch(unittest.TestCase):
-    """The two-leaf ``_compute_gs_and_ci`` selector must raise on an unknown
+    """The two-leaf ``compute_gs_and_ci`` selector must raise on an unknown
     ``stomatal_model`` (dispatch-hardening), not silently fall back to
     Ball-Berry — mirroring the big-leaf ``solve_coupled_farquhar_ci`` guard."""
 
@@ -128,15 +128,15 @@ class TestTwoLeafSelectorDispatch(unittest.TestCase):
             m=jnp.array(9.0), b0=jnp.array(0.01))
 
     def test_valid_models_run(self):
-        from legoesm.land.canopy.energy_balance import _compute_gs_and_ci
+        from legoesm.land.canopy.energy_balance import compute_gs_and_ci
         for model in ("ball_berry", "medlyn"):
-            rs, gs, Ci = _compute_gs_and_ci(**self._args(), stomatal_model=model)
+            rs, gs, Ci = compute_gs_and_ci(**self._args(), stomatal_model=model)
             self.assertTrue(jnp.isfinite(gs))
 
     def test_unknown_model_raises(self):
-        from legoesm.land.canopy.energy_balance import _compute_gs_and_ci
+        from legoesm.land.canopy.energy_balance import compute_gs_and_ci
         with self.assertRaises(ValueError):
-            _compute_gs_and_ci(**self._args(), stomatal_model="bal_berry")
+            compute_gs_and_ci(**self._args(), stomatal_model="bal_berry")
 
     def test_config_validate_rejects_typo_early(self):
         # Fail-early backstop: CanopyConfig.validate() rejects a typo'd

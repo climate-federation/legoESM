@@ -66,7 +66,7 @@ def test_layout_halo_sizing_refuses_a_mixed_bundle():
     time, not later inside the model build."""
     import jax
 
-    from legoesm.parallel.voronoi_spmd_ocean import halo_depth_for_config
+    from legoesm.ocean.mpas_config import halo_depth_for_config
 
     other = {"cpu": "gpoly", "gpu": "jacobi"}[jax.default_backend()]
     with pytest.raises(ValueError, match="also pin"):

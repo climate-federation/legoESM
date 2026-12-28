@@ -14,6 +14,7 @@ import zarr
 sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/validate/landbench"))
 import score_grid as sg  # noqa: E402
 
+REAL_TARGETS = sg.TARGETS  # the test world changes one of them
 DAYS = pd.date_range("2012-12-31", "2016-12-31")
 TEST = pd.date_range("2015-01-01", "2016-12-31")
 
@@ -35,7 +36,7 @@ LAND = np.where(np.arange(len(CELL)) % 7 == 3, 0.95, 1.0)  # a little water in e
 # mean, annual amplitude, day-to-day scatter of the true daily fields
 FIELDS = {"soil_moisture": (0.3, 0.1, 0.02), "snow_cover": (45, 20, 5), "lai": (3.5, 1.3, 0.4), "fpar": (0.5, 0.2, 0.05), "sif": (0.5, 0.3, 0.1),
           "sw_up": (60, 20, 6), "sw_down": (250, 0, 0), "lw_up": (380, 60, 10), "net_radiation": (80, 50, 10),
-          "water_storage": (3000, 100, 40), "swe": (400, 150, 40), "lst_1030": (295, 15, 3), "lst_1330": (300, 18, 3), "lst_2230": (280, 12, 3), "lst_0130": (278, 11, 3)}
+          "water_storage": (3000, 100, 40), "runoff": (3, 1, 0.5), "swe": (400, 150, 40), "lst_1030": (295, 15, 3), "lst_1330": (300, 18, 3), "lst_2230": (280, 12, 3), "lst_0130": (278, 11, 3)}
 
 
 def truth(v):
@@ -89,9 +90,10 @@ def world(tmp_path_factory):
     mp.setattr(sg, "DOCS", d / "docs")
     mp.setattr(sg, "pool", lambda: ThreadPoolExecutor(1))
     mp.setattr(sg.gs, "climate", lambda lat, lon: KOP)
+    mp.setattr(sg, "TARGETS", {**sg.TARGETS, "runoff": sg.TARGETS["runoff"]._replace(min_n=20)})  # two years of months here, not six
     sg.land.cache_clear(), sg.one_degree.cache_clear(), sg.listed.cache_clear()
     (d / "docs").mkdir()
-    (d / "docs/splits_v2.json").write_text(json.dumps({"test_years": [2015, 2016]}))
+    (d / "docs/splits_v2.json").write_text(json.dumps({"test_years": [2015, 2016], "late_test_years": [2013, 2014]}))
     (d / "docs/grid_split_v1.json").write_text(json.dumps({"code_sha256": hashlib.sha256(CODE.tobytes()).hexdigest()}))
     xr.Dataset({"code": ("cell", CODE)}, coords={"cell_index": ("cell", CELL)}).to_zarr(d / "grid_split_v1.zarr")
     xr.Dataset(coords={"lat": ("cell", LAT), "lon": ("cell", LON), "cell_index": ("cell", CELL)}, attrs={"grid_shape": [721, 1440]}).to_zarr(
@@ -138,11 +140,24 @@ def world(tmp_path_factory):
                 "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", a), "period_end": ("time", a + pd.Timedelta(days=15))},
                coords={"time": a + pd.Timedelta(days=7.5), "cell_index": ("cell", 100 + np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
         d / "targets/water_storage_grace.zarr", consolidated=False)
+    # rivers: the same areas as basins, of which the last piece is no ERA5 land; a basin counts with all it has in a land cell; no value on three days of March (others in every second basin) and nine of June
+    piece = cos * (np.arange(cos.shape[1]) < cos.shape[1] - 1)
+    month, daily = day.to_period("M"), (t["runoff"][1:][:, part] * piece).sum(2) / piece.sum(1)
+    valid = np.stack([~((day.month == 3) & (day.day < 4 if j % 2 else day.day > 28) | (day.month == 6) & (day.day < 10)) for j in range(len(part))], 1)
+    q = pd.DataFrame(np.where(valid, daily, np.nan)).groupby(month).mean()
+    q[q.index.month == 6] = np.nan
+    start = q.index.to_timestamp()
+    xr.Dataset({"runoff": (("time", "cell"), q.values.astype("f4")), "valid": (("day", "cell"), (valid & (day.month != 6)[:, None]).astype("u1")), "days": (("time", "cell"), pd.DataFrame(valid & (day.month != 6)[:, None]).groupby(month).sum().values.astype("i4")), "land_cell": (("cell", "part"), CELL[part]),
+                "weight": (("cell", "part"), piece / cos.sum(1, keepdims=True)), "area": ("cell", 770 * cos.sum(1)), "lat": ("cell", LAT[part].mean(1)), "lon": ("cell", LON[part].mean(1)),
+                "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", start), "period_end": ("time", start + pd.offsets.MonthBegin())},
+               coords={"time": start + pd.Timedelta(days=14), "day": day, "cell_index": ("cell", np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
+        d / "targets/runoff_rivers.zarr", consolidated=False)
     # stations: two in the first cell of every patch, one in the next
     at = np.concatenate([i[[0, 0, 1]] for i in WHERE])
-    xr.Dataset({"swe": (("time", "cell"), t["swe"][1:, at].astype("f4")), "land_cell": (("cell", "part"), CELL[at][:, None]), "weight": (("cell", "part"), np.ones((len(at), 1))),
-                "area": ("cell", np.arange(len(at)) + 1.0), "lat": ("cell", LAT[at])},  # areas in the store do not matter
-               coords={"time": day, "cell_index": ("cell", 300 + np.arange(len(at)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(d / "targets/swe_snotel.zarr", consolidated=False)
+    for name, v, x in (("swe_snotel", "swe", t["swe"]), ("soil_moisture_stations", "sm", t["soil_moisture"] + 0.07)):
+        xr.Dataset({v: (("time", "cell"), x[1:, at].astype("f4")), "land_cell": (("cell", "part"), CELL[at][:, None]), "weight": (("cell", "part"), np.ones((len(at), 1))),
+                    "area": ("cell", np.arange(len(at)) + 1.0), "lat": ("cell", LAT[at])},  # areas in the store do not matter
+                   coords={"time": day, "cell_index": ("cell", 300 + np.arange(len(at)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(d / f"targets/{name}.zarr", consolidated=False)
     g = d / "clim"
     sg.main(["fit", "--out", str(g)])
     yield d, t, g
@@ -150,8 +165,8 @@ def world(tmp_path_factory):
     sg.land.cache_clear(), sg.one_degree.cache_clear(), sg.listed.cache_clear()
 
 
-def submit(path, fields, **attrs):
-    xr.Dataset({v: (("time", "cell"), x.astype("f8"), {"units": sg.UNITS[v]}) for v, x in fields.items()}, coords={"time": TEST, "cell_index": ("cell", CELL)},
+def submit(path, fields, time=TEST, **attrs):
+    xr.Dataset({v: (("time", "cell"), x.astype("f8"), {"units": sg.UNITS[v]}) for v, x in fields.items()}, coords={"time": time, "cell_index": ("cell", CELL)},
                attrs={"day": "UTC", **attrs}).to_zarr(path, consolidated=False)
     return str(path)
 
@@ -182,8 +197,8 @@ def test_climatology_scores_zero_and_soil_moisture_ignores_an_offset(world, tmp_
     assert np.allclose(head.loc[["lst_1330", "lst_0130"]], 0, atol=1e-9) and (head.loc["soil_moisture"] > 0.97).all()
     assert s["soil_moisture", "both", "bias"] == pytest.approx(0.1, abs=1e-3) and s["snow_terra", "both", "bias"] == pytest.approx(10, abs=0.1)
     assert s["snow_terra", "both", "rmse"] == pytest.approx(10, abs=0.1)
-    # absent variables count as 0: one of three units of water, a quarter-weighted unit of energy
-    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx((head.loc["soil_moisture", "both"] + 2 / 3 * head.loc["snow_aqua", "both"]) / 3, abs=1e-6)
+    # absent variables count as 0: one of four units of water, a quarter-weighted unit of energy
+    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx(((head.loc["soil_moisture", "both"] + head.loc["soil_stations", "both"]) / 2 + 2 / 3 * head.loc["snow_aqua", "both"]) / 4, abs=1e-6)
     assert head.loc["all", "both"] == pytest.approx(head.loc["water", "both"] / 3, abs=1e-6)
 
 
@@ -370,6 +385,74 @@ def test_one_degree_cells(world, monkeypatch):
     assert (v[o["idx"][1]] * o["w"][1]).sum() == pytest.approx(9 * 0.5 / (9 * 0.5 + 7), abs=0.01)  # weighted by land, not by cells
 
 
+def test_runoff(world, tmp_path):
+    d, t, clim = world
+    x, flood = last(t["runoff"]), last(t["runoff"])
+    c = sg.listed(sg._RIVER)
+    for j in range(16):  # a flood in every basin on its own days without a measurement
+        bad = (TEST.month == 3) & (TEST.day < 4 if j % 2 else TEST.day > 28) | (TEST.month == 6)
+        flood[np.ix_(bad, c["idx"][j][c["w"][j] > 0])] = 1000
+    r = sg.score_target(("runoff", submit(tmp_path / "m.zarr", {"runoff": flood}), clim))
+    g = zarr.open_group(d / "targets/runoff_rivers.zarr", mode="r+")
+    assert np.array_equal(c["area"], g["area"][:]) and (g["weight"][:].sum(1) < 0.995).all()  # the whole basin counts, not its ERA5 land
+    lat, lon = g["lat"][0], g["lon"][0]
+    inside = ((90 - LAT) // 5 == (90 - lat) // 5) & (LON // 5 == lon // 5)
+    assert c["box_area"][0] == pytest.approx((np.cos(np.deg2rad(LAT)) * LAND)[inside].sum() * (0.25 * 111.195) ** 2, rel=1e-4)  # km2
+    use = np.isin(r["code"], (0, 1))
+    assert use.sum() == 16 and (r["n"][use] == 22).all() and np.nanmax(r["rmse"][use]) < 1e-5 and np.allclose(r["kge"][use], 1, atol=1e-4)
+    assert (r["kge_clim"][use] < 0.99).all() and np.isfinite(r["kge_clim"][use]).all()
+    level = sg.score_target(("runoff", submit(tmp_path / "level.zarr", {"runoff": x + 1}), clim))
+    assert np.allclose(level["rmse"][use], 1, atol=1e-4) and np.allclose(level["bias"][use], 1, atol=1e-4)  # the mean counts
+    third = sg.score_target(("runoff", submit(tmp_path / "third.zarr", {"runoff": np.full_like(x, 1 / 3)}), clim))  # constant, but its monthly means differ by rounding
+    o = sg.Obs("runoff")
+    k = np.flatnonzero(o.day.year >= 2015)
+    y = np.stack([o.read(int(i), 0) for i in k])
+    assert np.allclose(third["kge"][use], 1 - np.sqrt(2 + (1 / 3 / np.nanmean(y, 0) - 1) ** 2)[use], atol=1e-6)
+    with pytest.MonkeyPatch.context() as mp:  # other weights, another climatology
+        mp.setattr(sg, "BOX", 10)
+        sg.listed.cache_clear()
+        with pytest.raises(ValueError):
+            sg.Climatology(clim, "runoff")
+    sg.listed.cache_clear()
+    sg.Climatology(clim, "runoff")
+    s = sg.summary({"runoff": level}).set_index(["score", "group"])
+    assert s.loc[("kge", "both"), "50%"] < 1 and ("kge_clim", "new_time") in s.index
+    monthly = sg.Obs("runoff")
+    assert (monthly.last - monthly.first).days.max() == 30 and np.isnan(monthly.read(5, 0)).all()  # June
+    for name, lost in (("valid", slice(None)), ("valid", (45, 3)), ("day", 45), ("days", slice(None))):  # all days, one of one basin, a date, their number
+        was = g[name][:]
+        g[name][lost] = 5000 if name == "day" else 0
+        with pytest.raises(ValueError, match="without the days"):
+            sg.Obs("runoff")
+        g[name][:] = was
+    sg.Obs("runoff")
+
+
+def test_runoff_target():
+    t = REAL_TARGETS["runoff"]
+    assert (t.min_n, t.floor, t.demean) == (36, 0.05, False) and sg.HEADLINE["water"]["runoff"] == ("runoff",)
+
+
+def test_kge():
+    y = np.array([[1.0, 2, 3, 4, np.nan]]).T @ np.ones((1, 4))
+    x = np.stack([y[:, 0], 2 * np.nan_to_num(y[:, 0], nan=99), 5 - y[:, 0], np.full(5, 2.0)], 1)
+    k = sg.kge(y, x)
+    assert k == pytest.approx([1, 1 - 2 ** 0.5, -1, 1 - 2.04 ** 0.5])  # doubled: spread and mean off by one each; mirrored: r = -1; constant 2: r = 0
+    assert np.isnan(sg.kge(np.stack([np.ones(5), np.arange(-2.0, 3)], 1), np.ones((5, 2)))).all()
+    assert sg.kge(y[:4, :1], 2.5 - 6e-7 * np.array([[-1.5, -0.5, 0.5, 1.5]]).T) == pytest.approx(1 - 5 ** 0.5, abs=1e-5)  # nearly constant, but in the wrong sense
+    tenth = np.full((7, 1), 0.1)
+    assert tenth.std() > 0  # by rounding
+    single = np.random.default_rng(0).gamma(1, 1e3, (500, 1)).astype("f4")
+    assert sg.kge(single[::-1], single) == sg.kge(single[::-1].astype(float), single.astype(float))
+    assert np.isnan(sg.kge(tenth, np.arange(7.0)[:, None])) and sg.kge(np.arange(1.0, 8)[:, None], tenth) == pytest.approx(1 - (2 + (0.1 / 4 - 1) ** 2) ** 0.5)  # the measurement alone decides which cells have one
+
+
+def test_basins_of_a_box_weigh_at_most_its_land():
+    c = {"w": np.ones((4, 2)), "area": np.array([60.0, 60, 60, 10]), "box": np.array([0, 0, 0, 1]), "box_area": np.array([90.0, 90, 90, 50])}
+    assert sg.weights(c, np.array([True, True, False, True])).tolist() == pytest.approx([45, 45, 45, 10])
+    assert sg.weights(c, np.array([True, False, False, True]))[0] == 60
+
+
 def test_water_storage(world, tmp_path):
     d, t, clim = world
     year = ((TEST - TEST[0]) / pd.Timedelta(days=365.25)).values[:, None]
@@ -434,6 +517,134 @@ def test_snow_stations(world, tmp_path):
         off = np.where(np.arange(15) == 0, 9.9, 10.1)  # mm by which the climatology errs
         mp.setattr(sg.Climatology, "__call__", lambda self, days: np.stack([o.read(k, None) for k in o.day.get_indexer(days)]) + off)
         assert np.isfinite(sg.score_target(("swe_stations", tmp_path / "m.zarr", clim))["skill"][:3]).tolist() == [False, True, True]
+
+
+def test_soil_stations(world, tmp_path):
+    d, t, clim = world
+    r = sg.score_target(("soil_stations", submit(tmp_path / "m.zarr", {"soil_moisture": last(t["soil_moisture"])}), clim))
+    use = np.isin(r["code"], (0, 1))
+    assert np.isfinite(r["skill"]).tolist() == use.tolist() and np.nanmin(r["skill"]) > 0.999  # the level does not count
+    assert np.allclose(r["bias"][use], -0.07, atol=1e-5) and r["area"][:3].tolist() == [0.5, 0.5, 1]
+    off = np.where(np.arange(15) == 0, 0.0099, 0.0101) * np.where(np.arange(len(TEST)) % 2, 1, -1)[:, None]  # scatter of the climatology's error
+    with pytest.MonkeyPatch.context() as mp:
+        o = sg.Obs("soil_stations")
+        mp.setattr(sg.Climatology, "__call__", lambda self, days: np.stack([o.read(k, None) for k in o.day.get_indexer(days)]) + off[TEST.get_indexer(days)])
+        assert np.isfinite(sg.score_target(("soil_stations", tmp_path / "m.zarr", clim))["skill"][:3]).tolist() == [False, True, True]
+
+
+def test_melt_day():
+    t = np.arange(12)
+    z = np.array([0, 50, 100, 80, 40, 30, 9, 8, 7, 6, 5, 0.0])
+    assert sg.melt_day(t, z, 0.5) == 3.5 and sg.melt_day(t, z, 0.1) == 5.5
+    assert np.isnan(sg.melt_day(t[:-1], z[:-1], 0.1)) and sg.melt_day(t[:-1], z[:-1], 0.5) == 3.5  # only four values follow the first low one
+    i = np.array([0, 1, 2, 3, 6, 7, 8, 9, 10, 11])  # days 4 and 5 are not measured: the middle of 3 and 6
+    assert sg.melt_day(t[i], z[i], 0.5) == 4.5
+    inch = np.array([0, 304.8, 200, 30.48, 30.48, 30.48, 30.48, 30.48, 30.48, 0], "f4")  # a tenth of the peak, but not in float32
+    assert float(inch[3]) > 0.1 * float(inch[1])
+    assert sg.melt_day(np.arange(10), inch, 0.1) == sg.melt_day(np.arange(10), inch.astype(float), 0.1) == 2.5  # tower and model are read with different precision
+    snowfall = np.array([0, 100, 5, 60, 60, 40, 5, 5, 5, 5, 5, 5.0])  # one low day is not the end
+    assert sg.melt_day(t, snowfall, 0.5) == 4.5
+    u = np.arange(20)
+    for again, day in ((6, 6.5), (7, 0.5)):  # low from day 1, but 60 again on this day: four further low days are too few, five are enough
+        assert sg.melt_day(u, np.where(u == 0, 100.0, np.where(u == again, 60, 5)), 0.5) == day
+    assert np.isnan(sg.melt_day(t, np.full(12, 100.0), 0.5)) and np.isnan(sg.melt_day(t, 0 * z, 0.5)) and np.isnan(sg.melt_day(t, z, 0.5, 101)) and np.isfinite(sg.melt_day(t, z, 0.5, 100))
+
+
+def test_melt_scores():
+    """Triangular snow packs with a peak of 200 mm on 1 March, 4 mm less per day: half gone after 25 days, 90 % after 45."""
+    class Station:
+        day = pd.date_range("2014-01-01", "2018-12-31")
+
+        def read(self, i, full):
+            return obs[i]
+    since = np.array([(d - pd.Timestamp(d.year + (d.month >= 10), 3, 1)).days for d in Station.day], float)
+
+    def pack(peak, late):
+        return np.clip(peak * np.where(since < late, 1 + (since - late) / 100, 1 - (since - late) / 50), 0, None)
+    obs = np.stack([pack(200.0, 0)] * 6, 1)
+    obs[:, 3] = pack(49.0, 0)  # too little snow
+    gap = np.isin(Station.day.year, (2015, 2016)) & (Station.day.month == 1)
+    obs[gap, 4] = np.nan  # 31 of 304 days missing in two of the four water years
+    mod = np.stack([pack(100.0, 7), np.where((Station.day >= "2015-10-01") & (Station.day < "2016-10-01"), 0, pack(200.0, -4)), pack(19.0, 0), pack(49.0, 0), pack(200.0, 0), pack(200.0, 0)], 1)
+    clim = np.stack([pack(200.0, 10)] * 6, 1)
+    r = sg.melt_scores(Station(), lambda k: mod[k], lambda days: clim[Station.day.get_indexer(days)], np.arange(6) != 5, [2014, 2015, 2016, 2017, 2018])
+    assert set(r) == {f"{n}_{s}{c}" for n in ("half_melt", "melt_out") for s in ("mae", "bias", "failed") for c in ("", "_clim")}
+    for n in ("half_melt", "melt_out"):
+        assert r[f"{n}_mae"][:2].tolist() == r[f"{n}_bias"][:2].tolist()[:1] + [4] == [7, 4] and r[f"{n}_bias"][1] == -4
+        assert r[f"{n}_failed"][:3].tolist() == [0, 0.25, 1] and np.isnan(r[f"{n}_mae"][2])  # no snow in one of four years; a tenth of the measured peak
+        assert np.isnan(r[f"{n}_failed"][3:]).all()  # too little snow, too few complete years, not in use
+        assert (r[f"{n}_bias_clim"][:3] == 10).all() and (r[f"{n}_failed_clim"][:3] == 0).all()
+
+
+def test_melt_dates_reach_the_summary(world, tmp_path, monkeypatch):
+    """The southern stations of the test world peak in January and hold half of it in May; it has one complete water year."""
+    d, t, clim = world
+    monkeypatch.setattr(sg, "MIN_MELTS", 1)
+    s = sg.summary({"swe_stations": sg.score_target(("swe_stations", submit(tmp_path / "m.zarr", {"swe": last(t["swe"])}), clim))}).set_index(["score", "group"])
+    for g in sg.GROUPS:
+        assert s.loc[("half_melt_mae", g), "50%"] == 0 and s.loc[("half_melt_failed", g), "50%"] == 0 and s.loc[("half_melt_mae_clim", g), "50%"] > 0
+    assert ("melt_out_mae", "both") not in s.index
+
+
+def test_a_station_without_a_score_leaves_its_share_to_the_others(world, tmp_path, monkeypatch):
+    """Two stations in the first land cell; one has no melt date: the other then counts as much as the station alone in the second cell."""
+    d, t, clim = world
+    n = 15
+    monkeypatch.setattr(sg, "melt_scores", lambda *_: {"half_melt_mae": np.where(np.arange(n) == 0, np.nan, 5.0)})
+    r = sg.score_target(("swe_stations", submit(tmp_path / "m.zarr", {"swe": last(t["swe"])}), clim))
+    assert r["area"][:3].tolist() == [0.5, 0.5, 1] and r["area_half_melt_mae"][1:3].tolist() == [1, 1] and "area_rmse" not in r
+    r["half_melt_mae"][:] = np.where(np.arange(n) == 1, 5.0, np.where(np.arange(n) == 2, 9.0, np.nan))
+    s = sg.summary({"swe_stations": r}).set_index(["score", "group"])
+    assert s.loc["half_melt_mae"]["50%"].tolist() == [5.0]  # half of the weight; with 0.5 against 1 it would be 9
+
+
+def test_late_test(world, tmp_path, monkeypatch):
+    """The stations alone, in the late years (here 2013-2014), from a submission of those years; no headline."""
+    d, t, clim = world
+    days = pd.date_range("2013-01-01", "2014-12-31")
+    x = {v: t[v][1:len(days) + 1] for v in ("swe", "soil_moisture", "lst_1030")}
+    m = submit(tmp_path / "m.zarr", {**x, "swe": x["swe"] + 20}, time=days)
+    head = sg.score(m, clim, tmp_path / "out", late=True)
+    assert head.index.tolist() == ["soil_stations", "swe_stations"] and head.columns.tolist() == ["both", "new_time"] and (head.loc["soil_stations"] > 0.99).all()
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["late_test.csv", "run.json", "soil_stations.npz", "summary.csv", "swe_stations.npz"]
+    assert json.loads((tmp_path / "out/run.json").read_text())["test_years"] == [2013, 2014]
+    q = pd.read_csv(tmp_path / "out/summary.csv").query("target == 'swe_stations' and score == 'skill'").set_index("group")
+    assert np.allclose(head.loc["swe_stations", "new_time"], q.loc["new_time", "50%"], rtol=1e-3) and abs(q.loc["new_time", "75%"] - q.loc["new_time", "50%"]) > 0.005
+    r = sg.score_target(("swe_stations", m, clim, True))
+    use = np.isin(r["code"], (0, 1))
+    assert (r["n"][use] == 730).all() and np.allclose(r["rmse"][use], 20, atol=1e-3)
+    read = sg.Obs.read
+
+    def gaps(self, k, full):
+        y, i = read(self, k, full), self.day[k]
+        y[0], y[2] = (np.nan if days[c] < i < days[-1] else v for c, v in ((362, y[0]), (363, y[2])))  # 364 and 365 days, in both years
+        y[1] = np.nan if i > days[364] else y[1]  # 365 days, all in 2013
+        return y
+    monkeypatch.setattr(sg.Obs, "read", gaps)
+    q = sg.score_target(("swe_stations", m, clim, True))
+    assert q["n"][:3].tolist() == [364, 365, 365] and np.isfinite(q["skill"][:3]).tolist() == [False, False, True]
+    monkeypatch.undo()
+    with pytest.raises(FileExistsError):  # so a late run never writes into the folder of a headline
+        sg.score(m, clim, tmp_path / "out", late=True)
+    with pytest.raises(ValueError, match="needs every UTC day of 2015-2016"):
+        sg.score(m, clim, tmp_path / "x")
+    with pytest.raises(ValueError, match="needs every UTC day of 2013-2014"):
+        sg.score(submit(tmp_path / "usual.zarr", {"swe": last(t["swe"])}), clim, tmp_path / "x", late=True)
+    with pytest.raises(ValueError, match="none of .'soil_moisture', 'swe'."):
+        sg.score(submit(tmp_path / "other.zarr", {"lst_1030": x["lst_1030"]}, time=days), clim, tmp_path / "x", late=True)
+
+
+def test_climatology_ignores_the_test_years(world, tmp_path, monkeypatch):
+    """Here 2014 is the test year and 2015-2016 are the late ones: spoiled values in either change nothing in the fit."""
+    monkeypatch.setattr(sg, "test_years", lambda late=False: [2015, 2016] if late else [2014])
+    read, coef = sg.Obs.read, {}
+    for spoiled_from in (2017, 2015, 2014, 2013):
+        monkeypatch.setattr(sg.Obs, "read", lambda self, k, full: read(self, k, full) + 100 * (self.day[k].year >= spoiled_from))
+        (out := tmp_path / str(spoiled_from)).mkdir()
+        sg.fit("swe_stations", out)
+        with np.load(out / "swe_stations.npz") as f:
+            coef[spoiled_from] = f["coef"]
+    assert np.array_equal(coef[2017], coef[2015]) and np.array_equal(coef[2017], coef[2014]) and not np.allclose(coef[2017], coef[2013])
 
 
 def test_station_weights_in_a_class_fit(world, tmp_path, monkeypatch):
@@ -518,11 +729,11 @@ def test_who_gets_an_own_fit(world, monkeypatch, tmp_path):
 
 
 def test_headline_weights():
-    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(16)))
+    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(18)))
     rows = [(g, k, "skill", 5, 0, x * f, 0) for k, x in v.items() for g, f in (("new_time", 1), ("both", 3))]
     h = sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"]))["new_time"]
     snow, rad, lst = (v["snow_terra"] + v["snow_aqua"] + v["swe_stations"]) / 3, (v["sw_up"] + v["lw_up"] + v["net_radiation"]) / 3, sum(v[k] for k in v if k.startswith("lst")) / 4
-    water, energy, veg = (v["soil_moisture"] + snow + v["water_storage"]) / 3, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
+    water, energy, veg = ((v["soil_moisture"] + v["soil_stations"]) / 2 + snow + v["water_storage"] + v["runoff"]) / 4, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
     assert np.allclose(h[["water", "energy", "vegetation", "all"]], [water, energy, veg, (water + energy + veg) / 3])
     assert sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"])).loc["all", "overall"] == pytest.approx(2 * h["all"])
 

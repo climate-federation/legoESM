@@ -200,7 +200,7 @@ def test_koe_spectral_host(config):
 def test_spectral_koe_heating_in_ledger(config, monkeypatch):
     from legoesm.atmosphere.physics.clouds import icon_cloud_cover
     from legoesm.core.column_integrals import column_mass_integral
-    from legoesm.diagnostics.process_ledger import ROW_OTHER
+    from legoesm.core.process_ledger import ROW_OTHER
     from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
 
     grid, sigma, state, p_s, land, forcing, seed = _spectral_koe_case(config)

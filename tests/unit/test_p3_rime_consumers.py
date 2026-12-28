@@ -131,7 +131,7 @@ def test_step_ledger_water_ignores_rime():
     """in - out - d(storage) = 0: riming is a phase change, so the ledger's
     water rows sum to zero on the declared species."""
     from legoesm.core.field import Field
-    from legoesm.diagnostics.process_ledger import (
+    from legoesm.core.process_ledger import (
         N_LEDGER, step_ledger_from_stages)
     from types import SimpleNamespace
     nc, nl = 5, 4
@@ -292,7 +292,7 @@ def test_spectral_module_ledger_counts_mass_not_rime(monkeypatch, hail_rate):
     from legoesm.core.field import Field
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.grids.vertical import create_sigma_coordinate
-    from legoesm.diagnostics.process_ledger import ROW_MICROPHYSICS, column_mass_integral
+    from legoesm.core.process_ledger import ROW_MICROPHYSICS, column_mass_integral
     grid = create_gaussian_grid(4)
     sigma = create_sigma_coordinate(6)
     shape = (grid.n_lat, grid.n_lon, 6)

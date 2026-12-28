@@ -1839,8 +1839,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # default (ledger off) path computes NONE of this.
         _led_step = None
         if _led_phys_rows is not None:
-            # The process ledger belongs to the optional legoesm-tools package.
-            from legoesm.diagnostics.process_ledger import step_ledger_from_stages
+            # Loaded only when the ledger is on.
+            from legoesm.core.process_ledger import step_ledger_from_stages
             # Closure residual -> other_physics (the FV residual philosophy):
             # the physics rows are tendency integrals at the PRE-application
             # p_s, while the store snapshots see the applied state — a
