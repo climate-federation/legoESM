@@ -77,15 +77,16 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     values, batch, start = world([293., 300.], [150., 220.])
     monthly, _, _ = eqx.filter_jit(T.forward_year)(values, batch, start)
     seen = jnp.arange(12)[:, None] < STEPS
-    model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool)) for name in T.COMPARED if name != 'ET'}
-    wrong_by = dict(LAI=1.1, biomass=.9, LCSPP=.8, gpp_fluxnet=.7, et_fluxnet=1.2, GRACE=.5)
+    light = jnp.where(seen, .05 + .01 * jnp.arange(12)[:, None], 0.) * jnp.ones(2)                # fluorescence per photosynthesis
+    model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool), light) for name in T.COMPARED if name != 'ET'}
+    wrong_by = dict(LAI=1.1, biomass=.9, TROPOMI=.8, gpp_fluxnet=.7, et_fluxnet=1.2, GRACE=.5)
     observed = {name: v * wrong_by[name] if name == 'biomass' else jnp.where(seen, v * wrong_by[name], jnp.nan) for name, v in model.items()}
     # Each over its square: two bright hours stand for a huge wood, whose rounding would hide the others.
     weight = {name: jnp.array([1., 2.]) / jnp.max(jnp.abs(v[:STEPS]), axis=0) ** 2 for name, v in model.items()}
     assert np.all(np.asarray(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
-    (_, aux), g = gradient(values, batch, start, observed, weight)
-    loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight)[0])
+    (_, aux), g = gradient(values, batch, start, observed, weight, light)
+    loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight, light)[0])
     error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
                                ('initial', 'C_wood', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
@@ -102,7 +103,7 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     assert max(error.values()) < 1e-5, error
     # Place 0 loses its humidity for an hour: it is reported, and place 1 keeps misfit and gradient.
     broken = batch._replace(forcing=batch.forcing._replace(q_lowest=batch.forcing.q_lowest.at[0, 0].set(jnp.nan)))
-    (_, aux_b), g_b = gradient(values, broken, start, observed, weight)
+    (_, aux_b), g_b = gradient(values, broken, start, observed, weight, light)
     assert float(aux_b[2]['failed'][0]) > 0 and float(aux_b[2]['failed'][1]) == 0
     for k in observed:
         np.testing.assert_allclose(aux_b[0][k][1], aux[0][k][1], rtol=1e-11)

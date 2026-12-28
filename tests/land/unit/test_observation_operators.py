@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.land import observation_operators as op
 from legoesm.land.carbon.config import CarbonState
 from legoesm.land.state import MultiLayerLandState
@@ -289,7 +290,7 @@ def test_driver_month_loader_weights_biomass_and_grace_sigma(tmp_path):
     import xarray as xr
     x=np.arange(1.,9.).reshape(1,2,4)
     fields={name:(('time','lat','lon'), x.copy()) for name in
-        ('LAI','ET','LCSPP','gpp_fluxnet','et_fluxnet','agb_yan','bgb_yan','LWE_normalized')}
+        ('LAI','ET','gpp_fluxnet','et_fluxnet','agb_yan','bgb_yan','LWE_normalized')}
     fields['LWE_uncertainty']=(('time','lat','lon'),np.full_like(x,4.))
     fields['gpp_fluxnet_weight']=(('time','lat','lon'),np.full_like(x,3.))
     fields['et_fluxnet_weight']=(('time','lat','lon'),np.full_like(x,2.))
@@ -304,7 +305,7 @@ def test_driver_month_loader_weights_biomass_and_grace_sigma(tmp_path):
                                      glacier_columns=np.zeros(4,bool))
     close(streams['biomass'].value,[1.5,3.5,5.5,7.5])          # half of the dry matter is carbon
     close(streams['gpp_fluxnet'].weight,[3.,3.,3.,3.])
-    close(streams['LCSPP'].value,[1.5,3.5,5.5,7.5])            # in its own unit without slopes
+    assert 'TROPOMI' not in streams                            # not asked for
     close(np.asarray(sigma)[[0,2,3]],[4.,4.,4.])  # no sqrt(N)
     assert not streams['GRACE'].valid[1] and np.isnan(sigma[1])
     masked,_=op.load_driver_month(path,'2010-01',w,np.ones(8),
@@ -319,36 +320,76 @@ def test_driver_month_loader_weights_biomass_and_grace_sigma(tmp_path):
                              glacier_columns=np.zeros(4,bool))
 
 
-def test_fluorescence_becomes_photosynthesis_cell_by_cell_before_the_average(tmp_path):
+def test_weather_of_the_fluorescence_network():
+    """The share of the sunlight that passes the air, against the sun above it added up over every hour angle of every day."""
+    def above(lat, days):                                                            # MJ/m2/day
+        angle, tilt = np.deg2rad(np.arange(0, 360, .25)), np.deg2rad(23.45) * np.sin(2 * np.pi * (days[:, None] - 80) / 365)
+        height = np.sin(np.deg2rad(lat)) * np.sin(tilt) + np.cos(np.deg2rad(lat)) * np.cos(tilt) * np.cos(angle)
+        return constants.S_0 * .0864 * np.maximum(height, 0).mean()
+    sunlight, warmth, dryness, lat = np.array([20., 0., 5., 5.]), np.array([25., -30., 10., 9.]), np.array([np.e, 1., 0., 1.]), np.array([0., 80., 45., 0.])
+    for month, days in (('2019-12', np.arange(335, 366)), ('2020-02', np.arange(32, 60))):
+        got = op.fluorescence_weather(sunlight, warmth, dryness, lat, month)
+        np.testing.assert_allclose(got[:, 1], [v / above(at, days) if above(at, days) > .5 else 0. for v, at in zip(sunlight, lat)], rtol=1e-4)
+        close(got[:, [0, 2, 3]], [[20., 25., 1.], [0., -30., 0.], [5., 10., np.log(.1)], [5., 9., 0.]])
+
+
+def small_network(seed=0):
+    r = np.random.default_rng(seed)
+    return dict(centre=r.normal(0, 1, 4), spread=r.uniform(1, 2, 4), constant=r.normal(-3, .1, 2), plants=r.normal(0, .3, (2, 10)),
+                inner=r.normal(0, .3, (2, 4, 3)), shift=r.normal(0, .3, (2, 3)), outer=r.normal(0, .3, (2, 3)))
+
+
+def test_yield_of_the_fluorescence_network_is_the_geometric_mean_of_its_parts():
+    n, r = small_network(), np.random.default_rng(1)
+    weather, cover = r.normal(0, 2, (5, 4)), r.uniform(0, 60, (10, 5))
+    cover[3, 2] = np.nan                                                              # an unknown cover counts as none
+    want = []
+    for c in range(5):
+        logs = [n['constant'][k] + sum(n['plants'][k, p] * np.nan_to_num(cover[p, c]) / 100 for p in range(10))
+                + sum(n['outer'][k, h] * np.tanh(n['shift'][k, h] + sum((weather[c, i] - n['centre'][i]) / n['spread'][i] * n['inner'][k, i, h] for i in range(4)))
+                      for h in range(3)) for k in range(2)]
+        want.append(np.exp(np.mean(logs)))
+    np.testing.assert_allclose(op.fluorescence_yield(n, weather, cover), want, rtol=1e-12)
+
+
+def test_tropomi_and_its_yield_are_means_over_the_same_cells(tmp_path):
+    """Two cells to a column: one unseen, one with too few soundings, one half sea.  Photosynthesis times yield is then what is measured."""
     import xarray as xr
-    sif = np.array([[.1, .3, .2, np.nan], [.4, 0., .1, .1]])
-    fields = {name: (('time', 'lat', 'lon'), np.ones((1, 2, 4))) for name in
-              ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'gpp_fluxnet_weight', 'et_fluxnet_weight', 'agb_yan', 'bgb_yan', 'LWE_normalized', 'LWE_uncertainty')}
-    xr.Dataset(fields | {'LCSPP': (('time', 'lat', 'lon'), sif[None])},
-               coords={'time': [np.datetime64('2010-01-16')], 'lat': [-45., 45.], 'lon': [0., 90., 180., 270.]}).to_netcdf(tmp_path / 'driver.nc')
-    w = op.spatial_weights([-45., 45.], [0., 90., 180., 270.], [-45, 45], [45, 225])
-    cover = np.zeros((10, 8)); cover[op.DRIVER_PLANT_COVER.index('CRO')] = 80.; cover[op.DRIVER_PLANT_COVER.index('EBF'), [0, 4]] = 80.
-    slope = op.fluorescence_slope(np.where(np.array(op.DRIVER_PLANT_COVER) == 'EBF', 40., 20.), cover)
-    assert slope.tolist() == [30., 20., 20., 20., 30., 20., 20., 20.]
-    got, _ = op.load_driver_month(tmp_path / 'driver.nc', '2010-01', w, np.ones(8), model_land_fraction=np.ones(4), groundwater_ok=np.ones(4, bool),
-                                  glacier_columns=np.zeros(4, bool), fluorescence_slope=slope)
-    close(got['LCSPP'].value, [(3. + 6.) / 2, 4., (12. + 0.) / 2, 2.])
-
-
-def test_slope_of_a_cell_is_that_of_its_plants_by_cover():
-    slopes, cover = 10. * np.arange(1, 11), np.zeros((10, 4))
-    nf, cro, nvg = (op.DRIVER_PLANT_COVER.index(k) for k in ('NF', 'CRO', 'NVG'))
-    cover[nf, 0], cover[[nf, cro, nvg], 1], cover[nvg, 2], cover[:, 3] = 5., (30., 10., 60.), 100., np.nan
-    close(op.fluorescence_slope(slopes, cover), [slopes[nf], .75 * slopes[nf] + .25 * slopes[cro], 0., 0.])     # bare ground and sea have none
+    r, shape, n = np.random.default_rng(2), (1, 2, 4), small_network()
+    fields = {name: np.ones(shape) for name in ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'gpp_fluxnet_weight', 'et_fluxnet_weight', 'agb_yan', 'bgb_yan',
+                                                'LWE_normalized', 'LWE_uncertainty')}
+    fields |= dict(SOLR=r.uniform(5, 20, shape), T_mean=r.uniform(0, 20, shape), VPD=r.uniform(1, 20, shape))
+    cover = {k: r.uniform(0, 10, shape[1:]) for k in op.DRIVER_PLANT_COVER}
+    where = dict(lat=[45., -45.], lon=[0., 90., 180., 270.])                          # from north to south
+    xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in fields.items()} | {k: (('lat', 'lon'), v) for k, v in cover.items()},
+               coords=dict(time=[np.datetime64('2019-07-16')], **where)).to_netcdf(tmp_path / 'driver.nc')
+    cells = np.stack([v.reshape(-1) for v in cover.values()])
+    weather = op.fluorescence_weather(*(fields[k].reshape(-1) for k in op.FLUORESCENCE_WEATHER), np.repeat(where['lat'], 4), '2019-07')
+    light = op.fluorescence_yield(n, weather, cells)
+    grown = np.repeat([[5., 5., 2., 2., 9., 9., 0., 0.]], 2, axis=0)                   # photosynthesis of the four columns, the first two in the north
+    seen, count = (grown * light).reshape(2, 2, 4), np.full((2, 2, 4), op.MIN_SOUNDINGS)
+    seen[1, 0, 0], count[1, 0, 2], seen[1, 0, 2] = np.nan, op.MIN_SOUNDINGS - 1, 50.
+    xr.Dataset(dict(fluorescence=(('time', 'lon', 'lat'), seen.transpose(0, 2, 1)), soundings=(('time', 'lon', 'lat'), count.transpose(0, 2, 1))),
+               coords=dict(time=np.array(['2019-06-01', '2019-07-01'], 'datetime64[ns]'), **where)).to_netcdf(tmp_path / 'tropomi.nc')
+    w = op.spatial_weights([45., -45.], where['lon'], [-45, 45], [45, 225])
+    land = np.array([1., 1., 1., .5, 1., .5, 1., 1.])
+    how = dict(model_land_fraction=np.full(4, .5), groundwater_ok=np.ones(4, bool), glacier_columns=np.zeros(4, bool))
+    got, _ = op.load_driver_month(tmp_path / 'driver.nc', '2019-07', w, land, fluorescence=(tmp_path / 'tropomi.nc', n), **how)
+    value = lambda name: np.asarray(got[name].value)
+    close(value('yield'), [(light[4] + .5 * light[5]) / 1.5, (light[6] + light[7]) / 2, light[1], np.nan])      # south, then north: half of the last column's land is not enough
+    np.testing.assert_allclose(value('TROPOMI'), value('yield') * [9., 0., 5., np.nan], rtol=1e-6)
+    xr.open_dataset(tmp_path / 'tropomi.nc').isel(time=[0]).to_netcdf(tmp_path / 'other.nc')      # months without the satellite are empty, no error
+    empty, _ = op.load_driver_month(tmp_path / 'driver.nc', '2019-07', w, land, fluorescence=(tmp_path / 'other.nc', n), **how)
+    assert np.isnan(np.stack([empty['TROPOMI'].value, empty['yield'].value])).all()
 
 
 def test_driver_targets_are_on_the_land_area_basis(tmp_path):
-    """Land LAI 4, biomass 10 (5 of it carbon), SIF 3, ET 2; ET is contaminated where water is open."""
+    """Land LAI 4, biomass 10 (5 of it carbon), ET 2; ET is contaminated where water is open."""
     import xarray as xr
     land = np.array([1.0, 0.96, 0.6, 0.4])
     cell = lambda v: (('time', 'lat', 'lon'), np.tile(np.asarray(v, float), (1, 2, 1)))
     fields = {'LAI': cell(4 * land), 'agb_yan': cell(7 * land), 'bgb_yan': cell(3 * land),
-              'LCSPP': cell(np.full(4, 3.)), 'ET': cell([2., 2., 9., 9.])}
+              'ET': cell([2., 2., 9., 9.])}
     for name in ('gpp_fluxnet', 'et_fluxnet', 'LWE_normalized', 'LWE_uncertainty',
                  'gpp_fluxnet_weight', 'et_fluxnet_weight'):
         fields[name] = cell(np.ones(4))
@@ -363,7 +404,6 @@ def test_driver_targets_are_on_the_land_area_basis(tmp_path):
     close(np.asarray(got['LAI'].value)[:3], [4., 4., 4.])
     close(np.asarray(got['biomass'].value)[:3], [5., 5., 5.])
     assert not got['LAI'].valid[3] and not got['biomass'].valid[3]
-    close(got['LCSPP'].value, np.full(8, 3.))
     close(np.asarray(got['ET'].value)[:2], [2., 2.])
     ds.transpose('time', 'lon', 'lat').to_netcdf(tmp_path / 'turned.nc')       # same file, axes stored the other way round
     turned, _ = op.load_driver_month(tmp_path / 'turned.nc', '2010-01', same_grid, np.tile(land, 2),
@@ -379,7 +419,7 @@ def test_driver_month_requires_observed_model_land(tmp_path):
     land = op.native_land_fraction([4., np.nan, 0., 0., 4., 4.], np.ones(6, bool))
     x = np.array([2., 8., 4., 10., 2., np.nan]).reshape(1, 2, 3)
     fields = {name: (('time', 'lat', 'lon'), x.copy()) for name in
-        ('LAI', 'ET', 'LCSPP', 'gpp_fluxnet', 'et_fluxnet', 'agb_yan',
+        ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'agb_yan',
          'bgb_yan', 'LWE_normalized')}
     for name in ('LWE_uncertainty', 'gpp_fluxnet_weight', 'et_fluxnet_weight'):
         fields[name] = (('time', 'lat', 'lon'), np.full_like(x, 4.))
@@ -392,7 +432,7 @@ def test_driver_month_requires_observed_model_land(tmp_path):
     kwargs = dict(groundwater_ok=np.ones(3, bool), glacier_columns=np.zeros(3, bool))
     streams, sigma = op.load_driver_month(path, '2010-01', w, land,
                                          model_land_fraction=np.ones(3), **kwargs)
-    for name in ('LAI', 'ET', 'LCSPP', 'biomass', 'GRACE'):
+    for name in ('LAI', 'ET', 'biomass', 'GRACE'):
         target = streams[name]
         assert np.array_equal(target.valid, [False, True, False]), name
         assert np.isnan(np.asarray(target.value)[[0, 2]]).all(), name
@@ -417,7 +457,7 @@ def test_driver_month_requires_observed_model_land(tmp_path):
     # Exactly half the model land is observed: the voted >= boundary stays valid.
     boundary, _ = op.load_driver_month(path, '2010-01', w, land,
         model_land_fraction=np.array([.96, 1., .96]), **kwargs)
-    for name in ('LAI', 'ET', 'LCSPP', 'biomass', 'GRACE'):
+    for name in ('LAI', 'ET', 'biomass', 'GRACE'):
         assert np.asarray(boundary[name].valid).all(), name
 
 
@@ -456,7 +496,7 @@ def test_driver_lai_zero_fill_glacier_excluded_nonice_zero_retained(tmp_path):
     close(ice, [True, False, True, False])
     x = np.array([0., 2., 0., 0.]).reshape(1, 2, 2)
     fields = {name: (('time', 'lat', 'lon'), x.copy()) for name in
-        ('LAI', 'ET', 'LCSPP', 'gpp_fluxnet', 'et_fluxnet', 'agb_yan',
+        ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'agb_yan',
          'bgb_yan', 'LWE_normalized')}
     for name in ('LWE_uncertainty', 'gpp_fluxnet_weight', 'et_fluxnet_weight'):
         fields[name] = (('time', 'lat', 'lon'), np.ones_like(x))
