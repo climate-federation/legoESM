@@ -21,6 +21,7 @@ from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig, MorrisonConfig
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+from legoesm.atmosphere.physics.physics_state import init_physics_state
 from legoesm.core.field import Field
 
 # One scheme at a time: since 278bfb8bbb a run without a turbulence scheme adds the
@@ -204,7 +205,6 @@ class TestTurbulenceSchemes:
         state, grid, sigma = _make_hydrostatic_setup()
         # ysu carries the WRF surface-layer state (PhysicsState.sfclay) and
         # needs the land/water flag where the grid has no land fraction.
-        from legoesm.atmosphere.physics.physics_state import init_physics_state
         from legoesm.atmosphere.physics.turbulence.config import YSUConfig
         cfg = _none_config(turbulence=TurbulenceConfig(
             scheme="ysu", ysu=YSUConfig(surface_type="land")))
@@ -272,7 +272,10 @@ class TestMicrophysicsSchemes:
     def test_sundqvist(self):
         state, grid, sigma = _make_hydrostatic_setup()
         cfg = _none_config(microphysics=MicrophysicsConfig(scheme="sundqvist"))
-        tend, _ = make_physics(cfg, "hydrostatic", dt=300.0)(state, grid, sigma)
+        # it carries the previous step (d2f7779835): start from the initial state
+        ps = init_physics_state(state.T.data[..., 0].size, state.T.data.shape[-1], cfg)
+        tend, _ = make_physics(cfg, "hydrostatic", dt=300.0)(
+            state, grid, sigma, phys_state=ps)
         _check_tendencies(tend, "microphysics/sundqvist")
 
     def test_seifert_beheng(self):
@@ -395,7 +398,6 @@ class TestFullPhysicsCombinations:
             gravity_wave_drag=GravityWaveDragConfig(scheme="lindzen"),
         )
         # Sundqvist (and TKE) carry state: thread a cold-start PhysicsState.
-        from legoesm.atmosphere.physics.physics_state import init_physics_state
         ncol = int(state.T.data.size // state.T.data.shape[-1])
         ps = init_physics_state(ncol, state.T.data.shape[-1], cfg)
         tend, _ = make_physics(cfg, "hydrostatic", dt=300.0)(
