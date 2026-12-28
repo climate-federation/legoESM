@@ -45,11 +45,11 @@ def test_cover_and_factor_equal_the_original_on_its_own_columns(cam):
     """KNOWN DIFFERENCE: the codebase's ratio of gas constants is 1.5e-5 above CAM's, so
     the relative humidity is that much lower and the cover, whose slope is 10 at
     saturation, up to 1.5e-4.  With the water scaled by it the original's values follow
-    to its single precision."""
+    to 2e-5, which is what the scaling does to a cover limited by its ice (qi / 5e-6)."""
     level = _levels(cam, cam["T_before"])
     q_s = thermo.saturation_specific_humidity_goff_gratch(cam["T"], cam["p_full"])
     ratio = constants.epsilon / (18.016 / 28.966)     # shr_const_mod.F90 molecular weights
-    for scale, tol in ((1.0, 2e-4), (ratio, 5e-6)):
+    for scale, tol in ((1.0, 2e-4), (ratio, 2e-5)):
         q_v, q_i = scale * cam["q_v"], scale * cam["q_i"]
         cover, ramp = _cover(cam, troplev=level, q_v=q_v, q_i=q_i)
         np.testing.assert_allclose(cover, cam["aist"], rtol=0, atol=tol)
@@ -58,8 +58,6 @@ def test_cover_and_factor_equal_the_original_on_its_own_columns(cam):
     # the fixed curve of latitude is not CAM's tropopause: covers off by tenths
     fixed, _ = _cover(cam, troplev=None)
     assert float(jnp.abs(fixed - cam["aist"]).max()) > 0.1
-    # known difference: our level comes from the state after CLUBB
-    np.testing.assert_array_equal(_levels(cam, cam["T"]), level)
 
 
 def test_cover_keeps_its_derivative_with_the_level_given(cam):
@@ -96,10 +94,11 @@ class _Captured(Exception):
     """Raised by the spy at the last call once it has its arguments."""
 
 
-def _lane(carried, monkeypatch, seen):
-    """One physics step of the MPAS lane: convection, two sub-steps of CLUBB and MG2,
-    radiation; spies on the cover handed to convection, on every ice cover computed and
-    on the radiation's cloud call, which ends the step."""
+def _lane(carried, monkeypatch, seen, radiation="rrtmgp"):
+    """The physics step of the MPAS lane: convection, three sub-steps of CLUBB and MG2,
+    radiation; spies on the cover handed to convection, on the tropopause found before
+    each CLUBB call, on every ice cover computed and on the radiation's cloud call,
+    which ends the step."""
     import sys
     sys.path.insert(0, "tests/unit")
     from test_morrison_warm_rain_incloud import _mpas_physics
@@ -112,6 +111,7 @@ def _lane(carried, monkeypatch, seen):
     from legoesm.atmosphere.physics.radiation import RadiationConfig
     from legoesm.atmosphere.physics.radiation import integration as ri
     from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+    from legoesm.atmosphere.physics.turbulence import integration as ti
     from tests.atmosphere.microphysics.unit.test_cam6_activation_wiring import _moist_mg2_state
 
     real_aist, real_get = mi.cam6_ice_stratus_fraction, ci._get_convection_fn
@@ -119,8 +119,13 @@ def _lane(carried, monkeypatch, seen):
     def aist(*a, **k):                   # a cover of its own for each sub-step
         out = jnp.full_like(real_aist(*a, **k), 0.3 + 0.1 * len(seen["aist"]))
         seen["aist"].append(np.asarray(out))
+        seen["T_cover"].append(np.asarray(a[1]))
         seen["troplev"].append(None if k["troplev"] is None else np.asarray(k["troplev"]))
         return out
+
+    def level(T, *a):                    # a level of its own for each sub-step
+        seen["T_level"].append(np.asarray(T))
+        return jnp.full(T.shape[0], len(seen["T_level"]))
 
     def get(cfg):
         name, fn, sc = real_get(cfg)
@@ -137,23 +142,33 @@ def _lane(carried, monkeypatch, seen):
     monkeypatch.setattr(mi, "cam6_ice_stratus_fraction", aist)
     monkeypatch.setattr(ci, "_get_convection_fn", get)
     monkeypatch.setattr(ri, "compute_cloud_properties", cloud)
+    monkeypatch.setattr(ti, "cam_chem_tropopause_level", level)
     _, cfg = _mpas_physics(True)
     cloud_config = CloudConfig(scheme="cam6_clubb", cam6_carried_cover=carried)
     cfg = cfg._replace(
         module_checkpoint=False,         # the spies read concrete values
         convection=ConvectionConfig(scheme="zhang_mcfarlane", zhang_mcfarlane=ZhangMcFarlaneConfig(
             land_fraction="none")),
-        radiation=RadiationConfig(scheme="rrtmgp", cloud_scheme="cam6_clubb",
+        radiation=RadiationConfig(scheme=radiation, cloud_scheme="cam6_clubb",
                                   cloud_config=cloud_config, use_clubb_cloud_fraction=True,
                                   rrtmgp=RRTMGPConfig(include_clouds=True)))
     mesh, sigma, state = _moist_mg2_state()
     ps = init_physics_state(*state.T.data.shape, cfg)
-    return make_physics(cfg, model_type="mpas", dt=600.0, cld_macmic_num_steps=2), mesh, sigma, state, ps, cloud_config
+    return make_physics(cfg, model_type="mpas", dt=600.0, cld_macmic_num_steps=3), mesh, sigma, state, ps, cloud_config
+
+
+def _seen():
+    return {k: [] for k in ("aist", "troplev", "T_level", "T_cover", "cld_frac", "radiation")}
+
+
+def _total(liquid, ice, ps, cfg):
+    deep = cam6_deep_convective_fraction(ps.conv_mass_flux_up, ps.conv_icwmr, cfg)
+    return jnp.minimum(jnp.maximum(liquid, ice) + deep, 1.0), float(deep.max())
 
 
 @pytest.mark.parametrize("carried", [True, False])
 def test_the_step_hands_each_cover_to_its_reader(carried, monkeypatch):
-    seen = {k: [] for k in ("aist", "troplev", "cld_frac", "radiation")}
+    seen = _seen()
     fn, mesh, sigma, state, ps, cfg = _lane(carried, monkeypatch, seen)
     shape = state.T.data.shape
     liquid, ice = jnp.full(shape, 0.2), jnp.linspace(0.0, 0.9, shape[1]) * jnp.ones(shape)
@@ -164,17 +179,34 @@ def test_the_step_hands_each_cover_to_its_reader(carried, monkeypatch):
         ps = ps._replace(ice_cloud_fraction=ice)
     with pytest.raises(_Captured):
         fn(state, mesh, sigma, phys_state=ps)
-    assert len(seen["aist"]) == 2 and len(seen["cld_frac"]) == len(seen["radiation"]) == 1
+    assert len(seen["aist"]) == 3 and len(seen["cld_frac"]) == len(seen["radiation"]) == 1
     if carried:
-        deep = cam6_deep_convective_fraction(flux, water, cfg)
-        assert float(deep.max()) > 0.1
-        np.testing.assert_array_equal(
-            seen["cld_frac"][0], jnp.minimum(jnp.maximum(liquid, ice) + deep, 1.0))
-        np.testing.assert_array_equal(np.asarray(seen["radiation"][0]), seen["aist"][1])
-        assert all(t is not None for t in seen["troplev"])
+        total, deepest = _total(liquid, ice, ps, cfg)
+        assert deepest > 0.1
+        np.testing.assert_array_equal(seen["cld_frac"][0], total)
+        # radiation: the last sub-step's, not an earlier one's
+        np.testing.assert_array_equal(np.asarray(seen["radiation"][0]), seen["aist"][2])
+        # each cover: the level found before its own CLUBB call, the air after it
+        assert [int(t[0]) for t in seen["troplev"]] == [1, 2, 3] and len(seen["T_level"]) == 3
+        for before, after in zip(seen["T_level"], seen["T_cover"]):
+            assert np.abs(before - after).max() > 0.0
     else:
         np.testing.assert_array_equal(seen["cld_frac"][0], liquid)
-        assert seen["radiation"] == [None] and seen["troplev"] == [None, None]
+        assert seen["radiation"] == [None] and seen["troplev"] == [None] * 3
+        assert seen["T_level"] == []
+
+
+def test_the_next_step_rains_through_the_last_covers(monkeypatch):
+    seen = _seen()
+    fn, mesh, sigma, state, ps, cfg = _lane(True, monkeypatch, seen, radiation="none")
+    _, after = fn(state, mesh, sigma, phys_state=ps)
+    np.testing.assert_array_equal(after.ice_cloud_fraction, seen["aist"][2])
+    flux = jnp.full_like(after.conv_mass_flux_up, 0.02)       # this state has no deep convection
+    after = after._replace(conv_mass_flux_up=flux, conv_icwmr=jnp.full_like(after.conv_icwmr, 2.0e-4))
+    fn(state, mesh, sigma, phys_state=after)
+    total, deepest = _total(jnp.clip(after.cloud_fraction, 0.0, 1.0), after.ice_cloud_fraction, after, cfg)
+    assert deepest > 0.1
+    np.testing.assert_array_equal(seen["cld_frac"][1], total)
 
 
 def test_the_carry_goes_forward_and_only_where_it_is_read():

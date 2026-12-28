@@ -315,8 +315,7 @@ def _incloud_liquid_cloud_fraction(phys_state, q_v_col, T_col, p_full_col,
     macmic loop (clubb_tend_cam, then MG2); ``aist`` is cldfrc2m aist_vector
     on the post-CLUBB state (:2556), which is this sub-step's input state.
     With ``cloud_config.cam6_carried_cover`` its stratosphere starts at CAM's
-    tropopause of the column.  KNOWN DIFFERENCE: found here from the state after
-    CLUBB, in CAM from the one before it (:1611).
+    tropopause of the column, found in the state that entered CLUBB (:1611).
     """
     _cf = (None if phys_state is None
            else getattr(phys_state, "cloud_fraction", None))
@@ -335,7 +334,7 @@ def _incloud_liquid_cloud_fraction(phys_state, q_v_col, T_col, p_full_col,
         p_half_col[:, :-1],
         trop_cloud_top_press=clubb_config.trop_cloud_top_press,
         trop_cloud_taper_lnp_width=clubb_config.trop_cloud_taper_lnp_width,
-        troplev=(cam_chem_tropopause_level(T_col, p_full_col, p_half_col, lat_col)
+        troplev=(phys_state.tropopause_level.reshape(T_col.shape[0])
                  if getattr(cloud_config, "cam6_carried_cover", False) else None),
         **({"return_qsatfac": True} if _sub_growth else {}))
     _ramp = None

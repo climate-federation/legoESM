@@ -17590,6 +17590,8 @@ class ModelDriver:
                 # ice_cloud_fraction (2026-12-28): CAM6's AIST carry; zero is CAM's
                 # cold start, and only the first convection call reads the seed.
                 "ice_cloud_fraction",
+                # tropopause_level (2026-12-28): written before it is read.
+                "tropopause_level",
                 # zc_* (2026-11-04): the Sundqvist gscond previous-step state;
                 # a zero carry is a fresh start (no other-process tendency
                 # on the first step, zhaocarr_gscond.f:168-181).

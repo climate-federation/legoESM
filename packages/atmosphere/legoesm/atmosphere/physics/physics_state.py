@@ -355,6 +355,11 @@ class PhysicsState(NamedTuple):
     # convection of the next step read it (CloudConfig.cam6_carried_cover, else
     # None).  Zero at cold start, as in CAM.  Appended LAST.
     ice_cloud_fraction: jnp.ndarray = None
+    # Layer (0-based from the top, (ncol,)) holding CAM's tropopause in the state that
+    # enters a turbulence sub-step.  The turbulence writes it, the microphysics after
+    # it reads it for that cover (CloudConfig.cam6_carried_cover, else None).
+    # Appended LAST.
+    tropopause_level: jnp.ndarray = None
 
 
 # State fields that are run-level INPUTS rather than physics memory.
@@ -621,6 +626,10 @@ def init_physics_state(
             jnp.zeros((ncol, nlev), dtype=dtype)
             if getattr(physics_config.radiation.cloud_config, "cam6_carried_cover", False)
             else None),
+        tropopause_level=(
+            jnp.zeros((ncol,), dtype=dtype)
+            if getattr(physics_config.radiation.cloud_config, "cam6_carried_cover", False)
+            else None),
     ))
 
 
@@ -801,6 +810,7 @@ def update_physics_state(phys_state, updates, *, within_call=False):
         zc_p_s_prev=updates.get("zc_p_s_prev", phys_state.zc_p_s_prev),
         rad_heating_p_s=updates.get("rad_heating_p_s", phys_state.rad_heating_p_s),
         ice_cloud_fraction=updates.get("ice_cloud_fraction", phys_state.ice_cloud_fraction),
+        tropopause_level=updates.get("tropopause_level", phys_state.tropopause_level),
         sfclay=updates.get("sfclay", phys_state.sfclay),
         five_carry=updates.get("five_carry", phys_state.five_carry),
         mf_cloudfrac=updates.get("mf_cloudfrac", phys_state.mf_cloudfrac),
