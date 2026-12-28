@@ -1,6 +1,6 @@
 # GCB2026 / TRENDY spin-up cycle (Sitch et al. 2024; GCB2026 suppl. S.4.1-S.4.2):
 # 1901-1920 TRENDY CRU-JRA v4.10 climate cycled at fixed 1700 CO2 (277.58 ppm,
-# global_co2_ann_1700_2025.txt), no fire, plant cover of 1700.  Same physics as
+# global_co2_ann_1700_2025.txt), plant cover and burned area of 1700.  Same physics as
 # gcb2026_baseline_quicklook.yaml (default carbon/photosynthesis parameters).
 # One cycle = four 5-year segments (vote N8) chained by
 # scripts/cluster/gcb2026/trendy_spinup_cycle.sh, which writes a per-segment copy
@@ -10,7 +10,7 @@
 # Cycle 1 starts from the stamped 1985 soil restart (vote V8) + the 2 deg carbon IC.
 template_name: gcb2026/trendy_spinup
 template_version: 1.0.0
-description: GCB2026 TRENDY spin-up cycle, 1901-1920 CRU-JRA v4.10 at 277.58 ppm CO2, prognostic carbon, plant cover of 1700, no fire, 2 deg
+description: GCB2026 TRENDY spin-up cycle, 1901-1920 CRU-JRA v4.10 at 277.58 ppm CO2, prognostic carbon, plant cover and burned area of 1700, 2 deg
 grid:
   type: latlon
   resolution: 90                  # 90 x 180 ~ 2 deg
@@ -70,6 +70,7 @@ physics:
   gs_max: null
   stomata_enabled: true           # inert for the two_leaf canopy; required by carbon_prognostic
   carbon_prognostic: true         # 8 pools evolve (default CarbonConfig parameters)
+  use_prognostic_lai: true        # leaf area from the leaf carbon, as in the fit and the runs S0-S6
 
 forcing:
   source: crujra_v4_trendy
@@ -79,6 +80,8 @@ forcing:
   year_end: 1905
   k_neighbors: 4
   co2_fixed_ppm: 277.58           # TRENDY 1700 value (exclusive with co2_file, vote N2)
+  burned_area_file: /work/bb1596/b381103/diffESM/data/gcb2026/burned_area/burned_area_2deg_1700_2025.nc   # GFED5 and BB4CMIP7
+  burned_area_year: 1700
 surfdata:
   # Yearly plant cover 1700-2024, equal to legoesm_surfdata_c260716.nc in 2000 (scripts/data/build_luh2_surfdata.py)
   path: /work/bb1596/b381103/diffESM/data/gcb2026/land_use/surfdata_luh3_1700_2024.nc

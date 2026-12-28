@@ -536,8 +536,7 @@ def test_gcb2026_spinup_and_start_states_share_one_physics():
     folder = Path(__file__).resolve().parents[2] / "config/lmip"
     spinup, starts = (dict(validate_config(yaml.safe_load((folder / f"gcb2026_{n}.yaml").read_text())).physics)
                       for n in ("trendy_spinup", "lai_restart_library"))
-    assert (spinup.pop("use_prognostic_lai"), starts.pop("use_prognostic_lai")) == (False, True)
-    assert spinup == starts
+    assert spinup == starts and spinup["use_prognostic_lai"] is True
     assert spinup["plant_mixture"] is spinup["growth_temperature"] is True
     assert len(spinup["vcmax25_scale_per_pft"]) == 17
     # Boreal conifer, larch, boreal deciduous, boreal shrub, arctic grass: roots above the frozen soil.

@@ -688,6 +688,30 @@ def test_fixed_co2_and_slow_pool_tapes(tmp_path):
     assert float(np.nansum(hi["GPP"].values)) > float(np.nansum(lo["GPP"].values))
 
 
+def test_pools_litter_and_water_of_the_protocol_add_up(tmp_path):
+    """What the TRENDY variables are made of, hour by hour: pools and litter fluxes in balance, soil water as in the restart."""
+    import xarray as xr
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    pools = ["C_lab", "C_fol", "C_root", "C_wood", "C_lit", "C_som_active", "C_som_slow", "C_som_passive"]
+    fluxes = ["leaf_litter", "root_litter", "wood_litter", "wood_to_som", "lit_to_som", "r_het_lit", "r_het_som", "r_het_cwd", "c_r_het"]
+    names = pools + fluxes + ["C_veg", "C_soil", "soil_water", "runoff", "runoff_surface", "T_air", "sw_down"]
+    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "time.dt=3600.0", "time.n_steps=24", f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"]), tmp_path / "out") == 0
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
+        t = {k: ds[k].values.astype(float).reshape(24, -1) for k in names}
+    np.testing.assert_allclose(t["C_veg"][:-1], sum(t[k][1:] for k in pools[:4]), rtol=1e-6)                    # pools: the start of an hour
+    np.testing.assert_allclose(t["C_soil"][:-1], sum(t[k][1:] for k in pools[5:]), rtol=1e-6)
+    change = np.diff(t["C_lit"], axis=0) * 24
+    np.testing.assert_allclose(change, (t["leaf_litter"] + t["root_litter"] - t["lit_to_som"] - t["r_het_lit"])[:-1], atol=2e-2)
+    assert np.abs(change).max() > 0.2 and t["root_litter"].min() > 0
+    np.testing.assert_allclose(t["r_het_lit"] + t["r_het_som"] + t["r_het_cwd"], t["c_r_het"], rtol=1e-5)
+    np.testing.assert_allclose(t["wood_to_som"] + t["r_het_cwd"], t["wood_litter"], rtol=1e-5)
+    end = np.load(next((tmp_path / "out").glob("restart_*.npz")))
+    np.testing.assert_allclose(t["soil_water"][-1], (end["theta_soil"] * end["soil_dz"]).sum(1) * 1000.0, rtol=1e-6)
+    assert np.all(t["runoff_surface"] <= t["runoff"] + 1e-12) and 200 < t["T_air"].min() < t["T_air"].max() < 330 and t["sw_down"].max() > 100
+
+
 def test_only_trees_and_shrubs_grow_wood(tmp_path):
     """Rainforest, grassland and a half-and-half column from the surface map, start pool and growth."""
     import netCDF4

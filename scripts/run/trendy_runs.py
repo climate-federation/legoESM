@@ -1,0 +1,159 @@
+#!/usr/bin/env python
+"""The TRENDY runs S0-S6 of the land driver (``run_lmip_biophys.py``), piece by piece (docs/land/gcb2026_trendy_runs.md).
+
+All runs start on January 1, 1701, from the state of the spin-up, whose configuration is their base: CO2,
+plant cover and burned area of 1700, weather of 1901-1920.  In each run some of these follow the calendar:
+
+    S0 nothing    S1 CO2             S2 CO2, climate       S3 CO2, climate, land use
+    S4 land use   S5 CO2, land use   S6 climate, land use
+
+Climate: the weather of the year itself from 1901 on; before that, and in runs without it, the weather of
+1901-1920 again and again.  The burned area follows the calendar in S1-S6, because it is an observed input.
+Up to 1920 the weather is the same either way, so two runs that differ only in climate are one until then:
+S1, S5 and S6 start in 1921 from the states of S2, S3 and S4.
+
+    trendy_runs.py start --root RUNS --state <last restart of the spin-up>     # first states of S0, S2, S3, S4
+    trendy_runs.py next --root RUNS --run S3 --years 10                        # writes and prints the next configuration
+    trendy_runs.py check --root RUNS --run S3                                  # carbon of every finished year -> years.csv
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import csv
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+FOLLOWS = {"S0": (), "S1": ("co2",), "S2": ("co2", "climate"), "S3": ("co2", "climate", "land_use"),
+           "S4": ("land_use",), "S5": ("co2", "land_use"), "S6": ("climate", "land_use")}
+BRANCHES_FROM = {"S1": "S2", "S5": "S3", "S6": "S4"}          # in FIRST_OWN_YEAR
+FIRST_YEAR, FIRST_OWN_YEAR, LAST_YEAR = 1701, 1921, 2025
+CO2_FILE = "/work/bb1596/b381103/diffESM/data/gcb2026/forcing/CO2field/global_co2_ann_1700_2025.txt"
+BASE = REPO / "config/lmip/gcb2026_trendy_spinup.yaml"
+TAPES = REPO / "config/output/gcb2026_trendy_runs.yaml"
+SUMS = {"NBP": 1, "c_gpp": 1, "c_r_auto": 1, "c_unmet_npp_deficit": 1, "c_r_het": 1, "c_fire": 1, "f_luc": 1,        # gC/m2/day
+        "C_veg": 0, "C_lit": 0, "C_soil": 0, "C_product": 0}                                                         # gC/m2
+# Hours in which a column kept its carbon because the step failed or was not solved: they close, but nothing grew.
+STILL, STILL_CAP = ("step_held", "step_fallback", "reverted_carbon"), 0.05              # share of a year; 0.013 at most in 2007-2015
+
+
+def configuration(run, first, last, restart, base, tapes):
+    """The driver's configuration for the model years ``first`` to ``last`` of ``run``."""
+    follows = FOLLOWS[run]
+    if not (FIRST_OWN_YEAR if run in BRANCHES_FROM else FIRST_YEAR) <= first <= last <= LAST_YEAR:
+        raise ValueError(f"{run} has no years {first}-{last}")
+    config = copy.deepcopy(base)
+    config["description"] = f"TRENDY {run}, {first}-{last}: {', '.join(follows) or 'nothing'} follows the calendar"
+    config["forcing"].update(year_start=first, year_end=last, recycled_weather=[1901, 1920],
+                             recycled_until=1900 if "climate" in follows else None)
+    if "co2" in follows:
+        config["forcing"].update(co2_file=CO2_FILE, co2_fixed_ppm=None)
+    if run != "S0":
+        config["forcing"]["burned_area_year"] = None
+    if "land_use" in follows:
+        config["surfdata"]["cover_year"] = None
+    config["time"].update(n_steps=round((last - first + 1) * 365 * 86400 / config["time"]["dt"]), start_doy=0.0)
+    config["restart"] = {"from": str(restart), "carbon_ic": ""}
+    config["output"] = tapes
+    return config
+
+
+def states(folder):
+    """{year: restart of January 1} of a run."""
+    return {int(p.name[8:12]): p for p in sorted(Path(folder).glob("restart_????_d000h00.npz"))}
+
+
+def start(root, state):
+    """First states: the spin-up's last one, dated January 1, 1701."""
+    with np.load(state, allow_pickle=False) as z:
+        data = {k: z[k] for k in z.files}
+    was = json.loads(str(data["metadata_json"]))
+    if [was.get(k) for k in ("year_final", "doy_final", "hour_final")] != [FIRST_OWN_YEAR, 0, 0] or "cover_year" not in data:
+        raise ValueError(f"{state}: not the last state of a spin-up over 1901-1920 with land use (land_use_change.scheme: clearing)")
+    data["metadata_json"] = json.dumps({**was, "year": FIRST_YEAR, "year_final": FIRST_YEAR, "start_doy": 0.0, "spun_up_state": str(state)})
+    data["t_end_s"] = np.zeros_like(data["t_end_s"])
+    for run in FOLLOWS:
+        if run not in BRANCHES_FROM:
+            folder = Path(root) / run
+            folder.mkdir(parents=True)
+            np.savez_compressed(folder / f"restart_{FIRST_YEAR}_d000h00.npz", **data)
+
+
+def next_piece(root, run, n_years):
+    """Path of the configuration that continues ``run`` from its last state, or None at the end of the run."""
+    folder = Path(root) / run
+    if run in BRANCHES_FROM and not folder.exists():
+        parent = states(folder.parent / BRANCHES_FROM[run]).get(FIRST_OWN_YEAR)
+        if parent is None:
+            raise ValueError(f"{run} starts from the state of {BRANCHES_FROM[run]} in {FIRST_OWN_YEAR}, which does not exist yet")
+        folder.mkdir()
+        (folder / parent.name).symlink_to(Path("..") / BRANCHES_FROM[run] / parent.name)
+    first, restart = max(states(folder).items())
+    if first > LAST_YEAR:
+        return None
+    path = folder / f"config_{first}.yaml"
+    path.write_text(yaml.safe_dump(configuration(
+        run, first, min(first + n_years - 1, LAST_YEAR), restart, yaml.safe_load(BASE.read_text()), yaml.safe_load(TAPES.read_text())), sort_keys=False))
+    return path
+
+
+def check(root, run):
+    """Adds the finished years of ``run`` to its table ``years.csv`` (PgC a year, PgC).
+
+    Raises where the carbon of a column does not close or stood still for too long.
+    """
+    import xarray as xr
+    from scripts.data.spinup_slow_pool_reset import cell_area_m2
+    from scripts.validate.land_carbon_flux_closure import DAYS, DEFAULT_TOL, check_year
+    folder, at = Path(root) / run, states(Path(root) / run)
+    table = folder / "years.csv"
+    done = {int(r["year"]) for r in csv.DictReader(table.open())} if table.exists() else set()
+    for year in sorted(set(at) - done):
+        tape = folder / f"lmip_biophys.annual.{year}.nc"
+        if year + 1 not in at:
+            break
+        _, relative, _ = check_year(tape, at[year], at[year + 1])
+        with xr.open_dataset(tape, decode_times=False) as ds:
+            area = cell_area_m2(ds.lat.values, ds.lon.values) * ds.land_fraction.values
+            row = {"year": year, "largest_error": float(relative.max()), "longest_still": float(sum(np.nan_to_num(ds[k].values[0]) for k in STILL).max()),
+                   **{k: float(np.nansum(ds[k].values[0] * area)) / 1e15 * (DAYS if flux else 1) for k, flux in SUMS.items()}}
+        if not row["largest_error"] <= DEFAULT_TOL:
+            raise ValueError(f"{run} {year}: the carbon of a column does not close, relative error {row['largest_error']:.3g}")
+        if not row["longest_still"] <= STILL_CAP:
+            raise ValueError(f"{run} {year}: a column kept its carbon for {100 * row['longest_still']:.1f} % of the year")
+        with table.open("a", newline="") as f:
+            w = csv.DictWriter(f, row)
+            if not done:
+                w.writeheader()
+            w.writerow(row)
+        done.add(year)
+    return done
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("what", choices=("start", "next", "check"))
+    p.add_argument("--root", required=True)
+    p.add_argument("--state")
+    p.add_argument("--run", choices=FOLLOWS)
+    p.add_argument("--years", type=int, default=10)
+    a = p.parse_args(argv)
+    if a.what == "start":
+        start(a.root, a.state)
+    elif a.what == "next":
+        print(next_piece(a.root, a.run, a.years) or "")
+    else:
+        print(f"{a.run}: {len(check(a.root, a.run))} years closed")
+
+
+if __name__ == "__main__":
+    main()

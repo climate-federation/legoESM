@@ -58,7 +58,7 @@ import numpy as np
 
 from legoesm.land.config import MultiLayerLandConfig, LandConfig, resolve_land_config
 from legoesm.surface_albedo import LandAlbedoConfig
-from legoesm.land.soil_grid import SoilGridConfig
+from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.canopy import CanopyConfig
 from legoesm.land.lmip_config import CANOPY_SWITCHES
@@ -210,8 +210,9 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
 
 _SLOW_POOL_FLUXES = ("a_wood", "wood_litter", "lit_to_som", "som_active_loss",
                      "som_slow_loss", "som_passive_loss", "wood_deficit_draw",
-                     "wood_fire", "som_active_fire")
-_SLOW_POOLS = ("C_wood", "C_som_active", "C_som_slow", "C_som_passive")
+                     "wood_fire", "som_active_fire", "leaf_litter", "root_litter", "wood_to_som",
+                     "r_het_lit", "r_het_som", "r_het_cwd")
+_POOLS = ("C_lab", "C_fol", "C_root", "C_wood", "C_lit", "C_som_active", "C_som_slow", "C_som_passive")
 # Whole-column carbon budget terms from the same per-step carbon diagnostics, for
 # the INDEPENDENT closure check dC_total == sum(c_gpp - c_r_auto - c_r_het - c_fire
 # + c_unmet_npp_deficit) (scripts/validate/land_carbon_flux_closure.py): unlike
@@ -243,6 +244,13 @@ _VAR_META = {
                        "units": "W m-2", "standard_name": "surface_net_downward_radiative_flux"},
     "runoff":         {"long_name": "total runoff (surface + subsurface freshwater flux)",
                        "units": "kg m-2 s-1", "standard_name": "runoff_flux"},
+    "runoff_surface": {"long_name": "surface runoff (part of runoff)", "units": "kg m-2 s-1",
+                       "standard_name": "surface_runoff_flux"},
+    "soil_water":     {"long_name": "water in all soil layers, frozen water included", "units": "kg m-2",
+                       "standard_name": "mass_content_of_water_in_soil"},
+    "T_air":          {"long_name": "air temperature of the forcing", "units": "K", "standard_name": "air_temperature"},
+    "sw_down":        {"long_name": "downward shortwave radiation of the forcing", "units": "W m-2",
+                       "standard_name": "surface_downwelling_shortwave_flux_in_air"},
     "precip":         {"long_name": "total precipitation rate", "units": "kg m-2 s-1",
                        "standard_name": "precipitation_flux"},
     "LAI":            {"long_name": "leaf area index", "units": "m2 m-2",
@@ -275,7 +283,7 @@ _VAR_META = {
                         "whose carbon was held)", "units": "gC m-2 day-1"}
        for f in _SLOW_POOL_FLUXES},
     **{f: {"long_name": f"carbon pool {f} at the START of each step", "units": "gC m-2"}
-       for f in _SLOW_POOLS},
+       for f in _POOLS},
     **{f: {"long_name": f"carbon budget flux {d} (DifferLand diagnostic; 0 on steps "
                         "whose carbon was held)", "units": "gC m-2 day-1"}
        for f, d in _CARBON_BUDGET_FLUXES.items()},
@@ -701,6 +709,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         "shflx": resp.shflx, "lhflx": resp.lhflx,
         "runoff": resp.freshwater_flux,
         "precip": forcing_t.precip_total,
+        "T_air": forcing_t.T_lowest, "sw_down": forcing_t.sw_down,
         "LAI": lai_diag,
         "GPP": gpp_day,
         "ET": et_mmday,
@@ -712,10 +721,13 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         values["T_soil_top"] = new_state.T_soil[:, 0]
         values["theta_soil_top"] = new_state.theta_soil[:, 0]
         values["snow_depth"] = new_state.snow_depth
+        values["soil_water"] = jnp.sum(new_state.theta_soil * make_soil_grid(cfg.soil_grid).dz, axis=1) * constants.rho_water
+        values["runoff_surface"] = new_state.runoff_surface
     else:
         values["T_soil_top"] = zeros
         values["theta_soil_top"] = zeros
         values["snow_depth"] = zeros
+        values["soil_water"] = values["runoff_surface"] = zeros
     # --- atomic per-column NaN-revert guard (ported from run_ec_site) ---
     # Columns are independent, so if a column's state update goes non-finite,
     # revert THAT column to its previous state (jnp.where): a diverging boreal
@@ -822,7 +834,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
             values[f] = jnp.where(_c_held, 0.0, _cd[f])
         for f, d in _CARBON_BUDGET_FLUXES.items():
             values[f] = jnp.where(_c_held, 0.0, _cd[d])
-        for f in _SLOW_POOLS:
+        for f in _POOLS:
             values[f] = getattr(carbon, f)
     return new_state, carbon_next, reverted, values, surf_out
 
@@ -1230,7 +1242,7 @@ def run(args) -> int:
         f"{t.name}(freq={t.freq},avg={t.average},vars={len(t.vars)})" for t in tape_specs))
 
     _taped = {v for t in tape_specs for v in t.vars}
-    _slow_pool_taped = bool(_taped & (set(_SLOW_POOL_FLUXES + _SLOW_POOLS)
+    _slow_pool_taped = bool(_taped & (set(_SLOW_POOL_FLUXES + _POOLS)
                                       | set(_CARBON_BUDGET_FLUXES)))
     if _taped & {"f_luc", "C_product"} and _luc_scheme != "clearing":
         raise SystemExit("the tapes f_luc and C_product need land_use_change.scheme=clearing")
