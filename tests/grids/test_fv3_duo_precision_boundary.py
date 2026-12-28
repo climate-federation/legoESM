@@ -73,6 +73,19 @@ def test_fp32_constructs_and_steps(grid):
         assert bool(jnp.isfinite(v).all()), (k, "non-finite")
 
 
+@pytest.mark.parametrize("d_con", [0.0, 1.0])
+def test_fp32_nh_steps_with_and_without_dissipative_heating(grid, d_con):
+    """Single precision still runs on the non-hydrostatic arm, d_con
+    heating off and on: float32 carry, finite."""
+    m = FV3DuoDynamicsModel(grid, FV3DuoConfig(
+        km=5, storage_dtype="float32", hydrostatic=False, d_con=d_con,
+        d_con_nh_closure="energy" if d_con else None))
+    out = m.step(m.dcmip16_initial_state(do_pert=True), 120.0)
+    for k, v in out["state"].items():
+        assert v.dtype == jnp.float32, (k, v.dtype)
+        assert bool(jnp.isfinite(v).all()), (k, "non-finite")
+
+
 def test_mixed_storage_still_refused(grid):
     """True per-op MIXED (fp64 pressure column / energy fixer, fp32
     elsewhere) is a later increment -- np.dtype('mixed') is not a real
