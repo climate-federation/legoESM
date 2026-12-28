@@ -128,7 +128,7 @@ def _heat(d, zc, area, wet):
 @pytest.mark.parametrize("lane", ["owned", "shared"])
 def test_window_closes_between_ocean_heat_atmosphere_and_snow(lane, cross, fixer):
     """No other heat flux: what a real ocean step gains, plus what the
-    atmosphere is charged, is the fusion heat the falling snow brought along."""
+    atmosphere is charged, is the fusion heat of the snow."""
     d, zc, aa, ao, wet = _driver(lane, cross, fixer)
     forcing, f = _weather(d)
     seen = {}
@@ -209,7 +209,7 @@ def test_evaporation_at_the_surface_temperature_is_no_cooling_for_mixing():
     np.testing.assert_allclose(np.asarray(mixing_heat_flux(out)), 0.0, atol=1e-12)
 
 
-def test_an_atmosphere_with_its_own_fluxes_pays_only_the_fusion_heat():
+def test_beside_an_atmosphere_with_its_own_fluxes_the_ocean_pays_only_the_fusion_heat():
     """Nothing is handed back to it, so only the energy its snow left with
     reaches the ocean; rain and evaporation stay at 0 degC on both sides."""
     d, _, _, _, wet = _driver("independent")

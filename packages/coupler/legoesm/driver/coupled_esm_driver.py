@@ -2512,15 +2512,15 @@ class CoupledESMDriver:
         0 degC, so its heat flux must carry the water's heat (``q_water``,
         + into ocean): rain and snow at the lowest-level air temperature,
         evaporation at the SST.  The atmosphere counts liquid water at zero
-        enthalpy: snowfall has already left it with ``-L_f``, and nothing
-        else of ``q_water`` is booked there.  It is therefore charged
+        enthalpy: snow left it with ``-L_f`` (it kept the heat of freezing),
+        and nothing else of ``q_water`` is booked there.  It is therefore charged
         ``-(q_water + L_f snow)`` [+ up], through the flux handback of the
         next window (``_atm_water_heat``).
 
         A run whose atmosphere keeps its own bulk fluxes (neither
         ``atm_owns_surface`` nor ``couple_surface_fluxes``) reads no handback.
-        There the ocean takes only the snow's fusion heat, which that
-        atmosphere did give up; rain and evaporation stay at 0 degC for both.
+        There the ocean pays only the melting of the snow, whose heat of
+        freezing that atmosphere has kept; rain and evaporation stay at 0 degC for both.
         """
         from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
         cfg = self.coupled_cfg

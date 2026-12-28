@@ -15,7 +15,7 @@ import numpy as np
 BLUE, ORANGE, BLACK = "#0072B2", "#E69F00", "#000000"      # Okabe-Ito
 BARS = (("evap", "evaporation"), ("rain", "rain"), ("snow_sensible", "cold of\nsnow"),
         ("fusion", "melting\nsnow"), ("ocean", "ocean\nreceives"), ("atm", "atmosphere\nreceives"),
-        ("balance", "created or\nlost"))
+        ("balance", "created (+)\nor lost (-)"))
 
 
 def make_figure(main, branch, title):
@@ -45,11 +45,10 @@ def make_figure(main, branch, title):
     for run, color, name in ((main, ORANGE, "before"), (branch, BLUE, "after")):
         ax[1, 1].plot(run["ts_day"], run["ts_ocean"], color=color, label=f"ocean receives, {name}")
         ax[1, 1].plot(run["ts_day"], run["ts_balance"], color=color, ls="--",
-                      label=f"created or lost, {name}")
+                      label=f"created (+) or lost (-), {name}")
     ax[1, 1].set(xlabel="day", ylabel="W/m² (ocean mean)", title="Every coupling window")
     ax[1, 1].legend(fontsize=8)
-    n = len(main["ts_day"]), len(branch["ts_day"])
-    fig.suptitle(f"{title}, {n[0]} / {n[1]} coupling windows before / after")
+    fig.suptitle(title)
     return fig
 
 
