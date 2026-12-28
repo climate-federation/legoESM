@@ -3610,6 +3610,8 @@ class ModelDriver:
         for name, val in popped.items():
             arr = _to_local(jnp.asarray(val))
             ref = getattr(template, name)
+            if name in _LAND_ML_CACHE_FIELDS and arr.shape != getattr(ref, "shape", None):
+                continue   # e.g. another number of plant types: the cache cold-starts
             if arr.shape != ref.shape:
                 raise ValueError(
                     f"land_ml checkpoint field '{name}' has shape "
