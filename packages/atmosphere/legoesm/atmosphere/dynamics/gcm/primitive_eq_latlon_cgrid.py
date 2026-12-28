@@ -1476,6 +1476,8 @@ def latlon_legacy_pe_tendencies(
             jnp.broadcast_to(dln_dy[:, :, jnp.newaxis], v.shape))
         v_dot_grad_lnps = u_c * dln_dx_cc + v_c * dln_dy_cc
     adiabatic = adiabatic + kappa * Tv * v_dot_grad_lnps
+    if include_host_omega:            # Dp/Dt = continuity part + v . grad p
+        omega = omega + p_full * v_dot_grad_lnps
 
     dT_dt = horiz_adv_T + vert_adv_T + adiabatic
     tracer_tends = latlon_tracer_tendencies(

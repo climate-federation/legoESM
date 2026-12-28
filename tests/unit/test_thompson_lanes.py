@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm.atmosphere.physics.microphysics import integration as MI
 from legoesm.atmosphere.physics.microphysics import thompson as TA
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
 from legoesm.driver.model_driver import ModelDriver
@@ -58,3 +59,56 @@ def test_thompson_runs_and_reads_the_vertical_velocity(lane, coord, tmp_path, mo
     assert seen and all(np.isfinite(w).all() for w in seen)
     assert 0.0 < np.abs(seen[-1]).max() < 5.0
     assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(driver.state))
+
+
+@pytest.mark.parametrize("coord", ["hybrid", "sigma"])
+@pytest.mark.parametrize("lane", ["mpas", "latlon", "gaussian"])
+def test_pressure_velocity_is_the_material_derivative(lane, coord, tmp_path):
+    """A solid-body rotation carries a surface-pressure wave along: a parcel keeps its
+    pressure, so omega = 0.  Without v . grad p it is -v . grad p, up to 0.06 Pa/s here."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as LL
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import spectral_host_omega, spectral_pe_to_grid
+    from legoesm.grids.gaussian import sh_analysis_3d
+    grid_kw, dycore = LANES[lane]
+    grid_kw = {**grid_kw, "resolution": {"mpas": 4, "latlon": 32, "gaussian": 21}[lane]}
+    if coord == "sigma" and lane == "mpas":
+        dycore = {**dycore, "vertical_form": "sb81_theta"}
+    driver = ModelDriver(ExperimentConfig(
+        grid=GridConfig(**grid_kw, nlev=10, vertical_coord=coord),
+        dycore=DycoreConfig(model_type="hydrostatic", dt=300.0, **dycore),
+        output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=0), dataset="analytical",
+        distributed=False, n_devices=1, turbulence="none", radiation="none", convection="none",
+        microphysics="thompson", gravity_wave_drag="none", cloud_scheme="none", precision="fp64"),
+        output_dir=str(tmp_path))
+    driver.setup()
+    state, g, sigma, U = driver.state, driver.grid, driver.sigma, 40.0
+    wave = lambda lat, lon: 1.0e5 * (1.0 + 0.05 * jnp.cos(lat) ** 2 * jnp.cos(2.0 * lon))  # noqa: E731
+    if lane == "mpas":
+        wind = U * jnp.cos(g.latEdge) * jnp.cos(g.angleEdge)
+        state = state._replace(
+            p_s=state.p_s.replace(data=wave(g.latCell, g.lonCell)),
+            u=state.u.replace(data=jnp.broadcast_to(wind[:, None], state.u.data.shape)))
+        p_s = state.p_s.data
+        T = state.T.data
+        w = MI._hydrostatic_w_for_thompson(
+            state, g, sigma, None, T, sigma.pressure_at_full(p_s), jnp.zeros_like(T), *T.shape)
+        omega = -w * constants.g * sigma.pressure_at_full(p_s) / (constants.R_d * T)
+    elif lane == "latlon":
+        p_s = wave(g.lat2d, g.lon2d)
+        cell = driver.model  # the state on faces, from its cell-centre form
+        hs = LL.cgrid_to_hydrostatic(LL.facewind_to_cgrid(state), g) if hasattr(state, "u_face") else state
+        shape = hs.u.data.shape
+        hs = hs._replace(p_s=hs.p_s.replace(data=p_s), v=hs.v.replace(data=jnp.zeros(shape)),
+                         u=hs.u.replace(data=jnp.broadcast_to(U * jnp.cos(g.lat2d)[..., None], shape)))
+        omega = cell.host_pressure_velocity(LL.hydrostatic_to_cgrid(hs, g), 300.0)
+    else:
+        p_s = wave(g.lat2d, g.lon2d)
+        vor = jnp.broadcast_to(2.0 * U / g.radius * jnp.sin(g.lat2d)[..., None], (*p_s.shape, 10))
+        state = state._replace(
+            vor_hat=state.vor_hat.replace(data=sh_analysis_3d(g, vor)),
+            div_hat=state.div_hat.replace(data=jnp.zeros_like(state.div_hat.data)),
+            lnps_hat=state.lnps_hat.replace(data=sh_analysis_3d(g, jnp.log(p_s)[..., None])[..., 0]))
+        omega = spectral_host_omega(state, g, sigma, spectral_pe_to_grid(state, g, sigma))
+    advected = U * 0.05 * 1.0e5 * 2.0 / constants.R_earth
+    assert float(jnp.max(jnp.abs(omega))) < 0.05 * advected, (float(jnp.max(jnp.abs(omega))), advected)

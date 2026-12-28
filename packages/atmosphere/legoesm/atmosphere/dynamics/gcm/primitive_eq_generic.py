@@ -366,6 +366,8 @@ def primitive_equation_tendencies(
 
     div_u = gops.divergence(*vel)
     ctx["div_u"] = div_u
+    ctx["v_grad_ps"] = (gops.divergence(*(f[..., None] * v for f, v in zip(ps_face, vel)))
+                        - p_s[..., None] * div_u)   # for the full Dp/Dt; read by its callers only
     if as83:   # mass-weighted theta transport, same face theta as the PGF (unless ops.transport_theta / vertical_theta)
         theta_x = theta_f if ops.transport_theta is None else ops.transport_theta(theta, vel)
         flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_x)))
@@ -750,7 +752,7 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                                include_host_omega: bool = False):
     """Lat-lon C-grid PE tendencies ``(du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends)``.
 
-    With ``include_host_omega``, append the native pressure velocity in Pa/s.
+    With ``include_host_omega``, append the native pressure velocity Dp/Dt in Pa/s.
     KNOWN DIFFERENCE: continuity-derived w, not resolved.
 
     ``"legacy"`` runs the lane's pre-core body (geometry pads and the packed
@@ -821,7 +823,9 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
             omega = compute_omega_hybrid(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
     else:
         omega = compute_pressure_velocity(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
-    return (*result, omega)
+    # Dp/Dt = the continuity part above + v . grad p
+    b = sigma_coord.B_full if ctx["hybrid"] else sigma_coord.sigma_full
+    return (*result, omega + b * ctx["v_grad_ps"])
 
 
 # ============================================================================
