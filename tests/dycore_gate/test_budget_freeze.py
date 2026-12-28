@@ -247,7 +247,7 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # re-bound 2026-12-19 (241adf1f48 -> 6b057a8a1f): vertical_form legacy ->
     # as83 (owner decision, #2977) and the new sponge_del2_base = 0.0 (off)
     ('hydrostatic', 'mpas', 'mpas'): "77c79ff079",
-    ('hydrostatic', 'sfno', 'gaussian'): "bf81360359",
+    ('hydrostatic', 'sfno', 'gaussian'): "723691d06b",
     ('hydrostatic', 'spectral', 'gaussian'): "2f70170225",
     ('hydrostatic', 'u_cast', 'gaussian'): "6e2027f385",
     ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "0e10370da3",
@@ -271,11 +271,11 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     ('shallow_water', 'centered', 'latlon'): "69b4c595ec",
     ('shallow_water', 'finite_volume', 'latlon'): "69b4c595ec",
     ('shallow_water', 'latlon_cgrid', 'latlon'): "69b4c595ec",
-    ('shallow_water', 'sfno', 'gaussian'): "d1b3abea02",
+    ('shallow_water', 'sfno', 'gaussian'): "8ccfce88f8",
     ('shallow_water', 'spectral', 'gaussian'): "c55dbedfa5",
     # #2755 (SPEEDY, 2026-12-13): the factory builds the default
     # SpeedyDycoreConfig (the pe_speedy probe's config)
-    ("hydrostatic", "speedy", "gaussian"): "8bb734320a",
+    ("hydrostatic", "speedy", "gaussian"): "e538f51c0b",
     # #2754 (ICON-NH, 2026-12-14): the factory's product config is the
     # nh_icon probe's (both hash to this digest)
     ("nonhydrostatic", "icon", "mpas"): "5a3de0b3ed",
