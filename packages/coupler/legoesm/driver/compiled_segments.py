@@ -1354,6 +1354,7 @@ class _SplitStepStatics:
     water_names: tuple = WATER_MASS_SPECIES
     # Global at the SPMD build, band-local inside the sharded physics step.
     icon_mtnmask: object = None
+    needs_host_omega: bool = False  # the microphysics reads the dycore's omega
 
 
 def build_operator_split_statics(
@@ -1364,7 +1365,7 @@ def build_operator_split_statics(
     do_sat_adjust, fix_moisture, sigma_full, dsigma, grid,
     owned_mask, qv_smooth_coeff, fric_decay, hyperdiffusion_3d,
     icon_2mom_lwf_bound_width_rel,
-    pipeline=None, clear_sky_fresh="hold", budget_ledger=False,
+    pipeline=None, clear_sky_fresh="hold", budget_ledger=False, needs_host_omega=False,
     water_names=WATER_MASS_SPECIES, icon_mtnmask=None,
 ):
     """Bundle the operator-split closure statics (the frozen ``_SplitStepStatics``).
@@ -1395,7 +1396,7 @@ def build_operator_split_statics(
         owned_mask=owned_mask, qv_smooth_coeff=qv_smooth_coeff,
         fric_decay=_a(fric_decay), hyperdiffusion_3d=hyperdiffusion_3d,
         icon_2mom_lwf_bound_width_rel=icon_2mom_lwf_bound_width_rel,
-        pipeline=pipeline, clear_sky_fresh=clear_sky_fresh,
+        pipeline=pipeline, clear_sky_fresh=clear_sky_fresh, needs_host_omega=needs_host_omega,
         budget_ledger=budget_ledger, water_names=tuple(water_names),
         icon_mtnmask=icon_mtnmask,
     )
@@ -3190,7 +3191,8 @@ def build_segment_fn(
                          "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn,
                          **(option_dyn or {})}
                 host_omega = None
-                if (option_dyn is not None and persistent_cgrid and isinstance(
+                if ((option_dyn is not None or getattr(pipeline, "needs_host_omega", False))
+                        and persistent_cgrid and isinstance(
                         _dynamics_model.sigma_coord, HybridSigmaPressureCoordinate)):
                     physics_state = facewind_to_cgrid(dyn_state)._replace(
                         T=T_new, p_s=p_s_new,

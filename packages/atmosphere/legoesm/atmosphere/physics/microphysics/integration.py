@@ -727,6 +727,8 @@ def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
         state.u.data, None if state.v is None else state.v.data,
         state.p_s.data, grid, sigma_coord, ncol, nlev,
         voronoi=True, full_continuity=True)
+    if omega is None and host_omega is not None:   # a column mesh has no divergence
+        omega = host_omega.reshape(ncol, nlev)
     if omega is None:
         raise ValueError(
             f"microphysics={scheme_name!r} needs the resolved vertical velocity, "

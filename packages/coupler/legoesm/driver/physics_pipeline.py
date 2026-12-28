@@ -318,6 +318,7 @@ class PhysicsPipeline:
         self.land_albedo_config = LandAlbedoConfig()
         self.micro_fn = micro_fn
         self.option_tracers = ()  # set by build_physics_pipeline
+        self.needs_host_omega = False  # as well: the microphysics reads the dycore's omega
         self.micro_config = micro_config
         # ``dynamic_albedo``: zenith-angle-dependent ocean albedo
         # (Briegleb 1992 via ``legoesm.surface_albedo.ocean_albedo``)
@@ -1971,19 +1972,18 @@ class PhysicsPipeline:
                             u, v, p_s, ad.ncol, nlev, _winds_on_t_grid, who),
                         T_col, p_full_col, q_v_col)
 
-                if self.option_tracers:
+                def option_w():
                     from legoesm.grids.vertical import HybridSigmaPressureCoordinate
+                    if isinstance(self._sigma_coord, HybridSigmaPressureCoordinate):
+                        if host_omega is None:
+                            raise ValueError(
+                                f"microphysics={self._micro_scheme!r} on a hybrid grid "
+                                "requires the dycore's native pressure velocity (host_omega)")
+                        return diagnose_grid_w_from_omega(
+                            ad.flatten_3d(host_omega), T_col, p_full_col, q_v_col)
+                    return continuity_w(f"microphysics={self._micro_scheme!r}")
 
-                    def option_w():
-                        if isinstance(self._sigma_coord, HybridSigmaPressureCoordinate):
-                            if host_omega is None:
-                                raise ValueError(
-                                    f"microphysics={self._micro_scheme!r} on a hybrid grid "
-                                    "requires the dycore's native pressure velocity (host_omega)")
-                            return diagnose_grid_w_from_omega(
-                                ad.flatten_3d(host_omega), T_col, p_full_col, q_v_col)
-                        return continuity_w(f"microphysics={self._micro_scheme!r}")
-
+                if self.option_tracers:
                     names = tuple(t.name for t in self.option_tracers)
                     missing = [name for name in names if name not in (option_moisture or {})]
                     if missing:
@@ -2002,7 +2002,7 @@ class PhysicsPipeline:
                                        ("N_c", N_c), ("N_r", N_r),
                                        ("N_i", N_i)) if x is not None])
                     # WRF Thompson reads the resolved w (votes H2/J6)
-                    _sq_kw["w"] = continuity_w("microphysics='thompson'")
+                    _sq_kw["w"] = option_w()
                 # The per-mass N_c/N_r carry <-> every scheme's per-volume
                 # numbers, with the column bridges' moist density (the
                 # bridges always did this; this lane fed the carry raw to
@@ -6774,8 +6774,9 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
         )
     # The radiation scheme config the builder baked into radiation_fn.
     pipeline.radiation_config = radiation_config
-    from legoesm.core.tracers import option_tracers
+    from legoesm.core.tracers import needs_host_omega, option_tracers
     pipeline.option_tracers = option_tracers(config)
+    pipeline.needs_host_omega = bool(pipeline.option_tracers) or needs_host_omega(config)
     pipeline._micro_scheme = config.microphysics
     pipeline._cloud_scheme = cloud_scheme
     pipeline.icon_koe_config = koe_config
