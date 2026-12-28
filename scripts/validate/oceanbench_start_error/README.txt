@@ -387,3 +387,13 @@ CODEX ON THE FOURTH-ORDER ARMS (review/fourth.answer, 14:20; the job had started
 weighted form with energy and torque budgets is needed before any adoption (same class as the A_h repair of 2026-12-19). The third arm keeps 1e12 of depth-mean friction ("reduced", not "none"). Damping times hold for waves of that length
 in both directions, each operator alone. E4 stays a screen; exactly 30 days are now required in equator_plot.py; before a proposal: held-out dates, year runs, spectra, transports, checkerboards.
 adjust.py: CONTROL 1 FAILED (0.19 for u, 0.13 for v against a limit of 0.05): the push below 100 m does not match the model's first step well enough, so H9 (least squares) will not be read as a rule. H10 (smoothing) does not use the push.
+
+2026-12-28 14:38 QUESTION: IS THE GAIN OF THE CORRECTED FORECAST MORE THAN DAMPING? (trivial.py, written before its output) The model damps currents, so a x (predicted change - mean drift) could just weaken each date's unusual features. References
+without a model, fitted on the same 32 training starts and applied to the same 32 held-out starts, one weight per variable and day, errors and weights of the scorer:
+  R1 start + c (usual field - start): usual field = mean of the same calendar day in 9 years (1993, 1996, ... 2017); R2 start + c (start smoothed over 3 x 3 cells - start); R3 both together.
+  Control: "nothing changes" reproduces 0.09170 within 0.1 %.
+  MORE THAN DAMPING if the best of R1-R3 has a 6-day error at least 2 % above the corrected forecast (0.08486) and is worse on at least 24 of 32 dates. Otherwise the gain may be damping, and no skill of the dynamics is claimed.
+  The held-out year of a training climatology: the usual field uses 1993-2017 only; for a training start its own year is left out.
+  GLM 14:36, taken over before the job started: R4 start + c (start - the day before) = the last day's observed change continued, and all three predictors together. STRICTER RULE replacing the one above: MORE THAN DAMPING only if the best
+  reference reaches less than half of the corrected forecast's gain over "nothing changes" (stays above 0.0883) and is worse on at least 24 of 32 dates. Reporting: always as "model with a correction learned from 1993-2017", never as the
+  model itself; temperature and salinity show no gain; the correction keeps only 16-57 % of the predicted change. Open: start + c (model - start) without the drift (needs the model's fields; at the next GPU run).
