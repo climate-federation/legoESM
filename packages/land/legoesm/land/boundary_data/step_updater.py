@@ -227,8 +227,7 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         lut_slope=jnp.asarray(lut["slope"]) if "slope" in lut else None,
         lut_intercept=jnp.asarray(lut["intercept"]) if "slope" in lut else None,
         tile_type=_tiles[0], tile_share=_tiles[1],
-        soot_dust_monthly=(None if gsd.soot_dust_monthly is None
-                           else jnp.nan_to_num(jnp.asarray(gsd.soot_dust_monthly))),
+        soot_dust_monthly=gsd.soot_dust_monthly,
     )
 
 

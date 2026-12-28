@@ -85,7 +85,8 @@ def test_thin_upper_layers_keep_their_limits_and_conserve():
     np.testing.assert_allclose(dz.sum(-1), total, rtol=1e-12, atol=1e-15)
     assert (dz[:, :4] <= top * (1 + 1e-12)).all()
     np.testing.assert_allclose(dz[0], 0.0, atol=1e-15)
-    np.testing.assert_allclose(dz[1], total[1] / 5, rtol=1e-12)         # 2 cm: all equal
+    np.testing.assert_allclose(dz[1, 1:], dz[1, 4], rtol=1e-12)         # 2 cm: all equal but the top one
+    assert 0.5 * total[1] / 5 * (1 - 1e-12) <= dz[1, 0] <= total[1] / 5 * (1 + 1e-12)
     np.testing.assert_allclose(dz[3, :4], top, rtol=1e-12)              # deep: all at the limit
     assert dz[3, 4] == pytest.approx(total[3] - top.sum())
     again = _remap_equal_mass(r, CLM5_TOP_M)
@@ -289,57 +290,71 @@ def test_remap_mixes_grains_soot_and_dust_by_mass(top):
 _CTSM_MIN, _CTSM_UP, _CTSM_LOW = [1.0, 1.5, 2.5, 5.5], [2.0, 5.0, 11.0, 23.0], [3.0, 7.0, 18.0, 41.0]
 
 
-def _ctsm_layers(h, m):
-    """CombineSnowLayers and DivideSnowLayers for the thickness h [cm] and the soot m of the
-    layers there are, top first (at most 5, all of one density)."""
-    h, m, i, kept = list(h), list(m), 0, 0
-    while len(h) > 1 and i < len(h):
-        if h[i] >= _CTSM_MIN[min(kept, 3)]:
+def _ctsm_layers(q):
+    """CombineSnowLayers and DivideSnowLayers for the layers there are, top first (at most 5);
+    ``q`` (layers, contents), the first content being the thickness [cm]."""
+    q, i, kept = list(q), 0, 0
+    while len(q) > 1 and i < len(q):
+        if q[i][0] >= _CTSM_MIN[min(kept, 3)]:
             i, kept = i + 1, kept + 1
             continue
-        up = i > 0 and (i == len(h) - 1 or h[i - 1] < h[i + 1])        # the thinner neighbour
+        up = i > 0 and (i == len(q) - 1 or q[i - 1][0] < q[i + 1][0])  # the thinner neighbour
         a = i - 1 if up else i
-        h[a:a + 2], m[a:a + 2] = [h[a] + h[a + 1]], [m[a] + m[a + 1]]  # looked at again if merged downward
+        q[a:a + 2] = [q[a] + q[a + 1]]                                 # looked at again if merged downward
     k = 0
-    while k < len(h) and k < 4:
-        if k == len(h) - 1 and h[k] > _CTSM_LOW[k]:
-            h[k:], m[k:] = [h[k] / 2] * 2, [m[k] / 2] * 2
-        if k < len(h) - 1 and h[k] > _CTSM_UP[k]:
-            over = (h[k] - _CTSM_UP[k]) / h[k]
-            h[k + 1], m[k + 1] = h[k + 1] + over * h[k], m[k + 1] + over * m[k]
-            h[k], m[k] = _CTSM_UP[k], (1 - over) * m[k]
+    while k < len(q) and k < 4:
+        if k == len(q) - 1 and q[k][0] > _CTSM_LOW[k]:
+            q[k:] = [q[k] / 2] * 2
+        if k < len(q) - 1 and q[k][0] > _CTSM_UP[k]:
+            keep = _CTSM_UP[k] / q[k][0]
+            q[k + 1], q[k] = q[k + 1] + (1 - keep) * q[k], keep * q[k]
         k += 1
-    return h, m
+    return np.array(q)
 
 
-def test_soot_is_stirred_in_as_by_ctsms_merges():
-    """Sooty snow melts from the top, 1.5 mm a step, soot stays: its mean concentration in
-    the top 2 cm against CTSM's own rules for merging and splitting layers."""
-    def melted(h, m, by):
-        h, m = np.array(h, float), np.array(m, float)
-        for i in range(len(h)):
-            off = min(by, h[i])
-            h[i], by = h[i] - off, by - off
-        return h, m
+@jax.jit
+def _our_layers(q):
+    h, w, soot, aged = q.T[:, None]
+    r = _remap_equal_mass(SnowColumnState(w, 0.0 * w, 0.0 * w + _TF - 5.0, 100.0 * w / h, aged / w, soot, soot), CLM5_TOP_M)
+    return jnp.stack([100.0 * r.swe_ice / r.density, r.swe_ice, r.soot, r.radius * r.swe_ice], axis=-1)[0]
 
-    def top(h, m):
-        part = np.diff(np.minimum(np.r_[0.0, np.cumsum(h)], 2.0))
-        return float((part * m / np.where(h > 0, h, 1.0)).sum() / 2.0)
-    rho = 300.0                                                        # 1 cm = 3 kg/m2
-    step = jax.jit(lambda h, m: (lambda r: (jnp.sum(r[:2], 0)[0] / 3.0, r.soot[0]))(_remap_equal_mass(SnowColumnState(
-        3.0 * h[None], jnp.zeros((1, 5)), jnp.full((1, 5), _TF - 1.0), jnp.full((1, 5), rho),
-        jnp.full((1, 5), 300.0), m[None], m[None]), CLM5_TOP_M)))
-    ours, theirs, ratio = (np.full(5, 10.0), np.full(5, 10.0)), ([50.0], [50.0]), []
+
+@pytest.mark.parametrize("melt, snow, days, soot_off, age_off",
+                         [(5.0, 0.0, 20, (1.0, 1.35), (1.0, 1.0)), (3.0, 1.0, 40, (1.0, 1.35), (0.97, 1.06)),
+                          (0.0, 1.0, 60, (1.0, 1.25), (1.0, 1.2)), (0.0, 0.05, 60, (0.99, 1.01), (0.99, 1.01))])
+def test_the_top_of_the_pack_is_stirred_and_renewed_as_with_ctsms_layers(melt, snow, days, soot_off, age_off):
+    """Soot, and the age of the snow, of the top 5 kg/m2 over CTSM's own rules for merging and
+    splitting layers: 120 kg/m2 that melt from the top and leave their soot, or lie under
+    ``snow`` [kg/m2/day] that falls every third day at 100 kg/m3 and settles toward 300."""
+    def half_hour(q, falls):
+        q = np.array(q, float)
+        q[:, 3] += q[:, 1] / 48                                        # a day older each day
+        q[0] += [falls, falls, 0.002, 0.0]
+        off = melt / 48
+        for x in q:
+            here = min(off, x[1] * (1 - 1e-6))
+            x[[0, 1, 3]] *= 1 - here / x[1]
+            off -= here
+        q[:, 0] *= 1 - np.clip(1 - q[:, 1] / q[:, 0] / 3.0, 0.0, None) / 16
+        return q
+
+    def top(q, j):
+        part = np.diff(np.minimum(np.r_[0.0, np.cumsum(q[:, 1])], 5.0))
+        return (part * q[:, j] / q[:, 1]).sum()
+    start = np.array([[40.0, 120.0, 120.0, 1200.0]])
+    ours, theirs, ratios = np.repeat(start / 5, 5, axis=0), start, []
     for _ in range(9):
-        theirs = _ctsm_layers(*theirs)
-    for _ in range(10):                                                # means over 4.5 cm of melt
-        a = b = 0.0
-        for _ in range(30):
-            ours, theirs = step(*map(jnp.asarray, melted(*ours, 0.15))), _ctsm_layers(*melted(*theirs, 0.15))
-            a, b = a + top(*map(np.asarray, ours)), b + top(*map(np.asarray, theirs))
-        ratio.append(a / b)
-    assert sum(theirs[1]) == pytest.approx(50.0) == float(ours[1].sum())
-    assert 1.0 < min(ratio) and max(ratio) < 1.25, ratio               # 3 to 7 times without the merges
+        ours, theirs = np.asarray(_our_layers(ours)), _ctsm_layers(theirs)
+    for _ in range(4):
+        total = np.zeros((2, 2))
+        for t in range(12 * days):
+            falls = snow * 3 / 12 if t % 144 < 12 else 0.0
+            ours, theirs = np.asarray(_our_layers(half_hour(ours, falls))), _ctsm_layers(half_hour(theirs, falls))
+            total += [[top(q, j) for j in (2, 3)] for q in (ours, theirs)]
+        ratios.append(total[0] / total[1])
+    np.testing.assert_allclose(ours.sum(0)[1:], theirs.sum(0)[1:], rtol=1e-9)
+    for got, (low, high) in zip(np.transpose(ratios), (soot_off, age_off)):
+        assert low - 1e-6 <= got.min() and got.max() <= high + 1e-6, ratios
 
 
 def test_new_snow_and_frozen_water_change_the_grains():
@@ -400,7 +415,7 @@ def test_the_water_and_heat_do_not_feel_the_grains():
 
 
 def test_the_end_of_the_step():
-    """Soot and dust settle on the top layer where snow lies; warm and wet snow grows faster."""
+    """Soot and dust settle on the uppermost snow there is; warm and wet snow grows faster."""
     s = _dirty()._replace(T=jnp.asarray([[_TF - 40.0] * 5, [_TF - 2.0] * 5, [_TF] * 5]))
     s = s._replace(swe_ice=s.swe_ice.at[0].set(0.0), swe_liq=jnp.asarray([[0.0]] * 2 + [[0.3]]) * jnp.ones(5),
                    soot=s.soot.at[0].set(0.0))
@@ -409,6 +424,9 @@ def test_the_end_of_the_step():
     np.testing.assert_allclose(jnp.sum(new.dust - s.dust, -1), [0.0, 1e-7, 1e-7], rtol=1e-9)
     grown = np.asarray(new.radius - s.radius)[1:]
     assert (grown >= 0.0).all() and grown[1, 0] > 2.0 * grown[0, 0]
+    s = s._replace(swe_ice=s.swe_ice.at[1, :2].set(0.0), swe_liq=0.0 * s.swe_liq)    # the upper two have melted
+    new = snow_grains(s, jnp.full(3, 0.7), jnp.full(3, _TF - 1.0), 0.02, jnp.full(3, 1e-9), jnp.full(3, 1e-7), 1800.0, SNICAR)
+    np.testing.assert_allclose((new.soot - s.soot)[1], [0, 0, 1e-9, 0, 0], atol=1e-20)
 
 
 def test_who_carries_grains():

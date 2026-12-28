@@ -1232,14 +1232,17 @@ def test_snow_brightness_refuses_a_surface_file_without_soot_and_dust(monkeypatc
     _patch_land_loaders(monkeypatch)
     fake = bd.init_land_surface_data
 
-    def no_deposition(*args, **kwargs):
-        cfg, params, gsd = fake(*args, **kwargs)
-        return cfg, params, SimpleNamespace(**vars(gsd), soot_dust_monthly=None)
-    monkeypatch.setattr(bd, "init_land_surface_data", no_deposition)
     cfg = _small_cfg()._replace(land_surface_scheme="two_leaf", land_snow_scheme="layered",
                                 land_snow_albedo_scheme="snicar")
-    with pytest.raises(ValueError, match="has no soot_deposition"):
-        build_multilayer_land_tile(cfg, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+    gap = np.zeros((12, 3, 2))
+    gap[4, 1, 0] = np.nan
+    for falls, message in ((None, "has no soot_deposition"), (gap, "has missing values")):
+        def loader(*args, falls=falls, **kwargs):
+            cfg, params, gsd = fake(*args, **kwargs)
+            return cfg, params, SimpleNamespace(**vars(gsd), soot_dust_monthly=falls)
+        monkeypatch.setattr(bd, "init_land_surface_data", loader)
+        with pytest.raises(ValueError, match=message):
+            build_multilayer_land_tile(cfg, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
 
 
 def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_path):

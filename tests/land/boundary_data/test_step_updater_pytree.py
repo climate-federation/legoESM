@@ -339,15 +339,15 @@ def test_stationary_fp32_near_tie_matches_legacy_canopy_parameters():
 
 def test_soot_and_dust_of_the_day_reach_every_column():
     """What falls on the snow (kg/m2/s) at mid-month is the month's, in the uncovered columns
-    too; missing over the sea means none.  A file without it hands on None."""
+    too.  A file without it hands on None."""
     gsd = _stationary_edge_columns()
     n = int(gsd.soil_color.shape[0])
     at = (jnp.full(n, 0.2), jnp.asarray(196.0), jnp.asarray(2000.0))          # 15 July
     assert apply_canopy_updater(precompute_canopy_updater(gsd), *at)[0].soot_dust_deposition is None
     falls = jnp.arange(12.0)[:, None, None] * jnp.arange(1.0, n + 1)[None, :, None] * jnp.asarray([1e-13, 1e-11])
-    pre = precompute_canopy_updater(gsd._replace(soot_dust_monthly=falls.at[:, 0].set(jnp.nan)))
+    pre = precompute_canopy_updater(gsd._replace(soot_dust_monthly=falls))
     got = np.asarray(apply_canopy_updater(pre, *at)[0].soot_dust_deposition)
-    np.testing.assert_allclose(got, np.asarray(falls[6].at[0].set(0.0)), rtol=0.02)
+    np.testing.assert_allclose(got, np.asarray(falls[6]), rtol=0.02)
     one = apply_canopy_updater(slice_canopy_updater(pre, jnp.asarray([2, 1])), at[0][:2], *at[1:])[0]
     np.testing.assert_array_equal(one.soot_dust_deposition, got[[2, 1]])
 

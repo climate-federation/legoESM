@@ -92,12 +92,13 @@ def test_soot_and_dust_come_from_the_monthly_history(files):
             for name, scale in (("BCDEP", 1e-13), ("DSTDEP", 1e-11)):
                 v = ds.createVariable(name, "f4", ("time", "lat", "lon"), fill_value=1e36)
                 v.units = "kg/m^2/s"
-                v[:] = np.ma.masked_array(np.full((1, 2, 3), scale * (m + 1)), [[[1, 0, 0], [0, 0, 0]]])
+                v[:] = np.ma.masked_array(scale * (m + 1) * np.array([[[9, 5, 5], [1, 5, 3]]]), [[[1, 0, 0], [0, 0, 0]]])
     builder.main([*argv, "--deposition", *history])
     out = xr.load_dataset(tmp / "out.nc")
     for name, scale in (("soot_deposition", 1e-13), ("dust_deposition", 1e-11)):
-        assert np.isnan(out[name].values[:, 0, 0]).all()                                   # the sea
-        np.testing.assert_allclose(out[name].values[:, 1, 2], scale * np.arange(1, 13), rtol=1e-6)
+        want = scale * np.arange(1, 13)
+        np.testing.assert_allclose(out[name].values[:, 1, 2], 3 * want, rtol=1e-6)
+        np.testing.assert_allclose(out[name].values[:, 0, 0], want, rtol=1e-6)            # the sea: its nearest land
     with nc.Dataset(history[3], "a") as ds:
         ds["DSTDEP"].units = "g/m2/s"
     with pytest.raises(ValueError, match="DSTDEP in 'g/m2/s'"):

@@ -123,14 +123,13 @@ _BIFALL_WIND_MIN_M_S = 0.1
 _BIFALL_WIND_AMP_KG_M3 = 266.861  # Liston et al. (2007) / Slater (2016) wind offset
 _BIFALL_WIND_SCALE_M_S = 5.0
 _BIFALL_WIND_EXP = 8.8
-# SnowColumnConfig fields of a pack like CLM5's.  Upper four layers: the middle between
-# the thickness at which CTSM merges a layer, dzmin = 0.010, 0.015, 0.025, 0.055 m, and
-# the one at which it splits it (layers beneath), dzmax_u = 0.02, 0.05, 0.11, 0.23 m.
+# SnowColumnConfig fields of a pack like CLM5's.  Upper four layers: the thickness at which
+# CTSM splits a layer with others beneath, dzmax_u; its restarts have them near it (first of
+# March and April 1979: 18-23, 49-53, 109-130 mm).
 CLM5_LAYERS = dict(conductivity="jordan", liquid_holding="pore_volume",
-                   top_layer_max_m=(0.015, 0.0325, 0.0675, 0.1425))
-# The part of its mean thickness that CTSM's top layer loses from one merge with the next
-# layer to the following one: from dzmax_u = 0.02 to dzmin = 0.010 m, mean 0.015 m.
-_THINS_PER_MERGE = 2.0 / 3.0
+                   top_layer_max_m=(0.02, 0.05, 0.11, 0.23))
+# Its top layer thins down to this part of dzmax_u (dzmin = 0.010 m) before it is merged.
+_TOP_THINS_TO = 0.5
 # Density given to a layer with no mass (never enters any flux; mixing is mass-weighted).
 _RHO_EMPTY_LAYER = 100.0
 
@@ -277,12 +276,13 @@ def _merged(share, taken, thick):
 
     CTSM (CombineSnowLayers, DivideSnowLayers) lets the top layer thin to dzmin, merges it with
     the next, keeps dzmax_u of the mixture and passes the rest on into the layer beneath, and
-    so on down the pack.  This stirs in what a melting surface leaves behind; in layers of
-    fixed thickness soot and dust would pile up in the top one, in half a metre of melting
-    snow to 5-8 times as much as in CTSM.  Every step does the part of a merge that is due:
-    ``taken`` (...) [m], what the top layer took from below in this step, over what it takes
-    between two merges.  Known difference: the mean over the cycle, not its jumps; the soot of
-    the top 2 cm is within 25 % of CTSM's rules (tests/land/test_snow_column.py).
+    so on down the pack.  This stirs in what a melting surface leaves behind; without it soot
+    and dust pile up in the top layer, in half a metre of melting snow to 2-5 times as much as
+    in CTSM.  Here the top layer stays at dzmin while the pack thins, and every step does the
+    part of a merge that is due: ``taken`` (...) [m], what that layer took from below in this
+    step, over the dzmax_u - dzmin = dzmin it takes in CTSM between two merges.  Known
+    difference: the mean over the cycle, not its jumps; soot of the top 5 kg/m2 up to 30 % more
+    than with CTSM's rules (tests/land/test_snow_column.py).
     """
     pool, whole = share[..., 0, :], []
     for k in range(thick.shape[-1] - 1):
@@ -291,15 +291,15 @@ def _merged(share, taken, thick):
         keep = jnp.where(both > 0.0, thick[..., k] / jnp.where(both > 0.0, both, 1.0), 0.0)[..., None]
         whole.append(keep * pool)
         pool = (1.0 - keep) * pool
-    top = _THINS_PER_MERGE * thick[..., 0]
-    due = -jnp.expm1(-taken / jnp.where(top > 0.0, top, 1.0))[..., None, None]
+    due = -jnp.expm1(-taken / jnp.where(thick[..., 0] > 0.0, thick[..., 0], 1.0))[..., None, None]
     return share + due * (jnp.stack([*whole, pool], axis=-2) - share)
 
 
 def _remap_equal_mass(state: SnowColumnState, top_max=()) -> SnowColumnState:
     """Conservative 1-D remap of the pack onto ``n`` layers of EQUAL SWE mass
     (cumulative-mass coordinate), or with ``top_max`` [m] of equal THICKNESS, the
-    upper ones no thicker than that (cumulative thickness) and stirred (:func:`_merged`).
+    upper ones no thicker than that (cumulative thickness), the top one free to thin to
+    ``_TOP_THINS_TO`` of it before it takes older snow from below (:func:`_merged`).
     Preserves total ice, total liquid, total enthalpy ``sum(H)`` and total thickness
     ``sum(mass/density)`` exactly, and soot, dust and ``sum(mass*radius)`` where the pack
     has them.  All arrays ``(..., n)``.
@@ -321,8 +321,11 @@ def _remap_equal_mass(state: SnowColumnState, top_max=()) -> SnowColumnState:
         out_hi, left = [], total
         for i in range(n):
             share = left / (n - i)
-            left = left - (jnp.minimum(share, top_max[i])
-                           if i < min(len(top_max), n - 1) else share)
+            if i < min(len(top_max), n - 1):
+                share = jnp.minimum(share, top_max[i])
+            if i == 0:
+                share = jnp.clip(thick[..., :1], _TOP_THINS_TO * share, share)
+            left = left - share
             out_hi.append(total - left)
         out_hi = jnp.concatenate(out_hi, axis=-1)
         out_lo = jnp.concatenate([jnp.zeros_like(total), out_hi[..., :-1]], axis=-1)
@@ -698,14 +701,15 @@ def snow_phase_and_percolate(state: SnowColumnState,
 
 def snow_grains(state: SnowColumnState, f_snow, T_ground, dz_ground, soot_in, dust_in, dt,
                 config: SnowColumnConfig):
-    """End of a step: soot and dust [kg/m^2] settle on the top layer of a column with
-    snow (CLM5: all that falls on the column), then the grains grow (``grown_radius``).
+    """End of a step: soot and dust [kg/m^2] settle on the uppermost layer that has snow
+    (CLM5: all that falls on the column), then the grains grow (``grown_radius``).
     ``f_snow``: snow cover; ``T_ground`` [K], ``dz_ground`` [m]: the top soil layer."""
     mass = state.swe_ice + state.swe_liq
-    lies = jnp.sum(mass, axis=-1) > _EPS
+    has = mass > _EPS
+    on = has & (jnp.cumsum(has, axis=-1) == 1)
     return state._replace(
-        soot=state.soot.at[..., 0].add(jnp.where(lies, soot_in, 0.0)),
-        dust=state.dust.at[..., 0].add(jnp.where(lies, dust_in, 0.0)),
+        soot=state.soot + jnp.where(on, soot_in[..., None], 0.0),
+        dust=state.dust + jnp.where(on, dust_in[..., None], 0.0),
         radius=grown_radius(
             state.radius, state.T, T_ground, mass / jnp.maximum(state.density, _EPS),
             dz_ground, f_snow, state.density, state.swe_liq / jnp.maximum(mass, _EPS), dt,

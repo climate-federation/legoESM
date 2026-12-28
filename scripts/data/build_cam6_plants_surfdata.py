@@ -30,6 +30,7 @@ import argparse
 import netCDF4 as nc
 import numpy as np
 import xarray as xr
+from scipy.spatial import cKDTree
 
 from legoesm.grids.surfdata_schema import with_organic_carbon_pct
 
@@ -88,8 +89,10 @@ def replace_plants(base, restarts):
 
 def with_deposition(surface, history):
     """``surface`` with the soot and dust of 12 monthly ``history`` files, January first; the
-    sea stays missing."""
+    sea takes the nearest land's, for coastal cells of a model with another coast."""
     dims = (surface["monthly_lai"].dims[0], "lat", "lon")
+    lat, lon = np.meshgrid(*(np.radians(surface[k].values) for k in ("lat", "lon")), indexing="ij")
+    at = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1)
     for m, path in enumerate(history):
         with nc.Dataset(path) as ds:
             if int(ds["mcdate"][0]) // 100 % 100 != (m + 1) % 12 + 1:       # written as the month ends
@@ -104,7 +107,10 @@ def with_deposition(surface, history):
                 if ds[var].units.replace(" ", "") not in ("kg/m^2/s", "kg/m2/s"):
                     raise ValueError(f"{path}: {var} in {ds[var].units!r}, expected kg/m^2/s")
                 months.append(np.ma.filled(ds[var][0].astype(float), np.nan))
-        surface[name] = (dims, np.stack(months), {"units": "kg m-2 s-1"})
+        months = np.stack(months)
+        land = np.isfinite(months).all(0)
+        months[:, ~land] = months[:, land][:, cKDTree(at[land]).query(at[~land])[1]]
+        surface[name] = (dims, months, {"units": "kg m-2 s-1"})
     return surface
 
 
