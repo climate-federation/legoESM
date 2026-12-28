@@ -498,11 +498,12 @@ def morrison_microphysics(
     # on the config string — no traced control flow).
     config = resolve_morrison_flavor(config)
     # Gradient only, forward bitwise: here, so that every grid's wrapper has it.
-    # Each field is keyed on the mass of its species: N_g and qgl (liquid on graupel) on q_g.
+    # Each field is keyed on the mass of its species: N_g and qgl (liquid on graupel) on q_g;
+    # the aerosol numbers belong to no species.
     hydrometeors = hydrometeors._replace(**{
         k: mg2_absent_gradient_gate(
             v, getattr(hydrometeors, "q_" + k.replace("_", "")[1]), mg2_number_floor(k))
-        for k, v in hydrometeors._asdict().items() if v is not None})
+        for k, v in hydrometeors._asdict().items() if v is not None and k not in ("nwfa", "nifa")})
     ncol, nlev = T.shape
     _prog_nc = bool(getattr(config, "prognostic_droplet_number", False))
     # RULE 5 widths of MG2's early droplet size reset (micro_mg2_0.F90:1296),
