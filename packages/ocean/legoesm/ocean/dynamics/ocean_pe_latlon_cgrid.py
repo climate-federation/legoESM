@@ -3286,9 +3286,8 @@ def _bc_vertical_momentum_advection(
     grid, _mom_adv, _weno_order, config, diagnose_momentum=False,
     u_full=None, v_full=None,
 ):
-    """Stage 8: flux-form vertical advection of the perturbation momentum
-    (1st-order upwind, or WENO when momentum_advection is weno5/weno7). Pure
-    verbatim extraction (Q8). Returns ``(du_dt, dv_dt, diag_vertadv_u,
+    """Stage 8: vertical advection of momentum (WENO when momentum_advection is
+    weno5/weno7/weno9). Returns ``(du_dt, dv_dt, diag_vertadv_u,
     diag_vertadv_v)``.
 
     ``config.vertical_momentum_scheme`` selects the (non-WENO) explicit

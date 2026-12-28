@@ -10643,11 +10643,10 @@ class LatLonCGridOceanModel:
         #     and the rest is applied here instead,
         #     after the barotropic solve, on the barotropic-consistent
         #     ``w_baro`` (the same vertical velocity that advects tracers).
-        #     It acts on the baroclinic perturbation ``u' = u - U_bar``
-        #     (depth-mean removed — the barotropic mode is owned by the
-        #     barotropic solver), exactly like the explicit scheme, then
-        #     restores ``U_bar``.  Unconditionally stable.  Advective form next
-        #     to the vector-invariant horizontal terms, else a flux.
+        #     The depth-mean current is owned by the barotropic solver, so the
+        #     stage never changes it: the advective forms act on the full
+        #     velocity and the depth mean of their increment is taken out; the
+        #     flux form acts on ``u' = u - U_bar``.  Unconditionally stable.
         #     No-op (and bit-exact) when the flag is off.
         #     SKIPPED under the prescribed-flow lever: this block is
         #     momentum-ONLY (it rewrites state_new.u/v, which the lever pins),
