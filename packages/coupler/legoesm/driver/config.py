@@ -2949,11 +2949,12 @@ class ExperimentConfig(NamedTuple):
     surface_albedo_by_band: bool = False
     # Heat conductivity and capacity of the soil.  "calibrated" = texture times
     # factors per plant type that were fitted offline to ERA5 skin temperature
-    # without an insulating snowpack; they cut the daily swing of the ground's heat
-    # uptake to 0.6 of CESM2's.  "clm5" = CLM5's formulas (organic matter, frozen
-    # water conducts as ice; clm_surface_map.clm5_soil_thermal_config).  Use it
-    # together with land_snow_insulation: without it frozen ground loses four times
-    # the heat it loses in CESM2.
+    # without an insulating snowpack; the daily swing of the ground's heat uptake is
+    # then two thirds of CESM2's (July 57 against 89 W/m2, January 50 against 74).
+    # "clm5" = CLM5's formulas (organic matter, frozen water conducts as ice;
+    # clm_surface_map.clm5_soil_thermal_config).  Use it together with
+    # land_snow_insulation: without it the frozen ground of Alaska loses 42 W/m2 on
+    # January nights, against 10 in CESM2.
     land_soil_heat_scheme: str = "calibrated"
 
     def _liquid_partition_resolved(self) -> bool:

@@ -489,7 +489,7 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
         raise ValueError("SoilThermalConfig.scheme='clm5' needs the soil temperature")
     pores, organic = hydro_config.theta_sat, thermal_config.organic_frac
     share = jnp.clip(theta / pores, thermal_config.sr_clip_min, 1.0)
-    liquid = (liquid_water_content(T_soil, theta, thermal_config)[0] / theta
+    liquid = (liquid_water_content(T_soil, pores, thermal_config)[0] / pores  # a share: any water
               if thermal_config.enable_freeze_thaw else 1.0)
     rho_b = constants.rho_soil_particle * (1.0 - pores)
     k_dry = ((thermal_config.k_dry_coeff_a * rho_b + thermal_config.k_dry_offset_w_per_m_k)
