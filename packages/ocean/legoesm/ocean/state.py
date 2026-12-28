@@ -2597,6 +2597,12 @@ class LatLonCGridOceanConfig(NamedTuple):
     #     and OMITS the depth-integral-zero redistribution term -d/dz(w·U_bar)
     #     (advecting only the perturbation drops the barotropic-momentum part).
     #     Both effects push the column toward barotropic.
+    #     KNOWN DEFECT next to momentum_advection="vector_invariant": as a flux
+    #     form it adds the source +u' * div_h(v).  1-degree lat-lon ocean, weak
+    #     friction: +14 m/s per day on a 5 m/s equatorial surface current,
+    #     which ran away; "upwind_advective" has no such term.
+    #   "upwind_advective" — the same upwind faces in the ADVECTIVE form
+    #     -w·du/dz that belongs to the vector-invariant horizontal terms.
     #   "centered_full" (VEROS-FAITHFUL) — 2nd-order CENTERED, energy-conserving
     #     flux of the FULL velocity u (= u' + U_bar), matching the vertical part
     #     of Veros core/momentum.py momentum_advection
@@ -2613,10 +2619,9 @@ class LatLonCGridOceanConfig(NamedTuple):
     # The WENO momentum paths (momentum_advection in {weno5,weno7}) own their own
     # vertical reconstruction and ignore this field. Literal default -> safe
     # after `constants`. Validated at config construction; unknown -> ValueError.
-    # REJECTED in combination with adaptive_implicit_vertadv=True (that path
-    # replaces the explicit in-tendency vertical advection entirely with an
-    # upwind backward-Euler solve, so "centered_full"/"nemo_advective" would be
-    # a silent no-op).
+    # "centered_full" and "upwind_advective" are REJECTED in combination with
+    # adaptive_implicit_vertadv=True (that path replaces the explicit
+    # in-tendency vertical advection entirely, so they would be silent no-ops).
     vertical_momentum_scheme: str = "upwind_perturbation"
     # #1226 level-29-onset fix (zad_level29_onset_walk.py, commit b6d0d9877):
     # ONLY consumed by vertical_momentum_scheme="nemo_advective". Selects how

@@ -52,9 +52,18 @@ def test_vertical_momentum_flag_defaults_off_and_is_forwarded():
     assert "vertical_momentum_scheme=args.vertical_momentum_scheme" in inspect.getsource(_core2().main)
 
 
-def test_vertical_momentum_flag_refused_off_tripole(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["run_omip_core2.py", "--grid", "latlon_bathy",
-                                      "--vertical-momentum-scheme", "nemo_advective"])
+@pytest.mark.parametrize("scheme", ["nemo_advective", "upwind_advective"])
+def test_vertical_momentum_flag_accepts_both_advective_forms(scheme):
+    args = _core2()._build_arg_parser().parse_args(
+        ["--grid", "mpas", "--vertical-momentum-scheme", scheme])
+    assert args.vertical_momentum_scheme == scheme
+
+
+@pytest.mark.parametrize("grid, scheme", [("latlon_bathy", "nemo_advective"),
+                                          ("fesom", "upwind_advective")])
+def test_vertical_momentum_flag_refused_off_tripole(monkeypatch, grid, scheme):
+    monkeypatch.setattr(sys, "argv", ["run_omip_core2.py", "--grid", grid,
+                                      "--vertical-momentum-scheme", scheme])
     with pytest.raises(SystemExit, match="wired on --grid tripole and mpas"):
         _core2().main()
 

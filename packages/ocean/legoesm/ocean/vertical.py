@@ -2272,6 +2272,27 @@ def flux_form_vertical_momentum_advection(
     return -vert_flux_div / h_u_safe
 
 
+def upwind_advective_vertical_momentum_advection(
+    u: jnp.ndarray,
+    w_half: jnp.ndarray,
+    h_u: jnp.ndarray,
+    face_active: jnp.ndarray | None = None,
+) -> jnp.ndarray:
+    """``-w du/dz`` [m/s2] with first-order upwind faces: the vertical partner of the
+    vector-invariant form ``zeta x v - grad K``.
+
+    :func:`flux_form_vertical_momentum_advection` returns ``-d(w u)/dz = -w du/dz - u dw/dz``.
+    Its second part, ``+u div_h(v)``, belongs to the horizontal terms of the flux form; next to
+    the vector-invariant ones it is a source that speeds up every current on diverging water.
+    Here it is subtracted with the same faces, masks and thickness, so a current that is uniform
+    in the vertical does not change, and ``u`` and ``u - u_bar`` give the same answer.  The
+    column sum is not zero: it is the vertical part of the depth-mean acceleration.
+    """
+    flux = flux_form_vertical_momentum_advection
+    return (flux(u, w_half, h_u, face_active)
+            - u * flux(jnp.ones_like(u), w_half, h_u, face_active))
+
+
 def flux_form_vertical_momentum_advection_centered(
     u: jnp.ndarray,
     w_half: jnp.ndarray,
