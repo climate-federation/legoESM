@@ -106,18 +106,20 @@ def _over_floor(s, z, lat, lon):
 
 # Created (+) or lost energy over energy exchanged.  Every step returns as heat
 # what it loses to the first-order time error of the exchange (1.6 % per 600 s
-# of time step) and takes from it what the limiter's vertical mixing lifts
-# (1.1 %; 17 % with first-order upwind).  Left on lat-lon and MPAS: 2e-4 to
-# 6e-4, was -0.005 to +0.17; on the cube -0.0029 and -0.0014 (floor) at any time
-# step, was -0.0167: its pressure force and its transport pair only to that.
-@pytest.mark.parametrize("core,limit,floor", [
-    (_cube, 5e-3, False), (_latlon, 1e-3, False), (_mpas_tvd, 1e-3, False),
-    (_mpas_upwind, 1e-3, False), (_cube, 3e-3, True), (_latlon, 1e-3, True),
-    (_mpas_tvd, 1e-3, True)],
+# of time step) and takes from it what the limiter's mixing lifts (1.1 %; 17 %
+# with first-order upwind).  Left on lat-lon and MPAS: 3e-4 over a flat floor.
+# Over the sloping one -0.0022 on 8 layers and -0.0005 on 16, with any
+# tracer scheme and time step, as the square of the slope: the slope term of the
+# pressure force that keeps water at rest.  On the cube -0.0018 and -0.0003 (floor):
+# its pressure force and its transport pair only to that.
+@pytest.mark.parametrize("core,limit,floor,n_layers", [
+    (_cube, 3e-3, False, 8), (_latlon, 5e-4, False, 8), (_mpas_tvd, 5e-4, False, 8),
+    (_mpas_upwind, 5e-4, False, 8), (_cube, 1e-3, True, 8), (_latlon, 1e-3, True, 16),
+    (_mpas_tvd, 1e-3, True, 16)],
     ids=["cube", "latlon", "mpas-tvd", "mpas-upwind", "cube-floor", "latlon-floor",
          "mpas-tvd-floor"])
-def test_energy_exchange_heat_and_salt(core, limit, floor):
-    z = create_ocean_z_star(8, H_max=4000.0)
+def test_energy_exchange_heat_and_salt(core, limit, floor, n_layers):
+    z = create_ocean_z_star(n_layers, H_max=4000.0)
     model, s0, grid, kind, lat, lon, area = core(z)
     if floor:
         s0 = _over_floor(s0, z, lat, lon)

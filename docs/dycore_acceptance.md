@@ -1113,9 +1113,12 @@ diagnostics; see "Known debt"):
   exchanges was lost at 600 s, half of that at 300 s.  And the vertical mixing of
   the tracer limiter lifted water at no cost (1.1 %; 17 % with first-order upwind).
   Since 2026-12-27 the first returns as heat and the second is taken from it, per
-  column (`potential_energy_of_mixing`).  Left: 2e-4 to 6e-4 of the exchange on
-  lat-lon and MPAS after 40 minutes, 1e-3 after 48 hours, with and without a rough
-  floor; 3e-3 on the cube, at any time step.  The exchange itself stays first order.
+  column (`potential_energy_of_mixing`).  Left after 4 hours, with the sideways
+  blending below: 3e-4 of the exchange on lat-lon and MPAS over a flat floor.  Over a
+  floor of 1200-2800 m 2.2e-3 is lost on 8 layers and 5e-4 on 16, whatever the tracer
+  scheme and the time step: the slope term of the pressure force that keeps water at
+  rest, second order in the layer thickness.  The cube loses 1.8e-3 (floor: 3e-4).
+  The exchange itself stays first order in time.
   - FIXED 2026-12-28, water blended SIDEWAYS by the tracer limiter: two waters make a
     denser one, and the potential energy that drops was lost; only the vertical part
     was charged.  Cube, lat-lon and MPAS oceans lost 80 to 99 % of it, now 0.1 to
