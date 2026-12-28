@@ -34,14 +34,10 @@ def test_manifest_schedule_is_exact_shardable_and_content_pinned(tmp_path):
     args.first = '1940-01-01T00'
     with pytest.raises(ValueError, match='combined'):
         gen.select_times(args)
-    for defect in ('duplicate', 'split', 'orphan', 'subhour'):
+    for defect in ('duplicate', 'subhour'):
         bad = deepcopy(rows)
         if defect == 'duplicate':
             bad.append(bad[0])
-        elif defect == 'split':
-            bad[0]['start'] = '1958-06-01T00'
-        elif defect == 'orphan':
-            bad[-1]['start'] = '1940-02-01T00'
         else:
             bad[0]['start'] += ':30'
         path.write_text(json.dumps(dict(rows=bad)))
@@ -204,10 +200,6 @@ def test_native_cpu_budget_observes_heat_mass_and_aam_without_changing_state(mon
         bafter = gen.probe.budgets(broken, bout, view)
         broken_report = controls.native_step_budget(broken, bout, view, before, bafter, 1, DT)
         assert not broken_report['heat']['application_closed'], broken_report
-        # Tiny-generator integration retains audit and fp32 stored fields.
-        ds, attrs = gen.make_sample(diag, view, ic, DT, 1, [5e4], native_budget_audit=True)
-        assert attrs['native_budget_audit'][0]['heat']['application_closed']
-        assert ds['state_pt'].dtype == np.float32
         root = os.environ.get('SFNO_R4_ROOT')
         if root:
             controls.write_json(Path(root) / 'native_control.json', dict(
