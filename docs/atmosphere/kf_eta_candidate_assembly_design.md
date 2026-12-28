@@ -68,17 +68,19 @@ sums of products of at most 32 x 20 numbers, cheap next to a plume.
 **Fixed cost: the M heaviest members.** All `2 KX` weights are sorted, `T` is their sum and
 `v = W_(M+1)` the first one left out. Members 1..M run with
 
-    w_m = (W_m - v) T / smooth_max_c1( sum_(i<=M) (W_i - v), T/10, T/20 ) ,   0 where T = 0
+    w_m = (W_m - v) / smooth_max_c1( sum_(i<=M) (W_i - v) / T, 0.1, 0.05 ) ,   0 where T = 0
 
-(`smooth_max_c1` lies above the hard maximum, so `sum w <= T <= 1`). With at most M members of
-non-zero weight, `v = 0` and `w = W`: exact.
+(`smooth_max_c1` with its fixed width lies above the hard maximum, so `sum w <= T <= 1`). With at
+most M members of non-zero weight, `v = 0`, the quotient is 1 and `w = W`: exact.
 
 **What a member needs from the search.** The raw plume of its layer, before today's zeroing
 of shallow fluxes, and its kind. `_post` already builds `P(j,l)` from the raw plume; it gets one more
 argument, the factor `d(l)` or `1 - d(l)`, multiplies `P` with it, and takes the available energy
 from these weights instead of reading the search's mean over all tops. The kind sets `ISHALL`
-and the rain feedback. The weights stay unnormalised and `_post` divides by their sum, as it does
-today for a small probability of convection, with `stable_div`. A deep member has
+and the rain feedback. These weights are divided by their sum (`stable_div`, 0 where it is 0) before
+`_post` forms anything from them: the member is the solution given that this cloud exists, and
+its probability is in `W` alone. Today's `_post` leaves the probability of a cloud in the mass
+fluxes and in the air taken from the source layer; kept there it would count twice. A deep member has
 `ABE >= 1 - w_A/2` and a depth of at least `CHMIN - w_H/2` for every top it contains, so its closure is
 as well posed as today's.
 
@@ -134,10 +136,11 @@ M is a static field, default 2.
 
 ## Width 0
 
-All widths 0 run today's loop bit for bit. As the widths shrink the design approaches it except in two
-cases: where two clouds are exactly equally high (WRF takes the lower layer, the design the mean of
-both) and where WRF's plume arrays still hold values of an earlier layer above the
-present cloud. Test: convergence to the hard column on every sweep column.
+All widths 0 run today's loop bit for bit. As the widths shrink the design approaches it wherever
+no margin is exactly at its threshold and no two clouds are exactly equally high (a centred step
+stays at 1/2 there, WRF takes one side), apart from values of an earlier layer that WRF's plume
+arrays still hold above the present cloud. Test: convergence to the hard column on every
+sweep column.
 
 ## Simpler designs considered
 
