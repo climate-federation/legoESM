@@ -1488,13 +1488,13 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     cum_prev = jnp.concatenate([jnp.zeros_like(cum[:, :1]), cum[:, :-1]], axis=-1)
     scanned = (cum_prev <= _HGT_CLOUD_SED) & (kidx < nz - 1)
     ksed_c = jnp.max(jnp.where(scanned & (rc > R2), kidx, 0), axis=-1)
-    c_on = (kidx <= ksed_c[:, None]) & (rc > R1) & any_c
+    c_on = SM.both(SM.both(
+        (kidx <= ksed_c[:, None]) & (rc > R1),
+        SM.step(w < _W_CLOUD_SED, _W_CLOUD_SED - w, sm.settling_updraught_width_ms)), any_c)
     dsh = drop_shape(nc)
-    rc_q = jnp.where(c_on, rc, 1.0)
+    rc_q = jnp.where(SM.some(c_on), rc, 1.0)
     lamx = (nc * AM_R * dsh.ccg2 * dsh.ocg1 / rc_q) ** obmr
     ilamc = 1.0 / lamx
-    c_on = SM.both(c_on, SM.step(w < _W_CLOUD_SED, _W_CLOUD_SED - w,
-                                 sm.settling_updraught_width_ms))
     vtck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg5 * dsh.ocg2 * ilamc ** W.BV_C)
     vtnck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg4 * dsh.ocg1 * ilamc ** W.BV_C)
     if sm.close_water_budget:
