@@ -59,12 +59,15 @@ META = dict(
 
 
 def provenance(wrf):
-    """Check the checkout is the pinned commit and the two compiled sources
-    are byte-identical to it; record what was measured."""
-    head = subprocess.run(["git", "-C", str(wrf), "rev-parse", "HEAD"], check=True,
-                          capture_output=True, text=True).stdout.strip()
-    if head != WRF_SHA:
-        raise SystemExit(f"WRF checkout is at {head}, expected {WRF_SHA}")
+    """Check the compiled sources are byte-identical to the pinned commit, and
+    that a git checkout sits on it (a plain copy of the files has no HEAD);
+    record what was measured."""
+    head = None
+    if (Path(wrf) / ".git").exists():
+        head = subprocess.run(["git", "-C", str(wrf), "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        if head != WRF_SHA:
+            raise SystemExit(f"WRF checkout is at {head}, expected {WRF_SHA}")
     got = {k: hashlib.sha256((Path(wrf) / k).read_bytes()).hexdigest() for k in SOURCE_SHA256}
     if got != SOURCE_SHA256:
         raise SystemExit(f"oracle source sha256 mismatch: {got}")
