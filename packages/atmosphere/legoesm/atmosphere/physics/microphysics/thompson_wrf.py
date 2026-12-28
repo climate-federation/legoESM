@@ -22,7 +22,7 @@ to the same program as before.  Its functions and tables are in
 ported: ``nbca = 0``.
 
 Everything is in the ORACLE's representation: water species are MIXING
-RATIOS [kg/kg dry air], ``ni``/``nr`` are per kg, arrays are ``(ncol, nz)``
+RATIOS [kg/kg dry air], all numbers are per kg, arrays are ``(ncol, nz)``
 with level 0 the BOTTOM (WRF's ``kts``), ``T`` in K, ``p`` in Pa, ``dz`` in m,
 ``w`` in m/s.  The step returns the oracle's own outputs: the updated state,
 the tendency arrays as they stand before the final update, and the four
@@ -39,6 +39,32 @@ exact while ``nstep <= n_sed_max`` and a column needing more is an error
 (user decision 2026-10-20: the Morrison scheme's strict fixed-maximum gate).  Dead code of both configurations
 (graupel number/volume sedimentation, radar and effective radii) is not ported
 because none of it reaches these outputs.
+
+What WRF v4.8.0 itself does wrong or does not close is KEPT here (KNOWN
+DIFFERENCES to a conserving scheme, both configurations unless noted; sizes are
+those of the compiled Fortran on the columns of ``thompson_wrf_aerosol.npz``):
+
+* water is created where rain meets snow or cloud ice at a wet bulb below 0 C:
+  the gains and losses of one collision are limited one by one, and the graupel
+  gain is not scaled with the rain loss.  Up to 2.8 kg/m^2 in one 60 s step
+  of a deep column (2.9 % of all its water, 7.7 % of its condensate) and
+  1.0 kg/m^2 in one 300 s step of a drizzle column (9.4 % of all its water).
+* heat above 0 C: melting takes the latent heat of 0 C, and cloud water
+  collected by snow or graupel releases none.  Up to 1.4 % of the gross heating
+  in the aimed columns, 10 % in one random level, 0.3 K at most.  Below 0 C the
+  heat closes to 5e-4 of the gross heating.
+* cloud water that settles out of the lowest level is booked nowhere
+  (``cloud_sed_to_rain`` books it); a negative input species is set to zero.
+* out-of-bounds read (defect of v4.8.0): the rain-graupel tables are read with
+  density index 5 on an axis of length 1.  With at least 1e-2 kg/m^3 of rain,
+  an exponential rain intercept of at least 7e9 /m^4 and at least 1e-6 kg/m^3
+  of graupel the read leaves the table; WRF then uses whatever lies in memory,
+  the port returns NaN.
+* aerosol-aware only: the bounds of the aerosol numbers create and remove
+  number and act on per-kg numbers at the end of the step (per m^3 at its
+  start); the number of new Koop crystals is not scaled with their mass by the
+  vapour limit; particles inside collected drops and crystals are not tracked,
+  an evaporating raindrop gives back one CCN.
 """
 from __future__ import annotations
 
