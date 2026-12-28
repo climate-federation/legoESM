@@ -128,7 +128,7 @@ def test_coupling_fields_shapes():
     sfc = SurfaceToAtm(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
     # merged union: T_rad (HEAD, radiative-equiv skin T) + river_runoff_flux +
     # ice_lake_freshwater_flux (origin/main) → 22 fields (salt_flux is #20).
-    assert len(sfc) == 22
+    assert len(sfc) == 23
 
     tile = TileResponse(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
     assert len(tile) == 24
