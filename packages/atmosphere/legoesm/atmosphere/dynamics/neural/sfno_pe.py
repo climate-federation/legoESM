@@ -87,7 +87,7 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         On its own NOT water-conserving: zeroing a negative value ADDS water.
         Measured on the trained WB v9 checkpoint (2026-12-07, 4 seasons of
         2015, 5-day leads): +0.16..0.19 kg/m2/day global mean, ~6 % of
-        evaporation. ``conserve_water_clip`` removes that source when explicitly selected.
+        evaporation. ``conserve_water_clip`` (default on) removes that source.
     conserve_water_clip : bool
         Make the clip water-conserving (user 2026-12-07; votes in the commit):
         each water tracer goes through
@@ -102,11 +102,11 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         Width [kg/kg] of the C1 smoothing band of that clip
         (``clip_humidity(q, width_kg_kg=...)``, built on
         ``legoesm.core.smooth.positive_part_c1``). ``0.0`` is exactly the hard
-        ``max(q, 0)``. Main defaults to zero; WB decks explicitly select
-        their width (typically ``1e-7``). KNOWN DIFFERENCE from the hard clip in
+        ``max(q, 0)``. Default ``1e-7`` for both sfno_full pipelines (user
+        2026-11-09); KNOWN DIFFERENCE from the hard clip in
         ``clip_humidity``'s docstring (output at most ``4 w / 27`` below
-        ``max(q, 0)`` inside ``0 < q < w``, never negative). With a smooth
-        clip the cells near zero keep a non-zero gradient.
+        ``max(q, 0)`` inside ``0 < q < w``, never negative). With the smooth
+        default the clamped cells near zero keep a non-zero gradient.
     spectral_filter_strength : float
         Exponential-filter value at the truncation limit ``n_max``, applied to
         the prognostic spectral fields once per macro step
@@ -171,8 +171,8 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     # sfno_full mode's seven ERA5 climatology surface fluxes). 0 = none
     # (every AIMIP arm). Inputs only: the output is still the packed state.
     n_forcing_channels: int = 0
-    clip_q_width_kg_kg: float = 0.0
-    conserve_water_clip: bool = False
+    clip_q_width_kg_kg: float = 1.0e-7
+    conserve_water_clip: bool = True
 
 
 def check_state_update_dt(dt: float, dt_sfno: float) -> None:

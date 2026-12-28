@@ -269,7 +269,7 @@ def _noisy_moist_state(grid, sigma, seed=0):
 
 def test_conserving_clip_keeps_the_global_water(grid_t8, sigma_coord,
                                                 sfno_config):
-    """RULE 0: with conserve_water_clip (the WB setting) the post-step clip keeps
+    """RULE 0: with conserve_water_clip (the default) the post-step clip keeps
     exactly the water it was handed, every value >= 0; the plain clip ADDS
     water on the same state (the defect this removes)."""
     raw = _noisy_moist_state(grid_t8, sigma_coord)
@@ -277,13 +277,11 @@ def test_conserving_clip_keeps_the_global_water(grid_t8, sigma_coord,
     w_raw = _total_water(raw, grid_t8, sigma_coord)
     col = np.tensordot(q_raw, np.asarray(sigma_coord.dsigma), axes=([2], [0]))
     assert q_raw.min() < 0.0 and col.min() < 0.0 and w_raw > 0.0, "vacuous"
-    fixed = _model(grid_t8, sigma_coord, sfno_config, clip_q=True,
-                   conserve_water_clip=True, clip_q_width_kg_kg=1.0e-7
+    fixed = _model(grid_t8, sigma_coord, sfno_config, clip_q=True
                    )._apply_postprocess(raw, raw)
     plain = _model(grid_t8, sigma_coord, sfno_config, clip_q=True,
                    conserve_water_clip=False)._apply_postprocess(raw, raw)
-    assert SFNOPrimitiveEquationConfig(conserve_water_clip=True).conserve_water_clip is True
-    assert SFNOPrimitiveEquationConfig().conserve_water_clip is False
+    assert SFNOPrimitiveEquationConfig().conserve_water_clip is True
     assert np.asarray(fixed.tracers["q_v"].data).min() >= 0.0
     np.testing.assert_allclose(_total_water(fixed, grid_t8, sigma_coord),
                                w_raw, rtol=1e-12)
@@ -294,8 +292,7 @@ def test_conserving_clip_is_differentiable(grid_t8, sigma_coord, sfno_config):
     """The rescale is a guarded quotient: the gradient of a loss on the
     clipped moisture w.r.t. the predicted moisture is finite and non-zero."""
     raw = _noisy_moist_state(grid_t8, sigma_coord)
-    model = _model(grid_t8, sigma_coord, sfno_config, clip_q=True,
-                   conserve_water_clip=True, clip_q_width_kg_kg=1.0e-7)
+    model = _model(grid_t8, sigma_coord, sfno_config, clip_q=True)
 
     def loss(q):
         st = raw._replace(tracers={"q_v": raw.tracers["q_v"].replace(data=q)})

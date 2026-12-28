@@ -19,6 +19,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+import legoesm.atmosphere.physics.radiation.integration as rad  # noqa: E402
 import legoesm.core.solar as solar  # noqa: E402
 from legoesm.core.time_utils import day_to_calendar  # noqa: E402
 from tests.ml.test_wb_dycore_swap import _YML, _carry, _forcing, _mod  # noqa: E402
@@ -45,8 +46,9 @@ def seen(monkeypatch):
         rec(day_of_year, -1.0)
         return dm(lat, day_of_year, *a, **k)
 
-    monkeypatch.setattr(solar, "cos_zenith_angle", cos_zenith_angle)
-    monkeypatch.setattr(solar, "daily_mean_insolation", daily_mean_insolation)
+    for module in (solar, rad):              # rad imported the names already
+        monkeypatch.setattr(module, "cos_zenith_angle", cos_zenith_angle)
+        monkeypatch.setattr(module, "daily_mean_insolation", daily_mean_insolation)
     return calls
 
 
