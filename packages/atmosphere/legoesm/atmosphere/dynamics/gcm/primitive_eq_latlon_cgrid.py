@@ -2531,13 +2531,14 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 condensate=self.config.condensate_species)
             if polar_mask is not None:
                 # The latent heat of the stage, like every other increment of
-                # T: no wave above the cutoff, each row's heat kept.  The
-                # filter cools some neighbours of a heated cell, so the
-                # temperature floor of this routine is applied again.
-                _T_out = jnp.maximum(state.T + polar_band_limit_heat(
+                # T: no wave above the cutoff, each row's heat kept.  Heat
+                # conservation outranks the guard T_min: only a row that
+                # already sits at T_min can end below it (by 0.0025 K beside a
+                # cell heated by 0.03 K), and the next step floors T as before.
+                _T_out = state.T + polar_band_limit_heat(
                     _T_out - state.T,
                     (_dp * grid.area[..., None]).astype(state.T.dtype),
-                    grid, polar_mask), self.config.T_min)
+                    grid, polar_mask)
             state = state._replace(tracers=_tr_out, T=_T_out)
 
         # #1675: the mass fixer's accumulate-dtype correction promotes ``p_s``

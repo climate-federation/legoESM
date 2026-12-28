@@ -321,10 +321,11 @@ def test_heat_of_the_water_stage_adds_no_wave_the_polar_filter_removes(setup):
     model = _model(grid, sigma, fix_mass=False, use_polar_filter=True)
     rng = np.random.default_rng(13)
     q_c = np.zeros(state.T.shape)
-    q_c[0, 3], q_c[2, 7], q_c[8, 5] = -1e-5, -2e-5, -3e-5      # two filtered rows, one not
+    q_c[0, 3], q_c[1, 7], q_c[8, 5] = -1e-5, -2e-5, -3e-5      # two filtered rows, one not
     st = state._replace(p_s=jnp.asarray(1.0e5 * rng.uniform(0.7, 1.0, (grid.n_lat, grid.n_lon))),
                         tracers={**state.tracers, "q_c": jnp.asarray(q_c)})
     mask = np.asarray(model._polar_mask)
+    assert (mask[:2] == 0).any(axis=1).all() and (mask[8] == 1).all()
 
     def removed(x):
         hat = np.fft.rfft(np.asarray(x), axis=1) * (1.0 - mask)[..., None]
@@ -336,9 +337,12 @@ def test_heat_of_the_water_stage_adds_no_wave_the_polar_filter_removes(setup):
     m = np.asarray(grid.area)[..., None] * np.asarray(sigma.layer_thickness_dp(st.p_s))
     np.testing.assert_allclose((m * dT_r).sum(1), (m * dT_c).sum(1), rtol=0, atol=1e-11 * np.abs(m * dT_c).sum(1).max())
     np.testing.assert_allclose(dT_r[8], dT_c[8], rtol=0, atol=1e-12)
-    # the filter's cooling beside a heated cell respects the temperature floor (codex)
-    cold = model._apply_safety_rails(st._replace(T=jnp.full_like(st.T, model.config.T_min)), polar_mask=model._polar_mask)
-    assert float(cold.T.min()) >= model.config.T_min and float(cold.T.max()) > model.config.T_min
+    # heat outranks the guard T_min: a row already at T_min ends a little below it
+    # beside the heated cell, and no energy is created
+    cold = st._replace(T=jnp.full_like(st.T, model.config.T_min))
+    dT = np.asarray(model._apply_safety_rails(cold, polar_mask=model._polar_mask).T - cold.T)
+    assert -0.1 * dT_c.max() < dT.min() < 0.0
+    np.testing.assert_allclose((m * dT).sum(1), (m * dT_c).sum(1), rtol=0, atol=1e-11 * np.abs(m * dT_c).sum(1).max())
     # the step hands its own mask to the stage
     out = model.step(st, DT, physics_fn=_counting(_zeros)[0])
     ref = model.step(st._replace(tracers={**st.tracers, "q_c": jnp.zeros_like(st.T)}), DT, physics_fn=_counting(_zeros)[0])
