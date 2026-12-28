@@ -314,3 +314,23 @@ def test_water_and_heat_close_in_every_level(tag, form):
     assert closes.sum() >= closes.size // 2
     assert np.all(water <= 10.0 * W.R1)
     assert np.all(miss[cold] <= 1.0e-3 * gross[cold])
+
+
+@pytest.mark.parametrize("name,wrt,out", [
+    ("dust", "nifa", "ni"), ("koop", "nwfa", "ni"), ("activation", "nwfa", "nc"),
+    ("activation", "w", "nc")])
+def test_gradient_reaches_ice_and_droplets(name, wrt, out):
+    """Between the hard switches of the Fortran the step has a derivative: from
+    dust and CCN to ice crystals, from CCN and updraught to droplets.  It equals
+    central differences."""
+    a = _cells()[name][0]
+
+    def f(s):
+        return jnp.sum(getattr(_call(dict(a, **{wrt: a[wrt] * s}), 60.0, 1), out)) * 1.0e-6
+
+    h = 1.0e-5
+    differences = float((f(1.0 + h) - f(1.0 - h)) / (2.0 * h))
+    gradient = float(jax.jit(jax.grad(f))(1.0))
+    print(name, wrt, out, gradient, differences)
+    assert abs(differences) > 1.0e-6
+    np.testing.assert_allclose(gradient, differences, rtol=1.0e-6)
