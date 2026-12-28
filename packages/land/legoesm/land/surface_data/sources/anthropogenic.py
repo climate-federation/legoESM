@@ -4,7 +4,8 @@ Unlike LUH2 (which resolves the full state breakdown), the HYDE, Pongratz and
 KK10 reconstructions provide only the **anthropogenic** land fractions (cropland,
 pasture, and — for HYDE — built-up).  The natural-vegetation backdrop is supplied
 by a potential-natural-vegetation (PNV) shape, reused from the model's existing
-CLM5 base natural-PFT distribution (no new dataset), exactly as for LUH2.
+CLM5 base natural-PFT distribution (no new dataset).  LUH2 has its own rules
+(:mod:`legoesm.land.surface_data.sources.luh2`).
 
 This module is the crosswalk those three sources share: given per-cell cropland /
 pasture / urban fractions and a PNV shape, it produces the 17-PFT cover
@@ -18,8 +19,7 @@ pasture / urban fractions and a PNV shape, it produces the 17-PFT cover
 
 Anthropogenic fractions that (from noisy source data) exceed 1 are scaled down
 proportionally so the per-cell 17-PFT total is exactly 1 (area conserved) — the
-test anchor.  The PNV helpers here are also reused by
-:mod:`legoesm.land.surface_data.sources.luh2` (single source of the shape math).
+test anchor.
 
 Host-side only (NumPy); NOT traced.  Fractions are of the land area (the producer
 scales by the base land fraction, as for LUH2).

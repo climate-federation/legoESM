@@ -100,6 +100,7 @@ from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
 from legoesm.land.canopy.config import CLMMLCanopyConfig
 from legoesm.land.canopy.interception import (
     canopy_cold_weight,
+    canopy_snow_catch,
     canopy_snow_fraction,
     canopy_snow_step,
     canopy_snow_water_params,
@@ -691,10 +692,21 @@ def _step_multilayer_land_impl(
         # SoilTemperatureMod.F90:1307-1320): the pack is left at T_freeze, the
         # meltwater infiltrates this step, and heat beyond what melts the whole
         # pack passes to the soil through the final solve.
-        snow, T_snow0, _store_melt, _store_heat = melt_snow_node_excess(
-            snow, state.T_snow)
+        # Ice sheets whose ground stands for snow and firn have no node: one
+        # temperature for ten tonnes of snow per m2 would hold their surface
+        # still (daily range 1.0 K, CLM5 7.1 K).  They keep the heat-free pack,
+        # melted by the surface flux.
+        _firn = config.thermal.firn_ground
+        _firn = jnp.zeros_like(snow, bool) if _firn is None else _firn
+
+        def _on_node(x):
+            return jnp.where(_firn, 0.0, x)
+
+        _, T_snow0, _store_melt, _store_heat = melt_snow_node_excess(
+            _on_node(snow), state.T_snow)
+        snow = snow - _store_melt
         # A pack melted away entirely leaves the skin to the top soil.
-        T_snow0 = jnp.where(snow > 0.0, T_snow0, T_soil[:, 0])
+        T_snow0 = jnp.where(_on_node(snow) > 0.0, T_snow0, T_soil[:, 0])
         # PHYSICAL snow cover (unscaled, as the layered pack): the node covers
         # f of the cell; the surface sees the cover-blended skin.  Whole-cell
         # cover of a trace pack pinned the canopy's ground at T_freeze and
@@ -703,7 +715,7 @@ def _step_multilayer_land_impl(
         # this branch, so the snowfall is the forcing's).
         f_snow = snow_cover_fraction(
             jnp.maximum(snow, 0.0) + forcing.precip_snow * dt, config.land_albedo)
-        T_surface = _node_skin(T_snow0, T_soil[:, 0], f_snow, config.thermal)
+        T_surface = _node_skin(T_snow0, T_soil[:, 0], _on_node(f_snow), config.thermal)
     else:
         T_surface = T_soil[:, 0]
     ncol = T_surface.shape[0]
@@ -742,13 +754,13 @@ def _step_multilayer_land_impl(
     _canopy_snow_on = config.canopy_snow is not None
     if _canopy_snow_on and (
             not config.canopy_snow_masking or config.snow_scheme != "bulk"
-            or config.thermal.snow_insulation or state.W_canopy_snow is None):
+            or state.W_canopy_snow is None):
         # Canopy snow feeds the albedo through the masking (fcansno) and reads
-        # its exposed plant area; its store is heat-free like the bulk bucket it
-        # unloads into.
+        # its exposed plant area; its store is heat-free (over the snow thermal
+        # node the final solve returns the cold content it would bring).
         raise ValueError(
-            "canopy_snow needs canopy_snow_masking on, the bulk snowpack without "
-            "the snow thermal node, and a state carrying W_canopy_snow "
+            "canopy_snow needs canopy_snow_masking on, the bulk snowpack, and a "
+            "state carrying W_canopy_snow "
             "(init_multilayer_land_state(config=...) / restart)")
     if _canopy_snow_on:
         validate_canopy_snow_config(config.canopy_snow)
@@ -873,6 +885,11 @@ def _step_multilayer_land_impl(
         _snocan_mid, snow_to_ground = canopy_snow_step(
             state.W_canopy_snow, precip_snow_eff, forcing.T_lowest, _wind_cs,
             _vai_cs, dt, _canopy_snow_params(config), config.canopy_snow)
+        if _snow_node:
+            # The node's cover counts only the snow that reaches the ground.
+            f_snow = snow_cover_fraction(
+                jnp.maximum(snow, 0.0) + snow_to_ground * dt, config.land_albedo)
+            T_surface = _node_skin(T_snow0, T_soil[:, 0], _on_node(f_snow), config.thermal)
     fresh_snow_mass = snow_to_ground * dt
     has_existing_snow = snow > 1e-6
     has_surviving_fresh_snow = (
@@ -969,10 +986,10 @@ def _step_multilayer_land_impl(
                 # than freezing: heat that would lift it above T_freeze is melt
                 # (taken from the node's enthalpy at the next step start).
                 _Ts, _Tg = solve_snow_node_soil_thermal(
-                    T_snow0, snow, T_soil, theta, grid,
-                    config.hydraulics, config.thermal, G, dt_, snow_cover=f_snow,
+                    T_snow0, _on_node(snow), T_soil, theta, grid,
+                    config.hydraulics, config.thermal, G, dt_, snow_cover=_on_node(f_snow),
                     empty_cover_swe=config.land_albedo.snow_depth_crit, linear=True)
-                return _node_skin(_Ts, _Tg[:, 0], f_snow, config.thermal)
+                return _node_skin(_Ts, _Tg[:, 0], _on_node(f_snow), config.thermal)
             T_tent = solve_soil_thermal(
                 T_soil, theta, grid,
                 config.hydraulics, config.thermal,
@@ -1233,14 +1250,13 @@ def _step_multilayer_land_impl(
     tau_x = surface_out.tau_x
     tau_y = surface_out.tau_y
     G_surface = surface_out.G_soil
-    if surface_out.surface_conductance_T_ref is not None and (layered or _snow_node):
-        # The shifted linearisation is wired only into the plain soil solve; the
-        # snow-node and layered solves would take the conductance about another
+    if surface_out.surface_conductance_T_ref is not None and layered:
+        # The shifted linearisation is wired into the plain and the snow-node
+        # solves; the layered solve would take the conductance about another
         # temperature and lose the difference.
         raise ValueError(
             "implicit_ground_flux (two-leaf canopy) is implemented for the bulk "
-            "snowpack without the snow thermal node only; got snow_scheme="
-            f"{config.snow_scheme!r}, snow_insulation={_snow_node!r}; set "
+            f"snowpack only; got snow_scheme={config.snow_scheme!r}; set "
             "land_canopy_implicit_ground_flux: false for this configuration")
 
     # --- Unsolved canopy column: close its energy at the land boundary ---
@@ -1354,7 +1370,7 @@ def _step_multilayer_land_impl(
             # above freezing melts snow at the next step start (enthalpy
             # method, as CLM5's phase change after its temperature solve), so a
             # pack never both melts and ends the step below freezing.
-            Q_net=(jnp.zeros_like(G_surface) if _snow_node else G_surface),
+            Q_net=(jnp.where(_firn, G_surface, 0.0) if _snow_node else G_surface),
             snow_melt_rate=config.snow_melt_rate,
             T_snow_melt=config.T_snow_melt,
             snow_age_activation_K=config.land_albedo.snow_age_activation_K,
@@ -1957,14 +1973,17 @@ def _step_multilayer_land_impl(
             _G_node = G_surface
             _lam = _thermal_kw.pop("surface_conductance")
             if _lam is not None:
-                # Semi-implicit surface (SimpleSEB): the flux that is consistent
+                # Semi-implicit surface: the flux that is consistent
                 # with the capped skin of the tentative node + soil solve on the
                 # start-of-step state (as the two-leaf Picard callback), applied
-                # explicitly below like the canopy's.
+                # explicitly below like the canopy's.  The scheme's G holds at
+                # the skin it was evaluated at: SimpleSEB's start-of-step skin,
+                # the canopy's own last ground temperature.
+                _T_ref = surface_out.surface_conductance_T_ref
                 _G_node, _ = snow_node_robin_ground_flux(
-                    G_surface, _lam, T_surface,
-                    T_snow0, snow, T_soil, theta, grid, config.hydraulics,
-                    config.thermal, dt, snow_cover=f_snow,
+                    G_surface, _lam, T_surface if _T_ref is None else _T_ref,
+                    T_snow0, _on_node(snow), T_soil, theta, grid, config.hydraulics,
+                    config.thermal, dt, snow_cover=_on_node(f_snow),
                     empty_cover_swe=config.land_albedo.snow_depth_crit)
                 # Semi-implicit correction -> sensible heat to the air (#2542,
                 # same booking and sign as the snow-free arm below): the column
@@ -1972,13 +1991,21 @@ def _step_multilayer_land_impl(
                 # the flux withheld from it (no sub-step mean needed).  R > 0 =
                 # less INTO the column, more UP; SH positive up.
                 shflx = shflx + (G_surface - _G_node)
+            _leaf_heat = 0.0
+            if _canopy_snow_on:
+                # Snow on leaves holds no heat, but the node takes every kilogram
+                # at _T_start.  Give back the cold content [J/m2] of what slid
+                # off the leaves, so that moving snow inside the land creates none.
+                _slid = snow_to_ground - precip_snow_eff * (1.0 - canopy_snow_catch(_vai_cs))
+                _leaf_heat = _on_node(constants.c_pi * _slid * dt
+                                      * (constants.T_freeze - _T_start))
             T_snow_new, T_soil_new = solve_snow_node_soil_thermal(
-                _T_start, snow_new, T_soil, richards_out.theta_new, grid,
+                _T_start, _on_node(snow_new), T_soil, richards_out.theta_new, grid,
                 config.hydraulics, config.thermal,
-                _G_node + _store_heat / dt, dt,
+                _G_node + (_store_heat + _leaf_heat) / dt, dt,
                 # Same cover as the canopy closure that produced G (as the
                 # layered pack's final solve); the exported skin re-evaluates it.
-                snow_cover=f_snow,
+                snow_cover=_on_node(f_snow),
                 empty_cover_swe=config.land_albedo.snow_depth_crit, **_thermal_kw)
         elif surface_out.surface_conductance is None:
             T_soil_new = solve_soil_thermal(
@@ -2109,7 +2136,7 @@ def _step_multilayer_land_impl(
     elif _snow_node:
         T_skin_new = _node_skin(
             T_snow_new, T_surface_new,
-            snow_cover_fraction(jnp.maximum(snow_new, 0.0), config.land_albedo),
+            _on_node(snow_cover_fraction(jnp.maximum(snow_new, 0.0), config.land_albedo)),
             config.thermal)
     else:
         T_skin_new = T_surface_new

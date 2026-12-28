@@ -1,4 +1,4 @@
-"""Tests for the LUH2 land-use source (reader + 12-state -> 17-PFT crosswalk)."""
+"""Tests for the LUH2/LUH3 land-use source: yearly plant cover anchored at a base map, and the reader."""
 
 from __future__ import annotations
 
@@ -9,120 +9,120 @@ from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
 from legoesm.land.surface_data.sources.luh2 import (
     LUH2Config,
     LUH2_STATE_NAMES,
-    build_transient_pft_frac,
-    c4_grass_fraction_from_base,
-    luh2_states_to_pft_frac,
+    anchored_cover,
+    luh2_land_kinds,
     read_luh2_states,
+    split_base_map,
 )
 
 _IDX = {name: i for i, name in enumerate(CLM5_PFT_NAMES)}
+RAIN, SHRUB, C3, C4, CROP, C4CROP, BARE = (_IDX[n] for n in (
+    "broadleaf_evergreen_tropical", "broadleaf_deciduous_temperate_shrub", "c3_grass", "c4_grass", "crop_c3", "crop_c4", "bare_soil"))
 
 
-def _uniform_states(nyear=2, ny=3, nx=4, value=0.05):
-    """Every LUH2 state set to a constant fraction (sums to 12*value <= 1)."""
-    return {s: np.full((nyear, ny, nx), value) for s in LUH2_STATE_NAMES}
+def _base(nx=5, **cover):
+    """One row of equal cells with the given plant cover (shares of the cell)."""
+    base = np.zeros((N_PFT_CLM5, 1, nx))
+    for name, share in cover.items():
+        base[globals()[name]] = share
+    return base
 
 
-def _forest_pnv(ny=3, nx=4):
-    """A PNV shape that is pure broadleaf-evergreen-tropical (index 4)."""
-    pnv = np.zeros((N_PFT_CLM5, ny, nx))
-    pnv[_IDX["broadleaf_evergreen_tropical"]] = 1.0
-    return pnv
+def _kinds(nx=5, **years):
+    """Areas of the four kinds of land, one value a year, the same in all cells."""
+    n = len(next(iter(years.values())))
+    return {k: np.broadcast_to(np.asarray(years.get(k, [0.0] * n))[:, None, None], (n, 1, nx)).copy()
+            for k in ("crops", "c4_crops", "managed_grass", "forest", "open")}
 
 
-def test_crosswalk_conserves_area():
-    """sum over 17 PFTs == sum over 12 states, per cell and year (redistribution)."""
-    states = _uniform_states()
-    pnv = _forest_pnv()
-    c4f = np.full((3, 4), 0.5)
-    out = luh2_states_to_pft_frac(states, pnv, c4f)
-
-    assert out.shape == (2, N_PFT_CLM5, 3, 4)
-    state_total = sum(states[s] for s in LUH2_STATE_NAMES)     # (nyear, ny, nx)
-    np.testing.assert_allclose(out.sum(axis=1), state_total, rtol=0, atol=1e-12)
-    assert np.all(out >= 0.0)
-
-
-def test_c3_c4_crop_routing():
-    """C3 crop states -> crop_c3; C4 crop states -> crop_c4; nothing leaks."""
-    states = {s: np.zeros((1, 2, 2)) for s in LUH2_STATE_NAMES}
-    states["c3ann"][:] = 0.1
-    states["c3per"][:] = 0.2
-    states["c3nfx"][:] = 0.05
-    states["c4ann"][:] = 0.3
-    states["c4per"][:] = 0.15
-    out = luh2_states_to_pft_frac(states, _forest_pnv(2, 2), np.zeros((2, 2)))
-
-    np.testing.assert_allclose(out[:, _IDX["crop_c3"]], 0.35)   # 0.1+0.2+0.05
-    np.testing.assert_allclose(out[:, _IDX["crop_c4"]], 0.45)   # 0.3+0.15
-    # No crop area bled into natural or grass PFTs.
-    natural_and_grass = [i for n, i in _IDX.items() if n not in ("crop_c3", "crop_c4")]
-    np.testing.assert_allclose(out[:, natural_and_grass], 0.0, atol=1e-12)
+def test_the_base_map_comes_back_in_its_own_year():
+    """Any base map with any land use: exact in the anchor year, constant land area, no negative cover."""
+    rng = np.random.default_rng(3)
+    base = rng.dirichlet(np.full(N_PFT_CLM5, 0.2), size=(12, 20)).transpose(2, 0, 1) * rng.uniform(0.1, 1.0, (12, 20))
+    base[:, 0, 0], base[RAIN, 1, 1] = np.nan, np.nan                       # ocean, a gap in one type
+    base[:, 3, 4], base[CROP, 3, 4] = 0.0, 0.7                             # nothing but crops
+    shares = rng.dirichlet(np.full(4, 0.3), size=(3, 12, 20)) * 0.9
+    shares[:, 5, 5] = np.nan                                               # land the land-use map does not have
+    shares[1, 3, 4] = [0.0, 0.0, 0.0, 0.8]                                 # and says is open land
+    kinds = dict(zip(("crops", "managed_grass", "forest", "open"), np.moveaxis(shares, -1, 0)))
+    kinds["c4_crops"] = kinds["crops"] * rng.uniform(size=(3, 12, 20))
+    cover, base = anchored_cover(kinds, base, anchor=1), np.nan_to_num(base)
+    np.testing.assert_allclose(cover[1], base, atol=1e-13)
+    np.testing.assert_allclose(cover.sum(axis=1), np.broadcast_to(base.sum(axis=0), (3, 12, 20)), atol=1e-13)
+    assert cover.min() >= 0
+    np.testing.assert_allclose(cover[:, :, 5, 5], np.broadcast_to(base[:, 5, 5], (3, N_PFT_CLM5)), atol=1e-13)
+    assert np.abs(cover[0] - base).max() > 0.1
 
 
-def test_managed_grass_c4_split():
-    """pastr+range split between c3_grass / c4_grass by the C4 fraction."""
-    states = {s: np.zeros((1, 1, 1)) for s in LUH2_STATE_NAMES}
-    states["pastr"][:] = 0.3
-    states["range"][:] = 0.1
-    c4f = np.array([[0.25]])
-    out = luh2_states_to_pft_frac(states, _forest_pnv(1, 1), c4f)
-
-    np.testing.assert_allclose(out[:, _IDX["c4_grass"]], 0.4 * 0.25)
-    np.testing.assert_allclose(out[:, _IDX["c3_grass"]], 0.4 * 0.75)
+def test_land_use_moves_the_plants():
+    base = _base(RAIN=0.45, SHRUB=0.05, C4=0.25, C3=0.05, CROP=0.2)
+    kinds = _kinds(crops=[0.0, 0.2, 1.0, 0.1], managed_grass=[0.0, 0.3, 0.0, 0.3], forest=[1.0, 0.5, 0.0, 0.6], open=[0.0] * 4)
+    before, now, all_crops, less_crops = anchored_cover(kinds, base, anchor=1)[:, :, 0, 2]
+    np.testing.assert_allclose(before[[RAIN, SHRUB]], [0.9, 0.1], atol=1e-12)          # the plants of today's forest land
+    np.testing.assert_allclose(now, base[:, 0, 2], atol=1e-14)
+    np.testing.assert_allclose(all_crops[CROP], 1.0)
+    np.testing.assert_allclose(less_crops[[RAIN, SHRUB, C4, C3, CROP]], [0.54, 0.06, 0.25, 0.05, 0.1], atol=1e-12)
 
 
-def test_urban_maps_to_bare_soil():
-    states = {s: np.zeros((1, 1, 1)) for s in LUH2_STATE_NAMES}
-    states["urban"][:] = 0.6
-    out = luh2_states_to_pft_frac(states, _forest_pnv(1, 1), np.zeros((1, 1)))
-    np.testing.assert_allclose(out[:, _IDX["bare_soil"]], 0.6)
+def test_a_small_change_of_land_use_moves_little_land_where_the_maps_disagree():
+    """The base map has 50 % shrubs where LUH2 has only crops, then a thousandth of forest, or of pasture."""
+    base = np.concatenate([_base(4, SHRUB=0.5, CROP=0.5), _base(5, RAIN=1.0)], axis=-1)
+    kinds = _kinds(9, crops=[1.0] * 4, forest=[0.0] * 4)
+    for k in kinds:
+        kinds[k][:, 0, 4:] = float(k == "forest")
+    kinds["crops"][1:3, 0, 2], kinds["forest"][1, 0, 2], kinds["managed_grass"][2, 0, 2] = 0.999, 0.001, 0.001
+    base[:, 0, 0], base[C4, 0, 0] = 0.0, 1.0                               # somewhere there is managed grass
+    kinds["crops"][:, 0, 0], kinds["managed_grass"][:, 0, 0] = 0.0, 1.0
+    cover = anchored_cover(kinds, base, anchor=0)[:, :, 0, 2]
+    np.testing.assert_allclose(cover[3], cover[0], atol=1e-14)
+    assert 0 < np.abs(cover[1] - cover[0]).sum() < 0.003 and 0 < np.abs(cover[2] - cover[0]).sum() < 0.003
 
 
-def test_natural_follows_pnv_shape():
-    """Natural fraction distributes over PFTs in proportion to the PNV shape."""
-    states = {s: np.zeros((1, 1, 1)) for s in LUH2_STATE_NAMES}
-    states["primf"][:] = 0.4
-    states["secdf"][:] = 0.2   # natural total 0.6
-    # PNV = 3 parts needleleaf-temperate : 1 part broadleaf-decid-boreal.
-    pnv = np.zeros((N_PFT_CLM5, 1, 1))
-    pnv[_IDX["needleleaf_evergreen_temperate"]] = 3.0
-    pnv[_IDX["broadleaf_deciduous_boreal"]] = 1.0
-    out = luh2_states_to_pft_frac(states, pnv, np.zeros((1, 1)))
-
-    np.testing.assert_allclose(out[:, _IDX["needleleaf_evergreen_temperate"]], 0.6 * 0.75)
-    np.testing.assert_allclose(out[:, _IDX["broadleaf_deciduous_boreal"]], 0.6 * 0.25)
+def test_c4_crops_follow_the_land_use_and_the_base_map_in_its_year():
+    base = _base(CROP=0.3, C4CROP=0.1, RAIN=0.6)
+    kinds = _kinds(crops=[0.4, 0.4, 0.4], c4_crops=[0.0, 0.2, 0.3], forest=[0.6] * 3)
+    cover = anchored_cover(kinds, base, anchor=1)[:, :, 0, 2]
+    np.testing.assert_allclose(cover[:, C4CROP], [0.0, 0.1, 0.2], atol=1e-12)
+    np.testing.assert_allclose(cover[:, CROP] + cover[:, C4CROP], 0.4, atol=1e-12)
 
 
-def test_empty_pnv_natural_falls_back_to_bare():
-    """Natural LUH2 area over a cell with no PNV vegetation -> bare soil."""
-    states = {s: np.zeros((1, 1, 1)) for s in LUH2_STATE_NAMES}
-    states["primn"][:] = 0.5
-    pnv = np.zeros((N_PFT_CLM5, 1, 1))   # empty shape (desert)
-    out = luh2_states_to_pft_frac(states, pnv, np.zeros((1, 1)))
-    np.testing.assert_allclose(out[:, _IDX["bare_soil"]], 0.5)
-    np.testing.assert_allclose(out.sum(axis=1), 0.5)   # still conserved
+def test_rangeland_clears_forest_and_leaves_the_savanna_its_trees():
+    states = {s: np.zeros((2, 1, 2)) for s in LUH2_STATE_NAMES}
+    states["secdf"][:, 0, 0], states["primn"][:, 0, 1] = [1.0, 0.4], [1.0, 0.4]
+    states["range"][1] = 0.6
+    kinds = luh2_land_kinds(states, forest_land=np.array([[1.0, 0.0]]))
+    np.testing.assert_allclose(kinds["managed_grass"][1], [[0.6, 0.0]])
+    np.testing.assert_allclose(kinds["open"][1], [[0.0, 1.0]])
+    base = np.stack([_base(1, RAIN=1.0), _base(1, RAIN=0.3, C4=0.7)], axis=-1)[..., 0, :]
+    base[RAIN, 0, 0], base[C4, 0, 0] = 0.4, 0.6                            # the present map, in the second year
+    cover = anchored_cover(kinds, base, anchor=1)
+    np.testing.assert_allclose(cover[:, RAIN, 0], [[1.0, 0.3], [0.4, 0.3]], atol=1e-12)
 
 
-def test_c4_grass_fraction_from_base():
-    base = np.zeros((N_PFT_CLM5, 2, 1))
-    base[_IDX["c3_grass"], 0, 0] = 3.0
-    base[_IDX["c4_grass"], 0, 0] = 1.0    # 1/(3+1) = 0.25
-    # cell (1,0): no grass in base -> default all-C3 (0.0)
-    c4f = c4_grass_fraction_from_base(base)
-    np.testing.assert_allclose(c4f[0, 0], 0.25)
-    np.testing.assert_allclose(c4f[1, 0], 0.0)
+def test_land_without_natural_plants_today_takes_those_of_its_surroundings():
+    base = _base(9, RAIN=0.8, SHRUB=0.2)
+    base[:, 0, 4], base[CROP, 0, 4] = 0.0, 1.0
+    kinds = _kinds(9, crops=[0.0, 0.0], forest=[1.0, 1.0])
+    kinds["crops"][1, 0, 4], kinds["forest"][1, 0, 4] = 1.0, 0.0
+    before = anchored_cover(kinds, base, anchor=1)[0]
+    np.testing.assert_allclose(before[[RAIN, SHRUB, CROP], 0, 4], [0.8, 0.2, 0.0], atol=1e-12)
+    # Across the date line as well, and from further away than the averaging reaches.
+    far = np.zeros((N_PFT_CLM5, 1, 60))
+    far[CROP] = 1.0
+    far[:, 0, 59], far[RAIN, 0, 59] = 0.0, 1.0
+    kinds = _kinds(60, crops=[0.0, 1.0], forest=[1.0, 0.0])
+    kinds["crops"][1, 0, 59], kinds["forest"][1, 0, 59] = 0.0, 1.0
+    np.testing.assert_allclose(anchored_cover(kinds, far, anchor=1)[0, RAIN], 1.0, atol=1e-12)
 
 
-def test_build_transient_pft_frac_end_to_end():
-    """The producer convenience derives PNV+C4 from a base map and conserves area."""
-    base = _forest_pnv(2, 2)
-    base[_IDX["c3_grass"]] = 1.0
-    base[_IDX["c4_grass"]] = 1.0          # -> C4 grass fraction 0.5
-    luh2 = {"states": _uniform_states(nyear=1, ny=2, nx=2)}
-    out = build_transient_pft_frac(luh2, base)
-    state_total = sum(luh2["states"][s] for s in LUH2_STATE_NAMES)
-    np.testing.assert_allclose(out.sum(axis=1), state_total, atol=1e-12)
+def test_the_parts_of_the_base_map_add_up_and_trees_go_to_forest_land_first():
+    base = _base(1, RAIN=0.3, SHRUB=0.1, C4=0.4, CROP=0.1, BARE=0.1)
+    kinds = {k: np.array([[v]]) for k, v in dict(crops=0.1, managed_grass=0.2, forest=0.42, open=0.28).items()}
+    parts = {k: v[:, 0, 0] for k, v in split_base_map(base, kinds).items()}
+    np.testing.assert_allclose(sum(parts.values()), base[:, 0, 0], atol=1e-15)
+    np.testing.assert_allclose(parts["managed_grass"][C4], 0.2)
+    np.testing.assert_allclose(parts["forest"][[RAIN, SHRUB, C4, BARE]], [0.3, 0.03, 0.06, 0.03], atol=1e-15)
+    np.testing.assert_allclose(parts["open"][[RAIN, SHRUB, C4, BARE]], [0.0, 0.07, 0.14, 0.07], atol=1e-15)
 
 
 # --------------------------------------------------------------------------
@@ -168,22 +168,6 @@ def test_read_luh2_missing_state_raises():
         read_luh2_states(dataset=ds)
 
 
-def test_partial_nan_pnv_band_conserves_area():
-    """A NaN PFT band at a valid land cell contributes 0 weight, not NaN."""
-    states = {s: np.zeros((1, 1, 1)) for s in LUH2_STATE_NAMES}
-    states["primf"][:] = 0.2
-    states["pastr"][:] = 0.3
-    states["urban"][:] = 0.1                       # input total 0.6
-    pnv = np.zeros((N_PFT_CLM5, 1, 1))
-    pnv[_IDX["broadleaf_evergreen_tropical"]] = np.nan   # NaN band at a live cell
-    pnv[_IDX["broadleaf_evergreen_temperate"]] = 1.0
-    out = luh2_states_to_pft_frac(states, pnv, np.array([[0.25]]))
-
-    np.testing.assert_allclose(out.sum(axis=1), 0.6, atol=1e-12)   # conserved, finite
-    np.testing.assert_allclose(out[:, _IDX["broadleaf_evergreen_tropical"]], 0.0)
-    np.testing.assert_allclose(out[:, _IDX["broadleaf_evergreen_temperate"]], 0.2)
-
-
 def test_read_luh2_transposes_dims_by_name():
     """A file stored (time, lon, lat) is returned as (nyear, lat, lon), not mislabelled."""
     xr = pytest.importorskip("xarray")
@@ -217,3 +201,10 @@ def test_read_luh2_nonmonotonic_time_window():
     out = read_luh2_states(dataset=ds, years=(852, 853))
     assert sorted(out["years"].tolist()) == [852, 853]              # 900 excluded
     assert out["states"]["primf"].shape[0] == 2
+
+
+def test_read_luh3_days_as_calendar_years():
+    """LUH3 (CMIP7) counts days since 850 in years of 365 days."""
+    ds = _synthetic_luh2_dataset(nyear=3).assign_coords(time=np.array([1150, 1151, 1174]) * 365.0)
+    ds["time"].attrs.update(units="days since 0850-01-01 00:00:00", calendar="noleap")
+    assert read_luh2_states(dataset=ds)["years"].tolist() == [2000, 2001, 2024]

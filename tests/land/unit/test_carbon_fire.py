@@ -7,7 +7,7 @@ import pytest
 
 from legoesm.land.carbon import CarbonConfig, CarbonState, init_carbon_state, step_carbon
 from legoesm.land.carbon.config import FireParams, som_total
-from legoesm.land.carbon.fire import _CLM5_FIRE, _SERIES_BELOW, Burning, burn, burning_at, clm5_fire_params
+from legoesm.land.carbon.fire import _CLM5_FIRE, _SERIES_BELOW, Burning, burn, burning_at, clm5_fire_params, tree_mortality
 from legoesm.land.surface_params import CLM5_PFT_NAMES
 
 pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="requires x64")
@@ -45,7 +45,7 @@ def total(state):
 
 @pytest.mark.parametrize("area", [.004, .35, .95])
 def test_a_month_in_one_step_is_dalec993s_month(area):
-    new, burnt, *_ = burn(POOLS, Burning(area, 1.), dalec993_params())
+    new, burnt, *_ = burn(POOLS, Burning(area, 1.), dalec993_params(), wood_to_soil=1.)
     expected, air = dalec993_month(*POOLS[:6], area)
     for name, value in expected.items():
         np.testing.assert_allclose(getattr(new, name), value, rtol=1e-13, err_msg=name)
@@ -56,7 +56,7 @@ def test_a_month_in_one_step_is_dalec993s_month(area):
 @pytest.mark.parametrize("area", [.004, .35, .95])
 def test_the_hours_of_a_month_take_the_same_from_every_live_pool(area):
     params, hours = dalec993_params(), 30 * 24
-    state, burnt = jax.lax.scan(lambda s, _: burn(s, Burning(area, 1. / hours), params)[:2], jax.tree.map(jnp.asarray, POOLS), None, length=hours)
+    state, burnt = jax.lax.scan(lambda s, _: burn(s, Burning(area, 1. / hours), params, wood_to_soil=1.)[:2], jax.tree.map(jnp.asarray, POOLS), None, length=hours)
     expected, air = dalec993_month(*POOLS[:6], area)
     for name in ('C_lab', 'C_fol', 'C_root', 'C_wood'):
         np.testing.assert_allclose(getattr(state, name), expected[name], rtol=1e-11, err_msg=name)
@@ -71,9 +71,10 @@ def test_the_column_loses_exactly_what_the_atmosphere_gets():
     state = CarbonState(*(jnp.asarray(10. ** rng.uniform(-3, 4, 500)) for _ in CarbonState._fields))
     params = FireParams(*(jnp.asarray(rng.uniform(0, 1, 500)) for _ in FireParams._fields))
     burning = Burning(jnp.asarray(np.where(np.arange(500) % 5, rng.uniform(0, .99, 500), 0.)), HOUR / (31 * 86400))
-    new, burnt, wood_loss, som_gain = burn(state, burning, params)
-    np.testing.assert_allclose(total(state) - total(new), burnt, rtol=1e-6, atol=1e-11)      # a difference of large pools
-    np.testing.assert_allclose(total(new) + burnt, total(state), rtol=1e-15 * 4)
+    new, burnt, respired, wood_loss, som_gain = burn(state, burning, params, jnp.asarray(rng.uniform(0, 1, 500)))
+    np.testing.assert_allclose(total(state) - total(new), burnt + respired, rtol=1e-6, atol=1e-11)      # a difference of large pools
+    np.testing.assert_allclose(total(new) + burnt + respired, total(state), rtol=1e-15 * 4)
+    assert np.all(np.asarray(respired) >= 0) and np.asarray(respired).max() > 1
     np.testing.assert_allclose(state.C_wood - new.C_wood, wood_loss, atol=1e-11)
     np.testing.assert_allclose(new.C_som_active - state.C_som_active, som_gain, atol=1e-11)
     assert all(np.all(np.asarray(p) >= 0) for p in new) and np.all(np.asarray(burnt[::5]) == 0)
@@ -85,7 +86,7 @@ def test_the_column_loses_exactly_what_the_atmosphere_gets():
 def test_slopes_are_right_also_where_nothing_burns(area):
     params = jax.tree.map(jnp.asarray, dalec993_params())
     def fluxes(area, burnt, killed, wood):
-        new, air, *_ = burn(POOLS._replace(C_wood=wood), Burning(area, .02), params._replace(burnt_wood=burnt, killed_wood=killed))
+        new, air, *_ = burn(POOLS._replace(C_wood=wood), Burning(area, .02), params._replace(burnt_wood=burnt, killed_wood=killed), .3)
         return new.C_wood / 1e4, new.C_som_active / 1e4, air / 1e4
     check_grads(fluxes, (jnp.asarray(area), jnp.asarray(.3), jnp.asarray(.4), jnp.asarray(9000.)), order=2, rtol=1e-6, atol=1e-7, eps=1e-5)
     assert abs(float(jax.grad(lambda a: fluxes(a, .3, .4, 9000.)[2])(jnp.asarray(area)))) > 1e-3
@@ -93,7 +94,7 @@ def test_slopes_are_right_also_where_nothing_burns(area):
 
 def test_the_series_meets_the_exact_loss():
     params = dalec993_params()._replace(burnt_fol=1., killed_fol=0.)
-    loss = lambda a: float(burn(POOLS, Burning(a, .02), params)[0].C_fol)
+    loss = lambda a: float(burn(POOLS, Burning(a, .02), params, .3)[0].C_fol)
     below, above = POOLS.C_fol - loss(_SERIES_BELOW * (1 - 1e-9)), POOLS.C_fol - loss(_SERIES_BELOW * (1 + 1e-9))
     np.testing.assert_allclose(below, above, rtol=1e-7)
 
@@ -113,7 +114,12 @@ def test_the_carbon_step_books_the_fire():
     fire_config = config._replace(fire=dalec993_params())
     new, fire_flux, fire_diag = _step(fire_config, burning, state)
     np.testing.assert_allclose(total(state) - total(new), fire_flux * HOUR * 12e3 / 44, rtol=1e-7)          # kgCO2 to gC
-    np.testing.assert_allclose((fire_flux - flux) * 86400 * 12e3 / 44, fire_diag.fire, rtol=1e-9, atol=1e-12)
+    decay = fire_diag.r_het_cwd - diag.r_het_cwd            # wood that fire killed shares the fate of wood that dies without it
+    np.testing.assert_allclose((fire_flux - flux) * 86400 * 12e3 / 44, fire_diag.fire + decay, rtol=1e-9, atol=1e-12)
+    fire = fire_config.fire
+    killed = (1 - fire.burnt_wood) * fire.killed_wood
+    np.testing.assert_allclose(decay, (1 - config.cwd_humification_eff) * fire_diag.wood_fire * killed / (fire.burnt_wood + killed), rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(fire_diag.r_het, fire_diag.r_het_lit + fire_diag.r_het_som + fire_diag.r_het_cwd, rtol=1e-12)
     np.testing.assert_allclose(fire_diag.nee, fire_diag.r_auto - fire_diag.unmet_npp_deficit + fire_diag.r_het + fire_diag.fire - fire_diag.gpp, rtol=1e-12)
     np.testing.assert_allclose((quiet.C_wood - new.C_wood) * 24, fire_diag.wood_fire, rtol=1e-9, atol=1e-9)
     np.testing.assert_allclose((new.C_som_active - quiet.C_som_active) * 24, fire_diag.som_active_fire, rtol=1e-7, atol=1e-9)
@@ -146,17 +152,41 @@ def test_clm5_values_follow_the_plants_of_a_column():
     cover[1, 0] = .4                                      # bare ground does not count
     cover[2, 0] = 1.                                      # nothing but bare ground: finite, whatever it is
     cover[3, names.index("needleleaf_evergreen_boreal")] = .2
-    p = jax.tree.map(np.asarray, clm5_fire_params(cover))
-    np.testing.assert_allclose(p.burnt_wood[[1, 3]], [.27, .3])             # wood is the trees' alone
-    np.testing.assert_allclose(p.killed_wood[[1, 3]], [.10, .15])
-    np.testing.assert_allclose(p.killed_root[[0, 1, 3]], [.2, (.2 + .1) / 2, .15])
-    np.testing.assert_allclose(p.killed_lab[[0, 1, 3]], [.8, (.8 + .35) / 2, .5])
+    dead = np.array([.5, .02, .3, .6])
+    p = jax.tree.map(np.asarray, clm5_fire_params(cover, dead))
+    lost = {q: getattr(p, "burnt_" + q) + (1 - getattr(p, "burnt_" + q)) * getattr(p, "killed_" + q) for q in ("lab", "fol", "root", "wood")}
+    np.testing.assert_allclose(p.burnt_wood[[1, 3]], [.02 * .27, .6 * .3])            # wood is the trees' alone
+    np.testing.assert_allclose(lost["wood"][[1, 3]], [.02, .6])                       # a dead tree loses everything, a living one nothing
+    np.testing.assert_allclose(p.burnt_fol[[0, 1, 3]], [.8, (.8 + .02 * .8) / 2, .6 * .8])
+    np.testing.assert_allclose(lost["fol"][[0, 1, 3]], [.96, (.96 + .02) / 2, .6])
+    np.testing.assert_allclose(lost["root"][[0, 1, 3]], [.2, (.2 + .02) / 2, .6])
+    np.testing.assert_allclose(lost["lab"][[0, 1, 3]], [.96, (.96 + .02) / 2, .6])
     np.testing.assert_allclose((p.burnt_root, p.burnt_som_active, p.killed_lit), 0.)
     np.testing.assert_allclose(p.burnt_lit, .5)
     assert all(np.all(np.isfinite(v)) and np.shape(v) == (4,) for v in p)
     for wrong in (cover[:, :-1], np.where(cover == 0, np.nan, cover), -cover):
         with pytest.raises(ValueError, match="CLM5 plant types"):
-            clm5_fire_params(wrong)
+            clm5_fire_params(wrong, dead)
+    for wrong in (dead[:-1], .5, dead + .5, np.where(dead > .5, np.nan, dead)):
+        with pytest.raises(ValueError, match="one share of dead trees per column"):
+            clm5_fire_params(cover, wrong)
+
+
+def test_grass_and_shrubs_burn_with_clm5s_values_however_many_trees_survive():
+    others = [k for k, name in enumerate(CLM5_PFT_NAMES) if k and ("shrub" in name or not name.startswith(("needleleaf", "broadleaf")))]
+    assert len(others) == 8
+    for dead in (0., .7):
+        p = jax.tree.map(np.asarray, clm5_fire_params(np.eye(len(CLM5_PFT_NAMES))[others], np.full(8, dead)))
+        for got, column in ((p.burnt_fol, 0), (p.burnt_lab, 2), (p.killed_fol, 3), (p.killed_root, 5), (p.killed_lab, 6)):
+            np.testing.assert_allclose(got, np.array(_CLM5_FIRE)[others, column], rtol=1e-12)
+        shrubs = ["shrub" in CLM5_PFT_NAMES[k] for k in others]
+        np.testing.assert_allclose(p.burnt_wood[shrubs], .35), np.testing.assert_allclose(p.killed_wood[shrubs], .17)
+
+
+def test_trees_die_in_forests_and_survive_in_savannas():
+    """GFED3 (van der Werf et al. 2010, sec. 2.4.4): 1 % in savannas, more from 30 % tree cover, 60 % above 70 %."""
+    np.testing.assert_allclose(tree_mortality(np.array([0., .1, .5, .9, 1.])), [.01, .01, .01 + .59 / 2, .6, .6], atol=1e-4)
+    assert tree_mortality(.3) < .02 and tree_mortality(.7) > .59 and np.all(np.diff(tree_mortality(np.linspace(0, 1, 50))) > 0)
 
 
 def test_every_hour_reads_its_own_month_and_the_shares_fill_it():

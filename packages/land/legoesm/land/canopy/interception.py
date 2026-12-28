@@ -386,6 +386,11 @@ def canopy_snow_capacity(vai, ic: InterceptionConfig):
     return _SNOCANMX_FACTOR * ic.dewmx * jnp.maximum(vai, 0.0)
 
 
+def canopy_snow_catch(vai):
+    """Share of the snowfall that lands on the leaves (CLM5's ``fpisnow``)."""
+    return 1.0 - jnp.exp(-_FPISNOW_K * jnp.maximum(vai, 0.0))
+
+
 def canopy_snow_step(snocan, snow_rate, T_air, wind, vai, dt,
                      ic: InterceptionConfig, cfg: CanopySnowConfig):
     """Intercept snowfall, shed the excess below freezing, unload (CLM5 ON_RAD).
@@ -417,7 +422,7 @@ def canopy_snow_step(snocan, snow_rate, T_air, wind, vai, dt,
       drives ``liqcan`` negative on an over-draw) empties both stores here.
     """
     vai = jnp.maximum(vai, 0.0)
-    fpisnow = 1.0 - jnp.exp(-_FPISNOW_K * vai)
+    fpisnow = canopy_snow_catch(vai)
     through = snow_rate * (1.0 - fpisnow)
     s1 = snocan + dt * snow_rate * fpisnow
     cap = canopy_snow_capacity(vai, ic)
