@@ -58,7 +58,7 @@ def growth_columns(n=24, layers=4, seed=0):
     liquid = flat(0.0, 0.2, n, layers) * (rng.random((n, layers)) < 0.5)
     radius = np.where(rng.random((n, layers)) < 0.2, 54.526, flat(54.526, 1600.0, n, layers))
     return dict(dz=dz, density=density, cover=cover, liquid_share=liquid, radius=radius,
-                T=flat(215.0, 273.15, n, layers), dz_ground=flat(0.01, 0.1, n), T_ground=flat(240.0, 280.0, n))
+                T=flat(215.0, 273.15, n, layers), dz_ground=flat(0.01, 0.1, n), T_ground=flat(240.0, 280.0, n))  # const-ok: range of drawn test cases
 
 
 def grown_by_clm5(source, tables, nf_config, build, columns):

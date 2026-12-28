@@ -283,7 +283,7 @@ def test_new_snow_and_frozen_water_change_the_grains():
     assert float(s.radius[0, 0]) == pytest.approx((4.0 * 300.0 + 129.526) / 5.0)
     assert float(s.soot[0, 0]) == 1e-7                                         # the snow falls clean
     # rain that freezes in cold snow, and liquid water that freezes in a layer: large grains
-    wet = snow_add_mass(cold, 0.0, None, rain=jnp.asarray([0.2]), T_rain=jnp.asarray([_TF]))
+    wet = snow_add_mass(cold, 0.0, jnp.asarray([_TF]), rain=jnp.asarray([0.2]), T_rain=jnp.asarray([_TF]))
     assert float(wet.swe_liq[0, 0]) == 0.0
     assert float(wet.radius[0, 0]) == pytest.approx((4.0 * 300.0 + 0.2 * 1000.0) / 4.2)
     s, _, _ = snow_phase_and_percolate(cold._replace(swe_liq=jnp.asarray([[0.1]])), one)

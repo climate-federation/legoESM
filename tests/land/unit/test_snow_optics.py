@@ -4,7 +4,8 @@ Oracle: ``oracle_fixtures/clm5_snow_optics.npz`` (scripts/validate/oracle/clm5_s
 snow columns of CESM 2.1's own land restart files with the brightness it gave them, and radii
 from its unmodified SnowAge_grain.
 
-RULE 5: with ``table="nearest"`` both match the original; the default's interpolated tables
+RULE 5: with ``table="nearest"`` both match the original (direct light up to its one wrong
+sign, at most 2e-4); the default's interpolated tables
 (and the floor under the growth so far) differ by the stored amounts per case
 (``clm5_snow_optics_gaps.json``; regenerate with ``LEGOESM_REGEN_SNOW_OPTICS_GAPS=1`` and
 record why); ``check_grads`` runs through the default."""
@@ -47,9 +48,12 @@ def _grown(table, **other):
 
 
 def test_brightness_is_the_originals():
-    want = np.asarray(_ALBEDO["albedo"])
+    want, got = np.asarray(_ALBEDO["albedo"]), np.asarray(_albedo("nearest"))
     assert want.shape[1:] == (2, 2) and want.shape[0] >= 40
-    np.testing.assert_allclose(_albedo("nearest"), want, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(got[..., 1], want[..., 1], rtol=0, atol=1e-8)       # diffuse light
+    # direct light: the original's sign where layers meet (see the module), per case in the gaps
+    np.testing.assert_allclose(got[..., 0], want[..., 0], rtol=0, atol=2e-4)
+    assert np.median(np.abs(got - want)[..., 0]) < 1e-8
     # it needs the soot and dust: clean snow is brighter in the visible, by up to 0.05 and more
     clean = _albedo("nearest", soot=0.0 * _ALBEDO["soot"]) - want
     assert float(clean[:, 0].min()) > -1e-6 and float(clean[:, 0].max()) > 0.05
@@ -63,10 +67,12 @@ def test_growth_is_the_originals():
 
 def test_gaps_of_the_interpolated_tables():
     got = {"albedo": (_albedo("linear") - _ALBEDO["albedo"]).ravel().tolist(),
+           "albedo_nearest": (_albedo("nearest") - _ALBEDO["albedo"]).ravel().tolist(),
            "growth_um": (_grown("linear") - _FIX["grown"]).ravel().tolist()}
     if os.environ.get("LEGOESM_REGEN_SNOW_OPTICS_GAPS"):
         _GAPS.write_text(json.dumps(got))
     want = json.loads(_GAPS.read_text())
+    assert set(want) == set(got)
     for k in want:
         np.testing.assert_allclose(got[k], want[k], rtol=1e-6, atol=1e-10, err_msg=k)
     assert np.abs(want["albedo"]).max() < 5e-4 and np.abs(want["growth_um"]).max() < 0.6
@@ -98,6 +104,12 @@ def test_single_precision_and_no_snow():
     one, two = (np.asarray(_albedo("linear", dtype=t)) for t in (jnp.float32, jnp.float64))
     assert one.dtype == np.float32
     np.testing.assert_allclose(one, two, rtol=0, atol=2e-3)
+    rng = np.random.default_rng(5)                                 # thin packs of unlike layers
+    pack = (10.0 ** rng.uniform(-3, 1, (4000, 5)), rng.uniform(55, 1500, (4000, 5)), rng.uniform(0.05, 1, 4000),
+            rng.uniform(0.05, 0.5, (4000, 2)))
+    one, two = (np.asarray(so.snow_layer_albedo(*(jnp.asarray(x, t) for x in pack))) for t in (jnp.float32, jnp.float64))
+    np.testing.assert_allclose(one, two, rtol=0, atol=1e-2)
+    assert 0.0 < two.min() and two.max() < 1.0
     # no snow: the ground (at night, second column, only the diffuse light means anything)
     bare = np.asarray(so.snow_layer_albedo(jnp.zeros((2, 5)), jnp.full((2, 5), so.RADIUS_MIN_UM),
                                            jnp.asarray([0.5, -0.2]), jnp.asarray([[0.1, 0.2], [0.3, 0.4]])))
@@ -108,9 +120,38 @@ def test_single_precision_and_no_snow():
         w, jnp.full((2, 5), 100.0), jnp.asarray([0.5, -0.2]), jnp.full((2, 2), 0.1))))(jnp.zeros((2, 5)))).all()
 
 
+def test_layers_against_an_independent_solution():
+    """The two-stream equations of every band taken through the layers by matrix exponentials:
+    no closed form of the beam, so no pole.  Thin packs of unlike layers, where the original's
+    sign of one source term gives brightnesses from -3000 to 4600."""
+    from scipy.linalg import expm
+    t, rng, n = so.snow_tables(), np.random.default_rng(3), 60
+    water, radius = 10.0 ** rng.uniform(-2.0, 0.5, (n, 3)), rng.integers(60, 1400, (n, 3)).astype(float)
+    mu, ground = rng.uniform(0.1, 1.0, n), rng.uniform(0.05, 0.5, (n, 2))
+    want = np.zeros((n, 5))
+    for c, band in np.ndindex(n, 5):
+        through = np.eye(3)                                        # of (up, down, beam)
+        for w, r in zip(water[c], radius[c]):
+            coalb, g, ext = (v[0, band, int(r - t.radius_0)] for v in (t.coalbedo, t.asymmetry, t.extinction))
+            omega, kept = 1.0 - coalb, 1.0 - (1.0 - coalb) * g**2
+            tau, omega, g, m = kept * w * ext, (1.0 - g**2) * omega / kept, g / (1.0 + g), mu[c]
+            g1, g2, g3 = ((7 - omega * (4 + 3 * g)) / 4, (omega * (4 - 3 * g) - 1) / 4, (2 - 3 * g * m) / 4) \
+                if band == 0 else (2 - omega * (1 + g), omega * (1 - g), (1 - 3**0.5 * g * m) / 2)
+            through = expm(tau * np.array([[g1, -g2, -g3 * omega / m], [g2, -g1, (1 - g3) * omega / m],
+                                           [0.0, 0.0, -1.0 / m]])) @ through
+        a = ground[c, min(band, 1)]
+        want[c, band] = (a * (through[1, 2] + through[2, 2]) - through[0, 2]) / (through[0, 0] - a * through[1, 0])
+    got = np.asarray(so.snow_layer_albedo(*map(jnp.asarray, (water, radius, mu, ground))))[..., 0]
+    np.testing.assert_allclose(got[:, 0], want[:, 0], rtol=0, atol=1e-8)
+    np.testing.assert_allclose(got[:, 1], want[:, 1:] @ (so._NIR_WEIGHTS[0] / so._NIR_WEIGHTS[0].sum()), rtol=0, atol=1e-8)
+    assert 0.0 < got.min() and got.max() < 1.0
+
+
 def test_the_beam_passes_the_removable_singularity():
-    """Where lam = 1/mu the closed form is 0/0: values and slope in the sun's height run through."""
-    water, radius, ground = jnp.full((1, 2), 5.0), jnp.full((1, 2), 400.0), jnp.full((1, 2), 0.2)
+    """Where lam = 1/mu the closed form is 0/0: values and slope in the sun's height run
+    through, in a pack of unlike layers (the last snow of a column of the spring runs)."""
+    water, ground = jnp.asarray([[0.062, 0.068, 0.072, 0.081, 0.099]]), jnp.full((1, 2), 0.2)
+    radius = jnp.asarray([[210.0, 220.0, 261.0, 393.0, 586.0]])
     f = jax.vmap(lambda mu: so.snow_layer_albedo(water, radius, mu[None], ground)[0].ravel())
     mu = jnp.linspace(0.02, 1.0, 4001)
     a, slope = np.asarray(f(mu)), np.asarray(jax.vmap(jax.jacfwd(lambda m: f(m[None])[0]))(mu))
