@@ -13,13 +13,14 @@ liquid share (Brun 1989), new snow and refrozen water mixed in by mass.
 KNOWN DIFFERENCES from CESM2: the tables are interpolated, so that the brightness and the
 growth have a slope in the state (``table="nearest"`` takes the nearest entry as CESM2, and
 drops the floor :data:`_GROWN_MIN_UM`); one kind of soot and one of dust instead of two and
-four (:data:`_SOOT_OF`); and one sign.  Where layers meet, CESM2 (SnowSnicarMod.F90:779)
-adds a source term of the direct beam that must be subtracted for both streams to be
-continuous.  Its brightness has poles in the sun's height, from -3000 to 4600 in thin packs
-of unlike layers, against which it repeats a band with another closure or sun height when a
-layer absorbs less than nothing.  With the right sign there are none and nothing to repeat;
-on the 69,645 sunlit snow columns of its restarts of February to May 1979 the two differ by
-at most 2e-4.
+four (:data:`_SOOT_OF`); thin layers keep their grains and soot (CESM2 has no layer in less than
+1 cm of snow and takes it as fresh and clean); and one sign.  Where layers meet, CESM2
+(SnowSnicarMod.F90:779) adds a source term of the direct beam that must be subtracted for
+both streams to be continuous.  Its brightness has poles in the sun's height, from -3000 to
+4600 in thin packs of unlike layers, against which it repeats a band with another closure or
+sun height when a layer absorbs less than nothing.  With the right sign there are none and
+nothing to repeat; on the 69,645 sunlit snow columns of its restarts of February to May 1979
+the two differ by at most 2e-4.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+from legoesm.core.smooth import decay_mean
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 # --- SnowSnicarMod.F90, AerosolMod.F90 (CESM2.1) ---
@@ -59,11 +61,11 @@ _SQRT3 = math.sqrt(3.0)
 # First node and step of the growth table: temperature [K], its gradient [K/m], density [kg/m3]
 _AGE_AXES = ((223.0, 5.0), (0.0, 10.0), (50.0, 50.0))
 _S_PER_H = 3600.0
-# Numerics: the least water of a layer [kg/m2] and the lowest sun the solve sees; the least
-# thickness of a layer [m] and the least cover; the least growth so far that the interpolated
-# dry rate sees [um] (its slope at no growth is infinite; this changes the radius by at most
-# 3 um in the first hour and 0.5 um after 30 days)
-_MASS_MIN, _MU_MIN, _DZ_MIN_M, _GROWN_MIN_UM = 1.0e-4, 1.0e-3, 1.0e-6, 1.0
+# Numerics: the lowest sun the solve sees; the least thickness of a layer [m] and the least
+# cover; the least growth so far that the interpolated dry rate sees [um] (its slope at no
+# growth goes up to 7e28 per hour, tau being as small as 1e-32 um in the table; this changes
+# the radius by at most 3 um in the first hour and 0.5 um after 30 days)
+_MU_MIN, _DZ_MIN_M, _GROWN_MIN_UM = 1.0e-3, 1.0e-6, 1.0
 
 
 class SnowTables(NamedTuple):
@@ -129,25 +131,25 @@ def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
     def ice(values):                                    # -> (2, 5, ncol, n)
         v = jnp.asarray(values, dtype)
         return v[..., i] * (1.0 - w) + v[..., i + 1] * w
-    water = jnp.maximum(water, _MASS_MIN)
-    tau = water * ice(t.extinction)
-    absorbs, forward = tau * ice(t.coalbedo), ice(t.asymmetry)
-    scatters = tau - absorbs
+    # per mass of snow, so that an empty layer lets all light through
+    takes = ice(t.extinction)
+    absorbs, forward = takes * ice(t.coalbedo), ice(t.asymmetry)
+    scatters = takes - absorbs
     forward = forward * scatters
     if soot is not None:
         ext = np.where(np.arange(5) < _N_BANDS_WITH_SOOT, t.soot_extinction, 0.0)
         # (species, band) x (ncol, n, species) -> (band, ncol, n)
         def mixed(per_mass):
-            return jnp.einsum("sb,cns->bcn", jnp.asarray(per_mass, dtype), soot) * water
-        tau = tau + mixed(ext)
+            return jnp.einsum("sb,cns->bcn", jnp.asarray(per_mass, dtype), soot)
+        takes = takes + mixed(ext)
         absorbs = absorbs + mixed(ext * t.soot_coalbedo)
         scatters = scatters + mixed(ext * (1.0 - t.soot_coalbedo))
         forward = forward + mixed(ext * (1.0 - t.soot_coalbedo) * t.soot_asymmetry)
     g = forward / scatters
-    coalb = absorbs / tau
+    coalb = absorbs / takes
     # Delta scaling
     kept = 1.0 - (1.0 - coalb) * g**2
-    tau, coalb, g = kept * tau, coalb / kept, g / (1.0 + g)
+    tau, coalb, g = kept * takes * water, coalb / kept, g / (1.0 + g)
     omega = 1.0 - coalb
 
     # Two-stream coefficients: Eddington in the visible, hemispheric mean beyond.  The
@@ -159,13 +161,6 @@ def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
     gamma2 = jnp.where(visible, -0.25 * (1.0 - omega * (4.0 - 3.0 * g)), omega * (1.0 - g))
     gamma3 = jnp.where(visible, 0.25 * (2.0 - 3.0 * g * mu), 0.5 * (1.0 - _SQRT3 * g * mu))
     lam = jnp.sqrt(jnp.where(visible, 3.0, 4.0) * coalb * (1.0 - omega * g))
-    # The solution for the direct beam divides by lam^2 - 1/mu^2; at lam = 1/mu it exists
-    # only as a limit.  Step off in lam, with gamma1 to match (a slightly other medium).
-    gap = jnp.asarray(jnp.finfo(dtype).eps ** (1.0 / 3.0), dtype)
-    off = lam * mu - 1.0
-    near = jnp.abs(off) < gap
-    lam = jnp.where(near, (1.0 + jnp.where(off < 0.0, -gap, gap)) / mu, lam)
-    gamma1 = jnp.where(near, jnp.sqrt(lam**2 + gamma2**2), gamma1)
     gamma4 = 1.0 - gamma3
     ratio = gamma2 / (gamma1 + lam)
     fade = jnp.exp(-lam * tau)
@@ -174,22 +169,25 @@ def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
     direct = jnp.asarray([1.0, 0.0], dtype)[:, None, None, None]     # of (direct, diffuse) light
     above = jnp.cumsum(tau, axis=-1) - tau
     beam_top, beam_low = (direct * jnp.exp(-x / mu) for x in (above, above + tau))
-    source = omega / mu / (lam**2 - mu**-2)
-    up = source * ((gamma1 - 1.0 / mu) * gamma3 + gamma4 * gamma2)
-    down = source * ((gamma1 + 1.0 / mu) * gamma4 + gamma2 * gamma3)
-    up_top, up_low, down_top, down_low = up * beam_top, up * beam_low, down * beam_top, down * beam_low
+    # What the beam adds to the two streams.  The usual form divides by lam^2 - 1/mu^2; this
+    # one takes off the share of the fading free solution that leaves nothing downward at the
+    # layer's top: the pole at lam = 1/mu is gone, what remains is the mean of a decay.
+    source = omega / (lam * mu + 1.0)
+    up_top = source * (gamma3 + ratio * gamma4) * beam_top
+    down_low = (source * ((gamma1 + 1.0 / mu) * gamma4 + gamma2 * gamma3) * beam_top * tau
+                * jnp.exp(-jnp.minimum(lam, 1.0 / mu) * tau) * decay_mean(jnp.abs(lam - 1.0 / mu) * tau))
+    up_low = up_top * jnp.exp(-tau / mu) + ratio * down_low
 
     # Two unknowns per layer: rows 2k-1 and 2k join layers k-1 and k, the first row is the
     # snow's top, the last its ground
     a_g = jnp.stack([ground[:, 0]] + [ground[:, 1]] * 4)                # (5, ncol)
     o, u = (lambda x: x[..., :-1]), (lambda x: x[..., 1:])              # over, under
-    rise, fall = u(up_top) - o(up_low), u(down_top) - o(down_low)
+    rise, fall = u(up_top) - o(up_low), -o(down_low)
     odd = (o(e2) * o(e3) - o(e4) * o(e1), o(e1) * u(e1) - o(e3) * u(e3),
            o(e3) * u(e4) - o(e1) * u(e2), o(e3) * rise - o(e1) * fall)
     even = (u(e2) * o(e1) - o(e3) * u(e4), o(e2) * u(e2) - o(e4) * u(e4),
             u(e1) * u(e4) - u(e2) * u(e3), u(e2) * rise - u(e4) * fall)
-    first = (jnp.zeros_like(tau[..., 0]), e1[..., 0], -e2[..., 0],
-             1.0 - direct[..., 0] - down_top[..., 0])
+    first = (jnp.zeros_like(tau[..., 0]), e1[..., 0], -e2[..., 0], 1.0 - direct[..., 0])
     last = (e1[..., -1] - a_g * e3[..., -1], e2[..., -1] - a_g * e4[..., -1],
             jnp.zeros_like(tau[..., 0]),
             a_g * beam_low[..., -1] - up_low[..., -1] + a_g * down_low[..., -1])

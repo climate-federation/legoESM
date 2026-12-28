@@ -108,14 +108,8 @@ def test_single_precision_and_no_snow():
     pack = (10.0 ** rng.uniform(-3, 1, (4000, 5)), rng.uniform(55, 1500, (4000, 5)), rng.uniform(0.05, 1, 4000),
             rng.uniform(0.05, 0.5, (4000, 2)))
     one, two = (np.asarray(so.snow_layer_albedo(*(jnp.asarray(x, t) for x in pack))) for t in (jnp.float32, jnp.float64))
-    np.testing.assert_allclose(one, two, rtol=0, atol=1e-2)
+    np.testing.assert_allclose(one, two, rtol=0, atol=1e-3)
     assert 0.0 < two.min() and two.max() < 1.0
-    # no snow: the ground (at night, second column, only the diffuse light means anything)
-    bare = np.asarray(so.snow_layer_albedo(jnp.zeros((2, 5)), jnp.full((2, 5), so.RADIUS_MIN_UM),
-                                           jnp.asarray([0.5, -0.2]), jnp.asarray([[0.1, 0.2], [0.3, 0.4]])))
-    np.testing.assert_allclose(bare[0], [[0.1] * 2, [0.2] * 2], atol=0.002)
-    np.testing.assert_allclose(bare[1, :, 1], [0.3, 0.4], atol=0.002)
-    assert np.isfinite(bare).all()
     assert np.isfinite(jax.grad(lambda w: jnp.sum(so.snow_layer_albedo(
         w, jnp.full((2, 5), 100.0), jnp.asarray([0.5, -0.2]), jnp.full((2, 2), 0.1))))(jnp.zeros((2, 5)))).all()
 
@@ -142,13 +136,26 @@ def test_layers_against_an_independent_solution():
         a = ground[c, min(band, 1)]
         want[c, band] = (a * (through[1, 2] + through[2, 2]) - through[0, 2]) / (through[0, 0] - a * through[1, 0])
     got = np.asarray(so.snow_layer_albedo(*map(jnp.asarray, (water, radius, mu, ground))))[..., 0]
-    np.testing.assert_allclose(got[:, 0], want[:, 0], rtol=0, atol=1e-8)
-    np.testing.assert_allclose(got[:, 1], want[:, 1:] @ (so._NIR_WEIGHTS[0] / so._NIR_WEIGHTS[0].sum()), rtol=0, atol=1e-8)
+    np.testing.assert_allclose(got[:, 0], want[:, 0], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(got[:, 1], want[:, 1:] @ (so._NIR_WEIGHTS[0] / so._NIR_WEIGHTS[0].sum()), rtol=0, atol=1e-10)
     assert 0.0 < got.min() and got.max() < 1.0
 
 
-def test_the_beam_passes_the_removable_singularity():
-    """Where lam = 1/mu the closed form is 0/0: values and slope in the sun's height run
+def test_an_empty_layer_lets_all_light_through():
+    x = {k: v[:8] for k, v in _ALBEDO.items()}
+    n = x["water"].shape[1]
+    def put(v, fill): return jnp.concatenate([v[:, :1], jnp.full_like(v[:, :1], fill), v[:, 1:]], axis=1)  # noqa: E306,E704
+    full = so.snow_layer_albedo(x["water"], x["radius"], x["mu"], x["ground"], x["soot"])
+    more = so.snow_layer_albedo(put(x["water"], 0.0), put(x["radius"], 700.0), x["mu"], x["ground"], put(x["soot"], 1e-6))
+    np.testing.assert_allclose(more, full, rtol=0, atol=1e-13)
+    # no snow at all is the ground, at any sun and at night
+    none = so.snow_layer_albedo(jnp.zeros((8, n)), x["radius"], x["mu"].at[:3].set(jnp.asarray([-0.2, 0.0, 1.0])),
+                                x["ground"], x["soot"])
+    np.testing.assert_allclose(none, jnp.stack([x["ground"]] * 2, -1), rtol=0, atol=1e-13)
+
+
+def test_the_beam_runs_through_every_sun_height():
+    """Where lam = 1/mu the usual closed form is 0/0: values and slope in the sun's height run
     through, in a pack of unlike layers (the last snow of a column of the spring runs)."""
     water, ground = jnp.asarray([[0.062, 0.068, 0.072, 0.081, 0.099]]), jnp.full((1, 2), 0.2)
     radius = jnp.asarray([[210.0, 220.0, 261.0, 393.0, 586.0]])

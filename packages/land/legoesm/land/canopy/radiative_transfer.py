@@ -65,7 +65,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
+from legoesm.core.smooth import decay_mean, smooth_max_c1, smooth_min_c1
 
 # Module-local conversion factor (not a physical constant per se).
 APAR_CONVERSION = 4.56           # [W m-2] → [μmol m-2 s-1] for PAR
@@ -299,22 +299,12 @@ def split_sw_components(
 # Shortwave radiative transfer
 # ---------------------------------------------------------------------------
 
-def _decay_mean(y):
-    """(1 - exp(-y)) / y, the mean of exp(-y s) over s in [0, 1]; 1 at y = 0."""
-    near_zero = jnp.abs(y) < 0.02   # coeff-ok: Taylor series there; the quotient's derivatives lose digits
-    series = 1.0
-    for k in range(7, 1, -1):
-        series = 1.0 - y / k * series
-    y_safe = jnp.where(near_zero, 1.0, y)
-    return jnp.where(near_zero, series, -jnp.expm1(-y_safe) / y_safe)
-
-
 def _vcmax_sun_shade(LAI, CI, kn, kb, Vcmax25_C3_leaf, Vcmax25_C4_leaf):
     """Canopy Vcmax25 sunlit/shaded split on the exponential nitrogen profile
     (Sellers 1985 / DifferBESS): (C3 sun, C3 shade, C4 sun, C4 shade), unmasked.
     ``kn * CI`` is the decay exponent over the whole canopy."""
-    total = LAI * _decay_mean(kn * CI)
-    sunlit = LAI * CI * _decay_mean(CI * (kn + kb * LAI))
+    total = LAI * decay_mean(kn * CI)
+    sunlit = LAI * CI * decay_mean(CI * (kn + kb * LAI))
     Vcmax25_C3Sun, Vcmax25_C4Sun = Vcmax25_C3_leaf * sunlit, Vcmax25_C4_leaf * sunlit
     return (Vcmax25_C3Sun, Vcmax25_C3_leaf * total - Vcmax25_C3Sun,
             Vcmax25_C4Sun, Vcmax25_C4_leaf * total - Vcmax25_C4Sun)
@@ -962,14 +952,14 @@ def clm5_canopy_light(sw_down, cos_zenith, alb_vis, alb_nir, ground, share, elai
     phi1, phi2 = _clm5_leaf_angle(xl)
     cz = jnp.maximum(col(cos_zenith), _CLM_COSZ_MIN)
     depth = jnp.minimum((phi1 + phi2 * cz) / cz * vai, _CLM_EXP_MAX)
-    f_sun = _decay_mean(depth)
+    f_sun = decay_mean(depth)
     decay = _CLM_LEAF_N_DECAY * elai
-    top_sun = _decay_mean(decay + depth * elai / jnp.maximum(vai, _CLM_MPE))
+    top_sun = decay_mean(decay + depth * elai / jnp.maximum(vai, _CLM_MPE))
     per_leaf = elai * jnp.where(kinds < _CLM_FIRST_TOP_CAPACITY, f_sun / top_sun, 1.0)
     return CanopyLight(
         fSun=jnp.where(vai > 0.0, f_sun, 0.0),
         par_sun=visible[0], par_sha=visible[1], sw_sun=sun, sw_sha=sha, sw_ground=soil,
-        leaf_sun=per_leaf * top_sun, leaf_sha=per_leaf * (_decay_mean(decay) - top_sun))
+        leaf_sun=per_leaf * top_sun, leaf_sha=per_leaf * (decay_mean(decay) - top_sun))
 
 
 # --- CLM5 snow burial of short vegetation (SatellitePhenologyMod.F90 173-188) ---
