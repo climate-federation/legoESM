@@ -2080,9 +2080,16 @@ def surface_handback_from_payload(payload):
             "checkpoint carries a partial coupler handback: "
             f"{sorted(set(keys) - set(have))} missing.")
     H = SurfaceHandback(*(jnp.asarray(payload[k]) for k in keys))
-    if old:   # L_s changes by 0.01 % per kelvin: at freezing, the ice's T is not kept
+    if old:
+        # Known gap, for the one window of such a file: the temperatures of the charge
+        # were not kept (0.7 % of the liquid water beside the ice per kelvin), and a
+        # frozen lake beside ice, told as liquid by a new run, counts as ice.
         H = H._replace(evap_frozen=jnp.where(H.f_ice > 0.0, frozen_evaporation(
             H.lhflx, H.evap, constants.T_freeze), 0.0))
+        logger.warning(
+            "checkpoint without the sublimated part of the ice's water: recovered "
+            "from the latent heat charged, to about 1 %% of that water, for its "
+            "first window.")
     return H
 
 
@@ -2189,7 +2196,12 @@ def land_window_from_checkpoint(payload, land_k, n_cells, land_sw_net=False):
             "incomplete land cadence state.")
     if "evap" in _hk and "evap_frozen" not in _hk:
         # A file from before the land told which part left ice: what the held
-        # latent heat holds beyond liquid water's at the held skin temperature.
+        # latent heat holds beyond liquid water's at the held skin temperature
+        # (known gap until the next land step: 0.7 % of the water per kelvin
+        # between the skin and the ground it was charged at).
+        logger.warning(
+            "checkpoint without the sublimated part of the land's evaporation: "
+            "recovered from the latent heat held, until the next land step.")
         lh, ev, T = (jnp.asarray(payload[f"land_held_{k}"])
                      for k in ("lhflx", "evap", "T_skin"))
         payload = {**payload, "land_held_evap_frozen": jnp.where(
