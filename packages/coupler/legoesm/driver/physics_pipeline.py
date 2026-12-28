@@ -5765,10 +5765,11 @@ def apply_surface_flux_config(tc, config):
             f"{getattr(getattr(config, 'grid', None), 'grid_type', '?')!r}")
     _dew = bool(getattr(config, "cam_dew_limiter", False))
     _dew_w = float(getattr(config, "cam_dew_limiter_rel_width", 0.01))
+    _held_air = bool(getattr(config, "surface_coupler_air", False))
     if (sbs == "constant" and gzi is None and stc == "legoesm"
             and sss == "dyer1974" and sus == "native" and zml is None
             and _qsal_req is None
-            and not qsal and not lyw and sitl is None and not _dew):
+            and not qsal and not lyw and sitl is None and not _dew and not _held_air):
         # The two surface switches gate this fast path on whether they have
         # anything to SAY, not on whether they are true:
         #   zml is None  -> the experiment stated nothing, so leaving the
@@ -5840,6 +5841,8 @@ def apply_surface_flux_config(tc, config):
         surf = surf._replace(**lyw)
     if _dew:
         surf = surf._replace(cam_dew_limiter=True, cam_dew_limiter_rel_width=_dew_w)
+    if _held_air:
+        surf = surf._replace(coupler_air=True)
     if sitl is not None:
         # MPAS split's ice-tile law (#1320 stage 2).  None = the experiment
         # said nothing, so a turbulence override's own value stands; any

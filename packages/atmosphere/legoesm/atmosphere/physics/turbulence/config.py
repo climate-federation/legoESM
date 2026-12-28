@@ -401,6 +401,15 @@ class SurfaceLayerConfig(NamedTuple):
     # the outbreak onset at -10 K, where its slope is infinite.
     cice_neutral_width: float = CICE_NEUTRAL_WIDTH
     cice_outbreak_width: float = CICE_OUTBREAK_WIDTH
+    # Air the surface laws read.  True: as CESM's coupler, once per physics step
+    # from the lowest layer the radiation of the step before left (before the
+    # drags and the dynamics), held through the turbulence sub-steps, with that
+    # air's density without vapour and CESM's own surface humidities
+    # (PhysicsState.surface_air, core.bulk_flux.cesm_surface_humidity); the land
+    # model gets the same air.  False: every sub-step's current air.  MPAS lane
+    # with sub-steps; set by the driver (ExperimentConfig.surface_coupler_air).
+    # APPENDED LAST.
+    coupler_air: bool = False
 
 
 class SmagorinskyConfig(NamedTuple):
