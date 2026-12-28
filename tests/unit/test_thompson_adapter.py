@@ -30,7 +30,11 @@ import pytest
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
-from legoesm.atmosphere.physics.microphysics.config import ThompsonConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    ThompsonAerosolConfig,
+    ThompsonConfig,
+    validate_thompson_aerosol_config,
+)
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
 from legoesm.atmosphere.physics.microphysics.thompson import thompson_microphysics
 from legoesm.atmosphere.physics.microphysics.thompson_wrf import (
@@ -172,6 +176,20 @@ def test_refusals(case):
                               ThompsonConfig(sed_substeps_max=2000), w=w)
 
 
+@pytest.mark.parametrize("field,bad", [
+    ("sed_substeps_max", 2.5), ("sed_substeps_max", True), ("sed_substeps_max", 0),
+    ("cloud_sedimentation_to_precip", None), ("cloud_sedimentation_to_precip", "false"),
+    ("smoothing", "exact"), ("smoothing", None)])
+def test_unusable_settings_are_refused(case, field, bad):
+    """Not converted: None would switch the booking of settling cloud water off."""
+    T, qv, hyd, p, ph, w = _host(case)
+    with pytest.raises(ValueError, match=field):
+        thompson_microphysics(T, qv, hyd, p, ph, None, None, 300.0,
+                              ThompsonConfig(**{field: bad}), w=w)
+    with pytest.raises(ValueError, match=field):
+        validate_thompson_aerosol_config(ThompsonAerosolConfig(**{field: bad}))
+
+
 def test_lane_kwargs_only_for_thompson():
     from legoesm.atmosphere.physics.microphysics.integration import (
         half_level_w_to_full,
@@ -302,8 +320,9 @@ def test_cloud_sedimentation_counts_as_rain():
     # the adapter reaches both settings through its config
     out_on, _ = _adapter(a, dt)
     out_off, _ = _adapter(a, dt, config=ThompsonConfig(cloud_sedimentation_to_precip=False))
-    assert _rel(out_on.precipitation * dt, ref_on.pptrain) <= _TOL
-    assert _rel(out_off.precipitation * dt, ref_off.pptrain) <= _TOL
+    for out, ref in ((out_on, ref_on), (out_off, ref_off)):
+        assert _rel(out.precipitation * dt,
+                    ref.pptrain + ref.pptsnow + ref.pptgraul + ref.pptice) <= _TOL
     assert ThompsonConfig().cloud_sedimentation_to_precip is True
 
 

@@ -58,6 +58,18 @@ class SFNOConfig(NamedTuple):
         for **MC-Dropout** ensembling — the U-Cast recipe (arXiv:2604.09041,
         10 %, flat across 5–15 %).  0.0 (default) is an exact no-op: the
         network stays deterministic and needs no key.
+    spectral_weights : str
+        ``"per_coefficient"`` (default): one complex weight matrix per
+        spherical-harmonic coefficient.  ``"per_degree"``: one real matrix
+        per total wavenumber (rotation-equivariant; size grows with n_max
+        rather than n_max**2); the network then treats a state and its
+        east-west mirror image alike (see ``spectral_conv``).
+        ``"per_degree_complex"``: one complex matrix per total wavenumber,
+        without that restriction.  Anything else raises.
+    learned_position_embedding : bool
+        ACE2-style learned per-location embedding: one ``embed_dim`` vector
+        per grid point, added to the encoder output, zero-initialised (so it
+        starts as a no-op).  Off by default.
     """
     in_channels: int = 4
     out_channels: int = 4
@@ -67,6 +79,8 @@ class SFNOConfig(NamedTuple):
     residual_prediction: bool = True
     gradient_checkpoint: bool = False
     dropout: float = 0.0
+    spectral_weights: str = "per_coefficient"
+    learned_position_embedding: bool = False
 
 
 class SFNO(eqx.Module):
@@ -84,6 +98,7 @@ class SFNO(eqx.Module):
     encoder: eqx.nn.Linear
     blocks: list[SFNOBlock]
     decoder: eqx.nn.Linear
+    pos_embed: jax.Array | None
     config: SFNOConfig = eqx.field(static=True)
 
     def __init__(
@@ -109,6 +124,7 @@ class SFNO(eqx.Module):
                 embed_dim=config.embed_dim,
                 mlp_expansion=config.mlp_expansion,
                 dropout=config.dropout,
+                spectral_weights=config.spectral_weights,
                 key=block_keys[i],
             )
             for i in range(config.n_blocks)
@@ -118,6 +134,10 @@ class SFNO(eqx.Module):
         self.decoder = eqx.nn.Linear(
             config.embed_dim, config.out_channels, key=k_dec
         )
+        self.pos_embed = (
+            jnp.zeros((int(grid.n_lat), int(grid.n_lon), config.embed_dim),
+                      self.encoder.weight.dtype)
+            if config.learned_position_embedding else None)
 
     def __call__(
         self,
@@ -151,6 +171,8 @@ class SFNO(eqx.Module):
 
         # Encoder: (n_lat, n_lon, in_channels) → (n_lat, n_lon, embed_dim)
         x = jax.vmap(jax.vmap(self.encoder))(x)
+        if self.pos_embed is not None:
+            x = x + self.pos_embed
 
         # Processor: N SFNO blocks.  When ``gradient_checkpoint`` is
         # set, wrap each block call in ``jax.checkpoint`` so the
@@ -168,9 +190,10 @@ class SFNO(eqx.Module):
         )
         for block, block_key in zip(self.blocks, block_keys):
             if self.config.gradient_checkpoint:
+                # keep prevent_cse=True (JAX's default): outside a scan the GPU
+                # compiler otherwise merges the recomputation away
                 x = jax.checkpoint(
                     lambda x_, k_, b=block: b(x_, grid, key=k_),
-                    prevent_cse=False,
                 )(x, block_key)
             else:
                 x = block(x, grid, key=block_key)

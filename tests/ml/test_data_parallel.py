@@ -20,6 +20,7 @@ from legoesm.training.data_parallel import (
     data_parallel_training_loop,
     mpi_abort_on_uncaught,
     _abort_multirank_job,
+    _phase_clock,
 )
 
 
@@ -95,6 +96,41 @@ def test_all_reduce_grad_mean_single_process_identity():
     out = all_reduce_grad_mean(grad, 1)                  # num_processes=1 -> identity
     assert np.allclose(np.asarray(out["a"]), [1.0, 2.0])
     assert float(out["b"]) == 3.0
+
+
+def test_grad_reduce_rejects_an_unknown_name():
+    with pytest.raises(ValueError, match="grad_reduce"):
+        all_reduce_grad_mean({"a": jnp.ones(2)}, 1, grad_reduce="nccl")
+
+
+def test_xla_grad_reduce_without_jax_distributed_is_an_error():
+    # Two data-parallel ranks claimed, one JAX process: no silent MPI fallback.
+    with pytest.raises(RuntimeError, match="process_count"):
+        all_reduce_grad_mean({"a": jnp.ones(2)}, 2, grad_reduce="xla")
+    for n in (1, 2):
+        with pytest.raises(ValueError, match="bucket=True"):
+            all_reduce_grad_mean({"a": jnp.ones(2)}, n, grad_reduce="xla",
+                                 bucket=False)
+
+
+def test_phase_clock_is_off_by_default_and_logs_phases_when_on(
+        monkeypatch, caplog):
+    import logging
+    monkeypatch.delenv("LEGOESM_DP_PHASE_TIMING", raising=False)
+    off = _phase_clock()
+    assert off.on is False and off("x", jnp.ones(1)) is None
+    with caplog.at_level(logging.INFO):
+        off.report()
+    assert "dp phases" not in caplog.text
+    monkeypatch.setenv("LEGOESM_DP_PHASE_TIMING", "1")
+    on = _phase_clock()
+    on("first", jnp.ones(3))
+    on("second", None)
+    with caplog.at_level(logging.INFO):
+        on.report()
+    import re
+    assert re.search(r"dp phases \(s\): first=\d+\.\d{3} second=\d+\.\d{3}$",
+                     caplog.text.strip().splitlines()[-1]), caplog.text
 
 
 def test_grad_bucket_reconstructs_pytree(monkeypatch):
@@ -588,3 +624,73 @@ def test_mpi_abort_on_uncaught_lets_every_clean_exit_through(exit_code):
     with pytest.raises(SystemExit):
         _boom()
     assert comm.aborts == []
+
+
+def test_epoch_shuffle_is_reproducible_across_processes_and_resume():
+    """The per-epoch order is a pure function of (seed, epoch, n): two
+    processes draw the same order, and a resume at (epoch 1, step 3) visits
+    exactly the samples the uninterrupted run visited from there on."""
+    from legoesm.training.data_parallel import (
+        epoch_permutation,
+        mpi_data_parallel_training_loop,
+    )
+
+    n = 7
+    samples = [jnp.asarray(float(i)) for i in range(n)]
+    np.testing.assert_array_equal(epoch_permutation(0, 1, n), epoch_permutation(0, 1, n))
+    assert sorted(epoch_permutation(0, 1, n)) == list(range(n))
+    assert list(epoch_permutation(0, 0, n)) != list(epoch_permutation(0, 1, n))
+
+    def run(**kw):
+        seen = []
+
+        def place(s):
+            seen.append(int(np.asarray(s)))
+            return jax.device_put(s)
+
+        w = jnp.asarray(0.0)
+        opt = optax.sgd(1e-3)
+        mpi_data_parallel_training_loop(
+            lambda p, s: (p - s) ** 2, w, opt.init(w), opt, samples, 2, 1,
+            place=place, epoch_order=lambda e: epoch_permutation(0, e, n), **kw)
+        return seen
+
+    full = run()
+    assert full[:n] == list(epoch_permutation(0, 0, n))
+    assert full[n:] == list(epoch_permutation(0, 1, n))
+    resumed = run(start_epoch=1, start_step=3, start_losses=(0.0, 0.0, 0.0))
+    assert resumed == full[n + 3:]
+
+
+def test_prefetch_keeps_order_reads_ahead_and_reraises():
+    """The loop's one-ahead prefetch yields every scheduled sample in order,
+    has read the next one by the time the current one is used, and surfaces
+    a read error at the step that needed it."""
+    from legoesm.training.data_parallel import _prefetched
+
+    reads = []
+
+    class Lazy:
+        def __getitem__(self, k):
+            reads.append(k)
+            if k == 9:
+                raise OSError("bad record")
+            return k * 10
+
+    todo = [(0, 3), (1, 1), (2, 2)]
+    got = []
+    for i, s in _prefetched(Lazy(), todo):
+        got.append((i, s))
+        if i == 0:
+            import time
+            for _ in range(200):            # the next read is in flight/done
+                if len(reads) >= 2:
+                    break
+                time.sleep(0.01)
+            assert reads[:2] == [3, 1]
+    assert got == [(0, 30), (1, 10), (2, 20)]
+    seen = []
+    with pytest.raises(OSError, match="bad record"):
+        for i, s in _prefetched(Lazy(), [(0, 1), (1, 9), (2, 2)]):
+            seen.append(i)
+    assert seen == [0]

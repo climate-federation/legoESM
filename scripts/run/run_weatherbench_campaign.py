@@ -1,13 +1,12 @@
 #!/usr/bin/env python
-"""WeatherBench 3-family forecast campaign — one driver, runs on Ginsburg or Derecho.
+"""WeatherBench 2-family forecast campaign — one driver, runs on Ginsburg or Derecho.
 
-Trains and scores the three legoESM atmosphere families through the SHARED AIMIP
+Trains and scores the two legoESM atmosphere families through the SHARED AIMIP
 spectral stack, then plots a lead-time scorecard against the published
 WeatherBench-2 leaderboard:
 
     * ``physics``    -> differentiable trainable-physics params (NeuralGCM-hybrid)
     * ``neural_gcm`` -> per-column MLP physics (NeuralGCM-style)
-    * ``sfno``       -> SFNO replaces gridded physics, dycore retained
 
 It is a THIN orchestrator: it does NO training/eval/plot numerics of its own.
 Each stage delegates to the canonical entry points, so the campaign rolls
@@ -49,12 +48,12 @@ for _p in (_REPO, _REPO / "scripts" / "run", _REPO / "scripts" / "validate",
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-VALID_MODES = ("physics", "neural_gcm", "sfno")
+VALID_MODES = ("physics", "neural_gcm")
 VALID_STAGES = ("train", "eval", "plot")
 _SECONDS_PER_HOUR = 3600.0
 
-# The neural families (column MLP / SFNO) replace the physics pipeline; the
-# WB2 eval driver names them by the training MODE, which is what the checkpoint
+# The neural family (column MLP) replaces the physics pipeline; the
+# WB2 eval driver names it by the training MODE, which is what the checkpoint
 # was built with — so the campaign mode == the eval --mode verbatim.
 
 
@@ -75,6 +74,7 @@ class CampaignConfig(NamedTuple):
     metric: str
     smoke: bool
     resume: bool = False
+    n_val_windows: int = 0
 
 
 def _parse_csv_ints(s, name):
@@ -124,7 +124,7 @@ def _load_campaign_yaml(config_path) -> dict:
 def build_campaign_config_from_args(argv=None) -> CampaignConfig:
     """Parse CLI into a CampaignConfig. Import-light + JAX-free (login-node testable)."""
     p = argparse.ArgumentParser(
-        description="WeatherBench 3-family forecast campaign (train + eval + scorecard).")
+        description="WeatherBench 2-family forecast campaign (train + eval + scorecard).")
     p.add_argument("--config", default="config/wb/campaign/spectral_t63.yaml",
                    help="Campaign YAML (same one every family trains + evals with).")
     p.add_argument("--modes", default=",".join(VALID_MODES),
@@ -189,6 +189,12 @@ def build_campaign_config_from_args(argv=None) -> CampaignConfig:
         n_epochs = _yml_int(yml, "n_epochs", None)
         if n_epochs < 1:
             raise SystemExit(f"{a.config}: n_epochs must be >= 1, got {n_epochs}")
+    # Held-out windows the trainer scores each epoch (its per-term validation
+    # losses); 0 = no validation pass, the trainer's own default.
+    from train_weatherbench_scale import _yml_int
+    n_val_windows = _yml_int(yml, "n_val_windows", 0)
+    if n_val_windows < 0:
+        raise SystemExit(f"{a.config}: n_val_windows must be >= 0, got {n_val_windows}")
     eval_year = a.eval_year
     if eval_year is None:
         _years = yml.get("eval_years")
@@ -212,6 +218,7 @@ def build_campaign_config_from_args(argv=None) -> CampaignConfig:
         metric=a.metric,
         smoke=a.smoke,
         resume=a.resume,
+        n_val_windows=n_val_windows,
     )
 
 
@@ -242,6 +249,8 @@ def build_train_argv(cfg: CampaignConfig, mode: str) -> list:
         argv += ["--epochs", str(cfg.n_epochs)]
     if cfg.smoke:
         argv += ["--smoke"]
+    if cfg.n_val_windows > 0:
+        argv += ["--val-windows", str(cfg.n_val_windows)]
     return argv
 
 

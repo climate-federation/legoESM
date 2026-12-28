@@ -290,7 +290,7 @@ def test_physics_increments_add_no_wave_the_polar_filter_removes(setup):
     dp = np.asarray(sigma.layer_thickness_dp(ref.p_s))
     dp_u, dp_v = np.asarray(interp_cell_to_uface(jnp.asarray(dp))), np.asarray(interp_cell_to_vface_halo(jnp.asarray(dp)))
     mask, mask_v = np.asarray(model._polar_mask), np.asarray(model._polar_mask_v)
-    assert (mask == 0).sum() > n_lon // 4                          # rows with removed waves
+    assert min((mask == 0).sum(), (mask_v[1:-1] == 0).sum()) > n_lon // 4      # both masks remove waves
     got = {"u": np.asarray(out.u - ref.u)[:, :-1], "v": np.asarray(out.v - ref.v), "T": np.asarray(out.T - ref.T)}
     for name, x in got.items():
         hat = np.fft.rfft(x, axis=1) * (1.0 - (mask_v if name == "v" else mask))[..., None]
@@ -311,6 +311,42 @@ def test_physics_increments_add_no_wave_the_polar_filter_removes(setup):
     given = w * (constants.c_pd * dT + (u_c + 0.5 * du) * du + (v_c + 0.5 * dv) * dv)
     taken = w * (constants.c_pd * got["T"] + ke(out) - ke(ref))
     assert abs(taken.sum() - given.sum()) < 1e-11 * np.abs(given).sum()
+
+
+def test_heat_of_the_water_stage_adds_no_wave_the_polar_filter_removes(setup):
+    """A column left with negative condensate is paid from its vapour with latent
+    heat after the physics.  That heat goes through the polar filter as well: no
+    wave above the cutoff stays in T, and each row and level keeps its heat."""
+    grid, sigma, state = setup
+    model = _model(grid, sigma, fix_mass=False, use_polar_filter=True)
+    rng = np.random.default_rng(13)
+    q_c = np.zeros(state.T.shape)
+    q_c[0, 3], q_c[1, 7], q_c[8, 5] = -1e-5, -2e-5, -3e-5      # two filtered rows, one not
+    st = state._replace(p_s=jnp.asarray(1.0e5 * rng.uniform(0.7, 1.0, (grid.n_lat, grid.n_lon))),
+                        tracers={**state.tracers, "q_c": jnp.asarray(q_c)})
+    mask = np.asarray(model._polar_mask)
+    assert (mask[:2] == 0).any(axis=1).all() and (mask[8] == 1).all()
+
+    def removed(x):
+        hat = np.fft.rfft(np.asarray(x), axis=1) * (1.0 - mask)[..., None]
+        return np.abs(np.fft.irfft(hat, n=grid.n_lon, axis=1)).max()
+    column, row = (model._apply_safety_rails(st, polar_mask=m) for m in (None, model._polar_mask))
+    dT_c, dT_r = np.asarray(column.T - st.T), np.asarray(row.T - st.T)
+    assert removed(dT_c) > 0.1 * np.abs(dT_c[0]).max() > 1e-3      # the stage's own heat has them
+    assert removed(dT_r) < 1e-12 * 280.0
+    m = np.asarray(grid.area)[..., None] * np.asarray(sigma.layer_thickness_dp(st.p_s))
+    np.testing.assert_allclose((m * dT_r).sum(1), (m * dT_c).sum(1), rtol=0, atol=1e-11 * np.abs(m * dT_c).sum(1).max())
+    np.testing.assert_allclose(dT_r[8], dT_c[8], rtol=0, atol=1e-12)
+    # heat outranks the guard T_min: a row already at T_min ends a little below it
+    # beside the heated cell, and no energy is created
+    cold = st._replace(T=jnp.full_like(st.T, model.config.T_min))
+    dT = np.asarray(model._apply_safety_rails(cold, polar_mask=model._polar_mask).T - cold.T)
+    assert -0.1 * dT_c.max() < dT.min() < 0.0
+    np.testing.assert_allclose((m * dT).sum(1), (m * dT_c).sum(1), rtol=0, atol=1e-11 * np.abs(m * dT_c).sum(1).max())
+    # the step hands its own mask to the stage
+    out = model.step(st, DT, physics_fn=_counting(_zeros)[0])
+    ref = model.step(st._replace(tracers={**st.tracers, "q_c": jnp.zeros_like(st.T)}), DT, physics_fn=_counting(_zeros)[0])
+    assert removed(out.T - ref.T) < 1e-11 * np.abs(np.asarray(out.T - ref.T)).max()
 
 
 def test_physics_heat_of_a_row_counts_the_cell_area(setup):

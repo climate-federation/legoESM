@@ -5,7 +5,7 @@ Finite-volume flux-form transport of tracer MASS ``W_k = p_s dsigma_k q_k``
 DISCRETE AIR-MASS CHANGE (the SPEEDY dycore, ``speedy_pe.py``).  Built so
 that a uniform tracer stays uniform to round-off (free-stream consistency)
 while tracer mass changes only through the column boundary that also moves
-the air (and through explicit physics sources), and q stays non-negative:
+the air, and q stays non-negative:
 
 Cells
     Row j spans ``mu_{j-1/2} .. mu_{j+1/2}`` with ``mu_{j+1/2} - mu_{j-1/2} =
@@ -46,7 +46,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.flux_limiters import van_leer_face_values
+from legoesm.core.flux_limiters import (
+    grad_safe_ratio,
+    ratio_grad_floor,
+    van_leer_face_values,
+)
 from legoesm.core.smooth import smooth_min_c1
 
 
@@ -222,32 +226,29 @@ def _outflow(fu, fv, fw, m: GaussianFVMetrics):
     return out_h + out_v
 
 
-def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width,
-                      sink=None):
+def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width):
     """``(dW/dt, surface flux)`` [Pa/s]: every cell's outgoing fluxes scaled
     by its positive-definite factor (one shared flux per face, scaled by its
     donor); the second is the limited tracer flux through the surface
-    interface (+ down: out of the atmosphere).
-    ``sink`` (>= 0, Pa/s): a physics loss of the cell this sub-step, reserved
-    from the donor budget first (so W stays >= 0 whenever the physics' own
-    sink fits in W)."""
-    # reconstruct from q >= 0: a deficit left by an infeasible sink must not
-    # reverse a face flux against the air (W keeps its signed deficit).
+    interface (+ down: out of the atmosphere)."""
+    # reconstruct from q >= 0: a mass left negative by an infeasible physics
+    # sink must not reverse a face flux against the air (W keeps its sign).
     # KNOWN DIFFERENCE from the smooth-default rule: this max and the one on
     # ``avail`` below stay hard (vote: author keep, GLM keep, codex smooth);
     # they bind only at q = 0 or on infeasible input, and the shared van Leer
     # faces they feed are a hard limiter anyway.
     fu, fv, fw = _tracer_face_fluxes(jnp.maximum(q, 0.0), air, sigma_coord)
     out = _outflow(fu, fv, fw, m) * dt_sub
-    avail = W if sink is None else W - sink.astype(jnp.result_type(W, sink)) * dt_sub
-    # a physics sink larger than the mass left is infeasible input: the cell
-    # then exports nothing (factor 0) instead of a sign-reversed flux; the
-    # deficit stays visible as negative W (the physics' own budget error)
-    avail = jnp.maximum(avail, 0.0)
+    avail = jnp.maximum(W, 0.0)      # a negative mass exports nothing
     # active only where the budget can bind (grad-safe: inactive cells never
     # divide); factor 1 exactly above the C1 band
     active = avail < (1.0 + width) * out
-    ratio = jnp.where(active, avail / jnp.where(active, out, 1.0), 2.0 + width)
+    # 1/out**2 in the division derivative underflows to NaN for a vanishing
+    # export (~1e-200 Pa of cloud tracer): the value is unchanged, and the
+    # gradient is cut there (negligible, not exact)
+    ratio = jnp.where(active, grad_safe_ratio(
+        avail, jnp.where(active, out, 1.0),
+        out > ratio_grad_floor(out.dtype)), 2.0 + width)
     s = smooth_min_c1(jnp.ones_like(ratio), ratio, width)       # <= min(1, ratio)
     s = jnp.where(active, s, 1.0)
     # donor scaling: u-faces (west face of i: donor i-1 if >0 else i)
@@ -270,32 +271,16 @@ def transport_rate(q, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
 
 
 def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
-                   sigma_coord, dt: float, n_sub: int, width: float,
-                   source: dict | None = None, air_source=None,
-                   composition_source=None) -> tuple[dict, dict, jax.Array]:
+                   sigma_coord, dt: float, n_sub: int,
+                   width: float) -> tuple[dict, dict]:
     """Advance tracer masses ``W`` [Pa] (name -> (n_lat, n_lon, nlev)) over
     ``dt`` in ``n_sub`` forward sub-steps on the air fluxes ``air``; the air
     of sub-step s is ``Pi0`` advanced by the same fluxes (so q = W / Pi).
-    ``source``: per-tracer mass source [Pa/s] (physics), added each sub-step
-    (its negative part reserved from the limiter's donor budget);
-    ``air_source`` the air's [Pa/s] (all of it); ``composition_source``
-    [Pa/s] the part of it that carries every tracer at its CURRENT mixing
-    ratio (an explicit air source of local composition), applied as
-    ``q * composition_source`` each sub-step.
 
     Returns ``(W1, R)``: ``R`` [Pa] (name -> (n_lat, n_lon)) is the tracer
     mass that left through the surface interface over ``dt`` (+ = out of the
-    atmosphere), i.e. the surface reservoir's gain: with ``source`` the only
-    other exchange, ``sum(W1 - W) = sum(source) dt - sum(R)`` per unit area
-    over the globe, to round-off.
-
-    ``deficit`` (third return) [Pa]: the largest amount by which a cell's
-    physics sink over a sub-step exceeded the (non-negative part of the)
-    tracer mass it held at that sub-step; 0 when every sink fits, NaN if any
-    input was.  A positive deficit means the update is INFEASIBLE (the sink,
-    e.g. computed by lagged physics, removes more than the inventory being
-    advanced) and W1 went negative there: the caller must refuse the update
-    (no clipping: the deficit is the physics' budget error)."""
+    atmosphere), i.e. the surface reservoir's gain: ``sum(W1 - W) = -sum(R)``
+    per unit area over the globe, to round-off."""
     if int(n_sub) != n_sub or n_sub < 1:
         raise ValueError(f"n_sub must be an int >= 1, got {n_sub!r}")
     # ``width`` is STATIC (a Python number): the limiter branches on it
@@ -306,66 +291,30 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
         raise ValueError(f"limiter width must be finite and >= 0, got {width!r}")
     dts = dt / n_sub
     air_rate = -_div(air.hu, air.hv, m) - (air.g[..., 1:] - air.g[..., :-1])
-    if air_source is not None:
-        air_rate = air_rate + air_source
     names = sorted(W)
-    W0 = W
 
     def body(_, carry):
-        Pi, Ws, Rs, deficit = carry
+        Pi, Ws, Rs = carry
         new, newr = [], []
-        for k, Wk, Rk in zip(names, Ws, Rs):
-            q = Wk / Pi
-            src = None if source is None else source.get(k)
-            if composition_source is not None:
-                c = q * composition_source
-                src = c if src is None else src + c
-            sink = None if src is None else jnp.maximum(-src, 0.0)
-            if sink is not None:
-                # feasibility of the sink against the inventory advanced NOW
-                # (NaN-propagating: a NaN is never "feasible").  A round-off-
-                # negative W left by the limiter (~1e-14 relative) in a cell
-                # without a sink is not a sink deficit, nor is a sink that
-                # drains the cell exactly up to the round-off accumulated
-                # over the sub-steps (n_sub updates of an inventory of at
-                # most |W0| + n_sub sink dts: 8 n_sub ulp of that).
-                # in the inventory update's precision (not the source's):
-                # the update adds the promoted source times dts
-                wdt = jnp.result_type(Wk, sink)
-                take = sink.astype(wdt) * dts
-                eps = jnp.finfo(wdt).eps
-                tol = 8.0 * n_sub * eps * (jnp.abs(W0[k]) + n_sub * take)
-                deficit = jnp.maximum(deficit, jnp.max(
-                    take - jnp.maximum(Wk, 0.0) - tol))
-            dW, f_sfc = _limited_tendency(Wk, q, air, m, sigma_coord, dts, width,
-                                          sink)
-            if src is not None:
-                dW = dW + src
+        for Wk, Rk in zip(Ws, Rs):
+            dW, f_sfc = _limited_tendency(Wk, Wk / Pi, air, m, sigma_coord, dts,
+                                          width)
             new.append(Wk + dts * dW)
             newr.append(Rk + dts * f_sfc)
-        return Pi + dts * air_rate, tuple(new), tuple(newr), deficit
+        return Pi + dts * air_rate, tuple(new), tuple(newr)
 
     R0 = tuple(jnp.zeros_like(W[k][..., 0]) for k in names)
-    _, Ws, Rs, deficit = jax.lax.fori_loop(
-        0, n_sub, body,
-        (Pi0, tuple(W[k] for k in names), R0, jnp.zeros((), Pi0.dtype)))
-    # a non-finite inventory (any tracer, source or not) is never feasible:
-    # the deficit is NaN so step() refuses it
-    for Wk in Ws:
-        deficit = jnp.where(jnp.all(jnp.isfinite(Wk)), deficit, jnp.nan)
-    return dict(zip(names, Ws)), dict(zip(names, Rs)), deficit
+    _, Ws, Rs = jax.lax.fori_loop(
+        0, n_sub, body, (Pi0, tuple(W[k] for k in names), R0))
+    return dict(zip(names, Ws)), dict(zip(names, Rs))
 
 
 def required_substeps(Pi0, Pi1, air: AirFluxes, m: GaussianFVMetrics, dt: float,
-                      width: float, composition_source=None):
-    """Smallest sub-step count keeping every cell's air export per sub-step,
-    plus a local-composition air sink (which a uniform tracer pays), below its
-    smallest air
-    over the step divided by ``1 + width/2`` (the bound under which a uniform
-    tracer never meets the limiter)."""
+                      width: float):
+    """Smallest sub-step count keeping every cell's air export per sub-step
+    below its smallest air over the step divided by ``1 + width/2`` (the bound
+    under which a uniform tracer never meets the limiter)."""
     out = _outflow(air.hu, air.hv, air.g, m) * (1.0 + 0.5 * width)
-    if composition_source is not None:
-        out = out + jnp.maximum(-composition_source, 0.0)
     return jnp.ceil(jnp.max(out * dt / jnp.minimum(Pi0, Pi1)))
 
 

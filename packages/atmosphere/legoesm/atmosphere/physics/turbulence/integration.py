@@ -748,6 +748,12 @@ def _resolve_prescribed_surface_fluxes(scheme_config, phys_state, rho):
       unchanged by ``update_physics_state``; the training rollout anchors
       them once per window from ERA5, and NO density conversion is applied.
 
+    ``surface_cd_override`` [-] is the alternative to the stress pair: the
+    drag coefficient of the scheme's own constant bulk law, so the stress
+    follows the model's wind.  It is refused together with a prescribed stress
+    (two momentum boundaries) and under any other bulk law, which would ignore
+    it.
+
     The overrides land in ``scheme_config.surface.prescribed_*`` so the
     scheme kernel applies them as the diffusion's lower boundary condition
     (never additionally as a forcing tendency -- that would count the flux
@@ -784,6 +790,22 @@ def _resolve_prescribed_surface_fluxes(scheme_config, phys_state, rho):
     evp = getattr(phys_state, "surface_evap_override_kg_m2_s", None)
     tux = getattr(phys_state, "surface_tau_x_override_pa", None)
     tuy = getattr(phys_state, "surface_tau_y_override_pa", None)
+    cd = getattr(phys_state, "surface_cd_override", None)
+    if cd is not None:
+        surface = scheme_config.surface
+        if any(t is not None for t in (tux, tuy, surface.prescribed_tau_x_pa,
+                                       surface.prescribed_tau_y_pa)):
+            raise ValueError(
+                "_resolve_prescribed_surface_fluxes: a drag coefficient "
+                "(surface_cd_override) and a prescribed surface stress are two "
+                "momentum boundaries; give exactly one.")
+        if surface.bulk_scheme != "constant":
+            raise ValueError(
+                "_resolve_prescribed_surface_fluxes: surface_cd_override is the "
+                "coefficient of the 'constant' bulk law; bulk_scheme="
+                f"{surface.bulk_scheme!r} would ignore it.")
+        scheme_config = scheme_config._replace(
+            surface=surface._replace(Cd_neutral=cd))
     if (wth is None and wqv is None and shf is None and lhf is None and evp is None
             and tux is None and tuy is None):
         return scheme_config
@@ -1697,6 +1719,7 @@ def _make_mpas_turbulence(
         icon_tiles = []
         icon_glacier_exchange = None
         _ow_flux = None
+        _hb_wh = 0.0
         _ice_flux = None
         # Host-side check on the factory's concrete mask (a jnp reduction
         # here would be staged under jit); a traced mask is the driver's to
@@ -1925,6 +1948,8 @@ def _make_mpas_turbulence(
                 _hb_sh, _hb_lh, _hb_ev = (_hb_cells("shflx_hb"),
                                           _hb_cells("lhflx_hb"),
                                           _hb_cells("evap_hb"))
+                if forcing.get("water_heat_hb") is not None:
+                    _hb_wh = _hb_cells("water_heat_hb")
             else:
                 _w_bulk = 1.0 - _fl
                 _hb_sh = _hb_lh = _hb_ev = 0.0
@@ -2017,7 +2042,10 @@ def _make_mpas_turbulence(
                     "with forcing['shflx_land_bulk_weight'].")
             _surface_flux = (
                 _tx, _ty,
-                _w_bulk * _sh + _fl * _sh_land + _hb_sh,
+                # + the sensible heat of rain and evaporated water, which the
+                # atmosphere's energy has no store for: into the heat lower
+                # boundary, taken out of the reported flux again below.
+                _w_bulk * _sh + _fl * _sh_land + _hb_sh + _hb_wh,
                 _w_bulk * _lh + _fl * _lh_land + _hb_lh,
                 _us,
             )
@@ -2412,6 +2440,8 @@ def _make_mpas_turbulence(
         # surface fluxes (or turbulence "none") simply leaves the fields
         # unset, byte-identical to the pre-export tendency.
         _shf = getattr(turb_out, "shflx", None)
+        if _shf is not None:
+            _shf = _shf - _hb_wh
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
         # Surface stress on the surface [Pa, +east/north]: minus the column
