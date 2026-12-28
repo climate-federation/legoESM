@@ -30,6 +30,7 @@ import random
 import subprocess
 import timeit
 from unittest.mock import patch
+import zlib
 
 import jax
 import jax.numpy as jnp
@@ -55,8 +56,8 @@ from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs
 # BechtoldConfig is what the deck config/amip/amip_ifs49r1.yaml runs.
 OPENIFS = dict(ifs_hard_switches=True, ifs_shallow_nosupply="first_guess",
                ifs_openifs_cloud_top_fixer=True, ifs_enthalpy_correction="off")
-# what can end the ascent (cuascn.F90:634-640)
-ENDS = ("kinetic energy", "overshoot limit", "mass flux or no condensation")
+# what can end the ascent (OpenIFS 8f6f722 cuascn.F90:698-726)
+ENDS = ("kinetic energy", "overshoot limit", "no condensation", "mass flux")
 
 
 # ---------------------------------------------------------------------------
@@ -87,13 +88,20 @@ def _with_stages(column, scale):
                 w2=st["zwu2h"], buoy=st["zbuoh"], lu=st["zlu"], tu=st["ztu"])
             return out
 
+        def keep_entrainment(lo, hi, body, init):
+            def level(i, st):
+                out = body(i, st)       # level JK = hi + 2 - i; cuascn returns only PDMFEN,
+                return dict(out, entrained=out["entrained"].at[hi + 2 - i].set(out["zdmfen"]))
+            return loop(lo, hi, level, dict(init, entrained=jnp.zeros_like(init["pmfu"])))
+
         def updraught(*a, **k):
             x = inspect.signature(cuascn).bind(*a, **k).arguments
             x.update({n: x[n] * f for n, f in scale.items()})
-            out = cuascn(**x)
+            with patch.object(jax.lax, "fori_loop", keep_entrainment):
+                out = cuascn(**x)       # the entrainment minus the first-guess detrainment
             seen["ascent"] = dict(
                 {n: out[n] for n in ("kcbot", "kctop", "ktype", "ldcum", "pmfu", "zbuo",
-                                     "pkineu", "plu", "plrain", "ptu", "pdmfen",
+                                     "pkineu", "plu", "plrain", "ptu", "pdmfen", "entrained",
                                      "ptenh", "pqenh", "pmfude_rate")},
                 **{n: x[n] for n in ("paph", "pgeo", "pgeoh", "pten", "pqen", "pqsen")},
                 entry_ktype=x["ktype"],
@@ -232,11 +240,12 @@ def openifs_summary(col, w, i=0):
 # ---------------------------------------------------------------------------
 # one column, level by level
 # ---------------------------------------------------------------------------
-def level_table(stages, i=0, *, detrpen=ascent.DETRPEN, constant=None):
+def level_table(stages, i=0, *, constant=None):
     """Budget of the kinetic energy K = w**2/2 of a column that enters CUASCN as
-    deep (cuascn.F90:596-640), from the departure level up to the first level
+    deep (cuascn.F90:647-667), from the departure level up to the first level
     without an updraught: K(jk) = K(jk+1)*(1-d)/(1+d) + g*dz*ZFACBUO*B/(1+d),
-    d = min(1, (1+Z_CWDRAG)*E/M).  Exact switches only."""
+    d = min(1, (1+Z_CWDRAG)*E/M), E the entrainment or, where there is none, the
+    first-guess detrainment.  Exact switches only."""
     t, a = ({k: v[i] for k, v in stages[s].items()} for s in ("trigger", "ascent"))
     if a["entry_ktype"] != 1 or not t["ldcum"]:
         raise ValueError("level_table needs a column the trigger calls deep")
@@ -253,11 +262,9 @@ def level_table(stages, i=0, *, detrpen=ascent.DETRPEN, constant=None):
             m1, k1 = a["pmfu"][jk + 1], a["pkineu"][jk + 1]
             if not m1 > 0.0:
                 break
-            rh = min(1.0, a["pqen"][jk] / a["pqsen"][jk])
-            turb = min(detrpen * dz, ascent.ZDETR_MAX) * m1 * (ascent.ZDETR_RH - rh)
-            en = a["pdmfen"][jk] + turb          # PDMFEN is entrainment minus detrainment
-            en = en if en > 1e-9 * m1 else 0.0   # 0 in the first layer (ZOENTR not set yet)
-            d = min(1.0, (1.0 + const("Z_CWDRAG")) * (en if en > 0.0 else turb) / m1)
+            en = a["entrained"][jk]
+            d = min(1.0, (1.0 + const("Z_CWDRAG")) * (en if en > 0.0 else en - a["pdmfen"][jk])
+                    / m1)
             tv = a["ptenh"][jk] * (1.0 + th.RETV * a["pqenh"][jk])
             mean_b = 0.5 * (a["zbuo"][jk] + a["zbuo"][jk + 1])
             work = th.RG * dz * const("ZFACBUO") * mean_b / tv / (1.0 + d)
@@ -270,10 +277,12 @@ def level_table(stages, i=0, *, detrpen=ascent.DETRPEN, constant=None):
                 entrained=en / m1, detrained=a["pmfude_rate"][jk] / m1,
                 mass_flux_ratio=a["pmfu"][jk] / m1, k_kept=kept, k_buoy=work, k=kept + work,
                 k_port=a["pkineu"][jk],
+                # the buoyancy is written, and the energy test made, only where water condenses
                 ends=("" if a["pmfu"][jk] > 0.0 else
+                      ENDS[2] if a["zbuo"][jk] == 0.0 else
                       ENDS[0] if kept + work <= 0.0 else
                       ENDS[1] if a["zbuo"][jk] <= ascent.ZBUO_TOP and lapse >= ascent.ZLAPSE_TOP
-                      else ENDS[2]))
+                      else ENDS[3]))
         rows.append({k: (v if isinstance(v, (int, str)) else float(v)) for k, v in row.items()})
         if row.get("ends"):
             break
@@ -489,8 +498,7 @@ def column_statistics(col, host_out, o, stages):
         # one layer above the updraught's top: the level the trigger would call top
         next_top=nan(pick(np.maximum(o.kctop - 1, 1))),
         heating=np.sum(host_out.dT_dt * dp, axis=1) * constants.c_pd / constants.g,
-        rain=(o.pmflxr[:, -1] + o.pmflxs[:, -1]) * 86400.0,     # kg m-2 s-1 -> mm/day
-        cape=o.pcape, base_mass_flux=np.max(o.pmfu, axis=1))
+        rain=(o.pmflxr[:, -1] + o.pmflxs[:, -1]) * 86400.0)     # kg m-2 s-1 -> mm/day
 
 
 def slug(name):
@@ -554,7 +562,7 @@ def main_columns(out_dir, folders, only=None):
                   % s["heating"].mean(), flush=True)
         np.savez_compressed(out_dir / f"columns_{slug(name)}.npz", grid=name,
                             nlev=g[0].shape[1], provenance=json.dumps(_provenance()),
-                            sample=json.dumps([Path(f).name for f in folders]), **res)
+                            sample=zlib.crc32(c["ph"][:, -1].tobytes()), **res)
 
 
 REFERENCE = "L137"
@@ -562,16 +570,18 @@ REFERENCE = "L137"
 
 def read_columns(out_dir):
     """{grid: {arm: {statistic: array}}} and {grid: level count} of the columns part."""
-    data, nlev = {}, {}
+    data, nlev, sample = {}, {}, {}
     for f in sorted(Path(out_dir).glob("columns_*.npz")):
         with np.load(f) as z:
             name = str(z["grid"])
-            nlev[name] = int(z["nlev"])
+            nlev[name], sample[name] = int(z["nlev"]), int(z["sample"])
             data[name] = {}
             for key in z.files:
                 if "|" in key:
                     arm, stat = key.split("|")
                     data[name].setdefault(arm, {})[stat] = z[key]
+    if len(set(sample.values())) != 1:
+        raise ValueError(f"the grids were run on different columns: {sample}")
     return data, nlev
 
 
@@ -585,7 +595,7 @@ def compare_columns(s, ref):
     one_layer = lost & (s["type"] > 0) & (s["base"] - s["next_top"] >= master.RDEPTHS / 100.0)
     both = deep & rdeep
     ends = {} if "ends" not in s else dict(ends=dict(zip(
-        ("not named",) + ENDS, np.bincount(s["ends"][trig], minlength=4).tolist())))
+        ("not named",) + ENDS, np.bincount(s["ends"][trig], minlength=1 + len(ENDS)).tolist())))
     q = lambda x: [float(v) for v in np.percentile(x, (25, 50, 75))] if x.size else None
     return ends | dict(
         types=np.bincount(s["type"], minlength=4).tolist(),

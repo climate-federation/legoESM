@@ -70,6 +70,21 @@ def test_layer_means_and_split_keep_the_column():
     np.testing.assert_allclose(probe.layer_means(fine, edges, src), x, rtol=1e-12)
 
 
+def test_table_names_the_branch_that_ended_the_updraught():
+    """CUASCN leaves the buoyancy at zero where nothing condenses, and tests no energy."""
+    _, _, stages = probe.run(probe.synthetic("sigma L60"), config=probe.OPENIFS)
+    ended = probe.level_table(stages)[-1]["level"]
+    stages["ascent"]["zbuo"][0, ended] = 0.0
+    assert probe.level_table(stages)[-1]["ends"] == "no condensation"
+
+
+def test_report_refuses_grids_from_different_columns(tmp_path):
+    for grid, sample in (("a", 1), ("b", 2)):
+        np.savez(tmp_path / f"columns_{grid}.npz", grid=grid, nlev=3, sample=sample)
+    with pytest.raises(ValueError, match="different columns"):
+        probe.read_columns(tmp_path)
+
+
 def test_comparison_counts_what_it_says():
     """Four columns by hand: kept deep, lost by one layer, lost by more, new deep."""
     nan = np.nan
