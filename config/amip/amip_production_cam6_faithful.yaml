@@ -255,6 +255,15 @@ land_canopy_snow_masking: true         # trees hide the snow on the ground
 land_canopy_two_stream_albedo: true
 land_canopy_snow: true                 # snow held on leaves and branches brightens them
 land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
+# Soil heat as CLM5's, and a snowpack that insulates; use them together.  Our land
+# alone under the original's own weather, error of the 2 m temperature over 18 regions:
+# July 0.47 -> 0.16 K, January 0.44 -> 0.16 K.  The snow layer with the soil left at
+# "calibrated" leaves January at 0.45 K; CLM5's soil without the snow layer makes the
+# frozen ground of Alaska lose 42 W/m2 on January nights against the original's 10
+# (with both: 15).  Ice sheets are left out of the snow layer: their ground already
+# stands for snow and firn (land_ice_sheet_firn_density_kg_m3 below).
+land_soil_heat_scheme: clm5
+land_snow_insulation: true
 # ---- sea ice (CICE 5) ---------------------------------------------------------
 # Air-ice fluxes by CESM2's own ice law: one roughness of 0.5 mm, saturation over
 # ice, heat of sublimation.  Without this line the open-sea law runs on the ice
