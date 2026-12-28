@@ -30,13 +30,54 @@ def test_argparse_defaults_and_all_modes():
     # hard error (see test_resolution_yaml_check below).
     assert cfg.mode == "neural_gcm" and cfg.resolution_deg is None and cfg.grad_accum == 1
     assert cfg.training_core == "latlon"   # default core: byte-unchanged path
-    for m in ("physics", "neural_gcm", "sfno"):
+    for m in ("physics", "neural_gcm", "sfno_full"):
         assert mod.build_scale_config_from_args(["--mode", m]).mode == m
+
+
+def test_only_multirank_sfno_full_averages_gradients_with_xla():
+    assert mod._grad_reduce_for("sfno_full", 4) == "xla"
+    assert mod._grad_reduce_for("sfno_full", 1) == "mpi"
+    for mode in ("physics", "neural_gcm"):
+        assert mod._grad_reduce_for(mode, 4) == "mpi"
+
+
+def test_xla_rank_takes_the_gpu_at_its_node_local_index():
+    """NCCL needs every rank to see all GPUs of its node (job 28900184:
+    'invalid device ordinal' under a per-task binding), so each rank uses the
+    GPU at SLURM_LOCALID and a rank that cannot see it is refused."""
+    env = {"CUDA_VISIBLE_DEVICES": "0,1,2,3"}
+    for local in range(4):
+        assert mod._xla_rank_device_ids({**env, "SLURM_LOCALID": str(local)}) == [local]
+    # Per-task binding (one visible GPU): refused, naming the launcher flag.
+    with pytest.raises(SystemExit, match="--gpu-bind=none"):
+        mod._xla_rank_device_ids({"CUDA_VISIBLE_DEVICES": "2", "SLURM_LOCALID": "2"})
+    # No GPU list (CPU runs): unchanged.
+    assert mod._xla_rank_device_ids({}) == [0]
+    assert mod._xla_rank_device_ids({"CUDA_VISIBLE_DEVICES": ""}) == [0]
+    # main() hands that id to the join, and the launcher unbinds only sfno_full.
+    import inspect
+    from pathlib import Path
+    assert "_init_distributed(_n, _xla_rank_device_ids(_os.environ))" in inspect.getsource(mod.main)
+    slurm = (Path(mod.__file__).parents[1] / "cluster/levante/train_wb.slurm").read_text()
+    assert '--gpu-bind="$GPU_BIND"' in slurm
+    pick = slurm[slurm.index("GPU_BIND=map_gpu:0,1,2,3"):slurm.index("# shellcheck")]
+    import subprocess
+    for wb_mode, ntasks, want in (("sfno_full", "4", "none"),
+                                  ("sfno_full", "1", "map_gpu:0,1,2,3"),
+                                  ("neural_gcm", "4", "map_gpu:0,1,2,3"),
+                                  ("physics", "32", "map_gpu:0,1,2,3")):
+        got = subprocess.run(
+            ["bash", "-c", pick + '\necho "$GPU_BIND"'], text=True,
+            capture_output=True, env={"WB_MODE": wb_mode, "SLURM_NTASKS": ntasks})
+        assert got.stdout.strip() == want, (wb_mode, ntasks, got)
 
 
 def test_argparse_rejects_bad_mode():
     with pytest.raises(SystemExit):
         mod.build_scale_config_from_args(["--mode", "bogus"])
+    # The dycore-SFNO mode was removed (user 2026-11-06).
+    with pytest.raises(SystemExit):
+        mod.build_scale_config_from_args(["--mode", "sfno"])
 
 
 def test_argparse_training_core_roundtrip_and_rejects_bad():
@@ -279,34 +320,63 @@ def test_the_entrypoint_aborts_the_whole_job_when_one_rank_dies():
     assert invoked, "main() must CALL mpi_abort_on_uncaught(_main)(...)"
 
 
-def test_the_freeze_is_reached_only_through_the_mode_gate():
-    """A neural model must never be frozen on a zero gradient (its decoder is
-    zero-initialized, so every upstream weight is dead at step 0).  The gate is
-    only worth anything if the call site actually sits behind it."""
+def test_every_mode_passes_the_gradient_access_gate_before_training():
+    """User rule 2026-11-05: parameter access is checked before ANY training,
+    in every mode, and the old silent zero-gradient freeze is gone (a dead
+    parameter now aborts).  The gate runs at the top of EVERY curriculum
+    stage's loop body (unconditionally, before that stage trains), and no
+    top-level ``return`` of ``_main`` precedes the stage loop except the
+    --gate-only exit, which runs the gate first."""
     import ast
 
     tree = _entry_ast()
     main = next(n for n in tree.body
                 if isinstance(n, ast.FunctionDef) and n.name == "_main")
-    calls = [n for n in ast.walk(main)
-             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-             and n.func.id == "freeze_unreachable"]
-    assert calls, "_main() must call freeze_unreachable"
-    # Only the TRUE branch counts: a call in the `else` would run for exactly
-    # the neural modes the gate exists to protect.
-    in_true_branch = set()
-    for stmt in ast.walk(main):
-        if not isinstance(stmt, ast.If):
+
+    def calls(node, name):
+        return [n for n in ast.walk(node) if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name) and n.func.id == name]
+
+    def _returns_outside_defs(node):
+        # A ``return`` of _main itself, not one inside a nested function.
+        todo = list(ast.iter_child_nodes(node))
+        while todo:
+            n = todo.pop()
+            if isinstance(n, ast.Return):
+                return True
+            if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                todo.extend(ast.iter_child_nodes(n))
+        return False
+    assert not calls(main, "freeze_unreachable"), "the measured freeze must be gone"
+    gate_def = [n for n in main.body if isinstance(n, ast.FunctionDef)
+                and n.name == "_gate_from"]
+    assert len(gate_def) == 1 and len(calls(gate_def[0], "gradient_access_gate")) == 1
+    assert len(calls(main, "gradient_access_gate")) == 1
+    loops = [n for n in main.body if isinstance(n, ast.For)
+             and calls(n, "mpi_data_parallel_training_loop")]
+    assert len(loops) == 1, "one top-level stage loop"
+    body = loops[0].body
+    i_gate = [i for i, st in enumerate(body) if isinstance(st, ast.Expr)
+              and calls(st, "_gate_from")]
+    i_train = [i for i, st in enumerate(body) if calls(st, "mpi_data_parallel_training_loop")]
+    assert i_gate and i_train and i_gate[0] < i_train[0], (
+        "each stage must call _gate_from unconditionally before it trains")
+    i_loop = main.body.index(loops[0])
+    # The ONLY permitted exit before the stage loop: ``if cfg.gate_only:``,
+    # whose body runs the gate (in a loop over stages) before returning.
+    for st in main.body[:i_loop]:
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue   # a nested function's return is not _main's
+        if not (isinstance(st, ast.Return) or _returns_outside_defs(st)):
             continue
-        if not any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
-                   and c.func.id == "_uses_reachability_freeze"
-                   for c in ast.walk(stmt.test)):
-            continue
-        for body_stmt in stmt.body:
-            in_true_branch.update(id(n) for n in ast.walk(body_stmt))
-    assert all(id(c) in in_true_branch for c in calls), (
-        "every freeze_unreachable(...) call must sit in the TRUE branch of an "
-        "`if _uses_reachability_freeze(...)`")
+        is_gate_only = (isinstance(st, ast.If)
+                        and ast.unparse(st.test) == "cfg.gate_only")
+        assert is_gate_only, ("a return before the stage loop skips the gate: "
+                              + ast.unparse(st)[:120])
+        first = st.body[0]
+        assert isinstance(first, ast.For) and calls(first, "_gate_from"), (
+            "the --gate-only exit must start by gating every stage")
+        assert not st.orelse
 
 
 def test_the_epoch_checkpoint_carries_the_frozen_parameters():
@@ -396,14 +466,19 @@ def test_every_epoch_writes_all_three_checkpoint_files():
                 if isinstance(n, ast.FunctionDef) and n.name == "_main")
     on_epoch = next(n for n in ast.walk(main)
                     if isinstance(n, ast.FunctionDef) and n.name == "on_epoch")
-    writes = [n for n in ast.walk(on_epoch)
-              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-              and n.func.id == "_atomic_write"
-              and not (isinstance(n.args[0], ast.Name)
-                       and n.args[0].id == "_history_path")]
-    assert len(writes) == 3, (
+    calls = [n for n in ast.walk(on_epoch)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id in ("_atomic_write", "_write_weights")]
+    line = {getattr(n.args[0], "id", None): n.lineno for n in calls}
+    # _write_weights: the payload with its records, atomic (test_wb_ema.py)
+    assert {n.args[0].id for n in calls if n.func.id == "_write_weights"} == {
+        "ppath", "_epath"}
+    assert {"ppath", "opath", "fpath"} <= set(line), (
         f"on_epoch must write parameters, optimizer state and the frozen list "
-        f"atomically; found {len(writes)} atomic write(s)")
+        f"atomically; found {sorted(line)}")
+    # The EMA weights (deck ema_decay) are written before the manifest, the
+    # completion marker, so a complete epoch of an EMA run always has them.
+    assert max(line["ppath"], line["opath"], line["_epath"]) < line["fpath"]
 
 
 def test_yaml_training_keys_resolved():
@@ -426,6 +501,24 @@ def test_yaml_training_keys_resolved():
         mod.build_scale_config_from_args([]), {})
     assert cfg2.lr == 3.0e-4 and cfg2.optimizer == "adamw"
     assert wd is None and clip is None                # caller uses TrainingConfig
+
+
+def test_deck_validation_windows_are_read_by_the_trainer():
+    """2026-11-06: the deck's n_val_windows was honoured only through the
+    campaign script, so NGCM v9 (launched directly) trained unscored.  The
+    trainer reads it itself; the CLI still wins; negative is refused."""
+    cfg = mod.build_scale_config_from_args([])
+    assert cfg.n_val_windows is None                  # CLI silent
+    cfg2, _, _ = mod._resolve_training_keys(cfg, {"n_val_windows": 24})
+    assert cfg2.n_val_windows == 24
+    cfg2, _, _ = mod._resolve_training_keys(cfg, {})
+    assert cfg2.n_val_windows == 0
+    cfg2, _, _ = mod._resolve_training_keys(
+        mod.build_scale_config_from_args(["--val-windows", "3"]),
+        {"n_val_windows": 24})
+    assert cfg2.n_val_windows == 3
+    with pytest.raises(SystemExit, match="n_val_windows"):
+        mod._resolve_training_keys(cfg, {"n_val_windows": -1})
 
 
 def test_yaml_grad_accum_is_a_hard_error():
@@ -577,3 +670,161 @@ def test_adjoint_window_and_probe_scenes_flags():
     assert "adjoint_steps" not in fp_base and "probe_scenes" not in fp_base
     fp = mod._run_fingerprint(cfg, yml, 200, 12, 240, 1)
     assert fp["adjoint_steps"] == 3 and fp["probe_scenes"] == 48
+
+
+def test_validation_ranks_are_checked_and_logged_before_any_setup(
+        monkeypatch, tmp_path, caplog):
+    """User decisions 2026-11-09: the v9 deck scores its 24 windows on 8 of
+    the 32 training ranks, logged; a deck whose windows do not divide over the
+    job and that names no scoring_ranks is refused right after the deck is
+    read, before the model, optics or training data are built."""
+    import logging
+
+    import legoesm.ml.training as mlt
+
+    def _reached(*a, **k):
+        raise RuntimeError("reached setup past the preflight")
+
+    monkeypatch.setattr(mlt, "TrainingConfig", _reached)
+    deck = "config/wb/campaign/spectral_t63_ngcm_v9.yaml"
+    monkeypatch.setattr(mod, "_mpi_rank_size", lambda: (0, 32))
+    with caplog.at_level(logging.INFO, logger="wb_scale"):
+        with pytest.raises(RuntimeError, match="reached setup"):
+            mod._main(["--config", deck, "--mode", "neural_gcm"])
+    assert "24 windows scored on 8 of 32 ranks (3 each)" in caplog.text
+
+    bare = yaml.safe_load(open(deck))
+    del bare["validation"]["scoring_ranks"]
+    p = tmp_path / "bare.yaml"
+    p.write_text(yaml.safe_dump(bare))
+    with pytest.raises(ValueError, match=r"24 validation windows .* over 32 ranks"):
+        mod._main(["--config", str(p), "--mode", "neural_gcm"])
+
+
+def test_a_one_rank_gate_of_a_v9_deck_skips_validation(monkeypatch, caplog):
+    """Voted 2026-11-09: the gate (required before every launch, usually one
+    rank) never scores, so a deck scoring on 8 ranks must not stop it; the same
+    deck without --gate-only on one rank is still refused."""
+    import logging
+
+    import legoesm.ml.training as mlt
+
+    def _reached(*a, **k):
+        raise RuntimeError("reached setup past the preflight")
+
+    monkeypatch.setattr(mlt, "TrainingConfig", _reached)
+    monkeypatch.setattr(mod, "_mpi_rank_size", lambda: (0, 1))
+    deck = "config/wb/campaign/spectral_t63_ngcm_v9.yaml"
+    with caplog.at_level(logging.INFO, logger="wb_scale"):
+        with pytest.raises(RuntimeError, match="reached setup"):
+            mod._main(["--config", deck, "--mode", "neural_gcm", "--gate-only"])
+    assert "--gate-only: validation skipped (24 windows" in caplog.text
+    with pytest.raises(ValueError, match="scoring_ranks 8 exceeds the job's 1 ranks"):
+        mod._main(["--config", deck, "--mode", "neural_gcm"])
+
+
+@pytest.mark.parametrize("deck", [
+    "spectral_t63_ngcm_v9.yaml", "spectral_t63_ngcm_nolearnedembed_v9.yaml",
+    "spectral_t63_ngcm_lr3e-3_e24.yaml"])
+def test_the_24_window_decks_score_on_8_of_32_ranks(deck):
+    """User 2026-11-09 (option 1): all three 24-window decks score on 8 ranks,
+    3 windows each, on the windows they always validated on."""
+    from legoesm.training import scale_build as sb
+
+    yml = yaml.safe_load(open(f"config/wb/campaign/{deck}"))
+    assert sb.validation_scoring_ranks(yml, 24, 32) == 8
+    spec = {k: v for k, v in sb.wb_validation_spec(yml).items()
+            if k != "scoring_ranks"}
+    assert spec == sb._LEGACY_VALIDATION
+
+
+def test_a_run_that_goes_on_from_another_flags_and_fingerprint(tmp_path):
+    ckpt = tmp_path / "other.eqx"
+    ckpt.write_bytes(b"parameters")
+    common = ["--mode", "physics", "--epochs", "1", "--lr", "1e-3", "--optimizer", "adamw"]
+    base = mod.build_scale_config_from_args(common)
+    assert (base.init_from, base.first_sample) == (None, 0)
+    cfg = mod.build_scale_config_from_args(
+        common + ["--init-from", str(ckpt), "--first-sample", "1000"])
+    assert (cfg.init_from, cfg.first_sample) == (str(ckpt), 1000)
+    for bad in (["--first-sample", "-1"], ["--mode", "sfno_full", "--init-from", "x"]):
+        with pytest.raises(SystemExit):
+            mod.build_scale_config_from_args(bad)
+    # A link of the chain that changes either refuses the saved state.
+    yml = {"n_lat": 96, "n_lon": 192, "nlev": 32}
+    fp = lambda c: mod._run_fingerprint(c, yml, 200, 12, 240, 1)  # noqa: E731
+    assert not {"init_from_crc32", "first_sample"} & set(fp(base))
+    first = fp(cfg)
+    assert first["first_sample"] == 1000
+    assert fp(cfg._replace(init_from=str(tmp_path / "other"))) == first   # .eqx implied
+    ckpt.write_bytes(b"other parameters")
+    assert fp(cfg)["init_from_crc32"] != first["init_from_crc32"]
+
+
+def test_epoch_0_begins_at_the_first_sample_and_loses_none():
+    import numpy as np
+
+    from legoesm.training.data_parallel import epoch_permutation
+
+    n, order = 50, mod._epoch_order_from(0, 50, 12)
+    whole = epoch_permutation(0, 0, n)
+    np.testing.assert_array_equal(order(0), np.r_[whole[12:], whole[:12]])
+    np.testing.assert_array_equal(order(1), epoch_permutation(0, 1, n))
+    np.testing.assert_array_equal(mod._epoch_order_from(0, n)(0), whole)
+    assert mod._epoch_order_from(None, n) is None
+    for seed, first in ((None, 1), (0, 50), ("0", 0), (True, 0)):
+        with pytest.raises(SystemExit):
+            mod._epoch_order_from(seed, n, first)
+
+
+def test_init_from_starts_from_the_saved_parameters(tmp_path, monkeypatch):
+    """The trainer's own path from the option to the first use of the parameters;
+    a checkpoint trained with other dycore options is refused."""
+    import legoesm.training.scale_build as sb
+    from legoesm.ml.checkpoint_io import (
+        DYCORE_OPTION_KEYS, CheckpointDycoreMismatch, write_dycore_record)
+    from legoesm.ml.training import save_checkpoint
+    from legoesm.training.aimip_params import AIMIPClassicalParams
+
+    class Reached(Exception):
+        pass
+
+    def make_run_seg(params):
+        raise Reached(float(params.raw_values["cloud_rh_crit"]))
+
+    knob = ["cloud_rh_crit"]
+    start = AIMIPClassicalParams.from_defaults(trainable=knob)
+    other = AIMIPClassicalParams.from_defaults(
+        trainable=knob, declared={"cloud_rh_crit": 0.7})
+    raw = [float(p.raw_values["cloud_rh_crit"]) for p in (start, other)]
+    assert raw[0] != raw[1]
+    monkeypatch.setattr(sb, "build_mode_components", lambda *a, **k: (
+        None, None, None, start, make_run_seg, None, 900.0))
+    path = tmp_path / "step1000.eqx"
+    save_checkpoint(other, path)
+    run = ["--config", "config/wb/campaign/spectral_t63_cam6_tier3_v14_speedy.yaml",
+           "--mode", "physics", "--training-core", "spectral"]
+    with pytest.raises(Reached, match=str(raw[0])):
+        mod._main(run)
+    with pytest.raises(Reached, match=str(raw[1])):
+        mod._main(run + ["--init-from", str(path)])
+    write_dycore_record(path, dict.fromkeys(DYCORE_OPTION_KEYS, True))
+    with pytest.raises(CheckpointDycoreMismatch, match="--init-from"):
+        mod._main(run + ["--init-from", str(path)])
+
+
+def test_the_trainer_hands_the_cut_per_part_to_its_optimizer(tmp_path):
+    import ast
+
+    calls = [n for n in ast.walk(ast.parse(Path(mod.__file__).read_text()))
+             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "TrainingConfig"
+             and n.keywords]
+    assert len(calls) == 1
+    assert {k.arg: getattr(k.value, "id", None) for k in calls[0].keywords}[
+        "grad_clip_per_part"] == "_per_part"
+    deck = yaml.safe_load(
+        open("config/wb/campaign/spectral_t63_cam6_tier3_v14_speedy.yaml"))
+    p = tmp_path / "typo.yaml"
+    p.write_text(yaml.safe_dump({**deck, "grad_clip_per_part": "yes"}))
+    with pytest.raises(SystemExit, match="grad_clip_per_part must be true or false"):
+        mod._main(["--config", str(p), "--mode", "physics", "--training-core", "spectral"])

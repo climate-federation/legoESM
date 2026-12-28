@@ -6382,6 +6382,34 @@ def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
         assert name in _errors_of(on._replace(**bad)), bad
 
 
+def test_land_light_and_snow_brightness_round_trip_and_refusal():
+    """Ryu's light by default, CLM5's in the CAM-like deck; refused without the brightness
+    and the plant constants it shares.  Likewise the brightness of the snow layers."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_canopy_sw_scheme == "ryu"
+    assert "land_canopy_sw_scheme" not in load_yaml_config(str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_canopy_sw_scheme == "clm5" and "land_canopy_sw_scheme" not in _errors_of(on)
+    assert build("--land-canopy-sw-scheme", "ryu").land_canopy_sw_scheme == "ryu"
+    assert "Unknown land_canopy_sw_scheme" in _errors_of(on._replace(land_canopy_sw_scheme="clm4"))
+    for off in (dict(land_canopy_two_stream_albedo=False), dict(land_canopy_plant_constants="calibrated")):
+        assert "land_canopy_sw_scheme='clm5' requires" in _errors_of(on._replace(**off)), off
+    # the brightness of the snow layers: by age by default, CLM5's in the CAM-like deck
+    assert ExperimentConfig().land_snow_albedo_scheme == "age"
+    assert on.land_snow_albedo_scheme == "snicar" and "land_snow_albedo_scheme" not in _errors_of(on)
+    assert build("--land-snow-albedo-scheme", "age").land_snow_albedo_scheme == "age"
+    assert "Unknown land_snow_albedo_scheme" in _errors_of(on._replace(land_snow_albedo_scheme="clm4"))
+    for off in (dict(land_snow_scheme="bulk"), dict(surface_albedo_by_band=False),
+                dict(land_canopy_snow_masking=False), dict(land_params_refresh=False)):
+        assert "land_snow_albedo_scheme='snicar' requires" in _errors_of(on._replace(**off)), off
+
+
 def _errors_of(cfg):
     try:
         cfg.validate_strict()
@@ -6938,6 +6966,18 @@ def test_large_yeager_width_flags_thread_to_config():
     assert cfg.surface_large_yeager_neutral_width == 0.0
     assert cfg.surface_large_yeager_dthv_width == 0.02
     assert cfg.surface_large_yeager_cd_cutoff_width == 0.25
+
+
+def test_sat_adjust_rh_width_flag_flows_to_config():
+    from legoesm.atmosphere.physics.microphysics._warm_rain import (
+        SEGMENT_SAT_ADJUST_RH_WIDTH)
+    parser = build_arg_parser()
+    cfg_def = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical", "--convection", "tiedtke"]), parser))
+    assert cfg_def.sat_adjust_rh_width == SEGMENT_SAT_ADJUST_RH_WIDTH
+    cfg_hard = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--convection", "tiedtke", "--sat-adjust-rh-width", "0.0"]), parser))
+    assert cfg_hard.sat_adjust_rh_width == 0.0
 
 
 def test_cam_dew_limiter_round_trips():

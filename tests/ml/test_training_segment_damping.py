@@ -19,7 +19,6 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -30,15 +29,9 @@ _spec = importlib.util.spec_from_file_location("train_wb_scale_damp", _ENTRY)
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 
-# The sfno mode builds a Gaussian grid, which hard-requires x64 (spectral
-# transforms). neural_gcm has no such dependency and always runs.
-_needs_x64 = pytest.mark.skipif(
-    not jax.config.read("jax_enable_x64"),
-    reason="sfno mode builds a Gaussian grid; needs JAX_ENABLE_X64=1",
-)
-
 _SMOKE_YML = {
     "n_lat": 32, "n_lon": 64, "nlev": 8, "dt": 300.0,
+    "convection": "sbm",
     "radiation": "gray", "era5_zarr": "unused", "train_years": [2015],
     "loss": {"multi_step_hours": [6, 12]},
 }
@@ -69,7 +62,8 @@ def test_build_training_segment_threads_fric_decay(monkeypatch):
     assert bool(jnp.all(recorded["fric_decay"] == 1.0))
 
 
-def _record_threaded_fric(monkeypatch, mode, *, yml_overrides=None):
+def _record_threaded_fric(monkeypatch, tmp_path_factory, mode, *,
+                          yml_overrides=None):
     """Return the ``fric_decay`` ``build_mode_components`` threads to the
     training segment for the given WB ``mode``.
 
@@ -89,6 +83,9 @@ def _record_threaded_fric(monkeypatch, mode, *, yml_overrides=None):
 
     cfg = _mod.build_scale_config_from_args(["--mode", mode, "--smoke"])
     yml = dict(_SMOKE_YML, **(yml_overrides or {}))
+    # The driver writes its run manifest to a cwd-relative, per-second
+    # results/amip/<timestamp> dir: two builds in one second would share it.
+    monkeypatch.chdir(tmp_path_factory.mktemp("wb_build"))
     _, _, _, params, make_run_seg, _, _ = build_mode_components(cfg, yml)
     make_run_seg(params)
 
@@ -97,7 +94,7 @@ def _record_threaded_fric(monkeypatch, mode, *, yml_overrides=None):
     return jnp.asarray(fric)
 
 
-def test_wb_modes_receive_driver_friction(monkeypatch):
+def test_wb_modes_receive_driver_friction(monkeypatch, tmp_path_factory):
     """build_mode_components hands the DRIVER's friction profile to the
     training segment, correctly GATED by whether a real BL scheme owns
     surface momentum (#931).
@@ -111,23 +108,22 @@ def test_wb_modes_receive_driver_friction(monkeypatch):
       pure-dycore adjoint needs (#797 bug 11).
     """
     # Louis owns surface momentum -> Rayleigh drag gated off (no-op).
-    fric_louis = _record_threaded_fric(monkeypatch, "physics",
+    fric_louis = _record_threaded_fric(monkeypatch, tmp_path_factory, "physics",
                                        yml_overrides={"turbulence": "louis"})
     assert float(fric_louis[-1]) == 1.0
     assert bool(jnp.all(fric_louis > 0.0)) and bool(jnp.all(fric_louis <= 1.0))
 
     # No BL scheme -> the Rayleigh dissipation profile is retained and threaded.
-    fric_none = _record_threaded_fric(monkeypatch, "physics",
+    fric_none = _record_threaded_fric(monkeypatch, tmp_path_factory, "physics",
                                       yml_overrides={"turbulence": "none"})
     assert float(fric_none[-1]) < 1.0
     assert bool(jnp.all(fric_none > 0.0)) and bool(jnp.all(fric_none <= 1.0))
 
 
-@pytest.mark.parametrize(
-    "mode", ["neural_gcm", pytest.param("sfno", marks=_needs_x64)]
-)
-def test_pure_dycore_wb_modes_keep_rayleigh_damping(monkeypatch, mode):
-    """End-to-end #797 guard: the pure-dycore WB modes (neural_gcm / sfno) run
+@pytest.mark.parametrize("mode", ["neural_gcm"])
+def test_pure_dycore_wb_modes_keep_rayleigh_damping(monkeypatch, tmp_path_factory,
+                                                    mode):
+    """End-to-end #797 guard: the pure-dycore WB mode (neural_gcm) runs
     NO boundary-layer scheme, so `build_latlon_config` declares
     turbulence="none" for them -> the #931 gate KEEPS the Held-Suarez Rayleigh
     drag, which is their SOLE adjoint dissipation of the undamped dycore.
@@ -137,7 +133,8 @@ def test_pure_dycore_wb_modes_keep_rayleigh_damping(monkeypatch, mode):
     (surface < 1), NOT the louis no-op -- proving the mode-driven override,
     byte-identical to the pre-#931 always-on drag these modes relied on.
     """
-    fric = _record_threaded_fric(monkeypatch, mode)  # yml turbulence -> "louis"
+    fric = _record_threaded_fric(
+        monkeypatch, tmp_path_factory, mode)  # yml turbulence -> "louis"
     assert float(fric[-1]) < 1.0
     assert bool(jnp.all(fric > 0.0)) and bool(jnp.all(fric <= 1.0))
 

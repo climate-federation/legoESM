@@ -344,6 +344,12 @@ class PhysicsState(NamedTuple):
     # mass (RRTMGPConfig.held_heating_mass_rescale).  Zero = no radiation
     # step yet (the heating is then used as held).  None with the switch off.
     rad_heating_p_s: jnp.ndarray = None
+    # Drag coefficient [-] of the surface stress, (ncol,).  INPUT, carried like
+    # the flux anchors: the turbulence scheme then computes the stress from the
+    # model's own lowest-level wind by the constant bulk law (tau = -rho Cd |U| U)
+    # instead of applying a prescribed stress vector, which does not react to
+    # the wind and so gives the model's own weather no friction.  Appended LAST.
+    surface_cd_override: jnp.ndarray = None
 
 
 # State fields that are run-level INPUTS rather than physics memory.
@@ -369,6 +375,7 @@ PHYSSTATE_INPUT_FIELDS = frozenset({
     "surface_shflx_override_w_m2", "surface_lhflx_override_w_m2",
     "surface_evap_override_kg_m2_s",
     "surface_tau_x_override_pa", "surface_tau_y_override_pa",
+    "surface_cd_override",
 })
 
 
@@ -757,6 +764,8 @@ def update_physics_state(phys_state, updates, *, within_call=False):
         surface_tau_y_override_pa=updates.get(
             "surface_tau_y_override_pa",
             phys_state.surface_tau_y_override_pa),
+        surface_cd_override=updates.get(
+            "surface_cd_override", phys_state.surface_cd_override),
         # Evolving lag carry (convection writes, radiation reads next step):
         # carried forward unchanged when the step's convection published
         # nothing (schemes without a rain split).

@@ -191,7 +191,7 @@ def main(argv=None):
     from legoesm.training.losses import combined_loss
     from legoesm.training.scale_build import (
         build_mode_components, load_era5_samples, rollout_hours,
-        validate_wb_campaign_yaml,
+        supervised_leads, validate_wb_campaign_yaml,
     )
 
     cfg = build_scale_config_from_args(
@@ -199,6 +199,11 @@ def main(argv=None):
          "--config", a.config])
     yml = yaml.safe_load(open(a.config))
     validate_wb_campaign_yaml(yml)
+    if supervised_leads(yml, a.training_core):
+        raise SystemExit(
+            "this deck trains several leads (train_leads_hours, or a spectral "
+            "multi_step_hours list); this probe checks the single-lead "
+            "objective only and would not be checking the training loss.")
 
     _, grid, sigma, params, make_run_seg, loss_config, dt = \
         build_mode_components(cfg, yml, column_mesh=mesh)
@@ -212,6 +217,22 @@ def main(argv=None):
         params = deserialise_knob_aware(a.checkpoint, params)
     samples = load_era5_samples(cfg, yml, grid, sigma, rank=0, nproc=1,
                                 host_resident=True)
+    if hasattr(make_run_seg, "set_norm_stats"):
+        # sfno_full: the trainer's input z-scores. With --checkpoint, the
+        # norm_stats.npz its run saved beside it; else computed from these
+        # samples and saved beside --out, as a fresh training run would.
+        from legoesm.training.scale_build import wb_sfno_full_norm_stats
+        _sdir = os.path.dirname(os.path.abspath(a.checkpoint or a.out))
+        if not a.checkpoint and os.path.exists(
+                os.path.join(_sdir, "norm_stats.npz")):
+            raise SystemExit(
+                f"{_sdir}/norm_stats.npz exists (a training run's?); computing "
+                "probe stats would overwrite it. Pass --checkpoint to use "
+                "that run's stats, or point --out elsewhere.")
+        make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
+            samples, grid, sigma, _sdir,
+            checkpoint=os.path.abspath(a.checkpoint) if a.checkpoint else None,
+            rank=0, nproc=1))
     if mesh is not None:
         # Every process builds its own copy; collective forwards need them equal.
         from train_weatherbench_scale import (

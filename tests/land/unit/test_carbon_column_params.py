@@ -25,7 +25,8 @@ DT = 3600.0
 
 
 def test_every_field_offered_per_column_is_tested_here():
-    assert set(PER_COLUMN_FIELDS) == set(FIELDS)
+    # The two leaf traits act in the canopy, not in the carbon step: test_leaf_trait_scales.py.
+    assert set(PER_COLUMN_FIELDS) == {*FIELDS, 'leaf_capacity_scale', 'stomatal_slope_scale'}
 
 
 def column_values(name):

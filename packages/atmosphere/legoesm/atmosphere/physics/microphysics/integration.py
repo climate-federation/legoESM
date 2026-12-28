@@ -701,31 +701,34 @@ def continuity_option_inputs(hydrometeors, columns, dz, w, phis, lat, scheme_nam
 
 def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
                                 p_full_col, q_v_col, ncol, nlev, scheme_name="thompson",
-                                *, use_native_mpas=False):
+                                *, host_omega=None):
     """KNOWN DIFFERENCE: continuity-derived w, not resolved.
 
     Reuse the SCM's prescribed large-scale w from PhysicsState.dyn_w_ls.
-    On hybrid MPAS, use native pressure velocity converted to w, not resolved.
+    Hybrid levels take the dycore's own pressure velocity, converted to w: the
+    ``host_omega`` [Pa/s] its lane hands over, on MPAS computed here.
     Pure sigma uses the full continuity omega (vote J1a, as for WRF
     Tiedtke) and converts it with w = -omega/(rho g).
     """
     w_ls = getattr(phys_state, "dyn_w_ls", None)
     if w_ls is not None:
         return w_ls.reshape(ncol, nlev)
-    if (use_native_mpas and isinstance(sigma_coord, HybridSigmaPressureCoordinate)
-            and hasattr(grid, "edgesOnCell") and state.v is None):
-        # Pure-sigma uses Thompson's existing diagnosis. For hybrid MPAS,
-        # take the native dycore omega already exposed for CLUBB.
-        omega = mpas_host_omega(state, grid, sigma_coord)
-        return diagnose_grid_w_from_omega(omega, T_col, p_full_col, q_v_col)
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
-        raise ValueError(
-            f"microphysics={scheme_name!r} needs w, which this bridge diagnoses by "
-            "PURE-sigma continuity; a hybrid coordinate would get a wrong w")
+        # Pure sigma keeps the diagnosis below.
+        if host_omega is None and hasattr(grid, "edgesOnCell") and state.v is None:
+            host_omega = mpas_host_omega(state, grid, sigma_coord)
+        if host_omega is None:
+            raise ValueError(
+                f"microphysics={scheme_name!r} needs w, which this bridge diagnoses by "
+                "PURE-sigma continuity; a hybrid coordinate would get a wrong w")
+        return diagnose_grid_w_from_omega(
+            host_omega.reshape(ncol, nlev), T_col, p_full_col, q_v_col)
     omega = diagnose_omega_columns_hydrostatic(
         state.u.data, None if state.v is None else state.v.data,
         state.p_s.data, grid, sigma_coord, ncol, nlev,
         voronoi=True, full_continuity=True)
+    if omega is None and host_omega is not None:   # a column mesh has no divergence
+        omega = host_omega.reshape(ncol, nlev)
     if omega is None:
         raise ValueError(
             f"microphysics={scheme_name!r} needs the resolved vertical velocity, "
@@ -1158,7 +1161,8 @@ def _make_hydrostatic_microphysics(
             _kw.update(thompson_lane_kwargs(
                 scheme_name, lambda: _hydrostatic_w_for_thompson(
                     state, grid, sigma_coord, phys_state, T_col, p_full_col,
-                    q_v_col, ncol, nlev)))
+                    q_v_col, ncol, nlev,
+                    host_omega=(forcing or {}).get(HOST_OMEGA_FORCING_KEY))))
             if options:
                 def option_w():
                     native_omega = None if forcing is None else forcing.get(HOST_OMEGA_FORCING_KEY)
@@ -1167,7 +1171,7 @@ def _make_hydrostatic_microphysics(
                             native_omega.reshape(ncol, nlev), T_col, p_full_col, q_v_col)
                     return _hydrostatic_w_for_thompson(
                         state, grid, sigma_coord, phys_state, T_col, p_full_col, q_v_col,
-                        ncol, nlev, scheme_name, use_native_mpas=True)
+                        ncol, nlev, scheme_name)
 
                 phis = getattr(state, "phis", None)
                 hydrometeors, option_kw = _named_option_inputs(
@@ -1294,8 +1298,9 @@ def _make_hydrostatic_microphysics(
     # with the legacy 3-arg signature).
     if _nc_from_aerosol:
         physics_fn._wants_forcing = True
-    if _cloudsc or options:
-        # reads the CUMASTRN hand-off forcing["ifs_cloudsc_conv"]
+    if _cloudsc or options or scheme_name == "thompson":
+        # reads the CUMASTRN hand-off forcing["ifs_cloudsc_conv"], or the
+        # dycore's pressure velocity (Thompson)
         physics_fn._wants_forcing = True
     if _prog_nc:
         # Writes the CLDO carry: the accumulator calls it as a carry module
@@ -2093,6 +2098,7 @@ def _make_spectral_pe_microphysics(
         "N_c": "dN_c_dt",
         "N_r": "dN_r_dt",
         "N_i": "dN_i_dt",
+        "N_s": "dN_s_dt",
     }
 
     _TRACER_TEND_MAP.update({
@@ -2192,6 +2198,8 @@ def _make_spectral_pe_microphysics(
             N_c=number_per_mass_to_per_volume(_get_tracer("N_c"), rho),
             N_r=number_per_mass_to_per_volume(_get_tracer("N_r"), rho),
             N_i=_get_tracer("N_i"),
+            N_s=(_get_tracer("N_s") if state.tracers is not None
+                 and "N_s" in state.tracers else None),
         )
 
         if is_ml:
@@ -2264,6 +2272,8 @@ def _make_spectral_pe_microphysics(
                     continue
                 template = state.tracers[name]
                 _tend_col = getattr(micro_out, attr)
+                if name == "N_s" and _tend_col is None:
+                    continue
                 if name in _PER_MASS_NUMBER_SPECIES:
                     # Back to the per-MASS storage the dycore transports.
                     _tend_col = number_per_volume_to_per_mass(_tend_col, rho)

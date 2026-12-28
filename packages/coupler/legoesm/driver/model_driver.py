@@ -1942,9 +1942,11 @@ _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # initialises them from the restored state instead of refusing.  ``T_snow``
 # (the opt-in snow thermal node) -> ``init_snow_temperature`` (user 2026-10-03);
 # ``W_canopy_snow`` (opt-in canopy snow) -> the template's empty store (no mass;
-# vote 2026-11-22).  A checkpoint CARRYING either into a run without the
+# vote 2026-11-22); the grains, soot and dust of the snow layers -> clean snow of the
+# smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow")
+_SNOW_GRAIN_FIELDS = {"snow_radius_layers", "snow_soot_layers", "snow_dust_layers"}
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", *_SNOW_GRAIN_FIELDS)
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -2524,8 +2526,10 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     if config.land_snow_layers == "clm5":
         from legoesm.land.snow_column import CLM5_LAYERS
         cfg = cfg._replace(snow_column=cfg.snow_column._replace(**CLM5_LAYERS))
-    logger.info("  land snowpack: %s, layers %s (snow emissivity %.3f)",
-                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.emissivity_snow)
+    cfg = cfg._replace(snow_column=cfg.snow_column._replace(albedo=config.land_snow_albedo_scheme))
+    logger.info("  land snowpack: %s, layers %s, brightness by %s (snow emissivity %.3f)",
+                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.albedo,
+                cfg.snow_column.emissivity_snow)
     from legoesm.land.multilayer_land import FINAL_THERMAL_SUBSTEPS
     logger.info("  land soil thermal sub-steps per land step: %d",
                 FINAL_THERMAL_SUBSTEPS if _ft else 1)
@@ -2595,17 +2599,20 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     # Two-leaf canopy b0 stress and rain interception, same placement: the
     # calibration bake rebuilds ``surface_scheme`` at its library default.
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
+        from legoesm.land.canopy.config import CLM5_LEAF_CV
         _sb0 = bool(config.land_canopy_stress_b0)
         _plants = config.land_canopy_plant_constants
         cfg = cfg._replace(surface_scheme=cfg.surface_scheme._replace(
             stress_b0=_sb0, n_plant_types=config.land_canopy_plant_types,
-            plant_constants=_plants,
+            plant_constants=_plants, sw_scheme=config.land_canopy_sw_scheme,
             stomatal_model=("medlyn_clm" if _plants == "clm5"
-                            else cfg.surface_scheme.stomatal_model)))
+                            else cfg.surface_scheme.stomatal_model),
+            cv=CLM5_LEAF_CV if _plants == "clm5" else cfg.surface_scheme.cv))
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
-        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s",
-                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model)
+        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s, light %s",
+                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model,
+                    cfg.surface_scheme.sw_scheme)
     if config.land_canopy_interception:
         from legoesm.land.canopy.interception import InterceptionConfig
         cfg = cfg._replace(interception=InterceptionConfig())
@@ -2675,6 +2682,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             year=(None if getattr(config, "start_year", None) is None
                   else float(config.start_year)),
             pft_root_params=_pft_root, glacier_alb=_glacier_alb)
+        if cfg.snow_column.albedo == "snicar":
+            if _gsd.soot_dust_monthly is None:
+                raise ValueError(
+                    f"land_snow_albedo_scheme='snicar': {_sd_path} has no soot_deposition and "
+                    "dust_deposition; without them the snow of 33-60 N reflects up to 0.1 too much "
+                    "visible light. Add them with scripts/data/build_cam6_plants_surfdata.py "
+                    "--deposition.")
+            if not np.isfinite(np.asarray(_gsd.soot_dust_monthly)).all():
+                raise ValueError(f"land_snow_albedo_scheme='snicar': {_sd_path} has missing values "
+                                 "in soot_deposition or dust_deposition; the snow there would stay clean")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater
@@ -3311,9 +3328,16 @@ class ModelDriver:
 
         precip_ls = jnp.zeros_like(p_s)
         if sat_adjust:
-            q_sat = saturation_mixing_ratio(new_T, lay.pressure_at_full(p_s))
-            excess = jnp.maximum(moist["q_v"] - q_sat, 0.0)
-            new_T = new_T + constants.L_v * excess / constants.c_pd  # latent-ok: reference energy definition
+            # Same converged adjustment as the compiled lane's tail.
+            from legoesm.atmosphere.physics.microphysics._warm_rain import (
+                saturation_adjustment_increment)
+            # One latent heat for the solve and the heating.
+            l_v = constants.L_v  # latent-ok: reference energy definition
+            excess = saturation_adjustment_increment(
+                new_T, moist["q_v"], lay.pressure_at_full(p_s), DT,
+                rh_width=self.config.sat_adjust_rh_width,
+                l_over_cp=l_v / constants.c_pd)
+            new_T = new_T + l_v * excess / constants.c_pd
             # The condensed excess rains out WITH its mass [kg/m2/s, +down].
             precip_ls = (jnp.sum(lay.layer_thickness_dp(p_s) * excess, axis=-1)
                          / (constants.g * DT))
@@ -3606,8 +3630,8 @@ class ModelDriver:
                     if getattr(template, f) is not None
                     and f not in _LAND_ML_CACHE_FIELDS}
         got = set(popped) - set(_LAND_ML_CACHE_FIELDS)
-        _snow_layer_fields = {"snow_ice_layers", "snow_liq_layers",
-                              "snow_T_layers", "snow_rho_layers"}
+        _snow_layer_fields = {f for f in expected
+                              if f.startswith("snow_") and f.endswith("_layers")}
         # A BULK-snow checkpoint restarting a LAYERED run: build the pack from
         # the restored snow water, as a land IC without layers does (user
         # 2026-10-06), once the rest of the state is restored (below).
@@ -3625,6 +3649,8 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
+        if not _SNOW_GRAIN_FIELDS <= _init_missing:
+            _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
         if got != expected:
             raise ValueError(
@@ -3676,6 +3702,9 @@ class ModelDriver:
         if "W_canopy_snow" in _init_missing:
             logger.info("  land_ml restore: checkpoint has no canopy snow store; "
                         "starting it empty (no mass)")
+        if "snow_radius_layers" in _init_missing:
+            logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
+                        "starting with clean snow of the smallest grains")
         if "T_snow" in _init_missing:
             from legoesm.land.multilayer_land import init_snow_temperature
             self._land_ml_state = init_snow_temperature(self._land_ml_state)
@@ -7829,6 +7858,7 @@ class ModelDriver:
             physics_closure_rows,
             record_resolved_physics,
             resolved_physics_record,
+            scheme_entry_resolution,
         )
         configs = {
             **dict.fromkeys(RESOLVED_PHYSICS_KEYS),   # a scheme this lane does not run
@@ -7840,6 +7870,7 @@ class ModelDriver:
             raise ValueError(f"unknown resolved-physics entries "
                              f"{sorted(set(configs) - set(RESOLVED_PHYSICS_KEYS))}")
         record = resolved_physics_record(configs)
+        entry = scheme_entry_resolution(configs)
         manifest_file = self._output_dir / RUN_MANIFEST_FILENAME
 
         def check_and_write():
@@ -7850,7 +7881,7 @@ class ModelDriver:
                         f"Resolved physics differs from the reference run's record "
                         f"({len(rows)} fields); refusing to run:\n"
                         + format_drift_rows(rows))
-            record_resolved_physics(manifest_file, record)
+            record_resolved_physics(manifest_file, record, entry)
 
         collective_root_gate(check_and_write, f"resolved physics in {manifest_file}")
         self._physics_recorded = True
@@ -9800,6 +9831,7 @@ class ModelDriver:
                     _save[f"speedy_prev_trc_{_k}"] = np.asarray(
                         getattr(_p.tracers[_k], "data", _p.tracers[_k]))
                 _save["speedy_dt"] = np.asarray(float(self.model._dt))
+                _save["speedy_physics_coupling"] = np.asarray("shared_increment")
                 # grid tracer masses p_s dsigma q (FV transport) plus the
                 # diagnosed surface reservoir (v3); earlier layouts are
                 # refused on load
@@ -20184,6 +20216,11 @@ class ModelDriver:
             raise ValueError("SPEEDY restart: the checkpoint has no leapfrog "
                              "history (not written by the SPEEDY lane)")
         cur = self.state if cur is None else cur
+        if str(d.get("speedy_physics_coupling", "")) != "shared_increment":
+            raise ValueError(
+                "SPEEDY restart: this checkpoint's n-1 level was written with the "
+                "physics inside the leapfrog tendency; continuing it would lose "
+                "physics heating. Restart from a run of this version")
         if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v3":
             raise ValueError(
                 "SPEEDY restart: this checkpoint predates the grid tracer masses "
@@ -21772,12 +21809,14 @@ class ModelDriver:
             hs_newtonian_relax=self._hs_newtonian_relax,
             energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
             do_sat_adjust=(cfg.microphysics == "none"),
+            sat_adjust_rh_width=cfg.sat_adjust_rh_width,
             fix_moisture=cfg.fix_moisture,
             sigma_full=ctx["sigma_full"], dsigma=dsigma, grid=self.grid,
             owned_mask=None, qv_smooth_coeff=self._qv_smooth_coeff,
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
             water_names=self._water_mass_names(),
+            needs_host_omega=self.physics.needs_host_omega,
             icon_2mom_lwf_bound_width_rel=(
                 self.physics.micro_config.icon_2mom_lwf_bound_width_rel
                 if cfg.icon_2mom_lprogmelt else None),
@@ -22755,6 +22794,7 @@ class ModelDriver:
             ghg_vmr_override=ctx["ghg_vmr"],
             hs_newtonian_relax=self._hs_newtonian_relax,
             energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
+            sat_adjust_rh_width=cfg.sat_adjust_rh_width,
             advect_moisture=self._moisture_advection_active(),
             pipeline=self.physics,
             budget_ledger=cfg.output.budget_ledger,
@@ -23101,6 +23141,7 @@ class ModelDriver:
                 hs_newtonian_relax=self._hs_newtonian_relax,
                 device_config=_seg_device_config,
                 energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
+                sat_adjust_rh_width=cfg.sat_adjust_rh_width,
                 advect_moisture=self._moisture_advection_active(),
                 # Un-fused-radiation host path (ExperimentConfig.unfused_radiation,
                 # default OFF): the pipeline lets build_segment_fn expose
@@ -23874,6 +23915,7 @@ class ModelDriver:
                         advect_moisture=self._moisture_advection_active(),
                         pipeline=self.physics,
                         budget_ledger=cfg.output.budget_ledger,
+                        sat_adjust_rh_width=cfg.sat_adjust_rh_width,
                     )
 
             # Checkpoint (a coupled run routes this through its own
@@ -24075,7 +24117,7 @@ class ModelDriver:
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
 
         _host_omega = None
-        if (option_tracers(cfg) and self._persistent_cgrid_active()
+        if (self.physics.needs_host_omega and self._persistent_cgrid_active()
                 and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
             @jax.jit
             def _host_omega(state):

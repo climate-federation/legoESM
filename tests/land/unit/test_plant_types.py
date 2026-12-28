@@ -75,7 +75,8 @@ def _cfg(n, **kw):
     return MultiLayerLandConfig(
         snow_albedo_feedback=True, canopy_snow_masking=True, canopy_two_stream_albedo=True,
         albedo_by_band=True, thermal=SoilThermalConfig(snow_insulation=True), ground_exchange="clm5",
-        canopy_snow=CanopySnowConfig(), interception=InterceptionConfig(), surface_scheme=_scheme(n, **kw))
+        canopy_snow=CanopySnowConfig(), interception=InterceptionConfig(),
+        surface_scheme=_scheme(n, **{"sw_scheme": "clm5", **kw}))
 
 
 @lru_cache(maxsize=None)
@@ -191,10 +192,10 @@ def test_water_and_energy_close(weather, max_iters):
 
 
 def _snowy(n=3, firn=(False, False, False)):
-    """The deck's land with CLM5-like snow layers; ``firn`` marks ice sheets."""
+    """The deck's land with CLM5-like snow layers and brightness; ``firn`` marks ice sheets."""
     return _cfg(n)._replace(
         thermal=SoilThermalConfig(enable_freeze_thaw=True, firn_ground=jnp.asarray(firn)),
-        snow_scheme="layered", snow_column=SnowColumnConfig(**CLM5_LAYERS))
+        snow_scheme="layered", snow_column=SnowColumnConfig(albedo="snicar", **CLM5_LAYERS))
 
 
 def _layers(s):
@@ -253,9 +254,9 @@ def test_water_and_energy_close_with_snow_layers(weather):
 
 
 def test_gradient_through_the_snow_layers_with_everything_on():
-    """d(snow and soil surface temperature)/d(snow on the ground, snow on the leaves): finite,
-    not zero, and equal to a central difference."""
-    cfg, lp = _snowy(), _lp(3)
+    """d(snow and soil surface temperature)/d(snow on the ground, snow on the leaves), the
+    third cell an ice sheet: finite, not zero, and equal to a central difference."""
+    cfg, lp = _snowy(firn=(False, False, True)), _lp(3)
     base = seed_snow_layers(_start(cfg, 266.0, snow=30.0), cfg)
 
     @jax.jit

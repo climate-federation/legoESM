@@ -107,3 +107,9 @@ class MultiLayerLandState(NamedTuple):
     # ON_RAD).  Present iff ``config.canopy_snow``; ``None`` carries no store.
     # Real mass, heat-free like the bulk snow bucket it unloads into.  Appended last.
     W_canopy_snow: jax.Array | None = None
+    # Radius of the grains [um], soot and dust [kg/m2] in each layer of the layered
+    # snowpack, ``(ncol, n_snow_layers)``.  Present iff its brightness follows from them
+    # (``snow_column.albedo == "snicar"``).  Appended last.
+    snow_radius_layers: jax.Array | None = None
+    snow_soot_layers: jax.Array | None = None
+    snow_dust_layers: jax.Array | None = None
