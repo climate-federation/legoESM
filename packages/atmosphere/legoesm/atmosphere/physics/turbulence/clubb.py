@@ -1266,11 +1266,10 @@ MIXING_LENGTH_THVM = ("host", "clubb")
 HOST_THETAL_FORMS = ("cam21", "cam22")
 RCM_SUPERSAT_FORMS = ("off", "cam21")
 HYDROMETEOR_MIXING_FORMS = ("off", "cam6")
-# What "cam6" mixes: CAM6's transported constituents that this model carries as
-# host tracers (clubb_intr.F90:675-706, lq).  Not among them: vapour and cloud
-# liquid (closure), droplet number (lq(ixnumliq) = .false., mixed by the
-# activation scheme).  Graupel, which CAM6 does not have, goes with snow; so do the
-# aerosol numbers nwfa and nifa, which only the aerosol-aware Thompson scheme carries.
+# What "cam6" mixes: CAM6's transported constituents carried here as host tracers
+# (clubb_intr.F90:675-706, lq).  Not among them: vapour and cloud liquid (closure),
+# droplet number (lq(ixnumliq) = .false., activation scheme).  Graupel (not in CAM6)
+# goes with snow.  nwfa, nifa: aerosols that only aerosol-aware Thompson carries.
 MIXED_HYDROMETEORS = ("q_i", "q_r", "q_s", "q_g", "N_i", "N_r", "N_s", "nwfa", "nifa")
 
 
