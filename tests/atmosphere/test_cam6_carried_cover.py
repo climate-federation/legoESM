@@ -45,7 +45,7 @@ def test_cover_and_factor_equal_the_original_on_its_own_columns(cam):
     """KNOWN DIFFERENCE: the codebase's ratio of gas constants is 1.5e-5 above CAM's, so
     the relative humidity is that much lower and the cover, whose slope is 10 at
     saturation, up to 1.5e-4.  With the water scaled by it the original's values follow
-    to 2e-5, which is what the scaling does to a cover limited by its ice (qi / 5e-6)."""
+    to 2e-5, which is what the scaling does to a cover limited by its ice (qi / qist_min)."""
     level = _levels(cam, cam["T_before"])
     q_s = thermo.saturation_specific_humidity_goff_gratch(cam["T"], cam["p_full"])
     ratio = constants.epsilon / (18.016 / 28.966)     # shr_const_mod.F90 molecular weights
@@ -225,6 +225,10 @@ def test_lanes_without_the_carry_refuse_it():
     from legoesm.atmosphere.physics.convection.integration import make_convection_physics
     from legoesm.atmosphere.physics.microphysics import MicrophysicsConfig
     from legoesm.atmosphere.physics.microphysics.integration import make_microphysics_physics
+    for lane in ("spectral_pe", "hydrostatic"):
+        with pytest.raises(ValueError, match="MPAS lane only"):
+            make_microphysics_physics(MicrophysicsConfig(scheme="morrison"), lane, 600.0,
+                                      cloud_config=CAM)
     with pytest.raises(ValueError, match="MPAS lane only"):
         make_convection_physics(ConvectionConfig(scheme="zhang_mcfarlane"), "hydrostatic", 600.0,
                                 cloud_config=CAM)
