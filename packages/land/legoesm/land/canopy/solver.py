@@ -792,6 +792,8 @@ def solve_canopy_closure_diag(
     initial_state: jax.Array,
     bundle: CanopyForcingBundle,
     config: CanopyConfig,
+    *,
+    batched: bool = False,
 ):
     """As :func:`solve_canopy_closure`, plus the solver's terminal diagnostics.
 
@@ -804,6 +806,10 @@ def solve_canopy_closure_diag(
 
     Diagnostics only: same solve, same convergence test, same gradients (the
     extra outputs carry zero cotangent, exactly like ``n_iters``).
+
+    ``batched=True`` accepts leading-column-axis arrays and uses the explicit
+    ``config.compact_batch_size`` / ``compact_initial_passes`` schedule. The
+    default scalar entry and its implicit gradient remain unchanged.
     """
     if config.LE_module not in VALID_LE_MODULES:
         raise ValueError(
@@ -830,6 +836,10 @@ def solve_canopy_closure_diag(
         max_iters=config.max_iters,
         tol=config.tol,
     )
+    if batched:
+        return solver.batched(
+            initial_state, bundle, batch_size=config.compact_batch_size,
+            initial_passes=config.compact_initial_passes)
     return solver(initial_state, bundle)
 
 

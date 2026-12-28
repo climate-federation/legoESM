@@ -3,9 +3,27 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+
+
+class NewtonCarry(NamedTuple):
+    """Complete resumable LM state in working precision; x is best accepted.
+
+    Rejected trials never replace x. The seed norm belongs to the original
+    solve, not to the start of a compacted batch.
+    """
+
+    x: jax.Array
+    residual: jax.Array
+    jacobian: jax.Array
+    n_sq: jax.Array
+    damping: jax.Array
+    iteration: jax.Array
+    done: jax.Array
+    seed_n_sq: jax.Array
 
 
 def attach_implicit_gradient(
@@ -125,7 +143,7 @@ def make_implicit_newton_solver(
             ok = ok & admissible(x)
         return ok
 
-    def _forward_with_work(x0, parameters):
+    def _column_ops(x0, parameters):
         x0 = jnp.asarray(x0)
         x_dtype = x0.dtype
         res_dtype = jax.eval_shape(residual_fn, x0, parameters).dtype
@@ -172,10 +190,7 @@ def make_implicit_newton_solver(
             predicted = residual + jacobian_z @ delta_z
             return delta_z, jnp.sum(predicted * predicted)
 
-        residual_0, jacobian_z_0 = residual_jacobian(x_init)
-        n_sq_0 = jnp.sum(residual_0 * residual_0)
-
-        def small(x, residual, jacobian_z, n_sq):
+        def small(x, residual, jacobian_z, n_sq, n_sq_0):
             ok = n_sq <= atol + rtol * n_sq_0
             if float32_rounding_floor and work_dtype == jnp.float32:
                 z = x / x_scale_w
@@ -187,11 +202,8 @@ def make_implicit_newton_solver(
                 )
             return ok
 
-        def cond(state):
-            return ~state[-1]
-
         def body(state):
-            x, residual, jacobian_z, n_sq, damping, iteration, _ = state
+            x, residual, jacobian_z, n_sq, damping, iteration, _, n_sq_0 = state
             delta_z, n_sq_predicted = step(jacobian_z, residual, damping)
             x_trial = x + x_scale_w * delta_z
             residual_trial, jacobian_trial = residual_jacobian(x_trial)
@@ -222,13 +234,13 @@ def make_implicit_newton_solver(
                 lam_max,
             )
             iteration_new = iteration + 1
-            converged = small(x_new, residual_new, jacobian_new, n_sq_new) & accepted(x_new, n_sq_new)
+            converged = small(x_new, residual_new, jacobian_new, n_sq_new, n_sq_0) & accepted(x_new, n_sq_new)
             done = (
                 converged
                 | (damping_new >= lam_max)
                 | (iteration_new >= max_iters)
             )
-            return (
+            return NewtonCarry(
                 x_new,
                 residual_new,
                 jacobian_new,
@@ -236,51 +248,106 @@ def make_implicit_newton_solver(
                 damping_new,
                 iteration_new,
                 done,
+                n_sq_0,
             )
 
-        initial_converged = (n_sq_0 <= atol) & accepted(x_init, n_sq_0)
-        x_final, r_cert, jacobian_final, n_sq_final, damping, n_iters, _ = jax.lax.while_loop(
-            cond,
-            body,
-            (
-                x_init,
-                residual_0,
-                jacobian_z_0,
-                n_sq_0,
+        def initialize():
+            residual_0, jacobian_z_0 = residual_jacobian(x_init)
+            n_sq_0 = jnp.sum(residual_0 * residual_0)
+            initial_converged = (n_sq_0 <= atol) & accepted(x_init, n_sq_0)
+            return NewtonCarry(
+                x_init, residual_0, jacobian_z_0, n_sq_0,
                 jnp.asarray(lambda_initial, dtype=work_dtype),
-                jnp.array(0),
-                initial_converged,
-            ),
-        )
-        # The verdict reuses the loop's own residual when no downcast occurs.
-        # Re-evaluating it on a same-dtype solve compiles differently from the
-        # residual inside the Jacobian sweep, and at the tolerance edge that
-        # rounding flipped a column the loop had accepted onto its fallback.
-        # When work_dtype != x_dtype, casting x_final down to x_dtype moves the
-        # returned state, so re-evaluate the residual and admissibility on the
-        # actual returned state so the convergence certificate matches it.
-        x_out = x_final.astype(x_dtype)
-        if work_dtype != x_dtype:
-            x_cert = x_out.astype(work_dtype)
-            r_cert = fun(x_cert)
-            n_sq_cert = jnp.sum(r_cert * r_cert)
-            admissible_ok = accepted(x_cert, n_sq_cert)
-        else:
-            x_cert = x_final
-            n_sq_cert = n_sq_final
-            admissible_ok = accepted(x_final, n_sq_final)
-        converged = small(x_cert, r_cert, jacobian_final, n_sq_cert) & admissible_ok
-        tiny = jnp.finfo(n_sq_cert.dtype).tiny
-        result = (
-            x_out,
-            n_iters,
-            converged,
-            n_sq_cert.astype(x_dtype),
-            (n_sq_cert / jnp.maximum(n_sq_0, tiny)).astype(x_dtype),
-            damping.astype(x_dtype),
-            (n_iters >= max_iters).astype(x_dtype),
-        )
-        return result, x_cert
+                jnp.array(0), initial_converged, n_sq_0,
+            )
+
+        def finish(state):
+            x_final, r_cert, jacobian_final, n_sq_final, damping, n_iters, _, n_sq_0 = state
+            # The verdict reuses the loop's own residual when no downcast occurs.
+            # Re-evaluating it on a same-dtype solve compiles differently from the
+            # residual inside the Jacobian sweep, and at the tolerance edge that
+            # rounding flipped a column the loop had accepted onto its fallback.
+            # When work_dtype != x_dtype, casting x_final down to x_dtype moves the
+            # returned state, so re-evaluate the residual and admissibility on the
+            # actual returned state so the convergence certificate matches it.
+            x_out = x_final.astype(x_dtype)
+            if work_dtype != x_dtype:
+                x_cert = x_out.astype(work_dtype)
+                r_cert = fun(x_cert)
+                n_sq_cert = jnp.sum(r_cert * r_cert)
+                admissible_ok = accepted(x_cert, n_sq_cert)
+            else:
+                x_cert = x_final
+                n_sq_cert = n_sq_final
+                admissible_ok = accepted(x_final, n_sq_final)
+            converged = small(x_cert, r_cert, jacobian_final, n_sq_cert, n_sq_0) & admissible_ok
+            tiny = jnp.finfo(n_sq_cert.dtype).tiny
+            result = (
+                x_out,
+                n_iters,
+                converged,
+                n_sq_cert.astype(x_dtype),
+                (n_sq_cert / jnp.maximum(n_sq_0, tiny)).astype(x_dtype),
+                damping.astype(x_dtype),
+                (n_iters >= max_iters).astype(x_dtype),
+            )
+            return result, x_cert
+
+        return initialize, body, finish
+
+    def initialize(x0, parameters):
+        return _column_ops(x0, parameters)[0]()
+
+    def advance(state, parameters):
+        # Freeze EVERY leaf of a completed column, including seed and exits.
+        trial = _column_ops(state.x, parameters)[1](state)
+        return jax.tree.map(lambda old, new: jnp.where(state.done, old, new),
+                            state, trial)
+
+    def finish(x0, parameters, state):
+        # x0 supplies output dtype; a mixed-precision carry is not a seed.
+        return _column_ops(x0, parameters)[2](state)
+
+    def _forward_with_work(x0, parameters):
+        init, body, finalize = _column_ops(x0, parameters)
+        state = jax.lax.while_loop(lambda s: ~s.done, body, init())
+        return finalize(state)
+
+    def compact_forward(x0, parameters, batch_size, initial_passes):
+        # check_grads' finite differences call eagerly with NumPy inputs.
+        x0, parameters = jax.tree.map(jnp.asarray, (x0, parameters))
+        state = jax.vmap(initialize)(x0, parameters)
+        ncol = x0.shape[0]
+        if ncol == 0:
+            return jax.vmap(finish)(x0, parameters, state)
+        batch_size = min(batch_size, ncol)
+
+        def prefix_cond(carry):
+            i, s = carry
+            return (i < initial_passes) & jnp.any(~s.done)
+
+        def prefix_body(carry):
+            i, s = carry
+            return i + 1, jax.vmap(advance)(s, parameters)
+
+        _, state = jax.lax.while_loop(prefix_cond, prefix_body, (0, state))
+
+        def drain(s):
+            # Overflow remains in s and is selected on the next drain.
+            ids = jnp.nonzero(~s.done, size=batch_size, fill_value=ncol)[0]
+            valid = ids < ncol
+            safe = jnp.minimum(ids, ncol - 1)
+            part = jax.tree.map(lambda a: a[safe], s)
+            part = part._replace(done=part.done | ~valid)
+            params = jax.tree.map(lambda a: a[safe], parameters)
+            part = jax.lax.while_loop(
+                lambda c: jnp.any(~c.done),
+                lambda c: jax.vmap(advance)(c, params), part)
+            # Padding is dropped rather than overwriting a real column.
+            return jax.tree.map(lambda a, b: a.at[ids].set(b, mode="drop"), s, part)
+
+        state = jax.lax.while_loop(lambda s: jnp.any(~s.done), drain, state)
+        return jax.vmap(finish)(x0, parameters, state)
 
     @jax.custom_vjp
     def solve(x0, parameters):
@@ -322,4 +389,44 @@ def make_implicit_newton_solver(
         return jnp.zeros_like(g_x), jax.tree.map(mask, grad_parameters)
 
     solve.defvjp(solve_fwd, solve_bwd)
+
+    def batched(x0, parameters, *, batch_size, initial_passes):
+        """Leading-axis solve with fixed-size overflow-draining batches.
+
+        Scheduling choices are static and explicit; caps, tolerances and IFT
+        are identical to the scalar entry. Parameter leaves have a leading
+        column axis; None leaves are supported, as with the scalar vmap.
+        """
+        if not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError("batch_size must be a positive static int")
+        if not isinstance(initial_passes, int) or initial_passes < 0:
+            raise ValueError("initial_passes must be a nonnegative static int")
+
+        @jax.custom_vjp
+        def compact(x, p):
+            return compact_forward(x, p, batch_size, initial_passes)[0]
+
+        def compact_fwd(x, p):
+            # Save the certified root THROUGH the same implicit boundary. This
+            # also makes higher derivatives use the IFT, rather than trying to
+            # reverse-differentiate the dynamic gather/while schedule. The
+            # saved value is exactly finish()'s x_cert, including mixed dtype.
+            result = compact(x, p)
+            res_dtype = jax.eval_shape(jax.vmap(residual_fn), x, p).dtype
+            work_dtype = jnp.result_type(x.dtype, res_dtype)
+            x_work = result[0].astype(work_dtype)
+            return result, (x_work, p, result[2])
+
+        def compact_bwd(saved, cotangents):
+            # Reuse the scalar IFT, outside ALL scheduling loops.
+            return jax.vmap(solve_bwd)(saved, cotangents)
+
+        compact.defvjp(compact_fwd, compact_bwd)
+        return compact(x0, parameters)
+
+    solve.batched = batched
+    # The resumable state's operations, for the tests that stop and resume a solve.
+    solve.initialize = initialize
+    solve.advance = advance
+    solve.finish = finish
     return solve

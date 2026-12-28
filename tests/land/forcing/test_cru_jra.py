@@ -244,3 +244,24 @@ def test_real_example_files_first_steps():
     # dual time-stamp convention holds in the real data
     half_step = 0.5 * cru_jra.CRUJRA_FREQ_HOURS * 3600.0
     assert np.allclose(f.time_s - f.time_s_solar, half_step)
+
+
+def test_load_annual_co2(tmp_path):
+    f = tmp_path / "co2.txt"
+    f.write_text("1700  277.58\n2001  371.32\n2002  373.45\n")
+    assert cru_jra.load_annual_co2(f, [2001, 2002]) == {2001: 371.32, 2002: 373.45}
+    with pytest.raises(ValueError, match=r"\[2003\]"):
+        cru_jra.load_annual_co2(f, [2002, 2003])
+
+
+@pytest.mark.parametrize("text, match", [
+    ("2001.5 371.3\n", "non-integer"),
+    ("2001 nan\n", "finite and positive"),
+    ("2001 -999.0\n", "finite and positive"),
+    ("2001 371.3\n2001 999.0\n", "duplicate"),
+])
+def test_load_annual_co2_rejects_malformed(tmp_path, text, match):
+    f = tmp_path / "co2.txt"
+    f.write_text(text)
+    with pytest.raises(ValueError, match=match):
+        cru_jra.load_annual_co2(f, [2001])

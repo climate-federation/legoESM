@@ -512,3 +512,20 @@ def test_restart_without_snow_node_into_a_node_run_starts_from_restored_soil():
     tf = constants.T_freeze
     np.testing.assert_array_equal(np.asarray(merged.T_snow),
                                   np.asarray([260.0, tf, 265.0, 290.0, 270.0]))
+
+
+def test_canopy_warm_start_round_trips_and_grafts(tmp_path, capsys):
+    from legoesm.land.restart import merge_land_restart_into_template
+    cx = np.full((_NCOL, 6), np.nan)
+    cx[1:3] = np.arange(12.0).reshape(2, 6) + 290.0      # two converged columns
+    st = _fake_state(seed=7)._replace(canopy_x=jnp.asarray(cx))
+    save_land_restart(tmp_path / "r.npz", st, land_mode="multilayer",
+                      t_end_s=0.0, n_steps_completed=0)
+    loaded, _ = load_land_restart(tmp_path / "r.npz", expected_land_mode="multilayer",
+                                  expected_ncol=_NCOL, expected_n_layers=_NLAY)
+    template = _fake_state(seed=8)._replace(canopy_x=jnp.full((_NCOL, 6), jnp.nan))
+    merged = merge_land_restart_into_template(loaded, template)
+    np.testing.assert_array_equal(np.asarray(merged.canopy_x), cx)   # NaN == NaN here
+    # A restart written without the cache keeps the cold start and says so.
+    merge_land_restart_into_template(loaded._replace(canopy_x=None), template)
+    assert "cold-starts" in capsys.readouterr().out
