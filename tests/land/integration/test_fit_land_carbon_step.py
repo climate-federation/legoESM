@@ -54,7 +54,7 @@ def world(T_air, C_fol):
     forcing = AtmToSurface(sw_down=full(700.), lw_down=full(380.), precip_total=full(1e-4), precip_snow=full(0.), T_lowest=full(T_air),
         q_lowest=full(.012), u_lowest=full(3.), v_lowest=full(.5), p_lowest=full(98000.), p_surface=full(constants.p_ref),
         rho_lowest=full(1.18), cos_zenith=full(.8), co2_ppmv=full(420.), has_radiation=full(1.), has_precipitation=full(1.))
-    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.zeros(STEPS, int), jnp.array([STEPS] + [1] * 11), 1)
+    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.zeros(STEPS, int), jnp.array([STEPS] + [1] * 11), 1, STEPS // 2)
     values = dict(parameters={k: jnp.full(n, getattr(CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     return values, batch, start
 

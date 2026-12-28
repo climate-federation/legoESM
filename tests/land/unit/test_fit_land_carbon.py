@@ -54,7 +54,7 @@ class World:
     def batch(self, forcings, places, frozen_fraction):
         forcing = np.concatenate(forcings, axis=1)
         failed = jnp.asarray([self.failing.get((float(f), 0), 0.) for f in forcing[0]])
-        return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1)
+        return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1, 0)
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def cfg(monkeypatch):
     truth[2002][3, 5] = np.nan
     monkeypatch.setattr(T, 'load_leaf_area', lambda cfg, ex, years: {y: truth[y] for y in years})
     return dict(first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, updates=6,
-                learning_rate=.01, adam_b1=.5, clip_norm=1., prior_weight=.01, remat_chunk_steps=1, world=world)
+                learning_rate=.01, adam_b1=.5, clip_norm=1., prior_weight=.01, remat_chunk_steps=1, kept_blocks=0, world=world)
 
 
 def rows(out):
@@ -322,7 +322,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monkeypatch.setattr(T, 'apply_canopy_updater', lambda *a: (NS(FNonVeg=jnp.zeros(3)), None))
     monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].lhflx))
     values = dict(parameters={k: jnp.full(3, getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(3) for k in T.INITIAL_POOLS})
-    batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., jnp.zeros(4, int), jnp.array([4] + [1] * 11), 2)
+    batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., jnp.zeros(4, int), jnp.array([4] + [1] * 11), 2, 1)
     start = State(jnp.ones((3, 1)), jnp.full((3, 2), jnp.nan)), Carbon(*(jnp.full(3, 160.) for _ in range(4)))
     monthly, shares, _ = T.forward_year(values, batch, start)
     np.testing.assert_allclose(monthly['GPP'][0], np.array([.75, 1., .75]) * 3 * 86400)
@@ -331,7 +331,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     np.testing.assert_allclose(shares['failed'], [0., .25, 0.])
 
 
-def test_the_way_back_solves_nothing_again(monkeypatch):
+def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(monkeypatch):
     """Three days of four hours at five places; sin stands for the canopy solve."""
     days, hours, n = 3, 4, 5
     def step(state, forcing, model, *a, carbon_state, **kw):
@@ -350,15 +350,20 @@ def test_the_way_back_solves_nothing_again(monkeypatch):
     carbon = T.CarbonConfig()
     values = dict(parameters={k: jnp.full(n, getattr(carbon, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     batch = T.Batch(jnp.zeros((days * hours, n)), None, None, Model(carbon), jnp.zeros(n), 3600., jnp.zeros(days * hours, int),
-                    jnp.array([days * hours] + [1] * 11), hours)
+                    jnp.array([days * hours] + [1] * 11), hours, 0)
     start = State(jnp.ones((n, 1)), jnp.zeros((n, 6))), init_carbon_state((n,), carbon)
-    slope = jax.make_jaxpr(jax.grad(lambda v: T.misfit(v, batch, start, jnp.ones((12, n)), jnp.ones(n))[0]))(values)
-    there = next(e for e in slope.eqns if e.primitive.name == 'scan')
-    stored = [v.aval for v in there.outvars[there.params['num_carry']:]]
-    card = [a.shape for a in stored if '<host>' not in str(a)]
-    assert card and all(s[:2] == (days, n) for s in card), 'on the card only the states at the start of a day'
-    assert [a.shape for a in stored if '<host>' in str(a)] == [(days, hours, n)], 'every solution in main memory'
-    assert str(slope).count('= sin ') == 1, 'solved on the way there only'
+    slopes = {}
+    for kept, solved in ((0, 2), (2, 3), (3, 1), (240, 1)):                    # times each solve stands in the program, both parts of the year together
+        slope = jax.grad(lambda v: T.misfit(v, batch._replace(kept_blocks=kept), start, jnp.ones((12, n)), jnp.ones(n))[0])
+        program, slopes[kept] = jax.make_jaxpr(slope)(values), slope(values)
+        assert str(program).count('= sin ') == solved
+        there = next(e for e in program.eqns if e.primitive.name == 'scan')
+        stored = [v.aval.shape for v in there.outvars[there.params['num_carry']:]]
+        first = min(kept, days) or days
+        assert sorted(s for s in stored if s[:2] != (first, n)) == ([(first, hours, n)] if kept else []), 'the solutions of the kept days, else only states at the start of a day'
+    assert float(jnp.abs(slopes[0]['initial']['C_fol']).min()) > 0
+    for kept in (2, 3, 240):
+        jax.tree.map(lambda a, b: np.testing.assert_allclose(a, b, rtol=1e-13), slopes[kept], slopes[0])
 
 
 def test_bad_places_names_only_the_place_with_a_nonfinite_entry():

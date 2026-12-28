@@ -181,15 +181,8 @@ def test_resumed_iteration_sequence_matches_each_old_prefix():
         np.testing.assert_allclose(state.jacobian, jacobian, rtol=1e-10, atol=1e-12)
 
 
-POLICY = jax.checkpoint_policies
-
-
-@pytest.mark.parametrize("policy", [
-    POLICY.save_only_these_names(ROOT),
-    POLICY.save_and_offload_only_these_names(names_which_can_be_saved=[], names_which_can_be_offloaded=[ROOT],
-                                             offload_src="device", offload_dst="pinned_host")], ids=["kept", "offloaded"])
 @pytest.mark.parametrize("batched", [False, True])
-def test_a_checkpoint_that_keeps_the_solutions_does_not_solve_again(batched, policy):
+def test_a_checkpoint_that_keeps_the_solutions_does_not_solve_again(batched):
     solver = make_implicit_newton_solver(lambda x, p: x ** 3 + x - p, x_scale=[1.], f_scale=[1.], max_iters=50)
     p = jnp.linspace(0.5, 4.0, 5)[:, None]
 
@@ -207,7 +200,7 @@ def test_a_checkpoint_that_keeps_the_solutions_does_not_solve_again(batched, pol
         day = checkpoint(lambda x, _: jax.lax.scan(step, x, None, length=3))
         return jnp.sum(jax.lax.scan(day, p, None, length=2)[0])
 
-    keep = functools.partial(jax.checkpoint, policy=policy)
+    keep = functools.partial(jax.checkpoint, policy=jax.checkpoint_policies.save_only_these_names(ROOT))
     again, loops_again = compiled(jax.grad(functools.partial(loss, checkpoint=jax.checkpoint)), p)
     kept, loops_kept = compiled(jax.grad(functools.partial(loss, checkpoint=keep)), p)
     np.testing.assert_allclose(kept, again, rtol=1e-14)

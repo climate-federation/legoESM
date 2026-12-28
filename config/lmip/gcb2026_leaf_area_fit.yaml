@@ -16,4 +16,5 @@ adam_b1: 0.5                   # short memory: states lag the parameters by a ye
 clip_norm: 1.0
 prior_weight: 0.01
 remat_chunk_steps: 24
+kept_blocks: 240               # days whose canopy solutions stay on the card, 0.16 GB each; the weather and one day need 36 of its 86 GB
 forcing_cache: /scratch/b/b381103/gcb2026_fit_forcing    # hourly weather at every vegetated place, about 5 GB a year; rebuilt when missing
