@@ -676,11 +676,27 @@ def test_carried_fields_of_known_flows():
     parts = trainer.wind_scalars(grid, *(jax.numpy.asarray(part(got, i)) for i in (2, 3)))
     np.testing.assert_allclose(got[..., 4 * KM:], np.asarray(parts)[..., :2 * KM], atol=1e-12)
 
+    # a balanced flow is its own forecast: the step has nothing to correct ...
+    state = _flow(grid, u=wind * c * np.ones_like(lon), q=5e-3 * c ** 2 * np.ones_like(lon),
+                  ps=1e5 * np.exp(-(constants.R_earth * constants.Omega * wind + wind ** 2 / 2.0)
+                                  * s ** 2 / (constants.R_d * 280.0)) * np.ones_like(lon))
+    zero = {k: 0.0 * v for k, v in state.items()}
+    got = np.asarray(fields(grid, state, zero))
+    for i, tol in enumerate((0.01, 1e-6, 0.05, 0.05)):
+        assert np.abs(part(got, i)).max() < tol, i
+    # ... but it takes back a wrong humidity and most of a wrong wind
+    got = np.asarray(fields(grid, state, {**zero, "q": zero["q"] + 1e-3, "v": zero["v"] + 1.0}))
+    assert np.abs(part(got, 1) + 1e-3).max() < 1e-5
+    wild = {k: -3.0 * v if k == "ps" else 100.0 * (v + 1.0) for k, v in state.items()}
+    assert np.isfinite(np.asarray(fields(grid, state, wild))).all()
+    middle = np.abs(lat) < 1.0
+    assert -1.3 < part(got, 3)[middle].min() and part(got, 3)[middle].max() < -0.7
 
 
-def test_carried_fields_on_a_gpu(monkeypatch):
-    """Products default to TF32 on an A100, 10 bits of the wind; the grid's transform
-    tables as constants would not fit beside the reserved memory."""
+@pytest.mark.parametrize("guess", [False, True])
+def test_carried_fields_on_a_gpu(monkeypatch, guess):
+    """Products default to TF32 on an A100, too coarse for the pressure force; the
+    grid's transform tables as constants would not fit beside the reserved memory."""
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
     grid = create_gaussian_grid(20, dealiasing="linear", run_dtype=jax.numpy.float32)
     static = dict(ak_pa=np.linspace(3000.0, 0.0, KM + 1), bk=np.linspace(0.0, 1.0, KM + 1),
@@ -696,30 +712,38 @@ def test_carried_fields_on_a_gpu(monkeypatch):
 
     with jax.default_matmul_precision("tensorfloat32"):
         traced, _, _ = eqx.filter_make_jaxpr(trainer.carried_fields(static, jax.numpy.float32, 3.0))(
-            grid, _flow(grid))
+            grid, *[_flow(grid)] * (1 + guess))
     assert max(np.size(c) for c in traced.consts) <= grid.n_lat * grid.n_lon < grid.n_lat * grid.ls.size
     found = list(products(traced.jaxpr))
     assert found and all(p is not None and set(p) == {jax.lax.Precision.HIGHEST} for p in found)
 
 
-@pytest.mark.parametrize("mode,carry", [("inputs", None), ("both", None), (None, 3.0), ("both", 3.0)])
-def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, carry):
+@pytest.mark.parametrize("mode,carry,stages", [("inputs", None, 1), ("both", None, 1), (None, 3.0, 1),
+                                               ("both", 3.0, 1), (None, 3.0, 2), ("both", 3.0, 2)])
+def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, carry,
+                                                  stages):
     for k in trainer.SH_ENV:
         monkeypatch.delenv(k, raising=False)
     root, _ = native_data
     flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex")
-    more = (*(("--wind-scalars", mode) if mode else ()), *(("--carry-hours", str(carry)) if carry else ()))
+    more = (*(("--wind-scalars", mode) if mode else ()), *(("--carry-hours", str(carry)) if carry else ()),
+            *(("--stages", "2", "--n-blocks", "2") if stages == 2 else ()))
     out = tmp_path / "run"
     trainer.main(_args(root, out, 2, *flag, *more))
     run, stats = json.loads((out / "run.json").read_text()), dict(np.load(out / "stats.npz"))
     assert run.get("wind_scalars") == mode
     assert run.get("carry_hours") == carry and ("carry_hours" in run) == bool(carry)
+    assert run.get("stages", 1) == stages and ("stages" in run) == (stages == 2)
     size = {"wind_scalar_std": 4 * KM if mode else None, "carried_std": 6 * KM if carry else None}
     for k, n in size.items():
         assert (k in stats) == (n is not None) and (n is None or (stats[k].shape == (n,) and stats[k].min() > 0))
     n = np.load(root / "grid_static.npz")["channels"].size
     model, _ = trainer.build(run, n, 0, np.flatnonzero(trainer.constant_inputs(stats)),
-                             trainer.make_grid(np.load(root / "grid_static.npz"), "double"), stats=stats)
+                             trainer.make_grid(np.load(root / "grid_static.npz"), "double"),
+                             stats=stats, static=np.load(root / "grid_static.npz"))
+    assert (model.second is None) == (stages == 1) and len(model.net.blocks) == 1
+    if stages == 2:             # the first input, the guess, the step towards it
+        assert model.second.encoder.weight.shape[1] == len(model.keep) + n + 6 * KM
     assert len(model.keep) == n - KM + trainer.N_STATIC + sum(k or 0 for k in size.values())
     assert model.net.decoder.weight.shape[0] == n + (2 * KM if mode == "both" else 0)
     whole = (out / "metrics.jsonl").read_text()
@@ -733,6 +757,8 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
         trainer.main(_args(root, out, 2, *flag, "--resume"))
     with pytest.raises(SystemExit, match="model-level"):
         trainer.main(_args(data[0], tmp_path / "b", 1, *more))
+    with pytest.raises(SystemExit, match="needs --carry-hours"):
+        trainer.main(_args(root, tmp_path / "c", 1, *flag, "--stages", "2", "--n-blocks", "2"))
     with pytest.raises(SystemExit, match="forecasts are"):
         trainer.main(_args(root, tmp_path / "d", 1, *flag, "--carry-hours", "6"))
 
@@ -812,10 +838,46 @@ def _network(pairs, origin):
     run = json.loads((origin / "run.json").read_text())
     grid = trainer.make_grid(static, "double")
     const = np.flatnonzero(trainer.constant_inputs(stats))
-    model, optimizer = trainer.build(run, static["channels"].size, 0, const, grid, stats=stats)
+    model, optimizer = trainer.build(run, static["channels"].size, 0, const, grid, stats=stats,
+                                     static=static)
     model = load_checkpoint((model, optimizer.init(eqx.filter(model, eqx.is_array)),
                              jax.numpy.asarray(0)), origin / "epoch_0000.eqx")[0]
     return model, grid, static, stats, trainer.extra_inputs(run, static, np.float64)
+
+
+def test_two_stages_train_the_guess_and_the_result(continued, tmp_path):
+    """The training loss is the error of both, the validation loss that of the result,
+    whose error also trains the first network through the step towards its guess."""
+    from legoesm.ml.loss import area_weighted_mse
+    pairs, more = continued[0], (*NATIVE, "--stages", "2", "--n-blocks", "2")
+    origin, out = tmp_path / "run", tmp_path / "again"
+    trainer.main(_args(pairs, origin, 1, *more))
+    # a learning rate of nothing: all losses are those of the start weights
+    trainer.main(_args(pairs, out, 1, *more, "--start-from", str(origin / "epoch_0000.eqx"),
+                       "--learning-rate", "1e-14"))
+    model, grid, static, stats, extra = _network(pairs, origin)
+    features = trainer.make_features(stats, static, 0, extra, grid)
+    stores = trainer.split_stores(pairs)
+
+    def errors(m, store):
+        x, y, w = features(*trainer.load_pair(store))
+        return [area_weighted_mse(e[None], y[None], grid.weights, w[None])
+                for e in m(x, grid, guess=True)]
+    got = json.loads((out / "metrics.jsonl").read_text())
+    np.testing.assert_allclose(got["train_loss"], np.mean([sum(errors(model, p)) for p in stores["train"]]),
+                               rtol=1e-6)
+    np.testing.assert_allclose(got["validation_loss"], errors(model, stores["validation"][0])[0], rtol=1e-6)
+
+    # along the first guess's own weights, against finite differences
+    way = lambda m: m.net.decoder.weight                                    # noqa: E731
+    result = lambda w: errors(eqx.tree_at(way, model, w), stores["train"][0])[0]  # noqa: E731
+    w = way(model)
+    d = jax.random.normal(jax.random.PRNGKey(0), w.shape, w.dtype) * float(np.abs(w).max())
+    slope = float((jax.grad(result)(w) * d).sum())
+    np.testing.assert_allclose(slope, float(result(w + 1e-4 * d) - result(w - 1e-4 * d)) / 2e-4, rtol=1e-4)
+    cut = eqx.tree_at(lambda m: m.later, model, lambda *a: jax.lax.stop_gradient(model.later(*a)))
+    blind = jax.grad(lambda w: errors(eqx.tree_at(way, cut, w), stores["train"][0])[0])(w)
+    assert abs(float((blind * d).sum()) - slope) > 1e-3 * abs(slope)        # the step's part is seen
 
 
 def test_start_from_takes_the_weights_and_nothing_else(continued, tmp_path):

@@ -51,9 +51,10 @@ Every epoch writes ``epoch_NNNN.eqx`` = (model, optimizer state, epoch): a
 full resumable state. With ``--checkpoint-every-steps N``, an atomic rolling
 ``partial.eqx`` also preserves the exact next batch, permutation, shuffle RNG,
 loss history and global optimizer step. Epoch files retain their legacy format.
-``run.json`` records the settings, the sample lists
-and the hashes of the statistics and of the grid file; ``--resume`` refuses anything that differs.  The first step refuses to train if any trainable leaf
-has an identically zero or non-finite gradient.
+``run.json`` records the settings, the sample lists and the hashes of the
+statistics and of the grid file; ``--resume`` refuses anything that differs.
+The first step refuses to train if any trainable leaf has an identically zero
+or non-finite gradient.
 """
 from __future__ import annotations
 
@@ -75,7 +76,9 @@ N_STATIC = 3  # surface height, sin(lat), cos(lat)
 WIND_SCALARS = ("inputs", "both")
 # the settings that say what a network's weights mean
 NETWORK = ("embed_dim", "n_blocks", "spectral_weights", "precision", "full_truncation",
-           "wind_scalars", "carry_hours")
+           "wind_scalars", "carry_hours", "stages")
+# two stages: highest degree (470 km) at which the forces act in the semi-Lagrangian step
+FORCE_DEGREE = 85
 # Environment switches that change how the transforms are summed; part of the
 # run's identity.
 PRECISIONS = ("double", "single")
@@ -220,23 +223,38 @@ def native_levels(static, dtype):
 
 
 def carried_fields(static, dtype, hours):
-    """``(grid, state) -> (lat, lon, 6 level)``: how temperature, humidity, the two wind
-    components and the wind's rotational and divergent part (:func:`wind_scalars`) would
-    change if the start's own wind carried them along the levels for ``hours``.
+    """``(grid, state, change=None) -> (lat, lon, 6 level)``: how temperature, humidity,
+    the two wind components and the wind's rotational and divergent part
+    (:func:`wind_scalars`) would change if the start's own wind carried them along
+    the levels for ``hours``.
+    With ``change`` (the same fields), a first guess: by how much one
+    semi-Lagrangian step from the start towards ``state + change`` differs from it.
 
     The network's filters hold one matrix per degree and its other layers act
     point by point: neither moves a pattern by a distance that differs from
     place to place."""
     import jax
     import jax.numpy as jnp
-    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import carried
-    levels = native_levels(static, dtype)
+    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import (
+        carried,
+        semi_lagrangian_step,
+    )
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    levels, seconds = native_levels(static, dtype), 3600.0 * hours
+    ground = jnp.asarray(FV3_GRAV * static["surface_height_m"], dtype)
 
-    def fields(grid, state):
-        # a GPU's default for these products in single precision (TF32) has 10 bits only
+    def fields(grid, state, change=None):
+        # in TF32, a GPU's default for these products, the pressure force of the
+        # small scales is lost in the rounding of the geopotential
         with jax.default_matmul_precision("highest"):
-            new = carried(grid, levels, state, 3600.0 * hours)
-            d = {k: new[k] - state[k] for k in ("t", "q", "u", "v")}
+            if change is None:
+                old, new = state, carried(grid, levels, state, seconds)
+            else:
+                old = {k: state[k] + change[k] for k in ("ps", "t", "q", "u", "v")}
+                old["ps"] = jnp.maximum(old["ps"], 0.5 * state["ps"])   # finite for any guess
+                new = semi_lagrangian_step(grid, levels, state, old, seconds, ground,
+                                           FORCE_DEGREE)
+            d = {k: new[k] - old[k] for k in ("t", "q", "u", "v")}
             parts = wind_scalars(grid, d["u"], d["v"])[..., :2 * d["u"].shape[-1]]
         return jnp.concatenate([*d.values(), parts], axis=-1)
 
@@ -335,6 +353,9 @@ class Emulator(eqx.Module):
     channels are not shown to the network and get the correction alone.
     With ``wind_std`` the network's last channels are wind scalars, and the wind
     they stand for is added to the change of ``u`` and ``v``.
+    With ``second`` that change is a first guess.  It joins the input of a second
+    network, whose output corrects it, with what ``later`` (:func:`carried_fields`)
+    finds there; with ``guess`` the result is ``(state, first guess)``.
     Given ``start``, the input state in physical units, the result is the
     delivered state: ``project`` (:func:`make_projection`) is applied last."""
     net: eqx.Module
@@ -342,18 +363,35 @@ class Emulator(eqx.Module):
     n_state: int = eqx.field(static=True)
     project: object = eqx.field(static=True, default=None)
     wind_std: tuple = eqx.field(static=True, default=())  # scalars (2 level), then u, v (2 level)
+    second: eqx.Module = None
+    later: object = eqx.field(static=True, default=None)
+    scales: tuple = eqx.field(static=True, default=())    # state mean, state std, std of ``later``
 
-    def __call__(self, x, grid, start=None):
+    def __call__(self, x, grid, start=None, guess=False):
         import jax.numpy as jnp
-        change = self.net(x[..., jnp.asarray(self.keep)], grid)
-        if self.wind_std:
-            std = jnp.asarray(self.wind_std, change.dtype)
-            n = std.size // 4
-            wind = jnp.concatenate(wind_from_scalars(
-                grid, change[..., self.n_state:] * std[:2 * n]), axis=-1) / std[2 * n:]
-            change = change[..., :self.n_state].at[..., 1:1 + 2 * n].add(wind)
+        shown = x[..., jnp.asarray(self.keep)]
+        first = change = self.change(self.net(shown, grid), grid)
+        if self.second is not None:
+            mean, std, later_std = (jnp.asarray(a, x.dtype) for a in self.scales)
+            later = eqx.filter_checkpoint(self.later)(
+                grid, unpack_native(x[..., :self.n_state] * std + mean), unpack_native(change * std))
+            change = change + self.change(self.second(
+                jnp.concatenate([shown, change, later / later_std], axis=-1), grid), grid)
         y = x[..., :self.n_state] + change
+        if guess:
+            return y, x[..., :self.n_state] + first
         return y if start is None else self.project(y, start)
+
+    def change(self, out, grid):
+        """A network's output as the change of the state channels."""
+        import jax.numpy as jnp
+        if not self.wind_std:
+            return out
+        std = jnp.asarray(self.wind_std, out.dtype)
+        n = std.size // 4
+        wind = jnp.concatenate(wind_from_scalars(
+            grid, out[..., self.n_state:] * std[:2 * n]), axis=-1) / std[2 * n:]
+        return out[..., :self.n_state].at[..., 1:1 + 2 * n].add(wind)
 
 
 def unpack_native(state):
@@ -429,13 +467,14 @@ def cast_precision(tree, precision):
         if eqx.is_array(a) and jnp.issubdtype(a.dtype, jnp.floating) else a, tree)
 
 
-def build(run, n_state, n_plev, const, grid, project=None, stats=None):
+def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=None):
     """``(model, optimizer)`` of the run recorded in ``run`` (run.json), the
     model in the run's precision; ``const`` = indices of the constant input
     state channels.  ``grid`` must be in the same precision.  With
     ``grad_clip_norm`` in ``run``, the first element of the optimizer state is
     the last gradient's global norm before the cap.  ``stats`` is needed for a
-    run with wind scalars."""
+    run with wind scalars, and ``static`` (the grid file) for two stages, which
+    share the blocks."""
     import jax
     import jax.numpy as jnp
     import optax
@@ -449,8 +488,9 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None):
     if run.get("wind_scalars") == "both":
         wind_std = tuple(np.concatenate([stats["wind_scalar_std"][:2 * n_lev],
                                          normalisation(stats)[1][1:1 + 2 * n_lev]]).tolist())
+    stages = run.get("stages", 1)
     config = SFNOConfig(in_channels=len(keep), out_channels=n_state + len(wind_std) // 2,
-                        embed_dim=run["embed_dim"], n_blocks=run["n_blocks"],
+                        embed_dim=run["embed_dim"], n_blocks=run["n_blocks"] // stages,
                         mlp_expansion=4, residual_prediction=False,   # added in Emulator
                         gradient_checkpoint=run.get("gradient_checkpoint", False), dropout=0.0,
                         spectral_weights=run["spectral_weights"])
@@ -466,8 +506,18 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None):
           f"batch {run['batch_size']} seed {run['seed']} precision {run['precision']}",
           flush=True)
     # same initial weights in either precision (drawn in double, then cast)
-    model = Emulator(SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), keep, n_state,
-                     project, wind_std)
+    net, more = SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), {}
+    if stages == 2:
+        # a small first guess: the step towards a random one would be far out of range
+        net = eqx.tree_at(lambda m: (m.decoder.weight, m.decoder.bias), net,
+                          (0.01 * net.decoder.weight, 0.01 * net.decoder.bias))
+        config = config._replace(in_channels=len(keep) + n_state + 6 * n_lev)
+        print(f"[CONFIG] second stage {config}", flush=True)
+        more = dict(second=SFNO(config, grid, key=jax.random.PRNGKey(run["seed"] + 1)),
+                    later=carried_fields(static, grid.weights.dtype, run["carry_hours"]),
+                    scales=tuple(tuple(np.asarray(a, np.float64).tolist())
+                                 for a in (*normalisation(stats), stats["carried_std"])))
+    model = Emulator(net, keep, n_state, project, wind_std, **more)
     optimizer = create_optimizer(tconf)
     if cap is not None:
         optimizer = optax.chain(optax.GradientTransformation(
@@ -576,6 +626,10 @@ def main(argv=None):
     ap.add_argument("--carry-hours", type=float, default=None,
                     help="model-level data only: show the network how the start would change if its "
                     "own wind carried it along the levels for this long: the data's forecast length")
+    ap.add_argument("--stages", type=int, choices=(1, 2), default=1,
+                    help="2: half of the blocks make a first guess, the other half corrects it and "
+                    "also sees a semi-Lagrangian step towards it (needs --carry-hours); the training "
+                    "loss is the sum of both errors, the validation loss the final one")
     ap.add_argument("--hold-constant-inputs", action="store_true",
                     help="the data also hold starts the core has already run: there the state "
                     "channels that are constant over the statistics (the vertical wind of ERA5 "
@@ -633,6 +687,8 @@ def main(argv=None):
             raise SystemExit("--wind-scalars and --carry-hours need model-level data")
         if not np.allclose(np.sin(np.deg2rad(static["lat_deg"])), grid.sin_lat, atol=1e-5):
             raise SystemExit("--wind-scalars, --carry-hours: the data's rows do not run as the grid's")
+    if args.stages == 2 and (args.carry_hours is None or args.n_blocks % 2):
+        raise SystemExit("--stages 2 needs --carry-hours and an even --n-blocks")
     extra = extra_inputs(vars(args), static, grid.weights.dtype)
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):
@@ -698,7 +754,8 @@ def main(argv=None):
                   k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
                             "wind_scalars", "carry_hours", "hold_constant_inputs",
-                            "start_from", "learning_rate", "own_starts") or v)},
+                            "start_from", "learning_rate", "own_starts") or v)
+              if (k, v) != ("stages", 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
            "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],
@@ -740,11 +797,15 @@ def main(argv=None):
         return jax.tree.map(lambda v: jax.ShapeDtypeStruct(v.shape, v.dtype)
                             if eqx.is_array(v) else v, tree)
 
-    model, optimizer = build(run, n_state, n_plev, const, grid, stats=stats)
+    model, optimizer = build(run, n_state, n_plev, const, grid, stats=stats, static=static)
     # the grid is an argument: as a closure its tables would be constants of each
     # compiled program, which the GPU loads outside the memory JAX reserves
     def loss_of(m, grid, x, y, w):
         return area_weighted_mse(jax.vmap(lambda v: m(v, grid))(x), y, grid.weights, w)
+
+    def trained_loss(m, grid, x, y, w):     # with two stages the first guess is a forecast too
+        ends = jax.vmap(lambda v: m(v, grid, guess=True))(x)
+        return sum(area_weighted_mse(p, y, grid.weights, w) for p in ends[:args.stages])
 
     if args.own_starts:
         mean, std = normalisation(stats)
@@ -775,7 +836,7 @@ def main(argv=None):
     if not args.resume:                     # before the optimizer state takes its memory
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))
         # compiled: op by op it holds far more memory
-        grads = eqx.filter_jit(eqx.filter_grad(loss_of))(
+        grads = eqx.filter_jit(eqx.filter_grad(trained_loss))(
             model, grid, *batch([load_pair(train[i]) for i in order[:args.batch_size]]))
         assert_no_inert(named_leaves(grads))
         require_finite(grads, "gradient at step one")
@@ -807,7 +868,7 @@ def main(argv=None):
                 raise SystemExit(f"--resume: {saved[-1]} holds epoch {int(done)}")
             print(f"[RESUME] {saved[-1].name}", flush=True)
 
-    step = make_train_step(optimizer, grid, loss_of)
+    step = make_train_step(optimizer, grid, trained_loss)
     validate = eqx.filter_jit(loss_of)
     for epoch in range(first, args.epochs):
         tic = time.perf_counter()

@@ -140,7 +140,7 @@ def main(argv=None):
         project = tr.make_projection(static, stats, run["conserve_q_width"])
         budget = {"air_rel": [], "vapour_rel": [], "energy_w_m2": []}
     model, optimizer = tr.build(run, n_state, n_plev, const,
-                                tr.make_grid(static, run["precision"], full), project, stats)
+                                tr.make_grid(static, run["precision"], full), project, stats, static)
     newest = sorted(run_dir.glob("epoch_*.eqx"))[-1]
     model, _, epoch = load_checkpoint(
         (model, optimizer.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0)), newest)

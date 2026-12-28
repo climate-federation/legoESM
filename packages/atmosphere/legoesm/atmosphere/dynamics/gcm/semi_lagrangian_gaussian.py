@@ -1,11 +1,20 @@
-"""Transport by the wind over hours on a Gaussian grid (semi-Lagrangian).
+"""One long semi-Lagrangian step on a Gaussian grid, centred on a forecast of its end.
 
-Air is followed back along a great circle with the wind at the middle of its path, and
-humidity, potential temperature and the wind vector are read where it came from.  It
-stays on its model level, and no force acts.
+Given a state and any model's forecast of the state ``dt`` later, air is followed
+back along the mean of the two winds.  Humidity, potential temperature and momentum
+after the step are those found where the air came from; at large scales the wind also
+gets the pressure force and the Coriolis term, averaged over the two ends of the path.
+At small scales the two ends show gravity waves that reverse within the step.
+What transport decides is then no longer up to the forecast, only the path is.
 
-Sign conventions: ``u`` eastward, ``v`` northward.  Air, water and energy are not
-conserved; a caller that needs closed budgets restores them afterwards.
+Potential temperature is kept (dry adiabatic flow), so the air arriving at a level
+comes from the level where its potential temperature was found at the start.  The
+vertical motion needs no divergence: over hours the divergence at the two ends is
+mostly gravity waves, not the mean over the step.
+
+Sign conventions: ``u`` eastward, ``v`` northward, levels count downward, a positive
+level shift means the air came from further down.  The step does not conserve
+air, water or energy; a caller that needs closed budgets restores them afterwards.
 Pure JAX, differentiable.
 
 References: Staniforth and Cote (1991), semi-Lagrangian schemes; Ritchie (1987),
@@ -17,14 +26,28 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
-from legoesm.grids.gaussian import GaussianGrid
-from legoesm.grids.vertical import HybridSigmaPressureCoordinate, pressure_from_hybrid
+from legoesm.grids.gaussian import (
+    GaussianGrid,
+    sh_analysis_3d,
+    spectral_gradient_3d,
+    uv_from_vordiv_3d,
+    vordiv_from_uv_3d,
+)
+from legoesm.grids.vertical import (
+    HybridSigmaPressureCoordinate,
+    compute_geopotential_hybrid,
+    pressure_from_hybrid,
+    sb81_full_level_ln_p,
+)
 
 from legoesm import constants
 
 _BEYOND = 2             # rows kept beyond each pole: the reach of the cubic stencil
 _POLE = 1e-4            # sine of the angle to a pole
 _PATH_ITERATIONS = 4
+_SHIFT_ITERATIONS = 6
+_LARGEST_SHIFT = 4.0    # levels
+_LEAST_STABILITY = 0.15  # K per level: where the air is hardly stable a shift means little
 
 
 def _circle(f):
@@ -107,18 +130,101 @@ def departure_points(grid: GaussianGrid, u, v, dt):
     return 2.0 * jnp.sum(position * middle, axis=-1, keepdims=True) * middle - position
 
 
+def _at_level(f, shift):
+    """``f`` (..., level, field) at ``level + shift``: linear, held at top and bottom."""
+    n = f.shape[-2]
+    k = jnp.clip(jnp.arange(n) + shift, 0.0, n - 1.0)
+    i = jnp.minimum(k.astype(jnp.int32), n - 2)
+    r = (k - i)[..., None]
+    return (jnp.take_along_axis(f, i[..., None], axis=-2) * (1.0 - r)
+            + jnp.take_along_axis(f, i[..., None] + 1, axis=-2) * r)
+
+
+def level_shift(theta, target):
+    """How many levels further down ``theta`` (..., level) equals ``target``."""
+    both = jnp.stack([theta, jnp.gradient(theta, axis=-1)], axis=-1)
+    shift = jnp.zeros_like(theta)
+    for _ in range(_SHIFT_ITERATIONS):
+        value, slope = jnp.moveaxis(_at_level(both, shift), -1, 0)
+        step = (value - target) / jnp.minimum(slope, -_LEAST_STABILITY)
+        shift = jnp.clip(shift - jnp.clip(step, -1.0, 1.0), -_LARGEST_SHIFT, _LARGEST_SHIFT)
+    return shift
+
+
+def _pressure_force(grid, levels, ps, t, surface_geopotential):
+    """Eastward and northward acceleration [m/s2] by the hydrostatic pressure force,
+    ``-grad(Phi) - R_d T grad(ln p)`` as in the spectral core."""
+    phi = compute_geopotential_hybrid(t, ps, levels, surface_geopotential)
+    # a GPU's default for these products in single precision (TF32, 10 bits) loses the
+    # gradient in the rounding of the geopotential
+    with jax.default_matmul_precision("highest"):
+        east, north = spectral_gradient_3d(grid, sh_analysis_3d(grid, jnp.concatenate(
+            [phi, sb81_full_level_ln_p(levels, ps)], axis=-1)))
+    n = t.shape[-1]
+    return tuple((-g[..., :n] - constants.R_d * t * g[..., n:]).astype(t.dtype)
+                 for g in (east, north))
+
+
+def _large_scales(grid, u, v, degree):
+    """The vector field ``u, v`` without the degrees above ``degree``."""
+    keep, dtype = (grid.ls <= degree)[:, None], jnp.result_type(u.dtype, jnp.complex64)
+    with jax.default_matmul_precision("highest"):
+        parts = uv_from_vordiv_3d(grid, *(jnp.where(keep, a, 0.0).astype(dtype)
+                                          for a in vordiv_from_uv_3d(grid, u, v)))
+    return tuple((a / grid.cos_lat[:, None, None]).astype(u.dtype) for a in parts)
+
+
+def _exner(levels, ps, dtype):
+    return ((pressure_from_hybrid(levels, ps) / constants.p_ref)
+            ** (constants.R_d / constants.c_pd)).astype(dtype)
+
+
+def _carry(grid, points, u, v, *scalars):
+    """The wind as a vector (3 Cartesian components) and ``scalars`` at ``points``:
+    (lat, lon, level, 3 + number of scalars)."""
+    _, east, north = _basis(grid, u.dtype)
+    fields = jnp.concatenate([u[..., None] * east + v[..., None] * north,
+                              jnp.stack(scalars, axis=-1)], axis=-1)
+    return _sample(_spline(fields), jnp.asarray(grid.lat, u.dtype), points, cubic=True)
+
+
 def carried(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: dict,
             dt: float) -> dict:
-    """``state`` moved for ``dt`` seconds by its own wind: ``u``, ``v`` [m/s], ``t`` [K] and
-    ``q`` [kg/kg] (lat, lon, level) after it.  ``state`` holds the same and ``ps`` [Pa]
-    (lat, lon), which stays."""
-    u, v, dtype = state["u"], state["v"], state["u"].dtype
-    exner = ((pressure_from_hybrid(levels, state["ps"]) / constants.p_ref)
-             ** (constants.R_d / constants.c_pd)).astype(dtype)
-    _, east, north = _basis(grid, dtype)
-    fields = jnp.concatenate([u[..., None] * east + v[..., None] * north,
-                              jnp.stack([state["t"] / exner, state["q"]], axis=-1)], axis=-1)
-    new = _sample(_spline(fields), jnp.asarray(grid.lat, dtype), departure_points(grid, u, v, dt),
-                  cubic=True)
+    """``state`` (as in :func:`semi_lagrangian_step`) moved for ``dt`` seconds by its own
+    wind along the levels: no forces and no vertical motion.  Kept are humidity,
+    potential temperature and the wind vector."""
+    u, v = state["u"], state["v"]
+    exner = _exner(levels, state["ps"], u.dtype)
+    new = _carry(grid, departure_points(grid, u, v, dt), u, v, state["t"] / exner, state["q"])
+    _, east, north = _basis(grid, u.dtype)
     return {"u": jnp.sum(new[..., :3] * east, axis=-1), "v": jnp.sum(new[..., :3] * north, axis=-1),
             "t": new[..., 3] * exner, "q": new[..., 4]}
+
+
+def semi_lagrangian_step(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate,
+                         start: dict, end: dict, dt: float, surface_geopotential,
+                         force_degree: int) -> dict:
+    """The state ``dt`` seconds after ``start`` from one semi-Lagrangian step.
+
+    ``start`` and ``end`` (a forecast): ``ps`` [Pa] (lat, lon) and ``u``, ``v`` [m/s],
+    ``t`` [K], ``q`` [kg/kg] (lat, lon, level).  The pressure force and the Coriolis
+    term act on degrees up to ``force_degree``.  Returns ``u``, ``v`` and ``q``, and in
+    ``t`` the temperature that the air would have without any vertical motion."""
+    dtype = start["u"].dtype
+    _, east, north = _basis(grid, dtype)
+    f = 2.0 * grid.omega * jnp.sin(jnp.asarray(grid.lat, dtype))[:, None, None]
+    u, v, h = start["u"], start["v"], dt / 2.0
+    points = departure_points(grid, (u + end["u"]) / 2.0, (v + end["v"]) / 2.0, dt)
+    fx, fy = _pressure_force(grid, levels, start["ps"], start["t"], surface_geopotential)
+    fx, fy = _large_scales(grid, fx + f * v, fy - f * u, force_degree)
+    along = _carry(grid, points, u + h * fx, v + h * fy,
+                   start["t"] / _exner(levels, start["ps"], dtype), start["q"])
+
+    theta, scale = along[..., 3], _exner(levels, end["ps"], dtype)
+    came = _at_level(along, level_shift(theta, end["t"] / scale))
+    a, b = (jnp.sum(came[..., :3] * unit, axis=-1) for unit in (east, north))
+    fx, fy = _pressure_force(grid, levels, end["ps"], end["t"], surface_geopotential)
+    p, q, r = a + h * fx, b + h * fy, h * f         # u - r v = p, v + r u = q
+    du, dv = _large_scales(grid, (p + r * q) / (1.0 + r * r) - a, (q - r * p) / (1.0 + r * r) - b,
+                           force_degree)
+    return {"u": a + du, "v": b + dv, "q": came[..., 4], "t": theta * scale}
