@@ -590,6 +590,8 @@ def main():
         from legoesm.atmosphere.physics.microphysics.morrison import (
             morrison_microphysics)
         from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+        from legoesm.atmosphere.physics.microphysics.integration import (
+            number_per_mass_to_per_volume, number_per_volume_to_per_mass)
         from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
         # Warm-phase M2005 on the coarse RCE columns (deep-ice is a follow-up):
         # condense -> q_c, autoconvert/accrete -> q_r, sediment/evaporate rain.
@@ -818,9 +820,9 @@ def main():
     # ---------------------------------------------------------------
     # Grid-scale Morrison (M2005) microphysics on the columns — the
     # ``--microphysics morrison`` path.  Prognostic hydrometeors are threaded
-    # through the time loop; water species use the core's tracer transport on
-    # the running grids, and the cloud liquid feeds the
-    # RRTMGP cloud optics.  This REPLACES the diagnostic saturation-adjustment.
+    # through the time loop as model tracers, so the core moves them; the
+    # numbers are per mass [1/kg] there and per volume [1/m^3] (N_c, N_r) in
+    # the scheme.  The cloud liquid feeds the RRTMGP cloud optics.  This REPLACES the diagnostic saturation-adjustment.
     # ---------------------------------------------------------------
     if USE_MORRISON:
         @jax.jit
@@ -836,25 +838,23 @@ def main():
             rs = lambda a: a.reshape(ncol, nlev)
             hc = HydrometeorState(
                 q_c=rs(hydro.q_c), q_r=rs(hydro.q_r), q_i=rs(hydro.q_i),
-                q_s=rs(hydro.q_s), q_g=rs(hydro.q_g), N_c=rs(hydro.N_c),
-                N_r=rs(hydro.N_r), N_i=rs(hydro.N_i))
+                q_s=rs(hydro.q_s), q_g=rs(hydro.q_g),
+                N_c=number_per_mass_to_per_volume(rs(hydro.N_c), rho),
+                N_r=number_per_mass_to_per_volume(rs(hydro.N_r), rho),
+                N_i=rs(hydro.N_i))
             out = morrison_microphysics(Tc, qvc, hc, pf, ph, rho, dz, dt,
                                         morrison_config)
-            def up(f, t, *, water=True):
-                raw = rs(f) + dt * t
-                if water:
-                    raw = conservative_positive_clip_global(
-                        raw, ph[:, 1:] - ph[:, :-1], area=grid.grid_area.reshape(-1))[0]
-                else:
-                    raw = jnp.maximum(raw, 0.0)
-                return raw.reshape(shp)
+            def up(f, t):
+                return conservative_positive_clip_global(
+                    rs(f) + dt * t, ph[:, 1:] - ph[:, :-1],
+                    area=grid.grid_area.reshape(-1))[0].reshape(shp)
             new_hydro = HydrometeorState(
                 q_c=up(hydro.q_c, out.dq_c_dt), q_r=up(hydro.q_r, out.dq_r_dt),
                 q_i=up(hydro.q_i, out.dq_i_dt), q_s=up(hydro.q_s, out.dq_s_dt),
                 q_g=up(hydro.q_g, out.dq_g_dt),
-                N_c=up(hydro.N_c, out.dN_c_dt, water=False),
-                N_r=up(hydro.N_r, out.dN_r_dt, water=False),
-                N_i=up(hydro.N_i, out.dN_i_dt, water=False))
+                N_c=up(hydro.N_c, number_per_volume_to_per_mass(out.dN_c_dt, rho)),
+                N_r=up(hydro.N_r, number_per_volume_to_per_mass(out.dN_r_dt, rho)),
+                N_i=up(hydro.N_i, out.dN_i_dt))
             return (out.dT_dt.reshape(shp), out.dq_v_dt.reshape(shp),
                     new_hydro, out.precipitation.reshape(p_s.shape))
 
@@ -914,12 +914,12 @@ def main():
         hydro = HydrometeorState(q_c=_z3, q_r=_z3, q_i=_z3, q_s=_z3, q_g=_z3,
                                  N_c=_z3, N_r=_z3, N_i=_z3)
 
-    water_names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
-    water = {"q_v": q_v}
-    if USE_MORRISON:
-        water.update({k: getattr(hydro, k) for k in water_names[1:]})
+    hydro_names = (("q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
+                   if USE_MORRISON else ())
     state = state._replace(tracers={
-        k: Field(v, name=k, units="kg/kg") for k, v in water.items()
+        k: Field(v, name=k, units="1/kg" if k.startswith("N_") else "kg/kg")
+        for k, v in {"q_v": q_v,
+                     **{n: getattr(hydro, n) for n in hydro_names}}.items()
     })
 
     for step in range(n_steps):
@@ -935,7 +935,7 @@ def main():
         q_v = state.tracers["q_v"].data
         if USE_MORRISON:
             hydro = hydro._replace(**{
-                k: state.tracers[k].data for k in water_names[1:]})
+                k: state.tracers[k].data for k in hydro_names})
             q_c_rad = hydro.q_c
 
         # (2) Operator-split physics
@@ -988,12 +988,11 @@ def main():
 
         # All increments above use the same pre-physics layer masses.
         # Book their net source ONCE, then remap onto the new pressure.
-        water = {"q_v": q_v}
-        if USE_MORRISON:
-            water.update({k: getattr(hydro, k) for k in water_names[1:]})
+        # The droplet numbers ride along: they keep their count, not their ratio.
+        new = {"q_v": q_v, **{k: getattr(hydro, k) for k in hydro_names}}
         tracers, p_s_new = apply_physics_water_mass(
             state.tracers,
-            {k: (v - state.tracers[k].data) / DT for k, v in water.items()},
+            {k: (v - state.tracers[k].data) / DT for k, v in new.items()},
             p_s_grid, sigma, DT,
         )
         if grid_type == "gaussian":
@@ -1011,7 +1010,7 @@ def main():
             state = state._replace(p_s=state.p_s.replace(data=p_s_new), tracers=tracers)
         q_v = tracers["q_v"].data
         if USE_MORRISON:
-            hydro = hydro._replace(**{k: tracers[k].data for k in water_names[1:]})
+            hydro = hydro._replace(**{k: tracers[k].data for k in hydro_names})
             q_c_rad = hydro.q_c
 
         # (4) Rayleigh friction

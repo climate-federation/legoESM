@@ -449,16 +449,19 @@ class TestPPMStepMPI:
     dt=0 the MPI lane ran a different operator than serial."""
 
     @_xfail_mpi_stack
-    def test_ppm_step_matches_serial(self, mesh):
+    @pytest.mark.parametrize("options", [{}, dict(
+        vertical_form="as83", energy_fixer=True, tracer_horizontal_scheme="flux_fct3",
+        theta_horizontal_scheme="mpas3")], ids=["ppm", "ppm_third_order"])
+    def test_ppm_step_matches_serial(self, mesh, options):
+        """Third order: every rank builds the edge stencil on its own partition."""
         _skip_if_no_mpi()
         import importlib.util
         import pathlib
 
         from legoesm.core.field import Field
         from legoesm.grids.vertical import make_cam6_l32_levels
-        from legoesm.parallel.voronoi_partition import partition_cells_geometric
+        from legoesm.parallel.voronoi_mpi import initialize_voronoi_mpi, required_halo_depth
 
-        rank, n_ranks = _get_mpi_info()
         path = pathlib.Path(__file__).parents[1] / "unit" / "test_mpas_atmosphere.py"
         spec = importlib.util.spec_from_file_location("_mpas_atm_helpers_mpi_ppm", path)
         h = importlib.util.module_from_spec(spec)
@@ -466,16 +469,19 @@ class TestPPMStepMPI:
         coord = make_cam6_l32_levels()
         nlev = coord.A_full.shape[0]
         state = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, nlev), mesh, nlev)
-        qv = jnp.asarray(np.linspace(1e-6, 1.5e-2, nlev)[None, :].repeat(mesh.nCells, 0))
+        qv = np.linspace(1e-6, 1.5e-2, nlev)[None, :].repeat(mesh.nCells, 0)
+        if options:      # rough sideways, so that the limiter acts
+            qv = qv * np.random.default_rng(2).uniform(0.2, 1.0, (mesh.nCells, 1))
         state = state._replace(tracers={"q_v": Field(
-            data=qv, name="q_v", dims=("nCells", "nlev"), units="kg/kg")})
+            data=jnp.asarray(qv), name="q_v", dims=("nCells", "nlev"), units="kg/kg")})
         config = MPASPrimitiveEquationConfig(
             nu_del2=1.0e5, nu_del4=0.0, nu_del4_ps=0.0, fix_mass=False,
-            time_integrator="ssp_rk3", vert_advection_scheme="ppm")
+            time_integrator="ssp_rk3", vert_advection_scheme="ppm", **options)
         model = MPASPrimitiveEquationModel(mesh, coord, config)
         serial = model.step(state, DT)
-        layout = make_voronoi_partition_layout(
-            mesh, rank, n_ranks, cell_owner=partition_cells_geometric(mesh, n_ranks))
+        rank, _, layout = initialize_voronoi_mpi(
+            mesh, method="geometric",
+            halo_depth=required_halo_depth(config.tracer_horizontal_scheme))
         local = scatter_state_voronoi(state, layout.partition)
         from legoesm.parallel.voronoi_mpi import gather_voronoi_field
         out = make_voronoi_mpi_step(model, layout, coord, config)(local, DT)

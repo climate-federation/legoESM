@@ -182,6 +182,7 @@ from legoesm.ocean.vertical import (
     nemo_qco_live_face_geometry_from_operands,
     nemo_qco_r1_area_f,
     nemo_qco_resolved_mesh_operands,
+    nemo_t_fold_f_owned,
 )
 from legoesm.ocean.vertical import diagnose_w_from_flux_div as _diagnose_w_from_flux_div
 from legoesm.ocean.vertical import (
@@ -2683,7 +2684,6 @@ def een_e3f_h_vtx(h_k, Fu, u, grid, een_e3f_scheme, dz_ref=None):
             # native F layout, whose column ``i`` is this vertex array's
             # column ``i + 1``, so shift into that layout and back -- both
             # are exact index moves that touch no arithmetic.
-            from legoesm.ocean.vertical import nemo_t_fold_f_owned
             h_vtx = jnp.roll(
                 nemo_t_fold_f_owned(jnp.roll(h_vtx, -1, axis=1), grid),
                 1, axis=1,

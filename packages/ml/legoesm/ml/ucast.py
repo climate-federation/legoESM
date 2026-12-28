@@ -31,7 +31,7 @@ Faithful details preserved from the reference:
   *circularly along the periodic axis* and zero-pad the bounded axis
   (``circular_height_only`` in ``src/models/modules/padding.py``).  legoESM
   packs fields as ``(n_lat, n_lon, channels)`` (see
-  :mod:`legoesm.ml.channel_packing`), so the periodic axis is **longitude**
+  :mod:`legoesm.atmosphere.dynamics.neural.channel_packing`), so the periodic axis is **longitude**
   (the last spatial axis).  :class:`GeoConv2d` therefore wraps longitude
   circularly and zero-pads latitude — the physically correct choice and the
   exact analogue of the reference's intent.

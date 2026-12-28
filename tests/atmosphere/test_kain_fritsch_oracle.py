@@ -12,8 +12,11 @@ randomised sweep (perturbed soundings, winds, w, dt 60-900 s, DX 3-60 km) picked
 to run the branches the arms do not reach, and one constructed column whose
 cloud top sits inside the RULE 5 smooth top band at the default widths (make_fixture.BAND,
 appended last).  Generator:
-``scripts/validate/oracle/kain_fritsch/{build.sh,make_fixture.py}``.  The
-oracle was fed exactly what the wrapper feeds the port (see make_fixture.py).
+``scripts/validate/oracle/kain_fritsch/{build.sh,make_fixture.py}``.  Its arms
+read the columns as WRF columns (``q`` = mixing ratio) and certify the port.
+``oracle_fixtures/kain_fritsch_host.npz`` (``make_fixture.py --host``) holds the
+same oracle run on what the wrapper feeds the port when those columns are HOST
+columns (``q`` = specific humidity: r = q/(1 - q), dry layer mass; #3102).
 
 Error metric (as tests/atmosphere/test_tiedtke_wrf_oracle.py): per field,
 max|ours - oracle| / max|oracle| over all columns and levels.
@@ -38,13 +41,17 @@ from legoesm.atmosphere.physics.convection.kain_fritsch_wrf import _lego_constan
 from legoesm import constants
 
 _FIX = Path(__file__).parent / "oracle_fixtures" / "kain_fritsch.npz"
+_FIX_HOST = _FIX.with_name("kain_fritsch_host.npz")
 _TOL = 1.0e-10  # user-approved oracle-match tolerance (max relative error, fp64)
 # The port is the OPT-IN variant (default "smooth" is the surrogate; #2280):
 # every wrapper test goes through the public dispatch with it selected.
 # Oracle comparisons pin the hard limit of every RULE 5 width explicitly; the
 # smooth default is _WRF_DEFAULT (gaps: test_kf_eta_rule5_local.py).
 _WRF_DEFAULT = KainFritschConfig(variant="wrf_kfeta")
-_WRF = _WRF_DEFAULT._replace(**{k: 0.0 for k in _WRF_DEFAULT._fields if k.startswith("wrf_")})
+# Oracle arm of the wrapper: hard switches and WRF's own, non-conserving heating.
+_WRF = _WRF_DEFAULT._replace(wrf_enthalpy_correction="off", **{
+    k: 0.0 for k in _WRF_DEFAULT._fields
+    if k.startswith("wrf_") and k != "wrf_enthalpy_correction"})
 _OUT = ("dtdt", "dqdt", "dqcdt", "dqrdt", "dqidt", "dqsdt")
 _DIAG_SCALARS = ("ltop", "let", "lc", "kpbl", "lcl", "lfs", "ldb", "ncount", "nstep", "abe",
                  "ainc", "timec", "tder", "trppt", "pptflx", "cpr", "fbfrc", "frc2", "vmflcl",
@@ -222,33 +229,37 @@ def test_wrapper_constants_are_the_fixture_arm(fix):
 
 @pytest.mark.parametrize("arm,cfg", [
     ("L_nat_w05", {}), ("L_u20_w05", {}), ("L_nat_w0", {}), ("L_nat_w05_dt360", {}),
-    ("L_nat_w05_t1", {"enable_rh_trigger_perturb": False}),
+    ("L_nat_w05_t1", {"enable_rh_trigger_perturb": False}), ("L_nat_w20", {}), ("L_u20_w0", {}),
 ])
 def test_wrapper_matches_wrf(fix, arm, cfg):
-    """kain_fritsch_convection end to end (flip, geometry, rhoe, constants) vs the
-    oracle run on the same columns."""
+    """kain_fritsch_convection end to end (flip, geometry, rhoe, constants, specific
+    humidity <-> mixing ratio) vs the oracle run on the same host columns, with
+    WRF's own heating (wrf_enthalpy_correction="off")."""
+    host = np.load(_FIX_HOST)
     m, x = _wrapper_inputs(fix, arm)
     out, carry = kain_fritsch_convection(**x, config=_WRF._replace(**cfg))
     td = lambda a: np.asarray(a)[:, ::-1]  # noqa: E731
-    assert _rel(out.dT_dt, td(fix[f"{arm}_dtdt"])) <= _TOL
-    assert _rel(out.dq_v_dt, td(fix[f"{arm}_dqdt"])) <= _TOL
-    assert _rel(out.dq_c_conv_dt, td(fix[f"{arm}_dqcdt"])) <= _TOL
-    np.testing.assert_array_equal(np.asarray(out.convective_mask), fix[f"{arm}_fired"])
+    dry = 1.0 - fix["q"]
+    assert _rel(out.dT_dt, td(host[f"{arm}_dtdt"])) <= _TOL
+    assert _rel(out.dq_v_dt, td(host[f"{arm}_dqdt"]) * dry) <= _TOL
+    assert _rel(out.dq_c_conv_dt, td(host[f"{arm}_dqcdt"]) * dry) <= _TOL
+    np.testing.assert_array_equal(np.asarray(out.convective_mask), host[f"{arm}_fired"])
+    assert host[f"{arm}_nfatal"].sum() == 0
     dp = fix["p_half"][:, 1:] - fix["p_half"][:, :-1]
     # convective precipitation leaves through dq_r: its column integral is PRATEC
     # plus the oracle's resolved-rain tendency
     p_col = np.sum(np.asarray(out.dq_r_conv_dt) * dp, axis=1) / constants.g
-    want = fix[f"{arm}_pratec"] + np.sum(td(fix[f"{arm}_dqrdt"]) * dp, axis=1) / constants.g
+    want = host[f"{arm}_pratec"] + np.sum(td(host[f"{arm}_dqrdt"]) * dry * dp, axis=1) / constants.g
     assert _rel(p_col, want) <= _TOL
     if arm in _DIAG_ARMS:
-        f = fix[f"{arm}_fired"] == 1
-        prod = (fix[f"{arm}_pptliq"] + fix[f"{arm}_pptice"]) * (
-            fix[f"{arm}_ainc"] * (1.0 - fix[f"{arm}_fbfrc"]) * fix[f"{arm}_frc2"])[:, None]
-        ems = fix[f"{arm}_ems"]
+        f = host[f"{arm}_fired"] == 1
+        prod = (host[f"{arm}_pptliq"] + host[f"{arm}_pptice"]) * (
+            host[f"{arm}_ainc"] * (1.0 - host[f"{arm}_fbfrc"]) * host[f"{arm}_frc2"])[:, None]
+        ems = host[f"{arm}_ems"]
         rain = np.where(f[:, None] & (ems > 0), prod / np.where(ems > 0, ems, 1.0), 0.0)
-        rain = np.nan_to_num(rain) + fix[f"{arm}_dqrdt"]
-        assert _rel(out.dq_r_conv_dt, td(rain)) <= _TOL
-        assert _rel(np.asarray(out.cape)[f], fix[f"{arm}_abe"][f]) <= _TOL
+        rain = np.nan_to_num(rain) + host[f"{arm}_dqrdt"]
+        assert _rel(out.dq_r_conv_dt, td(rain) * dry) <= _TOL
+        assert _rel(np.asarray(out.cape)[f], host[f"{arm}_abe"][f]) <= _TOL
 
 
 @pytest.mark.parametrize("cfg", [_WRF, _WRF_DEFAULT], ids=["hard", "default"])

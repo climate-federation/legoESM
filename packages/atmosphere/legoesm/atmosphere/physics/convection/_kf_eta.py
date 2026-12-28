@@ -8,7 +8,9 @@ oracle's order (arithmetic association included) so the port reproduces the
 compiled Fortran to round-off; the test is
 ``tests/atmosphere/test_kain_fritsch_oracle.py``.
 
-KNOWN NON-CONSERVING PATH (#2280): host frozen-MSE column residual reaches
+WRF'S HEATING DOES NOT CONSERVE COLUMN ENERGY; the wrapper
+(``kain_fritsch_wrf.py``) closes it by default (#3102).  This function returns the
+oracle's tendencies: their host frozen-MSE column residual reaches
 -2441.528904155 W/m2 on warm-rain fixture column 10, trigger 1, default
 widths (hard: -2422.030210102 W/m2), as an instantaneous convective-time
 rate with model dt=300 s. Signed per-arm/mode/column residuals are banked in
@@ -19,8 +21,8 @@ the read-only operator ledger is in
 
 NOT RULE 5 COMPLIANT: reached only through the opt-in
 ``KainFritschConfig.variant = "wrf_kfeta"`` (``kain_fritsch_wrf.py``); every
-traced-state switch below is hard at the default.  Smoothing tracked in #2280;
-every switch is inventoried in ``KF_SWITCHES`` and tagged ``# kfsw: <id>``.
+traced-state switch below without a :class:`KFSmoothing` width is hard at the
+default.  Smoothing tracked in #2280; every switch is inventoried in ``KF_SWITCHES`` and tagged ``# kfsw: <id>``.
 
 Conventions are the oracle's, NOT legoESM's:
 
@@ -109,6 +111,7 @@ __physics_contract__ = {
 # S state-independent (static index or Python-level dispatch).
 KF_SWITCHES = {
     "A0": ("A", "hard", "fired: outputs, NaN fill and divisor guards gated by the column firing"),
+    "A0g": ("A", "smooth", "gradient only: a column that does not fire takes no cotangent from the closure"),
     "A1": ("A", "hard", "trigger TLCL+DTLCL+DTRH < TENV per source-layer candidate"),
     "A2": ("A", "hard", "mixed-layer depth DPTHMX < DPMIN returns"),
     "A3": ("A", "hard", "ZLCL above the top model level returns"),
@@ -1986,6 +1989,14 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     G, CP, R, XLV0, XLV1 = kc.g, kc.cp, kc.r, kc.xlv0, kc.xlv1
     ALIQ, BLIQ, CLIQ, DLIQ = ab
     fired0 = sc["done"] & ~sc["ret"]
+    # the closure still runs on a column that does not fire, on stale states that
+    # can be NaN; its outputs are then constant fills (``ems`` apart: taken from
+    # EMS0), so its true gradient is 0, but 0 x NaN is not: cut the cotangent here
+    # (values unchanged)
+    EMS0 = DP * DXSQ / G
+    S, sc, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, U0, V0 = jax.tree_util.tree_map(
+        lambda x: jnp.where(fired0, x, jax.lax.stop_gradient(x)),
+        (S, sc, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, U0, V0))  # kfsw: A0g
     ISHALL = sc["ISHALL"]
     sh = ISHALL == 1  # kfsw: B1
     LC, KPBL, KLCL, K, LCL = sc["LC"], sc["KPBL"], sc["KLCL"], sc["K"], sc["LCL"]
@@ -2813,7 +2824,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
         detlq=fin(F["DETLQ"])[sl], detic=fin(F["DETIC"])[sl],
         tu=fin(TU)[sl], qu=fin(QU)[sl], qliq=fin(QLIQ)[sl], qice=fin(QICE)[sl],
         pptliq=fin(PPTLIQ)[sl], pptice=fin(PPTICE)[sl], tg=fin(TGf)[sl], qg=fin(QG)[sl],
-        eqfrc=fin(EQFRC)[sl], ems=EMS[sl],
+        eqfrc=fin(EQFRC)[sl], ems=(EMS0 * inc)[sl],
         shear_speed_difference=fin(WS_LTOP - WS_KLCL), cbh_kft=fin(CBH), peff=fin(PEFF),
         ltop=jnp.where(fired, LTOP, 0), let=jnp.where(fired, LET, 0),
         abe=fin(sc["ABE"]), vmflcl=fin(VMFLCL), ainc=fin(AINC), timec=fin(TIMECf),

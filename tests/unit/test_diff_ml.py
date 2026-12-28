@@ -780,7 +780,7 @@ class TestLatitudeWeightedMetrics:
 
 
 # ============================================================================
-# 5. ml/channel_packing.py — state <-> dense tensor round trip
+# 5. atmosphere/dynamics/neural/channel_packing.py — state <-> dense tensor round trip
 # ============================================================================
 
 def _pe_state(grid=GRID_T8, with_qv=True):
@@ -813,7 +813,7 @@ def _sw_state(grid=GRID_T8, seed=40):
 class TestChannelPackingPE:
 
     def test_pack_gradient_reaches_T_hat_and_is_structured(self):
-        from legoesm.ml.channel_packing import pack_pe_state, PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, PE3DChannelSpec
         st = _pe_state()
         spec = PE3DChannelSpec(nlev=NLEV)
         Th = st.T_hat.data
@@ -828,7 +828,7 @@ class TestChannelPackingPE:
 
     def test_pack_gradient_reaches_the_qv_tracer(self):
         """Regression gate: the q channel used to be hard zeros."""
-        from legoesm.ml.channel_packing import pack_pe_state, PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, PE3DChannelSpec
         st = _pe_state(with_qv=True)
         spec = PE3DChannelSpec(nlev=NLEV)
         qv = st.tracers["q_v"].data
@@ -845,7 +845,7 @@ class TestChannelPackingPE:
     def test_dry_state_q_channel_is_structurally_zero(self):
         """No q_v tracer => the q channel is ``zeros_like(T)``; the packed
         channel must therefore be exactly zero (not silently reusing T)."""
-        from legoesm.ml.channel_packing import pack_pe_state, PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, PE3DChannelSpec
         st = _pe_state(with_qv=False)
         spec = PE3DChannelSpec(nlev=NLEV)
         packed = pack_pe_state(st, GRID_T8)
@@ -855,7 +855,7 @@ class TestChannelPackingPE:
         """``sh_analysis(sh_synthesis(x)) == x`` within the truncation, so
         the round-trip gradient of a linear functional must return the
         cotangent itself.  Catches a transposed/renormalised transform."""
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         Th = st.T_hat.data
         w = jax.random.normal(jax.random.PRNGKey(41), Th.shape,
@@ -875,7 +875,7 @@ class TestChannelPackingPE:
         """pack -> unpack must be idempotent on vor/div, including the
         n = n_max row: an identity network run for several state_update
         steps may not amplify the wind field (Bourke analysis did)."""
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         k = jax.random.split(jax.random.PRNGKey(7), 4)
         shp = st.vor_hat.data.shape
@@ -897,7 +897,7 @@ class TestChannelPackingPE:
             assert rel < 1e-9, rel
 
     def test_round_trip_preserves_values(self):
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         back = unpack_pe_output(pack_pe_state(st, GRID_T8), st, GRID_T8,
                                 mode="state_update")
@@ -911,7 +911,7 @@ class TestChannelPackingPE:
         """Structural branch check: ``mode='tendencies'`` replaces phis_hat
         with ``zeros_like`` (gradient EXACTLY zero); ``mode='state_update'``
         passes it through (gradient == cotangent)."""
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         packed = pack_pe_state(st, GRID_T8)
         ph = st.phis_hat.data
@@ -933,7 +933,7 @@ class TestChannelPackingPE:
     def test_unpack_gradient_reaches_wind_and_qv_channels(self):
         """u/v enter through vor/div; q enters through the tracer dict.
         Each output channel slice must be reachable from the dense tensor."""
-        from legoesm.ml.channel_packing import (
+        from legoesm.atmosphere.dynamics.neural.channel_packing import (
             pack_pe_state, unpack_pe_output, PE3DChannelSpec,
         )
         st = _pe_state()
@@ -955,7 +955,7 @@ class TestChannelPackingPE:
         _finite_and_nonzero(g[..., spec.lnps_idx], "unpack_pe_output dL/dlnps")
 
     def test_unpack_rejects_unknown_mode(self):
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         with pytest.raises(ValueError, match="Unknown unpack mode"):
             unpack_pe_output(pack_pe_state(st, GRID_T8), st, GRID_T8,
@@ -965,7 +965,7 @@ class TestChannelPackingPE:
 class TestChannelPackingSW:
 
     def test_pack_gradient_reaches_every_prognostic(self):
-        from legoesm.ml.channel_packing import pack_sw_state
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_sw_state
         st = _sw_state()
 
         def loss(vr, dr, pr, sr):
@@ -985,7 +985,7 @@ class TestChannelPackingSW:
             _finite_and_nonzero(g, f"pack_sw_state dL/d{name}_hat")
 
     def test_unpack_phis_branch_structure(self):
-        from legoesm.ml.channel_packing import pack_sw_state, unpack_sw_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_sw_state, unpack_sw_output
         st = _sw_state()
         packed = pack_sw_state(st, GRID_T8)
         w = jax.random.normal(jax.random.PRNGKey(43), st.phis_hat.data.shape,
@@ -1005,7 +1005,7 @@ class TestChannelPackingSW:
         assert float(jnp.max(jnp.abs(g_tend))) == 0.0
 
     def test_sw_round_trip_gradient_is_identity(self):
-        from legoesm.ml.channel_packing import pack_sw_state, unpack_sw_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_sw_state, unpack_sw_output
         st = _sw_state()
         vr = jnp.real(st.vor_hat.data)
         w = jax.random.normal(jax.random.PRNGKey(44), vr.shape, dtype=jnp.float64)

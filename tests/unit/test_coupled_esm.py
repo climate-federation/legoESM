@@ -749,6 +749,16 @@ class TestLandModeDispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "(?i)unknown land_mode"):
             driver.setup()
 
+    def test_ice_sheet_firn_is_refused_for_the_couplers_own_land(self):
+        from types import SimpleNamespace
+        from legoesm.driver.coupled_config import preset_aquaplanet
+        from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+        atm = SimpleNamespace(grid=SimpleNamespace(grid_shape_2d=(2, 2)), config=SimpleNamespace(
+            geography="", land_ice_sheet_firn_density_kg_m3=400.0))
+        with self.assertRaisesRegex(ValueError, "keeps deep ice"):
+            CoupledESMDriver._init_coupler(SimpleNamespace(
+                coupled_cfg=preset_aquaplanet(land_mode="multilayer"), _atm=atm))
+
 
 if __name__ == "__main__":
     unittest.main()

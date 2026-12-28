@@ -86,8 +86,8 @@ def main():
     sig = lambda f: float(netCDF4.Dataset(f"{a.physprops}/{f}")["sigmag"][...])  # noqa: E731
     den = lambda f: float(netCDF4.Dataset(f"{a.physprops}/{f}")["density"][...])  # noqa: E731
     cam_props = dict(
-        alnsg_accum=math.log(sig("mam4_mode1_rrtmg_aeronetdust_c141106.nc")),
-        alnsg_coarse=math.log(sig("mam4_mode3_rrtmg_aeronetdust_c141106.nc")),
+        alnsg_accum=math.log(sig("mam4_mode1_rrtmg_aeronetdust_sig1.6_dgnh.48_c140304.nc")),
+        alnsg_coarse=math.log(sig("mam4_mode3_rrtmg_aeronetdust_sig1.2_dgnl.40_c150219.nc")),
         alnsg_pcarbon=math.log(sig("mam4_mode4_rrtmg_c130628.nc")),
         specdens_dust=den("dust_aeronet_rrtmg_c141106.nc"), specdens_so4=den("sulfate_rrtmg_c080918.nc"),
         specdens_bc=den("bcpho_rrtmg_c100508.nc"), specdens_soa=den("ocphi_rrtmg_c100508.nc"),

@@ -56,7 +56,7 @@ def test_spectral_pe_and_sw_respect_tpu_no_float64():
     assert spectral_dry_mass(grid_64, sigma, st_64).dtype == jnp.float64
 
     # Simulated Cloud TPU (supports_float64() == False)
-    with mock.patch("legoesm.runtime.backend.supports_float64", return_value=False):
+    with mock.patch("legoesm.core.backend.supports_float64", return_value=False):
         assert conservation_accumulator() == jnp.float32
         grid_32 = create_gaussian_grid(n_max=8)
         st_32 = isothermal_rest_state_spectral(grid_32, sigma, T_init=280.0)
@@ -82,7 +82,7 @@ def test_fv3_sigma_eta_table_respects_tpu_no_float64():
     assert np.all(np.isfinite(np.asarray(ak_64)))
     assert np.all(np.isfinite(np.asarray(bk_64)))
 
-    with mock.patch("legoesm.runtime.backend.supports_float64", return_value=False):
+    with mock.patch("legoesm.core.backend.supports_float64", return_value=False):
         ak_32, bk_32, _ = duo_eta_table("sigma", km=4)
         assert np.all(np.isfinite(np.asarray(ak_32)))
         assert np.all(np.isfinite(np.asarray(bk_32)))
@@ -97,7 +97,7 @@ def test_si3_state_and_bisection_bounds_respect_tpu_no_float64():
     assert b_64.hi_max.dtype == jnp.float64
 
     # Simulated Cloud TPU: pure float32 AND opt_hips=2 bisection terminates cleanly
-    with mock.patch("legoesm.runtime.backend.supports_float64", return_value=False):
+    with mock.patch("legoesm.core.backend.supports_float64", return_value=False):
         cfg = SI3ORCA2StateConfig(jpl=5, nlay_i=3, nlay_s=2, opt_hips=2)
         st_32 = SI3State.zeros(4, 4, config=cfg)
         assert st_32.v_i.dtype == jnp.float32

@@ -1045,7 +1045,7 @@ def test_spectral_family_step_refuses_stateful_physics():
     import jax
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.grids.vertical import create_sigma_coordinate
-    from legoesm.ml.channel_packing import PE3DChannelSpec
+    from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 
     fn = _stateful_make_physics()
     grid = create_gaussian_grid(n_max=8)
