@@ -231,8 +231,8 @@ def test_borrow_gradient_is_finite_for_dry_and_idle_columns(dtype):
 
 def _planted(monkeypatch, take):
     """``take`` (level from the surface -> fraction of its vapour, above 1 leaves a
-    deficit) is moved three levels above them at every subsidence step."""
-    step, to = kfe._upstream_step, max(take) + 3
+    deficit) is moved two levels below them, inside the cloud, at every subsidence step."""
+    step, to = kfe._upstream_step, min(take) - 2
 
     def planted(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD, uw=None):
         out = step(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD, uw)
