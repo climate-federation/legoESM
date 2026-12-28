@@ -306,6 +306,8 @@ sigma_sb_icon = 5.6704e-8        # [W/(m^2*K^4)] mo_physical_constants.f90:44 st
 # it reproduces the running scheme.  Line numbers are in that file.
 R_v_wrf_thompson = 461.5         # [J/(kg*K)] :202 Rv
 R_d_wrf_thompson = 287.04        # [J/(kg*K)] :204 R
+R_gas_wrf_thompson = 8.314       # [J/(mol*K)] :206 R_uni (iceKoop)
+k_B_wrf_thompson = 1.3806503e-23  # [J/K] :4971 boltzman (Eff_aero)
 c_p_wrf_thompson = 1004.0        # [J/(kg*K)] :205 Cp (times 1+0.887 q_v in use)
 L_s_wrf_thompson = 2.834e6       # [J/kg] :216 lsub
 L_v0_wrf_thompson = 2.5e6        # [J/kg] :217 lvap0 (lvap = lvap0 + (c_pi - c_pw) T_C)
