@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7984)
+Table of contents (sections, in order; flag reference table at line 7985)
 -----------------------------------------------------------------------------
   1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -41,16 +41,16 @@ Table of contents (sections, in order; flag reference table at line 7984)
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
   14. [line  4291] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4366] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4367] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  5038] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  5039] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5332] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5333] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5747] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5748] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6609] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6610] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -4325,7 +4325,7 @@ def damp_coefficient(coefficient, Cx_Skw_fnc, max_coeff_value, altitude_threshol
     return jnp.where(cond, damped, Cx_Skw_fnc)
 
 
-def compute_C6_C7_Skw_fnc(Skw_zm, Lscale_zm, config, gr: CLUBBGrid, Lscale=None):
+def compute_C6_C7_Skw_fnc(Skw_zm, Lscale_zm, config, gr: CLUBBGrid, Lscale):
     """The xm/wpxp ``C6rt``/``C6thl``/``C7`` skewness coefficients (CAM branch).
 
     All three are skewness functions of ``Skw_zm`` then Lscale-damped
@@ -4335,8 +4335,9 @@ def compute_C6_C7_Skw_fnc(Skw_zm, Lscale_zm, config, gr: CLUBBGrid, Lscale=None)
     C7_Skw_fnc)``.
 
     ``levels="cesm"`` reads length and height one half level lower: ``Lscale``
-    (zt, ``(ncol, nzt)``) and ``gr.zt`` of the layer under each interface, as
-    CLUBB_CESM r8099 does (advance_xm_wpxp_module.F90:3299
+    (zt, ``(ncol, nzt)``, never negative; ``levels="release"`` does not read it)
+    and ``gr.zt`` of the layer under each interface, as CLUBB_CESM r8099 does
+    (advance_xm_wpxp_module.F90:3299
     ``where( Lscale < threshold .and. gr%zt > altitude_threshold )`` on arrays
     whose level k lies under interface k); at the surface, its level under the
     ground, nothing is damped.
