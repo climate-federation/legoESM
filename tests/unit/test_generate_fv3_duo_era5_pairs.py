@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import jax
 import numpy as np
@@ -102,3 +103,94 @@ def test_years_keep_only_those_start_times_and_the_1482_h_grid_is_the_old_shards
     assert val.size == 23 and set(years.tolist()) == {1958, 1978, 1998, 2018}
     assert np.array_equal(val, new[np.isin(new.astype("datetime64[Y]").astype(int) + 1970,
                                            [1958, 1978, 1998, 2018])])
+
+
+CORE = dict(d_con=1.0, d_con_nh_closure="energy", consv_te=1.0, consv_te_adiabatic=True,
+            consv_te_include_lid=True, w_limiter_heat_return=True)
+
+
+def _stored(bundle):
+    """The end state as the generator stores it, but in fp64."""
+    fields = {**bundle["state"], "q": bundle["q"][0]}
+    return xr.Dataset({f"state_{k}": ([f"{k}_dim{i}" for i in range(np.ndim(v))], np.asarray(v))
+                       for k, v in fields.items()})
+
+
+def _difference(dyn, a, b):
+    """Largest difference of each prognostic field on the cells, in units of its largest value."""
+    c = slice(dyn.grid.ng, dyn.grid.ng + dyn.grid.n)
+    cut = lambda k, v: np.asarray(v) if k == "delz" else np.asarray(v)[:, c, c]  # noqa: E731
+    a, b = ({**x["state"], "q": x["q"][0]} for x in (a, b))
+    return {k: np.abs(cut(k, a[k]) - cut(k, b[k])).max() / np.abs(cut(k, b[k])).max() for k in b}
+
+
+def test_a_continued_forecast_is_the_uninterrupted_one():
+    dyn, ic = _build(u_solid=20.0, **CORE)
+    middle = dyn.step(dyn.step(ic, DT), DT)
+    whole = dyn.step(dyn.step(middle, DT), DT)
+    again = gen.restart(dyn, _stored(middle))
+    got = _difference(dyn, dyn.step(dyn.step(again, DT), DT), whole)
+    # without the stored vertical wind it is another forecast
+    still = {**again, "state": {**again["state"], "w": 0.0 * again["state"]["w"]}}
+    lost = _difference(dyn, dyn.step(dyn.step(still, DT), DT), whole)
+    print(f"continued {got}\nwithout w {lost}")
+    assert max(got.values()) < 1e-11
+    assert lost["w"] > 1e-8
+
+
+def test_a_sample_stepped_in_single_precision_is_measured_in_double():
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    dyn, ic = _build(u_solid=20.0, **CORE)
+    single = FV3DuoDynamicsModel(dyn.grid, dyn.config._replace(storage_dtype="float32"))
+    view = gen.probe.make_view(dyn, stack_held_suarez_metrics(dyn.grid.ctx_np)[0])
+    (a, m), (b, n) = (gen.make_sample(dyn, view, ic, DT, 2, [6.0e4], advance=model)
+                      for model in (None, single))
+    for k in ("u", "pt", "delp", "delz", "q"):
+        x, y = a[f"state_{k}"].values, b[f"state_{k}"].values
+        print(k, np.abs(x - y).max() / np.abs(x).max())
+        assert 0.0 < np.abs(x - y).max() < 1e-3 * np.abs(x).max(), k
+    assert m["budgets_start"] == n["budgets_start"]                     # before any step
+    assert 0.0 < abs(n["budgets_end"]["dry_mass"] / m["budgets_end"]["dry_mass"] - 1.0) < 1e-6
+
+
+def _args(**given):
+    return SimpleNamespace(**{**dict(continue_from=None, date_manifest=None, first=None, last=None,
+                                     gap_hours=None, years=None, delta_t_k=0.0), **given})
+
+
+def test_continued_starts_are_the_stored_forecasts(tmp_path):
+    for name in ("1958-02-02T06", "1940-01-09T02", "2018-10-13T12"):
+        (tmp_path / f"{name}.zarr").mkdir()
+    (tmp_path / "grid_static.npz").touch()
+    (tmp_path / "tmp_shard0").mkdir()
+    times, identity = gen.select_times(_args(continue_from=str(tmp_path)))
+    assert times.astype(str).tolist() == ["1940-01-09T02", "1958-02-02T06", "2018-10-13T12"]
+    assert identity == {}
+    times, _ = gen.select_times(_args(continue_from=str(tmp_path), years=[1958, 2018]))
+    assert times.astype(str).tolist() == ["1958-02-02T06", "2018-10-13T12"]
+    with pytest.raises(ValueError, match="takes its starts"):
+        gen.select_times(_args(continue_from=str(tmp_path), gap_hours=78))
+    with pytest.raises(ValueError, match="no forecasts"):
+        gen.select_times(_args(continue_from=str(tmp_path / "tmp_shard0")))
+
+
+def test_only_forecasts_of_the_same_core_and_grid_are_continued(tmp_path):
+    ours = {"dt": 150.0, "km": 64, "continue_from": str(tmp_path), "storage_dtype": "float32",
+            "n_shards": 4, "plevs_hpa": [500.0]}
+    grid = {"surface_height_m": np.arange(6.0), "ptop_pa": np.float64(20.0)}
+    np.savez(tmp_path / "ours.npz", **grid)
+
+    def source(settings, **other):
+        (tmp_path / "settings.json").write_text(json.dumps(settings))
+        np.savez(tmp_path / "grid_static.npz", **{**grid, **other})
+        gen.check_source(tmp_path, json.dumps(ours), tmp_path / "ours.npz")
+
+    same = {"dt": 150.0, "km": 64, "n_shards": 8, "first": "1940-01-01T00", "plevs_hpa": [850.0]}
+    source(same)
+    with pytest.raises(SystemExit, match=r"other settings: \['dt'\]"):
+        source({**same, "dt": 75.0})
+    with pytest.raises(SystemExit, match=r"other settings: \['d_con'\]"):
+        source({**same, "d_con": 1.0})
+    with pytest.raises(SystemExit, match=r"another grid: \['surface_height_m'\]"):
+        source(same, surface_height_m=np.arange(6.0) + 1e-9)

@@ -28,7 +28,7 @@ def test_manifest_schedule_is_exact_shardable_and_content_pinned(tmp_path):
     # A byte change changes the identity even when selected timestamps agree.
     path.write_text(path.read_text() + '\n')
     assert gen.manifest_times(path, 0)[1] != pin
-    args = SimpleNamespace(date_manifest=path, first=None, last=None,
+    args = SimpleNamespace(continue_from=None, date_manifest=path, first=None, last=None,
                            gap_hours=None, years=None, delta_t_k=0)
     assert gen.select_times(args)[1]['date_manifest_sha256'] != pin
     args.first = '1940-01-01T00'

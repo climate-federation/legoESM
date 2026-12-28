@@ -20,6 +20,10 @@ are ``--first`` + k ``--gap-hours``; a job array splits them with
 ``--shard i --n-shards N`` (every N-th time, so each shard spans all years);
 ``--years`` keeps only the start times in those years (before sharding).
 Existing stores are skipped, so a resubmitted array resumes.
+
+``--continue-from DIR`` starts from the end states of the forecasts stored in
+DIR instead of ERA5: the next ``--hours`` of each, under the forecast's own
+name, with ``lead_hours`` in the attrs.
 """
 from __future__ import annotations
 
@@ -81,6 +85,15 @@ def manifest_times(path, delta_t_k):
 
 def select_times(args):
     """Resolve one explicit schedule before writing files or building a model."""
+    if args.continue_from is not None:
+        if any(v is not None for v in (args.first, args.last, args.gap_hours, args.date_manifest)):
+            raise ValueError('--continue-from takes its starts from the stores there')
+        t = np.sort(np.array([p.stem for p in Path(args.continue_from).glob("*.zarr")],
+                             dtype="datetime64[h]"))
+        if not t.size:
+            raise ValueError(f'no forecasts in {args.continue_from}')
+        years = t.astype("datetime64[Y]").astype(int) + 1970
+        return t if args.years is None else t[np.isin(years, args.years)], {}
     if args.date_manifest is not None:
         if any(v is not None for v in (args.first, args.last, args.gap_hours, args.years)):
             raise ValueError('date manifest cannot be combined with lattice/year options')
@@ -91,25 +104,63 @@ def select_times(args):
     return start_times(args.first, args.last, args.gap_hours, args.years), {}
 
 
-def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, native_budget_audit=False):
+def restart(dyn, stored):
+    """The end state of a stored forecast (its ``state_*``) as a bundle of
+    ``dyn``, in fp64; pressures, work arrays and omega (a diagnostic) as at a start."""
+    import jax.numpy as jnp
+    from legoesm.core.fv3_dynamics import p_var_nonhydrostatic
+    from legoesm.grids.fv3_native_gridstruct import FV3_KAPPA
+    st = {k[len("state_"):]: jnp.asarray(v.values, jnp.float64)
+          for k, v in stored.data_vars.items() if k.startswith("state_")}
+    q = st.pop("q")
+    ic = dyn.nh_from_hydrostatic_bundle(        # for its work arrays; its w = 0 is replaced
+        {"state": {k: st[k] for k in ("u", "v", "pt", "delp")}, "q": [q],
+         "omga": jnp.zeros_like(st["delp"]), "press": None, "nh": None})
+    return {**ic, "state": st, "press": p_var_nonhydrostatic(
+        st["delp"], st["delz"], st["pt"], ptop=dyn.ptop, akap=FV3_KAPPA,
+        n=dyn.grid.n, ng=dyn.grid.ng, km=dyn.config.km)}
+
+
+def check_source(source, settings, static):
+    """The forecasts to continue were made by the same core on the same grid."""
+    theirs, ours = json.loads((Path(source) / "settings.json").read_text()), json.loads(settings)
+    schedule = {"first", "last", "gap_hours", "years", "n_shards", "date_manifest_sha256",
+                "manifest_starts", "continue_from", "storage_dtype", "plevs_hpa"}
+    differ = sorted(k for k in {*theirs, *ours} - schedule if theirs.get(k) != ours.get(k))
+    if differ:
+        raise SystemExit(f"{source} was made with other settings: {differ}")
+    a, b = np.load(Path(source) / "grid_static.npz"), np.load(static)
+    differ = sorted(k for k in {*a.files, *b.files}
+                    if k not in a or k not in b or not np.array_equal(a[k], b[k]))
+    if differ:
+        raise SystemExit(f"{source} is on another grid: {differ}")
+
+
+def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, native_budget_audit=False,
+                advance=None):
     """Advance ``ic`` and return ``(dataset, attrs)``; None when the run goes
-    non-finite."""
+    non-finite.  ``advance``: the model that steps, at its own storage
+    precision (default ``dyn``); ``dyn`` measures, in fp64."""
     import jax
+    import jax.numpy as jnp
     import xarray as xr
     t0 = time.perf_counter()
     b0, p0 = probe.budgets(dyn, ic, view), probe.pressure_levels(dyn, ic, view, plevs_pa)
     digest = hashlib.sha256()
     for leaf in jax.tree_util.tree_leaves({"state": ic["state"], "q": ic["q"]}):
         digest.update(np.ascontiguousarray(np.asarray(leaf, dtype=np.float64)).tobytes())
+    cast = lambda b, dtype: jax.tree_util.tree_map(  # noqa: E731
+        lambda a: (jnp.asarray(a, dtype) if jnp.issubdtype(jnp.result_type(a), jnp.inexact)
+                   else a), b)
     t1 = time.perf_counter()
-    b = ic
+    b = ic if advance is None else cast(ic, advance.config.storage_dtype)
     audit = []
     if native_budget_audit:
         from scripts.validate.sfno_round4_controls import native_step_budget, precision_receipt
         precision = precision_receipt(dyn, ic)
     previous = b0
     for step in range(n_steps):
-        b = dyn.step(b, dt)
+        b = (advance or dyn).step(b, dt)
         if native_budget_audit:
             current = probe.budgets(dyn, b, view)
             audit.append(native_step_budget(dyn, b, view, previous, current, step + 1, dt))
@@ -118,6 +169,8 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, native_budget_audit=Fal
     t2 = time.perf_counter()
     if not probe._finite(b, jax):
         return None
+    if advance is not None:
+        b = cast(b, jnp.float64)
     b1, p1 = probe.budgets(dyn, b, view), probe.pressure_levels(dyn, b, view, plevs_pa)
     f32 = lambda a: np.asarray(a, dtype=np.float32)  # noqa: E731
     dims = lambda a: ("cell", "plev")[:np.ndim(a)]  # noqa: E731
@@ -166,6 +219,10 @@ def main(argv=None):
         ap.add_argument(name, required=True)
     for name in ("--first", "--last", "--date-manifest"):
         ap.add_argument(name)
+    ap.add_argument("--continue-from", default=None, metavar="DIR",
+                    help="start from the end states of the forecasts in DIR instead of ERA5")
+    ap.add_argument("--storage-dtype", choices=("float32", "float64"), default=None,
+                    help="precision the core steps in (absent: float64)")
     ap.add_argument('--gap-hours', type=int)
     ap.add_argument('--native-budget-audit', action='store_true',
                     help='record native per-step budgets; unresolved torque forbids a pass')
@@ -196,6 +253,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     import jax
+    import xarray as xr
     jax.config.update("jax_enable_x64", True)
     from legoesm.core.precision import PrecisionPolicy, set_policy
     set_policy(PrecisionPolicy.fp64())
@@ -223,7 +281,8 @@ def main(argv=None):
     # other settings would mix incompatible samples under the same names
     settings_dict = {k: v for k, v in sorted(vars(args).items())
                      if k not in ('shard', 'limit', 'out_dir', 'date_manifest')
-                     and not (k in ('years', 'first', 'last', 'gap_hours') and v is None)
+                     and not (k in ('years', 'first', 'last', 'gap_hours', 'continue_from',
+                                    'storage_dtype') and v is None)
                      and not (k == 'native_budget_audit' and not v)}
     settings = json.dumps({**settings_dict, **schedule_identity,
                            'precision_policy': 'fp64', 'native_storage_dtype': 'float32'}, sort_keys=True)
@@ -255,7 +314,9 @@ def main(argv=None):
         if args.k_split != 1:
             raise SystemExit('native budget audit currently requires k_split=1')
         common.update(pre_remap_diag=True)
-    dyn = col = view = None
+    if args.native_budget_audit and args.storage_dtype == "float32":
+        raise SystemExit("the per-step budget audit is for a run in float64")
+    dyn = col = view = advance = None
     failed = 0
     for t in times:
         tag = str(t)
@@ -268,13 +329,15 @@ def main(argv=None):
         tic = time.perf_counter()
         day = t.astype("datetime64[D]").astype(object)
         hour = int((t - t.astype("datetime64[D]")) / np.timedelta64(1, "h"))
-        src = prep.build_era5_ic_zarr(day.year, day.month, day.day, tmp / f"era5_{tag}.zarr",
-                                      hour=hour, grid="gaussian", with_geopotential=True)
-        held = np.atleast_1d(open_era5_zarr(str(src)).time.values)
-        if held.size != 1 or held[0] != t:
-            raise SystemExit(f"{src} does not hold exactly {tag}")
+        src = tmp / f"era5_{tag}.zarr"
+        if dyn is None or args.continue_from is None:       # continued: only for the grid
+            prep.build_era5_ic_zarr(day.year, day.month, day.day, src,
+                                    hour=hour, grid="gaussian", with_geopotential=True)
+            held = np.atleast_1d(open_era5_zarr(str(src)).time.values)
+            if held.size != 1 or held[0] != t:
+                raise SystemExit(f"{src} does not hold exactly {tag}")
+            era5 = load_era5_ic(str(src), day.year, day.month, day.day, hour)
         t_prep = time.perf_counter()
-        era5 = load_era5_ic(str(src), day.year, day.month, day.day, hour)
         try:
             if dyn is None:              # ERA5's orography is time-invariant
                 grid = probe.make_grid(era5, args.resolution, args.terrain_filter_iter)
@@ -285,14 +348,25 @@ def main(argv=None):
                     grid, FV3DuoConfig(hydrostatic=True, **common)))
                 view = probe.make_view(dyn, stack_held_suarez_metrics(grid.ctx_np)[0])
                 _write_static(grid, dyn, tmp, out)
-            ic = era5_to_fv3_duo_bundle(era5, col, n_tracers=1, nh_dyn=dyn,
-                                        delta_t_k=args.delta_t_k)
+                if args.storage_dtype == "float32":
+                    advance = FV3DuoDynamicsModel(grid, cfg._replace(storage_dtype="float32"))
+                if args.continue_from is not None:
+                    check_source(args.continue_from, settings, tmp / "grid_static.npz")  # this grid
+            if args.continue_from is None:
+                before, lead = {}, None
+                ic = era5_to_fv3_duo_bundle(era5, col, n_tracers=1, nh_dyn=dyn,
+                                            delta_t_k=args.delta_t_k)
+            else:
+                stored = xr.open_zarr(str(Path(args.continue_from) / f"{tag}.zarr"))
+                before = stored.attrs
+                lead = float(before.get("lead_hours", 0.0)) + float(before["hours"])
+                ic = restart(dyn, stored)
             jax.block_until_ready(ic)
             t_ic = time.perf_counter()
             made = make_sample(dyn, view, ic, args.dt, n_steps, plevs_pa,
-                               native_budget_audit=args.native_budget_audit)
+                               native_budget_audit=args.native_budget_audit, advance=advance)
         finally:
-            shutil.rmtree(src)
+            shutil.rmtree(src, ignore_errors=args.continue_from is not None)
         if made is None:
             failed += 1
             (out / f"{tag}.NONFINITE").write_text(f"sha {sha}\n")
@@ -308,6 +382,9 @@ def main(argv=None):
                         terrain_filter_iter=args.terrain_filter_iter,
                         delta_t_k=args.delta_t_k,
                         sample=json.dumps(attrs))
+        if lead is not None:
+            ds.attrs.update(lead_hours=lead, continued_from=str(Path(args.continue_from).resolve()),
+                            continued_from_sha=before["git_sha"])
         part = tmp / f"{tag}.zarr"
         t_w = time.perf_counter()
         ds.to_zarr(str(part), mode="w")
