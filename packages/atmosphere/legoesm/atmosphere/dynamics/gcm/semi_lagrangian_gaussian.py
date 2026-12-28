@@ -142,9 +142,11 @@ def _at_level(f, shift):
 
 def level_shift(theta, target):
     """How many levels further down ``theta`` (..., level) equals ``target``, by Newton
-    steps that shrink to none in well-mixed air.  With slopes centred on the levels they
-    always approach the solution; the last, with the slope between the two levels, lands
-    on it and has its derivative.  Through all steps that would explode beside such air."""
+    steps.  With slopes centred on the levels they always approach the solution; the
+    last, with the slope between the two levels, lands on it and has its derivative
+    (through all steps that would explode beside well-mixed air).  Where ``theta``
+    changes by less than ``_LEAST_GRADIENT`` per level, the steps and the derivative
+    shrink with the slope, to none in well-mixed air."""
     both = jnp.stack([theta, jnp.gradient(theta, axis=-1)], axis=-1)
     between = jnp.diff(theta, axis=-1)
     level, last = jnp.arange(theta.shape[-1]), theta.shape[-1] - 2

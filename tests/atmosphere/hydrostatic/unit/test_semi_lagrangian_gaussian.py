@@ -158,7 +158,8 @@ def test_the_level_of_origin_in_unstable_and_well_mixed_air():
 
 
 def test_the_level_of_origin_has_the_derivative_of_the_solution():
-    """One over the slope where it is found, and bounded beside well-mixed air."""
+    """One over the slope where it is found and at least 0.15 K per level, and bounded
+    beside well-mixed air."""
     found = lambda a, b: level_shift(a, b)[1:-1]                            # noqa: E731
     rate = lambda theta, by: jax.jvp(lambda b: found(theta, b), (theta + by,),  # noqa: E731
                                      (jnp.ones_like(theta),))[1]
