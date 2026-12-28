@@ -883,7 +883,7 @@ def step_carbon_differland(
     )
 
     # NPP deficit (NPP_day < 0, GPP cannot cover R_auto).  Cascade the draw
-    # C_lab → C_wood → C_root → C_fol so the atmosphere gain via NEE is matched
+    # C_lab → C_wood / C_root → C_fol so the atmosphere gain via NEE is matched
     # exactly by biomass loss, even if any single pool is exhausted.
     #
     # DRAW ORDER = mobile reserve first, PHOTOSYNTHETIC ORGANS last.  A
@@ -900,10 +900,11 @@ def step_carbon_differland(
     # most allocation-fed pool (also the plant's structural NSC store) — which
     # absorbs the diurnal deficit yet still net-accumulates because daytime
     # allocation (the wood share of NPP) exceeds the nighttime draw whenever
-    # daily NPP>0.  Roots and leaves are touched only in genuine starvation
-    # (labile+wood both exhausted, e.g. a leafless herbaceous column in polar
-    # winter), and the leaves strictly last.  This keeps every functional pool
-    # at a physical steady state instead of one pool cannibalising to zero.
+    # daily NPP>0.  Grass has its structural carbon in the roots, so there the
+    # roots take this part.  A mixed column pays in the shares in which it grows:
+    # wood the woody share, roots the rest -- otherwise the few trees of a savanna
+    # pay for its grass and vanish.  Where one store runs out the other pays, and
+    # the leaves strictly last.
     #
     # Each draw is capped at the **net** pool contents after natural turnover
     # flows (lab_release / leaf_litter / etc.) so the pool cannot go below 0
@@ -927,22 +928,25 @@ def step_carbon_differland(
         state.C_wood + (A_wood - wood_litter) * dt_days, 0.0,
     ) * _inv_dt_days
 
-    # Draw order: labile (mobile NSC) → wood (structural store/buffer)
-    # → root → foliage (photosynthetic organ, strictly last).
+    # Draw order: labile (mobile NSC) → wood and root by the woody share, then
+    # what is left of the wood → foliage (photosynthetic organ, strictly last).
     lab_deficit_draw = jnp.minimum(npp_deficit_day, lab_net_avail)
     remaining_after_lab = npp_deficit_day - lab_deficit_draw
-    wood_deficit_draw = jnp.minimum(remaining_after_lab, wood_net_avail)
+    wood_deficit_draw = jnp.minimum(config.woody * remaining_after_lab, wood_net_avail)
     remaining_after_wood = remaining_after_lab - wood_deficit_draw
     root_deficit_draw = jnp.minimum(remaining_after_wood, root_net_avail)
     remaining_after_root = remaining_after_wood - root_deficit_draw
-    fol_deficit_draw = jnp.minimum(remaining_after_root, fol_net_avail)
+    wood_for_root = jnp.minimum(remaining_after_root, wood_net_avail - wood_deficit_draw)
+    wood_deficit_draw = wood_deficit_draw + wood_for_root
+    remaining_structural = remaining_after_root - wood_for_root
+    fol_deficit_draw = jnp.minimum(remaining_structural, fol_net_avail)
     # Unmet NPP deficit: the part of the maintenance-respiration demand that
     # NO pool could supply (all biomass exhausted).  R_auto is charged to
     # the atmosphere via NEE below, so the flux MUST be reduced by this
     # undrawn remainder or NEE reports carbon that left no pool (atmosphere
     # gain > biomass loss).  See finding #5.
     unmet_npp_deficit_day = jnp.maximum(
-        remaining_after_root - fol_deficit_draw, 0.0,
+        remaining_structural - fol_deficit_draw, 0.0,
     )
 
     # --- Heterotrophic respiration & decomposition -------------------------

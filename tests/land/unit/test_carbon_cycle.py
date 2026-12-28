@@ -1569,6 +1569,29 @@ class TestWoodyAllocation(unittest.TestCase):
         npt.assert_allclose(mix.a_root, share * wood.a_root + (1 - share) * grass.a_root, rtol=1e-6)
         npt.assert_allclose(mix.a_fol + mix.a_lab + mix.a_root + mix.a_wood, mix.npp, rtol=1e-6)
 
+    def test_at_night_wood_pays_for_the_trees_and_roots_for_the_grass(self):
+        """Without labile carbon; where one store runs out the other pays, and the leaves only after both."""
+        woody = jnp.array([1.0, 0.0, 0.3, 0.3, 0.3, 0.3])
+        wood = jnp.array([5000.0, 0.0, 5000.0, 1e-3, 5000.0, 0.0])
+        root = jnp.array([300.0, 300.0, 300.0, 300.0, 1e-3, 0.0])
+        n, days = 6, 1800.0 / 86400.0
+        state = _make_carbon_state(shape=(n,), C_lab=jnp.zeros(n), C_wood=wood, C_root=root)
+        new, _, d = step_carbon_differland(
+            state, jnp.zeros(n), jnp.full(n, 295.0), jnp.full(n, 400.0), jnp.ones(n), jnp.full(n, 0.5),
+            15.0, jnp.full(n, 3e-5), _default_config(scheme="differland", woody=woody), 1800.0, return_diagnostics=True)
+        night = d.r_auto
+        paid = {k: (getattr(state, k) - getattr(new, k)) / days - litter for k, litter in (
+            ("C_wood", d.wood_litter), ("C_root", d.root_litter), ("C_fol", d.leaf_litter - d.lab_release))}
+        rest = lambda pool, litter: pool / days - litter                       # all that turnover leaves
+        few_wood, few_root = rest(wood, d.wood_litter)[3], rest(root, d.root_litter)[4]
+        self.assertTrue(0 < few_wood < 0.3 * night[3] and 0 < few_root < 0.7 * night[4])
+        npt.assert_allclose(paid["C_wood"], jnp.array(
+            [night[0], 0.0, 0.3 * night[2], few_wood, night[4] - few_root, 0.0]), rtol=1e-8, atol=1e-8)
+        npt.assert_allclose(paid["C_root"], jnp.array(
+            [0.0, night[1], 0.7 * night[2], night[3] - few_wood, few_root, 0.0]), rtol=1e-8, atol=1e-8)
+        npt.assert_allclose(paid["C_fol"], jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, night[5]]), rtol=1e-8, atol=1e-8)
+        npt.assert_allclose(d.unmet_npp_deficit, 0.0, atol=1e-12)
+
 
 class TestSequentialAllocation(unittest.TestCase):
     """Direct test of the shared DALEC allocation helper (also used by the closed-form
