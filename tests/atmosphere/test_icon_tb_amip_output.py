@@ -200,7 +200,8 @@ def _run_child(route, repo, output, devices, args, *, flags=None):
 def base_checkout(tmp_path_factory):
     from tests._code_at_commit import tree_at
 
-    return tree_at(BASE, tmp_path_factory.mktemp("icon_amip_base"))
+    # The whole tree: the children also read its decks, scripts and test helpers.
+    return tree_at(BASE, tmp_path_factory.mktemp("icon_amip_base"), (".",))
 
 
 @pytest.fixture(scope="module")
