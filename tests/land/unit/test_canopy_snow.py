@@ -242,12 +242,12 @@ def _forcing(T_air):
         has_precipitation=o)
 
 
-def _cfg(on=True, node=False):
+def _cfg(on=True, node=False, constant=False):
     """``node``: one snow thermal layer over the soil and the implicit ground flux."""
     return MultiLayerLandConfig(
         snow_albedo_feedback=True, canopy_snow_masking=True,
         thermal=SoilThermalConfig(snow_insulation=node),
-        surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=node),
+        surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=node, constant_latent_heat=constant),
         canopy_snow=CanopySnowConfig() if on else None)
 
 
@@ -260,22 +260,22 @@ def _params():
 
 
 @lru_cache(maxsize=None)
-def _step(on, node):
-    cfg, lp = _cfg(on, node), _params()
+def _step(on, node, constant=False):
+    cfg, lp = _cfg(on, node, constant), _params()
     return jax.jit(lambda s, f: step_multilayer_land_with_diagnostics(
         s, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=lp))
 
 
 def _run(n_steps, T_air=(258.0, 274.0, 258.0), on=True, s_can0=(5.0, 12.0, 0.0),
-         node=False, ground=60.0):
-    cfg = _cfg(on, node)
+         node=False, ground=60.0, constant=False):
+    cfg = _cfg(on, node, constant)
     st = init_multilayer_land_state(_N, cfg, T_init=262.0)
     st = st._replace(snow_depth=jnp.full(_N, ground))
     if on:
         st = st._replace(W_canopy_snow=jnp.asarray(s_can0))
     f, dt = _forcing(T_air), 1800.0
     dz = jnp.asarray(make_soil_grid(cfg.soil_grid).dz)
-    step = _step(on, node)
+    step = _step(on, node, constant)
 
     def water(s):
         wc = 0.0 if s.W_canopy_snow is None else s.W_canopy_snow
@@ -322,14 +322,15 @@ def _node_step_terms(s, r, so, f, dt):
     return down, melt, T0, slid, ground * dt
 
 
+@pytest.mark.parametrize("constant", [False, True])
 @pytest.mark.parametrize("ground", [60.0, 0.0])
-def test_snow_layer_energy_closes_with_snow_on_leaves_and_implicit_ground(ground):
+def test_snow_layer_energy_closes_with_snow_on_leaves_and_implicit_ground(ground, constant):
     """RULE 0.  Soil and snow layer gain exactly what the surface sends down plus the
     geothermal heat, less the heat that melted snow.  The one term beside it is the
     recorded cold content of mass that crosses the land's border at the layer's
     temperature (the atmosphere's snowfall, frost, sublimation).  Snow sliding off the
     leaves brings none, also where it makes a new pack on bare ground."""
-    f, dt, _, out = _run(6, node=True, ground=ground)
+    f, dt, _, out = _run(6, node=True, ground=ground, constant=constant)
     cfg = _cfg(node=True)
     dz, tf, ci = make_soil_grid(cfg.soil_grid).dz, constants.T_freeze, constants.c_pi
     moved = melted = 0.0

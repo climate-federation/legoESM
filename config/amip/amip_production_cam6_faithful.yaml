@@ -311,6 +311,10 @@ land_canopy_plant_constants: clm5
 # 0.27 K; worse: evaporation 1.8 and 2.0 W/m2, photosynthesis 0.27 and 0.42 gC/m2/day
 # (our leaves' capacity is higher than the original's, which dim leaves had hidden).
 land_canopy_sw_scheme: clm5
+# Latent heats as CLM5's constants (their values at freezing).  Taken at the surface's
+# temperature they are 2.4 % lower over tropical land in July 1979: from the same water the
+# air there got 1.5 W/m2 less latent heat than the original's.
+land_constant_latent_heat: true
 # ---- sea ice (CICE 5) ---------------------------------------------------------
 # Air-ice fluxes by CESM2's own ice law: one roughness of 0.5 mm, saturation over
 # ice, heat of sublimation.  Without this line the open-sea law runs on the ice

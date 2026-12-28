@@ -347,6 +347,7 @@
   "land_canopy_two_stream_albedo": false,
   "land_canopy_zeta_cap_smoothing_width": null,
   "land_compute_precision": "policy",
+  "land_constant_latent_heat": false,
   "land_cover_surfdata": "",
   "land_fraction_era5_zarr": "",
   "land_fraction_source": "topography",

@@ -27,7 +27,8 @@ from legoesm.land.multilayer_land import init_multilayer_land_state, step_multil
 from legoesm.land.stomata import ball_berry_gs
 from legoesm.land.surface_params import CLM5_PFT_NAMES
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig, two_leaf_canopy
-from legoesm.thermo import saturation_vapor_pressure_aerk, vapor_pressure_from_specific_humidity
+from legoesm.thermo import (
+    saturation_specific_humidity, saturation_vapor_pressure_aerk, vapor_pressure_from_specific_humidity)
 from tests.land.unit.test_canopy_warm_start import _X0, _bundle
 
 CA, PS = 410.0, 1.0e5
@@ -281,6 +282,46 @@ def test_leaf_surface_layer_is_off_by_default():
 
 
 # --- photoperiod -------------------------------------------------------------------------------------------------
+
+def _land_step(T_air, snow, constant):
+    """One land step of forest, grass and bare ground (bare ground alone under snow)."""
+    n = 3
+    full = lambda v: jnp.full(n, v)  # noqa: E731
+    cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(constant_latent_heat=constant))
+    lp = bare_canopy_params(n)
+    if snow == 0.0:
+        lp = lp._replace(LAI=jnp.asarray([4.0, 1.5, 0.0]), hc=jnp.asarray([20.0, 0.5, 0.1]))
+    st = init_multilayer_land_state(n, cfg, T_init=T_air - 1.0)._replace(snow_depth=full(snow))
+    f = AtmToSurface(
+        sw_down=full(500.0), lw_down=full(0.75 * constants.sigma_sb * T_air**4), precip_total=full(0.0),
+        precip_snow=full(0.0), T_lowest=full(T_air),
+        q_lowest=0.4 * saturation_specific_humidity(full(T_air), full(PS)), u_lowest=full(5.0),
+        v_lowest=full(0.0), p_lowest=full(99000.0), p_surface=full(PS),
+        rho_lowest=full(PS / (constants.R_d * T_air)), cos_zenith=full(0.6), co2_ppmv=full(CA),
+        has_radiation=full(1.0), has_precipitation=full(1.0))
+    _, r, _, so = step_multilayer_land_with_diagnostics(
+        st, f, cfg, 1.0, 1800.0, lat=full(0.3), land_params=lp)
+    assert int(np.asarray(so.n_held).sum()) == 0
+    return r, so
+
+
+@pytest.mark.parametrize("T_air, snow", [(303.0, 0.0), (255.0, 40.0)])
+def test_constant_latent_heats_are_clm5s(T_air, snow):
+    """CLM5 charges hvap and hsub at every temperature: per kilogram what the atmosphere counts
+    its vapour with (plus fusion from snow).  At the surface's temperature it is ~3 % less at
+    30 degC.  The water itself hardly moves: its latent heat does."""
+    from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization
+    on, _ = _land_step(T_air, snow, True)
+    off, so = _land_step(T_air, snow, False)
+    L, law = ((constants.L_s, latent_heat_sublimation) if snow else
+              (constants.L_v, latent_heat_vaporization))
+    assert float(on.surface_mass_flux.min()) > 0.0
+    np.testing.assert_allclose(on.lhflx, L * on.surface_mass_flux, rtol=1e-9)
+    np.testing.assert_allclose(off.lhflx, law(so.T_surface) * off.surface_mass_flux, rtol=1e-9)
+    if not snow:
+        np.testing.assert_allclose(on.surface_mass_flux, off.surface_mass_flux, rtol=0.03)
+        assert np.all(np.asarray(on.lhflx / off.lhflx)[:2] > 1.01)
+
 
 def test_photoperiod_is_clms_day_length_squared():
     lat, doy = (jnp.asarray(v.ravel()) for v in np.meshgrid(np.radians([-85.0, -60.0, -30.0, 0.0, 10.0, 45.0, 66.0, 80.0]),

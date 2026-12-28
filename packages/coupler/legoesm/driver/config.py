@@ -3031,6 +3031,9 @@ class ExperimentConfig(NamedTuple):
     # False: the current air, computed again in every sub-step.
     # surface_bulk_scheme='large_yeager_cesm' with the interactive land on the MPAS lane.
     surface_coupler_air: bool = False
+    # Latent heats the two-leaf land charges: False = at the surface's temperature; True =
+    # CLM5's constants, the values at freezing (CanopyConfig.constant_latent_heat).
+    land_constant_latent_heat: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4020,6 +4023,10 @@ class ExperimentConfig(NamedTuple):
                           "(its layers hold the grains), surface_albedo_by_band, "
                           "land_canopy_snow_masking and land_params_refresh (it brings the "
                           "soot and dust that fall on the snow).")
+        if self.land_constant_latent_heat and not (
+                self.use_multilayer_land and self.land_surface_scheme == "two_leaf"):
+            errors.append("land_constant_latent_heat=True requires the multilayer land with "
+                          "land_surface_scheme='two_leaf'; no other land reads it.")
         if self.land_canopy_sw_scheme not in ("ryu", "clm5"):
             errors.append(f"Unknown land_canopy_sw_scheme {self.land_canopy_sw_scheme!r}; "
                           "expected 'ryu' or 'clm5'.")

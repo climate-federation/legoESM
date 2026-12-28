@@ -2608,7 +2608,10 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             plant_constants=_plants, sw_scheme=config.land_canopy_sw_scheme,
             stomatal_model=("medlyn_clm" if _plants == "clm5"
                             else cfg.surface_scheme.stomatal_model),
-            cv=CLM5_LEAF_CV if _plants == "clm5" else cfg.surface_scheme.cv))
+            cv=CLM5_LEAF_CV if _plants == "clm5" else cfg.surface_scheme.cv,
+            constant_latent_heat=bool(config.land_constant_latent_heat)))
+        logger.info("  land latent heats: %s", "CLM5's constants"
+                    if cfg.surface_scheme.constant_latent_heat else "at the surface temperature")
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
         logger.info("  land canopies per cell: %d; plant constants %s, stomata %s, light %s",
