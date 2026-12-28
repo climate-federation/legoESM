@@ -14760,6 +14760,17 @@ class ModelDriver:
             self._aerosol_lw_active, self._ghg_active, bool(self._experiment),
         ) or (cfg.nc_from_aerosol and self._aerosol_active))
 
+    def _log_sfc_export(self):
+        """Report the surface shortwave the coupler is handed, once per run."""
+        sw = self._carry_aux.get("held_sw_net_sfc")
+        if sw is None or getattr(self, "_logged_sfc_export", False):
+            return
+        logger.info(
+            "  Coupled surface radiative forcing (MPAS export): "
+            "sw_net_sfc mean=%.1f range=[%.1f,%.1f] W/m^2",
+            float(jnp.mean(sw)), float(jnp.min(sw)), float(jnp.max(sw)))
+        self._logged_sfc_export = True
+
     def _run_column(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run MPAS model with the unified physics pipeline.
 
@@ -18241,16 +18252,7 @@ class ModelDriver:
                                             jnp.asarray(_sfc_diag[2].data
                                                         ).reshape(-1),
                                         ).reshape(jnp.shape(_sfc_diag[2].data)))
-                            if (not getattr(self, "_logged_sfc_export", False)
-                                    and "held_sw_net_sfc" in self._carry_aux):
-                                _sw = self._carry_aux["held_sw_net_sfc"]
-                                logger.info(
-                                    "  Coupled surface radiative forcing (MPAS "
-                                    "export): sw_net_sfc mean=%.1f range=[%.1f,"
-                                    "%.1f] W/m^2",
-                                    float(jnp.mean(_sw)), float(jnp.min(_sw)),
-                                    float(jnp.max(_sw)))
-                                self._logged_sfc_export = True
+                            self._log_sfc_export()
                         self._current_day = _force_day
                         self._segment_callback(self, _force_day, 86400.0)
                     # Sample the daily fields at the CANONICAL day boundary
@@ -19838,6 +19840,7 @@ class ModelDriver:
                                         _cpl_now[:2]):
                         if _v is not None:
                             self._carry_aux[_key] = jnp.reshape(_v, _shp)
+                    self._log_sfc_export()
                     _cpl_day = (_DAY_ORIGIN
                                 + (start_step + step + 1) * DT / 86400.0)
                     self._current_day = _cpl_day
