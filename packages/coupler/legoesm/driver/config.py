@@ -2972,6 +2972,10 @@ class ExperimentConfig(NamedTuple):
     # "calibrated" = the two-leaf canopy's own with its Ball-Berry stomata, "clm5" =
     # CLM5's with its Medlyn stomata at the leaf surface (CanopyConfig.plant_constants).
     land_canopy_plant_constants: str = "calibrated"
+    # MorrisonConfig.sed_cfl_substeps_width: RULE 5 width [sub-steps] of the jump
+    # of the whole-number fall sub-step counts (morrison_sed_cfl_substeps=True); 0 =
+    # MG2's whole numbers.  Range [0, 1], checked in validate_strict.
+    morrison_sed_cfl_substeps_width: float = 0.1
     # Options of microphysics="thompson_aerosol" (WRF mp_physics=28): start
     # profiles, surface sources, the ice-nuclei seeding layer and the choice
     # between the smooth form and WRF's own switches, all of
@@ -6533,6 +6537,9 @@ class ExperimentConfig(NamedTuple):
                                    or self.morrison_specified_nc_droplet_sedimentation is True),
                 "microphysics='morrison' and morrison_prognostic_droplet_number=True "
                 "or morrison_specified_nc_droplet_sedimentation=True"),
+            "morrison_sed_cfl_substeps_width": (
+                lambda: _morr and self.morrison_sed_cfl_substeps is True,
+                "microphysics='morrison' and morrison_sed_cfl_substeps=True"),
             "morrison_qsfm_freeze_ramp_K": (
                 lambda: _morr and self.cloud_cam6_do_subgrid_growth is True,
                 "microphysics='morrison' and cloud_cam6_do_subgrid_growth=True"),
@@ -7341,6 +7348,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps=amip_cfg.morrison_sed_cfl_substeps,
             morrison_sed_cfl_substeps_max=amip_cfg.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=amip_cfg.morrison_sed_cfl_substeps_strict,
+            morrison_sed_cfl_substeps_width=amip_cfg.morrison_sed_cfl_substeps_width,
             morrison_do_graupel=amip_cfg.morrison_do_graupel,
             unfused_radiation=getattr(amip_cfg, 'unfused_radiation', False),
             diurnal_cycle=amip_cfg.diurnal_cycle,
@@ -7611,6 +7619,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps=self.morrison_sed_cfl_substeps,
             morrison_sed_cfl_substeps_max=self.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=self.morrison_sed_cfl_substeps_strict,
+            morrison_sed_cfl_substeps_width=self.morrison_sed_cfl_substeps_width,
             morrison_do_graupel=self.morrison_do_graupel,
             diurnal_cycle=self.diurnal_cycle,
             co2_ppmv=self.co2_ppmv,
