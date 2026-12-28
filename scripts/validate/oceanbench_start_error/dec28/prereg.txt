@@ -1,0 +1,21 @@
+RETRAIN WITH THE CORRECTED VERTICAL TERM AND THE PRODUCTION FRICTION SHAPE.  Owner's "1" on 2026-12-28 (~20:45) to the question of 19:05 (persist27/README.txt).  Written before any output of this training.
+LAUNCH ONLY IF (the condition named to the owner: held-out 6-day error at least 10 % lower, one-year runs stable), job 30298325 (full.py) and 30298950 (year.py), parameters of 26 Dec in both setups:
+ 1 on the 32 held-out dates the new setup is at least 10 % below the present setup (0.15994);
+ 2 this score uses a smoothed start, the training does not: on the 16 fresh dates the new setup WITHOUT the smoothed start must also be at least 10 % below the present setup;
+ 3 both one-year runs of the new setup finish 365 days with daily surface currents below 3 m/s.
+COMMIT: branch oceanbench/corrected-form = the 27 Dec training (6d8d0cc8af) + the vertical term of PR 3268 + the trainer commit. CHANGED against 27 Dec:
+ 1 vertical momentum term -w du/dz (upwind) instead of the flux, the partner of the vector-invariant form;
+ 2 friction: equatorial multiplier 0.05 over 7 degrees with the floor of 2000 m2/s (production cards) instead of 4 over 5 degrees; biharmonic friction of the depth mean 1e12 instead of 1e14 m4/s;
+ 3 energy gradient hollingsworth (production cards) instead of centred: no effect seen on speed or score, taken so that the setup is the tested one;
+ 4 lower limit of the trainable Laplacian friction: 5e3 instead of 2.5e4 m2/s (rule and runs: README of persist27, limit_cpu.sbatch).
+UNCHANGED: daily winds, start state, start values (run-5 EMA), 8 epochs, 4 dates, 4 members, 10-day windows, rate 0.05 with 10 warm-up updates, gradient check (one step of 1e-6, 2 %, at most 8 draws), loss, scored dates, all other limits, polar filter, sea floor.
+TRAINING COUNTS with 8 epochs and at most 8 of 32 updates skipped. STOP BY HAND at 9 skipped updates or if the start-up check confirms fewer than 2 of 4 dates.
+CONTROL: the 26 Dec parameters scored with the new commit ("oldparams") on the 32 dates must give the 6-day error of the patched run, 0.13981, within 0.5 % (that run smoothed the start; on 16 other dates smoothing changed the error by 0.1 %); the model setup printed by the trainer must equal setup_nemo.json.
+WHO JUDGES: dec28/heldout.py and dec28/score.py apply the rules below (last jobs of the chain). The trainer's own receipt says REFUTE for any increase of the 6-day error; it is not the rule.
+HELD-OUT RULE (32 dates, 2018-2022): energy score of the final parameters below the start's (own scale), 6-day error at most 0.5 % above the start's, no blow-up.
+YEAR RULE (final parameters, starts 2010-01-01 and 2010-07-01): 365 days, finite, top speed below 3 m/s; 10-30 deg surface kinetic energy 0.5-1.5 x ORAS5's in days 30-59, 211-240, 336-365; summer hemisphere surface (days 216-245) and 97 m (days 261-290) within 1 K of ORAS5;
+ global surface days 216-245 not further from ORAS5 than the 26 Dec training (-1.14 / -1.20 K).
+RECOMMENDED SET: the new parameters if the training counts, both rules pass and, against the 26 Dec parameters in the same new model, the energy score is lower (own scale) and the 6-day error at most 0.5 % higher. Otherwise the new model with the 26 Dec parameters, if it passes the year rule.
+ The energy score on the common scale (22 Dec) is reported; if it is more than 0.5 % worse than 1.00662, the owner decides.
+NOT CLAIMED: which of the four changes brings what (the friction and the term are tested apart in persist27). One member per year run.
+COST: training 13-25 GPU-hours (18 min per noise draw), scoring 3 x 2, one-year runs 0.7: about 30 with the scores. Risk: weaker friction may make the adjoint grow faster and more draws be refused; the start-up check shows it after 1-2 GPU-hours.

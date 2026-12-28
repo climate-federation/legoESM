@@ -1,0 +1,1 @@
+2026-12-28 23:01 GO. Conditions of prereg.txt read: (1) 32 held-out dates 0.15994 -> 0.13981 = -12.6 %, 32 of 32; (2) 16 fresh dates without the smoothed start 0.15837 -> 0.13851 = -12.5 %, 16 of 16; (3) both one-year runs 365 days, daily surface components at most 1.83 and 2.47 m/s. Commit abd92b3274: 188 tests, Codex CLEAN (fourth look).
