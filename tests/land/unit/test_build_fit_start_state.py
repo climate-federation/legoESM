@@ -63,11 +63,11 @@ def test_all_years_start_with_the_carbon_of_one_year_and_their_own_soil(tmp_path
     from legoesm.land.carbon.config import CarbonConfig
     lat, lon = np.array([60.]), np.array([0., 120., 240.])
     carbon = CarbonConfig(LCMA=50., woody=np.array([1., .5, 0.]))
-    world = SimpleNamespace(lat=np.radians(np.repeat(lat, 3)), lon=np.radians(lon), area=np.ones(3), land=np.array([True, True, False]),
+    world = SimpleNamespace(n=3, lat=np.radians(np.repeat(lat, 3)), lon=np.radians(lon), area=np.ones(3), land=np.array([True, True, False]),
                             model=SimpleNamespace(carbon=carbon))
-    satellite = {2001: np.full((12, 3), 2.), 2016: np.full((12, 3), 1.)}
+    satellite = np.stack([np.full((12, 3), 2.), np.full((12, 3), 1.)])                          # 2001, 2016
     monkeypatch.setitem(sys.modules, 'fit_land_carbon', SimpleNamespace(
-        load_fit_config=lambda path: None, Experiment=lambda cfg: world, load_leaf_area=lambda cfg, ex, years: satellite))
+        load_fit_config=lambda path: None, Experiment=lambda cfg: world, load_observed=lambda cfg, ex, years, places: ({'LAI': satellite[..., places]}, None)))
     with netCDF4.Dataset(tmp_path / 'map.nc', 'w') as d:
         for name, size in (('time', 12), ('lat', 1), ('lon', 3)):
             d.createDimension(name, size)
