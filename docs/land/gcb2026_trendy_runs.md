@@ -54,10 +54,14 @@ python scripts/data/trendy_submission.py --root $ROOT --run S3 --out $SUBMISSION
 ```
 writes one NetCDF file per variable of the protocol's list
 ([variables](https://zenodo.org/records/23561904)) for 1701-2025, and the yearly uptake by latitude band
-(`zonalNBP.txt`) as other models deliver it. It refuses a run with unfinished or unchecked years, months
-whose fluxes do not add up to `nbp`, and months that do not add up to the checked year. The record gives
-neither a rule for file names nor for the area the values refer to: here `<MODEL>_<RUN>_<variable>.nc`,
-per area of land, with `oceanCoverFrac` for the rest.
+(`zonalNBP.txt`) as other models deliver it. It refuses a run with unfinished or unchecked years, a gap at
+any place, months whose fluxes do not add up to `nbp`, and months that do not add up to the checked year.
+The record gives neither a rule for file names nor for the area the values refer to: here
+`<MODEL>_<RUN>_<variable>.nc`, per area of land, with `oceanCoverFrac` for the rest.
+
+Two definitions differ from the list, as the files say: leaf and root litter share one pool, which is all in
+`cLitter` (the list puts root litter into `cSoil`), and the carbon of plants cleared on 1 January, which goes
+to the litter and the products at once, is in no `f...Litter` file. The sum of the pools and `nbp` hold both.
 
 Not available: nitrogen, values per plant type (all plants of a cell share one set of carbon pools), root
 respiration, fire by pool, dead wood (what dies is split at once: respired or into the soil), daily leaf area.

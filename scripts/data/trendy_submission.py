@@ -59,10 +59,14 @@ MONTHLY = {
     "fWoodLitter": ("Carbon Flux from Wood to Litter", {"wood_litter": 1}),
     "fRootLitter": ("Carbon Flux from Roots to Litter", {"root_litter": 1}),
     "fLitterSoil": ("Total Carbon Flux from Litter to Soil", {"lit_to_som": 1, "wood_to_som": 1}),
+    "fVegSoil": ("Total Carbon Flux from Vegetation Directly to Soil", {"wood_to_som": 0}),          # none: all of it counts as litter
 }
 ANNUAL = {"cLeaf": ("Carbon in Leaves", {"C_fol": 1}), "cWood": ("Carbon in Wood", {"C_wood": 1}), "cRoot": ("Carbon in Roots", {"C_root": 1})}
 POOLS = {"cSoilPools": ("Carbon in individual soil pools", ("active", "slow", "passive"), ("C_som_active", "C_som_slow", "C_som_passive"), "annual"),
          "rhPools": ("Carbon Flux from individual soil pools", ("litter", "soil", "dead wood"), ("r_het_lit", "r_het_som", "r_het_cwd"), "monthly")}
+_ONE_POOL = "Leaf and root litter share one pool, which is all in cLitter: cSoil holds no litter from below the ground."
+_CLEARED = "Without the plants cleared on 1 January, whose carbon goes to the litter and the products at once."
+NOTES = {"cLitter": _ONE_POOL, "cSoil": _ONE_POOL, "fVegLitter": _CLEARED, "fWoodLitter": _CLEARED, "fRootLitter": _CLEARED}
 BALANCE = {"gpp": 1, "ra": -1, "rh": -1, "fFire": -1, "fLuc": -1}
 
 
@@ -98,7 +102,7 @@ class _Files:
                 f.createDimension(extra[0], len(extra[1]))
                 f.createVariable(extra[0], str, extra[0])[:] = np.array(extra[1], dtype=object)
             v = f.createVariable(name, "f4", ("time", *((extra[0],) if extra else ()), "latitude", "longitude"), zlib=True, complevel=4, fill_value=MISSING)
-            v.setncatts({"long_name": long_name, "units": unit, "missing_value": np.float32(MISSING)})
+            v.setncatts({"long_name": long_name, "units": unit, "missing_value": np.float32(MISSING), **({"comment": NOTES[name]} if name in NOTES else {})})
         f, n = self.open[name], len(self.open[name]["time"])
         f["time"][n:n + len(times)] = times
         f[name][n:n + len(times)] = np.where(np.isfinite(values), values, MISSING)
@@ -118,7 +122,7 @@ def cover_of_runs(config, lat):
 
 
 def convert(root, run, out, model="legoESM"):
-    """Writes all files of ``run``; raises unless every year closed, all months are there and the fluxes add up to ``nbp``."""
+    """Writes all files of ``run``; raises unless every year closed, all months and places are there and the fluxes add up to ``nbp``."""
     import xarray as xr
     from legoesm.land.surface_params import CLM5_PFT_NAMES
     from scripts.data.spinup_slow_pool_reset import cell_area_m2
@@ -133,6 +137,7 @@ def convert(root, run, out, model="legoESM"):
     Path(out).mkdir(parents=True, exist_ok=True)
     with xr.open_dataset(folder(years[0]) / f"lmip_biophys.monthly.{years[0]}.nc", decode_times=False) as ds:
         lat, lon, land = ds.lat.values, ds.lon.values, ds.land_fraction.values
+        modelled = np.isfinite(ds["C_veg"].values[0])                       # the same places in every month and variable
     area, cover = cell_area_m2(lat, lon) * land, cover_of_runs(config, lat)
     burned = xr.open_dataset(config["forcing"]["burned_area_file"])["burned_area"]
     files, bands = _Files(out, model, run, lat, lon), {"North": lat > 30, "Tropics": np.abs(lat) <= 30, "South": lat < -30}
@@ -152,6 +157,9 @@ def convert(root, run, out, model="legoESM"):
             yearly = {name: (*_read(ds, w), long_name) for name, (long_name, w) in ANNUAL.items()}
             yearly |= {name: (np.stack([_read(ds, {k: 1})[0] for k in keys], 1), _read(ds, {keys[0]: 1})[1], long_name)
                        for name, (long_name, _, keys, freq) in POOLS.items() if freq == "annual"}
+        for name, (values, *_) in {**month, **yearly}.items():
+            if (gaps := (np.isfinite(values) != modelled).any(axis=tuple(range(values.ndim - 2)))).any():
+                raise ValueError(f"{at} {year}: {name} has gaps at {gaps.sum()} places")
         off = month["nbp"][0] - sum(s * month[k][0] for k, s in BALANCE.items())
         if not np.nanmax(np.abs(off)) <= 1e-5 * np.nanmax(np.abs(month["gpp"][0])):
             raise ValueError(f"{at} {year}: gpp - ra - rh - fFire - fLuc differs from nbp by {np.nanmax(np.abs(off)):.3g} kg m-2 s-1")

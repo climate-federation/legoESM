@@ -78,6 +78,10 @@ def test_units_signs_and_borrowed_years(runs):
         np.testing.assert_allclose(ds.cLeaf.values[:, 2, 0], np.array([1e-3, 1e-3, 1e-1, 1e-1]) * (DAYS * MONTH).sum() / 365, rtol=1e-6)
     with read("cSoilPools") as ds:
         assert ds.cSoilPools.shape == (4, 3, 4, 8) and list(ds.pool.values) == ["active", "slow", "passive"]
+    with read("fVegSoil") as ds:
+        assert float(np.abs(ds.fVegSoil).max()) == 0
+    with read("cLitter") as ds:
+        assert "share one pool" in ds.cLitter.comment
     with read("rhPools") as ds:
         assert ds.rhPools.shape == (48, 3, 4, 8)
     with read("oceanCoverFrac") as ds:
@@ -104,6 +108,8 @@ def test_s0_burns_the_area_of_1700(runs):
 
 @pytest.mark.parametrize("changes, message", [
     ({"c_fire": 0.4}, "differs from nbp"),                                                # a flux that nbp does not hold
+    ({"c_gpp": np.where(MONTH == 7, np.nan, 8.64)}, "gpp has gaps at 24 places"),
+    ({"T_air": np.where(MONTH == 7, np.nan, 280.0)}, "tas has gaps at 24 places"),
     ({"NBP": 2.64 + 0.5 * np.eye(12)[3], "c_gpp": 8.64 + 0.5 * np.eye(12)[3]}, "sums to")])     # not the year that was checked
 def test_files_that_do_not_add_up_are_refused(runs, changes, message):
     root, write = runs
