@@ -244,7 +244,8 @@ def test_accuracy_is_that_of_the_exact_scheme():
     scheme = (total * scale).astype(float)  # one correct rounding
     size = float(np.sum(exact**2)) ** 0.5
     got = bench.accuracy("rational", a[None], b[None], columns=25)
-    for name, c in (("native", a @ b), ("scheme", scheme)):
+    native = np.matmul(a[None], b[None][..., bench.spread(25, 25)])[0]  # the very same call
+    for name, c in (("native", native), ("scheme", scheme)):
         error = float(np.sum((to_fraction(c) - exact) ** 2)) ** 0.5
         assert got[name]["relative_l2_error"] == pytest.approx(error / size, rel=0.01), name
 

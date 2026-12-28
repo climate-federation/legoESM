@@ -24,7 +24,7 @@ product instead.  docs/performance/issue2762/paper_assessment.md holds the quest
 the numbers that decide it.  Run on one GPU, with the CUDA 13 libraries on
 LD_LIBRARY_PATH (JAX itself stays on the CPU, it only prepares the operands):
 
-  JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python scripts/bench/bench_fp64_emulation.py \
+  JAX_PLATFORMS=cpu python scripts/bench/bench_fp64_emulation.py \
       --out results/fp64_emulation.json
 """
 
@@ -56,6 +56,9 @@ def model_products(truncation, n_levels, seed=0):
     field it multiplies, C (batch, M, N) the product it got.  The field has random phases and
     an energy spectrum of about n^-3.
     """
+    import jax
+
+    jax.config.update("jax_enable_x64", True)  # the spectral cores compute in FP64
     import jax.numpy as jnp
     from legoesm.grids import gaussian
 
