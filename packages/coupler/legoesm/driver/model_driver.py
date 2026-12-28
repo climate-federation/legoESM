@@ -1942,9 +1942,11 @@ _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # initialises them from the restored state instead of refusing.  ``T_snow``
 # (the opt-in snow thermal node) -> ``init_snow_temperature`` (user 2026-10-03);
 # ``W_canopy_snow`` (opt-in canopy snow) -> the template's empty store (no mass;
-# vote 2026-11-22).  A checkpoint CARRYING either into a run without the
+# vote 2026-11-22); the grains, soot and dust of the snow layers -> clean snow of the
+# smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow")
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", "snow_radius_layers",
+                            "snow_soot_layers", "snow_dust_layers")
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -2520,8 +2522,10 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     if config.land_snow_layers == "clm5":
         from legoesm.land.snow_column import CLM5_LAYERS
         cfg = cfg._replace(snow_column=cfg.snow_column._replace(**CLM5_LAYERS))
-    logger.info("  land snowpack: %s, layers %s (snow emissivity %.3f)",
-                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.emissivity_snow)
+    cfg = cfg._replace(snow_column=cfg.snow_column._replace(albedo=config.land_snow_albedo_scheme))
+    logger.info("  land snowpack: %s, layers %s, brightness by %s (snow emissivity %.3f)",
+                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.albedo,
+                cfg.snow_column.emissivity_snow)
     from legoesm.land.multilayer_land import FINAL_THERMAL_SUBSTEPS
     logger.info("  land soil thermal sub-steps per land step: %d",
                 FINAL_THERMAL_SUBSTEPS if _ft else 1)

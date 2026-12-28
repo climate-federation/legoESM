@@ -366,6 +366,7 @@
   "land_prescribed_phase_width_K": 1.0,
   "land_prescribed_z0_m": null,
   "land_prescribed_z0m_from_file": false,
+  "land_snow_albedo_scheme": "age",
   "land_snow_emissivity": 0.97,
   "land_snow_insulation": false,
   "land_snow_layers": "equal_mass",

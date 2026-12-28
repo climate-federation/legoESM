@@ -16,8 +16,12 @@ of the types only.  Irrigated crops bring their leaves, not their water: this la
 irrigate (the original of 1979 does, with up to 30 W/m2 of evaporation over northwest India in
 May and 1 W/m2 over all land).
 
+With ``--deposition`` the file also gets the soot and dust that fell on the land in each month
+(``BCDEP``, ``DSTDEP`` of the run's monthly land history), which darken the snow.
+
     python build_cam6_plants_surfdata.py --base SURF.nc --param clm5_params.nc --out OUT.nc \\
-        --restarts r.1979-01-01.nc r.1979-02-01.nc ... r.1980-02-01.nc
+        --restarts r.1979-01-01.nc r.1979-02-01.nc ... r.1980-02-01.nc \\
+        --deposition h0.1979-01.nc ... h0.1979-12.nc
 """
 from __future__ import annotations
 
@@ -33,6 +37,7 @@ N_TYPES = 17
 C3_CROP, C4_CROP = 15, 16
 FIELDS = {"monthly_lai": "tlai", "monthly_sai": "tsai",
           "monthly_height_top": "htop", "monthly_height_bot": "hbot"}
+DEPOSITION = {"soot_deposition": "BCDEP", "dust_deposition": "DSTDEP"}
 _N_CLM, _SOIL, _CROP = 79, 1, 2          # CLM5's plant types; its land units with plants
 _MIN_AREA = 1e-9                         # share of a grid cell below which a type is absent
 
@@ -81,11 +86,27 @@ def replace_plants(base, restarts):
     return out
 
 
+def with_deposition(surface, history):
+    """``surface`` with the soot and dust of 12 monthly ``history`` files, January first; the
+    sea stays missing."""
+    dims = (surface["monthly_lai"].dims[0], "lat", "lon")
+    for name, var in DEPOSITION.items():
+        months = []
+        for path in history:
+            with nc.Dataset(path) as ds:
+                if ds[var].units.replace(" ", "") not in ("kg/m^2/s", "kg/m2/s"):
+                    raise ValueError(f"{path}: {var} in {ds[var].units!r}, expected kg/m^2/s")
+                months.append(np.ma.filled(ds[var][0].astype(float), np.nan))
+        surface[name] = (dims, np.stack(months), {"units": "kg m-2 s-1"})
+    return surface
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--base", required=True)
     p.add_argument("--param", required=True, help="clm5_params file of the run (c3psn)")
     p.add_argument("--restarts", required=True, nargs=14, help="*.clm2.r.* of 14 months' first days, in order")
+    p.add_argument("--deposition", nargs=12, help="*.clm2.h0.* of January to December")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     base = with_organic_carbon_pct(xr.load_dataset(a.base, decode_times=False))
@@ -102,6 +123,9 @@ def main(argv=None):
         raise SystemExit(f"the restarts are on another grid than --base (up to {off:.3f} degrees apart)")
     out = replace_plants(base, [types_of_restart(r, c3psn, shape) for r in a.restarts])
     out.attrs["source"] = f"{base.attrs.get('source', a.base)}; plants of {a.restarts[0]} ... {a.restarts[-1]}"
+    if a.deposition:
+        out = with_deposition(out, a.deposition)
+        out.attrs["source"] += f"; soot and dust of {a.deposition[0]} ... {a.deposition[-1]}"
     out.to_netcdf(a.out)
     print(f"wrote {a.out}")
 

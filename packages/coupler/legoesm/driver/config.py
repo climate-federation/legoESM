@@ -2993,6 +2993,12 @@ class ExperimentConfig(NamedTuple):
     # CLM5's two-stream over the leaves and stems above the snow, between sunlit leaves,
     # shaded leaves and the (snowy) ground (CanopyConfig.sw_scheme).
     land_canopy_sw_scheme: str = "ryu"
+    # Brightness of the five-layer snowpack: "age" = one number for all light, falling
+    # with the time since the last snowfall; "snicar" = CLM5's, by band and for direct and
+    # diffuse light, from the size of the grains (which grow with warmth, temperature
+    # gradient and meltwater) and from the soot and dust on the snow, which the surface
+    # file brings (soot_deposition, dust_deposition); SnowColumnConfig.albedo.
+    land_snow_albedo_scheme: str = "age"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3972,6 +3978,15 @@ class ExperimentConfig(NamedTuple):
         if self.land_snow_layers == "clm5" and self.land_snow_scheme != "layered":
             errors.append("land_snow_layers='clm5' requires land_snow_scheme='layered': "
                           "no other snowpack has layers.")
+        if self.land_snow_albedo_scheme not in ("age", "snicar"):
+            errors.append(f"Unknown land_snow_albedo_scheme {self.land_snow_albedo_scheme!r}; "
+                          "expected 'age' or 'snicar'.")
+        if self.land_snow_albedo_scheme == "snicar" and not (
+                self.land_snow_scheme == "layered" and self.surface_albedo_by_band
+                and self.land_canopy_snow_masking):
+            errors.append("land_snow_albedo_scheme='snicar' requires land_snow_scheme='layered' "
+                          "(its layers hold the grains), surface_albedo_by_band and "
+                          "land_canopy_snow_masking.")
         if self.land_canopy_sw_scheme not in ("ryu", "clm5"):
             errors.append(f"Unknown land_canopy_sw_scheme {self.land_canopy_sw_scheme!r}; "
                           "expected 'ryu' or 'clm5'.")

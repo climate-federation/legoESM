@@ -1592,6 +1592,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(default), or thin upper layers, the heat "
                              "conductivity and the store of meltwater of CLM5. "
                              "clm5 requires --land-snow-scheme layered.")
+    parser.add_argument("--land-snow-albedo-scheme", dest="land_snow_albedo_scheme",
+                        choices=("age", "snicar"),
+                        default=_EXPERIMENT_DEFAULTS.land_snow_albedo_scheme,
+                        help="Brightness of the layered snowpack: by its age "
+                             "(default), or by band from the size of its grains, "
+                             "soot and dust as in CLM5 (SNICAR). snicar requires "
+                             "--land-snow-scheme layered.")
     parser.add_argument("--land-snow-emissivity", dest="land_snow_emissivity",
                         type=float,
                         default=_EXPERIMENT_DEFAULTS.land_snow_emissivity,
@@ -4258,6 +4265,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
         land_snow_scheme=args.land_snow_scheme,
         land_snow_layers=args.land_snow_layers,
+        land_snow_albedo_scheme=args.land_snow_albedo_scheme,
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,
         land_soil_vg_air_entry_m=args.land_soil_vg_air_entry_m,

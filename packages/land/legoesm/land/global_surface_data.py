@@ -123,6 +123,10 @@ class GlobalSurfaceDataConfig(NamedTuple):
     htop_var: str = "MONTHLY_HEIGHT_TOP"
     hbot_var: str = "MONTHLY_HEIGHT_BOT"
 
+    # --- what falls on the snow (monthly climatology, optional) ---
+    soot_var: str = "soot_deposition"   # (12, nlat, nlon) [kg/m^2/s]
+    dust_var: str = "dust_deposition"
+
     # --- gridcell area (static) ---
     area_var: str = "AREA"              # (nlat, nlon) km^2 (optional)
 
@@ -183,6 +187,8 @@ class GlobalSurfaceData(NamedTuple):
     hbot_monthly: jnp.ndarray    # (12, ncol, npft) [m]
 
     config: GlobalSurfaceDataConfig
+    # Soot and dust falling on the land, None if the file has none
+    soot_dust_monthly: jnp.ndarray | None = None      # (12, ncol, 2) [kg/m^2/s]
 
 
 class _RawSurfaceFields(NamedTuple):
@@ -216,6 +222,7 @@ class _RawSurfaceFields(NamedTuple):
     hbot: np.ndarray             # (12, nlat, nlon, npft) [m]
 
     cell_area: Optional[np.ndarray]  # (nlat, nlon) [m^2] or None -> grid metric
+    soot_dust: Optional[np.ndarray] = None   # (12, nlat, nlon, 2) [kg/m^2/s]
 
 
 # ===========================================================================
@@ -518,6 +525,7 @@ def build_global_surface_data(
         months=jnp.asarray(_MONTH_CENTRES, dtype=jnp.float32),
         lai_monthly=lai, sai_monthly=sai, htop_monthly=htop, hbot_monthly=hbot,
         config=config,
+        soot_dust_monthly=None if raw.soot_dust is None else _veg_monthly(raw.soot_dust),
     )
 
 
@@ -636,6 +644,9 @@ def load_global_surface_data(
             hbot=_veg(vds, config.hbot_var),
             cell_area=(_orient_latlon_last(sds[config.area_var], lat_dim, lon_dim) * config.area_scale
                        if config.area_var in sds else None),
+            soot_dust=(np.stack([np.moveaxis(_orient_latlon_last(sds[v], lat_dim, lon_dim), -1, 0)
+                                 for v in (config.soot_var, config.dust_var)], axis=-1)
+                       if config.soot_var in sds and config.dust_var in sds else None),
         )
         return build_global_surface_data(raw, grid, config, soil_grid=soil_grid)
     finally:

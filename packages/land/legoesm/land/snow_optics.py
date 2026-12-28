@@ -1,0 +1,235 @@
+"""Brightness of layered snow and growth of its grains, as in CLM5.
+
+Brightness (SNICAR; Flanner et al. 2007, doi:10.1029/2006JD008003; CESM2
+``SnowSnicarMod.F90::SNICAR_RT``): two streams (Toon et al. 1989,
+doi:10.1029/JD094iD13p16287) through the snow layers in five bands, one visible and four
+near infrared, over the ground's own brightness, for direct and for diffuse light.  The
+optical properties of the grains come from their effective radius.
+
+Grain growth (Flanner and Zender 2006, doi:10.1029/2005JD006834; ``SnowAge_grain``): dry
+growth by temperature, temperature gradient and density from a table, wet growth by the
+liquid share (Brun 1989), new snow and refrozen water mixed in by mass.
+
+KNOWN DIFFERENCES from CESM2: the tables are interpolated (CESM2 takes the nearest entry;
+``table="nearest"`` does too), so that the brightness has a slope in the state; CESM2
+repeats a band with another closure where a layer absorbs less than nothing (bands of
+strong absorption only), this does not; one kind of soot and one of dust instead of two
+and four (:data:`_SOOT_OF`).
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+from importlib.resources import files
+from typing import NamedTuple
+
+import jax.numpy as jnp
+import numpy as np
+
+from legoesm import constants
+from legoesm.timestepping.tridiagonal import thomas_solve
+
+# --- SnowSnicarMod.F90, AerosolMod.F90 (CESM2.1) ---
+RADIUS_MIN_UM, RADIUS_MAX_UM = 54.526, 1500.0     # fresh cold snow; oldest
+RADIUS_FRESH_MAX_UM = 204.526                     # snow that falls at 0 C
+RADIUS_REFROZEN_UM = 1000.0
+_FRESH_COLD_K = 30.0                              # radius at its minimum this far below 0 C
+_WET_GROWTH = 4.22e-13 * 1.0e18 / (4.0 * math.pi)  # Brun (1989) [um3 s-1]
+_WET_SHARE_MAX = 0.1
+# Soot and dust are carried as one kind each, made as in the snow north of 33 N of the
+# original's 1979 (its restart files): 2/3 of the soot coated, dust nearly all of the third
+# size.  Against its six kinds the brightness changes by 0.002 rms (none: 0.05 to 0.07).
+_SOOT_OF = np.array([0.67, 0.33, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+_DUST_OF = np.array([0.0, 0.0, 0.0, 0.0, 0.017, 0.0, 0.983, 0.0])
+# Share of what is in the snow that meltwater carries along (scvng_fct_mlt_*)
+_WASHED = np.array([0.20, 0.03, 0.20, 0.03, 0.02, 0.02, 0.01, 0.01])
+SOOT_WASHED, DUST_WASHED = float(_SOOT_OF @ _WASHED), float(_DUST_OF @ _WASHED)
+# Share of each near-infrared band in the light at the ground, direct and diffuse
+_NIR_WEIGHTS = np.array([[0.49352158521175, 0.18099494230665, 0.12094898498813, 0.20453448749347],
+                         [0.58581507618433, 0.20156903770812, 0.10917889346386, 0.10343699264369]])
+_N_BANDS_WITH_SOOT = 3         # "aerosols can reap havoc on these absorptive bands": none in 4, 5
+SPECIES = ("bcphil", "bcphob", "ocphil", "ocphob", "dust01", "dust02", "dust03", "dust04")
+_SQRT3 = math.sqrt(3.0)
+# Numerics: the least water of a layer [kg/m2] and the lowest sun the solve sees; the least
+# growth so far the dry rate sees [um] (its slope there is infinite; the radius changes by
+# 3 um at most in the first hour, by 0.5 um after 30 days)
+_MASS_MIN, _MU_MIN, _GROWN_MIN_UM = 1.0e-4, 1.0e-3, 1.0
+_DZ_MIN_M = 1.0e-6             # least thickness of a layer, least cover
+
+
+class SnowTables(NamedTuple):
+    """Mie properties by (light, band, radius), of soot and dust by (species, band), and
+    the growth parameters by (temperature, gradient, density)."""
+    radius_0: float
+    coalbedo: np.ndarray       # 1 - single-scattering albedo
+    asymmetry: np.ndarray
+    extinction: np.ndarray     # [m2/kg]
+    soot_coalbedo: np.ndarray
+    soot_asymmetry: np.ndarray
+    soot_extinction: np.ndarray
+    age_tau: np.ndarray        # [um]
+    age_kappa: np.ndarray
+    age_rate: np.ndarray       # [um/h]
+
+
+@functools.lru_cache(maxsize=1)
+def snow_tables() -> SnowTables:
+    """CESM2's two snow tables (``lnd/clm2/snicardata``), as shipped with the package."""
+    import netCDF4
+    here = files("legoesm.land") / "data"
+    with netCDF4.Dataset(str(here / "snicar_optics_5bnd_c090915.nc")) as o:
+        ice = [np.stack([np.asarray(o[f"{v}_ice_{k}"][:], float) for k in ("drc", "dfs")])
+               for v in ("ss_alb", "asm_prm", "ext_cff_mss")]
+        soot = [np.stack([np.asarray(o[f"{v}_{s}"][:], float) for s in SPECIES])
+                for v in ("ss_alb", "asm_prm", "ext_cff_mss")]
+        radius_0 = float(o["radius_um"][0])
+    with netCDF4.Dataset(str(here / "snicar_drdt_bst_fit_60_c070416.nc")) as a:
+        age = [np.asarray(a[v][:], float) for v in ("tau", "kappa", "drdsdt0")]
+    return SnowTables(radius_0, 1.0 - ice[0], *ice[1:], 1.0 - soot[0], *soot[1:], *age)
+
+
+def soot_species(soot, dust):
+    """``(..., 8)``: each of :data:`SPECIES` where the snow holds ``soot`` and ``dust``."""
+    return soot[..., None] * jnp.asarray(_SOOT_OF, soot.dtype) \
+        + dust[..., None] * jnp.asarray(_DUST_OF, dust.dtype)
+
+
+def _at(x, n, table):
+    """Lower index and weight of the upper neighbour on a unit grid of ``n`` nodes."""
+    if table not in ("linear", "nearest"):
+        raise ValueError(f"unknown table lookup {table!r}; expected 'linear' or 'nearest'")
+    x = jnp.clip(x, 0.0, n - 1.0)
+    if table == "nearest":
+        x = jnp.floor(x + 0.5)
+    i = jnp.clip(jnp.floor(x).astype(int), 0, n - 2)
+    return i, x - i
+
+
+def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
+    """Brightness of the snow [-], shape ``(ncol, 2 bands, 2)``: visible and near infrared,
+    for direct and for diffuse light.
+
+    ``water``: ice + liquid of each layer, top first, per area of the cell [kg/m2]
+    (ncol, n); ``radius`` [um] (ncol, n); ``mu``: cosine of the sun's zenith angle (ncol);
+    ``ground``: brightness of the ground beneath (ncol, 2 bands); ``soot``: mass of each of
+    :data:`SPECIES` per mass of snow [kg/kg] (ncol, n, 8), None = clean snow."""
+    t = snow_tables()
+    dtype = water.dtype
+    i, w = _at(radius - t.radius_0, t.coalbedo.shape[-1], table)
+
+    def ice(values):                                    # -> (2, 5, ncol, n)
+        v = jnp.asarray(values, dtype)
+        return v[..., i] * (1.0 - w) + v[..., i + 1] * w
+    water = jnp.maximum(water, _MASS_MIN)
+    tau = water * ice(t.extinction)
+    absorbs, forward = tau * ice(t.coalbedo), ice(t.asymmetry)
+    scatters = tau - absorbs
+    forward = forward * scatters
+    if soot is not None:
+        ext = np.where(np.arange(5) < _N_BANDS_WITH_SOOT, t.soot_extinction, 0.0)
+        # (species, band) x (ncol, n, species) -> (band, ncol, n)
+        def mixed(per_mass):
+            return jnp.einsum("sb,cns->bcn", jnp.asarray(per_mass, dtype), soot) * water
+        tau = tau + mixed(ext)
+        absorbs = absorbs + mixed(ext * t.soot_coalbedo)
+        scatters = scatters + mixed(ext * (1.0 - t.soot_coalbedo))
+        forward = forward + mixed(ext * (1.0 - t.soot_coalbedo) * t.soot_asymmetry)
+    g = forward / scatters
+    coalb = absorbs / tau
+    # Delta scaling
+    kept = 1.0 - (1.0 - coalb) * g**2
+    tau, coalb, g = kept * tau, coalb / kept, g / (1.0 + g)
+    omega = 1.0 - coalb
+
+    # Two-stream coefficients: Eddington in the visible, hemispheric mean beyond.  The
+    # square root of gamma1^2 - gamma2^2 is written with the co-albedo (no cancellation).
+    mu = jnp.clip(mu, _MU_MIN, 1.0)[:, None]
+    visible = jnp.arange(5)[:, None, None] == 0
+    gamma1 = jnp.where(visible, 0.25 * (7.0 - omega * (4.0 + 3.0 * g)), 2.0 - omega * (1.0 + g))
+    gamma2 = jnp.where(visible, -0.25 * (1.0 - omega * (4.0 - 3.0 * g)), omega * (1.0 - g))
+    gamma3 = jnp.where(visible, 0.25 * (2.0 - 3.0 * g * mu), 0.5 * (1.0 - _SQRT3 * g * mu))
+    lam = jnp.sqrt(jnp.where(visible, 3.0, 4.0) * coalb * (1.0 - omega * g))
+    # The solution for the direct beam divides by lam^2 - 1/mu^2; at lam = 1/mu it exists
+    # only as a limit.  Step off in lam, with gamma1 to match (a slightly other medium).
+    gap = jnp.asarray(jnp.finfo(dtype).eps ** (1.0 / 3.0), dtype)
+    off = lam * mu - 1.0
+    near = jnp.abs(off) < gap
+    lam = jnp.where(near, (1.0 + jnp.where(off < 0.0, -gap, gap)) / mu, lam)
+    gamma1 = jnp.where(near, jnp.sqrt(lam**2 + gamma2**2), gamma1)
+    gamma4 = 1.0 - gamma3
+    ratio = gamma2 / (gamma1 + lam)
+    fade = jnp.exp(-lam * tau)
+    e1, e2, e3, e4 = 1.0 + ratio * fade, 1.0 - ratio * fade, ratio + fade, ratio - fade
+
+    direct = jnp.asarray([1.0, 0.0], dtype)[:, None, None, None]     # of (direct, diffuse) light
+    above = jnp.cumsum(tau, axis=-1) - tau
+    beam_top, beam_low = (direct * jnp.exp(-x / mu) for x in (above, above + tau))
+    source = omega / mu / (lam**2 - mu**-2)
+    up = source * ((gamma1 - 1.0 / mu) * gamma3 + gamma4 * gamma2)
+    down = source * ((gamma1 + 1.0 / mu) * gamma4 + gamma2 * gamma3)
+    up_top, up_low, down_top, down_low = up * beam_top, up * beam_low, down * beam_top, down * beam_low
+
+    # Two unknowns per layer: rows 2k-1 and 2k join layers k-1 and k, the first row is the
+    # snow's top, the last its ground
+    a_g = jnp.stack([ground[:, 0]] + [ground[:, 1]] * 4)                # (5, ncol)
+    o, u = (lambda x: x[..., :-1]), (lambda x: x[..., 1:])              # over, under
+    rise, fall = u(up_top) - o(up_low), u(down_top) - o(down_low)
+    odd = (o(e2) * o(e3) - o(e4) * o(e1), o(e1) * u(e1) - o(e3) * u(e3),
+           o(e3) * u(e4) - o(e1) * u(e2), o(e3) * rise - o(e1) * fall)
+    even = (u(e2) * o(e1) - o(e3) * u(e4), o(e2) * u(e2) - o(e4) * u(e4),
+            u(e1) * u(e4) - u(e2) * u(e3), u(e2) * rise + u(e4) * fall)
+    first = (jnp.zeros_like(tau[..., 0]), e1[..., 0], -e2[..., 0],
+             1.0 - direct[..., 0] - down_top[..., 0])
+    last = (e1[..., -1] - a_g * e3[..., -1], e2[..., -1] - a_g * e4[..., -1],
+            jnp.zeros_like(tau[..., 0]),
+            a_g * beam_low[..., -1] - up_low[..., -1] + a_g * down_low[..., -1])
+
+    def rows(f, ev, od, la):
+        # even rows (k over k+1) come before odd ones: 1 | 2, 3 | 4, 5 | ... | 2n
+        inner = jnp.stack([ev, od], axis=-1).reshape(ev.shape[:-1] + (-1,))
+        return jnp.concatenate([jnp.broadcast_to(f, tau.shape[:-1])[..., None], inner,
+                                jnp.broadcast_to(la, tau.shape[:-1])[..., None]], axis=-1)
+    y = thomas_solve(*(rows(f, ev, od, la) for f, ev, od, la in zip(first, even, odd, last)))
+    albedo = (y[..., 0] * (fade[..., 0] + ratio[..., 0])
+              + y[..., 1] * (fade[..., 0] - ratio[..., 0]) + up_top[..., 0])   # (2, 5, ncol)
+    weights = jnp.asarray(_NIR_WEIGHTS / _NIR_WEIGHTS.sum(1, keepdims=True), dtype)
+    nir = jnp.sum(weights[..., None] * albedo[:, 1:], axis=1)
+    return jnp.stack([albedo[:, 0], nir]).transpose(2, 0, 1)
+
+
+def fresh_snow_radius(T_air):
+    """Grain radius [um] of snow that falls at ``T_air`` [K]."""
+    warm = jnp.clip((T_air - constants.T_freeze) / _FRESH_COLD_K + 1.0, 0.0, 1.0)
+    return RADIUS_MIN_UM + (RADIUS_FRESH_MAX_UM - RADIUS_MIN_UM) * warm
+
+
+def grown_radius(radius, T, T_ground, dz, dz_ground, cover, density, liquid_share, dt,
+                 table="linear"):
+    """Grain radius [um] of each layer after ``dt`` [s] of dry and wet growth.
+
+    ``T`` [K], ``dz`` [m] (spread over the whole cell), ``density`` [kg/m3] and
+    ``liquid_share`` of the layers (ncol, n), top first; ``cover``: the part of the cell
+    they lie on, ``T_ground``, ``dz_ground``: the soil layer beneath (ncol).  As CLM5 does,
+    the gradient divides by the thickness spread over the cell."""
+    t = snow_tables()
+    dz = jnp.maximum(dz, _DZ_MIN_M)
+    lies = dz / jnp.maximum(cover, _DZ_MIN_M)[:, None]              # where the snow is
+    T_all = jnp.concatenate([T, T_ground[:, None]], axis=-1)
+    lies = jnp.concatenate([lies, jnp.broadcast_to(dz_ground, T_ground.shape)[:, None]], axis=-1)
+    joint = ((T_all[:, 1:] * lies[:, :-1] + T_all[:, :-1] * lies[:, 1:])
+             / (lies[:, :-1] + lies[:, 1:]))
+    over = jnp.concatenate([T[:, :1], joint[:, :-1]], axis=-1)      # the top layer's own above
+    gradient = jnp.abs(over - joint) / dz
+    n_T, n_g, n_d = t.age_tau.shape
+    axes = [_at(x, n, table) for x, n in (((T - 223.0) / 5.0, n_T), (gradient / 10.0, n_g),
+                                          ((density - 50.0) / 50.0, n_d))]
+    grown = jnp.maximum(radius - RADIUS_MIN_UM, _GROWN_MIN_UM)
+    rate = 0.0
+    for corner in np.ndindex(2, 2, 2):          # the RATE is interpolated, not its parameters
+        at = tuple(i + c for (i, _), c in zip(axes, corner))
+        share = math.prod(w if c else 1.0 - w for (_, w), c in zip(axes, corner))
+        tau, kappa, first = (jnp.asarray(v, T.dtype)[at] for v in (t.age_tau, t.age_kappa, t.age_rate))
+        rate = rate + share * first * (tau / (grown + tau)) ** (1.0 / kappa)
+    wet = _WET_GROWTH * jnp.minimum(liquid_share, _WET_SHARE_MAX) ** 3 / radius**2
+    return jnp.clip(radius + rate * dt / 3600.0 + wet * dt, RADIUS_MIN_UM, RADIUS_MAX_UM)
