@@ -1102,12 +1102,12 @@ Six GWD schemes are available:
 \subsection{Cloud Microphysics}
 %-----------------------------------------------------------------------------
 
-Five microphysics schemes:
+Main microphysics schemes (full menu in Table~\ref{tab:dials}):
 \begin{itemize}[nosep]
   \item \textbf{Kessler (1969)}: Warm-rain autoconversion with threshold cloud water \citep{Kessler1969}.
   \item \textbf{Seifert--Beheng (2001)}: Two-moment warm rain with prognostic number concentration \citep{SeifertBeheng2001}.
   \item \textbf{Morrison (2005)}: Double-moment ice + liquid scheme \citep{Morrison2005}.
-  \item \textbf{Thompson}: Hybrid-moment scheme with ice crystal habits \citep{Thompson2008}.
+  \item \textbf{Thompson}: Hybrid-moment scheme with ice, snow and graupel, a port of WRF v4.8.0 \citep{Thompson2008}; selected by \texttt{thompson} (\texttt{mp\_physics=8}) or, with prognostic droplet and aerosol numbers, \texttt{thompson\_aerosol} (\texttt{mp\_physics=28}) \citep{ThompsonEidhammer2014}.
   \item \textbf{Sundqvist (1988)} and \textbf{Xu--Randall (1996)} cloud fraction diagnostics \citep{Sundqvist1989,XuRandall1996}.
 \end{itemize}
 \texttt{cloud\_fraction.compute\_cloud\_properties} dispatches on
@@ -2171,6 +2171,12 @@ Thompson, G., P.R.~Field, R.M.~Rasmussen, and W.D.~Hall, 2008:
 Explicit forecasts of winter precipitation using an improved bulk
 microphysics scheme. Part~II: Implementation of a new snow parameterization.
 \textit{Mon.\ Wea.\ Rev.}, \textbf{136}, 5095--5115.
+
+\bibitem[Thompson and Eidhammer(2014)]{ThompsonEidhammer2014}
+Thompson, G., and T.~Eidhammer, 2014:
+A study of aerosol impacts on clouds and precipitation development in a large
+winter cyclone.
+\textit{J.\ Atmos.\ Sci.}, \textbf{71}, 3636--3658.
 
 \bibitem[Briegleb et al.(1986)]{Briegleb1986}
 Briegleb, B.P., P.~Minnis, V.~Ramanathan, and E.~Harrison, 1986:

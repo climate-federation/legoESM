@@ -675,10 +675,6 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, lwf, vertic
     inputs = {}
     if vertical_coord == "hybrid":
         omega = jnp.broadcast_to(-sigma.sigma_full, T.shape)
-        if scheme == "thompson":
-            with pytest.raises(ValueError, match="PURE-sigma.*hybrid"):
-                step(host_omega=omega)
-            return
         with pytest.raises(ValueError, match="native pressure velocity"):
             step()
         # Exercise the full-level Pa/s hand-off independently of dycore dispatch.
@@ -704,7 +700,7 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, lwf, vertic
 
     for i in range(2):
         out = step(**inputs)
-        assert set(out.option_tendencies) == set(options)
+        assert set(out.option_tendencies or ()) == set(options)
         water = {**q, **options}
         rates = {k: (out.option_tendencies[k] if k in options else getattr(out, f"d{k}_dt"))
                  for k in water_names}
