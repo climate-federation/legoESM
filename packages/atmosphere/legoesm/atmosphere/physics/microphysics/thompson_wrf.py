@@ -50,7 +50,8 @@ those of the compiled Fortran on the columns of ``thompson_wrf_aerosol.npz``):
   of a deep column (2.9 % of all its water, 7.7 % of its condensate) and
   1.0 kg/m^2 in one 300 s step of a drizzle column (9.4 % of all its water).
 * heat above 0 C: melting takes the latent heat of 0 C, and cloud water
-  collected by snow or graupel releases none.  Up to 1.4 % of the gross heating
+  collected by snow or graupel (steps of at most 120 s) releases none.  Up to
+  1.4 % of the gross heating
   in the aimed columns, 10 % in one random level, 0.3 K at most.  Below 0 C the
   heat closes to 5e-4 of the gross heating.
 * cloud water that settles out of the lowest level is booked nowhere
@@ -708,7 +709,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     smoc_s = jnp.where(L_qs, smoc, 1.0)
     smoe = jnp.where(L_qs, _snow_moment(smo2, tc0, cse[12]), 0.0)
     smof = jnp.where(L_qs, _snow_moment(smo2, tc0, cse[15]), 0.0)
-    if aero:                 # snow number, explicit integral (not smo0)
+    if aero:                 # snow number, explicit integral (not smo0); 0 without snow
         m0 = smob_s / smoc_s
         mrat = smob * m0 * m0 * m0
         ns = (mrat * W.KAP0 / (m0 * W.LAM0)
