@@ -5377,6 +5377,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
          getattr(config, "morrison_mg2_drop_sed_reset_log_width", None)),
         ("morrison_mg2_slope_floor_rel_width", "mg2_slope_floor_rel_width",
          getattr(config, "morrison_mg2_slope_floor_rel_width", None)),
+        ("morrison_sed_cfl_substeps_width", "sed_cfl_substeps_width",
+         getattr(config, "morrison_sed_cfl_substeps_width", None)),
         ("morrison_qsfm_freeze_ramp_K", "qsfm_freeze_ramp_K",
          getattr(config, "morrison_qsfm_freeze_ramp_K", None)),
         ("morrison_cirrus_T_width_K", "cirrus_T_width_K",
