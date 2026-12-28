@@ -323,18 +323,16 @@ def test_a_checkpoint_without_the_field_owes_nothing():
     del ck["cpl_win_hb_water_heat"], ck["cpl_win_hb_evap_frozen"]
     old = surface_handback_from_payload(ck)
     assert np.all(np.asarray(old.water_heat) == 0.0) and float(old.shflx[0]) == 1.0
-    # The ice's part is recovered from the latent heat.  Cells: ice sublimating, frosting,
-    # beside a warm lake, a warm and a frozen lake alone (told as liquid).  Exact at 0 degC;
-    # what is off is the temperature of the charge, not kept: under 1 % of the water.
-    ice, lake = 1.0e-5 * np.array([2.0, -1.0, 2.0, 0.0, 0.0]), 1.0e-5 * np.array([0.0, 0.0, 0.5, 3.0, 1.0])
-    T_lake, frozen_lake = np.array([280.0, 280.0, 276.0, 290.0, 265.0]), np.array([0.0, 0.0, 0.0, 0.0, 1.0])
-    lh = latent_heat_sublimation(255.0) * ice + surface_latent_heat(T_lake, frozen_lake) * lake
+    # The part that left ice is recovered from the latent heat.  Cells: sea ice sublimating,
+    # sea ice frosting, sea ice beside a warm lake, snow on land without any sea ice, a warm
+    # lake alone.  What is off is the temperature of the charge, not kept: under 1 % of the water.
+    ice, lake = 1.0e-5 * np.array([2.0, -1.0, 2.0, 1.5, 0.0]), 1.0e-5 * np.array([0.0, 0.0, 0.5, 0.0, 3.0])
+    lh = latent_heat_sublimation(255.0) * ice + surface_latent_heat(np.array([280.0, 280.0, 276.0, 280.0, 300.0]), 0.0) * lake
     known = {**ck, "cpl_win_hb_lhflx": lh, "cpl_win_hb_evap": ice + lake,
              "cpl_win_hb_f_ice": np.array([0.8, 0.5, 0.4, 0.0, 0.0])}
     got = np.asarray(surface_handback_from_payload(known).evap_frozen)
-    np.testing.assert_allclose(got, ice, rtol=0, atol=0.02 * np.abs(ice + lake).max())
-    np.testing.assert_array_equal(got[3:], 0.0)
-    assert np.abs(got[:3]).min() > 0.9e-5
+    np.testing.assert_allclose(got, ice, rtol=0, atol=0.01 * 2.5e-5)
+    np.testing.assert_array_equal(got[[0, 1, 3, 4]], ice[[0, 1, 3, 4]])      # never more than the cell's water, never less than none
     del ck["cpl_win_hb_evap"]
     with pytest.raises(ValueError, match="partial"):
         surface_handback_from_payload(ck)

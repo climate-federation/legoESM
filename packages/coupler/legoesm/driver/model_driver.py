@@ -2082,15 +2082,15 @@ def surface_handback_from_payload(payload):
     H = SurfaceHandback(*(jnp.asarray(payload[k]) for k in keys))
     if old:
         # Known gap, for the one window of such a file: the temperatures of the charge
-        # were not kept (0.7 % of the liquid water beside the ice per kelvin), and a
-        # frozen lake beside ice, told as liquid by a new run, counts as ice.
-        H = H._replace(evap_frozen=jnp.where(H.f_ice > 0.0, frozen_evaporation(
-            H.lhflx, H.evap, constants.T_freeze), 0.0))
+        # were not kept (0.7 % of the liquid water per kelvin from 0 degC, which warm
+        # water can only take away), and a frozen lake's water, told as liquid by a new
+        # run, counts as ice.
+        H = H._replace(evap_frozen=frozen_evaporation(
+            H.lhflx, H.evap, constants.T_freeze))
         logger.warning(
-            "checkpoint without the sublimated part of the ice's water: estimated "
-            "from the latent heat charged, for its first window, without a bound on "
-            "its error: 0.7 % per kelvin of the open water's evaporation in the "
-            "cell, and all of a frozen lake's, count as ice.")
+            "checkpoint without the sublimated part of the surface's water: estimated "
+            "from the latent heat charged, for its first window, between none and all "
+            "of each cell's evaporation (a frozen lake's counts as ice).")
     return H
 
 
