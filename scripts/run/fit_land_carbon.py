@@ -1,0 +1,557 @@
+"""Fit the land model's leaf-carbon parameters to satellite leaf area by gradient descent.
+
+A small network maps static predictors of a place (position, plant type) to its carbon
+parameters and to its live carbon pools on the first day. One update runs several years side by
+side for ALL training places, takes the gradient of the monthly leaf-area misfit through every
+hour, and moves the network by one Adam step. Each of these series then hands its end state on:
+its next update continues with the following year, so the fit works on states its own parameters
+made, and no separate replay is needed. Gradients do not cross a year boundary. The score is the
+free-running 2001-2023 run (``--evaluate``), never the training misfit.
+
+The batch is this large because the land step costs nearly the same for 4,096 as for 16,384 places
+(0.47 against 0.54 s per model hour with its gradient on an A100, measured 2026-12-25).
+
+Physics and budgets are those of the LMIP driver's land step; nothing is added or clipped here.
+"""
+from __future__ import annotations
+
+import argparse
+import functools
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from run_lmip_biophys import U_MIN, args_from_config, build_land_model, grid_latlon_rad, make_grid
+
+from legoesm import constants, thermo
+from legoesm.core import coupling_fields
+from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.core.nonlinear import ROOT
+from legoesm.grids import regridding
+from legoesm.land import observation_operators as observations
+from legoesm.land.observation_operators import DRIVER_PLANT_COVER, SECONDS_PER_DAY
+from legoesm.land.boundary_data import (
+    apply_canopy_updater, dominant_pft_index, glacier_mask, precompute_canopy_updater, slice_canopy_updater,
+)
+from legoesm.land.carbon.config import CarbonConfig, __param_spec__
+from legoesm.land.forcing import cru_jra, load_annual_co2, solar, stage_forcing
+from legoesm.land.lmip_config import load_config
+from legoesm.land.multilayer_land import init_multilayer_land_state, step_multilayer_land_with_diagnostics
+from legoesm.land.restart import load_land_restart, merge_land_restart_into_template
+from legoesm.land.soil_hydraulics import psi_from_theta
+from legoesm.ml.physics.model import apply_dense_mlp, init_dense_mlp
+from legoesm.ml.training import load_checkpoint, save_checkpoint
+from legoesm.training.inert_params import assert_no_inert
+
+DAYS_PER_YEAR = 365                      # the forcing calendar has no leap days
+WEATHER_CODE = (cru_jra, solar, regridding, coupling_fields, thermo, constants)   # modules that shape the stored weather
+
+# Parameters leaf area responds to. Litter and soil-carbon rates have no feedback on leaf area:
+# they stay at their defaults until a soil-carbon observation is assimilated.
+PARAMETERS = ('f_fol', 'f_root', 'f_lab', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
+              'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period')
+INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
+
+# A place-year that breaks one of the first three is left out of the update and logged;
+# more than FAILED_SHARE of them, or too many unsolved hours overall, stops the fit.
+UNSOLVED_CAP = .05                       # share of hours whose canopy solve did not converge
+UNDONE_CAP = 5e-3                        # share of hours the land step took back
+FAILED_SHARE = 1e-3
+UNSOLVED_MEAN_CAP = 1e-3
+
+
+def broken(shares):
+    """Place-years that rest on too many hours the model could not solve."""
+    return (shares['failed'] > 0) | (shares['unsolved'] > UNSOLVED_CAP) | (shares['undone'] > UNDONE_CAP)
+
+
+# --- network: static predictors of a place -> its parameters ---------------------------------
+
+def static_predictors(lat, lon, pft, n_pft):
+    """Intercept, position on the sphere (radians in) and one-hot dominant plant type."""
+    return jnp.concatenate((jnp.ones((len(lat), 1)), jnp.sin(lat)[:, None], jnp.cos(lat)[:, None],
+                            jnp.sin(lon)[:, None], jnp.cos(lon)[:, None], jax.nn.one_hot(pft, n_pft)), axis=1)
+
+
+def init_network(n_input, *, key):
+    return init_dense_mlp(n_input, len(PARAMETERS) + len(INITIAL_POOLS), 32, 3, key=key)
+
+
+def place_values(network, reference, predictors):
+    """Per-place parameters inside their declared bounds, and log-factors on the initial pools.
+
+    ``reference`` is the untrained network: subtracting its output starts every place at the
+    default while all layers still receive a gradient at the first update.
+    """
+    def run(net):
+        return jax.vmap(lambda x: apply_dense_mlp(*net, x, activation=jax.nn.relu))(predictors)
+    delta = run(network) - run(reference)
+    default, spec, parameters = CarbonConfig(), __param_spec__['CarbonConfig']['params'], {}
+    for i, name in enumerate(PARAMETERS):
+        lo, hi = spec[name]['bounds']
+        share = (getattr(default, name) - lo) / (hi - lo)
+        parameters[name] = lo + (hi - lo) * jax.nn.sigmoid(jnp.log(share) - jnp.log1p(-share) + delta[:, i])
+    return dict(parameters=parameters,
+                initial={n: delta[:, len(PARAMETERS) + i] for i, n in enumerate(INITIAL_POOLS)})
+
+
+def prior(values):
+    """Squared distance from the defaults: log-ratio, logit for fractions, circular for dates."""
+    default, total = CarbonConfig(), jnp.asarray(0.)
+    for name, value in values['parameters'].items():
+        base = getattr(default, name)
+        if name in ('f_fol', 'f_root', 'f_lab'):
+            d = jnp.log(value / (1 - value)) - jnp.log(base / (1 - base))
+        elif name in ('Bday', 'Fday'):
+            d = 2 * jnp.sin(jnp.pi * (value - base) / DAYS_PER_YEAR)
+        else:
+            d = jnp.log(value / base)
+        total += jnp.mean(d ** 2)
+    for name, d in values['initial'].items():
+        total += jnp.mean((d / (2. if name == 'C_wood' else 1.)) ** 2)     # wood is the least known pool
+    return total
+
+
+def spread(values, is_first, series):
+    """Repeat per-place values for every series; only the first year starts from fitted pools."""
+    return dict(parameters={k: jnp.tile(v, series) for k, v in values['parameters'].items()},
+                initial={k: jnp.where(is_first, jnp.tile(v, series), 0.) for k, v in values['initial'].items()})
+
+
+# --- one year of the land model --------------------------------------------------------------
+
+# The way back runs every hour again from the stored start of its day, with the canopy solutions of the
+# way there. A year of them (six per hour, 57 GB for 21,000 place-years) does not fit on the card beside
+# the weather: only the first ``kept_blocks`` days keep theirs, each other day is solved a second time.
+keep_solutions = functools.partial(jax.checkpoint, policy=jax.checkpoint_policies.save_only_these_names(ROOT))
+
+
+class Batch(NamedTuple):
+    """Everything a year needs besides parameters and start; place-years are the columns."""
+    forcing: Any                         # AtmToSurface, (hours, place-years)
+    frozen_fraction: Any
+    canopy: Any                          # inputs of the per-step canopy properties
+    model: Any
+    lat: jax.Array
+    dt: float
+    month: jax.Array                     # month of every step
+    steps_in_month: jax.Array
+    chunk: int                           # steps per rematerialised block (a day)
+    kept_blocks: int                     # so many first blocks keep their canopy solutions on the card
+
+
+def bad_places(tree, n):
+    """(n,) bool: any non-finite number among a place's entries."""
+    bad = jnp.zeros(n, bool)
+    for a in jax.tree.leaves(tree):
+        if jnp.issubdtype(a.dtype, jnp.inexact):
+            bad |= jnp.any(~jnp.isfinite(a.reshape(n, -1)), axis=1)
+    return bad
+
+
+def forward_year(values, batch, start):
+    """Monthly LAI, GPP and latent heat, per-place shares of failed hours, and the end state.
+
+    An unsolved hour books no carbon uptake, exactly as the land step does.
+    """
+    model = batch.model._replace(carbon=batch.model.carbon._replace(**values['parameters']))
+    state, carbon = start
+    carbon = carbon._replace(**{n: getattr(carbon, n) * jnp.exp(v) for n, v in values['initial'].items()})
+    n = len(batch.lat)
+
+    @keep_solutions
+    def step(carry, xs):
+        state, carbon, monthly, hours = carry
+        forcing, k, month = xs
+        doy = k * batch.dt / SECONDS_PER_DAY
+        canopy, _ = apply_canopy_updater(batch.canopy, state.theta_soil[:, 0], doy, None)
+        new, response, carbon_new, surface = step_multilayer_land_with_diagnostics(
+            state, forcing, model, U_MIN, batch.dt, lat=batch.lat, land_params=canopy, doy=doy,
+            carbon_state=carbon, soil_frozen_fraction=batch.frozen_fraction)
+        undone = surface.fallback_rejected
+        unsolved = surface.fallback | undone
+        # The canopy solver's memory is NaN by design where it never converged.
+        failed = (surface.held & ~undone) | bad_places((new._replace(canopy_x=None), response, carbon_new, surface.gpp), n)
+        now = dict(LAI=observations.lai_grid_mean(carbon_new.C_fol, model.carbon.LCMA, 1 - canopy.FNonVeg),
+                   GPP=jnp.where(unsolved | surface.held, 0., surface.gpp) * SECONDS_PER_DAY, LE=response.lhflx)
+        monthly = {name: monthly[name].at[month].add(v) for name, v in now.items()}
+        hours = {name: hours[name] + v for name, v in dict(failed=failed, unsolved=unsolved, undone=undone).items()}
+        return (new, carbon_new, monthly, hours), None
+
+    def block(carry, xs):
+        return jax.lax.scan(step, carry, xs)
+
+    steps = len(batch.month)
+    xs = jax.tree.map(lambda a: a.reshape((-1, batch.chunk) + a.shape[1:]), (batch.forcing, jnp.arange(steps), batch.month))
+    zero = {k: jnp.zeros((12, n)) for k in ('LAI', 'GPP', 'LE')}, {k: jnp.zeros(n) for k in ('failed', 'unsolved', 'undone')}
+    carry = state, carbon, *zero
+    for remember, part in ((keep_solutions, slice(batch.kept_blocks)), (jax.checkpoint, slice(batch.kept_blocks, None))):
+        blocks = jax.tree.map(lambda a: a[part], xs)
+        if len(blocks[1]):
+            carry, _ = jax.lax.scan(remember(block), carry, blocks)
+    state, carbon, monthly, hours = carry
+    monthly = {k: v / batch.steps_in_month[:, None] for k, v in monthly.items()}
+    return monthly, {k: v / steps for k, v in hours.items()}, (state, carbon)
+
+
+def misfit(values, batch, start, observed, weight):
+    """Weighted squared leaf-area error. Place-years are independent, so each keeps its own gradient."""
+    monthly, shares, end = forward_year(values, batch, start)
+    seen = jnp.isfinite(observed)
+    each = weight * jnp.sum(jnp.where(seen, monthly['LAI'] - jnp.where(seen, observed, 0.), 0.) ** 2, axis=0)
+    return jnp.sum(each), (each, monthly, shares, end)
+
+
+run_year = eqx.filter_jit(forward_year)
+misfit_gradient = eqx.filter_jit(eqx.filter_value_and_grad(misfit, has_aux=True))
+
+
+# --- data ------------------------------------------------------------------------------------
+
+def select_places(tree, index, n):
+    """Column arrays (first axis = place) cut or repeated by index; everything else shared."""
+    return jax.tree.map(lambda a: a[index] if getattr(a, 'ndim', 0) and a.shape[0] == n else a, tree)
+
+
+def load_leaf_area(cfg, ex, years):
+    """Observed monthly leaf area on the model grid, {year: (12, place)}; NaN where not seen."""
+    import xarray as xr
+    with xr.open_dataset(cfg['driver_file']) as ds:
+        lat, lon = np.asarray(ds.lat), np.asarray(ds.lon)
+        water = np.asarray(ds['WATER']).reshape(-1)                     # percent of a whole native cell
+        supported = np.all(np.isfinite(np.stack([np.asarray(ds[n]).reshape(-1) for n in DRIVER_PLANT_COVER])), axis=0)
+    eligible = observations.native_land_fraction(water, supported)
+    weights = observations.spatial_weights(lat, lon, np.unique(np.rad2deg(ex.lat)), np.unique(np.rad2deg(ex.lon)))
+    def month(name):
+        streams, _ = observations.load_driver_month(
+            cfg['driver_file'], name, weights, eligible, model_land_fraction=np.asarray(ex.gsd.f_land)[0],
+            groundwater_ok=np.zeros(ex.n, bool), glacier_columns=glacier_mask(ex.gsd))
+        return np.asarray(streams['LAI'].value)
+    return {y: np.stack([month(f'{y}-{m:02d}') for m in range(1, 13)]) for y in years}
+
+
+class Experiment:
+    """The LMIP land set-up, its forcing and its January-1 states, on the host."""
+
+    def __init__(self, cfg):
+        from legoesm.core.precision import PrecisionPolicy, set_policy
+        set_policy(PrecisionPolicy.fp64())
+        self.cfg, lmip = cfg, load_config(cfg['lmip_config'])
+        self.args = args_from_config(lmip, argparse.Namespace(output_dir='', restart_from=''))
+        grid = make_grid(self.args.grid_type, self.args.resolution)
+        self.lat, self.lon = grid_latlon_rad(grid)
+        self.n = len(self.lat)
+        self.model, _, self.gsd, glacier, roots = build_land_model(self.args, grid)
+        if not self.model.surface_scheme.use_prognostic_lai:
+            raise ValueError('the fit needs leaf area from the leaf-carbon pool (use_prognostic_lai)')
+        if any(getattr(self.model.carbon, p) != getattr(CarbonConfig(), p) for p in PARAMETERS):
+            raise ValueError('the network starts from the default carbon parameters; the set-up has others')
+        self.canopy = precompute_canopy_updater(self.gsd, glacier_alb=glacier, pft_root_params=roots,
+                                                plant_mixture=self.model.surface_scheme.plant_mixture,
+                                                vcmax25_scale=self.model.surface_scheme.vcmax25_scale_per_pft)
+        if self.canopy.pft_years is not None:
+            raise ValueError('one batch mixes years, so the land cover must not change with the year')
+        self.pft, self.n_pft = dominant_pft_index(self.gsd), self.gsd.pft_frac.shape[-1]
+        self.land = np.asarray(self.gsd.f_land)[0] > lmip.land_frac_min
+        self.vegetated = self.land & (np.asarray(self.canopy.lut_isveg)[self.pft] > 0)
+        self.area = np.where(self.land, np.asarray(self.gsd.cell_area) * np.asarray(self.gsd.f_land)[0], 0.)
+        self.co2 = load_annual_co2(self.args.co2_file, range(cfg['first_year'], cfg['last_year'] + 1))
+        self.times = np.arange(round(DAYS_PER_YEAR * SECONDS_PER_DAY / self.args.dt)) * self.args.dt
+        days = np.cumsum(observations.DAYS_IN_MONTH) * SECONDS_PER_DAY
+        self.month = np.searchsorted(days, self.times, side='right')
+
+    def forcing(self, year, places):
+        """Hourly weather of ``year`` at ``places``; ``forcing_cache`` keeps it for every vegetated place."""
+        kept_places = np.flatnonzero(self.vegetated)
+        if not np.isin(places, kept_places).all():
+            raise ValueError('weather is kept for vegetated places only')
+        how = dict(data_dir=self.args.forcing_dir, source=self.args.forcing_source, cache_dir=self.args.forcing_cache_dir,
+                   prefix=self.args.prefix, suffix=self.args.suffix, k_neighbors=self.args.k_neighbors, co2_ppmv=self.co2[year])
+        key = hashlib.sha256(b''.join(np.asarray(a).tobytes() for a in (kept_places, self.lat, self.lon, self.times))
+                             + json.dumps(how, sort_keys=True, default=str).encode()
+                             + forcing_stamp(self.args.forcing_dir) + b''.join(Path(m.__file__).read_bytes() for m in WEATHER_CODE))
+        kept = Path(self.cfg['forcing_cache']) / f'{year}_{key.hexdigest()[:16]}.npz'
+        if not kept.exists():
+            full = stage_forcing(self.lat, self.lon, self.times, year=year, allow_synthetic=False, **how)
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            part = kept.with_suffix(f'.{os.getpid()}.npz')
+            np.savez(part, **{k: np.asarray(v)[:, kept_places] for k, v in full._asdict().items() if v is not None})
+            part.replace(kept)
+        column = np.searchsorted(kept_places, places)
+        with np.load(kept) as f:
+            return AtmToSurface(**{k: f[k][:, column] for k in f.files})
+
+    def january(self, year, places):
+        """((state, carbon), permafrost fraction) of the start file of ``year``."""
+        path = Path(self.cfg['restart_dir']) / f'restart_{year}_d000h00.npz'
+        state, meta = load_land_restart(path, expected_land_mode='multilayer', expected_ncol=self.n,
+                                        expected_soil_grid=self.model.soil_grid, require_soil_dz=True)
+        if [meta['metadata'].get(k) for k in ('year_final', 'doy_final', 'hour_final')] != [year, 0, 0]:
+            raise ValueError(f'{path}: not a January-1 state of {year}')
+        if meta.get('carbon_state') is None:
+            raise ValueError(f'{path}: no carbon pools')
+        state = merge_land_restart_into_template(state, init_multilayer_land_state(self.n, self.model, T_init=288.0))
+        state = state._replace(psi_soil=psi_from_theta(state.theta_soil, self.model.hydraulics))
+        if not self.args.growth_temperature:
+            state = state._replace(TgC=None)
+        elif state.TgC is None:              # as in run_lmip_biophys; forgotten within a season
+            state = state._replace(TgC=state.T_soil[:, 0] - constants.T_freeze)
+        return jax.tree.map(np.asarray, select_places(((state, meta['carbon_state']), meta.get('soil_frozen_fraction')), places, self.n))
+
+    def batch(self, forcings, places, frozen_fraction):
+        """Lay the years side by side: place-years = [year 1 places, year 2 places, ...]."""
+        index = np.tile(places, len(forcings))
+        return Batch(jax.tree.map(lambda *a: np.concatenate(a, axis=1), *forcings),
+                     None if frozen_fraction is None else jnp.tile(frozen_fraction, (len(forcings),) + (1,) * (frozen_fraction.ndim - 1)),
+                     slice_canopy_updater(self.canopy, index), select_places(self.model, index, self.n), self.lat[index],
+                     self.args.dt, jnp.asarray(self.month), jnp.asarray(np.bincount(self.month, minlength=12)),
+                     self.cfg['remat_chunk_steps'], self.cfg['kept_blocks'])
+
+
+def forcing_stamp(folder):
+    """Names, sizes and time stamps of every forcing file."""
+    files = sorted(p for p in Path(folder).rglob('*') if p.is_file())
+    return ''.join(f'{f} {f.stat().st_size} {f.stat().st_mtime_ns}\n' for f in files).encode()
+
+
+def training_places(cfg, ex):
+    """Vegetated land minus the held-out share of every plant type."""
+    held = observations.fluxnet_holdout(ex.pft, ex.land, fraction=cfg['held_out_places'], seed=cfg['seed'])
+    return np.flatnonzero(ex.vegetated & ~held)
+
+
+def identity(cfg):
+    """Hash of configuration, code and inputs: contents, but size and time stamp for the forcing files."""
+    lmip = load_config(cfg['lmip_config'])
+    files = [cfg['lmip_config'], cfg['driver_file'], lmip.surfdata['path'], lmip.forcing['co2_file'], __file__,
+             build_land_model.__code__.co_filename,
+             *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in range(cfg['first_year'], cfg['held_out_from'])),
+             *sorted(Path('packages').rglob('*.py')), *sorted(Path('src').rglob('*.py'))]
+    total = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode())
+    for f in map(Path, files):
+        with f.open('rb') as h:
+            total.update(hashlib.file_digest(h, 'sha256').digest())
+    total.update(forcing_stamp(lmip.forcing['data_dir']))
+    return np.frombuffer(total.digest(), np.uint8)
+
+
+# --- fit -------------------------------------------------------------------------------------
+
+def series_years(update, series, n_years):
+    """Year index of every series at one update: evenly spaced, each moving on by one year."""
+    return [(update + j * n_years // series) % n_years for j in range(series)]
+
+
+def hand_on(starts, years, end, bad):
+    """The end of a year is the next year's start; a place-year that was left out keeps the old one."""
+    n = bad.shape[1]
+    for j, y in enumerate(years):
+        if y + 1 < len(starts):
+            cut = jax.tree.map(lambda a: np.asarray(a[j * n:(j + 1) * n]), end)
+            keep = lambda old, new: np.where(bad[j].reshape((-1,) + (1,) * (new.ndim - 1)), old, new)
+            starts[y + 1] = jax.tree.map(keep, starts[y + 1], cut)
+
+
+def save_parameters(path, ex, network, reference, update, stamp):
+    """Fitted values for every vegetated place, held-out ones included; pools as log-factors.
+
+    ``by_type_*`` (land place, plant type), places in ``by_type_place``: the values under every main
+    plant type, for the years in which land use gives a place another one.
+    """
+    places, land = np.flatnonzero(ex.vegetated), np.flatnonzero(ex.land)
+    def fitted(places, pft):
+        return place_values(network, reference, static_predictors(ex.lat[places], ex.lon[places], jnp.asarray(pft), ex.n_pft))
+    values = fitted(places, ex.pft[places])
+    by_type = [fitted(land, np.full(len(land), k))['parameters'] for k in range(ex.n_pft)]
+    part = path.with_suffix('.part.npz')
+    np.savez(part, update=update, identity=stamp, place=places, lat=np.rad2deg(ex.lat[places]), lon=np.rad2deg(ex.lon[places]),
+             **{k: np.asarray(v) for k, v in values['parameters'].items()},
+             by_type_place=land, **{f'by_type_{k}': np.stack([np.asarray(v[k]) for v in by_type], axis=1) for k in PARAMETERS},
+             **{f'initial_{k}': np.asarray(v) for k, v in values['initial'].items()})
+    part.replace(path)
+
+
+def train(cfg, out, stop_at=np.inf):
+    out.mkdir(parents=True, exist_ok=True)
+    ex, stamp = Experiment(cfg), identity(cfg)
+    years = range(cfg['first_year'], cfg['held_out_from'])
+    places = training_places(cfg, ex)
+    n, series = len(places), cfg['series']
+    leaf_area = load_leaf_area(cfg, ex, years)
+    observed = np.stack([leaf_area[y][:, places] for y in years])          # (year, month, place)
+    area = ex.area[places]
+    seen = np.isfinite(observed) * area
+    mean = np.nansum(observed * seen) / seen.sum()
+    variance = np.nansum((observed - mean) ** 2 * seen) / seen.sum()
+    weight = area / (seen.sum((1, 2))[:, None] * variance * series)        # (year, place)
+
+    january = [ex.january(y, places) for y in years]
+    starts, frozen_fraction = [start for start, _ in january], january[0][1]
+    forcing = [ex.forcing(y, places) for y in years]
+    predictors = static_predictors(ex.lat[places], ex.lon[places], jnp.asarray(ex.pft[places]), ex.n_pft)
+    network = reference = init_network(predictors.shape[1], key=jax.random.PRNGKey(cfg['seed']))
+    adam = optax.chain(optax.clip_by_global_norm(cfg['clip_norm']),
+                       optax.adam(optax.cosine_decay_schedule(cfg['learning_rate'], cfg['updates']), b1=cfg['adam_b1']))
+    opt, first = adam.init(eqx.filter(network, eqx.is_array)), 0
+    last, log = out / 'latest.eqx', out / 'updates.jsonl'
+    if last.exists():
+        network, opt, starts, first, saved = load_checkpoint((network, opt, starts, np.asarray(0), stamp), last)
+        if not np.array_equal(saved, stamp):
+            raise ValueError(f'{last} belongs to another configuration, code or input')
+        first = int(first)
+    if log.exists():                       # drop a line written without its checkpoint
+        log.write_text(''.join(line + '\n' for line in log.read_text().splitlines()[:first]))
+    slowest = 0.
+    for update in range(first, cfg['updates']):
+        begin = time.time()
+        if begin + 1.1 * slowest > stop_at:
+            print(f'stopping before update {update}: not enough time left', flush=True)
+            return
+        ys = series_years(update, series, len(years))
+        is_first = np.repeat(np.asarray(ys) == 0, n)
+        values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, predictors), is_first, series), network)
+        (_, (each, _, shares, end)), g = misfit_gradient(
+            values, ex.batch([forcing[y] for y in ys], places, frozen_fraction),
+            jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys)),
+            np.concatenate([observed[y] for y in ys], axis=1), np.concatenate([weight[y] for y in ys]))
+        g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
+        bad = broken(shares)
+        bad |= ~np.all(np.isfinite(np.stack([each, *jax.tree.leaves(g)])), axis=0)
+        left_out = [(years[ys[k // n]], int(places[k % n])) for k in np.flatnonzero(bad)]
+        unsolved = float(shares['unsolved'][~bad].mean()) if not bad.all() else 1.
+        if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
+            raise FloatingPointError(f'update {update}: {len(left_out)} place-years left out, first {left_out[:20]}; unsolved share {unsolved:.1e}')
+        g, each = jax.tree.map(lambda a: np.where(bad, 0., a), (g, each))
+        p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, predictors)))(network)
+        gradient = jax.tree.map(lambda a, b: a + cfg['prior_weight'] * b, chain(g)[0], slope)
+        assert_no_inert({**g['parameters'], **({k: v[is_first] for k, v in g['initial'].items()} if 0 in ys else {}),
+                         **{jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(gradient)}})
+        step, opt = adam.update(gradient, opt, network)
+        network = eqx.apply_updates(network, step)
+        hand_on(starts, ys, end, bad.reshape(series, n))
+        by_year = each.reshape(series, n).sum(1) * series
+        line = dict(update=update, misfit=float(each.sum()), misfit_by_year={years[y]: float(v) for y, v in zip(ys, by_year)},
+                    prior=float(p), gradient_norm=float(optax.global_norm(gradient)), unsolved=unsolved,
+                    undone=float(shares['undone'].mean()), left_out=left_out, seconds=time.time() - begin)
+        with log.open('a') as f:
+            f.write(json.dumps(line) + '\n')
+        # The checkpoint comes last: a kill before it repeats this update and rewrites the same files.
+        save_parameters(out / 'parameters.npz', ex, network, reference, update + 1, stamp)
+        save_checkpoint((network, opt, starts, np.asarray(update + 1), stamp), last)
+        print(json.dumps(line), flush=True)
+        slowest = max(slowest, time.time() - begin)
+    print('FIT COMPLETE', flush=True)
+
+
+# --- score -----------------------------------------------------------------------------------
+
+def score(predicted, observed, weight):
+    """Weighted RMSE, bias and correlation over every observed month; a missing prediction is an error."""
+    seen = np.isfinite(observed)
+    if not np.isfinite(predicted[seen]).all():
+        raise FloatingPointError('prediction missing where leaf area was observed')
+    w = np.broadcast_to(weight, observed.shape)[seen]
+    p, o, w = predicted[seen], observed[seen], w / w.sum()
+    pm, om = np.sum(w * p), np.sum(w * o)
+    return dict(n=int(seen.sum()), rmse=float(np.sqrt(np.sum(w * (p - o) ** 2))), bias=float(pm - om),
+                r=float(np.sum(w * (p - pm) * (o - om)) / np.sqrt(np.sum(w * (p - pm) ** 2) * np.sum(w * (o - om) ** 2))))
+
+
+def exposure(shares):
+    """How far a set of place-years rests on unsolved hours; ``valid`` applies the limits of the fit itself."""
+    share, unsolved = float(broken(shares).mean()), float(shares['unsolved'].mean())
+    return dict(broken_place_years=share, unsolved=unsolved, undone=float(shares['undone'].mean()),
+                valid=share <= FAILED_SHARE and unsolved <= UNSOLVED_MEAN_CAP)
+
+
+def evaluate(cfg, out, stop_at=np.inf):
+    """One free run over all years with the default and the fitted parameters side by side."""
+    ex, fitted = Experiment(cfg), np.load(out / 'parameters.npz')
+    years, places = range(cfg['first_year'], cfg['last_year'] + 1), fitted['place']
+    n = len(places)
+    pair = lambda default, new: jnp.concatenate((jnp.full(n, default), jnp.asarray(new)))
+    values = dict(parameters={k: pair(getattr(CarbonConfig(), k), fitted[k]) for k in PARAMETERS},
+                  initial={k: pair(0., fitted[f'initial_{k}']) for k in INITIAL_POOLS})
+    start, frozen_fraction = ex.january(years[0], places)
+    start = jax.tree.map(lambda a: np.concatenate((a, a)), start)
+    result = {k: np.full((len(years), 12, 2 * n), np.nan) for k in ('LAI', 'GPP', 'LE')}
+    shares = {k: np.full((len(years), 2 * n), np.nan) for k in ('failed', 'unsolved', 'undone')}
+    first, last = 0, out / 'free_run.eqx'
+    stamp = np.frombuffer(hashlib.sha256(identity(cfg).tobytes() + (out / 'parameters.npz').read_bytes()).digest(), np.uint8)
+    if last.exists():
+        start, result, shares, first, saved = load_checkpoint((start, result, shares, np.asarray(0), stamp), last)
+        if not np.array_equal(saved, stamp):
+            raise ValueError(f'{last} belongs to other fitted parameters, code or input')
+    slowest = 0.
+    for k in range(int(first), len(years)):
+        begin = time.time()
+        if begin + 1.1 * slowest > stop_at:
+            print(f'stopping before {years[k]}: not enough time left', flush=True)
+            return
+        now = values if k == 0 else {**values, 'initial': {p: jnp.zeros(2 * n) for p in INITIAL_POOLS}}
+        monthly, share, start = run_year(now, ex.batch([ex.forcing(years[k], places)] * 2, places, frozen_fraction), start)
+        start = jax.tree.map(np.asarray, start)
+        for whole, part in ((result, monthly), (shares, share)):
+            for name, v in part.items():
+                whole[name][k] = v
+        save_checkpoint((start, result, shares, np.asarray(k + 1), stamp), last)
+        print(f"{years[k]}: failed {int((shares['failed'][k] > 0).sum())} places, {time.time() - begin:.0f} s", flush=True)
+        slowest = max(slowest, time.time() - begin)
+    leaf_area = load_leaf_area(cfg, ex, years)
+    observed = np.stack([leaf_area[y][:, places] for y in years])
+    result, shares = ({k: v.reshape(v.shape[:-1] + (2, n)) for k, v in a.items()} for a in (result, shares))
+    trained, held_year = np.isin(places, training_places(cfg, ex)), np.asarray(years) >= cfg['held_out_from']
+    scores = {f'{arm}, {place} places, {when} years': score(result['LAI'][t][:, :, i][..., p], observed[t][..., p], ex.area[places][p])
+              | exposure({k: v[t][:, i][:, p] for k, v in shares.items()})
+              for i, arm in enumerate(('default', 'fitted')) for place, p in (('training', trained), ('held-out', ~trained))
+              for when, t in (('training', ~held_year), ('held-out', held_year))}
+    scores['provenance'] = dict(fit=fitted['identity'].tobytes().hex(), evaluation=identity(cfg).tobytes().hex(), update=int(fitted['update']))
+    np.savez(out / 'free_run.npz', years=years, place=places, trained=trained, area=ex.area[places], observed=observed, **result, **shares)
+    (out / 'scores.json').write_text(json.dumps(scores, indent=1))
+    print(json.dumps(scores, indent=1), flush=True)
+
+
+KEYS = {'lmip_config', 'restart_dir', 'driver_file', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
+        'series', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
+
+
+def load_fit_config(path):
+    import yaml
+    cfg = yaml.safe_load(Path(path).read_text())
+    if set(cfg) != KEYS:
+        raise ValueError(f'{path}: missing {sorted(KEYS - set(cfg))}, unknown {sorted(set(cfg) - KEYS)}')
+    if not 1 <= cfg['series'] <= cfg['held_out_from'] - cfg['first_year']:
+        raise ValueError('series must be between 1 and the number of training years')
+    if not cfg['first_year'] < cfg['held_out_from'] <= cfg['last_year']:
+        raise ValueError('need first_year < held_out_from <= last_year')
+    return cfg
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument('--config', type=Path, required=True)
+    p.add_argument('--out', type=Path, required=True, help='folder of the fit; an unfinished one is continued')
+    p.add_argument('--evaluate', action='store_true', help='score a free run with the fitted parameters')
+    p.add_argument('--stop-at', type=float, default=np.inf, help='unix time after which nothing new is started')
+    p.add_argument('--prepare', type=int, metavar='YEAR', help='only store the weather of one year for the fit and its score')
+    a = p.parse_args(argv)
+    if a.prepare is not None:
+        ex = Experiment(load_fit_config(a.config))
+        ex.forcing(a.prepare, np.flatnonzero(ex.vegetated))
+        return
+    (evaluate if a.evaluate else train)(load_fit_config(a.config), a.out, a.stop_at)
+
+
+if __name__ == '__main__':
+    main()

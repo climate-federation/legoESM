@@ -2475,6 +2475,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         cfg = cfg._replace(thermal=clm5_soil_thermal_config(
             surface_map, make_soil_grid(cfg.soil_grid).z_node))
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
+    cfg = cfg._replace(ground_exchange=config.land_ground_exchange)
+    logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")
@@ -2585,10 +2587,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     # calibration bake rebuilds ``surface_scheme`` at its library default.
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
         _sb0 = bool(config.land_canopy_stress_b0)
-        cfg = cfg._replace(
-            surface_scheme=cfg.surface_scheme._replace(stress_b0=_sb0))
+        _plants = config.land_canopy_plant_constants
+        cfg = cfg._replace(surface_scheme=cfg.surface_scheme._replace(
+            stress_b0=_sb0, n_plant_types=config.land_canopy_plant_types,
+            plant_constants=_plants,
+            stomatal_model=("medlyn_clm" if _plants == "clm5"
+                            else cfg.surface_scheme.stomatal_model)))
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
+        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s",
+                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model)
     if config.land_canopy_interception:
         from legoesm.land.canopy.interception import InterceptionConfig
         cfg = cfg._replace(interception=InterceptionConfig())
@@ -3602,6 +3610,8 @@ class ModelDriver:
         for name, val in popped.items():
             arr = _to_local(jnp.asarray(val))
             ref = getattr(template, name)
+            if name in _LAND_ML_CACHE_FIELDS and arr.shape != getattr(ref, "shape", None):
+                continue   # e.g. another number of plant types: the cache cold-starts
             if arr.shape != ref.shape:
                 raise ValueError(
                     f"land_ml checkpoint field '{name}' has shape "
@@ -22655,8 +22665,11 @@ class ModelDriver:
         forced on to bound the reverse-mode memory of the unrolled scan.
 
         Reuses ``_prepare_run_context`` (the same step_unified / forcing / carry
-        seeds as ``_run_compiled``) so the training forward is byte-faithful to a
-        production segment.  Single-rank / single-device only (the carry has no
+        seeds as ``_run_compiled``) so the training forward takes the steps of a
+        production segment, except that radiation is computed in every step: a
+        production run with ``rad_update_steps > 1`` holds it in between (only
+        ``cloud_scheme="icon_koe"`` follows that cadence here).  Like ``run()``,
+        it leaves the driver's state on the lat-lon C-grid faces.  Single-rank / single-device only (the carry has no
         SPMD/MPI partition spec)."""
         from legoesm.driver.compiled_segments import (
             pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
@@ -22685,18 +22698,13 @@ class ModelDriver:
                 "model fitted on it meets a distribution it never saw (GLM "
                 "review) -- this refusal is fail-loud, not a resting place.")
 
-        # Lat-lon C-grid runs carry their face winds between steps; a training
-        # segment never enters run(), so it would integrate the cell-centre
-        # (eddy-damped) path production no longer runs.  Refuse (approved hard
-        # error) rather than fit a model to a different discretisation.
-        from legoesm.driver.component_factory import driver_solver_name
-        if driver_solver_name(self.config) == "latlon_cgrid_primitive_equations":
+        if self._latlon_column_model() is not None:
             raise NotImplementedError(
-                "build_training_segment does not carry the lat-lon C-grid face "
-                "winds production runs carry between steps, so it would train "
-                "on the cell-centre path that re-projects the winds every step "
-                "(most of the eddy kinetic energy gone within a day). Wire the "
-                "face winds into the training carry first.")
+                "build_training_segment does not support the lat-lon column "
+                "lane, which steps its own native C-grid state.")
+        # Carry the lat-lon C-grid face winds as run() does; stepping the
+        # cell-centre winds would damp most of the eddies within a day.
+        self._enter_persistent_cgrid()
         ctx = self._prepare_run_context(0, day, restore_carry=False)
         cfg = self.config
         DT = ctx["DT"]

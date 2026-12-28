@@ -1650,6 +1650,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "times the factors fitted offline per plant type "
                              "(default), or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-ground-exchange", dest="land_ground_exchange",
+                        choices=("sellers", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_ground_exchange,
+                        help="Evaporation and heat exchange of the ground under the "
+                             "two-leaf canopy: Sellers 1992 with a litter resistance "
+                             "(default), or CLM5's dry surface layer and exchange "
+                             "weight.")
+    parser.add_argument("--land-canopy-plant-types", dest="land_canopy_plant_types",
+                        type=int, default=_EXPERIMENT_DEFAULTS.land_canopy_plant_types,
+                        help="How many plant types of a cell, the largest by area, get "
+                             "their own two-leaf canopy over the cell's one soil "
+                             "(default 1 = the largest stands for the cell). More than "
+                             "1 requires --land-canopy-two-stream-albedo.")
+    parser.add_argument("--land-canopy-plant-constants", dest="land_canopy_plant_constants",
+                        choices=("calibrated", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_plant_constants,
+                        help="Leaf capacity and stomata of the plant types: the two-leaf "
+                             "canopy's own (default), or CLM5's with its Medlyn stomata.")
     parser.add_argument("--surface-albedo-by-band",
                         dest="surface_albedo_by_band",
                         action=argparse.BooleanOptionalAction,
@@ -4223,6 +4241,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
         surface_albedo_by_band=args.surface_albedo_by_band,
         land_soil_heat_scheme=args.land_soil_heat_scheme,
+        land_ground_exchange=args.land_ground_exchange,
+        land_canopy_plant_types=args.land_canopy_plant_types,
+        land_canopy_plant_constants=args.land_canopy_plant_constants,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,

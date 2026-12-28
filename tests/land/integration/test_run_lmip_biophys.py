@@ -223,6 +223,18 @@ def test_chunked_scan_straddles_year_boundary(tmp_path):
     assert "restart_2001_d000h04.npz" in restarts        # after year 2001 / final (total time)
 
 
+def test_one_whole_year_gets_the_files_of_that_year(tmp_path):
+    """A chained run whose last piece is a single year finds it under the same names as the years before."""
+    import xarray as xr
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "grid.resolution=4", "time.dt=21600.0", "time.n_steps=1460",
+        "output.tapes=[{name: annual, freq: annual, average: mean, vars: [T_sfc]}]"]), tmp_path / "out") in (0, 1)
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.annual.2000.nc") as ds:
+        assert (ds.attrs["year_label"], float(ds.n_steps[0])) == ("2000", 1460.0)
+    assert (tmp_path / "out" / "restart_2001_d000h00.npz").exists()
+
+
 def test_oversize_forcing_estimate_fails_fast(tmp_path):
     """Per-year forcing must fit in the soft budget (24 GiB).  Chunked scan
     caps peak memory at ONE year, so it's the year-size that matters — but
@@ -688,6 +700,30 @@ def test_fixed_co2_and_slow_pool_tapes(tmp_path):
     assert float(np.nansum(hi["GPP"].values)) > float(np.nansum(lo["GPP"].values))
 
 
+def test_pools_litter_and_water_of_the_protocol_add_up(tmp_path):
+    """What the TRENDY variables are made of, hour by hour: pools and litter fluxes in balance, soil water as in the restart."""
+    import xarray as xr
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    pools = ["C_lab", "C_fol", "C_root", "C_wood", "C_lit", "C_som_active", "C_som_slow", "C_som_passive"]
+    fluxes = ["leaf_litter", "root_litter", "wood_litter", "wood_to_som", "lit_to_som", "r_het_lit", "r_het_som", "r_het_cwd", "c_r_het"]
+    names = pools + fluxes + ["C_veg", "C_soil", "soil_water", "runoff", "runoff_surface", "T_air", "sw_down"]
+    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "time.dt=3600.0", "time.n_steps=24", f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"]), tmp_path / "out") == 0
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
+        t = {k: ds[k].values.astype(float).reshape(24, -1) for k in names}
+    np.testing.assert_allclose(t["C_veg"][:-1], sum(t[k][1:] for k in pools[:4]), rtol=1e-6)                    # pools: the start of an hour
+    np.testing.assert_allclose(t["C_soil"][:-1], sum(t[k][1:] for k in pools[5:]), rtol=1e-6)
+    change = np.diff(t["C_lit"], axis=0) * 24
+    np.testing.assert_allclose(change, (t["leaf_litter"] + t["root_litter"] - t["lit_to_som"] - t["r_het_lit"])[:-1], atol=2e-2)
+    assert np.abs(change).max() > 0.2 and t["root_litter"].min() > 0
+    np.testing.assert_allclose(t["r_het_lit"] + t["r_het_som"] + t["r_het_cwd"], t["c_r_het"], rtol=1e-5)
+    np.testing.assert_allclose(t["wood_to_som"] + t["r_het_cwd"], t["wood_litter"], rtol=1e-5)
+    end = np.load(next((tmp_path / "out").glob("restart_*.npz")))
+    np.testing.assert_allclose(t["soil_water"][-1], (end["theta_soil"] * end["soil_dz"]).sum(1) * 1000.0, rtol=1e-6)
+    assert np.all(t["runoff_surface"] <= t["runoff"] + 1e-12) and 200 < t["T_air"].min() < t["T_air"].max() < 330 and t["sw_down"].max() > 100
+
+
 def test_only_trees_and_shrubs_grow_wood(tmp_path):
     """Rainforest, grassland and a half-and-half column from the surface map, start pool and growth."""
     import netCDF4
@@ -711,19 +747,27 @@ def test_only_trees_and_shrubs_grow_wood(tmp_path):
     assert growth[:, west].max() > 0 and growth[:, middle].max() > 0
 
 
-def test_wood_and_fire_follow_the_year(tmp_path):
-    """Rainforest in 2000, C4 grass and fire in 2001: the run starts with a forest's wood, which stops growing at New Year."""
+def test_wood_fire_and_fitted_leaves_follow_the_year(tmp_path):
+    """Rainforest in 2000, C4 grass and fire in 2001: the run starts with a forest's wood, which stops growing at New Year.
+    The fit gives the forest three times the leaf mass per area of the grass, so the same leaves cover three times the ground."""
     import xarray as xr
     from legoesm.land.carbon.config import CarbonConfig
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14))
     _write_burned_area(tmp_path / "ba.nc", 4, {1999: .9, 2000: 0., 2001: .4})
-    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+    mod = _load_driver()
+    lat, lon = (np.rad2deg(np.asarray(v)) for v in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
+    leaf_mass, place = np.full((32, 17), 100.0), np.arange(32)
+    leaf_mass[:, 4], leaf_mass[:, 14] = 90.0, 30.0
+    np.savez(tmp_path / "fit.npz", place=place, lat=lat, lon=lon, LCMA=leaf_mass[:, 4], by_type_place=place, by_type_LCMA=leaf_mass)
+    assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
         "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "physics.use_prognostic_lai=true", f"physics.carbon_parameters={tmp_path / 'fit.npz'}",
         "grid.resolution=4", "forcing.year_end=2001", "time.dt=21600.0", "time.n_steps=1464",           # 2000 and one day of 2001
         f"forcing.burned_area_file={tmp_path / 'ba.nc'}",
-        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp, c_fire]}]"]), tmp_path / "out") == 0
+        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp, c_fire, LAI]}]"]), tmp_path / "out") == 0
     with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
-        growth, wood, gpp, fire = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp", "c_fire"))
+        growth, wood, gpp, fire, leaves = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp", "c_fire", "LAI"))
+    np.testing.assert_allclose(leaves[1460] / leaves[1459], 3.0, rtol=0.05)
     np.testing.assert_allclose(wood[0], CarbonConfig().C_wood_init, rtol=1e-3)
     assert growth[1456:1460].max() > 1 and gpp[1460:].max() > 1 and np.all(growth[1460:] == 0) and wood[1460:].min() > 0
     assert np.all(fire[:1460] == 0) and np.all(fire[1460:] > 0)
@@ -961,21 +1005,55 @@ def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
     assert "1 land cells kept their state for 1 cell-steps" in capsys.readouterr().out
 
 
+def _write_weather(folder, years):
+    """Random weather of a mild climate on a 30-degree grid, other numbers every year."""
+    from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
+    rng = np.random.default_rng(3)
+    lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
+    limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
+              "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
+    for year in years:
+        _write_v4(folder, year, lat=lat, lon=lon,
+                  value={k: rng.uniform(*v, (_NT, lat.size, lon.size)) for k, v in limits.items()})
+
+
+def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(tmp_path, capsys):
+    """TRENDY's rule (1901-1920 again and again before 1901), and a run over New Year 1905 with the weather of 1902 and
+    1903: the same land as the run over New Year 1903.  A year after ``recycled_until`` needs its own weather."""
+    from argparse import Namespace
+    mod = _load_driver()
+    before = Namespace(recycled_weather=[1901, 1920], recycled_until=1900)
+    assert [mod.weather_year_of(before, y) for y in (1701, 1720, 1721, 1900, 1901, 2025)] == [1901, 1920, 1901, 1920, 1901, 2025]
+    always = Namespace(recycled_weather=[1901, 1920], recycled_until=None)
+    assert [mod.weather_year_of(always, y) for y in (1901, 1920, 1921, 2025)] == [1901, 1920, 1901, 1905]
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd)); _write_weather(tmp_path / "weather", (1902, 1903))
+
+    def run(name, first, *more):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={first}", f"forcing.year_end={first + 1}",
+            "time.dt=3600.0", "time.n_steps=48", "time.start_doy=364.0", *more])
+        code = _run_config(mod, cfg, folder / "out")
+        return code, code == 0 and np.load(max((folder / "out").glob("restart_*.npz")))
+
+    (_, own), (_, again) = run("own", 1902), run("again", 1904, "forcing.recycled_weather=[1902,1903]")
+    for k in ("T_soil", "theta_soil", "snow_depth"):
+        np.testing.assert_array_equal(again[k], own[k], err_msg=k)
+    assert not np.array_equal(own["T_soil"], run("other", 1903, "forcing.recycled_weather=[1902,1903]")[1]["T_soil"])
+    capsys.readouterr()
+    assert run("ended", 1904, "forcing.recycled_weather=[1902,1903]", "forcing.recycled_until=1904")[0] == 2
+    assert "year 1905: missing" in capsys.readouterr().err
+
+
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
     year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
     forest cleared at New Year)."""
     import json
-    from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
-    rng = np.random.default_rng(3)
-    lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
-    limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
-              "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
-    for year in (1902, 1903):
-        _write_v4(tmp_path / "weather", year, lat=lat, lon=lon,
-                  value={k: rng.uniform(*v, (_NT, lat.size, lon.size)) for k, v in limits.items()})
+    _write_weather(tmp_path / "weather", (1902, 1903))
 
     def run(name, years, start_doy, hours, restart_from=""):
         folder = tmp_path / name; folder.mkdir()

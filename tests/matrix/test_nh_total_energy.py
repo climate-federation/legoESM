@@ -10,7 +10,7 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.voronoi import create_voronoi_mesh
 
 from legoesm import constants
-from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import dcmip25_tc2_init_mpas
+from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import legoesm_tc2_init_mpas
 from scripts.matrix.run_atmosphere_test_matrix import _mpas_nh_dry_energy_fn
 
 
@@ -19,7 +19,7 @@ def test_mpas_dry_energy_matches_physical_integral_and_is_differentiable():
     set_policy(PrecisionPolicy.fp64())
     try:
         mesh = create_voronoi_mesh(2)
-        state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
+        state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
             mesh, n_levels=6, subcase="a")
         # Excite every component; nonuniform density, terrain and velocity
         # distinguish mass weighting, physical z and native edge KE.

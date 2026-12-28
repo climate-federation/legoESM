@@ -309,6 +309,7 @@ class TestNativeFullProductionParity:
                          f"key the scheme did not return"),
             )
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_fp32_state_dtype_fixed_point_under_x64(self):
         """codex M3c-1 MAJOR: the fp64 mass-fix accumulator must not
         promote an fp32 carry under x64 (the downcast-skipping storage

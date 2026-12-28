@@ -970,7 +970,7 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
                              read_scalar_drift(cdir / "mean_timeseries.csv"),
                              allow_unfrozen_fv3_te)
     if (rec.get("grid"), case_key(rec)) == (
-            "icosahedral", "nonhydrostatic/dcmip_tc2/height"):
+            "icosahedral", "nonhydrostatic/legoesm_mountain_gap/height"):
         total = exp.get("nh_total_energy")
         if total is None:
             fails.append("dry total energy has no reviewed budget")
@@ -1084,7 +1084,7 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
             entry["no_conservation"] = (
                 "the matrix writes no conservation series for this case "
                 "(baseline); conservation is not gated for it")
-        if (grid, key) == ("icosahedral", "nonhydrostatic/dcmip_tc2/height"):
+        if (grid, key) == ("icosahedral", "nonhydrostatic/legoesm_mountain_gap/height"):
             total = read_scalar_drift(cdir / "mean_timeseries.csv", "total_energy")
             if total is None or total["mode"] != "rel":
                 raise ValueError(f"{key}: dry total energy needs a relative series")

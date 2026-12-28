@@ -447,12 +447,12 @@ class TestAliasingStabilityNH:
         # End-to-end opt-out: init and model both at fraction 0 keep the
         # raw benchmark terrain (no projection anywhere).
         from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
-            dcmip25_tc2_init_spectral)
-        from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import TC2_PARAMS
-        x = float(TC2_PARAMS["small_earth_factor"])
-        _, hc2, tm0 = dcmip25_tc2_init_spectral(
+            legoesm_tc2_init_spectral)
+        from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import LEGOESM_TC2_PARAMS
+        x = float(LEGOESM_TC2_PARAMS["small_earth_factor"])
+        _, hc2, tm0 = legoesm_tc2_init_spectral(
             grid, n_levels=4, dealiasing_fraction=0.0)
-        _, _, tm1 = dcmip25_tc2_init_spectral(grid, n_levels=4)
+        _, _, tm1 = legoesm_tc2_init_spectral(grid, n_levels=4)
         assert float(jnp.max(jnp.abs(tm0.z_s - tm1.z_s))) > 1.0
         from legoesm import constants as c
         g2 = create_gaussian_grid(grid.n_max, radius=c.R_earth / x)

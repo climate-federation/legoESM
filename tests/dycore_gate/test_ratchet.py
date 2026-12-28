@@ -307,7 +307,7 @@ def test_planted_fv3_te_budget_is_ratcheted():
 def test_tc2_exact_contract_rebinds_do_not_exempt_siblings():
     """Only the two authorized exact old/new TC2 contracts may change."""
     from copy import deepcopy
-    path = "/grids/icosahedral/cases/nonhydrostatic/dcmip_tc2/height"
+    path = "/grids/icosahedral/cases/nonhydrostatic/legoesm_mountain_gap/height"
     energy = {"x0": 0.0, "max": 0.003, "measured": 0.002, "mode": "abs"}
     columns = ["step", "time_days", "mean_theta_prime"]
     case = {"conservation": {"energy": energy},
@@ -315,9 +315,9 @@ def test_tc2_exact_contract_rebinds_do_not_exempt_siblings():
                 "columns": columns, "rows": 26, "nonfinite": {},
                 "ragged_rows": 0}}}
     base = {"grids": {"icosahedral": {"cases": {
-        "nonhydrostatic/dcmip_tc2/height": case}}}}
+        "nonhydrostatic/legoesm_mountain_gap/height": case}}}}
     head = deepcopy(base)
-    hc = head["grids"]["icosahedral"]["cases"]["nonhydrostatic/dcmip_tc2/height"]
+    hc = head["grids"]["icosahedral"]["cases"]["nonhydrostatic/legoesm_mountain_gap/height"]
     newer = {**energy, "max": 0.007, "measured": 0.005,
              "quantity": "mean_theta_prime", "units": "K", "role": "change_detector"}
     hc["conservation"]["energy"] = newer
@@ -338,14 +338,14 @@ def test_tc2_exact_contract_rebinds_do_not_exempt_siblings():
     for field, value in [("rows", 1), ("ragged_rows", 1),
                          ("nonfinite", {"total_energy": [1]})]:
         bad = deepcopy(head)
-        bad["grids"]["icosahedral"]["cases"]["nonhydrostatic/dcmip_tc2/height"][
+        bad["grids"]["icosahedral"]["cases"]["nonhydrostatic/legoesm_mountain_gap/height"][
             "artifacts"]["mean_timeseries.csv"][field] = value
         assert check(base, bad, rb), field
     # The same exact pair cannot authorize a different case's change.
     for tree in (base, head):
         cases = tree["grids"]["icosahedral"]["cases"]
         cases["nonhydrostatic/dcmip_tc1/height"] = cases.pop(
-            "nonhydrostatic/dcmip_tc2/height")
+            "nonhydrostatic/legoesm_mountain_gap/height")
     sibling = {k.replace("tc2", "tc1"): v for k, v in rb.items()}
     assert check(base, head, sibling)
 

@@ -37,7 +37,7 @@ acoustic substeps for fast sound/gravity waves).  The horizontal pressure
 force (with its slope term) and the horizontal mass divergence are stepped
 inside the acoustic loop with the vertical terms, as in MPAS-A.  Held fixed
 over an RK stage instead, they amplify noise in a resting atmosphere: at
-11 km and dt = 6 s, 1 mm/s grew at 1.1e-2 1/s and DCMIP-2025 TC2a blew up
+11 km and dt = 6 s, 1 mm/s grew at 1.1e-2 1/s and our mountain gap case blew up
 after 1080 s.  The substep must resolve horizontal sound waves too:
 ``c_s dt_s K < 2`` with ``K`` about ``2.6/dx`` on these meshes.
 
@@ -86,6 +86,7 @@ from legoesm.core.conservation import (
     voronoi_mountain_push,
     voronoi_rotation_wind,
 )
+from legoesm.core.operators_3d import vertical_transport_mass_flux
 from legoesm.core.operators_voronoi import (
     # 3D-native operators (loop-free per-level computation).
     divergence_cell_3d,
@@ -461,15 +462,12 @@ def _vertical_momentum_transport(u, omega, rho_total, dz, J, c1, c2):
     momentum ``m u`` and kinetic energy are conserved exactly in the
     semi-discrete equations, over terrain too.  A velocity
     gradient times a level-mean Omega does not, and grew a one-level jet that
-    blew up DCMIP-2025 TC2a after 5.3 h.
+    blew up our mountain gap case after 5.3 h.
     """
     flux = (0.5 * (rho_total[:, :-1] + rho_total[:, 1:])) * omega[:, 1:-1]
-    # F (u_above - u_below) at the inner interfaces; level 0 is the top.
-    work = 0.5 * (flux[c1] + flux[c2]) * (u[:, :-1] - u[:, 1:])
-    work = jnp.pad(work, ((0, 0), (1, 1)))
     J_rho = J[:, None] * rho_total
     mass = 0.5 * (J_rho[c1] + J_rho[c2]) * dz
-    return -0.5 * (work[:, :-1] + work[:, 1:]) / mass
+    return vertical_transport_mass_flux(u, 0.5 * (flux[c1] + flux[c2]), mass)
 
 
 def _vertical_advection_height_1d(field_3d, w, dz, dz_half, J):

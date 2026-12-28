@@ -10895,11 +10895,11 @@
       "skip_note": "dcmip_tc1 on cube: no fv3_duo matrix adapter for the nonhydrostatic DCMIP cases (see cube_duo_only_retirement.md)"
      }
     },
-    "nonhydrostatic/dcmip_tc2/height": {
+    "nonhydrostatic/legoesm_mountain_gap/height": {
      "resolution": "C36",
      "allowed_skip": {
       "reason": "the matrix has no fv3_duo adapter for the nonhydrostatic DCMIP 2025 cases (run_nonhydrostatic raises NotImplementedError on the cube; docs/architecture/cube_duo_only_retirement.md); the duo NH arm is covered only by the tier-1 nh_cubed_sphere probe",
-      "skip_note": "dcmip_tc2 on cube: no fv3_duo matrix adapter for the nonhydrostatic DCMIP cases (see cube_duo_only_retirement.md)"
+      "skip_note": "legoesm_mountain_gap on cube: no fv3_duo matrix adapter for the nonhydrostatic DCMIP cases (see cube_duo_only_retirement.md)"
      }
     },
     "nonhydrostatic/dcmip_tc3/height": {
@@ -33311,7 +33311,7 @@
       "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel|": 334
      }
     },
-    "nonhydrostatic/dcmip_tc2/height": {
+    "nonhydrostatic/legoesm_mountain_gap/height": {
      "resolution": "ico5",
      "artifacts": {
       "snapshots_latlon.npz": {
@@ -45530,7 +45530,7 @@
       "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel|": 300
      }
     },
-    "nonhydrostatic/dcmip_tc2/height": {
+    "nonhydrostatic/legoesm_mountain_gap/height": {
      "resolution": "T21",
      "artifacts": {
       "snapshots_latlon.npz": {

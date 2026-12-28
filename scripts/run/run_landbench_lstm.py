@@ -80,8 +80,8 @@ def days_of(first, last) -> pd.DatetimeIndex:
 def read(store, sites, variables, last) -> np.ndarray:
     """(site, day, 48, variable) float32 from FIRST_DAY to last."""
     d = xr.open_zarr(store, chunks=None).sel(site=list(sites), time=slice(FIRST_DAY, f"{last}T23:30"))
-    if d.sizes["time"] != 48 * len(days_of(FIRST_DAY, last)):
-        raise ValueError(f"{store} does not cover {FIRST_DAY} .. {last}")
+    if not d.indexes["time"].equals(pd.date_range(FIRST_DAY, periods=48 * len(days_of(FIRST_DAY, last)), freq="30min")):
+        raise ValueError(f"{store} does not have every half-hour of {FIRST_DAY} .. {last} once and in order")
     out = np.empty((len(sites), d.sizes["time"] // 48, 48, len(variables)), "f4")
     for i, v in enumerate(variables):
         out[..., i] = d[v].values.reshape(len(sites), -1, 48)
@@ -94,9 +94,9 @@ def scale(x, axis) -> tuple[np.ndarray, np.ndarray]:
     return np.nanmean(x, axis).astype("f4"), np.nanstd(x, axis).astype("f4")
 
 
-def static(listed, igbp, daily, train) -> np.ndarray:
+def static(listed, igbp, daily, train) -> tuple[np.ndarray, np.ndarray]:
     """(tower, feature): vegetation class (one-hot over the training towers' classes, else none), latitude, soil, mean weather;
-    scaled with the training towers (bool mask)."""
+    scaled with the training towers (bool mask); and the numbers that scaled them."""
     cls = np.array([str(k)[:3] for k in igbp])
     names = sorted(set(cls[train]) - {""})
     with xr.open_dataset(SURFDATA) as ds:
@@ -105,7 +105,9 @@ def static(listed, igbp, daily, train) -> np.ndarray:
     x = np.array([[a, abs(a), p.sand_pct, p.clay_pct, p.organic] for a, p in zip(listed.lat, soil)])
     x = np.concatenate([x, daily[:, days_of(FIRST_DAY, LAST_DAY).year <= max(st_years())].mean(1)], 1)
     m, s = scale(x[train], 0)
-    return np.concatenate([np.nan_to_num((x - m) / s), cls[:, None] == np.array(names)], 1).astype("f4")  # no soil in the map: the mean
+    if not (s > 0).all():
+        raise ValueError(f"a site feature that is the same at all training towers: standard deviations {s}")
+    return np.concatenate([np.nan_to_num((x - m) / s), cls[:, None] == np.array(names)], 1).astype("f4"), np.concatenate([m, s])  # no soil in the map: the mean
 
 
 def st_years() -> range:
@@ -114,7 +116,8 @@ def st_years() -> range:
 
 
 def inputs(towers, forcing):
-    """(tower table, mask of the training towers, daily (tower, day, 7), now (tower, day, 48, 9), static) scaled on training data."""
+    """(tower table, mask of the training towers, daily (tower, day, 7), now (tower, day, 48, 9), static) scaled on training data, and the
+    numbers that scaled them."""
     s, listed = st.load_split(st.SPLITS, st.SITES)
     train = np.isin(listed.site, s["train"])
     x = read(forcing, listed.site, list(WEATHER), LAST_DAY)
@@ -122,13 +125,13 @@ def inputs(towers, forcing):
         raise ValueError(f"{forcing}: missing weather")
     early = days_of(FIRST_DAY, LAST_DAY).year <= max(st_years())
     daily = x.mean(2)
-    fixed = static(listed, xr.open_zarr(towers).igbp.sel(site=listed.site.values).values.astype(str), daily, train)
+    fixed, by = static(listed, xr.open_zarr(towers).igbp.sel(site=listed.site.values).values.astype(str), daily, train)
     m, d = scale(x[train][:, early], (0, 1, 2))
     x = (x - m) / d
     dm, dd = scale(daily[train][:, early], (0, 1))
     clock = 2 * np.pi * (np.arange(48) + 0.5) / 48
     now = np.concatenate([x, np.broadcast_to(np.stack([np.sin(clock), np.cos(clock)], 1).astype("f4"), (*x.shape[:3], 2))], -1)
-    return listed, train, ((daily - dm) / dd).astype("f4"), now, fixed
+    return listed, train, ((daily - dm) / dd).astype("f4"), now, fixed, np.concatenate([m, d, dm, dd, by]).tolist()
 
 
 def validation_towers(names, clusters, rng) -> np.ndarray:
@@ -170,7 +173,8 @@ def loss(net, daily, now, site, y, hourly):
 
 def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> dict:
     rng = np.random.default_rng(seed)
-    listed, is_train, daily, now, fixed = inputs(towers, forcing)
+    pathlib.Path(f"{ckpt}.json").unlink(missing_ok=True)  # new weights must not stand beside the description of older ones
+    listed, is_train, daily, now, fixed, scaling = inputs(towers, forcing)
     names, years = listed.site.values[is_train], st_years()
     daily, now, fixed = daily[is_train], now[is_train], fixed[is_train]
     y = read(towers, names, TARGETS, f"{max(years)}-12-31")  # training towers and years, nothing else
@@ -178,8 +182,8 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
     year = days_of(FIRST_DAY, f"{max(years)}-12-31").year.values
     late, hourly = np.isin(year, VAL_YEARS), xr.open_zarr(towers).dt_native_year.sel(site=names, year=year).values == 60
     m, d = scale(y[~val][:, ~late], (0, 1, 2))
-    if not np.isfinite([m, d]).all():
-        raise ValueError(f"a variable without training data: mean {m}, standard deviation {d}")
+    if not (np.isfinite([m, d]).all() and (d > 0).all()):
+        raise ValueError(f"a variable without training data, or always the same: mean {m}, standard deviation {d}")
     y, measured = (y - m) / d, np.isfinite(y).any((2, 3))
     fit = windows(measured, ~val[:, None] & ~late)
     check = [windows(measured, a) for a in (val[:, None] & np.ones_like(late), ~val[:, None] & late)]
@@ -216,7 +220,7 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
             if sum(e) < best:
                 best = sum(e)
                 eqx.tree_serialise_leaves(ckpt, net)
-                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha()}
+                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "input_scaling": scaling, "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha(), "fitted_on": st.fitted_on(towers, st.load_split(st.SPLITS, st.SITES)[0])}
             running = []
     meta["history"] = history
     pathlib.Path(f"{ckpt}.json").write_text(json.dumps(meta))
@@ -225,12 +229,16 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
 
 # --- prediction ------------------------------------------------------------------------------------------------------
 def predict(out, ckpts, towers=st.TOWERS, forcing=FORCING) -> None:
-    listed, _, daily, now, fixed = inputs(towers, forcing)
+    listed, _, daily, now, fixed, scaling = inputs(towers, forcing)
     metas = [json.loads(pathlib.Path(f"{c}.json").read_text()) for c in ckpts]
+    if None in (on := [m.get("fitted_on") for m in metas]) or any(x != st.fitted_on(towers, st.load_split(st.SPLITS, st.SITES)[0]) for x in on):
+        raise ValueError("the runs do not say what they were fitted on, or were fitted on different tower stores or splits than these")
+    if not all(np.allclose(m.get("input_scaling", np.nan), scaling, rtol=1e-5, atol=0) for m in metas):
+        raise ValueError("the weather or the site features are not those that the runs were trained on, or they do not say: train again")
     nets = [eqx.tree_deserialise_leaves(c, Net(a["n_static"], jax.random.PRNGKey(0))) for c, a in zip(ckpts, metas)]
     run = eqx.filter_jit(lambda net, *x: jax.vmap(net)(*x))
     time = pd.date_range(FIRST_DAY, periods=48 * daily.shape[1], freq="30min")
-    st.create_store(out, listed.site.values.astype(str), time, TARGETS, title=f"LandBench tower baseline: LSTM, mean of {len(ckpts)} runs", runs=json.dumps([{k: a[k] for k in ("seed", "step", "new_towers", "new_years", "git_sha")} for a in metas]))
+    st.create_store(out, listed.site.values.astype(str), time, TARGETS, title=f"LandBench tower baseline: LSTM, mean of {len(ckpts)} runs", fitted_on=on[0], runs=json.dumps([{k: a[k] for k in ("seed", "step", "new_towers", "new_years", "git_sha")} for a in metas]))
     g, n = zarr.open_group(out), daily.shape[1]
     starts = np.append(np.arange(0, n - WINDOW, WINDOW), n - WINDOW)  # the last window may overlap the one before, whose days stay
     for i in range(len(listed)):

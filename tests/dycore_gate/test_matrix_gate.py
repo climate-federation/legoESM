@@ -49,7 +49,7 @@ def test_manifest_skips_have_reasons():
     # the frozen SKIP debt may only shrink
     assert skips <= {("cubed_sphere", "hydrostatic/amip/hybrid"),
                      ("cubed_sphere", "nonhydrostatic/dcmip_tc1/height"),
-                     ("cubed_sphere", "nonhydrostatic/dcmip_tc2/height"),
+                     ("cubed_sphere", "nonhydrostatic/legoesm_mountain_gap/height"),
                      ("cubed_sphere", "nonhydrostatic/dcmip_tc3/height")}
     for g, k in skips:
         s = MANIFEST["grids"][g]["cases"][k]["allowed_skip"]
@@ -1071,7 +1071,7 @@ def test_manifest_fv3_te_budgets_follow_the_legacy_rule():
 def test_tc2_total_energy_and_theta_detector_are_independent(tmp_path):
     """A theta match cannot hide a total-energy violation (or vice versa)."""
     from copy import deepcopy
-    rec = dict(_case("nonhydrostatic", "dcmip_tc2", "height"), grid="icosahedral")
+    rec = dict(_case("nonhydrostatic", "legoesm_mountain_gap", "height"), grid="icosahedral")
     key = dg.case_key(rec)
     root = tmp_path / "tc2"
     _write(root, [rec], {key: [(1.0, 0.0), (1.0, 0.005)]})

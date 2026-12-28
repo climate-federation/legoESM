@@ -20,6 +20,7 @@ import functools
 
 import jax
 import jax.numpy as jnp
+from legoesm.land.canopy.config import LEAF_SURFACE_STOMATA
 from legoesm.land.leaf_biophysics import DIFFUSIVITY_RATIO_H2O_CO2
 from legoesm.land.stomata import ball_berry_gs, medlyn_gs
 from legoesm.thermo import (
@@ -245,6 +246,31 @@ def _ball_berry_leaf_surface(An, RH_leaf, Ca, gb, m, b0):
     return gs, Ca - A * (_GB_RATIO_H2O_CO2 / gb + DIFFUSIVITY_RATIO_H2O_CO2 / gs)
 
 
+def _medlyn_leaf_surface(An, D_kPa, Ca, gb, g1, g0):
+    """Medlyn conductance with CO2 and vapour deficit at the leaf surface, as CLM5.
+
+    CTSM release-clm5.0 ``PhotosynthesisMod`` ``ci_func_PHS``: ``gs = g0 + s (1 + g1/sqrt(Ds))``,
+    ``s = 1.6 An/Cs``, ``Cs`` as in :func:`_ball_berry_leaf_surface` and
+    ``Ds = D gb/(gb + gs)`` the deficit at the leaf surface.  The same quadratic in
+    ``gs``; its larger root, in a form that does not cancel.  Like every stomatal
+    model here (and CLM5) it has a kink where the uptake ends, finite on both sides.
+
+    KNOWN DIFFERENCES: ``Cs`` is floored at 1 ppm (CLM5: 1e-4 ppm; both catch trial
+    states only); at night and in drought ``gs`` never falls below ``_GS_MIN_MOL``
+    (CLM5 scales ``g0`` = 1e-4 with the soil moisture stress down to 1e-6); the 50 Pa
+    floor of ``D`` is smooth (``solver._stomatal_humidity``).
+
+    ``D_kPa``: saturation at LEAF temperature minus the canopy air's vapour pressure
+    [kPa], positive; ``g1`` [kPa^0.5]; the rest and the returned ``(gs, Ci)`` as there.
+    """
+    A = jnp.maximum(An, 0.0)
+    s = DIFFUSIVITY_RATIO_H2O_CO2 * A / jnp.maximum(Ca - _GB_RATIO_H2O_CO2 * A / gb, 1.0)
+    r = g1 * s / jnp.sqrt(D_kPa)
+    gs = g0 + s + 0.5 * r * r / gb + r * jnp.sqrt(1.0 + (g0 + s) / gb + 0.25 * (r / gb) ** 2)
+    gs = jnp.maximum(gs, _GS_MIN_MOL)
+    return gs, Ca - A * (_GB_RATIO_H2O_CO2 / gb + DIFFUSIVITY_RATIO_H2O_CO2 / gs)
+
+
 def compute_gs_and_ci(
     An: jax.Array,
     RH_c: jax.Array,
@@ -259,8 +285,9 @@ def compute_gs_and_ci(
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Stomatal conductance and intercellular CO2 closure for a leaf.
 
-    Dispatches between Ball-Berry (RH-based), Ball-Berry at the leaf surface
-    (:func:`_ball_berry_leaf_surface`, needs ``Rb``) and Medlyn (VPD-based) based
+    Dispatches between Ball-Berry (RH-based), Medlyn (VPD-based) and CLM's forms of
+    both at the leaf surface (:func:`_ball_berry_leaf_surface`,
+    :func:`_medlyn_leaf_surface`, need ``Rb``) based
     on the ``stomatal_model`` static argument.  All use the same
     per-leaf ``(m, b0)`` pair — ``m`` is interpreted as the Ball-Berry
     slope ``g1_bb`` for ``"ball_berry"`` and as the Medlyn slope ``g1_med``
@@ -271,17 +298,18 @@ def compute_gs_and_ci(
     ----------
     An     : net assimilation [μmol CO2 / m^2 / s]
     RH_c   : canopy-air relative humidity [-]  (used by Ball-Berry); for
-             ``"ball_berry_clm"`` relative to saturation at LEAF temperature
+             ``"ball_berry_clm"`` relative to saturation at LEAF temperature; for
+             ``"medlyn_clm"`` the deficit against that saturation [Pa]
     VPD_c  : canopy-air vapour pressure deficit [Pa]  (converted to
              kPa inside for Medlyn; unused by Ball-Berry)
     Ca     : ambient CO2 [μmol / mol]
     Tf     : leaf temperature [K]  (for mol → m/s unit conversion)
     Ps     : surface pressure [Pa]
     m, b0  : stomatal slope and intercept (see above)
-    stomatal_model : ``"ball_berry"`` | ``"medlyn"`` | ``"ball_berry_clm"`` —
-                     static Python string captured in a ``functools.partial``
-                     closure; never traced by JAX.
-    Rb     : leaf boundary-layer resistance [s m-1], ``"ball_berry_clm"`` only
+    stomatal_model : ``"ball_berry"`` | ``"medlyn"`` | ``"ball_berry_clm"`` |
+                     ``"medlyn_clm"`` — static Python string captured in a
+                     ``functools.partial`` closure; never traced by JAX.
+    Rb     : leaf boundary-layer resistance [s m-1], CLM's forms only
 
     Returns
     -------
@@ -290,9 +318,12 @@ def compute_gs_and_ci(
     # ``stomatal_model`` is a static Python string (see the jitting caller's
     # static_argnames), so this dispatch is resolved at trace time — a typo must
     # raise, not silently run the other model (matches solve_coupled_farquhar_ci).
-    if stomatal_model == "ball_berry_clm":
+    if stomatal_model in LEAF_SURFACE_STOMATA:
         mol = _CF_MOLAR_VOLUME * (constants.T_freeze / Tf) * (Ps / _Ps0) * 1e2   # coeff-ok: fixed molar-volume unit factor → [mol m-3]
-        gs_mol, Ci = _ball_berry_leaf_surface(An, RH_c, Ca, mol / Rb, m, b0)
+        gs_mol, Ci = (
+            _ball_berry_leaf_surface(An, RH_c, Ca, mol / Rb, m, b0)
+            if stomatal_model == "ball_berry_clm" else
+            _medlyn_leaf_surface(An, RH_c / 1000.0, Ca, mol / Rb, m, b0))   # coeff-ok: Pa→kPa
         return mol / gs_mol, gs_mol / mol, Ci
     if stomatal_model == "medlyn":
         VPD_kPa = jnp.maximum(VPD_c, 50.0) / 1000.0  # coeff-ok: 50 Pa (0.05 kPa) VPD floor; Pa→kPa
@@ -303,7 +334,7 @@ def compute_gs_and_ci(
         raise ValueError(
             f"unknown stomatal_model {stomatal_model!r}; the stomatal "
             "conductance scheme must be one of {'ball_berry', 'medlyn', "
-            "'ball_berry_clm'}")
+            "'ball_berry_clm', 'medlyn_clm'}")
 
     # Minimum cuticular conductance: keep gs > 0 even at full water stress with
     # the legacy ``stress_b0=True`` (m = b0 = 0), otherwise the leaf gs/Ci/An

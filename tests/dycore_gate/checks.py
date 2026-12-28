@@ -576,7 +576,7 @@ def check_ratchet(base: dict, head: dict, what: str,
                 pair = (reviewed_rebinds or {}).get(columns_path)
                 rebound_columns = (
                     columns_path == "/grids/icosahedral/cases/"
-                    "nonhydrostatic/dcmip_tc2/height/artifacts/"
+                    "nonhydrostatic/legoesm_mountain_gap/height/artifacts/"
                     "mean_timeseries.csv/columns"
                     and pair is not None
                     and tuple(pair) == (bs["columns"], hs.get("columns")))
@@ -592,7 +592,7 @@ def check_ratchet(base: dict, head: dict, what: str,
     def walk(b, h, path):
         # The authorized TC2 theta statistic is re-frozen as a change
         # detector. Only this exact reviewed contract transition is admitted.
-        if path == ("/grids/icosahedral/cases/nonhydrostatic/dcmip_tc2/"
+        if path == ("/grids/icosahedral/cases/nonhydrostatic/legoesm_mountain_gap/"
                     "height/conservation/energy"):
             pair = (reviewed_rebinds or {}).get(path)
             if pair is not None and tuple(pair) == (b, h):

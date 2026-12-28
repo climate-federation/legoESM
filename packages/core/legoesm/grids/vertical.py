@@ -4279,6 +4279,7 @@ def compute_reference_state(
     z: jax.Array,
     theta_ref_fn: Callable[[jax.Array], jax.Array],
     p_sfc: float | None = None,
+    T_anchor: float = 250.0,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Compute 1D reference state by integrating hydrostatic balance.
 
@@ -4296,7 +4297,7 @@ def compute_reference_state(
 
     1. **Top-down (legacy, default when p_sfc is None)**: integrate
        downward from a model-top BC ``p_top = p_0 * exp(-g * z_top /
-       (R_d * 250))`` with hardcoded T_avg=250 K column-mean. This
+       (R_d * T_anchor))``, by default a 250 K column mean. This
        gives the wrong pi at high-pressure levels for tall domains:
        for Wing 2018 RCE300 with a 33 km model top, ``pi(z=550m) =
        1.027`` instead of the correct 0.987 (4% over-estimate;
@@ -4330,6 +4331,9 @@ def compute_reference_state(
         the bottom-up integration mode (iter-95 correct BC). For
         Wing 2018 RCE cases, pass 101480.0 Pa. If None (default),
         uses the legacy top-down BC for backward-compat.
+    T_anchor : float
+        Column-mean temperature [K] of the top-down BC. An isothermal
+        atmosphere at ``T_anchor`` with ``p_ref`` at z=0 is anchored exactly.
 
     Returns
     -------
@@ -4354,8 +4358,7 @@ def compute_reference_state(
     if p_sfc is None:
         # --------------- LEGACY: top-down integration ----------
         z_top = z[0]
-        T_avg = 250.0  # rough average temperature for scale height
-        p_top = p_0 * jnp.exp(-g * z_top / (R_d * T_avg))
+        p_top = p_0 * jnp.exp(-g * z_top / (R_d * T_anchor))
         pi_top = (p_top / p_0) ** (R_d / c_p)
         d_pi = integrand_avg * dz_vals  # POSITIVE (negative * negative)
         pi_increments = jnp.cumsum(d_pi)  # (n-1,)
@@ -4463,6 +4466,7 @@ def create_height_coordinate_from_z_half(
     z_half: jax.Array,
     theta_ref_fn: Callable[[jax.Array], jax.Array] | None = None,
     p_sfc: float | None = None,
+    T_anchor: float = 250.0,
 ) -> HeightCoordinate:
     """HeightCoordinate from an EXPLICIT ``z_half`` interface array.
 
@@ -4476,7 +4480,7 @@ def create_height_coordinate_from_z_half(
     ``z_half[-1]`` = 0 surface, strictly decreasing) — the same convention as
     the other builders. The shared ``z_half → (z_full, dz, dz_half, reference
     state)`` core lives here; the uniform builder above just supplies a
-    ``linspace`` ``z_half``.
+    ``linspace`` ``z_half``.  ``T_anchor``: see :func:`compute_reference_state`.
     """
     if theta_ref_fn is None:
         theta_ref_fn = _default_theta_ref
@@ -4495,10 +4499,10 @@ def create_height_coordinate_from_z_half(
 
     # Compute reference state at full and half levels
     rho_ref, theta_ref, exner_ref = compute_reference_state(
-        z_full, theta_ref_fn, p_sfc=p_sfc,
+        z_full, theta_ref_fn, p_sfc=p_sfc, T_anchor=T_anchor,
     )
     rho_ref_half, _, exner_ref_half = compute_reference_state(
-        z_half, theta_ref_fn, p_sfc=p_sfc,
+        z_half, theta_ref_fn, p_sfc=p_sfc, T_anchor=T_anchor,
     )
 
     return HeightCoordinate(
@@ -4800,6 +4804,7 @@ def compute_base_state_3d(
     terrain_metric: TerrainMetric,
     theta_ref_fn: Callable[[jax.Array], jax.Array] | None = None,
     p_sfc: float | None = None,
+    T_anchor: float = 250.0,
 ) -> BaseState3D:
     """Hydrostatic base state on each column's physical full levels.
 
@@ -4809,7 +4814,7 @@ def compute_base_state_3d(
     ``terrain_metric.z_full_3d``.  On flat terrain (every ``z_s == 0``) it
     returns the 1-D reference itself, broadcast.
 
-    ``theta_ref_fn``/``p_sfc`` must be the ones ``height_coord`` was built
+    ``theta_ref_fn``/``p_sfc``/``T_anchor`` must be the ones ``height_coord`` was built
     with (checked: they must reproduce its reference exactly).  The surface-pressure-anchored (bottom-up) reference anchors at
     z = 0, which lies below terrain, so it is refused with terrain.
     """
@@ -4820,13 +4825,13 @@ def compute_base_state_3d(
     # Static check on the (concrete) height coordinate, also under jit.
     with jax.ensure_compile_time_eval():
         ref_1d = compute_reference_state(
-            height_coord.z_full, theta_ref_fn, p_sfc=p_sfc)
+            height_coord.z_full, theta_ref_fn, p_sfc=p_sfc, T_anchor=T_anchor)
         same = all(bool(jnp.all(a == b)) for a, b in zip(
             ref_1d, (height_coord.rho_ref, height_coord.theta_ref,
                      height_coord.exner_ref)))
     if not same:
         raise ValueError(
-            "compute_base_state_3d: theta_ref_fn/p_sfc do not reproduce "
+            "compute_base_state_3d: theta_ref_fn/p_sfc/T_anchor do not reproduce "
             "height_coord's reference; pass the ones it was built with.")
     # Traced z_s (e.g. differentiating w.r.t. terrain): the column path,
     # which is differentiable; concrete flat z_s: the exact 1-D reference.
@@ -4851,7 +4856,8 @@ def compute_base_state_3d(
                       dtype=flat.dtype)
     z_ext = jnp.concatenate([anchor, flat], axis=-1)
     rho, theta, exner = jax.vmap(
-        lambda z: compute_reference_state(z, theta_ref_fn))(z_ext)
+        lambda z: compute_reference_state(
+            z, theta_ref_fn, T_anchor=T_anchor))(z_ext)
     shape = z_cols.shape
     return BaseState3D(
         theta=theta[:, 1:].reshape(shape),

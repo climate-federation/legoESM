@@ -819,11 +819,11 @@ def height_vertical_paths(out, rows, provenance, record):
     # census state above and separately label the nonuniform supplemental states.
     spectral_fixture = runpy.run_path(str(root /
         "tests/atmosphere/nonhydrostatic/unit/test_spectral_nh.py"))
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import TC2_PARAMS
+    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import LEGOESM_TC2_PARAMS
     provenance["spectral_nonflat_fixture"] = dict(
         name="supplemental_TC2a_metric", state="rough seed1 + positive packed q + census sine w",
         scope="same supplemental Earth-grid state, only terrain metric replaced; not a TC2a integration",
-        metric_parameters={k: np.asarray(value).item() for k, value in TC2_PARAMS.items()},
+        metric_parameters={k: np.asarray(value).item() for k, value in LEGOESM_TC2_PARAMS.items()},
         terrain_lanes=["matrix spectral TC1 mountain", "matrix spectral TC2a gap mountain",
                        "bench_spectral_nh TC1 mountain (existing flat fallback on initialization error)",
                        "factory with supplied nonflat terrain metric"],

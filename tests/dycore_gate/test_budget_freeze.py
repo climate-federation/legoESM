@@ -144,7 +144,7 @@ FROZEN_CASE_EXCEPTIONS: set[tuple[str, str, str]] = {
     ("cubed_sphere", "hydrostatic/rotated_baroclinic/hybrid", "range_waivers"),
     ("cubed_sphere", "hydrostatic/rotated_steady/hybrid", "range_waivers"),
     ("cubed_sphere", "nonhydrostatic/dcmip_tc1/height", "allowed_skip"),
-    ("cubed_sphere", "nonhydrostatic/dcmip_tc2/height", "allowed_skip"),
+    ("cubed_sphere", "nonhydrostatic/legoesm_mountain_gap/height", "allowed_skip"),
     ("cubed_sphere", "nonhydrostatic/dcmip_tc3/height", "allowed_skip"),
     ("icosahedral", "hydrostatic/baroclinic/hybrid", "range_waivers"),
     ("icosahedral", "hydrostatic/dcmip_transport_11/sigma", "no_conservation"),
@@ -420,7 +420,7 @@ def test_tc2_total_energy_and_theta_detector_contract():
     import json
     from pathlib import Path
     manifest = json.loads(Path(__file__).with_name("matrix_manifest.json").read_text())
-    case = manifest["grids"]["icosahedral"]["cases"]["nonhydrostatic/dcmip_tc2/height"]
+    case = manifest["grids"]["icosahedral"]["cases"]["nonhydrostatic/legoesm_mountain_gap/height"]
     energy = case["nh_total_energy"]
     measured, maximum, initial = FROZEN_TC2_TOTAL_ENERGY
     assert energy["column"] == "total_energy" and energy["mode"] == "rel"
@@ -484,11 +484,11 @@ def test_tc2_row_runs_energy_fixer_off_mass_fixer_on():
     default = MPASCompressibleEulerConfig().energy_fixer
     assert default is True          # main #3040: default-on
     dx = 240e3
-    tc2 = mpas_nh_matrix_config("tc2a", dx)
+    tc2 = mpas_nh_matrix_config("tc2a", dx, 6.0)
     assert tc2.energy_fixer is False
     assert tc2.fix_mass is True and tc2.anchor_mass_to_initial is True
     for case in ("tc1", "tc3"):
-        c = mpas_nh_matrix_config(case, dx)
+        c = mpas_nh_matrix_config(case, dx, 6.0)
         assert c.energy_fixer is default and c.fix_mass is True, case
 
 
@@ -503,7 +503,7 @@ def test_tc2_total_energy_budget_rejects_planted_violations():
     from scripts.matrix.dycore_gate import scalar_budget_failures
     case = json.loads(Path(__file__).with_name("matrix_manifest.json")
                       .read_text())["grids"]["icosahedral"]["cases"][
-        "nonhydrostatic/dcmip_tc2/height"]
+        "nonhydrostatic/legoesm_mountain_gap/height"]
     frozen = case["nh_total_energy"]
 
     def got(mx, x0=frozen["x0"]):
@@ -537,7 +537,7 @@ def test_tc2_runner_hands_the_model_the_energy_fixer_off_config(
         seen.append(config)
         raise Stop
     monkeypatch.setattr(cem, "MPASCompressibleEulerModel", spy)
-    tc = ratm.TestCase("nonhydrostatic", "dcmip_tc2", "icosahedral", "ico3",
+    tc = ratm.TestCase("nonhydrostatic", "legoesm_mountain_gap", "icosahedral", "ico3",
                        "height", 300 / 86400, 300 / 86400,
                        {"test_case": "tc2a"})
     try:
