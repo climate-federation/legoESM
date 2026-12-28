@@ -556,8 +556,8 @@ class OceanModel:
             # heat.  The tracers release it at the mean of the velocities before
             # and after the barotropic solve, the pressure force worked at the
             # mean of the old one and the former: half the step's change apart,
-            # a first-order time error.  And the vertical limiter's mixing lifts
-            # water at the expense of heat.
+            # a first-order time error.  And the limiters' mixing lifts water, and
+            # changes the density of what it blends, at the expense of heat.
             missed = 0.5 * dt * sum(jnp.sum(
                 h_old * sum(b * getattr(k, f"d{x}_pressure") for k, b in tends)
                 * (getattr(state_new, x).data - getattr(state, x).data), axis=-1)

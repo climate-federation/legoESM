@@ -1111,22 +1111,22 @@ diagnostics; see "Known debt"):
   exchange between potential and kinetic energy: the tracers release it at the new
   velocity, the flow gains it at the mean one.  1.2 to 1.9 % of what a 3 K wave
   exchanges was lost at 600 s, half of that at 300 s.  And the vertical mixing of
-  the tracer limiter lifts water at no cost (1.1 %; 17 % with first-order upwind).
+  the tracer limiter lifted water at no cost (1.1 %; 17 % with first-order upwind).
   Since 2026-12-27 the first returns as heat and the second is taken from it, per
   column (`potential_energy_of_mixing`).  Left: 2e-4 to 6e-4 of the exchange on
   lat-lon and MPAS after 40 minutes, 1e-3 after 48 hours, with and without a rough
   floor; 3e-3 on the cube, at any time step.  The exchange itself stays first order.
-  - Measured 2026-12-28 with grid-scale noise (0.05 m/s, 0.5 K, 0.1 psu; coarse
-    grids): the pressure force adds up the density between layer centres, the exact
-    partner of the vertical tracer flux, but where a DEPTH-MEAN flow converges it
-    fits even layers only.  On three layers of 16, 167 and 317 m the MPAS ocean
-    drifts by 1.5e-4 W/m2 (3e-6 on even layers) and the lat-lon ocean by 4e-4 (2e-4
-    on even layers); on 30 levels over 4 km both stay below 7e-5.
-    Declared, not changed: that quadrature keeps a density linear in depth at rest.
-    A part of the lat-lon number, 5e-5 for noise in the depth-mean flow, is the
-    diagnostic's: it counts a face's kinetic energy with the thinner side, which a
-    moving sea surface changes by `rho u^2 |d eta| / 4`, bounded.  With the mean
-    thickness that run closes to 2e-6.
+  - FIXED 2026-12-28, water blended SIDEWAYS by the tracer limiter: two waters make a
+    denser one, and the potential energy that drops was lost; only the vertical part
+    was charged.  Cube, lat-lon and MPAS oceans lost 80 to 99 % of it, now 0.1 to
+    0.5 % (`test_water_blended_by_the_advection_scheme_pays_for_its_density`).  In
+    grid-scale noise (0.05 m/s, 0.5 K, 0.1 psu) the MPAS ocean lost 7e-5 W/m2.
+  - What is left in that noise swings and does not grow: at most 3e15 J (6 J/m2),
+    1.7e14 J after 8 days in the lat-lon ocean, 1e15 J after 4 days in the MPAS one
+    (-1.6e12 J with a linear density).  It needs a depth-mean flow over water whose
+    density varies along and across the layers, turns its sign with the flow and does
+    not depend on the time step.  Likely the density share of the surface force, which
+    the model and its energy both leave out (not proven).
   - Heat alone is not conserved by an ocean step (friction warms it, mixing cools
     it); the budget of a data assimilation window counts energy (`ocean_inventory`).
 - Vertical mixing of heat and salt (`K_v`, KPP, TKE, convection) lifts water, and

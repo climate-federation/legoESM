@@ -11833,10 +11833,15 @@ class LatLonCGridOceanModel:
 
             if _heats and _tti == "euler" and not _linssh:
                 # What the limiter (or upwinding) moves beyond the centred flux,
-                # the one the pressure force pairs with: vertical mixing.
+                # the one the pressure force pairs with: mixing.  Sideways it raises
+                # no water, but blending two waters changes their density.
                 _mixing_work = _mixing_work + potential_energy_of_mixing(
-                    T_mid, S_mid, *(dt * (flux_form_vertical_tracer_advection_centered(
-                        q, w_baro_tr) - d[1]) for q, d in zip((T_mid, S_mid), _pair_divs)),
+                    T_mid, S_mid, *(dt * (
+                        flux_form_vertical_tracer_advection_centered(q, w_baro_tr) - d[1]
+                        + divergence_cgrid(mass_flux_u_tr * centered_cell_to_uface(q),
+                                           mass_flux_v_tr * interp_to_v_points(q, _grid),
+                                           _grid) - d[0])
+                        for q, d in zip((T_mid, S_mid), _pair_divs)),
                     h_k_old, _rest_depth, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
 
             if _tb is not None:

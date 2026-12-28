@@ -1387,9 +1387,11 @@ class MPASOceanModel(IntegrationMixin):
                 vert_flux_div = flux_form_vertical_tracer_advection(tr, w)
 
             # What the limiter (or upwinding) moves beyond the centred flux, the
-            # one the pressure force pairs with: vertical mixing.
+            # one the pressure force pairs with: mixing.  Sideways it raises no
+            # water, but blending two waters changes their density.
             limiter_mixing.append(dt * (
-                flux_form_vertical_tracer_advection_centered(tr, w) - vert_flux_div))
+                flux_form_vertical_tracer_advection_centered(tr, w) - vert_flux_div
+                + divergence_cell_3d(mass_flux * 0.5 * (tr[c1] + tr[c2]), mesh) - div_hut))
 
             # Full flux-form tracer update:
             # h_new * T_new = h_old * T_mid - dt * vert - dt * horiz

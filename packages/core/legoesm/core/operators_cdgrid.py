@@ -1097,6 +1097,15 @@ def cgrid_tracer_advection_fct(q, u_c, v_c, cdgrid):
     return _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid)
 
 
+def cgrid_centred_transport_gain(q, vol_x, vol_y, cdgrid):
+    """``gain`` of :func:`cgrid_tracer_transport_step` for faces that carry the mean
+    of their two cells: ``-div(V q_face) + q div(V)`` [tracer m]."""
+    p = pad_halo_4d(q)
+    x = 0.5 * vol_x * (p[:, 1:, 1:-1] - p[:, :-1, 1:-1])
+    y = 0.5 * vol_y * (p[:, 1:-1, 1:] - p[:, 1:-1, :-1])
+    return -(x[:, 1:] + x[:, :-1] + y[:, :, 1:] + y[:, :, :-1]) / cdgrid.base.area[..., None]
+
+
 def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
                                 q_stencil=None, width=1.0e-4):
     """One forward-Euler step of flux-form tracer transport by GIVEN volumes.

@@ -431,11 +431,10 @@ def test_weak_constraint_twin_beats_strong(ocean):
     assert rmse_qa < rmse_q0
 
 
-# --- Model-error corrections as an explicit budget source (owner ruling 2026-12-02) ---
-# Energy with a noisy flow on these three very uneven layers (16, 167, 317 m): the pressure force
-# of the depth-mean flow and the water it lifts differ by up to 1.7e-11 of the heat in an hour
-# (4e-13 with even layers); salt and volume keep _BUDGET_RTOL.
-_NOISY_ENERGY_RTOL = 4e-11
+# Energy after a start from grid-scale noise.  The moving sea surface stores and gives back up to
+# 4e15 J (8 J/m2, 2.3e-10 of the heat); it has no trend: 1.7e14 J after 8 days (docs/dycore_acceptance.md).
+# A cap on that swing, whatever the length of the run; salt and volume keep _BUDGET_RTOL.
+_NOISY_ENERGY_RTOL = 3e-10
 _BUDGET_RTOL = 1e-12  # measured own non-conservation over 5 days: 5-6e-14 of storage
 
 
@@ -443,6 +442,11 @@ def _rho_cp(o):
     """The run's own rho_0 and c_p (MPASOceanConfig carries no heat capacity of its own)."""
     c = o["model"].config
     return (c.rho_0, constants.c_sw) if o["grid"] == "mpas" else (c.constants.rho_0, c.constants.c_sw)
+
+
+def _noisy_tol(storage):
+    """Tolerance of (energy, salt, volume) for a run from a noisy state."""
+    return jnp.asarray([_NOISY_ENERGY_RTOL, _BUDGET_RTOL, _BUDGET_RTOL]) * jnp.abs(storage)
 
 
 def _inventory_fn(o):
@@ -480,7 +484,7 @@ def test_weak_constraint_budget_closes_with_injection_as_source(ocean):
     injected = per_sub.sum(axis=0)
     residual = store1 - store0 - injected          # in - out = 0 here
     without = store1 - store0                       # correction term left out
-    tol = _BUDGET_RTOL * np.abs(store0)
+    tol = np.asarray(_noisy_tol(store0))
     for name, r, w, inj_k, t_ in zip(("energy_J", "salt_kg", "volume_m3"), residual, without,
                                      per_sub.T, tol):
         print(f"{o['grid']} {name}: injected per sub-window {inj_k} total {inj_k.sum():.6e}; "
@@ -555,7 +559,7 @@ def test_increments_on_land_never_reach_the_ocean(ocean):
     np.testing.assert_array_equal(x_dry[w], x_ref[w])
     residual = s1 - s0 - inj
     print(f"{o['grid']} land budget residual {residual} injected {inj}")
-    assert np.all(np.abs(residual) <= np.array([_NOISY_ENERGY_RTOL, _BUDGET_RTOL, _BUDGET_RTOL]) * np.abs(s0)), residual
+    assert np.all(np.abs(residual) <= _noisy_tol(s0)), residual
 
     def out(x):
         s = jax.lax.scan(lambda c, _: (o["model"].step(c, _DT), None),

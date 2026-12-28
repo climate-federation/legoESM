@@ -26,8 +26,8 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.operators_cdgrid import (
-    center_to_dgrid_vector, cgrid_tracer_transport_step, cgrid_wet_face_masks,
-    dgrid_to_cgrid,
+    center_to_dgrid_vector, cgrid_centred_transport_gain, cgrid_tracer_transport_step,
+    cgrid_wet_face_masks, dgrid_to_cgrid,
 )
 from legoesm.grids.halo import pad_halo_4d, synchronize_cgrid_fluxes
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
@@ -71,9 +71,9 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
     vertically (a first-order split), with volumes fixed over the step.
 
     ``return_change``: ``(change, mixing)`` in place of the new tracers: what the
-    step adds to them, and the layer contents [tracer m] the vertical limiter
-    moved beyond the centred flux, the one the pressure force pairs with; they
-    add up to zero over a column.
+    step adds to them, and the layer contents [tracer m] the limiters moved beyond
+    the centred fluxes, the ones the pressure force pairs with; they add up to
+    zero over the ocean.
     """
     partial_cell = isinstance(z_coord, OceanPartialCellCoordinate)
     active = z_coord.is_active.astype(u.dtype) if partial_cell else None
@@ -111,7 +111,10 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
         out = jax.vmap(lambda c: flux_form_vertical_tracer_advection_tvd(
             c, w, h1, dt_safe, active), in_axes=-1, out_axes=-1)(q1)
         extra = dt * (jax.vmap(lambda c: flux_form_vertical_tracer_advection_centered(
-            c, w), in_axes=-1, out_axes=-1)(q1) - out) if return_change else 0.0
+            c, w), in_axes=-1, out_axes=-1)(q1) - out) + (
+                gain - cgrid_centred_transport_gain(
+                    q.reshape(*q.shape[:3], -1), per_tracer(vx), per_tracer(vy), cdgrid,
+                ).reshape(q.shape)) if return_change else 0.0
         # h2 q2 = (h1 q + gain) - dt out, as the change of q
         return over(gain + q * (h1 - h2)[..., None] - dt * out, h2), h2, extra
 

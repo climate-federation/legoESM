@@ -455,6 +455,45 @@ def test_mixing_lifts_water_with_the_columns_heat(core, kw, convects):
     assert lifted == pytest.approx(-warmed, rel=1e-6)
 
 
+@pytest.mark.parametrize("core,kw", [
+    (_cube, {}), (_mpas, {}), (_latlon, {}), (_mpas, dict(tracer_advection="upwind")),
+    (_latlon, dict(tracer_advection="upwind"))],
+    ids=["cube", "mpas", "latlon", "mpas-upwind", "latlon-upwind"])
+def test_water_blended_by_the_advection_scheme_pays_for_its_density(core, kw):
+    """Warm salty beside cold fresh water, equally dense: a current carries them
+    past each other and the limiter blends them into heavier water.  The potential
+    energy that drops is the column's heat."""
+    from legoesm.ocean.budgets import ocean_inventory
+    from legoesm.ocean.vertical import rest_cell_depth
+    z = create_ocean_z_star(8, H_max=4000.0)
+    model, s, grid, kind, _ = core(z, **{"eos": "wright", **kw})
+    c = model.config
+    eos = make_eos_fn(c.eos, c.eos_linear)
+    p = 0.5 * c.rho_0 * c.g * rest_cell_depth(s.H_bathy.data, z)
+    T = 10.0 + 4.0 * (_noise(s.T.data.shape[:-1]) - 1.0)[..., None] * jnp.ones(8)
+    S, target = jnp.full_like(T, 35.0), eos(jnp.full_like(T, 10.0), jnp.full_like(T, 35.0), p)
+    for _ in range(6):
+        rho, slope = jax.jvp(lambda q: eos(T, q, p), (S,), (jnp.ones_like(S),))
+        S = S - (rho - target) / slope
+    s = s._replace(T=s.T.replace(data=T), S=s.S.replace(data=S), **{
+        x: getattr(s, x).replace(data=100.0 * getattr(s, x).data)
+        for x in ("u", "v") if hasattr(s, x)})
+
+    def count(q):
+        pe = compute_boussinesq_total_energy(
+            q, z, grid_type=kind, grid=grid, eos_fn=eos, rho_0=float(c.rho_0), g_val=float(c.g))
+        return pe.PE_interior, ocean_inventory(
+            q, z, grid_type=kind, grid=grid, rho_0=float(c.rho_0), c_p=constants.c_sw,
+            g_val=float(c.g), eos_fn=eos)[0]
+    before = count(s)
+    for _ in range(N_STEPS):
+        s = model.step(s, DT)
+    dropped, energy = (b - a for a, b in zip(before, count(s)))
+    print("blending: potential energy", dropped, "J, total energy off by", energy / dropped)
+    assert dropped < -1e15
+    assert abs(energy) < 0.02 * abs(dropped)
+
+
 @pytest.mark.parametrize("mixing", [dict(K_v=1e-2), dict(K_h=1e3)], ids=["vertical", "lateral"])
 def test_spectral_mixing_lifts_water_with_the_columns_heat(mixing):
     """As above, in the spectral ocean's tendencies; lateral mixing lifts water

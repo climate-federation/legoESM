@@ -211,7 +211,7 @@
     "mass_rel_max": 1.9071788480990702e-15,
     "energy_rel_max": 4.4089985889747315e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
-    "variant": "C12L8 cfg=619b581a20",
+    "variant": "C12L8 cfg=6279a07a2c",
     "energy_component_rel_max": [
      3.0844983814737836e-12,
      4.4089985889747315e-08,
@@ -246,7 +246,7 @@
     "mass_rel_max": 2.4206142142598877e-15,
     "energy_rel_max": 4.430405292859479e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=9e342fa737",
+    "variant": "36x72L8 cfg=8ecfececb8",
     "energy_component_rel_max": [
      1.4915218282049458e-11,
      4.430405292859479e-08,
@@ -279,7 +279,7 @@
     "mass_rel_max": 2.566258028382856e-16,
     "energy_rel_max": 4.4301662513177525e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-    "variant": "ico3L8 cfg=55150293b2",
+    "variant": "ico3L8 cfg=c11dacfa75",
     "energy_component_rel_max": [
      1.5466804731951357e-11,
      4.4301662513177525e-08,

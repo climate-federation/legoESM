@@ -33,7 +33,7 @@ from legoesm.da.cost_function import analysis_injection, build_vspace_cost_fn
 from legoesm.da.minimizer import minimize_lbfgs
 from legoesm.da.observation import DirectObsOperator, Observation
 from tests.da.integration.test_ocean_4dvar_grids import (
-    _BUDGET_RTOL,
+    _noisy_tol,
     _DT,
     _OBSERVED,
     _SIGMA_O,
@@ -90,7 +90,7 @@ def _check_analysis_budget(o, j, x_a, n_steps, label):
                           control_to_state(x_a, j["spec"], j["background"]), None, length=n_steps)
     before = np.asarray(inv(control_to_state(j["x_b"], j["spec"], j["background"])))
     gap = np.asarray(inv(end)) - before
-    tol = _BUDGET_RTOL * np.abs(before)
+    tol = np.asarray(_noisy_tol(before))
     print(f"{label} analysis adds energy {injected[0]:.4e} J, salt {injected[1]:.4e} kg, volume "
           f"{injected[2]:.4e} m3 ({np.abs(injected / before)} of storage); residual {gap - injected} tol {tol}")
     assert np.all(np.abs(gap - injected) <= tol)
