@@ -44,7 +44,8 @@ Rules the forms follow
     step.  WRF divides the fluxes by the density after the heating of the step: up to
     0.14 kg/m^2 in one 300 s step;
   - settling takes at most the cloud water of a level out of it.  WRF has no such limit
-    where w < 0.1 m/s: a 1 m level can lose several times its cloud water in 300 s.
+    where w < 0.1 m/s: a 1 m level can lose several times its cloud water in 300 s;
+  - traces below 1e-12 kg/kg of a species, which WRF deletes, go to the vapour.
 * Heavy rain of many small drops with graupel, where WRF reads past the end of its
   rain-graupel tables (module docstring of :mod:`.thompson_wrf`): the last entry is kept.
 
@@ -245,7 +246,7 @@ _LN_DIGITS = np.log(np.arange(1, _DIGITS + 2))
 #: ln of the mean of v over the mean of v truncated to its first digit, v log-uniform.
 _DECADE_SHIFT = math.log(_DIGITS / np.sum(np.arange(1, _DIGITS + 1) * np.diff(_LN_DIGITS)))
 _X_LO, _X_HI = 1, 48                 # whole-degree nodes of the freezing tables
-_X_MIN = 0.01                        # E(x) held below (WRF: no freezing at x <= 0)
+_X_MIN = 1.0e-6                      # E(x) held below (WRF: no freezing at x <= 0)
 _LOG10_IN_MAX, _T_ADJ = 6.0, 3.0     # Nt_IN(55) = 1e6; T_adjust = 3 - log10 N_IN
 _M_IN_1E3, _M_IN_1E6 = 28, 55        # ice-nuclei indices with T_adjust = 0 and -3
 

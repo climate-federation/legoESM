@@ -188,9 +188,9 @@ def _deep(a):
 
 @pytest.mark.parametrize("tag", ONE_STEP + MANY_STEPS)
 def test_water_closes_and_nothing_is_negative(tag):
-    """Every level closes its water to WRF's trace amounts (R1 = 1e-12 kg/m^3 for each of
-    five species), and every column closes water and precipitation to the same, unless the
-    input is negative; WRF makes water where rain meets snow or ice and where rain falls.  No mass, number or precipitation is negative, except an input that a dry column
+    """Every level closes its water, and every column water and precipitation, to round-off,
+    unless the input is negative; WRF makes water where rain meets snow or ice and where
+    rain falls, and drops traces (R1 = 1e-12 kg/m^3 for each of five species).  No mass, number or precipitation is negative, except an input that a dry column
     hands back untouched."""
     a, dt, opt = GEN.inputs(FX, tag)
     leaks = {}
@@ -198,7 +198,7 @@ def test_water_closes_and_nothing_is_negative(tag):
         o = GEN.step(_deep(a), dt, opt, smoothing=sm, cloud_sed_to_rain=True)
         made = np.abs(np.asarray(sum(getattr(o, v) - a[v] for v in WATER)))
         made = np.where(np.all([np.asarray(a[v]) >= 0.0 for v in WATER], axis=0), made, 0.0)
-        leaks[form] = made > 10.0 * W.R1
+        leaks[form] = made > (1e-15 if form == "smooth" else 10.0 * W.R1)
         print(tag, form, made.size, "levels,", int(leaks[form].sum()), "make water, at most",
               float(made.max()), "elsewhere", float(np.where(leaks[form], 0.0, made).max()))
     assert not np.any(leaks["smooth"])
@@ -215,8 +215,7 @@ def test_water_closes_and_nothing_is_negative(tag):
         j = int(np.where(fine, miss[form], 0.0).argmax())
         print(tag, form, "column water made at most", miss[form][j], "kg/m2 of",
               (before * mass).sum(1)[j], "in", FX[f"{tag}_names"][j])
-    allowed = 5.0 * W.R1 * mass.sum(1) + 1e-13 * (before * mass).sum(1)
-    assert np.all((miss["smooth"] <= allowed)[fine])
+    assert np.all((miss["smooth"] <= 1e-13 * (before * mass).sum(1))[fine])
     o = GEN.step(a, dt, opt)
     for v in WATER + ("ni", "nr", "nc", "nwfa", "nifa") + GEN.PPT:
         x, had = np.asarray(getattr(o, v)), np.asarray(a.get(v, 0.0))

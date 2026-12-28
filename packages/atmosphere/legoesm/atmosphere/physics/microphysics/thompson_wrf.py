@@ -1646,6 +1646,11 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     qs_out = jnp.where(qs_out <= R1, 0.0, qs_out)
     qg_out = qg1d + qgten * dt
     qg_out = jnp.where(qg_out <= R1, 0.0, qg_out)
+    if sm.close_water_budget:
+        # traces below R1, dropped from the input and from the result, go to the vapour
+        qv_out = qv_out + sum(jnp.maximum(0.0, x) + ten * dt - out for x, ten, out in (
+            (qc, qcten, qc_out), (qi, qiten, qi_out), (qr, qrten, qr_out), (qs, qsten, qs_out),
+            (qg, qgten, qg_out)))
     if aero:
         nc_out = jnp.maximum(_NC_MIN / rho, jnp.minimum(nc1d + ncten * dt, W.NT_C_MAX))
         qc_pos = qc_out > R1
