@@ -691,7 +691,11 @@ def _run_flags_off(route, output):
             patch.setattr(PhysicsPipeline, "physics_step_no_rad", observe_physics)
         driver = _run_driver(route, "off", output, config=config)
     if route == "mpas":
-        structures["_sfc_diag"] = len(driver.model._sfc_diag)
+        from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
+
+        # Slots beyond the shared list; the list itself grows with other features (929ca60f1f).
+        structures["_sfc_diag"] = len(driver.model._sfc_diag) - len(
+            MPAS_SFC_DIAG_BASE_KEYS + MPAS_SFC_DIAG_EXTRA_KEYS)
     if route == "latlon-scan":
         assert set(structures) == {"pack_carry", "pack_forcing", "no_convective_physics_output"}
     (output / "structures.json").write_text(json.dumps(structures, sort_keys=True))
