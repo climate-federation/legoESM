@@ -987,9 +987,9 @@ def test_tracer_step_closes_its_budget_and_checks_its_sinks(setup):
         + 1e-3 * jnp.cos(grid.lat2d) ** 2 * jnp.cos(2 * grid.lon2d))))
     W0, q = sp.speedy_tracer_mass(s, grid, ops.dhs), s.tracers["q_v"]
 
-    def run(share, masses=W0):
+    def run(share, masses=W0, air_sink=1e-4):
         ph = _tend(s, grid, tracers={"q_v": -share * q / dt},
-                   lnps=jnp.full((48, 96), -1e-4 / dt))
+                   lnps=jnp.full((48, 96), -air_sink / dt))
         return sp.speedy_tracer_step(s, masses, end, grid, ops, cfg, dt, ph, s), ph
     (W1, _, _, R, deficit), ph = run(0.5)
     src, _, local = sp.speedy_physics_air_sources(ph, s, grid, ops)
@@ -1001,8 +1001,12 @@ def test_tracer_step_closes_its_budget_and_checks_its_sinks(setup):
         assert abs(left) < 1e-13 * total
         assert abs(float((np.asarray(R[k]) * a).sum())) > 1e-7 * total
     assert float(deficit) == 0.0
-    assert float(run(1.0 - 2e-4)[0][4]) == 0.0      # with the air sink: drained
-    assert float(run(1.0 + 1e-9)[0][4]) > 0.0
+    (W1, _, _, _, deficit), ph = run(1.0, air_sink=0.0)      # drained exactly:
+    taken = -dt * sp.speedy_physics_air_sources(ph, s, grid, ops)[0]["q_v"]
+    assert bool(jnp.any(taken > W0["q_v"]))                  # round-off above
+    assert float(deficit) == 0.0
+    assert float(jnp.abs(W1["q_v"]).max()) < 1e-14 * float(W0["q_v"].max())
+    assert float(run(1.0 + 1e-9, air_sink=0.0)[0][4]) > 0.0
     bad = {**W0, "one": W0["one"].at[1, 2, 3].set(jnp.nan)}
     assert np.isnan(float(run(0.5, bad)[0][4]))
 
