@@ -928,8 +928,8 @@ def test_from_values_refuses_a_value_outside_its_range_instead_of_clamping():
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
     row = {s.constraint.name: s.default for s in LATLON_DYNAMICS_TRAINABLE}
     TrainableOceanParams.from_values(row, LATLON_DYNAMICS_TRAINABLE)
-    with pytest.raises(ValueError, match="A_h=24999"):
-        TrainableOceanParams.from_values(dict(row, A_h=24999.0), LATLON_DYNAMICS_TRAINABLE)
+    with pytest.raises(ValueError, match="A_h=4999"):
+        TrainableOceanParams.from_values(dict(row, A_h=4999.0), LATLON_DYNAMICS_TRAINABLE)
 
 
 def _checked_toy(bad_draws, extra):
