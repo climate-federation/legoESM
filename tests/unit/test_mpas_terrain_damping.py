@@ -582,10 +582,10 @@ def test_kh_on_pressure_surfaces_removes_the_terrain_diffusion():
 
 
 # Measured: on pressure surfaces the K_h tendency of a T(p) column over a
-# 2000 m mountain is 4.6 % of the model-surface one (leading term only).
+# 2000 m mountain is 1.0 % of the model-surface one.
 # One fingerprint per mesh precision: the session policy sets it (#2768).
-_KH_RATIO = {"float64": 0.04611050996501522,
-             "float32": 0.04611595575219175}[str(MESH.areaCell.dtype)]
+_KH_RATIO = {"float64": 0.009861168912244844,
+             "float32": 0.009854418110435097}[str(MESH.areaCell.dtype)]
 
 
 def _damped(cfg):

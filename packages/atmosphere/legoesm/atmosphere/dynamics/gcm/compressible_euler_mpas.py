@@ -112,7 +112,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 )
 from legoesm.core.precision import match_leaf_dtypes
 from legoesm.core.sponge import sponge_profile, w_sponge_rate, w_sponge_step
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_damping_with_heat
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
@@ -340,12 +340,13 @@ def mpas_compressible_euler_slow_tendencies(
     du_dt_3d = pv_flux_3d - grad_ke_3d
 
     # Viscosity: the SHARED MPAS momentum dissipation (del2 / del4 with the
-    # inner-del2 reuse) -- one body with the MPAS PE (the same scalar
-    # ``nu_del2 * del2`` product as before, bit for bit).  The PE's div-4
+    # inner-del2 reuse) -- one body with the MPAS PE.  The PE's div-4
     # damping and top del2 sponge stay OFF here: no config selects them on
-    # this lane and their KE loss has no recorded sink (#2900).
-    du_dt_3d = mpas_momentum_dissipation(
-        du_dt_3d, u_3d, mesh, _CEDissipation(config.nu_del2, config.nu_del4))
+    # this lane.
+    damping, damping_heat = mpas_damping_with_heat(
+        u_3d, mesh, _CEDissipation(config.nu_del2, config.nu_del4))
+    if damping is not None:
+        du_dt_3d = du_dt_3d + damping
 
     # Horizontal divergences batched.  ``divergence_cell_3d`` does a
     # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the
@@ -361,6 +362,25 @@ def mpas_compressible_euler_slow_tendencies(
     div_uw_3d = _div_outputs[..., 1]
     # Theta advection and diffusion are in the acoustic loop, on its mass flux.
     dtheta_p_dt = jnp.zeros_like(theta_p)
+    if damping is not None or config.K_h > 0:
+        _, loading, _, _, T_m = mpas_nh_energy_terms(
+            _energy_fields(state), height_coord, terrain_metric, mesh, config)
+        theta = theta_0 + theta_p
+        heat_capacity = (constants.c_pd * T_m / theta).astype(theta_p.dtype)
+    if damping is not None:
+        # The kinetic energy the damping took heats the same air at fixed
+        # density: c_vd dT_m = (1 + q_t) heat, d ln(theta) = c_vd/c_pd d ln(T_m).
+        dtheta_p_dt = damping_heat * loading.astype(theta_p.dtype) / heat_capacity
+    if config.K_h > 0:
+        # The acoustic loop's K_h flux F keeps the content of theta.  Its energy
+        # C div(F), C = c_p T_m / theta, is not a flux where pressure varies along
+        # the level; with the work F.grad(C) returned to the air it is div(C F).
+        F = (config.K_h * J_edge[:, None] * cell_to_edge_avg_3d(rho_total, mesh)
+             * gradient_edge_3d(theta_p, mesh))
+        both = divergence_cell_3d(jnp.concatenate(
+            [F * cell_to_edge_avg_3d(heat_capacity, mesh), F], axis=-1), mesh)
+        dtheta_p_dt = dtheta_p_dt + (both[:, :nlev] / heat_capacity - both[:, nlev:]) / (
+            J[:, None] * rho_total)
 
     # --- 2. Vertical advection of u ---
     # Transport through z* surfaces uses Omega = w - u.grad z (MPAS-A).

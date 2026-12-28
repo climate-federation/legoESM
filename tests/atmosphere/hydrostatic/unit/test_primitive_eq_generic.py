@@ -157,9 +157,12 @@ def test_mpas_unchanged_terms_match(kind, damp):
     same = [("dps", new.dp_s_dt.data, old.dp_s_dt.data),
             ("dq", new.tracer_tendencies["q_v"].data, old.tracer_tendencies["q_v"].data)]
     if kind == "sigma":
-        # sigma: only E5 (1/p guard) touches dT, and p_full > p_floor here.
-        same += [("du", new.du_dt.data, old.du_dt.data),
-                 ("dT", new.dT_dt.data, old.dT_dt.data)]
+        same += [("du", new.du_dt.data, old.du_dt.data)]
+        if not damp:
+            # sigma: only E5 (1/p guard) touches dT, and p_full > p_floor here.
+            # Damped, the shared core also returns what the damping takes
+            # (test_mpas_damping_energy.py); the legacy body never did.
+            same += [("dT", new.dT_dt.data, old.dT_dt.data)]
     for name, a, b in same:
         assert _rel(a, b) < _TOL_SAME, (name, _rel(a, b))
     if kind == "hybrid":   # T1 (SB81 PGF), T4 (same discrete ln p), E5

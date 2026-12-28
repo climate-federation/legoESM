@@ -2396,8 +2396,7 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
                             "temperature, physical height, TRiSK KE; "
                             "staggered w KE 0.25 (w_lo^2 + w_hi^2)); sponge (w only, its "
                             "KE returned as heat) + del-4 ON (matrix TC1 "
-                            "settings): del-4 dissipates KE without returning "
-                            "it as heat"),
+                            "settings), its KE returned as heat too"),
                      energy_diagnostic="exact")
 
 

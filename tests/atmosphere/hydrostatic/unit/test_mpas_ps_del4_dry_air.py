@@ -138,7 +138,8 @@ def test_balanced_filter_gradient_wrt_surface_pressure():
 
 @pytest.mark.parametrize("form", ["legacy", "as83"])
 def test_pressure_scale_fixer_off_budgets(form):
-    """Synthetic operator census: signed energy work is debt, not closure.
+    """Synthetic operator census: the shared core moves the air's energy with it,
+    the legacy body does not (its signed energy work is debt).
 
     Positive rates add inventory. Closed spherical mesh; no boundary flux.
     Euler's isolated q*dp update has a quadratic product residual despite
@@ -209,8 +210,9 @@ def test_pressure_scale_fixer_off_budgets(form):
             assert abs(air) <= 1e-12 * gross_air
             assert abs(water) <= 1e-12 * gross_water
             assert abs(air - water) <= 1e-12 * (gross_air + gross_water)  # dry air
-            np.testing.assert_allclose(work, expected, rtol=1e-12, atol=1e-15)
-            assert abs(work) > 1e-12  # uncompensated energy work is resolved
+            assert abs(expected) > 1e-12  # uncompensated energy work is resolved
+            np.testing.assert_allclose(work, expected if form == "legacy" else 0.0,
+                                       rtol=1e-12, atol=1e-12 * abs(float(expected)))
             # Subtracting q*dp inventories incurs rounding at inventory scale,
             # not at the much smaller filter tendency scale. Include the two
             # species, local arithmetic and tree reduction in this bound.
@@ -228,7 +230,7 @@ def test_pressure_scale_fixer_off_budgets(form):
                          energy_W_m2=float(work), euler_water_30s_kg_m2=float(euler[30.0]),
                          euler_water_15s_kg_m2=float(euler[15.0])))
     np.testing.assert_allclose(rows[1]["energy_W_m2"], 0.5 * rows[2]["energy_W_m2"],
-                               rtol=1e-12, atol=1e-15)
+                               rtol=1e-12, atol=1e-12)
     if form == "as83":
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationModel
 

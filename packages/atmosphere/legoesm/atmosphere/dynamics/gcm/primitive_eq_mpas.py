@@ -253,12 +253,12 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # POSITIONAL CONSTRUCTION by existing callers.
     nu_div4: float = 0.0
     # CAM-style global total-energy fixer (``check_energy_fix``): the energy
-    # the dynamics window loses -- the KE removed by the del2 sponge / del4 /
-    # div4 damping and any numerical dissipation -- is returned each step as a
-    # uniform heating (``core.conservation.voronoi_energy_fixer_dT``), before
+    # the dynamics window loses is returned each step as a uniform heating
+    # (``core.conservation.voronoi_energy_fixer_dT``), before
     # physics.  False on the raw dycore (idealized dycore tests unchanged); the
     # driver sets it from ``DycoreConfig.energy_fixer`` (default True, review
-    # 2026-10-10 F15).
+    # 2026-10-10 F15).  The damping needs no fixer: its KE heats the cells it
+    # is taken from (:func:`mpas_damping_with_heat`; not in the legacy body).
     energy_fixer: bool = False
     # (appended last: positional ABI)
     # Tracer names whose vertical del4 filter uses the mass-weighted FLUX form
@@ -300,8 +300,9 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # selection's speed scale [m/s]; both 0 = the hard Zalesak limiter.
     fct_smoothing_width: float = 1.0e-4
     fct_upwind_width_ms: float = 1.0e-3
-    # K_h temperature diffusion on pressure surfaces, leading term (CAM3,
-    # Collins et al. 2004, eq. 3.84): lap_p T = lap T - (dT/dp) B lap(p_s).
+    # K_h temperature diffusion on pressure surfaces: the flux follows
+    # grad_p T = grad T - (dT/dp) B grad(p_s) (CAM3, Collins et al. 2004,
+    # eq. 3.84, takes the leading term of its divergence).
     K_h_pressure_surfaces: bool = False
     # Per-edge damping on a variable-resolution mesh: every horizontal damping
     # coefficient is the finest cells' value times f_p = rho_e**(-p/4) on each
@@ -708,6 +709,19 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
     if config.nu_div4 > 0:
         du_dt_3d = du_dt_3d - config.nu_div4 * _s4(div_damp_del4_3d(u_3d, mesh))
     return du_dt_3d
+
+
+def mpas_damping_with_heat(u_3d, mesh, config, scales=None):
+    """``(du, heat)`` of :func:`mpas_momentum_dissipation`: its wind tendency
+    [m/s^2] and the kinetic energy it takes from each cell's air [J/kg/s], which
+    the caller adds to that cell's heat, so for any layer mass nothing is lost.
+    Signed: a biharmonic damping can add kinetic energy locally.  ``(None,
+    None)`` when no damping is on."""
+    still = jnp.zeros_like(u_3d)
+    du = mpas_momentum_dissipation(still, u_3d, mesh, config, scales)
+    if du is still:
+        return None, None
+    return du, -jax.jvp(lambda u: kinetic_energy_cell_3d(u, mesh), (u_3d,), (du,))[1]
 
 
 def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,

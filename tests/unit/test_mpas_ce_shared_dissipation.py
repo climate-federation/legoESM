@@ -1,7 +1,7 @@
 """MPAS CE momentum dissipation is the shared
 ``primitive_eq_mpas.mpas_momentum_dissipation`` (audit item 7), del2 / del4
 only: the PE's div-4 damping and top del2 sponge are not offered on the CE
-(#2900: no config selects them there and their KE loss has no recorded sink)."""
+(#2900: no config selects them there)."""
 
 import jax
 import jax.numpy as jnp
@@ -46,10 +46,10 @@ def _u(setup, **kw):
 
 @_X64
 def test_ce_calls_shared_dissipation(setup, monkeypatch):
-    assert cem.mpas_momentum_dissipation is pem.mpas_momentum_dissipation
+    assert cem.mpas_damping_with_heat is pem.mpas_damping_with_heat
     seen = []
     real = pem.mpas_momentum_dissipation
-    monkeypatch.setattr(cem, "mpas_momentum_dissipation",
+    monkeypatch.setattr(pem, "mpas_momentum_dissipation",
                         lambda *a, **k: seen.append(1) or real(*a, **k))
     _u(setup, nu_del2=1e4)
     assert seen
@@ -84,7 +84,7 @@ def test_bitwise_equal_to_former_inline_block(setup, dt, kw):
     u = st.u.data.astype(dt)
     du = (0.1 * st.u.data).astype(dt)
     cfg = cem.MPASCompressibleEulerConfig(**kw)
-    got = cem.mpas_momentum_dissipation(du, u, mesh, cem._CEDissipation(cfg.nu_del2, cfg.nu_del4))
+    got = pem.mpas_momentum_dissipation(du, u, mesh, cem._CEDissipation(cfg.nu_del2, cfg.nu_del4))
     want = _legacy_ce(du, u, mesh, cfg)
     assert got.dtype == want.dtype == u.dtype           # mesh operators keep u's dtype
     assert np.array_equal(np.asarray(got).view(np.uint8), np.asarray(want).view(np.uint8))
@@ -103,7 +103,7 @@ def test_ce_offers_no_div4_or_top_sponge():
 def test_ce_dissipation_view_has_options_off(setup, monkeypatch):
     seen = []
     real = pem.mpas_momentum_dissipation
-    monkeypatch.setattr(cem, "mpas_momentum_dissipation",
+    monkeypatch.setattr(pem, "mpas_momentum_dissipation",
                         lambda du, u, mesh, cfg, *a: seen.append(cfg) or real(du, u, mesh, cfg, *a))
     _u(setup, nu_del2=1e4, nu_del4=1e13)
     assert seen and all((c.nu_del2, c.nu_del4, c.nu_div4, c.sponge_del2_top_layers)
