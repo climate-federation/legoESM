@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 
+from legoesm.land import multilayer_land
 from legoesm.land.canopy.radiative_transfer import (
     broadband_albedo, canopy_column_albedo, clm5_canopy_light, clm5_two_stream, split_sw_components)
 from legoesm.land.multilayer_land import step_multilayer_land_with_diagnostics
@@ -47,22 +48,29 @@ def test_the_column_absorbs_what_its_brightness_leaves():
     assert float(x.sw_ground[3, 0]) == pytest.approx(float((1.0 - broadband_albedo(*ALB)[3]) * SW[3]), rel=1e-13)
 
 
+def _own(sw, cosz, ground, elai, esai, kind, snow=0.0):
+    """Per band the light [W/m2] and each type's own two-stream albedo, nothing buried."""
+    par_dir, par_dif, nir_dir, nir_dif, _ = split_sw_components(sw, cosz)
+    out, tall, free = [], jnp.full(sw.shape, 20.0), jnp.zeros(sw.shape)
+    for band, (s_dir, s_dif) in enumerate(((par_dir, par_dif), (nir_dir, nir_dif))):
+        light = s_dir + s_dif
+        f_dif = jnp.where(light > 0.0, s_dif / jnp.where(light > 0.0, light, 1.0), 1.0)
+        out.append((light, jnp.stack([canopy_column_albedo(
+            ground[band], band, elai[:, k], esai[:, k], tall, 0.5 * tall, kind[:, k], free, free,
+            cosz, f_dif, snow) for k in range(3)], 1)))
+    return out
+
+
 def test_a_type_absorbs_its_own_share_where_the_brightness_is_that_of_the_step():
     """Given the column's own two-stream albedo no factor acts: each type's leaves and ground
     absorb what its two-stream says of the beam and the diffuse light."""
-    par_dir, par_dif, nir_dir, nir_dif, _ = split_sw_components(SW, COSZ)
-    alb, own = [], []
-    for band, (s_dir, s_dif) in enumerate(((par_dir, par_dif), (nir_dir, nir_dif))):
-        f_dif = jnp.where(SW > 0.0, s_dif / jnp.where(SW > 0.0, s_dir + s_dif, 1.0), 1.0)
-        each = [canopy_column_albedo(KIND[:, k], ELAI[:, k], ESAI[:, k], GROUND[band], band, COSZ, f_dif)
-                for k in range(3)]
-        alb.append(jnp.sum(SHARE * jnp.stack(each, 1), axis=1))
-        own.append(jnp.stack([(1.0 - a) * (s_dir + s_dif) for a in each], 1))
-    x = _light(alb=alb)
-    total = np.asarray(x.sw_sun + x.sw_sha + x.sw_ground)
+    own = _own(SW, COSZ, GROUND, ELAI, ESAI, KIND)
+    x = _light(alb=[jnp.sum(SHARE * a, axis=1) for _, a in own])
+    vis, nir = ((1.0 - a) * light[:, None] for light, a in own)
     uv = (1.0 - broadband_albedo(jnp.ones(4), jnp.ones(4))) * SW                  # what the UV band adds
-    share_uv = own[0] / jnp.where(SW > 0.0, jnp.sum(SHARE * own[0], axis=1), 1.0)[:, None]
-    np.testing.assert_allclose(total, own[0] + own[1] + share_uv * uv[:, None], rtol=1e-12, atol=1e-12)
+    share_uv = vis / jnp.where(SW > 0.0, jnp.sum(SHARE * vis, axis=1), 1.0)[:, None]
+    np.testing.assert_allclose(x.sw_sun + x.sw_sha + x.sw_ground, vis + nir + share_uv * uv[:, None],
+                               rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("kind,sunlit_leaf_holds_it", [(_SPRUCE, True), (_C4, False), (_CROP, False)])
@@ -135,6 +143,19 @@ def test_plants_hide_the_ground_and_a_buried_plant_takes_nothing():
     assert float(b.sw_ground[0]) < 0.8 * float(a.sw_ground[0])           # spruce over snow
     # crops 0.6 m high under 0.6 m of snow: the ground absorbs all
     np.testing.assert_allclose(b.sw_ground[2], b.sw_net[2], rtol=1e-12)
+
+
+def test_the_step_divides_the_light_with_the_two_stream_of_its_brightness(monkeypatch):
+    """The brightness and the division see the same plants, snow and light: no factor in the
+    step either (snow on the ground and on the leaves, crops half buried)."""
+    seen, real = {}, multilayer_land.clm5_canopy_light
+    monkeypatch.setattr(multilayer_land, "clm5_canopy_light", lambda *a: seen.update(a=a) or real(*a))
+    _step(_COLD._replace(sw_down=jnp.full(3, 200.0)), "clm5",
+          lambda c: _start(c, 268.0, snow=30.0)._replace(W_canopy_snow=jnp.asarray([4.0, 1.0, 0.0])))
+    sw, cosz, vis, nir, ground, share, elai, esai, kind, snow = seen["a"]
+    assert float(snow[0]) > 0.0 and float(elai[2, 0]) < 3.0                        # leaf snow, burial
+    for want, (_, own) in zip((vis, nir), _own(sw, cosz, ground, elai, esai, kind, snow)):
+        np.testing.assert_allclose(jnp.sum(share * own, axis=1), want, rtol=1e-12)
 
 
 def test_leaves_and_ground_share_the_day():
