@@ -79,7 +79,7 @@ def test_the_scheme_is_refused_where_nothing_reads_it():
     cfg, lp, s, _ = _setup()
     run = lambda c, s=s: step_multilayer_land_with_diagnostics(  # noqa: E731
         s, _DRY, c, 1.0, 1800.0, lat=jnp.full(_N, 1.0), land_params=lp)
-    with pytest.raises(ValueError, match="silently inert"):
+    with pytest.raises(ValueError, match="it needs snow_scheme='layered' and canopy_snow_masking"):
         run(cfg._replace(canopy_snow_masking=False, canopy_two_stream_albedo=False, albedo_by_band=False))
     with pytest.raises(ValueError, match="grains"):
         run(cfg, s._replace(snow_radius_layers=None))

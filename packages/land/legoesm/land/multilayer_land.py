@@ -842,9 +842,9 @@ def _step_multilayer_land_impl(
     if config.snow_column.albedo != "age" and not (
             config.snow_scheme == "layered" and config.canopy_snow_masking):
         raise ValueError(
-            f"snow_column.albedo={config.snow_column.albedo!r} is the brightness of the "
-            "layered snowpack under the two-leaf canopy and needs snow_scheme='layered' "
-            "and canopy_snow_masking; anywhere else it would be silently inert")
+            f"snow_column.albedo={config.snow_column.albedo!r} is supported for the "
+            "layered snowpack under the two-leaf canopy only: it needs "
+            "snow_scheme='layered' and canopy_snow_masking")
     if config.canopy_two_stream_albedo and not config.canopy_snow_masking:
         raise ValueError(
             "canopy_two_stream_albedo is the whole-column form of "
