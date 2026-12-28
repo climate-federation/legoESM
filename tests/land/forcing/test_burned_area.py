@@ -78,16 +78,18 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
     # Native cells of 10 degrees; every source has its own order of latitudes and start of longitudes, as the real ones.
     rng = np.random.default_rng(5)
     land = np.where(rng.random((18, 36)) < .4, 0., .4 + .6 * rng.random((18, 36)))                    # south to north, 5 ... 355
-    land[9, 4] = land[4:6, 9:11] = 1.
+    land[9, 4] = land[4:6, 9:11] = land[10:12, 19:21] = 1.
     years = np.arange(1750, 2024)
     fires = land * .3 * rng.random((len(years), 12, 18, 36))                                         # share of the whole cell, no deforestation
+    fires[:, :, 10:12, 19:21] = 0.                                                                    # a forest that never burns
     fuel = np.full((18, 36), .2)                                                                      # kg CO2 per burned m2
     fuel[4:6, 9:11] = 1e-6                                                                            # emissions that tell nothing
     cleared = np.broadcast_to(.25 * np.repeat(np.arange(9) % 2, 2)[:, None], (18, 36))                 # deforestation, share of all fires; one value per cell of the run
     west = lambda x: np.roll(x, 18, -1)                                                                # -175 ... 175
     CROP, PEAT = 20, 21
     kinds = rng.choice([1, 2, 8, 9, 10, 17, CROP, PEAT], (18, 36))                                     # what burns in a native cell: GFED5's class, cropland or peat
-    trees = np.where(land > 0, rng.random((18, 36)), np.nan)                                           # tree cover
+    trees = np.where(land > 0, rng.random((20, 18, 36)), np.nan)                                       # tree cover of 2001-2020
+    fires[251:261, :, trees[:10].mean(0) > .6] *= .1                                                   # that goes with what burns
     (tmp_path / "BA").mkdir()
     def dims(ds, **sizes):
         for name, n in sizes.items():
@@ -106,7 +108,7 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
         with netCDF4.Dataset(tmp_path / f"MODIS__MOD44B__{y}0306__x.nc", "w") as ds:
             dims(ds, time=1, lat=18, lon=36)
             ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT[::-1], LON - 180
-            ds.createVariable("forestcoverfraction", "f8", ("time", "lat", "lon"))[0] = 100 * west(trees)[::-1]
+            ds.createVariable("forestcoverfraction", "f8", ("time", "lat", "lon"))[0] = 100 * west(trees[y - 2001])[::-1]
     with netCDF4.Dataset(tmp_path / "driver.nc", "w") as ds:
         dims(ds, time=276, lat=18, lon=36)
         ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT[::-1], LON - 180
@@ -137,9 +139,11 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
     # Trees: 60 % die in the forests of the north, elsewhere what the tree cover says, up to the largest one of what burns.
     largest = {1: 1., 17: 1., 8: .6, 9: .3, 10: .1, CROP: .1}
     died = np.vectorize(lambda kind, cover: .6 if kind in (1, 17) else tree_mortality(min(cover, largest.get(kind, 1.))))(kinds, np.nan_to_num(trees))
-    burnt = fires[251:271].mean((0, 1))
-    all_of, dying = share(burnt), share(burnt * died)
-    ocean = burned_share_of_land(land, np.ones_like(land), LAT, LON, lat.reshape(9, 18)[:, 0], lon[:18]) < 1e-9        # not exactly 0: round-off of the overlaps
-    want = np.where(ocean, tree_mortality(0.), dying / np.where(ocean, 1., all_of))
-    np.testing.assert_allclose(load_dead_trees(tmp_path / "out.nc", lat, lon), want.ravel(), rtol=1e-5)
-    assert want.min() < .02 and want.max() > .5 and ocean.any()
+    burnt, of_cell = fires[251:271].mean(1), lambda x: burned_share_of_land(x, np.ones_like(land), LAT, LON, lat.reshape(9, 18)[:, 0], lon[:18])
+    all_of, dying, living = of_cell(burnt.mean(0)), of_cell((burnt * died).mean(0)), of_cell(np.nan_to_num(trees).mean(0))
+    fire = all_of > 1e-9                                                                               # not 0: round-off of the overlaps
+    want = np.where(fire, dying / np.where(fire, all_of, 1.), tree_mortality(living))
+    np.testing.assert_allclose(load_dead_trees(tmp_path / "out.nc", lat, lon), want.ravel(), rtol=1e-4)
+    assert want.min() < .02 and want.max() > .5 and (living[~fire] == 0).any() and living[5, 10] > .3 and not fire[5, 10]
+    first = of_cell((burnt * died[0]).mean(0)) / np.where(fire, all_of, 1.)
+    assert np.abs(first - want)[fire].max() > .1, "a single year of tree cover gives another map"

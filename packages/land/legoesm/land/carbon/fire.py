@@ -14,11 +14,11 @@ share ``f`` of the month takes ``1 - (1 - L)**f`` of the pool, with ``L = A (bur
 killed)``: the steps of a month compound to exactly ``L``.  All losses are taken from the same
 state, then the transfers are added, so the column loses exactly what the atmosphere receives.
 
-Trees survive most fires.  Only the share that dies loses its pools (:func:`tree_mortality`): nine
-tenths of the area that burns are savanna, grassland and cropland.  With CLM5's values for the
-stems, made for CLM5's own fires in stands of trees, that area burns 16 PgC of wood a year
-(2001-2008, wood pools of the hourly model); GFED5's fires of all fuels emit 3.0 without
-deforestation and peat.
+Nine tenths of the area that burns are savanna, grassland and cropland, where the trees survive.
+So only the share of the trees that dies loses its pools (:func:`tree_mortality`).  With CLM5's
+values for the stems, made for CLM5's own fires in stands of trees, all that area would burn 16 PgC
+of wood a year (2001-2008, wood pools of the hourly model); GFED5's fires of all fuels emit 3.0
+without deforestation and peat.
 
 Known differences from DALEC993, which steps by the month:
 
