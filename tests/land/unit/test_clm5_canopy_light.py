@@ -99,7 +99,7 @@ def test_smooth_where_the_two_extinctions_meet():
     def ground(cz):
         return clm5_two_stream(jnp.asarray(3.0), 0.9, leaf["rhol"], leaf["taul"], leaf["rhos"], leaf["taus"],
                                leaf["xl"], cz, jnp.asarray(0.3))
-    # the sun height where K = h, by bisection on the sign of the closed form's own gap
+    # the sun height where K = phi1 / cz + phi2 (the code's own) meets h (CLM5's, written out here)
     from legoesm.land.canopy.radiative_transfer import _clm5_leaf_angle
     phi1, phi2 = (float(v) for v in _clm5_leaf_angle(jnp.asarray(leaf["xl"])))
     rho, tau = 0.10 * 0.9 + 0.16 * 0.1, 0.05 * 0.9 + 0.001 * 0.1
