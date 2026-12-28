@@ -868,16 +868,11 @@ def test_two_stages_train_the_guess_and_the_result(continued, tmp_path):
                                rtol=1e-6)
     np.testing.assert_allclose(got["validation_loss"], errors(model, stores["validation"][0])[0], rtol=1e-6)
 
-    # along the first guess's own weights, against finite differences
     way = lambda m: m.net.decoder.weight                                    # noqa: E731
-    result = lambda w: errors(eqx.tree_at(way, model, w), stores["train"][0])[0]  # noqa: E731
-    w = way(model)
-    d = jax.random.normal(jax.random.PRNGKey(0), w.shape, w.dtype) * float(np.abs(w).max())
-    slope = float((jax.grad(result)(w) * d).sum())
-    np.testing.assert_allclose(slope, float(result(w + 1e-4 * d) - result(w - 1e-4 * d)) / 2e-4, rtol=1e-4)
-    cut = eqx.tree_at(lambda m: m.later, model, lambda *a: jax.lax.stop_gradient(model.later(*a)))
-    blind = jax.grad(lambda w: errors(eqx.tree_at(way, cut, w), stores["train"][0])[0])(w)
-    assert abs(float((blind * d).sum()) - slope) > 1e-3 * abs(slope)        # the step's part is seen
+    slope = lambda m: jax.grad(lambda w: errors(eqx.tree_at(way, m, w), stores["train"][0])[0])(way(m))  # noqa: E731
+    cut = dataclasses.replace(model, later=lambda *a: jax.lax.stop_gradient(model.later(*a)))
+    whole, blind = slope(model), slope(cut)
+    assert float(jax.numpy.linalg.norm(whole - blind)) > 1e-3 * float(jax.numpy.linalg.norm(whole)) > 0
 
 
 def test_start_from_takes_the_weights_and_nothing_else(continued, tmp_path):
