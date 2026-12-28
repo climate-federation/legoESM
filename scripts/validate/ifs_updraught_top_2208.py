@@ -10,6 +10,7 @@
 ``columns --out DIR --era5 DIR...``   those ERA5 model-level columns on their own
     137 levels, on nested coarser grids, on CAM L32 and on CAM L32 with every
     layer split; type, cloud top, heating.  One file per grid.
+``cost --out DIR --era5 DIR...``   wall time of the scheme on each of these grids.
 ``report --out DIR``   every grid of the columns part against L137.
 
 Everything runs the full host wrapper (``ifs_faithful_convection``) and changes
@@ -27,6 +28,7 @@ import math
 from pathlib import Path
 import random
 import subprocess
+import timeit
 from unittest.mock import patch
 
 import jax
@@ -35,7 +37,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.atmosphere.physics._ifs_thermo import lego_thermo
-from legoesm.atmosphere.physics._shared import hydrostatic_geopotential
+from legoesm.atmosphere.physics._shared import cam_fv_heights
 from legoesm.atmosphere.physics.convection import _ifs_cuascent as ascent
 from legoesm.atmosphere.physics.convection import _ifs_cumastrn as master
 from legoesm.atmosphere.physics.convection import _ifs_faithful as host
@@ -106,13 +108,10 @@ def _with_stages(column, scale):
 
 
 def ifs_geopotential(T, q_v, p_half):
-    """Full-level geopotential as IFS forms it (GPGEO, Simmons and Burridge 1981):
-    phi(lower half level) + alpha*R*Tv, alpha = 1 - p_up/dp*ln(p_lo/p_up).  The wrapper
-    takes the middle of the two half-level values, alpha = ln(p_lo/p_up)/2."""
-    _, half = hydrostatic_geopotential(T, q_v, p_half)
-    up, lo = p_half[:, :-1], p_half[:, 1:]
-    ln = jnp.log(lo / up)
-    return half[:, 1:] + (1.0 / ln - up / (lo - up)) * (half[:, :-1] - half[:, 1:]), half
+    """Full-level geopotential as IFS forms it (gpgeo.F90: phi(lower half level) +
+    alpha*R*Tv, alpha = 1 - p_up/dp*ln(p_lo/p_up)), which is CAM's finite-volume height.
+    The wrapper takes the middle of the two half-level values, alpha = ln(p_lo/p_up)/2."""
+    return tuple(lego_thermo().RG * z for z in cam_fv_heights(T, p_half, q_v))
 
 
 def run(col, *, config=None, constant=None, scale=None, geopotential=None):
@@ -332,7 +331,7 @@ COLUMN_ARMS = {
     "openifs, entrainment x 0.5": dict(config=OPENIFS, scale={"entrorg": 0.5}),
     "openifs, entrainment x 2": dict(config=OPENIFS, scale={"entrorg": 2.0}),
     "openifs, buoyancy work x 3": dict(config=OPENIFS, constant=BUOYANCY_X3),
-    "openifs, IFS full-level height": dict(config=OPENIFS, geopotential=ifs_geopotential),
+    "IFS full-level height": dict(geopotential=ifs_geopotential),
 }
 
 
@@ -548,9 +547,7 @@ def main_columns(out_dir, folders, only=None):
             s = column_statistics(col, host_out, o, stages)
             if label == "openifs":
                 s["ends"], error = end_reasons(stages, s["trigger_type"])
-                print(name, "updraughts of the trigger-deep columns end by", dict(zip(
-                    ("?",) + ENDS, np.bincount(s["ends"][s["trigger_type"] == 1], minlength=4)
-                    .tolist())), "largest error of the rebuilt K %.1e m2/s2" % error, flush=True)
+                print(name, "largest error of the rebuilt K %.1e m2/s2" % error, flush=True)
             res.update({f"{label}|{k}": v for k, v in s.items()})
             print(name, label, "types", np.bincount(s["type"], minlength=4), "at the trigger",
                   np.bincount(s["trigger_type"], minlength=4), "mean heating %.3f W/m2"
@@ -587,8 +584,10 @@ def compare_columns(s, ref):
     # an updraught instead of the last level with one
     one_layer = lost & (s["type"] > 0) & (s["base"] - s["next_top"] >= master.RDEPTHS / 100.0)
     both = deep & rdeep
+    ends = {} if "ends" not in s else dict(ends=dict(zip(
+        ("not named",) + ENDS, np.bincount(s["ends"][trig], minlength=4).tolist())))
     q = lambda x: [float(v) for v in np.percentile(x, (25, 50, 75))] if x.size else None
-    return dict(
+    return ends | dict(
         types=np.bincount(s["type"], minlength=4).tolist(),
         trigger_types=np.bincount(s["trigger_type"], minlength=4).tolist(),
         trigger_deep_lost=int(lost.sum()), lost_by_one_layer=int(one_layer.sum()),
@@ -607,22 +606,40 @@ def compare_columns(s, ref):
         heating_correlation=float(np.corrcoef(s["heating"], ref["heating"])[0, 1]))
 
 
+def main_cost(out_dir, folders):
+    """Wall time of the scheme on every grid: all columns in one compiled call."""
+    c, wall = read_folders(folders), {}
+    cfg = BechtoldConfig(use_ifs_ascent=True, dx_m=_DX)
+    f = jax.jit(lambda col: host.ifs_faithful_convection(
+        **col, dt=oracle.DT, config=cfg, out_ctor=ConvectionOutput)[0].dT_dt)
+    for name, g in grids(c).items():
+        col = on_grid(c, g)
+        f(col).block_until_ready()              # compiles
+        wall[name] = min(timeit.repeat(lambda: f(col).block_until_ready(), number=1, repeat=5))
+        print(name, "%.3f s for %d columns" % (wall[name], len(c["ph"])), flush=True)
+    (Path(out_dir) / "cost.json").write_text(json.dumps(
+        dict(provenance=_provenance(), seconds=wall), indent=1) + "\n")
+
+
 def main_report(out_dir):
     data, nlev = read_columns(out_dir)
     ref = data[REFERENCE]
-    out = {g: {a: compare_columns(s, ref["openifs" if a.startswith("openifs") else a])
+    out = {g: {a: compare_columns(s, ref["openifs" if a.startswith("openifs") else "default"])
                for a, s in arms.items()} for g, arms in data.items()}
+    for g, arms in data.items():
+        out[g]["IFS full-level height, against this grid's default"] = compare_columns(
+            arms["IFS full-level height"], arms["default"])
     for g in sorted(out, key=nlev.get):
         for a, r in out[g].items():
-            print(f"{g:12s} {a}", json.dumps(
-                r, default=float).replace('"', ""), flush=True)
+            print(f"{g:12s} {a}", json.dumps(r).replace('"', ""), flush=True)
     (Path(out_dir) / "report.json").write_text(json.dumps(dict(nlev=nlev, grids=out), indent=1)
                                                + "\n")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("part", choices=("levels", "openifs", "extract", "columns", "report"))
+    ap.add_argument("part", choices=("levels", "openifs", "extract", "columns", "cost",
+                                          "report"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--era5", nargs="+", default=[])
     ap.add_argument("--only", nargs="+", help="grid names of the columns part")
@@ -637,6 +654,8 @@ def main(argv=None):
         main_extract(a.out, a.date, a.hour)
     elif a.part == "openifs":
         main_openifs(a.out, a.build, a.era5)
+    elif a.part == "cost":
+        main_cost(a.out, a.era5)
     elif a.part == "report":
         main_report(a.out)
     else:

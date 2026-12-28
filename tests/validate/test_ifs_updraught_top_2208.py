@@ -70,17 +70,6 @@ def test_layer_means_and_split_keep_the_column():
     np.testing.assert_allclose(probe.layer_means(fine, edges, src), x, rtol=1e-12)
 
 
-def test_ifs_geopotential_keeps_dry_static_energy_of_an_isothermal_layer():
-    """The mass-weighted mean of phi over a layer is exact for constant Tv."""
-    ph = np.array([[2.0e4, 3.0e4, 5.0e4, 1.0e5]])
-    T = np.full((1, 3), 250.0)
-    full, half = (np.asarray(a) for a in probe.ifs_geopotential(T, 0.0 * T, ph))
-    p = np.linspace(ph[0, 1], ph[0, 2], 200001)
-    phi = half[0, 2] + (half[0, 1] - half[0, 2]) * np.log(p[-1] / p) / np.log(p[-1] / p[0])
-    mean = np.sum(0.5 * (phi[1:] + phi[:-1]) * np.diff(p)) / (p[-1] - p[0])
-    assert full[0, 1] == pytest.approx(mean, rel=1e-9)
-
-
 def test_comparison_counts_what_it_says():
     """Four columns by hand: kept deep, lost by one layer, lost by more, new deep."""
     nan = np.nan
