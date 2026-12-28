@@ -882,11 +882,12 @@ CLUBB_HOST_CHOICES = {
     "clubb_rcm_supersat": ("rcm_supersat", ("off", "cam21")),
     "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
     "clubb_levels": ("levels", ("release", "cesm")),
+    "clubb_friction_heating": ("friction_heating", ("local", "column")),
 }
 # Of these, the ones that act on the cloud liquid of the closure and so need
 # clubb_liquid_partition.  The mixing diffuses the host's own tracers.
 CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {
-    "clubb_hydrometeor_mixing", "clubb_levels"}
+    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -3042,6 +3043,10 @@ class ExperimentConfig(NamedTuple):
     # with the lowest layer's pressure).  None = the scheme default ("release").
     # Prognostic CLUBB only.
     clubb_levels: str | None = None
+    # CLUBBConfig.friction_heating: "local" | "column" (the heat of the wind energy lost to
+    # turbulence: into the layer that lost it, or evenly over the mixed column as in CAM).
+    # None = the scheme default ("local").  Prognostic CLUBB only.
+    clubb_friction_heating: str | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?

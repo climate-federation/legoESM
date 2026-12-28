@@ -2141,6 +2141,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
                              "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
                              "scheme's own (cam21).")
+    parser.add_argument("--clubb-friction-heating", type=str, default=None,
+                        choices=("local", "column"),
+                        dest="clubb_friction_heating",
+                        help="CLUBBConfig.friction_heating: the heat of the wind "
+                             "energy lost to turbulence goes into the layer that "
+                             "lost it (local) or evenly per mass over the column "
+                             "CLUBB mixes, as in CAM (column). Default: the "
+                             "scheme's own (local).")
     parser.add_argument("--clubb-levels", type=str, default=None,
                         choices=("release", "cesm"),
                         dest="clubb_levels",
@@ -4384,6 +4392,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_rcm_supersat_rel_width=args.clubb_rcm_supersat_rel_width,
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
         clubb_levels=args.clubb_levels,
+        clubb_friction_heating=args.clubb_friction_heating,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
