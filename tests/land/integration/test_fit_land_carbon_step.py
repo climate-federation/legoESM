@@ -75,11 +75,14 @@ def test_years_side_by_side_equal_separate_runs():
 def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     values, batch, start = world([293., 300.], [150., 220.])
     monthly, _, _ = eqx.filter_jit(T.forward_year)(values, batch, start)
-    observed, weight = jnp.full((12, 2), jnp.nan).at[0].set(monthly['LAI'][0] * 1.1), jnp.array([1., 2.])
+    observed = dict(LAI=jnp.full((12, 2), jnp.nan).at[0].set(monthly['LAI'][0] * 1.1), biomass=monthly['biomass'] * .9)
+    weight = dict(LAI=jnp.array([1., 2.]), biomass=jnp.array([1., 2.]) / 1e6)
+    assert np.all(np.asarray(monthly['biomass']) > 1000.)
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
     (_, aux), g = gradient(values, batch, start, observed, weight)
     loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight)[0])
-    for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.)):
+    for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
+                               ('initial', 'C_wood', 1.)):
         def moved(h):
             v = {k: dict(x) for k, x in values.items()}
             v[group][name] = v[group][name].at[1].add(h * scale)
@@ -92,7 +95,8 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     broken = batch._replace(forcing=batch.forcing._replace(q_lowest=batch.forcing.q_lowest.at[0, 0].set(jnp.nan)))
     (_, aux_b), g_b = gradient(values, broken, start, observed, weight)
     assert float(aux_b[2]['failed'][0]) > 0 and float(aux_b[2]['failed'][1]) == 0
-    np.testing.assert_allclose(aux_b[0][1], aux[0][1], rtol=1e-11)
+    for k in observed:
+        np.testing.assert_allclose(aux_b[0][k][1], aux[0][k][1], rtol=1e-11)
     assert any(np.isnan(a[0]) for a in jax.tree.leaves(g_b)), 'the failing place must really have a NaN adjoint here'
     assert all(np.isfinite(b).all() for b in jax.tree.leaves(g))
     for a, b in zip(jax.tree.leaves(g_b), jax.tree.leaves(g), strict=True):
