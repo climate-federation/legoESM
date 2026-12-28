@@ -1,5 +1,6 @@
-"""The SPEEDY core adds the physics increment to both leapfrog levels BEFORE the
-dynamics (speedy_pe._physics_first)."""
+"""The SPEEDY core adds the physics before the dynamics: the increment on level
+n, moved back by one step of the wind on the older level, and the tracer sources
+at the start of the transport (speedy_pe._physics_first, speedy_tracer_step)."""
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -7,10 +8,10 @@ import pytest
 
 from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis
+from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis, sh_synthesis
 from legoesm.grids.vertical import create_sigma_coordinate
 
-NLEV, DT = 5, 2700.0
+NLEV, DT, WAVE = 5, 2700.0, (20, 18)      # the wind turns the wave by 0.36 per step
 
 
 @pytest.fixture(scope="module")
@@ -38,65 +39,102 @@ def setup():
     set_policy(old)
 
 
-def _tendency(state, **spectral):
-    """A physics tendency: zero except the given spectral arrays [1/s]."""
+def _tendency(state, tracers=None, **spectral):
+    """A physics tendency: zero except the given spectral and tracer arrays [1/s]."""
     zero = {k: getattr(state, k).replace(data=jnp.zeros_like(getattr(state, k).data))
             for k in ("vor_hat", "div_hat", "T_hat", "lnps_hat")}
-    return state._replace(tracers={}, **{**zero, **{
+    return state._replace(tracers=tracers or {}, **{**zero, **{
         k: getattr(state, k).replace(data=v) for k, v in spectral.items()}})
 
 
+def _mode(grid):
+    return int(np.flatnonzero((np.asarray(grid.ls) == WAVE[0])
+                              & (np.asarray(grid.ms) == WAVE[1]))[0])
+
+
 def test_strongly_damped_waves_in_a_strong_wind_do_not_grow(setup):
-    """Physics takes 90 % of every short wave per step; the wind turns zonal
-    wavenumber 18 by 0.38 per step.  With the increment added after the
-    dynamics these waves grew by 1.1 to 1.2 per step."""
+    """Physics takes 90 % of every short wave per step.  With the increment
+    added after the dynamics these waves grew by 1.1 to 1.2 per step."""
     grid, sigma, cfg, ops, state = setup
-    ls, ms = np.asarray(grid.ls), np.asarray(grid.ms)
-    short = jnp.asarray(ls >= 5)[:, None]
+    short = jnp.asarray(np.asarray(grid.ls) >= 5)[:, None]
 
     def damping(st, *_):
         return _tendency(st, vor_hat=-0.9 / DT * short * st.vor_hat.data,
                          div_hat=-0.9 / DT * short * st.div_hat.data,
                          T_hat=-0.9 / DT * short * st.T_hat.data)
 
-    i = np.flatnonzero((ls == 20) & (ms == 18))[0]
-    sign = 1e-10 * (-1.0) ** np.arange(NLEV)
     start = state._replace(vor_hat=state.vor_hat.replace(
-        data=state.vor_hat.data.at[i].add(sign)))
+        data=state.vor_hat.data.at[_mode(grid)].add(
+            1e-10 * (-1.0) ** np.arange(NLEV))))
     step = jax.jit(lambda c: sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, DT,
                                                      damping))
     carry = sp.speedy_startup(start, grid, sigma, ops, cfg, DT, damping)
     for _ in range(40):
         carry = step(carry)
-    # wavenumber 18 only: the background adjusts a little in its zonal mean
-    left = float(np.abs(np.asarray(carry.curr.vor_hat.data)[ms == 18]).max()) / 1e-10
+    # its zonal wavenumber only: the background adjusts a little in its zonal mean
+    left = np.abs(np.asarray(carry.curr.vor_hat.data)[
+        np.asarray(grid.ms) == WAVE[1]]).max() / 1e-10
     print("SHORT_WAVES_LEFT", left)
     assert left < 0.1
 
 
-def test_a_step_with_physics_is_a_step_from_the_updated_levels(setup):
+def test_an_increment_travels_like_the_same_wave_in_the_start_state(setup):
+    """A vorticity wave put in by the physics of one step moves on like the
+    wave that was there from the start (measured 4 %: the semi-implicit terms
+    take the first step over 2 dt).  With the same increment on both levels,
+    before or after the dynamics, it was off by 37 %.  Almost no del^4 here: an
+    increment gets two steps of it on entering, not one."""
+    grid, sigma, cfg, _, state = setup
+    cfg = cfg._replace(pe_smoothing=(2 * DT, 1.9e13, 2, 0.0, 8))
+    ops = sp.speedy_operators(grid, sigma, cfg)
+    i, size = _mode(grid), 1e-9
+    wave = jnp.zeros_like(state.vor_hat.data).at[i].set(size)
+    step = jax.jit(lambda c, ph: sp.speedy_leapfrog_step(
+        c, grid, sigma, ops, cfg, DT, physics_tend=ph))
+    none, kick = _tendency(state), _tendency(state, vor_hat=wave / DT)
+
+    def track(carry, ph):
+        out = []
+        for _ in range(5):
+            out.append(complex(carry.curr.vor_hat.data[i, 2]) / size)
+            carry, ph = step(carry, ph), none
+        return np.array(out)
+    there = track(sp.speedy_startup(state._replace(vor_hat=state.vor_hat.replace(
+        data=state.vor_hat.data + wave)), grid, sigma, ops, cfg, DT), none)
+    put_in = track(step(sp.speedy_startup(state, grid, sigma, ops, cfg, DT), none), kick)
+    # ``there`` starts one step after its start state, ``put_in`` at the kick
+    error = np.abs(put_in[1:] / there[:-1] - 1.0)
+    print("INCREMENT_ERROR", error)
+    assert np.abs(there).min() > 0.5 and np.abs(np.angle(there[0])) > 0.3
+    assert error.max() < 0.06
+
+
+def test_a_tracer_source_travels_like_the_same_tracer_in_the_start_state(setup):
     grid, sigma, cfg, ops, state = setup
-    rng = np.random.default_rng(0)
-    real = np.asarray(grid.ms) == 0
+    one = jnp.ones((*grid.lat2d.shape, NLEV))
+    extra = 0.3 * jnp.cos(grid.lat2d)[..., None] ** 4 * jnp.cos(
+        5 * grid.lon2d)[..., None] * one
+    there = sp.speedy_startup(state._replace(tracers={"dust": one + extra}), grid,
+                              sigma, ops, cfg, DT)
+    put_in = sp.speedy_startup(
+        state._replace(tracers={"dust": one}), grid, sigma, ops, cfg, DT,
+        physics_tend=_tendency(state, tracers={"dust": extra / DT}))
+    np.testing.assert_allclose(put_in.curr.tracers["dust"],
+                               there.curr.tracers["dust"], rtol=1e-12)
 
-    def noise(size):
-        x = rng.normal(size=(real.size, NLEV)) + 1j * rng.normal(size=(real.size, NLEV))
-        x = np.where(real[:, None], x.real, x) / (1.0 + np.asarray(grid.ls)[:, None])
-        return jnp.asarray(size * np.where(np.asarray(grid.ls)[:, None] == 0, 0.0, x))
 
-    ph = _tendency(state, vor_hat=noise(1e-9), div_hat=noise(1e-10), T_hat=noise(1e-4))
-    carry = sp.speedy_startup(state, grid, sigma, ops, cfg, DT)
-    got = sp.speedy_leapfrog_step(carry, grid, sigma, ops, cfg, DT, physics_tend=ph)
-    moved = [st._replace(**{k: getattr(st, k).replace(
-        data=getattr(st, k).data + DT * getattr(ph, k).data)
-        for k in ("vor_hat", "div_hat", "T_hat")}) for st in (carry.prev, carry.curr)]
-    want = sp.speedy_leapfrog_step(sp.speedy_carry(*moved, grid, sigma.dsigma), grid,
-                                   sigma, ops, cfg, DT)
-    dry = sp.speedy_leapfrog_step(carry, grid, sigma, ops, cfg, DT)
-    for level in ("prev", "curr"):
-        for k in ("vor_hat", "div_hat", "T_hat", "lnps_hat"):
-            x, y, z = (np.asarray(getattr(getattr(c, level), k).data)
-                       for c in (got, want, dry))
-            np.testing.assert_allclose(x, y, rtol=0, atol=1e-11 * np.abs(y).max())
-            if k in ("vor_hat", "T_hat"):
-                assert np.abs(x - z).max() > 1e-6 * np.abs(y).max()
+def test_the_buoyancy_sees_the_mixing_ratios_of_the_transported_masses(setup):
+    """Uniform loss of cloud water: on both levels the ratios are the tracer
+    masses after the source over the air after the source."""
+    grid, sigma, cfg, ops, state = setup
+    one = jnp.ones((*grid.lat2d.shape, NLEV))
+    wet = state._replace(tracers={"q_v": 0.01 * one, "q_c": 0.002 * one})
+    ph = _tendency(state, tracers={"q_c": -0.001 / DT * one})
+    prev, curr, _, _ = sp._physics_first(
+        ph, wet, wet, sp._quadrature_mass(wet, grid), grid, ops, cfg, DT)
+    src = sp.speedy_physics_air_sources(ph, wet, grid, ops)[0]
+    air = jnp.exp(sh_synthesis(grid, curr.lnps_hat.data))[..., None] * ops.dhs
+    for k, mass in sp.speedy_tracer_mass(wet, grid, ops.dhs).items():
+        want = (mass + DT * src.get(k, 0.0)) / air
+        for level in (prev, curr):
+            np.testing.assert_allclose(level.tracers[k], want, rtol=1e-10)

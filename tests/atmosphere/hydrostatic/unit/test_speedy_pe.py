@@ -1223,7 +1223,7 @@ def test_unit_tracer_stays_one_over_20_days(setup):
     assert worst <= 1e-12, worst
 
 
-# --- physics coupling: level n, one shared increment after the filter --------
+# --- physics coupling: level n, before the dynamics --------------------------
 def _tend(s, grid, T=None, u=None, tracers=None, lnps=None):
     """Physics tendency of ``s``'s shape from grid heating [K/s], zonal wind
     acceleration [m/s2] and tracer rates."""
@@ -1304,11 +1304,9 @@ def test_physics_heat_and_momentum_reach_the_state(setup, air_source):
 
     check(sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph).prev, s)
     c = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
-    prev, curr, _, _ = sp._physics_first(ph, c.prev, c.curr, sp._quadrature_mass(
-        c.curr, grid), grid, ops, dt)
+    _, curr, _, _ = sp._physics_first(ph, c.prev, c.curr, sp._quadrature_mass(
+        c.curr, grid), grid, ops, cfg, dt)
     check(curr, c.curr)
-    np.testing.assert_allclose(prev.T_hat.data - c.prev.T_hat.data,
-                               curr.T_hat.data - c.curr.T_hat.data, atol=1e-12)
 
 
 @pytest.mark.parametrize("rob", [0.05, 0.2])

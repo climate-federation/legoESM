@@ -166,7 +166,7 @@ How it works:
   - A positive-definite limiter (Skamarock 2006) scales each cell's outgoing
     flux by `smooth_min_c1(1, avail / outflow, width)`. It uses the C1 form,
     exact outside its band; `tracer_limiter_width` = 0.05, and 0 is the hard
-    min (RULE 5). Here `avail` = W minus the reserved physics sink.
+    min (RULE 5). Here `avail` = W: the physics sinks are out already.
   - KNOWN DIFFERENCE from the smooth default: the face reconstruction reads
     max(q, 0) and the limiter max(avail, 0), both hard. They bind only at
     q = 0 or when a physics sink exceeds the mass left; the shared van Leer
@@ -176,25 +176,37 @@ How it works:
     sub-step. `step()` checks that bound every step, using the smaller of the
     two endpoint air masses. If it needs more sub-steps than configured,
     `step()` raises rather than silently losing q = 1.
-- **Physics** is evaluated at level n, once per step (legoESM departure:
-  SPEEDY evaluates it at n-1 inside the `2 dt` leapfrog tendency).
-  - The increment `dt F` of vorticity, divergence and temperature is added to
-    BOTH stored levels before the dynamics step, in the startup too; the
-    dynamics see the updated state (its buoyancy also the updated mixing
-    ratios). The RAW filter sees no curvature in a shared increment; inside
-    the leapfrog the filter removed 1.1 % (rob 0.05) to 4.4 % (rob 0.2) of a
-    steady heating and 11-27 % of one alternating every step.
-  - Until 2026-12-28 the increment was added after the dynamics and the filter.
-    That feeds the leapfrog's computational mode: a wave that the wind turns by
-    the angle w = k U dt per step and the physics damps by the fraction m grows
-    by 1.09 (m = 0.8) to 1.21 (m = 1) per step at w = 0.39 and rob 0.06, by up
-    to 1.05 at rob 0.2, wil 0.53; at w = 0.6 by 1.53 and 1.35. A five-day T63
-    forecast with CAM6 physics (rob 0.06, no exponential filter) ended that way
-    at 923 hPa in a 48 m/s wind, growing 1.10 per step and turning 140 degrees
-    per step (theory: 1.09, 140); a strong time filter and the exponential
-    filter hid it before. Added before the dynamics no wave with w <= 0.8
-    grows. Physics of level n-1 over `2 dt` inside the leapfrog (SPEEDY, CAM's
-    Eulerian core) grows strongly damped waves from w = 0.5.
+- **Physics** is evaluated at level n, once per step, and comes before the
+  dynamics (legoESM departure: SPEEDY evaluates it at n-1 inside the `2 dt`
+  leapfrog tendency, where its filter removed 1.1 % (rob 0.05) to 4.4 % (rob
+  0.2) of a steady heating and 11-27 % of one alternating every step).
+  - Level n gets the increment c = `dt F` of vorticity, divergence and
+    temperature (and of the mixing ratios, for the buoyancy). The older level
+    gets c as it was one step earlier: moved back by the explicit (wind) terms
+    E with a midpoint step, `c - dt [E(B + c - dt/2 dE(c)) - E(B)]`. This costs
+    three more evaluations of E per step.
+  - The tracer sources and their air join the masses at the start of the tracer
+    step, so heating and vapour sink stay together.
+  - Why not simpler. One wave, turned by the wind by w = k U dt per step and
+    damped by the physics by the fraction m per step, or a saturated gravity
+    wave (phase G per step) whose condensation the physics removes; largest
+    growth per step at rob 0.06:
+
+    | coupling | damping, m = 0..1, w = 0.2 / 0.45 / 0.8 | saturated wave, G = 0.2, w = 0.1 / 0.2 / 0.4 |
+    |---|---|---|
+    | c on both levels after the dynamics (until 2026-12-28) | 1.035 / 1.373 / 1.953 | 0.991 / 0.991 / 1.061 |
+    | c on both levels before the dynamics | 1.000 / 0.996 / 0.979 | 1.022 / 1.039 / 1.066 |
+    | c moved back on the older level (now) | 1.000 / 0.996 / 0.988 | 1.001 / 1.002 / 1.003 |
+
+    A five-day T63 forecast with CAM6 physics (rob 0.06, no exponential filter)
+    ended by the first failure: at 923 hPa in a 48 m/s wind, growing 1.10 and
+    turning 140 degrees per step (theory for m = 0.8: 1.09, 140). A strong time
+    filter and the exponential filter had hidden it.
+  - Limits. An overshooting physics (m between 1 and 2) grows wherever the wind
+    turns the wave noticeably, in every coupling. An increment gets two steps
+    of the diffusion and of the semi-implicit gravity terms on entering instead
+    of one. On the older level a sink can exceed the little condensate there and
+    leave a slightly negative ratio; only the buoyancy reads it.
   - The rates belong to the layer mass at p_s(n), the level holds p_s(n) plus
     the physics air source: the grid increments are scaled by the ratio, and
     each layer's l = 0 temperature coefficient is shifted, so the heat
@@ -202,9 +214,6 @@ How it works:
     T63). The wind impulse closes to spectral truncation.
   - Not budgeted: air added or removed by the physics takes the level's own T
     and wind.
-  - Forward Euler in the physics: linear damping k multiplies the anomaly by
-    `1 - k dt p_s(n)/p_s(after the source)`, stable for `k dt < 2` at fixed p_s.
-  - Checkpoints written with the older coupling are refused on restart.
   - A tracer dq/dt is a mass source p_s dsigma dq/dt.
   - The water species' sum is also an air source.
   - An explicit physics ln p_s tendency adds air of the local composition,
@@ -218,8 +227,9 @@ How it works:
   `ln(1 + dt S_col / (p_s sum(dsigma)))` (spectrally truncated, l = 0
   shifted so the global increment of the modelled air `p_s sum(dsigma)` is
   exactly `dt int S_col dA`) once per step, before the dynamics, to BOTH
-  levels. The filter never sees it as curvature, and the n -> n+1 air change
-  carries exactly the tracer step's source. The local truncation residual
+  levels. The n -> n+1 air change then carries exactly the tracer step's source
+  (with `mass_diagnostic_lnps_mean=False` up to the dynamics' own mass drift of
+  that step). The local truncation residual
   is moved by the consistent horizontal fluxes (tracer mass conserved).
   - `sum(dsigma)` is 1 at L5/L8 and 0.98 at L7 (top at sigma 0.02). The
     tracer step carries the layer air `p_s dsigma_k`, so at L7 p_s moves by
@@ -227,10 +237,9 @@ How it works:
     the surface (codex round 1, 2026-12-13). `compute_mass()` stays
     `int p_s dA / g`; `compute_modelled_air_mass()` is the budgeted
     `sum(dsigma) int p_s dA / g` (equal at L5/L8).
-  - The older stored level carries the increment in p_s but keeps its q,
-    exactly as the RAW filter already changes its p_s and keeps q. The
-    physics' mass sources are weighted by p_s(n); the SAME weighted source moves p_s and the tracers, so the
-    budget is exact either way. Restoring an unincremented n-1 would break
+  - The older level carries the increment in p_s too. The physics' mass sources
+    are weighted by p_s(n); the SAME weighted source moves p_s and the tracers,
+    so the budget is exact. Restoring an unincremented n-1 would break
     the leapfrog: each of the two chains would get only every other
     increment.
   - Test (L8 and L7): a constant uniform ln p_s source through startup and
@@ -246,11 +255,10 @@ How it works:
     RAW-damped physics air source (about -9e-8) cancelled the dycore's own
     air error by chance. After the fix it is +8.9e-8, the dycore's own air
     error alone (dry Held-Suarez: 8.3e-8 at 20 d).
-- **Infeasible sinks are refused.** A physics sink can exceed the
-  tracer mass left after transport. `transport_step` reports the largest
-  excess (the sink deficit, Pa; a sink draining a cell exactly is not one up
-  to the round-off accumulated over the sub-steps, 8 n_sub ulp of
-  |W0| + n_sub x sink x dt_sub). A column air sink larger than the column's air
+- **Infeasible sinks are refused.** A physics sink can exceed the tracer mass
+  it acts on. `speedy_tracer_step` reports the largest excess (the sink
+  deficit, Pa; a sink draining a cell to round-off, 8 ulp of |W0| + sink x dt,
+  is none). A column air sink larger than the column's air
   (the ln p_s increment's log1p out of its domain) is reported the same way,
   also in dry runs. `step()` raises if the deficit is > 0 or NaN; the step
   is not committed and its physics outputs (`_phys_state`, `_sfc_precip`)
@@ -260,7 +268,6 @@ How it works:
   `tracer_sink_deficit` are maxima since the startup, so a traced trajectory
   (`integrate_carry`) shows an earlier violation. `step()` checks both; the
   driver restart resets them to 0 (every committed step was checked).
-- The sub-step bound includes local-composition air sinks.
 - **Diffusion.** SPEEDY's spectral humidity diffusion is dropped: it is not
   positive. Vote: codex D1, author D1.
 
