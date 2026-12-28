@@ -998,7 +998,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
             SM.step(temp < _KOOP_T_MAX, _KOOP_T_MAX - temp, sm.temperature_width_K)),
             SM.step(ssati >= _KOOP_SSATI_MIN, ssati - _KOOP_SSATI_MIN,
                     sm.ice_supersaturation_width))
-        xnc_n = WA.ice_koop(jnp.where(koop > 0, temp, _KOOP_T_MAX), qv_l, qvs, nwfa_k, dtsave,
+        xnc_n = WA.ice_koop(jnp.where(SM.some(koop), temp, _KOOP_T_MAX), qv_l, qvs, nwfa_k, dtsave,
                             cap_width=sm.number_rel_width)
         pri_iha = SM.weigh(koop, jnp.minimum(rate_max, _XM0I_KOOP * (xnc_n * odts)))
         pni_iha = pri_iha / _XM0I_KOOP

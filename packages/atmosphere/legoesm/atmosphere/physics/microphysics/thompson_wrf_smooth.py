@@ -299,6 +299,11 @@ def neither(a):
     return ~a if a.dtype == bool else 1.0 - a
 
 
+def some(a):
+    """Where a test holds or a weight is not 0."""
+    return a if a.dtype == bool else a > 0.0
+
+
 def weigh(weight, rate, other=None):
     """``rate`` where the test holds, its share under a weight, exactly 0 elsewhere.
 
