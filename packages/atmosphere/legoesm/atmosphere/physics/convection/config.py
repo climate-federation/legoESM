@@ -272,6 +272,11 @@ __param_spec__ = {
             "wrf_pef_clip_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_shear_sign_width_ms": "numerics: RULE 5 D5 speed-sign blend width (#2280)",
             "wrf_cbh_splice_width_kft": "numerics: RULE 5 D6 cloud-base splice width (#2280)",
+            "wrf_timec_clip_width_s": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_timec_count_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_substep_count_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_substep_limit_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_closure_lcl_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_pefcbh_cap_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "cloud_depth_min": "trigger: fixed shallow/deep cloud-depth split (not sigmoid-tunable, fix via config)",
             "cloud_depth_sharpness": "numerics: sigmoid sharpness on the deep/shallow blend",
@@ -1089,6 +1094,11 @@ class KainFritschConfig(NamedTuple):
     wrf_pefcbh_cap_width: float = 0.02
     wrf_shear_sign_width_ms: float = 0.1  # full C2 band in speed difference
     wrf_cbh_splice_width_kft: float = 0.1  # full C2 band at 3 and 25 kft; <= 2
+    wrf_timec_clip_width_s: float = 60.0  # one-sided, <= 900
+    wrf_timec_count_width: float = 0.1  # in time steps, below the half; <= 0.5
+    wrf_substep_count_width: float = 0.1  # in substeps, below the half; <= 0.5
+    wrf_substep_limit_width: float = 0.01  # relative (log space); <= 1
+    wrf_closure_lcl_width: float = 0.1  # fraction of the LCL's layer; <= 1
 
 
 class EmanuelConfig(NamedTuple):

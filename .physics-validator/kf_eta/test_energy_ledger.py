@@ -26,6 +26,10 @@ from tests.atmosphere import test_kain_fritsch_oracle as oracle
 from tests.atmosphere.test_kf_eta_d5_d6 import _PREVIOUS, _args, _budgets
 from tests.atmosphere.test_kf_eta_rule5_local import _DEFAULT, _provenance
 
+# The ledger follows ONE closure solution: the averages over neighbouring
+# whole-number counts (#2280) are off, all other default widths on.
+_COUNTS_OFF = dict(timec_clip_width_s=0.0, timec_count_width=0.0, substep_count_width=0.0,
+                   substep_limit_width=0.0, closure_lcl_width=0.0)
 _RUN_PROVENANCE = _provenance()
 _PROBE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 _CORE_SHA256 = hashlib.sha256(Path(kfe.__file__).read_bytes()).hexdigest()
@@ -54,35 +58,35 @@ def _instrumented():
     path = Path(kfe.__file__)
     original = path.read_text()
     src = original
-    anchor = '        TG=T0, QG=Q0, KLCL=KLCL,'
+    anchor = '            TG=T0, QG=Q0, KLCL=KLCL,'
     assert src.count(anchor) == 1
-    src = src.replace(anchor, '        audit=jnp.zeros((16, NP), dtype),\n' + anchor)
-    anchor = '    def advect(X, src, OMG, FXM, nstep, dtime):\n'
+    src = src.replace(anchor, '            audit=jnp.zeros((16, NP), dtype),\n' + anchor)
+    anchor = '\n        def advect(X, src, OMG, FXM, nstep, dtime):\n'
     assert src.count(anchor) == 1
-    replay = '''    def energy_transport(X, src, OMG, FXM, nstep, dtime):
-        def step(c, s):
-            state, total = c
-            nxt = _upstream_step(state, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD, uw)
-            pure = _upstream_step(state, OMG, FXM, inc, LTOPD, kk,
-                                  lambda fin, fout: fin - fout, dtime, EMSD, uw)
-            return (jnp.where(s < nstep, nxt, state),
-                    total + jnp.where(s < nstep, pure - state, 0.0)), None
-        (_, total), _ = jax.lax.scan(step, (X, zf),
-                                   jnp.arange(_MAX_SUBSTEPS, dtype=i32))
-        return total
-
+    replay = '''
+        def energy_transport(X, src, OMG, FXM, nstep, dtime):
+            def step(c, s):
+                state, total = c
+                nxt = _upstream_step(state, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD, uw)
+                pure = _upstream_step(state, OMG, FXM, inc, LTOPD, kk,
+                                      lambda fin, fout: fin - fout, dtime, EMSD, uw)
+                return (jnp.where(s < nstep, nxt, state),
+                        total + jnp.where(s < nstep, pure - state, 0.0)), None
+            (_, total), _ = jax.lax.scan(step, (X, zf),
+                                       jnp.arange(_MAX_SUBSTEPS, dtype=i32))
+            return total
 '''
     src = src.replace(anchor, replay + anchor)
-    anchor = '        THTAG = THPA\n'
+    anchor = '            THTAG = THPA\n'
     assert src.count(anchor) == 1
     src = src.replace(anchor, '''
-        audit_trth = energy_transport(jnp.where(inc, THTA0, 0.0), th_src,
-                                        OMG, FXM, NSTEP, DTIME)
-        audit_trq = energy_transport(jnp.where(inc, Q0, 0.0), q_src,
-                                       OMG, FXM, NSTEP, DTIME)
+            audit_trth = energy_transport(jnp.where(inc, THTA0, 0.0), th_src,
+                                            OMG, FXM, NSTEP, DTIME)
+            audit_trq = energy_transport(jnp.where(inc, Q0, 0.0), q_src,
+                                           OMG, FXM, NSTEP, DTIME)
 ''' + anchor)
     for suffix in ('B4s', 'B4'):
-        indent = '            ' if suffix == 'B4s' else '        '
+        indent = '                ' if suffix == 'B4s' else '            '
         line = indent + 'n["TG"] = _w(a, TG, c["TG"])  # kfsw: ' + suffix + '\n'
         assert src.count(line) == 1
         expressions = [
@@ -98,11 +102,11 @@ def _instrumented():
         added += ''.join(indent + '    ' + e + ',\n' for e in expressions)
         added += indent + ']), c["audit"])\n'
         src = src.replace(line, line + added)
-    anchor = '        dtdt=fin(DTDT)[sl],'
+    anchor = '            dtdt=fin(DTDT)[sl],'
     assert src.count(anchor) == 1
-    src = src.replace(anchor, '''        audit=fin(C["audit"]), audit_ice=fin(QIG + QSG)[sl],
-        audit_keep=fin(1.0 - C["R"] if soft_cl else jnp.ones((), dtype)),
-        audit_timec=fin(TIMEC),
+    src = src.replace(anchor, '''            audit=fin(C["audit"]), audit_ice=fin(QIG + QSG)[sl],
+            audit_keep=fin(1.0 - C["R"] if soft_cl else jnp.ones((), dtype)),
+            audit_timec=fin(TIMEC),
 ''' + anchor)
     lines = iter(src.splitlines())
     assert all(any(line == old for line in lines) for old in original.splitlines())
@@ -189,7 +193,7 @@ def _ratios(residual, denominator):
                                 if oracle._meta(dict(np.load(oracle._FIX)), a)["warm_rain"]])
 def test_energy_operator_ledger(monkeypatch, mode, arm):
     fx = dict(np.load(oracle._FIX))
-    sm = {"hard": kfe.KF_HARD, "previous": _PREVIOUS, "default": _DEFAULT}[mode]
+    sm = {"hard": kfe.KF_HARD, "previous": _PREVIOUS, "default": _DEFAULT}[mode]._replace(**_COUNTS_OFF)
     plain = oracle._run_core(fx, arm, smoothing=sm)
     monkeypatch.setattr(oracle, "kf_eta_para", _instrumented().kf_eta_para)
     o = oracle._run_core(fx, arm, smoothing=sm)
