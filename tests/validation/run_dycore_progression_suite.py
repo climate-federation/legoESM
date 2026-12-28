@@ -61,7 +61,7 @@ ORDERED_CASES: list[SuiteCase] = [
     SuiteCase(8, "08_hydro_spectral_baroclinic", "Hydro Spectral Baroclinic Wave (gaussian lat-lon)", "atmosphere", "hydro_spec_bw"),
     SuiteCase(9, "09_nh_fv_cube_tc1", "NH FV DCMIP TC1 (cube-sphere)", "atmosphere", "nh_fv_tc1"),
     SuiteCase(10, "10_nh_spectral_tc1", "NH Spectral DCMIP TC1 (gaussian lat-lon)", "atmosphere", "nh_spec_tc1"),
-    SuiteCase(11, "11_nh_fv_cube_tc2a", "NH FV DCMIP TC2a (cube-sphere)", "atmosphere", "nh_fv_tc2a"),
+    SuiteCase(11, "11_nh_fv_cube_tc2a", "NH FV legoESM gap flow (cube-sphere)", "atmosphere", "nh_fv_tc2a"),
     SuiteCase(12, "12_nh_fv_cube_tc3", "NH FV DCMIP TC3 (cube-sphere)", "atmosphere", "nh_fv_tc3"),
 ]
 

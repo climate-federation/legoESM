@@ -120,7 +120,8 @@ def test_hughes_includes_full_canonical_set(matrix_module):
         "gravity_wave_3_1", "inertio_gravity_3_2",
         "mountain_rossby_5_0", "rossby_haurwitz_6_0",
         "dcmip_transport_11", "dcmip_transport_12", "dcmip_transport_13",
-        "dcmip_tc1", "dcmip_tc2", "dcmip_tc3",
+        "dcmip_tc1", "dcmip_tc3",
+        "legoesm_mountain_gap", "dcmip2025_gap_flow",
     }
     assert cases == expected
 
