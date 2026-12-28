@@ -262,7 +262,8 @@ def cubed_sphere_ice_stencil(grid):
     twist = ring_x * ring_y
     bend = 0.25 * (twist - _dot(grad, jnp.sum(twist * flat, axis=3, keepdims=True)) / area)
     half_x, half_y = (0.25 * jnp.sum(q * flat, axis=3, keepdims=True) for q in (ring_x, ring_y))
-    inner = jnp.where(cube, 0.0, jnp.where(edge, _PANEL_EDGE_DIFFERENCE_WEIGHT, 1.0))
+    inner = jnp.where(
+        cube, 0.0, jnp.where(edge, _PANEL_EDGE_DIFFERENCE_WEIGHT, 1.0)).astype(cell.dtype)
     slope = inner * jnp.cross(ring_y * half_y - ring_x * half_x, up)
     grad = share[..., None] * grad[..., None, :, :] + slope[..., None, :] * bend[..., None, :, :]
 

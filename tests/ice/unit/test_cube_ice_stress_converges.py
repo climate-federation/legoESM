@@ -159,6 +159,16 @@ def test_float32_is_as_accurate(error):
     assert abs(error(48, dtype=jnp.float32)["all"] - ref) < 1e-2 * ref
 
 
+def test_float32_grid_gives_a_float32_stencil(monkeypatch):
+    """With 64-bit mode on, and with a weight that is a numpy double, not a Python number."""
+    weight = "_PANEL_EDGE_DIFFERENCE_WEIGHT"
+    monkeypatch.setattr(horizontal_kinematics, weight,
+                        np.float64(getattr(horizontal_kinematics, weight)))
+    set_policy(PrecisionPolicy.fp32())
+    stencil = horizontal_kinematics.cubed_sphere_ice_stencil(create_cubed_sphere(4))
+    assert [q.dtype for q in stencil] == [jnp.float32] * 3
+
+
 @pytest.mark.parametrize("form", GRIDS)
 def test_torque_and_work_close(form):
     """Random stress and wind, random land with neither. Budget of the ice cells:
