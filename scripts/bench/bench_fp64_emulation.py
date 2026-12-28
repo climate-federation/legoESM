@@ -164,13 +164,15 @@ class Cublas:
     """The few calls needed of cuBLAS (13.0 update 2 or later) and the CUDA runtime."""
 
     def __init__(self):
+        for name in [x for x in os.environ if x.startswith("CUBLAS_")]:
+            del os.environ[name]  # each row sets its switches itself
         self.cuda = ctypes.CDLL("libcudart.so.13")
         self.blas = ctypes.CDLL("libcublas.so.13")
         self.handle = ctypes.c_void_p()
         self.ok(self.blas.cublasCreate_v2(ctypes.byref(self.handle)))
         # the manual recommends memory of its own for the emulation: no allocation while timed
-        workspace = self.alloc(WORKSPACE)
-        self.ok(self.blas.cublasSetWorkspace(self.handle, workspace, ctypes.c_size_t(WORKSPACE)))
+        memory, size = self.alloc(WORKSPACE), ctypes.c_size_t(WORKSPACE)
+        self.ok(self.blas.cublasSetWorkspace_v2(self.handle, memory, size))
 
     @staticmethod
     def ok(status):
@@ -337,7 +339,9 @@ def main(argv=None):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("--truncations", default="42,85,170,239")
-    p.add_argument("--levels", type=int, default=64)
+    p.add_argument(
+        "--levels", default="16,64,256", help="numbers of levels: the width of a product"
+    )
     p.add_argument(
         "--squares", default="1024,2048,4096,8192", help="control: square products of this size"
     )
@@ -347,10 +351,13 @@ def main(argv=None):
     )
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args(argv)
+    truncations, levels, squares = (
+        [int(x) for x in text.split(",") if x]
+        for text in (args.truncations, args.levels, args.squares)
+    )
     lib = None if args.cpu_only else Cublas()
     payload = dict(
         cublas=lib and lib.version(),
-        levels=args.levels,
         repeats=args.repeats,
         int8_products=INT8_PRODUCTS,
         slurm_job=os.environ.get("SLURM_JOB_ID"),
@@ -367,11 +374,12 @@ def main(argv=None):
         args.out.write_text(json.dumps(payload))
 
     rng = np.random.default_rng(0)
-    for n in (int(x) for x in args.squares.split(",") if x and lib):
+    for n in squares if lib else ():
         add(f"square {n}", *rng.standard_normal((2, 1, n, n)))
-    for t in (int(x) for x in args.truncations.split(",") if x):
-        for name, (a, b, _) in model_products(t, args.levels).items():
-            add(f"T{t} {name}", a, b)
+    for t in truncations:
+        for name, (a, b, _) in model_products(t, max(levels)).items():
+            for n in levels if lib else (max(levels),):
+                add(f"T{t} {name} L{n}", a, b[..., : b.shape[-1] * n // max(levels)])
     return 0
 
 

@@ -3,6 +3,7 @@
 # ruff: noqa: N802 - the stand-in library keeps the names of CUDA and cuBLAS
 import ctypes
 import json
+import os
 import sys
 from fractions import Fraction
 from math import gcd, prod
@@ -67,10 +68,23 @@ class FakeCuda:
 
 
 class FakeBlas:
-    """cuBLAS's documented meaning: C(m, n) = alpha op(A) op(B), all stored by columns."""
+    """cuBLAS's documented meaning: C(m, n) = alpha op(A) op(B), all stored by columns.
+
+    It knows only names that the library exports (the short ones are macros of its header)."""
 
     def __init__(self):
-        self.switches, self.log = [None] * 3, set()
+        self.switches, self.log, self.mode = [None] * 3, set(), None
+
+    def cublasCreate_v2(self, handle):
+        return 0
+
+    def cublasGetVersion_v2(self, h, version):
+        version._obj.value = 130800
+        return 0
+
+    def cublasSetWorkspace_v2(self, h, memory, size):
+        self.workspace = memory.value, size.value
+        return 0
 
     def cublasSetMathMode(self, h, value):
         self.switches[0] = value
@@ -128,16 +142,23 @@ class FakeBlas:
 
 
 @pytest.fixture
-def lib():
+def lib(monkeypatch):
     """The benchmark's own calls, on the stand-ins; the log also gets the name of the mode."""
-    lib = object.__new__(bench.Cublas)
-    lib.cuda, lib.blas, lib.handle = FakeCuda(), FakeBlas(), None
+    cuda, blas, set_mode = FakeCuda(), FakeBlas(), bench.Cublas.mode
 
-    def mode(name):
-        lib.blas.mode = name
-        bench.Cublas.mode(lib, name)
+    def mode(self, name):
+        blas.mode = name
+        set_mode(self, name)
 
-    lib.mode = mode
+    libraries = {"libcudart.so.13": cuda, "libcublas.so.13": blas}
+    monkeypatch.setattr(bench.ctypes, "CDLL", libraries.__getitem__)
+    monkeypatch.setattr(bench, "WORKSPACE", 64)
+    monkeypatch.setattr(bench.Cublas, "mode", mode)
+    monkeypatch.setenv("CUBLAS_EMULATION_STRATEGY", "eager")
+    lib = bench.Cublas()
+    assert "CUBLAS_EMULATION_STRATEGY" not in os.environ
+    ((address, buffer),) = cuda.buffers.items()
+    assert blas.workspace == (address, 64) and len(buffer) == 64
     return lib
 
 
@@ -170,7 +191,7 @@ def test_every_row_is_the_right_product(products, lib):
             assert len(row["ms"]) == 2 and row["median_ms"] > 0 and row["same_as_native"]
             assert max(row["relative_l2_error"], row["relative_l2_difference_to_native"]) < 1e-14
         assert int8["layout"] == "int8" and int8["shape"][0] == 15 * a.shape[0]
-        assert not lib.cuda.buffers  # everything freed
+        assert len(lib.cuda.buffers) == 1  # all freed but the workspace
         json.dumps(rows)
 
 
@@ -224,10 +245,20 @@ def test_accuracy_is_that_of_the_exact_scheme():
         assert got[name]["relative_l2_error"] == pytest.approx(error / size, rel=0.01), name
 
 
-def test_accuracy_on_the_models_products(tmp_path):
+def test_both_runs(tmp_path, lib):
     out = tmp_path / "x.json"
-    args = ["--truncations", "10", "--levels", "2", "--cpu-only", "--out", str(out)]
-    assert bench.main(args) == 0
+    args = ["--truncations", "10", "--levels", "1,2", "--squares", "8", "--out", str(out)]
+    names = [f"T10 {name}" for name in ("synthesis", "analysis", "wind step")]
+
+    assert bench.main([*args, "--cpu-only"]) == 0
     rows = json.loads(out.read_text())["accuracy"]
-    assert [r["case"] for r in rows] == ["T10 synthesis", "T10 analysis", "T10 wind step"]
+    assert [r["case"] for r in rows] == [f"{name} L2" for name in names]
     assert all(0 < r[s]["relative_l2_error"] < 1e-14 for r in rows for s in ("native", "scheme"))
+
+    assert bench.main([*args, "--repeats", "1"]) == 0
+    got = json.loads(out.read_text())
+    columns = {r["case"]: r["shape"][3] for r in got["rows"] if r["layout"] == "complex"}
+    assert columns == {
+        f"{name} L{n}": n * w for name, w in zip(names, (3, 3, 1), strict=True) for n in (1, 2)
+    }
+    assert got["cublas"] == 130800 and got["rows"][0]["case"] == "square 8"

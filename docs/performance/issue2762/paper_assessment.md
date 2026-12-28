@@ -4,8 +4,8 @@ Paper: Mazumder, Calotoiu, Hoefler, "FP64 Is All You Want, INT8 Is All You Need,
 arXiv:2609.37693v1 (29 Sep 2026), read in full (PR 2992 had read the abstract and measured CPU steps).
 
 **Answer: do not write it ourselves.** The new part needs GPUs we do not have, our matrices are small for it, it does not
-make results more accurate, and NVIDIA's library already holds the method behind a switch. On our GPUs it could gain
-about a factor of two at best; the same factor is available without it (end of section 2).
+make results more accurate, and NVIDIA's library already holds the method behind a switch. The peak rates of our GPUs
+point to a factor of two if all conversions were free; the same factor is available without it (end of section 2).
 
 ## 1. What the paper does
 
@@ -65,18 +65,18 @@ and were 1.5 to 2.8 times faster on a CPU node. That is a small change of its ow
 ## 3. The smallest decisive test
 
 `scripts/bench/bench_fp64_emulation.py`, no model code. It takes the matrices that the model's own transforms and wind
-step multiply (T42 to T239, 64 levels) and times them on one A100 with the paper's cuBLAS (13.8.0.4, installed on
-Levante), as complex numbers like the model today and as real ones. Each layout runs natively and emulated: where cuBLAS
-expects a gain (the effect of the switch alone), forced, and forced with 55 bits. A last row times the 15 INT8 products
-alone. Errors are taken against 80-bit products. Square matrices of 1,024 to 8,192 are the control: if the emulation does
-not gain on native with size there, the run is inconclusive. "Native" is the faster of the two layouts.
+step multiply (T42 to T239; 16, 64 and 256 levels, to cover the widths of a step with tracers) and times them on one A100
+with the paper's cuBLAS (13.8.0.4, installed on Levante), as complex numbers like the model today and as real ones. Each
+layout runs natively and emulated: where cuBLAS expects a gain (the effect of the switch alone), forced, and forced with
+55 bits. A last row times the 15 INT8 products alone. Errors are taken against 80-bit products. Square matrices of 1,024
+to 8,192 are the control: if the emulation does not gain on native with size there, the run is inconclusive. "Native" is
+the faster of the two layouts.
 
-- **Helps:** an emulated row at least 1.1 times faster than native at a size of the model, with errors at rounding level
+- **Helps:** an emulated row at least 1.1 times faster than native at one of the sizes, with errors at rounding level
   (below 1e-14). Then measure a whole step (10 % is the bar in `acceptance_contract.md`).
-- **Does not help:** at every size of the model all emulated rows and the 15 INT8 products alone take at least 1.2 times
-  as long as native. Then the switch is out, and so is a version of our own on cuBLAS's 8-bit products, to which the
-  conversions would come on top. (Other transforms of a step have more or fewer columns; even for infinitely many the
-  authors' cost term is only 16 % smaller at T239, hence 1.2.)
+- **Does not help:** at every size all emulated rows and the 15 INT8 products alone take at least 1.1 times as long as
+  native. Then the switch is out, and so is a version of our own on cuBLAS's 8-bit products, to which the conversions
+  would come on top.
 - **In between:** the switch does not help; our own version would have to do all conversions in the time left over.
 
 This does not judge hand-written GPU kernels. The project has turned down a library of that kind for the transforms
