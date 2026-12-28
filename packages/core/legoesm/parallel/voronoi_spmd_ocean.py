@@ -40,10 +40,11 @@ conservation fixer) route through the ``"spmd"`` halo backend armed on the
 device mesh (:func:`legoesm.parallel.reductions.spmd_reduce_axis`).
 
 Refusals (loud, at build time — never a silent serial fallback): a mesh not
-prepared for ``n_devices``; a ragged request off the GPU; ``use_baroclinic_rho_ref`` (a device-local
-horizontal mean); ``runoff_depth_spread_map`` (a per-cell static the model
-bakes in at construction).  ``normalize_freshwater`` IS supported: its eta and
-virtual-salt means take the owned-masked psum through the refresh context.
+prepared for ``n_devices``; a ragged request off the GPU;
+``use_baroclinic_rho_ref`` (a device-local horizontal mean);
+``runoff_depth_spread_map`` (a per-cell static the model bakes in at
+construction).  ``normalize_freshwater`` IS supported: its eta and virtual-salt
+means take the owned-masked psum through the refresh context.
 """
 from __future__ import annotations
 
@@ -570,10 +571,11 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
     the reordered + padded GLOBAL mesh of ``layout``.
 
     Call-compatible with the lat-lon lane's ``spmd_step`` (``aux`` = the sharded
-    operands, ``spmd_step.aux`` when omitted).  Forcing leaves: traced per-cell /
-    per-edge arrays ride the entry pack; CONCRETE per-cell arrays (closure constants such as the
-    sponge's ``T_ref`` / ``S_ref``) are localised once per array identity and
-    passed as stacked device operands; scalars replicate.
+    operands, ``spmd_step.aux`` when omitted).  Forcing leaves: traced per-cell
+    arrays ride the entry pack, per-edge ones are refused; CONCRETE per-cell
+    arrays (closure constants such as the sponge's ``T_ref`` / ``S_ref``) are
+    localised once per array identity and passed as stacked device operands;
+    scalars replicate.
 
     ``land_mask`` (the run's concrete global mask, optional) sets the local
     model's ``land_fill_band_capacity`` to the largest per-rank count of
