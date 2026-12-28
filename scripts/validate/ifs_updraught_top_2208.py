@@ -317,8 +317,10 @@ def summary(o, stages, col, i=0):
 
 SYNTHETIC = ("sigma L30", "sigma L32", "sigma L40", "sigma L60", "CAM L32")
 LADDER = range(20, 141)     # level counts of the uniform sigma grid for OpenIFS itself
-# one term of the updraught at a time, by a known factor; last, all of the test parcel's
-# rules (full buoyancy work, next to no mixing)
+# one term of the updraught at a time, by a known factor.  The test parcel of the trigger
+# gets the full buoyancy work (cubasen.F90:556, the updraught a third) and mixes in
+# proportion to (qs/qs_surface)**3 (:489, the updraught (qs/qs_base)**3): a parcel that
+# starts aloft hardly mixes.  "undiluted" gives the updraught both.
 BUOYANCY_X3 = {"ZFACBUO": 3.0 * ascent.ZFACBUO}
 RAIN_X10 = {"rprcon": 10.0, "zdnoprc": 0.1}     # condensate leaves the updraught sooner
 SCALED = {
@@ -329,7 +331,8 @@ SCALED = {
     "buoyancy work x 3": dict(constant=BUOYANCY_X3),
     "form drag off": dict(constant={"Z_CWDRAG": 0.0}),
     "rain formation x 10": dict(scale=RAIN_X10),
-    "test parcel's rules": dict(constant=BUOYANCY_X3, scale={"entrorg": 0.01, "detrpen": 0.01}),
+    "undiluted, buoyancy work x 3": dict(constant=BUOYANCY_X3,
+                                         scale={"entrorg": 0.01, "detrpen": 0.01}),
     "IFS full-level height": dict(geopotential=ifs_geopotential),
 }
 
