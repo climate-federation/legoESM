@@ -2089,7 +2089,7 @@ def surface_handback_from_payload(payload):
         logger.warning(
             "checkpoint without the sublimated part of the ice's water: estimated "
             "from the latent heat charged, for its first window, without a bound on "
-            "its error: 0.7 %% per kelvin of the open water's evaporation in the "
+            "its error: 0.7 % per kelvin of the open water's evaporation in the "
             "cell, and all of a frozen lake's, count as ice.")
     return H
 
@@ -2203,7 +2203,7 @@ def land_window_from_checkpoint(payload, land_k, n_cells, land_sw_net=False):
         logger.warning(
             "checkpoint without the sublimated part of the land's evaporation: "
             "estimated until the next land step from the latent heat held and the "
-            "skin temperature, not the ground's it was charged at: off by 0.7 %% of "
+            "skin temperature, not the ground's it was charged at: off by 0.7 % of "
             "the evaporation per kelvin between them.")
         lh, ev, T = (jnp.asarray(payload[f"land_held_{k}"])
                      for k in ("lhflx", "evap", "T_skin"))
