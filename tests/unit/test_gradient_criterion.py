@@ -213,24 +213,25 @@ def test_convergence_ratio_and_the_bound_it_implies(ratio, converges):
 
 def test_kessler_column_physics():
     """A real column scheme (condensation, conversion, evaporation, rain fall)."""
-    from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
+    from legoesm import constants
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
     from legoesm.thermo import saturation_mixing_ratio
     nlev = 12
     p = jnp.broadcast_to(jnp.linspace(3.0e4, 9.8e4, nlev), (6, nlev))
     dz = jnp.full((6, nlev), 700.0)
-    T = 230.0 + 65.0 * (p / 9.8e4) + jnp.arange(6.0)[:, None]
-    rho = p / (287.0 * T)       # const-ok: test profile, not physics
+    temp = 230.0 + 65.0 * (p / 9.8e4) + jnp.arange(6.0)[:, None]
+    rho = p / (constants.R_d * temp)
     wet = jnp.linspace(0.6, 1.05, 6)[:, None]
-    x = {"T": T[None], "q_v": (wet * saturation_mixing_ratio(T, p))[None]}
+    x = {"T": temp[None], "q_v": (wet * saturation_mixing_ratio(temp, p))[None]}
     q_c, q_r = jnp.full((6, nlev), 1.5e-3), jnp.full((6, nlev), 5.0e-4)
     v = {"T": 0.1 * jax.random.normal(_KEY, (1, 6, nlev)),
          "q_v": 1e-3 * x["q_v"] * jax.random.normal(_KEY, (1, 6, nlev))}
 
     def scheme(z, freeze=lambda a: a):
-        T1, qv, qc, qr, rain = kessler_step_states(
+        out = kessler_step_states(
             z["T"][0], freeze(z["q_v"][0]), q_c, q_r, p, rho, dz, 300.0, KesslerConfig())[:5]
-        return {k: a[None] for k, a in dict(T=T1, q_v=qv, q_c=qc, q_r=qr, rain=rain).items()}
+        return {k: a[None] for k, a in zip(("T", "q_v", "q_c", "q_r", "rain"), out)}
     rows, code = judge(scheme, x=x, v=v)
     assert set(verdicts(rows).values()) == {gc.RIGHT} and code == 0, verdicts(rows)
     rows, code = judge(scheme, lambda z: scheme(z, jax.lax.stop_gradient), x=x, v=v)

@@ -161,8 +161,8 @@ def _run_check_windows(monkeypatch, *argv, derivative=1.0):
         return Field(data=a, name=name, units="1")
 
     def export(day):
-        T = 280.0 + day + jnp.arange(12.0).reshape(4, 3)
-        state = S(field(T, "T"), {"q_v": field(1e-3 + 1e-5 * T, "q_v"),
+        temp = 280.0 + day + jnp.arange(12.0).reshape(4, 3)
+        state = S(field(temp, "T"), {"q_v": field(1e-3 + 1e-5 * temp, "q_v"),
                                   "q_r": field(jnp.zeros((4, 3)), "q_r")})
         return dict(state=state, phys_state=jnp.zeros(()), forcing={"day": day},
                     model=SimpleNamespace(mesh=None, sigma_coord=None), land_k=1,
@@ -170,10 +170,10 @@ def _run_check_windows(monkeypatch, *argv, derivative=1.0):
                     rad_update_steps=1)
 
     def segment(exp, s, p, n, forcing=None, clock=None, **kw):
-        T, q = s.T.data, s.tracers["q_v"].data
-        q1 = q * jnp.exp(-0.01 * n * (T - 280.0))
+        temp, q = s.T.data, s.tracers["q_v"].data
+        q1 = q * jnp.exp(-0.01 * n * (temp - 280.0))
         q1 = derivative * q1 + jax.lax.stop_gradient((1.0 - derivative) * q1)
-        return S(field(T + 100.0 * n * jnp.tanh(q), "T"),
+        return S(field(temp + 100.0 * n * jnp.tanh(q), "T"),
                  {"q_v": field(q1, "q_v"), "q_r": s.tracers["q_r"]}), p
 
     def stack(exps, n):
