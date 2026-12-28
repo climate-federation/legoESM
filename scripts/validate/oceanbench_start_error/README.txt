@@ -362,3 +362,15 @@ first, another Coriolis average second; the smoothed start is a provisional trea
 GLM ON H10 (14:03): "algebra error" OVERRULED: pressure difference of cell means = (sin k_x / k_x) of the true slope, four-point average = cos k_x cos k_y, so the model's balanced v is tan k_x / (k_x cos k_y) times the cell-mean current, and
 the start (averaged once more in y) is k_x cot k_x cos^2 k_y of it: the formula used, confirmed by codex from the code. TAKEN OVER: for waves along one grid axis the factor is only k cot k (0.91 at 6 cells, 0.79 at 4), so the smoothing
 (0.83, 0.67) is too strong for them and right for diagonal ones. Its ranking: a Coriolis average consistent with the pressure difference first, remapping second, smoothed start last.
+
+2026-12-28 14:20 start.py, FINAL (start.png, 2 dates; control 0.0000 %): H4d NO (sharper currents move 6-7 % MORE and close 10-11 % of the day-1 gap); H5 NOT (balanced start closes 0 %, without lateral friction -14 %). By the "better forecast"
+rule the sharpened start is a small gain (9, 5, 3 % of the extra error on days 1-3), the balanced start is not.
+  FRICTION, CORRECTED READING: judged at the cell centres the run without lateral friction closes 46 / 57 / 62 % and 44 / 55 / 60 % of the current gap on days 1-3; at the edges, all variables, 19 / 25 / 25 % and 18 / 24 / 24 %. So lateral
+  friction is the largest single cause of the lost flow; the scored edges hide it because without friction 2-cell noise grows. Damping times at 45 deg (by hand): Laplacian 26,049 m2/s: 2, 3, 4, 6, 10 cells in 0.65, 0.9, 1.3, 2.6, 6.8 days
+  (x 4 at the equator: 6 cells in 0.7, 10 in 1.8 days); fourth-order 1e14 m4/s: 0.5, 0.9, 2.0, 7.9, 54 days. Same grip on 3 cells, three times less on 6, eight times less on 10. The trainer allows B_h only up to 1e13 and A_h only
+  from 2.5e4 up (with the boost), so no training can find this.
+
+ADDED TO equator.py BEFORE IT STARTED: three arms with fourth-order friction (A_h 2000 m2/s, no boost; B_h 1e14 / 3e13 m4/s; B_h 1e14 with the separate depth-mean friction down to 1e12, because B_h already acts on the whole flow), and the
+current error at the cell centres.
+  E4 FOURTH-ORDER FRICTION IS BETTER if the 6-day score of the 16 training dates is at least 5 % below "as trained" on average, lower on at least 13 of 16 dates, and the arm passes the 30-day screen (E2). Read for each of the three arms;
+  the best one still needs held-out dates, the one-year runs and the user's yes.
