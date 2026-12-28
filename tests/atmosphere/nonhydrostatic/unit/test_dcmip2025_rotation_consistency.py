@@ -165,9 +165,13 @@ def test_mpas_initialiser_honours_case_rotation(case, factor, rotating,
     either way.
     """
     import importlib
-    mod = importlib.import_module(
-        "tests.atmosphere.nonhydrostatic.test_cases.dcmip2025."
-        f"test_case_{'2' if case == 'tc2' else '3'}_mpas")
+    module, name = {
+        "tc2": ("legoesm.atmosphere.idealized.dcmip2025_tc2_mpas",
+                "legoesm_tc2_init_mpas"),
+        "tc3": ("tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_3_mpas",
+                "dcmip25_tc3_init_mpas"),
+    }[case]
+    mod = importlib.import_module(module)
 
     seen: dict = {}
     real = mod.create_voronoi_mesh
@@ -180,7 +184,7 @@ def test_mpas_initialiser_honours_case_rotation(case, factor, rotating,
 
     from legoesm.grids.voronoi import create_voronoi_mesh as _cvm
     base = _cvm(2)
-    init = getattr(mod, f"dcmip25_{case}_init_mpas")
+    init = getattr(mod, name)
 
     # default
     try:

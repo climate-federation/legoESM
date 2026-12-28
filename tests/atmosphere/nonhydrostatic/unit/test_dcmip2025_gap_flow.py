@@ -111,7 +111,9 @@ def test_without_the_mountain_the_wind_is_steady(rotating):
         theta_prime=state.theta_prime.replace(data=0.0 * state.theta_prime.data))
     steady, moving = change(state), change(unbalanced)
     print("rms wind change after 120 s, balanced / not:", steady, moving)
-    assert steady < 0.1 * moving
+    # m/s; measured 0.0026 and 0.89, without rotation 0.00017 and 0.0095
+    limit = 0.005 if rotating else 0.0005
+    assert steady < limit and moving > 10.0 * limit
 
 
 def test_damping_is_the_published_one_and_acts_on_the_horizontal_wind_only():
@@ -130,6 +132,23 @@ def test_damping_is_the_published_one_and_acts_on_the_horizontal_wind_only():
     for name in ("dw_dt", "dtheta_prime_dt", "drho_prime_dt", "dphis_dt", "dtracers_dt"):
         assert not np.any(np.asarray(getattr(t, name).data)), name
     assert not np.any(np.asarray(damping(state).du_dt.data))
+
+
+def test_the_model_applies_the_damping():
+    """Twice the initial wind: one step takes off k dt of the surplus above 10 km
+    and nothing far below it."""
+    state, hc, tm, mesh, base = _case(h0=0.0)
+    model = MPASCompressibleEulerModel(mesh, hc, tm, MPASCompressibleEulerConfig(
+        n_acoustic_substeps=30, sponge_coeff=0.0, fix_mass=False), base_state=base)
+    u0, dt = state.u.data, 6.0
+    twice = state._replace(u=state.u.replace(data=2.0 * u0))
+    damped, free = (model.step(twice, dt, physics_fn=f).u.data
+                    for f in (dcmip2025_gap_flow_damping(state, mesh, tm), None))
+    lost = np.asarray(jnp.sum((free - damped) * u0, 0) / jnp.sum(u0 * u0, 0))
+    z = np.asarray(tm.z_full_3d[0])
+    k = np.where(z > 10.0e3, np.sin(0.5 * np.pi * (z - 10.0e3) / 10.0e3) ** 2 / 100.0, 0.0)
+    assert k.max() * dt > 0.059
+    np.testing.assert_allclose(lost, k * dt, rtol=0, atol=0.003)
 
 
 def test_the_case_runs_over_the_mountain_and_keeps_its_dry_mass():
