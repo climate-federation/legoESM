@@ -118,6 +118,7 @@ def test_cached_sample_reads_the_climatology_not_its_own_fluxes(tmp_path, monkey
 
     class _Clim:
         drag_cd = np.arange(5.0, dtype=np.float32)
+        interactive_sea = False
 
         def frames(self, t0, n_hours):
             return wfc.window_frames(_clim(), t0, n_hours)
@@ -150,8 +151,14 @@ def test_cached_sample_reads_the_climatology_not_its_own_fluxes(tmp_path, monkey
         np.testing.assert_array_equal(np.asarray(f["sfc_flux_frames"]), want)
         np.testing.assert_array_equal(np.asarray(f["sfc_drag_coeff"]), _Clim.drag_cd)
     without = sb.with_flux_climatology({}, SimpleNamespace(
-        frames=_Clim().frames, drag_cd=None), t[2], 1)
+        frames=_Clim().frames, drag_cd=None, interactive_sea=False), t[2], 1)
     assert set(without) == {"sfc_flux_frames"}
+    # open sea: warmer than 272 K at the start, less than half land, finite
+    sea = sb.with_flux_climatology(
+        {"T_sfc": np.array([300.0, 271.4, 290.0, np.nan, 272.5]),
+         "land_frac": np.array([0.0, 0.0, 0.7, 0.0, 0.4])}, SimpleNamespace(
+        frames=_Clim().frames, drag_cd=None, interactive_sea=True), t[2], 1)
+    assert np.asarray(sea["sfc_open_sea"]).tolist() == [1.0, 0.0, 0.0, 0.0, 1.0]
 
 
 def test_climatology_is_physics_only_and_needs_a_cache_dir():
@@ -186,9 +193,23 @@ def test_the_cam6_deck_must_choose_its_surface_stress(tmp_path):
         sb.wb_flux_climatology(physics, {"era5_drag_map": True}, None)
 
 
+def test_interactive_sea_fluxes_belong_to_the_cam6_climatology(tmp_path):
+    from legoesm.training import scale_build as sb
+
+    physics = SimpleNamespace(mode="physics")
+    y = {"era5_flux_climatology": True, "era5_surface_fluxes": True,
+         "state_cache_dir": str(tmp_path), "interactive_sea_fluxes": True}
+    with pytest.raises(ValueError, match="true or false"):
+        sb.wb_flux_climatology(physics, {**y, "interactive_sea_fluxes": "yes"}, None)
+    with pytest.raises(ValueError, match="sea part of the CAM6"):
+        sb.wb_flux_climatology(SimpleNamespace(mode="sfno_full"), y, None)
+    with pytest.raises(ValueError, match="sea part of the CAM6"):
+        sb.wb_flux_climatology(physics, {"interactive_sea_fluxes": True}, None)
+
+
 @pytest.mark.parametrize("deck, follows", [
     ("v9", False), ("v9_speedy", False), ("v10_thin_proposal", False),
-    ("v11", True), ("v11_speedy", True), ("v12_speedy", True)])
+    ("v11", True), ("v11_speedy", True), ("v12_speedy", True), ("v13_speedy", True)])
 def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     import yaml
     from legoesm.training import scale_build as sb
@@ -198,10 +219,13 @@ def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     y = read(deck)
     sb.validate_wb_campaign_yaml(y)
     assert y["era5_drag_map"] is follows
-    if follows:     # against v9: the drag map, in v12 also no exponential filter
+    if follows:     # against v9: the drag map, from v12 on no exponential filter,
+        # in v13 also sea fluxes that follow the air
         want = {**read("v9" + deck[3:]), "era5_drag_map": True}
-        if deck.startswith("v12"):
+        if deck.startswith(("v12", "v13")):
             want["spectral"]["spectral_filter_strength"] = 0.0
+        if deck.startswith("v13"):
+            want["interactive_sea_fluxes"] = True
         assert want == y
 
 

@@ -42,6 +42,16 @@ over ``DRAG_DAYS`` (6-hourly, one training year; no validation or test data),
 limited to ``DRAG_CD_LIMITS``.  Heat and radiation fluxes stay the climatology.
 Store: ``<state_cache_dir>/era5_drag_map_<tag>.npz``.  Only for the 32-level
 arm: the coefficient belongs to the height of the wind it was fitted to.
+
+SEA FLUXES of the CAM6 arm (deck key ``interactive_sea_fluxes``).  A prescribed
+heat flux does not react to the air either: a cold outbreak over warm water
+gets no extra heat, a warm air mass loses none, and the 850 hPa temperature
+waves over the mid-latitude sea grow 48 % too strong by day 5.  With the key,
+sensible heat, latent heat and water over open sea come at every physics step
+from the full model's air-sea law (:func:`open_sea_fluxes`), with the
+model's own lowest-level air and the sea temperature of the forecast start,
+which the forecast reads already.  Land and ice-covered sea keep the
+climatology, and so do the radiation fluxes; the stress is not touched.
 """
 from __future__ import annotations
 
@@ -54,6 +64,7 @@ import numpy as np
 FLUX_KEYS = ("sfc_shf", "sfc_lhf", "sfc_tau_x", "sfc_tau_y",
              "sfc_sw_up", "sfc_sw_down", "sfc_lw_up")
 N_TURBULENT = 4      # the first four are the physics-state flux anchors
+OPEN_SEA_T_MIN = 272.0   # [K]; the sea under ice is near 271.4 K
 YEARS = (2015, 2019)
 WINDOW_DAYS = 61
 N_DAYS, N_HOURS = 365, 24
@@ -242,15 +253,50 @@ def frames_at(frames, elapsed_s):
     return frames[i0] * (1 - w) + frames[i0 + 1] * w
 
 
+def open_sea_mask(T_sfc, land_frac):
+    """``(n_columns,)`` float32: 1 where the column is open sea at the forecast
+    start (sea temperature [K] above ``OPEN_SEA_T_MIN``, less than half land)."""
+    import jax.numpy as jnp
+
+    warm = jnp.nan_to_num(jnp.reshape(jnp.asarray(T_sfc), (-1,))) > OPEN_SEA_T_MIN
+    return (warm & (jnp.reshape(jnp.asarray(land_frac), (-1,)) < 0.5)).astype(jnp.float32)
+
+
+def open_sea_fluxes(u, v, T, q_v, p_full, p_half, T_sfc):
+    """Sensible heat [W/m2], latent heat [W/m2] and water [kg/m2/s], positive
+    UP, of CESM's air-sea law (``large_yeager_cesm``, the AMIP model's) for the
+    lowest full level: wind [m/s], temperature [K], vapour [kg/kg], pressure
+    [Pa], ``p_half`` = the (ncol, 2) pressures of its interfaces, the lower one
+    being the surface; ``T_sfc`` = sea temperature [K].  The water is the one the
+    law charged its latent heat for, so ``latent = L(T_sfc) water`` exactly."""
+    from legoesm import constants
+    from legoesm.atmosphere.physics._shared import (
+        compute_heights_from_sigma, compute_rho)
+    from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig
+    from legoesm.atmosphere.physics.turbulence.surface_layer import (
+        surface_fluxes_at_lowest_level)
+    from legoesm.thermo import charged_latent_heat, saturation_specific_humidity
+
+    law = SurfaceLayerConfig(bulk_scheme="large_yeager_cesm", z_ref_model_level=True)
+    z_full, _ = compute_heights_from_sigma(T[:, None], p_half, q_v[:, None])
+    q_sfc = constants.q_sat_saline_fraction * saturation_specific_humidity(
+        T_sfc, p_half[:, -1])
+    _, _, sensible, latent, _ = surface_fluxes_at_lowest_level(
+        u, v, T, q_v, T_sfc, q_sfc, compute_rho(T, p_full, q_v), law, z_full[:, -1])
+    return sensible, latent, latent / charged_latent_heat(law.bulk_scheme, T_sfc)
+
+
 class FluxClimatology:
     """Read side; ``frames(t0, n_hours)`` for one sample.  ``drag_cd`` is the
     drag map's (n_columns,) coefficient, or None: the climatology's own stress
-    vector is applied."""
+    vector is applied.  ``interactive_sea``: over open sea the heat and water
+    fluxes follow the model's air instead."""
 
-    def __init__(self, path, flux_zarr, drag_cd=None):
+    def __init__(self, path, flux_zarr, drag_cd=None, interactive_sea=False):
         import zarr
 
         self.drag_cd = drag_cd
+        self.interactive_sea = interactive_sea
         self.path = Path(path)
         if not self.path.exists():
             raise FileNotFoundError(
