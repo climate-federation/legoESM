@@ -236,3 +236,50 @@ GLM ON H4 (13:18), taken over before any output of start.py: ratio right for equ
 equator, blended to 12 deg) + ORAS5's depth-mean flow (sharpened, free of divergence). Temperature, salinity and sea level stay ORAS5's.
   H5 THE START'S MISSING BALANCE IS A MAIN CAUSE if the balanced start lowers the day-1 gap of the currents, judged at the cell centres, by at least half on both dates; NOT if by less than a quarter. It says nothing
   about how good such a start is as a forecast: the error of the start itself at the centres is printed, and the rule for "better forecast" is the 6-variable error at the edges on days 1-3 on both dates.
+
+2026-12-28 13:20 WHERE THIS LIVES: branch oceanbench/start-error (from the training's commit 6d8d0cc8af), worktree /work/bb1596/b381103/diffESM/wt_oceanbench, clone /work/bb1596/b381103/diffESM/oceanbench_repo,
+folder scripts/validate/oceanbench_start_error (scripts/tmp is ignored by git). Runs and outputs stay here in persist27. The running training keeps its worktrees on /scratch until it has ended.
+
+2026-12-28 13:22 RESULTS (centre.json, spectrum.png; controls PASS):
+  H4c YES, and well: in the frictionless run the depth-varying open-ocean currents (mean of hours 8-24) exceed ORAS5's by 1.02 / 1.09 / 1.10 / 1.12 at 11.7 / 8.9 / 7.2 / 6.0 cells, predicted 1.04 / 1.10 / 1.10 / 1.15. The double averaging is real.
+  H4a NO: judged at the cell centres the day-1 gap is 18-19 % LARGER on all 4 dates. H4b NO: the sharpened start has 1.28 x the imbalance, not half.
+  So averaging twice is a real but small part (a few per cent of the current's size); it is REFUTED as a main reason for the jump. start.py (H4d, H5) still runs.
+  New: in the same squares the model's depth-varying currents, averaged over hours 8-24, are nearly parallel to ORAS5's (along / size 0.95-0.98). What goes wrong on day 1 is therefore not the open ocean's depth-varying flow
+  between 100 and 900 m, once free waves are averaged out.
+
+HYPOTHESIS H6 (torque.py, saved states of the first day, written before its output): THE SEA FLOOR TEARS THE DEPTH-MEAN FLOW OFF ITS START. In ORAS5 the density holds the depth-mean flow against the floor; after averaging
+flow, density and floor to 1 degree this balance is broken, so the flow's spin changes within a day.
+  (a) the change of spin between hours 2 and 8 of the frictionless run equals the part from the density (run from rest) plus the part from crossing the contours of f / depth (computed from the start flow): correlation 0.8 or more;
+  (b) what the two leave is at least half as large as the crossing part alone;
+  (c) the change of the depth-mean flow after a day (squared, against the flow's own energy) is at least 3 times larger over the steepest quarter of the sea floor than over the flattest quarter.
+  SUPPORTED if all three hold; REFUTED if (c) is below 1.5; else OPEN.
+
+2026-12-28 13:29 RESULT OF torque.py (2018-01-05): H6 OPEN by its rule: (a) 0.37 (limit 0.8), (b) 1.42, (c) 3.6. What it shows without the hypothesis:
+  share of the start's depth-mean flow still there after 1 / 4 / 12 / 24 h: as scored 0.91 / 0.84 / 0.72 / 0.59, without lateral friction 0.94 / 0.92 / 0.92 / 0.90; other depth-mean flow (energy, start = 1) after a day 0.13 and 0.16.
+  In squared terms the depth-mean error after a day is 0.135 as scored and 0.077 without friction (ORAS5's own change 0.009): friction makes 43 % of it. My guess "the floor tears it off" holds only over the steepest quarter of
+  the floor, which carries 62 % of the change without friction (0.29 of the flow's energy there, 0.08 over the flattest quarter).
+  CODEX (review/torque.answer): the run from rest is not a pure push of the density (free surface, inertial motion, no wind), depths come from the scoring weights; so (a) could not have been decisive. "Inherent to 1 degree"
+  is NOT shown; deciding test: a start that keeps the depth-mean transport in balance with density and sea level, then the same first day.
+  Correction: the open-ocean squares of spectrum.py lie at 114, 258 and 596 m, i.e. 100 to 600 m, not 900 m.
+
+budget.py (offline, describes, no rule): squared day-1 error of the currents split into depth-mean and depth-varying flow, with and without lateral friction, snapshot against the mean of hours 8-24, by region.
+
+2026-12-28 13:36 QUESTION: FROM WHICH FORECAST DAY DOES THE MODEL BEAT "NOTHING CHANGES"? (lead.py, written before its output; describes, no rule)
+  Data: the two finished one-year runs of the new model with the 26 Dec parameters (starts 2010-01-01 and 2010-07-01, 1 member), surface T, S, currents, sea level (without its mean) and T at 97 m, every day at 24 h, against ORAS5's
+  daily mean of that day: the scorer's convention. Error = area-weighted mean absolute error in physical units. References: (1) the start day's ORAS5 field; (2) the start field plus the usual change since the start day (mean of
+  ORAS5's 1993-2009 for the same calendar days, +-5 days); (3) the usual field of that calendar day. Only two starts, surface and 97 m only: it can show where the crossing lies, not its uncertainty, and nothing about the deep ocean.
+
+2026-12-28 13:35 FLOOR TEST, FINAL (floor.png): R1 SMALL (false currents in water at rest 0.0005 of the score's units after a day, 0.3 % of the gap; the other pressure scheme 20 %). R2 NO: ORAS5's own floor closes 2 % / 2 % of the day-1
+gap (days 2, 3: 3 / 2-3 %), without lateral friction 4 % on day 1 and 12-13 % on day 3; on the common volume of 2018-01-05 it closes nothing (-3 %, -2 %). The floor is cleared as a cause of the loss. It stays a defect of its own.
+
+ERROR BUDGET, day 1, 2018-01-05 (budget.json; squared, score's units, so parts add up). "Nothing changes" 0.053, model as scored 0.264, extra 0.211, of which
+  depth-mean flow 0.125 (59 %), depth-varying flow 0.086 (41 %: 0-100 m 0.007, 100-1000 m 0.040, below 1000 m 0.040);
+  near a steep floor (step above 10 % within a cell, 31 % of the volume) 0.092 (44 %), within 10 deg of the equator (20 %) 0.046 (22 %), elsewhere (50 %) 0.072 (34 %).
+  Without any lateral friction the extra is 0.167 (-21 %): depth-mean 0.065, depth-varying 0.102 (larger). Mean of hours 8-24 instead of hour 24: 0.139 as scored, 0.111 without friction (it also sits earlier, so not all of that is free waves).
+
+HYPOTHESIS H7 (own.py on starts.npz of start.py, written before that file exists): THE 1-DEGREE PRESSURE FORCE OF ORAS5'S AVERAGED DENSITY DOES NOT GIVE ORAS5'S CURRENTS. "own" = currents the model builds from ORAS5's density,
+sea level and the wind (from rest, no lateral friction, mean of hours 12-36). Measure: squared error of the depth-varying currents against ORAS5's day 1 between 25 and 65 deg, own / model as scored (both dates).
+  0.6 or more on both dates: YES, the balance itself differs, so no start of the currents alone can keep them; below 0.3: NO; else PARTLY. (Outside 25-65 deg free waves are not averaged out.)
+
+GLM ON THE DRIFT TEST (13:34): training dates are split into even and odd ones, which share slow anomalies: use blocks of years; 24 of 32 is lenient because dates are not independent: give an interval; frame a positive result as statistical.
+  Taken over in drift_plot.py: interval from resampling the five held-out years. Kept: the split of the training dates only sets the share a; the held-out years 2018-2022 are untouched by it, and that is where the rule is read.

@@ -1,0 +1,20 @@
+"""Reads drift_oldparams/drift.json: controls, the two rules of README.txt, figure."""
+import json
+import numpy as np
+import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
+P = "/work/bb1596/b381103/diffESM/oceanbench_retrain/persist27"; J = lambda p: json.load(open(f"{P}/{p}")); D = J("drift_oldparams/drift.json"); std = D["spread"]; F = list(D["rows"][0]["mae"]); V = list(std)
+A = {q: np.array([[[e[k] / std[k] for k in V] for e in r["mae"][q]] for r in D["rows"]]) for q in F}                                                                                # dates x days x variables
+ref = {q: np.array([[[e[k] / std[k] for k in V] for e in r["mae"]] for r in J(p)["rows"]]) for q, p in (("nothing changes", "persist/mae.json"), ("model", "model_oldparams/mae.json"))}; c = {q: abs(A[q].mean() / ref[q].mean() - 1) for q in ref}
+print("CONTROL against the scorer:", {q: f"{100 * x:.3f} %" for q, x in c.items()}, "PASS" if max(c.values()) < 1e-3 else "FAIL", "| halves of the training dates, day-1 currents:", [round(D["halves"][k][0], 2) for k in "uv"], "PASS" if min(D["halves"][k][0] for k in "uv") > .8 else "FAIL")
+s = {q: A[q].mean((1, 2)) for q in F}; N, M, X, G, Y = "nothing changes", "model", "model minus drift", "nothing changes + mean observed change", "nothing changes + real share of the predicted change"
+print("6-day error:", {q: round(float(v.mean()), 5) for q, v in s.items()}); print("by day:", {q: np.round(A[q].mean((0, 2)), 4).tolist() for q in F}); print("real share of the predicted change, days 1-6:", {k: np.round(v, 2).tolist() for k, v in D["real_share"].items()})
+z = (s[M].mean() - s[X].mean()) / (s[M].mean() - s[N].mean()); print("RULE the drift is the main part of the loss:", "YES" if z >= .5 else "SMALL" if z < .25 else "PARTLY", f"(closes {100 * z:.0f} % of the gap; better than the model on {int((s[X] < s[M]).sum())} of {len(s[M])} dates, than \"nothing changes\" on {int((s[X] < s[N]).sum())})")
+k = int((s[Y] < s[N]).sum()); print("RULE a forecast corrected with training years beats \"nothing changes\":", "YES" if s[Y].mean() < s[N].mean() and k >= 24 else "NO", f"({s[Y].mean():.5f} against {s[N].mean():.5f}, {k} of {len(s[N])} dates) | against \"nothing changes + mean observed change\" ({s[G].mean():.5f}): better on {int((s[Y] < s[G]).sum())} dates")
+yr = np.array([int(r["date"][:4]) for r in D["rows"]]); rng = np.random.default_rng(0); pick = [np.concatenate([np.flatnonzero(yr == y) for y in rng.choice(np.unique(yr), len(np.unique(yr)))]) for _ in range(2000)]; ci = lambda a, b: np.round(np.percentile([(1 - s[a][i].mean() / s[b][i].mean()) * 100 for i in pick], (5, 95)), 1).tolist()
+print("90 % interval from resampling the held-out years, error lower than the reference by (%):", {f"{a} vs {b}": ci(a, b) for a, b in ((X, N), (Y, N), (Y, G), (X, M))})
+print("by variable, 6-day error against \"nothing changes\":", {q: dict(zip(V, np.round(A[q].mean((0, 1)) / A[N].mean((0, 1)), 3).tolist())) for q in F if q != N})
+fig, ax = plt.subplots(1, 2, figsize=(14, 5), layout="constrained"); C = dict(zip((N, M, X, G, Y), ("#000000", "#009E73", "#E69F00", "#7F7F7F", "#0072B2")))
+for q in F: ax[0].plot(range(1, 7), A[q].mean((0, 2)), color=C[q], lw=2, ls="--" if q in (N, G) else "-", marker="o", label=q)
+ax[0].set_xlabel("forecast day"); ax[0].set_ylabel("error (units of the score)"); ax[0].set_ylim(0); ax[0].legend(frameon=False, fontsize=9); ax[0].grid(alpha=.3); ax[0].set_title("Error by day, mean of 32 held-out dates (2018-2022)"); w = .26
+for i, q in enumerate((M, X, Y)): ax[1].bar(np.arange(5) + w * (i - 1), A[q].mean((0, 1)) / A[N].mean((0, 1)), w * .92, color=C[q], label=q)
+ax[1].axhline(1, color="k", ls="--", lw=1.5); ax[1].set_xticks(range(5), [{"T": "temperature", "S": "salinity", "u": "eastward\ncurrent", "v": "northward\ncurrent", "eta": "sea level"}[k] for k in V]); ax[1].set_ylabel('6-day error, "nothing changes" = 1'); ax[1].set_title("By variable"); ax[1].legend(frameon=False, fontsize=9); ax[1].grid(alpha=.3, axis="y"); fig.savefig(f"{P}/drift.png", dpi=110); print("DRIFT_PLOT_DONE")
