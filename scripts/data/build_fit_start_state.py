@@ -6,6 +6,11 @@ to litter: land carbon is unchanged, and the extra litter respiration is an arte
 exclude from any later flux score. Places that are too bare are left alone, because
 raising them would create carbon (design vote 2026-12-26: Claude + GLM; codex owed).
 
+Every year starts with the carbon pools of one early year of the source run (``--carbon-of``) and
+its own soil water, soil temperature and snow. The source run has the unfitted parameters, with
+which some plants dwindle: Siberian larch loses a fifth of its leaves every year, and a dead place
+gives the fit no gradient. Real changes of wood and soil carbon since that year are left out.
+
 ``--all-plants-grew-wood`` corrects a source run in which grass and crops grew wood too: the
 wood keeps the share of the trees and shrubs, and the roots, which get what no longer goes to
 wood, are raised to about the balance of that larger supply with what they shed and respire (at
@@ -61,6 +66,7 @@ def main():
     p.add_argument('--source', required=True, help='folder of default-run Jan-1 restarts')
     p.add_argument('--out', required=True, help='folder for the matched restarts')
     p.add_argument('--years', type=int, nargs='+', required=True)
+    p.add_argument('--carbon-of', type=int, required=True, metavar='YEAR', help='January 1 whose carbon pools all years start with')
     p.add_argument('--all-plants-grew-wood', action='store_true', help='the source run dates from before the woody share')
     a = p.parse_args()
     cfg = T.load_fit_config(a.config)
@@ -71,13 +77,15 @@ def main():
     observed = T.load_leaf_area(cfg, ex, a.years)
     out, lcma = Path(a.out), float(ex.model.carbon.LCMA)
     out.mkdir(parents=True, exist_ok=True)
+    with np.load(Path(a.source) / f'restart_{a.carbon_of}_d000h00.npz', allow_pickle=False) as d:
+        pools = {k: d[k] for k in d.files if k.startswith('carbon_')}
     for year in a.years:
         name = f'restart_{year}_d000h00.npz'
         if (out / name).exists() or (out / name).is_symlink():
             raise FileExistsError(f'{out / name}: remove it first; a link here would overwrite the original run')
         target = yearly_target(observed[year], prescribed)
         with np.load(Path(a.source) / name, allow_pickle=False) as d:
-            data = {k: d[k] for k in d.files}
+            data = {k: d[k] for k in d.files} | pools
         old = {n: data[f'carbon_{n}'] for n in ('C_fol', 'C_lab', 'C_lit')}
         for n, new in zip(old, match_leaf_carbon(*old.values(), lcma, target)):
             data[f'carbon_{n}'] = np.where(ex.land, new, old[n]).astype(old[n].dtype)
