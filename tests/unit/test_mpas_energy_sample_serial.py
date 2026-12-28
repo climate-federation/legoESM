@@ -88,7 +88,7 @@ def test_serial_sample_books_the_fusion_heat_of_sublimated_ice(drv):
     before = drv._mpas_energy_sample(drv.state.p_s.data, 0.0)
     held = drv.model._sfc_diag
     ice = SimpleNamespace(data=0.25 * held[_sfc_diag_slot("evap_sfc")].data + 1.0e-6)
-    drv.model._sfc_diag = held[:i] + (ice,) + held[i + 1:]
+    drv.model._sfc_diag = (tuple(held) + (None,) * (i - len(held)))[:i] + (ice,) + tuple(held[i + 1:])
     try:
         drv.diagnostics.energy_tracker = EnergyBudgetTracker()
         out = drv._mpas_energy_sample(drv.state.p_s.data, 0.0)

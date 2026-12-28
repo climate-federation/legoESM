@@ -99,6 +99,25 @@ CONFIG = LandConfig()
 DT = 3600.0
 
 
+@pytest.mark.parametrize("canopy", [False, True])
+@pytest.mark.parametrize("q_air, snow", [(1.0e-4, 20.0), (4.0e-3, 20.0), (4.0e-3, 0.0)],
+                         ids=["sublimation", "frost", "bare"])
+def test_the_told_ice_is_the_snow_lost(canopy, q_air, snow):
+    """Cold snow does not melt: what the slab tells as frozen water is the loss of its pack
+    (frost a gain), charged L_s; without snow nothing is told."""
+    from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+    from legoesm.thermo import latent_heat_sublimation
+    config = LandConfig(surface_scheme=TwoLeafCanopyConfig()) if canopy else CONFIG
+    state = make_state(T_soil=255.0 if snow else 285.0, snow_depth=snow)
+    new, r, _ = step_land(state, make_forcing(T_lowest=258.0 if snow else 288.0, q_lowest=q_air, sw_down=50.0,
+                                              lw_down=200.0), config, U_min=1.0, dt=DT)
+    lost = state.snow_depth.data - new.snow_depth.data
+    np.testing.assert_allclose(DT * r.frozen_mass_flux, lost, rtol=1e-9, atol=1e-12)
+    if snow:
+        assert np.all(np.sign(lost) == (1.0 if q_air < 1.0e-3 else -1.0))
+        np.testing.assert_allclose(r.lhflx, latent_heat_sublimation(255.0) * r.frozen_mass_flux, rtol=1e-9)
+
+
 # ===================================================================
 # 1a  Smoke test -- step_land runs and returns finite outputs
 # ===================================================================

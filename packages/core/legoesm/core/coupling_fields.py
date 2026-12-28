@@ -325,3 +325,6 @@ class SurfaceToAtm(NamedTuple):
     # freshwater = ``freshwater_flux - f_ocean*(ocean P-E)``; both are zero for an
     # aquaplanet (no land/ice/lake tile).
     ice_lake_freshwater_flux: jax.Array
+    # Part of ``surface_mass_flux`` that left snow or ice, charged L_s there
+    # [kg/m²/s, positive up].  See ``TileResponse.frozen_mass_flux``.
+    evap_frozen: jax.Array | float = 0.0

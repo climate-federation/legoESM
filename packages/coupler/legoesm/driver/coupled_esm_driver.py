@@ -1989,7 +1989,8 @@ class CoupledESMDriver:
         arrives as vapour into the atmosphere).
 
         Returns ``(shflx, lhflx, surface_mass_flux, tau_x, tau_y,
-        water_heat)`` (the last from ``_add_water_heat``), the
+        water_heat)`` (the last from ``_add_water_heat``, less the heat of
+        fusion of the water that left snow or ice), the
         dt-weighted MEAN of the blended response over the previous segment's
         coupling sub-steps (F38: stress included; lagged one segment, so the
         integrals match exactly when consecutive segments are equally long -- a
@@ -2079,7 +2080,8 @@ class CoupledESMDriver:
             # latent heat (each tile's own L(T, phase)) for the heat consumers,
             # the tiles' WATER flux for the moisture source: the atmosphere's
             # heat lower BC adds latent_enthalpy_correction = lhflx - L_v*E to
-            # the sensible heat, so the column takes up exactly shflx + lhflx.
+            # the sensible heat, so the column takes up exactly shflx + lhflx,
+            # and water_heat takes back the L_f of what left ice.
             return hb
 
         self._atm.get_sfc_flux_override = _coupled_get_sfc_flux_override
@@ -3386,7 +3388,10 @@ class CoupledESMDriver:
             _m = mean_accumulator(_acc)
             self._sfc_flux_handback = (
                 _m.shflx, _m.lhflx, _m.surface_mass_flux, _m.tau_x, _m.tau_y,
-                jnp.zeros_like(_m.shflx) + _water_heat / dt_segment)
+                # Of the latent heat of ice the air gets L_v only: its store has
+                # made up for the fusion (surface_layer.latent_enthalpy_correction).
+                jnp.zeros_like(_m.shflx) + _water_heat / dt_segment
+                - constants.L_f * _m.evap_frozen)  # latent-ok: reference energy definition
 
         # Interactive carbon-radiation coupling (#3 / C4MIP): feed the prognostic
         # CO2 back to atmospheric radiation.  The next atmosphere segment's GHG
@@ -4020,7 +4025,9 @@ class CoupledESMDriver:
                       for pp, _ in jax.tree_util.tree_leaves_with_path(_struct)]
             expected = set(_paths)
             saved_resp = {k for k in data.files if k.startswith("sfcresp_")}
-            if saved_resp == expected:
+            # Nothing reads evap_frozen (2026-12-28) from the buffer: a file
+            # from before it is complete without.
+            if expected - {"sfcresp_.evap_frozen"} <= saved_resp <= expected:
                 # Every SurfaceToAtm leaf lives on the atmosphere grid with
                 # the same 2D shape as p_s (cube (6,n,n) / lat-lon
                 # (nlat,nlon)) — that pins the current-run shape the restore
@@ -4033,10 +4040,12 @@ class CoupledESMDriver:
                 _shape = self._atm.state.p_s.data.shape
                 template = jax.tree_util.tree_unflatten(
                     jax.tree_util.tree_structure(_struct),
-                    [jnp.zeros(_shape, dtype=jnp.zeros((), data[k].dtype).dtype)
-                     for k in _paths])
+                    [jnp.zeros(_shape, dtype=jnp.zeros((), data[
+                        k if k in saved_resp else "sfcresp_.surface_mass_flux"
+                     ].dtype).dtype) for k in _paths])
                 self._last_sfc_response, _ = _restore_pytree_from_npz(
-                    template, data, "sfcresp_", coupled_path.name, strict=True)
+                    template, data, "sfcresp_", coupled_path.name,
+                    strict=saved_resp == expected)
             else:
                 # SurfaceToAtm changed shape (field append/removal) since the
                 # save.  A PARTIAL restore would silently zero some channels;
