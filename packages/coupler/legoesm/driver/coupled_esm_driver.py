@@ -2529,9 +2529,8 @@ class CoupledESMDriver:
             # fw.precip was routed from the exports; route its frozen part alike
             aux = self._atm._carry_aux
             total = fw.precip
-            frozen = (self._owned_exports_to_ocean(
+            frozen = self._owned_exports_to_ocean(
                 aux["seg_precip_frozen_ow"] + aux["seg_precip_frozen_ice"])
-                if "seg_precip_frozen_ow" in aux else jnp.zeros_like(total))
         q_water, q_dilution, q_fusion = surface_water_heat(
             fw, precip_total=total, precip_snow=frozen,
             T_air_K=atm_forcing.T_lowest,
