@@ -185,6 +185,8 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         start_doy=float(cfg.time["start_doy"]),
         dt=float(cfg.time["dt"]),
         n_steps=int(cfg.time["n_steps"]),
+        recycled_weather=cfg.forcing.get("recycled_weather"),
+        recycled_until=cfg.forcing.get("recycled_until"),
         k_neighbors=int(cfg.forcing.get("k_neighbors", 4)),
         co2_file=cfg.forcing.get("co2_file", ""),
         co2_fixed_ppm=cfg.forcing.get("co2_fixed_ppm"),
@@ -628,6 +630,14 @@ def cover_year_of(args, year):
     return year if args.cover_year is None else args.cover_year
 
 
+def weather_year_of(args, year):
+    """Year whose weather the model year ``year`` has: its own, or one of ``forcing.recycled_weather``, in step with the calendar."""
+    if args.recycled_weather is None or (args.recycled_until is not None and year > args.recycled_until):
+        return year
+    first, last = args.recycled_weather
+    return first + (year - first) % (last - first + 1)
+
+
 def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
                  land_params, lai_diag, doy, carbon, *, carbon_prognostic=False,
                  cstate=None, cphi=None, slow_pools=False, burning=None):
@@ -904,9 +914,10 @@ def run(args) -> int:
     # a missing intermediate year would load a fake full-year climatology and
     # blow up device memory (~30 GB on GPU for one year of 6h global fake
     # forcing).  Fail fast with a clean list + the exact fix command.
+    weather_years = sorted({weather_year_of(args, y) for y in range(year_start, year_end + 1)})
     if args.forcing_dir:
         missing = []
-        for y in range(year_start, year_end + 1):
+        for y in weather_years:
             p = (Path(args.forcing_dir) / f"crujra3/crujra.v4.10.5d.tmp.{y}.365d.noc.nc.gz"
                  if _src == CRUJRA_V4_SOURCE
                  else Path(args.forcing_dir) / f"{args.prefix}.Solr.{y}{args.suffix}.nc")
@@ -934,6 +945,7 @@ def run(args) -> int:
     forcing_desc = ("synthetic" if synthetic
                     else f"CRU-JRA{' v4.10' if _src == CRUJRA_V4_SOURCE else ''} {year_start}"
                     + (f"-{year_end}" if multi_year else "")
+                    + ("" if args.recycled_weather is None else f" (weather of {weather_years[0]}-{weather_years[-1]})")
                     + (f" CO2 {float(_co2_fixed)} ppm" if _co2_fixed is not None else ""))
     _ft = bool(getattr(getattr(config, "thermal", None), "enable_freeze_thaw", False))
     # --- LULCC option: validate the declared land-cover dataset against the loaded
@@ -980,7 +992,7 @@ def run(args) -> int:
     _tq0_local = tq[_first_mask][:1]                          # already relative to year_start
     _seed_forcing = stage_forcing(
         lat_rad, lon_rad, _tq0_local,
-        year=_first_year, data_dir=(None if synthetic else args.forcing_dir),
+        year=weather_year_of(args, _first_year), data_dir=(None if synthetic else args.forcing_dir),
         prefix=args.prefix, suffix=args.suffix,
         k_neighbors=args.k_neighbors, allow_synthetic=allow_syn, **_co2_kw(_first_year),
         **_stage_kw)
@@ -1587,7 +1599,7 @@ def run(args) -> int:
         tq_local = tq_year - k * _SEC_PER_YEAR
         forcing_year = stage_forcing(
             lat_rad, lon_rad, tq_local,
-            year=year, data_dir=(None if synthetic else args.forcing_dir),
+            year=weather_year_of(args, year), data_dir=(None if synthetic else args.forcing_dir),
             prefix=args.prefix, suffix=args.suffix,
             k_neighbors=args.k_neighbors, allow_synthetic=allow_syn, **_co2_kw(year),
             **_stage_kw)

@@ -961,21 +961,55 @@ def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
     assert "1 land cells kept their state for 1 cell-steps" in capsys.readouterr().out
 
 
+def _write_weather(folder, years):
+    """Random weather of a mild climate on a 30-degree grid, other numbers every year."""
+    from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
+    rng = np.random.default_rng(3)
+    lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
+    limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
+              "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
+    for year in years:
+        _write_v4(folder, year, lat=lat, lon=lon,
+                  value={k: rng.uniform(*v, (_NT, lat.size, lon.size)) for k, v in limits.items()})
+
+
+def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(tmp_path, capsys):
+    """TRENDY's rule (1901-1920 again and again before 1901), and a run over New Year 1905 with the weather of 1902 and
+    1903: the same land as the run over New Year 1903.  A year after ``recycled_until`` needs its own weather."""
+    from argparse import Namespace
+    mod = _load_driver()
+    before = Namespace(recycled_weather=[1901, 1920], recycled_until=1900)
+    assert [mod.weather_year_of(before, y) for y in (1701, 1720, 1721, 1900, 1901, 2025)] == [1901, 1920, 1901, 1920, 1901, 2025]
+    always = Namespace(recycled_weather=[1901, 1920], recycled_until=None)
+    assert [mod.weather_year_of(always, y) for y in (1901, 1920, 1921, 2025)] == [1901, 1920, 1901, 1905]
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd)); _write_weather(tmp_path / "weather", (1902, 1903))
+
+    def run(name, first, *more):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={first}", f"forcing.year_end={first + 1}",
+            "time.dt=3600.0", "time.n_steps=48", "time.start_doy=364.0", *more])
+        code = _run_config(mod, cfg, folder / "out")
+        return code, code == 0 and np.load(max((folder / "out").glob("restart_*.npz")))
+
+    (_, own), (_, again) = run("own", 1902), run("again", 1904, "forcing.recycled_weather=[1902,1903]")
+    for k in ("T_soil", "theta_soil", "snow_depth"):
+        np.testing.assert_array_equal(again[k], own[k], err_msg=k)
+    assert not np.array_equal(own["T_soil"], run("other", 1903, "forcing.recycled_weather=[1902,1903]")[1]["T_soil"])
+    capsys.readouterr()
+    assert run("ended", 1904, "forcing.recycled_weather=[1902,1903]", "forcing.recycled_until=1904")[0] == 2
+    assert "year 1905: missing" in capsys.readouterr().err
+
+
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
     year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
     forest cleared at New Year)."""
     import json
-    from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
-    rng = np.random.default_rng(3)
-    lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
-    limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
-              "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
-    for year in (1902, 1903):
-        _write_v4(tmp_path / "weather", year, lat=lat, lon=lon,
-                  value={k: rng.uniform(*v, (_NT, lat.size, lon.size)) for k, v in limits.items()})
+    _write_weather(tmp_path / "weather", (1902, 1903))
 
     def run(name, years, start_doy, hours, restart_from=""):
         folder = tmp_path / name; folder.mkdir()
