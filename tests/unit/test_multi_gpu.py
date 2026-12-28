@@ -159,27 +159,28 @@ class TestShardGatherMultiDevice:
 
 class TestShardedDynamics:
     def test_sharded_jit_operators_match_single_device(self):
-        """Gradient/divergence on face-sharded data matches single-device."""
+        """Compact Laplacian on face-sharded data matches single-device."""
         out = _run_virtual_gpu_script("""
             import json
             import jax
             import jax.numpy as jnp
             from legoesm.grids.cubed_sphere import create_cubed_sphere
             from legoesm.core.field import Field
-            from legoesm.core.operators import gradient_x, divergence
+            from legoesm.core.operators import laplacian_compact
             from legoesm.parallel.mesh import create_device_mesh, shard_pytree
 
             N = 8
-            grid = create_cubed_sphere(N)
+            # The subprocess enables x64; select matching grid storage explicitly.
+            grid = create_cubed_sphere(N, dtype=jnp.float64)
 
             # Smooth test field
             data = jnp.sin(grid.lon) * jnp.cos(grid.lat)
             field = Field(data, name="f", dims=("face","x","y"), units="1")
 
-            # Single-device gradient
-            gx_single = gradient_x(field, grid)
+            # Single-device Laplacian
+            gx_single = laplacian_compact(field.data, grid)
 
-            # Sharded gradient
+            # Sharded Laplacian
             dev_config = create_device_mesh(n_devices=6)
             data_sharded = shard_pytree(data, dev_config)
             field_sharded = Field(data_sharded, name="f",
@@ -187,23 +188,24 @@ class TestShardedDynamics:
 
             @jax.jit
             def compute_grad(f):
-                return gradient_x(f, grid)
+                return laplacian_compact(f.data, grid)
 
             gx_sharded = compute_grad(field_sharded)
 
-            err = float(jnp.max(jnp.abs(gx_sharded.data - gx_single.data)))
+            # Nondimensionalize so the retained tolerance resolves the signal.
+            err = float(grid.radius**2 * jnp.max(jnp.abs(gx_sharded - gx_single)))
             is_sharded = not data_sharded.sharding.is_fully_replicated
 
             result = {
                 "grad_err": err,
                 "is_sharded": is_sharded,
-                "finite": bool(jnp.all(jnp.isfinite(gx_sharded.data))),
+                "finite": bool(jnp.all(jnp.isfinite(gx_sharded))),
             }
             print(json.dumps(result))
         """)
         assert out["finite"] is True
         assert out["is_sharded"] is True
-        assert out["grad_err"] < 1e-10, f"gradient mismatch: {out['grad_err']}"
+        assert out["grad_err"] < 1e-10, f"Laplacian mismatch: {out['grad_err']}"
 
 
 # ======================================================================

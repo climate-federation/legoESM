@@ -385,8 +385,10 @@ def MLCanopyFluxes(
     # ------------------------------------------------------------------
     _ml_vert_init = 0
     if not _diff_mode:
+        # Match the stored sentinel exactly, including its fp32 rounding.
+        _zref_spval = float(jnp.asarray(spval, dtype=mlcanopy_inst.zref_forcing.dtype))
         for p in filter_mlcan:
-            if float(mlcanopy_inst.zref_forcing[p]) == spval:
+            if float(mlcanopy_inst.zref_forcing[p]) == _zref_spval:
                 _ml_vert_init = 1
                 break
     _ml_ctl.ml_vert_init = _ml_vert_init  # expose to other modules

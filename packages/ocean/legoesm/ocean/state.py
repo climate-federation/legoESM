@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from legoesm import constants
 from legoesm.core.field import Field
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.eos import FreezingPointConfig
 
 # Seawater freezing point in degC (model T is in degC), captured at MODULE scope
@@ -313,6 +313,12 @@ class OceanSurfaceForcing(NamedTuple):
         raises at trace time — never a silent fallback.  The ice mask zeroes
         this rate exactly like the scalar form (Veros zeroes
         forc_salt_surface, ``north_atlantic.py:342-344``).
+    q_water_dilution : array or None
+        The part of ``q_net`` [W/m², positive into ocean] that only pays for the
+        temperature dilution by rain and evaporation: ``(P - E) c_sw SST``, for a
+        ``q_net`` that holds the heat of that water.  Vertical mixing subtracts it
+        (evaporation at SST changes no temperature, so it is no cooling); the heat
+        budget does not.  ``None``: nothing is subtracted.
     """
     sw_down: object = None       # jnp.ndarray | None
     q_net: object = None         # jnp.ndarray | None
@@ -328,6 +334,7 @@ class OceanSurfaceForcing(NamedTuple):
     S_restore_target: object = None    # jnp.ndarray | None  [PSU]
     q_solar: object = None             # jnp.ndarray | None  [W/m²] (penetrative)
     S_restore_piston: object = None    # jnp.ndarray | None  [m/s] (per-cell SSS piston)
+    q_water_dilution: object = None    # jnp.ndarray | None  [W/m²] (see docstring)
     taum: object = None                # jnp.ndarray | None  [Pa] surface stress
                                        # MODULUS override for the TKE surface
                                        # input (NEMO taum channel — e.g. the
@@ -698,6 +705,10 @@ class LatLonCGridOceanState(NamedTuple):
     S_incr_prev: object = None
     u_incr_prev: object = None
     v_incr_prev: object = None
+    # External part of the previous AB2 explicit increment: (heat [K m],
+    # salt [PSU m]), stacked (lat, lon, 2). Transport drift in T/S_incr_prev
+    # cannot be used to recover this budget. Zero at a cold start.
+    fixer_forcing_prev: object = None
     # NEMO Modified-Leap-Frog "before" state Nbb (t-dt) for
     # outer_integrator="leapfrog": the previous-step (Robert-Asselin-filtered)
     # now-fields, carried so the leapfrog explicit combine X(Naa)=X(Nbb)+2dt·RHS
@@ -3614,25 +3625,31 @@ class LatLonCGridOceanConfig(NamedTuple):
     momentum_face_mask: str = "2d"
     # Time scheme of the baroclinic Coriolis rotation of the matsuno_split
     # path (_forward_backward_coriolis_3d).
-    # "forward_backward" (default, bit-identical): u' with the old v', then
+    # "forward_backward" (default until 2026-12-25): u' with the old v', then
     #   v' with the new u', in that order every step.  For collocated
     #   velocities one step changes the kinetic energy by (1/2)(f dt)^2
     #   (u'^2 - v'^2) to leading order, so zonal flow gains energy every step
     #   (Sielecki 1968); with the pressure gradient applied before the
     #   rotation a zonal geostrophic jet keeps growing (1.2 percent of the
     #   energy of a zonal flow per step at 20N to 32N with dt = 1800 s,
-    #   tests/ocean/unit/test_coriolis_time_scheme.py).
+    #   tests/ocean/unit/test_coriolis_time_scheme.py).  The rotation starts
+    #   from the velocity after the explicit tendency T, so under a steady
+    #   north-south T it settles at v' = -dt T: a flow of f dt times the
+    #   geostrophic current towards high pressure (none for an east-west T).
     # "trapezoidal": Crank-Nicolson rotation, x1 = x0 + dt L((x0 + x1)/2),
     #   with the same spatial operator L, solved by fixed-point iteration.
     #   Exactly energy neutral for any dt when L is (as here, to the
     #   residual of the metric terms) skew in the kinetic energy norm.
-    # "trapezoidal_step": the same rotation centred on the whole step,
+    # "trapezoidal_step" (default): the same rotation centred on the whole step,
     #   u1 = u0 + dt T + dt L((u0 + u1)/2), u0 the velocity before the explicit
-    #   tendency T.  The energy change is exactly dt times the work of T on the
-    #   centred velocity, so a forward pressure gradient balanced by Coriolis
-    #   adds no (1/2) dt^2 |T|^2 (about (f dt)^2 of the energy of geostrophic
-    #   flow per step with "trapezoidal"; docs/88 5.5 of the ENSO project).
-    coriolis_time_scheme: str = "forward_backward"
+    #   tendency T.  With an energy neutral L and a converged solve the energy
+    #   change is exactly dt times the work of T on the centred velocity
+    #   ("four_point" below leaves its small spatial residual), so a forward
+    #   pressure gradient balanced by Coriolis adds no (1/2) dt^2 |T|^2 (about
+    #   (f dt)^2 of the energy of geostrophic flow per step with "trapezoidal";
+    #   docs/88 5.5 of the ENSO project).
+    #   Steady balance L u = -T is exact in both directions.
+    coriolis_time_scheme: str = "trapezoidal_step"
     # Spatial operator of that rotation.
     # "four_point" (default, bit-identical): f at the face times the 4-point
     #   average of the other component.  Not exactly energy neutral on the

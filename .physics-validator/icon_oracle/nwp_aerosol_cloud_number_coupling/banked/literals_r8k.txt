@@ -1,0 +1,48 @@
+1097:   sulfrac(1)  = 1.0   ! sea salt [0.03, 0.5]  ->    sulfrac(1)  = 1.0_4   ! sea salt [0.03, 0.5]
+1098:   sulfrac(2)  = 1.0   ! sea salt [0.5, 5]  ->    sulfrac(2)  = 1.0_4   ! sea salt [0.5, 5]
+1099:   sulfrac(3)  = 1.0   ! sea salt [5, 20]  ->    sulfrac(3)  = 1.0_4   ! sea salt [5, 20]
+1100:   sulfrac(4)  = 0.1   ! Dust [0.03,0.55]  ->    sulfrac(4)  = 0.1_4   ! Dust [0.03,0.55]
+1101:   sulfrac(5)  = 0.1   ! Dust [0.55,0.9]  ->    sulfrac(5)  = 0.1_4   ! Dust [0.55,0.9]
+1102:   sulfrac(6)  = 0.1   ! Dust [0.9,20]  ->    sulfrac(6)  = 0.1_4   ! Dust [0.9,20]
+1103:   sulfrac(7)  = 0.59  ! OM Hydrophilic WASO/(WASO+INSO+SOOT)  ->    sulfrac(7)  = 0.59_4  ! OM Hydrophilic WASO/(WASO+INSO+SOOT)
+1104:   sulfrac(8)  = 0.1   ! OM Hydrophobic  ->    sulfrac(8)  = 0.1_4   ! OM Hydrophobic
+1105:   sulfrac(9)  = 1.0   ! BC Hydrophilic [0.005,5]  ->    sulfrac(9)  = 1.0_4   ! BC Hydrophilic [0.005,5]
+1106:   sulfrac(10) = 0.1   ! BC Hydrophobic  [0.005,5]  ->    sulfrac(10) = 0.1_4   ! BC Hydrophobic  [0.005,5]
+1107:   sulfrac(11) = 1.0   ! Sulfate  [0.005,20]  ->    sulfrac(11) = 1.0_4   ! Sulfate  [0.005,20]
+1111:   aermpm(1)   = 8.46885913E-17   ! sea salt [0.03, 0.5]  ->    aermpm(1)   = 8.46885913E-17_4   ! sea salt [0.03, 0.5]
+1112:   aermpm(2)   = 2.99782274E-14   ! sea salt [0.5, 5]  ->    aermpm(2)   = 2.99782274E-14_4   ! sea salt [0.5, 5]
+1113:   aermpm(3)   = 2.47884339E-12   ! sea salt [5, 20]  ->    aermpm(3)   = 2.47884339E-12_4   ! sea salt [5, 20]
+1114:   aermpm(4)   = 5.25552182E-17   ! Dust [0.03,0.55]  ->    aermpm(4)   = 5.25552182E-17_4   ! Dust [0.03,0.55]
+1115:   aermpm(5)   = 3.92434438E-15   ! Dust [0.55,0.9]  ->    aermpm(5)   = 3.92434438E-15_4   ! Dust [0.55,0.9]
+1116:   aermpm(6)   = 8.59195030E-14   ! Dust [0.9,20]  ->    aermpm(6)   = 8.59195030E-14_4   ! Dust [0.9,20]
+1117:   aermpm(7)   = 1.07269582E-17   ! OM Hydrophilic  ->    aermpm(7)   = 1.07269582E-17_4   ! OM Hydrophilic
+1118:   aermpm(8)   = 1.07269582E-17   ! OM Hydrophobic  ->    aermpm(8)   = 1.07269582E-17_4   ! OM Hydrophobic
+1119:   aermpm(9)   = 3.35E-18         ! BC Hydrophilic [0.005,5] originally 6.69580300E-20  ->    aermpm(9)   = 3.35E-18_4         ! BC Hydrophilic [0.005,5] originally 6.69580300E-20
+1120:   aermpm(10)  = 3.35E-18         ! BC Hydrophobic [0.005,5] originally 6.69580300E-20  ->    aermpm(10)  = 3.35E-18_4         ! BC Hydrophobic [0.005,5] originally 6.69580300E-20
+1121:   aermpm(11)  = 2.87254232E-18   ! Sulfate  [0.005,20]  ->    aermpm(11)  = 2.87254232E-18_4   ! Sulfate  [0.005,20]
+1126:   r2(1)   = 0.1992  ->    r2(1)   = 0.1992_4
+1127:   r2(2)   = 0.1992  ->    r2(2)   = 0.1992_4
+1128:   r2(3)   = 0.1992  ->    r2(3)   = 0.1992_4
+1129:   r2(4)   = 0.29  ->    r2(4)   = 0.29_4
+1130:   r2(5)   = 0.29  ->    r2(5)   = 0.29_4
+1131:   r2(6)   = 0.29  ->    r2(6)   = 0.29_4
+1132:   r2(7)   = 0.0212  ->    r2(7)   = 0.0212_4
+1133:   r2(8)   = 0.471  ->    r2(8)   = 0.471_4
+1134:   r2(9)   = 0.0118  ->    r2(9)   = 0.0118_4
+1135:   r2(10)  = 0.0118  ->    r2(10)  = 0.0118_4
+1136:   r2(11)  = 0.0355  ->    r2(11)  = 0.0355_4
+1138:   lsigs(1) = LOG10(1.9)  ->    lsigs(1) = LOG10(1.9_4)
+1139:   lsigs(2) = LOG10(1.9)  ->    lsigs(2) = LOG10(1.9_4)
+1140:   lsigs(3) = LOG10(1.9)  ->    lsigs(3) = LOG10(1.9_4)
+1141:   lsigs(4) = LOG10(2.0)  ->    lsigs(4) = LOG10(2.0_4)
+1142:   lsigs(5) = LOG10(2.0)  ->    lsigs(5) = LOG10(2.0_4)
+1143:   lsigs(6) = LOG10(2.0)  ->    lsigs(6) = LOG10(2.0_4)
+1144:   lsigs(7) = LOG10(2.24)  ->    lsigs(7) = LOG10(2.24_4)
+1145:   lsigs(8) = LOG10(2.51)  ->    lsigs(8) = LOG10(2.51_4)
+1146:   lsigs(9) = LOG10(2.0)  ->    lsigs(9) = LOG10(2.0_4)
+1147:   lsigs(10)= LOG10(2.0)  ->    lsigs(10)= LOG10(2.0_4)
+1148:   lsigs(11)= LOG10(2.0)  ->    lsigs(11)= LOG10(2.0_4)
+1360:   REAL(KIND=wp), PARAMETER :: pi = 3.141592653589793  ->    REAL(KIND=wp), PARAMETER :: pi = 3.141592653589793_4
+1399:        z1oe_rho = z12 / 0.693147180559945286    ! = z12/LOG(2)  ->         z1oe_rho = z12 / 0.693147180559945286_4    ! = z12/LOG(2)
+1479:   REAL(KIND=wp), PARAMETER :: pi = 3.141592653589793  ->    REAL(KIND=wp), PARAMETER :: pi = 3.141592653589793_4
+1503:        z1oe_rho = z12 / 0.693147180559945286    ! = z12/LOG(2)  ->         z1oe_rho = z12 / 0.693147180559945286_4    ! = z12/LOG(2)

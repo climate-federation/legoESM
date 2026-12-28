@@ -5,7 +5,7 @@ from pathlib import Path
 _P = Path(__file__).resolve().parents[2] / "scripts/plot/plot_latlon_div4_stability.py"
 
 
-def test_spectrum_vs_dt_runs_and_shape():
+def test_spectrum_vs_dt_runs_and_shape(float64):
     spec = importlib.util.spec_from_file_location("plot_div4", _P)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

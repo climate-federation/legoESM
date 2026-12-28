@@ -97,8 +97,8 @@ def _save_conservation(output_dir: Path, case_name: str, diag: dict,
     # denominator floor amplifying machine epsilon to spurious 1e+13
     # drifts for rest-state baselines).  Migrated to delegate to
     # the canonical ``relative_drift_series`` helper from
-    # ``legoesm.diagnostics.conservation_drift``.
-    from legoesm.diagnostics.conservation_drift import relative_drift_series
+    # ``legoesm.core.conservation_drift``.
+    from legoesm.core.conservation_drift import relative_drift_series
     vol_rel = relative_drift_series(vol)
     heat_rel = relative_drift_series(heat)
 

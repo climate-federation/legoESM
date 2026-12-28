@@ -11,7 +11,7 @@ import pytest
 
 xr = pytest.importorskip("xarray")
 
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.boundary_data import init_land_surface_data
 from legoesm.land.surface_params import N_PFT_CLM5, LandSurfaceParams
 from legoesm.land.canopy.config import CanopyLandParams
@@ -34,7 +34,7 @@ def _write_surfdata(path, nlat=8, nlon=16, nlev=7):
     soil = lambda v: np.full((nlev, nlat, nlon), v)
     write_surfdata(
         path, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
-        sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0), bulk_density=soil(1300.0),
+        sand_pct=soil(40.0), clay_pct=soil(20.0), organic_carbon_pct=soil(5.0), bulk_density=soil(1300.0),
         soil_color=np.full((nlat, nlon), 8.0),
         year=np.array([2015.0]),
         f_land=np.full((1, nlat, nlon), 100.0),

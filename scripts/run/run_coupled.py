@@ -577,13 +577,13 @@ def _amip_main_only_dests(parser):
     import inspect
     import re
     from legoesm.driver.config import (
-        CLUBB_SCALAR_FIELDS, ZM_SCALAR_FIELDS, ZM_TRIGGER_FIELDS, ZM_WIDTH_FIELDS,
+        CLUBB_SCALAR_FIELDS, ZM_CHOICE_FIELDS, ZM_SCALAR_FIELDS, ZM_TRIGGER_FIELDS, ZM_WIDTH_FIELDS,
     )
     pat = r"(?:args|pre)\.(\w+)|getattr\((?:args|pre),\s*\"(\w+)\""
     read = {m[0] or m[1] for m in re.findall(
         pat, inspect.getsource(_run_amip().build_config_from_args)
         + Path(__file__).read_text())}
-    read |= (set(ZM_SCALAR_FIELDS) | set(ZM_TRIGGER_FIELDS) | set(ZM_WIDTH_FIELDS)
+    read |= (set(ZM_SCALAR_FIELDS) | set(ZM_TRIGGER_FIELDS) | set(ZM_WIDTH_FIELDS) | set(ZM_CHOICE_FIELDS)
              | set(CLUBB_SCALAR_FIELDS))
     amip = {a.dest for a in _run_amip().build_arg_parser()._actions}
     return sorted((amip - read) - {"help"})
@@ -1116,7 +1116,8 @@ def build_parser():
 # stays well under the limit and gives the same equator-to-pole SST structure.
 _SPECTRAL_HEAVY_MICRO = frozenset(
     {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm",
-     "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"})
+     "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
+     "thompson_aerosol"})
 
 def resolve_coupled_microphysics(grid: str, microphysics: str | None):
     """Resolve the per-grid microphysics default for a coupled run.
@@ -1188,7 +1189,7 @@ def main(argv=None, *, build_only=False):
         # Persistent cross-process XLA compile cache (GPU/TPU; CPU-gated off
         # unless LEGOESM_ALLOW_CPU_COMPILE_CACHE=1; opt-out via
         # LEGOESM_JIT_CACHE_DIR="").  Idempotent; runs before any JIT compile.
-        from legoesm.runtime.backend import enable_persistent_compile_cache
+        from legoesm.core.backend import enable_persistent_compile_cache
         enable_persistent_compile_cache()
 
     # --minimal-physics: collapse the full-physics defaults to a cheap

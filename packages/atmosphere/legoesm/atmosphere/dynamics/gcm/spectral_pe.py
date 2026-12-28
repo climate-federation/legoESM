@@ -50,7 +50,8 @@ from legoesm.core.conservation import (
 )
 from legoesm.core.field import Field
 from legoesm.core.sponge import sigma_sponge_taper
-from legoesm.core.state import HydrostaticState
+from legoesm.core.state import HOST_OMEGA_FORCING_KEY, HydrostaticState
+from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
 from legoesm.grids.gaussian import (
     GaussianGrid,
     dealiasing_mask,
@@ -296,7 +297,6 @@ def reconstruct_spectral_state_from_npz(
 
     tracers = None
     names = [_name(n) for n in d["tracer_names"]] if "tracer_names" in keys else None
-    from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
     if template is not None:
         absent = [name for name, _ in PARTICLE_LIQUID_PARENTS
                   if (name in (names or ()) or f"trc_{name}" in keys)
@@ -2631,9 +2631,6 @@ class SpectralPrimitiveEquationModel:
         else:
             hs = grid_view_state(res, self.grid, self.sigma_coord)
             if include_host_omega:
-                from legoesm.atmosphere.physics.turbulence.integration import (
-                    HOST_OMEGA_FORCING_KEY,
-                )
                 fields = spectral_pe_to_grid(res, self.grid, self.sigma_coord)
                 omega = spectral_host_omega(res, self.grid, self.sigma_coord, fields)
                 forcing_data = {**(forcing_data or {}), HOST_OMEGA_FORCING_KEY: omega}

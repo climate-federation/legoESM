@@ -17,7 +17,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
-from legoesm.diagnostics.process_ledger import (
+from legoesm.core.process_ledger import (
     apply_level_weight, column_store_snapshot_column, ledger_entry_column,
     pressure_band_weight, sigma_band_weight,
 )

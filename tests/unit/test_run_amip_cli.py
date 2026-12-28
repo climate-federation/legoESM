@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 import sys
 
@@ -953,6 +954,20 @@ def test_land_soil_water_numerics_round_trip_deck_and_range():
         slab.validate_strict()
 
 
+def test_land_ice_sheet_firn_density_round_trip_and_range():
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--use-multilayer-land", "--land-soil-freeze-thaw"]
+    get = lambda *a: build_config_from_args(_postprocess_args(parser.parse_args([*a]), parser))
+    f, flag = "land_ice_sheet_firn_density_kg_m3", "--land-ice-sheet-firn-density-kg-m3"
+    assert getattr(get(*base), f) is None and getattr(get(*base, flag, "400"), f) == 400.0
+    for bad in ("250", "700", "nan"):
+        with pytest.raises(ValueError, match=f):
+            get(*base, f"{flag}={bad}").validate_strict()
+    for off in (["--dataset", "analytical"], base[:3]):             # no soil column; pore water never frozen
+        with pytest.raises(ValueError, match=f"{f} requires use_multilayer_land"):
+            get(*off, flag, "400").validate_strict()
+
+
 def test_land_soil_ice_impedance_exponent_round_trip_deck_and_range():
     """CLM5 e_ice reaches ExperimentConfig, production states it explicitly
     (user 2026-09-28), and a value outside [0, 10] is refused."""
@@ -1214,7 +1229,7 @@ def test_sea_ice_tile_law_flag_flows_to_config():
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
     assert cfg_default.sea_ice_tile_law == ExperimentConfig().sea_ice_tile_law
-    for want in ("ocean", "tiled", "ice_most"):
+    for want in ("ocean", "tiled", "ice_most", "cice"):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args([
             "--dataset", "analytical", "--sea-ice-tile-law", want]), parser))
         assert cfg.sea_ice_tile_law == want
@@ -2924,25 +2939,22 @@ _SMOOTH_BECHTOLD_LEAF_PRE2249 = {
 
 def _sundqvist_l36_bechtold_decks():
     """Every config/amip deck whose include chain reaches amip_sundqvist_l36,
-    with ``include:`` read and resolved as the loader does (YAML value,
-    relative to the including file)."""
+    with ``include:`` read and resolved as the loader does (YAML value: a path or
+    a list of paths, relative to the including file)."""
     import yaml
     amip = (_repo_root() / "config" / "amip").resolve()
     base = amip / "amip_sundqvist_l36.yaml"
-    found = []
-    for f in sorted(amip.glob("*.yaml")):
-        cur, seen = f.resolve(), set()
-        while cur not in seen:
-            seen.add(cur)
-            doc = yaml.safe_load(cur.read_text(encoding="utf-8")) or {}
-            ref = doc.get("include") if isinstance(doc, dict) else None
-            if ref is None:
-                break
-            cur = (cur.parent / ref).resolve()
-            if cur == base:
-                found.append(f.name)
-                break
-    return found
+
+    def reaches_base(deck, seen):
+        doc = yaml.safe_load(deck.read_text(encoding="utf-8")) or {}
+        refs = (doc.get("include") if isinstance(doc, dict) else None) or []
+        paths = [(deck.parent / ref).resolve()
+                 for ref in (refs if isinstance(refs, list) else [refs])]
+        return base in paths or any(
+            reaches_base(p, seen | {p}) for p in paths if p not in seen)
+
+    return [f.name for f in sorted(amip.glob("*.yaml"))
+            if reaches_base(f.resolve(), {f.resolve()})]
 
 
 def _bechtold_leaf(deck):
@@ -4749,7 +4761,7 @@ def test_hard_saturation_adjustment_requires_a_guarded_scheme():
     )
     parser = build_arg_parser()
     assert set(HARD_SAT_GUARD_EXEMPT) == {"sdm", "fast_sbm", "none", "kessler",
-                                          "seifert_beheng", "thompson",
+                                          "seifert_beheng", "thompson", "thompson_aerosol",
                                           "ifs_cloudsc", "sundqvist",
                                           "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"}
     for micro in sorted(HARD_SAT_GUARD_EXEMPT):
@@ -6259,6 +6271,110 @@ def test_land_canopy_snow_masking_round_trip_and_refusal():
         bad.validate_strict()
 
 
+def test_land_canopy_two_stream_albedo_round_trip_and_refusal():
+    """Off by default and absent from the production deck; the flag reaches
+    ExperimentConfig; without the masking or the refresh of the land parameters it
+    would be inert and is refused."""
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    rows = load_yaml_config(
+        str(_repo_root() / "config" / "amip" / "amip_production.yaml"), p)
+    assert "land_canopy_two_stream_albedo" not in rows
+    p.set_defaults(**rows)
+    prod = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    assert prod().land_canopy_two_stream_albedo is False
+    on = prod("--land-canopy-snow-masking", "--land-canopy-two-stream-albedo")
+    assert on.land_canopy_two_stream_albedo is True
+    on.validate_strict()
+    with pytest.raises(ValueError, match="land_canopy_two_stream_albedo"):
+        prod("--land-canopy-two-stream-albedo").validate_strict()
+    with pytest.raises(ValueError, match="land_canopy_two_stream_albedo"):
+        on._replace(land_params_refresh=False).validate_strict()
+
+
+def test_surface_albedo_by_band_round_trip_and_refusal():
+    """Off by default and in the production deck, on in the CAM-like deck; refused
+    without a surface that gives both bands or a solver that takes them."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().surface_albedo_by_band is False
+    assert "surface_albedo_by_band" not in load_yaml_config(
+        str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.surface_albedo_by_band is True
+    assert build("--no-surface-albedo-by-band").surface_albedo_by_band is False
+    refused = lambda c: "surface_albedo_by_band requires" in _errors_of(c)
+    assert not refused(on)
+    for kw in (dict(radiation="gray"), dict(land_canopy_two_stream_albedo=False),
+               dict(sea_ice_albedo_scheme="maykut_untersteiner")):
+        assert refused(on._replace(**kw)), kw
+
+
+def test_land_soil_heat_scheme_round_trip_and_refusal():
+    """The calibrated soil by default, CLM5's soil with the insulating snow layer in
+    the CAM-like deck (also with snow on leaves); refused without soil layers."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_heat_scheme == "calibrated"
+    assert "land_soil_heat_scheme" not in load_yaml_config(
+        str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_soil_heat_scheme == "clm5"
+    assert on.land_snow_insulation and on.land_canopy_snow and on.land_canopy_implicit_ground_flux
+    assert build("--land-soil-heat-scheme", "calibrated").land_soil_heat_scheme == "calibrated"
+    assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow "))
+    assert "land_soil_heat_scheme" in _errors_of(on._replace(land_soil_heat_scheme="clm4"))
+    assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
+
+
+def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
+    """This model's ground exchange, one plant type and its own constants by default, CLM5's
+    with five types in the CAM-like deck; refused where nothing reads them."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    names = ("land_ground_exchange", "land_canopy_plant_types", "land_canopy_plant_constants")
+    of = lambda c: tuple(getattr(c, n) for n in names)
+    assert of(ExperimentConfig()) == ("sellers", 1, "calibrated")
+    assert not set(names) & set(load_yaml_config(str(deck.with_name("amip_production.yaml")), p))
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert of(on) == ("clm5", 5, "clm5")
+    assert of(build("--land-ground-exchange", "sellers", "--land-canopy-plant-types", "1",
+                    "--land-canopy-plant-constants", "calibrated")) == ("sellers", 1, "calibrated")
+    assert not any(n in _errors_of(on) for n in names)
+    for bad, name in ((dict(land_ground_exchange="clm4"), "land_ground_exchange"),
+                      (dict(land_params_refresh=False), "land_ground_exchange='clm5' requires"),
+                      (dict(land_surface_scheme="simple_seb"), "land_canopy_plant_constants='clm5' requires"),
+                      (dict(land_canopy_plant_constants="clm4"), "land_canopy_plant_constants"),
+                      (dict(land_canopy_plant_types=0), "land_canopy_plant_types must be"),
+                      (dict(land_canopy_plant_types=18), "land_canopy_plant_types must be"),
+                      (dict(land_canopy_two_stream_albedo=False), "land_canopy_plant_types > 1 requires")):
+        assert name in _errors_of(on._replace(**bad)), bad
+
+
+def _errors_of(cfg):
+    try:
+        cfg.validate_strict()
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
 def test_land_canopy_snow_round_trip_widths_and_refusal():
     """Canopy snow (CLM5 ON_RAD): off by default and absent from the production
     deck; the switch and both widths reach ExperimentConfig and the land
@@ -6809,6 +6925,44 @@ def test_large_yeager_width_flags_thread_to_config():
     assert cfg.surface_large_yeager_cd_cutoff_width == 0.25
 
 
+def test_cam_dew_limiter_round_trips():
+    """--cam-dew-limiter and its band reach ExperimentConfig, survive the AMIP
+    flat round-trip and are validated."""
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cam-dew-limiter",
+        "--cam-dew-limiter-rel-width", "0.0"]), parser))
+    assert on.cam_dew_limiter is True and on.cam_dew_limiter_rel_width == 0.0
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert off.cam_dew_limiter is False and off.cam_dew_limiter_rel_width == 0.01
+    back = ExperimentConfig.from_amip_config(on.to_amip_config())
+    assert back.cam_dew_limiter is True and back.cam_dew_limiter_rel_width == 0.0
+    for bad in (dict(cam_dew_limiter="true"), dict(cam_dew_limiter_rel_width=1.0)):
+        with pytest.raises(ValueError, match="cam_dew_limiter"):
+            ExperimentConfig(**bad).validate_strict()
+
+
+def test_cam_dry_adjustment_round_trips():
+    """--cam-dry-adjustment and its gate width reach ExperimentConfig, survive
+    the AMIP flat round-trip and are validated."""
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cam-dry-adjustment",
+        "--cam-dry-adjustment-gate-width-k", "0.0"]), parser))
+    assert on.cam_dry_adjustment is True and on.cam_dry_adjustment_gate_width_K == 0.0
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert off.cam_dry_adjustment is False and off.cam_dry_adjustment_gate_width_K == 0.1
+    back = ExperimentConfig.from_amip_config(on.to_amip_config())
+    assert back.cam_dry_adjustment is True and back.cam_dry_adjustment_gate_width_K == 0.0
+    for bad in (dict(cam_dry_adjustment="true"), dict(cam_dry_adjustment_gate_width_K=-1.0)):
+        with pytest.raises(ValueError, match="cam_dry_adjustment"):
+            ExperimentConfig(**bad).validate_strict()
+
+
 def test_ifs_methox_round_trips():
     """--ifs-methox reaches ExperimentConfig, the pipeline switch and the AMIP
     flat round-trip."""
@@ -6823,6 +6977,36 @@ def test_ifs_methox_round_trips():
     for flag in (True, False):
         cfg = ExperimentConfig(ifs_methox=flag)
         assert ExperimentConfig.from_amip_config(cfg.to_amip_config()).ifs_methox is flag
+
+
+def test_rrtmgp_ghg_trcmix_width_reaches_the_config():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--rrtmgp-ghg-trcmix-width", "0"]), parser))
+    assert cfg.rrtmgp_ghg_trcmix_width == 0.0
+
+
+def test_cam6_h2o_ch4ox_file_round_trips():
+    """--cam6-h2o-ch4ox-file reaches ExperimentConfig; unset = no source."""
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cam6-h2o-ch4ox-file", "/x/h2o.nc"]), parser))
+    assert on.cam6_h2o_ch4ox_file == "/x/h2o.nc"
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert off.cam6_h2o_ch4ox_file is None
+
+
+def test_snow_on_prescribed_sea_ice_round_trips():
+    """--sea-ice-albedo-scheme snow_ponds and its start file reach ExperimentConfig."""
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--sea-ice-albedo-scheme", "snow_ponds",
+        "--sea-ice-snow-init-file", "/x/snow.npz"]), parser))
+    assert (on.sea_ice_albedo_scheme, on.sea_ice_snow_init_file) == ("snow_ponds", "/x/snow.npz")
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert (off.sea_ice_albedo_scheme, off.sea_ice_snow_init_file) == ("auto", None)
 
 
 def test_ifs_ozone_chem_round_trips():
@@ -7122,15 +7306,19 @@ def test_prescribed_land_deck_selects_the_feature_explicitly():
     cfg.validate_strict()
 
 
-def test_two_leaf_implicit_ground_flux_with_snow_node_is_refused_strict():
-    """The implicit ground flux (default on) is bulk-snow-without-node only:
-    validate_strict names it unless the deck switches it off."""
+def test_two_leaf_implicit_ground_flux_is_refused_only_with_layered_snow():
+    """The implicit ground flux (default on) works over the bulk snowpack, with and
+    without its thermal layer; validate_strict names it for the layered snowpack
+    unless the deck switches it off."""
     parser = build_arg_parser()
     base = ["--dataset", "analytical", "--use-multilayer-land",
-            "--land-surface-scheme", "two_leaf", "--land-snow-insulation"]
-    cfg = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
+            "--land-surface-scheme", "two_leaf"]
+    build = lambda *flags: build_config_from_args(
+        _postprocess_args(parser.parse_args(base + list(flags)), parser))
+    assert "implicit_ground_flux" not in _errors_of(build("--land-snow-insulation"))
+    base += ["--land-snow-scheme", "layered"]
     with pytest.raises(ValueError, match="implicit_ground_flux \\(on by default\\)"):
-        cfg.validate_strict()
+        build().validate_strict()
     off = build_config_from_args(_postprocess_args(parser.parse_args(
         base + ["--no-land-canopy-implicit-ground-flux"]), parser))
     try:          # this bare analytical deck fails other checks (no land mask)
@@ -7165,8 +7353,8 @@ def test_positivity_condensate_from_vapour_flag_flows_to_config():
 
 def test_mpas_vert_ppm_flags_flow_to_config():
     """--mpas-vert-advection-scheme ppm and --mpas-vert-ppm-limiter-sharpness
-    round-trip into DycoreConfig; ppm needs explicit legacy on hybrid and
-    the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
+    round-trip into DycoreConfig; ppm runs under legacy and as83 on hybrid, not
+    under sb81_theta, and the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
     parser = build_arg_parser()
     hyb = ["--dataset", "analytical", "--grid-type", "voronoi",
            "--discretization", "mpas", "--vertical-coord", "hybrid",
@@ -7176,10 +7364,9 @@ def test_mpas_vert_ppm_flags_flow_to_config():
     assert cfg.dycore.mpas_vert_advection_scheme == "ppm"
     assert cfg.dycore.mpas_vert_ppm_limiter_sharpness == 1.0e4
     cfg.validate_strict()
-    # Auto now resolves AS83; a legacy-only switch cannot silently override it.
-    auto = cfg._replace(dycore=cfg.dycore._replace(vertical_form="auto"))
-    with pytest.raises(ValueError, match="wired into the MPAS legacy vertical form only"):
-        auto.validate_strict()
+    cfg._replace(dycore=cfg.dycore._replace(vertical_form="auto")).validate_strict()  # as83
+    with pytest.raises(ValueError, match="as83, as83_logmean and legacy vertical forms"):
+        cfg._replace(dycore=cfg.dycore._replace(vertical_form="sb81_theta")).validate_strict()
     cfg_inf = build_config_from_args(_postprocess_args(parser.parse_args(
         hyb + ["--mpas-vert-advection-scheme", "ppm",
                "--mpas-vert-ppm-limiter-sharpness", "inf"]), parser))
@@ -7196,6 +7383,104 @@ def test_mpas_vert_ppm_flags_flow_to_config():
          "--mpas-vert-advection-scheme", "ppm"]), parser))
     with pytest.raises(ValueError, match="HYBRID vertical transport"):
         cfg_sig.validate_strict()
+
+
+def test_tracer_vertical_scheme_ppm_flows_to_config():
+    """--tracer-vertical-scheme ppm reaches the MPAS dycore config on the hybrid
+    lane with the temperature scheme left alone; refused on sigma and off MPAS."""
+    from legoesm.driver.config import resolve_tracer_vertical_scheme
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--grid-type", "voronoi",
+            "--discretization", "mpas", "--tracer-vertical-scheme", "ppm"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--vertical-coord", "hybrid"]), parser))
+    assert (cfg.dycore.tracer_vertical_scheme, cfg.dycore.mpas_vert_advection_scheme) == ("ppm", "sb")
+    cfg.validate_strict()
+    assert resolve_tracer_vertical_scheme(
+        "ppm", "mpas_primitive_equations", mpas_vert_advection_scheme="sb") == "ppm"
+    with pytest.raises(ValueError, match="MPAS lane only"):
+        resolve_tracer_vertical_scheme(
+            "ppm", "latlon_cgrid_primitive_equations", mpas_vert_advection_scheme="sb")
+    sig = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--vertical-coord", "sigma"]), parser))
+    with pytest.raises(ValueError, match="needs a hybrid vertical_coord"):
+        sig.validate_strict()
+
+
+def test_mpas_third_order_tracer_transport_flows_to_config():
+    """--mpas-tracer-horizontal-scheme flux_fct3 and its coefficient reach the MPAS
+    dycore config; the coefficient is bounded and refused where nothing reads it."""
+    from legoesm.parallel.voronoi_mpi import required_halo_depth
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, "--vertical-coord", "hybrid", *extra]), parser))
+
+    third, coef = ("--mpas-tracer-horizontal-scheme", "flux_fct3"), "--mpas-tracer-coef-3rd-order"
+    on = cfg(*third)
+    assert (on.dycore.mpas_tracer_horizontal_scheme, on.dycore.mpas_tracer_coef_3rd_order) == (
+        "flux_fct3", 1.0)
+    on.validate_strict()
+    quarter = cfg(*third, coef, "0.25")
+    assert quarter.dycore.mpas_tracer_coef_3rd_order == 0.25
+    quarter.validate_strict()
+    assert [required_halo_depth(s) for s in ("advective", "flux_fct", "flux_fct3")] == [2, 3, 3]
+    for match, bad in (
+            (r"in \[0, 1\]", cfg(*third, coef, "1.5")), (r"in \[0, 1\]", cfg(*third, coef, "nan")),
+            ("silently inert", cfg("--mpas-tracer-horizontal-scheme", "flux_fct", coef, "0.25")),
+            ("shared PE core only", cfg("--vertical-form", "legacy", *third)),
+            ("shared PE core only", cfg(*third, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid")))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
+def test_mpas_third_order_theta_flows_to_config():
+    """--mpas-theta-horizontal-scheme mpas3 reaches the MPAS dycore config; refused off
+    the as83 forms, off MPAS and without the energy fixer."""
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, "--vertical-coord", "hybrid", *extra]), parser))
+
+    third = ("--mpas-theta-horizontal-scheme", "mpas3")
+    assert cfg().dycore.mpas_theta_horizontal_scheme == "form"
+    on = cfg(*third, "--mpas-tracer-coef-3rd-order", "0.25")
+    assert on.dycore.mpas_theta_horizontal_scheme == "mpas3"
+    on.validate_strict()
+    for match, bad in (
+            ("wired into the as83", cfg("--vertical-form", "sb81_theta", *third)),
+            ("shared PE core only", cfg(*third, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid"))),
+            ("requires energy_fixer=True", on._replace(dycore=on.dycore._replace(energy_fixer=False)))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
+def test_mpas_wind_vertical_scheme_flows_to_config():
+    """--mpas-wind-vertical-scheme ppm reaches the MPAS dycore config; refused on
+    sigma, on the legacy form, off MPAS and without the energy fixer."""
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, *extra]), parser))
+
+    ppm = ("--mpas-wind-vertical-scheme", "ppm")
+    assert cfg("--vertical-coord", "hybrid").dycore.mpas_wind_vertical_scheme == "form"
+    on = cfg("--vertical-coord", "hybrid", *ppm)
+    assert on.dycore.mpas_wind_vertical_scheme == "ppm"
+    on.validate_strict()
+    for match, bad in (
+            ("needs a hybrid vertical_coord", cfg("--vertical-coord", "sigma", *ppm)),
+            ("shared PE core only", cfg("--vertical-coord", "hybrid", "--vertical-form", "legacy", *ppm)),
+            ("shared PE core only", cfg("--vertical-coord", "hybrid", *ppm, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid"))),
+            ("requires energy_fixer=True", on._replace(dycore=on.dycore._replace(energy_fixer=False)))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
 
 
 @pytest.mark.parametrize("bad", ["-1", "nan", "inf"])
@@ -7528,6 +7813,30 @@ def test_icon_koe_cli_round_trip_and_cadence_guard():
     cfg._replace(rad_update_steps=2).validate_strict()
 
 
+def test_thompson_aerosol_block_from_flag_and_deck(tmp_path):
+    """The seeding options arrive from --thompson-aerosol and from a nested
+    block of --config; an unknown option raises."""
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    block = {"nifa_layer_source": 20.0, "nifa_layer_p_top_pa": 85000.0,
+             "nifa_layer_p_bottom_pa": 92500.0}
+    base = ["--dataset", "analytical", "--microphysics", "thompson_aerosol", "--grid-type", "mpas"]
+
+    def config(parser, argv):
+        return build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+
+    cfg = config(build_arg_parser(), [*base, "--thompson-aerosol", json.dumps(block)])
+    assert {k: getattr(cfg.thompson_aerosol, k) for k in block} == block
+    assert config(build_arg_parser(), base).thompson_aerosol is None
+    deck = tmp_path / "seeding.yaml"
+    deck.write_text("thompson_aerosol:\n" + "".join(f"  {k}: {v}\n" for k, v in block.items()))
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    assert config(parser, base).thompson_aerosol == cfg.thompson_aerosol
+    with pytest.raises(ValueError, match="nifa_rate"):
+        config(build_arg_parser(), [*base, "--thompson-aerosol", '{"nifa_rate": 1.0}'])
+
+
 def test_amip_icon_turb_deck_loads_and_validates():
     from legoesm.driver.physics_pipeline import turbulence_config_for
     from legoesm.driver.run_config_yaml import load_yaml_config
@@ -7706,6 +8015,32 @@ def test_icon_vdiff_turbulence_cli_roundtrip():
     assert config.turbulence == turbulence_config_for(config).scheme == "icon_vdiff"
     deck = _repo_root() / "config/amip/amip_icon_vdiff.yaml"
     assert _resolved_deck_fields(deck)["turbulence"] == "icon_vdiff"
+
+
+def test_icon_tmx_cli_and_deck():
+    from legoesm.atmosphere.physics.turbulence.icon_tmx import ICON_TMX_HARD_LIMIT, IconTmxConfig
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    deck = _repo_root() / "config/icon_port/icon_nh_tmx.yaml"
+    for extra, kernel in (([], IconTmxConfig()),
+                          (["--icon-tmx-exact"], IconTmxConfig(icon_exact=True, **ICON_TMX_HARD_LIMIT))):
+        parser = build_arg_parser()
+        parser.set_defaults(**load_yaml_config(str(deck), parser))
+        config = build_config_from_args(_postprocess_args(
+            parser.parse_args(["--dataset", "analytical", *extra]), parser))
+        config.validate_strict()
+        d = config.dycore
+        assert (d.model_type, d.discretization, d.column_lane) == ("nonhydrostatic", "icon", True)
+        assert config.turbulence == "icon_tmx" and config.icon_tmx_exact is bool(extra)
+        tc = turbulence_config_for(config)
+        assert (tc.icon_tmx.kernel if tc.icon_tmx else IconTmxConfig()) == kernel
+    parser = build_arg_parser()
+    for bad in ([], ["--column-lane", "--grid-type", "latlon"]):
+        with pytest.raises(SystemExit):
+            _postprocess_args(parser.parse_args(["--discretization", "icon", *bad]), parser)
+    with pytest.raises(ValueError, match="icon_tmx_exact"):
+        config._replace(turbulence="none").validate_strict()
 
 
 def test_ozone_chem_variant_round_trips():

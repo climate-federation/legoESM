@@ -254,7 +254,7 @@ class EarthSystemDriver:
         doy, _ = self._atm._calendar_for_radiation(day)
         lat = self._atm._grid_lat
         if lat is not None:
-            from legoesm.atmosphere.physics.radiation.solar import (
+            from legoesm.core.solar import (
                 daily_mean_insolation, earth_sun_distance_factor,
             )
             S_0 = cfg.S_0
@@ -292,9 +292,10 @@ class EarthSystemDriver:
             p_surface=p_s,
             rho_lowest=rho_low,
             cos_zenith=cos_zen,
-            # Radiation's CO2 (GHG file / experiment trajectory, else config).
+            # Radiation's CO2 (GHG file / experiment trajectory, else the atmosphere
+            # driver's config: a fixed experiment replaces its gases at setup).
             co2_ppmv=jnp.full_like(p_s, land_co2_ppmv(
-                self._atm.radiation_ghg_vmr(day), self.config.co2_ppmv)),
+                self._atm.radiation_ghg_vmr(day), self._atm.config.co2_ppmv)),
             has_radiation=jnp.ones_like(p_s),
             has_precipitation=jnp.where(precip_total > 0, 1.0, 0.0),
         )

@@ -1,0 +1,87 @@
+== calsnowlmt (mo_opt_nwp_diagnostics.f90:163-296): 0 of 37 executable lines not executed; 6 of 32 branch outcomes never taken
+  BRANCH 163#1: taken 0 |  SUBROUTINE calsnowlmt ( snowlmt, temp, pres, qv, hhl, hhlr, istart, iend, wbl, lacc)
+  BRANCH 163#3: taken 0 |  SUBROUTINE calsnowlmt ( snowlmt, temp, pres, qv, hhl, hhlr, istart, iend, wbl, lacc)
+  BRANCH 163#5: taken 0 |  SUBROUTINE calsnowlmt ( snowlmt, temp, pres, qv, hhl, hhlr, istart, iend, wbl, lacc)
+  BRANCH 163#7: taken 0 |  SUBROUTINE calsnowlmt ( snowlmt, temp, pres, qv, hhl, hhlr, istart, iend, wbl, lacc)
+  BRANCH 163#9: taken 0 |  SUBROUTINE calsnowlmt ( snowlmt, temp, pres, qv, hhl, hhlr, istart, iend, wbl, lacc)
+  BRANCH 163#11: taken 0 |  SUBROUTINE calsnowlmt ( snowlmt, temp, pres, qv, hhl, hhlr, istart, iend, wbl, lacc)
+== cal_cape_cin (mo_opt_nwp_diagnostics.f90:2656-2854): 2 of 57 executable lines not executed; 15 of 66 branch outcomes never taken
+  LINE   2813: not executed |        qvp_start(jc) =  qve(jc,nlev)
+  LINE   2814: not executed |        te_start (jc) =  te (jc,nlev)
+  BRANCH 2656#1: taken 0 |  SUBROUTINE cal_cape_cin ( i_startidx, i_endidx, kmoist, te, qve, prs, hhl, & ! in
+  BRANCH 2656#3: taken 0 |  SUBROUTINE cal_cape_cin ( i_startidx, i_endidx, kmoist, te, qve, prs, hhl, & ! in
+  BRANCH 2656#5: taken 0 |  SUBROUTINE cal_cape_cin ( i_startidx, i_endidx, kmoist, te, qve, prs, hhl, & ! in
+  BRANCH 2657#3: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2657#5: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2657#9: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2657#11: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2657#15: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2657#17: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2657#19: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2657#21: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2657#23: taken 0 |                            cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml,       & ! out
+  BRANCH 2778#1: taken 0 |    DO k = nlev, kmoist, -1
+  BRANCH 2808#1: taken 0 |      IF (k_ml(jc) < nlev) THEN
+  BRANCH 2824#1: taken 0 |                    lacc= lacc )
+== cal_cape_cin_mu (mo_opt_nwp_diagnostics.f90:2866-2974): 0 of 31 executable lines not executed; 6 of 30 branch outcomes never taken
+  BRANCH 2866#1: taken 0 |  SUBROUTINE cal_cape_cin_mu(i_startidx, i_endidx, kmoist, z_limit, te, qve, prs, hhl,  &
+  BRANCH 2866#3: taken 0 |  SUBROUTINE cal_cape_cin_mu(i_startidx, i_endidx, kmoist, z_limit, te, qve, prs, hhl,  &
+  BRANCH 2866#5: taken 0 |  SUBROUTINE cal_cape_cin_mu(i_startidx, i_endidx, kmoist, z_limit, te, qve, prs, hhl,  &
+  BRANCH 2867#1: taken 0 |                             cape_mu, cin_mu, lacc )
+  BRANCH 2867#3: taken 0 |                             cape_mu, cin_mu, lacc )
+  BRANCH 2867#5: taken 0 |                             cape_mu, cin_mu, lacc )
+== cal_cape_cin_mu_COSMO (mo_opt_nwp_diagnostics.f90:2976-3093): 0 of 28 executable lines not executed; 6 of 22 branch outcomes never taken
+  BRANCH 2976#1: taken 0 |  SUBROUTINE cal_cape_cin_mu_COSMO(i_startidx, i_endidx, kmoist, te, qve, prs, hhl,  &
+  BRANCH 2976#3: taken 0 |  SUBROUTINE cal_cape_cin_mu_COSMO(i_startidx, i_endidx, kmoist, te, qve, prs, hhl,  &
+  BRANCH 2976#5: taken 0 |  SUBROUTINE cal_cape_cin_mu_COSMO(i_startidx, i_endidx, kmoist, te, qve, prs, hhl,  &
+  BRANCH 2977#1: taken 0 |    cape_mu_COSMO, cin_mu_COSMO, lacc )
+  BRANCH 2977#3: taken 0 |    cape_mu_COSMO, cin_mu_COSMO, lacc )
+  BRANCH 2977#5: taken 0 |    cape_mu_COSMO, cin_mu_COSMO, lacc )
+== cal_si_sli_swiss (mo_opt_nwp_diagnostics.f90:3095-3382): 0 of 78 executable lines not executed; 10 of 70 branch outcomes never taken
+  BRANCH 3096#1: taken 0 |                                  te, qve, prs, hhl, u, v,                         & ! in
+  BRANCH 3096#3: taken 0 |                                  te, qve, prs, hhl, u, v,                         & ! in
+  BRANCH 3096#5: taken 0 |                                  te, qve, prs, hhl, u, v,                         & ! in
+  BRANCH 3096#7: taken 0 |                                  te, qve, prs, hhl, u, v,                         & ! in
+  BRANCH 3097#1: taken 0 |                                  si, sli, swiss12, swiss00,                       & ! out
+  BRANCH 3097#3: taken 0 |                                  si, sli, swiss12, swiss00,                       & ! out
+  BRANCH 3097#5: taken 0 |                                  si, sli, swiss12, swiss00,                       & ! out
+  BRANCH 3097#7: taken 0 |                                  si, sli, swiss12, swiss00,                       & ! out
+  BRANCH 3097#9: taken 0 |                                  si, sli, swiss12, swiss00,                       & ! out
+  BRANCH 3097#11: taken 0 |                                  si, sli, swiss12, swiss00,                       & ! out
+== cal_cloudtop (mo_opt_nwp_diagnostics.f90:3384-3456): 1 of 17 executable lines not executed; 4 of 16 branch outcomes never taken
+  LINE   3428: not executed |      lzacc = .FALSE.
+  BRANCH 3385#1: taken 0 |                          clc, h,                                & ! in
+  BRANCH 3386#1: taken 0 |                          cloudtop,                              & ! out
+  BRANCH 3386#3: taken 0 |                          cloudtop,                              & ! out
+  BRANCH 3425#1: taken 0 |    IF (PRESENT(lacc)) THEN
+== ascent (mo_opt_nwp_diagnostics.f90:3458-3992): 0 of 139 executable lines not executed; 21 of 138 branch outcomes never taken
+  BRANCH 3458#1: taken 0 |  SUBROUTINE ascent ( i_startidx, i_endidx, kmoist, te, qve, prs, hhl,  & ! in
+  BRANCH 3459#1: taken 0 |                      kstart, qvp_start, te_start,                      & ! in
+  BRANCH 3459#3: taken 0 |                      kstart, qvp_start, te_start,                      & ! in
+  BRANCH 3459#5: taken 0 |                      kstart, qvp_start, te_start,                      & ! in
+  BRANCH 3459#7: taken 0 |                      kstart, qvp_start, te_start,                      & ! in
+  BRANCH 3459#9: taken 0 |                      kstart, qvp_start, te_start,                      & ! in
+  BRANCH 3459#11: taken 0 |                      kstart, qvp_start, te_start,                      & ! in
+  BRANCH 3460#3: taken 0 |                      acape, acape3km, acin,                            & ! out (optional)
+  BRANCH 3460#5: taken 0 |                      acape, acape3km, acin,                            & ! out (optional)
+  BRANCH 3460#9: taken 0 |                      acape, acape3km, acin,                            & ! out (optional)
+  BRANCH 3460#11: taken 0 |                      acape, acape3km, acin,                            & ! out (optional)
+  BRANCH 3460#15: taken 0 |                      acape, acape3km, acin,                            & ! out (optional)
+  BRANCH 3460#17: taken 0 |                      acape, acape3km, acin,                            & ! out (optional)
+  BRANCH 3461#3: taken 0 |                      alcl, alfc,                                       & ! out (optional)
+  BRANCH 3461#5: taken 0 |                      alcl, alfc,                                       & ! out (optional)
+  BRANCH 3461#9: taken 0 |                      alcl, alfc,                                       & ! out (optional)
+  BRANCH 3461#11: taken 0 |                      alcl, alfc,                                       & ! out (optional)
+  BRANCH 3462#3: taken 0 |                      asi,                                              & ! out (optional)
+  BRANCH 3462#5: taken 0 |                      asi,                                              & ! out (optional)
+  BRANCH 3463#3: taken 0 |                      lcomp, lacc )                                    ! in (optional)
+  BRANCH 3463#5: taken 0 |                      lcomp, lacc )                                    ! in (optional)
+== fqvs (mo_opt_nwp_diagnostics.f90:3999-4016): 0 of 4 executable lines not executed; 0 of 0 branch outcomes never taken
+== fthetae (mo_opt_nwp_diagnostics.f90:4022-4037): 0 of 3 executable lines not executed; 0 of 0 branch outcomes never taken
+== esat_water (mo_opt_nwp_diagnostics.f90:4043-4056): 0 of 5 executable lines not executed; 0 of 2 branch outcomes never taken
+== dewpoint_water (mo_opt_nwp_diagnostics.f90:4061-4080): 0 of 7 executable lines not executed; 0 of 2 branch outcomes never taken
+== vert_integral_vec_1d (mo_opt_nwp_diagnostics.f90:5933-5996): 0 of 24 executable lines not executed; 3 of 34 branch outcomes never taken
+  BRANCH 5933#1: taken 0 |  SUBROUTINE vert_integral_vec_1d (istart, iend, kstart, hhl, f, zlow, zup, fint, &
+  BRANCH 5933#3: taken 0 |  SUBROUTINE vert_integral_vec_1d (istart, iend, kstart, hhl, f, zlow, zup, fint, &
+  BRANCH 5933#5: taken 0 |  SUBROUTINE vert_integral_vec_1d (istart, iend, kstart, hhl, f, zlow, zup, fint, &
+RESULT uncovered: 74 entries in 12 routines

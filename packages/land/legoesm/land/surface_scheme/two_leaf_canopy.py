@@ -29,6 +29,7 @@ import jax.numpy as jnp
 from legoesm.core.bulk_flux import surface_reference_state
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.core.solar import CIRCULAR_ORBIT_OBLIQUITY_DEG, solar_declination
 from legoesm.land.canopy.config import (
     CanopyConfig,
     VCMAX25_C3_DEFAULT,
@@ -112,7 +113,7 @@ _G_C_PER_UMOL_CO2 = 12.0e-6
 _DEFAULT_LAI = 1.5          # [m2/m2] leaf area index
 _DEFAULT_HC = 5.0           # [m] canopy height
 _DEFAULT_CI = 0.75          # [-] clumping index
-_DEFAULT_KN = 0.3           # [-] nitrogen extinction coefficient
+_KN_PER_LEAF_AREA = 0.3     # [-] nitrogen decay per unit of leaf area above (CLM4.5 eq. 8.19-8.21)
 _DEFAULT_M_C3 = 9.0         # [-] Ball-Berry slope C3
 _DEFAULT_M_C4 = 4.0         # [-] Ball-Berry slope C4
 _DEFAULT_B0_C3 = 0.01       # [mol m-2 s-1] Ball-Berry intercept C3
@@ -221,6 +222,23 @@ def _get(lp, name: str, fallback):
     return fallback if got is None else got
 
 
+def photoperiod_factor(lat, doy):
+    """``(day length / longest day of the year)^2`` in [0.01, 1]: how leaf capacity
+    follows the season in CLM (CLM4.5 technical note eqs. 8.24-8.25).
+
+    ``lat`` [rad], ``doy`` days since January 1.  KNOWN DIFFERENCE vs CLM: the
+    declination is ``core.solar.solar_declination``'s single harmonic with its own
+    maximum (23.45 degrees), not CLM's orbit (at most 0.26 degrees apart).
+    """
+    lat = jnp.clip(lat, -0.5 * jnp.pi + 1e-6, 0.5 * jnp.pi - 1e-6)   # tan is finite at the poles
+    def half_day(declination):
+        x = -jnp.tan(lat) * jnp.tan(declination)
+        rises = jnp.abs(x) < 1.0                     # else polar night (0) or polar day (pi)
+        return jnp.where(rises, jnp.arccos(jnp.where(rises, x, 0.0)), jnp.where(x > 0.0, 0.0, jnp.pi))
+    longest = half_day(jnp.sign(lat) * CIRCULAR_ORBIT_OBLIQUITY_DEG * constants.DEG_TO_RAD)
+    return jnp.clip((half_day(solar_declination(doy + 1.0)) / longest) ** 2, 0.01, 1.0)   # coeff-ok: eq. 8.24's floor
+
+
 def compute_two_leaf_canopy_fluxes(
     *,
     T_soil_top: jnp.ndarray,          # (ncol,) soil skin T start-of-step [K]
@@ -239,9 +257,13 @@ def compute_two_leaf_canopy_fluxes(
     w_frac_soil_evap: jnp.ndarray | None = None,
     soil_surface_relsat: jnp.ndarray | None = None,
     fwet: jnp.ndarray | None = None,
+    photoperiod: jnp.ndarray | None = None,  # (ncol,) factor on leaf capacity
+    fwet_per_supply: jnp.ndarray | None = None,  # (ncol,) [m2 s/kg] store limit
     canopy_seed: jnp.ndarray | None = None,  # (ncol, 6) warm start; see below
     ground_emissivity: jnp.ndarray | None = None,  # (ncol,) overrides cc.epss
     ground_latent_heat: jnp.ndarray | None = None,  # (ncol,) [J/kg] soil LE charge
+    soil_surface_resistance: jnp.ndarray | None = None,  # (ncol,) [s/m]
+    ground_bare_weight: jnp.ndarray | None = None,       # (ncol,) [-]
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -273,6 +295,8 @@ def compute_two_leaf_canopy_fluxes(
                     single-layer update; multilayer callers wrap
                     ``solve_soil_thermal``.
     dt          : time step [s].
+    photoperiod : ``photoperiod_factor(lat, doy)``, required by
+                    ``canopy_config.photoperiod_capacity`` and read only then.
     ground_emissivity : optional per-column emissivity of the ground under the
                     canopy (e.g. the snow-cover blend of snow and soil); ``None``
                     uses the configured soil emissivity ``epss``.
@@ -281,6 +305,12 @@ def compute_two_leaf_canopy_fluxes(
                     ``surface_latent_heat(T, snow weight)``, #1875); ``None``
                     charges ``L_v(T_soil_top)`` like the leaves.  Returned as
                     ``SurfaceFluxOutput.L_soil``.
+    soil_surface_resistance : optional resistance of the soil to evaporation, in
+                    place of the one from ``soil_surface_relsat`` (Sellers 1992 +
+                    litter).
+    ground_bare_weight : optional weight of the bare-ground transfer coefficient
+                    between ground and canopy air
+                    (``stability.compute_below_canopy_resistance``).
 
     Returns
     -------
@@ -312,7 +342,7 @@ def compute_two_leaf_canopy_fluxes(
     hc         = _get(lp, "hc",       jnp.full(ncol, _DEFAULT_HC))
     fC4        = _get(lp, "fC4",      jnp.zeros(ncol))
     CI         = _get(lp, "CI",       jnp.full(ncol, _DEFAULT_CI))
-    kn         = _get(lp, "kn",       jnp.full(ncol, _DEFAULT_KN))
+    kn         = _get(lp, "kn",       _KN_PER_LEAF_AREA * LAI / jnp.maximum(CI, 1e-6))
 
     # ---- Below-canopy soil-surface evaporation resistance [s/m] ----
     # Sellers (1992) r_ss + Sakaguchi-Zeng (2009) litter, added in SERIES with the
@@ -330,14 +360,17 @@ def compute_two_leaf_canopy_fluxes(
     # (matches the ``use_prognostic_lai`` getattr gate above; the multilayer
     # path always carries the real bool).  Still a static Python bool → the
     # ``if`` is a compile-time feature gate, not a traced select.
-    if soil_surface_relsat is not None and getattr(
+    if soil_surface_resistance is not None:
+        r_soil_surface = soil_surface_resistance
+    elif soil_surface_relsat is not None and getattr(
             land_config, "soil_evap_series_resistance", False):
         # Litter cover is driven by a persistent STRUCTURAL LAI (a deciduous forest
-        # floor keeps its litter through the leaf-off season); fall back to the live
-        # LAI when the caller does not supply ``litter_LAI``.
+        # floor keeps its litter through the leaf-off season); fall back to the
+        # prescribed LAI when the caller does not supply ``litter_LAI``;
+        # diagnostic live foliage must not remove persistent litter cover.
         _litter_LAI = getattr(lp, "litter_LAI", None) if lp is not None else None
         if _litter_LAI is None:
-            _litter_LAI = LAI
+            _litter_LAI = _get(lp, "LAI", jnp.full(ncol, _DEFAULT_LAI))
         r_soil_surface = soil_surface_evap_resistance(
             soil_surface_relsat, LAI, land_config.soil_evap_litter_resistance_s_m,
             litter_LAI=_litter_LAI)
@@ -398,9 +431,17 @@ def compute_two_leaf_canopy_fluxes(
     fStress_soil  = (w_frac_rz if w_frac_soil_evap is None
                      else w_frac_soil_evap)   # soil evaporation stress
 
+    if cc.photoperiod_capacity:
+        if photoperiod is None:
+            raise ValueError("photoperiod_capacity needs the caller's photoperiod factor")
+        Vc3_leaf, Vc4_leaf = Vc3_leaf * photoperiod, Vc4_leaf * photoperiod
     Vc3_leaf_stressed = Vc3_leaf * fStress_vcmax
     Vc4_leaf_stressed = Vc4_leaf * fStress_vcmax
-    m_eff  = m_C3  * fStress_vcmax
+    # CLM5's Medlyn slope and intercept are traits of the plant: drought lowers the
+    # capacity only, and ``stress_b0`` is not read.
+    _own_traits = cc.stomatal_model == "medlyn_clm"
+    _m_stress = 1.0 if _own_traits else fStress_vcmax
+    m_eff  = m_C3  * _m_stress
     # The Ball-Berry INTERCEPT b0 is the cuticular / residual minimum conductance.
     # ``cc.stress_b0`` (static Python bool) controls whether soil-moisture stress
     # down-regulates it too: True = legacy (b0 also stressed); False keeps the
@@ -408,9 +449,9 @@ def compute_two_leaf_canopy_fluxes(
     # photosynthesis-linked SLOPE m is still stressed).  ``_b0_stress`` is the
     # traced factor (1) or the plain scalar 1.0 — a compile-time branch, not a
     # traced select.
-    _b0_stress = fStress_vcmax if cc.stress_b0 else 1.0
+    _b0_stress = fStress_vcmax if cc.stress_b0 and not _own_traits else 1.0
     b0_eff = b0_C3 * _b0_stress
-    m_mix  = (1.0 - fC4) * m_eff  + fC4 * m_C4  * fStress_vcmax
+    m_mix  = (1.0 - fC4) * m_eff  + fC4 * m_C4  * _m_stress
     b0_mix = (1.0 - fC4) * b0_eff + fC4 * b0_C4 * _b0_stress
 
     # ---- Aerodynamics ----
@@ -429,10 +470,28 @@ def compute_two_leaf_canopy_fluxes(
     PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV = split_sw_components(
         forcing.sw_down, cos_zenith)
 
+    # Stems and dead leaves shade like leaves and mix evenly with them, but hold no
+    # capacity: the partition runs on leaf + stem area with the capacity diluted by
+    # the leaf share, and the leaves use that share of the absorbed light.  The canopy
+    # solve then runs on the same area: all of it absorbs, emits longwave and gives
+    # off heat, only the leaves transpire.  KNOWN DIFFERENCE vs CLM
+    # (SurfaceAlbedoMod vcmaxcintsun): there the stems shade the leaves but not the
+    # capacity of the leaves, so sunlit leaves get more than the capacity at the
+    # canopy top (19 % at leaf area 1, stem area 0.8 without nitrogen decay).
+    canopy_area, leaf_share = LAI, None
+    if cc.stems_in_canopy:
+        stems = _get(lp, "SAI_dom", None)
+        if stems is None:
+            raise ValueError("stems_in_canopy needs CanopyLandParams.SAI_dom")
+        canopy_area = LAI + stems
+        # the floor keeps a leafless canopy finite; it holds no capacity then
+        leaf_share = jnp.maximum(LAI / jnp.maximum(canopy_area, 1e-6), 1e-6)
+        Vc3_leaf_stressed, Vc4_leaf_stressed = (
+            v * LAI / jnp.maximum(canopy_area, 1e-6) for v in (Vc3_leaf_stressed, Vc4_leaf_stressed))
     if cc.sw_scheme == "ryu":
         sw_rt = canopy_shortwave_rt(
             PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV,
-            SZA, LAI, CI, ALB_VIS, ALB_NIR,
+            SZA, canopy_area, CI, ALB_VIS, ALB_NIR,
             Vc3_leaf_stressed, Vc4_leaf_stressed, kn)
     elif cc.sw_scheme == "two_stream":
         _optics = [_get(lp, f"leaf_{n}", None) for n in _TWO_STREAM_OPTICS_FIELDS]
@@ -443,12 +502,15 @@ def compute_two_leaf_canopy_fluxes(
                 "them (fill them with radiative_transfer.two_stream_leaf_optics(pft))")
         sw_rt = canopy_shortwave_two_stream(
             PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV,
-            SZA, LAI, CI, ALB_VIS, ALB_NIR,
+            SZA, canopy_area, CI, ALB_VIS, ALB_NIR,
             Vc3_leaf_stressed, Vc4_leaf_stressed, kn,
             TwoStreamLeafOptics(*_optics), cc.two_stream_clip_width)
     else:
         raise ValueError(f"unknown sw_scheme {cc.sw_scheme!r}; must be one of "
                          "('ryu', 'two_stream')")
+    if cc.stems_in_canopy:
+        sw_rt = sw_rt._replace(APAR_Sun=sw_rt.APAR_Sun * leaf_share,
+                               APAR_Sh=sw_rt.APAR_Sh * leaf_share)
 
     # ---- Thermodynamic / atmosphere variables ----
     Ps    = forcing.p_surface
@@ -501,7 +563,7 @@ def compute_two_leaf_canopy_fluxes(
 
     def _build_bundle(Ts_bc):
         return CanopyForcingBundle(
-            LAI=LAI, SZA=SZA, La=forcing.lw_down,
+            LAI=canopy_area, SZA=SZA, La=forcing.lw_down,
             epsf=_bcast(cc.epsf if _epsf_col is None else _epsf_col),
             epss=_bcast(cc.epss if ground_emissivity is None else ground_emissivity),
             fSun=sw_rt.fSun,
@@ -519,7 +581,12 @@ def compute_two_leaf_canopy_fluxes(
             r_soil_surface=r_soil_surface,
             fwet=(jnp.zeros_like(w_frac_rz) if fwet is None
                   else jnp.broadcast_to(fwet, w_frac_rz.shape)),
+            fwet_per_supply=(None if fwet_per_supply is None
+                             else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
+            leaf_share=leaf_share,
+            ground_bare_weight=(None if ground_bare_weight is None
+                                else _bcast(ground_bare_weight)),
         )
 
     def _solve_one_col(x0, bun):
@@ -534,7 +601,8 @@ def compute_two_leaf_canopy_fluxes(
                                cc.le_cap_mode, cc.use_ta_for_photosynthesis,
                                cc.rh_cap_smoothing_width,
                                cc.zeta_cap_smoothing_width,
-                               cc.most_n_iters)
+                               cc.most_n_iters,
+                               cc.wet_supply_smoothing_width)
 
     # ---- Outer Picard loop: canopy closure ↔ soil thermal ----
     # See canopy_land.py module notes for the stability analysis.  The
@@ -567,6 +635,8 @@ def compute_two_leaf_canopy_fluxes(
     # Columns per batch (0 = all of them in one vmap): a batch iterates until
     # its slowest column stops; see CanopyConfig.solve_group.
     def _solve_all(args):
+        if cc.compact_batch_size:
+            return solve_canopy_closure_diag(*args, cc, batched=True)
         if cc.solve_group == 0:
             return jax.vmap(_solve_one_col)(*args)
         return jax.lax.map(lambda a: _solve_one_col(*a), args,
@@ -603,7 +673,8 @@ def compute_two_leaf_canopy_fluxes(
         x_final = jnp.where(converged[:, None], x_final, _fb_state)
         fluxes_per_col = jax.vmap(_fwd_one_col)(x_final, bundles_k)
 
-        G_k = jnp.clip(fluxes_per_col["G"], -500.0, 700.0)  # coeff-ok: physical range clamp on ground heat flux [W m-2]
+        # Bound the tentative Picard iterate, not the exported energy budget.
+        G_k = jnp.clip(fluxes_per_col["G"], -500.0, 700.0)  # coeff-ok: Picard iteration bound [W m-2]
         Ts_thermal = soil_thermal_fn(G_k, dt)
         Ts_bc_k = (1.0 - omega) * Ts_bc_k + omega * Ts_thermal
 
@@ -724,19 +795,16 @@ def compute_two_leaf_canopy_fluxes(
     Rn_ext_d       = sw_net + lw_net
     residual_ext_d = Rn_ext_d - (LE_tot + H_tot + G)
 
-    # Safety clamp on G: extreme non-converged values corrupt T_soil.
-    G_clamped = jnp.clip(G, -500.0, 700.0)  # coeff-ok: physical range clamp on ground heat flux [W m-2]
-
     # Semi-implicit ground flux (CanopyConfig.implicit_ground_flux; CLM5 eqs.
     # 2.5.123-2.5.124 into 2.6.15).  G above was evaluated at the last Picard
     # pass's ground temperature ``bundles_k.Ts_bc``; the soil solve linearises
-    # about it.  Where the clamp binds G no longer depends on the ground
-    # temperature, so lambda is 0 there (the explicit clamped flux, as before).
+    # about it. Export the same G used by the canopy's Rn-H-LE budget: clipping
+    # it discards heat even for converged columns and erases their soil AD.
     if cc.implicit_ground_flux:
         lam_g = jax.vmap(
             lambda x_, b_, c_: ground_heat_conductance(x_, b_, cc, c_))(
                 x_final, bundles_k, converged)
-        surface_conductance = jnp.where(G == G_clamped, jnp.maximum(lam_g, 0.0), 0.0)
+        surface_conductance = jnp.maximum(lam_g, 0.0)
         surface_conductance_T_ref = bundles_k.Ts_bc
     else:
         surface_conductance = None
@@ -765,7 +833,7 @@ def compute_two_leaf_canopy_fluxes(
         tau_x=tau_x, tau_y=tau_y,
         exchange=(tau_mag / wind_speed, rhoa / fluxes_per_col["rah_above"]),
         sw_net=sw_net, lw_net=lw_net, lw_up=lw_up_out,
-        G_soil=G_clamped,
+        G_soil=G,
         T_surface=T_surface,
         q_surface=q_c_final,
         albedo=alpha_canopy,

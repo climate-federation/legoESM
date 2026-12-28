@@ -165,7 +165,8 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "BechtoldConfig": {"convection": "bechtold", "microphysics": "kessler"},
         # warm-rain hard-saturation-adjustment overrides: activate each scheme
         # so _resolve_microphysics threads the flat scalar into its sub-config.
-        "MorrisonConfig": {"microphysics": "morrison"},
+        "MicrophysicsMLEmulatorConfig": {"microphysics": "ml_emulator"},
+        "MorrisonConfig": {"microphysics": "morrison", "morrison_warm_rain_scheme": "kk2000"},
         "P3Config": {"microphysics": "p3"},
         "SeifertBehengConfig": {"microphysics": "seifert_beheng"},
         # GWD: gwd_config_for overlays the mcfarlane_*/hines_* scalars onto the
@@ -174,21 +175,25 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "McFarlaneConfig": {"gravity_wave_drag": "mcfarlane"},
         "ZhangMcFarlaneConfig": {"convection": "zhang_mcfarlane"},
         "CLUBBParams": {"turbulence": "clubb", "clubb_prognostic": True},
+        "CAM6RidgeConfig": {"gravity_wave_drag": "cam6_ridge"},
     }
     resolved_attr = {
         "ZhangMcFarlaneConfig": "convection_config",
         "HinesConfig": "gwd_config",
         "McFarlaneConfig": "gwd_config",
+        "CAM6RidgeConfig": "gwd_config",
         "SBMConfig": "convection_config",
         "BechtoldConfig": "convection_config",
         "MorrisonConfig": "micro_config",
+        "MicrophysicsMLEmulatorConfig": "micro_config",
         "P3Config": "micro_config",
         "SeifertBehengConfig": "micro_config",
         "ThompsonConfig": "micro_config",
     }
-    sentinel = 0.123456789
     for qname, ec_field in build_atm_scalar_param_map().items():
         m = reg[qname]
+        # the crystal radius has a physical range, checked where it is threaded
+        sentinel = 1.0e-6 if ec_field == "morrison_ice_nuc_radius" else 0.123456789
         base = {
             "grid": GridConfig(grid_type="cubed_sphere", resolution=4, nlev=10),
             "dycore": DycoreConfig(model_type="hydrostatic",
@@ -272,7 +277,9 @@ def test_atm_scalar_map_has_no_under_claim():
         # hard_sat_max_heating_K), so the convention prefix is empty — the
         # ec_lower lookup below simply skips micro fields with no same-named
         # ExperimentConfig scalar.
-        ("MorrisonConfig", "", {"microphysics": "morrison"},
+        ("MicrophysicsMLEmulatorConfig", "", {"microphysics": "ml_emulator"},
+         lambda pipe, field: getattr(pipe.micro_config, field, None)),
+        ("MorrisonConfig", "", {"microphysics": "morrison", "morrison_warm_rain_scheme": "kk2000"},
          lambda pipe, field: getattr(pipe.micro_config, field, None)),
         ("P3Config", "", {"microphysics": "p3"},
          lambda pipe, field: getattr(pipe.micro_config, field, None)),
@@ -289,6 +296,8 @@ def test_atm_scalar_map_has_no_under_claim():
         ("CLUBBParams", "clubb_", {"turbulence": "clubb",
                                    "clubb_prognostic": True},
          lambda pipe, field: getattr(pipe.turbulence_config.params, field)),
+        ("CAM6RidgeConfig", "cam6_ridge_", {"gravity_wave_drag": "cam6_ridge"},
+         lambda pipe, field: getattr(pipe.gwd_config, field, None)),
         # Prescribed-ice surface: the flat scalar and the spec field share one
         # name, read back from the pipeline attribute of that name.
         ("PrescribedIceSurfaceConfig", "", {},

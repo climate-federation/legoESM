@@ -184,10 +184,10 @@ def test_warm_bubble_rises_oracle_bracket():
     """Dry warm bubble: rises, x-symmetric, w_max in the LEX-oracle ballpark."""
     g = pip.make_grid(_cfg())
     s = _bubble_state(g)
-    dt = 2.0
+    step = jax.jit(lambda s: pip.step(s, g, dt=2.0))   # eager steps recompile the solver
     w_max = 0.0
     for n in range(300):                       # 600 s
-        s = pip.step(s, g, dt=dt)
+        s = step(s)
         w_max = max(w_max, float(jnp.max(s.w)))
     assert np.isfinite(w_max)
     # physically-meaningful bracket around the LEX oracle (≈8.5 m/s), not bit-level.

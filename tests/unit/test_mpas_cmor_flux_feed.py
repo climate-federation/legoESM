@@ -1425,7 +1425,10 @@ class TestCloudCmorFeed:
         dc._write_cmip_data(
             {"months": [(0, 1)],
              "field_2d_clwvi": [np.zeros((dc._cmip_nlat, dc._cmip_nlon))],
+             "field_2d_clivi": [np.zeros((dc._cmip_nlat, dc._cmip_nlon))],
              "field_2d_rsut": [np.zeros((dc._cmip_nlat, dc._cmip_nlon))]})
+        for name in ("clwvi", "clivi"):
+            assert "snow/graupel are excluded" in captured[name]["comment"]
         _c = captured["clwvi"]["comment"]
         assert "DIAGNOSTIC condensed-water path" in _c
         # It must disclose all three ways a reader would misread it: it is
@@ -1436,6 +1439,21 @@ class TestCloudCmorFeed:
         assert "not an optical path" in _c
         assert "NOT necessarily what the radiation solved with" in _c
         assert captured["rsut"] is None      # untouched fields keep table attrs
+
+        zeros = [np.zeros((dc._cmip_nlat, dc._cmip_nlon))]
+        paths = {"months": [(0, 1)],
+                 "field_2d_clwvi": zeros, "field_2d_clivi": zeros}
+        for native in (True, False):         # native feed, collect() lanes
+            dc._cloud_paths_radiative = native
+            dc.snow_in_radiation = True
+            dc._write_cmip_data(paths)
+            for name in ("clwvi", "clivi"):
+                note = captured[name]["comment"]
+                assert "Includes the full grid-mean column mass of the snow" in note
+                assert "snow/graupel are excluded" not in note
+        dc.snow_in_radiation = False
+        dc._write_cmip_data(paths)
+        assert captured["clivi"] is None and captured["clwvi"] is None
 
     def test_radiative_floor_visible_with_zero_prognostic_condensate(
             self, mesh):

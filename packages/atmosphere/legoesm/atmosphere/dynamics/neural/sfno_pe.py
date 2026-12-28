@@ -39,13 +39,13 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     compute_spectral_filter,
 )
 from legoesm.ml.sfno import SFNO, SFNOConfig
-from legoesm.ml.normalization import (
+from legoesm.core.normalization import (
     NormalizationStats,
     normalize,
     denormalize,
 )
-from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
-from legoesm.ml.conservation import (
+from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
+from legoesm.grids.neural_conservation import (
     clip_humidity,
     correct_dry_air_mass,
 )
@@ -70,13 +70,13 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         Apply dry air mass conservation correction.
     correct_moisture_budget : bool
         Apply moisture budget correction.  NOT YET WIRED — ``correct_moisture``
-        exists in ``legoesm.ml.conservation`` but ``_apply_conservation`` does
+        exists in ``legoesm.grids.neural_conservation`` but ``_apply_conservation`` does
         not call it (moisture is a spectral tracer needing synthesis,
         correction and re-analysis).  Defaults to ``False`` so the config does
         not advertise a correction it does not perform.
     clip_q : bool
         Clamp negative specific humidity to zero after each state update
-        (``legoesm.ml.conservation.clip_humidity``), mirroring ACE2's
+        (``legoesm.grids.neural_conservation.clip_humidity``), mirroring ACE2's
         corrector step 1 ("moisture, precipitation rate and radiative fluxes
         are all made to be positive by setting any negative values to zero",
         arXiv:2411.11268 §4.3). Acts on the grid-space ``q_v`` tracer, before
@@ -119,7 +119,7 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         Whether to apply Z-score normalization.
 
     Note: channels are packed on the MODEL SIGMA LEVELS directly (see
-    ``legoesm.ml.channel_packing.pack_pe_state``); no sigma→pressure
+    ``legoesm.atmosphere.dynamics.neural.channel_packing.pack_pe_state``); no sigma→pressure
     interpolation is performed.  A former ``pressure_levels`` field
     advertised WeatherBench2 levels that were never used — removed.
     """

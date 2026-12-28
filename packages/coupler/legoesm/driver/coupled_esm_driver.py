@@ -44,7 +44,7 @@ def _insolation_weighted_cosine(lat, lon, doy, hour, orbit):
     intervals at sunrise and sunset. Equal endpoints also cover a zero-duration
     diagnostic call (instantaneous geometry).
     """
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
 
     mu = jax.vmap(lambda d, h: cos_zenith_angle(lat, lon, d, h, orbit=orbit))(doy, hour)
     low = jnp.minimum(mu[:-1], mu[1:])
@@ -1336,6 +1336,10 @@ class CoupledESMDriver:
                 f"geography needs f_land_mode='analytical' (the coupler's land "
                 f"fraction is the geography's, read from the atmosphere); got "
                 f"{cfg.f_land_mode!r}")
+        if cfg.land_mode == "multilayer" and self._atm.config.land_ice_sheet_firn_density_kg_m3 is not None:
+            raise ValueError(
+                "land_ice_sheet_firn_density_kg_m3 acts on the atmosphere's own multilayer "
+                "land; the coupler's land tile (land_mode='multilayer') keeps deep ice")
         if self._atm.config.geography and cfg.land_mode != "none":
             # VOTED b/b/b: the coupler's land tile cannot close water/energy
             # with the atmosphere on the MPAS column lane (no flux handback;
@@ -2287,7 +2291,7 @@ class CoupledESMDriver:
         doy, _ = self._atm._calendar_for_radiation(day)
         lat = self._atm._grid_lat
         if lat is not None:
-            from legoesm.atmosphere.physics.radiation.solar import (
+            from legoesm.core.solar import (
                 daily_mean_insolation, earth_sun_distance_factor,
             )
             # Solar constant from legoesm.constants per CLAUDE.md.
@@ -2321,10 +2325,11 @@ class CoupledESMDriver:
             # Well-mixed box: the surface sees the global scalar everywhere.
             co2_ppmv = jnp.full_like(p_s, self._co2_box_vmr() * 1.0e6)
         else:
-            # Radiation's CO2 (GHG file / experiment trajectory, else config).
+            # Radiation's CO2 (GHG file / experiment trajectory, else the atmosphere
+            # driver's config: a fixed experiment replaces its gases at setup).
             from legoesm.core.coupling_fields import land_co2_ppmv
             co2_ppmv = jnp.full_like(p_s, land_co2_ppmv(
-                self._atm.radiation_ghg_vmr(day), self.atm_config.co2_ppmv))
+                self._atm.radiation_ghg_vmr(day), self._atm.config.co2_ppmv))
 
         from legoesm.core.coupling_fields import lowest_level_height
         return AtmToSurface(
@@ -3410,7 +3415,7 @@ class CoupledESMDriver:
         if (self._last_sfc_response is not None
                 and self._last_atm_precip is not None
                 and dt_segment > 0.0):
-            from legoesm.diagnostics.column_integrals import column_water_vapor
+            from legoesm.core.column_integrals import column_water_vapor
             from legoesm.diagnostics.water_budget import atm_moisture_residual
             atm_area = getattr(self._atm.grid, "grid_area", None)
             _st = self._atm.state
@@ -3480,7 +3485,7 @@ class CoupledESMDriver:
                 and _foa is not None
                 and dt_segment > 0.0):
             try:
-                from legoesm.diagnostics.column_integrals import (
+                from legoesm.core.column_integrals import (
                     column_water_vapor,
                 )
                 from legoesm.diagnostics.water_budget import (
@@ -3497,7 +3502,9 @@ class CoupledESMDriver:
                     # (same (1/g) INT q dp mass weighting); each accessor is
                     # None when that species is not carried (dry/kessler).
                     w_atm = column_water_vapor(self._atm.current_tracer("q_v"), p_s, dsig)
-                    for _qn in ("q_c", "q_r", "q_i", "q_s", "q_g"):
+                    # condensate MASS only (the microphysics declaration;
+                    # P3's q_s/q_g hold rime mass inside q_i / rime volume)
+                    for _qn in self._atm._water_mass_names()[1:]:
                         _qx = self._atm.current_tracer(_qn)
                         if _qx is not None:
                             w_atm = w_atm + column_water_vapor(_qx, p_s, dsig)

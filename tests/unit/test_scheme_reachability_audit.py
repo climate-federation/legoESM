@@ -328,11 +328,19 @@ def test_every_offered_scheme_passes_validate_strict(parsers, driver):
             # algorithm as the ocean tile), so satisfy it rather than trip it.
             if axis == "surface_bulk_scheme" and scheme not in ("constant", "none"):
                 kwargs["turbulence"] = "louis"
-            # The closed cube lacks the ICON cloud-ice and VDIFF carries.
+            # The closed cube lacks the ICON cloud-ice and VDIFF carries; only
+            # the MPAS lane starts the aerosols of thompson_aerosol.
             if (axis, scheme) in {("microphysics", "icon_cloudice"),
+                                  ("microphysics", "thompson_aerosol"),
                                   ("turbulence", "icon_vdiff")}:
                 from legoesm.driver.config import DycoreConfig, GridConfig
                 kwargs.update(dycore=DycoreConfig(discretization="mpas"),
+                              grid=GridConfig(grid_type="mpas"))
+            # ICON TMX mixes the native state of the ICON-grid model only.
+            if (axis, scheme) == ("turbulence", "icon_tmx"):
+                from legoesm.driver.config import DycoreConfig, GridConfig
+                kwargs.update(dycore=DycoreConfig(model_type="nonhydrostatic", discretization="icon",
+                                                  column_lane=True),
                               grid=GridConfig(grid_type="mpas"))
             if axis == "clouds" and scheme == "icon_koe":
                 kwargs.update(turbulence="icon_turb", radiation="rrtmg")

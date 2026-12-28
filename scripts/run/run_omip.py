@@ -3104,7 +3104,8 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
       3. Build AtmToSurface from the slice + model lat/lon + day.
       4. Call ``ocean_tile_response`` with surface SST and zero ocean
          current (forced runs at 1° treat |u_o| << |u_a|).
-      5. Compute net heat flux into ocean from SW/LW/SH/LH + LW up.
+      5. Compute net heat flux into ocean from SW/LW/SH/LH + LW up; the
+         heat of rain, snow and evaporation is added after step 6.
       6. Build FreshwaterForcing with E from the latent heat flux.
       7. Step the ocean model with ``freshwater=``, ``surface_forcing=``,
          and (if enabled) ``sponge=``.
@@ -3115,6 +3116,7 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
     flags in ``jra55_state`` gate each piece independently.
     """
     from legoesm.coupler.coupler import ocean_tile_response
+    from legoesm.coupler.ocean_forcing import add_surface_water_heat
     from legoesm.forcing.jra55_do import (
         jra55_to_atm_surface,
         jra55_to_freshwater,
@@ -3182,7 +3184,7 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
     slc = slc._replace(friver=_route_runoff_stack(
         slc.friver[None], jra55_state.get("runoff_map"),
         static=jra55_state.get("runoff_static"))[0])
-    fw = jra55_to_freshwater(slc, tile_resp.lhflx, evap=tile_resp.surface_mass_flux)
+    fw = jra55_to_freshwater(slc, evap=tile_resp.surface_mass_flux)
     sf = OceanSurfaceForcing(
         sw_down=atm.sw_down,
         q_net=q_net,
@@ -3193,6 +3195,9 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
         # the sea-ice blend: P - E + R + ice_fw, SSS restoring excluded.
         freshwater=net_freshwater_flux(fw._replace(restoring=None)),
     )
+    sf = add_surface_water_heat(
+        sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+        T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
 
     if jra55_state.get("enable_sponge", False):
         sponge = _build_sponge_forcing(jra55_state)
@@ -3471,7 +3476,8 @@ def _preload_jra55_full_cache(jra55_state):
     - ``cache_length_days``: float, total cache duration
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import JRA55_VARIABLES, RECORDS_PER_DAY
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_path = jra55_state["cache_path"]
     ds = xr.open_zarr(str(cache_path), decode_times=False)
@@ -3545,7 +3551,7 @@ def _jra55_block_record_window(start_step_idx, n_steps, dt,
     ``legoesm.forcing.jra55_do.load_jra55_slice`` (no silent synthetic
     forcing from a clamped stale record).
     """
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_length_days = n_cache_records / RECORDS_PER_DAY
     start_day = start_step_idx * dt / 86400.0
@@ -3666,9 +3672,8 @@ def _preload_jra55_raw_records(start_step_idx, n_steps, dt, jra55_state):
       body to compute interpolation weights
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import (
-        JRA55_VARIABLES, RECORDS_PER_DAY,
-    )
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_path = jra55_state["cache_path"]
     ref_year = jra55_state["ref_year"]
@@ -3773,7 +3778,8 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     """
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
-    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, omip_sea_ice_surface_forcing)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
@@ -4016,6 +4022,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                 # freshwater=fw only.
                 sf = sf._replace(freshwater=net_freshwater_flux(
                     fw._replace(restoring=None)))
+            sf = add_surface_water_heat(
+                sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+                T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
             if zero_fluxes:
                 fw = jax.tree_util.tree_map(jnp.zeros_like, fw)
                 sf = jax.tree_util.tree_map(jnp.zeros_like, sf)
@@ -4095,14 +4104,15 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     """
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
-    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, omip_sea_ice_surface_forcing)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         cos_zenith_angle, solar_declination,
     )
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     coupler_cfg = jra55_state["coupler_cfg"]
     co2_ppmv = float(jra55_state["co2_ppmv"])
@@ -4397,6 +4407,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                     # (#2234).
                     sf = sf._replace(freshwater=net_freshwater_flux(
                         fw._replace(restoring=None)))
+                sf = add_surface_water_heat(
+                    sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+                    T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
                 if zero_fluxes:
                     fw = jax.tree_util.tree_map(jnp.zeros_like, fw)
                     sf = jax.tree_util.tree_map(jnp.zeros_like, sf)
@@ -7420,10 +7433,10 @@ def run_omip_single(grid_type: str, args) -> dict:
                 jra55_state["spmd_ice_ok"] = True   # gated above: thermo-only tile
         if _nd > 1:
             from functools import partial
+            from legoesm.ocean.mpas_config import halo_depth_for_config
             from legoesm.parallel.voronoi_spmd_ocean import (
                 build_mpas_ocean_spmd_layout,
                 gather_state_mpas_ocean_spmd,
-                halo_depth_for_config,
                 make_sharded_mpas_ocean_step,
                 n_real_cells,
                 shard_cell_stack_spmd,

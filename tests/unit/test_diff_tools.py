@@ -23,7 +23,7 @@ DIFFERENTIABLE — INSIDE THE TRACED ``lax.scan`` SEGMENT (confirmed):
                                   body handed to ``jax.lax.scan`` in
                                   ``compiled_segments.build_segment_fn`` (:2213, :2222).
                                   ``sst``/``sic`` are TRACED ``SegmentForcing`` leaves.
-  diagnostics/process_ledger.py   ``ledger_entry`` called inside
+  core/process_ledger.py          ``ledger_entry`` called inside
                                   ``physics_step_no_rad`` (physics_pipeline.py:1312,
                                   :1580, :1757); ``column_store_snapshot`` inside
                                   ``split_physics_single_rank``
@@ -33,7 +33,7 @@ DIFFERENTIABLE — INSIDE THE TRACED ``lax.scan`` SEGMENT (confirmed):
                                   (``run_amip.py --budget-ledger``, default off) — a
                                   CLAUDE.md-sanctioned static-bool feature gate, so when
                                   the flag is on the ledger IS in the training gradient.
-  diagnostics/column_integrals.py ``column_mass_integral`` is the callee of
+  core/column_integrals.py ``column_mass_integral`` is the callee of
                                   ``ledger_entry`` -> same scan body.
 
 DIFFERENTIABLE — AT THE HOST/TRACE BOUNDARY, FEEDS TRACED LEAVES (confirmed):
@@ -46,9 +46,9 @@ DIFFERENTIABLE — AT THE HOST/TRACE BOUNDARY, FEEDS TRACED LEAVES (confirmed):
                                   ``RegularGridInterpolator``).  ``climatology_interp_indices``
                                   has a second consumer, ``ocean/forcing/qflux.py``
                                   (``qflux_at_time``), also host-side.
-  forcing/jra55_do.py             ``jra55_to_freshwater(slice, lhflx)`` consumes the
-                                  bulk-flux solver's TRACED ``tile_resp.lhflx``
-                                  (run_omip.py:1945) and feeds
+  forcing/jra55_do.py             ``jra55_to_freshwater(slice, evap=evap)`` consumes the
+                                  bulk-flux solver's TRACED
+                                  ``tile_resp.surface_mass_flux`` and feeds
                                   ``LatLonCGridOceanModel.step(freshwater=...)``.
                                   ``jra55_to_atm_surface`` builds the traced
                                   ``AtmToSurface`` (run_omip.py:1901, :2036).
@@ -101,13 +101,13 @@ NOT IN ANY GRADIENT PATH — demonstrated by TestNotInGradientPath below:
                                   ``float`` TSI; the ozone/aerosol getters run
                                   ``np.asarray`` on their inputs (``_interp_vertical``,
                                   ``_interp_zonal_to_grid``) and open NetCDF.
-  forcing/time_utils.py           pure-Python calendar arithmetic (``math.floor``,
+  core/time_utils.py (calendar)  pure-Python calendar arithmetic (``math.floor``,
                                   tuple lookups, ``int()``); raises on a tracer.
   forcing/experiments.py          ``ghg_at_year`` returns Python floats from a numpy
                                   table lookup.
   forcing/amip_config.py          config serialisation + npz checkpoint I/O.
   diagnostics/monthly_means.py    numpy accumulator + NetCDF writer (83 ``np.``, 0 jnp).
-  diagnostics/conservation_drift.py, diagnostics/precision_drift.py
+  core/conservation_drift.py, diagnostics/precision_drift.py
                                   host-side report builders.  ``conservation_drift`` is
                                   pure NumPy; ``precision_drift`` computes in ``jnp`` but
                                   every public entry point (``compare_states``,
@@ -537,7 +537,7 @@ class TestPrognosticIceSkinGrad:
 
 
 # ==========================================================================
-# B. diagnostics/column_integrals.py + process_ledger.py — inside the scan
+# B. core/column_integrals.py + process_ledger.py — inside the scan
 # ==========================================================================
 
 class TestColumnIntegralsGrad:
@@ -545,7 +545,7 @@ class TestColumnIntegralsGrad:
     ``physics_step_no_rad`` -> ``split_physics_single_rank`` -> ``lax.scan``."""
 
     def test_mass_integral_partials_are_the_layer_masses(self):
-        from legoesm.diagnostics.column_integrals import column_mass_integral
+        from legoesm.core.column_integrals import column_mass_integral
 
         ncol, nlev = 6, 5
         dsigma = jnp.asarray(np.full(nlev, 1.0 / nlev))
@@ -562,7 +562,7 @@ class TestColumnIntegralsGrad:
         )
 
     def test_mass_integral_partial_wrt_surface_pressure(self):
-        from legoesm.diagnostics.column_integrals import column_mass_integral
+        from legoesm.core.column_integrals import column_mass_integral
 
         ncol, nlev = 6, 5
         dsigma = jnp.asarray(np.full(nlev, 1.0 / nlev))
@@ -579,7 +579,7 @@ class TestColumnIntegralsGrad:
 
     def test_explicit_dp_path_is_differentiable(self):
         """The hybrid-grid branch (``dp`` supplied) must also carry gradients."""
-        from legoesm.diagnostics.column_integrals import column_mass_integral
+        from legoesm.core.column_integrals import column_mass_integral
 
         ncol, nlev = 4, 5
         dsigma = jnp.asarray(np.full(nlev, 1.0 / nlev))
@@ -600,7 +600,7 @@ class TestColumnIntegralsGrad:
         when the forward value is fine; the guard exists to prevent exactly
         that, and only an AD test can confirm it.
         """
-        from legoesm.diagnostics.column_integrals import column_mass_weighted_mean
+        from legoesm.core.column_integrals import column_mass_weighted_mean
 
         field = jnp.asarray(np.linspace(1.0, 8.0, 8).reshape(2, 4))
         mass_zero = jnp.zeros((2, 4))
@@ -627,7 +627,7 @@ class TestColumnIntegralsGrad:
 
     def test_d_ext_disabled_branch_is_a_static_python_gate(self):
         """``d_ext <= 0`` returns zeros via a Python ``if`` -> gradient exactly 0."""
-        from legoesm.diagnostics.column_integrals import column_d_ext_field
+        from legoesm.core.column_integrals import column_d_ext_field
 
         vt = jnp.asarray(np.linspace(-1.0, 1.0, 12).reshape(3, 4))
         delp = jnp.asarray(np.full((3, 4), 2.5e4))
@@ -657,7 +657,7 @@ class TestProcessLedgerGrad:
         return dsigma, p_s, dq, dT
 
     def test_ledger_row_partials_match_the_stated_units(self):
-        from legoesm.diagnostics.process_ledger import ledger_entry
+        from legoesm.core.process_ledger import ledger_entry
 
         dsigma, p_s, dq, dT = self._column()
         ncol = p_s.shape[0]
@@ -676,7 +676,7 @@ class TestProcessLedgerGrad:
             rtol=1e-12, atol=0)
 
     def test_none_rows_are_exactly_zero_and_do_not_break_the_other_row(self):
-        from legoesm.diagnostics.process_ledger import ledger_entry
+        from legoesm.core.process_ledger import ledger_entry
 
         dsigma, p_s, dq, dT = self._column()
 
@@ -692,7 +692,7 @@ class TestProcessLedgerGrad:
                            min_nonzero_frac=1.0)
 
     def test_column_store_snapshot_gradients(self):
-        from legoesm.diagnostics.process_ledger import column_store_snapshot
+        from legoesm.core.process_ledger import column_store_snapshot
 
         ncol, nlev = 6, 5
         dsigma = jnp.asarray(np.full(nlev, 1.0 / nlev))
@@ -716,7 +716,7 @@ class TestProcessLedgerGrad:
     def test_ledger_accumulates_through_lax_scan_like_the_segment(self):
         """Mirror the production context: the ledger is summed inside
         ``lax.scan``, so its gradient must survive scan reverse mode."""
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             N_LEDGER, ROW_MICROPHYSICS, ledger_entry, zero_ledger,
         )
 
@@ -937,7 +937,7 @@ class TestAMIPForcingInterpGrad:
         assert_gradient_ok(g, "single-record AMIP forcing", min_nonzero_frac=0.9)
 
     def test_climatology_indices_helper_is_jit_safe(self):
-        from legoesm.forcing.amip import climatology_interp_indices
+        from legoesm.core.time_utils import climatology_interp_indices
 
         forcing = self._synthetic_forcing()
 
@@ -958,8 +958,8 @@ class TestAMIPForcingInterpGrad:
 # ==========================================================================
 
 class TestJRA55BridgeGrad:
-    """``jra55_to_freshwater`` takes the coupler's TRACED ``lhflx``
-    (run_omip.py:1945 ``fw = jra55_to_freshwater(slc, tile_resp.lhflx)``) and
+    """``jra55_to_freshwater`` takes the coupler's TRACED water flux
+    (``jra55_to_freshwater(slc, evap=tile_resp.surface_mass_flux)`` in run_omip) and
     its output feeds ``model.step(freshwater=...)`` — a live ocean gradient
     path.  ``jra55_to_atm_surface`` builds the traced ``AtmToSurface``."""
 
@@ -980,32 +980,30 @@ class TestJRA55BridgeGrad:
             prra=f(0.0, 1e-5), prsn=f(0.0, 1e-6), friver=f(0.0, 1e-5),
         )
 
-    def test_evaporation_partial_is_exactly_one_over_latent_heat(self):
+    def test_evaporation_partial_is_exactly_one(self):
         from legoesm.forcing.jra55_do import jra55_to_freshwater
 
         slc = self._slice()
-        lhflx = jnp.asarray(np.full(slc.tas.shape, 80.0))
+        evap = jnp.asarray(np.full(slc.tas.shape, 3e-5))
 
         g = jax.grad(
-            lambda lh: jnp.sum(jra55_to_freshwater(slc, lh).evap))(lhflx)
-        assert jnp.allclose(g, 1.0 / constants.L_v, rtol=1e-14, atol=0), (
-            "E = L_h / L_v; a changed constant or a sign flip shows up here"
-        )
+            lambda e: jnp.sum(jra55_to_freshwater(slc, evap=e).evap))(evap)
+        assert jnp.all(g == 1.0)    # a sign flip shows up here
 
-        # Precip / runoff are pass-through and MUST NOT depend on lhflx.
+        # Precip / runoff are pass-through and MUST NOT depend on evap.
         g_p = jax.grad(
-            lambda lh: jnp.sum(jra55_to_freshwater(slc, lh).precip))(lhflx)
+            lambda e: jnp.sum(jra55_to_freshwater(slc, evap=e).precip))(evap)
         assert jnp.all(g_p == 0.0)
 
     def test_freshwater_precip_and_runoff_partials(self):
         from legoesm.forcing.jra55_do import jra55_to_freshwater
 
         slc = self._slice()
-        lhflx = jnp.asarray(np.full(slc.tas.shape, 80.0))
+        evap = jnp.asarray(np.full(slc.tas.shape, 3e-5))
 
         def loss(prra, friver):
             s = slc._replace(prra=prra, friver=friver)
-            fw = jra55_to_freshwater(s, lhflx)
+            fw = jra55_to_freshwater(s, evap=evap)
             return jnp.sum(fw.precip) + jnp.sum(fw.runoff)
 
         g_p, g_r = jax.grad(loss, argnums=(0, 1))(slc.prra, slc.friver)
@@ -1332,7 +1330,7 @@ class TestNotInGradientPath:
     def test_time_utils_are_host_only_calendar_arithmetic(self):
         """``daily_forcing_bucket`` uses ``math.floor``; ``noleap_day_of_year``
         uses Python ``if`` + tuple indexing.  Neither survives a tracer."""
-        from legoesm.forcing.time_utils import (
+        from legoesm.core.time_utils import (
             NOLEAP_DAYS_PER_YEAR, daily_forcing_bucket, date_to_day,
             day_to_date, noleap_day_of_year,
         )
@@ -1384,7 +1382,7 @@ class TestNotInGradientPath:
 
     @pytest.mark.parametrize("modname,attr", [
         ("legoesm.diagnostics.monthly_means", "MonthlyAccumulator"),
-        ("legoesm.diagnostics.conservation_drift", "compute_relative_drift"),
+        ("legoesm.core.conservation_drift", "compute_relative_drift"),
         ("legoesm.diagnostics.precision_drift", "PrecisionDriftChecker"),
     ])
     def test_host_side_diagnostic_reporters(self, modname, attr):
@@ -1397,7 +1395,7 @@ class TestNotInGradientPath:
         assert hasattr(mod, attr)
 
     def test_conservation_drift_is_pure_numpy(self):
-        from legoesm.diagnostics.conservation_drift import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
 
         series = [1.0, 1.0 + 1e-6, 1.0 + 3e-6]
         drift = compute_relative_drift(series)

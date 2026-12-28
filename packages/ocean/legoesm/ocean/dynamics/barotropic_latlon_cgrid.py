@@ -95,6 +95,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
 )
 from legoesm.grids.halo_latlon import zero_polar_lat_ends as _zero_polar_lat_ends
 from legoesm.grids.halo_latlon import (
+    refuse_split_latitude,
     get_meridionally_periodic, lat_faces_from_north, lat_north, lat_south)
 from legoesm.ocean.dynamics.eta_floor import clamp_and_redistribute as _clamp_redistribute
 from legoesm.ocean.dynamics.barotropic_common import (
@@ -1141,6 +1142,7 @@ def _nemo_literal_een_coefficients(eta, z_coord, dtype, scheme="een",
     name is retained because the EEN implementation and bridge bundle predate
     the ENE sibling; both branches consume the same frozen Kmm geometry.
     """
+    refuse_split_latitude("the literal NEMO barotropic Coriolis")
     if scheme not in ("een", "ene"):
         raise ValueError(
             f"unknown literal barotropic PV-flux scheme {scheme!r}")

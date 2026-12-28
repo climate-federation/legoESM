@@ -1195,6 +1195,23 @@ def test_soil_water_numerics_reach_the_mpas_land_and_the_run_record(monkeypatch,
     assert rec["land_soil_vg_air_entry_m"] == -0.05
 
 
+def test_ice_sheet_firn_density_reaches_the_land_tile(monkeypatch):
+    """The option exchanges the heat values of glacier cells in the deployed tile and of no other cell."""
+    import legoesm.land.clm_surface_map as clm
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    glacier = jnp.asarray([0.0, 1.0, 1.0])
+    monkeypatch.setattr(clm, "load_clm_surface", lambda *a, **k: {
+        **_fake_surface_map(*a, **k), "glacier_frac": glacier})
+    base = _small_cfg()._replace(land_soil_freeze_thaw=True)
+    lat, lon = np.zeros(3), np.arange(3.0)
+    ice, firn = (build_multilayer_land_tile(base._replace(land_ice_sheet_firn_density_kg_m3=r), lat, lon, None)[
+        "cfg"].thermal for r in (None, 400.0))
+    for k in ("C_soil", "k_solid"):
+        a, b = np.asarray(getattr(ice, k))[:, 0], np.asarray(getattr(firn, k))[:, 0]
+        assert a[0] == b[0] and (b[1:] < 0.7 * a[1:]).all(), (k, a, b)
+
+
 def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_path):
     """``land_canopy_stress_b0`` / ``land_canopy_interception`` must survive
     the calibration bake, which rebuilds the surface scheme at its library
@@ -1252,12 +1269,14 @@ def test_canopy_snow_reaches_the_mpas_land(monkeypatch, tmp_path):
     )
     got = {}
     for arm, kw in {"off": {}, "on": dict(
-            land_canopy_snow=True, land_canopy_snow_temperature_width_K=0.25)}.items():
+            land_canopy_snow=True, land_canopy_snow_temperature_width_K=0.25,
+            land_canopy_two_stream_albedo=True)}.items():
         cfg = base._replace(**kw)
         cfg.validate_strict()
         drv = ModelDriver(cfg, output_dir=tmp_path / arm)
         drv.setup()
         cs = drv.physics.land_ml_cfg.canopy_snow
+        assert drv.physics.land_ml_cfg.canopy_two_stream_albedo is (arm == "on")
         got[arm] = (cs, drv._land_ml_state.W_canopy_snow is not None)
     assert got["off"] == (None, False)
     assert got["on"] == (CanopySnowConfig(temperature_width_K=0.25), True)

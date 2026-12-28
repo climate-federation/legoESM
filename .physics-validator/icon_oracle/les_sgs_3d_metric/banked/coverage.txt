@@ -1,0 +1,57 @@
+RESULT coverage drive_subgrid_diffusion_m (:80): 46 lines executed, 17 never executed, 6 executed lines with an untaken branch
+  UNCOVERED never-executed :114: CALL message(inmodule, 'drive_subgrid_diffusion_m')
+  UNCOVERED never-executed :121: ALLOCATE( u_vert(nproma,nlev,p_patch%nblks_v),   &
+  UNCOVERED never-executed :122: v_vert(nproma,nlev,p_patch%nblks_v),   &
+  UNCOVERED never-executed :123: u_iv(nproma,nlevp1,p_patch%nblks_v),   &
+  UNCOVERED never-executed :124: v_iv(nproma,nlevp1,p_patch%nblks_v),   &
+  UNCOVERED never-executed :125: w_vert(nproma,nlevp1,p_patch%nblks_v), &
+  UNCOVERED never-executed :126: vn_ie(nproma,nlevp1,p_patch%nblks_e),  &
+  UNCOVERED never-executed :127: vt_ie(nproma,nlevp1,p_patch%nblks_e),  &
+  UNCOVERED never-executed :128: w_ie(nproma,nlevp1,p_patch%nblks_e),   &
+  UNCOVERED never-executed :129: km_iv(nproma,nlevp1,p_patch%nblks_v),  &
+  UNCOVERED never-executed :130: km_c(nproma,nlev,p_patch%nblks_c),     &
+  UNCOVERED never-executed :131: km_ie(nproma,nlevp1,p_patch%nblks_e),  &
+  UNCOVERED never-executed :132: theta(nproma,nlev,p_patch%nblks_c),    &
+  UNCOVERED never-executed :133: theta_v(nproma,nlev,p_patch%nblks_c),  &
+  UNCOVERED never-executed :134: div_c(nproma,nlev,p_patch%nblks_c),    &
+  UNCOVERED never-executed :135: rho_ic(nproma,nlevp1,p_patch%nblks_c)  &
+  UNCOVERED never-executed :243: DEALLOCATE(u_vert, v_vert, w_vert, vn_ie, vt_ie, w_ie, km_iv, km_ie,  &
+  UNCOVERED untaken-branch :113: IF (msg_level >= 15) &
+  UNCOVERED untaken-branch :136: )
+  UNCOVERED untaken-branch :149: IF(p_test_run)THEN
+  UNCOVERED untaken-branch :206: D_11_ie, D_12_ie, D_13_ie)
+  UNCOVERED untaken-branch :244: theta, theta_v, km_c, rho_ic, div_c, u_iv, v_iv)
+  UNCOVERED untaken-branch :246: END SUBROUTINE drive_subgrid_diffusion_m
+RESULT coverage smagorinsky_model (:269): 143 lines executed, 1 never executed, 2 executed lines with an untaken branch
+  UNCOVERED never-executed :302: CALL message(inmodule, 'smagorinsky_model')
+  UNCOVERED untaken-branch :301: IF (msg_level >= 18) &
+  UNCOVERED untaken-branch :311: IF(p_test_run)THEN
+RESULT coverage prognostic_tke (:733): 154 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :773: IF (msg_level >= 18) CALL message(TRIM(inmodule), 'prognostic_tke')
+RESULT coverage diffuse_hori_velocity (:1159): 181 lines executed, 1 never executed, 5 executed lines with an untaken branch
+  UNCOVERED never-executed :1200: CALL message(inmodule, 'diffuse_hori_velocity')
+  UNCOVERED untaken-branch :1160: prm_diag, ddt_u, ddt_v, &
+  UNCOVERED untaken-branch :1161: D_11_ie, D_12_ie, D_13_ie, dt)
+  UNCOVERED untaken-branch :1199: IF (msg_level >= 18) &
+  UNCOVERED untaken-branch :1224: IF (p_test_run) THEN
+  UNCOVERED untaken-branch :1669: DO jb = i_startblk,i_endblk
+RESULT coverage diffuse_vert_velocity (:1968): 114 lines executed, 1 never executed, 4 executed lines with an untaken branch
+  UNCOVERED never-executed :1998: CALL message(inmodule, 'diffuse_vert_velocity')
+  UNCOVERED untaken-branch :1969: p_patch, p_int, km_ic, ddt_w, dt)
+  UNCOVERED untaken-branch :1997: IF (msg_level >= 18) &
+  UNCOVERED untaken-branch :2025: IF(p_test_run)THEN
+  UNCOVERED untaken-branch :2314: DO jb = i_startblk,i_endblk
+RESULT coverage diffuse_scalar (:2459): 206 lines executed, 1 never executed, 5 executed lines with an untaken branch
+  UNCOVERED never-executed :2502: CALL message(inmodule, 'diffuse_scalar')
+  UNCOVERED untaken-branch :2460: exner, prm_diag, rho, dt, scalar_name)
+  UNCOVERED untaken-branch :2501: IF (msg_level >= 18) &
+  UNCOVERED untaken-branch :2738: ELSEIF (scalar_name == tracer_qc) THEN
+  UNCOVERED untaken-branch :3025: DO jb = i_startblk,i_endblk
+  UNCOVERED untaken-branch :3162: ELSEIF (scalar_name == tracer_qc) THEN
+RESULT coverage diffuse_tke (:3189): 101 lines executed, 1 never executed, 4 executed lines with an untaken branch
+  UNCOVERED never-executed :3223: CALL message(TRIM(inmodule), 'diffuse_tke')
+  UNCOVERED untaken-branch :3189: SUBROUTINE diffuse_tke(var_ic, var, p_nh_metrics, p_patch, p_int, tot_tend_ic, p_diag, dt)
+  UNCOVERED untaken-branch :3222: IF (msg_level >= 18) &
+  UNCOVERED untaken-branch :3439: DO jb = i_startblk,i_endblk
+  UNCOVERED untaken-branch :3508: nlev-1,var_new(2:nlev) )
+RESULT coverage smagorinsky_strain_rate.inc: 20 lines executed, 0 never executed

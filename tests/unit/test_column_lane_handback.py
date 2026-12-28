@@ -41,6 +41,7 @@ def _bnd_inputs():
     )
 
 
+@pytest.mark.usefixtures("float64")
 def test_boundary_emits_and_reflects_the_tile_sum():
     a = _bnd_inputs()
     b = handback_surface_boundary(**a)
@@ -69,6 +70,7 @@ def test_boundary_emits_and_reflects_the_tile_sum():
     np.testing.assert_allclose(b["sfc_albedo"], alb, rtol=1e-15)
 
 
+@pytest.mark.usefixtures("float64")
 def test_boundary_gradients_finite_including_zero_emission():
     a = _bnd_inputs()
 
@@ -252,6 +254,7 @@ def test_handback_without_land_is_the_land_channel_with_zero_land():
             np.asarray(getattr(via_land, name).data), err_msg=name)
 
 
+@pytest.mark.usefixtures("float64")
 def test_handback_without_land_closes_and_keeps_its_sign():
     """Closure: atmosphere flux = f_ow x open-water bulk + handback, so the
     handback moves the total by exactly itself (positive UP, surface -> air,
@@ -282,6 +285,7 @@ def test_handback_without_land_closes_and_keeps_its_sign():
                                rtol=1e-12)
 
 
+@pytest.mark.usefixtures("float64")
 def test_handback_without_land_runs_under_jit():
     """The zero-land guard reads the factory's concrete mask on the host, so
     the kernel traces under jit (a staged reduction there would raise)."""
@@ -831,26 +835,25 @@ def test_land_runoff_is_booked_in_the_window_the_land_debits_it(
                                rtol=1e-12, atol=0)
 
 
-def test_a_held_land_column_discharges_no_runoff(tmp_path, monkeypatch):
-    """A land column whose surface solve the land model rejects (held) keeps
-    its old state and discharges nothing (K3-V11); its neighbours do.  The
-    hold is forced on column 0 so the test does not wait for a real one."""
+def test_a_held_land_column_discharges_its_precipitation(tmp_path, monkeypatch):
+    """A land column whose step the land model rejects (held) keeps its old
+    state, so the window's runoff holds the precipitation it received in the two
+    land calls (one and three samples of six).  The hold is forced on column 0 so
+    the test does not wait for a real one."""
     import legoesm.land.multilayer_land as ml
     probe = _driver(tmp_path / "p", monkeypatch)
     ncol = int(np.asarray(probe.state.p_s.data).size)
     orig = ml._hold_unsolved_columns
 
-    def hold_col0(*a, **k):
-        out = list(orig(*a, **k))
-        held = jnp.asarray(out[3])
-        out[3] = held | (jnp.arange(held.shape[0]) == 0)
-        return tuple(out)
+    def hold_col0(state, new_state, *a, **k):
+        new_state = new_state._replace(T_soil=new_state.T_soil.at[0].set(jnp.nan))
+        return orig(state, new_state, *a, **k)
     monkeypatch.setattr(ml, "_hold_unsolved_columns", hold_col0)
     d, cb = _k3_run(tmp_path / "r", monkeypatch, 6, _H(ncol))
     _rain(d, ncol, rate=(0.2, 0.3))             # ponds past pond_max
     assert d.run(segment_callback=cb) == "COMPLETED"
     ro = _exports(d)["seg_runoff_land"].reshape(-1)
-    assert ro[0] == 0.0
+    np.testing.assert_allclose(ro[0], 0.5 * 0.2 * (1 + 3) / 6, rtol=1e-6)
     assert np.min(ro[1:]) > 0.0
 
 

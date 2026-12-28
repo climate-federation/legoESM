@@ -1,0 +1,171 @@
+RESULT coverage mo_nwp_ecrad_prep_aerosol: 26 lines executed, 60 lines never executed, 32 lines with an untaken branch
+  never-executed mo_nwp_ecrad_prep_aerosol:52: SUBROUTINE nwp_ecrad_prep_aerosol_constant(slev, nlev, i_startidx, i_endidx, &
+  never-executed mo_nwp_ecrad_prep_aerosol:73: CALL assert_acc_device_only("nwp_ecrad_prep_aerosol_constant", lacc)
+  never-executed mo_nwp_ecrad_prep_aerosol:75: n_bands_lw = get_nbands_lw_aerosol(ecrad_conf)
+  never-executed mo_nwp_ecrad_prep_aerosol:76: n_bands_sw = get_nbands_sw_aerosol(ecrad_conf)
+  never-executed mo_nwp_ecrad_prep_aerosol:79: IF (ecrad_conf%do_lw) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:81: DO jband = 1, n_bands_lw
+  never-executed mo_nwp_ecrad_prep_aerosol:83: DO jk = slev, nlev
+  never-executed mo_nwp_ecrad_prep_aerosol:84: DO jc = i_startidx, i_endidx
+  never-executed mo_nwp_ecrad_prep_aerosol:85: ecrad_aerosol%od_lw(jband,jk,jc)  = 0._wp
+  never-executed mo_nwp_ecrad_prep_aerosol:86: ecrad_aerosol%ssa_lw(jband,jk,jc) = 0._wp
+  never-executed mo_nwp_ecrad_prep_aerosol:87: ecrad_aerosol%g_lw(jband,jk,jc)   = 0._wp
+  never-executed mo_nwp_ecrad_prep_aerosol:88: IF (PRESENT(od_lw)) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:89: ecrad_aerosol%od_lw(jband,jk,jc)  = od_lw
+  never-executed mo_nwp_ecrad_prep_aerosol:91: IF (PRESENT(ssa_lw)) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:92: ecrad_aerosol%ssa_lw(jband,jk,jc) = ssa_lw
+  never-executed mo_nwp_ecrad_prep_aerosol:94: IF (PRESENT(g_lw)) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:95: ecrad_aerosol%g_lw(jband,jk,jc)   = g_lw
+  never-executed mo_nwp_ecrad_prep_aerosol:102: IF (ecrad_conf%do_sw) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:104: DO jband = 1, n_bands_sw
+  never-executed mo_nwp_ecrad_prep_aerosol:106: DO jk = slev, nlev
+  never-executed mo_nwp_ecrad_prep_aerosol:107: DO jc = i_startidx, i_endidx
+  never-executed mo_nwp_ecrad_prep_aerosol:108: ecrad_aerosol%od_sw(jband,jk,jc)  = 0._wp
+  never-executed mo_nwp_ecrad_prep_aerosol:109: ecrad_aerosol%ssa_sw(jband,jk,jc) = 0._wp
+  never-executed mo_nwp_ecrad_prep_aerosol:110: ecrad_aerosol%g_sw(jband,jk,jc)   = 0._wp
+  never-executed mo_nwp_ecrad_prep_aerosol:111: IF (PRESENT(od_sw)) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:112: ecrad_aerosol%od_sw(jband,jk,jc)  = od_sw
+  never-executed mo_nwp_ecrad_prep_aerosol:114: IF (PRESENT(ssa_sw)) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:115: ecrad_aerosol%ssa_sw(jband,jk,jc) = ssa_sw
+  never-executed mo_nwp_ecrad_prep_aerosol:117: IF (PRESENT(g_sw)) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:118: ecrad_aerosol%g_sw(jband,jk,jc)   = g_sw
+  never-executed mo_nwp_ecrad_prep_aerosol:126: END SUBROUTINE nwp_ecrad_prep_aerosol_constant
+  never-executed mo_nwp_ecrad_prep_aerosol:255: SUBROUTINE nwp_ecrad_prep_aerosol_td(slev, nlev, i_startidx, i_endidx, &
+  never-executed mo_nwp_ecrad_prep_aerosol:256: &                                   opt_ptrs_lw, opt_ptrs_sw, &
+  never-executed mo_nwp_ecrad_prep_aerosol:276: CALL assert_acc_device_only("nwp_ecrad_prep_aerosol_td", lacc)
+  never-executed mo_nwp_ecrad_prep_aerosol:280: IF (ecrad_conf%do_lw) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:282: DO jband = 1, ecrad_conf%n_bands_lw
+  never-executed mo_nwp_ecrad_prep_aerosol:284: DO jk = slev, nlev
+  never-executed mo_nwp_ecrad_prep_aerosol:285: DO jc = i_startidx, i_endidx
+  never-executed mo_nwp_ecrad_prep_aerosol:287: ecrad_aerosol%od_lw(jband,jk,jc) = opt_ptrs_lw(jband)%ptr_od(jc,jk)
+  never-executed mo_nwp_ecrad_prep_aerosol:289: ecrad_aerosol%ssa_lw(jband,jk,jc) = 0._wp
+  never-executed mo_nwp_ecrad_prep_aerosol:290: ecrad_aerosol%g_lw(jband,jk,jc) = 0._wp
+  never-executed mo_nwp_ecrad_prep_aerosol:297: IF (ecrad_conf%do_sw) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:299: DO jband = 1, ecrad_conf%n_bands_sw
+  never-executed mo_nwp_ecrad_prep_aerosol:301: DO jk = slev, nlev
+  never-executed mo_nwp_ecrad_prep_aerosol:302: DO jc = i_startidx, i_endidx
+  never-executed mo_nwp_ecrad_prep_aerosol:303: ecrad_aerosol%od_sw(jband,jk,jc) = opt_ptrs_sw(jband)%ptr_od(jc,jk)
+  never-executed mo_nwp_ecrad_prep_aerosol:304: ecrad_aerosol%ssa_sw(jband,jk,jc) = opt_ptrs_sw(jband)%ptr_ssa(jc,jk)
+  never-executed mo_nwp_ecrad_prep_aerosol:305: ecrad_aerosol%g_sw(jband,jk,jc) = opt_ptrs_sw(jband)%ptr_g(jc,jk)
+  never-executed mo_nwp_ecrad_prep_aerosol:312: IF (ecrad_check_input) THEN
+  never-executed mo_nwp_ecrad_prep_aerosol:313: DO jband = 1, ecrad_conf%n_bands_sw
+  never-executed mo_nwp_ecrad_prep_aerosol:314: DO jk = slev, nlev
+  never-executed mo_nwp_ecrad_prep_aerosol:315: DO jc = i_startidx, i_endidx
+  never-executed mo_nwp_ecrad_prep_aerosol:317: ecrad_aerosol%ssa_sw(jband,jk,jc) = MIN(ecrad_aerosol%ssa_sw(jband,jk,jc),1._wp)
+  never-executed mo_nwp_ecrad_prep_aerosol:323: END SUBROUTINE nwp_ecrad_prep_aerosol_td
+  never-executed mo_nwp_ecrad_prep_aerosol:328: SUBROUTINE nwp_ecrad_prep_aerosol_CAMS(slev, nlev, i_startidx, i_endidx, &
+  never-executed mo_nwp_ecrad_prep_aerosol:344: DO js = 1, n_camsaermr
+  never-executed mo_nwp_ecrad_prep_aerosol:345: DO jk = slev, nlev
+  never-executed mo_nwp_ecrad_prep_aerosol:346: DO jc = i_startidx, i_endidx
+  never-executed mo_nwp_ecrad_prep_aerosol:347: ecrad_aerosol%mixing_ratio(jc,jk,js)= ptr_camsaermr(js)%p(jc,jk)
+  never-executed mo_nwp_ecrad_prep_aerosol:352: END SUBROUTINE nwp_ecrad_prep_aerosol_CAMS
+  untaken-branch mo_nwp_ecrad_prep_aerosol:79: IF (ecrad_conf%do_lw) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:81: DO jband = 1, n_bands_lw
+  untaken-branch mo_nwp_ecrad_prep_aerosol:83: DO jk = slev, nlev
+  untaken-branch mo_nwp_ecrad_prep_aerosol:84: DO jc = i_startidx, i_endidx
+  untaken-branch mo_nwp_ecrad_prep_aerosol:88: IF (PRESENT(od_lw)) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:91: IF (PRESENT(ssa_lw)) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:94: IF (PRESENT(g_lw)) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:102: IF (ecrad_conf%do_sw) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:104: DO jband = 1, n_bands_sw
+  untaken-branch mo_nwp_ecrad_prep_aerosol:106: DO jk = slev, nlev
+  untaken-branch mo_nwp_ecrad_prep_aerosol:107: DO jc = i_startidx, i_endidx
+  untaken-branch mo_nwp_ecrad_prep_aerosol:111: IF (PRESENT(od_sw)) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:114: IF (PRESENT(ssa_sw)) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:117: IF (PRESENT(g_sw)) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:138: &                                       zaeq1, zaeq2, zaeq3, zaeq4, zaeq5, &
+  untaken-branch mo_nwp_ecrad_prep_aerosol:181: IF (ecrad_conf%do_lw) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:204: IF (ecrad_conf%do_sw) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:280: IF (ecrad_conf%do_lw) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:282: DO jband = 1, ecrad_conf%n_bands_lw
+  untaken-branch mo_nwp_ecrad_prep_aerosol:284: DO jk = slev, nlev
+  untaken-branch mo_nwp_ecrad_prep_aerosol:285: DO jc = i_startidx, i_endidx
+  untaken-branch mo_nwp_ecrad_prep_aerosol:297: IF (ecrad_conf%do_sw) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:299: DO jband = 1, ecrad_conf%n_bands_sw
+  untaken-branch mo_nwp_ecrad_prep_aerosol:301: DO jk = slev, nlev
+  untaken-branch mo_nwp_ecrad_prep_aerosol:302: DO jc = i_startidx, i_endidx
+  untaken-branch mo_nwp_ecrad_prep_aerosol:312: IF (ecrad_check_input) THEN
+  untaken-branch mo_nwp_ecrad_prep_aerosol:313: DO jband = 1, ecrad_conf%n_bands_sw
+  untaken-branch mo_nwp_ecrad_prep_aerosol:314: DO jk = slev, nlev
+  untaken-branch mo_nwp_ecrad_prep_aerosol:315: DO jc = i_startidx, i_endidx
+  untaken-branch mo_nwp_ecrad_prep_aerosol:344: DO js = 1, n_camsaermr
+  untaken-branch mo_nwp_ecrad_prep_aerosol:345: DO jk = slev, nlev
+  untaken-branch mo_nwp_ecrad_prep_aerosol:346: DO jc = i_startidx, i_endidx
+RESULT coverage mo_nwp_ecrad_utilities: 334 lines executed, 31 lines never executed, 46 lines with an untaken branch
+  never-executed mo_nwp_ecrad_utilities:87: SUBROUTINE ecrad_check_input_fields(check_entry_point, jcs, jce, nlev, &
+  never-executed mo_nwp_ecrad_utilities:88: &                               pres, pres_ifc)
+  never-executed mo_nwp_ecrad_utilities:100: DO jk = 1, nlev - 1
+  never-executed mo_nwp_ecrad_utilities:101: DO jc = jcs, jce
+  never-executed mo_nwp_ecrad_utilities:102: IF (pres(jc,jk) >= pres(jc,jk + 1)) THEN
+  never-executed mo_nwp_ecrad_utilities:103: CALL finish(check_entry_point,'Check failed: pres not decreasing with height')
+  never-executed mo_nwp_ecrad_utilities:108: DO jk = 1, nlev
+  never-executed mo_nwp_ecrad_utilities:109: DO jc = jcs, jce
+  never-executed mo_nwp_ecrad_utilities:110: IF (pres_ifc(jc,jk) >= pres_ifc(jc,jk + 1)) THEN
+  never-executed mo_nwp_ecrad_utilities:111: CALL finish(check_entry_point,'Check failed: pres_ifc not decreasing with height')
+  never-executed mo_nwp_ecrad_utilities:116: DO jc = jcs, jce
+  never-executed mo_nwp_ecrad_utilities:117: IF (pres_ifc(jc,1) > 1.e4_wp) THEN
+  never-executed mo_nwp_ecrad_utilities:118: CALL finish(check_entry_point,'Check failed: Model top should not be below 100 hPa')
+  never-executed mo_nwp_ecrad_utilities:126: END SUBROUTINE ecrad_check_input_fields
+  never-executed mo_nwp_ecrad_utilities:547: & CALL finish('ecrad_set_clouds','effective radius fields not associated')
+  never-executed mo_nwp_ecrad_utilities:1009: nb = SIZE(bands)
+  never-executed mo_nwp_ecrad_utilities:1348: SUBROUTINE get_indices_rad_subblock(i_startidx, i_endidx, &
+  never-executed mo_nwp_ecrad_utilities:1363: jcs = nproma_sub * (jb_rad - 1) + 1
+  never-executed mo_nwp_ecrad_utilities:1364: jce = MIN(nproma_sub * jb_rad, nproma)
+  never-executed mo_nwp_ecrad_utilities:1366: i_startidx_rad = MAX(i_startidx - jcs + 1, 1)
+  never-executed mo_nwp_ecrad_utilities:1367: i_endidx_rad   = MIN(i_endidx - jcs + 1, nproma_sub)
+  never-executed mo_nwp_ecrad_utilities:1369: IF (PRESENT(l_3d_rad_fluxes) .AND. PRESENT(jnps) .AND. PRESENT(jnpe)) THEN
+  never-executed mo_nwp_ecrad_utilities:1370: IF (l_3d_rad_fluxes) THEN
+  never-executed mo_nwp_ecrad_utilities:1371: jnps = jcs
+  never-executed mo_nwp_ecrad_utilities:1372: jnpe = jce
+  never-executed mo_nwp_ecrad_utilities:1374: jnps = 1
+  never-executed mo_nwp_ecrad_utilities:1375: jnpe = 1
+  never-executed mo_nwp_ecrad_utilities:1379: IF (PRESENT(i_startidx_sub) .AND. PRESENT(i_endidx_sub)) THEN
+  never-executed mo_nwp_ecrad_utilities:1380: i_startidx_sub = MAX(jcs, i_startidx)
+  never-executed mo_nwp_ecrad_utilities:1381: i_endidx_sub   = MIN(jce, i_endidx)
+  never-executed mo_nwp_ecrad_utilities:1384: END SUBROUTINE get_indices_rad_subblock
+  untaken-branch mo_nwp_ecrad_utilities:88: &                               pres, pres_ifc)
+  untaken-branch mo_nwp_ecrad_utilities:100: DO jk = 1, nlev - 1
+  untaken-branch mo_nwp_ecrad_utilities:101: DO jc = jcs, jce
+  untaken-branch mo_nwp_ecrad_utilities:102: IF (pres(jc,jk) >= pres(jc,jk + 1)) THEN
+  untaken-branch mo_nwp_ecrad_utilities:108: DO jk = 1, nlev
+  untaken-branch mo_nwp_ecrad_utilities:109: DO jc = jcs, jce
+  untaken-branch mo_nwp_ecrad_utilities:110: IF (pres_ifc(jc,jk) >= pres_ifc(jc,jk + 1)) THEN
+  untaken-branch mo_nwp_ecrad_utilities:116: DO jc = jcs, jce
+  untaken-branch mo_nwp_ecrad_utilities:117: IF (pres_ifc(jc,1) > 1.e4_wp) THEN
+  untaken-branch mo_nwp_ecrad_utilities:126: END SUBROUTINE ecrad_check_input_fields
+  untaken-branch mo_nwp_ecrad_utilities:135: SUBROUTINE ecrad_set_single_level(ecrad_single_level, current_datetime, cell_center, cosmu0, tsfc, &
+  untaken-branch mo_nwp_ecrad_utilities:136: &                             albvisdif, albnirdif, albvisdir, albnirdir, emis_rad, &
+  untaken-branch mo_nwp_ecrad_utilities:171: ALLOCATE(scm_center(SIZE(cell_center)))
+  untaken-branch mo_nwp_ecrad_utilities:200: DEALLOCATE(scm_center)
+  untaken-branch mo_nwp_ecrad_utilities:203: END SUBROUTINE ecrad_set_single_level
+  untaken-branch mo_nwp_ecrad_utilities:212: SUBROUTINE ecrad_set_thermodynamics(ecrad_thermodynamics, temp, pres, pres_ifc, &
+  untaken-branch mo_nwp_ecrad_utilities:290: IF (is_bad) CALL finish(routine,'ecrad_thermodynamics out_of_physical_bounds check triggered')
+  untaken-branch mo_nwp_ecrad_utilities:302: SUBROUTINE ecrad_set_clouds(ecrad_cloud, ecrad_thermodynamics, qc, qi, clc, temp, pres, acdnc, &
+  untaken-branch mo_nwp_ecrad_utilities:304: &                       fsd, icpl_reff, fact_reffc, clc_min, use_general_cloud_optics, cell_center, 
+  untaken-branch mo_nwp_ecrad_utilities:375: ALLOCATE(scm_center(SIZE(cell_center)))
+  untaken-branch mo_nwp_ecrad_utilities:455: l_large_hyd = .TRUE.
+  untaken-branch mo_nwp_ecrad_utilities:505: IF (iqc_loc > 0) THEN
+  untaken-branch mo_nwp_ecrad_utilities:510: IF (iqi_loc > 0) THEN
+  untaken-branch mo_nwp_ecrad_utilities:546: IF (.NOT.ASSOCIATED(reff_liq) .OR. .NOT.ASSOCIATED(reff_frz)) &
+  untaken-branch mo_nwp_ecrad_utilities:584: IF (is_bad) CALL finish(routine,'ecrad_cloud out_of_physical_bounds check triggered')
+  untaken-branch mo_nwp_ecrad_utilities:611: SUBROUTINE ecrad_set_gas(ecrad_gas, ecrad_conf, o3, qv, pres, &
+  untaken-branch mo_nwp_ecrad_utilities:747: ALLOCATE(n2o(ncol,nlev))
+  untaken-branch mo_nwp_ecrad_utilities:753: DEALLOCATE(n2o)
+  untaken-branch mo_nwp_ecrad_utilities:769: ALLOCATE(ch4(ncol,nlev))
+  untaken-branch mo_nwp_ecrad_utilities:775: DEALLOCATE(ch4)
+  untaken-branch mo_nwp_ecrad_utilities:789: END SUBROUTINE ecrad_set_gas
+  untaken-branch mo_nwp_ecrad_utilities:800: SUBROUTINE ecrad_store_fluxes(jg, ecrad_flux, cosmu0, trsolall, trsol_up_toa, trsol_up_sfc, trsol_ni
+  untaken-branch mo_nwp_ecrad_utilities:801: &                         trsol_vis_sfc, trsol_par_sfc, fr_nir_sfc_diff, fr_vis_sfc_diff, &
+  untaken-branch mo_nwp_ecrad_utilities:802: &                         fr_par_sfc_diff,trsol_dn_sfc_diff, trsolclr_sfc, lwflxall, lwflx_up_sfc_rs
+  untaken-branch mo_nwp_ecrad_utilities:803: &                         lwflxclr_sfc, lwflx_up, lwflx_dn, swflx_up, swflx_dn, &
+  untaken-branch mo_nwp_ecrad_utilities:804: &                         lwflx_up_clr, lwflx_dn_clr, swflx_up_clr, swflx_dn_clr, &
+  untaken-branch mo_nwp_ecrad_utilities:805: &                         cosmu0mask, zsct, i_startidx, i_endidx, nlevp1, lacc)
+  untaken-branch mo_nwp_ecrad_utilities:858: IF (is_bad) CALL finish(routine,'ecrad_flux out_of_physical_bounds check triggered')
+  untaken-branch mo_nwp_ecrad_utilities:990: SUBROUTINE transmissivity_in_band(weights, bands, tr_band, cosmu0, mask, tr_wgt, nbands)
+  untaken-branch mo_nwp_ecrad_utilities:1006: IF (PRESENT(nbands)) THEN
+  untaken-branch mo_nwp_ecrad_utilities:1040: & ecrad_flux, clc, pres, temp, cosmu0, fr_nir_sfc_diff, fr_vis_sfc_diff, fr_par_sfc_diff, &
+  untaken-branch mo_nwp_ecrad_utilities:1041: & trsol_dn_sfc_diff, i_startidx, i_endidx, nlev, lacc &
+  untaken-branch mo_nwp_ecrad_utilities:1254: SUBROUTINE gas_profile(vmr_gas, pres, xp, i_startidx, i_endidx, nlev, profile, lacc)
+  untaken-branch mo_nwp_ecrad_utilities:1369: IF (PRESENT(l_3d_rad_fluxes) .AND. PRESENT(jnps) .AND. PRESENT(jnpe)) THEN
+  untaken-branch mo_nwp_ecrad_utilities:1370: IF (l_3d_rad_fluxes) THEN
+  untaken-branch mo_nwp_ecrad_utilities:1379: IF (PRESENT(i_startidx_sub) .AND. PRESENT(i_endidx_sub)) THEN

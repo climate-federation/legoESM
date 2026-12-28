@@ -95,6 +95,11 @@ def rbf_vertex(vn, grid):
     return nsum(grid.rbf_vec_coeff_v1, vn, grid.v2e), nsum(grid.rbf_vec_coeff_v2, vn, grid.v2e)
 
 
+def rbf_cell(vn, grid):
+    """Cell (u, v) from the 9 edges of the neighbour cells (``rbf_vec_interpol_cell``)."""
+    return nsum(grid.rbf_vec_coeff_c1, vn, grid.c2e2c2e), nsum(grid.rbf_vec_coeff_c2, vn, grid.c2e2c2e)
+
+
 def laplacian_on_edge(vn, u_vert, v_vert, grid):
     """icon4py ``laplacian_on_edge``: diamond-vertex vector Laplacian of ``vn``."""
     ex = (1,) * (vn.ndim - 1)

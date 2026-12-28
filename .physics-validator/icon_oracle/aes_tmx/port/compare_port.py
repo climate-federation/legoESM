@@ -202,7 +202,7 @@ SITES = {
     "louis_min1": ("stability_term_louis", "fmin(1.0, ", "_swap_fmin(1.0, "),
     "louis_max": ("stability_term_louis", "_max(sw, 1.0", "_swap_max(sw, 1.0"),
     "mixlen_min": ("mixing_length_sq", "fmin(max_turb_scale, ", "_swap_fmin(max_turb_scale, "),
-    "km_floor": ("eddy_viscosity_to_cell", "_max(_switches(cfg), ", "_swap_max(_switches(cfg), "),
+    "km_floor": ("eddy_viscosity_floor", "_max(_switches(cfg), ", "_swap_max(_switches(cfg), "),
 }
 
 

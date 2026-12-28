@@ -131,6 +131,16 @@ def test_regrid_conserves_area_weighted_mean():
                                _wmean(field, src_lat, src_lon), rtol=1e-3)
 
 
+def test_our_own_map_is_refused(tmp_path):
+    """legoesm_surfdata holds organic carbon in mass percent (called ``organic`` until 2026-12-28), no density"""
+    import pytest
+    import xarray as xr
+    path = str(tmp_path / "ours.nc")
+    xr.Dataset({"organic": (("soil_layer", "lat", "lon"), np.ones((2, 3, 4)))}).to_netcdf(path)
+    with pytest.raises(SystemExit, match="mass percent"):
+        _mod().read_surfdata_organic(path)
+
+
 # ---------------------------------------------------------------------------
 # WCS raster -> (lat, lon) grid mapping (no rasterio; grid from request bbox)
 # ---------------------------------------------------------------------------

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import re
+import subprocess
+import sys
+from pathlib import Path
 
 import equinox as eqx
 import jax
@@ -411,3 +415,14 @@ def test_filter_jit_warmed_without_a_mode_retraces_under_a_scope():
         fn(x)
     fn(x)
     assert traces == [None, "nemo_fast"]
+
+
+def test_context_slots_are_created_only_here():
+    """A slot joins every jit cache key, so one created in a module that a run
+    loads late drops all programs compiled before it."""
+    root = Path(__file__).resolve().parents[2]
+    found = [p.name for d in ("packages", "src") for p in (root / d).rglob("*.py")
+             if re.search(r"^[^#\n]*= *(jax\.)?make_user_context\(", p.read_text(), re.M)]
+    assert found == ["numerics_mode.py"]
+    code = "import sys, legoesm.core; assert 'legoesm.core.numerics_mode' in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True)

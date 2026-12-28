@@ -1,7 +1,7 @@
 """Realistic (Berger 1978) orbital insolation for AMIP-II.
 
 Validates the eccentricity / Earth-Sun-distance corrections added to
-``legoesm.atmosphere.physics.radiation.solar``:
+``legoesm.core.solar``:
 
 * ``earth_sun_distance_factor`` ``(a/r)^2`` range + perihelion/aphelion
   asymmetry + annual mean ~ 1 (orbital forcing redistributes insolation
@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 
 from legoesm import constants
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     OrbitalParameters,
     daily_mean_insolation,
     earth_orbit,

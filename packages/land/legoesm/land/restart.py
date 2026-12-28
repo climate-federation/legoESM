@@ -82,6 +82,10 @@ _MULTILAYER_OPTIONAL_ARRAY_FIELDS = (
     # Snow thermal node temperature (present iff the snow node is enabled);
     # prognostic, so it must round-trip rather than be re-initialised.
     "T_snow",
+    # Canopy solver warm-start (present iff the canopy energy solve runs). Not a
+    # mass or energy store, but a restart without it re-enters cold-start
+    # (all-NaN), which changes the next steps' solution; NaN entries round-trip.
+    "canopy_x",
 )
 
 
@@ -196,6 +200,8 @@ def save_land_restart(
     soil_dz=None,
     carbon_state=None,
     soil_frozen_fraction=None,
+    land_products=None,
+    cover_year: int | None = None,
     soil_hydraulics: dict[str, Any] | None = None,
     hydraulics=None,
 ) -> Path:
@@ -230,6 +236,11 @@ def save_land_restart(
         wrong depths.  BOTH stamps are written, from the one column given, so
         a reader that knows either spelling can check the file and the two can
         never disagree.
+
+    land_products : LandProducts, optional
+    cover_year : int, optional
+        Carbon of cleared plants that is still on its way to the atmosphere, and the year of the
+        plant cover the pools belong to (``land_use_change.scheme: clearing``).
 
     soil_hydraulics : dict, optional
         The :func:`soil_hydraulics_stamp` of the hydraulics this state was
@@ -298,10 +309,16 @@ def save_land_restart(
             payload[f"carbon_{field}"] = np.asarray(getattr(carbon_state, field))
     if soil_frozen_fraction is not None:
         payload["soil_frozen_fraction"] = np.asarray(soil_frozen_fraction)
+    if land_products is not None:
+        for field in land_products._fields:
+            payload[f"product_{field}"] = np.asarray(getattr(land_products, field))
+        payload["cover_year"] = np.array(int(cover_year), dtype=np.int64)
 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(str(out), **payload)
+    part = out.with_name(out.stem + ".part.npz")           # a job killed here leaves no broken restart to continue from
+    np.savez_compressed(part, **payload)
+    part.replace(out)
     return out
 
 
@@ -486,6 +503,10 @@ def load_land_restart(
         raise ValueError(
             f"{path}: restart carries SOME carbon pools but is missing {_missing}; "
             "refusing to resume from a partially-written carbon state.")
+    from legoesm.land.land_use_change import LandProducts
+    products = None
+    if "cover_year" in data.files:
+        products = LandProducts(*(jnp.asarray(data[f"product_{f}"]) for f in LandProducts._fields))
     meta = {
         "restart_version": version,
         "land_mode": land_mode,
@@ -493,6 +514,8 @@ def load_land_restart(
         "n_steps_completed": int(data["n_steps_completed"]),
         "metadata": json.loads(str(data["metadata_json"])) if "metadata_json" in data.files else {},
         "carbon_state": carbon,
+        "land_products": products,
+        "cover_year": int(data["cover_year"]) if products is not None else None,
         "soil_frozen_fraction": (jnp.asarray(data["soil_frozen_fraction"])
                                  if "soil_frozen_fraction" in data.files else None),
         "soil_hydraulics": (json.loads(str(data["soil_hydraulics_json"]))
@@ -555,6 +578,11 @@ def merge_land_restart_into_template(loaded, template):
             raise ValueError(
                 "land restart carries intercepted canopy snow 'W_canopy_snow' but "
                 "this run has canopy snow off; refusing to discard that water.")
+        if name == "canopy_x" and arr is None and ref is not None:
+            # Old restart (vote 2026-12-12, codex/GLM/author A/A/A): load with the
+            # template's all-NaN cache, i.e. today's cold start, and say so.
+            print("land restart has no canopy warm-start cache; the canopy "
+                  "solve cold-starts on the first step")
         if arr is None or ref is None:
             continue  # feature off on one end -> keep template structure, invent no mass
         if hasattr(arr, "shape") and hasattr(ref, "shape") and arr.shape != ref.shape:

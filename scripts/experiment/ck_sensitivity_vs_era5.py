@@ -232,16 +232,18 @@ def _build_ck_atm_config(c_k: float, *, resolution: int, nlev: int, days: int,
     """The clubb_lite ``ExperimentConfig`` the C_K-sensitivity twin runs at ``c_k`` — pure
     (no driver/run), so the GRID-TYPE threading is unit-testable without a model run.
 
-    ``grid_type`` (``latlon`` or ``cubed_sphere``) MUST match the campaign's grid so the
+    ``grid_type`` MUST match the campaign's grid so the
     go/no-go measures the C_K sensitivity on the SAME grid the campaign ranks over (iter 493).
     ``gaussian`` is rejected: clubb_lite's prognostic physics state is not threaded by the
     spectral loop gaussian requires (issue #405 / iter 494) — it would fail at the model
     build, so fail loud here."""
-    if grid_type not in ("latlon", "cubed_sphere"):
+    if grid_type == "cubed_sphere":
+        raise ValueError("The cubed_sphere finite_volume dycore is retired. Use 'latlon'.")
+    if grid_type != "latlon":
         raise ValueError(
             f"grid_type {grid_type!r} is unsupported for the clubb_lite C_K-sensitivity twin: "
             "clubb_lite carries prognostic physics state the spectral run loop (gaussian) does "
-            "not thread (issue #405). Use 'latlon' or 'cubed_sphere'.")
+            "not thread (issue #405). Use 'latlon'.")
     from legoesm.atmosphere.physics.turbulence.config import CLUBBLiteConfig, TurbulenceConfig
     from legoesm.driver.config import (
         DycoreConfig,
@@ -286,11 +288,7 @@ def _run_model_state(c_k: float, *, resolution: int, nlev: int, days: int,
     atm = _build_ck_atm_config(
         c_k, resolution=resolution, nlev=nlev, days=days, radiation=radiation,
         land_mask_path=land_mask_path, grid_type=grid_type)
-    # latlon: the explicit (resolution, 2*resolution) ocean grid the iter-445 real-run
-    # validation used. Non-latlon: ocean_grid=None ⇒ the coupled driver uses its OWN atm grid
-    # (same-grid identity coupling), so the aquaplanet SST source works on ANY grid family.
-    ocean_grid = (create_latlon_grid(n_lat=resolution, n_lon=2 * resolution)
-                  if grid_type == "latlon" else None)
+    ocean_grid = create_latlon_grid(n_lat=resolution, n_lon=2 * resolution)
     driver = CoupledESMDriver(atm, PRESETS["aquaplanet"](), ocean_grid=ocean_grid)
     driver.setup()
     driver.run()
@@ -322,10 +320,8 @@ def _build_arg_parser():
     p.add_argument("--resolution", type=int, default=8)
     p.add_argument("--nlev", type=int, default=5)
     p.add_argument("--grid-type", default="latlon",
-                   choices=("latlon", "cubed_sphere"),
-                   help="model grid family — MATCH the campaign's --grid-type so the go/no-go "
-                        "measures the C_K sensitivity on the SAME grid (default latlon; gaussian "
-                        "is unsupported for clubb_lite, issue #405)")
+                   choices=("latlon",),
+                   help="the cubed_sphere finite_volume dycore is retired")
     p.add_argument("--days", type=int, default=1)
     p.add_argument("--radiation", default="gray",
                    help="radiation scheme for the sensitivity runs (default gray; pass "

@@ -1,0 +1,26 @@
+CENSUS sph_default: nstep=1 nstart=[1] nend=[34] nlen=[631] modes=629 draws=4 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=19 spg_rms=0.202
+CENSUS sph_icon_test_settings: nstep=1 nstart=[7, 2] nend=[11, 6] nlen=[64, 29] modes=150 draws=3 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=27 spg_rms=0.0679
+CENSUS sph_two_patterns_two_scales: nstep=1 nstart=[1, 6] nend=[24, 30] nlen=[326, 487] modes=1598 draws=3 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=27 spg_rms=0.115
+CENSUS sph_two_patterns_one_scale: nstep=1 nstart=[1] nend=[34] nlen=[631] modes=1258 draws=2 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=19 spg_rms=0.184
+CENSUS sph_long_underflow: nstep=1 nstart=[1] nend=[27] nlen=[407] modes=405 draws=3 uniform=0=0 subnormal_coeff_parts=351 zero_coeff=165 messages=19 spg_rms=0.101
+CENSUS sph_short_capped: nstep=1 nstart=[195] nend=[250] nlen=[12906] modes=12516 draws=2 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=20 spg_rms=0.0796
+CENSUS sph_full_band: nstep=1 nstart=[30] nend=[250] nlen=[31221] modes=31161 draws=1 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=19 spg_rms=0.174
+CENSUS sph_five_scales_nstep3: nstep=3 nstart=[1, 3, 6, 9, 16] nend=[7, 9, 12, 13, 20] nlen=[37, 55, 82, 78, 127] modes=1545 draws=3 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=51 spg_rms=0.155
+CENSUS sph_five_scales_nstep_cap: nstep=10 nstart=[1, 3, 6, 9, 16] nend=[7, 9, 12, 13, 20] nlen=[37, 55, 82, 78, 127] modes=1545 draws=2 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=51 spg_rms=0.152
+CENSUS sph_reinit: nstep=3 nstart=[1, 3, 6, 9, 16] nend=[7, 9, 12, 13, 20] nlen=[37, 55, 82, 78, 127] modes=1545 draws=3 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=101 spg_rms=0.167
+CENSUS sph_subrange_messages: nstep=1 nstart=[1] nend=[34] nlen=[631] modes=629 draws=2 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=24 spg_rms=0.171
+CENSUS sph_limited_area: nstep=1 nstart=[1] nend=[34] nlen=[631] modes=629 draws=2 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=19 spg_rms=0.183
+CENSUS fou_one_pattern: nstep=1 nstart=[1] nend=[20] nlen=[400] modes=400 draws=4 uniform=0=0 subnormal_coeff_parts=136 zero_coeff=24 messages=23 kept=505 skipped_both_negative=180 skipped_other_sign=5 skipped_tiny=910 spg_rms=0.0176
+CENSUS fou_two_patterns_two_scales: nstep=1 nstart=[1, 1] nend=[12, 9] nlen=[144, 81] modes=450 draws=3 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=31 kept=967 skipped_both_negative=346 skipped_other_sign=1 skipped_tiny=36 spg_rms=0.0202
+CENSUS fou_tall_box: nstep=1 nstart=[1] nend=[15] nlen=[225] modes=225 draws=2 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=23 kept=341 skipped_both_negative=109 skipped_other_sign=0 skipped_tiny=0 spg_rms=0.0207
+CENSUS fou_threshold: nstep=1 nstart=[1] nend=[8] nlen=[64] modes=64 draws=3 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=23 kept=6 skipped_both_negative=13 skipped_other_sign=0 skipped_tiny=173 spg_rms=1.67e-16
+CENSUS fou_subrange_messages: nstep=1 nstart=[1] nend=[10] nlen=[100] modes=100 draws=2 uniform=0=0 subnormal_coeff_parts=0 zero_coeff=0 messages=26 kept=140 skipped_both_negative=60 skipped_other_sign=0 skipped_tiny=0 spg_rms=0.0321
+CENSUS kernel_box_muller: values=528 inf=15 nan=1
+CENSUS kernel_plmon l0: values=12 max=0.2821 zero=0 subnormal=0
+CENSUS kernel_plmon l1: values=36 max=0.4886 zero=3 subnormal=0
+CENSUS kernel_plmon l2: values=72 max=0.6308 zero=8 subnormal=0
+CENSUS kernel_plmon l10: values=792 max=1.293 zero=140 subnormal=0
+CENSUS kernel_plmon l60: values=22692 max=3.103 zero=4605 subnormal=16
+CENSUS kernel_plmon l250: values=94878 max=6.314 zero=15822 subnormal=601
+CENSUS kernel_plmon l10_phase: values=792 max=1.293 zero=140 subnormal=0
+CENSUS kernel_plmon l10_complex: values=792 max=1.293 zero=140 subnormal=0

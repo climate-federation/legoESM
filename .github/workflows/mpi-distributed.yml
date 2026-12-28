@@ -94,3 +94,11 @@ jobs:
             mpirun --oversubscribe -np "${n}" \
               python -m pytest -q tests/distributed/test_latlon_transpose_ad_mpi.py
           done
+
+      - name: Run MPAS hand-built layout MPI Test (np=2)
+        # Two turbulence steps against the serial run on the partition cut (#3093).
+        env:
+          MPI4JAX_NO_WARN_JAX_VERSION: "1"
+        run: |
+          mpirun --oversubscribe -np 2 \
+            python -m pytest -q tests/distributed/test_voronoi_projection_layout_mpi.py

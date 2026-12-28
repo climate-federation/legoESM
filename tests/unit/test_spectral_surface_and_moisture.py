@@ -326,9 +326,9 @@ def test_the_classical_arm_passes_its_sample_forcing():
 
 
 def test_a_warmer_prescribed_surface_warms_the_lowest_level():
-    """The physical consequence, not just the wiring: with the surface
-    anchored to a prescribed field, a surface 10 K warmer than the air must
-    heat the lowest model level.  Before the fix the surface temperature WAS
+    """The physical consequence, not just the wiring: warming a prescribed
+    surface by 10 K must increase the lowest model level's temperature.
+    Before the fix the surface temperature WAS
     the lowest air temperature, so the sensible heat flux was identically
     zero and this difference was exactly 0.
     """
@@ -350,6 +350,8 @@ def test_a_warmer_prescribed_surface_warms_the_lowest_level():
 
     nlev = int(jnp.shape(sigma.sigma_full)[0])
     carry = _carry(grid.n_lat, grid.n_lon, nlev=nlev, extras=False)
+    # As in _state, resolve a wind rather than testing exchange at exact calm.
+    carry = carry._replace(u=jnp.full_like(carry.u, 10.0))
     ncol = int(grid.n_lat) * int(grid.n_lon)
     T_air = float(jnp.asarray(carry.T)[..., -1].mean())
 

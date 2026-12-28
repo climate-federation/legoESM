@@ -1094,6 +1094,8 @@ def icon_1mom_bounds(fields, widths, iv_start, iv_end, k_start, name):
 
 def icon_1mom_dtype(f, name):
     """Require the uniform REAL(wp) dtype of ICON fields."""
+    if not jnp.issubdtype(jnp.asarray(f.t).dtype, jnp.floating):
+        raise ValueError(f"{name}: t must have a floating dtype; got {jnp.asarray(f.t).dtype}")
     # ICON is all REAL(wp): a float field of another dtype than t broke the scan carry with a
     # TypeError (review round 4, codex 3, job 11744453; vote V31: refuse, never cast)
     mixed = {k: str(jnp.asarray(v).dtype) for k, v in f._asdict().items()

@@ -400,12 +400,12 @@ def test_sh_gemm_auto_enabled_on_gpu_tpu(monkeypatch):
 
     monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
     for b, expected in (("gpu", True), ("tpu", True), ("cpu", False), ("mps", False)):
-        with mock.patch("legoesm.runtime.backend.get_backend", return_value=b):
+        with mock.patch("legoesm.core.backend.get_backend", return_value=b):
             assert _sh_gemm_enabled() is expected, b
 
     # Explicit env override wins even on GPU/TPU.
     monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
-    with mock.patch("legoesm.runtime.backend.get_backend", return_value="tpu"):
+    with mock.patch("legoesm.core.backend.get_backend", return_value="tpu"):
         assert _sh_gemm_enabled() is False
 
 

@@ -71,6 +71,8 @@ def _run_rce(grid_type, discretization, resolution, days, output_dir,
         "--nlev", "20",
         "--output", str(output_dir),
     ]
+    if grid_type == "latlon":  # no dt ladder; 75 s is measured at n32 (#2970)
+        cmd += ["--dt", "75"]
     result = subprocess.run(
         cmd, env=env, capture_output=True, text=True, timeout=timeout_s,
     )

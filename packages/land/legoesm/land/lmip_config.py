@@ -13,6 +13,14 @@ An experiment is fully described by a YAML file with this schema::
       enable_freeze_thaw: bool         # soil-water latent zero-curtain (default false)
       soil_ice_impedance_exponent: float  # CLM5 e_ice in [0, 10], active with freeze/thaw
                                        #   (absent = RichardsConfig default 6)
+      compact_batch_size: int          # two-leaf canopy solver: columns per follow-up batch
+      compact_initial_passes: int      #   and full-grid passes before it (both or neither;
+                                       #   absent = one full-grid batch)
+      use_prognostic_lai: bool         # C_fol / LCMA; requires prognostic carbon
+      carbon_parameters: <path or "">  # .npz of carbon parameters fitted at single places of this
+                                       #   grid; requires prognostic carbon ("" = the defaults everywhere)
+      vcmax25_scale_per_pft: [17 floats]  # factor on each plant type's leaf capacity, two_leaf_canopy
+                                       #   only (absent = the table's values), CLM5 PFT order
       albedo: {field: value}           # LandAlbedoConfig field values (absent = default)
       glacier_albedo_vis: float        # ice-sheet base albedo pair (both or neither;
       glacier_albedo_nir: float        #   absent = uncalibrated module default)
@@ -24,17 +32,25 @@ An experiment is fully described by a YAML file with this schema::
       theta_fc_per_pft: [17 floats]    #   MultiLayerLandConfig values)
 
     forcing:
-      source: cru_jra | synthetic
-      data_dir: <path or "">           # "" -> synthetic
+      source: cru_jra | crujra_v4_trendy | synthetic
+      data_dir: <path or "">           # "" -> synthetic; crujra_v4_trendy: GCB forcing root
+      cache_dir: <path>                # crujra_v4_trendy only: where the .gz files are decompressed
       prefix: <cru-jra filename prefix>
       suffix: <optional after-year suffix>
       year_start: int
       year_end: int                    # >= year_start; == year_start for single-year
+      recycled_weather: [int, int]     # optional: the weather of these years (first, last) over and over,
+      recycled_until: <int or null>    #   in step with the calendar, up to this model year (null -> the whole run)
       k_neighbors: int                 # forcing regrid IDW neighbours (default 4)
+      co2_file: <path or "">           # annual "year ppmv" text (TRENDY global_co2_ann); "" -> fixed CO2
+      co2_fixed_ppm: <float or null>   # one CO2 for every year (spin-up); exclusive with co2_file
+      burned_area_file: <path or "">   # monthly burned share of the land on the run's grid; "" -> no fire
+      burned_area_year: <int or null>  # one year of that file for the whole run (spin-up); null -> the run's years
 
     surfdata:
       path: <path to a surfdata NetCDF (static CLM5 or transient LUH2/HYDE/...)>
       land_cover_dataset: clm5 | luh2 | luh3 | hyde | pongratz | kk10  # default clm5
+      cover_year: int             # optional: the plant cover of this year for the whole run
 
     time:
       dt: float                        # seconds
@@ -62,6 +78,7 @@ import math
 from pathlib import Path
 from typing import Any, Iterable, NamedTuple
 
+from legoesm.land.canopy.config import validate_vcmax25_scale
 from legoesm.land.soil_grid import SoilGridConfig
 
 # --- Schema keys, validated at load time ---
@@ -77,7 +94,14 @@ _GRID_TYPES = ("latlon", "gaussian", "cubed_sphere",
 _LAND_MODES = ("multilayer", "slab")
 _SURFACE_SCHEMES = ("two_leaf_canopy", "simple_seb")
 _BULK_SCHEMES = ("most", "constant")
-_STOMATA_MODELS = ("ball_berry", "medlyn")
+_STOMATA_MODELS = ("ball_berry", "medlyn", "ball_berry_clm")
+# Switches of the two-leaf canopy (CanopyConfig fields of the same name).
+CANOPY_SWITCHES = ("photoperiod_capacity", "stems_in_canopy", "plant_mixture")
+# Option of the land state, not of the canopy: leaf capacity acclimates to the
+# running 30-day mean air temperature (state.TgC); off = 25 degC everywhere.
+_GROWTH_TEMPERATURE = "growth_temperature"
+# Factor on each plant type's leaf capacity (CanopyConfig field of the same name).
+_VCMAX25_SCALE = "vcmax25_scale_per_pft"
 # Snow thermal scheme.  Only the single-node bulk SWE budget exists on this
 # lane today; the key is validated so a config naming the (future) multilayer
 # snow column fails loudly here instead of silently running different physics.
@@ -97,7 +121,7 @@ _RETIRED_SELECTOR_KEYS = ("albedo_calibration", "root_calibration")
 _SOIL_N_LAYERS_DEFAULT = SoilGridConfig().n_layers
 _SOIL_DEPTH_M_DEFAULT = SoilGridConfig().total_depth
 _SOIL_GROWTH_FACTOR_DEFAULT = SoilGridConfig().growth_factor
-_FORCING_SOURCES = ("cru_jra", "synthetic")
+_FORCING_SOURCES = ("cru_jra", "crujra_v4_trendy", "synthetic")
 
 # --- Schema SANITY bounds for user-supplied stomatal overrides (name, lo, hi) ---
 # NOT physics coefficients: these only bracket obvious typos at config-load time.
@@ -174,7 +198,35 @@ def validate_config(data: dict) -> LMIPConfig:
     if physics["stomatal_model"] not in _STOMATA_MODELS:
         raise ValueError(
             f"physics.stomatal_model={physics['stomatal_model']!r} not in {_STOMATA_MODELS}")
+    _switches = (*CANOPY_SWITCHES, _GROWTH_TEMPERATURE)
+    for _k in _switches:
+        if not isinstance(physics.setdefault(_k, False), bool):
+            raise ValueError(f"physics.{_k} must be a bool (got {physics[_k]!r})")
+    _scale = physics.setdefault(_VCMAX25_SCALE, None)
+    validate_vcmax25_scale(tuple(_scale) if isinstance(_scale, list) else _scale)
+    _canopy_only = [k for k in (*_switches, _VCMAX25_SCALE) if physics[k]]
+    if physics["stomatal_model"] == "ball_berry_clm":
+        _canopy_only.append("stomatal_model")
+    if _canopy_only and physics["surface_scheme"] != "two_leaf_canopy":
+        raise ValueError(f"physics.{'/'.join(_canopy_only)}: surface_scheme two_leaf_canopy only")
+    for _k in ("photoperiod_capacity", _GROWTH_TEMPERATURE):
+        if physics[_k] and physics["land_mode"] != "multilayer":
+            raise ValueError(f"physics.{_k}: land_mode multilayer only")
     physics.setdefault("stomata_enabled", False)
+    physics.setdefault("use_prognostic_lai", False)
+    if not isinstance(physics["use_prognostic_lai"], bool):
+        raise ValueError("physics.use_prognostic_lai must be a bool")
+    if physics["use_prognostic_lai"]:
+        # These are actual dependencies of this driver's carbon carry and
+        # canopy config, not restrictions of compute_prognostic_lai itself.
+        if physics.get("carbon_prognostic") is not True:
+            raise ValueError("physics.use_prognostic_lai needs physics.carbon_prognostic=true")
+        if physics["land_mode"] != "multilayer":
+            raise ValueError("physics.use_prognostic_lai needs physics.land_mode=multilayer")
+        if physics["surface_scheme"] != "two_leaf_canopy":
+            raise ValueError("physics.use_prognostic_lai needs physics.surface_scheme=two_leaf_canopy")
+        if physics["stomata_enabled"] is not True:
+            raise ValueError("physics.use_prognostic_lai needs physics.stomata_enabled=true")
     physics.setdefault("snow_albedo_feedback", True)
     # Soil-water freeze/thaw (apparent-heat-capacity zero-curtain, off by
     # default = bit-identical sensible-only soil heat).  Enabling it stabilises
@@ -193,6 +245,24 @@ def validate_config(data: dict) -> LMIPConfig:
         raise ValueError(
             "physics.soil_ice_impedance_exponent must be a number in [0, 10] "
             f"(got {_e!r})")
+    # Canopy solver scheduling: both keys or neither, and only where the canopy
+    # solver runs, so a setting is never silently ignored.
+    _compact = {k: physics[k] for k in ("compact_batch_size", "compact_initial_passes")
+                if physics.get(k) is not None}
+    for _k, _v in _compact.items():
+        if not isinstance(_v, int) or isinstance(_v, bool) or _v < 0:
+            raise ValueError(f"physics.{_k} must be an int >= 0 (got {_v!r})")
+    if len(_compact) == 1:
+        raise ValueError(
+            "physics.compact_batch_size and compact_initial_passes must be given together")
+    if _compact.get("compact_initial_passes") and not _compact["compact_batch_size"]:
+        raise ValueError(
+            "physics.compact_initial_passes > 0 needs compact_batch_size > 0")
+    if _compact.get("compact_batch_size") and (
+            physics["surface_scheme"] != "two_leaf_canopy" or physics["land_mode"] != "multilayer"):
+        raise ValueError(
+            "physics.compact_batch_size needs surface_scheme two_leaf_canopy and "
+            "land_mode multilayer")
     # Snow thermal scheme: "single" (single-node bulk SWE) is the only scheme on
     # this lane; the key exists so configs are explicit and a future scheme name
     # fails here rather than silently running different physics.
@@ -318,6 +388,10 @@ def validate_config(data: dict) -> LMIPConfig:
             "physics.carbon_prognostic requires stomata_enabled=true: the carbon "
             "pools are only stepped on the interactive-stomata path, so with "
             "stomata off there is nothing to evolve.")
+    if not isinstance(physics.setdefault("carbon_parameters", ""), str):
+        raise ValueError("physics.carbon_parameters must be a path string")
+    if physics["carbon_parameters"] and not _cp:
+        raise ValueError("physics.carbon_parameters needs physics.carbon_prognostic=true")
     physics.setdefault("soil_growth_factor", _SOIL_GROWTH_FACTOR_DEFAULT)
     _gf = physics["soil_growth_factor"]
     if not isinstance(_gf, (int, float)) or isinstance(_gf, bool) or not (1.0 <= _gf <= 4.0):  # coeff-ok: schema sanity bound on a layer-thickness RATIO
@@ -344,13 +418,34 @@ def validate_config(data: dict) -> LMIPConfig:
     forcing.setdefault("prefix", _DEFAULT_PREFIX)
     forcing.setdefault("suffix", "")
     forcing.setdefault("k_neighbors", 4)
+    forcing.setdefault("co2_file", "")
+    forcing.setdefault("co2_fixed_ppm", None)
+    forcing.setdefault("cache_dir", "")
+    forcing.setdefault("burned_area_file", "")
+    forcing.setdefault("burned_area_year", None)
+    if forcing["burned_area_year"] is not None and not forcing["burned_area_file"]:
+        raise ValueError("forcing.burned_area_year needs forcing.burned_area_file")
+    if forcing["co2_fixed_ppm"] is not None:
+        if forcing["co2_file"]:
+            raise ValueError("forcing.co2_fixed_ppm and forcing.co2_file are exclusive "
+                             "(one CO2 source per run)")
+        if not float(forcing["co2_fixed_ppm"]) > 0.0:
+            raise ValueError(f"forcing.co2_fixed_ppm={forcing['co2_fixed_ppm']} must be > 0")
+    again = forcing.setdefault("recycled_weather", None)
+    if again is not None and not (isinstance(again, list) and [type(y) for y in again] == [int, int] and again[0] <= again[1]):
+        raise ValueError(f"forcing.recycled_weather must be [first year, last year] (got {again!r})")
+    if forcing.setdefault("recycled_until", None) is not None and again is None:
+        raise ValueError("forcing.recycled_until needs forcing.recycled_weather")
+    if (forcing["source"] == "crujra_v4_trendy") != bool(forcing["cache_dir"]):
+        raise ValueError("forcing.cache_dir is required for, and only for, "
+                         "source='crujra_v4_trendy'")
     # source must agree with data_dir: the driver decides real-vs-synthetic from
     # data_dir non-emptiness, so a mismatch would silently run the OTHER forcing
     # than declared (source='cru_jra' + empty data_dir -> silent synthetic).
     _data_dir = str(forcing.get("data_dir") or "")
-    if forcing["source"] == "cru_jra" and not _data_dir:
+    if forcing["source"] in ("cru_jra", "crujra_v4_trendy") and not _data_dir:
         raise ValueError(
-            "forcing.source='cru_jra' requires a non-empty forcing.data_dir "
+            f"forcing.source={forcing['source']!r} requires a non-empty forcing.data_dir "
             "(the staged CRU-JRA directory); use source='synthetic' for a "
             "no-data smoke run.")
     if forcing["source"] == "synthetic" and _data_dir:
@@ -373,6 +468,12 @@ def validate_config(data: dict) -> LMIPConfig:
     if luc.get("scheme", "none") not in LUC_SCHEMES:
         raise ValueError(
             f"land_use_change.scheme={luc.get('scheme')!r} not in {LUC_SCHEMES}")
+    if luc.get("scheme") == "clearing" and not data["physics"].get("carbon_prognostic"):
+        raise ValueError("land_use_change.scheme=clearing needs physics.carbon_prognostic")
+    # The plant cover of this year for the whole run: a run without land-use change on a yearly map.
+    cover_year = surfdata.get("cover_year")
+    if cover_year is not None and (isinstance(cover_year, bool) or not isinstance(cover_year, int)):
+        raise ValueError(f"surfdata.cover_year must be a year (got {cover_year!r})")
     # A typo'd knob (e.g. clear_brun_frac) would otherwise be silently dropped and
     # the bookkeeping would run with defaults — a hard error instead.
     _luc_unknown = set(luc) - set(LandUseChangeConfig._fields)

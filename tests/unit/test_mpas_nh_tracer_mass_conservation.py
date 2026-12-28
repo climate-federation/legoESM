@@ -33,7 +33,9 @@ def _setup(n_tracers_q, fp64_geometry=True, **cfg):
             f: getattr(mesh, f).astype(jnp.float64) for f in mesh._fields
             if getattr(getattr(mesh, f), "dtype", None) == jnp.float32})
     state, hc, tm, base = dcmip25_tc1_init_mpas(mesh, n_levels=8, params=HILL)
-    cfg = {"n_acoustic_substeps": 6, "fix_mass": False, **cfg}
+    # The explicit sponge needs rate * dt < 2.5; the default 0.05 1/s at 60 s
+    # amplifies the wind 8 % per step.
+    cfg = {"n_acoustic_substeps": 6, "fix_mass": False, "sponge_coeff": 0.02, **cfg}
     model = MPASCompressibleEulerModel(mesh, hc, tm, MPASCompressibleEulerConfig(**cfg),
                                        base_state=base)
     lat = mesh.latCell[:, None]

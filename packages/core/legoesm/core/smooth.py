@@ -576,7 +576,10 @@ def max_rel(a: jax.Array, b: jax.Array, width: float) -> jax.Array:
     relative to the operands (dimensionless static ``width``): exact outside it,
     ``b + u**2 / (2 w)`` inside (``u = a - b + w/2``, ``w = width*(|a| + |b|)``;
     value and slope match at both joins).  No division outside the band, so the
-    gradient is finite at zero operands.  ``width = 0`` is ``jnp.maximum``."""
+    gradient is finite at zero operands.  ``width = 0`` is ``jnp.maximum``.  Above
+    ``width = 2`` the minimum of two positive operands could be negative, so it raises."""
+    if not 0 <= width <= 2:
+        raise ValueError(f"max_rel / min_rel: width must be in [0, 2], got {width!r}")
     if width == 0:
         return jnp.maximum(a, b)
     a, b = jnp.broadcast_arrays(jnp.asarray(a), jnp.asarray(b))

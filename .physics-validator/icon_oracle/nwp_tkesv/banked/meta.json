@@ -1,0 +1,378 @@
+{
+ "init": {
+  "kind": "init",
+  "opts": {
+   "omit": 0,
+   "satpres": 1,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ]
+  }
+ },
+ "init_omit1": {
+  "kind": "init",
+  "opts": {
+   "omit": 1,
+   "satpres": 1,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ]
+  },
+  "inputs": "init"
+ },
+ "init_omit2": {
+  "kind": "init",
+  "opts": {
+   "omit": 2,
+   "satpres": 1,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ]
+  },
+  "inputs": "init"
+ },
+ "init_satpres2": {
+  "kind": "init",
+  "opts": {
+   "omit": 0,
+   "satpres": 2,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ]
+  },
+  "inputs": "init"
+ },
+ "init_ri": {
+  "kind": "init",
+  "opts": {
+   "omit": 0,
+   "satpres": 1,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ]
+  }
+ },
+ "init_aligned": {
+  "kind": "init",
+  "opts": {
+   "omit": 0,
+   "satpres": 1,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ]
+  }
+ },
+ "step_01": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  }
+ },
+ "step_02": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  }
+ },
+ "step_30": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  }
+ },
+ "sweep": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  }
+ },
+ "sweep_kstart1": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 1,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  },
+  "inputs": "sweep"
+ },
+ "sweep_noltmpcor": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 0,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  },
+  "inputs": "sweep"
+ },
+ "sweep_omit1": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 1,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  },
+  "inputs": "sweep"
+ },
+ "sweep_omit2": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 2,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  },
+  "inputs": "sweep"
+ },
+ "sweep_nostrat": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.0,
+    0.0
+   ],
+   "satpres": 1,
+   "over": {}
+  },
+  "inputs": "sweep"
+ },
+ "sweep_global_tk": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.6,
+    0.75,
+    1.0,
+    1.5
+   ],
+   "satpres": 1,
+   "over": {}
+  },
+  "inputs": "sweep"
+ },
+ "sweep_satpres2": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 2,
+   "over": {}
+  },
+  "inputs": "sweep"
+ },
+ "sweep_dt360": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 360.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  },
+  "inputs": "sweep"
+ },
+ "sweep_hdiv0": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {
+    "hdiv": 0.0
+   }
+  },
+  "inputs": "sweep"
+ },
+ "sweep_tkred": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {
+    "tkred_sfc": 0.43,
+    "tkred_sfc_h": 0.71
+   }
+  },
+  "inputs": "sweep"
+ },
+ "sweep_smooth": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {
+    "tkred_sfc": 0.43,
+    "tkred_sfc_h": 0.71,
+    "gz0": 0.005,
+    "l_pat": 50.0,
+    "trop_mask": 0.45,
+    "innertrop_mask": 0.85
+   }
+  },
+  "inputs": "sweep"
+ },
+ "edge": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {}
+  }
+ }
+}

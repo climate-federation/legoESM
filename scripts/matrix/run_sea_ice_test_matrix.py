@@ -100,7 +100,7 @@ import matplotlib.pyplot as plt
 
 from legoesm import constants
 from legoesm.core.field import Field
-from legoesm.diagnostics.conservation_drift import compute_relative_drift
+from legoesm.core.conservation_drift import compute_relative_drift
 from legoesm.experiments.matrix.namelist import write_case_namelist
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.ice.config import SeaIceConfig

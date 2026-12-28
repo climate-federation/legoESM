@@ -193,3 +193,33 @@ def test_water_mpi_rejects_duplicate_slots():
             state, hc, grid, layout_2, owned_mask,
             water_slot_indices=(0, 0),
         )
+
+
+def test_fix_moist_mass_multirank(monkeypatch):
+    state, grid, hc, _ = _setup()
+    layout = make_plane_pencil_layout(
+        rank=0, n_ranks=2, n_ranks_y=1, n_ranks_x=2,
+        ny_global=4, nx_global=8,
+    )
+    owned = jnp.ones((4, 4), dtype=jnp.float64)
+    # Two identical pencils. Count the liquid subset only through its parent.
+    monkeypatch.setattr("legoesm.parallel.reductions.global_sum_mpi",
+                        lambda local: layout.n_ranks * local)
+    slots = (0, 1)
+    target = layout.n_ranks * compute_total_water_mass_plane(
+        state, hc, grid, water_slot_indices=slots,
+    ) * 0.7
+    with pytest.raises(ValueError, match="duplicates"):
+        fix_moist_mass_plane_mpi(
+            state, hc, grid, layout, owned, target,
+            water_slot_indices=slots, liquid_subset_slots=(1,),
+        )
+    fixed = fix_moist_mass_plane_mpi(
+        state, hc, grid, layout, owned, target,
+        water_slot_indices=slots, liquid_subset_slots=(2,),
+    )
+    total = compute_total_water_mass_plane_mpi(
+        fixed, hc, grid, layout, owned, water_slot_indices=slots,
+    )
+    np.testing.assert_allclose(total, target, rtol=1e-14)
+    np.testing.assert_allclose(fixed.tracers.data, state.tracers.data * 0.7, rtol=1e-14)

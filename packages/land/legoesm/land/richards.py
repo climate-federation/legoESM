@@ -33,6 +33,8 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import math
+
 import jax
 import jax.numpy as jnp
 
@@ -82,6 +84,12 @@ __param_spec__ = {
         },
     },
 }
+
+# psi_on_curve: halvings of the bracket in ln(-psi), its wet end [m], Newton steps
+# after them.
+_N_PAIR_HALVINGS = 10
+_WET_END_PSI = -1.0e-6
+_N_PAIR_NEWTON = 6
 
 # --- numerics: explicit-flux CFL limiter (Courant 1928) ---
 # Courant-number safety factor for the explicit gravity-drainage / infiltration
@@ -215,6 +223,54 @@ class RichardsOutput(NamedTuple):
     water_created: jnp.ndarray  # (ncol,) remaining signed budget residual [m]:
     #   dStorage - (flux_top - sum(sink dz) - runoff) dt - refill
     converged: jnp.ndarray     # (ncol,) bool; False = last iterate kept (residual in water_created)
+
+
+def psi_on_curve(psi, theta, active, hydro_config: SoilHydraulicsConfig,
+                 dry_floor_psi):
+    """Suction head [m] with theta_from_psi(psi) = ``theta``, from the guess ``psi``.
+
+    For the curves whose inverse is only approximate (PDI, Lu).  Halving a bracket
+    in ln(-psi) gives a safe start, used where the guess is not closer already.
+    Newton steps on the exact forward curve follow, in psi (converges towards
+    saturation) and in ln(-psi) (converges on the dry branch, where theta is
+    nearly linear in it); the closer one is kept if it improves.  The slope is the
+    curve's own derivative: a finite difference in psi is 0 in float32 beyond
+    about 1e3 m.  Entries that are not ``active`` return ``psi`` unchanged.
+
+    Derivatives of any order are those of the solved equation (custom_root)."""
+    def residual(h):
+        return theta_from_psi(h, hydro_config) - theta
+
+    def over_capacity(y, cap):
+        ok = active & (cap >= jnp.finfo(cap.dtype).tiny)     # 1 / cap is finite
+        return jnp.where(ok, y / jnp.where(ok, cap, 1.0), 0.0)
+
+    def solve(f, out):
+        best = jnp.abs(f(out))
+
+        def keep_closer(trial, out, best):
+            trial = jnp.clip(trial, dry_floor_psi, 0.0)      # theta in [floor, sat]
+            miss = jnp.abs(f(trial))
+            return jnp.where(miss < best, trial, out), jnp.minimum(miss, best)
+
+        dry = jnp.broadcast_to(jnp.log(-dry_floor_psi), out.shape).astype(out.dtype)
+        wet = jnp.full_like(out, math.log(-_WET_END_PSI))
+        for _ in range(_N_PAIR_HALVINGS):
+            mid = 0.5 * (dry + wet)
+            too_dry = f(-jnp.exp(mid)) < 0.0
+            dry, wet = jnp.where(too_dry, mid, dry), jnp.where(too_dry, wet, mid)
+        out, best = keep_closer(-jnp.exp(0.5 * (dry + wet)), out, best)
+        for _ in range(_N_PAIR_NEWTON):
+            miss, cap = jax.jvp(f, (out,), (jnp.ones_like(out),))
+            step = over_capacity(-miss, cap)
+            below = jnp.minimum(out, _WET_END_PSI)
+            in_log = below * jnp.exp(jnp.clip(step / below, -1.0, 1.0))
+            out, best = keep_closer(out + step, *keep_closer(in_log, out, best))
+        return out
+
+    root = jax.lax.custom_root(residual, jnp.where(active, psi, -1.0), solve,
+                               lambda g, y: over_capacity(y, g(jnp.ones_like(y))))
+    return jnp.where(active, root, psi)
 
 
 def solve_richards(
@@ -742,8 +798,14 @@ def solve_richards(
     theta_floor = theta_from_psi(_psi_dry_floor, hydro_config)
     avail = jnp.maximum((theta_final - theta_floor) * dz[None, :], 0.0)  # (ncol,nlayers) [m]
     avail_total = jnp.sum(avail, axis=1)                             # (ncol,) [m]
-    debit_frac = jnp.minimum(
-        pond_deficit / jnp.maximum(avail_total, 1e-30), 1.0)         # (ncol,) in [0,1]
+    # The derivative of x / 1e-30 with respect to the divisor is NaN in float32,
+    # so an empty column divides by the constant instead.  The fraction itself is
+    # kept there: it is the slope with which new water pays the deficit.
+    debit_frac = jnp.where(                                          # (ncol,) in [0,1]
+        avail_total > 0.0,
+        jnp.minimum(pond_deficit / jnp.where(
+            avail_total > 0.0, jnp.maximum(avail_total, 1e-30), 1.0), 1.0),
+        jnp.minimum(pond_deficit / 1e-30, 1.0))
     theta_final = theta_final - avail * debit_frac[:, None] / dz[None, :]
 
     # Subsurface runoff: gravitational drainage at bottom, reported at the SAME
@@ -821,7 +883,6 @@ def solve_richards(
     # Signed per-layer change [m], + = water added to the layer (z down, so
     # this is storage, not a flux): returned deficit minus taken-back excess.
     adjust = unsat_room * give_frac[:, None] - unsat_avail * take_frac[:, None]
-    theta_old = theta_final
     theta_final = theta_final + adjust / dz[None, :]
     # Masked-out layers get a mid-curve theta so the unused psi_from_theta branch
     # stays finite (no NaN cotangent from saturated layers under reverse mode).
@@ -829,20 +890,17 @@ def solve_richards(
     theta_mid = 0.5 * (theta_floor + hydro_config.theta_sat)
     theta_safe = jnp.where(touched, theta_final, theta_mid)
     if _shift_psi:
-        # PDI / Lu: a reset through the approximate inverse would move psi off
-        # the solved (psi, theta) pair by the full inverse error even for a
-        # round-off adjustment; the difference vanishes with the adjustment.
-        theta_old_safe = jnp.where(touched, theta_old, theta_mid)
-        # Difference first: added to psi_final it would round psi in float32.
-        psi_new_c = psi_final + (psi_from_theta(theta_safe, hydro_config)
-                                 - psi_from_theta(theta_old_safe, hydro_config))
+        # PDI / Lu: from the solved psi, not from their approximate inverse, which
+        # is off the curve and overflows in float32 for a dry fine soil.
+        psi_new_c = psi_on_curve(psi_final, theta_safe, touched, hydro_config,
+                                 _psi_dry_floor)
     else:
         psi_new_c = psi_from_theta(theta_safe, hydro_config)
     psi_final = jnp.where(touched, psi_new_c, psi_final)
     # theta keeps the exact adjustment (water conserved on every curve).  PDI / Lu
-    # invert only approximately (round trip off by up to ~0.08 m3/m3), so there
-    # the debited layer's psi carries that pre-existing inverse error; resetting
-    # theta from psi instead destroyed ~0.3 kg/m2 per step on a dry column.
+    # invert only approximately (round trip off by up to ~0.08 m3/m3), so psi is
+    # moved to theta by psi_on_curve; resetting theta from psi instead
+    # destroyed ~0.3 kg/m2 per step on a dry column.
     # A deficit the unsaturated room could not take back (a ponded, saturated
     # column whose last unconverged iterate lost water: measured up to 4 mm per
     # step) goes back into the pond, the overflow above pond_max to overland

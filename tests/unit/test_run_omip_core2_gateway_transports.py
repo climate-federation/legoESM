@@ -1308,6 +1308,7 @@ def test_gateway_exact_salt_orientation_on_a_synthetic_pair():
     np.testing.assert_allclose(np.asarray(a2.salt_exact), -want, rtol=1e-12)
 
 
+@pytest.mark.usefixtures("float64")
 def test_end_to_end_exact_column_differs_from_upwind_on_a_front(tmp_path):
     """Driver-shaped chain with BOTH captures on and a salinity front: the
     CSV's exact column must differ from the upwind column (that difference IS

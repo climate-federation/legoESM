@@ -16,16 +16,10 @@ captured time step:
 Files land in ``<root>/<scheme>/`` so each scheme has its own
 sub-directory with the time-stacked PNGs.
 
-Physics consistency checks fail with a non-zero exit code if any
-snapshot violates basic plausibility:
-
-* ``T`` outside [180, 340] K (BLOWUP territory),
-* ``q_v`` negative or > 0.05 kg/kg (50 g/kg — well above tropical),
-* ``precip`` negative,
-* ``RH`` negative.
-
-NaNs in any field also fail.  The same ``--no-strict`` opt-out as
-``plot_rce_convection_snapshots.py`` is honoured.
+The plotter checks temperature, vapor, surface precipitation, and
+relative humidity against Kessler's curve. The same ``--no-strict`` opt-out as
+``plot_rce_convection_snapshots.py`` is honoured. Only snapshots
+stamped with the supported microphysics scheme are plotted.
 
 Usage:
     .venv/bin/python scripts/plot_rce_3d_snapshots.py \\
@@ -42,10 +36,10 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# Use the model's own saturation formula — never hard-code 273.15 etc.
-# (per CLAUDE.md "constant and parameter discipline").
 from legoesm import constants
-from legoesm.thermo import saturation_mixing_ratio as _model_q_sat
+from legoesm.atmosphere.physics.microphysics.kessler import (
+    KESSLER_SCHEME_ID, kessler_saturation_mixing_ratio,
+)
 
 
 SCHEME_ORDER = (
@@ -56,11 +50,7 @@ SCHEME_ORDER = (
 # Physics consistency bounds.
 #
 # - T: generous — flags NaN / unit errors, not realism.
-# - q_v: must not exceed saturation, i.e. RH ≤ 1 + ``_RH_TOL``.  The
-#   saturation-adjustment step in the script clips q_v to q_sat each
-#   step, so any persistent RH > 1 means convection has detrained
-#   vapour faster than sat-adj can remove it (a real physics bug, not
-#   just an unrealistic equilibrium).
+# - q_v: RH must stay within 1 + ``_RH_TOL`` on Kessler's saturation curve.
 # - precip: must be non-negative (small negative tolerated for
 #   floating-point roundoff).
 _T_MIN, _T_MAX = 180.0, 340.0
@@ -70,7 +60,7 @@ _PRECIP_MIN = -1e-12
 
 
 _CONFIG_STAMPS = ("days", "N", "nlev", "dt", "sst", "T_init", "RH_init",
-                  "run_id", "snap3d_days")
+                  "run_id", "snap3d_days", "microphysics")
 
 
 def _scalar(v):
@@ -82,17 +72,8 @@ def _scalar(v):
 
 
 def _saturation_mixing_ratio(T_K, p_Pa):
-    """Saturation mixing ratio — wraps ``legoesm.thermo`` so the
-    physics-consistency RH check uses the *same* q_sat formula as the
-    model's saturation adjustment.  Using a different formula here
-    would flag spurious supersaturation from formula disagreement
-    (the standard atmospheric Tetens form gives ~15 % smaller q_sat
-    than the model's mixing-ratio form at high q_sat values).
-
-    Returns numpy arrays so the rest of the plotter's numpy code is
-    unchanged.
-    """
-    return np.asarray(_model_q_sat(np.asarray(T_K), np.asarray(p_Pa)))
+    """Return Kessler's saturation mixing ratio as a NumPy array."""
+    return np.asarray(kessler_saturation_mixing_ratio(T_K, p_Pa))
 
 
 def _check_physics(scheme: str, day: float, snap: dict,
@@ -129,9 +110,7 @@ def _check_physics(scheme: str, day: float, snap: dict,
         issues.append(
             f"{scheme} d{day}: q_v negative (min={qv.min():.2e} kg/kg)"
         )
-    # Real physics check: q_v cannot exceed saturation.  RH > 1 + tol
-    # means convection moistened above the sat-adj's ability to clip,
-    # which is a model-level bug (or a microphysics step missing).
+    # Check residual supersaturation against Kessler's saturation curve.
     qsat = _saturation_mixing_ratio(T, p_full)
     rh = qv / np.clip(qsat, 1e-12, None)
     rh_max = float(np.nanmax(rh))
@@ -161,6 +140,11 @@ def _load_one(p: Path, reference: dict | None) -> tuple[dict | None, str | None]
     if missing:
         return None, f"{p.name} missing stamp(s) {missing}"
     cfg = {k: _scalar(snap[k]) for k in _CONFIG_STAMPS}
+    if not np.array_equal(cfg["microphysics"], KESSLER_SCHEME_ID):
+        return None, (
+            f"{p.name} has microphysics={cfg['microphysics']!r}, "
+            f"expected {KESSLER_SCHEME_ID!r}"
+        )
     if reference is not None:
         diffs = {k: (cfg[k], reference[k])
                  for k in _CONFIG_STAMPS

@@ -101,8 +101,9 @@ and on degenerate inputs: stdh = 0, u = v = 0, p_half[0] = 0, soft and hard).
    block's mi3h. ICON's OpenACC build keeps ke/3.
 3. `pvdis_sso` not returned: `zvidis` is never accumulated in the source, ICON's is 0 (checked).
 4. `psso_gamma` floored on a copy (ICON floors its input in place; checked).
-5. Not ported (interface, vote D7): `mo_nwp_gw_interface`'s x0.125 on the top-level tendency
-   and its height-dependent `ssolim` cap; the producer of `sfcfric_fac` (DA increments).
+5. Not in this module (interface, vote D7): `mo_nwp_gw_interface`'s x0.125 on the top-level tendency
+   and its height-dependent `ssolim` cap; since 2026-12-24 `icon_slowphys_interface.icon_sso_interface_post`
+   ports them. Not ported: the producer of `sfcfric_fac` (DA increments).
 
 ## Votes (2026-12-16; author / GLM glm-5.4 / codex low effort)
 

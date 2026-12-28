@@ -50,11 +50,14 @@ sounding (see ``.physics-validator/zhang_mcfarlane``).
 Constants
 ---------
 Uses ``legoesm.constants`` (per CLAUDE.md — no re-derived literals).
-The CAM oracle uses ``c_pliq = 4188``, ``c_pwv = 1810`` vs our
-``c_pw = 4218``, ``c_pv = 1846``; the resulting CAPE divergence is
-< 0.5 % (the entropy is dominated by the ``L·q/T`` and ``R ln p``
-terms, not the small heat-capacity corrections) — documented in the
-fidelity report rather than monkey-patched.
+The parcel entropy takes its liquid-water and vapour heat capacities as
+arguments: the default is ours (``c_pw = 4218``, ``c_pv = 1846``), CAM's are
+``cpliq = 4188``, ``cpwv = 1810`` (``constants.c_pw_cam`` / ``c_pv_cam``),
+selected by ``ZhangMcFarlaneConfig.parcel_heat_capacities = "cam6"``.
+KNOWN DIFFERENCE at the default, measured against the cesm-jax translation
+on 40962 production columns (one July step, hard limit, CAM parameter
+values): heating 5.5 % rms, CAPE 1.5 % rms; 2.3 % and 0.95 % with CAM's
+pair (the rest is the gas constants, which stay ours).
 
 References
 ----------
@@ -171,7 +174,9 @@ class DiluteParcel(NamedTuple):
     k_launch_smooth: jax.Array
 
 
-def moist_entropy(T: jax.Array, p_pa: jax.Array, qtot: jax.Array) -> jax.Array:
+def moist_entropy(T: jax.Array, p_pa: jax.Array, qtot: jax.Array, *,
+                  c_liquid: float = constants.c_pw,
+                  c_vapour: float = constants.c_pv) -> jax.Array:
     """Raymond-Blyth (1992) moist entropy [J/kg/K].
 
     ``s = (c_pd + qtot·c_pw) ln(T/T0) − R_d ln((p−e)/p_ref)
@@ -181,7 +186,9 @@ def moist_entropy(T: jax.Array, p_pa: jax.Array, qtot: jax.Array) -> jax.Array:
     ``e = qv·p/(ε + qv)``, ``p`` in Pa.  Mirrors the oracle ``entropy``
     function (which uses ``p`` in hPa and ``p_ref = 1000 hPa``; here we
     keep Pa throughout and ``p_ref = 1e5 Pa`` — the ``ln`` of the ratio
-    is identical).
+    is identical).  ``c_liquid`` / ``c_vapour`` are the liquid-water and
+    vapour heat capacities ``c_pw`` / ``c_pv`` of the formula (static floats;
+    CAM's are ``constants.c_pw_cam`` / ``c_pv_cam``).
     """
     q_sat = saturation_specific_humidity_goff_gratch(T, p_pa)
     # Saturated branch owns the exact tie, so the slope there is one-sided
@@ -190,7 +197,7 @@ def moist_entropy(T: jax.Array, p_pa: jax.Array, qtot: jax.Array) -> jax.Array:
     # Numerical floor so ln(qv/qs) is finite for a bone-dry parcel.
     qv_safe = jnp.maximum(qv, 1.0e-12)
     # Kirchhoff L(T) via the shared helper (thermodynamics module).
-    L = latent_heat_vaporization(T)
+    L = latent_heat_vaporization(T, c_liquid, c_vapour)
     e = qv * p_pa / (constants.epsilon + qv)
     # Floor the dry partial pressure (p − e) away from zero before the log:
     # a cold, moist parcel at very low total pressure can drive e → p, and
@@ -199,7 +206,7 @@ def moist_entropy(T: jax.Array, p_pa: jax.Array, qtot: jax.Array) -> jax.Array:
     # actually has buoyancy).
     p_dry = jnp.maximum(p_pa - e, 1.0)
     return (
-        (constants.c_pd + qtot * constants.c_pw) * jnp.log(T / constants.T_freeze)
+        (constants.c_pd + qtot * c_liquid) * jnp.log(T / constants.T_freeze)
         - constants.R_d * jnp.log(p_dry / constants.p_ref)
         + L * qv / T
         - qv * constants.R_v * jnp.log(qv_safe / jnp.maximum(q_sat, 1.0e-12))
@@ -211,6 +218,9 @@ def invert_entropy(
     p_pa: jax.Array,
     qtot: jax.Array,
     T_first_guess: jax.Array,
+    *,
+    c_liquid: float = constants.c_pw,
+    c_vapour: float = constants.c_pv,
 ) -> jax.Array:
     """Newton inversion: solve ``moist_entropy(T, p, qt) = s_target`` for T.
 
@@ -227,12 +237,12 @@ def invert_entropy(
     dT = 0.01  # coeff-ok: FD temperature perturbation [K]
     _dtype = T_first_guess.dtype
 
+    def entropy(T):
+        return moist_entropy(T, p_pa, qtot, c_liquid=c_liquid, c_vapour=c_vapour)
+
     def body(_, T):
-        f = moist_entropy(T, p_pa, qtot) - s_target
-        fp = (
-            moist_entropy(T + dT, p_pa, qtot)
-            - moist_entropy(T - dT, p_pa, qtot)
-        ) / (2.0 * dT)
+        f = entropy(T) - s_target
+        fp = (entropy(T + dT) - entropy(T - dT)) / (2.0 * dT)
         # Guard the derivative magnitude away from zero while preserving
         # its sign.  ``dS/dT`` for the moist entropy is positive in
         # practice, but a correct floor must not collapse to exactly 0
@@ -248,7 +258,7 @@ def invert_entropy(
 
     T_root = jax.lax.fori_loop(0, _NEWTON_ITERS, body, T_first_guess)
     return attach_implicit_gradient(
-        T_root, lambda T: moist_entropy(T, p_pa, qtot) - s_target,
+        T_root, lambda T: entropy(T) - s_target,
         lo=120.0, hi=360.0)  # coeff-ok: same physical T clip [K] as the loop
 
 

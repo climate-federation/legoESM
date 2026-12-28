@@ -156,7 +156,7 @@
 
 2. **Surface albedo improvements** (`surface_albedo.py`): Comprehensive surface albedo parameterizations — latitude-dependent vegetation albedo, snow aging/cover fraction with Tanh decay, temperature-dependent sea ice albedo (sigmoid transition), ocean zenith-angle-dependent albedo (Briegleb 1992). Snow budget added to both slab and multi-layer land models. All disabled by default for backward compatibility. See §4.3, §4.4.
 
-3. **Energy budget closure validation** (`diagnostics/energy_budget.py`): Column-integrated moist static energy ∫(c_p·T + L_v·q + Φ + ½v²) dp/g with hydrostatic geopotential via `jax.lax.scan`. `EnergyBudgetTracker` computes residual R_TOA − dE/dt at each diagnostic interval. TOA net radiation now tracked through the full physics return chain. See §7.3.
+3. **Energy budget closure validation** (`diagnostics/energy_budget.py`): Column total energy ∫(c_p·T + L_v·q_v − L_f·q_frozen + ½v²) dp/g + Φ_s·p_s/g. `EnergyBudgetTracker` computes residual R_TOA − dE/dt at each diagnostic interval. TOA net radiation now tracked through the full physics return chain. See §7.3.
 
 4. **Monthly-mean diagnostics** (`diagnostics/monthly_means.py`): `MonthlyAccumulator` bins cubed-sphere fields into zonal-mean latitude bands, accumulates 3D vertical profiles, and tracks global-mean scalars per calendar month. Saves to NPZ for post-processing. See §7.3.
 
@@ -527,21 +527,19 @@ For hydrostatic mode, `w` is diagnostic and `rho` is derived from the equation o
 All spatial operators are pure functions operating on `(6, n, n)` cubed-sphere arrays:
 
 ```python
-gradient_x(field, grid)           # d/dx via centered differences
-gradient_y(field, grid)           # d/dy via centered differences
-divergence(u_field, v_field, grid) # div(u,v) with vector halo exchange
-curl_z(u_field, v_field, grid)    # vorticity: dv/dx − du/dy
-laplacian(field, grid)            # 2nd-order ∇²
-hyperdiffusion(field, grid, coeff) # 4th-order ∇⁴ damping (two Laplacians)
+curl_z(u_field, v_field, grid)    # vorticity diagnostic
+laplacian_compact(data, grid)    # adjacent-cell scalar diffusion
 global_integral(field, grid)      # Area-weighted integral (MPI-aware via allreduce)
 global_mean(field, grid)          # Area-weighted mean
 ```
 
-3D versions (`operators_3d.py`): vmapped over vertical levels on `(6, n, n, nlev)` arrays.
+The retired collocated gradient, divergence, composed Laplacian and hyperdiffusion
+were removed in #3031: cube axes are not perpendicular. Use the staggered
+`operators_cdgrid` operators below. `operators_3d.py` is a separate module.
 
 #### 3.3.2 Centered Operators — Lat-Lon (`core/operators_latlon.py`, `operators_latlon_3d.py`)
 
-Same operator set adapted for lat-lon geometry on `(n_lat, n_lon)` arrays:
+Centered gradient, divergence, curl, Laplacian and hyperdiffusion for lat-lon geometry on `(n_lat, n_lon)` arrays:
 - Periodic in longitude, zero-gradient at poles
 - Metric terms include `cos(lat)` factors for spherical geometry
 - 3D versions via vmap
@@ -1132,10 +1130,10 @@ Ocean constants: ρ₀ = 1025.0 kg/m³, c_sw = 3994.0 J/(kg·K).
 - **Centered** (default): `-(u·∂T/∂x + v·∂T/∂y)` — simple, consistent with momentum operators
 - **PPM** (`use_fv_tracer_transport=True`): Reuses the same `fv_scalar_advection_3d` operators as the atmospheric FV dynamics. Reduces spurious numerical mixing, important for maintaining sharp thermocline gradients. Momentum remains centered (vector-invariant form).
 
-**Barotropic (fast) substeps** (`ocean/dynamics/barotropic.py`):
+**Barotropic (fast) substeps** (`ocean/dynamics/barotropic_duo.py`):
 
-Forward-backward substeps for 2D free-surface gravity waves with semi-implicit Coriolis.
-Loop via `jax.lax.fori_loop` (fast) or `jax.lax.scan` (differentiable).
+The cube ocean uses the FV3 duo solver. The former collocated A-grid solver
+was retired in #3031; `barotropic.py` retains the shared coastal land-cell fill.
 
 #### 4.2.6 Ocean Physics
 
@@ -1667,11 +1665,11 @@ Spherical Fourier Neural Operator for learned dynamics:
 - `spectral_conv.py` — Spherical spectral convolution layer
 - `normalization.py` — Channel normalization
 
-#### 4.7.2 State Packing (`ml/channel_packing.py`)
+#### 4.7.2 State Packing (`atmosphere/dynamics/neural/channel_packing.py`)
 
 Converts model state (SW/PE/Ocean) to/from ML channel format for SFNO input/output.
 
-#### 4.7.3 Conservation Correction (`ml/conservation.py`)
+#### 4.7.3 Conservation Correction (`grids/neural_conservation.py`)
 
 Post-hoc conservation filters for ML predictions:
 - Mass fixer (uniform additive correction)
@@ -1872,7 +1870,7 @@ ml_dtype = jnp.bfloat16
 conservation_dtype = jnp.float64
 ```
 
-### 6.4 Apple Silicon Support (`parallel/metal.py`, `runtime/backend.py`)
+### 6.4 Apple Silicon Support (`parallel/metal.py`, `core/backend.py`)
 
 **Backend detection**: `legoesm.runtime.detect_hardware()` returns a `HardwareConfig` (backend, device count, float64 support, hosts).
 Backend priority: METAL → GPU → TPU → CPU.
@@ -1916,7 +1914,7 @@ Computed during runtime at configurable intervals:
 
 #### Energy Budget Closure (`diagnostics/energy_budget.py`)
 
-Column-integrated moist static energy: E = ∫(c_p·T + L_v·q + Φ + ½v²) dp/g, computed via hydrostatic geopotential integration with `jax.lax.scan`. `EnergyBudgetTracker` accumulates timeseries of R_TOA, column energy, dE/dt, and residual (R_TOA − dE/dt). Also provides `toa_net_radiation()`, `surface_net_radiation()`, `surface_energy_flux()` utility functions.
+Column total energy: E = ∫(c_p·T + L_v·q_v − L_f·q_frozen + ½v²) dp/g + Φ_s·p_s/g (`process_ledger.column_total_energy`). `EnergyBudgetTracker` accumulates timeseries of R_TOA, column energy, dE/dt, and residual (R_TOA − dE/dt). Also provides `toa_net_radiation()`, `surface_net_radiation()`, `surface_energy_flux()` utility functions.
 
 #### Monthly Means (`diagnostics/monthly_means.py`)
 
@@ -2461,7 +2459,7 @@ legoESM/
 │   │   ├── dynamics/
 │   │   │   ├── ocean_model.py              # OceanModel (split-explicit)
 │   │   │   ├── ocean_pe.py                 # Baroclinic tendencies
-│   │   │   ├── barotropic.py               # Barotropic substeps
+│   │   │   ├── barotropic.py               # Shared coastal land-cell fill
 │   │   │   ├── spectral_ocean_pe.py        # SpectralOceanModel
 │   │   │   ├── sfno_ocean.py               # SFNOOceanModel
 │   │   │   └── ocean_pe_fc_cgrid.py        # FC-Gram ocean PE + div damping
@@ -2540,7 +2538,6 @@ legoESM/
 │   │   ├── sfno_block.py                   # SFNO block architecture
 │   │   ├── spectral_conv.py                # Spherical spectral convolution
 │   │   ├── normalization.py                # Channel normalization
-│   │   ├── channel_packing.py              # State ↔ ML channels
 │   │   ├── conservation.py                 # Conservation correction filters
 │   │   ├── loss.py                         # Training loss functions
 │   │   ├── training.py                     # Training utilities

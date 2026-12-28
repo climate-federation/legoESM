@@ -114,7 +114,7 @@ def apply_precision(mode: str = "fp32") -> PrecisionPolicy:
     # would claim a precision it does not run.  Refuse that combination
     # explicitly rather than degrade in silence.  fp32/fp64 are untouched.
     if mode.strip().lower() in ("mixed", "mixed_fp64_storage"):
-        from legoesm.runtime.backend import (
+        from legoesm.core.backend import (
             get_backend, is_x64_enabled, supports_float64,
         )
 

@@ -26,7 +26,11 @@ def _tiny(x=None):
 # causing 0*Inf=NaN in the backward pass when jnp.maximum clamps KE_target to 0.
 _EPS_ENERGY = 1e-20
 
-from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
+from legoesm.core.tracers import (
+    N_INACT_TRACER,
+    PARTICLE_LIQUID_PARENTS,
+    THOMPSON_AEROSOL_TRACERS,
+)
 from legoesm import constants
 from legoesm.core.operators import global_integral, is_distributed
 from legoesm.core.operators_voronoi import kinetic_energy_cell, kinetic_energy_cell_3d
@@ -37,10 +41,11 @@ from legoesm.core.state import ShallowWaterState, HydrostaticState
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.vertical import compute_geopotential
 
-# legoesm.parallel.reductions (batch_allreduce_mpi, global_sum_mpi) and
-# legoesm.runtime.backend (is_x64_enabled, supports_float64) are imported at
-# function scope below: core/ must not import parallel/ or runtime/ at module
-# top level (re-enters their __init__ mid-load, breaks isolated pytest; CLAUDE.md).
+# legoesm.parallel.reductions (batch_allreduce_mpi, global_sum_mpi) is imported at
+# function scope below: core/ must not import parallel/ at module top level
+# (re-enters its __init__ mid-load, breaks isolated pytest; CLAUDE.md).
+# legoesm.core.backend is too: loading it freezes an XLA flag read from the
+# environment.
 
 
 def energy_consistent_moisture_floor(q_v_raw, T, weight):
@@ -84,7 +89,7 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
     """
     q_v_out = conservative_positive_clip(q_v_raw, weight, axis=-1)[0]
     # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
-    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: deferred #2973
+    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: reference energy definition
     return q_v_out, T_out
 
 
@@ -103,7 +108,8 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
 BORROW_ELIGIBLE_TRACERS = frozenset(
     {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "q_h",
      "N_c", "N_r", "N_i", "N_s", "N_g", "N_h",
-     "o3_ifs", N_INACT_TRACER} | {liquid for liquid, _ in PARTICLE_LIQUID_PARENTS})
+     "o3_ifs", N_INACT_TRACER} | {liquid for liquid, _ in PARTICLE_LIQUID_PARENTS}
+    | {t.name for t in THOMPSON_AEROSOL_TRACERS})
 
 
 def is_borrow_eligible_tracer(name: str) -> bool:
@@ -172,17 +178,17 @@ def bound_packed_particle_liquid(tracers, slots, *, width_rel):
 #: fixed needs ``dT = -(coef_X / c_pd) * deficit``:
 #:   q_v          -> −L_v/c_pd * d   (cool: undo the phantom condensation heat)
 #:   q_c, q_r     -> 0               (liquid is the reference phase)
-#:   q_i,q_s,q_g  -> +L_f/c_pd * d   (warm: adding −L_f-mass needs +L_f heat)
+#:   q_i,q_s,q_g,q_h -> +L_f/c_pd * d   (warm: adding −L_f-mass needs +L_f heat)
 #: Signs confirmed 2026-08-25 (codex + GLM), against this exact h.  This is the
 #: HARD-floor certificate only; the BORROW is h-neutral for every species with
 #: no T change (it conserves each column integral), so it needs none of this.
 _FLOOR_LATENT_COEF = {
     # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
-    "q_v": constants.L_v,  # latent-ok: deferred #2973
+    "q_v": constants.L_v,  # latent-ok: reference energy definition
     "q_c": 0.0, "q_r": 0.0,
     # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
-    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: deferred #2973
-    "q_h": -constants.L_f,  # latent-ok: deferred #2973 (same frozen reference as q_g)
+    "q_i": -constants.L_f, "q_s": -constants.L_f,  # latent-ok: reference energy definition
+    **dict.fromkeys(("q_g", "q_h"), -constants.L_f),  # latent-ok: reference energy definition
 }
 
 
@@ -228,6 +234,8 @@ def energy_consistent_water_floor(tracers, T, *, condensate=None, width_rel=None
 
 
 CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
+#: Standard packed indices; optional hail is located by option_tracers.
+CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
 
 
 def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
@@ -308,7 +316,7 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
     has_v = V > 0.0
     V_s = jnp.where(has_v, V, 1.0)
     out["q_v"] = put(tracers["q_v"], qv - vpos * stable_div(sum(pay.values()), V_s))
-    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)  # latent-ok: deferred #2973
+    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)  # latent-ok: reference energy definition
     T_data = raw(T)
     dT = stable_div(vpos, V_s) * heat / constants.c_pd
     return out, put(T, T_data + dT.astype(T_data.dtype))
@@ -630,7 +638,18 @@ def conservative_positive_clip_global(q, weight, axis=-1, eps=1e-30,
     # global total is non-positive (nothing exists to borrow anywhere).
     factor = jnp.where(live, 1.0 - resid / safe_total,
                        jnp.where(pos_total > 0.0, 1.0, 0.0))
-    return q_col * jnp.clip(factor, 0.0, 1.0).astype(q.dtype), created
+    # A non-finite total fails BOTH comparisons above, which used to multiply
+    # every finite cell by zero (one NaN cell deleted the whole field's
+    # budget, measured 2026-12-01).  Refuse instead: no rescale, nothing is
+    # moved, and every non-finite INPUT cell is handed back as it came (the
+    # clip alone would turn -inf into a clean-looking 0) for the driver's
+    # finite guard to stop the run.  Finite fields are untouched bit for bit.
+    # KNOWN LIMIT: a total that overflows over all-finite cells also takes
+    # this branch and is then invisible to a per-cell finite guard.
+    factor = jnp.where(jnp.isfinite(pos_total) & jnp.isfinite(resid),
+                       factor, 1.0)
+    out = q_col * jnp.clip(factor, 0.0, 1.0).astype(q.dtype)
+    return jnp.where(jnp.isfinite(q), out, q), created
 
 
 def restore_level_mass(q_new, q_ref, dp, area, *, clip, owned_mask=None,
@@ -694,7 +713,7 @@ def _accumulation_dtype():
     float64 (e.g. Apple Metal) or when JAX x64 mode is disabled, the
     result is clamped to float32 even if the policy requests float64.
     """
-    from legoesm.runtime.backend import is_x64_enabled, supports_float64
+    from legoesm.core.backend import is_x64_enabled, supports_float64
     target = get_policy().accumulate
     if target == jnp.float64 and not (supports_float64() and is_x64_enabled()):
         return jnp.float32
@@ -742,7 +761,7 @@ def conservation_accumulator(ref=None):
       boundary by :func:`core.precision.finalize_to_storage`, which re-casts
       bulk state to storage while leaving ``p_s`` at accumulate.
     """
-    from legoesm.runtime.backend import supports_float64
+    from legoesm.core.backend import supports_float64
     if jax.config.read("jax_enable_x64"):
         if supports_float64():
             return jnp.float64
@@ -2384,6 +2403,19 @@ def fix_mass_nonhydrostatic_mpas(
         data=state.rho_prime.data + correction,
     )
     return state._replace(rho_prime=rho_fixed)
+
+
+def nh_energy_fixer_dT_mpas(deficit, mass, mesh) -> jax.Array:
+    """Uniform increment [K] of ``T_m = theta_m pi`` that returns a
+    non-hydrostatic step's energy deficit as heat at fixed density and water
+    (:func:`energy_fixer_dT` with ``c_vd``).
+
+    ``deficit`` [J/m^2] and dry ``mass`` [kg/m^2] per column; the deficit is
+    formed per cell before the sum, so it is not rounded against the total.
+    ``mesh`` must be the whole mesh, not one rank's Voronoi partition.
+    """
+    lost, total = _batch_global_area_sums_voronoi([deficit, mass], mesh)
+    return lost / (constants.c_vd * total)
 
 
 def _sum_mpi_partitions(local):

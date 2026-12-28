@@ -1,0 +1,46 @@
+RESULT coverage initialize (cloud_random_numbers.f90:110): 16 lines executed, 7 never executed, 3 executed lines with an untaken branch
+  UNCOVERED never-executed :124: this%itype = IRngNative
+  UNCOVERED never-executed :151: call random_seed(size=nseed)
+  UNCOVERED never-executed :152: allocate(iseednative(nseed))
+  UNCOVERED never-executed :153: do jseed = 1,nseed
+  UNCOVERED never-executed :154: iseednative(jseed) = this%iseed + jseed - 1
+  UNCOVERED never-executed :156: call random_seed(put=iseednative)
+  UNCOVERED never-executed :157: deallocate(iseednative)
+  UNCOVERED untaken-branch :121: if (present(itype)) then
+  UNCOVERED untaken-branch :139: if (this%itype == IRngMinstdVector) then
+  UNCOVERED untaken-branch :160: end subroutine initialize
+RESULT coverage uniform_distribution_1d (cloud_random_numbers.f90:167): 7 lines executed, 1 never executed, 2 executed lines with an untaken branch
+  UNCOVERED never-executed :185: call random_number(randnum)
+  UNCOVERED untaken-branch :167: subroutine uniform_distribution_1d(this, randnum)
+  UNCOVERED untaken-branch :174: if (this%itype == IRngMinstdVector) then
+RESULT coverage uniform_distribution_2d (cloud_random_numbers.f90:197): 8 lines executed, 1 never executed, 2 executed lines with an untaken branch
+  UNCOVERED never-executed :219: call random_number(randnum)
+  UNCOVERED untaken-branch :197: subroutine uniform_distribution_2d(this, randnum)
+  UNCOVERED untaken-branch :204: if (this%itype == IRngMinstdVector) then
+RESULT coverage uniform_distribution_2d_masked (cloud_random_numbers.f90:231): 9 lines executed, 4 never executed, 2 executed lines with an untaken branch
+  UNCOVERED never-executed :256: do jblock = 1,size(randnum,2)
+  UNCOVERED never-executed :257: if (mask(jblock)) then
+  UNCOVERED never-executed :258: call random_number(randnum(:,jblock))
+  UNCOVERED never-executed :267: end module cloud_random_numbers
+  UNCOVERED untaken-branch :231: subroutine uniform_distribution_2d_masked(this, randnum, mask)
+  UNCOVERED untaken-branch :239: if (this%itype == IRngMinstdVector) then
+RESULT coverage deep_stoch_sde (mo_stoch_deep.f90:48): 110 lines executed, 3 never executed, 3 executed lines with an untaken branch
+  UNCOVERED never-executed :293: rn_poisson2=5120
+  UNCOVERED never-executed :294: streammax=rn_poisson2
+  UNCOVERED never-executed :308: pclmf_d(i) = pclmf_d(i) + LOG(1.-rn_u(k))*mean_m(i)*rdxy
+  UNCOVERED untaken-branch :51: & lseed,extra_3d,luse3d,cell_area)
+  UNCOVERED untaken-branch :292: IF (streammax > 5120) THEN
+  UNCOVERED untaken-branch :304: DO k = kstart,kstop
+RESULT coverage add_random_noise_global (mo_random_util.f90:34): 0 lines executed, 38 never executed, 0 executed lines with an untaken branch (not applicable, not called)
+RESULT coverage add_random_noise_3d (mo_random_util.f90:141): 0 lines executed, 11 never executed, 0 executed lines with an untaken branch (not applicable, not called)
+RESULT coverage add_random_noise_2d (mo_random_util.f90:168): 0 lines executed, 9 never executed, 0 executed lines with an untaken branch (not applicable, not called)
+RESULT coverage poisson_distr_array (mo_random_util.f90:199): 43 lines executed, 1 never executed, 6 executed lines with an untaken branch
+  UNCOVERED never-executed :263: WRITE(0,*) "ERROR in poisson_distr: you have to increase n_alloc!"
+  UNCOVERED untaken-branch :199: SUBROUTINE poisson_distr_array( mu, random_vals, poisson_vals )
+  UNCOVERED untaken-branch :221: ALLOCATE( probs ( 0:n_alloc) )
+  UNCOVERED untaken-branch :222: ALLOCATE( limits( 0:n_alloc) )
+  UNCOVERED untaken-branch :223: ALLOCATE( random_uniform( 1:nmbr ) )
+  UNCOVERED untaken-branch :262: IF ( i > n_alloc ) THEN
+  UNCOVERED untaken-branch :305: END SUBROUTINE poisson_distr_array
+RESULT coverage poisson_distr_scalar (mo_random_util.f90:310): 4 lines executed, 0 never executed, 0 executed lines with an untaken branch
+RESULT coverage: every ported routine ran, no other did

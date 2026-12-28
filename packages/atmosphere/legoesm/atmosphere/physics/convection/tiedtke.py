@@ -139,7 +139,7 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
     # FROZEN q_i and its surface snow as frozen precipitation: book both
     # fusion heats (#2850, RULE 0), so int(c_pd dT + L_v dq_v - L_f dq_i)
     # dp/g - L_f * snow closes.
-    dT_dt = (o.dT_dt + (constants.L_f / constants.c_pd) * o.dq_i_dt  # latent-ok: deferred #2973
+    dT_dt = (o.dT_dt + (constants.L_f / constants.c_pd) * o.dq_i_dt  # latent-ok: reference energy definition
              + o.dT_dt_snow_fusion)
     koe_convection = None
     if icon_koe:
@@ -1058,7 +1058,7 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     # the snow has fully melted or evaporated over a tiny production
     wsum = jnp.sum(wfz)
     hasw = (wsum > 0.0) & (psfl > 0.0)
-    dtdt_snow = jnp.where(hasw, (constants.L_f * rcpd) * gdp * wfz  # latent-ok: deferred #2973
+    dtdt_snow = jnp.where(hasw, (constants.L_f * rcpd) * gdp * wfz  # latent-ok: reference energy definition
                           * (psfl * rcp_floor(jnp.where(hasw, wsum, 1.0))), 0.0)
 
     # ---- 9. cududv (lines 2499-2602) ----

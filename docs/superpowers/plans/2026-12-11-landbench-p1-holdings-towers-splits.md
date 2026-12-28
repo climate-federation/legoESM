@@ -25,7 +25,7 @@ CAMELS/Caravan/GRDC, SNOTEL, PhenoCam, CERES, MODIS LST/snow, GRUN) · P5 scorin
 
 - NO gap-filled values in any target. FLUXNET: keep a value only where its `_QC == 0`
   (measured); everything else NaN. Daily/monthly FLUXNET files are never read.
-- Test years 2018–2023; ~20% of sites held out, stratified by Köppen main class × IGBP.
+- Train 2000–2014; main test years 2015–2020; late test 2021–2023 scored only on NWIS CAMELS, SNOTEL, SCAN, USCRN (changed 2026-12-17 from test 2018–2023); ~20% of sites held out, stratified by Köppen main class × IGBP.
 - Benchmark period 2000–2023.
 - FLUXCOM-X, GLEAM, CSIF, LCSIF, filled LAI: optional-evaluation class only.
 - All real runs (audit, ingest, split draw, pytest) via `sbatch --account=glab`; login node
@@ -131,7 +131,7 @@ CAMELS/Caravan/GRDC, SNOTEL, PhenoCam, CERES, MODIS LST/snow, GRUN) · P5 scorin
 - Consumes: tower store site coords (`koppen`, `igbp`).
 - Produces: `draw_site_split(sites: pd.DataFrame, frac: float, seed: int) -> dict[str,
   list[str]]` (`{"train": [...], "test_space": [...]}`); JSON adds `test_years:
-  [2018..2023]`, seed, git SHA. Gridded block hold-out deferred to P2 (needs measured
+  [2015..2020]` (late_test_years [2021..2023], late_test_networks), seed, git SHA. Gridded block hold-out deferred to P2 (needs measured
   decorrelation length).
 
 - [ ] **Step 1:** Tests: deterministic for same seed; train ∩ test empty; per stratum

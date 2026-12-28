@@ -20,6 +20,7 @@ import functools
 
 import jax
 import jax.numpy as jnp
+from legoesm.land.canopy.config import LEAF_SURFACE_STOMATA
 from legoesm.land.leaf_biophysics import DIFFUSIVITY_RATIO_H2O_CO2
 from legoesm.land.stomata import ball_berry_gs, medlyn_gs
 from legoesm.thermo import (
@@ -55,6 +56,9 @@ _CF_MOLAR_VOLUME = 0.446
 # this value and the guard is inactive.  Value matches the DifferBESS ``g0``
 # default (CarbonWaterFluxes.py).  Binds only at near-complete stomatal closure.
 _GS_MIN_MOL = 1.0e-4
+
+# --- leaf surface layer (CLM4.5 technical note eqs. 8.31-8.34) ---
+_GB_RATIO_H2O_CO2 = 1.4   # [-] conductance for vapour over that for CO2, leaf boundary layer
 
 # Saturation vapour pressure and its first/second temperature derivatives come
 # from the shared ``legoesm.thermo`` Alduchov-Eskridge (1996) AERK water + AERKi
@@ -151,6 +155,12 @@ def saturation_specific_humidity(T: jax.Array, p: jax.Array) -> jax.Array:
     return constants.epsilon * e_s / (p - (1.0 - constants.epsilon) * e_s)
 
 
+def capped_relative_humidity(e, es, width):
+    """``e/es`` with the smooth cap at 1 described in :func:`canopy_met_variables`."""
+    r = e / jnp.maximum(es, 1e-6)
+    return r - width * jax.nn.softplus((r - 1.0) / width)
+
+
 @functools.partial(jax.jit, static_argnames=("rh_cap_width",))
 def canopy_met_variables(
     Ps: jax.Array,
@@ -189,9 +199,8 @@ def canopy_met_variables(
     # canopy) put the hard cap's kink on the Ball-Berry gs -> Ci rows of the
     # canopy Newton solve, which then stalled (replay of 857 stalled production
     # columns: 105 -> 697 converge).  Bias -w*ln2 at r = 1, -5e-4 at r = 0.97.
-    _r = e_c / jnp.maximum(es_c, 1e-6)
     # r >= 0, so RH_c >= -w*exp(-1/w) (a denormal); no lower clip (no kink).
-    RH_c  = _r - rh_cap_width * jax.nn.softplus((_r - 1.0) / rh_cap_width)
+    RH_c  = capped_relative_humidity(e_c, es_c, rh_cap_width)
 
     # Latent heat (temperature-corrected) and psychrometric constant
     # One latent heat for the codebase (user decision 2026-09-30): the core
@@ -207,7 +216,62 @@ def canopy_met_variables(
 # Stomatal conductance dispatch (Ball-Berry or Medlyn)
 # ---------------------------------------------------------------------------
 
-def _compute_gs_and_ci(
+def _ball_berry_leaf_surface(An, RH_leaf, Ca, gb, m, b0):
+    """Ball-Berry conductance with CO2 and humidity at the leaf surface.
+
+    CLM4.5 technical note eqs. 8.1 and 8.31-8.35 (CTSM ``PhotosynthesisMod``
+    ``ci_func``): CO2 and vapour cross the leaf boundary layer ``gb`` before the
+    stomata, so the surface holds ``Cs = Ca - 1.4 An/gb`` and a humidity between
+    that of the canopy air and saturation, set by the two conductances in series.
+    Inserted in ``gs = m An hs/Cs + b0`` this is a quadratic in ``gs``.
+
+    ``RH_leaf`` is the vapour pressure of the canopy air over saturation at LEAF
+    temperature [-]; ``gb``, ``gs``, ``b0`` in mol m-2 s-1.  Returns ``(gs, Ci)``;
+    ``Ci`` is what the uptake ``An`` leaves in the leaf and is negative where a trial
+    uptake exceeds the supply (the canopy residual handles that).
+
+    KNOWN DIFFERENCES vs CLM, both from the caller: ``m`` carries the soil-moisture
+    stress (CLM stresses only the capacity and ``b0``), and ``b0`` is per leaf class
+    and ground area (CLM: per leaf area).
+    """
+    A = jnp.maximum(An, 0.0)
+    Cs = jnp.maximum(Ca - _GB_RATIO_H2O_CO2 * A / gb, 1.0)
+    b = Cs * (gb - b0) - m * A
+    c = -gb * (Cs * b0 + m * A * RH_leaf)
+    s = jnp.sqrt(b * b - 4.0 * Cs * c)
+    # the positive root, in the form that does not cancel
+    up = b > 0.0
+    gs = jnp.where(up, -2.0 * c / jnp.where(up, b + s, 1.0), (s - b) / (2.0 * Cs))
+    gs = jnp.maximum(gs, _GS_MIN_MOL)
+    return gs, Ca - A * (_GB_RATIO_H2O_CO2 / gb + DIFFUSIVITY_RATIO_H2O_CO2 / gs)
+
+
+def _medlyn_leaf_surface(An, D_kPa, Ca, gb, g1, g0):
+    """Medlyn conductance with CO2 and vapour deficit at the leaf surface, as CLM5.
+
+    CTSM release-clm5.0 ``PhotosynthesisMod`` ``ci_func_PHS``: ``gs = g0 + s (1 + g1/sqrt(Ds))``,
+    ``s = 1.6 An/Cs``, ``Cs`` as in :func:`_ball_berry_leaf_surface` and
+    ``Ds = D gb/(gb + gs)`` the deficit at the leaf surface.  The same quadratic in
+    ``gs``; its larger root, in a form that does not cancel.  Like every stomatal
+    model here (and CLM5) it has a kink where the uptake ends, finite on both sides.
+
+    KNOWN DIFFERENCES: ``Cs`` is floored at 1 ppm (CLM5: 1e-4 ppm; both catch trial
+    states only); at night and in drought ``gs`` never falls below ``_GS_MIN_MOL``
+    (CLM5 scales ``g0`` = 1e-4 with the soil moisture stress down to 1e-6); the 50 Pa
+    floor of ``D`` is smooth (``solver._stomatal_humidity``).
+
+    ``D_kPa``: saturation at LEAF temperature minus the canopy air's vapour pressure
+    [kPa], positive; ``g1`` [kPa^0.5]; the rest and the returned ``(gs, Ci)`` as there.
+    """
+    A = jnp.maximum(An, 0.0)
+    s = DIFFUSIVITY_RATIO_H2O_CO2 * A / jnp.maximum(Ca - _GB_RATIO_H2O_CO2 * A / gb, 1.0)
+    r = g1 * s / jnp.sqrt(D_kPa)
+    gs = g0 + s + 0.5 * r * r / gb + r * jnp.sqrt(1.0 + (g0 + s) / gb + 0.25 * (r / gb) ** 2)
+    gs = jnp.maximum(gs, _GS_MIN_MOL)
+    return gs, Ca - A * (_GB_RATIO_H2O_CO2 / gb + DIFFUSIVITY_RATIO_H2O_CO2 / gs)
+
+
+def compute_gs_and_ci(
     An: jax.Array,
     RH_c: jax.Array,
     VPD_c: jax.Array,
@@ -217,11 +281,14 @@ def _compute_gs_and_ci(
     m: jax.Array,
     b0: jax.Array,
     stomatal_model: str,
+    Rb: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Stomatal conductance and intercellular CO2 closure for a leaf.
 
-    Dispatches between Ball-Berry (RH-based) and Medlyn (VPD-based) based
-    on the ``stomatal_model`` static argument.  Both models use the same
+    Dispatches between Ball-Berry (RH-based), Medlyn (VPD-based) and CLM's forms of
+    both at the leaf surface (:func:`_ball_berry_leaf_surface`,
+    :func:`_medlyn_leaf_surface`, need ``Rb``) based
+    on the ``stomatal_model`` static argument.  All use the same
     per-leaf ``(m, b0)`` pair — ``m`` is interpreted as the Ball-Berry
     slope ``g1_bb`` for ``"ball_berry"`` and as the Medlyn slope ``g1_med``
     [kPa^0.5] for ``"medlyn"``; ``b0`` is the residual conductance in both
@@ -230,16 +297,19 @@ def _compute_gs_and_ci(
     Parameters
     ----------
     An     : net assimilation [μmol CO2 / m^2 / s]
-    RH_c   : canopy-air relative humidity [-]  (used by Ball-Berry)
+    RH_c   : canopy-air relative humidity [-]  (used by Ball-Berry); for
+             ``"ball_berry_clm"`` relative to saturation at LEAF temperature; for
+             ``"medlyn_clm"`` the deficit against that saturation [Pa]
     VPD_c  : canopy-air vapour pressure deficit [Pa]  (converted to
              kPa inside for Medlyn; unused by Ball-Berry)
     Ca     : ambient CO2 [μmol / mol]
     Tf     : leaf temperature [K]  (for mol → m/s unit conversion)
     Ps     : surface pressure [Pa]
     m, b0  : stomatal slope and intercept (see above)
-    stomatal_model : ``"ball_berry"`` | ``"medlyn"`` — static Python string
-                     captured in a ``functools.partial`` closure; never
-                     traced by JAX.
+    stomatal_model : ``"ball_berry"`` | ``"medlyn"`` | ``"ball_berry_clm"`` |
+                     ``"medlyn_clm"`` — static Python string captured in a
+                     ``functools.partial`` closure; never traced by JAX.
+    Rb     : leaf boundary-layer resistance [s m-1], CLM's forms only
 
     Returns
     -------
@@ -248,6 +318,13 @@ def _compute_gs_and_ci(
     # ``stomatal_model`` is a static Python string (see the jitting caller's
     # static_argnames), so this dispatch is resolved at trace time — a typo must
     # raise, not silently run the other model (matches solve_coupled_farquhar_ci).
+    if stomatal_model in LEAF_SURFACE_STOMATA:
+        mol = _CF_MOLAR_VOLUME * (constants.T_freeze / Tf) * (Ps / _Ps0) * 1e2   # coeff-ok: fixed molar-volume unit factor → [mol m-3]
+        gs_mol, Ci = (
+            _ball_berry_leaf_surface(An, RH_c, Ca, mol / Rb, m, b0)
+            if stomatal_model == "ball_berry_clm" else
+            _medlyn_leaf_surface(An, RH_c / 1000.0, Ca, mol / Rb, m, b0))   # coeff-ok: Pa→kPa
+        return mol / gs_mol, gs_mol / mol, Ci
     if stomatal_model == "medlyn":
         VPD_kPa = jnp.maximum(VPD_c, 50.0) / 1000.0  # coeff-ok: 50 Pa (0.05 kPa) VPD floor; Pa→kPa
         gs_mol = medlyn_gs(An, VPD_kPa, Ca, m, b0)
@@ -256,7 +333,8 @@ def _compute_gs_and_ci(
     else:
         raise ValueError(
             f"unknown stomatal_model {stomatal_model!r}; the stomatal "
-            "conductance scheme must be one of {'ball_berry', 'medlyn'}")
+            "conductance scheme must be one of {'ball_berry', 'medlyn', "
+            "'ball_berry_clm', 'medlyn_clm'}")
 
     # Minimum cuticular conductance: keep gs > 0 even at full water stress with
     # the legacy ``stress_b0=True`` (m = b0 = 0), otherwise the leaf gs/Ci/An
@@ -279,6 +357,22 @@ def _compute_gs_and_ci(
     rs = 1.0 / (gs_mol / cf * 1e-2)   # coeff-ok: fixed molar-volume unit factor → [s m-1]
     gs = 1.0 / rs                      # [m s-1]
     return rs, gs, Ci
+
+
+def _leaf_conductance(An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb, leaf_share):
+    """:func:`compute_gs_and_ci` for a canopy whose boundary layer ``Rb`` counts
+    stems too; the leaves are ``leaf_share`` of its area (``None`` = all of it).
+
+    Only leaves transpire, through a boundary layer of their own, ``Rb/leaf_share``.
+    What this adds to ``Rb`` is returned with the stomata, in series, so that ``Rb``
+    and the returned conductance together give the leaves' vapour flux.
+    """
+    if leaf_share is None:
+        return compute_gs_and_ci(An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb)
+    rs, _, Ci = compute_gs_and_ci(
+        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb / leaf_share)
+    rs = rs + Rb * (1.0 / leaf_share - 1.0)
+    return rs, 1.0 / rs, Ci
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +401,7 @@ def leaf_energy_balance_bt(
     fwet: jax.Array = 0.0,
     stomatal_model: str = "ball_berry",
     le_cap_mode: str = "soft",
+    leaf_share: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Leaf energy balance via direct bulk transfer (BT).
 
@@ -341,15 +436,18 @@ def leaf_energy_balance_bt(
     rhoa   : air density [kg m-3]
     Rb     : boundary-layer resistance [s m-1]
     m, b0  : stomatal slope and intercept (Ball-Berry or Medlyn; see
-             ``_compute_gs_and_ci``)
-    stomatal_model : ``"ball_berry"`` | ``"medlyn"`` — static argument.
+             ``compute_gs_and_ci``)
+    stomatal_model : ``"ball_berry"`` | ``"medlyn"`` | ``"ball_berry_clm"`` —
+             static argument.
+    leaf_share : leaves' share of the area ``Rb`` counts (stems do not
+             transpire; :func:`_leaf_conductance`); None = all leaves.
 
     Returns
     -------
     Rn, LE, H, Tf_new, gs, Ci
     """
-    _rs, gs, Ci = _compute_gs_and_ci(
-        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model)
+    _rs, gs, Ci = _leaf_conductance(
+        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb, leaf_share)
 
     Rn = ASW + ALW
     # Series leaf latent-heat conductance written directly in gs (= 1/rs):
@@ -413,6 +511,7 @@ def leaf_energy_balance_pm(
     fwet: jax.Array = 0.0,
     stomatal_model: str = "ball_berry",
     le_cap_mode: str = "soft",
+    leaf_share: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Leaf energy balance via second-order Penman-Monteith (Paw & Gao 1988).
 
@@ -427,8 +526,8 @@ def leaf_energy_balance_pm(
     -------
     Rn, LE, H, Tf_new, gs, Ci
     """
-    rs, gs, Ci = _compute_gs_and_ci(
-        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model)
+    rs, gs, Ci = _leaf_conductance(
+        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb, leaf_share)
 
     Rn = ASW + ALW
     # Wet/dry vapour-conductance blend -> effective canopy resistance.  The

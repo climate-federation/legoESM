@@ -102,12 +102,11 @@ class TestNullSpace:
 
     def test_grad_constant_cubesphere(self, cs_grid):
         """Gradient of a constant field must be zero on cubed-sphere."""
-        from legoesm.core.operators import gradient_x, gradient_y
+        from legoesm.core.operators_cdgrid import arakawa_lamb_gradient
         phi = _constant_field_cs(cs_grid, 7.0)
-        gx = gradient_x(phi, cs_grid)
-        gy = gradient_y(phi, cs_grid)
-        assert float(jnp.max(jnp.abs(gx.data))) < 1e-10
-        assert float(jnp.max(jnp.abs(gy.data))) < 1e-10
+        gx, gy = arakawa_lamb_gradient(phi.data, create_cubed_sphere_cdgrid(cs_grid))
+        assert float(jnp.max(jnp.abs(gx))) < 1e-10
+        assert float(jnp.max(jnp.abs(gy))) < 1e-10
 
     def test_grad_constant_latlon(self, ll_grid):
         """Gradient of a constant field must be zero on lat-lon."""
@@ -129,10 +128,10 @@ class TestNullSpace:
 
     def test_laplacian_constant_cubesphere(self, cs_grid):
         """Laplacian of a constant must be zero on cubed-sphere."""
-        from legoesm.core.operators import laplacian
+        from legoesm.core.operators import laplacian_compact
         phi = _constant_field_cs(cs_grid, 3.14)
-        lap = laplacian(phi, cs_grid)
-        assert float(jnp.max(jnp.abs(lap.data))) < 1e-8
+        lap = laplacian_compact(phi.data, cs_grid)
+        assert float(jnp.max(jnp.abs(lap))) < 1e-8
 
     def test_laplacian_constant_latlon(self, ll_grid):
         """Laplacian of a constant must be zero on lat-lon."""
@@ -149,16 +148,19 @@ class TestNullSpace:
         Solid-body rotation: u = U0*cos(lat), v = 0 in geographic coords.
         This is a non-divergent flow, so div(u,v) should vanish.
         """
-        from legoesm.core.operators import divergence
+        from legoesm.core.operators_cdgrid import (
+            center_to_dgrid_vector, dgrid_to_cgrid, cgrid_divergence,
+        )
         U0 = 10.0
         u_geo = U0 * jnp.cos(cs_grid.lat)
         v_geo = jnp.zeros_like(u_geo)
         u_local = u_geo * cs_grid.cos_angle + v_geo * cs_grid.sin_angle
         v_local = -u_geo * cs_grid.sin_angle + v_geo * cs_grid.cos_angle
-        u_f = Field(data=u_local, name="u", dims=("face", "x", "y"), units="m/s")
-        v_f = Field(data=v_local, name="v", dims=("face", "x", "y"), units="m/s")
-        div = divergence(u_f, v_f, cs_grid)
-        max_div = float(jnp.max(jnp.abs(div.data)))
+        cd = create_cubed_sphere_cdgrid(cs_grid)
+        u_d, v_d = center_to_dgrid_vector(u_local, v_local, cd)
+        u_c, v_c = dgrid_to_cgrid(u_d, v_d, cd)
+        div = cgrid_divergence(u_c, v_c, cd)
+        max_div = float(jnp.max(jnp.abs(div)))
         dx_min = _dx_min_cs(cs_grid)
         scale = U0 / dx_min
         # Cubed-sphere face boundaries introduce O(dx) error for vector fields
@@ -239,11 +241,11 @@ class TestNullSpace:
 
     def test_hyperdiff_constant_cubesphere(self, cs_grid):
         """Hyperdiffusion (nabla^4) of a constant field must be zero on cubed-sphere."""
-        from legoesm.core.operators import hyperdiffusion
+        from legoesm.core.operators import laplacian_compact
         phi = _constant_field_cs(cs_grid, 5.0)
         coeff = 1.0e10  # arbitrary nonzero coefficient
-        result = hyperdiffusion(phi, cs_grid, coeff)
-        max_val = float(jnp.max(jnp.abs(result.data)))
+        result = -coeff * laplacian_compact(laplacian_compact(phi.data, cs_grid), cs_grid)
+        max_val = float(jnp.max(jnp.abs(result)))
         assert max_val < 1e-6, (
             f"nabla^4(constant) = {max_val:.3e} on cubed-sphere, expected ~0"
         )
@@ -269,21 +271,13 @@ class TestNullSpace:
 class TestCurlGrad:
     """curl(grad(phi)) must vanish for any smooth scalar phi."""
 
-    def test_curl_grad_cubesphere(self, cs_grid):
-        """curl(grad(phi)) = 0 on cubed-sphere A-grid.
-
-        The identity is exact in the continuous case. For 2nd-order FD,
-        the commutator error is O(dx^2), so we check relative to the
-        field magnitude rather than requiring machine zero.
-        """
-        from legoesm.core.operators import gradient_x, gradient_y, curl_z
+    def test_curl_grad_cubesphere(self, cs_grid, cd_grid):
+        """Physical corner gradient followed by D-grid circulation has small curl."""
+        from legoesm.core.operators_cdgrid import arakawa_lamb_gradient, dgrid_vorticity
         phi = _smooth_scalar_cs(cs_grid)
-        gx = gradient_x(phi, cs_grid)
-        gy = gradient_y(phi, cs_grid)
-        vort = curl_z(gx, gy, cs_grid)
-        max_vort = float(jnp.max(jnp.abs(vort.data)))
-        # curl(grad) should be near machine precision for smooth fields
-        # The absolute value matters more than scaling by grad/dx
+        gx, gy = arakawa_lamb_gradient(phi.data, cd_grid)
+        vort = dgrid_vorticity(gx, gy, cd_grid)
+        max_vort = float(jnp.max(jnp.abs(vort)))
         assert max_vort < 1e-10, f"|curl(grad)| = {max_vort:.3e} on cubed-sphere"
 
     def test_curl_grad_latlon(self, ll_grid):
@@ -322,25 +316,6 @@ class TestCurlGrad:
 class TestLaplacianConsistency:
     """The Laplacian computed directly must agree with div(grad)."""
 
-    def test_lap_eq_divgrad_cubesphere(self, cs_grid):
-        """On cubed-sphere, laplacian() IS div(grad()), so this verifies
-        that identity and also checks compact Laplacian correlation."""
-        from legoesm.core.operators import laplacian, laplacian_compact, gradient_x, gradient_y, divergence
-        phi = _smooth_scalar_cs(cs_grid)
-        gx = gradient_x(phi, cs_grid)
-        gy = gradient_y(phi, cs_grid)
-        divgrad = divergence(gx, gy, cs_grid)
-        lap = laplacian(phi, cs_grid)
-        # These should be identical since laplacian() = div(grad())
-        diff = float(jnp.max(jnp.abs(lap.data - divgrad.data)))
-        assert diff < 1e-12, f"laplacian != div(grad): max diff = {diff:.3e}"
-
-        # Compact Laplacian uses a different stencil but same sign/magnitude
-        lap_compact = laplacian_compact(phi.data, cs_grid)
-        corr = float(jnp.corrcoef(
-            lap.data.ravel(), lap_compact.ravel()
-        )[0, 1])
-        assert corr > 0.9, f"Compact vs composed Laplacian correlation = {corr:.3f}"
 
     def test_lap_eq_divgrad_latlon(self, ll_grid):
         """On lat-lon, the laplacian uses compact stencil; check vs div(grad)."""
@@ -383,51 +358,23 @@ class TestAdjointConsistency:
     \int grad(phi) . F dA = -\int phi * div(F) dA
 
     This is critical for energy conservation and 4D-Var correctness.
-    At coarse resolution (C8, 16x32) the adjoint error is O(dx^2),
-    so we use a generous tolerance.
+    The remaining lat-lon test uses its measured 16x32 error bound.
+    The invalid collocated cube APIs are checked for absence instead.
     """
 
-    def test_adjoint_grad_div_cubesphere(self, cs_grid):
-        """<grad(phi), F> ~ -<phi, div(F)> on cubed-sphere."""
-        from legoesm.core.operators import (
-            gradient_x, gradient_y, divergence, global_integral,
+    @pytest.mark.parametrize(("module", "name"), [
+        ("legoesm.core.operators", name) for name in (
+            "gradient_x", "gradient_y", "gradient", "divergence",
+            "laplacian", "hyperdiffusion",
         )
-        from legoesm.grids.cubed_sphere import rotate_winds_geo_to_grid
+    ] + [("legoesm.ocean.dynamics.barotropic", "barotropic_substeps")])
+    def test_retired_cube_operators_absent(self, module, name):
+        """The non-orthogonal cube must not expose the retired A-grid API."""
+        import importlib
 
-        phi_data = jnp.cos(cs_grid.lat) * jnp.sin(cs_grid.lon)
-        # F = R grad(phi) analytically, so both integrals are positive.
-        u_data, v_data = rotate_winds_geo_to_grid(
-            jnp.cos(cs_grid.lon), -jnp.sin(cs_grid.lat) * jnp.sin(cs_grid.lon),
-            cs_grid.angle,
-        )
-
-        phi_f = Field(data=phi_data, name="phi", dims=("face", "x", "y"), units="1")
-        u_f = Field(data=u_data, name="u", dims=("face", "x", "y"), units="1")
-        v_f = Field(data=v_data, name="v", dims=("face", "x", "y"), units="1")
-
-        gx = gradient_x(phi_f, cs_grid)
-        gy = gradient_y(phi_f, cs_grid)
-        integrand_lhs = Field(
-            data=gx.data * u_data + gy.data * v_data,
-            name="lhs", dims=("face", "x", "y"), units="1",
-        )
-        lhs = float(global_integral(integrand_lhs, cs_grid))
-
-        div_F = divergence(u_f, v_f, cs_grid)
-        integrand_rhs = Field(
-            data=-phi_data * div_F.data,
-            name="rhs", dims=("face", "x", "y"), units="1",
-        )
-        rhs = float(global_integral(integrand_rhs, cs_grid))
-        assert lhs > 0 and rhs > 0
-
-        # At C8 resolution the adjoint is only approximate (O(dx^2))
-        scale = max(abs(lhs), abs(rhs), 1e-30)
-        rel_err = abs(lhs - rhs) / scale
-        assert rel_err < 1.0, (
-            f"Adjoint test: LHS={lhs:.6e}, RHS={rhs:.6e}, rel_err={rel_err:.3e}. "
-            f"Expected O(dx^2) error at coarse resolution."
-        )
+        operators = importlib.import_module(module)
+        with pytest.raises(AttributeError, match=name):
+            getattr(operators, name)
 
     def test_adjoint_grad_div_latlon(self, ll_grid):
         """<grad(phi), F> ~ -<phi, div(F)> on lat-lon."""
@@ -520,25 +467,6 @@ class TestSpectralLaplacianEigenvalue:
 class TestDivCurl:
     """The divergence of a curl-derived vector field should be ~0."""
 
-    def test_div_of_curl_field_cubesphere(self, cs_grid):
-        """Construct a non-divergent field from a stream function,
-        then check its divergence vanishes.
-
-        Given psi, let (u, v) = (-dpsi/dy, dpsi/dx) => div(u,v) = 0.
-        """
-        from legoesm.core.operators import gradient_x, gradient_y, divergence
-        psi_data = jnp.sin(cs_grid.lat) * jnp.cos(cs_grid.lon)
-        psi = Field(data=psi_data, name="psi", dims=("face", "x", "y"), units="m2/s")
-        dpsi_dx = gradient_x(psi, cs_grid)
-        dpsi_dy = gradient_y(psi, cs_grid)
-        u_f = Field(data=-dpsi_dy.data, name="u", dims=("face", "x", "y"), units="m/s")
-        v_f = Field(data=dpsi_dx.data, name="v", dims=("face", "x", "y"), units="m/s")
-        div = divergence(u_f, v_f, cs_grid)
-        max_div = float(jnp.max(jnp.abs(div.data)))
-        grad_scale = float(jnp.max(jnp.sqrt(dpsi_dx.data**2 + dpsi_dy.data**2)))
-        dx_min = _dx_min_cs(cs_grid)
-        rel = max_div / (grad_scale / dx_min + 1e-30)
-        assert rel < 0.5, f"|div(curl-field)| / (grad_scale/dx) = {rel:.3e}"
 
     def test_div_of_curl_field_latlon(self, ll_grid):
         """Same test on lat-lon grid."""
@@ -566,14 +494,13 @@ class TestLaplacianIntegralZero:
     sphere must vanish (by the divergence theorem)."""
 
     def test_integral_lap_cubesphere(self, cs_grid):
-        from legoesm.core.operators import laplacian, global_integral
+        from legoesm.core.operators import laplacian_compact
         phi = _smooth_scalar_cs(cs_grid)
-        lap = laplacian(phi, cs_grid)
-        integral = float(global_integral(lap, cs_grid))
-        scale = float(cs_grid.total_area) * float(jnp.max(jnp.abs(lap.data)))
+        lap = laplacian_compact(phi.data, cs_grid)
+        integral = float(jnp.sum(lap * cs_grid.area))
+        scale = float(cs_grid.total_area) * float(jnp.max(jnp.abs(lap)))
         rel = abs(integral) / (scale + 1e-30)
-        # At C8 the boundary errors are O(dx^2), allow 5%
-        assert rel < 0.05, f"Integral of Laplacian / scale = {rel:.3e}"
+        assert rel < 0.05, f"Integral of compact Laplacian / scale = {rel:.3e}"
 
     def test_integral_lap_latlon(self, ll_grid):
         from legoesm.core.operators_latlon import laplacian, global_integral

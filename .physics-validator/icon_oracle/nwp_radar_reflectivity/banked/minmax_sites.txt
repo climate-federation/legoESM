@@ -1,0 +1,322 @@
+# gfortran 10.2 -O0 oracle object: every maxsd/minsd with the 6 preceding lines.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1add:	48 0f af 85 00 ec ff 	imul   -0x1400(%rbp),%rax
+    1ae4:	ff 
+    1ae5:	48 01 c2             	add    %rax,%rdx
+    1ae8:	48 8b 85 f8 fe ff ff 	mov    -0x108(%rbp),%rax
+    1aef:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1af4:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1af8:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1b6d:	48 0f af 85 e0 eb ff 	imul   -0x1420(%rbp),%rax
+    1b74:	ff 
+    1b75:	48 01 c2             	add    %rax,%rdx
+    1b78:	48 8b 85 b8 fe ff ff 	mov    -0x148(%rbp),%rax
+    1b7f:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1b84:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1b88:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1bf6:	48 0f af 85 d0 eb ff 	imul   -0x1430(%rbp),%rax
+    1bfd:	ff 
+    1bfe:	48 01 c2             	add    %rax,%rdx
+    1c01:	48 8b 85 98 fe ff ff 	mov    -0x168(%rbp),%rax
+    1c08:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1c0d:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1c11:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1c7f:	48 0f af 85 c0 eb ff 	imul   -0x1440(%rbp),%rax
+    1c86:	ff 
+    1c87:	48 01 c2             	add    %rax,%rdx
+    1c8a:	48 8b 85 78 fe ff ff 	mov    -0x188(%rbp),%rax
+    1c91:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1c96:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1c9a:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1d08:	48 0f af 85 b0 eb ff 	imul   -0x1450(%rbp),%rax
+    1d0f:	ff 
+    1d10:	48 01 c2             	add    %rax,%rdx
+    1d13:	48 8b 85 58 fe ff ff 	mov    -0x1a8(%rbp),%rax
+    1d1a:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1d1f:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1d23:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1d91:	48 0f af 85 a0 eb ff 	imul   -0x1460(%rbp),%rax
+    1d98:	ff 
+    1d99:	48 01 c2             	add    %rax,%rdx
+    1d9c:	48 8b 85 38 fe ff ff 	mov    -0x1c8(%rbp),%rax
+    1da3:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1da8:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1dac:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1e1a:	48 0f af 85 90 eb ff 	imul   -0x1470(%rbp),%rax
+    1e21:	ff 
+    1e22:	48 01 c2             	add    %rax,%rdx
+    1e25:	48 8b 85 18 fe ff ff 	mov    -0x1e8(%rbp),%rax
+    1e2c:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1e31:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1e35:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1ea3:	48 0f af 85 80 eb ff 	imul   -0x1480(%rbp),%rax
+    1eaa:	ff 
+    1eab:	48 01 c2             	add    %rax,%rdx
+    1eae:	48 8b 85 f8 fd ff ff 	mov    -0x208(%rbp),%rax
+    1eb5:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1eba:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1ebe:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    1f7d:	ff 
+    1f7e:	48 01 c2             	add    %rax,%rdx
+    1f81:	48 8b 45 a0          	mov    -0x60(%rbp),%rax
+    1f85:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    1f8a:	f2 0f 58 c8          	addsd  %xmm0,%xmm1
+    1f8e:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1f92:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    2044:	ff 
+    2045:	48 01 c2             	add    %rax,%rdx
+    2048:	48 8b 45 98          	mov    -0x68(%rbp),%rax
+    204c:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    2051:	f2 0f 58 c8          	addsd  %xmm0,%xmm1
+    2055:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    2059:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    20c7:	48 98                	cltq   
+    20c9:	49 0f af c7          	imul   %r15,%rax
+    20cd:	48 01 c2             	add    %rax,%rdx
+    20d0:	48 8b 85 d8 fd ff ff 	mov    -0x228(%rbp),%rax
+    20d7:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    20dc:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    20e0:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    2150:	48 98                	cltq   
+    2152:	49 0f af c6          	imul   %r14,%rax
+    2156:	48 01 c2             	add    %rax,%rdx
+    2159:	48 8b 85 b8 fd ff ff 	mov    -0x248(%rbp),%rax
+    2160:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    2165:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    2169:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    21d4:	48 0f af 85 70 eb ff 	imul   -0x1490(%rbp),%rax
+    21db:	ff 
+    21dc:	48 01 c2             	add    %rax,%rdx
+    21df:	48 8b 85 98 fd ff ff 	mov    -0x268(%rbp),%rax
+    21e6:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    21eb:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    21ef:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    2264:	48 0f af 85 60 eb ff 	imul   -0x14a0(%rbp),%rax
+    226b:	ff 
+    226c:	48 01 c2             	add    %rax,%rdx
+    226f:	48 8b 85 78 fd ff ff 	mov    -0x288(%rbp),%rax
+    2276:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    227b:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    227f:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    22d4:	66 0f 28 c8          	movapd %xmm0,%xmm1
+    22d8:	f2 0f 10 85 48 fd ff 	movsd  -0x2b8(%rbp),%xmm0
+    22df:	ff 
+    22e0:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    22e4:	f2 0f 10 8d f0 fa ff 	movsd  -0x510(%rbp),%xmm1
+    22eb:	ff 
+    22ec:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    22e0:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    22e4:	f2 0f 10 8d f0 fa ff 	movsd  -0x510(%rbp),%xmm1
+    22eb:	ff 
+    22ec:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+    22f0:	f2 0f 10 8d e8 fa ff 	movsd  -0x518(%rbp),%xmm1
+    22f7:	ff 
+    22f8:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    2315:	66 0f 28 c8          	movapd %xmm0,%xmm1
+    2319:	f2 0f 10 85 38 fd ff 	movsd  -0x2c8(%rbp),%xmm0
+    2320:	ff 
+    2321:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    2325:	f2 0f 10 8d 30 f1 ff 	movsd  -0xed0(%rbp),%xmm1
+    232c:	ff 
+    232d:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    2321:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    2325:	f2 0f 10 8d 30 f1 ff 	movsd  -0xed0(%rbp),%xmm1
+    232c:	ff 
+    232d:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+    2331:	f2 0f 10 8d 28 f1 ff 	movsd  -0xed8(%rbp),%xmm1
+    2338:	ff 
+    2339:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    2359:	66 0f 28 c8          	movapd %xmm0,%xmm1
+    235d:	f2 0f 10 85 28 fd ff 	movsd  -0x2d8(%rbp),%xmm0
+    2364:	ff 
+    2365:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    2369:	f2 0f 10 8d 60 f4 ff 	movsd  -0xba0(%rbp),%xmm1
+    2370:	ff 
+    2371:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    2365:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    2369:	f2 0f 10 8d 60 f4 ff 	movsd  -0xba0(%rbp),%xmm1
+    2370:	ff 
+    2371:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+    2375:	f2 0f 10 8d 58 f4 ff 	movsd  -0xba8(%rbp),%xmm1
+    237c:	ff 
+    237d:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    239d:	66 0f 28 c8          	movapd %xmm0,%xmm1
+    23a1:	f2 0f 10 85 18 fd ff 	movsd  -0x2e8(%rbp),%xmm0
+    23a8:	ff 
+    23a9:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    23ad:	f2 0f 10 8d 00 ef ff 	movsd  -0x1100(%rbp),%xmm1
+    23b4:	ff 
+    23b5:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    23a9:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    23ad:	f2 0f 10 8d 00 ef ff 	movsd  -0x1100(%rbp),%xmm1
+    23b4:	ff 
+    23b5:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+    23b9:	f2 0f 10 8d f8 ee ff 	movsd  -0x1108(%rbp),%xmm1
+    23c0:	ff 
+    23c1:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    23dd:	f2 0f 58 c1          	addsd  %xmm1,%xmm0
+    23e1:	66 0f 28 c8          	movapd %xmm0,%xmm1
+    23e5:	f2 0f 10 45 b0       	movsd  -0x50(%rbp),%xmm0
+    23ea:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    23ee:	f2 0f 10 8d c0 f8 ff 	movsd  -0x740(%rbp),%xmm1
+    23f5:	ff 
+    23f6:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    23ea:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    23ee:	f2 0f 10 8d c0 f8 ff 	movsd  -0x740(%rbp),%xmm1
+    23f5:	ff 
+    23f6:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+    23fa:	f2 0f 10 8d b8 f8 ff 	movsd  -0x748(%rbp),%xmm1
+    2401:	ff 
+    2402:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    241b:	f2 0f 58 c1          	addsd  %xmm1,%xmm0
+    241f:	66 0f 28 c8          	movapd %xmm0,%xmm1
+    2423:	f2 0f 10 45 a8       	movsd  -0x58(%rbp),%xmm0
+    2428:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    242c:	f2 0f 10 8d 90 f6 ff 	movsd  -0x970(%rbp),%xmm1
+    2433:	ff 
+    2434:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>:
+    2428:	f2 0f 5e c1          	divsd  %xmm1,%xmm0
+    242c:	f2 0f 10 8d 90 f6 ff 	movsd  -0x970(%rbp),%xmm1
+    2433:	ff 
+    2434:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+    2438:	f2 0f 10 8d 88 f6 ff 	movsd  -0x978(%rbp),%xmm1
+    243f:	ff 
+    2440:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    54d7:	ff 
+    54d8:	48 01 c2             	add    %rax,%rdx
+    54db:	48 8b 45 a8          	mov    -0x58(%rbp),%rax
+    54df:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    54e4:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 54ec <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x20f8>
+    54eb:	00 
+    54ec:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5580:	ff 
+    5581:	48 01 c2             	add    %rax,%rdx
+    5584:	48 8b 45 b0          	mov    -0x50(%rbp),%rax
+    5588:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    558d:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5595 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x21a1>
+    5594:	00 
+    5595:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    562e:	ff 
+    562f:	48 01 c2             	add    %rax,%rdx
+    5632:	48 8b 45 a8          	mov    -0x58(%rbp),%rax
+    5636:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    563b:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5643 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x224f>
+    5642:	00 
+    5643:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    58d2:	e8 00 00 00 00       	callq  58d7 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x24e3>
+    58d7:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 58df <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x24eb>
+    58de:	00 
+    58df:	f2 0f 59 c8          	mulsd  %xmm0,%xmm1
+    58e3:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 58eb <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x24f7>
+    58ea:	00 
+    58eb:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5a8f:	f2 0f 5c c1          	subsd  %xmm1,%xmm0
+    5a93:	f2 0f 11 85 00 fe ff 	movsd  %xmm0,-0x200(%rbp)
+    5a9a:	ff 
+    5a9b:	f2 0f 10 8d 00 fe ff 	movsd  -0x200(%rbp),%xmm1
+    5aa2:	ff 
+    5aa3:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    5aa7:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5a9b:	f2 0f 10 8d 00 fe ff 	movsd  -0x200(%rbp),%xmm1
+    5aa2:	ff 
+    5aa3:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    5aa7:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+    5aab:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5ab3 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x26bf>
+    5ab2:	00 
+    5ab3:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5ae9:	00 
+    5aea:	f2 0f 59 c1          	mulsd  %xmm1,%xmm0
+    5aee:	f2 0f 11 45 90       	movsd  %xmm0,-0x70(%rbp)
+    5af3:	f2 0f 10 4d 90       	movsd  -0x70(%rbp),%xmm1
+    5af8:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5b00 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x270c>
+    5aff:	00 
+    5b00:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5aff:	00 
+    5b00:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+    5b04:	f2 0f 11 45 90       	movsd  %xmm0,-0x70(%rbp)
+    5b09:	f2 0f 10 4d 90       	movsd  -0x70(%rbp),%xmm1
+    5b0e:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5b16 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x2722>
+    5b15:	00 
+    5b16:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5b77:	f2 0f 5c c1          	subsd  %xmm1,%xmm0
+    5b7b:	f2 0f 11 85 00 fe ff 	movsd  %xmm0,-0x200(%rbp)
+    5b82:	ff 
+    5b83:	f2 0f 10 8d 00 fe ff 	movsd  -0x200(%rbp),%xmm1
+    5b8a:	ff 
+    5b8b:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    5b8f:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5b83:	f2 0f 10 8d 00 fe ff 	movsd  -0x200(%rbp),%xmm1
+    5b8a:	ff 
+    5b8b:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    5b8f:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+    5b93:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5b9b <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x27a7>
+    5b9a:	00 
+    5b9b:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5fae:	f2 0f 10 45 90       	movsd  -0x70(%rbp),%xmm0
+    5fb3:	f2 0f 10 95 f0 fd ff 	movsd  -0x210(%rbp),%xmm2
+    5fba:	ff 
+    5fbb:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 5fc3 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x2bcf>
+    5fc2:	00 
+    5fc3:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+    5fc7:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5fd0:	f2 0f 10 45 90       	movsd  -0x70(%rbp),%xmm0
+    5fd5:	f2 0f 10 95 f0 fd ff 	movsd  -0x210(%rbp),%xmm2
+    5fdc:	ff 
+    5fdd:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 5fe5 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x2bf1>
+    5fe4:	00 
+    5fe5:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+    5fe9:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5fe5:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+    5fe9:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+    5fed:	f2 0f 11 45 90       	movsd  %xmm0,-0x70(%rbp)
+    5ff2:	f2 0f 10 4d 90       	movsd  -0x70(%rbp),%xmm1
+    5ff7:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 5fff <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x2c0b>
+    5ffe:	00 
+    5fff:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>:
+    5ffe:	00 
+    5fff:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+    6003:	f2 0f 11 45 90       	movsd  %xmm0,-0x70(%rbp)
+    6008:	f2 0f 10 4d 90       	movsd  -0x70(%rbp),%xmm1
+    600d:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 6015 <__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom+0x2c21>
+    6014:	00 
+    6015:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0

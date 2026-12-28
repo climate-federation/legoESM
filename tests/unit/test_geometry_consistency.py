@@ -821,6 +821,9 @@ _ATM_UNGATED = {
 }
 
 _OCEAN_GATED = {
+    "shard_cell_pytree_latlon": "_agree_ocean_mesh_entry",
+    "gather_cell_pytree_latlon": "_agree_ocean_mesh_entry",
+    "make_sharded_ocean_segment": "_agree_ocean_spmd_entry",
     "make_sharded_ocean_step": "_agree_ocean_spmd_entry",
     "make_sharded_ocean_step_global": "_agree_ocean_spmd_entry",
     "gather_state_latlon": "_agree_ocean_mesh_entry",
@@ -1017,6 +1020,8 @@ class TestReturnedClosuresAreGated:
         ("atm", "make_sharded_atm_latlon_segment_2d", "segment",
          "_agree_spmd_call"),
         ("ocean", "make_sharded_ocean_step", "sharded_step",
+         "_agree_ocean_spmd_call"),
+        ("ocean", "make_sharded_ocean_segment", "segment",
          "_agree_ocean_spmd_call"),
         ("ocean", "make_sharded_ocean_step_global", "sharded_step_global",
          "_agree_ocean_spmd_call"),

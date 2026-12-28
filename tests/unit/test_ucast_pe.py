@@ -30,7 +30,7 @@ from legoesm.atmosphere.dynamics.neural.ucast_pe import (
     UCastPrimitiveEquationConfig,
 )
 from legoesm.ml.ucast import UCast, UCastConfig, UNetBlock
-from legoesm.ml.channel_packing import PE3DChannelSpec
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 from legoesm.atmosphere.physics._shared import zero_like_tracers
 from legoesm.core.field import Field
 

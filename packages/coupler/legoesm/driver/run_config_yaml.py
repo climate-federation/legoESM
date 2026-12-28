@@ -61,7 +61,10 @@ def read_yaml_with_includes(path, _seen=None, renamed_keys=None) -> dict:
 
     Precedence: the including file's keys override the base it includes
     (base < file).  An ``include:`` path is resolved relative to the including
-    file.  Cycles and missing/non-mapping files raise.  Returns the merged raw
+    file.  A LIST of paths merges left to right, each with its own includes
+    (later wins): a run deck plus a forcing preset,
+    ``[../amip/amip_production.yaml, ../paleo/lgm_21ka.yaml]``.
+    Cycles and missing/non-mapping files raise.  Returns the merged raw
     dict; ``load_yaml_config`` then validates + type-coerces it.
     """
     import yaml
@@ -98,12 +101,14 @@ def read_yaml_with_includes(path, _seen=None, renamed_keys=None) -> dict:
     base_ref = doc.pop("include", None)
     merged: dict = {}
     if base_ref is not None:
-        if not isinstance(base_ref, str):
+        refs = base_ref if isinstance(base_ref, list) else [base_ref]
+        if not refs or not all(isinstance(r, str) for r in refs):
             raise SystemExit(
-                f"--config {path}: 'include' must be a single path string, "
-                f"got {type(base_ref).__name__}.")
-        merged.update(read_yaml_with_includes(p.parent / base_ref, _seen,
-                                             renamed_keys))
+                f"--config {path}: 'include' must be a path string or a list "
+                f"of path strings, got {base_ref!r}.")
+        for ref in refs:   # a later file overrides an earlier one
+            merged.update(read_yaml_with_includes(
+                p.parent / ref, set(_seen), renamed_keys))
     merged.update(doc)  # the including file overrides its base
     return merged
 
@@ -259,6 +264,7 @@ _ATM_SCALAR_PARAM_MAP: dict[str, str] = {
     "atm.micro.MorrisonConfig.fall_a_i": "morrison_fall_a_i",
     "atm.micro.MorrisonConfig.ice_snow_d_auto": "morrison_ice_snow_d_auto",
     "atm.micro.MorrisonConfig.hom_ice_nuc_N": "morrison_hom_ice_nuc_N",
+    "atm.micro.MorrisonConfig.ice_nuc_radius": "morrison_ice_nuc_radius",
     "atm.micro.MorrisonConfig.autocon_fact": "morrison_autocon_fact",
     "atm.micro.MorrisonConfig.accre_enhan_fact": "morrison_accre_enhan_fact",
     # convection -> _resolve_convection (physics_pipeline)
@@ -368,6 +374,13 @@ _ATM_SCALAR_PARAM_MAP: dict[str, str] = {
     "atm.gwd.HinesConfig.total_rms_wind": "hines_total_rms_wind",
     "atm.gwd.McFarlaneConfig.directional_spread": "mcfarlane_directional_spread",
     "atm.gwd.McFarlaneConfig.effgw_oro": "mcfarlane_effgw_oro",
+    "atm.gwd.CAM6RidgeConfig.effgw_rdg": "cam6_ridge_effgw_rdg",
+    "atm.gwd.CAM6RidgeConfig.cd_llb": "cam6_ridge_cd_llb",
+    "atm.gwd.CAM6RidgeConfig.c_gammamax": "cam6_ridge_c_gammamax",
+    "atm.gwd.CAM6RidgeConfig.frx0": "cam6_ridge_frx0",
+    "atm.gwd.CAM6RidgeConfig.frx1": "cam6_ridge_frx1",
+    "atm.gwd.CAM6RidgeConfig.fr_c": "cam6_ridge_fr_c",
+    "atm.gwd.CAM6RidgeConfig.prndl": "cam6_ridge_prndl",
     # NOTE: ``mcfarlane_k_wave`` is threaded too but has NO ``__param_spec__``
     # entry (its computed 2*pi/100e3 default is not a float literal, so the
     # AST-based spec gate never required one) — there is no qualified name to

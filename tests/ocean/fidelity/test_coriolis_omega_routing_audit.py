@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from legoesm import constants
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 
 _PROBE = os.path.join(
     os.path.dirname(__file__), "..", "..", "..", "scripts", "validate",

@@ -25,9 +25,11 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
-from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS
+from legoesm.core.time_utils import NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS
 from legoesm.grids.regridding import fill_missing_nearest_valid
 
+from legoesm.grids.regridding import regrid_monthly_latlon_to_grid
+from legoesm.core.time_utils import climatology_interp_indices
 from legoesm import constants
 
 logger = logging.getLogger(__name__)
@@ -858,94 +860,8 @@ def load_amip_forcing(
     )
 
 
-def regrid_monthly_latlon_to_grid(field, lat_src_deg, lon_src_deg, grid):
-    """Bilinearly regrid a ``(ntime, nlat, nlon)`` regular-lat-lon field to the
-    model grid's ``grid_shape_2d``.
-
-    Shared by the AMIP SST/SIC loader and the slab q-flux loader (one owner for
-    the lon-wrap + RegularGridInterpolator target construction — no duplicated
-    regrid).  ``lat_src_deg``/``lon_src_deg`` are the source axes in degrees;
-    ``grid`` exposes ``grid_lat``/``grid_lon`` in radians (2-D for lat-lon /
-    cubed-sphere, or ``grid.lat``/``grid.lon`` for Gaussian).  Returns a
-    float64 array of shape ``(ntime, *target_shape)``; out-of-range target
-    points extrapolate (``fill_value=None``) as in the AMIP path.
-    """
-    from scipy.interpolate import RegularGridInterpolator
-
-    field = np.asarray(field, dtype=np.float64)
-    lat_src = np.asarray(lat_src_deg, dtype=np.float64)
-    lon_src = np.asarray(lon_src_deg, dtype=np.float64)
-    # Wrap longitude for interpolation continuity (pad one column each end).
-    lon_wrapped = np.concatenate(
-        [lon_src[-1:] - 360.0, lon_src, lon_src[:1] + 360.0])
-    field_wrapped = np.concatenate(
-        [field[:, :, -1:], field, field[:, :, :1]], axis=2)
-
-    grid_lat = np.asarray(grid.grid_lat)
-    grid_lon = np.asarray(grid.grid_lon)
-    is_gaussian = grid_lat.ndim == 2 and not hasattr(grid, 'n')
-    if is_gaussian:
-        target_lat_1d = np.asarray(grid.lat) * 180.0 / np.pi
-        target_lon_1d = (np.asarray(grid.lon) * 180.0 / np.pi) % 360.0
-        target_lon_2d, target_lat_2d = np.meshgrid(target_lon_1d, target_lat_1d)
-        target_shape = grid_lat.shape
-    else:
-        target_lat_2d = grid_lat * 180.0 / np.pi
-        target_lon_2d = (grid_lon * 180.0 / np.pi) % 360.0
-        target_shape = grid_lat.shape
-
-    target_points = np.stack(
-        [target_lat_2d.ravel(), target_lon_2d.ravel()], axis=-1)
-    ntime = field.shape[0]
-    out = np.zeros((ntime, *target_shape), dtype=np.float64)
-    for t in range(ntime):
-        interp = RegularGridInterpolator(
-            (lat_src, lon_wrapped), field_wrapped[t],
-            method="linear", bounds_error=False, fill_value=None,
-        )
-        out[t] = interp(target_points).reshape(target_shape)
-    return out
 
 
-def climatology_interp_indices(times: jnp.ndarray, day: float):
-    """Bracketing indices + weight for cyclic/transient monthly interpolation.
-
-    Shared by the AMIP SST/SIC path (``get_forcing_at_time``) and any other
-    monthly-climatology forcing (e.g. the slab q-flux) so the delicate
-    cyclic-wrap / transient-hold logic lives in ONE place (no duplicated
-    numerics).  Returns ``(idx, idx_next, weight)`` such that
-    ``field[idx]*(1-weight) + field[idx_next]*weight`` is the value at ``day``:
-
-    * single record (``ntime == 1``) → ``(0, 0, 0.0)`` (returns field[0]);
-    * ≤12 records not spanning a year → wrap on a 365-day noleap period, closing
-      the Dec→Jan seam (Taylor et al. 2000 mid-month bcs);
-    * >12 records or ≥1-year span → transient: clamp to the interior and let the
-      [0,1] weight HOLD the endpoints past the record.
-
-    ``ntime`` is a static shape → the Python branches are JIT-safe; ``day`` and
-    the span/period are traced.
-    """
-    ntime = times.shape[0]
-    if ntime == 1:
-        zero = jnp.zeros((), dtype=jnp.int32)
-        return zero, zero, jnp.zeros((), dtype=times.dtype)
-    span = times[-1] - times[0]
-    if ntime > 12:
-        period = jnp.zeros((), dtype=times.dtype)
-    else:
-        period = jnp.where(span < 366.0, 365.0, 0.0)
-    wrap = period > 0
-    period_safe = jnp.where(wrap, period, 1.0)
-    day = jnp.where(wrap, times[0] + (day - times[0]) % period_safe, day)
-    idx = jnp.searchsorted(times, day, side="right") - 1
-    idx = jnp.where(wrap, jnp.clip(idx, 0, ntime - 1),
-                    jnp.clip(idx, 0, ntime - 2))
-    idx_next = jnp.where(wrap, jnp.mod(idx + 1, ntime), idx + 1)
-    t_i = times[idx]
-    t_next = times[idx_next] + jnp.where(wrap & (idx == ntime - 1), period, 0.0)
-    dt = jnp.maximum(t_next - t_i, 1e-10)  # avoid division by zero
-    weight = jnp.clip((day - t_i) / dt, 0.0, 1.0)
-    return idx, idx_next, weight
 
 
 def get_forcing_at_time(

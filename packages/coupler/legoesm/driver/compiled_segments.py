@@ -60,7 +60,7 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
 from legoesm.core.tracers import make_full_moisture_registry, option_tracer_units
 from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 from legoesm.thermo import saturation_mixing_ratio
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.time_utils import day_to_calendar
 
 logger = logging.getLogger(__name__)
 
@@ -1003,10 +1003,12 @@ _ConvectiveSegmentForcing = namedtuple(
     "_ConvectiveSegmentForcing", (*SegmentForcing._fields, "convective_intervals"))
 
 
-# Canonical GHG species ordering for the ghg_vmr array.  The three halogens
-# are present only when the GHG file carries them (else RRTMGP's fixed means);
-# a key missing here is silently dropped from every compiled lane.
-GHG_SPECIES_ORDER = ("co2", "ch4", "n2o", "cfc11", "cfc12", "cfc22", "ccl4", "cf4")
+# Canonical GHG species ordering for the ghg_vmr array.  The optional species
+# (three halogens, CO, NO2) are present only when the GHG file carries them
+# (else RRTMGP's fixed means); a key missing here is silently dropped from
+# every compiled lane (test_adapt_cmip6_ghg pins the list to the loader's).
+GHG_SPECIES_ORDER = ("co2", "ch4", "n2o", "cfc11", "cfc12", "cfc22", "ccl4", "cf4",
+                     "co", "no2")
 
 
 def ghg_dict_to_array(ghg_dict: dict | None) -> jax.Array:
@@ -1326,7 +1328,7 @@ class _SplitStepStatics:
     #: blend on lanes that share one pipeline build; None = the build's areas
     cell_area: object = None
     clear_sky_fresh: str = "hold"
-    # Per-process budget ledger (diagnostics.process_ledger): static Python
+    # Per-process budget ledger (core.process_ledger): static Python
     # bool — when True the split body fills the dynamics/clips rows and
     # accumulates phys_out.budget_ledger into the carry.  Default False keeps
     # every lane byte-identical (feature-gating exception: Python ``if``).
@@ -1752,8 +1754,10 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # the p_s-driven column-mass change).  Positive = dynamics added
     # water/dry enthalpy to the (global-mean) column store.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import column_store_snapshot
-        _led_q_names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+        from legoesm.core.process_ledger import column_store_snapshot
+        # Water mass only: P3's rime slots (q_s, q_g) are not mass.
+        _led_q_names = tuple(n for n in ("q_v", "q_c", "q_r", "q_i", "q_s",
+                                         "q_g") if n in water_names)
         _before_moist = carry_moist(carry)
         _led_before = column_store_snapshot(
             carry.p_s, statics.dsigma, carry.T,
@@ -1936,7 +1940,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # floored vapour with latent heat).  The tail's clip delta (sat adjust /
     # moisture fixer / q_v-smoothing floor) is added in finalize_split_step.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             ROW_CLIPS, ROW_DYNAMICS, column_store_snapshot,
         )
         if phys_out.budget_ledger is None:
@@ -1953,9 +1957,9 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
             moist["q_r"] + statics.dt * phys_out.dq_r_dt,
             None if moist["q_i"] is None
             else moist["q_i"] + statics.dt * phys_out.dq_i_dt,
-            None if moist["q_s"] is None
+            None if moist["q_s"] is None or "q_s" not in statics.water_names
             else moist["q_s"] + statics.dt * phys_out.dq_s_dt,
-            None if moist["q_g"] is None
+            None if moist["q_g"] is None or "q_g" not in statics.water_names
             else moist["q_g"] + statics.dt * phys_out.dq_g_dt,
             *([moist["q_h"] + statics.dt * phys_out.option_tendencies["q_h"]]
               if "q_h" in moist else []),
@@ -1966,7 +1970,9 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         # enthalpy of the layer mass the physics water carried in or out.
         _led_clipped = column_store_snapshot(
             p_s_phys, statics.dsigma, T_upd,
-            q_v_upd, q_c_upd, q_r_upd, q_i_upd, q_s_upd, q_g_upd,
+            q_v_upd, q_c_upd, q_r_upd, q_i_upd,
+            q_s_upd if "q_s" in statics.water_names else None,
+            q_g_upd if "q_g" in statics.water_names else None,
             *([_floored["q_h"]] if "q_h" in _floored else []),
             area=statics.grid.grid_area)
         _led_clips = (_led_clipped - _led_raw) / statics.dt
@@ -2116,7 +2122,7 @@ def finalize_split_step(carry, lz, statics):
     # water/enthalpy changes (saturation adjustment, moisture fixer, q_v
     # smoothing floor) are booked into the CLIPS row below.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import column_store_snapshot
+        from legoesm.core.process_ledger import column_store_snapshot
         _led_tail_before = column_store_snapshot(
             p_s_new, statics.dsigma, T_upd, q_v_upd,
             area=statics.grid.grid_area)
@@ -2127,7 +2133,7 @@ def finalize_split_step(carry, lz, statics):
         p_full = p_s_new[..., None] * statics.sigma_full
         q_sat = saturation_mixing_ratio(T_upd, p_full)
         excess = jnp.maximum(q_v_upd - q_sat, 0.0)
-        T_upd = T_upd + constants.L_v * excess / constants.c_pd
+        T_upd = T_upd + constants.L_v * excess / constants.c_pd  # latent-ok: reference energy definition
         # The condensed excess rains out WITH its mass (F13): p_s falls by
         # the column's excess and every moisture field is re-weighted, so
         # the dry mass is untouched (removing it at fixed p_s left the rain
@@ -2166,7 +2172,7 @@ def finalize_split_step(carry, lz, statics):
     # Budget ledger: book the tail delta into CLIPS, then time-integrate the
     # per-step ledger into the carry accumulator (rate·dt, like precip_accum).
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             ROW_CLIPS, column_store_snapshot,
         )
         _led_tail_after = column_store_snapshot(

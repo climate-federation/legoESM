@@ -1,0 +1,51 @@
+RESULT coverage init_cloud_num_cdnc (:90, port): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage update_cloud_num (:144, port): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage calc_cloud_num_cdnc (:178, port): 0 lines never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :215: END SUBROUTINE calc_cloud_num_cdnc
+RESULT coverage nccn_lookupcreate_segalkhain_4D (:217, port): 0 lines never executed, 10 executed lines with an untaken branch
+  UNCOVERED untaken-branch :217: SUBROUTINE nccn_lookupcreate_segalkhain_4D ( ltab )
+  UNCOVERED untaken-branch :228: ALLOCATE( ltab%x1(ltab%n1) )
+  UNCOVERED untaken-branch :229: ALLOCATE( ltab%x2(ltab%n2) )
+  UNCOVERED untaken-branch :230: ALLOCATE( ltab%x3(ltab%n3) )
+  UNCOVERED untaken-branch :231: ALLOCATE( ltab%x4(ltab%n4) )
+  UNCOVERED untaken-branch :232: ALLOCATE( ltab%ltable(ltab%n1,ltab%n2,ltab%n3,ltab%n4) )
+  UNCOVERED untaken-branch :234: ltab%x1 = (/  0.02_wp, 0.03_wp, 0.04_wp /)
+  UNCOVERED untaken-branch :235: ltab%x2 = (/  0.1_wp, 0.2_wp, 0.3_wp, 0.4_wp, 0.5_wp /)
+  UNCOVERED untaken-branch :237: 1.600E+09_wp, 3.200E+09_wp, 6.400E+09_wp /) )
+  UNCOVERED untaken-branch :239: 2.5_wp, 3.0_wp, 3.5_wp, 4.0_wp, 4.5_wp, 5.0_wp /)
+RESULT coverage nccn_lookupcreate_segalkhain_2D (:653, port): 0 lines never executed, 6 executed lines with an untaken branch
+  UNCOVERED untaken-branch :653: SUBROUTINE nccn_lookupcreate_segalkhain_2D ( ltab4D, lsigs, r2, ltab2D )
+  UNCOVERED untaken-branch :670: ALLOCATE( ltab2D%x1(ltab2D%n1) )
+  UNCOVERED untaken-branch :671: ALLOCATE( ltab2D%x2(ltab2D%n2) )
+  UNCOVERED untaken-branch :672: ALLOCATE( ltab2D%ltable(ltab2D%n1,ltab2D%n2) )
+  UNCOVERED untaken-branch :678: ltab2D%x1 = ltab4D%x3
+  UNCOVERED untaken-branch :679: ltab2D%x2 = ltab4D%x4
+RESULT coverage lookupcreate_segalkhain (:701, port): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage interpol_nccn_segalkhain_4D (:711, port): 0 lines never executed, 3 executed lines with an untaken branch
+  UNCOVERED untaken-branch :740: iu = MIN(FLOOR((r2_loc -    ltab%x1(1)) * ltab%odx1 ) + 1, ltab%n1-1)
+  UNCOVERED untaken-branch :743: ju = MIN(FLOOR((lsigs_loc - ltab%x2(1)) * ltab%odx2 ) + 1, ltab%n2-1)
+  UNCOVERED untaken-branch :750: lu = MIN(FLOOR((wcb_loc -   ltab%x4(1)) * ltab%odx4 ) + 1, ltab%n4-1)
+RESULT coverage interpol_nccn_segalkhain_2D (:769, port): 0 lines never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :799: lu = MIN(FLOOR((wcb_loc -   ltab%x2(1)) * ltab%odx2 ) + 1, ltab%n2-1)
+RESULT coverage specccn_segalkhain (:816, not applicable): 30 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage height_profile_simple (:1028, not applicable): 3 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage height_profile (:1038, not applicable): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage specccn_segalkhain_cams (:1059, port): 5 lines never executed, 2 executed lines with an untaken branch
+  UNCOVERED never-executed :1162: IF (ANY(j == [1,2,3,7,9,11])) THEN
+  UNCOVERED never-executed :1163: ncn_j = ncn(i,k,j) * sulfrac(j)*rho(i,k)/aermpm(j)
+  UNCOVERED never-executed :1164: ncn_j = MAX(ncn_j,1.e-18_wp)
+  UNCOVERED never-executed :1165: CALL interpol_nccn_segalkhain_4D(ltab4D, r2(j), lsigs(j), ncn_j, MAX(w(i,k),wcb_min), qnc_j)
+  UNCOVERED never-executed :1166: qnc(i,k) = qnc(i,k) + qnc_j
+  UNCOVERED untaken-branch :1161: IF (ignore_hydrophobic) THEN
+  UNCOVERED untaken-branch :1186: cloud_num(i) = MAX(MAXVAL(qnc(i,:)), cloud_num_min)
+RESULT coverage specccn_segalkhain_simple (:1191, port): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage ncn_from_tau_aerosol (:1224, not applicable): 13 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage ncn_from_tau_aerosol_speccnconst (:1333, port): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage ncn_from_tau_aerosol_speccnconst_dust (:1455, port): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage ice_nucleation_cooper (:1553, port): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage ice_nucleation_demott (:1583, port): 0 lines never executed, 0 executed lines with an untaken branch
+RESULT coverage aerosol_prepare_inas_dust (:1620, not applicable): 0 lines never executed, 2 executed lines with an untaken branch
+RESULT coverage calc_cdnc_from_cloud_num (:1682, port): 1 lines never executed, 1 executed lines with an untaken branch
+  UNCOVERED never-executed :1735: END MODULE mo_cpl_aerosol_microphys
+  UNCOVERED untaken-branch :1682: SUBROUTINE calc_cdnc_from_cloud_num(istart, iend, nlev, pres_sfc, pres, acdnc, cloud_num, kc_inv, eis, tune_sc_eis, lacc
+RESULT coverage total over the routines to port: 6 lines never executed, 24 executed lines with an untaken branch

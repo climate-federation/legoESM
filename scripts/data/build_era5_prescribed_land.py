@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
-from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS
+from legoesm.core.time_utils import NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS
 from scripts.data.prep_levante_era5_ic import CDO, ERA5_ROOT
 
 LAND_MASK_SOURCE = ERA5_ROOT / "sf" / "an" / "IV" / "172" / "E5sf00_IV_INVARIANT_172.grb"

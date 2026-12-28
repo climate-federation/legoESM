@@ -16,7 +16,8 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = "88614562a126b7cbb79bae71c574fa102694bc42"
+# The last commit that changed output files on purpose (box means on the MPAS writer).
+BASE = "8d056c34801bad24293a56c265ef2259c206c144"
 DT = 120.0
 START = 31.0 - 2.5 * DT / 86400.0
 RUN_DAYS = 4.0 * DT / 86400.0
@@ -167,6 +168,11 @@ def _compiler_flags(route, devices, mode):
         flags += " --xla_disable_hlo_passes=algsimp"
     if mode != "off" and route.startswith("latlon-step"):
         flags += " --xla_cpu_use_fusion_emitters=false"
+    if route == "duo-window":
+        # XLA's concurrent schedule for CPUs runs two of the step's exchanges at once.
+        # JAX 0.10 gives all exchanges one channel id, so they meet in one rendezvous
+        # and XLA aborts ("Unexpected number of participants").
+        flags += " --xla_cpu_enable_concurrency_optimized_scheduler=false"
     return flags
 
 
@@ -197,24 +203,10 @@ def _run_child(route, repo, output, devices, args, *, flags=None):
 
 @pytest.fixture(scope="module")
 def base_checkout(tmp_path_factory):
-    # A disposable local clone gives the detached worktree writable metadata
-    # even when the parent repository's common Git directory is read-only.
-    scratch = tmp_path_factory.mktemp("icon_amip_base")
-    git_dir = scratch / "git"
-    worktree = scratch / "base"
-    common = subprocess.check_output(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=ROOT, text=True).strip()
-    subprocess.run(["git", "clone", "--shared", "--bare", "--local", common, git_dir],
-                   check=True, capture_output=True)
-    subprocess.run(["git", f"--git-dir={git_dir}", "worktree", "add",
-                    "--detach", worktree, BASE], check=True, capture_output=True)
-    try:
-        yield worktree
-    finally:
-        subprocess.run(["git", f"--git-dir={git_dir}", "worktree", "remove", worktree],
-                       check=True, capture_output=True)
-        shutil.rmtree(git_dir)
+    from tests._code_at_commit import tree_at
+
+    # The whole tree: the children also read its decks, scripts and test helpers.
+    return tree_at(BASE, tmp_path_factory.mktemp("icon_amip_base"), (".",))
 
 
 @pytest.fixture(scope="module")
@@ -704,7 +696,11 @@ def _run_flags_off(route, output):
             patch.setattr(PhysicsPipeline, "physics_step_no_rad", observe_physics)
         driver = _run_driver(route, "off", output, config=config)
     if route == "mpas":
-        structures["_sfc_diag"] = len(driver.model._sfc_diag)
+        from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
+
+        # Slots beyond the shared list; the list itself grows with other features (929ca60f1f).
+        structures["_sfc_diag"] = len(driver.model._sfc_diag) - len(
+            MPAS_SFC_DIAG_BASE_KEYS + MPAS_SFC_DIAG_EXTRA_KEYS)
     if route == "latlon-scan":
         assert set(structures) == {"pack_carry", "pack_forcing", "no_convective_physics_output"}
     (output / "structures.json").write_text(json.dumps(structures, sort_keys=True))

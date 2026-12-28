@@ -303,6 +303,7 @@ def test_fixture_actually_convects(name):
 
 
 @pytest.mark.parametrize("name", SCHEME_IDS)
+@pytest.mark.usefixtures("float64")
 def test_implicit_flux_closes_column_water_to_machine_precision(name):
     """The conservative solve must CLOSE the budget, not merely not-worsen it.
 
@@ -335,6 +336,7 @@ def test_implicit_flux_closes_column_water_to_machine_precision(name):
     )
 
 
+@pytest.mark.usefixtures("float64")
 def test_implicit_kernel_vjp_matches_finite_differences():
     """AD correctness AT THE SOLVE, not merely somewhere in an enclosing scheme.
 

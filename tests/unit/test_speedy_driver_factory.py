@@ -55,6 +55,35 @@ def test_factory_builds_and_steps_held_suarez():
     assert float(jnp.abs(s.vor_hat.data).max()) > 0
 
 
+def test_factory_scheme_mass_species_and_standard_bit_parity():
+    """P3 is wired; standard species keep the former arithmetic bit for bit."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import moist_density_temperature
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_species
+    from legoesm.core.conservation import WATER_MASS_SPECIES
+    grid = sp.create_speedy_grid(30)
+    sigma = sp.speedy_sigma_coordinate(8)
+    model = create_atmosphere_dycore(_cfg()._replace(microphysics="p3"), grid, sigma)
+    assert getattr(model.config, "condensate_species", None) == condensate_mass_species("p3")
+    T = jnp.full((48, 96, 8), 280.0)
+    tr = {k: jnp.full_like(T, (i + 1) * 1e-4)
+          for i, k in enumerate(WATER_MASS_SPECIES[:-1])}
+    s = sp.speedy_rest_state(grid, sigma)._replace(tracers=tr)
+    z = jnp.zeros_like(s.vor_hat.data)
+    ph = s._replace(vor_hat=s.vor_hat.replace(data=z),
+                    div_hat=s.div_hat.replace(data=z), T_hat=s.T_hat.replace(data=z),
+                    lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)))
+    for scheme in ("none", "kessler", "morrison", "thompson"):
+        model = create_atmosphere_dycore(_cfg()._replace(microphysics=scheme), grid, sigma)
+        species = model.config.condensate_species
+        assert species == condensate_mass_species(scheme)
+        got = sp.speedy_density_temperature_increment(T, tr, species)
+        old = moist_density_temperature(T, tr) - T
+        assert np.asarray(got).tobytes() == np.asarray(old).tobytes(), scheme
+        src, got, expl = sp.speedy_physics_air_sources(ph, s, grid, model.ops, species)
+        old = sum(src[k] for k in WATER_MASS_SPECIES if k in src) + expl
+        assert np.asarray(got).tobytes() == np.asarray(old).tobytes(), scheme
+
+
 @pytest.mark.parametrize("dc,match", [
     (dict(fix_mass=True), "no mass fixer"),
     (dict(energy_fixer=True), "energy_fixer"),

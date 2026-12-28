@@ -15,10 +15,10 @@ latent heat of fusion enters the effective heat capacity as
 ``C_latent = rho_water * L_f * d(theta_liq)/dT >= 0``, so a column cooling /
 warming through ``constants.T_freeze`` releases / absorbs the fusion enthalpy
 ``rho_water * L_f * (theta - theta_min)`` instead of changing temperature
-freely — the zero-curtain plateau.  The apparent heat capacity is evaluated at
-the current temperature (linearised); the stored-enthalpy change matches the
-sensible + latent enthalpy change to first order in dT, so column energy closes
-to O(dt) per step (exact in the linearised metric — see
+freely — the zero-curtain plateau.  The solve is linear, with the apparent heat
+capacity of the (sub-)step's start temperature; every layer then takes the
+temperature whose enthalpy holds exactly the heat that solve delivered
+(``_hold_delivered_heat``), so column energy closes to round-off (see
 ``tests/land/test_soil_freeze_thaw.py``).  When disabled (default) the module
 reduces EXACTLY to sensible-heat diffusion (bit-identical to prior behaviour).
 
@@ -50,7 +50,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import min_c1
+from legoesm.core.smooth import min_c1, positive_part_c1
 from legoesm.land.soil_grid import SoilGrid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.thermo import latent_heat_fusion
@@ -76,6 +76,9 @@ __param_spec__ = {
             "sr_clip_min": "numerics: saturation-ratio floor",
             "C_ice_vol": "material: ice volumetric heat capacity (= rho_ice·c_pi)",
             "freeze_curve_width_K": "numerics: freezing-curve smoothing half-width [K]",
+            "organic_frac": "material: organic share of the soil solids (surface data)",
+            "kersten_smoothing_width": "numerics: smoothing width of the Kersten "
+                                       "number at zero (RULE 5; 0 = hard)",
             "snow_skin_cap_width_K": "numerics: smoothing width of the snow-node "
                                      "skin cap at T_freeze [K] (RULE 5; 0 = hard)",
             "snow_bulk_density_kg_m3": "material: fixed bulk snow density of the "
@@ -130,6 +133,10 @@ _JORDAN_TKAIR_W_M_K = 0.023
 _JORDAN_TKICE_W_M_K = 2.290
 _JORDAN_LIN_M3_KG = 7.75e-5
 _JORDAN_QUAD_M6_KG2 = 1.105e-6
+# --- organic soil (Farouki 1981, 1986; Lawrence and Slater 2008, as CLM5) ---
+K_ORGANIC_SOLID = 0.25       # [W/m/K] conductivity of the organic solids
+K_ORGANIC_DRY = 0.05         # [W/m/K] conductivity of dry organic soil
+C_ORGANIC_SOLID = 2.5e6      # [J/m3/K] heat capacity of the organic solids
 
 
 class SoilThermalConfig(NamedTuple):
@@ -176,6 +183,16 @@ class SoilThermalConfig(NamedTuple):
     # T_freeze (``core.smooth.min_c1``: exact at and above freezing and more
     # than this below it); 0 = the hard ``min(T_snow, T_freeze)``.
     snow_skin_cap_width_K: float = 0.1
+    # --- soil heat formulas -----------------------------------------------
+    # "calibrated": Johansen with the fields above (the offline fit's form);
+    # "clm5": :func:`_clm5_thermal_conductivity`, with ``k_solid`` and ``C_soil``
+    # from ``clm_surface_map.clm5_soil_thermal_config``.
+    scheme: str = "calibrated"
+    organic_frac: float = 0.0              # [-] organic share, () or (ncol, nlayers)
+    kersten_smoothing_width: float = 0.05  # [-] 0 = CLM5's hard max(0, Kersten)
+    # (ncol,) True where the ground itself stands for snow and firn
+    # (``clm_surface_map.firn_glacier_thermal``): no snow node on top of it.
+    firn_ground: jnp.ndarray | None = None
 
 
 def compute_heat_capacity(
@@ -257,14 +274,17 @@ def moisture_fusion_heat_source(
     changes too, with no fusion heat — an enthalpy leak.  This returns
     ``rho_water * L_f * [ice(T, theta_new) - ice(T, theta_old)] * dz / dt``:
     ice created releases heat, ice removed absorbs it.  ``T_soil`` MUST be the
-    start-of-step temperature.  With one thermal step this closes the solver's
-    linearised identity exactly; with sub-steps (capacity re-evaluated at each
-    sub-step start) the closed identity is the sum over sub-steps, and the true
-    nonlinear enthalpy balance holds only approximately.
+    start-of-step temperature: with the thermal solve that follows, the layer
+    enthalpy then closes to round-off, except for the sensible heat of moving water.
 
-    Conventions: moving water carries no sensible heat (unchanged); ice that
-    leaves a layer by drainage, roots or evaporation, or moves between layers,
-    is melted there at the layer's expense (new with this source).
+    Ice that leaves a layer by drainage, roots or evaporation, or moves between
+    layers, is melted there at the layer's expense.
+
+    KNOWN NON-CONSERVING CONVENTION (CLM5 has it too): moving water carries no
+    sensible heat.  The layer keeps its temperature, so the ``sensible`` term of
+    :func:`soil_layer_enthalpy` changes with its water, and that change is booked
+    nowhere: -0.06 W/m2 over land in the mean of a year (120 km AMIP land, ERA5
+    forcing 1979).
     """
     # Same dtype for both moisture states, so unchanged water gives exactly 0.
     theta_old = jnp.asarray(theta_old).astype(jnp.result_type(theta_old, theta_new))
@@ -401,14 +421,21 @@ def compute_thermal_conductivity(
     theta: jnp.ndarray,
     hydro_config: SoilHydraulicsConfig,
     thermal_config: SoilThermalConfig,
+    T_soil: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Compute effective thermal conductivity [W/m/K].
 
     Uses Johansen (1975):
         k_eff = k_dry + (k_sat - k_dry) · K_e(Sr)
 
-    where K_e is the Kersten number.
+    where K_e is the Kersten number.  ``scheme = "clm5"`` takes CLM5's form,
+    which also needs the soil temperature ``T_soil`` [K] (frozen water).
     """
+    if thermal_config.scheme == "clm5":
+        return _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config)
+    if thermal_config.scheme != "calibrated":
+        raise ValueError(f"Unknown SoilThermalConfig.scheme {thermal_config.scheme!r}; "
+                         "expected 'calibrated' or 'clm5'.")
     theta_sat = hydro_config.theta_sat
     theta_r = hydro_config.theta_r
 
@@ -449,6 +476,57 @@ def compute_thermal_conductivity(
     return k_dry + (k_sat - k_dry) * K_e
 
 
+def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
+    """CLM5's soil conductivity [W/m/K] (SoilStateInitTimeConstMod.F90:464-494,
+    SoilTemperatureMod.F90:686-697): water share = water / pore space, frozen water
+    conducts as ice, dry conductivity from the soil's own bulk density and organic
+    share.  ``k_solid`` already holds the organic part.
+
+    KNOWN DIFFERENCES: pore space is this land's (CLM5 raises it with organic matter);
+    CLM5 switches the Kersten number at freezing, here it follows the frozen share of
+    the water (smooth in temperature, 5 % stays liquid); ``max(0, log10(S) + 1)`` is
+    rounded over ``kersten_smoothing_width`` (Kersten number at most 4/27 of the width
+    low, only for S between 0.1 and 0.112; 0 = CLM5).
+    """
+    if T_soil is None:
+        raise ValueError("SoilThermalConfig.scheme='clm5' needs the soil temperature")
+    pores, organic = hydro_config.theta_sat, thermal_config.organic_frac
+    share = jnp.clip(theta / pores, thermal_config.sr_clip_min, 1.0)
+    liquid = (liquid_water_content(T_soil, pores, thermal_config)[0] / pores  # a share: any water
+              if thermal_config.enable_freeze_thaw else 1.0)
+    rho_b = constants.rho_soil_particle * (1.0 - pores)
+    k_dry = ((thermal_config.k_dry_coeff_a * rho_b + thermal_config.k_dry_offset_w_per_m_k)
+             / (constants.rho_soil_particle - thermal_config.k_dry_density_coeff * rho_b)
+             * (1.0 - organic) + K_ORGANIC_DRY * organic)
+    k_sat = (thermal_config.k_solid ** (1.0 - pores)
+             * thermal_config.k_water ** (liquid * pores)
+             * _JORDAN_TKICE_W_M_K ** ((1.0 - liquid) * pores))
+    width = thermal_config.kersten_smoothing_width
+    thawed = jnp.log10(share) + 1.0
+    thawed = jnp.maximum(thawed, 0.0) if width == 0 else positive_part_c1(thawed, 1.0 / width)
+    return k_dry + (k_sat - k_dry) * (liquid * thawed + (1.0 - liquid) * share)
+
+
+def _hold_delivered_heat(T_old, T_lin, theta, grid, hydro_config, thermal_config):
+    """Layer temperature [K] whose enthalpy holds exactly the heat that a linear
+    (sub-)step delivered.
+
+    The solve is linear in T with the apparent heat capacity of ``T_old``: it puts
+    ``C_app(T_old) dz (T_lin - T_old)`` [J/m2, + = into the layer] into a layer.
+    Where the freezing curve bends in between, ``T_lin`` holds a different amount,
+    so keeping it makes or loses energy (land mean -0.10 W/m2 over a year, single
+    steps up to 150 W/m2).  Freeze/thaw off: linear in T, ``T_lin`` is exact.
+    """
+    if not thermal_config.enable_freeze_thaw:
+        return T_lin
+    heat = (compute_apparent_heat_capacity(T_old, theta, hydro_config, thermal_config)
+            * grid.dz * (T_lin - T_old))
+    E_target = soil_layer_enthalpy(
+        T_old, theta, grid.dz, hydro_config, thermal_config) + heat
+    return invert_soil_layer_enthalpy(
+        E_target, T_lin, theta, grid.dz, hydro_config, thermal_config)
+
+
 def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt):
     """Backward-Euler soil heat system WITHOUT boundary terms.
 
@@ -468,15 +546,20 @@ def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt):
             T_soil, theta, hydro_config, thermal_config)      # (ncol, nlayers)
     else:
         C_eff = compute_heat_capacity(theta, hydro_config, thermal_config)  # (ncol, nlayers)
-    k_eff = compute_thermal_conductivity(theta, hydro_config, thermal_config)  # (ncol, nlayers)
+    k_eff = compute_thermal_conductivity(
+        theta, hydro_config, thermal_config, T_soil)  # (ncol, nlayers)
 
-    # Interface conductivity (harmonic mean for heat diffusion)
-    k_half = 2.0 * k_eff[:, :-1] * k_eff[:, 1:] / (
-        k_eff[:, :-1] + k_eff[:, 1:] + 1e-20
-    )  # (ncol, nlayers-1)
+    if thermal_config.scheme == "clm5":
+        # The two half layers in series (CLM5's interface conductivity).
+        coeff = 2.0 / (dz[:-1] / k_eff[:, :-1] + dz[1:] / k_eff[:, 1:])
+    else:
+        # Interface conductivity (harmonic mean for heat diffusion)
+        k_half = 2.0 * k_eff[:, :-1] * k_eff[:, 1:] / (
+            k_eff[:, :-1] + k_eff[:, 1:] + 1e-20
+        )  # (ncol, nlayers-1)
 
-    # Diffusion coefficient at interfaces
-    coeff = k_half / dz_if  # (ncol, nlayers-1)
+        # Diffusion coefficient at interfaces
+        coeff = k_half / dz_if  # (ncol, nlayers-1)
 
     # Build tridiagonal system for backward Euler:
     # C_eff * dz * (T_new - T_old) / dt = diffusion operator on T_new + source
@@ -499,6 +582,7 @@ def solve_soil_thermal(
     layer_source: jnp.ndarray | None = None,
     n_substeps: int = 1,
     return_robin_flux: bool = False,
+    linear: bool = False,
 ) -> jnp.ndarray | tuple[jnp.ndarray, jnp.ndarray]:
     """Solve soil heat diffusion for one time step (backward Euler).
 
@@ -541,6 +625,11 @@ def solve_soil_thermal(
     return_robin_flux : bool
         Static flag.  When True, also return the semi-implicit correction the
         solve applied at the surface, as a step-mean flux (see Returns).
+    linear : bool
+        Static flag, freeze/thaw only.  True returns the plain linear solve,
+        whose temperature does NOT hold the heat delivered to the layer (see
+        ``_hold_delivered_heat``): only for a tentative temperature that stores
+        nothing, or a caller that re-equilibrates the enthalpy itself.
 
     Returns
     -------
@@ -548,7 +637,8 @@ def solve_soil_thermal(
         Updated soil temperature [K], shape (ncol, n_layers).
     robin_flux : jnp.ndarray
         Only with ``return_robin_flux``.  Step-mean of
-        ``surface_conductance * (T_top_k - T_top0)`` over the sub-steps
+        ``surface_conductance * (T_top_k - T_top0)`` over the sub-steps, at the
+        temperatures of the linear solves (the flux they applied)
         [W/m2, shape (ncol,)]: the column received ``G_surface - robin_flux``.
         Positive = the surface LOST that much more than the explicit balance
         behind ``G_surface`` (upward, away from the soil); the caller owes it
@@ -589,9 +679,11 @@ def solve_soil_thermal(
         # diagonal vs ``zeros + .at[].set`` (alloc + scatter).
         a = jnp.pad(-coeff, ((0, 0), (1, 0)))
         c = jnp.pad(-coeff, ((0, 0), (0, 1)))
-        T = thomas_solve(a, diag, c, rhs)
+        T_lin = thomas_solve(a, diag, c, rhs)
         if surface_conductance is not None:
-            robin_flux = robin_flux + surface_conductance * (T[:, 0] - T_top0) / n_substeps
+            robin_flux = robin_flux + surface_conductance * (T_lin[:, 0] - T_top0) / n_substeps
+        T = T_lin if linear else _hold_delivered_heat(
+            T, T_lin, theta, grid, hydro_config, thermal_config)
     if return_robin_flux:
         return T, robin_flux
     return T
@@ -614,6 +706,7 @@ def solve_snow_soil_thermal(
     T_snow_top_ref: jnp.ndarray | None = None,
     layer_source: jnp.ndarray | None = None,
     n_substeps: int = 1,
+    linear: bool = False,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """ONE implicit (backward-Euler) heat solve of a snowpack stacked on the soil.
 
@@ -644,9 +737,17 @@ def solve_snow_soil_thermal(
     capacity is re-evaluated at each sub-step's start; fluxes are rates held
     over the step; the Robin terms stay linearised about the step's original
     temperatures).  Defaults (``None``, 1) leave the single solve unchanged.
+    ``linear`` as in :func:`solve_soil_thermal`, for the soil rows; required with
+    a Robin surface under freeze/thaw, whose flux the caller can only rebuild
+    from the linear temperatures.
 
     Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``.
     """
+    if (surface_conductance is not None and not linear
+            and thermal_config.enable_freeze_thaw):
+        raise ValueError(
+            "solve_snow_soil_thermal: surface_conductance with freeze/thaw needs "
+            "linear=True (the applied surface flux is not returned).")
     ns = T_snow.shape[-1]
     dt_sub = dt / n_substeps
     T_ref = T_snow[:, 0] if T_snow_top_ref is None else T_snow_top_ref
@@ -678,7 +779,9 @@ def solve_snow_soil_thermal(
         a = jnp.pad(-coeff, ((0, 0), (1, 0)))
         c = jnp.pad(-coeff, ((0, 0), (0, 1)))
         T_new = thomas_solve(a, diag, c, rhs)
-        T_s, T_g = T_new[:, :ns], T_new[:, ns:]
+        T_s = T_new[:, :ns]
+        T_g = T_new[:, ns:] if linear else _hold_delivered_heat(
+            T_g, T_new[:, ns:], theta, grid, hydro_config, thermal_config)
     return T_s, T_g
 
 
@@ -731,6 +834,7 @@ def solve_snow_node_soil_thermal(
     *,
     snow_cover: jnp.ndarray,
     empty_cover_swe: float,
+    linear: bool = False,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Soil heat diffusion with ONE snow thermal node over the BULK snowpack.
 
@@ -764,7 +868,8 @@ def solve_snow_node_soil_thermal(
     sublimation) and starts from ``T_snow``, so every snow-mass change carries
     ice enthalpy at the node's start-of-step temperature.  The atmosphere does
     not account for snowfall enthalpy, so the coupled budget is not closed by
-    that term (~0.3 W/m2 while snow falls; accepted 2026-10-03).
+    that term (~0.3 W/m2 while snow falls; accepted 2026-10-03).  ``linear`` as
+    in :func:`solve_soil_thermal`.
 
     Returns ``(T_snow_new (ncol,), T_soil_new (ncol, n_layers))``.
     """
@@ -779,7 +884,7 @@ def solve_snow_node_soil_thermal(
             "snow_node_robin_ground_flux.")
     T_soil_bare = solve_soil_thermal(
         T_soil, theta, grid, hydro_config, thermal_config, G_surface, dt,
-        layer_source=layer_source, n_substeps=n_substeps)
+        layer_source=layer_source, n_substeps=n_substeps, linear=linear)
     swe = jnp.maximum(snow_swe, 0.0)
     rho_s = thermal_config.snow_bulk_density_kg_m3
     on_cover = (snow_cover > 0.0) & (swe > 0.0)
@@ -791,7 +896,7 @@ def solve_snow_node_soil_thermal(
         T_snow[:, None], C_snow[:, None], jnp.zeros_like(T_soil[:, :0]),
         R_snow, snow_cover, T_soil, theta, grid, hydro_config,
         thermal_config, G_surface, dt, layer_source=layer_source,
-        n_substeps=n_substeps)
+        n_substeps=n_substeps, linear=linear)
     covered = swe > 0.0
     T_soil_new = jnp.where(covered[:, None], T_soil_cov, T_soil_bare)
     T_snow_new = jnp.where(covered, T_snow_cov[:, 0], T_soil_bare[:, 0])
@@ -852,7 +957,7 @@ def snow_node_robin_ground_flux(
         return solve_snow_node_soil_thermal(
             T_snow, snow_swe, T_soil, theta, grid, hydro_config,
             thermal_config, G, dt, snow_cover=f,
-            empty_cover_swe=empty_cover_swe)
+            empty_cover_swe=empty_cover_swe, linear=True)   # affine in G
 
     # (two solves, not a forward tangent: the tridiagonal solver is custom_vjp)
     Ts0, Tg0 = _tent(jnp.zeros_like(G0))

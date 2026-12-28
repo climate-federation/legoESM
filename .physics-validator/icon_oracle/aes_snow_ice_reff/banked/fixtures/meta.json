@@ -1,0 +1,97 @@
+{
+ "tmelt": 273.15,
+ "seed": 20261223,
+ "cases": {
+  "grid": {
+   "kind": "trq",
+   "n": 2880,
+   "description": "tensor product 16 temp x 9 rho x 20 q",
+   "arms": {
+    "temp_lt_tmelt": 1800,
+    "iwc_else": 432,
+    "ice_x_le0": 1350,
+    "snow_x_le0": 432,
+    "rho_s_gt_qmin": 1728
+   },
+   "subnormal_counts": {}
+  },
+  "random": {
+   "kind": "trq",
+   "n": 4096,
+   "description": "4096 random points, every 20th q = 0",
+   "arms": {
+    "temp_lt_tmelt": 3021,
+    "iwc_else": 205,
+    "ice_x_le0": 1223,
+    "snow_x_le0": 205,
+    "rho_s_gt_qmin": 3816
+   },
+   "subnormal_counts": {}
+  },
+  "thresholds": {
+   "kind": "trq",
+   "n": 62,
+   "description": "hand-built ties of the helper thresholds",
+   "arms": {
+    "temp_lt_tmelt": 46,
+    "iwc_else": 0,
+    "ice_x_le0": 16,
+    "snow_x_le0": 0,
+    "rho_s_gt_qmin": 50
+   },
+   "subnormal_counts": {}
+  },
+  "eps_observable": {
+   "kind": "trq",
+   "n": 288,
+   "description": "unphysical rho so that ncn + eps in ice_x depends on the single-precision eps",
+   "arms": {
+    "temp_lt_tmelt": 252,
+    "iwc_else": 0,
+    "ice_x_le0": 36,
+    "snow_x_le0": 0,
+    "rho_s_gt_qmin": 288
+   },
+   "subnormal_counts": {}
+  },
+  "subnormal": {
+   "kind": "trq",
+   "n": 100,
+   "description": "subnormal inputs / intermediates / outputs; includes iwc = +0 with q > 0",
+   "arms": {
+    "temp_lt_tmelt": 75,
+    "iwc_else": 4,
+    "ice_x_le0": 51,
+    "snow_x_le0": 16,
+    "rho_s_gt_qmin": 0
+   },
+   "subnormal_counts": {
+    "q": 60,
+    "rho_s": 56,
+    "ice_x": 37,
+    "snow_x": 36,
+    "iwc_recomputed": 48
+   }
+  },
+  "fu_x": {
+   "kind": "x",
+   "n": 1004,
+   "description": "direct sweep of reff_funeedles_ice / _snow over the mean mass x",
+   "arms": {
+    "x_le0": 3
+   },
+   "subnormal_counts": {}
+  },
+  "fu_x_subnormal": {
+   "kind": "x",
+   "n": 4,
+   "description": "subnormal mean mass x",
+   "arms": {
+    "x_le0": 0
+   },
+   "subnormal_counts": {
+    "x": 4
+   }
+  }
+ }
+}

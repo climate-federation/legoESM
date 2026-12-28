@@ -315,11 +315,12 @@ def soil_budget(a):
         if kw.get("surface_conductance") is not None:
             raise SystemExit("FATAL: semi-implicit surface; budget not defined here")
         src, n = kw["layer_source"], kw.get("n_substeps", 1)
-        T, lin = T0, 0.0
+        T, lin = T0, 0.0                       # lin: heat the linear solves deliver
         for _ in range(n):                     # the solve's own sub-steps, one by one
-            Tn = real(T, theta, grid, hyd, thc, G, dt_ / n, layer_source=src)
-            lin = lin + cap_C(T, theta, hyd, thc) * dz * (Tn - T)
-            T = Tn
+            one = functools.partial(real, T, theta, grid, hyd, thc, G, dt_ / n,
+                                    layer_source=src)
+            lin = lin + cap_C(T, theta, hyd, thc) * dz * (one(linear=True) - T)
+            T = one()
         q = (jnp.arange(a.nq) + 0.5) / a.nq
         Tq = T0[..., None] + (T1 - T0)[..., None] * q
         Cq = jax.vmap(lambda Tk: cap_C(Tk, theta, hyd, thc), in_axes=-1,
@@ -334,8 +335,8 @@ def soil_budget(a):
 
     mll.solve_soil_thermal = wrapped
     n_sub0 = mll.FINAL_THERMAL_SUBSTEPS
-    if a.substeps:                  # attribution test: the linearisation error
-        mll.FINAL_THERMAL_SUBSTEPS = a.substeps   # must fall with more sub-steps
+    if a.substeps:
+        mll.FINAL_THERMAL_SUBSTEPS = a.substeps
     try:
         step = jax.jit(lambda s, f: mll.step_multilayer_land_with_diagnostics(
             s, f, config, U_min, dt, **k))

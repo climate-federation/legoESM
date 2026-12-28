@@ -36,8 +36,8 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from legoesm import constants
 from legoesm.atmosphere.idealized.topography import great_circle_distance
+from legoesm.thermo import poisson_power
 
 from legoesm.atmosphere.idealized.dcmip2008._shared import (
     P0_DEFAULT,
@@ -69,7 +69,7 @@ def _theta_perturbation_factors(lon, lat, z, radius):
 
 def _delta_T_from_theta(delta_theta, p, p_0=P0_DEFAULT):
     """Eq. (94): T' = Theta' (p / p0)^kappa."""
-    return delta_theta * (p / p_0) ** constants.kappa
+    return delta_theta * poisson_power(p / p_0)
 
 
 # ---------------------------------------------------------------------------

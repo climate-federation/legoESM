@@ -292,7 +292,7 @@ def main():
     # ``abs(mass_ts[-1] - mass_ts[0]) / abs(mass_ts[0])`` would
     # NaN if ``mass_ts[0] = 0`` (rest state).  Migrate to the
     # shared helper for the iter-78/80 floor convention.
-    from legoesm.diagnostics.conservation_drift import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     mass_drift = compute_relative_drift(mass_ts)
     final_max_wind = max_wind_ts[-1]
     final_min_ps = min_ps_ts[-1] / 100.0  # hPa
@@ -328,7 +328,7 @@ def main():
     # near zero.  For JW06 atmosphere (mass_ts[0] ~ 5e+19 Pa·m²,
     # KE_ts[0] > 0) the floor never bites; this is a
     # single-source-of-truth unification.
-    from legoesm.diagnostics.conservation_drift import relative_drift_series
+    from legoesm.core.conservation_drift import relative_drift_series
     fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
     axes[0].plot(times, relative_drift_series(mass_ts), "b-", lw=1.5)
     axes[0].set_ylabel("Rel. mass error")

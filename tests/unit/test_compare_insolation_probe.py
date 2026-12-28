@@ -28,7 +28,7 @@ def test_model_side_orbits_match_pmip4_table(tmp_path):
 @pytest.mark.usefixtures("float64")
 def test_probe_kepler_reference_agrees_with_model_solver():
     import jax.numpy as jnp
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         OrbitalParameters, solar_declination,
     )
     days = np.linspace(1.0, 365.0, 400)

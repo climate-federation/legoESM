@@ -630,7 +630,8 @@ def physics_config_from_record(obj):
                          "summary and cannot be replayed")
     if isinstance(obj, dict) and "__type__" in obj:
         import importlib
-        module, _, qualname = obj["__type__"].partition(":")
+        from legoesm.ocean.config import current_config_tag
+        module, _, qualname = current_config_tag(obj["__type__"]).partition(":")
         if not module.startswith("legoesm."):
             raise ValueError(f"refusing to rebuild non-legoesm type {obj['__type__']!r}")
         cls = importlib.import_module(module)

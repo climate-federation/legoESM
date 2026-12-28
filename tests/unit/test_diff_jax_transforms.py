@@ -238,6 +238,7 @@ def _make_slab_land():
     from legoesm.land.config import LandConfig
     from legoesm.land.slab_land import step_land
     from legoesm.land.state import LandState
+    from legoesm.land.surface_scheme import SimpleSEBConfig
 
     ncol = 16
     # Spatially varying forcing so the gradient carries structure.
@@ -252,8 +253,10 @@ def _make_slab_land():
         co2_ppmv=400.0 * ramp, has_radiation=jnp.ones(ncol),
         has_precipitation=jnp.ones(ncol),
     )
-    # MOST bulk scheme -> the flux solve runs its fori_loop iteration.
-    config = LandConfig(bulk_scheme="most")
+    # MOST bulk scheme -> the flux solve runs its fori_loop iteration. The simple
+    # surface scheme is explicit: the default two-leaf canopy adds a Newton solver
+    # whose gradients need over 20 GB here; test_diff_land differentiates it.
+    config = LandConfig(bulk_scheme="most", surface_scheme=SimpleSEBConfig())
     T0 = 280.0 + 2.0 * jax.random.normal(jax.random.PRNGKey(21), (ncol,))
     state = LandState(
         T_soil=Field(T0, name="T_soil"),

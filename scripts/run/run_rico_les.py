@@ -168,8 +168,9 @@ def main():
     options = option_tracers(micro_cfg)
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
-                                    dt0 * args.micro_every, z_f=g.z_f,
-                                    latitude_deg=SAM_SCM_CASES["rico"].latitude_deg)
+                                     dt0 * args.micro_every, z_f=g.z_f,
+                                     latitude_deg=SAM_SCM_CASES["rico"].latitude_deg,
+                                     condensate_slots=g.cfg.condensate_slots)
     forcing = bx.make_forcing_fn(g, ref, forc, dtype)
     rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
@@ -204,7 +205,8 @@ def main():
         if options:
             tr, transport_created, theta = conserving_positive(
                 state.tracers, rho_c, g.dz, theta=state.theta, exner=ref.exner_c,
-                microphysics_config=micro_cfg)
+                microphysics_config=micro_cfg,
+                 mass_slots=g.cfg.condensate_slots)
             state = state._replace(theta=theta, tracers=tr)
         if do_micro:
             dth, dtr, pr = micro(state.theta, state.tracers, w_half=state.w)
@@ -214,7 +216,8 @@ def main():
             tr, created, theta = conserving_positive(
                 state.tracers + dt * args.micro_every * dtr, rho_c, g.dz,
                 theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c,
-                microphysics_config=micro_cfg)
+                microphysics_config=micro_cfg,
+                 mass_slots=g.cfg.condensate_slots)
             state = state._replace(
                 theta=theta, tracers=tr)
             precip = jnp.mean(pr)                 # domain-mean [kg/m²/s]

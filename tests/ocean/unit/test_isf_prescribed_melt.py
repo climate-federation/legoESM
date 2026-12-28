@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from legoesm import constants
-from legoesm.ocean.eos import nemo_eos_fzp
+from legoesm.core.seawater_freezing import nemo_eos_fzp
 from legoesm.ocean.physics.ice_shelf import (
     IceShelfConfig,
     isf_prescribed_melt_tendencies,

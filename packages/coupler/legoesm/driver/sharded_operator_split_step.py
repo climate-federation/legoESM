@@ -53,7 +53,7 @@ from legoesm.parallel.latlon_spmd import (
     cell_to_cgrid_winds_spmd, spmd_pole_end_masks, activate_latlon_spmd_halo,
     latlon_band_perms, reconstruct_vface_lower, to_vface_lower)
 from legoesm.parallel.shard_map_compat import shard_map
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.time_utils import day_to_calendar
 from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
     build_band_grids_atm, atm_grid_array_field_names, lat_spec)

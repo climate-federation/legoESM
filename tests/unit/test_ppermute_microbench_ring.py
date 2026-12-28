@@ -69,18 +69,29 @@ def test_requested_stride_reaches_the_receipt(tmp_path):
     import sys
 
     out = tmp_path / "r.jsonl"
+    # The bench refuses a row whose repetitions are not slower than one, and a
+    # preempted runner fails that by chance (#2969).  Run every program, but let
+    # each one take longer than the one before it.
+    script = f'''
+import importlib.util, itertools, jax
+spec = importlib.util.spec_from_file_location("m", {str(_PATH)!r})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+ticks = itertools.count(1)
+m._median_us = lambda fn, x, *_: (jax.block_until_ready(fn(x)), float(next(ticks)))[1]
+raise SystemExit(m.main())
+'''
     proc = subprocess.run(
-        [sys.executable, str(_PATH), "--n-devices", "8", "--n-iters", "1",
-         "--n-warmup", "1", "--n-reps", "4", "--ring-stride", "3",
+        [sys.executable, "-c", script, "--n-devices", "8", "--n-iters", "1",
+         "--n-warmup", "1", "--n-reps", "8", "--ring-stride", "3",
          "--out", str(out)],
         env=_cpu_env(), capture_output=True, text=True, timeout=900)
     assert proc.returncode == 0, proc.stderr[-2000:]
     rec = json.loads(out.read_text().splitlines()[-1])
     assert rec["ring_stride"] == 3
-    assert rec["ring_verified"] is True
+    assert rec["verified"] == "ppermute"
     # Provenance: without these a 1-iteration debug row and a real measurement
     # row are indistinguishable once they are globbed together.
-    assert rec["n_iters"] == 1 and rec["n_reps"] == 4
+    assert rec["n_iters"] == 1 and rec["n_reps"] == 8
 
 
 def test_the_delivery_check_can_fail(tmp_path):

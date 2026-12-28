@@ -62,13 +62,17 @@ import pytest
 from jax import tree_util
 from legoesm.atmosphere.physics.clouds.config import CloudConfig
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
+    CAM6_RIDGE_DECK_FIELDS,
+    CLUBB_HOST_CHOICES,
     CLUBB_SCALAR_FIELDS,
     DycoreConfig,
     GridConfig,
     ZM_SCALAR_FIELDS,
+    ZM_CHOICE_FIELDS,
     ZM_TRIGGER_FIELDS,
     ZM_WIDTH_FIELDS,
     ExperimentConfig,
@@ -81,27 +85,56 @@ from tests import _ratchet_audit
 # A field counts as REACHABLE if it changes the output under ANY host — the
 # same "reachable in at least one production configuration" semantics the
 # --params audit uses.  Every host must itself pass validate_strict.
+_MPAS = dict(grid=GridConfig(grid_type="mpas"), dycore=DycoreConfig(discretization="mpas"))
+_CLUBB = dict(**_MPAS, turbulence="clubb", clubb_prognostic=True,
+              cld_macmic_num_steps=3, cloud_q_c_diagnostic=0.0, convective_cloud=False)
+_MG = dict(**_CLUBB, microphysics="morrison", cloud_scheme="cam6_clubb",
+           radiation="rrtmgp", use_clubb_cloud_fraction=True, clubb_liquid_partition=True,
+           cloud_cam6_do_subgrid_growth=True, cam6_aerosol_dir="aerosol")
 _RESOLVERS = {
     "turbulence_config_for": (
         lambda c: pp.turbulence_config_for(c),
-        [{"turbulence": "louis"}, {"turbulence": "tke"},
+        [_CLUBB, dict(_CLUBB, clubb_mf=True),
+         # the dew-limit band is read only with the limiter on
+         dict(_CLUBB, cam_dew_limiter=True),
+         dict(turbulence="clubb", clubb_q_flux_scale=1.5,
+              clubb_q_flux_scale_sigma_band=(0.5, 0.9)),
+         dict(turbulence="louis", surface_bulk_scheme="coare3", land_mask_path="land.nc"),
+         dict(**_MPAS, turbulence="louis", use_multilayer_land=True,
+              land_beta_soil=True, topography="elevation.nc", radiation="gray"),
+         {"turbulence": "louis"}, {"turbulence": "tke"},
          {"turbulence": "holtslag_boville"},
-         {"turbulence": "clubb", "clubb_prognostic": True}],
+         # CLUBB_HOST_CHOICES are legal only with the liquid partition, which
+         # needs the MPAS macro/micro sub-cycle and its cloud scheme
+         # (validate_strict).
+         _MG, dict(_MG, clubb_rcm_supersat="cam21"),
+         dict(turbulence="icon_tmx", grid=GridConfig(grid_type="mpas"),
+              dycore=DycoreConfig(model_type="nonhydrostatic", discretization="icon", column_lane=True))],
     ),
     "convection_config_for": (
         lambda c: pp.convection_config_for(c),
-        [{"convection": "bechtold"}, {"convection": "sbm"},
-         {"convection": "tiedtke"}, {"convection": "zhang_mcfarlane"},
+        [{"convection": "bechtold", "microphysics": "thompson"},
+         {"convection": "bechtold", "microphysics": "thompson",
+          "bechtold_use_ifs_ascent": True},
+         # The lightning flags are legal only with the ICON variant.
+         {"convection": "bechtold", "microphysics": "thompson",
+          "bechtold_use_ifs_ascent": True, "bechtold_ifs_variant": "icon"},
+         {"convection": "sbm"},
+         {"convection": "kain_fritsch"}, dict(**_MPAS, convection="emanuel"),
+         {"convection": "tiedtke", "turbulence": "louis"},
+         {"convection": "zhang_mcfarlane"},
          # The ZM detrainment widths are legal only where they are read: the
          # MPAS macro/micro sub-cycle with ZM + CLUBB (validate_strict).
          {"convection": "zhang_mcfarlane", "turbulence": "clubb",
           "cld_macmic_num_steps": 3,
-          "grid": GridConfig(grid_type="mpas"),
-          "dycore": DycoreConfig(discretization="mpas")}],
+          **_MPAS}],
     ),
     "gwd_config_for": (
         lambda c: pp.gwd_config_for(c),
-        [{"gravity_wave_drag": "mcfarlane+hines"},
+        [{"gravity_wave_drag": "e3sm_cam"},
+         # The frontal source is legal only with at least one launched wave.
+         {"gravity_wave_drag": "e3sm_cam", "e3sm_cam_pgwv": 1},
+         {"gravity_wave_drag": "mcfarlane+hines"},
          {"gravity_wave_drag": "mcfarlane"}, {"gravity_wave_drag": "hines"}],
     ),
     "_resolve_microphysics": (
@@ -110,13 +143,20 @@ _RESOLVERS = {
         # without ``hard_saturation_adjustment=True`` (it would be silently
         # inert), so the gate-on host is what makes those two scalars legally
         # probeable at all.
-        [{"microphysics": "morrison"},
-         {"microphysics": "morrison", "hard_saturation_adjustment": True},
+        [_MG, dict(_MG, hard_saturation_adjustment=True),
+         dict(_MG, morrison_prognostic_droplet_number=True),
+         dict(_MG, morrison_warm_rain_incloud=True, homogeneous_ice_nucleation=True,
+              morrison_cirrus_nucleation="cam6_liu_penner", cirrus_aerosol_file="cirrus.nc"),
+         # The CNT freezing widths are legal only where they are read.
+         dict(_MG, morrison_prognostic_droplet_number=True, morrison_warm_rain_incloud=True,
+              homogeneous_ice_nucleation=True,
+              morrison_cirrus_nucleation="cam6_liu_penner", cirrus_aerosol_file="cirrus.nc",
+              morrison_cirrus_mixed_phase_standin="cam6_hetfrz", hetfrz_aerosol_file="cnt.npz"),
          # Same gate shape for the hom-nucleation number: validate_strict
          # refuses morrison_hom_ice_nuc_N without the hom flag (silently-
          # inert guard), so the flag-on host makes it legally probeable.
-         {"microphysics": "morrison", "homogeneous_ice_nucleation": True},
-         {"microphysics": "thompson"},
+         dict(_MG, homogeneous_ice_nucleation=True),
+         {"microphysics": "thompson"}, dict(**_MPAS, microphysics="thompson_aerosol"),
          {"microphysics": "kessler"}, {"microphysics": "p3"},
          {"microphysics": "seifert_beheng"},
          {"microphysics": "seifert_beheng", "seifert_beheng_variant": "icon_2mom"}],
@@ -168,9 +208,29 @@ _STRING_ALTS = {
     "surface_unstable_scheme": "coare3",
     "convective_precip_split": "autoconversion",
     "bechtold_subsidence_solve": "advective",
+    "bechtold_rain_vapor_sink": "vapour_mass",
+    "bechtold_ifs_variant": "icon",
+    "bechtold_ifs_shallow_nosupply": "first_guess",
+    "bechtold_ifs_enthalpy_correction": "openifs",
+    "kessler_variant": "icon",
+    "kain_fritsch_variant": "wrf_kfeta",
+    "e3sm_cam_source": "frontal",
+    "e3sm_cam_beres_variant": "cam6",
     "morrison_flavor": "sam",
+    "morrison_relvar_scheme": "boutle2014",
+    "morrison_warm_rain_scheme": "kk2000",
+    "morrison_cirrus_nucleation": "fixed",
+    "morrison_cirrus_mixed_phase_standin": "none",
+    "morrison_cirrus_number_cap": "mg2_nimax",
+    "sea_ice_tile_law": "ice_most",
     "seifert_beheng_variant": "icon_2mom",
     "zm_land_fraction": "none",
+    "zm_parcel_heat_capacities": "cam6",
+    "cam_saturation_curves": "goff_gratch",
+    "clubb_mixing_length_thvm": "clubb",
+    "clubb_host_thetal_form": "cam22",
+    "clubb_rcm_supersat": "cam21",
+    "clubb_hydrometeor_mixing": "cam6",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)
@@ -232,7 +292,12 @@ _CFG_NAMES = ("config", "cfg")
 _FIELD_TABLES = {"ZM_SCALAR_FIELDS": ZM_SCALAR_FIELDS,
                  "ZM_WIDTH_FIELDS": ZM_WIDTH_FIELDS,
                  "ZM_TRIGGER_FIELDS": ZM_TRIGGER_FIELDS,
-                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS}
+                 "ZM_CHOICE_FIELDS": ZM_CHOICE_FIELDS,
+                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS,
+                 "CLUBB_HOST_CHOICES": CLUBB_HOST_CHOICES,
+                 # gwd_config_for reads cam6_ridge_<f> for f in this table
+                 "CAM6_RIDGE_DECK_FIELDS": tuple(
+                     f"cam6_ridge_{f}" for f in CAM6_RIDGE_DECK_FIELDS)}
 
 
 def _spec_midpoint(field):
@@ -322,6 +387,17 @@ def _candidates(field, value) -> list:
     unperturbable would make the audit blind to exactly the defect it exists
     to catch, so the concrete type comes from the annotation.
     """
+    if field == "grid":
+        return [] if value == _MPAS["grid"] else [_MPAS["grid"]]
+    if field == "clubb_q_flux_scale_sigma_band":
+        return [(0.4, 0.9)]
+    if field == "morrison_ice_snow_d_auto":
+        return [4e-4]
+    if field == "thompson_aerosol":
+        return [ThompsonAerosolConfig(nifa_init_scale=2.0)]
+    if field in _STRING_ALTS:
+        alt = _STRING_ALTS[field]
+        return [] if alt == value else [alt]
     if isinstance(value, bool):          # BEFORE int: bool subclasses int
         return [not value]
     if isinstance(value, float):
@@ -330,19 +406,19 @@ def _candidates(field, value) -> list:
         return [value * 1.05, value * 0.95, value * 2.0 + 1.0, value * 0.5]
     if isinstance(value, int):
         return [value + 1, value - 1, value * 2 + 10]
-    if isinstance(value, str):
-        alt = _STRING_ALTS.get(field)
-        return [alt] if alt is not None else []
     if value is None:
         # Only a plain ``T | None`` carrying exactly one permitted scalar T
         # yields a value.  Substring matching on the annotation string would
         # read "float" out of ``dict[str, float] | None`` and invent 1.5.
         args = typing.get_args(_HINTS.get(field))
+        if set(args) == {str, type(None)}:        # an opt-in string choice
+            alt = _STRING_ALTS.get(field)
+            return [alt] if alt is not None else []
         scalars = [a for a in args if a in _SCALARS]
         other = [a for a in args if a not in _SCALARS and a is not type(None)]
         if len(scalars) != 1 or other:
             return []
-        vals = {bool: [True], float: [0.5, 1.5], int: [2]}[scalars[0]]
+        vals = {bool: [False, True], float: [0.5, 1.5], int: [2]}[scalars[0]]
         mid = _spec_midpoint(field)
         return vals if mid is None else [mid, *vals]
     return []
@@ -396,6 +472,11 @@ def _probe(name, resolver, hosts, field) -> str:
             "host table; the audit must only probe production-plausible configs")
         for cand in _candidates(field, getattr(base, field)):
             trial = base._replace(**{field: cand})
+            # Match the grid to its solver and remove the cirrus-only file on opt-out.
+            if field == "grid":
+                trial = trial._replace(dycore=_MPAS["dycore"])
+            if field == "morrison_cirrus_nucleation" and cand == "fixed":
+                trial = trial._replace(cirrus_aerosol_file=None)
             if not _valid(trial):
                 continue          # inadmissible perturbation: not evidence
             evaluated = True
@@ -413,10 +494,14 @@ def _classify() -> dict[tuple[str, str], str]:
     }
 
 
-def test_every_resolver_read_reaches_the_leaf():
+def test_every_resolver_read_reaches_the_leaf(tmp_path, monkeypatch):
     """EXACT match against the baselines — dead wiring and silent revivals both
     go red.  A new red entry means a flag a user can set that never reaches the
     scheme config; that is the defect class this campaign hit four times."""
+    # Validation checks existence. Only the kernel loads the spectrum.
+    table = tmp_path / "newmfspectra40_dc25.nc"
+    table.touch()
+    monkeypatch.setitem(_STRING_ALTS, "e3sm_cam_mfcc_table_path", str(table))
     status = _classify()
     inert = {k for k, v in status.items() if v == _INERT}
     unprobeable = {k for k, v in status.items() if v == _UNPROBEABLE}

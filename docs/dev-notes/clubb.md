@@ -67,7 +67,9 @@ Tree-shaping CAM defaults:
   `l_mono_flux_lim_{thlm,rtm,um,vm,spikefix}`, `l_upwind_xpyp_ta`,
   `l_upwind_xm_ma`, `l_tke_aniso` all `.true.`;
   `l_damp_wp2_using_em`, `l_damp_wp3_Skw_squared`, `l_use_C7_Richardson`,
-  `l_rcm_supersat_adj` (→ no bisection sat-adjust; cloud water from the PDF),
+  `l_rcm_supersat_adj` (→ no bisection sat-adjust; cloud water from the PDF;
+  CESM 2.1 always condensed the leftover supersaturation instead:
+  `CLUBBConfig.rcm_supersat="cam21"`, liquid partition only),
   `l_advance_xp3` (→ xp3 diagnosed via the LG05 ansatz) all `.false.`.
 
 ## Constants, params, saturation
@@ -166,5 +168,6 @@ coupled path relies on the real dycore. Characterizer:
   `w_th_s`/`w_qv_s` into it is cross-cutting (`PhysicsState` override fields
   + the shared `turb_fn` dispatch signature) → human-directed PR.
 - Optional: BOMEX/DYCOMS profiles; long coupled run; thread `phys_state`
-  through nonhydro/spectral_pe to lift their fail-fast; edsclr
-  (passive-scalar) transport through CLUBB.
+  through nonhydro/spectral_pe to lift their fail-fast; CLUBB's
+  passive-scalar transport (edsclr) for tracers other than ice, rain, snow
+  and their numbers (`CLUBBConfig.hydrometeor_mixing="cam6"`, MPAS lane).

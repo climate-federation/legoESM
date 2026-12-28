@@ -1,0 +1,41 @@
+# PMIP4-CMIP6 pre-industrial control (1850 CE): orbit, trace gases, solar constant.
+# The control that mid_holocene_6ka.yaml and lgm_21ka.yaml include and are
+# compared with.
+#
+# A forcing preset, not a run deck.  Put it LAST in the include list of a
+# run_amip / run_coupled deck (a later file wins):
+#   include: [../amip/amip_production.yaml, ../paleo/pi_1850.yaml]
+#
+# Source: Otto-Bliesner et al. (2017), GMD 10, 3979-4003, Table 1 (p. 3983),
+# column "1850 CE (DECK piControl)".
+# Not set here, so the run deck's own: ozone, aerosol, volcanoes, land cover,
+# ice sheets, coastline, ocean and sea ice.  docs/user-guide/forcing/paleoclimate.md
+# says which of them the protocols ask for.
+
+# ---- orbit: vernal equinox fixed at noon on 21 March (day 80.5) ---------------
+orbital_insolation: true
+orbit_year: null                   # the published elements below, not the year solver
+orbit_eccentricity: 0.016764
+orbit_obliquity_deg: 23.459
+orbit_long_perihelion_deg: 280.33  # table: perihelion - 180 = 100.33
+orbit_solver: berger_series
+
+# ---- solar constant ------------------------------------------------------------
+solar_source: constant             # with the radiation scheme's own spectrum
+solar_s0: 1360.747
+
+# ---- trace gases, constant in time -----------------------------------------------
+ghg_forcing: constant
+experiment: ""                     # a CMIP experiment name (the cmip decks set
+                                   # "historical") makes the driver replace CO2, CH4
+                                   # and N2O by that experiment's own table
+co2_ppmv: 284.3
+ch4_ppbv: 808.2
+n2o_ppbv: 273.0
+# "Other GHGs: CMIP DECK piControl": 1850 global means of input4MIPs
+# UoM-CMIP-1-2-0, the values of config/esoteric/deepmip_eocene_5x.yaml
+cfc11_pptv: 0.0
+cfc12_pptv: 0.0
+hcfc22_pptv: 0.0
+ccl4_pptv: 0.02500043
+cf4_pptv: 34.04999924

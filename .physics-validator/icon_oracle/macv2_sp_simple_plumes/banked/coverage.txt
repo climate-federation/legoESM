@@ -1,0 +1,31 @@
+file src/atm_phy_bcs/mo_bc_aeropt_splumes.f90
+  setup_bc_aeropt_splumes :79 (not ported): lines executed 23/23, branches taken 19/36
+  set_time_weight :193 (ported): lines executed 11/11, branches taken 6/6
+  sp_plume_profile_550 :235 (ported): lines executed 53/53, branches taken 40/40
+  sp_aop_profile_wavelength :397 (ported): lines executed 25/25, branches taken 18/18
+  add_bc_aeropt_splumes :479 (ported): lines executed 40/40, branches taken 20/20
+  cloud_num_scaling_factor :650 (ported): lines executed 28/28, branches taken 10/10
+  read_1d_wrapper :782 (not ported): lines executed 4/20, branches taken 3/52
+  read_2d_wrapper :832 (not ported): lines executed 4/22, branches taken 3/56
+  read_3d_wrapper :890 (not ported): lines executed 4/22, branches taken 3/56
+file src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90
+  setup_bc_aeropt_splumes_opt :74 (not ported): lines executed 23/23, branches taken 17/34
+  set_time_weight :200 (ported): lines executed 11/11, branches taken 10/12
+    line 214 branch 1 never taken: IF (PRESENT(opt_use_acc)) use_acc = opt_use_acc
+    line 219 branch 3 never taken: iweek = FLOOR((year_fr - FLOOR(year_fr)) * ntimes) + 1
+  sp_aop_profile :239 (ported): lines executed 68/68, branches taken 37/38
+    line 294 branch 1 never taken: IF (PRESENT(opt_use_acc)) use_acc = opt_use_acc
+  precalc_sp_aop_profile :439 (ported): lines executed 25/25, branches taken 19/20
+    line 471 branch 1 never taken: IF (PRESENT(opt_use_acc)) use_acc = opt_use_acc
+  add_bc_aeropt_splumes_opt :519 (ported): lines executed 47/47, branches taken 36/44
+    line 619 branch 0 never taken: & aer_sp_f4      ,opt_use_acc=use_acc                              )
+    line 619 branch 2 never taken: & aer_sp_f4      ,opt_use_acc=use_acc                              )
+    line 619 branch 4 never taken: & aer_sp_f4      ,opt_use_acc=use_acc                              )
+    line 619 branch 6 never taken: & aer_sp_f4      ,opt_use_acc=use_acc                              )
+    line 629 branch 0 never taken: & sp_ssa_vr(:,:)     ,sp_asy_vr(:,:)     ,opt_use_acc=use_acc             )
+    line 629 branch 2 never taken: & sp_ssa_vr(:,:)     ,sp_asy_vr(:,:)     ,opt_use_acc=use_acc             )
+    line 629 branch 4 never taken: & sp_ssa_vr(:,:)     ,sp_asy_vr(:,:)     ,opt_use_acc=use_acc             )
+    line 629 branch 6 never taken: & sp_ssa_vr(:,:)     ,sp_asy_vr(:,:)     ,opt_use_acc=use_acc             )
+  read_1d_wrapper :666 (not ported): lines executed 4/20, branches taken 3/52
+  read_2d_wrapper :716 (not ported): lines executed 4/22, branches taken 3/56
+  read_3d_wrapper :774 (not ported): lines executed 4/22, branches taken 3/56

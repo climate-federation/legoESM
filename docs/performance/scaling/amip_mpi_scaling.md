@@ -252,7 +252,7 @@ single-GPU MPI load).
 
 ## Iteration 6 (2026-06-08): production GPU XLA-flag fix + gray atmosphere
 
-**Critical production fix** (`packages/core/legoesm/runtime/backend.py`): the
+**Critical production fix** (`packages/core/legoesm/core/backend.py`): the
 `_NVIDIA_GPU_XLA_FLAGS` dict set `xla_gpu_enable_async_all_reduce=true` and
 `xla_gpu_enable_async_collectives=true`. These flag NAMES were removed in current
 XLA (JAX 0.10), so XLA emits an **uncatchable `LOG(FATAL) Unknown flags in

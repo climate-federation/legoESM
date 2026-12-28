@@ -18,7 +18,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 
 from legoesm import constants  # noqa: E402
-from legoesm.diagnostics.process_ledger import (  # noqa: E402
+from legoesm.core.process_ledger import (  # noqa: E402
     N_LEDGER,
     column_store_snapshot,
     column_store_snapshot_column,

@@ -663,7 +663,7 @@ def test_moist_buoyancy_reuses_the_shared_density_temperature(setup, monkeypatch
     np.testing.assert_allclose(
         np.asarray(sp.speedy_density_temperature_increment(T, tr)),
         np.asarray(peg.moist_density_temperature(T, tr) - T), rtol=0, atol=0)
-    monkeypatch.setattr(peg, "moist_density_temperature", lambda T, tr: T + 7.0)
+    monkeypatch.setattr(peg, "moist_density_temperature", lambda T, tr, condensate=None: T + 7.0)
     np.testing.assert_allclose(
         np.asarray(sp.speedy_density_temperature_increment(T, tr)), 7.0,
         rtol=0, atol=1e-10)
@@ -680,6 +680,107 @@ def test_moist_buoyancy_zero_water_is_bitwise_dry(setup):
         assert x.dtype == y.dtype
         # raw bits: also distinguishes +0.0 from -0.0
         np.testing.assert_array_equal(x.view(np.uint64), y.view(np.uint64))
+
+
+@pytest.fixture
+def p3_model(setup):
+    from legoesm.driver.component_factory import create_atmosphere_dycore
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
+    grid, sigma, _, _ = setup
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="gaussian", resolution=30, nlev=8,
+                        vertical_coord="speedy"),
+        dycore=DycoreConfig(model_type="hydrostatic", discretization="speedy",
+                            fix_mass=False, energy_fixer=False),
+        microphysics="p3")
+    return create_atmosphere_dycore(cfg, grid, sigma)
+
+
+def test_p3_rime_buoyancy_uses_scheme_species(setup, p3_model, monkeypatch):
+    """Both PGF and hydrostatics ignore each P3 auxiliary; total ice acts.
+
+    Compare the actual density temperatures as well as the tendencies, so
+    a spectral projection cannot conceal an incorrectly loaded density.
+    """
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as peg
+    grid, sigma, _, ops = setup
+    cfg = p3_model.config
+    s, tr = _moist_pair(grid, sigma, np.random.default_rng(14))
+    tr = {**tr, **{k: tr["q_c"] for k in ("q_r", "q_i", "q_s", "q_g")}}
+    real = peg.moist_density_temperature
+    seen = []
+
+    def density(T, tracers, condensate=None):
+        result = real(T, tracers, condensate)
+        seen.append(np.asarray(result))
+        return result
+
+    monkeypatch.setattr(peg, "moist_density_temperature", density)
+    for level in ("nonlinear", "linear"):
+        def tendencies(tracers):
+            seen.clear()
+            wet = s._replace(tracers=tracers)
+            args = (wet, s) if level == "nonlinear" else (s, wet)
+            result = sp.speedy_explicit_tendencies(*args, grid, ops, cfg)
+            return result, seen[0].copy()
+
+        base, rho = tendencies(tr)
+        for key in ("q_s", "q_g"):
+            got, rho_got = tendencies({**tr, key: 2 * tr[key]})
+            assert rho_got.tobytes() == rho.tobytes(), (level, key)
+            for a, b in zip(got, base):
+                assert np.asarray(a).tobytes() == np.asarray(b).tobytes(), (level, key)
+        ice, rho_ice = tendencies({**tr, "q_i": 2 * tr["q_i"]})
+        assert np.any(rho_ice != rho)
+        assert np.any(np.asarray(ice.div) != np.asarray(base.div))
+
+
+def test_p3_rime_sources_close_air_and_water_budgets(setup, p3_model, monkeypatch):
+    """Each auxiliary source moves no air, in startup and leapfrog.
+
+    in - out - delta(storage) = 0 for air and declared water. The returned
+    per-tracer surface reservoirs account for transport through the bottom.
+    Total-ice input is a positive control for the same source path.
+    """
+    grid, sigma, _, ops = setup
+    cfg = p3_model.config
+    s = _wet_state(grid, sigma, extra_one=False)
+    s = s._replace(tracers={**s.tracers, **{
+        k: jnp.full_like(s.tracers["q_v"], 1e-3)
+        for k in ("q_c", "q_r", "q_i", "q_s", "q_g")}})
+    z = jnp.zeros_like(s.vor_hat.data)
+    ph = s._replace(vor_hat=s.vor_hat.replace(data=z),
+                    div_hat=s.div_hat.replace(data=z), T_hat=s.T_hat.replace(data=z),
+                    lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)))
+    real = sp.speedy_physics_air_sources
+    sources = []
+
+    def air_sources(*args, **kwargs):
+        result = real(*args, **kwargs)
+        sources.append(np.asarray(result[1]))
+        return result
+
+    monkeypatch.setattr(sp, "speedy_physics_air_sources", air_sources)
+    water = ("q_v", "q_c", "q_r", "q_i")
+    area = np.asarray(grid.grid_area)
+    m0 = float(sp.speedy_global_mass(s, grid))
+    w0 = sum(_tracer_mass(grid, sigma, s, k) for k in water)
+    for key in ("q_s", "q_g", "q_i"):
+        sources.clear()
+        pt = ph._replace(tracers={key: jnp.full_like(s.tracers[key], 1e-8)})
+        c = sp.speedy_startup(s, grid, sigma, ops, cfg, 2400.0, physics_tend=pt)
+        c = sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, 2400.0, physics_tend=pt)
+        assert len(sources) == 4  # air update and FV transport at each step
+        if key == "q_i":
+            assert all(np.all(S > 0) for S in sources)
+            assert float(sp.speedy_global_mass(c.curr, grid)) > m0
+        else:
+            assert all(np.count_nonzero(S) == 0 for S in sources), key
+            assert abs(float(sp.speedy_global_mass(c.curr, grid)) - m0) <= 1e-13 * m0
+            w1 = sum(_tracer_mass(grid, sigma, c.curr, k) for k in water)
+            out = sum(float((np.asarray(c.reservoir[k]) * area).sum()) for k in water)
+            assert abs(w1 + out - w0) <= 1e-12 * w0
+            assert np.any(np.asarray(c.curr.tracers[key]) != np.asarray(s.tracers[key]))
 
 
 def sh_synthesis_3d_(grid, x):

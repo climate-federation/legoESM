@@ -9,7 +9,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.ml.normalization import NormalizationStats
+from legoesm.core.normalization import NormalizationStats
 
 
 class PhysicsNormalizationBundle(NamedTuple):

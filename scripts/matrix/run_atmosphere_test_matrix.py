@@ -374,7 +374,10 @@ _CASE_FAMILIES: dict[str, frozenset[str]] = {
     "amip":               frozenset({"climate"}),
     # Non-hydrostatic (DCMIP 2025; partial coverage of Hughes §4 / §6)
     "dcmip_tc1":          frozenset({"nh", "hughes"}),
-    "dcmip_tc2":          frozenset({"nh", "moist", "hughes"}),
+    # legoESM's own values; its results up to 2026-12 are filed as "dcmip_tc2".
+    "legoesm_mountain_gap": frozenset({"nh", "moist", "hughes"}),
+    # As published (Andrews et al. 2026, GMD 19, 12089), dry.
+    "dcmip2025_gap_flow": frozenset({"nh", "hughes"}),
     "dcmip_tc3":          frozenset({"nh", "moist", "hughes"}),
 }
 
@@ -577,7 +580,7 @@ def _build_test_matrix() -> list[TestCase]:
     for g in nh_grids:
         for case, dur, quick, kw in [
             ("dcmip_tc1", 3 / 24, 0.5 / 24, {"test_case": "tc1"}),
-            ("dcmip_tc2", 6 / 24, 5 / (24 * 60), {"test_case": "tc2a"}),
+            ("legoesm_mountain_gap", 6 / 24, 5 / (24 * 60), {"test_case": "tc2a"}),
             # TC3 quick is 4 min — moist squall-line test limited by
             # Kessler microphysics coupling efficiency in the NH solver.
             ("dcmip_tc3", 2 / 24, 4 / (24 * 60), {"test_case": "tc3"}),
@@ -585,6 +588,10 @@ def _build_test_matrix() -> list[TestCase]:
             matrix.append(TestCase(
                 "nonhydrostatic", case, g, res[g], "height", dur, quick,
                 dict(kw)))
+    matrix.append(TestCase(
+        "nonhydrostatic", "dcmip2025_gap_flow", "icosahedral",
+        res["icosahedral"], "height", 12 / 24, 5 / (24 * 60),
+        {"test_case": "dcmip2025_gap_flow"}))
 
     # --- ICON-NH (triangular C-grid, the dual of the icosahedral mesh) ---
     # Selected only by ``--grid icon`` (see ``ICON_GRID_TYPE``): ``--grid all``
@@ -695,7 +702,7 @@ def _compute_drift(values: list[float]) -> float:
     """Relative drift of a scalar diagnostic series.
 
     Thin wrapper that delegates to the shared helper
-    ``legoesm.diagnostics.conservation_drift.compute_relative_drift``.
+    ``legoesm.core.conservation_drift.compute_relative_drift``.
     The wrapper exists so that the dozens of internal callsites in
     this script can stay terse (``_compute_drift(diag["mass"])``) and
     so that the iter-83 / iter-86 unit tests retain a stable target
@@ -707,7 +714,7 @@ def _compute_drift(values: list[float]) -> float:
 
     Returns ``|values[-1] - values[0]| / max(|values[0]|, 1.0)``.
     """
-    from legoesm.diagnostics.conservation_drift import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     return compute_relative_drift(values)
 
 
@@ -726,7 +733,7 @@ def _apply_mass_drift_tolerance(
     *, n_samples: int | None = None,
 ) -> tuple[bool, str]:
     """Thin wrapper that delegates to the centralized
-    ``legoesm.diagnostics.conservation_drift.apply_drift_tolerance``
+    ``legoesm.core.conservation_drift.apply_drift_tolerance``
     helper specialized for ``label="mass"``
     (iter-128 codex iter-127-followup LOW-1: previously the
     atmosphere runner had its own near-identical copy of the
@@ -736,7 +743,7 @@ def _apply_mass_drift_tolerance(
     Behaviour and signature are unchanged from iter-117–iter-120:
     NaN-aware, n_samples-aware, idempotent on already-failed runs.
     """
-    from legoesm.diagnostics.conservation_drift import (
+    from legoesm.core.conservation_drift import (
         apply_drift_tolerance,
     )
     return apply_drift_tolerance(
@@ -1911,9 +1918,11 @@ def _make_rrtmgp_physics(model_type: str, dt: float, hs_fn=None,
             )
             return summed, phys_state_out
     else:
-        # hydrostatic, nonhydrostatic, mpas — all use HydrostaticTendencies
-        def combined_fn(state, grid, sigma_coord, phys_state=None):
-            rrtmgp_result = rrtmgp_fn(state, grid, sigma_coord, phys_state=phys_state)
+        # hydrostatic, nonhydrostatic, mpas — all use HydrostaticTendencies.
+        # The MPAS core also passes ``forcing=``; the other cores do not.
+        def combined_fn(state, grid, sigma_coord, phys_state=None, **core_kwargs):
+            rrtmgp_result = rrtmgp_fn(state, grid, sigma_coord,
+                                      phys_state=phys_state, **core_kwargs)
             rrtmgp_tend = rrtmgp_result[0] if isinstance(rrtmgp_result, tuple) else rrtmgp_result
             phys_state_out = rrtmgp_result[1] if isinstance(rrtmgp_result, tuple) else None
             hs_tend = hs_fn(state, grid, sigma_coord)
@@ -4375,7 +4384,7 @@ def run_cosine_bell(tc: TestCase, output_dir: Path, days: float, *,
             # iter-157: migrated from inline
             # ``abs(mass_final - _mass_init) / abs(_mass_init)`` to the
             # ``_compute_drift`` wrapper (which delegates to the centralized
-            # ``legoesm.diagnostics.conservation_drift.compute_relative_drift``).
+            # ``legoesm.core.conservation_drift.compute_relative_drift``).
             # For cosine_bell ``_mass_init`` is always large positive (cosine
             # bell has a positive background), so the happy-path numerical
             # behavior is unchanged.  The helper adds NaN-aware behavior so
@@ -7611,9 +7620,15 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
                 mesh, n_levels=nlev)
         elif test_case == "tc2a":
             from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
-                dcmip25_tc2_init_mpas)
-            state, hcoord, tmetric, mesh, base_state = dcmip25_tc2_init_mpas(
+                legoesm_tc2_init_mpas)
+            state, hcoord, tmetric, mesh, base_state = legoesm_tc2_init_mpas(
                 mesh, n_levels=nlev, subcase="a")
+        elif test_case == "dcmip2025_gap_flow":
+            from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
+                dcmip2025_gap_flow_damping, dcmip2025_gap_flow_init_mpas)
+            state, hcoord, tmetric, mesh, base_state = (
+                dcmip2025_gap_flow_init_mpas(mesh))
+            nlev = hcoord.n_levels      # the published 57 layers
         elif test_case == "tc3":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_3_mpas import (
                 dcmip25_tc3_init_mpas)
@@ -7633,6 +7648,8 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         # Sponge config per test case
         if test_case == "tc2a":
             _sponge_w, _sponge_c = 15000.0, 1.0 / (0.1 * 86400.0)
+        elif test_case == "dcmip2025_gap_flow":
+            _sponge_w, _sponge_c = 10000.0, 0.0   # published damping instead
         elif test_case == "tc3":
             _sponge_w, _sponge_c = 12000.0, 0.3
         else:
@@ -7642,6 +7659,10 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         if test_case == "tc2a":
             _n_acoustic = 20
             _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)  # 4x stronger
+        elif test_case == "dcmip2025_gap_flow":
+            # Explicit vertical sound waves in 92 m layers: 0.2 s substeps.
+            _n_acoustic = int(np.ceil(dt / 0.2))
+            _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)
         elif test_case == "tc3":
             _n_acoustic = 25
             _nu_del4 = dx_mean ** 4 / (6.0 * 3600.0)   # 8x stronger
@@ -7674,6 +7695,11 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
 
             def step_fn(s, dt_):
                 return model.step(s, dt_, physics_fn=_kessler_fn)
+        elif test_case == "dcmip2025_gap_flow":
+            _damping_fn = dcmip2025_gap_flow_damping(state, mesh, tmetric)
+
+            def step_fn(s, dt_):
+                return model.step(s, dt_, physics_fn=_damping_fn)
         else:
             def step_fn(s, dt_):
                 return model.step(s, dt_)
@@ -7749,7 +7775,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
             SpectralCompressibleEulerModel, SpectralNHConfig,
             dcmip25_tc1_init_spectral,
-            dcmip25_tc2_init_spectral,
+            legoesm_tc2_init_spectral,
             dcmip25_tc3_init_spectral,
         )
 
@@ -7763,7 +7789,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
             state, hcoord, tmetric = dcmip25_tc1_init_spectral(
                 grid, n_levels=nlev, dealiasing_fraction=_df)
         elif test_case == "tc2a":
-            state, hcoord, tmetric = dcmip25_tc2_init_spectral(
+            state, hcoord, tmetric = legoesm_tc2_init_spectral(
                 grid, n_levels=nlev, subcase="a", dealiasing_fraction=_df)
         elif test_case == "tc3":
             state, hcoord, tmetric = dcmip25_tc3_init_spectral(
@@ -7780,7 +7806,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         # model scaled f by X unconditionally, so its TC3 arm ran at f*60
         # against f=0 on cube and MPAS (codex r3 P1).
         from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-            TC2_PARAMS as _TC2_P, TC3_PARAMS as _TC3_P,
+            LEGOESM_TC2_PARAMS as _TC2_P, TC3_PARAMS as _TC3_P,
         )
         if test_case == "tc2a":
             sef = float(_TC2_P["small_earth_factor"])
@@ -7967,7 +7993,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
     state, snapshots, diag, wall, ok = _run_timeloop(
         step_fn, state, dt, n_steps, check_fn, scalar_fn, extract_fn,
         diag_every, key_array_fn,
-        label=f"NH {test_case} ({tc.grid_type})", total_days=days,
+        label=f"NH {tc.case} ({tc.grid_type})", total_days=days,
         blowup_check_interval=25)
 
     if ok:
@@ -8022,7 +8048,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         "wall_time": f"{wall:.1f}s"},
         diag=diag)  # iter-99: surface BLOWUP info if any
     _save_case_diagnostics(
-        output_dir, f"NH DCMIP {test_case} {tc.resolution}",
+        output_dir, f"NH {tc.case} {tc.resolution}",
         dt, diag, snapshots, coord_kind, lon_deg, lat_deg,
         field_specs_2d=[
             ("u", "Zonal wind u (m/s)", "RdBu_r"),
@@ -8319,7 +8345,8 @@ RUNNERS: dict[str, Callable] = {
     "dcmip_transport_13": run_dcmip_transport,
     "amip": run_amip,
     "dcmip_tc1": run_nonhydrostatic,
-    "dcmip_tc2": run_nonhydrostatic,
+    "legoesm_mountain_gap": run_nonhydrostatic,
+    "dcmip2025_gap_flow": run_nonhydrostatic,
     "dcmip_tc3": run_nonhydrostatic,
     "icon_rest_topo": run_icon_nh,
     "icon_gravity_wave": run_icon_nh,

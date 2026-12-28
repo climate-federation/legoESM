@@ -108,7 +108,7 @@ def differences(name, z):
     _report("explicit ICON vs implicit IFS at dt=600 s (real)", icon, ifs)
 
     # mo_bcs_time_interpolation.f90:57-78 at Jan 15 00 UTC, noleap year.
-    from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_MONTH
+    from legoesm.core.time_utils import NOLEAP_DAYS_PER_MONTH
     jan_half = NOLEAP_DAYS_PER_MONTH[0] / 2
     dec_half = NOLEAP_DAYS_PER_MONTH[11] / 2
     icon_w1 = (jan_half - 14) / (jan_half + dec_half)

@@ -3,7 +3,8 @@ votes V80-V93 in RULES.md).
 
 Per smoothing field and banked whole-call fixture (mcrph_dt30/dt60, mcrph_ice_dt30/dt60): the
 port with that field at its default width (others 0) vs all fields 0 (the oracle-bitwise hard
-form), default XLA path, x64.  Gap per column = max over the 21 compared outputs of
+form), x64, under ICON_EXACT_XLA_FLAGS (tests/atmosphere/conftest.py).
+Gap per column = max over the 21 compared outputs of
 max_k |soft - hard| / max(max |hard| over the whole fixture array, 1e-300).  ``all_default``:
 every field at its default.  Only non-zero columns stored.
 

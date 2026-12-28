@@ -309,16 +309,23 @@ def test_pin_default_script_writes_all_outputs_and_carries(current_pin):
 
 
 def test_default_convection_bitwise_pin(current_pin):
+    """The default Bechtold, OpenIFS and Tiedtke arms keep their stored values.
+
+    Renewed for #3080: ``default[0].dT_dt`` and ``default[0].dq_v_dt``. The
+    implicit transport now solves for the change, which moves them by at most
+    1.9e-13 of their largest value. Every other array is as banked at f0ed885b76.
+    """
     with np.load(current_pin) as actual, np.load(PIN_DATA) as expected:
         assert set(actual.files) == set(expected.files)
         for key in actual.files:
             reference = expected[key]
             if key.endswith("_tree"):
-                # The inactive KOE plume and four lightning diagnostics are
-                # trailing None slots. Preserve the pinned leaves and carries.
+                # The inactive KOE plume, four lightning diagnostics and the KF-Eta
+                # energy correction (16c23fdc62) are trailing None slots. Preserve
+                # the pinned leaves and carries.
                 fields, end, carries = reference.item().rpartition("]),")
                 assert end
-                reference = np.asarray(fields + ", None" * 5 + end + carries)
+                reference = np.asarray(fields + ", None" * 6 + end + carries)
             _bitwise(actual[key], reference)
 
 

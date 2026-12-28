@@ -637,11 +637,11 @@ def cam6_mode_sigma_factors(sigmag):
     return alogsig, exp45logsig, f1, f2
 
 
-def cam6_aten():
-    """Kelvin coefficient at CAM's fixed reference temperature [m] (ndrop.F90:122)."""
+def cam6_aten(t_ref=constants.T_ref_cam6_activation):
+    """Kelvin coefficient at CAM's fixed reference temperature [m] (ndrop.F90:122).
+    ``t_ref``: 273.0 K in ndrop.F90, the melting point in ndrop_bam.F90."""
     return (2.0 * constants.M_water * constants.surften_cam6_activation
-            / (constants.R_universal * constants.T_ref_cam6_activation
-               * constants.rho_water))
+            / (constants.R_universal * t_ref * constants.rho_water))
 
 
 def _sqrt_times_self(g):
@@ -678,7 +678,7 @@ def cam6_maxsat(zeta, eta, smc, f1, f2):
 
 
 def cam6_activate_single_updraft(wbar, tair, rhoair, na, volume, hygro, sigmag,
-                                 wmaxf):
+                                 wmaxf, *, t_ref=constants.T_ref_cam6_activation, qs=None):
     """CAM6 ``activate_modal`` single-updraft branch (``sigw = 0``, ``wdiab = 0``).
 
     Parameters
@@ -691,6 +691,10 @@ def cam6_activate_single_updraft(wbar, tair, rhoair, na, volume, hygro, sigmag,
     hygro : per-mode volume-mean hygroscopicity [-], shape ``(nmode,) + F``.
     sigmag : per-mode geometric standard deviation, shape ``(nmode,)``.
     wmaxf : maximum updraft [m/s] (enters only ``etafactor2max``).
+    t_ref : reference temperature of the Kelvin term and of the diffusivity /
+        conductivity fits [K] (273.0 in ndrop.F90; the melting point in ndrop_bam.F90).
+    qs : saturation specific humidity [kg/kg], shape ``F``; default the
+        ``legoesm.thermo`` curve at ``(tair, R_d rhoair tair)``.
 
     Returns ``fn, fm, fluxn, fluxm`` (``(nmode,) + F``; number / mass fraction
     activated and their fluxes [m/s]) and ``flux_fullact`` (``F``) — all zero
@@ -704,8 +708,8 @@ def cam6_activate_single_updraft(wbar, tair, rhoair, na, volume, hygro, sigmag,
     bshape = (nmode,) + (1,) * tair.ndim
     alogsig_b = alogsig.reshape(bshape)
     exp45_b = exp45logsig.reshape(bshape)
-    t0 = constants.T_ref_cam6_activation
-    aten = cam6_aten()
+    t0 = t_ref
+    aten = cam6_aten(t_ref)
     rhoh2o = constants.rho_water
     latvap, rh2o = constants.L_v, constants.R_v  # latent-ok: CAM6 ndrop/ARG oracle constant
 
@@ -715,7 +719,8 @@ def cam6_activate_single_updraft(wbar, tair, rhoair, na, volume, hygro, sigmag,
     # same multiplication order as CAM (x 4.186e2, then x 1e-5) for bitwise parity
     conduct0 = ((_CAM6_COND0_A + _CAM6_COND0_B * (tair - t0)) * _CAM6_CAL_TO_J_PER_100
                 * _CAM6_COND0_SCALE)
-    qs = saturation_specific_humidity(tair, pres)
+    if qs is None:
+        qs = saturation_specific_humidity(tair, pres)
     dqsdt = latvap / (rh2o * tair * tair) * qs
     alpha = constants.g * (latvap / (constants.c_pd * rh2o * tair * tair)
                            - 1.0 / (constants.R_d * tair))

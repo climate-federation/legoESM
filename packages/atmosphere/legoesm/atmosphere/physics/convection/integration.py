@@ -104,6 +104,7 @@ from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma,
     compute_moisture_convergence,
     compute_rho,
+    require_height_form,
     diagnose_grid_w_from_omega,
     moisture_convergence_supported,
     zero_like_tracers,
@@ -307,6 +308,8 @@ def diagnose_w_grid_columns_hydrostatic(
     ``need_concrete`` (Kain-Fritsch reads ``w_grid`` unconditionally) or
     ``None`` otherwise (Kuo then raises if it is given a moisture
     convergence: it needs a real ``w``, not a spurious zero-w gate).
+    A single column has no horizontal divergence: its resolved ``w`` is
+    zero, like its moisture convergence, and Kuo rests there.
 
     Shared by the hydrostatic bridge below and the unified driver
     pipeline.
@@ -319,7 +322,7 @@ def diagnose_w_grid_columns_hydrostatic(
         return diagnose_grid_w_from_omega(
             omega_col, T_col, p_full_col, q_v_col,
         ).astype(dtype)
-    if need_concrete:
+    if need_concrete or getattr(grid, "grid_n_columns", None) == 1:
         return jnp.zeros((ncol, nlev), dtype=dtype)
     return None
 
@@ -401,8 +404,16 @@ def make_convection_physics(
     icon_koe: bool = False,
     koe_config=None,
     icon_mtnmask=None,
+    detrained_snow_species: str = "q_s",
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
+
+    ``detrained_snow_species``: the tracer the IFS detrained snow (PSNDE)
+    joins -- ``"q_s"``, or ``"q_i"`` where the microphysics keeps rime mass
+    in q_s (P3: the one free ice category; vote 2026-12-03 V3: a, b, b).
+    KNOWN DIFFERENCE there: mass only, N_i and rime unchanged, so the mean
+    ice particle mass grows and the rime fraction drops where snow detrains.
 
     Parameters
     ----------
@@ -451,11 +462,17 @@ def make_convection_physics(
     # ``(nCells,)``.  Without this branch the MPAS combined path (which
     # passes ``model_type="mpas"`` through to all sub-physics factories)
     # crashes the moment convection is enabled on an MPAS run.
+    require_height_form(height_form, model_type, convection_config.scheme,
+                        ("zhang_mcfarlane", "none"))
     if model_type in ("hydrostatic", "mpas"):
-        return _make_hydrostatic_convection(
+        physics_fn = _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
-            defer_to_cloudsc=defer_to_cloudsc, icon_koe=icon_koe, koe_config=koe_config,
-            icon_mtnmask=icon_mtnmask)
+            defer_to_cloudsc=defer_to_cloudsc,
+            detrained_snow_species=detrained_snow_species, icon_koe=icon_koe, koe_config=koe_config,
+            icon_mtnmask=icon_mtnmask, height_form=height_form)
+        if model_type == "mpas":
+            physics_fn._projects_cell_winds = True
+        return physics_fn
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "
@@ -509,6 +526,8 @@ def _make_hydrostatic_convection(
     icon_koe: bool = False,
     koe_config=None,
     icon_mtnmask=None,
+    detrained_snow_species: str = "q_s",
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
 
@@ -1021,6 +1040,7 @@ def _make_hydrostatic_convection(
                         pref_edge=sigma_coord.pressure_at_half(
                             jnp.asarray(constants.p_ref, dtype=T_col.dtype)),
                         tracers=_convtran1_columns(state.tracers, ncol, nlev),
+                        height_form=height_form,
                     )
                 conv_prog_out = prog_new_profile
             elif is_w_grid_consumer:
@@ -1182,7 +1202,8 @@ def _make_hydrostatic_convection(
             # species, never to the surface or to cloud water (user
             # 2026-10-28, S1''/R12); no species to take it -> refuse.
             for _nm, _detr in (("q_r", getattr(conv_out, "dq_r_detr_dt", None)),
-                               ("q_s", getattr(conv_out, "dq_s_detr_dt", None)),
+                               (detrained_snow_species,
+                                getattr(conv_out, "dq_s_detr_dt", None)),
                                ("q_i", getattr(conv_out, "dq_i_conv_dt", None))):
                 if _detr is None or defer_to_cloudsc:
                     continue

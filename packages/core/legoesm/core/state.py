@@ -151,7 +151,7 @@ class HydrostaticTendencies(NamedTuple):
     lw_down_sfc: Field | None = None
     # PER-COLUMN process ledger, shape (ncol, N_LEDGER, 2) — the last axis is
     # [water kg/m^2/s, dry-enthalpy W/m^2] and the middle axis indexes
-    # ``diagnostics.process_ledger.LEDGER_PROCESSES``.  Carried on the COMBINED
+    # ``core.process_ledger.LEDGER_PROCESSES``.  Carried on the COMBINED
     # tendency so the lean MPAS loop can attribute a column's heating/moistening
     # to a NAMED scheme (#1311: --budget-ledger is an FV compiled-segment
     # diagnostic and refuses on this lane, so MPAS had no per-process
@@ -265,7 +265,21 @@ class HydrostaticTendencies(NamedTuple):
     koi: Field | None = None
     lfd: Field | None = None
     cape: Field | None = None
+    # Downward SW at the surface [W/m^2] as visible beam, visible diffuse,
+    # near-infrared beam and near-infrared diffuse light (SW_DOWN_SFC_BANDS), from
+    # a solve with a surface albedo for each; None otherwise.  Appended LAST.
+    sw_down_sfc_vis_beam: Field | None = None
+    sw_down_sfc_vis_dif: Field | None = None
+    sw_down_sfc_nir_beam: Field | None = None
+    sw_down_sfc_nir_dif: Field | None = None
 
+
+# The four fields above, in the order of the surface albedo by band.
+SW_DOWN_SFC_BANDS = HydrostaticTendencies._fields[-4:]
+
+
+# Pressure velocity [Pa/s, top first] supplied by the host to column physics.
+HOST_OMEGA_FORCING_KEY = "clubb_host_omega"
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
 # producers — the serial ``MPASPrimitiveEquationModel._step_jit`` and the MPI
@@ -322,6 +336,9 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     "tofd_momentum_u_residual", "tofd_momentum_v_residual",
     # slots 32-36: prescribed-land tile exchange, atmospheric sign
     "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land",
+    # slots 37-40: the sunlight at the surface by band and beam, None without a
+    # surface albedo by band.  Appended at the END.
+    *SW_DOWN_SFC_BANDS,
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their

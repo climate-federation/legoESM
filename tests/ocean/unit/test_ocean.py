@@ -44,7 +44,6 @@ from legoesm.ocean.dynamics.ocean_pe_cdgrid import (
     ocean_baroclinic_tendencies_cdgrid,
 )
 from legoesm.ocean.physics.mixing import vertical_diffusion
-from legoesm.ocean.dynamics.barotropic import barotropic_substeps
 from legoesm.ocean.dynamics.ocean_model import OceanModel
 from legoesm.ocean.conservation import (
     ocean_conservation_fixer,
@@ -893,31 +892,6 @@ class TestOceanModel:
         assert T_min > -5.0, f"T_min = {T_min}"
         assert T_max < 40.0, f"T_max = {T_max}"
 
-    def test_barotropic_substeps_enforce_min_water_column(
-        self, ocean_grid, ocean_z_coord, ocean_state,
-    ):
-        """Barotropic mode should floor eta so wet columns stay positive."""
-        config = OceanConfig(
-            n_barotropic_substeps=2,
-            min_water_column_m=0.5,
-            use_conservation_fixer=False,
-        )
-        eta_bad = -ocean_state.H_bathy.data + 0.1
-        state_bad = ocean_state._replace(
-            eta=ocean_state.eta.replace(data=eta_bad),
-        )
-        state_new = barotropic_substeps(
-            state_bad,
-            dt_s=60.0,
-            n_substeps=config.n_barotropic_substeps,  # cube OceanConfig: flat (not grouped)
-            grid=ocean_grid,
-            z_coord=ocean_z_coord,
-            config=config,
-        )
-        wet = state_new.land_mask.data > 0.5
-        water_col = state_new.eta.data + state_new.H_bathy.data
-        min_wet = float(jnp.min(jnp.where(wet, water_col, jnp.inf)))
-        assert min_wet >= config.min_water_column_m - 1.0e-6
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),

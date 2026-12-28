@@ -22,7 +22,7 @@ from legoesm.atmosphere.dynamics import (
     DISCRETIZATION_OPTIONS,
 )
 from legoesm.ml.sfno import SFNOConfig
-from legoesm.ml.channel_packing import pack_sw_state, unpack_sw_output
+from legoesm.atmosphere.dynamics.neural.channel_packing import pack_sw_state, unpack_sw_output
 from legoesm.core.field import Field
 
 # Enable float64

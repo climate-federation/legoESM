@@ -160,7 +160,7 @@ def mountain_chain_with_gap(
     lon0: float = jnp.pi,
     lat0: float = 0.0,
 ) -> jnp.ndarray:
-    """Generate a mountain chain with a gap (for DCMIP-2025 TC2a).
+    """Generate a mountain chain with a gap (our own case, not DCMIP-2025's).
 
     A north-south oriented mountain range centered at lon0 with a
     gap at lat0. The chain extends over chain_halfwidth_lat in

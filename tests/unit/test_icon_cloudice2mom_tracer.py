@@ -278,6 +278,7 @@ def test_scm_icon_stage5(scheme, variant):
     ("seifert_beheng", "icon_2mom", True),
     ("icon_cloudice2mom", "gsam_m2005", False),
 ])
+@pytest.mark.usefixtures("float64")
 def test_scm_public_option_dispatch_and_subsidence(scheme, variant, lwf):
     import jax.numpy as jnp
     from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel
@@ -368,6 +369,7 @@ def _assert_hydrostatic_column_water(state, water, widths, out, coord, dt):
     ("seifert_beheng", "icon_2mom", True),
     ("icon_cloudice2mom", "gsam_m2005", False),
 ])
+@pytest.mark.usefixtures("float64")
 def test_scm_option_kernel_closes_host_column_water(scheme, variant, lwf):
     import jax.numpy as jnp
     from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel, with_prescribed_w
@@ -625,6 +627,7 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, l
     ("hybrid", "thompson", "gsam_m2005", False),
 ])
 @pytest.mark.parametrize("grid_type", ["cubed_sphere", "latlon"])
+@pytest.mark.usefixtures("float64")
 def test_gridpoint_option_column_closure(grid_type, scheme, variant, lwf, vertical_coord):
     import jax.numpy as jnp
     from legoesm import constants

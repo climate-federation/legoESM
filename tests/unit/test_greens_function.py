@@ -58,7 +58,7 @@ class TestHyperdiffusionImpulse:
         ringing from the delta function, but the energy integral
         must be non-increasing for a dissipative operator.
         """
-        from legoesm.core.operators import hyperdiffusion
+        from legoesm.core.operators import laplacian_compact
         n = cs_grid.n
         field_data = jnp.zeros((6, n, n))
         field_data = field_data.at[0, n // 2, n // 2].set(1.0)
@@ -67,12 +67,12 @@ class TestHyperdiffusionImpulse:
         # dx spans 2 cells, so single-cell width = dx/2
         dx_cell = float(jnp.min(cs_grid.dx)) / 2.0
         dt = 1.0
-        # CFL for nabla^4: nu * dt / dx^4 < 1/8
-        nu = dx_cell**4 / (16.0 * dt)
+        # Compact-twice CFL: nu * dt / dx_cell^4 < 1/32
+        nu = dx_cell**4 / (64.0 * dt)
 
         energies = [float(jnp.sum(field.data**2 * cs_grid.area))]
         for _ in range(10):
-            tendency = hyperdiffusion(field, cs_grid, nu)
+            tendency = field.replace(data=-nu * laplacian_compact(laplacian_compact(field.data, cs_grid), cs_grid))
             field = field.replace(data=field.data + dt * tendency.data)
             energies.append(float(jnp.sum(field.data**2 * cs_grid.area)))
 
@@ -170,11 +170,11 @@ class TestFaceIndependence:
 
     def test_hyperdiff_face_independence(self, cs_grid):
         """Place an impulse on each face and verify L2 norms match."""
-        from legoesm.core.operators import hyperdiffusion
+        from legoesm.core.operators import laplacian_compact
         n = cs_grid.n
         dx_min = float(jnp.min(cs_grid.dx))
         dt = 0.1
-        nu = dx_min**4 / (16.0 * dt)
+        nu = dx_min**4 / (1024.0 * dt)
         N_steps = 3
 
         l2_norms = []
@@ -183,7 +183,7 @@ class TestFaceIndependence:
             field_data = field_data.at[face, n // 2, n // 2].set(1.0)
             field = Field(data=field_data, name="q", dims=("face", "x", "y"), units="1")
             for _ in range(N_steps):
-                tendency = hyperdiffusion(field, cs_grid, nu)
+                tendency = field.replace(data=-nu * laplacian_compact(laplacian_compact(field.data, cs_grid), cs_grid))
                 field = field.replace(data=field.data + dt * tendency.data)
             l2 = float(jnp.sqrt(jnp.sum(field.data**2 * cs_grid.area)))
             l2_norms.append(l2)

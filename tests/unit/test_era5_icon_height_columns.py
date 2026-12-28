@@ -236,3 +236,69 @@ def test_file_terrain_bins_onto_the_triangles():
     z, f = grid_terrain_product(mesh, lat, lon, np.full((lat.size, lon.size), 1000.0))
     np.testing.assert_allclose(z, 1000.0, rtol=1e-12)
     np.testing.assert_allclose(f, 1.0, rtol=0.0, atol=1e-12)
+
+
+def test_pressure_level_inventory_known_answer():
+    """Independent q linear in pressure, boundaries on supplied levels."""
+    from legoesm.training.era5_to_state import pressure_level_inventory
+    ps = np.array([PLEV[-1], PLEV[-2]])
+    area = np.array([2.0, 3.0])
+    q = np.broadcast_to(0.01 * PLEV / P0, (2, PLEV.size))
+    got = pressure_level_inventory(PLEV, q, ps, area, p_top=PLEV[0])
+    water = np.sum(area * 0.01 * (ps ** 2 - PLEV[0] ** 2) / (2 * P0 * constants.g))
+    air = np.sum(area * (ps - PLEV[0]) / constants.g)
+    np.testing.assert_allclose(got["water_vapour_kg"], water, rtol=1e-12)
+    np.testing.assert_allclose(got["dry_air_kg"], air-water, rtol=1e-12)
+
+
+@pytest.mark.parametrize("reverse_lat,radius_factor", [(False, 1.0), (True, 1.0), (False, 2.0)])
+def test_inventory_report_known_answer_and_planted_loss(reverse_lat, radius_factor):
+    """A constant-q column with exact finite-lid mass; a 1% density loss
+    must fail the same inventory equality and be reported quantitatively."""
+    from legoesm.training.era5_to_state import era5_icon_inventory
+    from legoesm.thermo import virtual_temperature
+    grid, m = _grid_metrics(nlev=40, h0=0.0)
+    grid = grid._replace(radius=grid.radius * radius_factor,
+                         cell_area=grid.cell_area * radius_factor ** 2)
+    q = 0.01
+    Tv = float(virtual_temperature(T0, q))
+    slab = _era5(q=q, phis=0.0)
+    if reverse_lat:
+        slab = slab._replace(lat=slab.lat[::-1], **{name: getattr(slab, name)[::-1]
+                             for name in ("T", "u", "v", "q", "p_s", "sst", "phis")})
+    col = _columns(slab, grid, m, moist=True)
+    native = ic.state_from_columns(grid, m, T_v=np.full_like(col["T"], Tv),
+                                    p=col["p"], vn=np.zeros((grid.n_edges, m.nlev)),
+                                    tracers=jax.numpy.full(col["T"].shape+(1,), q))
+    # Exact finite-lid integral, deliberately independent of the discrete
+    # hydrostatic adjustment whose offset the diagnostic is meant to expose.
+    air_column = P0 * (1-np.exp(-constants.g * np.asarray(m.z_ifc)[:, 0]
+                               / (constants.R_d * Tv))) / constants.g
+    rho = air_column[:, None] / (np.asarray(m.z_ifc)[:, 0, None]
+                                * np.ones_like(col["T"]))
+    native = native._replace(rho=jax.numpy.asarray(rho))
+    before = [np.asarray(x).tobytes() for x in jax.tree.leaves(native)]
+    report = era5_icon_inventory(slab, grid, m, native, ("q_v",), moist=True)
+    np.testing.assert_allclose(sum(report["stages"]["source_full"].values()),
+                               4*np.pi*grid.radius**2*P0/constants.g, rtol=1e-12)
+    expected = {"dry_air_kg": float(np.sum(grid.cell_area * air_column) * (1-q)),
+                "water_vapour_kg": float(np.sum(grid.cell_area * air_column) * q)}
+
+    def assert_inventory(value):
+        for key in expected:
+            np.testing.assert_allclose(value["stages"]["model"][key], expected[key], rtol=1e-12)
+    assert_inventory(report)
+    for key in expected:
+        np.testing.assert_allclose(report["stages"]["finite_lid"][key], expected[key], rtol=1e-12)
+        np.testing.assert_allclose(report["stages"]["height_sampled"][key], expected[key], rtol=1e-12)
+        increments = sum(stage[key] for stage in report["increments_kg"].values())
+        np.testing.assert_allclose(increments, report["model_minus_source_kg"][key], rtol=1e-12)
+    assert before == [np.asarray(x).tobytes() for x in jax.tree.leaves(native)]
+    lost = era5_icon_inventory(slab, grid, m, native._replace(rho=0.99*native.rho),
+                               ("q_v",), moist=True)
+    with pytest.raises(AssertionError):
+        assert_inventory(lost)
+    for key in expected:
+        np.testing.assert_allclose(report["stages"]["model"][key]-lost["stages"]["model"][key],
+                                   0.01 * expected[key], rtol=1e-12)
+    print("INVENTORY_CONTROL caught 1% nonzero dry-air and water loss; state bit-identical")

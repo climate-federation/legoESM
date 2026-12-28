@@ -31,7 +31,7 @@ _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 
 from legoesm import constants  # noqa: E402
-from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES  # noqa: E402
+from legoesm.core.process_ledger import LEDGER_PROCESSES  # noqa: E402
 
 MM_DAY = 1.0 / 86400.0  # kg/m2/s per mm/day
 

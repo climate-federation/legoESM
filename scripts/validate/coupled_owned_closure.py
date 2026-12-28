@@ -476,7 +476,7 @@ def main(argv=None) -> int:
                                     f_land_mean=float(f_land.mean()))))
     print(f"INSTR area_sum/4piR2-1 = "
           f"{area.sum() / (4 * np.pi * constants.R_earth ** 2) - 1:.3e}")
-    WATER = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+    WATER = atm._water_mass_names()   # q_v + the scheme's condensate mass
     carried = [s for s in WATER if atm.current_tracer(s) is not None]
     land0 = atm._land_ml_state
     print("STORES water species", carried, "land extras",
@@ -845,7 +845,7 @@ def main(argv=None) -> int:
             atm_prev[0] = w_now
             rec["species"] = species_totals()
             if lw_ is not None:   # the physics' per-process water rows
-                from legoesm.diagnostics.process_ledger import (
+                from legoesm.core.process_ledger import (
                     LEDGER_PROCESSES)
                 rec["ledger"] = {pn: I(lw_[:, i]) * DT
                                  for i, pn in enumerate(LEDGER_PROCESSES)}

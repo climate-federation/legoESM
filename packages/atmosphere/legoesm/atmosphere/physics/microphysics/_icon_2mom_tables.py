@@ -405,9 +405,10 @@ def _nint(v) -> int:
     return r if f >= 0 else -r
 
 
-# Shared by the ICON wet-growth setup port.
+# Shared by the ICON wet-growth setup and radar reflectivity ports.
 fortran_real = _f32
 fortran_nint = _nint
+fortran_gamma, moment_gamma = _gamma, _moment_gamma
 
 
 def incgfct_lower_lookupcreate(a: float, nl: int = NLOOKUP, nlhr: int = NLOOKUPHR_DUMMY) -> dict:

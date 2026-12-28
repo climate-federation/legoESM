@@ -12,14 +12,24 @@ package->tests dependency (audit item 9).  They are pure functions of
 ``legoesm.constants`` and a height ``z`` only, so they belong in the package;
 the test modules now re-export from here.
 
+Only ``DCMIP2025_GAP_FLOW_PARAMS`` holds the values of the published DCMIP-2025
+case 2a. ``LEGOESM_TC2_PARAMS`` is a mountain flow of our own (both subcases):
+its results cannot be compared with the paper (#3119). Cases 1 and 3 have no
+published specification to check ``TC1_PARAMS`` and ``TC3_PARAMS`` against.
+
 References
 ----------
+- Andrews et al. (2026): A mountain-generated mesoscale test case from
+  DCMIP-2025: gap flow and vortex shedding variants. Geosci. Model Dev., 19,
+  12089-12119, doi:10.5194/gmd-19-12089-2026.
 - DCMIP-2025: https://sites.google.com/umich.edu/dcmip-2025/
 - Klemp et al. (2015): Idealized Global Nonhydrostatic Atmospheric Test Cases
   on a Reduced-Radius Sphere.
 """
 
 from __future__ import annotations
+
+import math
 
 import jax.numpy as jnp
 
@@ -174,9 +184,15 @@ TC1_PARAMS = {
 }
 
 
-TC2_PARAMS = {
+# Our own mountain flow, NOT the published DCMIP-2025 case 2 (#3119).  Published
+# (Andrews et al. 2026) against ours: T0 288 K / 250 K, u0 10 / 20 m/s, top 20 /
+# 30 km, damping of u and v towards the initial wind with 100 s from 10 km /
+# of u, w and theta' towards rest with 8640 s from 15 km.  Gap flow: see
+# DCMIP2025_GAP_FLOW_PARAMS.  Vortex shedding: mountain at 20N / 10N, Gaussian
+# width 12.5 / 50 km, height 2000 m in both, 24 h.
+LEGOESM_TC2_PARAMS = {
     "small_earth_factor": 20.0,      # Radius reduction factor
-    # ROTATING, per the official DCMIP-2025 TC2 definition: radius is
+    # ROTATING, as the published case: radius is
     # reduced by X=20 AND Coriolis is increased by X.  (An earlier edit
     # set this False by analogy with FV3's HIWPP Schaer mountain-wave
     # cases 33-35, which do zero f0/fC at tools/test_cases.F90:3079 —
@@ -202,6 +218,37 @@ TC2_PARAMS = {
     "mountain_d": 50.0e3,            # Mountain half-width [m]
     "mountain_lat": 10.0 * jnp.pi / 180.0,  # Off-equator for asymmetry [rad]
     "mountain_lon": jnp.pi,
+}
+
+
+# DCMIP-2025 case 2a as published: Andrews et al. (2026), Table 1 and Sects. 2.3,
+# 2.4 and 4.1.  The paper runs it with and without rotation.
+DCMIP2025_GAP_FLOW_PARAMS = {
+    "small_earth_factor": 20.0,      # X: radius / X, rotation rate * X
+    "rotating": True,
+    "T0": 288.0,                     # Isothermal temperature [K]
+    "u0": 10.0,                      # Zonal wind at the equator [m/s]
+    "p_sp": 1.0e5,                   # Surface pressure at the poles [Pa]
+    # Orography, Eqs. 18-20; extents are the full widths at 10 % height.
+    "h0": 1500.0,                    # Mountain height [m]
+    "extent_lon": 40.0e3,            # Chain, west to east [m]
+    "extent_lat": 300.0e3,           # Chain, south to north [m]
+    "extent_gap": 50.0e3,            # Gap [m]
+    "shape_exponent": 10,            # e_1 = e_2 = e_3
+    "lon_c": jnp.pi,                 # Centre of the gap [rad]
+    "lat_c": 0.0,
+    # Levels, Eqs. 9-10 (57 layers).
+    "H": 20000.0,                    # Model top z_T [m]
+    "dz_min": 100.0,                 # Layer thickness below z_L [m]
+    "dz_max": 500.0,                 # Largest layer thickness [m]
+    "z_L": 1000.0,                   # Stretching from here [m]
+    "z_U": 6000.0,                   # ... to here [m]
+    "stretch_power": 1.01679,        # dz_k = dz_(k-1) ** gamma, a POWER
+    # Rayleigh damping of the horizontal wind only, Eqs. 11 and 13.
+    "damping_base": 10000.0,         # z_c [m]
+    "damping_time": 100.0,           # tau [s]
+    "duration_h": 12.0,
+    "z_diagnostic": 300.0,           # Height of the published maps [m]
 }
 
 
@@ -241,6 +288,49 @@ TC3_PARAMS = {
     "sponge_width": 5000.0,
     "sponge_coeff": 0.05,
 }
+
+
+# ==============================================================================
+# DCMIP-2025 gap flow as published (Andrews et al. 2026)
+# ==============================================================================
+
+def dcmip2025_gap_flow_orography(lat, lon, radius, params):
+    """Mountain chain with a gap ``z_s(lat, lon)`` [m], Eqs. 18-20."""
+    e = params["shape_exponent"]
+
+    def bump(angle, extent):
+        d = extent / (2.0 * radius) * math.log(10.0) ** (-1.0 / e)
+        return jnp.exp(-(angle / d) ** e)
+
+    dlat = lat - params["lat_c"]
+    dlon = jnp.mod(lon - params["lon_c"] + jnp.pi, 2.0 * jnp.pi) - jnp.pi
+    return (params["h0"] * bump(dlon, params["extent_lon"])
+            * bump(dlat, params["extent_lat"])
+            * (1.0 - bump(dlat, params["extent_gap"])))
+
+
+def dcmip2025_gap_flow_z_half(params):
+    """Layer interfaces [m], top to surface, Eqs. 9-10.
+
+    The rule gives 57 layers and ends at 20007.5 m, the first interface at or
+    above the nominal 20 km."""
+    z, dz = [0.0], params["dz_min"]
+    while z[-1] < params["H"]:
+        if z[-1] >= params["z_L"]:
+            dz = (params["dz_max"] if z[-1] > params["z_U"]
+                  else min(dz ** params["stretch_power"], params["dz_max"]))
+        z.append(z[-1] + dz)
+    return jnp.asarray(z[::-1])
+
+
+def isothermal_solid_body_pressure(lat, z, radius, omega, params):
+    """Pressure [Pa] that balances ``u = u0 cos(lat)`` at temperature ``T0``,
+    Eqs. 1e and 2 (``N^2 / (g^2 kappa) = 1 / (R_d T0)``)."""
+    RT = constants.R_d * params["T0"]
+    u0 = params["u0"]
+    return params["p_sp"] * jnp.exp(
+        u0 * (u0 + 2.0 * omega * radius) / (2.0 * RT) * jnp.cos(lat) ** 2
+        - constants.g * z / RT)
 
 
 # ==============================================================================

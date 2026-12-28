@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import dataclass
 from typing import Callable, NamedTuple
 
 import numpy as np
@@ -47,6 +48,7 @@ from legoesm.core.conservation import (
     shift_ps_keep_tracer_mass,
     voronoi_energy_fixer_dT,
 )
+from legoesm.core.numerics_mode import PROJECTION_LAYOUT
 from legoesm.core.precision import cast_pytree, finalize_to_storage
 from legoesm.core.state import (
     MPAS_SFC_DIAG_EXTRA_KEYS,
@@ -237,13 +239,16 @@ def reduce_partition_metrics(local: dict) -> dict:
 # beyond.  MEASURED in the ENSO fork (Di Carlo, d7d10936ef; level 4, ERA5
 # start): one complete ring (halo depth 2) gave q_v off by 2.6e-8 relative
 # after one dynamics step, two (depth 3) matched serial to 5e-16.
+# "flux_fct3" reads the same rings: the third-order value on the neighbouring
+# halo cell's edges takes the neighbours of cells one ring further out.
 _FLUX_FCT_COMPLETE_RINGS = 2
+_FLUX_FCT_SCHEMES = ("flux_fct", "flux_fct3")
 
 
 def required_halo_depth(tracer_horizontal_scheme: str) -> int:
-    """Halo depth (cell rings) the MPAS step needs: 3 for ``flux_fct`` (two
-    complete rings), else the default 2."""
-    return _FLUX_FCT_COMPLETE_RINGS + 1 if tracer_horizontal_scheme == "flux_fct" else 2
+    """Halo depth (cell rings) the MPAS step needs: 3 for ``flux_fct`` and
+    ``flux_fct3`` (two complete rings), else the default 2."""
+    return _FLUX_FCT_COMPLETE_RINGS + 1 if tracer_horizontal_scheme in _FLUX_FCT_SCHEMES else 2
 
 
 def make_voronoi_partition_layout(
@@ -822,6 +827,42 @@ def initialize_voronoi_mpi(
 _active_voronoi_layout: "VoronoiPartitionLayout | None" = None
 
 
+@dataclass(frozen=True, eq=False)
+class _ProjectionLayout:
+    """Identity-hashable cache key; array-valued layouts cannot be hashed.
+
+    Unlike the shared active layout, this projection-only binding participates
+    in JAX's trace/JIT cache keys.
+    """
+
+    layout: VoronoiPartitionLayout
+
+    def scope(self):
+        return PROJECTION_LAYOUT(self)
+
+
+def get_voronoi_projection_layout(mesh) -> VoronoiPartitionLayout | None:
+    """Step-bound layout for cell-vector projections, else the legacy lookup.
+
+    A mesh of another size inside a bound step is an error, never a silent
+    missing exchange. Size, not identity: ``_replace`` and JAX transforms copy
+    the mesh. Other active/matching-layout consumers retain their behaviour.
+    """
+    bound = PROJECTION_LAYOUT.value
+    if bound is None:
+        return get_matching_voronoi_layout(mesh)
+    layout = bound.layout
+    n_bound, n_mesh = (int(m.areaCell.shape[0]) for m in (layout.local_mesh, mesh))
+    if n_mesh != n_bound:
+        raise ValueError(f"projection mesh has {n_mesh} cells, this MPI step's "
+                         f"local mesh has {n_bound}")
+    n_bound, n_mesh = (int(m.cellsOnEdge.shape[1]) for m in (layout.local_mesh, mesh))
+    if n_mesh != n_bound:
+        raise ValueError(f"projection mesh has {n_mesh} edges, this MPI step's "
+                         f"local mesh has {n_bound}")
+    return layout
+
+
 def get_active_voronoi_layout() -> "VoronoiPartitionLayout | None":
     """Active :class:`VoronoiPartitionLayout`, or ``None`` pre-init."""
     return _active_voronoi_layout
@@ -877,6 +918,11 @@ def make_voronoi_mpi_step(
     parity with the serial ``_step_jit`` (tracer advection + halo exchange,
     traced per-step ``forcing`` such as prescribed ``T_sfc``, and the
     prognostic ``phys_state`` carry threaded through ``physics_fn``).
+
+    Cell-vector projections bind to this step's layout for the duration of
+    each call, including tracing nested JITs. No shared active layout is
+    changed. Physics must project on the supplied local mesh; one of another
+    size is refused rather than silently omitting its owner exchange.
 
     .. note::
        **Differentiable halo path.**  The Voronoi halo exchange
@@ -954,7 +1000,7 @@ def make_voronoi_mpi_step(
     )
     if config is None:
         config = model.config
-    if (getattr(config, "tracer_horizontal_scheme", "advective") == "flux_fct"
+    if (getattr(config, "tracer_horizontal_scheme", "advective") in _FLUX_FCT_SCHEMES
             and layout.complete_cell_rings < _FLUX_FCT_COMPLETE_RINGS):
         raise ValueError(
             f"flux_fct tracer transport needs {_FLUX_FCT_COMPLETE_RINGS} complete "
@@ -965,6 +1011,7 @@ def make_voronoi_mpi_step(
 
     local_mesh = layout.local_mesh
     owned_mask = layout.owned_mask_cells
+    projection_layout = _ProjectionLayout(layout)
 
     # Re-instantiate the dynamics model on the rank-LOCAL mesh using the same
     # class as the passed-in instance (``type(model)``) — so this substrate
@@ -1384,8 +1431,8 @@ def make_voronoi_mpi_step(
         # fixer on this lane, so post-physics doubles as pre-fixer.
         _led_step = None
         if _led_phys_rows is not None:
-            # The process ledger belongs to the optional legoesm-tools package.
-            from legoesm.diagnostics.process_ledger import step_ledger_from_stages
+            # Loaded only when the ledger is on.
+            from legoesm.core.process_ledger import step_ledger_from_stages
             _led_step = step_ledger_from_stages(
                 _led_phys_rows,
                 (state, _state_postdyn, _state_postphys, _state_postphys,
@@ -1393,7 +1440,8 @@ def make_voronoi_mpi_step(
                 sigma_coord.dsigma, dt,
                 level_weight=getattr(config, "budget_ledger_level_weight",
                                      None),
-                layer_dp=sigma_coord.layer_thickness_dp)
+                layer_dp=sigma_coord.layer_thickness_dp,
+                water_species=("q_v",) + tuple(config.condensate_species))
 
         # #2766: the returned terrain IS the input terrain, bit for bit.
         return (finalize_to_storage(
@@ -1421,8 +1469,9 @@ def make_voronoi_mpi_step(
             refuse_unthreaded_stateful_physics(
                 physics_fn, phys_state,
                 where="make_voronoi_mpi_step(return_phys_state=True)")
-            _state_out, _phys_out, _sfc, _led = _step(
-                state, dt, forcing, phys_state)
+            with projection_layout.scope():
+                _state_out, _phys_out, _sfc, _led = _step(
+                    state, dt, forcing, phys_state)
             # Same eager-only side channel as the serial model (gh-417).
             if _led is None or not isinstance(_led, jax.core.Tracer):
                 model._step_ledger = _led
@@ -1458,6 +1507,7 @@ def make_voronoi_mpi_step(
     # carry is dropped.  ``_step`` is already jit; this thin wrapper only
     # selects the first element.
     def _step_state_only(state, dt, forcing=None, phys_state=None):
-        return _step(state, dt, forcing, phys_state)[0]
+        with projection_layout.scope():
+            return _step(state, dt, forcing, phys_state)[0]
 
     return _step_state_only

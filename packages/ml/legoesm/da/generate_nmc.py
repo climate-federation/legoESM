@@ -308,7 +308,7 @@ def _build_spectral_physics_fn(driver, gray_config, n_levels: int):
         sh_analysis_dmu_3d,
     )
     from legoesm.atmosphere.physics.radiation.gray import gray_radiation
-    from legoesm.atmosphere.physics.radiation.solar import daily_mean_insolation
+    from legoesm.core.solar import daily_mean_insolation
     from legoesm.forcing.surface_utils import blend_surface_temperature
 
     grid = driver.grid
@@ -504,7 +504,7 @@ def _run_forecast_with_physics(
     # iter-169: import daily_mean_insolation here — F821 NameError
     # on this branch otherwise (the line-310 import inside
     # ``_build_spectral_physics_fn`` does not reach this scope).
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         daily_mean_insolation,
     )
     for step in range(n_steps):

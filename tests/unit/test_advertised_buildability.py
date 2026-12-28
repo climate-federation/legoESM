@@ -239,7 +239,7 @@ class TestDataDrivenRowsBuildable:
     def test_ucast_driver_default_sizes_channels_to_nlev(self):
         """The driver must size the default U-Cast network to 4*nlev+2
         (the ERA5-13-level default of 54 would fail the model ctor)."""
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 
         nlev = 8
         config = ExperimentConfig(

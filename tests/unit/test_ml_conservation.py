@@ -1,5 +1,5 @@
 """Direct unit tests for the atmospheric conservation correctors in
-``legoesm.ml.conservation``.
+``legoesm.grids.neural_conservation``.
 
 Previously this module had no direct coverage — only indirect exercise via
 ``SFNOPrimitiveEquationModel._apply_conservation`` (which pins only the
@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.grids.gaussian import create_gaussian_grid
-from legoesm.ml.conservation import (
+from legoesm.grids.neural_conservation import (
     correct_dry_air_mass,
     correct_moisture,
     clip_humidity,

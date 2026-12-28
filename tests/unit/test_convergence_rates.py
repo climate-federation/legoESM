@@ -11,7 +11,8 @@ import jax.numpy as jnp
 import pytest
 
 from legoesm.core.field import Field
-from legoesm.core.operators import gradient_x, gradient_y
+from legoesm.core.operators_cdgrid import arakawa_lamb_gradient, interp_corner_to_center
+from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis, sh_synthesis
 from legoesm import constants
@@ -24,7 +25,7 @@ jax.config.update("jax_enable_x64", True)
 # ---------------------------------------------------------------------------
 
 class TestGradientConvergence:
-    """Gradient of cos(lat)*cos(2*lon) should converge at >= 1st order."""
+    """Physical corner gradient of smooth Y22 converges at >= 1st order."""
 
     @staticmethod
     def _compute_gradient_error(n):
@@ -33,37 +34,18 @@ class TestGradientConvergence:
         lat = grid.lat
         lon = grid.lon
 
-        # phi = cos(lat) * cos(2*lon)
-        phi_data = (jnp.cos(lat) * jnp.cos(2.0 * lon)).astype(jnp.float32)
-        phi = Field(data=phi_data, name="phi", dims=("face", "x", "y"), units="1")
-
-        # Analytic gradient in geographic coordinates:
-        # dphi/d(x_east) = (1 / (a * cos_lat)) * dphi/dlon
-        #                 = -2 * sin(2*lon) * cos(lat) / (a * cos_lat)
-        #                 = -2 * sin(2*lon) / a
-        # dphi/d(y_north) = (1/a) * dphi/dlat = -sin(lat)*cos(2*lon) / a
-        #
-        # But gradient_x and gradient_y return derivatives in grid-aligned coords.
-        # On the cubed-sphere, this is df/dx_grid and df/dy_grid, where x_grid
-        # and y_grid are the local gnomonic directions. Since the operators are
-        # metric-aware, we compare with geographic derivatives rotated to grid.
-
-        cos_lat = jnp.maximum(jnp.cos(lat), 1e-10)
-        dphi_deast = -2.0 * jnp.sin(2.0 * lon) / a
-        dphi_dnorth = -jnp.sin(lat) * jnp.cos(2.0 * lon) / a
-
-        # Rotate geographic -> grid-aligned
-        cos_a = jnp.cos(grid.angle)
-        sin_a = jnp.sin(grid.angle)
-        dphi_dx_exact = (cos_a * dphi_deast + sin_a * dphi_dnorth).astype(jnp.float32)
-
-        # Numerical gradient
-        dphi_dx_num = gradient_x(phi, grid).data
-
-        # L2 error (area-weighted)
-        diff = dphi_dx_num - dphi_dx_exact
+        cd = create_cubed_sphere_cdgrid(grid)
+        # Smooth Y_2^2: cos(lat)^2*cos(2*lon); unlike cos(lat)*cos(2*lon),
+        # it has a well-defined gradient at the polar corners.
+        phi_data = jnp.cos(lat)**2 * jnp.cos(2.0 * lon)
+        lat_c, lon_c = cd.lat_corner, cd.lon_corner
+        east = -2.0 * jnp.cos(lat_c) * jnp.sin(2.0 * lon_c) / a
+        north = -2.0 * jnp.sin(lat_c) * jnp.cos(lat_c) * jnp.cos(2.0 * lon_c) / a
+        exact = cd.cos_angle_corner * east + cd.sin_angle_corner * north
+        numerical, _ = arakawa_lamb_gradient(phi_data, cd)
         area = grid.area
-        l2_err = float(jnp.sqrt(jnp.sum(diff ** 2 * area) / jnp.sum(area)))
+        diff_sq = interp_corner_to_center((numerical - exact) ** 2)
+        l2_err = float(jnp.sqrt(jnp.sum(diff_sq * area) / jnp.sum(area)))
         return l2_err
 
     def test_convergence_c4_c8_c16(self):
@@ -248,22 +230,16 @@ class TestGradientConvergenceLatLon:
 class TestHyperdiffusionConvergence:
     """Hyperdiffusion convergence on the cubed-sphere.
 
-    Apply nabla^4 to phi = cos(lat)*cos(2*lon) on C4, C8, C16.
-    Since cos(lat)*cos(2*lon) mixes many spherical harmonic degrees,
-    we verify convergence by checking that the global RMS of the
-    hyperdiffusion result scales regularly with resolution (h^4
-    scaling for the biharmonic operator means RMS roughly quadruples
-    when resolution doubles). The L2 difference of successive
-    resolution RMS values should shrink as a ratio.
-
-    Additionally, we verify that the hyperdiffusion operator is
-    dissipative (removes energy from a perturbation) and that
-    a dt-stepped diffusion reduces variance at all resolutions.
+    Apply the live compact-twice biharmonic to cos(lat)*cos(2*lon)
+    on C4, C8, C16. With the coefficient scaled as dx^4, verify
+    variance reduction at every resolution and a smaller relative
+    reduction on finer grids. This is a CFL-scaled damping check,
+    not an analytic spatial-consistency measurement.
     """
 
     @staticmethod
     def _compute_hyperdiff_rms(n):
-        from legoesm.core.operators import hyperdiffusion as hyperdiff_cs
+        from legoesm.core.operators import laplacian_compact
 
         grid = create_cubed_sphere(n)
         lat = grid.lat
@@ -274,9 +250,9 @@ class TestHyperdiffusionConvergence:
 
         # Use a physically reasonable coefficient that does not blow up
         dx_min = float(jnp.min(grid.dx))
-        coeff = dx_min ** 4 / (16.0 * 600.0)  # safe sub-CFL coefficient
+        coeff = dx_min ** 4 / (1024.0 * 600.0)  # safe sub-CFL coefficient
 
-        result = hyperdiff_cs(phi, grid, coeff=coeff).data
+        result = -coeff * laplacian_compact(laplacian_compact(phi.data, grid), grid)
 
         # After one Euler step: phi_new = phi + dt * hyperdiff
         dt = 600.0

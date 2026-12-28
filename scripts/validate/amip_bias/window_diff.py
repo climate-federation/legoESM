@@ -38,7 +38,7 @@ import pathlib
 import numpy as np
 
 from legoesm.diagnostics.monthly_means import MonthlyAccumulator
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.time_utils import day_to_calendar
 
 ROOT = pathlib.Path("/work/bd1083/b309178/diffESM/legoesm_pg/amip_runs")
 FIELDS = ("rsut", "rlut", "rsutcs", "rlutcs", "clt", "clwvi", "clivi", "pr",

@@ -27,7 +27,7 @@ from legoesm.driver.config import (
     DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
 )
 from legoesm.driver.model_driver import ModelDriver
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.time_utils import day_to_calendar
 
 REPO = Path(__file__).resolve().parents[2]
 NGPT = 112

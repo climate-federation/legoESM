@@ -91,6 +91,42 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Cube grid: winds at the cube corners, gradient at the north pole.** On the
+  FV3 grid (`gnomonic="ed"`, the cube ocean's grid) `center_to_dgrid_vector`
+  read the halo wind next to each cube corner half a cell off and averaged in a
+  diagonal cell that does not exist at a cube vertex. The vorticity error of the
+  corner cells never shrank with resolution; it now falls at first order
+  (#2976). At the north pole node of that grid the stored longitude and corner
+  angle came from two lattices, so `arakawa_lamb_gradient` returned the gradient
+  with the wrong sign. Cube ocean results change near the corners and at that
+  node; halos of scalars are unchanged.
+
+- **Keep multilayer land state and MPAS land outputs in the policy storage dtype under `JAX_ENABLE_X64=1`.**
+  `init_multilayer_land_state` now accepts an optional floating-point `dtype`
+  argument, promotes non-floating initial values (e.g. integer Kelvin `T_init`)
+  to float, and allocates all auxiliary fields (`psi_soil`, `TgC`, `runoff_*`,
+  `snow_*`, `surface_water`, `W_canopy`, `W_canopy_snow`) in the state dtype
+  rather than bare `float64`; `coupler.init_surface_state` and
+  `ModelDriver._setup_multilayer_land` pass the active storage dtype, and
+  `_restore_land_ml_from_carry_aux` / held land-window checkpoint restores adopt
+  the storage dtype. On the MPAS driver loop, `_land_step_body` now restores
+  carried land state dtypes and downcasts `resp`/`_sfc` to storage dtype
+  unconditionally (not only when `land_compute_precision="fp64"`), `_land_beta_fn`
+  returns storage dtype, and pre-loop `q_sfc_land` seeding matches the
+  lowest-level air humidity dtype. This stops `fp32` + `JAX_ENABLE_X64=1` runs
+  (including `microphysics_compute_precision="fp64"` with default
+  `land_compute_precision="policy"`) from silently promoting surface forcing and
+  the sampled atmospheric fields to `float64` with repeated `_step_jit` /
+  `_land_step` tracing cache misses, and removes the step-1 `_step_jit` retrace
+  on `fp32` runs with `land_compute_precision="fp64"` and `land_beta_soil=True`.
+
+- **Cube ocean: uniform salinity drifted beside coasts that cross a cube
+  seam.** The land fill (`fill_land_cells`) and the wet masks of the C-grid
+  faces read the interpolated halo. Along a seam it mixes the 0 psu of land into
+  a sea cell and turns a {0,1} mask fractional, so closed faces let that water
+  through: 35 psu moved by up to 8.5e-6 psu in ten steps. Both now read the true
+  neighbour cell. Results of cube ocean runs with land change at such coasts.
+
 - **Installs no longer pick Python 3.15.** `requires-python` is now
   `>=3.11,<3.15`: `jaxlib` 0.10.0 has no wheels for Python 3.15, so `uv sync`
   chose 3.15 when it was installed and then failed. The cap can be lifted

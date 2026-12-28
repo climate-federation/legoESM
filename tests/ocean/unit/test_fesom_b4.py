@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from legoesm.ocean.bathymetry import laplacian_smooth_voronoi
-from legoesm.ocean.dynamics.ocean_model_fesom import build_node_neighbor_table
+from legoesm.grids.fesom import build_node_neighbor_table
 from legoesm.ocean.forcing.nemo_native_fields import (
     _interp_columns_to_depths,
     load_nemo_monthly_init_ts,

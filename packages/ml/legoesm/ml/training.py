@@ -114,7 +114,7 @@ def configure_jax_compilation_cache(cache_dir, min_compile_secs: float = 30.0):
 
 # The CPU opt-in (env name + reader) is the runtime backend's: ONE policy for
 # every caller of the persistent compile cache.
-from legoesm.runtime.backend import (  # noqa: E402
+from legoesm.core.backend import (  # noqa: E402
     CPU_COMPILE_CACHE_OPT_IN_ENV as _CPU_COMPILE_CACHE_OPT_IN_ENV,
     cpu_compile_cache_opt_in as _cpu_compile_cache_opt_in,
 )
@@ -124,7 +124,7 @@ def _active_backend_is_cpu() -> bool:
     """Return whether the active JAX backend is CPU (fail-SAFE).
 
     Probes ``jax.default_backend()`` -- the same call as the canonical
-    :func:`legoesm.runtime.backend.get_backend` -- AFTER the caller has already
+    :func:`legoesm.core.backend.get_backend` -- AFTER the caller has already
     configured x64.  Any probe failure returns ``True`` ("treat as CPU"): the
     microarch-mismatch SIGILL hazard is CPU-specific, so when we cannot
     POSITIVELY confirm a non-CPU accelerator we fail SAFE and let the caller

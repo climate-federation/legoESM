@@ -19,7 +19,8 @@ jax.config.update("jax_enable_x64", True)
 
 
 def _coupled_driver(insolation_start_doy, *, diurnal=False, orbit_options=None,
-                    surface_radiation=False, precision=None, output_dir=None):
+                    surface_radiation=False, precision=None, output_dir=None,
+                    experiment=""):
     from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
     from legoesm.driver.coupled_config import CoupledConfig
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
@@ -29,7 +30,7 @@ def _coupled_driver(insolation_start_doy, *, diurnal=False, orbit_options=None,
         dycore=DycoreConfig(energy_fixer=False, dt=600.0, model_type="hydrostatic",
                             discretization="latlon_cgrid"),
         radiation="gray", convection="none", turbulence="none", days=1,
-        insolation_start_doy=insolation_start_doy,
+        insolation_start_doy=insolation_start_doy, experiment=experiment,
         diurnal_cycle=diurnal, **(orbit_options or {}),
         **({} if precision is None else {"precision": precision}))
     drv = CoupledESMDriver(atm, CoupledConfig(couple_surface_radiation=surface_radiation),
@@ -50,7 +51,7 @@ def _as_after_one_segment(drv):
 
 def _cos_zen_ref(lat, doy):
     """The coupler's daily-mean cos(zenith) = clip(Q_daily/S_0) at a given day-of-year."""
-    from legoesm.atmosphere.physics.radiation.solar import daily_mean_insolation
+    from legoesm.core.solar import daily_mean_insolation
 
     from legoesm import constants
     return jnp.clip(daily_mean_insolation(lat, float(doy), S_0=constants.S_0)
@@ -98,7 +99,7 @@ def test_segment_hands_surface_weighted_sun_or_legacy_daily_mean(
     Reference the diurnal integral with one-second midpoint samples;
     the legacy daily-mean branch must still be bit-for-bit identical.
     """
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         cos_zenith_angle,
         daily_mean_insolation,
         earth_orbit,
@@ -184,7 +185,7 @@ def test_terminator_land_shortwave_budget(tmp_path, record_property, terminator,
     lat, lon = np.broadcast_arrays(drv._atm._grid_lat, drv._atm._grid_lon)
     cell = np.unravel_index(np.argmin(np.abs(lat)), lat.shape)
     # Sunrise and sunset of the host formula in this column, to the second.
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
     seconds = np.arange(86400.0)
     doy, sod = drv._atm._calendar_for_radiation(seconds / 86400.0)
     cosine = np.asarray(jax.vmap(lambda d, h: cos_zenith_angle(
@@ -239,7 +240,7 @@ def test_weighted_sun_for_other_segment_lengths_and_the_year_boundary(
         tmp_path, segment_seconds, end_day):
     """Segment lengths that are not a multiple of the 300 s node spacing, and a
     segment that runs across the end of the 365-day calendar year."""
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
     from legoesm.driver.orbit import experiment_orbit
 
     drv = _coupled_driver(None, diurnal=True, output_dir=tmp_path)
@@ -259,7 +260,7 @@ def test_weighted_sun_for_other_segment_lengths_and_the_year_boundary(
     np.testing.assert_allclose(actual, expected, rtol=0.0, atol=6e-5)
 
 
-def _earth_system_driver(insolation_start_doy, tmp_path):
+def _earth_system_driver(insolation_start_doy, tmp_path, experiment=""):
     from legoesm.driver.config import (
         DycoreConfig,
         ExperimentConfig,
@@ -274,7 +275,7 @@ def _earth_system_driver(insolation_start_doy, tmp_path):
                             discretization="latlon_cgrid"),
         radiation="gray", convection="none", turbulence="none",
         output=OutputConfig(diag_days=1), days=1, dataset="analytical", precision="fp64",
-        insolation_start_doy=insolation_start_doy)
+        insolation_start_doy=insolation_start_doy, experiment=experiment)
     drv = EarthSystemDriver(cfg, output_dir=tmp_path)
     drv.setup()
     return _as_after_one_segment(drv)
@@ -304,3 +305,16 @@ def test_coupled_land_co2_is_the_radiation_co2(tmp_path):
         np.testing.assert_allclose(
             np.asarray(drv._build_atm_forcing(0.0).co2_ppmv), 337.0, rtol=1e-12)
         assert fixed != 337.0
+
+
+@pytest.mark.parametrize("make", [
+    lambda tmp: _coupled_driver(None, precision="fp64", experiment="abrupt-4xCO2"),
+    lambda tmp: _earth_system_driver(None, tmp, experiment="abrupt-4xCO2")],
+    ids=["coupled_esm", "earth_system"])
+def test_fixed_experiment_gives_the_land_its_co2(make, tmp_path):
+    """The experiment replaces the gases of the atmosphere driver's config only; the
+    land used to keep the value of the deck."""
+    drv = make(tmp_path)
+    assert drv._atm.radiation_ghg_vmr(0.0) is None          # fixed, no daily gases
+    np.testing.assert_allclose(
+        np.asarray(drv._build_atm_forcing(0.0).co2_ppmv), 4.0 * 284.3, rtol=1e-12)

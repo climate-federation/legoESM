@@ -130,7 +130,7 @@ def run_grid(name: str, grid_kwargs: dict) -> dict:
     mass_final = _compute_driver_mass(driver)
     mass_drift = None
     if mass_init is not None and mass_final is not None:
-        from legoesm.diagnostics.conservation_drift import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         mass_drift = compute_relative_drift([mass_init, mass_final])
         import numpy as _np
         # iter-124 (codex iter-123-followup LOW-2): only

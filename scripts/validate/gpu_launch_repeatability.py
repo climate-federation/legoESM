@@ -37,7 +37,7 @@ print("RESULT", hashlib.sha256(y.tobytes()).hexdigest()[:16], jax.devices()[0].p
 
 
 def default_flags() -> str:
-    from legoesm.runtime.backend import NVIDIA_GPU_XLA_FLAGS
+    from legoesm.core.backend import NVIDIA_GPU_XLA_FLAGS
     return " ".join(f"--{k}={v}" for k, v in NVIDIA_GPU_XLA_FLAGS.items())
 
 
