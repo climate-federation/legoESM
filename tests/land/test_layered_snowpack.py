@@ -476,12 +476,12 @@ def test_water_crossing_the_boundary_brings_the_heat_of_its_layer():
     assert E(T1, new) - E(T, old) == pytest.approx(constants.L_f * 1.0 + want, rel=1e-9)   # latent-ok: reference energy
 
 
-@pytest.mark.parametrize("water_in", [50.0, 1.0, -1.0, -50.0])
+@pytest.mark.parametrize("water_in", [50.0, 1.0, 1e-4, -1e-4, -1.0, -50.0])
 def test_water_flowing_through_makes_no_new_extremes(water_in):
     """Water runs down (or up) through the whole column, whose water does not change:
-    no layer gets warmer than the warmest or colder than the coldest was, and the column
-    gains what enters less what leaves.  (With the mean temperature of two layers at their
-    common face the top layer warmed beyond the rain that fell on it.)"""
+    no layer gets warmer than the warmest or colder than the coldest was (it did with the
+    mean temperature of two layers at their face, and with conduction in the same matrix),
+    and the column gains what enters less what leaves."""
     _, _, _, hc, tc = _column_inputs(True)
     grid = make_soil_grid(_PROD_GRID)
     theta, E = jnp.full((1, 10), 0.2), lambda t: float(jnp.sum(soil_layer_enthalpy(t, theta, grid.dz, hc, tc)))
@@ -502,8 +502,8 @@ def test_gradient_through_the_turn_of_the_flow():
     T = jnp.linspace(300.0, 280.0, 10)[None, :]
     top = lambda w: add_moved_water_heat(T, theta, theta, w * jnp.ones(1), jnp.zeros_like(T),   # noqa: E731
                                          jnp.zeros(1), grid, hc, tc, 1800.0)[0][0, 1]
-    for w in (0.0, 2.0e-3, -2.0e-3, 1.0):
-        g, h = float(jax.grad(top)(w)), 1.0e-5
+    for w in (0.0, 2.0e-4, -2.0e-4, 1.0):
+        g, h = float(jax.grad(top)(w)), 1.0e-6
         assert g == pytest.approx(float(top(w + h) - top(w - h)) / (2 * h), rel=1e-3) and abs(g) > 1e-6
 
 

@@ -570,8 +570,9 @@ def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt):
     return diag, coeff, rhs, k_eff
 
 
-# Smoothing of the turn between down- and upward flow through a layer face [kg/m2 per step].
-_FLOW_TURN_KG_M2 = 1.0e-3
+# Smoothing of the turn between down- and upward flow through a layer face [kg/m2 per step];
+# at rest it mixes layers with 1e-4 W/m2/K, conduction with 0.2 and more.
+_FLOW_TURN_KG_M2 = 1.0e-4
 
 
 def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top, grid,
@@ -580,16 +581,16 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
 
     ``water_in`` [kg/m2] entered through the surface (negative = left there), ``draw``
     [kg/m2 per layer] went to the roots; the layers' water budget from the top down
-    gives the water through each face.  That water carries its heat with it, at the
-    temperature of the layer it leaves, so moving water inside the column makes none.
-    Water crossing the column's boundary does so at the temperature of its layer.  All at
-    the end of the step: whatever flows, no new extremes (each row of the matrix sums to
-    the layer's heat capacity before the water moved).
-    This heat, the fusion heat of :func:`moisture_fusion_heat_source` and ``heat_top``
-    [J/m2, into the top layer: heat above liquid at ``T_freeze`` alone, the water that
-    freezes here pays its fusion through the former] are conducted through the soil in one
-    backward-Euler step without boundary fluxes: left in the 3 mm top layer, the heat of
-    water drawn into it as it freezes held cold nights 2 K too warm.
+    gives the water through each face.  First the water's own heat: a layer mixes what it
+    had with what flows in from above and below at the (new) temperature of the layer it
+    comes from, so no flow makes a new extreme and moving water inside the column makes no
+    heat; water crosses the column's boundary at the temperature of its layer.
+
+    Then the fusion heat of :func:`moisture_fusion_heat_source` and ``heat_top`` [J/m2, into
+    the top layer: heat above liquid at ``T_freeze`` alone, the water that freezes here pays
+    its fusion through the former] are conducted through the soil in one backward-Euler
+    step without boundary fluxes: left in the 3 mm top layer, the heat of water drawn into
+    it as it freezes held cold nights 2 K too warm.
 
     KNOWN DIFFERENCE: in CLM5, and in the bulk-snow path here, moved water takes the
     temperature of its new layer and the heat this makes or loses is booked nowhere.
@@ -601,28 +602,29 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     dz, x = grid.dz, T_soil - constants.T_freeze
     c_w = thermal_config.C_water_vol / constants.rho_water                     # J/kg/K
     gained = constants.rho_water * dz * (theta_new - theta_old)                # kg/m2
+    diag, coeff, rhs, _ = _soil_heat_system(
+        T_soil, theta_new, grid, hydro_config, thermal_config, dt)
+    # Sign: + = downward through the lower face of each layer.
+    flow = water_in[:, None] - jnp.cumsum(gained + draw, axis=1)               # kg/m2
+    size = jnp.sqrt(flow[:, :-1]**2 + _FLOW_TURN_KG_M2**2)
+    fall, rise = (0.5 * c_w * (size + d * flow[:, :-1]) for d in (1.0, -1.0))  # J/m2/K, >= 0
+    jump, lower, upper = x[:, 1:] - x[:, :-1], ((0, 0), (1, 0)), ((0, 0), (0, 1))
+    had = rhs * dt / T_soil - c_w * gained           # heat capacity before the water came
+    moved = thomas_solve(
+        jnp.pad(-fall, lower), had + jnp.pad(fall, lower) + jnp.pad(rise, upper),
+        jnp.pad(-rise, upper), jnp.pad(rise * jump, upper) - jnp.pad(fall * jump, lower))
+    # Leaves the column per K of its layer: roots, base, and less what enters at the top.
+    out = (c_w * draw).at[:, 0].add(-c_w * water_in).at[:, -1].add(c_w * flow[:, -1])
     fusion = moisture_fusion_heat_source(T_soil, theta_old, theta_new, dz, thermal_config, dt)
     E = lambda th: soil_layer_enthalpy(T_soil, th, dz, hydro_config, thermal_config)  # noqa: E731
-    # Sensible heat a layer holds with its new water at its old temperature.
+    # Sensible heat a layer holds with its new water at its old temperature; the water came
+    # as liquid, so the rest belongs to its freezing.
     held = E(theta_new) - E(theta_old) + fusion * dt - _L_F_FREEZE * gained
-    # Sign: + = downward through the lower face of each layer.
-    down = water_in[:, None] - jnp.cumsum(gained + draw, axis=1)               # kg/m2
-    flow = down[:, :-1]
-    speed = jnp.sqrt(flow**2 + _FLOW_TURN_KG_M2**2) - _FLOW_TURN_KG_M2
-    above, below = 0.5 * c_w * (flow + speed), 0.5 * c_w * (flow - speed)      # J/m2/K
-    # Leaves the column per K of its layer: roots, base, and less what enters at the top.
-    out = (c_w * draw).at[:, 0].add(-c_w * water_in).at[:, -1].add(c_w * down[:, -1])
-    # Heat through a face: above * x_above + below * x_below at the solved temperatures.
-    through = above * x[:, :-1] + below * x[:, 1:]
-    source = (-out * x - held).at[:, :-1].add(-through).at[:, 1:].add(through)
-    diag, coeff, _, _ = _soil_heat_system(
-        T_soil, theta_new, grid, hydro_config, thermal_config, dt)
-    diag = (diag + out / dt).at[:, :-1].add(above / dt).at[:, 1:].add(-below / dt)
-    dT = thomas_solve(jnp.pad(-coeff - above / dt, ((0, 0), (1, 0))), diag,
-                      jnp.pad(-coeff + below / dt, ((0, 0), (0, 1))),
-                      (fusion + source / dt).at[:, 0].add(heat_top / dt))
-    return _hold_delivered_heat(T_soil, T_soil + dT, theta_new, grid, hydro_config,
-                                thermal_config), -jnp.sum(out * (x + dT), axis=-1)
+    frozen = thomas_solve(
+        jnp.pad(-coeff, lower), diag, jnp.pad(-coeff, upper),
+        (fusion + (c_w * gained * x - held) / dt).at[:, 0].add(heat_top / dt))
+    return _hold_delivered_heat(T_soil, T_soil + moved + frozen, theta_new, grid, hydro_config,
+                                thermal_config), -jnp.sum(out * (x + moved), axis=-1)
 
 
 def solve_soil_thermal(
