@@ -44,7 +44,9 @@ reported per directory (votes author / codex / GLM recorded in the commit).
 ``--start-from`` continues from another run's weights and ``--second-step`` then
 trains through two forecasts in a row, the second from the network's own result:
 on its own output a network trained on single steps only grows its small-scale
-errors from step to step.
+errors from step to step.  ``--own-starts`` trains on such states without a gradient
+through the steps that lead there: the network makes a forecast of its own, and its
+next step has to reach the core's state of that hour.
 
 Every epoch writes ``epoch_NNNN.eqx`` = (model, optimizer state, epoch): a
 full resumable state. With ``--checkpoint-every-steps N``, an atomic rolling
@@ -106,6 +108,7 @@ def same_grid(a, b):
 def trained_on(run):
     """Every data directory the run recorded in ``run`` (run.json) has learnt from."""
     return [run["data"], *run.get("extra_data", []), *filter(None, [run.get("second_step")]),
+            *run.get("own_starts", []),
             *run.get("trained_before_on", [])]
 
 
@@ -115,17 +118,31 @@ def load_pair(store):
     return ds["x"].values, ds["y"].values
 
 
-def load_two_steps(store, directory):
-    """``(x, y, y2)``: the pair ``store`` and the end of its continuation, the pair
-    of the same name in ``directory``, which must start where ``store`` ends and
-    be as long."""
+def load_ahead(store, directories):
+    """``(x, y)``: the start of the pair ``store`` and the state its forecast has reached
+    at the end of the last of ``directories``.  Each holds a pair of the same name, which
+    must start where the one before ends and be as long."""
     import xarray as xr
-    first = xr.open_zarr(str(store)).attrs
-    then = xr.open_zarr(str(Path(directory) / Path(store).name))
-    if (then.attrs["hours"], then.attrs.get("lead_hours")) != (
-            first["hours"], first.get("lead_hours", 0.0) + first["hours"]):
-        raise ValueError(f"{store} is not continued by the pair in {directory}")
-    return *load_pair(store), then["y"].values
+    first = last = xr.open_zarr(str(store))
+    for d in directories:
+        then = xr.open_zarr(str(Path(d) / Path(store).name))
+        if (then.attrs["hours"], then.attrs.get("lead_hours")) != (
+                last.attrs["hours"], last.attrs.get("lead_hours", 0.0) + last.attrs["hours"]):
+            raise ValueError(f"{store} is not continued by the pair in {d}")
+        last = then
+    return first["x"].values, last["y"].values
+
+
+def load_two_steps(store, directory):
+    """``(x, y, y2)``: the pair ``store`` and the end of its continuation in ``directory``."""
+    return *load_pair(store), load_ahead(store, [directory])[1]
+
+
+def own_lengths(seed, epoch, n_own, n_samples, longest):
+    """For every training sample of ``epoch`` the number of steps the network takes by
+    itself before it: 0 to ``longest`` for the first ``n_own``, none for the others."""
+    drawn = np.random.default_rng([seed, epoch, 1]).integers(longest + 1, size=n_samples)
+    return np.where(np.arange(n_samples) < n_own, drawn, 0)
 
 
 def forecast_loss(m, grid, x, y, w, *, stages):
@@ -827,6 +844,12 @@ def main(argv=None):
                     help="train through two steps, with --start-from: the second starts from the "
                     "network's own result, its target is the end of the pair of the same name "
                     "in DIR, which starts where the first pair ends")
+    ap.add_argument("--own-starts", nargs="+", default=None, metavar="DIR",
+                    help="with --start-from: a pair of --data starts from the network's own forecast "
+                    "from there, 0 to as many steps long as directories are given (drawn anew in "
+                    "every epoch, no gradient through them), and ends at the core's state of that "
+                    "hour: the end of the pair of the same name in the last DIR reached, each of "
+                    "which continues the pairs of the one before")
     ap.add_argument("--full-truncation", action="store_true",
                     help="spectral filters up to degree n_lat - 1 instead of the data's "
                     "dealiased truncation")
@@ -844,6 +867,8 @@ def main(argv=None):
         ap.error("--start-from brings its own statistics: no --stats-data")
     if args.second_step and not args.start_from:
         ap.error("--second-step needs --start-from: an untrained network's result is no start")
+    if args.own_starts and (not args.start_from or args.second_step):
+        ap.error("--own-starts needs --start-from, and is not for --second-step")
 
     import jax
     import jax.numpy as jnp
@@ -906,6 +931,16 @@ def main(argv=None):
         if lacking:
             raise SystemExit(f"--second-step: {len(lacking)} pairs lack one: {lacking[:3]}")
         load = functools.partial(load_two_steps, directory=args.second_step)
+    if args.own_starts:
+        args.own_starts = [str(Path(d).resolve()) for d in args.own_starts]
+        if "ak_pa" not in static.files or not all(
+                same_grid(Path(d) / "grid_static.npz", data / "grid_static.npz")
+                for d in args.own_starts):
+            raise SystemExit("--own-starts: for model-level data, on the same grid")
+        lacking = [f"{d}/{p.name}" for d in args.own_starts for p in split[data]["train"]
+                   if not (Path(d) / p.name).exists()]
+        if lacking:
+            raise SystemExit(f"--own-starts: {len(lacking)} pairs are missing: {lacking[:3]}")
     val = [p for d in dirs for p in split[d]["validation"]]
     for d in dirs:
         if not split[d]["train"]:
@@ -939,7 +974,7 @@ def main(argv=None):
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
                             "wind_scalars", "start_rates", "carry_hours",
                             "hold_constant_inputs", "start_from", "learning_rate",
-                            "second_step") or v)
+                            "second_step", "own_starts") or v)
               if not (k in ("stages", "substeps") and v == 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
@@ -970,7 +1005,8 @@ def main(argv=None):
     else:
         run_file.write_text(json.dumps(run, indent=1))
     stats = dict(np.load(stats_file))
-    features = make_features(stats, static, n_plev, extra, grid, args.hold_constant_inputs)
+    features = make_features(stats, static, n_plev, extra, grid,
+                             args.hold_constant_inputs or bool(args.own_starts))
     const = np.flatnonzero(constant_inputs(stats))
     print(f"[INPUT] constant over the statistics' inputs, not fed to the network: "
           f"{[str(static['channels'][i]) for i in const]}", flush=True)
@@ -1010,6 +1046,23 @@ def main(argv=None):
     else:                                   # compiled: op by op it holds far more memory
         def gradient(m, x, y, w):
             return eqx.filter_jit(eqx.filter_value_and_grad(trained_loss))(m, grid, x, y, w)
+
+    if args.own_starts:
+        mean, std = normalisation(stats)
+        normalise = make_normalise(stats, static, n_plev, extra)
+
+        @eqx.filter_jit
+        def ahead(m, grid, x):              # one step of a forecast: the delivered state
+            return m(normalise(grid, x, x)[0], grid, start=x) * std + mean
+
+        def from_own(m, samples):
+            """``[(start, target)]`` of ``(x, target, number of its own steps from x)``."""
+            made = []
+            for x, y, n in samples:
+                for _ in range(n):
+                    x = ahead(m, grid, jnp.asarray(x, jnp.float64))
+                made.append((x, y))
+            return made
 
     if args.start_from and not args.resume:
         template = shapes((model, eqx.filter_eval_shape(
@@ -1071,9 +1124,18 @@ def main(argv=None):
                   if progress is not None else [])
         firsts = range(start, len(train), args.batch_size)
         norms = []                          # since the last (re)start, logged only
+        if args.own_starts:
+            own = own_lengths(args.seed, epoch, len(split[data]["train"]), len(train),
+                              len(args.own_starts))
+
+        def sample(i):
+            if args.own_starts:
+                return *load_ahead(train[i], args.own_starts[:own[i]]), own[i]
+            return load(train[i])
         for s, pairs in zip(firsts, prefetch(
-                lambda s: [load(train[i]) for i in order[s:s + args.batch_size]], firsts)):
-            model, opt_state, loss = step(model, opt_state, *batch(pairs))
+                lambda s: [sample(i) for i in order[s:s + args.batch_size]], firsts)):
+            model, opt_state, loss = step(model, opt_state, *batch(
+                from_own(model, pairs) if args.own_starts else pairs))
             losses.append(float(loss))
             if not np.isfinite(losses[-1]):
                 raise SystemExit(f"non-finite loss at epoch {epoch} step {len(losses) - 1}")

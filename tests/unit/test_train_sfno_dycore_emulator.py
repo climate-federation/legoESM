@@ -1074,3 +1074,93 @@ def test_second_step_refuses_what_does_not_fit(two_steps, tmp_path):
     shutil.copytree(then, fewer)
     shutil.rmtree(fewer / "1957-01-01T00.zarr")
     refused(SystemExit, "1 pairs lack one", *start, "--second-step", str(fewer))
+
+
+def _forecast(model, grid, stats, features, x, n):
+    """The state after ``n`` steps on the network's own output, as the scorer makes them."""
+    mean, std = trainer.normalisation(stats)
+    for _ in range(n):
+        x = np.asarray(model(features(x, x)[0], grid, start=jax.numpy.asarray(x)), np.float64) * std + mean
+    return x
+
+
+def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
+    from legoesm.ml.loss import area_weighted_mse
+    pairs, then, origin = two_steps
+    out = tmp_path / "out"
+    # a learning rate of nothing: all losses are those of the start weights.  The pairs of
+    # --extra-data (3 to 6 h) are trained as they are.
+    trainer.main(_args(pairs, out, 4, *TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"),
+                       "--own-starts", str(then), "--learning-rate", "1e-14",
+                       "--extra-data", str(then)))
+    model, grid, static, stats, extra = _network(pairs, origin)
+    features = trainer.make_features(stats, static, 0, extra, grid, True)
+
+    def loss(x, y):
+        inp, target, w = features(x, y)
+        return sum(float(area_weighted_mse(e[None], target[None], grid.weights, w[None]))
+                   for e in model(inp, grid, guess=True))
+    names = [p.name for p in trainer.split_stores(pairs)["train"]]
+    got = [json.loads(q)["train_loss"] for q in (out / "metrics.jsonl").read_text().splitlines()]
+    seen = set()
+    for epoch, mean_loss in enumerate(got):
+        n = trainer.own_lengths(3, epoch, 2, 4, 1)
+        seen |= set(n[:2])
+        want = [loss(_forecast(model, grid, stats, features,
+                               trainer.load_pair(pairs / name)[0].astype(np.float64), k),
+                     trainer.load_pair((pairs, then)[k] / name)[1]) for name, k in zip(names, n)]
+        want += [loss(*trainer.load_pair(then / name)) for name in names]
+        np.testing.assert_allclose(mean_loss, np.mean(want), rtol=1e-6)
+    assert seen == {0, 1} and not n[2:].any()
+    assert trainer.trained_on(json.loads((out / "run.json").read_text())) == [
+        str(pairs), str(then), str(then), str(pairs)]
+
+
+def test_own_starts_resume_exactly(two_steps, tmp_path):
+    import shutil
+    pairs, then, origin = two_steps
+    a, full = tmp_path / "a", tmp_path / "full"
+    args = [*TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"), "--own-starts", str(then)]
+    trainer.main(_args(pairs, a, 3, *args))
+    shutil.copytree(a, full)
+    for k in (1, 2):
+        (a / f"epoch_000{k}.eqx").unlink()      # as if stopped after the first epoch
+    (a / "metrics.jsonl").write_text((full / "metrics.jsonl").read_text().splitlines()[0] + "\n")
+    trainer.main(_args(pairs, a, 3, *args, "--resume"))
+    assert (a / "epoch_0002.eqx").read_bytes() == (full / "epoch_0002.eqx").read_bytes()
+
+
+def test_own_lengths_are_drawn_anew_and_only_for_the_first_pairs():
+    n = np.stack([trainer.own_lengths(0, e, 300, 400, 7) for e in range(2)])
+    assert not n[:, 300:].any() and (n[0] != n[1]).any() and set(n[0, :300]) == set(range(8))
+    np.testing.assert_array_equal(n[1], trainer.own_lengths(0, 1, 300, 400, 7))
+
+
+def test_own_starts_refuse_what_does_not_fit(two_steps, tmp_path):
+    import shutil
+    pairs, then, origin = two_steps
+    start = ("--start-from", str(origin / "epoch_0000.eqx"))
+    k = iter(range(9))
+
+    def refused(error, match, *extra):
+        with pytest.raises(error, match=match):
+            trainer.main(_args(pairs, tmp_path / str(next(k)), 8, *TWO_STAGES, *extra))
+    refused(SystemExit, "2", "--own-starts", str(then))                      # no trained network
+    refused(SystemExit, "2", *start, "--own-starts", str(then), "--second-step", str(then))
+    refused(ValueError, "not continued", *start, "--own-starts", str(pairs))
+    fewer = tmp_path / "fewer"
+    shutil.copytree(then, fewer)
+    shutil.rmtree(fewer / "1957-01-01T00.zarr")
+    refused(SystemExit, "1 pairs are missing", *start, "--own-starts", str(fewer))
+    # three pieces in a row: read at the right place, in the right order only
+    later, name = tmp_path / "later", "1957-01-01T00.zarr"
+    shutil.copytree(then, later)
+    meta = json.loads((later / name / "zarr.json").read_text())
+    meta["attributes"]["lead_hours"] = 6.0
+    (later / name / "zarr.json").write_text(json.dumps(meta))
+    x, y = trainer.load_ahead(pairs / name, [then, later])
+    np.testing.assert_array_equal(x, trainer.load_pair(pairs / name)[0])
+    np.testing.assert_array_equal(y, trainer.load_pair(later / name)[1])
+    for wrong in ([later], [then, then], [later, then]):
+        with pytest.raises(ValueError, match="not continued"):
+            trainer.load_ahead(pairs / name, wrong)
