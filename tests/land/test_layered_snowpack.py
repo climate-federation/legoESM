@@ -496,15 +496,16 @@ def test_water_flowing_through_makes_no_new_extremes(water_in):
 
 
 def test_gradient_through_the_turn_of_the_flow():
-    """d(top temperature)/d(water through the surface) at no flow and on either side of it."""
+    """d(second layer's temperature)/d(water through the surface) at no flow and on either
+    side of it."""
     _, _, _, hc, tc = _column_inputs(True)
     grid, theta = make_soil_grid(_PROD_GRID), jnp.full((1, 10), 0.2)
     T = jnp.linspace(300.0, 280.0, 10)[None, :]
-    top = lambda w: add_moved_water_heat(T, theta, theta, w * jnp.ones(1), jnp.zeros_like(T),   # noqa: E731
-                                         jnp.zeros(1), grid, hc, tc, 1800.0)[0][0, 1]
+    second = lambda w: add_moved_water_heat(T, theta, theta, w * jnp.ones(1), jnp.zeros_like(T),   # noqa: E731
+                                            jnp.zeros(1), grid, hc, tc, 1800.0)[0][0, 1]
     for w in (0.0, 2.0e-4, -2.0e-4, 1.0):
-        g, h = float(jax.grad(top)(w)), 1.0e-6
-        assert g == pytest.approx(float(top(w + h) - top(w - h)) / (2 * h), rel=1e-3) and abs(g) > 1e-6
+        g, h = float(jax.grad(second)(w)), 1.0e-6
+        assert g == pytest.approx(float(second(w + h) - second(w - h)) / (2 * h), rel=1e-3) and abs(g) > 1e-6
 
 
 def test_canopy_flux_needs_its_conductance_and_returns_what_was_not_taken():
@@ -630,7 +631,7 @@ def test_moist_cold_night_follows_the_short_step_solution():
 
 def test_rain_on_hot_soil_does_not_chill_it_to_freezing_water():
     """Two hours of rain on soil at 317 K: it enters at the temperature of the top layer
-    and carries its heat down.  Top layer -13.32 K with 60 s steps, -13.47 K here; -19.4 K
+    and carries its heat down.  Top layer -13.24 K with 60 s steps, -13.09 K here; -19.4 K
     while moved water was booked at 0 C, -12.6 K where water takes the temperature of its
     new layer, as in CLM5."""
     cfg = _cfg_ft(scheme=TwoLeafCanopyConfig(implicit_ground_flux=True))
@@ -638,7 +639,7 @@ def test_rain_on_hot_soil_does_not_chill_it_to_freezing_water():
     f = _forcing(1, T_air=303.0, rain=2e-3, sw=0.0, lw=400.0, q=0.015)
     st, _ = _run(cfg, st0, f, 4, 1800.0, lp=bare_canopy_params(1)._replace(LAI=jnp.full(1, 0.5)))
     assert float((st.theta_soil - st0.theta_soil)[0, 0]) > 0.05                  # it soaked in
-    assert float((st.T_soil - st0.T_soil)[0, 0]) == pytest.approx(-13.32, abs=0.3)
+    assert float((st.T_soil - st0.T_soil)[0, 0]) == pytest.approx(-13.24, abs=0.3)
 
 
 def test_gradient_through_the_sub_stepped_canopy_flux_matches_fd():

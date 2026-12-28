@@ -609,7 +609,8 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     size = jnp.sqrt(flow[:, :-1]**2 + _FLOW_TURN_KG_M2**2)
     fall, rise = (0.5 * c_w * (size + d * flow[:, :-1]) for d in (1.0, -1.0))  # J/m2/K, >= 0
     jump, lower, upper = x[:, 1:] - x[:, :-1], ((0, 0), (1, 0)), ((0, 0), (0, 1))
-    had = rhs * dt / T_soil - c_w * gained           # heat capacity before the water came
+    # Heat capacity before the water came (rhs is C T_soil / dt, without any boundary term).
+    had = rhs * dt / T_soil - c_w * gained
     moved = thomas_solve(
         jnp.pad(-fall, lower), had + jnp.pad(fall, lower) + jnp.pad(rise, upper),
         jnp.pad(-rise, upper), jnp.pad(rise * jump, upper) - jnp.pad(fall * jump, lower))
