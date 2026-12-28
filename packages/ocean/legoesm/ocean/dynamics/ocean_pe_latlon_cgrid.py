@@ -278,7 +278,7 @@ UP3_REFERENCE_SELECTOR = {
 #     implicit vertical viscosity ~|w|*dz/2 that damps baroclinic shear and
 #     omits the depth-integral-zero -d/dz(w*U_bar) redistribution term.
 #     A FLUX form: next to momentum_advection="vector_invariant" it adds the
-#     source +u' * div_h(v), which speeds up currents on diverging water.
+#     source +u' * div_h(h v) / h, which speeds up currents on diverging water.
 #   "upwind_advective" — the same upwind faces in ADVECTIVE form -w*du/dz, the
 #     partner of the vector-invariant form (no such source).
 #   "centered_full" (Veros-faithful) — 2nd-order CENTERED (energy-conserving,

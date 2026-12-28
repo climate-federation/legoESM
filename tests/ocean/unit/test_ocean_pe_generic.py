@@ -313,6 +313,67 @@ def test_depth_mean_of_the_advective_form_is_applied_once(kind, grid, mesh, z_co
     np.testing.assert_allclose(got, want, rtol=0.0, atol=0.02 * np.abs(want).max())
 
 
+def _jet_over_upwelling(lon, lat):
+    """A jet along the equator above water that spreads polewards, zero from 60 degrees."""
+    y = np.clip(np.asarray(lat) / np.deg2rad(60.0), -1.0, 1.0)
+    return (np.cos(0.5 * np.pi * y) ** 4 * (1.0 + 0.2 * np.sin(2.0 * np.asarray(lon))),
+            0.2 * np.sin(np.pi * y))
+
+
+def _advective_work(kind, grid, mesh, z_coord, scheme, sign):
+    """(net, gross) work of du/dt on the flow; return flow below, so no depth-mean current."""
+    dz, prof = np.asarray(z_coord.dz_ref), np.array([1.0, 0.6, 0.0, -0.5, -0.2])
+    prof = sign * (prof - prof @ dz / dz.sum())
+
+    def rest(s):
+        return s._replace(T=s.T.replace(data=jnp.full_like(s.T.data, 10.0)),
+                          S=s.S.replace(data=jnp.full_like(s.S.data, 35.0)),
+                          eta=s.eta.replace(data=jnp.zeros_like(s.eta.data)))
+
+    if kind == "latlon":
+        s, n, lat = _latlon_state(grid, z_coord)[0], grid.n_lon, np.asarray(grid.lat)
+        d, lat_v = 2.0 * np.pi / n, np.linspace(-0.5 * np.pi, 0.5 * np.pi, lat.size + 1)
+        u = _jet_over_upwelling(d * np.arange(n + 1), lat[:, None])[0]
+        v = _jet_over_upwelling(d * (np.arange(n) + 0.5), lat_v[:, None])[1] * np.ones((1, n))
+        u = (u * np.asarray(s.u_mask.data))[..., None] * prof
+        v = (v * np.asarray(s.v_mask.data))[..., None] * prof
+        s = rest(s)._replace(u=s.u.replace(data=jnp.asarray(u)), v=s.v.replace(data=jnp.asarray(v)))
+        t = ll.latlon_cgrid_ocean_baroclinic_tendencies(
+            s, grid, z_coord, LatLonCGridOceanConfig.from_flat(
+                vertical_momentum_scheme=scheme, A_h=0.0, ke_gradient_scheme="c2"), dt=DT)
+        work = [(np.cos(lat)[:, None, None] * dz * u * np.asarray(t.du_dt.data))[:, :-1],
+                np.cos(lat_v)[:, None, None] * dz * v * np.asarray(t.dv_dt.data)]
+    else:
+        s = _mpas_state(mesh, z_coord)
+        m, (c1, c2) = np.asarray(s.land_mask.data), np.asarray(mesh.cellsOnEdge)
+        jet, out = _jet_over_upwelling(mesh.lonEdge, mesh.latEdge)
+        ang = np.asarray(mesh.angleEdge)
+        u = ((jet * np.cos(ang) + out * np.sin(ang)) * m[c1] * m[c2])[:, None] * prof
+        t = mp.mpas_ocean_baroclinic_tendencies(
+            rest(s)._replace(u=s.u.replace(data=jnp.asarray(u))), mesh, z_coord,
+            MPASOceanConfig(vertical_momentum_scheme=scheme, A_h=0.0))
+        du = np.asarray(t.du_dt.data) + np.asarray(t.F_slow_u.data)[:, None]
+        work = [(np.asarray(mesh.dcEdge) * np.asarray(mesh.dvEdge))[:, None] * dz * u * du]
+    return sum(q.sum() for q in work), sum(np.abs(q).sum() for q in work)
+
+
+@pytest.mark.parametrize("kind, limit", [("latlon", 0.006), ("mpas", 0.06)])
+def test_advection_as_a_whole_creates_no_kinetic_energy(kind, limit, grid, mesh, z_coord):
+    """No friction, uniform water, flat surface: only advection and rotation act.  Their terms
+    are odd in the velocity and cancel in the total, upwind mixing is even, so the odd part of
+    the work is energy created by advection.  Flux form: 0.54 to 0.58 of the gross work on both
+    grids at every resolution.  Advective form: second order, 0.0044, 0.0012, 0.0003 at 15, 7.5,
+    3.75 degrees and -0.042, -0.011, -0.0027, -0.0007 on MPAS levels 2 to 5."""
+    created = {}
+    for scheme in ("upwind_perturbation", "upwind_advective"):
+        (fwd, gross), (back, _) = (
+            _advective_work(kind, grid, mesh, z_coord, scheme, sign) for sign in (1.0, -1.0))
+        created[scheme] = 0.5 * (fwd - back) / gross
+        assert fwd + back < 0.0
+    assert created["upwind_perturbation"] > 0.5
+    assert abs(created["upwind_advective"]) < limit
+
+
 # --------------------------------------------------------------- refusals
 
 @pytest.mark.parametrize("kw", [dict(momentum_advection="weno5"),
