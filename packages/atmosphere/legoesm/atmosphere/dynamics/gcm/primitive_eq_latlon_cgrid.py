@@ -2186,7 +2186,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # mass fixer's energy return in the TRiSK norm the core's fixer
             # closes (codex merge review MEDIUM); else the cell-centre view
             face_ke=(energy_pre is None
-                     and self.config.vertical_form.startswith("as83")))
+                     and self.config.vertical_form.startswith("as83")),
+            polar_mask=polar_mask)
 
         # #1675: ``cast_pytree`` skips DOWNCASTS, so in ``mixed`` it never
         # rounded the mass fixer's float64 back out of the bulk state.
@@ -2380,6 +2381,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         grid=None,
         sigma_coord=None,
         face_ke=False,
+        polar_mask=None,
     ) -> CGridLatLonHydrostaticState:
         """Apply T_min floor, p_floor clamp, and mass fixer.
 
@@ -2527,6 +2529,17 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                           / latlon_decomposition_sum(jnp.ones_like(grid.area))),
                 condensate_from_vapour=self.config.positivity_condensate_from_vapour,
                 condensate=self.config.condensate_species)
+            if polar_mask is not None:
+                # The latent heat of the stage, like every other increment of
+                # T: no wave above the cutoff, each row's heat kept.  Heat
+                # conservation outranks the guard T_min: the filter cools the
+                # neighbours of a heated cell a little (0.0025 K for a cell
+                # heated by 0.03 K), so a row at T_min or that close to it can
+                # end below it; the next step floors T as before.
+                _T_out = state.T + polar_band_limit_heat(
+                    _T_out - state.T,
+                    (_dp * grid.area[..., None]).astype(state.T.dtype),
+                    grid, polar_mask)
             state = state._replace(tracers=_tr_out, T=_T_out)
 
         # #1675: the mass fixer's accumulate-dtype correction promotes ``p_s``
