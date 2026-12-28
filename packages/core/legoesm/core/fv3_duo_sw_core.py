@@ -2835,11 +2835,6 @@ def d_sw5_duo(delp, u, v, uc, vc, ua, va, divg_d, crx_adv, cry_adv,
     if nord not in (1, 2):
         raise NotImplementedError(
             "d_sw5_duo: oracle lane only (nord in {1, 2}; nord <= ng-1)")
-    if d_con > _D_CON_ON and not hydrostatic:
-        raise NotImplementedError(
-            "d_sw5_duo: d_con > 0 is ported on the hydrostatic arm only "
-            "(the NH arm's heat_source also carries d_sw2's w-damping "
-            "heating, sw_core.F90:1087, which this lane does not route)")
     if not hydrostatic and do_f3d:
         raise NotImplementedError(
             "d_sw5_duo: do_f3d needs the ROT3 build define, which the "
@@ -3038,7 +3033,7 @@ def d_sw6_duo(u, v, ut, vt, ke, wk, vortfluxx, vortfluxy, gs: dict,
               sponge_on: bool = False, d2_sponge=0.0,
               duogrid: bool = True,
               workspace_sentinel: float = 1.0e30,
-              delp=None, ub=None, vb=None):
+              delp=None, ub=None, vb=None, heat_w=None):
     """JAX twin of ``fv3_native_duo_sw_core.d_sw6_duo``
     (sw_core.F90:1872-2006, oracle lane: ``damp_v = 0.2``,
     ``d_con = 0``).
@@ -3190,8 +3185,14 @@ def d_sw6_duo(u, v, ut, vt, ke, wk, vortfluxx, vortfluxy, gs: dict,
         du2 = ubw[:, :-1] + ubw[:, 1:]
         v2 = fxw[:-1, :] + fxw[1:, :]
         dv2 = vbw[:-1, :] + vbw[1:, :]
+        # heat_w: d_sw2's w-damping heat per unit mass (NH; sw_core.F90:1087,
+        # NOT scaled by d_con), the value heat_source(i,j) holds at :1980;
+        # None = the hydrostatic arm's zero
+        hw0 = 0.0 if heat_w is None else jnp.asarray(heat_w)
+        if heat_w is not None:
+            _check_shape("d_sw6_duo", "heat_w", hw0, (nci, ncj))
         heat_source = _fw(jnp.asarray(delp), isd, jsd, is_, ie, js, je) * (
-            0.0 - damp * _fw(gh["rsin2"], isd, jsd, is_, ie, js, je) * (
+            hw0 - damp * _fw(gh["rsin2"], isd, jsd, is_, ie, js, je) * (
                 (ubw[:, :-1] ** 2 + ubw[:, 1:] ** 2
                  + vbw[:-1, :] ** 2 + vbw[1:, :] ** 2)
                 + 2.0 * (gyw[:, :-1] + gyw[:, 1:]

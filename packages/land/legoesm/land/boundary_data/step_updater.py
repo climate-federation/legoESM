@@ -129,6 +129,8 @@ class CanopyUpdaterInputs(NamedTuple):
     # For CanopyLandParams.tiles: index and share of the largest types, (ncol, n)
     tile_type: jnp.ndarray | None = None
     tile_share: jnp.ndarray | None = None
+    # For CanopyLandParams.soot_dust_deposition, (12, ncol, 2) (None = the file has none)
+    soot_dust_monthly: jnp.ndarray | None = None
 
 
 def _largest_types(fracs, n: int):
@@ -225,6 +227,7 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         lut_slope=jnp.asarray(lut["slope"]) if "slope" in lut else None,
         lut_intercept=jnp.asarray(lut["intercept"]) if "slope" in lut else None,
         tile_type=_tiles[0], tile_share=_tiles[1],
+        soot_dust_monthly=gsd.soot_dust_monthly,
     )
 
 
@@ -266,6 +269,8 @@ def slice_canopy_updater(pre: CanopyUpdaterInputs, idx) -> CanopyUpdaterInputs:
         types_frac=None if pre.types_frac is None else pre.types_frac[idx_jnp],
         tile_type=None if pre.tile_type is None else pre.tile_type[idx_jnp],
         tile_share=None if pre.tile_share is None else pre.tile_share[idx_jnp],
+        soot_dust_monthly=(None if pre.soot_dust_monthly is None
+                           else pre.soot_dust_monthly[:, idx_jnp]),
     )
 
 
@@ -277,7 +282,7 @@ def _tile_params(pre: CanopyUpdaterInputs, theta_top, doy, year) -> PlantTiles:
                             axis=2).reshape(12, ncol * n, 4)
     one = pre._replace(
         types_monthly=None, types_frac=None, tile_type=None, tile_share=None,
-        bare_fb=pre.bare_fb._replace(plant_types=None, ice_sheet=None))
+        soot_dust_monthly=None, bare_fb=pre.bare_fb._replace(plant_types=None, ice_sheet=None))
     one = slice_canopy_updater(one, jnp.repeat(jnp.arange(ncol), n))._replace(
         dom_idx=pre.tile_type.reshape(-1), lai_monthly=m[..., 0], sai_monthly=m[..., 1],
         htop_monthly=m[..., 2], hbot_monthly=m[..., 3])
@@ -375,6 +380,9 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
                   else pre.lut_theta_fc[dom_idx]),
     )
     lp_filled = gap_fill_tree(lp, pre.bare_fb, pre.covered)
+    if pre.soot_dust_monthly is not None:
+        lp_filled = lp_filled._replace(
+            soot_dust_deposition=interp_monthly(pre.soot_dust_monthly, doy))
     if pre.tile_type is not None:
         tiles = _tile_params(pre, theta_top, doy, year)
         lp_filled = lp_filled._replace(

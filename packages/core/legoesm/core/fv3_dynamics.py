@@ -652,7 +652,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      dp2_seam_blend: bool = True,
                      hydrostatic_logp: bool = False,
                      beta: float = 0.0,
-                     omega_diag: bool = False) -> dict:
+                     omega_diag: bool = False,
+                     pre_remap_diag: bool = False) -> dict:
     """One ``fv_dynamics`` call: ``bdt`` of model time (:451-674), functional.
 
     NH KNOWN DIFFERENCES (source-contract review 2026-12-16):
@@ -1063,7 +1064,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                               p_fac=p_fac, a_imp=a_imp, dp0=dp0,
                               use_logp=use_logp, flux_cap=fc,
                               hydrostatic_logp=hydrostatic_logp,
-                              beta=beta)
+                              beta=beta, budget_diag=pre_remap_diag)
         st = ac["state"]
         nhc = ac["nh"]
         g = ac["press"]
@@ -1076,6 +1077,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             head = 0.5 * (head + _budget(_t_v(st, pkz), st)[1])
             due = due + energy_flux_convergence(
                 ctx, head, ac["flux_cap"], _stack("rarea"), n=n, ng=ng, km=km)
+        # NH d_con: what this cycle's rate limiter withheld, and (with
+        # pre_remap_diag) the heat asked for, returned and withheld
+        heat_out = (ac.get("heat_limiter_removed"), ac.get("heat_budget"))
         if nq > 0:
             # :517/:528-540 tracer_2d_1L on the accumulated capacitors
             # (inline_q is refused above, so the gate is just nq)
@@ -1143,8 +1147,10 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 # the NH tail carries no pkz (mapz owns it)
                 newpr["pk"] = pr["pk"].at[:, ia:ia + n, ia:ia + n, :] \
                     .set(g["pk"])
-            # EIGHT elements, like the other return
-            return (st, newpr, qq, om, nhc, nspl, nexc, due), (ac["stages"], None)
+            # EIGHT elements, like the other return; FOUR aux elements, like
+            # the other return (no remap: no pre-remap state)
+            return (st, newpr, qq, om, nhc, nspl, nexc, due), (
+                ac["stages"], None, *heat_out)
 
         # press refresh hoisted out of the spec's per-face loop: each
         # face's update touches only that face's slices and no face reads
@@ -1162,6 +1168,13 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             om = om.at[:, ia:ia + n, ia:ia + n, :].set(
                 ((pe_bot - pem_bot) / mdt).astype(om.dtype))
             pre_remap = {"u": st["u"], "v": st["v"]}
+        if pre_remap_diag and last_step:
+            # DIAGNOSTIC (static, default False = the same program): the
+            # whole Lagrangian state the last remap starts from, so an
+            # instrument can budget "dynamics" and "remap" separately.
+            # ``pt`` is theta_v here.  Prognostic fields are unchanged.
+            pre_remap = {k: st[k] for k in ("u", "v", "pt", "delp", "w", "delz")
+                         if k in st}
         if hydrostatic:
             if "pk_remap" not in g:
                 raise RuntimeError(
@@ -1218,7 +1231,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     rdgas=(None if hydrostatic else _FV3_RDGAS),
                     grav=(None if hydrostatic else _FV3_GRAV),
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
-                    do_adiabatic_init=False, defer_close=_defer)
+                    do_adiabatic_init=False, defer_close=_defer,
+                    w_limiter_diag=pre_remap_diag)
 
             _nh_ops = (() if hydrostatic
                        else (st["w"], st["delz"], g["ws"]))
@@ -1233,6 +1247,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             # loop arm's jnp.stack builds, and the same carry-contract
             # rules apply (w/delz only on NH; unowned keys carried
             # through; q back to a LIST -- the callee returns a tuple).
+            if pre_remap is not None and o.w_limiter_removed is not None:
+                pre_remap = {**pre_remap, "w_limiter_removed": o.w_limiter_removed}
             _st_in = st
             st = {"delp": o.delp, "pt": o.pt, "u": o.u, "v": o.v}
             if not hydrostatic:
@@ -1270,7 +1286,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
                     do_adiabatic_init=False,
                     defer_close=bool(last_step) and (
-                        conserve_energy or abs(consv_te) > _CONSV_MIN)))
+                        conserve_energy or abs(consv_te) > _CONSV_MIN),
+                    w_limiter_diag=pre_remap_diag))
             # PYTREE STRUCTURE IS PART OF THE CARRY CONTRACT. The remap owns
             # delp/pt/u/v always and w/delz only on the NH arm, so rebuilding
             # from scratch DROPS a hydrostatic run's `w` -- which the state
@@ -1280,6 +1297,9 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             # difference {'w'}". Any key the remap does not own is carried
             # through untouched rather than recreated, so the structure is
             # whatever the caller handed in.
+            if pre_remap is not None and fs[0].w_limiter_removed is not None:
+                pre_remap = {**pre_remap, "w_limiter_removed": jnp.stack(
+                    [o.w_limiter_removed for o in fs])}
             _st_in = st
             st = {"delp": jnp.stack([o.delp for o in fs]),
                   "pt": jnp.stack([o.pt for o in fs]),
@@ -1386,7 +1406,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     dtmp=dt_t[..., None], cp=capacity, n=n, ng=ng, fixer_on=True))(
                         st["pt"], pr["pkz"], list(qq), heat.astype(st["pt"].dtype))}
 
-        return (st, pr, qq, om, nhc, nspl, nexc, due), (ac["stages"], pre_remap)
+        return (st, pr, qq, om, nhc, nspl, nexc, due), (
+            ac["stages"], pre_remap, *heat_out)
 
     # nsplt seeds at 1 (a schedule of all-ones is "no sub-cycling", the
     # correct answer when nq == 0 and the tracer routine never runs) and
@@ -1400,15 +1421,24 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     # is first AND last.  Middle iterations' stage payloads are dropped,
     # exactly as the spec drops the middle press bundles.
     if k_split == 1:
-        carry, (stages, pre_remap) = _n_map(carry0, True)
+        carry, (stages, pre_remap, hcut, hbudget) = _n_map(carry0, True)
     else:
         def _mid(c, _):
             c2, _s = _n_map(c, False)
-            return c2, None
-        carry, _ = lax.scan(_mid, carry0, None, length=k_split - 1)
-        carry, (stages, pre_remap) = _n_map(carry, True)
+            return c2, (_s[2], _s[3])
+        carry, (hmid, bmid) = lax.scan(_mid, carry0, None, length=k_split - 1)
+        carry, (stages, pre_remap, hcut, hbudget) = _n_map(carry, True)
+        if hcut is not None:             # the step's total, every cycle
+            hcut = hcut + jnp.sum(hmid, axis=0)
+        if hbudget is not None:
+            hbudget = hbudget + jnp.sum(bmid, axis=0)
+    if hbudget is not None:
+        pre_remap = {**(pre_remap or {}), "heat_limiter_removed": hcut,
+                     "heat_budget": hbudget}
     state, press, q, omga, nh, nsplt, nsplt_exceeded, _ = carry
-    extra = {"pre_remap": pre_remap} if omega_diag else {}
+    extra = {"pre_remap": pre_remap} if (omega_diag or pre_remap_diag) else {}
+    if hcut is not None:                 # with or without diagnostics: energy taken
+        extra["heat_limiter_removed"] = hcut       # out; conserve_energy returns it
     return {**extra, "state": state, "press": press, "q": q, "omga": omga, "nh": nh,
             # C5, propagated: check_nsplt_schedule(out) is the caller's
             # gate and works on this dict unchanged.
@@ -1440,7 +1470,8 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               dp2_seam_blend: bool = True,
                               hydrostatic_logp: bool = False,
                               beta: float = 0.0,
-                              omega_diag: bool = False):
+                              omega_diag: bool = False,
+                              pre_remap_diag: bool = False):
     """Static (C3/D5): ctx, km and every DECK constant.  Dynamic: only
     state, press, q, bdt, omga and nh.
 
@@ -1470,7 +1501,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             z_tracer=z_tracer, inline_q=inline_q, batched=batched,
             dp2_seam_blend=dp2_seam_blend,
             hydrostatic_logp=hydrostatic_logp, beta=beta,
-            omega_diag=omega_diag)
+            omega_diag=omega_diag, pre_remap_diag=pre_remap_diag)
 
     # THE RETURN CARRIES TWO NON-ARRAY LEAVES -- `pt_units` (a str) and
     # `omga_is_meaningless` (a bool) -- and jit refuses to return either
@@ -1517,7 +1548,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             # unconstrained makes GSPMD resolve it REPLICATED, i.e. a
             # full gather of every stage array at each step's boundary.
             _face_roots = ("state", "press", "q", "omga", "nh", "stages",
-                           "pre_remap")
+                           "pre_remap", "heat_limiter_removed")
             out = {**out,
                    **{k: jax.tree.map(
                           lambda x: jax.lax.with_sharding_constraint(

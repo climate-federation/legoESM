@@ -98,6 +98,12 @@ def needs_n_inact(microphysics_config) -> bool:
     return N_INACT_INFO in option_tracers(microphysics_config)
 
 
+def needs_host_omega(microphysics_config) -> bool:
+    """Whether the microphysics reads the dycore's own pressure velocity."""
+    scheme = getattr(microphysics_config, "scheme", None) or microphysics_config.microphysics
+    return scheme == "thompson" or needs_n_inact(microphysics_config)
+
+
 def option_tracer_slots(microphysics_config) -> dict[str, int]:
     """Map the selected extra tracer names to the slots after the standard nine."""
     return {tracer.name: slot for slot, tracer in

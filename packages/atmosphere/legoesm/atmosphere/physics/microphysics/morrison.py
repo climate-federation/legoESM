@@ -1610,8 +1610,8 @@ def morrison_microphysics(
 
     # 6b. Graupel melting PGMLT → rain (single-moment, heat-balance-limited) —
     #     the SAME ventilation form as snow PSMLT with the graupel PSD. dt
-    #     applies the donor + sensible-heat caps; melt_graupel is the SOLE q_g
-    #     sink so the sed extra_sink below accounts for it (no double-clamp).
+    #     applies the donor + sensible-heat caps; graupel's other sink is
+    #     sublimation (PRDG), and the q_g donor clamp below limits their sum.
     #     Tropical graupel mostly melts before reaching the surface.
     if config.do_graupel and config.do_graupel_melting and mg2_snow:
         # Under the switch PGMLT's two hard caps (heat, all of the graupel) are
@@ -2038,12 +2038,20 @@ def morrison_microphysics(
     # (sublimation) branch was already snow-limited by the q_s clamp.
     # Graupel vapor deposition/sublimation PRDG (the graupel analog of PRDS):
     # deposition (positive) joins the vapour-sink budget below; sublimation
-    # (negative) is already graupel-limited inside the helper.
+    # (negative) shares the graupel with the melting (q_g donor clamp below).
     if config.do_graupel and config.do_graupel_deposition:
         prdg = graupel_deposition_prdg(
             q_v, q_g, q_sat_i, T, p_full, rho, config, dt=dt, N_g=N_g_arg)
     else:
         prdg = jnp.zeros_like(jnp.clip(q_g, 0.0))
+    # === DONOR CLAMP for q_g sinks ===
+    # Melting and sublimation are each limited to all of q_g; in warm dry air
+    # their SUM is not, and the cell was left with negative graupel.  One factor
+    # for both, as for q_i and q_s above (and WRF's Morrison scheme).
+    qg_scale = donor_clamp_scale(
+        jnp.clip(q_g, 0.0), melt_graupel + jnp.maximum(-prdg, 0.0), dt)
+    melt_graupel = melt_graupel * qg_scale
+    prdg = jnp.where(prdg < 0.0, prdg * qg_scale, prdg)
     if config.homogeneous_ice_nucleation:
         # === JOINT ICE-PHASE DEPOSITION BOUND === (ON-path only => the OFF
         # operation graph is unchanged.)

@@ -1465,9 +1465,39 @@ def spectral_rollout(
             raise ValueError(
                 "spectral_rollout: sfc_drag_coeff has shape "
                 f"{_drag_cd.shape}, expected ({_ncol_grid},).")
+    # Open sea (the CAM6 arm's interactive_sea_fluxes): there the sensible heat,
+    # latent heat and water come from the air-sea law at every step, not from
+    # the frames' first two planes.
+    _open_sea = None if forcing_base is None else forcing_base.get("sfc_open_sea")
+    if _open_sea is not None:
+        if _flux_frames is None or _sfc_override is None:
+            raise ValueError(
+                "spectral_rollout: sfc_open_sea replaces the heat planes of "
+                "sfc_flux_frames by the air-sea law over T_sfc; forcing_base "
+                "must carry both.")
+        _open_sea = jnp.asarray(_open_sea)
+        if _open_sea.shape != (_ncol_grid,):
+            raise ValueError(
+                "spectral_rollout: sfc_open_sea has shape "
+                f"{_open_sea.shape}, expected ({_ncol_grid},).")
     _flux_slots = ("surface_shflx_override_w_m2", "surface_lhflx_override_w_m2",
                    *(("surface_tau_x_override_pa", "surface_tau_y_override_pa")
-                     if _drag_cd is None else ("surface_cd_override",)))
+                     if _drag_cd is None else ("surface_cd_override",)),
+                   *(() if _open_sea is None else ("surface_evap_override_kg_m2_s",)))
+
+    def _with_open_sea(shf, lhf, s):
+        """Heat [W/m2] and water [kg/m2/s] fluxes with the lowest air of state ``s``."""
+        from legoesm.training.wb_flux_climatology import fluxes_following_air
+        f = spectral_pe_to_grid(s, grid, sigma_coord)
+        q = s.tracers["q_v"]
+        q = q.data if hasattr(q, "data") else q
+
+        def low(x):
+            return x[..., -1].reshape(-1)
+        return fluxes_following_air(
+            _open_sea, shf, lhf, _sfc_override, low(f["u"]), low(f["v"]), low(f["T"]),
+            jnp.maximum(low(q), 0.0), low(sigma_coord.pressure_at_full(f["p_s"])),
+            sigma_coord.pressure_at_half(f["p_s"])[..., -2:].reshape(-1, 2))
 
     def _frames_at_step(step_idx):
         from legoesm.training.wb_flux_climatology import frames_at
@@ -1852,7 +1882,7 @@ def spectral_rollout(
             # physics once per step, at level n
             state = speedy_history.curr
         if _flux_frames is not None:
-            phys_state = _set_flux_slots(phys_state, _flux_at(step_idx))
+            phys_state = _set_flux_slots(phys_state, _flux_at(step_idx), state)
         # Radiation reads the carry ENTERING the step (lagged, as the
         # hydrostatic chain does): the previous step's published cloud
         # fraction and deep-convection carries.
@@ -1933,17 +1963,20 @@ def spectral_rollout(
                         "surface fluxes but the threaded physics state has "
                         f"no {_slot} slot, so the anchor would be silently "
                         f"dropped (state type {type(ps).__name__}).")
-            ps = _set_flux_slots(ps, _flux_override)
+            ps = _set_flux_slots(ps, _flux_override, initial_state)
         return ps
 
-    def _set_flux_slots(ps, vals):
+    def _set_flux_slots(ps, vals, s):
         # Cast to the T_sfc anchor slot's dtype (all anchors share it);
         # fall back to the planes' own dtype when no T_sfc anchor exists.
         _cur = getattr(ps, "surface_T_sfc_override", None)
         _dt = _cur.dtype if _cur is not None else vals[0].dtype
         if _drag_cd is not None:
             vals = (*vals[:2], _drag_cd)
-        for _slot, _val in zip(_flux_slots, vals):
+        if _open_sea is not None:
+            _shf, _lhf, _water = _with_open_sea(*vals[:2], s)
+            vals = (_shf, _lhf, *vals[2:], _water)
+        for _slot, _val in zip(_flux_slots, vals, strict=True):
             ps = ps._replace(**{_slot: _val.astype(_dt)})
         return ps
 

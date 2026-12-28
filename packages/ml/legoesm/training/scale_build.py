@@ -44,6 +44,17 @@ _WARNED_ERA5_FLUX_HOLD_FIXED = False
 _REPO = Path(__file__).resolve().parents[4]   # packages/ml/legoesm/training/ -> repo root
 
 
+def deck_digest(yml: dict) -> str:
+    """Digest of a WB deck's CONTENT, the ``config_sha256`` of a run's records."""
+    def canon(o):
+        # A bare ``str`` fallback is not canonical: a YAML ``!!set`` renders in
+        # iteration order, which moves with PYTHONHASHSEED, so the same config
+        # would hash differently between two jobs.
+        return sorted(map(str, o)) if isinstance(o, (set, frozenset)) else str(o)
+    return hashlib.sha256(json.dumps(
+        yml, sort_keys=True, default=canon).encode()).hexdigest()[:32]
+
+
 def _resolve_n_days(cfg, yml):
     """Training-window length [days] per train year (#1047 ask a).
 
@@ -696,11 +707,11 @@ _WB_CONSUMED_TOP_KEYS = frozenset({
     "mpas_level", "ema_decay", "era5_cadence_hours",
     "cache_dir", "era5_cloud_condensate", "era5_cloud_zarr", "era5_flux_zarr",
     "era5_flux_climatology", "era5_soil_moisture", "era5_surface_fluxes",
-    "era5_drag_map",
+    "era5_drag_map", "interactive_sea_fluxes",
     "era5_sea_ice_climatology",
     "era5_zarr", "eval_years", "learned_position_embedding",
     "near_surface_head",
-    "grad_accum", "grad_clip_norm", "gravity_wave_drag",
+    "grad_accum", "grad_clip_norm", "grad_clip_per_part", "gravity_wave_drag",
     "ice_skin_prognostic", "loss", "lr",
     "microphysics", "n_epochs", "n_lat", "n_lon", "n_training_days",
     "neural_gcm", "nlev", "optimizer", "rad_update_steps", "radiation",
@@ -2038,6 +2049,9 @@ def build_mode_components(cfg, yml, column_mesh=None):
         return _build_mode_components_spectral(cfg, yml, column_mesh)
     _spectral_only = [k for k in ("near_surface_head", "learned_position_embedding")
                       if k in yml]
+    _spectral_only += [k for k in (   # read by the spectral loader alone
+        "era5_flux_climatology", "era5_drag_map", "interactive_sea_fluxes")
+        if yml.get(k)]
     if _spectral_only:
         raise ValueError(f"{_spectral_only} are built only on the spectral "
                          f"training core; this run uses {core!r}.")
@@ -2663,8 +2677,17 @@ def wb_flux_climatology(cfg, yml, grid):
 
     The CAM6 arm's deck must say how its surface stress acts: ``era5_drag_map:
     true`` (it follows the model's wind) or ``false`` (the climatology's vector
-    as it is; the runs before 2026-12-27)."""
+    as it is; the runs before 2026-12-27).  ``interactive_sea_fluxes: true``: over
+    open sea the heat and water fluxes follow the model's air."""
     drag = yml.get("era5_drag_map")
+    sea = yml.get("interactive_sea_fluxes", False)
+    if not isinstance(sea, bool):
+        raise ValueError(f"interactive_sea_fluxes must be true or false, got {sea!r}")
+    if sea and (getattr(cfg, "mode", None) != "physics"
+                or not yml.get("era5_flux_climatology", False)):
+        raise ValueError("interactive_sea_fluxes replaces the sea part of the CAM6 "
+                         "(physics) arm's ERA5 flux climatology; it needs "
+                         "era5_flux_climatology: true in that mode.")
     if not yml.get("era5_flux_climatology", False):
         if drag is not None:
             raise ValueError("era5_drag_map replaces the stress of the ERA5 flux "
@@ -2699,7 +2722,7 @@ def wb_flux_climatology(cfg, yml, grid):
                                     int(grid.n_lat) * int(grid.n_lon))
     return wfc.FluxClimatology(wfc.store_path(root, grid),
                                wb_state_cache_configs(cfg, yml)[1].flux_zarr,
-                               drag_cd)
+                               drag_cd, sea)
 
 
 def wb_sea_ice_climatology(cfg, yml, grid):
@@ -2752,13 +2775,17 @@ def with_sea_ice_climatology(forcing, clim, t0):
 def with_flux_climatology(forcing, clim, t0, n_hours):
     """``forcing`` with the sample's own ERA5 flux planes removed and the
     climatology's hourly frames from ``t0`` over ``n_hours`` added, plus the
-    drag map when the climatology carries one."""
+    drag map when the climatology carries one and the open-sea columns when
+    their heat and water fluxes follow the model's air."""
     import jax.numpy as jnp
 
     out = {k: v for k, v in forcing.items() if k not in _ERA5_FLUX_PLANE_KEYS}
     out["sfc_flux_frames"] = jnp.asarray(clim.frames(t0, n_hours))
     if clim.drag_cd is not None:
         out["sfc_drag_coeff"] = jnp.asarray(clim.drag_cd)
+    if clim.interactive_sea:
+        from legoesm.training.wb_flux_climatology import open_sea_mask
+        out["sfc_open_sea"] = open_sea_mask(out["T_sfc"], out["land_frac"])
     return out
 
 

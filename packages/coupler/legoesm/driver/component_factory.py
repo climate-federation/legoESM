@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 
-from legoesm.core.tracers import needs_n_inact, option_tracers
+from legoesm.core.tracers import needs_host_omega, option_tracers
 from legoesm.driver.config import ExperimentConfig, DycoreConfig
 
 logger = logging.getLogger("legoesm.driver.factory")
@@ -642,7 +642,7 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
                      sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
-                     omega_diag=(config.output.momentum_budget_diag or needs_n_inact(config))))
+                     omega_diag=(config.output.momentum_budget_diag or needs_host_omega(config))))
     return fv3_duo_physics_columns(config, dyn, registry.names)
 
 
