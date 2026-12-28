@@ -47,7 +47,7 @@ _POLE = 1e-4            # sine of the angle to a pole
 _PATH_ITERATIONS = 4
 _SHIFT_ITERATIONS = 6
 _LARGEST_SHIFT = 4.0    # levels
-_LEAST_STABILITY = 0.15  # K per level: where the air is hardly stable a shift means little
+_LEAST_GRADIENT = 0.15  # K per level: where potential temperature hardly changes a shift means little
 
 
 def _circle(f):
@@ -141,12 +141,24 @@ def _at_level(f, shift):
 
 
 def level_shift(theta, target):
-    """How many levels further down ``theta`` (..., level) equals ``target``."""
+    """How many levels further down ``theta`` (..., level) equals ``target``, by Newton
+    steps.  With slopes centred on the levels they always approach the solution; the
+    last, with the slope between the two levels, lands on it and has its derivative
+    (through all steps that would explode beside well-mixed air).  Where ``theta``
+    changes by less than ``_LEAST_GRADIENT`` per level, the steps and the derivative
+    shrink with the slope, to none in well-mixed air."""
     both = jnp.stack([theta, jnp.gradient(theta, axis=-1)], axis=-1)
+    between = jnp.diff(theta, axis=-1)
+    level, last = jnp.arange(theta.shape[-1]), theta.shape[-1] - 2
     shift = jnp.zeros_like(theta)
-    for _ in range(_SHIFT_ITERATIONS):
+    for n in range(_SHIFT_ITERATIONS):
+        shift = jax.lax.stop_gradient(shift)
         value, slope = jnp.moveaxis(_at_level(both, shift), -1, 0)
-        step = (value - target) / jnp.minimum(slope, -_LEAST_STABILITY)
+        if n == _SHIFT_ITERATIONS - 1:
+            above = jnp.clip((level + shift).astype(jnp.int32), 0, last)
+            slope = jnp.take_along_axis(between, above, axis=-1)
+        slope = jax.lax.stop_gradient(slope)
+        step = (value - target) * slope / jnp.maximum(slope ** 2, _LEAST_GRADIENT ** 2)
         shift = jnp.clip(shift - jnp.clip(step, -1.0, 1.0), -_LARGEST_SHIFT, _LARGEST_SHIFT)
     return shift
 

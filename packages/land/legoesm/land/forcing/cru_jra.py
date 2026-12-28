@@ -839,6 +839,7 @@ def stage_forcing(
     dtype=jnp.float64,
     source: str = "cru_jra",
     cache_dir=None,
+    columns=None,
 ) -> AtmToSurface:
     """High-level entry: load -> regrid -> disaggregate into scan-ready forcing.
 
@@ -850,6 +851,9 @@ def stage_forcing(
 
     Synthetic fallback (no ``data_dir``) starts its clock at 0, so callers using
     synthetic forcing should set ``model_times_s`` to start at 0.
+
+    ``columns`` (numbers into ``lat_rad``) stages only these; ``lat_rad`` and
+    ``lon_rad`` still give the whole grid, which the conservative regrid needs.
     """
     tq = np.asarray(model_times_s, dtype=np.float64)
     step_s = float(freq_hours) * _SEC_PER_HOUR
@@ -863,6 +867,10 @@ def stage_forcing(
     )
     weights = build_forcing_weights(forcing, lat_rad, lon_rad, k_neighbors=k_neighbors,
                                     conservative=(source == CRUJRA_V4_SOURCE))
+    if columns is not None:
+        lat_rad, lon_rad = np.asarray(lat_rad)[columns], np.asarray(lon_rad)[columns]
+        weights = weights._replace(src_indices=weights.src_indices[columns], weights=weights.weights[columns],
+                                   target_shape=(len(columns),))
     cols = regrid_forcing(forcing, weights)
     return disaggregate_forcing(
         cols, lat_rad, lon_rad, tq, co2_ppmv=co2_ppmv,

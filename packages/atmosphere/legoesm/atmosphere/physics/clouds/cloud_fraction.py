@@ -921,6 +921,7 @@ def cam6_ice_stratus_fraction(
     trop_cloud_top_press: float,
     trop_cloud_taper_lnp_width: float,
     return_qsatfac: bool = False,
+    troplev: jnp.ndarray | None = None,
 ) -> jnp.ndarray | tuple[jnp.ndarray, jnp.ndarray]:
     """CAM6 ice-stratus fraction ``aist`` (cldfrc2m.F90 aist_vector, iceopt=5).
 
@@ -932,7 +933,10 @@ def cam6_ice_stratus_fraction(
     TOP interface first satisfies ``tP >= pint(k)`` scanning upward
     (tropopause.F90:398-403), and ``k <= troplev`` (clubb_intr.F90) is every
     layer whose top-interface pressure ``p_top <= tP`` -- the layer that
-    straddles the tropopause counts as stratosphere.
+    straddles the tropopause counts as stratosphere.  ``troplev`` (ncol,) is that
+    layer as CAM finds it (:func:`cam_chem_tropopause_level`; an index, so no
+    gradient flows through the search); ``None`` puts ``tP`` on the fixed surface
+    :func:`cam6_tropopause_analytic` instead, up to about 100 hPa too high.
 
     ``return_qsatfac=True`` (CloudConfig.cam6_do_subgrid_growth) also returns
     the ramp term of cldfrc2m.F90:1116-1117 ``qsatfac = max(min(qv/qs, 1),
@@ -987,7 +991,10 @@ def cam6_ice_stratus_fraction(
             "CloudConfig cam6_saturation_curves must be one of ('legoesm', "
             f"'goff_gratch'); got {config.cam6_saturation_curves!r}")
     rhi = (q_v + q_i) / jnp.maximum(q_s, 1.0e-30) * (esl / jnp.maximum(esi, 1.0e-30))
-    strat = p_top <= cam6_tropopause_analytic(lat_rad)[:, None]
+    if troplev is None:
+        strat = p_top <= cam6_tropopause_analytic(lat_rad)[:, None]
+    else:
+        strat = jnp.arange(T.shape[1]) <= troplev[:, None]
     rhmini = jnp.where(strat, config.cam6_rhminis, config.cam6_rhmini)
     rhmaxi = jnp.where(strat, config.cam6_rhmaxis, config.cam6_rhmaxi)
     ramp = rhmaxi - rhmini
@@ -1219,6 +1226,7 @@ def compute_cloud_properties(
     n_snow: jnp.ndarray | None = None,
     n_cloud_specified: float | None = None,
     icon_koe_clouds=None,
+    ice_stratus_fraction: jnp.ndarray | None = None,
 ) -> CloudProperties:
     """Compute diagnostic cloud fraction and cloud optical properties.
 
@@ -1249,6 +1257,9 @@ def compute_cloud_properties(
         The run's CLUBB config, required by scheme ``cam6_clubb`` (raises if
         None): its ``trop_cloud_top_press`` / ``trop_cloud_taper_lnp_width``
         zero the ice-stratus fraction above CLUBB's top (clubb_intr.F90:2535).
+    ice_stratus_fraction : jnp.ndarray or None
+        CAM's AIST of the last macrophysics sub-step (ncol, nlev), read by
+        ``cam6_clubb`` with ``config.cam6_carried_cover`` in place of its own.
     n_cloud_in_cloud : bool
         True when ``n_cloud`` is an IN-CLOUD droplet number (the aerosol/CCN
         activated number, CAM6 MG2 ``nccons`` convention ``ncic = ncnst/rho``),
@@ -1405,10 +1416,20 @@ def compute_cloud_properties(
                 "(or neither); got one of them None.")
         q_i = jnp.zeros_like(T) if q_ice is None else jnp.maximum(q_ice, 0.0)
         alst = jnp.clip(cloud_fraction_override, 0.0, 1.0)
-        aist = cam6_ice_stratus_fraction(
-            q_v, T, p_full, q_i, lat, config, p_half[:, :-1],
-            trop_cloud_top_press=clubb_config.trop_cloud_top_press,
-            trop_cloud_taper_lnp_width=clubb_config.trop_cloud_taper_lnp_width)
+        if config.cam6_carried_cover != (ice_stratus_fraction is not None):
+            raise ValueError(
+                "CloudConfig.cam6_carried_cover=True reads the ice cover of the "
+                "last macrophysics sub-step (PhysicsState.ice_cloud_fraction), "
+                f"False computes it here; got cam6_carried_cover="
+                f"{config.cam6_carried_cover} and ice_stratus_fraction "
+                f"{'None' if ice_stratus_fraction is None else 'given'}.")
+        if ice_stratus_fraction is not None:
+            aist = ice_stratus_fraction
+        else:
+            aist = cam6_ice_stratus_fraction(
+                q_v, T, p_full, q_i, lat, config, p_half[:, :-1],
+                trop_cloud_top_press=clubb_config.trop_cloud_top_press,
+                trop_cloud_taper_lnp_width=clubb_config.trop_cloud_taper_lnp_width)
         if conv_mass_flux_up is None:
             # No deep-convection producer wired (a scheme that publishes no
             # updraft mass flux): deepcu = 0, exactly CAM's value when the

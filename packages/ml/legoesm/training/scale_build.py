@@ -1634,7 +1634,7 @@ def check_leads_on_model_step(leads_hours, dt_s) -> None:
 def sfno_full_flux_channels(frames, step, hours_per_step, n_lat, n_lon):
     """The seven scaled flux input channels of sfno_full step ``step``.
 
-    ``frames`` (n_hours + 1, 7, n_lat * n_lon): the sample's climatology
+    ``frames`` (at least n_hours + 1, 7, n_lat * n_lon): the sample's climatology
     frames (``with_flux_climatology``); frame ``k`` is the ERA5 mean over the
     hour ENDING at ``t0 + k h``.  Step ``j`` covers ``[t0 + j h_s, t0 +
     (j + 1) h_s)``, so it averages frames ``j h_s + 1 .. (j + 1) h_s``.
@@ -2774,13 +2774,14 @@ def with_sea_ice_climatology(forcing, clim, t0):
 
 def with_flux_climatology(forcing, clim, t0, n_hours):
     """``forcing`` with the sample's own ERA5 flux planes removed and the
-    climatology's hourly frames from ``t0`` over ``n_hours`` added, plus the
+    climatology's hourly frames from ``t0`` over ``n_hours`` added (and the hour
+    after: the flux at a time lies between two hourly means), plus the
     drag map when the climatology carries one and the open-sea columns when
     their heat and water fluxes follow the model's air."""
     import jax.numpy as jnp
 
     out = {k: v for k, v in forcing.items() if k not in _ERA5_FLUX_PLANE_KEYS}
-    out["sfc_flux_frames"] = jnp.asarray(clim.frames(t0, n_hours))
+    out["sfc_flux_frames"] = jnp.asarray(clim.frames(t0, int(n_hours) + 1))
     if clim.drag_cd is not None:
         out["sfc_drag_coeff"] = jnp.asarray(clim.drag_cd)
     if clim.interactive_sea:

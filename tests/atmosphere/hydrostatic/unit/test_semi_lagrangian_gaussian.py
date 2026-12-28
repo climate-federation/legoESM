@@ -151,6 +151,25 @@ def test_air_comes_from_the_level_of_its_potential_temperature():
     np.testing.assert_allclose(np.asarray(out["t"]), np.asarray(start["t"]), rtol=1e-12)
 
 
+def test_the_level_of_origin_in_unstable_and_well_mixed_air():
+    k = jnp.arange(12.0)
+    np.testing.assert_allclose(level_shift(300.0 + k, 301.0 + k)[:-1], 1.0, rtol=1e-9)    # warmer below
+    np.testing.assert_array_equal(level_shift(0.0 * k + 300.0, 0.0 * k + 301.0), 0.0)
+
+
+def test_the_level_of_origin_has_the_derivative_of_the_solution():
+    """One over the slope where it is found and at least 0.15 K per level, and bounded
+    beside well-mixed air."""
+    found = lambda a, b: level_shift(a, b)[1:-1]                            # noqa: E731
+    rate = lambda theta, by: jax.jvp(lambda b: found(theta, b), (theta + by,),  # noqa: E731
+                                     (jnp.ones_like(theta),))[1]
+    theta = 500.0 - 10.0 * jnp.arange(12.0)
+    np.testing.assert_allclose(rate(theta, 3.0), -0.1, rtol=1e-9)
+    check_grads(found, (theta, theta + 3.0), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6)
+    mixed = jnp.array([330.0, 320.0, 310.0, 301.0, 300.0, 300.0, 300.0, 300.4])
+    assert float(jnp.abs(rate(mixed, 0.3)).max()) < 1.0 / 0.15 + 1e-6
+
+
 def test_gradients():
     grid, n = create_gaussian_grid(10), 6
     s = _steady(grid, n)

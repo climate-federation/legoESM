@@ -652,55 +652,6 @@ def _flow(grid, u=0.0, t=280.0, ps=1e5, q=0.0):
     return {k: jax.numpy.asarray(a, grid.weights.dtype) for k, a in fields.items()}
 
 
-@pytest.mark.parametrize("precision,tol", [("double", 1e-9), ("single", 2e-3)])
-def test_start_rates_of_known_flows(precision, tol):
-    from legoesm import constants
-    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
-    grid = create_gaussian_grid(20, dealiasing="linear", run_dtype={
-        "double": jax.numpy.float64, "single": jax.numpy.float32}[precision])
-    lat, lon = (np.asarray(a, np.float64) for a in (grid.lat, grid.lon))
-    s, c, lon = np.sin(lat)[:, None], np.cos(lat)[:, None], lon[None, :]
-    flat = dict(ak_pa=np.linspace(3000.0, 0.0, KM + 1), bk=np.linspace(0.0, 1.0, KM + 1),
-                surface_height_m=0.0 * s * lon)
-
-    def check(static, state, **want):          # per second; not named = 0
-        got = np.asarray(trainer.start_rates(static, grid.weights.dtype)(grid, state), np.float64)
-        assert got.shape == (grid.n_lat, grid.n_lon, 4 * KM + 1)
-        size = dict(t=1e-4, q=1e-7, rotational=1e-3, divergent=1e-3, lnps=1e-5)
-        for i, (name, scale) in enumerate(size.items()):
-            x = got[..., i * KM:(i + 1) * KM]
-            w = np.broadcast_to(want.get(name, 0.0), got.shape[:2])[..., None]
-            assert np.abs(x - w).max() < tol * scale, (name, np.abs(x - w).max(), scale)
-
-    # solid-body rotation carries T and q round; its Coriolis and centrifugal
-    # force, -C sin(lat) cos(lat) northward, is a gradient: divergent part only
-    wind, a = 20.0, constants.R_earth
-    force = wind ** 2 / a + 2.0 * constants.Omega * wind
-    push = force * (3.0 * s ** 2 - 1.0) / np.sqrt(6.0)
-    q = 5e-3 * (1.0 + 0.5 * c ** 2 * np.sin(2.0 * lon))      # passive: no effect on the wind
-    check(flat, _flow(grid, u=wind * c * np.ones_like(lon), q=q), divergent=push,
-          q=-5e-3 * wind / a * c ** 2 * np.cos(2.0 * lon))
-    got = np.asarray(trainer.start_rates(flat, grid.weights.dtype)(grid, _flow(
-        grid, u=wind * c * np.ones_like(lon), t=280.0 + 3.0 * c ** 2 * np.cos(2.0 * lon), q=q)))
-    want = (6.0 * wind / a * c ** 2 * np.sin(2.0 * lon), -5e-3 * wind / a * c ** 2 * np.cos(2.0 * lon))
-    for i, w in enumerate(want):
-        assert np.abs(got[..., i * KM:(i + 1) * KM] - w[..., None]).max() < tol * np.abs(w).max()
-    # what is finer than the truncation has no effect, not through products either
-    wavy, fine = wind * c + 5.0 * c ** 10 * np.cos(10.0 * lon), 1e-3 * c ** 18 * np.cos(18.0 * lon)
-    got = [np.asarray(trainer.start_rates(flat, grid.weights.dtype)(
-        grid, _flow(grid, u=wavy, q=q + z)))[..., KM:2 * KM]
-           for z in (0.0, fine)]
-    assert np.abs(got[1] - got[0]).max() < tol * np.abs(got[0]).max()
-    # at rest: the force down a surface pressure wave of degree 2 ...
-    wave = 1e-3 * c ** 2 * np.cos(2.0 * lon)
-    check(flat, _flow(grid, ps=1e5 * np.exp(wave)),
-          divergent=constants.R_d * 280.0 * np.sqrt(6.0) / a * wave)
-    # ... and none where the pressure falls with the height of the ground
-    hill = 500.0 * c ** 2 * np.cos(2.0 * lon)
-    check({**flat, "surface_height_m": hill},
-          _flow(grid, ps=1e5 * np.exp(-FV3_GRAV * hill / (constants.R_d * 280.0))))
-
-
 def test_carried_fields_of_known_flows():
     from legoesm import constants
     grid = create_gaussian_grid(20, dealiasing="linear")
@@ -742,7 +693,8 @@ def test_carried_fields_of_known_flows():
     assert -1.3 < part(got, 3)[middle].min() and part(got, 3)[middle].max() < -0.7
 
 
-def test_start_rates_on_a_gpu(monkeypatch):
+@pytest.mark.parametrize("guess", [False, True])
+def test_carried_fields_on_a_gpu(monkeypatch, guess):
     """Products default to TF32 on an A100, too coarse for the pressure force; the
     grid's transform tables as constants would not fit beside the reserved memory."""
     monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
@@ -759,65 +711,30 @@ def test_start_rates_on_a_gpu(monkeypatch):
                     yield from products(v.jaxpr)
 
     with jax.default_matmul_precision("tensorfloat32"):
-        traced, _, _ = eqx.filter_make_jaxpr(trainer.start_rates(static, jax.numpy.float32))(
-            grid, _flow(grid))
+        traced, _, _ = eqx.filter_make_jaxpr(trainer.carried_fields(static, jax.numpy.float32, 3.0))(
+            grid, *[_flow(grid)] * (1 + guess))
     assert max(np.size(c) for c in traced.consts) <= grid.n_lat * grid.n_lon < grid.n_lat * grid.ls.size
     found = list(products(traced.jaxpr))
     assert found and all(p is not None and set(p) == {jax.lax.Precision.HIGHEST} for p in found)
 
 
-def test_rates_at_a_predicted_state(monkeypatch):
-    """The rates of ``state + change``, of which only the large scales count, and
-    their derivative (the second stage trains the first through them)."""
-    from jax.test_util import check_grads
-    grid = create_gaussian_grid(20, dealiasing="linear", run_dtype=jax.numpy.float64)
-    static = dict(ak_pa=np.linspace(3000.0, 0.0, KM + 1), bk=np.linspace(0.0, 1.0, KM + 1),
-                  surface_height_m=300.0 * np.cos(np.asarray(grid.lat))[:, None] ** 2
-                  * np.cos(2.0 * np.asarray(grid.lon))[None, :])
-    c, lon = np.cos(np.asarray(grid.lat))[:, None], np.asarray(grid.lon)[None, :]
-    wave = lambda m, size: size * c ** m * np.cos(m * lon + size)  # noqa: E731  degree m
-    state = _flow(grid, u=20.0 * c + wave(3, 5.0), t=280.0 + wave(2, 8.0), ps=1e5 + wave(4, 900.0),
-                  q=5e-3 + wave(3, 1e-3))
-    change = _flow(grid, u=wave(4, 2.0), t=wave(3, 1.0), ps=wave(2, 300.0), q=wave(5, 2e-4))
-    change["v"] = change["u"][:, ::-1]
-    rates = trainer.start_rates(static, jax.numpy.float64)
-    size = np.abs(np.asarray(rates(grid, state))).max((0, 1))
-    near = lambda a, b, tol: np.all(np.abs(np.asarray(a - b)).max((0, 1)) < tol * size)  # noqa: E731
-    later, moved = rates(grid, state, change), rates(grid, {**{k: state[k] + change[k] for k in state},
-                                                            "ps": state["ps"] * np.exp(change["ps"] / state["ps"])})
-    assert near(later, moved, 1e-10) and not near(later, rates(grid, state), 1e-2)
-    check_grads(lambda d: rates(grid, state, d) / size, (change,), order=1, modes=["rev"],
-                atol=1e-4, rtol=1e-4, eps=1e-4)
-    monkeypatch.setattr(trainer, "LATER_DEGREE", 6)
-    fine = {k: v + jax.numpy.asarray(wave(9, 1.0))[..., None] * (k == "t") if k != "ps" else v
-            for k, v in change.items()}
-    assert near(rates(grid, state, fine), rates(grid, state, change), 1e-10)
-
-
-@pytest.mark.parametrize("mode,rates,stages,carry,substeps", [
-    ("inputs", False, 1, None, 1), ("both", False, 1, None, 1), ("both", True, 1, None, 1),
-    (None, True, 1, None, 1), ("both", True, 2, None, 1), ("both", True, 1, 3.0, 1),
-    (None, False, 1, 3.0, 1), ("both", True, 2, 3.0, 1), ("both", False, 2, 3.0, 1),
-    ("both", True, 1, 1.5, 2), (None, False, 1, None, 3)])
-def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, rates,
-                                                  stages, carry, substeps):
+@pytest.mark.parametrize("mode,carry,stages", [("inputs", None, 1), ("both", None, 1), (None, 3.0, 1),
+                                               ("both", 3.0, 1), (None, 3.0, 2), ("both", 3.0, 2)])
+def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode, carry,
+                                                  stages):
     for k in trainer.SH_ENV:
         monkeypatch.delenv(k, raising=False)
     root, _ = native_data
     flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex")
-    more = (*(("--wind-scalars", mode) if mode else ()), *(("--start-rates",) if rates else ()),
-            *(("--stages", "2", "--n-blocks", "2") if stages == 2 else ()),
-            *(("--carry-hours", str(carry)) if carry else ()),
-            *(("--substeps", str(substeps)) if substeps > 1 else ()))
+    more = (*(("--wind-scalars", mode) if mode else ()), *(("--carry-hours", str(carry)) if carry else ()),
+            *(("--stages", "2", "--n-blocks", "2") if stages == 2 else ()))
     out = tmp_path / "run"
     trainer.main(_args(root, out, 2, *flag, *more))
     run, stats = json.loads((out / "run.json").read_text()), dict(np.load(out / "stats.npz"))
-    assert run.get("wind_scalars") == mode and run.get("start_rates", False) is rates
-    assert run.get("stages", 1) == stages and ("stages" in run) == (stages == 2)
+    assert run.get("wind_scalars") == mode
     assert run.get("carry_hours") == carry and ("carry_hours" in run) == bool(carry)
-    assert run.get("substeps", 1) == substeps and ("substeps" in run) == (substeps > 1)
-    size = {"wind_scalar_std": 4 * KM if mode else None, "start_rate_std": 4 * KM + 1 if rates else None,
-            "carried_std": 6 * KM if carry else None}
+    assert run.get("stages", 1) == stages and ("stages" in run) == (stages == 2)
+    size = {"wind_scalar_std": 4 * KM if mode else None, "carried_std": 6 * KM if carry else None}
     for k, n in size.items():
         assert (k in stats) == (n is not None) and (n is None or (stats[k].shape == (n,) and stats[k].min() > 0))
     n = np.load(root / "grid_static.npz")["channels"].size
@@ -825,10 +742,8 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
                              trainer.make_grid(np.load(root / "grid_static.npz"), "double"),
                              stats=stats, static=np.load(root / "grid_static.npz"))
     assert (model.second is None) == (stages == 1) and len(model.net.blocks) == 1
-    assert model.steps == substeps
-    if stages == 2:             # the first input, the guess, the rates there, the step towards it
-        assert model.second.encoder.weight.shape[1] == (
-            len(model.keep) + n + (4 * KM + 1) * rates + 6 * KM * bool(carry))
+    if stages == 2:             # the first input, the guess, the step towards it
+        assert model.second.encoder.weight.shape[1] == len(model.keep) + n + 6 * KM
     assert len(model.keep) == n - KM + trainer.N_STATIC + sum(k or 0 for k in size.values())
     assert model.net.decoder.weight.shape[0] == n + (2 * KM if mode == "both" else 0)
     whole = (out / "metrics.jsonl").read_text()
@@ -842,38 +757,10 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
         trainer.main(_args(root, out, 2, *flag, "--resume"))
     with pytest.raises(SystemExit, match="model-level"):
         trainer.main(_args(data[0], tmp_path / "b", 1, *more))
-    with pytest.raises(SystemExit, match="needs --start-rates"):
-        trainer.main(_args(root, tmp_path / "c", 1, *flag, "--stages", "2"))
+    with pytest.raises(SystemExit, match="needs --carry-hours"):
+        trainer.main(_args(root, tmp_path / "c", 1, *flag, "--stages", "2", "--n-blocks", "2"))
     with pytest.raises(SystemExit, match="forecasts are"):
         trainer.main(_args(root, tmp_path / "d", 1, *flag, "--carry-hours", "6"))
-
-
-def test_two_steps_are_the_network_applied_to_its_own_result(native_data, tmp_path, monkeypatch):
-    """Two steps in one forecast against the one-step network, its result put through the
-    trainer's own input pipeline, and the same network again."""
-    for k in trainer.SH_ENV:
-        monkeypatch.delenv(k, raising=False)
-    root, _ = native_data
-    out = tmp_path / "run"
-    trainer.main(_args(root, out, 1, "--conserve-q-width", "1e-8", "--wind-scalars", "both",
-                       "--start-rates", "--carry-hours", "1.5", "--substeps", "2"))
-    run, stats = json.loads((out / "run.json").read_text()), dict(np.load(out / "stats.npz"))
-    static = np.load(root / "grid_static.npz")
-    grid, const = trainer.make_grid(static, "double"), np.flatnonzero(trainer.constant_inputs(stats))
-    mean, std = trainer.normalisation(stats)
-    two, _ = trainer.build(run, static["channels"].size, 0, const, grid, stats=stats, static=static)
-    two = eqx.tree_at(lambda m: m.net.decoder.weight, two, replace_fn=lambda w: 30.0 * w)
-    one = dataclasses.replace(two, steps=1)
-    features = trainer.make_features(stats, static, 0, trainer.extra_inputs(
-        run, static, grid.weights.dtype), grid)
-    x = trainer.load_pair(run["train"][0])[0].astype(np.float64)
-    first = features(x, x)[0].astype(np.float64)
-    middle = np.asarray(one(first, grid)) * std + mean
-    assert np.abs((middle - x) / std)[..., 0].max() > 1e-3          # not a trivial first step
-    middle[..., const] = stats["mean"][const]
-    by_hand = one(features(middle, middle)[0].astype(np.float64), grid)
-    np.testing.assert_allclose(two(first, grid), by_hand, atol=1e-5)          # the inputs are fp32
-    assert np.abs(np.asarray(two(first, grid)) - np.asarray(one(first, grid))).max() > 1e-3
 
 
 def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():
@@ -906,7 +793,7 @@ def test_starts_the_core_has_run_are_shown_without_their_vertical_wind(native_da
         monkeypatch.delenv(k, raising=False)
     root, _ = native_data
     run_on = with_vertical_wind(root, tmp_path / "run_on")
-    common = ("--conserve-q-width", "1e-8", "--start-rates", "--stats-data", str(root))
+    common = ("--conserve-q-width", "1e-8", "--carry-hours", "3", "--stats-data", str(root))
     with pytest.raises(ValueError, match="varies here"):
         trainer.main(_args(run_on, tmp_path / "refused", 1, *common))
     trainer.main(_args(run_on, tmp_path / "a", 1, *common, "--hold-constant-inputs"))
@@ -919,15 +806,15 @@ def test_starts_the_core_has_run_are_shown_without_their_vertical_wind(native_da
     assert la == lb
 
 
-TWO_STAGES = ("--conserve-q-width", "1e-8", "--wind-scalars", "both", "--start-rates",
-              "--stages", "2", "--n-blocks", "2", "--batch-size", "1")
+NATIVE = ("--conserve-q-width", "1e-8", "--wind-scalars", "both", "--carry-hours", "3",
+          "--batch-size", "1")
 
 
 @pytest.fixture(scope="module")
-def two_steps(native_data, tmp_path_factory):
+def continued(native_data, tmp_path_factory):
     """``(pairs, their continuations, a trained run)``: two training starts, one validation."""
     import shutil
-    top = tmp_path_factory.mktemp("two_steps")
+    top = tmp_path_factory.mktemp("continued")
     pairs, then = top / "pairs", top / "then"
     shutil.copytree(native_data[0], pairs)
     for tag in ("1957-06-01T06", "1959-01-01T00"):
@@ -940,7 +827,7 @@ def two_steps(native_data, tmp_path_factory):
         y2 = y + (0.1 * (y - x) * rng.normal(size=x.shape)).astype(np.float32)
         xr.Dataset({"x": (("lat", "lon", "channel"), y), "y": (("lat", "lon", "channel"), y2)},
                    attrs={"hours": 3.0, "lead_hours": 3.0}).to_zarr(str(then / store.name))
-    trainer.main(_args(pairs, top / "run", 1, *TWO_STAGES))
+    trainer.main(_args(pairs, top / "run", 1, *NATIVE))
     return pairs, then, top / "run"
 
 
@@ -958,128 +845,40 @@ def _network(pairs, origin):
     return model, grid, static, stats, trainer.extra_inputs(run, static, np.float64)
 
 
-@pytest.mark.parametrize("stages", [1, 2])
-def test_two_step_gradient_in_parts_is_that_of_the_whole(two_steps, stages):
-    pairs, then, origin = two_steps
-    model, grid, static, stats, extra = _network(pairs, origin)
-    mean, std = trainer.normalisation(stats)
-    normalise = trainer.make_normalise(stats, static, 0, extra)
-    x, y, y2 = trainer.load_two_steps(trainer.split_stores(pairs)["train"][0], then)
-    x, y, w = (a[None] for a in trainer.make_features(stats, static, 0, extra, grid)(x, y))
-
-    def onward(result, grid, x, y, w):
-        return jax.vmap(lambda a, b: normalise(grid, a * std + mean, b))(result, y[1])
-
-    def whole(m, through):
-        loss, result = trainer.forecast_loss(m, grid, x, y, w, stages=stages)
-        return loss + trainer.forecast_loss(
-            m, grid, *onward(through(result), grid, x, (y, y2[None]), w), stages=stages)[0]
-    parts = [*trainer.forecast_parts(lambda _, grid, x, y, w: (x, y[0], w), stages),
-             *trainer.forecast_parts(onward, stages)]
-    assert len(parts) == 2 * (1 + stages)
-    gradient = trainer.gradient_in_parts(parts)
-    got_loss, got = gradient(model, grid, x, (y, y2[None]), w)
-    again = gradient(model, grid, x, (y, y2[None]), w)             # nothing of the caller's is donated
-    assert again[0] == got_loss and all(np.array_equal(a, b) for a, b in zip(
-        *(jax.tree.leaves(t) for t in (again[1], got)), strict=True))
-    loss, want = eqx.filter_jit(eqx.filter_value_and_grad(whole))(model, lambda r: r)
-    np.testing.assert_allclose(got_loss, loss, rtol=1e-6)
-    cut = eqx.filter_jit(eqx.filter_grad(whole))(model, jax.lax.stop_gradient)
-    off = [float(np.abs(a - b).max() / np.abs(b).max()) for tree in (got, cut) for a, b in
-           zip(*(jax.tree.leaves(t) for t in (tree, want)), strict=True)]
-    half = len(off) // 2
-    assert max(off[:half]) < 1e-5 and max(off[half:]) > 1e-2       # without the way back: seen
-
-
-def test_second_step_starts_from_the_networks_own_result(two_steps, tmp_path):
+def test_two_stages_train_the_guess_and_the_result(continued, tmp_path):
+    """The training loss is the error of both, the validation loss that of the result,
+    whose error also trains the first network through the step towards its guess."""
     from legoesm.ml.loss import area_weighted_mse
-    pairs, then, origin = two_steps
-    out = tmp_path / "out"
+    pairs, more = continued[0], (*NATIVE, "--stages", "2", "--n-blocks", "2")
+    origin, out = tmp_path / "run", tmp_path / "again"
+    trainer.main(_args(pairs, origin, 1, *more))
     # a learning rate of nothing: all losses are those of the start weights
-    trainer.main(_args(pairs, out, 1, *TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"),
-                       "--second-step", str(then), "--learning-rate", "1e-14"))
+    trainer.main(_args(pairs, out, 1, *more, "--start-from", str(origin / "epoch_0000.eqx"),
+                       "--learning-rate", "1e-14"))
     model, grid, static, stats, extra = _network(pairs, origin)
-    const = np.flatnonzero(trainer.constant_inputs(stats))
-    mean, std = trainer.normalisation(stats)
     features = trainer.make_features(stats, static, 0, extra, grid)
-    want = []
-    for store in trainer.split_stores(pairs)["train"]:
-        x, _ = trainer.load_pair(store)
-        total = 0.0
-        for y in (trainer.load_pair(store)[1], trainer.load_pair(then / store.name)[1]):
-            inp, target, w = features(x, y)
-            ends = model(inp, grid, guess=True)
-            total += sum(float(area_weighted_mse(e[None], target[None], grid.weights, w[None]))
-                         for e in ends)
-            x = np.asarray(ends[0], np.float64) * std + mean      # its result, not FV3's state
-            x[..., const] = stats["mean"][const]
-        want.append(total)
-    got, before = (json.loads((r / "metrics.jsonl").read_text()) for r in (out, origin))
-    np.testing.assert_allclose(got["train_loss"], np.mean(want), rtol=1e-6)
-    np.testing.assert_allclose(got["validation_loss"], before["validation_loss"], rtol=1e-9)
-    assert trainer.trained_on(json.loads((out / "run.json").read_text())) == [
-        str(pairs), str(then), str(pairs)]
+    stores = trainer.split_stores(pairs)
+
+    def errors(m, store):
+        x, y, w = features(*trainer.load_pair(store))
+        return [area_weighted_mse(e[None], y[None], grid.weights, w[None])
+                for e in m(x, grid, guess=True)]
+    got = json.loads((out / "metrics.jsonl").read_text())
+    np.testing.assert_allclose(got["train_loss"], np.mean([sum(errors(model, p)) for p in stores["train"]]),
+                               rtol=1e-6)
+    np.testing.assert_allclose(got["validation_loss"], errors(model, stores["validation"][0])[0], rtol=1e-6)
+
+    way = lambda m: m.net.decoder.weight                                    # noqa: E731
+    slope = lambda m: jax.grad(lambda w: errors(eqx.tree_at(way, m, w), stores["train"][0])[0])(way(m))  # noqa: E731
+    cut = dataclasses.replace(model, later=lambda *a: jax.lax.stop_gradient(model.later(*a)))
+    whole, blind = slope(model), slope(cut)
+    assert float(jax.numpy.linalg.norm(whole - blind)) > 1e-3 * float(jax.numpy.linalg.norm(whole)) > 0
 
 
-def test_two_step_run_resumes_exactly(two_steps, tmp_path):
-    import shutil
-    pairs, then, run = two_steps
-    origin, a, full = (tmp_path / k for k in ("origin", "a", "full"))
-    shutil.copytree(run, origin)
-    args = [*TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"), "--second-step", str(then)]
-    trainer.main(_args(pairs, a, 2, *args))
-    shutil.rmtree(origin)                       # not needed any more
-    shutil.copytree(a, full)
-    (a / "epoch_0001.eqx").unlink()             # as if stopped after the first epoch
-    (a / "metrics.jsonl").write_text((full / "metrics.jsonl").read_text().splitlines()[0] + "\n")
-    trainer.main(_args(pairs, a, 2, *args, "--resume"))
-    assert (a / "epoch_0001.eqx").read_bytes() == (full / "epoch_0001.eqx").read_bytes()
-    straight, resumed = ([json.loads(q)["validation_loss"] for q in
-                          (r / "metrics.jsonl").read_text().splitlines()] for r in (full, a))
-    assert straight == resumed and straight[0] != straight[1]        # the second epoch did train
-
-
-def test_second_step_refuses_what_does_not_fit(two_steps, tmp_path):
-    import shutil
-    pairs, then, origin = two_steps
-    start = ("--start-from", str(origin / "epoch_0000.eqx"))
-    k = iter(range(9))
-
-    def refused(error, match, *extra):
-        with pytest.raises(error, match=match):
-            trainer.main(_args(pairs, tmp_path / str(next(k)), 1, *TWO_STAGES, *extra))
-    refused(SystemExit, "2", "--second-step", str(then))                     # no trained network
-    refused(SystemExit, "2", *start, "--stats-data", str(pairs))
-    refused(SystemExit, "embed_dim", *start, "--embed-dim", "6")
-    refused(ValueError, "not continued", *start, "--second-step", str(pairs))
-    with pytest.raises(ValueError, match="not continued"):           # 3 to 6 h and then the same
-        trainer.main(_args(then, tmp_path / "again", 1, *TWO_STAGES, *start,
-                           "--second-step", str(then)))
-    longer = tmp_path / "longer"
-    shutil.copytree(then, longer)
-    for store in longer.glob("*.zarr"):
-        meta = json.loads((store / "zarr.json").read_text())
-        meta["attributes"]["hours"] = 6.0
-        (store / "zarr.json").write_text(json.dumps(meta))
-    refused(ValueError, "not continued", *start, "--second-step", str(longer))
-    other = tmp_path / "other"                               # the same sizes, another meaning
-    shutil.copytree(origin, other)
-    shutil.copytree(pairs, tmp_path / "swapped")
-    static = dict(np.load(pairs / "grid_static.npz"))
-    np.savez(tmp_path / "swapped/grid_static.npz", **{**static, "channels": static["channels"][::-1]})
-    record = json.loads((origin / "run.json").read_text())
-    (other / "run.json").write_text(json.dumps({**record, "data": str(tmp_path / "swapped")}))
-    refused(SystemExit, "channels", "--start-from", str(other / "epoch_0000.eqx"))
-    fewer = tmp_path / "fewer"
-    shutil.copytree(then, fewer)
-    shutil.rmtree(fewer / "1957-01-01T00.zarr")
-    refused(SystemExit, "1 pairs lack one", *start, "--second-step", str(fewer))
-
-
-def test_start_from_takes_the_weights_and_nothing_else(two_steps, tmp_path):
+def test_start_from_takes_the_weights_and_nothing_else(continued, tmp_path):
     """Another optimizer (the cap adds the gradient's norm to its state), the same network."""
-    pairs, _, origin = two_steps
-    trainer.main(_args(pairs, tmp_path / "a", 1, *TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"),
+    pairs, _, origin = continued
+    trainer.main(_args(pairs, tmp_path / "a", 1, *NATIVE, "--start-from", str(origin / "epoch_0000.eqx"),
                        "--learning-rate", "1e-14", "--grad-clip-norm", "5"))
     got, want = (json.loads((r / "metrics.jsonl").read_text())["validation_loss"]
                  for r in (tmp_path / "a", origin))
@@ -1096,9 +895,9 @@ def _forecast(model, grid, static, stats, features, x, n):
     return x.astype(np.float32)
 
 
-def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
+def test_own_starts_are_the_networks_own_forecasts(continued, tmp_path):
     from legoesm.ml.loss import area_weighted_mse
-    pairs, then, origin = two_steps
+    pairs, then, origin = continued
     out, later = tmp_path / "out", tmp_path / "later"       # later: 6 to 9 h
     later.mkdir()
     (later / "grid_static.npz").write_bytes((then / "grid_static.npz").read_bytes())
@@ -1108,7 +907,7 @@ def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
                    attrs={"hours": 3.0, "lead_hours": 6.0}).to_zarr(str(later / store.name))
     # a learning rate of nothing: all losses are those of the start weights.  The pairs of
     # --extra-data (3 to 6 h) are trained as they are.
-    trainer.main(_args(pairs, out, 5, *TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"),
+    trainer.main(_args(pairs, out, 5, *NATIVE, "--start-from", str(origin / "epoch_0000.eqx"),
                        "--own-starts", str(then), str(later), "--learning-rate", "1e-14",
                        "--extra-data", str(then)))
     model, grid, static, stats, extra = _network(pairs, origin)
@@ -1116,8 +915,7 @@ def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
 
     def loss(x, y):
         inp, target, w = features(x, y)
-        return sum(float(area_weighted_mse(e[None], target[None], grid.weights, w[None]))
-                   for e in model(inp, grid, guess=True))
+        return float(area_weighted_mse(model(inp, grid)[None], target[None], grid.weights, w[None]))
     names = [p.name for p in trainer.split_stores(pairs)["train"]]
     got = [json.loads(q)["train_loss"] for q in (out / "metrics.jsonl").read_text().splitlines()]
     seen = set()
@@ -1136,11 +934,11 @@ def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
     assert run["hold_constant_inputs"] is True          # the scorer reads it
 
 
-def test_own_starts_resume_exactly(two_steps, tmp_path):
+def test_own_starts_resume_exactly(continued, tmp_path):
     import shutil
-    pairs, then, origin = two_steps
+    pairs, then, origin = continued
     a, full = tmp_path / "a", tmp_path / "full"
-    args = [*TWO_STAGES, "--start-from", str(origin / "epoch_0000.eqx"), "--own-starts", str(then)]
+    args = [*NATIVE, "--start-from", str(origin / "epoch_0000.eqx"), "--own-starts", str(then)]
     trainer.main(_args(pairs, a, 3, *args))
     shutil.copytree(a, full)
     for k in (1, 2):
@@ -1156,17 +954,26 @@ def test_own_lengths_are_drawn_anew_and_only_for_the_first_pairs():
     np.testing.assert_array_equal(n[1], trainer.own_lengths(0, 1, 300, 400, 7))
 
 
-def test_own_starts_refuse_what_does_not_fit(two_steps, tmp_path):
+def test_own_starts_refuse_what_does_not_fit(continued, tmp_path):
     import shutil
-    pairs, then, origin = two_steps
+    pairs, then, origin = continued
     start = ("--start-from", str(origin / "epoch_0000.eqx"))
     k = iter(range(9))
 
     def refused(error, match, *extra):
         with pytest.raises(error, match=match):
-            trainer.main(_args(pairs, tmp_path / str(next(k)), 8, *TWO_STAGES, *extra))
+            trainer.main(_args(pairs, tmp_path / str(next(k)), 8, *NATIVE, *extra))
     refused(SystemExit, "2", "--own-starts", str(then))                      # no trained network
-    refused(SystemExit, "2", *start, "--own-starts", str(then), "--second-step", str(then))
+    refused(SystemExit, "2", *start, "--stats-data", str(pairs))
+    refused(SystemExit, "embed_dim", *start, "--embed-dim", "6")
+    other = tmp_path / "other"                               # the same sizes, another meaning
+    shutil.copytree(origin, other)
+    shutil.copytree(pairs, tmp_path / "swapped")
+    static = dict(np.load(pairs / "grid_static.npz"))
+    np.savez(tmp_path / "swapped/grid_static.npz", **{**static, "channels": static["channels"][::-1]})
+    record = json.loads((origin / "run.json").read_text())
+    (other / "run.json").write_text(json.dumps({**record, "data": str(tmp_path / "swapped")}))
+    refused(SystemExit, "channels", "--start-from", str(other / "epoch_0000.eqx"))
     refused(ValueError, "not continued", *start, "--own-starts", str(pairs))
     fewer = tmp_path / "fewer"
     shutil.copytree(then, fewer)

@@ -1095,7 +1095,7 @@ class DiagnosticCollector:
 
     def _cam6_cloud_kwargs(self, cloud_fraction, conv_mass_flux_up,
                            conv_icwmr, lat_deg, p_s, ncol, nlev,
-                           mf_cloudfrac=None, mf_qc=None):
+                           mf_cloudfrac=None, mf_qc=None, ice_cloud_fraction=None):
         """Extra ``compute_cloud_properties`` kwargs for cloud_scheme
         'cam6_clubb': the CLUBB cloud fraction + deep-convection carries, lat
         [rad] and interface pressures.  For any other scheme: the advected
@@ -1140,13 +1140,14 @@ class DiagnosticCollector:
             conv_icwmr=jnp.reshape(jnp.asarray(conv_icwmr), (ncol, nlev)),
             clubb_config=self._clubb_config,
             **{k: jnp.reshape(jnp.asarray(v), (ncol, nlev)) for k, v in (
-                ("mf_cloudfrac", mf_cloudfrac), ("mf_qc", mf_qc))
+                ("mf_cloudfrac", mf_cloudfrac), ("mf_qc", mf_qc),
+                ("ice_stratus_fraction", ice_cloud_fraction))
                if v is not None},
         )
 
     def _clt_percent(self, T, p_s, q_v, q_c, q_i=None, *, cloud_fraction=None,
                      conv_mass_flux_up=None, conv_icwmr=None, lat_deg=None,
-                     mf_cloudfrac=None, mf_qc=None):
+                     mf_cloudfrac=None, mf_qc=None, ice_cloud_fraction=None):
         """Total cloud cover [%] under MAXIMUM-RANDOM overlap, or ``None``.
 
         SHARED by the cube/lat-lon :meth:`collect` path and the lean MPAS
@@ -1205,7 +1206,7 @@ class DiagnosticCollector:
             q_ice=q_ice_col,
             **self._cam6_cloud_kwargs(
                 cloud_fraction, conv_mass_flux_up, conv_icwmr, lat_deg,
-                p_s, ncol, nlev, mf_cloudfrac, mf_qc),
+                p_s, ncol, nlev, mf_cloudfrac, mf_qc, ice_cloud_fraction),
         )
         return np.asarray(
             jnp.reshape(maximum_random_overlap(cloud_props.cloud_fraction),
@@ -1892,6 +1893,7 @@ class DiagnosticCollector:
         conv_icwmr=None,
         mf_cloudfrac=None,
         mf_qc=None,
+        ice_cloud_fraction=None,
         q_v=None,
         q_c=None,
         q_i=None,
@@ -2339,7 +2341,8 @@ class DiagnosticCollector:
                     cloud_fraction=cloud_fraction,
                     conv_mass_flux_up=conv_mass_flux_up,
                     conv_icwmr=conv_icwmr, lat_deg=lat_deg,
-                    mf_cloudfrac=mf_cloudfrac, mf_qc=mf_qc)
+                    mf_cloudfrac=mf_cloudfrac, mf_qc=mf_qc,
+                    ice_cloud_fraction=ice_cloud_fraction)
                 if clt_field is not None:
                     r = self._regrid_to_latlon_2d(clt_field)
                     if r is not None:
@@ -2404,7 +2407,7 @@ class DiagnosticCollector:
                     **self._cam6_cloud_kwargs(
                         cloud_fraction, conv_mass_flux_up, conv_icwmr,
                         lat_deg, p_s_np, *np.shape(T_np)[-2:],
-                        mf_cloudfrac, mf_qc),
+                        mf_cloudfrac, mf_qc, ice_cloud_fraction),
                 )
                 self._cloud_paths_radiative = True
                 # Per-layer grid-mean paths [kg/m2] -> column path.

@@ -1839,6 +1839,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "saturation below freezing by qsatfac from the "
                              "aist ramp (cam6 namelist .true.). Default off "
                              "(qsfm = 1).")
+    parser.add_argument("--cloud-cam6-carried-cover",
+                        dest="cloud_cam6_carried_cover",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help="CAM6's covers as its physics buffer carries them: "
+                             "radiation reads the ice cover of the last "
+                             "macrophysics sub-step (stratosphere above the "
+                             "column's tropopause), the next step's deep "
+                             "convection evaporates rain outside the total cloud "
+                             "cover. Default off (cover computed again for "
+                             "radiation; convection reads the liquid cover).")
     parser.add_argument("--cloud-cam6-snow-in-rad", dest="cloud_cam6_snow_in_rad",
                         action=argparse.BooleanOptionalAction, default=False,
                         help="CAM6 snow in the radiation (cloud scheme "
@@ -2184,6 +2194,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Width [K] of the smooth instability test of the "
                              "dry adjustment (0 = CAM's hard test). Default "
                              f"{_EXPERIMENT_DEFAULTS.cam_dry_adjustment_gate_width_K}.")
+    parser.add_argument("--surface-coupler-air",
+                        dest="surface_coupler_air",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help="Sea, sea ice and land read the lowest layer's air as "
+                             "CESM's coupler hands it over: after the radiation of "
+                             "the step before, held through the turbulence "
+                             "sub-steps, with the density and surface humidities "
+                             "of CESM's flux laws. Default off (the current air "
+                             "in every sub-step).")
     parser.add_argument("--cam-dew-limiter",
                         dest="cam_dew_limiter",
                         action=argparse.BooleanOptionalAction,
@@ -4266,6 +4285,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_cam6_rhminis=args.cloud_cam6_rhminis,
         cloud_cam6_rhmaxis=args.cloud_cam6_rhmaxis,
         cloud_cam6_do_subgrid_growth=args.cloud_cam6_do_subgrid_growth,
+        cloud_cam6_carried_cover=args.cloud_cam6_carried_cover,
+        surface_coupler_air=args.surface_coupler_air,
         cloud_cam6_conv_water_in_rad=args.cloud_cam6_conv_water_in_rad,
         cloud_cam6_conv_water_frac_limit=args.cloud_cam6_conv_water_frac_limit,
         cloud_clubb_mf_cldfrac_fac=args.cloud_clubb_mf_cldfrac_fac,

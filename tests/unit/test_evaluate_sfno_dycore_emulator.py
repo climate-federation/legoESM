@@ -13,10 +13,10 @@ from tests.unit.test_train_sfno_dycore_emulator import (  # noqa: F401
     _args,
     _forecast,
     _network,
+    continued,
     data,
     native_data,
     trainer,
-    two_steps,
     with_vertical_wind,
 )
 
@@ -157,8 +157,8 @@ def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa
         ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "y")])
 
 
-@pytest.mark.parametrize("extra", [(), ("--wind-scalars", "both", "--start-rates"), ("--carry-hours", "3"), (
-    "--wind-scalars", "both", "--start-rates", "--stages", "2", "--n-blocks", "2")])
+@pytest.mark.parametrize("extra", [(), ("--carry-hours", "3"), ("--wind-scalars", "both", "--carry-hours", "3"), (
+    "--wind-scalars", "both", "--carry-hours", "3", "--stages", "2", "--n-blocks", "2")])
 def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_path, extra):  # noqa: F811
     root, grid = native_data
     run = tmp_path / "run"
@@ -200,8 +200,8 @@ def test_scores_starts_the_core_has_already_run(native_data, tmp_path):  # noqa:
     assert b["energy_w_m2"] < 1e-8, b                  # of the start with its vertical wind
 
 
-def test_scores_the_end_of_a_forecast_of_two_steps(two_steps, data, tmp_path):  # noqa: F811
-    pairs, then, run = two_steps
+def test_scores_the_end_of_a_forecast_of_two_steps(continued, data, tmp_path):  # noqa: F811
+    pairs, then, run = continued
     args = ["--run", str(run), "--split", "validation", "--hours", "3", "--timing-calls", "1",
             "--precision", "double"]
     ev.main([*args, "--then", str(then), "--out-dir", str(tmp_path / "two")])
