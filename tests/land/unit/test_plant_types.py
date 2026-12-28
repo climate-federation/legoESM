@@ -21,7 +21,7 @@ from legoesm.land.multilayer_land import (
     init_multilayer_land_state, land_skin_temperature, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
 from legoesm.land.snow_column import (
-    CLM5_TOP_LAYERS_KG_M2, SnowColumnConfig, SnowColumnState, column_enthalpy)
+    CLM5_LAYERS, SnowColumnConfig, SnowColumnState, column_enthalpy)
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.land.soil_thermal import SoilThermalConfig, soil_layer_enthalpy
 from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization
@@ -193,8 +193,7 @@ def _snowy(n=3, firn=(False, False, False)):
     """The deck's land with CLM5-like snow layers; ``firn`` marks ice sheets."""
     return _cfg(n)._replace(
         thermal=SoilThermalConfig(enable_freeze_thaw=True, firn_ground=jnp.asarray(firn)),
-        snow_scheme="layered", snow_column=SnowColumnConfig(
-            conductivity="jordan", top_layer_max_kg_m2=CLM5_TOP_LAYERS_KG_M2))
+        snow_scheme="layered", snow_column=SnowColumnConfig(**CLM5_LAYERS))
 
 
 def _layers(s):

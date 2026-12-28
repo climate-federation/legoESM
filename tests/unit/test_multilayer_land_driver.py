@@ -1213,15 +1213,15 @@ def test_ice_sheet_firn_density_reaches_the_land_tile(monkeypatch):
 
 
 def test_snow_layers_reach_the_land_tile(monkeypatch):
-    """``land_snow_layers`` sets the conductivity and the thin upper layers of the
-    deployed snowpack; the default keeps equal layers and Sturm's conductivity."""
+    """``land_snow_layers`` sets the conductivity, the store of meltwater and the thin upper
+    layers of the deployed snowpack; the default changes nothing."""
     from legoesm.driver.model_driver import build_multilayer_land_tile
-    from legoesm.land.snow_column import CLM5_TOP_LAYERS_KG_M2
+    from legoesm.land.snow_column import CLM5_LAYERS, SnowColumnConfig
     _patch_land_loaders(monkeypatch)
     base = _small_cfg()._replace(land_snow_scheme="layered")
-    for layers, want in (("equal_mass", ("sturm", ())), ("clm5", ("jordan", CLM5_TOP_LAYERS_KG_M2))):
+    for layers, want in (("equal_mass", SnowColumnConfig()), ("clm5", SnowColumnConfig(**CLM5_LAYERS))):
         cfg = build_multilayer_land_tile(base._replace(land_snow_layers=layers), np.zeros(3), np.arange(3.0), None)["cfg"]
-        assert (cfg.snow_scheme, cfg.snow_column.conductivity, cfg.snow_column.top_layer_max_kg_m2) == ("layered", *want)
+        assert (cfg.snow_scheme, cfg.snow_column) == ("layered", want)
 
 
 def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_path):

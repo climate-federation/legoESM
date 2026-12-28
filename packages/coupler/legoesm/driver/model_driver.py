@@ -2516,9 +2516,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         snow_column=cfg.snow_column._replace(
             emissivity_snow=float(config.land_snow_emissivity)))
     if config.land_snow_layers == "clm5":
-        from legoesm.land.snow_column import CLM5_TOP_LAYERS_KG_M2
-        cfg = cfg._replace(snow_column=cfg.snow_column._replace(
-            conductivity="jordan", top_layer_max_kg_m2=CLM5_TOP_LAYERS_KG_M2))
+        from legoesm.land.snow_column import CLM5_LAYERS
+        cfg = cfg._replace(snow_column=cfg.snow_column._replace(**CLM5_LAYERS))
     logger.info("  land snowpack: %s, layers %s (snow emissivity %.3f)",
                 cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.emissivity_snow)
     from legoesm.land.multilayer_land import FINAL_THERMAL_SUBSTEPS

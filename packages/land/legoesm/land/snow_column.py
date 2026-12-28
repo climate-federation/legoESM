@@ -117,10 +117,11 @@ _BIFALL_WIND_MIN_M_S = 0.1
 _BIFALL_WIND_AMP_KG_M3 = 266.861  # Liston et al. (2007) / Slater (2016) wind offset
 _BIFALL_WIND_SCALE_M_S = 5.0
 _BIFALL_WIND_EXP = 8.8
-# Largest mass [kg/m2] of the upper four layers for CLM5-like layers: CTSM splits a
-# layer that has layers beneath at dzmax_u = 0.02, 0.05, 0.11, 0.23 m and merges it at
+# SnowColumnConfig fields of a pack like CLM5's.  Upper four layers: CTSM splits a layer
+# that has layers beneath at dzmax_u = 0.02, 0.05, 0.11, 0.23 m and merges it at
 # dzmin = 0.010, 0.015, 0.025, 0.055 m; the middle of the two at 150, 200, 250, 300 kg/m3.
-CLM5_TOP_LAYERS_KG_M2 = (2.5, 6.5, 17.0, 43.0)
+CLM5_LAYERS = dict(conductivity="jordan", liquid_holding="pore_volume",
+                   top_layer_max_kg_m2=(2.5, 6.5, 17.0, 43.0))
 # Density given to a layer with no mass (never enters any flux; mixing is mass-weighted).
 _RHO_EMPTY_LAYER = 100.0
 
@@ -128,7 +129,12 @@ _RHO_EMPTY_LAYER = 100.0
 class SnowColumnConfig(NamedTuple):
     """Multi-layer snowpack configuration."""
     n_layers: int = 5                    # fixed number of snow layers
+    # Liquid a layer holds against draining: "ice_mass" = irreducible_liq_frac of its ice;
+    # "pore_volume" = CLM5's irreducible_pore_frac of its pores (at most the mass of its
+    # ice), 6 times as much at 100, 1.5 times at 300 kg/m3.
+    liquid_holding: str = "ice_mass"
     irreducible_liq_frac: float = 0.05   # liquid held per unit ice mass [-]
+    irreducible_pore_frac: float = 0.033  # share of the pore volume [-] (CTSM ssi)
     k_conductivity_exponent: float = 2.0  # k ~ (rho/rho_ref)^exp (Sturm 1997)
     # --- coupling to the land surface (used by multilayer_land, snow_scheme="layered") ---
     # Broadband thermal-IR emissivity of snow: observed ~0.97-0.99 (Warren 1982;
@@ -142,8 +148,7 @@ class SnowColumnConfig(NamedTuple):
     # and 1.2 times better at 300 kg/m3.
     conductivity: str = "sturm"
     # Largest mass of the upper layers, top first [kg/m2]; what is left is shared
-    # equally by the layers below.  () = all layers of equal mass; CLM5-like:
-    # CLM5_TOP_LAYERS_KG_M2.
+    # equally by the layers below.  () = all layers of equal mass; CLM5-like: CLM5_LAYERS.
     top_layer_max_kg_m2: tuple[float, ...] = ()
 
 
@@ -159,6 +164,12 @@ __param_spec__ = {
                 "units": "1", "bounds": (0.0, 0.15), "tunable_tier": 2,
                 "transform": "sigmoid", "category": "closure",
                 "reference": "irreducible liquid water holding capacity (CLM5)", "shape": None,
+            },
+            "irreducible_pore_frac": {
+                "units": "1", "bounds": (0.0, 0.1), "tunable_tier": 2,
+                "transform": "sigmoid", "category": "closure",
+                "reference": "irreducible water saturation of snow, CTSM clm_varcon ssi = 0.033 "
+                             "(Oleson et al. 2013)", "shape": None,
             },
             "emissivity_snow": {
                 "units": "1", "bounds": (0.96, 0.995), "tunable_tier": 2,
@@ -529,12 +540,17 @@ def _interface_coeff(dz, k):
 def snow_phase_and_percolate(state: SnowColumnState,
                              config: SnowColumnConfig = SnowColumnConfig()):
     """Enthalpy re-equilibration (melt + refreeze) of every layer at its solved
-    ``T``, then percolation of liquid beyond the irreducible holding capacity.
+    ``T``, then percolation of liquid beyond the irreducible holding capacity
+    (``config.liquid_holding``).  A layer that loses water shrinks with it; water that
+    arrives from above fills pores and leaves the thickness as it is (CTSM).
 
     Returns ``(state, drainage [kg/m^2], drainage_heat [J/m^2])`` — the liquid
     leaving the base and its enthalpy relative to ice at ``T_freeze``
     (``drainage*(c_liq*(T-Tf) + L_f)``).
     """
+    if config.liquid_holding not in ("ice_mass", "pore_volume"):
+        raise ValueError(f"Unknown SnowColumnConfig.liquid_holding {config.liquid_holding!r}; "
+                         "expected 'ice_mass' or 'pore_volume'.")
     swe_ice, swe_liq, T, density = state
     n = swe_ice.shape[-1]
     w = swe_ice + swe_liq
@@ -550,24 +566,28 @@ def snow_phase_and_percolate(state: SnowColumnState,
         ice_i = jnp.take(swe_ice, i, axis=-1)
         liq_i = jnp.take(swe_liq, i, axis=-1)
         T_i = jnp.take(T, i, axis=-1)
-        w_i = ice_i + liq_i + in_m
+        rho_i = jnp.take(density, i, axis=-1)
+        w_0 = ice_i + liq_i
+        w_i = w_0 + in_m
         H_i = _enthalpy(ice_i, liq_i, T_i) + in_H
         ice_i, liq_i, T_i = _phase_from_w_H(w_i, H_i)
         # Liquid beyond the holding capacity leaves at the layer temperature T_i,
         # carrying c_liq*(T_i-Tf)+Lf per unit mass.
-        hold = config.irreducible_liq_frac * ice_i
+        if config.liquid_holding == "ice_mass":
+            hold = config.irreducible_liq_frac * ice_i
+        else:   # pores: thickness less the volume of the ice
+            pores = jnp.maximum(w_0 / jnp.maximum(rho_i, _EPS) - ice_i / constants.rho_ice, 0.0)
+            hold = jnp.minimum(config.irreducible_pore_frac * constants.rho_water * pores, ice_i)
         drain = jnp.maximum(liq_i - hold, 0.0)
         drain_H = drain * (_C_LIQ * (T_i - _TF) + _LF)
         liq_i = liq_i - drain
-        return (drain, drain_H), (ice_i, liq_i, T_i)
+        gain = jnp.where(w_0 > _EPS, (ice_i + liq_i) / jnp.where(w_0 > _EPS, w_0, 1.0), 1.0)
+        return (drain, drain_H), (ice_i, liq_i, T_i, rho_i * jnp.maximum(gain, 1.0))
 
     z = jnp.zeros(swe_ice.shape[:-1])
-    (drainage, drainage_heat), (ice_s, liq_s, T_s) = jax.lax.scan(
-        _perc, (z, z), jnp.arange(n))
-    new_state = SnowColumnState(swe_ice=jnp.moveaxis(ice_s, 0, -1),
-                                swe_liq=jnp.moveaxis(liq_s, 0, -1),
-                                T=jnp.moveaxis(T_s, 0, -1), density=density)
-    return new_state, drainage, drainage_heat
+    (drainage, drainage_heat), layers = jax.lax.scan(_perc, (z, z), jnp.arange(n))
+    return (SnowColumnState(*(jnp.moveaxis(x, 0, -1) for x in layers)), drainage,
+            drainage_heat)
 
 
 def step_snow_column(

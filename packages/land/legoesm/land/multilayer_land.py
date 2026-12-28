@@ -1599,7 +1599,7 @@ def _step_multilayer_land_impl(
     snow_after_melt = snow_new
     # Layered: only the TOP layer's ice can sublimate this step (unmet demand
     # leaves as sensible heat through ``evap_excess_energy`` below).
-    # Relies on: percolation keeps liq <= irreducible_liq_frac*ice per layer, so
+    # Relies on: percolation leaves no more liquid than ice in a layer, so
     # after the remap a non-empty top layer always holds ice.
     max_sublim = jnp.maximum((pack.swe_ice[:, 0] if layered else snow_after_melt)
                              / dt, 0.0)

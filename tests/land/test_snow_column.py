@@ -15,13 +15,14 @@ import pytest
 
 from legoesm import constants
 from legoesm.land.snow_column import (
-    CLM5_TOP_LAYERS_KG_M2,
+    CLM5_LAYERS,
     SnowColumnConfig,
     SnowColumnState,
     _enthalpy,
     _remap_equal_mass,
     column_enthalpy,
     initial_snow_state,
+    snow_phase_and_percolate,
     snow_remap_compact,
     snow_thermal_props,
     step_snow_column,
@@ -31,6 +32,7 @@ from legoesm.land.snow_column import (
 jax.config.update("jax_enable_x64", True)
 
 CFG = SnowColumnConfig()
+CLM5_TOP_LAYERS_KG_M2 = CLM5_LAYERS["top_layer_max_kg_m2"]
 _W = 3.0   # wind speed [m/s] for fresh-snow density and drift
 _LF = constants.L_f
 _TF = constants.T_freeze
@@ -107,6 +109,37 @@ def test_conductivity_choices():
     assert (r_base("sturm") > 1.2 * r_base("jordan")).all()
     with pytest.raises(ValueError, match="conductivity"):
         r_base("jordann")
+
+
+def test_pores_hold_meltwater_as_in_clm5():
+    """CTSM SnowWater: a layer keeps 3.3 % of its pores (thickness less the ice's volume)
+    filled, the rest runs through; water that arrives leaves the thickness as it is, a
+    layer that loses water shrinks with it, one without ice keeps nothing.  Mass and
+    enthalpy close."""
+    cfg = CFG._replace(**CLM5_LAYERS)
+    ice = jnp.asarray([[2.5, 6.5, 17.0, 43.0, 30.0], [0.0, 1.0, 1.0, 1.0, 1.0]])
+    rho = jnp.asarray([[100.0, 200.0, 250.0, 300.0, 400.0], [100.0] * 5])
+    liq = jnp.asarray([[2.2, 0.0, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0, 0.0]])
+    s = SnowColumnState(ice, liq, jnp.full((2, 5), _TF), rho)
+    out, drain, heat = snow_phase_and_percolate(s, cfg)
+    np.testing.assert_allclose(total_water(out) + drain, total_water(s), rtol=1e-14)
+    np.testing.assert_allclose(column_enthalpy(out) + heat, column_enthalpy(s), rtol=1e-13)
+    dz = np.asarray((ice + liq) / rho)
+    hold = 0.033 * constants.rho_water * (dz - np.asarray(ice) / constants.rho_ice)
+    left = 2.2 - hold[0, 0]                                   # flows into the second layer ...
+    assert 0.0 < left < hold[0, 1] and float(drain[0]) == 0.0    # ... which keeps it
+    np.testing.assert_allclose(out.swe_liq[0], [hold[0, 0], left, 0.0, 0.0, 0.0], rtol=1e-12, atol=1e-15)
+    dz1 = np.asarray((out.swe_ice + out.swe_liq) / out.density)
+    assert dz1[0, 0] == pytest.approx(dz[0, 0] * (2.5 + hold[0, 0]) / 4.7)
+    np.testing.assert_allclose(dz1[0, 1:], dz[0, 1:], rtol=1e-12)
+    assert float(out.swe_liq[1, 0]) == 0.0
+    old = snow_phase_and_percolate(s, CFG)[0]
+    np.testing.assert_allclose(old.swe_liq[0, :2], 0.05 * ice[0, :2], rtol=1e-12)
+    f = lambda x: jnp.sum(snow_phase_and_percolate(s._replace(density=rho * x), cfg)[0].swe_liq[0, 0])
+    g = float(jax.grad(f)(1.0))
+    assert g == pytest.approx(float(f(1.0 + 1e-6) - f(1.0 - 1e-6)) / 2e-6, rel=1e-6) and g < 0.0
+    with pytest.raises(ValueError, match="liquid_holding"):
+        snow_phase_and_percolate(s, CFG._replace(liquid_holding="pores"))
 
 
 def test_water_mass_conservation_with_drainage():

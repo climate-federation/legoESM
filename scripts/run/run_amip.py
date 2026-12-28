@@ -1588,9 +1588,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         choices=("equal_mass", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_snow_layers,
                         help="Layers of the layered snowpack: five of equal mass "
-                             "(default), or thin upper layers and the heat "
-                             "conductivity of CLM5. clm5 requires "
-                             "--land-snow-scheme layered.")
+                             "(default), or thin upper layers, the heat "
+                             "conductivity and the store of meltwater of CLM5. "
+                             "clm5 requires --land-snow-scheme layered.")
     parser.add_argument("--land-snow-emissivity", dest="land_snow_emissivity",
                         type=float,
                         default=_EXPERIMENT_DEFAULTS.land_snow_emissivity,
