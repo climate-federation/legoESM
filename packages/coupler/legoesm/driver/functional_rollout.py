@@ -357,6 +357,10 @@ def make_coupled_functional_step(
     required for C-grid atmosphere winds.  A slab ocean stores no water or
     momentum, so the water ``P - E`` and momentum ``-tau`` it receives are
     integrated into ``slab_water_int`` / ``slab_momentum_int`` instead.
+
+    ``o2a_weights`` also returns fluxes, so they must keep the area integral.
+    The tripole grid's average over wet cells only, and its currents would need
+    a rotation: refused.
     """
     if n_atm_substeps < 1:
         raise ValueError(f"n_atm_substeps must be >= 1, got {n_atm_substeps!r}")
@@ -367,6 +371,13 @@ def make_coupled_functional_step(
     slab_step = make_ocean(slab_cfg)
 
     if ocean_model is not None:
+        _fold = getattr(getattr(ocean_model, "grid", None), "fold", None)
+        if _fold is not None and _fold.is_active:
+            raise NotImplementedError(
+                "make_coupled_functional_step: a tripole ocean is not supported; "
+                "its ocean-to-atmosphere weights are wet-cell averages, which do "
+                "not keep the integral of a flux, and its surface currents are "
+                "not rotated to east and north.")
         _ocfg = getattr(ocean_model, "config", None)
         if bool(getattr(_ocfg, "tidal_forcing", None) and _ocfg.tidal_forcing.enabled):
             raise ValueError(

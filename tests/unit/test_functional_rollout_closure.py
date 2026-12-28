@@ -13,6 +13,8 @@ round-off for water, momentum and energy (moist enthalpy + kinetic energy):
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -229,3 +231,12 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross
              + 0.25 * pr * constants.c_pi * min(air_C, 0.0) - ev * constants.c_sw * sst_C)
     assert abs(np.sum(o_area * water)) * DT > 1e-3 * abs(dH)     # seen by the checks above
     np.testing.assert_allclose(q_dil, (pr - ev) * constants.c_sw * sst_C, rtol=1e-12)
+
+
+def test_a_tripole_ocean_is_refused():
+    """Its ocean-to-atmosphere weights average wet cells, which keeps no flux integral."""
+    model = SimpleNamespace(grid=SimpleNamespace(fold=SimpleNamespace(is_active=True)))
+    with pytest.raises(NotImplementedError, match="tripole"):
+        make_coupled_functional_step(
+            atm_step_fn=lambda s, _dt: s, sigma=create_sigma_coordinate(n_levels=N_LEV),
+            atm_dt=DT, n_atm_substeps=1, ocean_model=model)
