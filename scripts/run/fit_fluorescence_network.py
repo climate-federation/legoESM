@@ -14,8 +14,9 @@ flat, because a tower sees 100 ha and the satellite more, and a regression takes
 Measured with towers left out in turn (66 cells, ten groups), learned from May 2018 to 2019 and read in 2020-2023: the network explains
 73 % of the towers' monthly fluorescence and, turned round, 73 % of their photosynthesis.  One yield for all does as well (75 and
 73 %) but leaves the levels of the towers a tenth further apart (0.31 against 0.28 in the logarithm).  Weaker expected sizes of the
-weights than PLANT_SPREAD and WEIGHT_SPREAD change little, stronger ones lose up to 6 %.  Is TROPOMI worth it?  Weather, plants and
-leaf area alone explain 65 % of the photosynthesis (69 cells), with TROPOMI beside them 70 %, with the reconstruction LCSPP 66 %.
+weights than PLANT_SPREAD and WEIGHT_SPREAD change little, stronger ones lose up to 6 %.  Is TROPOMI worth it?  Networks that tell
+the photosynthesis of the same towers from weather, plants and leaf area explain 67 %, with the reconstruction LCSPP beside them
+70 %, with TROPOMI 73 %.
 
 Towers where more than MOST_IRRIGATED % of the 0.25-degree cell is irrigated teach nothing: in California's Central Valley their
 fields are green in the dry summer and bare in the wet winter, the land around them the other way round.
