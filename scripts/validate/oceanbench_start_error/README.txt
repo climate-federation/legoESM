@@ -420,3 +420,39 @@ model-free predictors in one regression; GLM's ablation without the drift). The 
   F1 THE NEW SETUP IS BETTER if its 6-day error on the held-out starts is at least 10 % below 0.1599 and lower on at least 28 of 32 dates.
   F2 THE CORRECTED NEW SETUP IS BETTER if, with the same kind of correction (drift + share), its 6-day error is below 0.0849 on average and on at least 24 of 32 dates; the version with the simple predictors is reported beside it.
   Then the one-year runs (rule of dec27/prereg.txt). Adoption and training stay the user's decision.
+
+CODEX ON full.py (review/full.answer, 15:26), taken over before any run: the control compares every day and variable; parameters given twice are refused; 16 FRESH start dates of 2018-2022 (seed 1, more than a week from the 32 official ones,
+never looked at) are scored with both setups and both corrections, all coefficients fixed beforehand, because the 32 official held-out dates have already informed the smoothing. Wording: these are hindcasts driven by ERA5; even a YES of F1
+leaves the uncorrected model behind "nothing changes". To report beside F1 and F2: "nothing changes", simple predictors only, both ablations, every day and variable, top speeds, the interval over years.
+
+2026-12-28 15:40 TRAINING: epoch 5 of 8 saved, loss 0.99132 (26 Dec at epoch 5: 0.99197), 0 updates skipped, 23 of 49 gradient draws refused (dec27/loss.png).
+FRICTION TEST, nine training dates (interim): 6-day error as trained 0.1465, no extra friction 0.1394, NEMO's shape 0.1337 (3 to 50 m/s), fourth-order 1e14 0.1342, fourth-order 3e13 0.1309, fourth-order 1e14 with little separate depth-mean
+  friction 0.1285 (-12 %; top speed 1.8-2.7 m/s on seven dates, 5.5 and 7.1 m/s on two). Nothing changes 0.0823.
+READ OFF THE CODE: time stepping is not a source of growing internal waves: T and S are advected with the updated velocities (state_new.u + barotropic correction), i.e. forward-backward.
+hot.py, first arm to hour 72: 1.7 m/s at 1000 m depth at 6N 120E after two days (ORAS5's start: 0.03 m/s), 1.3 m/s at 2500 m at 6.5N 121E after three. ORAS5 has 10.1 degC in the Sulu Sea and 4.0-5.6 degC in the Celebes Sea at 1000-1600 m; the ridge
+  between them lies inside the model cell at 5.5N 120.5E, which therefore holds a mixture (7.5 degC at 1000 m) and is open to both sides down to 1100 m. close_false_openings() joins two sides that are connected at ANY level, so a submerged ridge
+  (connected near the surface, closed at depth) is not closed. Candidate defect of the passages; whether the runaway starts there is open.
+
+2026-12-28 15:50 THE RUNAWAY (hot.py, first arm; spot.py): u at 0.5N 130.5E and v at the equator at 130E, among the islands NW of New Guinea, only in the top 15 m (1 m: -5.35 m/s, 13 m: -1.64, 25 m: -0.73; ORAS5 -1.1), grows by the same factor
+  1.26 (1.26, 1.26, 1.31) every 12 h from day 3 to 6: an instability with an e-folding time of 2.2 days, not a pressure-driven strait. The Sulu Sea overflow (1.6-1.7 m/s at 2700 m) stays bounded.
+  Scaling: f = 1.3e-6 1/s there, so the Coriolis terms alone cannot grow at 5.3e-6 1/s.
+SUSPECT (read off the code): OceanBench uses ke_gradient_scheme = "centered" (square of the mean) with the al81 vorticity flux. The model's own notes: known Hollingsworth-Kallberg instability, "hollingsworth" strongly recommended (NEMO's default nn_dynkeg=1),
+  and the NEMO-like recipes use it. The energy identity of the C-grid needs the mean of squares ("c2") or its corrected form.
+feed.py (processor), rule before its output: restart from the saved state of hour 144, 12 h more, one change at a time. The runaway is FED BY THE ENERGY GRADIENT FORM if with "hollingsworth" or "c2" the surface speed at 0.5N 130.5E falls (factor < 1.0)
+  while it keeps growing as it is (factor > 1.1). FRICTION ONLY HIDES IT if the present friction also makes it fall.
+FOUND IN THE CODE 15:50 (before feed.py's output): momentum_advection = "vector_invariant" goes with the ADVECTIVE vertical term w du/dz. The default vertical_momentum_scheme = "upwind_perturbation" is the FLUX form -d/dz(w u'), which differs by
+  u' dw/dz = -u' div_h(v): an extra source +u' x (horizontal divergence). It amplifies any current on diverging water (equatorial upwelling, coasts), linear in u, i.e. exponential growth at the rate of the divergence; it conserves neither momentum
+  nor energy. The model's notes (#1226) measured the same mismatch against NEMO and added "nemo_advective" (the matching form), but the default stayed. feed.py tests it alone and together with the two energy-gradient forms; same rule:
+  FED BY THE VERTICAL FORM if the surface speed at 0.5N 130.5E falls with it (factor < 1.0) while it grows as it is (> 1.1).
+BASINS (basins.py, demo passes): 2760 faces (3942 of 4.7 million face levels, 0.08 %) of the model join basins that ORAS5's own mask keeps apart at that depth; largest: Sulu/Celebes 5N 120E (286-1451 m, 7.4 against 10.8 degC), Ryukyu ridge,
+  Laurentian channel, Woodlark, Mentawai. basin_walls.npz holds the repaired walls. Not the cause of the runaway at 0.5N 131E.
+
+2026-12-28 15:55 CODEX (review/vertform.answer) AND GLM ON THE CLAIM: holds, sign confirmed. Corrections: the closed column of the vertical term alone still sums to zero (what is wrong is the sum with the vector-invariant horizontal form; energy is not
+  conserved); under z-star -dw/dz includes the stretching of the layers; "hollingsworth" does not restore the energy identity with al81 exactly, "c2" is the standard partner; the centred "nemo_advective" with a forward-Euler step is formally
+  unstable and loses the upwind diffusion. Therefore a third variant: the present upwind faces, minus u x (flux form of 1) = -w du/dz, upwind ("matching form, upwind"); stable for w dt/h < 1, same masks, zero for a uniform current.
+FRICTION TEST, 16 TRAINING DATES COMPLETE: 6-day error as trained 0.1491, no extra friction 0.1417 (-5.0 %, better on 16 of 16), fourth-order 1e14 0.1363 (-8.6 %, 16), 3e13 0.1327 (-11.0 %, 16), 1e14 with little separate depth-mean friction 0.1305
+  (-12.5 %, 16), NEMO's shape not finite on one date; nothing changes 0.0841. 30-day screens are running.
+remedy.py (GPU, about 1.2 h): one change at a time, four dates of six days (two run away: 1993-05-31 and the fifth; two calm) and 30 days from the five starts. RULES before its output:
+  M1 THE VERTICAL FORM CAUSES THE RUNAWAY if with weak friction and the matching form the top speed stays below 3 m/s on all four dates and in all five 30-day runs, while without it at least one run exceeds 3 m/s.
+  M2 THE MATCHING FORM COSTS NO SKILL if the 6-day error over the four dates is not more than 0.5 % above the same friction without it.
+  M3 THE ENERGY GRADIENT FORM MATTERS if "mean of squares" or "corrected" lowers the top speed below 3 m/s where the matching vertical form alone does not, or lowers the 6-day error by at least 1 %.
