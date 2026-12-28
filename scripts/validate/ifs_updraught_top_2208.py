@@ -494,8 +494,8 @@ def supply(c, ph, depth_pa=6000.0):
 
 def grids(c):
     """{name: (T, q, omega, interfaces)}: the ERA5 column (L137), every 2nd, 3rd and
-    4th interface of it (L69, L46, L35), CAM L32, and CAM L32 with every layer split
-    in 2 or 4."""
+    4th interface of it counted from the surface, and the model top (L69, L46, L35),
+    CAM L32, and CAM L32 with every layer split in 2 or 4."""
     ph, k = c["ph"], c["T"].shape[1]
     out = {f"L{k}": (c["T"], c["q"], c["omega"], ph)}
     means = lambda dst: tuple(layer_means(c[n], ph, dst) for n in ("T", "q", "omega")) + (dst,)
@@ -630,6 +630,9 @@ def compare_columns(s, ref):
     # deep if the top were counted as the trigger counts it: the first level without
     # an updraught instead of the last level with one
     one_layer = lost & (s["type"] > 0) & (s["base"] - s["next_top"] >= master.RDEPTHS / 100.0)
+    # no updraught at all in the end, so no depth to compare
+    died = lost & (s["type"] == 0)
+    more = lost & ~one_layer & ~died
     both = deep & rdeep
     ends = {} if "ends" not in s else dict(ends=dict(zip(
         ("not named",) + ENDS, np.bincount(s["ends"][trig], minlength=1 + len(ENDS)).tolist())))
@@ -638,9 +641,11 @@ def compare_columns(s, ref):
         types=np.bincount(s["type"], minlength=4).tolist(),
         trigger_types=np.bincount(s["trigger_type"], minlength=4).tolist(),
         trigger_deep_lost=int(lost.sum()), lost_by_one_layer=int(one_layer.sum()),
+        lost_by_more=int(more.sum()), lost_no_convection=int(died.sum()),
         deep_in_both=int(both.sum()), reference_deep_not_deep=dict(
             trigger=int(np.sum(rdeep & ~deep & ~trig)), one_layer=int(np.sum(rdeep & one_layer)),
-            more_than_one_layer=int(np.sum(rdeep & lost & ~one_layer))),
+            more_than_one_layer=int(np.sum(rdeep & more)),
+            no_convection=int(np.sum(rdeep & died))),
         deep_not_in_reference=int(np.sum(deep & ~rdeep)),
         same_type=float(np.mean(s["type"] == ref["type"])),
         deep_top_hpa=q(s["top"][deep]), top_minus_reference_hpa=q((s["top"] - ref["top"])[both]),

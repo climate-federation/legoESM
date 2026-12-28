@@ -108,18 +108,22 @@ def test_report_refuses_grids_from_different_columns(tmp_path):
 
 
 def test_comparison_counts_what_it_says():
-    """Four columns by hand: kept deep, lost by one layer, lost by more, new deep."""
-    nan = np.nan
-    ref = dict(type=np.array([1, 1, 1, 2]), top=np.array([300.0, 300.0, 300.0, 850.0]),
-               heating=np.array([100.0, 100.0, 100.0, 0.0]))
-    s = dict(type=np.array([1, 2, 0, 1]), trigger_type=np.array([1, 1, 1, 1]),
-             base=np.array([900.0, 900.0, nan, 900.0]), top=np.array([350.0, 720.0, nan, 600.0]),
-             next_top=np.array([320.0, 690.0, nan, 560.0]), rain=np.zeros(4),
-             heating=np.array([100.0, 0.0, 0.0, 100.0]))
+    """Six columns by hand: kept deep, lost by one layer, lost by more, no convection
+    after a deep trigger, new deep, not deep at the trigger."""
+    nan, a = np.nan, np.array
+    ref = dict(type=a([1, 1, 1, 1, 2, 1]), top=a([300.0, 300.0, 300.0, 300.0, 850.0, 300.0]),
+               heating=a([100.0, 100.0, 100.0, 100.0, 0.0, 0.0]))
+    s = dict(type=a([1, 2, 2, 0, 1, 2]), trigger_type=a([1, 1, 1, 1, 1, 2]),
+             base=a([900.0, 900.0, 900.0, nan, 900.0, 900.0]),
+             top=a([350.0, 720.0, 850.0, nan, 600.0, 720.0]),
+             next_top=a([320.0, 690.0, 810.0, nan, 560.0, 690.0]), rain=np.zeros(6),
+             heating=a([100.0, 0.0, 0.0, 0.0, 100.0, 0.0]))
     r = probe.compare_columns(s, ref)
-    assert r["types"] == [1, 2, 1, 0]
-    assert (r["trigger_deep_lost"], r["lost_by_one_layer"], r["deep_in_both"]) == (2, 1, 1)
-    assert r["reference_deep_not_deep"] == dict(trigger=0, one_layer=1, more_than_one_layer=1)
-    assert r["deep_not_in_reference"] == 1 and r["same_type"] == 0.25
+    assert r["types"] == [1, 2, 3, 0]
+    assert (r["trigger_deep_lost"], r["deep_in_both"], r["deep_not_in_reference"]) == (3, 1, 1)
+    assert (r["lost_by_one_layer"], r["lost_by_more"], r["lost_no_convection"]) == (1, 1, 1)
+    assert r["reference_deep_not_deep"] == dict(
+        trigger=1, one_layer=1, more_than_one_layer=1, no_convection=1)
+    assert r["same_type"] == pytest.approx(1.0 / 6.0)
     assert r["top_minus_reference_hpa"][1] == 50.0
-    assert r["heating_rms_difference_w_m2"] == pytest.approx(np.sqrt(3.0) * 50.0)
+    assert r["heating_rms_difference_w_m2"] == pytest.approx(np.sqrt(4.0e4 / 6.0))
