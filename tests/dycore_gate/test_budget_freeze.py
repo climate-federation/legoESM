@@ -290,22 +290,21 @@ FROZEN_ENERGY_UPGRADES: dict[str, dict] = {}
 FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {
     # #2754 ICON-NH grid (2026-12-14): the five icon cases' first budgets,
     # from the full --grid icon shim run (5/5 PASS): mass round-off (measured
-    # 0.0 -> 1e-12 floor), energy measured x1.25 (ICON is not designed to
-    # conserve energy, docs/icon_nh.md); no non-finite artifact values
+    # 0.0 -> 1e-12 floor), energy the same (conserve_energy, 2026-12-27); no non-finite artifact values
     "icon:nonhydrostatic/icon_rest_topo/height": {
-        "mass": 1e-12, "energy": 1.1e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "mass": 1e-12, "energy": 1e-12, "mode": {"mass": "rel", "energy": "rel"},
         "min_samples": 25, "min_days": 0.25, "nonfinite_ok": False},
     "icon:nonhydrostatic/icon_gravity_wave/height": {
-        "mass": 1e-12, "energy": 6.5e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "mass": 1e-12, "energy": 1e-12, "mode": {"mass": "rel", "energy": "rel"},
         "min_samples": 21, "min_days": 0.04166667, "nonfinite_ok": False},
     "icon:nonhydrostatic/icon_jw_steady/height": {
-        "mass": 1e-12, "energy": 2.7e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "mass": 1e-12, "energy": 1e-12, "mode": {"mass": "rel", "energy": "rel"},
         "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
     "icon:nonhydrostatic/icon_jw_baroclinic/height": {
-        "mass": 1e-12, "energy": 2.7e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "mass": 1e-12, "energy": 1e-12, "mode": {"mass": "rel", "energy": "rel"},
         "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
     "icon:nonhydrostatic/icon_mountain_rossby/height": {
-        "mass": 1e-12, "energy": 1.8e-07, "mode": {"mass": "rel", "energy": "rel"},
+        "mass": 1e-12, "energy": 1e-12, "mode": {"mass": "rel", "energy": "rel"},
         "min_samples": 21, "min_days": 0.97222222, "nonfinite_ok": False},
 }
 
@@ -348,21 +347,21 @@ def test_budgets_json_legacy_entries_match_the_freeze():
 
 
 #: FV3's native energy (``fv3_te``) budgets of the cube matrix rows, frozen
-#: at their first freeze (2026-12-14, x1.25 of the measured drift) so the
+#: at x1.25 of the measured drift (2026-12-27) so the
 #: shrink-only rule does not depend on the base manifest already carrying
 #: them: grid:case -> (max, frozen x0).  The manifest must carry exactly
 #: these entries, each at or under its limit, with its frozen x0.
 FROZEN_FV3_TE: dict[str, tuple[float, float]] = {
-    "cubed_sphere:hydrostatic/baroclinic/sigma": (2.3e-07, 1.277357238899e+24),
-    "cubed_sphere:hydrostatic/baroclinic/hybrid": (3.3e-07, 1.294165999716e+24),
-    "cubed_sphere:hydrostatic/baroclinic_steady/sigma": (2.3e-07, 1.277357172049e+24),
-    "cubed_sphere:hydrostatic/rotated_baroclinic/hybrid": (4.7e-07, 1.294630852911e+24),
-    "cubed_sphere:hydrostatic/rotated_steady/hybrid": (4.7e-07, 1.294630785408e+24),
-    "cubed_sphere:hydrostatic/rest_state_topo/hybrid": (2.9e-06, 1.27162350105e+24),
-    "cubed_sphere:hydrostatic/gravity_wave_3_1/hybrid": (3e-07, 5.688651266162e+19),
-    "cubed_sphere:hydrostatic/inertio_gravity_3_2/hybrid": (4.9e-08, 1.558075568373e+24),
-    "cubed_sphere:hydrostatic/mountain_rossby_5_0/hybrid": (8.2e-08, 1.499777155636e+24),
-    "cubed_sphere:hydrostatic/rossby_haurwitz_6_0/hybrid": (1.6e-06, 1.272366338266e+24),
+    "cubed_sphere:hydrostatic/baroclinic/sigma": (1.3e-07, 1.277357238899e+24),
+    "cubed_sphere:hydrostatic/baroclinic/hybrid": (1.5e-08, 1.294165999716e+24),
+    "cubed_sphere:hydrostatic/baroclinic_steady/sigma": (1.3e-07, 1.277357172049e+24),
+    "cubed_sphere:hydrostatic/rotated_baroclinic/hybrid": (5.5e-09, 1.294630852911e+24),
+    "cubed_sphere:hydrostatic/rotated_steady/hybrid": (5.7e-09, 1.294630785408e+24),
+    "cubed_sphere:hydrostatic/rest_state_topo/hybrid": (9e-09, 1.27162350105e+24),
+    "cubed_sphere:hydrostatic/gravity_wave_3_1/hybrid": (9.7e-08, 5.688651266162e+19),
+    "cubed_sphere:hydrostatic/inertio_gravity_3_2/hybrid": (2.3e-09, 1.558075568373e+24),
+    "cubed_sphere:hydrostatic/mountain_rossby_5_0/hybrid": (1.1e-09, 1.499777155636e+24),
+    "cubed_sphere:hydrostatic/rossby_haurwitz_6_0/hybrid": (8.7e-09, 1.272366338266e+24),
 }
 
 

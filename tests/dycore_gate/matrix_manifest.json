@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "provenance": "Historical baseline: fp64 (JAX_ENABLE_X64=1) --quick atmosphere matrix, CPU, main-equivalent code of 2026-11-30 (upstream/main 635112fa93 lineage; the runs did not stamp a SHA); latlon from the newer rerun (identical drifts); one-off authorized round-3 refresh 2026-12-22: 48 PASS latlon/icosahedral cases from source-equivalent round-2 outputs plus three merged-source NH reruns (#3028); main model source efbeacc887/d9e316a685. Failed ico AMIP and all other grids retain their old entries; latlon rest_state_topo energy retains 1e-12. Full old/new values and execution context: /scratch/b/b381103/issue_logs/campaign_2026-12-14/i2750/round3/matrix_values.json and matrix_provenance.json. Second refresh 2026-12-22 (voted 3-0): the 19 spectral, cubed_sphere and icon cases that failed because their baselines predate float64 grids (#3019), plus the latlon/icosahedral/spectral amip rows from 300 K and latlon rest_state_topo at half step (owner decisions); drift limits only lowered, except the three amip temperature-proxy limits 0.11 to 0.15. Script and table: i2750/round6/refreeze. 2026-12-26: the TC2 and TC3 rows of icosahedral and the TC1, TC2 and TC3 rows of spectral re-measured (CPU, fp64) for the vertical-wind-only top sponge that returns its energy as heat and the moist-balanced TC3 start; the spectral TC1 and TC2 rows were already stale (terrain-balanced start of main): their drifts are now relative to a non-zero start, in absolute terms the same or, for the mean theta of TC2, that of the icosahedral row.",
+ "provenance": "Historical baseline: fp64 (JAX_ENABLE_X64=1) --quick atmosphere matrix, CPU, main-equivalent code of 2026-11-30 (upstream/main 635112fa93 lineage; the runs did not stamp a SHA); latlon from the newer rerun (identical drifts); one-off authorized round-3 refresh 2026-12-22: 48 PASS latlon/icosahedral cases from source-equivalent round-2 outputs plus three merged-source NH reruns (#3028); main model source efbeacc887/d9e316a685. Failed ico AMIP and all other grids retain their old entries; latlon rest_state_topo energy retains 1e-12. Full old/new values and execution context: /scratch/b/b381103/issue_logs/campaign_2026-12-14/i2750/round3/matrix_values.json and matrix_provenance.json. Second refresh 2026-12-22 (voted 3-0): the 19 spectral, cubed_sphere and icon cases that failed because their baselines predate float64 grids (#3019), plus the latlon/icosahedral/spectral amip rows from 300 K and latlon rest_state_topo at half step (owner decisions); drift limits only lowered, except the three amip temperature-proxy limits 0.11 to 0.15. Script and table: i2750/round6/refreeze. 2026-12-26: the TC2 and TC3 rows of icosahedral and the TC1, TC2 and TC3 rows of spectral re-measured (CPU, fp64) for the vertical-wind-only top sponge that returns its energy as heat and the moist-balanced TC3 start; the spectral TC1 and TC2 rows were already stale (terrain-balanced start of main): their drifts are now relative to a non-zero start, in absolute terms the same or, for the mean theta of TC2, that of the icosahedral row. 2026-12-27 (conserving cores): drift limits re-measured where the drift fell (CPU, fp64); cube, ICON, SPEEDY and spectral hydrostatic energies are constant to the CSV's 13 digits. Raised: SPEEDY steady p_s error 3.1 -> 5.3 Pa after 2 days (its momentum lost at the top now comes back; before, that loss hid part of the 8.8 Pa truncation error of the undamped core); spectral rotated steady p_s 0.71 -> 1.0 Pa (last frame of an oscillation whose mean over the run went from 0.85 to 0.95 Pa); spectral TC3 mean density 3.9e-12 -> 5.2e-12 (last printed digits). Spectral TC2 height is steady to round-off and no longer has to change between frames.",
  "budget_rule": "legacy: max over the run of |X(t)-X(0)|/|X(0)| (abs mode |X(t)-X(0)| when |X(0)|<1e-10) of the matrix mass_proxy/energy_proxy, x1.25, rounded up to 2 significant digits, floored at 1e-12 (the CSV's 13-digit resolution); frozen legacy debt, may only decrease. Many energy_proxy rows are forced or dissipative cases (Held-Suarez, W5, modons, AMIP): there the budget freezes the run's energy change, it is not a conservation claim.",
  "grids": {
   "cubed_sphere": {
@@ -3995,9 +3995,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.015786127283055e-07,
-       "max": 2.6e-07,
-       "min": 1.0078930636415275e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.291828515087e+24
       }
      },
@@ -4007,9 +4007,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 1.7874326236999595e-07,
-      "max": 2.3e-07,
-      "min": 8.937163118499798e-08,
+      "measured": 1.0107978887872797e-07,
+      "max": 1.3e-07,
+      "min": 5.0539894439363984e-08,
       "x0": 1.277357238899e+24,
       "times_days": [
        0.0,
@@ -5070,9 +5070,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.7064528204139327e-07,
-       "max": 3.4e-07,
-       "min": 1.3532264102069664e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.298201089502e+24
       }
      },
@@ -5082,9 +5082,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 2.604503596473676e-07,
-      "max": 3.3e-07,
-      "min": 1.302251798236838e-07,
+      "measured": 1.1842375686504342e-08,
+      "max": 1.5e-08,
+      "min": 5.921187843252171e-09,
       "x0": 1.294165999716e+24,
       "times_days": [
        0.0,
@@ -5551,9 +5551,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.0061564702560244e-07,
-       "max": 2.6e-07,
-       "min": 1.0030782351280122e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.291828448238e+24
       }
      },
@@ -5615,9 +5615,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 1.7837219297111204e-07,
-      "max": 2.3e-07,
-      "min": 8.918609648555602e-08,
+      "measured": 1.005537079705108e-07,
+      "max": 1.3e-07,
+      "min": 5.02768539852554e-08,
       "x0": 1.277357172049e+24,
       "times_days": [
        0.0,
@@ -7289,9 +7289,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 3.697497705285948e-07,
-       "max": 4.7e-07,
-       "min": 1.848748852642974e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.298672881208e+24
       }
      },
@@ -7301,9 +7301,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 3.7464270141890806e-07,
-      "max": 4.7e-07,
-      "min": 1.8732135070945403e-07,
+      "measured": 4.332509286000939e-09,
+      "max": 5.5e-09,
+      "min": 2.1662546430004695e-09,
       "x0": 1.294630852911e+24,
       "times_days": [
        0.0,
@@ -7790,9 +7790,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 3.7037581368255833e-07,
-       "max": 4.7e-07,
-       "min": 1.8518790684127917e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.298672813705e+24
       }
      },
@@ -7854,9 +7854,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 3.7546303198864287e-07,
-      "max": 4.7e-07,
-      "min": 1.8773151599432143e-07,
+      "measured": 4.506304170116186e-09,
+      "max": 5.7e-09,
+      "min": 2.253152085058093e-09,
       "x0": 1.294630785408e+24,
       "times_days": [
        0.0,
@@ -8339,9 +8339,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.2319690247969558e-06,
-       "max": 2.8e-06,
-       "min": 1.1159845123984779e-06,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.275279346803e+24
       }
      },
@@ -8403,9 +8403,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 2.2417916919574377e-06,
-      "max": 2.9e-06,
-      "min": 1.1208958459787188e-06,
+      "measured": 7.140478307181735e-09,
+      "max": 9e-09,
+      "min": 3.5702391535908676e-09,
       "x0": 1.27162350105e+24,
       "times_days": [
        0.0,
@@ -9368,9 +9368,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 6.961652229947516e-08,
-       "max": 8.8e-08,
-       "min": 3.480826114973758e-08,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 6.582359835097e+19
       }
      },
@@ -9380,9 +9380,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 2.384850004678359e-07,
-      "max": 3e-07,
-      "min": 1.1924250023391796e-07,
+      "measured": 7.704040548445873e-08,
+      "max": 9.7e-08,
+      "min": 3.8520202742229364e-08,
       "x0": 5.688651266162e+19,
       "times_days": [
        0.0,
@@ -9883,9 +9883,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 3.6866647351168496e-08,
-       "max": 4.7e-08,
-       "min": 1.8433323675584248e-08,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.564232284781e+24
       }
      },
@@ -9895,9 +9895,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 3.8734963482261366e-08,
-      "max": 4.9e-08,
-      "min": 1.9367481741130683e-08,
+      "measured": 1.8105668784793641e-09,
+      "max": 2.3e-09,
+      "min": 9.052834392396821e-10,
       "x0": 1.558075568373e+24,
       "times_days": [
        0.0,
@@ -10358,9 +10358,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 6.52311645808215e-08,
-       "max": 8.2e-08,
-       "min": 3.261558229041075e-08,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.505691347934e+24
       }
      },
@@ -10370,9 +10370,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 6.540438333988296e-08,
-      "max": 8.2e-08,
-      "min": 3.270219166994148e-08,
+      "measured": 8.707960114285096e-10,
+      "max": 1.1e-09,
+      "min": 4.353980057142548e-10,
       "x0": 1.499777155636e+24,
       "times_days": [
        0.0,
@@ -10859,9 +10859,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.2119299844824116e-06,
-       "max": 1.6e-06,
-       "min": 6.059649922412058e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.275907040578e+24
       }
      },
@@ -10871,9 +10871,9 @@
      "fv3_te": {
       "column": "total_energy_fv3_te",
       "mode": "rel",
-      "measured": 1.2203191435257968e-06,
-      "max": 1.6e-06,
-      "min": 6.101595717628984e-07,
+      "measured": 6.901314272606286e-09,
+      "max": 8.7e-09,
+      "min": 3.450657136303143e-09,
       "x0": 1.272366338266e+24,
       "times_days": [
        0.0,
@@ -34506,17 +34506,9 @@
         1.0
        ],
        "first": {
-        "u": [
-         24.501285153206492,
-         11.840161890823888
-        ],
         "vorticity": [
          0.0,
          8.587262258165172e-06
-        ],
-        "height": [
-         2040.4060048419344,
-         673.3381604755982
         ],
         "wind_speed": [
          24.501285153206492,
@@ -34525,41 +34517,24 @@
         "v": [
          -6.295390894949757e-34,
          2.0024013069551295e-16
+        ],
+        "u": [
+         24.501285153206492,
+         11.840161890823888
+        ],
+        "height": [
+         2040.4060048419344,
+         673.3381604755982
         ]
        },
        "evolves": [
-        "u",
         "vorticity",
-        "height",
         "wind_speed",
-        "v"
+        "v",
+        "u"
        ],
        "changes": {
-        "u": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
         "vorticity": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "height": [
          true,
          true,
          true,
@@ -34584,6 +34559,18 @@
          true
         ],
         "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
          true,
          true,
          true,
@@ -34625,17 +34612,9 @@
         1.0
        ],
        "first": {
-        "u": [
-         24.95197212923361,
-         11.572333210099714
-        ],
         "vorticity": [
          0.0,
          8.506177560858038e-06
-        ],
-        "height": [
-         2059.6901021785548,
-         668.3447467462302
         ],
         "wind_speed": [
          24.95197212923361,
@@ -34644,41 +34623,24 @@
         "v": [
          -5.971049239345894e-34,
          2.075939968227105e-16
+        ],
+        "u": [
+         24.95197212923361,
+         11.572333210099714
+        ],
+        "height": [
+         2059.6901021785548,
+         668.3447467462302
         ]
        },
        "evolves": [
-        "u",
         "vorticity",
-        "height",
         "wind_speed",
-        "v"
+        "v",
+        "u"
        ],
        "changes": {
-        "u": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
         "vorticity": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "height": [
          true,
          true,
          true,
@@ -34703,6 +34665,18 @@
          true
         ],
         "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
          true,
          true,
          true,
@@ -34752,9 +34726,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 4.74304709074002e-07,
-       "max": 6e-07,
-       "min": 2.37152354537001e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 38.57073238739
       }
      },
@@ -37812,9 +37786,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 7.597601842265405e-10,
-       "max": 9.5e-10,
-       "min": 3.7988009211327025e-10,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.29251308606e+24
       }
      },
@@ -38855,9 +38829,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.550042339873642e-09,
-       "max": 3.2e-09,
-       "min": 1.275021169936821e-09,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.298802020219e+24
       }
      },
@@ -39311,9 +39285,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 7.303601393996667e-10,
-       "max": 9.2e-10,
-       "min": 3.6518006969983335e-10,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.292513019083e+24
       }
      },
@@ -41481,9 +41455,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.546962586325023e-09,
-       "max": 3.2e-09,
-       "min": 1.2734812931625114e-09,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.298802033333e+24
       }
      },
@@ -41957,9 +41931,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.5061557521223894e-09,
-       "max": 3.2e-09,
-       "min": 1.2530778760611947e-09,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.298801967243e+24
       }
      },
@@ -41974,8 +41948,8 @@
       },
       "steady snapshots_latlon.npz:p_s": {
        "mode": "abs",
-       "measured": 0.7090432337213488,
-       "max": 0.89
+       "measured": 0.9949315797985281,
+       "max": 1.3
       },
       "steady snapshots_latlon.npz:u": {
        "mode": "abs",
@@ -41999,8 +41973,8 @@
       },
       "steady snapshots_native.npz:p_s": {
        "mode": "abs",
-       "measured": 0.7179102345183469,
-       "max": 0.9
+       "measured": 0.9982131229389559,
+       "max": 1.3
       },
       "steady snapshots_native.npz:u": {
        "mode": "abs",
@@ -42481,9 +42455,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 6.408812635820794e-09,
-       "max": 8.1e-09,
-       "min": 3.204406317910397e-09,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.274963157234e+24
       }
      },
@@ -43586,8 +43560,8 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 9.87399123235727e-11,
-       "max": 1.3e-10,
+       "measured": 0.0,
+       "max": 1e-12,
        "min": 0.0,
        "x0": 6.582950694446e+19
       }
@@ -44036,9 +44010,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 7.785796001746057e-10,
-       "max": 9.8e-10,
-       "min": 3.8928980008730286e-10,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.564387049298e+24
       }
      },
@@ -44492,9 +44466,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 4.653685190107519e-08,
-       "max": 5.9e-08,
-       "min": 2.3268425950537594e-08,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.505838858269e+24
       }
      },
@@ -44968,9 +44942,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.267179544023632e-08,
-       "max": 2.9e-08,
-       "min": 1.133589772011816e-08,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.276034809634e+24
       }
      },
@@ -46701,8 +46675,8 @@
       ],
       "mass": {
        "mode": "rel",
-       "measured": 3.8759774047867835e-12,
-       "max": 4.9e-12,
+       "measured": 5.168028239170668e-12,
+       "max": 6.5e-12,
        "min": 0.0,
        "x0": -0.0001547990144402
       },
@@ -47739,9 +47713,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.4680147252688878e-06,
-       "max": 1.9e-06,
-       "min": 7.340073626344439e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.302104786188e+24
       }
      },
@@ -48181,8 +48155,8 @@
       },
       "steady snapshots_latlon.npz:p_s": {
        "mode": "abs",
-       "measured": 3.0891927546993014,
-       "max": 3.9
+       "measured": 5.357674604533789,
+       "max": 6.7
       },
       "steady snapshots_latlon.npz:u": {
        "mode": "abs",
@@ -48206,8 +48180,8 @@
       },
       "steady snapshots_native.npz:p_s": {
        "mode": "abs",
-       "measured": 3.0597195174402563,
-       "max": 3.9
+       "measured": 5.295291418873205,
+       "max": 6.7
       },
       "steady snapshots_native.npz:u": {
        "mode": "abs",
@@ -48248,9 +48222,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.478174509129958e-06,
-       "max": 1.9e-06,
-       "min": 7.39087254564979e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.302104716494e+24
       }
      },
@@ -48724,9 +48698,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 8.478468422834472e-08,
-       "max": 1.1e-07,
-       "min": 4.239234211417236e-08,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 9.50094946013e+23
       }
      },
@@ -49192,9 +49166,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 5.185147549762434e-07,
-       "max": 6.5e-07,
-       "min": 2.592573774881217e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 5.690663518577e+19
       }
      },
@@ -49660,9 +49634,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.1264653815846168e-07,
-       "max": 2.7e-07,
-       "min": 1.0632326907923084e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.317058827342e+24
       }
      },
@@ -50128,9 +50102,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.131521561068351e-07,
-       "max": 2.7e-07,
-       "min": 1.0657607805341756e-07,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.317059161971e+24
       }
      },
@@ -50596,9 +50570,9 @@
       },
       "energy": {
        "mode": "rel",
-       "measured": 1.4085103454004503e-07,
-       "max": 1.8e-07,
-       "min": 7.042551727002252e-08,
+       "measured": 0.0,
+       "max": 1e-12,
+       "min": 0.0,
        "x0": 1.455679758795e+24
       }
      },
