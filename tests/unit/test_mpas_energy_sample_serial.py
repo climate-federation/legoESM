@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -86,8 +87,7 @@ def test_serial_sample_books_the_fusion_heat_of_sublimated_ice(drv):
     drv.diagnostics.energy_tracker = EnergyBudgetTracker()
     before = drv._mpas_energy_sample(drv.state.p_s.data, 0.0)
     held = drv.model._sfc_diag
-    ice = held[_sfc_diag_slot("evap_sfc")]
-    ice = ice.replace(data=0.25 * ice.data + 1.0e-6)
+    ice = SimpleNamespace(data=0.25 * held[_sfc_diag_slot("evap_sfc")].data + 1.0e-6)
     drv.model._sfc_diag = held[:i] + (ice,) + held[i + 1:]
     try:
         drv.diagnostics.energy_tracker = EnergyBudgetTracker()

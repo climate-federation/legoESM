@@ -321,7 +321,11 @@ def test_a_checkpoint_without_the_field_owes_nothing():
     del ck["cpl_win_hb_water_heat"], ck["cpl_win_hb_evap_frozen"]
     old = surface_handback_from_payload(ck)
     assert np.all(np.asarray(old.water_heat) == 0.0) and float(old.shflx[0]) == 1.0
-    assert np.all(np.asarray(old.evap_frozen) == 0.0)
+    # the ice's part comes from its latent heat: the air gets none of the fusion
+    np.testing.assert_allclose(constants.L_f * old.evap_frozen,
+                               H.lhflx - constants.L_v * H.evap, rtol=1e-12)
+    iceless = surface_handback_from_payload({**ck, "cpl_win_hb_f_ice": np.zeros(5)})
+    assert np.all(np.asarray(iceless.evap_frozen) == 0.0)
     del ck["cpl_win_hb_evap"]
     with pytest.raises(ValueError, match="partial"):
         surface_handback_from_payload(ck)

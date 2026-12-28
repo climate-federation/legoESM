@@ -25,7 +25,7 @@ from legoesm.atmosphere.physics.turbulence.icon_vdiff import (
 )
 from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
-from legoesm.thermo import saturation_mixing_ratio
+from legoesm.thermo import frozen_evaporation, saturation_mixing_ratio
 from legoesm.core.time_utils import daily_forcing_bucket, day_to_calendar
 
 from legoesm.core.bulk_flux import GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
@@ -2063,8 +2063,10 @@ def surface_handback_payload(H):
 def surface_handback_from_payload(payload):
     """The ``SurfaceHandback`` a checkpoint carries, or ``None`` when it
     carries none; a partial set is refused, except that a checkpoint written
-    before ``water_heat`` or ``evap_frozen`` existed holds none (zero)."""
+    before ``water_heat`` existed holds none (zero), and from one before
+    ``evap_frozen`` the ice's part is recovered from the latent heat."""
     from legoesm.coupler.coupler import SurfaceHandback
+    old = "cpl_win_hb_evap_frozen" not in payload
     if "cpl_win_hb_shflx" in payload:
         zero = np.zeros_like(payload["cpl_win_hb_shflx"])
         payload = {"cpl_win_hb_water_heat": zero,
@@ -2077,7 +2079,11 @@ def surface_handback_from_payload(payload):
         raise ValueError(
             "checkpoint carries a partial coupler handback: "
             f"{sorted(set(keys) - set(have))} missing.")
-    return SurfaceHandback(*(jnp.asarray(payload[k]) for k in keys))
+    H = SurfaceHandback(*(jnp.asarray(payload[k]) for k in keys))
+    if old:   # L_s changes by 0.01 % per kelvin: at freezing, the ice's T is not kept
+        H = H._replace(evap_frozen=jnp.where(H.f_ice > 0.0, frozen_evaporation(
+            H.lhflx, H.evap, constants.T_freeze), 0.0))
+    return H
 
 
 # The albedo by band and beam (surface_albedo_by_band), all four or none.
@@ -2181,6 +2187,13 @@ def land_window_from_checkpoint(payload, land_k, n_cells, land_sw_net=False):
         raise ValueError(
             f"checkpoint carries a partial held land-output set {sorted(_hk)}: "
             "incomplete land cadence state.")
+    if "evap" in _hk and "evap_frozen" not in _hk:
+        # A file from before the land told which part left ice: what the held
+        # latent heat holds beyond liquid water's at the held skin temperature.
+        lh, ev, T = (jnp.asarray(payload[f"land_held_{k}"])
+                     for k in ("lhflx", "evap", "T_skin"))
+        payload = {**payload, "land_held_evap_frozen": jnp.where(
+            T <= constants.T_freeze, frozen_evaporation(lh, ev, T), 0.0)}
     held = tuple(
         None if f"land_held_{nm}" not in payload
         else jnp.asarray(payload[f"land_held_{nm}"])
@@ -18039,9 +18052,7 @@ class ModelDriver:
             if _land_qsfc_cells is not None and _lw_qs is not None:
                 _land_qsfc_cells, _land_shflx_cells = _lw_qs, _lw_sh
                 _land_lhflx_cells, _land_evap_cells = _lw_lh, _lw_ev
-                # (a checkpoint from before it was kept: none until the next call)
-                _land_evap_frozen_cells = (
-                    jnp.zeros_like(_lw_ev) if _lw_evfr is None else _lw_evfr)
+                _land_evap_frozen_cells = _lw_evfr
             if _land_beta_cells is not None and _lw_beta is not None:
                 _land_beta_cells = _lw_beta
             elif (_land_beta_cells is not None and _lw_T is not None

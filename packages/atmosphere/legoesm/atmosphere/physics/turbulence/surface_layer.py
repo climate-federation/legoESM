@@ -347,7 +347,8 @@ def latent_enthalpy_correction(lhflx, evap, surface_config=None):
     ``-L_f`` per kilogram in the store they leave (they took it when they fell and
     pay it when they melt), so the store already made up for ``L_f``: the air gets
     none of it.  ``surface_config.prescribed_frozen_evap_kg_m2_s`` is that part of
-    ``evap`` (frost negative); None = no part.
+    ``evap`` (frost negative); None = no part.  A frozen lake is charged ``L_s`` but
+    keeps its water liquid in its books: it tells no part, and the air gets ``L_f``.
     """
     # moist-enthalpy references L_v and -L_f of the atmosphere (core.conservation)
     heat = lhflx - constants.L_v * evap   # latent-ok: reference energy definition
