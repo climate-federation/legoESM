@@ -209,7 +209,8 @@ def test_interactive_sea_fluxes_belong_to_the_cam6_climatology(tmp_path):
 
 @pytest.mark.parametrize("deck, follows", [
     ("v9", False), ("v9_speedy", False), ("v10_thin_proposal", False),
-    ("v11", True), ("v11_speedy", True), ("v12_speedy", True), ("v13_speedy", True)])
+    ("v11", True), ("v11_speedy", True), ("v12_speedy", True), ("v13_speedy", True),
+    ("v14_speedy", True)])
 def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     import yaml
     from legoesm.training import scale_build as sb
@@ -220,12 +221,14 @@ def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     sb.validate_wb_campaign_yaml(y)
     assert y["era5_drag_map"] is follows
     if follows:     # against v9: the drag map, from v12 on no exponential filter,
-        # in v13 also sea fluxes that follow the air
+        # from v13 on sea fluxes that follow the air, in v14 a cut per part
         want = {**read("v9" + deck[3:]), "era5_drag_map": True}
-        if deck.startswith(("v12", "v13")):
+        if deck.startswith(("v12", "v13", "v14")):
             want["spectral"]["spectral_filter_strength"] = 0.0
-        if deck.startswith("v13"):
+        if deck.startswith(("v13", "v14")):
             want["interactive_sea_fluxes"] = True
+        if deck.startswith("v14"):
+            want |= {"grad_clip_per_part": True, "grad_clip_norm": 0.7}
         assert want == y
 
 

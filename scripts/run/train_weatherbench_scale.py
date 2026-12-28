@@ -71,6 +71,10 @@ class ScaleConfig(NamedTuple):
     # Rolling mid-epoch checkpoint every n training steps (0 = epoch ends only).
     checkpoint_every_steps: int = 20
     gate_only: bool = False
+    # Parameters another run ended with, as this run's start (new optimizer).
+    init_from: str | None = None
+    # Position of the shuffled epoch 0 this run begins with.
+    first_sample: int = 0
 
 
 # Scenes used for the POST-TRAINING reachability report.  A subsample, not the
@@ -492,6 +496,10 @@ def _run_fingerprint(cfg, yml, warmup, roll_steps, n_global_samples, nproc):
         fp["adjoint_steps"] = int(cfg.adjoint_steps)
     if getattr(cfg, "probe_scenes", None) is not None:
         fp["probe_scenes"] = int(cfg.probe_scenes)
+    if getattr(cfg, "init_from", None):
+        fp["init_from_crc32"] = _file_crc(cfg.init_from)
+    if getattr(cfg, "first_sample", 0):
+        fp["first_sample"] = int(cfg.first_sample)
     # The scored leads are an objective change the deck hash alone can miss
     # (an unchanged legacy multi_step_hours deck now trains all its leads).
     from legoesm.training.scale_build import supervised_leads
@@ -883,6 +891,16 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
                    help="Save a rolling mid-epoch checkpoint every n steps so "
                         "a walltime kill loses at most n steps (0 = only at "
                         "epoch ends). Single logical trainer only.")
+    p.add_argument("--init-from", default=None, dest="init_from",
+                   help="Start from the parameters in this checkpoint (names, "
+                        "ranges and dycore options are checked) with a new "
+                        "optimizer and schedule. Every link of a chained run "
+                        "passes it; --resume then restores the run's own state.")
+    p.add_argument("--first-sample", type=int, default=0, dest="first_sample",
+                   help="Epoch 0 begins at this position of its shuffled order "
+                        "and ends with the samples before it, so that a run "
+                        "that goes on from another (--init-from) does not see "
+                        "the same samples again. Needs the deck's shuffle_seed.")
     p.add_argument("--gate-only", action="store_true", dest="gate_only",
                    help="Run the gradient-access gate on the run's next real "
                         "steps, report, and exit (0 = every trainable "
@@ -902,6 +920,11 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
         raise SystemExit(f"--probe-scenes must be >= 1, got {a.probe_scenes}")
     if a.column_devices < 0:
         raise SystemExit(f"--column-devices must be >= 0, got {a.column_devices}")
+    if a.init_from and a.mode == "sfno_full":
+        raise SystemExit("--init-from is not supported for --mode sfno_full: its "
+                         "normalisation statistics are not in the checkpoint")
+    if a.first_sample < 0:
+        raise SystemExit(f"--first-sample must be >= 0, got {a.first_sample}")
     # --mode is already restricted by argparse ``choices=VALID_MODES`` (exits 2
     # on an unknown value), so no manual membership guard is needed here.
     if a.n_epochs is not None and a.n_epochs < 1:
@@ -921,7 +944,7 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
         column_devices=a.column_devices,
         adjoint_steps=a.adjoint_steps, probe_scenes=a.probe_scenes,
         checkpoint_every_steps=a.checkpoint_every_steps,
-        gate_only=a.gate_only,
+        gate_only=a.gate_only, init_from=a.init_from, first_sample=a.first_sample,
     )
 
 
@@ -1232,6 +1255,24 @@ def main(argv=None):
     return mpi_abort_on_uncaught(_main)(argv)
 
 
+def _epoch_order_from(seed, n, first=0):
+    """``epoch -> order of its n samples`` (deck ``shuffle_seed``), or None = the
+    stored order: a pure function of the epoch, so every process and every
+    mid-epoch resume draws the same one.  Epoch 0 begins at position ``first``."""
+    import numpy as np
+
+    from legoesm.training.data_parallel import epoch_permutation
+
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+        raise SystemExit(f"shuffle_seed must be an integer, got {seed!r}")
+    if first and (seed is None or first >= n):
+        raise SystemExit(f"--first-sample {first} needs the deck's shuffle_seed and "
+                         f"more than {first} samples (seed {seed}, {n} samples)")
+    if seed is None:
+        return None
+    return lambda e: np.roll(epoch_permutation(seed, e, n), 0 if e else -first)
+
+
 def _yml_int(yml, key, default):
     """Integer YAML value; bools and non-integral numerics are hard errors
     rather than silent truncation (``n_epochs: 1.9`` used to train ONE epoch).
@@ -1309,10 +1350,7 @@ def _main(argv=None):
     import jax.numpy as jnp
     import yaml
     from legoesm.ml.training import TrainingConfig, create_optimizer
-    from legoesm.training.data_parallel import (
-        epoch_permutation,
-        mpi_data_parallel_training_loop,
-    )
+    from legoesm.training.data_parallel import mpi_data_parallel_training_loop
 
     column_mesh = None
     if cfg.column_devices:
@@ -1355,6 +1393,9 @@ def _main(argv=None):
     _t_defaults = TrainingConfig()
     weight_decay = _t_defaults.weight_decay if _wd is None else _wd
     grad_clip_norm = _t_defaults.grad_clip_norm if _clip is None else _clip
+    _per_part = _yml_or(yml, "grad_clip_per_part", _t_defaults.grad_clip_per_part)
+    if not isinstance(_per_part, bool):
+        raise SystemExit(f"grad_clip_per_part must be true or false, got {_per_part!r}")
     if cfg.smoke:  # tiny, gray-radiation single-GPU wiring check (see helper)
         cfg = _apply_smoke_overrides(cfg, yml)
     # Logged AFTER the smoke override so n_epochs is what the run executes.
@@ -1364,9 +1405,10 @@ def _main(argv=None):
         log.warning("YAML weight_decay=%g with optimizer=%s is partially or "
                     "fully inert (see TrainingConfig)", _wd, cfg.optimizer)
     log.info("training keys resolved: lr=%g optimizer=%s n_epochs=%d "
-             "weight_decay=%g grad_clip_norm=%g "
+             "weight_decay=%g grad_clip_norm=%g%s "
              "(CLI overrides YAML; YAML overrides defaults)",
-             cfg.lr, cfg.optimizer, cfg.n_epochs, weight_decay, grad_clip_norm)
+             cfg.lr, cfg.optimizer, cfg.n_epochs, weight_decay, grad_clip_norm,
+             " for each part of the model" if _per_part else "")
     from legoesm.training.inert_params import GATE_OPTIMIZERS
     if cfg.optimizer not in GATE_OPTIMIZERS:
         raise SystemExit(f"optimizer {cfg.optimizer!r}: the gradient-access gate "
@@ -1385,6 +1427,19 @@ def _main(argv=None):
     from legoesm.training.scale_build import build_mode_components  # thin adapter (below)
     model, grid, sigma, params, make_run_seg, loss_config, dt = build_mode_components(
         cfg, yml, column_mesh=column_mesh)
+    # Dycore options of this run, recorded beside every params checkpoint and
+    # checked before any checkpoint is loaded (a legacy checkpoint = all off).
+    from legoesm.ml.checkpoint_io import (
+        load_checked, load_checkpoint_or_fail, write_dycore_record,
+    )
+    from legoesm.training.campaign_driver import pressure_surface_flags
+    _dyo = pressure_surface_flags(yml, cfg.training_core,
+                                  where="WB campaign YAML")
+    if cfg.init_from:
+        params = load_checked(
+            cfg.init_from, _dyo, lambda: load_checkpoint_or_fail(
+                cfg.init_from, params, what="--init-from"), what="--init-from")
+        log.info("parameters start from %s, with a new optimizer", cfg.init_from)
     place_sample, place_rep, _in_trace_rep = True, None, None
     if column_mesh is not None:
         _n_lat, _n_lon = int(grid.n_lat), int(grid.n_lon)
@@ -1434,6 +1489,8 @@ def _main(argv=None):
             "reduce ranks or add training data")
     log.info("ERA5 samples: %d local/rank (host-resident, sharded-at-build)",
              len(local))
+    _epoch_order = _epoch_order_from(yml.get("shuffle_seed"), len(local),
+                                     cfg.first_sample)
 
     # --- data-parallel loss over Equinox array-leaves ---
     from legoesm.training.losses import combined_loss, combined_loss_terms
@@ -1573,14 +1630,6 @@ def _main(argv=None):
     # A sized, lazy view: list(local) would load every streamed sample at once.
     _probe_content = _sample_fingerprint(_Chained(local, [jax.device_get(
         jax.tree.leaves(eqx.filter(params, eqx.is_inexact_array)))]))
-    # Dycore options of this run, recorded beside every params checkpoint and
-    # checked before any resume load (a legacy checkpoint = all off).
-    from legoesm.ml.checkpoint_io import (
-        load_checked, write_dycore_record,
-    )
-    from legoesm.training.campaign_driver import pressure_surface_flags
-    _dyo = pressure_surface_flags(yml, cfg.training_core,
-                                  where="WB campaign YAML")
     start_epoch, resumed_frozen = 0, None
     if cfg.resume:
         _ep = _latest_complete_checkpoint(cfg.out_dir)
@@ -1933,6 +1982,7 @@ def _main(argv=None):
         lr=cfg.lr, optimizer=cfg.optimizer,
         warmup_steps=warmup, total_steps=total_steps,
         weight_decay=weight_decay, grad_clip_norm=grad_clip_norm,
+        grad_clip_per_part=_per_part,
     )
     optimizer = create_optimizer(_train_cfg)
     _fingerprint = _run_fingerprint(cfg, yml, warmup, roll_steps,
@@ -2179,14 +2229,6 @@ def _main(argv=None):
             # two-phase record: uncommitted, stamped from the temp payload
             before_params_replace=lambda p, tmp: _pdy_stamp.__setitem__(
                 p, write_dycore_record(p, _dyo, payload=tmp, committed=False)))
-
-    # Per-epoch shuffle (deck ``shuffle_seed``): a pure function of the epoch,
-    # so every process and every mid-epoch resume draws the same order.
-    _seed = yml.get("shuffle_seed")
-    if _seed is not None and (isinstance(_seed, bool) or not isinstance(_seed, int)):
-        raise SystemExit(f"shuffle_seed must be an integer, got {_seed!r}")
-    _epoch_order = (None if _seed is None
-                    else (lambda e: epoch_permutation(_seed, e, len(local))))
 
     # Gradient-access gate (user rule 2026-11-05), before ANY training and
     # again at every curriculum stage switch (each stage has its own

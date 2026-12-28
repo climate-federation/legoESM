@@ -186,6 +186,9 @@ class TrainingConfig(NamedTuple):
     # (wd 0.1), so an arm that wants the paper's recipe sets this explicitly.
     muon_weight_decay_scale: float = 0.0
     adamw_weight_decay_scale: float = 1.0
+    # Clip each top-level part of the model (its physics, its near-surface head)
+    # to ``grad_clip_norm`` by itself instead of the whole gradient at once.
+    grad_clip_per_part: bool = False
 
 
 def make_lr_schedule(config: TrainingConfig):
@@ -209,6 +212,33 @@ def make_lr_schedule(config: TrainingConfig):
         decay_steps=total_steps,
         end_value=0.0,
     )
+
+
+def _parts(tree) -> dict:
+    """``{top-level field: its leaves}``, in flatten order."""
+    out = {}
+    for path, leaf in jax.tree_util.tree_leaves_with_path(tree):
+        out.setdefault(jax.tree_util.keystr(path[:1]).strip(".[]'"), []).append(leaf)
+    return out
+
+
+@jax.jit
+def part_norms(grad) -> dict:
+    """``{top-level field: global norm}`` of a gradient."""
+    return {k: optax.global_norm(v) for k, v in _parts(grad).items()}
+
+
+def clip_by_part_norm(max_norm: float) -> optax.GradientTransformation:
+    """``optax.clip_by_global_norm`` on each top-level field by itself, so that a
+    large gradient in one part does not shrink the step of another."""
+    clip = optax.clip_by_global_norm(max_norm)
+
+    def update(grad, params=None):
+        parts = _parts(grad)
+        cut = [g for v in parts.values() for g in clip.update(v, clip.init(v))[0]]
+        return jax.tree.unflatten(jax.tree.structure(grad), cut)
+
+    return optax.stateless(update)
 
 
 def create_optimizer(config: TrainingConfig) -> optax.GradientTransformation:
@@ -285,10 +315,8 @@ def create_optimizer(config: TrainingConfig) -> optax.GradientTransformation:
             f"expected one of 'adamw', 'adam', 'muon', 'muon_partitioned'."
         )
 
-    return optax.chain(
-        optax.clip_by_global_norm(config.grad_clip_norm),
-        core,
-    )
+    clip = clip_by_part_norm if config.grad_clip_per_part else optax.clip_by_global_norm
+    return optax.chain(clip(config.grad_clip_norm), core)
 
 
 # Minimum smaller-axis dimension for a parameter leaf to receive the

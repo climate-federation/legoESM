@@ -58,3 +58,52 @@ def test_normal_schedule_still_builds():
     opt = create_optimizer(
         TrainingConfig(lr=5e-4, warmup_steps=10, total_steps=100, optimizer="adam"))
     assert isinstance(opt, optax.GradientTransformation)
+
+
+def _head_is_loud():
+    """A physics gradient of size 5 beside a near-surface head's of size 200."""
+    import jax.numpy as jnp
+    return {"core": {"a": jnp.array([3.0, 4.0]), "b": jnp.zeros(1), "frozen": None},
+            "head": jnp.full(4, 100.0)}
+
+
+def test_each_part_is_cut_by_itself():
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from legoesm.ml.training import clip_by_part_norm, part_norms
+
+    grad = _head_is_loud()
+    assert {k: float(v) for k, v in part_norms(grad).items()} == {"core": 5.0, "head": 200.0}
+    together, apart = optax.clip_by_global_norm(0.7), clip_by_part_norm(0.7)
+    cut = apart.update(grad, apart.init(grad))[0]
+    assert jax.tree.structure(cut) == jax.tree.structure(grad)
+    for part in grad:           # each as if it were the whole gradient
+        jax.tree.map(np.testing.assert_array_equal, cut[part],
+                     together.update(grad[part], together.init(None))[0])
+    np.testing.assert_allclose([float(v) for v in part_norms(cut).values()], 0.7, rtol=1e-6)
+    # Cut together, the physics would take a step 40 times smaller.
+    slowed = together.update(grad, together.init(grad))[0]
+    assert float(optax.global_norm(slowed["core"])) < 0.02
+    small = {**grad, "core": {"a": jnp.array([0.3, 0.4]), "b": jnp.zeros(1), "frozen": None}}
+    np.testing.assert_array_equal(apart.update(small, None)[0]["core"]["a"], small["core"]["a"])
+
+
+def test_the_optimizer_cuts_per_part_and_still_passes_the_gate():
+    import jax
+    import numpy as np
+
+    from legoesm.ml.training import clip_by_part_norm
+    from legoesm.training.inert_params import _adamw_chain_problem
+
+    grad = _head_is_loud()
+    tc = TrainingConfig(lr=1e-3, warmup_steps=0, total_steps=10, grad_clip_norm=0.7)
+    opt = create_optimizer(tc._replace(grad_clip_per_part=True))
+    state = opt.init(grad)
+    assert _adamw_chain_problem(state) is None
+    got = opt.update(grad, state, grad)[0]
+    # A gradient already cut per part passes a common cut to 1 untouched.
+    plain = create_optimizer(tc._replace(grad_clip_norm=1.0))
+    want = plain.update(clip_by_part_norm(0.7).update(grad, None)[0], plain.init(grad), grad)[0]
+    jax.tree.map(np.testing.assert_array_equal, got, want)
