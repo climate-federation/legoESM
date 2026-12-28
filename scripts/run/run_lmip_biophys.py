@@ -72,11 +72,11 @@ from legoesm.land.multilayer_land import (
     land_skin_temperature,
 )
 from legoesm.land.slab_land import step_land
-from legoesm.land.boundary_data import init_land_surface_data, make_step_land_params_updater
+from legoesm.land.boundary_data import cover_fracs, init_land_surface_data, make_step_land_params_updater
+from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
-    CRUJRA_V4_SOURCE, load_annual_co2, stage_forcing, stage_forcing_years)
-from legoesm.land.global_surface_data import interp_annual
+    CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, stage_forcing, stage_forcing_years)
 from legoesm.land.observation_operators import lai_grid_mean
 from legoesm.land.surface_params import woody_share
 from legoesm.land.output_tapes import (
@@ -187,6 +187,8 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         k_neighbors=int(cfg.forcing.get("k_neighbors", 4)),
         co2_file=cfg.forcing.get("co2_file", ""),
         co2_fixed_ppm=cfg.forcing.get("co2_fixed_ppm"),
+        burned_area_file=cfg.forcing.get("burned_area_file", ""),
+        burned_area_year=cfg.forcing.get("burned_area_year"),
         forcing_source=cfg.forcing["source"],
         forcing_cache_dir=cfg.forcing.get("cache_dir", ""),
         land_mask_file=cfg.land_mask_file,
@@ -203,14 +205,15 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
 
 
 _SLOW_POOL_FLUXES = ("a_wood", "wood_litter", "lit_to_som", "som_active_loss",
-                     "som_slow_loss", "som_passive_loss", "wood_deficit_draw")
+                     "som_slow_loss", "som_passive_loss", "wood_deficit_draw",
+                     "wood_fire", "som_active_fire")
 _SLOW_POOLS = ("C_wood", "C_som_active", "C_som_slow", "C_som_passive")
 # Whole-column carbon budget terms from the same per-step carbon diagnostics, for
-# the INDEPENDENT closure check dC_total == sum(c_gpp - c_r_auto - c_r_het
+# the INDEPENDENT closure check dC_total == sum(c_gpp - c_r_auto - c_r_het - c_fire
 # + c_unmet_npp_deficit) (scripts/validate/land_carbon_flux_closure.py): unlike
 # NBP, which is the pool difference itself, these come from the process fluxes.
 _CARBON_BUDGET_FLUXES = {"c_gpp": "gpp", "c_r_auto": "r_auto", "c_r_het": "r_het",
-                         "c_unmet_npp_deficit": "unmet_npp_deficit"}
+                         "c_fire": "fire", "c_unmet_npp_deficit": "unmet_npp_deficit"}
 
 
 # CF-style metadata for every output variable (long_name, UDUNITS ``units``, and a
@@ -613,12 +616,13 @@ def build_land_model(args, grid):
 
 def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
                  land_params, lai_diag, doy, carbon, *, carbon_prognostic=False,
-                 cstate=None, cphi=None, slow_pools=False):
+                 cstate=None, cphi=None, slow_pools=False, burning=None):
     """One model step with its diagnostics and the per-column NaN-revert guard:
     ``(state, carbon, reverted, values, surf_out)``.  JAX-pure; columns are
     independent.  ``surf_out`` is the land step's own SurfaceFluxOutput (None for
     the slab): what the step itself absorbed, solved and held.  ``slow_pools``
-    adds the carbon budget and slow-pool fluxes (prognostic pools only)."""
+    adds the carbon budget and slow-pool fluxes (prognostic pools only).
+    ``burning`` is the step's burned area, for a run with fire."""
     ncol = forcing_t.sw_down.shape[0]
     zeros = jnp.zeros(ncol)                  # placeholder for multilayer-only values
     # Multilayer uses the diagnostics variant (4-tuple) so surface_out.gpp is
@@ -631,7 +635,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
             state, forcing_t, cfg, U_MIN, dt,
             lat=lat, land_params=land_params, doy=doy,
             carbon_state=(carbon if carbon_prognostic else cstate),
-            soil_frozen_fraction=cphi)
+            soil_frozen_fraction=cphi, burning=burning)
     else:
         new_state, resp, carbon_new = step_fn(
             state, forcing_t, cfg, U_MIN, dt,
@@ -779,7 +783,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
     if slow_pools:
         _cd = multilayer_step_carbon_diagnostics(
             new_state, forcing_t, carbon, cfg, land_params, lat, doy, dt,
-            soil_frozen_fraction=cphi, gpp_override=surf_out.gpp)
+            soil_frozen_fraction=cphi, gpp_override=surf_out.gpp, burning=burning)
         # Pools did not advance on a reverted column, nor on a column the
         # step held (non-finite) or accepted on the surface fallback (carbon
         # kept): its fluxes are 0 there.
@@ -788,7 +792,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         # diagnostic carries: take it as the step's wood budget residual.
         _cd = _cd._asdict()
         _cd["wood_deficit_draw"] = (
-            _cd["a_wood"] - _cd["wood_litter"]
+            _cd["a_wood"] - _cd["wood_litter"] - _cd["wood_fire"]
             - (carbon_next.C_wood - carbon.C_wood) / (dt / _SEC_PER_DAY))
         for f in _SLOW_POOL_FLUXES:
             values[f] = jnp.where(_c_held, 0.0, _cd[f])
@@ -852,6 +856,19 @@ def run(args) -> int:
     if year_end < year_start:
         raise SystemExit(f"--year-end ({year_end}) < --year ({year_start})")
     multi_year = year_end > year_start
+    # Fire: the share of the land that burns, (year, month, column), and CLM5's combustion and
+    # mortality for the plants of each column.  burned_area_year holds one year for the whole run.
+    burned_area, _burned_area_of_run = None, ""
+    if args.burned_area_file:
+        if not (is_multilayer and args.carbon_prognostic):
+            raise SystemExit("burned_area_file needs the multilayer land and physics.carbon_prognostic")
+        burned_area = jnp.asarray(load_burned_area(
+            args.burned_area_file, [args.burned_area_year] if args.burned_area_year else range(year_start, year_end + 1),
+            np.rad2deg(np.asarray(lat_rad)), np.rad2deg(np.asarray(lon_rad))))
+        config = config._replace(carbon=config.carbon._replace(
+            fire=clm5_fire_params(np.nan_to_num(np.asarray(cover_fracs(gsd, year_start))))))
+        _burned_area_of_run = f"{args.burned_area_file}, year {args.burned_area_year or 'of the run'}"
+        print(f"fire from the burned area of {_burned_area_of_run}")
     # Empty co2_file keeps the loader's fixed default CO2; otherwise one value per
     # calendar year, checked for every run year before any forcing is staged.
     _co2_by_year = (load_annual_co2(args.co2_file, range(year_start, year_end + 1))
@@ -1133,6 +1150,9 @@ def run(args) -> int:
         config_step, _, _ = pad_columns_repeat(config, ncol_real, n_devices)
         lat_rad_step, _, _ = pad_columns_repeat(lat_rad, ncol_real, n_devices)
         lat_rad_step = shard_columns_axis(jnp.asarray(lat_rad_step), col_mesh, axis=0)
+        if burned_area is not None:
+            burned_area, _, _ = pad_columns_repeat_axis(burned_area, ncol_real, n_devices, axis=2)
+            burned_area = shard_columns_axis(burned_area, col_mesh, axis=2)
         state, _, _state_pmask = pad_columns_repeat(state, ncol_real, n_devices)
         ncol_step = ncol_real + col_pad
         config_step = jax.tree_util.tree_map(
@@ -1265,10 +1285,13 @@ def run(args) -> int:
             )
             _carbon_phi = shard_columns_axis(jnp.asarray(_carbon_phi), col_mesh, axis=0)
 
-    # Where the map has yearly plant cover, the woody share follows it as the canopy does.
-    _woody_by_year = None
+    # Where the map has yearly plant cover, the woody share and the fire values follow it as the canopy
+    # does: taken from the cover of every year of the run.
+    _carbon_by_year = None
     if _carbon_prognostic and gsd_step.pft_frac.shape[0] > 1:
-        _woody_by_year = jnp.asarray([woody_share(cover) for cover in gsd_step.pft_frac])
+        _carbon_by_year = jax.tree.map(lambda *years: jnp.asarray(years), *(
+            {"woody": woody_share(cover), **({} if burned_area is None else {"fire": clm5_fire_params(np.nan_to_num(cover))})}
+            for cover in (np.asarray(cover_fracs(gsd_step, y)) for y in range(year_start, year_end + 1))))
 
     # ----- scan body: (state, tape_accums, ledger, carbon) -> next. -----
     def _step_body_with_static(carry, xs, cfg_in, lat_in, cstate_in, cphi_in):
@@ -1285,14 +1308,15 @@ def run(args) -> int:
                 ),
                 land_params_t,
             )
-        if _woody_by_year is not None:
-            cfg_in = cfg_in._replace(carbon=cfg_in.carbon._replace(
-                woody=interp_annual(_woody_by_year, gsd_step.years, year_t)))
+        run_year = (year_t - year_start).astype(int)
+        if _carbon_by_year is not None:
+            cfg_in = cfg_in._replace(carbon=cfg_in.carbon._replace(**jax.tree.map(lambda v: v[run_year], _carbon_by_year)))
         new_state, carbon_next, _, values, _ = physics_step(
             step_fn, is_multilayer, state, forcing_t, cfg_in, dt, lat_in,
             land_params_t, lai_diag, doy_t, carbon,
             carbon_prognostic=_carbon_prognostic, cstate=cstate_in, cphi=cphi_in,
-            slow_pools=_slow_pool_taped)
+            slow_pools=_slow_pool_taped, burning=None if burned_area is None else burning_at(
+                burned_area[0 if args.burned_area_year else run_year], doy_t, dt))
         ledger = {"revert_count": ledger["revert_count"] + values["reverted"],
                   "step_held_count": ledger["step_held_count"] + values["step_held"],
                   "held_water_kg_m2": ledger["held_water_kg_m2"] + values["held_water"] * dt,
@@ -1389,6 +1413,7 @@ def run(args) -> int:
                 "dt": dt, "start_doy": args.start_doy,
                 "grid_type": args.grid_type, "surface_scheme": args.surface_scheme,
                 "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
+                "burned_area": _burned_area_of_run,
                 "n_devices": n_devices,
                 "tape_name": tape.name, "tape_freq": tape.freq, "tape_average": tape.average,
                 "time_units": "days since year_start Jan 1 (noleap)",
@@ -1446,6 +1471,7 @@ def run(args) -> int:
                 "forcing": ("synthetic" if synthetic else "CRU-JRA"),
                 "carbon_prognostic": _carbon_prognostic,
                 "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
+                "burned_area": _burned_area_of_run,
                 "year_final": year_final, "doy_final": doy_int, "hour_final": hour_of_day,
             }
             from legoesm.land.soil_grid import make_soil_grid as _msg

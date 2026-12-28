@@ -316,8 +316,10 @@ def ssp_rk54_step_scan(
         b_row = B[i]
         U_new = []
         for u, f in zip(U, F):
-            comb = (jnp.tensordot(a_row, u[:5], axes=(0, 0))
-                    + dt_t * jnp.tensordot(b_row, f, axes=(0, 0)))
+            # "highest": fp32 dots default to TF32 (10-bit mantissa) on A100 and
+            # later GPUs, which rounds the state itself and drops the increments.
+            comb = (jnp.tensordot(a_row, u[:5], axes=(0, 0), precision="highest")
+                    + dt_t * jnp.tensordot(b_row, f, axes=(0, 0), precision="highest"))
             U_new.append(u.at[i].set(comb))
         return (U_new, F), None
 

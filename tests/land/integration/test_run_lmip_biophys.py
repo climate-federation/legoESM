@@ -711,19 +711,22 @@ def test_only_trees_and_shrubs_grow_wood(tmp_path):
     assert growth[:, west].max() > 0 and growth[:, middle].max() > 0
 
 
-def test_wood_growth_follows_yearly_plant_cover(tmp_path):
-    """Rainforest in 2000, C4 grass in 2001: the run starts with a forest's wood, which stops growing at New Year."""
+def test_wood_and_fire_follow_the_year(tmp_path):
+    """Rainforest in 2000, C4 grass and fire in 2001: the run starts with a forest's wood, which stops growing at New Year."""
     import xarray as xr
     from legoesm.land.carbon.config import CarbonConfig
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14))
+    _write_burned_area(tmp_path / "ba.nc", 4, {1999: .9, 2000: 0., 2001: .4})
     assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
         "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
         "grid.resolution=4", "forcing.year_end=2001", "time.dt=21600.0", "time.n_steps=1464",           # 2000 and one day of 2001
-        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp]}]"]), tmp_path / "out") == 0
+        f"forcing.burned_area_file={tmp_path / 'ba.nc'}",
+        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp, c_fire]}]"]), tmp_path / "out") == 0
     with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
-        growth, wood, gpp = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp"))
+        growth, wood, gpp, fire = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp", "c_fire"))
     np.testing.assert_allclose(wood[0], CarbonConfig().C_wood_init, rtol=1e-3)
     assert growth[1456:1460].max() > 1 and gpp[1460:].max() > 1 and np.all(growth[1460:] == 0) and wood[1460:].min() > 0
+    assert np.all(fire[:1460] == 0) and np.all(fire[1460:] > 0)
 
 
 def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
@@ -843,6 +846,53 @@ def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
     others = np.setdiff1d(np.arange(ratio.size), place)
     np.testing.assert_allclose(lai["fitted"].reshape(len(lai["fitted"]), -1)[:, others],
                                lai["default"].reshape(len(lai["default"]), -1)[:, others], rtol=1e-13)
+
+
+def _write_burned_area(path, resolution, by_year):
+    """One share, or (month, lat, lon) shares, per year on the grid of the run."""
+    import netCDF4
+    mod = _load_driver()
+    lat, lon = (np.rad2deg(np.asarray(a)).reshape(resolution, -1) for a in mod.grid_latlon_rad(mod.make_grid("latlon", resolution)))
+    with netCDF4.Dataset(path, "w") as ds:
+        for dim, values in (("year", np.array(list(by_year))), ("month", np.arange(1, 13)), ("lat", lat[:, 0]), ("lon", lon[0])):
+            ds.createDimension(dim, len(values)); ds.createVariable(dim, values.dtype, (dim,))[:] = values
+        ds.createVariable("burned_area", "f8", ("year", "month", "lat", "lon"))[:] = np.stack(
+            [np.broadcast_to(share, (12,) + lat.shape) for share in by_year.values()])
+
+
+def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
+    """NBP is the change of the pools; the process fluxes must add up to it at every step, fire included."""
+    import xarray as xr
+    from legoesm.land.lmip_config import validate_config
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    share = np.zeros((12, 4, 8)); share[0, :, ::2] = np.linspace(.05, .9, 4)[:, None]           # January, every other column
+    _write_burned_area(tmp_path / "ba.nc", 4, {1901: share})
+    names, tapes = ["c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het", "c_fire", "NBP", "C_wood", "wood_fire", "wood_deficit_draw"], {}
+    for name in ("quiet", "fire"):
+        extra = [] if name == "quiet" else [f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "forcing.burned_area_year=1901"]
+        assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]", *extra]), tmp_path / name) == 0
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            tapes[name], used, dt = {k: ds[k].values.astype(float) for k in names}, ds.attrs["burned_area"], ds.attrs["dt"]
+        assert used == ("" if name == "quiet" else f"{tmp_path / 'ba.nc'}, year 1901")
+    f, q = tapes["fire"], tapes["quiet"]
+    for t in (f, q):
+        np.testing.assert_allclose(t["c_gpp"] - (t["c_r_auto"] - t["c_unmet_npp_deficit"]) - t["c_r_het"] - t["c_fire"], t["NBP"], atol=1e-6)
+    assert np.all(q["c_fire"] == 0) and np.all(f["c_fire"][:, :, 1::2] == 0) and np.all(f["c_fire"][:, :, ::2] > 0)
+    for k in names:
+        np.testing.assert_allclose(f[k][:, :, 1::2], q[k][:, :, 1::2], rtol=1e-12, atol=1e-9, err_msg=k)
+    np.testing.assert_allclose(f["wood_deficit_draw"][0], q["wood_deficit_draw"][0], atol=1e-6)          # what fire takes is no deficit
+    burnt = f["c_fire"][0, :, 0]
+    assert np.all(np.diff(burnt) > 0)                                              # more area, more carbon
+    # Evergreen tropical trees (type 4): 27 % of the wood on burned ground burns and 13 % of the rest dies.
+    month, day = share[0, :, 0] * (.27 + .73 * .13), 86400. / dt
+    np.testing.assert_allclose(f["wood_fire"][0, :, 0] / f["C_wood"][0, :, 0], day * (1 - (1 - month) ** (1 / (31 * day))), rtol=1e-3)
+    with pytest.raises(ValueError, match="needs forcing.burned_area_file"):
+        _write_smoke_config(tmp_path, sd, extra_overrides=["forcing.burned_area_year=1901"])
+    with pytest.raises(SystemExit, match="burned_area_file needs"):                # prescribed pools cannot burn
+        _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[f"forcing.burned_area_file={tmp_path / 'ba.nc'}"]), tmp_path / "no")
 
 
 def test_fitted_carbon_parameters_need_prognostic_carbon(tmp_path):
