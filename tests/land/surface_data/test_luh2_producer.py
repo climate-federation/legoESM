@@ -39,54 +39,42 @@ def _write_base_surfdata(path, lat, lon):
     )
 
 
-def _write_luh2_states(path, lat, lon, nyear=3):
-    """A synthetic LUH2 states NetCDF on the same grid as the base (regrid = identity)."""
+def _write_luh2(states_path, static_path, lat, lon):
+    """Three years of land use on the grid of the base (regrid = identity), all on potential forest land:
+    forest, then the forest and cleared grassland of the base map's year, then more of the latter."""
     import xarray as xr
-    ny, nx = lat.size, lon.size
-    rng = np.linspace(0.02, 0.05, len(LUH2_STATE_NAMES))
-    data = {
-        s: (("time", "lat", "lon"), np.full((nyear, ny, nx), v))
-        for s, v in zip(LUH2_STATE_NAMES, rng)
-    }
-    xr.Dataset(
-        data,
-        coords={"time": np.arange(nyear, dtype=float), "lat": lat, "lon": lon},
-    ).to_netcdf(path)
+    years = {"primf": [0.9, 0.3, 0.1], "pastr": [0.0, 0.2, 0.4], "range": [0.0, 0.4, 0.4], "urban": [0.1, 0.1, 0.1]}
+    ones = np.ones((3, lat.size, lon.size))
+    data = {s: (("time", "lat", "lon"), ones * np.reshape(years.get(s, [0.0] * 3), (3, 1, 1))) for s in LUH2_STATE_NAMES}
+    coords = {"lat": lat, "lon": lon}
+    xr.Dataset(data, coords={"time": np.arange(3.0), **coords}).to_netcdf(states_path)
+    xr.Dataset({"fstnf": (("lat", "lon"), ones[0])}, coords=coords).to_netcdf(static_path)
 
 
 def test_build_luh2_transient_surfdata(tmp_path):
+    """The base map in its own year, and land use in the others; everything else is copied."""
     import xarray as xr
     from legoesm.land.surface_data.assemble import build_luh2_transient_surfdata
 
     lat = np.linspace(-30.0, 30.0, 3)
     lon = np.linspace(0.0, 240.0, 4)
-    base_nc = tmp_path / "base.nc"
-    luh2_nc = tmp_path / "luh2.nc"
-    out_nc = tmp_path / "transient.nc"
+    base_nc, luh2_nc, static_nc, out_nc = (str(tmp_path / f"{n}.nc") for n in ("base", "luh2", "static", "transient"))
     _write_base_surfdata(base_nc, lat, lon)
-    _write_luh2_states(luh2_nc, lat, lon, nyear=3)
+    _write_luh2(luh2_nc, static_nc, lat, lon)
 
-    build_luh2_transient_surfdata(str(base_nc), str(luh2_nc), str(out_nc))
+    build_luh2_transient_surfdata(base_nc, luh2_nc, static_nc, out_nc, anchor_year=851)
 
     ds = xr.open_dataset(out_nc, decode_times=False)
     try:
-        # Transient pft_frac with a real year axis.
         assert ds["pft_frac"].dims == ("year", "npft", "lat", "lon")
-        assert ds.sizes["year"] == 3 and ds.sizes["npft"] == N_PFT_CLM5
         assert ds["year"].values.tolist() == [850, 851, 852]   # default year_base
-
         pft = ds["pft_frac"].values          # percent
-        f_land = ds["f_land"].values         # percent
-        # f_land is the per-year PFT sum (percent), and stored cover is in percent.
-        np.testing.assert_allclose(pft.sum(axis=1), f_land, rtol=1e-6)
-        assert pft.max() <= 100.0 + 1e-6 and pft.min() >= -1e-9
-
-        # Area conservation through the whole pipeline: output land (fraction) ==
-        # regridded LUH2 12-state total.  On a shared grid the conservative regrid
-        # is the identity, so the state total is the fixed per-cell sum of the 12
-        # ramped state values.
-        expected_state_total_frac = float(np.linspace(0.02, 0.05, len(LUH2_STATE_NAMES)).sum())
-        np.testing.assert_allclose(f_land / 100.0, expected_state_total_frac, rtol=1e-6)
+        np.testing.assert_allclose(pft.sum(axis=1), 50.0, rtol=1e-6)            # the base's land
+        np.testing.assert_allclose(ds["f_land"].values, 50.0, rtol=1e-6)
+        rain, c3, c4 = (pft[:, _IDX[n], 1, 2] for n in ("broadleaf_evergreen_tropical", "c3_grass", "c4_grass"))
+        cleared = 50.0 * 0.2 / 0.9                               # 0.2 of the 0.9 that is not urban
+        np.testing.assert_allclose(rain, [50.0, 30.0, 30.0 - cleared], atol=1e-5)
+        np.testing.assert_allclose([c3, c4], [[0.0, 10.0, 10.0 + cleared / 2]] * 2, atol=1e-5)
 
         # Static groups carried through from the base.
         np.testing.assert_allclose(ds["f_lake"].values, 3.0)
@@ -96,6 +84,8 @@ def test_build_luh2_transient_surfdata(tmp_path):
         assert ds.sizes.get("month", 12) == 12
     finally:
         ds.close()
+    with pytest.raises(ValueError, match="anchor year 2000"):
+        build_luh2_transient_surfdata(base_nc, luh2_nc, static_nc, out_nc, anchor_year=2000)
 
 
 def test_luh2_producer_cli_parser():
@@ -103,9 +93,9 @@ def test_luh2_producer_cli_parser():
 
     ap = build_arg_parser()
     args = ap.parse_args(
-        ["--base-surfdata", "b.nc", "--luh2-states", "l.nc", "--out", "o.nc",
+        ["--base-surfdata", "b.nc", "--luh2-states", "l.nc", "--luh2-static", "s.nc", "--anchor-year", "2000", "--out", "o.nc",
          "--year-start", "1850", "--year-end", "2014"])
-    assert args.base_surfdata == "b.nc" and args.luh2_states == "l.nc"
+    assert args.base_surfdata == "b.nc" and args.luh2_states == "l.nc" and args.luh2_static == "s.nc" and args.anchor_year == 2000
     assert args.year_start == 1850 and args.year_end == 2014
     with pytest.raises(SystemExit):
         ap.parse_args(["--luh2-states", "l.nc"])   # missing required --base-surfdata/--out

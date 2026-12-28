@@ -78,6 +78,7 @@ from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
     CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, load_dead_trees, stage_forcing, stage_forcing_years)
 from legoesm.land.observation_operators import lai_grid_mean
+from legoesm.land.land_use_change import LandProducts, clear_plants, release_products
 from legoesm.land.surface_params import woody_share
 from legoesm.land.output_tapes import (
     accumulate_tape_step, build_slot_indices, finalize_tape,
@@ -198,8 +199,9 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         carbon_ic=cfg.restart.get("carbon_ic", ""),
         output_config="",                        # embedded output block is used directly
         _cfg_output_tapes=cfg.output,            # -> load_output_config indirection below
-        _cfg_luc=cfg.raw.get("land_use_change") or {},   # E_LUC bookkeeping block
+        _cfg_luc=cfg.raw.get("land_use_change") or {},
         _cfg_land_cover_dataset=cfg.surfdata.get("land_cover_dataset", "clm5"),
+        cover_year=cfg.surfdata.get("cover_year"),       # one plant cover for the whole run
     )
     return ns
 
@@ -258,7 +260,7 @@ _VAR_META = {
                        "units": "gC m-2 day-1",
                        "standard_name": "surface_net_downward_mass_flux_of_carbon_dioxide_"
                                         "expressed_as_carbon_due_to_all_land_processes"},
-    "C_total":        {"long_name": "total column carbon (8 pools summed)",
+    "C_total":        {"long_name": "total column carbon (8 pools, and the products of cleared plants)",
                        "units": "gC m-2"},
     "C_soil":         {"long_name": "soil organic carbon (active + slow + passive)",
                        "units": "gC m-2", "standard_name": "soil_mass_content_of_carbon"},
@@ -275,6 +277,10 @@ _VAR_META = {
     **{f: {"long_name": f"carbon budget flux {d} (DifferLand diagnostic; 0 on steps "
                         "whose carbon was held)", "units": "gC m-2 day-1"}
        for f, d in _CARBON_BUDGET_FLUXES.items()},
+    "f_luc":          {"long_name": "carbon released by the products of cleared plants (positive up, "
+                                    "into atmosphere; part of NBP)", "units": "gC m-2 day-1"},
+    "C_product":      {"long_name": "carbon in the products of cleared plants (part of C_total)",
+                       "units": "gC m-2", "standard_name": "carbon_mass_content_of_forestry_and_agricultural_products"},
     "reverted":       {"long_name": "NaN-revert guard rate (fraction of steps reverted; "
                                     ">0 = numerically diverging cell)", "units": "1"},
     "reverted_carbon": {"long_name": "carbon NaN-revert rate (fraction of steps the "
@@ -609,9 +615,17 @@ def build_land_model(args, grid):
     config, nominal params, surfdata, glacier pair and root tables."""
     base_cfg, _, _, glacier_alb, pft_root = build_physics(args)
     config, params, gsd = init_land_surface_data(
-        args.surfdata, grid, base_cfg, args.start_doy, year=float(args.year),
+        args.surfdata, grid, base_cfg, args.start_doy, year=float(cover_year_of(args, args.year)),
         glacier_alb=glacier_alb, pft_root_params=pft_root)
+    first, last = (int(np.asarray(gsd.years)[i]) for i in (0, -1))
+    if args.cover_year is not None and not first <= args.cover_year <= last:
+        raise SystemExit(f"surfdata.cover_year={args.cover_year}, but {args.surfdata} has the plant cover of {first}-{last}")
     return config, params, gsd, glacier_alb, pft_root
+
+
+def cover_year_of(args, year):
+    """Year whose plant cover the model year ``year`` has: its own, or ``surfdata.cover_year`` for all."""
+    return year if args.cover_year is None else args.cover_year
 
 
 def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
@@ -867,7 +881,7 @@ def run(args) -> int:
             np.rad2deg(np.asarray(lat_rad)), np.rad2deg(np.asarray(lon_rad))))
         dead_trees = load_dead_trees(args.burned_area_file, np.rad2deg(np.asarray(lat_rad)), np.rad2deg(np.asarray(lon_rad)))
         config = config._replace(carbon=config.carbon._replace(
-            fire=clm5_fire_params(np.nan_to_num(np.asarray(cover_fracs(gsd, year_start))), dead_trees)))
+            fire=clm5_fire_params(np.nan_to_num(np.asarray(cover_fracs(gsd, cover_year_of(args, year_start)))), dead_trees)))
         _burned_area_of_run = f"{args.burned_area_file}, year {args.burned_area_year or 'of the run'}"
         print(f"fire from the burned area of {_burned_area_of_run}")
     # Empty co2_file keeps the loader's fixed default CO2; otherwise one value per
@@ -930,15 +944,16 @@ def run(args) -> int:
     _n_cover_years = int(np.asarray(gsd.pft_frac).shape[0])
     _lulcc_status = resolve_lulcc(_lc_dataset, _n_cover_years, np.asarray(gsd.years))
     _luc_block = getattr(args, "_cfg_luc", None) or {}
-    _eluc_on = _luc_block.get("scheme", "none") == "bookkeeping"
-    if _eluc_on:
+    _luc_scheme = _luc_block.get("scheme", "none")
+    if _luc_scheme != "none":
         from legoesm.land.land_use_change import LandUseChangeConfig, validate_luc_config
         _fields = LandUseChangeConfig._fields
         validate_luc_config(
             LandUseChangeConfig(**{k: v for k, v in _luc_block.items() if k in _fields}))
     print(f"grid={args.grid_type} | {ncol} columns | surface={args.surface_scheme} | "
           f"carbon={config.carbon.scheme} | freeze_thaw={'on' if _ft else 'off'} | "
-          f"cover={_lulcc_status} | E_LUC={'on' if _eluc_on else 'off'} | "
+          f"cover={_lulcc_status}{'' if args.cover_year is None else f', held at {args.cover_year}'} | "
+          f"land-use change={_luc_scheme} | "
           f"dt={dt:.0f}s | n_steps={args.n_steps} | forcing={forcing_desc}")
 
     # Precompute per-year masks over model_times_s.  We stage forcing +
@@ -976,6 +991,7 @@ def run(args) -> int:
     # an UnboundLocalError.  None = no resumed pools.
     _restart_carbon = None
     _restart_phi = None
+    _products, _cover_year = None, None         # carbon of cleared plants; year whose plants the pools hold
     # Hashes the surfdata once; every restart this run reads or writes uses it.
     _hyd_stamp = (soil_hydraulics_stamp(
         config.hydraulics.retention_curve, HYDRAULICS_SOURCE_SURFDATA_COSBY,
@@ -1059,6 +1075,10 @@ def run(args) -> int:
             # where a RESUMED state takes precedence over a fresh finidat seed.
             _restart_carbon = restart_meta.get("carbon_state")
             _restart_phi = restart_meta.get("soil_frozen_fraction")
+            _products, _cover_year = restart_meta["land_products"], restart_meta["cover_year"]
+            if _products is not None and _luc_scheme != "clearing":
+                raise SystemExit(f"{args.restart_from} carries carbon of cleared plants, which this run would lose: "
+                                 "set land_use_change.scheme=clearing")
             # A restart that CARRIES pools, resumed with the pools switched off,
             # would run prescribed physics and then write the next restart with
             # no carbon at all -- the evolved pools would be destroyed by a
@@ -1201,6 +1221,8 @@ def run(args) -> int:
     _taped = {v for t in tape_specs for v in t.vars}
     _slow_pool_taped = bool(_taped & (set(_SLOW_POOL_FLUXES + _SLOW_POOLS)
                                       | set(_CARBON_BUDGET_FLUXES)))
+    if _taped & {"f_luc", "C_product"} and _luc_scheme != "clearing":
+        raise SystemExit("the tapes f_luc and C_product need land_use_change.scheme=clearing")
     if _slow_pool_taped and not (is_multilayer and getattr(args, "carbon_prognostic", False)):
         raise SystemExit("slow-pool flux/pool tapes need multilayer land with "
                          "physics.carbon_prognostic")
@@ -1287,20 +1309,27 @@ def run(args) -> int:
             )
             _carbon_phi = shard_columns_axis(jnp.asarray(_carbon_phi), col_mesh, axis=0)
 
+    # Land use: the living pools of a run that starts without a record belong to its first year's plants.
+    if _luc_scheme == "clearing":
+        if _products is None:
+            _products, _cover_year = LandProducts(*(jnp.zeros(ncol) for _ in LandProducts._fields)), cover_year_of(args, year_start)
+        if col_mesh is not None:
+            _products, _, _ = pad_columns_repeat(_products, ncol_real, n_devices)
+
     # Where the map has yearly plant cover, the woody share and the fire values follow it as the canopy
     # does: taken from the cover of every year of the run.
     _carbon_by_year = None
     if _carbon_prognostic and gsd_step.pft_frac.shape[0] > 1:
         _carbon_by_year = jax.tree.map(lambda *years: jnp.asarray(years), *(
             {"woody": woody_share(cover), **({} if burned_area is None else {"fire": clm5_fire_params(np.nan_to_num(cover), dead_trees)})}
-            for cover in (np.asarray(cover_fracs(gsd_step, y)) for y in range(year_start, year_end + 1))))
+            for cover in (np.asarray(cover_fracs(gsd_step, cover_year_of(args, y))) for y in range(year_start, year_end + 1))))
 
     # ----- scan body: (state, tape_accums, ledger, carbon) -> next. -----
     def _step_body_with_static(carry, xs, cfg_in, lat_in, cstate_in, cphi_in):
-        state, accums, ledger, carbon = carry
-        forcing_t, doy_t, year_t, per_tape_slot = xs
+        state, accums, ledger, carbon, products = carry
+        forcing_t, doy_t, (year_t, cover_year_t), per_tape_slot = xs
         theta_top_t = (state.theta_soil[:, 0] if is_multilayer else jnp.full(ncol_step, 0.2))
-        land_params_t, lai_diag = update_land_params(theta_top_t, doy_t, year_t)
+        land_params_t, lai_diag = update_land_params(theta_top_t, doy_t, cover_year_t)
         if col_mesh is not None:
             land_params_t = jax.tree_util.tree_map(
                 lambda x: (
@@ -1319,6 +1348,11 @@ def run(args) -> int:
             carbon_prognostic=_carbon_prognostic, cstate=cstate_in, cphi=cphi_in,
             slow_pools=_slow_pool_taped, burning=None if burned_area is None else burning_at(
                 burned_area[0 if args.burned_area_year else run_year], doy_t, dt))
+        if products is not None:
+            products, released = release_products(products, dt)
+            released = released / dt * _SEC_PER_DAY
+            values |= {"f_luc": released, "C_product": sum(products),
+                       "NBP": values["NBP"] - released, "C_total": values["C_total"] + sum(products)}
         ledger = {"revert_count": ledger["revert_count"] + values["reverted"],
                   "step_held_count": ledger["step_held_count"] + values["step_held"],
                   "held_water_kg_m2": ledger["held_water_kg_m2"] + values["held_water"] * dt,
@@ -1328,7 +1362,7 @@ def run(args) -> int:
             new_accums[tape.name] = accumulate_tape_step(
                 accums[tape.name], tape, per_tape_slot[tape.name],
                 {v: values[v] for v in tape.vars})
-        return (new_state, new_accums, ledger, carbon_next), None
+        return (new_state, new_accums, ledger, carbon_next, products), None
 
     # ----- CHUNKED SCAN: stage forcing + lax.scan one year at a time.  --------
     # Tape accumulators are sized for the WHOLE run and threaded across chunks;
@@ -1416,6 +1450,7 @@ def run(args) -> int:
                 "grid_type": args.grid_type, "surface_scheme": args.surface_scheme,
                 "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
                 "burned_area": _burned_area_of_run,
+                "land_use_change": _luc_scheme, "cover_year": args.cover_year or "of the run",
                 "n_devices": n_devices,
                 "tape_name": tape.name, "tape_freq": tape.freq, "tape_average": tape.average,
                 "time_units": "days since year_start Jan 1 (noleap)",
@@ -1428,7 +1463,7 @@ def run(args) -> int:
             print(f"wrote {nc} ({ids.size} {tape.freq} slots, "
                   f"layout={'lat,lon' if is_latlon else 'ncol'})")
 
-    def _save_restart(cur_state, t_end_s, n_completed, cur_carbon=None):
+    def _save_restart(cur_state, t_end_s, n_completed, cur_carbon=None, cur_products=None):
         """Save a chained-run seed named by the model time it represents
         (restart_<YEAR>_d<DDD>h<HH>.npz, noleap).  Multilayer only.
 
@@ -1485,7 +1520,8 @@ def run(args) -> int:
                 soil_hydraulics=_hyd_stamp,
                 hydraulics=config.hydraulics,
                 carbon_state=cur_carbon_out,
-                soil_frozen_fraction=(_phi_out if cur_carbon_out is not None else None))
+                soil_frozen_fraction=(_phi_out if cur_carbon_out is not None else None),
+                land_products=jax.tree.map(lambda a: a[:ncol_real], cur_products), cover_year=_cover_year)
             print(f"wrote {rp}")
         except Exception as e:  # noqa: BLE001
             print(f"(restart write skipped: {e})")
@@ -1508,6 +1544,7 @@ def run(args) -> int:
         ledger = _shard_tree_axis(ledger, 0, ncol_step)
         if _carbon_carry is not None:
             _carbon_carry = _shard_tree_axis(_carbon_carry, 0, ncol_step)
+        _products = _shard_tree_axis(_products, 0, ncol_step)
         tape_accums = _shard_tree_axis(tape_accums, 1, ncol_step)
         # Partition config_step into sharded JAX-array leaves vs static metadata
         # so per-column arrays enter jit as explicit sharded arguments instead of
@@ -1567,7 +1604,7 @@ def run(args) -> int:
         # a TRACED scan input (not a Python constant baked into the closure) so
         # interp_annual selects the right LUH2 slice WITHOUT recompiling the scan
         # each year (SegmentForcing doctrine).
-        year_xs = jnp.full(n_step_year, float(year))
+        year_xs = tuple(jnp.full(n_step_year, float(y)) for y in (year, cover_year_of(args, year)))
         # Slice each tape's GLOBAL slot indices to just this year's steps.
         slot_year_xs = {name: idx[mask] for name, idx in slot_idx_global.items()}
         print(f"  year {year} ({n_step_year} steps) ...")
@@ -1577,8 +1614,12 @@ def run(args) -> int:
         # A separate name is load-bearing: assigning the scan's output back to
         # _carbon_state would overwrite the prescribed closure constant with the
         # carry (None) and break the NEXT year chunk.
-        (state, tape_accums, ledger, _carbon_carry), _ = _run_year_scan(
-            (state, tape_accums, ledger, _carbon_carry),
+        if _products is not None and _cover_year != cover_year_of(args, year):
+            _carbon_carry, _products = clear_plants(_carbon_carry, _products, *(
+                cover_fracs(gsd_step, y) for y in (_cover_year, cover_year_of(args, year))))
+            _cover_year = cover_year_of(args, year)
+        (state, tape_accums, ledger, _carbon_carry, _products), _ = _run_year_scan(
+            (state, tape_accums, ledger, _carbon_carry, _products),
             (forcing_year, doy_year, year_xs, slot_year_xs))
         del forcing_year, doy_year, year_xs, slot_year_xs      # free before next year
         steps_done += n_step_year
@@ -1591,7 +1632,7 @@ def run(args) -> int:
                     t.name: np.unique(np.asarray(slot_idx_global[t.name])[np.asarray(mask)])
                     for t in tape_specs}
                 _flush_tapes(tape_accums, year_ids, f"{year:04d}")
-                _save_restart(state, float(tq_year[-1] + dt), steps_done, _carbon_carry)
+                _save_restart(state, float(tq_year[-1] + dt), steps_done, _carbon_carry, _products)
             except Exception as e:  # noqa: BLE001
                 print(f"(year {year} annual flush skipped: {e})")
 
@@ -1678,7 +1719,7 @@ def run(args) -> int:
         _flush_tapes(tape_accums, all_ids, "")
     except Exception as e:  # noqa: BLE001
         print(f"(netcdf write skipped: {e})")
-    _save_restart(state, float(model_times_s[-1] + dt), args.n_steps, _carbon_carry)
+    _save_restart(state, float(model_times_s[-1] + dt), args.n_steps, _carbon_carry, _products)
 
     return 0 if status == "PASS" else 1
 

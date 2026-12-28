@@ -28,8 +28,8 @@ def _load_driver():
     return mod
 
 
-def _write_surfdata(path, nlat=8, nlon=16, nlev=7, types=(4,)):
-    """One plant type everywhere, and one year of the map per entry of ``types`` (from 2000 on if several)."""
+def _write_surfdata(path, nlat=8, nlon=16, nlev=7, types=(4,), first_year=2000):
+    """One plant type everywhere, and one year of the map per entry of ``types`` (from ``first_year`` on if several)."""
     lat = np.linspace(-85, 85, nlat); lon = np.linspace(0, 337.5, nlon)
     n = len(types)
     pft = np.zeros((n, N_PFT_CLM5, nlat, nlon)); pft[np.arange(n), types] = 100.0
@@ -39,7 +39,7 @@ def _write_surfdata(path, nlat=8, nlon=16, nlev=7, types=(4,)):
         path, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
         sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0),
         bulk_density=soil(1300.0), soil_color=np.full((nlat, nlon), 8.0),
-        year=np.array([2015.0]) if n == 1 else 2000.0 + np.arange(n),
+        year=np.array([2015.0]) if n == 1 else float(first_year) + np.arange(n),
         f_land=np.full((n, nlat, nlon), 100.0),
         f_lake=np.zeros((n, nlat, nlon)), f_glacier=np.zeros((n, nlat, nlon)),
         pft_frac=pft, monthly_lai=lai, monthly_sai=np.zeros_like(lai),
@@ -729,6 +729,44 @@ def test_wood_and_fire_follow_the_year(tmp_path):
     assert np.all(fire[:1460] == 0) and np.all(fire[1460:] > 0)
 
 
+def test_cleared_forest_leaves_the_pools_at_new_year_and_the_budget_closes(tmp_path):
+    """Rainforest in 2000, C4 grass in 2001: the wood goes to the products and comes back to the air from there."""
+    import xarray as xr
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14))
+    names, steps, dt = ["C_total", "C_wood", "C_product", "f_luc", "NBP", "c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het"], 1464, 21600.0      # 2000 and one day of 2001
+    def run(name, *extra):
+        assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            "grid.resolution=4", "forcing.year_end=2001", f"time.dt={dt}", f"time.n_steps={steps}", "land_use_change.scheme=clearing",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]", *extra]), tmp_path / name) == 0
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            return {k: ds[k].values.astype(float).reshape(steps, -1) for k in names}, dict(ds.attrs), np.load(max((tmp_path / name).glob("restart_*.npz")))
+    t, attrs, end = run("cleared")
+    day = dt / 86400.0
+    np.testing.assert_allclose(np.diff(t["C_total"], axis=0), t["NBP"][1:] * day, atol=1e-6)                       # across New Year too
+    np.testing.assert_allclose(t["c_gpp"] - (t["c_r_auto"] - t["c_unmet_npp_deficit"]) - t["c_r_het"] - t["f_luc"], t["NBP"], atol=1e-6)
+    last, first = 1459, 1460
+    assert np.all(t["C_product"][:first] == 0) and np.all(t["f_luc"][:first] == 0) and np.all(t["C_wood"][last] > 1000)
+    assert np.all(t["C_wood"][first] == 0)                                 # the start-of-step pool, after clearing
+    products = t["C_product"][first] + t["f_luc"][first] * day
+    assert np.all((products > t["C_wood"][last] / 1.3) & (products < t["C_wood"][last]))                 # the stems, the leaves and reserves
+    assert np.all(np.diff(t["C_product"][first:], axis=0) < 0) and np.all(t["f_luc"][first:] > 0)
+    assert int(end["cover_year"]) == 2001 and attrs["land_use_change"] == "clearing"
+    np.testing.assert_allclose(sum(end[f"product_{k}"] for k in ("C_year", "C_decade", "C_century")), t["C_product"][-1], rtol=1e-6)
+    # The plant cover held at 2000: a forest for the whole run, and nothing is cleared.
+    held, attrs, end = run("held", "surfdata.cover_year=2000")
+    assert np.all(held["C_product"] == 0) and np.all(held["C_wood"][-1] > 1000) and int(end["cover_year"]) == 2000 and attrs["cover_year"] == 2000
+    for k in names:
+        np.testing.assert_array_equal(held[k][:first], t[k][:first], err_msg=k)
+    with pytest.raises(SystemExit, match="cover_year=1999"):
+        run("outside", "surfdata.cover_year=1999")
+    with pytest.raises(ValueError, match="clearing needs"):
+        run("prescribed", "physics.carbon_prognostic=false")
+    with pytest.raises(SystemExit, match="need land_use_change.scheme=clearing"):
+        run("no_scheme", "land_use_change.scheme=none")
+
+
 def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
     """YAML compact_* keys reach the constructed CanopyConfig; absent = (0, 0)."""
     from argparse import Namespace
@@ -925,11 +963,12 @@ def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
 
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
-    year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches)."""
+    year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
+    forest cleared at New Year)."""
     import json
     from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
     mod = _load_driver()
-    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
     rng = np.random.default_rng(3)
     lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
     limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
@@ -943,7 +982,7 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
         cfg = _write_smoke_config(folder, sd, extra_overrides=[
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
-            "physics.compact_batch_size=8", "physics.compact_initial_passes=2",
+            "physics.compact_batch_size=8", "physics.compact_initial_passes=2", "land_use_change.scheme=clearing",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
             "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
@@ -956,7 +995,8 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
     date = lambda z: json.loads(str(z["metadata_json"]))["year"] * 365 + float(z["t_end_s"]) / 86400.0
     assert (date(np.load(first)), date(second), date(whole)) == (1903 * 365, 1903 * 365 + 1, 1903 * 365 + 1)
     fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
-    assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol"} <= set(fields)
+    assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol", "product_C_decade"} <= set(fields)
+    assert (int(np.load(first)["cover_year"]), int(second["cover_year"]), int(whole["cover_year"])) == (1902, 1903, 1903) and whole["product_C_decade"].min() > 0
     assert not np.array_equal(whole["T_soil"], np.load(first)["T_soil"])
     for k in fields:
         np.testing.assert_array_equal(second[k], whole[k], err_msg=k)

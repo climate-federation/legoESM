@@ -7,8 +7,10 @@ carbon process fluxes (``c_gpp``, ``c_r_auto``, ``c_r_het``, ``c_fire``,
 ``c_unmet_npp_deficit`` tapes, re-derived each step from the start-of-step pools)
 and compares them with the change in the eight carbon pools between two restarts:
 
-    dC_total = sum_t (GPP - (R_auto - unmet) - R_het - fire) * dt        (no LUC)
+    dC_total = sum_t (GPP - (R_auto - unmet) - R_het - fire - land use) * dt
 
+``land use`` (``f_luc``) is what the products of cleared plants release, and C_total then holds
+those products too (``land_use_change.scheme: clearing``; clearing itself only moves carbon).
 ``unmet`` is the maintenance respiration no pool could supply, which the carbon
 step removes from the CO2 it charges (``carbon_cycle.step_carbon`` NEE).  A tape
 without ``c_fire`` is one of a run without fire.  The
@@ -32,16 +34,17 @@ import numpy as np
 
 POOLS = ("C_lab", "C_fol", "C_root", "C_wood", "C_lit", "C_som_active",
          "C_som_slow", "C_som_passive")
+PRODUCTS = ("C_year", "C_decade", "C_century")
 FLUXES = ("c_gpp", "c_r_auto", "c_r_het", "c_unmet_npp_deficit")
 DEFAULT_TOL = 1e-6
 DAYS = 365.0                                       # the driver's calendar has no leap years
 
 
-def flux_budget(gpp, r_auto, r_het, unmet, days, fire=0.):
+def flux_budget(gpp, r_auto, r_het, unmet, days, fire=0., land_use=0.):
     """Integrated column carbon change implied by the process fluxes [gC m-2]
     from window-MEAN rates [gC m-2 day-1] over ``days``."""
     return (np.asarray(gpp) - (np.asarray(r_auto) - np.asarray(unmet))
-            - np.asarray(r_het) - np.asarray(fire)) * days
+            - np.asarray(r_het) - np.asarray(fire) - np.asarray(land_use)) * days
 
 
 def closure(d_pools, budget, gpp_total):
@@ -74,7 +77,10 @@ def check_year(tape, restart_start, restart_end, *, dated_start=True):
         land = np.asarray(ds.land_fraction.values).reshape(-1) > 0
         if ds.attrs.get("burned_area") and "c_fire" not in ds:
             raise ValueError("the run had fire, but its tape has no c_fire")
-        fire = np.asarray(ds["c_fire"].values, dtype=np.float64).reshape(-1) if "c_fire" in ds else np.zeros(land.size)
+        if ds.attrs.get("land_use_change") == "clearing" and "f_luc" not in ds:
+            raise ValueError("the run had land-use change, but its tape has no f_luc")
+        fire, land_use = (np.asarray(ds[k].values, dtype=np.float64).reshape(-1) if k in ds else np.zeros(land.size)
+                          for k in ("c_fire", "f_luc"))
     with np.load(restart_start) as a, np.load(restart_end) as b:
         for path, z in ((restart_start, a), (restart_end, b)):
             if "carbon_C_wood" not in z:
@@ -84,7 +90,10 @@ def check_year(tape, restart_start, restart_end, *, dated_start=True):
         if dates != [int(year) if dated_start else dates[0], int(year) + 1]:
             raise ValueError(f"restarts of {dates} (in years) do not bound the tape's year {year}")
         d = sum(np.asarray(b[f"carbon_{p}"], float) - np.asarray(a[f"carbon_{p}"], float) for p in POOLS)
-    budget = flux_budget(f["c_gpp"], f["c_r_auto"], f["c_r_het"], f["c_unmet_npp_deficit"], DAYS, fire)
+        for z, sign in ((a, -1), (b, 1)):
+            if "cover_year" in z:
+                d = d + sign * sum(np.asarray(z[f"product_{p}"], float) for p in PRODUCTS)
+    budget = flux_budget(f["c_gpp"], f["c_r_auto"], f["c_r_het"], f["c_unmet_npp_deficit"], DAYS, fire, land_use)
     return *closure(d[land], budget[land], f["c_gpp"][land] * DAYS), land
 
 
