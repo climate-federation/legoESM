@@ -321,7 +321,7 @@
   },
   "pe_mpas.fp64.flow": {
    "deck": {
-    "variant": "ico4L8 cfg=74fde6ca50",
+    "variant": "ico4L8 cfg=cc6174d502",
     "mass0": 5.201843945109927e+18,
     "energy0": [
      1.2943361650131162e+24
@@ -351,7 +351,7 @@
   },
   "pe_mpas.fp32.flow": {
    "deck": {
-    "variant": "ico4L8 cfg=3916ba2976",
+    "variant": "ico4L8 cfg=be507e57a9",
     "mass0": 5.201843944627785e+18,
     "energy0": [
      1.2943361562344143e+24
@@ -538,7 +538,7 @@
   },
   "ocean_mpas.fp32": {
    "deck": {
-    "variant": "ico3L8 cfg=9e4b7033bd",
+    "variant": "ico3L8 cfg=09bc78f112",
     "mass0": 1.9951228311211292e+18,
     "energy0": [
      -3.468606054973542e+23,
@@ -666,7 +666,7 @@
   },
   "nh_mpas.fp64.flow": {
    "deck": {
-    "variant": "ico4L20 cfg=32cb4d4043",
+    "variant": "ico4L20 cfg=927de989d2",
     "mass0": 5.279660541984701e+18,
     "energy0": [
      1.409922685608915e+24
@@ -700,7 +700,7 @@
   },
   "nh_mpas.fp32.flow": {
    "deck": {
-    "variant": "ico4L20 cfg=cc13ad59c0",
+    "variant": "ico4L20 cfg=bae5c2bd8c",
     "mass0": 5.279660513850096e+18,
     "energy0": [
      1.4099226929939088e+24
@@ -788,7 +788,7 @@
   },
   "nh_plane.fp64.flow": {
    "deck": {
-    "variant": "20x4x20 cfg=502b369008",
+    "variant": "20x4x20 cfg=661a84136b",
     "mass0": 12118982150.93695,
     "energy0": [
      2637129406033958.0
@@ -827,7 +827,7 @@
   },
   "nh_plane.fp32.flow": {
    "deck": {
-    "variant": "20x4x20 cfg=8d42acc18d",
+    "variant": "20x4x20 cfg=f896b54754",
     "mass0": 12118982139.528795,
     "energy0": [
      2637129399498907.5
@@ -952,7 +952,7 @@
   },
   "pe_speedy.fp64.flow": {
    "deck": {
-    "variant": "T30L8 cfg=b2ded982bb",
+    "variant": "T30L8 cfg=a947c53542",
     "mass0": 5.20184394510992e+18,
     "energy0": [
      1.3021047861876016e+24
@@ -986,7 +986,7 @@
   },
   "pe_speedy.fp32": {
    "deck": {
-    "variant": "T30L8 cfg=f709e41a14",
+    "variant": "T30L8 cfg=9b5402bee9",
     "mass0": 5.267028074094505e+18,
     "energy0": [
      1.3279859246404382e+24
@@ -1021,7 +1021,7 @@
   },
   "pe_speedy.fp32.flow": {
    "deck": {
-    "variant": "T30L8 cfg=654bc85b03",
+    "variant": "T30L8 cfg=a43189423d",
     "mass0": 5.20184924516528e+18,
     "energy0": [
      1.302106171047067e+24
