@@ -834,9 +834,10 @@ def clm5_two_stream(vai, f_leaf, rhol, taul, rhos, taus, xl, cosz,
     c1 = om * betai
     h = jnp.sqrt(b * b - c1 * c1) / avmu
     # K = h is a removable singularity (CLM5 leaves it unguarded): step off it, as far as
-    # costs the least accuracy.
+    # costs the least accuracy, and keep the derivative with sun height.
     gap = jnp.sqrt(jnp.finfo(h.dtype).eps)
-    ext = jnp.where(jnp.abs(ext - h) < gap * h, h * (1.0 + gap), ext)
+    ext = ext + jax.lax.stop_gradient(
+        jnp.where(jnp.abs(ext - h) < gap * h, h * (1.0 + gap) - ext, 0.0))
     t0 = avmu * ext
     d = t0 * om * betad
     f = t0 * om * (1.0 - betad)
@@ -926,23 +927,23 @@ def clm5_canopy_light(sw_down, cos_zenith, alb_vis, alb_nir, ground, share, elai
     col = lambda x: jnp.broadcast_to(x, sw_down.shape)[:, None]
     vai = elai + esai
     kinds = jnp.clip(jnp.round(pft_index).astype(jnp.int32), 0, _N_CLM_PFT - 1)
-    absorbed = []
-    for band, (s_dir, s_dif, alb) in enumerate(((par_dir, par_dif, alb_vis),
-                                                (nir_dir, nir_dif, alb_nir))):
+    parts = []     # of what a band leaves in the column: sunlit leaves, shaded leaves, ground
+    for band, (s_dir, s_dif) in enumerate(((par_dir, par_dif), (nir_dir, nir_dif))):
         xl, optics = _leaf_optics(kinds, band)
         beam, diffuse = clm5_two_stream(
             vai, elai / jnp.maximum(vai, _CLM_MPE), *optics, xl, col(cos_zenith),
             col(ground[band]), col(fcansno), _CLM_OMEGA_SNOW[band])
-        own = [col(s_dir) * d + col(s_dif) * i for d, i in zip(beam[1:], diffuse[1:])]
-        total = jnp.sum(share * sum(own), axis=1)
-        lit = total > 0.0
-        scale = jnp.where(lit, (1.0 - alb) * (s_dir + s_dif) / jnp.where(lit, total, 1.0), 0.0)
-        absorbed.append([col(scale) * x for x in own])
-    visible, infrared = absorbed
-    total = (1.0 - alb_vis) * (par_dir + par_dif)
-    lit = total > 0.0
-    ultra = col(jnp.where(lit, (1.0 - _RHO_UV) * uv / jnp.where(lit, total, 1.0), 0.0))
-    sun, sha, soil = (v * (1.0 + ultra) + n for v, n in zip(visible, infrared))
+        lit = s_dir + s_dif > 0.0
+        f_dif = col(jnp.where(lit, s_dif / jnp.where(lit, s_dir + s_dif, 1.0), 1.0))
+        own = [(1.0 - f_dif) * d + f_dif * i for d, i in zip(beam[1:], diffuse[1:])]
+        total = col(jnp.sum(share * sum(own), axis=1))
+        some = total > 0.0           # else all is reflected; the ground takes any remainder
+        parts.append([jnp.where(some, x / jnp.where(some, total, 1.0), rest)
+                      for x, rest in zip(own, (0.0, 0.0, 1.0))])
+    in_vis, in_nir = (1.0 - alb_vis) * (par_dir + par_dif), (1.0 - alb_nir) * (nir_dir + nir_dif)
+    visible = [col(in_vis) * p for p in parts[0]]
+    sun, sha, soil = (col(in_vis + (1.0 - _RHO_UV) * uv) * v + col(in_nir) * n
+                      for v, n in zip(*parts))
     phi1, phi2 = _clm5_leaf_angle(xl)
     cz = jnp.maximum(col(cos_zenith), _CLM_COSZ_MIN)
     depth = jnp.minimum((phi1 + phi2 * cz) / cz * vai, _CLM_EXP_MAX)
