@@ -33,12 +33,19 @@ Rules the forms follow
 * Truncated uniform bins (diameters) are shifted by half a bin.
 * Tests become C2 steps, minima, maxima and positive parts of the aerosol numbers C1.  All
   are exact outside their band and hard at width 0.
-* Settling takes at most the cloud water of a level out of it.  WRF has no such limit where
-  w < 0.1 m/s: a 1 m level can lose several times its cloud water in 300 s.
-* Rain that collides with snow or cloud ice is ONE process with one extent
-  (``conserving_collisions``): what the rain loses is what snow and graupel gain.  WRF
-  limits and scales the three masses one by one and makes water, up to 2.8 kg/m^2 in one
-  60 s step of a deep column (7.7 % of its condensate).
+* The water budget closes (``close_water_budget``), level by level and in the column, where
+  WRF's does not:
+
+  - rain that collides with snow or cloud ice is ONE process with one extent: what the rain
+    loses is what snow and graupel gain.  WRF limits and scales the three masses one by one
+    and makes water, up to 2.8 kg/m^2 in one 60 s step of a deep column (7.7 % of its
+    condensate);
+  - falling water moves between levels that hold ``rho dz`` of dry air at the START of the
+    step.  WRF divides the fluxes by the density after the heating of the step: up to
+    0.14 kg/m^2 in one 300 s step;
+  - settling takes at most the cloud water of a level out of it.  WRF has no such limit
+    where w < 0.1 m/s: a 1 m level can lose several times its cloud water in 300 s;
+  - traces below 1e-12 kg/kg of a species, which WRF deletes, go to the vapour.
 * Heavy rain of many small drops with graupel, where WRF reads past the end of its
   rain-graupel tables (module docstring of :mod:`.thompson_wrf`): the last entry is kept.
 
@@ -56,7 +63,7 @@ compiled Fortran:
 * 60 steps of 20 s, 8 columns: ice number +0.2 % together, +2 % at most; cloud water +1 %,
   +4 % at most; precipitation within 0.1 % in six columns, +8 % in a cold Arctic one
   (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for 31.4 kg/m^2).
-  That last difference is the water WRF makes: with ``conserving_collisions=False`` the
+  That last difference is the water WRF makes: with ``close_water_budget=False`` the
   column rains 31.4 kg/m^2.
 * A cloud at the edge of vanishing (99 to 100 % evaporated or frozen out within the step)
   keeps 40 to 50 % less water than WRF: its last 5 % go smoothly.
@@ -179,9 +186,9 @@ class ThompsonSmoothing(NamedTuple):
     #: Interpolate the tables and use a continuous droplet shape; ``False``: WRF's
     #: whole-number indices [-].
     table_interpolation: bool = True
-    #: Close the water of rain colliding with snow and cloud ice, which WRF leaves open;
-    #: ``False``: WRF's own limits [-].
-    conserving_collisions: bool = True
+    #: Close the water budget where WRF leaves it open (rain colliding with snow and cloud
+    #: ice, falling water); ``False``: WRF's own limits and densities [-].
+    close_water_budget: bool = True
     #: Ice supersaturation tests at 0.25 (dust) and 0.40 (solution drops) [-].
     ice_supersaturation_width: float = 0.05
     #: Water supersaturation test of the dust nuclei, centred on 0 [-].
@@ -239,14 +246,14 @@ _LN_DIGITS = np.log(np.arange(1, _DIGITS + 2))
 #: ln of the mean of v over the mean of v truncated to its first digit, v log-uniform.
 _DECADE_SHIFT = math.log(_DIGITS / np.sum(np.arange(1, _DIGITS + 1) * np.diff(_LN_DIGITS)))
 _X_LO, _X_HI = 1, 48                 # whole-degree nodes of the freezing tables
-_X_MIN = 0.01                        # E(x) held below (WRF: no freezing at x <= 0)
+_X_MIN = 1.0e-6                      # E(x) held below (WRF: no freezing at x <= 0)
 _LOG10_IN_MAX, _T_ADJ = 6.0, 3.0     # Nt_IN(55) = 1e6; T_adjust = 3 - log10 N_IN
 _M_IN_1E3, _M_IN_1E6 = 28, 55        # ice-nuclei indices with T_adjust = 0 and -3
 
 
 def validate_thompson_smoothing(sm: ThompsonSmoothing) -> None:
     """Refuse a switch that is not a bool and widths that are not static numbers in range."""
-    for name in ("table_interpolation", "conserving_collisions"):
+    for name in ("table_interpolation", "close_water_budget"):
         if not isinstance(getattr(sm, name), bool):
             raise ValueError(f"ThompsonSmoothing.{name} must be True or False, "
                              f"got {getattr(sm, name)!r}")
