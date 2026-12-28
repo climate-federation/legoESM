@@ -93,7 +93,7 @@ def test_pieces_continue_from_the_last_state(tmp_path):
         T.start(tmp_path / "other", _spun_up(tmp_path, year_final=1916)[0])
 
 
-def test_a_leap_takes_out_the_plants_of_the_years_left_out(tmp_path):
+def test_a_leap_takes_out_the_plants_of_the_years_left_out(tmp_path, monkeypatch):
     from legoesm.land.carbon.config import CarbonState
     folder = tmp_path / "S3"
     folder.mkdir()
@@ -114,11 +114,22 @@ def test_a_leap_takes_out_the_plants_of_the_years_left_out(tmp_path):
         dated = json.loads(str(z["metadata_json"]))
         assert (dated["year"], dated["year_final"], dated["leapt_from"], dated["carbon_parameters"]) == (1720, 1720, 1703, "default")
         np.testing.assert_array_equal(z["theta"], np.arange(3.0))
+        assert float(z["t_end_s"]) == 0.0
     (tmp_path / "spinup.yaml").write_text(yaml.safe_dump(BASE))
     config = yaml.safe_load(T.next_piece(tmp_path, "S3", 2).read_text())
     assert (config["forcing"]["year_start"], config["forcing"]["year_end"]) == (1720, 1721)
     with pytest.raises(ValueError, match="cannot leap"):
         T.leap(tmp_path, "S3", 1720, None)
+    # Two years later: they are checked before their last state leaves the list.
+    for year in (1721, 1722):
+        shutil.copy(folder / "restart_1720_d000h00.npz", folder / f"restart_{year}_d000h00.npz")
+    asked = []
+    monkeypatch.setattr(T, "check", lambda *a: asked.append(a) or {1720})
+    with pytest.raises(ValueError, match="1721 is not finished"):
+        T.leap(tmp_path, "S3", 1740, {1720: now, 1740: now}.__getitem__)
+    monkeypatch.setattr(T, "check", lambda *a: {1720, 1721})
+    T.leap(tmp_path, "S3", 1740, {1720: now, 1740: now}.__getitem__)
+    assert asked == [(tmp_path, "S3")] and sorted(T.states(folder)) == [1720, 1721, 1740]
 
 
 def test_finished_years_enter_the_table_and_a_leak_stops_the_run(tmp_path, capsys):

@@ -18,6 +18,7 @@ S1, S5 and S6 start in 1921 from the states of S2, S3 and S4.
     trendy_runs.py leap --root RUNS --run S3 --to 1720                         # leaves out the years up to 1720
 
 The last is not for the protocol but for ``fit_slow_carbon.py``, which needs the fluxes of single years.
+The first year after a leap adjusts to the plants, CO2 and weather of its time: take the second.
 """
 
 from __future__ import annotations
@@ -129,7 +130,8 @@ def leap(root, run, year, cover):
     """The last state of ``run`` becomes its state of January 1 of a later ``year``.
 
     The plants cleared in between are taken out and forgotten: as litter and products of many years at
-    once they would spoil the fluxes of ``year``.  Such a run gives fluxes of single years, not a budget.
+    once they would spoil the fluxes that follow.  Such a run gives fluxes of single years, not a budget;
+    the carbon of its finished years is checked here, because their last state leaves the list.
 
     cover : function year -> plant cover of every place ``(ncol, 17)``.
     """
@@ -139,6 +141,8 @@ def leap(root, run, year, cover):
     last, path = max(states(folder).items())
     if not last < year <= LAST_YEAR:
         raise ValueError(f"{run} is at {last}: cannot leap to {year}")
+    if len(states(folder)) > 1 and last - 1 not in check(root, run):
+        raise ValueError(f"{run}: the year {last - 1} is not finished")
     with np.load(path, allow_pickle=False) as z:
         data = {k: z[k] for k in z.files}
     carbon = CarbonState(**{k: data[f"carbon_{k}"] for k in CarbonState._fields})
@@ -146,7 +150,7 @@ def leap(root, run, year, cover):
     left, _ = clear_plants(carbon, nothing, cover(int(data["cover_year"])), cover(year))
     data |= {f"carbon_{k}": np.asarray(v) for k, v in left._replace(C_lit=carbon.C_lit)._asdict().items()}
     data |= {f"product_{k}": v for k, v in nothing._asdict().items()}
-    data |= {"cover_year": np.int64(year), "metadata_json": json.dumps(
+    data |= {"cover_year": np.int64(year), "t_end_s": np.zeros_like(data["t_end_s"]), "metadata_json": json.dumps(
         {**json.loads(str(data["metadata_json"])), "year": year, "year_final": year, "leapt_from": last})}
     np.savez_compressed(folder / f"restart_{year}_d000h00.npz", **data)
     path.rename(folder / f"left_{path.name}")
