@@ -1,22 +1,25 @@
 """FP64 matrix products of the spectral transforms: native against emulated by 8-bit products.
 
 arXiv:2609.37693 (issue 2762) builds FP64 matrix products from low-precision ones
-(Ozaki scheme II).  NVIDIA's cuBLAS holds the same kind of emulation since CUDA 13.0
-update 2.  This script calls that library through ctypes, without model code and
-without a new dependency, on the operands the model itself multiplies, and times:
+(Ozaki scheme II).  NVIDIA's cuBLAS 13 holds an emulation of the same kind.  This script
+calls that library through ctypes, without model code and without a new dependency, on
+the operands the model itself multiplies.  Each product is timed in two layouts:
 
-  model_call         the FP64 product in complex numbers, as einsum hands the real
-                     Legendre matrix and the complex field to cuBLAS
-  model_call_forced  the same call with the emulation forced: what the environment
-                     variable alone would do
-  native             the same numbers as a real product, two real columns per complex
-                     one; the FP64 baseline
-  automatic          that product, emulated where cuBLAS expects a gain
-  forced             emulated wherever cuBLAS can, number of digits chosen from the data
-  forced55           the same with 55 bits (cuBLAS's fixed number, used in the paper)
-  int8_only          the 8-bit products a residue scheme needs, without any conversion
+  complex    as einsum hands it to cuBLAS: the real Legendre matrix made complex
+  real       the same numbers, two real columns per complex one: half the operations
+             (the wind step's matrix is truly complex, its real form saves nothing)
 
-With ``--cpu-only`` it compares the accuracy of the paper's scheme with the native
+and in four modes:
+
+  native     the FP64 units
+  automatic  emulated where cuBLAS expects a gain: the effect of its environment variable
+  forced     emulated wherever cuBLAS can, number of digits chosen from the data
+  forced55   the same with 55 bits (cuBLAS's fixed number, used in the paper)
+
+A last row, int8, times the 8-bit products of a residue scheme alone, all in one call and
+without any conversion.
+
+With ``--cpu-only`` the script compares the accuracy of the paper's scheme with the native
 product instead.  docs/performance/issue2762/paper_assessment.md holds the question and
 the numbers that decide it.  Run on one GPU, with the CUDA 13 libraries on
 LD_LIBRARY_PATH (JAX itself stays on the CPU, it only prepares the operands):
@@ -37,12 +40,13 @@ from unittest import mock
 
 import numpy as np
 
-INT8_PRODUCTS = 15  # coprime moduli <= 256 with product > K * 2^107, inner size K = 9 ... 1762
+INT8_PRODUCTS = 15  # coprime moduli <= 256 with product > K * 2^107, inner size K = 11 ... 2052
 MATH_DEFAULT, MATH_FP64_EMULATED = 0, 8  # cublasMath_t
 PERFORMANT, EAGER = 1, 2  # cublasEmulationStrategy_t
 BITS_DYNAMIC, BITS_FIXED = 0, 1  # cudaEmulationMantissaControl
-REAL64, COMPLEX64X2, INT8, INT32 = 1, 5, 3, 10  # cudaDataType
+INT8, INT32 = 3, 10  # cudaDataType
 COMPUTE_INT32 = 72  # cublasComputeType_t
+WORKSPACE = 8 << 30  # bytes; the emulation never needs more (cuBLAS manual, 1.5.2.3)
 
 
 def model_products(truncation, n_levels, seed=0):
@@ -112,9 +116,15 @@ def as_real(a, b):
     return a, b
 
 
+def spread(size, count):
+    """At most ``count`` indices, evenly spread over ``size``."""
+    return np.unique(np.linspace(0, size - 1, count).astype(int))
+
+
 def cut(x, axis, bits=53):
     """Each entry cut to ``bits`` bits below the largest of its row (or column): the only
-    loss of the paper's scheme, whose integer product is exact and rounded once."""
+    loss of the paper's scheme, whose integer product is exact and rounded once.  (Below,
+    80-bit sums stand in for the exact ones; the test measures that this does not matter.)"""
     _, e = np.frexp(np.max(np.abs(x), axis=axis, keepdims=True))
     return np.ldexp(np.trunc(np.ldexp(x, bits - e)), e - bits)
 
@@ -123,7 +133,7 @@ def accuracy(name, a, b, columns=24):
     """Errors of the native product and of the paper's scheme against an 80-bit product,
     on some of the columns; per row of the result, over all batches and columns."""
     a, b = as_real(a, b)
-    b = b[..., np.unique(np.linspace(0, b.shape[-1] - 1, columns).astype(int))]
+    b = b[..., spread(b.shape[-1], columns)]
     wide = np.longdouble
     exact = np.matmul(a.astype(wide), b.astype(wide))
     size = np.sqrt(np.sum(exact**2, axis=-1))  # (batch, row)
@@ -158,6 +168,9 @@ class Cublas:
         self.blas = ctypes.CDLL("libcublas.so.13")
         self.handle = ctypes.c_void_p()
         self.ok(self.blas.cublasCreate_v2(ctypes.byref(self.handle)))
+        # the manual recommends memory of its own for the emulation: no allocation while timed
+        workspace = self.alloc(WORKSPACE)
+        self.ok(self.blas.cublasSetWorkspace(self.handle, workspace, ctypes.c_size_t(WORKSPACE)))
 
     @staticmethod
     def ok(status):
@@ -198,188 +211,122 @@ class Cublas:
 
     def mode(self, name):
         """Set the emulation switches of the handle for one row."""
-        emulate = "forced" in name or name == "automatic"
-        self.ok(
-            self.blas.cublasSetMathMode(
-                self.handle, MATH_FP64_EMULATED if emulate else MATH_DEFAULT
-            )
-        )
-        self.ok(
-            self.blas.cublasSetEmulationStrategy(
-                self.handle, PERFORMANT if name == "automatic" else EAGER
-            )
-        )
-        self.ok(
-            self.blas.cublasSetFixedPointEmulationMantissaControl(
-                self.handle, BITS_FIXED if name == "forced55" else BITS_DYNAMIC
-            )
-        )
+        math = MATH_DEFAULT if name == "native" else MATH_FP64_EMULATED
+        strategy = PERFORMANT if name == "automatic" else EAGER
+        bits = BITS_FIXED if name == "forced55" else BITS_DYNAMIC
+        self.ok(self.blas.cublasSetMathMode(self.handle, math))
+        self.ok(self.blas.cublasSetEmulationStrategy(self.handle, strategy))
+        self.ok(self.blas.cublasSetFixedPointEmulationMantissaControl(self.handle, bits))
 
-    def product(self, a, b, c, batch, m, k, n, kind):
+    def product(self, a, b, c, batch, m, k, n, dtype):
         """C = A B for row-ordered batches: cuBLAS stores by columns, so it gets C' = B' A'.
 
         8-bit products take ``b`` with its last two axes swapped, (batch, N, K)."""
-        ll = ctypes.c_longlong
-        one, zero = (ctypes.c_double * 2)(1.0, 0.0), (ctypes.c_double * 2)(0.0, 0.0)
-        if (
-            kind == INT8
-        ):  # on the tensor cores only with B' transposed and n, k, all row lengths multiples of 4
+        h, ll = self.handle, ctypes.c_longlong
+        # per operand: pointer, (type,) row length, distance between batches
+        if dtype == np.int8:
+            # the tensor cores need B' transposed and n, k and all row lengths multiples of 4
             one, zero = ctypes.byref(ctypes.c_int(1)), ctypes.byref(ctypes.c_int(0))
-            self.ok(
-                self.blas.cublasGemmStridedBatchedEx(
-                    self.handle,
-                    1,
-                    0,
-                    n,
-                    m,
-                    k,
-                    one,
-                    b,
-                    INT8,
-                    k,
-                    ll(n * k),
-                    a,
-                    INT8,
-                    k,
-                    ll(m * k),
-                    zero,
-                    c,
-                    INT32,
-                    n,
-                    ll(m * n),
-                    batch,
-                    COMPUTE_INT32,
-                    -1,
-                )
-            )
-            return
-        d_or_z = "Z" if kind == COMPLEX64X2 else "D"
-        if batch == 1:  # as XLA does
-            self.ok(
-                getattr(self.blas, f"cublas{d_or_z}gemm_v2")(
-                    self.handle, 0, 0, n, m, k, one, b, n, a, k, zero, c, n
-                )
-            )
+            left, right = (b, INT8, k, ll(n * k)), (a, INT8, k, ll(m * k))
+            out = c, INT32, n, ll(m * n)
+            call = self.blas.cublasGemmStridedBatchedEx
+            args = (h, 1, 0, n, m, k, one, *left, *right, zero, *out, batch, COMPUTE_INT32, -1)
         else:
-            self.ok(
-                getattr(self.blas, f"cublas{d_or_z}gemmStridedBatched")(
-                    self.handle,
-                    0,
-                    0,
-                    n,
-                    m,
-                    k,
-                    one,
-                    b,
-                    n,
-                    ll(k * n),
-                    a,
-                    k,
-                    ll(m * k),
-                    zero,
-                    c,
-                    n,
-                    ll(m * n),
-                    batch,
-                )
+            one, zero = (ctypes.c_double * 2)(1.0, 0.0), (ctypes.c_double * 2)(0.0, 0.0)
+            routine = "cublasZgemm" if dtype == np.complex128 else "cublasDgemm"
+            if batch == 1:  # as XLA does
+                call = getattr(self.blas, routine + "_v2")
+                args = h, 0, 0, n, m, k, one, b, n, a, k, zero, c, n
+            else:
+                left, right, out = (b, n, ll(k * n)), (a, k, ll(m * k)), (c, n, ll(m * n))
+                call = getattr(self.blas, routine + "StridedBatched")
+                args = h, 0, 0, n, m, k, one, *left, *right, zero, *out, batch
+        self.ok(call(*args))
+
+
+def time_product(lib, name, a, b, repeats):
+    """Rows of one product: times per layout and mode, error against an 80-bit product."""
+    calls, buffers, times, results = {}, [], {}, {}
+    in_a_row = 10 if np.iscomplexobj(b) else 1  # the model's products are short: time several
+
+    def prepare(layout, x, y, result_type, modes):
+        batch, m, k = x.shape
+        n = y.shape[1 if layout == "int8" else 2]
+        out = lib.alloc(np.dtype(result_type).itemsize * batch * m * n)
+        px, py = lib.put(x), lib.put(y)
+        buffers.extend((px, py, out))
+        for mode in modes:
+            calls[layout, mode] = (
+                (batch, m, k, n),
+                lambda: lib.product(px, py, out, batch, m, k, n, x.dtype),
+                lambda: lib.get(out, (batch, m, n), result_type),
             )
 
-
-REAL_MODES = ("native", "automatic", "forced", "forced55")
-
-
-def time_product(lib, name, a, b, repeats, reference_batches=2):
-    """Rows of one product: median time per mode, error against an 80-bit product."""
-    batch, m, k = a.shape
-    n = b.shape[-1]
-    pick = np.unique(np.linspace(0, batch - 1, reference_batches).astype(int))
-    rows, times, results = [], {}, {}
-    of_model = np.iscomplexobj(b)
-    base = dict(case=name, model_shape=[int(x) for x in (batch, m, k, n)] if of_model else None)
+    modes = "native", "automatic", "forced", "forced55"
     ar, br = as_real(a, b)
-    mr, kr, nr = ar.shape[1], ar.shape[2], br.shape[2]
-    base["real_shape"] = [int(x) for x in (batch, mr, kr, nr)]
-    sub = (
-        slice(None, min(mr, 128)),
-        slice(None, min(nr, 32)),
-    )  # part of the product checked in 80 bits
-    exact = np.matmul(
-        ar[pick][:, sub[0]].astype(np.longdouble), br[pick][..., sub[1]].astype(np.longdouble)
-    )
-
-    calls, buffers = {}, []
-    pa, pb = lib.put(ar), lib.put(br)
-    pc = lib.alloc(8 * batch * mr * nr)
-    buffers += [pa, pb, pc]
-    for mode in REAL_MODES:
-        calls[mode] = (
-            lambda: lib.product(pa, pb, pc, batch, mr, kr, nr, REAL64),
-            lambda: lib.get(pc, (batch, mr, nr), np.float64),
-        )
-    if of_model:
-        za, zb = lib.put(a.astype(np.complex128)), lib.put(b.astype(np.complex128))
-        zc = lib.alloc(16 * batch * m * n)
-        buffers += [za, zb, zc]
-        for mode in ("model_call", "model_call_forced"):
-            calls[mode] = (
-                lambda: lib.product(za, zb, zc, batch, m, k, n, COMPLEX64X2),
-                lambda: complex_as_real(
-                    lib.get(zc, (batch, m, n), np.complex128), np.iscomplexobj(a)
-                ),
-            )
-    k4, n4 = -(-kr // 4) * 4, -(-nr // 4) * 4
+    prepare("real", ar, br, np.float64, modes)
+    if np.iscomplexobj(b):
+        prepare("complex", a.astype(complex), b.astype(complex), np.complex128, modes)
+    batch, m, k = ar.shape
+    n4, k4 = (-(-x // 4) * 4 for x in (br.shape[2], k))
     rng = np.random.default_rng(1)
-    ia = lib.put(rng.integers(-128, 128, (batch, mr, k4), dtype=np.int8))
-    ib = lib.put(rng.integers(-128, 128, (batch, n4, k4), dtype=np.int8))
-    ic = lib.alloc(4 * batch * mr * n4)
-    buffers += [ia, ib, ic]
-    calls["int8_only"] = lambda: lib.product(ia, ib, ic, batch, mr, k4, n4, INT8), None
+    residues = (
+        rng.integers(-128, 128, (INT8_PRODUCTS * batch, i, k4), dtype=np.int8) for i in (m, n4)
+    )
+    prepare("int8", *residues, np.int32, ("native",))
 
-    for _ in range(repeats):  # the modes take turns; each timed call follows an untimed one
-        for mode, (call, result) in calls.items():
-            lib.mode(mode)
+    for _ in range(repeats):  # the rows take turns; each timed call follows an untimed one
+        for row, (_, call, result) in calls.items():
+            lib.mode(row[1])
             call()
             lib.sync()
             start = time.perf_counter()
-            call()
+            for _ in range(in_a_row):
+                call()
             lib.sync()
-            times.setdefault(mode, []).append(1e3 * (time.perf_counter() - start))
-            if result and mode not in results:
-                results[mode] = result()
+            times.setdefault(row, []).append(1e3 * (time.perf_counter() - start) / in_a_row)
+            if row[0] != "int8" and row not in results:
+                results[row] = result()
+                if row[0] == "complex":
+                    results[row] = complex_as_real(results[row], np.iscomplexobj(a))
     lib.free(*buffers)
 
-    native = results["native"]
-    for mode, ms in times.items():
-        factor = INT8_PRODUCTS if mode == "int8_only" else 1
+    part = spread(batch, 8), spread(m, 128), spread(br.shape[2], 32)  # checked in 80 bits
+    exact = np.matmul(
+        ar[np.ix_(*part[:2])].astype(np.longdouble),
+        br[part[0]][..., part[2]].astype(np.longdouble),
+    )
+    native, rows = results["real", "native"], []
+    best = min(np.median(times[x, "native"]) for x in ("real", "complex") if (x, "native") in times)
+    for (layout, mode), ms in times.items():
         row = dict(
-            base,
+            case=name,
+            layout=layout,
             mode=mode,
-            products=factor,
-            ms=[factor * t for t in ms],
-            median_ms=factor * float(np.median(ms)),
+            shape=[int(x) for x in calls[layout, mode][0]],
+            ms=ms,
+            median_ms=float(np.median(ms)),
         )
-        if mode in results:
-            got = results[mode]
-            err = np.abs(got[pick][:, sub[0], sub[1]] - exact)
+        if layout != "int8":
+            got = results[layout, mode]
             row.update(
-                relative_l2_error=float(np.sqrt(np.sum(err**2) / np.sum(exact**2))),
-                # False: the emulation ran; True: cuBLAS took the native product
-                same_bits_as_unforced=bool(
-                    np.array_equal(
-                        got, results["model_call" if mode.startswith("model_call") else "native"]
-                    )
+                relative_l2_error=float(
+                    np.linalg.norm((got[np.ix_(*part)] - exact).astype(float))
+                    / np.linalg.norm(exact.astype(float))
                 ),
                 relative_l2_difference_to_native=float(
                     np.linalg.norm(got - native) / np.linalg.norm(native)
                 ),
+                # True: every number is the native one, so the FP64 units most likely did it
+                same_as_native=bool(np.array_equal(got, results[layout, "native"])),
             )
         rows.append(row)
         print(
-            f"{name:18s} {mode:18s} {row['median_ms']:10.4f} ms  native/this "
-            f"{np.median(times['native']) / row['median_ms']:7.3f}  "
-            f"error {row.get('relative_l2_error', float('nan')):.1e}  to native "
-            f"{row.get('relative_l2_difference_to_native', float('nan')):.1e}  "
-            f"same bits as unforced {row.get('same_bits_as_unforced')}",
+            f"{name:18s} {layout:8s} {mode:10s} {row['median_ms']:10.4f} ms  "
+            f"best native/this {best / row['median_ms']:7.3f}  "
+            f"error {row.get('relative_l2_error', float('nan')):.1e}  "
+            f"to native {row.get('relative_l2_difference_to_native', float('nan')):.1e}  "
+            f"same as native {row.get('same_as_native')}",
             flush=True,
         )
     return rows
