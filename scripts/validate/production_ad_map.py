@@ -637,7 +637,9 @@ def follow_trace_condensate():
     For training the MG2 scheme holds amounts below ``MG2_TRACE_GRADIENT_FLOOR``
     (1e-7 kg/kg) constant in the gradient.  A finite difference moves them, so it
     disagrees by design (#2679).  Here the hold starts at ``MG2_QSMALL`` (1e-18),
-    where the scheme itself treats the amount as absent.  Values do not change."""
+    where the scheme itself treats the amount as absent.  Values do not change.
+    One way, for the whole process, and before anything is traced: a compiled
+    function keeps the threshold it was traced with."""
     from legoesm.atmosphere.physics.microphysics import _warm_rain
     _warm_rain.MG2_TRACE_GRADIENT_FLOOR = _warm_rain.MG2_QSMALL
 
@@ -1072,12 +1074,15 @@ def build_parser():
                     help="fixed seed per column for the radiation's cloud "
                          "subcolumns, in AD and FD alike; off = the model's "
                          "draw, which a finite difference redraws (#2679)")
-    ap.add_argument("--follow-trace-condensate", default=True,
+    ap.add_argument("--follow-trace-condensate", default=None,
                     action=argparse.BooleanOptionalAction,
-                    help="differentiate through condensate below 1e-7 kg/kg, "
-                         "which the scheme holds constant in the training "
-                         "gradient; off = the training gradient, where a "
-                         "finite difference disagrees by design (#2679)")
+                    help="gradient only, values unchanged: follow condensate "
+                         "down to 1e-18 kg/kg instead of holding it constant "
+                         "below 1e-7 as the training gradient does, where a "
+                         "finite difference disagrees by design (#2679). "
+                         "Default: off for loops, memory, modmem and timing, "
+                         "which profile the training gradient; on for every "
+                         "other stage and for --check-windows")
     ap.add_argument("--per-knob", action="store_true",
                     help="params stage: AD vs FD per knob instead of one direction")
     ap.add_argument("--only", default="",
@@ -1149,6 +1154,14 @@ def main(argv=None):
     RAD_FP64 = a.rad_fp64
     if a.h_sweep:
         H_SWEEP = (100.0, 10.0, 1.0, 0.1, 0.01)
+    if a.follow_trace_condensate is None:
+        a.follow_trace_condensate = a.check_windows or a.stage not in (
+            "loops", "memory", "modmem", "timing")
+    elif a.check_windows and not a.follow_trace_condensate:
+        raise SystemExit("--check-windows judges the gradient by finite "
+                         "differences, which move the trace condensate the "
+                         "training gradient holds constant; drop "
+                         "--no-follow-trace-condensate")
     print(f"stage={a.stage} res={a.resolution} n_steps={a.n_steps} "
           f"x64={jax.config.jax_enable_x64} backend={jax.default_backend()} "
           f"schedule={a.schedule} checkpoints={a.checkpoints} "
