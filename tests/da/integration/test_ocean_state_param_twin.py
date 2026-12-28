@@ -129,11 +129,12 @@ def test_parameters_in_the_state_step_like_a_model_built_with_them(ocean, change
         ParamModel(model).step(augment_state(start, {"g": 9.0}), _DT)
 
 
+@pytest.mark.parametrize("days", [1, pytest.param(5, marks=pytest.mark.slow)])
 @pytest.mark.parametrize("ocean", ["latlon", "tripole", "mpas"], indirect=True)
-def test_joint_gradient_matches_finite_differences(ocean):  # noqa: F811
-    """One day; the parameter on its own as well, d J / d ln K_v.  The observations are those of the plain
+def test_joint_gradient_matches_finite_differences(ocean, days):  # noqa: F811
+    """The parameter on its own as well, d J / d ln K_v.  The observations are those of the plain
     model, so J_o = 0 at (true state, true K_v) also checks the augmented rollout."""
-    obs, n_steps = _window(_truth(ocean), 1)
+    obs, n_steps = _window(_truth(ocean), days)
     j = _joint(ocean, "log")
     J_b = 0.5 * float(jnp.sum(((j["x_t"] - j["x_b"]) / j["sigma"]) ** 2))
     assert abs(float(jax.jit(_cost(j, obs, n_steps))(j["x_t"])) - J_b) <= 1e-12 * J_b
