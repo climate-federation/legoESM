@@ -40,19 +40,27 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import make_fixture as mf  # noqa: E402
-import patch_dump  # noqa: E402
+
+
+def _sibling(name):
+    """A script of this directory; other oracles have a make_fixture.py too."""
+    spec = importlib.util.spec_from_file_location(f"thompson_{name}", HERE / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+mf, patch_dump = _sibling("make_fixture"), _sibling("patch_dump")
 
 NZ = 32
 FIN = mf.FIN + ("nc", "nwfa", "nifa")
