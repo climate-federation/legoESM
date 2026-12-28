@@ -26,7 +26,7 @@ def _write_base_surfdata(path, lat, lon):
         path,
         lat=lat, lon=lon, soil_dz=np.array([1.0]),
         sand_pct=np.full((1, ny, nx), 40.0), clay_pct=np.full((1, ny, nx), 20.0),
-        organic=np.full((1, ny, nx), 5.0), bulk_density=np.full((1, ny, nx), 1300.0),
+        organic_carbon_pct=np.full((1, ny, nx), 5.0), bulk_density=np.full((1, ny, nx), 1300.0),
         soil_color=np.full((ny, nx), 4.0), cell_area=np.full((ny, nx), 1.0e10),
         year=np.array([2000.0]),
         f_land=np.full((1, ny, nx), 50.0),
@@ -51,7 +51,8 @@ def _write_luh2(states_path, static_path, lat, lon):
     xr.Dataset({"fstnf": (("lat", "lon"), ones[0])}, coords=coords).to_netcdf(static_path)
 
 
-def test_build_luh2_transient_surfdata(tmp_path):
+@pytest.mark.parametrize("old_label", [False, True])
+def test_build_luh2_transient_surfdata(tmp_path, old_label):
     """The base map in its own year, and land use in the others; everything else is copied."""
     import xarray as xr
     from legoesm.land.surface_data.assemble import build_luh2_transient_surfdata
@@ -60,6 +61,10 @@ def test_build_luh2_transient_surfdata(tmp_path):
     lon = np.linspace(0.0, 240.0, 4)
     base_nc, luh2_nc, static_nc, out_nc = (str(tmp_path / f"{n}.nc") for n in ("base", "luh2", "static", "transient"))
     _write_base_surfdata(base_nc, lat, lon)
+    if old_label:                                              # the name of the carbon percent until 2026-12-28
+        with xr.open_dataset(base_nc) as ds:
+            ds = ds.load().rename(organic_carbon_pct="organic")
+        ds.to_netcdf(base_nc)
     _write_luh2(luh2_nc, static_nc, lat, lon)
 
     build_luh2_transient_surfdata(base_nc, luh2_nc, static_nc, out_nc, anchor_year=851)
@@ -81,6 +86,7 @@ def test_build_luh2_transient_surfdata(tmp_path):
         np.testing.assert_allclose(ds["f_glacier"].values, 1.0)
         assert ds["f_lake"].dims == ("year", "lat", "lon")     # broadcast over years
         np.testing.assert_allclose(ds["sand_pct"].values, 40.0)
+        np.testing.assert_allclose(ds["organic_carbon_pct"].values, 5.0)
         assert ds.sizes.get("month", 12) == 12
     finally:
         ds.close()

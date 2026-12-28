@@ -27,6 +27,10 @@ Usage (CPU node; needs gfortran and the WRF checkout)::
     python scripts/validate/oracle/thompson/make_fixture.py --wrf <WRF> \\
         --build <bld> --run <scratch dir> \\
         --out tests/atmosphere/microphysics/oracle_fixtures/thompson_wrf.npz
+
+``--check <npz>`` instead of ``--out`` runs the build on that fixture's own
+inputs and compares every output and every table sample bit for bit.  It takes
+the table caches it finds in ``--run`` if they have the recorded checksums.
 """
 from __future__ import annotations
 
@@ -51,6 +55,11 @@ SOURCE_SHA256 = {
     "phys/module_mp_thompson.F": "fabf19e2a9073cff886e882b187080bfdf089d3fd40c0fce1d19bc93b1e5e802",
     "phys/module_mp_radar.F": "fa5e06a4d64bbc32089a1357bfa5c57e6c682e5b68c706842698c2b0f292e68e",
 }
+# the scheme's table caches as a from-scratch run of this build wrote them
+TABLES_SHA256 = {
+    "qr_acr_qg_V4.dat": "3d382bcce3e66c3256feb13864415b0c00b4f19b8e5127e98f62e3a4ae8df98c",
+    "qr_acr_qsV2.dat": "831a00d29cd663c7cb2a3cae29425987599da4103293c71bbe05e3fc03cc8c0f",
+    "freezeH2O.dat": "2dfe1e870cd18c64ca2fd93163e0cab3a9ed6b06b6d92afb417725060cd10c50"}
 META = dict(
     oracle="WRF phys/module_mp_thompson.F (mp_physics=8)", tag="v4.8.0", sha=WRF_SHA,
     flags="-O2 -cpp -ffree-form -ffree-line-length-none -fdefault-real-8 -fdefault-double-8",
@@ -59,18 +68,34 @@ META = dict(
 
 
 def provenance(wrf):
-    """Check the checkout is the pinned commit and the two compiled sources
-    are byte-identical to it; record what was measured."""
-    head = subprocess.run(["git", "-C", str(wrf), "rev-parse", "HEAD"], check=True,
-                          capture_output=True, text=True).stdout.strip()
-    if head != WRF_SHA:
-        raise SystemExit(f"WRF checkout is at {head}, expected {WRF_SHA}")
+    """Check the compiled sources are byte-identical to the pinned commit, and
+    that a git checkout sits on it (a plain copy of the files has no HEAD);
+    record what was measured."""
+    head = None
+    if (Path(wrf) / ".git").exists():
+        head = subprocess.run(["git", "-C", str(wrf), "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        if head != WRF_SHA:
+            raise SystemExit(f"WRF checkout is at {head}, expected {WRF_SHA}")
     got = {k: hashlib.sha256((Path(wrf) / k).read_bytes()).hexdigest() for k in SOURCE_SHA256}
     if got != SOURCE_SHA256:
         raise SystemExit(f"oracle source sha256 mismatch: {got}")
     fc = subprocess.run(["gfortran", "--version"], check=True, capture_output=True,
                         text=True).stdout.splitlines()[0]
     return dict(checkout_head=head, source_sha256=got, compiler=fc)
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def drop_unknown_caches(run):
+    """The scheme reads a table cache it finds instead of computing for a quarter
+    of an hour: keep only the recorded ones, the others are computed again."""
+    for name, sha in TABLES_SHA256.items():
+        if (run / name).exists() and sha256(run / name) != sha:
+            print(f"{name} is not the recorded table: computing it again")
+            (run / name).unlink()
 
 
 def _sat(p, t, ice):
@@ -393,13 +418,31 @@ def sample_tables(build, run, cols, data):
         data[f"table_{name}_nnz"] = np.int64(nz.size)
 
 
+def check(build, run, fixture):
+    """Run the oracle on a fixture's OWN inputs: every state, tendency,
+    precipitation and table array must come back bit for bit.  (Rebuilt inputs may
+    differ in the last digit between machines, see test_thompson_wrf_oracle.py.)"""
+    fx, data = np.load(fixture), {}
+    for tag, s in json.loads(str(fx["meta"]))["sets"].items():
+        cols = [(n, {v: fx[f"{tag}_in_{v}"][i] for v in FIN}) for i, n in enumerate(s["columns"])]
+        run_set(build, run, tag, cols, s["dts"], data)
+    sample_tables(build, run, cols, data)
+    missing = set(fx.files) - set(data) - {"meta"}
+    bad = sorted(missing) + [k for k, v in data.items() if v.tobytes() != fx[k].tobytes()]
+    print("CHECK_FAILED" if bad else "CHECK_OK", len(data), "arrays, not bitwise equal:", bad)
+    return bool(bad)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--wrf", required=True, help="WRF checkout (v4.8.0)")
     ap.add_argument("--build", required=True, help="build dir; build.sh recompiles into it")
     ap.add_argument("--run", required=True, help="scratch dir for driver I/O")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", help="fixture to write")
+    ap.add_argument("--check", metavar="NPZ", help="only compare the oracle with this fixture")
     a = ap.parse_args(argv)
+    if (a.out is None) == (a.check is None):
+        ap.error("give either --out or --check")
     prov = provenance(a.wrf)
     a.build = str(Path(a.build).resolve())
     # always rebuild from the verified checkout so no stale binary supplies the oracle
@@ -407,6 +450,9 @@ def main(argv=None):
                    check=True)
     run = Path(a.run).resolve()
     run.mkdir(parents=True, exist_ok=True)
+    if a.check:
+        drop_unknown_caches(run)
+        raise SystemExit(check(a.build, run, a.check))
     for stale in run.glob("*.dat"):   # WRF reads a cached table instead of computing it
         stale.unlink()
     cols = build_columns()

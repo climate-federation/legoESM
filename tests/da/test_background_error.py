@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from legoesm.da.background_error import DiagonalB, DiffusionB, _gaspari_cohn
+from legoesm.da.background_error import DiagonalB, DiffusionB, ParamResponseB, _gaspari_cohn
 
 
 class TestDiagonalB:
@@ -106,6 +106,18 @@ class TestDiffusionB:
         x = jax.random.normal(jax.random.PRNGKey(5), (n,))
         grad = jax.grad(lambda v: jnp.sum(B.inv_multiply(v) ** 2))(x)
         assert jnp.all(jnp.isfinite(grad))
+
+
+def test_param_response_b_is_the_covariance_of_a_forecast_with_uncertain_parameters():
+    """U U^T = [[B_x + N P N^T, N P], [P N^T, P]] and inv_multiply is its exact inverse."""
+    N = jnp.array([[1.0, 0.5], [-2.0, 0.0], [0.3, 1.5]])
+    sx, sp = jnp.array([0.5, 1.0, 2.0]), jnp.array([0.7, 1.2])
+    B = ParamResponseB(DiagonalB(sigma=sx), sp, N)
+    U = jax.vmap(B.sqrt_multiply, out_axes=1)(jnp.eye(5))
+    P = jnp.diag(sp ** 2)
+    full = jnp.block([[jnp.diag(sx ** 2) + N @ P @ N.T, N @ P], [P @ N.T, P]])
+    assert jnp.allclose(U @ U.T, full, rtol=1e-5)
+    assert jnp.allclose(jax.vmap(B.inv_multiply, in_axes=1, out_axes=1)(full), jnp.eye(5), atol=1e-4)
 
 
 class TestGaspariCohn:

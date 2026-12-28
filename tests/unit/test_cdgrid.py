@@ -3612,6 +3612,38 @@ def test_polar_gradient_matrix_built_in_float64_with_x64_off(n):
         assert err <= 1e-5 * diag, (k, err / diag)
 
 
+@pytest.mark.parametrize("gnomonic", ["ed", "equiangular"])
+def test_gradient_at_the_poles_has_the_right_direction(gnomonic):
+    """The gradient of the coordinates x and y at both pole nodes.
+
+    There the longitude is arbitrary; the stored one and the one behind the
+    corner angle came from two lattices.  On the ed grid (the cube ocean) they
+    were half a turn apart at the north pole, so the pressure gradient there
+    had the wrong sign (#2976).  C24 also hits it on the equiangular grid.
+    """
+    import numpy as np
+    from legoesm.core.operators_cdgrid import arakawa_lamb_gradient
+    from legoesm.grids.cubed_sphere import create_cubed_sphere, lonlat_to_cartesian
+    from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
+
+    n = 24
+    grid = create_cubed_sphere(n, gnomonic=gnomonic, dtype=jnp.float64)
+    cd = create_cubed_sphere_cdgrid(grid, metric_dtype=jnp.float64)
+    nodes = np.stack(lonlat_to_cartesian(cd.lon_corner, cd.lat_corner), -1)
+    c = n // 2
+    for face in (4, 5):
+        pole = nodes[face, c, c]
+        assert abs(pole[2]) == 1.0
+        # directions of the two grid axes at the pole, from the nodes beside it
+        e_x = nodes[face, c + 1, c] - nodes[face, c - 1, c]
+        e_x /= np.linalg.norm(e_x)
+        e_y = np.cross(pole, e_x)
+        for k, coordinate in enumerate(lonlat_to_cartesian(grid.lon, grid.lat)[:2]):
+            got = [float(g[face, c, c]) * float(grid.radius)
+                   for g in arakawa_lamb_gradient(coordinate, cd)]
+            np.testing.assert_allclose(got, [e_x[k], e_y[k]], atol=2e-3)
+
+
 def test_nonstandard_base_refused_with_x64_off():
     from legoesm.grids.cubed_sphere import create_cubed_sphere
     from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
