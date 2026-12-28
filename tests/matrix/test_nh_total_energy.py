@@ -36,9 +36,9 @@ def test_mpas_dry_energy_matches_physical_integral_and_is_differentiable():
         # Independent direct EOS, as in tc2_energy_1/probe.py.
         exner = (constants.R_d * rho * theta / constants.p_ref) ** (
             constants.R_d / (constants.c_pd - constants.R_d))
-        w = 0.5 * (state.w.data[:, :-1] + state.w.data[:, 1:])
+        w2 = 0.5 * (state.w.data[:, :-1] ** 2 + state.w.data[:, 1:] ** 2)
         mass = mesh.areaCell[:, None] * tm.jacobian[:, None] * hc.dz * rho
-        ke = kinetic_energy_cell_3d(state.u.data, mesh) + 0.5 * w**2
+        ke = kinetic_energy_cell_3d(state.u.data, mesh) + 0.5 * w2
         expected = jnp.sum(mass * (ke + constants.c_vd * theta * exner
                                    + constants.g * tm.z_full_3d))
         np.testing.assert_allclose(energy(state), expected,

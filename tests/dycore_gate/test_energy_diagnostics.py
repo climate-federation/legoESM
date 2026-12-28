@@ -385,28 +385,24 @@ def test_native_ke_mpas_is_the_trisk_edge_norm():
 
 def test_nh_mpas_probe_uses_the_staggered_w_norm(monkeypatch):
     """The nh_mpas probe builds its energy from the matrix's MPAS NH
-    helper WITH the staggered-w KE (``w_ke="mean_of_squares"``), and its
-    ``diags`` reports exactly that helper's energy."""
+    helper, and its ``diags`` reports exactly that helper's energy."""
     import scripts.matrix.conservation_probes as cp
     m = cp._matrix()
-    seen = {}
     sentinel = 1.2345e24
 
     def spy(*a, **k):
-        seen.update(k)
         return lambda s: sentinel
 
     monkeypatch.setattr(m, "_mpas_nh_dry_energy_fn", spy)
     monkeypatch.setattr(cp, "integrate", lambda name, **k: k)
     k = cp.probe_nh_mpas(n_steps=1)
-    assert seen.get("w_ke") == "mean_of_squares", seen
     mass, e = k["diags"](k["state"])
     assert e == sentinel and float(mass) > 0
 
 
-def test_matrix_mpas_nh_helper_forwards_its_w_ke(monkeypatch):
-    """The matrix's _mpas_nh_dry_energy_fn hands its ``w_ke`` to the shared
-    compute_nh_energy (default: the matrix rows' averaged-w form)."""
+def test_matrix_mpas_nh_helper_uses_the_staggered_w_norm(monkeypatch):
+    """The matrix's _mpas_nh_dry_energy_fn asks the shared compute_nh_energy for
+    the mean of the half levels' w^2, the norm the scheme conserves."""
     import legoesm.atmosphere.dynamics.gcm.compressible_euler as ce
     import legoesm.core.conservation as cons
     import legoesm.core.operators_voronoi as ov
@@ -426,7 +422,5 @@ def test_matrix_mpas_nh_helper_forwards_its_w_ke(monkeypatch):
     st = SimpleNamespace(**{k: SimpleNamespace(data=one) for k in
                             ("u", "w", "theta_prime", "rho_prime")})
     m._mpas_nh_dry_energy_fn(mesh, hc, tm, None)(st)
-    m._mpas_nh_dry_energy_fn(mesh, hc, tm, None,
-                             w_ke="mean_of_squares")(st)
-    assert seen == ["average_then_square", "mean_of_squares"], seen
+    assert seen == ["mean_of_squares"], seen
 

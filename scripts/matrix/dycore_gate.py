@@ -172,11 +172,13 @@ def read_scalar_drift(csv_path: Path, column: str = FV3_TE_COLUMN) -> dict | Non
 
 
 def freeze_scalar_entry(got: dict, column: str = FV3_TE_COLUMN) -> dict:
-    """A scalar's reviewed drift contract; dry total energy uses exact x1.25."""
+    """A scalar's reviewed drift contract; dry total energy uses exact x1.25,
+    from the CSV's resolution up."""
     m = got["max"]
     if not math.isfinite(m):
         raise ValueError(f"non-finite baseline {column} drift ({m!r})")
-    maximum = m * LEGACY_HEADROOM if column == "total_energy" else legacy_budget(m)
+    maximum = (max(m * LEGACY_HEADROOM, CSV_RESOLUTION_FLOOR)
+               if column == "total_energy" else legacy_budget(m))
     return {"column": column, "mode": got["mode"], "measured": m,
             "max": maximum, "min": evolution_floor(m),
             "x0": got["x0"], "times_days": got["times"]}

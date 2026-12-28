@@ -292,6 +292,11 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[object, object]] = {}
 FROZEN_ENERGY_UPGRADES: dict[str, dict] = {}
 
 FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {
+    # main's DCMIP-2025 gap flow, first full run 2026-12-28.  Change detectors (mean
+    # rho' and theta' of a damped flow), not conserved totals; dry mass drift 4.9e-16
+    "icosahedral:nonhydrostatic/dcmip2025_gap_flow/height": {
+        "mass": 0.00018, "energy": 0.00027, "mode": {"mass": 'rel', "energy": 'rel'},
+        "min_samples": 26, "min_days": 0.00347222, "nonfinite_ok": False},
     # #2754 ICON-NH grid (2026-12-14): the five icon cases' first budgets,
     # from the full --grid icon shim run (5/5 PASS): mass round-off (measured
     # 0.0 -> 1e-12 floor), energy the same (conserve_energy, 2026-12-27); no non-finite artifact values
@@ -416,8 +421,9 @@ def test_planted_fv3_te_freeze_failures():
 # 2026-12-23: re-frozen fixers-OFF (main #3040 made the MPAS NH energy
 # fixer default-on; it closed this budget to ~4e-10): 1.589e-6 -> 1.248e-6.
 # 2026-12-26: top sponge on w only, its energy returned: 1.248e-6 -> 3.95e-8.
-FROZEN_TC2_TOTAL_ENERGY = (3.952026231344949e-08, 4.940032789181186e-08,
-                           3.118526868342e+21)
+# 2026-12-28: closed cell by cell, and counted with the scheme's own vertical KE
+# (mean of the half levels' w^2): constant to the CSV's 13 digits.
+FROZEN_TC2_TOTAL_ENERGY = (0.0, 1e-12, 3.118526869771e+21)
 
 
 def test_tc2_total_energy_and_theta_detector_contract():
@@ -429,7 +435,7 @@ def test_tc2_total_energy_and_theta_detector_contract():
     measured, maximum, initial = FROZEN_TC2_TOTAL_ENERGY
     assert energy["column"] == "total_energy" and energy["mode"] == "rel"
     assert energy["measured"] == measured
-    assert energy["max"] == maximum == 1.25 * measured
+    assert energy["max"] == maximum == max(1.25 * measured, 1e-12)
     assert energy["x0"] == initial
     theta = case["conservation"]["energy"]
     assert theta["quantity"] == "mean_theta_prime"

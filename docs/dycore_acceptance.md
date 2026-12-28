@@ -1245,8 +1245,11 @@ diagnostics; see "Known debt"):
 - Nonhydrostatic rows re-measured 2026-12-26 (fp64 CPU), because the top
   sponge now damps the vertical wind only and returns its energy as heat, and
   the TC3 start is balanced with its water vapour:
-  - icosahedral TC2, dry total energy: drift 1.248e-6 -> 3.95e-8 (limit
-    4.94e-8, floor 1.98e-8); nothing else of that row changed;
+  - icosahedral TC2, dry total energy: drift 1.248e-6 -> 3.95e-8.  Since
+    2026-12-28 the core closes it cell by cell and the row counts the vertical
+    kinetic energy as the scheme does (mean of the half levels' w^2; the square of
+    the mean w left 4.5e-10): constant to the 13 digits of the series, limit 1e-12.
+    `dcmip2025_gap_flow` joined the table the same day;
   - icosahedral and spectral TC3: the mean theta' drift falls from 2.79 and
     2.54 to 1.4e-3 and 1.1e-3 of its start value;
   - spectral TC1 and TC2 were already stale (main now starts them from a

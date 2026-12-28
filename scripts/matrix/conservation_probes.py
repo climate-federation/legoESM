@@ -2447,8 +2447,7 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20, ic="rest"):
     # physical heights and the TRiSK horizontal KE; the vertical KE in the
     # staggered norm 0.25 (w_lo^2 + w_hi^2) (squaring the averaged w drops
     # the 2-dz content of the half-level w: not the invariant)
-    energy = _matrix()._mpas_nh_dry_energy_fn(mesh, hc, tm, base_state,
-                                              w_ke="mean_of_squares")
+    energy = _matrix()._mpas_nh_dry_energy_fn(mesh, hc, tm, base_state)
 
     def diags(s):
         return (compute_nh_dry_mass_mpas(s.rho_prime.data, hc, tm, mesh),
