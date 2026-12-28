@@ -1475,14 +1475,17 @@ def spectral_rollout(
 
         def low(x):
             return x[..., -1].reshape(-1)
+        is_sea, T_low = _open_sea > 0.5, low(f["T"])
+        # Columns without a sea temperature carry a sentinel; there the law sees
+        # the air's own temperature, so its unused branch keeps a finite gradient.
         sea = open_sea_fluxes(
-            low(f["u"]), low(f["v"]), low(f["T"]), jnp.maximum(low(q), 0.0),
+            low(f["u"]), low(f["v"]), T_low, jnp.maximum(low(q), 0.0),
             low(sigma_coord.pressure_at_full(f["p_s"])),
             sigma_coord.pressure_at_half(f["p_s"])[..., -2:].reshape(-1, 2),
-            _sfc_override)
+            jnp.where(is_sea, _sfc_override, T_low))
         # Elsewhere the water the turbulence scheme would derive itself.
-        rest = (shf, lhf, lhf / charged_latent_heat("constant", _sfc_override))
-        return tuple(jnp.where(_open_sea > 0.5, a, b) for a, b in zip(sea, rest))
+        rest = (shf, lhf, lhf / charged_latent_heat("constant", T_low))
+        return tuple(jnp.where(is_sea, a, b) for a, b in zip(sea, rest))
 
     def _frames_at_step(step_idx):
         from legoesm.training.wb_flux_climatology import frames_at

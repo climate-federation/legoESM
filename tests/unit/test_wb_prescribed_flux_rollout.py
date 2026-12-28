@@ -225,11 +225,11 @@ def _heat_frames(ncol, shf, lhf):
 
 def _sea_by_hand(grid, T_sfc):
     """CESM's law (its own function) for the lowest level of the test state."""
-    from legoesm import constants
-    from legoesm.atmosphere.physics._shared import (
-        compute_heights_from_sigma, compute_rho)
+    from legoesm.atmosphere.physics._shared import compute_heights_from_sigma, compute_rho
     from legoesm.core.bulk_flux import compute_sam_oceflx_fluxes
     from legoesm.thermo import charged_latent_heat, saturation_specific_humidity
+
+    from legoesm import constants
     carry, sigma = _mini_spectral_state(grid, NLEV)
     n = len(grid.lat) * len(grid.lon)
     p_s = jnp.full((n,), 1.0e5)
@@ -337,6 +337,26 @@ def test_open_sea_law_gradient():
            jnp.asarray([285.0, 296.0, 278.0]), jnp.asarray([5e-3, 1.2e-2, 2e-3]),
            jnp.asarray([290.0, 295.0, 291.0]))
     check_grads(f, air, order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)
+
+
+def test_gradient_passes_columns_without_a_sea_temperature(setup):
+    """Land columns have no sea temperature (NaN in the forcing): the gradient of a
+    step with open sea beside them stays finite and is not zero."""
+    import equinox as eqx
+    import jax
+    grid, ncol, base, run, _ = setup
+    carry, _ = _mini_spectral_state(grid, NLEV)
+    state = carry_to_spectral_state(carry, grid)
+    land = np.arange(ncol) % 3 == 0
+    f = {**base, "T_sfc": jnp.where(land, jnp.nan, 300.0),
+         "sfc_flux_frames": _heat_frames(ncol, 20.0, 60.0),
+         "sfc_open_sea": jnp.asarray(~land, jnp.float32)}
+
+    def warmth(s):
+        return jnp.sum(jnp.real(run(f, n_steps=1, init=s).T_hat.data[0]))
+    g = jax.tree.leaves(eqx.filter_grad(warmth)(state))
+    assert all(bool(jnp.all(jnp.isfinite(x))) for x in g)
+    assert max(float(jnp.max(jnp.abs(x))) for x in g) > 0.0
 
 
 def test_open_sea_guards(setup):

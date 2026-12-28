@@ -269,13 +269,12 @@ def open_sea_fluxes(u, v, T, q_v, p_full, p_half, T_sfc):
     [Pa], ``p_half`` = the (ncol, 2) pressures of its interfaces, the lower one
     being the surface; ``T_sfc`` = sea temperature [K].  The water is the one the
     law charged its latent heat for, so ``latent = L(T_sfc) water`` exactly."""
-    from legoesm import constants
-    from legoesm.atmosphere.physics._shared import (
-        compute_heights_from_sigma, compute_rho)
+    from legoesm.atmosphere.physics._shared import compute_heights_from_sigma, compute_rho
     from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig
-    from legoesm.atmosphere.physics.turbulence.surface_layer import (
-        surface_fluxes_at_lowest_level)
+    from legoesm.atmosphere.physics.turbulence.surface_layer import surface_fluxes_at_lowest_level
     from legoesm.thermo import charged_latent_heat, saturation_specific_humidity
+
+    from legoesm import constants
 
     law = SurfaceLayerConfig(bulk_scheme="large_yeager_cesm", z_ref_model_level=True)
     z_full, _ = compute_heights_from_sigma(T[:, None], p_half, q_v[:, None])
