@@ -554,16 +554,18 @@ def _freeze_spectra():
         massr, massc, massr < c["xm0g"], nr, cloud_psd(c)))        # last: (ntb_c, nbc, nbc)
 
 
-def _freeze_texp(m_index):
-    """Texp of freezeH2O at k = 1..45 for ice-nuclei index ``m_index`` (1-based)."""
+def _freeze_x(m_index):
+    """``k - T_adjust`` of freezeH2O, k = 1..45, for ice-nuclei index ``m_index`` (1-based)."""
     t_adjust = max(-_T_ADJ_MAX, min(_T_ADJ_MAX - math.log10(NT_IN[m_index - 1]), _T_ADJ_MAX))
-    return [math.exp(float(k + 1) - t_adjust * 1.0) - 1.0 for k in range(N_TC)]
+    return [float(k + 1) - t_adjust * 1.0 for k in range(N_TC)]
 
 
-def _freeze_at(texp):
-    """The six freezing tables at one ``Texp``: four (ntb_r, ntb_r1), two (ntb_c, nbc)."""
+def _freeze_at(x):
+    """The six freezing tables at one ``x = k - T_adjust``: four (ntb_r, ntb_r1), two
+    (ntb_c, nbc)."""
     massr, massc, small, nr, ncb = _freeze_spectra()
     orho_w = 1. / RHO_W
+    texp = math.exp(x) - 1.0
 
     def pick(a, stop):
         return np.take_along_axis(a, stop[..., None], axis=-1)[..., 0]
@@ -593,20 +595,34 @@ def freeze_h2o(m_index):
     and tpi_qcfz, tni_qcfz shaped (ntb_c, nbc, 45).
     """
     return tuple(np.stack(a, axis=-1)
-                 for a in zip(*(_freeze_at(t) for t in _freeze_texp(m_index))))
+                 for a in zip(*(_freeze_at(x) for x in _freeze_x(m_index))))
+
+
+@functools.lru_cache(maxsize=1)
+def freeze_h2o_coordinate():
+    """The distinct values of ``x = k - T_adjust``, ascending: the last axis of
+    :func:`freeze_h2o_all`.
+
+    The temperature index ``k`` and the ice nuclei enter the freezing tables through
+    ``x`` alone; ``x = -tempc - 3 + log10(N_IN)`` within the bounds of ``T_adjust``.
+    15 of the 466 neighbours are one ulp apart (the others >= 0.045): merge those
+    before interpolating in ``x``.
+    """
+    return np.unique([_freeze_x(m) for m in range(1, NTB_IN + 1)])
 
 
 @functools.lru_cache(maxsize=1)
 def freeze_h2o_all():
-    """:func:`freeze_h2o` for every ice-nuclei index m = 1..ntb_IN on a new last
-    axis (WRF's full tables, which only the aerosol-aware scheme reads).
+    """:func:`freeze_h2o` for every ice-nuclei index, as the aerosol-aware scheme reads it.
 
-    ``k`` and ``m`` enter through ``Texp`` alone, so each distinct value is summed once.
+    Returns the six arrays of :func:`freeze_h2o` with the values of
+    :func:`freeze_h2o_coordinate` on the last axis, and the integers ``idx`` (45, ntb_IN):
+    WRF's ``table(..., k, m)`` is ``tab[..., idx[k, m]]`` (0-based) bit for bit, at a fifth
+    of the memory of the full 45 x 55 tables.
     """
-    texp = np.array([_freeze_texp(m) for m in range(1, NTB_IN + 1)]).T       # (45, ntb_IN)
-    uniq, inv = np.unique(texp, return_inverse=True)
-    return tuple(np.stack(a, axis=-1)[..., inv.reshape(texp.shape)]
-                 for a in zip(*(_freeze_at(t) for t in uniq.tolist())))
+    x = freeze_h2o_coordinate()
+    idx = np.stack([np.searchsorted(x, _freeze_x(m)) for m in range(1, NTB_IN + 1)], axis=-1)
+    return tuple(np.stack(a, axis=-1) for a in zip(*(_freeze_at(v) for v in x.tolist()))) + (idx,)
 
 
 @functools.lru_cache(maxsize=1)
