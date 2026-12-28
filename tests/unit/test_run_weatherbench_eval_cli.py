@@ -123,8 +123,14 @@ def test_another_deck_than_the_training_deck_is_named(tmp_path, weights, record)
     for broken in ("[]", "{}", "{", '{"fingerprint": null}'):
         (tmp_path / record).write_text(broken)
         assert status(deck).startswith("unknown")
+    # the trainer's rolling record names the save it belongs to
+    saved = {"params_file": "partial.e0001.s000040.eqx",
+             "ema_file": "partial.e0001.s000040.ema.eqx"} if "partial" in record else {}
     (tmp_path / record).write_text(json.dumps(
-        {"fingerprint": {"config_sha256": deck_digest(deck)}}))
+        {"fingerprint": {"config_sha256": deck_digest(deck)}, **saved}))
+    if saved:
+        assert mod.training_deck_status(
+            tmp_path / weights.replace("40", "20"), deck).startswith("unknown")
     assert status(dict(reversed(deck.items()))).startswith("the deck")
     assert status(deck | {"interactive_sea_fluxes": False}).startswith("ANOTHER")
     assert status({k: v for k, v in deck.items() if "sea" not in k}).startswith("ANOTHER")

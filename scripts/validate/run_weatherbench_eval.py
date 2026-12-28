@@ -86,7 +86,11 @@ def training_deck_status(checkpoint, yml) -> str:
     record = p.with_name("partial.json" if p.name.startswith("partial.")
                          else p.name.split(".")[0].removesuffix("_ema") + ".frozen.json")
     try:
-        trained = json.loads(record.read_text())["fingerprint"]["config_sha256"]
+        rec = json.loads(record.read_text())
+        trained = rec["fingerprint"]["config_sha256"]
+        if record.name == "partial.json" and p.name not in (
+                rec["params_file"], rec.get("ema_file")):
+            return f"unknown: {record.name} belongs to {rec['params_file']}"
     except (OSError, KeyError, TypeError, ValueError):
         return f"unknown: {record.name} beside the weights names no deck"
     return ("the deck these weights were trained with" if trained == deck_digest(yml)
