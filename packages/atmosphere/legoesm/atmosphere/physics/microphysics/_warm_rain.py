@@ -1626,8 +1626,11 @@ def mg2_absent_gradient_gate(x, mass):
     and the floor the size slope ``(N/q)^(1/3)`` of a trace sets the vapour
     growth of the layer and the fall speed of everything that arrives from
     above, with one-call gains up to 1e13 where the real response saturates at
-    the trace amount.  Gated, the gradient carries no sensitivity to such amounts;
-    it is discontinuous at the floor and does not cover tiny intermediates
+    the trace amount.  The end-of-step ice number is held the same way: it is
+    cut to the mass left, and where sublimation takes nearly all of it that
+    mass is a small difference of two large numbers (one-call gains 350 to
+    1400).  Gated, the gradient carries no sensitivity to such amounts; it is
+    discontinuous at the floor and does not cover other tiny intermediates
     created inside one call.  Holding an input constant also
     moves, rather than removes, sensitivity: where the scheme deletes a
     sub-threshold amount, d(q_new)/d(q_old) reads 1 instead of 0.  ``jnp.where`` (a select) keeps a

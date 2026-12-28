@@ -3031,9 +3031,11 @@ def morrison_microphysics(
     # alternated 0 <-> lami_min across steps, and a q_i floor in the lower
     # bound created number in CLEAR AIR — both codex 2026-07-28 round 1).
     q_i_new = jnp.maximum(jnp.clip(q_i, 0.0) + dq_i_dt * dt, 0.0)
+    # Gradient only: the trace that sublimation leaves must not steer the number.
+    _q_i_lim = mg2_absent_gradient_gate(q_i_new, q_i_new)
     _ci_psd = jnp.pi * config.rho_cloud_ice
-    n_i_hi = lami_hi ** 3 * q_i_new / _ci_psd
-    n_i_lo = lami_lo ** 3 * q_i_new / _ci_psd
+    n_i_hi = lami_hi ** 3 * _q_i_lim / _ci_psd
+    n_i_lo = lami_lo ** 3 * _q_i_lim / _ci_psd
     _n_i_post = jnp.clip(N_i, 0.0) + dN_i_dt * dt
     n_i_new = jnp.clip(_n_i_post, n_i_lo, n_i_hi)
     n_i_new = jnp.where(q_i_new > 1.0e-14, n_i_new, 0.0)
