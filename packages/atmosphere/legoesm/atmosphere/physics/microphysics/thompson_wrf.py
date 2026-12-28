@@ -1666,9 +1666,9 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
 
     # ---------------- final update ---------------------------
     t_out = T + tten * dt
-    qv_out = qv + qvten * dt
-    if not sm.close_water_budget:
-        qv_out = jnp.maximum(_QV_MIN, qv_out)
+    # closed budget: a level that comes in below the floor is not lifted to it
+    qv_out = jnp.maximum(jnp.minimum(_QV_MIN, qv) if sm.close_water_budget else _QV_MIN,
+                         qv + qvten * dt)
     qc_out = qc1d + qcten * dt
     qc_out = jnp.where(qc_out <= R1, 0.0, qc_out)
     qi_out = qi1d + qiten * dt
