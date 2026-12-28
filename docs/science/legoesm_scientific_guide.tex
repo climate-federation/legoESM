@@ -2324,8 +2324,11 @@ moist air, transported, and changed by droplet activation, ice nucleation,
 collection by precipitation and evaporation.  The aerosols start from WRF's
 default profiles; \texttt{nwfa} has WRF's surface emission, and \texttt{nifa}
 an optional source at the surface or between two pressures for seeding
-experiments (\texttt{docs/user-guide/ice\_nuclei\_seeding.md}).  It runs in the
-single column and on the hydrostatic MPAS lane.  Black carbon and the hail
+experiments (\texttt{docs/user-guide/ice\_nuclei\_seeding.md}).  By default the
+table look-ups and thresholds are smooth, so that derivatives with respect to
+the aerosols exist, and the column water closes; \texttt{smoothing: wrf} selects
+the Fortran's own switches, which the oracle test certifies.  The scheme runs in
+the single column and on the hydrostatic MPAS lane.  Black carbon and the hail
 variant are not ported.
 
 \subsection{Summary of Microphysics Schemes}
