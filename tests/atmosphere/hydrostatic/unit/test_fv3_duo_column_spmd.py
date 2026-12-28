@@ -373,38 +373,45 @@ def _assert_driver_faces_close(a, b, label, n=DN, ng=3, rel=REL):
 
 @pytest.mark.parametrize("phys", [{}, {"microphysics": "kessler"}],
                          ids=["dry", "kessler"])
-def test_driver_column_lane_on_windows_is_the_single_device_run(tmp_path, phys):
+def test_driver_column_lane_on_windows_is_the_single_device_run(
+        tmp_path, phys, monkeypatch):
     """``run()`` through the MPAS lane with the column model on the
     window layout (kt=2 pad=4, 24 devices, the factory's shared layout
-    policy) equals the single-device column run at the parity gate."""
+    policy) equals the single-device column run, step by step: the window
+    run is free, and one device repeats each of its steps from its state.
+
+    Two free runs are not comparable on this deck.  With Kessler they agree
+    to 1e-12 for 14 h, then differ by 1e-9 of the peak wind after one step
+    and 1.6e-6 by the end of the day (2026-12-28); one device given the
+    window run's state makes that step too, to 5e-16.  So the scheme
+    amplifies round-off there, not the layout; probably a limiter branch
+    (not traced)."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import (
+        FV3DuoColumnModel)
+    real, win_states, done = FV3DuoColumnModel.step, [], []
+
+    def step(self, state, dt, **kw):
+        now = _host_tree(self.to_flat(self.to_bundle(state)))
+        if self.window_layout is not None:
+            win_states.append(now)
+        else:
+            _assert_driver_faces_close(
+                win_states[len(done)], now,
+                f"windows vs one device, start of step {len(done)}")
+            state = self.from_bundle(win_states[len(done)])
+            done.append(True)
+        return real(self, state, dt, **kw)
+
+    monkeypatch.setattr(FV3DuoColumnModel, "step", step)
     win = _driver(tmp_path / "win", windows=True, **phys)
     assert win.model.window_layout is not None
     assert win.model.window_layout.nb == 24
     assert win.model.step_out_shardings is not None
     one = _driver(tmp_path / "one", windows=False, **phys)
     assert one.model.window_layout is None
-    # the gate is the CLOSED lane's own windows-vs-one-device difference on
-    # this deck (MEASURED 7.5e-11 of peak after a day at C24: the sharded
-    # dynamics' class, not the column seam's), x10 -- the column seam must
-    # add nothing to it.  The FV3-rules damping deck (user decision
-    # 2026-11-27: nord_v=min(2,nord)=1, vtdm4=d4_bg/3 instead of del-6 at
-    # 0.12) damps the layout round-off less, so the Kessler closed-lane
-    # reference grew to 1.66e-9 (measured); its sanity bound is 1e-8.
-    c_win = _driver(tmp_path / "c_win", windows=True,
-                    column_lane=False, **phys)
-    c_one = _driver(tmp_path / "c_one", windows=False,
-                    column_lane=False, **phys)
-    ci = slice(3, 3 + DN)
-    worst = 0.0
-    for k in ("u", "v", "pt", "delp"):
-        x = np.asarray(c_win.model.to_flat(c_win.state)["state"][k])[:, ci, ci]
-        y = np.asarray(c_one.state["state"][k])[:, ci, ci]
-        worst = max(worst, float(np.abs(x - y).max() / np.abs(y).max()))
-    assert 0.0 < worst < 1e-8, worst       # the reference itself is bounded
+    assert len(done) == len(win_states) > 1
     _assert_driver_faces_close(_driver_faces(win), _driver_faces(one),
-                               f"driver windows vs one device ({phys}; "
-                               f"closed lane's own {worst:.2e})",
-                               rel=max(REL, 10.0 * worst))
+                               f"driver windows vs one device ({phys})")
     # the run moved (not a vacuous identity on the IC)
     ic = win.model.to_flat(win.model.dyn.dcmip16_initial_state(do_pert=True))
     assert np.abs(np.asarray(_driver_faces(win)["state"]["pt"])
