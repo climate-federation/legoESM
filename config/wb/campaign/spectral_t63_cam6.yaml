@@ -250,10 +250,6 @@ neural_gcm:
   surface_drag_confounded: builder_refuses_classical_scheme
   nn_hidden: 256
   nn_layers: 4
-sfno:
-  spatial_embedding: false
-  sfno_embed_dim: 256
-  sfno_n_blocks: 8
 classical:
   convection: zhang_mcfarlane
   turbulence: clubb
@@ -308,3 +304,6 @@ classical:
   # which is what lets the closure's liquid reach the microphysics within
   # the step. Required by the liquid partition.
   cld_macmic_num_steps: 3
+
+# Per-epoch sample shuffle, fixed seed (owner 2026-11-01).
+shuffle_seed: 0

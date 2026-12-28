@@ -6,7 +6,7 @@ These correctors adjust SFNO predictions to preserve:
 Atmosphere:
 - Global dry air mass (via uniform surface pressure correction)
 - Global moisture budget (via proportional humidity correction)
-- Non-negative humidity (clipping)
+- Non-negative humidity (smooth C1 clipping; width 0 = hard clip)
 
 Ocean:
 - Global ocean volume (via uniform eta correction)
@@ -21,11 +21,14 @@ References
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
+from legoesm.core.fv3_dynamics import fv3_nh_column_energy
+from legoesm.grids.fv3_native_gridstruct import FV3_CP_AIR, FV3_GRAV, FV3_RDGAS
+from legoesm.grids.gaussian import GaussianGrid
 
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
-
-from legoesm.grids.gaussian import GaussianGrid
+_FV3_CV = FV3_CP_AIR - FV3_RDGAS
 
 
 def correct_dry_air_mass(
@@ -120,20 +123,109 @@ def correct_moisture(
     return q_new * ratio
 
 
-def clip_humidity(q: jnp.ndarray) -> jnp.ndarray:
-    """Enforce non-negative specific humidity.
+def clip_humidity(q: jnp.ndarray, *, width_kg_kg: float) -> jnp.ndarray:
+    """Non-negative specific humidity: a C1 smooth clip, ONE function for both
+    sfno_full pipelines (AIMIP and WeatherBench; user 2026-11-09).
+
+    ``width_kg_kg == 0`` is exactly the hard clip ``jnp.maximum(q, 0)``.
+    ``width_kg_kg > 0`` is :func:`legoesm.core.smooth.positive_part_c1` with
+    sharpness ``1 / width_kg_kg``: exactly 0 for ``q <= 0``, exactly ``q`` for
+    ``q >= width_kg_kg``, and a cubic ramp ``q**2 (2 - q/w) / w`` in between
+    whose value and slope match at both ends.
+
+    KNOWN DIFFERENCE (repo RULE 5: differentiability is not traded for the
+    hard clip): the hard clip (ACE2 corrector step 1) sets negative q to zero
+    and leaves everything else unchanged, and its derivative is a 0/1 step.
+    Inside the band ``0 < q < w`` the smooth clip returns slightly LESS than
+    ``max(q, 0)``. The shortfall is at most ``4 w / 27`` (at ``q = w/3``), so
+    at the default ``w = 1e-7 kg/kg`` it is at most 1.48e-8 kg/kg; the
+    per-case values are pinned in tests/unit/test_clip_humidity_smooth.py.
+    Invariant broken: the output is not ``max(q, 0)`` inside the band. It is
+    never negative and never above ``max(q, 0)``: relative to the hard clip it
+    removes slightly more water inside the band, never less. (Like the hard
+    clip, it ADDS water wherever ``q < 0``, by setting it to zero.)
+    ``width_kg_kg = 0`` recovers the hard clip exactly.
 
     Parameters
     ----------
     q : array
-        Specific humidity (any shape).
+        Specific humidity [kg/kg] (any shape).
+    width_kg_kg : float
+        Width of the smoothing band [kg/kg]; static Python float >= 0.
 
     Returns
     -------
     array
-        Clipped humidity with q >= 0.
+        Clipped humidity, ``>= 0``.
     """
-    return jnp.maximum(q, 0.0)
+    from legoesm.core.smooth import positive_part_c1
+
+    if not width_kg_kg >= 0.0:
+        raise ValueError(f"width_kg_kg must be >= 0, got {width_kg_kg!r}")
+    if width_kg_kg == 0.0:
+        return jnp.maximum(q, 0.0)
+    return positive_part_c1(q, 1.0 / width_kg_kg)
+
+
+# ============================================================================
+# Native-level emulator of the FV3 non-hydrostatic dycore
+# ============================================================================
+
+def _fp64(*arrays):
+    if not jax.config.jax_enable_x64:
+        raise RuntimeError("closing the native budgets to round-off needs jax_enable_x64")
+    return tuple(jnp.asarray(a, dtype=jnp.float64) for a in arrays)
+
+
+def native_totals(state, phis, ak, bk, area):
+    """Global air mass [kg], vapour mass [kg] and closed energy [J] (fp64).
+
+    ``state``: ``ps`` (lat, lon) [Pa]; ``u v t delz w q`` (lat, lon, level),
+    level 0 at the top, ``delz`` [m] negative (FV3), ``t`` [K], ``q`` per moist
+    mass.  Layer mass is the hybrid coordinate's, ``d(ak) + d(bk) ps``: FV3
+    remaps to it at the end of every step.  Energy is FV3's non-hydrostatic
+    column energy with cell-centred winds plus the lid's work ``ptop * z_top``,
+    the total the dycore conserves.  ``phis`` [m2/s2], ``area`` [m2].
+    """
+    phis, ak, bk, area = _fp64(phis, ak, bk, area)
+    s = dict(zip(state, _fp64(*state.values())))
+    delp = jnp.diff(ak) + jnp.diff(bk) * s["ps"][..., None]
+    kinetic = 0.5 * (s["u"] ** 2 + s["v"] ** 2)
+    column = fv3_nh_column_energy(
+        s["t"], delp, s["delz"], s["w"], phis,
+        lambda e: jnp.sum(delp * (e + kinetic), axis=-1), cv=_FV3_CV, grav=FV3_GRAV)
+    column = column + ak[0] * (phis - FV3_GRAV * jnp.sum(s["delz"], axis=-1))
+    total = lambda c: jnp.sum(c * area) / FV3_GRAV  # noqa: E731
+    return {"air": total(jnp.sum(delp, axis=-1)),
+            "vapour": total(jnp.sum(delp * s["q"], axis=-1)), "energy": total(column)}
+
+
+def conserve_native_totals(state, target, phis, ak, bk, area, *, q_width):
+    """``state`` (fp64) with exactly the ``target`` totals of
+    :func:`native_totals`, normally those of the step's input.
+
+    In order: a uniform surface-pressure increment sets the air mass; ``q``
+    is made positive by ``softplus(q / q_width)`` and one factor
+    on it sets the vapour (so dry air follows, and what the positivity adds is
+    taken back from all of ``q``); a uniform temperature increment sets the
+    energy.  Later corrections leave the earlier totals alone; ``delz`` and
+    the winds are not changed.  Axial angular momentum is not constrained:
+    mountains change it.  Chained steps must carry this fp64 state: casting
+    it to fp32 breaks the closure (cast only what the network reads).
+    """
+    phis, ak, bk, area = _fp64(phis, ak, bk, area)
+    s = dict(zip(state, _fp64(*state.values())))
+    totals = lambda: native_totals(s, phis, ak, bk, area)  # noqa: E731
+    s["ps"] = s["ps"] + (target["air"] - totals()["air"]) * FV3_GRAV / jnp.sum(area)
+    # through the logarithm: where every q is far below -q_width the softplus
+    # itself underflows, its ratios do not (log softplus(x) -> x)
+    x = s["q"] / q_width
+    log_q = jnp.where(x > -30.0, jnp.log(jax.nn.softplus(jnp.maximum(x, -30.0))), x)
+    s["q"] = jnp.exp(log_q - jax.lax.stop_gradient(jnp.max(log_q)))
+    s["q"] = s["q"] * (target["vapour"] / totals()["vapour"])
+    now = totals()
+    s["t"] = s["t"] + (target["energy"] - now["energy"]) / (_FV3_CV * now["air"])
+    return s
 
 
 # ============================================================================

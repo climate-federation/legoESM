@@ -207,6 +207,7 @@ def _make_stub_driver(tmp_path, ocfg, *, ocean_spmd: bool):
     )
     drv._ocean_surface_KuvC = CoupledESMDriver._ocean_surface_KuvC.__get__(drv)
     drv._assemble_ocean_forcing = CoupledESMDriver._assemble_ocean_forcing.__get__(drv)
+    drv._add_water_heat = CoupledESMDriver._add_water_heat.__get__(drv)
     drv._apply_ocean_restoring = CoupledESMDriver._apply_ocean_restoring.__get__(drv)
     drv._ocean_ice_concentration = CoupledESMDriver._ocean_ice_concentration.__get__(drv)
     drv._slab_open_water_frac = CoupledESMDriver._slab_open_water_frac.__get__(drv)

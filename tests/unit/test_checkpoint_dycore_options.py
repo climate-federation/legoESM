@@ -178,7 +178,7 @@ def _suite(tmp_path, **base_extra):
     (tmp_path / "base.yaml").write_text(yaml.safe_dump(base))
     suite = tmp_path / "suite.yaml"
     suite.write_text(yaml.safe_dump({"base": str(tmp_path / "base.yaml")}))
-    for v in ("classical", "column_nn", "sfno_physics"):
+    for v in ("classical", "column_nn", "sfno_full"):
         (tmp_path / f"variant_{v}.yaml").write_text("{}\n")
     return suite
 

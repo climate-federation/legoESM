@@ -46,7 +46,7 @@ from legoesm.land.multilayer_land import (
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
-from legoesm.land.surface_scheme.two_leaf_canopy import compute_two_leaf_canopy_fluxes
+from legoesm.land.surface_scheme.two_leaf_canopy import compute_two_leaf_canopy_fluxes, scale_leaf_traits
 from legoesm.land.surface_scheme.patch_mosaic import (
     ClmmlMosaicConfig,
     PatchMosaicConfig,
@@ -306,6 +306,7 @@ def _diagnostic_fluxes(d: ECSiteDriver, canopy_config: TwoLeafCanopyConfig,
     def _step(T_soil_t, forcing_t, params_t, w_frac_t):
         # Mirror production: floor wind as sqrt(u^2 + v^2 + U_min^2) (the canopy
         # never sees raw calm wind in the coupled model).
+        params_t = scale_leaf_traits(params_t, land_config)
         wind_t = jnp.sqrt(forcing_t.u_lowest ** 2 + forcing_t.v_lowest ** 2
                           + _U_MIN ** 2)
         kw = dict(

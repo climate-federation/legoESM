@@ -31,6 +31,8 @@ _KNOWN_LAYOUT_BREAKS = (
     "  - 2026-12-24: CLUBBConfig.mf_alphturb (default 0 = off) is no longer "
     "selected by tier; a run trains it only by naming it with a start value. "
     "Its transform changed too, so give that value in physical units.\n"
+    "  - 2026-10-30: the NeuralPhysics column network gained a u/v wind "
+    "output (final layer 4*nlev+6 -> 6*nlev+6 outputs).\n"
     "Those checkpoints are not migrated by design — retrain from scratch "
     "with the current code.")
 
@@ -287,17 +289,20 @@ def knob_filter_spec(path, skeleton):
         skeleton, is_leaf=has)
 
 
-def deserialise_knob_aware(path, skeleton):
+def deserialise_knob_aware(path, skeleton, *, record_path=None):
     """For loaders that call equinox directly (trainer mid-epoch and EMA
     resume, WB resume and FD check): ``eqx.tree_deserialise_leaves`` with the
     same knob spec as :func:`load_checkpoint_or_fail`, so the dtype and range
     rules match it (non-AIMIP leaves, e.g. optimizer moments, keep equinox's
-    exact-dtype check, as there).  Errors propagate unwrapped; no
-    trailing-bytes check."""
+    exact-dtype check, as there).  ``record_path``: read the knob record
+    beside that file instead (a file saved without its own record, e.g. the
+    WB EMA, beside the params checkpoint of the same save).  Errors propagate
+    unwrapped; no trailing-bytes check."""
     import equinox as eqx
 
     return eqx.tree_deserialise_leaves(
-        str(checkpoint_path(path)), skeleton, knob_filter_spec(path, skeleton))
+        str(checkpoint_path(path)), skeleton,
+        knob_filter_spec(record_path or path, skeleton))
 
 
 def checkpoint_path(path) -> Path:

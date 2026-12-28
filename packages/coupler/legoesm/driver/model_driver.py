@@ -1240,7 +1240,7 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
         icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
         icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
         icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
-        thompson_aerosol=cfg.thompson_aerosol,
+        thompson_aerosol=cfg.thompson_aerosol, thompson=cfg.thompson,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -2060,8 +2060,12 @@ def surface_handback_payload(H):
 
 def surface_handback_from_payload(payload):
     """The ``SurfaceHandback`` a checkpoint carries, or ``None`` when it
-    carries none; a partial set is refused."""
+    carries none; a partial set is refused, except that a checkpoint written
+    before ``water_heat`` existed owes none (zero)."""
     from legoesm.coupler.coupler import SurfaceHandback
+    if "cpl_win_hb_shflx" in payload and "cpl_win_hb_water_heat" not in payload:
+        payload = {**payload, "cpl_win_hb_water_heat":
+                   np.zeros_like(payload["cpl_win_hb_shflx"])}
     keys = [f"cpl_win_hb_{f}" for f in SurfaceHandback._fields]
     have = [k for k in keys if k in payload]
     if not have:
@@ -3320,9 +3324,16 @@ class ModelDriver:
 
         precip_ls = jnp.zeros_like(p_s)
         if sat_adjust:
-            q_sat = saturation_mixing_ratio(new_T, lay.pressure_at_full(p_s))
-            excess = jnp.maximum(moist["q_v"] - q_sat, 0.0)
-            new_T = new_T + constants.L_v * excess / constants.c_pd  # latent-ok: reference energy definition
+            # Same converged adjustment as the compiled lane's tail.
+            from legoesm.atmosphere.physics.microphysics._warm_rain import (
+                saturation_adjustment_increment)
+            # One latent heat for the solve and the heating.
+            l_v = constants.L_v  # latent-ok: reference energy definition
+            excess = saturation_adjustment_increment(
+                new_T, moist["q_v"], lay.pressure_at_full(p_s), DT,
+                rh_width=self.config.sat_adjust_rh_width,
+                l_over_cp=l_v / constants.c_pd)
+            new_T = new_T + l_v * excess / constants.c_pd
             # The condensed excess rains out WITH its mass [kg/m2/s, +down].
             precip_ls = (jnp.sum(lay.layer_thickness_dp(p_s) * excess, axis=-1)
                          / (constants.g * DT))
@@ -7841,6 +7852,7 @@ class ModelDriver:
             physics_closure_rows,
             record_resolved_physics,
             resolved_physics_record,
+            scheme_entry_resolution,
         )
         configs = {
             **dict.fromkeys(RESOLVED_PHYSICS_KEYS),   # a scheme this lane does not run
@@ -7852,6 +7864,7 @@ class ModelDriver:
             raise ValueError(f"unknown resolved-physics entries "
                              f"{sorted(set(configs) - set(RESOLVED_PHYSICS_KEYS))}")
         record = resolved_physics_record(configs)
+        entry = scheme_entry_resolution(configs)
         manifest_file = self._output_dir / RUN_MANIFEST_FILENAME
 
         def check_and_write():
@@ -7862,7 +7875,7 @@ class ModelDriver:
                         f"Resolved physics differs from the reference run's record "
                         f"({len(rows)} fields); refusing to run:\n"
                         + format_drift_rows(rows))
-            record_resolved_physics(manifest_file, record)
+            record_resolved_physics(manifest_file, record, entry)
 
         collective_root_gate(check_and_write, f"resolved physics in {manifest_file}")
         self._physics_recorded = True
@@ -9812,6 +9825,7 @@ class ModelDriver:
                     _save[f"speedy_prev_trc_{_k}"] = np.asarray(
                         getattr(_p.tracers[_k], "data", _p.tracers[_k]))
                 _save["speedy_dt"] = np.asarray(float(self.model._dt))
+                _save["speedy_physics_coupling"] = np.asarray("shared_increment")
                 # grid tracer masses p_s dsigma q (FV transport) plus the
                 # diagnosed surface reservoir (v3); earlier layouts are
                 # refused on load
@@ -15069,7 +15083,7 @@ class ModelDriver:
                     icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
                     icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
                     icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
-                    thompson_aerosol=cfg.thompson_aerosol,
+                    thompson_aerosol=cfg.thompson_aerosol, thompson=cfg.thompson,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(
@@ -18750,7 +18764,8 @@ class ModelDriver:
                                    ("lhflx_hb", _H.lhflx),
                                    ("evap_hb", _H.evap),
                                    ("taux_hb", _H.tau_x),
-                                   ("tauy_hb", _H.tau_y)):
+                                   ("tauy_hb", _H.tau_y),
+                                   ("water_heat_hb", _H.water_heat)):
                         _forcing[_k] = _hc(_v)
                     # Radiative boundary (plan L2'): land and open water emit
                     # at their own skin this step, ice and lake what the
@@ -20195,6 +20210,11 @@ class ModelDriver:
             raise ValueError("SPEEDY restart: the checkpoint has no leapfrog "
                              "history (not written by the SPEEDY lane)")
         cur = self.state if cur is None else cur
+        if str(d.get("speedy_physics_coupling", "")) != "shared_increment":
+            raise ValueError(
+                "SPEEDY restart: this checkpoint's n-1 level was written with the "
+                "physics inside the leapfrog tendency; continuing it would lose "
+                "physics heating. Restart from a run of this version")
         if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v3":
             raise ValueError(
                 "SPEEDY restart: this checkpoint predates the grid tracer masses "
@@ -21783,6 +21803,7 @@ class ModelDriver:
             hs_newtonian_relax=self._hs_newtonian_relax,
             energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
             do_sat_adjust=(cfg.microphysics == "none"),
+            sat_adjust_rh_width=cfg.sat_adjust_rh_width,
             fix_moisture=cfg.fix_moisture,
             sigma_full=ctx["sigma_full"], dsigma=dsigma, grid=self.grid,
             owned_mask=None, qv_smooth_coeff=self._qv_smooth_coeff,
@@ -21898,9 +21919,9 @@ class ModelDriver:
             _alb, _T, _emis = (None, None, None)
             if self.get_sfc_override is not None:
                 _alb, _T, _emis = self.get_sfc_override(day)
-            _shflx, _lhflx, _evap, _taux, _tauy = (None,) * 5
+            _shflx, _lhflx, _evap, _taux, _tauy, _wheat = (None,) * 6
             if self.get_sfc_flux_override is not None:
-                (_shflx, _lhflx, _evap, _taux, _tauy) = \
+                (_shflx, _lhflx, _evap, _taux, _tauy, _wheat) = \
                     self.get_sfc_flux_override(day)
             forcing = pack_forcing(
                 sst=jnp.asarray(sst), sic=jnp.asarray(sic),
@@ -21915,7 +21936,7 @@ class ModelDriver:
                 sfc_albedo_override=_alb, sfc_T_override=_T,
                 sfc_emissivity_override=_emis,
                 sfc_shflx_override=_shflx, sfc_lhflx_override=_lhflx,
-                sfc_evap_override=_evap,
+                sfc_evap_override=_evap, sfc_water_heat_override=_wheat,
                 # stress ON the atmosphere [Pa] (F38: coupler handback)
                 sfc_taux_override=_taux, sfc_tauy_override=_tauy,
             )
@@ -22766,6 +22787,7 @@ class ModelDriver:
             ghg_vmr_override=ctx["ghg_vmr"],
             hs_newtonian_relax=self._hs_newtonian_relax,
             energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
+            sat_adjust_rh_width=cfg.sat_adjust_rh_width,
             advect_moisture=self._moisture_advection_active(),
             pipeline=self.physics,
             budget_ledger=cfg.output.budget_ledger,
@@ -23112,6 +23134,7 @@ class ModelDriver:
                 hs_newtonian_relax=self._hs_newtonian_relax,
                 device_config=_seg_device_config,
                 energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
+                sat_adjust_rh_width=cfg.sat_adjust_rh_width,
                 advect_moisture=self._moisture_advection_active(),
                 # Un-fused-radiation host path (ExperimentConfig.unfused_radiation,
                 # default OFF): the pipeline lets build_segment_fn expose
@@ -23228,10 +23251,11 @@ class ModelDriver:
             # When present the atmosphere consumes these instead of its own
             # bulk fluxes so the air-sea heat+water budget closes.
             (_sfc_shflx_ovr, _sfc_lhflx_ovr, _sfc_evap_ovr,
-             _sfc_taux_ovr, _sfc_tauy_ovr) = (None,) * 5
+             _sfc_taux_ovr, _sfc_tauy_ovr, _sfc_wheat_ovr) = (None,) * 6
             if self.get_sfc_flux_override is not None:
                 (_sfc_shflx_ovr, _sfc_lhflx_ovr, _sfc_evap_ovr,
-                 _sfc_taux_ovr, _sfc_tauy_ovr) = self.get_sfc_flux_override(day)
+                 _sfc_taux_ovr, _sfc_tauy_ovr, _sfc_wheat_ovr) = \
+                    self.get_sfc_flux_override(day)
 
             intervals = convective_sums = None
             if self._convective_window is not None:
@@ -23271,6 +23295,7 @@ class ModelDriver:
                 sfc_shflx_override=_sfc_shflx_ovr,
                 sfc_lhflx_override=_sfc_lhflx_ovr,
                 sfc_evap_override=_sfc_evap_ovr,
+                sfc_water_heat_override=_sfc_wheat_ovr,
                 # stress ON the atmosphere [Pa] (F38: coupler handback)
                 sfc_taux_override=_sfc_taux_ovr,
                 sfc_tauy_override=_sfc_tauy_ovr,
@@ -23883,6 +23908,7 @@ class ModelDriver:
                         advect_moisture=self._moisture_advection_active(),
                         pipeline=self.physics,
                         budget_ledger=cfg.output.budget_ledger,
+                        sat_adjust_rh_width=cfg.sat_adjust_rh_width,
                     )
 
             # Checkpoint (a coupled run routes this through its own

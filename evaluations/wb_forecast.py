@@ -33,7 +33,8 @@ from .headline_diagnostics import (
     geopotential_height_at,
     geopotential_on_levels,
     interp_to_pressure_level,
-    mean_sea_level_pressure,
+    mean_sea_level_pressure_ecmwf,
+    surface_temperature_from_lowest_level,
     wind_10m,
 )
 
@@ -51,6 +52,10 @@ _Z500_PA = 50000.0
 _T850_PA = 85000.0
 _Q700_PA = 70000.0
 _WIND_LEVELS_PA = (("850", 85000.0), ("700", 70000.0), ("500", 50000.0), ("250", 25000.0))
+
+# Smoothing width of the ECMWF MSLP temperature limits [K] (user-approved
+# 2026-11-01; 0 = ECMWF's hard limits).
+MSLP_LIMIT_WIDTH_K = 1.0
 
 # --- surface-proxy constants ---
 _Z0M_SURFACE_PROXY = 2e-4   # open-ocean momentum roughness [m] for the neutral 10 m reduction
@@ -83,7 +88,9 @@ class HeadlineDiagnosis(NamedTuple):
     valid: dict
 
 
-def diagnose_headline_fields(state, grid, sigma_coord) -> HeadlineDiagnosis:
+def diagnose_headline_fields(state, grid, sigma_coord, *, head=None,
+                             land_frac=None, seconds_utc=None,
+                             include_surface_pressure=False) -> HeadlineDiagnosis:
     """Map a rolled-out ``SpectralHydrostaticState`` to WB2 headline fields.
 
     Returns a :class:`HeadlineDiagnosis` (``.fields`` keyed by
@@ -94,7 +101,11 @@ def diagnose_headline_fields(state, grid, sigma_coord) -> HeadlineDiagnosis:
     within the model column; where the target level is below the surface the
     value is clamped and flagged ``valid=False`` (score with the mask).
 
-    ``mslp`` (Pa): standard sea-level reduction, valid everywhere.
+    ``mslp`` (Pa): ECMWF/Trenberth sea-level reduction, valid everywhere. Its
+    temperature limits are smoothed over ``MSLP_LIMIT_WIDTH_K`` (differentiable,
+    it enters the training loss). KNOWN DIFFERENCE vs ECMWF's hard limits: on
+    ERA5 2020 surface fields the 1 K smoothing moves land RMSE vs ERA5 MSLP
+    from 203.2 to 202.9 Pa; ``limit_width_k=0`` recovers the hard limits.
 
     Surface proxies (the spectral state has no skin-T / roughness / Obukhov L):
       * ``t2m`` := lowest-level air temperature.
@@ -103,6 +114,12 @@ def diagnose_headline_fields(state, grid, sigma_coord) -> HeadlineDiagnosis:
         from the geopotential and an open-terrain roughness — a documented
         global-neutral proxy that does not resolve land/ocean roughness or
         stability, so surface-wind scores carry that caveat.
+
+    ``head`` (a ``training.near_surface_head.NearSurfaceHead``) replaces the
+    proxies by the learned estimate: t2m = proxy + correction, u10/v10 =
+    log-law wind + correction, speed from the corrected components.  It needs
+    the land fraction (ncol,) and the valid time's UTC seconds of day; mslp
+    and the pressure-level fields are unchanged.
     """
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import spectral_pe_to_grid
 
@@ -126,6 +143,9 @@ def diagnose_headline_fields(state, grid, sigma_coord) -> HeadlineDiagnosis:
     all_valid = jnp.ones(p_s.shape, dtype=bool)
 
     fields, valid = {}, {}
+    if include_surface_pressure:
+        fields['ps'] = p_s
+        valid['ps'] = all_valid
 
     # --- pressure-level headline fields (masked below the surface) ---
     fields["z500"] = geopotential_height_at(T, q, p_s, phis, sigma_coord, _Z500_PA)
@@ -137,8 +157,10 @@ def diagnose_headline_fields(state, grid, sigma_coord) -> HeadlineDiagnosis:
     for key, pa in _PLEVEL_TARGET_PA.items():
         valid[key] = pa <= p_s                           # True where level is at/above surface
 
-    # --- MSLP (defined everywhere) ---
-    fields["mslp"] = mean_sea_level_pressure(p_s, T[..., -1], phis)
+    # --- MSLP (defined everywhere): ECMWF reduction from ECMWF's surface T* ---
+    t_star = surface_temperature_from_lowest_level(T[..., -1], p_model[..., -1], p_s)
+    fields["mslp"] = mean_sea_level_pressure_ecmwf(
+        p_s, t_star, phis, limit_width_k=MSLP_LIMIT_WIDTH_K)
     valid["mslp"] = all_valid
 
     # --- surface proxies (spectral state carries no skin-T / z0 / L) ---
@@ -156,12 +178,32 @@ def diagnose_headline_fields(state, grid, sigma_coord) -> HeadlineDiagnosis:
     fields["u10"] = u[..., -1] * scale
     fields["v10"] = v[..., -1] * scale
     fields["wind_speed_10m"] = speed10
+    if head is not None:
+        from legoesm.training.near_surface_head import head_features
+
+        if land_frac is None or seconds_utc is None:
+            raise ValueError("the near-surface head needs land_frac and "
+                             "seconds_utc (the lead's valid time)")
+        d = head(head_features(T, u, v, q, p_s, phis, land_frac,
+                               jnp.asarray(grid.lat), jnp.asarray(grid.lon),
+                               seconds_utc)).reshape(p_s.shape + (3,))
+        fields["t2m"] = fields["t2m"] + d[..., 0].astype(T.dtype)
+        fields["u10"] = fields["u10"] + d[..., 1].astype(T.dtype)
+        fields["v10"] = fields["v10"] + d[..., 2].astype(T.dtype)
+        # Speed from the corrected components, with the proxy's own
+        # calm-wind regularisation carried over, so a zero correction gives
+        # back the proxy speed (calm cells included).
+        reg = jnp.maximum(speed10 ** 2 - (u[..., -1] * scale) ** 2
+                          - (v[..., -1] * scale) ** 2, 0.0)
+        fields["wind_speed_10m"] = jnp.sqrt(
+            fields["u10"] ** 2 + fields["v10"] ** 2 + reg)
     valid["u10"] = valid["v10"] = valid["wind_speed_10m"] = all_valid
 
     return HeadlineDiagnosis(fields=fields, valid=valid)
 
 
-def diagnose_and_regrid(state, grid, sigma_coord, *, resolution_deg=None):
+def diagnose_and_regrid(state, grid, sigma_coord, *, resolution_deg=None,
+                        **head_kw):
     """Diagnose WB2 headline fields from a spectral state and regrid to the WB2 grid.
 
     Bridges :func:`diagnose_headline_fields` (Task 5) and
@@ -181,7 +223,7 @@ def diagnose_and_regrid(state, grid, sigma_coord, *, resolution_deg=None):
     from .wb_regrid import WB2_RESOLUTION_DEG, regrid_to_wb2
 
     res = WB2_RESOLUTION_DEG if resolution_deg is None else resolution_deg
-    diag = diagnose_headline_fields(state, grid, sigma_coord)
+    diag = diagnose_headline_fields(state, grid, sigma_coord, **head_kw)
     src_lat = np.rad2deg(np.asarray(grid.lat))       # Gaussian lat, radians S->N
     src_lon = np.rad2deg(np.asarray(grid.lon))       # radians [0, 2pi)
 

@@ -23,6 +23,9 @@ HALFHOURS_PER_DAY = 48
 HOURS_PER_DAY = 24
 # Plant-cover fractions in the DifferLand driver file; finite where the file has land.
 DRIVER_PLANT_COVER = ('NF', 'DBF', 'EBF', 'MF', 'SH', 'SAV', 'GRA', 'WET', 'CRO', 'NVG')
+# The driver file's biomass is dry matter: ``agb_yan + bgb_yan`` sums to 744.9 Pg in 2010, the original map of
+# Xu et al. (2021, doi:10.5281/zenodo.4161694, carbon density in MgC/ha) to 380.6 PgC; correlation 0.991 on 1 degree cells.
+CARBON_IN_DRY_MATTER = 0.5
 # Local towers: smallest valid share of half-hours in a daily mean (vote V6, 2026-12-21).
 TOWER_MIN_VALID_FRACTION = 0.8
 # Native cells (vote 2026-12-25): whole-cell-mean products need at least this land
@@ -226,13 +229,16 @@ def load_soil_targets(path):
                 and np.array_equal(z['lon'], np.arange(0, 360, 2))):
             raise ValueError('soil target coordinates do not match model columns')
         result = {}
-        for name in ('hwsd', 'wosis'):
+        for name in ('hwsd', 'wosis', 'hwsd_mineral'):          # the last without peat and permafrost soils
+            if name == 'hwsd_mineral' and name + '_stock' not in z:
+                continue
             x, sigma = z[name + '_stock'], z[name + '_sigma']
             if x.shape != (90, 180) or sigma.shape != x.shape:  # coeff-ok: fixed 2-degree grid geometry
                 raise ValueError('soil target shape mismatch')
             valid = np.isfinite(x) & np.isfinite(sigma) & (sigma > 0)
-            if name == 'hwsd':
-                valid &= (z['land_fraction'] > 0) & (z['hwsd_valid_frac'] >= 0.5 * z['land_fraction'])
+            if name != 'wosis':
+                part = z['hwsd_valid_frac' if name == 'hwsd' else 'hwsd_mineral_frac']
+                valid &= (z['land_fraction'] > 0) & (part >= 0.5 * z['land_fraction'])
             else:
                 valid &= z['wosis_n'] > 0
             result[name] = (np.where(valid, x, np.nan), np.where(valid, sigma, np.nan), valid)
@@ -325,8 +331,8 @@ def load_driver_month(path, month, weights, eligible, *, model_land_fraction, gr
                       glacier_columns, native_training=None):
     """One read-only DifferLand month, conservative targets and product weights.
 
-    ``month`` is a numpy datetime64-compatible YYYY-MM string. No automatic
-    unit conversion of the unlabelled products: see O1 in the review note.
+    ``month`` is a numpy datetime64-compatible YYYY-MM string. Biomass is given
+    in carbon [gC/m2]; the other products keep the units of the file.
     GRACE uncertainty is an area mean on EXACTLY the value's valid support,
     not independent-pixel error propagation. ``groundwater_ok`` is an explicit
     target-column mask: do not default to accepting unrepresented stores.
@@ -371,7 +377,7 @@ def load_driver_month(path, month, weights, eligible, *, model_land_fraction, gr
         lai_valid = lai.valid & ~ice
         streams['LAI'] = Target(jnp.where(lai_valid, lai.value, jnp.nan),
             lai_valid, lai.coverage, jnp.where(lai_valid, lai.weight, 0))
-        biomass = per_land_area(read('agb_yan') + read('bgb_yan'), eligible)
+        biomass = CARBON_IN_DRY_MATTER * per_land_area(read('agb_yan') + read('bgb_yan'), eligible)
         streams['biomass'] = aggregate_observations(biomass, weights, eligible, min_coverage=.5)
         lwe, sigma = read('LWE_normalized'), read('LWE_uncertainty')
         common = np.isfinite(lwe) & np.isfinite(sigma) & (sigma > 0)

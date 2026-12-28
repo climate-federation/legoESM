@@ -146,6 +146,7 @@ from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
     compute_prognostic_lai,
     photoperiod_factor,
+    scale_leaf_traits,
     static_canopy_roughness,
 )
 from legoesm.surface_albedo import (
@@ -707,7 +708,7 @@ def _step_multilayer_land_impl(
     parameters flow through the standard land rollout.  All three are ignored by
     the non-CLM-ML schemes and by forward-only runs.
     """
-    lp = land_params
+    lp = scale_leaf_traits(land_params, config)
     T_soil = state.T_soil        # (ncol, n_layers)
     psi = state.psi_soil         # (ncol, n_layers)
     theta = state.theta_soil     # (ncol, n_layers)

@@ -873,9 +873,10 @@ CLASSICAL_SCHEME_FAMILIES = (
 # The default scheme per family, in ONE place. Training and evaluation used to
 # carry their own copies of these strings and had already drifted: microphysics
 # defaulted to "none" on the eval side while training used a real scheme, so an
-# omitted key trained one model and scored another (codex).
+# omitted key trained one model and scored another (codex).  Convection is
+# resolved by resolve_convection (default Zhang-McFarlane, logged and written
+# back into the config; user decision 2026-11-06).
 CLASSICAL_DEFAULT_SCHEMES = {
-    "convection": "tiedtke",
     "turbulence": "louis",
     "cloud": "xu_randall",
     "microphysics": "sundqvist",
@@ -884,6 +885,29 @@ CLASSICAL_DEFAULT_SCHEMES = {
 }
 
 _UNFILLED = ("", "none", "off", "false")
+
+
+DEFAULT_CONVECTION = "zhang_mcfarlane"
+
+
+def resolve_convection(cfg, key: str) -> str:
+    """The convection scheme ``cfg[key]`` names; when it names none, the
+    default (Zhang-McFarlane, user decision 2026-11-06) -- never silently: it
+    is logged and WRITTEN BACK into ``cfg``.  A trainer passes the run's own
+    mapping so its resolved config / manifest records the scheme that ran
+    (WB epoch manifest, AIMIP results record); evaluation and plotting
+    scripts only log it."""
+    value = cfg.get(key)
+    if value is None or not str(value).strip():
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "no convection scheme named (%s): resolving to the default %r "
+            "(user decision 2026-11-06); written back into this config",
+            key, DEFAULT_CONVECTION)
+        cfg[key] = DEFAULT_CONVECTION
+        return DEFAULT_CONVECTION
+    return str(value)
 
 # --- Per-rollout TKE seed (training-lane seeding POLICY, not scheme
 # physics; GLM 2026-08-17 review, option c) -------------------------------
@@ -1223,13 +1247,21 @@ def aimip_inactive_fields(*, cloud_scheme: str, microphysics: str, gwd: str,
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
     from legoesm.core.param_overrides import apply_param_overrides
 
-    pins = (param_fixed or {}).get("atm.micro.MorrisonConfig", {})
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+    from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
+
+    fixed = param_fixed or {}
+    pins = fixed.get("atm.micro.MorrisonConfig", {})
     probe = PhysicsConfig(
         microphysics=MicrophysicsConfig(
             scheme=microphysics,
             morrison=apply_param_overrides(MorrisonConfig(), dict(pins))),
         gravity_wave_drag=GravityWaveDragConfig(scheme=gwd),
-        turbulence=TurbulenceConfig(scheme=turbulence))
+        radiation=RadiationConfig(cloud_config=apply_param_overrides(
+            CloudConfig(scheme=cloud_scheme),
+            dict(fixed.get("atm.clouds.CloudConfig", {})))),
+        turbulence=TurbulenceConfig(scheme=turbulence, clubb=apply_param_overrides(
+            CLUBBConfig(), dict(fixed.get("atm.turb.CLUBBConfig", {})))))
     return (_INACTIVE_FIELDS_BY_CLOUD_SCHEME.get(cloud_scheme, frozenset())
             | resolved_inactive_fields(
                 probe, subgrid_orography=subgrid_orography))
@@ -1259,6 +1291,71 @@ def resolved_inactive_fields(physics_config, *,
       ``subgrid_orography`` = the driver wired one (production: SSO file).
     * Emanuel ``cu_coefficient`` (CONVECT CU): read only by the momentum
       transport, i.e. with ``EmanuelConfig.enable_cmt`` (emanuel.py).
+
+    Morrison, on the config AFTER ``resolve_morrison_flavor`` (what
+    ``morrison_microphysics`` runs; gate 2026-11-06, codex + GLM reviewed):
+
+    * ``lami_max``/``rho_snow``/``snow_aggregation_eii``: overwritten by the
+      ``morrison_flavor == "mg"`` resolver, so a trained value never arrives.
+    * ``rain_breakup_d0``/``rain_breakup_steepness``/``rain_selfcoll_k``: only
+      ``rain_selfcoll_scheme == "sb2001"``; ``D_eq``/``k_sc``: only ``"legacy"``.
+    * ``evap_coeff``: only ``rain_evap_scheme == "bulk"``.
+    * ``a_v_i``/``b_v_i``/``a_v_r``/``b_v_r``: only
+      ``fall_speed_scheme == "bulk_qpower"`` (both rain readers, the process
+      and the post-source sedimentation speed, are in that branch).
+    * ``dep_coeff``: only ``ice_deposition_scheme == "heuristic"``.
+    * ``bergeron_rate``/``T_center``/``T_width``: only
+      ``wbf_scheme == "bergeron_heuristic"``.
+    * ``agg_coeff``: only ``ice_to_snow_scheme == "heuristic"``.
+    * ``graupel_embryo_mass``: never in the CAM6 MG2 mode
+      (``warm_rain_incloud``).  Its one reader is the snow-number sink of the
+      snow-to-graupel conversion; without a snow number it is not computed,
+      with one the MG2 snow-number budget omits it, and no tracer registry
+      carries the graupel number that would receive it (kernel-measured
+      inert on five column sets, 2026-11-19).
+    * Also in that mode, i.e. with MG2 two-moment snow (every lane carries
+      the snow number whenever ``warm_rain_incloud`` is on: the registry's
+      ten slots, refused without it): ``rime_coeff`` (cloud-ice riming is
+      zero in the mode, snow riming is MG2's accretion);
+      ``q_i_min_growth`` (its floored ice mass feeds only the m2005 and
+      heuristic deposition branches, both behind the MG2 one, and the
+      grid-mean ice slope of the non-MG2 ``mg_ferrier`` autoconversion);
+      ``cooper_T_act`` (the Cooper ``f_ice`` gates only the heuristic
+      deposition, Bergeron, riming and aggregation forms; the first three
+      are bypassed in the mode, the last unless ``ice_to_snow_scheme ==
+      "heuristic"``); ``a_v_s``/``b_v_s`` (read only by the single-moment
+      snow speed of ``m2005_psd`` and by ``bulk_qpower``, and the mode
+      replaces either speed by MG2's post-source one before sedimentation).
+    * ``hard_sat_adjust_threshold``/``hard_sat_max_heating_K``: only with
+      ``hard_saturation_adjustment`` (kept trainable whenever it is on: the
+      MPAS driver's post-step drain reads them regardless of
+      ``liquid_from_closure``).
+
+    Clouds (``radiation.cloud_config``): ``alpha_xr``/``gamma_xr``/``p_xr``
+    only ``scheme == "xu_randall"``; ``q_cloud_resolved_ref`` only
+    ``"resolved"``; ``conv_cloud_coeff``/``conv_cloud_max``/
+    ``conv_precip_scale`` only ``convective_cloud`` with a Sundqvist or
+    Xu-Randall scheme (cloud_fraction.py).  Under ``cam6_clubb`` (explicit
+    condensate required, cover from CLUBB + the ice-stratus function, no
+    diagnostic condensate floor): ``T_ice_only`` (read only by the floor's
+    liquid/ice split and the RH cover's mixed-phase saturation) and
+    ``adiabatic_lwc_rate`` (the floor's depth-scaled liquid value); with
+    Morrison as well (two-moment ice, so radiation takes the ice radius from
+    the size distribution) ``r_eff_ice``, which then only weights the floor's
+    mass.
+
+    ``mf_cldfrac_fac``: read only with ``clubb_mf_cloud`` (the CAM7 CLUBB-MF
+    deep cloud, cloud_fraction.py), any cloud scheme.
+
+    CLUBB ``CLUBBConfig.mf_alphturb``: the CLUBB-MF plume entrainment, read
+    only with ``TurbulenceConfig.clubb_mf``.
+
+    CLUBB ``CLUBBParams.bv_efold``: shapes the mixed moist/dry stability, but
+    the only caller of ``calc_brunt_vaisala_freq_sqd`` (``clubb_step``) keeps
+    the dry form alone (CAM default ``l_brunt_vaisala_freq_moist = False``).
+
+    CLUBB (``turbulence.clubb``): ``pdf_variance_scale`` only by the
+    diagnostic closure, never with ``prognostic``.
     """
     from legoesm.atmosphere.physics.microphysics.config import (
         resolve_warm_rain_scheme)
@@ -1280,6 +1377,62 @@ def resolved_inactive_fields(physics_config, *,
             not in _KK2000_WARM_RAIN):
         out |= {f"atm.micro.MorrisonConfig.{f}"
                 for f in ("autocon_fact", "accre_enhan_fact")}
+    if getattr(micro, "scheme", None) == "morrison":
+        from legoesm.atmosphere.physics.microphysics.morrison import (
+            resolve_morrison_flavor,
+        )
+        m = resolve_morrison_flavor(micro.morrison)
+        mor = "atm.micro.MorrisonConfig."
+        dead = []
+        if micro.morrison.morrison_flavor == "mg":
+            dead += ["lami_max", "rho_snow", "snow_aggregation_eii"]
+        if m.rain_selfcoll_scheme != "sb2001":
+            dead += ["rain_breakup_d0", "rain_breakup_steepness", "rain_selfcoll_k"]
+        if m.rain_selfcoll_scheme != "legacy":
+            dead += ["D_eq", "k_sc"]
+        if m.rain_evap_scheme != "bulk":
+            dead += ["evap_coeff"]
+        if m.fall_speed_scheme != "bulk_qpower":
+            dead += ["a_v_i", "b_v_i", "a_v_r", "b_v_r"]
+        if m.ice_deposition_scheme != "heuristic":
+            dead += ["dep_coeff"]
+        if m.wbf_scheme != "bergeron_heuristic":
+            dead += ["bergeron_rate", "T_center", "T_width"]
+        if m.ice_to_snow_scheme != "heuristic":
+            dead += ["agg_coeff"]
+        if not m.hard_saturation_adjustment:
+            dead += ["hard_sat_adjust_threshold", "hard_sat_max_heating_K"]
+        if m.warm_rain_incloud:
+            dead += ["graupel_embryo_mass", "rime_coeff", "q_i_min_growth",
+                     "a_v_s", "b_v_s"]
+            if m.ice_to_snow_scheme != "heuristic":
+                dead += ["cooper_T_act"]
+        out |= {mor + f for f in dead}
+    cloud = getattr(getattr(physics_config, "radiation", None), "cloud_config", None)
+    if cloud is not None:
+        cl = "atm.clouds.CloudConfig."
+        if cloud.scheme != "xu_randall":
+            out |= {cl + f for f in ("alpha_xr", "gamma_xr", "p_xr")}
+        if cloud.scheme != "resolved":
+            out.add(cl + "q_cloud_resolved_ref")
+        if cloud.scheme == "cam6_clubb":
+            out |= {cl + "T_ice_only", cl + "adiabatic_lwc_rate"}
+            if getattr(micro, "scheme", None) == "morrison":
+                out.add(cl + "r_eff_ice")
+        if not cloud.clubb_mf_cloud:
+            out.add(cl + "mf_cldfrac_fac")
+        if not (cloud.convective_cloud
+                and cloud.scheme in ("sundqvist", "xu_randall")):
+            out |= {cl + f for f in ("conv_cloud_coeff", "conv_cloud_max",
+                                     "conv_precip_scale")}
+    clubb = getattr(getattr(physics_config, "turbulence", None), "clubb", None)
+    if clubb is not None and clubb.prognostic:
+        out.add("atm.turb.CLUBBConfig.pdf_variance_scale")
+    if getattr(getattr(physics_config, "turbulence", None),
+               "scheme", None) == "clubb":
+        out.add("atm.turb.CLUBBParams.bv_efold")
+        if not physics_config.turbulence.clubb_mf:
+            out.add("atm.turb.CLUBBConfig.mf_alphturb")
     conv = getattr(physics_config, "convection", None)
     if (getattr(conv, "scheme", None) == "emanuel"
             and not conv.emanuel.enable_cmt):
@@ -1414,7 +1567,9 @@ def make_aimip_classical_spectral_physics(
     # what you get by omission.
     radiation: str = "rrtmgp",
     rad_update_interval_steps: int = 6,
-    convection_scheme: str = "tiedtke",
+    # No default here: callers resolve it from their config with
+    # resolve_convection, which logs and records a defaulted scheme.
+    convection_scheme: str,
     turbulence_scheme: str = "louis",
     surface_bulk_scheme: str = "constant",
     gwd_scheme: str = "mcfarlane",
