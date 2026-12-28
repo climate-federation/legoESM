@@ -206,7 +206,7 @@ morrison_prognostic_droplet_number: true
 morrison_droplet_activation: cam6_modal
 cam6_activation_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_particles_mpas6.npz
 cam6_activation_cloudborne: droplets
-cloud_cam6_rad_prognostic_nc: true             # radiation REL/effi from N_c in cloud (micro_mg_cam.F90:2539)
+cloud_cam6_rad_prognostic_nc: true             # radiation REL/effi from N_c in cloud (micro_mg_cam.F90:2539), convective cloud's fixed sizes (:2640)
 morrison_bulk_activation_qc_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
 morrison_bulk_activation_cf_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
 morrison_mg2_drop_readjust_log_width: 0.01     # NAMED, code default (RULE 5)

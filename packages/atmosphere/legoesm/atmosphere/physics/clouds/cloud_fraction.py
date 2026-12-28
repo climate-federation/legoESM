@@ -1073,6 +1073,13 @@ _SN_CONCLD_MAX = 0.80        # clubb_intr.F90:2512 concld cap
 _SN_QS_DES = 1.0e-7          # :2576 snow mass needed for a diameter [kg/kg]
 _MG2_RHOSN = 250.0           # micro_mg_utils rhosn, bulk snow density [kg/m3]
 _MG2_RHOWS = 917.0           # micro_mg_utils rhows, solid ice density [kg/m3]
+# Particles of a layer with hardly any stratiform cloud (micro_mg_cam.F90:1637-1639,
+# :2640-2643): its condensate is deep convection's, for which MG2 holds no sizes.
+_CONV_AST_MAX = 1.0e-4       # stratiform cover below which they apply
+_CONV_DROP_MU = 5.3          # mucon, droplet shape; slope (mucon + 1)/dcon
+_CONV_DROP_D_M = 25.0e-6     # dcon [m]
+_CONV_DROP_R_M = 0.5 * (_CONV_DROP_MU + 3.0) * _CONV_DROP_D_M / (_CONV_DROP_MU + 1.0)
+_CONV_ICE_DEI_M = 50.0e-6    # deicon, effective diameter of solid ice [m]
 
 
 def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
@@ -1973,6 +1980,16 @@ def compute_cloud_properties(
         r_eff_ice = jnp.broadcast_to(
             jnp.asarray(config.r_eff_ice, dtype=_scalar_dtype), T.shape,
         )
+    if config.cam6_rad_prognostic_nc:
+        # With hardly any stratiform cloud the condensate is the cumulus': CAM
+        # gives it fixed sizes (_CONV_*).  RULE 5: ramp in ln(ast) above the
+        # threshold, the hard switch at width 0.
+        _strat = ramp_above_ln(_ast_cam6, _CONV_AST_MAX, config.cam6_rad_gate_log_width)
+        # r_eff_ice is the radius at MG2's bulk density; the optics take 2 r rhoi/rhows
+        _r_conv_ice = 0.5 * _CONV_ICE_DEI_M * _MG2_RHOWS / config.rho_cloud_ice
+        r_eff_liq = _CONV_DROP_R_M + _strat * (r_eff_liq - _CONV_DROP_R_M)
+        liq_mu = _CONV_DROP_MU + _strat * (liq_mu - _CONV_DROP_MU)
+        r_eff_ice = _r_conv_ice + _strat * (r_eff_ice - _r_conv_ice)
     if config.r_eff_scheme == "icon_nwp":
         # ICON NWP radii (mo_nwp_reff_interface, icalc_reff 1/2) on the radiative
         # condensate and cloud fraction; ICON's set_max_reff lowers the radiative
