@@ -227,7 +227,7 @@ def scale_leaf_traits(land_params, config):
 
     Capacity is Vcmax25, from which the canopy derives electron transport and leaf respiration; C3
     and C4 leaves share a factor.  A plant type of a column that leaves a trait unset has the
-    column's.  Factors left at 1.0 return ``land_params`` itself.
+    column's.  The default, a plain 1.0 for both, returns ``land_params`` itself.
     """
     capacity, slope = config.carbon.leaf_capacity_scale, config.carbon.stomatal_slope_scale
     if all(isinstance(v, (int, float)) and v == 1 for v in (capacity, slope)):

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from legoesm.land.canopy.config import PlantTiles
+from legoesm.land.carbon.global_init import with_fitted_parameters
 from legoesm.land.config import LandConfig
 from legoesm.land.slab_land import step_land_with_diagnostics
 from legoesm.land.surface_scheme.patch_mosaic import flat_plant_types
@@ -41,6 +42,16 @@ def test_each_factor_scales_its_trait_of_both_leaf_types_at_its_own_column():
     flat = flat_plant_types(scaled(types(**{k: v for k, v in traits.items() if k != "m_C3"}), capacity, slope))
     np.testing.assert_array_equal(flat.m_C3, jnp.repeat(p.m_C3 * slope, 2))
     np.testing.assert_array_equal(flat.m_C4, (traits["m_C4"] * slope[:, None]).ravel())
+
+
+def test_the_file_of_a_fit_changes_the_leaf_of_its_place(tmp_path):
+    cfg, _, _, _ = _case()
+    p = _canopy_params(2)
+    np.savez(tmp_path / "fit.npz", place=[1], lat=[45.0], lon=[90.0], leaf_capacity_scale=[0.6], stomatal_slope_scale=[1.4])
+    carbon, _ = with_fitted_parameters(cfg.carbon, tmp_path / "fit.npz", np.full(2, 45.0), np.array([0.0, 90.0]))
+    out = scale_leaf_traits(p, cfg._replace(carbon=carbon))
+    for name, factor in dict(Vcmax25_C3_leaf=0.6, Vcmax25_C4_leaf=0.6, m_C3=1.4, m_C4=1.4).items():
+        np.testing.assert_allclose(getattr(out, name), getattr(p, name) * jnp.array([1.0, factor]), rtol=1e-14)
 
 
 @jax.jit
