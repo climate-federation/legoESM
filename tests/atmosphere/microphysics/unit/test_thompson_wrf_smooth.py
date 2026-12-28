@@ -190,7 +190,8 @@ def _deep(a):
 def test_water_closes_and_nothing_is_negative(tag):
     """Every level closes its water to WRF's trace amounts (R1 = 1e-12 kg/m^3 for each of
     five species) unless the input is negative; WRF makes water where rain meets snow or
-    ice.  No mass, number or precipitation is negative."""
+    ice.  No mass, number or precipitation is negative, except an input that a dry column
+    hands back untouched."""
     a, dt, opt = GEN.inputs(FX, tag)
     leaks = {}
     for form, sm in (("smooth", DEF), ("wrf", HARD)):
@@ -204,25 +205,27 @@ def test_water_closes_and_nothing_is_negative(tag):
     assert tag == "limits" or np.any(leaks["wrf"])
     o = GEN.step(a, dt, opt)
     for v in WATER + ("ni", "nr", "nc", "nwfa", "nifa") + GEN.PPT:
-        x = np.asarray(getattr(o, v))
-        assert np.all(np.isfinite(x)) and x.min() >= 0.0, (v, float(x.min()))
+        x, had = np.asarray(getattr(o, v)), np.asarray(a.get(v, 0.0))
+        assert np.all(np.isfinite(x)), v
+        assert np.all(x >= np.minimum(had, 0.0)), (v, float(x.min()))
 
 
 def _fog(w):
-    """A saturated cloud of large droplets in a bottom level 1 m deep, clear air above."""
+    """A saturated cloud of 25 um droplets, too thin to rain, in a bottom level 1 m deep;
+    clear air above."""
     T, p = jnp.full((1, 4), 285.0), jnp.full((1, 4), 9.0e4)
     clear = {v: jnp.zeros((1, 4)) for v in GEN.FIN + GEN.AERO}
     qs = rslf(p, T)
     low = jnp.array([[1.0, 0.0, 0.0, 0.0]])
     return dict(clear, T=T, p=p, dz=jnp.array([[1.0, 50.0, 50.0, 50.0]]), w=jnp.full((1, 4), w),
-                qv=qs * (0.5 + 0.5 * low), qc=3.0e-5 * low, nc=1.0e6 * low,
+                qv=qs * (0.5 + 0.5 * low), qc=8.0e-6 * low, nc=1.0e6 * low,
                 nwfa=jnp.full((1, 4), 3.0e8), nifa=jnp.full((1, 4), 1.0e6),
                 nwfa2d=jnp.zeros(1), nifa2d=jnp.zeros(1))
 
 
 def test_settling_takes_no_more_cloud_than_there_is():
     """300 s at w = 0.1 m/s, where the smooth test lets half of the droplets settle: they
-    would fall 9 m out of a 1 m level.  WRF has no limit just below 0.1 m/s."""
+    would fall several metres out of a 1 m level.  WRF has no limit just below 0.1 m/s."""
     def water(a, sm):
         o = GEN.step(a, 300.0, 1, smoothing=sm, cloud_sed_to_rain=True)
         mass = thompson_air_density(a["T"], a["p"], a["qv"]) * a["dz"]
@@ -248,7 +251,7 @@ def test_past_the_end_of_the_graupel_tables():
         nwfa=3.0e8, nifa=1.0e6).items()}              # rain 1.2e-2 kg/m^3, idx_r1 > 33
     a = {v: cell.get(v, jnp.zeros((1, 4))) for v in GEN.FIN + GEN.AERO}
     a |= {v: jnp.zeros(1) for v in ("nwfa2d", "nifa2d")}
-    assert np.isnan(np.asarray(GEN.step(a, 60.0, 1, smoothing=HARD).qr)).all()
+    assert np.isnan(np.asarray(GEN.step(a, 60.0, 1, smoothing=HARD).T)).all()
 
     def frozen(qr):
         o = GEN.step(dict(a, qr=qr), 60.0, 1, cloud_sed_to_rain=True)
@@ -308,9 +311,9 @@ def test_twenty_minutes_of_arctic_cloud_against_finite_differences(control):
     value, slope, diff = _slopes(f, 1e-5)
     for n, v, x, d in zip(np.array(names)[on], value, slope, diff):
         print(control, n, dict(zip(GEN.SUMS, zip(v, x, d))))
-    np.testing.assert_allclose(diff, slope, rtol=1e-4, atol=1e-9 * np.abs(value).max(0))
+    assert np.all(np.abs(diff - slope) <= 1e-4 * np.abs(slope) + 1e-9 * np.abs(value).max(0))
     if control == "nifa":
-        ice, cloud, _ = GEN.SUMS.index("ice_number"), GEN.SUMS.index("cloud_water"), None
+        ice, cloud = GEN.SUMS.index("ice_number"), GEN.SUMS.index("cloud_water")
         seeded = list(np.array(names)[on]).index("arctic_seeded")
         assert slope[seeded, ice] > 0.3 * value[seeded, ice]
         assert slope[seeded, cloud] < -0.2 * value[seeded, cloud]
@@ -339,14 +342,12 @@ def test_the_first_emitted_dust_acts():
     (0.65 per cm^3 aloft), so the smooth form has WRF's full slope there, and a surface
     source that starts from zero raises the ice number and lowers the cloud water."""
     a, heat, dt, opt = _ice_fog()
-    rho = thompson_air_density(a["T"], a["p"], a["qv"])
     aloft = float(a["nifa"][0, -1])
 
     def ln_n(s):
         return jnp.log(WA.ice_demott(-20.0, 0.0, 0.0, 0.0, 1.0, aloft * jnp.exp(s),
                                      floor_width=DEF.number_rel_width))
     np.testing.assert_allclose(jax.grad(ln_n)(0.0), 0.0264 * 20.0 + 0.0033, rtol=1e-3)
-    del rho
 
     def f(s):                             # 1 = 1000 particles per kg and second
         return _after(dict(a, nifa2d=a["nifa2d"] + 1.0e3 * s), heat, dt, opt, 60)
