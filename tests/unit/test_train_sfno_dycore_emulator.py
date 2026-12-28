@@ -1076,9 +1076,10 @@ def test_second_step_refuses_what_does_not_fit(two_steps, tmp_path):
     refused(SystemExit, "1 pairs lack one", *start, "--second-step", str(fewer))
 
 
-def _forecast(model, grid, stats, features, x, n):
+def _forecast(model, grid, static, stats, features, x, n):
     """The state after ``n`` steps on the network's own output, as the scorer makes them."""
     mean, std = trainer.normalisation(stats)
+    model = dataclasses.replace(model, project=trainer.make_projection(static, stats, 1e-8))
     x = x.astype(np.float64)
     for _ in range(n):
         x = np.asarray(model(features(x, x)[0], grid, start=jax.numpy.asarray(x))) * std + mean
@@ -1113,7 +1114,8 @@ def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
     for epoch, mean_loss in enumerate(got):
         n = trainer.own_lengths(3, epoch, 2, 4, 2)
         seen |= set(n[:2])
-        want = [loss(_forecast(model, grid, stats, features, trainer.load_pair(pairs / name)[0], k),
+        want = [loss(_forecast(model, grid, static, stats, features,
+                               trainer.load_pair(pairs / name)[0], k),
                      trainer.load_pair((pairs, then, later)[k] / name)[1])
                 for name, k in zip(names, n)]
         want += [loss(*trainer.load_pair(then / name)) for name in names]

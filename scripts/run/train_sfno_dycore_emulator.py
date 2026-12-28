@@ -1050,10 +1050,11 @@ def main(argv=None):
     if args.own_starts:
         mean, std = normalisation(stats)
         normalise = make_normalise(stats, static, n_plev, extra)
+        project = make_projection(static, stats, args.conserve_q_width)
 
         @eqx.filter_jit
         def ahead(m, grid, x):              # one step of a forecast: the delivered state
-            return m(normalise(grid, x, x)[0], grid, start=x) * std + mean
+            return project(m(normalise(grid, x, x)[0], grid), x) * std + mean
 
         def from_own(m, samples):
             """``[(start, target)]`` of ``(x, target, number of its own steps from x)``.  The
