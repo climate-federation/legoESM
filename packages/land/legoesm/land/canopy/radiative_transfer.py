@@ -836,7 +836,7 @@ def clm5_two_stream(vai, f_leaf, rhol, taul, rhos, taus, xl, cosz,
     # K = h is a removable singularity (CLM5 leaves it unguarded): step off it, just as far as
     # keeps the slopes accurate too (round-off grows with 1 / gap^2 there), and keep the
     # derivative with sun height.
-    gap = jnp.finfo(h.dtype).eps ** (1.0 / 3.0)
+    gap = jnp.asarray(jnp.finfo(h.dtype).eps ** (1.0 / 3.0), h.dtype)
     ext = ext + jax.lax.stop_gradient(
         jnp.where(jnp.abs(ext - h) < gap * h, h * (1.0 + gap) - ext, 0.0))
     t0 = avmu * ext
