@@ -1,9 +1,17 @@
-# Leaf-area fit of the hourly land model (scripts/run/fit_land_carbon.py).
+# Fit of the hourly land model to satellite and flux-tower observations (scripts/run/fit_land_carbon.py).
 # Schedule from a synthetic leaf model: 5 series and 40 updates end below 0.6 % of the observed
 # variance for leaf lifespans of 1, 2 and 4 times the default; one year per update needs 114.
 lmip_config: config/lmip/gcb2026_lai_restart_library.yaml    # same physics as the forward runs
 restart_dir: /work/bb1596/b381103/diffESM/data/gcb2026/runs/lai_restart_library2/starts_matched  # January-1 states 2001-2019
-driver_file: /work/bb1596/b309178/diffESM/data/differland_zenodo/v6/differland_global_driver_v6.nc  # MODIS leaf area, read only
+driver_file: /work/bb1596/b309178/diffESM/data/differland_zenodo/v6/differland_global_driver_v6.nc  # all observations, read only
+fluorescence_relation: /work/bb1596/b381103/diffESM/data/gcb2026/obs/fit/fluorescence_relation_v1.npz  # scripts/run/fit_fluorescence_relation.py
+streams:                       # what the fit uses, each as a share of its variance times this weight; other streams are only scored
+  LAI: 1.0                     # leaf area, MODIS
+  biomass: 1.0                 # live biomass of trees and shrubs, Xu et al. 2021
+  LCSPP: 1.0                   # fluorescence, Fang et al. 2025
+  gpp_fluxnet: 1.0             # photosynthesis and
+  et_fluxnet: 1.0              # evaporation of the cells with flux towers
+  GRACE: 1.0                   # changes of water storage within a year
 first_year: 2001
 held_out_from: 2020            # 2020-2023 never enter the fit
 last_year: 2023

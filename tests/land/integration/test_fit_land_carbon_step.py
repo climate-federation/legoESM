@@ -54,7 +54,9 @@ def world(T_air, C_fol):
     forcing = AtmToSurface(sw_down=full(700.), lw_down=full(380.), precip_total=full(1e-4), precip_snow=full(0.), T_lowest=full(T_air),
         q_lowest=full(.012), u_lowest=full(3.), v_lowest=full(.5), p_lowest=full(98000.), p_surface=full(constants.p_ref),
         rho_lowest=full(1.18), cos_zenith=full(.8), co2_ppmv=full(420.), has_radiation=full(1.), has_precipitation=full(1.))
-    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.zeros(STEPS, int), jnp.array([STEPS] + [1] * 11), 1, STEPS // 2)
+    # Every hour stands for a month: storage is seen as a change from one to the next.
+    relation = T.observations.FluorescenceRelation((jnp.array([[.3, .01, .01, -.01]]),), (jnp.zeros(1),), jnp.zeros(10), 0., 10., 0., 1., None, None)
+    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., relation, jnp.ones((12, n, 3)), jnp.ones((n, 10)), jnp.arange(STEPS), jnp.ones(12, int), 1, STEPS // 2)
     values = dict(parameters={k: jnp.full(n, getattr(CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     return values, batch, start
 
@@ -75,16 +77,19 @@ def test_years_side_by_side_equal_separate_runs():
 def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     values, batch, start = world([293., 300.], [150., 220.])
     monthly, _, _ = eqx.filter_jit(T.forward_year)(values, batch, start)
-    observed = dict(LAI=jnp.full((12, 2), jnp.nan).at[0].set(monthly['LAI'][0] * 1.1), biomass=monthly['biomass'] * .9)
-    # Two bright hours stand for a huge wood: over its square, or its rounding would hide the leaves' small effects.
-    weight = dict(LAI=jnp.array([1., 2.]), biomass=jnp.array([1., 2.]) / monthly['biomass'][0] ** 2)
-    assert np.all(np.asarray(monthly['biomass']) > 1000.)
+    seen = jnp.arange(12)[:, None] < STEPS
+    model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool)) for name in T.COMPARED if name != 'ET'}
+    wrong_by = dict(LAI=1.1, biomass=.9, LCSPP=.8, gpp_fluxnet=.7, et_fluxnet=1.2, GRACE=.5)
+    observed = {name: v * wrong_by[name] if name == 'biomass' else jnp.where(seen, v * wrong_by[name], jnp.nan) for name, v in model.items()}
+    # Each over its square: two bright hours stand for a huge wood, whose rounding would hide the others.
+    weight = {name: jnp.array([1., 2.]) / jnp.max(jnp.abs(v[:STEPS]), axis=0) ** 2 for name, v in model.items()}
+    assert np.all(np.asarray(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
     (_, aux), g = gradient(values, batch, start, observed, weight)
     loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight)[0])
     error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
-                               ('initial', 'C_wood', 1.)):
+                               ('initial', 'C_wood', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
         def moved(h):
             v = {k: dict(x) for k, x in values.items()}
             v[group][name] = v[group][name].at[1].add(h * scale)
