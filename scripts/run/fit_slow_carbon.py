@@ -138,16 +138,17 @@ def score(model, observed, area, places):
 
 
 def read_tapes(paths, names, places):
-    """{name: (file, place)} of yearly means."""
+    """{name: (file, place)} of yearly means; 0 where the model has no land (small islands that only the plant map knows)."""
     import netCDF4
     out = {n: [] for n in names}
     for p in paths:
         with netCDF4.Dataset(p) as d:
+            sea = np.ma.filled(d['land_fraction'][:], 0.).reshape(-1)[places] == 0.
             for n in names:
                 v = np.ma.filled(d[n][:].astype(float), np.nan)
                 if v.shape[0] != 1:
                     raise ValueError(f'{p}: expected the output of one year')
-                out[n].append(v[0].reshape(-1)[places])
+                out[n].append(np.where(sea, 0., v[0].reshape(-1)[places]))
     out = {n: np.stack(v) for n, v in out.items()}
     if not all(np.isfinite(v).all() for v in out.values()):
         raise ValueError('missing values on land in the yearly output')
