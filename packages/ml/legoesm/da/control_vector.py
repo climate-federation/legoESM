@@ -227,11 +227,19 @@ def state_to_control(state, spec: ControlVectorSpec) -> jax.Array:
     return jnp.concatenate(parts)
 
 
-def _place(arr, entry, wet, dry):
-    """``dry`` where the mask is dry; the seam column copied."""
-    if wet is not None:
-        arr = jnp.where(wet, arr, dry.data if isinstance(dry, Field) else dry)
-    return arr.at[:, -1].set(arr[:, 0]) if entry.seam else arr
+def _acting_controls(raw, entry, wet):
+    """Controls of one entry in its shape: the seam column repeats the first one, dry ones are 0.  Before
+    the transform, so that a control without effect cannot overflow in exp() and give a NaN gradient."""
+    raw = raw.reshape(entry.shape)
+    if entry.seam:
+        raw = raw.at[:, -1].set(raw[:, 0])
+    return raw if wet is None else jnp.where(wet, raw, jnp.zeros((), raw.dtype))
+
+
+def _keep_dry(arr, wet, template_val):
+    if wet is None:
+        return arr
+    return jnp.where(wet, arr, template_val.data if isinstance(template_val, Field) else template_val)
 
 
 def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
@@ -252,11 +260,7 @@ def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
 
     for entry, wet in zip(spec.entries, _entry_masks(spec)):
         raw = jax.lax.dynamic_slice(x, (entry.offset,), (entry.size,))
-        raw = raw.reshape(entry.shape)
-        if wet is not None:
-            # Dry controls are discarded below; without this an overflow in exp() there gives a NaN gradient.
-            raw = jnp.where(wet, raw, jnp.zeros((), raw.dtype))
-        arr = _inverse_transform(raw, entry.transform)
+        arr = _inverse_transform(_acting_controls(raw, entry, wet), entry.transform)
 
         name = entry.field_name
         if "." in name:
@@ -266,14 +270,14 @@ def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
             # Reconstruct Field with metadata from template
             template_container = getattr(template_state, parent)
             template_val = template_container[child]
-            arr = _place(arr, entry, wet, template_val)
+            arr = _keep_dry(arr, wet, template_val)
             if isinstance(template_val, Field):
                 tracer_replacements[parent][child] = template_val.replace(data=arr)
             else:
                 tracer_replacements[parent][child] = arr
         else:
             template_val = getattr(template_state, name)
-            arr = _place(arr, entry, wet, template_val)
+            arr = _keep_dry(arr, wet, template_val)
             if isinstance(template_val, Field):
                 replacements[name] = template_val.replace(data=arr)
             else:
@@ -311,7 +315,7 @@ def control_to_increment(dx: jax.Array, spec: ControlVectorSpec, template_state)
 
     for entry, wet in zip(spec.entries, _entry_masks(spec)):
         raw = jax.lax.dynamic_slice(dx, (entry.offset,), (entry.size,))
-        arr = _place(raw.reshape(entry.shape), entry, wet, jnp.zeros((), raw.dtype))
+        arr = _acting_controls(raw, entry, wet)
 
         name = entry.field_name
         if "." in name:

@@ -303,5 +303,11 @@ def test_the_periodic_u_column_is_one_control():
     u = control_to_state(x, spec, state).u
     assert u.tolist() == [[0.0, 1.0, 2.0, 0.0], [4.0, 5.0, 6.0, 4.0]]
     assert (control_to_increment(x, spec, state).u == u).all()
-    g = jax.grad(lambda c: jnp.sum(control_to_state(c, spec, state).u))(x)
-    assert g.tolist() == [2.0, 1.0, 1.0, 0.0, 2.0, 1.0, 1.0, 0.0]
+
+    def total(control, spec):
+        return jnp.sum(control_to_state(control, spec, state).u)
+
+    assert jax.grad(total)(x, spec).tolist() == [2.0, 1.0, 1.0, 0.0, 2.0, 1.0, 1.0, 0.0]
+    # An overflow in the unused copy does not reach the gradient.
+    log = build_control_spec(state, fields=("u",), transforms={"u": "log"})
+    assert jax.grad(total)(jnp.zeros(8).at[3].set(1e3), log).tolist() == [2.0, 1.0, 1.0, 0.0, 2.0, 1.0, 1.0, 0.0]
