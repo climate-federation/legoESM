@@ -2328,11 +2328,12 @@ def upwind_advective_vertical_momentum_advection(
     vector-invariant form ``zeta x v - grad K``.
 
     :func:`flux_form_vertical_momentum_advection` returns ``-d(w u)/dz = -w du/dz - u dw/dz``.
-    Its second part, ``+u div_h(v)``, belongs to the horizontal terms of the flux form; next to
-    the vector-invariant ones it is a source that speeds up every current on diverging water.
-    Here it is subtracted with the same faces, masks and thickness, so a current that is uniform
-    in the vertical does not change, and ``u`` and ``u - u_bar`` give the same answer.  The
-    column sum is not zero: it is the vertical part of the depth-mean acceleration.
+    By continuity its second part is ``+u (div_h(h v) + dh/dt) / h``.  Horizontal terms in flux
+    form cancel it; the vector-invariant ones do not, so next to them it is a source that speeds
+    up every current on diverging water.  Here it is subtracted with the same faces, masks and
+    thickness: a current that is uniform in the vertical does not change, and ``u`` and
+    ``u - u_bar`` give the same answer.  The column sum is not zero: it is the vertical part of
+    the depth-mean acceleration.
     """
     flux = flux_form_vertical_momentum_advection
     return (flux(u, w_half, h_u, face_active)

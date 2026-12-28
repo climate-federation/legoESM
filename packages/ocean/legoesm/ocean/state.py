@@ -2555,7 +2555,7 @@ class LatLonCGridOceanConfig(NamedTuple):
     #     (advecting only the perturbation drops the barotropic-momentum part).
     #     Both effects push the column toward barotropic.
     #     KNOWN DEFECT next to momentum_advection="vector_invariant": as a flux
-    #     form it adds the source +u' * div_h(v).  1-degree lat-lon ocean, weak
+    #     form it adds the source +u' * div_h(h v) / h.  1-degree lat-lon ocean, weak
     #     friction: +14 m/s per day on a 5 m/s equatorial surface current,
     #     which ran away; "upwind_advective" has no such term.
     #   "upwind_advective" — the same upwind faces in the ADVECTIVE form

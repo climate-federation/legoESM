@@ -563,7 +563,7 @@ def _columns(seed=0, nlev=12, w_scale=1.0e-4):
 
 def test_upwind_advective_leaves_a_vertically_uniform_current_alone():
     """Moving water up or down cannot change a current that is the same at every
-    depth.  The flux form does: that is the false source u * div_h(v)."""
+    depth.  The flux form does: that is the false source u * div_h(h v) / h."""
     from legoesm.ocean.vertical import (
         flux_form_vertical_momentum_advection,
         upwind_advective_vertical_momentum_advection,
@@ -593,10 +593,11 @@ def test_upwind_advective_matches_a_hand_written_loop():
     np.testing.assert_allclose(shifted, ref, rtol=0.0, atol=1.0e-12 * np.abs(ref).max())
 
 
-def test_upwind_advective_momentum_and_energy_budgets_close():
-    """Per column, with D = w_top - w_bottom = -div_h(h v) of each layer:
-    momentum sum(h du) = sum(u D), what the vector-invariant terms leave open;
-    energy sum(h u du) - sum(u^2/2 D) = -sum(|w| jump(u)^2)/2, mixing only, never a gain."""
+def test_upwind_advective_column_identities():
+    """For a given w, with D = w_top - w_bottom of each layer (continuity: -div_h(h v) - dh/dt):
+    momentum sum(h du) = sum(u D); energy sum(h u du) - sum(u^2/2 D) = -sum(|w| jump(u)^2)/2,
+    mixing only, never a gain.  The budget with the horizontal terms:
+    test_ocean_pe_generic.py::test_advection_as_a_whole_creates_no_kinetic_energy."""
     from legoesm.ocean.vertical import (
         flux_form_vertical_momentum_advection,
         upwind_advective_vertical_momentum_advection,
