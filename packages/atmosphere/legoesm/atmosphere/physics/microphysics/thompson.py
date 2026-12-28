@@ -36,9 +36,13 @@ onto the oracle's representation and back (votes H1-H9, J1-J10):
 on (``mp_physics=28``, no black carbon), selected by the config's type
 (:class:`.config.ThompsonAerosolConfig`):
 
-* droplet number: the carried ``N_c`` is read and changed; it is mapped as
-  ``N_r`` (per m^3 at this border, with the scheme's own input air density);
 * aerosols: ``nwfa`` and ``nifa`` per kg of moist air, mapped as ``N_i``;
+* droplet number: the carried ``N_c`` is read and changed.  Droplets, rain,
+  crystals and aerosols hand particles to each other, so here all five numbers
+  are mapped on the host's layer mass: ``N_c`` and ``N_r`` with the density
+  ``rho`` the lane made them per-volume with.  An aerosol that becomes a
+  droplet then counts the same in both columns; with the scheme's own density
+  (J4) the two differ by the condensate's share of the layer mass;
 * surface sources enter the lowest level after the step, as in WRF's driver;
   a seeding layer adds ``rate`` times the part of each layer's mass between
   two pressures, so the column receives ``rate * (p_bottom - p_top) / g``
@@ -94,7 +98,7 @@ __physics_contract__ = {
         "T": "K", "q_v": "kg/kg", "q_c..q_g": "kg/kg",
         "N_r": "1/m^3", "N_i": "1/kg", "p_full": "Pa", "p_half": "Pa",
         "w": "m/s", "dt": "s", "N_c": "1/m^3", "nwfa": "1/kg", "nifa": "1/kg",
-        "z_sfc": "m",
+        "rho": "kg/m^3", "z_sfc": "m",
     },
     "outputs": {
         "dT_dt": "K/s", "dq_*_dt": "kg/kg/s", "dN_r_dt": "1/(m^3 s)",
@@ -183,14 +187,14 @@ def _is_zero(x):
     return isinstance(x, float | int) and x == 0
 
 
-def _aerosol_inputs(h, config, dzb, dry, rho_p, z_sfc):
+def _aerosol_inputs(h, config, dzb, dry, rho_n, z_sfc):
     """The kernel's aerosol arguments (bottom-up, per kg dry air)."""
     dry_sfc = dry[:, -1]
     if config.nwfa_surface_source is None:
         nwfa2d = config.nwfa_init_scale * _wrf_profiles(dzb, z_sfc)[2]
     else:
         nwfa2d = config.nwfa_surface_source / dry_sfc
-    return dict(nc=_flip(h.N_c) / rho_p, nwfa=_flip(h.nwfa / dry), nifa=_flip(h.nifa / dry),
+    return dict(nc=_flip(h.N_c) / rho_n, nwfa=_flip(h.nwfa / dry), nifa=_flip(h.nifa / dry),
                 nwfa2d=nwfa2d, nifa2d=config.nifa_surface_source / dry_sfc,
                 aer_init_opt=int(config.aer_init_opt))
 
@@ -219,14 +223,15 @@ def thompson_microphysics(
 ) -> MicrophysicsOutput:
     """One WRF Thompson step on ``(ncol, nlev)`` top-down host columns.
 
-    ``rho``, ``dz`` and (without aerosols) ``N_c`` are not read: the scheme
+    ``dz`` is not read, ``rho`` and ``N_c`` only with aerosols: the scheme
     uses its own density and the layer thickness of the host layer mass
     ``p_half`` (module docstring).  ``w`` and ``p_half`` are required (no
     fallback).  A :class:`ThompsonAerosolConfig` selects ``mp_physics=28``,
-    which also needs ``N_c``, ``nwfa``, ``nifa`` and the surface height above
-    sea level ``z_sfc`` [m] ``(ncol,)``.
+    which also needs ``N_c``, ``nwfa``, ``nifa``, the density ``rho`` of the
+    per-volume numbers and the surface height above sea level ``z_sfc`` [m]
+    ``(ncol,)``.
     """
-    del rho, dz
+    del dz
     aerosol = isinstance(config, ThompsonAerosolConfig)
     name = THOMPSON_AEROSOL_SCHEME if aerosol else "thompson"
     n_sed = int(config.sed_substeps_max)
@@ -252,10 +257,11 @@ def thompson_microphysics(
             f"microphysics={name!r} needs the carried N_r and N_i")
     if aerosol:
         validate_thompson_aerosol_config(config)
-        if h.N_c is None or h.nwfa is None or h.nifa is None or z_sfc is None:
+        if any(x is None for x in (h.N_c, h.nwfa, h.nifa, rho, z_sfc)):
             raise ValueError(
-                f"microphysics={name!r} needs the carried N_c, nwfa and nifa and "
-                "the surface height z_sfc; this lane did not supply them")
+                f"microphysics={name!r} needs the carried N_c, nwfa and nifa, the density "
+                "rho of the per-volume numbers and the surface height z_sfc; this lane did "
+                "not supply them")
         z_sfc = jnp.asarray(z_sfc, jnp.float64)
     # Run the oracle-certified fp64 port as an fp64 island (vote J11a): its
     # NumPy float64 constants would otherwise promote an fp32 state mid-step.
@@ -271,11 +277,13 @@ def thompson_microphysics(
     Tb, pb = _flip(T), _flip(p_full)
     rho_p = thompson_air_density(Tb, pb, r[0])
     dzb = _port_layer_thickness(rho_p, p_half, dry)
-    aer = _aerosol_inputs(h, config, dzb, dry, rho_p, z_sfc) if aerosol else {}
+    # kg of dry air per m^3 of the per-volume numbers
+    rho_n = _flip(up(rho) * dry) if aerosol else rho_p
+    aer = _aerosol_inputs(h, config, dzb, dry, rho_n, z_sfc) if aerosol else {}
     o = thompson_wrf_step(
         Tb, pb, dzb, _flip(w), *r,
         _flip(h.N_i / dry),
-        _flip(h.N_r) / rho_p, dt,
+        _flip(h.N_r) / rho_n, dt,
         n_sed_max=n_sed,
         cloud_sed_to_rain=bool(config.cloud_sedimentation_to_precip), **aer)
     r_new = (o.qv, o.qc, o.qi, o.qr, o.qs, o.qg)
@@ -285,10 +293,10 @@ def thompson_microphysics(
     # numbers back: per kg dry -> per kg moist (N_i) / per m^3 (N_r) with the
     # input factors, the basis of the returned species (vote V2b)
     N_i_new = _flip(o.ni) * dry
-    N_r_new = _flip(o.nr * rho_p)
+    N_r_new = _flip(o.nr * rho_n)
     if aerosol:
         # droplets as N_r, aerosols as N_i: the same input factors
-        numbers = dict(dN_c_dt=(_flip(o.nc * rho_p) - h.N_c) / dt,
+        numbers = dict(dN_c_dt=(_flip(o.nc * rho_n) - h.N_c) / dt,
                        dnwfa_dt=(_flip(o.nwfa) * dry - h.nwfa) / dt,
                        dnifa_dt=(_flip(o.nifa) * dry - h.nifa) / dt)
         if not _is_zero(config.nifa_layer_source):
