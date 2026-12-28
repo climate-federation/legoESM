@@ -308,7 +308,8 @@ def test_the_leaves_solve_with_the_latent_heat_they_are_charged(constant, monkey
         np.testing.assert_allclose(gamma, constants.c_pd / constants.epsilon * Ps / L, rtol=1e-12)
     L = constants.L_v if constant else latent_heat_vaporization(297.0)
     water = out.exchange[1] * (out.q_surface - jnp.asarray([0.018, 0.006] * 3))
-    np.testing.assert_allclose(out.lhflx / L, water, rtol=2e-3)       # the solve's own tolerance
+    # humid columns, to the solve's own tolerance (in the dry ones the latent heat is capped)
+    np.testing.assert_allclose((out.lhflx / L)[::2], water[::2], rtol=2e-3)
     assert constants.L_v / latent_heat_vaporization(297.0) - 1.0 > 0.02
 
 
@@ -344,9 +345,10 @@ def test_constant_latent_heats_are_clm5s(T_air, snow):
     L, law = ((constants.L_s, latent_heat_sublimation) if snow else
               (constants.L_v, latent_heat_vaporization))
     assert float(on.surface_mass_flux.min()) > 0.0
-    np.testing.assert_allclose(on.lhflx, L * on.surface_mass_flux, rtol=1e-9)
+    rtol = 1e-5 if snow else 1e-9                          # 4e-5 of the ground shows no snow
+    np.testing.assert_allclose(on.lhflx, L * on.surface_mass_flux, rtol=rtol)
     charged_at = T_air - 1.0                               # the land's state before the step
-    np.testing.assert_allclose(off.lhflx, law(charged_at) * off.surface_mass_flux, rtol=1e-9)
+    np.testing.assert_allclose(off.lhflx, law(charged_at) * off.surface_mass_flux, rtol=rtol)
     if not snow:
         np.testing.assert_allclose(on.surface_mass_flux, off.surface_mass_flux, rtol=0.03)
         assert np.all(np.asarray(on.lhflx / off.lhflx)[:2] > 1.01)
