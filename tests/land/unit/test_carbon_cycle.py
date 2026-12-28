@@ -1569,6 +1569,44 @@ class TestWoodyAllocation(unittest.TestCase):
         npt.assert_allclose(mix.a_root, share * wood.a_root + (1 - share) * grass.a_root, rtol=1e-6)
         npt.assert_allclose(mix.a_fol + mix.a_lab + mix.a_root + mix.a_wood, mix.npp, rtol=1e-6)
 
+    def test_at_night_wood_pays_for_the_trees_and_roots_for_the_grass(self):
+        """Without labile carbon; where one store runs out the other pays, and the leaves only after both."""
+        woody = jnp.array([1.0, 0.0, 0.3, 0.3, 0.3, 0.3, 0.3, 0.0])
+        wood = jnp.array([5000.0, 0.0, 5000.0, 1e-3, 5000.0, 0.0, 4.4e-3, 5000.0])
+        root = jnp.array([300.0, 300.0, 300.0, 300.0, 1e-3, 0.0, 1e-3, 300.0])
+        n, days = 8, 1800.0 / 86400.0
+        state = _make_carbon_state(shape=(n,), C_lab=jnp.zeros(n), C_wood=wood, C_root=root)
+        new, _, d = step_carbon_differland(
+            state, jnp.zeros(n), jnp.full(n, 295.0), jnp.full(n, 400.0), jnp.ones(n), jnp.full(n, 0.5),
+            15.0, jnp.full(n, 3e-5), _default_config(scheme="differland", woody=woody), 1800.0, return_diagnostics=True)
+        night = d.r_auto
+        paid = {k: (getattr(state, k) - getattr(new, k)) / days - litter for k, litter in (
+            ("C_wood", d.wood_litter), ("C_root", d.root_litter), ("C_fol", d.leaf_litter - d.lab_release))}
+        rest = lambda pool, litter: pool / days - litter                       # all that turnover leaves
+        w, r = rest(wood, d.wood_litter), rest(root, d.root_litter)
+        self.assertTrue(0 < w[3] < 0.3 * night[3] and 0 < r[4] < 0.7 * night[4])
+        self.assertTrue(0.3 * night[6] < w[6] < night[6] - r[6] and r[6] > 0)     # wood pays its share and then all it has left
+        npt.assert_allclose(paid["C_wood"], jnp.array(
+            [night[0], 0.0, 0.3 * night[2], w[3], night[4] - r[4], 0.0, w[6], 0.0]), rtol=1e-8, atol=1e-8)
+        npt.assert_allclose(paid["C_root"], jnp.array(
+            [0.0, night[1], 0.7 * night[2], night[3] - w[3], r[4], 0.0, r[6], night[7]]), rtol=1e-8, atol=1e-8)
+        npt.assert_allclose(paid["C_fol"], jnp.array(
+            [0.0, 0.0, 0.0, 0.0, 0.0, night[5], night[6] - w[6] - r[6], 0.0]), rtol=1e-8, atol=1e-8)
+        npt.assert_allclose(d.unmet_npp_deficit, 0.0, atol=1e-12)
+
+    def test_carbon_closes_when_every_store_runs_out(self):
+        """Three years in one dark step: what no pool can pay is not booked as respiration."""
+        woody = jnp.array([1.0, 0.0, 0.3, 0.7])
+        state = _make_carbon_state(C_wood=jnp.array([20.0, 0.0, 20.0, 5000.0]), C_root=jnp.array([30.0, 30.0, 1.0, 300.0]))
+        new, _, d = step_carbon_differland(
+            state, jnp.zeros(4), jnp.full(4, 300.0), jnp.full(4, 400.0), jnp.ones(4), jnp.full(4, 0.5),
+            15.0, jnp.full(4, 3e-5), _default_config(scheme="differland", woody=woody), 1095 * 86400.0, return_diagnostics=True)
+        self.assertTrue(jnp.all(d.unmet_npp_deficit[:3] > 0) and d.unmet_npp_deficit[3] == 0)
+        for name in ("C_lab", "C_root", "C_wood"):
+            npt.assert_allclose(getattr(new, name)[:3], 0.0, atol=1e-10, err_msg=name)
+        self.assertTrue(all(jnp.all(pool >= 0) for pool in new))
+        npt.assert_allclose(sum(new) - sum(state), -d.nee * 1095, rtol=1e-12)
+
 
 class TestSequentialAllocation(unittest.TestCase):
     """Direct test of the shared DALEC allocation helper (also used by the closed-form
