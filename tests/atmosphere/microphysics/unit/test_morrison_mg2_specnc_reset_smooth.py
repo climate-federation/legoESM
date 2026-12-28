@@ -39,9 +39,8 @@ CASES = ("warm_rv1", "warm_rv2", "warm_rv10", "snow")
 # GAP: the reset alone (every other switch at its hard limit), default vs
 # hard, per compared quantity and column.  Measured 2026-11-01; re-measure on
 # any change of the reset or its width.
-# Measured again 2026-12-28: warm_rv1
-# (changes of the scheme between 20 November and 13 December moved their values at
-# rounding level; the gaps above 3e-12 stayed).
+# Measured again 2026-12-28: warm_rv1 (all at rounding level; a change of the scheme
+# between 1 and 20 November moved them).
 GAP = {
     "warm_rv1": {
         "prc": [3.556250919621319e-15, 3.7704404428539825e-15, 1.772150949056799e-15, 6.932362431996127e-15, 1.4240321504480756e-15, 0.0],
