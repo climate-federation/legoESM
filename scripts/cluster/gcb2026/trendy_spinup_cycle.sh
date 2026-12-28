@@ -13,9 +13,9 @@
 # scripts/data/spinup_slow_pool_reset.py.  Prints the job ids; submits nothing else.
 # The first restart must hold carbon pools (the one of a carbon run); checked before submitting.
 # Optional STARTS replaces the four 5-year segment start years (default 1901..1916).
-# Optional FINAL_JOB_FILE receives the last segment's job ID for the controller that
-# follows. It is written only after all four submissions succeed.  A failed segment
-# cancels the later ones, so the last job always ends and the controller can record it.
+# Optional JOBS_FILE receives the job IDs of all segments, joined by ":", for the
+# controller that waits for them. It is written only after all submissions succeed.
+# A failed segment cancels the later ones, so all end and the controller can record it.
 set -euo pipefail
 : "${CYCLE_DIR:?set CYCLE_DIR}"
 REPO="${REPO:-$(cd "$(dirname "$0")/../../.." && pwd)}"
@@ -23,6 +23,7 @@ TEMPLATE="${TEMPLATE:-${REPO}/config/lmip/gcb2026_trendy_spinup.yaml}"
 export PY="${PY:-/work/bb1596/b381103/diffESM/venv_gcb2026/bin/python}"   # the job wrapper reads it too
 restart="${RESTART:-}"
 dep=""
+jobs=""
 # Clear the parent allocation's SLURM environment before exporting to segment jobs.
 for v in $(compgen -e | grep '^SLURM_'); do unset "$v"; done
 for start in ${STARTS:-1901 1906 1911 1916}; do
@@ -51,8 +52,9 @@ EOF
   jid="${jid%%;*}"  # sbatch --parsable may include a federation cluster suffix
   echo "segment ${start}-${end}: job ${jid}"
   dep="${jid}"
+  jobs="${jobs:+${jobs}:}${jid}"
   restart="${seg}/restart_$((end + 1))_d000h00.npz"
 done
-if [[ -n "${FINAL_JOB_FILE:-}" ]]; then
-  printf '%s\n' "${dep}" > "${FINAL_JOB_FILE}"
+if [[ -n "${JOBS_FILE:-}" ]]; then
+  printf '%s\n' "${jobs}" > "${JOBS_FILE}"
 fi

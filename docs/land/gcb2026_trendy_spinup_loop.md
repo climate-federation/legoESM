@@ -30,9 +30,9 @@ pool in the restart and in the table below, never as uptake.
 ```bash
 export REPO=$PWD SPINUP_ROOT=/path/to/runs/trendy_spinup CYCLE=1 MAX_CYCLE=8
 export LOOP_SBATCH_ARGS="--account=... --partition=shared --time=00:30:00 --mem=40G --cpus-per-task=8"
-CYCLE_DIR=$SPINUP_ROOT/cycle1 RESTART=/path/to/start.npz FINAL_JOB_FILE=$SPINUP_ROOT/last \
+CYCLE_DIR=$SPINUP_ROOT/cycle1 RESTART=/path/to/start.npz JOBS_FILE=$SPINUP_ROOT/jobs \
     bash scripts/cluster/gcb2026/trendy_spinup_cycle.sh          # four chained jobs of five years
-sbatch $LOOP_SBATCH_ARGS --dependency=afterany:$(cat $SPINUP_ROOT/last) --export=ALL \
+sbatch $LOOP_SBATCH_ARGS --dependency=afterany:$(cat $SPINUP_ROOT/jobs) --export=ALL \
     scripts/cluster/gcb2026/trendy_spinup_loop.sbatch            # checks, then submits the next cycle
 ```
 The first restart must come from a run with carbon; the script looks before it submits.

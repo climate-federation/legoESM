@@ -431,14 +431,14 @@ def test_controller_only_submits_after_continue(tmp_path, status, submissions, r
     if fail_at:
         assert (runs / "cycle4").is_dir()  # persistent partial-submission guard
     if submissions and not fail_at:
-        assert "--dependency=afterany:4" in lines[-1]              # runs also after a failure, to record it
+        assert "--dependency=afterany:1:2:3:4" in lines[-1]        # waits for all, also after a failure, to record it
         assert all("--kill-on-invalid-dep=yes" in line for line in lines[1:4])
         assert all(line.endswith(f"PY={py}") for line in lines), "the jobs use the interpreter of the controller"
         assert f"RESTART={next_restart}" in lines[0]
         assert "--dependency=afterok:1" in lines[1]
         assert "CYCLE=4" in lines[-1]
         assert all("JAX_PLATFORMS=unset" in line for line in lines)
-        assert (runs / "cycle4/final_segment_job_id").read_text().strip() == "4"
+        assert (runs / "cycle4/segment_job_ids").read_text().strip() == "1:2:3:4"
         again = subprocess.run(["bash", str(scripts / "trendy_spinup_loop.sbatch")],
                                env=env, text=True, capture_output=True)
         assert again.returncode != 0
@@ -459,14 +459,14 @@ def test_the_first_cycle_starts_from_a_restart_with_carbon(tmp_path):
     def submit(name, **pools):
         np.savez(tmp_path / f"{name}.npz", T_soil=np.ones(3), **pools)
         env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", PY=sys.executable, LOG=str(tmp_path / f"{name}.log"),
-                   CYCLE_DIR=str(tmp_path / name), RESTART=str(tmp_path / f"{name}.npz"), FINAL_JOB_FILE=str(tmp_path / f"{name}.job"))
+                   CYCLE_DIR=str(tmp_path / name), RESTART=str(tmp_path / f"{name}.npz"), JOBS_FILE=str(tmp_path / f"{name}.job"))
         return subprocess.run(["bash", str(root / "scripts/cluster/gcb2026/trendy_spinup_cycle.sh")], env=env, text=True, capture_output=True)
 
     refused = submit("soil")
     assert refused.returncode != 0 and "no carbon pools" in refused.stderr
     assert not (tmp_path / "soil.log").exists(), "nothing submitted"
     assert submit("carbon", carbon_C_wood=np.ones(3)).returncode == 0
-    assert (tmp_path / "carbon.job").read_text().strip() == "4"
+    assert (tmp_path / "carbon.job").read_text().strip() == "1:2:3:4"
     configs = [yaml.safe_load((tmp_path / f"carbon/seg{y}/config.yaml").read_text()) for y in (1901, 1906, 1911, 1916)]
     assert [c["restart"]["from"] for c in configs] == [str(tmp_path / "carbon.npz")] + [
         str(tmp_path / f"carbon/seg{y}/restart_{y + 5}_d000h00.npz") for y in (1901, 1906, 1911)]

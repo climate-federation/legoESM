@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs when the last segment of a cycle has ended, well or not (afterany): checks and
+# Runs when all segments of a cycle have ended, well or not (afterany): checks and
 # records the cycle, then submits the next one with its own controller.
 # See docs/land/gcb2026_trendy_spinup_loop.md for the first command.
 set -euo pipefail
@@ -55,21 +55,21 @@ mkdir "${next_dir}" || { echo "FAIL: ${next_dir} already exists; inspect prior s
 export CYCLE_DIR="${next_dir}"
 read -r RESTART < "${SPINUP_ROOT}/cycle${CYCLE}/next_restart.txt"
 export RESTART
-export FINAL_JOB_FILE="${next_dir}/final_segment_job_id"
+export JOBS_FILE="${next_dir}/segment_job_ids"
 # CPU selection is only for this check/reset. Integrations use the unchanged
 # GPU wrapper and must not inherit JAX_PLATFORMS=cpu.
 unset JAX_PLATFORMS
 bash scripts/cluster/gcb2026/trendy_spinup_cycle.sh
-read -r last < "${FINAL_JOB_FILE}"
-[[ "${last}" =~ ^[0-9]+$ ]] || { echo 'FAIL: invalid terminal segment job ID' >&2; exit 1; }
+read -r jobs < "${JOBS_FILE}"
+[[ "${jobs}" =~ ^[0-9]+(:[0-9]+)*$ ]] || { echo 'FAIL: invalid segment job IDs' >&2; exit 1; }
 export CYCLE="${next}"
 # Retain this driver's actual resource request on every follow-up. The submitter
 # supplies LOOP_SBATCH_ARGS once, identically for the first driver and successors.
 # Intentional word splitting: this variable contains sbatch options, no shell eval.
 # Clear the parent allocation's SLURM environment before exporting to the follow-up.
 for v in $(compgen -e | grep '^SLURM_'); do unset "$v"; done
-followup=$(sbatch --parsable ${LOOP_SBATCH_ARGS} --dependency="afterany:${last}" \
+followup=$(sbatch --parsable ${LOOP_SBATCH_ARGS} --dependency="afterany:${jobs}" \
   --export=ALL --output="${next_dir}/loop-%j.out" \
   "${REPO}/scripts/cluster/gcb2026/trendy_spinup_loop.sbatch")
 printf '%s\n' "${followup}" > "${next_dir}/followup_job_id"
-echo "cycle ${next}: terminal segment ${last}; controller ${followup}"
+echo "cycle ${next}: segments ${jobs}; controller ${followup}"
