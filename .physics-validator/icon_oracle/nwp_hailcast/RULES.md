@@ -471,11 +471,11 @@ the example). Fixed, the rule holds for collected water >= 0 only; test `test_ne
 ## GLM on the finished module, 2026-12-28
 
 On the merge with main eddb47e475. GLM (glm-5.4) read `icon_hailcast.py` in five pieces of at most 15 KB, each with the definition of every helper and with the ICON lines it translates, to compare term by term.
-The first piece had been read without the ICON lines on 27 December (head 8459fcc28b, same code); with them it is part of the check of the last commit.
+The first piece had been read without the ICON lines on 27 December (head 8459fcc28b, same code), and again beside them on 28 December.
 
 | piece | verdict | findings |
 |---|---|---|
-| `heat_budget`, `_fraction`, `shed_water`, `_either` | CLEAN without the ICON lines; with them: text of PR 3135 | two low remarks, no change: `shed_water` in the hard form expects water above the limit, as ICON's caller tests; `per_kelvin` has the scale of the freezing arm |
+| `heat_budget`, `_fraction`, `shed_water`, `_either` | CLEAN, twice | two low remarks of the first reading, no change: `shed_water` in the hard form expects water above the limit, as ICON's caller tests; `per_kelvin` has the scale of the freezing arm |
 | `terminal_velocity`, `vapour_density_difference`, `melt_below_cloud` | CLEAN | none |
 | `mass_growth`, `_ventilation`, `_impact_velocity`, `_rime_density` | CLEAN | none |
 | `_column`, `_layer_means`, `_start` | text of PR 3135 | answered after this commit |
@@ -490,7 +490,7 @@ Checks of the author on the same commit (x64 and x32 = session with and without 
 | 16 variants of one banked column in which little or no hail grows (updraught 0 s or 900 s, no cloud, no vapour, calm, downdraught, too warm, too cold, isothermal, thrown out of the top, ground at 9000 m, larger stored value, model top at 0.1 hPa, humidity 1e-20 at every level) | value and derivative finite in x64 and x32; derivative exactly 0 where no embryo starts; diameters within 0.06 mm of ICON's form (0.11 mm where hail grows) |
 | fall speed near the ground, 5, 10, 20, 50 mm | 7.2, 11.4, 18.1, 28.6 m/s; a sphere of drag 0.6: 9.0, 12.8, 18.1, 28.6 |
 | saturation vapour density over ice at 273.155 K | 4.85 g/m3 |
-| derivative of the default in single against double precision, nine inputs, change relative to the embryo's largest slope (`storm`, `levels65`) | median 1e-3 to 5e-3, 90 % 0.015 to 0.05; the worst, the fifth embryo of the fourth column of `levels65`, has slopes 2 to 7 times too large in single precision (reason: "How local the derivative is" above) |
+| derivative of the default in single against double precision, nine inputs, change relative to the embryo's largest slope (`storm`, `levels65`) | median 1e-3 to 5e-3, 90 % 0.015 to 0.05; largest 15, where the slope is next to nothing (5e-5 mm per kg/m3 of air density, one embryo of `storm`), and 5.8 among larger slopes: the fifth embryo of the fourth column of `levels65` has slopes 2 to 7 times too large in single precision (reason: "How local the derivative is" above) |
 | the same column in double precision, derivative with respect to ice at the six levels with the largest slopes, against central differences | equal within 2e-6 |
 
 ## HANDOFF

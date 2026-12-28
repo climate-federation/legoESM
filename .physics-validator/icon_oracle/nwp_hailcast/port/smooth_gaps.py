@@ -4,8 +4,8 @@ The port at its default widths against its own hard form, which is ICON bitwise 
 tests/atmosphere/conftest.py.  Three kinds of numbers, every one above 1e-12 is stored:
 
 * the banked driver cases: |smooth - hard| in mm per column and embryo, "column:embryo";
-* the banked growth routines: per element and result, relative to ICON's value (water fraction, regime and the temperature [K] of the
-  stone: absolute); calls of BREAKUP that ICON does not make (no water to shed, more than 100 % of water) are left out, and where ICON
+* the banked growth routines: per element and result, relative to the larger of the two values (water fraction, regime and the
+  temperature [K] of the stone: absolute); calls of BREAKUP that ICON does not make (no water to shed, more than 100 % of water) are left out, and where ICON
   has NaN the smooth value is stored under "values_where_icon_has_nan";
 * SWITCHES, SYNTHETIC points, not ICON output: one function of one number per switch, on a window that holds its whole band, and PARTIAL,
   the same on a part of a band next to the places where ICON has NaN; the largest |smooth - hard| on the window, where ICON has a number.
