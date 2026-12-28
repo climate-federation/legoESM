@@ -707,10 +707,12 @@ def main(argv=None):
         return tuple(jnp.stack(c) for c in cols)
 
     model, optimizer = build(run, n_state, n_plev, const, grid, stats=stats, static=static)
-    def loss_of(m, x, y, w):
+    # the grid is an argument: as a closure its tables would be constants of each
+    # compiled program, which the GPU loads outside the memory JAX reserves
+    def loss_of(m, grid, x, y, w):
         return area_weighted_mse(jax.vmap(lambda v: m(v, grid))(x), y, grid.weights, w)
 
-    def two_stage_loss(m, x, y, w):
+    def two_stage_loss(m, grid, x, y, w):
         """The first guess is trained as a forecast too: the rates are computed there."""
         return sum(area_weighted_mse(p, y, grid.weights, w)
                    for p in jax.vmap(lambda v: m(v, grid, guess=True))(x))
@@ -719,7 +721,7 @@ def main(argv=None):
     if not args.resume:                     # before the optimizer state takes its memory
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))
         # compiled: op by op it holds far more memory than a training step
-        grads = eqx.filter_jit(eqx.filter_grad(trained_loss))(model, *batch(
+        grads = eqx.filter_jit(eqx.filter_grad(trained_loss))(model, grid, *batch(
             [load_pair(train[i]) for i in order[:args.batch_size]]))
         assert_no_inert(named_leaves(grads))
         require_finite(grads, "gradient at step one")
@@ -783,7 +785,7 @@ def main(argv=None):
                          global_step=np.asarray(global_step), order=order, rng_state=rng_state)
                 p["losses"][:len(losses)] = losses
                 save_checkpoint((model, opt_state, p), partial)
-        by_dir = {str(d): [float(validate(model, *batch([p])))
+        by_dir = {str(d): [float(validate(model, grid, *batch([p])))
                            for p in prefetch(load_pair, split[d]["validation"])]
                   for d in dirs}
         row = {"epoch": epoch, "train_loss": float(np.mean(losses)),

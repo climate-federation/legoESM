@@ -549,8 +549,8 @@ class _TinyModel(eqx.Module):
 
 class TestMakeTrainStepDonation:
     def test_two_steps_reuse_grid_and_optimizer(self):
-        """grid + optimizer are closed over (not donatable args), so calling the
-        jitted step twice must not hit a deleted-buffer error from donation."""
+        """The grid is the argument that is not donated and the optimizer is closed
+        over, so calling the jitted step twice must not hit a deleted-buffer error."""
         grid = create_gaussian_grid(n_max=8)
         n_lat, n_lon = grid.n_lat, grid.n_lon
         n_ch = 3
@@ -563,10 +563,26 @@ class TestMakeTrainStepDonation:
         bi = jnp.ones((2, n_lat, n_lon, n_ch))
         bt = jnp.zeros((2, n_lat, n_lon, n_ch))
         model, opt_state, loss0 = step(model, opt_state, bi, bt)
-        # Reuse the SAME grid + optimizer (closed over) for a second step.
+        # Reuse the SAME grid + optimizer for a second step.
         bi2 = jnp.ones((2, n_lat, n_lon, n_ch)) * 0.5
         model, opt_state, loss1 = step(model, opt_state, bi2, bt)
         assert jnp.isfinite(loss0) and jnp.isfinite(loss1)
+
+    def test_the_grid_is_no_constant_of_the_compiled_step(self):
+        """Its Legendre tables would be loaded outside the memory JAX reserves."""
+        import re
+        from legoesm.ml.sfno import SFNO, SFNOConfig
+        grid = create_gaussian_grid(n_max=20)
+        model = SFNO(SFNOConfig(in_channels=2, out_channels=2, embed_dim=4, n_blocks=1),
+                     grid, key=jax.random.PRNGKey(0))
+        opt = create_optimizer(TrainingConfig(warmup_steps=1, total_steps=10))
+        x = jnp.ones((1, grid.n_lat, grid.n_lon, 2))
+        step = make_train_step(opt, grid)
+        text = step.func.lower(*step.args, model, opt.init(eqx.filter(model, eqx.is_array)),
+                               x, 2.0 * x).as_text()
+        sizes = [int(np.prod([int(d) for d in dims.split("x")[:-1]] or [1])) for dims in re.findall(
+            r"stablehlo\.constant dense.*: tensor<((?:\d+x)*)", text)]
+        assert sizes and max(sizes) < grid.n_lat * grid.n_lon, max(sizes)
 
 
 class TestFullShapeMaskAreaWeightedMSE:
