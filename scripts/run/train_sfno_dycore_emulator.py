@@ -1053,14 +1053,17 @@ def main(argv=None):
 
         @eqx.filter_jit
         def ahead(m, grid, x):              # one step of a forecast: the delivered state
-            return m(normalise(grid, x, x)[0], grid, start=x) * std + mean
+            x = x.astype(jnp.float64)
+            return (m(normalise(grid, x, x)[0], grid, start=x) * std + mean).astype(jnp.float32)
 
         def from_own(m, samples):
-            """``[(start, target)]`` of ``(x, target, number of its own steps from x)``."""
+            """``[(start, target)]`` of ``(x, target, number of its own steps from x)``.  The
+            starts are kept as the stores hold them: fp32, and off the device, whose memory
+            the update needs."""
             made = []
             for x, y, n in samples:
                 for _ in range(n):
-                    x = ahead(m, grid, jnp.asarray(x, jnp.float64))
+                    x = np.asarray(ahead(m, grid, x))
                 made.append((x, y))
             return made
 

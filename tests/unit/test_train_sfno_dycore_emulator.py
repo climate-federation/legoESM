@@ -1080,8 +1080,9 @@ def _forecast(model, grid, stats, features, x, n):
     """The state after ``n`` steps on the network's own output, as the scorer makes them."""
     mean, std = trainer.normalisation(stats)
     for _ in range(n):
-        x = np.asarray(model(features(x, x)[0], grid, start=jax.numpy.asarray(x)), np.float64) * std + mean
-    return x
+        x = x.astype(np.float64)
+        x = np.asarray(model(features(x, x)[0], grid, start=jax.numpy.asarray(x))) * std + mean
+    return x.astype(np.float32)
 
 
 def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
@@ -1106,8 +1107,7 @@ def test_own_starts_are_the_networks_own_forecasts(two_steps, tmp_path):
     for epoch, mean_loss in enumerate(got):
         n = trainer.own_lengths(3, epoch, 2, 4, 1)
         seen |= set(n[:2])
-        want = [loss(_forecast(model, grid, stats, features,
-                               trainer.load_pair(pairs / name)[0].astype(np.float64), k),
+        want = [loss(_forecast(model, grid, stats, features, trainer.load_pair(pairs / name)[0], k),
                      trainer.load_pair((pairs, then)[k] / name)[1]) for name, k in zip(names, n)]
         want += [loss(*trainer.load_pair(then / name)) for name in names]
         np.testing.assert_allclose(mean_loss, np.mean(want), rtol=1e-6)
