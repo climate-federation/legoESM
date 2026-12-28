@@ -2,7 +2,7 @@
 ! which holds the names of the ndmp arrays).
 module thom_dump
   implicit none
-  integer, parameter :: ndmp = 74
+  integer, parameter :: ndmp = 79
   real, allocatable :: dmp(:,:,:)
   real, allocatable :: dmp_ppt(:,:)
 end module thom_dump
