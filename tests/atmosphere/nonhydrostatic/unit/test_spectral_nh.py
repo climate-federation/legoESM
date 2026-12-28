@@ -471,14 +471,16 @@ class TestSpectralNHSolverAxis:
         assert axes == ("nonhydrostatic", "spectral")
 
     def test_all_six_combinations_resolve(self):
-        """All 6 dynamics x discretization combinations should now resolve."""
+        """Each equation set has a finite-volume and a spectral solver.  The cube's
+        is fv3_duo since e137cbf996 (one solver for both hydrostatic settings);
+        the retired names are refused, see tests/unit/test_cube_duo_only.py."""
         from legoesm.atmosphere.dynamics import resolve_solver_name
         expected = {
-            ("shallow_water", "centered"): "cdgrid_shallow_water",
+            ("shallow_water", "latlon_cgrid"): "latlon_cgrid_shallow_water",
             ("shallow_water", "spectral"): "spectral_shallow_water",
-            ("hydrostatic", "centered"): "cdgrid_primitive_equations",
+            ("hydrostatic", "fv3_duo"): "fv3_duo_primitive_equations",
             ("hydrostatic", "spectral"): "spectral_primitive_equations",
-            ("nonhydrostatic", "centered"): "cdgrid_compressible_euler",
+            ("nonhydrostatic", "fv3_duo"): "fv3_duo_primitive_equations",
             ("nonhydrostatic", "spectral"): "spectral_compressible_euler",
         }
         for (dyn, disc), expected_name in expected.items():

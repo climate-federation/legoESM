@@ -135,8 +135,9 @@ from legoesm.core.state import (
 from legoesm.core.tracers import (
     N_INACT_PACKED_SLOT,
     N_INACT_TRACER,
+    THOMPSON_AEROSOL_SCHEME,
+    THOMPSON_AEROSOL_TRACERS,
     make_full_moisture_registry,
-    needs_n_inact,
     option_tracer_slots,
     option_tracers,
 )
@@ -188,6 +189,8 @@ def _get_microphysics_fn(config: MicrophysicsConfig):
         return "morrison", morrison_microphysics, config.morrison
     elif config.scheme == "thompson":
         return "thompson", thompson_microphysics, config.thompson
+    elif config.scheme == "thompson_aerosol":
+        return "thompson_aerosol", thompson_microphysics, config.thompson_aerosol
     elif config.scheme == "p3":
         return "p3", p3_microphysics, config.p3
     elif config.scheme == "sdm":
@@ -445,6 +448,11 @@ def make_microphysics_physics(
                                             gradient=gradient,
                                             hetfrz_aerosol=hetfrz_aerosol,
                                             height_form=height_form)
+    elif microphysics_config.scheme == THOMPSON_AEROSOL_SCHEME:
+        raise ValueError(
+            f"microphysics={THOMPSON_AEROSOL_SCHEME!r} runs on the single column and the "
+            f"hydrostatic/mpas lanes only (got model_type={model_type!r}): no other lane "
+            "starts nwfa and nifa from a profile.")
     elif hetfrz_aerosol is not None:
         raise ValueError(f"hetfrz_aerosol is wired on the hydrostatic/mpas lanes only "
                          f"(got model_type={model_type!r}).")
@@ -565,17 +573,19 @@ def require_thompson_tracers(scheme_name, carried, scheme_config=None):
     drop its tendency, which would silently re-initialise the port's
     particle distributions each step.  ``carried`` = the state's tracer names
     (name-keyed bridges) or its slot count (slot-indexed bridges)."""
-    if scheme_name != "thompson":
+    if scheme_name not in ("thompson", THOMPSON_AEROSOL_SCHEME):
         return
     need = make_full_moisture_registry().names[
         :min_tracer_slots(scheme_name, scheme_config)]
+    if scheme_name == THOMPSON_AEROSOL_SCHEME:
+        need += tuple(t.name for t in THOMPSON_AEROSOL_TRACERS)
     if isinstance(carried, int):
         missing = list(need[carried:])
     else:
         missing = [n for n in need if n not in (carried or ())]
     if missing:
         raise ValueError(
-            f"microphysics='thompson' writes {list(need)}, but the state "
+            f"microphysics={scheme_name!r} writes {list(need)}, but the state "
             f"lacks {missing}: their tendencies would be dropped and the "
             "port re-initialised from zeros every step. Carry the full "
             "moisture registry.")
@@ -584,7 +594,8 @@ def require_thompson_tracers(scheme_name, carried, scheme_config=None):
 def thompson_lane_kwargs(scheme_name, w_fn):
     """``{"w": w_fn()}`` for the WRF Thompson port, which reads the lane's
     resolved vertical velocity [m/s, (ncol, nlev), up] (votes H2/J6: no zero
-    fallback); ``{}`` for every other scheme (``w_fn`` not called)."""
+    fallback); ``{}`` for every other scheme (``w_fn`` not called), the
+    aerosol-aware port included: it gets w with its option tracers."""
     return {"w": w_fn()} if scheme_name == "thompson" else {}
 
 
@@ -663,6 +674,12 @@ def continuity_option_inputs(hydrometeors, columns, dz, w, phis, lat, scheme_nam
     Read the registered option columns in per-mass units and apply V114/V115.
     """
     ncol, _ = dz.shape
+    if scheme_name == THOMPSON_AEROSOL_SCHEME:
+        if phis is None:
+            raise ValueError(f"{scheme_name!r} requires surface geopotential for "
+                             "WRF's height-dependent aerosol emission.")
+        return hydrometeors._replace(**columns), {
+            "w": w(), "z_sfc": phis.reshape(ncol) / constants.g}
     kwargs = {N_INACT_TRACER: columns[N_INACT_TRACER]}
     if "q_h" not in columns:
         if lat is None:
@@ -1150,7 +1167,7 @@ def _make_hydrostatic_microphysics(
                             native_omega.reshape(ncol, nlev), T_col, p_full_col, q_v_col)
                     return _hydrostatic_w_for_thompson(
                         state, grid, sigma_coord, phys_state, T_col, p_full_col, q_v_col,
-                        ncol, nlev, scheme_name, use_native_mpas=needs_n_inact(microphysics_config))
+                        ncol, nlev, scheme_name, use_native_mpas=True)
 
                 phis = getattr(state, "phis", None)
                 hydrometeors, option_kw = _named_option_inputs(
@@ -1574,6 +1591,7 @@ _PLANE_MIN_TRACER_SLOTS = {
     "seifert_beheng": 9,    # q_{v,c,r,i,s,g} + N_{c,r,i}
     "morrison": 9,          # q_{v,c,r,i,s,g} + N_{c,r,i}
     "thompson": 9,          # q_{v,c,r,i,s,g} + N_{c,r,i}
+    "thompson_aerosol": 9,  # as thompson, followed by nwfa and nifa
     "p3": 9,                # q_{v,c,r,i} + q_rim(s) + B_rim(g) + N_{c,r,i}
     "sdm": 2,               # q_v, q_c by default; opt-in coalescence needs 8
     "fast_sbm": 9,          # q_v,q_c,q_r + N_c,N_r live; ice slots zero

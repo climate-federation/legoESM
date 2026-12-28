@@ -413,7 +413,7 @@ component plugs into the matrix framework.
 
 ### Data Assimilation
 
-- **Variational DA** (`legoesm.da`): cost-function builder, control-vector handling, observation operators, preconditioning, incremental 4D-Var loop, NMC and gen-be background-error generators, and JIT-compiled minimizer — all built on `jax.grad` through the compiled segment kernel
+- **Variational DA** (`legoesm.da`): cost-function builder, control-vector handling, observation operators, preconditioning, 3D-Var, strong- and weak-constraint 4D-Var for state and model parameters, incremental 4D-Var loop, NMC and gen-be background-error generators, and JIT-compiled minimizer — all built on `jax.grad` through the compiled segment kernel
 
 ### Machine Learning & Training
 

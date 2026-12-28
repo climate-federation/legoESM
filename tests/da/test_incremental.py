@@ -170,3 +170,37 @@ class TestIncrementalOuterLoop:
         d = obs.values - analysis.h.data[idx]
         expected = float(jnp.sqrt(jnp.mean(d * d)))
         assert diag.innovation_rms[-1] == pytest.approx(expected, rel=1e-10)
+
+
+def test_a_parameter_the_model_ignores_is_refused():
+    """x' = -k x with a second config field that nothing reads: its first guess is not an estimate."""
+    from collections import namedtuple
+
+    from legoesm.da.control_vector import ParamModel, augment_state
+
+    State, Config = namedtuple("State", ("x",)), namedtuple("Config", ("k", "ignored"))
+
+    class Decay:
+        config = Config(k=0.3, ignored=1.0)
+
+        def step(self, state, dt):
+            return State(state.x * jnp.exp(-self.config.k * dt))
+
+    model = ParamModel(Decay(), fields=("k", "ignored"))
+
+    def analysis_of_k(params, x=2.0, y=1.0):
+        state = augment_state(State(jnp.array([x])), params)
+        spec = build_control_spec(state, fields=("x", "params"))
+        obs = (Observation(values=jnp.array([y]), errors=jnp.ones(1), time_index=1,
+                           operator=DirectObsOperator("x", (Ellipsis,))),)
+        return float(incremental_4dvar(model, state, obs, DiagonalB(jnp.ones(spec.total_size)),
+                                       spec, 0.5, 2)[0].params["k"])
+
+    k, ignored = {"k": jnp.asarray(0.3)}, {"k": jnp.asarray(0.3), "ignored": jnp.asarray(1.0)}
+    fit = float(model.step(model.step(augment_state(State(jnp.array([2.0])), k), 0.5), 0.5).x[0])
+    assert analysis_of_k(k) > 0.3                         # 2 exp(-0.3) = 1.48 > 1: the decay is too slow
+    assert analysis_of_k(k, x=0.0) < 0.3                  # no gradient until the state has moved
+    assert analysis_of_k(k, y=fit) == float(k["k"])       # the first guess fits: confirmed, not refused
+    for y in (1.0, fit):
+        with pytest.raises(ValueError, match="params.ignored"):
+            analysis_of_k(ignored, y=y)

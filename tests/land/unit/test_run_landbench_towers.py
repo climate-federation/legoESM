@@ -243,7 +243,7 @@ def test_real_model_closes_its_budgets(tmp_path, monkeypatch):
     pft[0, 0] = 100.0  # bare everywhere, and no land at all in the north: the towers' own classes must win
     land, lake, ice = np.full((1, 8, 16), 100.0), np.zeros((1, 8, 16)), np.zeros((1, 8, 16))
     land[:, lat > 50], lake[:, lat > 50], ice[:, lat > 50] = 0, 10, 90
-    write_surfdata(str(tmp_path / "s.nc"), lat=lat, lon=lon, soil_dz=np.full(7, 0.2), sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0), bulk_density=soil(1300.0),
+    write_surfdata(str(tmp_path / "s.nc"), lat=lat, lon=lon, soil_dz=np.full(7, 0.2), sand_pct=soil(40.0), clay_pct=soil(20.0), organic_carbon_pct=soil(5.0), bulk_density=soil(1300.0),
                    soil_color=np.full((8, 16), 8.0), year=np.array([2015.0]), f_land=land, f_lake=lake, f_glacier=ice,
                    pft_frac=pft, monthly_lai=lai, monthly_sai=0 * lai, monthly_height_top=0 * lai, monthly_height_bot=0 * lai)
     m = lt.Towers(["A", "B"], np.array([35.0, 62.0]), np.array([8.0, 25.0]), ["GRA", "ENF"], ["Cfb", "Dfc"], surfdata=str(tmp_path / "s.nc"))

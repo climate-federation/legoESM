@@ -37,7 +37,7 @@ def _write_surfdata(path, nlat=8, nlon=16, nlev=7, types=(4,), first_year=2000):
     soil = lambda v: np.full((nlev, nlat, nlon), v)
     write_surfdata(
         path, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
-        sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0),
+        sand_pct=soil(40.0), clay_pct=soil(20.0), organic_carbon_pct=soil(5.0),
         bulk_density=soil(1300.0), soil_color=np.full((nlat, nlon), 8.0),
         year=np.array([2015.0]) if n == 1 else float(first_year) + np.arange(n),
         f_land=np.full((n, nlat, nlon), 100.0),

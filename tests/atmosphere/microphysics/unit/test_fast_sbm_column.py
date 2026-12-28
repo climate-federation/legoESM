@@ -65,7 +65,7 @@ def test_dispatch_via_public_config():
     cfg = MicrophysicsConfig(scheme="fast_sbm")
     name, fn, scheme_cfg = _get_microphysics_fn(cfg)
     assert name == "fast_sbm"
-    assert fn is fast_sbm_microphysics
+    assert fn.__name__ == fast_sbm_microphysics.__name__  # wrapped for its precision since 106073481a
     assert isinstance(scheme_cfg, FastSBMConfig)
     with pytest.raises(ValueError, match="Unknown microphysics"):
         _get_microphysics_fn(MicrophysicsConfig(scheme="fast_sbmm"))

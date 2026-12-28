@@ -43,6 +43,37 @@ def test_include_cycle_raises(tmp_path):
         read_yaml_with_includes(str(tmp_path / "a.yaml"))
 
 
+def test_include_list_merges_left_to_right(tmp_path):
+    (tmp_path / "deck.yaml").write_text("alpha: 1.0\nname: deck\nflag: true\n")
+    (tmp_path / "preset.yaml").write_text("alpha: 2.0\nname: preset\n")
+    child = tmp_path / "child.yaml"
+    child.write_text("include: [deck.yaml, preset.yaml]\nname: child\n")
+    # the later file overrides the earlier one, the including file overrides both
+    assert read_yaml_with_includes(str(child)) == {
+        "alpha": 2.0, "name": "child", "flag": True}
+
+
+def test_include_list_may_reach_a_file_twice_but_not_cycle(tmp_path):
+    (tmp_path / "base.yaml").write_text("alpha: 1.0\n")
+    (tmp_path / "a.yaml").write_text("include: base.yaml\nname: a\n")
+    (tmp_path / "b.yaml").write_text("include: base.yaml\nflag: true\n")
+    (tmp_path / "both.yaml").write_text("include: [a.yaml, b.yaml]\n")
+    assert read_yaml_with_includes(str(tmp_path / "both.yaml")) == {
+        "alpha": 1.0, "name": "a", "flag": True}
+    (tmp_path / "c.yaml").write_text("include: [base.yaml, d.yaml]\n")
+    (tmp_path / "d.yaml").write_text("include: [c.yaml]\n")
+    with pytest.raises(SystemExit, match="cycle"):
+        read_yaml_with_includes(str(tmp_path / "c.yaml"))
+
+
+@pytest.mark.parametrize("value", ["3", "[]", "[base.yaml, 3]", "{a: base.yaml}"])
+def test_include_of_another_type_raises(tmp_path, value):
+    (tmp_path / "base.yaml").write_text("alpha: 1.0\n")
+    (tmp_path / "bad.yaml").write_text(f"include: {value}\n")
+    with pytest.raises(SystemExit, match="path string or a list"):
+        read_yaml_with_includes(str(tmp_path / "bad.yaml"))
+
+
 def test_missing_file_raises(tmp_path):
     with pytest.raises(SystemExit, match="not found"):
         read_yaml_with_includes(str(tmp_path / "nope.yaml"))
