@@ -131,7 +131,7 @@ def test_coupling_fields_shapes():
     assert len(sfc) == 23
 
     tile = TileResponse(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
-    assert len(tile) == 24
+    assert len(tile) == 25 and tile.frozen_mass_flux is None
     assert tile.T_rad is None and tile.ice_concentration_thermo is None
     assert tile.lhflx_exchange is None and tile.ice_concentration_precip is None
     assert tile.albedo_bands is None
