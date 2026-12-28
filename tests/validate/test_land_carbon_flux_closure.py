@@ -37,7 +37,7 @@ def test_closure_refuses_nan_column():
 
 
 @pytest.mark.parametrize("change, message", [
-    ({}, None), ({"fire": 0.5, "wood_end": 547.5, "burned_area": "ba.nc"}, None), ({"burned_area": "ba.nc"}, "no c_fire"), ({"tape_average": "inst"}, "whole year"), ({"tape_freq": "monthly"}, "whole year"), ({"year_label": "all"}, "whole year"),
+    ({}, None), ({"fire": 0.5, "wood_end": 547.5, "burned_area": "ba.nc"}, None), ({"burned_area": "ba.nc"}, "no c_fire"), ({"wood_end": np.nan}, "non-finite"), ({"tape_average": "inst"}, "whole year"), ({"tape_freq": "monthly"}, "whole year"), ({"year_label": "all"}, "whole year"),
     ({"n_steps": 4380.0}, "whole year"),                                                    # the run covered half of the year
     ({"year_label": "1903"}, "do not bound"), ({"start": 465.0}, "do not bound"), ({"end": 565.0}, "do not bound"),
     ({"end": 730.0 + 10.0 / 1440.0}, "do not bound")])                                       # ten minutes into the next year

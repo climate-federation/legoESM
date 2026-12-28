@@ -1645,6 +1645,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "Default off = the soil's albedo plus the snow "
                              "increment. Requires --land-canopy-snow-masking "
                              "and the refresh of the land parameters.")
+    parser.add_argument("--land-soil-heat-scheme", dest="land_soil_heat_scheme",
+                        choices=("calibrated", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_soil_heat_scheme,
+                        help="Heat conductivity and capacity of the soil: texture "
+                             "times the factors fitted offline per plant type "
+                             "(default), or CLM5's formulas with organic matter "
+                             "and ice; use the latter with --land-snow-insulation.")
     parser.add_argument("--surface-albedo-by-band",
                         dest="surface_albedo_by_band",
                         action=argparse.BooleanOptionalAction,
@@ -4231,6 +4238,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_snow_masking=args.land_canopy_snow_masking,
         land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
         surface_albedo_by_band=args.surface_albedo_by_band,
+        land_soil_heat_scheme=args.land_soil_heat_scheme,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,

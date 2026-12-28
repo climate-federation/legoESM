@@ -4,7 +4,7 @@ CRU-JRA weather, annual CO2 and monthly burned area for forced land-only runs.  
 ``docs/land/lmip_biophys_runbook.md`` for the operational runbook.
 """
 
-from legoesm.land.forcing.burned_area import burned_share_of_land, load_burned_area
+from legoesm.land.forcing.burned_area import burned_share_of_land, load_burned_area, load_dead_trees
 from legoesm.land.forcing.cru_jra import (
     CRUJRA_FREQ_HOURS,
     CRUJRA_NLAT,
@@ -46,5 +46,6 @@ __all__ = [
     "stage_forcing_years",
     "load_annual_co2",
     "load_burned_area",
+    "load_dead_trees",
     "synthetic_land_forcing",
 ]
