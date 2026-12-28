@@ -23,13 +23,14 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from legoesm.land.carbon.config import CarbonConfig
+from legoesm.land.carbon.config import CarbonConfig, CarbonState
+from legoesm.land.land_use_change import LandProducts, clear_plants
 
 __physics_contract__ = {
     "summary": "Yearly steps of wood and of active, slow and passive soil carbon with constant gains and first-order losses.",
     "inputs": {"flows": "SlowFlows: gains [gC/m2/yr], loss rates [1/yr] and shares [1] of one year",
                "pools": "SlowPools [gC/m2]", "wood_factor, soil_factor": "factors on the turnover rates [1]"},
-    "outputs": {"pools": "SlowPools after the year [gC/m2]"},
+    "outputs": {"end, mean": "SlowPools after the year and as its mean [gC/m2]"},
     "sign_convention": "gain positive into the pool, loss positive out of it",
     "conserves": "carbon: end - start = gain - loss for every pool",
     "differentiable": True,
@@ -55,6 +56,7 @@ class SlowFlows(NamedTuple):
     active: jax.Array
     slow: jax.Array                 # the fit multiplies this and the next
     passive: jax.Array
+    wood: jax.Array                 # mean wood of the run that gave these flows [gC/m2]
 
 
 class SlowPools(NamedTuple):
@@ -82,7 +84,8 @@ def slow_flows(tape) -> SlowFlows:
         litter_to_soil=DAYS_PER_YEAR * t["lit_to_som"],
         active=rate(t["som_active_loss"], "C_som_active"),
         slow=rate(t["som_slow_loss"], "C_som_slow"),
-        passive=rate(t["som_passive_loss"], "C_som_passive"))
+        passive=rate(t["som_passive_loss"], "C_som_passive"),
+        wood=t["C_wood"])
 
 
 def _wood_to_soil(flows, wood_factor, config):
@@ -103,26 +106,35 @@ def slow_equilibrium(flows: SlowFlows, wood_factor, soil_factor, config: CarbonC
                      at_rest(config.f_slow_to_passive * slow, flows.passive * soil_factor))
 
 
-def slow_year(pools: SlowPools, flows: SlowFlows, wood_factor, soil_factor, config: CarbonConfig) -> SlowPools:
-    """Pools one year later."""
+def slow_year(pools: SlowPools, flows: SlowFlows, wood_factor, soil_factor, config: CarbonConfig):
+    """:class:`SlowPools` one year later, and their means over that year (loss / rate)."""
     def after(pool, gain, rate):
         rate = jnp.maximum(rate, _SLOWEST_RATE)
         end = pool * jnp.exp(-rate) - gain * jnp.expm1(-rate) / rate
-        return end, pool + gain - end
+        return end, pool + gain - end, rate
     rate, to_soil = _wood_to_soil(flows, wood_factor, config)
-    wood, lost = after(pools.wood, flows.wood_gain, rate)
-    active, lost = after(pools.active, flows.litter_to_soil + to_soil * lost, flows.active)
-    slow, lost = after(pools.slow, config.f_active_to_slow * lost, flows.slow * soil_factor)
-    passive, _ = after(pools.passive, config.f_slow_to_passive * lost, flows.passive * soil_factor)
-    return SlowPools(wood, active, slow, passive)
+    wood = after(pools.wood, flows.wood_gain, rate)
+    active = after(pools.active, flows.litter_to_soil + to_soil * wood[1], flows.active)
+    slow = after(pools.slow, config.f_active_to_slow * active[1], flows.slow * soil_factor)
+    passive = after(pools.passive, config.f_slow_to_passive * slow[1], flows.passive * soil_factor)
+    each = (wood, active, slow, passive)
+    return SlowPools(*(end for end, _, _ in each)), SlowPools(*(lost / rate for _, lost, rate in each))
+
+
+def cleared_wood_to_soil(config: CarbonConfig) -> float:
+    """Share of cleared wood that becomes active soil: its coarse roots are litter, and of litter this part is not respired."""
+    one, cover = CarbonState(*(jnp.zeros(1),) * len(CarbonState._fields))._replace(C_wood=jnp.ones(1)), jnp.eye(17)[1:2]
+    litter = clear_plants(one, LandProducts(*(jnp.zeros(1),) * 3), cover, 0.0 * cover)[0].C_lit[0]
+    return litter * config.decomp_rate / (config.decomp_rate + config.tor_litter)
 
 
 def slow_history(flows: SlowFlows, position, wood_left, wood_factor, soil_factor, config: CarbonConfig) -> SlowPools:
-    """Pools at the end of every year, ``(year, place)``, from the equilibrium of the first known year on.
+    """Mean pools of every year, ``(year, place)``, from the equilibrium of the first known year on.
 
     flows : :class:`SlowFlows`, ``(known year, place)``, in the order of the calendar.
     position : ``(year,)``, where each year lies between the known ones: 2.25 is a quarter of the way from the third to the fourth.
     wood_left : ``(year, place)``, share of the wood that the land-use change of the New Year leaves standing.
+        ``flows`` hold the litter of what the hourly run cleared; the soil gets the difference to that.
     wood_factor, soil_factor : ``(place,)`` or ``(year, place)``.
     """
     n = len(position)
@@ -130,10 +142,14 @@ def slow_history(flows: SlowFlows, position, wood_left, wood_factor, soil_factor
     after = jnp.minimum(before + 1, flows.active.shape[0] - 1)
     factors = [jnp.broadcast_to(f, (n,) + flows.active.shape[1:]) for f in (wood_factor, soil_factor)]
 
+    root_share = cleared_wood_to_soil(config)
+
     def year(pools, x):
         i, j, share, left, wood, soil = x
         now = jax.tree.map(lambda f: f[i] + share * (f[j] - f[i]), flows)
-        pools = slow_year(pools._replace(wood=pools.wood * left), now, wood, soil, config)
-        return pools, pools
+        # The wood of the flows is that of after the clearing.
+        more_cleared = (1.0 - left) * (pools.wood - jnp.where(left > 0, now.wood / jnp.where(left > 0, left, 1.0), pools.wood))
+        now = now._replace(litter_to_soil=jnp.maximum(now.litter_to_soil + root_share * more_cleared, 0.0))
+        return slow_year(pools._replace(wood=pools.wood * left), now, wood, soil, config)
     start = slow_equilibrium(jax.tree.map(lambda f: f[0], flows), factors[0][0], factors[1][0], config)
     return jax.lax.scan(year, start, (before, after, position - before, wood_left, *factors))[1]

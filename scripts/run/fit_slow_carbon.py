@@ -204,20 +204,20 @@ def main(argv=None):
     tape = {n: np.concatenate((first[n].mean(0, keepdims=True), later[n])) for n in names}
     years = np.arange(SPINUP_YEAR + 1, known[-1] + 1)
     nothing, one = LandProducts(*(jnp.zeros(len(land)),) * 3), CarbonState(*(jnp.ones(len(land)),) * len(CarbonState._fields))
-    kind, left, before = [], [], np.asarray(cover_fracs(gsd, SPINUP_YEAR))[land]
+    kind, left, woody, before = [], [], [], np.asarray(cover_fracs(gsd, SPINUP_YEAR))[land]
     for y in years:
         now = np.asarray(cover_fracs(gsd, int(y)))[land]
         kind.append(now.argmax(-1))
         left.append(np.asarray(clear_plants(one, nothing, before, now)[0].C_wood))
+        woody.append(woody_share(now))
         before = now
     observed_years = np.isin(years, seen_years) / len(seen_years)
-    now = np.isin([SPINUP_YEAR, *known], seen_years)
+    of_trees = np.stack(woody)[observed_years > 0] * (tape['C_veg'] - tape['C_wood'])[np.isin([SPINUP_YEAR, *known], seen_years)]
     fitted = np.load(a.fitted)
     if not np.array_equal(fitted['by_type_place'], land):
         raise ValueError(f'{a.fitted}: fitted at other places')
     history = History(slow_flows(tape), np.interp(years, [SPINUP_YEAR, *known], np.arange(len(known) + 1.)), np.stack(left), np.stack(kind),
-                      np.asarray(woody_share(before)) * (tape['C_veg'] - tape['C_wood'])[now].mean(0), observed_years,
-                      fitted['by_type_tor_wood'])
+                      of_trees.mean(0), observed_years, fitted['by_type_tor_wood'])
 
     month = leaf.driver_months(cfg, ex)
     with np.errstate(invalid='ignore'):

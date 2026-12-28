@@ -9,7 +9,7 @@ from legoesm.land.carbon.carbon_cycle import step_carbon_differland
 from legoesm.land.carbon.config import CarbonConfig, CarbonState
 from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon.slow_pools import (
-    DAYS_PER_YEAR, TAPE, SlowPools, slow_equilibrium, slow_flows, slow_history, slow_year)
+    DAYS_PER_YEAR, TAPE, SlowPools, cleared_wood_to_soil, slow_equilibrium, slow_flows, slow_history, slow_year)
 
 C = CarbonConfig()
 
@@ -32,7 +32,7 @@ def tape(n=6, seed=0):
 def test_every_year_closes_and_the_equilibrium_stays():
     flows = slow_flows(tape())
     start = SlowPools(*(jnp.linspace(10., 5000., 6) * f for f in (1., .1, .5, 2.)))
-    end = slow_year(start, flows, 1.7, .6, C)
+    end, mean = slow_year(start, flows, 1.7, .6, C)
     lost = start.wood + flows.wood_gain - end.wood
     turnover = 1.7 * flows.wood_turnover
     handed_on = (C.cwd_humification_eff * turnover + flows.other_to_soil * flows.wood_other) / (turnover + flows.wood_other) * lost
@@ -42,11 +42,14 @@ def test_every_year_closes_and_the_equilibrium_stays():
     left_the_land = lost - handed_on + (1 - C.f_active_to_slow) * active_lost + (1 - C.f_slow_to_passive) * slow_lost + passive_lost
     residual = flows.wood_gain + flows.litter_to_soil - left_the_land - (sum(end) - sum(start))
     np.testing.assert_allclose(residual, 0., atol=1e-10)
-    for loss in (lost, active_lost, slow_lost, passive_lost):
-        assert np.all(loss > 0)
+    rates = (turnover + flows.wood_other, flows.active, .6 * flows.slow, .6 * flows.passive)
+    for loss, rate, average, a, b in zip((lost, active_lost, slow_lost, passive_lost), rates, mean, start, end):
+        np.testing.assert_allclose(average, loss / rate, rtol=1e-9)
+        assert np.all((np.minimum(a, b) < average) & (average < np.maximum(a, b)))
     rest = slow_equilibrium(flows, 1.7, .6, C)
-    for now, later in zip(rest, slow_year(rest, flows, 1.7, .6, C)):
+    for now, later, average in zip(rest, *slow_year(rest, flows, 1.7, .6, C)):
         np.testing.assert_allclose(later, now, rtol=1e-12)
+        np.testing.assert_allclose(average, now, rtol=1e-9)
 
 
 def test_equilibrium_is_the_one_of_the_spin_up():
@@ -68,11 +71,17 @@ def test_years_in_between_are_interpolated_and_clearing_takes_wood():
     flows = jax.tree.map(lambda *a: jnp.stack(a), *known)
     position, left = jnp.array([0., .25, 1.]), jnp.ones((3, 6)).at[1].set(.4)
     got = slow_history(flows, position, left, 1.3, .8, C)
-    pools = slow_year(slow_equilibrium(known[0], 1.3, .8, C), known[0], 1.3, .8, C)
-    pools = slow_year(pools._replace(wood=.4 * pools.wood), jax.tree.map(lambda a, b: .75 * a + .25 * b, *known), 1.3, .8, C)
-    for g, w in zip(got, pools):
+    pools, _ = slow_year(slow_equilibrium(known[0], 1.3, .8, C), known[0], 1.3, .8, C)
+    between = jax.tree.map(lambda a, b: .75 * a + .25 * b, *known)
+    # 60 % of the wood is cleared, where the hourly run lost 60 % of its own; the soil gets the coarse roots of the difference.
+    np.testing.assert_allclose(cleared_wood_to_soil(C), .3 / 1.3 * C.decomp_rate / (C.decomp_rate + C.tor_litter), rtol=1e-12)
+    more = .6 * (pools.wood - between.wood / .4)
+    assert np.any(more > 100.) or np.any(more < -100.)
+    between = between._replace(litter_to_soil=jnp.maximum(between.litter_to_soil + cleared_wood_to_soil(C) * more, 0.))
+    pools, mean = slow_year(pools._replace(wood=.4 * pools.wood), between, 1.3, .8, C)
+    for g, w in zip(got, mean):
         np.testing.assert_allclose(g[1], w, rtol=1e-12)
-    for g, w in zip(got, slow_year(pools, known[1], 1.3, .8, C)):
+    for g, w in zip(got, slow_year(pools, known[1], 1.3, .8, C)[1]):
         np.testing.assert_allclose(g[2], w, rtol=1e-12)
 
 
@@ -116,9 +125,9 @@ def test_changed_turnover_matches_the_hourly_model():
     flows = slow_flows(known)
     end = SlowPools(start.C_wood, start.C_som_active, start.C_som_slow, start.C_som_passive)
     for y in range(30):
-        begin, end = end, slow_year(end, jax.tree.map(lambda f: f[y], flows), 2., .6, default)
-    # Means of the last year: the active soil swings with the seasons.  Half the wood respires less and so grows
-    # 4 % more in the forest, which the yearly model leaves out; the active soil gets the litter of that wood.
-    for name, a, b, tolerance in zip(("C_wood", "C_som_active", "C_som_slow", "C_som_passive"), begin, end, (.05, .05, .02, .02)):
+        end, mean = slow_year(end, jax.tree.map(lambda f: f[y], flows), 2., .6, default)
+    # Half the wood respires less and so grows 4 % more in the forest, which the yearly model leaves out;
+    # the active soil gets the litter of that wood.
+    for name, got, tolerance in zip(("C_wood", "C_som_active", "C_som_slow", "C_som_passive"), mean, (.05, .05, .02, .02)):
         assert np.all(np.abs(want[name][-1] / known[name][-1] - 1.) > .01), f"{name}: the changed rates must matter"
-        np.testing.assert_allclose((a + b) / 2, want[name][-1], rtol=tolerance, err_msg=name)
+        np.testing.assert_allclose(got, want[name][-1], rtol=tolerance, err_msg=name)
