@@ -108,9 +108,8 @@ def check_fill(depth: int, n_dev: int) -> None:
         for transport in ("ppermute", "ragged"):
             lay = build_mpas_ocean_spmd_layout(mesh, n_dev, halo_depth=depth, halo_transport=transport)
             assert lay.halo_transport == transport
-            sizes = lay.max_lc, lay.max_le
-            weight = [rng_w.integers(1, 9, (n_dev, m, g.shape[1])).astype(dtype)
-                      for rng_w in [np.random.default_rng(9)] for m, g in zip(sizes, glob)]
+            weight = [np.random.default_rng(m).integers(1, 9, (n_dev, m, g.shape[1])).astype(dtype)
+                      for m, g in zip((lay.max_lc, lay.max_le), glob)]
 
             def body(c, e, sl, lay=lay):
                 if lay.halo_transport == "ragged":

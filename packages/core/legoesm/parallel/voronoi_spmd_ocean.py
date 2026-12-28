@@ -100,7 +100,8 @@ class MPASOceanSPMDLayout(NamedTuple):
     max_le: int
     max_lv: int
     stacked_meshes: Any     # VoronoiMesh pytree, leaves (n_dev, max_l*), device-put
-    halo_args: tuple        # per-round (send_c, recv_c, send_e, recv_e), device-put
+    halo_args: tuple        # per-round (send_c, recv_c, send_e, recv_e), device-put;
+                            # ragged: the cell and the edge operands of the collective
     ppermute_perms: list
     vhalo_args: tuple       # per-round (send_v, recv_v, se0, re0), device-put
     vppermute_perms: list
@@ -262,7 +263,9 @@ def build_mpas_ocean_spmd_layout(
 
     ``n_cells_real`` is the pre-padding cell count (defaults to ``mesh.nCells``
     when no padding happened); padded tail cells must be land in the state
-    (see :func:`mask_padded_cells`).
+    (see :func:`mask_padded_cells`).  ``halo_transport`` picks the cell/edge
+    exchange (:func:`_resolve_ocean_halo_transport`; ``None`` = environment,
+    then ppermute).
     """
     if mesh.nCells % n_devices or mesh.nEdges % n_devices:
         raise ValueError(
