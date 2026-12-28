@@ -172,19 +172,21 @@ def initial_droplet_number(q_c, nwfa, rho):
     ``q_c`` [kg/kg], ``nwfa`` [1/kg] and the density ``rho`` [kg/m^3] refer to
     the same air.  Zero where there is no cloud water."""
     n = jnp.clip(nwfa * rho, _NC_NWFA_MIN, _NC_NWFA_MAX)
-    nu = jnp.clip(jnp.round(_NC_SHAPE_SCALE / n), _NC_SHAPE_MIN, _NC_SHAPE_MAX)
+    # Fortran's NINT: a half goes up
+    nu = jnp.clip(jnp.floor(_NC_SHAPE_SCALE / n + 0.5), _NC_SHAPE_MIN, _NC_SHAPE_MAX)
     x = jnp.clip(n / _NC_AEROSOL_UNIT, 1.0, _NC_AEROSOL_TOP) - 1.0
     lam = (4.0 + nu) / (_NC_D_CLEAN - _NC_D_SLOPE * x)
     return q_c * lam**3 / ((nu + 1.0) * (nu + 2.0) * (nu + 3.0) * AM_R)
 
 
 def require_aerosols(nwfa):
-    """Refuse a start state without water-friendly aerosols (host check, once
-    at start-up): the scheme would lift it to its lower bound unseen.  WRF
-    reads such a field as "no data" and fills in its default profile."""
-    if not isinstance(nwfa, jax.core.Tracer) and not bool(jnp.max(nwfa) > 0.0):
+    """Refuse a start state ``(..., nlev)`` with a column without water-friendly
+    aerosols (host check, once at start-up): the scheme would lift it to its
+    lower bound unseen.  WRF reads such a field as "no data" and fills in its
+    default profile."""
+    if not isinstance(nwfa, jax.core.Tracer) and not bool(jnp.all(jnp.max(nwfa, axis=-1) > 0.0)):
         raise ValueError(
-            "microphysics='thompson_aerosol' starts with nwfa = 0 everywhere; start from "
+            "microphysics='thompson_aerosol' starts with nwfa = 0 in a whole column; start from "
             "WRF's default profile (initial_aerosol_numbers) or pass a profile")
 
 

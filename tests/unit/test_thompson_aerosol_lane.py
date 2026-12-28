@@ -279,17 +279,20 @@ def test_start_values_follow_wrfs_profile():
     nwfa, nifa, _ = wrf_aerosol_profiles(z_sfc[:, None] + jnp.cumsum(dz, axis=1) - dz)
     np.testing.assert_allclose(start["nwfa"], nwfa[:, ::-1] * dry, rtol=1e-13)
     np.testing.assert_allclose(start["nifa"], 10.0 * nifa[:, ::-1] * dry, rtol=1e-13)
-    with pytest.raises(ValueError, match="nwfa = 0 everywhere"):
-        TA.require_aerosols(jnp.zeros(3))
+    TA.require_aerosols(start["nwfa"])
+    with pytest.raises(ValueError, match="nwfa = 0 in a whole column"):
+        TA.require_aerosols(start["nwfa"].at[1].set(0.0))
 
 
 def test_start_droplet_number_is_wrfs():
-    """make_DropletNumber: 30 um mean size in clean air (nu_c = 15 there)."""
+    """make_DropletNumber: 30 um mean size and nu_c = 15 in clean air, 10 um at
+    1e10 aerosols per m3, where NINT(2.5) = 3."""
     rho, q_c = 1.1, 3.0e-4
+    am_r = np.pi * constants.rho_water / 6.0
     n = float(TA.initial_droplet_number(q_c, 1.0e8 / rho, rho))
-    lam = 19.0 / 30.0e-6
-    want = q_c / (16.0 * 17.0 * 18.0) * lam**3 / (np.pi * constants.rho_water / 6.0)
-    assert n == pytest.approx(want, rel=2e-3)
+    assert n == pytest.approx(q_c / (16.0 * 17.0 * 18.0) * (19.0 / 30.0e-6)**3 / am_r, rel=2e-3)
+    assert float(TA.initial_droplet_number(q_c, 1.0e10, 1.0)) == pytest.approx(
+        q_c / (4.0 * 5.0 * 6.0) * (7.0 / 10.0e-6)**3 / am_r, rel=2e-3)
     assert float(TA.initial_droplet_number(0.0, 1.0e8, rho)) == 0.0
     # polluted air: smaller and many more droplets
     assert float(TA.initial_droplet_number(q_c, 1.2e10, rho)) > 5.0 * n
