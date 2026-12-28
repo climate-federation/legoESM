@@ -108,7 +108,7 @@ class CarbonConfig(NamedTuple):
     """Carbon cycle configuration.
 
     The fields of ``PER_COLUMN_FIELDS`` accept a scalar or an ``(ncol,)`` array,
-    concrete or traced. Boolean flags remain static scalars.
+    concrete or traced. Boolean flags remain static scalars, except ``woody``.
     These 18 fields have no runtime range checks, as in the scalar model.
     Per-column training values must be bounded by the upstream sigmoid using
     the ``__param_spec__`` contract; the trainer must assert that contract.
@@ -180,9 +180,11 @@ class CarbonConfig(NamedTuple):
     f_lab: float = 0.10           # Fraction (NPP-fol) -> labile
     f_root: float = 0.25          # Fraction (NPP-fol-lab) -> roots
     # remainder -> wood (woody PFTs) or roots (herbaceous PFTs)
-    woody: bool = True            # False for herbaceous PFTs (grass/crop):
+    woody: bool | jax.Array = True   # False for herbaceous PFTs (grass/crop):
     # no wood pool — the structural fraction that would form wood is invested
     # belowground (roots) instead, so a grassland does not grow a phantom tree.
+    # A column of several plant types takes its share of trees and shrubs, (ncol,)
+    # values between 0 and 1: ``surface_params.woody_share``.
 
     # --- Turnover rates [day^-1] ---
     tor_wood: float = 1e-4

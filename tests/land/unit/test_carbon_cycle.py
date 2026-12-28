@@ -1561,6 +1561,14 @@ class TestWoodyAllocation(unittest.TestCase):
                                 rtol=1e-6, atol=1e-9,
                                 err_msg=f"allocation not closed (woody={woody})")
 
+    def test_mixed_column_splits_by_its_woody_share(self):
+        """Each column between its all-wood and its no-wood twin, in proportion to its trees and shrubs."""
+        share = jnp.array([0.3, 0.0])
+        mix, wood, grass = self._diag(woody=share), self._diag(woody=True), self._diag(woody=False)
+        npt.assert_allclose(mix.a_wood, share * wood.a_wood, rtol=1e-6)
+        npt.assert_allclose(mix.a_root, share * wood.a_root + (1 - share) * grass.a_root, rtol=1e-6)
+        npt.assert_allclose(mix.a_fol + mix.a_lab + mix.a_root + mix.a_wood, mix.npp, rtol=1e-6)
+
 
 class TestSequentialAllocation(unittest.TestCase):
     """Direct test of the shared DALEC allocation helper (also used by the closed-form
@@ -1722,6 +1730,7 @@ class TestInitCarbonState(unittest.TestCase):
 
     def test_herbaceous_init_zeroes_wood_pool(self):
         """woody=False must start with NO wood, not the C_wood_init default."""
+        npt.assert_allclose(init_carbon_state((2,), _default_config(woody=jnp.array([0.25, 0.0]), C_wood_init=8000.0)).C_wood, [2000.0, 0.0])
         cfg = _default_config(woody=False, C_wood_init=10000.0)
         state = init_carbon_state((3,), cfg)
         npt.assert_allclose(state.C_wood, 0.0)
