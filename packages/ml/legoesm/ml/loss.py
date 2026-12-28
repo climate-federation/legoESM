@@ -30,8 +30,11 @@ def area_weighted_mse(
         Target fields.
     weights : array, shape (n_lat,)
         Gaussian quadrature weights for latitude.
-    mask : array, optional, shape (n_lat, n_lon)
-        Optional spatial mask (e.g. land/sea). Values in [0, 1].
+    mask : array, optional, shape (n_lat, n_lon) or the shape of ``pred``
+        Optional mask, values in [0, 1]: a spatial one (e.g. land/sea), or
+        one of the full prediction shape (e.g. per-level validity, 0 where a
+        pressure level is below ground).  Masked entries of ``pred`` and
+        ``target`` must be finite (fill them; 0 * NaN is NaN).
 
     Returns
     -------
@@ -59,7 +62,10 @@ def area_weighted_mse(
     # by jnp.mean (full size) biases the MSE LOW by the unmasked fraction.  The
     # weighted mean over the kept cells is Σ(sq·mask·w) / Σ(mask·w); with mask≡1
     # over a region this equals the unmasked area_weighted_mse of that region.
-    mask_b = jnp.broadcast_to(mask[..., None], sq_err.shape)
+    if mask.shape == sq_err.shape:
+        mask_b = mask
+    else:
+        mask_b = jnp.broadcast_to(mask[..., None], sq_err.shape)
     weight_b = jnp.broadcast_to(w, sq_err.shape) * mask_b
     denom = jnp.sum(weight_b)
     # Guard a fully-masked input (denom == 0 -> 0/0 NaN, inf gradient).
