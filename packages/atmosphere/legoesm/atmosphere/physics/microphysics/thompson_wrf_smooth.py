@@ -37,15 +37,15 @@ Rules the forms follow
   WRF's does not:
 
   - rain that collides with snow or cloud ice is ONE process with one extent: what the rain
-    loses is what snow and graupel gain.  WRF limits and scales the three masses one by one
-    and makes water, up to 2.8 kg/m^2 in one 60 s step of a deep column (7.7 % of its
-    condensate);
+    loses is what snow and graupel gain, and a limit scales the drop numbers with the
+    masses.  WRF limits and scales the three masses one by one and makes water, up to
+    2.8 kg/m^2 in one 60 s step of a deep column (7.7 % of its condensate);
   - falling water moves between levels that hold ``rho dz`` of dry air at the START of the
     step.  WRF divides the fluxes by the density after the heating of the step: up to
     0.14 kg/m^2 in one 300 s step;
   - settling takes at most the cloud water of a level out of it.  WRF has no such limit
     where w < 0.1 m/s: a 1 m level can lose several times its cloud water in 300 s;
-  - traces below 1e-12 kg/kg of a species, which WRF deletes, go to the vapour.
+  - traces below 1e-12 kg/kg of a species, which WRF deletes, evaporate.
 * Heavy rain of many small drops with graupel, where WRF reads past the end of its
   rain-graupel tables (module docstring of :mod:`.thompson_wrf`): the last entry is kept.
 
@@ -57,9 +57,9 @@ Stored for every column of the oracle fixture in
 compiled Fortran:
 
 * One step of 60 or 300 s, 35 columns together: ice number +0.8 %, cloud water +-0.1 %,
-  surface precipitation -0.9 % and -0.6 % (the closed water budget).  Largest in one
+  surface precipitation -0.9 % and -0.5 % (the closed water budget).  Largest in one
   column: ice number +14 % (Arctic cloud at 249 K with 1e8 dust per kg), cloud water +18 %
-  (0.0111 for 0.0095 kg/m^2 in a thin frontal cloud), precipitation -1.7 % (drizzle).
+  (0.0111 for 0.0095 kg/m^2 in a thin frontal cloud), precipitation +3 % (melting snow).
 * 60 steps of 20 s, 8 columns: ice number +0.2 % together, +1.8 % at most; cloud water
   +1 %, +4 % at most; precipitation within 0.1 % in five columns, +8 % in a cold Arctic
   one (0.0135 for 0.0125 kg/m^2) and -12 % in the deep convective one (27.8 for
