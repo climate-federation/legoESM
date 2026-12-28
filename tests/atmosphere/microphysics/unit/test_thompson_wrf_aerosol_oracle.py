@@ -10,7 +10,7 @@ provenance and the number of cells in which each path acts are in ``meta``).
 Tolerance: ``|port - oracle| <= 1e-10 * max(|port|, |oracle|) + floor``.  The
 floors are the round-off of the numbers a result is the difference of, not of
 the result: a species that a process removes completely is left as the last
-bits of what was there.  They are a few hundred units in the last place of the
+bits of what was there.  They are 20 to 150 units in the last place of the
 largest value each variable takes in the fixture, listed next to it below.
 """
 from __future__ import annotations
@@ -47,8 +47,9 @@ STATE = {"T": ("tten", 1.0e-11), "qv": ("qvten", 1.0e-16), "qc": ("qcten", 1.0e-
 #: so every last bit differs, and a small cloud left between qv and qvs carries
 #: that of the vapour; a number is known no better than its mass.  1e-16 kg/kg
 #: (the floor of the masses) is 0.3 to 0.5 droplets of the smallest mean size of
-#: the scheme (D0c), 1e-4 new crystals (xm0i) or 1.5e-6 drops of D0r; droplets
-#: and crystals are taken from and given back to the aerosols one by one.
+#: the scheme (D0c; the smaller number is taken), 1e-4 new crystals (xm0i) or
+#: 1.5e-6 drops of D0r; droplets and crystals are taken from and given back to
+#: the aerosols one by one.
 FLOORS_COMPILED = {"nc": 0.3, "nwfa": 0.3, "ni": 1.0e-4, "nifa": 1.0e-4, "nr": 1.5e-6}
 
 
@@ -104,11 +105,9 @@ def _compare(out, ref, dt, names, what, floors=None):
     for v, (t, atol) in STATE.items():
         atol = (floors or {}).get(v, atol)
         worst[v] = _miss(out[v], ref[v], atol)
-        if t in ref:
-            worst[t] = _miss(out[t], ref[t], atol / dt)
+        worst[t] = _miss(out[t], ref[t], atol / dt)
     for v in PPT:
-        if v in ref:
-            worst[v] = _miss(out[v], ref[v], 1.0e-13)
+        worst[v] = _miss(out[v], ref[v], 1.0e-13)
     msg = {v: (float(e.max()), str(names[np.unravel_index(np.argmax(e), e.shape)[0]]),
                tuple(int(i) for i in np.unravel_index(np.argmax(e), e.shape)))
            for v, e in worst.items()}
