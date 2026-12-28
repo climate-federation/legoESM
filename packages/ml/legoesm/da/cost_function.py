@@ -299,7 +299,7 @@ def build_cost_and_grad_fn(
         checkpoints=checkpoints,
         storage=storage,
     )
-    return jax.value_and_grad(cost_fn)
+    return jax.jit(jax.value_and_grad(cost_fn))
 
 
 def build_flux_cost_fn(
@@ -409,4 +409,4 @@ def build_flux_cost_and_grad_fn(
         checkpoints=checkpoints,
         storage=storage,
     )
-    return jax.value_and_grad(cost_fn)
+    return jax.jit(jax.value_and_grad(cost_fn))

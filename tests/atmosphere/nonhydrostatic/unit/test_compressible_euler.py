@@ -294,8 +294,8 @@ class TestDCMIP2025:
 
     def test_tc2_init(self, grid):
         """Test Case 2 initializes without errors."""
-        from tests.test_cases.dcmip2025.test_case_2 import dcmip25_tc2_init
-        state, hc, tm, small_grid = dcmip25_tc2_init(grid, n_levels=20, subcase="a")
+        from tests.test_cases.dcmip2025.test_case_2 import legoesm_tc2_init
+        state, hc, tm, small_grid = legoesm_tc2_init(grid, n_levels=20, subcase="a")
         assert jnp.all(jnp.isfinite(state.u.data))
         # Check small-Earth scaling
         assert small_grid.radius < grid.radius

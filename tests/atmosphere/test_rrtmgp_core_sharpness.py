@@ -5,7 +5,6 @@ inf is the unsmoothed path, bitwise; a finite value smooths the tropopause split
 table range.  Callers other than the ecRad IFS lane never pass it.
 """
 import math
-from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -14,6 +13,7 @@ import numpy as np
 from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import gas_optics as rgo
 from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+from tests._code_at_commit import arrays_at, assert_same_bits
 
 jax.config.update("jax_enable_x64", True)
 
@@ -44,11 +44,6 @@ def _pt(lib, is_lw):
     return float((lib.gas_optics_lw if is_lw else lib.gas_optics_sw).p_ref_tropo)
 
 
-# Frozen outputs of the core BEFORE the sharpness argument existed (main efa650f75e,
-# fp64 CPU), on the profile built in _frozen_profile (votes K1: codex/GLM/author a).
-FROZEN = Path(__file__).parent / "oracle_fixtures" / "rrtmgp_core_hard_main.npz"
-
-
 def _frozen_profile():
     rng = np.random.default_rng(0)
     p = jnp.asarray(np.sort(np.exp(rng.uniform(np.log(1.0), np.log(1.1e5), (3, 1, 60))), -1))
@@ -56,7 +51,7 @@ def _frozen_profile():
     return p, t, jnp.full_like(p, 2.0e23)
 
 
-def test_default_path_is_the_pre_change_core_bitwise():
+def _default_outputs():
     lib = _lib()
     p, t, m = _frozen_profile()
     out = {}
@@ -68,10 +63,13 @@ def test_default_path_is_the_pre_change_core_bitwise():
                 src = b.compute_planck_sources(p, t, g, sfc_temperature=t[:, :, 0],
                                                level_temperature=t[:, :, 1:])
                 out.update({f"{k}_{g}": np.asarray(v) for k, v in src.items()})
-    with np.load(FROZEN) as ref:
-        assert sorted(ref.files) == sorted(out)
-        for k in ref.files:
-            assert np.array_equal(ref[k], out[k]), k
+    return out
+
+
+def test_default_path_is_the_pre_change_core_bitwise(tmp_path):
+    """efa650f75e is the core before the sharpness argument existed."""
+    assert_same_bits(_default_outputs(),
+                     arrays_at("efa650f75e", __file__, "_default_outputs", tmp_path))
 
 
 def test_tropopause_split_continuous_when_smoothed():
