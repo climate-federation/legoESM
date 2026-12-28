@@ -50,7 +50,7 @@ def test_hard_and_default_differ_in_every_field():
 @pytest.mark.parametrize("field,value", [("temperature_width_K", -1.0),
                                          ("temperature_width_K", 11.0),
                                          ("number_rel_width", False),
-                                         ("conserving_collisions", 0.0),
+                                         ("close_water_budget", 0.0),
                                          ("table_interpolation", 1)])
 def test_illegal_widths_are_refused(field, value):
     with pytest.raises(ValueError, match=field):
@@ -189,8 +189,8 @@ def _deep(a):
 @pytest.mark.parametrize("tag", ONE_STEP + MANY_STEPS)
 def test_water_closes_and_nothing_is_negative(tag):
     """Every level closes its water to WRF's trace amounts (R1 = 1e-12 kg/m^3 for each of
-    five species) unless the input is negative; WRF makes water where rain meets snow or
-    ice.  No mass, number or precipitation is negative, except an input that a dry column
+    five species), and every column closes water and precipitation to the same, unless the
+    input is negative; WRF makes water where rain meets snow or ice and where rain falls.  No mass, number or precipitation is negative, except an input that a dry column
     hands back untouched."""
     a, dt, opt = GEN.inputs(FX, tag)
     leaks = {}
@@ -203,6 +203,20 @@ def test_water_closes_and_nothing_is_negative(tag):
               float(made.max()), "elsewhere", float(np.where(leaks[form], 0.0, made).max()))
     assert not np.any(leaks["smooth"])
     assert tag == "limits" or np.any(leaks["wrf"])
+    rho = np.asarray(thompson_air_density(a["T"], a["p"], a["qv"]))
+    fine = np.all([np.asarray(a[v]) >= 0.0 for v in WATER], axis=(0, 2))
+    mass, before = rho * np.asarray(a["dz"]), np.asarray(sum(a[v] for v in WATER))
+    miss = {}
+    for form, sm in (("smooth", DEF), ("wrf", HARD)):
+        o = GEN.step(a, dt, opt, smoothing=sm, cloud_sed_to_rain=True)
+        after = np.asarray(sum(getattr(o, v) for v in WATER))
+        fell = np.asarray(sum(getattr(o, v) for v in GEN.PPT))
+        miss[form] = np.abs(((after - before) * mass).sum(1) + fell)
+        j = int(np.where(fine, miss[form], 0.0).argmax())
+        print(tag, form, "column water made at most", miss[form][j], "kg/m2 of",
+              (before * mass).sum(1)[j], "in", FX[f"{tag}_names"][j])
+    allowed = 5.0 * W.R1 * mass.sum(1) + 1e-13 * (before * mass).sum(1)
+    assert np.all((miss["smooth"] <= allowed)[fine])
     o = GEN.step(a, dt, opt)
     for v in WATER + ("ni", "nr", "nc", "nwfa", "nifa") + GEN.PPT:
         x, had = np.asarray(getattr(o, v)), np.asarray(a.get(v, 0.0))

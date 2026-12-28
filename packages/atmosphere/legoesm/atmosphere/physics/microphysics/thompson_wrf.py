@@ -899,7 +899,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     prs_rcs = jnp.where(rcs, jnp.where(cold_w, prs_rcs_c, prs_rcs_w), 0.0)
     prg_rcs = jnp.where(rcs & cold_w, prg_rcs_c, 0.0)
     pnr_rcs = jnp.where(rcs & cold_w, pnr_rcs_c, 0.0)
-    if sm.conserving_collisions:
+    if sm.close_water_budget:
         # one collision, one extent: the sum of the three masses is 0 before and after
         # the limits (WRF cuts each of them by itself)
         r_to_s, r_to_g, s_to_g = tmr_racs2 + tcr_sacr2, tmr_racs1 + tcr_sacr1, tcs_racs1 + tms_sacr1
@@ -1155,7 +1155,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     sump = pri_ide - prs_iau - prs_sci - pri_rci
     pri_ide, prs_iau, prs_sci, pri_rci = limit(
         sump, -ri * odts, L_qi, [pri_ide, prs_iau, prs_sci, pri_rci])
-    if sm.conserving_collisions:
+    if sm.close_water_budget:
         # as WRF, but a limit scales every term of a collision, not only that of the
         # species which runs out; a gain that a later limit may cut does not count
         sump = (-prg_rfz - pri_rfz - prr_rci + jnp.minimum(prr_rcs, 0.0)
@@ -1476,7 +1476,7 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
                                  sm.settling_updraught_width_ms))
     vtck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg5 * dsh.ocg2 * ilamc ** W.BV_C)
     vtnck = SM.weigh(c_on, rhof * W.AV_C * dsh.ccg4 * dsh.ocg1 * ilamc ** W.BV_C)
-    if sm.settling_updraught_width_ms > 0:
+    if sm.close_water_budget:
         # at most the content of a level leaves it (WRF: no limit, the rest is made up)
         vtck, vtnck = jnp.minimum(vtck, dz * odt), jnp.minimum(vtnck, dz * odt)
 
@@ -1518,14 +1518,29 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     # ---------------- sedimentation --------------------------
     odzq = 1.0 / dz
     orho = 1.0 / rho
+    floor_q, floor_n, ppt_min = R1, R2, R1 * _PPT_FRAC
+    if sm.close_water_budget:
+        # A level holds rho_in*dz of dry air.  Contents and fluxes on that density, of what
+        # the tendencies left there: then what leaves a level arrives below it or at the
+        # surface.  WRF takes the density after the heating, keeps traces falling out of
+        # empty levels and does not count the last 1e-9 kg/m^3.
+        orho = 1.0 / rho_in
+        floor_q = floor_n = 0.0
+        ppt_min = -1.0
+        rr, ri, rs, rg, rc, nr_k, ni_k, nc = (
+            jnp.maximum(0.0, x + dt * ten) * rho_in for x, ten in (
+                (qr1d, qrten), (qi1d, qiten), (qs1d, qsten), (qg1d, qgten), (qc1d, qcten),
+                (nr1d, nrten), (ni1d, niten), (nc1d, ncten)))
 
     def sed_step(q, ten, vt, ksed, onst, active, floor):
         """One sub-step: top level loses its flux; levels ksed..0 gain the
         flux from above and lose their own."""
         sed = vt * q
-        sed_up = jnp.concatenate([sed[:, 1:], jnp.zeros_like(sed[:, :1])], axis=-1)
         top = kidx == nz - 1
         body = kidx <= ksed[:, None]
+        if sm.close_water_budget:         # no flux out of a level that WRF does not empty
+            sed = jnp.where(body | (top & (ksed[:, None] == nz - 2)), sed, 0.0)
+        sed_up = jnp.concatenate([sed[:, 1:], jnp.zeros_like(sed[:, :1])], axis=-1)
         dten = jnp.where(top, -sed * odzq * onst * orho,
                          jnp.where(body, (sed_up - sed) * odzq * onst * orho, 0.0))
         dq = jnp.where(top, q - sed * odzq * dt * onst,
@@ -1548,19 +1563,19 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
         (rr, nr_k, ri, ni_k, rs, rg, qrten, nrten, qiten, niten, qsten, qgten,
          pr, pi_, ps, pg) = carry
         a = (n < n_r) & any_r[:, 0]
-        rr_new, qrten, sr0 = sed_step(rr, qrten, vtrk, ksed_r, on_r, a, R1)
-        nr_k, nrten, _ = sed_step(nr_k, nrten, vtnrk, ksed_r, on_r, a, R2)
-        pr = pr + jnp.where(a & (rr_new[:, 0] > R1 * _PPT_FRAC), sr0 * dt * on_r[:, 0], 0.0)
+        rr_new, qrten, sr0 = sed_step(rr, qrten, vtrk, ksed_r, on_r, a, floor_q)
+        nr_k, nrten, _ = sed_step(nr_k, nrten, vtnrk, ksed_r, on_r, a, floor_n)
+        pr = pr + jnp.where(a & (rr_new[:, 0] > ppt_min), sr0 * dt * on_r[:, 0], 0.0)
         a = (n < n_i) & any_i[:, 0]
-        ri_new, qiten, si0 = sed_step(ri, qiten, vtik, ksed_i, on_i, a, R1)
-        ni_k, niten, _ = sed_step(ni_k, niten, vtnik, ksed_i, on_i, a, R2)
-        pi_ = pi_ + jnp.where(a & (ri_new[:, 0] > R1 * _PPT_FRAC), si0 * dt * on_i[:, 0], 0.0)
+        ri_new, qiten, si0 = sed_step(ri, qiten, vtik, ksed_i, on_i, a, floor_q)
+        ni_k, niten, _ = sed_step(ni_k, niten, vtnik, ksed_i, on_i, a, floor_n)
+        pi_ = pi_ + jnp.where(a & (ri_new[:, 0] > ppt_min), si0 * dt * on_i[:, 0], 0.0)
         a = (n < n_s) & any_s[:, 0]
-        rs_new, qsten, ss0 = sed_step(rs, qsten, vtsk, ksed_s, on_s, a, R1)
-        ps = ps + jnp.where(a & (rs_new[:, 0] > R1 * _PPT_FRAC), ss0 * dt * on_s[:, 0], 0.0)
+        rs_new, qsten, ss0 = sed_step(rs, qsten, vtsk, ksed_s, on_s, a, floor_q)
+        ps = ps + jnp.where(a & (rs_new[:, 0] > ppt_min), ss0 * dt * on_s[:, 0], 0.0)
         a = (n < n_g) & any_g[:, 0]
-        rg_new, qgten, sg0 = sed_step(rg, qgten, vtgk, ksed_g, on_g, a, R1)
-        pg = pg + jnp.where(a & (rg_new[:, 0] > R1 * _PPT_FRAC), sg0 * dt * on_g[:, 0], 0.0)
+        rg_new, qgten, sg0 = sed_step(rg, qgten, vtgk, ksed_g, on_g, a, floor_q)
+        pg = pg + jnp.where(a & (rg_new[:, 0] > ppt_min), sg0 * dt * on_g[:, 0], 0.0)
         return (rr_new, nr_k, ri_new, ni_k, rs_new, rg_new, qrten, nrten, qiten, niten,
                 qsten, qgten, pr, pi_, ps, pg)
 
