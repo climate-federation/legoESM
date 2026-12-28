@@ -317,6 +317,40 @@ def test_prdg_integration_deposition_grows_and_warms():
     assert float(on.dT_dt[0, 0]) > float(off.dT_dt[0, 0])       # L_s warming
 
 
+@pytest.mark.parametrize("dz", [1.0e9, 300.0], ids=["no settling", "settling"])
+@pytest.mark.parametrize("q_g0", [1.0e-6, 1.0e-4])
+def test_melting_and_sublimation_share_the_graupel(q_g0, dz):
+    """In warm, dry air melting alone and sublimation alone each take all the
+    graupel in one step.  Together they take what is there, not twice that, and
+    water and heat close."""
+    T, p, dt = 283.0, 8.0e4, 600.0
+    z = jnp.zeros((1, 1))
+    q_v = 0.1 * float(saturation_mixing_ratio_ice(jnp.asarray(T), jnp.asarray(p)))
+
+    def change(q_g, **kw):
+        hm = HydrometeorState(q_c=z, q_r=z, q_i=z, q_s=z, q_g=jnp.full((1, 1), q_g),
+                              N_c=z, N_r=z, N_i=z)
+        out = morrison_microphysics(
+            jnp.full((1, 1), T), jnp.full((1, 1), q_v), hm, jnp.full((1, 1), p),
+            jnp.full((1, 2), p), jnp.full((1, 1), p / (constants.R_d * T)),
+            jnp.full((1, 1), dz), dt, MorrisonConfig(**kw))
+        return {k: dt * getattr(out, f"d{k}_dt")[0, 0]
+                for k in ("T", "q_v", "q_c", "q_r", "q_i", "q_s", "q_g")}
+
+    for off in ("do_graupel_deposition", "do_graupel_melting"):
+        assert float(change(q_g0, **{off: False})["q_g"]) == pytest.approx(-q_g0, rel=1e-6)
+    d = {k: float(v) for k, v in change(q_g0).items()}
+    assert d["q_g"] == pytest.approx(-q_g0, rel=1e-9)
+    assert d["q_v"] > 0.1 * q_g0 and d["q_r"] > 0.1 * q_g0     # both sinks act
+    if dz > 1.0e6:
+        assert abs(sum(v for k, v in d.items() if k != "T")) < 1e-6 * q_g0
+        assert abs(constants.c_pd * d["T"] + constants.L_s * d["q_v"]
+                   + constants.L_f * d["q_r"]) < 1e-6 * constants.L_s * q_g0
+    slope = jax.grad(lambda q: change(q)["q_g"])
+    assert float(slope(q_g0)) == pytest.approx(-1.0, rel=1e-6)   # all of it goes
+    assert bool(jnp.isfinite(slope(0.0)))
+
+
 def test_prdg_ad_safe():
     def loss(q_g0):
         rho = 8.0e4 / (constants.R_d * 258.0)

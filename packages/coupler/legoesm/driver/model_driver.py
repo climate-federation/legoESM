@@ -21825,6 +21825,7 @@ class ModelDriver:
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
             water_names=self._water_mass_names(),
+            needs_host_omega=self.physics.needs_host_omega,
             icon_2mom_lwf_bound_width_rel=(
                 self.physics.micro_config.icon_2mom_lwf_bound_width_rel
                 if cfg.icon_2mom_lprogmelt else None),
@@ -24125,7 +24126,7 @@ class ModelDriver:
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
 
         _host_omega = None
-        if (option_tracers(cfg) and self._persistent_cgrid_active()
+        if (self.physics.needs_host_omega and self._persistent_cgrid_active()
                 and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
             @jax.jit
             def _host_omega(state):

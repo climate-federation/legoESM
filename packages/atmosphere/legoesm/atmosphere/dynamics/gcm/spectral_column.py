@@ -38,7 +38,7 @@ from .latlon_cgrid_column import build_latlon_column_mesh
 from .spectral_pe import (
     SpectralHydrostaticState, SpectralPrimitiveEquationModel, grid_view_state,
 )
-from legoesm.core.tracers import needs_n_inact
+from legoesm.core.tracers import needs_host_omega
 
 
 class SpectralColumnState(NamedTuple):
@@ -71,8 +71,8 @@ class SpectralColumnModel:
         self._sfc_diag = None
         self._step_diag = None
         self._fns = {}
-        self._needs_n_inact = (microphysics_config is not None
-                               and needs_n_inact(microphysics_config))
+        self._needs_host_omega = (microphysics_config is not None
+                                  and needs_host_omega(microphysics_config))
 
     # ------------------------------------------------------------------
     # layouts
@@ -200,7 +200,7 @@ class SpectralColumnModel:
                     return self._tend_to_grid(tend), out
                 new, ps_out, _, diag = self.dyn.column_split_impl(
                     nat, dt_, None if physics_fn is None else bridge, fo, ps, tm,
-                    include_host_omega=self._needs_n_inact)
+                    include_host_omega=self._needs_host_omega)
                 if physics_fn is None:
                     return self._view(new), ps_out, None, diag
                 tend = box["tend"]
