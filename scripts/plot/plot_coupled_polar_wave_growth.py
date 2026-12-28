@@ -53,9 +53,11 @@ def main(argv=None) -> int:
     ax[1].set_ylabel("kinetic energy, global mean [J m$^{-2}$]")
     ax[2].set_title("Largest wind of the model")
     ax[2].set_ylabel("wind [m s$^{-1}$]")
+    ax[2].set_yticks((20, 50, 100, 200, 500), ("20", "50", "100", "200", "500"))
     for a in ax:
         a.set_xlabel("model day")
         a.grid(alpha=0.3)
+    for a in ax[:2]:                       # the third panel has the runs of the second
         a.legend(fontsize=8)
     fig.suptitle(title, fontsize=11)
     fig.savefig(out, dpi=130)
