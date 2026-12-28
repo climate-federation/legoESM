@@ -5,6 +5,7 @@ Run on a compute node (JAX x64):
         <conda>/python -m pytest tests/evaluations/test_headline_diagnostics.py -v
 """
 import numpy as np
+import pytest
 import jax
 import jax.numpy as jnp
 
@@ -13,7 +14,8 @@ from legoesm.grids import create_sigma_coordinate, create_hybrid_coordinate
 from evaluations.headline_diagnostics import (
     interp_to_pressure_level,
     geopotential_height_at,
-    mean_sea_level_pressure,
+    mean_sea_level_pressure_ecmwf,
+    surface_temperature_from_lowest_level,
     screen_level_t2m,
     wind_10m,
 )
@@ -94,18 +96,6 @@ def test_z500_virtual_temperature_raises_thickness():
 
 # ---- Task 3: mean sea-level pressure ----
 
-def test_mslp_reduces_upward_and_identity_at_sea_level():
-    p_s = jnp.array([90000.0, 100000.0])
-    T_low = jnp.array([280.0, 288.0])
-    phis = jnp.array([1000.0 * constants.g, 0.0])  # 1000 m, and sea level
-    mslp = mean_sea_level_pressure(p_s, T_low, phis)
-    assert np.isclose(float(mslp[1]), float(p_s[1]), atol=1e-6)  # sea level -> identity
-    assert float(mslp[0]) > float(p_s[0])                        # elevated -> raised
-    assert 100000.0 < float(mslp[0]) < 103000.0                  # physical range
-
-
-# ---- Task 4: screen-level MOST diagnostics ----
-
 def test_t2m_between_surface_and_lowest_level_neutral():
     T_sfc = jnp.array([300.0])
     T_low = jnp.array([295.0])
@@ -143,27 +133,6 @@ def test_z500_hybrid_matches_sigma_in_pure_sigma_limit():
     z_hyb = geopotential_height_at(T, q, p_s, phis, hyb, 50000.0)
     z_sig = geopotential_height_at(T, q, p_s, phis, sig, 50000.0)
     assert float(jnp.max(jnp.abs(z_hyb - z_sig))) < 50.0
-
-
-def test_mslp_isothermal_limit_finite():
-    # gamma=0 must use the hypsometric limit p_msl = p_s exp(g z_s/(R_d T)), not divide by zero.
-    p_s = jnp.array([90000.0])
-    T_low = jnp.array([280.0])
-    phis = jnp.array([1000.0 * constants.g])
-    mslp = mean_sea_level_pressure(p_s, T_low, phis, lapse_rate_k_per_m=0.0)
-    expected = 90000.0 * np.exp(float(constants.g) * 1000.0 / (float(constants.R_d) * 280.0))
-    assert np.isfinite(float(mslp[0]))
-    assert np.isclose(float(mslp[0]), expected, rtol=1e-6)
-
-
-def test_mslp_below_sea_level_reduces_pressure():
-    # Dead-Sea-like z_s < 0: reduction must LOWER pressure and stay finite (no NaN under fractional power).
-    p_s = jnp.array([101000.0])
-    T_low = jnp.array([290.0])
-    phis = jnp.array([-400.0 * constants.g])
-    mslp = mean_sea_level_pressure(p_s, T_low, phis)
-    assert np.isfinite(float(mslp[0]))
-    assert float(mslp[0]) < float(p_s[0])
 
 
 def test_t2m_rough_surface_stays_bracketed():
@@ -225,3 +194,110 @@ def test_z500_gradient_wrt_temperature_finite():
 
     g = jax.grad(z500)(260.0)
     assert bool(jnp.isfinite(g))
+
+
+# ---- ECMWF/Trenberth MSLP reduction (RULE 5: hard limit, smooth gap, gradient) ----
+
+# (p_s Pa, T* K, z_s m): sea level, mid terrain, cold limit, warm T0 cap,
+# hot T* > 290.5 K, below sea level near the warm cap
+_MSLP_CASES = [(101000.0, 288.0, 0.0), (90000.0, 280.0, 1000.0),
+               (70000.0, 240.0, 3000.0), (80000.0, 285.0, 2000.0),
+               (95000.0, 300.0, 500.0), (101500.0, 290.0, -400.0),
+               (100000.0, 298.0, -300.0), (101500.0, 292.0, -400.0),
+               (101500.0, 293.1, -400.0)]
+# hot T* below sea level: T0 above the cap (relaxed) and inside the band
+# 290.5 < T* < 290.5 - Γz where the reference does NOT relax
+# measured smooth(1 K) - hard [Pa] per case (hot-gate form, after review round 1)
+_MSLP_GAP_W1K = [0.0, 0.38977269385941327, -2.4744338588789105e-05,
+                 0.4797891518974211, -0.0035057472996413708, 0.6453032290592091,
+                 0.08259141918097157, 1.5742682517739013, -0.14610893171629868]
+
+
+def _ecmwf_mslp_reference(p_s, t_s, z_s):
+    """Branching transcription of the ECMWF/Trenberth reduction (oracle)."""
+    gamma, g, r = 0.0065, float(constants.g), float(constants.R_d)
+    t_star = t_s if t_s >= 255.0 else 0.5 * (255.0 + t_s)
+    t0 = t_star + gamma * z_s
+    if t0 > 290.5:
+        if t_star <= 290.5:
+            gamma = (290.5 - t_star) / z_s
+        else:
+            gamma, t_star = 0.0, 0.5 * (290.5 + t_star)
+    x = gamma * z_s / t_star
+    return p_s * np.exp(g * z_s / (r * t_star) * (1.0 - x / 2.0 + x * x / 3.0))
+
+
+@pytest.mark.parametrize("case", _MSLP_CASES)
+def test_mslp_ecmwf_hard_limit_matches_reference(case):
+    p_s, t_s, z_s = case
+    got = mean_sea_level_pressure_ecmwf(jnp.array(p_s), jnp.array(t_s),
+                                        jnp.array(z_s * float(constants.g)), limit_width_k=0.0)
+    assert np.isclose(float(got), _ecmwf_mslp_reference(p_s, t_s, z_s), rtol=1e-12, atol=1e-9)
+
+
+@pytest.mark.parametrize("case,gap", list(zip(_MSLP_CASES, _MSLP_GAP_W1K)))
+def test_mslp_ecmwf_smooth_default_gap_per_case(case, gap):
+    from evaluations.wb_forecast import MSLP_LIMIT_WIDTH_K
+    assert MSLP_LIMIT_WIDTH_K == 1.0  # the gaps were measured at 1 K
+    p_s, t_s, z_s = case
+    args = (jnp.array(p_s), jnp.array(t_s), jnp.array(z_s * float(constants.g)))
+    d = float(mean_sea_level_pressure_ecmwf(*args, limit_width_k=MSLP_LIMIT_WIDTH_K)
+              - mean_sea_level_pressure_ecmwf(*args, limit_width_k=0.0))
+    assert np.isclose(d, gap, rtol=1e-6, atol=1e-12)
+
+
+def test_mslp_ecmwf_smooth_gradients():
+    from jax.test_util import check_grads
+    phis = jnp.array([c[2] for c in _MSLP_CASES]) * float(constants.g)
+    p_s = jnp.array([c[0] for c in _MSLP_CASES])
+    t_s = jnp.array([c[1] for c in _MSLP_CASES])
+    f = lambda p, t: mean_sea_level_pressure_ecmwf(p, t, phis, limit_width_k=1.0)
+    check_grads(f, (p_s, t_s), order=2, modes=["rev"])
+    dt = jax.grad(lambda t: f(p_s, t).sum())(t_s)
+    assert np.all(np.isfinite(dt)) and np.all(np.abs(np.asarray(dt)[1:]) > 0.0)
+
+
+def test_surface_temperature_from_lowest_level():
+    # ln(p_s/p_L) > 0 -> warmer at the ground; equal pressures -> identity
+    t = surface_temperature_from_lowest_level(jnp.array([280.0, 280.0]),
+                                              jnp.array([99000.0, 100000.0]),
+                                              jnp.array([100000.0, 100000.0]))
+    expect = 280.0 + 0.0065 * float(constants.R_d) / float(constants.g) * 280.0 * np.log(100000.0 / 99000.0)
+    assert np.isclose(float(t[0]), expect, rtol=1e-12) and float(t[1]) == 280.0
+
+
+from evaluations.headline_diagnostics import (
+    interp_to_pressure_level,
+    geopotential_height_at,
+    mean_sea_level_pressure,
+    screen_level_t2m,
+    wind_10m,
+)
+
+def test_mslp_reduces_upward_and_identity_at_sea_level():
+    p_s = jnp.array([90000.0, 100000.0])
+    T_low = jnp.array([280.0, 288.0])
+    phis = jnp.array([1000.0 * constants.g, 0.0])  # 1000 m, and sea level
+    mslp = mean_sea_level_pressure(p_s, T_low, phis)
+    assert np.isclose(float(mslp[1]), float(p_s[1]), atol=1e-6)  # sea level -> identity
+    assert float(mslp[0]) > float(p_s[0])                        # elevated -> raised
+    assert 100000.0 < float(mslp[0]) < 103000.0                  # physical range
+
+def test_mslp_isothermal_limit_finite():
+    # gamma=0 must use the hypsometric limit p_msl = p_s exp(g z_s/(R_d T)), not divide by zero.
+    p_s = jnp.array([90000.0])
+    T_low = jnp.array([280.0])
+    phis = jnp.array([1000.0 * constants.g])
+    mslp = mean_sea_level_pressure(p_s, T_low, phis, lapse_rate_k_per_m=0.0)
+    expected = 90000.0 * np.exp(float(constants.g) * 1000.0 / (float(constants.R_d) * 280.0))
+    assert np.isfinite(float(mslp[0]))
+    assert np.isclose(float(mslp[0]), expected, rtol=1e-6)
+
+def test_mslp_below_sea_level_reduces_pressure():
+    # Dead-Sea-like z_s < 0: reduction must LOWER pressure and stay finite (no NaN under fractional power).
+    p_s = jnp.array([101000.0])
+    T_low = jnp.array([290.0])
+    phis = jnp.array([-400.0 * constants.g])
+    mslp = mean_sea_level_pressure(p_s, T_low, phis)
+    assert np.isfinite(float(mslp[0]))
+    assert float(mslp[0]) < float(p_s[0])

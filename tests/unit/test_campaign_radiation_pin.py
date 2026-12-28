@@ -7,8 +7,8 @@ the SCM, DA and the land drivers; it is simply not a campaign option, and it
 carries no trainable knob (see test_classical_scheme_families).
 
 The pin used to cover the CLASSICAL variant only, and carried an
-``allow_non_rrtmgp`` escape that two shipped configs used — so column_nn,
-sfno_physics and sfno_full could each select gray, and classical could opt out.
+``allow_non_rrtmgp`` escape that two shipped configs used — so column_nn
+and sfno_full could each select gray, and classical could opt out.
 Both holes are closed here.
 """
 from __future__ import annotations
@@ -220,6 +220,10 @@ def test_the_wb_campaign_config_names_every_family():
         for name, param in inspect.signature(
             make_aimip_classical_spectral_physics).parameters.items()
     }
+    # Convection has no factory default: AIMIP configs resolve it with
+    # resolve_convection (default Zhang-McFarlane, recorded).
+    from legoesm.training.aimip_params import DEFAULT_CONVECTION
+    defaults["convection_scheme"] = DEFAULT_CONVECTION
     for path in ("spectral_t63.yaml", "spectral_t106.yaml", "spectral_smoke.yaml"):
         cfg = _yaml.safe_load(
             (_REPO / "config" / "wb" / "campaign" / path).read_text())

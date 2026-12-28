@@ -197,7 +197,9 @@ def _with(kind, model, scheme):
     if kind == "cube":
         return c._replace(physics=CUBE[scheme])
     if scheme in ("K_h", "K_bih"):
-        return c._replace(**{scheme: 1e3 if scheme == "K_h" else 1e15})
+        # MPAS: 1e15 lifts 1.5e12 J, 1e4 times the round-off of the two totals
+        return c._replace(**{scheme: 1e3 if scheme == "K_h" else
+                             1e16 if kind == "mpas" else 1e15})
     if scheme == "mle":
         return (c._replace(mle=MLEConfig()) if kind == "mpas"
                 else c._replace(physics=_physics(mle=MLEConfig())))

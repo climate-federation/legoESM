@@ -37,7 +37,7 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-VALID_MODES = ("physics", "neural_gcm", "sfno")
+VALID_MODES = ("physics", "neural_gcm", "sfno_full")
 VALID_TRAINING_CORES = ("spectral", "latlon")
 _SECONDS_PER_HOUR = 3600.0
 
@@ -56,6 +56,22 @@ class EvalConfig(NamedTuple):
     # None = scorecard only. A path also writes the case-mean forecast and
     # verification fields, so a map and the numbers share one set of forecasts.
     save_fields: str | None = None
+
+
+def set_saved_norm_stats(make_run_seg, grid, sigma, checkpoint) -> bool:
+    """sfno_full: hand the builder the run's saved input normalisation
+    (``norm_stats.npz`` beside the checkpoint); refused when missing or not
+    the one the weights were trained with, never recomputed.  No-op (False)
+    for modes without normalisation stats."""
+    import os
+
+    if not hasattr(make_run_seg, "set_norm_stats"):
+        return False
+    from legoesm.training.scale_build import wb_sfno_full_norm_stats
+    make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
+        None, grid, sigma, os.path.dirname(os.path.abspath(checkpoint)),
+        checkpoint=os.path.abspath(checkpoint), rank=0, nproc=1))
+    return True
 
 
 class _ModeCfg(NamedTuple):
@@ -221,6 +237,7 @@ def main(argv=None, ds=None):
     from legoesm.ml.checkpoint_io import load_checkpoint_or_fail
     trained = load_checkpoint_or_fail(
         cfg.checkpoint, params, what=f"WB mode {cfg.mode}")
+    set_saved_norm_stats(make_run_seg, grid, sigma, cfg.checkpoint)
     run_seg = make_run_seg(trained)   # built ONCE (no closure churn in the loop)
 
     def rollout_fn(state, physics_fn, grid_, sigma_, pe_config_, dt_, n_steps,
@@ -237,7 +254,9 @@ def main(argv=None, ds=None):
     # The eval's surface forcing must match training: the prescribed-flux
     # planes and the land fraction are loaded iff the deck (and mode) ask.
     from legoesm.training.scale_build import (
-        wb_aerosol_spec, wb_era5_config, wb_ic_microphysics)
+        wb_aerosol_spec, wb_era5_config, wb_flux_climatology, wb_ic_microphysics,
+        wb_ic_microphysics_config,
+        wb_sea_ice_climatology)
     era5_cfg = wb_era5_config(cfg, yml)
     cases = build_forecast_cases(
         era5_cfg, grid, sigma,
@@ -245,7 +264,10 @@ def main(argv=None, ds=None):
         init_stride_hours=cfg.init_stride_hours,
         resolution_deg=cfg.resolution_deg, ds=ds,
         aerosol=(wb_aerosol_spec(yml) if cfg.mode == "physics" else None),
-        microphysics=wb_ic_microphysics(cfg.mode, yml))
+        microphysics=wb_ic_microphysics(cfg.mode, yml),
+        microphysics_config=wb_ic_microphysics_config(cfg.mode, yml),
+        flux_climatology=wb_flux_climatology(cfg, yml, grid),
+        sea_ice_climatology=wb_sea_ice_climatology(cfg, yml, grid))
     log.info("WB2 eval: mode=%s year=%d inits=%d leads=%s res=%.3gdeg dt=%.1fs",
              cfg.mode, eval_year, len(cases), list(cfg.leads_hours),
              cfg.resolution_deg, dt)
@@ -257,7 +279,7 @@ def main(argv=None, ds=None):
     model_sc = run_wb_forecast_eval(
         None, grid, sigma, None, dt, cases, cfg.leads_hours, clim,
         resolution_deg=cfg.resolution_deg, rollout_fn=rollout_fn,
-        field_sink=_field_sink)
+        field_sink=_field_sink, head=getattr(trained, "head", None))
     # Persistence = the t0 state held constant (identity rollout); the
     # orchestrator diagnoses t0 and scores it against each lead's verification.
     persist_sc = run_wb_forecast_eval(

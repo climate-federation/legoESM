@@ -7,7 +7,9 @@ diffusion response, isothermal hydrostatics.
 """
 from __future__ import annotations
 
+import math
 import os
+from typing import NamedTuple
 
 os.environ.setdefault("JAX_ENABLE_X64", "1")
 
@@ -19,7 +21,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp  # noqa: E402
-from legoesm.grids.gaussian import sh_analysis, sh_synthesis  # noqa: E402
+from legoesm.grids.gaussian import sh_analysis, sh_analysis_3d, sh_synthesis  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -241,8 +243,7 @@ def test_rest_state_stays_at_rest(setup):
 def test_global_mean_lnps_tendency(setup):
     """n = 0 ln p_s tendency: legoESM default keeps it (= the n = 0 coefficient
     of -vbar.grad(ln p_s) - Dbar, nonzero here); ``speedy_mean_lnps_invariant``
-    zeroes it exactly as SPEEDY.  A physics lnps tendency is NOT a leapfrog
-    tendency (it is applied split, speedy_physics_lnps_increment)."""
+    zeroes it exactly as SPEEDY."""
     grid, sigma, cfg, ops = setup
     s = sp.speedy_rest_state(grid, sigma)
     rng = np.random.default_rng(1)
@@ -260,15 +261,8 @@ def test_global_mean_lnps_tendency(setup):
     adv = -(jnp.sum(uc / c * dhs, -1) * px[..., 0] + jnp.sum(vc / c * dhs, -1) * py[..., 0])
     adv0 = complex(sh_analysis(grid, adv)[0])
     assert abs(adv0) > 1e-9
-    ph = s._replace(lnps_hat=s.lnps_hat.replace(data=jnp.ones(grid.n_sh, complex)),
-                    vor_hat=s.vor_hat.replace(data=jnp.zeros_like(pert)),
-                    div_hat=s.div_hat.replace(data=jnp.zeros_like(pert)),
-                    T_hat=s.T_hat.replace(data=jnp.zeros_like(pert)))
     dt = 2 * sp.SPEEDY_T30_DT
-    t = sp.speedy_step_tendency(s, s, grid, ops, cfg, dt, ph)
     t0 = sp.speedy_step_tendency(s, s, grid, ops, cfg, dt)
-    # a physics ln p_s source does not enter the leapfrog tendency (split)
-    np.testing.assert_array_equal(np.asarray(t.lnps), np.asarray(t0.lnps))
     dbar0 = complex((s.div_hat.data @ ops.dhs)[0])
     np.testing.assert_allclose(complex(t0.lnps[0]), adv0 - dbar0, rtol=1e-12)
     cf = cfg._replace(speedy_mean_lnps_invariant=True)
@@ -384,7 +378,7 @@ def test_mass_diagnostic_n0_spatially_varying_air_source(setup, kx):
     for lev in (c.prev, c.curr):
         assert abs(_qmass(grid, lev) / want - 1) < 5e-15
     for _ in range(4):
-        want = _qmass(grid, c.curr) + gain(c.prev)
+        want = _qmass(grid, c.curr) + gain(c.curr)
         c = sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, dt, physics_tend=ph)
         for lev in (c.prev, c.curr):
             assert abs(_qmass(grid, lev) / want - 1) < 5e-15
@@ -463,7 +457,7 @@ def test_mass_diagnostic_n0_resolution(setup):
 
 def test_explicit_alph0_runs_linear_terms_at_level_n(setup):
     """alph = 0 (SPEEDY's explicit branch): the gravity-wave terms read level
-    n, no implicit solve; physics and diffusion still read n-1."""
+    n, no implicit solve; diffusion still reads n-1."""
     grid, sigma, cfg, ops = setup
     s0 = sp.speedy_rest_state(grid, sigma)
     rng = np.random.default_rng(7)
@@ -909,7 +903,7 @@ def test_physics_unknown_tracer_keys_refused(setup):
                      lnps_hat=s.lnps_hat.replace(data=jnp.zeros_like(s.lnps_hat.data)),
                      tracers={"q_v": dq, "q_c": dq})
     with pytest.raises(ValueError, match="does not carry"):
-        sp.speedy_step_tendency(s, s, grid, ops, cfg, 4800.0, bad)
+        sp.speedy_startup(s, grid, sigma, ops, cfg, 2400.0, physics_tend=bad)
 
 
 def test_moist_restart_is_bitwise(setup):
@@ -1050,7 +1044,7 @@ def test_constant_uniform_lnps_source_is_time_consistent(setup, kx):
     np.testing.assert_allclose(mass(c.curr) - mass(s), source(s), rtol=0, atol=tol)
     errs = [q_err(c, c0)]
     for _ in range(6):
-        gain = source(c.prev)
+        gain = source(c.curr)
         before = mass(c.curr)
         c = sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, dt, physics_tend=ph)
         c0 = sp.speedy_leapfrog_step(c0, grid, sigma, ops, cfg, dt, physics_tend=ph0)
@@ -1080,20 +1074,15 @@ def test_running_maxima_survive_the_trajectory(setup, monkeypatch):
     """integrate_carry returns the MAXIMUM sub-step need and sink deficit of
     the whole trajectory: a violation in an intermediate step (here the
     startup) is still visible in the final carry (review 2755)."""
-    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
     grid, sigma, cfg, _ = setup
-    real_need, real_step = fv.required_substeps, fv.transport_step
-    calls = {"n": 0}
-
-    def need(*a, **k):
-        calls["n"] += 1
-        return jnp.asarray(99.0) if calls["n"] == 1 else real_need(*a, **k)
+    real, calls = sp.speedy_tracer_step, {"n": 0}
 
     def step(*a, **k):
-        W, R, dfc = real_step(*a, **k)
-        return W, R, (jnp.asarray(5.0) if calls["n"] == 1 else dfc)
-    monkeypatch.setattr(fv, "required_substeps", need)
-    monkeypatch.setattr(fv, "transport_step", step)
+        W, end, need, R, dfc = real(*a, **k)
+        calls["n"] += 1
+        return (W, end, jnp.asarray(99.0), R, jnp.asarray(5.0)) if calls["n"] == 1 \
+            else (W, end, need, R, dfc)
+    monkeypatch.setattr(sp, "speedy_tracer_step", step)
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     c = m.integrate_carry(_wet_state(grid, sigma), 3, 2400.0)
     assert calls["n"] == 2                    # startup + the traced leapfrog
@@ -1101,18 +1090,55 @@ def test_running_maxima_survive_the_trajectory(setup, monkeypatch):
     assert float(c.tracer_sink_deficit) == 5.0
 
 
-def test_infeasible_sink_is_refused_by_step(setup, monkeypatch):
-    """A step whose physics sink exceeds the advanced inventory (transport's
-    deficit > 0) is refused by step() and not committed; no clipping."""
-    from legoesm.atmosphere.dynamics.gcm import gaussian_fv_transport as fv
+def test_infeasible_sink_is_refused_by_step(setup):
+    """A step whose physics asks for more water than a cell holds is refused by
+    step() and not committed; no clipping."""
     grid, sigma, cfg, _ = setup
-    real_step = fv.transport_step
-    monkeypatch.setattr(fv, "transport_step",
-                        lambda *a, **k: (*real_step(*a, **k)[:2], jnp.asarray(1e-3)))
+
+    def too_dry(st, g, sg):
+        return _tend(st, grid)._replace(tracers={
+            "q_v": -1.1 * st.tracers["q_v"] / 2400.0,
+            "one": jnp.zeros_like(st.tracers["one"])})
     m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     with pytest.raises(RuntimeError, match="infeasible"):
-        m.step(_wet_state(grid, sigma), 2400.0)
+        m.step(_wet_state(grid, sigma), 2400.0, physics_fn=too_dry)
     assert m.carry is None
+
+
+def test_tracer_step_closes_its_budget_and_checks_its_sinks(setup):
+    """Water sink, explicit air sink of local composition and surface outflow
+    (a global air error of the dycore) account for every change of the masses;
+    a sink may drain a cell exactly, not more; a NaN mass is reported."""
+    grid, sigma, cfg, ops = setup
+    dt, a = 2400.0, np.asarray(grid.grid_area)
+    s = _moving_state(grid, sigma)._replace(tracers=_wet_state(grid, sigma).tracers)
+    end = s._replace(lnps_hat=s.lnps_hat.replace(data=sh_analysis(
+        grid, 1e-5 + sh_synthesis(grid, s.lnps_hat.data)
+        + 1e-3 * jnp.cos(grid.lat2d) ** 2 * jnp.cos(2 * grid.lon2d))))
+    W0, q = sp.speedy_tracer_mass(s, grid, ops.dhs), s.tracers["q_v"]
+
+    def run(share, masses=W0, air_sink=1e-4):
+        ph = _tend(s, grid, tracers={"q_v": -share * q / dt},
+                   lnps=jnp.full((48, 96), -air_sink / dt))
+        return sp.speedy_tracer_step(s, masses, end, grid, ops, cfg, dt, ph, s), ph
+    (W1, _, _, R, deficit), ph = run(0.5)
+    src, _, local = sp.speedy_physics_air_sources(ph, s, grid, ops)
+    air = sp._surface_pressure(s, grid)[..., None] * ops.dhs
+    for k, w in W0.items():
+        gain = dt * (src.get(k, 0.0) + w / air * local)
+        left = float((np.asarray(jnp.sum(W1[k] - w - gain, -1) + R[k]) * a).sum())
+        total = float((np.asarray(jnp.sum(w, -1)) * a).sum())
+        assert abs(left) < 1e-13 * total
+        assert abs(float((np.asarray(R[k]) * a).sum())) > 1e-7 * total
+    assert float(deficit) == 0.0
+    (W1, _, _, _, deficit), ph = run(1.0, air_sink=0.0)      # drained exactly:
+    taken = -dt * sp.speedy_physics_air_sources(ph, s, grid, ops)[0]["q_v"]
+    assert bool(jnp.any(taken > W0["q_v"]))                  # round-off above
+    assert float(deficit) == 0.0
+    assert float(jnp.abs(W1["q_v"]).max()) < 1e-14 * float(W0["q_v"].max())
+    assert float(run(1.0 + 1e-9, air_sink=0.0)[0][4]) > 0.0
+    bad = {**W0, "one": W0["one"].at[1, 2, 3].set(jnp.nan)}
+    assert np.isnan(float(run(0.5, bad)[0][4]))
 
 
 def test_infeasible_air_sink_is_refused_without_tracers(setup):
@@ -1357,3 +1383,196 @@ def test_unit_tracer_stays_one_over_20_days(setup):
         if i % 36 == 35:
             worst = max(worst, float(np.abs(np.asarray(s.tracers["one"]) - 1).max()))
     assert worst <= 1e-12, worst
+
+
+# --- physics coupling: level n, before the dynamics --------------------------
+def _tend(s, grid, T=None, u=None, tracers=None, lnps=None):
+    """Physics tendency of ``s``'s shape from grid heating [K/s], zonal wind
+    acceleration [m/s2] and tracer rates."""
+    from legoesm.grids.gaussian import vordiv_from_uv_3d
+    zero = jax.tree.map(jnp.zeros_like, s)
+    if T is not None:
+        zero = zero._replace(T_hat=zero.T_hat.replace(data=sh_analysis_3d(grid, T)))
+    if u is not None:
+        vor, div = vordiv_from_uv_3d(grid, u, jnp.zeros_like(u))
+        zero = zero._replace(vor_hat=zero.vor_hat.replace(data=vor),
+                             div_hat=zero.div_hat.replace(data=div))
+    if tracers is not None:
+        zero = zero._replace(tracers=tracers)
+    if lnps is not None:
+        zero = zero._replace(lnps_hat=zero.lnps_hat.replace(data=sh_analysis(grid, lnps)))
+    return zero
+
+
+def _layer_sum(grid, sigma, s, field, ps=None):
+    ps = jnp.exp(sh_synthesis(grid, s.lnps_hat.data)) if ps is None else ps
+    return np.asarray(jnp.sum(grid.grid_area[..., None] * ps[..., None]
+                              * jnp.asarray(sigma.dsigma) * field, axis=(0, 1)))
+
+
+def _moving_state(grid, sigma):
+    """Winds and a surface-pressure wave: p_s changes by ~hPa per step."""
+    s = sp.speedy_rest_state(grid, sigma)
+    lat, lon = grid.lat2d, grid.lon2d
+    wave = 0.02 * jnp.cos(lat) ** 4 * jnp.cos(3 * lon)
+    vor = 4e-5 * jnp.sin(lat) + 2e-5 * jnp.cos(lat) ** 4 * jnp.cos(4 * lon)
+    return s._replace(
+        lnps_hat=s.lnps_hat.replace(data=s.lnps_hat.data + sh_analysis(grid, wave)),
+        vor_hat=s.vor_hat.replace(data=sh_analysis_3d(grid, vor[..., None] * jnp.ones(8))))
+
+
+@pytest.mark.parametrize("air_source", [False, True])
+def test_physics_heat_and_momentum_reach_the_state(setup, air_source):
+    """Startup and leapfrog, without and with a physics air source: every layer
+    of the level the dynamics start from gains ``dt int p_s(n) dT/dt`` of heat
+    to round-off and the angular-momentum impulse to the spectral truncation
+    (the increments at p_s(n) + source; the source's own air is not part of
+    them)."""
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    grid, sigma, _, _ = setup
+    cfg = sp.SpeedyDycoreConfig(rob=0.2)
+    ops = sp.speedy_operators(grid, sigma, cfg)
+    s, dt = _moving_state(grid, sigma), 900.0
+    lat, lon = grid.lat2d[..., None], grid.lon2d[..., None]
+    k = jnp.arange(1.0, 9.0)
+    heat = 5e-5 * jnp.cos(lat) ** 2 * (1 + jnp.cos(3 * lon - 0.2 * k)) * k / 8
+    acc = 1e-4 * jnp.cos(lat) ** 3 * (1 + jnp.cos(3 * lon - 0.2 * k))
+    src = 1e-6 * (1 + jnp.cos(grid.lat2d) ** 2 * jnp.cos(3 * grid.lon2d)) if air_source else None
+    ph = _tend(s, grid, heat, acc, lnps=src)
+    heat_b = sh_synthesis_3d(grid, ph.T_hat.data)
+    acc_b = sp._grid_winds(ph, grid)[0]
+    arm = jnp.cos(lat)
+
+    def check(new, seen):
+        moved = np.abs(np.asarray(new.lnps_hat.data - seen.lnps_hat.data)).max()
+        assert moved > 1e-4 if air_source else moved < 1e-12
+        ps0 = jnp.exp(sh_synthesis(grid, seen.lnps_hat.data))
+        dT = sh_synthesis_3d(grid, new.T_hat.data - seen.T_hat.data)
+        du = sp._grid_winds(new, grid)[0] - sp._grid_winds(seen, grid)[0]
+        out = []
+        for got, rate in ((dT, heat_b), (du * arm, acc_b * arm)):
+            want = dt * _layer_sum(grid, sigma, None, rate, ps0)
+            unscaled = dt * _layer_sum(grid, sigma, new, rate)
+            out.append((np.max(np.abs(_layer_sum(grid, sigma, new, got) / want - 1)),
+                        np.max(np.abs(unscaled / want - 1))))
+        print("COUPLING_RESIDUAL (scaled, unscaled) heat, momentum", out)
+        (h, h0), (m, m0) = out
+        assert h < 1e-11
+        if air_source:                          # a mismatch is there to close
+            assert h0 > 1e-6
+            assert m < 1e-2 * m0 and m0 > 1e-6
+        else:
+            assert m < 1e-9
+
+    check(sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph).prev, s)
+    c = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
+    _, curr, _, _ = sp._physics_first(ph, c.prev, c.curr, sp._quadrature_mass(
+        c.curr.lnps_hat.data, grid), grid, ops, cfg, dt)
+    check(curr, c.curr)
+
+
+@pytest.mark.parametrize("rob", [0.05, 0.2])
+@pytest.mark.parametrize("flip", [0.0, 1.0])
+def test_time_filter_does_not_remove_physics_heating(setup, rob, flip):
+    """Uniform heating of a rest state, steady or alternating every step: all
+    of it is in the state after 12 steps (the coupling inside the leapfrog
+    lost 1-4 % steady, 11-27 % alternating)."""
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    grid, sigma, _, _ = setup
+    cfg = sp.SpeedyDycoreConfig(rob=rob)
+    ops = sp.speedy_operators(grid, sigma, cfg)
+    s, dt, one = sp.speedy_rest_state(grid, sigma), 900.0, jnp.ones((48, 96, 8))
+    base = sp.speedy_startup(s, grid, sigma, ops, cfg, dt)
+    c, want = None, 0.0
+    for i in range(12):
+        rate = 2e-5 * (1 + flip * (-1) ** i)
+        want += dt * rate
+        ph = _tend(s, grid, rate * one)
+        c = (sp.speedy_startup(s, grid, sigma, ops, cfg, dt, physics_tend=ph) if c is None
+             else sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, dt, physics_tend=ph))
+        if i:
+            base = sp.speedy_leapfrog_step(base, grid, sigma, ops, cfg, dt)
+    got = _layer_sum(grid, sigma, c.curr, sh_synthesis_3d(grid, c.curr.T_hat.data))
+    ref = _layer_sum(grid, sigma, base.curr, sh_synthesis_3d(grid, base.curr.T_hat.data))
+    np.testing.assert_allclose((got - ref) / _layer_sum(grid, sigma, s, one), want, rtol=1e-8)
+
+
+@pytest.mark.parametrize("kdt", [0.5, 1.5, 2.5])
+def test_damping_is_forward_euler_and_stable_below_two(setup, kdt):
+    """dT/dt = -k (T - T0) through the callback path: the anomaly is multiplied
+    by 1 - k dt each step, so it decays only for k dt < 2."""
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    grid, sigma, _, _ = setup
+    cfg = sp.SpeedyDycoreConfig(rob=0.2, orographic_T_diffusion_correction=False)
+    m = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+    rest, dt, n = sp.speedy_rest_state(grid, sigma), 900.0, 6
+    warm = rest._replace(T_hat=rest.T_hat.replace(
+        data=rest.T_hat.data.at[0].add(1e-3 * math.sqrt(4 * math.pi))))
+
+    def physics(st, g, sg):
+        z = jax.tree.map(jnp.zeros_like, st)
+        return z._replace(T_hat=z.T_hat.replace(
+            data=-kdt / dt * (st.T_hat.data - rest.T_hat.data)))
+    c = m.integrate_carry(warm, n, dt, physics)
+    ref = m.integrate_carry(rest, n, dt)
+    a = sh_synthesis_3d(grid, c.curr.T_hat.data - ref.curr.T_hat.data)
+    got = _layer_sum(grid, sigma, rest, a) / _layer_sum(grid, sigma, rest, jnp.ones((48, 96, 8)))
+    np.testing.assert_allclose(got, 1e-3 * (1 - kdt) ** n, rtol=1e-3)
+    assert np.all((np.abs(got) < 1e-3) == (kdt < 2))
+
+
+@pytest.mark.parametrize("stateful", [False, True])
+def test_a_sink_bounded_by_the_state_it_saw_never_overdraws(setup, stateful):
+    """Physics removes 90 % of the q_c it sees, every step, through step():
+    evaluated at level n this can never exceed the water present (at n-1 it
+    asked for 0.9 of the PREVIOUS, ten times larger, amount and was refused)."""
+    grid, sigma, cfg, _ = setup
+    s0 = sp.speedy_rest_state(grid, sigma)
+    s0 = s0._replace(tracers={"q_v": 1e-3 * jnp.ones((48, 96, 8)),
+                              "q_c": 1e-4 * jnp.ones((48, 96, 8))})
+    dt, m = 900.0, sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
+
+    def rain(st):
+        q = st.tracers["q_c"]
+        return _tend(st, grid)._replace(tracers={"q_v": jnp.zeros_like(q), "q_c": -0.9 * q / dt})
+    if stateful:
+        class PS(NamedTuple):
+            dyn_tendency_T: object = None
+            dyn_tendency_qv: object = None
+
+        def phys(st, g, sg, phys_state=None, forcing=None):
+            return rain(st), phys_state
+        kw = {"phys_state": PS()}
+    else:
+        def phys(st, g, sg):
+            return rain(st)
+        kw = {}
+    s = s0
+    for i in range(4):
+        s = m.step(s, dt, physics_fn=phys, **kw)
+        q = np.asarray(s.tracers["q_c"])
+        assert q.min() >= 0.0
+        np.testing.assert_allclose(q, 1e-4 * 0.1 ** (i + 1), rtol=2e-3)
+    assert float(m.carry.tracer_sink_deficit) == 0.0
+
+
+def test_physics_coupling_gradient_matches_finite_differences(setup):
+    """d(new-level temperature, global-mean heat and wind) / d(heating,
+    acceleration, air-source amplitude)."""
+    from jax.test_util import check_grads
+    grid, sigma, _, _ = setup
+    cfg = sp.SpeedyDycoreConfig(rob=0.2)
+    ops = sp.speedy_operators(grid, sigma, cfg)
+    s = _moving_state(grid, sigma)
+    lat = grid.lat2d[..., None] * jnp.ones(8)
+    c = sp.speedy_startup(s, grid, sigma, ops, cfg, 900.0)
+
+    def f(a):
+        ph = _tend(s, grid, a[0] * 1e-4 * jnp.cos(lat), a[1] * 1e-3 * jnp.cos(lat) ** 2,
+                   lnps=a[2] * 1e-5 * jnp.cos(grid.lat2d) ** 2)
+        x = sp.speedy_leapfrog_step(c, grid, sigma, ops, cfg, 900.0, physics_tend=ph).curr
+        return (jnp.sum(jnp.abs(x.T_hat.data[1:]) ** 2)
+                + jnp.sum(jnp.abs(x.T_hat.data[0] - c.curr.T_hat.data[0]) ** 2) + 1e10 * jnp.sum(jnp.abs(x.vor_hat.data) ** 2))
+    a = jnp.array([1.0, 1.0, 1.0])
+    check_grads(f, (a,), order=1, modes=("fwd", "rev"), rtol=1e-5)
+    assert bool(jnp.all(jnp.abs(jax.grad(f)(a)) > 0))

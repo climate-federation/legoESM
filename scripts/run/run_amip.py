@@ -154,6 +154,8 @@ from legoesm.driver.config import (
     parse_gwd_spec,
     scheme_block_from_dict,
 )
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    SEGMENT_SAT_ADJUST_RH_WIDTH)
 from legoesm.driver.run_status import status_to_exit_code
 
 from legoesm import constants
@@ -3128,6 +3130,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Multiplier on kk2000 accretion of cloud by "
                              "rain (MG2 accre_enhan; 1.0 = unscaled). "
                              "kk2000 only.")
+    parser.add_argument("--morrison-mg2-berg-eff-factor", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_berg_eff_factor"],
+                        dest="morrison_mg2_berg_eff_factor",
+                        help="CAM MG2 micro_mg_berg_eff_factor: multiplier on "
+                             "both MG2 Bergeron transfers (1.0 = CAM6). "
+                             "MG2 path only.")
     parser.add_argument("--morrison-mg2-drop-readjust-log-width", type=float,
                         default=ExperimentConfig._field_defaults[
                             "morrison_mg2_drop_readjust_log_width"],
@@ -3554,6 +3563,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # convection (the kessler+sbm wind blow-up).  Default off => unchanged.
     parser.add_argument("--energy-consistent-moisture-clip",
                         action="store_true", default=False)
+    # Segment-tail saturation adjustment width (microphysics none only):
+    # width [fraction of q_sat] of the C1 smoothing; 0.0 = exact adjustment.
+    parser.add_argument("--sat-adjust-rh-width", type=float,
+                        default=SEGMENT_SAT_ADJUST_RH_WIDTH,
+                        help="Width [fraction of q_sat] of the smoothing of "
+                             "the saturation adjustment used with "
+                             "--microphysics none (0.0 = exact adjustment).")
     # Resolved-wind moisture advection through the cdgrid dycore (issue #771).
     # OPT-IN / experimental (advective form, not discretely mass-conserving) —
     # default OFF is bit-identical to the legacy column-locked moisture path.
@@ -4285,6 +4301,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         convective_cloud=args.convective_cloud,
         fix_moisture=args.fix_moisture,
         energy_consistent_moisture_clip=args.energy_consistent_moisture_clip,
+        sat_adjust_rh_width=args.sat_adjust_rh_width,
         moisture_advection=args.moisture_advection,
         topography=args.topography,
         topo_smoothing=args.topo_smoothing,
@@ -4378,6 +4395,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_autocon_fact=args.morrison_autocon_fact,
         morrison_ice_snow_d_auto=args.morrison_ice_snow_d_auto,
         morrison_accre_enhan_fact=args.morrison_accre_enhan_fact,
+        morrison_mg2_berg_eff_factor=args.morrison_mg2_berg_eff_factor,
         morrison_mg2_drop_readjust_log_width=args.morrison_mg2_drop_readjust_log_width,
         morrison_mg2_drop_early_reset_log_width=args.morrison_mg2_drop_early_reset_log_width,
         morrison_mg2_drop_sed_reset_log_width=args.morrison_mg2_drop_sed_reset_log_width,

@@ -6,6 +6,7 @@ Morrison, Thompson, Kessler) to avoid duplicating identical physics code.
 
 from __future__ import annotations
 
+import functools
 import math
 
 import jax
@@ -353,7 +354,8 @@ def _hard_saturation_rate_limit(condensation, q_v, dt, hard_max_heating_K, *,
 
 def hard_saturation_blend(condensation, T, q_v, p_full, dt, q_sat,
                           hard_threshold, hard_max_heating_K,
-                          sat_fn=saturation_specific_humidity, *, l_over_cp):
+                          sat_fn=saturation_specific_humidity, *, l_over_cp,
+                          hard_step=False):
     """Blend the on-curve hard adjustment into ``condensation`` + rate-limit.
 
     The ONE place the reviewed hard-adjustment logic lives, shared by
@@ -389,6 +391,11 @@ def hard_saturation_blend(condensation, T, q_v, p_full, dt, q_sat,
        where a cap binds, where the per-step condensation is constant (correctly
        zero sensitivity).
 
+    ``hard_step=True`` replaces the ramp
+    ``sigmoid(_HARD_SAT_MASK_SHARPNESS * (RH - hard_threshold))`` by the step
+    ``RH > hard_threshold`` (the exact on-curve adjustment; used by
+    :func:`saturation_adjustment_increment`).
+
     Returns the final condensation rate [kg/kg/s].
     """
     if jax.config.jax_enable_x64:
@@ -402,12 +409,75 @@ def hard_saturation_blend(condensation, T, q_v, p_full, dt, q_sat,
         cond_hard = _hard_saturation_condensation(T, q_v, p_full, dt, q_sat,
                                                   sat_fn=sat_fn, l_over_cp=l_over_cp)
     rel_humidity = q_v / jnp.maximum(q_sat, _HARD_SAT_QSAT_FLOOR)
-    activation = jax.nn.sigmoid(
-        _HARD_SAT_MASK_SHARPNESS * (rel_humidity - hard_threshold))
+    if hard_step:
+        activation = (rel_humidity > hard_threshold).astype(cond_hard.dtype)
+    else:
+        activation = jax.nn.sigmoid(
+            _HARD_SAT_MASK_SHARPNESS * (rel_humidity - hard_threshold))
     blended = condensation + activation * (cond_hard - condensation)
     condensation = jnp.minimum(blended, cond_hard)     # no overshoot past curve
     return _hard_saturation_rate_limit(condensation, q_v, dt, hard_max_heating_K,
                                        l_over_cp=l_over_cp)
+
+
+# Default width of the segment-tail adjustment's C1 smoothing (RULE 5), as a
+# fraction of q_sat: 1/300 (re-vote r18, Claude + codex over GLM's 1/100,
+# 2026-11-06: the 720-step lat-lon adjoint is the same for widths 0..1/10, so
+# the smallest swept width, least under-condensation).  0.0 = exact.
+SEGMENT_SAT_ADJUST_RH_WIDTH = 1.0 / 300.0
+
+
+def saturation_adjustment_increment(T, q_v, p_full, dt, *, rh_width, l_over_cp,
+                                    max_heating_K=_DEFAULT_HARD_SAT_MAX_HEATING_K):
+    """Vapour condensed [kg/kg] (>= 0) by the post-step saturation adjustment
+    that the grid-point segment tails run when no microphysics scheme is
+    selected (``microphysics == "none"``).
+
+    ``T`` [K], ``q_v`` SPECIFIC humidity [kg/kg] (the model state's), ``p_full``
+    [Pa].  ``l_over_cp`` [K per kg/kg] is the caller's ``L_v / c_pd``, the
+    SAME value its ``T += L_v/c_pd * dq`` applies (so ``c_pd T + L_v q_v`` is
+    conserved with one latent heat at both ends).  The converged on-curve
+    solve of :func:`hard_saturation_blend` (implicit-function gradient),
+    compared like with like against
+    ``saturation_specific_humidity``, the reviewed 5 K per-step heating cap,
+    and the switch at saturation smoothed to C1 (3-way vote 2026-11-06)::
+
+        dq = d * (1 - exp(-d / s)),   s = rh_width * q_sat(T)
+
+    with ``d`` the capped exact drain (0 at RH <= 1).  ``dq`` is exactly 0 in
+    sub-saturated air, has zero slope at saturation and tends to ``d`` for
+    ``d >> s``; ``rh_width = 0`` gives ``d`` (the exact adjustment).
+
+    Replaces ``dq = max(q_v - r_sat(T), 0)``, which condensed the whole excess
+    at the pre-adjustment temperature (no ``1/(1 + gamma)``): it overshot to
+    sub-saturation and its tangent map grew by ~gamma (up to ~5) per step in
+    cells adjusted on consecutive steps -- a 1e77 gradient after 720 lat-lon
+    steps (2026-11-06).
+
+    KNOWN DIFFERENCE from the exact adjustment (``rh_width = 0``): a cell
+    slightly above saturation (``d`` not >> ``s``) drains only part of its
+    excess per step and stays slightly super-saturated; the per-case gaps are
+    stored in tests/unit/test_segment_saturation_adjustment.py.
+    """
+    rh_width = float(rh_width)      # static: selects the hard/smooth branch
+    if not (math.isfinite(rh_width) and rh_width >= 0.0):
+        raise ValueError(
+            f"saturation adjustment rh_width must be finite and >= 0 "
+            f"(0.0 = hard step), got {rh_width!r}")
+    q_sat = saturation_specific_humidity(T, p_full)
+    d = dt * hard_saturation_blend(
+        jnp.zeros_like(q_v), T, q_v, p_full, dt, q_sat, 1.0, max_heating_K,
+        sat_fn=saturation_specific_humidity, hard_step=True,
+        l_over_cp=l_over_cp)
+    if rh_width == 0.0:
+        return d
+    # Where a tiny width leaves s**2 unrepresentable (vote r13: no NaN, else
+    # unchanged) the result is the w -> 0 limit d; the double where keeps the
+    # s-gradient (~d/s**2) out of that branch.
+    s = rh_width * jnp.maximum(q_sat, _HARD_SAT_QSAT_FLOOR)
+    ok = s > jnp.sqrt(jnp.finfo(s.dtype).tiny)
+    s_safe = jnp.where(ok, s, 1.0)
+    return jnp.where(ok, -d * jnp.expm1(-d / s_safe), d)
 
 
 def hard_saturation_drain(T, q_v, p_full, dt,
@@ -1614,9 +1684,13 @@ def mg2_absent_gradient_gate(x, mass, floor=None):
     and the floor the size slope ``(N/q)^(1/3)`` of a trace sets the vapour
     growth of the layer and the fall speed of everything that arrives from
     above, with one-call gains up to 1e13 where the real response saturates at
-    the trace amount.  Gated, the gradient does not pass through such an amount or slope;
-    it is discontinuous at the floor and does not cover tiny intermediates
-    created inside one call.  A held sedimentation slope drops everything that
+    the trace amount.  Gated, the gradient does not pass through such an amount
+    or slope; it is discontinuous at the floor and does not cover tiny
+    intermediates created inside one call, with one exception: the ice mass in
+    the end-of-step size limits of the ice number is held where less than a
+    tenth of the ice from before the step is left (``floor`` = that tenth),
+    because it is then a small difference of two large numbers (one-call gains
+    330 to 6000).  A held sedimentation slope drops everything that
     enters it, also where the layer held more than the floor on entry: density,
     process coefficients and the slope bounds (``lamr_max``) keep no gradient
     through the fall speed of a trace layer, only through the layers above the
@@ -2087,6 +2161,14 @@ def mg2_precip_sublimation_limiter(q_v, T, p, pre, prds, ice_sublim, vap_dep,
     each ``min((qtmp - qsat)/(1 + L^2 qsat/(c_p R_v ttmp^2)), 0)/dt``, with
     MG2's own ``qsat_water``/``qsat_ice`` (CAM Goff-Gratch; ``cap_sharpness``
     is their q = 1 cap, ``math.inf`` = CAM's hard cap).
+    KNOWN DIFFERENCE (donor positivity): MG2 uses the replaced rates even where
+    their sink is larger than the original one.  Above T_freeze ice saturation
+    is above liquid saturation, so a trace of ice turned the limit on and then
+    sublimed toward ice saturation, far past the ice present (negative q_i).
+    Here each rate is scaled by ``min(1, replaced/original)``: it can only
+    shrink.  The min is rounded by smooth_min at ``cap_sharpness`` (never above
+    the hard min; at most 0.07 % below it, at ratio 1, for the default 1000); ``math.inf`` = hard,
+    which equals MG2 wherever its limit reduces the sink.
     Returns ``(pre, prds, ice_sublim)``."""
     tot = pre + prds + ice_sublim
     on = tot < -1.0e-20
@@ -2096,21 +2178,21 @@ def mg2_precip_sublimation_limiter(q_v, T, p, pre, prds, ice_sublim, vap_dep,
                 + (prds + vap_dep + ice_sublim + mnuccd)
                 * constants.L_s) * dt / cp  # latent-ok: MG2 oracle constant (xxls)
     on = on & (qtmp > saturation_specific_humidity_goff_gratch(ttmp, p, cap_sharpness=cap_sharpness))
-    den = jnp.where(on, tot, -1.0)
-    dum1 = pre / den
-    dum2 = prds / den
+    snk = jnp.where(on, -tot, 1.0)
     qtmp = q_v - (vap_dep + mnuccd) * dt
     ttmp = T + ((vap_dep + mnuccd) * constants.L_s) * dt / cp  # latent-ok: MG2 oracle constant (xxls)
     qvn = saturation_specific_humidity_goff_gratch(ttmp, p, cap_sharpness=cap_sharpness)
     dum = jnp.minimum((qtmp - qvn) / (1.0 + constants.L_v ** 2 * qvn  # latent-ok: MG2 oracle constant (xxlv_squared)
                                       / (cp * constants.R_v * ttmp ** 2)), 0.0)
-    pre_n = dum * dum1 / dt
+    pre_n = pre * jnp.maximum(smooth_min(
+        jnp.ones_like(snk), stable_div(-dum / dt, snk), cap_sharpness), 0.0)
     qvn = saturation_specific_humidity_ice_goff_gratch(ttmp, p, cap_sharpness=cap_sharpness)
     dum = jnp.minimum((qtmp - qvn) / (1.0 + constants.L_s ** 2 * qvn  # latent-ok: MG2 oracle constant (xxls_squared)
                                       / (cp * constants.R_v * ttmp ** 2)), 0.0)
-    prds_n = dum * dum2 / dt
-    # ice share as ice_sublim/sum: MG2's 1 - dum1 - dum2 rounds to ~1e-16 with no ice
-    ice_n = dum * (ice_sublim / den) / dt
+    ice_scale = jnp.maximum(smooth_min(
+        jnp.ones_like(snk), stable_div(-dum / dt, snk), cap_sharpness), 0.0)
+    prds_n = prds * ice_scale
+    ice_n = ice_sublim * ice_scale
     return (jnp.where(on, pre_n, pre), jnp.where(on, prds_n, prds),
             jnp.where(on, ice_n, ice_sublim))
 
@@ -2815,6 +2897,79 @@ def mg2_qi_conservation_ratio(q_avail, src, snk, dt, omsm, width=0.0):
         # 0 * inf = NaN, T31 CAM6 spectral run 2026-12-01).
         return jnp.maximum(smooth_min(jnp.ones_like(r), r, 1.0 / width), 0.0)
     return jnp.where((snk - src) * dt > q_avail, r, 1.0)
+
+
+def _limit_ratio_and_factor(x, y, omsm, sharpness):
+    """``(has, r, F)`` of the smooth conservation factor: ``r = omsm x / y``
+    (the 1e30 sentinel where the sink ``y <= 1e-30``) and ``F = max(smooth_min(
+    1, r), 0)``, the same operations as :func:`mg2_qi_conservation_ratio`."""
+    has = y > 1.0e-30
+    r = jnp.where(has, x / jnp.where(has, y, 1.0) * omsm, 1.0e30)
+    return has, r, jnp.maximum(smooth_min(jnp.ones_like(r), r, sharpness), 0.0)
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(3, 4))
+def _smooth_limited_sink(s, x, y, omsm, sharpness):
+    return s * _limit_ratio_and_factor(x, y, omsm, sharpness)[2]
+
+
+@_smooth_limited_sink.defjvp
+def _smooth_limited_sink_jvp(omsm, sharpness, primals, tangents):
+    # d(s F(r)) = F ds + (s/y) F'(r) (omsm dx - r dy): every factor is bounded
+    # (s/y in [0, 1] for a part s of the sink y, F and F' in [0, 1], r F'(r)
+    # decays exponentially past r = 1), with no division by a small stock.
+    s, x, y = primals
+    ds, dx, dy = tangents
+
+    def factor(r_):
+        return jax.jvp(lambda q: jnp.maximum(smooth_min(jnp.ones_like(q), q, sharpness), 0.0),
+                       (r_,), (jnp.ones_like(r_),))
+
+    has, r, _ = _limit_ratio_and_factor(x, y, omsm, sharpness)
+    f, df = factor(r)
+    # The factor term only where the limiter acts (a sink, and F' > 0).  The
+    # mask is a real branch and the active ratio is rebuilt from masked
+    # operands, so an overflowed r (F' = 0, r = inf), a non-finite cotangent
+    # on an idle cell, or a second derivative there is never 0 * inf: an idle
+    # cell has the constant factor (stop_gradient) and derivative d(s).
+    act = has & (df > 0.0)
+    y_act = jnp.where(act, y, 1.0)
+    r_act = jnp.where(act, x, 0.0) / y_act * omsm
+    f_act, df_act = factor(r_act)
+    f = jnp.where(act, f_act, jax.lax.stop_gradient(f))
+    share = jnp.where(act, s, 0.0) / y_act
+    return s * f, f * ds + jnp.where(act, share * df_act * (omsm * dx - r_act * dy), 0.0)
+
+
+def mg2_limited_sink(s, q_avail, src, snk, dt, omsm, width):
+    """The limited sink ``s * mg2_qi_conservation_ratio(q_avail, src, snk, dt,
+    omsm, width)`` (forward bitwise that product, smooth form ``width > 0``
+    only), ``s`` being ``snk`` or one of its parts, with the EXACT derivative
+    of the product as one rule::
+
+        d(s F(r)) = F ds + (s/snk) F'(r) (omsm d(q_avail/dt + src) - r d snk)
+
+    No gate: nothing is divided by the stock, and ``s/snk``, ``F``, ``F'`` and
+    ``r F'(r)`` are bounded, so the ``snk x (stock/snk)`` cancellation that a
+    gated FACTOR loses is kept.  Where ``snk <= 1e-30`` the factor is 1 and
+    the derivative is ``ds``.
+
+    Why (measured 2026-12-14, T63 L32 ERA5 column, fp64): with the factor's
+    tangent gated on the stock (:func:`div_gated_tangent`), the ice-number
+    limiter at ``N_i = 0`` exactly and ``q_i = 1e-6`` kept ``F d(snk)`` alone;
+    the post-process number ``(1 - omsm)(N_i + src dt)`` then carried a
+    tangent ``1/(1 - omsm) = 1e5`` times too large (finite difference -3.106e4
+    against AD -3.106e9 for d(dN_i/dt)/d(q_i)), sized the ice fall speed, and
+    compounded to tangent/primal 1e13 within one model step.
+
+    Known limit: SECOND derivatives in fp32 overflow (NaN) for an acting
+    limiter with a sink below about 1e-19 (1/snk^2 exceeds fp32), as they do
+    for the plain and gated divisions this replaces (measured); first
+    derivatives are finite and exact there, and fp64 is finite at both
+    orders."""
+    if not width > 0.0:
+        raise ValueError(f"mg2_limited_sink: smooth form only, width must be > 0, got {width!r}")
+    return _smooth_limited_sink(s, q_avail / dt + src, snk, omsm, 1.0 / width)
 
 
 def ice_autoconversion_mg2(q_i, N_i, lami, dcs, T, cold_width_K):
