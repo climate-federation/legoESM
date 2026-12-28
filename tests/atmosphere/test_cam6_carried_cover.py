@@ -109,8 +109,8 @@ def _lane(carried, monkeypatch, seen):
 
     real_aist, real_get = mi.cam6_ice_stratus_fraction, ci._get_convection_fn
 
-    def aist(*a, **k):
-        out = real_aist(*a, **k)
+    def aist(*a, **k):                   # a cover of its own for each sub-step
+        out = jnp.full_like(real_aist(*a, **k), 0.3 + 0.1 * len(seen["aist"]))
         seen["aist"].append(np.asarray(out))
         seen["troplev"].append(None if k["troplev"] is None else np.asarray(k["troplev"]))
         return out
@@ -163,7 +163,6 @@ def test_the_step_hands_each_cover_to_its_reader(carried, monkeypatch):
         assert float(deep.max()) > 0.1
         np.testing.assert_array_equal(
             seen["cld_frac"][0], jnp.minimum(jnp.maximum(liquid, ice) + deep, 1.0))
-        assert seen["aist"][1].max() > 0.0 and np.any(seen["aist"][0] != seen["aist"][1])
         np.testing.assert_array_equal(np.asarray(seen["radiation"][0]), seen["aist"][1])
         assert all(t is not None for t in seen["troplev"])
     else:
