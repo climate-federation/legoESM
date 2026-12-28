@@ -228,7 +228,7 @@ def plot_updraught_top(out_dir, output):
     # c: buoyancy level by level
     ax = axes[0, 2]
     for name, color in (("sigma L60", blue), ("CAM L32", orange)):
-        lev = levels["grids"][name]["levels"]
+        lev = levels["grids"][name]["levels"]["as is"]
         up = [r for r in lev if "buoy_k" in r]
         ax.plot([r["trigger_buoy_k"] for r in lev], [r["p_hpa"] for r in lev], "s--", c=color,
                 mfc="w", label=f"{name}: test parcel")
@@ -236,6 +236,7 @@ def plot_updraught_top(out_dir, output):
                 label=f"{name}: updraught")
         ax.annotate("updraught ends", (up[-1]["buoy_k"], up[-1]["p_hpa"]), fontsize=8,
                     xytext=(0, 7), textcoords="offset points", ha="center")
+    ax.margins(x=0.12, y=0.1)
     ax.axvline(0, c="k", lw=0.6)
     ax.set(xlabel="buoyancy (K, virtual temperature)", ylabel="pressure (hPa)",
            title="c. Buoyancy up to the end of the updraught")
@@ -258,8 +259,8 @@ def plot_updraught_top(out_dir, output):
     for k in range(len(grids)):
         ax.annotate(f"{deep[k]:.0f}%", (x[k], base[k]), xytext=(0, 4), fontsize=9,
                     textcoords="offset points", ha="center")
-    ax.set(ylabel="share of columns (%)", ylim=(0, 80), title="d. ERA5 columns: type "
-           "(above: share of the columns deep\non L137 that are deep here)")
+    ax.set(ylabel="share of columns (%)", ylim=(0, 80), title="d. ERA5 columns: type",
+           xlabel="above the bars: share of the columns deep on L137 that are deep here")
     ax.legend(fontsize=8, ncol=2, loc="upper left")
 
     ax = axes[1, 1]
@@ -273,7 +274,7 @@ def plot_updraught_top(out_dir, output):
 
     ax = axes[1, 2]
     ax.plot(x, get("heating_w_m2"), "o", c=blue, ms=8, label="mean of all columns")
-    ax.plot(x, get("heating_rms_difference_w_m2"), "s", c=orange, ms=8,
+    ax.plot(x, [v or np.nan for v in get("heating_rms_difference_w_m2")], "s", c=orange, ms=8,
             label="rms difference from L137, column by column")
     ax.set(ylabel="column heating (W m$^{-2}$)", ylim=(0, None), title="f. ERA5 columns: heating")
     ax.legend(fontsize=8)

@@ -63,11 +63,12 @@ ENDS = ("kinetic energy", "overshoot limit", "no condensation", "mass flux")
 # ---------------------------------------------------------------------------
 # the port with its two stages exposed
 # ---------------------------------------------------------------------------
-def _with_stages(column, scale):
+def _with_stages(column, scale, base_buoyancy=False):
     """CUMASTRN for one column, returning the trigger's and the updraught's state
     in the (otherwise unused) ``koe_class_weights`` slot.  ``scale`` multiplies
     arguments of CUASCN by name (``entrorg``: organised entrainment of the
-    updraught only)."""
+    updraught only).  ``base_buoyancy`` starts the updraught with the test parcel's
+    buoyancy at the cloud base, where CUASCN counts zero."""
     def call(*args, **kwargs):
         seen = {}
         loop = jax.lax.fori_loop
@@ -98,8 +99,13 @@ def _with_stages(column, scale):
                 unwritten = jnp.isposinf(b)
                 return dict(out, entrained=out["entrained"].at[jk].set(out["zdmfen"]),
                             condensed=out["condensed"].at[jk].set(~unwritten),
-                            zbuo=out["zbuo"].at[jk].set(jnp.where(unwritten, 0.0, b)))
-            zero = jnp.zeros_like(init["pmfu"])
+                            zbuo=out["zbuo"].at[jk].set(
+                                jnp.where(unwritten, st["zbuo"][jk], b)))
+            zero, k, th = jnp.zeros_like(init["pmfu"]), init["kcbot"], lego_thermo()
+            if base_buoyancy:
+                tv = init["ptenh"][k] * (1.0 + th.RETV * init["pqenh"][k])
+                init = dict(init, zbuo=init["zbuo"].at[k].set(
+                    seen["trigger"]["buoy"][k] * tv / th.RG))
             return loop(lo, hi, level, dict(init, entrained=zero, condensed=zero > 0.0))
 
         def updraught(*a, **k):
@@ -130,12 +136,14 @@ def ifs_geopotential(T, q_v, p_half):
     return tuple(lego_thermo().RG * z for z in cam_fv_heights(T, p_half, q_v))
 
 
-def run(col, *, config=None, constant=None, scale=None, geopotential=None):
+def run(col, *, config=None, constant=None, scale=None, geopotential=None,
+        base_buoyancy=False):
     """Host wrapper on a batch of columns.  Returns numpy trees (host output,
     CUMASTRN output, {"trigger", "ascent"}); the stage arrays keep the port's
     1-based padding (index = Fortran level).  ``config``: BechtoldConfig fields;
     ``constant``: module constants of the updraught port; ``scale``: factors on
-    arguments of CUASCN; ``geopotential``: replaces the wrapper's function."""
+    arguments of CUASCN; ``geopotential``: replaces the wrapper's function;
+    ``base_buoyancy``: see :func:`_with_stages`."""
     if not jax.config.jax_enable_x64:
         raise RuntimeError("#2208 requires JAX_ENABLE_X64=1")
     cfg = BechtoldConfig(use_ifs_ascent=True, dx_m=_DX, **(config or {}))
@@ -152,7 +160,7 @@ def run(col, *, config=None, constant=None, scale=None, geopotential=None):
         with ExitStack() as patches:
             patches.enter_context(patch.object(host, "cumastrn", keep))
             patches.enter_context(patch.object(master, "cumastrn_column",
-                                               _with_stages(column, scale or {})))
+                                               _with_stages(column, scale or {}, base_buoyancy)))
             if geopotential is not None:
                 patches.enter_context(patch.object(host, "hydrostatic_geopotential", geopotential))
             for name, value in (constant or {}).items():
@@ -332,23 +340,26 @@ def summary(o, stages, col, i=0):
 
 SYNTHETIC = ("sigma L30", "sigma L32", "sigma L40", "sigma L60", "CAM L32")
 LADDER = range(20, 141)     # level counts of the uniform sigma grid for OpenIFS itself
-# one term of the updraught at a time, by a known factor.  The test parcel of the trigger
-# gets the full buoyancy work (cubasen.F90:556, the updraught a third) and mixes in
-# proportion to (qs/qs_surface)**3 (:489, the updraught (qs/qs_base)**3): a parcel that
-# starts aloft hardly mixes.  "mixing x 0.01, buoyancy work x 3" is close to that parcel.
+# one term of the updraught at a time, by a known factor; then the rules of the trigger's
+# test parcel, one more in every arm: the full buoyancy work (cubasen.F90:556, the updraught
+# a third), next to no mixing (:489 scales it with (qs/qs_surface)**3, the updraught with
+# (qs/qs_base)**3), the buoyancy at the base counted, less condensate carried (:536)
 BUOYANCY_X3 = {"ZFACBUO": 3.0 * ascent.ZFACBUO}
-# two constants of one process: condensate leaves the updraught sooner
-LESS_LOAD = {"rprcon": 10.0, "zdnoprc": 0.1}
+UNMIXED = {"entrorg": 0.01, "detrpen": 0.01}
+LESS_LOAD = {"rprcon": 10.0, "zdnoprc": 0.1}    # two constants of one process
 SCALED = {
     "as is": {},
     "entrainment x 0.25": dict(scale={"entrorg": 0.25}),
     "entrainment x 0.5": dict(scale={"entrorg": 0.5}),
     "entrainment x 2": dict(scale={"entrorg": 2.0}),
-    "buoyancy work x 3": dict(constant=BUOYANCY_X3),
     "form drag off": dict(constant={"Z_CWDRAG": 0.0}),
     "rain conversion x 10, threshold x 0.1": dict(scale=LESS_LOAD),
-    "mixing x 0.01, buoyancy work x 3": dict(constant=BUOYANCY_X3,
-                                             scale={"entrorg": 0.01, "detrpen": 0.01}),
+    "buoyancy at the base": dict(base_buoyancy=True),
+    "buoyancy work x 3": dict(constant=BUOYANCY_X3),
+    "... and mixing x 0.01": dict(constant=BUOYANCY_X3, scale=UNMIXED),
+    "... and buoyancy at the base": dict(constant=BUOYANCY_X3, scale=UNMIXED, base_buoyancy=True),
+    "... and rain conversion x 10, threshold x 0.1": dict(
+        constant=BUOYANCY_X3, scale=UNMIXED | LESS_LOAD, base_buoyancy=True),
     "IFS full-level height": dict(geopotential=ifs_geopotential),
 }
 
@@ -378,16 +389,15 @@ def main_levels(out_dir):
     payload = dict(provenance=_provenance(), grids={})
     for name in SYNTHETIC:
         col = synthetic(name)
-        g = payload["grids"][name] = dict(scaled={})
+        g = payload["grids"][name] = dict(scaled={}, levels={})
         for label, kw in SCALED.items():
             _, o, st = run(col, config=OPENIFS, **kw)
             g["scaled"][label] = summary(o, st, col)
-            if label == "as is":
-                g["levels"] = level_table(st)
+            g["levels"][label] = level_table(st, constant=kw.get("constant"))
         _, o, st = run(col)
         g["scaled"]["smooth default"] = summary(o, st, col)
         print(name, json.dumps(g["scaled"]), flush=True)
-        for r in g["levels"]:
+        for r in g["levels"]["as is"]:
             print("  ", {k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()},
                   flush=True)
     (out_dir / "levels.json").write_text(json.dumps(payload, indent=1) + "\n")
