@@ -223,6 +223,25 @@ class TestBinning(unittest.TestCase):
         npt.assert_allclose(f2, f1, rtol=0, atol=1e-12)
         self.assertGreater(float(np.max(z1)), 100.0)
 
+    def test_terrain_beyond_the_coast_is_cut_or_kept(self):
+        """zero_over_sea=False: heights where the land fraction is 0 stay the file's own; the
+        land fraction and every cell with land are the same either way."""
+        from legoesm.grids.factory import create_grid
+        from legoesm.grids.topography import grid_terrain_product
+        grid = create_grid("latlon", 16)
+        lat, lon = np.arange(-89.75, 90.0, 0.5), np.arange(0.25, 360.0, 0.5)
+        lo, la = np.meshgrid(lon, lat)
+        elev = 1000.0 * np.exp(-((la - 30.0) ** 2 / 400.0 + (lo - 90.0) ** 2 / 900.0))
+        land = np.where(np.rad2deg(np.asarray(grid.grid_lon)) < 90.0, 0.7, 0.0)
+        cut, f1 = grid_terrain_product(grid, lat, lon, elev, f_land_override=land, smoothing_passes=0)
+        kept, f2 = grid_terrain_product(grid, lat, lon, elev, f_land_override=land, smoothing_passes=0,
+                                        zero_over_sea=False)
+        sea = land.ravel() == 0.0
+        npt.assert_array_equal(f1, f2)
+        npt.assert_array_equal(kept[~sea], cut[~sea])
+        self.assertEqual(float(np.abs(cut[sea]).max()), 0.0)
+        self.assertGreater(float(kept[sea].max()), 500.0)
+
     def test_gaussian_boxes_use_the_quadrature_edges(self):
         """On a Gaussian grid the boxes are the quadrature cells, so the
         binned source area equals ``grid_area`` (polar cells included) to

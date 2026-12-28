@@ -3049,6 +3049,11 @@ class ExperimentConfig(NamedTuple):
     # None = the scheme default ("local").  Prognostic CLUBB only.
     clubb_friction_heating: str | None = None
 
+    # Terrain of cells without any land: 0 (True, as before) or the topography file's own
+    # height (False, as CESM, whose terrain is not cut at the coast of its land fraction).
+    # A topography file without topo_smoothing only: that filter stops at the coast.
+    topo_zero_over_sea: bool = True
+
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
 
@@ -6514,6 +6519,14 @@ class ExperimentConfig(NamedTuple):
                 f"{', '.join(_cam6_rh_set)} set but cloud_scheme="
                 f"{self.cloud_scheme!r}: the CAM6 aist ramp is read only by "
                 "cloud_scheme='cam6_clubb' (otherwise silently inert).")
+        if not self.topo_zero_over_sea and (
+                self.topography in ("flat", "gaussian") or self.geography
+                or self.topo_smoothing != 0):
+            errors.append(
+                "topo_zero_over_sea=False keeps a topography file's heights over cells "
+                "without land; it needs that file, no geography file and topo_smoothing=0 "
+                f"(got topography={self.topography!r}, geography={self.geography!r}, "
+                f"topo_smoothing={self.topo_smoothing!r})")
         if self.surface_coupler_air and (
                 self.surface_bulk_scheme != "large_yeager_cesm"
                 or (self.sea_ice_flux_split and self.sea_ice_tile_law != "cice")

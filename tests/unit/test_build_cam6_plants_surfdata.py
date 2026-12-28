@@ -116,6 +116,39 @@ def test_soot_and_dust_come_from_the_monthly_history(files):
         builder.main([*argv, "--deposition", *history])
 
 
+def test_cover_comes_from_the_runs_own_files(files):
+    """Trees beside a lake, an ice shelf and a coast the base file has no land for, a cell without plants."""
+    argv, tmp = files
+    base = xr.load_dataset(tmp / "base.nc")
+    base["f_land"].values[0, 1, :2] = base["pft_frac"].values[0, :, 1, :2] = 0.0
+    base["f_lake"] = base["f_glacier"] = 0.0 * base["f_land"]
+    base.to_netcdf(tmp / "base2.nc")
+    share = np.array([[0.5, 1.0, 0.0], [0.9, 0.2, 1.0]])
+    lake, ice = np.array([[40.0, 0, 0], [0, 0, 50.0]]), np.array([[0.0, 0, 0], [100.0, 0, 0]])
+    lat, lon = np.meshgrid(_LAT, _LON, indexing="ij")
+    for name, x in (("surf", dict(LATIXY=lat, LONGXY=lon, PCT_LAKE=lake, PCT_GLACIER=ice)), ("domain", dict(yc=lat, xc=lon, frac=share))):
+        with nc.Dataset(tmp / f"{name}.nc", "w") as ds:
+            ds.createDimension("y", 2)
+            ds.createDimension("x", 3)
+            for k, v in x.items():
+                ds.createVariable(k, "f8", ("y", "x"))[:] = v
+    argv = [str(tmp / "base2.nc") if x.endswith("base.nc") else x for x in argv]
+    builder.main([*argv, "--cover", str(tmp / "surf.nc"), str(tmp / "domain.nc")])
+    out = xr.load_dataset(tmp / "out.nc")
+    np.testing.assert_allclose(out["f_lake"].values[0], share * lake)
+    np.testing.assert_allclose(out["f_glacier"].values[0], share * ice)
+    np.testing.assert_allclose(out["f_land"].values[0], share * (100.0 - lake - ice))
+    cover = out["pft_frac"].values[0]
+    np.testing.assert_allclose(cover.sum(0)[[0, 0, 1, 1], [0, 1, 0, 1]], [30.0, 100.0, 0.0, 20.0])
+    np.testing.assert_allclose(cover[[0, 4], 0, 0], [20.0, 10.0])      # 0.2 and 0.1 of the restart
+    assert cover[0, 1, 1] == pytest.approx(20.0)                        # new land without plants is bare
+    np.testing.assert_allclose(cover[:, 1, 2], 50.0 * 2.0 / 80.0)       # the base file's plants, on the soil left
+    with nc.Dataset(tmp / "domain.nc", "a") as ds:
+        ds["yc"][:] += 1.0
+    with pytest.raises(ValueError, match="not on the grid"):
+        builder.main([*argv, "--cover", str(tmp / "surf.nc"), str(tmp / "domain.nc")])
+
+
 def test_another_grid_is_refused(files):
     argv, tmp = files
     xr.load_dataset(tmp / "base.nc").assign_coords(lon=_LON + 0.5).to_netcdf(tmp / "shifted.nc")

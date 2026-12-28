@@ -249,6 +249,10 @@ class TopographyConfig(NamedTuple):
         Variable name in ``land_mask_path``.  Empty → auto-detect among
         ``sftlf``, ``lsm``, ``land_sea_mask``, ``land``,
         ``land_area_fraction``.
+    zero_over_sea : bool
+        Pin the terrain to 0 where the land fraction is 0 (default).  False
+        keeps the file's own height there, as CESM does: its terrain is a
+        field of its own, not cut at the coast of its land fraction.
     """
     source: str = "flat"
     path: str = ""
@@ -260,6 +264,7 @@ class TopographyConfig(NamedTuple):
     land_mask_var: str = ""
     land_mask_lat_var: str = ""
     land_mask_lon_var: str = ""
+    zero_over_sea: bool = True
 
 
 # ==============================================================================
@@ -1016,13 +1021,15 @@ def grid_ownership(grid) -> dict:
 
 def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
                          f_land_override=None, smoothing_passes: int = 4,
-                         f_land_src=None, closed_cells=None, cell_reduce: str = "mean"):
+                         f_land_src=None, closed_cells=None, cell_reduce: str = "mean",
+                         zero_over_sea: bool = True):
     """THE terrain product of ``grid`` from one elevation field (metres,
     ocean negative or 0): cell-mean elevation of ``max(elev, 0)`` and the
     land fraction (area fraction with ``elev > 0``) from the SAME binning,
     then the masked diffusion.  ``f_land_override`` (an sftlf-type field
     already on the grid) replaces the land fraction BEFORE the filter and
-    masks it; where it says ocean the elevation is pinned to 0.
+    masks it; where it says ocean the elevation is pinned to 0, unless
+    ``zero_over_sea=False`` keeps it.
     ``f_land_src`` (a land fraction on the SOURCE grid) is binned with the
     elevation and replaces the ``elev > 0`` fraction.  ``closed_cells``
     (bool ``(n_cells,)``, a closed barrier) get land fraction 1 and
@@ -1051,7 +1058,7 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
         f_land = np.where(closed, 1.0, f_land)
         z_mean = np.where(closed, 0.0, z_mean)
         smooth_mask = np.where(closed, 0.0, f_land)   # barrier stays at elevation 0
-    z_s = np.where(f_land > 0.0, z_mean, 0.0)
+    z_s = np.where(f_land > 0.0, z_mean, 0.0) if zero_over_sea else z_mean
     table = neighbour_table(grid)
     if table is not None and smoothing_passes > 0:
         z_s = masked_diffusion(z_s, smooth_mask, table[0], table[1], passes=smoothing_passes)
@@ -1720,7 +1727,8 @@ def load_real_topography(
             config.land_mask_lat_var, config.land_mask_lon_var)
     z_s, f_land = grid_terrain_product(
         grid, lat_src, lon_src, elev_data, f_land_override=f_over,
-        smoothing_passes=config.smoothing_passes, **terrain_kw)
+        smoothing_passes=config.smoothing_passes,
+        zero_over_sea=config.zero_over_sea, **terrain_kw)
     phis = jnp.asarray(constants.g * z_s.reshape(shape))
     f_land = jnp.asarray(np.clip(f_land, 0.0, 1.0).reshape(shape))
     return phis, f_land
