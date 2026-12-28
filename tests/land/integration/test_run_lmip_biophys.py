@@ -856,6 +856,7 @@ def _write_burned_area(path, resolution, by_year):
     with netCDF4.Dataset(path, "w") as ds:
         for dim, values in (("year", np.array(list(by_year))), ("month", np.arange(1, 13)), ("lat", lat[:, 0]), ("lon", lon[0])):
             ds.createDimension(dim, len(values)); ds.createVariable(dim, values.dtype, (dim,))[:] = values
+        ds.createVariable("dead_trees", "f8", ("lat", "lon"))[:] = .3
         ds.createVariable("burned_area", "f8", ("year", "month", "lat", "lon"))[:] = np.stack(
             [np.broadcast_to(share, (12,) + lat.shape) for share in by_year.values()])
 
@@ -886,8 +887,8 @@ def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
     np.testing.assert_allclose(f["wood_deficit_draw"][0], q["wood_deficit_draw"][0], atol=1e-6)          # what fire takes is no deficit
     burnt = f["c_fire"][0, :, 0]
     assert np.all(np.diff(burnt) > 0)                                              # more area, more carbon
-    # Evergreen tropical trees (type 4): 27 % of the wood on burned ground burns and 13 % of the rest dies.
-    month, day = share[0, :, 0] * (.27 + .73 * .13), 86400. / dt
+    # Evergreen tropical trees (type 4): on burned ground the share of the file dies, .3.
+    month, day = share[0, :, 0] * .3, 86400. / dt
     np.testing.assert_allclose(f["wood_fire"][0, :, 0] / f["C_wood"][0, :, 0], day * (1 - (1 - month) ** (1 / (31 * day))), rtol=1e-3)
     with pytest.raises(ValueError, match="needs forcing.burned_area_file"):
         _write_smoke_config(tmp_path, sd, extra_overrides=["forcing.burned_area_year=1901"])

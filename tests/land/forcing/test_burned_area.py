@@ -6,7 +6,8 @@ import netCDF4
 import numpy as np
 import pytest
 
-from legoesm.land.forcing import burned_share_of_land, load_burned_area
+from legoesm.land.carbon.fire import tree_mortality
+from legoesm.land.forcing import burned_share_of_land, load_burned_area, load_dead_trees
 
 NATIVE_LAT, NATIVE_LON = 90 - .5 - np.arange(180.), .5 + np.arange(360.)           # 1 degree, north to south
 LAT, LON = -85 + 10. * np.arange(18), 5 + 10. * np.arange(36)                       # 10 degrees, south to north
@@ -33,11 +34,13 @@ def test_the_burned_area_is_conserved_and_belongs_to_the_land():
             burned_share_of_land(wrong, land, NATIVE_LAT, NATIVE_LON, LAT, LON)
 
 
-def _write(path, share, years=(2001, 2002), lon=LON):
+def _write(path, share, years=(2001, 2002), lon=LON, trees=None):
     with netCDF4.Dataset(path, "w") as ds:
         for name, values in (("year", np.array(years)), ("month", np.arange(1, 13)), ("lat", LAT), ("lon", lon)):
             ds.createDimension(name, len(values)); ds.createVariable(name, values.dtype, (name,))[:] = values
         ds.createVariable("burned_area", "f8", ("year", "month", "lat", "lon"))[:] = share
+        if trees is not None:
+            ds.createVariable("dead_trees", "f8", ("lat", "lon"))[:] = trees
 
 
 def test_the_reader_gives_the_columns_of_the_run_or_refuses(tmp_path):
@@ -58,6 +61,12 @@ def test_the_reader_gives_the_columns_of_the_run_or_refuses(tmp_path):
         _write(tmp_path / "bad.nc", spoiled)
         with pytest.raises(ValueError, match="must lie in"):
             load_burned_area(tmp_path / "bad.nc", [2001, 2002], lat, lon)
+    with pytest.raises(ValueError, match="no dead_trees; write the file again"):
+        load_dead_trees(tmp_path / "ba.nc", lat, lon)
+    _write(tmp_path / "trees.nc", share, trees=share[0, 0])
+    np.testing.assert_array_equal(load_dead_trees(tmp_path / "trees.nc", lat, lon), share[0, 0].ravel())
+    with pytest.raises(ValueError, match="not on the grid"):
+        load_dead_trees(tmp_path / "trees.nc", lat, lon + 5)
 
 
 def test_the_builder_joins_observations_and_emissions(tmp_path):
@@ -69,13 +78,18 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
     # Native cells of 10 degrees; every source has its own order of latitudes and start of longitudes, as the real ones.
     rng = np.random.default_rng(5)
     land = np.where(rng.random((18, 36)) < .4, 0., .4 + .6 * rng.random((18, 36)))                    # south to north, 5 ... 355
-    land[9, 4] = land[4:6, 9:11] = 1.
+    land[9, 4] = land[4:6, 9:11] = land[10:12, 19:21] = 1.
     years = np.arange(1750, 2024)
     fires = land * .3 * rng.random((len(years), 12, 18, 36))                                         # share of the whole cell, no deforestation
+    fires[:, :, 10:12, 19:21] = 0.                                                                    # a forest that never burns
     fuel = np.full((18, 36), .2)                                                                      # kg CO2 per burned m2
     fuel[4:6, 9:11] = 1e-6                                                                            # emissions that tell nothing
     cleared = np.broadcast_to(.25 * np.repeat(np.arange(9) % 2, 2)[:, None], (18, 36))                 # deforestation, share of all fires; one value per cell of the run
     west = lambda x: np.roll(x, 18, -1)                                                                # -175 ... 175
+    CROP, PEAT = 20, 21
+    kinds = rng.choice([1, 2, 8, 9, 10, 17, CROP, PEAT], (18, 36))                                     # what burns in a native cell: GFED5's class, cropland or peat
+    trees = np.where(land > 0, rng.random((20, 18, 36)), np.nan)                                       # tree cover of 2001-2020
+    fires[251:261, :, trees[:10].mean(0) > .6] *= .1                                                   # that goes with what burns
     (tmp_path / "BA").mkdir()
     def dims(ds, **sizes):
         for name, n in sizes.items():
@@ -83,11 +97,18 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
     for y in range(2001, 2021):
         for m in range(12):
             with netCDF4.Dataset(tmp_path / f"BA/BA{y}{m + 1:02d}.nc", "w") as ds:
-                dims(ds, time=1, lat=18, lon=36)
+                dims(ds, time=1, lat=18, lon=36, iLCT=20)
                 ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT, LON - 180
                 km2 = west(fires[y - 1750, m] / (1 - cleared)) * builder.cell_area(LAT, 36)
                 ds.createVariable("Total", "f8", ("time", "lat", "lon"))[0] = km2
                 ds.createVariable("Defo", "f8", ("time", "lat", "lon"))[0] = km2 * west(cleared)
+                each = km2 * west(1 - cleared) * (west(kinds) == np.arange(22)[:, None, None])
+                ds.createVariable("Norm", "f8", ("time", "iLCT", "lat", "lon"))[0] = each[:20]
+                ds.createVariable("Crop", "f8", ("time", "lat", "lon"))[0], ds.createVariable("Peat", "f8", ("time", "lat", "lon"))[0] = each[CROP], each[PEAT]
+        with netCDF4.Dataset(tmp_path / f"MODIS__MOD44B__{y}0306__x.nc", "w") as ds:
+            dims(ds, time=1, lat=18, lon=36)
+            ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT[::-1], LON - 180
+            ds.createVariable("forestcoverfraction", "f8", ("time", "lat", "lon"))[0] = 100 * west(trees[y - 2001])[::-1]
     with netCDF4.Dataset(tmp_path / "driver.nc", "w") as ds:
         dims(ds, time=276, lat=18, lon=36)
         ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT[::-1], LON - 180
@@ -104,7 +125,7 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
             ds.createVariable("latitude", "f8", ("latitude",))[:], ds.createVariable("longitude", "f8", ("longitude",))[:] = LAT[::-1], LON
             ds.createVariable(name, "f8", ("time", "latitude", "longitude"))[:] = x[first - 1750:last - 1749].reshape(-1, 18, 36)[:, ::-1]
 
-    builder.build(tmp_path / "BA", tmp_path, tmp_path / "driver.nc", tmp_path / "out.nc", 9)
+    builder.build(tmp_path / "BA", tmp_path, tmp_path / "driver.nc", tmp_path, tmp_path / "out.nc", 9)
     lat, lon = (np.rad2deg(np.asarray(a)) for a in builder.grid_latlon_rad(builder.make_grid("latlon", 9)))
     got = load_burned_area(tmp_path / "out.nc", [1700, 1749, 1750, 1800, 1899, 1900, 2000, 2001, 2020, 2021, 2023, 2025], lat, lon)
     share = lambda x: burned_share_of_land(x, land, LAT, LON, lat.reshape(9, 18)[:, 0], lon[:18])
@@ -115,3 +136,14 @@ def test_the_builder_joins_observations_and_emissions(tmp_path):
         if y == 1800:
             want[0, 4, 2] = builder.MOST
         np.testing.assert_allclose(got[k], want.reshape(12, -1), rtol=2e-6, atol=1e-7, err_msg=str(y))
+    # Trees: 60 % die in the forests of the north, elsewhere what the tree cover says, up to the largest one of what burns.
+    largest = {1: 1., 17: 1., 8: .6, 9: .3, 10: .1, CROP: .1}
+    died = np.vectorize(lambda kind, cover: .6 if kind in (1, 17) else tree_mortality(min(cover, largest.get(kind, 1.))))(kinds, np.nan_to_num(trees))
+    burnt, of_cell = fires[251:271].mean(1), lambda x: burned_share_of_land(x, np.ones_like(land), LAT, LON, lat.reshape(9, 18)[:, 0], lon[:18])
+    all_of, dying, living = of_cell(burnt.mean(0)), of_cell((burnt * died).mean(0)), of_cell(np.nan_to_num(trees).mean(0))
+    fire = all_of > 1e-9                                                                               # not 0: round-off of the overlaps
+    want = np.where(fire, dying / np.where(fire, all_of, 1.), tree_mortality(living))
+    np.testing.assert_allclose(load_dead_trees(tmp_path / "out.nc", lat, lon), want.ravel(), rtol=1e-4)
+    assert want.min() < .02 and want.max() > .5 and (living[~fire] == 0).any() and living[5, 10] > .3 and not fire[5, 10]
+    first = of_cell((burnt * died[0]).mean(0)) / np.where(fire, all_of, 1.)
+    assert np.abs(first - want)[fire].max() > .1, "a single year of tree cover gives another map"

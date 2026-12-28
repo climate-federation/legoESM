@@ -76,7 +76,7 @@ from legoesm.land.boundary_data import cover_fracs, init_land_surface_data, make
 from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
-    CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, stage_forcing, stage_forcing_years)
+    CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, load_dead_trees, stage_forcing, stage_forcing_years)
 from legoesm.land.observation_operators import lai_grid_mean
 from legoesm.land.surface_params import woody_share
 from legoesm.land.output_tapes import (
@@ -858,15 +858,16 @@ def run(args) -> int:
     multi_year = year_end > year_start
     # Fire: the share of the land that burns, (year, month, column), and CLM5's combustion and
     # mortality for the plants of each column.  burned_area_year holds one year for the whole run.
-    burned_area, _burned_area_of_run = None, ""
+    burned_area, dead_trees, _burned_area_of_run = None, None, ""
     if args.burned_area_file:
         if not (is_multilayer and args.carbon_prognostic):
             raise SystemExit("burned_area_file needs the multilayer land and physics.carbon_prognostic")
         burned_area = jnp.asarray(load_burned_area(
             args.burned_area_file, [args.burned_area_year] if args.burned_area_year else range(year_start, year_end + 1),
             np.rad2deg(np.asarray(lat_rad)), np.rad2deg(np.asarray(lon_rad))))
+        dead_trees = load_dead_trees(args.burned_area_file, np.rad2deg(np.asarray(lat_rad)), np.rad2deg(np.asarray(lon_rad)))
         config = config._replace(carbon=config.carbon._replace(
-            fire=clm5_fire_params(np.nan_to_num(np.asarray(cover_fracs(gsd, year_start))))))
+            fire=clm5_fire_params(np.nan_to_num(np.asarray(cover_fracs(gsd, year_start))), dead_trees)))
         _burned_area_of_run = f"{args.burned_area_file}, year {args.burned_area_year or 'of the run'}"
         print(f"fire from the burned area of {_burned_area_of_run}")
     # Empty co2_file keeps the loader's fixed default CO2; otherwise one value per
@@ -1153,6 +1154,7 @@ def run(args) -> int:
         if burned_area is not None:
             burned_area, _, _ = pad_columns_repeat_axis(burned_area, ncol_real, n_devices, axis=2)
             burned_area = shard_columns_axis(burned_area, col_mesh, axis=2)
+            dead_trees, _, _ = pad_columns_repeat(dead_trees, ncol_real, n_devices)
         state, _, _state_pmask = pad_columns_repeat(state, ncol_real, n_devices)
         ncol_step = ncol_real + col_pad
         config_step = jax.tree_util.tree_map(
@@ -1290,7 +1292,7 @@ def run(args) -> int:
     _carbon_by_year = None
     if _carbon_prognostic and gsd_step.pft_frac.shape[0] > 1:
         _carbon_by_year = jax.tree.map(lambda *years: jnp.asarray(years), *(
-            {"woody": woody_share(cover), **({} if burned_area is None else {"fire": clm5_fire_params(np.nan_to_num(cover))})}
+            {"woody": woody_share(cover), **({} if burned_area is None else {"fire": clm5_fire_params(np.nan_to_num(cover), dead_trees)})}
             for cover in (np.asarray(cover_fracs(gsd_step, y)) for y in range(year_start, year_end + 1))))
 
     # ----- scan body: (state, tape_accums, ledger, carbon) -> next. -----
