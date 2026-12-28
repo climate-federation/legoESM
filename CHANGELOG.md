@@ -110,6 +110,13 @@ All notable changes to legoESM. Format roughly follows
   `_land_step` tracing cache misses, and removes the step-1 `_step_jit` retrace
   on `fp32` runs with `land_compute_precision="fp64"` and `land_beta_soil=True`.
 
+- **Cube ocean: uniform salinity drifted beside coasts that cross a cube
+  seam.** The land fill (`fill_land_cells`) and the wet masks of the C-grid
+  faces read the interpolated halo. Along a seam it mixes the 0 psu of land into
+  a sea cell and turns a {0,1} mask fractional, so closed faces let that water
+  through: 35 psu moved by up to 8.5e-6 psu in ten steps. Both now read the true
+  neighbour cell. Results of cube ocean runs with land change at such coasts.
+
 - **Installs no longer pick Python 3.15.** `requires-python` is now
   `>=3.11,<3.15`: `jaxlib` 0.10.0 has no wheels for Python 3.15, so `uv sync`
   chose 3.15 when it was installed and then failed. The cap can be lifted
