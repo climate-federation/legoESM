@@ -1058,8 +1058,9 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     dycore = spec.get("dycore", "spectral_pe")
     if dycore not in ("spectral_pe", "speedy"):
         raise ValueError(f"unknown WB spectral dycore {dycore!r}")
-    if dycore == "speedy" and cfg.mode != "physics":
-        raise ValueError("WB SPEEDY is implemented for classical physics mode only")
+    if dycore == "speedy" and cfg.mode not in ("physics", "neural_gcm"):
+        raise ValueError("WB SPEEDY is implemented for the classical physics and "
+                         "the column network (neural_gcm) only")
     # Step [s] of the spectral PE run whose smoothing (this deck's filter and
     # hyperdiffusion) SPEEDY applies as a rate; absent = SPEEDY's own.
     match_step = spec.get("speedy_match_smoothing_step_s")
@@ -1102,6 +1103,9 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     _seg_remat = spec.get("segment_remat", False)
     if not isinstance(_seg_remat, bool):
         raise ValueError(f"spectral.segment_remat must be true or false, got {_seg_remat!r}")
+    if _seg_remat and dycore == "speedy" and cfg.mode == "neural_gcm":
+        raise ValueError("spectral.segment_remat scans the segments from a plain "
+                         "state; SPEEDY's column network hands on two time levels.")
     # No pole-cell clamp on the Gaussian grid.  The SI step is NOT stable at
     # arbitrary dt: only the linear gravity-wave subsystem is implicit, and
     # the explicit RK3 advection has a spectral CFL bound

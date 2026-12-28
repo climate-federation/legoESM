@@ -195,6 +195,107 @@ def test_ad_finite_difference_and_planted_detach(case):
         np.testing.assert_allclose(detached, fd, rtol=1e-5, atol=0.)
 
 
+def network_roll(case, state, n, scale=1.0, seconds=0.0, **kw):
+    """The column network's path: one stateless tendency per step, read with the
+    forcing's clock; heats and moistens, more so later in the day."""
+    grid, sigma, cfg, ops, first, _, _ = case
+    zero = jax.tree.map(jnp.zeros_like, first)
+    ones = jnp.ones_like(first.tracers["q_v"])
+
+    def network(st, g, s, forcing=None):
+        rate = scale * (1.0 + forcing["seconds_of_day"] / 86400.0)
+        return zero._replace(
+            T_hat=zero.T_hat.replace(data=1e-6 * rate * st.T_hat.data),
+            tracers={"q_v": 1e-10 * rate * ones})
+
+    forcing = dict(T_sfc=jnp.full(grid.n_lat * grid.n_lon, 300.0),
+                   sic=jnp.zeros(grid.n_lat * grid.n_lon),
+                   day_of_year=jnp.array(80.0), seconds_of_day=jnp.array(3600.0))
+    return spectral_rollout(
+        state, network, grid, sigma, SpectralPEConfig(), 1800., n,
+        forcing_base=forcing, sim_time_offset_seconds=seconds, dycore="speedy",
+        speedy_context=(ops, cfg), **kw)
+
+
+def test_stateless_network_goes_on_from_a_handed_on_carry(case):
+    state = case[4]
+    whole = network_roll(case, state, 3)
+    mid = network_roll(case, state, 1)
+    assert_tree_close(whole, network_roll(case, mid, 2, seconds=1800.0))
+    for wrong in (network_roll(case, mid, 2),                       # clock restarted
+                  network_roll(case, mid.curr, 2, seconds=1800.0)):    # leapfrog restarted
+        with pytest.raises(AssertionError):
+            assert_tree_close(whole, wrong)
+    with pytest.raises(ValueError, match="split radiation, or a stateless"):
+        spectral_rollout(state, lambda st, g, s: st, case[0], case[1],
+                         SpectralPEConfig(), 1800., 1, rad_physics_fn=case[6],
+                         dycore="speedy", speedy_context=(case[3], case[2]))
+
+
+def test_stateless_network_water_and_dry_air_close(case):
+    grid, sigma, cfg, _, state, _, _ = case
+
+    def inventories(st):
+        water = {k: jnp.sum(w * grid.grid_area[..., None]) / cfg.grav
+                 for k, w in sp.speedy_tracer_mass(st, grid, sigma.dsigma).items()}
+        return sp.speedy_global_mass(st, grid, cfg) * jnp.sum(sigma.dsigma), water
+
+    (m0, w0), history, source = inventories(state), state, 0.0
+    for i in range(3):
+        level = history if i == 0 else history.curr
+        source += 1800. * inventories(level)[0] * 1e-10 * (
+            1.0 + (3600. + 1800. * i) / 86400.)
+        history = network_roll(case, history, 1, seconds=1800. * i)
+    m1, w1 = inventories(history.curr)
+    out = {k: jnp.sum(r * grid.grid_area) / cfg.grav
+           for k, r in history.reservoir.items()}
+    assert abs(float((w1["q_v"] + out["q_v"] - w0["q_v"] - source) / w0["q_v"])) < 1e-13
+    assert float(source / w0["q_v"]) > 1e-9      # the budget has a source to lose
+    assert abs(float((w1["passive"] + out["passive"] - w0["passive"])
+                     / w0["passive"])) < 1e-13
+    assert abs(float(((m1 - w1["q_v"]) - (m0 - w0["q_v"])) / m0)) < 1e-13
+
+
+def test_stateless_network_cannot_take_more_water_than_there_is(case):
+    """A network that asks the lowest layer for twice its vapour: the rest of
+    the column pays, no cell goes negative and no water appears."""
+    grid, sigma, cfg, ops, state, _, _ = case
+    zero = jax.tree.map(jnp.zeros_like, state)
+
+    def network(st, g, s):
+        q = st.tracers["q_v"]
+        return zero._replace(tracers={
+            "q_v": jnp.zeros_like(q).at[..., -1].set(-2.0 * q[..., -1] / 1800.)})
+
+    raw = sp.speedy_startup(state, grid, sigma, ops, cfg, 1800.,
+                            physics_tend=network(state, grid, sigma))
+    assert float(raw.tracer_sink_deficit) > 0.0       # the solver would refuse it
+    out = spectral_rollout(state, network, grid, sigma, SpectralPEConfig(), 1800.,
+                           1, dycore="speedy", speedy_context=(ops, cfg))
+    assert float(out.tracer_sink_deficit) <= 0.0
+    assert min(float(jnp.min(w)) for w in out.w_curr.values()) >= 0.0
+
+    def total(w):
+        return float(jnp.sum(w * grid.grid_area[..., None]))
+    w0 = sp.speedy_tracer_mass(state, grid, sigma.dsigma)["q_v"]
+    left = float(jnp.sum(out.reservoir["q_v"] * grid.grid_area))
+    asked = 2.0 * total(w0[..., -1:])
+    assert abs(total(out.w_curr["q_v"]) + left - total(w0) + asked) < 1e-12 * total(w0)
+
+
+def test_stateless_network_gradient(case):
+    def loss(scale, **kw):
+        out = network_roll(case, case[4], 3, scale=scale, **kw)
+        return jnp.sum(jnp.abs(out.curr.div_hat.data) ** 2) * 1e12
+
+    ad = jax.jit(jax.grad(loss))(1.0)
+    h = 1e-3
+    assert np.isfinite(ad) and ad != 0
+    np.testing.assert_allclose(ad, (loss(1.0 + h) - loss(1.0 - h)) / (2 * h), rtol=1e-5)
+    last = jax.jit(jax.grad(lambda x: loss(x, adjoint_steps=1)))(1.0)
+    assert np.isfinite(last) and abs(last / ad - 1.0) > 1e-3
+
+
 def test_unknown_dycore_raises(case):
     with pytest.raises(ValueError, match='unknown WB spectral dycore'):
         spectral_rollout(case[4], case[5], case[0], case[1],
