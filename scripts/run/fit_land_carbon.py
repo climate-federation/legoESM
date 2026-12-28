@@ -364,12 +364,20 @@ def hand_on(starts, years, end, bad):
 
 
 def save_parameters(path, ex, network, reference, update, stamp):
-    """Fitted values for every vegetated place, held-out ones included; pools as log-factors."""
-    places = np.flatnonzero(ex.vegetated)
-    values = place_values(network, reference, static_predictors(ex.lat[places], ex.lon[places], jnp.asarray(ex.pft[places]), ex.n_pft))
+    """Fitted values for every vegetated place, held-out ones included; pools as log-factors.
+
+    ``by_type_*`` (land place, plant type), places in ``by_type_place``: the values under every main
+    plant type, for the years in which land use gives a place another one.
+    """
+    places, land = np.flatnonzero(ex.vegetated), np.flatnonzero(ex.land)
+    def fitted(places, pft):
+        return place_values(network, reference, static_predictors(ex.lat[places], ex.lon[places], jnp.asarray(pft), ex.n_pft))
+    values = fitted(places, ex.pft[places])
+    by_type = [fitted(land, np.full(len(land), k))['parameters'] for k in range(ex.n_pft)]
     part = path.with_suffix('.part.npz')
     np.savez(part, update=update, identity=stamp, place=places, lat=np.rad2deg(ex.lat[places]), lon=np.rad2deg(ex.lon[places]),
              **{k: np.asarray(v) for k, v in values['parameters'].items()},
+             by_type_place=land, **{f'by_type_{k}': np.stack([np.asarray(v[k]) for v in by_type], axis=1) for k in PARAMETERS},
              **{f'initial_{k}': np.asarray(v) for k, v in values['initial'].items()})
     part.replace(path)
 

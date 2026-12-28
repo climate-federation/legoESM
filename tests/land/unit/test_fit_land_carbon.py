@@ -167,6 +167,11 @@ def test_interrupted_fit_ends_bit_identical_and_lowers_the_misfit(cfg, tmp_path,
     assert (whole / 'latest.eqx').read_bytes() == (split / 'latest.eqx').read_bytes()
     a, b = (np.load(k / 'parameters.npz') for k in (whole, split))
     assert int(b['update']) == 6 and all(np.array_equal(a[k], b[k]) for k in a.files)
+    assert a['by_type_place'].tolist() == list(range(N))          # the bare place as well
+    row, kind = np.searchsorted(a['by_type_place'], a['place']), cfg['world'].pft[a['place']]
+    for k in T.PARAMETERS:                                        # a place's own type gives its own value, the other type another
+        np.testing.assert_allclose(a[f'by_type_{k}'][row, kind], a[k], rtol=1e-14)
+    assert np.abs(a['by_type_LCMA'][row, 1 - kind] - a['LCMA']).min() > 0
     drop = lambda r: {k: v for k, v in r.items() if k != 'seconds'}
     assert list(map(drop, rows(whole))) == list(map(drop, rows(split))) and len(rows(whole)) == 6
     T.train({**cfg, 'updates': 6}, whole)                         # finished: nothing left to do
