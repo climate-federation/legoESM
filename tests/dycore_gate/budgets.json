@@ -18,7 +18,7 @@
     "mass_rel_max": 8.43198509468481e-16,
     "energy_rel_max": 3.9408379241117085e-07,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel",
-    "variant": "T21 cfg=92a0d329f4"
+    "variant": "T21 cfg=279d74188d"
    },
    "note": "the wave deck since 2026-12-26 (Rossby-Haurwitz wave 4; the balanced jet moved almost nothing): the energy is what the del-4 damping takes, 3.9e-7 in 3.3 h, which a shallow-water model has no heat to hold; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -102,7 +102,7 @@
     "mass_rel_max": 1.9685327180232597e-15,
     "energy_rel_max": 1.2106340632316255e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-    "variant": "T21L8 cfg=14dde9e25b"
+    "variant": "T21L8 cfg=d542f2e0cc"
    },
    "note": "energy c_p T + K + phi_s p_s: the core returns the work on its moving top as heat, so it is constant; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -310,7 +310,7 @@
     "mass_rel_max": 3.493261690123367e-15,
     "energy_rel_max": 4.801637856195198e-14,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-    "variant": "T21L20 cfg=79cc62e294"
+    "variant": "T21L20 cfg=2721dbde52"
    },
    "note": "exact dry total energy; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -354,7 +354,7 @@
     "mass_rel_max": 2.760235401645822e-15,
     "energy_rel_max": 4.424180473664084e-08,
     "solver": "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-    "variant": "T21L8 aquaplanet cfg=b997c896e5",
+    "variant": "T21L8 aquaplanet cfg=55be443ae5",
     "energy_component_rel_max": [
      2.4129545473889916e-11,
      4.424180473664084e-08,
@@ -427,7 +427,7 @@
     "mass_rel_max": 1.3609196490273654e-15,
     "energy_rel_max": 1.0106866995494704e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
-    "variant": "T30L8 cfg=4afc2abf67"
+    "variant": "T30L8 cfg=e8afb37be4"
    },
    "note": "energy c_p T + K + phi_s p_s with a top at zero pressure, exact; closed since 2026-12-26, before 5.0e-10 at rest and 1.5e-6 with wind; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
    "source_sink": "Mass and energy: round-off; their global integrals are carried beside the state and hold the mean of ln p_s and of T. Friction and damping are returned as heat."

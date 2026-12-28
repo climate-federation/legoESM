@@ -6,7 +6,7 @@
   },
   "sw_spectral.fp32": {
    "deck": {
-    "variant": "T21 cfg=fb28fd6507",
+    "variant": "T21 cfg=8d924e8c2b",
     "mass0": 4.85769387999513e+18,
     "energy0": [
      2.359487641854544e+23
@@ -133,7 +133,7 @@
   },
   "pe_spectral.fp64.flow": {
    "deck": {
-    "variant": "T21L8 cfg=14dde9e25b",
+    "variant": "T21L8 cfg=d542f2e0cc",
     "mass0": 5.201843945109886e+18,
     "energy0": [
      1.2943364682264581e+24
@@ -167,7 +167,7 @@
   },
   "pe_spectral.fp32.flow": {
    "deck": {
-    "variant": "T21L8 cfg=84741f2120",
+    "variant": "T21L8 cfg=f8a84e6eaa",
     "mass0": 5.201849375653785e+18,
     "energy0": [
      1.2943378557798505e+24
@@ -583,7 +583,7 @@
   },
   "nh_spectral.fp32": {
    "deck": {
-    "variant": "T21L20 cfg=8c1e879df8",
+    "variant": "T21L20 cfg=98694f035d",
     "mass0": 5.276444140899711e+18,
     "energy0": [
      1.4088054595074158e+24
@@ -665,7 +665,7 @@
   },
   "ocean_spectral.fp32": {
    "deck": {
-    "variant": "T21L8 aquaplanet cfg=9e0598bad1",
+    "variant": "T21L8 aquaplanet cfg=cc98c6e609",
     "mass0": 2.0404057358237315e+18,
     "energy0": [
      -3.5472726922558425e+23,
@@ -879,7 +879,7 @@
   },
   "pe_speedy.fp64.flow": {
    "deck": {
-    "variant": "T30L8 cfg=8db7e1618f",
+    "variant": "T30L8 cfg=b2ded982bb",
     "mass0": 5.20184394510992e+18,
     "energy0": [
      1.3021047861876016e+24
@@ -913,7 +913,7 @@
   },
   "pe_speedy.fp32": {
    "deck": {
-    "variant": "T30L8 cfg=acb0e99c93",
+    "variant": "T30L8 cfg=f709e41a14",
     "mass0": 5.267028074094505e+18,
     "energy0": [
      1.3279859246404382e+24
@@ -948,7 +948,7 @@
   },
   "pe_speedy.fp32.flow": {
    "deck": {
-    "variant": "T30L8 cfg=74d6fe4022",
+    "variant": "T30L8 cfg=654bc85b03",
     "mass0": 5.20184924516528e+18,
     "energy0": [
      1.302106171047067e+24
