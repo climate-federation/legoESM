@@ -324,3 +324,24 @@ def test_jaxpr_smaller_than_inline():
     assert n_scan < n_inline, (
         f"scan jaxpr ({n_scan} eqns) not smaller than inline ({n_inline}) — "
         "the tendency is no longer compiled once")
+
+
+def _eqns(jaxpr):
+    for eqn in jaxpr.eqns:
+        yield eqn
+        for param in eqn.params.values():
+            if hasattr(param, "jaxpr"):
+                yield from _eqns(param.jaxpr)
+
+
+def test_stage_sums_ask_for_full_precision_products():
+    """The stage sums are matrix products of the STATE.  Without this request an
+    A100 (or later) GPU computes them in TF32 when the state is fp32: a 10-bit
+    mantissa, 0.1 K at 250 K, more than one step changes the temperature."""
+    state = {"T": jnp.full((8, 4), 250.0, jnp.float32)}
+    with jax.default_matmul_precision("tensorfloat32"):  # configure_backend's choice on NVIDIA
+        jaxpr = jax.make_jaxpr(ssp_rk54_step_scan, static_argnums=(1,))(
+            state, lambda s: jax.tree.map(lambda x: -1e-5 * x, s), 100.0)
+    dots = [e for e in _eqns(jaxpr.jaxpr) if e.primitive.name == "dot_general"]
+    assert len(dots) == 2
+    assert all(set(e.params["precision"]) == {jax.lax.Precision.HIGHEST} for e in dots)
