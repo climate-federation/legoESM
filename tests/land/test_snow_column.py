@@ -279,8 +279,10 @@ def test_remap_mixes_grains_soot_and_dust_by_mass(top):
     np.testing.assert_allclose(jnp.sum(d.radius * mass(d), -1)[1:], jnp.sum(dry.radius * mass(dry), -1)[1:], rtol=1e-12)
     assert (d.radius[1:] >= 100.0 - 1e-9).all() and (d.radius[1:] <= 500.0 + 1e-9).all()
     # water that freezes as it is mixed with colder snow makes large grains
-    froze = jnp.sum(r.swe_ice - s.swe_ice, -1)[1:]
-    grew = jnp.sum(r.radius * mass(r) - s.radius * mass(s), -1)[1:]
+    wet = s._replace(T=jnp.minimum(s.T, _TF))
+    w = _remap_equal_mass(wet, top)
+    froze = jnp.sum(w.swe_ice - wet.swe_ice, -1)[1:]
+    grew = jnp.sum(w.radius * mass(w) - wet.radius * mass(wet), -1)[1:]
     assert (froze > 0.0).all() and (grew >= 500.0 * froze).all() and (grew <= 900.0 * froze).all()
     # soot that fell on a top layer which is gone stays in the pack; without a pack nothing holds it
     gone = jnp.asarray([0.0, 1.0, 1.0, 1.0, 1.0])
