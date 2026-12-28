@@ -45,20 +45,28 @@ not read it yet.
 ## The gradient with respect to the seeding
 
 The strengths can be traced values. With the column of
-`scripts/plot/plot_thompson_aerosol_column.py`:
+`scripts/plot/plot_thompson_aerosol_column.py` (run from the repository root with
+`JAX_ENABLE_X64=1`):
 
 ```python
+import jax
 from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
 from legoesm.core.param_overrides import apply_param_overrides
 from scripts.plot.plot_thompson_aerosol_column import SEEDING, run, supercooled_column
 
-def liquid_water_path(rate):
+def liquid_water_path(rate, **how):
     config = apply_param_overrides(ThompsonAerosolConfig(**SEEDING), {"nifa_layer_source": rate})
-    paths, _ = run(supercooled_column(config), nsteps=20)
-    return paths["liquid"][-1]
+    paths, _ = run(supercooled_column(config), nsteps=20, **how)
+    return paths["liquid"][-1]                      # kg/m2 after 20 minutes
 
-jax.grad(liquid_water_path)(5000.0)    # kg/m2 per 1/(kg s)
+# a few strengths: forward mode, one minute to compile
+path, slope = jax.jit(lambda r: jax.jvp(liquid_water_path, (r,), (1.0,)))(5000.0)
+# many strengths at once: reverse mode, stepped in Python
+slope = jax.grad(lambda r: liquid_water_path(r, scan=False))(5000.0)
 ```
+
+A compiled reverse mode of the whole loop gives the same numbers, but on a CPU its
+compilation takes about ten minutes and 45 GB of memory.
 
 ## Smooth form and WRF's own
 
