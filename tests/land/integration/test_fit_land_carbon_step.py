@@ -76,11 +76,13 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     values, batch, start = world([293., 300.], [150., 220.])
     monthly, _, _ = eqx.filter_jit(T.forward_year)(values, batch, start)
     observed = dict(LAI=jnp.full((12, 2), jnp.nan).at[0].set(monthly['LAI'][0] * 1.1), biomass=monthly['biomass'] * .9)
-    weight = dict(LAI=jnp.array([1., 2.]), biomass=jnp.array([1., 2.]) / 1e6)
+    # Two bright hours stand for a huge wood: over its square, or its rounding would hide the leaves' small effects.
+    weight = dict(LAI=jnp.array([1., 2.]), biomass=jnp.array([1., 2.]) / monthly['biomass'][0] ** 2)
     assert np.all(np.asarray(monthly['biomass']) > 1000.)
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
     (_, aux), g = gradient(values, batch, start, observed, weight)
     loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight)[0])
+    error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
                                ('initial', 'C_wood', 1.)):
         def moved(h):
@@ -90,7 +92,8 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
         ad = float(g[group][name][1]) * scale
         errors = [abs((moved(h) - moved(-h)) / (2 * h) - ad) / abs(ad) for h in (1e-3, 1e-4, 1e-5)]
         print(f'GRADIENT {name}: {ad:.10g}, relative difference {errors}', flush=True)
-        assert ad != 0 and min(errors) < 1e-5
+        error[name] = min(errors) if ad != 0 else np.inf
+    assert max(error.values()) < 1e-5, error
     # Place 0 loses its humidity for an hour: it is reported, and place 1 keeps misfit and gradient.
     broken = batch._replace(forcing=batch.forcing._replace(q_lowest=batch.forcing.q_lowest.at[0, 0].set(jnp.nan)))
     (_, aux_b), g_b = gradient(values, broken, start, observed, weight)
