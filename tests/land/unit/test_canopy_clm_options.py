@@ -28,7 +28,7 @@ from legoesm.land.stomata import ball_berry_gs
 from legoesm.land.surface_params import CLM5_PFT_NAMES
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig, two_leaf_canopy
 from legoesm.thermo import (
-    saturation_specific_humidity, saturation_vapor_pressure_aerk, vapor_pressure_from_specific_humidity)
+    latent_heat_sublimation, latent_heat_vaporization, saturation_specific_humidity, saturation_vapor_pressure_aerk, vapor_pressure_from_specific_humidity)
 from tests.land.unit.test_canopy_warm_start import _X0, _bundle
 
 CA, PS = 410.0, 1.0e5
@@ -283,6 +283,31 @@ def test_leaf_surface_layer_is_off_by_default():
 
 # --- photoperiod -------------------------------------------------------------------------------------------------
 
+@pytest.mark.parametrize("constant", [False, True])
+def test_the_leaves_solve_with_the_latent_heat_they_are_charged(constant, monkeypatch):
+    """Independent of the conversion to water downstream: the vapour the canopy air passes on by
+    its own humidity and resistance times L is the latent heat, and the psychrometric constant of
+    every pass, solve and final fluxes alike, holds the same L."""
+    seen = []
+    real = solver.canopy_met_variables
+
+    def met(Ps, Tc, q_c, width, lam=None):
+        seen.append(lam)
+        return real(Ps, Tc, q_c, width, lam)
+    monkeypatch.setattr(solver, "canopy_met_variables", met)
+    jax.clear_caches()                    # a compiled solve would not call the spy
+    out, _, _ = _run(constant_latent_heat=constant)
+    jax.clear_caches()
+    L = constants.L_v if constant else latent_heat_vaporization(297.0)
+    water = out.exchange[1] * (out.q_surface - jnp.asarray([0.018, 0.006] * 3))
+    np.testing.assert_allclose(out.lhflx / L, water, rtol=1e-5)
+    assert abs(constants.L_v / latent_heat_vaporization(297.0) - 1.0) > 0.02
+    assert len(seen) >= 2 and all((lam is not None) == constant for lam in seen)
+    if constant:
+        gamma = real(jnp.asarray(PS), jnp.asarray(303.0), jnp.asarray(0.01), 0.05, constants.L_v)[-1]
+        np.testing.assert_allclose(gamma, constants.c_pd / constants.epsilon * PS / constants.L_v, rtol=1e-14)
+
+
 def _land_step(T_air, snow, constant):
     """One land step of forest, grass and bare ground (bare ground alone under snow)."""
     n = 3
@@ -310,14 +335,14 @@ def test_constant_latent_heats_are_clm5s(T_air, snow):
     """CLM5 charges hvap and hsub at every temperature: per kilogram what the atmosphere counts
     its vapour with (plus fusion from snow).  At the surface's temperature it is ~3 % less at
     30 degC.  The water itself hardly moves: its latent heat does."""
-    from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization
     on, _ = _land_step(T_air, snow, True)
-    off, so = _land_step(T_air, snow, False)
+    off, _ = _land_step(T_air, snow, False)
     L, law = ((constants.L_s, latent_heat_sublimation) if snow else
               (constants.L_v, latent_heat_vaporization))
     assert float(on.surface_mass_flux.min()) > 0.0
     np.testing.assert_allclose(on.lhflx, L * on.surface_mass_flux, rtol=1e-9)
-    np.testing.assert_allclose(off.lhflx, law(so.T_surface) * off.surface_mass_flux, rtol=1e-9)
+    charged_at = T_air - 1.0                               # the land's state before the step
+    np.testing.assert_allclose(off.lhflx, law(charged_at) * off.surface_mass_flux, rtol=1e-9)
     if not snow:
         np.testing.assert_allclose(on.surface_mass_flux, off.surface_mass_flux, rtol=0.03)
         assert np.all(np.asarray(on.lhflx / off.lhflx)[:2] > 1.01)
