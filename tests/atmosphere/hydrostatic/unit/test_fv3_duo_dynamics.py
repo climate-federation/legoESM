@@ -1455,7 +1455,9 @@ def test_wall_default_surface_is_frozen():
 # (0.1, MorrisonConfig's own default), thompson (None, ThompsonConfig's defaults) and
 # land_snow_layers ("equal_mass", as before), all refused on this lane when set.
 # Without them the digest is fff4f055...
-_WALL_SURFACE_SHA256 = "496b0b3219a34345f38f9be9753404bc75e786a8f0dc0a39cf6499c9025445bb"
+# And 1 ADDED, land_canopy_sw_scheme ("ryu", as before), refused on this lane when set.
+# Without it the surface gives the digest before (496b0b32...).
+_WALL_SURFACE_SHA256 = "448ff75f1201c46831c8d7f38ba4dea4e2b692de847a4c2b95c5fd4bfee5de37"
 
 
 def test_wall_leaf_types_are_scalar():

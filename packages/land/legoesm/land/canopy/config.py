@@ -175,7 +175,7 @@ _VALID_STOMATAL_MODELS = ("ball_berry", "medlyn", "ball_berry_clm", "medlyn_clm"
 # CLM's forms: CO2 and humidity at the leaf surface, behind the leaf boundary layer
 LEAF_SURFACE_STOMATA = ("ball_berry_clm", "medlyn_clm")
 VALID_PLANT_CONSTANTS = ("calibrated", "clm5")
-VALID_SW_SCHEMES = ("ryu", "two_stream")
+VALID_SW_SCHEMES = ("ryu", "two_stream", "clm5")
 VALID_LE_MODULES = ("BT", "PM")
 
 # Valid values for the CLM-ML canopy-airspace turbulence dispatch field
@@ -336,7 +336,10 @@ class CanopyConfig(NamedTuple):
     # default, ``canopy_shortwave_rt``); "two_stream" = the Sellers (1985) analytic
     # two-stream with CLM5 per-PFT leaf optics and leaf-angle geometry, DifferBESS
     # v10 ``two_stream_shared`` (``canopy_shortwave_two_stream``; needs the
-    # ``leaf_*`` CanopyLandParams).  Static Python string.  Appended at the end.
+    # ``leaf_*`` CanopyLandParams); "clm5" = CLM5's own: the two-stream over the leaf
+    # and stem area above the snow and the snowy ground (``clm5_canopy_light``), the
+    # same area for the exchange of heat, no clumping, longwave extinction 1 per unit
+    # of area (multilayer land only).  Static Python string.  Appended at the end.
     sw_scheme: str = "ryu"
     # Smoothing width [-] of the two-stream clip of the sunlit share of canopy
     # absorption (sunlit / canopy absorbed) to [0, 1] (upstream clips hard).  0 =
@@ -470,6 +473,10 @@ class CanopyConfig(NamedTuple):
         if self.plant_constants == "clm5" and self.stomatal_model != "medlyn_clm":
             raise ValueError("plant_constants='clm5' holds Medlyn slopes: it needs "
                              f"stomatal_model='medlyn_clm', got {self.stomatal_model!r}")
+        if self.sw_scheme == "clm5" and self.plant_constants != "clm5":
+            raise ValueError("sw_scheme='clm5' spreads the leaf capacities of "
+                             "plant_constants='clm5' over sunlit and shaded leaves, got "
+                             f"plant_constants={self.plant_constants!r}")
         if not (type(self.n_plant_types) is int
                 and 1 <= self.n_plant_types <= N_PFT_CLM5):
             raise ValueError(f"n_plant_types must be an int in 1..{N_PFT_CLM5}, "
