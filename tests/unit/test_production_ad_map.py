@@ -84,7 +84,11 @@ def test_held_cloud_sample_refuses_radiation_column_chunks(monkeypatch):
     from types import SimpleNamespace
 
     from legoesm.atmosphere.physics.clouds import subcolumns
-    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)   # restored after the test
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+    # main() sets both; restored after the test
+    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)
+    monkeypatch.setattr(_warm_rain, "MG2_TRACE_GRADIENT_FLOOR",
+                        _warm_rain.MG2_TRACE_GRADIENT_FLOOR)
 
     class Exported(Exception):
         pass
@@ -104,6 +108,23 @@ def test_held_cloud_sample_refuses_radiation_column_chunks(monkeypatch):
         run(0)
     with pytest.raises(Exported):
         run(64, "--no-hold-cloud-sample")
+
+
+def test_followed_trace_condensate_has_the_exact_derivative(monkeypatch):
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+    monkeypatch.setattr(_warm_rain, "MG2_TRACE_GRADIENT_FLOOR",
+                        _warm_rain.MG2_TRACE_GRADIENT_FLOOR)   # restored after the test
+
+    def slope(q):
+        return float(jax.grad(lambda q: _warm_rain.mg2_absent_gradient_gate(q, q))(q))
+
+    assert slope(1.0e-10) == 0.0        # the model: a trace is held
+    pam.follow_trace_condensate()
+    assert slope(1.0e-10) == 1.0
+    assert slope(1.0e-19) == 0.0        # absent for the scheme itself: still held
+    parse = pam.build_parser().parse_args
+    assert parse(["--stage", "step"]).follow_trace_condensate
+    assert not parse(["--stage", "step", "--no-follow-trace-condensate"]).follow_trace_condensate
 
 
 def test_state_roundtrip_helpers():

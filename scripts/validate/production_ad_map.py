@@ -631,6 +631,17 @@ def hold_cloud_sample():
         golden * jnp.arange(1, p_full.shape[0] + 1, dtype=p_full.dtype), 1.0)
 
 
+def follow_trace_condensate():
+    """Let the gradient follow condensate down to MG2's own absent threshold.
+
+    For training the MG2 scheme holds amounts below ``MG2_TRACE_GRADIENT_FLOOR``
+    (1e-7 kg/kg) constant in the gradient.  A finite difference moves them, so it
+    disagrees by design (#2679).  Here the hold starts at ``MG2_QSMALL`` (1e-18),
+    where the scheme itself treats the amount as absent.  Values do not change."""
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+    _warm_rain.MG2_TRACE_GRADIENT_FLOOR = _warm_rain.MG2_QSMALL
+
+
 def _git_sha():
     """Short HEAD SHA for the receipt header ('unknown' outside a checkout or
     without git on PATH -- sbatch nodes)."""
@@ -1061,6 +1072,12 @@ def build_parser():
                     help="fixed seed per column for the radiation's cloud "
                          "subcolumns, in AD and FD alike; off = the model's "
                          "draw, which a finite difference redraws (#2679)")
+    ap.add_argument("--follow-trace-condensate", default=True,
+                    action=argparse.BooleanOptionalAction,
+                    help="differentiate through condensate below 1e-7 kg/kg, "
+                         "which the scheme holds constant in the training "
+                         "gradient; off = the training gradient, where a "
+                         "finite difference disagrees by design (#2679)")
     ap.add_argument("--per-knob", action="store_true",
                     help="params stage: AD vs FD per knob instead of one direction")
     ap.add_argument("--only", default="",
@@ -1136,6 +1153,7 @@ def main(argv=None):
           f"x64={jax.config.jax_enable_x64} backend={jax.default_backend()} "
           f"schedule={a.schedule} checkpoints={a.checkpoints} "
           f"storage={a.storage} hold_cloud_sample={a.hold_cloud_sample} "
+          f"follow_trace_condensate={a.follow_trace_condensate} "
           f"sha={_git_sha()}", flush=True)
     print(f"CODE {code_provenance()}", flush=True)
     if a.stash_modules and a.stage != "physics":
@@ -1144,6 +1162,8 @@ def main(argv=None):
         raise SystemExit("--stash-grads applies to --stage step only")
     if a.hold_cloud_sample:
         hold_cloud_sample()
+    if a.follow_trace_condensate:
+        follow_trace_condensate()
     rec = {}
     failed = []   # --check-windows verdict rows that did not PASS
     if a.stage == "eqns":
