@@ -79,6 +79,11 @@ round-off, but use it for comparison only: its gradients miss the jumps. The
 difference of the two forms is stored for every test column in
 `tests/atmosphere/microphysics/oracle_fixtures/thompson_wrf_aerosol_smooth_gaps.json`.
 
+A known limit of the smooth form: in a thin, clean, shrinking cloud it
+counts the evaporating droplets with a continuous size distribution instead of
+WRF's table in whole micrometres. After 20 minutes this left 7 % of WRF's droplets
+and 9 instead of 17 g/m² of cloud water.
+
 ## What to know
 
 - WRF's ice nucleation counts at least 0.5 dust particles per cm³. In cleaner
@@ -100,13 +105,12 @@ difference of the two forms is stored for every test column in
   ([issue 3218](https://github.com/climate-federation/legoESM/issues/3218)). Every
   form keeps that reading; the right one changes the rain at the ground by up to
   10 % per 300 s step where rain and graupel meet.
-- Turbulence lifts `nwfa` and `nifa` only in the prognostic CLUBB scheme with
-  `clubb_hydrometeor_mixing: cam6`; the driver then also asks for
-  `clubb_liquid_partition: true` and `cld_macmic_num_steps` of at least 2, as in
-  `config/amip/amip_production.yaml`. WRF does it in its MYNN scheme
-  (`bl_mynn_mixaerosols`). With every other setting only the resolved wind carries
-  them, so a surface source stays in the lowest layer of a calm column. The droplet
-  number is never mixed by turbulence.
+- In a run turbulence does not mix `nwfa`, `nifa` or the droplet number with this
+  scheme: only the resolved wind carries them, so a surface source stays in the
+  lowest layer of a calm column. Put the source into the cloud layer. CLUBB could
+  mix the two aerosols (`clubb_hydrometeor_mixing: cam6`), but the driver accepts
+  that option only with `clubb_liquid_partition`, which it refuses for this scheme.
+  WRF mixes them in its MYNN scheme (`bl_mynn_mixaerosols`).
 - Droplets form with the model's resolved vertical velocity (at least 0.01 m/s),
   so a coarse mesh forms few of them.
 - A restart needs a checkpoint written with this scheme; the numbers come from it.
