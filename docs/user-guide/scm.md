@@ -18,9 +18,9 @@ Demo:   `scripts/matrix/run_scm_test_matrix.py rce` (per-case modules under `scr
 ## Why an SCM?
 
 The SCM reuses the canonical hydrostatic physics factory
-(`legoesm.atmosphere.physics.combined.make_physics`) — so any scheme
-that runs in the full 3-D model also runs in the SCM **without
-modification**. There is no horizontal advection, no
+(`legoesm.atmosphere.physics.combined.make_physics`) — so a scheme
+runs here with the same code as in the full 3-D model (the few that need
+more are listed below). There is no horizontal advection, no
 pressure-gradient force, and no Coriolis: only column tendencies from
 radiation, convection, turbulence, microphysics, and gravity-wave
 drag, advanced by the chosen time integrator.
@@ -71,6 +71,16 @@ scm = SingleColumnModel.create(
 
 final_state, history = scm.run(nsteps=288, save_every=12)
 ```
+
+Another microphysics is one word, `MicrophysicsConfig(scheme="p3")`
+([which one?](choosing_options.md#4-which-microphysics)). Four need more:
+
+| Scheme | Also give |
+|---|---|
+| `thompson` | `JAX_ENABLE_X64=1` |
+| `thompson_aerosol` | `JAX_ENABLE_X64=1` and a vertical wind [m/s, up], `SingleColumnModel.create(..., forcing=SCMForcing(subsidence_w=lambda t: w))` with `w` of shape `(nlev,)`. The aerosol numbers start from WRF's profiles; give your own with `number_profiles=...` ([ice_nuclei_seeding.md](ice_nuclei_seeding.md)) |
+| `morrison` | `MicrophysicsConfig(scheme="morrison", morrison=MorrisonConfig(warm_rain_scheme="kk2000"))`: the default rain formation needs CLUBB's cloud variability, which only the MPAS lane supplies |
+| `ifs_cloudsc` | not in the single column; it needs the MPAS lane |
 
 ## Time integrators
 

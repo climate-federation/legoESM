@@ -2599,13 +2599,14 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         _plants = config.land_canopy_plant_constants
         cfg = cfg._replace(surface_scheme=cfg.surface_scheme._replace(
             stress_b0=_sb0, n_plant_types=config.land_canopy_plant_types,
-            plant_constants=_plants,
+            plant_constants=_plants, sw_scheme=config.land_canopy_sw_scheme,
             stomatal_model=("medlyn_clm" if _plants == "clm5"
                             else cfg.surface_scheme.stomatal_model)))
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
-        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s",
-                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model)
+        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s, light %s",
+                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model,
+                    cfg.surface_scheme.sw_scheme)
     if config.land_canopy_interception:
         from legoesm.land.canopy.interception import InterceptionConfig
         cfg = cfg._replace(interception=InterceptionConfig())
@@ -21794,6 +21795,7 @@ class ModelDriver:
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
             water_names=self._water_mass_names(),
+            needs_host_omega=self.physics.needs_host_omega,
             icon_2mom_lwf_bound_width_rel=(
                 self.physics.micro_config.icon_2mom_lwf_bound_width_rel
                 if cfg.icon_2mom_lprogmelt else None),
@@ -24094,7 +24096,7 @@ class ModelDriver:
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
 
         _host_omega = None
-        if (option_tracers(cfg) and self._persistent_cgrid_active()
+        if (self.physics.needs_host_omega and self._persistent_cgrid_active()
                 and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
             @jax.jit
             def _host_omega(state):

@@ -3006,6 +3006,11 @@ class ExperimentConfig(NamedTuple):
     # Default 1/300 (3-way re-vote 2026-11-06); 0.0 = the exact adjustment.  See
     # microphysics._warm_rain.saturation_adjustment_increment (KNOWN DIFFERENCE).
     sat_adjust_rh_width: float = SEGMENT_SAT_ADJUST_RH_WIDTH
+    # Who absorbs the sunlight that the two-leaf canopy does not reflect: "ryu" =
+    # exponential extinction in clumped leaves, the ground takes the rest; "clm5" =
+    # CLM5's two-stream over the leaves and stems above the snow, between sunlit leaves,
+    # shaded leaves and the (snowy) ground (CanopyConfig.sw_scheme).
+    land_canopy_sw_scheme: str = "ryu"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3985,6 +3990,14 @@ class ExperimentConfig(NamedTuple):
         if self.land_snow_layers == "clm5" and self.land_snow_scheme != "layered":
             errors.append("land_snow_layers='clm5' requires land_snow_scheme='layered': "
                           "no other snowpack has layers.")
+        if self.land_canopy_sw_scheme not in ("ryu", "clm5"):
+            errors.append(f"Unknown land_canopy_sw_scheme {self.land_canopy_sw_scheme!r}; "
+                          "expected 'ryu' or 'clm5'.")
+        if self.land_canopy_sw_scheme == "clm5" and not (
+                self.land_canopy_two_stream_albedo and self.land_canopy_plant_constants == "clm5"):
+            errors.append("land_canopy_sw_scheme='clm5' requires land_canopy_two_stream_albedo "
+                          "(it divides the light which that brightness leaves) and "
+                          "land_canopy_plant_constants='clm5' (their leaf capacities).")
         if self.land_canopy_plant_constants not in ("calibrated", "clm5"):
             errors.append("Unknown land_canopy_plant_constants "
                           f"{self.land_canopy_plant_constants!r}; expected 'calibrated' or 'clm5'.")

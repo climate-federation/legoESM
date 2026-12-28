@@ -456,17 +456,8 @@ def _run_fingerprint(cfg, yml, warmup, roll_steps, n_global_samples, nproc):
     import json as _json
 
     from legoesm.ml.training import TrainingConfig
+    from legoesm.training.scale_build import deck_digest
 
-    def _canon(o):
-        # A bare ``str`` fallback is not canonical: a YAML ``!!set`` renders in
-        # iteration order, which moves with PYTHONHASHSEED, so the same config
-        # would hash differently between two jobs.
-        if isinstance(o, (set, frozenset)):
-            return sorted(map(str, o))
-        return str(o)
-
-    digest = hashlib.sha256(
-        _json.dumps(yml, sort_keys=True, default=_canon).encode()).hexdigest()
     # Exactly the defaults ``create_optimizer`` reads, and no more. They are
     # CODE rather than config, and a supported optimizer can hang its whole
     # behaviour on one of them (the muon variants scale learning rate and
@@ -489,7 +480,7 @@ def _run_fingerprint(cfg, yml, warmup, roll_steps, n_global_samples, nproc):
     fp = {
         "optimizer_defaults": hashlib.sha256(
             _json.dumps(_defaults, sort_keys=True).encode()).hexdigest()[:16],
-        "config_sha256": digest[:32], "mode": cfg.mode,
+        "config_sha256": deck_digest(yml), "mode": cfg.mode,
         "training_core": cfg.training_core, "n_epochs": int(cfg.n_epochs),
         "lr": float(cfg.lr), "optimizer": str(cfg.optimizer),
         "smoke": bool(cfg.smoke), "warmup_steps": int(warmup),
