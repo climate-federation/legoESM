@@ -11,7 +11,7 @@ times the weight that the configuration gives it; those it does not name are onl
 counts as the photosynthesis it stands for, by a slope per plant type learned once at flux towers
 (``fit_fluorescence_slopes.py``). A tower stands for its whole 2-degree cell; a fifth of them never
 enter, nor does any that shares a cell with one of these. Water storage is used only where the model
-has the water that GRACE weighs (``storage_places``), and as change within a year.
+has the water that GRACE weighs and plants control it (``storage_places``), and as change within a year.
 
 Wood takes decades to follow its growth, so not the wood pool but the growth of a year is compared
 with the observed biomass: with the wood that this growth would hold at the model's default lifetime
@@ -258,6 +258,7 @@ STORAGE_MONTHS = 6                       # of a year that must be seen, on avera
 MOST_OPEN_WATER = MOST_IRRIGATED = 5.    # [% of the column]
 MOST_RAIN = 1500.                        # [mm/year]
 MOST_ICE = .01                           # share of glaciers in the column or in one next to it
+LEAST_WARMTH = 5.                        # mean temperature of the year [deg C]
 
 
 def departures(storage, seen):
@@ -298,14 +299,14 @@ def driver_months(cfg, ex):
     import xarray as xr
     with xr.open_dataset(cfg['driver_file']) as ds:
         lat, lon = np.asarray(ds.lat), np.asarray(ds.lon)
-        water, rain = (np.asarray(ds[n]).reshape(-1) for n in ('WATER', 'MAP'))       # percent of a whole native cell, mm/yr
+        water, rain, warmth = (np.asarray(ds[n]).reshape(-1) for n in ('WATER', 'MAP', 'MAT'))       # percent of a whole native cell, mm/yr, deg C
         cover = np.stack([np.asarray(ds[n]).reshape(-1) for n in DRIVER_PLANT_COVER])
     eligible = observations.native_land_fraction(water, np.all(np.isfinite(cover), axis=0))
     weights = observations.spatial_weights(lat, lon, np.unique(np.rad2deg(ex.lat)), np.unique(np.rad2deg(ex.lon)))
     mean = lambda v, where: np.asarray(observations.aggregate_observations(v, weights, where, min_coverage=0.).value)
     whole = np.ones(water.size)
     storage = storage_places(mean(water + cover[DRIVER_PLANT_COVER.index('WET')], whole), mean(irrigated_share(cfg, lat, lon), whole),
-                             mean(rain, eligible), np.asarray(ex.gsd.f_glacier)[0], len(np.unique(ex.lat)))
+                             mean(rain, eligible), mean(warmth, eligible), np.asarray(ex.gsd.f_glacier)[0], len(np.unique(ex.lat)))
     read = lambda month: observations.load_driver_month(
         cfg['driver_file'], month, weights, eligible, model_land_fraction=np.asarray(ex.gsd.f_land)[0],
         groundwater_ok=storage, glacier_columns=glacier_mask(ex.gsd),
@@ -322,18 +323,20 @@ def irrigated_share(cfg, lat, lon):
         return 100 * sum(part(states[crop]) * part(how['irrig_' + crop]) for crop in ('c3ann', 'c4ann', 'c3per', 'c4per', 'c3nfx')).reshape(-1)
 
 
-def storage_places(open_water, irrigated, rain, glacier, rows):
-    """Columns where the water that GRACE weighs is water that the model has, by facts that do not depend on the model.
+def storage_places(open_water, irrigated, rain, warmth, glacier, rows):
+    """Columns where GRACE weighs water that the model has and that plants control, by facts that do not depend on the model.
 
     The model keeps water in soil, snow, on leaves and in ponds.  It has no lakes, rivers, floodplains, glaciers or deep
     aquifers, and nobody irrigates in it.  So a column needs little open water, wetland and irrigated land [%], at most
     MOST_ICE of glaciers in it and in each column next to it, as GRACE sees some 300 km around, and less rain than
     MOST_RAIN [mm/yr]: where it is wetter, much of a season's water waits in rivers, floodplains and aquifers (rivers and
     floodplains alone make a quarter of the changes in the Amazon basin: Getirana et al. 2017, doi:10.1002/2017GL074684).
+    Where a year is colder than LEAST_WARMTH, most of a season's change is snow: the model holds too much of it and melts it
+    too early, which no plant can put right.
     """
     from scipy.ndimage import maximum_filter
     ice = maximum_filter(np.asarray(glacier).reshape(rows, -1), size=3, mode=('nearest', 'wrap')).reshape(-1)
-    return (open_water <= MOST_OPEN_WATER) & (irrigated <= MOST_IRRIGATED) & (rain <= MOST_RAIN) & (ice <= MOST_ICE)
+    return (open_water <= MOST_OPEN_WATER) & (irrigated <= MOST_IRRIGATED) & (rain <= MOST_RAIN) & (warmth >= LEAST_WARMTH) & (ice <= MOST_ICE)
 
 
 def storage_targets(storage, trained):

@@ -444,9 +444,9 @@ def test_reader_brings_slopes_tower_correction_and_storage_rule_to_their_columns
     month = {k: everywhere(1.) for k in ('LAI', 'ET', 'agb_yan', 'bgb_yan', 'LWE_uncertainty', 'gpp_fluxnet_weight', 'et_fluxnet_weight')}
     month |= dict(LCSPP=everywhere(.1), LWE_normalized=everywhere(7.), gpp_fluxnet=everywhere(np.nan), et_fluxnet=everywhere(np.nan))
     month['et_fluxnet'][1, 0] = 2.1                                                          # one tower among the four cells of a column
-    still = {k: everywhere(0.) for k in (*T.DRIVER_PLANT_COVER, 'WATER')} | dict(MAP=everywhere(800.), GRA=everywhere(80.))
+    still = {k: everywhere(0.) for k in (*T.DRIVER_PLANT_COVER, 'WATER')} | dict(MAP=everywhere(800.), MAT=everywhere(9.), GRA=everywhere(80.))
     still['GRA'][:2, 2], still['EBF'][:2, 2] = 0., 80.                                       # the west of column 1 is forest
-    still['WATER'][at(0, 2)], still['WET'][at(1, 2)], still['MAP'][at(0, 3)] = 10., 10., 2000.
+    still['WATER'][at(0, 2)], still['WET'][at(1, 2)], still['MAP'][at(0, 3)], still['MAT'][at(1, 3)] = 10., 10., 2000., 1.
     xr.Dataset({k: (('time', 'lat', 'lon'), v[None]) for k, v in month.items()} | {k: (('lat', 'lon'), v) for k, v in still.items()},
                coords=dict(time=[np.datetime64('2010-01-16')], lat=lat, lon=lon)).to_netcdf(tmp_path / 'driver.nc')
     crops, wet = ('c3ann', 'c4ann', 'c3per', 'c4per', 'c3nfx'), everywhere(0.)
@@ -464,7 +464,7 @@ def test_reader_brings_slopes_tower_correction_and_storage_rule_to_their_columns
     np.testing.assert_allclose(got['et_fluxnet'][0, 0], 2.5)
     assert np.isnan(got['et_fluxnet']).sum() == 15 and np.flatnonzero(~towers_ok).tolist() == [8 + 1]
     kept = np.ones((2, 8), bool)
-    kept[0, 2:5] = kept[1, 2] = kept[:, 5:] = False                                           # water, rain, irrigation; wetland; near ice
+    kept[0, 2:5] = kept[1, 2:4] = kept[:, 5:] = False                                         # water, rain, irrigation; wetland, cold; near ice
     np.testing.assert_array_equal(np.isfinite(got['GRACE']), kept)
 
 
@@ -508,12 +508,13 @@ def test_water_storage_loses_its_trend_and_the_mean_of_each_year():
 
 def test_water_storage_counts_only_where_the_model_has_the_water():
     """Rows of six columns around the globe; each limit is met by one column and broken by another."""
-    fine = dict(open_water=np.zeros(30), irrigated=np.zeros(30), rain=np.full(30, 800.), glacier=np.zeros(30))
+    fine = dict(open_water=np.zeros(30), irrigated=np.zeros(30), rain=np.full(30, 800.), warmth=np.full(30, 12.), glacier=np.zeros(30))
     fine['open_water'][[0, 1]], fine['irrigated'][[2, 3]], fine['rain'][[4, 5]] = (5., 5.1), (5., 5.1), (1500., 1501.)
     fine['open_water'][11], fine['glacier'][[18, 27]] = np.nan, (.2, .01)                   # unknown; third row, first column; too little ice
+    fine['warmth'][[8, 9]] = 5., 4.9
     kept = T.storage_places(**fine, rows=5).reshape(5, 6)
     near_ice = [[r, c] for r in (2, 3, 4) for c in (5, 0, 1)]                               # across the seam of the map
-    assert sorted(np.argwhere(~kept).tolist()) == sorted([[0, 1], [0, 3], [0, 5], [1, 5], *near_ice])
+    assert sorted(np.argwhere(~kept).tolist()) == sorted([[0, 1], [0, 3], [0, 5], [1, 3], [1, 5], *near_ice])
 
 
 def test_irrigated_share_of_a_cell_adds_its_crops(tmp_path):
