@@ -281,7 +281,8 @@ class CanopyConfig(NamedTuple):
     # up marginally).  Also floors gs at b0>0, avoiding the gs->0 Newton
     # degeneracy.  Static Python bool.  Appended (not inserted mid-tuple) so a
     # positional / tuple reconstruction of a pre-field CanopyConfig stays aligned
-    # and defaults this to the legacy True.
+    # and defaults this to the legacy True.  "medlyn_clm" does not read it: CLM5's
+    # intercept is never lowered by day.
     stress_b0: bool = True
     # Width [-] of the smooth cap on canopy-air relative humidity used by the
     # stomatal model, RH_c = r - w*softplus((r-1)/w) with r = e/e_sat(Tc),

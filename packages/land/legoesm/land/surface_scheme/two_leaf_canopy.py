@@ -436,8 +436,10 @@ def compute_two_leaf_canopy_fluxes(
         Vc3_leaf, Vc4_leaf = Vc3_leaf * photoperiod, Vc4_leaf * photoperiod
     Vc3_leaf_stressed = Vc3_leaf * fStress_vcmax
     Vc4_leaf_stressed = Vc4_leaf * fStress_vcmax
-    # CLM5's Medlyn slope is a trait of the plant: drought lowers the capacity only.
-    _m_stress = 1.0 if cc.stomatal_model == "medlyn_clm" else fStress_vcmax
+    # CLM5's Medlyn slope and intercept are traits of the plant: drought lowers the
+    # capacity only, and ``stress_b0`` is not read.
+    _own_traits = cc.stomatal_model == "medlyn_clm"
+    _m_stress = 1.0 if _own_traits else fStress_vcmax
     m_eff  = m_C3  * _m_stress
     # The Ball-Berry INTERCEPT b0 is the cuticular / residual minimum conductance.
     # ``cc.stress_b0`` (static Python bool) controls whether soil-moisture stress
@@ -446,7 +448,7 @@ def compute_two_leaf_canopy_fluxes(
     # photosynthesis-linked SLOPE m is still stressed).  ``_b0_stress`` is the
     # traced factor (1) or the plain scalar 1.0 — a compile-time branch, not a
     # traced select.
-    _b0_stress = fStress_vcmax if cc.stress_b0 else 1.0
+    _b0_stress = fStress_vcmax if cc.stress_b0 and not _own_traits else 1.0
     b0_eff = b0_C3 * _b0_stress
     m_mix  = (1.0 - fC4) * m_eff  + fC4 * m_C4  * _m_stress
     b0_mix = (1.0 - fC4) * b0_eff + fC4 * b0_C4 * _b0_stress

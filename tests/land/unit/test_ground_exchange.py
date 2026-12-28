@@ -136,9 +136,9 @@ def test_land_step_closes_and_evaporates_less_from_the_ground():
                                           + s2.runoff_subsurface) * 1800.0
             np.testing.assert_allclose(np.asarray(res), 0.0, atol=1e-9)
             rn = so.sw_net + so.lw_net
-            np.testing.assert_allclose(np.asarray(so.shflx + so.lhflx + so.G_soil), np.asarray(rn), atol=1e-6)
+            np.testing.assert_allclose(np.asarray(so.shflx + so.lhflx + so.G_soil), np.asarray(rn), rtol=0, atol=1e-6)
             np.testing.assert_allclose(heat_gain(s, s2, cfg), np.asarray(
-                rn - r.shflx - r.lhflx + cfg.thermal.Q_geothermal) * 1800.0, atol=1e-3)
+                rn - r.shflx - r.lhflx + cfg.thermal.Q_geothermal) * 1800.0, rtol=0, atol=1e-3)
             total, s = total + np.asarray(so.LE_soil), s2
         lost[ex] = total / 8
     assert (lost["clm5"][:2] < 0.5 * lost["sellers"][:2]).all(), lost

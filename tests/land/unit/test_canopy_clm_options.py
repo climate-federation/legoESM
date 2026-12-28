@@ -263,12 +263,13 @@ def test_drought_lowers_the_capacity_but_not_clm5s_slope(monkeypatch):
     used = []
     real = two_leaf_canopy.CanopyForcingBundle
     monkeypatch.setattr(two_leaf_canopy, "CanopyForcingBundle", lambda **k: used.append(k) or real(**k))
-    slope = {"m_C3": jnp.full(6, 4.12), "m_C4": jnp.full(6, 1.62)}
+    slope = {"m_C3": jnp.full(6, 4.12), "m_C4": jnp.full(6, 1.62), "b0_C3": jnp.full(6, 1e-4), "b0_C4": jnp.full(6, 1e-4)}
     _run(stomatal_model="medlyn_clm", w=0.4, lp_changes=slope)
     clm5 = used[0]
     used.clear()
     _run(w=0.4)
     np.testing.assert_allclose(clm5["m"], [4.12] * 4 + [1.62] * 2, rtol=1e-12)
+    np.testing.assert_allclose(clm5["b0"], 1e-4, rtol=1e-12)
     assert (np.asarray(used[0]["m"]) < 0.5 * np.asarray([9.0] * 4 + [4.0] * 2)).all()
     np.testing.assert_array_equal(clm5["Vcmax25_Sun"], used[0]["Vcmax25_Sun"])
 
