@@ -23,21 +23,24 @@ def test_factors_of_one_leave_the_canopy_untouched():
 def test_each_factor_scales_its_trait_of_both_leaf_types_at_its_own_column():
     cfg, _, _, _ = _case()
     p, capacity, slope = _canopy_params(3), jnp.array([0.5, 1.0, 2.0]), jnp.array([1.5, 1.0, 0.7])
-    out = scale_leaf_traits(p, cfg._replace(carbon=cfg.carbon._replace(leaf_capacity_scale=capacity, stomatal_slope_scale=slope)))
+    scaled = lambda q, *f: scale_leaf_traits(q, cfg._replace(carbon=cfg.carbon._replace(**dict(zip(("leaf_capacity_scale", "stomatal_slope_scale"), f)))))
     expected = dict(Vcmax25_C3_leaf=capacity, Vcmax25_C4_leaf=capacity, m_C3=slope, m_C4=slope)
-    for name, before, after in zip(p._fields, p, out):
-        np.testing.assert_array_equal(after, before if name not in expected else before * expected[name], err_msg=name) if before is not None else None
-    # The largest types of a column share its factor.
-    two = p._replace(**{k: jnp.stack([getattr(p, k), 3.0 * getattr(p, k)], axis=1) for k in expected})
-    tiles = scale_leaf_traits(p._replace(tiles=PlantTiles(jnp.full((3, 2), 0.5), two)),
-                              cfg._replace(carbon=cfg.carbon._replace(leaf_capacity_scale=capacity, stomatal_slope_scale=slope))).tiles.params
+    for name, before, after in zip(p._fields, p, scaled(p, capacity, slope)):
+        if before is not None:
+            np.testing.assert_array_equal(after, before * expected.get(name, 1.0), err_msg=name)
+    # The largest types of a column share its factor, on a flat axis and on a grid of faces.
+    traits = {k: jnp.stack([getattr(p, k), 3.0 * getattr(p, k)], axis=-1) for k in expected}
+    types = lambda **own: p._replace(tiles=PlantTiles(jnp.full((3, 2), 0.5), type(p)(**{**dict.fromkeys(p._fields), **own})))
+    grid = lambda x: x.reshape((3, 1, 1) + x.shape[1:])
+    on_faces = scaled(jax.tree.map(grid, types(**traits)), grid(capacity), grid(slope)).tiles.params
     for name, factor in expected.items():
-        np.testing.assert_array_equal(getattr(tiles, name), getattr(two, name) * factor[:, None])
+        by_hand = traits[name] * factor[:, None]
+        np.testing.assert_array_equal(getattr(scaled(types(**traits), capacity, slope).tiles.params, name), by_hand)
+        np.testing.assert_array_equal(getattr(on_faces, name), grid(by_hand))
     # A type without a slope of its own has the column's, factor included.
-    bare = p._replace(tiles=PlantTiles(jnp.full((3, 2), 0.5), two._replace(m_C3=None)))
-    flat = flat_plant_types(scale_leaf_traits(bare, cfg._replace(carbon=cfg.carbon._replace(leaf_capacity_scale=capacity, stomatal_slope_scale=slope))))
+    flat = flat_plant_types(scaled(types(**{k: v for k, v in traits.items() if k != "m_C3"}), capacity, slope))
     np.testing.assert_array_equal(flat.m_C3, jnp.repeat(p.m_C3 * slope, 2))
-    np.testing.assert_array_equal(flat.m_C4, (two.m_C4 * slope[:, None]).ravel())
+    np.testing.assert_array_equal(flat.m_C4, (traits["m_C4"] * slope[:, None]).ravel())
 
 
 @jax.jit

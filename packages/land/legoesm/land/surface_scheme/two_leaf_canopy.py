@@ -239,8 +239,8 @@ def scale_leaf_traits(land_params, config):
                          "with land_params that hold leaf capacity and slope")
     out = land_params._replace(**{name: getattr(land_params, name) * f for name, f in factors.items()})
     tiles = getattr(land_params, "tiles", None)
-    if tiles is not None:                                       # (ncol, n)
-        own = {name: getattr(tiles.params, name) * (f if jnp.ndim(f) == 0 else f[:, None])
+    if tiles is not None:                                       # the types are the last axis
+        own = {name: getattr(tiles.params, name) * (f if jnp.ndim(f) == 0 else f[..., None])
                for name, f in factors.items() if getattr(tiles.params, name) is not None}
         out = out._replace(tiles=tiles._replace(params=tiles.params._replace(**own)))
     return out
