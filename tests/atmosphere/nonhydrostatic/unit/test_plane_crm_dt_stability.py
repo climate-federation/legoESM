@@ -5,7 +5,7 @@ Pins the stability boundary of the legacy split
 long step) documented in ``CRM_implementation.md`` (finding F1), and that the
 full split, the default, removes it:
 
-    dt = 0.5 to 3.0 s -> stable  (max|w| < 0.03 m/s through 100 steps)
+    dt = 0.5 to 3.0 s -> stable  (max|w| < 0.1 m/s through 100 steps)
     dt = 4.0 s        -> blows up by step 70
 
 Until 2026-12-26 it grew at 1.5 s and blew up at 2 s.  The flux-form,
@@ -129,8 +129,8 @@ STABLE_MAX_W = 0.1      # m/s
 BLOWUP_MAX_W = 50.0     # m/s
 
 
-@pytest.mark.parametrize("dt", [0.5, 1.0, 2.0])
-def test_bare_dycore_stable_up_to_2s(dt):
+@pytest.mark.parametrize("dt", [0.5, 1.0, 3.0])
+def test_bare_dycore_stable_up_to_3s(dt):
     """Legacy split + warm bubble IC: max|w| < 0.1 m/s through 100 steps."""
     max_w = _run_steps(dt=dt, n_steps=100)
     assert max_w < STABLE_MAX_W, (
