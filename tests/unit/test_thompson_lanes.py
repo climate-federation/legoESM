@@ -57,4 +57,4 @@ def test_thompson_runs_and_reads_the_vertical_velocity(lane, coord, tmp_path, mo
     jax.effects_barrier()
     assert seen and all(np.isfinite(w).all() for w in seen)
     assert 0.0 < np.abs(seen[-1]).max() < 5.0
-    assert bool(jnp.all(jnp.isfinite(driver.state.T.data)))
+    assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(driver.state))
