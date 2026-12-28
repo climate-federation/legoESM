@@ -295,8 +295,9 @@ def test_model_months_are_fixed_day_and_the_calendar_effect_is_the_published_one
     Fig. 2)."""
     assert day_to_date(79.5)[1:] == (3, 21, 12.0)        # 79.5 days after 1 January 00 UTC
     for name in YEAR_AD:
-        orbit, s0 = ins.preset(name)
-        assert abs(float(solar_declination(day_to_calendar(79.5)[0], orbit=orbit))) < 1e-7
+        assert abs(float(solar_declination(day_to_calendar(79.5)[0],
+                                           orbit=ins.preset(name)[0]))) < 1e-7
+    orbit, s0 = ins.preset("mid_holocene_6ka")
     daily = ins.insolation_map(orbit, [45.0], np.arange(1.5, 366.0), s0)[:, 0]
     np.testing.assert_allclose(                          # the output's months
         ins.monthly_insolation(orbit, [45.0], s0)[:, 0],

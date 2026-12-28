@@ -61,8 +61,9 @@ def read_yaml_with_includes(path, _seen=None, renamed_keys=None) -> dict:
 
     Precedence: the including file's keys override the base it includes
     (base < file).  An ``include:`` path is resolved relative to the including
-    file.  A LIST of paths merges left to right (later wins): a run deck plus a
-    forcing preset, ``[../amip/amip_production.yaml, ../paleo/lgm_21ka.yaml]``.
+    file.  A LIST of paths merges left to right, each with its own includes
+    (later wins): a run deck plus a forcing preset,
+    ``[../amip/amip_production.yaml, ../paleo/lgm_21ka.yaml]``.
     Cycles and missing/non-mapping files raise.  Returns the merged raw
     dict; ``load_yaml_config`` then validates + type-coerces it.
     """
