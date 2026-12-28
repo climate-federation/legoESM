@@ -189,22 +189,23 @@ def _deep(a):
 @pytest.mark.parametrize("tag", ONE_STEP + MANY_STEPS)
 def test_water_closes_and_nothing_is_negative(tag):
     """Every level closes its water, and every column water and precipitation, to round-off,
-    unless the input is negative; WRF makes water where rain meets snow or ice and where
-    rain falls, and drops traces (R1 = 1e-12 kg/m^3 for each of five species).  No mass, number or precipitation is negative, except an input that a dry column
-    hands back untouched."""
+    also with negative input vapour (column ``dry``); WRF makes water of a negative input,
+    where rain meets snow or ice and where rain falls, and drops traces (R1 = 1e-12 kg/m^3
+    for each of five species).  No mass, number or precipitation is negative, except a
+    negative input."""
     a, dt, opt = GEN.inputs(FX, tag)
     leaks = {}
     for form, sm in (("smooth", DEF), ("wrf", HARD)):
         o = GEN.step(_deep(a), dt, opt, smoothing=sm, cloud_sed_to_rain=True)
         made = np.abs(np.asarray(sum(getattr(o, v) - a[v] for v in WATER)))
-        made = np.where(np.all([np.asarray(a[v]) >= 0.0 for v in WATER], axis=0), made, 0.0)
+        if form == "wrf":                 # leaks other than that of a negative input
+            made = np.where(np.all([np.asarray(a[v]) >= 0.0 for v in WATER], axis=0), made, 0.0)
         leaks[form] = made > (1e-15 if form == "smooth" else 10.0 * W.R1)
         print(tag, form, made.size, "levels,", int(leaks[form].sum()), "make water, at most",
               float(made.max()), "elsewhere", float(np.where(leaks[form], 0.0, made).max()))
     assert not np.any(leaks["smooth"])
     assert tag == "limits" or np.any(leaks["wrf"])
     rho = np.asarray(thompson_air_density(a["T"], a["p"], a["qv"]))
-    fine = np.all([np.asarray(a[v]) >= 0.0 for v in WATER], axis=(0, 2))
     mass, before = rho * np.asarray(a["dz"]), np.asarray(sum(a[v] for v in WATER))
     miss = {}
     for form, sm in (("smooth", DEF), ("wrf", HARD)):
@@ -212,15 +213,36 @@ def test_water_closes_and_nothing_is_negative(tag):
         after = np.asarray(sum(getattr(o, v) for v in WATER))
         fell = np.asarray(sum(getattr(o, v) for v in GEN.PPT))
         miss[form] = np.abs(((after - before) * mass).sum(1) + fell)
-        j = int(np.where(fine, miss[form], 0.0).argmax())
+        j = int(miss[form].argmax())
         print(tag, form, "column water made at most", miss[form][j], "kg/m2 of",
               (before * mass).sum(1)[j], "in", FX[f"{tag}_names"][j])
-    assert np.all((miss["smooth"] <= 1e-13 * (before * mass).sum(1))[fine])
+    assert np.all(miss["smooth"] <= 1e-13 * (np.abs(before) * mass).sum(1))
     o = GEN.step(a, dt, opt)
     for v in WATER + ("ni", "nr", "nc", "nwfa", "nifa") + GEN.PPT:
         x, had = np.asarray(getattr(o, v)), np.asarray(a.get(v, 0.0))
         assert np.all(np.isfinite(x)), v
         assert np.all(x >= np.minimum(had, 0.0)), (v, float(x.min()))
+
+
+def test_negative_condensate_comes_back_as_it_came():
+    """The processes read it as 0; it is in the result besides what they made of the 0, and
+    the column closes.  WRF makes it 0: new water."""
+    a, dt, opt = GEN.inputs(FX, "dt300")
+    ncol, k, amount = a["T"].shape[0], 5, -1.0e-6
+    put = {v: jnp.arange(ncol) % 5 == i for i, v in enumerate(WATER[1:])}     # one per column
+    neg = dict(a, **{v: a[v].at[:, k].set(jnp.where(on, amount, a[v][:, k])) for v, on in put.items()})
+    zero = dict(a, **{v: jnp.maximum(neg[v], 0.0) for v in put})
+    o, ref, wrf = (GEN.step(x, dt, opt, smoothing=sm, cloud_sed_to_rain=True)
+                   for x, sm in ((neg, DEF), (zero, DEF), (neg, HARD)))
+    for v, on in put.items():
+        want = np.asarray(getattr(ref, v)) + np.asarray(neg[v] - zero[v])
+        np.testing.assert_allclose(np.asarray(getattr(o, v)), want, rtol=1e-12, atol=1e-18)
+        assert np.count_nonzero(np.asarray(neg[v] < 0.0)) == int(on.sum()), v
+        assert np.all(np.asarray(getattr(wrf, v)) >= 0.0), v
+    mass = np.asarray(thompson_air_density(a["T"], a["p"], a["qv"]) * a["dz"])
+    made = (np.asarray(sum(getattr(o, v) - neg[v] for v in WATER)) * mass).sum(1) \
+        + np.asarray(sum(getattr(o, v) for v in GEN.PPT))
+    assert np.all(np.abs(made) <= 1e-13 * (np.abs(np.asarray(sum(a[v] for v in WATER))) * mass).sum(1))
 
 
 def _fog(w):
@@ -234,6 +256,25 @@ def _fog(w):
                 qv=qs * (0.5 + 0.5 * low), qc=8.0e-6 * low, nc=1.0e6 * low,
                 nwfa=jnp.full((1, 4), 3.0e8), nifa=jnp.full((1, 4), 1.0e6),
                 nwfa2d=jnp.zeros(1), nifa2d=jnp.zeros(1))
+
+
+def test_dry_levels_above_a_cloud_get_no_water():
+    """Levels without vapour, and one with -1e-6 kg/kg, above a cloud in an updraught of
+    1 m/s: they come back as they came and the column closes.  WRF lifts them to 1e-10."""
+    a = _fog(1.0)                                          # 1 % supersaturated: it condenses
+    a["qv"] = (1.01 * a["qv"]).at[0, 1:].set(jnp.array([0.0, -1.0e-6, 0.0]))
+    mass = np.asarray(thompson_air_density(a["T"], a["p"], a["qv"]) * a["dz"])
+    made = {}
+    for form, sm in (("smooth", DEF), ("wrf", HARD)):
+        o = GEN.step(a, 300.0, 1, smoothing=sm, cloud_sed_to_rain=True)
+        made[form] = float(np.sum(np.asarray(sum(getattr(o, v) - a[v] for v in WATER)) * mass)
+                           + sum(getattr(o, v)[0] for v in GEN.PPT))
+        assert float(o.qcten[0, 0]) > 0.0
+        if form == "smooth":
+            np.testing.assert_array_equal(np.asarray(o.qv[0, 1:]), np.asarray(a["qv"][0, 1:]))
+    print("column water made [kg/m2]", made)
+    assert abs(made["smooth"]) < 1e-13 * float(np.sum(np.abs(np.asarray(a["qv"])) * mass))
+    assert made["wrf"] > 1e-5
 
 
 def test_settling_takes_no_more_cloud_than_there_is():
