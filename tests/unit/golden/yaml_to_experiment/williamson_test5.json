@@ -566,6 +566,7 @@
   "sundqvist_auto_rate": 0.00015,
   "surface_albedo_by_band": false,
   "surface_bulk_scheme": "constant",
+  "surface_coupler_air": false,
   "surface_gfs_unstable_join_width": 0.05,
   "surface_gustiness_zi": null,
   "surface_large_yeager_cd_cutoff_width": 0.5,

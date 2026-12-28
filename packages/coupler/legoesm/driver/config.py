@@ -3024,6 +3024,13 @@ class ExperimentConfig(NamedTuple):
     # for radiation, its stratosphere above a fixed curve of latitude, and convection
     # reads the liquid cover.  cloud_scheme='cam6_clubb' on the MPAS lane.
     cloud_cam6_carried_cover: bool = False
+    # Air the surface laws of sea, sea ice and land read (SurfaceLayerConfig.
+    # coupler_air).  True: as CESM's coupler, the lowest layer after the radiation of
+    # the step before, held through the turbulence sub-steps, with the air density and
+    # surface humidities of CESM's flux laws; the form drag then follows radiation.
+    # False: the current air, computed again in every sub-step.
+    # surface_bulk_scheme='large_yeager_cesm' with the interactive land on the MPAS lane.
+    surface_coupler_air: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6486,6 +6493,15 @@ class ExperimentConfig(NamedTuple):
                 f"{', '.join(_cam6_rh_set)} set but cloud_scheme="
                 f"{self.cloud_scheme!r}: the CAM6 aist ramp is read only by "
                 "cloud_scheme='cam6_clubb' (otherwise silently inert).")
+        if self.surface_coupler_air and (
+                self.surface_bulk_scheme != "large_yeager_cesm"
+                or not self.use_multilayer_land or self.cld_macmic_num_steps < 2
+                or self.dycore.discretization != "mpas"):
+            errors.append(
+                "surface_coupler_air=True needs surface_bulk_scheme='large_yeager_cesm', "
+                "use_multilayer_land=True, cld_macmic_num_steps >= 2 and the MPAS lane; got "
+                f"{self.surface_bulk_scheme!r}, {self.use_multilayer_land!r}, "
+                f"{self.cld_macmic_num_steps!r}, {self.dycore.discretization!r}.")
         if self.cloud_cam6_carried_cover and (
                 self.cloud_scheme != "cam6_clubb"
                 or not self.morrison_warm_rain_incloud

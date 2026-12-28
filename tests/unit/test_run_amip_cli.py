@@ -6999,6 +6999,17 @@ def test_cam_dew_limiter_round_trips():
             ExperimentConfig(**bad).validate_strict()
 
 
+@pytest.mark.parametrize("field", ["cloud_cam6_carried_cover", "surface_coupler_air"])
+def test_cam6_step_order_flags_reach_the_config(field):
+    parser = build_arg_parser()
+
+    def value(*flags):
+        return getattr(build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *flags]), parser)), field)
+
+    assert value() is False and value("--" + field.replace("_", "-")) is True
+
+
 def test_cam_dry_adjustment_round_trips():
     """--cam-dry-adjustment and its gate width reach ExperimentConfig, survive
     the AMIP flat round-trip and are validated."""

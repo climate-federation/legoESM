@@ -251,6 +251,13 @@ cam_dry_adjustment_gate_width_K: 0.1   # NAMED, equals the code default (RULE 5 
 cam_dew_limiter: true
 cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 band; 0 = CAM)
 
+# ---- air of the surface laws (CESM's coupler) ---------------------------------
+# Sea, sea ice and land take the lowest layer as the radiation of the step before left
+# it and keep it through the turbulence sub-steps; the form drag follows radiation.
+# On the original's own states the current air gave 8 % too much wind stress on the
+# sea and 2 % too much evaporation (2026-12-28).
+surface_coupler_air: true
+
 # ---- snow and trees (CLM5) ----------------------------------------------------
 land_canopy_snow_masking: true         # trees hide the snow on the ground
 # Leaves count in the land's brightness (CLM5 two-stream, all plant types of a cell).

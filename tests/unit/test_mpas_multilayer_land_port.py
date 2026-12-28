@@ -589,6 +589,33 @@ def test_mpas_land_forcing_uses_moist_lowest_level_density(monkeypatch,
     assert float(np.max(q)) > 0.0
 
 
+def test_land_reads_the_air_the_radiation_left(monkeypatch, tmp_path):
+    """surface_coupler_air: the land takes the lowest layer after the radiation of the
+    physics step just made (CESM's cam_export), which the next step's sea fluxes take
+    too, not the state after the drags and the dynamics."""
+    import legoesm.land.multilayer_land as _mll
+    _patch_land_loaders(monkeypatch)
+    seen = []
+    real = _mll.step_multilayer_land_with_diagnostics
+
+    def _capture(state, forcing, *a, **k):
+        jax.debug.callback(
+            lambda *xs: seen.append([np.asarray(x) for x in xs]),
+            forcing.u_lowest, forcing.v_lowest, forcing.T_lowest,
+            forcing.q_lowest, forcing.p_surface)
+        return real(state, forcing, *a, **k)
+
+    monkeypatch.setattr(_mll, "step_multilayer_land_with_diagnostics", _capture)
+    d = _build_driver(str(tmp_path), TWO_STEPS_DAYS, surface_coupler_air=True,
+                      surface_bulk_scheme="large_yeager_cesm",
+                      cld_macmic_num_steps=2, **_LS_KW)
+    assert d.run() == "COMPLETED"
+    held = np.asarray(d._mpas_phys_state.surface_air)
+    for i, name in enumerate(("u", "v", "T", "q_v", "p_s")):
+        assert np.isin(seen[-1][i], held[:, i]).all(), name
+    assert not np.isin(seen[-1][2], np.asarray(d.state.T.data)[:, -1]).any()
+
+
 def _land_leaves(d):
     return [np.asarray(x) for x in jax.tree_util.tree_leaves(d._land_ml_state)]
 

@@ -17192,18 +17192,20 @@ class ModelDriver:
                            if len(_sd) > _frz_slot and _sd[_frz_slot] is not None
                            else None)
                 _qv_tr = (self.state.tracers or {}).get("q_v")
-                if self.state.v is not None:
+                _t_air, _p_s = self.state.T.data[:, -1], self.state.p_s.data
+                _q_air = None if _qv_tr is None else _qv_tr.data[:, -1]
+                u_c = v_c = u_edge_last = None
+                if cfg.surface_coupler_air:
+                    # the air this physics step's radiation left, as the sea's laws
+                    u_c, v_c, _t_air, _q_air, _p_s = _phys_state.surface_air.T
+                elif self.state.v is not None:
                     u_c, v_c = _cell_winds(self.state, self.grid, level=-1)
-                    u_edge_last = None
                 else:
-                    u_c = v_c = None
                     u_edge_last = self.state.u.data[:, -1]
                 return _marshal_core(
                     _sd[8].data, _sd[9].data,
                     None if _sd[2] is None else _sd[2].data, _frozen,
-                    self.state.T.data[:, -1],
-                    None if _qv_tr is None else _qv_tr.data[:, -1],
-                    self.state.p_s.data, u_edge_last, u_c, v_c,
+                    _t_air, _q_air, _p_s, u_edge_last, u_c, v_c,
                     jnp.asarray(_doy, dtype=jnp.float64),
                     jnp.asarray(_sod, dtype=jnp.float64),
                     land_co2_ppmv(_forcing_daily.get("ghg_vmr"), cfg.co2_ppmv),
@@ -17590,6 +17592,9 @@ class ModelDriver:
                 # ice_cloud_fraction (2026-12-28): CAM6's AIST carry; zero is CAM's
                 # cold start, and only the first convection call reads the seed.
                 "ice_cloud_fraction",
+                # surface_air (2026-12-28): zero = no step yet; the surface laws of
+                # the first step then read the current air.
+                "surface_air",
                 # zc_* (2026-11-04): the Sundqvist gscond previous-step state;
                 # a zero carry is a fresh start (no other-process tendency
                 # on the first step, zhaocarr_gscond.f:168-181).
