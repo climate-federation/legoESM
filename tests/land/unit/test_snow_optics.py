@@ -141,6 +141,17 @@ def test_layers_against_an_independent_solution():
     assert 0.0 < got.min() and got.max() < 1.0
 
 
+def test_between_two_decays():
+    """Against the plain quotient; at the tie value and slopes of the limit."""
+    f, tau = so._between_decays, 0.7
+    for a, b in ((3.0, 1.2), (1.2, 3.0), (1000.0, 2.0), (2.0, 1000.0)):
+        np.testing.assert_allclose(f(a, b, tau), (np.exp(-b * tau) - np.exp(-a * tau)) / (a - b), rtol=1e-12)
+    for a in (2.0, 2.0 * (1.0 + 1e-9), 2.0 * (1.0 - 1e-9)):
+        np.testing.assert_allclose(f(a, 2.0, tau), tau * np.exp(-2.0 * tau), rtol=1e-8)
+        slopes = jax.grad(f, argnums=(0, 1))(a, 2.0, tau)
+        np.testing.assert_allclose(slopes, [-0.5 * tau**2 * np.exp(-2.0 * tau)] * 2, rtol=1e-8)
+
+
 def test_an_empty_layer_lets_all_light_through():
     x = {k: v[:8] for k, v in _ALBEDO.items()}
     n = x["water"].shape[1]

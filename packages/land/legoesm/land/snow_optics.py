@@ -116,12 +116,20 @@ def _at(x, n, table):
     return i, x - i
 
 
+def _between_decays(fast, slow, tau):
+    """``(exp(-slow tau) - exp(-fast tau)) / (fast - slow)``, smooth through ``fast = slow``
+    and the same with the two exchanged; one of the two forms at the tie, for its slope."""
+    ordered = fast > slow
+    return (tau * jnp.exp(-jnp.where(ordered, slow, fast) * tau)
+            * decay_mean(jnp.where(ordered, fast - slow, slow - fast) * tau))
+
+
 def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
     """Brightness of the snow [-], shape ``(ncol, 2 bands, 2)``: visible and near infrared,
     for direct and for diffuse light.
 
-    ``water``: ice + liquid of each layer, top first, per area of the cell [kg/m2]
-    (ncol, n); ``radius`` [um] (ncol, n); ``mu``: cosine of the sun's zenith angle (ncol);
+    ``water``: ice + liquid of each layer, top first, per area of the cell (as CESM2, not of
+    its covered part) [kg/m2] (ncol, n); ``radius`` [um] (ncol, n); ``mu``: cosine of the sun's zenith angle (ncol);
     ``ground``: brightness of the ground beneath (ncol, 2 bands); ``soot``: mass of each of
     :data:`SPECIES` per mass of snow [kg/kg] (ncol, n, 8), None = clean snow."""
     t = snow_tables()
@@ -174,8 +182,8 @@ def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
     # layer's top: the pole at lam = 1/mu is gone, what remains is the mean of a decay.
     source = omega / (lam * mu + 1.0)
     up_top = source * (gamma3 + ratio * gamma4) * beam_top
-    down_low = (source * ((gamma1 + 1.0 / mu) * gamma4 + gamma2 * gamma3) * beam_top * tau
-                * jnp.exp(-jnp.minimum(lam, 1.0 / mu) * tau) * decay_mean(jnp.abs(lam - 1.0 / mu) * tau))
+    down_low = (source * ((gamma1 + 1.0 / mu) * gamma4 + gamma2 * gamma3) * beam_top
+                * _between_decays(lam, 1.0 / mu, tau))
     up_low = up_top * jnp.exp(-tau / mu) + ratio * down_low
 
     # Two unknowns per layer: rows 2k-1 and 2k join layers k-1 and k, the first row is the
