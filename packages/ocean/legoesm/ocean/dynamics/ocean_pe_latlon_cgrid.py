@@ -148,6 +148,7 @@ from legoesm.ocean.dynamics.ocean_pe_generic import (
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     apply_sponge_tracer_relaxation,
     bbl_distributed_drag_face_column,
+    depth_mean,
     iterate_eos_and_pressure_anomaly,
     nemo_effective_bottom_drag_r,
     validate_bottom_drag_scheme,
@@ -3339,7 +3340,15 @@ def _bc_vertical_momentum_advection(
     #     slow forcing on purpose).  ``test_momentum_diagnostics_closure``
     #     runs with the default (flag off) config, so the strict
     #     ``Σ == du_dt`` identity it enforces is unaffected.
+    #     Exception: the depth mean of ``-w*du/dz`` (a flux has none).  The
+    #     stage runs after the barotropic solve and cannot apply it, so
+    #     ``du_dt`` keeps it for the slow forcing.  KNOWN DEFECT:
+    #     ``"nemo_advective"`` needs the same and still loses it.
     _aimp_vertadv = getattr(config, "adaptive_implicit_vertadv", False)
+    _mean_to_slow = (
+        _aimp_vertadv and _mom_adv == "vector_invariant"
+        and getattr(config, "vertical_momentum_scheme",
+                    "upwind_perturbation") == "upwind_perturbation")
     # Default the diagnostics to zero so the (Q8-decomposed) helper's
     # ``(du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v)`` return contract
     # holds even on the flag-on / not-diagnosing fast path where the
@@ -3357,7 +3366,7 @@ def _bc_vertical_momentum_advection(
     # vertical advection is applied at the step level instead).  These are
     # Python ``if`` on static (compile-time) flags -- the feature-gating
     # exception, not ``jnp.where``.
-    if (not _aimp_vertadv) or diagnose_momentum:
+    if (not _aimp_vertadv) or diagnose_momentum or _mean_to_slow:
         h_u_old = h_u
         h_v_old = h_v
         w_u = interp_cell_to_uface(w)
@@ -3500,6 +3509,11 @@ def _bc_vertical_momentum_advection(
             # forcing.  (Flag on: it stays a diagnostic only.)
             du_dt = du_dt + diag_vertadv_u
             dv_dt = dv_dt + diag_vertadv_v
+        elif _mean_to_slow:
+            du_dt = du_dt + u_face_active * depth_mean(
+                diag_vertadv_u, h_u_old * u_face_active, 1e-10, keepdims=True)
+            dv_dt = dv_dt + v_face_active * depth_mean(
+                diag_vertadv_v, h_v_old * v_face_active, 1e-10, keepdims=True)
     return du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v
 
 

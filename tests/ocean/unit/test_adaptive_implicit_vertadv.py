@@ -360,11 +360,11 @@ def _diag_state(grid, z_coord):
     )
 
 
-def test_flag_on_reports_vertadv_but_excludes_it_from_du_dt():
+def test_flag_on_reports_vertadv_but_keeps_only_its_depth_mean_in_du_dt():
     # Finding-1 fix: with the flag ON, the PE momentum budget must report
     # a NON-zero vertadv term (the start-of-step explicit estimate of the
-    # step-level implicit operator) AND that term must NOT be in du_dt
-    # (the slow forcing fed to the barotropic solver stays vertadv-free).
+    # step-level implicit operator) AND only its depth mean may be in du_dt:
+    # the stage runs after the barotropic solve and cannot apply that part.
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.vertical import create_ocean_z_star
     from legoesm.ocean.state import LatLonCGridOceanConfig
@@ -384,6 +384,10 @@ def test_flag_on_reports_vertadv_but_excludes_it_from_du_dt():
     tend_on, diag_on = latlon_cgrid_ocean_baroclinic_tendencies(
         state, grid, z_coord, cfg_on, diagnose_momentum=True)
 
+    def shear(x):
+        dz = np.asarray(z_coord.dz_ref)
+        return x - (x @ dz / dz.sum())[..., None]
+
     for side in ("u", "v"):
         va_on = np.asarray(getattr(diag_on, f"vertadv_{side}").data)
         va_off = np.asarray(getattr(diag_off, f"vertadv_{side}").data)
@@ -393,13 +397,14 @@ def test_flag_on_reports_vertadv_but_excludes_it_from_du_dt():
             f"vertadv_{side} must not be silently zero"
         np.testing.assert_allclose(va_on, va_off, rtol=0, atol=1e-12)
 
-        # d{u,v}_dt EXCLUDES vertadv when the flag is on; INCLUDES it off.
+        # d{u,v}_dt holds the depth mean of vertadv when the flag is on, all
+        # of it when off.
         d_on = np.asarray(getattr(tend_on, f"d{side}_dt").data)
         d_off = np.asarray(getattr(tend_off, f"d{side}_dt").data)
-        np.testing.assert_allclose(d_off - d_on, va_off, rtol=0, atol=1e-12)
+        assert np.max(np.abs(va_off - shear(va_off))) > 1e-10
+        np.testing.assert_allclose(d_off - d_on, shear(va_off), rtol=0, atol=1e-12)
 
-    # Direct flag-on closure: Σ(all terms) == du_dt + vertadv (i.e.
-    # Σ(terms except vertadv) == du_dt).
+    # Direct flag-on closure: Σ(all terms) == du_dt + (vertadv - its depth mean).
     for side in ("u", "v"):
         s = None
         for name in diag_on._fields:
@@ -409,9 +414,9 @@ def test_flag_on_reports_vertadv_but_excludes_it_from_du_dt():
         total = np.asarray(getattr(diag_on, f"total_{side}").data)
         va = np.asarray(getattr(diag_on, f"vertadv_{side}").data)
         d_dt = np.asarray(getattr(tend_on, f"d{side}_dt").data)
-        # total_* mirrors du_dt (the slow forcing, vertadv-free).
+        # total_* mirrors du_dt (the slow forcing).
         np.testing.assert_allclose(total, d_dt, rtol=0, atol=1e-12)
-        np.testing.assert_allclose(s, total + va, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(s, total + shear(va), rtol=1e-12, atol=1e-12)
 
 
 def test_flag_off_pe_closure_bit_exact_after_refactor():
@@ -515,8 +520,8 @@ def test_step_leaves_depth_mean_to_the_barotropic_solver(small_model_pieces, sch
 
 
 def test_step_default_stage_is_the_explicit_term_at_small_courant_numbers(small_model_pieces):
-    """One 60-s step with the stage and with the in-tendency term: the same sheared change of the
-    current, to a small part of the vertical term itself.  A flux in the stage fails this."""
+    """One 60-s step with the stage and with the in-tendency term: the same change of the current,
+    shear and depth mean, to a small part of the vertical term itself."""
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
         latlon_cgrid_ocean_baroclinic_tendencies,
     )
@@ -532,12 +537,10 @@ def test_step_default_stage_is_the_explicit_term_at_small_courant_numbers(small_
         state, grid, z_coord, Config(), dt=dt, momentum_only=True, diagnose_momentum=True)
     h = np.asarray(z_coord.dz_ref) / np.sum(np.asarray(z_coord.dz_ref))
 
-    def shear(x):
-        return x - (x @ h)[..., None]
-
-    term = np.abs(dt * shear(np.asarray(diag.vertadv_u.data))).max()
-    assert term > 1e-7
-    assert np.abs(shear(stage) - shear(explicit)).max() < 0.05 * term
+    for name, part in (("depth mean", lambda x: x @ h), ("shear", lambda x: x - (x @ h)[..., None])):
+        term = np.abs(dt * part(np.asarray(diag.vertadv_u.data))).max()
+        assert term > 1e-8, (name, term)
+        assert np.abs(part(stage) - part(explicit)).max() < 0.05 * term, name
 
 
 def test_nemo_advective_threads_the_bottom_face_mask_mode():
