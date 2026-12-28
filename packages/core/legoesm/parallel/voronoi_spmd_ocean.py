@@ -40,7 +40,7 @@ conservation fixer) route through the ``"spmd"`` halo backend armed on the
 device mesh (:func:`legoesm.parallel.reductions.spmd_reduce_axis`).
 
 Refusals (loud, at build time — never a silent serial fallback): a mesh not
-prepared for ``n_devices``; a ragged request on a backend without the operation; ``use_baroclinic_rho_ref`` (a device-local
+prepared for ``n_devices``; a ragged request off the GPU; ``use_baroclinic_rho_ref`` (a device-local
 horizontal mean); ``runoff_depth_spread_map`` (a per-cell static the model
 bakes in at construction).  ``normalize_freshwater`` IS supported: its eta and
 virtual-salt means take the owned-masked psum through the refresh context.
@@ -196,9 +196,10 @@ def _build_vertex_ppermute_schedule(partitions, n_dev, vertex_owner, max_lv):
     return perms_out, args_out
 
 
-#: Platforms whose XLA backend cannot compile ``ragged-all-to-all`` (jaxlib
-#: 0.10.0: "not supported by XLA:CPU ThunkEmitter").
-RAGGED_HALO_UNSUPPORTED = frozenset({"cpu"})
+#: Platforms the ragged exchange may run on: GPUs.  XLA:CPU cannot compile the
+#: operation (jaxlib 0.10.0: "not supported by XLA:CPU ThunkEmitter"); it was
+#: never tried on another backend.
+RAGGED_HALO_PLATFORMS = frozenset({"gpu", "cuda", "rocm"})
 
 
 def _resolve_ocean_halo_transport(halo_transport: str | None, n_dev: int,
@@ -207,9 +208,9 @@ def _resolve_ocean_halo_transport(halo_transport: str | None, n_dev: int,
     the default) or ``"ragged"`` (one ``ragged_all_to_all`` per entity class).
 
     ``None`` reads ``LEGOESM_MPAS_RAGGED_HALO``: ``"1"`` asks for ragged,
-    unset / ``"0"`` keeps ppermute, ``"auto"`` takes ragged up to the
-    atmosphere lane's device ceiling where the backend has the operation.
-    A direct request (``"1"`` or the argument) on a backend without it raises.
+    unset / ``"0"`` keeps ppermute, ``"auto"`` takes ragged on GPUs up to the
+    atmosphere lane's device ceiling.  A direct request (``"1"`` or the
+    argument) on another platform raises.
     """
     env = os.environ.get("LEGOESM_MPAS_RAGGED_HALO", "")
     auto = halo_transport is None and env == "auto"
@@ -218,15 +219,15 @@ def _resolve_ocean_halo_transport(halo_transport: str | None, n_dev: int,
     if halo_transport not in ("ppermute", "ragged"):
         raise ValueError(
             f"halo_transport={halo_transport!r}: must be 'ppermute' or 'ragged'")
-    missing = {d.platform for d in devices} & RAGGED_HALO_UNSUPPORTED
-    if halo_transport == "ragged" and missing:
+    foreign = {d.platform for d in devices} - RAGGED_HALO_PLATFORMS
+    if halo_transport == "ragged" and foreign:
         if auto:
             return "ppermute"
         raise NotImplementedError(
             "MPAS ocean SPMD: the ragged halo exchange (halo_transport='ragged' "
-            "or LEGOESM_MPAS_RAGGED_HALO=1) needs XLA's ragged-all-to-all, which "
-            f"the {'/'.join(sorted(missing))} backend cannot compile; use "
-            "'ppermute' (the default) or LEGOESM_MPAS_RAGGED_HALO=auto.")
+            "or LEGOESM_MPAS_RAGGED_HALO=1) runs on GPUs only, not on "
+            f"{'/'.join(sorted(foreign))} devices; use 'ppermute' (the default) "
+            "or LEGOESM_MPAS_RAGGED_HALO=auto.")
     return halo_transport
 
 
@@ -568,9 +569,9 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
     surface_forcing=None, sponge=None) -> state`` for a model whose ``mesh`` is
     the reordered + padded GLOBAL mesh of ``layout``.
 
-    Call-compatible with the lat-lon lane's ``spmd_step`` (``aux`` accepted and
-    ignored).  Forcing leaves: traced per-cell / per-edge arrays ride the entry
-    ``ppermute`` pack; CONCRETE per-cell arrays (closure constants such as the
+    Call-compatible with the lat-lon lane's ``spmd_step`` (``aux`` = the sharded
+    operands, ``spmd_step.aux`` when omitted).  Forcing leaves: traced per-cell /
+    per-edge arrays ride the entry pack; CONCRETE per-cell arrays (closure constants such as the
     sponge's ``T_ref`` / ``S_ref``) are localised once per array identity and
     passed as stacked device operands; scalars replicate.
 

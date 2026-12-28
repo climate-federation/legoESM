@@ -65,7 +65,7 @@ def _emulated_ragged_all_to_all(operand, output, input_offsets, send_sizes, outp
 def allow_ragged_on_cpu() -> None:
     """Lift the lane's refusal in this process (lowering needs no backend support)."""
     from legoesm.parallel import voronoi_spmd_ocean
-    voronoi_spmd_ocean.RAGGED_HALO_UNSUPPORTED = frozenset()
+    voronoi_spmd_ocean.RAGGED_HALO_PLATFORMS |= {"cpu"}
 
 
 def emulate_on_cpu() -> None:
@@ -266,7 +266,7 @@ def test_gpu_ocean_step_and_gradient_equal_ppermute(_restore_policy):
     check_step(2, min(_n_cuda(), 4), 3)
 
 
-def test_ragged_is_refused_where_the_backend_lacks_it():
+def test_ragged_is_refused_off_the_gpu():
     """CPU: a direct request raises, ``auto`` and the default keep ppermute, typos raise."""
     _run_4dev_subprocess("""
 import os
@@ -288,9 +288,9 @@ def transport(env=None, **kw):
 try:
     assert [transport(e) for e in (None, "", "0", "auto")] == ["ppermute"] * 4
     assert transport("1", halo_transport="ppermute") == "ppermute"
-    with pytest.raises(NotImplementedError, match="cpu backend cannot compile"):
+    with pytest.raises(NotImplementedError, match="GPUs only, not on cpu"):
         transport("1")
-    with pytest.raises(NotImplementedError, match="cpu backend cannot compile"):
+    with pytest.raises(NotImplementedError, match="GPUs only, not on cpu"):
         transport(halo_transport="ragged")
     with pytest.raises(ValueError, match="LEGOESM_MPAS_RAGGED_HALO"):
         transport("bogus")
