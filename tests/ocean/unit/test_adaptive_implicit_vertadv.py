@@ -360,7 +360,8 @@ def _diag_state(grid, z_coord):
     )
 
 
-def test_flag_on_reports_vertadv_but_keeps_only_its_depth_mean_in_du_dt():
+@pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
+def test_flag_on_reports_vertadv_but_keeps_only_its_depth_mean_in_du_dt(scheme):
     # Finding-1 fix: with the flag ON, the PE momentum budget must report
     # a NON-zero vertadv term (the start-of-step explicit estimate of the
     # step-level implicit operator) AND only its depth mean may be in du_dt:
@@ -376,7 +377,8 @@ def test_flag_on_reports_vertadv_but_keeps_only_its_depth_mean_in_du_dt():
     z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
     state = _diag_state(grid, z_coord)
 
-    cfg_off = LatLonCGridOceanConfig.from_flat(A_h=1.0e4, A_v=0.0, bottom_drag_r=0.0)
+    cfg_off = LatLonCGridOceanConfig.from_flat(
+        A_h=1.0e4, A_v=0.0, bottom_drag_r=0.0, vertical_momentum_scheme=scheme)
     cfg_on = cfg_off._replace(adaptive_implicit_vertadv=True)
 
     tend_off, diag_off = latlon_cgrid_ocean_baroclinic_tendencies(
@@ -519,22 +521,36 @@ def test_step_leaves_depth_mean_to_the_barotropic_solver(small_model_pieces, sch
     np.testing.assert_allclose(dmean(on.u.data), dmean(off.u.data), rtol=0, atol=1e-7)
 
 
-def test_step_default_stage_is_the_explicit_term_at_small_courant_numbers(small_model_pieces):
+# momentum settings of the tripole production card (orca1_faithful_card.sbatch)
+_TRIPOLE_CARD = dict(vertical_momentum_scheme="nemo_advective", momentum_time_integrator="rk3",
+                     ke_gradient_scheme="hollingsworth", barotropic_solver="implicit_cn")
+
+
+@pytest.mark.parametrize("tripole, options", [
+    (False, {}), (False, {"vertical_momentum_scheme": "nemo_advective"}), (True, _TRIPOLE_CARD),
+], ids=["default", "nemo_advective", "tripole_card"])
+def test_step_stage_is_the_explicit_term_at_small_courant_numbers(
+        small_model_pieces, tripole, options):
     """One 60-s step with the stage and with the in-tendency term: the same change of the current,
     shear and depth mean, to a small part of the vertical term itself."""
+    from legoesm.grids.tripole import create_synthetic_tripole
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
         latlon_cgrid_ocean_baroclinic_tendencies,
     )
     grid, z_coord, state, Config, Model = small_model_pieces
+    if tripole:
+        grid = create_synthetic_tripole(n_lat=20, n_lon=40)
+    config = Config().replace_flat(**options)
     u0 = np.asarray(state.u.data)
     jj, ii, kk = np.meshgrid(*(np.arange(n) for n in u0.shape), indexing="ij")
     u0 = (0.5 * np.sin(2 * np.pi * ii / (u0.shape[1] - 1)) * np.cos(np.pi * kk / u0.shape[2])
-          * np.asarray(state.u_mask.data)[..., None])
+          * (jj < u0.shape[0] - 4) * np.asarray(state.u_mask.data)[..., None])
     state, dt = state._replace(u=state.u.replace(data=jnp.asarray(u0))), 60.0
-    stage, explicit = (np.asarray(Model(grid, z_coord, Config(adaptive_implicit_vertadv=on)).step(
-        state, dt=dt).u.data) for on in (True, False))
+    stage, explicit = (np.asarray(Model(
+        grid, z_coord, config.replace_flat(adaptive_implicit_vertadv=on)).step(
+            state, dt=dt).u.data) for on in (True, False))
     _, diag = latlon_cgrid_ocean_baroclinic_tendencies(
-        state, grid, z_coord, Config(), dt=dt, momentum_only=True, diagnose_momentum=True)
+        state, grid, z_coord, config, dt=dt, momentum_only=True, diagnose_momentum=True)
     h = np.asarray(z_coord.dz_ref) / np.sum(np.asarray(z_coord.dz_ref))
 
     for name, part in (("depth mean", lambda x: x @ h), ("shear", lambda x: x - (x @ h)[..., None])):
@@ -565,4 +581,12 @@ def test_aimp_refused_with_implicit_unsplit(small_model_pieces, scheme):
                             vertical_momentum_scheme=scheme,
                             barotropic_solver="implicit_unsplit")
     with pytest.raises(ValueError, match="implicit_unsplit"):
+        Model(grid, z_coord, cfg)
+
+
+def test_aimp_refused_with_weno_and_the_nemo_form(small_model_pieces):
+    grid, z_coord, state, Config, Model = small_model_pieces
+    cfg = Config().replace_flat(adaptive_implicit_vertadv=True, momentum_advection="weno5",
+                                vertical_momentum_scheme="nemo_advective")
+    with pytest.raises(ValueError, match="WENO tendency builds"):
         Model(grid, z_coord, cfg)

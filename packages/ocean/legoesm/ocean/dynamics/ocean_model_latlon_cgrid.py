@@ -5168,6 +5168,15 @@ class LatLonCGridOceanModel:
                 "step level), so the explicit tendency would never be "
                 "applied. Choose one.",
             )
+        if (_vert_mom_scheme == "nemo_advective"
+                and getattr(config, "adaptive_implicit_vertadv", False)
+                and config.momentum_advection.startswith("weno")):
+            raise ValueError(
+                "vertical_momentum_scheme='nemo_advective' with "
+                "adaptive_implicit_vertadv=True needs momentum_advection="
+                "'vector_invariant' or 'flux_form': the WENO tendency builds "
+                "its own vertical term, so the depth mean the adaptive stage "
+                "leaves to the barotropic solver would be lost.")
 
         # The lat-lon C-grid applies OceanSurfaceForcing.tau/q_net/salt DIRECTLY
         # in its dynamics (+ the freshwater= arg for eta + virtual salt), so it
@@ -6773,9 +6782,8 @@ class LatLonCGridOceanModel:
             precision (verified by
             ``tests/ocean/unit/test_momentum_diagnostics_closure.py``)
             UNLESS ``config.adaptive_implicit_vertadv`` is set, in which
-            case ``vertadv_{u,v}`` is a diagnostic-only start-of-step
-            estimate excluded from ``du_dt`` and the closure becomes
-            ``Σ (components except vertadv) == du_dt`` (see
+            case ``du_dt`` holds only the depth mean of the start-of-step
+            estimate ``vertadv_{u,v}`` (see
             ``MomentumTendencyDiagnostics`` and
             ``latlon_cgrid_ocean_baroclinic_tendencies`` docstrings).
 
