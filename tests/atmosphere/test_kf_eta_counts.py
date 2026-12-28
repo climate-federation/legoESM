@@ -310,27 +310,37 @@ def test_timec_members_where_only_one_fires(upper, dtype):
         assert all(np.isfinite(float(x)) for x in g)
 
 
-@pytest.mark.parametrize("nk", [3, 4, 5, 6, 7])
-def test_base_donor_borrow_conserves_when_the_donor_is_the_borrower(monkeypatch, nk):
-    """C-KLCL2s: the lower base can be the borrowing level or the one below it;
-    the averaged borrow still conserves water (planted negative vapour)."""
-    orig = kfe._upstream_step
-    seen = []
+def test_base_donor_borrow_conserves_when_the_base_is_the_layer_below(monkeypatch):
+    """C-KLCL2s: just above the cloud base the layer below and the base donor are
+    one layer, which must give everything once.  Negative vapour is planted there,
+    and half of the cloud tops are put there: only a top borrows from the base."""
+    w = _DEFAULT._replace(closure_lcl_width=1.0)
+    top_weights, upstream_step = kfe._top_weights, kfe._upstream_step
+
+    def low_tops(E1, E2, s_ex, CW, kk, K, LCL, KX, KPBL, let_fixed=None):
+        W = top_weights(E1, E2, s_ex, CW, kk, K, LCL, KX, KPBL, let_fixed)
+        low = kk == jnp.maximum(LCL, KPBL) + 1
+        return 0.5 * W + 0.5 * jnp.sum(W) * (low[:, None] & low[None, :])
+
+    monkeypatch.setattr(kfe, "_top_weights", low_tops)
+    o = _wind_column(7.3, w)
+    nk = int(jnp.maximum(o["lcl"][0], o["kpbl"][0])) + 1
 
     def planted(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD, uw=None):
-        out = orig(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD, uw)
-        # move vapour (values below 0.1) from level nk to nk + 1: mass-neutral
-        is_q = jnp.max(jnp.abs(X)) < 0.1
-        d = jnp.where(is_q & (jnp.max(X) > 1e-3), (out[nk] + 1e-5) / 64.0, 0.0)
-        r = EMSD[nk + 1] / jnp.where(EMSD[nk] > 0, EMSD[nk], 1.0)
-        seen.append(1)
-        return out.at[nk].add(-d).at[nk + 1].add(d * r)
+        out = upstream_step(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD, uw)
+        # move all vapour of level nk, and 1e-5 more, up one level: mass-neutral
+        is_q = (jnp.max(jnp.abs(X)) < 0.1) & (jnp.max(X) > 1e-3)
+        d = jnp.where(is_q, out[nk] + 1e-5, 0.0)
+        return out.at[nk].add(-d).at[nk + 1].add(d * EMSD[nk + 1] / EMSD[nk])
 
     monkeypatch.setattr(kfe, "_upstream_step", planted)
-    w = _DEFAULT._replace(closure_lcl_width=1.0)
     o = _wind_column(7.3, w)
-    assert bool(o["fired"][0]) and seen
+    assert bool(o["fired"][0])
+    assert int(o["klcl_adj"][0]) in (nk - 1, nk)                # one of the two bases is nk - 1
+    left = _FX["q"][0, ::-1][nk - 1] + float(o["dqdt"][0, nk - 1] * o["timec"][0])
+    assert abs(left) < 1e-6                                     # the borrow left its floor there
     res, scale = _water(o, np.asarray(_FX["dz_bu"][:1] * _FX["rhoe_L_bu"][:1]))
+    print("water residual / exchange", res / scale)
     assert np.all(res <= 1e-12 * scale)
 
 
