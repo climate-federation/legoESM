@@ -6382,6 +6382,26 @@ def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
         assert name in _errors_of(on._replace(**bad)), bad
 
 
+def test_land_canopy_sw_scheme_round_trip_and_refusal():
+    """Ryu's light by default, CLM5's in the CAM-like deck; refused without the brightness
+    and the plant constants it shares."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_canopy_sw_scheme == "ryu"
+    assert "land_canopy_sw_scheme" not in load_yaml_config(str(deck.with_name("amip_production.yaml")), p)
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_canopy_sw_scheme == "clm5" and "land_canopy_sw_scheme" not in _errors_of(on)
+    assert build("--land-canopy-sw-scheme", "ryu").land_canopy_sw_scheme == "ryu"
+    assert "Unknown land_canopy_sw_scheme" in _errors_of(on._replace(land_canopy_sw_scheme="clm4"))
+    for off in (dict(land_canopy_two_stream_albedo=False), dict(land_canopy_plant_constants="calibrated")):
+        assert "land_canopy_sw_scheme='clm5' requires" in _errors_of(on._replace(**off)), off
+
+
 def _errors_of(cfg):
     try:
         cfg.validate_strict()
