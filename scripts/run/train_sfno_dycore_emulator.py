@@ -67,7 +67,7 @@ VALIDATION_YEARS = (1958, 1978, 1998, 2018)
 TEST_YEARS = (1959, 1979, 1999, 2020)
 N_STATIC = 3  # surface height, sin(lat), cos(lat)
 WIND_SCALARS = ("inputs", "both")
-LATER_DEGREE = 40  # two stages: highest degree of the predicted change the rates see
+LATER_DEGREE = 85  # two stages: highest degree of the predicted change the rates see (470 km)
 # Environment switches that change how the transforms are summed; part of the
 # run's identity.
 PRECISIONS = ("double", "single")
