@@ -1438,16 +1438,19 @@ def _held_surface_air(held, sigma_coord, height_form, current):
     from ``PhysicsState.surface_air`` of the step before, from ``current`` (u, v, T,
     q_v, p_s) where no step has been; ``rho = p / (R_d T)`` without the vapour
     (camsrfexch.F90 ``cam_out%rho``), ``z`` above the surface [m].  ``T`` is handed so
-    that the laws' potential temperature, ``T + g z / c_p``, is CESM's ``T (p_s/p)^kappa``
-    (``cam_out%thbot``); it moves by less than 0.01 K."""
+    that the laws' potential temperature, ``T + g z / c_p``, is CESM's ``cam_out%thbot =
+    T p_s^kappa / <p^kappa>``, with FV's mean over the layer in ln p (dp_coupling.F90:366
+    ``pic / pkzxy``); it moves by less than 0.01 K."""
     seen = held[:, 2] > 0.0
     u, v, T, q_v, p_s = (jnp.where(seen, held[:, i].astype(c.dtype), c)
                          for i, c in enumerate(current))
-    z_full, _ = _compute_heights_from_sigma(
-        T[:, None], sigma_coord.pressure_at_half(p_s)[:, -2:], q_v=q_v[:, None], form=height_form)
+    p_half, kappa = sigma_coord.pressure_at_half(p_s)[:, -2:], constants.kappa
+    z_full, _ = _compute_heights_from_sigma(T[:, None], p_half, q_v=q_v[:, None], form=height_form)
     z, p = z_full[:, 0], sigma_coord.pressure_at_full(p_s)[:, -1]
     rho = p / (constants.R_d * T)
-    T = T * (p_s / p) ** constants.kappa - constants.g / constants.c_pd * z
+    top, ground = p_half[:, 0], p_half[:, 1]
+    pk_mean = (ground ** kappa - top ** kappa) / (kappa * jnp.log(ground / top))
+    T = T * ground ** kappa / pk_mean - constants.g / constants.c_pd * z
     return u, v, T, q_v, rho, z, p, p_s
 
 
