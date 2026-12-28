@@ -91,6 +91,18 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Lat-lon and MPAS oceans: the default vertical momentum term fits the horizontal ones.**
+  `vertical_momentum_scheme="upwind_perturbation"` computed the flux `-d(w u')/dz` next to the
+  vector-invariant horizontal terms, whose partner is `-w du/dz`. The difference speeds up every
+  current on diverging water. Strong friction hid it; with the friction of the OMIP production cards
+  1-degree runs blew up within 6 to 15 days. The default now follows `momentum_advection`:
+  `-w du/dz` (first-order upwind) for `vector_invariant`, the flux for `flux_form`. With
+  `adaptive_implicit_vertadv` it also hands the depth mean of the term to the barotropic solver, and
+  that option is refused with `barotropic_solver="implicit_unsplit"`, which would skip the term.
+  **Results change** for coupled, `run_omip.py`, MPAS and idealised runs that name no vertical scheme.
+  The OMIP production cards name `nemo_advective` and do not change. Known defect, not changed:
+  `nemo_advective` with `adaptive_implicit_vertadv` still withholds that depth mean.
+
 - **Cube grid: winds at the cube corners, gradient at the north pole.** On the
   FV3 grid (`gnomonic="ed"`, the cube ocean's grid) `center_to_dgrid_vector`
   read the halo wind next to each cube corner half a cell off and averaged in a
