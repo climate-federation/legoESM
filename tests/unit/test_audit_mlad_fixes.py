@@ -549,8 +549,8 @@ class _TinyModel(eqx.Module):
 
 class TestMakeTrainStepDonation:
     def test_two_steps_reuse_grid_and_optimizer(self):
-        """grid + optimizer are closed over (not donatable args), so calling the
-        jitted step twice must not hit a deleted-buffer error from donation."""
+        """The grid is the argument that is not donated and the optimizer is closed
+        over, so calling the jitted step twice must not hit a deleted-buffer error."""
         grid = create_gaussian_grid(n_max=8)
         n_lat, n_lon = grid.n_lat, grid.n_lon
         n_ch = 3
@@ -563,7 +563,74 @@ class TestMakeTrainStepDonation:
         bi = jnp.ones((2, n_lat, n_lon, n_ch))
         bt = jnp.zeros((2, n_lat, n_lon, n_ch))
         model, opt_state, loss0 = step(model, opt_state, bi, bt)
-        # Reuse the SAME grid + optimizer (closed over) for a second step.
+        # Reuse the SAME grid + optimizer for a second step.
         bi2 = jnp.ones((2, n_lat, n_lon, n_ch)) * 0.5
         model, opt_state, loss1 = step(model, opt_state, bi2, bt)
         assert jnp.isfinite(loss0) and jnp.isfinite(loss1)
+
+    def test_the_grid_is_no_constant_of_the_compiled_step(self):
+        """Its Legendre tables would be loaded outside the memory JAX reserves."""
+        import re
+        from legoesm.ml.sfno import SFNO, SFNOConfig
+        grid = create_gaussian_grid(n_max=20)
+        model = SFNO(SFNOConfig(in_channels=2, out_channels=2, embed_dim=4, n_blocks=1),
+                     grid, key=jax.random.PRNGKey(0))
+        opt = create_optimizer(TrainingConfig(warmup_steps=1, total_steps=10))
+        x = jnp.ones((1, grid.n_lat, grid.n_lon, 2))
+        step = make_train_step(opt, grid)
+        text = step.func.lower(*step.args, model, opt.init(eqx.filter(model, eqx.is_array)),
+                               x, 2.0 * x).as_text()
+        sizes = [int(np.prod([int(d) for d in dims.split("x")[:-1]] or [1])) for dims in re.findall(
+            r"stablehlo\.constant dense.*: tensor<((?:\d+x)*)", text)]
+        assert sizes and max(sizes) < grid.n_lat * grid.n_lon, max(sizes)
+
+
+class TestFullShapeMaskAreaWeightedMSE:
+    """A mask of the prediction's own shape (per-channel validity)."""
+
+    def _data(self):
+        pred = jax.random.normal(jax.random.PRNGKey(0), (2, 6, 8, 3))
+        target = jax.random.normal(jax.random.PRNGKey(1), (2, 6, 8, 3))
+        weights = jnp.abs(jax.random.normal(jax.random.PRNGKey(2), (6,))) + 0.1
+        return pred, target, weights
+
+    def test_is_the_weighted_mean_over_the_kept_entries(self):
+        pred, target, weights = self._data()
+        mask = (jax.random.uniform(jax.random.PRNGKey(3), pred.shape) > 0.4).astype(pred.dtype)
+        w = np.broadcast_to(np.asarray(weights)[:, None, None], pred.shape) * np.asarray(mask)
+        ref = np.sum(np.asarray((pred - target) ** 2) * w) / np.sum(w)
+        got = area_weighted_mse(pred, target, weights, mask=mask)
+        np.testing.assert_allclose(got, ref, rtol=1e-6)
+        # a masked entry cannot matter, however wrong the prediction is there
+        bad = jnp.where(mask == 0.0, 1e6, pred)
+        np.testing.assert_allclose(area_weighted_mse(bad, target, weights, mask=mask), got,
+                                   rtol=1e-6)
+        assert float(area_weighted_mse(bad, target, weights)) > 1e6
+
+    def test_agrees_with_the_spatial_mask_it_generalises(self):
+        pred, target, weights = self._data()
+        spatial = jnp.zeros((6, 8)).at[1:4, 2:6].set(1.0)
+        full = jnp.broadcast_to(spatial[..., None], pred.shape)
+        np.testing.assert_allclose(area_weighted_mse(pred, target, weights, mask=full),
+                                   area_weighted_mse(pred, target, weights, mask=spatial),
+                                   rtol=1e-6)
+
+    def test_train_step_takes_the_mask(self):
+        import optax
+        from legoesm.grids.gaussian import create_gaussian_grid
+        from legoesm.ml.sfno import SFNO, SFNOConfig
+        from legoesm.ml.training import make_train_step
+        grid = create_gaussian_grid(n_max=6)
+        model = SFNO(SFNOConfig(in_channels=2, out_channels=2, embed_dim=4, n_blocks=1),
+                     grid, key=jax.random.PRNGKey(0))
+        opt = optax.sgd(0.0)
+        x = jax.random.normal(jax.random.PRNGKey(1), (1, grid.n_lat, grid.n_lon, 2),
+                              dtype=jnp.float32)
+        y = x + 1.0
+        mask = jnp.zeros_like(x).at[..., 0].set(1.0)
+        step = make_train_step(opt, grid)
+        state = opt.init(eqx.filter(model, eqx.is_array))
+        pred = jax.vmap(lambda v: model(v, grid))(x)
+        ref = area_weighted_mse(pred[..., :1], y[..., :1], grid.weights)
+        _, _, masked = step(model, state, x, y.at[..., 1].set(1e6), mask)
+        np.testing.assert_allclose(masked, ref, rtol=1e-5)
