@@ -71,13 +71,17 @@ def _n_sed_max():
     return ThompsonConfig().sed_substeps_max
 
 
-def _call(a, dt, opt, aero=AERO):
-    """The one place that calls the kernel."""
+def _call(a, dt, opt, aero=AERO, form="wrf"):
+    """The one place that calls the kernel: with WRF's own switches (the hard limit of
+    RULE 5), or with ``form="smooth"`` in the differentiable default."""
     from legoesm.atmosphere.physics.microphysics.thompson_wrf import thompson_wrf_step
-    from legoesm.atmosphere.physics.microphysics.thompson_wrf_smooth import THOMPSON_HARD
-    kw.setdefault("smoothing", THOMPSON_HARD)       # WRF's own switches (RULE 5 hard limit)
+    from legoesm.atmosphere.physics.microphysics.thompson_wrf_smooth import (
+        THOMPSON_HARD,
+        ThompsonSmoothing,
+    )
     return thompson_wrf_step(*(a[v] for v in FIN), dt, n_sed_max=_n_sed_max(),
                              cloud_sed_to_rain=False, aer_init_opt=opt,
+                             smoothing={"wrf": THOMPSON_HARD, "smooth": ThompsonSmoothing()}[form],
                              **{v: a[v] for v in aero})
 
 
@@ -256,15 +260,16 @@ def _cells():
     }
 
 
+@pytest.mark.parametrize("form", ["wrf", "smooth"])
 @pytest.mark.parametrize("name", ["koop", "dust", "activation", "evaporation"])
-def test_new_paths_close_water_heat_and_number(name):
+def test_new_paths_close_water_heat_and_number(name, form):
     """Each aerosol path alone, in a cell where nothing else acts: the mass
     that leaves one species arrives in the other, its latent heat warms the air
     of heat capacity cp(1+0.887 qv), and every new crystal or droplet is taken
     from (or an evaporated one given back to) the aerosol it came from."""
     from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
     a, heat, src, dst, n_src, n_dst = _cells()[name]
-    out = _call(a, 60.0, 1)
+    out = _call(a, 60.0, 1, form=form)
     d = {v: np.asarray(getattr(out, v) - a[v]) for v in STATE}
     moved = d[dst]
     assert np.all(moved > 0.0), d
@@ -277,12 +282,14 @@ def test_new_paths_close_water_heat_and_number(name):
     assert np.all(d[n_dst] > 0.0)
 
 
+@pytest.mark.parametrize("form", ["wrf", "smooth"])
 @pytest.mark.parametrize("tag", SETS)
-def test_water_and_heat_close_in_every_level(tag):
+def test_water_and_heat_close_in_every_level(tag, form):
     """All processes of a level together, for every level of the fixture, made
     1e15 m deep so that nothing falls out.  Left out is what WRF itself does
     not close (list with sizes in the module docstring of thompson_wrf): levels
-    in which rain meets snow or cloud ice, negative input and, for the heat,
+    in which rain meets snow or cloud ice (these close in the smooth form),
+    negative input and, for the heat,
     levels above 0 C.  Bounds: a species below R1 = 1e-12 kg/kg is dropped at
     the start and at the end of the step (five species); every stage takes the
     latent heat of its own temperature, 8e-4 of it per K."""
@@ -290,18 +297,19 @@ def test_water_and_heat_close_in_every_level(tag):
     from legoesm.atmosphere.physics.microphysics import thompson_wrf_tables as W
     a, dt, opt = _inputs(tag)
     a = dict(a, dz=jnp.full_like(a["dz"], 1.0e15))
-    out = _call(a, dt, opt)
+    out = _call(a, dt, opt, form=form)
     x = {v: np.asarray(a[v]) for v in STATE}
     d = {v: np.asarray(getattr(out, v)) - x[v] for v in STATE}
-    closes = (~((x["qr"] > W.R1) & ((x["qs"] > W.R1) | (x["qi"] > W.R1)))
-              & np.all([x[q] >= 0.0 for q in WATER], axis=0))
+    closes = np.all([x[q] >= 0.0 for q in WATER], axis=0)
+    if form == "wrf":
+        closes &= ~((x["qr"] > W.R1) & ((x["qs"] > W.R1) | (x["qi"] > W.R1)))
     water = np.abs(sum(d[q] for q in WATER))[closes]
     ice, liquid = d["qi"] + d["qs"] + d["qg"], d["qc"] + d["qr"]
     lvap = W.LVAP0 + (constants.c_pi - constants.c_pw) * (x["T"] - W.T_0)
     miss = np.abs(W.CP * (1.0 + 0.887 * x["qv"]) * d["T"] - W.LSUB * ice - lvap * liquid)
     gross = W.LSUB * np.abs(ice) + lvap * np.abs(liquid)
     cold = closes & (x["T"] < W.T_0) & (gross > 1.0)          # 1 J/kg is 1 mK
-    print(tag, f"{closes.sum()} of {closes.size} levels, water {water.max():.1e} kg/kg;",
+    print(tag, form, f"{closes.sum()} of {closes.size} levels, water {water.max():.1e} kg/kg;",
           f"{cold.sum()} levels, heat {(miss / np.where(cold, gross, 1.0))[cold].max(initial=0.0):.1e}")
     assert closes.sum() >= closes.size // 2
     assert np.all(water <= 10.0 * W.R1)

@@ -898,6 +898,18 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     prs_rcs = jnp.where(rcs, jnp.where(cold_w, prs_rcs_c, prs_rcs_w), 0.0)
     prg_rcs = jnp.where(rcs & cold_w, prg_rcs_c, 0.0)
     pnr_rcs = jnp.where(rcs & cold_w, pnr_rcs_c, 0.0)
+    if sm.conserving_collisions:
+        # one collision, one extent: the sum of the three masses is 0 before and after
+        # the limits (WRF cuts each of them by itself)
+        r_to_s, r_to_g, s_to_g = tmr_racs2 + tcr_sacr2, tmr_racs1 + tcr_sacr1, tcs_racs1 + tms_sacr1
+        r_loss = jnp.where(cold_w, r_to_s + r_to_g, r_to_s - s_to_g)
+        s_gain = r_to_s - s_to_g
+        extent = jnp.where(rcs, jnp.minimum(SM.share(r_loss, rr * odts),
+                                            SM.share(-s_gain, rs * odts)), 0.0)
+        prr_rcs, prs_rcs = -extent * r_loss, extent * s_gain
+        prg_rcs = jnp.where(cold_w, extent * (r_to_g + s_to_g), 0.0)
+        pnr_rcs = jnp.where(cold_w, jnp.minimum(nr_k * odts, extent * (
+            tsn("tnr_racs1") + tsn("tnr_racs2") + tsn("tnr_sacr1") + tsn("tnr_sacr2"))), 0.0)
 
     # rain collecting graupel.  The oracle reads tcg_racg(idx_g1, idx_g,
     # idx_bg(k), idx_r1, idx_r) with idx_bg(k) = idx_bg1 = 5 although for
@@ -1142,24 +1154,40 @@ def thompson_wrf_step(T, p, dz, w, qv, qc, qi, qr, qs, qg, ni, nr, dt,
     sump = pri_ide - prs_iau - prs_sci - pri_rci
     pri_ide, prs_iau, prs_sci, pri_rci = limit(
         sump, -ri * odts, L_qi, [pri_ide, prs_iau, prs_sci, pri_rci])
-    sump = -prg_rfz - pri_rfz - prr_rci + prr_rcs + prr_rcg
-    prg_rfz, pri_rfz, prr_rci, prr_rcs, prr_rcg = limit(
-        sump, -rr * odts, L_qr, [prg_rfz, pri_rfz, prr_rci, prr_rcs, prr_rcg])
-    sump = prs_sde - prs_ihm - prr_sml + prs_rcs
-    prs_sde, prs_ihm, prr_sml, prs_rcs = limit(
-        sump, -rs * odts, L_qs, [prs_sde, prs_ihm, prr_sml, prs_rcs])
-    sump = prg_gde - prg_ihm - prr_gml + prg_rcg
-    prg_gde, prg_ihm, prr_gml, prg_rcg = limit(
-        sump, -rg * odts, L_qg, [prg_gde, prg_ihm, prr_gml, prg_rcg])
+    if sm.conserving_collisions:
+        # as WRF, but a limit scales every term of a collision, not only that of the
+        # species which runs out; a gain that a later limit may cut does not count
+        sump = (-prg_rfz - pri_rfz - prr_rci + jnp.minimum(prr_rcs, 0.0)
+                + jnp.minimum(prr_rcg, 0.0))
+        prg_rfz, pri_rfz, prr_rci, prr_rcs, prs_rcs, prg_rcs, pnr_rcs, prr_rcg, prg_rcg = limit(
+            sump, -rr * odts, L_qr,
+            [prg_rfz, pri_rfz, prr_rci, prr_rcs, prs_rcs, prg_rcs, pnr_rcs, prr_rcg, prg_rcg])
+        sump = prs_sde - prs_ihm - prr_sml + prs_rcs
+        prs_sde, prs_ihm, prr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs = limit(
+            sump, -rs * odts, L_qs, [prs_sde, prs_ihm, prr_sml, prr_rcs, prs_rcs, prg_rcs, pnr_rcs])
+        sump = prg_gde - prg_ihm - prr_gml + prg_rcg
+        prg_gde, prg_ihm, prr_gml, prr_rcg, prg_rcg = limit(
+            sump, -rg * odts, L_qg, [prg_gde, prg_ihm, prr_gml, prr_rcg, prg_rcg])
+        prg_rci = pri_rci + prr_rci
+    else:
+        sump = -prg_rfz - pri_rfz - prr_rci + prr_rcs + prr_rcg
+        prg_rfz, pri_rfz, prr_rci, prr_rcs, prr_rcg = limit(
+            sump, -rr * odts, L_qr, [prg_rfz, pri_rfz, prr_rci, prr_rcs, prr_rcg])
+        sump = prs_sde - prs_ihm - prr_sml + prs_rcs
+        prs_sde, prs_ihm, prr_sml, prs_rcs = limit(
+            sump, -rs * odts, L_qs, [prs_sde, prs_ihm, prr_sml, prs_rcs])
+        sump = prg_gde - prg_ihm - prr_gml + prg_rcg
+        prg_gde, prg_ihm, prr_gml, prg_rcg = limit(
+            sump, -rg * odts, L_qg, [prg_gde, prg_ihm, prr_gml, prg_rcg])
+        ratio = jnp.minimum(jnp.abs(prr_rcg), jnp.abs(prg_rcg))
+        prr_rcg = ratio * jnp.where(jnp.signbit(prr_rcg), -1.0, 1.0)
+        prg_rcg = -prr_rcg
+        ratio = jnp.minimum(jnp.abs(prr_rcs), jnp.abs(prs_rcs))
+        prr_rcs_e = ratio * jnp.where(jnp.signbit(prr_rcs), -1.0, 1.0)
+        wet_hot = twet > T_0
+        prr_rcs = jnp.where(wet_hot, prr_rcs_e, prr_rcs)
+        prs_rcs = jnp.where(wet_hot, -prr_rcs_e, prs_rcs)
     pri_ihm = prs_ihm + prg_ihm
-    ratio = jnp.minimum(jnp.abs(prr_rcg), jnp.abs(prg_rcg))
-    prr_rcg = ratio * jnp.where(jnp.signbit(prr_rcg), -1.0, 1.0)
-    prg_rcg = -prr_rcg
-    ratio = jnp.minimum(jnp.abs(prr_rcs), jnp.abs(prs_rcs))
-    prr_rcs_e = ratio * jnp.where(jnp.signbit(prr_rcs), -1.0, 1.0)
-    wet_hot = twet > T_0
-    prr_rcs = jnp.where(wet_hot, prr_rcs_e, prr_rcs)
-    prs_rcs = jnp.where(wet_hot, -prr_rcs_e, prs_rcs)
 
     # ---------------- tendencies -----------------------------
     orho = 1.0 / rho

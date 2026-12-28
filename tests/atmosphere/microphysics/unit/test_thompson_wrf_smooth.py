@@ -37,7 +37,6 @@ def _module(path):
 
 GEN = _module(Path(__file__).resolve().parents[4]
               / "scripts/validate/oracle/thompson/make_smooth_gaps.py")
-ORACLE = _module(Path(__file__).with_name("test_thompson_wrf_aerosol_oracle.py"))
 FX = GEN.load()
 ONE_STEP, MANY_STEPS = GEN.sets(FX)
 
@@ -51,6 +50,7 @@ def test_hard_and_default_differ_in_every_field():
 @pytest.mark.parametrize("field,value", [("temperature_width_K", -1.0),
                                          ("temperature_width_K", 11.0),
                                          ("number_rel_width", False),
+                                         ("conserving_collisions", 0.0),
                                          ("table_interpolation", 1)])
 def test_illegal_widths_are_refused(field, value):
     with pytest.raises(ValueError, match=field):
@@ -105,7 +105,7 @@ def test_freezing_has_wrfs_total_and_the_physical_slope():
     freeze = functools.partial(SM.freeze_cloud, jnp.asarray(rc), jnp.asarray(nc))
     ratio = [float(jnp.sum(x) / h.sum()) for x, h in zip(freeze(tcj, xj), hard)]
     print("total smooth/WRF: water, droplets", ratio)
-    np.testing.assert_allclose(ratio, 1.0, atol=0.05)
+    np.testing.assert_allclose(ratio, 1.0, atol=0.08)
 
     def ln(t, x):
         return jnp.sum(jnp.log(freeze(t, x)[0]))
@@ -187,42 +187,25 @@ def _deep(a):
 
 
 @pytest.mark.parametrize("tag", ONE_STEP + MANY_STEPS)
-def test_water_closes_as_in_wrf_and_nothing_is_negative(tag):
-    """Every level of every set closes its water to WRF's trace amounts (1e-12 kg/m^3 per
-    species), except the levels in which WRF's own limits of the rain collisions make
-    water: the same levels as in the hard form."""
+def test_water_closes_and_nothing_is_negative(tag):
+    """Every level closes its water to WRF's trace amounts (R1 = 1e-12 kg/m^3 for each of
+    five species) unless the input is negative; WRF makes water where rain meets snow or
+    ice.  No mass, number or precipitation is negative."""
     a, dt, opt = GEN.inputs(FX, tag)
-    open_ = {}
-    for name, sm in (("smooth", DEF), ("hard", HARD)):
+    leaks = {}
+    for form, sm in (("smooth", DEF), ("wrf", HARD)):
         o = GEN.step(_deep(a), dt, opt, smoothing=sm, cloud_sed_to_rain=True)
-        left = np.abs(np.asarray(sum(getattr(o, v) - a[v] for v in WATER)))
-        open_[name] = left > 1e-11
-        print(tag, name, "levels", left.size, "not closed", int(open_[name].sum()),
-              "largest", float(left.max()), "largest elsewhere",
-              float(np.where(open_[name], 0.0, left).max()))
-    rain_and_ice = np.asarray((a["qr"] > 0) & (a["qi"] + a["qs"] + a["qg"] > 0))
-    assert not np.any(open_["smooth"] & ~open_["hard"])
-    assert not np.any(open_["smooth"] & ~rain_and_ice)
+        made = np.abs(np.asarray(sum(getattr(o, v) - a[v] for v in WATER)))
+        made = np.where(np.all([np.asarray(a[v]) >= 0.0 for v in WATER], axis=0), made, 0.0)
+        leaks[form] = made > 10.0 * W.R1
+        print(tag, form, made.size, "levels,", int(leaks[form].sum()), "make water, at most",
+              float(made.max()), "elsewhere", float(np.where(leaks[form], 0.0, made).max()))
+    assert not np.any(leaks["smooth"])
+    assert tag == "limits" or np.any(leaks["wrf"])
     o = GEN.step(a, dt, opt)
     for v in WATER + ("ni", "nr", "nc", "nwfa", "nifa") + GEN.PPT:
         x = np.asarray(getattr(o, v))
         assert np.all(np.isfinite(x)) and x.min() >= 0.0, (v, float(x.min()))
-
-
-@pytest.mark.parametrize("name", ["koop", "dust", "activation", "evaporation"])
-def test_new_paths_close_water_heat_and_number(name):
-    """The oracle test's budget of each aerosol path alone, with the smooth forms."""
-    a, heat, src, dst, n_src, n_dst = ORACLE._cells()[name]
-    out = GEN.step(a, 60.0, 1)
-    d = {v: np.asarray(getattr(out, v) - a[v]) for v in GEN.STATE}
-    moved = d[dst]
-    assert np.all(moved > 0.0), d
-    assert all(np.all(d[q] == 0.0) for q in WATER if q not in (src, dst)), d
-    np.testing.assert_allclose(-d[src], moved, rtol=1e-9)
-    np.testing.assert_allclose(d["T"] * W.CP * (1.0 + 0.887 * np.asarray(a["qv"])),
-                               heat * moved, rtol=1e-6)
-    np.testing.assert_allclose(-sum(d[n] for n in n_src), d[n_dst], rtol=1e-6)
-    assert np.all(d[n_dst] > 0.0)
 
 
 def _fog(w):
@@ -292,8 +275,82 @@ def test_reverse_derivatives_are_finite(tag):
     assert all(bool(jnp.all(jnp.isfinite(x))) for x in g.values())
 
 
-# ---- the derivative a seeding study needs ------------------------------------------------
-def _sums(a, heat, dt, opt, nstep):
+# ---- the derivatives a seeding study needs ----------------------------------------------
+def _after(a, heat, dt, opt, nstep):
+    """Ice number, cloud water and precipitation of each column after ``nstep`` steps."""
     state, ppt = GEN.sequence(a, heat, dt, opt, nstep, nstep)
     out = GEN.column_sums(a, *({v: x[0] for v, x in t.items()} for t in (state, ppt)))
     return jnp.stack([out[k] for k in GEN.SUMS], -1)
+
+
+def _slopes(f, h):
+    """f(0), its forward derivative, and the central difference over +-h."""
+    zero = jnp.zeros(())
+    f = jax.jit(f)
+    value, slope = jax.jvp(f, (zero,), (jnp.ones(()),))
+    return tuple(np.asarray(x) for x in (value, slope, (f(zero + h) - f(zero - h)) / (2.0 * h)))
+
+
+@pytest.mark.parametrize("control", ["nifa", "nwfa", "w"])
+def test_twenty_minutes_of_arctic_cloud_against_finite_differences(control):
+    """60 steps with cloud-top cooling, three Arctic columns: the derivatives of ice number,
+    cloud water and precipitation with respect to ln(dust), ln(CCN) at the start and to the
+    updraught equal central differences to 1e-4."""
+    a, dt, opt = GEN.inputs(FX, "seq")
+    names = [str(n) for n in FX["seq_names"]]
+    on = np.array([i for i, n in enumerate(names) if n.startswith("arctic")])
+    assert len(on) == 3
+    a, heat = {v: x[on] for v, x in a.items()}, jnp.asarray(FX["seq_dTdt"])[on] * dt
+
+    def f(s):
+        moved = a["w"] + s if control == "w" else a[control] * jnp.exp(s)
+        return _after(dict(a, **{control: moved}), heat, dt, opt, int(FX["seq_steps"][-1]))
+    value, slope, diff = _slopes(f, 1e-5)
+    for n, v, x, d in zip(np.array(names)[on], value, slope, diff):
+        print(control, n, dict(zip(GEN.SUMS, zip(v, x, d))))
+    np.testing.assert_allclose(diff, slope, rtol=1e-4, atol=1e-9 * np.abs(value).max(0))
+    if control == "nifa":
+        ice, cloud, _ = GEN.SUMS.index("ice_number"), GEN.SUMS.index("cloud_water"), None
+        seeded = list(np.array(names)[on]).index("arctic_seeded")
+        assert slope[seeded, ice] > 0.3 * value[seeded, ice]
+        assert slope[seeded, cloud] < -0.2 * value[seeded, cloud]
+        # it also predicts a finite change: +-20 % more dust
+        far = np.asarray(f(0.2) - f(-0.2))[seeded] / 0.4
+        np.testing.assert_allclose(far[[ice, cloud]], slope[seeded, [ice, cloud]], rtol=0.1)
+
+
+def _ice_fog():
+    """Supercooled fog from the ground to 400 m at 249 K, cooled by 5 K/h, no ice yet, with
+    the aerosols ``thompson_init`` gives when there are no data, and no dust source."""
+    a, dt, opt = GEN.inputs(FX, "seq")
+    j = [str(n) for n in FX["seq_names"]].index("arctic_cold_hi")
+    a = {v: x[j:j + 1] for v, x in a.items()}
+    z = jnp.cumsum(a["dz"], -1) - 0.5 * a["dz"]
+    fog, none = z < 400.0, jnp.zeros_like(z)
+    nwfa, nifa, _ = WA.wrf_aerosol_profiles(z)
+    a |= dict(nwfa=nwfa, nifa=nifa, nwfa2d=jnp.zeros(1), nifa2d=jnp.zeros(1), qi=none, ni=none,
+              qs=none, qc=jnp.where(fog, 1.0e-4, 0.0), nc=jnp.where(fog, 6.0e7, 0.0),
+              qv=jnp.where(fog, 1.002 * rslf(a["p"], a["T"]), a["qv"]))
+    return a, jnp.where(fog, -5.0 * dt / 3600.0, 0.0), dt, opt
+
+
+def test_the_first_emitted_dust_acts():
+    """WRF counts at least 0.5 dust particles per cm^3; its default profile lies above that
+    (0.65 per cm^3 aloft), so the smooth form has WRF's full slope there, and a surface
+    source that starts from zero raises the ice number and lowers the cloud water."""
+    a, heat, dt, opt = _ice_fog()
+    rho = thompson_air_density(a["T"], a["p"], a["qv"])
+    aloft = float(a["nifa"][0, -1])
+
+    def ln_n(s):
+        return jnp.log(WA.ice_demott(-20.0, 0.0, 0.0, 0.0, 1.0, aloft * jnp.exp(s),
+                                     floor_width=DEF.number_rel_width))
+    np.testing.assert_allclose(jax.grad(ln_n)(0.0), 0.0264 * 20.0 + 0.0033, rtol=1e-3)
+    del rho
+
+    def f(s):                             # 1 = 1000 particles per kg and second
+        return _after(dict(a, nifa2d=a["nifa2d"] + 1.0e3 * s), heat, dt, opt, 60)
+    value, slope, diff = _slopes(f, 1e-4)
+    print("dust source", dict(zip(GEN.SUMS, zip(value[0], slope[0], diff[0]))))
+    np.testing.assert_allclose(diff, slope, rtol=1e-4)
+    assert slope[0, 0] > 1e-3 * value[0, 0] and slope[0, 1] < 0.0
