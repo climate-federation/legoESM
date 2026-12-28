@@ -33,7 +33,7 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
         for k in q._fields:
             y = getattr(q, k)
             if k.endswith("_" + u) and y is not None and float(abs(y.data[j, i]).max()) > 0: res[f"{name} | {u}{j},{i} {k}"] = [round(86400 * float(y.data[j, i, l]), 3) for l in (0, 4, 8, 12)]; print("   ", k, res[f"{name} | {u}{j},{i} {k}"], flush=True)
-    re, dy = 6.371e6, np.deg2rad(1.) * 6.371e6; dx = dy * np.cos(np.deg2rad(np.linspace(-89.5, 89.5, 180)))[:, None, None]; cv = np.cos(np.deg2rad(np.linspace(-90, 90, 181)))[:, None, None]; cc = np.cos(np.deg2rad(np.linspace(-89.5, 89.5, 180)))[:, None, None]; div = (z["u"][:, 1:] - z["u"][:, :-1]) / dx + (z["v"][1:] * cv[1:] - z["v"][:-1] * cv[:-1]) / (cc * dy)
+    dy = np.deg2rad(1.) * 6.371e6; dx = dy * np.cos(np.deg2rad(np.linspace(-89.5, 89.5, 180)))[:, None, None]; cv = np.cos(np.deg2rad(np.linspace(-90, 90, 181)))[:, None, None]; cc = np.cos(np.deg2rad(np.linspace(-89.5, 89.5, 180)))[:, None, None]; div = (z["u"][:, 1:] - z["u"][:, :-1]) / dx + (z["v"][1:] * cv[1:] - z["v"][:-1] * cv[:-1]) / (cc * dy)  # const-ok: diagnostic script, spherical grid
     print("EXTRA TERM of the present form, u x divergence, at 0.5N 130.5E, m/s per day at levels 0 4 8 12:", [round(86400 * float(z["u"][90, 131, l] * (div[90, 130, l] + div[90, 131, l]) / 2), 2) for l in (0, 4, 8, 12)], "| divergence there as a growth rate per day", [round(86400 * float((div[90, 130, l] + div[90, 131, l]) / 2), 2) for l in (0, 4, 8, 12)], flush=True)
     rows = {"start": at({k: z[k] for k in "uv"})}; print("START", rows["start"], flush=True)
     for n, (st, ch) in ARMS.items():

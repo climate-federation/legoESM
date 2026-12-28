@@ -456,3 +456,23 @@ remedy.py (GPU, about 1.2 h): one change at a time, four dates of six days (two 
   M1 THE VERTICAL FORM CAUSES THE RUNAWAY if with weak friction and the matching form the top speed stays below 3 m/s on all four dates and in all five 30-day runs, while without it at least one run exceeds 3 m/s.
   M2 THE MATCHING FORM COSTS NO SKILL if the 6-day error over the four dates is not more than 0.5 % above the same friction without it.
   M3 THE ENERGY GRADIENT FORM MATTERS if "mean of squares" or "corrected" lowers the top speed below 3 m/s where the matching vertical form alone does not, or lowers the 6-day error by at least 1 %.
+
+2026-12-28 16:00 WHAT PRODUCTION USES (origin/main: scripts/cluster/omip_nemo/orca1_faithful_card.sbatch, _mpas_orca1faithtint_d30.sbatch, _fesom_orca1faithtint_d30.sbatch): vertical momentum "nemo_advective" (user-adopted, "prod since trp_vadv_d30",
+  5-6 Oct) and energy gradient "hollingsworth" (user 28 Sep), Laplacian friction 20,000 with NEMO's equatorial minimum, no Smagorinsky, no-slip sides, dt 150 s with RK3. OceanBench's lat-lon setup still runs on the old defaults "upwind_perturbation" and
+  "centered" with dt 1800 s and forward Euler; so do the lat-lon and MPAS defaults on main (state.py, mpas_config.py). No issue names the mismatch.
+remedy.py also runs the production forms with weak friction, and NEMO's friction shape with the two corrected forms.
+2026-12-28 16:05 remedy_cpu.sbatch: the same test on ordinary nodes, one case per job, 6 days from 1993-05-31 and 15 days from 1999-09-27 (the start that blew up on day 8 in December without the extra friction; today on the GPU: no extra friction not finite
+  on day 15, NEMO's shape on day 6, fourth-order 1e14 on day 10, 3e13 on day 8). Cases: no extra friction and weak friction, each with the matching vertical form alone and with the corrected energy gradient.
+  Same rule M1 (< 3 m/s) for these two starts; the full rule needs the GPU job.
+
+2026-12-28 16:10 FRICTION TEST FINAL (equator.png; control 0.0000 % PASS; stopped after 16 dates and 2 of 5 long starts because every weaker variant had failed): E1 YES (the 4 x friction at the equator costs 5.0 %, 16 of 16); E2 NO (without it 19 and 13 m/s
+  in 30 days); E3 NO; E4 NO for all three fourth-order variants (8.6, 11.0, 12.5 % lower error on 16 of 16 dates, but 50-140 m/s after 7-14 days).
+THE BUDGET AT THE SPOT (feed.py, model's own split; 0.5N 130.5E, surface, u = -5.35 m/s, m/s per day): vertical transport of momentum -13.97 (accelerates), pressure + energy gradient +2.46, vorticity +0.56, friction +0.55, wind -0.27, sum -10.67.
+  With "nemo_advective" the same term is +0.25 and the sum +3.56 (brakes). Known-answer column: a uniform 1 m/s changes by +2.0e-5 and -5.0e-6 m/s2 with the present form, by exactly 0 with the matching upwind form.
+  The neighbours u 129.5E and v 0N 130E are also pushed along by the present term (-2.4, -1.3 m/s per day) and not by the matching one (0.03, 0.02); there the pressure + energy gradient still accelerates (-6.7, -5.9).
+SIZE OF THE EXTRA TERM WORLDWIDE (extra.py, extra.png; forecasts with the present friction, four dates): growth rate u' x D/u' = horizontal divergence, top 50 m: up to 0.1-0.4 per day in western boundary currents and near the equator (95 % of the cells within
+  5 deg: below 0.09 per day), 0.02-0.05 elsewhere; net energy put in 0.05-0.13 mW/m2 worldwide, 0.4-1.0 within 5 deg of the equator, 1-3 mW/m2 in absolute value. So it is a local defect; with strong friction its effect on the score is small.
+
+2026-12-28 16:20 feed.py, 12 h more from the state of hour 144, surface u at 0.5N 130.5E (start -5.35 m/s): as it is -5.75 (factor 1.08); matching vertical form alone -2.41 (0.45). The extra term computed by hand from the state, u x divergence, is -14.7 m/s
+  per day there (divergence 2.75 per day) and equals the difference of the two forms in the model's own budget (-13.97 against +0.25). The rule asked for a factor above 1.1 without the change; it is 1.08, so feed.py's rule is NOT met by the letter
+  (the runaway is saturating on day 7). The deciding test is remedy_cpu / remedy.py, which start before the runaway (GLM asks for the same).

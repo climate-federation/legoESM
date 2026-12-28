@@ -10,17 +10,18 @@ import train_ocean_wb_physics as T
 from legoesm.training import oras5_ocean as O
 from legoesm.ocean.dynamics import ocean_pe_latlon_cgrid as PE
 
-WALLS, LONG = os.environ["WALLS"], ("1999-09-27", "2005-10-06", "2008-11-26", "2014-03-27", "2010-01-01"); assert WALLS in ("present", "basins")
+WALLS, LONG = os.environ["WALLS"], tuple(os.environ.get("LONG", "1999-09-27,2005-10-06,2008-11-26,2014-03-27,2010-01-01").split(",")); assert WALLS in ("present", "basins")
 if WALLS == "basins":                                  # close every face that joins basins which ORAS5's own mask keeps apart at that depth (basins.py)
     old, bw = O.close_false_openings, np.load(P + "/basin_walls.npz")
 
     def closed(*q): fu, fv, c = old(*q); gu, gv = np.minimum(fu, bw["face_nlev_u"]), np.minimum(fv, bw["face_nlev_v"]); print("BASIN WALLS: faces cut", int((gu < fu).sum()), "u", int((gv < fv).sum()), "v", flush=True); return gu, gv, c
     O.close_false_openings = closed
-WEAK = dict(A_h=2e3, B_h=1e14, B_h_barotropic=1e12); NO = dict(A_h_eq_boost=1.); HW, C2, ZAD = dict(ke_gradient_scheme="hollingsworth"), dict(ke_gradient_scheme="c2"), dict(vertical_momentum_scheme="nemo_advective")
+NEMO = dict(A_h_eq_boost=.05, A_h_eq_sigma_deg=7.); WEAK = dict(A_h=2e3, B_h=1e14, B_h_barotropic=1e12); NO = dict(A_h_eq_boost=1.); HW, C2, ZAD = dict(ke_gradient_scheme="hollingsworth"), dict(ke_gradient_scheme="c2"), dict(vertical_momentum_scheme="nemo_advective")
 # name: (settings, values, upwind advective vertical form)
 ALL = {"as trained": ({}, {}, False), "as trained, matching vertical form": ({}, {}, True), "as trained, matching form + mean of squares": (C2, {}, True), "no extra friction": (NO, {}, False), "no extra friction, matching vertical form": (NO, {}, True), "no extra friction, matching form + mean of squares": (NO | C2, {}, True),
-       "weak friction": (NO, WEAK, False), "weak, matching vertical form": (NO, WEAK, True), "weak, matching form, centred": (NO | ZAD, WEAK, False), "weak, matching form + mean of squares": (NO | C2, WEAK, True), "weak, matching form + corrected energy gradient": (NO | HW, WEAK, True), "weak, mean of squares": (NO | C2, WEAK, False)}
-ARMS = {k: ALL[k] for k in Path(P + "/remedy_arms.txt").read_text().split("\n") if k.strip()}
+       "weak friction": (NO, WEAK, False), "weak, matching vertical form": (NO, WEAK, True), "weak, matching form, centred": (NO | ZAD, WEAK, False), "weak, matching form + mean of squares": (NO | C2, WEAK, True), "weak, matching form + corrected energy gradient": (NO | HW, WEAK, True), "weak, mean of squares": (NO | C2, WEAK, False),
+       "weak, production forms": (NO | ZAD | HW, WEAK, False), "NEMO's friction shape, production forms": (NEMO | ZAD | HW, dict(B_h_barotropic=1e12), False), "NEMO's friction shape, matching form + corrected energy gradient": (NEMO | HW, dict(B_h_barotropic=1e12), True), "no extra friction, matching form + corrected energy gradient": (NO | HW, {}, True)}
+ARMS = {k: ALL[k] for k in (os.environ.get("ARMS") or Path(P + "/remedy_arms.txt").read_text()).replace("|", "\n").split("\n") if k.strip()}; SHORT, DAYS = int(os.environ.get("SHORT", 4)), int(os.environ.get("DAYS", 30))
 FLUX = PE._flux_form_vertical_momentum_advection
 def advective(u, w, h, face_active=None): return FLUX(u, w, h, face_active=face_active) - u * FLUX(jnp.ones_like(u), w, h, face_active=face_active)          # -w du/dz with the same upwind faces and masks
 SPOT = (("u", 90, 131), ("v", 90, 130))                # 0.5N 130.5E and the equator at 130E
@@ -39,7 +40,7 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
     def budget(n, c, f):                               # the model's own split of the momentum equation at the fast spot, m/s per day
         if model is None: return None
         _, q = jax.jit(lambda c_, v: model.tendencies_with_diagnostics(c_, day_forcing(c_, f)[1], dt=1800., config=cfgs[n].replace_flat(**v)))(c, num(n)); return {f"{u}{j},{i}": {k: [round(86400 * float(np.asarray(getattr(q, k).data)[j, i, l]), 3) for l in (0, 5, 10, 15)] for k in q._fields if k.endswith("_" + u) and getattr(q, k) is not None and float(abs(np.asarray(getattr(q, k).data)[j, i]).max()) > 0} for u, j, i in SPOT}
-    train = [q for q in T.sample_dates(1993, 2017, 6, 16, 0)]; use = [train[0], train[4], train[1], train[8]]; assert max(use) < min(dates); print("DATES", [str(q) for q in use], flush=True)
+    train = [q for q in T.sample_dates(1993, 2017, 6, 16, 0)]; use = [train[0], train[4], train[1], train[8]][:SHORT]; assert max(use) < min(dates); print("DATES", [str(q) for q in use], flush=True)
     for q in use:
         x = T.build_sample(O, a.store, q, 6, b["wet3"], b["um"], b["vm"], b["base"], b["place"])[0]; f = T.forcing_arrays(a, q, 6, b["lat_rad"], b["lon_rad"]); still = [{k: float(v) for k, v in judge({z: x["ic"][z] for z in O.FIELDS}, *({y: x[z][y][k_] for y in O.FIELDS} for z in ("tgt", "w"))).items()} for k_ in range(6)]; rows.append(dict(arm="nothing changes", date=str(q), mae=still))
         for n in ARMS:
@@ -51,13 +52,13 @@ def evaluate(params, samples, dates, deterministic, statistical, build_stat, sca
             rows.append(r_); print(q, n, "6-day error", round(six(mae), 5), "top", np.round(top, 2).tolist(), "at", where[-1], "| u at 0.5N 130.5E, v at 0N 130E", np.round(r_["spot"], 2).tolist(), round(time.time() - t0), "s", flush=True)
         (Path(out) / "remedy.json").write_text(json.dumps(dict(spread=std, walls=WALLS, rows=rows, long=long)))
     for q in LONG:
-        q = np.datetime64(q); ic = T.build_sample(O, a.store, q, 1, b["wet3"], b["um"], b["vm"], b["base"], b["place"])[0]["ic"]; f = T.forcing_arrays(a, q, 30, b["lat_rad"], b["lon_rad"])
+        q = np.datetime64(q); ic = T.build_sample(O, a.store, q, 1, b["wet3"], b["um"], b["vm"], b["base"], b["place"])[0]["ic"]; f = T.forcing_arrays(a, q, DAYS, b["lat_rad"], b["lon_rad"])
         for n in ARMS:
             form(n); c, top = O.set_state_fields(state0, ic), []
-            for k in range(30):
+            for k in range(DAYS):
                 c, t = day[n](c, num(n), jax.tree.map(lambda z: z[k], f)); top.append(float(t))
                 if not np.isfinite(top[-1]) or top[-1] > 100: break
-            s = O.state_fields(c); g = {y: np.nan_to_num(np.abs(np.asarray(s[y])), nan=1e9) for y in "uv"}; y = max(g, key=lambda e: g[e].max()); at = [y, *map(int, np.unravel_index(g[y].argmax(), g[y].shape))]; long.append(dict(arm=n, date=str(q), top=top, at=at)); print("30 DAYS", q, n, len(top), "days, top speed", np.round(top[::5] + top[-1:], 2).tolist(), "at", at, round(time.time() - t0), "s", flush=True)
+            s = O.state_fields(c); g = {y: np.nan_to_num(np.abs(np.asarray(s[y])), nan=1e9) for y in "uv"}; y = max(g, key=lambda e: g[e].max()); at = [y, *map(int, np.unravel_index(g[y].argmax(), g[y].shape))]; long.append(dict(arm=n, date=str(q), top=top, at=at)); print(DAYS, "DAYS", q, n, len(top), "days, top speed", np.round(top[::5] + top[-1:], 2).tolist(), "at", at, round(time.time() - t0), "s", flush=True)
         (Path(out) / "remedy.json").write_text(json.dumps(dict(spread=std, walls=WALLS, rows=rows, long=long)))
     print("REMEDY_DONE", flush=True)
 
