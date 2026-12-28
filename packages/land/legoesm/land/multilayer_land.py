@@ -1256,6 +1256,9 @@ def _step_multilayer_land_impl(
             ground_roughness=_z0_ground,
             ground_emissivity=_eps_ground,
             ground_latent_heat=surface_latent_heat(T_surface, _w_ground_snow),
+            # The resistance of the soil is not the snow's.  CLM5 puts its own, which
+            # is small in frozen soil, in front of both.
+            ground_snow=_w_ground_snow if _r_dry is None else None,
         )
         # ... and what the canopy itself brings.
         _standing = lambda p: p if _above is None else p._replace(LAI=_above[0], SAI_dom=_above[1])
@@ -1641,6 +1644,8 @@ def _step_multilayer_land_impl(
         else:
             _E_snow_ground = jnp.where(has_snow, _E_ground, 0.0)
             _dew_to_snow = jnp.where(transp_to_snow, lhflx_transp, 0.0)
+        if surface_out.LE_snow is not None:     # snow and soil evaporate side by side
+            _E_snow_ground = surface_out.LE_snow / _L_s_T
         snow_latent = _E_snow_ground * _L_s_T + _dew_to_snow - _cond_ice * _L_s_T
         sublim_demand = _E_snow_ground + _dew_to_snow / _L_v_T - _cond_ice
     soil_latent = lhflx - snow_latent

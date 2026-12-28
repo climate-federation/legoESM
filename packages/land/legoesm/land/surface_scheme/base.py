@@ -122,9 +122,9 @@ class SurfaceFluxOutput(NamedTuple):
     # pack as ice, the rest in the canopy-water store (overflow to the soil).
     # None for schemes without a canopy-air node.
     condensation: jax.Array | None = None
-    # SimpleSEB over a layered pack (fractional cover f): the pack's share of
-    # ``lhflx`` [W/m^2 per cell area], f times the snow surface's own latent
-    # flux.  ``None`` on the binary snow path and for the canopy schemes.
+    # The pack's share [W/m^2 per cell area] of ``lhflx`` (SimpleSEB over a layered
+    # pack, f times the snow surface's own latent flux; ``None`` on its binary snow
+    # path) or of ``LE_soil`` (two-leaf canopy told the snow cover of its ground).
     LE_snow: jax.Array | None = None
     # SimpleSEB over a layered pack: cell vapour conductance [kg m-2 s-1 per
     # kg/kg] (> 0), so the caller can export the humidity q_air + E / g that
