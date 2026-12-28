@@ -3,12 +3,15 @@
 
 Runs ``microphysics='thompson_aerosol'`` (WRF Thompson, mp_physics=28) in one
 SYNTHETIC column, not an observed case: a liquid cloud between 820 and 900 hPa
-at -23 to -28 C that a slow ascent keeps condensing.  The curves differ only in
+at -18 to -23 C that a slow ascent keeps condensing.  The curves differ only in
 the ice-friendly aerosol number (``nifa_init_scale`` times WRF's default
 profile), plus one run with the default aerosols and a seeding layer in the
 cloud.  Plots liquid and ice water path against time.
 
-Usage (SLURM batch): plot_thompson_aerosol_column.py --out FIGURE.png [--hours 4]
+WRF's ice nucleation reads at least 0.5 dust particles per cm^3 (DeMott et al.
+2010 as coded there), about the default profile aloft: fewer change nothing.
+
+Usage (SLURM batch): plot_thompson_aerosol_column.py --out FIGURE.png [--hours 6]
 """
 
 from __future__ import annotations
@@ -34,12 +37,13 @@ from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.thermo import saturation_mixing_ratio
 
 NLEV, SIGMA_TOP, DT = 40, 0.6, 60.0           # 10 hPa layers from 1000 to 600 hPa; [s]
-P_SFC, T_SFC, T_EXPONENT = 1.0e5, 255.0, 0.19  # [Pa], [K]; T = T_SFC (p / P_SFC)^exponent
+P_SFC, T_SFC, T_EXPONENT = 1.0e5, 260.0, 0.19  # [Pa], [K]; T = T_SFC (p / P_SFC)^exponent
 CLOUD_TOP, CLOUD_BASE = 8.2e4, 9.0e4          # [Pa]
 Q_CLOUD, N_DROPLETS = 1.0e-4, 5.0e7           # [kg/kg], [1/kg]
-RH_CLEAR, ASCENT = 0.8, 0.01                  # [1] over liquid outside the cloud; [m/s]
+RH_ABOVE, RH_BELOW = 0.5, 0.8                 # [1] over liquid, outside the cloud
+ASCENT = 0.01                                 # [m/s]
 LIQUID, ICE = ("q_c", "q_r"), ("q_i", "q_s", "q_g")
-SEEDING = dict(nifa_layer_source=2.0e3, nifa_layer_p_top_pa=CLOUD_TOP,
+SEEDING = dict(nifa_layer_source=5.0e3, nifa_layer_p_top_pa=CLOUD_TOP,
                nifa_layer_p_bottom_pa=CLOUD_BASE)   # [1/(kg s)]
 
 
@@ -49,11 +53,12 @@ def supercooled_column(config=ThompsonAerosolConfig(), *, ascent=ASCENT):
     p = sigma.pressure_at_full(jnp.asarray([P_SFC]))[0]
     T = T_SFC * (p / P_SFC) ** T_EXPONENT
     cloud = (p > CLOUD_TOP) & (p < CLOUD_BASE)
+    rh = jnp.where(cloud, 1.0, jnp.where(p < CLOUD_TOP, RH_ABOVE, RH_BELOW))
     return SingleColumnModel.create(
         physics_config=PhysicsConfig(microphysics=MicrophysicsConfig(
             scheme="thompson_aerosol", thompson_aerosol=config)),
         nlev=NLEV, dt=DT, sigma_top=SIGMA_TOP, p_s=P_SFC, dtype=jnp.float64, T_profile=T,
-        q_v_profile=jnp.where(cloud, 1.0, RH_CLEAR) * saturation_mixing_ratio(T, p),
+        q_v_profile=rh * saturation_mixing_ratio(T, p),
         q_c_profile=jnp.where(cloud, Q_CLOUD, 0.0),
         forcing=SCMForcing(subsidence_w=lambda t: jnp.full(NLEV, ascent)),
         number_profiles={"N_c": N_DROPLETS})
@@ -80,7 +85,7 @@ def run(scm, nsteps):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--hours", type=float, default=4.0)
+    ap.add_argument("--hours", type=float, default=6.0)
     args = ap.parse_args(argv)
     import matplotlib
     matplotlib.use("Agg")
@@ -92,7 +97,7 @@ def main(argv=None):
     total = rate * (CLOUD_BASE - CLOUD_TOP) / constants.g * 3600.0
     # Okabe-Ito
     curves = [(f"{s:g} x WRF default nifa", ThompsonAerosolConfig(nifa_init_scale=s), c, "-")
-              for s, c in ((0.1, "#56B4E9"), (1.0, "#0072B2"), (10.0, "#D55E00"))]
+              for s, c in ((1.0, "#56B4E9"), (10.0, "#0072B2"), (100.0, "#D55E00"))]
     curves.append((f"1 x default + seeding {rate:g} /(kg s) in cloud = {total:.1e} /m$^2$ per hour",
                    ThompsonAerosolConfig(**SEEDING), "#E69F00", "--"))
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), sharex=True)

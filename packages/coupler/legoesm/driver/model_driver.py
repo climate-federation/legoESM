@@ -3131,21 +3131,23 @@ class ModelDriver:
         return missing
 
     def _init_thompson_aerosol(self) -> None:
-        """Start nwfa and nifa of the aerosol-aware Thompson scheme from WRF's
-        default profiles on the finished initial state (WRF ``thompson_init``);
-        a restart replaces them by the checkpoint's."""
+        """Start the numbers of the aerosol-aware Thompson scheme on the finished
+        initial state as WRF does: nwfa and nifa from its default profiles, N_c
+        where there is cloud water.  A restart replaces them by the checkpoint's."""
         if self.config.microphysics != THOMPSON_AEROSOL_SCHEME:
             return
+        from legoesm.atmosphere.physics._shared import compute_rho
         from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
         from legoesm.atmosphere.physics.microphysics.thompson import (
-            initial_aerosol_numbers, require_aerosols)
-        p_s = self.state.p_s.data
+            initial_aerosol_numbers, initial_droplet_number, require_aerosols)
+        T, p_s, q_v = self.state.T.data, self.state.p_s.data, self.tracers["q_v"]
+        p_full = self.sigma.pressure_at_full(p_s)
         numbers = initial_aerosol_numbers(
-            self.state.T.data, self.tracers["q_v"],
-            self.sigma.pressure_at_full(p_s), self.sigma.pressure_at_half(p_s),
-            self.state.phis.data / constants.g,
+            T, q_v, p_full, self.sigma.pressure_at_half(p_s), self.state.phis.data / constants.g,
             self.config.thompson_aerosol or ThompsonAerosolConfig())
         require_aerosols(numbers["nwfa"])
+        numbers["N_c"] = initial_droplet_number(
+            self.tracers["q_c"], numbers["nwfa"], compute_rho(T, p_full, q_v)).astype(T.dtype)
         self.tracers.update(numbers)
         self.state = self.state._replace(tracers={
             **self.state.tracers,

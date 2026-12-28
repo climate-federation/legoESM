@@ -53,6 +53,7 @@ from legoesm.driver.config import (
     experiment_config_from_dict,
     experiment_config_to_dict,
 )
+from legoesm.driver.model_driver import ModelDriver
 from legoesm.driver.physics_pipeline import moisture_registry_for
 from scripts.plot import plot_thompson_aerosol_column as C
 from tests.unit.test_thompson_adapter import _FIN, _FIX, _TOL, _host, _rel
@@ -430,3 +431,72 @@ def test_liquid_water_path_gradient_matches_finite_differences(name, value):
     slope = float(path(value + h) - path(value - h)) / (2.0 * h)
     print(name, grad, slope)
     assert grad < 0.0 and grad == pytest.approx(slope, rel=1e-3)
+
+
+# ---------------------------------------------------------------------------
+# the hydrostatic MPAS lane
+# ---------------------------------------------------------------------------
+
+def _global_number(driver, name):
+    """Particles of ``name`` in the atmosphere."""
+    state = driver.state
+    dp = driver.sigma.layer_thickness_dp(state.p_s.data)
+    return float(jnp.sum(driver.grid.areaCell[:, None] * dp * state.tracers[name].data)
+                 / constants.g)
+
+
+def test_mpas_lane_starts_transports_and_restarts(tmp_path):
+    """Start values, transport that conserves number, the layer source, and a
+    restart that carries the aerosols or refuses."""
+    top, bottom, rate = 7.0e4, 9.0e4, 30.0
+    cfg = _experiment(thompson_aerosol=ThompsonAerosolConfig(
+        nwfa_surface_source=0.0, nifa_layer_source=rate,
+        nifa_layer_p_top_pa=top, nifa_layer_p_bottom_pa=bottom))
+    driver = ModelDriver(cfg, output_dir=str(tmp_path / "run"))
+    driver.setup()
+    state = driver.state
+    assert tuple(state.tracers) == moisture_registry_for(SCHEME).names
+    p_s = state.p_s.data
+    start = TA.initial_aerosol_numbers(
+        state.T.data, state.tracers["q_v"].data, driver.sigma.pressure_at_full(p_s),
+        driver.sigma.pressure_at_half(p_s), state.phis.data / constants.g)
+    for name in ("nwfa", "nifa"):
+        assert state.tracers[name].units == "1/kg"
+        np.testing.assert_array_equal(state.tracers[name].data, start[name])
+    # dry air, so no process touches the numbers, and a pattern to transport
+    wave = 1.0 + 0.5 * jnp.sin(driver.grid.lonCell)[:, None]
+    fields = dict(state.tracers)
+    fields.update(q_v=fields["q_v"].replace(data=0.1 * fields["q_v"].data),
+                  **{k: fields[k].replace(data=wave * fields[k].data) for k in start})
+    driver.state = state._replace(tracers=fields)
+    before = {k: _global_number(driver, k) for k in start}
+    assert driver.run(segment_callback=lambda *_: None) == "COMPLETED"
+    saved = sorted((tmp_path / "run").glob("checkpoint_day_*.npz"))[-1]
+    with np.load(saved) as f:
+        payload = {k: f[k] for k in f.files}
+    seconds = int(payload["step"]) * cfg.dycore.dt
+    area = float(jnp.sum(driver.grid.areaCell))
+    seeded = rate * (bottom - top) / constants.g * area * seconds
+    after = {k: _global_number(driver, k) for k in start}
+    print("nwfa", after["nwfa"] / before["nwfa"] - 1.0, "nifa",
+          (after["nifa"] - before["nifa"]) / seeded - 1.0)
+    assert max(float(jnp.max(driver.state.tracers[k].data)) for k in SPECIES) == 0.0
+    assert after["nwfa"] == pytest.approx(before["nwfa"], rel=1e-12)
+    assert after["nifa"] - before["nifa"] == pytest.approx(seeded, rel=1e-6)
+    moved = driver.state.tracers["nwfa"].data - fields["nwfa"].data
+    assert float(jnp.max(jnp.abs(moved))) > 1.0e-3 * float(jnp.max(fields["nwfa"].data))
+
+    expected = {k: np.asarray(v.data) for k, v in driver.state.tracers.items()}
+    driver.setup()
+    driver.load_checkpoint(saved)
+    for name, value in expected.items():
+        np.testing.assert_array_equal(driver.state.tracers[name].data, value, err_msg=name)
+    broken = tmp_path / "broken.npz"
+    np.savez(broken, **{k: v for k, v in payload.items() if k != "trc_nifa"})
+    with pytest.raises(ValueError, match="nifa leaf and tracer_names disagree"):
+        driver.load_checkpoint(broken)
+    old = tmp_path / "old.npz"
+    payload["tracer_names"] = [n for n in payload["tracer_names"] if n not in start]
+    np.savez(old, **{k: v for k, v in payload.items() if k not in ("trc_nwfa", "trc_nifa")})
+    with pytest.raises(ValueError, match="no aerosol numbers .'nifa', 'nwfa'."):
+        driver.load_checkpoint(old)
