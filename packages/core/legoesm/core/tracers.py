@@ -57,6 +57,15 @@ _ICON_2MOM_LWF_TRACERS = (
 )
 
 
+# WRF's aerosol-aware Thompson scheme (mp_physics=28): the two advected aerosol
+# numbers.  The droplet number is N_c of the nine standard tracers.
+THOMPSON_AEROSOL_SCHEME = "thompson_aerosol"
+THOMPSON_AEROSOL_TRACERS = (
+    TracerInfo("nwfa", "1/kg", True, True, "water-friendly aerosol number"),
+    TracerInfo("nifa", "1/kg", True, True, "ice-friendly aerosol number"),
+)
+
+
 def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
     """Extra tracers in packed order after the nine standard slots.
 
@@ -79,6 +88,8 @@ def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
         return _ICON_2MOM_TRACERS
     if scheme in N_INACT_SCHEMES:
         return (N_INACT_INFO,)
+    if scheme == THOMPSON_AEROSOL_SCHEME:
+        return THOMPSON_AEROSOL_TRACERS
     return ()
 
 
@@ -95,7 +106,8 @@ def option_tracer_slots(microphysics_config) -> dict[str, int]:
 
 def option_tracer_units() -> dict[str, str]:
     """Metadata for rebuilding named Fields from the packed segment carry."""
-    return {tracer.name: tracer.units for tracer in _ICON_2MOM_TRACERS + _ICON_2MOM_LWF_TRACERS}
+    return {tracer.name: tracer.units for tracer in
+            _ICON_2MOM_TRACERS + _ICON_2MOM_LWF_TRACERS + THOMPSON_AEROSOL_TRACERS}
 
 
 def checkpoint_option_tracers(names) -> tuple[str, ...]:
@@ -107,7 +119,9 @@ def checkpoint_option_tracers(names) -> tuple[str, ...]:
     liquid = tuple(t.name for t in _ICON_2MOM_LWF_TRACERS if t.name in names)
     if "q_h" in names or "N_h" in names or liquid:
         return tuple(t.name for t in _ICON_2MOM_TRACERS if t.name in names) + liquid
-    return (N_INACT_TRACER,) if N_INACT_TRACER in names else ()
+    if N_INACT_TRACER in names:
+        return (N_INACT_TRACER,)
+    return tuple(t.name for t in THOMPSON_AEROSOL_TRACERS if t.name in names)
 
 
 class TracerRegistry(NamedTuple):
