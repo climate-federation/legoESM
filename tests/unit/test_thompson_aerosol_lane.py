@@ -451,9 +451,10 @@ def test_numbers_change_hands_without_loss(tag, form):
 @pytest.mark.parametrize("tag, form", CASES)
 def test_water_error_is_the_schemes_own(tag, form):
     """The adapter adds no water error to the scheme's own on any column.  WRF
-    makes water where rain meets snow or cloud ice and loses the cloud water that
-    settles out of the column (fog).  The default form, with that water booked as
-    rain, closes every column to round-off; so do WRF's Arctic clouds."""
+    makes water where rain meets snow or cloud ice, lets rain fall through layers
+    of another mass and loses the cloud water that settles out of the column (fog).
+    The default form, with that water booked as rain, closes every column to
+    round-off but "dry", whose negative input vapour is set to zero."""
     a, ref, dt, opt = _reference(tag, form)
     names = [str(n) for n in np.load(_AEROSOL_FIX)[f"{tag}_names"]]
     sp = ("qv", "qc", "qi", "qr", "qs", "qg")
@@ -472,7 +473,7 @@ def test_water_error_is_the_schemes_own(tag, form):
     fog = names.index("fog")
     assert len(arctic) >= 5 and np.max(np.abs(left[arctic])) < 1e-6      # [kg/m2] of 1.5 to 4
     booked = error(True)[0]
-    worst = np.max(np.abs(booked / held))
+    worst = np.max(np.delete(np.abs(booked / held), names.index("dry")))
     assert worst < 1e-11 if form == "smooth" else worst > 1e-2
     print(tag, form, "fog", left[fog], booked[fog], "largest", names[int(np.argmax(np.abs(left)))],
           left[np.argmax(np.abs(left))], "with settling water booked", worst)

@@ -81,9 +81,10 @@ difference of the two forms is stored for every test column in
   per kg of dry air, as WRF does: where clouds remove more, it creates particles. In the
   test columns one 300 s step adds up to 8.9 % (`nwfa`, a warm rain shower) and
   2.1 % (`nifa`, cirrus) of a column's number; with `aer_init_opt: 2` at most 3e-6.
-- WRF makes water where rain meets snow or cloud ice: up to 2.8 kg per m² in one
-  step of a deep test column. The default form closes the water; `smoothing: wrf`
-  and `microphysics: thompson` keep WRF's error.
+- WRF makes water where rain meets snow or cloud ice (up to 2.8 kg per m² in one
+  step of a deep test column) and a little where rain falls. The default form
+  closes the column water to round-off; `smoothing: wrf` and
+  `microphysics: thompson` keep WRF's errors.
 - Droplets form with the model's resolved vertical velocity (at least 0.01 m/s),
   so a coarse mesh forms few of them.
 - A restart needs a checkpoint written with this scheme.
