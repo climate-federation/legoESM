@@ -24,9 +24,16 @@ References
 
 from __future__ import annotations
 
+import math
+import numbers
 from typing import NamedTuple
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics.thompson_wrf_smooth import (
+    THOMPSON_HARD,
+    ThompsonSmoothing,
+    validate_thompson_smoothing,
+)
 from legoesm.core.conservation import CONDENSATE_TRACERS, CONDENSATE_SLOTS
 from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
 from legoesm.atmosphere.physics.microphysics._icon_2mom import Icon2momConfig
@@ -141,6 +148,12 @@ HARD_SAT_GUARD_EXEMPT = {
         "evaporation step (its Newton saturation adjustment in mp_thompson); "
         "ThompsonConfig carries no hard-sat field, so an overlay would be a "
         "departure from the oracle the port is matched to."
+    ),
+    "thompson_aerosol": (
+        "The same WRF v4.8.0 Thompson port with its aerosol lines on "
+        "(mp_physics=28): thompson_wrf.thompson_wrf_step runs the oracle's own "
+        "condensation / evaporation step, so an overlay would be a departure "
+        "from the oracle; ThompsonAerosolConfig carries no hard-sat field."
     ),
     "fast_sbm": (
         "Fast spectral-bin microphysics: same reason as sdm, at bin "
@@ -438,6 +451,18 @@ __param_spec__ = {
             "hard_sat_adjust_threshold": {"units": "1", "bounds": (1.0, 2.0), "tunable_tier": 2, "transform": "sigmoid", "category": "condensation", "reference": "hard saturation-adjustment guard", "shape": None},
             "hard_sat_max_heating_K": {"units": "K", "bounds": (0.5, 50.0), "tunable_tier": 2, "transform": "sigmoid", "category": "condensation", "reference": "hard saturation-adjustment guard", "shape": None},
         },
+    },
+    "ThompsonAerosolConfig": {
+        "scheme_key": "atm.micro.ThompsonAerosolConfig",
+        "excluded": {
+            "nwfa_init_scale": "experiment input: scale of the initial aerosol profile, no closure constant",
+            "nifa_init_scale": "experiment input: scale of the initial aerosol profile, no closure constant",
+            "nifa_surface_source": "experiment input: prescribed aerosol source",
+            "nifa_layer_source": "experiment input: prescribed seeding source",
+            "nifa_layer_p_top_pa": "experiment input: where the seeding acts",
+            "nifa_layer_p_bottom_pa": "experiment input: where the seeding acts",
+        },
+        "params": {},
     },
     "SeifertBehengConfig": {
         "scheme_key": "atm.micro.SeifertBehengConfig",
@@ -1443,6 +1468,88 @@ class ThompsonConfig(NamedTuple):
     cloud_sedimentation_to_precip: bool = True
 
 
+class ThompsonAerosolConfig(NamedTuple):
+    """WRF v4.8.0 aerosol-aware Thompson microphysics (``mp_physics=28``,
+    ``microphysics: thompson_aerosol``), same port and adapter as
+    :class:`ThompsonConfig`.
+
+    Prognostic droplet number ``N_c``, water-friendly aerosols ``nwfa`` and
+    ice-friendly aerosols ``nifa``, all stored per kg of (moist) air.  The run
+    starts from WRF's default aerosol profiles (``thompson_init``), times the
+    two scales.  Sources are per kg of air and second, as the tracers; a float
+    or an array (per column at the surface, broadcast to ``(ncol, nlev)`` top
+    level first in the layer).  They may be traced: that is the seeding
+    gradient.  Not included: black carbon (WRF ``wif_input_opt=2``), the hail
+    variant (``mp_physics=38``)."""
+    sed_substeps_max: int = ThompsonConfig._field_defaults["sed_substeps_max"]
+    cloud_sedimentation_to_precip: bool = ThompsonConfig._field_defaults[
+        "cloud_sedimentation_to_precip"]
+    # WRF aer_init_opt: 0 / 1 keep nwfa >= 11.1e6, nifa >= 5e3 and both
+    # <= 9999e6; 2 (WRF's first guess) only keeps them positive.
+    aer_init_opt: int = 0
+    nwfa_init_scale: float = 1.0        # [1] times WRF's default nwfa profile
+    nifa_init_scale: float = 1.0        # [1] times WRF's default nifa profile
+    # Lowest model level [1/(kg s)].  nwfa: None = WRF's emission, computed
+    # from the default profile and the thickness of the lowest layer.
+    nwfa_surface_source: float | None = None
+    nifa_surface_source: float = 0.0
+    # Seeding of nifa [1/(kg s)] between two pressures [Pa]; a layer partly
+    # inside gets the inside fraction of its mass, so the column source
+    # rate * (p_bottom - p_top) / g does not depend on the vertical grid.
+    nifa_layer_source: float = 0.0
+    nifa_layer_p_top_pa: float = 0.0
+    nifa_layer_p_bottom_pa: float = 0.0
+    # Static.  "smooth" (default): differentiable look-ups and thresholds
+    # (thompson_wrf_smooth.py, with the measured gap to WRF); "wrf": WRF's own,
+    # bit for bit; or a ThompsonSmoothing with other widths.
+    smoothing: str | ThompsonSmoothing = "smooth"
+
+
+def thompson_smoothing(choice) -> ThompsonSmoothing:
+    """``ThompsonAerosolConfig.smoothing`` as the kernel's widths.  A deck may
+    give a block of ThompsonSmoothing's fields; anything else raises."""
+    if isinstance(choice, dict):
+        unknown = set(choice).difference(ThompsonSmoothing._fields)
+        if unknown:
+            raise ValueError(f"unknown thompson_aerosol.smoothing option(s): {', '.join(sorted(unknown))}")
+        choice = ThompsonSmoothing(**choice)
+    elif isinstance(choice, str):
+        choice = {"smooth": ThompsonSmoothing(), "wrf": THOMPSON_HARD}.get(choice, choice)
+    if not isinstance(choice, ThompsonSmoothing):
+        raise ValueError("thompson_aerosol.smoothing must be 'smooth', 'wrf' or a "
+                         f"ThompsonSmoothing, got {choice!r}")
+    validate_thompson_smoothing(choice)
+    return choice
+
+
+def validate_thompson_aerosol_config(config: ThompsonAerosolConfig) -> None:
+    """Raise on an unusable setting.  Traced or array sources are not checked."""
+    def number(x):
+        return isinstance(x, numbers.Real) and not isinstance(x, bool)
+
+    thompson_smoothing(config.smoothing)
+    if config.aer_init_opt not in (0, 1, 2) or isinstance(config.aer_init_opt, bool):
+        raise ValueError(f"thompson_aerosol.aer_init_opt must be 0, 1 or 2, got {config.aer_init_opt!r}")
+    if not isinstance(config.cloud_sedimentation_to_precip, bool):
+        raise ValueError("thompson_aerosol.cloud_sedimentation_to_precip must be a bool")
+    for name in ("nwfa_init_scale", "nifa_init_scale", "nwfa_surface_source", "nifa_surface_source",
+                 "nifa_layer_source", "nifa_layer_p_top_pa", "nifa_layer_p_bottom_pa"):
+        x = getattr(config, name)
+        if x is None and name == "nwfa_surface_source":
+            continue
+        if x is None or isinstance(x, (bool, str)) or (
+                number(x) and not (math.isfinite(x) and x >= 0.0)):
+            raise ValueError(f"thompson_aerosol.{name} must be finite and >= 0, got {x!r}")
+    top, bottom = config.nifa_layer_p_top_pa, config.nifa_layer_p_bottom_pa
+    if not (number(top) and number(bottom)):
+        raise ValueError("thompson_aerosol.nifa_layer_p_top_pa / nifa_layer_p_bottom_pa must be numbers")
+    seeded = not (number(config.nifa_layer_source) and config.nifa_layer_source == 0.0)
+    if seeded and not top < bottom:
+        raise ValueError(
+            "thompson_aerosol.nifa_layer_source needs its layer: nifa_layer_p_top_pa < "
+            f"nifa_layer_p_bottom_pa [Pa], got {top!r} and {bottom!r}")
+
+
 class P3Config(NamedTuple):
     """Configuration for P3 (Predicted Particle Properties) microphysics.
 
@@ -1536,13 +1643,15 @@ class MicrophysicsConfig(NamedTuple):
     ------
     scheme : str
         Active scheme: "kessler", "sundqvist", "seifert_beheng",
-        "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
+        "morrison", "thompson", "thompson_aerosol", "p3", "sdm", "fast_sbm", "ml_emulator",
         "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel", or "none".
     kessler : KesslerConfig
     sundqvist : SundqvistConfig
     seifert_beheng : SeifertBehengConfig
     morrison : MorrisonConfig
     thompson : ThompsonConfig
+    thompson_aerosol : ThompsonAerosolConfig
+        WRF aerosol-aware Thompson with prognostic N_c, nwfa and nifa.
     p3 : P3Config
     sdm : SDMConfig
         Super-Droplet Method (Shima et al. 2009). The column path is a
@@ -1584,6 +1693,7 @@ class MicrophysicsConfig(NamedTuple):
     icon_aes_graupel: IconAesGraupelConfig = IconAesGraupelConfig()
     icon_cloudice: IconCloudiceConfig = IconCloudiceConfig()
     icon_cloudice2mom: IconCloudice2momConfig = IconCloudice2momConfig()
+    thompson_aerosol: ThompsonAerosolConfig = ThompsonAerosolConfig()
 
 
 def apply_microphysics_experiment_flags(
@@ -1618,6 +1728,7 @@ def apply_microphysics_experiment_flags(
     morrison_mg2_snow_accretes_rain: bool | None = None,
     morrison_cirrus_mixed_phase_standin: str | None = None,
     morrison_cirrus_number_cap: str | None = None,
+    thompson_aerosol: ThompsonAerosolConfig | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1655,6 +1766,10 @@ def apply_microphysics_experiment_flags(
         ``scheme_config`` with the requested flags applied (a new instance;
         unchanged when all switches are False).
     """
+    if thompson_aerosol is not None:
+        if scheme != "thompson_aerosol":
+            raise ValueError("The thompson_aerosol block requires microphysics='thompson_aerosol'")
+        scheme_config = thompson_aerosol
     fields = getattr(scheme_config, "_fields", ())
     if kessler_variant != "escomp":
         if scheme != "kessler":
@@ -1919,7 +2034,6 @@ def apply_microphysics_experiment_flags(
         # (P3 rime_coeff=0.5 vs Morrison 1.0) — a presence-keyed overlay
         # silently retuned those schemes and even changed a fresh default P3
         # run (codex 2026-07-26 morrison-wiring review, Critical).
-        import math
         if scheme != "morrison":
             _named = {k: v for k, v in morrison_scalars.items()
                       if v is not None}

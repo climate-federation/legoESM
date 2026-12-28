@@ -50,7 +50,7 @@ from legoesm.core.conservation import (
     is_borrow_eligible_tracer,
     pay_condensate_deficit_from_vapour,
 )
-from legoesm.core.tracers import N_INACT_TRACER, option_tracer_slots
+from legoesm.core.tracers import N_INACT_TRACER, THOMPSON_AEROSOL_SCHEME, option_tracer_slots
 from legoesm.thermo import virtual_temperature
 from legoesm.atmosphere.physics.microphysics.config import (
     MicrophysicsConfig, condensate_mass_slots, require_condensate_slots)
@@ -265,6 +265,11 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
     equal the scheme's declared condensate-mass slots (``None`` = 1-5).
     """
     scheme_name, micro_fn, scheme_config = get_microphysics_fn(micro_config)
+    if scheme_name == THOMPSON_AEROSOL_SCHEME:
+        raise ValueError(
+            f"spectral-LES microphysics adapter: {scheme_name!r} is not wired here (the LES "
+            "starts no aerosol profile); it runs in the single column and on the hydrostatic "
+            "MPAS lane.")
     options = option_tracer_slots(micro_config)
     has_hail = "q_h" in options
     if has_hail and z_f is None:

@@ -62,6 +62,7 @@ import pytest
 from jax import tree_util
 from legoesm.atmosphere.physics.clouds.config import CloudConfig
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
@@ -155,7 +156,7 @@ _RESOLVERS = {
          # refuses morrison_hom_ice_nuc_N without the hom flag (silently-
          # inert guard), so the flag-on host makes it legally probeable.
          dict(_MG, homogeneous_ice_nucleation=True),
-         {"microphysics": "thompson"},
+         {"microphysics": "thompson"}, dict(**_MPAS, microphysics="thompson_aerosol"),
          {"microphysics": "kessler"}, {"microphysics": "p3"},
          {"microphysics": "seifert_beheng"},
          {"microphysics": "seifert_beheng", "seifert_beheng_variant": "icon_2mom"}],
@@ -392,6 +393,8 @@ def _candidates(field, value) -> list:
         return [(0.4, 0.9)]
     if field == "morrison_ice_snow_d_auto":
         return [4e-4]
+    if field == "thompson_aerosol":
+        return [ThompsonAerosolConfig(nifa_init_scale=2.0)]
     if field in _STRING_ALTS:
         alt = _STRING_ALTS[field]
         return [] if alt == value else [alt]

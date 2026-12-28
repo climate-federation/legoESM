@@ -20,8 +20,12 @@ os.environ.setdefault("JAX_ENABLE_X64", "1")
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 jax.config.update("jax_enable_x64", True)
+
+# In float32 storage a drift of 35 psu below 2e-6 rounds away.
+pytestmark = pytest.mark.usefixtures("float64")
 
 S0 = 35.0
 N_STEPS = 10
@@ -39,7 +43,12 @@ def _igw(land=False):
     s = create_initial_conditions("cubed_sphere", grid, z, InertiaGravityWaveConfig())
     if land:
         lat, lon = jnp.asarray(grid.lat), jnp.asarray(grid.lon)
-        block = (jnp.abs(lat - 0.3) < 0.35) & (jnp.abs(lon - 1.2) < 0.5)
+        if land is True:
+            block = (jnp.abs(lat - 0.3) < 0.35) & (jnp.abs(lon - 1.2) < 0.5)
+        else:                   # round island, latitude and longitude [rad]
+            lat0, lon0 = land
+            block = (jnp.sin(lat) * jnp.sin(lat0) + jnp.cos(lat) * jnp.cos(lat0)
+                     * jnp.cos(lon - lon0)) > jnp.cos(0.35)
         mask = jnp.where(block, 0.0, 1.0).astype(s.land_mask.data.dtype)
         m3 = mask[..., None]
         s = s._replace(land_mask=s.land_mask.replace(data=mask),
@@ -87,6 +96,14 @@ def test_uniform_salinity_stays_uniform_rk3():
 
 def test_uniform_salinity_stays_uniform_next_to_land():
     assert _uniform_drift(True, land=True) < 1e-12
+
+
+@pytest.mark.parametrize("centre", [(0.26, 0.92), (0.85, 0.3), (0.55, 0.95)])
+def test_uniform_salinity_stays_uniform_around_an_island_on_a_seam(centre):
+    """The coast crosses a cube seam at an angle.  The land fill and the wet
+    face masks must read the true neighbour cell there: interpolated along the
+    seam, a sea cell takes in the 0 psu of the land beside it."""
+    assert _uniform_drift(True, land=centre) < 1e-12
 
 
 def test_uniform_salinity_stays_uniform_next_to_land_with_diffusion():

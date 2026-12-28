@@ -86,8 +86,23 @@ def oracle_text(x, plitot):
     return "\n".join(lines) + "\n"
 
 
-def parse(path):
-    """-> (constants, {column: {tag: array}}) from the driver's 'out' stage."""
+def run_oracle(build, tag, x, plitot, switches):
+    """Run ``oracle.x`` on the columns ``x`` (:func:`inputs`); returns its dump file."""
+    build = Path(build)
+    inf, outf, nml = build / f"in_{tag}.txt", build / f"out_{tag}.txt", build / f"run_{tag}.nml"
+    inf.write_text(oracle_text(x, plitot))
+    body = ", ".join(f"{k}={'.TRUE.' if v is True else '.FALSE.' if v is False else repr(v)}"
+                     for k, v in {**SWITCHES, **switches}.items())
+    nml.write_text(f"&RUN {body}, INFILE='{inf}', OUTFILE='{outf}' /\n")
+    r = subprocess.run([str(build / "oracle.x"), str(nml)], capture_output=True, text=True)
+    if r.returncode != 0 or "DRIVER_DONE" not in r.stdout:
+        sys.exit(f"oracle failed {tag}: {r.stderr[-500:]}")
+    return outf
+
+
+def parse(path, stages=()):
+    """-> (constants, {column: {tag: array}}) from the driver's 'out' stage; the
+    tags of the intermediate ``stages`` (instrument_cumastrn.py) as 'stage.tag'."""
     toks = Path(path).read_text().split("\n")
     consts, res, col, stage, i = None, {}, None, None, 0
     while i < len(toks):
@@ -112,32 +127,22 @@ def parse(path):
             while len(vals) < n:
                 vals.extend(toks[i].split())
                 i += 1
-            if stage == "out":
-                res[col][tag] = (np.array([float(v) for v in vals]) if line[0] == "R"
-                                 else np.array([int(v) for v in vals]))
+            if stage == "out" or stage in stages:
+                name = tag if stage == "out" else f"{stage}.{tag}"
+                res[col][name] = (np.array([float(v) for v in vals]) if line[0] == "R"
+                                  else np.array([int(v) for v in vals]))
     return consts, res
 
 
 def main(cdir, build, out, *flags):
     arms = ARMS_ENTHCONS if "--enthcons" in flags else ARMS
-    exe = Path(build) / "oracle.x"
     fx = {"dt": np.float64(DT), "const_names": np.array(CONST_NAMES)}
     for g in GROUPS:
         x = inputs(np.load(Path(cdir) / f"columns_{g}.npz"))
         for k, v in x.items():
             fx[f"{g}_{k}"] = v
         for arm, sw in arms.items():
-            inf = Path(build) / f"in_{g}_lit{int(PLITOT[arm])}.txt"
-            inf.write_text(oracle_text(x, PLITOT[arm]))
-            outf = Path(build) / f"out_{arm}_{g}.txt"
-            nml = Path(build) / f"run_{arm}_{g}.nml"
-            body = ", ".join(f"{k}={'.TRUE.' if v is True else '.FALSE.' if v is False else repr(v)}"
-                             for k, v in {**SWITCHES, **sw}.items())
-            nml.write_text(f"&RUN {body}, INFILE='{inf}', OUTFILE='{outf}' /\n")
-            r = subprocess.run([str(exe), str(nml)], capture_output=True, text=True)
-            if r.returncode != 0 or "DRIVER_DONE" not in r.stdout:
-                sys.exit(f"oracle failed {arm} {g}: {r.stderr[-500:]}")
-            consts, res = parse(outf)
+            consts, res = parse(run_oracle(build, f"{arm}_{g}", x, PLITOT[arm], sw))
             fx[f"{arm}_const"] = consts
             for tag in res[str(x["names"][0])]:
                 v = np.stack([res[str(n)][tag] for n in x["names"]])

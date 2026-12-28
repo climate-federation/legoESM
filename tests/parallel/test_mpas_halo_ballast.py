@@ -100,7 +100,7 @@ def test_ballast_actually_grows_the_wire_payload(monkeypatch):
         out = []
         for line in txt.split("\n"):
             if "collective-permute" in line and "-done" not in line:
-                out += [int(w) for w in re.findall(r"f32\[(\d+)\]", line)]
+                out += [int(w) for w in re.findall(r"f(?:32|64)\[(\d+)\]", line)]
         return sorted(out)
 
     w1, w2 = widths("1"), widths("2")

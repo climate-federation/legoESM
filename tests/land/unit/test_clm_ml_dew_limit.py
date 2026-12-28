@@ -83,11 +83,13 @@ def test_canopy_air_layers_never_supersaturate_at_the_hard_limit(u, monkeypatch)
 # 2026-12-25 for reviewed a286a879d1: SL14 replaces fixed soil resistance,
 # changing the humidity supply, not the dew smoothing. Hard: worst=1.0,
 # condensation=0.0027685380103581155 mol m-2 s-1 (same six-step night).
-# The 3 m/s entry is the unrenewed 2026-11-11 record: even the 8750d0005d
-# canopy-source replay misses it on this runtime. Keep it red until its
-# provenance is resolved (#2969), rather than guessing a new recorded gap.
+# The 3 m/s condensation was wrong when it was recorded: the full tree of its own
+# commit 8750d0005d gives 1.62218549479e-02, not 1.6221905582e-02, and its other
+# three numbers to the last digit.  Renewed 2026-12-27 for the same a286a879d1
+# (1.62650253845e-02) and for the rounding of 2d4bc43b38, which this night
+# amplifies to 2.6e-6.  Hard: condensation=0.01626463037378923.
 GAP = {0.5: dict(worst=0.99999996216832254, cond_sum=0.0027685604393377057),
-       3.0: dict(worst=9.9999982101e-01, cond_sum=1.6221905582e-02)}
+       3.0: dict(worst=0.99999982096864826, cond_sum=0.01626506722596311)}
 
 
 @pytest.mark.parametrize("u", [0.5, 3.0])
