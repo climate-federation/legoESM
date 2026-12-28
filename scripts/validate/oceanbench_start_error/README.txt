@@ -374,3 +374,16 @@ ADDED TO equator.py BEFORE IT STARTED: three arms with fourth-order friction (A_
 current error at the cell centres.
   E4 FOURTH-ORDER FRICTION IS BETTER if the 6-day score of the 16 training dates is at least 5 % below "as trained" on average, lower on at least 13 of 16 dates, and the arm passes the 30-day screen (E2). Read for each of the three arms;
   the best one still needs held-out dates, the one-year runs and the user's yes.
+
+2026-12-28 14:31 DRIFT TEST (drift.json, drift.png; 32 training starts 1993-2017, 32 held-out starts 2018-2022; controls PASS: 0.001 % and 0.000 % against the scorer, halves of the training dates correlate 0.92 / 0.91 for day-1 currents)
+  6-day error: nothing changes 0.0917, model 0.1599, model minus mean drift 0.1378, start + average observed change 0.0932, start + a x (model - drift - start) 0.0849.
+  RULE the drift is the main part of the loss: PARTLY (33 % of the gap; 32 of 32 dates better than the model, 0 better than "nothing changes").
+  RULE a forecast corrected with training years beats "nothing changes": YES, 7.5 % lower (90 % interval over held-out years 7.0-7.9 %), 32 of 32 dates; also 9 % lower than "start + average observed change" on 32 of 32 dates, so the
+  gain comes from the model's own predicted changes. By variable against "nothing changes": sea level 0.80, northward current 0.92, eastward 0.95, temperature 1.005, salinity 1.024 (no gain).
+  Share a that came true, day 1 to 6: T 0.23-0.39, S 0.19-0.40, u 0.16-0.28, v 0.19-0.40, sea level 0.36-0.57. So 60-85 % of the change the model predicts for currents, T and S within six days is not real.
+  Limits (GLM 13:34): a statistical correction, not a better model; one share per variable and day; the reference is ORAS5 itself; not a proof of skill beyond day 6.
+
+CODEX ON THE FOURTH-ORDER ARMS (review/fourth.answer, 14:20; the job had started): the coefficient sits outside the fourth-order operator, so energy removal is not guaranteed where it varies with latitude, and its torque is unbudgeted: a thickness-
+weighted form with energy and torque budgets is needed before any adoption (same class as the A_h repair of 2026-12-19). The third arm keeps 1e12 of depth-mean friction ("reduced", not "none"). Damping times hold for waves of that length
+in both directions, each operator alone. E4 stays a screen; exactly 30 days are now required in equator_plot.py; before a proposal: held-out dates, year runs, spectra, transports, checkerboards.
+adjust.py: CONTROL 1 FAILED (0.19 for u, 0.13 for v against a limit of 0.05): the push below 100 m does not match the model's first step well enough, so H9 (least squares) will not be read as a rule. H10 (smoothing) does not use the push.
