@@ -8,9 +8,9 @@ raising them would create carbon (design vote 2026-12-26: Claude + GLM; codex ow
 
 ``--all-plants-grew-wood`` corrects a source run in which grass and crops grew wood too: the
 wood keeps the share of the trees and shrubs, and the roots, which get what no longer goes to
-wood, are raised to the balance of that larger supply with what they shed and respire at the
-yearly mean temperature (that of the deepest soil layer).  This is a correction of the start
-state, not a flux; its size is printed.
+wood, are raised to about the balance of that larger supply with what they shed and respire (at
+the temperature of the deepest soil layer, close to the yearly mean).  This is a correction of
+the start state, not a flux; its size is printed.
 """
 import argparse
 import sys
