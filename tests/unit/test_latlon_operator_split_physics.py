@@ -290,7 +290,7 @@ def test_physics_increments_add_no_wave_the_polar_filter_removes(setup):
     dp = np.asarray(sigma.layer_thickness_dp(ref.p_s))
     dp_u, dp_v = np.asarray(interp_cell_to_uface(jnp.asarray(dp))), np.asarray(interp_cell_to_vface_halo(jnp.asarray(dp)))
     mask, mask_v = np.asarray(model._polar_mask), np.asarray(model._polar_mask_v)
-    assert (mask == 0).sum() > n_lon // 4                          # rows with removed waves
+    assert min((mask == 0).sum(), (mask_v[1:-1] == 0).sum()) > n_lon // 4      # both masks remove waves
     got = {"u": np.asarray(out.u - ref.u)[:, :-1], "v": np.asarray(out.v - ref.v), "T": np.asarray(out.T - ref.T)}
     for name, x in got.items():
         hat = np.fft.rfft(x, axis=1) * (1.0 - (mask_v if name == "v" else mask))[..., None]
