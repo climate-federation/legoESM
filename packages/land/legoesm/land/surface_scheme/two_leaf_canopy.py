@@ -31,6 +31,7 @@ from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.solar import CIRCULAR_ORBIT_OBLIQUITY_DEG, solar_declination
 from legoesm.land.canopy.config import (
+    CLM5_LEAF_WIDTH,
     CanopyConfig,
     VCMAX25_C3_DEFAULT,
     VCMAX25_C4_DEFAULT,
@@ -289,6 +290,7 @@ def compute_two_leaf_canopy_fluxes(
     soil_surface_resistance: jnp.ndarray | None = None,  # (ncol,) [s/m]
     ground_bare_weight: jnp.ndarray | None = None,       # (ncol,) [-]
     canopy_light: CanopyLight | None = None,             # (ncol,) each
+    ground_roughness: jnp.ndarray | None = None,         # (ncol,) [m]
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -340,6 +342,7 @@ def compute_two_leaf_canopy_fluxes(
                     (``radiative_transfer.clm5_canopy_light``), required by
                     ``canopy_config.sw_scheme = "clm5"`` and read only then; the leaf and
                     stem areas of ``canopy_params`` are then those above the snow.
+    ground_roughness : optional roughness length of the ground, in place of bare soil's.
 
     Returns
     -------
@@ -426,11 +429,13 @@ def compute_two_leaf_canopy_fluxes(
     ALB_NIR    = _get(lp, "ALB_NIR",  jnp.full(ncol, _DEFAULT_ALB_NIR))
     rz0m       = _get(lp, "rz0m",     jnp.full(ncol, _DEFAULT_RZ0M))
     rd         = _get(lp, "rd",       jnp.full(ncol, _DEFAULT_RD))
-    # Characteristic leaf width [m]; None (field absent or unset) -> 0.025 m
-    # (Schuepp 1993 midrange), matching PFT_LEAF_WIDTH's default leaf class.
+    # Characteristic leaf width [m]: a width given per column (tower sites bring theirs)
+    # wins; None (the driver's plant map has none) -> 0.025 m (Schuepp 1993 midrange),
+    # matching PFT_LEAF_WIDTH's default leaf class, or CLM5's with its plant constants.
     _epsf_col = _get(lp, "epsf", None)   # per-column leaf emissivity, else cc.epsf
     _d_leaf_in = _get(lp, "d_leaf", None)
-    d_leaf = jnp.full(ncol, _DEFAULT_D_LEAF) if _d_leaf_in is None else _d_leaf_in
+    d_leaf = (jnp.full(ncol, CLM5_LEAF_WIDTH if cc.plant_constants == "clm5" else _DEFAULT_D_LEAF)
+              if _d_leaf_in is None else _d_leaf_in)
     # NB: the two-stream ``canopy_longwave_rt`` resolves longwave from the
     # SEPARATE leaf and soil emissivities (cc.epsf / cc.epss) and exports the
     # conservative column ``eps_eff`` used as the surface emissivity below.  The
@@ -489,7 +494,10 @@ def compute_two_leaf_canopy_fluxes(
     b0_mix = (1.0 - fC4) * b0_eff + fC4 * b0_C4 * _b0_stress
 
     # ---- Aerodynamics ----
-    z0m, displa = compute_aerodynamics(hc, LAI, rz0m, rd)
+    # CLM5: stems make a canopy rough, too.
+    z0m, displa = compute_aerodynamics(
+        hc, LAI + _get(lp, "SAI_dom", 0.0) if _clm5_light else LAI, rz0m, rd,
+        **({} if ground_roughness is None else {"z0mg": ground_roughness}))
     # Lift reference height above the displacement + roughness sub-layer.
     Ta, z_ref_base = surface_reference_state(
         forcing.T_lowest, land_config.z_ref, forcing.z_lowest)
@@ -630,6 +638,7 @@ def compute_two_leaf_canopy_fluxes(
             ground_bare_weight=(None if ground_bare_weight is None
                                 else _bcast(ground_bare_weight)),
             kd_lw=_bcast(1.0) if _clm5_light else None,      # CLM5: emv = 1 - exp(-(L + S))
+            z0mg=None if ground_roughness is None else _bcast(ground_roughness),
         )
 
     def _solve_one_col(x0, bun):

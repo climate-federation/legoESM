@@ -304,6 +304,7 @@ def test_driver_month_loader_weights_biomass_and_grace_sigma(tmp_path):
                                      glacier_columns=np.zeros(4,bool))
     close(streams['biomass'].value,[1.5,3.5,5.5,7.5])          # half of the dry matter is carbon
     close(streams['gpp_fluxnet'].weight,[3.,3.,3.,3.])
+    close(streams['LCSPP'].value,[1.5,3.5,5.5,7.5])            # in its own unit without slopes
     close(np.asarray(sigma)[[0,2,3]],[4.,4.,4.])  # no sqrt(N)
     assert not streams['GRACE'].valid[1] and np.isnan(sigma[1])
     masked,_=op.load_driver_month(path,'2010-01',w,np.ones(8),
@@ -316,6 +317,29 @@ def test_driver_month_loader_weights_biomass_and_grace_sigma(tmp_path):
         op.load_driver_month(path,'2011-01',w,np.ones(8),groundwater_ok=np.ones(4,bool),
                              model_land_fraction=np.ones(4),
                              glacier_columns=np.zeros(4,bool))
+
+
+def test_fluorescence_becomes_photosynthesis_cell_by_cell_before_the_average(tmp_path):
+    import xarray as xr
+    sif = np.array([[.1, .3, .2, np.nan], [.4, 0., .1, .1]])
+    fields = {name: (('time', 'lat', 'lon'), np.ones((1, 2, 4))) for name in
+              ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'gpp_fluxnet_weight', 'et_fluxnet_weight', 'agb_yan', 'bgb_yan', 'LWE_normalized', 'LWE_uncertainty')}
+    xr.Dataset(fields | {'LCSPP': (('time', 'lat', 'lon'), sif[None])},
+               coords={'time': [np.datetime64('2010-01-16')], 'lat': [-45., 45.], 'lon': [0., 90., 180., 270.]}).to_netcdf(tmp_path / 'driver.nc')
+    w = op.spatial_weights([-45., 45.], [0., 90., 180., 270.], [-45, 45], [45, 225])
+    cover = np.zeros((10, 8)); cover[op.DRIVER_PLANT_COVER.index('CRO')] = 80.; cover[op.DRIVER_PLANT_COVER.index('EBF'), [0, 4]] = 80.
+    slope = op.fluorescence_slope(np.where(np.array(op.DRIVER_PLANT_COVER) == 'EBF', 40., 20.), cover)
+    assert slope.tolist() == [30., 20., 20., 20., 30., 20., 20., 20.]
+    got, _ = op.load_driver_month(tmp_path / 'driver.nc', '2010-01', w, np.ones(8), model_land_fraction=np.ones(4), groundwater_ok=np.ones(4, bool),
+                                  glacier_columns=np.zeros(4, bool), fluorescence_slope=slope)
+    close(got['LCSPP'].value, [(3. + 6.) / 2, 4., (12. + 0.) / 2, 2.])
+
+
+def test_slope_of_a_cell_is_that_of_its_plants_by_cover():
+    slopes, cover = 10. * np.arange(1, 11), np.zeros((10, 4))
+    nf, cro, nvg = (op.DRIVER_PLANT_COVER.index(k) for k in ('NF', 'CRO', 'NVG'))
+    cover[nf, 0], cover[[nf, cro, nvg], 1], cover[nvg, 2], cover[:, 3] = 5., (30., 10., 60.), 100., np.nan
+    close(op.fluorescence_slope(slopes, cover), [slopes[nf], .75 * slopes[nf] + .25 * slopes[cro], 0., 0.])     # bare ground and sea have none
 
 
 def test_driver_targets_are_on_the_land_area_basis(tmp_path):
@@ -385,7 +409,8 @@ def test_driver_month_requires_observed_model_land(tmp_path):
     assert np.asarray(sigma)[1:2].tobytes() == np.array([4.]).tobytes()
     for name in ('gpp_fluxnet', 'et_fluxnet'):
         assert np.asarray(streams[name].valid).all()
-        baseline = op.aggregate_observations(x.ravel(), w, land, min_coverage=0.,
+        flux = x.ravel() / op.TOWER_ENERGY_CLOSURE if name == 'et_fluxnet' else x.ravel()
+        baseline = op.aggregate_observations(flux, w, land, min_coverage=0.,
                                               quality=np.full(6, 4.))
         for actual, expected in zip(streams[name], baseline):
             assert np.asarray(actual).tobytes() == np.asarray(expected).tobytes()

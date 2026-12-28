@@ -711,7 +711,7 @@ _WB_CONSUMED_TOP_KEYS = frozenset({
     "era5_sea_ice_climatology",
     "era5_zarr", "eval_years", "learned_position_embedding",
     "near_surface_head",
-    "grad_accum", "grad_clip_norm", "gravity_wave_drag",
+    "grad_accum", "grad_clip_norm", "grad_clip_per_part", "gravity_wave_drag",
     "ice_skin_prognostic", "loss", "lr",
     "microphysics", "n_epochs", "n_lat", "n_lon", "n_training_days",
     "neural_gcm", "nlev", "optimizer", "rad_update_steps", "radiation",

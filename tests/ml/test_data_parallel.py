@@ -662,6 +662,26 @@ def test_epoch_shuffle_is_reproducible_across_processes_and_resume():
     assert resumed == full[n + 3:]
 
 
+def test_every_update_logs_the_gradient_size_of_each_part(caplog):
+    """One line before the step's own line; none for a skipped step."""
+    import logging
+
+    from legoesm.training.data_parallel import mpi_data_parallel_training_loop
+
+    params = {"core": jnp.zeros(2), "head": jnp.zeros(1)}
+    samples = [jnp.asarray(1.0), jnp.asarray(jnp.nan), jnp.asarray(2.0)]
+    opt = optax.sgd(0.0)
+    with caplog.at_level(logging.INFO, logger="legoesm.training.data_parallel"):
+        mpi_data_parallel_training_loop(
+            lambda p, s: s * (3 * p["core"][0] + 4 * p["core"][1] + 7 * p["head"][0]),
+            params, opt.init(params), opt, samples, 1, 1)
+    lines = [m for m in caplog.messages if "gradient size" in m or m.startswith("epoch 0 step")]
+    assert [m.split(" loss")[0] for m in lines] == [
+        "gradient size before the cut: core 5 head 7", "epoch 0 step 1/3",
+        "epoch 0 step 2/3",
+        "gradient size before the cut: core 10 head 14", "epoch 0 step 3/3"]
+
+
 def test_prefetch_keeps_order_reads_ahead_and_reraises():
     """The loop's one-ahead prefetch yields every scheduled sample in order,
     has read the next one by the time the current one is used, and surfaces
