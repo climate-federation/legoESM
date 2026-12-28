@@ -20,6 +20,8 @@ LANES = {
     "latlon": (dict(grid_type="latlon", resolution=8), dict(discretization="latlon_cgrid")),
     "latlon_2_devices": (dict(grid_type="latlon", resolution=8), dict(discretization="latlon_cgrid")),
     "latlon_column": (dict(grid_type="latlon", resolution=8), dict(discretization="latlon_cgrid", column_lane=True)),
+    "gaussian": (dict(grid_type="gaussian", resolution=8), dict(discretization="spectral", energy_fixer=False)),
+    "gaussian_column": (dict(grid_type="gaussian", resolution=8), dict(discretization="spectral", column_lane=True)),
     "cube": (dict(grid_type="cubed_sphere", resolution=8), dict(discretization="fv3_duo", column_lane=True)),
 }
 
@@ -27,6 +29,7 @@ LANES = {
 @pytest.mark.parametrize("lane, coord", [
     ("mpas", "hybrid"), ("mpas", "sigma"), ("cube", "hybrid"), ("latlon", "hybrid"), ("latlon", "sigma"),
     ("latlon_column", "hybrid"), ("latlon_column", "sigma"),
+    ("gaussian", "sigma"), ("gaussian_column", "sigma"), ("gaussian_column", "hybrid"),
     pytest.param("latlon_2_devices", "hybrid", marks=pytest.mark.skipif(
         jax.device_count() < 2, reason="needs XLA_FLAGS=--xla_force_host_platform_device_count=2"))])
 def test_thompson_runs_and_reads_the_vertical_velocity(lane, coord, tmp_path, monkeypatch):
