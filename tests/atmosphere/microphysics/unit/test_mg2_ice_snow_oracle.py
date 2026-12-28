@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -191,13 +192,19 @@ def test_sam_bigg_gate_below_minus_four():
     assert np.all(np.asarray(m[2:]) == 0.0) and np.all(np.asarray(n[2:]) == 0.0)
 
 
-def test_whole_call_snow_matches_mg2():
+def test_whole_call_snow_matches_mg2(monkeypatch):
     """Whole micro_mg_tend vs morrison_microphysics on the snow columns,
     production deck config (kk2000_cam6 at the fixture relvar), hard limit:
     snow mass and number tendencies (instantaneous melts, riming, Bergeron,
     sublimation, self-aggregation, limiters, post-source sedimentation at MG2
     fall speeds, final re-adjustment), rain mass and number tendencies, the
     riming and Bergeron totals, and the surface snow and rain fluxes."""
+    from legoesm.atmosphere.physics.microphysics import morrison
+    # The corners of the ice-splinter window have no width in the config.  Since
+    # 461a79e00b their tails (4e-35 kg/kg/s here) are no longer lost to rounding.
+    splinters = morrison.mg2_secondary_ice_production
+    monkeypatch.setattr(morrison, "mg2_secondary_ice_production",
+                        lambda rime, T, _: splinters(rime, T, math.inf))
     fx = _fx()
     out = _run_columns(fx, _cfg(fx))
     qb = out.qc_budget
