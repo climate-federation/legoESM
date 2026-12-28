@@ -99,7 +99,8 @@ All notable changes to legoESM. Format roughly follows
   `-w du/dz` (first-order upwind) for `vector_invariant`, the flux for `flux_form`. With
   `adaptive_implicit_vertadv` it also hands the depth mean of the term to the barotropic solver, and
   that option is refused with `barotropic_solver="implicit_unsplit"`, which would skip the term.
-  **Results change** for coupled, `run_omip.py`, MPAS and idealised runs that name no vertical scheme.
+  **Results change** for coupled, `run_omip.py`, MPAS and idealised runs with vector-invariant momentum
+  that name no vertical scheme or name `upwind_perturbation`; the old pairing can no longer be selected.
   The OMIP production cards name `nemo_advective` and do not change. Known defect, not changed:
   `nemo_advective` with `adaptive_implicit_vertadv` still withholds that depth mean.
 
