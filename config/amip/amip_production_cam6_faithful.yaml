@@ -268,7 +268,10 @@ land_snow_insulation: true
 # plants (AMIP_SURFDATA in the launcher) and a start file whose soil water was spun up
 # with them.  Land alone for July 1979 under the original's own hourly weather, rms error
 # over 18 regions, before and after: latent heat 8.8 and 5.6 W/m2, photosynthesis 2.2 and
-# 1.1 gC/m2/day, surface temperature 0.50 and 0.33 K.  Whole model: 4 % more time.
+# 1.1 gC/m2/day, surface temperature 0.50 and 0.33 K; worse: sensible heat 7.0 and
+# 8.8 W/m2, mean latent heat 2.5 and 3.0 W/m2 too low.  Whole model: 4 % more time.
+# KNOWN DIFFERENCE: the original irrigates its crops (up to 30 W/m2 of evaporation over
+# northwest India in May 1979, 1 W/m2 over all land), this land does not.
 land_ground_exchange: clm5
 land_canopy_plant_types: 5             # 99 % of the plant area
 land_canopy_plant_constants: clm5

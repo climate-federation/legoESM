@@ -271,6 +271,7 @@ def test_drought_lowers_the_capacity_but_not_clm5s_slope(monkeypatch):
     np.testing.assert_allclose(clm5["m"], [4.12] * 4 + [1.62] * 2, rtol=1e-12)
     np.testing.assert_allclose(clm5["b0"], 1e-4, rtol=1e-12)
     assert (np.asarray(used[0]["m"]) < 0.5 * np.asarray([9.0] * 4 + [4.0] * 2)).all()
+    assert (np.asarray(used[0]["b0"]) < 0.5 * np.asarray([0.01] * 4 + [0.04] * 2)).all()    # the older forms stay stressed
     np.testing.assert_array_equal(clm5["Vcmax25_Sun"], used[0]["Vcmax25_Sun"])
 
 

@@ -60,7 +60,7 @@ def _scheme(n, **kw):
 
 
 def _lp(n, surface=None, **kw):
-    update = make_step_land_params_updater(surface or _surface(), _scheme(n), plant_types=True,
+    update = make_step_land_params_updater(surface or _surface(), _scheme(n, **kw), plant_types=True,
                                            pft_root_params=_ROOTS)
     return update(jnp.full(_N, 0.2), jnp.asarray(196.0), jnp.asarray(2015.0))[0]
 
@@ -121,6 +121,13 @@ def test_leaf_capacity_factor_acts_on_either_set_of_constants(constants):
     factor = tuple(np.linspace(0.5, 2.1, 17)); plain, scaled = (plant_lookup_arrays(constants, f) for f in (None, factor))
     for k in plain:
         np.testing.assert_array_equal(scaled[k], plain[k] * (np.asarray(factor) if k in ("vc3", "vc4") else 1.0))
+    if constants == "clm5":                      # and reaches every type's canopy, and the dominant type's
+        kw, f = dict(vcmax25_scale_per_pft=factor), np.asarray(factor)
+        for name, c, types in (("Vcmax25_C3_leaf", 0, [_SPRUCE, _ARCTIC]), ("Vcmax25_C4_leaf", 1, [_TROPICAL, _C4])):
+            a, b = (getattr(_lp(3, **k).tiles.params, name)[c, :2] for k in (kw, {}))
+            np.testing.assert_allclose(a, b * f[types], rtol=1e-6)
+            assert float(b[1]) > 0.0
+        np.testing.assert_allclose(_lp(1, **kw).Vcmax25_C3_leaf, _lp(1).Vcmax25_C3_leaf * f[[_SPRUCE, _TROPICAL, _CROP]], rtol=1e-6)
 
 
 def test_types_survive_packing_of_the_land_columns():
@@ -284,7 +291,7 @@ def test_sensitivity_to_one_types_capacity():
         np.testing.assert_allclose(ad, fd, rtol=5e-3)
 
 
-def test_refusals():
+def test_refusals(monkeypatch):
     with pytest.raises(ValueError, match="plant_types=True"):
         make_step_land_params_updater(_surface(), _scheme(3))
     changing = _surface()._replace(pft_frac=jnp.repeat(_surface().pft_frac, 2, 0), years=jnp.asarray([2000.0, 2010.0]))
@@ -301,3 +308,6 @@ def test_refusals():
             TwoLeafCanopyConfig(**bad).validate()
     with pytest.raises(ValueError, match="plant_constants"):
         plant_lookup_arrays("clm4")
+    monkeypatch.setattr(multilayer_land, "compute_prognostic_lai", lambda *a: jnp.ones(_N))
+    with pytest.raises(ValueError, match="prescribed leaf area only"):
+        step_multilayer_land_with_diagnostics(s, _DAY, cfg, 1.0, 1800.0, land_params=_lp(3))

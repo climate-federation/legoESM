@@ -10,6 +10,12 @@ weighted with the type's area; January takes the first and the thirteenth month 
 the year closes.  The cover is that of 1 July.  A type a cell does not have stays missing, so
 that a regridding skips it.  Cells without plants in the original keep the base file's values.
 
+Cover keeps the base file's rule: percent of the grid cell, adding up to its soil-covered part
+``f_land``; the cell's lakes and glaciers stay the base file's.  The land model reads the shares
+of the types only.  Irrigated crops bring their leaves, not their water: this land does not
+irrigate (the original of 1979 does, with up to 30 W/m2 of evaporation over northwest India in
+May and 1 W/m2 over all land).
+
     python build_cam6_plants_surfdata.py --base SURF.nc --param clm5_params.nc --out OUT.nc \\
         --restarts r.1979-01-01.nc r.1979-02-01.nc ... r.1980-02-01.nc
 """

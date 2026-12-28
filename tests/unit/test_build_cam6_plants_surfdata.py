@@ -20,12 +20,15 @@ _C3, _C4, _LAKE = 17, 19, 5
 _PATCHES = [(1, 1, 4, 1, 0.3, 1), (1, 1, 0, 1, 0.2, 1),            # tropical trees and bare ground
             (1, 2, _C3, 2, 0.1, 1), (1, 2, _C3 + 1, 2, 0.3, 1),    # two C3 crops
             (1, 2, _C4, 2, 0.2, 1), (1, 2, 4, 1, 0.4, 0),          # a C4 crop, an unused patch
-            (2, 3, 0, _LAKE, 1.0, 1)]                              # a lake
+            (2, 3, 0, _LAKE, 1.0, 1), (1, 1, 0, _LAKE, 0.5, 1)]    # a lake, and one beside the trees
 
 
 def _restart(path, month):
-    """Leaf area = CLM type + month, stem 1, top 10 x type, bottom 0."""
+    """Leaf area = CLM type + month, stem 1, top 10 x type, bottom 0.  From month 3 on the trees have a
+    third of their area, from month 10 on the C4 crop is gone."""
     row, col, kind, unit, area, active = (np.array(x, float) for x in zip(*_PATCHES))
+    area[0] /= 3 if month >= 3 else 1
+    active[4] = month < 10
     with nc.Dataset(path, "w") as ds:
         ds.createDimension("pft", len(_PATCHES))
         for name, x in dict(pfts1d_jxy=row, pfts1d_ixy=col, pfts1d_itypveg=kind, pfts1d_ityplun=unit,
@@ -59,12 +62,14 @@ def test_plants_come_from_the_restarts(files):
     builder.main(argv)
     out = xr.load_dataset(tmp / "out.nc")
     cover, leaf = out["pft_frac"].values[0], out["monthly_lai"].values
-    np.testing.assert_allclose(cover[[0, 4], 0, 0], [80 * 0.4, 80 * 0.6])
+    np.testing.assert_allclose(cover[[0, 4], 0, 0], [80 * 2 / 3, 80 / 3])                  # 0.2 and 0.1; the lake is not cover
     np.testing.assert_allclose(cover[[4, 15, 16], 0, 1], [0.0, 80 * 0.4 / 0.6, 80 * 0.2 / 0.6])
     np.testing.assert_allclose(cover.sum(0)[0, :2], 80.0)
-    np.testing.assert_allclose(leaf[:, 4, 0, 0], 4 + np.r_[6.5, np.arange(1, 12) + 0.5])   # January: months 0, 1, 12, 13
+    # means weighted with the area at both ends; January: months 0, 1, 12, 13
+    np.testing.assert_allclose(leaf[:, 4, 0, 0], 4 + np.r_[3.5, 1.5, 2.25, np.arange(3, 12) + 0.5])
     np.testing.assert_allclose(leaf[6, 15, 0, 1], (0.1 * _C3 + 0.3 * (_C3 + 1)) / 0.4 + 6.5)
-    np.testing.assert_allclose(out["monthly_height_top"].values[:, 16, 0, 1], 10 * _C4)
+    np.testing.assert_allclose(leaf[[0, 8, 9, 10, 11], 16, 0, 1], _C4 + np.array([0.5, 8.5, 9.0, np.nan, np.nan]))
+    np.testing.assert_allclose(out["monthly_height_top"].values[:10, 16, 0, 1], 10 * _C4)
     assert np.isnan(leaf[:, 5, 0, 0]).all()                                                # a type the cell does not have
     np.testing.assert_array_equal(leaf[..., 1, :], 7.0)                                    # no plants in the original
     np.testing.assert_array_equal(cover[:, 1, :], 2.0)
