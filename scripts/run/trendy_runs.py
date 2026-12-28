@@ -12,9 +12,9 @@ Climate: the weather of the year itself from 1901 on; before that, and in runs w
 Up to 1920 the weather is the same either way, so two runs that differ only in climate are one until then:
 S1, S5 and S6 start in 1921 from the states of S2, S3 and S4.
 
-    trendy_runs.py start --root RUNS --state <last restart of the spin-up>     # first states of S0, S2, S3, S4
+    trendy_runs.py start --root RUNS --state <last restart of the spin-up>     # first states, and the configuration beside that restart
     trendy_runs.py next --root RUNS --run S3 --years 10                        # writes and prints the next configuration
-    trendy_runs.py check --root RUNS --run S3                                  # carbon of every finished year -> years.csv
+    trendy_runs.py check --root RUNS --run S3 [--finished]                     # carbon of every finished year -> years.csv
 """
 
 from __future__ import annotations
@@ -22,7 +22,9 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import hashlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -38,7 +40,6 @@ FOLLOWS = {"S0": (), "S1": ("co2",), "S2": ("co2", "climate"), "S3": ("co2", "cl
 BRANCHES_FROM = {"S1": "S2", "S5": "S3", "S6": "S4"}          # in FIRST_OWN_YEAR
 FIRST_YEAR, FIRST_OWN_YEAR, LAST_YEAR = 1701, 1921, 2025
 CO2_FILE = "/work/bb1596/b381103/diffESM/data/gcb2026/forcing/CO2field/global_co2_ann_1700_2025.txt"
-BASE = REPO / "config/lmip/gcb2026_trendy_spinup.yaml"
 TAPES = REPO / "config/output/gcb2026_trendy_runs.yaml"
 SUMS = {"NBP": 1, "c_gpp": 1, "c_r_auto": 1, "c_unmet_npp_deficit": 1, "c_r_het": 1, "c_fire": 1, "f_luc": 1,        # gC/m2/day
         "C_veg": 0, "C_lit": 0, "C_soil": 0, "C_product": 0}                                                         # gC/m2
@@ -72,8 +73,10 @@ def states(folder):
     return {int(p.name[8:12]): p for p in sorted(Path(folder).glob("restart_????_d000h00.npz"))}
 
 
-def start(root, state):
-    """First states: the spin-up's last one, dated January 1, 1701."""
+def start(root, state, config=None):
+    """First states: the spin-up's last one, dated January 1, 1701.  All runs keep the spin-up's configuration (``root/spinup.yaml``)."""
+    config = Path(config or Path(state).parent / "config.yaml")
+    same_parameters(state, yaml.safe_load(config.read_text()))
     with np.load(state, allow_pickle=False) as z:
         data = {k: z[k] for k in z.files}
     was = json.loads(str(data["metadata_json"]))
@@ -86,30 +89,44 @@ def start(root, state):
             folder = Path(root) / run
             folder.mkdir(parents=True)
             np.savez_compressed(folder / f"restart_{FIRST_YEAR}_d000h00.npz", **data)
+    shutil.copy(config, Path(root) / "spinup.yaml")
+
+
+def same_parameters(state, config):
+    """Raises unless ``config`` has the carbon parameters, file and content, that ``state`` was made with."""
+    path = config["physics"].get("carbon_parameters")
+    now = f"{path} md5 {hashlib.md5(Path(path).read_bytes()).hexdigest()}" if path else "default"
+    with np.load(state, allow_pickle=False) as z:
+        used = json.loads(str(z["metadata_json"])).get("carbon_parameters")
+    if used != now:
+        raise ValueError(f"{state} was made with the carbon parameters {used}, not {now}")
 
 
 def next_piece(root, run, n_years):
     """Path of the configuration that continues ``run`` from its last state, or None at the end of the run."""
     folder = Path(root) / run
-    if run in BRANCHES_FROM and not folder.exists():
+    if run in BRANCHES_FROM and not states(folder):
         parent = states(folder.parent / BRANCHES_FROM[run]).get(FIRST_OWN_YEAR)
         if parent is None:
             raise ValueError(f"{run} starts from the state of {BRANCHES_FROM[run]} in {FIRST_OWN_YEAR}, which does not exist yet")
-        folder.mkdir()
-        (folder / parent.name).symlink_to(Path("..") / BRANCHES_FROM[run] / parent.name)
+        folder.mkdir(exist_ok=True)
+        shutil.copy(parent, folder)
     first, restart = max(states(folder).items())
     if first > LAST_YEAR:
         return None
+    base = yaml.safe_load((Path(root) / "spinup.yaml").read_text())
+    same_parameters(restart, base)
     path = folder / f"config_{first}.yaml"
     path.write_text(yaml.safe_dump(configuration(
-        run, first, min(first + n_years - 1, LAST_YEAR), restart, yaml.safe_load(BASE.read_text()), yaml.safe_load(TAPES.read_text())), sort_keys=False))
+        run, first, min(first + n_years - 1, LAST_YEAR), restart, base, yaml.safe_load(TAPES.read_text())), sort_keys=False))
     return path
 
 
-def check(root, run):
+def check(root, run, finished=False):
     """Adds the finished years of ``run`` to its table ``years.csv`` (PgC a year, PgC).
 
-    Raises where the carbon of a column does not close or stood still for too long.
+    Raises where the carbon of a column does not close or stood still for too long, and with
+    ``finished`` also if the last piece did not reach its end.
     """
     import xarray as xr
     from scripts.data.spinup_slow_pool_reset import cell_area_m2
@@ -136,6 +153,10 @@ def check(root, run):
                 w.writeheader()
             w.writerow(row)
         done.add(year)
+    if finished:
+        end = yaml.safe_load(max(folder.glob("config_????.yaml")).read_text())["forcing"]["year_end"]
+        if end not in done:
+            raise ValueError(f"{run}: the last piece was to reach the end of {end}, but the last finished year is {max(done, default=None)}")
     return done
 
 
@@ -144,15 +165,17 @@ def main(argv=None):
     p.add_argument("what", choices=("start", "next", "check"))
     p.add_argument("--root", required=True)
     p.add_argument("--state")
+    p.add_argument("--config", help="configuration of the spin-up (default: config.yaml beside the state)")
     p.add_argument("--run", choices=FOLLOWS)
     p.add_argument("--years", type=int, default=10)
+    p.add_argument("--finished", action="store_true")
     a = p.parse_args(argv)
     if a.what == "start":
-        start(a.root, a.state)
+        start(a.root, a.state, a.config)
     elif a.what == "next":
         print(next_piece(a.root, a.run, a.years) or "")
     else:
-        print(f"{a.run}: {len(check(a.root, a.run))} years closed")
+        print(f"{a.run}: {len(check(a.root, a.run, a.finished))} years closed")
 
 
 if __name__ == "__main__":

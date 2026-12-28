@@ -4,7 +4,7 @@
 # TRENDY runs, several on one card, each continued by YEARS model years from its last state
 # (docs/land/gcb2026_trendy_runs.md):
 #   ROOT=<runs> RUNS="S0 S2 S3 S4" YEARS=10 sbatch scripts/cluster/gcb2026/trendy_runs.sbatch
-#   ROOT=... sbatch --dependency=afterok:<id> ...     the next years; a run whose carbon does not close ends the chain
+#   ROOT=... sbatch --dependency=afterok:<id> ...     the next years; a run that does not close or finish ends the chain
 set -euo pipefail
 : "${ROOT:?folder of the runs}" "${RUNS:?e.g. S0 S2 S3 S4}" "${YEARS:?model years per job}"
 PY=${PY:-/work/bb1596/b381103/diffESM/venv_gcb2026/bin/python}
@@ -31,5 +31,5 @@ for run in $RUNS; do
 done
 failed=0
 for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-for run in $RUNS; do tool check --root "$ROOT" --run "$run" || failed=1; done
+for run in $RUNS; do tool check --root "$ROOT" --run "$run" --finished || failed=1; done
 exit $failed

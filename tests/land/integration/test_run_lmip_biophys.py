@@ -223,6 +223,18 @@ def test_chunked_scan_straddles_year_boundary(tmp_path):
     assert "restart_2001_d000h04.npz" in restarts        # after year 2001 / final (total time)
 
 
+def test_one_whole_year_gets_the_files_of_that_year(tmp_path):
+    """A chained run whose last piece is a single year finds it under the same names as the years before."""
+    import xarray as xr
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "grid.resolution=4", "time.dt=21600.0", "time.n_steps=1460",
+        "output.tapes=[{name: annual, freq: annual, average: mean, vars: [T_sfc]}]"]), tmp_path / "out") in (0, 1)
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.annual.2000.nc") as ds:
+        assert (ds.attrs["year_label"], float(ds.n_steps[0])) == ("2000", 1460.0)
+    assert (tmp_path / "out" / "restart_2001_d000h00.npz").exists()
+
+
 def test_oversize_forcing_estimate_fails_fast(tmp_path):
     """Per-year forcing must fit in the soft budget (24 GiB).  Chunked scan
     caps peak memory at ONE year, so it's the year-size that matters — but

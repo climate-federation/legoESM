@@ -1655,9 +1655,9 @@ def run(args) -> int:
         del forcing_year, doy_year, year_xs, slot_year_xs      # free before next year
         steps_done += n_step_year
         # Flush THIS year's completed tape slots + a resumable restart, so a
-        # wall-clock timeout keeps every finished year (annual output).  Only for
-        # multi-year runs; a single-year run gets the combined file below.
-        if multi_year:
+        # wall-clock timeout keeps every finished year (annual output).  A run
+        # within one year gets the combined file below only.
+        if multi_year or n_step_year * dt == _SEC_PER_YEAR:
             try:
                 year_ids = {
                     t.name: np.unique(np.asarray(slot_idx_global[t.name])[np.asarray(mask)])

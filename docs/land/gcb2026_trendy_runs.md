@@ -27,9 +27,12 @@ protocol (Sitch et al. 2024; GCB2026). They start from the last state of the spi
 python scripts/run/trendy_runs.py start --root $ROOT --state <spinup>/restart_1921_d000h00.npz
 ROOT=... RUNS="S0 S2 S3 S4" YEARS=10 sbatch scripts/cluster/gcb2026/trendy_runs.sbatch
 ```
-One job continues each of its runs by `YEARS` model years from the last state in its folder; chain the
-next job with `--dependency=afterok`. A job that is killed loses the year under way only. Put S1, S5 and
-S6 in `RUNS` once S2, S3 and S4 have reached 1921.
+`start` keeps the configuration of the spin-up (`config.yaml` beside its last state) as
+`$ROOT/spinup.yaml`; every piece is built from it, and a piece is refused if the fitted parameter file
+is no longer the one the state was made with. One job continues each of its runs by `YEARS` model years
+from the last state in its folder; chain the next job with `--dependency=afterok`. A job that is killed
+loses the year under way only. Put S1, S5 and S6 in `RUNS` once S2, S3 and S4 have reached 1921; if one
+of those three is run again from an earlier year, so must be the run that branched off it.
 
 ## Checks
 After every job each finished year enters `years.csv` of its run: net uptake, photosynthesis,
@@ -38,7 +41,9 @@ respiration, fire, release from cleared plants (PgC a year) and the carbon stock
 - the change of a column's carbon differs from the sum of its fluxes by more than 1e-6 of its
   photosynthesis, or
 - a column kept its carbon for more than 5 % of the year because the step failed or was not solved
-  (1.3 % at most in 2007-2015).
+  (1.3 % at most in 2007-2015; a desert without carbon does not count, only hours that the model's
+  guards rejected), or
+- the piece did not reach the end of its last year.
 
 ## Output
 `config/output/gcb2026_trendy_runs.yaml`: monthly means of what the protocol's variables are made of, and
