@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7985)
+Table of contents (sections, in order; flag reference table at line 7992)
 -----------------------------------------------------------------------------
   1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -7061,6 +7061,9 @@ def clubb_step(
       * Dry-static reference profiles ``thv_ds``/``rho_ds`` taken as the current
         ``thv``/``rho`` (a per-column Boussinesq-style reference).
       * Large-scale ``CLUBBForcing`` = 0 (other physics supply those tendencies).
+      * ``friction_heating="column"``: the returned ``dT_dt`` LACKS the heat of the
+        wind energy lost in the call; the caller's column energy fixer has to give
+        it back (:func:`clubb_turbulence_prognostic` always runs one).
 
     **Prescribed surface fluxes** (``sfc_wpthlp``/``sfc_wprtp``/``sfc_upwp``/
     ``sfc_vpwp``, each shape ``(ncol,)``): CLUBB's standard LES/SCM-intercomparison
@@ -7924,6 +7927,10 @@ def integrate_clubb_column(
     consistent with the returned ``(u, v, T, q_v)``.
     """
     ncol, nlev = T.shape
+    if friction_heating_form(config) == "column":
+        raise ValueError(
+            "integrate_clubb_column has no column energy fixer, so friction_heating="
+            "'column' would lose the wind energy that mixing and surface stress take")
     if moments is None:
         moments = init_clubb_moments(ncol, nlev, config, dtype=T.dtype)
     _top_on = config.trop_cloud_top_press > 0.0
