@@ -124,7 +124,9 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # cores are refused by name. Solver selection is unchanged.
 # 2026-12-27: main forwards three MPAS transport options and moved two helpers;
 # the spectral core's inert p_floor is gone. Solver selection is unchanged.
-FROZEN_DRIVER_FACTORY_SOURCE = "0efb4d88965b8380"
+# 2026-12-28: main sizes the SFNO network to the experiment's levels. Solver
+# selection is unchanged.
+FROZEN_DRIVER_FACTORY_SOURCE = "52d58ce13ff4b2e6"
 
 
 def driver_factory_source_hash() -> str:
