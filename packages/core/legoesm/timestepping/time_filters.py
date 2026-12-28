@@ -127,7 +127,11 @@ def raw_filter_sequential(f_nm1, f_n, f_np1, rob: float, wil: float):
     (:func:`robert_asselin_filter`, Williams 2009) uses the unfiltered
     ``F(n-1) - 2 F(n) + F(n+1)`` in both corrections, so the two differ in
     ``F(n+1)'`` by ``-(1 - wil) rob (F(n)' - F(n-1))``. Kept as SPEEDY runs
-    it (vote 2026-12-01, docs/speedy_dycore.md). Pytree-generic: returns
+    it (vote 2026-12-01, docs/speedy_dycore.md). Its second bracket is a first,
+    not a second, difference: at ``wil = 0.53`` slow motions run at 0.988
+    (``rob = 0.05``) or 0.956 (``rob = 0.2``) of their speed, and a shorter
+    step does not cure it; at ``wil = 1`` the bracket drops out.
+    Pytree-generic: returns
     ``(F(n)', F(n+1)')`` with the input structure."""
     fn_f = jax.tree.map(
         lambda fm, fn, fp: fn + wil * rob * (fm - 2.0 * fn + fp),

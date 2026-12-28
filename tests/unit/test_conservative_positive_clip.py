@@ -209,13 +209,16 @@ def test_cli_round_trip_and_factory_wiring():
     # Conserving form is the DEFAULT (owner decision 2026-08-16); the
     # legacy mass-creating clamp is the explicit opt-out for
     # bit-comparison against older runs.
-    on = build_config_from_args(_postprocess_args(
-        parser.parse_args(["--dataset", "analytical"]), parser))
+    # The default (cubed-sphere) lane has no convection default (user decision
+    # 2026-11-06): name main's former default, tiedtke (vote 2026-12-09, 3-0).
+    on = build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--convection", "tiedtke"]), parser))
     assert on.dycore.mpas_conservative_tracer_clamp is True
     on.validate_strict()
 
     off = build_config_from_args(_postprocess_args(parser.parse_args(
-        ["--dataset", "analytical", "--no-mpas-conservative-tracer-clamp"]),
+        ["--dataset", "analytical", "--convection", "tiedtke",
+         "--no-mpas-conservative-tracer-clamp"]),
         parser))
     assert off.dycore.mpas_conservative_tracer_clamp is False
 
@@ -748,7 +751,8 @@ class TestConservingFormAlways:
         created = -p_s[0] * jnp.sum(raw["q_v"][0] * dsigma)
         np.testing.assert_allclose(out["p_s"], p_s.at[0].add(created), rtol=1e-12)
 
-    def test_per_step_saturation_adjustment_closes_energy_and_water(self):
+    @pytest.mark.parametrize("rh_width", [0.0, 1.0 / 300.0])   # hard, default
+    def test_per_step_saturation_adjustment_closes_energy_and_water(self, rh_width):
         """Condensing the excess keeps c_pd*T + L_v*q_v of every cell (constant
         L_v, the energy the driver budgets) while the rain is still in it.  The
         rain then leaves with its mass: the column loses exactly that water and,
@@ -767,7 +771,8 @@ class TestConservingFormAlways:
         out = {}
         driver = SimpleNamespace(
             sigma=sigma, state=SimpleNamespace(p_s=SimpleNamespace(data=p_s)),
-            config=SimpleNamespace(energy_consistent_moisture_clip=True),
+            config=SimpleNamespace(energy_consistent_moisture_clip=True,
+                                   sat_adjust_rh_width=rh_width),
             grid=None, _qv_smooth_coeff=0.0,
             _water_mass_names=lambda: WATER_MASS_SPECIES,
             _per_step_moist=lambda: raw,
@@ -977,3 +982,74 @@ def test_area_ref_is_a_pure_scale_and_must_be_partition_independent():
     wrong = np.asarray(conservative_positive_clip_global(
         q, w, area=per_rank, area_ref=1.0)[0])
     assert not np.allclose(wrong, full, rtol=1e-9)
+
+
+class TestSmoothClipFn:
+    """``clip_fn``: a smooth positive part (the sfno_full clip) that returns
+    LESS than q inside its band; the column factor may then exceed 1, and the
+    column integral is still exact."""
+
+    @staticmethod
+    def _smooth(q):
+        from legoesm.grids.neural_conservation import clip_humidity
+        return clip_humidity(q, width_kg_kg=1e-3)
+
+    def test_column_integral_exact_with_band_values(self):
+        # positive column with values inside the band and no negatives: the
+        # smooth clip alone loses mass; the rescale must restore it (factor>1)
+        q = jnp.array([[5e-4, 2e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        assert float(jnp.sum(self._smooth(q) * w)) < float(jnp.sum(q * w))
+        np.testing.assert_allclose(float(jnp.sum(out * w)),
+                                   float(jnp.sum(q * w)), rtol=1e-13)
+        assert float(out.min()) >= 0.0
+
+    def test_with_negatives(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2], [1e-3, -1e-4, 2e-3, 4e-3]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        np.testing.assert_allclose(np.asarray(jnp.sum(out * w, axis=-1)),
+                                   np.asarray(jnp.sum(q * w, axis=-1)),
+                                   rtol=1e-13)
+        assert float(out.min()) >= 0.0
+
+    def test_default_is_the_hard_clip_unchanged(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        a, _ = conservative_positive_clip(q, w)
+        b, _ = conservative_positive_clip(q, w, clip_fn=lambda x: jnp.maximum(x, 0.0))
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+    def test_global_variant_passes_it_through(self):
+        from legoesm.core.conservation import conservative_positive_clip_global
+        # no net-negative column: the global step is a no-op, so the global
+        # result must equal the column result WITH the smooth clip, and differ
+        # from the hard-clip one (fails if clip_fn is not forwarded)
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2], [1e-3, -1e-4, 2e-5, 4e-3]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out = conservative_positive_clip_global(q, w, clip_fn=self._smooth)[0]
+        col = conservative_positive_clip(q, w, clip_fn=self._smooth)[0]
+        hard = conservative_positive_clip_global(q, w)[0]
+        np.testing.assert_allclose(np.asarray(out), np.asarray(col), rtol=1e-13)
+        assert float(jnp.max(jnp.abs(out - hard))) > 1e-6
+        # with a net-negative column the global total is still exact
+        q2 = q.at[0].set(jnp.array([-5e-3, 1e-4, 2e-4, -1e-3]))
+        out2 = conservative_positive_clip_global(q2, w, clip_fn=self._smooth)[0]
+        np.testing.assert_allclose(float(jnp.sum(out2 * w)),
+                                   float(jnp.sum(q2 * w)), rtol=1e-13)
+        assert float(out2.min()) >= 0.0
+
+    def test_gradient_finite_through_the_smooth_rescale(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        g = jax.grad(lambda x: jnp.sum(
+            conservative_positive_clip(x, w, clip_fn=self._smooth)[0] ** 2))(q)
+        assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.abs(g).sum()) > 0
+
+    def test_degenerate_tiny_column_keeps_its_water(self):
+        # codex 2026-12-07: q=1e-22 all-positive columns kept clip_fn(q)~1e-37
+        q = jnp.array([[1e-22], [1e-22]])
+        w = jnp.array([1e5])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        np.testing.assert_allclose(np.asarray(out), np.asarray(q), rtol=1e-13)

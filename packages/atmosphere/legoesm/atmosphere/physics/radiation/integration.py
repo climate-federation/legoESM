@@ -436,6 +436,10 @@ def _compute_insolation(
                                   orbit=orbit), None, f_day, eccf)
 
 
+# WB shares the classical radiation lane's unchanged solar calculation.
+compute_insolation = _compute_insolation
+
+
 def sam_ocean_albedo(
     cos_zenith: jnp.ndarray | float,
     T_sfc: jnp.ndarray | float = 300.0,  # coeff-ok: idealized default surface T [K]

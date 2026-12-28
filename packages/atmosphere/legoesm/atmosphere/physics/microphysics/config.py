@@ -379,6 +379,7 @@ __param_spec__ = {
             "q_i_min_growth": {"units": "kg/kg", "bounds": (3e-10, 3e-09), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             "rho_cloud_ice": {"units": "kg/m^3", "bounds": (100.0, 917.0), "tunable_tier": 3, "transform": "sigmoid", "category": "size_distribution", "reference": "Morrison et al. (2005)", "shape": None},
             "bergeron_rate": {"units": "1/s", "bounds": (0.0001, 0.01), "tunable_tier": 2, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
+            "mg2_berg_eff_factor": {"units": "1", "bounds": (0.0, 1.5), "tunable_tier": 2, "transform": "sigmoid", "category": "condensation", "reference": "Gettelman & Morrison (2015) MG2, micro_mg_berg_eff_factor", "shape": None},
             "T_center": {"units": "K", "bounds": (248.0, 268.0), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             "T_width": {"units": "K", "bounds": (3.0, 30.0), "tunable_tier": 3, "transform": "sigmoid", "category": "condensation", "reference": "Morrison et al. (2005)", "shape": None},
             # --- Riming ---
@@ -1289,6 +1290,7 @@ class MorrisonConfig(NamedTuple):
     sb2001_accretion_qc_ramp_top: float = 2.0e-8
     # MG2's CAM Goff-Gratch q_sat = 1 cap (RULE 5, limiter class): sharpness
     # on e_sat/p; math.inf = CAM's hard cap.  Value approved by user 2026-10-21.
+    # Also rounds the min(1, limited/original) of mg2_precip_sublimation_limiter.
     cam_qsat_cap_sharpness: float = CAM_QSAT_CAP_SHARPNESS
     # RULE 5 smoothing widths of two CAM6 MG2 limits (0 = MG2's hard form;
     # values approved by user 2026-10-21, see the KNOWN DIFFERENCE in _warm_rain.py):
@@ -1431,6 +1433,14 @@ class MorrisonConfig(NamedTuple):
     # where MG2's count jumps.  In [0, 1]; 0 = MG2's whole numbers (KNOWN
     # DIFFERENCE in output.fading_substep).
     sed_cfl_substeps_width: float = 0.1
+    # CAM MG2 micro_mg_berg_eff_factor (micro_mg_utils.F90:1531, :1540):
+    # multiplies both MG2 Bergeron transfers (liquid -> cloud ice, liquid ->
+    # snow) before the q_c limiter.  CAM6 namelist value 1.  MG2 path only.
+    # KNOWN DIFFERENCE: MG2 then scales vap_dep by (1 - qc limiter ratio)
+    # (micro_mg2_0.F90:1588-1593), zeroing direct deposition in liquid cloud
+    # when the limiter is inactive; legoESM does not, so this factor moves
+    # mixed-phase ice less than it does in CAM.
+    mg2_berg_eff_factor: float = 1.0
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")

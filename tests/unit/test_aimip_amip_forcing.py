@@ -129,6 +129,28 @@ def test_regrid_monthly_forcing_cache_rejects_wrong_grid(tmp_path):
                                              cache_path=str(cache))
 
 
+def test_regrid_era5_field_2d_flips_descending_lat():
+    m = _mod()
+    pytest.importorskip("scipy")
+
+    class _Grid:  # minimal Gaussian-grid stand-in (radians)
+        lat = np.deg2rad(np.array([-45.0, 0.0, 45.0]))
+        lon = np.deg2rad(np.array([0.0, 180.0]))
+        # GaussianGrid.grid_lat is lat2d, (n_lat, n_lon) from np.meshgrid(lon,
+        # lat); regrid_2d_to_grid dispatches on its ndim (2 = structured).
+        grid_lat = np.meshgrid(lon, lat)[1]
+
+    # ERA5-style N->S latitude with a lat-linear field; after the internal flip
+    # + interp the regridded field must increase with (ascending) Gaussian lat.
+    era5_lat = np.array([90.0, 0.0, -90.0])   # descending
+    era5_lon = np.array([0.0, 180.0])
+    field = np.array([[3.0, 3.0], [2.0, 2.0], [1.0, 1.0]])  # value = f(lat), N=3 S=1
+    out = m.regrid_era5_field_2d(field, era5_lat, era5_lon, _Grid())
+    col = out[:, 0]
+    assert col[0] < col[1] < col[2]  # increases toward north (ascending Gaussian lat)
+    assert np.all(np.isfinite(out))
+
+
 def test_regrid_field_2d_flips_descending_lat():
     m = _mod()
     pytest.importorskip("scipy")
@@ -136,13 +158,14 @@ def test_regrid_field_2d_flips_descending_lat():
     class _Grid:  # minimal Gaussian-grid stand-in (radians)
         lat = np.deg2rad(np.array([-45.0, 0.0, 45.0]))
         lon = np.deg2rad(np.array([0.0, 180.0]))
+        grid_lat = np.meshgrid(lon, lat)[1]
 
     # ERA5-style N->S latitude with a lat-linear field; after the internal flip
     # + interp the regridded field must increase with (ascending) Gaussian lat.
     era5_lat = np.array([90.0, 0.0, -90.0])   # descending
     era5_lon = np.array([0.0, 180.0])
     field = np.array([[3.0, 3.0], [2.0, 2.0], [1.0, 1.0]])  # value = f(lat), N=3 S=1
-    out = m._regrid_field_2d(field, era5_lat, era5_lon, _Grid())
+    out = m.regrid_era5_field_2d(field, era5_lat, era5_lon, _Grid())
     col = out[:, 0]
     assert col[0] < col[1] < col[2]  # increases toward north (ascending Gaussian lat)
     assert np.all(np.isfinite(out))
