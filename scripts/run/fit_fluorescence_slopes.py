@@ -6,9 +6,10 @@
 in turn it explains 72 % of their monthly photosynthesis, as much as a small network, with or without light,
 temperature and vapour deficit; and bare ground shows no fluorescence.
 
-The slope is a ratio of sums, which errors on either side leave alone.  A regression of fluorescence on
-photosynthesis does not: a tower sees a stand and the satellite the 25 km around it, so its line comes out
-flat, with twice the observed fluorescence where little grows and too little in the wet tropics.
+The slope is a ratio of sums, which errors on either side leave alone.  Learned the other way round, from the
+towers' photosynthesis to fluorescence, the relation came out flat, with twice the observed fluorescence where
+little grows and too little in the wet tropics: most likely because a tower sees a stand and the satellite the
+25 km around it, and a regression takes such scatter for a weak response.
 
 A plant type with few towers leans on the slope of all.  Towers left out are told best where four count half:
 single towers lie 20 to 70 % off their type, the types 24 % off each other.

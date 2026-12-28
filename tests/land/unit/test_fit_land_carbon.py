@@ -443,7 +443,7 @@ def test_reader_brings_slopes_tower_correction_and_storage_rule_to_their_columns
     at = lambda row, column: np.s_[2 * row:2 * row + 2, 2 * column:2 * column + 2]
     month = {k: everywhere(1.) for k in ('LAI', 'ET', 'agb_yan', 'bgb_yan', 'LWE_uncertainty', 'gpp_fluxnet_weight', 'et_fluxnet_weight')}
     month |= dict(LCSPP=everywhere(.1), LWE_normalized=everywhere(7.), gpp_fluxnet=everywhere(np.nan), et_fluxnet=everywhere(np.nan))
-    month['et_fluxnet'][at(0, 0)] = 2.1
+    month['et_fluxnet'][1, 0] = 2.1                                                          # one tower among the four cells of a column
     still = {k: everywhere(0.) for k in (*T.DRIVER_PLANT_COVER, 'WATER')} | dict(MAP=everywhere(800.), GRA=everywhere(80.))
     still['GRA'][:2, 2], still['EBF'][:2, 2] = 0., 80.                                       # the west of column 1 is forest
     still['WATER'][at(0, 2)], still['WET'][at(1, 2)], still['MAP'][at(0, 3)] = 10., 10., 2000.
