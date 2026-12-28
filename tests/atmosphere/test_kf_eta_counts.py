@@ -163,6 +163,13 @@ def test_timec_count_crossing_is_smooth_conserving_and_between_the_two_counts():
                                rtol=1e-12)
 
 
+def _same_profile(a, b, name):
+    """Equal to 1e-12 of the profile's largest value.  Two compiled programs round
+    differently, and a tendency is a difference of ~300 K temperatures over
+    TIMEC: 1e-16 K/s of rounding is 1e-10 of a level that hardly changes."""
+    np.testing.assert_allclose(a, b, rtol=0.0, atol=1e-12 * np.max(np.abs(b)), err_msg=name)
+
+
 def test_timec_blend_alone_is_the_old_result_outside_its_band():
     """One variable: with only the TIMEC count width on, a column outside the
     band (weight 0 below 7.4, 1 from 7.5 on) is the whole-number result in
@@ -174,7 +181,7 @@ def test_timec_blend_alone_is_the_old_result_outside_its_band():
         a, b = soft(x), hard(x)
         assert bool(b["fired"][0]) and float(b["pratec"][0]) > 0.0
         for k in _OUT + ("pratec", "rain_prod", "umf", "ainc"):
-            np.testing.assert_allclose(a[k], b[k], rtol=1e-12, atol=0.0, err_msg=f"{k} {x}")
+            _same_profile(a[k], b[k], f"{k} {x}")
     mid, b = soft(7.45), hard(7.45)  # and inside the band it is not
     assert abs(float(mid["pratec"][0]) / float(b["pratec"][0]) - 1.0) > 1e-3
 
@@ -189,7 +196,7 @@ def test_substep_blend_alone_moves_a_column_only_through_an_iteration_in_its_ban
     b = _wind_column(7.35, _HARD_COUNTS)
     a = soft(7.35, 0.01)
     for k in _OUT + ("pratec", "rain_prod", "umf", "ainc"):
-        np.testing.assert_allclose(a[k], b[k], rtol=1e-12, atol=0.0, err_msg=k)
+        _same_profile(a[k], b[k], k)
     ratio = float(soft(7.35, _DEFAULT.substep_count_width)["pratec"][0] / b["pratec"][0])
     np.testing.assert_allclose(ratio, 0.98655, atol=1e-4)
 
