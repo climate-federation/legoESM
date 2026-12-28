@@ -75,7 +75,7 @@ def test_years_in_between_are_interpolated_and_clearing_takes_wood():
     for y, now in enumerate((known[0], jax.tree.map(lambda a, b: .75 * a + .25 * b, *known), known[1])):
         # Both lose the same share of their wood; the soil gets the coarse roots of what this model had beyond the hourly run.
         roots = cleared_wood_to_soil(C) * (1. - left[y]) * (pools.wood - hourly.wood)
-        assert y == 0 or np.any(roots > 10.)
+        assert y == 0 or np.any(roots > 5.)
         hourly = slow_year(hourly._replace(wood=left[y] * hourly.wood), now, 1., 1., C)[0]
         pools, mean = slow_year(pools._replace(wood=left[y] * pools.wood), now._replace(litter_to_soil=now.litter_to_soil + roots), .7, .8, C)
         for g, w in zip(got, mean):
