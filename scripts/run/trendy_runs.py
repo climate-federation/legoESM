@@ -15,6 +15,9 @@ S1, S5 and S6 start in 1921 from the states of S2, S3 and S4.
     trendy_runs.py start --root RUNS --state <last restart of the spin-up>     # first states, and the configuration beside that restart
     trendy_runs.py next --root RUNS --run S3 --years 10                        # writes and prints the next configuration
     trendy_runs.py check --root RUNS --run S3 [--finished]                     # carbon of every finished year -> years.csv
+    trendy_runs.py leap --root RUNS --run S3 --to 1720                         # leaves out the years up to 1720
+
+The last is not for the protocol but for ``fit_slow_carbon.py``, which needs the fluxes of single years.
 """
 
 from __future__ import annotations
@@ -122,6 +125,45 @@ def next_piece(root, run, n_years):
     return path
 
 
+def leap(root, run, year, cover):
+    """The last state of ``run`` becomes its state of January 1 of a later ``year``.
+
+    The plants cleared in between are taken out and forgotten: as litter and products of many years at
+    once they would spoil the fluxes of ``year``.  Such a run gives fluxes of single years, not a budget.
+
+    cover : function year -> plant cover of every place ``(ncol, 17)``.
+    """
+    from legoesm.land.carbon.config import CarbonState
+    from legoesm.land.land_use_change import LandProducts, clear_plants
+    folder = Path(root) / run
+    last, path = max(states(folder).items())
+    if not last < year <= LAST_YEAR:
+        raise ValueError(f"{run} is at {last}: cannot leap to {year}")
+    with np.load(path, allow_pickle=False) as z:
+        data = {k: z[k] for k in z.files}
+    carbon = CarbonState(**{k: data[f"carbon_{k}"] for k in CarbonState._fields})
+    nothing = LandProducts(*(np.zeros_like(carbon.C_wood) for _ in LandProducts._fields))
+    left, _ = clear_plants(carbon, nothing, cover(int(data["cover_year"])), cover(year))
+    data |= {f"carbon_{k}": np.asarray(v) for k, v in left._replace(C_lit=carbon.C_lit)._asdict().items()}
+    data |= {f"product_{k}": v for k, v in nothing._asdict().items()}
+    data |= {"cover_year": np.int64(year), "metadata_json": json.dumps(
+        {**json.loads(str(data["metadata_json"])), "year": year, "year_final": year, "leapt_from": last})}
+    np.savez_compressed(folder / f"restart_{year}_d000h00.npz", **data)
+    path.rename(folder / f"left_{path.name}")
+
+
+def plant_cover(root, run):
+    """Function year -> plant cover that ``run`` has in that year."""
+    from legoesm.land.boundary_data.builders import cover_fracs
+    from legoesm.land.lmip_config import validate_config
+    from scripts.run import run_lmip_biophys as driver
+    base = yaml.safe_load((Path(root) / "spinup.yaml").read_text())
+    config = validate_config(configuration(run, FIRST_OWN_YEAR, FIRST_OWN_YEAR, "", base, yaml.safe_load(TAPES.read_text())))
+    args = driver.args_from_config(config, argparse.Namespace(output_dir="", restart_from=""))
+    gsd = driver.build_land_model(args, driver.make_grid(args.grid_type, args.resolution))[2]
+    return lambda year: np.asarray(cover_fracs(gsd, driver.cover_year_of(args, year)))
+
+
 def rows(folder):
     """The finished years of a run, as :func:`check` wrote them."""
     table = Path(folder) / "years.csv"
@@ -167,18 +209,21 @@ def check(root, run, finished=False):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=("start", "next", "check"))
+    p.add_argument("what", choices=("start", "next", "check", "leap"))
     p.add_argument("--root", required=True)
     p.add_argument("--state")
     p.add_argument("--config", help="configuration of the spin-up (default: config.yaml beside the state)")
     p.add_argument("--run", choices=FOLLOWS)
     p.add_argument("--years", type=int, default=10)
+    p.add_argument("--to", type=int, help="year to leap to")
     p.add_argument("--finished", action="store_true")
     a = p.parse_args(argv)
     if a.what == "start":
         start(a.root, a.state, a.config)
     elif a.what == "next":
         print(next_piece(a.root, a.run, a.years) or "")
+    elif a.what == "leap":
+        leap(a.root, a.run, a.to, plant_cover(a.root, a.run))
     else:
         print(f"{a.run}: {len(check(a.root, a.run, a.finished))} years closed")
 

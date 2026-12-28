@@ -93,6 +93,34 @@ def test_pieces_continue_from_the_last_state(tmp_path):
         T.start(tmp_path / "other", _spun_up(tmp_path, year_final=1916)[0])
 
 
+def test_a_leap_takes_out_the_plants_of_the_years_left_out(tmp_path):
+    from legoesm.land.carbon.config import CarbonState
+    folder = tmp_path / "S3"
+    folder.mkdir()
+    pools = {k: np.array([100.0, 200.0, 300.0]) * (i + 1) for i, k in enumerate(CarbonState._fields)}
+    meta = {"year": 1701, "year_final": 1703, "doy_final": 0, "hour_final": 0, "carbon_parameters": "default"}
+    np.savez(folder / "restart_1703_d000h00.npz", metadata_json=json.dumps(meta), cover_year=1702, t_end_s=np.float64(7.0), theta=np.arange(3.0),
+             **{f"carbon_{k}": v for k, v in pools.items()}, **{f"product_{k}": np.ones(3) for k in ("C_year", "C_decade", "C_century")})
+    # Rainforest: all of it stays; half becomes crop; forest and grass, of which only grass goes.
+    before, now = np.zeros((3, 17)), np.zeros((3, 17))
+    before[:, 4], now[:, 4], now[1, 15] = [1.0, 1.0, 0.5], [1.0, 0.5, 0.5], 0.5
+    before[2, 14], now[2, 14], now[2, 15] = 0.5, 0.25, 0.25
+    T.leap(tmp_path, "S3", 1720, {1702: before, 1720: now}.__getitem__)
+    assert sorted(p.name for p in folder.iterdir()) == ["left_restart_1703_d000h00.npz", "restart_1720_d000h00.npz"]
+    with np.load(folder / "restart_1720_d000h00.npz") as z:
+        for name, left in (("C_wood", [1.0, 0.5, 1.0]), ("C_fol", [1.0, 0.5, 0.75]), ("C_root", [1.0, 0.5, 0.75]), ("C_lit", 1.0), ("C_som_slow", 1.0)):
+            np.testing.assert_allclose(z[f"carbon_{name}"], np.multiply(left, pools[name]), err_msg=name)
+        assert all(not z[f"product_{k}"].any() for k in ("C_year", "C_decade", "C_century")) and int(z["cover_year"]) == 1720
+        dated = json.loads(str(z["metadata_json"]))
+        assert (dated["year"], dated["year_final"], dated["leapt_from"], dated["carbon_parameters"]) == (1720, 1720, 1703, "default")
+        np.testing.assert_array_equal(z["theta"], np.arange(3.0))
+    (tmp_path / "spinup.yaml").write_text(yaml.safe_dump(BASE))
+    config = yaml.safe_load(T.next_piece(tmp_path, "S3", 2).read_text())
+    assert (config["forcing"]["year_start"], config["forcing"]["year_end"]) == (1720, 1721)
+    with pytest.raises(ValueError, match="cannot leap"):
+        T.leap(tmp_path, "S3", 1720, None)
+
+
 def test_finished_years_enter_the_table_and_a_leak_stops_the_run(tmp_path, capsys):
     import xarray as xr
     from legoesm.grids.latlon import create_latlon_grid
