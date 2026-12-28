@@ -122,10 +122,10 @@ def test_figure_series_stops_at_the_last_finite_step_and_draws(tmp_path):
     dynamics, physics = np.full(n, 0.25), np.array([0.25, 0.75, 1.75, 2.75, np.nan, np.nan])
     f = tmp_path / "a.npz"
     np.savez(f, status="BLOWUP at day 0.0", energy=energy, from_dynamics=dynamics, from_physics=physics,
-             u_row=np.ones((n, 4)), v_row=2.0 * np.ones((n, 5)), u_max=np.full(n, 30.0), v_max=np.full(n, 20.0), dt_s=450.0)
+             u_max=np.full(n, 20.0), v_max=np.full(n, 30.0), dt_s=450.0)
     s = series(f)
     assert len(s["day"]) == 4 and s["start"] == 0.5
-    assert (s["wind"] == 2.0).all() and (s["any_wind"] == 30.0).all()
+    assert (s["wind"] == 30.0).all()
     assert s["day"][-1] == 4 * 450.0 / 86400.0
     np.testing.assert_allclose(s["start"] + s["dynamics"] + s["physics"], energy[:4])
     assert main([str(tmp_path / "a.png"), "synthetic", f"x={f}"]) == 0
