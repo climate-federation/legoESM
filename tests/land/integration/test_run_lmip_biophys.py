@@ -868,7 +868,7 @@ def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
     share = np.zeros((12, 8, 16)); share[0, :, ::2] = np.linspace(.05, .9, 8)[:, None]          # January, every other column
     _write_burned_area(tmp_path / "ba.nc", 8, {1901: share})
-    names, tapes = ["c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het", "c_fire", "NBP", "C_wood", "wood_fire", "C_total"], {}
+    names, tapes = ["c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het", "c_fire", "NBP", "C_wood", "wood_fire", "wood_deficit_draw"], {}
     for name in ("quiet", "fire"):
         extra = [] if name == "quiet" else [f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "forcing.burned_area_year=1901"]
         assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
@@ -883,6 +883,7 @@ def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
     assert np.all(q["c_fire"] == 0) and np.all(f["c_fire"][:, :, 1::2] == 0) and np.all(f["c_fire"][:, :, ::2] > 0)
     for k in names:
         np.testing.assert_allclose(f[k][:, :, 1::2], q[k][:, :, 1::2], rtol=1e-12, err_msg=k)
+    np.testing.assert_allclose(f["wood_deficit_draw"][0], q["wood_deficit_draw"][0], atol=1e-6)          # what fire takes is no deficit
     burnt = f["c_fire"][0, :, 0]
     assert np.all(np.diff(burnt) > 0)                                              # more area, more carbon
     # Evergreen tropical trees (type 4): 27 % of the wood on burned ground burns and 13 % of the rest dies.

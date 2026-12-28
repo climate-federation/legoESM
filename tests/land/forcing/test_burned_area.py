@@ -1,4 +1,7 @@
 """Burned area on the model grid: conserving from native cells, and refused where the run cannot use it."""
+import importlib.util
+from pathlib import Path
+
 import netCDF4
 import numpy as np
 import pytest
@@ -55,3 +58,27 @@ def test_the_reader_gives_the_columns_of_the_run_or_refuses(tmp_path):
         _write(tmp_path / "bad.nc", spoiled)
         with pytest.raises(ValueError, match="must lie in"):
             load_burned_area(tmp_path / "bad.nc", [2001, 2002], lat, lon)
+
+
+def test_the_builder_writes_what_the_reader_takes(tmp_path):
+    """Two years on a 10 degree native grid, water in percent and missing over the ocean, onto the 22.5 degree grid of a run."""
+    path = Path(__file__).resolve().parents[3] / "scripts/data/build_burned_area.py"
+    spec = importlib.util.spec_from_file_location("build_burned_area", path)
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    rng = np.random.default_rng(5)
+    water = np.where(rng.random((18, 36)) < .4, np.nan, 60 * rng.random((18, 36)))
+    burned = np.where(np.isfinite(water), rng.random((24, 18, 36)) * (1 - np.nan_to_num(water) / 100) * .9, np.nan)
+    with netCDF4.Dataset(tmp_path / "native.nc", "w") as ds:
+        for name, n in (("time", 24), ("lat", 18), ("lon", 36)):
+            ds.createDimension(name, n)
+        ds.createVariable("lat", "f8", ("lat",))[:], ds.createVariable("lon", "f8", ("lon",))[:] = LAT[::-1], LON
+        ds.createVariable("WATER", "f8", ("lat", "lon"))[:] = water
+        ds.createVariable("BURNED_AREA", "f8", ("time", "lat", "lon"))[:] = burned
+    builder.build(tmp_path / "native.nc", tmp_path / "out.nc", 8)
+    lat, lon = (np.rad2deg(np.asarray(a)) for a in builder.grid_latlon_rad(builder.make_grid("latlon", 8)))
+    table = load_burned_area(tmp_path / "out.nc", [2002], lat, lon)
+    land = np.where(np.isfinite(water), 1 - np.nan_to_num(water) / 100, 0.)
+    model_land = burned_share_of_land(land, np.ones_like(land), LAT[::-1], LON, lat.reshape(8, 16)[:, 0], lon[:16])
+    native = (np.nan_to_num(burned[12:]) * _area(LAT[::-1], 10.)[:, None]).sum((1, 2)) * 10 / 22.5
+    np.testing.assert_allclose((table[0].reshape(12, 8, 16) * model_land * _area(lat.reshape(8, 16)[:, 0], 22.5)[:, None]).sum((1, 2)), native, rtol=1e-6)
