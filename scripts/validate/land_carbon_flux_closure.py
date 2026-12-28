@@ -55,9 +55,40 @@ def closure(d_pools, budget, gpp_total):
     return resid, np.abs(resid) / scale
 
 
-def main(argv=None) -> int:
+def check_year(tape, restart_start, restart_end, *, dated_start=True):
+    """(residual, relative residual, land mask) of one year: change of the pools against the tape's fluxes.
+
+    Raises ValueError unless the tape holds the means of one whole year and the restarts are of its
+    January 1 and the next one.  ``dated_start=False`` leaves the date of the first restart open: a
+    spin-up cycle continues from another calendar year.
+    """
     import xarray as xr
 
+    with xr.open_dataset(tape, decode_times=False) as ds:
+        kind = tuple(ds.attrs.get(k) for k in ("tape_freq", "tape_average"))
+        year = str(ds.attrs.get("year_label"))
+        if (kind != ("annual", "mean") or not year.isdigit() or "n_steps" not in ds
+                or (ds["n_steps"].values * ds.attrs["dt"]).tolist() != [DAYS * 86400.0]):
+            raise ValueError(f"{tape}: needs the means of one whole year")
+        f = {k: np.asarray(ds[k].values, dtype=np.float64).reshape(-1) for k in FLUXES}
+        land = np.asarray(ds.land_fraction.values).reshape(-1) > 0
+        if ds.attrs.get("burned_area") and "c_fire" not in ds:
+            raise ValueError("the run had fire, but its tape has no c_fire")
+        fire = np.asarray(ds["c_fire"].values, dtype=np.float64).reshape(-1) if "c_fire" in ds else np.zeros(land.size)
+    with np.load(restart_start) as a, np.load(restart_end) as b:
+        for path, z in ((restart_start, a), (restart_end, b)):
+            if "carbon_C_wood" not in z:
+                raise ValueError(f"{path}: no carbon pools")
+        # t_end_s counts from January 1 of the first year of the run that wrote the file
+        dates = [json.loads(str(z["metadata_json"]))["year"] + float(z["t_end_s"]) / 86400.0 / DAYS for z in (a, b)]
+        if dates != [int(year) if dated_start else dates[0], int(year) + 1]:
+            raise ValueError(f"restarts of {dates} (in years) do not bound the tape's year {year}")
+        d = sum(np.asarray(b[f"carbon_{p}"], float) - np.asarray(a[f"carbon_{p}"], float) for p in POOLS)
+    budget = flux_budget(f["c_gpp"], f["c_r_auto"], f["c_r_het"], f["c_unmet_npp_deficit"], DAYS, fire)
+    return *closure(d[land], budget[land], f["c_gpp"][land] * DAYS), land
+
+
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tape", required=True, help="yearly file of an annual-mean tape")
@@ -67,27 +98,10 @@ def main(argv=None) -> int:
                     help="max |residual| / max(|GPP total|, 1 gC m-2) per column")
     args = ap.parse_args(argv)
 
-    with xr.open_dataset(args.tape, decode_times=False) as ds:
-        kind = tuple(ds.attrs.get(k) for k in ("tape_freq", "tape_average"))
-        year = str(ds.attrs.get("year_label"))
-        if (kind != ("annual", "mean") or not year.isdigit() or "n_steps" not in ds
-                or (ds["n_steps"].values * ds.attrs["dt"]).tolist() != [DAYS * 86400.0]):
-            raise SystemExit(f"{args.tape}: needs the means of one whole year")
-        f = {k: np.asarray(ds[k].values, dtype=np.float64).reshape(-1) for k in FLUXES}
-        land = np.asarray(ds.land_fraction.values).reshape(-1) > 0
-        if ds.attrs.get("burned_area") and "c_fire" not in ds:
-            raise SystemExit("the run had fire, but its tape has no c_fire")
-        fire = np.asarray(ds["c_fire"].values, dtype=np.float64).reshape(-1) if "c_fire" in ds else np.zeros(land.size)
-    a, b = np.load(args.restart_start), np.load(args.restart_end)
-    # t_end_s counts from January 1 of the first year of the run that wrote the file
-    dates = [json.loads(str(z["metadata_json"]))["year"] + float(z["t_end_s"]) / 86400.0 / DAYS for z in (a, b)]
-    if dates != [int(year), int(year) + 1]:
-        raise SystemExit(f"restarts of {dates} (in years) do not bound the tape's year {year}")
-    d = sum(np.asarray(b[f"carbon_{p}"], float) - np.asarray(a[f"carbon_{p}"], float)
-            for p in POOLS)
-    budget = flux_budget(f["c_gpp"], f["c_r_auto"], f["c_r_het"], f["c_unmet_npp_deficit"],
-                         DAYS, fire)
-    resid, rel = closure(d[land], budget[land], f["c_gpp"][land] * DAYS)
+    try:
+        resid, rel, land = check_year(args.tape, args.restart_start, args.restart_end)
+    except ValueError as refused:
+        raise SystemExit(str(refused)) from None
     worst = int(np.argmax(rel))
     print(f"land columns {land.sum()} | max |dC - flux budget| {np.abs(resid).max():.3e} gC m-2 "
           f"| max relative {rel.max():.3e} (column {worst}) | tol {args.tol:g}")
