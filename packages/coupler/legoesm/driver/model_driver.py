@@ -2087,9 +2087,10 @@ def surface_handback_from_payload(payload):
         H = H._replace(evap_frozen=jnp.where(H.f_ice > 0.0, frozen_evaporation(
             H.lhflx, H.evap, constants.T_freeze), 0.0))
         logger.warning(
-            "checkpoint without the sublimated part of the ice's water: recovered "
-            "from the latent heat charged, to about 1 %% of that water, for its "
-            "first window.")
+            "checkpoint without the sublimated part of the ice's water: estimated "
+            "from the latent heat charged, for its first window, without a bound on "
+            "its error: 0.7 %% per kelvin of the open water's evaporation in the "
+            "cell, and all of a frozen lake's, count as ice.")
     return H
 
 
@@ -2201,7 +2202,9 @@ def land_window_from_checkpoint(payload, land_k, n_cells, land_sw_net=False):
         # between the skin and the ground it was charged at).
         logger.warning(
             "checkpoint without the sublimated part of the land's evaporation: "
-            "recovered from the latent heat held, until the next land step.")
+            "estimated until the next land step from the latent heat held and the "
+            "skin temperature, not the ground's it was charged at: off by 0.7 %% of "
+            "the evaporation per kelvin between them.")
         lh, ev, T = (jnp.asarray(payload[f"land_held_{k}"])
                      for k in ("lhflx", "evap", "T_skin"))
         payload = {**payload, "land_held_evap_frozen": jnp.where(
