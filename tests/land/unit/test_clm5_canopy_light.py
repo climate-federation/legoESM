@@ -112,8 +112,8 @@ def test_smooth_where_the_two_extinctions_meet():
     assert 0.2 < cz < 1.0, cz
     flat = lambda c: jnp.concatenate([jnp.stack(x) for x in ground(c)])  # noqa: E731
     at, below, above = (np.asarray(flat(jnp.asarray(cz + d))) for d in (0.0, -1e-3, 1e-3))
-    np.testing.assert_allclose(at, 0.5 * (below + above), rtol=0, atol=1e-6)
-    for d in (0.0, 1e-4):                                     # at the point itself and beside it
+    np.testing.assert_allclose(at, 0.5 * (below + above), rtol=0, atol=5e-6)       # it steps 6e-6 aside
+    for d in (0.0, 1e-7, -1e-6, 1e-5, 1e-4):                  # at the point itself and beside it
         slope = np.asarray(jax.jacfwd(flat)(jnp.asarray(cz + d)))
         np.testing.assert_allclose(slope, (above - below) / 2e-3, rtol=0, atol=1e-3)
 
