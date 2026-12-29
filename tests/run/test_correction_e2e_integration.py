@@ -120,8 +120,8 @@ def test_full_pipeline_real_model_and_les():
     les_cfg = ColumnLESConfig(regime=_SMALL_REGIME, gate_les_realism=False)
     run_fn = partial(run_forced_les, dt_s=0.5, n_steps=2)
     diagnosis = process_column(
-        rec, T=atm.state.T.data, q_v=atm.q_v, u=atm.state.u.data,
-        v=atm.state.v.data, p_s=atm.state.p_s.data,
+        rec, T=model.T, q_v=atm.q_v, u=model.u,
+        v=model.v, p_s=model.p_s,
         grid=atm.grid, sigma=sigma, config=les_cfg, run_les_fn=run_fn,
     )
     assert diagnosis.K.shape == (_SMALL_RES.nlev - 1,)
