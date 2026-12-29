@@ -95,11 +95,11 @@ All notable changes to legoESM. Format roughly follows
   no length, got a flux, and the error in the polar row was 6 to 24 times the field and grew with
   resolution. A side now has the mean wind of its two cells and its own length, as in the flux operators:
   first order in the polar row, second order over the sphere. The price: the divergence is the negative
-  adjoint of the centred gradient to second order in the grid spacing, no longer to round-off; no budget of
-  the model pairs the two. **Results change** where a scheme diagnoses the resolved vertical wind on a
-  lat-lon grid with pure sigma levels: WRF Tiedtke, Thompson and the ICON microphysics, MYNN-EDMF,
-  Kain-Fritsch, Kuo. Of the committed decks that is `amip_icon_2mom_lwf`. Hybrid levels take the core's own
-  pressure velocity and do not change.
+  adjoint of the centred gradient to second order in the grid spacing only; no budget of the model pairs the
+  two. **Results change** where a scheme diagnoses the resolved vertical wind on a lat-lon grid outside the
+  column lane: Kain-Fritsch and Kuo, and on pure sigma levels WRF Tiedtke, Thompson, the ICON microphysics
+  and MYNN-EDMF. Of the committed decks that is `amip_icon_2mom_lwf`. The large-scale forcing of a single
+  column taken from a lat-lon state (`extract_column_forcing_latlon`) changes too.
 - **Lat-lon and MPAS oceans: the default vertical momentum term fits the horizontal ones.**
   `vertical_momentum_scheme="upwind_perturbation"` computed the flux `-d(w u')/dz` next to the
   vector-invariant horizontal terms, whose partner is `-w du/dz`. The difference speeds up every

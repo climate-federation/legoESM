@@ -381,8 +381,7 @@ class TestAdjointConsistency:
         coarse, fine = (self._adjoint_error_latlon(create_latlon_grid(n, 2 * n))
                         for n in (16, 32))
         # measured 2.02e-3 and 5.03e-4 (3.14e-5 at 128 latitudes); limit x1.25.
-        # Until #3331: 1.61e-3, all of it the exact cell area against dx * dy,
-        # with a flux through the pole.
+        # Until #3331: 1.61e-3, with a flux through the pole.
         assert coarse < 2.53e-3 and coarse > 3.9 * fine, (coarse, fine)
 
     @staticmethod

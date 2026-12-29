@@ -85,8 +85,10 @@ def meridional_flux_difference(wind, grid: LatLonGrid):
 
     KNOWN DIFFERENCE: the divergence is not the discrete negative adjoint of the
     centred ``gradient_x`` / ``gradient_y``, only to second order in the grid
-    spacing.  The exact adjoint is unique, and it puts a flux through the pole:
-    6, 12, 24 times the field in the polar row at 24, 48, 96 latitudes (#3331).
+    spacing.  The exact adjoint is unique.  With the halo half a turn away it is
+    the mean of wind times cell width, continued across the pole with the sign
+    of a wind: a flux through the pole, and an error of 6, 12, 24 times the field
+    in the polar row at 24, 48, 96 latitudes (#3331).
     No model budget pairs the two.
     """
     padded = pad_halo_latlon(wind)[:, 1:-1]
