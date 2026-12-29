@@ -48,6 +48,8 @@ FALLBACK_CLAY_PCT = 3.0
 # --- Nominal top-layer wetness for soil-colour albedo before state exists ---
 THETA_TOP_DEFAULT = 0.2
 
+_DAYS_PER_MONTH = 365.0 / 12
+
 
 # CLM5 PFT name -> (biome key, climate zone, is_c4).  ``None`` biome = bare.
 _CLM5_TO_BIOME: dict[str, tuple] = {
@@ -126,7 +128,7 @@ def litter_leaf_area(lai_monthly):
     """Leaf area whose litter still lies on the ground [m2/m2], ``(12, ...)``: in every month the
     largest of the past year's, each decayed over the time since, as at the flux towers."""
     leaves = jnp.nan_to_num(jnp.asarray(lai_monthly))
-    left = [float(np.exp(-k * 365.0 / 12 / LITTER_PERSISTENCE_DAYS)) for k in range(12)]
+    left = [float(np.exp(-k * _DAYS_PER_MONTH / LITTER_PERSISTENCE_DAYS)) for k in range(12)]
     return jnp.max(jnp.stack([jnp.roll(leaves, k, axis=0) * f for k, f in enumerate(left)]), axis=0)
 
 
