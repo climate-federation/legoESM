@@ -1678,6 +1678,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "times the factors fitted offline per plant type "
                              "(default), or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-soil-water-scheme", dest="land_soil_water_scheme",
+                        choices=("reference", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_soil_water_scheme,
+                        help="Retention and conductivity of soil water: the reference "
+                             "soil of each texture class (default), or CLM5's per "
+                             "layer with organic matter and supercooled water; the "
+                             "latter needs a soil start file made with it.")
     parser.add_argument("--land-ground-exchange", dest="land_ground_exchange",
                         choices=("sellers", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_ground_exchange,
@@ -4408,6 +4415,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
         surface_albedo_by_band=args.surface_albedo_by_band,
         land_soil_heat_scheme=args.land_soil_heat_scheme,
+        land_soil_water_scheme=args.land_soil_water_scheme,
         land_ground_exchange=args.land_ground_exchange,
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,

@@ -399,7 +399,7 @@ def root_zone_beta_soil(
     root_frac : root-density weights summing to 1 along the layer axis;
         shape (n_layers,) (scalar params) or (ncol, n_layers) (spatial).
     theta_wp, theta_fc : wilting-point / field-capacity water content
-        [m3/m3]; scalar when ``spatial`` is False, else (ncol,) arrays.
+        [m3/m3]; scalar when ``spatial`` is False, else (ncol,) or (ncol, n_layers).
     beta_min : floor on availability [-].
     spatial : True when ``theta_wp``/``theta_fc`` are per-column arrays.
 
@@ -419,10 +419,11 @@ def root_zone_beta_soil(
     finding #6.
     """
     if spatial:
+        theta_wp, theta_fc = (v if v.ndim == 2 else v[:, None] for v in (theta_wp, theta_fc))
         denom = jnp.maximum(
-            theta_fc[:, None] - theta_wp[:, None], 1e-3,  # coeff-ok: theta-range divide-safety floor
+            theta_fc - theta_wp, 1e-3,  # coeff-ok: theta-range divide-safety floor
         )
-        beta_root = jnp.clip((theta - theta_wp[:, None]) / denom, 0.0, 1.0)
+        beta_root = jnp.clip((theta - theta_wp) / denom, 0.0, 1.0)
     else:
         denom = jnp.maximum(theta_fc - theta_wp, 1e-3)  # coeff-ok: theta-range divide-safety floor
         beta_root = jnp.clip((theta - theta_wp) / denom, 0.0, 1.0)
@@ -1072,7 +1073,8 @@ def _step_multilayer_land_impl(
     if _tiles is not None:
         # Every type's own roots and moisture thresholds in the column's one soil water.
         _lp_types = flat_plant_types(lp)
-        _each = lambda v: jnp.broadcast_to(jnp.asarray(v), (ncol * _n_types,))
+        _each = lambda v: jnp.broadcast_to(
+            jnp.asarray(v), (ncol * _n_types,) + jnp.shape(v)[1:])
         _root_types = exponential_root_fraction(
             grid.z_interface, _each(_get(_lp_types, "root_depth", config.root_depth)))
         _root_types = _root_types * root_zone_beta_soil(
@@ -2033,6 +2035,9 @@ def _step_multilayer_land_impl(
     # At start-of-step T and water, held for the step.  Off -> original Richards path.
     _log_imped = (soil_ice_log_impedance(T_soil, theta, config)
                   if config.thermal.enable_freeze_thaw else None)
+    _log_liquid = (soil_log_liquid_conduction(T_soil, theta, config)
+                   if config.thermal.enable_freeze_thaw
+                   and config.thermal.supercooled is not None else None)
 
     # --- Richards equation (+ coupled surface ponding cell, #671) ---
     _pond, _richards = state.surface_water, config.richards
@@ -2053,6 +2058,7 @@ def _step_multilayer_land_impl(
         flux_top, sink, dt,
         surface_water=_pond,
         log_impedance=_log_imped,
+        log_liquid_conduction=_log_liquid,
     )
     # Water that entered the soil [kg/m2], past the pond
     _water_in = None if _pond is None else (
@@ -2957,6 +2963,23 @@ def soil_ice_log_impedance(
         theta_sat > 0.0,
         jnp.clip(ice_vol / jnp.maximum(theta_sat, 1e-6), 0.0, 1.0), 0.0)
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
+
+
+def soil_log_liquid_conduction(
+    T_soil: jnp.ndarray,
+    theta: jnp.ndarray,
+    config: MultiLayerLandConfig,
+) -> jnp.ndarray:
+    """ln(K of the liquid water alone / K of all water) per layer of frozen soil.
+
+    ``(2 b + 3) ln(theta_liq / theta)`` after Clapp and Hornberger, as CLM5
+    (SoilWaterMovementMod.F90), where ice does not count as water that conducts.
+    KNOWN DIFFERENCE: CLM5 takes the suction from the liquid alone too, which draws
+    water towards freezing soil; here the suction is that of all water.
+    """
+    liq, _ = liquid_water_content(T_soil, theta, config.thermal)
+    return ((2.0 * config.hydraulics.b_ch + 3.0)
+            * jnp.log(jnp.maximum(liq, 1e-6) / jnp.maximum(theta, 1e-6)))
 
 
 def lift_to_dry_floor(theta_seed, hydraulics, storage_dtype):

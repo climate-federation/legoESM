@@ -388,6 +388,7 @@
   "land_soil_init": "aridity",
   "land_soil_moisture_init_frac": 0.5,
   "land_soil_vg_air_entry_m": -0.02,
+  "land_soil_water_scheme": "reference",
   "land_stomatal_beta": false,
   "land_stress_from_land": null,
   "land_surface_scheme": "two_leaf",

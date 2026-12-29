@@ -48,6 +48,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.core.smooth import min_c1, min_rel, positive_part_c1
@@ -76,6 +77,8 @@ __param_spec__ = {
             "sr_clip_min": "numerics: saturation-ratio floor",
             "C_ice_vol": "material: ice volumetric heat capacity (= rho_ice·c_pi)",
             "freeze_curve_width_K": "numerics: freezing-curve smoothing half-width [K]",
+            "supercooled_min_rel_width": "numerics: smoothing width of min(water, supercooled "
+                                         "water), relative (RULE 5; 0 = hard)",
             "organic_frac": "material: organic share of the soil solids (surface data)",
             "kersten_smoothing_width": "numerics: smoothing width of the Kersten "
                                        "number at zero (RULE 5; 0 = hard)",
@@ -193,6 +196,14 @@ class SoilThermalConfig(NamedTuple):
     # (ncol,) True where the ground itself stands for snow and firn
     # (``clm_surface_map.firn_glacier_thermal``): no snow node on top of it.
     firn_ground: jnp.ndarray | None = None
+    # Soil whose retention curve keeps water liquid below freezing, as in CLM5
+    # (SoilTemperatureMod.F90, PhaseChange_beta): at T no more than the water whose
+    # suction lowers the freezing point to T.  Clapp-Hornberger only; None = the residual
+    # share above.  Frozen soil then conducts with its liquid water alone.
+    # KNOWN DIFFERENCE: water freezes over ``freeze_curve_width_K`` around T_freeze (half of
+    # what can freeze at T_freeze itself), CLM5's all below it; -> 0 recovers CLM5.
+    supercooled: SoilHydraulicsConfig | None = None
+    supercooled_min_rel_width: float = 0.1  # [-] 0 = CLM5's hard min
 
 
 def compute_heat_capacity(
@@ -208,6 +219,28 @@ def compute_heat_capacity(
     return ((1.0 - theta_sat) * thermal_config.C_soil
             + theta * thermal_config.C_water_vol
             + (theta_sat - theta) * thermal_config.C_air)
+
+
+# Smallest lowering of the freezing point [K] in the suction of supercooled water: it keeps
+# the suction off zero in warm soil, where the smooth minimum takes all the water anyway.
+_MIN_FREEZING_DEPRESSION_K = 1e-6
+# Gauss-Legendre points on (0, 1), cubed towards 0: the liquid water changes fast near T_freeze.
+_GL_X, _GL_W = np.polynomial.legendre.leggauss(16)
+_GL_S, _GL_DS = (0.5 * (_GL_X + 1.0)) ** 3, 1.5 * (0.5 * (_GL_X + 1.0)) ** 2 * _GL_W
+
+
+def _liquid_with_supercooled(T_soil, theta, thermal_config):
+    """:func:`liquid_water_content` with CLM5's supercooled water as what cannot freeze."""
+    h, w = thermal_config.supercooled, thermal_config.freeze_curve_width_K
+    if h.retention_curve != "clapp_hornberger":
+        raise ValueError("SoilThermalConfig.supercooled needs retention_curve='clapp_hornberger', "
+                         f"got {h.retention_curve!r}")
+    below = (constants.T_freeze - T_soil) / w
+    depression = w * jax.nn.softplus(below) + _MIN_FREEZING_DEPRESSION_K
+    suction = _L_F_FREEZE * depression / (constants.g * T_soil)                       # [m]
+    stays = min_rel(theta, h.theta_sat * (suction / -h.psi_sat) ** (-1.0 / h.b_ch),
+                    thermal_config.supercooled_min_rel_width)
+    return theta - (theta - stays) * jax.nn.sigmoid(below)
 
 
 def liquid_water_content(
@@ -232,6 +265,9 @@ def liquid_water_content(
     only sets the temperature width of the zero-curtain plateau), so energy is
     conserved by construction.
 
+    With ``thermal_config.supercooled`` the residual film is CLM5's supercooled water, which
+    shrinks as the soil gets colder; the rest is as above.
+
     Returns ``(theta_liq, dtheta_liq_dT)``, both the shape of ``theta``.
     """
     w = thermal_config.freeze_curve_width_K
@@ -242,6 +278,10 @@ def liquid_water_content(
         raise ValueError(
             f"freeze_curve_width_K must be > 0, got {w!r}."
         )
+    if thermal_config.supercooled is not None:
+        T_soil, theta = jnp.broadcast_arrays(jnp.asarray(T_soil), jnp.asarray(theta))
+        return jax.jvp(lambda T: _liquid_with_supercooled(T, theta, thermal_config),
+                       (T_soil,), (jnp.ones_like(T_soil),))
     # ``theta_liq_residual_frac`` may be traced (tunable, tier 2) so it is not
     # Python-branched here; instead clamp the residual liquid to ``[0, theta]``
     # (traced-safe safety floor: the residual film cannot exceed the total
@@ -314,6 +354,8 @@ def _sensible_base_and_split(theta, hydro_config, thermal_config):
          + theta * thermal_config.C_ice_vol
          + (theta_sat - theta) * thermal_config.C_air)
     dC = thermal_config.C_water_vol - thermal_config.C_ice_vol
+    if thermal_config.supercooled is not None:
+        return A, dC, jnp.zeros_like(theta)          # a lower bound; the film depends on T
     theta_min = jnp.clip(thermal_config.theta_liq_residual_frac * theta, 0.0, theta)
     return A, dC, theta_min
 
@@ -338,12 +380,18 @@ def soil_layer_enthalpy(
 
     the integral of ``C_sensible + rho_w L_f d(theta_liq)/dT`` in T, where
     ``A = (1-theta_sat) C_soil + theta C_ice + (theta_sat-theta) C_air`` and
-    ``dC = C_water - C_ice``.
+    ``dC = C_water - C_ice``.  With supercooled water the integral of the liquid is taken by
+    quadrature.
     """
     w = thermal_config.freeze_curve_width_K
     A, dC, theta_min = _sensible_base_and_split(theta, hydro_config, thermal_config)
     theta_liq, _ = liquid_water_content(T_soil, theta, thermal_config)
     x = T_soil - constants.T_freeze
+    if thermal_config.supercooled is not None:
+        liquid_K = x * sum(
+            ds * liquid_water_content(constants.T_freeze + s * x, theta, thermal_config)[0]
+            for s, ds in zip(_GL_S, _GL_DS))
+        return (A * x + dC * liquid_K + constants.rho_water * _L_F_FREEZE * theta_liq) * dz
     sensible = ((A + dC * theta) * x
                 + dC * (theta - theta_min) * w
                 * (jax.nn.softplus(-x / w) - jnp.log(2.0)))
