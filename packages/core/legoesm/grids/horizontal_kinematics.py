@@ -335,7 +335,7 @@ def voronoi_ice_stencil(mesh):
     a smooth stress stays up to 1 % off at any resolution. At the pentagons it converges
     because the stress is taken at the vertex; with equal shares it stays 13 % off.
     ``loss_area``: 0.62 of the cell area at a pentagon, elsewhere the cell area to
-    0.5 %, on the whole the sphere.
+    0.5 %. The triangles are flat: their sum exceeds the sphere by 2e-4 at level 5.
 
     Land and open water take part with zero wind and stress; the force computed
     there is the reaction of the coast and the ice edge. A vertex without three
@@ -376,7 +376,8 @@ def voronoi_ice_stencil(mesh):
     force = -jnp.einsum("cpmk,cmksb->cbps", slot, pull[at, :, me])
     loss_area = jnp.sum(weight[at, me], axis=1)
     per_loss_area, per_area = (                                         # 0 / 1 without triangles
-        1.0 / jnp.where(q > 0.0, q, 1.0)[:, None, None, None] for q in (loss_area, mesh.areaCell))
+        1.0 / jnp.where(loss_area > 0.0, q, 1.0)[:, None, None, None]
+        for q in (loss_area, mesh.areaCell))
     strain = strain * (per_loss_area / mesh.radius)
     count = jnp.asarray([1.0, 1.0, 2.0], force.dtype)             # S:eps holds the shear twice
     force = force * count * (per_area * mesh.radius)
