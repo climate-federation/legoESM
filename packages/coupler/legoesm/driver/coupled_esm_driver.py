@@ -2380,7 +2380,7 @@ class CoupledESMDriver:
     def _land_takes_given_sunlight(self) -> bool:
         """Whether the coupler steps a land that takes ``AtmToSurface.sw_net``:
         every one but the CLM-ML canopy."""
-        from legoesm.land.surface_scheme import CLMMLCanopyConfig
+        from legoesm.land.canopy.config import CLMMLCanopyConfig
         cfg = self.coupled_cfg
         return not (cfg.atm_owns_surface or cfg.land_mode == "none" or isinstance(
             self._land_cfg.surface_scheme, CLMMLCanopyConfig))

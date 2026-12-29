@@ -128,7 +128,7 @@ def test_the_land_part_of_a_shared_cell_and_a_land_that_cannot_take_it(tmp_path)
     np.testing.assert_allclose(f * got.sw_net + (1 - f) * (1 - sea) * got.sw_down, net, rtol=1e-6)
     np.testing.assert_allclose(np.asarray(got.sw_net)[np.asarray(f) > 0.999], 150.0, rtol=0)
 
-    from legoesm.land.surface_scheme import CLMMLCanopyConfig
+    from legoesm.land.canopy.config import CLMMLCanopyConfig
     cfg, land_cfg = drv.coupled_cfg, drv._land_cfg
     for coupled, own in ((cfg._replace(land_mode="none"), land_cfg),
                          (cfg._replace(atm_owns_surface=True), land_cfg),

@@ -132,7 +132,7 @@ def test_a_land_that_ignores_the_delivery_is_caught(monkeypatch):
 
 
 def test_the_delivery_is_refused_where_nothing_reads_it():
-    from legoesm.land.surface_scheme import CLMMLCanopyConfig
+    from legoesm.land.canopy.config import CLMMLCanopyConfig
     with pytest.raises(ValueError, match="sw_net"):
         _run_delivered(600.0, [300.0] * NCOL, CLMMLCanopyConfig())
 
