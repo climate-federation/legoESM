@@ -7963,7 +7963,7 @@ def test_amip_icon_turb_deck_loads_and_validates():
     parser = build_arg_parser()
     source = load_yaml_config(str(folder / "amip_sundqvist_l36.yaml"), parser)
     deck = load_yaml_config(str(folder / "amip_icon_turb.yaml"), parser)
-    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press"}
+    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press", "clubb_lscale_exit_rel_width"}
     assert set(source) - set(deck) == removed
     assert set(deck) - set(source) == set()
     assert {key: value for key, value in deck.items() if value != source[key]} == {

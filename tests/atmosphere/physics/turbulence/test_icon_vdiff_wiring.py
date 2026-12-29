@@ -204,6 +204,7 @@ def test_amip_deck_changes_only_turbulence_selection():
     assert deck.pop("turbulence") == "icon_vdiff"
     assert source.pop("clubb_prognostic") is True
     assert source.pop("clubb_trop_cloud_top_press") is not None
+    assert source.pop("clubb_lscale_exit_rel_width") == 0.0
     assert deck == source
 
     source_text = (deck_dir / "amip_sundqvist_l36.yaml").read_text()
