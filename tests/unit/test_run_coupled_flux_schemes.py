@@ -337,6 +337,41 @@ def test_couple_surface_fluxes_reaches_the_driver_config(monkeypatch, argv, want
     assert captured["args"][1].couple_surface_fluxes is want
 
 
+_SLAB, _WOA = ["--preset", "slab_simple"], ["--ocean", "dynamic", "--ocean-ic", "woa"]
+
+
+@pytest.mark.parametrize("argv,want", [
+    (_SLAB, True),                              # on by default, every ocean
+    (["--preset", "slab_richards"], True),
+    (_SLAB + ["--no-couple-surface-radiation"], False),
+    (_WOA, True),
+    (_WOA + ["--no-couple-surface-radiation"], False),
+    ([], False),                                # aquaplanet: the coupler steps no land
+    (["--preset", "slab_richards", "--atm-owns-surface"], False),
+    (_SLAB + ["--grid", "gaussian"], False),    # its atmosphere never reads the coupler's surface
+    (_SLAB + ["--grid", "voronoi"], False),
+])
+def test_couple_surface_radiation_reaches_the_driver_config(monkeypatch, argv, want):
+    """--couple-surface-radiation reaches the driver wherever the coupler steps the
+    land, not with --ocean-ic woa alone."""
+    import legoesm.driver.coupled_esm_driver as ced
+
+    captured = {}
+
+    class _StopError(Exception):
+        pass
+
+    def _recorder(*a, **kw):
+        captured["args"] = a
+        raise _StopError
+
+    monkeypatch.setattr(ced, "CoupledESMDriver", _recorder)
+    monkeypatch.setattr(sys, "argv", ["run_coupled", "--days", "1"] + argv)
+    with pytest.raises(_StopError):
+        mod.main()
+    assert captured["args"][1].couple_surface_radiation is want
+
+
 @pytest.mark.parametrize("argv,want", [
     ([], False),
     (["--atm-owns-surface"], True),

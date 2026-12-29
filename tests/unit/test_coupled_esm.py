@@ -301,6 +301,17 @@ class TestCoupledResumeStatePersistence(unittest.TestCase):
                 np.testing.assert_array_equal(
                     np.asarray(getattr(resumed._last_sfc_response, field)),
                     np.asarray(getattr(self.driver._last_sfc_response, field)))
+            # a file from before the land's own albedo: that of its cell stands in
+            arrays = {k: src[k] for k in src.files if "albedo_land" not in k}
+            self.assertEqual(len(arrays), len(src.files) - 2)
+            np.savez(Path(tmp2) / "coupled_day_0001.npz", **arrays)
+            resumed = _make_driver("slab_simple", days=1)
+            resumed.load_coupled_checkpoint(1.0, checkpoint_dir=tmp2)
+            np.testing.assert_array_equal(np.asarray(resumed._last_sfc_response.albedo_land),
+                                          np.asarray(self.driver._last_sfc_response.albedo))
+            np.testing.assert_array_equal(
+                np.asarray(resumed._sfc_state.accumulator.sum_albedo_land),
+                np.asarray(self.driver._sfc_state.accumulator.sum_albedo))
 
     def test_pre_v3_checkpoint_keeps_fresh_lag_and_drift(self):
         """Backward compat: a pre-v3 checkpoint (no sfcresp_*/sst_mean_init

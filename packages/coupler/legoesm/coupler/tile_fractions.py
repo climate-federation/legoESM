@@ -242,4 +242,5 @@ def blend_tiles(
             + (0.0 if land_resp.frozen_mass_flux is None
                else fl * land_resp.frozen_mass_flux)
         ),
+        albedo_land=land_resp.albedo,
     )

@@ -18,6 +18,7 @@ from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.canopy.radiative_transfer import broadband_albedo
 from legoesm.land.config import LandConfig
 from legoesm.land.slab_land import step_land_with_diagnostics
+from legoesm.land.surface_scheme import SimpleSEBConfig
 from legoesm.surface_albedo import LandAlbedoConfig, land_albedo
 from legoesm.thermo import latent_heat_fusion
 
@@ -117,6 +118,36 @@ def test_switched_off_or_without_snow_the_ground_keeps_its_albedo(step):
         np.testing.assert_array_equal(snowy.albedo, bare.albedo)
         np.testing.assert_array_equal(a.sw_net, b.sw_net)
         np.testing.assert_allclose(step(no_snow, _weather(light))[1].albedo, GROUND, rtol=1e-13)
+
+
+@pytest.mark.parametrize("scheme", ["canopy", "bulk"])
+@pytest.mark.parametrize("on", [True, False])
+def test_the_slab_takes_the_sunlight_the_radiation_delivered(on, scheme):
+    """``AtmToSurface.sw_net``: absorbed to round-off whatever the snow has done
+    since, by day, in low light and at night, and stored as heat; the albedo handed
+    on is that of the land's own snow, not the one of the light it was given."""
+    cfg = _config(on)
+    if scheme == "bulk":
+        cfg = cfg._replace(surface_scheme=SimpleSEBConfig())
+    step = jax.jit(lambda s, f: step_land_with_diagnostics(
+        s, f, cfg, 1.0, DT, lat=jnp.full(GRID, 1.0), doy=80.0))
+    share = _grid(np.array([0.9, 0.3, 0.9, 0.9, 0.1, 0.5]))
+    own = step(_state(SNOW), _weather(LIGHT))[1].albedo
+    for light in (LIGHT, 0.5, 0.0):
+        weather = _weather(light)._replace(sw_net=share * light)
+        s1, resp, _, sfc = step(_state(SNOW), weather)
+        np.testing.assert_allclose(jnp.reshape(sfc.sw_net, GRID), share * light, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(resp.albedo, own, rtol=2e-3)
+        melted = _state(SNOW).snow_depth.data - s1.snow_depth.data - DT * resp.frozen_mass_flux
+        stored = (cfg.C_soil * cfg.d_soil * (s1.T_soil.data - _state(SNOW).T_soil.data)
+                  + latent_heat_fusion(constants.T_freeze) * melted) / DT
+        gained = share * light + 220.0 - resp.lw_up - resp.shflx - resp.lhflx
+        if scheme == "canopy":
+            np.testing.assert_allclose(gained, stored, rtol=0, atol=1e-6)
+    # one more W/m2 delivered warms the ground, by a finite slope
+    g = jax.grad(lambda x: jnp.sum(step(_state(SNOW), _weather(LIGHT)._replace(
+        sw_net=x))[0].T_soil.data))(share * LIGHT)
+    assert np.all(np.isfinite(g)) and np.all(np.ravel(g)[[1, 2, 3, 5]] > 0.0), g
 
 
 def test_the_albedo_keeps_the_precision_of_the_state():

@@ -372,6 +372,22 @@ def land_scheme_overrides(land_scheme: str) -> dict:
     raise ValueError(
         f"land_scheme must be one of {_LAND_SCHEMES}, got {land_scheme!r}.")
 
+def apply_couple_surface_radiation(coupled_cfg, wanted, grid_type):
+    """--couple-surface-radiation on the EFFECTIVE configuration (preset, land
+    scheme and ocean start resolved): it acts wherever the coupler steps the
+    land, and where a WOA start already set it.  Only the lat-lon atmosphere
+    reads the coupler's surface; elsewhere it is off and the log says so."""
+    if wanted and not coupled_cfg.couple_surface_radiation and (
+            coupled_cfg.land_mode == "none" or coupled_cfg.atm_owns_surface):
+        logger.info("  --couple-surface-radiation has no effect: the coupler steps no land")
+        wanted = False
+    elif wanted and grid_type != "latlon":
+        logger.warning("  --couple-surface-radiation has no effect on --grid %s: its "
+                       "radiation keeps the atmosphere's own surface albedo and skin "
+                       "temperature", grid_type)
+        wanted = False
+    return coupled_cfg._replace(couple_surface_radiation=wanted)
+
 def apply_land_runoff_scheme(coupled_cfg, runoff_scheme):
     """Select LandConfig.runoff_scheme on the EFFECTIVE land configuration.
 
@@ -841,8 +857,10 @@ def build_parser():
     parser.add_argument("--couple-surface-radiation",
                         action=argparse.BooleanOptionalAction, default=True,
                         help="Feed the coupler's tile-blended (land+ocean) skin "
-                             "T/albedo back to atmosphere radiation (--ocean-ic "
-                             "woa). Default on; the slab-land skin feedback is "
+                             "T/albedo back to atmosphere radiation, wherever the "
+                             "coupler steps the land or --ocean-ic is woa, on "
+                             "--grid latlon (the log says where it cannot act). "
+                             "Default on; the slab-land skin feedback is "
                              "stiff — turn off (--no-couple-surface-radiation) "
                              "to trade land-radiation realism for stability.")
     parser.add_argument("--couple-surface-fluxes",
@@ -1470,7 +1488,8 @@ def main(argv=None, *, build_only=False):
             # SST; codex MED).  But the slab-land skin temperature is a stiff
             # radiative feedback that can destabilise the coarse coupled run, so
             # it is gated by --couple-surface-radiation (default on; turn off to
-            # trade land-radiation realism for stability).
+            # trade land-radiation realism for stability), as for every land the
+            # coupler steps (apply_couple_surface_radiation).
             overrides["couple_surface_radiation"] = args.couple_surface_radiation
     elif args.ocean == "two_layer":
         overrides["ocean_config"] = SimpleOceanConfig(
@@ -1520,7 +1539,8 @@ def main(argv=None, *, build_only=False):
     if args.land_scheme is not None:
         overrides.update(land_scheme_overrides(args.land_scheme))
 
-    coupled_cfg = PRESETS[args.preset](**overrides)
+    coupled_cfg = apply_couple_surface_radiation(
+        PRESETS[args.preset](**overrides), args.couple_surface_radiation, args.grid_type)
     # Runoff resolves against the EFFECTIVE land config (preset OR --land-scheme).
     coupled_cfg = apply_land_runoff_scheme(coupled_cfg, args.land_runoff_scheme)
     coupled_cfg = apply_land_two_layer_soil(coupled_cfg, args.land_two_layer_soil)
