@@ -720,7 +720,9 @@ def decaying_maximum_monthly(field: jnp.ndarray, day_of_year: jnp.ndarray, decay
     of a 12-month climatology repeated year after year.
 
     ``x`` is :func:`interp_monthly`, so its peaks are the mid-month values: the result is the largest of
-    the value of the day and of the past year's twelve, each decayed over the time since."""
+    the value of the day and of the past year's twelve, each decayed over the time since.  Where ``x`` falls
+    about as fast as the decay, the true maximum lies between two months: the result is then up to 0.33 % too
+    low for a decay of 180 days and 1.4 % for 90, but 13 % for 30, too short for this function."""
     age = jnp.mod(day_of_year - jnp.asarray(_MONTH_CENTRES, dtype=field.dtype), 365.0)  # coeff-ok: days per calendar year (monthly-climatology wrap)
     past = field * jnp.exp(-age / decay_days).reshape((-1,) + (1,) * (field.ndim - 1))
     return jnp.maximum(interp_monthly(field, day_of_year), jnp.max(past, axis=0))
