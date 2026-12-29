@@ -80,10 +80,10 @@ _DEFAULT_PICARD_OMEGA = 0.15
 # root; the root is 1.5-2.2 K colder, past the ridge.  Measured on 266 such
 # recorded columns: cold start converged 34, 1/2/3 K colder 259/260/260; daytime
 # unchanged.  At dusk over a dense canopy wet from rain that is not enough, although
-# the root is no colder: of 312 recorded columns that all passes with these two seeds
-# left unsolved (rainforest, January and July 2008), 1/3/5/8/12/15 K colder solve
-# 6/181/259/306/300/226, from 5 K on within four iterations.  Where such a column has
-# more than one root, their fluxes differ by less than 1 W/m2.
+# the root is no colder: of 312 recorded columns that the last pass with these two
+# seeds left unsolved (rainforest, January and July 2008), 1/3/5/8/12/15 K colder solve
+# 6/181/259/306/300/226, from 5 K on in 3-4 iterations (median).  Where starts led to
+# different roots, sensible heat differed by 0.3 W/m2 (median; 0.9 at the 95 % quantile).
 _RETRY_COOLING_K = (1.0, 8.0)
 # The retry seeds' canopy-air humidity is also capped at this fraction of
 # saturation at its temperature.  The cold-start humidity (qsat(T_soil) + q_atm)/2
