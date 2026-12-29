@@ -177,6 +177,14 @@ def test_fp32_default(ice):
         np.testing.assert_allclose(a, b, atol=2.0e-5 * np.abs(np.asarray(b)).max())
 
 
+def test_a_non_finite_speed_is_still_reported():
+    """The strict gate reads the count: a column without a sound speed must not look like one."""
+    c, q, top = _columns(((1.5, 3.4), (1.5, 3.4)))
+    c = np.where((np.arange(2)[:, None] == 1) & (np.arange(NLEV) == LEVEL), np.nan, c)
+    dq, *_, n = _fall(False, c, q, top)
+    assert int(n[0]) == 4 and int(n[1]) > 2**20 and np.all(np.isfinite(dq[0]))
+
+
 # --- the scheme --------------------------------------------------------------
 def _column(cfg, n_trace=2.0e-10, warmer=0.0, n_g=None):
     """The mixed-phase column of the sibling test with only a trace of rain, snow and ice in its upper

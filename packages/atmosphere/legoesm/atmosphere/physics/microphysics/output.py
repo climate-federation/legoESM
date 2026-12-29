@@ -441,9 +441,11 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     """
     dz_safe = jnp.clip(dz, 1.0, None) if dz_floor else dz
     dt = jnp.maximum(dt, 1.0e-12)
-    speeds = ((count_speed,) if count_speed is not None else
-              (V_t,) if cfl_speed is None else (V_t, cfl_speed))
-    v_cfl = speeds[0] if len(speeds) == 1 else jnp.maximum(*speeds)
+    speeds = (V_t,) if cfl_speed is None else (V_t, cfl_speed)
+    v_cfl = V_t if cfl_speed is None else jnp.maximum(V_t, cfl_speed)
+    if count_speed is not None:   # a non-finite speed still reports the ceiling
+        v_cfl = jnp.where(jnp.isfinite(v_cfl), count_speed, jnp.nan)
+        speeds = (v_cfl,)
     cfl = jnp.max(v_cfl * dt / dz_safe, axis=1, keepdims=True)  # (ncol, 1)
     # A non-finite CFL reports the ceiling (it is not a runnable column) and
     # runs the full cap; a negative speed cannot report a negative count.
