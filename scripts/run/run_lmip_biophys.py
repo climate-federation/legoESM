@@ -79,7 +79,7 @@ from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
     CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, load_dead_trees, stage_forcing, stage_forcing_years)
-from legoesm.land.observation_operators import lai_grid_mean
+from legoesm.land.observation_operators import lai_grid_mean, total_water_storage
 from legoesm.land.land_use_change import LandProducts, clear_plants, release_products
 from legoesm.land.surface_params import woody_share
 from legoesm.land.output_tapes import (
@@ -252,6 +252,8 @@ _VAR_META = {
                        "standard_name": "surface_runoff_flux"},
     "soil_water":     {"long_name": "water in all soil layers, frozen water included", "units": "kg m-2",
                        "standard_name": "mass_content_of_water_in_soil"},
+    "water_storage":  {"long_name": "water in the soil and in snow, on leaves and standing on the ground", "units": "kg m-2",
+                       "standard_name": "land_water_amount"},
     "T_air":          {"long_name": "air temperature of the forcing", "units": "K", "standard_name": "air_temperature"},
     "sw_down":        {"long_name": "downward shortwave radiation of the forcing", "units": "W m-2",
                        "standard_name": "surface_downwelling_shortwave_flux_in_air"},
@@ -725,13 +727,15 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         values["T_soil_top"] = new_state.T_soil[:, 0]
         values["theta_soil_top"] = new_state.theta_soil[:, 0]
         values["snow_depth"] = new_state.snow_depth
-        values["soil_water"] = jnp.sum(new_state.theta_soil * make_soil_grid(cfg.soil_grid).dz, axis=1) * constants.rho_water
+        dz = make_soil_grid(cfg.soil_grid).dz
+        values["soil_water"] = jnp.sum(new_state.theta_soil * dz, axis=1) * constants.rho_water
+        values["water_storage"] = total_water_storage(new_state, dz)
         values["runoff_surface"] = new_state.runoff_surface
     else:
         values["T_soil_top"] = zeros
         values["theta_soil_top"] = zeros
         values["snow_depth"] = zeros
-        values["soil_water"] = values["runoff_surface"] = zeros
+        values["soil_water"] = values["water_storage"] = values["runoff_surface"] = zeros
     # --- atomic per-column NaN-revert guard (ported from run_ec_site) ---
     # Columns are independent, so if a column's state update goes non-finite,
     # revert THAT column to its previous state (jnp.where): a diverging boreal

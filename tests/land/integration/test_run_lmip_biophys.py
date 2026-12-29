@@ -731,14 +731,16 @@ def test_fixed_co2_and_slow_pool_tapes(tmp_path):
 
 
 def test_pools_litter_and_water_of_the_protocol_add_up(tmp_path):
-    """What the TRENDY variables are made of, hour by hour: pools and litter fluxes in balance, soil water as in the restart."""
+    """What the TRENDY variables are made of, hour by hour: pools and litter fluxes in balance, soil water as in the
+    restart, and rain - evaporation - runoff is what the stores gain, with rain on the leaves and layers of snow."""
     import xarray as xr
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
     pools = ["C_lab", "C_fol", "C_root", "C_wood", "C_lit", "C_som_active", "C_som_slow", "C_som_passive"]
     fluxes = ["leaf_litter", "root_litter", "wood_litter", "wood_to_som", "lit_to_som", "r_het_lit", "r_het_som", "r_het_cwd", "c_r_het"]
-    names = pools + fluxes + ["C_veg", "C_soil", "soil_water", "runoff", "runoff_surface", "T_air", "sw_down"]
+    names = pools + fluxes + ["C_veg", "C_soil", "soil_water", "water_storage", "precip", "ET", "runoff", "runoff_surface", "T_air", "sw_down"]
     assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
         "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "physics.interception=true", "physics.snow_scheme=layered",
         "time.dt=3600.0", "time.n_steps=24", f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"]), tmp_path / "out") == 0
     with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
         t = {k: ds[k].values.astype(float).reshape(24, -1) for k in names}
@@ -751,6 +753,9 @@ def test_pools_litter_and_water_of_the_protocol_add_up(tmp_path):
     np.testing.assert_allclose(t["wood_to_som"] + t["r_het_cwd"], t["wood_litter"], rtol=1e-5)
     end = np.load(next((tmp_path / "out").glob("restart_*.npz")))
     np.testing.assert_allclose(t["soil_water"][-1], (end["theta_soil"] * end["soil_dz"]).sum(1) * 1000.0, rtol=1e-6)
+    gained = (t["precip"] - t["runoff"]) * 3600 - t["ET"] / 24                                                 # mm in every hour
+    np.testing.assert_allclose(np.diff(t["water_storage"], axis=0), gained[1:], atol=3e-4)                     # float32 file
+    assert end["W_canopy"].max() > 0.01                                                                        # some of it on the leaves
     assert np.all(t["runoff_surface"] <= t["runoff"] + 1e-12) and 200 < t["T_air"].min() < t["T_air"].max() < 330 and t["sw_down"].max() > 100
 
 
