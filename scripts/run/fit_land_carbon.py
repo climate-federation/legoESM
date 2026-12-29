@@ -88,10 +88,11 @@ PARAMETERS = ('f_fol', 'f_root', 'f_lab', 'leaf_lifespan', 'tor_wood', 'tor_root
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
 INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
 
-# A place-year that breaks one of the first three is left out of the update and logged;
+# A place-year that fails or breaks one of the first three is left out of the update and logged;
 # more than FAILED_SHARE of them, or too many unsolved hours overall, stops the fit.
 UNSOLVED_CAP = .05                       # share of hours whose canopy solve did not converge
 UNDONE_CAP = 5e-3                        # share of hours the land step took back
+STEEPNESS_CAP = 30.                      # slope per unit of the network's output, see steepness(); sound ones at the defaults: up to 4.2
 FAILED_SHARE = 1e-3
 UNSOLVED_MEAN_CAP = 1e-3
 
@@ -133,6 +134,17 @@ def place_values(network, reference, predictors):
 
 # Expected spread around the default; 1 for all others. The table values of the leaf traits are well observed.
 PRIOR_WIDTH = {'leaf_capacity_scale': .35, 'stomatal_slope_scale': .25, 'C_wood': 2.}
+
+
+def steepness(slopes, values, is_first, misfit):
+    """Largest slope of each place-year per unit of the network's output (see :func:`place_values`),
+    over its own misfit or the mean one if that is larger: a well fitted place has little misfit left.
+    ``misfit`` is NaN where a place-year is left out already."""
+    spec, each = __param_spec__['CarbonConfig']['params'], [np.where(is_first, a, 0.) for a in slopes['initial'].values()]
+    for name, slope in slopes['parameters'].items():
+        (lo, hi), v = spec[name]['bounds'], values['parameters'][name]
+        each.append(slope * (v - lo) * (hi - v) / (hi - lo))
+    return np.abs(np.stack(each)).max(0) / np.maximum(misfit, np.nanmean(misfit))
 
 
 def prior(values):
@@ -586,8 +598,10 @@ def train(cfg, out, stop_at=np.inf):
             jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys)),
             *jax.tree.map(beside, (observed, weight, light)))
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
-        bad = broken(shares)
-        bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((each, g)))), axis=0)
+        bad, total = broken(shares), sum(each.values())
+        bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
+        steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
+        bad |= steep > STEEPNESS_CAP                           # a finite slope can explode as well
         left_out = [(years[ys[k // n]], int(places[k % n])) for k in np.flatnonzero(bad)]
         unsolved = float(shares['unsolved'][~bad].mean()) if not bad.all() else 1.
         if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
@@ -604,7 +618,7 @@ def train(cfg, out, stop_at=np.inf):
         by_year = sum(each.values()).reshape(series, n).sum(1) * series
         line = dict(update=update, misfit=sum(by_stream.values()), misfit_by_stream=by_stream, misfit_by_year={years[y]: float(v) for y, v in zip(ys, by_year)},
                     prior=float(p), gradient_norm=float(optax.global_norm(gradient)), unsolved=unsolved,
-                    undone=float(shares['undone'].mean()), left_out=left_out, seconds=time.time() - begin)
+                    undone=float(shares['undone'].mean()), steepness=float(steep[~bad].max()), left_out=left_out, seconds=time.time() - begin)
         with log.open('a') as f:
             f.write(json.dumps(line) + '\n')
         # The checkpoint comes last: a kill before it repeats this update and rewrites the same files.
