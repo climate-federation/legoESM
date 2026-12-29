@@ -3,7 +3,7 @@
 ``substep_horizontal_acoustic=False`` holds the horizontal pressure force and
 mass divergence over each RK stage while the vertical terms are substepped;
 one linearised step then amplifies a resting atmosphere.  With the switch on
-the same step is neutral or damped, and dry mass, tracer mass and a uniform
+(the default) the same step is neutral or damped, and dry mass, tracer mass and a uniform
 tracer keep the budgets of the stage-held form.
 
 ``vertical_momentum_form="upwind"`` transports the wind vertically in an
@@ -22,7 +22,8 @@ import numpy as np
 import pytest
 
 from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
-    SpectralCompressibleEulerModel, spectral_nh_slow_tendencies)
+    SpectralCompressibleEulerModel, SpectralNHConfig,
+    spectral_nh_slow_tendencies)
 from legoesm.core.operators_3d import vertical_transport_mass_flux
 from legoesm.grids.gaussian import sh_synthesis_3d, uv_from_vordiv_3d
 from tests.atmosphere.nonhydrostatic.integration.test_spectral_nh_terrain_balance_2821 import (
@@ -37,12 +38,18 @@ probe = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(probe)
 
 
-def _with_split(model):
-    """Both corrections on."""
+def _with_split(model, on=True):
+    """Both corrections on (the default) or off (the old default)."""
     return SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
-        model.config._replace(substep_horizontal_acoustic=True,
-                              vertical_momentum_form="mass_flux"))
+        model.config._replace(substep_horizontal_acoustic=on,
+                              vertical_momentum_form="mass_flux" if on else "upwind"))
+
+
+def test_the_default_is_the_corrected_core():
+    cfg = SpectralNHConfig()
+    assert cfg.substep_horizontal_acoustic is True
+    assert cfg.vertical_momentum_form == "mass_flux"
 
 
 def _max_rate(on, semi_implicit):
@@ -96,12 +103,12 @@ def test_both_splits_have_the_same_tendency(semi_implicit, case):
     else:
         model, state = t29_spectral_fixture(semi_implicit, nonflat=True)
         fields.append("tracers_hat")
-    split = SpectralCompressibleEulerModel(
+    held, split = (SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
-        model.config._replace(substep_horizontal_acoustic=True))
+        model.config._replace(substep_horizontal_acoustic=on)) for on in (False, True))
 
     def gap(dt):
-        a, b = model.step(state, dt), split.step(state, dt)
+        a, b = held.step(state, dt), split.step(state, dt)
         return np.array([jnp.max(jnp.abs(getattr(a, f).data - getattr(b, f).data))
                          for f in fields])
 
@@ -112,7 +119,8 @@ def test_both_splits_have_the_same_tendency(semi_implicit, case):
 
 def test_rest_over_a_hill_stays_at_rest():
     model, state = terrain_case(21, 2000.0)
-    held, split = measure(model, state), measure(_with_split(model), state)
+    held = measure(_with_split(model, on=False), state)
+    split = measure(_with_split(model), state)
     print("held", held["max_abs_u"], "split", split["max_abs_u"])
     assert split["max_abs_u"] < 2.0 * held["max_abs_u"] + 1e-6
     assert abs(split["relative_mass_change"]) < 1e-13

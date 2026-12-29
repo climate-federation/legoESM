@@ -38,16 +38,16 @@ either way.
 
 Time integration: split-explicit RK3.
     Slow mode  : spectral horizontal operators (SSP-RK3 outer)
-    Fast mode  : forward-backward acoustic substeps in grid space
-                 (purely vertical -- no horizontal derivatives)
-    KNOWN DEFECT of this default split (#2823): the horizontal pressure force
-    and mass divergence held over an RK stage act as NEGATIVE horizontal
-    diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s; linearised step
-    at rest, T42 L30, growth rate ~ n(n+1), 0.38 per day at n = 28).
-    ``SpectralNHConfig.substep_horizontal_acoustic=True`` steps both terms in
-    the acoustic loop and the same linearised step is neutral.  It costs
-    spherical-harmonic transforms in every substep; with the implicit vertical
-    solve only horizontal sound waves limit the substep.
+    Fast mode  : forward-backward acoustic substeps in grid space; by default
+                 (``substep_horizontal_acoustic=True``) the horizontal pressure
+                 force and mass divergence are stepped there with the vertical
+                 terms.  This costs spherical-harmonic transforms in every
+                 substep, and horizontal sound waves limit the substep.
+    ``substep_horizontal_acoustic=False`` (columns only in the fast mode, for
+    measurement) holds them over an RK stage, where they act as NEGATIVE
+    horizontal diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s;
+    linearised step at rest, T42 L30, growth rate ~ n(n+1), 0.38 per day at
+    n = 28; #2823).
 
 Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
 with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
@@ -223,15 +223,16 @@ class SpectralNHConfig(NamedTuple):
     # KNOWN ENERGY ERROR of True: a steady 20 m/s flow gains 0.010 W/m^2 more
     # than with False at dt = 5 s, half of that at 2.5 s, the same with 4 or 8
     # substeps (T10, 10 levels).  The slow tendency is added once before the
-    # substeps, as in the MPAS core, whose energy fixer returns it.
-    substep_horizontal_acoustic: bool = False
+    # substeps, as in the MPAS core, whose energy fixer returns it; this core
+    # has no energy fixer.
+    substep_horizontal_acoustic: bool = True
     # Vertical transport of the horizontal wind.  "mass_flux": on the mass flux
     # of continuity (the MPAS core's form), whose tendency conserves column
     # momentum and kinetic energy on the grid; its truncation to the active band
     # leaves a small residual.  "upwind": first-order advective form, which
     # conserves neither and CREATES energy: it ends the undamped #2823 run at
     # day 3.2.
-    vertical_momentum_form: str = "upwind"
+    vertical_momentum_form: str = "mass_flux"
 
 
 # =============================================================================
