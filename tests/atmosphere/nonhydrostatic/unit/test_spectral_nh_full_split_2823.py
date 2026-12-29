@@ -215,10 +215,10 @@ def _ws(model, **kw):
         model.config._replace(outer_integrator="ws_rk3", **kw))
 
 
-def _balanced_core(integrator):
+def _balanced_core(integrator, semi_implicit=False):
     return probe.Spectral(argparse.Namespace(
         size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
-        set=[f"outer_integrator={integrator}", "semi_implicit_acoustic=False",
+        set=[f"outer_integrator={integrator}", f"semi_implicit_acoustic={semi_implicit}",
              "n_acoustic_substeps=12"]))
 
 
@@ -238,14 +238,16 @@ def test_ws_rk3_has_no_first_order_slow_fast_error():
         a, b = _after(core, 5.0), _after(core, 2.5)
         moved[integrator] = float(jnp.linalg.norm(a.w_hat.data - b.w_hat.data))
     print("change of w under a halved step:", moved)
+    assert moved["ssp_rk3"] > 0.05              # the control moves (measured 0.15)
     assert moved["ws_rk3"] < 0.1 * moved["ssp_rk3"]
 
 
+@pytest.mark.parametrize("semi_implicit", [False, True])
 @pytest.mark.parametrize("dt", [5.0, 2.5])
-def test_ws_rk3_gains_less_energy_in_one_step_of_a_balanced_flow(dt):
+def test_ws_rk3_gains_less_energy_in_one_step_of_a_balanced_flow(dt, semi_implicit):
     rates = {}
     for integrator in ("ssp_rk3", "ws_rk3"):
-        core = _balanced_core(integrator)
+        core = _balanced_core(integrator, semi_implicit)
         e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
         rates[integrator] = float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area))
     print("energy rate of one step [W/m2]:", dt, rates)
@@ -318,7 +320,7 @@ def test_ws_rk3_is_recognised_in_any_case():
             upper.config._replace(substep_horizontal_acoustic=False))
 
 
-def test_ws_rk3_steps_an_fp32_state():
+def test_ws_rk3_steps_a_complex64_state():
     model, state = t29_spectral_fixture(False)
     model = _ws(model, n_acoustic_substeps=6)
     low = jax.tree.map(lambda x: x.astype(jnp.complex64) if jnp.iscomplexobj(x) else x, state)
