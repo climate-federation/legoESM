@@ -10,11 +10,11 @@ from jax.test_util import check_grads
 from legoesm import constants
 from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
 from legoesm.land.config import MultiLayerLandConfig
-from legoesm.land.multilayer_land import root_zone_beta_soil, soil_log_liquid_conduction
+from legoesm.land.multilayer_land import (
+    plant_water_limits, root_zone_beta_soil, soil_log_liquid_conduction)
 from legoesm.land.richards import RichardsConfig, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta, theta_from_psi
-from legoesm.land.soil_texture import wilting_field_capacity_of
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, compute_apparent_heat_capacity, invert_soil_layer_enthalpy,
     liquid_water_content, soil_layer_enthalpy)
@@ -163,7 +163,11 @@ def test_frozen_soil_conducts_with_its_liquid_water():
 
 def test_plants_limits_are_per_layer_at_the_same_suctions():
     soil = _soil()
-    wp, fc = wilting_field_capacity_of(soil)
+    cfg = MultiLayerLandConfig(hydraulics=soil, plant_water_limits="suction")
+    wp, fc = plant_water_limits(None, cfg)
+    assert plant_water_limits(None, cfg._replace(plant_water_limits="volumetric")) == (cfg.theta_wp, cfg.theta_fc)
+    with pytest.raises(ValueError, match="Unknown plant_water_limits"):
+        plant_water_limits(None, cfg._replace(plant_water_limits="tuned"))
     assert wp.shape == fc.shape == (5, 10) and np.all(np.asarray(fc) > np.asarray(wp))
     np.testing.assert_allclose(wp, theta_from_psi(jnp.asarray(-150.0), soil), rtol=1e-3)
     root = jnp.full((5, 10), 0.1)

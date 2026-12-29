@@ -1224,6 +1224,28 @@ def test_snow_layers_reach_the_land_tile(monkeypatch):
         assert (cfg.snow_scheme, cfg.snow_column) == ("layered", want)
 
 
+def test_clm5_soil_water_reaches_the_land_tile(monkeypatch):
+    """``land_soil_water_scheme="clm5"``: layered properties, supercooled water (none in an ice
+    sheet) and the plants' limits by suction, which the plant tables must not replace."""
+    import legoesm.land.clm_surface_map as clm
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.multilayer_land import plant_water_limits
+    _patch_land_loaders(monkeypatch)
+    layers = dict(pct_sand_levels=np.full((3, 10), 40.0), pct_clay_levels=np.full((3, 10), 20.0),
+                  organic=np.tile(np.linspace(130.0, 0.0, 10), (3, 1)), glacier_frac=jnp.array([0.0, 0.5, 1.0]))
+    monkeypatch.setattr(clm, "load_clm_surface", lambda *a, **k: {**_fake_surface_map(*a, **k), **layers})
+    cfg = _small_cfg()._replace(land_surface_scheme="two_leaf", land_soil_freeze_thaw=True)
+    tile = lambda c: build_multilayer_land_tile(c, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+    off, on = tile(cfg), tile(cfg._replace(land_soil_water_scheme="clm5"))
+    assert (off["cfg"].hydraulics.retention_curve, off["cfg"].thermal.supercooled, off["cfg"].plant_water_limits) == (
+        "van_genuchten", None, "volumetric")
+    soil, film = on["cfg"].hydraulics, on["cfg"].thermal.supercooled
+    assert soil.retention_curve == "clapp_hornberger" and soil.theta_sat.shape[0] == 3 and soil.theta_sat[0, 0] > 0.8
+    np.testing.assert_allclose(film.theta_sat, soil.theta_sat * np.array([[1.0], [0.5], [0.0]]))
+    wilting, enough = plant_water_limits(on["params"], on["cfg"])
+    assert wilting.shape == enough.shape == soil.theta_sat.shape and float(wilting[0, 0]) < float(wilting[0, -1])
+
+
 def test_snow_brightness_refuses_a_surface_file_without_soot_and_dust(monkeypatch):
     """``land_snow_albedo_scheme="snicar"`` reads what falls on the snow from the surface file;
     without it the snow would silently stay clean."""

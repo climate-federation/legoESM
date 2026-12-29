@@ -6396,6 +6396,24 @@ def test_land_soil_heat_scheme_round_trip_and_refusal():
     assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
 
 
+def test_land_soil_water_scheme_round_trip_and_refusal():
+    """The reference soils by default; CLM5's soil water needs soil layers that freeze."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_water_scheme == "reference"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build("--land-soil-water-scheme", "clm5")
+    assert on.land_soil_water_scheme == "clm5" and "land_soil_water_scheme" not in _errors_of(on)
+    assert build("--land-soil-water-scheme", "reference").land_soil_water_scheme == "reference"
+    assert "Unknown land_soil_water_scheme" in _errors_of(on._replace(land_soil_water_scheme="clm4"))
+    for off in ("use_multilayer_land", "land_soil_freeze_thaw"):
+        assert "land_soil_water_scheme='clm5' requires" in _errors_of(on._replace(**{off: False}))
+
+
 def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
     """This model's ground exchange, one plant type and its own constants by default, CLM5's
     with five types in the CAM-like deck; refused where nothing reads them."""

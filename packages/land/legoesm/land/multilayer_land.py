@@ -257,6 +257,20 @@ def resolve_plant_wilting_point(land_params, config):
                 _get(land_params, "theta_wp", scalar))
 
 
+def plant_water_limits(land_params, config):
+    """Soil water without use for the plants and enough for them, ``(wilting, enough)`` [m3/m3].
+
+    Per column, or per column and layer with ``config.plant_water_limits = "suction"``."""
+    if config.plant_water_limits == "suction":
+        from legoesm.land.soil_texture import wilting_field_capacity_of
+        return wilting_field_capacity_of(config.hydraulics)
+    if config.plant_water_limits != "volumetric":
+        raise ValueError(f"Unknown plant_water_limits {config.plant_water_limits!r}; "
+                         "expected 'volumetric' or 'suction'.")
+    return (resolve_plant_wilting_point(land_params, config),
+            _get(land_params, "theta_fc", config.theta_fc))
+
+
 def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
                               z_interface, ncol):
     """Root-zone soil-moisture evaporative efficiency ``beta_soil`` in
@@ -329,8 +343,7 @@ def land_tile_beta_soil(theta_soil, T_soil, config, land_params=None):
     root_depth = _get(land_params, "root_depth", config.root_depth)
     # Plant wilting point (transpiration extraction) drives this root-zone
     # availability; falls back to the soil wilting point when unset.
-    theta_wp   = resolve_plant_wilting_point(land_params, config)
-    theta_fc   = _get(land_params, "theta_fc", config.theta_fc)
+    theta_wp, theta_fc = plant_water_limits(land_params, config)
     beta_soil, _, _, _ = root_zone_moisture_stress(
         liquid_soil_water(theta_soil, T_soil, config),
         config.beta_min, root_depth, theta_wp, theta_fc,
@@ -760,13 +773,12 @@ def _step_multilayer_land_impl(
     # Spatially-varying root zone params.
     root_depth = _get(lp, "root_depth", config.root_depth)
     theta_wp = _get(lp, "theta_wp", config.theta_wp)          # SOIL wilting point
-    theta_fc = _get(lp, "theta_fc", config.theta_fc)
     # PLANT wilting point drives the ROOT-ZONE transpiration / GPP stress and is
     # kept SEPARATE from the soil wilting point: deep-rooted vegetation extracts
     # water below the soil-evaporation cutoff.  Falls back to ``theta_wp`` (per-
     # column params first, then config) so an unset plant wp reproduces the
     # single-wilting-point behaviour exactly.
-    theta_wp_plant = resolve_plant_wilting_point(lp, config)
+    theta_wp_plant, theta_fc = plant_water_limits(lp, config)
 
     # Start-of-step skin temperature = top soil layer, or -- with the snow
     # thermal node on -- the snow-cover blend of the snow-surface node and the
@@ -1073,15 +1085,15 @@ def _step_multilayer_land_impl(
     if _tiles is not None:
         # Every type's own roots and moisture thresholds in the column's one soil water.
         _lp_types = flat_plant_types(lp)
-        _each = lambda v: jnp.broadcast_to(
-            jnp.asarray(v), (ncol * _n_types,) + jnp.shape(v)[1:])
+        _each = lambda v: jnp.broadcast_to(jnp.asarray(v), (ncol * _n_types,))
+        _limits = ((jnp.repeat(v, _n_types, axis=0) for v in (theta_wp_c, theta_fc_c))
+                   if config.plant_water_limits == "suction"           # the soil's, not the type's
+                   else (_each(v) for v in plant_water_limits(_lp_types, config)))
         _root_types = exponential_root_fraction(
             grid.z_interface, _each(_get(_lp_types, "root_depth", config.root_depth)))
         _root_types = _root_types * root_zone_beta_soil(
             jnp.repeat(theta_avail, _n_types, axis=0), _root_types,
-            _each(resolve_plant_wilting_point(_lp_types, config)),
-            _each(_get(_lp_types, "theta_fc", config.theta_fc)),
-            config.beta_min, spatial=True)[1]                    # (ncol * n, n_layers)
+            *_limits, config.beta_min, spatial=True)[1]                    # (ncol * n, n_layers)
         _w_types = jnp.clip(jnp.sum(_root_types, axis=-1), 0.0, 1.0)
         w_frac_rz = jnp.sum(_tiles.share * _w_types.reshape(ncol, _n_types), axis=1)
 

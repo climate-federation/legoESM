@@ -384,7 +384,7 @@ def flat_plant_types(lp):
     a field the types leave unset is the column's."""
     ncol, n = lp.tiles.share.shape
     own = {f: x.reshape(ncol * n) for f, x in lp.tiles.params._asdict().items() if x is not None}
-    column = {f: jnp.repeat(x, n, axis=0) for f, x in lp._asdict().items()
+    column = {f: jnp.repeat(x, n) for f, x in lp._asdict().items()
               if f not in own and f not in ("tiles", "plant_types") and x is not None}
     return type(lp)(**{f: None for f in lp._fields} | column | own)
 

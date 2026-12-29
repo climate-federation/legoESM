@@ -2519,16 +2519,13 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     if config.land_soil_water_scheme == "clm5":
         from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
         from legoesm.land.soil_grid import make_soil_grid
-        from legoesm.land.soil_texture import wilting_field_capacity_of
         _soil = clm5_soil_hydraulics_config(
             surface_map, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
         # an ice sheet holds no supercooled water
         _icefree = 1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]
-        cfg = cfg._replace(hydraulics=_soil, thermal=cfg.thermal._replace(
-            supercooled=_soil._replace(theta_sat=_soil.theta_sat * _icefree)))
-        # the plants' limits at the same two suctions, now per layer
-        _wp, _fc = wilting_field_capacity_of(_soil)
-        params = params._replace(theta_wp=_wp, theta_fc=_fc)
+        cfg = cfg._replace(
+            hydraulics=_soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
+                supercooled=_soil._replace(theta_sat=_soil.theta_sat * _icefree)))
     logger.info("  land soil water retention and conductivity: %s", config.land_soil_water_scheme)
     cfg = cfg._replace(ground_exchange=config.land_ground_exchange)
     logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
@@ -6167,7 +6164,9 @@ class ModelDriver:
 
             theta_wp = _or_cfg("theta_wp", cfg.theta_wp)
             theta_fc = _or_cfg("theta_fc", cfg.theta_fc)
-            if theta_wp.ndim == 2:          # limits per soil layer
+            if cfg.plant_water_limits == "suction":          # limits per soil layer
+                from legoesm.land.soil_texture import wilting_field_capacity_of
+                theta_wp, theta_fc = wilting_field_capacity_of(cfg.hydraulics)
                 rh_low = rh_low[:, None]
             theta_init = aridity_theta_init(
                 rh_low, theta_wp, theta_fc).reshape(rh_low.shape[0], -1).astype(storage_dtype)
