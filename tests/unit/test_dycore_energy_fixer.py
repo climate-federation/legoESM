@@ -346,11 +346,10 @@ def test_duo_column_energy_closes_when_physics_moves_water(duo, water):
     from legoesm.grids.fv3_native_gridstruct import (
         FV3_C_LIQ, FV3_CP_AIR, FV3_CP_VAPOR)
     dt, rate, low = 600.0, 3.0 * _MM_PER_DAY, DUO_KM - 1
-    physics = (make_microphysics_physics(MicrophysicsConfig(scheme="kessler"),
-                                         "mpas", dt=dt) if water == "kessler"
-               else _move_vapour({"falls inside": {1: -rate, 3: rate},
-                                  "leaves": {1: -rate}, "enters": {low: rate},
-                                  "cycle": {1: -rate, low: rate}}[water]))
+    moves = {"falls inside": {1: -rate, 3: rate}, "leaves": {1: -rate},
+             "enters": {low: rate}, "cycle": {1: -rate, low: rate}}.get(water)
+    physics = (_move_vapour(moves) if moves else make_microphysics_physics(
+        MicrophysicsConfig(scheme="kessler"), "mpas", dt=dt))
     dyn = FV3DuoDynamicsModel(duo[0].grid, duo[0].config._replace(moist=True))
     ic = dyn.dcmip16_initial_state(n_tracers=3)
     aloft = jnp.zeros_like(ic["q"][0]).at[..., 1:3].set(1e-3)
@@ -390,6 +389,17 @@ def test_duo_column_energy_closes_when_physics_moves_water(duo, water):
         assert abs(total(e1) / e0 - 1.0) < 1e-13, step
         np.testing.assert_allclose(e2 - e1, latent + surface,
                                    rtol=0, atol=10 * tol, err_msg=str(step))
+        if moves:       # by one dT per column, on the prescribed masses
+            warming = s2.T.data - s1.T.data
+            np.testing.assert_allclose(warming, warming[:, :1].repeat(
+                DUO_KM, axis=1), rtol=0, atol=1e-11)
+            np.testing.assert_allclose(s2.u.data, s1.u.data, atol=1e-11)
+            np.testing.assert_allclose(s2.v.data, s1.v.data, atol=1e-11)
+            moved = np.zeros(DUO_KM)
+            moved[list(moves)] = [r * dt for r in moves.values()]
+            np.testing.assert_allclose(
+                (m2 - m1) / constants.g, np.broadcast_to(moved, m1.shape),
+                rtol=0, atol=1e-11)
         s0 = s2
 
 

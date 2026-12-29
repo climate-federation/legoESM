@@ -542,7 +542,8 @@ class FV3DuoColumnModel:
             timers["dynamics"] += t1 - t0
         #: [J/m^2] of this step, + into the air: energy that crossed the
         #: surface with rain and evaporation (:meth:`_water_move_energy`);
-        #: None: physics moved no water
+        #: a diagnostic, no other component is charged with it.  None:
+        #: physics moved no water
         self.surface_water_energy = None
         # the fixer's window start rides into the jit only when it is on
         pre = bundle_pre if self.energy_fixer else None
@@ -678,9 +679,9 @@ class FV3DuoColumnModel:
         (``compute_total_energy``, fv_mapz.F90:1147), not the hybrid
         coordinate's for its ``p_s``: physics that moves water between
         layers (rain) leaves ``bundle_pre`` off the coordinate until the
-        next remap.  The energy those moves change is settled in the
-        physics update (:meth:`_water_move_energy`), so this window holds
-        the dynamics alone.
+        next remap.  What those moves change is handled in the physics
+        update (:meth:`_water_move_energy`: the internal part returned, the
+        surface part named), so this window holds the dynamics alone.
 
         The per-column deficit ``e_pre - e_post`` is formed BEFORE the
         global reduction (as ``gridded_energy_fixer_dT`` does): the two
