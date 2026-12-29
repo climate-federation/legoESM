@@ -865,11 +865,11 @@ def build_parser():
                              "T/albedo back to atmosphere radiation, wherever the "
                              "coupler steps the land on --grid latlon (the log "
                              "says where it cannot act). Not given: on with "
-                             "--ocean dynamic --ocean-ic woa, else off. In "
-                             "slab_simple it is what brings the map of the land "
-                             "to the atmosphere, and with it weather. Any run "
-                             "with weather at --resolution 18 needs more than "
-                             "the default --a-h-scale (10 holds, #3391). "
+                             "--ocean dynamic --ocean-ic woa, else off. At "
+                             "--resolution 18 a run with weather, flag on or "
+                             "off, stops within two months unless --a-h-scale "
+                             "is raised; 10 ran 90 days, with a jet about a "
+                             "third weaker (#3391). "
                              "The land absorbs what the radiation delivers with "
                              "the flag on or off.")
     parser.add_argument("--couple-surface-fluxes",
