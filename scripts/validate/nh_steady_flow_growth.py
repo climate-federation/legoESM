@@ -90,7 +90,7 @@ class Spectral:
         from legoesm.grids.gaussian import (
             create_gaussian_grid, dealiasing_mask, sh_analysis_3d)
         self.grid = g = create_gaussian_grid(a.size or 42)
-        cfg = {"n_acoustic_substeps": 12, "semi_implicit_acoustic": True,
+        cfg = {"n_acoustic_substeps": 10, "semi_implicit_acoustic": True,
                "sponge_coeff": 0.0, **_config_kwargs(a.set)}
         s, self.hc, self.tm = nh.dcmip25_tc1_init_spectral(
             g, n_levels=a.nlev, params={"mountain_height": 0.0, "u0": a.u0})

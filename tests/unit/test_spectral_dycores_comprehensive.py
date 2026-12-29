@@ -1245,7 +1245,7 @@ class TestCAMSEReference:
             hyperdiff_coeff=nu,
             hyperdiff_order=2,
             sponge_coeff=0.0,
-            n_acoustic_substeps=6,
+            n_acoustic_substeps=4,
         )
         model = SpectralCompressibleEulerModel(
             grid, height_coord, terrain_metric, config,

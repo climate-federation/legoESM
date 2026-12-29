@@ -35,7 +35,7 @@ def _tc3_model():
     state, hc, tm = dcmip25_tc3_init_spectral(
         create_gaussian_grid(_N_MAX), n_levels=_NLEV)
     cfg = SpectralNHConfig(
-        n_acoustic_substeps=30, semi_implicit_acoustic=True,
+        n_acoustic_substeps=25, semi_implicit_acoustic=True,
         sponge_width=8000.0, sponge_coeff=0.15,
         hyperdiff_coeff=2.338e15 * 8.0 / x ** 4, small_earth_factor=x,
         rotating=bool(TC3_PARAMS.get("rotating", True)),
@@ -264,7 +264,7 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
     state = state._replace(tracers_hat=state.tracers_hat.replace(
         data=q0 * (jrho0_hat + state.jrho_prime_hat.data)[..., None]))
     cfg = SpectralNHConfig(
-        n_acoustic_substeps=24, semi_implicit_acoustic=True,
+        n_acoustic_substeps=20, semi_implicit_acoustic=True,
         sponge_width=15000.0, sponge_coeff=1.0 / (0.1 * 86400.0),
         hyperdiff_coeff=2.338e15 * 4.0 / x ** 4, small_earth_factor=x,
         rotating=bool(LEGOESM_TC2_PARAMS.get("rotating", True)), fix_mass=False)

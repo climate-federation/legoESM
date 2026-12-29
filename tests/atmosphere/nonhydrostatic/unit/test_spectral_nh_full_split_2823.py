@@ -43,31 +43,19 @@ def _with_split(model, on=True):
     return SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
         model.config._replace(substep_horizontal_acoustic=on,
-                              vertical_momentum_form="mass_flux" if on else "upwind",
-                              outer_integrator="ws_rk3" if on else "ssp_rk3"))
+                              vertical_momentum_form="mass_flux" if on else "upwind"))
 
 
 def test_the_default_is_the_corrected_core():
     cfg = SpectralNHConfig()
     assert cfg.substep_horizontal_acoustic is True
     assert cfg.vertical_momentum_form == "mass_flux"
-    assert cfg.outer_integrator == "ws_rk3"
-
-
-def test_stage_held_columns_are_refused_under_ws_rk3():
-    """They would not take the slow tendency, which would be lost."""
-    model, _ = t29_spectral_fixture(False)
-    with pytest.raises(ValueError, match="substep_horizontal_acoustic"):
-        SpectralCompressibleEulerModel(
-            model.grid, model.height_coord, model.terrain_metric,
-            model.config._replace(substep_horizontal_acoustic=False))
 
 
 def _max_rate(on, semi_implicit):
     core = probe.Spectral(argparse.Namespace(
         size=10, nlev=10, u0=20.0, ic="rest", noise=0.0,
         set=[f"substep_horizontal_acoustic={on}",
-             f"outer_integrator={'ws_rk3' if on else 'ssp_rk3'}",
              f"semi_implicit_acoustic={semi_implicit}"]))
     _, mats = probe.step_matrices(core, 20.0)
     return max(probe.growth_rates(m, 20.0)[0][0] for m in mats)
@@ -117,9 +105,7 @@ def test_both_splits_have_the_same_tendency(semi_implicit, case):
         fields.append("tracers_hat")
     held, split = (SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
-        model.config._replace(substep_horizontal_acoustic=on,
-                              outer_integrator="ws_rk3" if on else "ssp_rk3"))
-        for on in (False, True))
+        model.config._replace(substep_horizontal_acoustic=on)) for on in (False, True))
 
     def gap(dt):
         a, b = held.step(state, dt), split.step(state, dt)
@@ -157,25 +143,26 @@ def test_gradient_through_the_full_split(semi_implicit):
     np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-8)
 
 
-def _energy_rate(dt, on, integrator):
-    """Total-energy change [W/m^2] of one step of a balanced 20 m/s flow
-    (T10, 10 levels)."""
-    core = probe.Spectral(argparse.Namespace(
-        size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
-        set=[f"substep_horizontal_acoustic={on}", f"outer_integrator={integrator}"]))
-    e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
-    return float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area))
+def _energy_rate_of_the_split(dt):
+    """Total-energy change [W/m^2] of one step of a balanced 20 m/s flow, the
+    sound-loop split minus the stage-held one (T10, 10 levels)."""
+    rates = []
+    for on in (False, True):
+        core = probe.Spectral(argparse.Namespace(
+            size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
+            set=[f"substep_horizontal_acoustic={on}"]))
+        e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
+        rates.append(float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area)))
+    return rates[1] - rates[0]
 
 
-@pytest.mark.parametrize("dt", [5.0, 2.5])
-def test_the_default_split_gains_no_energy_from_a_balanced_flow(dt):
-    """Against the stage-held form; with the slow tendency added once per stage
-    (ssp_rk3) the sound-loop split gains 0.013 W/m^2 at 5 s (#2823)."""
-    held = _energy_rate(dt, False, "ssp_rk3")
-    once, default = _energy_rate(dt, True, "ssp_rk3"), _energy_rate(dt, True, "ws_rk3")
-    print("energy rate [W/m2] held / once per stage / default:", dt, held, once, default)
-    assert abs(default - held) < 1e-3
-    assert abs(once - held) > 5e-3
+def test_known_energy_gain_of_the_sound_loop_split_is_first_order_in_dt():
+    """KNOWN non-conservation of the default (no energy fixer in this core):
+    pinned so that it cannot grow unnoticed."""
+    coarse, fine = _energy_rate_of_the_split(5.0), _energy_rate_of_the_split(2.5)
+    print("energy gain of the split [W/m2], dt 5 / 2.5 s:", coarse, fine)
+    assert abs(coarse) < 0.015
+    assert abs(fine) < 0.6 * abs(coarse)
 
 
 def _vertical_ke_source(form):
@@ -220,6 +207,101 @@ def test_column_kernel_conserves_momentum_and_kinetic_energy():
     np.testing.assert_allclose(jnp.sum(mass * dudt + u * dmass, -1), 0.0, atol=1e-13)
     np.testing.assert_allclose(
         jnp.sum(mass * u * dudt + 0.5 * u ** 2 * dmass, -1), 0.0, atol=1e-13)
+
+
+def _ws(model, **kw):
+    return SpectralCompressibleEulerModel(
+        model.grid, model.height_coord, model.terrain_metric,
+        model.config._replace(outer_integrator="ws_rk3", **kw))
+
+
+def _balanced_core(integrator):
+    return probe.Spectral(argparse.Namespace(
+        size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
+        set=[f"outer_integrator={integrator}", "semi_implicit_acoustic=False",
+             "n_acoustic_substeps=12"]))
+
+
+def _after(core, dt, t_end=100.0):
+    s = core.state0
+    for _ in range(round(t_end / dt)):
+        s = core.model.step(s, dt)
+    return s
+
+
+def test_ws_rk3_has_no_first_order_slow_fast_error():
+    """Halving the step barely moves the ws_rk3 solution of a balanced flow; the
+    once-per-stage form (ssp_rk3, the default) moves at first order."""
+    moved = {}
+    for integrator in ("ssp_rk3", "ws_rk3"):
+        core = _balanced_core(integrator)
+        a, b = _after(core, 5.0), _after(core, 2.5)
+        moved[integrator] = float(jnp.linalg.norm(a.w_hat.data - b.w_hat.data))
+    print("change of w under a halved step:", moved)
+    assert moved["ws_rk3"] < 0.1 * moved["ssp_rk3"]
+
+
+@pytest.mark.parametrize("dt", [5.0, 2.5])
+def test_ws_rk3_gains_less_energy_in_one_step_of_a_balanced_flow(dt):
+    rates = {}
+    for integrator in ("ssp_rk3", "ws_rk3"):
+        core = _balanced_core(integrator)
+        e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
+        rates[integrator] = float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area))
+    print("energy rate of one step [W/m2]:", dt, rates)
+    assert 0.0 < rates["ws_rk3"] < 0.8 * rates["ssp_rk3"]
+
+
+@pytest.mark.parametrize("semi_implicit", [False, True])
+@pytest.mark.parametrize("nonflat", [False, True])
+def test_ws_rk3_mass_and_tracer_budgets(semi_implicit, nonflat):
+    model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
+    model = _ws(model, n_acoustic_substeps=6)
+    _, q0 = t29_spectral_grid_state(model, state)
+    state = t29_with_mixing_ratio(
+        model.grid, model.height_coord, model.terrain_metric, state,
+        q0.at[..., 1].set(0.01))
+    out = state
+    for _ in range(5):
+        out = model.step(out, 1.0)
+    dry = float(model.compute_dry_mass(out)) / float(model.compute_dry_mass(state)) - 1
+    tracer = np.asarray(model.compute_tracer_mass(out)
+                        / model.compute_tracer_mass(state)) - 1
+    assert float(jnp.max(jnp.abs(out.jrho_prime_hat.data - state.jrho_prime_hat.data))) > 1e-6
+    assert abs(dry) < 1e-13 and np.all(np.abs(tracer) < 1e-13), (dry, tracer)
+    np.testing.assert_allclose(
+        t29_spectral_grid_state(model, out)[1][..., 1], 0.01, rtol=0, atol=1e-12)
+
+
+def test_ws_rk3_steps_an_fp32_state():
+    model, state = t29_spectral_fixture(False)
+    model = _ws(model, n_acoustic_substeps=6)
+    low = jax.tree.map(lambda x: x.astype(jnp.complex64) if jnp.iscomplexobj(x) else x, state)
+    out = model.step(low, 1.0)
+    assert bool(jnp.all(jnp.isfinite(out.vor_hat.data)))
+
+
+def test_gradient_through_ws_rk3():
+    model, state = terrain_case(semi_implicit=False, moving=True)
+    model = _ws(model)
+
+    def loss(scale):
+        out = model.step(state._replace(theta_prime_hat=state.theta_prime_hat.replace(
+            data=scale * state.theta_prime_hat.data)), 6.0)
+        u, v, w, _, _ = physical_fields(model, out)
+        return jnp.mean(u * u + v * v) + jnp.mean(w * w)
+
+    grad, eps = jax.grad(loss)(1.0), 1e-4
+    fd = (loss(1.0 + eps) - loss(1.0 - eps)) / (2 * eps)
+    assert jnp.abs(grad) > 0
+    np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-8)
+
+
+def test_stage_held_columns_are_refused_under_ws_rk3():
+    """They would not take the slow tendency, which would be lost."""
+    model, _ = t29_spectral_fixture(False)
+    with pytest.raises(ValueError, match="substep_horizontal_acoustic"):
+        _ws(model, substep_horizontal_acoustic=False, n_acoustic_substeps=6)
 
 
 def test_unknown_vertical_momentum_form_is_refused():

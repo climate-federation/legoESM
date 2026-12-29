@@ -70,7 +70,7 @@ def test_nh_mass_conservation_spectral():
     grid = create_gaussian_grid(21)
     state, hcoord, tmetric = dcmip25_tc1_init_spectral(grid, n_levels=10)
     cfg = SpectralNHConfig(
-        n_acoustic_substeps=12, semi_implicit_acoustic=True,
+        n_acoustic_substeps=10, semi_implicit_acoustic=True,
         fix_mass=True, anchor_mass_to_initial=True,
     )
     model = SpectralCompressibleEulerModel(
@@ -146,7 +146,7 @@ def test_long_run_nh_mass_conservation_spectral():
     grid = create_gaussian_grid(21)
     state, hcoord, tmetric = dcmip25_tc1_init_spectral(grid, n_levels=10)
     cfg = SpectralNHConfig(
-        n_acoustic_substeps=12, semi_implicit_acoustic=True,
+        n_acoustic_substeps=10, semi_implicit_acoustic=True,
         fix_mass=True, anchor_mass_to_initial=True,
     )
     model = SpectralCompressibleEulerModel(

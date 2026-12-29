@@ -61,7 +61,7 @@ def _no_bubble_wmax(balanced, nsteps=20):
         create_gaussian_grid(21), n_levels=40,
         params={"bubble_dtheta": 0.0}, balanced=balanced)
     cfg = SpectralNHConfig(
-        n_acoustic_substeps=30, semi_implicit_acoustic=True,
+        n_acoustic_substeps=25, semi_implicit_acoustic=True,
         sponge_width=8000.0, sponge_coeff=0.15,
         hyperdiff_coeff=2.338e15 * 8.0 / x ** 4, small_earth_factor=x,
         rotating=False, fix_mass=True, anchor_mass_to_initial=True)

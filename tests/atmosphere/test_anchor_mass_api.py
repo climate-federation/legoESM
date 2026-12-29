@@ -269,7 +269,7 @@ def test_anchored_step_supports_jax_grad_spectral_nh():
         state0, hcoord, tmetric = dcmip25_tc1_init_spectral(
             grid, n_levels=8)
         cfg = SpectralNHConfig(
-            n_acoustic_substeps=12, semi_implicit_acoustic=True,
+            n_acoustic_substeps=10, semi_implicit_acoustic=True,
             fix_mass=True, anchor_mass_to_initial=True,
         )
         model = SpectralCompressibleEulerModel(

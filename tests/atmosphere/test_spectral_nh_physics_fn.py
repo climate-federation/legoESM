@@ -37,7 +37,7 @@ def tc3():
     state, hcoord, tmetric = dcmip25_tc3_init_spectral(
         create_gaussian_grid(21), n_levels=40)
     cfg = SpectralNHConfig(
-        n_acoustic_substeps=30, semi_implicit_acoustic=True,
+        n_acoustic_substeps=25, semi_implicit_acoustic=True,
         sponge_width=8000.0, sponge_coeff=0.15, hyperdiff_coeff=0.0,
         small_earth_factor=60.0, rotating=False)
     model = SpectralCompressibleEulerModel(

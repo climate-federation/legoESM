@@ -91,7 +91,7 @@ def terrain_case(n_max=21, height=2000.0, *, semi_implicit=False,
             data=state.w_hat.data.at[:, 0].set(0.0).at[:, -1].set(ground_hat)))
     cfg = module.SpectralNHConfig(
         g=constants.g, hyperdiff_coeff=0.0, hyperdiff_order=2,
-        sponge_width=10000.0, sponge_coeff=0.0, n_acoustic_substeps=24,
+        sponge_width=10000.0, sponge_coeff=0.0, n_acoustic_substeps=20,
         small_earth_factor=1.0, semi_implicit_acoustic=semi_implicit,
         dealiasing_fraction=0.667, fix_mass=False, anchor_mass_to_initial=False,
         rotating=True, water_vapour_slot=None, condensate_slots=(),

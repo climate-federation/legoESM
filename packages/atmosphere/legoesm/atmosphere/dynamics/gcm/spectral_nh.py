@@ -43,16 +43,20 @@ Time integration: split-explicit RK3.
                  force and mass divergence are stepped there with the vertical
                  terms.  This costs spherical-harmonic transforms in every
                  substep, and horizontal sound waves limit the substep too.
-    By default (``outer_integrator="ws_rk3"``, MPAS-A's split) the slow
-    tendency enters every substep, so ``n_acoustic_substeps`` is a multiple of
-    6.  "ssp_rk3" adds it once before the substeps of a stage: a balanced
-    20 m/s flow then gains 0.013 W/m^2 more in one step of 5 s, first order in
-    the step (#2823).
     ``substep_horizontal_acoustic=False`` (columns only in the fast mode, for
-    measurement; ssp_rk3 only) holds the horizontal terms over an RK stage,
-    where they act as NEGATIVE horizontal diffusion, about 0.36 c_s^2 dt
-    (-2.2e5 m^2/s at dt = 5 s; linearised step at rest, T42 L30, growth rate ~
-    n(n+1), 0.38 per day at n = 28; #2823).
+    measurement) holds them over an RK stage, where they act as NEGATIVE
+    horizontal diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s;
+    linearised step at rest, T42 L30, growth rate ~ n(n+1), 0.38 per day at
+    n = 28; #2823).
+    ``outer_integrator`` (#2823):
+    "ssp_rk3" (default) adds the slow tendency once per stage, before its
+    substeps.  KNOWN FIRST-ORDER ERROR: the stage blends damp sound and a
+    balanced 20 m/s flow gains 0.013 W/m^2 more in one step of 5 s than with
+    the stage-held columns (no energy fixer in this core).
+    "ws_rk3" (split_explicit, MPAS-A's split) puts it into every substep, no
+    blends: at dt = 5 s it is already at the small-step solution of the default
+    (T10, 600 s), in about 0.7 of the time, but it damps no sound, so start-up
+    sound waves last longer.  Needs ``n_acoustic_substeps`` a multiple of 6.
 
 Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
 with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
@@ -224,8 +228,7 @@ class SpectralNHConfig(NamedTuple):
     # True: the horizontal pressure force and mass divergence are stepped in
     # the acoustic loop with the vertical terms (as in the MPAS core and the
     # plane core's switch of the same name).  False holds them over each RK
-    # stage, which AMPLIFIES a resting atmosphere (#2823); it needs
-    # outer_integrator="ssp_rk3".
+    # stage, which AMPLIFIES a resting atmosphere (#2823).
     substep_horizontal_acoustic: bool = True
     # Vertical transport of the horizontal wind.  "mass_flux": on the mass flux
     # of continuity (the MPAS core's form), whose tendency conserves column
@@ -234,10 +237,10 @@ class SpectralNHConfig(NamedTuple):
     # conserves neither and CREATES energy: it ends the undamped #2823 run at
     # day 3.2.
     vertical_momentum_form: str = "mass_flux"
-    # "ws_rk3" (split_explicit, shared with the MPAS core): every substep
-    # carries the slow tendency; needs n_acoustic_substeps a multiple of 6 and
-    # the sound-loop split.  "ssp_rk3": the slow tendency once per stage.
-    outer_integrator: str = "ws_rk3"
+    # "ssp_rk3": the slow tendency once per stage.  "ws_rk3": in every acoustic
+    # substep (module header; needs the sound-loop split and
+    # n_acoustic_substeps a multiple of 6).
+    outer_integrator: str = "ssp_rk3"
 
 
 # =============================================================================
@@ -980,6 +983,11 @@ def _acoustic_substeps_full_split(
     if slow is not None:
         s_vor, s_div, s_w, s_theta, s_rho = slow
         s_w = s_w.at[..., (0, -1)].set(0.0)    # lid and ground are not advanced
+        # the unforced state can be fp32 while the tendency is not: the loop
+        # carry takes the promoted type, as the once-per-stage update does
+        vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid = (
+            x.astype(jnp.result_type(x, s)) for x, s in zip(
+                (vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid), slow))
 
     def substep_body(i, carry):
         vor_c, div_c, w_c, theta_p_c, rho_p_c, fu, fv, fw = carry
@@ -1376,7 +1384,7 @@ class SpectralCompressibleEulerModel:
             raise ValueError(
                 "spectral NH: outer_integrator='ws_rk3' needs "
                 "substep_horizontal_acoustic=True (the stage-held columns do not "
-                "take the slow tendency); use 'ssp_rk3'.")
+                "take the slow tendency).")
         if has_terrain(terrain_metric) and height_coord.n_levels < 3:
             raise ValueError(
                 "spectral NH terrain needs >= 3 levels (shared MPAS-A ground extrapolation)")
@@ -1619,6 +1627,8 @@ class SpectralCompressibleEulerModel:
                 self.terrain_metric, self.config, phys,
             )
 
+        ws_rk3 = self.config.outer_integrator == "ws_rk3"
+
         def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
             # Convert acoustic variables from spectral to grid.  Theta_p
             # and rho_p share (n_sh, nlev); w_hat has (n_sh, nlev+1).
@@ -1679,7 +1689,7 @@ class SpectralCompressibleEulerModel:
             vor_new, div_new = s.vor_hat.data, s.div_hat.data
             horizontal_flux = None
             slow = None
-            if cfg.slow_in_acoustic:       # ws_rk3: s is the step's start state
+            if ws_rk3:                     # s is then the step's start state
                 slow_grid = sh_synthesis_3d(self.grid, jnp.concatenate(
                     [slow_tend.w_hat.data, slow_tend.theta_prime_hat.data,
                      slow_tend.jrho_prime_hat.data], axis=-1))
@@ -1747,7 +1757,7 @@ class SpectralCompressibleEulerModel:
                             self.grid.n_lat, self.grid.n_lon, nlev_a * n_tr)
                             for f in horizontal_flux),
                     ).reshape(n_sh_a, nlev_a, n_tr)
-            if cfg.slow_in_acoustic:
+            if ws_rk3:
                 # J*rho' and J*rho*q are rebuilt from the fluxes: their slow
                 # part (sponge, diffusion, physics) is added here.
                 rho_p_new_hat = rho_p_new_hat + n_sub * dt_s * slow_tend.jrho_prime_hat.data
