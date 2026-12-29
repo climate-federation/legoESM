@@ -210,14 +210,14 @@ def _census_and_run(mesh, env_val, monkeypatch, n_steps=2,
         monkeypatch.delenv("LEGOESM_LATLON_PACKED_EXCHANGE", raising=False)
     else:
         monkeypatch.setenv("LEGOESM_LATLON_PACKED_EXCHANGE", env_val)
+    # The census counts the halo exchanges.  On CPU the mass fixer's global sum
+    # is made of permutes too by default (``_spmd_sum``, #1804): off here.
+    monkeypatch.setenv("LEGOESM_SPMD_TREE_PSUM", "0")
     model, state = _model_and_state(vertical)
     step = sas.make_sharded_atm_latlon_step(model, mesh)
     c0 = sas.shard_state_atm_latlon(state, mesh)
     hlo = jax.jit(lambda c, dt: step(c, dt)).lower(c0, 60.0).compile().as_text()
     n_cp = len(re.findall(r"collective-permute(?:-start)?\(", hlo))
-    # On CPU the mass fixer's global sum goes through log2(n) permutes too
-    # (``_spmd_sum``, reductions.py); the census counts the halo exchanges.
-    n_cp -= int(np.log2(mesh.size))
     out = c0
     for _ in range(n_steps):
         out = step(out, 60.0)
