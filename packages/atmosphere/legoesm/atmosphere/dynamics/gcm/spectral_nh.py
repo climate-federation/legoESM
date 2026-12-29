@@ -136,6 +136,7 @@ from legoesm.thermo import saturation_mixing_ratio
 from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
 from legoesm.timestepping.split_explicit import (
     SplitExplicitConfig,
+    TracerMassHooks,
     split_explicit_step,
 )
 from legoesm.timestepping.tridiagonal import thomas_solve_batched
@@ -1379,7 +1380,7 @@ class SpectralCompressibleEulerModel:
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config or SpectralNHConfig()
-        if (self.config.outer_integrator == "ws_rk3"
+        if (self._is_ws_rk3()
                 and not self.config.substep_horizontal_acoustic):
             raise ValueError(
                 "spectral NH: outer_integrator='ws_rk3' needs "
@@ -1627,9 +1628,9 @@ class SpectralCompressibleEulerModel:
                 self.terrain_metric, self.config, phys,
             )
 
-        ws_rk3 = self.config.outer_integrator == "ws_rk3"
+        ws_rk3 = self._is_ws_rk3()
 
-        def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
+        def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg, eval_state=None):
             # Convert acoustic variables from spectral to grid.  Theta_p
             # and rho_p share (n_sh, nlev); w_hat has (n_sh, nlev+1).
             # Concatenate all three along the trailing axis and run a
@@ -1668,21 +1669,30 @@ class SpectralCompressibleEulerModel:
                 if self.config.semi_implicit_acoustic
                 else _acoustic_substeps_grid
             )
-            # Water of the input state (mixing ratios on its prognostic density,
-            # the same rq / rho_stage the tracer flux uses below), held over the
-            # acoustic loop: moisture in the EOS / PGF / buoyancy.  Under ws_rk3
-            # the input is the start of the step in every stage, as MPAS-A holds
-            # its scalars over the dynamics step (the MPAS core here takes the
-            # evaluation state).
+            # Water and transported mixing ratios: of the state the slow
+            # tendency was evaluated at (ws_rk3 passes it; ssp_rk3 evaluates at
+            # the input state), on that state's prognostic density, the same
+            # rq / rho_stage the tracer flux uses below.  Held over the acoustic
+            # loop: moisture in the EOS / PGF / buoyancy.  Transporting the
+            # step's START mixing ratios in every ws_rk3 stage would be forward
+            # Euler, which amplifies spectral advection.
             tr_hat = s.tracers_hat.data
             n_tr = tr_hat.shape[-1]
+            ev = s if eval_state is None else eval_state
             rq = sh_synthesis_3d(
-                self.grid, tr_hat.reshape(n_sh_a, nlev_a * n_tr),
+                self.grid, ev.tracers_hat.data.reshape(n_sh_a, nlev_a * n_tr),
             ).reshape(self.grid.n_lat, self.grid.n_lon, nlev_a, n_tr) / J[
                 ..., None, None]                               # rho*q
-            rho_raw = self.height_coord.rho_ref + rho_p_grid
+            if eval_state is None:
+                theta_p_ev, rho_p_ev = theta_p_grid, rho_p_grid
+            else:
+                ev_grid = sh_synthesis_3d(self.grid, jnp.concatenate(
+                    [ev.theta_prime_hat.data, ev.jrho_prime_hat.data], axis=-1))
+                theta_p_ev = ev_grid[..., :nlev_a]
+                rho_p_ev = ev_grid[..., nlev_a:] / J[..., None]
+            rho_raw = self.height_coord.rho_ref + rho_p_ev
             _, rho_floor = sanitize_theta_rho(
-                self.height_coord.theta_ref + theta_p_grid, rho_raw,
+                self.height_coord.theta_ref + theta_p_ev, rho_raw,
             )
             rho_stage = jnp.where(rho_raw > 0.0, rho_raw, rho_floor)
             q_stage = (rq / rho_stage[..., None]) if n_tr > 0 else None
@@ -1781,12 +1791,27 @@ class SpectralCompressibleEulerModel:
 
         return slow_tendency_fn, acoustic_update_fn
 
+    def _is_ws_rk3(self) -> bool:
+        return self.config.outer_integrator.lower() == "ws_rk3"   # as the dispatcher
+
     def _se_config(self) -> SplitExplicitConfig:
         return SplitExplicitConfig(
             n_substeps=self.config.n_acoustic_substeps,
             outer_integrator=self.config.outer_integrator,
-            slow_in_acoustic=self.config.outer_integrator == "ws_rk3",
+            slow_in_acoustic=self._is_ws_rk3(),
         )
+
+    def _se_hooks(self) -> TracerMassHooks | None:
+        """ws_rk3 only: hand the slow tendency's evaluation state to the
+        acoustic update (``split_explicit``'s hook for transport inside the
+        loop).  The update already carries the tracers, so nothing is redone
+        after it, and ws_rk3 has no blends that would use the other callbacks."""
+        if not self._is_ws_rk3():
+            return None
+        return TracerMassHooks(
+            density=None, tracers=None, with_tracers=None,
+            finish_stage=lambda base, ev, state_slow, out, slow, dt_eff: out,
+            acoustic_eval_state=True)
 
     def step(self, state: SpectralNHState, dt: float,
              physics_fn=None) -> SpectralNHState:
@@ -1833,7 +1858,7 @@ class SpectralCompressibleEulerModel:
             # phis_hat by ULPs; the step returns the input bytes
             result_cpu = split_explicit_step(
                 state_cpu, slow_tendency_fn, acoustic_update_fn,
-                dt, se_config,
+                dt, se_config, self._se_hooks(),
             )._replace(phis_hat=state_cpu.phis_hat)
             result_cpu = _with_ground_w(result_cpu, self.grid, self.height_coord,
                                          self.terrain_metric, self._dealias_state)
@@ -1841,7 +1866,7 @@ class SpectralCompressibleEulerModel:
         else:
             state_new = split_explicit_step(
                 self._apply_state_truncation(state), slow_tendency_fn,
-                acoustic_update_fn, dt, se_config,
+                acoustic_update_fn, dt, se_config, self._se_hooks(),
             )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
             state_new = _with_ground_w(state_new, self.grid, self.height_coord,
                                        self.terrain_metric, self._dealias_state)
@@ -1875,7 +1900,7 @@ class SpectralCompressibleEulerModel:
         slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
         state_new = split_explicit_step(
             self._apply_state_truncation(state), slow_tendency_fn,
-            acoustic_update_fn, dt, se_config,
+            acoustic_update_fn, dt, se_config, self._se_hooks(),
         )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial

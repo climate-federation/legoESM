@@ -273,6 +273,51 @@ def test_ws_rk3_mass_and_tracer_budgets(semi_implicit, nonflat):
         t29_spectral_grid_state(model, out)[1][..., 1], 0.01, rtol=0, atol=1e-12)
 
 
+def test_ws_rk3_transports_the_stage_states_mixing_ratios(monkeypatch):
+    """Every ws_rk3 stage starts from time n; the tracers it moves must be those
+    of the previous stage (WS3), not of time n (forward Euler)."""
+    model, state = t29_spectral_fixture(False)
+    model = _ws(model, n_acoustic_substeps=6)
+    build, seen = model._build_se_functions, []
+
+    def spy(physics_fn=None):
+        slow, acoustic = build(physics_fn)
+
+        def observed(s, *args, **kw):
+            seen.append((s, kw["eval_state"], acoustic, args))
+            return acoustic(s, *args, **kw)
+
+        return slow, observed
+
+    monkeypatch.setattr(model, "_build_se_functions", spy)
+    with jax.disable_jit():
+        model.step(state, 1.0)
+    assert len(seen) == 3
+    start = seen[0][0]
+    for s, ev, _, _ in seen:
+        np.testing.assert_array_equal(s.tracers_hat.data, start.tracers_hat.data)
+    for s, ev, _, _ in seen[1:]:
+        assert float(jnp.max(jnp.abs(ev.tracers_hat.data - s.tracers_hat.data))) > 0.0
+    # and the update moves what eval_state carries: no tracer at time n, some at
+    # the evaluation state, gives a transport increment
+    s, ev, acoustic, args = seen[2]
+    empty = s._replace(tracers_hat=s.tracers_hat.replace(data=0.0 * s.tracers_hat.data))
+    out = acoustic(empty, *args, eval_state=ev)
+    assert float(jnp.max(jnp.abs(out.tracers_hat.data))) > 0.0
+
+
+def test_ws_rk3_is_recognised_in_any_case():
+    model, _ = t29_spectral_fixture(False)
+    upper = SpectralCompressibleEulerModel(
+        model.grid, model.height_coord, model.terrain_metric,
+        model.config._replace(outer_integrator="WS_RK3", n_acoustic_substeps=6))
+    assert upper._se_config().slow_in_acoustic
+    with pytest.raises(ValueError, match="substep_horizontal_acoustic"):
+        SpectralCompressibleEulerModel(
+            model.grid, model.height_coord, model.terrain_metric,
+            upper.config._replace(substep_horizontal_acoustic=False))
+
+
 def test_ws_rk3_steps_an_fp32_state():
     model, state = t29_spectral_fixture(False)
     model = _ws(model, n_acoustic_substeps=6)
