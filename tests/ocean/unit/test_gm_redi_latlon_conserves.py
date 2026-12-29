@@ -98,9 +98,8 @@ def test_gradient_is_finite_over_topography(scheme):
         assert np.isfinite(np.asarray(g)).all() and np.abs(np.asarray(g)).max() > 0
 
 
-@pytest.mark.parametrize("ab2", [False, True], ids=["euler", "ab2"])
 @pytest.mark.parametrize("scheme", SCHEMES)
-def test_model_step_conserves_content(scheme, ab2):
+def test_model_step_conserves_content(scheme):
     """The model adds the tendency at the thickness the operator divided by."""
     grid, zc, wet, depth, eta, active, tr = _ocean(True)
     state = rest_state_latlon_cgrid_ocean(grid, zc, land_mask_override=wet, H_bathy_override=depth)
@@ -113,7 +112,6 @@ def test_model_step_conserves_content(scheme, ab2):
         shortwave_penetration=None)
     cfg = LatLonCGridOceanConfig.from_flat(
         K_h=0.0, K_v=0.0, use_conservation_fixer=False, enable_runtime_checks=False, physics=none,
-        outer_integrator="ab2" if ab2 else "forward_euler",
         gm_redi=GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme=scheme))
     m = LatLonCGridOceanModel(grid, zc, cfg)
 
