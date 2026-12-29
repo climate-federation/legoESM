@@ -59,7 +59,7 @@ def run(label: str, out: Path) -> None:
         rho_prime=state.rho_prime.replace(data=rho - ref_rho))
     dx = float(jnp.sqrt(4 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
     cfg = MPASCompressibleEulerConfig(
-        n_acoustic_substeps=20, sponge_width=15000.0,
+        n_acoustic_substeps=24, sponge_width=15000.0,
         sponge_coeff=1.0 / (0.1 * 86400.0),
         nu_del4=dx ** 4 / (12.0 * 3600.0), fix_mass=False)
     model = MPASCompressibleEulerModel(
