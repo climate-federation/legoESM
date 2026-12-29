@@ -5974,7 +5974,7 @@ def _dynamic_enthalpy_dissipation_wgrid(
     fy = dX_dy_v * F_y_v * h_v
     diss_h_cell = 0.5 * (g / rho_0) * (
         (fx[:, :-1, :] + fx[:, 1:, :]) + (fy[:-1, :, :] + fy[1:, :, :])
-    ) / dz_cell * mask[:, :, jnp.newaxis]                # (n_lat, n_lon, nlev)
+    ) / jnp.maximum(dz_cell, _EPS_DIV) * mask[:, :, jnp.newaxis]  # (n_lat, n_lon, nlev)
     # interior W-grid mapping (Veros dissipation_on_wgrid interior 0.5·(c[:-1]+c[1:])).
     P_h_w = 0.5 * (diss_h_cell[:, :, :-1] + diss_h_cell[:, :, 1:])
     # ---- VERTICAL: +g/ρ₀·fxa·(F_z [+ K_33·dq/dz]) ----
