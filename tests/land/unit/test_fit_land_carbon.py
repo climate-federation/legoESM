@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from legoesm.land.carbon import init_carbon_state
+from legoesm.land.carbon.global_init import with_fitted_parameters
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts/run'))
@@ -68,10 +69,10 @@ class World:
         return (100. + 10. * (year - 2000) + np.arange(N)[places] / 10)[None] * np.ones((4, 1))     # unique per place-year
     def january(self, year, places):
         return (np.zeros(len(places)), 50. + np.arange(N, dtype=float)[places]), None
-    def batch(self, forcings, places, frozen_fraction):
+    def batch(self, years, forcings, places, frozen_fraction):
         forcing = np.concatenate(forcings, axis=1)
         failed = jnp.asarray([self.failing.get((float(f), 0), 0.) for f in forcing[0]])
-        return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1, 0)
+        return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1, 0, 0., None)
 
 
 def compiled_anew():
@@ -118,6 +119,21 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
     # Every layer receives a gradient although all outputs are still at the defaults.
     grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x))))(net)
     T.assert_no_inert({jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(grad)})
+
+
+def test_a_run_reads_the_file_that_the_fit_writes(tmp_path):
+    world, default = World(None), T.CarbonConfig()
+    x = T.static_predictors(world.lat, world.lon, jnp.asarray(world.pft), world.n_pft)
+    start = T.init_network(x.shape[1], key=jax.random.PRNGKey(4))
+    fitted = jax.tree.map(lambda a: 1.5 * a, start)
+    T.save_parameters(tmp_path / 'parameters.npz', world, fitted, start, 7, np.arange(3))
+    values, degrees = T.place_values(fitted, start, x)['parameters'], [np.rad2deg(np.asarray(v)) for v in (world.lat, world.lon)]
+    fixed, _ = with_fitted_parameters(default, tmp_path / 'parameters.npz', *degrees)
+    yearly, _ = with_fitted_parameters(default, tmp_path / 'parameters.npz', *degrees, main_type=np.stack([world.pft, 0 * world.pft]))
+    for name in T.PARAMETERS:
+        d = getattr(default, name)
+        np.testing.assert_allclose(getattr(fixed, name), np.where(world.vegetated, values[name], d), rtol=1e-12)
+        np.testing.assert_allclose(getattr(yearly, name), [np.where(world.pft == 1, values[name], d), np.full(N, d)], rtol=1e-12)
 
 
 def test_series_move_on_by_one_year_and_never_collide():
@@ -178,7 +194,7 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
         for y in T.series_years(0, 2, 5):
             v = values if y == 0 else {**values, 'initial': {k: jnp.zeros(n) for k in values['initial']}}
             start = T.start_from_biomass(world.january(2001 + y, places)[0], observed['biomass'][0, 0], world.woody[places])
-            model = leaf_balance(v, world.batch([world.forcing(2001 + y, places)], places, None), start)[0]
+            model = leaf_balance(v, world.batch([2001 + y], [world.forcing(2001 + y, places)], places, None), start)[0]
             for k, o in target.items():
                 here, seen = model[field[k]], np.isfinite(o[y])
                 if k == 'GRACE':
@@ -345,7 +361,7 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
     values = dict(parameters={k: jnp.full(N - 1, getattr(default, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(N - 1) for k in T.INITIAL_POOLS})
     start = T.start_from_biomass(world.january(2001, places)[0], seen['biomass'][0, 0], world.woody[places])
     for k, year in enumerate(YEARS):
-        monthly, _, start = leaf_balance(values, world.batch([world.forcing(year, places)], places, None), start)
+        monthly, _, start = leaf_balance(values, world.batch([year], [world.forcing(year, places)], places, None), start)
         for stream in monthly:
             np.testing.assert_allclose(whole[stream][k, :, 0], monthly[stream], rtol=1e-13)
     (tmp_path / 'free_run.eqx').unlink()
@@ -432,13 +448,13 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].surface_mass_flux))
     values = dict(parameters={k: jnp.full(3, getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(3) for k in T.INITIAL_POOLS})
     batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., jnp.zeros(4, int),
-                    jnp.array([4] + [1] * 11), 2, 1)
+                    jnp.array([4] + [1] * 11), 2, 1, jnp.array([0., 0., .1]), jnp.zeros((12, 3)))
     start = State(jnp.ones((3, 1)), jnp.full((3, 2), jnp.nan)), Carbon(*(jnp.full(3, 160.) for _ in range(4)))
     monthly, shares, _ = T.forward_year(values, batch, start)
     np.testing.assert_allclose(monthly['GPP'][0], np.array([.75, 1., .75]) * 3 * 86400)
     np.testing.assert_allclose(monthly['TWS'][0], 500.)
     np.testing.assert_allclose(monthly['ET'][0, [0, 2]], 3e-5 * 86400)                             # kg/m2/s -> mm/day
-    np.testing.assert_allclose(monthly['biomass'], np.zeros((1, 3)), atol=1e-6)                    # no growth holds no wood
+    np.testing.assert_allclose(monthly['biomass'], [[0., 0., .1 / np.log1p(-T.CarbonConfig().tor_wood)]], atol=1e-6)      # no growth holds no wood, and harvest needs some
     np.testing.assert_allclose(shares['unsolved'], [.25, 0., .25])
     np.testing.assert_allclose(shares['undone'], [0., 0., .25])
     np.testing.assert_allclose(shares['failed'], [0., .25, 0.])
@@ -451,7 +467,35 @@ def test_wood_at_rest_is_what_the_growth_of_a_year_holds_at_the_default_lifetime
     before = wood = np.array([25000., 900., 700.])
     for _ in range(hours):
         wood = wood * (1. - lost(tor)) + growth / 24
-    np.testing.assert_allclose(T.wood_at_rest(before, wood, tor, 365.), growth / 24 / lost(default.tor_wood), rtol=1e-5)
+    np.testing.assert_allclose(T.wood_at_rest(before, wood, tor, 365., 0.), growth / 24 / lost(default.tor_wood), rtol=1e-5)
+    np.testing.assert_allclose(T.wood_at_rest(before, before, default.tor_wood, 365., 0.), before, rtol=1e-12)     # in balance with all its losses, fires included
+    harvest = np.array([.5, .1, 0.])                                                             # growth is what dies and what people take
+    np.testing.assert_allclose(24 * lost(default.tor_wood) * T.wood_at_rest(before, wood, tor, 365., harvest) + harvest, growth, rtol=1e-5)
+
+
+def test_wood_taken_is_the_mean_harvest_of_the_training_years_where_trees_grow(tmp_path):
+    import netCDF4
+    lat, lon, tree = np.array([-45., 45.]), np.array([0., 180.]), np.array([.5, 1., 0., 1.])
+    with netCDF4.Dataset(tmp_path / 'wood.nc', 'w') as ds:
+        for name, values in (('year', [2001, 2002, 2003]), ('lat', lat), ('lon', lon)):
+            ds.createDimension(name, len(values)); ds.createVariable(name, 'f8', (name,))[:] = values
+        for name, amount in (('fuelwood', 30.), ('timber', 50.), ('regrown', 20.)):              # 100 gC/m2 of the cell in 2001, 300 in 2002
+            ds.createVariable(name, 'f8', ('year', 'lat', 'lon'))[:] = amount * np.array([1., 3., 99.])[:, None, None] * np.array([[1., 0.], [1., 1.]])
+    cover = np.zeros((1, 4, 17)); cover[0, :, 4], cover[0, :, 14] = tree, 1. - tree              # rainforest and grass
+    columns = NS(lat=np.deg2rad(np.repeat(lat, 2)), lon=np.deg2rad(np.tile(lon, 2)), woody=tree, gsd=NS(f_land=np.array([[1., 1., 1., .4]]), pft_frac=cover))
+    taken = T.wood_taken(dict(harvest_file=tmp_path / 'wood.nc', first_year=2001, held_out_from=2003), columns)
+    np.testing.assert_allclose(taken * 365, 1.3 * 200. * np.array([1., 0., 0., 2.5]), rtol=1e-6)
+
+
+def test_a_batch_holds_the_fires_of_its_years_and_what_belongs_to_its_places(monkeypatch):
+    monkeypatch.setattr(T, 'slice_canopy_updater', lambda canopy, index: index)
+    ex = object.__new__(T.Experiment)
+    ex.n, ex.lat, ex.month, ex.canopy, ex.model = 4, np.arange(4.), np.zeros(2, int), None, dict(fire=np.arange(4.))
+    ex.args, ex.cfg, ex.harvest = NS(dt=3600.), dict(remat_chunk_steps=1, kept_blocks=0), 10. * np.arange(4)
+    ex.burned_area = {year: year + np.arange(12)[:, None] / 100 + np.arange(4) / 10 for year in (2001, 2002)}
+    batch = ex.batch([2002, 2001], [np.zeros((2, 3))] * 2, np.array([3, 0, 2]), None)
+    np.testing.assert_allclose(batch.burned_area, np.array([2002.3, 2002., 2002.2, 2001.3, 2001., 2001.2]) + np.arange(12)[:, None] / 100)
+    assert batch.harvest.tolist() == [30., 0., 20.] * 2 and batch.model['fire'].tolist() == [3., 0., 2.] * 2
 
 
 def test_wood_starts_at_the_observed_biomass_where_trees_grow():
@@ -600,7 +644,7 @@ def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(mon
     carbon = T.CarbonConfig()
     values = dict(parameters={k: jnp.full(n, getattr(carbon, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     batch = T.Batch(jnp.zeros((days * hours, n)), None, None, Model(carbon), jnp.zeros(n), 3600., jnp.zeros(days * hours, int),
-                    jnp.array([days * hours] + [1] * 11), hours, 0)
+                    jnp.array([days * hours] + [1] * 11), hours, 0, 0., jnp.zeros((12, n)))
     start = State(jnp.ones((n, 1)), jnp.zeros((n, 6))), init_carbon_state((n,), carbon)
     slopes = {}
     for kept, solved in ((0, 2), (2, 3), (3, 1), (240, 1)):                    # times each solve stands in the program, both parts of the year together
@@ -655,17 +699,17 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
 
 
 def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
-    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'weather/tmp.nc')
+    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'weather/tmp.nc')
     for name in names:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(name)
     monkeypatch.chdir(ROOT)
     monkeypatch.setattr(T, 'load_config', lambda path: NS(
-        surfdata=dict(path=tmp_path / 'surface.nc'), forcing=dict(co2_file=tmp_path / 'co2.txt', data_dir=tmp_path / 'weather')))
+        surfdata=dict(path=tmp_path / 'surface.nc'), forcing=dict(co2_file=tmp_path / 'co2.txt', burned_area_file=tmp_path / 'burned.nc', data_dir=tmp_path / 'weather')))
     cfg = dict(lmip_config=str(tmp_path / 'lmip.yaml'), driver_file=str(tmp_path / 'driver.nc'), fluorescence_file=str(tmp_path / 'tropomi.nc'),
                fluorescence_network=str(tmp_path / 'network.npz'), restart_dir=str(tmp_path),
                land_use_states=str(tmp_path / 'states.nc'), land_use_management=str(tmp_path / 'management.nc'),
-               first_year=2001, held_out_from=2002)
+               harvest_file=str(tmp_path / 'harvest.nc'), first_year=2001, held_out_from=2002)
     seen = [T.identity(cfg).tobytes()]
     for name in names:
         (tmp_path / name).write_text('another content')

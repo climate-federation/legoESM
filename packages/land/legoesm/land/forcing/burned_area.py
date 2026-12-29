@@ -26,7 +26,8 @@ def burned_share_of_land(burned, native_land, native_lat, native_lon, lat, lon):
     return np.reshape(shares, burned.shape[:-2] + land.shape)
 
 
-def _check_grid(ds, path, lat_deg, lon_deg):
+def check_grid(ds, path, lat_deg, lon_deg):
+    """Raises unless the open file ``ds`` with 1-D ``lat``, ``lon`` has its cells where the columns of the run are."""
     lat, lon = (g.ravel() for g in np.meshgrid(ds["lat"][:], ds["lon"][:], indexing="ij"))
     if lat.shape != np.shape(lat_deg) or not (
             np.allclose(lat, lat_deg, atol=_COORD_ATOL_DEG, rtol=0)
@@ -39,7 +40,7 @@ def load_dead_trees(path, lat_deg, lon_deg) -> np.ndarray:
     import netCDF4
 
     with netCDF4.Dataset(path) as ds:
-        _check_grid(ds, path, lat_deg, lon_deg)
+        check_grid(ds, path, lat_deg, lon_deg)
         if "dead_trees" not in ds.variables:
             raise ValueError(f"{path}: no dead_trees; write the file again with scripts/data/build_burned_area.py")
         return np.ma.filled(ds["dead_trees"][:].astype(float), np.nan).ravel()
@@ -54,7 +55,7 @@ def load_burned_area(path, years: Sequence[int], lat_deg, lon_deg) -> np.ndarray
     import netCDF4
 
     with netCDF4.Dataset(path) as ds:
-        _check_grid(ds, path, lat_deg, lon_deg)
+        check_grid(ds, path, lat_deg, lon_deg)
         have = np.asarray(ds["year"][:]).tolist()
         missing = [y for y in years if y not in have]
         if missing:

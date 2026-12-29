@@ -165,7 +165,7 @@ class TestCollectTLowMean:
         coll.set_cmip_grid_info("latlon", grid=_Grid(), start_year=1979)
         return coll
 
-    def _collect(self, coll, t_low_mean=None, **flux_kw):
+    def _collect(self, coll, t_low_mean=None, *, day=5.0, q_v=0.005, q_c=0.0, **flux_kw):
         import jax.numpy as jnp
         from legoesm.core.field import Field
         from legoesm.core.state import HydrostaticState
@@ -181,11 +181,11 @@ class TestCollectTLowMean:
             phis=Field(jnp.zeros(s2), name="phis", dims=("lat", "lon"), units="m2/s2"),
         )
         coll.collect(
-            elapsed_day=5.0,
-            day=5.0,
+            elapsed_day=day,
+            day=day,
             state=state,
-            q_v=jnp.full(s3, 0.005),
-            q_c=jnp.zeros(s3),
+            q_v=jnp.full(s3, q_v),
+            q_c=jnp.full(s3, q_c),
             q_r=jnp.zeros(s3),
             sst=jnp.full(s2, 290.0),
             sic=jnp.zeros(s2),
@@ -199,6 +199,18 @@ class TestCollectTLowMean:
             t_low_mean=t_low_mean,
             **flux_kw,
         )
+
+    def test_new_cloud_is_storage_in_the_moisture_closure(self):
+        """Vapour that becomes cloud, ice and hail between two samples, without rain
+        or evaporation, leaves no residual (the state here carries no tracers,
+        like a gathered one: the arrays handed in count)."""
+        import jax.numpy as jnp
+        coll = self._make_collector()
+        f = lambda x: jnp.full((self._NLAT, self._NLON, self._NLEV), x)
+        self._collect(coll, day=5.0, q_v=0.005, q_c=0.0003, q_i=f(0.0), q_h=f(0.0001))
+        self._collect(coll, day=6.0, q_v=0.004, q_c=0.0008, q_i=f(0.0003), q_h=f(0.0003))
+        # 1 g/kg of 1013 hPa is 10 kg/m2: vapour alone gave 10 mm/day
+        assert abs(coll.moisture_tracker.residual[-1]) < 1e-3
 
     def test_latent_heat_without_water_is_refused(self):
         """hfls fed alone must not be turned into evspsbl = hfls / L_v."""
@@ -495,3 +507,36 @@ def test_latlon_mpi_gather_passes_global_cell_area(monkeypatch):
     np.testing.assert_array_equal(
         np.asarray(seen["cell_area"]),
         np.concatenate([np.arange(1.0, 13.0).reshape(band)] * 2))
+
+
+@pytest.mark.parametrize("lane", ("latlon", "cubed_sphere"))
+def test_every_condensate_is_gathered_for_the_moisture_closure(lane, monkeypatch):
+    """The gathered state carries no tracers, so each water species must travel
+    as its own array; hail was the one left out."""
+    import types
+
+    import jax.numpy as jnp
+
+    import legoesm.parallel.latlon_mpi as latlon_mpi
+    import legoesm.parallel.layout as layout
+    from legoesm.core.field import Field
+    from legoesm.core.state import HydrostaticState
+    from legoesm.driver.model_driver import ModelDriver
+
+    monkeypatch.setattr(latlon_mpi, "gather_field_latlon", lambda a, lay: 2.0 * a)
+    monkeypatch.setattr(layout, "gather", lambda a, lay, root_only=True: 2.0 * a)
+    seen, one = {}, jnp.ones((2, 3, 4))
+    f = lambda a: Field(a, name="x", dims=tuple("abc"[:a.ndim]), units="1")
+    state = HydrostaticState(u=f(one), v=f(one), T=f(one), p_s=f(one[..., 0]), phis=f(one[..., 0]))
+    ns = types.SimpleNamespace
+    driver = ns(config=ns(output=ns(diagnostics_perf_mode="never", cmip_output=False),
+                          grid=ns(grid_type=lane)),
+                _layout=object(), _owned_face_ids=None if lane == "latlon" else (0, 1),
+                _device_config=ns(is_distributed=True, mesh=None), _mpi_rank=0,
+                _is_spmd_multiprocess=lambda: False, state=state,
+                diagnostics=ns(_area_w=None, collect=lambda **k: seen.update(k)))
+    water = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
+    ModelDriver._sync_and_collect_diagnostics(driver, state=state, **{k: one for k in water})
+    for k in water:
+        np.testing.assert_array_equal(np.asarray(seen[k]), 2.0, err_msg=k)
+

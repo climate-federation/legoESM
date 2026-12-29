@@ -259,6 +259,10 @@ class CanopyForcingBundle(NamedTuple):
     # capacities above then hold the stress of the soil.
     stress_Sun: jax.Array | None = None
     stress_Sh: jax.Array | None = None
+    # Dark respiration of the sunlit and shaded leaves at 25 degC [umol m-2 s-1]; None = a
+    # share of their Vcmax25.
+    Rd25_Sun: jax.Array | None = None
+    Rd25_Sh: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -423,10 +427,10 @@ def _canopy_residual(
     # in ``canopy_forward``, so discard it here.
     An_Sun, _ = photosynthesis(
         T_phot_sun, Ci_Sun, b.APAR_Sun,
-        b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.fC4, b.Ps, b.alf, b.TgC, b.stress_Sun)
+        b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.fC4, b.Ps, b.alf, b.TgC, b.stress_Sun, b.Rd25_Sun)
     An_Sh, _ = photosynthesis(
         T_phot_sh,  Ci_Sh,  b.APAR_Sh,
-        b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.fC4, b.Ps, b.alf, b.TgC, b.stress_Sh)
+        b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.fC4, b.Ps, b.alf, b.TgC, b.stress_Sh, b.Rd25_Sh)
 
     # ---- Leaf microclimate (FULLY_COUPLED: leaves use canopy air space) ----
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
@@ -626,10 +630,10 @@ def canopy_forward(
     # respiration against the carbon model's r_maint_fol*C_fol).
     An_Sun, Agross_Sun = photosynthesis(
         T_phot_sun, Ci_Sun, b.APAR_Sun,
-        b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.fC4, b.Ps, b.alf, b.TgC, b.stress_Sun)
+        b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.fC4, b.Ps, b.alf, b.TgC, b.stress_Sun, b.Rd25_Sun)
     An_Sh, Agross_Sh = photosynthesis(
         T_phot_sh,  Ci_Sh,  b.APAR_Sh,
-        b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.fC4, b.Ps, b.alf, b.TgC, b.stress_Sh)
+        b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.fC4, b.Ps, b.alf, b.TgC, b.stress_Sh, b.Rd25_Sh)
 
     # FULLY_COUPLED: leaves and soil share the canopy air space (Tc, q_c).
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
@@ -951,9 +955,9 @@ def _clm5_steps(x0: jax.Array, bundle: CanopyForcingBundle, config: CanopyConfig
         e_c, _, VPD_c, RH_c, *_ = canopy_met_variables(
             b.Ps, x[4], x[5], config.rh_cap_smoothing_width, b.lam_air)
         per_leaf = 1.0 if b.leaf_share is None else 1.0 / b.leaf_share
-        for k, T, Rb, apar, v_c3, v_c4, stress in (
-                (2, x[0], Rb_Sun, b.APAR_Sun, b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.stress_Sun),
-                (3, x[1], Rb_Sh, b.APAR_Sh, b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.stress_Sh)):
+        for k, T, Rb, apar, v_c3, v_c4, stress, rd25 in (
+                (2, x[0], Rb_Sun, b.APAR_Sun, b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.stress_Sun, b.Rd25_Sun),
+                (3, x[1], Rb_Sh, b.APAR_Sh, b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.stress_Sh, b.Rd25_Sh)):
             T_phot = b.Ta if config.use_ta_for_photosynthesis else T
             RH = _stomatal_humidity(
                 config.stomatal_model, e_c, RH_c, T, config.rh_cap_smoothing_width)
@@ -961,7 +965,7 @@ def _clm5_steps(x0: jax.Array, bundle: CanopyForcingBundle, config: CanopyConfig
             for _ in range(2):
                 ci = low + (high - low) * share
                 An, _ = photosynthesis(
-                    T_phot, ci, apar, v_c3, v_c4, b.fC4, b.Ps, b.alf, b.TgC, stress)
+                    T_phot, ci, apar, v_c3, v_c4, b.fC4, b.Ps, b.alf, b.TgC, stress, rd25)
                 row = ci - compute_gs_and_ci(An, RH, VPD_c, b.Ca, T, b.Ps, b.m, b.b0,
                                              config.stomatal_model, Rb * per_leaf)[2]
                 i = jnp.clip(jnp.sum(row < 0.0) - 1, 0, share.size - 2)

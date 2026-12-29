@@ -139,16 +139,20 @@ class SpectralConv(eqx.Module):
             if ls is None or ms is None:
                 raise ValueError("per-degree SpectralConv needs ls and ms")
             # Through the dense (degree, order) layout, so the weights are
-            # never gathered to (n_sh, out, in).
+            # never gathered to (n_sh, out, in).  Real and imaginary part apart: a real
+            # matrix times complex numbers would be made complex, twice the products,
+            # and a GPU moves 128-bit numbers one index at a time (T383: 0.8 s).
+            dtype = coeffs.real.dtype
             dense = jnp.zeros(
-                (self.n_degrees, self.n_degrees, self.in_channels), coeffs.dtype
-            ).at[ls, ms].set(coeffs)
+                (2, self.n_degrees, self.n_degrees, self.in_channels), dtype
+            ).at[:, ls, ms].set(jnp.stack([coeffs.real, coeffs.imag]), unique_indices=True)
             apply = lambda w, c: jnp.einsum(  # noqa: E731
-                "loi,lmi->lmo", w.astype(coeffs.real.dtype), c)
+                "loi,plmi->plmo", w.astype(dtype), c)
             out = apply(self.weight_real, dense)
             if self.weight_imag is not None:
-                out = out.at[1:, 1:].add(1j * apply(self.weight_imag, dense[1:, 1:]))
-            return out[ls, ms]
+                real, imag = apply(self.weight_imag, dense[:, 1:, 1:])
+                out = out.at[:, 1:, 1:].add(jnp.stack([-imag, real]))
+            return jax.lax.complex(*out[:, ls, ms])
         # (cast: a no-op for complex128 input, single precision for complex64)
         W = (self.weight_real + 1j * self.weight_imag).astype(coeffs.dtype)
         # Einstein summation: for each SH coefficient k,

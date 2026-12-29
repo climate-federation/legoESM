@@ -858,3 +858,23 @@ def test_compare_mass_weights_follow_the_pressure_profile_not_sigma():
     score_thick_top = _score(jnp.array([0.0, 40000.0, 70000.0, 1.0e5]))
     score_thin_top = _score(jnp.array([0.0, 2000.0, 60000.0, 1.0e5]))
     assert abs(score_thick_top - score_thin_top) > 1e-6   # mass weighting must follow p_half
+
+
+def test_column_state_from_hydrostatic_takes_latlon_face_winds():
+    """A lat-lon driver's ``state`` carries C-grid face winds, no ``u``/``v``."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        LatLonFaceWindState,
+    )
+    from legoesm.core.field import Field
+
+    def field(data):
+        return Field(data=data, name="x", dims=(), units="")
+
+    u_f = jnp.broadcast_to(jnp.arange(9.0)[None, :, None], (4, 9, 3))
+    state = LatLonFaceWindState(
+        u_f=field(u_f), v_f=field(jnp.full((5, 8, 3), 3.0)),
+        T=field(jnp.full((4, 8, 3), 280.0)),
+        p_s=field(jnp.full((4, 8), 1.0e5)), phis=field(jnp.zeros((4, 8))))
+    column = column_state_from_hydrostatic(state, jnp.zeros((4, 8, 3)))
+    np.testing.assert_allclose(np.asarray(column.u)[0, :, 0], np.arange(8) + 0.5)
+    np.testing.assert_array_equal(np.asarray(column.v), 3.0)

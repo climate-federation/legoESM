@@ -16,6 +16,8 @@ limiter applied to anti-diffusive face fluxes.  These tests cover:
 
 from __future__ import annotations
 
+import math
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -959,7 +961,10 @@ class TestFct2Centred:
             tracer, mu, mv, w_half, h_k, grid_small, dt,
             high_order="centred2")
         area = grid_small.area[..., None]
-        assert abs(float(jnp.sum(-(div_h + div_w) * area))) < 1e-10
+        # Exact summation: the terms add up to 7.2e6 in absolute value, and a
+        # plain float64 sum of them has a rounding error above the limit
+        # (1.8e-10 against 1.8e-11 for the exact sum).
+        assert abs(math.fsum(np.ravel(-(div_h + div_w) * area))) < 1e-10
 
     def test_fct2_no_new_extrema_after_one_step(self, grid_small,
                                                 smooth_state):

@@ -58,8 +58,8 @@ from legoesm.driver.physics_pipeline import (
     validate_microphysics_tracer_slots,
 )
 from legoesm.driver.diagnostics import (
-    ConvectiveDiagnosticWindow, DiagnosticCollector, convective_accumulator_path,
-    convective_step_weights,
+    ConvectiveDiagnosticWindow, DiagnosticCollector, all_condensate,
+    convective_accumulator_path, convective_step_weights,
 )
 from legoesm.driver.mpas_diff_step import mpas_cadence, pick_physics_fn
 from legoesm.driver.restart import save_restart, load_restart
@@ -1949,7 +1949,7 @@ _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
 _SNOW_GRAIN_FIELDS = {"snow_radius_layers", "snow_soot_layers", "snow_dust_layers"}
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", *_SNOW_GRAIN_FIELDS)
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", "TgC", *_SNOW_GRAIN_FIELDS)
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -3713,6 +3713,8 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
+        if _land_cfg is None:
+            _init_missing.discard("TgC")              # its first guess needs the soil's depths
         if not _SNOW_GRAIN_FIELDS <= _init_missing:
             _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
@@ -3769,6 +3771,12 @@ class ModelDriver:
         if "snow_radius_layers" in _init_missing:
             logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
                         "starting with clean snow of the smallest grains")
+        if "TgC" in _init_missing:
+            from legoesm.land.multilayer_land import growth_temperature_of_soil
+            self._land_ml_state = self._land_ml_state._replace(TgC=growth_temperature_of_soil(
+                self._land_ml_state.T_soil, _land_cfg).astype(template.TgC.dtype))
+            logger.info("  land_ml restore: checkpoint has no growth temperature of the "
+                        "plants; it starts at that of the restored soil 0.3 m deep")
         if "T_snow" in _init_missing:
             from legoesm.land.multilayer_land import init_snow_temperature
             self._land_ml_state = init_snow_temperature(self._land_ml_state)
@@ -7479,7 +7487,7 @@ class ModelDriver:
                     ps_g = _g(state.p_s.data)
                     phis_g = _g(state.phis.data)
                     for _tname in (
-                        'q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g',
+                        'q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g', 'q_h',
                         'sst', 'sic', 'precip_total',
                         'sw_up_toa', 'lw_up_toa', 'sw_net_sfc', 'lw_net_sfc',
                         'sw_down_toa', 'shflx', 'lhflx', 'evspsbl', 'lat_deg_grid',
@@ -7507,7 +7515,7 @@ class ModelDriver:
                     # Only rank 0 needs the full state for diagnostics,
                     # so use root_only=True to save 50% MPI bandwidth
                     # (MPI.Gather instead of MPI.Allgather).
-                    _ofi = list(self._owned_face_ids)
+                    _ofi = jnp.asarray(self._owned_face_ids)
                     fields_local = {
                         'u': state.u.data[_ofi], 'v': state.v.data[_ofi],
                         'T': state.T.data[_ofi], 'p_s': state.p_s.data[_ofi],
@@ -7519,7 +7527,7 @@ class ModelDriver:
                         fields_global[name] = gather(arr, self._layout, root_only=True)
 
                     # Gather tracers (all ranks participate)
-                    for tname in ('q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g'):
+                    for tname in ('q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g', 'q_h'):
                         arr = kwargs.get(tname)
                         if arr is not None:
                             kwargs[tname] = gather(arr[_ofi], self._layout, root_only=True)
@@ -12530,7 +12538,8 @@ class ModelDriver:
         mean would be rank-local and count halo cells twice, so it is fed ONLY
         on rank 0 from the owned-cell gather of the CMOR feed
         (``global_fields=True``: ``kw`` then holds GLOBAL ``q_v`` / ``p_s`` /
-        ``precip`` / ``evspsbl`` and the weights are the global ``areaCell``).
+        ``precip`` / ``evspsbl`` / ``condensate`` and the weights are the global
+        ``areaCell``).
         A rank-local call under the partition still returns without recording.
         """
         if _is_mpas_cell_partitioned(self) and not global_fields:
@@ -12545,13 +12554,14 @@ class ModelDriver:
         precip = kw.get("precip")
         evspsbl = kw.get("evspsbl")
         if global_fields:
-            q_v, _p_s = kw.get("q_v"), kw.get("p_s")
+            q_v, _p_s, condensate = kw.get("q_v"), kw.get("p_s"), kw.get("condensate")
             area = getattr(self._grid_global, "areaCell", None)
         else:
             tracers = self.state.tracers
             q_v = (tracers["q_v"].data
                    if tracers is not None and "q_v" in tracers else None)
             _p_s = self.state.p_s.data
+            condensate = all_condensate(self.state, diag.condensate_mass)
             area = getattr(self.grid, "areaCell", None)
         if precip is None or q_v is None or _p_s is None:
             return          # dry run, or a window whose fluxes were withheld
@@ -12577,6 +12587,7 @@ class ModelDriver:
             # tracer over terrain; the half-level difference is right for either
             # coordinate.
             dp=_p_half[..., 1:] - _p_half[..., :-1],
+            condensate=None if condensate is None else jnp.asarray(condensate),
         )
 
     def _mpas_surface_temperatures(self, day, diag, u_east, v_north):
@@ -13129,6 +13140,7 @@ class ModelDriver:
                     day, diag, u_override=u_ex, state_only=True)
             else:
                 kw = self._mpas_cmip_native_kwargs(day, diag, u_override=u_ex)
+                kw["condensate"] = all_condensate(self.state, diag.condensate_mass)
             flux_days = kw.pop("flux_interval_days", None)
             for name, val in kw.items():
                 if val is None:
@@ -13211,12 +13223,13 @@ class ModelDriver:
                 diag.feed_cmip_accumulators_native(sample_bin, **gathered)
                 diag.feed_daily_extremes_native(sample_bin, tas=gathered["tas"])
             else:
+                condensate = gathered.pop("condensate", None)      # the budget's, not an output field
                 diag.feed_cmip_accumulators_native(
                     day, flux_interval_days=flux_days,
                     include_state=not flux_only, **gathered)
                 # Root-only, strictly after the last collective.
                 self._feed_mpas_moisture_budget(
-                    day, diag, gathered, global_fields=True)
+                    day, diag, {**gathered, "condensate": condensate}, global_fields=True)
 
     def _finalize_mpas_cmip(self, final_day: float) -> None:
         """Write the CMOR NetCDF (``Amon`` / ``day`` / ``fx``) from the fed
@@ -21553,7 +21566,17 @@ class ModelDriver:
         ``couple_surface_fluxes``) on a run loop that never reads it: the
         atmosphere would keep its own bulk fluxes while the run claims the
         shared-flux coupling (F38, vote 2026-10-10).  Only ``_run_compiled``
-        and the operator-split lanes it dispatches pack the override."""
+        and the operator-split lanes it dispatches pack the override.  The same
+        for the coupler's albedo and skin temperature (``get_sfc_override``, set
+        by ``couple_surface_radiation``), with which the coupled driver also
+        turns the net radiation back into the downward one."""
+        if getattr(self, "get_sfc_override", None) is not None:
+            raise NotImplementedError(
+                f"couple_surface_radiation is set but {lane} never reads the "
+                "coupler's surface albedo and skin temperature, so the coupler "
+                "would invert the net sunlight with an albedo the radiation never "
+                "had. Run the coupled case on the compiled lat-lon lane, or turn "
+                "couple_surface_radiation off.")
         if self.get_sfc_flux_override is None:
             return
         raise NotImplementedError(
@@ -23953,6 +23976,7 @@ class ModelDriver:
                     t_low_mean=seg_t_low_mean,
                     q_s=self.tracers.get("q_s") if isinstance(self.tracers, dict) else None,
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
+                    q_h=self.tracers.get("q_h") if isinstance(self.tracers, dict) else None,
                 )
 
                 _seg_max_cfl = self._diagnostic_max_cfl(DT)
@@ -24672,6 +24696,7 @@ class ModelDriver:
                     lat_deg_grid=lat_deg_grid,
                     q_s=self.tracers.get("q_s") if isinstance(self.tracers, dict) else None,
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
+                    q_h=self.tracers.get("q_h") if isinstance(self.tracers, dict) else None,
                 )
 
                 logger.info(f"  Day {elapsed_day:6.0f}: T={diag_info['mean_T']:.1f}K, "

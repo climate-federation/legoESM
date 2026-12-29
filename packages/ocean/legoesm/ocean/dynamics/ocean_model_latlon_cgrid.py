@@ -6849,6 +6849,7 @@ class LatLonCGridOceanModel:
                    _return_tracer_zdf_trace: bool = False,
                    _return_ldf_diagnostic_trace: bool = False,
                    _ldf_state=None, _tke_n2_bundle_override=None,
+                   _diss_thickness=None,
                    _return_raw_kaa_qco: bool = False,
                    _return_fixer_columns: bool = False,
                    z_coord=None, config=None, iwm_fields=None):
@@ -6881,6 +6882,9 @@ class LatLonCGridOceanModel:
         barotropic, ``dynspg_ts.F90:494-503``), while the frozen slow forcing
         stays at NOW.  Only the ``explicit_substep`` standard path consumes it;
         ``None`` (every other caller) seeds from the NOW state ⇒ bit-identical.
+
+        ``_diss_thickness`` (private): layer thickness by which the leap-frog
+        combine multiplies the withheld dissipative tracer increment.
 
         ``_ldf_state`` (private, ``nemo_mlf`` P1 single-pass transcription):
         ``(T_ldf, S_ldf, u_ldf, v_ldf)`` — the BEFORE-level (Nbb) tracers +
@@ -10818,6 +10822,16 @@ class LatLonCGridOceanModel:
         #                      implicit tracer solve (set below iff implicit_K33).
         if _cfg_b.gm_redi is not None:
             gm_cfg = _cfg_b.gm_redi
+            # The thickness the tracer increment is stored at: h_k_old * T_mid
+            # below, stage 3's in the WS-RK3 lane, or the caller's for the
+            # dissipative bucket (None: the thickness at the new sea surface,
+            # where AB2 adds it).
+            if _ab2_advective:
+                _gm_thickness = _diss_thickness
+            elif getattr(_cfg_b, "tracer_time_integrator", "euler") == "rk3_ws":
+                _gm_thickness = _h_s3_kmm
+            else:
+                _gm_thickness = h_k_old
             kappa_gm_override = None
             kappa_redi_override, kappa_redi_v_override = static_kappa_redi_override(
                 gm_cfg, _grid)
@@ -10864,6 +10878,7 @@ class LatLonCGridOceanModel:
                         Ah_kediss_cell=tend.Ah_kediss_cell,
                         grid=_grid,
                         resfn_scale=_resfn_scale,
+                        layer_thickness=_gm_thickness,
                     z_coord=z_coord, config=config)
                 elif eke_cfg.closure == "geometric":
                     # GEOMETRIC closure (Torres et al. 2025, JAMES,
@@ -11145,6 +11160,7 @@ class LatLonCGridOceanModel:
                 redi_rhs_accumulator_override=(self._nemo_ws_test_hooks.tracer_ldf_diagnostics.get("rhs_accumulator") if isinstance(self._nemo_ws_test_hooks.tracer_ldf_diagnostics, dict) else None),
                 dt=dt,
                 eos_depth=getattr(_cfg_b, "eos_depth", "insitu"),
+                layer_thickness=_gm_thickness,
             )
             if _want_bolus:
                 dT_gm, dS_gm, _bolus = _gm_out
@@ -13792,6 +13808,7 @@ class LatLonCGridOceanModel:
         Ah_kediss_cell=None,
         grid=None,
         resfn_scale=None,
+        layer_thickness=None,
         z_coord=None, config=None,
     ) -> tuple:
         """One step of the 3-D (depth-resolved) prognostic-EKE closure.
@@ -14010,7 +14027,7 @@ class LatLonCGridOceanModel:
                 eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
                 mask=lm, u_mask=state.u_mask.data, v_mask=state.v_mask.data,
                 rho_0=_cfg_b.constants.rho_0, g=_cfg_b.constants.g,
-                dt=dt,
+                dt=dt, layer_thickness=layer_thickness,
             )
             if (_scale_w is not None and eke_cfg.source_p_diss_iso
                     and kappa_redi_w is None):
@@ -17631,6 +17648,11 @@ class LatLonCGridOceanModel:
         #     (T_mid≈Nbb) + the solved eta. None reads the AB2 momentum/tracer
         #     carries (u_incr_prev/…, consumed only in _ab2_step), so the stale
         #     Nnn carries cannot leak into diss_incr_bb.
+        h_k = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, _zc,
+            min_water_column_m=_cfg_b.min_water_column_m)
+        _diss_h = (h_k if getattr(_cfg_b, "tracer_combine", "concentration")
+                   == "thickness_weighted" else None)
         nbb = state._replace(
             u=state.u_before, v=state.v_before, T=state.T_before,
             S=state.S_before, eta=state.eta_before)
@@ -17642,6 +17664,7 @@ class LatLonCGridOceanModel:
             _ab2_scope_override="advective",
             _barotropic_substep_scale=_baro_scale,
             _tke_n2_bundle_override=_tke_n2_bundle,
+            _diss_thickness=_diss_h,
             z_coord=z_coord, config=config, iwm_fields=iwm_fields)
 
         # 2. Explicit combine.  MOMENTUM: leap-frog the BAROCLINIC deviation only
@@ -17654,9 +17677,6 @@ class LatLonCGridOceanModel:
         #    depth-mean, stpmlf.F90:392/514-524) and legoESM ``_ab2_step`` (which
         #    keeps the barotropic mode un-AB2'd).  TRACERS leap-frog fully
         #    (T(Naa)=T(Nbb)+2dt·(flux-form increment); NEMO ``tra_atf``).
-        h_k = compute_layer_thickness(
-            state.eta.data, state.H_bathy.data, _zc,
-            min_water_column_m=_cfg_b.min_water_column_m)
         h_u = min_cell_to_uface(h_k)
         h_v = min_cell_to_vface(h_k, _grid)
 
@@ -18058,6 +18078,11 @@ class LatLonCGridOceanModel:
         #    difference is WHAT that increment is evaluated on -- now the Nbb
         #    tracers/velocity read as a LOCAL ARGUMENT by dyn_ldf/tra_ldf only,
         #    not a second whole-state pass (stpmlf.F90:275/437).
+        h_k = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, _zc,
+            min_water_column_m=_cfg_b.min_water_column_m)
+        _diss_h = (h_k if getattr(_cfg_b, "tracer_combine", "concentration")
+                   == "thickness_weighted" else None)
         # rDt scale: 1 on the Euler start (rDt=dt), 2 on a leap-frog step.
         # On the Euler start this ALSO reproduces NEMO's own averaging window:
         # ``ll_fw_start`` is forced .TRUE. on the l_1st_euler step
@@ -18086,6 +18111,7 @@ class LatLonCGridOceanModel:
                 state.T_before.data, state.S_before.data,
                 state.u_before.data, state.v_before.data),
             _tke_n2_bundle_override=_tke_n2_bundle,
+            _diss_thickness=_diss_h,
             _return_raw_kaa_qco=True,
             _return_fixer_columns=True,
         z_coord=z_coord, config=config, iwm_fields=iwm_fields)
@@ -18094,9 +18120,6 @@ class LatLonCGridOceanModel:
         #    baroclinic/barotropic momentum split, same tracer combine, same
         #    thickness_weighted option); ``diss_incr`` now carries the
         #    single-pass Nbb-evaluated dissipation instead of a second pass's.
-        h_k = compute_layer_thickness(
-            state.eta.data, state.H_bathy.data, _zc,
-            min_water_column_m=_cfg_b.min_water_column_m)
         h_u = min_cell_to_uface(h_k)
         h_v = min_cell_to_vface(h_k, _grid)
 

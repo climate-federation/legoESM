@@ -768,7 +768,7 @@ class CanopyLandParams(NamedTuple):
     # It drives the RuBP-regeneration-limited rate Wj in C3 and the
     # light-limited rate in C4; it is independent of Vcmax25.
     alf: jax.Array              # Quantum yield (typical: 0.3 for C3, 0.067 for C4)
-    TgC: jax.Array              # 30-day mean growth temperature [°C] for Vcmax acclimation
+    TgC: jax.Array              # mean growth temperature [°C] for Vcmax acclimation, unless the state carries it
 
     # ---- Radiative ----
     ALB_VIS: jax.Array          # Visible-band surface albedo (from MODIS)

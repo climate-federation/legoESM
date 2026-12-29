@@ -100,10 +100,12 @@ def pft_lookup_arrays(vcmax25_scale=None) -> dict[str, np.ndarray]:
 _CLM5_MEDLYN_SLOPE = (0.0, 2.35, 2.35, 2.35, 4.12, 4.12, 4.45, 4.45, 4.45, 4.70, 4.70, 4.70,
                       2.22, 5.25, 1.62, 5.79, 1.79)
 _CLM5_MEDLYN_INTERCEPT = 1.0e-4
-# Leaf capacity at 25 degC at the top of the canopy [umol m-2 s-1].  CLM5 predicts it (its nitrogen
-# scheme LUNA); these are the leaf-area-weighted means of a CESM 2.1 run for July 1979.
-_CLM5_VCMAX25 = (0.0, 45.9, 54.5, 63.2, 51.3, 44.2, 41.0, 48.7, 52.2, 47.4, 47.8, 69.6,
-                 50.2, 37.0, 15.4, 64.3, 16.0)
+# Leaf capacity at 25 degC [umol m-2 s-1]: leaf-area-weighted means of a CESM 2.1 run for July
+# 1979.  Trees, shrubs and C3 grasses: that of the SUNLIT leaves, which CLM5's nitrogen scheme
+# predicts (LUNA, ``vcmx25_z``); C4 grass and crops: at the top of the canopy
+# (``radiative_transfer.clm5_canopy_light`` spreads either).
+_CLM5_VCMAX25 = (0.0, 35.7, 42.2, 52.9, 38.4, 33.9, 31.2, 37.7, 42.1, 36.8, 38.0, 53.3,
+                 37.2, 28.6, 15.4, 64.3, 16.0)
 
 
 def plant_lookup_arrays(plant_constants: str, vcmax25_scale=None) -> dict[str, np.ndarray]:

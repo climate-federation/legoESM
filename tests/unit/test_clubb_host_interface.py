@@ -149,7 +149,7 @@ def test_unknown_surface_stress_is_refused():
     with pytest.raises(ValueError, match="surface_stress must be one of"):
         clubb_mod.surface_stress_form(CLUBBConfig(surface_stress="nonsense"))
     cfg = _cfg(surface_stress="implicit")
-    with pytest.raises(ValueError, match="'vector' applies whole"):
+    with pytest.raises(ValueError, match="is applied whole: 'vector'"):
         budget_t._run(budget_t._column(), cfg=cfg._replace(
             surface=cfg.surface._replace(prescribed_tau_x_pa=0.1)))
 
