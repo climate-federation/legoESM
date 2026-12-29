@@ -155,6 +155,8 @@ def test_gradient_while_a_trace_becomes_a_setter(ice, share):
     """The amount in the level is on its way through the C2 step and its share of the
     speed takes the count through a whole number: order 2 against finite differences."""
     step = lambda t: 6.0 * t**5 - 15.0 * t**4 + 10.0 * t**3  # noqa: E731
+    way = np.linspace(-0.2, 1.4, 321)
+    np.testing.assert_allclose(O.trace_count_share(jnp.asarray(way) * TRACE, TRACE), step(np.clip(way, 0.0, 1.0)), atol=1.0e-14)
     c, q = _columns(((1.5, (2.0 - 0.5 * WIDTH) / step(share)),), amount=share * TRACE)
     here = jnp.asarray(np.arange(NLEV) == LEVEL)
     size = np.abs(np.asarray(_fall(ice, c, q, TRACE)[0])).max()
