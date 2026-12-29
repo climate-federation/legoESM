@@ -7490,7 +7490,7 @@ class ModelDriver:
                     # Only rank 0 needs the full state for diagnostics,
                     # so use root_only=True to save 50% MPI bandwidth
                     # (MPI.Gather instead of MPI.Allgather).
-                    _ofi = list(self._owned_face_ids)
+                    _ofi = jnp.asarray(self._owned_face_ids)
                     fields_local = {
                         'u': state.u.data[_ofi], 'v': state.v.data[_ofi],
                         'T': state.T.data[_ofi], 'p_s': state.p_s.data[_ofi],
