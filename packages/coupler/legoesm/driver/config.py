@@ -1314,7 +1314,8 @@ class ExperimentConfig(NamedTuple):
     cloud_cam6_rad_specified_nc: bool = False
     # Radiation radii under the PROGNOSTIC droplet number
     # (CloudConfig.cam6_rad_prognostic_nc): CAM6's REL and effi from the
-    # grid-mean N_c in cloud over max(ast, mincld).  Needs cloud_scheme=
+    # grid-mean N_c in cloud over max(ast, mincld), and its fixed convective
+    # sizes where the stratiform cover is below 1e-4.  Needs cloud_scheme=
     # 'cam6_clubb', Morrison with morrison_prognostic_droplet_number=True and
     # aerosol_ccn off.  False = the older M2005/Martin radius, as before.
     cloud_cam6_rad_prognostic_nc: bool = False
