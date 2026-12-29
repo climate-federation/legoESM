@@ -96,12 +96,14 @@ mpas_wind_vertical_scheme: ppm         # CAM-FV's parabolas for winds (te_map.F9
 # ---- CLUBB host interface ---------------------------------------------------
 clubb_mixing_length_thvm: clubb        # mixing length from CLUBB's own thvm
 clubb_rcm_supersat: cam21              # CESM 2.1: vapour left above saturation by the closure becomes cloud water
-# CESM 2.2 liquid-water potential temperature: a layer keeps the heat of its own
-# condensation.  KNOWN DIFFERENCE: the CESM 2.1 form (cam21) reproduces the 2.1
-# run's first CLUBB call to 1 %, this one makes 3 to 15 % more cloud water; but
-# cam21 leaves up to 19 W/m2 of latent heat to the column energy fixer in winter
-# storms, against 0.4 here (124 ocean columns, 1 January 1979).
-clubb_host_thetal_form: cam22
+# CESM 2.1's liquid-water potential temperature and its friction heat, both closed
+# by the column's energy fixer as in CAM.  On the 2.1 run's own states over land the
+# rms error of one CLUBB call's heating in the two lowest layers is then 0.2-0.5 W/m2
+# (0.5-1.2 where the ground heats the air), with the CESM 2.2 form 1.1-3.0; that form
+# also makes 3 to 5 % more cloud water.  The price, CAM's own: up to 19 W/m2 of
+# latent heat go through the fixer in winter storms.
+clubb_host_thetal_form: cam21
+clubb_friction_heating: column         # evenly over the mixed column, not into the layer that lost the wind energy
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
 clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
 clubb_levels: cesm                     # levels near the ground read as in CESM's CLUBB: heat flux in stable air, fog water

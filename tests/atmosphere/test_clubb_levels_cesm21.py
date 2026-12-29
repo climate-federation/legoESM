@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 
+from legoesm import constants
 from legoesm.atmosphere.physics.turbulence import clubb as C  # noqa: N812
 from tests.atmosphere.test_clubb_rcm_supersat_cesm21 import DT, call
 
@@ -60,6 +61,21 @@ def test_fog_holds_the_originals_water(calls):
     np.testing.assert_allclose(fog("cesm"), want, rtol=0.035)
     assert np.sum(np.abs(fog("cesm") / want - 1.0) < 0.005) >= 6
     assert np.max(fog("release") / want) > 1.3 and np.min(fog("release") / want) < 0.91
+
+
+def test_friction_heat_is_spread_as_the_original_does():
+    """The heat of the wind energy lost near the ground goes to the whole mixed column in CAM
+    (clubb_intr.F90 se_dis): static plus latent heat of the four lowest layers of the eight
+    stable cases [W/m2]."""
+    m = np.diff(FX["p_half"], axis=1) / constants.g / DT
+    heat = lambda dT, dq: (m * (constants.c_pd * dT + constants.L_v * dq))[STABLE, -4:]     # noqa: E731
+    want = heat(FX["T_after"] - FX["T"], FX["q_v_after"] - FX["q_v"])
+    off = {}
+    for form in C.FRICTION_HEATING_FORMS:
+        out, _ = call(FX, levels="cesm", rcm_supersat="cam21", friction_heating=form)
+        off[form] = np.sqrt(np.mean((heat(DT * np.asarray(out.dT_dt), DT * np.asarray(out.dq_v_dt)) - want) ** 2))
+    print("heat of the four lowest layers off by [W/m2]", off)
+    assert off["column"] < 0.5 * off["local"]
 
 
 def _coefficients(levels):
@@ -135,3 +151,7 @@ def test_unknown_or_unread_choices_are_refused():
         C.level_form(C.CLUBBConfig(levels="ground"))
     with pytest.raises(ValueError, match="levels.*prognostic"):
         C.refuse_prognostic_only_choices(C.CLUBBConfig(levels="cesm"), "diagnostic CLUBB")
+    with pytest.raises(ValueError, match="friction_heating must be one of"):
+        C.friction_heating_form(C.CLUBBConfig(friction_heating="floor"))
+    with pytest.raises(ValueError, match="friction_heating.*prognostic"):
+        C.refuse_prognostic_only_choices(C.CLUBBConfig(friction_heating="column"), "diagnostic CLUBB")
