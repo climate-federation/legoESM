@@ -626,7 +626,6 @@ def lon_scatter_full(full_field: jax.Array,
 # Halo exchange
 # ============================================================================
 
-
 # ----------------------------------------------------------------------------
 # Tripolar north fold (issue #353)
 # ----------------------------------------------------------------------------
@@ -1246,7 +1245,8 @@ def pad_halo_latlon_mpi(
 
     # --- South halo ---
     if layout.south_rank is None:
-        south_halo, _ = fold_pole_rows(lon_padded, halo, negate=is_vector_v)
+        south_halo, _ = fold_pole_rows(
+            lon_padded, halo, negate=is_vector_u or is_vector_v)
     else:
         # MPI sendrecv with south neighbour — exchanges the
         # lon-padded boundary rows.  AD-safe via get_sendrecv_vjp.
@@ -1287,7 +1287,8 @@ def pad_halo_latlon_mpi(
                 north_halo = jnp.pad(
                     north_unpadded, ((0, 0), (halo, halo), (0, 0)), mode="wrap")
         else:
-            _, north_halo = fold_pole_rows(lon_padded, halo, negate=is_vector_v)
+            _, north_halo = fold_pole_rows(
+                lon_padded, halo, negate=is_vector_u or is_vector_v)
     else:
         try:
             import mpi4jax

@@ -493,8 +493,8 @@ def partner_pole_fold_window(edge, mesh, halo: int, negate: bool):
     ANTIPODE tile ``c' = c + p_lon/2``'s edge rows with ``h`` columns more on
     each side: BIT-equal to the gather path — gated by
     ``test_2d_pad_body_matches_serial_window`` and the direct twin test.
-    # ponytail: the strips are still 2h wide, h would do; the cost model of
-    # choose_latlon_2d_topology and the w >= 2h guards count on 2h.
+    The strips sent are 2h wide where h would do: the cost model of
+    :func:`choose_latlon_2d_topology` and the ``w >= 2h`` guards count on it.
     Per-tile pole traffic drops from the full
     ``(halo, n_lon)`` circle (all_gather on EVERY tile) to
     ``O(w + 4h)`` point-to-point.
@@ -632,7 +632,7 @@ def make_latlon_2d_pad_body(mesh, halo: int = 1, negate: bool = False):
       replace their beyond-pole ghost rows with the SERIAL 180-deg pole fold.
       Under a lon split the fold's half-circle shift needs remote columns.
       EVEN ``p_lon`` (with ``w >= 2h``): ONE antipodal ``ppermute`` of the
-      2h-E/W-extended pole edge rows + a local window column map —
+      2h-E/W-extended pole edge rows —
       :func:`partner_pole_fold_window`, bit-equal to the gather construction
       at ``O(w+4h)`` point-to-point traffic per tile.  ODD ``p_lon > 1``
       (and degenerate ``w < 2h``): the tile's pole edge rows are
@@ -896,7 +896,7 @@ def make_latlon_2d_packed_pad_body(mesh, specs):
 
         # 3. Pole fold. The two collectives it needs — the 2h ring extension
         #    and the antipodal exchange — run ONCE on a packed buffer; the
-        #    row mirror, the sign flip and the window column map are local
+        #    row mirror, the sign flip and the cut to the window are local
         #    and stay per field, which is what keeps this bit-identical to
         #    the per-field body.
         b = jax.lax.axis_index("lat")

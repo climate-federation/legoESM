@@ -91,6 +91,17 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Lat-lon grid: the halo across a pole holds the cells half a turn away, and divergence and curl let
+  no flux through the pole (#3331).** The halo was turned by half of the row INCLUDING its wrapped
+  columns and sat 1 to 3 columns off, in serial, MPI and sharded runs. Beside the poles the advection of
+  temperature and tracers of the C-grid atmosphere is 5 to 8 times more accurate; the forces and strain
+  rates of the ice, which had an error of the size of the field at any resolution, now converge.
+  `divergence`, `curl_z` and their 3-D forms gave the pole, which has no length, a flux: the error in the
+  polar row grew with resolution, and the net divergence over the sphere was not zero. **Results change**
+  for the lat-lon C-grid atmosphere (`amip_production_latlon48` and every other lat-lon deck), for sea ice
+  on `latlon` grids that reach a pole, and for convection schemes that use moisture convergence or
+  resolved omega on lat-lon. The lat-lon ocean does not change.
+
 - **Lat-lon and MPAS oceans: the default vertical momentum term fits the horizontal ones.**
   `vertical_momentum_scheme="upwind_perturbation"` computed the flux `-d(w u')/dz` next to the
   vector-invariant horizontal terms, whose partner is `-w du/dz`. The difference speeds up every
