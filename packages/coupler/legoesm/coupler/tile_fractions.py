@@ -235,4 +235,11 @@ def blend_tiles(
         ice_lake_freshwater_flux=(
             f_water * ice_resp.freshwater_flux + fk * lake_resp.freshwater_flux
         ),
+        # All the water of the ice tile, the land's own part; a frozen lake keeps
+        # its water liquid in its books.
+        evap_frozen=(
+            f_water * ice_resp.surface_mass_flux
+            + (0.0 if land_resp.frozen_mass_flux is None
+               else fl * land_resp.frozen_mass_flux)
+        ),
     )

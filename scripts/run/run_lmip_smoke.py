@@ -341,7 +341,7 @@ def main() -> None:
     fields = {
         "sand_pct":     (col(layer_mean(gsd.sand_frac) * 100.0), "YlOrBr", "sand %"),
         "clay_pct":     (col(layer_mean(gsd.clay_frac) * 100.0), "BuPu", "clay %"),
-        "organic":      (col(layer_mean(gsd.organic)), "YlGn", "organic"),
+        "organic":      (col(layer_mean(gsd.organic)), "YlGn", "organic matter kg/m3"),
         "bulk_density": (col(layer_mean(gsd.bulk_density)), "cividis", "bulk density kg/m3"),
         "soil_color":   (col(gsd.soil_color), "viridis", "soil colour class"),
         "LAI":          (col(lai_dom), "YlGn", "LAI (dominant PFT)"),

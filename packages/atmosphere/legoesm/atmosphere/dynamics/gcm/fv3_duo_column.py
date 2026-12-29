@@ -45,7 +45,7 @@ import numpy as np
 from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.core.field import Field
-from legoesm.core.tracers import needs_n_inact, option_tracers
+from legoesm.core.tracers import needs_host_omega, option_tracers
 from legoesm.core.fv3_native_physics_coupling import (
     FV3_WATER_SPECIES, apply_column_increments_sixface_jax,
     column_view_sixface_jax, stack_held_suarez_metrics)
@@ -136,7 +136,7 @@ class FV3DuoColumnModel:
             icon_2mom_lwf_bound_width_rel = microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
         self.icon_2mom_lwf_bound_width_rel = icon_2mom_lwf_bound_width_rel
         self.option_units = {t.name: t.units for t in options}
-        self._option_omega = microphysics_config is not None and needs_n_inact(microphysics_config)
+        self._option_omega = microphysics_config is not None and needs_host_omega(microphysics_config)
         self.water_mass_slots = water_mass_slots
         self.grid = dyn.grid
         self.n, self.ng, self.km = dyn.grid.n, dyn.grid.ng, dyn.config.km

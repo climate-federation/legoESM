@@ -45,6 +45,7 @@ from legoesm.forcing.surface_utils import (
 from legoesm.core.bulk_flux import SURFACE_FLUX_WIDTH_DEFAULTS
 from legoesm.core.grid_adapters import SingleColumnGrid, make_adapter
 from legoesm.core.physics_output import PhysicsOutput  # shared tendency pytree (moved to core)
+from legoesm.core.tracers import THOMPSON_AEROSOL_SCHEME
 from legoesm.grids.protocol import mean_grid_spacing_m
 
 
@@ -317,6 +318,7 @@ class PhysicsPipeline:
         self.land_albedo_config = LandAlbedoConfig()
         self.micro_fn = micro_fn
         self.option_tracers = ()  # set by build_physics_pipeline
+        self.needs_host_omega = False  # as well: the microphysics reads the dycore's omega
         self.micro_config = micro_config
         # ``dynamic_albedo``: zenith-angle-dependent ocean albedo
         # (Briegleb 1992 via ``legoesm.surface_albedo.ocean_albedo``)
@@ -1220,7 +1222,7 @@ class PhysicsPipeline:
                             T_land=None, aerosol_od=None, aerosol_ccn_aod=None,
                             sfc_shflx_override=None, sfc_lhflx_override=None,
                             sfc_taux_override=None, sfc_tauy_override=None,
-                            sfc_evap_override=None,
+                            sfc_evap_override=None, sfc_water_heat_override=None,
                             tke=None, qke=None, gwd_spectrum=None,
                             w_land=None, snow=None, land_ml=None,
                             land_ml_params=None, cloud_fraction=None,
@@ -1970,19 +1972,18 @@ class PhysicsPipeline:
                             u, v, p_s, ad.ncol, nlev, _winds_on_t_grid, who),
                         T_col, p_full_col, q_v_col)
 
-                if self.option_tracers:
+                def option_w():
                     from legoesm.grids.vertical import HybridSigmaPressureCoordinate
+                    if isinstance(self._sigma_coord, HybridSigmaPressureCoordinate):
+                        if host_omega is None:
+                            raise ValueError(
+                                f"microphysics={self._micro_scheme!r} on a hybrid grid "
+                                "requires the dycore's native pressure velocity (host_omega)")
+                        return diagnose_grid_w_from_omega(
+                            ad.flatten_3d(host_omega), T_col, p_full_col, q_v_col)
+                    return continuity_w(f"microphysics={self._micro_scheme!r}")
 
-                    def option_w():
-                        if isinstance(self._sigma_coord, HybridSigmaPressureCoordinate):
-                            if host_omega is None:
-                                raise ValueError(
-                                    f"microphysics={self._micro_scheme!r} on a hybrid grid "
-                                    "requires the dycore's native pressure velocity (host_omega)")
-                            return diagnose_grid_w_from_omega(
-                                ad.flatten_3d(host_omega), T_col, p_full_col, q_v_col)
-                        return continuity_w(f"microphysics={self._micro_scheme!r}")
-
+                if self.option_tracers:
                     names = tuple(t.name for t in self.option_tracers)
                     missing = [name for name in names if name not in (option_moisture or {})]
                     if missing:
@@ -2001,7 +2002,7 @@ class PhysicsPipeline:
                                        ("N_c", N_c), ("N_r", N_r),
                                        ("N_i", N_i)) if x is not None])
                     # WRF Thompson reads the resolved w (votes H2/J6)
-                    _sq_kw["w"] = continuity_w("microphysics='thompson'")
+                    _sq_kw["w"] = option_w()
                 # The per-mass N_c/N_r carry <-> every scheme's per-volume
                 # numbers, with the column bridges' moist density (the
                 # bridges always did this; this lane fed the carry raw to
@@ -3072,7 +3073,9 @@ class PhysicsPipeline:
             dN_r_dt=dN_r_dt,
             dN_i_dt=dN_i_dt,
             conv_prog=conv_prog_out,
-            shflx=shflx,
+            # without the water's heat that sfc_shflx_override carries
+            shflx=(shflx if sfc_water_heat_override is None
+                   else shflx - sfc_water_heat_override),
             lhflx=lhflx,
             evap_sfc=evap_sfc,
             # Carry dtype stability: pin each updated carry to its INPUT
@@ -4029,7 +4032,7 @@ class PhysicsPipeline:
                          sfc_emissivity_override=None,
                          sfc_shflx_override=None,
                          sfc_lhflx_override=None,
-                         sfc_evap_override=None,
+                         sfc_evap_override=None, sfc_water_heat_override=None,
                          sfc_taux_override=None, sfc_tauy_override=None,
                          sfc_lw_up=None, sfc_sw_up=None, sfc_sw_down=None,
                          land_frac=None, phis=None,
@@ -4098,7 +4101,7 @@ class PhysicsPipeline:
                  q_i, q_s, q_g, N_c, N_r, N_i,
                  sfc_albedo_override, sfc_T_override, sfc_emissivity_override,
                  sfc_shflx_override, sfc_lhflx_override,
-                 sfc_taux_override, sfc_tauy_override, sfc_evap_override,
+                 sfc_taux_override, sfc_tauy_override, sfc_evap_override, sfc_water_heat_override,
                  sfc_lw_up, sfc_sw_up, sfc_sw_down,
                  land_frac, phis,
                  tke, qke, gwd_spectrum,
@@ -4182,6 +4185,7 @@ class PhysicsPipeline:
                     sfc_shflx_override=sfc_shflx_override,
                     sfc_lhflx_override=sfc_lhflx_override,
                     sfc_evap_override=sfc_evap_override,
+                    sfc_water_heat_override=sfc_water_heat_override,
                     sfc_taux_override=sfc_taux_override,
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
@@ -4258,7 +4262,7 @@ class PhysicsPipeline:
                  q_i, q_s, q_g, N_c, N_r, N_i,
                  sfc_albedo_override, sfc_T_override, sfc_emissivity_override,
                  sfc_shflx_override, sfc_lhflx_override,
-                 sfc_taux_override, sfc_tauy_override, sfc_evap_override,
+                 sfc_taux_override, sfc_tauy_override, sfc_evap_override, sfc_water_heat_override,
                  sfc_lw_up, sfc_sw_up, sfc_sw_down,
                  land_frac, phis,
                  tke, qke, gwd_spectrum,
@@ -4283,6 +4287,7 @@ class PhysicsPipeline:
                     sfc_shflx_override=sfc_shflx_override,
                     sfc_lhflx_override=sfc_lhflx_override,
                     sfc_evap_override=sfc_evap_override,
+                    sfc_water_heat_override=sfc_water_heat_override,
                     sfc_taux_override=sfc_taux_override,
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
@@ -4341,7 +4346,7 @@ class PhysicsPipeline:
                     q_i, q_s, q_g, N_c, N_r, N_i,
                     sfc_albedo_override, sfc_T_override, sfc_emissivity_override,
                     sfc_shflx_override, sfc_lhflx_override,
-                    sfc_taux_override, sfc_tauy_override, sfc_evap_override,
+                    sfc_taux_override, sfc_tauy_override, sfc_evap_override, sfc_water_heat_override,
                     sfc_lw_up, sfc_sw_up, sfc_sw_down,
                     land_frac, phis,
                     tke, qke, gwd_spectrum,
@@ -5369,6 +5374,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
          getattr(config, "morrison_autocon_fact", None)),
         ("morrison_accre_enhan_fact", "accre_enhan_fact",
          getattr(config, "morrison_accre_enhan_fact", None)),
+        ("morrison_mg2_berg_eff_factor", "mg2_berg_eff_factor",
+         getattr(config, "morrison_mg2_berg_eff_factor", None)),
         ("morrison_mg2_drop_readjust_log_width", "mg2_drop_readjust_log_width",
          getattr(config, "morrison_mg2_drop_readjust_log_width", None)),
         ("morrison_mg2_drop_early_reset_log_width", "mg2_drop_early_reset_log_width",
@@ -5377,6 +5384,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
          getattr(config, "morrison_mg2_drop_sed_reset_log_width", None)),
         ("morrison_mg2_slope_floor_rel_width", "mg2_slope_floor_rel_width",
          getattr(config, "morrison_mg2_slope_floor_rel_width", None)),
+        ("morrison_sed_cfl_substeps_width", "sed_cfl_substeps_width",
+         getattr(config, "morrison_sed_cfl_substeps_width", None)),
         ("morrison_qsfm_freeze_ramp_K", "qsfm_freeze_ramp_K",
          getattr(config, "morrison_qsfm_freeze_ramp_K", None)),
         ("morrison_cirrus_T_width_K", "cirrus_T_width_K",
@@ -5433,6 +5442,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
                        _ExpCfg._field_defaults["morrison_mg2_snow_accretes_ice"])
     _acc_rain = getattr(config, "morrison_mg2_snow_accretes_rain",
                         _ExpCfg._field_defaults["morrison_mg2_snow_accretes_rain"])
+    _mg2_cam = getattr(config, "morrison_mg2_cam_inputs",
+                       _ExpCfg._field_defaults["morrison_mg2_cam_inputs"])
     for _nm, _v in (("morrison_sed_cfl_substeps", _sed_sub),
                     ("morrison_sed_cfl_substeps_strict", _sed_strict),
                     ("morrison_do_graupel", _graupel),
@@ -5440,7 +5451,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
                     ("morrison_prognostic_droplet_number", _prog_nc),
                     ("morrison_specified_nc_droplet_sedimentation", _sed_spec),
                     ("morrison_mg2_snow_accretes_ice", _acc_ice),
-                    ("morrison_mg2_snow_accretes_rain", _acc_rain)):
+                    ("morrison_mg2_snow_accretes_rain", _acc_rain),
+                    ("morrison_mg2_cam_inputs", _mg2_cam)):
         if not isinstance(_v, bool):
             raise TypeError(f"{_nm} must be a bool, got {_v!r}")
     if not isinstance(_sed_max, int) or isinstance(_sed_max, bool) or _sed_max < 1:
@@ -5471,6 +5483,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
         "morrison_mg2_snow_accretes_ice"] else _acc_ice)
     _acc_rain = (None if _acc_rain is _ExpCfg._field_defaults[
         "morrison_mg2_snow_accretes_rain"] else _acc_rain)
+    _mg2_cam = (None if _mg2_cam is _ExpCfg._field_defaults[
+        "morrison_mg2_cam_inputs"] else _mg2_cam)
     _standin = getattr(config, "morrison_cirrus_mixed_phase_standin",
                        _ExpCfg._field_defaults["morrison_cirrus_mixed_phase_standin"])
     _standin = (None if _standin == _ExpCfg._field_defaults[
@@ -5492,7 +5506,7 @@ def thread_morrison_scalars(config, scheme, micro_config):
             and _wrs is None and _incloud is None and _prog_nc is None
             and _sed_spec is None and _cirrus is None and _relvar is None
             and _acc_ice is None and _acc_rain is None and _standin is None
-            and _ni_cap is None):
+            and _ni_cap is None and _mg2_cam is None):
         return micro_config
     from legoesm.atmosphere.physics.microphysics.config import (
         apply_microphysics_experiment_flags,
@@ -5511,7 +5525,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
         morrison_mg2_snow_accretes_rain=_acc_rain,
         morrison_cirrus_mixed_phase_standin=_standin,
         morrison_cirrus_number_cap=_ni_cap,
-        morrison_mg2_snow_accretes_ice=_acc_ice)
+        morrison_mg2_snow_accretes_ice=_acc_ice,
+        morrison_mg2_cam_inputs=_mg2_cam)
 
 
 def resolve_lwf_bound_width(config):
@@ -5632,6 +5647,7 @@ def _resolve_microphysics(config):
         icon_2mom_lprogmelt=config.icon_2mom_lprogmelt,
         icon_2mom_luse_mu_Dm_rain=config.icon_2mom_luse_mu_Dm_rain,
         icon_2mom_lwf_bound_width_rel=config.icon_2mom_lwf_bound_width_rel,
+        thompson_aerosol=config.thompson_aerosol, thompson=config.thompson,
         hard_sat_adjust_threshold=_hs_thr,
         hard_sat_max_heating_K=_hs_cap,
         homogeneous_ice_nucleation=_hom_nuc,
@@ -5755,10 +5771,11 @@ def apply_surface_flux_config(tc, config):
             f"{getattr(getattr(config, 'grid', None), 'grid_type', '?')!r}")
     _dew = bool(getattr(config, "cam_dew_limiter", False))
     _dew_w = float(getattr(config, "cam_dew_limiter_rel_width", 0.01))
+    _held_air = bool(getattr(config, "surface_coupler_air", False))
     if (sbs == "constant" and gzi is None and stc == "legoesm"
             and sss == "dyer1974" and sus == "native" and zml is None
             and _qsal_req is None
-            and not qsal and not lyw and sitl is None and not _dew):
+            and not qsal and not lyw and sitl is None and not _dew and not _held_air):
         # The two surface switches gate this fast path on whether they have
         # anything to SAY, not on whether they are true:
         #   zml is None  -> the experiment stated nothing, so leaving the
@@ -5830,6 +5847,8 @@ def apply_surface_flux_config(tc, config):
         surf = surf._replace(**lyw)
     if _dew:
         surf = surf._replace(cam_dew_limiter=True, cam_dew_limiter_rel_width=_dew_w)
+    if _held_air:
+        surf = surf._replace(coupler_air=True)
     if sitl is not None:
         # MPAS split's ice-tile law (#1320 stage 2).  None = the experiment
         # said nothing, so a turbulence override's own value stands; any
@@ -5930,7 +5949,7 @@ def turbulence_config_for(config):
                 saturation_formula=CAM_SATURATION_CURVES[_sc]))
         # Host-interface choices of prognostic CLUBB (CLUBB_HOST_CHOICES):
         # same threading and refusal.  None => CLUBBConfig's own value.
-        from legoesm.driver.config import CLUBB_HOST_CHOICES
+        from legoesm.driver.config import CLUBB_HOST_CHOICES, CLUBB_LIQUID_CHOICES
         _hc_given = [f for f in CLUBB_HOST_CHOICES
                      if getattr(config, f, None) is not None]
         _hc = {CLUBB_HOST_CHOICES[f][0]: getattr(config, f) for f in _hc_given}
@@ -5943,11 +5962,15 @@ def turbulence_config_for(config):
                 leaf, legal = CLUBB_HOST_CHOICES[f]
                 if _hc[leaf] not in legal:
                     raise ValueError(f"{f} must be one of {legal}; got {_hc[leaf]!r}")
-            if (tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False)
-                    or not getattr(config, "clubb_liquid_partition", False)):
+            if tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False):
                 raise ValueError(
-                    f"{_hc_given} are read only by prognostic CLUBB with the "
-                    f"liquid partition; got turbulence={tc.scheme!r}.")
+                    f"{_hc_given} are read only by prognostic CLUBB; got "
+                    f"turbulence={tc.scheme!r}.")
+            _liquid = [f for f in _hc_given if f in CLUBB_LIQUID_CHOICES]
+            if _liquid and not getattr(config, "clubb_liquid_partition", False):
+                raise ValueError(
+                    f"{_liquid} are read only by prognostic CLUBB with the "
+                    "liquid partition; got clubb_liquid_partition=False.")
             from legoesm.atmosphere.physics.turbulence.integration import (
                 materialize_sub_config,
             )
@@ -6511,6 +6534,10 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
     """
     from legoesm.driver.config import icon_koe_pairing_errors, refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
+    if config.microphysics == THOMPSON_AEROSOL_SCHEME and not hasattr(grid, "edgesOnCell"):
+        raise ValueError(
+            f"microphysics={THOMPSON_AEROSOL_SCHEME!r} runs in the single column and on the "
+            "hydrostatic MPAS lane; the compiled grid lanes start no aerosol profile")
     icon_column_spacing = None
     icon_turb = config.turbulence == "icon_turb"
     icon_column = icon_turb and isinstance(grid, SingleColumnGrid)
@@ -6758,8 +6785,9 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
         )
     # The radiation scheme config the builder baked into radiation_fn.
     pipeline.radiation_config = radiation_config
-    from legoesm.core.tracers import option_tracers
+    from legoesm.core.tracers import needs_host_omega, option_tracers
     pipeline.option_tracers = option_tracers(config)
+    pipeline.needs_host_omega = bool(pipeline.option_tracers) or needs_host_omega(config)
     pipeline._micro_scheme = config.microphysics
     pipeline._cloud_scheme = cloud_scheme
     pipeline.icon_koe_config = koe_config

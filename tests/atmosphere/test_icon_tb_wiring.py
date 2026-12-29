@@ -320,11 +320,12 @@ def test_default_convection_bitwise_pin(current_pin):
         for key in actual.files:
             reference = expected[key]
             if key.endswith("_tree"):
-                # The inactive KOE plume and four lightning diagnostics are
-                # trailing None slots. Preserve the pinned leaves and carries.
+                # The inactive KOE plume, four lightning diagnostics and the KF-Eta
+                # energy correction (16c23fdc62) are trailing None slots. Preserve
+                # the pinned leaves and carries.
                 fields, end, carries = reference.item().rpartition("]),")
                 assert end
-                reference = np.asarray(fields + ", None" * 5 + end + carries)
+                reference = np.asarray(fields + ", None" * 6 + end + carries)
             _bitwise(actual[key], reference)
 
 

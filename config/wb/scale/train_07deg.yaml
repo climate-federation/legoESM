@@ -12,6 +12,11 @@ n_lat: 256
 n_lon: 512
 nlev: 32
 dt: 300.0                 # CFL-conservative for 0.7 deg; smoke-tune before scale
+# Convection scheme of the lat-lon run (every mode: it sets the carry's
+# convective state even when a network replaces the physics). Named, not
+# defaulted (user 2026-11-06); "sbm" is what the old silent default ran.
+# The classical: block below is read by the SPECTRAL physics lane only.
+convection: "sbm"
 
 # --- ERA5 ---
 era5_zarr: "gs://weatherbench2/datasets/era5/1959-2023_01_10-wb13-6h-1440x721_with_derived_variables.zarr"
@@ -98,11 +103,10 @@ neural_gcm:
   surface_drag_confounded: "core_does_not_read_the_key"
   nn_hidden: 256
   nn_layers: 4
-sfno:
-  # ACE2-style land-fraction plane; OFF for the same reason as neural_gcm.
-  spatial_embedding: false
-  sfno_embed_dim: 256
-  sfno_n_blocks: 8
+  # No network output the loss cannot reach (user 2026-11-06): drops the
+  # precipitation and radiation rows the default loss never scores; keeps the
+  # cloud-water/rain tendencies this lane evolves.
+  prune_unused_weights: true
 
 # --- classical: the six-family physics stack (owner rule: a classical model
 # carries one parameterization of EVERY family, and radiation is always
@@ -114,7 +118,7 @@ sfno:
 # WB-vs-AIMIP number differs by those two knobs plus the campaign itself
 # (forcing, ICs, grid). State that when comparing; do not call it "same run".
 classical:
-  convection: "tiedtke"
+  convection: "zhang_mcfarlane"
   turbulence: "louis"
   cloud: "xu_randall"
   microphysics: "sundqvist"
@@ -122,3 +126,6 @@ classical:
   surface_bulk: "constant"
   rad_update_interval_steps: 6
   spatial_surface: false
+
+# Per-epoch sample shuffle, fixed seed (owner 2026-11-01).
+shuffle_seed: 0

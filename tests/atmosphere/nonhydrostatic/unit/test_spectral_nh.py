@@ -471,14 +471,16 @@ class TestSpectralNHSolverAxis:
         assert axes == ("nonhydrostatic", "spectral")
 
     def test_all_six_combinations_resolve(self):
-        """All 6 dynamics x discretization combinations should now resolve."""
+        """Each equation set has a finite-volume and a spectral solver.  The cube's
+        is fv3_duo since e137cbf996 (one solver for both hydrostatic settings);
+        the retired names are refused, see tests/unit/test_cube_duo_only.py."""
         from legoesm.atmosphere.dynamics import resolve_solver_name
         expected = {
-            ("shallow_water", "centered"): "cdgrid_shallow_water",
+            ("shallow_water", "latlon_cgrid"): "latlon_cgrid_shallow_water",
             ("shallow_water", "spectral"): "spectral_shallow_water",
-            ("hydrostatic", "centered"): "cdgrid_primitive_equations",
+            ("hydrostatic", "fv3_duo"): "fv3_duo_primitive_equations",
             ("hydrostatic", "spectral"): "spectral_primitive_equations",
-            ("nonhydrostatic", "centered"): "cdgrid_compressible_euler",
+            ("nonhydrostatic", "fv3_duo"): "fv3_duo_primitive_equations",
             ("nonhydrostatic", "spectral"): "spectral_compressible_euler",
         }
         for (dyn, disc), expected_name in expected.items():
@@ -566,7 +568,7 @@ def t29_spectral_fixture(semi_implicit, *, nonflat=False):
     """Existing rough seed1 state on the census grid, with positive packed q,
     encoded as the J-weighted tracer density J*rho*q."""
     from tests.unit.test_spectral_dealiasing import TestAliasingStabilityNH
-    from legoesm.atmosphere.dynamics.gcm.spectral_nh import dcmip25_tc2_init_spectral
+    from legoesm.atmosphere.dynamics.gcm.spectral_nh import legoesm_tc2_init_spectral
 
     grid = create_gaussian_grid(10)
     hc = create_height_coordinate(10, 30000.0)
@@ -577,7 +579,7 @@ def t29_spectral_fixture(semi_implicit, *, nonflat=False):
         jnp.sin(jnp.linspace(0, jnp.pi, 11)).at[-1].set(0.0),
         (grid.n_lat, grid.n_lon, 11),
     )
-    metric = (dcmip25_tc2_init_spectral(grid, n_levels=10, subcase="a")[2]
+    metric = (legoesm_tc2_init_spectral(grid, n_levels=10, subcase="a")[2]
               if nonflat else compute_terrain_metric(jnp.zeros_like(grid.grid_area), hc))
     jac = np.asarray(metric.jacobian)
     assert np.isfinite(jac).all() and np.all(jac > 0)

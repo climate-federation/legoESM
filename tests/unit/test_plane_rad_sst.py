@@ -124,7 +124,7 @@ def test_gate_config_resolves_insolation_and_no_coriolis():
     RCEMIP-effective ~409.5 — and lat0=8.5 must NOT enable Coriolis
     (coriolis_mode='none' ⇒ f=0; lat0 feeds ONLY the radiation)."""
     from legoesm.atmosphere.physics.radiation.integration import (
-        _compute_insolation, _get_grid_lat_lon,
+        compute_insolation, _get_grid_lat_lon,
     )
     from legoesm.grids.plane import create_plane_grid
     grid = create_plane_grid(nx=8, ny=8, nlev=24, dx=1_000.0, dy=1_000.0,
@@ -137,7 +137,7 @@ def test_gate_config_resolves_insolation_and_no_coriolis():
     cfg = rcp._build_radiation_config(
         "gray", update_interval_steps=1, clouds=True,
         insolation="off", t_sfc=300.0)
-    out = _compute_insolation(lat, cfg, lon=lon, day_of_year=80.0,
+    out = compute_insolation(lat, cfg, lon=lon, day_of_year=80.0,
                               seconds_of_day=43200.0)
     ins = float(np.asarray(out[0]).reshape(-1).mean())
     np.testing.assert_allclose(ins, 428.5, rtol=2e-2)

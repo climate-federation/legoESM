@@ -81,7 +81,8 @@ def _backtracking_line_search(
         k: jax.Array
 
     def ls_cond(state):
-        return (state.f_new > f + c1 * state.alpha * slope) & (state.k < max_backtracks)
+        # Written so that a trial that overflows (NaN cost: the model blew up) is halved too.
+        return ~(state.f_new <= f + c1 * state.alpha * slope) & (state.k < max_backtracks)
 
     def ls_body(state):
         alpha = state.alpha * 0.5

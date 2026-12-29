@@ -4,6 +4,7 @@ Reference: CLM4.5 technical note (NCAR/TN-503+STR), eqs. 8.1, 8.24-8.25 and 8.31
 """
 from __future__ import annotations
 
+import sys
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -27,7 +28,8 @@ from legoesm.land.multilayer_land import init_multilayer_land_state, step_multil
 from legoesm.land.stomata import ball_berry_gs
 from legoesm.land.surface_params import CLM5_PFT_NAMES
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig, two_leaf_canopy
-from legoesm.thermo import saturation_vapor_pressure_aerk, vapor_pressure_from_specific_humidity
+from legoesm.thermo import (
+    latent_heat_sublimation, latent_heat_vaporization, saturation_specific_humidity, saturation_vapor_pressure_aerk, vapor_pressure_from_specific_humidity)
 from tests.land.unit.test_canopy_warm_start import _X0, _bundle
 
 CA, PS = 410.0, 1.0e5
@@ -281,6 +283,76 @@ def test_leaf_surface_layer_is_off_by_default():
 
 
 # --- photoperiod -------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("constant", [False, True])
+def test_the_leaves_solve_with_the_latent_heat_they_are_charged(constant, monkeypatch):
+    """Independent of the conversion to water downstream: the psychrometric constant of every
+    call, the solve's and the final fluxes', holds the option's L; and the vapour the canopy air
+    passes on by its own humidity and resistance, times L, is the latent heat."""
+    seen, callers = [], set()
+    real = solver.canopy_met_variables
+
+    def met(Ps, Tc, q_c, width, lam=None):
+        callers.add(sys._getframe(1).f_code.co_name)
+        out = real(Ps, Tc, q_c, width, lam)
+        jax.debug.callback(lambda *x: seen.append([np.asarray(v) for v in x]), Ps, Tc, out[-1])
+        return out
+    monkeypatch.setattr(solver, "canopy_met_variables", met)
+    jax.clear_caches()                    # a compiled solve would not call the spy
+    out, _, _ = _run(constant_latent_heat=constant)
+    jax.effects_barrier()
+    jax.clear_caches()
+    assert len(callers) == 2 and len(seen) > 2, callers
+    for Ps, Tc, gamma in seen:
+        L = constants.L_v if constant else latent_heat_vaporization(Tc)
+        np.testing.assert_allclose(gamma, constants.c_pd / constants.epsilon * Ps / L, rtol=1e-12)
+    L = constants.L_v if constant else latent_heat_vaporization(297.0)
+    water = out.exchange[1] * (out.q_surface - jnp.asarray([0.018, 0.006] * 3))
+    # humid columns, to the solve's own tolerance (in the dry ones the latent heat is capped)
+    np.testing.assert_allclose((out.lhflx / L)[::2], water[::2], rtol=2e-3)
+    assert constants.L_v / latent_heat_vaporization(297.0) - 1.0 > 0.02
+
+
+def _land_step(T_air, snow, constant):
+    """One land step of forest, grass and bare ground (bare ground alone under snow)."""
+    n = 3
+    full = lambda v: jnp.full(n, v)  # noqa: E731
+    cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(constant_latent_heat=constant))
+    lp = bare_canopy_params(n)
+    if snow == 0.0:
+        lp = lp._replace(LAI=jnp.asarray([4.0, 1.5, 0.0]), hc=jnp.asarray([20.0, 0.5, 0.1]))
+    st = init_multilayer_land_state(n, cfg, T_init=T_air - 1.0)._replace(snow_depth=full(snow))
+    f = AtmToSurface(
+        sw_down=full(500.0), lw_down=full(0.75 * constants.sigma_sb * T_air**4), precip_total=full(0.0),
+        precip_snow=full(0.0), T_lowest=full(T_air),
+        q_lowest=0.4 * saturation_specific_humidity(full(T_air), full(PS)), u_lowest=full(5.0),
+        v_lowest=full(0.0), p_lowest=full(99000.0), p_surface=full(PS),
+        rho_lowest=full(PS / (constants.R_d * T_air)), cos_zenith=full(0.6), co2_ppmv=full(CA),
+        has_radiation=full(1.0), has_precipitation=full(1.0))
+    _, r, _, so = step_multilayer_land_with_diagnostics(
+        st, f, cfg, 1.0, 1800.0, lat=full(0.3), land_params=lp)
+    assert int(np.asarray(so.n_held).sum()) == 0
+    return r, st.T_soil[:, 0]
+
+
+@pytest.mark.parametrize("T_air, snow", [(303.0, 0.0), (255.0, 40.0)])
+def test_constant_latent_heats_are_clm5s(T_air, snow):
+    """CLM5 charges hvap and hsub at every temperature: per kilogram what the atmosphere counts
+    its vapour with (plus fusion from snow).  At the surface's temperature it is ~3 % less at
+    30 degC.  The water itself hardly moves: its latent heat does."""
+    on, _ = _land_step(T_air, snow, True)
+    off, charged_at = _land_step(T_air, snow, False)       # at the land's state before the step
+    L, law = ((constants.L_s, latent_heat_sublimation) if snow else
+              (constants.L_v, latent_heat_vaporization))
+    assert (constants.L_v, constants.L_f) == (2.501e6, 3.337e5)  # const-ok: CESM's shr_const_mod
+    assert float(on.surface_mass_flux.min()) > 0.0
+    rtol = 1e-5 if snow else 1e-9                          # 4e-5 of the ground shows no snow
+    np.testing.assert_allclose(on.lhflx, L * on.surface_mass_flux, rtol=rtol)
+    np.testing.assert_allclose(off.lhflx, law(charged_at) * off.surface_mass_flux, rtol=rtol)
+    if not snow:
+        np.testing.assert_allclose(on.surface_mass_flux, off.surface_mass_flux, rtol=0.03)
+        assert np.all(np.asarray(on.lhflx / off.lhflx)[:2] > 1.01)
+
 
 def test_photoperiod_is_clms_day_length_squared():
     lat, doy = (jnp.asarray(v.ravel()) for v in np.meshgrid(np.radians([-85.0, -60.0, -30.0, 0.0, 10.0, 45.0, 66.0, 80.0]),

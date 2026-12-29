@@ -179,7 +179,7 @@ def test_column_jit_and_grad():
 def test_factory_dispatch_selects_sdm():
     name, fn, scheme_cfg = _get_microphysics_fn(MicrophysicsConfig(scheme="sdm"))
     assert name == "sdm"
-    assert fn is sdm_microphysics
+    assert fn.__name__ == sdm_microphysics.__name__  # wrapped for its precision since 106073481a
     assert isinstance(scheme_cfg, SDMConfig)
 
 

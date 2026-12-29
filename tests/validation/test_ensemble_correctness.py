@@ -231,157 +231,6 @@ def _extract_member(batched_carry: SegmentCarry, idx: int) -> SegmentCarry:
     return jax.tree.map(lambda x: x[idx], batched_carry)
 
 
-# ---------------------------------------------------------------------------
-# Build a non-JIT scan function suitable for jax.vmap
-# ---------------------------------------------------------------------------
-
-def _build_raw_segment_fn(args: dict):
-    """Build a raw (non-JIT, non-donating) scan-based segment function.
-
-    This is identical to the kernel produced by ``build_segment_fn`` but
-    without the ``@jax.jit`` wrapper and ``donate_argnums``, so that
-    ``jax.vmap`` can trace through it cleanly.
-
-    We also build the standard JIT version via ``build_segment_fn`` for
-    the independent-run path, ensuring both code paths use the same
-    underlying scan body.
-    """
-    from legoesm.thermo import saturation_mixing_ratio
-    from legoesm import constants
-    from legoesm.core.operators_3d import hyperdiffusion_3d
-    from legoesm.core.conservation import fix_ps_mass_target
-    from legoesm.core.cfl import cfl_number_from_state, estimate_min_dx_cubed_sphere
-    from legoesm.driver.compiled_segments import _rebuild_state
-
-    model = args["model"]
-    step_unified = args["step_unified"]
-    grid = args["grid"]
-    sigma_full = jnp.asarray(args["sigma_full"])
-    dt = args["dt"]
-    rad_update_steps = args["rad_update_steps"]
-    microphysics = args["microphysics"]
-    fric_decay = jnp.asarray(args["fric_decay"])
-    qv_smooth_coeff = args["qv_smooth_coeff"]
-    lat = args["lat"]
-    lon = args["lon"]
-    do_sat_adjust = (microphysics == "none")
-    _dt = jnp.asarray(dt)
-    _fric_decay = jnp.asarray(fric_decay)
-
-    # Precompute minimum grid spacing for CFL monitoring (mirrors build_segment_fn)
-    if hasattr(grid, "n"):
-        _dx_min = jnp.asarray(estimate_min_dx_cubed_sphere(grid.n))
-    else:
-        _dx_min = jnp.asarray(1e6)
-
-    def run_segment_raw(carry: SegmentCarry, n_steps: int,
-                        forcing: SegmentForcing) -> SegmentCarry:
-        """Run n_steps via jax.lax.scan without JIT or buffer donation."""
-
-        def _single_step(carry: SegmentCarry, _unused):
-            step_idx = carry.step_index
-
-            # Dynamics
-            dyn_state = model.step(_rebuild_state(carry, model), _dt)
-            T_new = dyn_state.T.data
-            u_new = dyn_state.u.data
-            v_new = dyn_state.v.data
-            p_s_new = dyn_state.p_s.data
-
-            # Dry mass fixer (target-anchored, only active when target_mass > 0)
-            p_s_new = jnp.where(
-                carry.target_mass > 0.0,
-                fix_ps_mass_target(p_s_new, carry.target_mass, grid),
-                p_s_new,
-            )
-
-            # Physics
-            need_rad = jnp.where(
-                rad_update_steps <= 1,
-                jnp.bool_(True),
-                ((step_idx + 1) % rad_update_steps) == 0,
-            )
-            phys_out, held_new = step_unified(
-                need_rad,
-                T_new, p_s_new,
-                carry.q_v, carry.q_c, carry.q_r, carry.conv_prog,
-                u_new, v_new,
-                forcing.sst, forcing.sic, lat, lon,
-                forcing.day_of_year, forcing.seconds_of_day, _dt,
-                forcing.solar_weights, forcing.s_0,
-                forcing.o3_vmr, forcing.aerosol_od,
-                carry.held_dT_rad, carry.held_sw_net_sfc, carry.held_lw_net_sfc,
-                carry.held_sw_up_toa, carry.held_lw_up_toa, carry.held_sw_down_toa,
-            )
-
-            # State update
-            T_upd = T_new + _dt * phys_out.dT_dt
-            q_v_upd = jnp.maximum(carry.q_v + _dt * phys_out.dq_v_dt, 0.0)
-            q_c_upd = jnp.maximum(carry.q_c + _dt * phys_out.dq_c_dt, 0.0)
-            q_r_upd = jnp.maximum(carry.q_r + _dt * phys_out.dq_r_dt, 0.0)
-
-            # Saturation adjustment
-            if do_sat_adjust:
-                p_full = p_s_new[..., None] * sigma_full
-                q_sat = saturation_mixing_ratio(T_upd, p_full)
-                excess = jnp.maximum(q_v_upd - q_sat, 0.0)
-                q_v_upd = q_v_upd - excess
-                T_upd = T_upd + constants.L_v * excess / constants.c_pd
-
-            # Moisture smoothing
-            q_v_upd = jnp.maximum(
-                q_v_upd + _dt * hyperdiffusion_3d(q_v_upd, grid, qv_smooth_coeff),
-                0.0,
-            )
-
-            # Rayleigh friction
-            u_upd = u_new * _fric_decay
-            v_upd = v_new * _fric_decay
-
-            # CFL computed at segment boundary (host-side), not per step
-            max_cfl = carry.max_cfl
-
-            # Precipitation accumulation
-            precip_step = (phys_out.precip
-                           if hasattr(phys_out, "precip")
-                           else jnp.zeros_like(p_s_new))
-            precip_accum = carry.precip_accum + precip_step * _dt
-
-            # Match dtypes to prevent promotion issues in scan
-            def _match_dtype(new_val, ref_val):
-                if hasattr(ref_val, "dtype") and hasattr(new_val, "dtype"):
-                    if new_val.dtype != ref_val.dtype:
-                        return new_val.astype(ref_val.dtype)
-                return new_val
-
-            # Use _replace to update only changed fields; this is robust
-            # against future additions to SegmentCarry.
-            new_carry = carry._replace(
-                u=_match_dtype(u_upd, carry.u),
-                v=_match_dtype(v_upd, carry.v),
-                T=_match_dtype(T_upd, carry.T),
-                p_s=_match_dtype(p_s_new, carry.p_s),
-                q_v=_match_dtype(q_v_upd, carry.q_v),
-                q_c=_match_dtype(q_c_upd, carry.q_c),
-                q_r=_match_dtype(q_r_upd, carry.q_r),
-                held_dT_rad=_match_dtype(held_new[0], carry.held_dT_rad),
-                held_sw_net_sfc=_match_dtype(held_new[1], carry.held_sw_net_sfc),
-                held_lw_net_sfc=_match_dtype(held_new[2], carry.held_lw_net_sfc),
-                held_sw_up_toa=_match_dtype(held_new[3], carry.held_sw_up_toa),
-                held_lw_up_toa=_match_dtype(held_new[4], carry.held_lw_up_toa),
-                held_sw_down_toa=_match_dtype(held_new[5], carry.held_sw_down_toa),
-                step_index=step_idx + 1,
-                max_cfl=max_cfl,
-                precip_accum=_match_dtype(precip_accum, carry.precip_accum),
-            )
-            return new_carry, None
-
-        final_carry, _ = jax.lax.scan(_single_step, carry, None, length=n_steps)
-        return final_carry
-
-    return run_segment_raw
-
-
 # ===========================================================================
 # Tests
 # ===========================================================================
@@ -411,8 +260,8 @@ class TestEnsembleCorrectness:
         # Build the JIT-compiled segment fn for independent runs
         self.run_segment = build_segment_fn(**self.args)
 
-        # Build the raw (non-JIT) segment fn for vmapping
-        self.run_segment_raw = _build_raw_segment_fn(self.args)
+        # The same kernel without JIT and buffer donation, for vmapping
+        self.run_segment_raw = self.run_segment.raw
 
     def test_vmap_matches_independent_runs(self):
         """Vmapped ensemble execution is bit-identical to independent runs.
@@ -575,11 +424,8 @@ class TestEnsembleCorrectness:
                 )
 
     def test_raw_matches_compiled_single_member(self):
-        """Sanity check: raw segment fn matches compiled segment fn.
-
-        Ensures the raw (non-JIT) function used for vmapping produces
-        the same results as the JIT-compiled ``build_segment_fn`` version,
-        so the vmap comparison is valid.
+        """The kernel's two public entries, ``.raw`` (used for vmapping) and
+        the JIT-compiled donating one, give the same bits.
         """
         # Diagnostic accumulators where ULP-level differences from
         # reduction ordering are expected and harmless.

@@ -46,7 +46,7 @@ def test_argparse_defaults():
 
 
 def test_all_modes_accepted():
-    for m in ("physics", "neural_gcm", "sfno"):
+    for m in ("physics", "neural_gcm"):
         cfg = mod.build_eval_config_from_args(
             ["--config", "c.yaml", "--checkpoint", "e.eqx", "--mode", m])
         assert cfg.mode == m
@@ -56,6 +56,10 @@ def test_rejects_bad_mode():
     with pytest.raises(SystemExit):
         mod.build_eval_config_from_args(
             ["--config", "c.yaml", "--checkpoint", "e.eqx", "--mode", "bogus"])
+    # The dycore-SFNO mode was removed (user 2026-11-06).
+    with pytest.raises(SystemExit):
+        mod.build_eval_config_from_args(
+            ["--config", "c.yaml", "--checkpoint", "e.eqx", "--mode", "sfno"])
 
 
 def test_latlon_core_hard_errors():
@@ -98,3 +102,45 @@ def test_nest_scorecard():
     assert nested["z500"]["24"]["rmse"] == 1.0
     assert nested["z500"]["72"]["acc"] == 0.8
     assert set(nested["t850"].keys()) == {"24"}
+
+
+@pytest.mark.parametrize("weights,record", [
+    ("epoch_0003.eqx", "epoch_0003.frozen.json"),
+    ("epoch_0003_ema.eqx", "epoch_0003.frozen.json"),
+    ("partial.e0001.s000040.eqx", "partial.json"),
+    ("partial.e0001.s000040.ema.eqx", "partial.json")])
+def test_another_setup_than_the_training_one_is_named(tmp_path, weights, record):
+    """The weights of the sea-flux deck fit the deck without it leaf by leaf."""
+    import json
+
+    from legoesm.training.scale_build import deck_digest
+
+    deck = {"interactive_sea_fluxes": True, "lr": 0.0015, "names": {"b", "a"}}
+    # the digest every run record so far was written with
+    assert deck_digest(deck) == "0c532f344aed244509565d7b26e00849"
+
+    def status(yml=deck, name=weights):
+        cfg = mod.build_eval_config_from_args(
+            ["--config", "c.yaml", "--mode", "physics",
+             "--checkpoint", str(tmp_path / name)])
+        return mod.training_setup_status(cfg, yml)
+
+    assert status().startswith("unknown")
+    for broken in ("[]", "{}", "{", '{"fingerprint": null}'):
+        (tmp_path / record).write_text(broken)
+        assert status().startswith("unknown")
+    # the trainer's rolling record names the save it belongs to
+    saved = {"params_file": "partial.e0001.s000040.eqx",
+             "ema_file": "partial.e0001.s000040.ema.eqx"} if "partial" in record else {}
+    run = {"config_sha256": deck_digest(deck), "mode": "physics",
+           "training_core": "spectral"}
+    (tmp_path / record).write_text(json.dumps({"fingerprint": run, **saved}))
+    if saved:
+        assert status(name=weights.replace("40", "20")).startswith("unknown")
+    assert status(dict(reversed(deck.items()))) == "trained with this deck, mode and core"
+    assert "ANOTHER deck;" in status(deck | {"interactive_sea_fluxes": False})
+    assert "ANOTHER deck;" in status({k: v for k, v in deck.items() if "sea" not in k})
+    # the evaluation has only the spectral core
+    (tmp_path / record).write_text(json.dumps(
+        {"fingerprint": run | {"training_core": "latlon"}, **saved}))
+    assert "ANOTHER core;" in status()

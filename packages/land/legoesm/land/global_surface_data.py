@@ -71,6 +71,7 @@ from legoesm.grids.regridding import (
     regrid_scalar,
     regrid_scalar_nan_aware,
 )
+from legoesm.grids.surfdata_schema import OC_PER_OM, with_organic_carbon_pct
 from legoesm.land.soil_grid import SoilGrid, SoilGridConfig, make_soil_grid
 
 # Number of months in the monthly vegetation climatology.
@@ -104,7 +105,7 @@ class GlobalSurfaceDataConfig(NamedTuple):
     # --- soil (static) ---
     sand_var: str = "PCT_SAND"          # (nlevsoi, nlat, nlon) percent
     clay_var: str = "PCT_CLAY"          # (nlevsoi, nlat, nlon) percent
-    organic_var: str = "ORGANIC"        # (nlevsoi, nlat, nlon) kg/m^3
+    organic_var: str = "ORGANIC"        # (nlevsoi, nlat, nlon) organic matter, kg/m^3
     bulk_density_var: str = "BULK_DENSITY"
     color_var: str = "SOIL_COLOR"       # (nlat, nlon) int class
     soil_depth_var: str = "DZSOI"       # (nlevsoi,) source layer thicknesses [m]
@@ -121,6 +122,14 @@ class GlobalSurfaceDataConfig(NamedTuple):
     sai_var: str = "MONTHLY_SAI"
     htop_var: str = "MONTHLY_HEIGHT_TOP"
     hbot_var: str = "MONTHLY_HEIGHT_BOT"
+
+    # --- what falls on the snow (monthly climatology, optional) ---
+    soot_var: str = "soot_deposition"   # (12, nlat, nlon) [kg/m^2/s]
+    dust_var: str = "dust_deposition"
+
+    # --- wet ground (optional) ---
+    saturated_var: str = "saturated_area"      # (12, nlat, nlon) [1]
+    slope_var: str = "topographic_slope"       # (nlat, nlon) [degree]
 
     # --- gridcell area (static) ---
     area_var: str = "AREA"              # (nlat, nlon) km^2 (optional)
@@ -160,7 +169,7 @@ class GlobalSurfaceData(NamedTuple):
     # ---- static soil properties (model soil layers) ----
     sand_frac: jnp.ndarray       # (ncol, n_soil_layers) [0-1]
     clay_frac: jnp.ndarray       # (ncol, n_soil_layers) [0-1]
-    organic: jnp.ndarray         # (ncol, n_soil_layers) [kg/m^3]
+    organic: jnp.ndarray         # (ncol, n_soil_layers) organic matter [kg/m^3]
     bulk_density: jnp.ndarray    # (ncol, n_soil_layers) [kg/m^3]
     soil_color: jnp.ndarray      # (ncol,) int class
 
@@ -182,6 +191,11 @@ class GlobalSurfaceData(NamedTuple):
     hbot_monthly: jnp.ndarray    # (12, ncol, npft) [m]
 
     config: GlobalSurfaceDataConfig
+    # Soot and dust falling on the land, None if the file has none
+    soot_dust_monthly: jnp.ndarray | None = None      # (12, ncol, 2) [kg/m^2/s]
+    # Share of the soil that is saturated and mean slope, None if the file has not both
+    saturated_area_monthly: jnp.ndarray | None = None  # (12, ncol) [0-1]
+    slope_deg: jnp.ndarray | None = None               # (ncol,)
 
 
 class _RawSurfaceFields(NamedTuple):
@@ -199,7 +213,7 @@ class _RawSurfaceFields(NamedTuple):
 
     sand: np.ndarray             # (nlat, nlon, n_src_layer) [0-1]
     clay: np.ndarray             # (nlat, nlon, n_src_layer) [0-1]
-    organic: np.ndarray          # (nlat, nlon, n_src_layer) [kg/m^3]
+    organic: np.ndarray          # (nlat, nlon, n_src_layer) organic matter [kg/m^3]
     bulk_density: np.ndarray     # (nlat, nlon, n_src_layer) [kg/m^3]
     soil_color: np.ndarray       # (nlat, nlon) int class
 
@@ -215,6 +229,9 @@ class _RawSurfaceFields(NamedTuple):
     hbot: np.ndarray             # (12, nlat, nlon, npft) [m]
 
     cell_area: Optional[np.ndarray]  # (nlat, nlon) [m^2] or None -> grid metric
+    soot_dust: Optional[np.ndarray] = None   # (12, nlat, nlon, 2) [kg/m^2/s]
+    saturated_area: Optional[np.ndarray] = None   # (12, nlat, nlon) [0-1]
+    slope_deg: Optional[np.ndarray] = None        # (nlat, nlon)
 
 
 # ===========================================================================
@@ -233,7 +250,7 @@ def get_surfdata_preset(name: str) -> GlobalSurfaceDataConfig:
         # Clean 1-D lat/lon coords; cell_area already in m^2 (area_scale=1.0).
         return GlobalSurfaceDataConfig(
             dataset="legoesm_surfdata",
-            sand_var="sand_pct", clay_var="clay_pct", organic_var="organic",
+            sand_var="sand_pct", clay_var="clay_pct", organic_var="organic_carbon_pct",
             bulk_density_var="bulk_density", color_var="soil_color",
             soil_depth_var="soil_dz",
             land_frac_var="f_land", lake_var="f_lake", glacier_var="f_glacier",
@@ -517,6 +534,10 @@ def build_global_surface_data(
         months=jnp.asarray(_MONTH_CENTRES, dtype=jnp.float32),
         lai_monthly=lai, sai_monthly=sai, htop_monthly=htop, hbot_monthly=hbot,
         config=config,
+        soot_dust_monthly=None if raw.soot_dust is None else _veg_monthly(raw.soot_dust),
+        saturated_area_monthly=(None if raw.saturated_area is None
+                                else _frac_annual(raw.saturated_area)),
+        slope_deg=None if raw.slope_deg is None else _rg(raw.slope_deg),
     )
 
 
@@ -606,14 +627,29 @@ def load_global_surface_data(
             o = _orient_latlon_last(ds[var], lat_dim, lon_dim)  # (lat, lon, 12, npft)
             return np.moveaxis(o, 2, 0)                          # (12, lat, lon, npft)
 
+        def _in(ds, var, units):
+            """(lat, lon) or, by month, (12, lat, lon); the unit is not guessed."""
+            if ds[var].attrs.get("units") != units:
+                raise ValueError(f"{var} in {ds[var].attrs.get('units')!r}, expected {units!r}")
+            o = _orient_latlon_last(ds[var], lat_dim, lon_dim)
+            return o if o.ndim == 2 else np.moveaxis(o, -1, 0)
+
         years = (np.asarray(lds[config.year_var].values, dtype=np.float64)
                  if config.year_var in lds else np.array([0.0]))
+
+        sds = with_organic_carbon_pct(sds)
+        organic = sds[config.organic_var]
+        if config.organic_var == "organic_carbon_pct":
+            # Our own map holds organic CARBON in percent.  Check this density before physics
+            # uses it: it puts 3060 Pg C into the top metre of land, CLM5's map 1150.  A part is
+            # the product of two cell means, light peat beside heavy mineral soil in one cell.
+            organic = organic * s * sds[config.bulk_density_var] / OC_PER_OM
 
         raw = _RawSurfaceFields(
             src_lat=src_lat, src_lon=src_lon, src_soil_depth=src_soil_depth,
             sand=_orient_latlon_last(sds[config.sand_var], lat_dim, lon_dim) * s,
             clay=_orient_latlon_last(sds[config.clay_var], lat_dim, lon_dim) * s,
-            organic=_orient_latlon_last(sds[config.organic_var], lat_dim, lon_dim),
+            organic=_orient_latlon_last(organic, lat_dim, lon_dim),
             bulk_density=_orient_latlon_last(sds[config.bulk_density_var], lat_dim, lon_dim),
             soil_color=_orient_latlon_last(sds[config.color_var], lat_dim, lon_dim),
             years=years,
@@ -627,6 +663,12 @@ def load_global_surface_data(
             hbot=_veg(vds, config.hbot_var),
             cell_area=(_orient_latlon_last(sds[config.area_var], lat_dim, lon_dim) * config.area_scale
                        if config.area_var in sds else None),
+            soot_dust=(np.stack([_in(sds, v, "kg m-2 s-1") for v in (config.soot_var, config.dust_var)],
+                                axis=-1)
+                       if config.soot_var in sds and config.dust_var in sds else None),
+            **({"saturated_area": _in(sds, config.saturated_var, "1"),
+                "slope_deg": _in(sds, config.slope_var, "degree")}
+               if config.saturated_var in sds and config.slope_var in sds else {}),
         )
         return build_global_surface_data(raw, grid, config, soil_grid=soil_grid)
     finally:

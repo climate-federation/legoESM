@@ -216,6 +216,9 @@ class CanopyForcingBundle(NamedTuple):
     # so LE rises with wetness (interception loss).  0.0 = dry (no interception,
     # the default so every existing bundle construction is unchanged).
     fwet: jax.Array = 0.0
+    # Latent heat [J kg-1] of the canopy air's psychrometric constant; None = the one
+    # at its own temperature (``CanopyConfig.constant_latent_heat`` sets ``lam``).
+    lam_air: jax.Array | None = None
     # Latent heat [J kg-1] charged to the SOIL latent flux; None = ``lam``.  Over
     # snow the driver passes the snow-weighted (1-w) L_v + w L_s (#1875); leaves
     # keep ``lam``.
@@ -232,6 +235,11 @@ class CanopyForcingBundle(NamedTuple):
     # Weight [-] of the bare-ground transfer coefficient under the canopy; None = the
     # clumping formula of ``compute_below_canopy_resistance``.
     ground_bare_weight: jax.Array | None = None
+    # Extinction of longwave per unit of plant area [-]; None = the default of
+    # canopy_longwave_rt.
+    kd_lw: jax.Array | None = None
+    # Roughness length of the ground [m]; None = bare soil's.
+    z0mg: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +355,8 @@ def _canopy_residual(
     # ---- Boundary and below-canopy resistances ----
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
     rah_below, raw_below = compute_below_canopy_resistance(
-        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight)
+        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight,
+        **({} if b.z0mg is None else {"z0mg": b.z0mg}))
     # Soil evaporation (vapour) path adds the soil-surface resistance in SERIES
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
@@ -360,7 +369,8 @@ def _canopy_residual(
 
     # ---- Longwave radiation ----
     lw_out  = canopy_longwave_rt(
-        b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss)
+        b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss,
+        **({} if b.kd_lw is None else {"kd": b.kd_lw}))
     ALW_Sun, ALW_Sh, ALW_Soil = lw_out.ALW_Sun, lw_out.ALW_Sh, lw_out.ALW_Soil
 
     # ---- Photosynthesis ----
@@ -378,7 +388,7 @@ def _canopy_residual(
 
     # ---- Leaf microclimate (FULLY_COUPLED: leaves use canopy air space) ----
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
-        b.Ps, Tc, q_c, rh_cap_width)
+        b.Ps, Tc, q_c, rh_cap_width, b.lam_air)
 
     RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
                      for T in (Tf_Sun, Tf_Sh))
@@ -544,7 +554,8 @@ def canopy_forward(
 
     Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
     rah_below, raw_below = compute_below_canopy_resistance(
-        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight)
+        uav, b.CI, b.LAI, bare_weight=b.ground_bare_weight,
+        **({} if b.z0mg is None else {"z0mg": b.z0mg}))
     # Soil evaporation (vapour) path adds the soil-surface resistance in SERIES
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
@@ -552,7 +563,8 @@ def canopy_forward(
     raw_soil_evap = raw_below + b.r_soil_surface
 
     lw_out  = canopy_longwave_rt(
-        b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss)
+        b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss,
+        **({} if b.kd_lw is None else {"kd": b.kd_lw}))
     ALW_Sun, ALW_Sh, ALW_Soil = lw_out.ALW_Sun, lw_out.ALW_Sh, lw_out.ALW_Soil
     Ls = lw_out.Ls
     Lcanopy_up = lw_out.Lcanopy_up
@@ -577,7 +589,7 @@ def canopy_forward(
 
     # FULLY_COUPLED: leaves and soil share the canopy air space (Tc, q_c).
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
-        b.Ps, Tc, q_c, rh_cap_width)
+        b.Ps, Tc, q_c, rh_cap_width, b.lam_air)
     RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
                      for T in (Tf_Sun, Tf_Sh))
 

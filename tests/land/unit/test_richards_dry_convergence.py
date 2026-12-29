@@ -11,6 +11,10 @@ below).  Stepping in theta with the hydrostatic ceiling removes the spike too.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -142,6 +146,40 @@ def test_float32_gradient_finite_through_converged_frozen_columns():
     g = jax.grad(loss)(jnp.zeros(3, dtype=jnp.float32))
     assert g.dtype == jnp.float32
     assert bool(jnp.all(jnp.isfinite(g)))
+
+
+# In a process of its own: XLA reads its flags once.
+_SLOPES_OF_1024_COLUMNS = """
+import jax, jax.numpy as jnp, numpy as np
+jax.config.update("jax_enable_x64", True)
+jax.config.update("jax_disable_jit", False)
+from legoesm.land import richards
+from legoesm.land.soil_grid import make_soil_grid
+from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, theta_from_psi
+draw, grid, soil = np.random.default_rng(0), make_soil_grid(), SoilHydraulicsConfig()
+psi = jnp.asarray(-np.exp(draw.uniform(-1.2, 3.4, (1024, 1))) * np.ones(len(grid.dz)))
+sink = jnp.asarray(draw.uniform(0.0, 3e-8, psi.shape))
+
+def water(flux_top):
+    out = richards.solve_richards(psi, theta_from_psi(psi, soil), grid, soil,
+                                  richards.RichardsConfig(), flux_top, sink, 3600.0)
+    return jnp.sum(out.theta_new ** 2)
+
+slope = jax.jit(jax.grad(water))(jnp.asarray(draw.uniform(-1e-7, 3e-7, 1024)))
+print(richards.__file__, int(jnp.sum(~jnp.isfinite(slope))))
+"""
+
+
+def test_gradient_does_not_hang_on_how_the_compiler_rounds():
+    """The damping looks for the largest change over the layers.  The slope of ``jnp.max``
+    divides by the number of layers equal to that maximum.  XLA's light build rounds a change
+    differently in the two places it computes it, so no layer was equal in 46 of these columns
+    (0 / 0); the default build rounds both alike."""
+    light = "--xla_backend_optimization_level=0 --xla_llvm_disable_expensive_passes=true"
+    run = subprocess.run([sys.executable, "-c", _SLOPES_OF_1024_COLUMNS], capture_output=True,
+                         text=True, env={**os.environ, "XLA_FLAGS": light, "JAX_PLATFORMS": "cpu"})
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.stdout.split() == [sys.modules[solve_richards.__module__].__file__, "0"]
 
 
 def test_float32_gradient_finite_with_no_room_below_saturation():

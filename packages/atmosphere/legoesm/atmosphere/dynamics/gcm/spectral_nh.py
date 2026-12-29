@@ -40,6 +40,14 @@ Time integration: split-explicit RK3.
     Slow mode  : spectral horizontal operators (SSP-RK3 outer)
     Fast mode  : forward-backward acoustic substeps in grid space
                  (purely vertical -- no horizontal derivatives)
+    KNOWN DEFECT of this default split (#2823): the horizontal pressure force
+    and mass divergence held over an RK stage act as NEGATIVE horizontal
+    diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s; linearised step
+    at rest, T42 L30, growth rate ~ n(n+1), 0.38 per day at n = 28).
+    ``SpectralNHConfig.substep_horizontal_acoustic=True`` steps both terms in
+    the acoustic loop and the same linearised step is neutral.  It costs
+    spherical-harmonic transforms in every substep; with the implicit vertical
+    solve only horizontal sound waves limit the substep.
 
 Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
 with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
@@ -69,7 +77,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 )
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
     TC1_PARAMS,
-    TC2_PARAMS,
+    LEGOESM_TC2_PARAMS,
     TC3_PARAMS,
     isothermal_theta_ref,
     piecewise_lapse_theta_ref,
@@ -86,6 +94,7 @@ from legoesm.atmosphere.physics._shared import buoyancy_coefficient, half_to_ful
 from legoesm.core.field import Field
 from legoesm.core.operators_3d import (
     vertical_advection_height,
+    vertical_transport_mass_flux,
 )
 from legoesm.core.sponge import sponge_profile
 from legoesm.grids.gaussian import (
@@ -207,7 +216,22 @@ class SpectralNHConfig(NamedTuple):
     # default; a run whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-
+    # True: the horizontal pressure force and mass divergence are stepped in
+    # the acoustic loop with the vertical terms (as in the MPAS core and the
+    # plane core's switch of the same name).  False holds them over each RK
+    # stage, which AMPLIFIES a resting atmosphere (#2823).
+    # KNOWN ENERGY ERROR of True: a steady 20 m/s flow gains 0.010 W/m^2 more
+    # than with False at dt = 5 s, half of that at 2.5 s, the same with 4 or 8
+    # substeps (T10, 10 levels).  The slow tendency is added once before the
+    # substeps, as in the MPAS core, whose energy fixer returns it.
+    substep_horizontal_acoustic: bool = False
+    # Vertical transport of the horizontal wind.  "mass_flux": on the mass flux
+    # of continuity (the MPAS core's form), whose tendency conserves column
+    # momentum and kinetic energy on the grid; its truncation to the active band
+    # leaves a small residual.  "upwind": first-order advective form, which
+    # conserves neither and CREATES energy: it ends the undamped #2823 run at
+    # day 3.2.
+    vertical_momentum_form: str = "upwind"
 
 
 # =============================================================================
@@ -223,15 +247,21 @@ class SpectralNHConfig(NamedTuple):
 # Slow tendency computation
 # =============================================================================
 
-def _terrain_terms(u, v, grid, height_coord, terrain_metric):
+def _terrain_gradient(grid, terrain_metric):
+    """``grad(h)`` (east, north) of the ground, single trailing level."""
+    return spectral_gradient_3d(
+        grid, sh_analysis_3d(grid, terrain_metric.z_s[..., None]))
+
+
+def _terrain_terms(u, v, grid, height_coord, terrain_metric, grad_h=None):
     """Level slopes and u.grad(z) at interfaces, using spectral derivatives.
 
     Physical z, zstar and w are positive UPWARD; array indices run downward.
     z = h + J*zstar, so s = (1-zstar/H)*grad(h) has a POSITIVE sign.
     MPAS-A interface interpolation and ground extrapolation are shared.
     """
-    dhdx, dhdy = spectral_gradient_3d(
-        grid, sh_analysis_3d(grid, terrain_metric.z_s[..., None]))
+    dhdx, dhdy = (_terrain_gradient(grid, terrain_metric)
+                  if grad_h is None else grad_h)
     full_factor = 1.0 - height_coord.z_full / height_coord.H
     half_factor = 1.0 - height_coord.z_half / height_coord.H
     sx, sy = dhdx * full_factor, dhdy * full_factor
@@ -243,6 +273,24 @@ def _terrain_terms(u, v, grid, height_coord, terrain_metric):
         height_surface_extrapolation(v, height_coord.dz)[..., None]], axis=-1)
     projection = half_factor * (dhdx * u_half + dhdy * v_half)
     return sx, sy, projection
+
+
+def _slope_pressure_force(pi_p, theta_pgf, height_coord, terrain_metric, g):
+    """Vertical pressure term that the slopes ``(sx, sy)`` multiply.
+
+    z and w positive UPWARD, top-to-bottom indices. The reference is
+    pi0(zstar), NOT pi0(z): cp*theta0*d_star(pi0) = -g. Thus the
+    acceleration gains +s*cp*theta/J*d_star(pi') - s*g*theta/(J*theta0).
+    The force is SUBTRACTED by the callers, hence the opposite signs there.
+    Retain the nonhydrostatic derivative; replacing it by buoyancy loses
+    -s*a_w.
+    """
+    dpi_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / height_coord.dz_half
+    dpi_full = half_to_full(
+        dpi_inner.reshape(-1, dpi_inner.shape[-1])).reshape(pi_p.shape)
+    return (constants.c_pd * theta_pgf * dpi_full
+            - buoyancy_coefficient(height_coord.theta_ref, gravity=g)
+            * theta_pgf) / terrain_metric.jacobian[..., None]
 
 
 def _with_ground_w(state, grid, height_coord, terrain_metric, mask=None):
@@ -374,20 +422,16 @@ def spectral_nh_slow_tendencies(
     omega = w
     if has_terrain(terrain_metric):
         sx, sy, projection = _terrain_terms(u, v, grid, height_coord, terrain_metric)
-        # z and w positive UPWARD, top-to-bottom indices. The reference is
-        # pi0(zstar), NOT pi0(z): cp*theta0*d_star(pi0) = -g. Thus the
-        # acceleration gains +s*cp*theta/J*d_star(pi') - s*g*theta/(J*theta0).
-        # pgf is SUBTRACTED below, hence the opposite signs here. Retain the
-        # nonhydrostatic derivative; replacing it by buoyancy loses -s*a_w.
-        dpi_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / dz_half
-        dpi_full = half_to_full(dpi_inner.reshape(-1, dpi_inner.shape[-1])).reshape(pi_p.shape)
-        pressure_z = (c_p * theta_pgf * dpi_full
-                      - buoyancy_coefficient(theta_0, gravity=config.g) * theta_pgf) / J[..., None]
+        pressure_z = _slope_pressure_force(
+            pi_p, theta_pgf, height_coord, terrain_metric, config.g)
         pgf_x = pgf_x - sx * pressure_z
         pgf_y = pgf_y - sy * pressure_z
         # Omega = w - u.grad(z), positive UPWARD through zstar surfaces.
         # Rigid boundaries carry ZERO cross-surface flux, even where ground w != 0.
         omega = (w - projection).at[..., (0, -1)].set(0.0)
+    if config.substep_horizontal_acoustic:      # applied in the acoustic loop
+        pgf_x = jnp.zeros_like(pgf_x)
+        pgf_y = jnp.zeros_like(pgf_y)
 
     # --- 6. Kinetic energy (pole-safe via oc2 transform) ---
     # KE·cos²φ avoids the 1/cos² singularity at the poles; the factor
@@ -455,8 +499,20 @@ def spectral_nh_slow_tendencies(
     # eight grid-space inputs first, then run a single batched oc2
     # call and a single batched dmu call instead of 4+4 = 8 sequential
     # SH analyses.
-    vert_adv_u = vertical_advection_height(u, omega, dz, dz_half, J)
-    vert_adv_v = vertical_advection_height(v, omega, dz, dz_half, J)
+    if config.vertical_momentum_form == "mass_flux":
+        # Upward flux rho_half * Omega at the start of the stage; the acoustic loop
+        # moves rho with the same expression, averaged over its substeps.
+        flux = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:]) * omega[..., 1:-1]
+        layer_mass = J[..., None] * rho_total * dz
+        vert_adv_u = vertical_transport_mass_flux(u, flux, layer_mass)
+        vert_adv_v = vertical_transport_mass_flux(v, flux, layer_mass)
+    elif config.vertical_momentum_form == "upwind":
+        vert_adv_u = vertical_advection_height(u, omega, dz, dz_half, J)
+        vert_adv_v = vertical_advection_height(v, omega, dz, dz_half, J)
+    else:
+        raise ValueError(
+            f"Unknown vertical_momentum_form {config.vertical_momentum_form!r}; "
+            "expected one of: 'upwind', 'mass_flux'.")
     vu_cos = vert_adv_u * grid.cos_lat[:, None, None]
     vv_cos = vert_adv_v * grid.cos_lat[:, None, None]
     theta_u_cos = theta_total * u_cos
@@ -499,7 +555,8 @@ def spectral_nh_slow_tendencies(
     # of the J*rho*v flux, kept in spectral space (no /J round trip, #2682).
     # Vertical mass-flux divergence is handled by the acoustic step.
     flux_rho_div = im_over_a[:, None] * rho_u_oc2 - one_over_a * rho_v_dmu
-    drho_p_hat = -flux_rho_div
+    drho_p_hat = (jnp.zeros_like(flux_rho_div)       # in the acoustic loop
+                  if config.substep_horizontal_acoustic else -flux_rho_div)
 
     _theta_div_grid = theta_total * div
 
@@ -540,7 +597,9 @@ def spectral_nh_slow_tendencies(
             - one_over_a * sh_analysis_dmu_3d(grid, rq_v_cos_flat)
         )
         theta_div_hat = sh_analysis_3d(grid, _theta_div_grid)
-        dq_hat_flat = -flux_q_div_flat
+        # Substepped continuity: the tracers ride its time-integrated flux.
+        dq_hat_flat = (jnp.zeros_like(flux_q_div_flat)
+                       if config.substep_horizontal_acoustic else -flux_q_div_flat)
 
         # Restore the (n_sh, nlev, n_tracers) layout that matches
         # ``state.tracers_hat.data``.
@@ -871,6 +930,88 @@ def _acoustic_substeps_grid_semi_implicit(
     if return_mass_flux:
         return result[:3], result[3]
     return result
+
+
+def _flux_divergence_hat(grid, fu_cos, fv_cos):
+    """Spectral ``div(F)`` of a grid flux given as ``F cos(lat)``."""
+    im_over_a = 1j * grid.ms.astype(jnp.float64)[:, None] / grid.radius
+    return (im_over_a * sh_analysis_oc2_3d(grid, fu_cos)
+            - sh_analysis_dmu_3d(grid, fv_cos) / grid.radius)
+
+
+def _acoustic_substeps_full_split(
+    vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid,
+    dt_s, n_substeps, grid, height_coord, terrain_metric, config, *, water=None,
+):
+    """Acoustic substeps with the horizontal pressure force and mass
+    divergence inside the loop (``substep_horizontal_acoustic``).
+
+    One substep, in the order of the MPAS core: v and w from the pressure of
+    the SAME old state, then density and theta' from the new v and w.  The
+    order matters: w from a density that already holds the new horizontal
+    divergence leaves a stationary mode growing like n(n+1) (rest state, T10,
+    10 levels, dt 20 s: 5e-9 n(n+1) 1/s explicit, 5e-10 implicit; with this
+    order < 1e-12).  Returns
+    ``(vor_hat, div_hat, w, theta'), (Fu cos, Fv cos, Fw)`` with the
+    substep-integrated mass fluxes: horizontal ``J rho v`` [kg/m^2/s * s] and
+    upward ``rho Omega``.  Their divergences are the whole change of J*rho'.
+    """
+    J = terrain_metric.jacobian[..., None]
+    cos_lat = grid.cos_lat[:, None, None]
+    cos_safe = jnp.clip(cos_lat, _COS_LAT_MIN, None)
+    mask = dealiasing_mask(grid, config.dealiasing_fraction)[:, None]
+    im_over_a = 1j * grid.ms.astype(jnp.float64)[:, None] / grid.radius
+    vertical = (_acoustic_substeps_grid_semi_implicit
+                if config.semi_implicit_acoustic else _acoustic_substeps_grid)
+    grad_h = (_terrain_gradient(grid, terrain_metric)
+              if has_terrain(terrain_metric) else None)
+    full_factor = 1.0 - height_coord.z_full / height_coord.H
+
+    def substep_body(i, carry):
+        vor_c, div_c, w_c, theta_p_c, rho_p_c, fu, fv, fw = carry
+        theta_total, rho_total = sanitize_theta_rho(
+            height_coord.theta_ref + theta_p_c, height_coord.rho_ref + rho_p_c)
+        pi_p, theta_pgf, _ = _moist_acoustic_terms(
+            rho_p_c, theta_p_c, theta_total, water, height_coord, config)
+
+        # Wind: dv/dt = -c_p theta grad_z(pi')
+        dpi_dx, dpi_dy = spectral_gradient_3d(grid, sh_analysis_3d(grid, pi_p))
+        px = constants.c_pd * theta_pgf * dpi_dx
+        py = constants.c_pd * theta_pgf * dpi_dy
+        if grad_h is not None:
+            pressure_z = _slope_pressure_force(
+                pi_p, theta_pgf, height_coord, terrain_metric, config.g)
+            px = px - grad_h[0] * full_factor * pressure_z
+            py = py - grad_h[1] * full_factor * pressure_z
+        px, py = px * cos_lat, py * cos_lat
+        curl = (im_over_a * sh_analysis_oc2_3d(grid, py)
+                + sh_analysis_dmu_3d(grid, px) / grid.radius)
+        vor_n = vor_c - dt_s * mask * curl
+        div_n = div_c - dt_s * mask * _flux_divergence_hat(grid, px, py)
+        u_cos, v_cos = uv_from_vordiv_3d(grid, vor_n, div_n)
+
+        projection = None
+        if grad_h is not None:
+            _, _, projection = _terrain_terms(
+                u_cos / cos_safe, v_cos / cos_safe, grid, height_coord,
+                terrain_metric, grad_h)
+            w_c = w_c.at[..., 0].set(0.0).at[..., -1].set(projection[..., -1])
+        (w_n, theta_p_n, rho_p_n), fw_i = vertical(
+            w_c, theta_p_c, rho_p_c, dt_s, 1, height_coord, terrain_metric,
+            config, return_mass_flux=True, water=water,
+            terrain_projection=projection)
+        # Density, horizontal part: d(J rho)/dt = -div_h(J rho v)
+        fu_i, fv_i = J * rho_total * u_cos, J * rho_total * v_cos
+        rho_p_n = rho_p_n - dt_s * sh_synthesis_3d(
+            grid, mask * _flux_divergence_hat(grid, fu_i, fv_i)) / J
+        return (vor_n, div_n, w_n, theta_p_n, rho_p_n,
+                fu + dt_s * fu_i, fv + dt_s * fv_i, fw + fw_i)
+
+    zero = jnp.zeros_like(theta_p_grid)
+    out = jax.lax.fori_loop(0, n_substeps, substep_body, (
+        vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid,
+        zero, zero, jnp.zeros_like(w_grid)))
+    return out[:4], out[5:]
 
 
 # Encoding markers (Field.name) of the J-weighted mass prognostics.  States
@@ -1505,14 +1646,24 @@ class SpectralCompressibleEulerModel:
                 self.height_coord.theta_ref + theta_p_grid, rho_raw,
             )
             rho_stage = jnp.where(rho_raw > 0.0, rho_raw, rho_floor)
-            (w_new, theta_p_new, _), mass_flux = acoustic_fn(
-                w_grid, theta_p_grid, rho_p_grid,
-                dt_s, n_sub,
-                self.height_coord, self.terrain_metric, self.config,
-                return_mass_flux=True,
-                water=(rq / rho_stage[..., None]) if n_tr > 0 else None,
-                terrain_projection=terrain_projection,
-            )
+            q_stage = (rq / rho_stage[..., None]) if n_tr > 0 else None
+            vor_new, div_new = s.vor_hat.data, s.div_hat.data
+            horizontal_flux = None
+            if self.config.substep_horizontal_acoustic:
+                ((vor_new, div_new, w_new, theta_p_new),
+                 (*horizontal_flux, mass_flux)) = _acoustic_substeps_full_split(
+                    vor_new, div_new, w_grid, theta_p_grid, rho_p_grid,
+                    dt_s, n_sub, self.grid, self.height_coord,
+                    self.terrain_metric, self.config, water=q_stage)
+            else:
+                (w_new, theta_p_new, _), mass_flux = acoustic_fn(
+                    w_grid, theta_p_grid, rho_p_grid,
+                    dt_s, n_sub,
+                    self.height_coord, self.terrain_metric, self.config,
+                    return_mass_flux=True,
+                    water=q_stage,
+                    terrain_projection=terrain_projection,
+                )
             # J*rho' increment from the stage-integrated vertical mass flux
             # (positive upward, top-to-bottom index): bottom minus top over
             # dz, no /J (#2682).  The tracer increment below is the same
@@ -1548,12 +1699,22 @@ class SpectralCompressibleEulerModel:
             w_new_hat = theta_rho_w_new_hat[..., 2 * nlev_a:3 * nlev_a + 1]
             tr_hat_new = tr_hat + theta_rho_w_new_hat[
                 ..., 3 * nlev_a + 1:].reshape(n_sh_a, nlev_a, n_tr)
+            if horizontal_flux is not None:
+                # Air and tracers move on the SAME substep-integrated flux.
+                rho_p_new_hat = rho_p_new_hat - _flux_divergence_hat(
+                    self.grid, *horizontal_flux)
+                if n_tr > 0:
+                    tr_hat_new = tr_hat_new - _flux_divergence_hat(
+                        self.grid, *((f[..., None] * q_stage).reshape(
+                            self.grid.n_lat, self.grid.n_lon, nlev_a * n_tr)
+                            for f in horizontal_flux),
+                    ).reshape(n_sh_a, nlev_a, n_tr)
             # The grid-space vertical update re-creates upper-band power in
             # w/theta'/J rho'/tracers; project back to the active band so
             # every stage (not only the step's end) stays band-limited.
             return self._apply_state_truncation(SpectralNHState(
-                vor_hat=s.vor_hat,
-                div_hat=s.div_hat,
+                vor_hat=s.vor_hat.replace(data=vor_new),
+                div_hat=s.div_hat.replace(data=div_new),
                 w_hat=s.w_hat.replace(data=w_new_hat),
                 theta_prime_hat=s.theta_prime_hat.replace(
                     data=theta_p_new_hat,
@@ -1944,14 +2105,15 @@ def nh_rest_state_spectral(
     return state
 
 
-def dcmip25_tc2_init_spectral(
+def legoesm_tc2_init_spectral(
     grid: GaussianGrid,
     n_levels: int = 48,
     subcase: str = "a",
     params: dict | None = None,
     dealiasing_fraction: float = SpectralNHConfig._field_defaults["dealiasing_fraction"],
 ) -> tuple['SpectralNHState', HeightCoordinate, 'TerrainMetric']:
-    """Initialize DCMIP-2025 TC2 (mountain flow) on Gaussian grid.
+    """Our own mountain flow on the Gaussian grid (not the published DCMIP-2025
+    case, whose values are ``DCMIP2025_GAP_FLOW_PARAMS``).
 
     Isothermal atmosphere with solid-body rotation and mountain topography
     on a small Earth (radius/20). Transforms to spectral space.
@@ -1972,7 +2134,7 @@ def dcmip25_tc2_init_spectral(
         Must equal the model's ``SpectralNHConfig.dealiasing_fraction``.
     """
 
-    p = {**TC2_PARAMS, **(params or {})}
+    p = {**LEGOESM_TC2_PARAMS, **(params or {})}
     factor = p["small_earth_factor"]
     # The rotation rate MUST be scaled the same way as on the cube and MPAS
     # (Omega*X preserves the Rossby number on a radius/X planet, which is the

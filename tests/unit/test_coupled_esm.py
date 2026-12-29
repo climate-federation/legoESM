@@ -291,6 +291,16 @@ class TestCoupledResumeStatePersistence(unittest.TestCase):
             self.assertIsNone(resumed._last_sfc_response)
             self.assertEqual(resumed._sst_mean_init,
                              self.driver._sst_mean_init)
+            # evap_frozen is not read from the buffer: a file from before it is complete
+            arrays = {k: src[k] for k in src.files if k != "sfcresp_.evap_frozen"}
+            self.assertEqual(len(arrays), len(src.files) - 1)
+            np.savez(Path(tmp2) / "coupled_day_0001.npz", **arrays)
+            resumed = _make_driver("slab_simple", days=1)
+            resumed.load_coupled_checkpoint(1.0, checkpoint_dir=tmp2)
+            for field in ("surface_mass_flux", "river_runoff_flux", "T_rad"):
+                np.testing.assert_array_equal(
+                    np.asarray(getattr(resumed._last_sfc_response, field)),
+                    np.asarray(getattr(self.driver._last_sfc_response, field)))
 
     def test_pre_v3_checkpoint_keeps_fresh_lag_and_drift(self):
         """Backward compat: a pre-v3 checkpoint (no sfcresp_*/sst_mean_init

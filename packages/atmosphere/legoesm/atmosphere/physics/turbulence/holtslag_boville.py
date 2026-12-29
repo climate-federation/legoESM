@@ -289,7 +289,7 @@ def holtslag_boville_turbulence(
     # ----- CAM compute_vdiff (eddy_scheme='HB', do_iss=.false.) -----
     # Heat BC: shflx plus the legoESM latent-enthalpy term (user decision
     # 2026-09-28; zero when the surface charged the constant L_v).
-    shflx_bc = shflx + latent_enthalpy_correction(lhflx, sflx_q)
+    shflx_bc = shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)
     # In the winds' precision, as the solve (#2110): s_new - s_dse then
     # cancels the rounding of s exactly as in a uniform-precision run.
     s_dse = (cpair * T + g * z_full).astype(u.dtype)

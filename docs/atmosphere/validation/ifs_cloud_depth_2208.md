@@ -114,6 +114,158 @@ instead of 2: CONFIRMED by the criterion registered above.
 
 The split at 200 hPa separates the two groups exactly, and the two deep cases
 clear it by only 2.6 hPa. The label is therefore set by where the updraught
-stops on each grid. Not explained: why the updraught stops earlier there.
+stops on each grid. Why it stops earlier on some of them is in the next section.
 Controls: 4 tests pass; a shifted index, an ignored threshold and the old plot
 label each fail their test.
+
+## Why the updraught stops where it does (2026-12-28)
+
+**Answer.** The scheme itself does this, not the port: OpenIFS 8f6f722, compiled and run on the
+same columns, gives the same type, base and top. Two different parcels decide. The trigger
+(`cubasen.F90`) lifts a test parcel. The updraught (`cuascn.F90`) is a second parcel that keeps
+less of its buoyancy, and its top is counted one layer lower:
+
+| | Test parcel of the trigger | Updraught |
+|---|---|---|
+| Work of the buoyancy | all of it (:556) | one third, `ZFACBUO` (:648) |
+| First layer above the base | buoyancy at the base counts | counts as zero (`ZBUO` is not set there) |
+| Mixing per metre | 0.4 `ENTRORG` (qs/qs at the surface)^3 (:489) | `ENTRORG` (1.3 - RH) (qs/qs at the base)^3 (:686) |
+| Condensate | half of it leaves at every level (:536) | leaves as rain forms |
+| Heat of freezing | of the new condensate, counted twice (:540, :546) | of the water from below (:601) |
+| Cloud top | first level without upward motion (:615) | last level with upward motion (:702) |
+
+Both depth tests ask for 200 hPa (`cumastrn.F90:518` and :639).
+
+### The issue's sounding
+
+Exact switches. Pressure of the updraught's top in hPa and final type; the columns after "as
+is" change the updraught by known factors and leave the trigger alone.
+
+| Updraught | sigma L30 | sigma L32 | sigma L40 | sigma L60 | CAM L32 |
+|---|---|---|---|---|---|
+| *trigger: base to top* | 371 to 169 | 348 to 127 | 355 to 152 | 962 to 658 | 413 to 131 |
+| as is | 169 deep | 158 shallow | 152 deep | 810 shallow | 298 shallow |
+| mixing x 0.25 | 169 deep | 158 shallow | 152 deep | 625 deep | 253 shallow |
+| mixing x 0.5 | 169 deep | 158 shallow | 152 deep | 726 deep | 253 shallow |
+| mixing x 2 | 169 deep | 158 shallow | 177 shallow | 878 shallow | 298 shallow |
+| no form drag | 169 deep | 158 shallow | 152 deep | 777 shallow | 298 shallow |
+| less condensate carried (rain conversion x 10, threshold x 0.1) | 169 deep | 158 shallow | 152 deep | 794 shallow | 253 shallow |
+| buoyancy at the base counted | 169 deep | 158 shallow | 152 deep | 810 shallow | 298 shallow |
+| work of the buoyancy x 3 | 169 deep | 158 shallow | 177 shallow | 827 shallow | 298 shallow |
+| ... and mixing x 0.01 | 169 deep | 158 shallow | 152 deep | 135 deep | 298 shallow |
+| ... and buoyancy at the base counted | 169 deep | 158 shallow | 152 deep | 135 deep | 253 shallow |
+| ... and less condensate carried | 169 deep | 158 shallow | 152 deep | 135 deep | 253 shallow |
+
+As is, the updraught ends at the kinetic-energy test (`cuascn.F90:698`) on all five grids: what
+mixing leaves of its energy does not carry it through the next, negatively buoyant layer. So do
+the changed ones, except the three on sigma L60 that reach 135 hPa; those end at the -2 K limit
+for overshoot. What brings the updraught to its end differs from grid to grid:
+
+- **CAM L32, the deck's grid: a cloud without real buoyancy, and the heat of freezing in the
+  trigger (CONFIRMED).** The cloud starts at 413 hPa, within about 0.2 K of neutral. The
+  updraught has +0.12, -0.06 and -0.13 K at 351, 298 and 253 hPa; its energy, 1.2 m2 s-2, ends in
+  the third layer. The test parcel has 0.23 K more buoyancy in the first layer, before the weight
+  of its condensate: the heat of freezing of the 1.4 g/kg that condense there, counted twice
+  (`cubasen.F90:540` and :546; the port copies this). The updraught freezes only water that comes
+  from below (`cuascn.F90:601`). With the full work of the buoyancy the test parcel then coasts to
+  131 hPa. With this heat counted once, or not at all, the parcel from 413 hPa is no longer deep;
+  the trigger takes the parcel from 351 hPa instead, and that updraught ends at 155 hPa: a cloud
+  of 196 hPa, still shallow. Nothing we changed in the updraught makes the column deep. Each change
+  lifts the top by one layer at most, and so do the full work, next to no mixing, the buoyancy at
+  the base and less condensate together.
+- **Sigma L60: mixing (CONFIRMED).** The sounding is only about 1 K unstable. The updraught
+  starts with +1.7 K at 946 hPa, loses 0.3 to 0.4 K in each of the next layers, is neutral at 861
+  hPa and has used up its energy at 794 hPa. Half the mixing lifts the top by 84 hPa, a quarter by 186 hPa, twice
+  the mixing lowers it by 68 hPa. The test parcel goes on to 658 hPa.
+- **Sigma L32: only the way the top is counted (CONFIRMED).** Both parcels stop in the same layer,
+  at the sounding's tropopause (150 hPa), and no change of the updraught moves it. The trigger
+  counts that layer and the updraught does not; this one layer of 32 hPa puts 222 hPa above the
+  limit and 190 hPa below it.
+- **Sigma L30 and L40** are deep by 2.6 hPa, for a cloud that starts aloft (371 and 355 hPa). At
+  L40 this hangs on one layer of overshoot.
+
+OpenIFS on this sounding for every uniform grid from 20 to 140 levels: deep only at 25, 30, 39,
+40 and 53 levels, always for a cloud that starts near 360 hPa and clears the limit by 2.6 to
+10 hPa; from 57 levels up always shallow, from about 955 to 815 hPa. The sounding is not a deep
+case for this scheme at the resolution it was made for. The weak heating of the shallow cases
+(1 to 5 W m-2 with the deck's switches) is not a grid effect either: a shallow cloud is closed
+on the heat and moisture supplied below its base, the test column supplies none, and the deck then
+sets the mass flux to almost zero.
+
+### Real columns
+
+2,000 columns of the hourly ERA5 model-level analysis: 1,000 random points between 60S and 60N
+at 12 UTC on 15 January and on 15 July 2020. Grids: their own 137 levels; every second, third
+and fourth interface of these, counted from the surface (L69, L46, L35); CAM L32; CAM L32 with
+every layer split in 2 or 4 by FV3's mean-preserving parabolic remap, which knows no more than
+the 32 layer means. One call of 112.5 s with the deck's switches at 100 km grid length. No wind
+and no tendencies of dynamics or radiation; the surface heat fluxes, spread over the lowest 60
+hPa, stand in for those of the vertical diffusion. The heating is therefore that of one call, not
+a climate.
+
+| | CAM L32 | L35 | L46 | CAM L32 split in 2 | L69 | CAM L32 split in 4 | L137 |
+|---|---|---|---|---|---|---|---|
+| Levels | 32 | 35 | 46 | 64 | 69 | 128 | 137 |
+| Deep at the trigger | 251 | 282 | 362 | 327 | 382 | 383 | 445 |
+| ... lost at the second check | 106 | 134 | 201 | 169 | 213 | 209 | 256 |
+| ... of these by one layer only | 60 | 87 | 83 | 40 | 51 | 12 | 21 |
+| Final type deep / shallow / mid-level | 145 / 861 / 191 | 149 / 878 / 192 | 161 / 946 / 196 | 158 / 812 / 201 | 169 / 882 / 223 | 174 / 607 / 316 | 189 / 713 / 292 |
+| Deep here and on L137 | 102 | 105 | 127 | 131 | 147 | 161 | - |
+| Same type as on L137 (%) | 64 | 61 | 68 | 77 | 79 | 82 | - |
+| Cloud top minus L137 where both are deep, median (hPa) | +58 | +63 | +39 | +21 | +19 | +6 | - |
+| Mean heating (W m-2) | 118 | 112 | 116 | 86 | 111 | 55 | 72 |
+| ... by deep / shallow columns | 30 / 87 | 29 / 81 | 30 / 85 | 28 / 56 | 30 / 80 | 25 / 28 | 28 / 43 |
+| RMS heating difference from L137 (W m-2) | 385 | 373 | 293 | 232 | 338 | 121 | - |
+| Rain (mm/day) | 1.37 | 1.36 | 1.34 | 1.03 | 1.36 | 0.64 | 0.84 |
+| Deep with half the mixing | 189 | 230 | 286 | 263 | 319 | 312 | 362 |
+| Time of the scheme (CAM L32 = 1) | 1 | 1 | 2 | 6 | 5 | 24 | 27 |
+
+- The second depth check takes the label from 42 % (CAM L32) to 58 % (L137) of the columns the
+  trigger calls deep; all of them stay convecting, as shallow. On CAM L32, 60 of these 106 miss
+  the limit by the one layer that the two parcels count differently; on L137, 21 of 256.
+- 248 of the 251 updraughts of these columns on CAM L32 end at the kinetic-energy test, and 97 %
+  on all grids; the rest nearly all at the -2 K limit for overshoot.
+- Mixing decides most. With half of it CAM L32 loses 68 columns instead of 106 and L137 83 instead
+  of 256; with twice, 162 and 399. Carrying less condensate helps less (83 and 184). Three times
+  the work of the buoyancy costs more columns the label (128 and 306), because it also brakes
+  harder once the buoyancy is negative.
+- Column by column the grid matters more than in the mean. CAM L32 finds 145 deep columns and L137
+  189, but only 102 are the same. Of the 87 it misses, 49 are not deep at the trigger, 28 miss the
+  limit by one layer and 10 by more.
+- The smooth defaults and OpenIFS's exact switches give the same type in all but 2 of the 14,000
+  cases. On these columns too the port and OpenIFS agree (all 2,000 on CAM L32, every eighth
+  elsewhere): no type, base or top differs, tendencies and fluxes to 1.4e-11 of their maximum.
+
+### Options
+
+| | Effect | Price |
+|---|---|---|
+| Leave as is | 64 % of the columns have the type they have on L137 | none |
+| Run the scheme on split layers and add its tendencies up again | in 2: 77 %, in 4: 82 %; the heating error falls by 40 and 69 % | 6 and 24 times the time of the scheme (the trigger's search grows with the square of the level count); a departure from the original |
+| More model levels in the deck | L46: 68 %, L69: 79 %; the heating error falls by 24 and 12 % | 2 and 5 times the time of the scheme, and the whole model gets dearer |
+
+No option is built or switched on here.
+
+### Found on the way
+
+The wrapper (`_ifs_faithful.py`) hands CUMASTRN the middle of each layer as its height. IFS hands
+the pressure-weighted mean height (`gpgeo.F90`), the form `cam_fv_heights` already computes. On
+CAM L32 this changes the type of 22 of the 2,000 columns and the mean heating by +1.5 W m-2; from
+64 levels up, of at most 11. On the sounding it turns only sigma L40 from deep to shallow. It is
+not repaired here: the stored reference columns and the recorded gaps of the smooth defaults are
+tied to the present heights and must be measured again with it.
+
+### Repeat
+
+Batch CPU job, `JAX_ENABLE_X64=1`; `BUILD` holds `oracle.x` of
+`scripts/validate/oracle/bechtold_ifs/build.sh`:
+
+    P="python -m scripts.validate.ifs_updraught_top_2208"
+    $P extract --out E1 --date 2020-07-15; $P extract --out E2 --date 2020-01-15
+    $P levels --out OUT; $P openifs --out OUT --build BUILD --era5 E1 E2
+    $P columns --out OUT --era5 E1 E2; $P cost --out OUT --era5 E1 E2; $P report --out OUT
+    python scripts/plot/plot_ifs_ascent_vs_nlev.py --updraught-top OUT figure.png
+
+Checks: in every layer the updraught passes, the kinetic energy rebuilt from the table equals the
+port's to 1e-12 m2 s-2 (all 2,432 updraughts of the trigger-deep columns); 14 mutants of the probe
+each fail its tests (`tests/validate/test_ifs_updraught_top_2208.py`).

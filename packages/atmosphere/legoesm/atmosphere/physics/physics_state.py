@@ -344,6 +344,28 @@ class PhysicsState(NamedTuple):
     # mass (RRTMGPConfig.held_heating_mass_rescale).  Zero = no radiation
     # step yet (the heating is then used as held).  None with the switch off.
     rad_heating_p_s: jnp.ndarray = None
+    # Drag coefficient [-] of the surface stress, (ncol,).  INPUT, carried like
+    # the flux anchors: the turbulence scheme then computes the stress from the
+    # model's own lowest-level wind by the constant bulk law (tau = -rho Cd |U| U)
+    # instead of applying a prescribed stress vector, which does not react to
+    # the wind and so gives the model's own weather no friction.  Appended LAST.
+    surface_cd_override: jnp.ndarray = None
+    # CAM6 pbuf AIST: ice stratus cover (ncol, nlev) of the last macrophysics
+    # sub-step.  The microphysics writes it; the radiation of the step and the deep
+    # convection of the next step read it (CloudConfig.cam6_carried_cover, else
+    # None).  Zero at cold start, as in CAM.  Appended LAST.
+    ice_cloud_fraction: jnp.ndarray = None
+    # Air of the lowest layer after the radiation of the step, (ncol, 5): eastward
+    # and northward wind [m/s], T [K], q_v [kg/kg], surface pressure [Pa].  Read by
+    # the surface laws and the land of the NEXT step (SurfaceLayerConfig.
+    # coupler_air, else None), as CESM's coupler does; zeros = no step yet, the
+    # laws then read the current air.  Appended LAST.
+    surface_air: jnp.ndarray = None
+    # Layer (0-based from the top, (ncol,)) holding CAM's tropopause in the state that
+    # enters a turbulence sub-step.  The turbulence writes it, the microphysics after
+    # it reads it for that cover (CloudConfig.cam6_carried_cover, else None).
+    # Appended LAST.
+    tropopause_level: jnp.ndarray = None
 
 
 # State fields that are run-level INPUTS rather than physics memory.
@@ -369,6 +391,7 @@ PHYSSTATE_INPUT_FIELDS = frozenset({
     "surface_shflx_override_w_m2", "surface_lhflx_override_w_m2",
     "surface_evap_override_kg_m2_s",
     "surface_tau_x_override_pa", "surface_tau_y_override_pa",
+    "surface_cd_override",
 })
 
 
@@ -605,7 +628,23 @@ def init_physics_state(
         rad_heating_p_s=(jnp.zeros((ncol,), dtype=dtype)
                          if physics_config.radiation.rrtmgp.held_heating_mass_rescale
                          else None),
+        ice_cloud_fraction=(
+            jnp.zeros((ncol, nlev), dtype=dtype)
+            if getattr(physics_config.radiation.cloud_config, "cam6_carried_cover", False)
+            else None),
+        surface_air=(jnp.zeros((ncol, 5), dtype=dtype)
+                     if reads_coupler_air(turb_cfg) else None),
+        tropopause_level=(
+            jnp.zeros((ncol,), dtype=dtype)
+            if getattr(physics_config.radiation.cloud_config, "cam6_carried_cover", False)
+            else None),
     ))
+
+
+def reads_coupler_air(turbulence_config) -> bool:
+    """Does the active turbulence scheme's surface read ``PhysicsState.surface_air``?"""
+    sub = getattr(turbulence_config, turbulence_config.scheme, None)
+    return bool(getattr(getattr(sub, "surface", None), "coupler_air", False))
 
 
 def _strong_types(phys_state):
@@ -757,6 +796,8 @@ def update_physics_state(phys_state, updates, *, within_call=False):
         surface_tau_y_override_pa=updates.get(
             "surface_tau_y_override_pa",
             phys_state.surface_tau_y_override_pa),
+        surface_cd_override=updates.get(
+            "surface_cd_override", phys_state.surface_cd_override),
         # Evolving lag carry (convection writes, radiation reads next step):
         # carried forward unchanged when the step's convection published
         # nothing (schemes without a rain split).
@@ -782,6 +823,9 @@ def update_physics_state(phys_state, updates, *, within_call=False):
         zc_q_v_prev=updates.get("zc_q_v_prev", phys_state.zc_q_v_prev),
         zc_p_s_prev=updates.get("zc_p_s_prev", phys_state.zc_p_s_prev),
         rad_heating_p_s=updates.get("rad_heating_p_s", phys_state.rad_heating_p_s),
+        ice_cloud_fraction=updates.get("ice_cloud_fraction", phys_state.ice_cloud_fraction),
+        surface_air=updates.get("surface_air", phys_state.surface_air),
+        tropopause_level=updates.get("tropopause_level", phys_state.tropopause_level),
         sfclay=updates.get("sfclay", phys_state.sfclay),
         five_carry=updates.get("five_carry", phys_state.five_carry),
         mf_cloudfrac=updates.get("mf_cloudfrac", phys_state.mf_cloudfrac),

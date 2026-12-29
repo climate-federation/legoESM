@@ -7,6 +7,7 @@ SegmentCarry comparison.
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple
 
 import jax
@@ -195,6 +196,38 @@ class LossConfig(NamedTuple):
     w_bias_flux_sfc_sw: float = 0.0
     w_bias_flux_sfc_lw: float = 0.0
     flux_scale: float = 20.0        # W/m² — typical radiative-flux anomaly scale
+    # Per-LEVEL 6 h residual scales (one entry per model level, top->bottom),
+    # used instead of the scalar ``T/wind/q_resid_scale`` when non-empty and
+    # ``residual_normalize`` is on.  Measured, never defaulted: empty = off.
+    T_resid_scale_lev: tuple[float, ...] = ()
+    u_resid_scale_lev: tuple[float, ...] = ()
+    v_resid_scale_lev: tuple[float, ...] = ()
+    q_resid_scale_lev: tuple[float, ...] = ()
+    # Floor (kg/kg) on q_resid_scale_lev, applied in the loss; the deck keeps
+    # the measured scales.  Required (None raises) whenever per-level scales
+    # are used; 0.0 = explicitly no floor.  The measured stratospheric values
+    # (4e-8 kg/kg at the top) turn a tiny humidity nudge into an error ~1000x
+    # too large and blew the v9 runs up at step 3 (user 2026-11-04: 1e-6).
+    q_resid_scale_lev_floor: float | None = None
+    # Near-surface WB2 headline fields (diagnosed from the predicted state the
+    # way the WB2 eval does), scored on the model grid.  A weight > 0 needs its
+    # own 6 h residual scale > 0; all 0.0 = off.
+    w_t2m: float = 0.0
+    w_u10: float = 0.0
+    w_v10: float = 0.0
+    w_mslp: float = 0.0
+    w_bias_t2m: float = 0.0
+    w_bias_u10: float = 0.0
+    w_bias_v10: float = 0.0
+    w_bias_mslp: float = 0.0
+    w_crps_t2m: float = 0.0
+    w_crps_u10: float = 0.0
+    w_crps_v10: float = 0.0
+    w_crps_mslp: float = 0.0
+    t2m_resid_scale: float = 0.0
+    u10_resid_scale: float = 0.0
+    v10_resid_scale: float = 0.0
+    mslp_resid_scale: float = 0.0
 
 
 def level_weights(
@@ -273,6 +306,15 @@ def _lat_weighted_mean(
     """
     if lat_weights is None:
         return jnp.mean(field)
+    if lat_weights.ndim > 1:
+        # per-cell areas (cubed sphere (6, n, n)): the field's leading axes
+        # are the horizontal ones; trailing axes (levels) are averaged.
+        hw = tuple(lat_weights.shape)
+        if tuple(field.shape[:len(hw)]) != hw:
+            raise ValueError(f"cell-area weights {hw} do not lead the field "
+                             f"shape {tuple(field.shape)}")
+        w = lat_weights.reshape(hw + (1,) * (field.ndim - len(hw)))
+        return jnp.mean(field * w) * lat_weights.size / jnp.sum(lat_weights)
     n_lat_w = lat_weights.shape[0]
     matching_axes = [a for a, d in enumerate(field.shape) if d == n_lat_w]
     if not matching_axes:
@@ -289,6 +331,34 @@ def _lat_weighted_mean(
     shape[axis] = n_lat_w
     w = lat_weights.reshape(shape)
     return jnp.mean(field * w) * n_lat_w / jnp.sum(lat_weights)
+
+
+def grid_area_weights(grid):
+    """The loss's default area weights for ``grid``: its latitude weights
+    (Gaussian / lat-lon ``grid.weights``), else the cubed sphere's per-cell
+    areas ``(6, n, n)`` (user decision Q2, 2026-11-06), else None (plain
+    mean)."""
+    w = getattr(grid, "weights", None)
+    if w is not None:
+        return w
+    area = getattr(grid, "area", None)
+    if area is not None and jnp.ndim(area) == 3:
+        return jnp.asarray(area)
+    if getattr(grid, "areaCell", None) is not None:
+        # MPAS (nCells,) cell areas (user decision Q2/Q7): the 1-D branch of
+        # _lat_weighted_mean weights axis 0, the cell axis of every field.
+        return jnp.asarray(grid.areaCell)
+    return None
+
+
+def _mpas_cell_view(carry, mesh):
+    """The scored fields of an MPAS carry with the cell (east, north) wind
+    reconstructed from its edge-normal ``u`` (user decision Q7)."""
+    from types import SimpleNamespace
+
+    from legoesm.grids.voronoi import reconstruct_cell_velocity
+    u, v = reconstruct_cell_velocity(carry.u, mesh)
+    return SimpleNamespace(T=carry.T, u=u, v=v, q_v=carry.q_v, p_s=carry.p_s)
 
 
 # Public alias: the AIMIP lat-lon eval reuses this area-weighting helper
@@ -417,6 +487,12 @@ def carry_mse_terms(
     # this, w_T·<dT²>, w_q·<dq²>, w_ps·<dps²> differ by ~9 orders of
     # magnitude (ps² ~ 1e10 dominates; q² ~ 1e-4 is invisible).  Set
     # to all-1 when normalization is off for backward compatibility.
+    if _per_level_scales(config) and not getattr(config, "residual_normalize", False):
+        raise ValueError("*_resid_scale_lev are given but residual_normalize is "
+                         "off, so they would be ignored; set residual_normalize.")
+    if getattr(config, "residual_normalize", False) and _per_level_scales(config):
+        return _carry_terms_per_level(pred_carry, target_carry, lev_w,
+                                      lat_weights, config, loss, terms)
     if getattr(config, "residual_normalize", False):
         # ACE2-style residual normalization (scale by std of the 6h field
         # change — see LossConfig). Matches _spectral_state_loss_components.
@@ -506,6 +582,171 @@ def carry_mse_terms(
     return loss, terms
 
 
+_SCALE_FLOOR_SQ = 1e-30   # the existing zero-scale floor, on the squared scale
+
+
+def _per_level_scales(config) -> bool:
+    lev = (config.T_resid_scale_lev, config.u_resid_scale_lev,
+           config.v_resid_scale_lev, config.q_resid_scale_lev)
+    if not any(lev):
+        return False
+    if not all(lev):
+        raise ValueError(
+            "per-level residual scales must be given for all of T, u, v, q "
+            "(T/u/v/q_resid_scale_lev), not a subset.")
+    return True
+
+
+#: The column-physics flux outputs the forecast loss reads, with the weights
+#: that read them (``_flux_loss_terms``: rsut = held_sw_up_toa, OLR =
+#: held_lw_up_toa, surface net SW / LW = held_sw_net_sfc / held_lw_net_sfc).
+_SCORED_FLUX_OUTPUTS = {
+    "sw_up_toa": ("w_flux_rsut", "w_bias_flux_rsut"),
+    "lw_up_toa": ("w_flux_olr", "w_bias_flux_olr"),
+    "sw_net_sfc": ("w_flux_sfc_sw", "w_bias_flux_sfc_sw"),
+    "lw_net_sfc": ("w_flux_sfc_lw", "w_bias_flux_sfc_lw"),
+}
+
+#: The state tendencies a learned column physics must always emit: what the
+#: dynamics advances and the state loss scores (T, q_v, u, v).
+STATE_TENDENCY_OUTPUTS = ("T", "q_v", "u", "v")
+
+
+def column_outputs_the_loss_reads(config: "LossConfig", *,
+                                  lane_writes_fluxes: bool,
+                                  lane_prognostics: tuple) -> tuple:
+    """Column-network output groups this loss can reach: the tendency of
+    every prognostic the lane's state carries and evolves
+    (``lane_prognostics``: the column-output group names among the lane's
+    state fields; always at least ``STATE_TENDENCY_OUTPUTS``) plus, when the
+    lane writes the network's radiation fluxes into the carry the flux loss
+    reads (``lane_writes_fluxes``), every flux a nonzero flux-loss weight
+    scores.  A tendency of a prognostic the lane evolves reaches the scored
+    state through the dynamics even when the loss does not score that
+    prognostic (lat-lon cloud water and rain); precipitation and the TOA
+    downward shortwave reach nothing.  A network built with only these
+    groups creates no weight the lane's wiring disconnects from the loss
+    (user 2026-11-06); whether a kept row has a nonzero gradient at a given
+    state (positivity fixers can zero a condensate column) is what
+    ``gradient_access_gate`` checks at run time."""
+    missing = [g for g in STATE_TENDENCY_OUTPUTS if g not in lane_prognostics]
+    if missing:
+        raise ValueError(f"lane_prognostics {tuple(lane_prognostics)!r} lacks "
+                         f"the scored state {missing}")
+    extra = tuple(g for g in lane_prognostics if g not in STATE_TENDENCY_OUTPUTS)
+    fluxes = tuple(g for g, ws in _SCORED_FLUX_OUTPUTS.items()
+                   if lane_writes_fluxes
+                   and any(float(getattr(config, w)) != 0.0 for w in ws))
+    return STATE_TENDENCY_OUTPUTS + extra + fluxes
+
+
+def check_q_resid_scale_lev_floor(config) -> None:
+    """Raise unless a config using per-level scales names a valid humidity
+    floor; a no-op otherwise.  Called at config build and again in the loss."""
+    if not _per_level_scales(config):
+        return
+    f = config.q_resid_scale_lev_floor
+    if f is None:
+        raise ValueError(
+            "per-level residual scales need q_resid_scale_lev_floor set "
+            "explicitly (kg/kg; 0.0 = no floor).")
+    if not (isinstance(f, (int, float)) and not isinstance(f, bool)
+            and math.isfinite(f) and f >= 0.0):
+        raise ValueError(
+            f"q_resid_scale_lev_floor must be a finite number >= 0, got {f!r}.")
+
+
+def _inv_scale(per_level, nlev: int, name: str, floor: float = 0.0):
+    s = jnp.maximum(jnp.asarray(per_level, dtype=jnp.float64), floor)
+    if s.shape != (nlev,):
+        raise ValueError(f"{name} has {s.shape[0]} entries, the model has {nlev} levels.")
+    return 1.0 / jnp.sqrt(jnp.maximum(s ** 2, _SCALE_FLOOR_SQ))
+
+
+def _carry_terms_per_level(pred_carry, target_carry, lev_w, lat_weights,
+                           config, loss, terms):
+    """``carry_mse_terms`` with a per-level 6 h residual scale per variable.
+
+    Each variable's error is divided by its level's scale BEFORE the level
+    weighting and the area mean, so MSE ~ (d/s)^2, bias ~ mean(d/s)^2 and
+    CRPS ~ |d|/s with the same weights as the scalar-scale path."""
+    nlev = lev_w.shape[0]
+    check_q_resid_scale_lev_floor(config)
+
+    def _add(name, x):
+        nonlocal loss
+        terms[name] = x
+        loss = loss + x
+
+    ps_inv = 1.0 / max(config.ps_resid_scale ** 2, _SCALE_FLOOR_SQ) ** 0.5
+    fields = (
+        ("T", pred_carry.T - target_carry.T,
+         _inv_scale(config.T_resid_scale_lev, nlev, "T_resid_scale_lev"),
+         config.w_T, config.w_bias_T, config.w_crps_T, True),
+        ("u", pred_carry.u - target_carry.u,
+         _inv_scale(config.u_resid_scale_lev, nlev, "u_resid_scale_lev"),
+         config.w_u, config.w_bias_u, config.w_crps_u, True),
+        ("v", pred_carry.v - target_carry.v,
+         _inv_scale(config.v_resid_scale_lev, nlev, "v_resid_scale_lev"),
+         config.w_v, config.w_bias_v, config.w_crps_v, True),
+        ("q", pred_carry.q_v - target_carry.q_v,
+         _inv_scale(config.q_resid_scale_lev, nlev, "q_resid_scale_lev",
+                    floor=float(config.q_resid_scale_lev_floor)),
+         config.w_q, 0.0, config.w_crps_q, True),
+        ("ps", pred_carry.p_s - target_carry.p_s, ps_inv,
+         config.w_ps, config.w_bias_ps, config.w_crps_ps, False),
+    )
+    for name, d, inv, w, wb, wc, levelled in fields:
+        x = d * inv
+        lw = lev_w if levelled else 1.0
+        _add(f"mse_{name}", w * _lat_weighted_mean(x ** 2 * lw, lat_weights))
+        if wb > 0.0:
+            _add(f"bias_{name}", wb * _lat_weighted_mean(x * lw, lat_weights) ** 2)
+        if wc > 0.0:
+            _add(f"crps_{name}", wc * _lat_weighted_mean(jnp.abs(x) * lw, lat_weights))
+    if _any_flux_weight(config):
+        _add("flux", radiation_flux_loss(
+            pred_carry, target_carry, lat_weights=lat_weights, config=config))
+    return loss, terms
+
+
+SURFACE_LOSS_KEYS = ("t2m", "u10", "v10", "mslp")
+
+
+def surface_field_terms(pred_fields, target_fields, valid, lat_weights,
+                        config: LossConfig = LossConfig()) -> tuple[jax.Array, dict]:
+    """MSE + bias + CRPS on the near-surface WB2 fields, as ``(loss, terms)``.
+
+    ``pred_fields`` are diagnosed from the predicted state by the WB2 eval's
+    own diagnosis; ``target_fields`` are ERA5 on the same model grid;
+    ``valid`` is the diagnosis' own above-ground mask. Each field is scaled
+    by its own 6 h residual scale."""
+    loss = jnp.asarray(0.0)
+    terms = {}
+    for key in SURFACE_LOSS_KEYS:
+        w, wb, wc = (getattr(config, f"w_{key}"), getattr(config, f"w_bias_{key}"),
+                     getattr(config, f"w_crps_{key}"))
+        if w <= 0.0 and wb <= 0.0 and wc <= 0.0:
+            continue
+        s = getattr(config, f"{key}_resid_scale")
+        if not s > 0.0:
+            raise ValueError(f"w_*_{key} > 0 needs {key}_resid_scale > 0, got {s!r}.")
+        m = jnp.asarray(valid[key], dtype=jnp.float64)
+        msum = _lat_weighted_mean(m, lat_weights)
+        x = (pred_fields[key] - target_fields[key]) / s
+
+        def _mean(f):
+            return _lat_weighted_mean(f * m, lat_weights) / msum
+
+        for name, wt, val in ((f"mse_{key}", w, lambda: _mean(x ** 2)),
+                              (f"bias_{key}", wb, lambda: _mean(x) ** 2),
+                              (f"crps_{key}", wc, lambda: _mean(jnp.abs(x)))):
+            if wt > 0.0:
+                terms[name] = wt * val()
+                loss = loss + terms[name]
+    return loss, terms
+
+
 def carry_mse(
     pred_carry,
     target_carry,
@@ -584,9 +825,8 @@ def combined_loss(
         Latitude weights forwarded to ``carry_mse``.  When ``grid`` is
         a ``GaussianGrid``, falls back to ``grid.weights`` if not
         provided — that's the right area weighting for the bias term
-        when ``config.w_bias_* > 0``.  Pass explicit weights for
-        cubed-sphere / lat-lon grids; ``None`` is OK on cubed-sphere
-        where cells have approximately equal area.
+        when ``config.w_bias_* > 0``; on the cubed sphere the default is
+        the per-cell area (:func:`grid_area_weights`).
     config : LossConfig
 
     Returns
@@ -594,7 +834,7 @@ def combined_loss(
     scalar — total loss
     """
     if lat_weights is None and grid is not None:
-        lat_weights = getattr(grid, "weights", None)
+        lat_weights = grid_area_weights(grid)
 
     return combined_loss_terms(pred_carry, target_carry, sigma_full,
                                grid=grid, lat_weights=lat_weights,
@@ -612,7 +852,17 @@ def combined_loss_terms(
     """``combined_loss`` plus its weighted terms (``carry_mse_terms`` names and
     ``spectral``), as ``(loss, terms)``; ``loss`` is the same value."""
     if lat_weights is None and grid is not None:
-        lat_weights = getattr(grid, "weights", None)
+        lat_weights = grid_area_weights(grid)
+    if getattr(grid, "edgesOnCell", None) is not None:
+        # MPAS: edge-normal winds -> cell (u, v) on BOTH sides, then the
+        # shared terms.  The carry holds no radiation fluxes and the mesh
+        # has no spherical-harmonic transform.
+        if _any_flux_weight(config) or config.spectral_weight > 0.0:
+            raise ValueError("on the MPAS mesh the loss scores the state only: "
+                             "w_flux_* / w_bias_flux_* and spectral_weight "
+                             "must be 0")
+        pred_carry = _mpas_cell_view(pred_carry, grid)
+        target_carry = _mpas_cell_view(target_carry, grid)
 
     loss, terms = carry_mse_terms(
         pred_carry, target_carry, sigma_full,

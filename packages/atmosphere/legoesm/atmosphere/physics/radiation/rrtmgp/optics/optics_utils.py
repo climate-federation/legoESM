@@ -28,6 +28,7 @@ import jax.numpy as jnp
 Array: TypeAlias = jax.Array
 
 
+@jax.tree_util.register_dataclass
 @dataclasses.dataclass
 class IndexAndWeight:
   """Wrapper for a pair of index tensor and associated interpolation weight."""
@@ -38,6 +39,7 @@ class IndexAndWeight:
   weight: Array
 
 
+@jax.tree_util.register_dataclass
 @dataclasses.dataclass
 class Interpolant:
   """Wrapper for a single dimension interpolant."""

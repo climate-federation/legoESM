@@ -29,6 +29,43 @@ def _fields(out):
     return {f: np.asarray(getattr(out, f)) for f in ("dT_dt", "dq_v_dt", "dq_c_dt", "du_dt", "Kh")}
 
 
+# --- friction_heating ------------------------------------------------------------
+def test_friction_heat_moves_within_the_column():
+    """"column" takes the heat of the lost wind energy out of the layers that lost it and gives
+    the same amount evenly per mass to the layers the energy fixer reaches; nothing else moves
+    in one call, and the column's energy closes."""
+    from legoesm.atmosphere.physics._shared import ke_dissipation_heating
+    kw, dt = budget_t._column(), budget_t.CLUBB_DT
+    here, even = (budget_t._run(kw, dt=dt, cfg=_cfg(friction_heating=f)) for f in ("local", "column"))
+    for f in ("du_dt", "dv_dt", "dq_v_dt"):
+        np.testing.assert_array_equal(getattr(even, f), getattr(here, f), err_msg=f)
+    m = np.asarray((kw["p_half"][:, 1:] - kw["p_half"][:, :-1]) / constants.g)
+    ke = np.asarray(ke_dissipation_heating(kw["u"], kw["v"], here.du_dt, here.dv_dt, dt))
+    given = np.asarray(even.dT_dt - here.dT_dt) + ke
+    assert np.all((m * ke).sum(1) > 1e-6)
+    np.testing.assert_allclose((m * given).sum(1), (m * ke).sum(1), rtol=1e-9)
+    for g, k in zip(given, ke):
+        level = g.max()
+        assert np.all((np.abs(g - level) < 1e-9 * level + 1e-18) | (np.abs(g) < 1e-9 * level + 1e-18)), g
+        assert np.abs(level - k).max() > 0.5 * level                      # it did move
+    assert np.all(np.abs(budget_t._energy_residual(kw, even, dt)) < 1e-7)
+
+
+def test_friction_heat_over_the_column_needs_the_fixer():
+    """The bare call hands over a dT_dt without that heat; a driver without the column
+    fixer would lose the wind energy, so it refuses the choice."""
+    from legoesm.atmosphere.physics._shared import ke_dissipation_heating
+    kw, dt = budget_t._column(), budget_t.CLUBB_DT
+    here, even = (_step(kw, _bare(friction_heating=f)) for f in ("local", "column"))
+    ke = np.asarray(ke_dissipation_heating(kw["u"], kw["v"], here[0], here[1], dt))
+    assert ke.max() > 1e-7
+    np.testing.assert_allclose(np.asarray(here[2] - even[2]), ke, atol=1e-9 * ke.max())
+    with pytest.raises(ValueError, match="no column energy fixer"):
+        clubb_mod.integrate_clubb_column(
+            kw["u"], kw["v"], kw["T"], kw["q_v"], kw["p_full"], kw["p_half"], kw["z_full"], kw["z_half"],
+            kw["T_sfc"], kw["q_sfc"], dt, 1, _bare(friction_heating="column"))
+
+
 # --- mixing_length_thvm --------------------------------------------------------
 def test_mixing_length_default_is_host_and_unchanged():
     assert clubb_mod.MIXING_LENGTH_THVM == ("host", "clubb")
@@ -451,10 +488,12 @@ def _errors(cfg, name):
     ("--clubb-host-thetal-form", "clubb_host_thetal_form", "host_thetal_form", "cam22", "cam21"),
     ("--clubb-rcm-supersat", "clubb_rcm_supersat", "rcm_supersat", "cam21", "off"),
     ("--clubb-hydrometeor-mixing", "clubb_hydrometeor_mixing", "hydrometeor_mixing", "cam6", "off"),
+    ("--clubb-levels", "clubb_levels", "levels", "cesm", "release"),
+    ("--clubb-friction-heating", "clubb_friction_heating", "friction_heating", "column", "local"),
 ])
 def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
-    from legoesm.driver.config import CLUBB_HOST_CHOICES
+    from legoesm.driver.config import CLUBB_HOST_CHOICES, CLUBB_LIQUID_CHOICES
     from legoesm.driver.physics_pipeline import turbulence_config_for
     assert CLUBB_HOST_CHOICES[field] == (leaf, (default, value))
     cfg = _exp([flag, value])
@@ -468,13 +507,21 @@ def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
         _exp([flag, "nonsense"])
     for bad in (cfg._replace(**{field: "nonsense"}),
                 cfg._replace(turbulence="louis", clubb_prognostic=False, clubb_liquid_partition=False),
-                cfg._replace(clubb_liquid_partition=False),
                 cfg._replace(clubb_prognostic=False, clubb_liquid_partition=False)):
         assert _errors(bad, field), bad
-    with pytest.raises(ValueError, match=field):
-        turbulence_config_for(cfg._replace(**{field: "nonsense"}))
-    with pytest.raises(ValueError, match=field):
-        turbulence_config_for(cfg._replace(clubb_liquid_partition=False))
+        with pytest.raises(ValueError, match=field):
+            turbulence_config_for(bad)
+    # all but the mixing of the host's own tracers act on the closure's cloud liquid
+    assert (field in CLUBB_LIQUID_CHOICES) == (field not in (
+        "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating"))
+    bare = cfg._replace(clubb_liquid_partition=False)
+    if field in CLUBB_LIQUID_CHOICES:
+        assert _errors(bare, field)
+        with pytest.raises(ValueError, match=field):
+            turbulence_config_for(bare)
+    else:
+        assert not _errors(bare, field)
+        assert getattr(turbulence_config_for(bare).clubb, leaf) == value
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
     with pytest.raises(ValueError, match=field):
         turbulence_config_for(cfg._replace(turbulence_override=TurbulenceConfig(

@@ -96,6 +96,36 @@ def test_physics_axis_reaches_experiment_config(yaml_key, ec_field, value):
     )
 
 
+@pytest.mark.parametrize("scheme, option, value", [
+    ("thompson", "smoothing", "wrf"),
+    ("thompson_aerosol", "nifa_layer_source", 5000.0),
+])
+def test_thompson_and_its_options_are_selectable(scheme, option, value):
+    """``legoesm run`` takes both Thompson schemes, with and without options, and
+    a run configured this way passes the driver's own validation."""
+    run = {"grid": {"type": "icosahedral", "resolution": 3, "n_levels": 26},
+           "atmosphere": {"dynamics": "hydrostatic", "discretization": "mpas"},
+           "physics": {"microphysics": scheme}}
+    ec = _ec(run)
+    ec.validate_strict()
+    assert ec.microphysics == scheme and getattr(ec, scheme) is None
+    block = {option: value}
+    if scheme == "thompson_aerosol":
+        block.update(nifa_layer_p_top_pa=82000.0, nifa_layer_p_bottom_pa=90000.0)
+    ec = _ec({**run, "physics": {"microphysics": scheme, scheme: block}})
+    ec.validate_strict()
+    assert getattr(getattr(ec, scheme), option) == value
+    with pytest.raises(ValueError, match="unknown"):
+        _ec({**run, "physics": {"microphysics": scheme, scheme: {"no_such_option": 1}}})
+    with pytest.raises(ValueError, match=f"{scheme} block requires"):
+        _ec({**run, "physics": {"microphysics": "kessler", scheme: block}}).validate_strict()
+
+
+def test_icon_cloud_cover_block_reaches_experiment_config():
+    ec = _ec({"physics": {"clouds": "icon_koe", "icon_koe": {}}})
+    assert ec.icon_koe == type(ec.icon_koe)() and ec.icon_koe is not None
+
+
 def test_absent_physics_block_preserves_defaults():
     """A config with no ``physics:`` block must resolve exactly as before the
     mapping existed — the defaults here mirror the ExperimentConfig fields."""

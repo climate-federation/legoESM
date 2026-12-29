@@ -74,7 +74,7 @@ def main():
     with netCDF4.Dataset(a.prescribed) as d:
         prescribed = on_model_columns(np.ma.filled(d['LAI'][:], np.nan), d['lat'][:], d['lon'][:],
                                       np.degrees(ex.lat), np.degrees(ex.lon))
-    observed = T.load_leaf_area(cfg, ex, a.years)
+    observed = dict(zip(a.years, T.load_observed(cfg, ex, a.years, np.arange(ex.n))[0]['LAI']))
     out, lcma = Path(a.out), float(ex.model.carbon.LCMA)
     out.mkdir(parents=True, exist_ok=True)
     with np.load(Path(a.source) / f'restart_{a.carbon_of}_d000h00.npz', allow_pickle=False) as d:
