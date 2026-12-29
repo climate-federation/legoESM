@@ -647,7 +647,8 @@ class TestSpectralPEConvectiveDrying:
             microphysics=MicrophysicsConfig(scheme="none"),
             gravity_wave_drag=GravityWaveDragConfig(scheme="none"),
         )
-        physics_fn = make_physics(cfg, model_type="spectral_pe", dt=300.0)
+        physics_fn = make_physics(cfg, model_type="spectral_pe", dt=300.0,
+                                  surface_bulk_coeffs=None)
 
         config = SpectralPEConfig(
             hyperdiff_coeff=self._proper_hyperdiff(grid),
