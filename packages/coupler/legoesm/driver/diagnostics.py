@@ -1255,6 +1255,7 @@ class DiagnosticCollector:
         q_g=None,
         t_low_mean=None,
         cell_area=None,
+        q_h=None,
     ) -> None:
         """Collect diagnostics at a diagnostic interval.
 
@@ -1437,7 +1438,7 @@ class DiagnosticCollector:
             dp=self._dp(state.p_s.data),
             # the arrays handed in: a gathered state carries no tracers
             condensate=all_condensate(state, self.condensate_mass, dict(
-                q_c=q_c, q_r=q_r, q_i=q_i, q_s=q_s, q_g=q_g)),
+                q_c=q_c, q_r=q_r, q_i=q_i, q_s=q_s, q_g=q_g, q_h=q_h)),
         )
 
         # Monthly means

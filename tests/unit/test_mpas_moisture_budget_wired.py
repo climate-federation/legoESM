@@ -189,7 +189,7 @@ def test_cloud_in_the_air_is_storage_not_a_leak(global_fields):
     d._mpi_world_size, d._grid_global = 2 if global_fields else 1, _Grid(ncol)
     kw = _kw(ncol, precip_mm_day=0.0, hfls_w_m2=0.0, evspsbl=jnp.zeros((ncol,)))
     f = lambda x: jnp.full((ncol, nlev), x)
-    for day, x in ((0.0, 0.0), (1.0, 1e-3)):
+    for day, x in ((0.0, 5e-4), (1.0, 1e-3)):
         tr = {"q_v": 0.01 - 3 * x, "q_c": x, "q_i": x, "q_h": x, "q_s": 5 * x}
         if global_fields:
             kw = {**kw, "q_v": f(tr["q_v"]), "p_s": d.state.p_s.data, "condensate": f(3 * x)}

@@ -266,7 +266,7 @@ def test_vapour_that_becomes_cloud_is_no_leak():
                      elapsed_seconds=day * 86400.0, condensate=qc)
         return t
 
-    t = run(q(0.0), q(0.001))
+    t = run(q(0.002), q(0.003))
     assert abs(t.residual[-1]) < 1e-3                 # fp32 store of 100 kg/m2
     assert run(None, None).residual[-1] == pytest.approx(
         0.001 * 1.0e5 / constants.g, rel=1e-3)        # vapour alone: 10 mm/day
