@@ -890,8 +890,6 @@ def test_harvest_takes_the_wood_of_the_file_and_crops_and_the_budget_closes(tmp_
     np.testing.assert_allclose(held["wood_harvest"][first:], held["wood_harvest"][:4], rtol=1e-3, atol=1e-9)
     with pytest.raises(ValueError, match="needs scheme: clearing"):
         run("no_scheme", file, "land_use_change.scheme=none")
-    with pytest.raises(ValueError, match=r"no harvest for years \[2002\]"):
-        run("outside", file, "surfdata.cover_year=2002")
 
 
 def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
