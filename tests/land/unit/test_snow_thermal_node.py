@@ -666,7 +666,10 @@ def test_snow_falling_on_warm_ground_does_not_arrive_warm():
                 + constants.c_pi * s.snow_depth * (s.T_snow - _TF))
 
     dE = E(s1, s1.theta_soil) - E(st, s1.theta_soil)
-    expect = (sfc.G_soil + (sfc.lhflx - r1.lhflx) + cfg.thermal.Q_geothermal) * dt
+    # the ground pays the cost of sublimation; what evaporates less than the solve asked
+    # for goes to the air
+    ground = (sfc.lhflx - r1.lhflx) - (r1.shflx - sfc.shflx)
+    expect = (sfc.G_soil + ground + cfg.thermal.Q_geothermal) * dt
     np.testing.assert_allclose(np.asarray(dE), np.asarray(expect),
                                rtol=1e-9, atol=1e-3)
 
