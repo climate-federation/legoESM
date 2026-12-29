@@ -142,7 +142,7 @@ def test_the_delivery_is_refused_where_nothing_reads_it():
 def test_every_other_land_takes_the_delivery_and_exports_its_own_albedo(land, feedback):
     """The bulk surface, a canopy without brightness parameters (the coupler's) and
     snow by elevation, whose bands share the delivery: absorbed = delivered, and
-    the ground stores the same heat; the albedo handed on is that of the land's
+    more of it warms the ground; the albedo handed on is that of the land's
     snow, not the one of the light it was given."""
     from legoesm.land.snow_bands import ElevationSnowBandConfig
     from legoesm.land.surface_scheme import SimpleSEBConfig
@@ -160,10 +160,6 @@ def test_every_other_land_takes_the_delivery_and_exports_its_own_albedo(land, fe
         f = _forcing()._replace(sw_down=jnp.full(NCOL, sw_down), sw_net=sw_net)
         return step_multilayer_land_with_diagnostics(
             state, f, cfg, 1.0, 600.0, lat=jnp.full(NCOL, 1.2))
-
-    def heat(out):          # into the column and stored there [W/m2], from what the air sees
-        _, resp, _, sfc = out
-        return np.asarray(resp.shflx + resp.lhflx + sfc.G_soil)
 
     dark, light = 0.2, 0.95
     for sw_down in (600.0, 0.5):
