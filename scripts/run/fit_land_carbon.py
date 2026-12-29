@@ -138,7 +138,8 @@ PRIOR_WIDTH = {'leaf_capacity_scale': .35, 'stomatal_slope_scale': .25, 'C_wood'
 
 def steepness(slopes, values, is_first, misfit):
     """Largest slope of each place-year per unit of the network's output (see :func:`place_values`),
-    over its own misfit or the mean one if that is larger: a well fitted place has little misfit left."""
+    over its own misfit or the mean one if that is larger: a well fitted place has little misfit left.
+    ``misfit`` is NaN where a place-year is left out already."""
     spec, each = __param_spec__['CarbonConfig']['params'], [np.where(is_first, a, 0.) for a in slopes['initial'].values()]
     for name, slope in slopes['parameters'].items():
         (lo, hi), v = spec[name]['bounds'], values['parameters'][name]
@@ -599,7 +600,7 @@ def train(cfg, out, stop_at=np.inf):
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
         bad = broken(shares)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((each, g)))), axis=0)
-        steep = steepness(g, values, is_first, sum(each.values()))
+        steep = steepness(g, values, is_first, np.where(bad, np.nan, sum(each.values())))
         bad |= steep > STEEPNESS_CAP                           # a finite slope can explode as well
         left_out = [(years[ys[k // n]], int(places[k % n])) for k in np.flatnonzero(bad)]
         unsolved = float(shares['unsolved'][~bad].mean()) if not bad.all() else 1.

@@ -243,27 +243,28 @@ def test_nothing_starts_after_the_stop_time(cfg, tmp_path):
 
 @pytest.mark.parametrize('kind', ['failed', 'nan', 'steep'])
 def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind):
+    """Kind 'steep': beside a place with an infinite misfit, which must not hide it by raising the mean misfit."""
     monkeypatch.setattr(T, 'FAILED_SHARE', .05)
-    world = cfg['world']; places = T.training_places(cfg, world)
-    victim = (float(world.forcing(2003, places)[0, 7]), 0)
+    world = cfg['world']; places = T.training_places(cfg, world); victims = [7, 9] if kind == 'steep' else [7]
+    marks = world.forcing(2003, places)[0, victims]
     if kind != 'failed':
         def balance(values, batch, start):
             monthly, shares, end = leaf_balance(values, batch._replace(model=None), start)
             leaf = monthly['LAI']
             steep = leaf + 1e9 * (leaf - jax.lax.stop_gradient(leaf))        # the same leaves, their slope a billion times as large
-            monthly['LAI'] = jnp.where(batch.model > 0, jnp.nan if kind == 'nan' else steep, leaf)
+            monthly['LAI'] = jnp.select([batch.model == 1., batch.model == 2.], [jnp.nan if kind == 'nan' else steep, jnp.inf], leaf)
             return monthly, shares, end
         monkeypatch.setattr(T, 'forward_year', balance)
-    world.failing = {victim: 1.}
+    world.failing = {(float(x), 0): 1. + i for i, x in enumerate(marks)}
     T.train({**cfg, 'updates': 1}, tmp_path / 'a')
-    assert rows(tmp_path / 'a')[0]['left_out'] == [[2003, int(places[7])]]
-    # The same fit with that place-year weighted zero: its misfit and gradient are then exactly zero.
+    assert rows(tmp_path / 'a')[0]['left_out'] == [[2003, int(places[v])] for v in victims]
+    # The same fit with those place-years weighted zero: their misfit and gradient are then exactly zero.
     world.failing = {}
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
     monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     real = T.misfit_gradient
     def unobserved(values, batch, start, target, weight, light):
-        weight = {k: np.where(np.asarray(batch.forcing[0]) == victim[0], 0., w) for k, w in weight.items()}
+        weight = {k: np.where(np.isin(np.asarray(batch.forcing[0]), marks), 0., w) for k, w in weight.items()}
         return real(values, batch, start, target, weight, light)
     monkeypatch.setattr(T, 'misfit_gradient', unobserved)
     T.train({**cfg, 'updates': 1}, tmp_path / 'b')
@@ -274,14 +275,15 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
 
 
 def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit():
-    """Pools count in the first year only; a place with little misfit left is measured by the mean one."""
+    """Pools count in the first year only; a place with little misfit left is measured by the mean one,
+    to which a place that is left out already (NaN) adds nothing."""
     rng, n = np.random.default_rng(0), len(T.PARAMETERS + T.INITIAL_POOLS)
     values, chain = jax.vjp(lambda delta: T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta),
                             jnp.asarray(rng.normal(size=(8, n))))                    # the network's output itself
     slopes = jax.tree.map(lambda v: rng.normal(size=8), values)
-    is_first, misfit = np.repeat([True, False], 4), np.array([1., 2., 3., 1e-9, 1., 2., 3., 4.])
+    is_first, misfit = np.repeat([True, False], 4), np.array([1., 2., 3., 1e-9, 1., 2., 3., np.nan])
     used = {**slopes, 'initial': {k: a * is_first for k, a in slopes['initial'].items()}}
-    expected = np.abs(chain(jax.tree.map(jnp.asarray, used))[0]).max(1) / np.maximum(misfit, misfit.mean())
+    expected = np.abs(chain(jax.tree.map(jnp.asarray, used))[0]).max(1) / np.maximum(misfit, misfit[:-1].mean())
     np.testing.assert_allclose(T.steepness(slopes, values, is_first, misfit), expected, rtol=1e-12)
 
 
