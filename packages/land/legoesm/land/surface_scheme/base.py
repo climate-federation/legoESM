@@ -214,10 +214,11 @@ class SurfaceFluxOutput(NamedTuple):
     # conservation, diagnostic).  None for the bulk snowpack.
     snow_T_top_excess: jax.Array | None = None
     # Layered snowpack only, for the column energy budget: enthalpy carried into
-    # the pack by mass (snowfall, frost, rain) minus that leaving it (sublimated
-    # ice, drainage incl. any liquid above T_freeze) [J/m^2, relative to ice at
-    # T_freeze]; and the ground heat flux the pack+soil column received, Robin
-    # term included [W/m^2, positive into the ground].  Pack enthalpy + soil
+    # the pack by mass and not paid by the air (fusion heat of the rain, drainage
+    # incl. any liquid above T_freeze) [J/m^2, relative to ice at T_freeze]; and the
+    # heat the pack+soil column received from above, Rn - SH - LH: the ground heat
+    # flux, Robin term included, and what snowfall, rain on snow and sublimated ice
+    # bring relative to T_freeze [W/m^2, positive into the ground].  Pack enthalpy + soil
     # sensible energy change by dt*(snow_ground_heat_applied + geothermal) +
     # snow_advected_heat.  Melt water enters the soil carrying no heat (same
     # convention as rain infiltration), so the drainage enthalpy leaves the column.

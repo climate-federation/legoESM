@@ -208,3 +208,18 @@ def test_read_luh3_days_as_calendar_years():
     ds = _synthetic_luh2_dataset(nyear=3).assign_coords(time=np.array([1150, 1151, 1174]) * 365.0)
     ds["time"].attrs.update(units="days since 0850-01-01 00:00:00", calendar="noleap")
     assert read_luh2_states(dataset=ds)["years"].tolist() == [2000, 2001, 2024]
+
+
+def test_forest_is_cleared_and_regrows_in_the_same_cell():
+    """Shares of six cells: only cleared, only regrown, both (young forest is enough), both (it is not), forest that changes hands, no forest."""
+    from legoesm.land.surface_data.sources.luh2 import cleared_where_as_much_regrows
+    changes = {"primf_to_c3ann": [.1, 0, .05, .10, 0, 0], "secdf_to_pastr": [.1, 0, .06, .02, 0, 0], "secdf_to_c4ann": [0, 0, .02, 0, 0, 0],
+               "c3ann_to_secdf": [0, .2, .04, .05, 0, 0], "range_to_secdf": [0, 0, .02, .01, 0, 0],
+               "primf_to_secdf": [0, 0, 0, 0, .3, 0], "secdn_to_c3ann": [0, 0, 0, 0, 0, .3], "c3ann_to_secdn": [0, 0, 0, 0, 0, .3]}
+    got = cleared_where_as_much_regrows({k: np.array(v) for k, v in changes.items()}, young=3., old=20.)
+    np.testing.assert_allclose(got, [0, 0, .06 * 3, .02 * 3 + .04 * 20, 0, 0], rtol=1e-12)
+    # What the plant cover shows (the net loss) and this add up to all that is cleared.
+    cleared = sum(np.array(v) for k, v in changes.items() if k in ("primf_to_c3ann", "secdf_to_pastr", "secdf_to_c4ann"))
+    won = sum(np.array(v) for k, v in changes.items() if k in ("c3ann_to_secdf", "range_to_secdf"))
+    area = cleared_where_as_much_regrows({k: np.array(v) for k, v in changes.items()}, young=1., old=1.)
+    np.testing.assert_allclose(area + np.maximum(cleared - won, 0), cleared, rtol=1e-12)

@@ -35,7 +35,7 @@ def test_each_run_follows_the_calendar_as_the_protocol_says(run):
             co2 = 1700 if (args.co2_fixed_ppm, args.co2_file) == (277.58, "") else year
             assert (co2, driver.weather_year_of(args, year), driver.cover_year_of(args, year), args.burned_area_year or year) == tuple(k[i] for k in PROTOCOL[run]), year
     assert args.n_steps * args.dt == (2026 - first) * 365 * 86400 and args.restart_from == "state.npz"
-    assert config.physics == validate_config(copy.deepcopy(BASE)).physics and config.raw["land_use_change"] == {"scheme": "clearing"} and args.burned_area_file
+    assert config.physics == validate_config(copy.deepcopy(BASE)).physics and config.raw["land_use_change"]["scheme"] == "clearing" and config.raw["land_use_change"]["harvest_file"] and args.burned_area_file
     assert {v for tape in TAPES["tapes"] for v in tape["vars"]} <= set(driver._VAR_META)
     with pytest.raises(ValueError, match="has no years"):
         T.configuration(run, first - 1, 2025, "state.npz", BASE, TAPES)
@@ -137,7 +137,8 @@ def test_finished_years_enter_the_table_and_a_leak_stops_the_run(tmp_path, capsy
     from legoesm.grids.latlon import create_latlon_grid
     grid = create_latlon_grid(4)
     lat, lon = np.rad2deg(np.asarray(grid.lat2d)[:, 0]), np.rad2deg(np.asarray(grid.lon2d)[0])
-    flux = {"c_gpp": 6.0, "c_r_auto": 3.0, "c_unmet_npp_deficit": 0.5, "c_r_het": 1.0, "c_fire": 0.25, "f_luc": 0.25, "NBP": 2.0}
+    flux = {"c_gpp": 6.0, "c_r_auto": 3.0, "c_unmet_npp_deficit": 0.5, "c_r_het": 1.0, "c_fire": 0.25, "f_luc": 0.25, "NBP": 2.0,
+            "wood_harvest": 0.2, "wood_not_found": 0.01, "crop_harvest": 0.3}
     (tmp_path / "S3").mkdir()
 
     def finish(year, leak=0.0, fallback=0.01):

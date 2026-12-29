@@ -19,7 +19,8 @@ protocol (Sitch et al. 2024; GCB2026). They start from the last state of the spi
   from the state of the second; its earlier years are the other run's.
 - **Burned area** is an observed input, so it follows the calendar in every run but S0. The fires of a
   run still depend on its own fuel.
-- **Land use** ends in 2024 in the present data (LUH3); 2025 keeps the plant cover of 2024.
+- **Land use** is the plant cover and the harvest of wood and crops (`gcb2026_trendy_spinup_loop.md`). In the
+  present data (LUH3) the cover ends in 2024 and the harvest in 2023; the last year is repeated.
 - The land sink of the budget is S3 - S4 + S0.
 
 ## Run
@@ -36,7 +37,7 @@ of those three is run again from an earlier year, so must be the run that branch
 
 ## Checks
 After every job each finished year enters `years.csv` of its run: net uptake, photosynthesis,
-respiration, fire, release from cleared plants (PgC a year) and the carbon stocks (PgC). A run stops when
+respiration, fire, release from cleared and harvested plants, harvest (PgC a year) and the carbon stocks (PgC). A run stops when
 
 - the change of a column's carbon differs from the sum of its fluxes by more than 1e-6 of its
   photosynthesis, or
@@ -60,8 +61,9 @@ The record gives neither a rule for file names nor for the area the values refer
 `<MODEL>_<RUN>_<variable>.nc`, per area of land, with `oceanCoverFrac` for the rest.
 
 Two definitions differ from the list, as the files say: leaf and root litter share one pool, which is all in
-`cLitter` (the list puts root litter into `cSoil`), and the carbon of plants cleared on 1 January, which goes
-to the litter and the products at once, is in no `f...Litter` file. The sum of the pools and `nbp` hold both.
+`cLitter` (the list puts root litter into `cSoil`), and the carbon of cleared and harvested plants, which goes
+to the litter and the products, is in no `f...Litter` file. The sum of the pools and `nbp` hold both. Harvested crops
+are part of `cProduct` and `fLuc`; there is no separate `fHarvest`.
 
 Not available: nitrogen, values per plant type (all plants of a cell share one set of carbon pools), root
 respiration, fire by pool, dead wood (what dies is split at once: respired or into the soil), daily leaf area.

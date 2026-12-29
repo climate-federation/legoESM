@@ -25,7 +25,8 @@ from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.multilayer_land import (
     MultiLayerLandConfig, init_multilayer_land_state, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
-from legoesm.land.snow_column import SnowColumnState, column_enthalpy, total_water
+from legoesm.land.snow_column import (
+    SnowColumnState, column_enthalpy, snow_remap_compact, total_water)
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.surface_albedo import snow_cover_fraction
 from legoesm.land.soil_thermal import compute_heat_capacity
@@ -157,8 +158,12 @@ def test_layered_pack_plus_soil_energy_closes_without_ground_correction(swe):
     for s, s_new, resp, sfc in out:
         assert int(sfc.n_held) == 0
         excess = sfc.lhflx - resp.lhflx
-        to_air = resp.shflx - sfc.shflx
-        np.testing.assert_allclose(sfc.snow_ground_heat_applied, sfc.G_soil + excess - to_air,
+        # ... and the cold of the sublimated ice, at the top layer's temperature after the
+        # step's remap (wind 5 m/s), which the air pays
+        T_top = snow_remap_compact(_pack(s), dt, jnp.full(1, 5.0), cfg.snow_column.top_layer_max_m).T[:, 0]
+        cold = -resp.frozen_mass_flux * constants.c_pi * (T_top - constants.T_freeze)
+        to_air = resp.shflx - sfc.shflx + cold
+        np.testing.assert_allclose(sfc.snow_ground_heat_applied, sfc.G_soil + excess - to_air + cold,
                                    rtol=0, atol=1e-6)
         Cg = compute_heat_capacity(s.theta_soil, hc, tc) * grid.dz
         dE = (column_enthalpy(_pack(s_new)) - column_enthalpy(_pack(s))

@@ -43,7 +43,7 @@ unfused_radiation: false          # production value; run_coupled's own default 
 preset: aquaplanet                # coupler land tile off: the ATMOSPHERE owns land (user U1 2026-11-21)
 atm_owns_surface: true            # atmosphere multilayer land + two-leaf canopy on the geography grass
 couple_surface_fluxes: false      # the coupler's fluxes never replace the atmosphere's (U1)
-# couple_surface_radiation resolves false (forwarded only for ocean_ic woa)
+# couple_surface_radiation resolves false (the coupler steps no land here)
 # coupling_dt: CoupledConfig default 3600 s (no run_coupled key)
 ocean: dynamic                    # co-located MPAS ocean, wet where land fraction < 1
 ocean_nlev: 20

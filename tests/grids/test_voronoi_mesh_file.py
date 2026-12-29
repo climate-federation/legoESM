@@ -220,7 +220,7 @@ def test_cli_writes_a_loadable_float64_file(tmp_path, capsys):
     import importlib.util
     from pathlib import Path
     script = (Path(__file__).resolve().parents[2]
-              / "scripts" / "grids" / "save_mpas_mesh.py")
+              / "scripts" / "data" / "save_mpas_mesh.py")
     spec = importlib.util.spec_from_file_location("save_mpas_mesh", script)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

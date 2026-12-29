@@ -12,7 +12,7 @@ _AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
 _CAM6 = {
     "physics_height_form": "cam_fv", "cam_saturation_curves": "goff_gratch",
     "zm_parcel_heat_capacities": "cam6", "clubb_mixing_length_thvm": "clubb",
-    "clubb_host_thetal_form": "cam21", "clubb_friction_heating": "column", "clubb_rcm_supersat": "cam21", "clubb_levels": "cesm", "clubb_hydrometeor_mixing": "cam6", "morrison_mg2_snow_accretes_rain": True, "morrison_mg2_cam_inputs": True, "cam6_ozone_above_top": True, "orbit_year": 1979, "rrtmgp_gas_tables": "rrtmg_sw",
+    "clubb_host_thetal_form": "cam21", "clubb_friction_heating": "column", "clubb_surface_stress": "implicit", "clubb_rcm_supersat": "cam21", "clubb_levels": "cesm", "clubb_hydrometeor_mixing": "cam6", "morrison_mg2_snow_accretes_rain": True, "morrison_mg2_cam_inputs": True, "cam6_ozone_above_top": True, "orbit_year": 1979, "rrtmgp_gas_tables": "rrtmg_sw",
     "morrison_melt_sharpness": 40.0, "rrtmgp_ice_optics": "cam6_mitchell",
     "rrtmgp_liquid_optics": "cam6_gammadist", "sfc_emissivity": 1.0,
     "cloud_rad_incloud_cf_floor": 1.0e-4, "rad_held_heating_mass_rescale": True,
@@ -24,7 +24,7 @@ _CAM6 = {
     "cam_dry_adjustment": True, "cam_dew_limiter": True, "topo_smoothing": 0, "topo_zero_over_sea": False,
     "land_canopy_snow_masking": True, "land_canopy_snow": True,
     "land_canopy_two_stream_albedo": True, "surface_albedo_by_band": True,
-    "land_soil_heat_scheme": "clm5", "land_snow_scheme": "layered", "land_snow_layers": "clm5",
+    "land_soil_heat_scheme": "clm5",
     "land_ground_exchange": "clm5",
     "land_canopy_plant_types": 5, "land_canopy_plant_constants": "clm5",
     "land_canopy_sw_scheme": "clm5", "land_snow_albedo_scheme": "snicar",
@@ -62,6 +62,8 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
     prod, f = (_cfg(_AMIP / f"amip_production{s}.yaml") for s in ("", "_cam6_faithful"))
     assert {k: getattr(f, k) for k in _CAM6} == _CAM6
     assert not [k for k, v in _CAM6.items() if getattr(prod, k) == v]
+    # CLM5's five snow layers are production's too
+    assert {(c.land_snow_scheme, c.land_snow_layers) for c in (prod, f)} == {("layered", "clm5")}
     assert f.morrison_droplet_activation == "cam6_modal"
     assert f.tofd_beljaars and not f.morrison_do_graupel
     assert (prod.tofd_beljaars, prod.morrison_do_graupel) == (False, True)

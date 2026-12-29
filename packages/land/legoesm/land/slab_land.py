@@ -43,7 +43,7 @@ import jax.numpy as jnp
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.bucket_hydrology import partition_bucket_runoff
-from legoesm.land.canopy.radiative_transfer import broadband_albedo
+from legoesm.land.canopy.radiative_transfer import bands_absorbing, broadband_albedo
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
 from legoesm.land.config import LandConfig
@@ -682,6 +682,14 @@ def _step_land_canopy(
     # flux is charged L_s inside the solve; the leaves are charged L_v.  Snow is
     # a saturated surface: the bucket does not throttle it (beta = 1, as in the
     # SimpleSEB path).
+    band_albedo = (tuple(map(_flat, _snowy_bands(snow, snow_age)))
+                   if config.snow_albedo_feedback else None)
+    if forcing_flat.sw_net is not None:
+        # The radiation solve reflected with the albedo of an earlier export:
+        # absorb what it delivered, not what today's snow would.
+        band_albedo = bands_absorbing(
+            *(band_albedo or canopy_band_albedo(lp, T_soil_flat.shape[0])),
+            forcing_flat.sw_down, forcing_flat.sw_net, config.surface_scheme.sw_scheme)
     has_snow = snow_flat > 1e-6
     surface_out = compute_two_leaf_canopy_fluxes(
         T_soil_top=T_soil_flat,
@@ -699,8 +707,7 @@ def _step_land_canopy(
         LAI_override=LAI_override,
         w_frac_soil_evap=jnp.where(has_snow, 1.0, w_frac),
         ground_latent_heat=surface_latent_heat(T_soil_flat, has_snow),
-        band_albedo=(tuple(map(_flat, _snowy_bands(snow, snow_age)))
-                     if config.snow_albedo_feedback else None),
+        band_albedo=band_albedo,
     )
 
     # --- Slab post-flux: snow, bucket, T_soil dT/dt (flattened) ---
@@ -836,10 +843,14 @@ def _step_land_canopy(
     # The LW-derived radiometric ``T_surface`` is carried separately as T_rad.
     # (``T_soil_new`` remains the soil thermal prognostic in the land state.)
     response_T_surface     = _unflat(surface_out.T_canopy_air)
-    response_albedo        = (
-        broadband_albedo(*_snowy_bands(snow_new, snow_age_new),
-                         config.surface_scheme.sw_scheme)
-        if config.snow_albedo_feedback else _unflat(surface_out.albedo))
+    if config.snow_albedo_feedback:
+        response_albedo = broadband_albedo(*_snowy_bands(snow_new, snow_age_new),
+                                           config.surface_scheme.sw_scheme)
+    elif forcing.sw_net is None:
+        response_albedo = _unflat(surface_out.albedo)
+    else:       # its own: surface_out has that of the light it was given
+        response_albedo = _unflat(broadband_albedo(
+            *canopy_band_albedo(lp, T_soil_flat.shape[0]), config.surface_scheme.sw_scheme))
     response_emissivity    = _unflat(surface_out.emissivity)
     response_z0            = _unflat(surface_out.z0)
     response_q_surface     = _unflat(surface_out.q_surface)

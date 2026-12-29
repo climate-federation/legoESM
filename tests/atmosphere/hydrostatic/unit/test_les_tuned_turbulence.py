@@ -23,17 +23,17 @@ from legoesm.atmosphere.physics.turbulence.les_tuned import (
 # mynn25 (WRF MYNN-EDMF, R3) and ysu (WRF YSU + WRF surface layer, R4 vote X17)
 # have no tunable coefficients; clubb_lite is retired outside the LES-correction
 # campaign.
-_TUNED_SCHEMES = ["smagorinsky", "louis", "tke",
-                  "holtslag_boville", "edmf"]
+# "tke" routes to the WRF MYJ port (cbad26be55), which has no tuned set.
+_TUNED_SCHEMES = ["smagorinsky", "louis", "holtslag_boville", "edmf"]
 
 
 def test_yaml_exists_and_parses():
     # packaged resource resolves (raises if missing); loader validates fully
     _read_tuned_yaml_text(None)
     grouped = load_les_tuned_overrides()
-    # 6 flat scheme classes + CLUBB's nested CLUBBParams = 7 override groups
+    # 5 flat scheme classes + CLUBB's nested CLUBBParams = 6 override groups
     # (MYNN removed in R3; the YSU surrogate fit deleted with it, R4 X17)
-    assert len(grouped) == 7
+    assert len(grouped) == 6
     assert "CLUBBParams" in grouped        # CLUBB now tuned (nested)
     assert len(grouped["CLUBBParams"]) >= 30
 
