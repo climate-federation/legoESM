@@ -207,3 +207,47 @@ def test_flat_unforced_axial_angular_momentum_closes():
     before = aam(state)
     after = aam(model.step_hybrid_implicit(state, 300.))
     assert abs(after/before-1.) < 5.e-13
+
+
+@pytest.mark.parametrize('change', [dict(semi_implicit=True), dict(implicit_hyperdiff=True),
+    dict(spectral_filter_strength=.1), dict(dealiasing_fraction=.9)])
+def test_refuses_unsupported_filter_and_integrator_options(change):
+    model, state = setup()
+    model.config = model.config._replace(**change)
+    with pytest.raises(ValueError, match='explicit diffusion and the full spectral band'):
+        model.step_hybrid_implicit(state, 300.)
+
+
+def test_refuses_active_water():
+    model, state = setup()
+    state = state._replace(tracers={'q_v': state.tracers[bench.TRACER]})
+    with pytest.raises(ValueError, match='dry air and passive tracers'):
+        model.step_hybrid_implicit(state, 300.)
+
+
+def test_resolved_tracer_against_small_grid_explicit_control():
+    """The omitted forcing projection fails this comparison with legacy filtering."""
+    from legoesm.grids.gaussian import sh_analysis_3d
+    model, state = setup()
+    grid, coord = model.grid, model.sigma_coord
+    model.config = model.config._replace(time_integrator='ssp_rk54',
+        sponge_del2_nu_top_m2s=0., hyperdiff_coeff=hyperdiff_coeff_for_efold(grid, 1800.))
+    qhat = (((grid.ls == 5)&(grid.ms == 1))[:, None]
+            * jnp.linspace(.5, 1.5, coord.n_levels)[None, :]*.0001)
+    state = state._replace(tracers={bench.TRACER: state.tracers[bench.TRACER].replace(
+        data=.001+sh_synthesis_3d(grid, qhat))},
+        vor_hat=state.vor_hat.replace(data=((grid.ls == 4)&(grid.ms == 1))[:, None]
+            * jnp.ones((grid.n_sh, coord.n_levels), jnp.complex128)*1.e-5),
+        div_hat=state.div_hat.replace(data=(((grid.ls == 4)&(grid.ms == 2))[:, None]
+            * jnp.linspace(-1., 1., coord.n_levels)[None, :]*3.e-6).astype(jnp.complex128)))
+    implicit = model.step_hybrid_implicit(state, 300.)
+    explicit = state
+    for _ in range(5): explicit = model.step(explicit, 60.)
+    tails = []
+    for result in (explicit, implicit):
+        q = result.tracers[bench.TRACER].data
+        assert float(jnp.min(q)) > 0.
+        tail = q-sh_synthesis_3d(grid, sh_analysis_3d(grid, q))
+        tails.append(float(jnp.linalg.norm(tail)/jnp.linalg.norm(q)))
+    print('explicit60/implicit300 tracer unresolved fractions', tails, flush=True)
+    assert max(tails) < 5.e-12
