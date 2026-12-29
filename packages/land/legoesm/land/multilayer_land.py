@@ -1112,13 +1112,13 @@ def _step_multilayer_land_impl(
             _K_liq = hydraulic_conductivity(_psi_liq, theta_avail, config.hydraulics)
             if config.thermal.enable_freeze_thaw:
                 _K_liq = _K_liq * jnp.exp(soil_ice_log_impedance(T_soil, theta, config))
-            _kind = jnp.asarray(_lp_types.pft_dom).astype(jnp.int32).reshape(-1)
+            _plant_kind = jnp.asarray(_lp_types.pft_dom).astype(jnp.int32).reshape(-1)
             _psi_types, _stem = _soil_of(_psi_liq), _each(_lp_types.SAI_dom)
             _k_root = soil_to_root_conductance(
-                _kind, _each(_lp_types.LAI), _stem, _psi_types, _soil_of(_K_liq),
+                _plant_kind, _each(_lp_types.LAI), _stem, _psi_types, _soil_of(_K_liq),
                 grid.z_interface, PlantHydraulicsConfig())
             _plant_water = lambda *leaves: plant_water(  # noqa: E731
-                *leaves, _stem, _each(_lp_types.hc), _k_root, _psi_types, grid.z_node, _kind,
+                *leaves, _stem, _each(_lp_types.hc), _k_root, _psi_types, grid.z_node, _plant_kind,
                 PlantHydraulicsConfig())
         _w_types = jnp.clip(jnp.sum(_root_types, axis=-1), 0.0, 1.0)
         w_frac_rz = jnp.sum(_tiles.share * _w_types.reshape(ncol, _n_types), axis=1)
@@ -1290,7 +1290,7 @@ def _step_multilayer_land_impl(
         if _sw_scheme == "clm5":
             # The light goes to leaves and ground, and heat is exchanged, as the plants
             # above the snow stand over the snowy ground at the start of the step.
-            _share, *_above, _kind = _plants_above_snow(
+            _share, *_above, _plant_kind = _plants_above_snow(
                 lp, lp.LAI if LAI_override is None else LAI_override, snow, config,
                 _pack_depth(state, config))
             _light = clm5_canopy_light(
@@ -1298,7 +1298,7 @@ def _step_multilayer_land_impl(
                 [_ground_albedo(a, ib, _band, lp, config, forcing, _diffuse_share(forcing, ib),
                                 state.T_soil, grid.z_interface)
                  for ib, a in enumerate((_lp_soil.ALB_VIS, _lp_soil.ALB_NIR))],
-                _share, *_above, _kind, _snowy_canopy_share(
+                _share, *_above, _plant_kind, _snowy_canopy_share(
                     state.W_canopy_snow if _canopy_snow_on else None, lp,
                     lp.LAI if LAI_override is None else LAI_override, snow, config,
                     _pack_depth(state, config)))
