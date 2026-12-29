@@ -153,13 +153,15 @@ def blend_ice_ocean_forcing(
     state the ice integrated its atmospheric fluxes over, so ice + open water
     together receive exactly the incident flux (``A + (1-A) = 1``; codex r4);
     ``omip_sea_ice_surface_forcing`` keeps its original post-step contract.
+    One exception: the stress of ice with a rheology comes with the cover its momentum
+    equation has used (``TileResponse.ocean_stress_cover``) and is weighted with that.
     Partition:
 
     * open-ocean stress, evaporation, and heat/SW scale with ``f_open = 1 - A``;
     * ice basal heat, brine salt, melt/freeze freshwater, and ice stress are
       each added exactly ONCE, via :func:`ice_ocean_forcing_from_ice_response`
-      (its validated F11 sign conventions: ``tau_ice = -A*ocean_stress`` so the
-      core's ``-tau`` consumer applies ``+A*stress`` on the ocean);
+      (its validated F11 sign conventions: ``tau_ice = -cover*ocean_stress`` so the
+      core's ``-tau`` consumer applies ``+cover*stress`` on the ocean);
     * precipitation and runoff stay full-cell inputs UNLESS the ice model owns a
       snow reservoir (``ice_owns_snow_reservoir=True``, i.e. ``uses_new_physics``
       / the ``_thermo_v2`` path): a snow-reservoir ice model routes its

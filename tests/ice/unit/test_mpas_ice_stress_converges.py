@@ -17,7 +17,11 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids import horizontal_kinematics
 from legoesm.grids.voronoi import create_regional_voronoi_mesh, create_voronoi_mesh
 from legoesm.ice import dynamics
-from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
+from legoesm.parallel.voronoi_partition import (
+    build_local_mesh,
+    partition_voronoi_mesh,
+    reorder_voronoi_for_sharding,
+)
 
 pytestmark = pytest.mark.skipif(
     not jax.config.jax_enable_x64, reason="needs JAX_ENABLE_X64=1")
@@ -149,6 +153,31 @@ def test_solid_rotation_has_no_strain(kind):
         wind = np.cross(axis, r)
         eps = strain_rates(*(jnp.asarray(_dot(wind, b)) for b in (x, y)), mesh)
         assert max(float(jnp.max(jnp.abs(e))) for e in eps) * float(mesh.radius) < 1e-12
+
+
+def test_seam_of_a_periodic_channel_is_refused():
+    """The cells on its two sides touch but lie 40 degrees apart: NaN, not a wrong strain."""
+    mesh = create_regional_voronoi_mesh((0.0, 40.0), (55.0, 80.0), 300.0, periodic_x=True)
+    near = np.asarray(mesh.cellsOnCell)
+    lon = np.degrees(np.asarray(mesh.lonCell))
+    seam = np.any((near >= 0) & (np.abs(lon[near] - lon) > 20.0), axis=0)
+    ones = jnp.ones(lon.shape)
+    for field in strain_rates(ones, ones, mesh) + stress_divergence(ones, ones, ones, mesh):
+        lost = np.isnan(np.asarray(field))
+        assert np.array_equal(lost, seam) and 0 < seam.sum() < 0.5 * seam.size
+
+
+def test_cells_without_a_whole_triangle_carry_nothing():
+    """A part of the mesh without halo, down to a single cell: zero, not NaN."""
+    mesh = create_voronoi_mesh(2)
+    owner = np.minimum(np.arange(mesh.nCells), 2)
+    for rank, cells in ((0, 1), (2, mesh.nCells - 2)):
+        part = partition_voronoi_mesh(mesh, 3, rank, cell_owner=owner, halo_depth=0)
+        local = build_local_mesh(mesh, part)
+        assert local.latCell.shape == (cells,)
+        ones = jnp.ones(cells)
+        for field in strain_rates(ones, ones, local) + stress_divergence(ones, ones, ones, local):
+            assert np.all(np.isfinite(field)) and (cells > 1 or not np.any(field))
 
 
 @pytest.mark.parametrize("solver", [dynamics.evp_solver, dynamics.mevp_solver])
