@@ -438,9 +438,15 @@ def _water_books(lane, mpas, moves, charge):
             from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
                 latlon_face_ke_weights)
             grid, sigma, s0 = _latlon_setup()
-            s = _latlon_step(grid, sigma, s0._replace(
-                tracers={"q_v": jnp.full_like(s0.T, 0.01)}), True, fn,
-                fix_mass=True, vertical_form=lane.split()[1])
+            # smooth: grid-scale noise at the poles amplifies the round-off
+            # between the two compiled steps
+            s0 = s0._replace(
+                u=jnp.full_like(s0.u, 10.0), v=0.0 * s0.v, phis=0.0 * s0.phis,
+                p_s=jnp.full_like(s0.p_s, 1.0e5),
+                T=jnp.broadcast_to(s0.T.mean(1, keepdims=True), s0.T.shape),
+                tracers={"q_v": jnp.full_like(s0.T, 0.01)})
+            s = _latlon_step(grid, sigma, s0, True, fn, fix_mass=True,
+                             vertical_form=lane.split()[1])
             ke = (latlon_trisk_kinetic_energy(
                 s.u, s.v, *latlon_face_ke_weights(grid), jnp.asarray(grid.area))
                 if lane == "latlon as83" else 0.5 * (
