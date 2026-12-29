@@ -88,10 +88,11 @@ PARAMETERS = ('f_fol', 'f_root', 'f_lab', 'leaf_lifespan', 'tor_wood', 'tor_root
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
 INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
 
-# A place-year that breaks one of the first three is left out of the update and logged;
+# A place-year that fails or breaks one of the first three is left out of the update and logged;
 # more than FAILED_SHARE of them, or too many unsolved hours overall, stops the fit.
 UNSOLVED_CAP = .05                       # share of hours whose canopy solve did not converge
 UNDONE_CAP = 5e-3                        # share of hours the land step took back
+STEEPNESS_CAP = 100.                     # slope per unit of the network's output over the place-year's own misfit; sound ones: up to 4
 FAILED_SHARE = 1e-3
 UNSOLVED_MEAN_CAP = 1e-3
 
@@ -133,6 +134,15 @@ def place_values(network, reference, predictors):
 
 # Expected spread around the default; 1 for all others. The table values of the leaf traits are well observed.
 PRIOR_WIDTH = {'leaf_capacity_scale': .35, 'stomatal_slope_scale': .25, 'C_wood': 2.}
+
+
+def steepest(slopes, values):
+    """Largest slope of each place-year per unit of the network's output (see :func:`place_values`)."""
+    spec, each = __param_spec__['CarbonConfig']['params'], list(slopes['initial'].values())
+    for name, slope in slopes['parameters'].items():
+        (lo, hi), v = spec[name]['bounds'], values['parameters'][name]
+        each.append(slope * (v - lo) * (hi - v) / (hi - lo))
+    return np.abs(np.stack(each)).max(0)
 
 
 def prior(values):
@@ -588,6 +598,7 @@ def train(cfg, out, stop_at=np.inf):
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
         bad = broken(shares)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((each, g)))), axis=0)
+        bad |= steepest(g, values) > STEEPNESS_CAP * sum(each.values())      # a finite slope can explode as well
         left_out = [(years[ys[k // n]], int(places[k % n])) for k in np.flatnonzero(bad)]
         unsolved = float(shares['unsolved'][~bad].mean()) if not bad.all() else 1.
         if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:

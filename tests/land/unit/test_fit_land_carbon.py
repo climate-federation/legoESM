@@ -74,13 +74,18 @@ class World:
         return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1, 0)
 
 
+def compiled_anew():
+    """The gradient of the misfit under the land model of this test.  The lambda is what makes it new: jit
+    takes two wrappers of one function for the same and would reuse the trace of another test's land model."""
+    return eqx.filter_jit(eqx.filter_value_and_grad(lambda *a: T.misfit(*a), has_aux=True))
+
+
 @pytest.fixture
 def cfg(monkeypatch):
     world = World(None)
     monkeypatch.setattr(T, 'Experiment', lambda cfg: world)
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
-    # New compiled functions: jit would otherwise reuse the trace of another test's land model.
-    monkeypatch.setattr(T, 'misfit_gradient', eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True)))
+    monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     monkeypatch.setattr(T, 'run_year', eqx.filter_jit(leaf_balance))
     monkeypatch.setattr(T, 'identity', lambda cfg: np.arange(32, dtype=np.uint8))
     monkeypatch.setattr(T, 'load_observed', observations)
@@ -236,15 +241,17 @@ def test_nothing_starts_after_the_stop_time(cfg, tmp_path):
     assert not (tmp_path / 'latest.eqx').exists()
 
 
-@pytest.mark.parametrize('kind', ['failed', 'nan'])
+@pytest.mark.parametrize('kind', ['failed', 'nan', 'steep'])
 def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind):
     monkeypatch.setattr(T, 'FAILED_SHARE', .05)
     world = cfg['world']; places = T.training_places(cfg, world)
     victim = (float(world.forcing(2003, places)[0, 7]), 0)
-    if kind == 'nan':
+    if kind != 'failed':
         def balance(values, batch, start):
             monthly, shares, end = leaf_balance(values, batch._replace(model=None), start)
-            monthly['LAI'] = jnp.where(batch.model > 0, jnp.nan, monthly['LAI'])
+            leaf = monthly['LAI']
+            steep = leaf + 1e9 * (leaf - jax.lax.stop_gradient(leaf))        # the same leaves, their slope a billion times as large
+            monthly['LAI'] = jnp.where(batch.model > 0, jnp.nan if kind == 'nan' else steep, leaf)
             return monthly, shares, end
         monkeypatch.setattr(T, 'forward_year', balance)
     world.failing = {victim: 1.}
@@ -253,7 +260,7 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
     # The same fit with that place-year weighted zero: its misfit and gradient are then exactly zero.
     world.failing = {}
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
-    monkeypatch.setattr(T, 'misfit_gradient', eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True)))
+    monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     real = T.misfit_gradient
     def unobserved(values, batch, start, target, weight, light):
         weight = {k: np.where(np.asarray(batch.forcing[0]) == victim[0], 0., w) for k, w in weight.items()}
