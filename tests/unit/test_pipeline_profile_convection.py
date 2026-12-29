@@ -30,7 +30,7 @@ from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.convection.integration import (
     make_convection_physics,
 )
-from legoesm.grids.vertical import make_hybrid_levels
+from legoesm.grids.vertical import create_sigma_coordinate, make_hybrid_levels
 
 from scripts.validate.shared.pipeline_profile import (
     DT, NLEV, _make_setup, _zm_pipeline_land_step, zm_cmt_latlon_lift_case,
@@ -46,6 +46,11 @@ PROFILE_SCHEMES = (
 @pytest.fixture(scope="module")
 def setup():
     return _make_setup(NLEV)
+
+
+def _levels(hybrid, scheme):
+    """Sigma levels for the two schemes whose w comes from sigma continuity here."""
+    return create_sigma_coordinate(NLEV) if scheme in ("kain_fritsch", "kuo") else hybrid
 
 
 def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
@@ -289,6 +294,7 @@ class TestBridgeEquivalence:
     @pytest.mark.parametrize("scheme", PROFILE_SCHEMES + ("kuo",))
     def test_pipeline_matches_bridge(self, setup, scheme):
         grid, sigma, f, state = setup
+        sigma = _levels(sigma, scheme)
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, scheme)
         pipe_dT = out.dT_dt - base.dT_dt
@@ -331,6 +337,7 @@ def test_kf_wrf_variant_pipeline_matches_bridge(setup):
     (KainFritschConfig.variant) agree to roundoff."""
     from legoesm.atmosphere.physics.convection.config import KainFritschConfig
     grid, sigma, f, state = setup
+    sigma = _levels(sigma, "kain_fritsch")
 
     def step(scheme):
         config = ExperimentConfig(
@@ -386,6 +393,7 @@ class TestCarryAndFiring:
     @pytest.mark.parametrize("scheme", PROFILE_SCHEMES)
     def test_profile_carry_shape_stable(self, setup, scheme):
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, scheme)
         ncol = int(np.prod(f["p_s"].shape))
         out1 = _pipeline_step(grid, sigma, f, scheme)
         assert out1.conv_prog.shape == (ncol, NLEV)
@@ -398,6 +406,7 @@ class TestCarryAndFiring:
     )
     def test_scheme_fires_on_unstable_column(self, setup, scheme):
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, scheme)
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, scheme)
         assert float(jnp.max(jnp.abs(out.dT_dt - base.dT_dt))) > 1e-12
@@ -406,6 +415,7 @@ class TestCarryAndFiring:
         """Regression: the pipeline used to call Kuo without MC, leaving
         it permanently quiescent on resolved grids (fixed 2026-06-10)."""
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, "kuo")
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, "kuo")
         assert float(jnp.max(jnp.abs(out.dT_dt - base.dT_dt))) > 1e-12
