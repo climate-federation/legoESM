@@ -152,7 +152,7 @@ def _side(t, above, ln_p, T, col, continuum):
 
 def _sun(t, ln_p, below, cells, width):
     """The sun per g-point (112, ncol), as a share of the band's reference irradiance (adding up to 1 per band to the
-    tables' digits, 5e-5, and to 2e-6 over the spectrum, as in CAM), from the binary parameter at the band's reference layer.  Columns surface first (ncol, nz); ``cells``: (js, fs) per band of the lower and upper tables."""
+    tables' digits, 3e-4, and to 2e-6 over the spectrum, as in CAM), from the binary parameter at the band's reference layer.  Columns surface first (ncol, nz); ``cells``: (js, fs) per band of the lower and upper tables."""
     level = t.sun_level[:, None, None]
     always = level <= 1                                                              # the first level is a floor
     boundary = (_ROW_AT_1 - _ROWS_PER_LN_P * _LN_P_SHIFT - level) / _ROWS_PER_LN_P
