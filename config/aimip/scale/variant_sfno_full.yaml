@@ -54,3 +54,8 @@ dt_sfno: 21600.0
 # Suites that want the fixed 2-step ACE2 schedule set it to null themselves.
 aimip_chunk_windows: 0
 aimip_chunk_prefetch: false
+
+# The post-step filter also smooths ln(p_s): true because the existing networks
+# were trained that way. A new training should use false
+# (SFNOPrimitiveEquationConfig.filter_lnps).
+sfno_filter_lnps: true

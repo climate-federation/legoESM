@@ -668,9 +668,10 @@ def test_fill_4corners_direction_guard_and_non_vacuity(geo_sw):
     assert not np.array_equal(np.asarray(ok), np.asarray(q))
 
 
-def test_fill_4corners_rejects_float32(geo_sw):
+def test_fill_4corners_rejects_float16(geo_sw):
+    """float32 is a storage dtype of the duo lane, float16 is not."""
     with pytest.raises(TypeError, match="float64"):
-        duo.fill_4corners(jnp.asarray(_corner_field(geo_sw), jnp.float32),
+        duo.fill_4corners(jnp.asarray(_corner_field(geo_sw), jnp.float16),
                           1, geo_sw.npx, geo_sw.npy, geo_sw.bd)
 
 

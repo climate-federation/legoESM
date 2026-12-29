@@ -11,3 +11,8 @@ aimip_optimizer: muon_partitioned
 # each, which is comfortably within the autoregressive horizon SFNO
 # is normally trained on.
 dt_sfno: 21600.0
+
+# The post-step filter also smooths ln(p_s): true because the existing networks
+# were trained that way. A new training should use false
+# (SFNOPrimitiveEquationConfig.filter_lnps).
+sfno_filter_lnps: true
