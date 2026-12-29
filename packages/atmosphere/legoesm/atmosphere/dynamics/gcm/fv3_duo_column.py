@@ -542,7 +542,7 @@ class FV3DuoColumnModel:
             timers["dynamics"] += t1 - t0
         #: [J/m^2] of this step, + into the air: energy that crossed the
         #: surface with rain and evaporation (:meth:`_water_move_energy`);
-        #: None: fixer off, or physics moved no water
+        #: None: physics moved no water
         self.surface_water_energy = None
         # the fixer's window start rides into the jit only when it is on
         pre = bundle_pre if self.energy_fixer else None
@@ -722,10 +722,11 @@ class FV3DuoColumnModel:
         (fv_update_phys.F90:331-372), so the ``h = c_pd T + KE + phis`` of
         the layer comes and goes with it.  ``surface``: water that left the
         column as rain or entered it by evaporation, through the lowest
-        layer, ``h_low * sum(d delp)/g``; a real exchange, named and not
-        returned.  ``internal``: the rest, ``sum((h - h_low) d delp)/g``,
-        energy no process released (rain arriving in a warmer layer gets
-        that layer's ``h`` for nothing).  ``cols``: before the physics."""
+        layer, ``h_low * sum(d delp)/g``: what the mass rule exchanges (the
+        air's ``h``, not the water's own heat), named and not returned.
+        ``internal``: the rest, ``sum((h - h_low) d delp)/g``, energy no
+        process released (rain arriving in a warmer layer gets that layer's
+        ``h`` for nothing).  ``cols``: before the physics."""
         h = (constants.c_pd * cols.T.data
              + 0.5 * (cols.u.data ** 2 + cols.v.data ** 2)
              + cols.phis.data[:, None])
@@ -848,26 +849,27 @@ class FV3DuoColumnModel:
             akap=FV3_KAPPA, moist_cp=self.config.moist, nwat=self.nwat,
             water_mass=mass, hail_slot=hail)
         surface_energy = None
-        if bundle_pre is not None and q_dt_c:
-            # KNOWN DIFFERENCE from FV3, whose update leaves this energy in
-            # the air (its GFDL microphysics carries the heat of falling
-            # rain itself, do_sedi_heat): the energy of water moved INSIDE
-            # the column comes back as uniform heat.  CAM's fixer returns it
-            # one step later (its start energy is saved before the mass
-            # adjustment, physpkg.F90:1553, :1603).  MEASURED on the CAM6
-            # deck, C24 L32, 5 days from ERA5: +0.11 W/m^2 created.  With
-            # energy_fixer=False (and in apply_column_physics, the closed
-            # lane's rain) this lane is FV3's own update, held against the
-            # closed lane to 1e-12, and that energy stays in the air
+        if q_dt_c:
             ci = slice(self.ng, self.ng + self.n)
             internal, surface_energy = self._water_move_energy(
                 cols, faces["state"]["delp"][:, ci, ci],
                 st["delp"][:, ci, ci])
-            area = jnp.asarray(self.mesh.areaCell, dtype=internal.dtype)
-            air = jnp.sum(st["delp"][:, ci, ci], axis=-1).reshape(-1)
+        if surface_energy is not None and bundle_pre is not None:
+            # KNOWN DIFFERENCE from FV3, whose update leaves this energy in
+            # the air (its GFDL microphysics carries the heat of falling
+            # rain itself, do_sedi_heat): the energy of water moved INSIDE
+            # a column leaves that column again, the same dT in every layer.
+            # CAM's fixer takes it back over the whole globe, one step later
+            # (its start energy is saved before the mass adjustment,
+            # physpkg.F90:1553, :1603).  MEASURED on the CAM6
+            # deck, C24 L32, 5 days from ERA5: +0.11 W/m^2 created.  With
+            # energy_fixer=False (and in apply_column_physics, the closed
+            # lane's rain) this lane is FV3's own update, held against the
+            # closed lane to 1e-12, and that energy stays in the air
+            air = jnp.sum(st["delp"][:, ci, ci], axis=-1, keepdims=True)
             st["pt"] = st["pt"].at[:, ci, ci].add(
-                -jnp.sum(internal * area) * constants.g
-                / (constants.c_pd * jnp.sum(air * area)))
+                -internal.reshape(air.shape) * constants.g
+                / (constants.c_pd * air))
         q = self._positivity(st, q)
         new_bundle = self._rejoin(bundle, faces, st, press, q)
         sfc = (getattr(tend, "sw_net_sfc", None),

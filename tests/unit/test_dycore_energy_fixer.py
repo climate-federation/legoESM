@@ -265,14 +265,18 @@ def _duo_columns(field6):
     return jnp.reshape(jnp.asarray(field6)[:, ci, ci], (-1, DUO_KM))
 
 
-def _duo_energy(col, st):
-    """[J] on the state's own layer masses, which rain takes off the hybrid
-    coordinate until the next remap."""
+def _duo_column_energy(st):
+    """[J/m^2] on the state's own layer masses, which rain takes off the
+    hybrid coordinate until the next remap."""
     ke = 0.5 * (st.u.data ** 2 + st.v.data ** 2)
-    e = dycore_column_energy(st.T.data, ke,
-                             _duo_columns(st.native["state"]["delp"]),
-                             st.phis.data, st.p_s.data)
-    return float(jnp.sum(e * jnp.asarray(col.mesh.areaCell)))
+    return dycore_column_energy(st.T.data, ke,
+                                _duo_columns(st.native["state"]["delp"]),
+                                st.phis.data, st.p_s.data)
+
+
+def _duo_energy(col, st):
+    return float(jnp.sum(_duo_column_energy(st)
+                         * jnp.asarray(col.mesh.areaCell)))
 
 
 def _zero_physics(state, mesh, coord, phys_state=None, forcing=None):
@@ -321,10 +325,11 @@ _MM_PER_DAY = 1.0 / 86400.0                                      # [kg/m^2/s]
     "falls inside", "leaves", "enters", "cycle", "kessler"])
 def test_duo_column_energy_closes_when_physics_moves_water(duo, water):
     """FV3's update moves water at unchanged temperature, so the energy of
-    the layer it arrives in comes for nothing.  Over a step the energy may
-    change by the latent heat and by ``surface_water_energy``, what rain
-    takes out and evaporation brings in at the lowest layer, and by nothing
-    else: water moved INSIDE the column changes no energy.
+    the layer it arrives in comes for nothing.  Over the physics the energy
+    of EVERY column may change by the latent heat and by
+    ``surface_water_energy``, what rain takes out and evaporation brings in
+    at the lowest layer, and by nothing else: water moved INSIDE the column
+    changes no energy.
 
     A fixer that starts from the hybrid coordinate's masses lets the surface
     water take the column's mean energy, unnamed; one that starts from the
@@ -364,23 +369,27 @@ def test_duo_column_energy_closes_when_physics_moves_water(duo, water):
         m1, m2 = (_duo_columns(s.native["state"]["delp"]) for s in (s1, s2))
         h_low = (constants.c_pd * s1.T.data + s1.phis.data[:, None]
                  + 0.5 * (s1.u.data ** 2 + s1.v.data ** 2))[:, -1]
-        surface = total(h_low * (m2 - m1).sum(axis=-1)) / constants.g
-        latent = 0.0
+        surface = h_low * (m2 - m1).sum(axis=-1) / constants.g
+        latent = jnp.zeros_like(surface)
         if water == "kessler":
             q_v1 = s1.tracers["q_v"].data
             q_v, q_c, q_r = (s2.tracers[k].data for k in ("q_v", "q_c", "q_r"))
             cvm = moist_cp_warm_rain(q_v, q_c, q_r, cp_air=FV3_CP_AIR,
                                      cp_vapor=FV3_CP_VAPOR, c_liq=FV3_C_LIQ)
-            latent = total((constants.c_pd / cvm * constants.L_v * (
-                q_v1 - q_v * m2 / m1) * m2).sum(axis=-1)) / constants.g
-            assert abs(latent) > 1e-9 * e0, step
-        np.testing.assert_allclose(total(col.surface_water_energy), surface,
-                                   rtol=1e-9, atol=1e-13 * e0)
-        assert (abs(surface) > 1e-10 * e0) == (
-            water not in ("falls inside", "cycle")), (step, surface / e0)
-        assert abs(_duo_energy(col, s1) / e0 - 1.0) < 1e-13, step
-        residual = (_duo_energy(col, s2) - e0 - latent - surface) / e0
-        assert abs(residual) < 1e-13, (step, residual)
+            latent = (constants.c_pd / cvm * constants.L_v * (
+                q_v1 - q_v * m2 / m1) * m2).sum(axis=-1) / constants.g
+        e1, e2 = _duo_column_energy(s1), _duo_column_energy(s2)
+        tol = 1e-13 * float(e1.max())
+        assert (float(jnp.abs(latent).max()) > 1e3 * tol) == (
+            water == "kessler"), step
+        assert (float(jnp.abs(surface).max()) > 1e3 * tol) == (
+            water not in ("falls inside", "cycle")), step
+        np.testing.assert_allclose(col.surface_water_energy, surface,
+                                   rtol=0, atol=tol, err_msg=str(step))
+        # the dynamics close over the globe, the physics in every column
+        assert abs(total(e1) / e0 - 1.0) < 1e-13, step
+        np.testing.assert_allclose(e2 - e1, latent + surface,
+                                   rtol=0, atol=10 * tol, err_msg=str(step))
         s0 = s2
 
 
