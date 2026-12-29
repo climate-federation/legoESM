@@ -6551,6 +6551,12 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     f"{_nm}={_v} requires microphysics='morrison' "
                     f"(got {self.microphysics!r}); it would be silently inert")
+        if (self.morrison_sed_cfl_substeps_from_cap is False and self.microphysics == "morrison"
+                and not (self.morrison_sed_cfl_substeps is True
+                         and self.morrison_warm_rain_incloud is True)):
+            errors.append("morrison_sed_cfl_substeps_from_cap=False is read only with "
+                          "morrison_sed_cfl_substeps=True and morrison_warm_rain_incloud=True "
+                          "(it would be silently inert)")
         _cam6_rh_set = [f for f in ("cloud_cam6_rhmini", "cloud_cam6_rhmaxi",
                                     "cloud_cam6_rhminis", "cloud_cam6_rhmaxis")
                          if getattr(self, f) is not None]

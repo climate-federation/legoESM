@@ -138,10 +138,11 @@ def test_recorded_gap_on_the_mg2_columns(columns):
 @pytest.mark.parametrize("species,slope,speeds", (
     ("rain", (MorrisonConfig._field_defaults["lamr_min"], 1.0e6), W.mg2_rain_fall_speeds),
     ("snow", (1.0e2, 1.0e6), W.mg2_snow_fall_speeds), ("ice", (1.0e2, 1.0e6), W.mg2_ice_fall_speeds)))
-def test_no_particle_falls_faster_than_the_cap(species, slope, speeds):
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.float32), ids=("fp64", "fp32"))
+def test_no_particle_falls_faster_than_the_cap(species, slope, speeds, dtype):
     """So the number is always large enough; snow and ice do reach the cap."""
-    rho = jnp.geomspace(0.005, 1.4, 60)[:, None]
-    fall = jnp.stack(speeds(jnp.geomspace(*slope, 400)[None, :], rho, S.MG2))
+    rho = jnp.geomspace(0.005, 1.4, 60, dtype=dtype)[:, None]
+    fall = jnp.stack(speeds(jnp.geomspace(*slope, 400, dtype=dtype)[None, :], rho, S.MG2))
     cap = W.mg2_fall_speed_cap(species, rho, S.MG2)
     assert bool(jnp.all(fall <= cap)) and (species == "rain" or bool(jnp.all((fall == cap).any(axis=(0, 2)))))
 
@@ -184,12 +185,13 @@ def test_fp32_default(ice):
         np.testing.assert_allclose(a, b, atol=2.0e-5 * np.abs(np.asarray(b)).max())
 
 
-def test_a_non_finite_speed_is_still_reported():
+@SPECIES
+def test_a_non_finite_speed_is_reported_as_without_the_cap(ice):
     """The strict gate reads the count: a column without a sound speed must not look like one."""
     c, q, top = _columns(((1.5, 3.4), (1.5, 3.4)))
     c = np.where((np.arange(2)[:, None] == 1) & (np.arange(NLEV) == LEVEL), np.nan, c)
-    dq, *_, n = _fall(False, c, q, top)
-    assert int(n[0]) == 4 and int(n[1]) > 2**20 and np.all(np.isfinite(dq[0]))
+    (*_, own), (dq, *_, n) = (_fall(ice, c, q, t) for t in (None, top))
+    assert int(n[0]) == 4 and int(n[1]) == int(own[1]) != 4 and np.all(np.isfinite(dq[0]))
 
 
 # --- the scheme --------------------------------------------------------------
@@ -241,6 +243,9 @@ def test_rain_snow_and_ice_of_the_mg2_mode_read_the_cap(monkeypatch, mode):
     assert graupel is None and drops is None
     for speed, species in ((rain, "rain"), (snow, "snow"), (n_rain, "rain"), (n_snow, "snow"), (ice / (constants.g * rho), "ice")):
         np.testing.assert_allclose(speed, {"rain": 9.1}.get(species, 1.2) * (cfg.rho_su / rho) ** 0.54, rtol=1.0e-14)
+    calls.clear()
+    _column(cfg._replace(sed_cfl_substeps=False))      # one pass: ice, too, reports the number for its actual speed
+    assert calls[0][0] is None
 
 
 def test_flag_deck_and_leaf_carry_the_switch():
@@ -260,8 +265,16 @@ def test_flag_deck_and_leaf_carry_the_switch():
 
 
 @pytest.mark.parametrize("fields,message", (({"morrison_sed_cfl_substeps_from_cap": 1}, "must be a bool"),
-                                            ({"morrison_sed_cfl_substeps_from_cap": False, "microphysics": "sundqvist"}, "silently inert")))
+                                            ({"morrison_sed_cfl_substeps_from_cap": False, "microphysics": "sundqvist"}, "silently inert"),
+                                            ({"morrison_sed_cfl_substeps_from_cap": False, "morrison_warm_rain_incloud": False}, "read only with"),
+                                            ({"morrison_sed_cfl_substeps_from_cap": False, "morrison_sed_cfl_substeps": False}, "read only with")))
 def test_driver_refuses_a_bad_or_unread_switch(fields, message):
     from tests.unit.test_cam6_cloud_fraction import _exp_cfg
     with pytest.raises(ValueError, match=message):
         _exp_cfg(**{"microphysics": "morrison", "morrison_warm_rain_incloud": True, **fields}).validate_strict()
+
+
+def test_the_scheme_refuses_a_text_for_the_switch():
+    """A deck's "false" would switch the cap on."""
+    with pytest.raises(TypeError, match="sed_cfl_substeps_from_cap"):
+        _column(S.MG2._replace(sed_cfl_substeps_from_cap="false"))

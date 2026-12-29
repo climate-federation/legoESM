@@ -2540,6 +2540,9 @@ def morrison_microphysics(
     _wsub = config.sed_cfl_substeps_width  # RULE 5, see output.fading_substep
     # The fall speed that sets the number of sub-steps: MG2's cap of it, or None = the
     # actual speeds.  Graupel, the other flavours and bulk_qpower keep theirs.
+    if not isinstance(config.sed_cfl_substeps_from_cap, bool):
+        raise TypeError("MorrisonConfig.sed_cfl_substeps_from_cap must be a bool, got "
+                        f"{config.sed_cfl_substeps_from_cap!r}")
     _from_cap = (config.sed_cfl_substeps_from_cap and config.warm_rain_incloud
                  and config.fall_speed_scheme == "m2005_psd")
     _count_r = mg2_fall_speed_cap("rain", rho, config) if _from_cap else None

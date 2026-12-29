@@ -1405,7 +1405,7 @@ def mg2_ice_sedimentation(q_i, N_i_kg, icldm, rho, p_half, dt, n_substeps_max, c
     n0 = mg2_presence(q_i, presence_top) * jnp.maximum(N_i_kg, 0.0)
     f, fn = on * g * rho * vt, on * g * rho * vn
     f_count = (g * rho * mg2_fall_speed_cap("ice", rho, config)
-               if config.sed_cfl_substeps_from_cap else None)
+               if config.sed_cfl_substeps_from_cap and n_substeps_max > 1 else None)
     dqi, dn, dqv, sfc, nstep_req = mg2_cloud_fallout(
         q_i, n0, f, fn, icldm, p_half, dt, n_substeps_max,
         config.sed_cfl_substeps_width, f_count)
@@ -1434,8 +1434,11 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_wid
     # last bits of MG2's result.
     dt = float(dt) if isinstance(dt, (int, float)) else jnp.asarray(dt, q_c.dtype)
     pdel = p_half[:, 1:] - p_half[:, :-1]
-    setters = (fc, fnc) if f_count is None else (f_count,)
-    courant = jnp.max((jnp.maximum(fc, fnc) if f_count is None else f_count) / pdel, axis=1) * dt
+    setters, fastest = (fc, fnc), jnp.maximum(fc, fnc)
+    if f_count is not None:   # a non-finite speed still shows in the number
+        fastest = jnp.where(jnp.isfinite(fastest), f_count, jnp.nan)
+        setters = (fastest,)
+    courant = jnp.max(fastest / pdel, axis=1) * dt
     nstep_req = 1 + jnp.floor(courant).astype(jnp.int32)
     nsub = jnp.clip(nstep_req, 1, n_substeps_max)[:, None]
     extra, slow = fading_substep(setters, dt / pdel, nsub, n_substeps_max, count_width)

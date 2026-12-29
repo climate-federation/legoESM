@@ -44,7 +44,8 @@ def _fx():
 
 def _cfg():
     return resolve_morrison_flavor(MorrisonConfig(
-        morrison_flavor="mg", ice_snow_d_auto=500.0e-6, melt_sharpness=1.0e9))
+        morrison_flavor="mg", ice_snow_d_auto=500.0e-6, melt_sharpness=1.0e9,
+        sed_cfl_substeps_from_cap=False))   # MG2's own number
 
 
 def _points(fx, kind):
