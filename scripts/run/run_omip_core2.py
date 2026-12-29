@@ -11087,7 +11087,7 @@ def main() -> int:
                         freshwater=(_fw_restore if sf.freshwater is None
                                     else sf.freshwater + _fw_restore))
             state = _ensure_sharded_state(state)
-            _cv_on = bool(getattr(args, "conserve_volume", "conserve_volume_target", False)) and fw is not None
+            _cv_on = bool(getattr(args, "conserve_volume", False)) and fw is not None
             _cv_eta_prev = _ensure_global_state(state).eta.data if _cv_on else None
             _h_old_bgc = _bgc.before_step(state) if _bgc is not None else None
             state = _ocean_step(state, sf, fw, _t_sec)
