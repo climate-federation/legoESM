@@ -93,7 +93,6 @@ fetch_one() {
   url=$1; size=$2; dest=$3
   # A file only reaches its final name after curl succeeded, so an existing dest is complete.
   if [ -f "$dest" ] && { [ "$size" = 0 ] || [ "$(stat -c %s "$dest")" = "$size" ]; }; then return 0; fi
-  rm -f "$dest"
   mkdir -p "$(dirname "$dest")"
   part="$dest.part"
   if [ "$size" = 0 ] || { [ -f "$part" ] && [ "$(stat -c %s "$part")" -gt "$size" ]; }; then rm -f "$part"; fi
@@ -102,6 +101,8 @@ fetch_one() {
   else
     curl -fsSL --retry 8 --retry-delay 20 -C - -o "$part" "$url" || { echo "FAIL $url"; return 0; }
   fi
+  # The old file goes only when its replacement is here and has the right size.
+  [ "$size" = 0 ] || [ "$(stat -c %s "$part")" = "$size" ] || { echo "FAIL size $url"; return 0; }
   mv -f "$part" "$dest"
 }
 export -f fetch_one
@@ -132,14 +133,19 @@ done < meta/forcing_list.tsv
 # ICOS Carbon Portal, newest versions as of 2026-12-07.  The collection ends in 2021.
 # Each line: ICOS sha256 (base64url; its first 24 chars are the object id), size, file name.
 mkdir -p refs/fluxcom_x
+sha256() {
+  python3 -I -c 'import base64,hashlib,sys; print(base64.urlsafe_b64encode(hashlib.sha256(open(sys.argv[1],"rb").read()).digest()).decode().rstrip("="))' "$1" 2>/dev/null || true
+}
 while read -r hash size name; do
   dest=refs/fluxcom_x/$name
-  if [ ! -f "$dest" ] || [ "$(stat -c %s "$dest")" != "$size" ]; then
-    curl -fsSL -b "" --retry 8 --retry-delay 20 -o "$dest.part" \
-      "https://data.icos-cp.eu/licence_accept?ids=%5B%22${hash:0:24}%22%5D" && mv -f "$dest.part" "$dest"
+  [ "$(sha256 "$dest")" = "$hash" ] && continue
+  # An existing file is replaced only by one with the right checksum.
+  if curl -fsSL -b "" --retry 8 --retry-delay 20 -o "$dest.part" \
+      "https://data.icos-cp.eu/licence_accept?ids=%5B%22${hash:0:24}%22%5D" && [ "$(sha256 "$dest.part")" = "$hash" ]; then
+    mv -f "$dest.part" "$dest"
+  else
+    echo "SHA256 $dest"; bad=$((bad+1))
   fi
-  got=$(python3 -I -c 'import base64,hashlib,sys; print(base64.urlsafe_b64encode(hashlib.sha256(open(sys.argv[1],"rb").read()).digest()).decode().rstrip("="))' "$dest" 2>/dev/null || true)
-  if [ "$got" != "$hash" ]; then echo "SHA256 $dest"; rm -f "$dest"; bad=$((bad+1)); fi
 done <<'EOF'
 4CodX89O7h5PsI3_wRZph9aIkgZtdx5noRriM1yQg1o 5120751 GPP_2016_050_monthly.nc
 o8Ng_Bhe522aX5Bx1D-_Ji8M4hfvaRe18dnLYLs4NPU 5121485 GPP_2017_050_monthly.nc
