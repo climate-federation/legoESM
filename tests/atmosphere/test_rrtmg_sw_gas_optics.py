@@ -195,8 +195,9 @@ def test_energy_closes_with_clouds_and_haze():
     haze = jnp.broadcast_to(jnp.array([0.02, 0.018, 0.012])[:, None], (6, 32, 3, 14)).at[:, :20].set(0.0)
     out, ph = fluxes(solver(clouds=True), cloud_path_liq=0.01 * one.at[:, :22].set(0.0), cloud_r_eff_liq=1e-5 * one,
                      cloud_path_ice=0.002 * one.at[:, 18:].set(0.0), cloud_r_eff_ice=3e-5 * one, mcica_cloud_fraction=0.5 * one,
-                     mcica_mask_width=0.0, aerosol_volcanic_moments_sw=haze)
-    clear, _ = fluxes(solver())
+                     mcica_mask_width=0.0, aerosol_volcanic_moments_sw=haze, clear_sky=True)
+    clear, _ = fluxes(solver(), aerosol_volcanic_moments_sw=haze)
+    np.testing.assert_allclose(out.sw_flux_up_toa_clr, clear.sw_flux_up[:, 0], rtol=1e-12)          # its own cloud-free pass
     net = np.asarray(out.sw_flux_down - out.sw_flux_up)
     warms = np.asarray(out.sw_heating_rate) * constants.c_pd * np.diff(ph, axis=1) / constants.g
     np.testing.assert_allclose(warms.sum(1) + np.asarray(out.sw_absorbed_above_top), net[:, 0] - net[:, -1], rtol=1e-9)
