@@ -355,7 +355,8 @@ def _driver_faces(drv):
     return drv.model.to_flat(drv.model.to_bundle(drv.state))
 
 
-def _assert_driver_faces_close(a, b, label, n=DN, ng=3, rel=REL):
+def _assert_driver_faces_close(a, b, label, n=DN, ng=3, rel=REL,
+                               rel_tracer=REL_TRACER):
     ci, ce = slice(ng, ng + n), slice(ng, ng + n + 1)
     win = {"u": (slice(None), ci, ce), "v": (slice(None), ce, ci)}
     for k in ("u", "v", "pt", "delp"):
@@ -368,7 +369,38 @@ def _assert_driver_faces_close(a, b, label, n=DN, ng=3, rel=REL):
     for i, (x, y) in enumerate(zip(a["q"], b["q"])):
         _close(dpa * np.asarray(x)[:, ci, ci], dpb * np.asarray(y)[:, ci, ci],
                f"{label}: delp*q{i}",
-               rel if rel == 0.0 else max(rel, REL_TRACER))
+               rel if rel == 0.0 else max(rel, rel_tracer))
+
+
+# ONE step of two layouts from the SAME state: round-off and nothing else.
+# MEASURED on 1d002ab35a, Kessler deck below (the driver's CFL limit makes
+# its 1920 s 300 s: 288 steps a day), from 16 states of the day:
+# at most 7.4e-14 of peak (cloud water; the winds never above 1e-15).
+REL_ONE_STEP = 1e-12
+# The DAY with Kessler is that round-off amplified, not a difference of the
+# layouts: it grows to 1e-14, 2e-13, 8e-12, 8e-11 of peak (winds, steps 10,
+# 40, 80, 280 of 288) and jumps where a limiter or saturation switch flips, and
+# ONE device against itself, start temperature changed by 1e-15, differs as
+# much: 4.7e-11 on the column lane (two of three seeds, step 140), 5.0e-11 on
+# the closed lane.  The day ended at 2.5e-11 (windows) when REL was the gate.
+# So a day cannot be held to REL: its bound, ~12x the largest measured, only
+# says "still amplified round-off"; the one step above holds the layouts.
+REL_KESSLER_DAY = 1e-9
+
+
+def _recording_driver(out_dir, **over):
+    """A finished run, its end state on the host and the arguments of its
+    last step."""
+    drv = _driver(out_dir, run=False, **over)
+    step, last = drv.model.step, {}
+
+    def recorded(state, dt, **kw):
+        last.update(start=drv.model.to_bundle(state), dt=dt, kw=kw)
+        return step(state, dt, **kw)
+    drv.model.step = recorded
+    assert drv.run() == "COMPLETED"
+    drv.model.step = step
+    return drv, _host_tree(_driver_faces(drv)), last
 
 
 @pytest.mark.parametrize("phys", [{}, {"microphysics": "kessler"}],
@@ -376,14 +408,25 @@ def _assert_driver_faces_close(a, b, label, n=DN, ng=3, rel=REL):
 def test_driver_column_lane_on_windows_is_the_single_device_run(tmp_path, phys):
     """``run()`` through the MPAS lane with the column model on the
     window layout (kt=2 pad=4, 24 devices, the factory's shared layout
-    policy) equals the single-device column run at the parity gate."""
-    win = _driver(tmp_path / "win", windows=True, **phys)
+    policy) equals the single-device column run: the last step of the day,
+    from the same state, to round-off, and the whole day at the parity gate
+    (dry) or as amplified round-off (Kessler)."""
+    win, win_end, win_last = _recording_driver(tmp_path / "win", windows=True, **phys)
     assert win.model.window_layout is not None
     assert win.model.window_layout.nb == 24
     assert win.model.step_out_shardings is not None
-    one = _driver(tmp_path / "one", windows=False, **phys)
+    one, one_end, one_last = _recording_driver(tmp_path / "one", windows=False, **phys)
     assert one.model.window_layout is None
-    # the gate is the CLOSED lane's own windows-vs-one-device difference on
+    start = _host_tree(one.model.to_flat(one_last["start"]))
+    if phys:                # the step under test rains
+        assert np.abs(np.asarray(start["q"][2])).max() > 1e-6
+    ends = [d.model.to_flat(d.model.to_bundle(d.model.step(
+        d.model.from_bundle(start), last["dt"], **last["kw"])))
+        for d, last in ((win, win_last), (one, one_last))]
+    _assert_driver_faces_close(*ends, f"one step, windows vs one device "
+                               f"({phys})", rel=REL_ONE_STEP,
+                               rel_tracer=REL_ONE_STEP)
+    # the dry gate is the CLOSED lane's own windows-vs-one-device difference on
     # this deck (MEASURED 7.5e-11 of peak after a day at C24: the sharded
     # dynamics' class, not the column seam's), x10 -- the column seam must
     # add nothing to it.  The FV3-rules damping deck (user decision
@@ -401,13 +444,14 @@ def test_driver_column_lane_on_windows_is_the_single_device_run(tmp_path, phys):
         y = np.asarray(c_one.state["state"][k])[:, ci, ci]
         worst = max(worst, float(np.abs(x - y).max() / np.abs(y).max()))
     assert 0.0 < worst < 1e-8, worst       # the reference itself is bounded
-    _assert_driver_faces_close(_driver_faces(win), _driver_faces(one),
+    _assert_driver_faces_close(win_end, one_end,
                                f"driver windows vs one device ({phys}; "
                                f"closed lane's own {worst:.2e})",
-                               rel=max(REL, 10.0 * worst))
+                               rel=(REL_KESSLER_DAY if phys else
+                                    max(REL, 10.0 * worst)))
     # the run moved (not a vacuous identity on the IC)
     ic = win.model.to_flat(win.model.dyn.dcmip16_initial_state(do_pert=True))
-    assert np.abs(np.asarray(_driver_faces(win)["state"]["pt"])
+    assert np.abs(np.asarray(win_end["state"]["pt"])
                   - np.asarray(ic["state"]["pt"])).max() > 0.0
 
 

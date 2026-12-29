@@ -136,7 +136,7 @@ def test_nemo_zad_written_association_changes_compiled_operator_bits(
     """Run both config branches through the compiled dynzad operator."""
     g = vortex_off_card.recipe.grid
     cfg = vortex_off_card.recipe.model_config._replace(
-        vertical_momentum_scheme="nemo_advective")
+        momentum_flux_scheme="upwind", vertical_momentum_scheme="nemo_advective")
     nj, ni = g.f_T.shape
     nlev = 3
     rng = np.random.default_rng(1226)
@@ -162,8 +162,20 @@ def test_nemo_zad_written_association_changes_compiled_operator_bits(
             du, dv, u, v, w, hu, hv, umask, vmask))
 
     on, off = selected(True), selected(False)
-    assert np.count_nonzero(
-        on[0].view(np.uint64) != off[0].view(np.uint64)) == 1478
+    # dynzad.f90:112-124 in NumPy, which rounds every operation: the written
+    # arm must give these bits on every machine.  How many bits the other arm
+    # changes depends on the compiler's fused multiply-adds (1478 or 1479 of
+    # 12096 seen), so only that it changes some is asserted.
+    zwf = np.asarray(g.area_T)[..., None] * np.asarray(w)
+    zwf = np.concatenate([zwf[:, -1:], zwf, zwf[:, :1]], axis=1)
+    zwf = 0.5 * (zwf[:, :-1] + zwf[:, 1:])
+    un = np.asarray(u)
+    zwdzu = np.zeros(un.shape[:-1] + (nlev + 1,))
+    zwdzu[..., 1:nlev] = 2.0 * zwf[..., 1:nlev] * (un[..., :-1] - un[..., 1:])
+    r1_e1e2u = 1.0 / np.asarray(g.dx_u * g.dy_u)[..., None]
+    written = 0.0 - 0.25 * r1_e1e2u / 10.0 * (zwdzu[..., :-1] + zwdzu[..., 1:])
+    np.testing.assert_array_equal(on[0].view(np.uint64), written.view(np.uint64))
+    assert np.any(on[0].view(np.uint64) != off[0].view(np.uint64))
     assert on[0].view(np.uint64)[0, 6, 1] == np.uint64(13881778523158873640)
     assert off[0].view(np.uint64)[0, 6, 1] == np.uint64(13881778523158873639)
 

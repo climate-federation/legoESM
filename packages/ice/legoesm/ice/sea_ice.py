@@ -3,8 +3,8 @@
 Modes (controlled by ``SeaIceConfig``):
 - **Slab** (``dynamics="none"``, ``n_categories=1``): Original thermodynamic
   slab with diagnostic free-drift velocity. Fully backward compatible.
-- **Free drift** (``dynamics="free_drift"``): Heuristic linear-combination
-  velocity (not a force-balance solver) with optional tracer advection.
+- **Free drift** (``dynamics="free_drift"``): Velocity at which the water drag
+  balances the wind stress, with optional tracer advection.
 - **EVP** (``dynamics="evp"``): Elastic-Viscous-Plastic rheology with
   subcycled momentum solver (Hunke & Dukowicz 1997).
 - **mEVP** (``dynamics="mevp"``): Modified-EVP pseudo-time relaxation
@@ -1506,18 +1506,13 @@ def _step_slab(
     )
 
     # ---------- Ice velocity (free drift, diagnostic) ----------
-    # Use the shared Zubov-style drag balance instead of the dimensionally
-    # broken slab formula (iter-86): the previous inline expression
-    # ``drag_ocean*U_w + (drag_atm*rho_air/rho_ice)*U_a`` produced ice
-    # drift two orders of magnitude smaller than the physical Nansen /
-    # Zubov estimate.
+    # The water drag at this velocity is the wind stress the atmosphere loses (#3339).
     u_ice, v_ice = free_drift_velocity(
         ocean_u, ocean_v,
         forcing.u_lowest, forcing.v_lowest,
         drag_ocean=config.drag_ocean,
-        drag_atm=config.drag_atm,
-        rho_air=config.rho_air_ref,
         rho_ocean=config.rho_ocean_ref,
+        air_stress=(-tau_x, -tau_y),
     )
 
     new_state = SeaIceState(
@@ -1714,6 +1709,7 @@ def _step_dynamic(
         h_agg, T_agg, conc_agg = h, T_ice, conc
 
     # ---- 1. Dynamics ----
+    air_stress = _wind_stress_on_ice(T_ice, conc, forcing, config, U_min)
     if config.dynamics == "evp" and grid is not None:
         u_ice, v_ice, s11, s22, s12 = evp_solver(
             u_ice, v_ice, s11, s22, s12,
@@ -1728,10 +1724,9 @@ def _step_dynamic(
             T_evp=config.T_evp,
             Delta_min=config.Delta_min,
             rho_ice=config.rho_ice,
-            rho_air=config.rho_air_ref,
             rho_ocean=config.rho_ocean_ref,
-            C_ai=config.drag_atm,
             C_oi=config.drag_ocean,
+            air_stress=air_stress,
             h_ice_min=config.h_ice_min,
             differentiable=config.differentiable_dynamics,
         )
@@ -1750,10 +1745,9 @@ def _step_dynamic(
             beta_mevp=config.beta_mevp,
             Delta_min=config.Delta_min,
             rho_ice=config.rho_ice,
-            rho_air=config.rho_air_ref,
             rho_ocean=config.rho_ocean_ref,
-            C_ai=config.drag_atm,
             C_oi=config.drag_ocean,
+            air_stress=air_stress,
             h_ice_min=config.h_ice_min,
             differentiable=config.differentiable_dynamics,
         )
@@ -1762,9 +1756,8 @@ def _step_dynamic(
             ocean_u, ocean_v,
             forcing.u_lowest, forcing.v_lowest,
             drag_ocean=config.drag_ocean,
-            drag_atm=config.drag_atm,
-            rho_air=config.rho_air_ref,
             rho_ocean=config.rho_ocean_ref,
+            air_stress=air_stress,
         )
 
     stress_cover = _stress_cover(conc_agg, config, grid)
@@ -1997,6 +1990,7 @@ def _step_dynamic(
         # Realized per-ice-area latent flux, conc-weighted across cats (#28).
         lhflx_override=lhflx_exch,
         stress_cover=stress_cover,
+        air_stress=air_stress,
     )
 
     # Legacy path: snow / brine / pond fields are pass-through (zero-
@@ -2562,6 +2556,7 @@ def _build_response(
     surface_mass_override: jnp.ndarray | None = None,
     lhflx_override: jnp.ndarray | None = None,
     stress_cover: jnp.ndarray | None = None,
+    air_stress: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> TileResponse:
     """Build coupler response from aggregated ice fields.
 
@@ -2588,6 +2583,8 @@ def _build_response(
     tau_x, tau_y, shflx, lhflx = _bulk_flux_dispatch(
         T_ice, forcing, config, U_min,
     )
+    if air_stress is not None:      # what the solver gave the ice, reversed
+        tau_x, tau_y = -air_stress[0], -air_stress[1]
     # Realized latent override (per-ice-area) from the kernel diagnostics, so
     # the atmosphere latent energy matches the realized sublimation mass and the
     # skin solve (#28).  Falls back to the recomputed bulk latent for external
@@ -2708,6 +2705,35 @@ def _build_response(
         salt_flux=jnp.zeros_like(h),
         stress_cover=stress_cover,
     )
+
+
+def _wind_stress_on_ice(T_ice, conc, forcing, config: SeaIceConfig, U_min):
+    """Stress of the wind on moving ice, ``(x, y)`` [Pa of ice area, + drives the ice
+    along the wind]; None for ``dynamics="none"``.
+
+    The bulk formula's, for the ice at the start of the step; the categories are averaged
+    with their cover (evenly where there is no ice: it may freeze in this step). The solver
+    holds it during its subcycles, free drift passes it on to the ocean, and
+    ``TileResponse.tau_x/y`` is its opposite, so the atmosphere loses what the ice receives
+    (#3333, #3339).
+
+    The formula takes the wind alone, as in SI3 (``blk_ice_1``: "Wind stress relative to
+    nonmoving ice") and in CICE by default (``highfreq = .false.``). KNOWN DIFFERENCE from
+    CESM2, which runs CICE with ``highfreq = .true.``: the wind relative to the ice would
+    change the stress by 4 % (24 h of drift, March 2010, winds up to 11 m/s)."""
+    if config.dynamics == "none":
+        return None
+
+    def on_ice(T):
+        tau_x, tau_y, _, _ = _bulk_flux_dispatch(T, forcing, config, U_min)
+        return -tau_x, -tau_y
+
+    if config.n_categories == 1:
+        return on_ice(T_ice)
+    # The square of the sum must not underflow in float32 (gradient).
+    share = jnp.where(jnp.sum(conc, axis=-1, keepdims=True) > 1e-10, conc, 1.0)
+    return tuple(jnp.sum(tau * share, axis=-1) / jnp.sum(share, axis=-1)
+                 for tau in jax.vmap(on_ice, in_axes=-1, out_axes=-1)(T_ice))
 
 
 def _stress_cover(conc, config: SeaIceConfig, grid):
@@ -3690,6 +3716,7 @@ def _step_dynamic_v2(
         h_agg, T_agg, conc_agg = h, T_ice, conc
 
     # ---- 1. Dynamics ----
+    air_stress = _wind_stress_on_ice(T_ice, conc, forcing, config, U_min)
     if config.dynamics == "evp" and grid is not None:
         u_ice, v_ice, s11, s22, s12 = evp_solver(
             u_ice, v_ice, s11, s22, s12,
@@ -3700,9 +3727,8 @@ def _step_dynamic_v2(
             N_evp=config.N_evp, e_yield=config.e_yield,
             P_star=config.P_star, C_strength=config.C_strength,
             T_evp=config.T_evp, Delta_min=config.Delta_min,
-            rho_ice=config.rho_ice, rho_air=config.rho_air_ref,
-            rho_ocean=config.rho_ocean_ref,
-            C_ai=config.drag_atm, C_oi=config.drag_ocean,
+            rho_ice=config.rho_ice, rho_ocean=config.rho_ocean_ref,
+            C_oi=config.drag_ocean, air_stress=air_stress,
             h_ice_min=config.h_ice_min,
             differentiable=config.differentiable_dynamics,
         )
@@ -3717,9 +3743,8 @@ def _step_dynamic_v2(
             P_star=config.P_star, C_strength=config.C_strength,
             alpha_mevp=config.alpha_mevp, beta_mevp=config.beta_mevp,
             Delta_min=config.Delta_min,
-            rho_ice=config.rho_ice, rho_air=config.rho_air_ref,
-            rho_ocean=config.rho_ocean_ref,
-            C_ai=config.drag_atm, C_oi=config.drag_ocean,
+            rho_ice=config.rho_ice, rho_ocean=config.rho_ocean_ref,
+            C_oi=config.drag_ocean, air_stress=air_stress,
             h_ice_min=config.h_ice_min,
             differentiable=config.differentiable_dynamics,
         )
@@ -3727,8 +3752,8 @@ def _step_dynamic_v2(
         u_ice, v_ice = free_drift_velocity(
             ocean_u, ocean_v,
             forcing.u_lowest, forcing.v_lowest,
-            drag_ocean=config.drag_ocean, drag_atm=config.drag_atm,
-            rho_air=config.rho_air_ref, rho_ocean=config.rho_ocean_ref,
+            drag_ocean=config.drag_ocean, rho_ocean=config.rho_ocean_ref,
+            air_stress=air_stress,
         )
 
     stress_cover = _stress_cover(conc_agg, config, grid)
@@ -3950,12 +3975,8 @@ def _step_dynamic_v2(
         # equals ``conc_agg`` only when no area-changing ridging fires.
         shflx_pergrid_num = jnp.sum(
             jnp.stack(shflx_aggsum_components, axis=-1), axis=-1)
-        # STRESS on ice with a rheology goes with the cover of its momentum
-        # equation (``stress_cover``): the categories of that time, melted or
-        # ridged since or not, are its numerator and its divisor.
-        stress_conc = conc if stress_cover is None else conc_pre
-        tau_x_pergrid_num = jnp.sum(jnp.stack(tau_x_list, axis=-1) * stress_conc, axis=-1)
-        tau_y_pergrid_num = jnp.sum(jnp.stack(tau_y_list, axis=-1) * stress_conc, axis=-1)
+        tau_x_pergrid_num = jnp.sum(jnp.stack(tau_x_list, axis=-1) * conc, axis=-1)
+        tau_y_pergrid_num = jnp.sum(jnp.stack(tau_y_list, axis=-1) * conc, axis=-1)
         # LATENT: derive the per-ice-area latent from the REALIZED sublimation
         # MASS (same INPUT-conc basis as ``sublim_mass_total``), NOT from the
         # post-thermo conc-weighted result["lhflx"] -- otherwise melt/retreat/
@@ -4233,17 +4254,16 @@ def _step_dynamic_v2(
         shflx_resp = jnp.where(
             _has_conc_agg, shflx_pergrid_num / conc_agg_safe, 0.0,
         )
-        stress_area = conc_agg if stress_cover is None else sum_conc_pre
-        _has_stress_area = stress_area > 1e-30
-        stress_area_safe = jnp.where(_has_stress_area, stress_area, 1.0)
         tau_x_resp = jnp.where(
-            _has_stress_area, tau_x_pergrid_num / stress_area_safe, 0.0,
+            _has_conc_agg, tau_x_pergrid_num / conc_agg_safe, 0.0,
         )
         tau_y_resp = jnp.where(
-            _has_stress_area, tau_y_pergrid_num / stress_area_safe, 0.0,
+            _has_conc_agg, tau_y_pergrid_num / conc_agg_safe, 0.0,
         )
     else:
         h_agg, T_agg, conc_agg = h, T_ice, conc
+    if air_stress is not None:      # what the solver gave the ice, reversed
+        tau_x_resp, tau_y_resp = -air_stress[0], -air_stress[1]
 
     q_sfc = saturation_mixing_ratio_ice(T_agg, forcing.p_surface)
     lw_up_total = (

@@ -561,9 +561,22 @@ def free_drift_velocity(
     drag_atm: float = _DYN_DEFAULTS.drag_atm,
     rho_air: float = constants.rho_air,
     rho_ocean: float = constants.rho_ocean,
+    air_stress: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    r"""Diagnostic ice velocity from the linearised free-drift balance.
+    r"""Diagnostic ice velocity from the free-drift balance.
 
+    With ``air_stress``, the wind stress on the ice [Pa of ice area], the drift at
+    which the water drag (``ocean_ice_stress``) balances it exactly:
+
+        ρ_oc · C_oi · |u_i - U_w| (u_i - U_w) = τ_air.
+
+    The ice step passes the stress the atmosphere loses, so the ocean receives what
+    the atmosphere gives (#3339); the winds, ``drag_atm`` and ``rho_air`` are then not
+    used.  It is the momentum equation of SI3 and CICE without acceleration, Coriolis
+    force, sea surface slope and ice stress.  KNOWN DIFFERENCE: in both the Coriolis
+    force turns the drift away from the wind; here it follows the wind.
+
+    Default (direct callers): the linearised balance with the solver's own drag law.
     Steady-state, no-Coriolis, no-internal-stress momentum balance:
 
         ρ_air · C_ai · |U_a - u_i| (U_a - u_i)
@@ -602,12 +615,21 @@ def free_drift_velocity(
         Reference dry-air density [kg/m^3].
     rho_ocean : float
         Reference seawater density [kg/m^3].
+    air_stress : (tau_x, tau_y), optional
+        Wind stress on the ice [Pa of ice area], + drives the ice along the wind.
 
     Returns
     -------
     u_ice, v_ice : arrays
         Diagnostic ice velocity [m/s].
     """
+    if air_stress is not None:
+        # The speed s in tau = k s d, s**2 = |d|**2 + e, with the e of the water drag:
+        # its exact inverse, smooth at zero stress.
+        k, e = rho_ocean * drag_ocean, 1e-10
+        dx, dy = air_stress[0] / k, air_stress[1] / k
+        speed = jnp.sqrt(0.5 * (e + jnp.sqrt(e**2 + 4.0 * (dx**2 + dy**2))))
+        return ocean_u + dx / speed, ocean_v + dy / speed
     alpha = jnp.sqrt(rho_air * drag_atm / (rho_ocean * drag_ocean))
     u_ice = ocean_u + alpha * (wind_u - ocean_u)
     v_ice = ocean_v + alpha * (wind_v - ocean_v)
@@ -723,6 +745,7 @@ def evp_solver(
     h_ice_min: float = _DYN_DEFAULTS.h_ice_min,
     ssh_grad_x: jnp.ndarray | None = None,
     ssh_grad_y: jnp.ndarray | None = None,
+    air_stress: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Run the EVP subcycled momentum solver.
 
@@ -767,6 +790,10 @@ def evp_solver(
         Drag coefficients.
     differentiable : bool
         Use scan (True) or fori_loop (False).
+    air_stress : (tau_x, tau_y), optional
+        Wind stress on the ice [Pa of ice area], held during the subcycles; then the
+        winds, ``rho_air`` and ``C_ai`` are not used.  The ice step passes the stress the
+        atmosphere loses (``sea_ice._wind_stress_on_ice``).  Default: ``air_ice_stress``.
 
     Returns
     -------
@@ -852,14 +879,9 @@ def evp_solver(
         #    u^{n+1} factor is treated IMPLICITLY by folding ``vrel`` into
         #    the 2x2 diagonal below.  This removes the explicit stability
         #    bound dt_s < 2 m / vrel that blows up in thin-ice MIZ cells.
-        tau_air_x, tau_air_y = air_ice_stress(
-            u_c,
-            v_c,
-            wind_u,
-            wind_v,
-            rho_air,
-            C_ai,
-        )
+        tau_air_x, tau_air_y = (
+            air_ice_stress(u_c, v_c, wind_u, wind_v, rho_air, C_ai)
+            if air_stress is None else air_stress)
         du_ocn = ocean_u - u_c
         dv_ocn = ocean_v - v_c
         # vrel = rho_ocean · C_oi · |u_ocn − u^n|  [kg m^-2 s^-1].  The
@@ -3351,6 +3373,7 @@ def mevp_solver(
     h_ice_min: float = _DYN_DEFAULTS.h_ice_min,
     ssh_grad_x: jnp.ndarray | None = None,
     ssh_grad_y: jnp.ndarray | None = None,
+    air_stress: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     r"""Run the modified-EVP pseudo-time momentum solver.
 
@@ -3421,6 +3444,10 @@ def mevp_solver(
         Drag coefficients.
     differentiable : bool
         Use scan (True) or fori_loop (False).
+    air_stress : (tau_x, tau_y), optional
+        Wind stress on the ice [Pa of ice area], held during the subcycles; then the
+        winds, ``rho_air`` and ``C_ai`` are not used.  The ice step passes the stress the
+        atmosphere loses (``sea_ice._wind_stress_on_ice``).  Default: ``air_ice_stress``.
 
     Returns
     -------
@@ -3539,14 +3566,9 @@ def mevp_solver(
         #    stays explicit; ocean drag is split — magnitude ``vrel`` at
         #    the current pseudo-velocity u^p (explicit), linear u^(p+1)
         #    factor IMPLICIT via the 2x2 diagonal below.
-        tau_air_x, tau_air_y = air_ice_stress(
-            u_p,
-            v_p,
-            wind_u,
-            wind_v,
-            rho_air,
-            C_ai,
-        )
+        tau_air_x, tau_air_y = (
+            air_ice_stress(u_p, v_p, wind_u, wind_v, rho_air, C_ai)
+            if air_stress is None else air_stress)
         du_ocn = ocean_u - u_p
         dv_ocn = ocean_v - v_p
         # vrel = rho_ocean · C_oi · |u_ocn − u^p|  [kg m^-2 s^-1]; 1e-10

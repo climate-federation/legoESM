@@ -37,6 +37,7 @@ def call(fx, **choice):
     rho = compute_rho(x["T"], p_full, q_v=x["q_v"])
     ustar = jnp.sqrt(jnp.hypot(x["tau_x"], x["tau_y"]) / rho[:, -1])
     cfg = C.CLUBBConfig(prognostic=True, clubb_dt=300.0, saturation_formula="gfdl", mixing_length_thvm="clubb",
+                        lscale_exit_rel_width=0.0,   # CLUBB's one parcel, as in the original
                         host_thetal_form="cam21", surface=SurfaceLayerConfig(prescribed_evap_kg_m2_s=x["evap"]), **choice)
     return C.clubb_turbulence_prognostic(
         x["u"], x["v"], x["T"], x["q_v"], x["moments"], p_full, x["p_half"], z_full, z_half, x["T_sfc"],

@@ -8,49 +8,49 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 8002)
+Table of contents (sections, in order; flag reference table at line 8125)
 -----------------------------------------------------------------------------
-  1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
-  2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
+  1. [line  384] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
+  2. [line  506] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
       model flags fixed at CAM defaults — reference table at file end)
-  3. [line  889] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
+  3. [line  895] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
-  4. [line  1220] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
+  4. [line  1226] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1457] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1463] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1632] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1638] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  2083] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2195] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  2204] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2316] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2376] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2497] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2564] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2645] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2685] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2766] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2975] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  3096] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3336] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3457] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4301] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4422] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4377] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4498] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  5049] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  5170] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5343] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5464] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5758] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5879] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6620] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6741] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -154,6 +154,7 @@ from legoesm.core.smooth import (
     positive_part_rel,
     smooth_max as _smooth_max_lse,
     smooth_min,
+    smoothstep_quintic,
     validate_smoothing_width,
 )
 from legoesm.thermo import (
@@ -356,6 +357,7 @@ __param_spec__ = {
             "w_tol": "numerics: w-moment tolerance/floor [m/s]",
             "wp2_max": "numerics: wp2 upper clip [m^2/s^2]",
             "up2_vp2_cap_width_m2s2": "numerics: smoothing width of the up2/vp2 <= 1000 m^2/s^2 cap (0 = the oracle's hard cap) [m^2/s^2]",
+            "lscale_exit_rel_width": "numerics: RULE 5 relative spread of the starting energy of the mixing-length parcels (0 = CLUBB's one parcel), not a closure",
             "rcm_supersat_rel_width": "numerics: RULE 5 width of the RH > 1 test of the CESM 2.1 leftover-supersaturation step, relative to the saturation mixing ratio [1] (0 = the reference's hard test)",
             "sat_gfdl_floor_sharpness_per_K": "numerics: RULE 5 sharpness [1/K] of the smooth max(T, 203.15 K) clip of the gfdl liquid saturation curve (inf = the oracle's hard clip)",
         },
@@ -847,6 +849,10 @@ class CLUBBConfig(NamedTuple):
     # the layers CLUBB mixes, with the rest of the column's energy residual, as CAM
     # does (clubb_intr.F90:2036-2150, se_dis).
     friction_heating: str = "local"
+    # RULE 5: relative spread of the starting energy of the mixing-length parcels, in
+    # [0, 1] (_parcel_distance_spread; KNOWN DIFFERENCE there).  CLUBB's one parcel per
+    # level passes a weak inversion or stops at it, and the length jumps.  0 = CLUBB.
+    lscale_exit_rel_width: float = 0.1
 
 
 # Derived parameters (recomputed from base config, never stored as magic
@@ -1907,9 +1913,101 @@ def _compute_lscale_down_col(
     return col.at[k_indices].set(vals)
 
 
+def validate_exit_rel_width(name, width):
+    """``CLUBBConfig.lscale_exit_rel_width`` is a finite number in [0, 1]."""
+    validate_smoothing_width(name, width)
+    if width > 1.0:
+        raise ValueError(f"{name} must be at most 1, got {width!r}")
+
+
+_QUINTIC_SLOPE = 30.0    # d/dr (6 r^5 - 15 r^4 + 10 r^3) = 30 (r (1 - r))^2
+# Gauss-Legendre points and weights on [0, 1]: exact for the energy density of the
+# parcels (degree 4) times a distance linear in the energy (constant buoyancy in the
+# layer); else checked against CLUBB's own parcels in test_clubb_lscale_exit_smooth.
+_GAUSS3 = ((0.5 - math.sqrt(0.15), 5.0 / 18.0), (0.5, 8.0 / 18.0), (0.5 + math.sqrt(0.15), 5.0 / 18.0))
+
+
+def _first_zero(energy, b, bend):
+    """First ``z > 0`` with ``energy + b z + bend z^2/2 = 0``, which must exist; each sign
+    of ``b`` takes the form of the root without a difference of near-equal numbers."""
+    root, rises = safe_sqrt(b * b - 2.0 * bend * energy), b > 0.0
+    return jnp.where(rises, (b + root) / jnp.where(rises, -bend, 1.0),
+                     2.0 * energy / jnp.where(rises, 1.0, root - b))
+
+
+def _parcel_distance_spread(e0, first, recur, env, dz, j_end, width, sat_liq):
+    """Mean distance [m] travelled by parcels launched from every level whose starting
+    energies spread over ``e0 (1 -+ width/2)`` (RULE 5 form of the exit test).
+
+    CLUBB launches one parcel per level with the energy ``e0`` [J/kg] and stops it in
+    the first layer that it cannot leave (``new_tke <= 0``).  Where a parcel barely
+    passes a weak inversion and rises on above it, the length jumps.  Here a parcel
+    needs ``need_j``, the largest work up to level j, to get there; the energies have
+    the density of the C2 step ``Q`` (:func:`smoothstep_quintic`), so the share
+    ``1 - Q`` at ``need_j`` crosses layer j whole, and the parcels that stop in it
+    count with the distance they reach (the reference's root of the energy, linear
+    buoyancy in the layer).  ``width -> 0`` is CLUBB's length wherever that is continuous.
+    The mean distance is continuous in the state.  Its slope still changes at once where
+    two barriers of the same height swap places, where the parcel starts to condense and
+    where the running maximum over the launch levels changes hands, as in CLUBB.
+    What reads the length may still jump by itself (:func:`damp_coefficient` at 60 m,
+    issue 3358).
+    ``e0`` must be positive; both schemes floor it by ``CLUBBConfig.tke_min``.
+
+    KNOWN DIFFERENCE from CLUBB at the default width 0.1.  In column 131 of issue 3343
+    CLUBB's length jumps within one unit in the last place of the state, and the gradient
+    of the temperature tendency there misses 0.64 K/s per K; with the spread 6e-8.
+    Measured on one production CLUBB call (642 columns, five days after the start, rms of
+    the change over rms): temperature tendency 1.2 %, vapour tendency 4.0 %, diffusivity
+    4.2 %, variance of the vertical velocity 1.1 %, cloud fraction 0.1 %; the mean
+    temperature tendency moves by 0.04 %.
+
+    All arrays are (ncol, nlev) in the direction of travel and indexed by the level a
+    layer leads to: ``first`` the parcel after its first layer (thl, rt, buoyancy
+    along the motion), ``recur`` its recurrence (thl, rt added, share kept), ``env``
+    the six arrays of the buoyancy, ``dz`` the layer.  Layers ``1 .. j_end - 1``."""
+    launch = jnp.arange(e0.shape[1])
+    thl_1, rt_1, b_1 = first
+    thl_add, rt_add, keep = recur
+    grav, lv_coef, thv_ds, exner, p, thvm = env
+
+    def rank(need):   # where this need lies in the range of the energies, 0 .. 1
+        return jnp.clip((need / e0 - 1.0) / width + 0.5, 0.0, 1.0)
+
+    @jax.checkpoint
+    def layer(carry, j):
+        thl, rt, b, work, need, dist = carry
+        at = lambda a: jax.lax.dynamic_index_in_dim(a, j, axis=1)  # noqa: E731  (ncol, 1)
+        new, under_way = launch == j - 1, launch < j
+        thl = jnp.where(new, at(thl_1), at(thl_add) + thl * at(keep))
+        rt = jnp.where(new, at(rt_1), at(rt_add) + rt * at(keep))
+        thv = _parcel_thv(thl, rt, at(exner), at(p), at(thv_ds), at(lv_coef), sat_liq)
+        b_out = jnp.where(new, at(b_1), at(grav) * (thv - at(thvm)))
+        work_out = work + 0.5 * (b + b_out) * at(dz)
+        need_out = jnp.maximum(need, -work_out)
+        lo, hi = rank(need), rank(need_out)
+        stops = hi > lo
+        go = at(dz) * (1.0 - smoothstep_quintic(hi))
+        bend = (b_out - b) / at(dz)
+        for x, w in _GAUSS3:
+            r = lo + (hi - lo) * x
+            # positive but for rounding; other layers get numbers whose root exists
+            energy = jnp.maximum(e0 * (1.0 + width * (r - 0.5)) + work, jnp.finfo(e0.dtype).eps * e0)
+            reach = _first_zero(energy, jnp.where(stops, b, -1.0), jnp.where(stops, bend, 0.0))
+            density = _QUINTIC_SLOPE * (r * (1.0 - r)) ** 2     # dQ/dr
+            go = go + jnp.where(stops, w * (hi - lo) * density * jnp.minimum(reach, at(dz)), 0.0)
+        new_carry = (thl, rt, b_out, work_out, need_out, dist + go)
+        return tuple(jnp.where(under_way, n, o) for n, o in zip(new_carry, carry)), None
+
+    zero = jnp.zeros_like(e0)
+    (*_, dist), _ = jax.lax.scan(layer, (zero,) * 6, jnp.arange(1, j_end))
+    return dist
+
+
 def compute_mixing_length(
     thvm, thlm, rtm, em, Lscale_max, p_in_Pa, exner, thv_ds,
     mu, lmin, l_implemented, gr: CLUBBGrid, sat_liq=sat_mixrat_liq,
+    exit_rel_width=0.0,
 ):
     """Nonlocal parcel mixing length (``mixing_length.F90:compute_mixing_length``).
 
@@ -1932,12 +2030,16 @@ def compute_mixing_length(
     gr : CLUBBGrid
         Ascending CLUBB staggered grid (provides ``zt``/``zm``/``dzm``/
         ``invrs_dzm``).
+    exit_rel_width : float
+        ``CLUBBConfig.lscale_exit_rel_width``: relative spread of the parcels'
+        starting energy (:func:`_parcel_distance_spread`); 0 = CLUBB's one parcel.
 
     Returns
     -------
     tuple of jax.Array
         ``(Lscale, Lscale_up, Lscale_down)`` on zt levels, ``(ngrdcol, nzt)``.
     """
+    validate_exit_rel_width("mixing length exit_rel_width", exit_rel_width)
     ngrdcol, nzt = thvm.shape
     k_ub_zt_py = nzt - 1
     k_lb_zt_py = 0
@@ -2057,8 +2159,27 @@ def compute_mixing_length(
                  grav_on_thvm, Lv_coef, thv_ds, exner, p_in_Pa, thvm,
                  gr.dzm, gr.invrs_dzm, gr.zt)
 
-    Lscale_up_all = jax.vmap(up_col)(up_args)
-    Lscale_down_all = jax.vmap(down_col)(down_args)
+    if exit_rel_width == 0.0:
+        Lscale_up_all = jax.vmap(up_col)(up_args)
+        Lscale_down_all = jax.vmap(down_col)(down_args)
+    else:
+        env = (grav_on_thvm, Lv_coef, thv_ds, exner, p_in_Pa, thvm)
+        up = _ZLMIN + _parcel_distance_spread(
+            tke_i, (thl_par_1_up, rt_par_1_up, dCAPE_dz_1_up),
+            (thl_precalc_up, rt_precalc_up, exp_mu_dzm[:, :nzt]), env, gr.dzm[:, :nzt],
+            nzt - 1, exit_rel_width, sat_liq)
+        flip = lambda *xs: tuple(x[:, ::-1] for x in xs)  # noqa: E731
+        grav_down, *rest = flip(*env)      # downward: buoyancy along the motion is -B
+        (down,) = flip(_ZLMIN + _parcel_distance_spread(
+            *flip(tke_i), flip(thl_par_1_down, rt_par_1_down, -dCAPE_dz_1_down),
+            flip(thl_precalc_down[:, :nzt], rt_precalc_down[:, :nzt], exp_mu_dzm[:, 1:]),
+            (-grav_down, *rest),
+            *flip(gr.dzm[:, 1:]), nzt, exit_rel_width, sat_liq))
+        # A parcel from below (above) may reach higher (lower) than the level's own.
+        Lscale_up_all = up.at[:, :nzt - 2].set(
+            jax.lax.cummax((gr.zt + up)[:, :nzt - 2], axis=1) - gr.zt[:, :nzt - 2])
+        Lscale_down_all = down.at[:, 1:].set(
+            gr.zt[:, 1:] - jax.lax.cummin((gr.zt - down)[:, 1:], axis=1, reverse=True))
 
     # ---- Surface-layer floor lminh + Lscale_max cap ----
     invrs_sfclyr = 1.0 / _LSCALE_SFCLYR_DEPTH
@@ -6729,6 +6850,7 @@ def clubb_turbulence(
     Lscale_a, _, _ = compute_mixing_length(
         thvm, thlm, rtm, em_zm, Lscale_max, p_a, exner_a, thv_ds,
         mu, lmin, False, gr, sat_liq=liquid_saturation(config),
+        exit_rel_width=config.lscale_exit_rel_width,
     )
     Lscale = flip_vertical(Lscale_a)                          # back to top-down (ncol, nlev)
     Lscale = jnp.clip(Lscale, 1.0, None)
@@ -7210,7 +7332,8 @@ def clubb_step(
     def _mixing_length(thvm):
         return compute_mixing_length(
             thvm, thlm, rtm, em_zm, Lscale_max, p_zt, exner_zt, thv_ds_zt,
-            mu, lmin, False, gr, sat_liq=liquid_saturation(config))[0]
+            mu, lmin, False, gr, sat_liq=liquid_saturation(config),
+            exit_rel_width=config.lscale_exit_rel_width)[0]
 
     # "host": the host theta_v (CAM passes it only as thv_ds; every CLUBB
     # core builds the mixing length's thvm itself).  "clubb": that thvm, from

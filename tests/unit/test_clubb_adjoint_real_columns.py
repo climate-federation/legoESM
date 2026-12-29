@@ -139,8 +139,9 @@ def test_clubb_vjp_matches_finite_differences(case, clubb_dt):
     check_grads(jax.jit(f), zeros, order=1, modes=("rev",))
 
 
+@pytest.mark.parametrize("exit_width", [0.0, 0.1], ids=["one_parcel", "spread"])
 @pytest.mark.parametrize("remove_checkpoint", [False, True])
-def test_clubb_gradient_stores_carries_not_iteration_residuals(case, monkeypatch, remove_checkpoint, request):
+def test_clubb_gradient_stores_carries_not_iteration_residuals(case, monkeypatch, remove_checkpoint, exit_width, request):
     """Reverse mode remats each CLUBB sub-step and each bounded-loop
     iteration: the stacked residuals per column of those loops stay at the
     carry's size.  Measured on this fixture (two sub-steps): 2.25 and
@@ -150,7 +151,7 @@ def test_clubb_gradient_stores_carries_not_iteration_residuals(case, monkeypatch
     sys.path.insert(0, str(_ROOT / "scripts" / "validate"))
     import production_ad_map as pam
     cfg, fixed, (T0, q0, z0) = case
-    f = _fn(cfg._replace(clubb_dt=300.0), fixed)
+    f = _fn(cfg._replace(clubb_dt=300.0, lscale_exit_rel_width=exit_width), fixed)
 
     def loss(T):
         return sum(jnp.sum(a) for a in jax.tree_util.tree_leaves(f(T, q0, z0)))
@@ -166,7 +167,7 @@ def test_clubb_gradient_stores_carries_not_iteration_residuals(case, monkeypatch
     rows = pam.loop_census(jax.grad(loss), T0, top=0)
     ncol = T0.shape[0]
     mine = [r for r in rows if r["src"].split(" ")[-1] in (
-        "(clubb_turbulence_prognostic)", "(_bounded_while)")]
+        "(clubb_turbulence_prognostic)", "(_bounded_while)", "(_parcel_distance_spread)")]
     assert {r["length"] for r in mine} >= {2, 31}
     measured, bounds = [], []
     for r in mine:

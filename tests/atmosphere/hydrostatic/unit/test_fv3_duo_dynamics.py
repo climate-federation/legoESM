@@ -1477,9 +1477,16 @@ def test_wall_default_surface_is_frozen():
 # digest before (0e73ee06...).
 # And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
 # Without it the surface gives the digest before (47cdad3f...).
+# And 2 ADDED, land_canopy_compact_initial_passes and land_canopy_compact_batch_size (None, the
+# scheme default as before), refused on this lane when set.  Without them the surface gives the
+# digest before (df9eaaa1...).
+# And 1 ADDED, land_canopy_retry_steps (None, the scheme default as before), refused on this
+# lane when set.  Without it the surface gives the digest before (f50444b3...).
+# And 1 ADDED, clubb_lscale_exit_rel_width (None, the scheme's own), refused on this lane when
+# set.  Without it the surface gives the digest before (b8c72b09...).
 # And 1 ADDED, morrison_sed_cfl_substeps_from_cap (True, MorrisonConfig's own default), refused
-# on this lane when set.  Without it the surface gives the digest before (df9eaaa1...).
-_WALL_SURFACE_SHA256 = "002b412021c45ab1f167cd11e3f877e3fc23422fcfcdb54bb079af4029bd428c"
+# on this lane when set.  Without it the surface gives the digest before (ba82054e...).
+_WALL_SURFACE_SHA256 = "9b6dbeab6447d84c2aa3eaebde7e531c4a611790229352f2f16e63681a77a569"
 
 
 def test_wall_leaf_types_are_scalar():

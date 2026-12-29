@@ -5883,6 +5883,49 @@ def test_cam6_duo_deck_resolves_to_the_mpas_deck_outside_grid_intrinsic_rows():
         assert mpas[k] * mpas["dycore.dt"] == duo[k] * duo["dycore.dt"], k
 
 
+# AMIP decks on the retired closed cube lane, refused there as a whole
+# (docs/architecture/cube_duo_only_retirement.md); shrink-only.
+_CLOSED_LANE_CUBE_DECKS = frozenset({
+    "amip_kain_fritsch_wrf_c12.yaml", "amip_realism_c12.yaml", "amip_sota.yaml"})
+
+
+def test_every_cube_deck_passes_the_cube_lanes_own_refusals():
+    """``validate_strict`` does not know what the duo core cannot honour; its
+    factory refuses that when a run starts.  A deck row that no longer equals
+    the code default it was written for (``mpas_vert_advection_scheme``) must
+    fail here and not in the queue."""
+    from legoesm.driver.component_factory import (
+        _create_fv3_duo_column_model, _refuse_fv3_duo_non_default)
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    column, closed = set(), set()
+    for deck in _amip_config_yamls():
+        parser = build_arg_parser()
+        keys = load_yaml_config(str(deck), parser)
+        if keys.get("discretization") != "fv3_duo":
+            continue
+        parser.set_defaults(**keys, _config_keys=frozenset(keys))
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+            _AMIP_DUMMY_PATHS + ["--clm-surfdata-path", "/dummy/surfdata.nc"]),
+            parser))
+        if not cfg.dycore.column_lane:
+            closed.add(deck.name)
+            with pytest.raises(ValueError, match="fv3_duo"):
+                _refuse_fv3_duo_non_default(cfg)
+            continue
+        column.add(deck.name)
+        # without the driver's grid the factory stops after its refusals: the
+        # missing grid must be the only one
+        with pytest.raises(ValueError, match="cannot honour: ") as ei:
+            _create_fv3_duo_column_model(cfg, cfg.grid, cfg.dycore.model_type)
+        refused = str(ei.value).split("cannot honour: ", 1)[1]
+        assert (refused.startswith("the driver did not build the duo grid")
+                and refused.endswith("on the standard cubed sphere")), (
+            f"{deck.name}: {refused}")
+    assert {"amip_production_fv3duo_c24.yaml",
+            "amip_production_fv3duo_c48.yaml"} <= column
+    assert closed <= _CLOSED_LANE_CUBE_DECKS, closed
+
+
 _DUO_C48_OWN_ROWS = frozenset({
     "grid.resolution", "dycore.dt", "physics_update_steps", "rad_update_steps",
     "land_ic_path", "subgrid_orography_path",
@@ -6534,6 +6577,24 @@ def test_land_canopy_solve_group_round_trip_and_validate():
         "--land-surface-scheme", "two_leaf", "--land-canopy-solve-group", "64"]), parser))
     assert cfg.land_canopy_solve_group == 64
     for bad, match in ((cfg._replace(land_canopy_solve_group=-1), "solve_group"),
+                       (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
+def test_land_canopy_schedule_round_trip_and_validate():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--use-multilayer-land", "--land-surface-scheme", "two_leaf",
+        "--land-canopy-compact-initial-passes", "5", "--land-canopy-compact-batch-size", "1024",
+        "--land-canopy-retry-steps", "40"]), parser))
+    assert (cfg.land_canopy_compact_initial_passes, cfg.land_canopy_compact_batch_size,
+            cfg.land_canopy_retry_steps) == (5, 1024, 40)
+    for bad, match in ((cfg._replace(land_canopy_compact_initial_passes=-1), "compact_initial_passes"),
+                       (cfg._replace(land_canopy_compact_batch_size=2.5), "compact_batch_size"),
+                       (cfg._replace(land_canopy_compact_batch_size=None), "retry_steps needs"),
+                       (cfg._replace(land_canopy_retry_steps=-1), "retry_steps"),
+                       (cfg._replace(land_canopy_solve_group=64), "solve_group=0"),
                        (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
         with pytest.raises(ValueError, match=match):
             bad.validate_strict()
@@ -7963,7 +8024,7 @@ def test_amip_icon_turb_deck_loads_and_validates():
     parser = build_arg_parser()
     source = load_yaml_config(str(folder / "amip_sundqvist_l36.yaml"), parser)
     deck = load_yaml_config(str(folder / "amip_icon_turb.yaml"), parser)
-    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press"}
+    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press", "clubb_lscale_exit_rel_width"}
     assert set(source) - set(deck) == removed
     assert set(deck) - set(source) == set()
     assert {key: value for key, value in deck.items() if value != source[key]} == {

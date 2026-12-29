@@ -648,6 +648,7 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
                 pe_config.spectral_filter_strength if sf_override is None
                 else float(sf_override)),
             spectral_filter_order=pe_config.spectral_filter_order,
+            filter_lnps=spec_cfg.sfno_filter_lnps,
             use_normalization=True,
         )
         # ``trained`` is a LIST: one entry per ensemble member. A single

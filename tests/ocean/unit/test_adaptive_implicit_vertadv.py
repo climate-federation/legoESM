@@ -246,22 +246,35 @@ class TestAdaptiveWrapper:
         u = jnp.full_like(h, 0.7)
 
         def run(form, v):
+            nemo = (dict(w_area_half=2.0 * scale * w_half, face_area=jnp.full((1, 1), 2.0))
+                    if form == "nemo_advective" else {})
             return np.asarray(adaptive_implicit_vertical_momentum_advection(
-                v, scale * w_half, h, 600.0, explicit_scheme=form))
+                v, scale * w_half, h, 600.0, explicit_scheme=form, **nemo))
 
         np.testing.assert_allclose(run("upwind_advective", u), 0.7, rtol=1e-9)
+        np.testing.assert_allclose(run("nemo_advective", u), 0.7, rtol=1e-9)
         assert np.abs(run("upwind", u) - 0.7).max() > 1e-3
         out, old = run("upwind_advective", field), np.asarray(field)
         assert old.min() - 1e-9 <= out.min() and out.max() <= old.max() + 1e-9   # no new extremum
 
     def test_advective_split_counts_the_incoming_water(self):
-        # A thin level that receives water from both sides (Courant number 2)
+        # A thin level that receives water from both sides (Courant number 6)
         # and loses none: with the outflow number the step stays explicit and
-        # turns 1 m/s into -1 m/s.
+        # turns 1 m/s into -5 m/s (upwind) or -2 m/s (centred).
+        w = jnp.asarray([[0.0, -0.1, 0.1, 0.0]])
+        nemo = dict(w_area_half=w, face_area=jnp.ones((1, 1)))
+        for form, area, floor in (("upwind_advective", {}, 0.0),
+                                  ("nemo_advective", nemo, -1.0e-3)):   # centred: not monotone
+            out = np.asarray(adaptive_implicit_vertical_momentum_advection(
+                jnp.asarray([[0.0, 1.0, 0.0]]), w, jnp.asarray([[100.0, 1.0, 100.0]]), 30.0,
+                explicit_scheme=form, **area))
+            assert out.min() >= floor and 0.0 < out[0, 1] < 1.0, form
+        # The centred share also uses the interfaces the water leaves through:
+        # explicit, they turn 1 m/s into 4 m/s.
         out = np.asarray(adaptive_implicit_vertical_momentum_advection(
-            jnp.asarray([[0.0, 1.0, 0.0]]), jnp.asarray([[0.0, -0.1, 0.1, 0.0]]),
-            jnp.asarray([[100.0, 1.0, 100.0]]), 10.0, explicit_scheme="upwind_advective"))
-        assert out.min() >= 0.0 and 0.0 < out[0, 1] < 1.0
+            jnp.asarray([[0.0, 1.0, 0.0]]), -w, jnp.asarray([[100.0, 1.0, 100.0]]), 30.0,
+            explicit_scheme="nemo_advective", w_area_half=-w, face_area=jnp.ones((1, 1))))
+        assert 1.0 <= out[0, 1] < 1.2
 
     @pytest.mark.parametrize("form", ["upwind", "upwind_advective"])
     def test_differentiable(self, form):
@@ -512,6 +525,70 @@ def test_nemo_advective_low_courant_is_explicit_dynzad():
     np.testing.assert_allclose(np.asarray(out), np.asarray(want), rtol=0, atol=1e-15)
     up = adaptive_implicit_vertical_momentum_advection(u, w, h, 60.0)
     assert float(jnp.max(jnp.abs(out - up))) > 1e-8   # it is NOT the upwind default
+
+
+def test_nemo_advective_column_sum_counts_the_area_weighted_w_once():
+    """sum(h du) = -dt sum(w (u_above - u_below)) over the interfaces for both shares, with the old
+    current in the explicit one and the new current in the implicit one; w is the area-weighted w,
+    also in the split."""
+    u, w, h = _column(20, seed=9)
+    w, dt = 1.0e-3 * w.at[:, :8].multiply(1.0e-2), 600.0          # weak flow above, strong below
+    new = np.asarray(adaptive_implicit_vertical_momentum_advection(
+        u, 0.0 * w, h, dt, explicit_scheme="nemo_advective",      # a plain mean of w that cancels
+        w_area_half=3.0 * w, face_area=jnp.full((1, 1), 3.0)))
+    u, h, w = np.asarray(u), np.asarray(h), np.asarray(w)
+    up, down = np.maximum(w, 0.0), np.maximum(-w, 0.0)
+    cu = dt * np.maximum(up[:, 1:] + down[:, :-1], up[:, :-1] + down[:, 1:]) / h      # in, out
+    share = np.asarray(shchepetkin_implicit_fraction(np.maximum(cu[:, :-1], cu[:, 1:])))
+    assert (share == 0.0).any() and share.max() > 0.5          # explicit, mixed and implicit interfaces
+    want = dt * (w[:, 1:-1] * ((1.0 - share) * np.diff(u) + share * np.diff(new))).sum()
+    assert abs(want) > 1e-2
+    np.testing.assert_allclose((h * (new - u)).sum(), want, rtol=1e-10)
+
+
+def _dynzdf_rows(w, h, dt):
+    """NEMO 5 dynzdf.F90:233-251 (ln_zad_Aimp, ln_dynadv_vec) for one column: what the implicit
+    vertical advection adds to zwi and zws; zwd gets 1 - zwi - zws.  ``w``: implicit e1e2t-weighted
+    w on the face per e1e2u; e3uw = distance of the layer centres."""
+    zwi, zws = np.zeros(len(h)), np.zeros(len(h))
+    for jk in range(len(h)):
+        zWu = 0.5 * dt * (w[jk] + w[jk + 1])
+        if jk > 0:                                      # row 1 has none: wi(jk=1) is always 0
+            zwi[jk] = min(zWu, 0.0) / (0.5 * (h[jk - 1] + h[jk]))
+        if jk < len(h) - 1:                             # NEMO keeps it in the last row, towards the rock's 0
+            zws[jk] = -max(zWu, 0.0) / (0.5 * (h[jk] + h[jk + 1]))
+    return zwi, zws
+
+
+@pytest.mark.parametrize("sign, growing", [     # w > 0 comes from below (zws), w < 0 from above (zwi)
+    (1.0, [2.1, 1.4, 1.26, 1.2, 1.1666666667, 1.1454545455, 1.1307692308]),
+    (-1.0, [0.6363636364, 0.7636363636, 0.8181818182, 0.8484848485, 0.867768595, 0.8811188811, 1.9090909091]),
+])
+def test_nemo_advective_implicit_rows_against_dynzdf(monkeypatch, sign, growing):
+    """KNOWN DIFFERENCE, ours / NEMO's coefficient (docstring of the scheme).  Equal layers and
+    constant w: 1, and 2 in the end level the water enters.  Layers growing by 10 % and w growing
+    linearly with depth: the stored ratios."""
+    n, dt = 8, 600.0
+    monkeypatch.setattr("legoesm.ocean.vertical.shchepetkin_implicit_fraction",
+                        lambda cu, *_: jnp.ones_like(cu))       # all of w implicit
+
+    def ratio(w, h):
+        w = np.r_[0.0, sign * w, 0.0]
+        solve = lambda e: adaptive_implicit_vertical_momentum_advection(
+            jnp.asarray(e), jnp.asarray(w), jnp.asarray(h), dt, explicit_scheme="nemo_advective",
+            w_area_half=jnp.asarray(4.0 * w), face_area=jnp.asarray([4.0]))
+        rows = np.linalg.inv(np.stack([np.asarray(solve(e)) for e in np.eye(n)], axis=1))
+        np.testing.assert_allclose(rows.sum(1), 1.0, rtol=1e-11)
+        zwi, zws = _dynzdf_rows(w, h, dt)
+        ours, nemo, none = ((np.diag(rows, 1), zws[:-1], np.diag(rows, -1)) if sign > 0 else
+                            (np.diag(rows, -1), zwi[1:], np.diag(rows, 1)))
+        np.testing.assert_allclose(none, 0.0, atol=1e-11)
+        return ours / nemo
+
+    equal = np.where(np.arange(n - 1) == (0 if sign > 0 else n - 2), 2.0, 1.0)
+    np.testing.assert_allclose(ratio(np.full(n - 1, 0.02), np.full(n, 10.0)), equal, rtol=1e-9)
+    np.testing.assert_allclose(
+        ratio(0.002 * np.arange(1.0, n), 10.0 * 1.1 ** np.arange(n)), growing, rtol=1e-9)
 
 
 def test_nemo_advective_needs_area_inputs():
