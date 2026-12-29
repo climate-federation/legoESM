@@ -154,7 +154,7 @@ def blend_ice_ocean_forcing(
     together receive exactly the incident flux (``A + (1-A) = 1``; codex r4);
     ``omip_sea_ice_surface_forcing`` keeps its original post-step contract.
     One exception: the stress of ice with a rheology comes with the cover its momentum
-    equation has used (``TileResponse.ocean_stress_cover``) and is weighted with that.
+    equation has used (``TileResponse.stress_cover``) and is weighted with that.
     Partition:
 
     * open-ocean stress, evaporation, and heat/SW scale with ``f_open = 1 - A``;

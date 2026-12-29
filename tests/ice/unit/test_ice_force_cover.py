@@ -3,8 +3,8 @@
 The solvers work per ice-covered area. Their stress force was div(S), which gives
 two neighbours of different cover different shares of the same pull: with observed
 cover 1 to 2 % of the summed force had no counterpart. It is now div(A S) / A_u, with
-the cover averaged to the velocity point, and the ocean gives up its momentum over the
-same A_u.
+A_u the cover averaged to the velocity point; mass, wind stress and ocean drag of a cell
+count over the same A_u.
 """
 import jax
 import jax.numpy as jnp
@@ -99,12 +99,16 @@ def test_ice_and_coast_keep_the_angular_momentum(kind, solver, share, options, m
     def total(weight, *vector):
         return _torque(world, weight, *vector).reshape(-1, 3).sum(0)
 
-    start, coast, moved = total(mass, *state[:2]), 0.0, 0.0
-    for _ in range(4):         # one subcycle at a time: its stress is the one returned
-        old = state[:2]
+    @jax.jit
+    def subcycle(state):       # one at a time: its stress is the one returned
         state = solver(*state, jnp.asarray(h), jnp.asarray(cover), none, none, none, none,
                        g, dt, 1, rho_ice=rho, C_ai=0.0, C_oi=0.0, **options)
-        force = ice_stress_force(*state[2:], jnp.asarray(cover), g)
+        return state, ice_stress_force(*state[2:], jnp.asarray(cover), g)
+
+    start, coast, moved = total(mass, *state[:2]), 0.0, 0.0
+    for _ in range(4):
+        old = state[:2]
+        state, force = subcycle(tuple(state))
         coast = coast + share * dt * total(~ice, *force)
         moved += np.abs(_torque(world, mass, *(a - b for a, b in zip(state, old)))).sum()
     gained = total(mass, *state[:2]) - start
@@ -120,7 +124,8 @@ def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
     """Full ice step under a steady wind, repeated from the same ice until the ice no
     longer accelerates. Budget of the ice on the whole sphere:
     torque of the wind + of the Earth's rotation = torque the ocean receives + torque
-    on the cells without ice, though the ice cover grows by freezing in the same step."""
+    on the cells without ice, though the ice cover grows by freezing in the same step.
+    The atmosphere loses the torque of the wind, given the drag law of the ice solver."""
     world = _world(kind)
     g, area, r = world[:3]
     rng = np.random.default_rng(6)
@@ -161,19 +166,22 @@ def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
     assert np.max(np.abs(later - cover)) > 0.01
     u, v, *stress = (moving[k].data for k in names)
     a_u = np.asarray(ice_velocity_cover(jnp.asarray(cover), g))
-    given = _torque(world, a_u, *dynamics.air_ice_stress(
-        u, v, *wind, cfg.rho_air_ref, cfg.drag_atm))
+    tau_air = dynamics.air_ice_stress(u, v, *wind, cfg.rho_air_ref, cfg.drag_atm)
+    given = _torque(world, a_u, *tau_air)
     f = np.asarray(dynamics._grid_coriolis(g))
     turned = _torque(world, a_u * cfg.rho_ice * h * f, v, -u)
     coast = _torque(world, ~ice, *ice_stress_force(*stress, jnp.asarray(cover), g))
 
-    tiles = TileConfig(f_land=full(0.0), f_lake=full(0.0))
+    tiles = compute_tile_fractions(
+        TileConfig(f_land=full(0.0), f_lake=full(0.0)), jnp.asarray(later))
     none = jax.tree.map(jnp.zeros_like, response)
-    coupled = blend_tiles(none, response, none, none, compute_tile_fractions(tiles, jnp.asarray(later)))
+    same_law = response._replace(tau_x=-tau_air[0], tau_y=-tau_air[1])
+    coupled = blend_tiles(none, same_law, none, none, tiles)
     _, forced = blend_ice_ocean_forcing(
         open_sf=OceanSurfaceForcing(sw_down=None, q_net=None, tau_x=None, tau_y=None),
         open_fw=None, ice_resp=response, ice_concentration=jnp.asarray(later))
     size = np.abs(given).sum()
+    assert np.abs(given + _torque(world, 1.0, coupled.tau_x, coupled.tau_y)).sum() < 1e-13 * size
     for ocean in ((coupled.ocean_stress_x, coupled.ocean_stress_y), (-forced.tau_x, -forced.tau_y)):
         lost = given + turned - _torque(world, 1.0, *ocean) - coast
         assert np.linalg.norm(lost.reshape(-1, 3).sum(0)) < 1e-12 * size
@@ -261,10 +269,11 @@ def test_gradient_to_the_cover(kind):
     cover = jnp.asarray(np.where(rng.random(area.shape) > 0.3, 0.6 * rng.random(area.shape), 0.0))
     way = jnp.asarray(rng.random(area.shape)) * cover
 
-    def f(k):
-        return sum(jnp.sum((1e6 * q) ** 2) for q in ice_stress_force(*stress, cover + k * way, g))
+    @jax.jit
+    def f(c):
+        return sum(jnp.sum((1e6 * q) ** 2) for q in ice_stress_force(*stress, c, g))
 
-    slope = jax.grad(f)(0.2)
-    want = (f(0.2 + 1e-6) - f(0.2 - 1e-6)) / 2e-6
-    assert np.isfinite(slope) and abs(slope - want) < 1e-6 * abs(want)
-    assert np.all(np.isfinite(jax.grad(lambda c: f(0.0) + jnp.sum(ice_velocity_cover(c, g) ** 2))(cover)))
+    slope = jax.grad(f)(cover)
+    want = (f(cover + 1e-6 * way) - f(cover - 1e-6 * way)) / 2e-6
+    assert np.all(np.isfinite(slope))
+    assert abs(jnp.sum(slope * way) - want) < 1e-6 * abs(want)

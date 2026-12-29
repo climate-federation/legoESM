@@ -496,9 +496,14 @@ def ice_velocity_cover(concentration: jnp.ndarray, grid, stencil=None) -> jnp.nd
     own 1 % it jumped to 0.5 m/s (EVP) and 1.0 m/s (mEVP) in 24 h from observed cover
     (0.17 m/s with this mean and with the older force ``div(S)``) (#3223).
 
-    Cells without ice stay out of the mean, whose weights then add up to less than 1:
-    counted as zero they would take a fifth of the ice at coasts and ice edges out of
-    the wind stress and the ocean drag (2 degrees, March 2010; 0.3 % too much this way).
+    Cells without ice stay out of the mean.  Counted as zero they would take a fifth of
+    the ice, at coasts and ice edges, out of the wind stress and the ocean drag (2
+    degrees, March 2010; 0.3 % too much this way).
+
+    Everything in the momentum equation counts over this cover, the mass too: the
+    momentum that the stress conserves is that of ``rho h A_u``, the mass at the velocity
+    point, as on staggered grids.  In the same case it differs from ``rho h A`` by
+    0.05 % in mass and by up to 0.4 % in angular momentum.
     """
     has_ice = concentration > _ICE_PRESENCE_THRESHOLD
     cover = jnp.where(has_ice, concentration, 0.0)
@@ -525,8 +530,8 @@ def ice_stress_force(
     ``sum(area A_u r x F)`` over the ice plus ``sum(area r x F)`` over the cells
     without ice is the net torque of ``stress_divergence`` alone, zero on the cube
     and on MPAS meshes (#3223).  ``A_u``: ``ice_velocity_cover``; pass it, and the
-    result of ``ice_stencil``, to build them once for many calls.  What the ice takes
-    from the ocean has the same weight: ``TileResponse.ocean_stress_cover``.
+    result of ``ice_stencil``, to build them once for many calls.  Wind stress and
+    ocean drag count over the same cover (``TileResponse.stress_cover``).
 
     Cells without ice carry no stress.  There the function returns ``div(A S)``
     [N/m^2 of the cell]: the pull of the ice on the coast or on open water, the sink

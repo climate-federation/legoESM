@@ -259,11 +259,12 @@ class TileResponse(NamedTuple):
     # receives only ``L_v``.  None: the tile does not tell, nothing counts as ice.
     frozen_mass_flux: jax.Array | None = None
     # Sea-ice tile with a rheology only (EVP, mEVP): share of the water area [0-1]
-    # over which the ice equation has taken the drag of the ocean, the cover averaged
-    # to the velocity point at the time of the solve (``ice_velocity_cover``).  The
-    # ocean gives ``f_water * this * ocean_stress``, the momentum the ice received,
-    # whatever the ice cover has become since.  None: the ice fraction of the tile.
-    ocean_stress_cover: jax.Array | None = None
+    # over which the ice equation has taken the wind stress and the drag of the ocean,
+    # the cover averaged to the velocity point at the time of the solve
+    # (``ice_velocity_cover``).  ``f_water * this`` weights ``tau_x/y`` and
+    # ``ocean_stress_x/y`` of the tile, so both sides of an exchange count the same
+    # area, whatever the ice cover has become since.  None: the ice fraction.
+    stress_cover: jax.Array | None = None
 
 
 class SurfaceToAtm(NamedTuple):

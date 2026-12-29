@@ -134,7 +134,7 @@ def test_coupling_fields_shapes():
     assert len(tile) == 26 and tile.frozen_mass_flux is None
     assert tile.T_rad is None and tile.ice_concentration_thermo is None
     assert tile.lhflx_exchange is None and tile.ice_concentration_precip is None
-    assert tile.albedo_bands is None and tile.ocean_stress_cover is None
+    assert tile.albedo_bands is None and tile.stress_cover is None
 
 
 # ==============================================================================

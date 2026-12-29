@@ -1767,7 +1767,7 @@ def _step_dynamic(
             rho_ocean=config.rho_ocean_ref,
         )
 
-    stress_cover = _ocean_stress_cover(conc_agg, config, grid)
+    stress_cover = _stress_cover(conc_agg, config, grid)
 
     # ---- 2. Transport ----
     # ``advect_ice_tracers`` handles both 2D ``(6, n, n)`` and multi-category
@@ -1996,7 +1996,7 @@ def _step_dynamic(
         surface_mass_override=subl_exch,
         # Realized per-ice-area latent flux, conc-weighted across cats (#28).
         lhflx_override=lhflx_exch,
-        ocean_stress_cover=stress_cover,
+        stress_cover=stress_cover,
     )
 
     # Legacy path: snow / brine / pond fields are pass-through (zero-
@@ -2561,7 +2561,7 @@ def _build_response(
     ocean_heat_override: jnp.ndarray | None = None,
     surface_mass_override: jnp.ndarray | None = None,
     lhflx_override: jnp.ndarray | None = None,
-    ocean_stress_cover: jnp.ndarray | None = None,
+    stress_cover: jnp.ndarray | None = None,
 ) -> TileResponse:
     """Build coupler response from aggregated ice fields.
 
@@ -2706,13 +2706,13 @@ def _build_response(
         # zero default keeps the freshwater convention for legacy
         # configs.
         salt_flux=jnp.zeros_like(h),
-        ocean_stress_cover=ocean_stress_cover,
+        stress_cover=stress_cover,
     )
 
 
-def _ocean_stress_cover(conc, config: SeaIceConfig, grid):
-    """Cover with which the solver has just taken the drag of the ocean
-    (``TileResponse.ocean_stress_cover``); None without a rheology."""
+def _stress_cover(conc, config: SeaIceConfig, grid):
+    """Cover with which the solver has just taken wind stress and ocean drag
+    (``TileResponse.stress_cover``); None without a rheology."""
     if config.dynamics not in ("evp", "mevp") or grid is None:
         return None
     return ice_velocity_cover(conc, grid)
@@ -3731,7 +3731,7 @@ def _step_dynamic_v2(
             rho_air=config.rho_air_ref, rho_ocean=config.rho_ocean_ref,
         )
 
-    stress_cover = _ocean_stress_cover(conc_agg, config, grid)
+    stress_cover = _stress_cover(conc_agg, config, grid)
 
     # ---- 2. Transport ----
     # Advect ice tracers (h, conc, T) AND the new physics tracers
@@ -4323,7 +4323,7 @@ def _step_dynamic_v2(
         ice_concentration_precip=(
             conc_precip_fwd
             if config.core2_precipitation_closure else None),
-        ocean_stress_cover=stress_cover,
+        stress_cover=stress_cover,
     )
 
     new_state = DynamicSeaIceState(

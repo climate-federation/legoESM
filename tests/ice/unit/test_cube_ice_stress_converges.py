@@ -166,7 +166,7 @@ def test_float32_grid_gives_a_float32_stencil(monkeypatch):
                         np.float64(getattr(horizontal_kinematics, weight)))
     set_policy(PrecisionPolicy.fp32())
     stencil = horizontal_kinematics.cubed_sphere_ice_stencil(create_cubed_sphere(4))
-    assert [q.dtype for q in stencil] == [jnp.float32] * 3
+    assert [q.dtype for q in stencil] == [jnp.float32] * 4
 
 
 @pytest.mark.parametrize("form", GRIDS)
