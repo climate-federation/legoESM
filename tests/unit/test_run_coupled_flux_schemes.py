@@ -346,6 +346,8 @@ _SLAB, _WOA = ["--preset", "slab_simple"], ["--ocean", "dynamic", "--ocean-ic", 
     (_SLAB + ["--no-couple-surface-radiation"], False),
     (_WOA, True),
     (_WOA + ["--no-couple-surface-radiation"], False),
+    (_WOA + ["--dynamic-albedo"], False),
+    (_WOA + ["--atm-owns-surface"], False),
     ([], False),                                # aquaplanet: the coupler steps no land
     (["--preset", "slab_richards", "--atm-owns-surface"], False),
     (_SLAB + ["--grid", "gaussian"], False),    # its atmosphere never reads the coupler's surface
