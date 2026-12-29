@@ -155,12 +155,14 @@ def _ilim(fx):
 
 def test_deposition_limiter_matches_mg2_at_the_hard_limit():
     """MG2's deposition limits on MG2's own inputs; the only departure is our
-    nucleated number scaled with its limited mass (10a)."""
+    nucleated number scaled with its limited mass (10a), none with keep_number."""
     fx = _lim()
     a, c, dt = _ilim(fx)
-    vd, mn, nn = (np.asarray(x) for x in W.mg2_deposition_limiter(
-        a["q"], a["t"], a["qvi"], a["qc"], a["qcrat"], a["vap_dep"], a["mnuccd"], a["nnuccd"],
-        dt, 1.0e-12, presence_top=W.MG2_QSMALL))
+    args = (a["q"], a["t"], a["qvi"], a["qc"], a["qcrat"], a["vap_dep"], a["mnuccd"], a["nnuccd"],
+            dt, 1.0e-12)
+    vd, mn, nn = (np.asarray(x) for x in W.mg2_deposition_limiter(*args, presence_top=W.MG2_QSMALL))
+    own = [np.asarray(x) for x in W.mg2_deposition_limiter(*args, presence_top=W.MG2_QSMALL, keep_number=True)]
+    assert np.array_equal(own[0], vd) and np.array_equal(own[1], mn) and np.array_equal(own[2], c["nnuccd"])
     for k, g in (("vap_dep", vd), ("mnuccd", mn)):
         w = c[k]
         err = np.abs(g - w).max() / max(np.abs(w).max(), 1e-300)
@@ -261,6 +263,16 @@ def test_cloud_ice_bergeron_and_deposition_are_wired(monkeypatch):
     assert np.allclose(-qb["bergeron"], berg * qcrat, rtol=1e-12, atol=0)
     assert np.array_equal(np.asarray(s_lim["in"][5]), np.maximum(np.asarray(s_dep["out"][0]), 0.0))
     assert ((qcrat < 1) & cc).any()
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_cam_inputs_reach_the_limiter(monkeypatch, on):
+    fx = A._fx()
+    c, T, hyd = _cold(fx)
+    seen, real = [], M.mg2_deposition_limiter
+    monkeypatch.setattr(M, "mg2_deposition_limiter", lambda *a, **k: (seen.append(k["keep_number"]), real(*a, **k))[1])
+    A._run(fx, cfg=_cfg(do_snow_to_graupel=False, mg2_cam_inputs=on), T=T, hyd_kw=hyd)
+    assert seen == [on]
 
 
 def test_no_ice_number_lost_to_sublimation(monkeypatch):
