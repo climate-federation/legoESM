@@ -552,7 +552,8 @@ now explicit via its `NCAP` knob.
 ### 3.8 The convective trigger misses compressibility-masked instability
 
 Not a blowup cause — recorded because it is a real physics difference the
-matched configuration is running with, and it is a one-field change.
+matched configuration is running with, and changing it takes two fields
+together (`n2_mode` and `sigmoid_sharpness`, below).
 
 The run uses `convection.enhanced_diffusion.n2_mode = "insitu"` (the default).
 `convective_K_A_flag`'s own docstring says what that costs:
@@ -573,6 +574,16 @@ regions the CORE2 hindcast is usually judged on.
 the enhanced-diffusion factory already threads `T`, `S` and `p_cell` for it.
 Switching is a config change, not new code — but it is NOT bit-identical, so
 it must not be folded into an unrelated arm.
+
+**Move `sigmoid_sharpness` to 1e7 or more in the same change** (issue #3294).
+The smooth switch is `sigmoid(-N² · sigmoid_sharpness)`, and the default 1e6 is
+a width chosen for the in-situ N². With the true N², stable water with
+N² = 1e-6 s⁻² gets sigmoid(-1) = 27 % of the way from `K_bg` to `K_conv`
+(about 0.27 m²/s at `K_conv = 1`); at 1e7 it gets sigmoid(-10), which adds
+about 4.5e-5 m²/s to `K_bg = 1e-5`.
+As reported in issue #3294 (not reproduced here): in the 1° OceanBench ocean (one start of 1 April 2010, days 100-120), the
+30-60°N surface temperature minus ORAS5 was -3.61 K with `adiabatic` at 1e6 and
++0.10 K at 1e8.
 
 Verified by reading `physics/convection/enhanced_diffusion.py` (the mode set is
 validated at function entry, so a typo raises rather than silently selecting a
