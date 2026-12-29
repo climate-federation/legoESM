@@ -50,7 +50,8 @@ levels, without a slope term, as there).  It vanishes in steady flow and leaves
 mass and rho theta untouched.  Known difference to MPAS-A: this one explicit
 filter covers both directions, where MPAS-A damps along the levels
 (``config_smdiv``) and off-centres its implicit vertical solve
-(``config_epssm``).
+(``config_epssm``).  The vertical is explicit, so ``c_s dt_s / (J dz)`` must stay
+below 0.90 (1 without the filter); ``step`` refuses more.
 
 Total energy (:func:`mpas_nh_energy_terms`) closes every step: what damping and
 time truncation remove returns as a uniform heating (``energy_fixer``), the
@@ -145,6 +146,18 @@ _SPONGE_RATE_DT_MAX_4STAGE = 5.1
 def _sponge_rate_dt_max(outer_integrator: str) -> float:
     four_stage = outer_integrator.lower() in ("ssp_rk34", "ssp34", "rk34")
     return _SPONGE_RATE_DT_MAX_4STAGE if four_stage else _SPONGE_RATE_DT_MAX
+
+
+def _sound_substep_max(sound_damping, height_coord, jacobian) -> float:
+    """Longest stable sound substep [s] of the explicit vertical: the shortest
+    wave in the layer that sound crosses fastest.  Infinite for traced grids."""
+    grid = (height_coord.dz, height_coord.theta_ref, height_coord.exner_ref, jacobian)
+    if any(isinstance(x, jax.core.Tracer) for x in grid):
+        return float("inf")
+    dz, theta, exner, J = (np.asarray(x, dtype=np.float64) for x in grid)
+    crossing = J[:, None] * dz / np.sqrt(
+        constants.c_pd / constants.c_vd * constants.R_d * theta * exner)
+    return float(crossing.min()) * (np.sqrt(1.0 + sound_damping**2) - sound_damping)
 
 
 class MPASCompressibleEulerConfig(NamedTuple):
@@ -951,6 +964,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         self._sponge_rate_max = float(jnp.max(sponge_profile(
             z, height_coord.H, self.config.sponge_width,
             self.config.sponge_coeff)))
+        self._sound_substep_max = _sound_substep_max(
+            self.config.sound_damping, self._hc_dyn, terrain_metric.jacobian)
         # iter-8: lazy fp64 dry-mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
 
@@ -982,8 +997,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
     ) -> MPASNonHydrostaticState:
         """Outer wrapper: snapshots dry mass on first call when
         ``anchor_mass_to_initial`` is on (fp64, outside JIT).  Refuses a
-        sponge rate * dt above the integrator's limit when ``dt`` is concrete;
-        a traced ``dt`` cannot be checked."""
+        sponge rate * dt or a sound substep above the integrator's limit when
+        ``dt`` is concrete; a traced ``dt`` cannot be checked."""
         # NH MPAS does not thread a PhysicsState carry — refuse a stateful
         # make_physics(model_type="nonhydrostatic") fn rather than silently
         # reseed its prognostic fields every step (#405/#413).
@@ -998,6 +1013,16 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 f"exceeds {limit}, where an explicit "
                 f"{self.config.outer_integrator} step starts to amplify the "
                 "wind. Lower sponge_coeff or dt.")
+        if not isinstance(dt, jax.core.Tracer):
+            # the longest stage is dt / 2 with four stages, else dt
+            stage = 0.5 if limit == _SPONGE_RATE_DT_MAX_4STAGE else 1.0
+            dt_s = stage * float(dt) / self.config.n_acoustic_substeps
+            if dt_s > self._sound_substep_max:
+                raise ValueError(
+                    f"NH MPAS sound substep: {dt_s:.4g} s is longer than "
+                    f"{self._sound_substep_max:.4g} s, where the explicit vertical "
+                    "starts to amplify sound waves in the thinnest layer. Raise "
+                    "n_acoustic_substeps or lower dt.")
         target_mass = self._target_mass
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial

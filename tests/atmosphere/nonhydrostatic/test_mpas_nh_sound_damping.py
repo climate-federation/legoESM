@@ -29,9 +29,10 @@ def _sound_speed(model):
                    * np.asarray(hc.theta_ref) * np.asarray(hc.exner_ref))
 
 
-def _substeps(model, state, n, dt_s, damping, hc=None):
+def _substeps(model, state, n, dt_s, damping, hc=None, slow=None):
     return nh.mpas_acoustic_substeps(
-        state, None, dt_s, n, nh.SplitExplicitConfig(), hc or model._hc_dyn,
+        state, slow, dt_s, n, nh.SplitExplicitConfig(slow_in_acoustic=slow is not None),
+        hc or model._hc_dyn,
         model.terrain_metric, model.config._replace(sound_damping=damping),
         model.mesh, model._theta_coefs)
 
@@ -42,13 +43,14 @@ def test_filter_is_mpas_as_and_on_by_default():
         _tc2a(2, 6, cfg={"sound_damping": -0.1})
 
 
-@pytest.mark.parametrize("vapour", [0.0, 0.02])
-def test_filter_exchanges_momentum_like_a_pressure(vapour):
+@pytest.mark.parametrize("vapour,heating", [(0.0, 0.0), (0.02, 0.0), (0.02, 0.1)])
+def test_filter_exchanges_momentum_like_a_pressure(vapour, heating):
     """One substep of a random state over the mountain, stretched levels: rho and
     theta are those without the filter; the push on the wind is the gradient of a
     pressure, -sound_damping * c_s * width * d(rho theta)/dt / theta, on the
     substep's new air with its water, so a column's vertical momentum changes by
-    the pressure at its two ends only."""
+    the pressure at its two ends only.  The change of rho theta includes heating
+    [K/s]."""
     model, state = _tc2a(3, 12)
     rng = np.random.default_rng(0)
     q = vapour * rng.random((*state.rho_prime.data.shape, 1))
@@ -60,7 +62,12 @@ def test_filter_exchanges_momentum_like_a_pressure(vapour):
             rng.standard_normal(state.theta_prime.data.shape))))
     dt_s = 0.5
     hc = model._hc_dyn._replace(dz=model._hc_dyn.dz * jnp.linspace(1.6, 0.4, 12))
-    off, on = (_substeps(model, state, 1, dt_s, a, hc) for a in (0.0, ALPHA))
+    slow = None
+    if heating:
+        slow = jax.tree.map(jnp.zeros_like, state)
+        slow = slow._replace(theta_prime=slow.theta_prime.replace(
+            data=heating * jnp.asarray(rng.standard_normal(slow.theta_prime.data.shape))))
+    off, on = (_substeps(model, state, 1, dt_s, a, hc, slow) for a in (0.0, ALPHA))
     for f in ("rho_prime", "theta_prime"):
         np.testing.assert_allclose(getattr(on, f).data, getattr(off, f).data,
                                    rtol=1e-12, atol=1e-14)
@@ -82,11 +89,11 @@ def test_filter_exchanges_momentum_like_a_pressure(vapour):
     assert np.abs(du).max() > 1e-6 and np.abs(dw[:, 1:-1]).max() > 1e-6
 
 
-@pytest.mark.parametrize("damping", [0.0, ALPHA])
-def test_vertical_sound_decays_at_the_predicted_rate(damping):
-    """Isothermal air at rest, w changing sign from level to level: the substep's
-    amplification matrix has determinant 1 - 4 a C, C = c_s dt_s / dz."""
-    model, state = _tc2a(2, 40, u0=0.0, chain_h0=0.0)
+def _shortest_vertical_wave(damping, courant):
+    """Isothermal air at rest, w changing sign from level to level: log of the
+    wave's amplitude after each of 40 substeps of ``courant * dz / c_s``; and the
+    model with its layer's crossing time dz / c_s."""
+    model, state = _tc2a(2, 40, u0=0.0, chain_h0=0.0, cfg={"sound_damping": damping})
     hc = model._hc_dyn
     rho, dz, c = np.asarray(hc.rho_ref), float(hc.dz[0]), float(_sound_speed(model).mean())
     np.testing.assert_allclose(np.asarray(hc.dz), dz, rtol=1e-6)
@@ -94,7 +101,6 @@ def test_vertical_sound_decays_at_the_predicted_rate(damping):
     k = np.arange(1, 40)                                   # shortest mode between the lids
     w = 1e-3 * (-1.0) ** k * np.sin(np.pi * k / 40) / np.sqrt(rho_h)
     s = state._replace(w=state.w.replace(data=jnp.pad(w, ((0, 0), (1, 1)))))
-    dt_s = 0.4 * dz / c
 
     def amplitude(s):
         p = constants.c_pd * np.asarray(hc.theta_ref) * np.asarray(
@@ -102,13 +108,35 @@ def test_vertical_sound_decays_at_the_predicted_rate(damping):
         w = np.asarray(s.w.data)[:, 1:-1]
         return np.sqrt((rho * p ** 2).sum(1) + (rho_h * w ** 2).sum(1)).mean()
 
-    step = jax.jit(lambda s: _substeps(model, s, 1, dt_s, damping))
+    step = jax.jit(lambda s: _substeps(model, s, 1, courant * dz / c, damping))
     a = []
     for _ in range(40):
         s = step(s)
         a.append(np.log(amplitude(s)))
+    return np.array(a), model, state, dz / c
+
+
+@pytest.mark.parametrize("damping", [0.0, ALPHA])
+def test_vertical_sound_decays_at_the_predicted_rate(damping):
+    """The substep's amplification matrix has determinant 1 - 4 a C,
+    C = c_s dt_s / dz."""
+    a = _shortest_vertical_wave(damping, 0.4)[0]
     rate = np.polyfit(np.arange(40), a, 1)[0]              # per substep
     assert abs(rate - 0.5 * np.log(1.0 - 4.0 * damping * 0.4)) < 0.002, rate
+
+
+@pytest.mark.parametrize("damping", [0.0, ALPHA])
+def test_step_refuses_the_substep_that_amplifies_sound(damping):
+    limit = np.sqrt(1.0 + damping ** 2) - damping
+    a = _shortest_vertical_wave(damping, 0.97 * limit)[0]
+    assert a.max() - a[0] < 2.0
+    a, model, state, crossing = _shortest_vertical_wave(damping, 1.03 * limit)
+    assert a[-1] - a[0] > 10.0
+    np.testing.assert_allclose(model._sound_substep_max, limit * crossing, rtol=1e-3)
+    n = model.config.n_acoustic_substeps
+    model.step(state, 0.99 * n * limit * crossing)
+    with pytest.raises(ValueError, match="sound substep"):
+        model.step(state, 1.01 * n * limit * crossing)
 
 
 def test_balanced_wind_does_not_feel_the_filter():
