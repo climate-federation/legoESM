@@ -48,6 +48,7 @@ def _driver(tmp_path, land, told, days):
         dycore=DycoreConfig(energy_fixer=False, dt=600.0, model_type="hydrostatic",
                             discretization="latlon_cgrid"),
         output=OutputConfig(diag_days=1), radiation="gray", days=days,
+        rad_update_steps=4,      # held between calls, and over the start of a segment
         land_mask_path=_mask(tmp_path / "mask.nc"))
     drv = CoupledESMDriver(atm, PRESETS[preset](
         couple_surface_radiation=told, land_config=config(snow_albedo_feedback=True)),

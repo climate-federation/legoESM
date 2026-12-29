@@ -2273,7 +2273,9 @@ class CoupledESMDriver:
         sw_down = sw_net_sfc / jnp.maximum(1.0 - albedo_eff, 0.01)
         # What this segment's radiation let the land absorb.  The coupler's land
         # takes exactly that in every sub-step, however its snow melts meanwhile
-        # (RULE 0: given = taken).
+        # (RULE 0: given = taken).  In a cell shared with sea the parts add up to
+        # the cell's net too; how they share it follows this segment's albedos,
+        # also for the few steps before its first radiation call.
         sw_net_land = (land_sunlight_of_solve(
             sw_down, sw_net_sfc, self._tile_config.f_land, albedo_land)
             if self._land_takes_given_sunlight() else None)
@@ -4036,11 +4038,12 @@ class CoupledESMDriver:
             self._sfc_state, _ = _restore_pytree_from_npz(
                 self._sfc_state, data, "sfc_", coupled_path.name)
             self._sfc_state = seed_lower_soil_layer(self._sfc_state, data.files)
-            if not any(k.endswith("sum_albedo_land") for k in data.files):
-                # a file from before 2026-12-29: the cell's albedo so far
-                _acc = self._sfc_state.accumulator
-                self._sfc_state = self._sfc_state._replace(accumulator=_acc._replace(
-                    sum_albedo_land=_acc.sum_albedo))
+            if (float(self._sfc_state.accumulator.total_dt) > 1.0
+                    and not any(k.endswith("sum_albedo_land") for k in data.files)):
+                raise ValueError(
+                    f"Coupled checkpoint {coupled_path.name}: written before "
+                    "2026-12-29 and inside a coupling window, whose mean land "
+                    "albedo cannot be completed; resume from another day.")
 
         # Coupling-lag surface response (ckpt v3): restore the one-sub-step lag
         # buffer so the first coupled sub-step after --resume delivers the SAME
@@ -4054,7 +4057,7 @@ class CoupledESMDriver:
             expected = set(_paths)
             saved_resp = {k for k in data.files if k.startswith("sfcresp_")}
             # Files from before 2026-12-29 lack two leaves.  Nothing reads
-            # evap_frozen from the buffer; albedo_land is seeded below.
+            # evap_frozen from the buffer; for albedo_land see below.
             _later = {"sfcresp_.evap_frozen", "sfcresp_.albedo_land"}
             if expected - _later <= saved_resp <= expected:
                 # Every SurfaceToAtm leaf lives on the atmosphere grid with
@@ -4076,10 +4079,14 @@ class CoupledESMDriver:
                     template, data, "sfcresp_", coupled_path.name,
                     strict=saved_resp == expected)
                 if "sfcresp_.albedo_land" not in saved_resp:
-                    # until the next response, the land's share of the sunlight
-                    # is that of its cell
-                    self._last_sfc_response = self._last_sfc_response._replace(
-                        albedo_land=self._last_sfc_response.albedo)
+                    # The land's part of the cell's albedo is unknown.  Without
+                    # an albedo the first segment runs on the static blend, in
+                    # the radiation and here alike, so its sunlight adds up.
+                    logger.warning(
+                        f"Coupled checkpoint {coupled_path.name} has no land "
+                        "albedo of its own: the first segment uses the static "
+                        "surface albedo and temperature.")
+                    self._last_sfc_response = self._last_sfc_response._replace(albedo=None)
             else:
                 # SurfaceToAtm changed shape (field append/removal) since the
                 # save.  A PARTIAL restore would silently zero some channels;
