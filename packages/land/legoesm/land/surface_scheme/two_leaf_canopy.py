@@ -736,7 +736,7 @@ def compute_two_leaf_canopy_fluxes(
         if thin_ground:
             # A few centimetres of fresh snow warm by 0.3-0.5 K per W/m2 in an hour (soil: below
             # 0.1) and the flux falls by up to 100 W/m2 per kelvin.  Where the product passes
-            # 2 / omega - 1 = 12 the fixed step overshoots by more than the error it corrects and
+            # 2 / omega - 1 = 12.3 the fixed step overshoots by more than the error it corrects and
             # the guesses run apart.  From the second guess on the secant step, wherever it is
             # the shorter one, on the ground's answer to the flux as it is (a bounded one hides
             # the slope).  The derivative of the step's length is left out: it is multiplied by
