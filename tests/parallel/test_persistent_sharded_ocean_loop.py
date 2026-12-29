@@ -13,7 +13,11 @@ so the in-step psum reduction is load-bearing):
 * EQUIVALENCE — the persistent loop's final state equals the per-step
   global-wrapper loop's BIT-FOR-BIT (atol=rtol=0; the wrapper is literally
   scatter->inner->gather and every band stays on its device, so the per-step
-  round trip is value-preserving).  Far inside the 1e-12 f64 merge bar.
+  round trip is value-preserving) when both loops hand the step its operands
+  in the same placement.  JAX compiles the step once per placement, and two
+  compiled programs may fuse a multiplication and an addition differently, so
+  with the operands left as the driver leaves them (forcing and written-back
+  leaves unsharded) the loops agree to round-off only: ``_ROUND_OFF`` below.
 * the driver's HOST-BC pattern mid-loop — a leaf-wise host update (the SSS-
   restore shape: ``np.asarray`` a cell-centred leaf off the SHARDED state,
   modify, write back an UNSHARDED leaf) — is exact: the addressable sharded
@@ -82,11 +86,23 @@ def _have_sharded_step():
         return False
 
 
+# Largest difference allowed between two compiled programs of the same step.
+# Measured after the 10 steps (x64, two CPU devices): 5.1e-15 m/s in u,
+# 1.6e-15 m/s in v, 1.8e-14 m in eta, 3.6e-15 K in T and 1.4e-14 in S.
+# Over the first two steps it is gone, bit for bit, when XLA may not use fused
+# multiply-adds (--xla_cpu_max_isa=AVX) or may not fuse operations
+# (--xla_disable_hlo_passes=fusion): nothing that is exchanged differs.
+# The bitwise run (same_placement=True) is the one that finds small defects.
+_ROUND_OFF = 1.0e-13
+
+
+@pytest.mark.parametrize("same_placement", [True, False])
 @pytest.mark.skipif(jax.device_count() < 2,
                     reason="needs >=2 devices (XLA_FLAGS host device count)")
 @pytest.mark.skipif(not _have_sharded_step(),
                     reason="sharded_ocean_step module not present")
-def test_persistent_loop_matches_wrapper_loop_and_gather_counts(monkeypatch):
+def test_persistent_loop_matches_wrapper_loop_and_gather_counts(
+        monkeypatch, same_placement):
     sib = _load_sibling()
     import legoesm.ocean.dynamics.sharded_ocean_step as sos
     from legoesm.grids.latlon import create_latlon_grid
@@ -130,13 +146,13 @@ def test_persistent_loop_matches_wrapper_loop_and_gather_counts(monkeypatch):
     calls = {"shard": 0, "gather": 0}
     _shard0, _gather0 = sos.shard_state_latlon, sos.gather_state_latlon
 
-    def _counting_shard(st, m):
+    def _counting_shard(st, m, **kwargs):
         calls["shard"] += 1
-        return _shard0(st, m)
+        return _shard0(st, m, **kwargs)
 
-    def _counting_gather(st, m):
+    def _counting_gather(st, m, **kwargs):
         calls["gather"] += 1
-        return _gather0(st, m)
+        return _gather0(st, m, **kwargs)
 
     monkeypatch.setattr(sos, "shard_state_latlon", _counting_shard)
     monkeypatch.setattr(sos, "gather_state_latlon", _counting_gather)
@@ -199,6 +215,11 @@ def test_persistent_loop_matches_wrapper_loop_and_gather_counts(monkeypatch):
     # ---------------- NEW lane: persistent sharded loop ----------------------
     calls["shard"] = calls["gather"] = 0
     inner = sos.make_sharded_ocean_step(model, mesh)
+    # The wrapper lays out every operand with these specs.  A device_put of each
+    # leaf in its present shape: no gather, no change of the v carrier.
+    place = ((lambda tree: sos.shard_forcing_latlon(tree, mesh))
+             if same_placement else (lambda tree: tree))
+    atol = 0.0 if same_placement else _ROUND_OFF
     ss = sos.shard_state_latlon(state0, mesh)          # ONE initial shard
     for k in range(1, n_steps + 1):
         # surface-current consumer on the SHARDED state: v is the n_lat-row
@@ -209,22 +230,24 @@ def test_persistent_loop_matches_wrapper_loop_and_gather_counts(monkeypatch):
         assert ss.v.data.shape[0] == n_lat        # carrier layout, not n_lat+1
         sf_k, u_sfc, v_sfc = _sf_with_current_feedback(ss)
         if k == cur_probe_step:
-            # cross-lane probe: the sharded-carrier read must be BIT-identical
-            # to the wrapper lane's global staggered read.
-            np.testing.assert_array_equal(
-                np.asarray(u_sfc), cur_probe["u"],
+            # cross-lane probe: the sharded-carrier read must equal the
+            # wrapper lane's global staggered read.
+            np.testing.assert_allclose(
+                np.asarray(u_sfc), cur_probe["u"], atol=atol, rtol=0.0,
                 err_msg="sharded surface-current u diverged from global read")
-            np.testing.assert_array_equal(
-                np.asarray(v_sfc), cur_probe["v"],
+            np.testing.assert_allclose(
+                np.asarray(v_sfc), cur_probe["v"], atol=atol, rtol=0.0,
                 err_msg="sharded surface-current v diverged from global read")
-        ss = inner(ss, dt, surface_forcing=sf_k, freshwater=fw)
+        ss = inner(place(ss), dt, surface_forcing=place(sf_k),
+                   freshwater=place(fw))
         if k == bc_step:
             # host BC leaf-wise ON THE SHARDED STATE (driver semantics:
             # np.asarray assembles the addressable sharded leaf to the
-            # identical host values; the write-back leaf is UNSHARDED and the
-            # NEXT inner step — with NO intervening re-shard — consumes the
-            # mixed-sharding state and reshards it per its in_specs, exactly
-            # the per-step production SSS-restore condition).
+            # identical host values; the write-back leaf is UNSHARDED and,
+            # with same_placement=False, the NEXT inner step — with NO
+            # intervening re-shard — consumes the mixed-sharding state and
+            # reshards it per its in_specs, exactly the per-step production
+            # SSS-restore condition).
             S_new = _bc_touch_S(np.asarray(ss.S.data))
             ss = ss._replace(S=ss.S.replace(data=jnp.asarray(S_new)))
         if k == snap_step:
@@ -246,13 +269,13 @@ def test_persistent_loop_matches_wrapper_loop_and_gather_counts(monkeypatch):
     # surface-current + ice-thermo consumers forced NO extra layout flips.
     assert new_calls == {"shard": 2, "gather": 2}, new_calls
 
-    # ---------------- equivalence: bitwise, far inside the 1e-12 bar ---------
+    # ---------------- equivalence: bitwise, or round-off (see _ROUND_OFF) ----
     for nm in ("u", "v", "eta", "T", "S"):
         a = np.asarray(getattr(sg, nm).data)
         b = np.asarray(getattr(ss, nm).data)
         print(f"[parity] {nm}: max|persistent - wrapper| = "
               f"{float(np.max(np.abs(b - a))):.3e}")
         np.testing.assert_allclose(
-            b, a, atol=0.0, rtol=0.0,
+            b, a, atol=atol, rtol=0.0,
             err_msg=(f"persistent-sharded loop diverged from the per-step "
                      f"global-wrapper loop on {nm}"))
