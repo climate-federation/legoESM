@@ -75,8 +75,8 @@ class World:
 
 
 def compiled_anew():
-    """The gradient of the misfit under the land model of this test.  The lambda is what makes it new: jit
-    takes two wrappers of one function for the same and would reuse the trace of another test's land model."""
+    """The gradient of the misfit under the land model of this test.  The lambda is what makes it new: two
+    Equinox wrappers of one function count as the same and would reuse the program of another test's land model."""
     return eqx.filter_jit(eqx.filter_value_and_grad(lambda *a: T.misfit(*a), has_aux=True))
 
 
@@ -271,6 +271,18 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
     for k in T.PARAMETERS:
         np.testing.assert_allclose(a[k], b[k], rtol=1e-13)
     assert not np.allclose(a['LCMA'], T.CarbonConfig().LCMA, rtol=1e-6)
+
+
+def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit():
+    """Pools count in the first year only; a place with little misfit left is measured by the mean one."""
+    rng, n = np.random.default_rng(0), len(T.PARAMETERS + T.INITIAL_POOLS)
+    values, chain = jax.vjp(lambda delta: T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta),
+                            jnp.asarray(rng.normal(size=(8, n))))                    # the network's output itself
+    slopes = jax.tree.map(lambda v: rng.normal(size=8), values)
+    is_first, misfit = np.repeat([True, False], 4), np.array([1., 2., 3., 1e-9, 1., 2., 3., 4.])
+    used = {**slopes, 'initial': {k: a * is_first for k, a in slopes['initial'].items()}}
+    expected = np.abs(chain(jax.tree.map(jnp.asarray, used))[0]).max(1) / np.maximum(misfit, misfit.mean())
+    np.testing.assert_allclose(T.steepness(slopes, values, is_first, misfit), expected, rtol=1e-12)
 
 
 def test_too_many_failures_stop_the_fit_and_keep_the_last_checkpoint(cfg, tmp_path):
