@@ -8,8 +8,8 @@ are per column.  Tables: ``rrtmg-gas-sw-g112.nc``, read out of the compiled Fort
 ``scripts/validate/oracle/rrtmg_sw/make.py``; bands in this package's order (RRTMG's last band first).
 
 KNOWN DIFFERENCE (state-dependent switches are smooth by default): the change of tables at 95.6 hPa and the choice of the
-sun's reference layer blend over ``RRTMGPConfig.rrtmg_split_width`` in ln p to either side.  A layer outside that range, which
-is every layer near 95.6 hPa of CAM's 32 levels, has the Fortran's value; ``0`` gives the Fortran's jumps everywhere.
+sun's reference layer blend over ``RRTMGPConfig.rrtmg_split_width`` in ln p to either side.  A layer outside that range has
+the Fortran's value (no layer of CAM's 32 levels comes closer to 95.6 hPa than 0.078 in ln p); ``0`` gives its jumps everywhere.
 A gas set to zero stays zero here; the Fortran puts 1e-32 molecules per molecule of air in its place.
 """
 from __future__ import annotations
@@ -107,7 +107,7 @@ def _temperature_cell(T, level):
     return cell.astype(int) - 1, jnp.clip(x - (cell - 3.0), -2.0, 3.0)
 
 
-def _side(t, above, ln_p, T, col, ln_scale):
+def _side(t, above, ln_p, T, col, continuum):
     """Gas absorption and Rayleigh optical depth (g, ...) by the tables of one side, and its binary cell per band."""
     g = jnp.arange(t.n_gpt).reshape((-1,) + (1,) * T.ndim)
     band = t.g_point_to_bnd
@@ -143,10 +143,10 @@ def _side(t, above, ln_p, T, col, ln_scale):
         y = (T - _SELF_T0) / _SELF_T_STEP
         jw = jnp.clip(jnp.trunc(y) - _SELF_SKIP, 1.0, _SELF_LAST)
         fw, jw = jnp.clip(y - (jw + _SELF_SKIP), -2.0, 3.0), jw.astype(int) - 1
-        self_ = ln_scale[1] * (t.self_continuum[g, jw] + fw * (t.self_continuum[g, jw + 1] - t.self_continuum[g, jw]))
+        self_ = continuum[1] * (t.self_continuum[g, jw] + fw * (t.self_continuum[g, jw + 1] - t.self_continuum[g, jw]))
         fixed = t.fixed_below
         rayleigh = (1.0 - fs_g) * t.rayleigh_below[g, js_g] + fs_g * t.rayleigh_below[g, js_g + 1]
-    gas = gas + h2o * (self_ + ln_scale[0] * foreign) + jnp.tensordot(fixed, col, axes=(1, 0))
+    gas = gas + h2o * (self_ + continuum[0] * foreign) + jnp.tensordot(fixed, col, axes=(1, 0))
     return gas, rayleigh, js, fs
 
 
@@ -184,9 +184,9 @@ def gas_optics_all_gpts(t: RrtmgShortwaveTables, p, T, dry, mixing_ratio, width:
     col = jnp.stack([dry * x for x in mixing_ratio])
     air = dry + col[0]
     foreign = jnp.exp(ln_p) * _CONTINUUM_T_OVER_P / T / (1.0 + h2o)
-    scale = (foreign, h2o * foreign)
+    continuum = (foreign, h2o * foreign)
     below = 1.0 - _above(_LN_P_SPLIT, ln_p, width)
-    low, up = _side(t, False, ln_p, T, col, scale), _side(t, True, ln_p, T, col, scale)
+    low, up = _side(t, False, ln_p, T, col, continuum), _side(t, True, ln_p, T, col, continuum)
     gas, rayleigh = (below * a + (1.0 - below) * b for a, b in zip(low[:2], up[:2]))
     inner = lambda a: a[..., 0, 1:-1]  # noqa: E731
     sun = _sun(t, inner(ln_p), inner(below), [(inner(s[2]), inner(s[3])) for s in (low, up)], width)
