@@ -90,23 +90,32 @@ two_devices = pytest.mark.skipif(
     jax.device_count() < 2, reason="needs XLA_FLAGS=--xla_force_host_platform_device_count=2")
 
 
-@pytest.mark.parametrize("schemes, coord, lane", [
-    (WRF, "sigma", "segments"), (WRF, "hybrid", "segments"),
-    (dict(convection="kain_fritsch"), "sigma", "steps"), (dict(convection="kain_fritsch"), "hybrid", "segments"),
-    (dict(convection="kuo"), "hybrid", "segments"),
-    pytest.param(dict(convection="kuo"), "sigma", "bands", marks=two_devices)])
-def test_the_schemes_read_the_core_s_own(schemes, coord, lane, tmp_path, monkeypatch):
-    """No scheme diagnoses it from the cell-centre winds; what they convert to w is not zero."""
+@pytest.mark.parametrize("schemes, coord, lane, precision", [
+    (WRF, "sigma", "segments", "fp64"), (WRF, "hybrid", "segments", "fp64"),
+    (dict(convection="kain_fritsch"), "sigma", "steps", "fp64"),
+    (dict(convection="kain_fritsch"), "hybrid", "segments", "fp32"),
+    (dict(convection="kuo"), "hybrid", "segments", "fp64"),
+    pytest.param(dict(convection="kuo"), "sigma", "bands", "fp64", marks=two_devices)])
+def test_the_schemes_read_the_core_s_own(schemes, coord, lane, precision, tmp_path, monkeypatch):
+    """What they convert to w is the core's field, value by value, taken at the temperature
+    that enters the physics; none is diagnosed from the cell-centre winds."""
     def refuse(*args, **kw):
         raise AssertionError("pressure velocity diagnosed from cell-centre winds")
 
-    seen, convert = [], _shared.diagnose_grid_w_from_omega
+    seen, native = [], []
+    convert, core = _shared.diagnose_grid_w_from_omega, CGridLatLonPrimitiveEquationModel.host_pressure_velocity
 
-    def spy(omega, *args):
-        jax.debug.callback(lambda x: seen.append(float(jnp.abs(x).max())), omega)
-        return convert(omega, *args)
+    def spy(omega, T, *args):
+        jax.debug.callback(lambda *x: seen.append([np.ravel(f) for f in x]), omega, T)
+        return convert(omega, T, *args)
+
+    def spy_core(self, state, *args, **kw):
+        omega = core(self, state, *args, **kw)
+        jax.debug.callback(lambda *x: native.append([np.ravel(f) for f in x]), omega, state.T)
+        return omega
 
     monkeypatch.setattr(CI, "diagnose_omega_columns_hydrostatic", refuse)
+    monkeypatch.setattr(CGridLatLonPrimitiveEquationModel, "host_pressure_velocity", spy_core)
     monkeypatch.setattr(_shared, "diagnose_grid_w_from_omega", spy)
     driver = ModelDriver(ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=8, nlev=NLEV, vertical_coord=coord),
@@ -114,10 +123,13 @@ def test_the_schemes_read_the_core_s_own(schemes, coord, lane, tmp_path, monkeyp
         output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=0),
         days=901.0 / 86400.0, dataset="analytical", distributed=False,
         n_devices=2 if lane == "bands" else 1, enable_latlon_spmd=lane == "bands",
-        radiation="gray", gravity_wave_drag="none", cloud_scheme="none", precision="fp64",
+        radiation="gray", gravity_wave_drag="none", cloud_scheme="none", precision=precision,
         **{"turbulence": "louis", "microphysics": "kessler", **schemes}), output_dir=str(tmp_path))
     driver.setup()
     assert driver.run(compiled=lane != "steps") == "COMPLETED"
     jax.effects_barrier()
-    assert seen and 0.0 < seen[-1] < 10.0, seen
+    assert seen and all(0.0 < np.abs(omega).max() < 10.0 for omega, _ in seen)
+    fields = 2 if schemes is not WRF else 1  # convection comes first; MYNN and Thompson see a later T
+    for got in seen:
+        assert any(all(np.array_equal(a, b) for a, b in zip(got[:fields], own, strict=False)) for own in native)
     assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(driver.state))

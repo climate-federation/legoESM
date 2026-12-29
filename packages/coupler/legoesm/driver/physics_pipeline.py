@@ -1739,9 +1739,7 @@ class PhysicsPipeline:
                     surface_moisture_flux=ad.flatten_2d(evap_sfc_prev),
                     land_frac=(ad.flatten_2d(self.f_land)
                                if self.f_land is not None else None),
-                    sigma=jnp.broadcast_to(
-                        self._sigma_coord.sigma_full,
-                        (ad.ncol, nlev)).astype(T_col.dtype),
+                    sigma=p_full_col / p_half_col[:, -1:],
                     **({"icon_koe": True, "koe_config": koe_config} if icon_koe else {}),
                 )
             elif _ctr.is_cmt_capable:
