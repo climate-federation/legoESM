@@ -370,7 +370,8 @@ def build_cbl_scm_from_artifact(
         time_integrator="forward_euler",
         # The GCM cell this single column stands for (the RCE column's choice);
         # Sundqvist blends its ice autoconversion coefficient by it.
-        cell_area_m2=RCE_CELL_AREA_M2,
+        # Moist only: a dry closure may carry its own dx_m, and YSU refuses both.
+        cell_area_m2=RCE_CELL_AREA_M2 if artifact.is_moist else None,
     )
     return scm, grid
 
