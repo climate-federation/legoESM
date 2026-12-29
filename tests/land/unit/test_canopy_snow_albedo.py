@@ -713,7 +713,7 @@ def test_burial_uses_physical_snow_cover_not_the_albedo_scale():
         LAI=jnp.full(NCOL, 0.3), SAI_dom=jnp.full(NCOL, 0.4), hc=jnp.full(NCOL, 0.5),
         hbot_dom=jnp.zeros(NCOL), pft_dom=jnp.full(NCOL, 13.0))
     swe = jnp.full(NCOL, 300.0)                      # 1.2 m of snow
-    snowy = lambda a: a + 0.6
+    snowy = lambda a, band, f_dif: a + 0.6  # noqa: E731
     f = _canopy_masked_band(snowy, lp, None, swe, cfg, 0, _forcing())
     out = np.asarray(f(jnp.full(NCOL, 0.1)))
     np.testing.assert_array_equal(out, np.full(NCOL, 0.7))

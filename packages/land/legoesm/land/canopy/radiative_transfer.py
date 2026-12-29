@@ -65,7 +65,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
+from legoesm.core.smooth import decay_mean, smooth_max_c1, smooth_min_c1
 
 # Module-local conversion factor (not a physical constant per se).
 APAR_CONVERSION = 4.56           # [W m-2] → [μmol m-2 s-1] for PAR
@@ -100,27 +100,39 @@ _KB_BEAM      = 0.5        # direct-beam extinction numerator = G-function for a
                            # spherical (uniform) leaf-angle distribution (Ryu 2011)
 
 
-def broadband_albedo(ALB_VIS: jax.Array, ALB_NIR: jax.Array) -> jax.Array:
+def _visible_and_ultraviolet(sw_scheme):
+    """Shares of the sunlight in the visible band and in a band of its own for the
+    ultraviolet, which reflects ``_RHO_UV``.  CLM5's visible band (up to 0.7 um) holds the
+    ultraviolet, so that snow reflects it too."""
+    if sw_scheme == "clm5":
+        return _PAR_FRACTION + _UV_FRACTION, 0.0
+    return _PAR_FRACTION, _UV_FRACTION
+
+
+def broadband_albedo(ALB_VIS: jax.Array, ALB_NIR: jax.Array, sw_scheme="ryu") -> jax.Array:
     """Broadband reflectance the two-leaf RT realises for these band albedos:
     the band albedo weights PAR and NIR, the UV band reflects ``_RHO_UV``
-    regardless.  ``1 - sum(absorbed)/sw_down`` of :func:`canopy_shortwave_rt`
+    regardless (``sw_scheme = "clm5"``: as the visible one).
+    ``1 - sum(absorbed)/sw_down`` of :func:`canopy_shortwave_rt`
     equals this exactly (the soil-reflection terms cancel in the sum)."""
-    return (_PAR_FRACTION * ALB_VIS + _NIR_FRACTION * ALB_NIR
-            + _UV_FRACTION * _RHO_UV)
+    visible, ultraviolet = _visible_and_ultraviolet(sw_scheme)
+    return (visible * ALB_VIS + _NIR_FRACTION * ALB_NIR
+            + ultraviolet * _RHO_UV)
 
 
-def bands_absorbing(ALB_VIS, ALB_NIR, sw_down, sw_net):
+def bands_absorbing(ALB_VIS, ALB_NIR, sw_down, sw_net, sw_scheme="ryu"):
     """The band albedos with which the two-leaf RT absorbs exactly ``sw_net`` of
-    ``sw_down`` [W/m2] (the UV band keeps ``_RHO_UV``; no light: unchanged).
+    ``sw_down`` [W/m2] (a UV band of its own keeps ``_RHO_UV``; no light: unchanged).
 
     Less than these bands would absorb: one factor on both absorptances; more:
     one factor on both reflectances.  Each band so stays between 0 and 1.  The
     two forms meet where nothing changes, with a kink in the slope there."""
     lit = sw_down > 0.0
-    own = _PAR_FRACTION * ALB_VIS + _NIR_FRACTION * ALB_NIR
-    both = _PAR_FRACTION + _NIR_FRACTION
+    visible, ultraviolet = _visible_and_ultraviolet(sw_scheme)
+    own = visible * ALB_VIS + _NIR_FRACTION * ALB_NIR
+    both = visible + _NIR_FRACTION
     refl = jnp.where(lit, 1.0 - sw_net / jnp.where(lit, sw_down, 1.0)
-                     - _UV_FRACTION * _RHO_UV, own)
+                     - ultraviolet * _RHO_UV, own)
     less = refl >= own
     absorb = (both - refl) / jnp.where(less, both - own, 1.0)
     reflect = refl / jnp.where(less, 1.0, own)
@@ -287,22 +299,12 @@ def split_sw_components(
 # Shortwave radiative transfer
 # ---------------------------------------------------------------------------
 
-def _decay_mean(y):
-    """(1 - exp(-y)) / y, the mean of exp(-y s) over s in [0, 1]; 1 at y = 0."""
-    near_zero = jnp.abs(y) < 0.02   # coeff-ok: Taylor series there; the quotient's derivatives lose digits
-    series = 1.0
-    for k in range(7, 1, -1):
-        series = 1.0 - y / k * series
-    y_safe = jnp.where(near_zero, 1.0, y)
-    return jnp.where(near_zero, series, -jnp.expm1(-y_safe) / y_safe)
-
-
 def _vcmax_sun_shade(LAI, CI, kn, kb, Vcmax25_C3_leaf, Vcmax25_C4_leaf):
     """Canopy Vcmax25 sunlit/shaded split on the exponential nitrogen profile
     (Sellers 1985 / DifferBESS): (C3 sun, C3 shade, C4 sun, C4 shade), unmasked.
     ``kn * CI`` is the decay exponent over the whole canopy."""
-    total = LAI * _decay_mean(kn * CI)
-    sunlit = LAI * CI * _decay_mean(CI * (kn + kb * LAI))
+    total = LAI * decay_mean(kn * CI)
+    sunlit = LAI * CI * decay_mean(CI * (kn + kb * LAI))
     Vcmax25_C3Sun, Vcmax25_C4Sun = Vcmax25_C3_leaf * sunlit, Vcmax25_C4_leaf * sunlit
     return (Vcmax25_C3Sun, Vcmax25_C3_leaf * total - Vcmax25_C3Sun,
             Vcmax25_C4Sun, Vcmax25_C4_leaf * total - Vcmax25_C4Sun)
@@ -919,13 +921,15 @@ def clm5_canopy_light(sw_down, cos_zenith, alb_vis, alb_nir, ground, share, elai
 
     The area mean over the types absorbs exactly ``(1 - alb) S`` in each band: one factor
     per band and column takes up what the light of the step (sun height, diffuse share)
-    changed since the albedo was handed to the radiation.  The ultraviolet band follows
-    the visible one and reflects ``_RHO_UV``, as :func:`broadband_albedo` reports.
+    changed since the albedo was handed to the radiation.  The visible band holds the
+    ultraviolet, as :func:`broadband_albedo` reports it for this scheme.
 
     A leaf's capacity falls with the leaf area above it.  CLM5's plant constants
     (``CanopyConfig.plant_constants = "clm5"``) hold it for the canopy top (C4 grass and
     crops) or, where its nitrogen scheme predicts it, for the mean sunlit leaf."""
-    par_dir, par_dif, nir_dir, nir_dif, uv = split_sw_components(sw_down, cos_zenith)
+    par_dir, par_dif, nir_dir, nir_dif, _ = split_sw_components(sw_down, cos_zenith)
+    par_dir, par_dif = (x * (_visible_and_ultraviolet("clm5")[0] / _PAR_FRACTION)
+                        for x in (par_dir, par_dif))
     col = lambda x: jnp.broadcast_to(x, sw_down.shape)[:, None]
     vai = elai + esai
     kinds = jnp.clip(jnp.round(pft_index).astype(jnp.int32), 0, _N_CLM_PFT - 1)
@@ -944,19 +948,18 @@ def clm5_canopy_light(sw_down, cos_zenith, alb_vis, alb_nir, ground, share, elai
                       for x, rest in zip(own, (0.0, 0.0, 1.0))])
     in_vis, in_nir = (1.0 - alb_vis) * (par_dir + par_dif), (1.0 - alb_nir) * (nir_dir + nir_dif)
     visible = [col(in_vis) * p for p in parts[0]]
-    sun, sha, soil = (col(in_vis + (1.0 - _RHO_UV) * uv) * v + col(in_nir) * n
-                      for v, n in zip(*parts))
+    sun, sha, soil = (v + col(in_nir) * n for v, n in zip(visible, parts[1]))
     phi1, phi2 = _clm5_leaf_angle(xl)
     cz = jnp.maximum(col(cos_zenith), _CLM_COSZ_MIN)
     depth = jnp.minimum((phi1 + phi2 * cz) / cz * vai, _CLM_EXP_MAX)
-    f_sun = _decay_mean(depth)
+    f_sun = decay_mean(depth)
     decay = _CLM_LEAF_N_DECAY * elai
-    top_sun = _decay_mean(decay + depth * elai / jnp.maximum(vai, _CLM_MPE))
+    top_sun = decay_mean(decay + depth * elai / jnp.maximum(vai, _CLM_MPE))
     per_leaf = elai * jnp.where(kinds < _CLM_FIRST_TOP_CAPACITY, f_sun / top_sun, 1.0)
     return CanopyLight(
         fSun=jnp.where(vai > 0.0, f_sun, 0.0),
         par_sun=visible[0], par_sha=visible[1], sw_sun=sun, sw_sha=sha, sw_ground=soil,
-        leaf_sun=per_leaf * top_sun, leaf_sha=per_leaf * (_decay_mean(decay) - top_sun))
+        leaf_sun=per_leaf * top_sun, leaf_sha=per_leaf * (decay_mean(decay) - top_sun))
 
 
 # --- CLM5 snow burial of short vegetation (SatellitePhenologyMod.F90 173-188) ---

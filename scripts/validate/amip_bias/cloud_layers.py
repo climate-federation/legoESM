@@ -196,6 +196,7 @@ def resolved_cloud_config(exp):
         cam6_conv_water_frac_limit=exp.get("cloud_cam6_conv_water_frac_limit"),
         cam6_snow_in_rad=exp.get("cloud_cam6_snow_in_rad"),
         cam6_snow_optics_file=exp.get("cloud_cam6_snow_optics_file"),
+        cam6_carried_cover=exp.get("cloud_cam6_carried_cover"),
         cam6_rad_specified_nc=exp.get("cloud_cam6_rad_specified_nc"),
         cam6_rad_prognostic_nc=exp.get("cloud_cam6_rad_prognostic_nc"),
         cam6_rad_gate_log_width=exp.get("cloud_cam6_rad_gate_log_width"),

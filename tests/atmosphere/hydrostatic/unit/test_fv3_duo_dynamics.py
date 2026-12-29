@@ -1457,7 +1457,27 @@ def test_wall_default_surface_is_frozen():
 # Without them the digest is fff4f055...
 # And 1 ADDED, land_canopy_sw_scheme ("ryu", as before), refused on this lane when set.
 # Without it the surface gives the digest before (496b0b32...).
-_WALL_SURFACE_SHA256 = "448ff75f1201c46831c8d7f38ba4dea4e2b692de847a4c2b95c5fd4bfee5de37"
+# And 1 ADDED, land_snow_albedo_scheme ("age", as before), refused on this lane when set.
+# Without it the surface gives the digest before (448ff75f...).
+# And 1 ADDED, cloud_cam6_carried_cover (False, as before), refused off the MPAS lane when
+# set.  Without it the surface gives the digest before (f2362489...).
+# And 1 ADDED, surface_coupler_air (False, as before), refused off the MPAS lane when set.
+# Without it the surface gives the digest before (ae126d38...).
+# And 1 ADDED, land_constant_latent_heat (False, as before), refused on this lane when set.
+# Without it the surface gives the digest before (9ec6d563...).
+# And 1 ADDED, clubb_levels (None, the scheme default as before), refused on this lane when set.
+# Without it the surface gives the digest before (df7065c2...).
+# And 1 ADDED, clubb_friction_heating (None, the scheme default as before), refused on this
+# lane when set.  Without it the surface gives the digest before (fcb20a24...).
+# And 1 ADDED, topo_zero_over_sea (True, as before).  Without it the surface gives the
+# digest before (3e1ed790...).
+# And 1 ADDED, morrison_mg2_cam_inputs (False, as before).  Without it the surface gives the
+# digest before (ae7e66cc...).
+# And 1 ADDED, cam6_ozone_above_top (False, as before).  Without it the surface gives the
+# digest before (0e73ee06...).
+# And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
+# Without it the surface gives the digest before (47cdad3f...).
+_WALL_SURFACE_SHA256 = "df9eaaa1ecc0ae539c677bcde3fa45d024fe51e7ef3e868a8f42fa81ff8fdd76"
 
 
 def test_wall_leaf_types_are_scalar():

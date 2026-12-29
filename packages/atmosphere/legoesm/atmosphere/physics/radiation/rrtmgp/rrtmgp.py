@@ -33,6 +33,7 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.optics.lookup_volume_mixing_rat
 )
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.optics import optics_factory
 from legoesm.atmosphere.physics.radiation.rrtmgp.rte import two_stream
+from legoesm.core.smooth import decay_mean
 
 Array: TypeAlias = jax.Array
 
@@ -110,10 +111,15 @@ _DEFAULT_LW_CLOUD = _default_data_path("rrtmgp-clouds-lw-bnd.nc")
 # "reduced" = the module defaults above (LW g128 / SW g112): (lw, sw) are "" so
 # RRTMGPConfig keeps its defaults and reduced runs stay byte-identical.  "full" =
 # the reference tables (LW g256 / SW g224), content-identical to rrtmgp-data.
+# "rrtmg_sw" = the longwave of "full", the shortwave of CAM6 (RRTMG_SW g112: gas absorption, the sun's
+# split by column, delta scaling of air + haze as one mixture and of cloud by each phase's g**2).
+MAX_RRTMG_SPLIT_WIDTH = 0.1                                 # half the distance of the tables' reference pressures in ln p
 GAS_TABLE_FILES = {
     "reduced": ("", ""),
     "full": (_default_data_path("rrtmgp-gas-lw-g256.nc"),
              _default_data_path("rrtmgp-gas-sw-g224.nc")),
+    "rrtmg_sw": (_default_data_path("rrtmgp-gas-lw-g256.nc"),
+                 _default_data_path("rrtmg-gas-sw-g112.nc")),
 }
 
 
@@ -242,6 +248,25 @@ def standard_o3_profile(p_full):
     pass ``None`` to let RRTMGP build the same profile internally.
     """
     return _standard_o3_profile(p_full)
+
+
+# CAM6 rrtmg_state.F90:213-216, "based on model tuning": pressure at which its ozone above the model top ends
+_CAM_O3_ZERO_PA = 50.0
+
+
+def cam6_ozone_above_top(o3_top_layer, p_top, p_mid):
+    """Ozone mixing ratio of the layer above the model top by CAM6's rule (rrtmg_state.F90:
+    216-233): a value at the top interface ``p_top`` [Pa] that falls linearly in ln p to 0 at
+    50 Pa, averaged over the mass above.  That value is CAM's top layer / (1 + beta); a straight
+    line through the layer's middle ``p_mid`` [Pa] would give 1 - beta.  A top at or above 50 Pa
+    keeps the top layer's value."""
+    below = p_top > _CAM_O3_ZERO_PA
+    # where the rule is off both pressures are replaced: its derivative must stay finite there
+    top = jnp.where(below, p_top, 2.0 * _CAM_O3_ZERO_PA)
+    mid = jnp.where(below, p_mid, 4.0 * _CAM_O3_ZERO_PA)
+    beta = jnp.log(mid / top) / jnp.log(mid / _CAM_O3_ZERO_PA)
+    share = 1.0 - decay_mean(jnp.log(top / _CAM_O3_ZERO_PA))
+    return o3_top_layer * jnp.where(below, share / (1.0 + beta), 1.0)
 
 
 def _cast_optics_f64_to_f32(obj, _seen=None):
@@ -381,7 +406,7 @@ class RRTMGP:
               config.include_clouds,
               config.ice_optics, config.mitchell_ice_file,
               config.ice_lw_cap_width,
-              config.liquid_optics, config.cam6_liquid_file,
+              config.liquid_optics, config.cam6_liquid_file, config.rrtmg_split_width,
               config.co2_ppmv, config.ch4_ppbv, config.n2o_ppbv,
               config.hcfc22_pptv, config.ccl4_pptv, config.cf4_pptv,
               config.cfc11_pptv, config.cfc12_pptv,
@@ -542,6 +567,9 @@ class RRTMGP:
               optics_params, vmr_lib,
               include_clouds=config.include_clouds,
           )
+          if not 0.0 <= config.rrtmg_split_width <= MAX_RRTMG_SPLIT_WIDTH:
+              raise ValueError(f"rrtmg_split_width must lie in [0, {MAX_RRTMG_SPLIT_WIDTH}], got {config.rrtmg_split_width!r}")
+          optics_lib.rrtmg_split_width = float(config.rrtmg_split_width)
           if getattr(config, "compute_fp32", False):
               # Cast the optics tables float64 -> float32 (the dycore keeps
               # fp64).  GATED OFF in production: the MPAS driver sets

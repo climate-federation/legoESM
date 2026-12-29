@@ -8,10 +8,12 @@ network by one Adam step. No observation drives the model, so the fitted model c
 Observed, as monthly means (``COMPARED``): leaf area, live biomass, fluorescence, photosynthesis and
 evaporation at flux towers, and changes of water storage. Each counts as a share of its variance,
 times the weight that the configuration gives it; those it does not name are only scored. Fluorescence
-counts as the photosynthesis it stands for, by a slope per plant type learned once at flux towers
-(``fit_fluorescence_slopes.py``). A tower stands for its whole 2-degree cell; a fifth of them never
-enter, nor does any that shares a cell with one of these. Water storage is used only where the model
-has the water that GRACE weighs and plants control it (``storage_places``), and as change within a year.
+is TROPOMI's own, measured since May 2018. A network stands between it and the model: photosynthesis
+times the yield that the network knows from the month's weather and the plants, learned once at flux
+towers (``fit_fluorescence_network.py``), is what TROPOMI should have seen. A tower stands for its whole
+2-degree cell, unless the land around it is irrigated; a fifth of them never enter, nor does any that shares
+a cell with one of these. Water storage is used only where the model has the water that GRACE weighs and
+plants control it (``storage_places``), and as change within a year.
 
 Wood takes decades to follow its growth, so not the wood pool but the growth of a year is compared
 with the observed biomass: with the wood that this growth would hold at the model's default lifetime
@@ -62,7 +64,7 @@ from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.nonlinear import ROOT
 from legoesm.grids import regridding
 from legoesm.land import observation_operators as observations
-from legoesm.land.observation_operators import DRIVER_PLANT_COVER, SECONDS_PER_DAY
+from legoesm.land.observation_operators import DRIVER_PLANT_COVER, MOST_IRRIGATED, SECONDS_PER_DAY
 from legoesm.land.boundary_data import (
     apply_canopy_updater, dominant_pft_index, glacier_mask, precompute_canopy_updater, slice_canopy_updater,
 )
@@ -86,10 +88,11 @@ PARAMETERS = ('f_fol', 'f_root', 'f_lab', 'leaf_lifespan', 'tor_wood', 'tor_root
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
 INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
 
-# A place-year that breaks one of the first three is left out of the update and logged;
+# A place-year that fails or breaks one of the first three is left out of the update and logged;
 # more than FAILED_SHARE of them, or too many unsolved hours overall, stops the fit.
 UNSOLVED_CAP = .05                       # share of hours whose canopy solve did not converge
 UNDONE_CAP = 5e-3                        # share of hours the land step took back
+STEEPNESS_CAP = 30.                      # slope per unit of the network's output, see steepness(); sound ones at the defaults: up to 4.2
 FAILED_SHARE = 1e-3
 UNSOLVED_MEAN_CAP = 1e-3
 
@@ -131,6 +134,17 @@ def place_values(network, reference, predictors):
 
 # Expected spread around the default; 1 for all others. The table values of the leaf traits are well observed.
 PRIOR_WIDTH = {'leaf_capacity_scale': .35, 'stomatal_slope_scale': .25, 'C_wood': 2.}
+
+
+def steepness(slopes, values, is_first, misfit):
+    """Largest slope of each place-year per unit of the network's output (see :func:`place_values`),
+    over its own misfit or the mean one if that is larger: a well fitted place has little misfit left.
+    ``misfit`` is NaN where a place-year is left out already."""
+    spec, each = __param_spec__['CarbonConfig']['params'], [np.where(is_first, a, 0.) for a in slopes['initial'].values()]
+    for name, slope in slopes['parameters'].items():
+        (lo, hi), v = spec[name]['bounds'], values['parameters'][name]
+        each.append(slope * (v - lo) * (hi - v) / (hi - lo))
+    return np.abs(np.stack(each)).max(0) / np.maximum(misfit, np.nanmean(misfit))
 
 
 def prior(values):
@@ -201,7 +215,7 @@ def bad_places(tree, n):
 def forward_year(values, batch, start):
     """Monthly means of what is observed, the year's :func:`wood_at_rest`, per-place shares of failed hours, and the end state.
 
-    Evaporation is the latent heat over L_v as in the driver, so sublimation counts 13 % too much.
+    Evaporation is the land step's own water flux, as in the driver.
 
     An unsolved hour books no carbon uptake, exactly as the land step does.
     """
@@ -225,7 +239,7 @@ def forward_year(values, batch, start):
         failed = (surface.held & ~undone) | bad_places((new._replace(canopy_x=None), response, carbon_new, surface.gpp), n)
         now = dict(LAI=observations.lai_grid_mean(carbon_new.C_fol, model.carbon.LCMA, 1 - canopy.FNonVeg),
                    GPP=jnp.where(unsolved | surface.held, 0., surface.gpp) * SECONDS_PER_DAY,
-                   ET=observations.et_mm_day(response.lhflx / constants.L_v),
+                   ET=observations.et_mm_day(response.surface_mass_flux),
                    TWS=observations.total_water_storage(new, dz))
         monthly = {name: monthly[name].at[month].add(v) for name, v in now.items()}
         hours = {name: hours[name] + v for name, v in dict(failed=failed, unsolved=unsolved, undone=undone).items()}
@@ -249,13 +263,13 @@ def forward_year(values, batch, start):
     return monthly, {k: v / steps for k, v in hours.items()}, (state, carbon)
 
 
-# Observed stream (its name in the satellite file) -> what the model has for it.  The configuration says which ones the
+# Observed stream (of ``load_driver_month``) -> what the model has for it.  The configuration says which ones the
 # fit uses, with what weight; the others are only scored.
-COMPARED = {'LAI': 'LAI', 'biomass': 'biomass', 'LCSPP': 'GPP', 'gpp_fluxnet': 'GPP', 'et_fluxnet': 'ET', 'GRACE': 'TWS', 'ET': 'ET'}
+COMPARED = {'LAI': 'LAI', 'biomass': 'biomass', 'TROPOMI': 'GPP', 'gpp_fluxnet': 'GPP', 'et_fluxnet': 'ET', 'GRACE': 'TWS', 'ET': 'ET'}
 TOWERS = ('gpp_fluxnet', 'et_fluxnet')
 STORAGE_TREND = 10.                      # [mm/year]
 STORAGE_MONTHS = 6                       # of a year that must be seen, on average and in the year itself
-MOST_OPEN_WATER = MOST_IRRIGATED = 5.    # [% of the column]
+MOST_OPEN_WATER = 5.                     # [% of the column]
 MOST_RAIN = 1500.                        # [mm/year]
 MOST_ICE = .01                           # share of glaciers in the column or in one next to it
 LEAST_WARMTH = 5.                        # mean temperature of the year [deg C]
@@ -267,18 +281,18 @@ def departures(storage, seen):
     return storage - mean
 
 
-def predicted(name, monthly, seen):
-    """What the model has for an observed stream, (..., month, place)."""
+def predicted(name, monthly, seen, light):
+    """What the model has for an observed stream, (..., month, place); ``light``: fluorescence per photosynthesis, 0 where TROPOMI saw nothing."""
     value = monthly[COMPARED[name]]
-    return departures(value, seen) if name == 'GRACE' else value
+    return departures(value, seen) if name == 'GRACE' else value * light if name == 'TROPOMI' else value
 
 
-def misfit(values, batch, start, observed, weight):
+def misfit(values, batch, start, observed, weight, light):
     """Weighted squared error of every observed stream. Place-years are independent, so each keeps its own gradient."""
     monthly, shares, end = forward_year(values, batch, start)
     def error(name):
         seen = jnp.isfinite(observed[name])
-        return weight[name] * jnp.sum(jnp.where(seen, predicted(name, monthly, seen) - jnp.where(seen, observed[name], 0.), 0.) ** 2, axis=0)
+        return weight[name] * jnp.sum(jnp.where(seen, predicted(name, monthly, seen, light) - jnp.where(seen, observed[name], 0.), 0.) ** 2, axis=0)
     each = {name: error(name) for name in observed}
     return sum(jnp.sum(e) for e in each.values()), (each, monthly, shares, end)
 
@@ -305,22 +319,14 @@ def driver_months(cfg, ex):
     weights = observations.spatial_weights(lat, lon, np.unique(np.rad2deg(ex.lat)), np.unique(np.rad2deg(ex.lon)))
     mean = lambda v, where: np.asarray(observations.aggregate_observations(v, weights, where, min_coverage=0.).value)
     whole = np.ones(water.size)
-    storage = storage_places(mean(water + cover[DRIVER_PLANT_COVER.index('WET')], whole), mean(irrigated_share(cfg, lat, lon), whole),
+    irrigated = observations.irrigated_share(cfg, lat, lon)
+    storage = storage_places(mean(water + cover[DRIVER_PLANT_COVER.index('WET')], whole), mean(irrigated, whole),
                              mean(rain, eligible), mean(warmth, eligible), np.asarray(ex.gsd.f_glacier)[0], len(np.unique(ex.lat)))
     read = lambda month: observations.load_driver_month(
         cfg['driver_file'], month, weights, eligible, model_land_fraction=np.asarray(ex.gsd.f_land)[0],
-        groundwater_ok=storage, glacier_columns=glacier_mask(ex.gsd),
-        fluorescence_slope=observations.fluorescence_slope(ex.fluorescence_slopes, cover))[0]
+        groundwater_ok=storage, glacier_columns=glacier_mask(ex.gsd), native_training=irrigated <= MOST_IRRIGATED,
+        fluorescence=(cfg['fluorescence_file'], ex.fluorescence_network))[0]
     return read, np.asarray(observations.uncontaminated_training_cells(weights, ex.held_towers))
-
-
-def irrigated_share(cfg, lat, lon):
-    """Percent of every native cell that was irrigated in the last training year (land-use files that begin in the year 850)."""
-    import xarray as xr
-    with xr.open_dataset(cfg['land_use_states'], decode_times=False) as states, xr.open_dataset(cfg['land_use_management'], decode_times=False) as how:
-        cell = dict(lat=lat, lon=(lon + 180) % 360 - 180, method='nearest', tolerance=.01)
-        part = lambda v: np.nan_to_num(np.asarray(v.isel(time=cfg['held_out_from'] - 1 - 850).sel(**cell)))
-        return 100 * sum(part(states[crop]) * part(how['irrig_' + crop]) for crop in ('c3ann', 'c4ann', 'c3per', 'c4per', 'c3nfx')).reshape(-1)
 
 
 def storage_places(open_water, irrigated, rain, warmth, glacier, rows):
@@ -358,7 +364,8 @@ def storage_targets(storage, trained):
 
 
 def load_observed(cfg, ex, years, places):
-    """{stream: (year, month or 1, place)}, and whether a place's towers may be used, because no held-out one touches it.
+    """{stream: (year, month or 1, place)}, whether a place's towers may be used, because no held-out one touches it, and the
+    fluorescence per photosynthesis (year, month, place), 0 where TROPOMI saw nothing.
 
     Biomass is the mean of the training years, NaN where one is missing.
     """
@@ -368,7 +375,7 @@ def load_observed(cfg, ex, years, places):
     observed, trained = {name: field(name) for name in COMPARED}, np.asarray(years) < cfg['held_out_from']
     observed['biomass'] = np.tile(np.mean(observed['biomass'][trained, 6], axis=0), (len(years), 1, 1))
     observed['GRACE'] = storage_targets(observed['GRACE'], trained)
-    return observed, towers_ok[places]
+    return observed, towers_ok[places], np.nan_to_num(field('yield'))
 
 
 def start_from_biomass(start, biomass, woody):
@@ -419,8 +426,9 @@ class Experiment:
         self.woody = np.broadcast_to(np.asarray(self.model.carbon.woody, float), (self.n,))
         self.vegetated = self.land & (np.asarray(self.canopy.lut_isveg)[self.pft] > 0)
         self.area = np.where(self.land, np.asarray(self.gsd.cell_area) * np.asarray(self.gsd.f_land)[0], 0.)
-        with np.load(cfg['fluorescence_slopes']) as learned:
-            self.fluorescence_slopes, self.held_towers = learned['slopes'], learned['held_cells']
+        with np.load(cfg['fluorescence_network']) as learned:
+            self.fluorescence_network = dict(learned)
+        self.held_towers = self.fluorescence_network['held_cells']
         self.co2 = load_annual_co2(self.args.co2_file, range(cfg['first_year'], cfg['last_year'] + 1))
         self.times = np.arange(round(DAYS_PER_YEAR * SECONDS_PER_DAY / self.args.dt)) * self.args.dt
         days = np.cumsum(observations.DAYS_IN_MONTH) * SECONDS_PER_DAY
@@ -456,7 +464,7 @@ class Experiment:
             raise ValueError(f'{path}: not a January-1 state of {year}')
         if meta.get('carbon_state') is None:
             raise ValueError(f'{path}: no carbon pools')
-        state = merge_land_restart_into_template(state, init_multilayer_land_state(self.n, self.model, T_init=288.0))
+        state = merge_land_restart_into_template(state, init_multilayer_land_state(self.n, self.model, T_init=288.0), self.model)
         state = state._replace(psi_soil=psi_from_theta(state.theta_soil, self.model.hydraulics))
         if not self.args.growth_temperature:
             state = state._replace(TgC=None)
@@ -499,7 +507,8 @@ def require_same_plants(fitted, ex):
 def identity(cfg):
     """Hash of configuration, code and inputs: contents, but size and time stamp for the forcing files."""
     lmip = load_config(cfg['lmip_config'])
-    files = [cfg['lmip_config'], cfg['driver_file'], cfg['land_use_states'], cfg['land_use_management'], cfg['fluorescence_slopes'], lmip.surfdata['path'], lmip.forcing['co2_file'], __file__,
+    files = [cfg['lmip_config'], cfg['driver_file'], cfg['land_use_states'], cfg['land_use_management'],
+             cfg['fluorescence_file'], cfg['fluorescence_network'], lmip.surfdata['path'], lmip.forcing['co2_file'], __file__,
              build_land_model.__code__.co_filename,
              *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in range(cfg['first_year'], cfg['held_out_from'])),
              *sorted(Path('packages').rglob('*.py')), *sorted(Path('src').rglob('*.py'))]
@@ -553,7 +562,7 @@ def train(cfg, out, stop_at=np.inf):
     years = range(cfg['first_year'], cfg['held_out_from'])
     places = training_places(cfg, ex)
     n, series = len(places), cfg['series']
-    observed, towers_ok = load_observed(cfg, ex, years, places)
+    observed, towers_ok, light = load_observed(cfg, ex, years, places)
     wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
     weight = {name: w * stream_weight(name, observed[name], ex.area[places], series) for name, w in cfg['streams'].items()}
@@ -583,13 +592,16 @@ def train(cfg, out, stop_at=np.inf):
         ys = series_years(update, series, len(years))
         is_first = np.repeat(np.asarray(ys) == 0, n)
         values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, predictors), is_first, series), network)
+        beside = lambda a: np.concatenate([a[y] for y in ys], axis=-1)
         (_, (each, _, shares, end)), g = misfit_gradient(
             values, ex.batch([forcing[y] for y in ys], places, frozen_fraction),
             jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys)),
-            *({name: np.concatenate([a[y] for y in ys], axis=-1) for name, a in d.items()} for d in (observed, weight)))
+            *jax.tree.map(beside, (observed, weight, light)))
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
-        bad = broken(shares)
-        bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((each, g)))), axis=0)
+        bad, total = broken(shares), sum(each.values())
+        bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
+        steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
+        bad |= steep > STEEPNESS_CAP                           # a finite slope can explode as well
         left_out = [(years[ys[k // n]], int(places[k % n])) for k in np.flatnonzero(bad)]
         unsolved = float(shares['unsolved'][~bad].mean()) if not bad.all() else 1.
         if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
@@ -606,7 +618,7 @@ def train(cfg, out, stop_at=np.inf):
         by_year = sum(each.values()).reshape(series, n).sum(1) * series
         line = dict(update=update, misfit=sum(by_stream.values()), misfit_by_stream=by_stream, misfit_by_year={years[y]: float(v) for y, v in zip(ys, by_year)},
                     prior=float(p), gradient_norm=float(optax.global_norm(gradient)), unsolved=unsolved,
-                    undone=float(shares['undone'].mean()), left_out=left_out, seconds=time.time() - begin)
+                    undone=float(shares['undone'].mean()), steepness=float(steep[~bad].max()), left_out=left_out, seconds=time.time() - begin)
         with log.open('a') as f:
             f.write(json.dumps(line) + '\n')
         # The checkpoint comes last: a kill before it repeats this update and rewrites the same files.
@@ -648,7 +660,7 @@ def evaluate(cfg, out, stop_at=np.inf):
     pair = lambda default, new: jnp.concatenate((jnp.full(n, default), jnp.asarray(new)))
     values = dict(parameters={k: pair(getattr(CarbonConfig(), k), fitted[k]) for k in PARAMETERS},
                   initial={k: pair(0., fitted[f'initial_{k}']) for k in INITIAL_POOLS})
-    observed, towers_ok = load_observed(cfg, ex, years, places)
+    observed, towers_ok, light = load_observed(cfg, ex, years, places)
     start, frozen_fraction = ex.january(years[0], places)
     start = start_from_biomass(start, observed['biomass'][0, 0], ex.woody[places])
     start = jax.tree.map(lambda a: np.concatenate((a, a)), start)
@@ -678,23 +690,23 @@ def evaluate(cfg, out, stop_at=np.inf):
     result, shares = ({k: v.reshape(v.shape[:-1] + (2, n)) for k, v in a.items()} for a in (result, shares))
     trained, held_year = np.isin(places, training_places(cfg, ex)), np.asarray(years) >= cfg['held_out_from']
     scores = {f'{arm}, {place} places, {when} years{"" if name == "LAI" else ", " + name}':
-              score(predicted(name, {k: v[t][:, :, i][..., p] for k, v in result.items()}, seen), target, place_weight(name, ex.area[places])[p])
+              score(predicted(name, {k: v[t][:, :, i][..., p] for k, v in result.items()}, seen, light[t][..., p]), target, place_weight(name, ex.area[places])[p])
               | exposure({k: v[t][:, i][:, p] for k, v in shares.items()})
               for name in COMPARED
               for i, arm in enumerate(('default', 'fitted'))
-              # Towers at the held-out places have taught the slopes of fluorescence: they are neither.
+              # Towers at the held-out places have taught the network of the fluorescence: they are neither.
               for used, kept_out in [(trained & towers_ok, ~towers_ok) if name in TOWERS else (trained, ~trained)]
               for place, p in (('training', used), ('held-out', kept_out))
               for when, t in (('training', ~held_year), ('held-out', held_year))
               for target in [observed[name][t][..., p]] for seen in [np.isfinite(target)] if seen.any()}
     scores['provenance'] = dict(fit=fitted['identity'].tobytes().hex(), evaluation=identity(cfg).tobytes().hex(), update=int(fitted['update']))
     np.savez(out / 'free_run.npz', years=years, place=places, trained=trained, towers_ok=towers_ok, area=ex.area[places],
-             **{f'observed_{k}': v for k, v in observed.items()}, **result, **shares)
+             **{f'observed_{k}': v for k, v in observed.items()}, fluorescence_yield=light, **result, **shares)
     (out / 'scores.json').write_text(json.dumps(scores, indent=1))
     print(json.dumps(scores, indent=1), flush=True)
 
 
-KEYS = {'lmip_config', 'restart_dir', 'driver_file', 'land_use_states', 'land_use_management', 'fluorescence_slopes', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
+KEYS = {'lmip_config', 'restart_dir', 'driver_file', 'land_use_states', 'land_use_management', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
         'series', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
 
 

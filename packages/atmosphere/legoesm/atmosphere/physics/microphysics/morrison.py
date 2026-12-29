@@ -144,6 +144,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     mg2_deposition_limiter,
     mg2_snow_sublimation,
     mg2_instant_snow_melt,
+    mg2_instant_widths,
     mg2_instant_rain_freeze,
     mg2_rain_size_dist,
     MG2_SNOWMELT_OFFSET_K,
@@ -700,8 +701,7 @@ def morrison_microphysics(
         # (MG2's "re-apply snow melting", :2024-2040).
         q_s0, N_s0, q_r0, N_r0 = q_s, N_s, q_r, N_r
         if config.do_snow_melting:
-            minstsm, ninstsm = mg2_instant_snow_melt(
-                T, q_s, N_s, RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness)
+            minstsm, ninstsm = mg2_instant_snow_melt(T, q_s, N_s, mg2_instant_widths(config)[0])
         else:
             minstsm = ninstsm = jnp.zeros_like(q_s)
         # MG2 enters only cells above snowmelt with snow (micro_mg2_0.F90:
@@ -717,9 +717,7 @@ def morrison_microphysics(
         # cannot warm the air above rainfrze, all of it to snow, on the input
         # temperature (the heating goes into the tendency, below).  Same
         # switch-on width and fixed threshold as the post-sedimentation freezing.
-        minstrf, ninstrf = mg2_instant_rain_freeze(
-            T, q_r, N_r / rho,
-            RAMP_WIDTH_PER_SHARPNESS / config.homogeneous_freeze_sharpness)
+        minstrf, ninstrf = mg2_instant_rain_freeze(T, q_r, N_r / rho, mg2_instant_widths(config)[1])
         _frz_fired = (T < constants.T_freeze - MG2_RAINFRZE_OFFSET_K) & (q_r > 0.0)
         _q_r_prefrz = q_r
         q_r = jnp.where(_frz_fired, jnp.maximum(q_r - minstrf, 0.0), q_r)
@@ -1566,6 +1564,9 @@ def morrison_microphysics(
     #     on in-precip snow, grid = rate*precip_frac.  Rain mass freezes onto
     #     snow (+L_f); the collected drops leave the rain number (per volume
     #     here: x rho); no snow-number source.  Static gate on the config.
+    if config.mg2_cam_inputs and not mg2_snow:
+        raise ValueError("MorrisonConfig.mg2_cam_inputs=True is read only in the CAM6 MG2 "
+                         "mode (warm_rain_incloud=True with a prognostic snow number).")
     if config.mg2_snow_accretes_rain and not mg2_snow:
         # inputs the switch-off path never reads are refused (user decision 2026-10-20)
         raise ValueError("MorrisonConfig.mg2_snow_accretes_rain=True is read only in the CAM6 MG2 "
@@ -1610,8 +1611,8 @@ def morrison_microphysics(
 
     # 6b. Graupel melting PGMLT → rain (single-moment, heat-balance-limited) —
     #     the SAME ventilation form as snow PSMLT with the graupel PSD. dt
-    #     applies the donor + sensible-heat caps; melt_graupel is the SOLE q_g
-    #     sink so the sed extra_sink below accounts for it (no double-clamp).
+    #     applies the donor + sensible-heat caps; graupel's other sink is
+    #     sublimation (PRDG), and the q_g donor clamp below limits their sum.
     #     Tropical graupel mostly melts before reaching the surface.
     if config.do_graupel and config.do_graupel_melting and mg2_snow:
         # Under the switch PGMLT's two hard caps (heat, all of the graupel) are
@@ -2038,12 +2039,20 @@ def morrison_microphysics(
     # (sublimation) branch was already snow-limited by the q_s clamp.
     # Graupel vapor deposition/sublimation PRDG (the graupel analog of PRDS):
     # deposition (positive) joins the vapour-sink budget below; sublimation
-    # (negative) is already graupel-limited inside the helper.
+    # (negative) shares the graupel with the melting (q_g donor clamp below).
     if config.do_graupel and config.do_graupel_deposition:
         prdg = graupel_deposition_prdg(
             q_v, q_g, q_sat_i, T, p_full, rho, config, dt=dt, N_g=N_g_arg)
     else:
         prdg = jnp.zeros_like(jnp.clip(q_g, 0.0))
+    # === DONOR CLAMP for q_g sinks ===
+    # Melting and sublimation are each limited to all of q_g; in warm dry air
+    # their SUM is not, and the cell was left with negative graupel.  One factor
+    # for both, as for q_i and q_s above (and WRF's Morrison scheme).
+    qg_scale = donor_clamp_scale(
+        jnp.clip(q_g, 0.0), melt_graupel + jnp.maximum(-prdg, 0.0), dt)
+    melt_graupel = melt_graupel * qg_scale
+    prdg = jnp.where(prdg < 0.0, prdg * qg_scale, prdg)
     if config.homogeneous_ice_nucleation:
         # === JOINT ICE-PHASE DEPOSITION BOUND === (ON-path only => the OFF
         # operation graph is unchanged.)
@@ -2113,11 +2122,11 @@ def morrison_microphysics(
         dq_i_nuc = dq_i_nuc * qv_scale
         dN_i_nuc = dN_i_nuc * qv_scale
     else:
-        # MG2 deposition limits (user decisions 2026-10-21 S10.6 10a, 13a).
+        # MG2 deposition limits (user decisions 2026-10-21 S10.6 10a, 13a; mg2_cam_inputs = MG2's own number).
         _dep, dq_i_nuc, dN_i_nuc = mg2_deposition_limiter(
             q_v, T, q_sat_i_mg2, q_c, qc_scale, jnp.maximum(dq_i_dep, 0.0), dq_i_nuc,
             dN_i_nuc, dt, 1.0 / MG2_CAP_SHARPNESS,
-            presence_top=config.mg2_presence_ramp_top)
+            presence_top=config.mg2_presence_ramp_top, keep_number=config.mg2_cam_inputs)
         dq_i_dep = _dep + jnp.minimum(dq_i_dep, 0.0)
 
     if config.warm_rain_incloud:
@@ -2856,8 +2865,7 @@ def morrison_microphysics(
             _dumns = jnp.where(_dums < MG2_QSMALL, 0.0,
                                jnp.maximum(N_s + dN_s_mg2 * dt, 0.0))
             _m2, _n2 = mg2_instant_snow_melt(
-                T + dT_dt * dt, _dums, _dumns,
-                RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness)
+                T + dT_dt * dt, _dums, _dumns, mg2_instant_widths(config)[0])
             dq_s_dt = dq_s_dt - _m2 / dt
             dN_s_mg2 = dN_s_mg2 - _n2 / dt
             dq_r_dt = dq_r_dt + _m2 / dt
@@ -2877,7 +2885,7 @@ def morrison_microphysics(
         # rain loses the frozen share of its number; snow or ice gains that
         # share of the number size_dist_param_basic re-adjusted to the slope
         # bounds (it updates dumnr in place between the two, :2589-2602).
-        _fr_w = RAMP_WIDTH_PER_SHARPNESS / config.homogeneous_freeze_sharpness
+        _fr_w = mg2_instant_widths(config)[1]
         _fr_m, _fr_n = mg2_instant_rain_freeze(T + dT_dt * dt, _dumr, _dumnr, _fr_w)
         _dumnr_adj, _lamr_g = mg2_rain_size_dist(_dumr, _dumnr * rho, rho,
                                                  config.lamr_min, config.lamr_max)

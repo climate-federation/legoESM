@@ -123,6 +123,14 @@ class GlobalSurfaceDataConfig(NamedTuple):
     htop_var: str = "MONTHLY_HEIGHT_TOP"
     hbot_var: str = "MONTHLY_HEIGHT_BOT"
 
+    # --- what falls on the snow (monthly climatology, optional) ---
+    soot_var: str = "soot_deposition"   # (12, nlat, nlon) [kg/m^2/s]
+    dust_var: str = "dust_deposition"
+
+    # --- wet ground (optional) ---
+    saturated_var: str = "saturated_area"      # (12, nlat, nlon) [1]
+    slope_var: str = "topographic_slope"       # (nlat, nlon) [degree]
+
     # --- gridcell area (static) ---
     area_var: str = "AREA"              # (nlat, nlon) km^2 (optional)
 
@@ -183,6 +191,11 @@ class GlobalSurfaceData(NamedTuple):
     hbot_monthly: jnp.ndarray    # (12, ncol, npft) [m]
 
     config: GlobalSurfaceDataConfig
+    # Soot and dust falling on the land, None if the file has none
+    soot_dust_monthly: jnp.ndarray | None = None      # (12, ncol, 2) [kg/m^2/s]
+    # Share of the soil that is saturated and mean slope, None if the file has not both
+    saturated_area_monthly: jnp.ndarray | None = None  # (12, ncol) [0-1]
+    slope_deg: jnp.ndarray | None = None               # (ncol,)
 
 
 class _RawSurfaceFields(NamedTuple):
@@ -216,6 +229,9 @@ class _RawSurfaceFields(NamedTuple):
     hbot: np.ndarray             # (12, nlat, nlon, npft) [m]
 
     cell_area: Optional[np.ndarray]  # (nlat, nlon) [m^2] or None -> grid metric
+    soot_dust: Optional[np.ndarray] = None   # (12, nlat, nlon, 2) [kg/m^2/s]
+    saturated_area: Optional[np.ndarray] = None   # (12, nlat, nlon) [0-1]
+    slope_deg: Optional[np.ndarray] = None        # (nlat, nlon)
 
 
 # ===========================================================================
@@ -518,6 +534,10 @@ def build_global_surface_data(
         months=jnp.asarray(_MONTH_CENTRES, dtype=jnp.float32),
         lai_monthly=lai, sai_monthly=sai, htop_monthly=htop, hbot_monthly=hbot,
         config=config,
+        soot_dust_monthly=None if raw.soot_dust is None else _veg_monthly(raw.soot_dust),
+        saturated_area_monthly=(None if raw.saturated_area is None
+                                else _frac_annual(raw.saturated_area)),
+        slope_deg=None if raw.slope_deg is None else _rg(raw.slope_deg),
     )
 
 
@@ -607,6 +627,13 @@ def load_global_surface_data(
             o = _orient_latlon_last(ds[var], lat_dim, lon_dim)  # (lat, lon, 12, npft)
             return np.moveaxis(o, 2, 0)                          # (12, lat, lon, npft)
 
+        def _in(ds, var, units):
+            """(lat, lon) or, by month, (12, lat, lon); the unit is not guessed."""
+            if ds[var].attrs.get("units") != units:
+                raise ValueError(f"{var} in {ds[var].attrs.get('units')!r}, expected {units!r}")
+            o = _orient_latlon_last(ds[var], lat_dim, lon_dim)
+            return o if o.ndim == 2 else np.moveaxis(o, -1, 0)
+
         years = (np.asarray(lds[config.year_var].values, dtype=np.float64)
                  if config.year_var in lds else np.array([0.0]))
 
@@ -636,6 +663,12 @@ def load_global_surface_data(
             hbot=_veg(vds, config.hbot_var),
             cell_area=(_orient_latlon_last(sds[config.area_var], lat_dim, lon_dim) * config.area_scale
                        if config.area_var in sds else None),
+            soot_dust=(np.stack([_in(sds, v, "kg m-2 s-1") for v in (config.soot_var, config.dust_var)],
+                                axis=-1)
+                       if config.soot_var in sds and config.dust_var in sds else None),
+            **({"saturated_area": _in(sds, config.saturated_var, "1"),
+                "slope_deg": _in(sds, config.slope_var, "degree")}
+               if config.saturated_var in sds and config.slope_var in sds else {}),
         )
         return build_global_surface_data(raw, grid, config, soil_grid=soil_grid)
     finally:

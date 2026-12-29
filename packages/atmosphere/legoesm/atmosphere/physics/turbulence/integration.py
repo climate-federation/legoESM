@@ -32,6 +32,7 @@ from legoesm.atmosphere.physics._shared import (
     ke_dissipation_heating,
     mpas_midpoint_work_heating,
 )
+from legoesm.atmosphere.physics.clouds.cloud_fraction import cam_chem_tropopause_level
 from legoesm.atmosphere.physics.convection.integration import (
     diagnose_omega_columns_hydrostatic,
     land_fraction_for_columns,
@@ -108,7 +109,8 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 )
 from legoesm.atmosphere.physics.turbulence.tke import tke_turbulence
 from legoesm.atmosphere.physics.turbulence.ysu import SFCLAY_FIELDS, ysu_turbulence
-from legoesm.core.bulk_flux import beta_limited_surface_humidity, ocean_surface_q_sat
+from legoesm.core.bulk_flux import (
+    beta_limited_surface_humidity, cesm_surface_humidity, ocean_surface_q_sat)
 from legoesm.core.field import Field
 from legoesm.core.operators_voronoi import cell_to_edge_avg_3d, divergence_cell_3d
 from legoesm.core.state import (
@@ -144,6 +146,7 @@ from legoesm.thermo import (
     charged_latent_heat,
     latent_heat_sublimation,
     mixing_ratio_to_specific_humidity,
+    prescribed_land_frozen_fraction,
     prescribed_land_latent_heat,
     saturation_specific_humidity,
     saturation_specific_humidity_ice,
@@ -1014,6 +1017,10 @@ def make_turbulence_physics(
                 "lane does not route to a condensate tracer, so the liquid the "
                 "closure removed from vapour would be destroyed. Use "
                 "model_type='mpas', or extend this lane to apply dq_c_dt.")
+        if _srf is not None and getattr(_srf, "coupler_air", False):
+            raise NotImplementedError(
+                "SurfaceLayerConfig.coupler_air is wired on the MPAS lane; the "
+                f"{model_type!r} turbulence factory would not apply it.")
         if _srf is not None and getattr(_srf, "cam_dew_limiter", False):
             raise NotImplementedError(
                 "SurfaceLayerConfig.cam_dew_limiter acts on the MPAS lane's "
@@ -1427,6 +1434,27 @@ def _make_hydrostatic_turbulence(
 # MPAS Voronoi (hydrostatic primitive eqn)
 # ===========================================================================
 
+def _held_surface_air(held, sigma_coord, height_form, current):
+    """The lowest layer's ``(u, v, T, q_v, rho, z, p, p_s)`` as CESM's coupler has it:
+    from ``PhysicsState.surface_air`` of the step before, from ``current`` (u, v, T,
+    q_v, p_s) where no step has been; ``rho = p / (R_d T)`` without the vapour
+    (camsrfexch.F90 ``cam_out%rho``), ``z`` above the surface [m].  ``T`` is handed so
+    that the laws' potential temperature, ``T + g z / c_p``, is CESM's ``cam_out%thbot =
+    T p_s^kappa / <p^kappa>``, with FV's mean over the layer in ln p (dp_coupling.F90:366
+    ``pic / pkzxy``); it moves by less than 0.01 K."""
+    seen = held[:, 2] > 0.0
+    u, v, T, q_v, p_s = (jnp.where(seen, held[:, i].astype(c.dtype), c)
+                         for i, c in enumerate(current))
+    p_half, kappa = sigma_coord.pressure_at_half(p_s)[:, -2:], constants.kappa
+    z_full, _ = _compute_heights_from_sigma(T[:, None], p_half, q_v=q_v[:, None], form=height_form)
+    z, p = z_full[:, 0], sigma_coord.pressure_at_full(p_s)[:, -1]
+    rho = p / (constants.R_d * T)
+    top, ground = p_half[:, 0], p_half[:, 1]
+    pk_mean = (ground ** kappa - top ** kappa) / (kappa * jnp.log(ground / top))
+    T = T * ground ** kappa / pk_mean - constants.g / constants.c_pd * z
+    return u, v, T, q_v, rho, z, p, p_s
+
+
 def _make_mpas_turbulence(
     turbulence_config: TurbulenceConfig,
     dt: float,
@@ -1467,6 +1495,7 @@ def _make_mpas_turbulence(
     # raises with its own name on the first step instead of as a TypeError
     # inside a traced column.
     _accepts_surface_flux = kernel_accepts_surface_flux(turb_fn)
+    _coupler_air = bool(getattr(getattr(scheme_config, "surface", None), "coupler_air", False))
     icon_vdiff = scheme_name == "icon_vdiff"
     # The ice tile's bulk law under sea_ice_flux_split (#1320 stage 2), a
     # static selector validated here on the static config.
@@ -1721,6 +1750,8 @@ def _make_mpas_turbulence(
         _ow_flux = None
         _hb_wh = 0.0
         _ice_flux = None
+        # Cover [-] of the non-land share whose tile charges its water L_s.
+        _ice_charged_Ls = None
         # Host-side check on the factory's concrete mask (a jnp reduction
         # here would be staged under jit); a traced mask is the driver's to
         # guard (it requires the land model wherever the run has land).
@@ -1732,6 +1763,15 @@ def _make_mpas_turbulence(
                 "the land's own heat fluxes (forcing['shflx_land']) needs a "
                 "zero land fraction everywhere; this run has land, whose "
                 "share of the surface flux would be dropped.")
+        # The lowest layer's air the surface laws below read.
+        _air_u, _air_v, _air_T, _air_q, _air_rho = (
+            u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1], rho[:, -1])
+        _air_z = z_full[:, -1] - z_half[:, -1]
+        _air_p, _air_ps = p_full_col[:, -1], p_s.reshape(nCells)
+        if _coupler_air:
+            _air_u, _air_v, _air_T, _air_q, _air_rho, _air_z, _air_p, _air_ps = _held_surface_air(
+                phys_state.surface_air, sigma_coord, height_form,
+                (_air_u, _air_v, _air_T, _air_q, _air_ps))
         if _shf_land is not None or _lhf_only or _hb_only or _presc_tile:
             if f_land is None and not _hb_only:
                 raise ValueError(
@@ -1760,6 +1800,8 @@ def _make_mpas_turbulence(
             def _q_non_land(_T):
                 # The non-land surface humidity law (specific humidity, as
                 # the blended path's ocean share).
+                if _coupler_air:
+                    return cesm_surface_humidity(_T, _air_rho)
                 if getattr(_surf, "ocean_q_sfc_saline", False):
                     return _Q_SAT_SALINE_FACTOR * mixing_ratio_to_specific_humidity(
                         ocean_surface_q_sat(
@@ -1769,7 +1811,7 @@ def _make_mpas_turbulence(
                 return saturation_specific_humidity(_T, p_full_col[:, -1])
 
             if _T_oc is None:
-                _T_bulk, _q_bulk = T_sfc, q_sfc
+                _T_bulk, _q_bulk = T_sfc, (_q_non_land(T_sfc) if _coupler_air else q_sfc)
             else:
                 _T_bulk = jnp.asarray(_T_oc, dtype=T_sfc.dtype).reshape(nCells)
                 _q_bulk = _q_non_land(_T_bulk)
@@ -1782,9 +1824,8 @@ def _make_mpas_turbulence(
             # (codex).  Height measured from the LOCAL surface.
             def _bulk(_T_s, _q_s, _cfg=step_config.surface, ice_tile=False):
                 return surface_fluxes_at_lowest_level(
-                    u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
-                    _T_s, _q_s, rho[:, -1], _cfg,
-                    z_full[:, -1] - z_half[:, -1], return_exchange=icon_vdiff,
+                    _air_u, _air_v, _air_T, _air_q, _T_s, _q_s, _air_rho, _cfg,
+                    _air_z, return_exchange=icon_vdiff,
                     ice_tile=ice_tile,
                 )
 
@@ -1858,8 +1899,10 @@ def _make_mpas_turbulence(
                             stability_scheme="grachev2007_sheba",
                             unstable_scheme="businger_dyer", gustiness_w_zi=0.0,
                             thermo_convention="legoesm")
-                    _q_ice_t = saturation_specific_humidity_ice(
-                        _T_ice_t, p_s.reshape(nCells))
+                    _q_ice_t = (cesm_surface_humidity(_T_ice_t, _air_rho, ice=True)
+                                if _coupler_air and _ice_tile_law == "cice"
+                                else saturation_specific_humidity_ice(
+                                    _T_ice_t, _air_ps))
                 else:
                     _ice_cfg = step_config.surface
                     _q_ice_t = _q_non_land(_T_ice_t)
@@ -1890,18 +1933,19 @@ def _make_mpas_turbulence(
                 # u* from the cover-weighted stress (u*^2 ~ stress / rho).
                 _us = jnp.sqrt(_mix(_us_i * _us_i, _us_w * _us_w))
                 _ev_bulk = _mix(_ev_ice, _evap_of(_lh_w, _T_wat_t))
+                if _ice_tile_law in ("ice_most", "cice"):   # these laws charge L_s
+                    _ice_charged_Ls = _sic_c
                 _ice_flux = (_sh_ice, _lh_ice)
             # The surface law as the bulk call saw it (before the blended
             # water flux is pinned into ``step_config`` below).
             _surface_cfg_bulk = step_config.surface
             if _presc_tile:
                 _T_land = jnp.asarray(forcing["T_sfc_land"], dtype=T_sfc.dtype).reshape(nCells)
-                _q_land = land_beta * saturation_specific_humidity(_T_land, p_s.reshape(nCells))
+                _q_land = land_beta * saturation_specific_humidity(_T_land, _air_ps)
                 _tx_l, _ty_l, _sh_l, _lh_l, _us_l, *land_exchange = surface_fluxes_at_lowest_level(
-                    u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
-                    _T_land, _q_land, rho[:, -1],
+                    _air_u, _air_v, _air_T, _air_q, _T_land, _q_land, _air_rho,
                     land_tile_surface_cfg(_surface_cfg_bulk, forcing["prescribed_land_z0_m"]),
-                    z_full[:, -1] - z_half[:, -1], return_exchange=icon_vdiff)
+                    _air_z, return_exchange=icon_vdiff)
                 if icon_vdiff:
                     icon_tiles.append((_fl, _T_land, _q_land, land_exchange))
                 _ev_l = _lh_l / charged_latent_heat("most", _T_land)
@@ -1932,6 +1976,15 @@ def _make_mpas_turbulence(
                         else _zero_land if _hb_only else jnp.asarray(
                             forcing["evap_land"], dtype=q_sfc.dtype).reshape(nCells))
             _ev_land = jnp.where(_fl > 0.0, _ev_land, 0.0)
+            # The part of it that left snow or ice, charged L_s by the land.
+            _ev_land_fr = (
+                _ev_l * prescribed_land_frozen_fraction(
+                    _T_land, forcing["prescribed_land_phase_width_K"])
+                if _presc_tile and forcing.get("evap_land") is None
+                else forcing.get("evap_land_frozen"))
+            if _ev_land_fr is not None:
+                _ev_land_fr = jnp.where(_fl > 0.0, jnp.asarray(
+                    _ev_land_fr, dtype=q_sfc.dtype).reshape(nCells), 0.0)
             _lh_land = jnp.where(_fl > 0.0, _lh_land, 0.0)   # 0 * NaN would poison the blend
             # Coupled column lane with the atmosphere owning land and open
             # water (P5c): the bulk law covers only the open-water fraction
@@ -1950,9 +2003,12 @@ def _make_mpas_turbulence(
                                           _hb_cells("evap_hb"))
                 if forcing.get("water_heat_hb") is not None:
                     _hb_wh = _hb_cells("water_heat_hb")
+                _hb_ev_fr = (None if forcing.get("evap_frozen_hb") is None
+                             else _hb_cells("evap_frozen_hb"))
             else:
                 _w_bulk = 1.0 - _fl
                 _hb_sh = _hb_lh = _hb_ev = 0.0
+                _hb_ev_fr = None
             _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
             _sh_bulk = _sh   # the "ts_lh" land share keeps the unlimited value
             if getattr(_surf, "cam_dew_limiter", False):
@@ -1989,8 +2045,16 @@ def _make_mpas_turbulence(
                     _ice_flux = (_sh_ice, _lh_ice)
                 _ev_bulk = _ev_bulk + _d_area
                 _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
+                if _ice_charged_Ls is not None:
+                    _ev_ice = _ev_ice + _d_area
+            _frozen_parts = [_p for _p in (
+                None if _ice_charged_Ls is None else _w_bulk * _ice_charged_Ls * _ev_ice,
+                None if _ev_land_fr is None else _fl * _ev_land_fr,
+                _hb_ev_fr) if _p is not None]
             step_config = step_config._replace(surface=step_config.surface._replace(
-                prescribed_evap_kg_m2_s=_ev_blend))
+                prescribed_evap_kg_m2_s=_ev_blend,
+                prescribed_frozen_evap_kg_m2_s=(
+                    sum(_frozen_parts) if _frozen_parts else None)))
             if _lhf_only and forcing.get("T_sfc_ocean") is not None:
                 raise ValueError(
                     "forcing['lhflx_land'] without ['shflx_land'] takes the "
@@ -2019,15 +2083,15 @@ def _make_mpas_turbulence(
                         "of the land-tile law used on that share).")
                 _w_sheet = jnp.asarray(_w_sheet, dtype=q_sfc.dtype).reshape(nCells)
                 _sheet_flux = surface_fluxes_at_lowest_level(
-                    u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
+                    _air_u, _air_v, _air_T, _air_q,
                     jnp.asarray(forcing["T_sfc_glacier"]).reshape(nCells),
                     saturation_specific_humidity(
-                        jnp.asarray(forcing["T_sfc_glacier"]).reshape(nCells), p_full_col[:, -1]),
-                    rho[:, -1],
+                        jnp.asarray(forcing["T_sfc_glacier"]).reshape(nCells), _air_p),
+                    _air_rho,
                     land_tile_surface_cfg(
                         _surface_cfg_bulk,
                         jnp.asarray(_z0_sheet, dtype=q_sfc.dtype)),
-                    z_full[:, -1] - z_half[:, -1], return_exchange=icon_vdiff,
+                    _air_z, return_exchange=icon_vdiff,
                 )
                 _sh_land = _w_sheet * _sheet_flux[2] + (1.0 - _w_sheet) * _sh_land
                 if icon_vdiff:
@@ -2072,10 +2136,9 @@ def _make_mpas_turbulence(
                     _surface_cfg_bulk.z0)
                 # A fresh solve: an invalid land stress propagates.
                 _land_stress_flux = surface_fluxes_at_lowest_level(
-                    u_col[:, -1], v_col[:, -1], T_col[:, -1],
-                    q_v_col[:, -1], _T_land, _q_land, rho[:, -1],
+                    _air_u, _air_v, _air_T, _air_q, _T_land, _q_land, _air_rho,
                     land_tile_surface_cfg(_surface_cfg_bulk, _z0m_c),
-                    z_full[:, -1] - z_half[:, -1], return_exchange=icon_vdiff)
+                    _air_z, return_exchange=icon_vdiff)
                 _tx_l, _ty_l = (jnp.where(_fl > 0.0, t, 0.0) for t in _land_stress_flux[:2])
                 if icon_vdiff:
                     _, _, _, (_, kh, _) = icon_tiles[-1]
@@ -2110,8 +2173,7 @@ def _make_mpas_turbulence(
                     _surface_flux, _cells("taumag_land"),
                     jnp.asarray(forcing["taumag_land_valid"]).reshape(nCells),
                     _cells("z0m_land"), _cells("d_land"),
-                    u_col[:, -1], v_col[:, -1],
-                    z_full[:, -1] - z_half[:, -1], _fl, rho[:, -1])
+                    _air_u, _air_v, _air_z, _fl, _air_rho)
             if _hb is not None:
                 _surface_flux = handback_into_surface_flux(
                     _surface_flux, _tx, _ty, 1.0 - _fl - _w_bulk,
@@ -2151,6 +2213,11 @@ def _make_mpas_turbulence(
                 "consumed together with the land's own heat fluxes "
                 "(forcing['shflx_land']); without them it would be ignored.")
 
+        if _coupler_air and _surface_flux is None:
+            raise ValueError(
+                "SurfaceLayerConfig.coupler_air: the surface laws of the land-coupled "
+                "flux read the held air (forcing['shflx_land'], ...); this run computes "
+                "its surface flux inside the turbulence kernel, which would not.")
         if getattr(_surf, "cam_dew_limiter", False) and _surface_flux is None:
             raise ValueError(
                 "cam_dew_limiter acts on the land-coupled surface flux (the "
@@ -2444,6 +2511,8 @@ def _make_mpas_turbulence(
             _shf = _shf - _hb_wh
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
+        _evp_frozen = getattr(getattr(step_config, "surface", None),
+                              "prescribed_frozen_evap_kg_m2_s", None)
         # Surface stress on the surface [Pa, +east/north]: minus the column
         # integral of the momentum tendency (flux form, no flux at the top),
         # i.e. all the stress this scheme applied, form drag included (as
@@ -2472,6 +2541,9 @@ def _make_mpas_turbulence(
             evap_sfc=None if _evp is None else state.p_s.replace(
                 data=_evp.reshape(p_s.shape), name="evap_sfc_turb",
                 units="kg/m^2/s"),
+            evap_frozen_sfc=None if _evp_frozen is None else state.p_s.replace(
+                data=_evp_frozen.reshape(p_s.shape), name="evap_frozen_sfc_turb",
+                units="kg/m^2/s"),
             taux_sfc=state.p_s.replace(
                 data=_taux.reshape(p_s.shape), name="taux_sfc_turb", units="Pa"),
             tauy_sfc=state.p_s.replace(
@@ -2493,6 +2565,11 @@ def _make_mpas_turbulence(
                 for _k, _v in zip(("shflx_ice", "lhflx_ice"), _ice_flux)}),
         )
         updates = _carry_update_with_cloud_fraction(carry_field, tke_out, turb_out)
+        if getattr(phys_state, "tropopause_level", None) is not None:
+            # CAM finds it in the state entering CLUBB (clubb_intr.F90:1611).
+            updates["tropopause_level"] = cam_chem_tropopause_level(
+                T_col, p_full_col, p_half_col, jnp.asarray(mesh.latCell).reshape(nCells)
+            ).astype(phys_state.tropopause_level.dtype)
         if icon_vdiff:
             updates.pop("pblh")  # diagnostic only, no lagged convection input
         return tendencies, updates

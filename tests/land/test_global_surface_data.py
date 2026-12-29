@@ -94,6 +94,27 @@ def test_build_shapes_and_grid_assembly():
     assert gsd.months.shape == (12,)
 
 
+def test_soot_and_dust_deposition_reach_the_columns():
+    grid, raw = _ToyGaussianGrid(), _make_raw()
+    build = lambda r: build_global_surface_data(r, grid, GlobalSurfaceDataConfig(),  # noqa: E731
+                                                soil_grid=make_soil_grid(SoilGridConfig()))
+    assert build(raw).soot_dust_monthly is None
+    falls = np.broadcast_to(np.arange(12.0)[:, None, None, None] * [1e-12, 1e-10], (12, *raw.lai.shape[1:3], 2))
+    got = np.asarray(build(raw._replace(soot_dust=falls)).soot_dust_monthly)
+    np.testing.assert_allclose(got, np.broadcast_to(falls[:, :1, 0], (12, grid.ncol, 2)), rtol=1e-6)
+
+
+def test_saturated_area_and_slope_reach_the_columns():
+    grid, raw = _ToyGaussianGrid(), _make_raw()
+    build = lambda r: build_global_surface_data(r, grid, GlobalSurfaceDataConfig(),  # noqa: E731
+                                                soil_grid=make_soil_grid(SoilGridConfig()))
+    assert build(raw).saturated_area_monthly is None and build(raw).slope_deg is None
+    months, flat = np.arange(12.0) / 20, np.ones(raw.lai.shape[1:3])
+    got = build(raw._replace(saturated_area=months[:, None, None] * flat, slope_deg=3.0 * flat))
+    np.testing.assert_allclose(got.saturated_area_monthly, np.tile(months[:, None], grid.ncol), rtol=1e-6)
+    np.testing.assert_allclose(got.slope_deg, np.full(grid.ncol, 3.0), rtol=1e-6)
+
+
 def test_build_cover_partition_of_unity():
     """land+lake+glacier must be <= 1 everywhere after renorm."""
     grid = _ToyGaussianGrid()

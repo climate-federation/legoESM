@@ -2197,6 +2197,13 @@ def mg2_precip_sublimation_limiter(q_v, T, p, pre, prds, ice_sublim, vap_dep,
             jnp.where(on, ice_n, ice_sublim))
 
 
+def mg2_instant_widths(config):
+    """Switch-on widths [K] of MG2's instant snow melting and rain freezing, one definition for
+    all its callers."""
+    return (RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness,
+            RAMP_WIDTH_PER_SHARPNESS / config.homogeneous_freeze_sharpness)
+
+
 def mg2_instant_snow_melt(T, q_s, N_s, width_K, cap_sharpness=MG2_CAP_SHARPNESS):
     """MG2 instantaneous snow melting above ``snowmelt = T_freeze + 2 K``
     (micro_mg2_0.F90:1147-1169 before the processes, :2538-2566 after
@@ -2224,6 +2231,17 @@ def mg2_instant_rain_freeze(T, q_r, N_r, width_K, cap_sharpness=MG2_CAP_SHARPNES
     deficit = (constants.T_freeze - MG2_RAINFRZE_OFFSET_K) - T
     frac = mg2_phase_change_fraction(deficit, q_r, width_K, cap_sharpness)
     return frac * jnp.maximum(q_r, 0.0), frac * N_r
+
+
+def mg2_snow_after_instant_changes(T, q_s, q_r, config):
+    """Snow mass MG2's processes start from: the incoming snow without what melts at once above
+    +2 C (micro_mg2_0.F90:1147-1169) and with the rain that freezes at once below -40 C
+    (:1182-1212).  It is also MG2's output ``qsout`` (``qsout = qs``, :1990): that line stands
+    after the processes, but they only add up ``qstend`` and leave ``qs`` as it was."""
+    melt_width, freeze_width = mg2_instant_widths(config)
+    melted = mg2_instant_snow_melt(T, q_s, 0.0, melt_width)[0] if config.do_snow_melting else 0.0
+    return q_s - melted + mg2_instant_rain_freeze(T, q_r, 0.0, freeze_width)[0]
+
 
 # --- Seifert & Beheng (2001) warm-rain UNIVERSAL FUNCTIONS ---
 # Faithful transcription of the gSAM M2005 IRAIN=1 path
@@ -2836,14 +2854,14 @@ def mg2_ice_fall_speeds(lami, rho, config):
 
 
 def mg2_deposition_limiter(q_v, T, qvi, q_c, qcrat, vap_dep, mnuccd, nnuccd, dt,
-                           width, *, presence_top):
+                           width, *, presence_top, keep_number=False):
     """MG2 cloud-ice deposition limits (micro_mg2_0.F90:1591-1621), grid rates
     [kg/kg/s, #/kg/s]: deposition keeps the part of the step without liquid,
     ``vap_dep (1 - qcrat)`` where ``qc >= qsmall``; then deposition +
     nucleation may take at most the vapour above ice saturation,
     ``(q - qvi)/(1 + L_s^2 qvi/(c_p R_v T^2))/dt``, shared pro rata, the
-    nucleated number scaled with its mass (user decision 2026-10-21 S10.6 10a;
-    MG2 leaves its own number unscaled).  The factor is
+    nucleated number scaled with its mass (user decision 2026-10-21 S10.6 10a) or,
+    with ``keep_number``, left as it is, as MG2 does.  The factor is
     :func:`mg2_qi_conservation_ratio`'s smooth min of 1 and cap/(vap_dep +
     mnuccd) at ``width`` (approved sharpness 100 = width 0.01; ``width -> 0``
     is MG2's hard form).  Returns ``(vap_dep, mnuccd, nnuccd)``."""
@@ -2856,7 +2874,7 @@ def mg2_deposition_limiter(q_v, T, qvi, q_c, qcrat, vap_dep, mnuccd, nnuccd, dt,
     # (cap >= MG2_QSMALL) only bites at the cap = 0 kink of max(., 0).
     f = jnp.maximum(mg2_qi_conservation_ratio(cap, jnp.zeros_like(cap), vap_dep + mnuccd,
                                               dt, 1.0, width=width), 0.0)
-    return vap_dep * f, mnuccd * f, nnuccd * f
+    return vap_dep * f, mnuccd * f, nnuccd if keep_number else nnuccd * f
 
 
 def mg2_qi_conservation_ratio(q_avail, src, snk, dt, omsm, width=0.0):

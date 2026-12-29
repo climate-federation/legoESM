@@ -969,11 +969,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "resolutions (C24/C48 L20) compile instead of stalling. "
                              "Numerically exact (columns are independent); must "
                              "divide the column count.")
-    parser.add_argument("--rrtmgp-gas-tables", choices=("reduced", "full"),
+    parser.add_argument("--rrtmgp-gas-tables", choices=("reduced", "full", "rrtmg_sw"),
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_gas_tables,
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
-                             "g112) or 'full' (LW g256 / SW g224, the reference "
-                             "tables; about twice the radiation cost).")
+                             "g112), 'full' (LW g256 / SW g224, the reference "
+                             "tables; about twice the radiation cost) or 'rrtmg_sw' "
+                             "(the longwave of 'full', the shortwave of CAM6's "
+                             "RRTMG_SW: gas absorption, scaling of haze and cloud).")
     parser.add_argument("--rrtmgp-aerosol-delta-scaling", action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
                         help="Delta-scale the shortwave aerosol optics (grey "
@@ -1594,6 +1596,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(default), or thin upper layers, the heat "
                              "conductivity and the store of meltwater of CLM5. "
                              "clm5 requires --land-snow-scheme layered.")
+    parser.add_argument("--land-snow-albedo-scheme", dest="land_snow_albedo_scheme",
+                        choices=("age", "snicar"),
+                        default=_EXPERIMENT_DEFAULTS.land_snow_albedo_scheme,
+                        help="Brightness of the layered snowpack: by its age "
+                             "(default), or by band from the size of its grains, "
+                             "soot and dust as in CLM5 (SNICAR). snicar requires "
+                             "--land-snow-scheme layered.")
+    parser.add_argument("--land-surface-water-scheme", dest="land_surface_water_scheme",
+                        choices=("pond", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_surface_water_scheme,
+                        help="Water that stands on the land: up to 50 mm over the "
+                             "whole column (default), or as in CLM5: a saturated "
+                             "part of the ground sheds it, ice in the top soil holds "
+                             "it back, the rest covers a part of the cell and "
+                             "freezes into the snow. clm5 requires "
+                             "--land-snow-scheme layered.")
     parser.add_argument("--land-snow-emissivity", dest="land_snow_emissivity",
                         type=float,
                         default=_EXPERIMENT_DEFAULTS.land_snow_emissivity,
@@ -1673,6 +1691,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "their own two-leaf canopy over the cell's one soil "
                              "(default 1 = the largest stands for the cell). More than "
                              "1 requires --land-canopy-two-stream-albedo.")
+    parser.add_argument("--land-constant-latent-heat", dest="land_constant_latent_heat",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_constant_latent_heat,
+                        help="Two-leaf land: charge CLM5's constant latent heats, the values "
+                             "at freezing, instead of those at the surface's temperature "
+                             "(default off).")
     parser.add_argument("--land-canopy-sw-scheme", dest="land_canopy_sw_scheme",
                         choices=("ryu", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_canopy_sw_scheme,
@@ -1832,6 +1856,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "saturation below freezing by qsatfac from the "
                              "aist ramp (cam6 namelist .true.). Default off "
                              "(qsfm = 1).")
+    parser.add_argument("--cloud-cam6-carried-cover",
+                        dest="cloud_cam6_carried_cover",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help="CAM6's covers as its physics buffer carries them: "
+                             "radiation reads the ice cover of the last "
+                             "macrophysics sub-step (stratosphere above the "
+                             "column's tropopause), the next step's deep "
+                             "convection evaporates rain outside the total cloud "
+                             "cover. Default off (cover computed again for "
+                             "radiation; convection reads the liquid cover).")
     parser.add_argument("--cloud-cam6-snow-in-rad", dest="cloud_cam6_snow_in_rad",
                         action=argparse.BooleanOptionalAction, default=False,
                         help="CAM6 snow in the radiation (cloud scheme "
@@ -2118,6 +2152,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
                              "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
                              "scheme's own (cam21).")
+    parser.add_argument("--clubb-friction-heating", type=str, default=None,
+                        choices=("local", "column"),
+                        dest="clubb_friction_heating",
+                        help="CLUBBConfig.friction_heating: the heat of the wind "
+                             "energy lost to turbulence goes into the layer that "
+                             "lost it (local) or evenly per mass over the column "
+                             "CLUBB mixes, as in CAM (column). Default: the "
+                             "scheme's own (local).")
+    parser.add_argument("--clubb-levels", type=str, default=None,
+                        choices=("release", "cesm"),
+                        dest="clubb_levels",
+                        help="CLUBBConfig.levels: which release of CLUBB is "
+                             "followed; cesm = the one inside CESM 2.1 and 2.2 (no "
+                             "damping of the heat and water flux above the lowest "
+                             "layer in stable air; cloud at the ground closed with "
+                             "the lowest layer's pressure; a trace of cloud water "
+                             "kept under a cloud base), release = clubb_release. "
+                             "Default: the scheme's own (release).")
     parser.add_argument("--clubb-rcm-supersat", type=str, default=None,
                         choices=("off", "cam21"),
                         dest="clubb_rcm_supersat",
@@ -2177,6 +2229,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Width [K] of the smooth instability test of the "
                              "dry adjustment (0 = CAM's hard test). Default "
                              f"{_EXPERIMENT_DEFAULTS.cam_dry_adjustment_gate_width_K}.")
+    parser.add_argument("--surface-coupler-air",
+                        dest="surface_coupler_air",
+                        action=argparse.BooleanOptionalAction, default=False,
+                        help="Sea, sea ice and land read the lowest layer's air as "
+                             "CESM's coupler hands it over: after the radiation of "
+                             "the step before, held through the turbulence "
+                             "sub-steps, with the density and surface humidities "
+                             "of CESM's flux laws. Default off (the current air "
+                             "in every sub-step).")
     parser.add_argument("--cam-dew-limiter",
                         dest="cam_dew_limiter",
                         action=argparse.BooleanOptionalAction,
@@ -2506,6 +2567,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Topography
     parser.add_argument("--topography", type=str, default="flat")
     parser.add_argument("--topo-smoothing", type=int, default=4)
+    parser.add_argument("--topo-zero-over-sea", dest="topo_zero_over_sea",
+                        action=argparse.BooleanOptionalAction, default=True,
+                        help="Terrain 0 in cells without any land (default); "
+                             "--no-topo-zero-over-sea keeps the topography file's own "
+                             "heights there, as CESM does (needs --topo-smoothing 0).")
     parser.add_argument("--land-mask-file", type=str, default="",
                         help="Land-sea-mask NetCDF (CMIP6 sftlf / ERA5 lsm). "
                              "When set, activates the slab-land surface tile "
@@ -3247,6 +3313,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 accrete_rain_snow: snow collects rain "
                              "below freezing (pracs/npracs). Read only in the CAM6 "
                              "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--cam6-ozone-above-top",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults["cam6_ozone_above_top"],
+                        dest="cam6_ozone_above_top",
+                        help="Ozone above the model top by CAM6's rule: linearly in ln p to 0 "
+                             "at 0.5 hPa. Needs --rrtmgp-overhead-layer.")
+    parser.add_argument("--morrison-mg2-cam-inputs",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_cam_inputs"],
+                        dest="morrison_mg2_cam_inputs",
+                        help="MG2 on the density without vapour and with new ice crystals "
+                             "that keep their number where the vapour limits their mass, as "
+                             "inside CAM6. Read only in the CAM6 MG2 mode.")
     parser.add_argument("--morrison-cirrus-number-cap",
                         choices=["none", "mg2_nimax"],
                         default=ExperimentConfig._field_defaults[
@@ -4259,6 +4339,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_cam6_rhminis=args.cloud_cam6_rhminis,
         cloud_cam6_rhmaxis=args.cloud_cam6_rhmaxis,
         cloud_cam6_do_subgrid_growth=args.cloud_cam6_do_subgrid_growth,
+        cloud_cam6_carried_cover=args.cloud_cam6_carried_cover,
+        surface_coupler_air=args.surface_coupler_air,
         cloud_cam6_conv_water_in_rad=args.cloud_cam6_conv_water_in_rad,
         cloud_cam6_conv_water_frac_limit=args.cloud_cam6_conv_water_frac_limit,
         cloud_clubb_mf_cldfrac_fac=args.cloud_clubb_mf_cldfrac_fac,
@@ -4286,6 +4368,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
         land_snow_scheme=args.land_snow_scheme,
         land_snow_layers=args.land_snow_layers,
+        land_snow_albedo_scheme=args.land_snow_albedo_scheme,
+        land_surface_water_scheme=args.land_surface_water_scheme,
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,
         land_soil_vg_air_entry_m=args.land_soil_vg_air_entry_m,
@@ -4300,6 +4384,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,
         land_canopy_sw_scheme=args.land_canopy_sw_scheme,
+        land_constant_latent_heat=args.land_constant_latent_heat,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,
@@ -4314,6 +4399,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         moisture_advection=args.moisture_advection,
         topography=args.topography,
         topo_smoothing=args.topo_smoothing,
+        topo_zero_over_sea=args.topo_zero_over_sea,
         land_mask_path=args.land_mask_file,
         geography=args.geography,
         geography_regrid=args.geography_regrid,
@@ -4338,6 +4424,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_rcm_supersat=args.clubb_rcm_supersat,
         clubb_rcm_supersat_rel_width=args.clubb_rcm_supersat_rel_width,
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
+        clubb_levels=args.clubb_levels,
+        clubb_friction_heating=args.clubb_friction_heating,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
@@ -4426,6 +4514,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_bulk_activation_qc_log_width=args.morrison_bulk_activation_qc_log_width,
         morrison_bulk_activation_cf_log_width=args.morrison_bulk_activation_cf_log_width,
         morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
+        morrison_mg2_cam_inputs=args.morrison_mg2_cam_inputs,
+        cam6_ozone_above_top=args.cam6_ozone_above_top,
         morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
         hetfrz_aerosol_file=args.hetfrz_aerosol_file,
         morrison_cirrus_number_cap=args.morrison_cirrus_number_cap,

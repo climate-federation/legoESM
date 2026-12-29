@@ -266,7 +266,7 @@ def test_mg_preset_never_overwrites_an_explicit_ice_to_snow_choice():
             r(morrison_flavor="mg", ice_to_snow_scheme=bad)
 
 
-def _lane(n=2, module_checkpoint=True):
+def _lane(n=2, module_checkpoint=True, **micro):
     from legoesm.atmosphere.physics.clouds.config import CloudConfig
     from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
     from legoesm.atmosphere.physics.convection import ConvectionConfig
@@ -284,7 +284,7 @@ def _lane(n=2, module_checkpoint=True):
                                     clubb=CLUBBConfig(prognostic=True)),
         microphysics=MicrophysicsConfig(scheme="morrison", morrison=MorrisonConfig(
             warm_rain_scheme="kk2000_cam6", warm_rain_incloud=True,
-            liquid_from_closure=True, prognostic_droplet_number=True)))
+            liquid_from_closure=True, prognostic_droplet_number=True, **micro)))
     nlevf = 4
     setup = C.Cam6AerosolActivation(_parse()[2], np.zeros(nlevf), np.linspace(0.05, 1.0, nlevf),
                                     1.0e5, 0, 40)
@@ -358,6 +358,42 @@ def test_activation_runs_before_microphysics_with_carried_inputs(monkeypatch):
         assert np.all(np.isfinite(a["npccn"])) and np.any(a["npccn"] != 0.0)
         # per kg -> per m^3 by a positive density: same zeros and signs
         np.testing.assert_array_equal(np.sign(m["npccn"]), np.sign(a["npccn"]))
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_air_density_the_microphysics_gets(on, monkeypatch):
+    """MG2 computes p/(R_d T) without the vapour (micro_mg2_0.F90:886); with it the layer
+    keeps its mass, rho dz g = dp.  Off: the density with the vapour, as before."""
+    from legoesm import constants
+    from legoesm.atmosphere.physics.microphysics import integration as mi
+    from legoesm.atmosphere.physics.physics_state import init_physics_state
+    seen, real = [], mi.morrison_microphysics
+    monkeypatch.setattr(mi, "morrison_microphysics", lambda *a, **k: (seen.append([np.asarray(x) for x in (a[0], a[1], *a[3:7])]), real(*a, **k))[1])
+    fn, cfg, nlevf = _lane(module_checkpoint=False, mg2_cam_inputs=on)
+    mesh, sigma, state = _moist_mg2_state()
+    ncol, nlev = state.T.data.shape
+    fn(state, mesh, sigma, phys_state=init_physics_state(ncol, nlev, cfg), forcing=_forcing(ncol, nlevf))
+    assert len(seen) == 2
+    for T, q_v, p, ph, rho, dz in seen:
+        dry = p / (constants.R_d * T)
+        if on:
+            np.testing.assert_allclose(rho, dry, rtol=1e-14)
+            np.testing.assert_allclose(rho * dz * constants.g, np.diff(ph, axis=1), rtol=1e-13)
+        else:
+            assert q_v.max() > 1e-3 and np.all(rho[q_v > 1e-3] < dry[q_v > 1e-3] * (1 - 5e-4))
+
+
+def test_mg2s_own_density_and_a_coordinate_with_its_own_do_not_mix():
+    from legoesm.atmosphere.physics.physics_state import init_physics_state
+    fn, cfg, nlevf = _lane(module_checkpoint=False, mg2_cam_inputs=True)
+    mesh, sigma, state = _moist_mg2_state()
+    ncol, nlev = state.T.data.shape
+
+    class Own:
+        column_rho_dz = (jnp.ones_like(state.T.data), jnp.ones_like(state.T.data))
+        __getattr__ = lambda self, k: getattr(sigma, k)  # noqa: E731
+    with pytest.raises(ValueError, match="own air density"):
+        fn(state, mesh, Own(), phys_state=init_physics_state(ncol, nlev, cfg), forcing=_forcing(ncol, nlevf))
 
 
 @pytest.mark.parametrize("hold", [False, True])

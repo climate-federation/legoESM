@@ -124,7 +124,7 @@ _RAD = {"sfc_sw_up": 30.0, "sfc_sw_down": 300.0, "sfc_lw_up": 400.0}
 
 
 def _frames(ncol, shf_by_hour, lw_up=400.0):
-    """(n_hours + 1, 7, ncol) climatology frames (FLUX_KEYS order): sensible
+    """(n_hours, 7, ncol) climatology frames (FLUX_KEYS order): sensible
     flux per hour, fixed radiation planes."""
     f = np.zeros((len(shf_by_hour), 7, ncol))
     f[:, 0] = np.asarray(shf_by_hour)[:, None]
@@ -145,14 +145,17 @@ def test_constant_climatology_frames_equal_the_held_planes(setup):
 
 
 def test_climatology_frames_are_re_read_every_step(setup):
-    """Hour-1 frame 0 -> 1200 W/m2: the second step (600 s) reads 200 W/m2,
-    so the run is warmer than one holding the step-0 value of 0."""
+    """Hourly means 0 and 1200 W/m2 (of the hours ending at 0 and 1 h): the steps
+    at 0 and 600 s read 600 and 800 W/m2, between the middles of the hours."""
     grid, ncol, base, run, lowest_T = setup
     ramp = lowest_T(run({**base, "sfc_flux_frames": _frames(ncol, [0.0, 1200.0])}))
     flat = lowest_T(run({**base, "sfc_flux_frames": _frames(ncol, [0.0, 0.0])}))
     held = lowest_T(run({**base, **_fluxes(ncol, shf=0.0), **_rad(ncol)}))
     assert flat == held
-    assert ramp > flat
+    low, high = (lowest_T(run({**base, **_fluxes(ncol, shf=x), **_rad(ncol)}))
+                 for x in (600.0, 800.0))
+    assert low < ramp < high
+    assert ramp - flat == pytest.approx(0.5 * (low + high) - flat, rel=0.05)
 
 
 def test_climatology_radiation_planes_reach_the_radiation(setup):
@@ -173,8 +176,12 @@ def test_climatology_frames_guards(setup):
         run({**base, "sfc_flux_frames": jnp.zeros((2, 3, ncol))})
     with pytest.raises(ValueError, match="expected"):
         run({**base, "sfc_flux_frames": jnp.zeros((1, 7, ncol))})
+    # The step at 2400 s reads past the middle of the last hour the frames hold
+    # (x = 1.17); the one at 1800 s reads exactly the last frame.
+    two = {**base, "sfc_flux_frames": _frames(ncol, [0.0, 0.0])}
     with pytest.raises(ValueError, match="cover 1 h"):
-        run({**base, "sfc_flux_frames": _frames(ncol, [0.0, 0.0])}, n_steps=7)
+        run(two, n_steps=5)
+    run(two, n_steps=4)
 
 
 def _wind(grid, sigma, state):
@@ -427,7 +434,7 @@ def test_climatology_frames_follow_the_step_offset(setup):
     climatology equal one 2 h rollout: the continued segment reads the
     frames at its own valid times, not from frame 0."""
     grid, ncol, base, run, _ = setup
-    f = {**base, "sfc_flux_frames": _frames(ncol, [0.0, 150.0, 300.0])}
+    f = {**base, "sfc_flux_frames": _frames(ncol, [0.0, 150.0, 300.0, 450.0])}
     whole = run(f, n_steps=12)
     mid, ps, rad_t = run(f, n_steps=6, return_phys_state=True,
                          return_rad_tendency=True)

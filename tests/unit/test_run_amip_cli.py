@@ -6382,9 +6382,9 @@ def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
         assert name in _errors_of(on._replace(**bad)), bad
 
 
-def test_land_canopy_sw_scheme_round_trip_and_refusal():
+def test_land_light_and_snow_brightness_round_trip_and_refusal():
     """Ryu's light by default, CLM5's in the CAM-like deck; refused without the brightness
-    and the plant constants it shares."""
+    and the plant constants it shares.  Likewise the brightness of the snow layers."""
     from legoesm.driver.config import ExperimentConfig
     from legoesm.driver.run_config_yaml import load_yaml_config
     p = build_arg_parser()
@@ -6400,6 +6400,30 @@ def test_land_canopy_sw_scheme_round_trip_and_refusal():
     assert "Unknown land_canopy_sw_scheme" in _errors_of(on._replace(land_canopy_sw_scheme="clm4"))
     for off in (dict(land_canopy_two_stream_albedo=False), dict(land_canopy_plant_constants="calibrated")):
         assert "land_canopy_sw_scheme='clm5' requires" in _errors_of(on._replace(**off)), off
+    # the latent heats: at the surface's temperature by default, CLM5's in the CAM-like deck
+    assert ExperimentConfig().land_constant_latent_heat is False and on.land_constant_latent_heat
+    assert build("--no-land-constant-latent-heat").land_constant_latent_heat is False
+    assert "land_constant_latent_heat" not in _errors_of(on)
+    assert "land_constant_latent_heat=True requires" in _errors_of(on._replace(land_surface_scheme="simple_seb"))
+    # the coupler's air: with CICE's law for the ice of the split only
+    assert on.surface_coupler_air and "surface_coupler_air" not in _errors_of(on)
+    assert "surface_coupler_air=True needs" in _errors_of(on._replace(sea_ice_tile_law="ice_most"))
+    # the brightness of the snow layers: by age by default, CLM5's in the CAM-like deck
+    assert ExperimentConfig().land_snow_albedo_scheme == "age"
+    assert on.land_snow_albedo_scheme == "snicar" and "land_snow_albedo_scheme" not in _errors_of(on)
+    assert build("--land-snow-albedo-scheme", "age").land_snow_albedo_scheme == "age"
+    assert "Unknown land_snow_albedo_scheme" in _errors_of(on._replace(land_snow_albedo_scheme="clm4"))
+    for off in (dict(land_snow_scheme="bulk"), dict(surface_albedo_by_band=False),
+                dict(land_canopy_snow_masking=False), dict(land_params_refresh=False)):
+        assert "land_snow_albedo_scheme='snicar' requires" in _errors_of(on._replace(**off)), off
+    # water on the ground: a pond over the column by default, CLM5's in the CAM-like deck
+    assert ExperimentConfig().land_surface_water_scheme == "pond"
+    assert on.land_surface_water_scheme == "clm5" and "land_surface_water_scheme" not in _errors_of(on)
+    assert build("--land-surface-water-scheme", "pond").land_surface_water_scheme == "pond"
+    assert "Unknown land_surface_water_scheme" in _errors_of(on._replace(land_surface_water_scheme="clm4"))
+    for off in (dict(land_snow_scheme="bulk"), dict(land_soil_freeze_thaw=False),
+                dict(land_ground_exchange="sellers"), dict(land_params_refresh=False)):
+        assert "land_surface_water_scheme='clm5' requires" in _errors_of(on._replace(**off)), off
 
 
 def _errors_of(cfg):
@@ -6989,6 +7013,32 @@ def test_cam_dew_limiter_round_trips():
     for bad in (dict(cam_dew_limiter="true"), dict(cam_dew_limiter_rel_width=1.0)):
         with pytest.raises(ValueError, match="cam_dew_limiter"):
             ExperimentConfig(**bad).validate_strict()
+
+
+@pytest.mark.parametrize("field", ["cloud_cam6_carried_cover", "surface_coupler_air"])
+def test_cam6_step_order_flags_reach_the_config(field):
+    parser = build_arg_parser()
+
+    def value(*flags):
+        return getattr(build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *flags]), parser)), field)
+
+    assert value() is False and value("--" + field.replace("_", "-")) is True
+
+
+def test_terrain_over_sea_needs_an_unfiltered_file():
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+
+    def cfg(*flags):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *flags]), parser))
+    assert cfg().topo_zero_over_sea is True
+    keep = cfg("--no-topo-zero-over-sea", "--topography", "/dummy.nc", "--topo-smoothing", "0")
+    assert keep.topo_zero_over_sea is False and "topo_zero_over_sea" not in _errors_of(keep)
+    for bad in (dict(topo_smoothing=4), dict(topography="flat"), dict(geography="/dummy_geo.nc")):
+        assert "topo_zero_over_sea=False keeps" in _errors_of(keep._replace(**bad)), bad
+    assert ExperimentConfig().topo_zero_over_sea is True
 
 
 def test_cam_dry_adjustment_round_trips():
