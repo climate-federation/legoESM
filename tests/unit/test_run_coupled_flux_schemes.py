@@ -350,6 +350,7 @@ _SLAB, _WOA = ["--preset", "slab_simple"], ["--ocean", "dynamic", "--ocean-ic", 
     (["--preset", "slab_richards", "--atm-owns-surface"], False),
     (_SLAB + ["--grid", "gaussian"], False),    # its atmosphere never reads the coupler's surface
     (_SLAB + ["--grid", "voronoi"], False),
+    (_SLAB + ["--dynamic-albedo"], False),      # the radiation refuses the two together
 ])
 def test_couple_surface_radiation_reaches_the_driver_config(monkeypatch, argv, want):
     """--couple-surface-radiation reaches the driver wherever the coupler steps the

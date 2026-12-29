@@ -372,21 +372,25 @@ def land_scheme_overrides(land_scheme: str) -> dict:
     raise ValueError(
         f"land_scheme must be one of {_LAND_SCHEMES}, got {land_scheme!r}.")
 
-def apply_couple_surface_radiation(coupled_cfg, wanted, grid_type):
+def apply_couple_surface_radiation(coupled_cfg, args):
     """--couple-surface-radiation on the EFFECTIVE configuration (preset, land
     scheme and ocean start resolved): it acts wherever the coupler steps the
-    land, and where a WOA start already set it.  Only the lat-lon atmosphere
-    reads the coupler's surface; elsewhere it is off and the log says so."""
-    if wanted and not coupled_cfg.couple_surface_radiation and (
-            coupled_cfg.land_mode == "none" or coupled_cfg.atm_owns_surface):
-        logger.info("  --couple-surface-radiation has no effect: the coupler steps no land")
-        wanted = False
-    elif wanted and grid_type != "latlon":
-        logger.warning("  --couple-surface-radiation has no effect on --grid %s: its "
-                       "radiation keeps the atmosphere's own surface albedo and skin "
-                       "temperature", grid_type)
-        wanted = False
-    return coupled_cfg._replace(couple_surface_radiation=wanted)
+    land, and where a WOA start already set it.  Where it cannot act it is off
+    and the log says why."""
+    why = None
+    if args.couple_surface_radiation:
+        by_woa = coupled_cfg.couple_surface_radiation
+        if args.grid_type != "latlon":
+            why = (f"on --grid {args.grid_type} the radiation keeps the atmosphere's "
+                   "own surface albedo and skin temperature")
+        elif not by_woa and (coupled_cfg.land_mode == "none" or coupled_cfg.atm_owns_surface):
+            why = "the coupler steps no land"
+        elif not by_woa and args.dynamic_albedo:
+            why = "--dynamic-albedo is built on the atmosphere's own surface albedo"
+        if why:
+            logger.warning("  --couple-surface-radiation is off: %s", why)
+    return coupled_cfg._replace(
+        couple_surface_radiation=args.couple_surface_radiation and why is None)
 
 def apply_land_runoff_scheme(coupled_cfg, runoff_scheme):
     """Select LandConfig.runoff_scheme on the EFFECTIVE land configuration.
@@ -1540,7 +1544,7 @@ def main(argv=None, *, build_only=False):
         overrides.update(land_scheme_overrides(args.land_scheme))
 
     coupled_cfg = apply_couple_surface_radiation(
-        PRESETS[args.preset](**overrides), args.couple_surface_radiation, args.grid_type)
+        PRESETS[args.preset](**overrides), args)
     # Runoff resolves against the EFFECTIVE land config (preset OR --land-scheme).
     coupled_cfg = apply_land_runoff_scheme(coupled_cfg, args.land_runoff_scheme)
     coupled_cfg = apply_land_two_layer_soil(coupled_cfg, args.land_two_layer_soil)
