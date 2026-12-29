@@ -1,4 +1,4 @@
-"""prognostic_droplet_number OFF leaves Morrison bit-identical (user decision 4a, 2026-10-19).
+"""prognostic_droplet_number OFF leaves Morrison unchanged (user decision 4a, 2026-10-19).
 
 Golden ``oracle_fixtures/morrison_switch_off_golden.npz`` = every output leaf of
 ``morrison_microphysics`` for four switch-off configurations on the MG2 oracle
