@@ -867,8 +867,9 @@ def build_parser():
                              "says where it cannot act). Not given: on with "
                              "--ocean dynamic --ocean-ic woa, else off. In "
                              "slab_simple it is what brings the map of the land "
-                             "to the atmosphere, and with it weather: at 18 "
-                             "latitudes that needs --a-h-scale 10 (#3391). "
+                             "to the atmosphere, and with it weather. Any run "
+                             "with weather at --resolution 18 needs more than "
+                             "the default --a-h-scale (10 holds, #3391). "
                              "The land absorbs what the radiation delivers with "
                              "the flag on or off.")
     parser.add_argument("--couple-surface-fluxes",

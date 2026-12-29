@@ -6,8 +6,9 @@ zero.  Nothing then balances the shear of a jet, and the zigzag grows from
 round-off or weather until the run stops.  Only the explicit damping holds it,
 and the lat-lon viscosity ``a_h_scale * 3e-3 * (pole cell)^2 / dt`` is small.
 
-Every core here is the one the committed coarse coupled job runs: its command
-line through run_coupled and the driver's own set-up, without physics.
+Every core here is the one the committed coarse coupled job runs (18 x 36
+cells, whatever its file name says): its command line through run_coupled and
+the driver's own set-up, without physics.
 """
 import re
 import shlex
@@ -84,12 +85,12 @@ def test_the_zigzag_feels_no_coriolis_force(tmp_path):
     assert zigzag < 1e-6 * uniform
 
 
-@pytest.mark.skipif(not jax.config.jax_enable_x64, reason="follows 0.1 mm/s on a jet")
+@pytest.mark.usefixtures("float64")         # follows 0.1 mm/s on a jet; the job runs with x64
 def test_the_coarse_coupled_job_holds_the_zigzag(tmp_path):
-    """The viscosity the job asks for stops the growth; the default scale does
-    not (with it the job stops once anything depends on longitude, #3391)."""
+    """The viscosity the job asks for stops the growth; scale 1 does not (with
+    it the job stops once anything depends on longitude, #3391)."""
     job = _growth(_core(tmp_path))
-    default = _growth(_core(tmp_path, "--a-h-scale", "1"))
-    print(f"growth per day: default scale {default:.3f}, the job's {job:.3f}")
-    assert default > 0.1
+    scale_1 = _growth(_core(tmp_path, "--a-h-scale", "1"))
+    print(f"growth per day: scale 1 {scale_1:.3f}, the job's {job:.3f}")
+    assert scale_1 > 0.1
     assert job < 0.02
