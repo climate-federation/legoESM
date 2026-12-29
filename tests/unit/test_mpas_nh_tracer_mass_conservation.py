@@ -61,7 +61,7 @@ def _tracer_mass(model, state):
     return jnp.sum(w[..., None] * state.tracers.data, axis=(0, 1))
 
 
-@pytest.mark.parametrize("cfg", [{}, {"outer_integrator": "ssp_rk34"},
+@pytest.mark.parametrize("cfg", [{}, {"outer_integrator": "ssp_rk3"}, {"outer_integrator": "ssp_rk34"},
                                  {"nu_del2": 1.0e5, "K_h": 1.0e4}])
 def test_tracer_mass_conserved_over_hill(cfg):
     model, state = _setup(_varying, **cfg)

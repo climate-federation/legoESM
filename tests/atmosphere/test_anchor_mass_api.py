@@ -457,7 +457,7 @@ def test_anchored_step_supports_jax_grad_mpas_nh():
         state0, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
             mesh, n_levels=8)
         cfg = MPASCompressibleEulerConfig(
-            n_acoustic_substeps=10,
+            n_acoustic_substeps=12,
             fix_mass=True, anchor_mass_to_initial=True,
         )
         model = MPASCompressibleEulerModel(
@@ -600,7 +600,7 @@ def test_anchored_step_no_tracer_leak_mpas_nh():
         z_s = jnp.zeros(mesh.nCells, dtype=jnp.float64)
         tm = compute_terrain_metric(z_s, hc)
         cfg = MPASCompressibleEulerConfig(
-            nu_del2=1e4, n_acoustic_substeps=4,
+            nu_del2=1e4, n_acoustic_substeps=6,
             fix_mass=True, anchor_mass_to_initial=True)
         model = MPASCompressibleEulerModel(mesh, hc, tm, cfg)
         state = _add_perturbation_nh(
