@@ -2810,8 +2810,9 @@ def adaptive_implicit_vertical_momentum_advection(
       this form is twice NEMO's.
     - NEMO couples the last wet level to the zero in the rock; here that
       interface is closed.
-    - NEMO's RK3 split starts at a vertical Courant number of 0.8 (less with a
-      horizontal current), this one at ``cu_min``.
+    - NEMO's RK3 split takes ``|w| dt`` over the distance of the layer centres and
+      starts at 0.8 (less with a horizontal current); this one takes the water a
+      layer receives and starts at ``cu_min``.
     """
     nlev = u.shape[-1]
     if nlev < 2:
@@ -2828,7 +2829,8 @@ def adaptive_implicit_vertical_momentum_advection(
     # CFL is governed separately by dt and the grid spacing.)
     w_top = w_half[..., :-1]
     w_bot = w_half[..., 1:]
-    if explicit_scheme == "upwind_advective":
+    advective = explicit_scheme in ("upwind_advective", "nemo_advective")
+    if advective:
         # -w du/dz: a level changes with the water it receives, so its bound
         # is the inflow (from below and from above).
         cu_cell = dt * (jnp.maximum(w_bot, 0.0) - jnp.minimum(w_top, 0.0)) * inv_h
@@ -2882,7 +2884,7 @@ def adaptive_implicit_vertical_momentum_advection(
     # Implicit part: unconditionally-stable backward-Euler upwind solve.
     return implicit_vertical_advection_ocean(
         u_exp, w_imp, h, dt, face_active=face_active,
-        advective=explicit_scheme in ("upwind_advective", "nemo_advective"),
+        advective=advective,
     )
 
 
