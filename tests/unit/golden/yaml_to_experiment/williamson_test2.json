@@ -610,6 +610,7 @@
   "tofd_sgh30_path": "",
   "tofd_sgh30_sha256": "",
   "topo_smoothing": 4,
+  "topo_zero_over_sea": true,
   "topography": "flat",
   "transient_land_cover": false,
   "turbulence": "none",
