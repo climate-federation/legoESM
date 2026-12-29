@@ -25,6 +25,7 @@ from legoesm.grids.vertical import (
     compute_terrain_metric,
 )
 from legoesm.core.field import Field
+from legoesm.core.operators_voronoi import mpas_advection_coefficients
 from legoesm.core.state import (
     MPASHydrostaticState,
     MPASHydrostaticTendencies,
@@ -586,8 +587,9 @@ class TestMPASNonHydrostaticCE(unittest.TestCase):
         z_s = jnp.zeros(cls.mesh.nCells, dtype=jnp.float64)
         cls.terrain_metric = compute_terrain_metric(z_s, cls.height_coord)
         cls.config = MPASCompressibleEulerConfig(
-            nu_del2=1e4, n_acoustic_substeps=4,
+            nu_del2=1e4, n_acoustic_substeps=6,
         )
+        cls.theta_coefs = mpas_advection_coefficients(cls.mesh)
         cls.state = _make_nh_state(
             cls.mesh, cls.height_coord, cls.terrain_metric, cls.nlev,
         )
@@ -599,6 +601,7 @@ class TestMPASNonHydrostaticCE(unittest.TestCase):
         tend = mpas_compressible_euler_slow_tendencies(
             self.state_pert, self.mesh, self.height_coord,
             self.terrain_metric, self.config,
+            theta_coefs=self.theta_coefs,
         )
         self.assertEqual(tend.du_dt.data.shape,
                          (self.mesh.nEdges, self.nlev))
@@ -616,6 +619,7 @@ class TestMPASNonHydrostaticCE(unittest.TestCase):
         tend = mpas_compressible_euler_slow_tendencies(
             self.state_pert, self.mesh, self.height_coord,
             self.terrain_metric, self.config,
+            theta_coefs=self.theta_coefs,
         )
         self.assertTrue(jnp.all(jnp.isfinite(tend.du_dt.data)))
         self.assertTrue(jnp.all(jnp.isfinite(tend.dw_dt.data)))
@@ -630,6 +634,7 @@ class TestMPASNonHydrostaticCE(unittest.TestCase):
             mpas_compressible_euler_slow_tendencies(
                 self.state_pert, self.mesh, self.height_coord,
                 self.terrain_metric, bad,
+                theta_coefs=self.theta_coefs,
             )
 
     def test_model_step(self):
@@ -648,6 +653,7 @@ class TestMPASNonHydrostaticCE(unittest.TestCase):
         tend = mpas_compressible_euler_slow_tendencies(
             self.state, self.mesh, self.height_coord,
             self.terrain_metric, self.config,
+            theta_coefs=self.theta_coefs,
         )
         self.assertLess(float(jnp.max(jnp.abs(tend.du_dt.data))), 1e-3)
         self.assertLess(float(jnp.max(jnp.abs(tend.dtheta_prime_dt.data))), 1e-3)
@@ -677,6 +683,7 @@ class TestMPASNonHydrostaticCE(unittest.TestCase):
         tend = mpas_compressible_euler_slow_tendencies(
             state, self.mesh, self.height_coord,
             self.terrain_metric, self.config,
+            theta_coefs=self.theta_coefs,
         )
         self.assertEqual(tend.dtracers_dt.data.shape,
                          (nCells, self.nlev, n_tracers))

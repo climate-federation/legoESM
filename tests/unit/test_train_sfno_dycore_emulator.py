@@ -763,6 +763,104 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
         trainer.main(_args(root, tmp_path / "d", 1, *flag, "--carry-hours", "6"))
 
 
+def _fit_file(path, grid, n_fits):
+    """Fits by hand: every field falls by a tenth of its own (scaled) anomaly, more so in
+    the north; the second fit doubles the guess."""
+    size, n, o = int(grid.ls.max()) + 1, 4 + 11 * KM, 1 + 5 * KM    # inputs, outputs
+    own = np.r_[1:2 + 3 * KM, 5 + 3 * KM:5 + 5 * KM]        # after a constant; the wind after height, latitude
+    first = np.zeros((size, o, 2 * (n + 1)), np.float32)
+    first[:, range(o), own], first[:, range(o), n + 1 + own] = -0.1, -0.05
+    second = np.zeros((size, o, 2 * (n + 1) + o + 4 * KM), np.float32)
+    second[:, range(o), range(2 * (n + 1), 2 * (n + 1) + o)] = 2.0
+    np.savez(path, settings=json.dumps({"carry_hours": 3.0}), mean=np.arange(n), scale=1.0 + np.arange(n),
+             **{f"fit_{k + 1}": f for k, f in enumerate((first, second)[:n_fits])})
+
+
+@pytest.mark.parametrize("n_fits", [1, 2])
+def test_a_linear_guess_is_shown_and_added(native_data, tmp_path, n_fits):
+    from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+    root, _ = native_data
+    static = np.load(root / "grid_static.npz")
+    _fit_file(tmp_path / "fits.npz", trainer.make_grid(static, "double"), n_fits)
+    flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex", "--wind-scalars",
+            "both", "--carry-hours", "3", "--linear-guess", str(tmp_path / "fits.npz"))
+    out = tmp_path / "run"
+    trainer.main(_args(root, out, 2, *flag))
+    model, grid, static, stats, extra = _network(root, out)
+    x, y = trainer.load_pair(root / "1957-06-01T06.zarr")
+    seen = trainer.make_features(stats, static, 0, extra, grid)(x, y)[0]
+    state = trainer.unpack_native(np.asarray(x, np.float64))
+    smooth = lambda f: sh_synthesis_3d(grid, sh_analysis_3d(grid, f))          # noqa: E731
+    parts = trainer.wind_scalars(grid, state["u"], state["v"])[..., :2 * KM]
+    at = np.r_[0:1 + 3 * KM, 4 + 3 * KM:4 + 5 * KM]         # these fields in the fits' mean and scale
+    falls = -0.1 * smooth((1 + 0.5 * grid.sin_lat[:, None, None]) * (np.concatenate(
+        [state["ps"][..., None], state["t"], state["delz"], state["q"], parts], -1) - at) / (1 + at))
+    want = {"ps": falls[..., 0], **dict(zip(("t", "delz", "q"), np.split(falls[..., 1:1 + 3 * KM], 3, -1))),
+            **dict(zip("uv", trainer.wind_from_scalars(grid, falls[..., 1 + 3 * KM:])))}
+    # the network's own output put to zero: the guess alone is added
+    still = eqx.tree_at(lambda m: (m.net.decoder.weight, m.net.decoder.bias), model, replace_fn=np.zeros_like)
+    mean, std = trainer.normalisation(stats)
+    got = trainer.unpack_native(still(seen, grid) * std + mean)
+    for k, change in want.items():          # all but the vertical wind, which the fits leave alone
+        np.testing.assert_allclose(got[k] - state[k], n_fits * change, err_msg=k,
+                                   atol=2e-5 * max(1.0, float(np.abs(state[k]).max())))
+    assert model.net.encoder.weight.shape[1] == len(model.keep) == seen.shape[-1] - KM
+    whole = (out / "metrics.jsonl").read_text()
+    (out / "epoch_0001.eqx").unlink()
+    trainer.main(_args(root, out, 2, *flag, "--resume"))
+    loss = lambda text: [json.loads(q)["train_loss"] for q in text.splitlines()]  # noqa: E731
+    assert loss(whole) == loss((out / "metrics.jsonl").read_text())
+    _fit_file(tmp_path / "fits.npz", trainer.make_grid(static, "double"), 3 - n_fits)
+    with pytest.raises(SystemExit, match="differ"):         # another file under the same name
+        trainer.main(_args(root, out, 2, *flag, "--resume"))
+
+
+def test_the_fits_alone_are_an_emulator(native_data, tmp_path):
+    root, _ = native_data
+    static = np.load(root / "grid_static.npz")
+    _fit_file(tmp_path / "fits.npz", trainer.make_grid(static, "double"), 2)
+    flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex", "--wind-scalars", "both",
+            "--carry-hours", "3", "--n-blocks", "0", "--linear-guess", str(tmp_path / "fits.npz"))
+    out = tmp_path / "run"
+    trainer.main(_args(root, out, 1, *flag))
+    model, grid, static, stats, extra = _network(root, out)
+    x, _ = trainer.load_pair(root / "1957-06-01T06.zarr")
+    seen = trainer.make_features(stats, static, 0, extra, grid)(x, x)[0]
+    mean, std = trainer.normalisation(stats)
+    got = np.asarray(model(seen, grid)) * std + mean
+    want = np.array(trainer.guess_forecast(grid, extra["guess_std"], jax.numpy.asarray(x, float)))
+    want[..., 1 + 4 * KM:1 + 5 * KM] = got[..., 1 + 4 * KM:1 + 5 * KM]      # the vertical wind: not the fits'
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+    row, = [json.loads(q) for q in (out / "metrics.jsonl").read_text().splitlines()]
+    assert np.isnan(row["train_loss"]) and row["validation_loss"] > 0.0
+    with pytest.raises(SystemExit, match="needs --linear-guess"):
+        trainer.main(_args(root, tmp_path / "b", 1, *flag[:-2]))
+
+
+def test_start_noise_reaches_the_network_and_a_resume_draws_the_same(native_data, tmp_path, monkeypatch):
+    root, _ = native_data
+    static = np.load(root / "grid_static.npz")
+    _fit_file(tmp_path / "fits.npz", trainer.make_grid(static, "double"), 1)
+    flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex", "--wind-scalars", "both",
+            "--carry-hours", "3", "--linear-guess", str(tmp_path / "fits.npz"))
+    losses = {}
+    for name, more in (("quiet", ()), ("noisy", ("--start-noise", "0.5"))):
+        out = tmp_path / name
+        trainer.main(_args(root, out, 2, *flag, *more))
+        loss = lambda out=out: [json.loads(q)["train_loss"]                    # noqa: E731
+                                for q in (out / "metrics.jsonl").read_text().splitlines()]
+        losses[name] = loss()
+        (out / "epoch_0001.eqx").unlink()
+        trainer.main(_args(root, out, 2, *flag, *more, "--resume"))
+        assert loss() == losses[name]
+    assert json.loads((tmp_path / "noisy/run.json").read_text())["start_noise"] == 0.5
+    assert not np.isclose(losses["quiet"][0], losses["noisy"][0])
+    with pytest.raises(SystemExit, match="needs --linear-guess"):
+        trainer.main(_args(root, tmp_path / "b", 1, *flag[:8], "--start-noise", "1"))
+    with pytest.raises(SystemExit, match="another forecast length"):
+        trainer.read_linear_guess(tmp_path / "fits.npz", static, np.float32, 6.0)
+
+
 def test_the_length_of_every_forecast_counts(native_data, tmp_path):
     stores = sorted(native_data[0].glob("*.zarr"))
     assert trainer.step_hours(stores) == 3.0

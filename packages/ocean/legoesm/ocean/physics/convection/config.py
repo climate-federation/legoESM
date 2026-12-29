@@ -14,7 +14,7 @@ __param_spec__ = {
             "n2_threshold": "convention: NEMO zdfevd static-instability trigger threshold on N^2 [1/s^2] (detection noise floor, hard-threshold path only; not a trainable closure)",
             "nu_bg": "default 0 = disabled/off (enable via config, not training)",
             "nu_conv": "default 0 = disabled/off (enable via config, not training)",
-            "sigmoid_sharpness": "numerics: solver/CFL/smoothing parameter",
+            "sigmoid_sharpness": "numerics: solver/CFL/smoothing parameter (the width depends on n2_mode, see the field)",
         },
         "params": {
             "K_bg": {"units": "m2/s", "bounds": (0.0, 3e-05), "tunable_tier": 2, "transform": "sigmoid", "category": "mixing", "reference": "convective enhanced diffusion", "shape": None},
@@ -87,6 +87,11 @@ class EnhancedDiffusionConfig(NamedTuple):
     nu_conv: float = 0.0       # Convective momentum viscosity ν [m^2/s]
     nu_bg: float = 0.0         # Background momentum viscosity [m^2/s]
     smooth_transition: bool = True
+    # Smooth switch sig = sigmoid(-N^2 * sigmoid_sharpness), width 1/sharpness
+    # [1/s^2].  The default suits the in-situ N^2 only.  With
+    # n2_mode="adiabatic" set 1e7 or more IN THE SAME CHANGE: at 1e6, stable
+    # water with N^2 = 1e-6 s^-2 gets sigmoid(-1) = 27 % of K_conv (#3294);
+    # at 1e7 it gets 4.5e-5 of it.
     sigmoid_sharpness: float = 1e6
     cfl_dt_estimate: float = 3600.0  # Reference dt for explicit-CFL cap [s]
     cfl_safety: float = 0.45         # Stability margin (≤ 0.5)
