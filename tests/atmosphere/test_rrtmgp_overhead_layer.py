@@ -135,18 +135,84 @@ def test_cli_and_cam6_decks():
     on = build_config_from_args(_postprocess_args(p.parse_args(
         ["--dataset", "analytical", "--rrtmgp-overhead-layer"]), p))
     assert (off.rrtmgp_overhead_layer, on.rrtmgp_overhead_layer) == (False, True)
+    cam = build_config_from_args(_postprocess_args(p.parse_args(
+        ["--dataset", "analytical", "--rrtmgp-overhead-layer", "--cam6-ozone-above-top"]), p))
+    assert (on.cam6_ozone_above_top, cam.cam6_ozone_above_top) == (False, True)
     assert coupled_parser().parse_args([]).rrtmgp_overhead_layer is False
     assert coupled_parser().parse_args(
         ["--rrtmgp-overhead-layer"]).rrtmgp_overhead_layer is True
     from scripts.run import run_coupled
-    assert run_coupled._coupled_atm_config(coupled_parser().parse_args(
-        ["--rrtmgp-overhead-layer"])).rrtmgp_overhead_layer is True
+    for more, want in (([], (True, False)), (["--cam6-ozone-above-top"], (True, True))):
+        cfg = run_coupled._coupled_atm_config(coupled_parser().parse_args(["--rrtmgp-overhead-layer", *more]))
+        assert (cfg.rrtmgp_overhead_layer, cfg.cam6_ozone_above_top) == want
     from legoesm.driver.run_config_yaml import read_yaml_with_includes
     for deck in ("amip_production.yaml", "amip_production_fv3duo_c24.yaml"):
         d = read_yaml_with_includes(_REPO / "config" / "amip" / deck)
         assert d["rrtmgp_overhead_layer"] is True, deck
     sh = (_REPO / "config" / "amip" / "amip_production.ginsburg.sh").read_text()
     assert "CMIP6_FORCING_FLAGS+=( --rrtmgp-overhead-layer )" in sh
+
+
+def test_cam6_ozone_above_top_is_the_fortrans():
+    """rrtmg_state.F90:216-233 statement by statement; for CAM6's 32 levels 0.39 of the top
+    layer's ozone.  Its a + b is the mass mean of a value that falls linearly in ln p from the
+    top interface to 0 at 50 Pa; the interface value itself is CAM's, chi_mid / (1 + beta)."""
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
+    P_top, chi_mid = 50.0, 6.0e-6
+    for P_int, P_mid in ((225.52, 364.35), (100.0, 150.0), (900.0, 1200.0)):
+        alpha = np.log(P_int / P_top)
+        beta = np.log(P_mid / P_int) / np.log(P_mid / P_top)
+        a = ((1.0 + alpha) * np.exp(-alpha) - 1.0) / alpha
+        b = 1.0 - np.exp(-alpha)
+        want = chi_mid / (1.0 + beta) * (a + b)
+        got = float(cam6_ozone_above_top(chi_mid, P_int, P_mid))
+        np.testing.assert_allclose(got, want, rtol=1e-12)
+        p = np.linspace(P_top, P_int, 200001)
+        x = np.log(p / P_top) / alpha
+        mass_mean = np.sum(0.5 * (x[1:] + x[:-1]) * np.diff(p)) / P_int
+        np.testing.assert_allclose(got * (1.0 + beta) / chi_mid, mass_mean, rtol=1e-8)
+        if P_int == 225.52:
+            np.testing.assert_allclose(got / chi_mid, 0.3894, atol=1e-4)
+    assert float(cam6_ozone_above_top(chi_mid, 40.0, 60.0)) == chi_mid       # a top above 0.5 hPa
+
+
+def test_cam6_ozone_above_top_has_finite_derivatives_everywhere():
+    """Also where the rule is off, with the middle of the layer exactly at 50 Pa, and just below it."""
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
+    f = lambda top, mid: cam6_ozone_above_top(6.0, top, mid)  # noqa: E731
+    for top, mid in ((40.0, 50.0), (50.0, 80.0), (50.0001, 80.0), (225.52, 364.35)):
+        g = jax.grad(f, argnums=(0, 1))(top, mid)
+        assert np.isfinite(np.asarray(g)).all() and np.isfinite(float(f(top, mid)))
+    h = 1.0e-4
+    np.testing.assert_allclose(jax.grad(f)(225.52, 364.35),
+                               (f(225.52 + h, 364.35) - f(225.52 - h, 364.35)) / (2 * h), rtol=1e-7)
+    # just below 50 Pa the ozone above goes to 0, without a loss of digits that matters
+    assert 0.0 <= float(f(50.0001, 80.0)) < 1.0e-5
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_driver_hands_over_cam6s_ozone_above_the_top(on):
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
+    from legoesm.driver.model_driver import ModelDriver
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    sigma = make_cam6_l32_levels()
+    p_s = jnp.array([1.0e5, 6.0e4])
+    fake = SimpleNamespace(
+        sigma=sigma, config=SimpleNamespace(ozone_source="standard", cam6_ozone_above_top=on),
+        _aerosol_active=False, _aerosol_lw_active=False, _ozone_ext_active=False, _aerosol_config=None,
+        radiation_ghg_vmr=lambda day: None)
+    o3, _, _ = ModelDriver._precompute_external_forcing(fake, 0.0, p_s, jnp.zeros(2))
+    want = cam6_ozone_above_top(o3[:, 0], sigma.pressure_at_half(p_s)[:, 0], sigma.pressure_at_full(p_s)[:, 0])
+    assert bool(np.allclose(fake._o3_top_vmr, want, rtol=1e-12, atol=0.0)) == on
+
+
+def test_cam6_ozone_above_top_needs_the_layer():
+    from legoesm.driver.config import ExperimentConfig
+    ExperimentConfig(radiation="rrtmgp", rrtmgp_overhead_layer=True, cam6_ozone_above_top=True).validate_strict()
+    with pytest.raises(ValueError, match="cam6_ozone_above_top"):
+        ExperimentConfig(radiation="rrtmgp", cam6_ozone_above_top=True).validate_strict()
 
 
 def test_edge_cases_cloudy_no_ozone_zero_top():

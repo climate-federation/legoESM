@@ -883,13 +883,14 @@ def _step_multilayer_land_impl(
     _water_store = config.surface_water_scheme == "clm5"
     if _water_store and (
             not config.thermal.enable_freeze_thaw or config.snow_scheme != "layered"
-            or state.surface_water is None
+            or config.ground_exchange != "clm5" or state.surface_water is None
             or any(getattr(land_params, k, None) is None
                    for k in ("saturated_area", "topographic_slope_deg"))):
         raise ValueError(
             "surface_water_scheme='clm5' needs soil freeze/thaw, the layered snowpack (which "
-            "takes the water that freezes), a state that carries surface_water and "
-            "land_params with saturated_area and topographic_slope_deg")
+            "takes the water that freezes), ground_exchange='clm5' (whose humidity counts the "
+            "wet part), a state that carries surface_water and land_params with saturated_area "
+            "and topographic_slope_deg")
     _canopy_snow_on = config.canopy_snow is not None
     if _canopy_snow_on and (
             not config.canopy_snow_masking or state.W_canopy_snow is None):

@@ -809,8 +809,9 @@ def solve_snow_soil_thermal(
     ``T_freeze`` on the part ``cover`` of the cell.  While the top soil layer is below
     freezing it draws heat from that water through half its depth and half the layer
     (CLM5 ``tk_h2osfc``), and the water freezes by exactly that heat, never more than there
-    is.  The column's answer to the heat is solved with it, so the soil stays below
-    freezing.  ``smoothing``: width [K] of its onset and relative band of its limit.
+    is.  The answers of the column and of the surface flux to that heat are solved with it, so
+    the soil stays below freezing.  ``smoothing``: width [K] of its onset and relative band of
+    its limit.
 
     Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``, with
     ``return_robin_flux`` the step-mean Robin term [W/m^2] as well: the column
@@ -865,27 +866,36 @@ def solve_snow_soil_thermal(
         T_new = thomas_solve(a, diag, c, rhs)
         if skin_ref is not None:
             dT_dG = thomas_solve(a, diag, c, G_split)
-            G, _ = robin_ground_flux(
-                G_surface, surface_conductance, skin_ref,
-                lambda g: (T_new[:, 0] + g * dT_dG[:, 0], T_new[:, ns] + g * dT_dG[:, ns]),
-                f_snow, thermal_config.snow_skin_cap_width_K)
+
+            def _skin_flux(T):
+                return robin_ground_flux(
+                    G_surface, surface_conductance, skin_ref,
+                    lambda g: (T[:, 0] + g * dT_dG[:, 0], T[:, ns] + g * dT_dG[:, ns]),
+                    f_snow, thermal_config.snow_skin_cap_width_K)[0]
+            G = _skin_flux(T_new)
+        if pond is not None:
+            answer = thomas_solve(a, diag, c, jnp.zeros_like(rhs).at[:, ns].set(1.0))
+            T_top, per_heat = T_new[:, ns], answer[:, ns]
+            if skin_ref is not None:                      # the surface flux answers the heat too
+                _, dG = jax.jvp(lambda q: _skin_flux(T_new + q[:, None] * answer),
+                                (jnp.zeros_like(left),), (jnp.ones_like(left),))
+                T_top, per_heat = T_top + G * dT_dG[:, ns], per_heat + dG * dT_dG[:, ns]
+            across = pond_cover / (
+                0.5 * left / thermal_config.k_water + grid.z_node[0] / k_soil[:, 0])
+            cold = positive_part_c1(constants.T_freeze - T_top,
+                                    1.0 / _width if _width else jnp.inf)
+            gives = min_rel(across * cold / (1.0 + across * per_heat),
+                            left * _to_freeze / dt_sub, _width)
+            T_new = T_new + gives[:, None] * answer
+            left = left - gives * dt_sub / _to_freeze
+            if skin_ref is not None:
+                G = _skin_flux(T_new)
+        if skin_ref is not None:
             T_new = T_new + G[:, None] * dT_dG
             robin = robin + (G_surface - G) / n_substeps
         elif surface_conductance is not None:
             robin = robin + (lam_s * (T_new[:, 0] - T_ref)
                              + lam_g * (T_new[:, ns] - T_g_ref)) / n_substeps
-        if pond is not None:
-            answer = thomas_solve(a, diag, c, jnp.zeros_like(rhs).at[:, ns].set(1.0))
-            across = pond_cover / (
-                0.5 * left / thermal_config.k_water + grid.z_node[0] / k_soil[:, 0])
-            cold = positive_part_c1(constants.T_freeze - T_new[:, ns],
-                                    1.0 / _width if _width else jnp.inf)
-            gives = min_rel(across * cold / (1.0 + across * answer[:, ns]),
-                            left * _to_freeze / dt_sub, _width)
-            T_new = T_new + gives[:, None] * answer
-            left = left - gives * dt_sub / _to_freeze
-            if surface_conductance is not None and skin_ref is None:   # the matrix lets it out
-                robin = robin + gives * (lam_s * answer[:, 0] + lam_g * answer[:, ns]) / n_substeps
         T_s = T_new[:, :ns]
         T_g = T_new[:, ns:] if linear else _hold_delivered_heat(
             T_g, T_new[:, ns:], theta, grid, hydro_config, thermal_config)

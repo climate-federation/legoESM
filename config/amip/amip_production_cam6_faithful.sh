@@ -40,7 +40,7 @@
 #          of the land; the ice shelves around Antarctica are ice.
 #          With --slope: its saturated part of the soil by month and its mean slope, for the
 #          water on the ground.
-#          sha256 WETSUM
+#          sha256 3dba4ca0539babe29f5ca95f01e86c7b72aac4d5eee5c06ee2e0a994be91081b
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"

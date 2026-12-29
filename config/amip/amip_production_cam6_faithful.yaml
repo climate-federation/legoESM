@@ -117,6 +117,7 @@ positivity_after_zm: true              # conservative positivity where CAM runs 
 morrison_melt_sharpness: 40.0          # 0.1 K melt/freeze ramp (user ruling 2026-12-03)
 morrison_mg2_snow_accretes_ice: true   # prai / nprai
 morrison_mg2_snow_accretes_rain: true  # pracs / npracs
+morrison_mg2_cam_inputs: true          # density p/(R_d T); new crystals keep their number where the vapour limits their mass
 cloud_cam6_do_subgrid_growth: true     # ice super-saturation factor passed to MG2
 
 # ---- cloud covers -----------------------------------------------------------
@@ -146,6 +147,8 @@ rad_held_heating_mass_rescale: true    # radiation.F90 conserve_energy: Q*dp hel
 # ---- end RADIATION rows ------------------------------------------------------
 
 # ---- gases and small parameters (gas files: see LAUNCHER above) -------------
+cam6_ozone_above_top: true             # ozone above the model top falls to 0 at 0.5 hPa (rrtmg_state.F90:216-233)
+orbit_year: 1979                       # the run's year; the present-day orbit is off by up to 0.18 W/m2 a day, 2014's by 0.28
 rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
 rrtmgp_ghg_trcmix_width: 0.01          # NAMED, equals the code default (RULE 5 width; 0 = CAM hard min)
 # MG2's sedimentation loop is uncapped (micro_mg2_0.F90 nstep); 1024 is our

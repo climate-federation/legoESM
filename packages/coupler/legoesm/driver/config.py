@@ -3049,6 +3049,14 @@ class ExperimentConfig(NamedTuple):
     # turbulence: into the layer that lost it, or evenly over the mixed column as in CAM).
     # None = the scheme default ("local").  Prognostic CLUBB only.
     clubb_friction_heating: str | None = None
+    # MorrisonConfig.mg2_cam_inputs: MG2 on the density without vapour and with new crystals
+    # that keep their number where the vapour limits their mass, as inside CAM6.  Read only
+    # in the CAM6 MG2 mode (morrison_warm_rain_incloud).
+    morrison_mg2_cam_inputs: bool = False
+    # Ozone above the model top (rrtmgp_overhead_layer): True = CAM6's rule, from the value it
+    # gives the top interface linearly in ln p to 0 at 0.5 hPa; False = the ozone source's own
+    # profile up to 0 Pa.
+    cam6_ozone_above_top: bool = False
 
     # Terrain of cells without any land: 0 (True, as before) or the topography file's own
     # height (False, as CESM, whose terrain is not cut at the coast of its land fraction).
@@ -4058,11 +4066,11 @@ class ExperimentConfig(NamedTuple):
                           "expected 'pond' or 'clm5'.")
         if self.land_surface_water_scheme == "clm5" and not (
                 self.land_snow_scheme == "layered" and self.land_soil_freeze_thaw
-                and self.land_surface_scheme == "two_leaf" and self.land_params_refresh):
+                and self.land_ground_exchange == "clm5" and self.land_params_refresh):
             errors.append("land_surface_water_scheme='clm5' requires land_snow_scheme='layered' "
                           "(it takes the water that freezes), land_soil_freeze_thaw, "
-                          "land_surface_scheme='two_leaf' and land_params_refresh (it brings the "
-                          "saturated area of the month).")
+                          "land_ground_exchange='clm5' (whose humidity counts the wet part) and "
+                          "land_params_refresh (it brings the saturated area of the month).")
         if self.land_canopy_sw_scheme not in ("ryu", "clm5"):
             errors.append(f"Unknown land_canopy_sw_scheme {self.land_canopy_sw_scheme!r}; "
                           "expected 'ryu' or 'clm5'.")
@@ -4679,6 +4687,9 @@ class ExperimentConfig(NamedTuple):
                     "call, so the CAM6 cloud field would radiate nothing while "
                     f"clt/clivi report it; got radiation={self.radiation!r}."
                 )
+        if self.cam6_ozone_above_top and not self.rrtmgp_overhead_layer:
+            errors.append("cam6_ozone_above_top=True needs rrtmgp_overhead_layer=True: without "
+                          "the layer above the model top nothing reads it.")
         if (self.rrtmgp_overhead_layer
                 and self.radiation not in ("rrtmgp", "rrtmg")):
             errors.append(
@@ -6519,7 +6530,7 @@ class ExperimentConfig(NamedTuple):
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
                     "morrison_mg2_snow_accretes_ice",
-                    "morrison_mg2_snow_accretes_rain"):
+                    "morrison_mg2_snow_accretes_rain", "morrison_mg2_cam_inputs"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")

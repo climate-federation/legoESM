@@ -72,9 +72,8 @@ __all__ = ("CONVTRAN1_TRACERS", "cam6_detrain_condensate",
 
 # CAM6 constituents with ``is_convtran1`` (micro_mg_cam.F90:416-435, MG2) that
 # zm_conv_intr.F90:829-846 transports with ``convtran``, mapped to legoESM
-# tracer names: CLDLIQ, CLDICE, NUMLIQ, NUMICE, RAINQM, SNOWQM, NUMRAI.  CAM's
-# NUMSNO has no legoESM tracer.
-CONVTRAN1_TRACERS = ("q_c", "q_i", "N_c", "N_i", "q_r", "q_s", "N_r")
+# tracer names: CLDLIQ, CLDICE, NUMLIQ, NUMICE, RAINQM, SNOWQM, NUMRAI, NUMSNO.
+CONVTRAN1_TRACERS = ("q_c", "q_i", "N_c", "N_i", "q_r", "q_s", "N_r", "N_s")
 
 
 # --- CAM6 detrainment of ZM condensate (clubb_intr.F90:2345-2376) ---
