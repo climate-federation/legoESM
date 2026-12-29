@@ -271,6 +271,45 @@ def test_change_form_is_the_network_plus_its_input_with_a_rescaled_last_layer():
             step(params.config, params, change_scale=bad)
 
 
+def test_weights_of_the_other_output_form_are_refused(tmp_path):
+    """Both forms have the same arrays, so only the record beside the weights
+    can tell them apart: in a resume, a start from other weights, the evaluation."""
+    import importlib.util
+    import pathlib
+
+    from legoesm.training.scale_build import wb_sfno_full_norm_stats
+    p = pathlib.Path(__file__).resolve().parents[2] / "scripts/validate/run_weatherbench_eval.py"
+    spec = importlib.util.spec_from_file_location("_wbeval3", p)
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    y = _change_yml()
+    other = {**y, "loss": {**y["loss"], "ps_resid_scale": 251.0}}
+    _, grid, sigma, _, change, _, _ = _build(y)
+    state, resized = _build(_yml())[4], _build(other)[4]
+    samples = [(_ic(grid, k), None, None) for k in range(3)]
+
+    def stats(mk, folder, **kw):
+        return wb_sfno_full_norm_stats(
+            samples, grid, sigma, tmp_path / folder, rank=0, nproc=1,
+            change_scale=mk.change_scale, **{"checkpoint": None, **kw})
+    a, b = (tmp_path / d / "epoch_0000.eqx" for d in ("change", "state"))
+    stats(change, "change"), stats(state, "state")
+    stats(change, "change", checkpoint=a), stats(state, "state", checkpoint=b)
+    stats(change, "next", init_from=str(a))
+    stats(change, "next", checkpoint=tmp_path / "next" / "epoch_0000.eqx")
+    assert ev.set_saved_norm_stats(change, grid, sigma, str(a))
+    for mk, folder, ckpt, match in (
+            (state, "change", a, "output the change"),
+            (change, "state", b, "output the whole next state"),
+            (resized, "change", a, "in other units")):
+        for call in (lambda: stats(mk, folder, checkpoint=ckpt),
+                     lambda: stats(mk, "third", init_from=str(ckpt)),
+                     lambda: ev.set_saved_norm_stats(mk, grid, sigma, str(ckpt))):
+            with pytest.raises(RuntimeError, match=match):
+                call()
+    assert not (tmp_path / "third").exists()
+
+
 def test_change_form_gives_every_part_of_the_network_a_gradient():
     _, grid, sigma, params, mk, _, _ = _build(_change_yml())
     mk.set_norm_stats(_stats(grid, sigma))

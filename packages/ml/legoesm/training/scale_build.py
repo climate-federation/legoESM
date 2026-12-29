@@ -1778,7 +1778,7 @@ def _check_norm_stats(checkpoint) -> None:
 
 
 def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
-                            rank, nproc, init_from=None):
+                            rank, nproc, init_from=None, change_scale=None):
     """Per-channel z-score stats of the sfno_full state channels, from the
     training initial states of ALL ranks (``compute_sfno_full_norm_stats``
     with an MPI allgather of each rank's count / mean / M2), saved as
@@ -1786,11 +1786,29 @@ def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
     (``checkpoint``, a file in ``out_dir``; None = a fresh run) the saved file
     is reused, and refused when missing or not the one of these weights: the
     stats are part of the trained model's input mapping.  A fresh run from
-    another run's weights (``init_from``) copies the file beside those."""
+    another run's weights (``init_from``) copies the file beside those.
+
+    ``change_scale`` (``make_run_seg.change_scale``): what one unit of the
+    network's output means, saved in the same file; weights of the other form
+    or of other sizes are refused."""
     from legoesm.core.normalization import (
-        load_normalization_stats, save_normalization_stats)
+        load_normalization_stats, save_normalization_stats, saved_change_scale)
     from legoesm.training.neural_gcm_spectral import (
         carry_to_spectral_state, compute_sfno_full_norm_stats)
+
+    def load(file, weights):
+        _check_norm_stats(weights)
+        saved = saved_change_scale(file)
+        if saved != change_scale:
+            def form(c):
+                return ("the whole next state (predicts: state)" if c is None
+                        else "the change (predicts: change)")
+            raise RuntimeError(
+                f"{weights}: these weights output {form(saved)}, this deck reads "
+                f"{form(change_scale)}" + (
+                    "" if None in (saved, change_scale) else
+                    " in other units (the loss's *_resid_scale differ)"))
+        return load_normalization_stats(file)
 
     path = Path(out_dir) / "norm_stats.npz"
     if checkpoint is not None:
@@ -1798,16 +1816,14 @@ def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
             raise RuntimeError(
                 f"resume: {path} is missing; the restored sfno_full weights "
                 "were trained on its normalisation. Start a fresh run.")
-        _check_norm_stats(checkpoint)
-        return load_normalization_stats(path)
+        return load(path, checkpoint)
     if init_from is not None:
         source = Path(init_from).with_name("norm_stats.npz")
         if not source.exists():
             raise RuntimeError(f"--init-from: {source} is missing; those "
                                "sfno_full weights were trained on its "
                                "normalisation.")
-        _check_norm_stats(init_from)
-        stats = load_normalization_stats(source)
+        stats = load(source, init_from)
         if rank == 0:
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, path)
@@ -1823,7 +1839,7 @@ def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
     stats = compute_sfno_full_norm_stats(_ICs(), grid, sigma, allgather=gather)
     if rank == 0:
         path.parent.mkdir(parents=True, exist_ok=True)
-        save_normalization_stats(stats, path)
+        save_normalization_stats(stats, path, change_scale)
     return stats
 
 
@@ -1927,6 +1943,8 @@ def _build_mode_components_sfno_full(cfg, yml):
     over = {"learned_position_embedding": wb_learned_position_embedding(yml),
             "sfno_forcing_channels": n_force, "sfno_predict_phis": False}
     params = build_variant("sfno_full", nlev=nlev, grid=grid, overrides=over)
+    change_scale = (_sfno_full_change_scale(yml, nlev)
+                    if blk["predicts"] == "change" else None)
     emu_cfg = SFNOPrimitiveEquationConfig(
         sfno_config=sfno_arch_config("sfno_full", nlev=nlev, overrides=over),
         mode="state_update", dt_sfno=dt, history_steps=0,
@@ -1937,8 +1955,7 @@ def _build_mode_components_sfno_full(cfg, yml):
         spectral_filter_strength=pe_config.spectral_filter_strength,
         spectral_filter_order=pe_config.spectral_filter_order,
         filter_lnps=blk.get("filter_lnps"),
-        change_scale=(_sfno_full_change_scale(yml, nlev)
-                      if blk["predicts"] == "change" else None),
+        change_scale=change_scale,
         use_normalization=True)
     loss_config = make_loss_config(cfg, yml)
     norm = {"stats": None}
@@ -2058,6 +2075,7 @@ def _build_mode_components_sfno_full(cfg, yml):
                                         for w in imag(mask)])
 
     make_run_seg.set_norm_stats = set_norm_stats
+    make_run_seg.change_scale = change_scale
     make_run_seg.gate_excluded = gate_excluded
     return None, grid, sigma, params, make_run_seg, loss_config, dt
 

@@ -1848,7 +1848,8 @@ def _main(argv=None):
             checkpoint=(_ppath if start_step > 0 else
                         _checkpoint_paths(cfg.out_dir, start_epoch - 1)[0]
                         if start_epoch > 0 else None),
-            rank=rank, nproc=nproc, init_from=cfg.init_from))
+            rank=rank, nproc=nproc, init_from=cfg.init_from,
+            change_scale=make_run_seg.change_scale))
         if rank == 0:
             _norm_record["norm_stats_crc32"] = norm_stats_crc32(cfg.out_dir)
         log.info("sfno_full: norm stats %s (%s)",
