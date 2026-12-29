@@ -32,15 +32,16 @@
 #          sha256 e3eaf2c925c55f75642f50119eae24bcea804b05df9f37c138147baab77b7ed2
 #   PLANTS  the production surface file with the plants (cover, leaf and stem area,
 #          heights by month) of the original CESM 2.1 run of 1979, built from its land
-#          restarts by scripts/data/build_cam6_plants_surfdata.py.  Leaf area of a cell
-#          against the original's in July: 0.24 off (rms) instead of 1.45.  The cover is
-#          that of 1979 in every year.  With --deposition: the original's soot and dust of
+#          restarts and monthly history by scripts/data/build_cam6_plants_surfdata.py.  Leaf
+#          area of a cell as the model interpolates it, against the original's monthly means:
+#          at most 0.12 off (rms) in any month and belt.  The cover is that of 1979 in every
+#          year.  With --deposition: the original's soot and dust of
 #          each month of 1979, which darken the snow.  With --cover: soil, lakes and ice
 #          sheets of the original's own surface file on its land share, 87.3, 1.8 and 10.9 %
 #          of the land; the ice shelves around Antarctica are ice.
 #          With --slope: its saturated part of the soil by month and its mean slope, for the
 #          water on the ground.
-#          sha256 3dba4ca0539babe29f5ca95f01e86c7b72aac4d5eee5c06ee2e0a994be91081b
+#          sha256 a1cb611f539c83886b94f1e27ad470b683ae46335b4ff60ffe97d6ef11d62449
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
@@ -50,6 +51,6 @@ CAM6_SST=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sst_HadOIBl_bc_0.
 : "${SIC:=${CAM6_SST}}"
 : "${AMIP_SST_OFFSET:=273.15}"
 : "${AMIP_LAND_MASK:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sftlf_cesm_fv0.9x1.25_gx1v7.nc}"
-: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_coverwet.nc}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_leafmonths.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"

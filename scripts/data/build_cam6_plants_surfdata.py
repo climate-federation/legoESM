@@ -1,14 +1,18 @@
 """Surface file of the two-leaf land with the plants of an original CAM6/CLM5 run.
 
 Cover, leaf area, stem area and heights of every plant type come from the run's own land
-restarts (``*.clm2.r.*``, first of each month); soil, cover classes and every other field stay
-those of ``--base`` (the harmonized surface file, on the original's own 0.9 x 1.25 degree grid).
+restarts (``*.clm2.r.*``, first of each month) and monthly land history (``*.clm2.h0.*``); soil,
+cover classes and every other field stay those of ``--base`` (the harmonized surface file, on the
+original's own 0.9 x 1.25 degree grid).
 
 Types 0 (bare ground) to 14 are CLM's natural ones, 15 collects its C3 crops and 16 its C4
-crops (``c3psn`` of the parameter file).  A month is the mean of the restarts at its two ends,
-weighted with the type's area; January takes the first and the thirteenth month too, so that
-the year closes.  The cover is that of 1 July.  A type a cell does not have stays missing, so
-that a regridding skips it.  Cells without plants in the original keep the base file's values.
+crops (``c3psn`` of the parameter file).  A type's month lies between the restarts at its two
+ends, where the cell's leaf area (stem area) is the run's own monthly mean (``TLAI``, ``TSAI``).
+Half way would be wrong by up to 28 % of a belt's leaves: they come out late in a month.  The file
+holds the values at the middles of the months, chosen so that the straight lines the land model
+draws between them keep the monthly means.  January is the mean of the two Januaries, so that the
+year closes.  The cover is that of 1 July.  A type a cell does not have stays missing, so that a
+regridding skips it.  Cells without plants in the original keep the base file's values.
 
 Cover keeps the base file's rule: percent of the grid cell, adding up to its soil-covered part
 ``f_land``; the cell's lakes and glaciers stay the base file's, unless ``--cover`` names the run's
@@ -19,31 +23,36 @@ irrigate (the original of 1979 does, with up to 30 W/m2 of evaporation over nort
 May and 1 W/m2 over all land).
 
 With ``--deposition`` the file also gets the soot and dust that fell on the land in each month
-(``BCDEP``, ``DSTDEP`` of the run's monthly land history), which darken the snow.  With
+(``BCDEP``, ``DSTDEP`` of the history), which darken the snow.  With
 ``--slope`` as well: the share of the soil that is saturated in each month (``FSAT`` of the
 same files) and the mean slope of the ground (``SLOPE`` of the run's surface file), which
 decide what runs off and what stands on the ground.
 
     python build_cam6_plants_surfdata.py --base SURF.nc --param clm5_params.nc --out OUT.nc \\
         --restarts r.1979-01-01.nc r.1979-02-01.nc ... r.1980-02-01.nc \\
-        --deposition h0.1979-01.nc ... h0.1979-12.nc --slope surfdata.nc \\
+        --history h0.1979-01.nc ... h0.1980-01.nc --deposition --slope surfdata.nc \\
         --cover surfdata.nc domain.lnd.nc
 """
 from __future__ import annotations
 
 import argparse
+from calendar import monthrange
 
+import jax
+import jax.numpy as jnp
 import netCDF4 as nc
 import numpy as np
 import xarray as xr
 from scipy.spatial import cKDTree
 
 from legoesm.grids.surfdata_schema import with_organic_carbon_pct
+from legoesm.land.global_surface_data import interp_monthly
 
 N_TYPES = 17
 C3_CROP, C4_CROP = 15, 16
 FIELDS = {"monthly_lai": "tlai", "monthly_sai": "tsai",
           "monthly_height_top": "htop", "monthly_height_bot": "hbot"}
+MEANS = {"monthly_lai": "TLAI", "monthly_sai": "TSAI"}      # what the history has of FIELDS
 DEPOSITION = {"soot_deposition": "BCDEP", "dust_deposition": "DSTDEP"}
 _N_CLM, _SOIL, _CROP = 79, 1, 2          # CLM5's plant types; its land units with plants
 _MIN_AREA = 1e-9                         # share of a grid cell below which a type is absent
@@ -73,10 +82,51 @@ def types_of_restart(path, c3psn, shape):
         return total(area), {out: total(area * _values(ds, v)[use]) for out, v in FIELDS.items()}
 
 
-def replace_plants(base, restarts):
-    """``base`` (xarray) with the plants of the 14 ``restarts`` (``types_of_restart``)."""
-    if len(restarts) != 14:
-        raise ValueError(f"need the restarts of 14 months' first days, got {len(restarts)}")
+def _month(start, end, mean):
+    """``(area, {field: area x value})`` over a month between two restarts (``types_of_restart``).
+
+    All types of a cell are as far from the start to the end as its leaf area is in the monthly
+    ``mean`` (its stem area for the stems).  What is missing then, where a month's mean lies
+    outside its two ends, is shared by all leaves (stems) in proportion."""
+    def between(name):
+        a, b = start[1][name].sum(-1), end[1][name].sum(-1)
+        grown = np.abs(b - a) > 1e-6
+        return np.where(grown, np.clip((mean[name] - a) / np.where(grown, b - a, 1.0), 0.0, 1.0), 0.5)[..., None]
+
+    far = {name: between(name) for name in MEANS}
+    leaf = far["monthly_lai"]
+    out = {}
+    for name in FIELDS:
+        w = far.get(name, leaf)
+        out[name] = (1.0 - w) * start[1][name] + w * end[1][name]
+        if name in MEANS:
+            total = out[name].sum(-1)
+            out[name] *= np.where(total > 1e-6, mean[name] / np.maximum(total, 1e-6), 1.0)[..., None]
+    return (1.0 - leaf) * start[0] + leaf * end[0], out
+
+
+def mid_month_values(mean):
+    """Values at the middles of the months whose straight lines (``interp_monthly``) have the
+    monthly means ``mean`` ``(12, ...)``, none below zero.
+
+    Beside a much leafier month a value would have to be negative: it is zero, that month stays
+    leafier than its mean and the others keep theirs.  A type missing in a month keeps ``mean``."""
+    daily = np.asarray(jax.vmap(lambda day: interp_monthly(jnp.eye(12), day))(jnp.arange(365) + 0.5))
+    days = [monthrange(1979, m)[1] for m in range(1, 13)]
+    lines = np.stack([d.mean(0) for d in np.split(daily, np.cumsum(days)[:-1])])
+    own = np.diag(lines).reshape(-1, *[1] * (mean.ndim - 1))
+    x = mean
+    for _ in range(60):                          # each round leaves a third of the error
+        x = np.maximum(x + (mean - np.tensordot(lines, x, 1)) / own, 0.0)
+    return np.where(np.isfinite(x).all(0), x, mean)
+
+
+def replace_plants(base, restarts, means):
+    """``base`` (xarray) with the plants of the 14 ``restarts`` (``types_of_restart``) and the
+    ``means`` (``{field: (lat, lon)}``) of the 13 months between them."""
+    if (len(restarts), len(means)) != (14, 13):
+        raise ValueError(f"need the restarts of 14 months' first days and the means of the 13 months "
+                         f"between, got {len(restarts)} and {len(means)}")
     area = restarts[6][0]                                        # 1 July
     total = area.sum(-1)
     plants = total > 1e-6
@@ -84,12 +134,14 @@ def replace_plants(base, restarts):
     share = np.moveaxis(area / np.where(plants, total, 1.0)[..., None], -1, 0)
     out["pft_frac"].values[0] = np.where(
         plants, share * np.nan_to_num(base["f_land"].values[0]), np.nan_to_num(base["pft_frac"].values[0]))
+    months = [_month(*x) for x in zip(restarts[:-1], restarts[1:], means)]
+    months = [[months[0], months[12]]] + [[m] for m in months[1:12]]
     for name in FIELDS:
-        for month in range(12):
-            ends = [restarts[k] for k in ((0, 1, 12, 13) if month == 0 else (month, month + 1))]
-            weight, value = sum(a for a, _ in ends), sum(f[name] for _, f in ends)
-            mean = np.where(weight > _MIN_AREA, value / np.maximum(weight, _MIN_AREA), np.nan)
-            out[name].values[month] = np.where(plants, np.moveaxis(mean, -1, 0), base[name].values[month])
+        weight, value = (np.stack([sum(f(m) for m in part) for part in months])
+                         for f in (lambda m: m[0], lambda m: m[1][name]))
+        x = np.where(weight > _MIN_AREA, value / np.maximum(weight, _MIN_AREA), np.nan)
+        x = np.moveaxis(mid_month_values(x) if name in MEANS else x, -1, 1)
+        out[name].values[:] = np.where(plants, x, base[name].values)
     return out
 
 
@@ -122,17 +174,25 @@ def with_cover(base, surfdata, domain):
     return out
 
 
-def with_deposition(surface, history):
-    """``surface`` with the soot and dust of 12 monthly ``history`` files, January first; the
-    sea takes the nearest land's, for coastal cells of a model with another coast."""
-    dims = (surface["monthly_lai"].dims[0], "lat", "lon")
+def months_of_history(base, history):
+    """``{field: (lat, lon)}`` of ``MEANS`` for each of the monthly ``history`` files, January first."""
+    out = []
     for m, path in enumerate(history):
         with nc.Dataset(path) as ds:
             if int(ds["mcdate"][0]) // 100 % 100 != (m + 1) % 12 + 1:       # written as the month ends
-                raise ValueError(f"{path}: ends on {int(ds['mcdate'][0])}, expected month {m + 1} of the year")
+                raise ValueError(f"{path}: ends on {int(ds['mcdate'][0])}, expected month {m % 12 + 1} of the year")
             for k in ("lat", "lon"):
-                if ds[k].shape != surface[k].shape or np.abs(ds[k][:] - surface[k].values).max() > 1e-3:
+                if ds[k].shape != base[k].shape or np.abs(ds[k][:] - base[k].values).max() > 1e-3:
                     raise ValueError(f"{path}: {k} is not that of --base")
+            out.append({name: np.ma.filled(ds[v][0].astype(float), 0.0) for name, v in MEANS.items()})
+    return out
+
+
+def with_deposition(surface, history):
+    """``surface`` with the soot and dust of 12 monthly ``history`` files (checked by
+    :func:`months_of_history`); the sea takes the nearest land's, for coastal cells of a model
+    with another coast."""
+    dims = (surface["monthly_lai"].dims[0], "lat", "lon")
     for name, var in DEPOSITION.items():
         months = []
         for path in history:
@@ -149,7 +209,7 @@ def with_deposition(surface, history):
 
 def with_wet_ground(surface, history, slope):
     """``surface`` with the saturated share of the soil in each of the 12 months of ``history``
-    (files checked by :func:`with_deposition`) and the mean slope of the surface file ``slope``;
+    (files checked by :func:`months_of_history`) and the mean slope of the surface file ``slope``;
     ice, lakes and sea take the nearest soil's."""
     months = []
     for path in history:
@@ -175,14 +235,15 @@ def main(argv=None):
     p.add_argument("--base", required=True)
     p.add_argument("--param", required=True, help="clm5_params file of the run (c3psn)")
     p.add_argument("--restarts", required=True, nargs=14, help="*.clm2.r.* of 14 months' first days, in order")
-    p.add_argument("--deposition", nargs=12, help="*.clm2.h0.* of January to December")
+    p.add_argument("--history", required=True, nargs=13, help="*.clm2.h0.* of the 13 months between them")
+    p.add_argument("--deposition", action="store_true", help="add the soot and dust of the history")
     p.add_argument("--slope", help="surface file of the run (SLOPE); needs --deposition")
     p.add_argument("--cover", nargs=2, metavar=("SURFDATA", "DOMAIN"),
                    help="surface and domain file of the run: its soil, lakes, glaciers and land share")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     if a.slope and not a.deposition:
-        raise SystemExit("--slope needs the monthly history of --deposition")
+        raise SystemExit("--slope needs --deposition")
     base = with_organic_carbon_pct(xr.load_dataset(a.base, decode_times=False))
     if base["pft_frac"].shape[0] != 1:
         raise SystemExit("--base must hold one year of plant cover")
@@ -197,15 +258,17 @@ def main(argv=None):
         raise SystemExit(f"the restarts are on another grid than --base (up to {off:.3f} degrees apart)")
     if a.cover:
         base = with_cover(base, *a.cover)
-    out = replace_plants(base, [types_of_restart(r, c3psn, shape) for r in a.restarts])
-    out.attrs["source"] = f"{base.attrs.get('source', a.base)}; plants of {a.restarts[0]} ... {a.restarts[-1]}"
+    out = replace_plants(base, [types_of_restart(r, c3psn, shape) for r in a.restarts],
+                         months_of_history(base, a.history))
+    out.attrs["source"] = (f"{base.attrs.get('source', a.base)}; plants of {a.restarts[0]} ... {a.restarts[-1]}, "
+                           f"monthly means of {a.history[0]} ... {a.history[-1]}")
     if a.cover:
         out.attrs["source"] += f"; soil, lakes and glaciers of {a.cover[0]} on the land of {a.cover[1]}"
     if a.deposition:
-        out = with_deposition(out, a.deposition)
-        out.attrs["source"] += f"; soot and dust of {a.deposition[0]} ... {a.deposition[-1]}"
+        out = with_deposition(out, a.history[:12])
+        out.attrs["source"] += "; soot and dust of the same files"
     if a.slope:
-        out = with_wet_ground(out, a.deposition, a.slope)
+        out = with_wet_ground(out, a.history[:12], a.slope)
         out.attrs["source"] += f"; saturated soil of the same files, slope of {a.slope}"
     out.to_netcdf(a.out)
     print(f"wrote {a.out}")
