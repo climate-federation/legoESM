@@ -91,6 +91,10 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Kain-Fritsch and Kuo on hybrid levels without the dycore's own pressure velocity are refused.** The
+  vertical wind that starts both schemes was then diagnosed by the continuity of a pure sigma coordinate,
+  which is wrong on hybrid levels. The other schemes already refused it. The lat-lon model passes its own
+  field and is not affected; no committed deck and no training run is stopped (they use sigma levels).
 - **Lat-lon grid: the schemes that need the resolved vertical wind read the core's own (#3366).** Thompson,
   the ICON microphysics, WRF Tiedtke and MYNN-EDMF on sigma levels, and Kain-Fritsch and Kuo on any levels
   diagnosed it from winds averaged to the cell centres, which changes the grid scale: on a real state the
