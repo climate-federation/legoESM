@@ -132,12 +132,20 @@ def test_the_slab_takes_the_sunlight_the_radiation_delivered(on, scheme):
     step = jax.jit(lambda s, f: step_land_with_diagnostics(
         s, f, cfg, 1.0, DT, lat=jnp.full(GRID, 1.0), doy=80.0))
     share = _grid(np.array([0.9, 0.3, 0.9, 0.9, 0.1, 0.5]))
-    own = step(_state(SNOW), _weather(LIGHT))[1].albedo
+    ground = [jnp.full(GRID, a) for a in ((0.1, 0.2) if scheme == "canopy" else (cfg.albedo_land,))]
+
+    def own(s):             # of the snow it is left with, on the ground's own albedo
+        if on and scheme == "bulk":
+            return land_albedo(jnp.full(GRID, 1.0), s.snow_depth.data, s.snow_age.data, cfg.land_albedo)
+        bands = [land_albedo(None, s.snow_depth.data, s.snow_age.data, cfg.land_albedo, base_albedo=a)
+                 if on else a for a in ground]
+        return broadband_albedo(*bands) if scheme == "canopy" else bands[0]
+
     for light in (LIGHT, 0.5, 0.0):
         weather = _weather(light)._replace(sw_net=share * light)
         s1, resp, _, sfc = step(_state(SNOW), weather)
         np.testing.assert_allclose(jnp.reshape(sfc.sw_net, GRID), share * light, rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(resp.albedo, own, rtol=2e-3)
+        np.testing.assert_allclose(resp.albedo, own(s1), rtol=1e-13)
         melted = _state(SNOW).snow_depth.data - s1.snow_depth.data - DT * resp.frozen_mass_flux
         stored = (cfg.C_soil * cfg.d_soil * (s1.T_soil.data - _state(SNOW).T_soil.data)
                   + latent_heat_fusion(constants.T_freeze) * melted) / DT
