@@ -16,8 +16,8 @@ from legoesm.land.richards import RichardsConfig, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta, theta_from_psi
 from legoesm.land.soil_thermal import (
-    SoilThermalConfig, compute_apparent_heat_capacity, invert_soil_layer_enthalpy,
-    liquid_water_content, soil_layer_enthalpy)
+    SoilThermalConfig, compute_apparent_heat_capacity, compute_thermal_conductivity,
+    invert_soil_layer_enthalpy, liquid_water_content, soil_layer_enthalpy)
 from legoesm.thermo import latent_heat_fusion
 
 pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="needs JAX_ENABLE_X64=1")
@@ -135,8 +135,25 @@ def test_enthalpy_belongs_to_the_heat_capacity_and_inverts():
         T = TF + jnp.asarray(rng.uniform(-spread, 0.3 * spread, theta.shape))
         E = soil_layer_enthalpy(T, theta, GRID.dz, soil, th)
         slope = jax.jvp(lambda t: soil_layer_enthalpy(t, theta, GRID.dz, soil, th), (T,), (jnp.ones_like(T),))[1]
-        np.testing.assert_allclose(slope, compute_apparent_heat_capacity(T, theta, soil, th) * GRID.dz, rtol=2e-3)
-        np.testing.assert_allclose(invert_soil_layer_enthalpy(E, T + 3.0, theta, GRID.dz, soil, th), T, atol=1e-6)
+        np.testing.assert_allclose(slope, compute_apparent_heat_capacity(T, theta, soil, th) * GRID.dz, rtol=1e-12)
+        np.testing.assert_allclose(invert_soil_layer_enthalpy(E, T + 3.0, theta, GRID.dz, soil, th), T, atol=1e-9)
+
+
+def test_frozen_soil_conducts_heat_by_its_own_share_of_ice():
+    """SoilTemperatureMod.F90:686-697 with the supercooled water of the soil's real water."""
+    soil = _soil()
+    th = _thermal(soil, scheme="clm5", organic_frac=0.0, freeze_curve_width_K=1e-3,
+                  supercooled_min_rel_width=0.0, kersten_smoothing_width=0.0)
+    for share in (0.15, 0.6, 1.0):
+        theta = share * soil.theta_sat
+        k = compute_thermal_conductivity(theta, soil, th, jnp.full(theta.shape, TF - 2.0))
+        suction = latent_heat_fusion(TF) * 2.0 / (constants.g * (TF - 2.0))
+        liquid = np.minimum(1.0, np.asarray((suction / -soil.psi_sat) ** (-1.0 / soil.b_ch)) / share)
+        pores = np.asarray(soil.theta_sat)
+        rho_b = 2700.0 * (1.0 - pores)
+        dry = (0.135 * rho_b + 64.7) / (2700.0 - 0.947 * rho_b)
+        wet = th.k_solid ** (1.0 - pores) * 0.57 ** (liquid * pores) * 2.29 ** ((1.0 - liquid) * pores)
+        np.testing.assert_allclose(k, share * wet + (1.0 - share) * dry, rtol=5e-3)
 
 
 def test_frozen_soil_conducts_with_its_liquid_water():

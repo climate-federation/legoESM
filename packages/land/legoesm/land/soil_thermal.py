@@ -48,7 +48,6 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from legoesm import constants
 from legoesm.core.smooth import min_c1, min_rel, positive_part_c1
@@ -224,9 +223,6 @@ def compute_heat_capacity(
 # Smallest lowering of the freezing point [K] in the suction of supercooled water: it keeps
 # the suction off zero in warm soil, where the smooth minimum takes all the water anyway.
 _MIN_FREEZING_DEPRESSION_K = 1e-6
-# Gauss-Legendre points on (0, 1), cubed towards 0: the liquid water changes fast near T_freeze.
-_GL_X, _GL_W = np.polynomial.legendre.leggauss(16)
-_GL_S, _GL_DS = (0.5 * (_GL_X + 1.0)) ** 3, 1.5 * (0.5 * (_GL_X + 1.0)) ** 2 * _GL_W
 
 
 def _liquid_with_supercooled(T_soil, theta, thermal_config):
@@ -380,18 +376,16 @@ def soil_layer_enthalpy(
 
     the integral of ``C_sensible + rho_w L_f d(theta_liq)/dT`` in T, where
     ``A = (1-theta_sat) C_soil + theta C_ice + (theta_sat-theta) C_air`` and
-    ``dC = C_water - C_ice``.  With supercooled water the integral of the liquid is taken by
-    quadrature.
+    ``dC = C_water - C_ice``.  With supercooled water, which changes far below freezing too,
+    the liquid carries its own heat, ``E/dz = A x + (rho_w L_f + dC x) theta_liq(T)``: water
+    that freezes at T gives ``L_f + dC x / rho_w`` per kg (Kirchhoff; CLM5 L_f alone).
     """
     w = thermal_config.freeze_curve_width_K
     A, dC, theta_min = _sensible_base_and_split(theta, hydro_config, thermal_config)
     theta_liq, _ = liquid_water_content(T_soil, theta, thermal_config)
     x = T_soil - constants.T_freeze
     if thermal_config.supercooled is not None:
-        liquid_K = x * sum(
-            ds * liquid_water_content(constants.T_freeze + s * x, theta, thermal_config)[0]
-            for s, ds in zip(_GL_S, _GL_DS))
-        return (A * x + dC * liquid_K + constants.rho_water * _L_F_FREEZE * theta_liq) * dz
+        return (A * x + (constants.rho_water * _L_F_FREEZE + dC * x) * theta_liq) * dz
     sensible = ((A + dC * theta) * x
                 + dC * (theta - theta_min) * w
                 * (jax.nn.softplus(-x / w) - jnp.log(2.0)))
@@ -464,8 +458,11 @@ def compute_apparent_heat_capacity(
                   + theta_liq * thermal_config.C_water_vol
                   + theta_ice * thermal_config.C_ice_vol
                   + (theta_sat - theta) * thermal_config.C_air)
-    C_latent = constants.rho_water * _L_F_FREEZE * dtheta_liq_dT
-    return C_sensible + C_latent
+    fusion = constants.rho_water * _L_F_FREEZE                                 # [J/m3]
+    if thermal_config.supercooled is not None:                  # as in soil_layer_enthalpy
+        fusion = fusion + (thermal_config.C_water_vol - thermal_config.C_ice_vol) * (
+            T_soil - constants.T_freeze)
+    return C_sensible + fusion * dtheta_liq_dT
 
 
 def compute_thermal_conductivity(
@@ -545,6 +542,11 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
     share = jnp.clip(theta / pores, thermal_config.sr_clip_min, 1.0)
     liquid = (liquid_water_content(T_soil, pores, thermal_config)[0] / pores  # a share: any water
               if thermal_config.enable_freeze_thaw else 1.0)
+    frozen = 1.0 - liquid
+    if thermal_config.supercooled is not None:   # its share depends on the water; CLM5's switch
+        water = jnp.maximum(theta, 1e-6)
+        liquid = liquid_water_content(T_soil, water, thermal_config)[0] / water
+        frozen = jax.nn.sigmoid((constants.T_freeze - T_soil) / thermal_config.freeze_curve_width_K)
     rho_b = constants.rho_soil_particle * (1.0 - pores)
     k_dry = ((thermal_config.k_dry_coeff_a * rho_b + thermal_config.k_dry_offset_w_per_m_k)
              / (constants.rho_soil_particle - thermal_config.k_dry_density_coeff * rho_b)
@@ -555,7 +557,7 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
     width = thermal_config.kersten_smoothing_width
     thawed = jnp.log10(share) + 1.0
     thawed = jnp.maximum(thawed, 0.0) if width == 0 else positive_part_c1(thawed, 1.0 / width)
-    return k_dry + (k_sat - k_dry) * (liquid * thawed + (1.0 - liquid) * share)
+    return k_dry + (k_sat - k_dry) * ((1.0 - frozen) * thawed + frozen * share)
 
 
 def _hold_delivered_heat(T_old, T_lin, theta, grid, hydro_config, thermal_config):
