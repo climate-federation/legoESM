@@ -6,11 +6,8 @@ second order in dt; on the coupled slab deck at fp64 it created 2.5e-6 of a
 day's precipitation (the whole atmosphere residual).
 
 KNOWN DIFFERENCE vs the legacy form, measured on the fixture below (12x24,
-8 levels, dt 600 s, polar filter on, 4 steps), pinned per case.  Re-pinned
-after the pole-row v / polar-cap vorticity fix (#2639 follow-up): every pin
-moved by <= 1.2%; with grid.global_poles=False the old pins return to
-every digit, so the shift is the pole fix alone.  The mass-weighted step
-still conserves ~50x better than the legacy update.
+8 levels, dt 600 s, polar filter on, 4 steps), pinned per case: the legacy
+update changes the tracer mass by 9e-10 to 3e-8, the mass-weighted one by 3e-14.
 """
 import numpy as np
 import pytest
@@ -33,20 +30,21 @@ _spec.loader.exec_module(_pf)
 DT, RES, _coords, _tracer_mass = _pf.DT, _pf.RES, _pf._coords, _pf._tracer_mass
 fp64 = _pf.fp64
 
-# relative change of each tracer's mass over the 4 steps
+# Re-measured 2026-12-29 after four intended changes of the flow: conservative
+# vertical transport of sigma tracers (#2721: the mass-weighted update now
+# conserves to 3e-14 there, before 4e-10), no work by the vorticity term on the
+# pole rows (#2705, 4e-4 relative), water in the buoyancy (#2756, the gaps
+# grew by 21 to 31 %), the halo across the pole (#3336, up to 5e-3).
+
+# relative change of each tracer's mass over the 4 steps, legacy update
 _MASS = {
-    ("sigma", True): {"q_v": -4.079417973597815e-10, "q_c": 9.849726936235415e-11},
-    ("sigma", False): {"q_v": -2.1684814028531837e-08, "q_c": -1.0698386758825048e-09},
-    ("hybrid", False): {"q_v": -2.1255574859590977e-08, "q_c": -1.1744393796154918e-09},
+    ("sigma", False): {"q_v": -2.5888383022084498e-08, "q_c": -8.735235291092628e-10},
+    ("hybrid", False): {"q_v": -2.6032494296562712e-08, "q_c": -8.63313050509853e-10},
 }
-# max |q_mass_weighted - q_legacy| / max |q_legacy| after the 4 steps.
-# Hybrid re-measured 2026-11-26: the lat-lon hybrid T vertical transport moved
-# from upwind to centred SB by default (user decision); the flow, hence the
-# gap, changes at 3e-4 relative (upwind values: q_v 1.2063852513064226e-06,
-# q_c 1.763639178611702e-06).  Sigma unchanged (still upwind).
+# max |q_mass_weighted - q_legacy| / max |q_legacy| after the 4 steps
 _GAP = {
-    "sigma": {"q_v": 4.7626983119430156e-07, "q_c": 6.966465708577796e-07},
-    "hybrid": {"q_v": 1.206767733432758e-06, "q_c": 1.764200560197969e-06},
+    "sigma": {"q_v": 6.227236245020952e-07, "q_c": 9.068847786211676e-07},
+    "hybrid": {"q_v": 1.4593635786880728e-06, "q_c": 2.129907722159618e-06},
 }
 
 
@@ -79,10 +77,11 @@ def _run(coord, mass_weighted, form="legacy"):
     return nat, {k: (m1[k] - m0[k]) / m0[k] for k in m0}
 
 
-def test_mass_weighted_rk_conserves_tracer_mass_on_hybrid_levels(fp64):
-    _, rel = _run("hybrid", True)
+@pytest.mark.parametrize("coord", ["hybrid", "sigma"])
+def test_mass_weighted_rk_conserves_tracer_mass(coord, fp64):
+    _, rel = _run(coord, True)
     for k, v in rel.items():
-        assert abs(v) <= 1e-12, (k, v)          # measured 3.3e-14
+        assert abs(v) <= 1e-12, (k, v)          # measured 3.4e-14
 
 
 @pytest.mark.parametrize("coord, mw", sorted(_MASS))

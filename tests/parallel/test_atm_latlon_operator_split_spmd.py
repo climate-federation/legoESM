@@ -243,8 +243,14 @@ def test_operator_split_spmd_matches_serial(use_polar_filter, energy_fixer):
         f"carry T not lat-partitioned (spec={c_b.T.sharding.spec})"
     assert "lat" in c_b.tke.sharding.spec, \
         f"flattened tke not lat-partitioned (spec={c_b.tke.sharding.spec})"
+    # Non-vacuity: the bands exchange rows inside the step (gather, serial step,
+    # scatter would not), and its output holds one band per device.
+    assert "ppermute" in str(jax.make_jaxpr(step_dev)(c_b, f_b))
+    assert "ppermute" not in str(jax.make_jaxpr(step_none)(carry, forcing))
     for _ in range(n_steps):
         c_b = step_dev(c_b, f_b)
+    bands = {s.index[0].indices(N_LAT)[:2] for s in c_b.T.addressable_shards}
+    assert len(bands) == N_DEV, bands
     rep = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
     c_b = jax.tree.map(lambda x: np.asarray(jax.device_put(x, rep)), c_b)
 
@@ -293,13 +299,6 @@ def test_operator_split_spmd_matches_serial(use_polar_filter, energy_fixer):
                                    statics.grid, statics.dsigma))
         assert abs(d - float(carry.target_mass)) / float(carry.target_mass) \
             < 1e-12, d
-
-    # Non-vacuity: the band decomposition GENUINELY ran (T cut truncation is
-    # present -> sharding did not collapse to single-device).
-    t_diff = float(np.max(np.abs(np.asarray(c_s.T) - np.asarray(c_b.T))))
-    assert t_diff > 1e-12, (
-        f"T bit-identical to serial ({t_diff:.2e}) — the band decomposition did "
-        f"not actually run; the gate would be vacuous.")
 
 
 def _mock_step_unified_rad_marking(need_rad, *args, **kwargs):

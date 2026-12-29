@@ -91,6 +91,15 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Lat-lon grid: divergence and curl let no flux through the pole (#3331).** The side at the pole, which has
+  no length, got a flux, and the error in the polar row was 6 to 24 times the field and grew with
+  resolution. A side now has the mean wind of its two cells and its own length, as in the flux operators:
+  first order in the polar row, second order over the sphere. The price: the divergence is the negative
+  adjoint of the centred gradient to second order in the grid spacing only; no budget of the model pairs the
+  two. **Results change** where a scheme diagnoses the resolved vertical wind on a lat-lon grid outside the
+  column lane: Kain-Fritsch and Kuo, and on pure sigma levels WRF Tiedtke, Thompson, the ICON microphysics
+  and MYNN-EDMF. Of the committed decks that is `amip_icon_2mom_lwf`. The large-scale forcing of a single
+  column taken from a lat-lon state (`extract_column_forcing_latlon`) changes too.
 - **Lat-lon grid: the halo across a pole holds the cells half a turn away (#3331).** It was turned by half
   of the row INCLUDING its wrapped columns and sat 1 to 3 columns off, in serial, MPI and sharded runs.
   Beside the poles the advection operator of the C-grid atmosphere (temperature, tracers) is 5 to 8 times

@@ -217,8 +217,10 @@ def test_driver_column_lane_steps_the_native_dycore(tmp_path):
     its native state equals the bare dycore stepped from the same IC.  The
     loop calls its (all-"none") physics package every step, so the two
     programs differ by zero increments through the polar filter and rails:
-    equal to 1e-10 absolute (measured 1.2e-12 m/s, 7e-13 K after 36 steps)."""
-    drv = _driver(tmp_path)
+    equal to 1e-10 absolute (measured 1.2e-12 m/s, 7e-13 K after 36 steps).
+    Without a surface scheme: the default one ("constant") heats the lowest
+    layer from the SST also under turbulence="none"."""
+    drv = _driver(tmp_path, surface_bulk_scheme="none")
     assert isinstance(drv.model, LatLonCGridColumnModel)
     assert isinstance(drv.state, LatLonColumnState)
     assert drv.grid is drv.model.mesh and drv.sigma is drv.model.sigma_coord
