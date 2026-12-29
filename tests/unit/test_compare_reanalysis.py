@@ -858,3 +858,30 @@ def test_compare_mass_weights_follow_the_pressure_profile_not_sigma():
     score_thick_top = _score(jnp.array([0.0, 40000.0, 70000.0, 1.0e5]))
     score_thin_top = _score(jnp.array([0.0, 2000.0, 60000.0, 1.0e5]))
     assert abs(score_thick_top - score_thin_top) > 1e-6   # mass weighting must follow p_half
+
+
+@pytest.mark.parametrize("coupled", [False, True])
+def test_driver_column_state_reads_the_cell_centre_view(coupled):
+    """A lat-lon driver's ``state`` carries face winds only (no ``u``/``v``)."""
+    from types import SimpleNamespace
+
+    from legoesm.training.run_to_column_mean import (
+        amip_column_state,
+        cmip_column_state,
+    )
+
+    shape = (4, 8, 3)
+    cell = SimpleNamespace(
+        u=jnp.full(shape, 2.0), v=jnp.full(shape, 3.0),
+        T=jnp.full(shape, 280.0), p_s=jnp.full(shape[:2], 1.0e5))
+    atm = SimpleNamespace(
+        state=SimpleNamespace(T=cell.T), cell_centre_state=lambda: cell)
+    driver = SimpleNamespace(q_v=jnp.zeros(shape),
+                             get_sst_sic=lambda day: (None, None))
+    if coupled:
+        driver._atm, driver.state = atm, atm.state
+        column = cmip_column_state(driver)
+    else:
+        driver.state, driver.cell_centre_state = atm.state, atm.cell_centre_state
+        column = amip_column_state(driver)
+    np.testing.assert_array_equal(np.asarray(column.v), 3.0)
