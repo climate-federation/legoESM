@@ -29,6 +29,7 @@ import numpy as np
 from legoesm.grids.gaussian import (
     GaussianGrid,
     sh_analysis_3d,
+    sh_synthesis_3d,
     spectral_gradient_3d,
     uv_from_vordiv_3d,
     vordiv_from_uv_3d,
@@ -36,8 +37,11 @@ from legoesm.grids.gaussian import (
 from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     compute_geopotential_hybrid,
+    compute_mass_flux_from_cumsum,
+    dp_from_hybrid,
     pressure_from_hybrid,
     sb81_full_level_ln_p,
+    vertical_advection_hybrid_sb,
 )
 
 from legoesm import constants
@@ -211,6 +215,24 @@ def carried(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: di
     _, east, north = _basis(grid, u.dtype)
     return {"u": jnp.sum(new[..., :3] * east, axis=-1), "v": jnp.sum(new[..., :3] * north, axis=-1),
             "t": new[..., 3] * exner, "q": new[..., 4]}
+
+
+def vertical_motion(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: dict,
+                    dt: float):
+    """``(temperature [K], surface pressure [Pa])``: their changes over ``dt`` seconds at the
+    present rate by the vertical motion that the wind's divergence demands: potential
+    temperature carried through the levels, and the air gathered in the column."""
+    ps, dtype = state["ps"], state["t"].dtype
+    with jax.default_matmul_precision("highest"):
+        divergence = sh_synthesis_3d(grid, vordiv_from_uv_3d(grid, state["u"], state["v"])[1])
+        east, north = spectral_gradient_3d(grid, sh_analysis_3d(grid, ps[..., None]))
+    # div(v dp) = dp div(v) + v . grad(dp), summed from the top; the flux is positive downward
+    outflow = jnp.cumsum(divergence * dp_from_hybrid(levels, ps) + levels.dB * (
+        state["u"] * east + state["v"] * north), axis=-1)
+    flux = compute_mass_flux_from_cumsum(outflow, outflow[..., -1:], levels)
+    exner = _exner(levels, ps, dtype)
+    warmer = vertical_advection_hybrid_sb(state["t"] / exner, flux, ps, levels) * exner
+    return (dt * warmer).astype(dtype), (-dt * outflow[..., -1]).astype(dtype)
 
 
 def semi_lagrangian_step(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate,

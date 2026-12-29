@@ -89,7 +89,7 @@ def test_a_linear_change_is_found_and_fits_are_added_to_a_file(pairs, tmp_path, 
         before = f["fit_1"]
     fitter.main([*common, "--fits", "2"])                   # goes on from the file
     with np.load(out) as f:
-        assert (f["fit_1"] == before).all() and f["fit_2"].shape[2] == before.shape[2] + 1 + 9 * KM
+        assert (f["fit_1"] == before).all() and f["fit_2"].shape[2] == before.shape[2] + 2 + 10 * KM
     second = missed(2)
     assert max(second.values()) < 0.03, second
     assert "fit 1," not in capsys.readouterr().out.split("[FIT] 1 fits in")[1]
@@ -240,8 +240,8 @@ def test_the_fits_can_use_what_a_trained_network_has_learned(pairs, tmp_path):
     fitter.main([*fit, "--fits", "1"])
     fitter.main([*fit, "--fits", "2"])
     guess = trainer.read_linear_guess(out, static, np.float32, 3.0)
-    n = 2 * (5 + 11 * KM)
-    assert [f.shape[2] for f in guess.fits] == [n + 4, n + 4 + 1 + 9 * KM]
+    n = 2 * (6 + 12 * KM)
+    assert [f.shape[2] for f in guess.fits] == [n + 4, n + 4 + 2 + 10 * KM]
     assert np.abs(guess.fits[0][..., n:]).max() > 0.0
     without = eqx.tree_at(lambda g: g.hidden, guess, lambda grid, state: 0.0 * hidden)
     ahead = [np.asarray(trainer.guess_forecast(grid, g, x)) for g in (guess, without)]

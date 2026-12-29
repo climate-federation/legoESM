@@ -277,6 +277,25 @@ def carried_fields(static, dtype, hours):
     return fields
 
 
+def vertical_fields(static, dtype, hours):
+    """``(grid, state, change=None) -> (lat, lon, level + 1)``: the changes of temperature and
+    surface pressure over ``hours`` by the vertical motion that the wind demands, at the
+    start's rate; with ``change``, a first guess, at the mean rate of the two ends."""
+    import jax.numpy as jnp
+    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import vertical_motion
+    levels, seconds = native_levels(static, dtype), 3600.0 * hours
+
+    def fields(grid, state, change=None):
+        ends = [state]
+        if change is not None:
+            end = {k: state[k] + change[k] for k in ("ps", "t", "u", "v")}
+            ends.append({**end, "ps": jnp.maximum(end["ps"], 0.5 * state["ps"])})
+        rates = [vertical_motion(grid, levels, s, seconds) for s in ends]
+        return sum(jnp.concatenate([t, ps[..., None]], axis=-1) for t, ps in rates) / len(rates)
+
+    return fields
+
+
 class LinearGuess(eqx.Module):
     """``(grid, state) -> (lat, lon, 11 level + 1)``: the change by linear fits, see
     ``scripts/run/fit_sfno_linear_guess.py``: of surface pressure, temperature, layer
@@ -288,7 +307,8 @@ class LinearGuess(eqx.Module):
     (so it knows no longitude), on scalar fields: the state, surface height, latitude, the
     parts of the wind and the fields it carries, and all of these times sin(lat).  A
     further fit also sees the change by the one before it and what :func:`carried_fields`
-    finds for it.  With ``hidden`` the inputs also hold the last hidden fields of a trained
+    finds for it.  With ``vertical`` the inputs also hold :func:`vertical_fields`, of the start
+    and for a further fit of both ends.  With ``hidden`` they also hold the last hidden fields of a trained
     network, which bring what it has learned beyond the linear part.
     The matrices are given, not trained: the sums cancel to a small rest, which an
     optimizer's steps of equal size in every weight would drown."""
@@ -299,14 +319,17 @@ class LinearGuess(eqx.Module):
     carry: object = eqx.field(static=True)
     hidden: object = None
     alone: bool = eqx.field(static=True, default=False)
+    vertical: object = eqx.field(static=True, default=None)
 
-    def __init__(self, fits, mean, scale, static, dtype, hours, hidden=None, alone=False):
+    def __init__(self, fits, mean, scale, static, dtype, hours, hidden=None, alone=False,
+                 vertical=False):
         import jax.numpy as jnp
         self.fits = tuple(jnp.asarray(f, jnp.result_type(dtype, f.dtype)) for f in fits)
         self.mean, self.scale = jnp.asarray(mean, dtype), jnp.asarray(scale, dtype)
         self.fixed = jnp.asarray(fixed_fields(static), dtype)
         self.carry = carried_fields(static, dtype, hours)
         self.hidden, self.alone = hidden, alone
+        self.vertical = vertical_fields(static, dtype, hours) if vertical else None
 
     def __call__(self, grid, state):
         import jax.numpy as jnp
@@ -320,10 +343,14 @@ class LinearGuess(eqx.Module):
         import jax.numpy as jnp
         from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
         n, dtype = state["t"].shape[-1], state["t"].dtype
-        scalars = lambda z: [z[..., :2 * n], z[..., 4 * n:]]    # noqa: E731  no wind components
+
+        def scalars(*of):                   # what moving along and up changes, no wind components
+            z = self.carry(grid, *of)
+            return [z[..., :2 * n], z[..., 4 * n:], *([self.vertical(grid, *of)] if self.vertical else [])]
+
         base = jnp.concatenate([
             state["ps"][..., None], state["t"], state["delz"], state["q"], self.fixed,
-            wind_scalars(grid, state["u"], state["v"]), *scalars(self.carry(grid, state))], axis=-1)
+            wind_scalars(grid, state["u"], state["v"]), *scalars(state)], axis=-1)
         base = jnp.concatenate([jnp.ones_like(base[..., :1]), (base - self.mean) / self.scale], -1)
         base = [base, grid.sin_lat[:, None, None] * base]
         if self.hidden is not None:         # in the products' own precision, as in its training
@@ -340,10 +367,11 @@ class LinearGuess(eqx.Module):
                 change = sh_synthesis_3d(grid, hat).astype(dtype)
                 ps, t, delz, q, _ = jnp.split(change, [1, 1 + n, 1 + 2 * n, 1 + 3 * n], axis=-1)
                 u, v = wind_from_coefficients(grid, hat[:, 1 + 3 * n:], dtype)
-                later = self.carry(grid, state, {"ps": ps[..., 0], "t": t, "delz": delz, "q": q,
-                                                 "u": u, "v": v, "w": jnp.zeros_like(t)})
+                guessed = {"ps": ps[..., 0], "t": t, "delz": delz, "q": q, "u": u, "v": v,
+                           "w": jnp.zeros_like(t)}
+                later = self.carry(grid, state, guessed)
                 shown = jnp.concatenate([start, hat, sh_analysis_3d(
-                    grid, jnp.concatenate(scalars(later), axis=-1))], axis=-1)
+                    grid, jnp.concatenate(scalars(state, guessed), axis=-1))], axis=-1)
         return shown, change, later
 
 
@@ -355,7 +383,8 @@ def read_linear_guess(path, static, dtype, hours, alone=False):
         return LinearGuess([f[f"fit_{k + 1}"] for k in range(sum("fit_" in k for k in f.files))],
                            f["mean"], f["scale"], static, dtype, hours,
                            settings.get("network") and TrainedHidden(
-                               settings["network"], static, dtype, settings["network_sha256"]), alone)
+                               settings["network"], static, dtype, settings["network_sha256"]), alone,
+                           settings.get("vertical_motion", False))
 
 
 class TrainedHidden(eqx.Module):

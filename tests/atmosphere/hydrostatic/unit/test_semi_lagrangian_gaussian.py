@@ -11,8 +11,14 @@ from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import (
     departure_points,
     level_shift,
     semi_lagrangian_step,
+    vertical_motion,
 )
-from legoesm.grids.gaussian import create_gaussian_grid
+from legoesm.grids.gaussian import (
+    create_gaussian_grid,
+    sh_synthesis_3d,
+    uv_from_vordiv_3d,
+    vordiv_from_uv_3d,
+)
 from legoesm.grids.vertical import create_hybrid_coordinate, pressure_from_hybrid
 
 from legoesm import constants
@@ -168,6 +174,38 @@ def test_the_level_of_origin_has_the_derivative_of_the_solution():
     check_grads(found, (theta, theta + 3.0), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6)
     mixed = jnp.array([330.0, 320.0, 310.0, 301.0, 300.0, 300.0, 300.0, 300.4])
     assert float(jnp.abs(rate(mixed, 0.3)).max()) < 1.0 / 0.15 + 1e-6
+
+
+def test_vertical_motion_follows_from_the_wind():
+    """Air gathers below and leaves above one half of the globe: it rises and cools there.
+    The mass flux is compared with the divergence of the layers' mass transport."""
+    grid, n = create_gaussian_grid(42), 6
+    levels, one = _levels(n), jnp.ones((grid.n_lat, grid.n_lon))
+    at = int(np.flatnonzero((np.asarray(grid.ls) == 1) & (np.asarray(grid.ms) == 0))[0])
+    hat = jnp.zeros((grid.ls.size, n), complex).at[at].set(-2e-6 * np.linspace(1.0, -1.0, n))
+    u, v = (a / grid.cos_lat[:, None, None] for a in uv_from_vordiv_3d(grid, 0.0 * hat, hat))
+    ps = 1e5 * (1.0 + 0.02 * grid.cos_lat[:, None] * jnp.cos(jnp.asarray(grid.lon))[None])
+    exner = (pressure_from_hybrid(levels, ps) / constants.p_ref) ** (constants.R_d / constants.c_pd)
+    theta = one[..., None] * jnp.linspace(400.0, 290.0, n)
+    warmer, gathered = vertical_motion(grid, levels, dict(ps=ps, u=u, v=v, t=theta * exner), DT)
+
+    edges = np.asarray(pressure_from_hybrid(levels, ps, full=False))
+    dp = np.diff(edges, axis=-1)
+    parts = vordiv_from_uv_3d(grid, jnp.cumsum(u * dp, -1), jnp.cumsum(v * dp, -1))
+    out = np.asarray(sh_synthesis_3d(grid, parts[1]))
+    np.testing.assert_allclose(gathered, -DT * out[..., -1], atol=1e-6 * DT * np.abs(out).max())
+    share = np.asarray(levels.B_half)
+    down = share * out[..., -1:] - np.concatenate([0.0 * out[..., :1], out], -1)
+    assert np.abs(down[..., [0, -1]]).max() < 1e-9 * np.abs(down).max()
+    step = down[..., 1:-1] * np.diff(np.asarray(theta), axis=-1)
+    none = 0.0 * step[..., :1]
+    want = -DT * np.asarray(exner) * (np.concatenate([none, step], -1)
+                                      + np.concatenate([step, none], -1)) / (2.0 * dp)
+    np.testing.assert_allclose(warmer, want, atol=1e-6 * np.abs(want).max())
+    rises = down[..., n // 2] < 0.0
+    assert rises.any() and (~rises).any()
+    assert (np.asarray(warmer)[rises].sum(-1) < 0.0).all()
+    assert (np.asarray(warmer)[~rises].sum(-1) > 0.0).all()
 
 
 def test_gradients():
