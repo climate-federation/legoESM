@@ -43,6 +43,7 @@ import jax.numpy as jnp
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.bucket_hydrology import partition_bucket_runoff
+from legoesm.land.canopy.radiative_transfer import broadband_albedo
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
 from legoesm.land.config import LandConfig
@@ -57,6 +58,7 @@ from legoesm.land.surface_scheme import (
 )
 from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
+    canopy_band_albedo,
     compute_prognostic_lai,
     scale_leaf_traits,
 )
@@ -579,9 +581,12 @@ def _step_land_canopy(
     original_shape = T_soil.shape
     is_flat = (T_soil.ndim == 1)
 
-    # --- Flatten state for the canopy vmap ---
+    # --- Flatten state for the canopy vmap, and back ---
     def _flat(x):
         return x if is_flat else x.reshape(-1)
+
+    def _unflat(x):
+        return x if x is None or is_flat else x.reshape(original_shape)
 
     # Every spatial land param (the coupler hands slab land ``reshape_params``
     # output: each leaf on the state's grid shape) is flattened like the state,
@@ -661,6 +666,17 @@ def _step_land_canopy(
     _lai_full = compute_prognostic_lai(carbon_state, config, config.surface_scheme)
     LAI_override = _flat(_lai_full) if _lai_full is not None else None
 
+    # One albedo for the column, absorbed and handed to the atmosphere, as in
+    # multilayer_land: snow of the state's amount and age on each band's own
+    # snow-free albedo.  The canopy absorbs with the start-of-step snow; the
+    # atmosphere gets that of the post-step snow, in the precision the state
+    # stores, with which the next step absorbs.
+    def _snowy_bands(swe, age):
+        return tuple(compute_land_albedo(
+            lat, swe.astype(snow.dtype), age.astype(snow_age.dtype), config.land_albedo,
+            base_albedo=_unflat(jnp.broadcast_to(a, T_soil_flat.shape)))
+            for a in canopy_band_albedo(lp, T_soil_flat.shape[0]))
+
     # --- Canopy surface flux closure ---
     # Under the canopy the ground IS the snowpack where snow lies, so its latent
     # flux is charged L_s inside the solve; the leaves are charged L_v.  Snow is
@@ -683,6 +699,8 @@ def _step_land_canopy(
         LAI_override=LAI_override,
         w_frac_soil_evap=jnp.where(has_snow, 1.0, w_frac),
         ground_latent_heat=surface_latent_heat(T_soil_flat, has_snow),
+        band_albedo=(tuple(map(_flat, _snowy_bands(snow, snow_age)))
+                     if config.snow_albedo_feedback else None),
     )
 
     # --- Slab post-flux: snow, bucket, T_soil dT/dt (flattened) ---
@@ -783,13 +801,6 @@ def _step_land_canopy(
     w_frac_new = jnp.clip(W_new / W_max, 0.0, 1.0)
 
     # --- Reshape back to original (cubed-sphere or columnar) shape ---
-    def _unflat(x):
-        if x is None:
-            return None
-        if is_flat:
-            return x
-        return x.reshape(original_shape)
-
     T_soil_new   = _unflat(T_soil_new)
     T_soil_low_new = (state.T_soil_low.replace(data=_unflat(T_low_new))
                       if two_layer else None)
@@ -816,15 +827,19 @@ def _step_land_canopy(
     )
 
     # Post-step coupler-facing surface state (re-uses canopy-derived
-    # albedo and emissivity from surface_out).  T_soil_new is already
-    # unflattened above; surface_out fields are still flat.
+    # emissivity from surface_out, and its albedo where snow_albedo_feedback is
+    # off).  T_soil_new is already unflattened above; surface_out fields are
+    # still flat.
     # ``T_sfc`` is the AERODYNAMIC surface temperature for the atmosphere's
     # sensible-heat coupling: the canopy air-space temperature ``Tc`` (the
     # exchange node, H_tot = rho*cp*(Tc - Ta)/Ra), NOT the soil temperature.
     # The LW-derived radiometric ``T_surface`` is carried separately as T_rad.
     # (``T_soil_new`` remains the soil thermal prognostic in the land state.)
     response_T_surface     = _unflat(surface_out.T_canopy_air)
-    response_albedo        = _unflat(surface_out.albedo)
+    response_albedo        = (
+        broadband_albedo(*_snowy_bands(snow_new, snow_age_new),
+                         config.surface_scheme.sw_scheme)
+        if config.snow_albedo_feedback else _unflat(surface_out.albedo))
     response_emissivity    = _unflat(surface_out.emissivity)
     response_z0            = _unflat(surface_out.z0)
     response_q_surface     = _unflat(surface_out.q_surface)
