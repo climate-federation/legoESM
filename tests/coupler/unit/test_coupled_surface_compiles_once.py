@@ -66,7 +66,7 @@ def _forcing(seed):
 @pytest.mark.parametrize("scheme", ["coare3", "most"])
 def test_mixed_layer_ocean_compiles_once_and_matches_the_traced_step(mode, scheme):
     step = make_ocean(SimpleOceanConfig(mode=mode, bulk_scheme=scheme))
-    traced = jax.jit(step)       # the iteration as a ``fori_loop``
+    traced = jax.jit(step)
     state = ref = init_slab_state(SHAPE, T_sfc_init=290.0)
     water = jnp.full(SHAPE, 0.7)
     forcings = [_forcing(i) for i in range(6)]
@@ -115,7 +115,7 @@ def test_surface_tiles_compile_once(owned, categories):
 
 
 def test_iteration_count_may_be_traced():
-    """An untraced state with a mapped iteration count still reaches ``fori_loop``."""
+    """An untraced state with a mapped iteration count takes the plain loop."""
     from legoesm.core.bulk_flux import compute_most_fluxes
     f = _forcing(0)
     args = (f.u_lowest, f.v_lowest, f.T_lowest, f.q_lowest, f.T_lowest + 1.0, f.q_lowest, f.rho_lowest)
