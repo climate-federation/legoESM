@@ -202,13 +202,14 @@ def _layers(s):
     return SnowColumnState(s.snow_ice_layers, s.snow_liq_layers, s.snow_T_layers, s.snow_rho_layers)
 
 
+@pytest.mark.parametrize("ground", ["clm5", "sellers"])
 @pytest.mark.parametrize("weather", ["cold", "melting", "rain"])
-def test_water_and_energy_close_with_snow_layers(weather):
+def test_water_and_energy_close_with_snow_layers(weather, ground):
     """RULE 0 with everything on: three plant types, snow and rain on their leaves, trees
     that hide the ground's snow, five snow layers, soil that freezes, and an ice sheet
     whose snow takes no part in the heat conduction (third cell).  Water to 1e-9 kg/m2,
     snow plus soil heat to 1e-3 J/m2 per step."""
-    cfg, lp = _snowy(firn=(False, False, True)), _lp(3)
+    cfg, lp = _snowy(firn=(False, False, True))._replace(ground_exchange=ground), _lp(3)
     f = {"cold": _COLD,
          "melting": _DAY._replace(T_lowest=jnp.asarray([279.0, 277.0, 278.0]), q_lowest=jnp.full(_N, 0.005),
                                   precip_total=jnp.zeros(_N)),
