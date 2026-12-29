@@ -79,7 +79,7 @@ WIND_SCALARS = ("inputs", "both")
 # the settings that say what a network's weights mean
 NETWORK = ("embed_dim", "n_blocks", "spectral_weights", "precision", "full_truncation",
            "wind_scalars", "carry_hours", "stages", "vector_channels", "gradient_products",
-           "block_norm")
+           "block_norm", "linear_guess")
 # two stages: highest degree (470 km) at which the forces act in the semi-Lagrangian step
 FORCE_DEGREE = 85
 # Environment switches that change how the transforms are summed; part of the
@@ -274,6 +274,60 @@ def carried_fields(static, dtype, hours):
     return fields
 
 
+class LinearGuess(eqx.Module):
+    """``(grid, state) -> (lat, lon, 11 level + 1)``: the change by linear fits, see
+    ``scripts/run/fit_sfno_linear_guess.py``: of surface pressure, temperature, layer
+    height and humidity, of the wind as :func:`wind_scalars`, all in physical units,
+    then what :func:`carried_fields` finds for that change.
+
+    A fit is one complex matrix per spherical degree, the same for every zonal
+    wavenumber, on scalar fields: the state, surface height, latitude, the parts of the
+    wind and the fields it carries, and all of these times sin(lat).  A further fit also
+    sees the change by the one before it and what :func:`carried_fields` finds for it.
+    The matrices are given, not trained: the sums cancel to a small rest, which an
+    optimizer's steps of equal size in every weight would drown."""
+    fits: tuple                             # (degree, output, input), complex
+    mean: object                            # of the first fit's inputs
+    scale: object
+    fixed: object
+    carry: object = eqx.field(static=True)
+
+    def __init__(self, path, static, dtype, hours):
+        import jax.numpy as jnp
+        with np.load(path) as f:
+            count = sum(k.startswith("fit_") for k in f.files)
+            self.fits = tuple(jnp.asarray(f[f"fit_{k + 1}"], jnp.result_type(dtype, jnp.complex64))
+                              for k in range(count))
+            self.mean, self.scale = (jnp.asarray(f[k], dtype) for k in ("mean", "scale"))
+        self.fixed = jnp.asarray(fixed_fields(static), dtype)
+        self.carry = carried_fields(static, dtype, hours)
+
+    def __call__(self, grid, state):
+        import jax
+        import jax.numpy as jnp
+        from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+        n = state["t"].shape[-1]
+        scalars = lambda z: [z[..., :2 * n], z[..., 4 * n:]]    # noqa: E731  no wind components
+        base = jnp.concatenate([
+            state["ps"][..., None], state["t"], state["delz"], state["q"], self.fixed,
+            wind_scalars(grid, state["u"], state["v"]), *scalars(self.carry(grid, state))], axis=-1)
+        base = jnp.concatenate([jnp.ones_like(base[..., :1]), (base - self.mean) / self.scale], -1)
+        base = shown = jnp.concatenate([base, grid.sin_lat[:, None, None] * base], axis=-1)
+        size = self.fits[0].shape[0]
+        for fit in self.fits:
+            with jax.default_matmul_precision("highest"):
+                hat = sh_analysis_3d(grid, shown)
+                hat = jnp.zeros((size, size, hat.shape[-1]), hat.dtype).at[grid.ls, grid.ms].set(hat)
+                change = sh_synthesis_3d(
+                    grid, jnp.einsum("loi,lmi->lmo", fit, hat)[grid.ls, grid.ms])
+            ps, t, delz, q, wind = jnp.split(change, [1, 1 + n, 1 + 2 * n, 1 + 3 * n], axis=-1)
+            u, v = wind_from_scalars(grid, wind)
+            later = self.carry(grid, state, {"ps": ps[..., 0], "t": t, "delz": delz, "q": q,
+                                             "u": u, "v": v, "w": jnp.zeros_like(t)})
+            shown = jnp.concatenate([base, change, *scalars(later)], axis=-1)
+        return jnp.concatenate([change, later], axis=-1)
+
+
 def extra_inputs(run, static, dtype):
     """``{statistics key: (grid, state) -> (lat, lon, channel)}``: the inputs beyond
     the state itself that ``run`` (run.json) asks for.  The grid is an argument
@@ -284,6 +338,8 @@ def extra_inputs(run, static, dtype):
         extra["wind_scalar_std"] = lambda grid, state: wind_scalars(grid, state["u"], state["v"])
     if run.get("carry_hours"):
         extra["carried_std"] = carried_fields(static, dtype, run["carry_hours"])
+    if run.get("linear_guess"):
+        extra["guess_std"] = LinearGuess(run["linear_guess"], static, dtype, run["carry_hours"])
     return extra
 
 
@@ -292,16 +348,25 @@ def extra_input_std(stores, grid, extra):
     import jax.numpy as jnp
 
     @eqx.filter_jit                         # the grid holds plain integers: static
-    def moments(grid, x):
+    def moments(grid, extra, x):
         w = grid.weights.astype(jnp.float64)[:, None, None]
         state = unpack_native(x.astype(grid.weights.dtype))
         return {k: jnp.stack([(a * w).sum((0, 1)), (a * a * w).sum((0, 1))])
                 / (w.sum() * grid.n_lon)
                 for k, a in ((k, f(grid, state).astype(jnp.float64)) for k, f in extra.items())}
 
-    all_moments = [moments(grid, load_pair(p)[0]) for p in stores]
+    all_moments = [moments(grid, extra, load_pair(p)[0]) for p in stores]
     mean = {k: np.mean([np.asarray(m[k]) for m in all_moments], axis=0) for k in extra}
     return {k: np.sqrt(m[1] - m[0] ** 2) for k, m in mean.items()}
+
+
+def fixed_fields(static):
+    """``(lat, lon, 3)``: surface height over its std, sine and cosine of latitude."""
+    lat = np.deg2rad(static["lat_deg"])[:, None]
+    oro = np.asarray(static["surface_height_m"], dtype=np.float64)
+    if not oro.std() > 0.0:
+        raise ValueError("surface height is flat or not finite")
+    return np.stack(np.broadcast_arrays(oro / oro.std(), np.sin(lat), np.cos(lat)), axis=-1)
 
 
 def make_normalise(stats, static, n_plev, extra=None):
@@ -316,15 +381,10 @@ def make_normalise(stats, static, n_plev, extra=None):
             raise ValueError(f"{key} is not positive and finite for channels {bad.tolist()}")
     cw = (std / stats["change_std"]) ** 2
     cw = (cw / cw.max()).astype(np.float32)
-    lat = np.deg2rad(static["lat_deg"])[:, None]
-    oro = np.asarray(static["surface_height_m"], dtype=np.float64)
-    if not oro.std() > 0.0:
-        raise ValueError("surface height is flat or not finite")
-    fixed = np.stack(np.broadcast_arrays(oro / oro.std(), np.sin(lat), np.cos(lat)),
-                     axis=-1).astype(np.float32)
+    fixed = fixed_fields(static).astype(np.float32)
 
     @eqx.filter_jit                         # the grid holds plain integers: static
-    def normalise(grid, x, y):
+    def with_extra(grid, extra, x, y):
         valid_y = jnp.isfinite(y)
         xn = jnp.where(jnp.isfinite(x) & ~const, (x.astype(jnp.float64) - mean) / std,
                        0.0).astype(jnp.float32)
@@ -335,10 +395,11 @@ def make_normalise(stats, static, n_plev, extra=None):
         more = []
         if extra:
             state = unpack_native(x.astype(grid.weights.dtype))
-            more = [(f(grid, state) / stats[k]).astype(jnp.float32) for k, f in extra.items()]
+            more = [(f(grid, state) / stats[k]).astype(jnp.float32) for k, f in extra]
         return jnp.concatenate([xn, flags, fixed, *more], axis=-1), yn, valid_y * cw
 
-    return normalise
+    # a tuple: a dict would come back from jit in the order of its names
+    return lambda grid, x, y: with_extra(grid, tuple((extra or {}).items()), x, y)
 
 
 def make_features(stats, static, n_plev, extra=None, grid=None, hold=False):
@@ -366,6 +427,8 @@ class Emulator(eqx.Module):
     channels are not shown to the network and get the correction alone.
     With ``wind_std`` the network's last channels are wind scalars, and the wind
     they stand for is added to the change of ``u`` and ``v``.
+    With ``guess_scale`` the input ends with the channels of :class:`LinearGuess`; its
+    change, times these scales, is added to the network's output.
     With ``second`` that change is a first guess.  It joins the input of a second
     network, whose output corrects it, with what ``later`` (:func:`carried_fields`)
     finds there; with ``guess`` the result is ``(state, first guess)`` as the
@@ -380,11 +443,18 @@ class Emulator(eqx.Module):
     second: eqx.Module = None
     later: object = eqx.field(static=True, default=None)
     scales: tuple = eqx.field(static=True, default=())    # state mean, state std, std of ``later``
+    guess_scale: tuple = eqx.field(static=True, default=())
 
     def __call__(self, x, grid, start=None, guess=False):
         import jax.numpy as jnp
         shown = x[..., jnp.asarray(self.keep)]
-        first = change = self.change(self.net(shown, grid), grid)
+        out = self.net(shown, grid)
+        if self.guess_scale:                # ps, t, delz, q and the two parts of the wind
+            scale = jnp.asarray(self.guess_scale, out.dtype)
+            n = (scale.size - 1) // 5
+            at = np.r_[0, 1 + 2 * n:1 + 4 * n, 1 + 5 * n:1 + 6 * n, self.n_state:self.n_state + 2 * n]
+            out = out.at[..., at].add(x[..., -(1 + 11 * n):][..., :1 + 5 * n] * scale)
+        first = change = self.change(out, grid)
         if self.second is not None:
             mean, std, later_std = (jnp.asarray(a, x.dtype) for a in self.scales)
             later = eqx.filter_checkpoint(self.later)(
@@ -523,7 +593,8 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
     from legoesm.ml.training import TrainingConfig, create_optimizer
     drop = set(np.asarray(const).tolist())
     n_lev = (n_state - 1) // 6
-    n_extra = 4 * n_lev * bool(run.get("wind_scalars")) + 6 * n_lev * bool(run.get("carry_hours"))
+    n_extra = (4 * n_lev * bool(run.get("wind_scalars")) + 6 * n_lev * bool(run.get("carry_hours"))
+               + (1 + 11 * n_lev) * bool(run.get("linear_guess")))
     keep = tuple(i for i in range(n_state + n_plev + N_STATIC + n_extra) if i not in drop)
     wind_std = ()
     if run.get("wind_scalars") == "both":
@@ -565,6 +636,10 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
                     later=carried_fields(static, grid.weights.dtype, run["carry_hours"]),
                     scales=tuple(tuple(np.asarray(a, np.float64).tolist())
                                  for a in (*normalisation(stats), stats["carried_std"])))
+    if run.get("linear_guess"):
+        std = normalisation(stats)[1]
+        std = np.r_[std[0], std[1 + 2 * n_lev:1 + 4 * n_lev], std[1 + 5 * n_lev:], wind_std[:2 * n_lev]]
+        more["guess_scale"] = tuple((stats["guess_std"][:1 + 5 * n_lev] / std).tolist())
     model = Emulator(net, keep, n_state, project, wind_std, **more)
     optimizer = create_optimizer(tconf)
     if cap is not None:
@@ -681,6 +756,9 @@ def main(argv=None):
     ap.add_argument("--vector-channels", type=int, default=None,
                     help="model-level data, one stage: this many pairs of the network's channels "
                     "are horizontal vectors, so that its layers hold gradient, curl and divergence")
+    ap.add_argument("--linear-guess", default=None, metavar="NPZ",
+                    help="linear fits of the change (fit_sfno_linear_guess.py): the network sees their "
+                    "result and corrects it (needs --carry-hours, --wind-scalars both and one stage)")
     ap.add_argument("--gradient-products", type=int, default=None, metavar="N",
                     help="every block makes the horizontal gradient of N fields and gives its hidden "
                     "layer dot and cross products of them: what carries a field with the wind")
@@ -747,6 +825,10 @@ def main(argv=None):
         raise SystemExit("--stages 2 needs --carry-hours and an even --n-blocks")
     if args.vector_channels and ("ak_pa" not in static.files or args.stages != 1):
         raise SystemExit("--vector-channels: for model-level data and one stage")
+    if args.linear_guess:
+        if args.carry_hours is None or args.wind_scalars != "both" or args.stages != 1:
+            raise SystemExit("--linear-guess needs --carry-hours, --wind-scalars both and one stage")
+        args.linear_guess = str(Path(args.linear_guess).resolve())
     extra = extra_inputs(vars(args), static, grid.weights.dtype)
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):
@@ -811,7 +893,7 @@ def main(argv=None):
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
                             "wind_scalars", "carry_hours", "hold_constant_inputs",
                             "start_from", "learning_rate", "own_starts",
-                            "vector_channels", "gradient_products", "block_norm") or v)
+                            "vector_channels", "gradient_products", "block_norm", "linear_guess") or v)
               if (k, v) != ("stages", 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
@@ -820,6 +902,8 @@ def main(argv=None):
            "stats_sha256": hashlib.sha256(stats_file.read_bytes()).hexdigest(),
            "grid_static_sha256": hashlib.sha256(
                (data / "grid_static.npz").read_bytes()).hexdigest()}
+    if args.linear_guess:
+        run["linear_guess_sha256"] = hashlib.sha256(Path(args.linear_guess).read_bytes()).hexdigest()
     if args.conserve_q_width is not None:
         run["loss_on"] = "raw output"       # refuses to resume a run trained through the step
     if args.checkpoint_every_steps:
