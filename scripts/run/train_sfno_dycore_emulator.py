@@ -97,9 +97,9 @@ def split_stores(data_dir):
 
 
 def same_grid(a, b):
-    """Two ``grid_static.npz`` files agree in every entry except
+    """Two ``grid_static.npz`` (paths or opened files) agree in every entry except
     ``source_settings`` (how the samples were generated)."""
-    a, b = np.load(a), np.load(b)
+    a, b = (np.load(f) if isinstance(f, (str, Path)) else f for f in (a, b))
     return sorted(a.files) == sorted(b.files) and all(
         np.array_equal(a[k], b[k]) for k in a.files if k != "source_settings")
 
@@ -373,8 +373,7 @@ class TrainedHidden(eqx.Module):
         stats = dict(np.load(checkpoint.parent / "stats.npz"))
         if run.get("stages", 1) != 1 or run.get("linear_guess") or not run.get("full_truncation"):
             raise SystemExit("a network of one stage with --full-truncation, without a linear guess")
-        trained_on = np.load(Path(run["data"]) / "grid_static.npz")
-        if not all(np.array_equal(trained_on[k], static[k]) for k in static.files):
+        if not same_grid(Path(run["data"]) / "grid_static.npz", static):
             raise SystemExit(f"{checkpoint} was trained on another grid")
         grid = make_grid(static, run["precision"], True)
         model = eqx.filter_eval_shape(lambda m: m, build(

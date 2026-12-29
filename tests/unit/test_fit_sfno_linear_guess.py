@@ -49,7 +49,7 @@ def pairs(tmp_path_factory):
              lon_deg=np.rad2deg(np.asarray(plain.lon)), n_max=6, dealiasing="quadratic",
              surface_height_m=rng.uniform(0.0, 2000.0, shape[:2]).astype(np.float32),
              channels=np.array(names), plev_pa=np.zeros(0), ak_pa=np.linspace(3000.0, 0.0, KM + 1),
-             bk=np.linspace(0.0, 1.0, KM + 1))
+             bk=np.linspace(0.0, 1.0, KM + 1), source_settings=np.array("{}"))
     static = np.load(root / "grid_static.npz")
     grid = trainer.make_grid(static, "double", True)
     noise = lambda s: s * rng.normal(size=shape)                               # noqa: E731
@@ -247,6 +247,8 @@ def test_the_fits_can_use_what_a_trained_network_has_learned(pairs, tmp_path):
     ahead = [np.asarray(trainer.guess_forecast(grid, g, x)) for g in (guess, without)]
     assert np.isfinite(ahead).all() and not np.allclose(*ahead)
 
+    # the same grid, whatever made the samples
+    trainer.TrainedHidden(epoch, dict_file(static, source_settings=np.array("other")), np.float32)
     changed = dict(stats, std=2.0 * stats["std"])
     np.savez(tmp_path / "run/stats.npz", **changed)
     with pytest.raises(SystemExit, match="not the network"):
