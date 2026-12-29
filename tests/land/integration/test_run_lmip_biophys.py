@@ -660,8 +660,8 @@ def test_carbon_only_failure_is_taped_as_reverted_carbon(tmp_path, monkeypatch):
 
 
 def test_layered_snow_takes_over_the_snow_of_a_file_without_layers(tmp_path):
-    """50 mm of snow on ground at 250 K, from a run with one store of snow: five layers as in CLM5 hold it, and next
-    to nothing is lost in four hours."""
+    """50 mm of snow on ground at 250 K, from a run with one store of snow: five layers as in CLM5 hold it.  In four hours next
+    to nothing is lost in the air of 4 C at 67.5 degrees; that of 24 C and 80 % humidity at 22.5 degrees melts some."""
     import jax.numpy as jnp
     from legoesm.land.restart import (
         HYDRAULICS_SOURCE_SURFDATA_COSBY, load_land_restart, save_land_restart, soil_hydraulics_stamp)
@@ -684,7 +684,8 @@ def test_layered_snow_takes_over_the_snow_of_a_file_without_layers(tmp_path):
     assert layers.shape == (32, 5) and meta["metadata"]["snow_scheme"] == "layered"
     np.testing.assert_allclose(layers.sum(axis=1), np.asarray(end.snow_depth), rtol=1e-12)
     frozen = np.asarray(end.T_soil)[:, 0] < 273.0
-    assert frozen.any() and np.asarray(end.snow_depth)[frozen].min() > 45.0
+    cold = np.repeat([True, False, False, True], 8)          # rows from south to north
+    assert frozen[cold].all() and np.abs(np.asarray(end.snow_depth)[cold] - 50.0).max() < 1.0
     assert np.ptp(layers[frozen], axis=1).min() > 1.0       # thin layers on top, not five equal ones
 
 

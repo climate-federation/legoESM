@@ -289,6 +289,7 @@ def compute_two_leaf_canopy_fluxes(
     ground_latent_heat: jnp.ndarray | None = None,  # (ncol,) [J/kg] soil LE charge
     soil_surface_resistance: jnp.ndarray | None = None,  # (ncol,) [s/m]
     ground_bare_weight: jnp.ndarray | None = None,       # (ncol,) [-]
+    ground_snow: jnp.ndarray | None = None,              # (ncol,) [-] snow-covered share
     canopy_light: CanopyLight | None = None,             # (ncol,) each
     ground_roughness: jnp.ndarray | None = None,         # (ncol,) [m]
     thin_ground: bool = False,        # its skin may be a thin layer of snow: see the Picard loop
@@ -568,10 +569,10 @@ def compute_two_leaf_canopy_fluxes(
     q_atm = forcing.q_lowest
     rhoa  = forcing.rho_lowest
     Tv_atm = Ta * (1.0 + _VIRT_T_COEF * q_atm)
-    from legoesm.thermo import latent_heat_vaporization
-    # the L the multilayer inverts (same T)
-    lam   = latent_heat_vaporization(
-        jnp.full_like(T_soil_top, constants.T_freeze) if cc.constant_latent_heat else T_soil_top)
+    from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization
+    # the L of water and ice the multilayer inverts (same T)
+    T_latent = jnp.full_like(T_soil_top, constants.T_freeze) if cc.constant_latent_heat else T_soil_top
+    lam   = latent_heat_vaporization(T_latent)
     Cp    = constants.c_pd
     Ca    = forcing.co2_ppmv
 
@@ -638,6 +639,8 @@ def compute_two_leaf_canopy_fluxes(
                              else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
             lam_air=_bcast(lam) if cc.constant_latent_heat else None,
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
+            ground_snow=None if ground_snow is None else _bcast(ground_snow),
+            lam_snow=None if ground_snow is None else latent_heat_sublimation(T_latent),
             leaf_share=leaf_share,
             ground_bare_weight=(None if ground_bare_weight is None
                                 else _bcast(ground_bare_weight)),
@@ -945,6 +948,7 @@ def compute_two_leaf_canopy_fluxes(
         LE_wet_canopy=LE_wet_canopy_d,
         sw_ground=sw_rt.ASW_Soil,
         LE_soil=LE_Soil,
+        LE_snow=fluxes_per_col.get("LE_snow"),
         H_canopy=H_canopy_d,
         H_soil=H_Soil,
         Rn_canopy=Rn_canopy_d,
