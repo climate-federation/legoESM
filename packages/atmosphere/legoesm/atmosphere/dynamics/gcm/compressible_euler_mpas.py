@@ -719,11 +719,13 @@ def mpas_acoustic_substeps(
             pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
             theta_pgf = theta_total
             theta_b = theta_p_c
+            rho_air = rho_total
         else:
             pi_p = compute_exner_perturbation(
                 rho_p_c, theta_p_c + _moist[0], height_coord)
             theta_pgf = _moist[1]
             theta_b = theta_p_c + (_moist[1] - theta_total)
+            rho_air = rho_total * ((theta_total + _moist[0]) / _moist[1])  # rho (1 + q_t)
 
         # --- Forward: update u ---
         # du/dt = -c_p theta_eff grad_z pi'.  On sloping levels grad_z pi' =
@@ -804,15 +806,16 @@ def mpas_acoustic_substeps(
                 s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
 
         if sound_damping > 0:
-            # The substep's change of rho theta, as a pressure: momentum is
-            # only exchanged.  Heating counts, as in MPAS-A: air that expands
-            # at constant pressure is not sound.
+            # The substep's change of rho theta, as a pressure on the air with
+            # its water: momentum is only exchanged.  Heating counts, as in
+            # MPAS-A: air that expands at constant pressure is not sound.
             d_rt = -(div_h_theta + vert_theta) / J[:, None]
             if slow_in_loop:
                 d_rt = d_rt + s_rt
             p_d = -damping_speed * dt_s * d_rt / theta_raw
-            u_new = u_new + (p_d[c2] - p_d[c1]) / cell_to_edge_avg_3d(rho_total, mesh)
-            w_new = w_new.at[:, 1:-1].add((p_d[:, :-1] - p_d[:, 1:]) / rho_half)
+            u_new = u_new + (p_d[c2] - p_d[c1]) / cell_to_edge_avg_3d(rho_air, mesh)
+            w_new = w_new.at[:, 1:-1].add((p_d[:, :-1] - p_d[:, 1:]) / (
+                0.5 * (rho_air[:, :-1] + rho_air[:, 1:])))
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)

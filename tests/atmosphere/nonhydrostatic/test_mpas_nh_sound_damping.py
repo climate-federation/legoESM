@@ -42,12 +42,16 @@ def test_filter_is_mpas_as_and_on_by_default():
         _tc2a(2, 6, cfg={"sound_damping": -0.1})
 
 
-def test_filter_exchanges_momentum_like_a_pressure():
+@pytest.mark.parametrize("vapour", [0.0, 0.02])
+def test_filter_exchanges_momentum_like_a_pressure(vapour):
     """One substep of a random state over the mountain: rho and theta are those
-    without the filter; rho du and rho dw are differences of one cell field,
-    -sound_damping * c_s * d(rho theta)/theta."""
+    without the filter; the air's mass, water included, times du and dw are
+    differences of one cell field, -sound_damping * c_s * d(rho theta)/theta."""
     model, state = _tc2a(3, 12)
     rng = np.random.default_rng(0)
+    q = vapour * rng.random((*state.rho_prime.data.shape, 1))
+    if vapour:
+        state = state._replace(tracers=state.tracers.replace(data=jnp.asarray(q)))
     state = state._replace(
         u=state.u.replace(data=state.u.data + jnp.asarray(rng.standard_normal(state.u.data.shape))),
         theta_prime=state.theta_prime.replace(data=state.theta_prime.data + 1e-2 * jnp.asarray(
@@ -62,6 +66,7 @@ def test_filter_exchanges_momentum_like_a_pressure():
     rho, th = rho0 + np.asarray(state.rho_prime.data), th0 + np.asarray(state.theta_prime.data)
     new = (rho0 + np.asarray(off.rho_prime.data)) * (th0 + np.asarray(off.theta_prime.data))
     p = -ALPHA * _sound_speed(model) * (new - rho * th) / th
+    rho = rho * (1.0 + q[..., 0])
     c1, c2 = np.asarray(model.mesh.cellsOnEdge)
     du, dw = (np.asarray(getattr(on, f).data - getattr(off, f).data) for f in ("u", "w"))
     np.testing.assert_allclose(0.5 * (rho[c1] + rho[c2]) * du, p[c2] - p[c1],
