@@ -365,13 +365,13 @@ def test_aimip_nn_variant_overlays_declare_no_classical_scheme(overlay_rel):
 
 
 def test_aimip_scale_sfno_full_neutralizes_unsupported_features():
-    """sfno_full's training loop supports neither the rollout curriculum
-    nor chunked streaming; its scale overlay must neutralize the base
-    keys (silent-ignore is the failure mode)."""
+    """sfno_full's training loop has no chunked streaming; its scale overlay
+    must neutralize the base keys (silent-ignore is the failure mode).  It
+    does run the rollout curriculum, so the base schedule must survive."""
     base = _yaml("config/aimip/scale/base_t106_allyears.yaml")
     full = _yaml("config/aimip/scale/variant_sfno_full.yaml")
     merged = {**base, **full}
-    assert merged["aimip_rollout_curriculum"] is None
+    assert merged["aimip_rollout_curriculum"] == base["aimip_rollout_curriculum"]
     assert merged["aimip_chunk_windows"] == 0
     assert merged["aimip_chunk_prefetch"] is False
     assert merged["dt_sfno"] == 21600.0

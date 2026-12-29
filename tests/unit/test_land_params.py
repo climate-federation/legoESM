@@ -125,6 +125,12 @@ class TestLandSurfaceParams:
 # =====================================================================
 
 class TestCLM5Table:
+    def test_two_compilations_in_one_process(self):
+        """The table must not remember the first compilation (#3332). First in this file:
+        a call outside of jit would fill such a memory with a harmless array."""
+        first, second = (jax.jit(lambda x: x * clm5_pft_table())(2.0) for _ in range(2))
+        assert jnp.array_equal(first, second)
+
     def test_shape(self):
         table = clm5_pft_table()
         assert table.shape == (N_PFT_CLM5, N_PARAMS)

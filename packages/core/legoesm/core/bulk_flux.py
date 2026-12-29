@@ -3154,7 +3154,7 @@ def nemo_si3_constant_fluxes(
     """
     from legoesm.thermo import nemo_si3_saturation_over_ice
 
-    wind = jnp.sqrt(u_air * u_air + v_air * v_air)
+    wind = _safe_sqrt(u_air * u_air + v_air * v_air)
     theta_ice = T_ice * (
         constants.p_ref / p_surface
     ) ** (constants.R_gas_molar / (constants.M_dry_air * constants.c_p_dry_air_nemo))

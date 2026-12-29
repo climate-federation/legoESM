@@ -402,13 +402,10 @@ def is_c4_pft_id(pft_id):
     )
 
 
-# Lazy-converted to jnp array on first use to avoid import-time JAX init
-_clm5_table_cache: jnp.ndarray | None = None
-
-
 def clm5_pft_table() -> jnp.ndarray:
-    """Return the CLM5 PFT lookup table as ``(17, 12)`` jnp.ndarray."""
-    global _clm5_table_cache
-    if _clm5_table_cache is None:
-        _clm5_table_cache = jnp.array(_CLM5_PFT_TABLE_RAW)
-    return _clm5_table_cache
+    """Return the CLM5 PFT lookup table as ``(17, 12)`` jnp.ndarray.
+
+    Not cached: a cache filled inside ``jax.jit`` keeps that compilation's traced
+    array and breaks the next one (#3332).
+    """
+    return jnp.array(_CLM5_PFT_TABLE_RAW)

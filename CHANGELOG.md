@@ -114,6 +114,14 @@ All notable changes to legoESM. Format roughly follows
   the two options; the FESOM and MPAS production cards do not use the stage. `nemo_advective` with that
   option and WENO momentum advection, which would still lose the part, is refused.
 
+- **Tripole OMIP production card: a current that is uniform in the vertical is left alone by both shares of
+  the NEMO vertical momentum term (#2525).** With `adaptive_implicit_vertadv` and
+  `vertical_momentum_scheme="nemo_advective"` the part of the term that is solved implicitly was a flux,
+  `-d(w u)/dz`, next to `-w du/dz` in the explicit part. Both are `-w du/dz` now, as in NEMO 5, with the same
+  area-weighted `w`; the split now also counts the water a level receives.
+  **Results change** where that split is active, for `orca1_faithful_card.sbatch` and any other lat-lon or
+  tripole run that combines the two options.
+
 - **Cube grid: winds at the cube corners, gradient at the north pole.** On the
   FV3 grid (`gnomonic="ed"`, the cube ocean's grid) `center_to_dgrid_vector`
   read the halo wind next to each cube corner half a cell off and averaged in a
@@ -136,6 +144,16 @@ All notable changes to legoESM. Format roughly follows
   exception on every cube: the `smc03` pressure scheme with partial bottom cells
   takes its reference depth across an edge from the true neighbour cells, no
   longer from a blend with the fill value of rock cells.
+
+- **Sea ice on the cube and the lat-lon grid: transport no longer makes ice.** The flux through
+  a cell face used the wind along a grid line, which on the cube meets the face at
+  60 to 120 degrees; each panel computed its own flux through a common edge; and
+  beside open water a cell could give more ice than it had, which the cut at zero
+  then replaced. A patch that slid along a cube edge gained 16 % of its volume in
+  20 days, one that passed a cube corner 41 %, at any resolution (#3319). The
+  lat-lon grid had the third fault: a sharp disc gained 2 to 7 %. The books now
+  close to round-off without a fixer. Results change for every run that moves ice
+  on a cube or a lat-lon grid (`transport="advect"`), not on MPAS or the tripole.
 
 - **Keep multilayer land state and MPAS land outputs in the policy storage dtype under `JAX_ENABLE_X64=1`.**
   `init_multilayer_land_state` now accepts an optional floating-point `dtype`
