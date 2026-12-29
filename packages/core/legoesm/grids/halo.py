@@ -186,19 +186,6 @@ def compute_halo_interp_offsets(n: int) -> jnp.ndarray:
     return _compute_halo_interp_offsets_hN(n, 1)[:, :, 0, :]
 
 
-def _ed_indomain_boundary_strip(arr, edge, n, ext):
-    """In-domain boundary strip (length n, ascending array order) of an
-    ``(M, M)`` padded gnomonic_ed face, in-domain block ``[ext:ext+n]``."""
-    if edge == WEST:
-        return arr[ext, ext:ext + n]
-    elif edge == EAST:
-        return arr[ext + n - 1, ext:ext + n]
-    elif edge == SOUTH:
-        return arr[ext:ext + n, ext]
-    else:  # NORTH
-        return arr[ext:ext + n, ext + n - 1]
-
-
 def _ed_halo_strip(arr, edge, n, ext, depth):
     """Halo strip at ``depth`` cells beyond ``edge`` (depth 0 = adjacent to the
     in-domain boundary), length n, ascending array order."""
@@ -217,11 +204,16 @@ def _compute_halo_interp_offsets_ed_hN(n: int, halo: int) -> jnp.ndarray:
 
     Position-matching on the actual extended gnomonic_ed cell centres
     (`gnomonic_ed_padded_centers`, which extend cleanly into the halo): each
-    halo cell (depth 0..halo-1 beyond an edge) is matched to its neighbour's
-    in-domain edge strip via a parabola-vertex fit on great-circle distance,
-    giving the true fractional index; ``δ = frac − j``.  gnomonic_ed-specific
-    (the equiangular analytic offsets are the wrong geometry — codex gating
-    blocker).
+    halo cell (depth 0..halo-1 beyond an edge) is matched to the neighbour's
+    row at the same depth, the row the exchange reads, via a parabola-vertex
+    fit on great-circle distance, giving the true fractional index;
+    ``δ = frac − j``.  gnomonic_ed-specific (the equiangular analytic offsets
+    are the wrong geometry — codex gating blocker).
+
+    The first halo cell beside a cube corner lies ``w`` (just under half a
+    cell) inside the neighbour's end cell.  Its index is stored mirrored about
+    that end, ``-w`` or ``n - 1 + w``, which selects the two-point rule of
+    :func:`strip_weights`.
     """
     from legoesm.grids.cubed_sphere import gnomonic_ed_padded_centers
 
@@ -232,6 +224,7 @@ def _compute_halo_interp_offsets_ed_hN(n: int, halo: int) -> jnp.ndarray:
     xyz = np.stack([
         np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)
     ], axis=-1)
+    cells = xyz[:, ext:ext + n, ext:ext + n]
 
     edges = [WEST, EAST, SOUTH, NORTH]
     offsets = np.zeros((6, 4, halo, n), dtype=np.float64)
@@ -239,21 +232,23 @@ def _compute_halo_interp_offsets_ed_hN(n: int, halo: int) -> jnp.ndarray:
     for face in range(6):
         for edge_idx, edge in enumerate(edges):
             nbr_face, nbr_edge, is_reversed = CONNECTIVITY[face][edge]
-            nbr_strip = _ed_indomain_boundary_strip(xyz[nbr_face], nbr_edge, n, ext)
             for depth in range(halo):
+                nbr_strip = extract_edge_strip_at_depth(
+                    cells, nbr_face, nbr_edge, depth)
                 halo_strip = _ed_halo_strip(xyz[face], edge, n, ext, depth)
                 for j in range(n):
                     d2 = np.sum((nbr_strip - halo_strip[j][None, :]) ** 2, axis=1)
                     k = int(np.argmin(d2))
-                    if 0 < k < n - 1:
-                        dl, dc, dr = d2[k - 1], d2[k], d2[k + 1]
+                    frac = float(k)
+                    if n > 2:
+                        c = min(max(k, 1), n - 2)  # fit on three cells of the strip
+                        dl, dc, dr = d2[c - 1], d2[c], d2[c + 1]
                         denom = dl - 2.0 * dc + dr
                         delta = (0.5 * (dl - dr) / denom
                                  if abs(denom) > 1e-30 else 0.0)
-                        delta = float(np.clip(delta, -1.0, 1.0))
-                    else:
-                        delta = 0.0
-                    frac = k + delta
+                        frac = c + float(np.clip(delta, -1.0, 1.0))
+                        if k != c:                 # beside a cube corner
+                            frac = 2 * k - frac
                     if is_reversed:
                         frac = (n - 1) - frac
                     offsets[face, edge_idx, depth, j] = frac - j
@@ -375,16 +370,42 @@ def _compute_halo_interp_offsets_hN(n: int, halo: int) -> jnp.ndarray:
     return jnp.array(offsets, dtype=jnp.float64)
 
 
+def strip_weights(
+    idx: jax.Array, n: int, dtype,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Stencil centre ``jc`` and the weights of the cells {jc-1, jc, jc+1} that
+    read an edge strip of ``n`` cells at the fractional indices ``idx``.
+
+    Inside the strip: 3-point quadratic Lagrange around the nearest cell, with
+    ``jc`` clamped to [1, n-2] to keep all three cells in bounds.  One weight
+    is negative between two cells, down to -1/8.
+
+    An index ``w <= 1`` cells outside the strip reads the position ``w`` INSIDE
+    that end by linear interpolation: weight ``1 - w`` on the end cell and
+    ``w`` on the next, never negative.  The ``ed`` grid stores the halo cell
+    beside a cube corner this way.  A 3-point stencil is one-sided there, and
+    its negative weight could turn a positive thickness or ice volume negative.
+    """
+    inside = jnp.clip(idx, 0.0, n - 1.0)
+    jc = jnp.clip(jnp.round(inside).astype(jnp.int32), 1, n - 2)
+    # Promote f to the data dtype so the weights have full precision.  With
+    # float32 offsets + float64 data, float32 weights sum to 1 ± O(1e-7),
+    # causing ~0.06 Pa error for 6e5 Pa fields.
+    f = (inside - jc.astype(idx.dtype)).astype(dtype)
+    # w is 0 inside the strip.  At an end f = -1 or 1: the 3-point weights are
+    # 1 on the end cell and 0 on the others, and w moves to its neighbour.
+    w = jnp.abs(idx - inside).astype(dtype)
+    return (jc, 0.5 * f * (f - 1.0) * (1.0 - w), 1.0 - f * f + w,
+            0.5 * f * (f + 1.0) * (1.0 - w))
+
+
 def interp_strip(strip: jax.Array, offsets_1d: jax.Array) -> jax.Array:
     """Interpolate *strip* at positions ``j + offsets_1d[j]``.
 
     Uses 3-point quadratic Lagrange interpolation, giving O(dx^3) value
-    accuracy and O(dx^2) gradient accuracy.  Falls back to linear for
-    very short strips (n < 3).
-
-    The quadratic stencil uses points {jc-1, jc, jc+1} where jc is the
-    nearest integer.  The stencil centre is clamped to [1, n-2] to keep
-    all three indices in bounds.
+    accuracy and O(dx^2) gradient accuracy (:func:`strip_weights`, also for
+    positions outside the strip).  Falls back to linear for very short
+    strips (n < 3).
 
     Parameters
     ----------
@@ -399,7 +420,6 @@ def interp_strip(strip: jax.Array, offsets_1d: jax.Array) -> jax.Array:
     """
     n = strip.shape[0]
     idx = jnp.arange(n, dtype=offsets_1d.dtype) + offsets_1d
-    idx = jnp.clip(idx, 0.0, n - 1.0)
 
     # Iter-724: support 4D strips `(n, nlev)` by broadcasting weights
     # along a trailing level axis.  Prior to iter-724 this function
@@ -411,21 +431,14 @@ def interp_strip(strip: jax.Array, offsets_1d: jax.Array) -> jax.Array:
 
     if n < 3:
         # Fall back to linear for very coarse grids
+        idx = jnp.clip(idx, 0.0, n - 1.0)
         lo = jnp.clip(jnp.floor(idx).astype(jnp.int32), 0, n - 2)
         w = jnp.clip(idx - lo.astype(offsets_1d.dtype), 0.0, 1.0)
         w_b = w.reshape(broadcast_shape)
         return ((1.0 - w_b) * strip[lo] + w_b * strip[lo + 1]).astype(strip.dtype)
 
-    # 3-point Lagrange: stencil centre clamped to [1, n-2] so all
-    # three indices {jc-1, jc, jc+1} are in bounds.
-    jc = jnp.clip(jnp.round(idx).astype(jnp.int32), 1, n - 2)
-    # Promote f to strip dtype so Lagrange weights have full precision.
-    # With float32 offsets + float64 data, the float32 weights have
-    # sum(w) = 1 ± O(1e-7), causing ~0.06 Pa error for 6e5 Pa fields.
-    f = (idx - jc.astype(offsets_1d.dtype)).astype(strip.dtype)
-    c_m1 = (0.5 * f * (f - 1.0)).reshape(broadcast_shape)
-    c_0 = (1.0 - f * f).reshape(broadcast_shape)
-    c_p1 = (0.5 * f * (f + 1.0)).reshape(broadcast_shape)
+    jc, *weights = strip_weights(idx, n, strip.dtype)
+    c_m1, c_0, c_p1 = (c.reshape(broadcast_shape) for c in weights)
     interp = c_m1 * strip[jc - 1] + c_0 * strip[jc] + c_p1 * strip[jc + 1]
     return interp.astype(strip.dtype)
 
@@ -983,15 +996,8 @@ def pad_halo_local_4d(
         strip_base = jnp.repeat(jnp.arange(24) * n_int, n_int)
         j_local = jnp.tile(jnp.arange(n_int), 24)
 
-        frac = j_local + flat_offsets
-        frac = jnp.clip(frac, 0.0, n_int - 1.0)
-
-        jc = jnp.clip(jnp.round(frac).astype(jnp.int32), 1, n_int - 2)
-        # Promote f to data dtype so Lagrange weights have full precision.
-        f = (frac - jc.astype(frac.dtype)).astype(data.dtype)
-        c_m1 = 0.5 * f * (f - 1.0)
-        c_0 = 1.0 - f * f
-        c_p1 = 0.5 * f * (f + 1.0)
+        jc, c_m1, c_0, c_p1 = strip_weights(
+            j_local + flat_offsets, n_int, data.dtype)
 
         _sf = jnp.asarray(src_f)
         _si = jnp.asarray(src_i)
@@ -1346,17 +1352,8 @@ def pad_halo_local(
         strip_base = jnp.repeat(jnp.arange(24) * n_int, n_int)  # (24*n,)
         j_local = jnp.tile(jnp.arange(n_int), 24)  # position within strip
 
-        frac = j_local + flat_offsets
-        frac = jnp.clip(frac, 0.0, n_int - 1.0)
-
-        # 3-point Lagrange stencil centered at jc = round(frac)
-        jc = jnp.clip(jnp.round(frac).astype(jnp.int32), 1, n_int - 2)
-        # Promote f to data dtype so Lagrange weights have full precision.
-        f = (frac - jc.astype(frac.dtype)).astype(data.dtype)
-        # Lagrange basis polynomials for nodes {jc-1, jc, jc+1}:
-        c_m1 = 0.5 * f * (f - 1.0)
-        c_0 = 1.0 - f * f
-        c_p1 = 0.5 * f * (f + 1.0)
+        jc, c_m1, c_0, c_p1 = strip_weights(
+            j_local + flat_offsets, n_int, data.dtype)
 
         # Map strip-local indices to global data indices.
         _sf = jnp.asarray(src_f)

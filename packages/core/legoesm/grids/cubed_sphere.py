@@ -125,6 +125,11 @@ class CubedSphereGrid(NamedTuple):
         Half dx on halo=2 extended grid, shape (6, n+4, n+4).
     hy_ext_h2 : jax.Array
         Half dy on halo=2 extended grid, shape (6, n+4, n+4).
+    halo_interp_offsets : jax.Array
+        Interpolation offsets for halo=1 exchange, shape (6, 4, n): the index
+        read on the neighbour's strip minus j.  On the ``ed`` grid the two ends
+        point outside the strip and select the two-point rule
+        (:func:`~legoesm.grids.halo.strip_weights`).
     halo_interp_offsets_h2 : jax.Array
         Interpolation offsets for halo=2 exchange, shape (6, 4, 2, n).
     halo_interp_offsets_h3 : jax.Array

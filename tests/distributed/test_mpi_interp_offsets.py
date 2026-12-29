@@ -27,6 +27,9 @@ MPI = pytest.importorskip("mpi4py.MPI")
 
 from legoesm.grids.halo import (
     compute_halo_interp_offsets,
+    compute_halo_interp_offsets_ed,
+    compute_halo_interp_offsets_ed_h2,
+    compute_halo_interp_offsets_ed_h3,
     compute_halo_interp_offsets_h2,
     compute_halo_interp_offsets_h3,
     get_halo_backend,
@@ -88,11 +91,13 @@ def _owned_faces_match(
 class TestPadHaloMPIInterpOffsets:
     """Scalar 2D ``pad_halo`` with ``interp_offsets`` under MPI."""
 
-    def test_h1_matches_local(self):
+    @pytest.mark.parametrize("build", [
+        compute_halo_interp_offsets, compute_halo_interp_offsets_ed])
+    def test_h1_matches_local(self, build):
         topology, _ = _build_face_only_topology()
         n = 8
         data = _gaussian_field(n)
-        offsets = compute_halo_interp_offsets(n)
+        offsets = build(n)
 
         set_halo_backend("local")
         ref = pad_halo(data, interp_offsets=offsets)
@@ -105,11 +110,13 @@ class TestPadHaloMPIInterpOffsets:
             "MPI pad_halo(h1) with offsets ≠ local",
         )
 
-    def test_h2_matches_local(self):
+    @pytest.mark.parametrize("build", [
+        compute_halo_interp_offsets_h2, compute_halo_interp_offsets_ed_h2])
+    def test_h2_matches_local(self, build):
         topology, _ = _build_face_only_topology()
         n = 8
         data = _gaussian_field(n)
-        offsets = compute_halo_interp_offsets_h2(n)
+        offsets = build(n)
 
         set_halo_backend("local")
         ref = pad_halo(data, halo=2, interp_offsets=offsets)
@@ -122,11 +129,13 @@ class TestPadHaloMPIInterpOffsets:
             "MPI pad_halo(h2) with offsets ≠ local",
         )
 
-    def test_h3_matches_local(self):
+    @pytest.mark.parametrize("build", [
+        compute_halo_interp_offsets_h3, compute_halo_interp_offsets_ed_h3])
+    def test_h3_matches_local(self, build):
         topology, _ = _build_face_only_topology()
         n = 8
         data = _gaussian_field(n)
-        offsets = compute_halo_interp_offsets_h3(n)
+        offsets = build(n)
 
         set_halo_backend("local")
         ref = pad_halo(data, halo=3, interp_offsets=offsets)
@@ -143,11 +152,13 @@ class TestPadHaloMPIInterpOffsets:
 class TestPadHalo4DMPIInterpOffsets:
     """4D ``pad_halo_4d`` with ``interp_offsets`` under MPI."""
 
-    def test_h1_matches_local(self):
+    @pytest.mark.parametrize("build", [
+        compute_halo_interp_offsets, compute_halo_interp_offsets_ed])
+    def test_h1_matches_local(self, build):
         topology, _ = _build_face_only_topology()
         n, nlev = 8, 5
         data = _gaussian_field(n, nlev)
-        offsets = compute_halo_interp_offsets(n)
+        offsets = build(n)
 
         set_halo_backend("local")
         ref = pad_halo_4d(data, interp_offsets=offsets)
@@ -160,11 +171,13 @@ class TestPadHalo4DMPIInterpOffsets:
             "MPI pad_halo_4d(h1) with offsets ≠ local",
         )
 
-    def test_h2_matches_local(self):
+    @pytest.mark.parametrize("build", [
+        compute_halo_interp_offsets_h2, compute_halo_interp_offsets_ed_h2])
+    def test_h2_matches_local(self, build):
         topology, _ = _build_face_only_topology()
         n, nlev = 8, 5
         data = _gaussian_field(n, nlev)
-        offsets = compute_halo_interp_offsets_h2(n)
+        offsets = build(n)
 
         set_halo_backend("local")
         ref = pad_halo_4d(data, halo=2, interp_offsets=offsets)
@@ -177,11 +190,13 @@ class TestPadHalo4DMPIInterpOffsets:
             "MPI pad_halo_4d(h2) with offsets ≠ local",
         )
 
-    def test_h3_matches_local(self):
+    @pytest.mark.parametrize("build", [
+        compute_halo_interp_offsets_h3, compute_halo_interp_offsets_ed_h3])
+    def test_h3_matches_local(self, build):
         topology, _ = _build_face_only_topology()
         n, nlev = 8, 5
         data = _gaussian_field(n, nlev)
-        offsets = compute_halo_interp_offsets_h3(n)
+        offsets = build(n)
 
         set_halo_backend("local")
         ref = pad_halo_4d(data, halo=3, interp_offsets=offsets)
