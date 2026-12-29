@@ -5,6 +5,12 @@ bookkeeping land-use flux. Global and band totals (north > 30N, tropics,
 south < 30S) per year 1990-2025 for both GCB SLAND definitions (S2, and
 S3-S4+S0). legoESM-land output is compared against these means.
 
+The sums of these maps are NOT the budget's totals: on the common grid some models'
+fluxes lack their land mask (note in the map file). For 2016-2025 they give 3.05
+(S3-S4+S0) PgC/yr where the budget has 2.38 +- 0.84, 2.52 after its adjustments
+(Global_Carbon_Budget_v2026.xlsx, sheet "Terrestrial Sink"). Use the maps for
+patterns and the workbook for totals.
+
 Instrument check: the decadal SLAND map's global total must equal the
 2016-2025 mean of the annual SLAND (S3-S4+S0) maps' totals to TOTAL_TOL.
 
@@ -100,7 +106,7 @@ def main(argv=None) -> int:
     decadal = totals[maps[0][0]]
     rel = abs(decadal - annual_mean) / abs(decadal)
 
-    lines = [f"GCB2026 DGVM ensemble mean, {WINDOW[0]}-{WINDOW[1]} mean, PgC/yr"]
+    lines = [f"GCB2026 DGVM ensemble mean, {WINDOW[0]}-{WINDOW[1]} mean, sums of the maps (not the budget's totals, see the script), PgC/yr"]
     lines += [f"  {t}: {v:+.3f}" for t, v in totals.items()]
     for label, s in series.items():
         lines.append(f"  SLAND {label}: " + ", ".join(f"{k} {v[win].mean():+.3f}" for k, v in s.items()))
@@ -118,7 +124,7 @@ def main(argv=None) -> int:
         im = ax.pcolormesh(lo, la, f, transform=ccrs.PlateCarree(), cmap="RdBu_r" if "emission" in t else "RdBu",
                            vmin=-vmax, vmax=vmax, shading="auto")
         ax.coastlines(lw=0.4)
-        ax.set_title(f"{t}\n{WINDOW[0]}-{WINDOW[1]} mean, total {totals[t]:+.2f} PgC/yr", fontsize=10)
+        ax.set_title(f"{t}\n{WINDOW[0]}-{WINDOW[1]} mean, sum of the map {totals[t]:+.2f} PgC/yr", fontsize=10)
         fig.colorbar(im, ax=ax, shrink=0.7, label="gC m$^{-2}$ yr$^{-1}$")
     fig.suptitle("GCB2026 reference maps (DGVM ensemble mean; land use: BLUE/LUCE/OSCAR mean)")
     fig.savefig(a.out_dir / "gcb2026_reference_maps.png", dpi=150, bbox_inches="tight")
@@ -130,7 +136,7 @@ def main(argv=None) -> int:
             ax.plot(years, v, color=c, lw=2.2 if k == "Global" else 1.4, label=f"{k} ({v[win].mean():+.2f})")
         ax.axhline(0, color="k", lw=0.5)
         ax.axvspan(WINDOW[0] - 0.5, WINDOW[1] + 0.5, color="0.9", zorder=0)
-        ax.set(title=f"Land sink, GCB2026 DGVM mean, SLAND = {label}", xlabel="year", ylabel="PgC/yr (uptake +)")
+        ax.set(title=f"Land sink, GCB2026 DGVM mean, SLAND = {label}, sums of the maps", xlabel="year", ylabel="PgC/yr (uptake +)")
         ax.legend(fontsize=8, title=f"{WINDOW[0]}-{WINDOW[1]} mean", title_fontsize=8, loc="upper left")
     fig.tight_layout()
     fig.savefig(a.out_dir / "gcb2026_reference_global.png", dpi=150, bbox_inches="tight")
