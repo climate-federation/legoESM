@@ -800,7 +800,8 @@ class TestCreateExperimentConfig(unittest.TestCase):
         """Overrides are applied to the config."""
         from legoesm.forcing.experiments import create_experiment_config
 
-        cfg = create_experiment_config("piControl", resolution=48, dt=300.0)
+        cfg = create_experiment_config(
+            "piControl", grid_type="cubed_sphere", resolution=48, dt=300.0)
         # create_experiment_config now returns ExperimentConfig (canonical)
         # where resolution lives under grid and dt under dycore.
         self.assertEqual(cfg.grid.resolution, 48)
