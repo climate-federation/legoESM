@@ -153,6 +153,46 @@ def test_momentum_of_the_physics_is_kept_and_of_a_tilted_planet():
     np.testing.assert_allclose(gained, 5 * 10.0 * 1e-4, rtol=1e-6)
 
 
+def test_the_heat_counts_the_rotation_as_it_is_stored():
+    """Three coefficients per level hold a rotation about any axis and round on their
+    own: the wind of what was stored, from the core's patterns and from the transform."""
+    model, s = _setup()
+    g = model.grid
+    noise = np.random.default_rng(0).standard_normal((2, g.n_sh, 12))
+    d = jnp.asarray(noise[0] + 1j * noise[1] * (np.asarray(g.ms) != 0)[:, None]
+                    ) * (g.ls == 1)[:, None]
+    for x, y in zip(model._rotation_wind(d), uv_from_vordiv_3d(g, d, jnp.zeros_like(d))):
+        np.testing.assert_allclose(x, y / g.cos_lat[:, None, None], rtol=0,
+                                   atol=1e-13 * float(jnp.max(jnp.abs(x))))
+
+
+def test_float32_keeps_momentum_and_energy_on_a_tilted_planet():
+    """Measured in float64 on the stored states: without what each level hands to the
+    next, 1e-7 m/s and more a step."""
+    tilt = (0.6, 0.0, 0.8)
+    wide, s = _setup(**SPONGE)
+    g64 = wide.grid
+    f = 2.0 * c.Omega * (tilt[0] * jnp.cos(g64.lat2d) * jnp.cos(g64.lon2d)
+                         + tilt[2] * jnp.sin(g64.lat2d))
+    g32 = create_gaussian_grid(10, run_dtype=jnp.float32)
+    model = nh.SpectralCompressibleEulerModel(
+        g32._replace(f=f.astype(jnp.float32)), wide.height_coord, wide.terrain_metric,
+        wide.config)
+    s = jax.tree.map(lambda x: x.astype(
+        jnp.complex64 if jnp.iscomplexobj(x) else jnp.float32), s)
+
+    def fp64(x):
+        return jax.tree.map(lambda y: y.astype(
+            jnp.complex128 if jnp.iscomplexobj(y) else jnp.float64), x)
+    end = _run(model, s, 10)
+    assert end.vor_hat.data.dtype == jnp.complex64
+    a, b = (_momentum(wide, fp64(x), tilt) for x in (s, end))
+    drift, energy = abs(b[0] - a[0]) / a[2], abs(_change(wide, fp64(s), fp64(end)))
+    print("m/s %.2e, energy %.2e" % (drift, energy))
+    assert drift < 5e-8
+    assert energy < 1e-9
+
+
 def test_the_momentum_return_is_differentiable():
     model, s = _setup(1000.0)
 

@@ -981,7 +981,8 @@ diagnostics; see "Known debt"):
   it the wind turns with the planet at the stage's velocity and the air moves at
   the substeps'.  Its float32 state stores one wind coefficient per level, whose
   last digit is larger than the rotation of a step: each level hands what its
-  storage drops to the next one (3.1e-6 to 3.6e-9 m/s in 20 steps).  The gate holds these too, with the return switched off
+  storage drops to the next one (3.1e-6 to 1.5e-9 m/s in 20 steps); lost is what the
+  thin top layer drops, at most 3e-9 m/s a step on 20 levels.  The gate holds these too, with the return switched off
   (`momentum_unreturned_max`, `test_momentum_before_the_return`), so a scheme that
   gets worse cannot hide behind the return.  An atmosphere at rest over a mountain, 30 K warmer than the reference
   profile, gains 1.5e-9 m/s per step from the return; its own truncation drives
