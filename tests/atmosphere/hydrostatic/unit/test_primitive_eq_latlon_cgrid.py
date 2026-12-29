@@ -802,7 +802,8 @@ class TestTracerTransport:
         assert jnp.allclose(state.tracers["q_v"], 0.01, atol=1e-8)
 
     def test_physics_tracer_tendency_applied(self, grid, sigma):
-        """Physics dq_v/dt = +1 s^-1 for one step must change q_v by exactly dt."""
+        """Physics dq_v/dt brings dt * dq_v/dt of the layer mass as water, and
+        the air gets heavier by it (``apply_physics_water_mass``)."""
         from legoesm.core.state import HydrostaticState, HydrostaticTendencies
         from legoesm.core.field import Field
 
@@ -817,7 +818,7 @@ class TestTracerTransport:
         dims_2d = ("lat", "lon")
 
         def dummy_physics(hs):
-            """Return +1 s^-1 tendency for q_v, zero for everything else."""
+            """Return +1e-3 s^-1 tendency for q_v, zero for everything else."""
             zeros_3d = jnp.zeros((n_lat, n_lon, nlev))
             zeros_2d = jnp.zeros((n_lat, n_lon))
             return HydrostaticTendencies(
@@ -827,7 +828,7 @@ class TestTracerTransport:
                 dphis_dt=Field(data=zeros_2d, name="dphis_dt", dims=dims_2d, units="m2/s3"),
                 dv_dt=Field(data=zeros_3d, name="dv_dt", dims=dims_3d, units="m/s2"),
                 tracer_tendencies={
-                    "q_v": Field(data=jnp.ones((n_lat, n_lon, nlev)),
+                    "q_v": Field(data=jnp.full((n_lat, n_lon, nlev), 1e-3),
                                  name="dq_v_dt", dims=dims_3d, units="1/s"),
                 },
             )
@@ -835,11 +836,11 @@ class TestTracerTransport:
         dt = 1.0
         state_new = model.step(state, dt, physics_fn=dummy_physics)
 
-        expected = dt * 1.0  # dq_v/dt = 1, applied for dt seconds
-        assert "q_v" in state_new.tracers
-        assert jnp.allclose(state_new.tracers["q_v"], expected, atol=1e-10), (
-            f"q_v should be {expected}, got {float(jnp.mean(state_new.tracers['q_v']))}"
-        )
+        added = dt * 1e-3 * sigma.layer_thickness_dp(state.p_s)
+        np.testing.assert_allclose(state_new.p_s, state.p_s + added.sum(-1), rtol=1e-12)
+        np.testing.assert_allclose(
+            state_new.tracers["q_v"] * sigma.layer_thickness_dp(state_new.p_s),
+            added, rtol=1e-12)
 
 
 # ==============================================================================

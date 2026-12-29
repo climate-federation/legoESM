@@ -65,7 +65,7 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
     CGridLatLonPrimitiveEquationModel,
 )
 
-N_LAT = 16
+N_LAT = 24   # 8 bands need 3 rows each (PPM halo 3)
 N_LON = 16
 NLEV = 4
 
@@ -215,6 +215,9 @@ def _census_and_run(mesh, env_val, monkeypatch, n_steps=2,
     c0 = sas.shard_state_atm_latlon(state, mesh)
     hlo = jax.jit(lambda c, dt: step(c, dt)).lower(c0, 60.0).compile().as_text()
     n_cp = len(re.findall(r"collective-permute(?:-start)?\(", hlo))
+    # On CPU the mass fixer's global sum goes through log2(n) permutes too
+    # (``_spmd_sum``, reductions.py); the census counts the halo exchanges.
+    n_cp -= int(np.log2(mesh.size))
     out = c0
     for _ in range(n_steps):
         out = step(out, 60.0)

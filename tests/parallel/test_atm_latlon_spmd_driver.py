@@ -50,6 +50,9 @@ class _DriverStub:
     _reject_unconsumed_flux_override = ModelDriver._reject_unconsumed_flux_override
     get_sfc_flux_override = None
 
+    def _record_resolved_physics(self, **configs):
+        """The run manifest is not under test (test_resolved_physics_record.py)."""
+
     def __init__(self, model, state, cfg):
         self.config = cfg
         self.model = model
