@@ -323,7 +323,7 @@ def test_scopes_agree_on_pure_dissipation_at_rest():
     ids=["defaults", "een_metric"])
 def test_active_front_channel_stays_bounded(options):
     """An active thermal front across the equator, started at rest: finite every
-    step for 1000 steps, peak |u| below 1.0 m/s (measured 0.54, EEN 0.55).
+    step for 1000 steps, peak |u| below 1.0 m/s (measured 0.56, EEN 0.57).
 
     With the four-point Coriolis averages, the defaults until 2026-12-27, it
     reached 74 m/s at step 500 and NaN by 600: the kinetic energy (1e23 J) was

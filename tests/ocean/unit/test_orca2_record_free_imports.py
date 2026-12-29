@@ -57,7 +57,7 @@ def test_een_fold_image_row_and_disabled_plant():
             ("flux_form", "none", "een_planetary",
              np.uint64(4506226019843816725), np.uint64(13749299632200641326)),
             ("vector_invariant", "centered", "een_total",
-             np.uint64(4506002909676158083), np.uint64(13749304629572458198)),
+             np.uint64(4505968079483426874), np.uint64(13749306806459503899)),
         ]:
             cfg_on = reference_ocean_config(    # the schemes the bits were taken with
                 momentum_advection=adv,

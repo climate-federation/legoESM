@@ -164,6 +164,43 @@ def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
     assert abs(gained - lost) < 1e-3 * lost, (gained / lost, lost / start)
 
 
+@pytest.mark.parametrize("core,kw", [
+    (_mpas, {}), (_latlon, {}), (_latlon, dict(adaptive_implicit_vertadv=True))],
+    ids=["mpas", "latlon", "latlon-implicit"])
+def test_vertical_transport_loses_kinetic_energy_as_heat(core, kw):
+    """The upwind faces of -w du/dz are the only friction here (measured 5e-4 to
+    7e-4).  With the transport taken as a flux next to it, u dw/dz counts as
+    friction: 7e-3 in the implicit stage."""
+    lost, gained, start = _run(core, kw, n_steps=1)
+    assert lost > 5e-8 * start, "no vertical transport to test"
+    assert abs(gained - lost) < 2e-3 * lost, (gained / lost, lost / start)
+
+
+@pytest.mark.parametrize("shared_core", [True, False], ids=["shared-core", "own-path"])
+@pytest.mark.parametrize("core", [_mpas, _latlon], ids=["mpas", "latlon"])
+def test_friction_of_the_vertical_transport_has_no_column_sum(core, shared_core, monkeypatch):
+    """It is a flux between layers; u dw/dz, which is transport, would leave a sum."""
+    from legoesm.ocean.dynamics import ocean_pe_latlon_cgrid as L
+    from legoesm.ocean.dynamics import ocean_pe_mpas as M
+    if not shared_core:
+        for module in (L, M):
+            monkeypatch.setattr(module, "_outside_shared_core", lambda *a, **k: "this test")
+    z = create_ocean_z_star(8, H_max=4000.0)
+    model, s, g, _, _ = core(z)
+    h = compute_layer_thickness(s.eta.data, s.H_bathy.data, z, min_water_column_m=1.0)
+    if core is _mpas:
+        f = M.mpas_ocean_baroclinic_tendencies(s, g, z, model.config).du_dt_friction.data
+        h_f = 0.5 * (h[g.cellsOnEdge[0]] + h[g.cellsOnEdge[1]])
+    else:
+        f = L.latlon_cgrid_ocean_baroclinic_tendencies(
+            s, model.grid, z, model.config).du_friction
+        f = getattr(f, "data", f)[:, :-1]
+        h_f = 0.5 * (h + jnp.roll(h, 1, axis=1))
+    size = float(jnp.max(jnp.sum(jnp.abs(h_f * f), axis=-1)))
+    assert size > 0.0, "no vertical transport to test"
+    assert float(jnp.max(jnp.abs(jnp.sum(h_f * f, axis=-1)))) < 1e-12 * size
+
+
 def test_face_kinetic_energy_keeps_the_face_areas():
     from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
     from legoesm.ocean.dynamics.latlon_cgrid_operators import face_kinetic_energy_on_cells

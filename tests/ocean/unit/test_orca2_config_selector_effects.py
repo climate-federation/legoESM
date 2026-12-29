@@ -722,7 +722,7 @@ def test_rk3_vector_raw_vmask_changes_step_and_tendencies_with_fold_exchanges_of
         assert np.count_nonzero(
             np.asarray(diag_raw_on.vertadv_v.data).view(np.uint64)
             != np.asarray(diag_raw_off.vertadv_v.data).view(np.uint64)
-        ) == 24
+        ) == 19   # of 24: a level that only loses water keeps its current in either case
         assert np.count_nonzero(
             np.asarray(diag_raw_on.vortcor_v.data).view(np.uint64)
             != np.asarray(diag_raw_off.vortcor_v.data).view(np.uint64)

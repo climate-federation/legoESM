@@ -2346,6 +2346,46 @@ def flux_form_vertical_momentum_advection(
     return -vert_flux_div / h_u_safe
 
 
+def upwind_advective_vertical_momentum_advection(
+    u: jnp.ndarray,
+    w_half: jnp.ndarray,
+    h_u: jnp.ndarray,
+    face_active: jnp.ndarray | None = None,
+) -> jnp.ndarray:
+    """``-w du/dz`` [m/s2] with first-order upwind faces: the vertical partner of the
+    vector-invariant form ``zeta x v - grad K``.
+
+    :func:`flux_form_vertical_momentum_advection` returns ``-d(w u)/dz = -w du/dz - u dw/dz``.
+    By continuity its second part is ``+u (div_h(h v) + dh/dt) / h``.  Horizontal terms in flux
+    form cancel it; the vector-invariant ones do not, so next to them it is a source that speeds
+    up every current on diverging water.  Here it is subtracted with the same faces, masks and
+    thickness: a current that is uniform in the vertical does not change, and ``u`` and
+    ``u - u_bar`` give the same answer.  The column sum is not zero: it is the vertical part of
+    the depth-mean acceleration.
+    """
+    # w is the flux of a uniform 1, whatever the face value
+    w = w_half[..., 1:-1].astype(jnp.result_type(u, w_half))
+    if face_active is not None:
+        w = w * (face_active[..., :-1] * face_active[..., 1:])
+    w = jnp.pad(w, (*((0, 0),) * (w.ndim - 1), (1, 1)))
+    return (flux_form_vertical_momentum_advection(u, w_half, h_u, face_active)
+            + u * ((w[..., :-1] - w[..., 1:]) / jnp.maximum(h_u, 1.0e-10)))
+
+
+def upwind_vertical_momentum_friction(
+    u: jnp.ndarray,
+    w_half: jnp.ndarray,
+    h_u: jnp.ndarray,
+    face_active: jnp.ndarray | None = None,
+) -> jnp.ndarray:
+    """What first-order upwind faces add to centred ones [m/s2]: a diffusive momentum
+    flux, so friction, with no column sum.  It is the same for the flux form and for
+    ``-w du/dz`` (:func:`upwind_advective_vertical_momentum_advection`): the term
+    ``u dw/dz`` between the two does not depend on the face value."""
+    return (flux_form_vertical_momentum_advection(u, w_half, h_u, face_active)
+            - flux_form_vertical_momentum_advection_centered(u, w_half, h_u, face_active))
+
+
 def flux_form_vertical_momentum_advection_centered(
     u: jnp.ndarray,
     w_half: jnp.ndarray,
@@ -2725,6 +2765,7 @@ def implicit_vertical_advection_ocean(
     h: jnp.ndarray,
     dt: float,
     face_active: jnp.ndarray | None = None,
+    advective: bool = False,
 ) -> jnp.ndarray:
     """Backward-Euler first-order-upwind vertical advection (one solve).
 
@@ -2747,6 +2788,12 @@ def implicit_vertical_advection_ocean(
     backward-Euler step is unconditionally stable and monotone, and the
     telescoping flux form conserves the column integral ``sum_k h[k]*field[k]``
     to machine precision (with the zero-flux top/bottom boundaries).
+
+    ``advective=True`` solves ``field_new + dt * w d(field_new)/dz = field``
+    instead: the same off-diagonals with ``b = 1 - a - c``, so a field that is
+    uniform in the vertical does not change and no new extremum can appear.
+    Both forms take the upwind side from the sign of ``w``, without the explicit
+    helper's blending below ``VERTICAL_UPWIND_WIDTH_M_S``.
 
     Solver-conditioning note
     ------------------------
@@ -2790,7 +2837,8 @@ def implicit_vertical_advection_ocean(
 
     a = dt * jnp.minimum(w_top, 0.0) * inv_h
     c = -dt * jnp.maximum(w_bot, 0.0) * inv_h
-    b = 1.0 + dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+    b = (1.0 - a - c if advective else
+         1.0 + dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h)
 
     return thomas_solve(a, b, c, field)
 
@@ -2837,6 +2885,10 @@ def adaptive_implicit_vertical_momentum_advection(
         :func:`shchepetkin_implicit_fraction`).
     face_active : array | None, shape ``(..., nlev)``
         Per-level face-activity mask (1 = wet, 0 = below seafloor).
+    explicit_scheme : str
+        ``"upwind"`` = flux form, for horizontal terms in flux form;
+        ``"upwind_advective"`` = ``-w du/dz`` in both shares, for the
+        vector-invariant horizontal terms.
     """
     nlev = u.shape[-1]
     if nlev < 2:
@@ -2853,7 +2905,12 @@ def adaptive_implicit_vertical_momentum_advection(
     # CFL is governed separately by dt and the grid spacing.)
     w_top = w_half[..., :-1]
     w_bot = w_half[..., 1:]
-    cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+    if explicit_scheme == "upwind_advective":
+        # -w du/dz: a level changes with the water it receives, so its bound
+        # is the inflow (from below and from above).
+        cu_cell = dt * (jnp.maximum(w_bot, 0.0) - jnp.minimum(w_top, 0.0)) * inv_h
+    else:
+        cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
 
     # Interface Courant number = max over the two adjacent cells
     # (interior interfaces 1..nlev-1); pad the surface/bottom interfaces
@@ -2870,6 +2927,10 @@ def adaptive_implicit_vertical_momentum_advection(
     # ln_dynadv_up3 vertical flux; the default is unchanged.
     if explicit_scheme == "upwind":
         tend_exp = flux_form_vertical_momentum_advection(
+            u, w_exp, h, face_active=face_active,
+        )
+    elif explicit_scheme == "upwind_advective":
+        tend_exp = upwind_advective_vertical_momentum_advection(
             u, w_exp, h, face_active=face_active,
         )
     elif explicit_scheme == "nemo_up3":
@@ -2889,13 +2950,15 @@ def adaptive_implicit_vertical_momentum_advection(
         )
     else:
         raise ValueError(
-            "explicit_scheme must be 'upwind', 'nemo_up3' or 'nemo_advective', got "
+            "explicit_scheme must be 'upwind', 'upwind_advective', 'nemo_up3' or "
+            "'nemo_advective', got "
             f"{explicit_scheme!r}")
     u_exp = u + dt * tend_exp
 
     # Implicit part: unconditionally-stable backward-Euler upwind solve.
     return implicit_vertical_advection_ocean(
         u_exp, w_imp, h, dt, face_active=face_active,
+        advective=explicit_scheme == "upwind_advective",
     )
 
 

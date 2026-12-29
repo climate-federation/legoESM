@@ -19,6 +19,7 @@ _CAM6 = {
     "rrtmgp_ghg_profile": "cam_trcmix", "gravity_wave_drag": "cam6_ridge",
     "morrison_prognostic_droplet_number": True, "cloud_cam6_rad_prognostic_nc": True,
     "morrison_cirrus_nucleation": "cam6_liu_penner", "morrison_cirrus_number_cap": "mg2_nimax",
+    "cloud_cam6_carried_cover": True, "surface_coupler_air": True,
     "morrison_cirrus_mixed_phase_standin": "cam6_hetfrz", "morrison_ice_nuc_radius": 1.0e-6,
     "cam_dry_adjustment": True, "cam_dew_limiter": True, "topo_smoothing": 0,
     "land_canopy_snow_masking": True, "land_canopy_snow": True,

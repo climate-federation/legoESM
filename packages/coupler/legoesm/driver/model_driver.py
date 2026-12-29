@@ -738,6 +738,7 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         cam6_rad_gate_log_width=getattr(cfg, "cloud_cam6_rad_gate_log_width", None),
         rad_incloud_cf_floor=getattr(cfg, "cloud_rad_incloud_cf_floor", None),
         cam6_saturation_curves=getattr(cfg, "cam_saturation_curves", None),
+        cam6_carried_cover=getattr(cfg, "cloud_cam6_carried_cover", None),
         cap_floor_on=getattr(cfg, "cloud_cap_floor_on", None),
         cap_floor_lat_deg=getattr(cfg, "cloud_cap_floor_lat_deg", None),
         cap_floor_p_max_pa=getattr(cfg, "cloud_cap_floor_p_max_pa", None),
@@ -12864,6 +12865,8 @@ class ModelDriver:
                 conv_mass_flux_up=_ps_carry.conv_mass_flux_up,
                 conv_icwmr=_ps_carry.conv_icwmr,
             )
+            if getattr(self.config, "cloud_cam6_carried_cover", False):
+                _cam6_carry["ice_cloud_fraction"] = _ps_carry.ice_cloud_fraction
             if getattr(self.config, "clubb_mf", False):
                 _cam6_carry.update(mf_cloudfrac=_ps_carry.mf_cloudfrac,
                                    mf_qc=_ps_carry.mf_qc)
@@ -17225,18 +17228,22 @@ class ModelDriver:
                            if len(_sd) > _frz_slot and _sd[_frz_slot] is not None
                            else None)
                 _qv_tr = (self.state.tracers or {}).get("q_v")
-                if self.state.v is not None:
+                _t_air, _p_s = self.state.T.data[:, -1], self.state.p_s.data
+                _q_air = None if _qv_tr is None else _qv_tr.data[:, -1]
+                u_c = v_c = u_edge_last = None
+                _held = getattr(_phys_state, "surface_air", None)
+                if _held is not None:
+                    # the air this physics step's radiation left, as the sea's laws
+                    # (carried when those read it; never empty here, see _sd above)
+                    u_c, v_c, _t_air, _q_air, _p_s = _held.T
+                elif self.state.v is not None:
                     u_c, v_c = _cell_winds(self.state, self.grid, level=-1)
-                    u_edge_last = None
                 else:
-                    u_c = v_c = None
                     u_edge_last = self.state.u.data[:, -1]
                 return _marshal_core(
                     _sd[8].data, _sd[9].data,
                     None if _sd[2] is None else _sd[2].data, _frozen,
-                    self.state.T.data[:, -1],
-                    None if _qv_tr is None else _qv_tr.data[:, -1],
-                    self.state.p_s.data, u_edge_last, u_c, v_c,
+                    _t_air, _q_air, _p_s, u_edge_last, u_c, v_c,
                     jnp.asarray(_doy, dtype=jnp.float64),
                     jnp.asarray(_sod, dtype=jnp.float64),
                     land_co2_ppmv(_forcing_daily.get("ghg_vmr"), cfg.co2_ppmv),
@@ -17620,6 +17627,14 @@ class ModelDriver:
                 "clubb_wp2_iface",
                 "clubb_kh_iface",
                 "cloud_fraction_old",
+                # ice_cloud_fraction (2026-12-28): CAM6's AIST carry; zero is CAM's
+                # cold start, and only the first convection call reads the seed.
+                "ice_cloud_fraction",
+                # tropopause_level (2026-12-28): written before it is read.
+                "tropopause_level",
+                # surface_air (2026-12-28): zero = no step yet; the surface laws of
+                # the first step then read the current air.
+                "surface_air",
                 # zc_* (2026-11-04): the Sundqvist gscond previous-step state;
                 # a zero carry is a fresh start (no other-process tendency
                 # on the first step, zhaocarr_gscond.f:168-181).

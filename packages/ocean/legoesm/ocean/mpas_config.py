@@ -633,8 +633,10 @@ class MPASOceanConfig(NamedTuple):
     runoff_temperature_floor_sharpness: float = 100.0
 
     # Vertical momentum advection (appended at the END: positional callers stay
-    # valid). "upwind_perturbation" (default, bit-identical) = 1st-order upwind
-    # flux form of u' = u - u_bar; "nemo_advective" = NEMO dynzad, centered
+    # valid). "upwind_perturbation" (default) = 1st-order upwind -w*du'/dz of
+    # u' = u - u_bar, the partner of the vector-invariant horizontal form (until
+    # 2026-12 a flux, which added the source +u' * div_h(h v) / h);
+    # "nemo_advective" = NEMO dynzad, centered
     # advective form w*du/dz on the FULL velocity with the cell-area-weighted w
     # at the edge (NEMO ln_dynadv_vec; explicit, as NEMO is below Aimp's Courant
     # threshold).

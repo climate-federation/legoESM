@@ -97,10 +97,10 @@ from legoesm.ocean.vertical import (
     compute_ocean_jacobian,
     rest_depth_anomaly,
     diagnose_w_from_flux_div,
-    flux_form_vertical_momentum_advection,
-    flux_form_vertical_momentum_advection_centered,
     nemo_advective_vertical_momentum_advection,
     step_sea_level,
+    upwind_advective_vertical_momentum_advection,
+    upwind_vertical_momentum_friction,
 )
 
 from legoesm import constants
@@ -478,12 +478,10 @@ def _mpas_tendencies_outside_core(
     _vms = getattr(config, "vertical_momentum_scheme", "upwind_perturbation")
     w_e = 0.5 * (w[c1] + w[c2])  # (nEdges, nlev+1); also a term diagnostic
     if _vms == "upwind_perturbation":
-        vert_adv_u = flux_form_vertical_momentum_advection(
-            u_prime_3d, w_e, h_e_3d,
-        )
-        # upwind minus centred = a diffusive momentum flux: friction
-        friction = visc + vert_adv_u - flux_form_vertical_momentum_advection_centered(
-            u_prime_3d, w_e, h_e_3d)
+        vert_adv_u = upwind_advective_vertical_momentum_advection(
+            u_prime_3d, w_e, h_e_3d, face_active=edge_mask_3d)
+        friction = visc + upwind_vertical_momentum_friction(
+            u_prime_3d, w_e, h_e_3d, face_active=edge_mask_3d)
     elif _vms == "nemo_advective":
         # NEMO dynzad: 2-cell mean of areaCell*w at the edge, normalised by the
         # 2-cell mean area (the edge's e1e2u analogue), full velocity.
@@ -1441,11 +1439,10 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         h_e = ctx.h_face_metric[0]
         pv_flux = mpas_ocean_pv_flux(u_3d, ctx.h_k, h_e, z_coord, mesh, config)
         visc = mpas_ocean_momentum_viscosity(u_3d, mesh, config, halo_refresh)
-        vert_adv = flux_form_vertical_momentum_advection(
-            ctx.vel_prime[0], 0.5 * (ctx.w[c1] + ctx.w[c2]), h_e)
-        upwind_part = vert_adv - flux_form_vertical_momentum_advection_centered(
-            ctx.vel_prime[0], 0.5 * (ctx.w[c1] + ctx.w[c2]), h_e)
-        return ((dvel[0] + pv_flux + visc + vert_adv) * edge_mask_3d,), (visc + upwind_part,)
+        w_e = 0.5 * (ctx.w[c1] + ctx.w[c2])
+        vert_adv = upwind_advective_vertical_momentum_advection(ctx.vel_prime[0], w_e, h_e)
+        friction = visc + upwind_vertical_momentum_friction(ctx.vel_prime[0], w_e, h_e)
+        return ((dvel[0] + pv_flux + visc + vert_adv) * edge_mask_3d,), (friction,)
 
     def finalize(dvel, ctx):
         h_e = ctx.h_face_metric[0]

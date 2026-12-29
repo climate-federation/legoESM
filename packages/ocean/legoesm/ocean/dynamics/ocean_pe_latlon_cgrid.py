@@ -147,6 +147,7 @@ from legoesm.ocean.dynamics.ocean_pe_generic import (
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     apply_sponge_tracer_relaxation,
     bbl_distributed_drag_face_column,
+    depth_mean,
     iterate_eos_and_pressure_anomaly,
     nemo_effective_bottom_drag_r,
     validate_bottom_drag_scheme,
@@ -199,6 +200,10 @@ from legoesm.ocean.vertical import (
 )
 from legoesm.ocean.vertical import (
     nemo_up3_vertical_momentum_advection as _nemo_up3_vertical_momentum_advection,
+)
+from legoesm.ocean.vertical import (
+    upwind_advective_vertical_momentum_advection as _upwind_advective_vertical_momentum_advection,
+    upwind_vertical_momentum_friction,
 )
 from legoesm.parallel.latlon_spmd import spmd_pole_end_masks
 
@@ -273,10 +278,12 @@ UP3_REFERENCE_SELECTOR = {
 }
 # Stage-8 VERTICAL momentum-advection scheme (config.vertical_momentum_scheme),
 # independent of the HORIZONTAL momentum_advection dispatch above:
-#   "upwind_perturbation" (default, bit-identical) — 1st-order interface
-#     upwind of the BAROCLINIC PERTURBATION u' = u - U_bar.  Carries an
-#     implicit vertical viscosity ~|w|*dz/2 that damps baroclinic shear and
-#     omits the depth-integral-zero -d/dz(w*U_bar) redistribution term.
+#   "upwind_perturbation" (default) — 1st-order interface upwind of the
+#     BAROCLINIC PERTURBATION u' = u - U_bar, in the form that belongs to the
+#     horizontal terms: -w*du'/dz next to momentum_advection="vector_invariant",
+#     the flux -d/dz(w*u') next to "flux_form".  Carries an implicit vertical
+#     viscosity ~|w|*dz/2 that damps baroclinic shear; the flux form also omits
+#     the depth-integral-zero -d/dz(w*U_bar) redistribution term.
 #   "centered_full" (Veros-faithful) — 2nd-order CENTERED (energy-conserving,
 #     unlimited, dispersive) flux of the FULL velocity u, including the
 #     w*U_bar barotropic-redistribution part.  Stability rests on dt_mom +
@@ -3300,8 +3307,9 @@ def _bc_vertical_momentum_advection(
     ``config.vertical_momentum_scheme`` selects the (non-WENO) explicit
     vertical-advection variant:
 
-    - ``"upwind_perturbation"`` (default, bit-identical) — 1st-order
-      interface upwind of the PERTURBATION velocity ``u_prime``/``v_prime``.
+    - ``"upwind_perturbation"`` (default) — 1st-order interface upwind of the
+      PERTURBATION velocity ``u_prime``/``v_prime``: ``-w*du/dz`` next to the
+      vector-invariant horizontal terms, a flux next to the flux-form ones.
     - ``"centered_full"`` (Veros-faithful) — 2nd-order centered,
       energy-conserving FLUX of the FULL velocity ``u_full``/``v_full``
       (restoring the ``-d/dz(w*U_bar)`` barotropic-redistribution term and
@@ -3360,7 +3368,15 @@ def _bc_vertical_momentum_advection(
     #     slow forcing on purpose).  ``test_momentum_diagnostics_closure``
     #     runs with the default (flag off) config, so the strict
     #     ``Σ == du_dt`` identity it enforces is unaffected.
+    #     Exception: the depth mean of ``-w*du/dz`` (a flux has none).  The
+    #     stage runs after the barotropic solve and cannot apply it, so
+    #     ``du_dt`` keeps it for the slow forcing.  KNOWN DEFECT:
+    #     ``"nemo_advective"`` needs the same and still loses it.
     _aimp_vertadv = getattr(config, "adaptive_implicit_vertadv", False)
+    _mean_to_slow = (
+        _aimp_vertadv and _mom_adv == "vector_invariant"
+        and getattr(config, "vertical_momentum_scheme",
+                    "upwind_perturbation") == "upwind_perturbation")
     # Default the diagnostics to zero so the (Q8-decomposed) helper's
     # ``(du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v)`` return contract
     # holds even on the flag-on / not-diagnosing fast path where the
@@ -3378,7 +3394,7 @@ def _bc_vertical_momentum_advection(
     # vertical advection is applied at the step level instead).  These are
     # Python ``if`` on static (compile-time) flags -- the feature-gating
     # exception, not ``jnp.where``.
-    if (not _aimp_vertadv) or diagnose_momentum:
+    if (not _aimp_vertadv) or diagnose_momentum or _mean_to_slow:
         h_u_old = h_u
         h_v_old = h_v
         w_u = interp_cell_to_uface(w)
@@ -3502,20 +3518,30 @@ def _bc_vertical_momentum_advection(
                     diag_vertadv_u = jax.lax.optimization_barrier(diag_vertadv_u)
                     diag_vertadv_v = jax.lax.optimization_barrier(diag_vertadv_v)
             else:
-                # Default: 1st-order upwind of the PERTURBATION velocity.
+                # Default: 1st-order upwind of the PERTURBATION velocity in the
+                # form of the horizontal terms (a flux next to the
+                # vector-invariant ones would add u' * div_h(h v) / h).
                 # The implicit viscosity (~|w|*dz/2) damps baroclinic shear
                 # that explicit A_v=1e-5 cannot.
+                _upwind = (_upwind_advective_vertical_momentum_advection
+                           if _mom_adv == "vector_invariant"
+                           else _flux_form_vertical_momentum_advection)
                 u_face_active = jnp.broadcast_to(u_mask_3d, u_prime.shape)
                 v_face_active = jnp.broadcast_to(v_mask_3d, v_prime.shape)
-                diag_vertadv_u = _flux_form_vertical_momentum_advection(
+                diag_vertadv_u = _upwind(
                     u_prime, w_u, h_u_old, face_active=u_face_active)
-                diag_vertadv_v = _flux_form_vertical_momentum_advection(
+                diag_vertadv_v = _upwind(
                     v_prime, w_v, h_v_old, face_active=v_face_active)
         if not _aimp_vertadv:
             # Explicit path: vertadv is part of the slow baroclinic
             # forcing.  (Flag on: it stays a diagnostic only.)
             du_dt = du_dt + diag_vertadv_u
             dv_dt = dv_dt + diag_vertadv_v
+        elif _mean_to_slow:
+            du_dt = du_dt + u_face_active * depth_mean(
+                diag_vertadv_u, h_u_old * u_face_active, 1e-10, keepdims=True)
+            dv_dt = dv_dt + v_face_active * depth_mean(
+                diag_vertadv_v, h_v_old * v_face_active, 1e-10, keepdims=True)
     return du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v
 
 
@@ -7255,9 +7281,8 @@ def _vertical_upwind_friction(u_prime, v_prime, w, h_u, h_v, u_mask_3d, v_mask_3
     w_u, w_v = interp_cell_to_uface(w), interp_to_v_points(w, grid=grid)      # as the transport
 
     def part(q, w_f, h, m):
-        m = jnp.broadcast_to(m, q.shape)
-        return (_flux_form_vertical_momentum_advection(q, w_f, h, face_active=m)
-                - _flux_form_vertical_momentum_advection_centered(q, w_f, h, face_active=m))
+        return upwind_vertical_momentum_friction(
+            q, w_f, h, face_active=jnp.broadcast_to(m, q.shape))
     return part(u_prime, w_u, h_u, u_mask_3d), part(v_prime, w_v, h_v, v_mask_3d)
 
 

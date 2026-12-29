@@ -698,12 +698,16 @@ class TestTier4:
     # step (coriolis_time_scheme="trapezoidal_step"): -0.9 %, -0.8 % and -0.1 %.
     # And 2026-12-27: energy-conserving rotation (+13 % on the flat floor, all of
     # its change), with the new pressure pair over the seamount -61 % and -55 %.
+    # And 2026-12-28, when the vertical momentum term became -w du/dz (before it a
+    # flux next to the vector-invariant terms, a source of kinetic energy): from
+    # 9.74, 9.64 and 2.79 m/s.  With the four-point rotation of the shear the flat
+    # floor gives 1.3012 m/s, the value of that change alone (1.3007).
     REGRESSION_RTOL = 1.0e-4
     STRONG_WIND_REGRESSION_MS = {
-        "adcroft": 9.739782,
-        "smc03": 9.639983,
+        "adcroft": 3.328673,
+        "smc03": 3.339723,
     }
-    FLAT_BOTTOM_REGRESSION_MS = 2.791489687863
+    FLAT_BOTTOM_REGRESSION_MS = 1.874932951570
 
     @pytest.mark.parametrize("pgf_scheme", ["adcroft", "smc03"])
     def test_tier4_seamount_cosine_wind(self, grid, z_coord, pgf_scheme):

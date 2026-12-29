@@ -986,8 +986,8 @@ class DINOConfig:
     momentum_advection: str = "vector_invariant"  # "flux_form" (MITgcm) | "weno7" (Oceananigans)
     momentum_flux_scheme: str = "upwind"          # "centered" (MITgcm flux-form advScheme=2)
     # Vertical momentum advection (ZAD half of NEMO dyn_adv).  #1226
-    # stage-chain audit root cause: legoESM's non-default options
-    # ("upwind_perturbation", "centered_full") both compute the FLUX form
+    # stage-chain audit root cause: legoESM's other options
+    # ("upwind_perturbation" until 2026-12, "centered_full") compute the FLUX form
     # d(w*u)/dz, but NEMO dynzad.F90 discretizes the ADVECTIVE form w*du/dz
     # (NEMO's own comment: "w dz(u) = 1/(e1e2u*e3u)*mk+1[mi(e1e2t*ww)*dk(u)]").
     # The two forms differ by u*dw/dz at EVERY interior level -- measured as
@@ -1443,8 +1443,8 @@ DINO_RECIPES: dict[str, dict] = {
         "gm_treguier_sqrt_evaluation": "nemo_forward_exact",
         "gm_bolus_kappa_face_average": True,
         # #1226 root cause: NEMO dynzad.F90 is the ADVECTIVE form w*du/dz,
-        # not the FLUX form d(w*u)/dz that "centered_full" (and the default
-        # "upwind_perturbation") compute -- the two differ by u*dw/dz at
+        # not the FLUX form d(w*u)/dz that "centered_full" (and, until 2026-12,
+        # the default "upwind_perturbation") computes -- the two differ by u*dw/dz at
         # every level, which was the whole dyn_zad mismatch (see the
         # DINOConfig.vertical_momentum_scheme comment above for the measured
         # numbers).  "nemo_advective" is the literal transcription of
