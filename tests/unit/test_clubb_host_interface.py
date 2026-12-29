@@ -451,6 +451,7 @@ def _errors(cfg, name):
     ("--clubb-host-thetal-form", "clubb_host_thetal_form", "host_thetal_form", "cam22", "cam21"),
     ("--clubb-rcm-supersat", "clubb_rcm_supersat", "rcm_supersat", "cam21", "off"),
     ("--clubb-hydrometeor-mixing", "clubb_hydrometeor_mixing", "hydrometeor_mixing", "cam6", "off"),
+    ("--clubb-levels", "clubb_levels", "levels", "cesm", "release"),
 ])
 def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
@@ -473,7 +474,7 @@ def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
         with pytest.raises(ValueError, match=field):
             turbulence_config_for(bad)
     # all but the mixing of the host's own tracers act on the closure's cloud liquid
-    assert (field in CLUBB_LIQUID_CHOICES) == (field != "clubb_hydrometeor_mixing")
+    assert (field in CLUBB_LIQUID_CHOICES) == (field not in ("clubb_hydrometeor_mixing", "clubb_levels"))
     bare = cfg._replace(clubb_liquid_partition=False)
     if field in CLUBB_LIQUID_CHOICES:
         assert _errors(bare, field)

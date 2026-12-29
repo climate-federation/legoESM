@@ -93,6 +93,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag.integration import (
 )
 from legoesm.atmosphere.physics.physics_state import (
     PHYSSTATE_PER_CALL_INPUTS,
+    reads_coupler_air,
     require_icon_qc_sgs,
     update_physics_state,
 )
@@ -110,6 +111,7 @@ from legoesm.atmosphere.physics.gradient import (
 )
 from legoesm.atmosphere.physics._shared import (
     require_positive_top_pressure, validate_height_form, zero_like_tracers)
+from legoesm.grids.voronoi import reconstruct_cell_velocity
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     spectral_pe_to_grid,
@@ -545,6 +547,18 @@ def make_physics(
             f"cld_macmic_num_steps={cld_macmic_num_steps!r}, "
             f"microphysics={config.microphysics.scheme!r}, "
             f"cloud_scheme={config.radiation.cloud_scheme!r}")
+    if reads_coupler_air(config.turbulence) and (
+            model_type != "mpas" or int(cld_macmic_num_steps) < 2
+            or config.microphysics.scheme == "ifs_cloudsc"
+            or config.radiation.cloud_scheme == "icon_koe"
+            or (five is not None and five.enabled)):
+        raise ValueError(
+            "surface_coupler_air hands the surface the air after radiation in the CAM "
+            "sequential physics order: it needs the MPAS column lane with "
+            "cld_macmic_num_steps >= 2 and none of ifs_cloudsc, icon_koe, FIVE; got "
+            f"model_type={model_type!r}, cld_macmic_num_steps={cld_macmic_num_steps!r}, "
+            f"microphysics={config.microphysics.scheme!r}, "
+            f"cloud_scheme={config.radiation.cloud_scheme!r}, five={five is not None and five.enabled}")
     if config.cariolle.enabled and model_type != "mpas":
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
@@ -1184,6 +1198,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             f"turbulence.scheme={config.turbulence.scheme!r}."
         )
     _use_clubb_cf = config.radiation.use_clubb_cloud_fraction
+    _coupler_air = reads_coupler_air(config.turbulence)
     _check_warm_rain_incloud(config, _n_macmic)
     # The run's resolved CLUBBConfig (None unless CLUBB runs): the cam6_clubb
     # ice-stratus fraction is cut at CLUBB's top (clubb_intr.F90:2535) in
@@ -1799,6 +1814,14 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                   "tauy_sfc", "precip_conv_sfc",
                                   "rad_absorbed_above_top"}
 
+    def _lowest_air(state, mesh):
+        """``PhysicsState.surface_air`` of ``state``: u, v, T, q_v, p_s."""
+        u = state.u.data[:, -1]
+        u, v = (reconstruct_cell_velocity(u, mesh) if state.v is None
+                else (u, state.v.data[:, -1]))
+        return jnp.stack([u, v, state.T.data[:, -1], state.tracers["q_v"].data[:, -1],
+                          state.p_s.data], axis=-1)
+
     def _advance_state(state, du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends, dt_x):
         """``state + dt_x * tendency`` (CAM ``physics_update``); ``phis`` fixed."""
         kw = dict(
@@ -2074,8 +2097,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         once = []
         # KNOWN DIFFERENCE: this isolated TOFD step precedes radiation.
         # CAM a03b84b7c4 puts radiation in tphysbc (physpkg.F90:2272),
-        # then Beljaars in tphysac's vertical diffusion (:1434).
-        for _fr in sel["tofd"]:
+        # then Beljaars in tphysac's vertical diffusion (:1434).  With the
+        # coupler's air (below) the order is CAM's.
+        for _fr in (() if _coupler_air else sel["tofd"]):
             r_t = _run([_fr], state_m, ps_m)
             state_m = _advance_state(state_m, r_t[0], r_t[1], r_t[2],
                                      r_t[3], r_t[5], dt)
@@ -2086,10 +2110,20 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             if sel["once"]:
                 once.append((_run(sel["once"], state, phys_state), 1.0))
             sel = {**sel, "once": []}
-        if held_rad is not None and sel["once"]:
+        if held_rad is not None and (sel["once"] or _coupler_air):
             state_m = state_m._replace(T=state_m.T.replace(
                 data=state_m.T.data + dt * held_rad.reshape(state_m.T.data.shape)))
-        for _fr in sel["once"]:
+        _after, _air = sel["once"], None
+        if _coupler_air:
+            # CAM: radiation ends tphysbc, cam_export hands that air to the
+            # surface, tphysac's drags follow, Beljaars first.
+            _n_rad = 1 + max((i for i, (f, _) in enumerate(_after)
+                              if f is _rad_entry), default=-1)
+            _after = _after[:_n_rad] + [None] + sel["tofd"] + _after[_n_rad:]
+        for _fr in _after:
+            if _fr is None:
+                _air = _lowest_air(state_m, grid).astype(phys_state.surface_air.dtype)
+                continue
             r_o = _run([_fr], state_m, ps_m)
             state_m = _advance_state(state_m, r_o[0], r_o[1], r_o[2],
                                      r_o[3], r_o[5], dt)
@@ -2098,6 +2132,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         acc = None
         for r, w in ((once + parts) if groups[0] == "once" else (parts + once)):
             acc = _add_scaled(acc, r, w)
+        if _air is not None:
+            acc[6]["surface_air"] = _air
         return acc
 
     def physics_fn(state, grid, sigma_coord, phys_state=None, forcing=None):

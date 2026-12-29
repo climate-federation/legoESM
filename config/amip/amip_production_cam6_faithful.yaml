@@ -104,6 +104,7 @@ clubb_rcm_supersat: cam21              # CESM 2.1: vapour left above saturation 
 clubb_host_thetal_form: cam22
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
 clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
+clubb_levels: cesm                     # levels near the ground read as in CESM's CLUBB: heat flux in stable air, fog water
 
 # ---- deep convection --------------------------------------------------------
 positivity_after_zm: true              # conservative positivity where CAM runs qneg3
@@ -251,6 +252,13 @@ cam_dry_adjustment_gate_width_K: 0.1   # NAMED, equals the code default (RULE 5 
 cam_dew_limiter: true
 cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 band; 0 = CAM)
 
+# ---- air of the surface laws (CESM's coupler) ---------------------------------
+# Sea, sea ice and land take the lowest layer as the radiation of the step before left
+# it and keep it through the turbulence sub-steps; the form drag follows radiation.
+# On the original's own states the current air gave 8 % too much wind stress on the
+# sea and 2 % too much evaporation (2026-12-28).
+surface_coupler_air: true
+
 # ---- snow and trees (CLM5) ----------------------------------------------------
 land_canopy_snow_masking: true         # trees hide the snow on the ground
 # Leaves count in the land's brightness (CLM5 two-stream, all plant types of a cell).
@@ -304,6 +312,10 @@ land_canopy_plant_constants: clm5
 # 0.27 K; worse: evaporation 1.8 and 2.0 W/m2, photosynthesis 0.27 and 0.42 gC/m2/day
 # (our leaves' capacity is higher than the original's, which dim leaves had hidden).
 land_canopy_sw_scheme: clm5
+# Latent heats as CLM5's constants (their values at freezing).  Taken at the surface's
+# temperature they are 2.4 % lower over tropical land in July 1979: from the same water the
+# air there got 1.5 W/m2 less latent heat than the original's.
+land_constant_latent_heat: true
 # ---- sea ice (CICE 5) ---------------------------------------------------------
 # Air-ice fluxes by CESM2's own ice law: one roughness of 0.5 mm, saturation over
 # ice, heat of sublimation.  Without this line the open-sea law runs on the ice
