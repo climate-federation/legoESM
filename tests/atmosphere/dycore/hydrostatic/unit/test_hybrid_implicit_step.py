@@ -308,7 +308,7 @@ def test_small_grid_order_short_explicit_reference_and_five_day_stability():
     previous=get_policy()
     set_policy(PrecisionPolicy.fp64())
     try:
-        grid,coord=create_gaussian_grid(21),bench.levels(jnp.float64)
+        grid,coord=create_gaussian_grid(42),bench.levels(jnp.float64)
         model=pe.SpectralPrimitiveEquationModel(grid,coord,pe.SpectralPEConfig(
             hyperdiff_coeff=0.,sponge_tau=0.,sponge_del2_nu_top_m2s=0.,
             energy_fixer=True,fix_mass=True,anchor_mass_to_initial=True))
@@ -323,10 +323,10 @@ def test_small_grid_order_short_explicit_reference_and_five_day_stability():
             lnps_hat=state.lnps_hat.replace(data=state.lnps_hat.data+low*.001))
         state=model.prepare_hybrid_tracers(state)
         model.step_hybrid_implicit(state,300.).T_hat.data.block_until_ready()
-        def integrate(dt,count):
-            model.step_hybrid_implicit(state,dt).T_hat.data.block_until_ready()
+        def integrate(dt,count,initial=state):
+            model.step_hybrid_implicit(initial,dt).T_hat.data.block_until_ready()
             return jax.jit(lambda s:jax.lax.fori_loop(0,count,
-                lambda _,x:model.step_hybrid_implicit(x,dt),s))(state)
+                lambda _,x:model.step_hybrid_implicit(x,dt),s))(initial)
         def error(a,b):
             af,bf=[bench.cell_fields('spectral_h',s,grid,coord) for s in (a,b)]
             return np.sqrt(sum(np.mean(((af[k]-bf[k])/scale)**2)
@@ -339,7 +339,14 @@ def test_small_grid_order_short_explicit_reference_and_five_day_stability():
         ref=state
         for _ in range(120):ref=explicit(ref)
         assert error(runs[-1],ref)<error(runs[0],ref)/16
-        final=integrate(300.,1440)
+        # Exercise the stiff resolved wave, not a step the explicit core accepts.
+        high=((grid.ls==42)&(grid.ms==42))[:,None]*.001
+        stable=state._replace(T_hat=state.T_hat.replace(data=state.T_hat.data+high))
+        op=model._hybrid_gravity_operator
+        speed2=np.linalg.eigvals(-(np.asarray(op.H)@np.asarray(op.A)+np.outer(op.c,op.b))).real.max()
+        omega=np.sqrt(speed2*42*43/grid.radius**2)
+        assert 7200.*omega>5*3.278355597642481
+        final=integrate(7200.,60,stable)
         fields=bench.cell_fields('spectral_h',final,grid,coord)
         assert all(np.isfinite(v).all() for v in fields.values())
         assert fields['T'].min()>0 and fields['T'].max()<600
@@ -347,10 +354,10 @@ def test_small_grid_order_short_explicit_reference_and_five_day_stability():
         assert np.hypot(fields['u'],fields['v']).max()<100
         assert float(jnp.min(coord.layer_thickness_dp(jnp.asarray(fields['ps']))))>0
         area=np.asarray(grid.grid_area).ravel()
-        before=bench.budgets(bench.cell_fields('spectral_h',state,grid,coord),area)
+        before=bench.budgets(bench.cell_fields('spectral_h',stable,grid,coord),area)
         after=bench.budgets(fields,area)
         for k in before:assert abs(after[k]/before[k]-1)<5.e-13
-        a0,_=model._hybrid_aam_torque(state)
+        a0,_=model._hybrid_aam_torque(stable)
         a1,_=model._hybrid_aam_torque(final)
         assert abs(float(a1/a0-1))<5.e-13
     finally:
