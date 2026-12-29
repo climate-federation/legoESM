@@ -61,6 +61,7 @@ from legoesm.surface_albedo import LandAlbedoConfig
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.canopy import CanopyConfig
+from legoesm.land.canopy.interception import InterceptionConfig
 from legoesm.land.lmip_config import CANOPY_SWITCHES
 from legoesm.land.surface_scheme import SimpleSEBConfig
 from legoesm.land.stomata import StomataConfig
@@ -167,6 +168,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         gs_max=cfg.physics.get("gs_max", None),
         snow_albedo=bool(cfg.physics.get("snow_albedo_feedback", True)),
         snow_scheme=cfg.physics.get("snow_scheme", "single"),
+        interception=cfg.physics["interception"],
         enable_freeze_thaw=bool(cfg.physics.get("enable_freeze_thaw", False)),
         soil_ice_impedance_exponent=cfg.physics.get("soil_ice_impedance_exponent"),
         albedo=cfg.physics.get("albedo") or {},
@@ -609,6 +611,8 @@ def build_physics(args):
         if getattr(args, "snow_scheme", "single") == "layered":
             base_cfg = base_cfg._replace(
                 snow_scheme="layered", snow_column=base_cfg.snow_column._replace(**CLM5_LAYERS))
+        if getattr(args, "interception", False):
+            base_cfg = base_cfg._replace(interception=InterceptionConfig())
         # Diagnostics variant so the scan can tape GPP (the canopy's surface_out.gpp
         # is dropped from the TileResponse when carbon is off).  Same _impl as
         # step_multilayer_land — the 4th return (SurfaceFluxOutput) is already
@@ -964,6 +968,7 @@ def run(args) -> int:
                     + (f" CO2 {float(_co2_fixed)} ppm" if _co2_fixed is not None else ""))
     _ft = bool(getattr(getattr(config, "thermal", None), "enable_freeze_thaw", False))
     _snow = "layered" if getattr(config, "snow_scheme", "") == "layered" else "single"
+    _leaf_water = getattr(config, "interception", None) is not None
     # --- LULCC option: validate the declared land-cover dataset against the loaded
     # surfdata (fail fast on a declared-reconstruction / static-surfdata mismatch),
     # and validate the E_LUC bookkeeping config UP FRONT so a bad knob fails before
@@ -980,7 +985,7 @@ def run(args) -> int:
             LandUseChangeConfig(**{k: v for k, v in _luc_block.items() if k in _fields}))
     print(f"grid={args.grid_type} | {ncol} columns | surface={args.surface_scheme} | "
           f"carbon={config.carbon.scheme} | freeze_thaw={'on' if _ft else 'off'} | "
-          f"snow={_snow} | "
+          f"snow={_snow} | rain on leaves={'on' if _leaf_water else 'off'} | "
           f"cover={_lulcc_status}{'' if args.cover_year is None else f', held at {args.cover_year}'} | "
           f"land-use change={_luc_scheme} | "
           f"dt={dt:.0f}s | n_steps={args.n_steps} | forcing={forcing_desc}")
@@ -1505,6 +1510,7 @@ def run(args) -> int:
                 # reflects the physics actually run.
                 "enable_freeze_thaw": bool(config.thermal.enable_freeze_thaw),
                 "snow_scheme": _snow,
+                "interception": _leaf_water,
                 "soil_ice_impedance_exponent": float(
                     config.richards.ice_impedance_exponent),
                 "year": year_start, "year_end": year_end, "dt": dt,

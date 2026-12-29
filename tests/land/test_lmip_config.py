@@ -41,6 +41,19 @@ def test_snow_layers_are_chosen_by_name_and_need_the_multilayer_land():
             validate_config(bad)
 
 
+def test_rain_on_leaves_is_off_unless_chosen_and_needs_the_two_leaf_canopy():
+    assert validate_config(_minimal()).physics["interception"] is False
+    leaves = {"land_mode": "multilayer", "surface_scheme": "two_leaf_canopy", "bulk_scheme": "most", "interception": True}
+    held = _minimal()
+    held["physics"].update(leaves)
+    assert validate_config(held).physics["interception"] is True
+    for wrong in ({"interception": "yes"}, {"surface_scheme": "simple_seb"}, {"land_mode": "slab", "surface_scheme": "simple_seb"}):
+        bad = _minimal()
+        bad["physics"].update(leaves | wrong)
+        with pytest.raises(ValueError, match="physics.interception"):
+            validate_config(bad)
+
+
 def test_missing_required_field_raises():
     bad = _minimal()
     del bad["grid"]["resolution"]
