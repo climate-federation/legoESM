@@ -95,12 +95,12 @@ GAPS = {
     "dq_i": (0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00,
              0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00,
              0.000000e+00, 1.568669e-08, 0.000000e+00, 0.000000e+00, 0.000000e+00),
-    "dN_c": (1.143260e-04, 1.143260e-04, 1.143260e-04, 1.143260e-04, 1.143260e-04,
-             1.143260e-04, 8.061375e-05, 1.143260e-04, 1.143260e-04, 1.143260e-04,
-             1.143260e-04, 1.143260e-04, 1.143260e-04, 1.143260e-04, 1.143260e-04),
-    "dN_i": (1.317616e-04, 1.317616e-04, 1.317616e-04, 1.317616e-04, 1.317616e-04,
-             1.317616e-04, 1.317616e-04, 1.317616e-04, 1.317616e-04, 1.317616e-04,
-             1.317616e-04, 1.317616e-04, 1.317616e-04, 1.317616e-04, 1.317616e-04),
+    "dN_c": (0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00,
+             0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00,
+             0.000000e+00, 1.361092e-08, 0.000000e+00, 0.000000e+00, 0.000000e+00),
+    "dN_i": (0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00,
+             0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00, 0.000000e+00,
+             0.000000e+00, 1.568669e-08, 0.000000e+00, 0.000000e+00, 0.000000e+00),
 }
 
 
@@ -128,6 +128,22 @@ def test_smooth_default_gap_to_cam_per_column(fx):
     np.testing.assert_allclose(np.asarray(out[1] + out[2]), fx["in_dlf"], rtol=1e-15, atol=0)
 
 
+def test_nothing_detrained_makes_no_droplet_and_no_crystal():
+    """The smooth default is exactly 0 at ``dlf = 0`` and never above CAM's number.  With a softplus every layer below
+    238 K gained 12.7 crystals per kg in each 600 s sub-step without any convection."""
+    T = jnp.linspace(200.0, 300.0, 101)
+    for x in cam6_detrain_condensate(T, jnp.zeros_like(T), ZhangMcFarlaneConfig()):
+        np.testing.assert_array_equal(np.asarray(x), 0.0)
+    w = ZhangMcFarlaneConfig().detrain_number_width_kgkg_s
+    for dlf in (0.1 * w, 0.5 * w, w, 3.0 * w):
+        soft, hard = (cam6_detrain_condensate(T, jnp.full_like(T, dlf), c) for c in (
+            ZhangMcFarlaneConfig(detrain_phase_width_K=0.0), HARD))
+        for a, b in zip(soft[3:], hard[3:]):
+            assert np.all(np.asarray(a) <= np.asarray(b) * (1.0 + 1e-14))
+            if dlf >= w:
+                np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-14)
+
+
 def test_negative_width_is_refused(fx):
     with pytest.raises(ValueError, match="detrain_phase_width_K"):
         cam6_detrain_condensate(jnp.asarray(fx["in_T"]), jnp.asarray(fx["in_dlf"]),
@@ -135,24 +151,26 @@ def test_negative_width_is_refused(fx):
 
 
 def test_check_grads_through_the_switches_at_the_default(fx):
-    """Second-order AD vs finite differences at the smooth default, on the
-    fixture columns plus points ON the ramp corners and at dlf = 0."""
+    """Second-order AD vs finite differences at the smooth default: the fixture's detraining layers with points ON the
+    ramp corners, and, scaled to the number switch's own width, points inside and just above its band."""
     from jax.test_util import check_grads
-    scale = float(np.max(np.abs(fx["in_dlf"])))
-    T = jnp.concatenate([jnp.asarray(fx["in_T"]).ravel(),
-                         jnp.asarray([268.15, 238.15, 268.2, 238.1, 250.0])])
-    d = jnp.concatenate([jnp.asarray(fx["in_dlf"]).ravel() / scale,
-                         jnp.asarray([0.5, 0.5, 0.0, 0.3, 0.0])])
     cfg = ZhangMcFarlaneConfig()
+    w = cfg.detrain_number_width_kgkg_s
+    on = fx["in_dlf"] > 2.0 * w
+    corners = jnp.asarray([268.15, 238.15, 268.2, 238.1, 250.0])
+    big = float(np.max(fx["in_dlf"]))
+    for scale, T, d in (
+            (big, jnp.concatenate([jnp.asarray(fx["in_T"][on]), corners]),
+             jnp.concatenate([jnp.asarray(fx["in_dlf"][on]) / big, jnp.asarray([0.5, 0.5, 0.2, 0.3, 0.1])])),
+            (w, corners, jnp.asarray([0.25, 0.75, 1.5, 0.5, 0.5]))):
+        norm = [float(jnp.max(jnp.abs(x))) for x in cam6_detrain_condensate(T, d * scale, cfg)]
 
-    norm = [float(jnp.max(jnp.abs(x))) for x in cam6_detrain_condensate(T, d * scale, cfg)]
-
-    def f(T, d):
-        return tuple(x / n for x, n in zip(cam6_detrain_condensate(T, d * scale, cfg), norm))
-    check_grads(f, (T, d), order=2, modes=("fwd", "rev"), eps=1e-6)
-    gT, gd = jax.jacfwd(lambda T: f(T, d)[2])(T), jax.jacfwd(lambda d: f(T, d)[3])(d)
-    # non-zero through the phase ramp at its corner and through max(0, dlf) at 0
-    assert float(gT[-5, -5]) != 0.0 and float(gd[-1, -1]) != 0.0
+        def f(T, d):
+            return tuple(x / n for x, n in zip(cam6_detrain_condensate(T, d * scale, cfg), norm))
+        check_grads(f, (T, d), order=2, modes=("fwd", "rev"), eps=1e-6)
+        gT, gd = jax.jacfwd(lambda T: f(T, d)[2])(T), jax.jacfwd(lambda d: f(T, d)[3])(d)
+        # non-zero through the phase ramp at its corner and through the number switch
+        assert float(gT[-5, -5]) != 0.0 and float(gd[-1, -1]) != 0.0
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
