@@ -56,6 +56,13 @@ def compute_tile_fractions(
                          f_land=f_land, f_lake=f_lake)
 
 
+def ice_stress_fraction(ice_resp: TileResponse, fracs: TileFractions) -> jax.Array:
+    """Share of the cell over which the ice drags the ocean: the cover the ice equation
+    has used (``TileResponse.ocean_stress_cover``), else the ice fraction."""
+    cover = ice_resp.ocean_stress_cover
+    return fracs.f_ice if cover is None else (fracs.f_ocean + fracs.f_ice) * cover
+
+
 def blend_tiles(
     ocean_resp: TileResponse,
     ice_resp: TileResponse,
@@ -85,6 +92,11 @@ def blend_tiles(
 
     def _blend(o, i, l, k):
         return fo * o + fi * i + fl * l + fk * k
+
+    f_stress = ice_stress_fraction(ice_resp, fracs)
+
+    def _blend_ocean_stress(o, i, l, k):
+        return fo * o + f_stress * i + fl * l + fk * k
 
     def _blend_exchange(o, i, l, k):
         # Ice term is per-grid-cell (per-water-area) -> weight by f_water; the
@@ -197,11 +209,11 @@ def blend_tiles(
             lake_resp.ocean_heat_extraction,
         ),
         # Tile-blended back-reaction stress on the ocean.  Audit F9.
-        ocean_stress_x=_blend(
+        ocean_stress_x=_blend_ocean_stress(
             ocean_resp.ocean_stress_x, ice_resp.ocean_stress_x,
             land_resp.ocean_stress_x, lake_resp.ocean_stress_x,
         ),
-        ocean_stress_y=_blend(
+        ocean_stress_y=_blend_ocean_stress(
             ocean_resp.ocean_stress_y, ice_resp.ocean_stress_y,
             land_resp.ocean_stress_y, lake_resp.ocean_stress_y,
         ),

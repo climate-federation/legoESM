@@ -56,7 +56,12 @@ from legoesm.ice.config import (
     validate_si3_lane_thermo_config,
     validate_si3_thermo_config,
 )
-from legoesm.ice.dynamics import evp_solver, free_drift_velocity, mevp_solver
+from legoesm.ice.dynamics import (
+    evp_solver,
+    free_drift_velocity,
+    ice_velocity_cover,
+    mevp_solver,
+)
 from legoesm.ice.itd import (
     aggregate_state,
     linear_remap,
@@ -1762,6 +1767,8 @@ def _step_dynamic(
             rho_ocean=config.rho_ocean_ref,
         )
 
+    stress_cover = _ocean_stress_cover(conc_agg, config, grid)
+
     # ---- 2. Transport ----
     # ``advect_ice_tracers`` handles both 2D ``(6, n, n)`` and multi-category
     # 3D ``(6, n, n, n_cat)`` shapes natively, with a single 4D vector halo
@@ -1989,6 +1996,7 @@ def _step_dynamic(
         surface_mass_override=subl_exch,
         # Realized per-ice-area latent flux, conc-weighted across cats (#28).
         lhflx_override=lhflx_exch,
+        ocean_stress_cover=stress_cover,
     )
 
     # Legacy path: snow / brine / pond fields are pass-through (zero-
@@ -2553,6 +2561,7 @@ def _build_response(
     ocean_heat_override: jnp.ndarray | None = None,
     surface_mass_override: jnp.ndarray | None = None,
     lhflx_override: jnp.ndarray | None = None,
+    ocean_stress_cover: jnp.ndarray | None = None,
 ) -> TileResponse:
     """Build coupler response from aggregated ice fields.
 
@@ -2653,8 +2662,8 @@ def _build_response(
         speed_oi = jnp.sqrt(du_oi ** 2 + dv_oi ** 2 + 1e-10)
         tau_oi_x = config.rho_ocean_ref * config.drag_ocean * speed_oi * du_oi
         tau_oi_y = config.rho_ocean_ref * config.drag_ocean * speed_oi * dv_oi
-        # Per-ice-tile (no ``* conc``): blend_tiles applies the single area
-        # weight ``f_ice``.  F11 — see the slab-path note.
+        # Per ice area (no ``* conc``): the consumers apply the single area
+        # weight, ``ice_stress_fraction``.  F11 — see the slab-path note.
         ocean_stress_x = -tau_oi_x
         ocean_stress_y = -tau_oi_y
     else:
@@ -2697,7 +2706,16 @@ def _build_response(
         # zero default keeps the freshwater convention for legacy
         # configs.
         salt_flux=jnp.zeros_like(h),
+        ocean_stress_cover=ocean_stress_cover,
     )
+
+
+def _ocean_stress_cover(conc, config: SeaIceConfig, grid):
+    """Cover with which the solver has just taken the drag of the ocean
+    (``TileResponse.ocean_stress_cover``); None without a rheology."""
+    if config.dynamics not in ("evp", "mevp") or grid is None:
+        return None
+    return ice_velocity_cover(conc, grid)
 
 
 # ==============================================================================
@@ -3713,6 +3731,8 @@ def _step_dynamic_v2(
             rho_air=config.rho_air_ref, rho_ocean=config.rho_ocean_ref,
         )
 
+    stress_cover = _ocean_stress_cover(conc_agg, config, grid)
+
     # ---- 2. Transport ----
     # Advect ice tracers (h, conc, T) AND the new physics tracers
     # (h_snow, S_ice, pond_area, pond_depth) at the same velocity.
@@ -4255,8 +4275,8 @@ def _step_dynamic_v2(
         )
         alpha_resp = sw_agg.albedo_eff
 
-    # Ice → ocean back-reaction stress.  Per-ice-tile (no ``* conc_agg``):
-    # blend_tiles applies the single area weight ``f_ice``.  F11.
+    # Ice → ocean back-reaction stress.  Per ice area (no ``* conc_agg``): the
+    # consumers apply the single area weight, ``ice_stress_fraction``.  F11.
     du_oi = ocean_u - u_ice
     dv_oi = ocean_v - v_ice
     speed_oi = jnp.sqrt(du_oi ** 2 + dv_oi ** 2 + 1e-10)
@@ -4303,6 +4323,7 @@ def _step_dynamic_v2(
         ice_concentration_precip=(
             conc_precip_fwd
             if config.core2_precipitation_closure else None),
+        ocean_stress_cover=stress_cover,
     )
 
     new_state = DynamicSeaIceState(

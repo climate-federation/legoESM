@@ -147,7 +147,7 @@ class Test1a_SmokeSlab:
             arr = getattr(response, name)
             if arr is None:
                 assert name in {"ice_concentration_thermo", "ice_concentration_precip", "lhflx_exchange",
-                                "albedo_bands"}
+                                "albedo_bands", "ocean_stress_cover"}
                 continue
             assert jnp.all(jnp.isfinite(arr)), f"TileResponse.{name} has non-finite values"
 

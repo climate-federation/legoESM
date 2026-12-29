@@ -3,13 +3,15 @@
 Solves the ice momentum equation using Elastic-Viscous-Plastic (EVP)
 subcycling (Hunke & Dukowicz 1997):
 
-    m du/dt = tau_air + tau_ocean - mfk x u + div(A sigma) / A
+    m du/dt = tau_air + tau_ocean - mfk x u + div(A sigma) / A_u
 
 per unit ICE-COVERED area: m = rho_ice * h is the ice mass, tau_air and
 tau_ocean are wind and ocean drag stresses, f is the Coriolis parameter,
-sigma is the internal stress tensor from the VP/EVP rheology and A the ice
-concentration.  Times A this is the equation of CICE and NEMO SI3 per
-grid-cell area (Connolley et al. 2004); see ``ice_stress_force``.
+sigma is the internal stress tensor from the VP/EVP rheology, A the ice
+concentration and A_u its mean over the cell and its neighbours
+(``ice_velocity_cover``).  Times A_u this is the equation of CICE and NEMO SI3
+per grid-cell area (Connolley et al. 2004): the ice moves with the mass
+m A_u and takes A_u tau_ocean from the ocean; see ``ice_stress_force``.
 
 The sea-surface-tilt / ocean-pressure-gradient force ``- m g grad(eta_ocean)``
 (H&D97 eq. 2; CICE ``strtltx``) is implemented as an OPTIONAL ``-g grad(eta)``
@@ -54,6 +56,7 @@ from legoesm.grids.halo_latlon import pad_halo_latlon
 from legoesm.grids.horizontal_kinematics import (
     cubed_sphere_tensor_divergence,
     ice_stencil,
+    mean_over_corners,
     strain_rates,
     voronoi_tensor_divergence,
 )
@@ -481,6 +484,30 @@ def stress_divergence(
     raise TypeError(f"unsupported grid {type(grid).__name__} for stress_divergence")
 
 
+def ice_velocity_cover(concentration: jnp.ndarray, grid, stencil=None) -> jnp.ndarray:
+    """Ice cover [-] with which a cell enters the momentum equation of the ice: the mean
+    over the cell and its neighbours with ice; 0 where there is none (cover at or below
+    ``_ICE_PRESENCE_THRESHOLD``).
+
+    B- and C-grid models average the cover to the velocity point.  Here velocity sits
+    at the cell centres, so the mean goes over the corners of the cell
+    (``mean_over_corners``).  A cell that has just got ice beside close pack ice then
+    shares its neighbour's pull over a cover of the size of its neighbour's; with its
+    own 1 % it jumped to 0.5 m/s (EVP) and 1.0 m/s (mEVP) in 24 h from observed cover
+    (0.17 m/s with this mean and with the older force ``div(S)``) (#3223).
+
+    Cells without ice stay out of the mean, whose weights then add up to less than 1:
+    counted as zero they would take a fifth of the ice at coasts and ice edges out of
+    the wind stress and the ocean drag (2 degrees, March 2010; 0.3 % too much this way).
+    """
+    has_ice = concentration > _ICE_PRESENCE_THRESHOLD
+    cover = jnp.where(has_ice, concentration, 0.0)
+    share = mean_over_corners(has_ice.astype(cover.dtype), grid, stencil)
+    mean = mean_over_corners(cover, grid, stencil) / jnp.where(share > 0.0, share, 1.0)
+    # share = 0 at ice: a cell without corners of its own (rim of an MPAS mesh).
+    return jnp.where(has_ice, jnp.where(share > 0.0, mean, cover), 0.0)
+
+
 def ice_stress_force(
     sigma_11: jnp.ndarray,
     sigma_22: jnp.ndarray,
@@ -488,34 +515,30 @@ def ice_stress_force(
     concentration: jnp.ndarray,
     grid,
     stencil=None,
+    velocity_cover=None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Force of the ice stress per ice-covered area [N/m^2]: ``+ div(A S) / A``.
+    """Force of the ice stress per ice-covered area [N/m^2]: ``+ div(A S) / A_u``.
 
     ``S`` [N/m, tension positive] is per ice area, like the strength it comes from
     (``P* h`` with the thickness of the ice itself).  Two neighbours pull on each
     other with ``A S``, one value for both, so the ice as a whole gains no momentum:
-    ``sum(area A r x F)`` over the ice plus ``sum(area r x F)`` over the cells
+    ``sum(area A_u r x F)`` over the ice plus ``sum(area r x F)`` over the cells
     without ice is the net torque of ``stress_divergence`` alone, zero on the cube
-    (#3223).
+    and on MPAS meshes (#3223).  ``A_u``: ``ice_velocity_cover``; pass it, and the
+    result of ``ice_stencil``, to build them once for many calls.  What the ice takes
+    from the ocean has the same weight: ``TileResponse.ocean_stress_cover``.
 
-    Cells without ice (``A`` at or below ``_ICE_PRESENCE_THRESHOLD``) carry no
-    stress.  There the function returns ``div(A S)`` [N/m^2 of the cell]: the pull
-    of the ice on the coast or on open water, the sink of the ice's momentum.
-
-    KNOWN LIMIT: velocity, mass and cover sit at the same point.  B- and C-grid
-    models average the cover to the velocity point; here a cell that has just passed
-    1 % cover beside close pack ice takes its neighbour's pull divided by 0.01, and
-    its first solve is far from converged.  24 h from observed cover, largest speed
-    of any cell: 0.5 m/s for single hours with EVP (120 and 960 subcycles), 1.0 m/s
-    with mEVP and 120 iterations, 0.6 m/s with 500, no jump (0.17 m/s) with 2000.
-    It is 0.17 m/s with ``div(S)`` too, and with the cover averaged; averaging needs
-    the same weight on the wind and ocean stress that the ice hands over.
+    Cells without ice carry no stress.  There the function returns ``div(A S)``
+    [N/m^2 of the cell]: the pull of the ice on the coast or on open water, the sink
+    of the ice's momentum.
     """
-    has_ice = concentration > _ICE_PRESENCE_THRESHOLD
+    if velocity_cover is None:
+        velocity_cover = ice_velocity_cover(concentration, grid, stencil)
+    has_ice = velocity_cover > 0.0
     cover = jnp.where(has_ice, concentration, 0.0)
     fx, fy = stress_divergence(
         cover * sigma_11, cover * sigma_22, cover * sigma_12, grid, stencil)
-    per_ice_area = 1.0 / jnp.where(has_ice, concentration, 1.0)
+    per_ice_area = 1.0 / jnp.where(has_ice, velocity_cover, 1.0)
     return fx * per_ice_area, fy * per_ice_area
 
 
@@ -763,8 +786,9 @@ def evp_solver(
 
     # Ice mass per unit ice-covered area: rho_ice · h.  In the CICE
     # equation of motion, both the wind/ocean stress AND the mass scale
-    # by concentration A: m_grid · du/dt = A · tau_a + A · tau_o + div(A · S),
-    # which simplifies to rho_ice · h · du/dt = tau_a + tau_o + div(A · S) / A
+    # by the concentration at the velocity point, A_u:
+    # m_grid · du/dt = A_u · tau_a + A_u · tau_o + div(A · S), which
+    # simplifies to rho_ice · h · du/dt = tau_a + tau_o + div(A · S) / A_u
     # because air_ice_stress / ocean_ice_stress already return stress
     # per unit ice-covered area (no A factor); the stress S of the rheology is
     # per ice area too, see ``ice_stress_force``.  Including concentration
@@ -784,8 +808,9 @@ def evp_solver(
 
     # Ice mask: only compute dynamics where ice exists
     ice_mask = concentration > _ICE_PRESENCE_THRESHOLD
-    # Fixed geometry of the cube or MPAS stencil: once per call, not per subcycle.
+    # Fixed during the call: geometry of the cube or MPAS stencil, averaged cover.
     stencil = ice_stencil(grid)
+    velocity_cover = ice_velocity_cover(concentration, grid, stencil)
 
     def substep_body(i, carry):
         u_c, v_c, s11_c, s22_c, s12_c = carry
@@ -809,11 +834,11 @@ def evp_solver(
             Delta_min,
         )
 
-        # 3. Force of the ice stress, + div(A S) / A [N/m^2 of ice], the unit of
+        # 3. Force of the ice stress, + div(A S) / A_u [N/m^2 of ice], the unit of
         #    the air and ocean stress below.  In cells without ice it is the
         #    reaction of the coast; it leaves with their velocity (mask below).
         Fx, Fy = ice_stress_force(
-            s11_new, s22_new, s12_new, concentration, grid, stencil)
+            s11_new, s22_new, s12_new, concentration, grid, stencil, velocity_cover)
 
         # 4. External forces (recomputed with current velocity).  Air
         #    stress stays explicit.  Ocean drag is split (Hunke &
@@ -3331,9 +3356,10 @@ def mevp_solver(
         σ^(p+1) = (1 − 1/α) σ^p + (1/α) σ_VP(ε(u^p))
 
         (β + 1) m u^(p+1) + Δt · m f k × u^(p+1)
-            = β m u^p + m u^n + Δt · (∇·(A σ^(p+1)) / A + τ_a + τ_o)
+            = β m u^p + m u^n + Δt · (∇·(A σ^(p+1)) / A_u + τ_a + τ_o)
 
-    per ice-covered area (``A`` is the concentration, see ``ice_stress_force``),
+    per ice-covered area (``A`` is the concentration, ``A_u`` its mean over the
+    cell's corners, see ``ice_stress_force``),
     where the air- and ocean-stress are evaluated at the current
     pseudo-time velocity ``u^p`` (Picard iteration) and the Coriolis
     term is treated implicitly on ``u^(p+1)``.  At convergence
@@ -3474,8 +3500,9 @@ def mevp_solver(
 
     # Ice mask — only update where ice exists
     ice_mask = concentration > _ICE_PRESENCE_THRESHOLD
-    # Fixed geometry of the cube or MPAS stencil: once per call, not per subcycle.
+    # Fixed during the call: geometry of the cube or MPAS stencil, averaged cover.
     stencil = ice_stencil(grid)
+    velocity_cover = ice_velocity_cover(concentration, grid, stencil)
 
     def substep_body(i, carry):
         u_p, v_p, s11_p, s22_p, s12_p = carry
@@ -3497,11 +3524,11 @@ def mevp_solver(
             Delta_min,
         )
 
-        # 3. Force of the ice stress, + div(A S) / A [N/m^2 of ice], the unit of
+        # 3. Force of the ice stress, + div(A S) / A_u [N/m^2 of ice], the unit of
         #    the air and ocean stress below.  In cells without ice it is the
         #    reaction of the coast; it leaves with their velocity (mask below).
         Fx, Fy = ice_stress_force(
-            s11_new, s22_new, s12_new, concentration, grid, stencil)
+            s11_new, s22_new, s12_new, concentration, grid, stencil, velocity_cover)
 
         # 4. External stresses at u^p (Picard linearisation).  Air stress
         #    stays explicit; ocean drag is split — magnitude ``vrel`` at

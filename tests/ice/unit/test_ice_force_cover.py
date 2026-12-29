@@ -2,24 +2,37 @@
 
 The solvers work per ice-covered area. Their stress force was div(S), which gives
 two neighbours of different cover different shares of the same pull: with observed
-cover 1 to 2 % of the summed force had no counterpart. It is now div(A S) / A.
+cover 1 to 2 % of the summed force had no counterpart. It is now div(A S) / A_u, with
+the cover averaged to the velocity point, and the ocean gives up its momentum over the
+same A_u.
 """
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+from legoesm.coupler.config import TileConfig
+from legoesm.coupler.ocean_forcing import blend_ice_ocean_forcing
+from legoesm.coupler.tile_fractions import blend_tiles, compute_tile_fractions
 from legoesm.grids.cubed_sphere import create_cubed_sphere
-from legoesm.grids.horizontal_kinematics import cubed_sphere_ice_stencil, strain_rates
+from legoesm.grids.horizontal_kinematics import ice_stencil, mean_over_corners, strain_rates
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.voronoi import create_voronoi_mesh
+from legoesm.ice import dynamics
+from legoesm.ice.config import SeaIceConfig, SnowConfig
 from legoesm.ice.dynamics import (
     evp_solver,
     ice_stress_force,
+    ice_velocity_cover,
     mevp_solver,
     stress_divergence,
 )
+from legoesm.ice.itd import category_bounds
+from legoesm.ice.sea_ice import step_sea_ice
+from legoesm.ice.state import init_dynamic_ice_state
+from legoesm.ocean.state import OceanSurfaceForcing
 
 pytestmark = pytest.mark.skipif(
     not jax.config.jax_enable_x64, reason="needs JAX_ENABLE_X64=1")
@@ -33,85 +46,225 @@ def fp64_policy():
     set_policy(old)
 
 
-def _cube(n):
-    """Grid without the Earth's rotation, cell area, position and wind directions."""
-    g = create_cubed_sphere(n, gnomonic="ed")
-    lat, lon, a = (np.asarray(v) for v in (g.lat, g.lon, g.angle))
+def _world(kind, fine=0):
+    """Grid, cell area, position and the two wind directions of every cell."""
+    if kind == "MPAS":
+        g = create_voronoi_mesh(2 + fine)
+        lat, lon, a, area = g.latCell, g.lonCell, 0.0 * g.latCell, g.areaCell
+    elif kind == "cube":
+        g = create_cubed_sphere(8, gnomonic="ed")
+        lat, lon, a, area = g.lat, g.lon, g.angle, g.area
+    else:
+        g = create_latlon_grid(18 + 12 * fine, 36 + 24 * fine)
+        lat, lon = np.meshgrid(g.lat, g.lon, indexing="ij")
+        a, area = 0.0 * lat, g.area
+    lat, lon, a, area = (np.asarray(v, np.float64) for v in (lat, lon, a, area))
     r = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
     e = np.stack([-np.sin(lon), np.cos(lon), 0 * lon], -1)
     c, s = np.cos(a)[..., None], np.sin(a)[..., None]
-    return (g._replace(f=jnp.zeros(lat.shape)), np.asarray(g.area), r,
-            c * e + s * np.cross(r, e), -s * e + c * np.cross(r, e))
+    return g, area, r, c * e + s * np.cross(r, e), -s * e + c * np.cross(r, e)
+
+
+def _torque(world, weight, a, b):
+    """Torque of every cell: weight * area * r x (a, b)."""
+    _, area, r, x, y = world
+    vector = np.asarray(a)[..., None] * x + np.asarray(b)[..., None] * y
+    return (weight * area)[..., None] * np.cross(r, vector)
+
+
+def _patchy(shape, rng):
+    """Cover 0.2 to 0.9, a quarter of the cells without ice."""
+    return np.where(rng.random(shape) > 0.25, 0.2 + 0.7 * rng.random(shape), 0.0)
 
 
 # mEVP damps the change of one subcycle by 1 / (beta + 1): the coast's share too.
+@pytest.mark.parametrize("kind", ["cube", "MPAS"])
 @pytest.mark.parametrize("solver, share, options", [
     (evp_solver, 1.0, {}), (mevp_solver, 0.5, {"beta_mevp": 1.0, "alpha_mevp": 5.0})])
-def test_ice_and_coast_keep_the_angular_momentum(solver, share, options):
-    """Cover 0.2 to 1, a quarter of the cells without ice; no wind, no water drag.
-    What the ice gains, the cells without ice (coast, open water) lose:
-    change of sum(area rho h A r x u) + torque on them = 0."""
-    g, area, r, x, y = _cube(8)
+def test_ice_and_coast_keep_the_angular_momentum(kind, solver, share, options, monkeypatch):
+    """No wind, no water drag, no rotation of the Earth. What the ice gains, the cells
+    without ice (coast, open water) lose:
+    change of sum(area rho h A_u r x u) + torque on them = 0."""
+    world = _world(kind)
+    g, area = world[:2]
     rng = np.random.default_rng(2)
-    cover = np.where(rng.random(area.shape) > 0.25, 0.2 + 0.8 * rng.random(area.shape), 0.0)
+    cover = _patchy(area.shape, rng)
     ice, h, rho, dt = cover > 0, 1.0 + rng.random(area.shape), 900.0, 300.0
-    state = [jnp.asarray(q) for q in rng.normal(size=(5, *area.shape))
-             * ice * np.reshape([0.1, 0.1, 1e4, 1e4, 1e4], (5, 1, 1, 1))]
+    mass = rho * h * np.asarray(ice_velocity_cover(jnp.asarray(cover), g))
+    size = np.reshape([0.1, 0.1, 1e4, 1e4, 1e4], (5, *(1 for _ in area.shape)))
+    state = [jnp.asarray(q) for q in rng.normal(size=(5, *area.shape)) * ice * size]
     none = jnp.zeros(area.shape)
+    monkeypatch.setattr(dynamics, "_grid_coriolis", lambda grid: none)
 
-    def torque(weight, a, b):
-        vector = np.asarray(a)[..., None] * x + np.asarray(b)[..., None] * y
-        return (weight * area)[..., None] * np.cross(r, vector)
+    def total(weight, *vector):
+        return _torque(world, weight, *vector).reshape(-1, 3).sum(0)
 
-    start, coast, moved = torque(rho * h * cover, *state[:2]), 0.0, 0.0
+    start, coast, moved = total(mass, *state[:2]), 0.0, 0.0
     for _ in range(4):         # one subcycle at a time: its stress is the one returned
         old = state[:2]
         state = solver(*state, jnp.asarray(h), jnp.asarray(cover), none, none, none, none,
                        g, dt, 1, rho_ice=rho, C_ai=0.0, C_oi=0.0, **options)
         force = ice_stress_force(*state[2:], jnp.asarray(cover), g)
-        coast = coast + share * dt * torque(~ice, *force).sum((0, 1, 2))
-        moved = moved + np.abs(torque(rho * h * cover, *(a - b for a, b in zip(state, old)))).sum()
-    gained = (torque(rho * h * cover, *state[:2]) - start).sum((0, 1, 2))
+        coast = coast + share * dt * total(~ice, *force)
+        moved += np.abs(_torque(world, mass, *(a - b for a, b in zip(state, old)))).sum()
+    gained = total(mass, *state[:2]) - start
     assert np.linalg.norm(gained + coast) < 1e-12 * moved
     assert np.linalg.norm(coast) > 1e-3 * moved and np.linalg.norm(gained) > 1e-3 * moved
 
 
+@pytest.mark.parametrize("kind", ["cube", "MPAS"])
+@pytest.mark.parametrize("options", [
+    {"dynamics": "evp"}, {"dynamics": "mevp", "snow": SnowConfig(enabled=True)},
+    {"dynamics": "mevp", "n_categories": 5}])
+def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
+    """Full ice step under a steady wind, repeated from the same ice until the ice no
+    longer accelerates. Budget of the ice on the whole sphere:
+    torque of the wind + of the Earth's rotation = torque the ocean receives + torque
+    on the cells without ice, though the ice cover grows by freezing in the same step."""
+    world = _world(kind)
+    g, area, r = world[:3]
+    rng = np.random.default_rng(6)
+    cover, h = _patchy(area.shape, rng), 1.0 + rng.random(area.shape)
+    ice = cover > 0
+    # Almost linear viscous ice, as strong as the water drag; relaxation that converges.
+    cfg = SeaIceConfig(P_star=2e7, Delta_min=1e-6, alpha_mevp=40.0, beta_mevp=40.0,
+                       N_mevp=600, **options)
+    full = lambda v: jnp.full(area.shape, v)  # noqa: E731
+    wind = jnp.asarray(8.0 * rng.normal(size=(2, *area.shape)))
+    water = jnp.asarray(0.05 * rng.normal(size=(2, *area.shape)))
+    air = AtmToSurface(
+        sw_down=full(0.0), lw_down=full(180.0), precip_total=full(0.0), precip_snow=full(0.0),
+        T_lowest=full(243.0), q_lowest=full(2e-4), u_lowest=wind[0], v_lowest=wind[1],
+        p_lowest=full(9.9e4), p_surface=full(1e5), rho_lowest=full(1.4), cos_zenith=full(0.0),
+        co2_ppmv=full(400.0), has_radiation=full(1.0), has_precipitation=full(1.0))
+    n = cfg.n_categories
+    category_bounds.cache_clear()           # its cache must be filled outside of jit
+    category_bounds(n)
+    parts = (lambda q: q) if n == 1 else (lambda q: np.stack([q] * n, -1))
+    start = init_dynamic_ice_state(area.shape if n == 1 else (*area.shape, n), n_categories=n)
+    start = start._replace(h_ice=start.h_ice.replace(data=jnp.asarray(parts(h * ice))),
+                           concentration=start.concentration.replace(
+                               data=jnp.asarray(parts(cover / n))))
+
+    @jax.jit
+    def step(moving):
+        s = start._replace(**moving)
+        s, response = step_sea_ice(s, air, full(cfg.T_freeze_ocean), *water, cfg, 1.0,
+                                   3600.0, grid=g)
+        return {k: getattr(s, k) for k in moving}, s.concentration.data, response
+
+    names = ("u_ice", "v_ice", "sigma_11", "sigma_22", "sigma_12")
+    moving = {k: getattr(start, k) for k in names}
+    for _ in range(200):
+        moving, later, response = step(moving)
+    later = np.asarray(later if n == 1 else jnp.sum(later, -1))
+    assert np.max(np.abs(later - cover)) > 0.01
+    u, v, *stress = (moving[k].data for k in names)
+    a_u = np.asarray(ice_velocity_cover(jnp.asarray(cover), g))
+    given = _torque(world, a_u, *dynamics.air_ice_stress(
+        u, v, *wind, cfg.rho_air_ref, cfg.drag_atm))
+    f = np.asarray(dynamics._grid_coriolis(g))
+    turned = _torque(world, a_u * cfg.rho_ice * h * f, v, -u)
+    coast = _torque(world, ~ice, *ice_stress_force(*stress, jnp.asarray(cover), g))
+
+    tiles = TileConfig(f_land=full(0.0), f_lake=full(0.0))
+    none = jax.tree.map(jnp.zeros_like, response)
+    coupled = blend_tiles(none, response, none, none, compute_tile_fractions(tiles, jnp.asarray(later)))
+    _, forced = blend_ice_ocean_forcing(
+        open_sf=OceanSurfaceForcing(sw_down=None, q_net=None, tau_x=None, tau_y=None),
+        open_fw=None, ice_resp=response, ice_concentration=jnp.asarray(later))
+    size = np.abs(given).sum()
+    for ocean in ((coupled.ocean_stress_x, coupled.ocean_stress_y), (-forced.tau_x, -forced.tau_y)):
+        lost = given + turned - _torque(world, 1.0, *ocean) - coast
+        assert np.linalg.norm(lost.reshape(-1, 3).sum(0)) < 1e-12 * size
+    assert np.linalg.norm(coast.reshape(-1, 3).sum(0)) > 1e-3 * size
+
+
+@pytest.mark.parametrize("kind", ["cube", "lat-lon", "MPAS"])
+@pytest.mark.parametrize("solver", ["evp", "mevp"])
+def test_thin_cover_beside_pack_ice_does_not_jump(kind, solver):
+    """A third of the pack has just got ice (1.1 % cover). No cell may run faster than ice
+    without internal stress in the strongest wind; with a cell's own cover instead of
+    the mean the fastest runs 1.4 to 1.5 times that on all three grids."""
+    g, area, r, x, y = _world(kind, fine=1)
+    rng = np.random.default_rng(7)
+    cover = np.where(rng.random(area.shape) < 0.3, 0.011, 0.99)
+    cover = np.where(rng.random(area.shape) < 0.1, 0.0, cover)
+    swirl = 12.0 * np.cross([0.3, -0.5, 0.8], r) * np.cos(3 * r[..., :1])
+    wind = [jnp.asarray(np.sum(swirl * b, -1)) for b in (x, y)]
+    none = jnp.zeros(area.shape)
+    state, cfg = [none] * 5, SeaIceConfig()
+    run = jax.jit(lambda s: getattr(dynamics, f"{solver}_solver")(
+        *s, 2.0 * (cover > 0), jnp.asarray(cover), *wind, none, none, g, 3600.0))
+    fastest = 0.0
+    for _ in range(6):
+        state = run(state)
+        fastest = max(fastest, float(jnp.max(jnp.hypot(*state[:2]))))
+    free = np.sqrt(cfg.rho_air_ref * cfg.drag_atm / (cfg.rho_ocean_ref * cfg.drag_ocean))
+    assert fastest < 1.05 * free * float(jnp.max(jnp.hypot(*wind)))
+
+
+@pytest.mark.parametrize("kind", ["cube", "lat-lon", "MPAS"])
+def test_the_mean_over_the_corners(kind):
+    g, area = _world(kind)[:2]
+    rng = np.random.default_rng(8)
+    np.testing.assert_allclose(mean_over_corners(jnp.ones(area.shape), g), 1.0, rtol=1e-14)
+    q = rng.random(area.shape)
+    mean = np.asarray(mean_over_corners(jnp.asarray(q), g))
+    if kind != "MPAS":                             # away from the poles and panel edges
+        w = np.array([0.25, 0.5, 0.25])
+        want = sum(w[i] * w[j] * q[..., i:i - 2 or None, j:j - 2 or None]
+                   for i in range(3) for j in range(3))
+        # The cells of the cube are not quite square: weights within 0.012 at 8 x 8.
+        np.testing.assert_allclose(mean[..., 1:-1, 1:-1], want, rtol=0,
+                                   atol=0.02 if kind == "cube" else 1e-14)
+    # The cover: only cells with ice count, between the least and the most of them.
+    cover = _patchy(area.shape, rng)
+    a_u = np.asarray(ice_velocity_cover(jnp.asarray(cover), g, ice_stencil(g)))
+    assert np.all((a_u > 0) == (cover > 0))
+    assert a_u[cover > 0].min() >= cover[cover > 0].min() and a_u.max() <= cover.max()
+    assert np.max(np.abs(a_u - cover)) > 0.1
+
+
 def test_work_of_the_ice_stress_is_the_loss():
-    """Same cover: sum(area A u.F) = -sum(loss area A S:eps), the energy lost in the ice."""
-    g, area, _, _, _ = _cube(8)
-    rng = np.random.default_rng(3)
-    cover = np.where(rng.random(area.shape) > 0.25, 0.2 + 0.8 * rng.random(area.shape), 0.0)
-    u, v, *s = rng.normal(size=(5, *area.shape)) * (cover > 0)
-    fx, fy = ice_stress_force(*map(jnp.asarray, s), jnp.asarray(cover), g)
-    e = strain_rates(jnp.asarray(u), jnp.asarray(v), g)
-    work = np.sum(area * cover * (u * np.asarray(fx) + v * np.asarray(fy)))
-    loss = np.asarray(cubed_sphere_ice_stencil(g)[2]) * cover * (
-        s[0] * np.asarray(e[0]) + s[1] * np.asarray(e[1]) + 2 * s[2] * np.asarray(e[2]))
-    assert abs(work + loss.sum()) < 1e-12 * np.abs(loss).sum()
+    """sum(area A_u u.F) = -sum(loss area A S:eps), the energy lost in the ice."""
+    for kind in ("cube", "MPAS"):
+        g, area = _world(kind)[:2]
+        rng = np.random.default_rng(3)
+        cover = _patchy(area.shape, rng)
+        u, v, *s = rng.normal(size=(5, *area.shape)) * (cover > 0)
+        fx, fy = ice_stress_force(*map(jnp.asarray, s), jnp.asarray(cover), g)
+        e = strain_rates(jnp.asarray(u), jnp.asarray(v), g)
+        a_u = np.asarray(ice_velocity_cover(jnp.asarray(cover), g))
+        work = np.sum(area * a_u * (u * np.asarray(fx) + v * np.asarray(fy)))
+        loss = np.asarray(ice_stencil(g)[2]) * cover * (
+            s[0] * np.asarray(e[0]) + s[1] * np.asarray(e[1]) + 2 * s[2] * np.asarray(e[2]))
+        assert abs(work + loss.sum()) < 1e-12 * np.abs(loss).sum()
 
 
-@pytest.mark.parametrize("grid", ["cube", "lat-lon", "MPAS"])
-def test_uniform_cover_changes_nothing(grid):
-    g = {"cube": lambda: create_cubed_sphere(6), "lat-lon": lambda: create_latlon_grid(12, 24),
-         "MPAS": lambda: create_voronoi_mesh(subdivision_level=2, lloyd_iterations=5)}[grid]()
-    shape = g.latCell.shape if grid == "MPAS" else g.f.shape
-    stress = [jnp.asarray(q) for q in np.random.default_rng(4).normal(size=(3, *shape))]
+@pytest.mark.parametrize("kind", ["cube", "lat-lon", "MPAS"])
+def test_uniform_cover_changes_nothing(kind):
+    g, area = _world(kind)[:2]
+    stress = [jnp.asarray(q) for q in np.random.default_rng(4).normal(size=(3, *area.shape))]
     for cover in (1.0, 0.4):
-        got = ice_stress_force(*stress, jnp.full(shape, cover), g)
+        got = ice_stress_force(*stress, jnp.full(area.shape, cover), g)
         for a, b in zip(got, stress_divergence(*stress, g)):
             np.testing.assert_allclose(a, b, rtol=0, atol=1e-13 * float(jnp.max(jnp.abs(b))))
 
 
-def test_gradient_to_the_cover():
+@pytest.mark.parametrize("kind", ["cube", "lat-lon", "MPAS"])
+def test_gradient_to_the_cover(kind):
     """Finite also in cells without ice, which are not divided by their cover."""
-    g = create_cubed_sphere(4)
+    g, area = _world(kind)[:2]
     rng = np.random.default_rng(5)
-    stress = [jnp.asarray(q) for q in rng.normal(size=(3, *g.area.shape))]
-    cover = jnp.asarray(np.where(rng.random(g.area.shape) > 0.3, 0.6, 0.0))
+    stress = [jnp.asarray(q) for q in rng.normal(size=(3, *area.shape))]
+    cover = jnp.asarray(np.where(rng.random(area.shape) > 0.3, 0.6 * rng.random(area.shape), 0.0))
+    way = jnp.asarray(rng.random(area.shape)) * cover
 
     def f(k):
-        return sum(jnp.sum((1e6 * q) ** 2) for q in ice_stress_force(*stress, k * cover, g))
+        return sum(jnp.sum((1e6 * q) ** 2) for q in ice_stress_force(*stress, cover + k * way, g))
 
-    slope = jax.grad(f)(1.2)
-    want = (f(1.2 + 1e-5) - f(1.2 - 1e-5)) / 2e-5
+    slope = jax.grad(f)(0.2)
+    want = (f(0.2 + 1e-6) - f(0.2 - 1e-6)) / 2e-6
     assert np.isfinite(slope) and abs(slope - want) < 1e-6 * abs(want)
+    assert np.all(np.isfinite(jax.grad(lambda c: f(0.0) + jnp.sum(ice_velocity_cover(c, g) ** 2))(cover)))

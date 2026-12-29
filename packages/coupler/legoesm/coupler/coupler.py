@@ -54,6 +54,7 @@ from legoesm.coupler.lake.two_layer_lake import lake_surface_albedo
 from legoesm.coupler.tile_fractions import (
     blend_tiles,
     compute_tile_fractions,
+    ice_stress_fraction,
 )
 from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.sea_ice import (
@@ -882,8 +883,8 @@ def make_coupler(
                                       + fk * lake_r.freshwater_flux),
             ocean_heat_extraction=f_water * ice_r.ocean_heat_extraction,
             salt_flux=f_water * ice_r.salt_flux,
-            ocean_stress_x=fi * ice_r.ocean_stress_x,
-            ocean_stress_y=fi * ice_r.ocean_stress_y,
+            ocean_stress_x=ice_stress_fraction(ice_r, fr0) * ice_r.ocean_stress_x,
+            ocean_stress_y=ice_stress_fraction(ice_r, fr0) * ice_r.ocean_stress_y,
         )
         new_state = sfc_state._replace(ice=ice1, lake=lake1)
         return new_state, handback, to_ocean
