@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 from legoesm import constants
@@ -244,7 +245,7 @@ def _slab_step(
     step; ``None`` (default) falls back to the scalar ``config.Q_flux``, so a
     run without a q-flux climatology is byte-identical.  Threaded per step
     (not baked into the config) so the climatology can vary seasonally without
-    a recompile — the slab step runs eagerly on the host.
+    a recompile.
     """
     T_sfc = state.T_sfc.data
 
@@ -417,13 +418,17 @@ def make_ocean(config: SimpleOceanConfig, sst_map=None):
     """
     mode = config.mode
 
+    # The mixed-layer steps are jitted here, once per ocean: their surface-layer
+    # solve is a ``fori_loop`` over a fresh closure, so the coupled driver's eager
+    # hourly call compiled it anew each time and kept every executable mapped
+    # until the process had no memory maps left (LLVM "Cannot allocate memory").
     # All step closures accept an optional ``q_flux`` array [W/m2] (the
     # per-step spatially+seasonally varying ocean-heat-transport convergence,
     # +into the mixed layer).  ``None`` (the default, and the only value the
     # fixed-SST mode ignores) preserves byte-identical behavior via the scalar
     # ``config.Q_flux``.  The coupled driver interpolates the monthly
-    # climatology and passes it in each coupling interval (eager path, no
-    # recompile); a caller that never sets it is unchanged.
+    # climatology and passes it in each coupling interval (a traced argument,
+    # no recompile); a caller that never sets it is unchanged.
     if mode == "fixed":
         def step_fixed(state, forcing, dt, q_flux=None, open_water_frac=1.0,
                        surface_flux=None):
@@ -439,6 +444,7 @@ def make_ocean(config: SimpleOceanConfig, sst_map=None):
         return step_fixed
 
     elif mode == "slab":
+        @jax.jit
         def step_slab(state, forcing, dt, q_flux=None, open_water_frac=1.0,
                        surface_flux=None):
             return _slab_step(state, forcing, config, dt, q_flux=q_flux,
@@ -447,6 +453,7 @@ def make_ocean(config: SimpleOceanConfig, sst_map=None):
         return step_slab
 
     elif mode == "two_layer":
+        @jax.jit
         def step_two_layer(state, forcing, dt, q_flux=None, open_water_frac=1.0,
                        surface_flux=None):
             return _two_layer_step(state, forcing, config, dt, q_flux=q_flux,
