@@ -16,6 +16,7 @@ from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.canopy import solver
 from legoesm.land.canopy.interception import InterceptionConfig
 from legoesm.land.carbon import CarbonConfig, init_carbon_state
+from legoesm.land.carbon.fire import clm5_fire_params
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 
@@ -46,10 +47,11 @@ def tight_solver(monkeypatch):
 
 
 def world(T_air, C_fol):
-    """One place per entry: a daytime forcing with its own air temperature, and its own leaf carbon.  Rain on the leaves
-    and CLM5's evaporation of the ground, as in the carbon project's set-ups."""
+    """One place per entry: a daytime forcing with its own air temperature, and its own leaf carbon.  Rain on the leaves,
+    CLM5's evaporation of the ground and fire, as in the carbon project's set-ups: half trees, half grass, a fifth burns in January."""
     n = len(T_air)
-    model = MultiLayerLandConfig(carbon=CarbonConfig(scheme='differland'), surface_scheme=TwoLeafCanopyConfig(
+    fire = clm5_fire_params(np.where(np.isin(np.arange(17), (4, 14)), .5, 0.) * np.ones((n, 1)), np.full(n, .4))
+    model = MultiLayerLandConfig(carbon=CarbonConfig(scheme='differland', fire=fire), surface_scheme=TwoLeafCanopyConfig(
         max_iters=50, use_prognostic_lai=True, compact_batch_size=1024, compact_initial_passes=3))
     model = model._replace(stomata=model.stomata._replace(enabled=True), interception=InterceptionConfig(), ground_exchange='clm5')
     start = (T.init_multilayer_land_state(n, model, T_init=290., TgC_init=20.),
@@ -59,7 +61,8 @@ def world(T_air, C_fol):
         q_lowest=full(.012), u_lowest=full(3.), v_lowest=full(.5), p_lowest=full(98000.), p_surface=full(constants.p_ref),
         rho_lowest=full(1.18), cos_zenith=full(.8), co2_ppmv=full(420.), has_radiation=full(1.), has_precipitation=full(1.))
     # Every hour stands for a month: storage is seen as a change from one to the next.
-    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.arange(STEPS), jnp.ones(12, int), 1, STEPS // 2, 1e-3 * jnp.asarray(T_air))
+    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.arange(STEPS), jnp.ones(12, int), 1, STEPS // 2, 1e-3 * jnp.asarray(T_air),
+                    jnp.where(jnp.arange(12)[:, None] == 0, .2, 0.) * jnp.ones(n))
     values = dict(parameters={k: jnp.full(n, getattr(CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     return values, batch, start
 
@@ -76,6 +79,18 @@ def test_years_side_by_side_equal_separate_runs():
             np.testing.assert_allclose(together[i][k], jnp.concatenate([p[i][k] for p in parts], axis=-1), rtol=1e-11, atol=1e-13, err_msg=k)
     for a, b, c in zip(*(jax.tree.leaves(x[2]) for x in (together, *parts)), strict=True):
         np.testing.assert_allclose(a, jnp.concatenate((b, c)), rtol=1e-11, atol=1e-11)
+
+
+def test_the_fires_of_the_month_take_leaves_and_wood_and_count_as_growth_that_is_missing():
+    values, batch, start = world([293., 300.], [150., 220.])
+    run = eqx.filter_jit(T.forward_year)
+    burnt, _, (_, after) = run(values, batch, start)
+    calm, _, (_, unburnt) = run(values, batch._replace(burned_area=batch.burned_area[::-1]), start)         # burns in December only
+    hours = STEPS / (31 * 24)
+    np.testing.assert_allclose(after.C_wood / unburnt.C_wood, (1 - .2 * .4) ** hours, rtol=1e-8)            # wood is the trees': where it burns four in ten die
+    np.testing.assert_allclose(after.C_fol / unburnt.C_fol, (1 - .2 * .5 * (.4 + .96)) ** hours, rtol=1e-6)
+    growth = lambda monthly: monthly['biomass'][0] * -np.log1p(-CarbonConfig().tor_wood)                    # after harvest [gC/m2/day]
+    np.testing.assert_allclose(growth(calm) - growth(burnt), (unburnt.C_wood - after.C_wood) / (STEPS / 24), rtol=1e-4)
 
 
 def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
