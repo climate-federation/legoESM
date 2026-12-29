@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+import equinox as eqx
 import jax
 import numpy as np
 import pytest
@@ -33,9 +34,8 @@ def _true_change(grid, state):
     parts = trainer.wind_scalars(grid, state["u"], state["v"])
     u, v = trainer.wind_from_scalars(grid, jnp.concatenate(
         [0.0 * parts[..., :KM], 0.2 * parts[..., :KM]], -1))
-    zero = 0.0 * state["t"]
-    return {"ps": 0.0 * state["ps"], "t": damp(warm) + damp(grid.sin_lat[:, None, None] * warm),
-            "u": u, "v": v, "delz": 0.01 * damp(state["delz"]), "w": zero, "q": damp(state["q"])}
+    return {"ps": damp(state["ps"][..., None] - 9.5e4)[..., 0], "t": damp(warm) + damp(grid.sin_lat[:, None, None] * warm),
+            "u": u, "v": v, "delz": 0.01 * damp(state["delz"]), "w": 0.01 * damp(warm), "q": damp(state["q"])}
 
 
 @pytest.fixture(scope="module")
@@ -208,6 +208,41 @@ def test_a_fit_with_noise_removes_what_real_starts_never_show(pairs, tmp_path):
             trainer.guess_forecast(grid, guess, jnp.asarray(wrong)), wrong))
         kept[noise] = float(jnp.linalg.norm(left) / jnp.linalg.norm(there))
     assert kept["0"] > 0.9 and kept["1"] < 0.1, kept
+
+
+def test_the_fits_can_use_what_a_trained_network_has_learned(pairs, tmp_path):
+    root, static, _ = pairs
+    common = ["--data", str(root), "--extra-data", "--embed-dim", "4", "--n-blocks", "1", "--warmup-steps", "1",
+              "--spectral-weights", "per_degree_complex", "--epochs", "1", "--batch-size", "1", "--seed", "0",
+              "--precision", "single", "--conserve-q-width", "1e-8", "--full-truncation"]
+    trainer.main([*common, "--out-dir", str(tmp_path / "run"), "--wind-scalars", "both", "--carry-hours", "3"])
+    epoch, grid = tmp_path / "run/epoch_0000.eqx", trainer.make_grid(static, "single", True)
+    # the last hidden fields: the network's own last layer makes its output of them
+    run, stats = json.loads((tmp_path / "run/run.json").read_text()), dict(np.load(tmp_path / "run/stats.npz"))
+    const = np.flatnonzero(trainer.constant_inputs(stats))
+    model = eqx.tree_deserialise_leaves(
+        epoch, trainer.build(run, 1 + 6 * KM, 0, const, grid, stats=stats, static=static)[0])
+    x = jnp.asarray(trainer.load_pair(trainer.split_stores(root)["validation"][0])[0])
+    seen = trainer.make_features(stats, static, 0, trainer.extra_inputs(run, static, np.float32), grid)(x, x)[0]
+    hidden = trainer.TrainedHidden(epoch, static, np.float32)(grid, trainer.unpack_native(x))
+    np.testing.assert_allclose(jax.vmap(jax.vmap(model.net.decoder))(hidden),
+                               model.net(seen[..., jnp.asarray(model.keep)], grid), atol=1e-5)
+
+    out = tmp_path / "fits.npz"
+    fit = ["--data", str(root), "--carry-hours", "3", "--held-out", "12", "--out", str(out), "--network", str(epoch)]
+    fitter.main([*fit, "--fits", "1"])
+    fitter.main([*fit, "--fits", "2"])
+    guess = trainer.read_linear_guess(out, static, np.float32, 3.0)
+    n = 2 * (5 + 11 * KM)
+    assert [f.shape[2] for f in guess.fits] == [n + 4, n + 4 + 1 + 9 * KM]
+    assert np.abs(guess.fits[0][..., n:]).max() > 0.0
+    without = eqx.tree_at(lambda g: g.hidden, guess, lambda grid, state: 0.0 * hidden)
+    ahead = [np.asarray(trainer.guess_forecast(grid, g, x)) for g in (guess, without)]
+    assert np.isfinite(ahead).all() and not np.allclose(*ahead)
+
+    epoch.write_bytes(epoch.read_bytes()[:-1] + b"?")
+    with pytest.raises(SystemExit, match="not the network"):
+        trainer.read_linear_guess(out, static, np.float32, 3.0)
 
 
 def test_what_does_not_fit_is_refused(pairs, tmp_path):

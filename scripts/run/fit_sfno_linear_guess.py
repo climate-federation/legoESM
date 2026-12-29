@@ -18,6 +18,9 @@ from the forecasts of earlier fits, and end at the core's state one step later.
 --noise F adds random fields to every start, independent in each field, level and
 coefficient, of F times the variance of those forecasts' error; the change removes them.
 
+--network EPOCH_FILE shows the fits the last hidden fields of a trained network: what it has
+learned beyond the linear part stays, its last layer is solved anew, against --noise too.
+
 Signs and units as in the stores: changes = end - start, wind eastward and northward.
 
     python scripts/run/fit_sfno_linear_guess.py --data DIR DIR2 --carry-hours 3 --fits 2 --out FIRST.npz
@@ -29,7 +32,6 @@ Run again with the same FILE and settings, the finished fits in it are kept.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import sys
@@ -182,6 +184,8 @@ def main(argv=None):
     ap.add_argument("--own-spread", type=float, default=1.0, help="their error is taken so many times")
     ap.add_argument("--own-weight", type=float, default=1.0, help="of an own start against a pair")
     ap.add_argument("--noise", type=float, default=0.0, help="independent errors in every start, see above")
+    ap.add_argument("--network", default=None, metavar="EPOCH_FILE",
+                    help="a trained emulator of one stage: its last hidden fields are inputs too")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     import jax
@@ -227,8 +231,10 @@ def main(argv=None):
     settings = {k: v for k, v in vars(args).items() if k not in ("fits", "out")} | {
         "data": [str(Path(d).resolve()) for d in args.data], "samples": len(samples),
         "own_starts": args.own_starts and str(Path(args.own_starts).resolve()),
-        **{k: path and hashlib.sha256(Path(path).read_bytes()).hexdigest() for k, path in (
-            ("grid_static", Path(args.data[0]) / "grid_static.npz"), ("forecasts_by", args.forecasts_by))}}
+        "network": args.network and str(Path(args.network).resolve()),
+        **{k: path and tr.file_sha256(path) for k, path in (
+            ("grid_static", Path(args.data[0]) / "grid_static.npz"), ("forecasts_by", args.forecasts_by),
+            ("network_sha256", args.network))}}
     if out.exists():
         with np.load(out) as f:
             if json.loads(str(f["settings"])) != settings:
@@ -242,7 +248,8 @@ def main(argv=None):
         c = e["carried_std"]                                        # of t, q, u, v and the wind's parts
         scale = np.r_[s["std"][at], np.ones(3), e["wind_scalar_std"], c[:2 * n], c[4 * n:]]
         guess = tr.LinearGuess([], np.r_[s["mean"][at], np.zeros(3 + 8 * n)],
-                               np.where(scale > 0.0, scale, 1.0), static, dtype, args.carry_hours)
+                               np.where(scale > 0.0, scale, 1.0), static, dtype, args.carry_hours,
+                               args.network and tr.TrainedHidden(args.network, static, dtype))
     while len(guess.fits) < args.fits:
         k = len(guess.fits) + 1
         # one set at a time on the device: a second fit's matrices take 12 GB at 0.5 degrees

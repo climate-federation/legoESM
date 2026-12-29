@@ -287,7 +287,8 @@ class LinearGuess(eqx.Module):
     (so it knows no longitude), on scalar fields: the state, surface height, latitude, the
     parts of the wind and the fields it carries, and all of these times sin(lat).  A
     further fit also sees the change by the one before it and what :func:`carried_fields`
-    finds for it.
+    finds for it.  With ``hidden`` the inputs also hold the last hidden fields of a trained
+    network, which bring what it has learned beyond the linear part.
     The matrices are given, not trained: the sums cancel to a small rest, which an
     optimizer's steps of equal size in every weight would drown."""
     fits: tuple                             # (degree, output, input)
@@ -295,13 +296,15 @@ class LinearGuess(eqx.Module):
     scale: object
     fixed: object
     carry: object = eqx.field(static=True)
+    hidden: object = None
 
-    def __init__(self, fits, mean, scale, static, dtype, hours):
+    def __init__(self, fits, mean, scale, static, dtype, hours, hidden=None):
         import jax.numpy as jnp
         self.fits = tuple(jnp.asarray(f, jnp.result_type(dtype, f.dtype)) for f in fits)
         self.mean, self.scale = jnp.asarray(mean, dtype), jnp.asarray(scale, dtype)
         self.fixed = jnp.asarray(fixed_fields(static), dtype)
         self.carry = carried_fields(static, dtype, hours)
+        self.hidden = hidden
 
     def __call__(self, grid, state):
         import jax.numpy as jnp
@@ -319,10 +322,12 @@ class LinearGuess(eqx.Module):
             state["ps"][..., None], state["t"], state["delz"], state["q"], self.fixed,
             wind_scalars(grid, state["u"], state["v"]), *scalars(self.carry(grid, state))], axis=-1)
         base = jnp.concatenate([jnp.ones_like(base[..., :1]), (base - self.mean) / self.scale], -1)
+        base = [base, grid.sin_lat[:, None, None] * base]
+        if self.hidden is not None:         # in the products' own precision, as in its training
+            base.append(self.hidden(grid, state).astype(dtype))
         change = later = None
         with jax.default_matmul_precision("highest"):
-            shown = start = sh_analysis_3d(
-                grid, jnp.concatenate([base, grid.sin_lat[:, None, None] * base], axis=-1))
+            shown = start = sh_analysis_3d(grid, jnp.concatenate(base, axis=-1))
             for fit in self.fits:
                 size = fit.shape[0]
                 parts = jnp.zeros((2, size, size, shown.shape[-1]), dtype).at[
@@ -341,10 +346,51 @@ class LinearGuess(eqx.Module):
 
 def read_linear_guess(path, static, dtype, hours):
     with np.load(path) as f:
-        if json.loads(str(f["settings"]))["carry_hours"] != hours:
+        settings = json.loads(str(f["settings"]))
+        if settings["carry_hours"] != hours:
             raise SystemExit(f"{path}: fits of another forecast length")
         return LinearGuess([f[f"fit_{k + 1}"] for k in range(sum("fit_" in k for k in f.files))],
-                           f["mean"], f["scale"], static, dtype, hours)
+                           f["mean"], f["scale"], static, dtype, hours,
+                           settings.get("network") and TrainedHidden(
+                               settings["network"], static, dtype, settings["network_sha256"]))
+
+
+class TrainedHidden(eqx.Module):
+    """``(grid, state) -> (lat, lon, channel)``: the last hidden fields of the one-stage
+    network whose weights are in ``checkpoint`` (an epoch file of this script)."""
+    net: eqx.Module
+    keep: tuple = eqx.field(static=True)
+    normalise: object = eqx.field(static=True)
+
+    def __init__(self, checkpoint, static, dtype, sha256=None):
+        checkpoint = Path(checkpoint)
+        if sha256 not in (None, file_sha256(checkpoint)):
+            raise SystemExit(f"{checkpoint} is not the network these fits were made with")
+        run = json.loads((checkpoint.parent / "run.json").read_text())
+        stats = dict(np.load(checkpoint.parent / "stats.npz"))
+        if run.get("stages", 1) != 1 or run.get("linear_guess"):
+            raise SystemExit("a network of one stage without a linear guess is needed")
+        grid = make_grid(static, run["precision"], run.get("full_truncation", False))
+        model = eqx.filter_eval_shape(lambda m: m, build(
+            run, static["channels"].size, 0, np.flatnonzero(constant_inputs(stats)), grid,
+            stats=stats, static=static)[0])
+        # the weights come first in the file; what follows is that run's optimizer
+        model = cast_precision(eqx.tree_deserialise_leaves(checkpoint, model),
+                               "double" if dtype == np.float64 else "single")
+        self.net = eqx.tree_at(lambda n: n.decoder, model.net, eqx.nn.Identity())
+        self.keep = model.keep
+        self.normalise = make_normalise(stats, static, 0, extra_inputs(run, static, dtype))
+
+    def __call__(self, grid, state):
+        import jax.numpy as jnp
+        x = jnp.concatenate([state["ps"][..., None], *(
+            state[k] for k in ("u", "v", "t", "delz", "w", "q"))], axis=-1)
+        return self.net(self.normalise(grid, x, x)[0][..., jnp.asarray(self.keep)], grid)
+
+
+def file_sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def guess_forecast(grid, guess, x):
