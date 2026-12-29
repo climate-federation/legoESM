@@ -17,6 +17,7 @@ import pytest
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params
+from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
 from legoesm.land.multilayer_land import (
     MultiLayerLandConfig, init_multilayer_land_state, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
@@ -58,6 +59,15 @@ def _forcing(n, *, T_air, snow=0.0, rain=0.0, sw=50.0, lw=230.0, q=0.001, wind=4
 def _cfg(snow_scheme="layered", scheme=None, **kw):
     return MultiLayerLandConfig(surface_scheme=scheme or SimpleSEBConfig(),
                                 snow_scheme=snow_scheme, **kw)
+
+
+def _clm5_soil(cfg, n):
+    """``cfg`` with CLM5's soil water: peat over loam, supercooled water, limits by suction."""
+    levels = dict(pct_sand_levels=np.full((n, 10), 40.0), pct_clay_levels=np.full((n, 10), 20.0),
+                  organic=np.tile(np.linspace(100.0, 0.0, 10), (n, 1)), glacier_frac=np.zeros(n))
+    soil = clm5_soil_hydraulics_config(levels, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+    return cfg._replace(hydraulics=soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
+        enable_freeze_thaw=True, scheme="clm5", supercooled=soil))
 
 
 def _state(cfg, n, *, T_soil, swe):
@@ -323,10 +333,11 @@ def test_insulation_bulk_vs_layered():
     assert top["layered"] > top["bulk"] + 5.0, top
 
 
-def test_water_closes_and_albedo_contract_holds_through_melt_and_refreeze():
+@pytest.mark.parametrize("clm5_soil", [False, True])
+def test_water_closes_and_albedo_contract_holds_through_melt_and_refreeze(clm5_soil):
     """d(SWE + soil + pond) = (P - evap - runoff) dt over cold snowfall, rain on
     snow and melt; snow_depth is the total pack water after every step."""
-    cfg = _cfg()
+    cfg = _clm5_soil(_cfg(), 2) if clm5_soil else _cfg()
     st = _state(cfg, 2, T_soil=271.0, swe=20.0)
     W0 = st.snow_depth + _soil_water(cfg, st)
     dt = 1800.0
@@ -354,7 +365,9 @@ def test_water_closes_and_albedo_contract_holds_through_melt_and_refreeze():
     ("two_leaf", True),
     ("two_leaf_implicit", False),
     ("two_leaf_implicit", True),
-    ("seb", True)])
+    ("seb", True),
+    ("two_leaf_implicit", "clm5_soil"),
+    ("seb", "clm5_soil")])
 def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
     """Full land step, both surface schemes, through cold snowfall, rain on snow
     and a warm melt: pack enthalpy + soil energy change by exactly
@@ -362,8 +375,9 @@ def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
     (snowfall, frost, rain in; sublimated ice, drainage out)."""
     two, implicit = scheme != "seb", scheme == "two_leaf_implicit"
     cfg = _cfg(scheme=TwoLeafCanopyConfig(implicit_ground_flux=implicit) if two else None)
-    cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=ft))
     n = 2
+    cfg = (_clm5_soil(cfg, n) if ft == "clm5_soil"
+           else cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=ft)))
     lp = bare_canopy_params(n)._replace(LAI=jnp.asarray([0.3, 2.0])) if two else None
     s = _state(cfg, n, T_soil=270.0, swe=15.0)
     grid = make_soil_grid(cfg.soil_grid)
