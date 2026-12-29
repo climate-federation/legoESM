@@ -319,7 +319,7 @@ def make_implicit_newton_solver(
         state = jax.lax.while_loop(lambda s: ~s.done, body, init())
         return finalize(state)
 
-    def compact_forward(x0, parameters, batch_size, initial_passes, restart=None):
+    def compact_forward(x0, parameters, batch_size, initial_passes, restart):
         # check_grads' finite differences call eagerly with NumPy inputs.
         x0, parameters = jax.tree.map(jnp.asarray, (x0, parameters))
         state = jax.vmap(initialize)(x0, parameters)

@@ -982,7 +982,8 @@ def _clm5_steps(x0: jax.Array, bundle: CanopyForcingBundle, config: CanopyConfig
                 jnp.where(better, sq, best_sq)), None
 
     start = (x0, x0, jnp.asarray(jnp.inf, x0.dtype))
-    return jax.lax.scan(step, start, None, length=config.retry_steps)[0][1]
+    # One pass more than steps: a pass judges the state it finds, then moves on.
+    return jax.lax.scan(step, start, None, length=config.retry_steps + 1)[0][1]
 
 
 # ---------------------------------------------------------------------------

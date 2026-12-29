@@ -161,6 +161,17 @@ def test_second_attempt_solves_the_stalled_leaves():
     np.testing.assert_allclose(ad, fd, rtol=1e-2)
 
 
+def test_the_walk_judges_its_last_step():
+    cfg, x0, bundle = _stalled()
+    root = solve_canopy_closure_diag(x0, bundle, cfg._replace(retry_steps=40), batched=True)[0]
+    warm = jnp.array([0, 1, 4])
+    start = root.at[:, warm].add(0.1)
+    end = jax.vmap(lambda x, b: canopy_solver._clm5_steps(x, b, cfg._replace(retry_steps=1)))(start, bundle)
+    # The one step is the last one: its state is returned where it is the better one.
+    left = np.abs(np.asarray(end - root)[:, warm]).max(axis=1)
+    assert np.all(left < 0.05), left
+
+
 def test_second_attempt_keeps_the_land_budgets(monkeypatch):
     fixture = _fixture_module('test_canopy_implicit_ground_flux')
     old_cfg = fixture._cfg
