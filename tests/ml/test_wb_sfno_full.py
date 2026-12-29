@@ -22,7 +22,8 @@ def _yml(flux=False, **extra):
          "spectral": {"n_max": 10, "spectral_filter_strength": 0.01,
                       "spectral_filter_order": 8},
          "loss": {}, "learned_position_embedding": True,
-         "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}}
+         "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6,
+                       "filter_lnps": False}}
     if flux:
         y.update(era5_surface_fluxes=True, era5_flux_climatology=True)
     y.update(extra)
@@ -148,12 +149,20 @@ def test_flux_channels_average_the_six_frames_of_the_step():
     (dict(dt=300.0), "inert"),
     (dict(sfno_full={}), "clip_q_width_kg_kg"),
     (dict(sfno_full={"clip_q_width_kg_kg": -1.0, "step_hours": 6}), ">= 0"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 3}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 30}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 9}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 12.0}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": True}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}), "filter_lnps"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6,
+                     "filter_lnps": "no"}), "filter_lnps"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 3}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 30}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 9}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 12.0}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": True}), "step_hours"),
     (dict(spectral_t_damping_pressure_surfaces=True), "silently inert"),
 ])
 def test_deck_refusals(bad, match):

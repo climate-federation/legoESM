@@ -126,7 +126,7 @@ def test_step_actually_applies_the_filter(grid_t8, sigma_coord, sfno_config):
     state = _state(grid_t8, sigma_coord)
     plain = _model(grid_t8, sigma_coord, sfno_config)
     damped = _model(grid_t8, sigma_coord, sfno_config,
-                    spectral_filter_strength=0.01)
+                    spectral_filter_strength=0.01, filter_lnps=True)
     # Same weights on both (constructed from the same PRNGKey).
     a = plain.step(state, _DT_SFNO)
     b = damped.step(state, _DT_SFNO)
@@ -177,7 +177,7 @@ def test_filter_must_run_before_the_mass_correction(grid_t8, sigma_coord,
 
     cfg = SFNOPrimitiveEquationConfig(
         sfno_config=sfno_config, mode="state_update", dt_sfno=_DT_SFNO,
-        correct_mass=True, spectral_filter_strength=0.01)
+        correct_mass=True, spectral_filter_strength=0.01, filter_lnps=True)
     m = SFNOPrimitiveEquationModel(grid=grid_t8, sigma_coord=sigma_coord,
                                    config=cfg, key=jax.random.PRNGKey(0))
     target = _mean_ps(state)
@@ -211,7 +211,7 @@ def test_step_conserves_mass_when_the_ps_floor_does_not_fire(
     state = _state(grid_t8, sigma_coord)
     cfg = SFNOPrimitiveEquationConfig(
         sfno_config=sfno_config, mode="state_update", dt_sfno=_DT_SFNO,
-        correct_mass=True, clip_q=True, spectral_filter_strength=0.01)
+        correct_mass=True, clip_q=True, spectral_filter_strength=0.01, filter_lnps=True)
     m = SFNOPrimitiveEquationModel(grid=grid_t8, sigma_coord=sigma_coord,
                                    config=cfg, key=jax.random.PRNGKey(0))
     out = m.step(state, _DT_SFNO)
@@ -323,7 +323,7 @@ def test_damped_step_stays_differentiable(grid_t8, sigma_coord, sfno_config):
     net = SFNO(sfno_config, grid_t8, key=jax.random.PRNGKey(0))
     cfg = SFNOPrimitiveEquationConfig(
         sfno_config=sfno_config, mode="state_update", dt_sfno=_DT_SFNO,
-        correct_mass=True, clip_q=True, spectral_filter_strength=0.01)
+        correct_mass=True, clip_q=True, spectral_filter_strength=0.01, filter_lnps=True)
 
     def loss(m):
         model = SFNOPrimitiveEquationModel(

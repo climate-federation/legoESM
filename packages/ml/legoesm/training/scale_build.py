@@ -758,9 +758,9 @@ _WB_CLASSICAL_KEYS = frozenset({
     "spatial_seed", "spatial_surface", "surface_bulk", "trainable_schemes",
     "turbulence",
 })
-# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width
-# and the emulator's one step [h].
-_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours"})
+# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width,
+# the emulator's one step [h], and whether its filter also smooths ln(p_s).
+_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours", "filter_lnps"})
 # The only ``spectral`` keys mode sfno_full reads (no dycore runs).
 _WB_SFNO_FULL_SPECTRAL_KEYS = frozenset({
     "n_max", "spectral_filter_strength", "spectral_filter_order"})
@@ -1851,6 +1851,11 @@ def _build_mode_components_sfno_full(cfg, yml):
             or not width >= 0.0:
         raise ValueError(f"sfno_full.clip_q_width_kg_kg must be a number >= 0, "
                          f"got {width!r}")
+    if not isinstance(blk.get("filter_lnps"), bool):
+        raise ValueError(
+            "mode sfno_full needs sfno_full.filter_lnps in the deck: false, or "
+            "true for weights trained with ln(p_s) filtered; got "
+            f"{blk.get('filter_lnps')!r}")
     n_max = int(spec.get("n_max", max(21, int(yml["n_lat"]) // 3)))
     nlev = int(yml["nlev"])
     grid = create_gaussian_grid(n_max)
@@ -1881,6 +1886,7 @@ def _build_mode_components_sfno_full(cfg, yml):
         conserve_water_clip=True,
         spectral_filter_strength=pe_config.spectral_filter_strength,
         spectral_filter_order=pe_config.spectral_filter_order,
+        filter_lnps=blk["filter_lnps"],
         use_normalization=True)
     loss_config = make_loss_config(cfg, yml)
     norm = {"stats": None}
