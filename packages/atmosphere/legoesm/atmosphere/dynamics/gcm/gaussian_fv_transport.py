@@ -332,15 +332,16 @@ def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width):
     return -_div(fu, fv, m) - (fw[..., 1:] - fw[..., :-1]), fw[..., -1]
 
 
-def transport_rate(q, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
-    """Unlimited tracer-mass rate ``-div(q H) - delta(q G)`` [Pa/s]; in merged
-    cells the air's own change at ``q`` plus one common change of ``q``."""
+def transport_rate(q, Pi, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
+    """Unlimited tracer-mass rate ``-div(q H) - delta(q G)`` [Pa/s]; a merged
+    cell changes its one ``q``, so its members share the rest of the rate after
+    ``q`` times their own air change like their air ``Pi``."""
     fu, fv, fw = _tracer_face_fluxes(q, air, sigma_coord, m)
     rate = -_div(fu, fv, m) - (fw[..., 1:] - fw[..., :-1])
     if m.merged is None:
         return rate
     own = q * (-_div(air.hu, air.hv, m) - (air.g[..., 1:] - air.g[..., :-1]))
-    return _cell_mean(rate - own, m) + own
+    return own + _cell_mean(rate - own, m) * Pi / _cell_mean(Pi, m)
 
 
 def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,

@@ -19,6 +19,10 @@ spectral:
   dycore: speedy
   speedy_match_smoothing_step_s: 1800.0
   speedy_time_filter: 0.06
+  # Tracers: narrow polar cells merged to at least half a meridional spacing, so that 4
+  # sub-steps per time step do instead of 24 (a gradient 4.7 times cheaper on CPUs).
+  speedy_tracer_cell_width: 0.5
+  speedy_tracer_substeps: 4
 era5_zarr: gs://weatherbench2/datasets/era5/1959-2023_01_10-wb13-6h-1440x721_with_derived_variables.zarr
 cache_dir: .cache/wb_campaign_era5
 era5_cloud_condensate: true

@@ -1302,7 +1302,7 @@ class SpeedyPrimitiveEquationModel:
         ps_v = jnp.concatenate([ps[:1], 0.5 * (ps[1:] + ps[:-1]), ps[-1:]], axis=0)
         air = fv.consistent_air_fluxes(self.ops.fv, uf, vf, ps_u, ps_v, ds, A)
         Pi = ps[..., None] * ds
-        dW = fv.transport_rate(q, air, self.ops.fv, self.ops.sigma)
+        dW = fv.transport_rate(q, Pi, air, self.ops.fv, self.ops.sigma)
         dq = (dW - q * A) / Pi
         return sh_synthesis_3d(self.grid, t.T), dq
 
