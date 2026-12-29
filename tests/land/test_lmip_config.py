@@ -564,6 +564,7 @@ def test_gcb2026_spinup_and_start_states_share_one_physics():
     assert spinup == starts and spinup["use_prognostic_lai"] is True
     assert spinup["plant_mixture"] is spinup["growth_temperature"] is True
     assert spinup["snow_scheme"] == "layered"
+    assert spinup["interception"] is True
     assert len(spinup["vcmax25_scale_per_pft"]) == 17
     # Boreal conifer, larch, boreal deciduous, boreal shrub, arctic grass: roots above the frozen soil.
     assert max(spinup["root_depth_per_pft"][k] for k in (2, 3, 8, 11, 12)) < 0.45
