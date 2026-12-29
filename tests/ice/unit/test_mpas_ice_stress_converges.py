@@ -123,25 +123,37 @@ def test_float32_is_as_accurate(what):
     assert all(abs(single[k] - ref[k]) < 0.02 * ref[k] for k in ref), (single, ref)
 
 
+def _work_and_loss(mesh, wind, stress):
+    """Work of the force and energy the strain rates take from the ice, per cell."""
+    wind, stress = ([jnp.asarray(q) for q in fields] for fields in (wind, stress))
+    fx, fy = stress_divergence(*stress, mesh)
+    e11, e22, e12 = strain_rates(*wind, mesh)
+    work = mesh.areaCell * (wind[0] * fx + wind[1] * fy)
+    loss = horizontal_kinematics.ice_stencil(mesh)[2] * (
+        e11 * stress[0] + e22 * stress[1] + 2 * e12 * stress[2])
+    return np.asarray(work), np.asarray(loss)
+
+
 @pytest.mark.parametrize("kind", MESHES)
 def test_torque_and_work_close(kind):
-    """Random stress and wind, random land with neither. Budget of the ice cells:
-    torque of the force + torque on the land cells (the no-slip coast) = 0."""
+    """Random stress, random land without. Budget of the ice cells: torque of the force
+    + torque on the land cells (the coast) = 0. Work = loss for wind on ice only and for
+    wind everywhere, which weighs the force on every land cell too."""
     mesh = MESHES[kind]()
     r, x, y = _frame(mesh)
     area, rng = np.asarray(mesh.areaCell), np.random.default_rng(0)
     ice = rng.random(area.shape) > 0.3
-    u, v, s11, s22, s12 = rng.normal(size=(5, *area.shape)) * ice
-    fx, fy = (np.asarray(f) for f in stress_divergence(*map(jnp.asarray, (s11, s22, s12)), mesh))
+    stress, wind = rng.normal(size=(3, *area.shape)) * ice, rng.normal(size=(2, *area.shape))
+    fx, fy = (np.asarray(f) for f in stress_divergence(*map(jnp.asarray, stress), mesh))
     force = (area * fx)[:, None] * x + (area * fy)[:, None] * y
     torque, size = np.cross(r, force), np.sum(np.linalg.norm(force, axis=-1))
     on_ice, on_coast = (torque[m].sum(0) for m in (ice, ~ice))
     assert np.linalg.norm(on_ice + on_coast) < 1e-13 * size
     assert np.linalg.norm(on_coast) > 1e-3 * size
-    e11, e22, e12 = (np.asarray(e) for e in strain_rates(jnp.asarray(u), jnp.asarray(v), mesh))
+    for wind in (wind * ice, wind):
+        work, loss = _work_and_loss(mesh, wind, stress)
+        assert abs(work.sum() + loss.sum()) < 1e-12 * np.abs(loss).sum()
     loss_area = np.asarray(horizontal_kinematics.ice_stencil(mesh)[2])
-    terms = loss_area * (e11 * s11 + e22 * s22 + 2 * e12 * s12)
-    assert abs(np.sum(area * (u * fx + v * fy)) + terms.sum()) < 1e-12 * np.abs(terms).sum()
     assert np.all(loss_area >= 0)
     if kind == "globe":
         assert abs(loss_area.sum() / area.sum() - 1) < 0.005
@@ -198,7 +210,7 @@ def test_every_grid_gets_its_stencil():
 
 def test_corner_beyond_the_circumcentre_keeps_its_force():
     """One triangle, 157 degrees wide at its first cell. The stress there has no share in
-    the triangle, but the other two still pull on the cell: no net torque."""
+    the triangle, but the other two still pull on the cell: no net torque, work = loss."""
     mesh = create_voronoi_mesh(2)
     trio = np.asarray(mesh.cellsOnVertex)[:, 0]
     lat, lon = jnp.asarray([0.0, 0.02, 0.02]), jnp.asarray([0.0, 0.1, -0.1])
@@ -207,13 +219,18 @@ def test_corner_beyond_the_circumcentre_keeps_its_force():
         cellsOnVertex=mesh.cellsOnVertex.at[:, 1:].set(-1),
         areaTriangle=mesh.areaTriangle.at[0].set(0.002 * mesh.radius**2))
     r, x, y = _frame(mesh)
-    s = np.random.default_rng(6).normal(size=(3, *mesh.latCell.shape))
+    rng = np.random.default_rng(6)
+    s = rng.normal(size=(3, *mesh.latCell.shape))
     fx, fy = (np.asarray(mesh.areaCell * f) for f in stress_divergence(*map(jnp.asarray, s), mesh))
     force = fx[:, None] * x + fy[:, None] * y
     size = np.linalg.norm(force, axis=-1)
-    assert horizontal_kinematics.ice_stencil(mesh)[2][trio[0]] == 0.0
+    share = np.asarray(horizontal_kinematics.ice_stencil(mesh)[2])[trio]
+    assert share[0] == 0.0 and np.all(share[1:] > 0.0)
     assert size[trio[0]] > 0.1 * size.sum()
     assert np.linalg.norm(np.cross(r, force).sum(0)) < 1e-13 * size.sum()
+    work, loss = _work_and_loss(mesh, rng.normal(size=(2, *size.shape)), s)
+    assert np.all(loss[trio[1:]] != 0.0)
+    assert abs(work.sum() + loss.sum()) < 1e-13 * np.abs(loss).sum()
 
 
 @pytest.mark.parametrize("solver", [dynamics.evp_solver, dynamics.mevp_solver])
