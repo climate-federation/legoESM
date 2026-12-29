@@ -115,6 +115,22 @@ def test_uniform_ice_stays_uniform(form):
     np.testing.assert_allclose(temperature, 260.0, rtol=1e-13)
 
 
+def test_thickness_categories_are_moved_like_single_ones():
+    n = 8
+    grid = _grid(n, "ed")
+    rng = np.random.default_rng(5)
+    h, cover = (jnp.asarray(rng.random((6, n, n, 2))) for _ in range(2))
+    cover = jnp.where(cover < 0.5, 0.0, 0.5 * cover)
+    temperature = jnp.asarray(rng.uniform(250.0, 270.0, (6, n, n, 2)))
+    _, u, v = _rotation(grid, (1.0, 2.0, -3.0), 10.0)
+    both = advect_ice_tracers(h, cover, temperature, u, v, grid, 7200.0)
+    for k in range(2):
+        alone = advect_ice_tracers(
+            h[..., k], cover[..., k], temperature[..., k], u, v, grid, 7200.0)
+        for a, b in zip(both, alone):
+            np.testing.assert_allclose(a[..., k], b, rtol=1e-11, atol=1e-13)
+
+
 @pytest.mark.parametrize("courant", [0.1, 3.0])
 def test_no_cell_gives_more_than_it_has(courant):
     """Scattered ice, random wind: an empty cell gave ice away beside a step, and
