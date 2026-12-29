@@ -2,8 +2,9 @@
 
 The Coriolis force of a ``v`` wind on ``u`` takes the sum of the two
 neighbouring ``v`` faces.  For a ``v`` that changes sign from one longitude to
-the next that sum is zero: the zigzag never turns, so rotation does not balance
-the shear of a jet for it, and it grows from round-off or weather until the run
+the next that sum is zero (exactly so where the layer mass is the same on both
+sides): the zigzag never turns, so rotation does not balance the shear of a jet
+for it, and it grows from round-off or weather until the run
 stops.  Only the explicit damping holds it, and the lat-lon viscosity
 ``a_h_scale * 3e-3 * (pole cell)^2 / dt`` is small.
 
@@ -52,7 +53,8 @@ def _growth(model, days=15, last=5):
     state = hydrostatic_to_cgrid(
         baroclinic_wave_init_latlon(grid, model.sigma_coord, perturbed=False), grid)
     zz = _zigzag(grid.n_lon)
-    state = state._replace(v=state.v.at[1:-1].add(1e-4 * zz))
+    # not on the faces at 80 degrees: the polar filter freezes this wave there
+    state = state._replace(v=state.v.at[2:-2].add(1e-4 * zz))
 
     @jax.jit
     def run(s):
