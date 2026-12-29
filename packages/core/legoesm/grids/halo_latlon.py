@@ -140,8 +140,8 @@ def lat_faces_from_north(native: jnp.ndarray, south=None) -> jnp.ndarray:
 def turn_across_pole(rows: jnp.ndarray, negate: bool) -> jnp.ndarray:
     """Rows beyond a pole: mirrored in latitude, half a turn in longitude.
 
-    ``rows`` (halo, n_lon[, nlev]) are the rows next to the pole, without
-    wrapped columns.  ``negate`` for wind components: east and north point the
+    ``rows`` (halo, n_lon[, nlev]) are the rows of cells next to the pole,
+    without wrapped or repeated columns.  ``negate`` for wind components: east and north point the
     other way there.
     """
     return (-1.0 if negate else 1.0) * jnp.roll(rows[::-1], rows.shape[1] // 2, axis=1)

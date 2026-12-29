@@ -2251,13 +2251,14 @@ def slice_zcoord_to_band(zcoord, layout: LatLonBandLayout):
 def pad_state_halos(state, layout: LatLonBandLayout, halo: int = 1):
     """Add ``halo`` ghost lat rows to every field in a C-grid state.
 
-    Scalar fields (T, p_s, phis, tracers) and the u face-velocity get
-    standard scalar pole-fold at boundary ranks.  v is treated as a
-    vector and sign-flipped at the pole.
+    Beyond a pole the cell fields (T, p_s, phis, tracers) hold the cells half
+    a turn away.
 
-    The ``u`` field already lives on lon interfaces; the ``halo``
-    rows added on each lat side are lon-face values from the
-    neighbour, which is what every C-grid operator expects.
+    KNOWN LIMIT: the face winds do not.  ``u`` repeats its first column as its
+    last and ``v`` has a row on the pole itself; the fold counts both like
+    cells, so their rows beyond a pole are one place off.  No model code calls
+    this function (one test does); the C-grid operators pad cell fields only.
+    Between ranks ``u`` is the neighbour's.
 
     Parameters
     ----------
