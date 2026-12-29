@@ -1369,7 +1369,9 @@ def test_two_leaf_land_stress_reaches_clubb_winds(monkeypatch, tmp_path):
     np.testing.assert_array_equal(runs["auto"], runs["on"])
 
 
-def test_canopy_smoothing_widths_survive_the_calibration(monkeypatch, tmp_path):
+@pytest.mark.parametrize("schedule", [
+    dict(solve_group=64), dict(compact_initial_passes=5, compact_batch_size=512, retry_steps=7)])
+def test_canopy_smoothing_widths_survive_the_calibration(schedule, monkeypatch, tmp_path):
     """The calibration replaces surface_scheme with a fresh two-leaf config, so
     deck widths set before it would be discarded; they must reach the solve."""
     from legoesm.driver.config import DycoreConfig, GridConfig
@@ -1391,17 +1393,17 @@ def test_canopy_smoothing_widths_survive_the_calibration(monkeypatch, tmp_path):
         land_canopy_rh_cap_smoothing_width=0.02,
         land_canopy_zeta_cap_smoothing_width=0.03,
         land_canopy_most_n_iters=7,
-        land_canopy_solve_group=64,
+        **{f"land_canopy_{k}": v for k, v in schedule.items()},
     )
     d = CanopyConfig()
-    assert (d.rh_cap_smoothing_width, d.zeta_cap_smoothing_width, d.most_n_iters,
-            d.solve_group) != (0.02, 0.03, 7, 64)
+    assert (d.rh_cap_smoothing_width, d.zeta_cap_smoothing_width, d.most_n_iters) != (0.02, 0.03, 7)
+    assert all(getattr(d, k) != v for k, v in schedule.items())
     base.validate_strict()
     drv = ModelDriver(base, output_dir=tmp_path / "w")
     drv.setup()
     ss = drv.physics.land_ml_cfg.surface_scheme
-    assert (ss.rh_cap_smoothing_width, ss.zeta_cap_smoothing_width, ss.most_n_iters,
-            ss.solve_group) == (0.02, 0.03, 7, 64)
+    assert (ss.rh_cap_smoothing_width, ss.zeta_cap_smoothing_width, ss.most_n_iters) == (0.02, 0.03, 7)
+    assert {k: getattr(ss, k) for k in schedule} == schedule
 
 
 def test_pipeline_land_tile_gets_moist_lowest_level_density(monkeypatch, tmp_path):

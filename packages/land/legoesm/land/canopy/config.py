@@ -415,6 +415,12 @@ class CanopyConfig(NamedTuple):
     # constants, their values at freezing, which are the ones the atmosphere counts
     # vapour with.  Multilayer land only.  Appended.
     constant_latent_heat: bool = False
+    # A canopy that the solver leaves without a root gets a second attempt, started
+    # from the best of this many steps taken as CLM5's leaf iteration takes them
+    # (``solver._clm5_steps``; CLM5's own limit is 40).  Same equations and
+    # certificate; where it fails too, the first attempt's answer stays.  0 = off.
+    # Needs compact_batch_size > 0.  Appended.
+    retry_steps: int = 0
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.
@@ -448,10 +454,12 @@ class CanopyConfig(NamedTuple):
         if not (isinstance(self.most_n_iters, int) and self.most_n_iters >= 1):
             raise ValueError("most_n_iters must be a positive int, got "
                              f"{self.most_n_iters!r}")
-        for name in ("compact_batch_size", "compact_initial_passes"):
+        for name in ("compact_batch_size", "compact_initial_passes", "retry_steps"):
             value = getattr(self, name)
             if not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be an int >= 0, got {value!r}")
+        if self.retry_steps and not self.compact_batch_size:
+            raise ValueError("retry_steps needs compact_batch_size > 0")
         if self.compact_batch_size and self.solve_group:
             raise ValueError("compaction requires solve_group=0")
         if not (isinstance(self.solve_group, int) and self.solve_group >= 0):

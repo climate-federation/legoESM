@@ -39,7 +39,7 @@ _DAY = dict(
     z0m=0.04332818123065903, displa=0.24552636030706787, z0=62.64548354267194,
     cv=0.0135, d_leaf=0.025, r_soil_surface=293.84107348884726, fwet=0.0,
     lam_soil=2452583.721630859)
-_T_RETRY = _DAY["Ta"] - tlc._RETRY_COOLING_K
+_T_RETRY = _DAY["Ta"] - tlc._RETRY_COOLING_K[0]
 _Q_UNCAPPED = 0.011641474862931192        # (qsat(Ts) + q_atm)/2, recorded seed
 
 

@@ -581,12 +581,13 @@ def merge_land_restart_into_template(loaded, template, config=None):
             raise ValueError(
                 "land restart carries the snow-node temperature 'T_snow' but "
                 "this run has no snow thermal node; refusing to discard it.")
-        if (name == "W_canopy_snow" and arr is not None and ref is None
+        if (name in ("W_canopy", "W_canopy_snow") and arr is not None and ref is None
                 and np.any(np.asarray(arr) != 0.0)):
-            # Real snow mass with nowhere to go in a run without canopy snow.
+            # Real mass with nowhere to go in a run whose leaves do not hold it.
+            what = "rain" if name == "W_canopy" else "snow"
             raise ValueError(
-                "land restart carries intercepted canopy snow 'W_canopy_snow' but "
-                "this run has canopy snow off; refusing to discard that water.")
+                f"land restart carries {what} held on leaves ('{name}') but this run's "
+                f"leaves hold no {what}; refusing to discard that water.")
         if name == "canopy_x" and arr is None and ref is not None:
             # Old restart (vote 2026-12-12, codex/GLM/author A/A/A): load with the
             # template's all-NaN cache, i.e. today's cold start, and say so.

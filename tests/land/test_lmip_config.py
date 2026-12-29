@@ -41,6 +41,21 @@ def test_snow_layers_are_chosen_by_name_and_need_the_multilayer_land():
             validate_config(bad)
 
 
+@pytest.mark.parametrize("name, off, on, typo", [
+    ("interception", False, True, "yes"), ("ground_exchange", "sellers", "clm5", "clm4")])
+def test_rain_on_leaves_and_dry_ground_are_off_unless_chosen_and_need_the_two_leaf_canopy(name, off, on, typo):
+    assert validate_config(_minimal()).physics[name] == off
+    canopy = {"land_mode": "multilayer", "surface_scheme": "two_leaf_canopy", "bulk_scheme": "most", name: on}
+    chosen = _minimal()
+    chosen["physics"].update(canopy)
+    assert validate_config(chosen).physics[name] == on
+    for wrong in ({name: typo}, {"surface_scheme": "simple_seb"}, {"land_mode": "slab", "surface_scheme": "simple_seb"}):
+        bad = _minimal()
+        bad["physics"].update(canopy | wrong)
+        with pytest.raises(ValueError, match=f"physics.{name}"):
+            validate_config(bad)
+
+
 def test_missing_required_field_raises():
     bad = _minimal()
     del bad["grid"]["resolution"]
@@ -551,6 +566,7 @@ def test_gcb2026_spinup_and_start_states_share_one_physics():
     assert spinup == starts and spinup["use_prognostic_lai"] is True
     assert spinup["plant_mixture"] is spinup["growth_temperature"] is True
     assert spinup["snow_scheme"] == "layered"
+    assert spinup["interception"] is True and spinup["ground_exchange"] == "clm5"
     assert len(spinup["vcmax25_scale_per_pft"]) == 17
     # Boreal conifer, larch, boreal deciduous, boreal shrub, arctic grass: roots above the frozen soil.
     assert max(spinup["root_depth_per_pft"][k] for k in (2, 3, 8, 11, 12)) < 0.45

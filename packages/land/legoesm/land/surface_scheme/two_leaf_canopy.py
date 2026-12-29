@@ -73,14 +73,19 @@ TwoLeafCanopyConfig = CanopyConfig
 _DEFAULT_N_PICARD = 6
 _DEFAULT_PICARD_OMEGA = 0.15
 
-# Retry seed for a column with no converged solution: the cold start with leaf
-# and canopy-air temperatures this much below the air.  On humid, light-wind
-# nights the cold start sits on the unstable side of the neutral-to-stable
-# switch, where the residual has a local minimum that is not a root; the root
-# is 1.5-2.2 K colder, past the ridge.  Measured on 266 such recorded columns:
-# cold start converged 34, 1/2/3 K colder 259/260/260; daytime unchanged.
-_RETRY_COOLING_K = 1.0
-# The retry seed's canopy-air humidity is also capped at this fraction of
+# Retry seeds for a column with no converged solution: the cold start with leaf and
+# canopy-air temperatures this much below the air, a near and a far one.  On
+# humid, light-wind nights the cold start sits on the unstable side of the
+# neutral-to-stable switch, where the residual has a local minimum that is not a
+# root; the root is 1.5-2.2 K colder, past the ridge.  Measured on 266 such
+# recorded columns: cold start converged 34, 1/2/3 K colder 259/260/260; daytime
+# unchanged.  At dusk over a dense canopy wet from rain that is not enough, although
+# the root is no colder: of 312 recorded columns that the last pass with these two
+# seeds left unsolved (rainforest, January and July 2008), 1/3/5/8/12/15 K colder solve
+# 6/181/259/306/300/226, from 5 K on in 3-4 iterations (median).  Where starts led to
+# different roots, sensible heat differed by 0.3 W/m2 (median; 0.9 at the 95 % quantile).
+_RETRY_COOLING_K = (1.0, 8.0)
+# The retry seeds' canopy-air humidity is also capped at this fraction of
 # saturation at its temperature.  The cold-start humidity (qsat(T_soil) + q_atm)/2
 # at Tc = Ta is supersaturated whenever the soil is warmer than the air (measured
 # 117-140% on sunny recorded columns); the dew limit then holds the first
@@ -595,10 +600,11 @@ def compute_two_leaf_canopy_fluxes(
 
     cold_state = jnp.stack(
         [Ta, Ta, Ci_init, Ci_init, Ta, q_c_init], axis=-1)  # (ncol, 6)
-    _Ta_retry = Ta - _RETRY_COOLING_K
-    q_c_retry = jnp.minimum(q_c_init, _RETRY_RH_CAP * sat_specific_humidity(_Ta_retry, Ps))
-    retry_state = jnp.stack(
-        [_Ta_retry, _Ta_retry, Ci_init, Ci_init, _Ta_retry, q_c_retry], axis=-1)
+
+    def _retry_state(cooling):
+        T = Ta - cooling
+        q_c = jnp.minimum(q_c_init, _RETRY_RH_CAP * sat_specific_humidity(T, Ps))
+        return jnp.stack([T, T, Ci_init, Ci_init, T, q_c], axis=-1)
 
     # ---- Warm start (numerical cache) ----
     # ``canopy_seed`` is the previous timestep's LAST CONVERGED solution, carried
@@ -692,15 +698,18 @@ def compute_two_leaf_canopy_fluxes(
     # ``x_conv`` holds the last CONVERGED solution per column, NaN until one
     # exists; it is both the next pass's seed and (after the loop) the cache
     # handed back to the caller.
-    # A column with no converged solution yet alternates its seed across passes
-    # between the caller's seed and the (slightly cooled) retry state, so a seed
-    # that led the solve astray gets a different retry inside the same call.  The
-    # passes run over every column anyway (one batch), so this costs nothing.  A
+    # A column with no converged solution yet changes its seed from pass to pass
+    # (``seeds``), so a seed that led the solve astray gets a different retry inside
+    # the same call.  The passes run over every column anyway (one batch), so this
+    # costs nothing.  The last pass starts near: a column that stays unsolved takes
+    # its last iterate's fluxes, and one from the far start can be out of bounds.  A
     # failed pass still relaxes the soil boundary with its cold-state fallback
     # flux (the one the land step accepts if the column ends unsolved); freezing
     # it held desert columns at their start-of-step soil.  Acceptance stays tied
     # to the LAST pass.
     x_conv = jnp.full_like(initial_state, jnp.nan)
+    near, far = map(_retry_state, _RETRY_COOLING_K)
+    seeds = (initial_state, near, far, initial_state, far, near)
     # Columns per batch (0 = all of them in one vmap): a batch iterates until
     # its slowest column stops; see CanopyConfig.solve_group.
     def _solve_all(args):
@@ -713,7 +722,7 @@ def compute_two_leaf_canopy_fluxes(
     Ts_last = answer_last = None
     for _picard_iter in range(n_picard):
         bundles_k = _build_bundle(Ts_bc_k)
-        _fallback = initial_state if _picard_iter % 2 == 0 else retry_state
+        _fallback = seeds[_picard_iter % len(seeds)]
         _seed_k = jnp.where(jnp.all(jnp.isfinite(x_conv), axis=-1, keepdims=True),
                             jnp.nan_to_num(x_conv), _fallback)
         # One batch over every column by default (solve_group 0; user choice

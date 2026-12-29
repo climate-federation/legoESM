@@ -239,6 +239,11 @@ def config_hash_matches(stored_hash: str, stored_resolved: dict, config,
         return False  # cannot prove schema growth: fail closed (strict)
 
 
+# Option blocks of ExperimentConfig that no record carries while unset (the
+# coupled record's codec, ocean.config._encode_config, names the same three).
+_UNSET_BLOCKS = ("icon_koe", "thompson", "thompson_aerosol")
+
+
 # Refusal signal for :func:`_restrict_to_stored_shape`.  It cannot be ``None``:
 # this config schema is full of ``None`` defaults (``A_h``, ``barotropic_solver``,
 # every optional override), so a ``None`` return would be indistinguishable from
@@ -263,9 +268,10 @@ def _stored_spelling(cur, stored):
             out[n] = _stored_spelling(v, stored.get(n))
     # Recreate the archived spelling for hashing, without replacing an
     # explicit override or dropping any other provenance field.
-    if (cur.get("__type__") == "legoesm.driver.config:ExperimentConfig"
-            and "icon_koe" not in cur and stored.get("icon_koe", _MISSING) is None):
-        out["icon_koe"] = None
+    if cur.get("__type__") == "legoesm.driver.config:ExperimentConfig":
+        for name in _UNSET_BLOCKS:
+            if name not in cur and stored.get(name, _MISSING) is None:
+                out[name] = None
     return out
 
 
@@ -584,9 +590,7 @@ _MISSING = "<absent>"
 
 def _atmosphere_snapshot(record):
     """Compare archived explicit nulls as unset without mutating stored data."""
-    if record.get("icon_koe", _MISSING) is None:
-        return {k: v for k, v in record.items() if k != "icon_koe"}
-    return record
+    return {k: v for k, v in record.items() if not (k in _UNSET_BLOCKS and v is None)}
 
 
 def config_drift_rows(stored: dict, rebuilt: dict, prefix: str = "") -> list:

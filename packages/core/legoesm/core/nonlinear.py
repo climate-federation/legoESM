@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import functools
 from typing import NamedTuple
 
 import jax
@@ -318,7 +319,7 @@ def make_implicit_newton_solver(
         state = jax.lax.while_loop(lambda s: ~s.done, body, init())
         return finalize(state)
 
-    def compact_forward(x0, parameters, batch_size, initial_passes):
+    def compact_forward(x0, parameters, batch_size, initial_passes, restart):
         # check_grads' finite differences call eagerly with NumPy inputs.
         x0, parameters = jax.tree.map(jnp.asarray, (x0, parameters))
         state = jax.vmap(initialize)(x0, parameters)
@@ -337,7 +338,7 @@ def make_implicit_newton_solver(
 
         _, state = jax.lax.while_loop(prefix_cond, prefix_body, (0, state))
 
-        def drain(s):
+        def drain(s, second=False):
             # Overflow remains in s and is selected on the next drain.
             ids = jnp.nonzero(~s.done, size=batch_size, fill_value=ncol)[0]
             valid = ids < ncol
@@ -345,13 +346,26 @@ def make_implicit_newton_solver(
             part = jax.tree.map(lambda a: a[safe], s)
             part = part._replace(done=part.done | ~valid)
             params = jax.tree.map(lambda a: a[safe], parameters)
+            if second:
+                first = part._replace(done=jnp.ones_like(part.done))
+                part = jax.vmap(initialize)(jax.vmap(restart)(x0[safe], params), params)
+                part = part._replace(done=part.done | ~valid)
             part = jax.lax.while_loop(
                 lambda c: jnp.any(~c.done),
                 lambda c: jax.vmap(advance)(c, params), part)
+            if second:
+                solved = jax.vmap(finish)(x0[safe], params, part)[0][2]
+                part = jax.vmap(lambda ok, a, b: jax.tree.map(
+                    lambda u, v: jnp.where(ok, u, v), a, b))(solved, part, first)
             # Padding is dropped rather than overwriting a real column.
             return jax.tree.map(lambda a, b: a.at[ids].set(b, mode="drop"), s, part)
 
         state = jax.lax.while_loop(lambda s: jnp.any(~s.done), drain, state)
+        if restart is not None:
+            solved = jax.vmap(finish)(x0, parameters, state)[0][2]
+            state = jax.lax.while_loop(lambda s: jnp.any(~s.done),
+                                       functools.partial(drain, second=True),
+                                       state._replace(done=solved))
         return jax.vmap(finish)(x0, parameters, state)
 
     @jax.custom_vjp
@@ -396,12 +410,17 @@ def make_implicit_newton_solver(
 
     solve.defvjp(solve_fwd, solve_bwd)
 
-    def batched(x0, parameters, *, batch_size, initial_passes):
+    def batched(x0, parameters, *, batch_size, initial_passes, restart=None):
         """Leading-axis solve with fixed-size overflow-draining batches.
 
         Scheduling choices are static and explicit; caps, tolerances and IFT
         are identical to the scalar entry. Parameter leaves have a leading
         column axis; None leaves are supported, as with the scalar vmap.
+
+        ``restart(x0, parameters)`` (one column) gives a column left without a
+        certified root a second attempt from the state it returns: same equations,
+        cap and tolerances.  Only a certified second answer replaces the first.  It
+        supplies a start value, so no derivative passes through it.
         """
         if not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("batch_size must be a positive static int")
@@ -410,7 +429,7 @@ def make_implicit_newton_solver(
 
         @jax.custom_vjp
         def compact(x, p):
-            return compact_forward(x, p, batch_size, initial_passes)[0]
+            return compact_forward(x, p, batch_size, initial_passes, restart)[0]
 
         def compact_fwd(x, p):
             # Save the certified root THROUGH the same implicit boundary. This

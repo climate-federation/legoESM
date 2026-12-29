@@ -1881,7 +1881,8 @@ def create_atmosphere_dycore(
         # experiment's nlev (the default is the 13-level 54-channel set), as
         # for U-Cast below; the model ctor refuses any other width.
         base = SFNOPrimitiveEquationConfig(
-            spectral_filter_strength=0.01, spectral_filter_order=8)
+            spectral_filter_strength=0.01, spectral_filter_order=8,
+            filter_lnps=False)
         n_ch = PE3DChannelSpec(nlev=sigma.n_levels).n_channels
         return SFNOPrimitiveEquationModel(
             grid=grid, sigma_coord=sigma,
