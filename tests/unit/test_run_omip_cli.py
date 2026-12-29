@@ -1531,6 +1531,13 @@ _J2 = ["--sw-penetration", "jerlov_2band", "--water-type", "IB"]
     (["--grid", "cubed_sphere", *_JRA, *_J2], "jerlov_2band is read only"),
     (["--grid", "latlon", *_JRA, *_BATHY, "--sw-penetration", "sweeney_2band"], "sweeney_2band"),
     (["--grid", "mpas", "--sw-penetration", "sweeney_2band"], "sweeney_2band"),
+] + [
+    (["--grid", "tripole", *_JRA, "--sw-penetration", s, "--water-type", "IB"],
+     "--water-type has no effect") for s in ("sweeney_2band", "ohlmann_2003")
+] + [
+    (["--grid", "latlon", "--chl-clim", "/x/chl.nc"], "--chl-clim is read only"),
+    (["--grid", "latlon", *_JRA, *_BATHY, *_J2, "--chl-clim", "/x/chl.nc"],
+     "--chl-clim is read only"),
 ])
 def test_unread_shortwave_options_are_refused(argv, match):
     args = parse_args(argv)
@@ -1545,6 +1552,7 @@ def test_unread_shortwave_options_are_refused(argv, match):
     ["--grid", "tripole", *_JRA, *_J2],
     ["--grid", "mpas", *_JRA, "--sw-penetration", "sweeney_2band"],
     ["--grid", "tripole", *_JRA, "--sw-penetration", "sweeney_2band"],
+    ["--grid", "tripole", *_JRA, "--sw-penetration", "ohlmann_2003", "--chl-clim", "/x/chl.nc"],
 ])
 def test_read_shortwave_options_pass(argv):
     args = parse_args(argv)

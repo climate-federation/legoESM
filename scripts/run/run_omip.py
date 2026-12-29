@@ -6208,9 +6208,13 @@ def check_shortwave_options(args, grid_type: str) -> None:
         raise ValueError("--sw-penetration jerlov_2band is read only with "
                          "jra55_do_tropical forcing on the MPAS and tripole lanes "
                          "and on the lat-lon lane with --bathymetry")
-    if sw == "auto" and getattr(args, "water_type", "II") != "II":
-        raise ValueError("--water-type has no effect with --sw-penetration auto "
-                         "(always type II); add --sw-penetration jerlov_2band")
+    if sw != "jerlov_2band" and getattr(args, "water_type", "II") != "II":
+        raise ValueError(f"--water-type has no effect with --sw-penetration {sw}; "
+                         "it is read by jerlov_2band only")
+    if (getattr(args, "chl_clim", None) is not None
+            and sw not in ("sweeney_2band", "ohlmann_2003")):
+        raise ValueError("--chl-clim is read only by --sw-penetration "
+                         "sweeney_2band and ohlmann_2003")
 
 
 def run_omip_single(grid_type: str, args) -> dict:
