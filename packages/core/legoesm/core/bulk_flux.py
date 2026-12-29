@@ -2637,6 +2637,22 @@ def ocean_surface_q_sat(
     return saline_factor * _sat(T_sfc, p_sfc)
 
 
+# --- humidity of the air at the surface in CESM's flux laws: a [kg/m3] and b [K] of
+# q = f * a * exp(-b / T) / rho, f the salinity factor over water ---
+_CESM_QSAT_WATER = (640380.0, 5107.4)        # shr_flux_mod.F90:253 qsat(Tk)
+_CESM_QSAT_ICE = (11637800.0, 5897.8)        # ice_constants_colpkg qqqice, TTTice
+_CESM_SALINE_FACTOR = 0.98                   # shr_flux_mod.F90:336
+
+
+def cesm_surface_humidity(T_sfc, rho, *, ice=False):
+    """Specific humidity [kg/kg] at a water or ice surface as CESM's coupler and CICE
+    take it: a vapour density from an exponential fit over the density ``rho``
+    [kg/m3] of the lowest layer's air, ``p / (R_d T)`` without its vapour
+    (cam_out%rho).  ``ice``: CICE's fit, without the salinity factor of sea water."""
+    a, b = _CESM_QSAT_ICE if ice else _CESM_QSAT_WATER
+    return (1.0 if ice else _CESM_SALINE_FACTOR) * a * jnp.exp(-b / T_sfc) / rho
+
+
 # --- CESM coupler air-sea flux law (cime5.6.47 shr_flux_mod.F90) ---
 # ``seq_flux_atmocn_minwind`` namelist default (CESM2 namelist_defaults_cam.xml).
 _CESM_MINWIND = 0.5
@@ -3138,7 +3154,7 @@ def nemo_si3_constant_fluxes(
     """
     from legoesm.thermo import nemo_si3_saturation_over_ice
 
-    wind = jnp.sqrt(u_air * u_air + v_air * v_air)
+    wind = _safe_sqrt(u_air * u_air + v_air * v_air)
     theta_ice = T_ice * (
         constants.p_ref / p_surface
     ) ** (constants.R_gas_molar / (constants.M_dry_air * constants.c_p_dry_air_nemo))
@@ -3213,3 +3229,54 @@ def simple_bulk_fluxes(
     shflx = rho * constants.c_pd * Ch * wind_speed * (T_sfc - T_lowest)
     lhflx = rho * _L * Ch * wind_speed * (q_sfc - q_lowest)
     return tau_x, tau_y, shflx, lhflx
+
+
+def beta_limited_surface_humidity(
+    q_sat_sfc: jax.Array,
+    q_air: jax.Array,
+    f_land: jax.Array,
+    beta_land: float | jax.Array,
+) -> jax.Array:
+    """Soil-moisture-limited effective surface humidity for a BLENDED surface.
+
+    ``beta_land`` may be a scalar (the static ``land_beta`` knob) or a
+    per-column array of shape ``(ncol,)`` (the traced root-zone ``beta_soil``
+    from the interactive multilayer land, #1312 phase 2b) — the formula below
+    is elementwise either way.
+
+    On a non-tiled surface the bulk latent flux is
+    ``LH ∝ (q_sfc - q_air)``.  Using the saturated ``q_sat_sfc`` everywhere
+    makes every land cell an infinite swamp (beta = 1).  This throttles the
+    LAND fraction's humidity gradient by ``beta_land`` while leaving the
+    ocean/ice fraction saturated::
+
+        q_sfc = q_air + (1 - f_land * (1 - beta_land)) * (q_sat_sfc - q_air)
+
+    so the land-fraction latent flux is ``beta_land`` times its wet-surface
+    potential — a first-order analogue of the tiled pipeline's per-tile
+    alpha method (``physics_pipeline._tiled_surface_flux``).  The
+    decomposition is exact only for a fixed shared transfer coefficient; a
+    stability-dependent MOST/COARE bulk scheme recomputes ``C_E`` from the
+    throttled ``q_sfc``, so this is approximate, not a true mosaic.
+    ``beta_land = 1``
+    returns ``q_sat_sfc`` exactly (byte-identical wet surface);
+    ``beta_land = 0`` zeroes the land-fraction humidity gradient in both
+    directions (no land evaporation and no land dew — a closed surface).
+
+    Parameters
+    ----------
+    q_sat_sfc : array
+        Saturation mixing ratio at the surface anchor [kg/kg], shape (ncol,).
+    q_air : array
+        Lowest-level vapor mixing ratio [kg/kg], shape (ncol,).
+    f_land : array
+        Land fraction in [0, 1], shape (ncol,).
+    beta_land : float
+        Land evaporation efficiency in [0, 1].
+
+    Returns
+    -------
+    q_sfc : array
+        Effective surface humidity for the bulk latent flux [kg/kg].
+    """
+    return q_air + (1.0 - f_land * (1.0 - beta_land)) * (q_sat_sfc - q_air)

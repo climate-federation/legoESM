@@ -132,7 +132,8 @@ def test_an_empty_column_keeps_its_derivative():
 @pytest.mark.parametrize("detrain", [False, True])
 def test_mesh_lane_applies_it(mpas_case, detrain):                                 # noqa: F811
     """The MPAS lane hands over the tracers it carries, returns their tendencies next to the detrained ice, and keeps
-    every column's mass; droplet number is not CLUBB's to mix."""
+    every column's mass; droplet number is not CLUBB's to mix.  The aerosol numbers start in the lowest layer only, as
+    after a surface source: with no wind to lift them, the mixing alone brings them into the layer above."""
     from legoesm.atmosphere.physics.convection.config import ZhangMcFarlaneConfig
     from legoesm.atmosphere.physics.turbulence import integration as TI            # noqa: N812
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
@@ -141,6 +142,9 @@ def test_mesh_lane_applies_it(mpas_case, detrain):                              
     z = jnp.linspace(0.0, 1.0, nlev) ** 4
     tr = dict(state.tracers, **{n: state.T.replace(data=jnp.broadcast_to(a * z, (ncell, nlev)).astype(state.T.data.dtype), name=n)
                                 for n, a in (("q_i", 1e-5), ("q_r", 2e-4), ("q_s", 1e-4), ("N_i", 1e4), ("N_r", 1e5), ("N_s", 1e3))})
+    aerosols = {"nwfa": 1e9, "nifa": 1e6}
+    tr.update({n: state.T.replace(data=jnp.zeros((ncell, nlev), state.T.data.dtype).at[:, -1].set(a), name=n)
+               for n, a in aerosols.items()})
     state = state._replace(tracers=tr)
 
     def run(form):
@@ -154,9 +158,11 @@ def test_mesh_lane_applies_it(mpas_case, detrain):                              
 
     off, on = run("off"), run("cam6")
     detrained = {"q_i", "N_i", "q_c", "N_c"} if detrain else set()
-    assert set(off) == {"q_v"} | detrained and set(on) == set(off) | set(NAMES)
+    assert set(off) == {"q_v"} | detrained and set(on) == set(off) | set(NAMES) | set(aerosols)
     dp = np.asarray(sigma.layer_thickness_dp(state.p_s.data))
-    for n in NAMES:
+    for n in aerosols:
+        assert (np.asarray(on[n].data)[:, -2] > 0.0).all() and (np.asarray(on[n].data)[:, -1] < 0.0).all(), n
+    for n in (*NAMES, *aerosols):
         d = np.asarray(on[n].data) - (np.asarray(off[n].data) if n in off else 0.0)
         assert np.abs(d).max() * DT > 1e-3 * np.abs(np.asarray(tr[n].data)).max(), n
         assert np.abs((d * dp).sum(-1)).max() < 1e-10 * (np.abs(d) * dp).sum(-1).max(), n

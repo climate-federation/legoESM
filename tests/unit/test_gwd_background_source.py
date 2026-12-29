@@ -153,6 +153,9 @@ def test_overlay_and_cli_round_trip():
         GravityWaveDragConfig().e3sm_cam)
 
 
+# Recorded under the float32 policy: held_suarez_init draws its temperature noise in
+# the policy's precision, so a float64 session would test another state.
+@pytest.mark.usefixtures("float32_policy")
 def test_legacy_composite_tendencies_are_unchanged():
     """The old mcfarlane+hines composite must still produce the same numbers.
 
@@ -175,12 +178,14 @@ def test_legacy_composite_tendencies_are_unchanged():
     dT = np.asarray(tend.dT_dt.data, dtype=np.float64)
     # Re-recorded 2026-11-04 on the fixture below, x64, after the deliberate
     # Hines port to LMDZ r5891 hines_gwd (before: 2026-10-29, McFarlane
-    # p-norm smooth-min #2241; 2026-10-19, CAM6 gw_oro port).  A deliberate change to McFarlane or Hines
-    # re-records these; an accidental one goes red.
+    # p-norm smooth-min #2241; 2026-10-19, CAM6 gw_oro port).  Renewed 2026-12-27
+    # (#2969) for round-off (5e-12 relative): Hines casts the host pressures
+    # (7e7dba3b39) and T, v (327e0fffb0) to the wind's precision.  A deliberate
+    # change to McFarlane or Hines re-records these; an accidental one goes red.
     for name, arr, total, peak in (
-            ("du", du, -3.471316485431198e-02, 2.047863696679937e-04),
-            ("dv", dv, -5.206973615418808e-03, 3.071827696890573e-05),
-            ("dT", dT, +7.066055369356762e-04, 4.4926693308656386e-06)):
+            ("du", du, -3.47131648543095e-02, 2.047863696678332e-04),
+            ("dv", dv, -5.206973615416338e-03, 3.0718276968745213e-05),
+            ("dT", dT, +7.066055369356196e-04, 4.49266933086662e-06)):
         np.testing.assert_allclose(arr.sum(), total, rtol=1e-12, err_msg=name)
         np.testing.assert_allclose(np.abs(arr).max(), peak, rtol=1e-12, err_msg=name)
 

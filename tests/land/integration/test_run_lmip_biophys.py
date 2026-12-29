@@ -28,18 +28,20 @@ def _load_driver():
     return mod
 
 
-def _write_surfdata(path, nlat=8, nlon=16, nlev=7):
+def _write_surfdata(path, nlat=8, nlon=16, nlev=7, types=(4,), first_year=2000):
+    """One plant type everywhere, and one year of the map per entry of ``types`` (from ``first_year`` on if several)."""
     lat = np.linspace(-85, 85, nlat); lon = np.linspace(0, 337.5, nlon)
-    pft = np.zeros((1, N_PFT_CLM5, nlat, nlon)); pft[0, 4] = 100.0
-    lai = np.zeros((12, N_PFT_CLM5, nlat, nlon)); lai[:, 4] = 4.0
+    n = len(types)
+    pft = np.zeros((n, N_PFT_CLM5, nlat, nlon)); pft[np.arange(n), types] = 100.0
+    lai = np.zeros((12, N_PFT_CLM5, nlat, nlon)); lai[:, types] = 4.0
     soil = lambda v: np.full((nlev, nlat, nlon), v)
     write_surfdata(
         path, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
-        sand_pct=soil(40.0), clay_pct=soil(20.0), organic=soil(5.0),
+        sand_pct=soil(40.0), clay_pct=soil(20.0), organic_carbon_pct=soil(5.0),
         bulk_density=soil(1300.0), soil_color=np.full((nlat, nlon), 8.0),
-        year=np.array([2015.0]),
-        f_land=np.full((1, nlat, nlon), 100.0),
-        f_lake=np.zeros((1, nlat, nlon)), f_glacier=np.zeros((1, nlat, nlon)),
+        year=np.array([2015.0]) if n == 1 else float(first_year) + np.arange(n),
+        f_land=np.full((n, nlat, nlon), 100.0),
+        f_lake=np.zeros((n, nlat, nlon)), f_glacier=np.zeros((n, nlat, nlon)),
         pft_frac=pft, monthly_lai=lai, monthly_sai=np.zeros_like(lai),
         monthly_height_top=np.zeros_like(lai), monthly_height_bot=np.zeros_like(lai),
     )
@@ -141,7 +143,7 @@ def test_canopy_run_tapes_gpp_and_et(tmp_path):
         "surfdata": {"path": str(sd)},
         "time": {"dt": 3600.0, "n_steps": 48, "start_doy": 0.0},  # 2 days -> daylight
         "output": {"tapes": [{"name": "step", "freq": "step", "average": "inst",
-                              "vars": ["GPP", "ET", "transp", "soil_evap", "Rnet",
+                              "vars": ["GPP", "ET", "transp", "canopy_evap", "soil_evap", "Rnet",
                                        "lhflx", "LAI"]}]},
     }).raw
     cfg_path = tmp_path / "config.yaml"
@@ -152,19 +154,19 @@ def test_canopy_run_tapes_gpp_and_et(tmp_path):
     gpp = np.asarray(ds["GPP"].values)
     et = np.asarray(ds["ET"].values)
     transp = np.asarray(ds["transp"].values)
+    canopy_evap = np.asarray(ds["canopy_evap"].values)
     soil_evap = np.asarray(ds["soil_evap"].values)
     rnet = np.asarray(ds["Rnet"].values)
-    for name, a in (("GPP", gpp), ("ET", et), ("transp", transp),
+    for name, a in (("GPP", gpp), ("ET", et), ("transp", transp), ("canopy_evap", canopy_evap),
                     ("soil_evap", soil_evap), ("Rnet", rnet)):
         assert np.all(np.isfinite(a)), f"{name} non-finite"
     assert (gpp >= 0.0).all()                 # gross primary production is uptake, never negative
     assert gpp.max() > 0.0                     # some lit, vegetated canopy photosynthesises
     assert np.abs(et).max() < 50.0             # mm/day, sane bound
     assert np.abs(rnet).max() < 1500.0         # W/m2, sane bound
-    # transpiration + soil evaporation partition the total ET (warm synthetic run:
-    # no snow, so L_eff = L_v throughout and the two components sum to ET).
-    assert abs(np.nanmean(transp + soil_evap) - np.nanmean(et)) < 1.0   # mm/day
-    # both components are physically bounded; either can be slightly negative
+    # what left through the roots, off the leaves and from the ground adds up to ET in every hour
+    np.testing.assert_allclose(transp + canopy_evap + soil_evap, et, atol=1e-5)   # mm/day, float32 file
+    # the components are physically bounded; either can be slightly negative
     # (canopy or soil dew / condensation), so bound the magnitude, not the sign.
     assert np.abs(transp).max() < 50.0 and np.abs(soil_evap).max() < 50.0   # mm/day
 
@@ -219,6 +221,18 @@ def test_chunked_scan_straddles_year_boundary(tmp_path):
     restarts = {p.name for p in out.glob("restart_*.npz")}
     assert "restart_2001_d000h00.npz" in restarts        # resume seed after year 2000
     assert "restart_2001_d000h04.npz" in restarts        # after year 2001 / final (total time)
+
+
+def test_one_whole_year_gets_the_files_of_that_year(tmp_path):
+    """A chained run whose last piece is a single year finds it under the same names as the years before."""
+    import xarray as xr
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "grid.resolution=4", "time.dt=21600.0", "time.n_steps=1460",
+        "output.tapes=[{name: annual, freq: annual, average: mean, vars: [T_sfc]}]"]), tmp_path / "out") in (0, 1)
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.annual.2000.nc") as ds:
+        assert (ds.attrs["year_label"], float(ds.n_steps[0])) == ("2000", 1460.0)
+    assert (tmp_path / "out" / "restart_2001_d000h00.npz").exists()
 
 
 def test_oversize_forcing_estimate_fails_fast(tmp_path):
@@ -379,7 +393,7 @@ def test_freeze_thaw_wires_into_soil_thermal(tmp_path):
     """physics.enable_freeze_thaw must reach the constructed
     MultiLayerLandConfig.thermal and be recorded in the run's restart metadata
     (sourced from that config, not the raw args) — proving the
-    YAML -> _args_from_config -> MultiLayerLandConfig.thermal wiring
+    YAML -> args_from_config -> MultiLayerLandConfig.thermal wiring
     end-to-end.  Default is off; the override turns it on."""
     from legoesm.land.restart import load_land_restart
     mod = _load_driver()
@@ -436,39 +450,58 @@ def test_two_leaf_canopy_most_runs(tmp_path):
     assert finite.min() > 200.0 and finite.max() < 360.0     # physical surface T
 
 
-def test_the_albedo_block_says_so_when_it_cannot_reach_absorbed_sunlight(tmp_path):
-    """The two-leaf canopy does not read this calibration.
-
-    It takes the sunlight it ABSORBS from the CLM soil-colour visible/NIR pair,
-    so a brighter snow albedo configured here changes the albedo the run
-    REPORTS and nothing the model integrates -- not absorbed shortwave, not
-    snowmelt.  Found by codex on this PR: the calibration looked applied and
-    was not.  The gap is older than this change and fixing it is a physics
-    change of its own; what must not happen is a run that looks calibrated
-    while the canopy ignores it.  The ice-sheet pair DOES reach the canopy and
-    must stay silent.
-    """
+def test_canopy_options_reach_the_run(tmp_path, monkeypatch):
+    """The settings arrive in the canopy, and the growth temperature starts at the soil's, follows
+    the air and is in the restart file; a chained run takes it from there."""
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
-    cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
-        "physics.surface_scheme=two_leaf_canopy",
-        "physics.albedo.alpha_snow_max=0.95"])
-    with pytest.warns(RuntimeWarning, match="REPORTED albedo only"):
-        _run_config(mod, cfg_path, tmp_path / "out")
+    seen = []
+    real = mod.CanopyConfig
+    monkeypatch.setattr(mod, "CanopyConfig", lambda **k: seen.append(k) or real(**k))
+    names = ("photoperiod_capacity", "stems_in_canopy", "plant_mixture", "growth_temperature")
+    base = ["physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most"]
+    factors = [1.0] * 14 + [0.6, 0.7, 1.0]
+    cfg = _write_smoke_config(tmp_path, sd, base + ["physics.stomatal_model=ball_berry_clm", *(f"physics.{n}=true" for n in names),
+                                                    f"physics.vcmax25_scale_per_pft={factors}"])
+    assert _run_config(mod, cfg, tmp_path / "on") == 0
+    assert seen[-1]["stomatal_model"] == "ball_berry_clm" and all(seen[-1][n] for n in names[:3])
+    assert seen[-1]["vcmax25_scale_per_pft"] == tuple(factors)
+    first, = (tmp_path / "on").glob("restart_*.npz")
+    data = dict(np.load(first)); a = data["TgC"]
+    assert np.isfinite(a).all() and a.min() > -80 and a.max() < 50 and np.ptp(a) > 5
+    warm = tmp_path / "warm.npz"; np.savez(warm, **{**data, "TgC": a + 10.0})
+    assert _run_config(mod, cfg, tmp_path / "chained", str(warm)) == 0
+    second, = (tmp_path / "chained").glob("restart_*.npz")
+    left = np.load(second)["TgC"] - a                                       # 4 h of a 30-day mean, from the file's value
+    # A column whose canopy stays unsolved keeps its state.  The synthetic weather has full sunlight with the sun at the
+    # horizon, which gives the few sunlit leaves a nominal temperature of 400 K; real weather hardly does that.
+    solved = left != 10.0
+    assert solved.sum() >= 24
+    np.testing.assert_allclose(left[solved], 10.0 * (1 - 1 / 720) ** 4, atol=0.02)
+    assert _run_config(mod, _write_smoke_config(tmp_path, sd, base), tmp_path / "off") == 0
+    off, = (tmp_path / "off").glob("restart_*.npz")
+    assert "TgC" not in np.load(off).files and not any(seen[-1][n] for n in (*names[:3], "vcmax25_scale_per_pft"))
 
 
-def test_the_same_calibration_is_silent_on_the_scheme_that_reads_it(tmp_path):
-    """SimpleSEB takes its albedo from exactly this block, so warning there
-    would be noise -- and a warning that fires everywhere gets filtered."""
+@pytest.mark.parametrize("land, scheme, unread", [
+    ("multilayer", "two_leaf_canopy", ["soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"]),
+    ("multilayer", "simple_seb", ["alpha_veg_tropics", "snow_zenith_b"]),
+    ("slab", "simple_seb", ["alpha_snow_max", "soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"])])
+def test_brightness_that_changes_nothing_is_named(tmp_path, land, scheme, unread):
+    """The multilayer land takes colours from the surface map and its snow does not see the sun's height; SimpleSEB reads
+    how much dry soil brightens, the two-leaf canopy does not; the slab reads nothing of the block."""
     import warnings as _w
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
     cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
-        "physics.albedo.alpha_snow_max=0.95"])   # smoke template = simple_seb
+        f"physics.land_mode={land}", f"physics.surface_scheme={scheme}", "physics.albedo.alpha_snow_max=0.95",
+        "physics.albedo.soil_dry_albedo_boost=0.3", "physics.albedo.alpha_veg_tropics=0.3", "physics.albedo.snow_zenith_b=1.0"])
     with _w.catch_warnings(record=True) as caught:
         _w.simplefilter("always")
         _run_config(mod, cfg_path, tmp_path / "out")
-    assert not [c for c in caught if "REPORTED albedo only" in str(c.message)]
+    said = " ".join(str(c.message) for c in caught if "physics.albedo" in str(c.message))
+    names = ["alpha_snow_max", "soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"]
+    assert [k for k in names if k in said] == unread
 
 
 def test_calibrated_land_spinup_runs_and_takes_the_farquhar_branch(tmp_path):
@@ -532,3 +565,588 @@ def test_calibrated_land_rejects_a_contradicting_config(tmp_path):
         broken["physics"][key] = bad
         with pytest.raises(ValueError, match="calibrated_land_physics"):
             validate_config(broken)
+
+
+def _record_staging(mod, monkeypatch):
+    calls = []
+    real = mod.stage_forcing
+
+    def spy(*a, **kw):
+        calls.append((kw["year"], kw.get("co2_ppmv")))
+        return real(*a, **kw)
+    monkeypatch.setattr(mod, "stage_forcing", spy)
+    return calls
+
+
+def test_co2_file_sets_each_years_co2(tmp_path, monkeypatch):
+    """forcing.co2_file feeds that calendar year's value into the staged forcing."""
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    co2 = tmp_path / "co2.txt"; co2.write_text("1999 360.0\n2000 369.5\n2001 371.1\n")
+    cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "forcing.year_end=2001", "time.dt=3600.0", "time.n_steps=8764",
+        f"forcing.co2_file={co2}"])
+    calls = _record_staging(mod, monkeypatch)
+    assert _run_config(mod, cfg_path, tmp_path / "out") in (0, 1)
+    assert calls[0] == (2000, 369.5)                     # cold-start seed slice
+    assert set(calls[1:]) == {(2000, 369.5), (2001, 371.1)}
+
+
+def test_co2_file_missing_year_fails_before_staging(tmp_path, monkeypatch):
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    co2 = tmp_path / "co2.txt"; co2.write_text("2000 369.5\n")
+    cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "forcing.year_end=2001", f"forcing.co2_file={co2}"])
+    calls = _record_staging(mod, monkeypatch)
+    with pytest.raises(ValueError, match=r"\[2001\]"):
+        _run_config(mod, cfg_path, tmp_path / "out")
+    assert calls == []
+
+
+def test_no_co2_file_keeps_loader_default(tmp_path, monkeypatch):
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    cfg_path = _write_smoke_config(tmp_path, sd)
+    calls = _record_staging(mod, monkeypatch)
+    assert _run_config(mod, cfg_path, tmp_path / "out") in (0, 1)
+    assert calls and all(c is None for _, c in calls)
+
+
+def test_carbon_only_failure_is_taped_as_reverted_carbon(tmp_path, monkeypatch):
+    """A non-finite CARBON update with finite physics holds that column's pools
+    (NBP = 0) without tripping the physics ``reverted`` flag, so the hold must
+    show on ``reverted_carbon``, and only in that column."""
+    import jax.numpy as jnp
+    import xarray as xr
+    mod = _load_driver()
+    real = mod.step_multilayer_land_with_diagnostics
+
+    def poisoned(*a, **kw):
+        new_state, resp, carbon_new, surf = real(*a, **kw)
+        bad = carbon_new.C_lab.at[0].set(jnp.nan)
+        return new_state, resp, carbon_new._replace(C_lab=bad), surf
+    monkeypatch.setattr(mod, "step_multilayer_land_with_diagnostics", poisoned)
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "output.tapes=[{name: step, freq: step, average: inst, "
+        "vars: [reverted, reverted_carbon, NBP, C_total]}]"])
+    out = tmp_path / "out"
+    _run_config(mod, cfg_path, out)
+    ds = xr.open_dataset(out / "lmip_biophys.step.nc")
+    flat = lambda v: ds[v].values.reshape(ds.sizes["time"], -1)
+    land = np.isfinite(flat("C_total")[0])
+    rev, rc = flat("reverted")[:, land], flat("reverted_carbon")[:, land]
+    assert land.sum() > 1 and np.all(rev == 0.0)
+    held = np.all(rc == 1.0, axis=0)
+    assert held.sum() == 1, f"expected one held column, got {held.sum()}"
+    assert np.all(rc[:, ~held] == 0.0)
+    assert np.all(flat("NBP")[:, land][:, held] == 0.0)
+
+
+def test_layered_snow_takes_over_the_snow_of_a_file_without_layers(tmp_path):
+    """50 mm of snow on ground at 250 K, from a run with one store of snow: five layers as in CLM5 hold it.  In four hours next
+    to nothing is lost in the air of 4 C at 67.5 degrees; that of 24 C and 80 % humidity at 22.5 degrees melts some."""
+    import jax.numpy as jnp
+    from legoesm.land.restart import (
+        HYDRAULICS_SOURCE_SURFDATA_COSBY, load_land_restart, save_land_restart, soil_hydraulics_stamp)
+    from legoesm.land.state import MultiLayerLandState
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    soil, one = jnp.ones((32, 8)), jnp.ones(32)
+    seed = MultiLayerLandState(
+        T_soil=250.0 * soil, psi_soil=-1.0 * soil, theta_soil=0.3 * soil, runoff_surface=0.0 * one,
+        runoff_subsurface=0.0 * one, snow_depth=50.0 * one, snow_age=0.0 * one)
+    save_land_restart(tmp_path / "seed.npz", seed, land_mode="multilayer", t_end_s=0.0, n_steps_completed=0,
+                      soil_hydraulics=soil_hydraulics_stamp("clapp_hornberger", HYDRAULICS_SOURCE_SURFDATA_COSBY, str(sd)))
+    cfg = _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.snow_scheme=layered",
+        "physics.enable_freeze_thaw=true"])
+    assert _run_config(mod, cfg, tmp_path / "out", restart_from=str(tmp_path / "seed.npz")) == 0
+    end, meta = load_land_restart(next((tmp_path / "out").glob("restart_*.npz")), expected_land_mode="multilayer",
+                                  expected_ncol=32, expected_n_layers=None)
+    layers = np.asarray(end.snow_ice_layers + end.snow_liq_layers)
+    assert layers.shape == (32, 5) and meta["metadata"]["snow_scheme"] == "layered"
+    np.testing.assert_allclose(layers.sum(axis=1), np.asarray(end.snow_depth), rtol=1e-12)
+    frozen = np.asarray(end.T_soil)[:, 0] < 273.0
+    cold = np.repeat([True, False, False, True], 8)          # rows from south to north
+    assert frozen[cold].all() and np.abs(np.asarray(end.snow_depth)[cold] - 50.0).max() < 1.0
+    assert np.ptp(layers[frozen], axis=1).min() > 1.0       # thin layers on top, not five equal ones
+
+
+def _carbon_run(tmp_path, name, co2_ppm, vars_):
+    import yaml
+    from legoesm.land.lmip_config import validate_config
+    sd = tmp_path / "sd.nc"
+    if not sd.exists():
+        _write_surfdata(str(sd))
+    cfg = validate_config({
+        "grid": {"type": "latlon", "resolution": 4},
+        "physics": {"land_mode": "multilayer", "surface_scheme": "two_leaf_canopy",
+                    "bulk_scheme": "most", "stomata_enabled": True,
+                    "carbon_prognostic": True},
+        "forcing": {"source": "synthetic", "data_dir": "", "year_start": 2000,
+                    "year_end": 2000, "co2_fixed_ppm": co2_ppm},
+        "surfdata": {"path": str(sd)},
+        "time": {"dt": 3600.0, "n_steps": 48, "start_doy": 0.0},
+        "output": {"tapes": [{"name": "run", "freq": "annual", "average": "mean",
+                              "vars": vars_}]},
+    }).raw
+    cfg_path = tmp_path / f"{name}.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    assert _run_config(_load_driver(), cfg_path, tmp_path / name) == 0
+    import xarray as xr
+    return xr.open_dataset(tmp_path / name / "lmip_biophys.run.nc")
+
+
+def test_fixed_co2_and_slow_pool_tapes(tmp_path):
+    """co2_fixed_ppm reaches photosynthesis, and the slow-pool tapes the spin-up
+    reset reads are written, finite and non-negative."""
+    pools = ["a_wood", "wood_litter", "lit_to_som", "som_active_loss", "som_slow_loss",
+             "som_passive_loss", "wood_deficit_draw", "C_wood", "C_som_active",
+             "C_som_slow", "C_som_passive"]
+    lo = _carbon_run(tmp_path, "lo", 200.0, ["GPP"] + pools)
+    hi = _carbon_run(tmp_path, "hi", 800.0, ["GPP"])
+    for v in pools:
+        a = np.asarray(lo[v].values)
+        assert np.all(np.isfinite(a)) and (a >= -1e-9).all(), v   # draw: budget residual
+    assert float(np.asarray(lo["som_active_loss"].values).max()) > 0.0
+    assert lo["n_steps"].values.tolist() == [48.0]                       # two days of the year, not a year
+    assert float(np.nansum(hi["GPP"].values)) > float(np.nansum(lo["GPP"].values))
+
+
+def test_pools_litter_and_water_of_the_protocol_add_up(tmp_path):
+    """What the TRENDY variables are made of, hour by hour: pools and litter fluxes in balance, soil water as in the restart."""
+    import xarray as xr
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    pools = ["C_lab", "C_fol", "C_root", "C_wood", "C_lit", "C_som_active", "C_som_slow", "C_som_passive"]
+    fluxes = ["leaf_litter", "root_litter", "wood_litter", "wood_to_som", "lit_to_som", "r_het_lit", "r_het_som", "r_het_cwd", "c_r_het"]
+    names = pools + fluxes + ["C_veg", "C_soil", "soil_water", "runoff", "runoff_surface", "T_air", "sw_down"]
+    assert _run_config(_load_driver(), _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "time.dt=3600.0", "time.n_steps=24", f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"]), tmp_path / "out") == 0
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
+        t = {k: ds[k].values.astype(float).reshape(24, -1) for k in names}
+    np.testing.assert_allclose(t["C_veg"][:-1], sum(t[k][1:] for k in pools[:4]), rtol=1e-6)                    # pools: the start of an hour
+    np.testing.assert_allclose(t["C_soil"][:-1], sum(t[k][1:] for k in pools[5:]), rtol=1e-6)
+    change = np.diff(t["C_lit"], axis=0) * 24
+    np.testing.assert_allclose(change, (t["leaf_litter"] + t["root_litter"] - t["lit_to_som"] - t["r_het_lit"])[:-1], atol=2e-2)
+    assert np.abs(change).max() > 0.2 and t["root_litter"].min() > 0
+    np.testing.assert_allclose(t["r_het_lit"] + t["r_het_som"] + t["r_het_cwd"], t["c_r_het"], rtol=1e-5)
+    np.testing.assert_allclose(t["wood_to_som"] + t["r_het_cwd"], t["wood_litter"], rtol=1e-5)
+    end = np.load(next((tmp_path / "out").glob("restart_*.npz")))
+    np.testing.assert_allclose(t["soil_water"][-1], (end["theta_soil"] * end["soil_dz"]).sum(1) * 1000.0, rtol=1e-6)
+    assert np.all(t["runoff_surface"] <= t["runoff"] + 1e-12) and 200 < t["T_air"].min() < t["T_air"].max() < 330 and t["sw_down"].max() > 100
+
+
+def test_only_trees_and_shrubs_grow_wood(tmp_path):
+    """Rainforest, grassland and a half-and-half column from the surface map, start pool and growth."""
+    import netCDF4
+    from legoesm.land.carbon.config import CarbonConfig
+    _write_surfdata(str(tmp_path / "sd.nc"))
+    with netCDF4.Dataset(tmp_path / "sd.nc", "a") as ds:
+        ds["pft_frac"][0, :, :, 6:] = 0.0                                    # west: rainforest only
+        ds["pft_frac"][0, 14, :, 11:] = 100.0                                # east: C4 grass only
+        ds["pft_frac"][0, [4, 14], :, 6:11] = 40.0                           # between: both on 80 % of the ground
+        ds["pft_frac"][0, 0, :, 6:11] = 20.0
+        ds["monthly_lai"][:, 14] = 4.0
+    run = _carbon_run(tmp_path, "mixed", 400.0, ["C_wood", "a_wood", "c_gpp"])
+    wood, growth = (np.asarray(run[k].values)[0] for k in ("C_wood", "a_wood"))
+    lon = np.asarray(run["lon"].values)
+    west, middle, east = (lon > 20) & (lon < 100), (lon > 150) & (lon < 210), (lon > 280) & (lon < 330)
+    start = CarbonConfig().C_wood_init
+    np.testing.assert_allclose(wood[:, west], start, rtol=2e-3)
+    np.testing.assert_allclose(wood[:, middle], start / 2, rtol=2e-3)
+    assert np.asarray(run["c_gpp"].values)[0][:, east].max() > 1             # gC/m2/day: the grass grows, but no wood
+    assert np.all(wood[:, east] == 0) and np.all(growth[:, east] == 0)
+    assert growth[:, west].max() > 0 and growth[:, middle].max() > 0
+
+
+def test_wood_fire_and_fitted_leaves_follow_the_year(tmp_path):
+    """Rainforest in 2000, C4 grass and fire in 2001: the run starts with a forest's wood, which stops growing at New Year.
+    The fit gives the forest three times the leaf mass per area of the grass, so the same leaves cover three times the ground."""
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14))
+    _write_burned_area(tmp_path / "ba.nc", 4, {1999: .9, 2000: 0., 2001: .4})
+    mod = _load_driver()
+    lat, lon = (np.rad2deg(np.asarray(v)) for v in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
+    leaf_mass, place = np.full((32, 17), 100.0), np.arange(32)
+    leaf_mass[:, 4], leaf_mass[:, 14] = 90.0, 30.0
+    np.savez(tmp_path / "fit.npz", place=place, lat=lat, lon=lon, LCMA=leaf_mass[:, 4], by_type_place=place, by_type_LCMA=leaf_mass)
+    assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "physics.use_prognostic_lai=true", f"physics.carbon_parameters={tmp_path / 'fit.npz'}",
+        "grid.resolution=4", "forcing.year_end=2001", "time.dt=21600.0", "time.n_steps=1464",           # 2000 and one day of 2001
+        f"forcing.burned_area_file={tmp_path / 'ba.nc'}",
+        "output.tapes=[{name: step, freq: step, average: inst, vars: [a_wood, C_wood, c_gpp, c_fire, LAI]}]"]), tmp_path / "out") == 0
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
+        growth, wood, gpp, fire, leaves = (ds[k].values.reshape(1464, -1) for k in ("a_wood", "C_wood", "c_gpp", "c_fire", "LAI"))
+    np.testing.assert_allclose(leaves[1460] / leaves[1459], 3.0, rtol=0.05)
+    np.testing.assert_allclose(wood[0], CarbonConfig().C_wood_init, rtol=1e-3)
+    assert growth[1456:1460].max() > 1 and gpp[1460:].max() > 1 and np.all(growth[1460:] == 0) and wood[1460:].min() > 0
+    assert np.all(fire[:1460] == 0) and np.all(fire[1460:] > 0)
+
+
+def test_cleared_forest_leaves_the_pools_at_new_year_and_the_budget_closes(tmp_path):
+    """Rainforest in 2000, C4 grass in 2001: the wood goes to the products and comes back to the air from there."""
+    import xarray as xr
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14))
+    names, steps, dt = ["C_total", "C_wood", "C_product", "f_luc", "NBP", "c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het"], 1464, 21600.0      # 2000 and one day of 2001
+    def run(name, *extra):
+        assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            "grid.resolution=4", "forcing.year_end=2001", f"time.dt={dt}", f"time.n_steps={steps}", "land_use_change.scheme=clearing",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]", *extra]), tmp_path / name) == 0
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            return {k: ds[k].values.astype(float).reshape(steps, -1) for k in names}, dict(ds.attrs), np.load(max((tmp_path / name).glob("restart_*.npz")))
+    t, attrs, end = run("cleared")
+    day = dt / 86400.0
+    np.testing.assert_allclose(np.diff(t["C_total"], axis=0), t["NBP"][1:] * day, atol=1e-6)                       # across New Year too
+    np.testing.assert_allclose(t["c_gpp"] - (t["c_r_auto"] - t["c_unmet_npp_deficit"]) - t["c_r_het"] - t["f_luc"], t["NBP"], atol=1e-6)
+    last, first = 1459, 1460
+    assert np.all(t["C_product"][:first] == 0) and np.all(t["f_luc"][:first] == 0) and np.all(t["C_wood"][last] > 1000)
+    assert np.all(t["C_wood"][first] == 0)                                 # the start-of-step pool, after clearing
+    products = t["C_product"][first] + t["f_luc"][first] * day
+    assert np.all((products > t["C_wood"][last] / 1.3) & (products < t["C_wood"][last]))                 # the stems, the leaves and reserves
+    assert np.all(np.diff(t["C_product"][first:], axis=0) < 0) and np.all(t["f_luc"][first:] > 0)
+    assert int(end["cover_year"]) == 2001 and attrs["land_use_change"] == "clearing"
+    np.testing.assert_allclose(sum(end[f"product_{k}"] for k in ("C_year", "C_decade", "C_century")), t["C_product"][-1], rtol=1e-6)
+    # The plant cover held at 2000: a forest for the whole run, and nothing is cleared.
+    held, attrs, end = run("held", "surfdata.cover_year=2000")
+    assert np.all(held["C_product"] == 0) and np.all(held["C_wood"][-1] > 1000) and int(end["cover_year"]) == 2000 and attrs["cover_year"] == 2000
+    for k in names:
+        np.testing.assert_array_equal(held[k][:first], t[k][:first], err_msg=k)
+    with pytest.raises(SystemExit, match="cover_year=1999"):
+        run("outside", "surfdata.cover_year=1999")
+    with pytest.raises(ValueError, match="clearing needs"):
+        run("prescribed", "physics.carbon_prognostic=false")
+    with pytest.raises(SystemExit, match="need land_use_change.scheme=clearing"):
+        run("no_scheme", "land_use_change.scheme=none")
+
+
+def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
+    """YAML compact_* keys reach the constructed CanopyConfig; absent = (0, 0)."""
+    from argparse import Namespace
+    from legoesm.land.lmip_config import load_config
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+
+    def built(*extra):
+        path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", *extra])
+        args = mod.args_from_config(load_config(path), Namespace(output_dir="", restart_from=""))
+        surf = mod.build_land_model(args, mod.make_grid(args.grid_type, args.resolution))[0].surface_scheme
+        return surf.compact_batch_size, surf.compact_initial_passes
+
+    assert built() == (0, 0)
+    assert built("physics.compact_batch_size=1024", "physics.compact_initial_passes=3") == (1024, 3)
+
+
+def test_prognostic_lai_reaches_the_canopy_config(tmp_path):
+    """YAML -> args_from_config -> real model builder; absent remains off."""
+    from argparse import Namespace
+    from legoesm.land.lmip_config import load_config
+    mod = _load_driver()
+    sd = tmp_path / 'sd.nc'
+    _write_surfdata(str(sd))
+    for enabled in (False, True):
+        path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+            'physics.surface_scheme=two_leaf_canopy', 'physics.bulk_scheme=most',
+            'physics.carbon_prognostic=true', 'physics.stomata_enabled=true',
+            *(['physics.use_prognostic_lai=true'] if enabled else [])])
+        args = mod.args_from_config(load_config(path), Namespace(output_dir='', restart_from=''))
+        cfg = mod.build_land_model(args, mod.make_grid(args.grid_type, args.resolution))[0]
+        assert cfg.surface_scheme.use_prognostic_lai is enabled
+        assert cfg.carbon.scheme == 'differland'
+
+
+def test_prognostic_lai_tape_is_the_leaf_carbon_pool(tmp_path):
+    """The LAI tape records C_fol / LCMA when that drives the canopy, not the map."""
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    lai = {}
+    for name in ("false", "true"):
+        out = tmp_path / name
+        _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most",
+            "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            f"physics.use_prognostic_lai={name}",
+            "output.tapes=[{name: step, freq: step, average: inst, vars: [LAI]}]"]), out)
+        with xr.open_dataset(out / "lmip_biophys.step.nc") as ds:
+            lai[name] = ds["LAI"].values[-1].ravel()
+    restart = np.load(next(out.glob("restart_*.npz")))
+    pool = restart["carbon_C_fol"] / CarbonConfig().LCMA
+    veg = np.nan_to_num(lai["true"]) > 0
+    assert veg.any()
+    np.testing.assert_allclose(lai["true"][veg], pool[veg], rtol=1e-6)
+    # Cold pool / LCMA equals the synthetic map (4.0), so only the carbon steps separate them.
+    assert np.abs(lai["true"][veg] - lai["false"][veg]).min() > 1e-4
+
+
+def test_lai_tape_ignores_a_rejected_carbon_step(tmp_path, monkeypatch):
+    """A step whose carbon is thrown away must not leave its leaf area on the tape."""
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    step = mod.step_multilayer_land_with_diagnostics
+
+    def bad_litter(*a, **k):
+        new, resp, carbon, surf = step(*a, **k)
+        return new, resp, carbon._replace(C_lit=carbon.C_lit * np.nan), surf
+
+    monkeypatch.setattr(mod, "step_multilayer_land_with_diagnostics", bad_litter)
+    out = tmp_path / "out"
+    _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most",
+        "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "physics.use_prognostic_lai=true",
+        "output.tapes=[{name: step, freq: step, average: inst, vars: [LAI]}]"]), out)
+    with xr.open_dataset(out / "lmip_biophys.step.nc") as ds:
+        lai = ds["LAI"].values[-1].ravel()
+    start = CarbonConfig().C_fol_init / CarbonConfig().LCMA
+    veg = np.nan_to_num(lai) > 0
+    assert veg.any()
+    np.testing.assert_allclose(lai[veg], start, rtol=1e-12)
+
+
+def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
+    """Two columns get their own leaf mass per area; the others stay the same to round-off."""
+    import json
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    lai = {}
+    for name in ("default", "fitted"):
+        extra = [] if name == "default" else [f"physics.carbon_parameters={tmp_path / 'fit.npz'}"]
+        _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most",
+            "physics.stomata_enabled=true", "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true",
+            "output.tapes=[{name: step, freq: step, average: inst, vars: [LAI, GPP]}]", *extra]), tmp_path / name)
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            lai[name], lat, lon = ds["LAI"].values, ds["lat"].values, ds["lon"].values
+            used = ds.attrs["carbon_parameters"]
+        assert used.split(" md5 ")[0] == ("default" if name == "default" else str(tmp_path / "fit.npz"))
+        restart = np.load(next((tmp_path / name).glob("restart_*.npz")))
+        assert json.loads(str(restart["metadata_json"]))["carbon_parameters"] == used
+        if name == "default":
+            lat, lon = (v.ravel() for v in np.meshgrid(lat, lon, indexing="ij"))
+            place = np.flatnonzero(np.nan_to_num(lai[name][0].ravel()) > 0)[[2, 9]]
+            np.savez(tmp_path / "fit.npz", place=place, lat=lat[place], lon=lon[place], LCMA=np.array([0.5, 2.0]) * CarbonConfig().LCMA)
+    ratio = (lai["fitted"][0] / lai["default"][0]).ravel()
+    np.testing.assert_allclose(ratio[place], [2.0, 0.5], rtol=0.02)            # same leaf carbon, half and double the mass per area
+    others = np.setdiff1d(np.arange(ratio.size), place)
+    np.testing.assert_allclose(lai["fitted"].reshape(len(lai["fitted"]), -1)[:, others],
+                               lai["default"].reshape(len(lai["default"]), -1)[:, others], rtol=1e-13)
+
+
+def _write_burned_area(path, resolution, by_year):
+    """One share, or (month, lat, lon) shares, per year on the grid of the run."""
+    import netCDF4
+    mod = _load_driver()
+    lat, lon = (np.rad2deg(np.asarray(a)).reshape(resolution, -1) for a in mod.grid_latlon_rad(mod.make_grid("latlon", resolution)))
+    with netCDF4.Dataset(path, "w") as ds:
+        for dim, values in (("year", np.array(list(by_year))), ("month", np.arange(1, 13)), ("lat", lat[:, 0]), ("lon", lon[0])):
+            ds.createDimension(dim, len(values)); ds.createVariable(dim, values.dtype, (dim,))[:] = values
+        ds.createVariable("dead_trees", "f8", ("lat", "lon"))[:] = .3
+        ds.createVariable("burned_area", "f8", ("year", "month", "lat", "lon"))[:] = np.stack(
+            [np.broadcast_to(share, (12,) + lat.shape) for share in by_year.values()])
+
+
+def test_fire_burns_only_where_the_file_says_and_the_budget_counts_it(tmp_path):
+    """NBP is the change of the pools; the process fluxes must add up to it at every step, fire included."""
+    import xarray as xr
+    from legoesm.land.lmip_config import validate_config
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    share = np.zeros((12, 4, 8)); share[0, :, ::2] = np.linspace(.05, .9, 4)[:, None]           # January, every other column
+    _write_burned_area(tmp_path / "ba.nc", 4, {1901: share})
+    names, tapes = ["c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het", "c_fire", "NBP", "C_wood", "wood_fire", "wood_deficit_draw"], {}
+    for name in ("quiet", "fire"):
+        extra = [] if name == "quiet" else [f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "forcing.burned_area_year=1901"]
+        assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]", *extra]), tmp_path / name) == 0
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            tapes[name], used, dt = {k: ds[k].values.astype(float) for k in names}, ds.attrs["burned_area"], ds.attrs["dt"]
+        assert used == ("" if name == "quiet" else f"{tmp_path / 'ba.nc'}, year 1901")
+    f, q = tapes["fire"], tapes["quiet"]
+    for t in (f, q):
+        np.testing.assert_allclose(t["c_gpp"] - (t["c_r_auto"] - t["c_unmet_npp_deficit"]) - t["c_r_het"] - t["c_fire"], t["NBP"], atol=1e-6)
+    assert np.all(q["c_fire"] == 0) and np.all(f["c_fire"][:, :, 1::2] == 0) and np.all(f["c_fire"][:, :, ::2] > 0)
+    for k in names:
+        np.testing.assert_allclose(f[k][:, :, 1::2], q[k][:, :, 1::2], rtol=1e-12, atol=1e-9, err_msg=k)
+    np.testing.assert_allclose(f["wood_deficit_draw"][0], q["wood_deficit_draw"][0], atol=1e-6)          # what fire takes is no deficit
+    burnt = f["c_fire"][0, :, 0]
+    assert np.all(np.diff(burnt) > 0)                                              # more area, more carbon
+    # Evergreen tropical trees (type 4): on burned ground the share of the file dies, .3.
+    month, day = share[0, :, 0] * .3, 86400. / dt
+    np.testing.assert_allclose(f["wood_fire"][0, :, 0] / f["C_wood"][0, :, 0], day * (1 - (1 - month) ** (1 / (31 * day))), rtol=1e-3)
+    with pytest.raises(ValueError, match="needs forcing.burned_area_file"):
+        _write_smoke_config(tmp_path, sd, extra_overrides=["forcing.burned_area_year=1901"])
+    with pytest.raises(SystemExit, match="burned_area_file needs"):                # prescribed pools cannot burn
+        _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[f"forcing.burned_area_file={tmp_path / 'ba.nc'}"]), tmp_path / "no")
+
+
+def test_fitted_carbon_parameters_need_prognostic_carbon(tmp_path):
+    with pytest.raises(ValueError, match="carbon_parameters needs"):
+        _write_smoke_config(tmp_path, "sd.nc", extra_overrides=["physics.carbon_parameters=fit.npz"])
+
+
+def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
+    """One hour without a valid air temperature in one column: the land step keeps that column's state, and the run says so."""
+    import jax.numpy as jnp
+    import xarray as xr
+    mod = _load_driver()
+    real = mod.stage_forcing
+
+    def spoiled(*a, **kw):
+        forcing = real(*a, **kw)
+        T = np.array(forcing.T_lowest)
+        if len(T) > 3:                                      # the run itself, not the start-up slice
+            T[3, 7] = np.nan
+        return forcing._replace(T_lowest=jnp.asarray(T))
+    monkeypatch.setattr(mod, "stage_forcing", spoiled)
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    _run_config(mod, _write_smoke_config(tmp_path, sd), tmp_path / "out")
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.reverts.nc") as ds:
+        held, reverted = ds["step_held_count"].values.ravel(), ds["revert_count"].values.ravel()
+    assert held[7] == 1 and np.nansum(held) == 1 and np.nansum(reverted) == 0
+    assert "1 land cells kept their state for 1 cell-steps" in capsys.readouterr().out
+
+
+def _write_weather(folder, years, snowstorm=False):
+    """Random weather of a mild climate, or of snowstorms with thaws, on a 30-degree grid, other numbers every year."""
+    from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
+    rng = np.random.default_rng(3)
+    lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
+    limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
+              "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
+    if snowstorm:
+        limits |= {"tmp": (264.0, 277.0), "spfh": (5e-4, 1.5e-3), "pre": (10.0, 30.0), "dlwrf": (240.0, 320.0)}
+    for year in years:
+        _write_v4(folder, year, lat=lat, lon=lon,
+                  value={k: rng.uniform(*v, (_NT, lat.size, lon.size)) for k, v in limits.items()})
+
+
+def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(tmp_path, capsys):
+    """TRENDY's rule (1901-1920 again and again before 1901), and a run over New Year 1905 with the weather of 1902 and
+    1903: the same land as the run over New Year 1903.  A year after ``recycled_until`` needs its own weather."""
+    from argparse import Namespace
+    mod = _load_driver()
+    before = Namespace(recycled_weather=[1901, 1920], recycled_until=1900)
+    assert [mod.weather_year_of(before, y) for y in (1701, 1720, 1721, 1900, 1901, 2025)] == [1901, 1920, 1901, 1920, 1901, 2025]
+    always = Namespace(recycled_weather=[1901, 1920], recycled_until=None)
+    assert [mod.weather_year_of(always, y) for y in (1901, 1920, 1921, 2025)] == [1901, 1920, 1901, 1905]
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd)); _write_weather(tmp_path / "weather", (1902, 1903))
+
+    def run(name, first, *more):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={first}", f"forcing.year_end={first + 1}",
+            "time.dt=3600.0", "time.n_steps=48", "time.start_doy=364.0", *more])
+        code = _run_config(mod, cfg, folder / "out")
+        return code, code == 0 and np.load(max((folder / "out").glob("restart_*.npz")))
+
+    (_, own), (_, again) = run("own", 1902), run("again", 1904, "forcing.recycled_weather=[1902,1903]")
+    for k in ("T_soil", "theta_soil", "snow_depth"):
+        np.testing.assert_array_equal(again[k], own[k], err_msg=k)
+    assert not np.array_equal(own["T_soil"], run("other", 1903, "forcing.recycled_weather=[1902,1903]")[1]["T_soil"])
+    capsys.readouterr()
+    assert run("ended", 1904, "forcing.recycled_weather=[1902,1903]", "forcing.recycled_until=1904")[0] == 2
+    assert "year 1905: missing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("snow", ["single", "layered"])
+def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, snow):
+    """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
+    year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
+    forest cleared at New Year, layers of snow)."""
+    import json
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
+    _write_weather(tmp_path / "weather", (1902, 1903), snowstorm=snow == "layered")
+
+    def run(name, years, start_doy, hours, restart_from=""):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
+            "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
+            "physics.compact_batch_size=8", "physics.compact_initial_passes=2", "land_use_change.scheme=clearing",
+            f"physics.snow_scheme={snow}",
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
+            "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
+        _run_config(mod, cfg, folder / "out", restart_from=str(restart_from))
+        return max((folder / "out").glob("restart_*.npz"))                      # the last date
+
+    whole = np.load(run("whole", (1902, 1903), 364.0, 48))
+    first = run("first", (1902, 1902), 364.0, 24)
+    second = np.load(run("second", (1903, 1903), 0.0, 24, restart_from=first))
+    date = lambda z: json.loads(str(z["metadata_json"]))["year"] * 365 + float(z["t_end_s"]) / 86400.0
+    assert (date(np.load(first)), date(second), date(whole)) == (1903 * 365, 1903 * 365 + 1, 1903 * 365 + 1)
+    fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
+    assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol", "product_C_decade"} <= set(fields)
+    assert ({"snow_ice_layers", "snow_T_layers"} <= set(fields)) == (snow == "layered")
+    if snow == "layered":                  # the file handed over a pack partly wet, with its own profile
+        pack = {k: np.load(first)[f"snow_{k}_layers"] for k in ("ice", "liq", "T", "rho")}
+        assert pack["ice"].sum(axis=1).max() > 10.0 and pack["liq"].max() > 0.1
+        deep = pack["ice"].sum(axis=1) > 10.0
+        assert np.ptp(pack["T"][deep], axis=1).max() > 1.0 and np.ptp(pack["rho"][deep], axis=1).max() > 1.0
+    assert (int(np.load(first)["cover_year"]), int(second["cover_year"]), int(whole["cover_year"])) == (1902, 1903, 1903) and whole["product_C_decade"].min() > 0
+    assert not np.array_equal(whole["T_soil"], np.load(first)["T_soil"])
+    for k in fields:
+        np.testing.assert_array_equal(second[k], whole[k], err_msg=k)
+
+
+def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
+    """A map with an ocean, run on its land columns and (``land_frac_min`` below zero) on all of them: the same land, with
+    forest cleared at New Year, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the state
+    the run started from, also when that came from a file."""
+    import netCDF4
+    import xarray as xr
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
+    with netCDF4.Dataset(sd, "a") as ds:
+        ds["f_land"][:, :, 4:12] = 0.0
+    _write_weather(tmp_path / "weather", (1902, 1903))
+    _write_burned_area(tmp_path / "ba.nc", 4, {1902: .2, 1903: .4})
+    lat, lon = (np.rad2deg(np.asarray(v)) for v in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
+    leaf_mass, place = np.random.default_rng(1).uniform(60.0, 120.0, (32, 17)), np.arange(32)
+    np.savez(tmp_path / "fit.npz", place=place, lat=lat, lon=lon, LCMA=leaf_mass[:, 4], by_type_place=place, by_type_LCMA=leaf_mass)
+    names = ["GPP", "ET", "LAI", "C_total", "c_fire", "f_luc", "T_soil_top"]
+
+    def run(name, least_land, start_doy=364.0, years=(1902, 1903), restart_from=""):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
+            "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
+            f"physics.carbon_parameters={tmp_path / 'fit.npz'}", f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "land_use_change.scheme=clearing",
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", f"land_frac_min={least_land}",
+            "time.dt=3600.0", f"time.n_steps={24 * (1 + years[1] - years[0])}", f"time.start_doy={start_doy}", "grid.resolution=4",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"])
+        assert _run_config(mod, cfg, folder / "out", restart_from=str(restart_from)) == 0
+        with xr.open_dataset(folder / "out" / "lmip_biophys.step.nc") as ds:
+            tapes = {k: ds[k].values.reshape(ds.sizes["time"], -1) for k in names}
+            return tapes, ds["land_fraction"].values.ravel() > 0, max((folder / "out").glob("restart_*.npz"))
+
+    (all_tapes, land, whole), (tapes, _, packed) = run("all", -1.0), run("land", 0.0)
+    assert 8 < land.sum() < 28 and tapes["f_luc"][24:, land].min() > 0 and tapes["c_fire"][:, land].max() > 0
+    for k in names:
+        assert np.all(np.isnan(tapes[k][:, ~land])) and np.all(np.isfinite(all_tapes[k])), k
+        np.testing.assert_allclose(tapes[k][:, land], all_tapes[k][:, land], rtol=1e-11, err_msg=k)
+    a, b, c = np.load(whole), np.load(packed), np.load(run("on", 0.0, 1.0, (1903, 1903), packed)[2])
+    columns = [k for k in a.files if a[k].dtype.kind == "f" and a[k].shape[:1] == land.shape]
+    assert {"T_soil", "theta_soil", "TgC", "carbon_C_wood", "product_C_decade"} <= set(columns)
+    for k in columns:
+        np.testing.assert_allclose(b[k][land], a[k][land], rtol=1e-9, atol=1e-12, err_msg=k)
+        np.testing.assert_array_equal(c[k][~land], b[k][~land], err_msg=k)
+    assert not np.array_equal(c["T_soil"][land], b["T_soil"][land])

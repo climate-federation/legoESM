@@ -247,7 +247,7 @@ Vertical coordinate & \texttt{create\_*\_coordinate()} & sigma, hybrid $\sigma$-
 Time integrator & \texttt{dispatch\_integrator()} & ssp\_rk3, ssp\_rk3\_scan, ssp\_rk34, ssp\_rk54, ssp\_rk54\_scan, rk4 \\
 Radiation & \texttt{make\_radiation\_physics()} & gray (Frierson), simple LW, RRTMGP correlated-$k$, ecRad (IFS), 3-D Monte-Carlo (plane LES/CRM only) \\
 Convection & \texttt{make\_convection\_physics()} & Bechtold, Tiedtke, Kain--Fritsch, Zhang--McFarlane, Emanuel, Kuo, SBM, mass flux, EDMF, DCA \\
-Microphysics & \texttt{make\_microphysics\_physics()} & Kessler, Sundqvist, Morrison (MG2 / SAM flavours), Seifert--Beheng, Thompson, P3, fast SBM, SDM, IFS CLOUDSC, ML emulator \\
+Microphysics & \texttt{make\_microphysics\_physics()} & Kessler, Sundqvist, Morrison (MG2 / SAM flavours), Seifert--Beheng, Thompson (also aerosol-aware), P3, fast SBM, SDM, IFS CLOUDSC, ML emulator \\
 Turbulence / BL & \texttt{make\_turbulence\_physics()} & Louis, Holtslag--Boville, YSU, EDMF, TKE, MYNN-2.5, CLUBB (prognostic), CLUBB-lite, IFS vertical diffusion, Smagorinsky \\
 Gravity-wave drag & \texttt{make\_gwd\_physics()} & Lindzen, Hines, McFarlane, E3SM/CAM, Rayleigh, prognostic spectral, IFS non-orographic, ML; \texttt{+}-joined compositions \\
 Trained model variant & \texttt{build\_variant()} & classical, column\_nn, sfno\_physics, sfno\_full \\
@@ -748,6 +748,7 @@ where $r(z)$ is the sponge-layer Rayleigh damping coefficient and the Exner func
 \subsubsection{Split-explicit time integration}
 
 The equations are integrated with an outer SSP-RK3 scheme for the slow tendencies (advection, Coriolis, horizontal pressure gradient, diffusion) and inner forward--backward acoustic substeps for the fast variables ($w,\theta',\rho'$).
+The MPAS core differs: its outer scheme is the Wicker--Skamarock RK3 of MPAS-A by default, which adds the slow tendencies in every substep, and its horizontal pressure force and mass divergence are stepped in the substeps too.
 
 \paragraph{Forward step (w).}
 \begin{equation}
@@ -1102,12 +1103,12 @@ Six GWD schemes are available:
 \subsection{Cloud Microphysics}
 %-----------------------------------------------------------------------------
 
-Five microphysics schemes:
+Main microphysics schemes (full menu in Table~\ref{tab:dials}):
 \begin{itemize}[nosep]
   \item \textbf{Kessler (1969)}: Warm-rain autoconversion with threshold cloud water \citep{Kessler1969}.
   \item \textbf{Seifert--Beheng (2001)}: Two-moment warm rain with prognostic number concentration \citep{SeifertBeheng2001}.
   \item \textbf{Morrison (2005)}: Double-moment ice + liquid scheme \citep{Morrison2005}.
-  \item \textbf{Thompson}: Hybrid-moment scheme with ice crystal habits \citep{Thompson2008}.
+  \item \textbf{Thompson}: Hybrid-moment scheme with ice, snow and graupel, a port of WRF v4.8.0 \citep{Thompson2008}; selected by \texttt{thompson} (\texttt{mp\_physics=8}) or, with prognostic droplet and aerosol numbers, \texttt{thompson\_aerosol} (\texttt{mp\_physics=28}) \citep{ThompsonEidhammer2014}.
   \item \textbf{Sundqvist (1988)} and \textbf{Xu--Randall (1996)} cloud fraction diagnostics \citep{Sundqvist1989,XuRandall1996}.
 \end{itemize}
 \texttt{cloud\_fraction.compute\_cloud\_properties} dispatches on
@@ -2171,6 +2172,12 @@ Thompson, G., P.R.~Field, R.M.~Rasmussen, and W.D.~Hall, 2008:
 Explicit forecasts of winter precipitation using an improved bulk
 microphysics scheme. Part~II: Implementation of a new snow parameterization.
 \textit{Mon.\ Wea.\ Rev.}, \textbf{136}, 5095--5115.
+
+\bibitem[Thompson and Eidhammer(2014)]{ThompsonEidhammer2014}
+Thompson, G., and T.~Eidhammer, 2014:
+A study of aerosol impacts on clouds and precipitation development in a large
+winter cyclone.
+\textit{J.\ Atmos.\ Sci.}, \textbf{71}, 3636--3658.
 
 \bibitem[Briegleb et al.(1986)]{Briegleb1986}
 Briegleb, B.P., P.~Minnis, V.~Ramanathan, and E.~Harrison, 1986:

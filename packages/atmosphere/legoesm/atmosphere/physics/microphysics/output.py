@@ -16,6 +16,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from legoesm.core.smooth import smoothstep_quintic, validate_smoothing_width
+
 # --- sub-step counting (numerics, not physics) ---
 # Ceiling of the CFL a required-sub-step count is derived from: the count
 # is cast to int32, and a non-finite or absurd fall speed must report a
@@ -76,6 +78,9 @@ class HydrometeorState(NamedTuple):
     N_h: jax.Array | None = None    # hail number [1/kg]
     qgl: jax.Array | None = None    # liquid subset of q_g [kg/kg]
     qhl: jax.Array | None = None    # liquid subset of q_h [kg/kg]
+    # WRF aerosol-aware Thompson: aerosol numbers per kg of MOIST air (as N_i)
+    nwfa: jax.Array | None = None   # water-friendly aerosols [1/kg]
+    nifa: jax.Array | None = None   # ice-friendly aerosols [1/kg]
 
 
 class MicrophysicsOutput(NamedTuple):
@@ -178,6 +183,9 @@ class MicrophysicsOutput(NamedTuple):
     # tendency at the nuclei limit [1/(kg s), >= 0]; the explicit sink of the
     # ice-number budget.  None unless MorrisonConfig.cirrus_number_cap is on.
     ni_cap_sink: jax.Array | None = None
+    # Aerosol numbers [1/(kg s)], per kg of moist air (HydrometeorState.nwfa / nifa).
+    dnwfa_dt: jax.Array | None = None
+    dnifa_dt: jax.Array | None = None
 
 
 def make_zero_hydrometeors(
@@ -228,6 +236,7 @@ def sedimentation_tendency(
     cfl_speed: jax.Array | None = None,
     return_substeps: bool = False,
     dz_floor: bool = True,
+    count_width: float = 0.0,
 ) -> jax.Array | tuple:
     """Compute sedimentation tendency from vertical flux divergence.
 
@@ -282,6 +291,10 @@ def sedimentation_tendency(
         Floor ``dz`` at 1 m in the divergence and the CFL count (the MG2
         machinery's guard).  gSAM's warm rain has no such floor and passes
         False.
+    count_width : float, default 0
+        RULE 5 width [sub-steps] of the jump of the whole-number count, see
+        :func:`fading_substep`; read only with ``n_substeps_max > 1``.  0 =
+        the reference's whole number.
     return_substeps : bool, default False
         Append the per-column REQUIRED sub-step count ``(ncol,)`` int32
         (``1 + floor(max_k V dt/dz)``, NOT clipped to ``n_substeps_max``) to
@@ -303,7 +316,8 @@ def sedimentation_tendency(
             raise ValueError("sedimentation sub-stepping needs dt")
         return _sedimentation_substepped(
             q_pos, rho, V_t, dz, dt, return_surface_flux, extra_sink,
-            int(n_substeps_max), cfl_speed, return_substeps, dz_floor)
+            int(n_substeps_max), cfl_speed, return_substeps, dz_floor,
+            count_width)
     flux = V_t * q_pos * rho  # (ncol, nlev) outgoing flux density [kg/m^2/s]
 
     if dt is not None:
@@ -356,20 +370,67 @@ def _required_substeps(V_t, dz, dt, cfl_speed, dz_floor=True):
     return 1 + jnp.floor(cfl).astype(jnp.int32)
 
 
+def fading_substep(speeds, per_speed, nstep, n_max, width):
+    """RULE 5 form of the whole-number fall sub-step count ``nstep = 1 +
+    floor(max C)``: ``(extra, slow)``, each (ncol, 1).
+
+    ``speeds`` are the fall speeds that set the count (mass, number), each
+    (ncol, nlev); ``per_speed`` is the full-step Courant number C per unit
+    speed (``dt/dz``); ``nstep`` is the column's clipped count, (ncol, 1).  The
+    count jumps where C passes a whole number.  In the last ``width`` below it
+    one more sub-step fades in: ``extra`` rises from 0 at ``max C = nstep -
+    width`` to 1 at ``max C = nstep``.  The caller runs its ``nstep`` sub-steps and
+    then one more with ``extra`` times its flux, all at ``slow = nstep/(nstep +
+    extra)`` times the fall speed, so the column falls as far as before; at
+    ``extra = 1`` that is ``nstep + 1`` equal sub-steps, what the next count
+    does.  Every sub-step moves mass in flux form, so the budget closes as
+    before, and none has a larger Courant number than the hard one (below 1).
+    The extra one is a single pass after the loop for all columns, exact zeros
+    where ``extra`` is 0.  Shorter sub-steps, ``dt/(nstep + extra)``, are the same
+    thing, but then the reverse gradient carries them through every pass.
+    Every level and speed has a C2 step e(C) of its own, and they combine as
+    ``extra = 1 - prod(1 - e)``, not through the largest C: which one is the
+    fastest may change without a kink.
+
+    KNOWN DIFFERENCE from MG2 (``width`` 0, exactly the whole number): a column
+    inside the band takes a share of the reference's own jump.  Outside it the
+    result is bit for bit the hard one, as in a non-finite column and at the
+    static cap ``n_max`` (no room for one more, and no jump: the count stays
+    clipped).  C itself is MG2's and may jump: a trace of rain or snow (1e-18
+    kg/kg in the precipitation) sets the count of its column like any other
+    level, and its fall speed follows the size of a residue.
+    """
+    validate_smoothing_width("fall sub-step count width", width)
+    if width > 1.0:
+        raise ValueError(f"fall sub-step count width must be at most 1, got {width!r}")
+    if width == 0.0:
+        return 0.0, 1.0
+    live = nstep < n_max
+    for v in speeds:
+        live = live & jnp.all(jnp.isfinite(v), axis=1, keepdims=True)
+    stay = 1.0
+    for v in speeds:   # masked before any product: a NaN speed never meets the gradient
+        c = jnp.where(live, v, 0.0) * per_speed
+        stay = stay * jnp.prod(1.0 - smoothstep_quintic((c - nstep) / width + 1.0),
+                               axis=1, keepdims=True)
+    extra = jnp.where(live, 1.0 - stay, 0.0)   # again: no cotangent of such a column returns
+    return extra, jnp.where(live, 1.0 / (1.0 + extra / nstep), 1.0)
+
+
 # Compiled once per (shapes, flags): called eagerly, the loop closures below
 # are new objects each call, so every call compiled fresh loop executables that
 # are never freed, until LLVM section memory ran out after a few hundred calls.
 @functools.partial(jax.jit, static_argnames=(
-    "return_surface_flux", "n_max", "return_substeps", "dz_floor"))
+    "return_surface_flux", "n_max", "return_substeps", "dz_floor", "count_width"))
 def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
                               extra_sink, n_max, cfl_speed, return_substeps,
-                              dz_floor=True):
+                              dz_floor=True, count_width=0.0):
     """MG2 ``micro_mg2_0.F90`` sedimentation loop (see caller docstring).
 
     Static-shape ``lax.fori_loop`` over ``n_max`` with sub-steps beyond a
     column's own ``nstep`` masked out, so the graph is fixed and reverse-mode
     AD flows through every active sub-step.  ``nstep`` is an integer (no
-    gradient), as in the reference.
+    gradient), as in the reference; :func:`fading_substep` smooths its jump.
     """
     dz_safe = jnp.clip(dz, 1.0, None) if dz_floor else dz
     dt = jnp.maximum(dt, 1.0e-12)
@@ -391,18 +452,21 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     # and the lane dies at trace time (found by the coupled-voronoi driver
     # test: mixed precision, f32 state under JAX_ENABLE_X64).
     _dtype = q_pos.dtype
+    extra, slow = (jnp.asarray(x, _dtype) for x in fading_substep(
+        (V_t,) if cfl_speed is None else (V_t, cfl_speed), dt / dz_safe, nstep, n_max,
+        count_width))
+    V_t = V_t * slow
     dt_s = (dt / nstep).astype(_dtype)
     reserve = ((extra_sink * dt).astype(_dtype)
                if extra_sink is not None else None)
 
-    def body(i, carry):
+    def body(active, carry, share=1.0):   # active, share: (ncol, 1)
         q_dum, tend_acc, sfc_acc = carry
-        active = i < nstep                                   # (ncol, 1)
         flux = V_t * q_dum * rho
         q_for_cap = (jnp.maximum(q_dum - reserve, 0.0) if reserve is not None
                      else q_dum)
         flux = jnp.minimum(flux, q_for_cap * rho * dz / dt_s)
-        flux = jnp.where(active, flux, 0.0)
+        flux = jnp.where(active, flux, 0.0) * share
         flux_in = jnp.pad(flux[:, :-1], ((0, 0), (1, 0)))
         tend = (flux_in - flux) / (rho * dz_safe)
         q_dum = (q_dum + dt_s * tend).astype(_dtype)
@@ -422,13 +486,16 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
         return jax.lax.cond(
             c * _SED_CHUNK < n_run,
             lambda cr: jax.lax.fori_loop(
-                0, _SED_CHUNK, lambda j, x: body(c * _SED_CHUNK + j, x), cr),
+                0, _SED_CHUNK, lambda j, x: body(c * _SED_CHUNK + j < nstep, x), cr),
             lambda cr: cr,
             carry)
 
-    _, tendency, sfc = jax.lax.fori_loop(
+    carry = jax.lax.fori_loop(
         0, -(-n_max // _SED_CHUNK), chunk,
         (q_pos, jnp.zeros_like(q_pos), jnp.zeros_like(q_pos[:, -1])))
+    if count_width > 0.0:
+        carry = body(extra > 0.0, carry, extra)
+    _, tendency, sfc = carry
     out = (tendency, sfc) if return_surface_flux else (tendency,)
     if return_substeps:
         out = out + (nstep_req[:, 0],)

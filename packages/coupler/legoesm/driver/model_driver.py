@@ -25,7 +25,7 @@ from legoesm.atmosphere.physics.turbulence.icon_vdiff import (
 )
 from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
-from legoesm.thermo import saturation_mixing_ratio
+from legoesm.thermo import frozen_evaporation, saturation_mixing_ratio
 from legoesm.core.time_utils import daily_forcing_bucket, day_to_calendar
 
 from legoesm.core.bulk_flux import GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
@@ -35,6 +35,7 @@ from legoesm.core.conservation import (
     conservative_positive_clip,
 )
 from legoesm.core.tracers import (
+    THOMPSON_AEROSOL_SCHEME,
     TracerRegistry,
     checkpoint_option_tracers,
     init_tracers,
@@ -350,8 +351,9 @@ def land_radiating_surface(T_sea, f_land, E_sea, T_rad_land, eps_land):
 
 
 # Per-cell fields of the MPAS land step tuple, after the state: T_sfc, albedo,
-# q_surface, shflx, lhflx, surface_mass_flux, stress, held, T_rad, emissivity.
-_LAND_STEP_N_CELL = 11
+# q_surface, shflx, lhflx, surface_mass_flux, frozen_mass_flux, stress, held,
+# T_rad, emissivity, 2 m temperature.
+_LAND_STEP_N_CELL = 12
 
 
 def gather_land_step(run, ncol, padded, proc, allgather):
@@ -737,6 +739,7 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         cam6_rad_gate_log_width=getattr(cfg, "cloud_cam6_rad_gate_log_width", None),
         rad_incloud_cf_floor=getattr(cfg, "cloud_rad_incloud_cf_floor", None),
         cam6_saturation_curves=getattr(cfg, "cam_saturation_curves", None),
+        cam6_carried_cover=getattr(cfg, "cloud_cam6_carried_cover", None),
         cap_floor_on=getattr(cfg, "cloud_cap_floor_on", None),
         cap_floor_lat_deg=getattr(cfg, "cloud_cap_floor_lat_deg", None),
         cap_floor_p_max_pa=getattr(cfg, "cloud_cap_floor_p_max_pa", None),
@@ -1239,6 +1242,7 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
         icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
         icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
         icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
+        thompson_aerosol=cfg.thompson_aerosol, thompson=cfg.thompson,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -1352,7 +1356,8 @@ def mpas_surface_anchors(sst, sic, skin, *, f_land, lapse_z, lapse_K_m):
     return ts, ts_o
 
 
-def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land, *,
+def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land,
+                                snow=None, pond=None, *,
                                 scheme, albedo_ice, h_ice_m, melt_width_K):
     """(ice albedo, ice/ocean blend, full surface albedo) of the current ice
     skin.  Pure; the loop jits it with the run's static scheme settings bound
@@ -1361,14 +1366,69 @@ def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land, *,
         blend_surface_property, blended_surface_albedo)
     from legoesm.ice.shortwave import sea_ice_albedo
     alb_ice = sea_ice_albedo(scheme, albedo_ice, T_skin=skin, h_ice_m=h_ice_m,
-                             melt_width_K=melt_width_K)
+                             melt_width_K=melt_width_K, snow=snow, pond=pond)
     sea = blend_surface_property(sic, alb_ice, alb_ocean)
     return alb_ice, sea, blended_surface_albedo(
         sic, f_land_alb, alb_ice, alb_ocean, alb_land)
 
 
+def mpas_sea_ice_bands_refresh(skin, snow, pond, sic, alb_ocean, f_land, alb_land,
+                               *, h_ice_m):
+    """The three blends of :func:`mpas_sea_ice_albedo_refresh`, (nCells, 4): by
+    band and beam, open water and ``alb_land`` with their one albedo in all."""
+    from legoesm.forcing.surface_utils import (
+        blend_surface_property, blended_surface_albedo)
+    from legoesm.ice.prescribed_cover import prescribed_ice_albedo_by_band
+    ice = prescribed_ice_albedo_by_band(skin, snow, pond, h_ice_m)
+    sic, alb_ocean, f_land, alb_land = (
+        None if x is None else jnp.broadcast_to(x, skin.shape)[:, None]
+        for x in (sic, alb_ocean, f_land, alb_land))
+    return (ice, blend_surface_property(sic, ice, alb_ocean),
+            blended_surface_albedo(sic, f_land, ice, alb_ocean, alb_land))
+
+
+def tile_sunlight(sw_down, albedo):
+    """Sunlight [W/m2] absorbed at ``albedo``; both with a trailing axis of 4 (by
+    band and beam, ``SW_DOWN_SFC_BANDS``): its sum."""
+    net = sw_down * (1.0 - albedo)
+    return net if jnp.ndim(net) < 2 else jnp.sum(net, axis=-1)
+
+
+def ice_tile_net_radiation(sw_down, lw_down, albedo_ice, T_skin, emissivity):
+    """Net sunlight and longwave [W/m2 of ice, + into it] of the ice in one
+    radiation solve: the ice's share of the boundary that solve was given.
+
+    The boundary sums the tiles' emission (:func:`land_radiating_surface`), so
+    ice, water and land add up to the solve's longwave, but for the solver's
+    band tables against ``sigma T^4`` (at most 0.09 W/m2, see
+    ``forcing.surface_utils.handback_tile_radiation``).  The gray scheme gets a
+    blended temperature instead: about 5 W/m2 at half cover with 243 K ice."""
+    return (tile_sunlight(sw_down, albedo_ice),
+            emissivity * (lw_down - constants.sigma_sb * T_skin ** 4))
+
+
+def ice_cover_step(cover, budget, sw_net, lw_net, shflx, lhflx, snowfall,
+                   share, h_ice_m, *, dt_s, melt_cap_width_K):
+    """Advance the prescribed ice's skin, snow and ponds one step and add the
+    step's exchange, per CELL area (``share``: the ice's part of the cell), to
+    ``budget``."""
+    from legoesm.ice.prescribed_cover import advance_ice_cover
+    cover, ex = advance_ice_cover(
+        cover, sw_net, lw_net, shflx, lhflx, snowfall, share, dt_s=dt_s,
+        h_ice_m=h_ice_m, melt_cap_width_K=melt_cap_width_K)
+    return cover, budget.at[:len(ex)].add(share * jnp.stack(ex))
+
+
+def land_sunlight_of_solve(sw_down, sw_net, f_land, albedo_land):
+    """What one radiation solve let the land absorb [W/m2 of land]: the solver's
+    own (float32) net where the cell is all land; in a mixed cell the land's
+    share at the albedo that solve was given, the sea taking the remainder."""
+    return jnp.where(f_land >= 1.0, sw_net, tile_sunlight(sw_down, albedo_land))
+
+
 def mpas_land_forcing(sw_down, lw_down, precip, frozen, t_air, q_air, p_s,
-                      u_edge_last, u_c, v_c, doy, sod, co2, lw_corr, *,
+                      u_edge_last, u_c, v_c, doy, sod, co2, lw_corr,
+                      sw_net=None, *,
                       precip_published, sigma, cos_zen_fn, recon_fn):
     """The AtmToSurface of one MPAS step from bare arrays.  Every value that
     changes during the run is an argument; ``sigma``, ``cos_zen_fn`` and
@@ -1415,6 +1475,7 @@ def mpas_land_forcing(sw_down, lw_down, precip, frozen, t_air, q_air, p_s,
         co2_ppmv=jnp.full_like(T_air, co2),
         has_radiation=jnp.ones_like(T_air),
         has_precipitation=jnp.ones_like(T_air),
+        sw_net=None if sw_net is None else jnp.asarray(sw_net).reshape(-1),
     )
 
 
@@ -1504,7 +1565,8 @@ class _MPASSfcFluxAccum:
     # 25 = rad_absorbed_above_top (energy-budget sink), averaged like the
     # TOA fluxes; NOT in ENERGY_SLOTS, so a backend that does not publish it
     # leaves the energy sample's interval means intact (the term is NaN).
-    SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 22, 23, 24, 25)
+    # 41 = evap_frozen_sfc (the part of slot 13 that left ice), averaged alike.
+    SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 22, 23, 24, 25, 41)
     #: The slots the column energy budget reads (sw/lw net sfc, lw_up, sw_up,
     #: sw_dn, hfss, hfls).  After the first radiation call every one of them
     #: is non-None on EVERY step (the MPAS model holds the last radiation
@@ -1876,14 +1938,18 @@ _ICE_SEED_RHO_FLOOR = 0.1        # [kg/m^3]
 # MPAS checkpoint keys of the land surface stress handed to the boundary
 # layer (last valid magnitude, valid mask, value-from-latest-solve mask).
 _LAND_STRESS_CKPT_KEYS = ("land_taumag", "land_taumag_valid", "land_taumag_fresh")
+# Prognostic fields of the prescribed sea ice; the driver holds each as "_" + key.
+_ICE_CKPT_KEYS = ("ice_T_skin", "ice_snow", "ice_pond")
 _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # Prognostic fields a checkpoint written WITHOUT them may lack: the restore
 # initialises them from the restored state instead of refusing.  ``T_snow``
 # (the opt-in snow thermal node) -> ``init_snow_temperature`` (user 2026-10-03);
 # ``W_canopy_snow`` (opt-in canopy snow) -> the template's empty store (no mass;
-# vote 2026-11-22).  A checkpoint CARRYING either into a run without the
+# vote 2026-11-22); the grains, soot and dust of the snow layers -> clean snow of the
+# smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow")
+_SNOW_GRAIN_FIELDS = {"snow_radius_layers", "snow_soot_layers", "snow_dust_layers"}
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", *_SNOW_GRAIN_FIELDS)
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -1917,7 +1983,7 @@ _LAND_WIN_PREFIXES = ("land_win_", "land_held_", "cpl_win_")
 
 # AtmToSurface fields a land call books as an amount over its step (mean rate
 # x DT_LAND); every other field is a state or flag the call reads as is.
-LAND_EXTENSIVE_FORCING = ("sw_down", "lw_down", "precip_total", "precip_snow")
+LAND_EXTENSIVE_FORCING = ("sw_down", "sw_net", "lw_down", "precip_total", "precip_snow")
 LAND_INTENSIVE_FORCING = ("T_lowest", "q_lowest", "u_lowest", "v_lowest",
                           "p_lowest", "p_surface", "rho_lowest", "cos_zenith",
                           "co2_ppmv", "has_radiation", "has_precipitation",
@@ -1997,8 +2063,15 @@ def surface_handback_payload(H):
 
 def surface_handback_from_payload(payload):
     """The ``SurfaceHandback`` a checkpoint carries, or ``None`` when it
-    carries none; a partial set is refused."""
+    carries none; a partial set is refused, except that a checkpoint written
+    before ``water_heat`` existed holds none (zero), and from one before
+    ``evap_frozen`` the ice's part is recovered from the latent heat."""
     from legoesm.coupler.coupler import SurfaceHandback
+    old = "cpl_win_hb_evap_frozen" not in payload
+    if "cpl_win_hb_shflx" in payload:
+        zero = np.zeros_like(payload["cpl_win_hb_shflx"])
+        payload = {"cpl_win_hb_water_heat": zero,
+                   "cpl_win_hb_evap_frozen": zero, **payload}
     keys = [f"cpl_win_hb_{f}" for f in SurfaceHandback._fields]
     have = [k for k in keys if k in payload]
     if not have:
@@ -2007,11 +2080,27 @@ def surface_handback_from_payload(payload):
         raise ValueError(
             "checkpoint carries a partial coupler handback: "
             f"{sorted(set(keys) - set(have))} missing.")
-    return SurfaceHandback(*(jnp.asarray(payload[k]) for k in keys))
+    H = SurfaceHandback(*(jnp.asarray(payload[k]) for k in keys))
+    if old:
+        # Known gap, for the one window of such a file: the temperatures of the charge
+        # were not kept (0.7 % of the liquid water per kelvin from 0 degC, which warm
+        # water can only take away), and a frozen lake's water, told as liquid by a new
+        # run, counts as ice.
+        H = H._replace(evap_frozen=frozen_evaporation(
+            H.lhflx, H.evap, constants.T_freeze))
+        logger.warning(
+            "checkpoint without the sublimated part of the surface's water: estimated "
+            "from the latent heat charged, for its first window, between none and all "
+            "of each cell's evaporation (a frozen lake's counts as ice).")
+    return H
 
 
+# The albedo by band and beam (surface_albedo_by_band), all four or none.
+_LAND_HELD_BANDS = ("albedo_vis_beam", "albedo_vis_dif", "albedo_nir_beam",
+                    "albedo_nir_dif")
 _LAND_HELD_NAMES = ("T_skin", "albedo", "qsfc_last", "qsfc", "shflx", "lhflx",
-                    "evap", "beta", "T_rad", "emis")
+                    "evap", "beta", "T_rad", "emis", "evap_frozen",
+                    *_LAND_HELD_BANDS)
 # ``beta`` (R-ex): once the solved-humidity channel is live the loop stops
 # refreshing the traced beta, so it is NOT a function of the restored soil
 # state; without it a restart re-derives it and the restart set differs.
@@ -2045,14 +2134,15 @@ def land_window_checkpoint_payload(a2s_sum, n, cz_wsum, w_sum, held):
     return out
 
 
-def land_window_from_checkpoint(payload, land_k, n_cells):
+def land_window_from_checkpoint(payload, land_k, n_cells, land_sw_net=False):
     """Inverse of :func:`land_window_checkpoint_payload`.
 
     Returns ``(a2s_sum, n, cz_wsum, w_sum, held)``.  Refuses a window that
     the current cadence cannot close (``n >= land_k``: the land interval
     changed across the restart, so the pending samples would be meaned over
     the wrong span), pending samples without the held ``T_skin``/``albedo``,
-    and any per-cell array not shaped ``(n_cells,)``.
+    and any per-cell array not shaped ``(n_cells,)``.  ``land_sw_net``: this run
+    hands the land the solve's own sunlight (``AtmToSurface.sw_net``).
     """
     from legoesm.core.coupling_fields import AtmToSurface
     for k, v in payload.items():
@@ -2090,16 +2180,36 @@ def land_window_from_checkpoint(payload, land_k, n_cells):
             raise ValueError(
                 f"checkpoint land window holds {n} pending samples but no "
                 f"held land outputs {absent}: incomplete land cadence state.")
+        if land_sw_net and a2s_sum.sw_net is None:
+            # A file from before the solve's own share was kept: the pending
+            # sunlight at the albedo the land last exported.
+            a2s_sum = a2s_sum._replace(sw_net=a2s_sum.sw_down * (
+                1.0 - jnp.asarray(payload["land_held_albedo"])))
     # R-ex: a partial held set would silently cold-start the missing
     # entries; the flux quartet comes all or none, and any held output
     # needs the skin T and albedo it was solved with.
     _hk = {nm for nm in _LAND_HELD_NAMES if f"land_held_{nm}" in payload}
     if ((_hk and not {"T_skin", "albedo"} <= _hk)
             or (_hk & set(_LAND_HELD_FLUX)) not in (set(), set(_LAND_HELD_FLUX))
-            or (_hk & set(_LAND_HELD_RAD)) not in (set(), set(_LAND_HELD_RAD))):
+            or (_hk & set(_LAND_HELD_RAD)) not in (set(), set(_LAND_HELD_RAD))
+            or (_hk & set(_LAND_HELD_BANDS)) not in (set(), set(_LAND_HELD_BANDS))):
         raise ValueError(
             f"checkpoint carries a partial held land-output set {sorted(_hk)}: "
             "incomplete land cadence state.")
+    if "evap" in _hk and "evap_frozen" not in _hk:
+        # A file from before the land told which part left ice: what the held
+        # latent heat holds beyond liquid water's at the held skin temperature
+        # (known gap until the next land step: 0.7 % of the water per kelvin
+        # between the skin and the ground it was charged at).
+        logger.warning(
+            "checkpoint without the sublimated part of the land's evaporation: "
+            "estimated until the next land step from the latent heat held and the "
+            "skin temperature, not the ground's it was charged at: off by 0.7 % of "
+            "the evaporation per kelvin between them.")
+        lh, ev, T = (jnp.asarray(payload[f"land_held_{k}"])
+                     for k in ("lhflx", "evap", "T_skin"))
+        payload = {**payload, "land_held_evap_frozen": jnp.where(
+            T <= constants.T_freeze, frozen_evaporation(lh, ev, T), 0.0)}
     held = tuple(
         None if f"land_held_{nm}" not in payload
         else jnp.asarray(payload[f"land_held_{nm}"])
@@ -2400,6 +2510,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                     "(overrides the calibration)", float(_tau_d))
     # Soil freeze/thaw, same placement: the bake rebuilds ``thermal`` with
     # the switch at its library default, so it must be set after it.
+    if config.land_soil_heat_scheme == "clm5":
+        from legoesm.land.clm_surface_map import clm5_soil_thermal_config
+        from legoesm.land.soil_grid import make_soil_grid
+        cfg = cfg._replace(thermal=clm5_soil_thermal_config(
+            surface_map, make_soil_grid(cfg.soil_grid).z_node))
+    logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
+    cfg = cfg._replace(ground_exchange=config.land_ground_exchange)
+    logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
+    cfg = cfg._replace(surface_water_scheme=config.land_surface_water_scheme)
+    logger.info("  land water on the ground: %s", config.land_surface_water_scheme)
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")
@@ -2412,9 +2532,13 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     logger.info("  land ice sheets: %s", "deep ice" if _rho_firn is None
                 else f"snow and firn of {_rho_firn:g} kg/m3")
     _csm = bool(config.land_canopy_snow_masking)
-    cfg = cfg._replace(canopy_snow_masking=_csm)
-    logger.info("  land canopy snow masking (trees hide snow): %s",
-                "ON" if _csm else "off")
+    _cts = bool(config.land_canopy_two_stream_albedo)
+    _bbd = bool(config.surface_albedo_by_band)
+    cfg = cfg._replace(canopy_snow_masking=_csm, canopy_two_stream_albedo=_cts,
+                       albedo_by_band=_bbd)
+    logger.info("  land canopy snow masking (trees hide snow): %s; leaves of all "
+                "plant types in the albedo: %s; albedo by band and beam: %s",
+                *("ON" if _x else "off" for _x in (_csm, _cts, _bbd)))
     if getattr(config, "land_canopy_snow", False):
         from legoesm.land.canopy.interception import CanopySnowConfig
         _cs = CanopySnowConfig()._replace(**{k: float(v) for k, v in (
@@ -2434,8 +2558,13 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         snow_scheme=str(config.land_snow_scheme),
         snow_column=cfg.snow_column._replace(
             emissivity_snow=float(config.land_snow_emissivity)))
-    logger.info("  land snowpack: %s (snow emissivity %.3f)",
-                cfg.snow_scheme, cfg.snow_column.emissivity_snow)
+    if config.land_snow_layers == "clm5":
+        from legoesm.land.snow_column import CLM5_LAYERS
+        cfg = cfg._replace(snow_column=cfg.snow_column._replace(**CLM5_LAYERS))
+    cfg = cfg._replace(snow_column=cfg.snow_column._replace(albedo=config.land_snow_albedo_scheme))
+    logger.info("  land snowpack: %s, layers %s, brightness by %s (snow emissivity %.3f)",
+                cfg.snow_scheme, config.land_snow_layers, cfg.snow_column.albedo,
+                cfg.snow_column.emissivity_snow)
     from legoesm.land.multilayer_land import FINAL_THERMAL_SUBSTEPS
     logger.info("  land soil thermal sub-steps per land step: %d",
                 FINAL_THERMAL_SUBSTEPS if _ft else 1)
@@ -2505,11 +2634,23 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     # Two-leaf canopy b0 stress and rain interception, same placement: the
     # calibration bake rebuilds ``surface_scheme`` at its library default.
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
+        from legoesm.land.canopy.config import CLM5_LEAF_CV
         _sb0 = bool(config.land_canopy_stress_b0)
-        cfg = cfg._replace(
-            surface_scheme=cfg.surface_scheme._replace(stress_b0=_sb0))
+        _plants = config.land_canopy_plant_constants
+        cfg = cfg._replace(surface_scheme=cfg.surface_scheme._replace(
+            stress_b0=_sb0, n_plant_types=config.land_canopy_plant_types,
+            plant_constants=_plants, sw_scheme=config.land_canopy_sw_scheme,
+            stomatal_model=("medlyn_clm" if _plants == "clm5"
+                            else cfg.surface_scheme.stomatal_model),
+            cv=CLM5_LEAF_CV if _plants == "clm5" else cfg.surface_scheme.cv,
+            constant_latent_heat=bool(config.land_constant_latent_heat)))
+        logger.info("  land latent heats: %s", "CLM5's constants"
+                    if cfg.surface_scheme.constant_latent_heat else "at the surface temperature")
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
+        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s, light %s",
+                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model,
+                    cfg.surface_scheme.sw_scheme)
     if config.land_canopy_interception:
         from legoesm.land.canopy.interception import InterceptionConfig
         cfg = cfg._replace(interception=InterceptionConfig())
@@ -2579,6 +2720,24 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             year=(None if getattr(config, "start_year", None) is None
                   else float(config.start_year)),
             pft_root_params=_pft_root, glacier_alb=_glacier_alb)
+        if cfg.snow_column.albedo == "snicar":
+            if _gsd.soot_dust_monthly is None:
+                raise ValueError(
+                    f"land_snow_albedo_scheme='snicar': {_sd_path} has no soot_deposition and "
+                    "dust_deposition; without them the snow of 33-60 N reflects up to 0.1 too much "
+                    "visible light. Add them with scripts/data/build_cam6_plants_surfdata.py "
+                    "--deposition.")
+            if not np.isfinite(np.asarray(_gsd.soot_dust_monthly)).all():
+                raise ValueError(f"land_snow_albedo_scheme='snicar': {_sd_path} has missing values "
+                                 "in soot_deposition or dust_deposition; the snow there would stay clean")
+        if cfg.surface_water_scheme == "clm5":
+            _wet = ((_gsd.saturated_area_monthly, 1.0), (_gsd.slope_deg, 90.0))
+            if any(x is None or not ((np.asarray(x) >= 0.0) & (np.asarray(x) <= most)).all()
+                   for x, most in _wet):                       # NaN fails both
+                raise ValueError(
+                    f"land_surface_water_scheme='clm5': {_sd_path} has no saturated_area (0 to 1) "
+                    "and topographic_slope (0 to 90 degrees), or gaps in them. Add them with "
+                    "scripts/data/build_cam6_plants_surfdata.py --slope.")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater
@@ -2591,7 +2750,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
 
             def _build_params_update(_gsd=_gsd, _scheme=_upd_scheme,
                                      _alb=_glacier_alb, _roots=_pft_root,
-                                     _y0=_upd_start_year):
+                                     _y0=_upd_start_year, _mix=_cts):
                 if _y0 is None and int(np.asarray(_gsd.years).size) > 1:
                     raise ValueError(
                         "land_params_refresh needs start_year with a "
@@ -2601,7 +2760,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                 from legoesm.land.boundary_data import (
                     make_step_land_params_updater)
                 return make_step_land_params_updater(
-                    _gsd, _scheme, glacier_alb=_alb, pft_root_params=_roots)
+                    _gsd, _scheme, glacier_alb=_alb, pft_root_params=_roots,
+                    plant_types=_mix)
 
             # Built lazily by the lane that consumes it (the MPAS land step).
             params_update_factory = _build_params_update
@@ -3030,7 +3190,39 @@ class ModelDriver:
         absent = set(checkpoint_option_tracers(saved_names)).difference(expected)
         if absent:
             raise ValueError(f"Checkpoint carries option tracers {sorted(absent)} absent from the configured run.")
-        return expected.difference(saved_names)
+        missing = expected.difference(saved_names)
+        if missing and self.config.microphysics == THOMPSON_AEROSOL_SCHEME:
+            # zeros mean "no activated nuclei" for the ICON schemes; no aerosols
+            # at all is no start state for this one
+            raise ValueError(
+                f"Checkpoint has no aerosol numbers {sorted(missing)}, which "
+                f"microphysics={THOMPSON_AEROSOL_SCHEME!r} carries; restart from a "
+                "checkpoint written with them or start cold.")
+        return missing
+
+    def _init_thompson_aerosol(self) -> None:
+        """Start the numbers of the aerosol-aware Thompson scheme on the finished
+        initial state as WRF does: nwfa and nifa from its default profiles, N_c
+        where there is cloud water.  A restart replaces them by the checkpoint's."""
+        if self.config.microphysics != THOMPSON_AEROSOL_SCHEME:
+            return
+        from legoesm.atmosphere.physics._shared import compute_rho
+        from legoesm.atmosphere.physics.microphysics.config import ThompsonAerosolConfig
+        from legoesm.atmosphere.physics.microphysics.thompson import (
+            initial_aerosol_numbers, initial_droplet_number, require_aerosols)
+        T, p_s = self.state.T.data, self.state.p_s.data
+        q_v, q_c = self.tracers["q_v"], self.tracers["q_c"]
+        p_full = self.sigma.pressure_at_full(p_s)
+        numbers = initial_aerosol_numbers(
+            T, q_v, q_c, p_full, self.sigma.pressure_at_half(p_s), self.state.phis.data / constants.g,
+            self.config.thompson_aerosol or ThompsonAerosolConfig())
+        require_aerosols(numbers["nwfa"])
+        numbers["N_c"] = initial_droplet_number(
+            q_c, numbers["nwfa"], compute_rho(T, p_full, q_v)).astype(T.dtype)
+        self.tracers.update(numbers)
+        self.state = self.state._replace(tracers={
+            **self.state.tracers,
+            **{k: self.state.tracers[k].replace(data=v) for k, v in numbers.items()}})
 
     def _option_moisture(self):
         """The selected microphysics' extra named tracers, or None."""
@@ -3182,9 +3374,16 @@ class ModelDriver:
 
         precip_ls = jnp.zeros_like(p_s)
         if sat_adjust:
-            q_sat = saturation_mixing_ratio(new_T, lay.pressure_at_full(p_s))
-            excess = jnp.maximum(moist["q_v"] - q_sat, 0.0)
-            new_T = new_T + constants.L_v * excess / constants.c_pd  # latent-ok: reference energy definition
+            # Same converged adjustment as the compiled lane's tail.
+            from legoesm.atmosphere.physics.microphysics._warm_rain import (
+                saturation_adjustment_increment)
+            # One latent heat for the solve and the heating.
+            l_v = constants.L_v  # latent-ok: reference energy definition
+            excess = saturation_adjustment_increment(
+                new_T, moist["q_v"], lay.pressure_at_full(p_s), DT,
+                rh_width=self.config.sat_adjust_rh_width,
+                l_over_cp=l_v / constants.c_pd)
+            new_T = new_T + l_v * excess / constants.c_pd
             # The condensed excess rains out WITH its mass [kg/m2/s, +down].
             precip_ls = (jnp.sum(lay.layer_thickness_dp(p_s) * excess, axis=-1)
                          / (constants.g * DT))
@@ -3477,17 +3676,17 @@ class ModelDriver:
                     if getattr(template, f) is not None
                     and f not in _LAND_ML_CACHE_FIELDS}
         got = set(popped) - set(_LAND_ML_CACHE_FIELDS)
-        _snow_layer_fields = {"snow_ice_layers", "snow_liq_layers",
-                              "snow_T_layers", "snow_rho_layers"}
+        _snow_layer_fields = {f for f in expected
+                              if f.startswith("snow_") and f.endswith("_layers")}
         # A BULK-snow checkpoint restarting a LAYERED run: build the pack from
         # the restored snow water, as a land IC without layers does (user
         # 2026-10-06), once the rest of the state is restored (below).
         _land_cfg = getattr(getattr(self, "physics", None), "land_ml_cfg", None)
-        _seed_pack = (got != expected and (expected - got) == _snow_layer_fields
-                      and _land_cfg is not None)
+        _no_layers = bool(_snow_layer_fields) and (expected - got) == _snow_layer_fields
+        _seed_pack = _no_layers and _land_cfg is not None
         if _seed_pack:
             expected = expected - _snow_layer_fields
-        if got != expected and (expected - got) == _snow_layer_fields:
+        elif _no_layers:
             raise ValueError(
                 "This checkpoint was written with the BULK snowpack but the run "
                 "selects land_snow_scheme='layered'; it carries no snow-layer "
@@ -3496,6 +3695,8 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
+        if not _SNOW_GRAIN_FIELDS <= _init_missing:
+            _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
         if got != expected:
             raise ValueError(
@@ -3522,6 +3723,8 @@ class ModelDriver:
         for name, val in popped.items():
             arr = _to_local(jnp.asarray(val))
             ref = getattr(template, name)
+            if name in _LAND_ML_CACHE_FIELDS and arr.shape != getattr(ref, "shape", None):
+                continue   # e.g. another number of plant types: the cache cold-starts
             if arr.shape != ref.shape:
                 raise ValueError(
                     f"land_ml checkpoint field '{name}' has shape "
@@ -3545,6 +3748,9 @@ class ModelDriver:
         if "W_canopy_snow" in _init_missing:
             logger.info("  land_ml restore: checkpoint has no canopy snow store; "
                         "starting it empty (no mass)")
+        if "snow_radius_layers" in _init_missing:
+            logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
+                        "starting with clean snow of the smallest grains")
         if "T_snow" in _init_missing:
             from legoesm.land.multilayer_land import init_snow_temperature
             self._land_ml_state = init_snow_temperature(self._land_ml_state)
@@ -3795,6 +4001,7 @@ class ModelDriver:
             raise ValueError(_ck_rad_err)
         self._create_forcing()
         self._init_state()
+        self._init_thompson_aerosol()
         self._create_ensemble()
         # External forcing FIRST: it applies the CMIP experiment's GHG to
         # self.config, which the compiled pipeline bakes into its radiation
@@ -4171,6 +4378,7 @@ class ModelDriver:
                 source="file", path=topo,
                 smoothing_passes=self.config.topo_smoothing,
                 land_mask_path=getattr(self.config, "land_mask_path", "") or "",
+                zero_over_sea=self.config.topo_zero_over_sea,
             )
             terrain = load_real_topography
             if geo:
@@ -6511,14 +6719,106 @@ class ModelDriver:
             return temp[self._owned_face_ids]
         return self._gather_spmd_tree_to_host(temp)
 
+    def _ice_for_checkpoint(self) -> dict:
+        """The sea ice's prognostic fields by checkpoint key: the live field,
+        or the one ``load_checkpoint`` staged and no run has adopted yet (a
+        save before the first step must not strip it)."""
+        staged = self._carry_aux if isinstance(self._carry_aux, dict) else {}
+        out = {}
+        for k in _ICE_CKPT_KEYS:
+            v = getattr(self, "_" + k, None)
+            v = staged.get(k) if v is None else v
+            if v is not None:
+                out[k] = v
+        return out
+
+    def _ice_cover_start(self, day, ncell, dtype):
+        """``(snow, pond water)`` [kg/m^2 of ice] at the start of a run with
+        ``sea_ice_albedo_scheme="snow_ponds"``: the checkpoint's, else
+        ``sea_ice_snow_init_file`` (month starts) at model day ``day``, else
+        bare ice."""
+        from legoesm.ice.prescribed_cover import snow_pond_at_day
+        staged = self._carry_aux if isinstance(self._carry_aux, dict) else {}
+        path = self.config.sea_ice_snow_init_file
+        out = [staged.pop(k, None) for k in _ICE_CKPT_KEYS[1:]]
+        source = "checkpoint"
+        if any(v is None for v in out) and path:
+            source = path
+            cells = self._aerosol_file_cells("sea_ice_snow_init_file")
+            out = snow_pond_at_day(path, day)
+            out = out if cells is None else [v[cells] for v in out]
+        elif any(v is None for v in out):
+            source = "none given: the ice starts BARE"
+            out = [np.zeros(ncell)] * 2
+        out = [jnp.asarray(v, dtype=dtype).reshape(-1) for v in out]
+        if any(v.shape != (ncell,) or not bool(jnp.all(jnp.isfinite(v) & (v >= 0.0)))
+               for v in out):
+            raise ValueError(
+                f"snow and pond water on the sea ice ({source}) must be finite, "
+                f"non-negative and hold {ncell} cells")
+        logger.info("  Snow and melt ponds on the prescribed sea ice: ON (start: %s)",
+                    source)
+        return out
+
+    def _write_ice_budget(self, start_step, names, budget, snow_start,
+                          snow_end) -> None:
+        """What the prescribed sea ice exchanged over this job, per cell area
+        (``IceCoverExchange`` and the snow that came or went with the
+        prescribed cover), in ``prescribed_ice_budget_<start step>.npz``; logs
+        how well its snow closes."""
+        vl = getattr(self, "_voronoi_layout", None)
+        own = slice(None if vl is None else vl.partition.n_owned_cells)
+        b, s0, s1 = (np.asarray(a)[..., own]
+                     for a in (budget, snow_start, snow_end))
+        t = dict(zip(names, b))
+        left = s1 - s0 - (t["snowfall"] + t["cover_change"] - t["snow_to_air"]
+                          - t["snow_melted"] - t["snow_flooded"])
+        logger.info("  Prescribed sea ice: the snow budget of this job closes "
+                    "to %.1e kg/m2 (largest cell)", np.abs(left).max())
+        np.savez(self.output_dir / (
+            f"prescribed_ice_budget_{start_step:09d}"
+            f"{'' if vl is None else f'_rank{vl.rank}'}.npz"),
+            names=np.asarray(names), entries=b, snow_start=s0, snow_end=s1,
+            cell_area=np.asarray(self.grid.areaCell)[own])
+
+    def _aerosol_file_cells(self, name):
+        """Index of this process's cells in the npz named by config field
+        ``name``, which holds the GLOBAL mesh: None = all of them (serial), else
+        the Voronoi MPI partition's local cells (owned then halo).  Refuses
+        another number of cells and, where the file holds ``lat_cell`` /
+        ``lon_cell`` [rad], cells in another place or order."""
+        vl = getattr(self, "_voronoi_layout", None)
+        cells = None if vl is None else np.asarray(vl.partition.local_cells)
+        p_s, lat = self._owned_p_s_and_lat()
+        ncol = int(np.prod(np.shape(p_s)))
+        want = ncol if vl is None else int(vl.partition.nCells_global)
+        z = np.load(getattr(self.config, name))
+        have = int(z["PS" if "PS" in z.files else "lat_cell"].shape[-1])
+        if have != want or (cells is not None and cells.size != ncol):
+            raise ValueError(
+                f"{name} has {have} cells, the run's "
+                f"{'columns' if vl is None else 'global mesh'} {want} ({ncol} here)")
+        if "lat_cell" in z.files:
+            def xyz(la, lo):
+                la, lo = (np.asarray(a, np.float64).reshape(-1) for a in (la, lo))
+                return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+            there = xyz(z["lat_cell"], z["lon_cell"])
+            far = float(np.abs(xyz(lat, self._owned_lon()) - (there if cells is None else there[:, cells])).max())
+            if not far < 1.0e-5:  # rad, 60 m: single-precision grids differ by 1e-7
+                raise ValueError(f"{name}: its cells lie up to {far:.1e} rad from the run's: another mesh or order")
+        return cells
+
     def _cam6_activation_setup(self, phys_cfg, dt_micro):
         """Start-up constants of CAM6 prescribed-aerosol droplet activation
         (Morrison ``prognostic_droplet_number``, MPAS lane) plus the host
-        horizontal weights of the aerosol climatology for the physics columns.
+        horizontal weights of the aerosol climatology for the physics columns;
+        with ``cam6_activation_aerosol_file`` that file's ``CirrusAerosolSetup``.
         ``n_max`` is evaluated on this start-up state (user decision B10)."""
         from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
             PPE_RAW_FILE, PPE_SHA256, Cam6AerosolActivation, horizontal_weights,
             read_hybrid_coefficients, trop_cloud_top_lev)
+        from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (
+            activation_fields, load_activation_setup)
         from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import (
             nsubmix_upper_bound)
         from legoesm.atmosphere.physics.microphysics.cam6_modal_aerosol import (
@@ -6549,6 +6849,12 @@ class ModelDriver:
         pmid, pint, rpdel, zm = cam6_activation_columns(
             T_col, q_v_col, p_full, p_half, phys_cfg.height_form)
         n_max = nsubmix_upper_bound(T_col, pmid, pint, rpdel, zm, dt_micro, top_lev)
+        if self.config.cam6_activation_aerosol_file:
+            cloudborne = self.config.cam6_activation_cloudborne
+            f = load_activation_setup(self.config.cam6_activation_aerosol_file, top_lev,
+                                      activation_fields(cloudborne))
+            return Cam6AerosolActivation(load_cam6_mode_props(data_dir), f.hyam, f.hybm, f.p0,
+                                         top_lev, n_max, cloudborne == "droplets"), f
         with read_pinned_netcdf(Path(data_dir) / PPE_RAW_FILE, PPE_SHA256) as d:
             file_lat = np.asarray(d["lat"][:], dtype=np.float64)
             file_lon = np.asarray(d["lon"][:], dtype=np.float64)
@@ -6699,6 +7005,9 @@ class ModelDriver:
                 _o3_inline = standard_o3_profile(_p_o3)
             o3_vmr = jnp.asarray(_o3_inline).astype(p_s.dtype)
         self._o3_top_vmr = jnp.mean(o3_vmr[:, nlev:], axis=1)
+        if self.config.cam6_ozone_above_top:
+            from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
+            self._o3_top_vmr = cam6_ozone_above_top(o3_vmr[:, 0], p_half_col[:, 0], p_full_col[:, 0])
         o3_vmr = o3_vmr[:, :nlev]
 
         # Radiation and the droplet proxy read the aerosol at each column's
@@ -6835,6 +7144,9 @@ class ModelDriver:
                     self.config, "cloud_cam6_conv_water_frac_limit", None),
                 cam6_rad_gate_log_width=getattr(
                     self.config, "cloud_cam6_rad_gate_log_width", None),
+                # The ice cover the MPAS feed hands over is read, not recomputed
+                cam6_carried_cover=getattr(
+                    self.config, "cloud_cam6_carried_cover", None),
                 # CLUBB-MF's plume cloud, as radiation combines it with ZM's
                 # (cam6_clubb only; other schemes have no deep cloud to join).
                 clubb_mf_cloud=(_cloud_scheme == "cam6_clubb" and bool(
@@ -7599,6 +7911,7 @@ class ModelDriver:
             physics_closure_rows,
             record_resolved_physics,
             resolved_physics_record,
+            scheme_entry_resolution,
         )
         configs = {
             **dict.fromkeys(RESOLVED_PHYSICS_KEYS),   # a scheme this lane does not run
@@ -7610,6 +7923,7 @@ class ModelDriver:
             raise ValueError(f"unknown resolved-physics entries "
                              f"{sorted(set(configs) - set(RESOLVED_PHYSICS_KEYS))}")
         record = resolved_physics_record(configs)
+        entry = scheme_entry_resolution(configs)
         manifest_file = self._output_dir / RUN_MANIFEST_FILENAME
 
         def check_and_write():
@@ -7620,7 +7934,7 @@ class ModelDriver:
                         f"Resolved physics differs from the reference run's record "
                         f"({len(rows)} fields); refusing to run:\n"
                         + format_drift_rows(rows))
-            record_resolved_physics(manifest_file, record)
+            record_resolved_physics(manifest_file, record, entry)
 
         collective_root_gate(check_and_write, f"resolved physics in {manifest_file}")
         self._physics_recorded = True
@@ -9044,7 +9358,7 @@ class ModelDriver:
             # (mirrors the lat-lon band gather).  All ranks must participate in
             # each gather (collective); non-root ranks then bail before I/O.
             _land_ml_save = None      # set to the GLOBAL gather under MPI
-            _skin_save = None         # ditto for the prognostic ice skin
+            _ice_save = {}            # ditto for the prognostic sea ice
             _facc_save = None         # ditto for the CMOR flux interval sums
             if self._voronoi_layout is not None:
                 from legoesm.parallel.voronoi_mpi import gather_voronoi_field
@@ -9131,12 +9445,10 @@ class ModelDriver:
                 # that makes either one conditional on a rank's own cells would
                 # reintroduce the hang.
                 if getattr(self.config, "ice_skin_prognostic", False):
-                    _skin_local = getattr(self, "_ice_T_skin", None)
-                    if _skin_local is None and isinstance(self._carry_aux, dict):
-                        _skin_local = self._carry_aux.get("ice_T_skin")
-                    if _skin_local is not None:
-                        _skin_save = gather_voronoi_field(
-                            jnp.asarray(_skin_local).reshape(-1), part, "cell")
+                    _ice_save = {
+                        _k: gather_voronoi_field(
+                            jnp.asarray(_v).reshape(-1), part, "cell")
+                        for _k, _v in self._ice_for_checkpoint().items()}
                 _ls_save = self._land_stress_for_checkpoint()
                 if _ls_save is not None:
                     _ls_save = tuple(
@@ -9307,21 +9619,13 @@ class ModelDriver:
             # checkpoint (codex-1 finding 6).  Absent on runs without the
             # feature (byte-identical restart).
             if getattr(self.config, "ice_skin_prognostic", False):
-                _skin = getattr(self, "_ice_T_skin", None)
-                if _skin is None and isinstance(self._carry_aux, dict):
-                    # Loaded-but-not-yet-adopted: load_checkpoint stages the
-                    # skin into _carry_aux and clears the live field until
-                    # _run_column overlays it.  A save BEFORE that run (load ->
-                    # save with no step) must persist the staged value, not
-                    # strip it (codex-2 finding 3).
-                    _skin = self._carry_aux.get("ice_T_skin")
-                if self._voronoi_layout is not None:
-                    # Under MPI the live field is this rank's owned+halo band;
-                    # persist the GLOBAL gather taken above so the chain reads
-                    # one canonical checkpoint at any rank count.
-                    _skin = _skin_save
-                if _skin is not None:
-                    _save["ice_T_skin"] = np.asarray(_skin)
+                # Under MPI the live fields are this rank's owned+halo band;
+                # persist the GLOBAL gather taken above so the chain reads
+                # one canonical checkpoint at any rank count.
+                if self._voronoi_layout is None:
+                    _ice_save = self._ice_for_checkpoint()
+                for _k, _v in _ice_save.items():
+                    _save[_k] = np.asarray(_v)
             # Land surface stress handed to the boundary layer (last valid
             # solve per column + whether one exists): persisted so a restart
             # hands the atmosphere the same drag an unbroken run would,
@@ -9580,6 +9884,7 @@ class ModelDriver:
                     _save[f"speedy_prev_trc_{_k}"] = np.asarray(
                         getattr(_p.tracers[_k], "data", _p.tracers[_k]))
                 _save["speedy_dt"] = np.asarray(float(self.model._dt))
+                _save["speedy_physics_coupling"] = np.asarray("shared_increment")
                 # grid tracer masses p_s dsigma q (FV transport) plus the
                 # diagnosed surface reservoir (v3); earlier layouts are
                 # refused on load
@@ -10207,6 +10512,7 @@ class ModelDriver:
                     raise ValueError(
                         f"MPAS checkpoint {path.name} carries option tracers "
                         f"{sorted(absent)} absent from the configured run.")
+                self._checkpoint_missing_option_tracers(saved_names)
             _icon_key = ICON_VDIFF_CHECKPOINT_KEY
             ncol, nlev = self.state.T.data.shape
             if self._voronoi_layout is not None:
@@ -10693,20 +10999,22 @@ class ModelDriver:
             # cell-partition MPI scatter it to this rank's band first (mirror
             # of the save-side gather); _run_column then shape-checks it against
             # the LOCAL cell count like every other staged field.
-            self._carry_aux.pop("ice_T_skin", None)
-            self._ice_T_skin = None
-            if "ice_T_skin" in d.files:
-                _skin_ck = np.asarray(d["ice_T_skin"]).reshape(-1)
+            for _k in _ICE_CKPT_KEYS:
+                self._carry_aux.pop(_k, None)
+                setattr(self, "_" + _k, None)
+                if _k not in d.files:
+                    continue
+                _ice_ck = np.asarray(d[_k]).reshape(-1)
                 if _mpi:
-                    if _skin_ck.shape[0] != part.nCells_global:
+                    if _ice_ck.shape[0] != part.nCells_global:
                         raise ValueError(
-                            f"MPAS checkpoint {path.name} ice_T_skin length "
-                            f"{_skin_ck.shape[0]} != global mesh "
+                            f"MPAS checkpoint {path.name} {_k} length "
+                            f"{_ice_ck.shape[0]} != global mesh "
                             f"({part.nCells_global},); rebuild with the same "
                             f"--resolution.")
-                    _skin_ck = scatter_to_local(
-                        jnp.asarray(_skin_ck), part, "cell")
-                self._carry_aux["ice_T_skin"] = np.asarray(_skin_ck)
+                    _ice_ck = scatter_to_local(
+                        jnp.asarray(_ice_ck), part, "cell")
+                self._carry_aux[_k] = np.asarray(_ice_ck)
             # Land surface stress: same stale-persistence rule.  A checkpoint
             # without it (written before it was persisted, or by a run with the
             # land stress off) is recorded so _run_column re-seeds LOUDLY.
@@ -11568,8 +11876,9 @@ class ModelDriver:
     # Optional area-mean terms of the energy sample, in the order the serial
     # and partitioned paths carry them.  The last two close the atmospheric
     # budget: net radiation absorbed ABOVE the model top (the CAM overhead
-    # layer's discarded heating, a sink) and L_f x frozen surface precip (the
-    # tracker's column energy carries -L_f*q_frozen, which snowfall removes).
+    # layer's discarded heating, a sink) and L_f x the frozen water the surface
+    # received (the tracker's column energy carries -L_f*q_frozen, which snowfall
+    # removes; hfls charges sublimated ice L_s, of which the air got L_v).
     _ENERGY_OPT_KEYS = ("hfss", "hfls", "evspsbl",
                         "energy_rad_above_top", "energy_snowfall_fusion")
     _ENERGY_SERIES_KEYS = ("energy_toa_net", "energy_dE_dt",
@@ -11652,6 +11961,10 @@ class ModelDriver:
                 return _slot(i)
             _atop = _closure_slot(_sfc_diag_slot("rad_absorbed_above_top"))
             _pfz = _closure_slot(_sfc_diag_slot("precip_frozen"))
+            _efz_slot = _sfc_diag_slot("evap_frozen_sfc")
+            if _pfz is not None and len(_sd) > _efz_slot and _sd[_efz_slot] is not None:
+                _efz = _closure_slot(_efz_slot)
+                _pfz = None if _efz is None else _pfz - _efz
             _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: reference energy definition
             _rad = (_sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns)
         except Exception as exc:  # noqa: BLE001
@@ -11741,7 +12054,7 @@ class ModelDriver:
         """
         from mpi4py import MPI as _MPI
 
-        from legoesm.diagnostics.process_ledger import column_total_energy
+        from legoesm.core.process_ledger import column_total_energy
         _wait_for_mpi_device_work()
         comm = _MPI.COMM_WORLD
         root = comm.Get_rank() == 0
@@ -12573,6 +12886,8 @@ class ModelDriver:
                 conv_mass_flux_up=_ps_carry.conv_mass_flux_up,
                 conv_icwmr=_ps_carry.conv_icwmr,
             )
+            if getattr(self.config, "cloud_cam6_carried_cover", False):
+                _cam6_carry["ice_cloud_fraction"] = _ps_carry.ice_cloud_fraction
             if getattr(self.config, "clubb_mf", False):
                 _cam6_carry.update(mf_cloudfrac=_ps_carry.mf_cloudfrac,
                                    mf_qc=_ps_carry.mf_qc)
@@ -13902,7 +14217,7 @@ class ModelDriver:
         out = pop()
         if out is None:
             return
-        from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+        from legoesm.core.process_ledger import LEDGER_PROCESSES
         tag = (f"{int(round(day)):04d}" if abs(day - round(day)) < 1e-9
                else f"{int(day):04d}_step{int(step)}")
         path = self._output_dir / f"momdiag_day_{tag}.npz"
@@ -14580,6 +14895,16 @@ class ModelDriver:
             self._aerosol_lw_active, self._ghg_active, bool(self._experiment),
         ) or (cfg.nc_from_aerosol and self._aerosol_active))
 
+    def _log_sfc_export(self, sw):
+        """Report the surface shortwave ``sw`` the coupler is handed, once per run."""
+        if sw is None or getattr(self, "_logged_sfc_export", False):
+            return
+        logger.info(
+            "  Coupled surface radiative forcing (MPAS export): "
+            "sw_net_sfc mean=%.1f range=[%.1f,%.1f] W/m^2",
+            float(jnp.mean(sw)), float(jnp.min(sw)), float(jnp.max(sw)))
+        self._logged_sfc_export = True
+
     def _run_column(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run MPAS model with the unified physics pipeline.
 
@@ -14824,6 +15149,7 @@ class ModelDriver:
                     icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
                     icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
                     icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
+                    thompson_aerosol=cfg.thompson_aerosol, thompson=cfg.thompson,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(
@@ -15203,7 +15529,7 @@ class ModelDriver:
                     "budget_ledger_sigma_band is set but budget_ledger is off; "
                     "the band would select levels of a ledger that is never "
                     "computed.")
-            from legoesm.diagnostics.process_ledger import sigma_band_weight
+            from legoesm.core.process_ledger import sigma_band_weight
             # HYBRID columns have no single sigma_half: the band would select
             # different pressures under different surface pressures, so the
             # weight would not mean one thing. Refused rather than silently
@@ -15331,9 +15657,13 @@ class ModelDriver:
         if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_modal":
             _cam6_act, _cam6_hw = self._cam6_activation_setup(
                 phys_cfg, DT_PHYS / cfg.cld_macmic_num_steps)
+            _cam6_act_cells = (self._aerosol_file_cells("cam6_activation_aerosol_file")
+                               if cfg.cam6_activation_aerosol_file else None)
             logger.info(
                 f"  CAM6 droplet activation: prescribed aerosol from "
-                f"{cfg.cam6_aerosol_dir}, top_lev={_cam6_act.top_lev}, "
+                f"{cfg.cam6_activation_aerosol_file or cfg.cam6_aerosol_dir}, "
+                f"inside droplets: {cfg.cam6_activation_cloudborne}, "
+                f"top_lev={_cam6_act.top_lev}, "
                 f"mixing substeps <= {_cam6_act.n_max}")
         _cirrus_setup = None
         if cfg.morrison_cirrus_nucleation == "cam6_liu_penner":
@@ -15344,21 +15674,7 @@ class ModelDriver:
             _pref_mid = np.asarray(self.sigma.pressure_at_full(jnp.asarray(constants.p_ref)))
             _cirrus_setup = load_setup(cfg.cirrus_aerosol_file, trop_cloud_top_lev(
                 _pref_mid, resolved_clubb_config(phys_cfg.turbulence).trop_cloud_top_press))
-            _ps_chk, _ = self._owned_p_s_and_lat()
-            _nc_file = int(np.load(cfg.cirrus_aerosol_file)["PS"].shape[-1])
-            # Voronoi cell-partition MPI: the file holds the GLOBAL mesh; each rank
-            # reads its own cells (owned then halo) by global index.
-            _vl_cir = getattr(self, "_voronoi_layout", None)
-            _cirrus_cells = (None if _vl_cir is None
-                             else np.asarray(_vl_cir.partition.local_cells))
-            if _cirrus_cells is not None:
-                if _nc_file != int(_vl_cir.partition.nCells_global):
-                    raise ValueError(f"cirrus_aerosol_file has {_nc_file} cells, the "
-                                     f"global mesh {int(_vl_cir.partition.nCells_global)}")
-                _nc_file = int(_cirrus_cells.size)
-            if _nc_file != int(np.prod(np.shape(_ps_chk))):
-                raise ValueError(f"cirrus_aerosol_file has {_nc_file} cells, the run "
-                                 f"{int(np.prod(np.shape(_ps_chk)))}")
+            _cirrus_cells = self._aerosol_file_cells("cirrus_aerosol_file")
             logger.info(
                 f"  CAM6 cirrus nucleation (Liu-Penner, pre-existing ice): prescribed "
                 f"aerosol from {cfg.cirrus_aerosol_file}, top_lev={_cirrus_setup.top_lev}")
@@ -15370,13 +15686,7 @@ class ModelDriver:
             from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (
                 load_hetfrz_setup)
             _hetfrz_setup = load_hetfrz_setup(cfg.hetfrz_aerosol_file, _cirrus_setup.top_lev)
-            _nh_file = int(np.load(cfg.hetfrz_aerosol_file)["PS"].shape[-1])
-            _nh_want = (int(np.prod(np.shape(_ps_chk))) if _cirrus_cells is None
-                        else int(_vl_cir.partition.nCells_global))
-            if _nh_file != _nh_want:
-                raise ValueError(f"hetfrz_aerosol_file has {_nh_file} cells, the run's "
-                                 f"{'global mesh' if _cirrus_cells is not None else 'columns'} "
-                                 f"{_nh_want}")
+            self._aerosol_file_cells("hetfrz_aerosol_file")
             logger.info(
                 f"  CAM6 CMIP6 droplet freezing (classical nucleation, Meyers off): aerosol "
                 f"from {cfg.hetfrz_aerosol_file}, particles inside droplets = "
@@ -15408,6 +15718,16 @@ class ModelDriver:
                 f"{cfg.cam6_radiation_aerosol_strat_file} (cyclic "
                 f"{cfg.cam6_radiation_aerosol_strat_cyclic}, use_chemtrop "
                 f"{cfg.cam6_radiation_aerosol_strat_use_chemtrop}), delta_scale "
+                f"{cfg.cam6_radiation_aerosol_delta_scale}")
+        if cfg.cam6_radiation_aerosol_optics_file:
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+                load_prescribed_optics)
+            _cam6_rad_aer = load_prescribed_optics(
+                cfg.cam6_radiation_aerosol_optics_file, cfg.cam6_radiation_aerosol_delta_scale)
+            _cam6_optics_cells = self._aerosol_file_cells("cam6_radiation_aerosol_optics_file")
+            logger.info(
+                "  CAM6's own particle optics REPLACE the external aerosol in radiation: "
+                f"{cfg.cam6_radiation_aerosol_optics_file}, delta_scale "
                 f"{cfg.cam6_radiation_aerosol_delta_scale}")
         if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_bulk":
             from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
@@ -15815,6 +16135,10 @@ class ModelDriver:
         _sst_day = None            # (nCells,) SST [K] of the last forcing day
         _sic_day = None            # (nCells,) ice fraction of the last forcing day
         _ice_skin_on = bool(getattr(cfg, "ice_skin_prognostic", False))
+        from legoesm.driver.config import resolve_sea_ice_albedo_scheme
+        _sia_scheme = resolve_sea_ice_albedo_scheme(cfg)
+        _ice_cover_on = _sia_scheme == "snow_ponds"
+        _ice_rad_held = _ice_budget = None
         if _ice_skin_on and not _sst_forcing:
             raise ValueError(
                 "ice_skin_prognostic needs the prescribed SST/SIC "
@@ -15885,6 +16209,24 @@ class ModelDriver:
                         "seeded at T_freeze_ocean; conductive relaxation "
                         "C/g ~ 3 weeks (fresh-run spin-up ~2 months)",
                         _h_ice)
+                self._ice_snow = self._ice_pond = None
+                if _ice_cover_on:
+                    from legoesm.ice.prescribed_cover import (
+                        IceCover, IceCoverExchange, prescribed_thickness)
+                    _h_ice = prescribed_thickness(jnp.asarray(
+                        self._owned_p_s_and_lat()[1],
+                        dtype=_skin_dtype).reshape(-1))
+                    self._ice_snow, self._ice_pond = self._ice_cover_start(
+                        _DAY_ORIGIN + start_step * DT / 86400.0, _ncell,
+                        _skin_dtype)
+                    _ice_share = None    # the ice's part of each cell, daily
+                    _ice_rad_jit = jax.jit(ice_tile_net_radiation)
+                    _ice_cover_jit = jax.jit(
+                        ice_cover_step,
+                        static_argnames=("dt_s", "melt_cap_width_K"))
+                elif isinstance(self._carry_aux, dict):
+                    for _k in _ICE_CKPT_KEYS[1:]:
+                        self._carry_aux.pop(_k, None)
             # Land anchor lapse correction: the AMIP loader fills land cells
             # with the NEAREST-OCEAN SST (sea-level temperature); anchoring
             # elevated land at that value overheats its surface by lapse*z.
@@ -16053,19 +16395,20 @@ class ModelDriver:
             _alb_lat = jnp.asarray(_alb_lat_np).reshape(-1)
         _albedo_ocean = float(cfg.albedo_ocean)
         _albedo_ice = float(cfg.albedo_ice)
-        from legoesm.driver.config import resolve_sea_ice_albedo_scheme
         from legoesm.ice.shortwave import sea_ice_albedo
-        _sia_scheme = resolve_sea_ice_albedo_scheme(cfg)
-        if _sia_scheme not in ("constant", "maykut_untersteiner"):
+        if _sia_scheme not in ("constant", "maykut_untersteiner", "snow_ponds"):
             raise ValueError(
                 f"sea_ice_albedo_scheme={_sia_scheme!r} unknown; choose "
-                "'auto', 'constant' or 'maykut_untersteiner'.")
-        _ice_alb_melt = _sia_scheme == "maykut_untersteiner"
+                "'auto', 'constant', 'maykut_untersteiner' or 'snow_ponds'.")
+        _ice_alb_melt = _sia_scheme != "constant"
         if _ice_alb_melt and not bool(getattr(cfg, "ice_skin_prognostic",
                                                False)):
             raise ValueError(
-                "sea_ice_albedo_scheme='maykut_untersteiner' needs "
+                f"sea_ice_albedo_scheme={_sia_scheme!r} needs "
                 "ice_skin_prognostic=True (it reads the ice skin).")
+
+        _h_ice_alb = _h_ice if _ice_cover_on else float(cfg.ice_thickness_m)
+        _by_band = bool(cfg.surface_albedo_by_band)
 
         def _ice_albedo_now():
             # Sea-ice albedo seen by radiation, refreshed every step with the
@@ -16073,15 +16416,29 @@ class ModelDriver:
             return sea_ice_albedo(
                 _sia_scheme, _albedo_ice,
                 T_skin=getattr(self, "_ice_T_skin", None),
-                h_ice_m=float(cfg.ice_thickness_m),
-                melt_width_K=float(cfg.sea_ice_melt_ramp_width_K))
+                h_ice_m=_h_ice_alb,
+                melt_width_K=float(cfg.sea_ice_melt_ramp_width_K),
+                snow=getattr(self, "_ice_snow", None),
+                pond=getattr(self, "_ice_pond", None))
 
         from functools import partial as _partial
         # One compiled call per per-step refresh (eagerly ~10 dispatches).
         _sea_albedo_core = jax.jit(_partial(
             mpas_sea_ice_albedo_refresh, scheme=_sia_scheme,
-            albedo_ice=_albedo_ice, h_ice_m=float(cfg.ice_thickness_m),
+            albedo_ice=_albedo_ice, h_ice_m=_h_ice_alb,
             melt_width_K=float(cfg.sea_ice_melt_ramp_width_K)))
+        # surface_albedo_by_band: albedo (nCells, 4) by band and beam of the ice, of
+        # ice and open water, and of the land
+        _sea_bands_core = jax.jit(_partial(mpas_sea_ice_bands_refresh,
+                                           h_ice_m=_h_ice_alb))
+        _bands_ice_day = _sea_bands_day = _land_bands_cells = None
+
+        def _solve_bands():
+            # the last radiation solve's sunlight at the ground, (nCells, 4)
+            from legoesm.core.state import SW_DOWN_SFC_BANDS
+            return jnp.stack([jnp.asarray(self.model._sfc_diag[
+                _sfc_diag_slot(_k)].data).reshape(-1)
+                for _k in SW_DOWN_SFC_BANDS], axis=-1)
 
         _alb_ocean_cur = None    # open-ocean albedo of the current forcing day
         _albedo_land_static = None
@@ -16213,6 +16570,7 @@ class ModelDriver:
         _land_shflx_cells = None       # (nCells,) land's own sensible flux
         _land_lhflx_cells = None       # (nCells,) land's own latent flux
         _land_evap_cells = None        # (nCells,) land's own water flux [kg/m2/s]
+        _land_evap_frozen_cells = None  # (nCells,) the part of it that left ice
         _land_taumag_cells = None      # (nCells,) land's last valid |stress| [Pa]
         _land_taumag_valid = None      # (nCells,) a land step has succeeded
         _land_taumag_fresh = None      # (nCells,) value from the LAST land step
@@ -16250,6 +16608,9 @@ class ModelDriver:
         # only channel that hands the kernel a surface flux), the SST, and
         # rrtmgp (the only scheme that takes a per-column emissivity).
         _hb_fn = self.get_surface_handback
+        if _by_band and _hb_fn is not None:
+            raise ValueError("surface_albedo_by_band: the coupler's ice/lake "
+                             "handback carries one albedo per tile.")
         _hb_last = None
         if _hb_fn is not None:
             # An all-ocean run (every rank) needs no land model: the handback
@@ -16704,6 +17065,10 @@ class ModelDriver:
                         if getattr(_sfc, "T_2m", None) is None
                         else jnp.asarray(_sfc.T_2m, resp.T_rad.dtype))
                 _t2m = jnp.where(_held_f > 0.5, jnp.nan, _t2m)
+                # surface_albedo_by_band: (ncol, 5), the broadband one and the four
+                _alb_out = (resp.albedo if resp.albedo_bands is None else
+                            jnp.concatenate((resp.albedo[:, None],
+                                             resp.albedo_bands), axis=-1))
                 icon_exchange = ()
                 if _icon_vdiff:
                     if _sfc.exchange is None:
@@ -16722,8 +17087,9 @@ class ModelDriver:
                             + tuple(scatter_cells(
                                 o, _land_out_idx, _land_ncol_full)
                                 for o in (
-                                    resp.T_sfc, resp.albedo, resp.q_surface,
+                                    resp.T_sfc, _alb_out, resp.q_surface,
                                     resp.shflx, resp.lhflx, resp.surface_mass_flux,
+                                    resp.frozen_mass_flux,
                                     _taumag, _held_f, resp.T_rad, _emis, *icon_exchange))
                             # 2 m T: NaN (= no land screen value) off the
                             # land columns, never a valid-looking 0 K
@@ -16731,8 +17097,9 @@ class ModelDriver:
                                .at[_land_out_idx].set(_t2m.reshape(-1)),)
                             + (_n_held, _n_held_land, _n_fb_land,
                                _n_fb_rej, _n_unconv_land, _n_iter_max))
-                return (new_state, resp.T_sfc, resp.albedo, resp.q_surface,
+                return (new_state, resp.T_sfc, _alb_out, resp.q_surface,
                         resp.shflx, resp.lhflx, resp.surface_mass_flux,
+                        resp.frozen_mass_flux,
                         _taumag, _held_f, resp.T_rad, _emis, *icon_exchange, _t2m,
                         _n_held, _n_held_land, _n_fb_land, _n_fb_rej,
                         _n_unconv_land, _n_iter_max)
@@ -16885,22 +17252,27 @@ class ModelDriver:
                            if len(_sd) > _frz_slot and _sd[_frz_slot] is not None
                            else None)
                 _qv_tr = (self.state.tracers or {}).get("q_v")
-                if self.state.v is not None:
+                _t_air, _p_s = self.state.T.data[:, -1], self.state.p_s.data
+                _q_air = None if _qv_tr is None else _qv_tr.data[:, -1]
+                u_c = v_c = u_edge_last = None
+                _held = getattr(_phys_state, "surface_air", None)
+                if _held is not None:
+                    # the air this physics step's radiation left, as the sea's laws
+                    # (carried when those read it; never empty here, see _sd above)
+                    u_c, v_c, _t_air, _q_air, _p_s = _held.T
+                elif self.state.v is not None:
                     u_c, v_c = _cell_winds(self.state, self.grid, level=-1)
-                    u_edge_last = None
                 else:
-                    u_c = v_c = None
                     u_edge_last = self.state.u.data[:, -1]
                 return _marshal_core(
                     _sd[8].data, _sd[9].data,
                     None if _sd[2] is None else _sd[2].data, _frozen,
-                    self.state.T.data[:, -1],
-                    None if _qv_tr is None else _qv_tr.data[:, -1],
-                    self.state.p_s.data, u_edge_last, u_c, v_c,
+                    _t_air, _q_air, _p_s, u_edge_last, u_c, v_c,
                     jnp.asarray(_doy, dtype=jnp.float64),
                     jnp.asarray(_sod, dtype=jnp.float64),
                     land_co2_ppmv(_forcing_daily.get("ghg_vmr"), cfg.co2_ppmv),
-                    _hb_lw_corr, precip_published=_sd[2] is not None)
+                    _hb_lw_corr, _land_sw_net,
+                    precip_published=_sd[2] is not None)
 
             def _frozen_precip_slot():
                 from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
@@ -17279,6 +17651,14 @@ class ModelDriver:
                 "clubb_wp2_iface",
                 "clubb_kh_iface",
                 "cloud_fraction_old",
+                # ice_cloud_fraction (2026-12-28): CAM6's AIST carry; zero is CAM's
+                # cold start, and only the first convection call reads the seed.
+                "ice_cloud_fraction",
+                # tropopause_level (2026-12-28): written before it is read.
+                "tropopause_level",
+                # surface_air (2026-12-28): zero = no step yet; the surface laws of
+                # the first step then read the current air.
+                "surface_air",
                 # zc_* (2026-11-04): the Sundqvist gscond previous-step state;
                 # a zero carry is a fresh start (no other-process tendency
                 # on the first step, zhaocarr_gscond.f:168-181).
@@ -17475,6 +17855,7 @@ class ModelDriver:
                 _land_shflx_cells = jnp.zeros_like(_q_air0)
                 _land_lhflx_cells = jnp.zeros_like(_q_air0)
                 _land_evap_cells = jnp.zeros_like(_q_air0)
+                _land_evap_frozen_cells = jnp.zeros_like(_q_air0)
                 if _icon_vdiff:
                     _icon_land_exchange = jnp.zeros((_q_air0.size, 2), dtype=_q_air0.dtype)
                 if _land_stress_on or _icon_vdiff:
@@ -17623,6 +18004,11 @@ class ModelDriver:
         # broadband one, as a downward-LW correction the land call adds
         # (held between solves like the split it comes from).
         _hb_lw_corr = None
+        # The sunlight each radiation solve let the land absorb (two-leaf land):
+        # its albedo moves on (sun, snow, soil water) while the solve is held.
+        _land_sw_exact = (_land_ml_on and cfg.radiation != "none"
+                          and cfg.land_surface_scheme == "two_leaf")
+        _land_sw_net = None
         # Not persisted: a resumed link's first step re-samples SST/SIC from
         # the restored ocean anyway (_last_force_day starts None).
         _cpl_sst_due = False
@@ -17685,13 +18071,18 @@ class ModelDriver:
             (_land_a2s_sum, _land_a2s_n, _land_cz_wsum, _land_w_sum,
              _lw_held) = land_window_from_checkpoint(
                 _lw_ck, _LAND_K,
-                int(jnp.asarray(self.state.p_s.data).reshape(-1).shape[0]))
+                int(jnp.asarray(self.state.p_s.data).reshape(-1).shape[0]),
+                land_sw_net=_land_sw_exact)
             (_lw_T, _lw_alb, _lw_qlast, _lw_qs, _lw_sh, _lw_lh,
-             _lw_ev, _lw_beta, _lw_Trad, _lw_emis) = cast_pytree(
+             _lw_ev, _lw_beta, _lw_Trad, _lw_emis, _lw_evfr,
+             *_lw_bands) = cast_pytree(
                 _lw_held, None, "storage", allow_downcast=True)
             if _lw_T is not None:
                 _land_T_skin = self._land_T_skin_last = _lw_T
                 _land_albedo_cells = _lw_alb
+                if _by_band:   # a file without them: the one albedo in all four
+                    _land_bands_cells = jnp.stack(
+                        [_lw_alb if _b is None else _b for _b in _lw_bands], axis=-1)
                 self._land_qsfc_last = _lw_qlast
                 # Legacy checkpoint: use held skin T at the configured land
                 # emissivity until the first land call supplies its pair.
@@ -17711,6 +18102,7 @@ class ModelDriver:
             if _land_qsfc_cells is not None and _lw_qs is not None:
                 _land_qsfc_cells, _land_shflx_cells = _lw_qs, _lw_sh
                 _land_lhflx_cells, _land_evap_cells = _lw_lh, _lw_ev
+                _land_evap_frozen_cells = _lw_evfr
             if _land_beta_cells is not None and _lw_beta is not None:
                 _land_beta_cells = _lw_beta
             elif (_land_beta_cells is not None and _lw_T is not None
@@ -17849,22 +18241,26 @@ class ModelDriver:
             """Prescribed-land channels at simulated day ``_day``: (skin T
             [K], sensible heat or None, latent heat or None [W m-2, positive
             UPWARD, into the atmosphere], water flux or None [kg m-2 s-1,
-            positive upward = hfls / phase-aware latent heat at ts], albedo or None), host
-            interpolation, then the lane's dtype."""
+            positive upward = hfls / phase-aware latent heat at ts], the part of it
+            that left ice or None, albedo or None), host interpolation, then the
+            lane's dtype."""
             from legoesm.forcing.prescribed_land import prescribed_land_at_day
-            from legoesm.thermo import prescribed_land_latent_heat
+            from legoesm.thermo import (
+                prescribed_land_frozen_fraction, prescribed_land_latent_heat)
             _ts, _sh, _lh, _alb = prescribed_land_at_day(
                 self._land_presc, float(_day))
             _dt_ = self.state.p_s.data.dtype
             _ts = jnp.asarray(_ts, dtype=_dt_)
             _alb = None if _alb is None else jnp.asarray(_alb, dtype=_dt_)
             if not _land_presc_fluxes:
-                return _ts, None, None, None, _alb
+                return _ts, None, None, None, None, _alb
             _lh = jnp.asarray(_lh, dtype=_dt_)
+            _width = cfg.land_prescribed_phase_width_K
+            _ev = _lh / prescribed_land_latent_heat(_ts, _width)
             return (_ts,
                     jnp.asarray(_sh, dtype=_dt_) if _land_presc_sh else None,
-                    _lh, _lh / prescribed_land_latent_heat(
-                        _ts, cfg.land_prescribed_phase_width_K), _alb)
+                    _lh, _ev, _ev * prescribed_land_frozen_fraction(_ts, _width),
+                    _alb)
 
         self._prescribed_land_budget = None
         self._prescribed_land_budget_steps = 0
@@ -17890,7 +18286,8 @@ class ModelDriver:
             _land_presc_day = int(np.floor(
                 _DAY_ORIGIN + start_step * DT / 86400.0))
             (_land_T_skin, _land_shflx_cells, _land_lhflx_cells,
-             _land_evap_cells, _land_albedo_cells) = _presc_land_arrays(
+             _land_evap_cells, _land_evap_frozen_cells,
+             _land_albedo_cells) = _presc_land_arrays(
                 float(_land_presc_day))
             # The published ts / tas read the land skin from here; without it
             # they fall back to the ocean anchor over land.
@@ -17909,7 +18306,8 @@ class ModelDriver:
                 if _presc_day_now != _land_presc_day:
                     _land_presc_day = _presc_day_now
                     (_land_T_skin, _land_shflx_cells, _land_lhflx_cells,
-                     _land_evap_cells, _land_albedo_cells) = _presc_land_arrays(
+                     _land_evap_cells, _land_evap_frozen_cells,
+                     _land_albedo_cells) = _presc_land_arrays(
                         float(_land_presc_day))
                     self._land_T_skin_last = _land_T_skin
                     if _land_presc_z0m_on:
@@ -18013,16 +18411,8 @@ class ModelDriver:
                                             jnp.asarray(_sfc_diag[2].data
                                                         ).reshape(-1),
                                         ).reshape(jnp.shape(_sfc_diag[2].data)))
-                            if (not getattr(self, "_logged_sfc_export", False)
-                                    and "held_sw_net_sfc" in self._carry_aux):
-                                _sw = self._carry_aux["held_sw_net_sfc"]
-                                logger.info(
-                                    "  Coupled surface radiative forcing (MPAS "
-                                    "export): sw_net_sfc mean=%.1f range=[%.1f,"
-                                    "%.1f] W/m^2",
-                                    float(jnp.mean(_sw)), float(jnp.min(_sw)),
-                                    float(jnp.max(_sw)))
-                                self._logged_sfc_export = True
+                            self._log_sfc_export(
+                                self._carry_aux.get("held_sw_net_sfc"))
                         self._current_day = _force_day
                         self._segment_callback(self, _force_day, 86400.0)
                     # Sample the daily fields at the CANONICAL day boundary
@@ -18072,6 +18462,20 @@ class ModelDriver:
                             _force_day_canonical)
                         _sst_day = jnp.asarray(_sst_now).reshape(-1)
                         _sic_day = jnp.asarray(_sic_now).reshape(-1)
+                        if _ice_cover_on:
+                            # Snow keeps its depth when the prescribed cover
+                            # changes: it comes and goes with the ice.
+                            _share = _sic_day if _f_land_cells is None else (
+                                (1.0 - _f_land_cells) * _sic_day)
+                            if _ice_budget is None:
+                                _ice_budget = jnp.zeros(
+                                    (len(IceCoverExchange._fields) + 1, _ncell),
+                                    dtype=_skin_dtype)
+                                _ice_snow_start = _share * self._ice_snow
+                            else:
+                                _ice_budget = _ice_budget.at[-1].add(
+                                    (_share - _ice_share) * self._ice_snow)
+                            _ice_share = _share
                         if _ice_skin_on:
                             _ice_sst_cur = _sst_day
                             _ice_sic_cur = _sic_day
@@ -18103,6 +18507,12 @@ class ModelDriver:
                                 blended_surface_albedo(
                                     _sic_day, _alb_f_land, _alb_ice_day,
                                     _alb_ocean_day, _albedo_land_static))
+                            if _by_band:
+                                (_bands_ice_day, _sea_bands_day,
+                                 _forcing_daily["sfc_albedo_bands"]) = _sea_bands_core(
+                                    self._ice_T_skin, self._ice_snow,
+                                    self._ice_pond, _sic_day, _alb_ocean_day,
+                                    _alb_f_land, _albedo_land_static)
                             if _cesm_ocean_alb:
                                 _forcing_daily["open_ocean_frac"] = (
                                     (1.0 - _sic_day) if _alb_f_land is None
@@ -18188,7 +18598,18 @@ class ModelDriver:
                         day_to_date(self._insolation_day(0.0),
                                     ref_year=int(cfg.start_year))[2],
                         dtype=jnp.int32)
-                if _cam6_hw is not None:
+                if _cam6_hw is not None and cfg.cam6_activation_aerosol_file:
+                    # One CAM6 year's own fields on the cells: same record
+                    # handling and clock as the climatology below.
+                    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (  # noqa: E501
+                        NOLEAP_ONE_YR)
+                    from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (  # noqa: E501
+                        activation_fields, cirrus_aerosol_forcing)
+                    _cam6_held, _forcing["cam6_aerosol"] = cirrus_aerosol_forcing(
+                        cfg.cam6_activation_aerosol_file, _cam6_hw, _force_day % NOLEAP_ONE_YR,
+                        held=_cam6_held, cells=_cam6_act_cells,
+                        fields=activation_fields(cfg.cam6_activation_cloudborne), suffix="")
+                elif _cam6_hw is not None:
                     # CAM prescribed_aero_adv: the two monthly records held on
                     # device, reloaded when the bracket moves, linearly
                     # interpolated to this step's start time (noleap days since
@@ -18214,7 +18635,19 @@ class ModelDriver:
                         cfg.hetfrz_aerosol_file, _hetfrz_setup.aerosol,
                         _force_day % NOLEAP_ONE_YR, held=_hetfrz_held, cells=_cirrus_cells,
                         fields=_hetfrz_setup.fields, suffix="")
-                if _cam6_rad_aer is not None:
+                if cfg.cam6_radiation_aerosol_optics_file:
+                    # The original's own layer optics: same record handling and clock.
+                    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (  # noqa: E501
+                        NOLEAP_ONE_YR)
+                    from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (  # noqa: E501
+                        cirrus_aerosol_forcing)
+                    from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (  # noqa: E501
+                        OPTICS_FIELDS)
+                    _cam6_rad_held[0], _forcing["cam6_aerosol_optics"] = cirrus_aerosol_forcing(
+                        cfg.cam6_radiation_aerosol_optics_file, _cam6_rad_aer.file,
+                        _force_day % NOLEAP_ONE_YR, held=_cam6_rad_held[0], cells=_cam6_optics_cells,
+                        fields=OPTICS_FIELDS, suffix="")
+                elif _cam6_rad_aer is not None:
                     # CAM tracer_data: the two bracketing file records held on
                     # device, reloaded when the bracket moves; model time on the
                     # noleap calendar (serial axis = 365 * year + day of year).
@@ -18339,6 +18772,10 @@ class ModelDriver:
                     _forcing["sfc_albedo"] = (
                         (1.0 - _f_land_cells) * _sea_albedo_day
                         + _f_land_cells * _land_albedo_cells)
+                    if _by_band:
+                        _forcing["sfc_albedo_bands"] = (
+                            (1.0 - _f_land_cells)[:, None] * _sea_bands_day
+                            + _f_land_cells[:, None] * _land_bands_cells)
                 # Phase 2b (#1312): traced per-cell beta_soil (same one-step
                 # lag as the skin T above; seeded pre-loop so the key is
                 # structurally stable — no retrace).
@@ -18360,6 +18797,7 @@ class ModelDriver:
                     _forcing["shflx_land"] = _land_shflx_cells
                     _forcing["lhflx_land"] = _land_lhflx_cells
                     _forcing["evap_land"] = _land_evap_cells
+                    _forcing["evap_land_frozen"] = _land_evap_frozen_cells
                     if _ice_sheet_bulk_w is not None:
                         # Prescribed 'ts_fluxes': land-tile-law sensible
                         # heat on the glacier-dominant cells.
@@ -18371,6 +18809,7 @@ class ModelDriver:
                     # turbulence keeps its bulk sensible heat over land.
                     _forcing["lhflx_land"] = _land_lhflx_cells
                     _forcing["evap_land"] = _land_evap_cells
+                    _forcing["evap_land_frozen"] = _land_evap_frozen_cells
                 if _land_presc_z0m_cells is not None:
                     # Prescribed land: the land fraction's stress from the
                     # land-tile law at the file's momentum roughness.
@@ -18416,8 +18855,10 @@ class ModelDriver:
                     for _k, _v in (("shflx_hb", _H.shflx),
                                    ("lhflx_hb", _H.lhflx),
                                    ("evap_hb", _H.evap),
+                                   ("evap_frozen_hb", _H.evap_frozen),
                                    ("taux_hb", _H.tau_x),
-                                   ("tauy_hb", _H.tau_y)):
+                                   ("tauy_hb", _H.tau_y),
+                                   ("water_heat_hb", _H.water_heat)):
                         _forcing[_k] = _hc(_v)
                     # Radiative boundary (plan L2'): land and open water emit
                     # at their own skin this step, ice and lake what the
@@ -18619,11 +19060,9 @@ class ModelDriver:
                     _alb_p = (_land_albedo_cells if _land_albedo_cells is not None
                               else _albedo_land_static if _albedo_land_static is not None
                               else _forcing.get("sfc_albedo", phys_cfg.radiation.gray.sfc_albedo))
-                    # All-land cells take the (float32) solver's own net; in
-                    # mixed cells the prescribed sea absorbs the remainder.
-                    _sw_p = jnp.where(
-                        _f_land_cells >= 1.0, _presc_diag("sw_net_sfc"),
-                        _presc_diag("sw_down_sfc") * (1.0 - _alb_p))
+                    _sw_p = land_sunlight_of_solve(
+                        _presc_diag("sw_down_sfc"), _presc_diag("sw_net_sfc"),
+                        _f_land_cells, _alb_p)
                     # The solver's surface emission (band Planck tables, not
                     # exactly sigma T^4), shared by the tiles in proportion to
                     # eps T^4: their net longwave sums to the solver's own.
@@ -18667,7 +19106,32 @@ class ModelDriver:
                                         and _sd[0] is not None) else None)
                 _lwn = (_sd[1].data if (_sd is not None and len(_sd) > 1
                                         and _sd[1] is not None) else None)
-                if _swn is not None and _lwn is not None:
+                if _ice_cover_on:
+                    # The ice's own radiation, at the albedo and skin of the
+                    # solve and held with it, as the atmosphere's is.
+                    if _use_rad and _is_phys_step:
+                        _ice_swd, _ice_lwd = (
+                            jnp.asarray(_sd[_sfc_diag_slot(_k)].data,
+                                        dtype=_skin_dtype).reshape(-1)
+                            for _k in ("sw_down_sfc", "lw_down_sfc"))
+                        _ice_rad_held = _ice_rad_jit(
+                            _solve_bands().astype(_skin_dtype) if _by_band else _ice_swd,
+                            _ice_lwd, _bands_ice_day if _by_band else _alb_ice_day,
+                            self._ice_T_skin, cfg.emissivity_ice)
+                    _cover, _ice_budget = _ice_cover_jit(
+                        IceCover(self._ice_T_skin, self._ice_snow,
+                                 self._ice_pond),
+                        _ice_budget, *_ice_rad_held,
+                        *(_f.reshape(-1) for _f in ice_skin_turbulent_fluxes(
+                            _sd, _ice_split_on)),
+                        land_snowfall_from_sfc_diag(
+                            _sd, jnp.zeros_like(_ice_sic_cur) if _sd[2] is None
+                            else jnp.asarray(_sd[2].data).reshape(-1)
+                            ).reshape(-1),
+                        _ice_share, _h_ice, dt_s=DT,
+                        melt_cap_width_K=float(cfg.ice_skin_melt_cap_width_K))
+                    self._ice_T_skin, self._ice_snow, self._ice_pond = _cover
+                elif _swn is not None and _lwn is not None:
                     _sh_sk, _lh_sk = ice_skin_turbulent_fluxes(
                         _sd, _ice_split_on)
                     # Radiation stays the cell mean (only the turbulent
@@ -18695,7 +19159,15 @@ class ModelDriver:
                     (_alb_ice_day, _sea_albedo_day,
                      _forcing_daily["sfc_albedo"]) = _sea_albedo_core(
                         getattr(self, "_ice_T_skin", None), _ice_sic_cur,
-                        _alb_ocean_cur, _alb_f_land, _albedo_land_static)
+                        _alb_ocean_cur, _alb_f_land, _albedo_land_static,
+                        *(() if not _ice_cover_on
+                          else (self._ice_snow, self._ice_pond)))
+                    if _by_band:
+                        (_bands_ice_day, _sea_bands_day,
+                         _forcing_daily["sfc_albedo_bands"]) = _sea_bands_core(
+                            self._ice_T_skin, self._ice_snow, self._ice_pond,
+                            _ice_sic_cur, _alb_ocean_cur, _alb_f_land,
+                            _albedo_land_static)
             # Coupler handback (P5c K3): split this step's radiation solve
             # with the boundary it was fed, BEFORE the land call, so the land
             # takes its longwave correction from the same solve the window
@@ -18729,6 +19201,20 @@ class ModelDriver:
             # Skipped (state held) only until the first radiation solve
             # populates the downwelling export.
             if _land_ml_on:
+                if _land_sw_exact and _use_rad and _is_phys_step:
+                    # Held with the solve's other fluxes.  The land albedo is
+                    # still the one this solve was given (the land step below
+                    # replaces it); none only where this rank has no land.
+                    _alb_solve = (_albedo_land_static if _land_albedo_cells is None
+                                  else _land_albedo_cells)
+                    _swd, _swn = (jnp.asarray(self.model._sfc_diag[
+                        _sfc_diag_slot(_k)].data).reshape(-1)
+                        for _k in ("sw_down_sfc", "sw_net_sfc"))
+                    if _land_bands_cells is not None:
+                        _swd, _alb_solve = _solve_bands(), _land_bands_cells
+                    _land_sw_net = land_sunlight_of_solve(
+                        _swd, _swn, _f_land_cells,
+                        0.0 if _alb_solve is None else _alb_solve)
                 _a2s = _marshal_land_forcing()
                 if _a2s is not None:
                     # Cadence accumulator: sum the forcing on-device; the
@@ -18785,6 +19271,7 @@ class ModelDriver:
                     (self._land_ml_state, _land_T_skin,
                      _land_albedo_cells, _land_qsfc_step,
                      _land_shflx_step, _land_lhflx_step, _land_evap_step,
+                     _land_evap_frozen_step,
                      _land_taumag_step, _land_held_step,
                      _land_Trad_cells, _land_emis_cells, *_icon_exchange_step,
                      _land_T2m_step,
@@ -18799,6 +19286,9 @@ class ModelDriver:
                         jnp.asarray(_doy - 1.0, dtype=jnp.float64),
                         jnp.asarray(_lml_year0 + _force_day / 365.0,
                                     dtype=jnp.float64))
+                    if _by_band:
+                        _land_albedo_cells, _land_bands_cells = (
+                            _land_albedo_cells[:, 0], _land_albedo_cells[:, 1:])
                     if _hb_fn is not None:
                         # Land runoff [kg/m2/s per land area] over this call's
                         # samples, booked as one impulse in the coupling
@@ -18849,6 +19339,7 @@ class ModelDriver:
                         _land_shflx_cells = _land_shflx_step
                         _land_lhflx_cells = _land_lhflx_step
                         _land_evap_cells = _land_evap_step
+                        _land_evap_frozen_cells = _land_evap_frozen_step
                         if _icon_vdiff:
                             _new_exchange = jnp.stack(
                                 [jnp.asarray(v).reshape(-1) for v in _icon_exchange_step],
@@ -18887,7 +19378,8 @@ class ModelDriver:
                          _land_lhflx_cells, _land_evap_cells,
                          _land_beta_cells, _land_taumag_cells,
                          _land_taumag_valid, _land_taumag_fresh,
-                         _land_Trad_cells, _land_emis_cells
+                         _land_Trad_cells, _land_emis_cells,
+                         _land_evap_frozen_cells
                          ) = _exchange_halo_cell_fields(
                             self._voronoi_layout.halo_exchange,
                             (_land_T_skin, _land_albedo_cells,
@@ -18896,7 +19388,12 @@ class ModelDriver:
                              _land_evap_cells, _land_beta_cells,
                              _land_taumag_cells, _land_taumag_valid,
                              _land_taumag_fresh,
-                             _land_Trad_cells, _land_emis_cells))
+                             _land_Trad_cells, _land_emis_cells,
+                             _land_evap_frozen_cells))
+                        if _by_band:
+                            _land_bands_cells = jnp.stack(_exchange_halo_cell_fields(
+                                self._voronoi_layout.halo_exchange,
+                                tuple(_land_bands_cells.T)), axis=-1)
                         if _icon_land_exchange is not None:
                             _icon_land_exchange = jnp.stack(_exchange_halo_cell_fields(
                                 self._voronoi_layout.halo_exchange, _icon_land_exchange.T),
@@ -18917,7 +19414,8 @@ class ModelDriver:
                      getattr(self, "_land_qsfc_last", None),
                      _land_qsfc_cells, _land_shflx_cells,
                      _land_lhflx_cells, _land_evap_cells, _land_beta_cells,
-                     _land_Trad_cells, _land_emis_cells))
+                     _land_Trad_cells, _land_emis_cells, _land_evap_frozen_cells,
+                     *(() if _land_bands_cells is None else _land_bands_cells.T)))
                 if _icon_land_exchange is not None:
                     self._land_window.update(zip(
                         _ICON_LAND_EXCHANGE_KEYS, _icon_land_exchange.T))
@@ -19274,7 +19772,7 @@ class ModelDriver:
                 # largest row.  Host sync is fine here: this block already
                 # pulled scalars off-device.
                 if _budget_ledger_on and _led_accum is not None:
-                    from legoesm.diagnostics.process_ledger import (
+                    from legoesm.core.process_ledger import (
                         LEDGER_PROCESSES,
                     )
                     from legoesm.parallel.geometry_consistency import (
@@ -19510,6 +20008,7 @@ class ModelDriver:
                                         _cpl_now[:2]):
                         if _v is not None:
                             self._carry_aux[_key] = jnp.reshape(_v, _shp)
+                    self._log_sfc_export(self._carry_aux.get("seg_sw_net_sfc"))
                     _cpl_day = (_DAY_ORIGIN
                                 + (start_step + step + 1) * DT / 86400.0)
                     self._current_day = _cpl_day
@@ -19535,17 +20034,19 @@ class ModelDriver:
                     state=self.state, phys=_phys_state,
                     land=self._land_ml_state,
                     landio=[_lv.get(_k) for _k in (
-                        "_land_T_skin", "_land_albedo_cells",
+                        "_land_T_skin", "_land_albedo_cells", "_land_bands_cells",
                         "_land_qsfc_cells", "_land_shflx_cells",
                         "_land_lhflx_cells", "_land_evap_cells",
                         "_land_beta_cells", "_land_taumag_cells",
                         "_land_taumag_valid", "_land_taumag_fresh",
                         "_land_Trad_cells", "_land_emis_cells",
+                        "_land_evap_frozen_cells",
                         "_land_a2s_sum", "_land_a2s_n", "_land_cz_wsum",
                         "_land_w_sum",
                         *(("_cpl_sums", "_cpl_n") if _CPL_K is not None
                           else ()))],
-                    ice=getattr(self, "_ice_T_skin", None),
+                    ice=(tuple(_v for _k, _v in
+                               self._ice_for_checkpoint().items())),
                     sfc=getattr(self.model, "_sfc_diag", None),
                     forcing=_lv.get("_forcing"), carry=self._carry_aux,
                     cmor=(_facc.dump() if _facc is not None else None)))
@@ -19688,6 +20189,10 @@ class ModelDriver:
             # with the checkpoint day, not this job's 0 days (#2900)
             self._save_lightweight_timeseries(_ts, run_status, t_start, final_day=(
                 START_DAY if n_steps_total == 0 else None))
+        if _ice_budget is not None:
+            self._write_ice_budget(
+                start_step, IceCoverExchange._fields + ("cover_change",),
+                _ice_budget, _ice_snow_start, _ice_share * self._ice_snow)
         if _land_presc_on and self._prescribed_land_budget is not None:
             from legoesm.io.git_provenance import git_provenance
             _budget_git = git_provenance(Path(__file__))
@@ -19803,6 +20308,11 @@ class ModelDriver:
             raise ValueError("SPEEDY restart: the checkpoint has no leapfrog "
                              "history (not written by the SPEEDY lane)")
         cur = self.state if cur is None else cur
+        if str(d.get("speedy_physics_coupling", "")) != "shared_increment":
+            raise ValueError(
+                "SPEEDY restart: this checkpoint's n-1 level was written with the "
+                "physics inside the leapfrog tendency; continuing it would lose "
+                "physics heating. Restart from a run of this version")
         if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v3":
             raise ValueError(
                 "SPEEDY restart: this checkpoint predates the grid tracer masses "
@@ -21391,12 +21901,14 @@ class ModelDriver:
             hs_newtonian_relax=self._hs_newtonian_relax,
             energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
             do_sat_adjust=(cfg.microphysics == "none"),
+            sat_adjust_rh_width=cfg.sat_adjust_rh_width,
             fix_moisture=cfg.fix_moisture,
             sigma_full=ctx["sigma_full"], dsigma=dsigma, grid=self.grid,
             owned_mask=None, qv_smooth_coeff=self._qv_smooth_coeff,
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
             water_names=self._water_mass_names(),
+            needs_host_omega=self.physics.needs_host_omega,
             icon_2mom_lwf_bound_width_rel=(
                 self.physics.micro_config.icon_2mom_lwf_bound_width_rel
                 if cfg.icon_2mom_lprogmelt else None),
@@ -21506,9 +22018,9 @@ class ModelDriver:
             _alb, _T, _emis = (None, None, None)
             if self.get_sfc_override is not None:
                 _alb, _T, _emis = self.get_sfc_override(day)
-            _shflx, _lhflx, _evap, _taux, _tauy = (None,) * 5
+            _shflx, _lhflx, _evap, _taux, _tauy, _wheat = (None,) * 6
             if self.get_sfc_flux_override is not None:
-                (_shflx, _lhflx, _evap, _taux, _tauy) = \
+                (_shflx, _lhflx, _evap, _taux, _tauy, _wheat) = \
                     self.get_sfc_flux_override(day)
             forcing = pack_forcing(
                 sst=jnp.asarray(sst), sic=jnp.asarray(sic),
@@ -21523,7 +22035,7 @@ class ModelDriver:
                 sfc_albedo_override=_alb, sfc_T_override=_T,
                 sfc_emissivity_override=_emis,
                 sfc_shflx_override=_shflx, sfc_lhflx_override=_lhflx,
-                sfc_evap_override=_evap,
+                sfc_evap_override=_evap, sfc_water_heat_override=_wheat,
                 # stress ON the atmosphere [Pa] (F38: coupler handback)
                 sfc_taux_override=_taux, sfc_tauy_override=_tauy,
             )
@@ -22294,8 +22806,11 @@ class ModelDriver:
         forced on to bound the reverse-mode memory of the unrolled scan.
 
         Reuses ``_prepare_run_context`` (the same step_unified / forcing / carry
-        seeds as ``_run_compiled``) so the training forward is byte-faithful to a
-        production segment.  Single-rank / single-device only (the carry has no
+        seeds as ``_run_compiled``) so the training forward takes the steps of a
+        production segment, except that radiation is computed in every step: a
+        production run with ``rad_update_steps > 1`` holds it in between (only
+        ``cloud_scheme="icon_koe"`` follows that cadence here).  Like ``run()``,
+        it leaves the driver's state on the lat-lon C-grid faces.  Single-rank / single-device only (the carry has no
         SPMD/MPI partition spec)."""
         from legoesm.driver.compiled_segments import (
             pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
@@ -22324,18 +22839,13 @@ class ModelDriver:
                 "model fitted on it meets a distribution it never saw (GLM "
                 "review) -- this refusal is fail-loud, not a resting place.")
 
-        # Lat-lon C-grid runs carry their face winds between steps; a training
-        # segment never enters run(), so it would integrate the cell-centre
-        # (eddy-damped) path production no longer runs.  Refuse (approved hard
-        # error) rather than fit a model to a different discretisation.
-        from legoesm.driver.component_factory import driver_solver_name
-        if driver_solver_name(self.config) == "latlon_cgrid_primitive_equations":
+        if self._latlon_column_model() is not None:
             raise NotImplementedError(
-                "build_training_segment does not carry the lat-lon C-grid face "
-                "winds production runs carry between steps, so it would train "
-                "on the cell-centre path that re-projects the winds every step "
-                "(most of the eddy kinetic energy gone within a day). Wire the "
-                "face winds into the training carry first.")
+                "build_training_segment does not support the lat-lon column "
+                "lane, which steps its own native C-grid state.")
+        # Carry the lat-lon C-grid face winds as run() does; stepping the
+        # cell-centre winds would damp most of the eddies within a day.
+        self._enter_persistent_cgrid()
         ctx = self._prepare_run_context(0, day, restore_carry=False)
         cfg = self.config
         DT = ctx["DT"]
@@ -22376,6 +22886,7 @@ class ModelDriver:
             ghg_vmr_override=ctx["ghg_vmr"],
             hs_newtonian_relax=self._hs_newtonian_relax,
             energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
+            sat_adjust_rh_width=cfg.sat_adjust_rh_width,
             advect_moisture=self._moisture_advection_active(),
             pipeline=self.physics,
             budget_ledger=cfg.output.budget_ledger,
@@ -22393,7 +22904,7 @@ class ModelDriver:
             if cfg.fix_moisture else jnp.asarray(0.0))
 
         day_of_year, seconds_of_day = day_to_calendar(ctx["START_DAY"])
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             N_LEDGER as _N_LEDGER_ROWS,
         )
         carry0 = pack_carry(
@@ -22722,6 +23233,7 @@ class ModelDriver:
                 hs_newtonian_relax=self._hs_newtonian_relax,
                 device_config=_seg_device_config,
                 energy_consistent_moisture_clip=cfg.energy_consistent_moisture_clip,
+                sat_adjust_rh_width=cfg.sat_adjust_rh_width,
                 advect_moisture=self._moisture_advection_active(),
                 # Un-fused-radiation host path (ExperimentConfig.unfused_radiation,
                 # default OFF): the pipeline lets build_segment_fn expose
@@ -22838,10 +23350,11 @@ class ModelDriver:
             # When present the atmosphere consumes these instead of its own
             # bulk fluxes so the air-sea heat+water budget closes.
             (_sfc_shflx_ovr, _sfc_lhflx_ovr, _sfc_evap_ovr,
-             _sfc_taux_ovr, _sfc_tauy_ovr) = (None,) * 5
+             _sfc_taux_ovr, _sfc_tauy_ovr, _sfc_wheat_ovr) = (None,) * 6
             if self.get_sfc_flux_override is not None:
                 (_sfc_shflx_ovr, _sfc_lhflx_ovr, _sfc_evap_ovr,
-                 _sfc_taux_ovr, _sfc_tauy_ovr) = self.get_sfc_flux_override(day)
+                 _sfc_taux_ovr, _sfc_tauy_ovr, _sfc_wheat_ovr) = \
+                    self.get_sfc_flux_override(day)
 
             intervals = convective_sums = None
             if self._convective_window is not None:
@@ -22881,6 +23394,7 @@ class ModelDriver:
                 sfc_shflx_override=_sfc_shflx_ovr,
                 sfc_lhflx_override=_sfc_lhflx_ovr,
                 sfc_evap_override=_sfc_evap_ovr,
+                sfc_water_heat_override=_sfc_wheat_ovr,
                 # stress ON the atmosphere [Pa] (F38: coupler handback)
                 sfc_taux_override=_sfc_taux_ovr,
                 sfc_tauy_override=_sfc_tauy_ovr,
@@ -22894,7 +23408,7 @@ class ModelDriver:
             forcing = shard_forcing(forcing, self._device_config)
 
             # Pack state into carry
-            from legoesm.diagnostics.process_ledger import (
+            from legoesm.core.process_ledger import (
                 N_LEDGER as _N_LEDGER_ROWS,
             )
             carry = pack_carry(
@@ -23372,7 +23886,7 @@ class ModelDriver:
                 if (self.config.output.budget_ledger
                         and _dm_carry.budget_ledger_accum is not None):
                     import numpy as _np
-                    from legoesm.diagnostics.process_ledger import (
+                    from legoesm.core.process_ledger import (
                         LEDGER_COLUMNS, LEDGER_PROCESSES,
                     )
                     _led_rates = _np.asarray(
@@ -23493,6 +24007,7 @@ class ModelDriver:
                         advect_moisture=self._moisture_advection_active(),
                         pipeline=self.physics,
                         budget_ledger=cfg.output.budget_ledger,
+                        sat_adjust_rh_width=cfg.sat_adjust_rh_width,
                     )
 
             # Checkpoint (a coupled run routes this through its own
@@ -23694,7 +24209,7 @@ class ModelDriver:
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
 
         _host_omega = None
-        if (option_tracers(cfg) and self._persistent_cgrid_active()
+        if (self.physics.needs_host_omega and self._persistent_cgrid_active()
                 and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
             @jax.jit
             def _host_omega(state):
@@ -24219,7 +24734,7 @@ class ModelDriver:
             # printed to the log) when the diagnostic was on.
             if getattr(self, "_budget_ledger_rates", None):
                 import numpy as _np
-                from legoesm.diagnostics.process_ledger import (
+                from legoesm.core.process_ledger import (
                     format_ledger_table,
                 )
                 _tbl = format_ledger_table(

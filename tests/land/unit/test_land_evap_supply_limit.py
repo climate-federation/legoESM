@@ -58,6 +58,7 @@ def test_richards_returns_the_floor_refill(where):
     refill = float(out.refill[0])
     assert refill > 0.1 * (-imposed), (refill, imposed)        # the floor refilled
     assert refill <= -imposed * (1 + 1e-12)                    # never beyond the draw
+    assert float(out.refill_roots[0]) == pytest.approx(refill if where == "roots" else 0.0, rel=1e-12)
     assert abs(dW - (imposed + refill)) < 1e-15
     assert abs(float(out.water_created[0])) < 1e-15
 
@@ -289,8 +290,10 @@ def test_moist_subsoil_keeps_capillary_supply():
     # the dry-end Richards solver (#2404) 1.0041397507277703, the canopy merges
     # #2600..#2623 1.0037625236539696, the layer-integrated root fractions (#2929)
     # 1.1902491546432858: midpoint weights gave the dry top layer too many roots,
-    # and putting them back gives 1.0037625236539696 again.
-    assert abs(et - 1.1902491546432858) < 1e-6 * et, et
+    # and putting them back gives 1.0037625236539696 again.  Leaf capacity that falls
+    # with the leaf area above (#3179; its parent gives 1.1902491546432858): less
+    # transpiration, 1.1824479806085142.
+    assert abs(et - 1.1824479806085142) < 1e-6 * et, et
     assert np.abs(res).max() < 1e-10
 
 

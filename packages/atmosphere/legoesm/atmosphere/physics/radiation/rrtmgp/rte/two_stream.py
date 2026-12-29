@@ -82,6 +82,10 @@ __physics_contract__ = {
 # Default aerosol optical properties (fixed scheme defaults).
 _AEROSOL_SSA_DEFAULT = 0.93
 _AEROSOL_ASYM_DEFAULT = 0.70
+# Band limits [cm-1] of CAM6's surface albedos (rrtmg_sw_rad.F90): visible above,
+# near infrared below, the mean of both between them.
+_VISIBLE_FROM_CM = 16000.0
+_NEAR_INFRARED_TO_CM = 12850.0
 
 def _compute_local_properties_lw(
     pressure: Array,
@@ -702,7 +706,9 @@ def _mix_sw_aerosol_and_clip(
   KNOWN DIFFERENCE: CAM6 RRTMG (``rrtmg_sw_spcvmc``) delta-scales the
   Rayleigh + aerosol MIXTURE with the mixture's ``g**2``; here each aerosol
   component is scaled alone (the RTE-RRTMGP ``delta_scale`` convention), so
-  the cloud optics already mixed in are not scaled twice.
+  the cloud optics already mixed in are not scaled twice.  With CAM6's
+  shortwave tables (``is_rrtmg_sw``) the mixture is scaled as CAM does,
+  whatever ``aerosol_delta_scaling`` says: hand the haze over unscaled.
 
   ``aerosol_volcanic_moments`` ``(3, n_bnd_sw, *layer_shape)``: a second
   aerosol component with its OWN per-band optics, given as scattering
@@ -735,6 +741,8 @@ def _mix_sw_aerosol_and_clip(
     g_bg = sw_optical_props['asymmetry_factor']
     w_num = tau_bg * w_bg + tau_aer * ssa_aer
     # Delta-scaling forward-peak moment removed from all three sums.
+    mixture = getattr(optics_lib, 'is_rrtmg_sw', False)
+    aerosol_delta_scaling = aerosol_delta_scaling and not mixture
     d_fwd = tau_aer * ssa_aer * g_aer**2 if aerosol_delta_scaling else 0.0
     if aerosol_volcanic_moments is not None:
       volc = aerosol_volcanic_moments[:, optics_lib.gas_optics_sw.g_point_to_bnd[igpt]]
@@ -744,6 +752,10 @@ def _mix_sw_aerosol_and_clip(
         # Same 1e-12 floor as the mix below: (m2/m1)**2 <= 1 keeps the VJP
         # bounded; below it the dropped scaling is < 1e-12 in tau.
         d_fwd = d_fwd + safe_divide(volc[2]**2, volc[1], eps=1.0e-12, fill=0.0)
+    if mixture:
+      volc_w, volc_g = (0.0, 0.0) if aerosol_volcanic_moments is None else (volc[1], volc[2])
+      scattering = optics_lib.gas_gpt('rayleigh', igpt) + tau_aer * ssa_aer + volc_w
+      d_fwd = safe_divide((tau_aer * ssa_aer * g_aer + volc_g)**2, scattering, eps=1.0e-30, fill=0.0)
     tau_tot = tau_tot - d_fwd
     w_num = w_num - d_fwd
     # AD-safe SW optical-property mixing (restored from commit 59407953
@@ -826,6 +838,9 @@ def compute_sw_optical_field(
   if vmr_fields is not None:
     vmr_fields = _reindex_vmr_fields(vmr_fields, optics_lib.gas_optics_sw)
   n_gpt = optics_lib.n_gpt_sw
+  if getattr(optics_lib, 'is_rrtmg_sw', False):
+    raise ValueError("the 3D Monte Carlo radiation reads one sun per g-point; CAM6's shortwave tables give it "
+                     "per column (rrtmgp_gas_tables='rrtmg_sw')")
   optics_lib = optics_lib.with_all_gpts(False, pressure, temperature, molecules, vmr_fields)
 
   def gpt_props(igpt):
@@ -912,6 +927,15 @@ def compute_lw_optical_field(
   return jax.lax.map(gpt_field, jnp.arange(n_gpt))
 
 
+def visible_share(bnd_lims_wn: Array) -> Array:
+  """1 for a visible band, 0 for a near-infrared one, 0.5 for the band across
+  the 0.7 micron limit, which takes the mean of both surface albedos (CAM6
+  ``rrtmg_sw_rad.F90``: 12850-16000 cm-1).  ``bnd_lims_wn`` (n_bnd, 2) [cm-1]."""
+  lo, hi = jnp.asarray(bnd_lims_wn).T
+  return jnp.where(lo >= _VISIBLE_FROM_CM, 1.0,
+                   jnp.where(hi <= _NEAR_INFRARED_TO_CM, 0.0, 0.5))
+
+
 def solve_sw(
     pressure: Array,
     temperature: Array,
@@ -982,6 +1006,8 @@ def solve_sw(
       `flux_up`: The upwelling shortwave radiative flux at cell face i - 1/2.
       `flux_down`: The downwelling shortwave radiative flux at face i - 1/2.
       `flux_net`: The net shortwave radiative flux at face i - 1/2.
+      `flux_down_bands`: with ``atmos_state.sfc_alb_bands`` only, the
+        downwelling flux at the surface in the same four parts, (ncol, 1, 4).
   """
   zenith = atmos_state.zenith
   optics_lib = cast(optics.RRTMOptics, optics_lib)
@@ -1008,6 +1034,13 @@ def solve_sw(
   # nighttime domain (preserves the original optimisation).
   any_day = jnp.any(is_day_col)
 
+  # Surface albedo by band and beam: the visible share of each g-point.
+  bands = atmos_state.sfc_alb_bands
+  if bands is not None:
+    gas = optics_lib.gas_optics_sw
+    gpt_visible = visible_share(gas.bnd_lims_wn)[gas.g_point_to_bnd].astype(
+        temperature.dtype)
+
   def _sw_gpoint_fluxes(igpt, sw_optical_props):
     """One g-point's SW fluxes from its final (aerosol-mixed) optics."""
     optical_props_2stream = monochromatic_two_stream.sw_cell_properties(
@@ -1027,6 +1060,10 @@ def solve_sw(
         else atmos_state.sfc_alb_dir
     )
     sfc_albedo_dir = _alb_dir_src * jnp.ones_like(temperature[:, :, 0])
+    if bands is not None:
+      vis = gpt_visible[igpt]
+      sfc_albedo_dir, sfc_albedo = (
+          vis * bands[..., k] + (1.0 - vis) * bands[..., k + 2] for k in (0, 1))
 
     # Monochromatic top of atmosphere flux.
     if solar_fraction_by_gpt is None:
@@ -1057,9 +1094,18 @@ def solve_sw(
         flux_down_dir=sources_2stream['flux_down_dir'],
         use_scan=use_scan,
     )
+    if bands is not None:
+      # face 1 is the surface: face 0 lies below the vertical halo
+      beam = sources_2stream['flux_down_dir'][:, :, 1]
+      diffuse = sw_fluxes['flux_down'][:, :, 1] - beam
+      sw_fluxes = {**sw_fluxes, 'flux_down_bands': jnp.stack(
+          [vis * beam, vis * diffuse, (1.0 - vis) * beam, (1.0 - vis) * diffuse],
+          axis=-1)}
     return sw_fluxes
 
   optics_lib = optics_lib.with_all_gpts(False, pressure, temperature, molecules, vmr_fields)
+  if getattr(optics_lib, 'is_rrtmg_sw', False):
+    solar_fraction_by_gpt = optics_lib.column_solar_weights(solar_fraction_by_gpt)
 
   def step_fn(igpt, partial_fluxes):
     liq_g, ice_g = _gpoint_cloud_paths(
@@ -1092,6 +1138,7 @@ def solve_sw(
           igpt, _mix_sw_aerosol_and_clip(igpt, optics_lib, cloudy_props, *_aer))
       sw_fluxes_clr = _sw_gpoint_fluxes(
           igpt, _mix_sw_aerosol_and_clip(igpt, optics_lib, gas_props, *_aer))
+      sw_fluxes_clr.pop('flux_down_bands', None)
       sw_fluxes = {**sw_fluxes,
                    **{k + '_clr': v for k, v in sw_fluxes_clr.items()}}
     # Cast each g-point contribution to the accumulator dtype (see solve_lw):
@@ -1108,6 +1155,8 @@ def solve_sw(
   if clear_sky:
     flux_keys = flux_keys + [k + '_clr' for k in flux_keys]
   fluxes_0 = {key: jnp.zeros_like(temperature) for key in flux_keys}
+  if bands is not None:
+    fluxes_0['flux_down_bands'] = jnp.zeros(bands.shape, temperature.dtype)
 
   def _compute_fluxes(_):
     # Accumulate per-g-point flux: checkpointed scan when
@@ -1126,6 +1175,8 @@ def solve_sw(
     day_mask_3d = jnp.asarray(is_day_col, dtype=temperature.dtype)
     for key in flux_keys:
       fluxes[key] = fluxes[key] * day_mask_3d
+    if bands is not None:
+      fluxes['flux_down_bands'] = fluxes['flux_down_bands'] * day_mask_3d
     return fluxes
 
   # Short-circuit: if the entire domain is nighttime, skip the solve.

@@ -12,17 +12,26 @@ _AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
 _CAM6 = {
     "physics_height_form": "cam_fv", "cam_saturation_curves": "goff_gratch",
     "zm_parcel_heat_capacities": "cam6", "clubb_mixing_length_thvm": "clubb",
-    "clubb_host_thetal_form": "cam22", "clubb_rcm_supersat": "cam21", "clubb_hydrometeor_mixing": "cam6", "morrison_mg2_snow_accretes_rain": True,
+    "clubb_host_thetal_form": "cam21", "clubb_friction_heating": "column", "clubb_rcm_supersat": "cam21", "clubb_levels": "cesm", "clubb_hydrometeor_mixing": "cam6", "morrison_mg2_snow_accretes_rain": True, "morrison_mg2_cam_inputs": True, "cam6_ozone_above_top": True, "orbit_year": 1979, "rrtmgp_gas_tables": "rrtmg_sw",
     "morrison_melt_sharpness": 40.0, "rrtmgp_ice_optics": "cam6_mitchell",
     "rrtmgp_liquid_optics": "cam6_gammadist", "sfc_emissivity": 1.0,
     "cloud_rad_incloud_cf_floor": 1.0e-4, "rad_held_heating_mass_rescale": True,
     "rrtmgp_ghg_profile": "cam_trcmix", "gravity_wave_drag": "cam6_ridge",
     "morrison_prognostic_droplet_number": True, "cloud_cam6_rad_prognostic_nc": True,
     "morrison_cirrus_nucleation": "cam6_liu_penner", "morrison_cirrus_number_cap": "mg2_nimax",
+    "cloud_cam6_carried_cover": True, "surface_coupler_air": True,
     "morrison_cirrus_mixed_phase_standin": "cam6_hetfrz", "morrison_ice_nuc_radius": 1.0e-6,
-    "cam_dry_adjustment": True, "cam_dew_limiter": True, "topo_smoothing": 0,
+    "cam_dry_adjustment": True, "cam_dew_limiter": True, "topo_smoothing": 0, "topo_zero_over_sea": False,
     "land_canopy_snow_masking": True, "land_canopy_snow": True,
-    "land_canopy_interception": True,
+    "land_canopy_two_stream_albedo": True, "surface_albedo_by_band": True,
+    "land_soil_heat_scheme": "clm5", "land_snow_scheme": "layered", "land_snow_layers": "clm5",
+    "land_ground_exchange": "clm5",
+    "land_canopy_plant_types": 5, "land_canopy_plant_constants": "clm5",
+    "land_canopy_sw_scheme": "clm5", "land_snow_albedo_scheme": "snicar",
+    "land_constant_latent_heat": True,
+    "land_surface_water_scheme": "clm5",
+    "land_canopy_interception": True, "cam6_activation_cloudborne": "droplets",
+    "sst_var": "SST_cpl", "sic_var": "ice_cov", "sic_scale": 1.0,
 }
 
 _PATHS = [w for f in ("ic-path", "forcing-path", "sic-path", "solar-file", "ozone-file", "ghg-file",
@@ -61,7 +70,8 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
             for c in (prod, f)] == [("advective", "form"), ("flux_fct3", "mpas3")]
     assert f.dycore.mpas_tracer_coef_3rd_order == 1.0
     for k in ("cam6_h2o_ch4ox_file", "hetfrz_aerosol_file", "oro_ridge_path",
-              "cam6_radiation_aerosol_bulk_file", "cirrus_aerosol_file"):
+              "cam6_radiation_aerosol_optics_file", "cirrus_aerosol_file", "cam6_activation_aerosol_file",
+              "sea_ice_snow_init_file"):
         assert getattr(f, k) and not getattr(prod, k), k
 
 

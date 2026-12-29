@@ -168,7 +168,7 @@ class TestTransportConservation:
         assert float(jnp.max(T_ice_vals)) <= 272.5 + 0.5
 
     def test_energy_clip_no_longer_destroys_overshoot(self):
-        """Finding #2 (direct): build a CFL>1 step where the recovered T
+        """Finding #2 (direct): build a step where the recovered T
         overshoots the melt point, and confirm the NEW recovery preserves the
         flux-transported enthalpy on ice cells while the OLD ``clip(T,180,
         T_max)`` would have deleted the overshoot enthalpy."""
@@ -178,15 +178,18 @@ class TestTransportConservation:
         shape = (6, n, n)
         h = jnp.zeros(shape).at[0].set(2.0)
         a = jnp.zeros(shape).at[0].set(0.9)
-        T = jnp.full(shape, 271.0).at[0, :, :2].set(272.9).at[0, :, 2:].set(255.0)
-        u = jnp.full(shape, 8.0)   # CFL >> 1 -> limiter monotonicity not held
+        # One warm row beside the ice edge and a strong wind (Courant number
+        # 0.6): volume and heat of a cell are limited separately, so their
+        # ratio can leave the range of the donors.
+        T = jnp.full(shape, 255.0).at[0, 6].set(272.9)
+        u = jnp.full(shape, 200.0)
         v = jnp.zeros(shape)
         dt = 3600.0
         # Reproduce the internal transported fields.
         vol = h * a
         enth = T * vol
-        vol_n = jnp.maximum(vol + dt * _T._ppm_tendency_2d(vol, u, v, grid), 0.0)
-        enth_n = enth + dt * _T._ppm_tendency_2d(enth, u, v, grid)
+        vol_n = jnp.maximum(vol + dt * _T._ppm_tendency_2d(vol, u, v, grid, dt), 0.0)
+        enth_n = enth + dt * _T._ppm_tendency_2d(enth, u, v, grid, dt)
         has_vol = vol_n > _T._VOL_FLOOR
         T_raw = jnp.where(has_vol, enth_n / jnp.where(has_vol, vol_n, 1.0), 271.0)
         overshoot = jnp.any(has_vol & (T_raw > constants.T_freeze))
@@ -237,7 +240,7 @@ class TestTransportConservation:
         v = jnp.zeros(shape)
         dt = 3600.0
         vol = h * a
-        vol_n = jnp.maximum(vol + dt * _T._ppm_tendency_2d(vol, u, v, grid), 0.0)
+        vol_n = jnp.maximum(vol + dt * _T._ppm_tendency_2d(vol, u, v, grid, dt), 0.0)
         h_new, a_new, T_new = advect_ice_tracers(h, a, T, u, v, grid, dt)
         # Per-cell volume reconstruction is exact -> no per-cell mass sink.
         recon_err = float(jnp.max(jnp.abs(h_new * a_new - vol_n)))

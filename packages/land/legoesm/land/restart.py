@@ -79,9 +79,15 @@ _MULTILAYER_OPTIONAL_ARRAY_FIELDS = (
     # Layered snowpack (present iff snow_scheme == "layered"): the pack's water,
     # enthalpy and density, which snow_depth alone cannot rebuild.
     *_SNOW_LAYER_FIELDS,
+    # Its grains, soot and dust (present iff its brightness follows from them).
+    "snow_radius_layers", "snow_soot_layers", "snow_dust_layers",
     # Snow thermal node temperature (present iff the snow node is enabled);
     # prognostic, so it must round-trip rather than be re-initialised.
     "T_snow",
+    # Canopy solver warm-start (present iff the canopy energy solve runs). Not a
+    # mass or energy store, but a restart without it re-enters cold-start
+    # (all-NaN), which changes the next steps' solution; NaN entries round-trip.
+    "canopy_x",
 )
 
 
@@ -196,6 +202,8 @@ def save_land_restart(
     soil_dz=None,
     carbon_state=None,
     soil_frozen_fraction=None,
+    land_products=None,
+    cover_year: int | None = None,
     soil_hydraulics: dict[str, Any] | None = None,
     hydraulics=None,
 ) -> Path:
@@ -230,6 +238,11 @@ def save_land_restart(
         wrong depths.  BOTH stamps are written, from the one column given, so
         a reader that knows either spelling can check the file and the two can
         never disagree.
+
+    land_products : LandProducts, optional
+    cover_year : int, optional
+        Carbon of cleared plants that is still on its way to the atmosphere, and the year of the
+        plant cover the pools belong to (``land_use_change.scheme: clearing``).
 
     soil_hydraulics : dict, optional
         The :func:`soil_hydraulics_stamp` of the hydraulics this state was
@@ -298,10 +311,16 @@ def save_land_restart(
             payload[f"carbon_{field}"] = np.asarray(getattr(carbon_state, field))
     if soil_frozen_fraction is not None:
         payload["soil_frozen_fraction"] = np.asarray(soil_frozen_fraction)
+    if land_products is not None:
+        for field in land_products._fields:
+            payload[f"product_{field}"] = np.asarray(getattr(land_products, field))
+        payload["cover_year"] = np.array(int(cover_year), dtype=np.int64)
 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(str(out), **payload)
+    part = out.with_name(out.stem + ".part.npz")           # a job killed here leaves no broken restart to continue from
+    np.savez_compressed(part, **payload)
+    part.replace(out)
     return out
 
 
@@ -486,6 +505,10 @@ def load_land_restart(
         raise ValueError(
             f"{path}: restart carries SOME carbon pools but is missing {_missing}; "
             "refusing to resume from a partially-written carbon state.")
+    from legoesm.land.land_use_change import LandProducts
+    products = None
+    if "cover_year" in data.files:
+        products = LandProducts(*(jnp.asarray(data[f"product_{f}"]) for f in LandProducts._fields))
     meta = {
         "restart_version": version,
         "land_mode": land_mode,
@@ -493,6 +516,8 @@ def load_land_restart(
         "n_steps_completed": int(data["n_steps_completed"]),
         "metadata": json.loads(str(data["metadata_json"])) if "metadata_json" in data.files else {},
         "carbon_state": carbon,
+        "land_products": products,
+        "cover_year": int(data["cover_year"]) if products is not None else None,
         "soil_frozen_fraction": (jnp.asarray(data["soil_frozen_fraction"])
                                  if "soil_frozen_fraction" in data.files else None),
         "soil_hydraulics": (json.loads(str(data["soil_hydraulics_json"]))
@@ -504,7 +529,7 @@ def load_land_restart(
     return state, meta
 
 
-def merge_land_restart_into_template(loaded, template):
+def merge_land_restart_into_template(loaded, template, config=None):
     """Return ``template`` with its prognostic fields replaced by ``loaded``'s.
 
     A restart round-trips the core prognostic fields (``_MULTILAYER_FIELDS`` +
@@ -522,6 +547,9 @@ def merge_land_restart_into_template(loaded, template):
     reservoirs) or a bands-off template falls back to the template's value, so
     no mass is invented and pytree structure is preserved.
 
+    With the run's ``config`` a restart without snow layers starts a layered pack from
+    its snow water; the template's layers belong to the template's snow.
+
     Mirrors the land-ml CHECKPOINT restore in ``model_driver`` (``template.
     _replace(**fields)``), with a shape check per field so a resolution /
     soil-layer skew fails loudly rather than silently reshaping.
@@ -538,6 +566,10 @@ def merge_land_restart_into_template(loaded, template):
     _require_whole_snow_layer_set(
         [f for f in _SNOW_LAYER_FIELDS if getattr(loaded, f, None) is not None],
         "land restart state")
+    if getattr(loaded, "snow_T_layers", None) is not None and template.snow_T_layers is None:
+        raise ValueError(
+            "land restart carries layers of snow but this run has one store of snow; "
+            "refusing to discard their heat and their liquid water.")
     if getattr(loaded, "TgC", None) is not None:
         fields["TgC"] = loaded.TgC
     for name in _MULTILAYER_OPTIONAL_ARRAY_FIELDS:
@@ -555,6 +587,11 @@ def merge_land_restart_into_template(loaded, template):
             raise ValueError(
                 "land restart carries intercepted canopy snow 'W_canopy_snow' but "
                 "this run has canopy snow off; refusing to discard that water.")
+        if name == "canopy_x" and arr is None and ref is not None:
+            # Old restart (vote 2026-12-12, codex/GLM/author A/A/A): load with the
+            # template's all-NaN cache, i.e. today's cold start, and say so.
+            print("land restart has no canopy warm-start cache; the canopy "
+                  "solve cold-starts on the first step")
         if arr is None or ref is None:
             continue  # feature off on one end -> keep template structure, invent no mass
         if hasattr(arr, "shape") and hasattr(ref, "shape") and arr.shape != ref.shape:
@@ -569,6 +606,10 @@ def merge_land_restart_into_template(loaded, template):
         # snow, user decision 2026-10-03), never the template's cold-start value.
         from legoesm.land.multilayer_land import init_snow_temperature
         merged = init_snow_temperature(merged)
+    if (config is not None and config.snow_scheme == "layered"
+            and getattr(loaded, "snow_T_layers", None) is None):
+        from legoesm.land.multilayer_land import seed_snow_layers
+        merged = seed_snow_layers(merged, config)
     return merged
 
 # --- soil-hydraulics stamp ------------------------------------------------

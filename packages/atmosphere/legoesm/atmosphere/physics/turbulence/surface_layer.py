@@ -330,9 +330,9 @@ def surface_moisture_flux(config, lhflx, T_sfc):
     return lhflx / charged_latent_heat(config.bulk_scheme, T_sfc)
 
 
-def latent_enthalpy_correction(lhflx, evap):
+def latent_enthalpy_correction(lhflx, evap, surface_config=None):
     """Heat [W/m2, positive up] the atmosphere must ADD to its sensible flux so
-    that its energy intake equals the physical ``shflx + lhflx``.
+    that surface and air together keep the energy the surface paid.
 
     The atmosphere's moist enthalpy credits every kilogram of vapour with the
     reference ``constants.L_v`` (its constant-L convention, see
@@ -342,9 +342,18 @@ def latent_enthalpy_correction(lhflx, evap):
     booked into the diffusion's heat lower BC, never into the reported
     ``shflx``/``lhflx`` (those stay the physical fluxes).  Exactly zero when
     the surface charged the constant.
+
+    Water that leaves ICE was charged ``L_s = L_v + L_f``, but snow and ice count
+    ``-L_f`` per kilogram in the store they leave (they took it when they fell and
+    pay it when they melt), so the store already made up for ``L_f``: the air gets
+    none of it.  ``surface_config.prescribed_frozen_evap_kg_m2_s`` is that part of
+    ``evap`` (frost negative); None = no part.  A frozen lake is charged ``L_s`` but
+    keeps its water liquid in its books: it tells no part, and the air gets ``L_f``.
     """
-    # moist-enthalpy reference L_v of the atmosphere
-    return lhflx - constants.L_v * evap   # latent-ok: reference energy definition
+    # moist-enthalpy references L_v and -L_f of the atmosphere (core.conservation)
+    heat = lhflx - constants.L_v * evap   # latent-ok: reference energy definition
+    frozen = getattr(surface_config, "prescribed_frozen_evap_kg_m2_s", None)
+    return heat if frozen is None else heat - constants.L_f * frozen  # latent-ok: reference energy definition
 
 
 # --- constant-coefficient bulk exchange (ExperimentConfig.C_H / C_E defaults) ---
@@ -596,57 +605,6 @@ def _apply_prescribed_scalar_fluxes(config, tau_x, tau_y, shflx, lhflx, ustar, r
             jnp.sqrt(tau_x ** 2 + tau_y ** 2 + _PRESCRIBED_TAU_FLOOR_PA ** 2)
             / rho)
     return tau_x, tau_y, shflx, lhflx, ustar
-
-
-def beta_limited_surface_humidity(
-    q_sat_sfc: jax.Array,
-    q_air: jax.Array,
-    f_land: jax.Array,
-    beta_land: float | jax.Array,
-) -> jax.Array:
-    """Soil-moisture-limited effective surface humidity for a BLENDED surface.
-
-    ``beta_land`` may be a scalar (the static ``land_beta`` knob) or a
-    per-column array of shape ``(ncol,)`` (the traced root-zone ``beta_soil``
-    from the interactive multilayer land, #1312 phase 2b) — the formula below
-    is elementwise either way.
-
-    On a non-tiled surface the bulk latent flux is
-    ``LH ∝ (q_sfc - q_air)``.  Using the saturated ``q_sat_sfc`` everywhere
-    makes every land cell an infinite swamp (beta = 1).  This throttles the
-    LAND fraction's humidity gradient by ``beta_land`` while leaving the
-    ocean/ice fraction saturated::
-
-        q_sfc = q_air + (1 - f_land * (1 - beta_land)) * (q_sat_sfc - q_air)
-
-    so the land-fraction latent flux is ``beta_land`` times its wet-surface
-    potential — a first-order analogue of the tiled pipeline's per-tile
-    alpha method (``physics_pipeline._tiled_surface_flux``).  The
-    decomposition is exact only for a fixed shared transfer coefficient; a
-    stability-dependent MOST/COARE bulk scheme recomputes ``C_E`` from the
-    throttled ``q_sfc``, so this is approximate, not a true mosaic.
-    ``beta_land = 1``
-    returns ``q_sat_sfc`` exactly (byte-identical wet surface);
-    ``beta_land = 0`` zeroes the land-fraction humidity gradient in both
-    directions (no land evaporation and no land dew — a closed surface).
-
-    Parameters
-    ----------
-    q_sat_sfc : array
-        Saturation mixing ratio at the surface anchor [kg/kg], shape (ncol,).
-    q_air : array
-        Lowest-level vapor mixing ratio [kg/kg], shape (ncol,).
-    f_land : array
-        Land fraction in [0, 1], shape (ncol,).
-    beta_land : float
-        Land evaporation efficiency in [0, 1].
-
-    Returns
-    -------
-    q_sfc : array
-        Effective surface humidity for the bulk latent flux [kg/kg].
-    """
-    return q_air + (1.0 - f_land * (1.0 - beta_land)) * (q_sat_sfc - q_air)
 
 
 class SurfaceTileSpec(NamedTuple):

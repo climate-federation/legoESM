@@ -1,0 +1,21 @@
+# PMIP4-CMIP6 lgm (Last Glacial Maximum, 21 ka BP): ORBIT AND TRACE GASES ONLY.
+# Ice sheets, coastline, land cover, dust and ocean salinity stay the run deck's,
+# so a run with this preset is not yet the PMIP4 lgm experiment; what is missing:
+# docs/user-guide/forcing/paleoclimate.md.  A forcing preset: use it as
+# pi_1850.yaml says.
+#
+# Source: Kageyama et al. (2017), GMD 10, 4035-4055, Table 1 (p. 4040) and
+# Sect. 4.1-4.2 (p. 4042).  That paper names no solar constant; Kageyama et al.
+# (2018), GMD 11, 1033-1057, Table 2 gives solar activity "as in PI".
+include: pi_1850.yaml
+
+# Equal to the Berger (1978) orbit of 21 ka (orbit_year: -19050) to every printed
+# digit.
+orbit_eccentricity: 0.018994
+orbit_obliquity_deg: 22.949
+orbit_long_perihelion_deg: 294.42  # table: perihelion - 180 = 114.42
+
+co2_ppmv: 190.0
+ch4_ppbv: 375.0
+n2o_ppbv: 200.0
+# "CFCs: 0" and ozone as in piControl: the control's rows already say so.

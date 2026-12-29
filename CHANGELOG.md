@@ -91,6 +91,78 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Lat-lon grid: the halo across a pole holds the cells half a turn away (#3331).** It was turned by half
+  of the row INCLUDING its wrapped columns and sat 1 to 3 columns off, in serial, MPI and sharded runs.
+  Beside the poles the advection operator of the C-grid atmosphere (temperature, tracers) is 5 to 8 times
+  more accurate; the forces and strain rates of the ice, which had an error of the size of the field at any
+  resolution, now converge; the net divergence over the sphere is zero to round-off. **Results change** for
+  the lat-lon C-grid atmosphere (`amip_production_latlon48` and every other lat-lon deck), for sea ice on
+  `latlon` grids that reach a pole, and for convection schemes that use moisture convergence or resolved
+  omega on lat-lon. The lat-lon ocean does not change.
+- **Lat-lon and MPAS oceans: the default vertical momentum term fits the horizontal ones.**
+  `vertical_momentum_scheme="upwind_perturbation"` computed the flux `-d(w u')/dz` next to the
+  vector-invariant horizontal terms, whose partner is `-w du/dz`. The difference speeds up every
+  current on diverging water. Strong friction hid it; with the friction of the OMIP production cards
+  1-degree runs blew up within 6 to 15 days. The default now follows `momentum_advection`:
+  `-w du/dz` (first-order upwind) for `vector_invariant`, the flux for `flux_form`. With
+  `adaptive_implicit_vertadv` it also hands the depth mean of the term to the barotropic solver, and
+  that option is refused with `barotropic_solver="implicit_unsplit"`, which would skip the term.
+  **Results change** for coupled, OMIP, MPAS and idealised runs with vector-invariant momentum that name
+  no vertical scheme, and equally for those that name `upwind_perturbation`: the name stays valid and now
+  means the new form. No setting brings the old pairing back; use an older version for it. The three
+  OMIP production cards (`orca1_faithful_card`, `_fesom_orca1faithtint_d30`, `_mpas_orca1faithtint_d30`)
+  name `nemo_advective` and do not change; the other OMIP cards name nothing and do, also the 1-degree
+  standard card of August 2026.
+
+- **Tripole OMIP production card: the NEMO vertical momentum term reaches the depth-mean current.**
+  With `adaptive_implicit_vertadv` the term is applied after the barotropic solve, which must not change
+  the depth-mean current. For `vertical_momentum_scheme="nemo_advective"` the depth mean of `-w du/dz` was
+  taken out there and passed to nothing; it now enters the forcing of the barotropic solver, as NEMO does.
+  **Results change** for `orca1_faithful_card.sbatch` and any other lat-lon or tripole run that combines
+  the two options; the FESOM and MPAS production cards do not use the stage. `nemo_advective` with that
+  option and WENO momentum advection, which would still lose the part, is refused.
+
+- **Tripole OMIP production card: a current that is uniform in the vertical is left alone by both shares of
+  the NEMO vertical momentum term (#2525).** With `adaptive_implicit_vertadv` and
+  `vertical_momentum_scheme="nemo_advective"` the part of the term that is solved implicitly was a flux,
+  `-d(w u)/dz`, next to `-w du/dz` in the explicit part. Both are `-w du/dz` now, as in NEMO 5, with the same
+  area-weighted `w`; the split now also counts the water a level receives.
+  **Results change** where that split is active, for `orca1_faithful_card.sbatch` and any other lat-lon or
+  tripole run that combines the two options.
+
+- **Cube grid: winds at the cube corners, gradient at the north pole.** On the
+  FV3 grid (`gnomonic="ed"`, the cube ocean's grid) `center_to_dgrid_vector`
+  read the halo wind next to each cube corner half a cell off and averaged in a
+  diagonal cell that does not exist at a cube vertex. The vorticity error of the
+  corner cells never shrank with resolution; it now falls at first order
+  (#2976). At the north pole node of that grid the stored longitude and corner
+  angle came from two lattices, so `arakawa_lamb_gradient` returned the gradient
+  with the wrong sign. Cube ocean results change near the corners and at that
+  node.
+
+- **Cube ocean: scalars are read at the right place across a cube edge.** On the
+  same grid the second and third halo row used the offsets of the first and were
+  read up to 0.4 cells off, and the halo cell beside each cube corner was a copy
+  of the neighbour's end cell, half a cell off. So the error of the horizontal
+  tracer tendency did not shrink with resolution: at C96 it was 2.6 % of the
+  typical tendency beside the cube edges and 27 % at the corners, now 0.06 % and
+  0.2 % (#3250). The cell beside a corner is now a mean of two cells with positive
+  weights. Cube ocean results change along the cube edges, sea ice included. The
+  wind lift, the equiangular cube and the cube atmosphere do not change. One
+  exception on every cube: the `smc03` pressure scheme with partial bottom cells
+  takes its reference depth across an edge from the true neighbour cells, no
+  longer from a blend with the fill value of rock cells.
+
+- **Sea ice on the cube and the lat-lon grid: transport no longer makes ice.** The flux through
+  a cell face used the wind along a grid line, which on the cube meets the face at
+  60 to 120 degrees; each panel computed its own flux through a common edge; and
+  beside open water a cell could give more ice than it had, which the cut at zero
+  then replaced. A patch that slid along a cube edge gained 16 % of its volume in
+  20 days, one that passed a cube corner 41 %, at any resolution (#3319). The
+  lat-lon grid had the third fault: a sharp disc gained 2 to 7 %. The books now
+  close to round-off without a fixer. Results change for every run that moves ice
+  on a cube or a lat-lon grid (`transport="advect"`), not on MPAS or the tripole.
+
 - **Keep multilayer land state and MPAS land outputs in the policy storage dtype under `JAX_ENABLE_X64=1`.**
   `init_multilayer_land_state` now accepts an optional floating-point `dtype`
   argument, promotes non-floating initial values (e.g. integer Kelvin `T_init`)
@@ -109,6 +181,13 @@ All notable changes to legoESM. Format roughly follows
   the sampled atmospheric fields to `float64` with repeated `_step_jit` /
   `_land_step` tracing cache misses, and removes the step-1 `_step_jit` retrace
   on `fp32` runs with `land_compute_precision="fp64"` and `land_beta_soil=True`.
+
+- **Cube ocean: uniform salinity drifted beside coasts that cross a cube
+  seam.** The land fill (`fill_land_cells`) and the wet masks of the C-grid
+  faces read the interpolated halo. Along a seam it mixes the 0 psu of land into
+  a sea cell and turns a {0,1} mask fractional, so closed faces let that water
+  through: 35 psu moved by up to 8.5e-6 psu in ten steps. Both now read the true
+  neighbour cell. Results of cube ocean runs with land change at such coasts.
 
 - **Installs no longer pick Python 3.15.** `requires-python` is now
   `>=3.11,<3.15`: `jaxlib` 0.10.0 has no wheels for Python 3.15, so `uv sync`

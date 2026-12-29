@@ -1,8 +1,8 @@
 """Resting atmosphere over a mountain, MPAS non-hydrostatic core (#2821).
 
 ``--run``: integrate a physically resting, hydrostatic atmosphere (theta on
-the 280 K isothermal profile at PHYSICAL height) over the DCMIP-2025 TC2b
-2 km mountain (level-4 small-earth mesh, 30 levels, dt 6 s), from whatever
+the 280 K isothermal profile at PHYSICAL height) over our own 2 km
+mountain (level-4 small-earth mesh, 30 levels, dt 6 s), from whatever
 legoESM is on PYTHONPATH, and save max|u| and max|w| after every step.  The
 state is built per column by ``compute_reference_state`` on the physical
 full-level heights, from the common anchor height, so it is the same
@@ -37,9 +37,9 @@ def run(label: str, out: Path) -> None:
     from legoesm.grids.vertical import compute_reference_state
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
-        dcmip25_tc2_init_mpas)
+        legoesm_tc2_init_mpas)
 
-    init = dcmip25_tc2_init_mpas(create_voronoi_mesh(4), n_levels=30,
+    init = legoesm_tc2_init_mpas(create_voronoi_mesh(4), n_levels=30,
                                  subcase="b", params={"u0": 0.0})
     state, hc, tm, mesh = init[:4]
     base = init[4] if len(init) > 4 else None
@@ -59,7 +59,7 @@ def run(label: str, out: Path) -> None:
         rho_prime=state.rho_prime.replace(data=rho - ref_rho))
     dx = float(jnp.sqrt(4 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
     cfg = MPASCompressibleEulerConfig(
-        n_acoustic_substeps=20, sponge_width=15000.0,
+        n_acoustic_substeps=24, sponge_width=15000.0,
         sponge_coeff=1.0 / (0.1 * 86400.0),
         nu_del4=dx ** 4 / (12.0 * 3600.0), fix_mass=False)
     model = MPASCompressibleEulerModel(

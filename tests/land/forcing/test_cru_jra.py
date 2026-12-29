@@ -207,6 +207,48 @@ def test_snow_partition_sign():
     assert warm == 0.0
 
 
+_PRESSURE = 9.8e4                                                 # Pa
+
+
+def _specific_humidity(vapour):
+    return constants.epsilon * vapour / (_PRESSURE - (1. - constants.epsilon) * vapour)
+
+
+def _weather_of(t_air, vapour):
+    """Two slices six hours apart: air temperature [K] and vapour pressure [Pa], (2, ncol)."""
+    clock, one = np.array([0., 6.]) * 3600., np.ones_like(t_air)
+    return cru_jra.LandForcingColumns(
+        time_s=clock, time_s_solar=clock, fsds=one, flds=one, prectmms=one, tbot=t_air,
+        psrf=_PRESSURE * one, qbot=_specific_humidity(vapour), wind=one)
+
+
+def test_air_holds_no_more_vapour_than_saturation():
+    """Over ice below freezing, over water above; drier air stays, and the density follows."""
+    t_air = constants.T_freeze + np.tile([-20., -20., -20., 10., 10.], (2, 1))
+    saturated = np.array([103.2, 103.2, 103.2, 1227.9, 1227.9])   # Pa, over ice, over water (WMO)
+    share = np.array([1.03, 1.15, .7, 1.2, .9])
+    cols = _weather_of(t_air, np.tile(share * saturated, (2, 1)))
+    limited = _specific_humidity(np.minimum(share, 1.) * saturated)
+    place = np.zeros(5), np.zeros(5)
+    for atm in (cru_jra.forcing_to_atm_surface(cols, *place, 0.),
+                cru_jra.disaggregate_forcing(cols, *place, np.array([0., 1800.]))):
+        q = np.asarray(atm.q_lowest)
+        np.testing.assert_allclose(q, np.broadcast_to(limited, q.shape), rtol=5e-3)
+        t_virtual = t_air[0] * (1. + (1. / constants.epsilon - 1.) * q)
+        np.testing.assert_allclose(
+            np.asarray(atm.rho_lowest), _PRESSURE / (constants.R_d * t_virtual), rtol=1e-6)
+
+
+def test_saturated_air_interpolated_in_time_stays_at_saturation():
+    """Halfway between saturated air at -20 and at 0 deg C the mean vapour is 37 % too much."""
+    t_air = constants.T_freeze + np.array([[-20.], [0.]])
+    cols = _weather_of(t_air, np.array([[103.2], [611.2]]))             # satcurve-ok: vapour pressures of a published table [Pa]
+    atm = cru_jra.disaggregate_forcing(
+        cols, np.zeros(1), np.zeros(1), np.array([0., 3., 6.]) * 3600.)
+    np.testing.assert_allclose(np.asarray(atm.q_lowest)[:, 0],
+                               _specific_humidity(np.array([103.2, 259.9, 611.2])), rtol=5e-3)     # satcurve-ok: the same table
+
+
 def test_nearest_time_selection_uses_both_clocks(tmp_path):
     f = cru_jra.synthetic_land_forcing(2000, n_time=4)
     lat, lon = _target_columns()
@@ -244,3 +286,24 @@ def test_real_example_files_first_steps():
     # dual time-stamp convention holds in the real data
     half_step = 0.5 * cru_jra.CRUJRA_FREQ_HOURS * 3600.0
     assert np.allclose(f.time_s - f.time_s_solar, half_step)
+
+
+def test_load_annual_co2(tmp_path):
+    f = tmp_path / "co2.txt"
+    f.write_text("1700  277.58\n2001  371.32\n2002  373.45\n")
+    assert cru_jra.load_annual_co2(f, [2001, 2002]) == {2001: 371.32, 2002: 373.45}
+    with pytest.raises(ValueError, match=r"\[2003\]"):
+        cru_jra.load_annual_co2(f, [2002, 2003])
+
+
+@pytest.mark.parametrize("text, match", [
+    ("2001.5 371.3\n", "non-integer"),
+    ("2001 nan\n", "finite and positive"),
+    ("2001 -999.0\n", "finite and positive"),
+    ("2001 371.3\n2001 999.0\n", "duplicate"),
+])
+def test_load_annual_co2_rejects_malformed(tmp_path, text, match):
+    f = tmp_path / "co2.txt"
+    f.write_text(text)
+    with pytest.raises(ValueError, match=match):
+        cru_jra.load_annual_co2(f, [2001])

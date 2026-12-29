@@ -272,7 +272,15 @@ __param_spec__ = {
             "wrf_pef_clip_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_shear_sign_width_ms": "numerics: RULE 5 D5 speed-sign blend width (#2280)",
             "wrf_cbh_splice_width_kft": "numerics: RULE 5 D6 cloud-base splice width (#2280)",
+            "wrf_timec_clip_width_s": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_timec_count_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_substep_count_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_substep_limit_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_closure_lcl_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_pefcbh_cap_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_wind_sqrt_width_m2s2": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_borrow_width_kgkg": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_rh_trigger_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "cloud_depth_min": "trigger: fixed shallow/deep cloud-depth split (not sigmoid-tunable, fix via config)",
             "cloud_depth_sharpness": "numerics: sigmoid sharpness on the deep/shallow blend",
             "cloud_top_detrainment_fraction": "fixed KF-Eta cloud-top detrainment-level fraction (structural detrainment profile, not a tunable closure rate)",
@@ -1037,11 +1045,12 @@ class KainFritschConfig(NamedTuple):
     # = the smooth surrogate above; "wrf_kfeta" = the faithful WRF v4.8.0
     # KF-Eta port (kain_fritsch_wrf.py), OPT-IN and NOT RULE 5 compliant (its
     # traced-state switches are hard; #2280).  Any other value raises.
-    # KNOWN NON-CONSERVING PATH: wrf_kfeta host frozen-MSE residual reaches
-    # -2441.528904155 W/m2 (warm-rain fixture col 10, trigger 1, default widths,
-    # dt=300 s; hard max magnitude 2422.030210102). Signed per-column regression
-    # records in kf_eta_rule5_gaps.json (energy section) are defect tracking, not closure.
     variant: str = "smooth"
+    # Column energy of variant="wrf_kfeta" (#3102): "exact" (default) adds the
+    # heat WRF's scheme loses, so c_pd*dT + L_v*dq_v closes to round-off in every
+    # column; "off" = WRF as written (up to 3.6 kW/m2 open).  Size per column:
+    # ConvectionOutput.energy_correction.
+    wrf_enthalpy_correction: str = "exact"
     # RULE 5 widths of the variant="wrf_kfeta" port (#2280; forms and values
     # voted author/GLM/codex); 0 = the oracle's hard switch.  Read only by that
     # variant (kain_fritsch_wrf.py -> _kf_eta.KFSmoothing).
@@ -1088,6 +1097,14 @@ class KainFritschConfig(NamedTuple):
     wrf_pefcbh_cap_width: float = 0.02
     wrf_shear_sign_width_ms: float = 0.1  # full C2 band in speed difference
     wrf_cbh_splice_width_kft: float = 0.1  # full C2 band at 3 and 25 kft; <= 2
+    wrf_timec_clip_width_s: float = 60.0  # one-sided, <= 900
+    wrf_timec_count_width: float = 0.1  # in time steps, below the half; <= 0.5
+    wrf_substep_count_width: float = 0.1  # in substeps, below the half; <= 0.5
+    wrf_substep_limit_width: float = 0.01  # relative (log space); <= 1
+    wrf_closure_lcl_width: float = 0.1  # fraction of the LCL's layer; <= 1
+    wrf_wind_sqrt_width_m2s2: float = 0.01  # squared speed and shear: exact from 0.1 m/s on
+    wrf_borrow_width_kgkg: float = 1.0e-7  # full band about the borrow's 1e-9 kg/kg; <= 2e-6
+    wrf_rh_trigger_width: float = 0.01  # humidity at the LCL (1); <= 2/3 (rhmax - u00)
 
 
 class EmanuelConfig(NamedTuple):

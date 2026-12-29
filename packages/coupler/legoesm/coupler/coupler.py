@@ -54,6 +54,7 @@ from legoesm.coupler.lake.two_layer_lake import lake_surface_albedo
 from legoesm.coupler.tile_fractions import (
     blend_tiles,
     compute_tile_fractions,
+    ice_stress_fraction,
 )
 from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.sea_ice import (
@@ -145,6 +146,14 @@ class SurfaceHandback(NamedTuple):
     ``albedo_*``/``emissivity_*`` the per-tile values the tiles will apply at
     the start of the next exchange, so the atmosphere books the next window's
     radiation with what the tiles will absorb.
+
+    ``water_heat`` [W/m2, + up, per grid cell]: sensible heat of the water the
+    3-D ocean exchanged in this window (evaporation at the SST minus rain and
+    snow at the air temperature), written by the driver after the ocean step.
+    The atmosphere counts liquid water at zero enthalpy, so it books this at
+    its heat lower boundary; zero over a slab ocean, which stores no water.
+
+    ``evap_frozen``: the part of ``evap`` that left the ice, charged L_s there.
     """
 
     shflx: jnp.ndarray
@@ -159,6 +168,8 @@ class SurfaceHandback(NamedTuple):
     albedo_lake: jnp.ndarray
     emissivity_ice: jnp.ndarray
     emissivity_lake: jnp.ndarray
+    water_heat: jnp.ndarray
+    evap_frozen: jnp.ndarray
 
 
 class OwnedOceanExchange(NamedTuple):
@@ -212,7 +223,8 @@ def initial_handback(sfc_state: SurfaceState, tile_config: TileConfig,
     fr = compute_tile_fractions(tile_config,
                                 sfc_state.ice.concentration.data)
     return SurfaceHandback(
-        shflx=z, lhflx=z, evap=z, tau_x=z, tau_y=z,
+        shflx=z, lhflx=z, evap=z, tau_x=z, tau_y=z, water_heat=z,
+        evap_frozen=z,
         **_tile_optics(sfc_state.ice, sfc_state.lake, fr, ice_config,
                        lake_config))
 
@@ -853,6 +865,7 @@ def make_coupler(
         fr1 = compute_tile_fractions(tile_config, ice1.concentration.data)
         fi, fk = fr0.f_ice, fr0.f_lake
         f_water = fr0.f_ocean + fr0.f_ice
+        f_stress = ice_stress_fraction(ice_r, fr0)
         # Ice evaporation and its latent heat are per grid cell (already
         # concentration-weighted by the ice model): weight by f_water, never by
         # f_ice again.  Every other ice field is per ice area.
@@ -860,8 +873,10 @@ def make_coupler(
             shflx=fi * ice_r.shflx + fk * lake_r.shflx,
             lhflx=f_water * ice_r.lhflx_exchange + fk * lake_r.lhflx,
             evap=f_water * ice_r.surface_mass_flux + fk * lake_r.surface_mass_flux,
-            tau_x=fi * ice_r.tau_x + fk * lake_r.tau_x,
-            tau_y=fi * ice_r.tau_y + fk * lake_r.tau_y,
+            tau_x=f_stress * ice_r.tau_x + fk * lake_r.tau_x,
+            tau_y=f_stress * ice_r.tau_y + fk * lake_r.tau_y,
+            water_heat=jnp.zeros_like(fi),
+            evap_frozen=f_water * ice_r.surface_mass_flux,
             **_tile_optics(ice1, lake1, fr1, ice_config, lake_config),
         )
         to_ocean = OwnedOceanExchange(
@@ -869,8 +884,8 @@ def make_coupler(
                                       + fk * lake_r.freshwater_flux),
             ocean_heat_extraction=f_water * ice_r.ocean_heat_extraction,
             salt_flux=f_water * ice_r.salt_flux,
-            ocean_stress_x=fi * ice_r.ocean_stress_x,
-            ocean_stress_y=fi * ice_r.ocean_stress_y,
+            ocean_stress_x=f_stress * ice_r.ocean_stress_x,
+            ocean_stress_y=f_stress * ice_r.ocean_stress_y,
         )
         new_state = sfc_state._replace(ice=ice1, lake=lake1)
         return new_state, handback, to_ocean

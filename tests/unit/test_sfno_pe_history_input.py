@@ -248,7 +248,7 @@ def test_history_default_leaves_the_architecture_untouched():
     ``neural_gcm_spectral`` silently stops testing anything the moment the code
     it names is refactored.
     """
-    from legoesm.ml.channel_packing import PE3DChannelSpec
+    from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
     from legoesm.training.model_registry import sfno_arch_config
 
     nlev = 8

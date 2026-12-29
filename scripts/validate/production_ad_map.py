@@ -34,6 +34,7 @@ Usage (sbatch; needs the Ginsburg forcing files, see amip_production.ginsburg.sh
 from __future__ import annotations
 
 import argparse
+import collections
 import functools
 import importlib.util
 import json
@@ -44,6 +45,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
+from gradient_criterion import EXIT_NOTHING_CHECKED, exit_code, judge_gradient, one_ulp
 
 REPO = Path(__file__).resolve().parents[2]
 DECK = REPO / "config" / "amip" / "amip_production.yaml"
@@ -161,6 +163,34 @@ def _with_x(state, x):
     for k in _X_TRACERS:
         tr[k] = tr[k].replace(data=x[k])
     return state._replace(T=state.T.replace(data=x["T"]), tracers=tr)
+
+
+def state_fields(state):
+    """The float arrays of a model state by name (``T``, ``p_s``, ``q_r``, ...), without
+    the wrappers around them (``.tracers['q_r']`` and the one leaf of a ``Field``)."""
+    out = {}
+    for path, a in jax.tree_util.tree_leaves_with_path(state):
+        if jnp.issubdtype(jnp.result_type(a), jnp.inexact) and jnp.ndim(a):
+            words = (str(getattr(p, "key", getattr(p, "name", p))) for p in path)
+            name = ".".join(w for w in words if w != "tracers" and not w.isdigit())
+            if name in out:
+                raise ValueError(f"state_fields: two leaves are called {name!r}")
+            out[name] = a
+    return out
+
+
+def judge_windows(run, x, rest, h):
+    """The verdict of #2679 for every window and output field (gradient_criterion.py).
+
+    ``run(x, *rest)``: the final state of every window, window on axis 0 of every leaf.
+    The gradient is the reverse mode of that same function; the finite differences use
+    the steps ``h``, ``h / 10`` and ``h / 100``: the large one for fields that respond
+    weakly, the small one where a switch of the physics is near."""
+    fwd = jax.jit(lambda z, *r: state_fields(run(z, *r)))
+    grad = jax.jit(jax.grad(lambda z, w, *r: sum(
+        jnp.sum(w[k] * a) for k, a in state_fields(run(z, *r)).items())))
+    return judge_gradient(lambda z: fwd(z, *rest), lambda z, w: grad(z, w, *rest),
+                          x, _direction(x), (h, h / 10.0, h / 100.0))
 
 
 def make_grad_stash(n_steps, example, step0=0):
@@ -631,6 +661,19 @@ def hold_cloud_sample():
         golden * jnp.arange(1, p_full.shape[0] + 1, dtype=p_full.dtype), 1.0)
 
 
+def follow_trace_condensate():
+    """Let the gradient follow condensate down to MG2's own absent threshold.
+
+    For training the MG2 scheme holds amounts below ``MG2_TRACE_GRADIENT_FLOOR``
+    (1e-7 kg/kg) constant in the gradient.  A finite difference moves them, so it
+    disagrees by design (#2679).  Here the hold starts at ``MG2_QSMALL`` (1e-18),
+    where the scheme itself treats the amount as absent.  Values do not change.
+    One way, for the whole process, and before anything is traced: a compiled
+    function keeps the threshold it was traced with."""
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+    _warm_rain.MG2_TRACE_GRADIENT_FLOOR = _warm_rain.MG2_QSMALL
+
+
 def _git_sha():
     """Short HEAD SHA for the receipt header ('unknown' outside a checkout or
     without git on PATH -- sbatch nodes)."""
@@ -773,17 +816,6 @@ def fd_sweep(f, x, v, h):
             lambda a, b: a + hh * b, x, v)), np.float64)
     return {f"{h * m:.0e}": (at(h * m) - at(-h * m)) / (2.0 * h * m)
             for m in H_SWEEP}
-
-
-def one_ulp(x, seed=0):
-    """``x`` with every entry moved to its adjacent representable value
-    (exactly one ulp, zeros included), random direction; ``seed`` picks the
-    direction pattern (fixed seeds: the draws are reproducible)."""
-    def move(a, key):
-        up = jax.random.rademacher(key, a.shape, a.dtype) > 0
-        return jnp.where(up, jnp.nextafter(a, jnp.inf), jnp.nextafter(a, -jnp.inf))
-    return {k: move(a, jax.random.fold_in(jax.random.PRNGKey(j), seed))
-            for j, (k, a) in enumerate(sorted(x.items()))}
 
 
 FAMILY_FALSE_FAIL = 0.05   # nominal rank-test draw allocation; not a proven error rate
@@ -1039,7 +1071,10 @@ def build_parser():
                          "the physics call's order) to trace")
     ap.add_argument("--resolution", type=int, default=3)
     ap.add_argument("--n-steps", type=int, default=16)
-    ap.add_argument("--h", type=float, default=1e-3)
+    ap.add_argument("--h", type=float, default=1e-3,
+                    help="finite-difference step in units of the direction "
+                         "(0.1 K, 1e-3 of a tracer); the verdicts of "
+                         "--check-windows also use h/10 and h/100")
     ap.add_argument("--h-sweep", action="store_true",
                     help="FD at h x {100, 10, 1, 0.1, 0.01}")
     ap.add_argument("--direction", default="both",
@@ -1054,13 +1089,24 @@ def build_parser():
                     default="full",
                     help="components stage: which physics variant the module "
                          "spies record (norad = the cadence's no-radiation step)")
-    ap.add_argument("--rad-fp64", action="store_true",
-                    help="RRTMGP solve in fp64 (diagnostic: FD vs fp32 roundoff)")
+    ap.add_argument("--rad-fp64", default=None,
+                    action=argparse.BooleanOptionalAction,
+                    help="RRTMGP solve in fp64 (diagnostic: FD vs fp32 roundoff); "
+                         "default: on with --check-windows, else off")
     ap.add_argument("--hold-cloud-sample", default=True,
                     action=argparse.BooleanOptionalAction,
                     help="fixed seed per column for the radiation's cloud "
                          "subcolumns, in AD and FD alike; off = the model's "
                          "draw, which a finite difference redraws (#2679)")
+    ap.add_argument("--follow-trace-condensate", default=None,
+                    action=argparse.BooleanOptionalAction,
+                    help="gradient only, values unchanged: follow condensate "
+                         "down to 1e-18 kg/kg instead of holding it constant "
+                         "below 1e-7 as the training gradient does, where a "
+                         "finite difference disagrees by design (#2679). "
+                         "Default: off for loops, memory, modmem and timing, "
+                         "which profile the training gradient; on for every "
+                         "other stage and for --check-windows")
     ap.add_argument("--per-knob", action="store_true",
                     help="params stage: AD vs FD per knob instead of one direction")
     ap.add_argument("--only", default="",
@@ -1102,15 +1148,21 @@ def build_parser():
                     help="--check-windows: comma-separated window indices "
                          "(default: first and last)")
     ap.add_argument("--check-windows", action="store_true",
-                    help="timing stage with --batch: also take the first and "
+                    help="timing stage: hold the gradient of every window "
+                         "against finite differences, one verdict per output "
+                         "field (RIGHT, WRONG, NOT_DECIDABLE; "
+                         "gradient_criterion.py). With --batch > 1 also take "
+                         "the first and "
                          "last window's gradient from a standalone run and "
                          "print its difference from the batched slice; "
                          "hold both paths against their own central "
                          "differences (--h, --h-sweep); verdict per window "
                          "and variable vs the standalone gradient's one-ulp "
                          "floor, forward-loss agreement, and resolved FD "
-                         "checks; only selected windows are certified; exit "
-                         "1 on any FAIL")
+                         "checks. Exit 0 only if every responding field of "
+                         "every window is RIGHT; 1: WRONG, or FAIL against "
+                         "the standalone run; 3: NOT_DECIDABLE; 4: nothing "
+                         "was checked")
     ap.add_argument("--repeats", type=int, default=3,
                     help="timing stage: steady-state calls timed per window")
     ap.add_argument("--stash-modules", action="store_true",
@@ -1129,14 +1181,27 @@ def main(argv=None):
     _X_TRACERS = tuple(t.strip() for t in a.x_tracers.split(",") if t.strip())
     if _DIRECTION not in ("both", "T", *_X_TRACERS):
         raise SystemExit(f"--direction {a.direction!r} is not T or an --x-tracers")
+    if a.check_windows and a.stage != "timing":
+        raise SystemExit("--check-windows belongs to --stage timing")
+    if a.rad_fp64 is None:
+        a.rad_fp64 = a.check_windows
     RAD_FP64 = a.rad_fp64
     if a.h_sweep:
         H_SWEEP = (100.0, 10.0, 1.0, 0.1, 0.01)
+    if a.follow_trace_condensate is None:
+        a.follow_trace_condensate = a.check_windows or a.stage not in (
+            "loops", "memory", "modmem", "timing")
+    elif a.check_windows and not a.follow_trace_condensate:
+        raise SystemExit("--check-windows judges the gradient by finite "
+                         "differences, which move the trace condensate the "
+                         "training gradient holds constant; drop "
+                         "--no-follow-trace-condensate")
     print(f"stage={a.stage} res={a.resolution} n_steps={a.n_steps} "
           f"x64={jax.config.jax_enable_x64} backend={jax.default_backend()} "
           f"schedule={a.schedule} checkpoints={a.checkpoints} "
           f"storage={a.storage} hold_cloud_sample={a.hold_cloud_sample} "
-          f"sha={_git_sha()}", flush=True)
+          f"follow_trace_condensate={a.follow_trace_condensate} "
+          f"rad_fp64={a.rad_fp64} sha={_git_sha()}", flush=True)
     print(f"CODE {code_provenance()}", flush=True)
     if a.stash_modules and a.stage != "physics":
         raise SystemExit("--stash-modules applies to --stage physics only")
@@ -1144,8 +1209,11 @@ def main(argv=None):
         raise SystemExit("--stash-grads applies to --stage step only")
     if a.hold_cloud_sample:
         hold_cloud_sample()
+    if a.follow_trace_condensate:
+        follow_trace_condensate()
     rec = {}
     failed = []   # --check-windows verdict rows that did not PASS
+    judged = []   # --check-windows rows of the finite-difference criterion
     if a.stage == "eqns":
         global ALL_CALLS
         ALL_CALLS = {}
@@ -1260,21 +1328,32 @@ def main(argv=None):
                   dict(schedule=sched, checkpoints=a.checkpoints,
                        storage=a.storage))
             if nb == 1:
-                def fwd(x, _n=n):
-                    s, _ = mpas_segment(exp, _with_x(state0, x), ps0, _n, **kw)
-                    return _proj_loss(s)
+                def end(x, _n=n):
+                    return mpas_segment(exp, _with_x(state0, x), ps0, _n,
+                                        step0=a.at_step, **kw)[0]
+
+                def fwd(x):
+                    return _proj_loss(end(x))
                 args = (x0,)
+
+                def end_b(x):       # the one window, on a window axis of length 1
+                    tm = jax.tree_util.tree_map
+                    return tm(lambda t: t[None], end(tm(lambda t: t[0], x)))
+                args_b = (jax.tree_util.tree_map(lambda t: t[None], x0),)
             else:
                 sb, pb, fb, cb = stack_windows(exps, n)
 
-                def one_b(x_, s_, p_, f_, c_, _n=n):
-                    out, _ = mpas_segment(exp, _with_x(s_, x_), p_, _n,
-                                          forcing=f_, clock=c_, **kw)
-                    return _proj_loss(out)
+                def end(x_, s_, p_, f_, c_, _n=n):
+                    return mpas_segment(exp, _with_x(s_, x_), p_, _n,
+                                        forcing=f_, clock=c_, **kw)[0]
 
-                def fwd(x, s, p, f, c):
-                    return jnp.sum(jax.vmap(one_b)(x, s, p, f, c))
-                args = (_state_x(sb), sb, pb, fb, cb)
+                def one_b(*w):
+                    return _proj_loss(end(*w))
+
+                def fwd(*w):
+                    return jnp.sum(jax.vmap(one_b)(*w))
+                args = args_b = (_state_x(sb), sb, pb, fb, cb)
+                end_b = jax.vmap(end)
             tf_c, tf_1, tf_r, _ = time_compiled(fwd, args, a.repeats)
             tg_c, tg_1, tg_r, (loss_g, g) = time_compiled(
                 jax.value_and_grad(fwd), args, a.repeats)
@@ -1292,6 +1371,8 @@ def main(argv=None):
                 grad_over_fwd=med_g / med_f, grad_finite=fin,
                 loss_grad_exec=float(loss_g),
                 peak_gib=peak_gib())), flush=True)
+            if a.check_windows:
+                judged += judge_windows(end_b, args_b[0], args_b[1:], a.h)
             if a.check_windows and nb > 1:
                 losses_fn = jax.jit(jax.vmap(one_b))
                 losses = np.asarray(losses_fn(*args))
@@ -1556,8 +1637,16 @@ def main(argv=None):
     if failed:
         print(f"CHECK_WINDOWS FAIL {len(failed)} (window, variable) test(s) "
               "above the one-ulp floor", flush=True)
+    code = 0
+    if a.check_windows:
+        code = 1 if failed else exit_code(judged)
+        count = collections.Counter(r["verdict"] for r in judged)
+        print(f"CHECK_WINDOWS exit={code}; gradient against finite differences, "
+              f"(window, field) pairs: {dict(count)}" + (
+                  "; NOTHING WAS CHECKED" if code == EXIT_NOTHING_CHECKED else ""),
+              flush=True)
     print("PROBE_DONE", flush=True)
-    return 1 if failed else 0
+    return code
 
 
 if __name__ == "__main__":

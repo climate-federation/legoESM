@@ -23,7 +23,7 @@ def _write(tmp_path, nlat=4, nlon=8):
         p, lat=lat, lon=lon, soil_dz=np.full(nlev, 0.2),
         sand_pct=np.full((nlev, nlat, nlon), 40.0),
         clay_pct=np.full((nlev, nlat, nlon), 20.0),
-        organic=np.full((nlev, nlat, nlon), 5.0),
+        organic_carbon_pct=np.full((nlev, nlat, nlon), 5.0),
         bulk_density=np.full((nlev, nlat, nlon), 1300.0),
         soil_color=np.full((nlat, nlon), 7.0),
         year=np.array([2015.0]),
@@ -42,7 +42,7 @@ def test_point_extract_nearest_and_fields(tmp_path):
     pp = surface_params_at_point(p, lat[1] + 1.0, lon[2] - 1.0)
     assert pp.dominant_pft == "broadleaf_evergreen_tropical"
     assert np.isclose(pp.lai_monthly.max(), 5.0)
-    assert np.isclose(pp.sand_pct, 40.0) and np.isclose(pp.clay_pct, 20.0)
+    assert np.isclose(pp.sand_pct, 40.0) and np.isclose(pp.clay_pct, 20.0) and np.isclose(pp.organic_carbon_pct, 5.0)
     assert pp.soil_color == 7
 
 

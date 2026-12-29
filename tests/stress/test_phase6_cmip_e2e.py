@@ -18,7 +18,7 @@ jax.config.update("jax_enable_x64", True)
 # ---------------------------------------------------------------------------
 
 def _make_driver_from_experiment(
-    experiment_name, days=30, resolution=8, nlev=5, dt=600.0,
+    experiment_name, days=30, resolution=2, nlev=5, dt=600.0,
     cmip_output=False, output_dir=None,
 ):
     """Create a ModelDriver from a CMIP experiment template."""
@@ -236,7 +236,7 @@ class TestTransientGHG:
     def test_precompute_returns_transient_ghg(self):
         """_precompute_external_forcing returns non-None ghg_vmr for transient experiments."""
         driver = _make_driver_from_experiment(
-            "historical", days=30, resolution=8, nlev=5, dt=600.0,
+            "historical", days=30, resolution=2, nlev=5, dt=600.0,
         )
         # At day 0 (year 1850), GHG should be at pre-industrial
         p_s, lat = driver._owned_p_s_and_lat()
@@ -251,7 +251,7 @@ class TestTransientGHG:
     def test_transient_ghg_evolves_over_time(self):
         """GHG VMR changes between different simulation days for transient experiments."""
         driver = _make_driver_from_experiment(
-            "1pctCO2", days=30, resolution=8, nlev=5, dt=600.0,
+            "1pctCO2", days=30, resolution=2, nlev=5, dt=600.0,
         )
         p_s, lat = driver._owned_p_s_and_lat()
         _, _, ghg_vmr_0 = driver._precompute_external_forcing(0.0, p_s, lat)
@@ -268,7 +268,7 @@ class TestTransientGHG:
     def test_picontrol_ghg_is_none_or_constant(self):
         """piControl (fixed forcing) should NOT get transient GHG override."""
         driver = _make_driver_from_experiment(
-            "piControl", days=30, resolution=8, nlev=5, dt=600.0,
+            "piControl", days=30, resolution=2, nlev=5, dt=600.0,
         )
         p_s, lat = driver._owned_p_s_and_lat()
         _, _, ghg_vmr = driver._precompute_external_forcing(0.0, p_s, lat)

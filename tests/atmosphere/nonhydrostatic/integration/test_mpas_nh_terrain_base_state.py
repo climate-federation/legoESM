@@ -22,7 +22,7 @@ from legoesm.grids.vertical import (
 )
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
-    dcmip25_tc2_init_mpas,
+    legoesm_tc2_init_mpas,
 )
 
 THETA = isothermal_theta_ref(T0=250.0)
@@ -55,7 +55,7 @@ def test_base_state_refuses_surface_anchored_reference_with_terrain():
 
 
 def test_model_refuses_terrain_without_base_state():
-    state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
+    state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
         create_voronoi_mesh(3), n_levels=10, subcase="b")
     assert float(jnp.max(tm.z_s)) > 100.0
     with pytest.raises(ValueError, match="base state"):
@@ -63,11 +63,11 @@ def test_model_refuses_terrain_without_base_state():
 
 
 def test_terrain_step_gradient_is_finite_and_nonzero():
-    state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
+    state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
         create_voronoi_mesh(3), n_levels=10, subcase="b")
     model = MPASCompressibleEulerModel(
         mesh, hc, tm,
-        MPASCompressibleEulerConfig(n_acoustic_substeps=4, fix_mass=False),
+        MPASCompressibleEulerConfig(n_acoustic_substeps=6, fix_mass=False),
         base_state=base)
 
     def loss(theta_p):
@@ -109,28 +109,28 @@ def test_flat_tendency_and_acoustic_jit_with_default_terrain_flag():
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
         mpas_acoustic_substeps, mpas_compressible_euler_slow_tendencies)
     from legoesm.timestepping.split_explicit import SplitExplicitConfig
-    state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
+    state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
         create_voronoi_mesh(3), n_levels=10, subcase="b",
         params={"mountain_h0": 0.0})
     assert float(jnp.max(jnp.abs(tm.z_s))) == 0.0
     state = state._replace(u=state.u.replace(data=state.u.data.astype(jnp.float64)))
     cfg = MPASCompressibleEulerConfig()
-    f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
-        s, mesh, hc, tm, cfg).du_dt.data)
-    assert bool(jnp.all(jnp.isfinite(f(state))))
     coefs = mpas_advection_coefficients(mesh)
+    f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
+        s, mesh, hc, tm, cfg, theta_coefs=coefs).du_dt.data)
+    assert bool(jnp.all(jnp.isfinite(f(state))))
     a = jax.jit(lambda s: mpas_acoustic_substeps(
         s, None, 1.0, 1, SplitExplicitConfig(), hc, tm, cfg, mesh, coefs).w.data)
     assert bool(jnp.all(jnp.isfinite(a(state))))
     # Metric as a traced jit ARGUMENT: terrain path, equal to the flat path.
     g = jax.jit(lambda s, m: mpas_compressible_euler_slow_tendencies(
-        s, mesh, hc, m, cfg).du_dt.data)
+        s, mesh, hc, m, cfg, theta_coefs=coefs).du_dt.data)
     assert bool(jnp.all(g(state, tm) == f(state)))
 
 
 
 def _tc2b(level, **params):
-    return dcmip25_tc2_init_mpas(
+    return legoesm_tc2_init_mpas(
         create_voronoi_mesh(level), n_levels=30, subcase="b", params=params)
 
 
@@ -153,7 +153,7 @@ def test_resting_atmosphere_over_mountain_stays_at_rest():
     model = MPASCompressibleEulerModel(
         mesh, hc, tm,
         MPASCompressibleEulerConfig(
-            n_acoustic_substeps=20, sponge_width=15000.0,
+            n_acoustic_substeps=24, sponge_width=15000.0,
             sponge_coeff=1.0 / (0.1 * 86400.0),
             nu_del4=dx ** 4 / (12.0 * 3600.0), fix_mass=False),
         base_state=base)
@@ -168,9 +168,9 @@ def test_ground_w_matches_analytic_upslope_wind():
     Measured max relative error 15.6 / 4.1 / 0.99 % at dx 22 / 11 / 5.6 km.
     Limit 6 % at 11 km (user 2026-10-24)."""
     from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
-        TC2_PARAMS, _gaussian_mountain_mpas,
+        LEGOESM_TC2_PARAMS, _gaussian_mountain_mpas,
     )
-    p = TC2_PARAMS
+    p = LEGOESM_TC2_PARAMS
     state, hc, tm, mesh, base = _tc2b(5)
 
     def z_s(lat, lon):
@@ -188,10 +188,10 @@ def test_ground_w_matches_analytic_upslope_wind():
 
 def test_flat_step_with_base_state_is_bitwise_the_1d_path():
     """Flat terrain: passing the (broadcast) base state changes nothing."""
-    state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
+    state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
         create_voronoi_mesh(3), n_levels=48, subcase="b",
         params={"mountain_h0": 0.0})
-    cfg = MPASCompressibleEulerConfig(n_acoustic_substeps=4, fix_mass=False)
+    cfg = MPASCompressibleEulerConfig(n_acoustic_substeps=6, fix_mass=False)
     a = MPASCompressibleEulerModel(mesh, hc, tm, cfg).step(state, 5.0)
     b = MPASCompressibleEulerModel(mesh, hc, tm, cfg,
                                    base_state=base).step(state, 5.0)
@@ -205,7 +205,7 @@ def test_traced_terrain_metric_takes_the_terrain_path():
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
         mpas_acoustic_substeps)
     from legoesm.timestepping.split_explicit import SplitExplicitConfig
-    state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
+    state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
         create_voronoi_mesh(3), n_levels=10, subcase="b")
     hc3 = hc._replace(rho_ref=base.rho, theta_ref=base.theta,
                       exner_ref=base.exner)

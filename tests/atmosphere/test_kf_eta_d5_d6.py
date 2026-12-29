@@ -30,7 +30,7 @@ _PREVIOUS = _DEFAULT._replace(**{f: 0.0 for f in _NEW})
 
 
 def _assert_known_nonconserving_energy(mode, arm, energy):
-    """Signed known non-conserving defect: maximum 2441.528904155 W/m2."""
+    """Signed known non-conserving defect: maximum 2425.678615 W/m2."""
     records = json.loads(_GAPS.read_text())["energy"]
     assert records["provenance"]["fixture_sha256"] == _provenance()["fixture_sha256"]
     assert records["provenance"]["widths"] == _DEFAULT._asdict()
@@ -167,7 +167,7 @@ def _budgets(o, args):
 def test_fixture_water_and_known_nonconserving_energy(mode, arm):
     """Strict water; recorded known non-conserving warm-rain energy path.
 
-    Maximum |residual| = 2441.528904155 W/m2 (default, trigger 1, column 10).
+    Maximum |residual| = 2425.678615 W/m2 (default, trigger 1, column 10).
 
     z is up. Hydrostatic pressure mass coordinates use cp*T (internal energy
     plus column geopotential); winds are unchanged, so kinetic tendency is zero.

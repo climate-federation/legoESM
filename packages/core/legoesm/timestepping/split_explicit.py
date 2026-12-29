@@ -13,7 +13,8 @@ Which terms are fast is each core's choice.  The MPAS core steps the
 horizontal pressure force and mass divergence inside the acoustic loop.
 Keeping them on the RK stage while the vertical terms are substepped is NOT
 neutral: it amplifies noise in a resting atmosphere (measured in the MPAS
-core before the change, and in the spectral core, which still does it).
+core before the change; the spectral core steps them inside too unless
+``substep_horizontal_acoustic=False``).
 
 References
 ----------

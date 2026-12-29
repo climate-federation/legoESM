@@ -177,6 +177,7 @@ def test_batched_horizontal_tracer_tendency_matches_per_tracer():
         spectral_nh_slow_tendencies,
     )
     model, state = _tc3_model()
+    cfg = model.config._replace(substep_horizontal_acoustic=False)  # in the slow tendency
     g, hc = model.grid, model.height_coord
     lon, lat = g.lon2d[..., None], g.lat[:, None, None]
     zs = hc.z_full[None, None, :] / 5000.0
@@ -186,12 +187,12 @@ def test_batched_horizontal_tracer_tendency_matches_per_tracer():
                     for p in profiles], axis=-1)
     state = state._replace(tracers_hat=state.tracers_hat.replace(data=tr))
     batched = spectral_nh_slow_tendencies(
-        state, g, hc, model.terrain_metric, model.config).tracers_hat.data
+        state, g, hc, model.terrain_metric, cfg).tracers_hat.data
     for t in range(tr.shape[-1]):
         single = state._replace(tracers_hat=state.tracers_hat.replace(
             data=tr[..., t:t + 1]))
         one = spectral_nh_slow_tendencies(
-            single, g, hc, model.terrain_metric, model.config).tracers_hat.data
+            single, g, hc, model.terrain_metric, cfg).tracers_hat.data
         assert float(jnp.max(jnp.abs(one))) > 0.0
         np.testing.assert_allclose(np.asarray(batched[..., t]),
                                    np.asarray(one[..., 0]), rtol=0,
@@ -225,7 +226,8 @@ def test_horizontal_tracer_tendency_manufactured_solid_body():
         tracers_hat=state.tracers_hat.replace(
             data=jnp.stack([sh_analysis_3d(g, rq)] * 3, axis=-1)))
     tend = spectral_nh_slow_tendencies(
-        state, g, hc, model.terrain_metric, model.config).tracers_hat.data
+        state, g, hc, model.terrain_metric,
+        model.config._replace(substep_horizontal_acoustic=False)).tracers_hat.data
     exact = (u0 / a) * hc.rho_ref * c0 * cos_phi * jnp.sin(lon)
     scale = float(jnp.max(jnp.abs(exact)))
     for t in range(3):
@@ -244,12 +246,12 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
     ahead of the spectral projection broke the J-weighted integral: dry and
     tracer mass both drifted +1.887e-10 in these 5 steps (+4.5e-11 per
     step, all from the horizontal slow-tendency projection)."""
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import TC2_PARAMS
+    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import LEGOESM_TC2_PARAMS
     from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
-        dcmip25_tc2_init_spectral,
+        legoesm_tc2_init_spectral,
     )
-    x = float(TC2_PARAMS["small_earth_factor"])
-    state, hc, tm = dcmip25_tc2_init_spectral(
+    x = float(LEGOESM_TC2_PARAMS["small_earth_factor"])
+    state, hc, tm = legoesm_tc2_init_spectral(
         create_gaussian_grid(_N_MAX), n_levels=_NLEV, subcase="a")
     J = tm.jacobian
     assert float(J.min()) < 0.95                    # terrain is present
@@ -265,7 +267,7 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
         n_acoustic_substeps=20, semi_implicit_acoustic=True,
         sponge_width=15000.0, sponge_coeff=1.0 / (0.1 * 86400.0),
         hyperdiff_coeff=2.338e15 * 4.0 / x ** 4, small_earth_factor=x,
-        rotating=bool(TC2_PARAMS.get("rotating", True)), fix_mass=False)
+        rotating=bool(LEGOESM_TC2_PARAMS.get("rotating", True)), fix_mass=False)
     model = SpectralCompressibleEulerModel(g, hc, tm, cfg)
     t0 = float(model.compute_tracer_mass(state)[0])
     m0 = float(model.compute_dry_mass(state))

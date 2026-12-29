@@ -35,7 +35,7 @@ def _write_transient_surfdata(path, lat, lon):
     write_surfdata(
         path, lat=lat, lon=lon, soil_dz=np.array([1.0]),
         sand_pct=np.full((1, ny, nx), 40.0), clay_pct=np.full((1, ny, nx), 20.0),
-        organic=np.full((1, ny, nx), 5.0), bulk_density=np.full((1, ny, nx), 1300.0),
+        organic_carbon_pct=np.full((1, ny, nx), 5.0), bulk_density=np.full((1, ny, nx), 1300.0),
         soil_color=np.full((ny, nx), 4.0), cell_area=np.full((ny, nx), 1.0e10),
         year=np.array([2000.0, 2010.0]),
         f_land=np.full((2, ny, nx), 90.0),

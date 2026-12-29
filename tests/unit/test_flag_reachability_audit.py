@@ -62,6 +62,10 @@ import pytest
 from jax import tree_util
 from legoesm.atmosphere.physics.clouds.config import CloudConfig
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    ThompsonAerosolConfig,
+    ThompsonConfig,
+)
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
@@ -96,6 +100,9 @@ _RESOLVERS = {
         [_CLUBB, dict(_CLUBB, clubb_mf=True),
          # the dew-limit band is read only with the limiter on
          dict(_CLUBB, cam_dew_limiter=True),
+         # the coupler's air is legal only with CESM's sea law and the land model
+         dict(_CLUBB, surface_bulk_scheme="large_yeager_cesm", use_multilayer_land=True,
+              land_beta_soil=True, topography="elevation.nc"),
          dict(turbulence="clubb", clubb_q_flux_scale=1.5,
               clubb_q_flux_scale_sigma_band=(0.5, 0.9)),
          dict(turbulence="louis", surface_bulk_scheme="coare3", land_mask_path="land.nc"),
@@ -155,7 +162,7 @@ _RESOLVERS = {
          # refuses morrison_hom_ice_nuc_N without the hom flag (silently-
          # inert guard), so the flag-on host makes it legally probeable.
          dict(_MG, homogeneous_ice_nucleation=True),
-         {"microphysics": "thompson"},
+         {"microphysics": "thompson"}, dict(**_MPAS, microphysics="thompson_aerosol"),
          {"microphysics": "kessler"}, {"microphysics": "p3"},
          {"microphysics": "seifert_beheng"},
          {"microphysics": "seifert_beheng", "seifert_beheng_variant": "icon_2mom"}],
@@ -230,6 +237,8 @@ _STRING_ALTS = {
     "clubb_host_thetal_form": "cam22",
     "clubb_rcm_supersat": "cam21",
     "clubb_hydrometeor_mixing": "cam6",
+    "clubb_levels": "cesm",
+    "clubb_friction_heating": "column",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)
@@ -392,6 +401,10 @@ def _candidates(field, value) -> list:
         return [(0.4, 0.9)]
     if field == "morrison_ice_snow_d_auto":
         return [4e-4]
+    if field == "thompson_aerosol":
+        return [ThompsonAerosolConfig(nifa_init_scale=2.0)]
+    if field == "thompson":
+        return [ThompsonConfig(smoothing="wrf")]
     if field in _STRING_ALTS:
         alt = _STRING_ALTS[field]
         return [] if alt == value else [alt]

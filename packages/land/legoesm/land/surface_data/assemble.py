@@ -23,13 +23,13 @@ from __future__ import annotations
 import numpy as np
 
 from legoesm.grids.regridding import conservative_regrid_latlon
-from legoesm.grids.surfdata_schema import write_surfdata
+from legoesm.grids.surfdata_schema import with_organic_carbon_pct, write_surfdata
 from legoesm.land.surface_data.sources.clm5_surfdata import (
     read_clm5_cover_veg,
     CLM5SurfdataConfig,
 )
 
-_SOIL_VARS = ("sand_pct", "clay_pct", "organic", "bulk_density")
+_SOIL_VARS = ("sand_pct", "clay_pct", "organic_carbon_pct", "bulk_density")
 
 
 def build_v1_surfdata(
@@ -64,7 +64,8 @@ def build_v1_surfdata(
             out = conservative_regrid_latlon(a, src_lat, src_lon, tgt_lat, tgt_lon)
             return np.moveaxis(out, -1, 0)
 
-        soil = {v: _regrid_soil(hs[v].values) for v in _SOIL_VARS}
+        named = with_organic_carbon_pct(hs)
+        soil = {v: _regrid_soil(named[v].values) for v in _SOIL_VARS}
         soil_dz = np.asarray(hs["soil_dz"].values, dtype=np.float64)
     finally:
         hs.close()
@@ -73,7 +74,7 @@ def build_v1_surfdata(
         out_path,
         lat=tgt_lat, lon=tgt_lon, soil_dz=soil_dz,
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic=soil["organic"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
         soil_color=clm["soil_color"],
         year=np.array([clm["year"]], dtype=np.float64),
         f_land=clm["f_land"][None], f_lake=clm["f_lake"][None],
@@ -119,8 +120,10 @@ def _load_base_static(base_surfdata_nc: str) -> dict:
         if base_pft.ndim == 4:                       # (year, npft, lat, lon) -> drop year
             base_pft = base_pft[0]
 
+        named = with_organic_carbon_pct(base)
+
         def _get(name):
-            return np.asarray(base[name].values, dtype=np.float64) if name in base else None
+            return np.asarray(named[name].values, dtype=np.float64) if name in named else None
 
         def _static2d(name):
             # A base cover fraction stored (year, lat, lon); take its single slice.
@@ -160,7 +163,7 @@ def _write_transient(out_path, base, years, pft_frac, source) -> str:
         out_path,
         lat=base["tgt_lat"], lon=base["tgt_lon"], soil_dz=base["soil_dz"],
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic=soil["organic"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
         soil_color=base["soil_color"], cell_area=base["cell_area"],
         year=np.asarray(years, dtype=np.float64),
         f_land=f_land * _FRAC_TO_PCT,
@@ -178,49 +181,48 @@ def _write_transient(out_path, base, years, pft_frac, source) -> str:
 def build_luh2_transient_surfdata(
     base_surfdata_nc: str,
     luh2_states_nc: str,
+    luh2_static_nc: str,
     out_path: str,
     *,
+    anchor_year: int,
     years: tuple[int, int] | None = None,
     luh2_config=None,
 ) -> str:
-    """Build a TRANSIENT ``legoesm_surfdata`` file: annual LUH2 cover on a base grid.
+    """Build a TRANSIENT ``legoesm_surfdata`` file: yearly LUH2/LUH3 plant cover on a base grid.
 
-    Composition (v1 land-use):
-      - **grid + everything but cover** comes from an existing static harmonized
-        surfdata (:func:`build_v1_surfdata` output): its lat/lon target grid, its
-        base 17-PFT map (reused as the potential-natural-vegetation shape and the
-        C4-grass ratio), soil, monthly vegetation, lake and glacier — all copied
-        through unchanged (they carry no year axis and are treated as static);
-      - **transient cover** comes from the LUH2 states file: the 12 states are
-        conservatively regridded 0.25 deg -> the base grid, then crosswalked to the
-        17-PFT axis per year (:func:`legoesm.land.surface_data.sources.luh2.build_transient_pft_frac`),
-        replacing ``pft_frac`` with a ``(nyear, 17, lat, lon)`` series and setting
-        ``f_land`` to the per-year PFT sum.
+    Grid, soil, monthly vegetation, lake and glacier are those of the static base surfdata.  The
+    cover equals the base map in ``anchor_year``, the year that map belongs to, and follows the
+    land use in the other years (:func:`legoesm.land.surface_data.sources.luh2.anchored_cover`).
+    ``luh2_static_nc`` holds LUH2's flag of potential forest land (``fstnf``).
 
-    The LUH2-derived cover is written in **percent** to match the schema
-    convention (the loader re-applies ``pct_scale``).  Only cover/PFT/LAI change
-    versus the base — soil + schema + loader are unchanged (the v2 swap-in the
-    module docstring anticipates).  Host-side; not traced.
+    The cover is written in **percent** to match the schema convention (the loader re-applies
+    ``pct_scale``).  Host-side; not traced.
     """
+    import xarray as xr
     from legoesm.land.surface_data.sources.luh2 import (
         LUH2Config,
-        build_transient_pft_frac,
+        anchored_cover,
+        luh2_land_kinds,
         read_luh2_states,
     )
 
     base = _load_base_static(base_surfdata_nc)
     luh2 = read_luh2_states(luh2_states_nc, config=luh2_config or LUH2Config(), years=years)
-    src_lat = np.asarray(luh2["lat"], dtype=np.float64)
-    src_lon = np.asarray(luh2["lon"], dtype=np.float64)
+    if anchor_year not in luh2["years"]:
+        raise ValueError(f"anchor year {anchor_year} is not among the years {luh2['years'][0]}-{luh2['years'][-1]}")
+    src_lat, src_lon = luh2["lat"], luh2["lon"]
+    with xr.open_dataset(luh2_static_nc, decode_times=False) as static:
+        if not (np.array_equal(static["lat"], src_lat) and np.array_equal(static["lon"], src_lon)):
+            raise ValueError(f"{luh2_static_nc}: not on the grid of the states file")
+        forest_land = np.asarray(static["fstnf"].transpose("lat", "lon").values, dtype=np.float64)
 
-    luh2_g = {"states": {
-        s: _regrid_time_field(a, src_lat, src_lon, base["tgt_lat"], base["tgt_lon"])
-        for s, a in luh2["states"].items()}}
-    pft_frac = build_transient_pft_frac(luh2_g, base["base_pft"])  # (nyear, 17, ny, nx) [0-1]
+    kinds = {k: _regrid_time_field(a, src_lat, src_lon, base["tgt_lat"], base["tgt_lon"])
+             for k, a in luh2_land_kinds(luh2.pop("states"), forest_land).items()}
+    pft_frac = anchored_cover(kinds, base["base_pft"] / _FRAC_TO_PCT, int(np.searchsorted(luh2["years"], anchor_year)))
 
     return _write_transient(
         out_path, base, luh2["years"], pft_frac,
-        source="legoESM transient surfdata: LUH2 land-use cover + base soil/veg")
+        source=f"legoESM transient surfdata: base map of {anchor_year}, other years moved by LUH2/LUH3 land use")
 
 
 def build_anthropogenic_transient_surfdata(

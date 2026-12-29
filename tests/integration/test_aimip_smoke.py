@@ -131,10 +131,13 @@ def test_make_aimip_classical_spectral_physics_callable():
     fn = make_aimip_classical_spectral_physics(params, grid, dt=1800.0,
                                                convection_scheme="sbm")
     assert callable(fn)
-    # The classical default convection (tiedtke) is now the WRF port, which
-    # the spectral lane refuses (no omega / dynamics / lagged PBL inputs).
-    with pytest.raises(ValueError, match="spectral lane does not supply"):
+    # No convection default (user decision 2026-11-06): omitting it is an
+    # error, and the WRF Tiedtke port is refused on the spectral lane.
+    with pytest.raises(TypeError, match="convection_scheme"):
         make_aimip_classical_spectral_physics(params, grid, dt=1800.0)
+    with pytest.raises(ValueError, match="spectral lane does not supply"):
+        make_aimip_classical_spectral_physics(params, grid, dt=1800.0,
+                                              convection_scheme="tiedtke")
 
 
 def test_aimip_classical_params_gradient_through_synthetic_loss():
@@ -189,6 +192,9 @@ def test_experiment_config_aimip_variant_rejects_unknown():
     cfg = ExperimentConfig(aimip_variant="bogus")
     with pytest.raises(ValueError, match="aimip_variant"):
         cfg.validate_strict()
+    # The dycore-SFNO variant was removed (user 2026-11-06).
+    with pytest.raises(ValueError, match="aimip_variant"):
+        ExperimentConfig(aimip_variant="sfno_physics").validate_strict()
 
 
 def test_experiment_config_aimip_variant_classical_requires_tiedtke():
@@ -204,7 +210,7 @@ def test_experiment_config_aimip_variant_classical_requires_tiedtke():
         cfg.validate_strict()
 
 
-@pytest.mark.parametrize("variant", ["column_nn", "sfno_physics", "sfno_full"])
+@pytest.mark.parametrize("variant", ["column_nn", "sfno_full"])
 def test_experiment_config_aimip_variant_non_classical_round_trip(variant):
     """The column_nn / sfno_* variants have no prerequisite scheme
     constraints; ``validate_strict`` must accept them out of the box."""
@@ -257,8 +263,10 @@ def test_run_aimip_module_importable_and_lists_variants():
     """``scripts/run/run_aimip.py`` imports cleanly and exposes the variant set."""
     module = _import_run_aimip()
     assert set(module._VALID_VARIANTS) >= {
-        "classical", "column_nn", "sfno_physics", "sfno_full",
+        "classical", "column_nn", "sfno_full",
     }
+    # The dycore-SFNO variant was removed (user 2026-11-06).
+    assert "sfno_physics" not in module._VALID_VARIANTS
 
 
 def test_run_aimip_smoke_overrides_drop_windows_and_curriculum():
@@ -303,7 +311,6 @@ def _yaml(relpath):
     "config/aimip/aimip_suite_multistep.yaml",
     "config/aimip/scale/suite_classical.yaml",
     "config/aimip/scale/suite_column_nn.yaml",
-    "config/aimip/scale/suite_sfno_physics.yaml",
     "config/aimip/scale/suite_sfno_full.yaml",
 ])
 def test_aimip_suite_variants_have_overlays_and_valid_names(suite_rel):
@@ -345,10 +352,8 @@ def test_aimip_classical_merged_config_uses_rrtmgp(base_rel, overlay_rel):
 
 @pytest.mark.parametrize("overlay_rel", [
     "config/aimip/variant_column_nn.yaml",
-    "config/aimip/variant_sfno_physics.yaml",
     "config/aimip/variant_sfno_full.yaml",
     "config/aimip/scale/variant_column_nn.yaml",
-    "config/aimip/scale/variant_sfno_physics.yaml",
     "config/aimip/scale/variant_sfno_full.yaml",
 ])
 def test_aimip_nn_variant_overlays_declare_no_classical_scheme(overlay_rel):
@@ -360,18 +365,13 @@ def test_aimip_nn_variant_overlays_declare_no_classical_scheme(overlay_rel):
 
 
 def test_aimip_scale_sfno_full_neutralizes_unsupported_features():
-    """sfno_full's training loop supports neither the rollout curriculum
-    nor chunked streaming; its scale overlay must neutralize the base
-    keys (silent-ignore is the failure mode) and pin the SAME SFNO
-    architecture as the scale sfno_physics overlay (arch-matched
-    comparison)."""
+    """sfno_full's training loop has no chunked streaming; its scale overlay
+    must neutralize the base keys (silent-ignore is the failure mode).  It
+    does run the rollout curriculum, so the base schedule must survive."""
     base = _yaml("config/aimip/scale/base_t106_allyears.yaml")
     full = _yaml("config/aimip/scale/variant_sfno_full.yaml")
-    phys = _yaml("config/aimip/scale/variant_sfno_physics.yaml")
     merged = {**base, **full}
-    assert merged["aimip_rollout_curriculum"] is None
+    assert merged["aimip_rollout_curriculum"] == base["aimip_rollout_curriculum"]
     assert merged["aimip_chunk_windows"] == 0
     assert merged["aimip_chunk_prefetch"] is False
     assert merged["dt_sfno"] == 21600.0
-    for key in ("sfno_embed_dim", "sfno_n_blocks", "sfno_mlp_expansion"):
-        assert full[key] == phys[key], f"arch mismatch on {key}"

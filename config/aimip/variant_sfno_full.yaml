@@ -20,8 +20,7 @@ cloud_scheme: "none"
 microphysics: "none"
 radiation: "none"
 
-# SFNO architecture — same budget as variant_sfno_physics for a fair
-# like-for-like comparison in the scorecard.
+# SFNO architecture.
 sfno_embed_dim: 64
 sfno_n_blocks: 4
 sfno_mlp_expansion: 4
@@ -30,3 +29,8 @@ sfno_seed: 0
 # Macro time step of the emulator [s]: 6 h, the standard
 # SFNO/FourCastNet autoregressive cadence.
 dt_sfno: 21600.0
+
+# The post-step filter also smooths ln(p_s): true because the existing networks
+# were trained that way. A new training should use false
+# (SFNOPrimitiveEquationConfig.filter_lnps).
+sfno_filter_lnps: true

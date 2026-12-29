@@ -78,6 +78,13 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "surface_unstable_scheme",  # membership check in validate_strict
         "land_surface_scheme",
         "land_snow_scheme",
+        "land_soil_heat_scheme",
+        "land_ground_exchange",
+        "land_canopy_plant_constants",
+        "land_snow_layers",
+        "land_canopy_sw_scheme",
+        "land_snow_albedo_scheme",
+        "land_surface_water_scheme",
         "gravity_wave_drag",
         "e3sm_cam_source",  # membership check in validate_strict (background source)
         "physics_parameterization",

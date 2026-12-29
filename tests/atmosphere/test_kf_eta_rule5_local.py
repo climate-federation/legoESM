@@ -209,7 +209,20 @@ _UNEXERCISED = {"condload_sqrt_width_m2s2", "wtw_floor_width_m2s2", "q0_clip_wid
                 # saturation (AINC/AINCMX > 0.999), same-AINC or dfda > 0 bands
                 # (gaps at the hard gap to 2e-15); covered by the branch-weight
                 # unit tests and the width -> 0 convergence of the soft closure
-                "closure_ainc_rel_width", "closure_ainc_tol_width", "closure_dfda_width"}
+                "closure_ainc_rel_width", "closure_ainc_tol_width", "closure_dfda_width",
+                # counts: no fixture DX / VCONV lies in the TIMEC clip's bands and
+                # no two faces tie in the substep limit (gaps at the hard gap);
+                # covered in test_kf_eta_counts.py
+                "timec_clip_width_s", "substep_limit_width",
+                # E11, D7is (gaps at the hard gap): alone, 0.04 m/s of wind speed is
+                # hidden by the rounding of TIMEC to whole steps; no fixture column
+                # borrows vapour (raising the borrow's floor to 1e-7 changes none);
+                # covered in test_kf_eta_roots_borrow.py
+                "wind_sqrt_width_m2s2", "borrow_width_kgkg",
+                # D2 (gaps at the hard gap): a candidate whose humidity is inside a
+                # band starts its updraft at the 3 m/s cap or does not trigger;
+                # covered in test_kf_eta_source_trigger.py
+                "rh_trigger_width"}
 
 
 def _moved(stored, case):

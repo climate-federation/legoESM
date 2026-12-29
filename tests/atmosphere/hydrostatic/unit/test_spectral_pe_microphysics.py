@@ -23,6 +23,8 @@ Pins:
 
 from __future__ import annotations
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import pytest
@@ -42,7 +44,8 @@ from legoesm.atmosphere.physics.microphysics.config import (
 from legoesm.atmosphere.physics.microphysics.integration import (
     make_microphysics_physics,
 )
-from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+from legoesm.atmosphere.physics import combined
+from legoesm.atmosphere.physics.combined import PhysicsConfig
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
@@ -53,6 +56,10 @@ from legoesm.atmosphere.physics.physics_state import init_physics_state
 from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis_3d
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.thermo import saturation_mixing_ratio
+
+# Microphysics and convection by themselves: since 278bfb8bbb a run without a
+# turbulence scheme adds the bulk surface exchange, which needs a surface temperature.
+make_physics = partial(combined.make_physics, surface_bulk_coeffs=None)
 
 
 jax.config.update("jax_enable_x64", True)
@@ -121,6 +128,14 @@ def _moist_state(grid, sigma_coord, rest_state, rh_low=1.10, rh_high=0.5):
             ),
         },
     )
+
+
+def _with_condensate(state):
+    """Add empty cloud and rain water: since 3dfde059f3 the scheme refuses a state
+    that lacks a tracer it writes."""
+    qv = state.tracers["q_v"]
+    return state._replace(tracers={**state.tracers, **{
+        k: qv.replace(data=jnp.zeros_like(qv.data), name=k) for k in ("q_c", "q_r")}})
 
 
 # ---------------------------------------------------------------------------
@@ -424,7 +439,7 @@ class TestSpectralPEDycoreWithMicrophysics:
         )
         model = SpectralPrimitiveEquationModel(grid, sigma_coord, config)
 
-        state = _moist_state(grid, sigma_coord, rest_state)
+        state = _with_condensate(_moist_state(grid, sigma_coord, rest_state))
         new_state = model.step(state, dt=300.0, physics_fn=physics_fn)
         assert bool(jnp.all(jnp.isfinite(new_state.vor_hat.data)))
         assert bool(jnp.all(jnp.isfinite(new_state.div_hat.data)))
@@ -458,7 +473,8 @@ class TestSpectralPEDycoreWithMicrophysics:
         )
         model = SpectralPrimitiveEquationModel(grid, sigma_coord, config)
 
-        state = _moist_state(grid, sigma_coord, rest_state, rh_low=1.10)
+        state = _with_condensate(
+            _moist_state(grid, sigma_coord, rest_state, rh_low=1.10))
         # Run for a few steps to amplify any condensation effect.
         s_w_micro = state
         s_no_micro = state
@@ -552,7 +568,7 @@ class TestSpectralPEDycoreWithMicrophysics:
         fn_micro = make_physics(cfg_micro, model_type="spectral_pe", dt=300.0)
         fn_both = make_physics(cfg_both, model_type="spectral_pe", dt=300.0)
 
-        state = _moist_state(grid, sigma_coord, rest_state)
+        state = _with_condensate(_moist_state(grid, sigma_coord, rest_state))
         s_conv = model.step(state, dt=300.0, physics_fn=fn_conv)
         s_micro = model.step(state, dt=300.0, physics_fn=fn_micro)
         s_both = model.step(state, dt=300.0, physics_fn=fn_both)

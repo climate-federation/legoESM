@@ -56,6 +56,9 @@ __param_spec__ = {
             "large_yeager_cd_cutoff_width": "numerics: RULE 5 smoothing band of the Large-Yeager 33 m/s drag cutoff [m/s]",
             "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
             "beta_min": "numerics: soil-water stress floor",
+            "dry_layer_smoothing": "numerics: factor on the RULE 5 smoothing widths of CLM5's dry surface layer (0 = CLM5's hard min / max)",
+            "snow_roughness_width": "numerics: RULE 5 smoothing width of CLM5's switch from the roughness of soil to that of snow [kg/m2] (0 = CLM5's hard switch)",
+            "surface_water_smoothing": "numerics: RULE 5 relative band of the minima of CLM5's surface water and width [K] of the onset of its freezing (0 = hard)",
             "snow_melt_rate": "unreachable: degree-day melt coefficient read ONLY in the Q_net-is-None fallback of update_snow (snow_budget.py). The two callers that thread THIS config field (slab_land, multilayer_land) both pass an energy-limited Q_net, so jax.grad w.r.t. the config field is identically zero. (The coupler snow-albedo-feedback diagnostic in physics_pipeline.py does call update_snow with Q_net=None, but with the FUNCTION DEFAULT snow_melt_rate, not this config field, so it does not make the field trainable.)",
             "z_ref": "convention: reference height [m]",
         },
@@ -210,6 +213,13 @@ class MultiLayerLandConfig(NamedTuple):
     # snow-buried leaf + stem area; snow-free albedo unchanged).  Two-leaf canopy
     # only.  Off = the unmasked snow blend.
     canopy_snow_masking: bool = False
+    # With canopy_snow_masking: the column albedo is CLM5's two-stream of leaves and
+    # stems over the ground (soil and snow), area mean over ALL plant types of the
+    # column, also without snow.  Off = the soil's albedo plus the snow increment
+    # through the dominant plant: leaves do not count where there is no snow, and
+    # open ground between trees does not show.  The fluxes stay those of the
+    # dominant plant.
+    canopy_two_stream_albedo: bool = False
     # Intercepted canopy snow, CLM5.0 snowveg_flag ON_RAD (``land/canopy/
     # interception.py`` CanopySnowConfig): a prognostic ``W_canopy_snow`` store
     # that intercepts snowfall, sheds and unloads it to the ground snow,
@@ -288,6 +298,28 @@ class MultiLayerLandConfig(NamedTuple):
     large_yeager_cd_cutoff_width: float = NCAR_CD_CUTOFF_WIDTH
     # MOST smooth cap on |zeta| (RULE 5; 0 = hard clip at +-10); bulk_flux constant.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
+    # With canopy_two_stream_albedo: export the albedo for visible and near-infrared,
+    # beam and diffuse light too (``TileResponse.albedo_bands``), for a radiation
+    # that takes the four, and give ice sheets the snow albedo of CESM 2.1's
+    # (``surface_albedo.ice_sheet_band_albedo``).  Off = one albedo.  Appended.
+    albedo_by_band: bool = False
+    # Evaporation and heat exchange of the ground under the two-leaf canopy.
+    # "sellers" = exchange weight exp(-0.5 clumping leaf area), Sellers (1992) +
+    # litter resistance (the ``soil_evap_*`` fields above).  "clm5" = CLM5's: exchange
+    # weight exp(-(exposed leaf + stem area)) and the dry surface layer of Swenson &
+    # Lawrence (2014), no litter (``multilayer_land.dry_layer_evap_resistance``); snow is
+    # saturated, and smoother than soil from about ``snow_roughness_width`` [kg m-2] on.
+    ground_exchange: str = "sellers"
+    dry_layer_smoothing: float = 1.0
+    snow_roughness_width: float = 1.0
+    # Water on the ground.  "pond" = part of the Richards solve, over the whole column, up to
+    # ``richards.pond_max``.  "clm5" = CLM5's (``surface_water.py``): runoff from a saturated
+    # area, infiltration held back by ice in the top 12 cm, a store that covers a part of the
+    # cell, runs off from a threshold and freezes into the snow; reads
+    # ``land_params.saturated_area`` and ``topographic_slope_deg``.
+    # ``surface_water_smoothing``: relative band of its switches (0 = CLM5's hard ones).
+    surface_water_scheme: str = "pond"
+    surface_water_smoothing: float = 0.1
 
 
 def resolve_land_config(land_mode: str, land_config=None):

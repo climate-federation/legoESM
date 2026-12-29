@@ -217,6 +217,16 @@ def _stable_div_jvp(primals, tangents):
     return out, stable_div(dx - out * dy, y)
 
 
+def decay_mean(y):
+    """(1 - exp(-y)) / y, the mean of exp(-y s) over s in [0, 1]; 1 at y = 0."""
+    near_zero = jnp.abs(y) < 0.02   # Taylor series there; the quotient's derivatives lose digits
+    series = 1.0
+    for k in range(7, 1, -1):
+        series = 1.0 - y / k * series
+    y_safe = jnp.where(near_zero, 1.0, y)
+    return jnp.where(near_zero, series, -jnp.expm1(-y_safe) / y_safe)
+
+
 def _pnorm_ratio(lo, hi, eps):
     ok = hi > eps
     return ok, jnp.where(ok, stable_div(lo, jnp.where(ok, hi, jnp.ones_like(hi))), jnp.zeros_like(lo))

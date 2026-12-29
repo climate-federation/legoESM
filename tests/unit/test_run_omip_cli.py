@@ -5,9 +5,18 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import jax.numpy as jnp
+import numpy as np
 import pytest
 
-from scripts.run.run_omip import build_config_from_args, parse_args
+from scripts.run.run_omip import (
+    _create_setup,
+    _init_rest_state,
+    apply_run_precision,
+    build_config_from_args,
+    check_shortwave_options,
+    parse_args,
+)
 
 
 def test_issue484_new_omip_flags_flow_to_config():
@@ -1507,3 +1516,101 @@ def test_run_omip_passes_the_io_rank_to_the_monthly_writer():
     src = inspect.getsource(run_omip.run_omip_single)
     assert ("io_rank=jax.process_index() == 0,\n"
             "            multiproc=jax.process_count() > 1)") in src
+
+
+_JRA = ["--forcing-mode", "jra55_do_tropical"]
+_BATHY = ["--bathymetry", "/x/etopo.nc"]
+_J2 = ["--sw-penetration", "jerlov_2band", "--water-type", "IB"]
+
+
+@pytest.mark.parametrize("argv,match", [
+    (["--grid", g, "--water-type", "IB"], "--water-type has no effect")
+    for g in ("latlon", "mpas", "tripole", "cubed_sphere", "spectral")
+] + [
+    (["--grid", "latlon", *_JRA, *_J2], "jerlov_2band is read only"),            # flat: physics=None
+    (["--grid", "latlon", *_BATHY, *_J2], "jerlov_2band is read only"),          # restoring
+    (["--grid", "mpas", *_J2], "jerlov_2band is read only"),
+    (["--grid", "tripole", *_J2], "jerlov_2band is read only"),
+    (["--grid", "cubed_sphere", *_JRA, *_J2], "jerlov_2band is read only"),
+    (["--grid", "latlon", *_JRA, *_BATHY, "--sw-penetration", "sweeney_2band"], "sweeney_2band"),
+    (["--grid", "mpas", "--sw-penetration", "sweeney_2band"], "sweeney_2band"),
+] + [
+    (["--grid", "tripole", *_JRA, "--sw-penetration", s, "--water-type", "IB"],
+     "--water-type has no effect") for s in ("sweeney_2band", "ohlmann_2003")
+] + [
+    (["--grid", "latlon", "--chl-clim", "/x/chl.nc"], "--chl-clim is read only"),
+    (["--grid", "latlon", *_JRA, *_BATHY, *_J2, "--chl-clim", "/x/chl.nc"],
+     "--chl-clim is read only"),
+])
+def test_unread_shortwave_options_are_refused(argv, match):
+    args = parse_args(argv)
+    with pytest.raises(ValueError, match=match):
+        check_shortwave_options(args, args.grid)
+
+
+@pytest.mark.parametrize("argv", [
+    ["--grid", "latlon"],
+    ["--grid", "latlon", *_JRA, *_BATHY, *_J2],
+    ["--grid", "mpas", *_JRA, *_J2],
+    ["--grid", "tripole", *_JRA, *_J2],
+    ["--grid", "mpas", *_JRA, "--sw-penetration", "sweeney_2band"],
+    ["--grid", "tripole", *_JRA, "--sw-penetration", "sweeney_2band"],
+    ["--grid", "tripole", *_JRA, "--sw-penetration", "ohlmann_2003", "--chl-clim", "/x/chl.nc"],
+])
+def test_read_shortwave_options_pass(argv):
+    args = parse_args(argv)
+    check_shortwave_options(args, args.grid)
+
+
+def _latlon_bathy(**kw):
+    return _create_setup("latlon", "18x36", 12, 600.0, "none", kw.pop("water_type", "II"),
+                         use_bathymetry=True, forcing_mode="jra55_do_tropical", **kw)
+
+
+def test_latlon_setup_routes_shortwave_scheme_and_water_type():
+    from legoesm.ocean.physics.surface_forcing.config import SurfaceForcingConfig
+    sf = _latlon_bathy(water_type="IB", sw_scheme="jerlov_2band")[2].physics.surface_forcing
+    assert (sf.shortwave_scheme, sf.shortwave_water_type) == ("jerlov_2band", "IB")
+    assert _latlon_bathy()[2].physics.surface_forcing == SurfaceForcingConfig()
+
+
+def test_latlon_routed_shortwave_column_gains_post_albedo_shortwave():
+    """The column gains exactly the post-albedo shortwave the lane hands over,
+    on the requested water type's profile."""
+    from legoesm.core.precision import get_policy, set_policy
+    from legoesm.ocean.eos import c_sw, rho_0
+    from legoesm.ocean.physics.shortwave_penetration import (
+        JERLOV_PENETRATING_FRACTION, JERLOV_TYPES)
+    from legoesm.ocean.state import OceanSurfaceForcing
+    from legoesm.ocean.vertical import compute_layer_thickness
+
+    prev = get_policy()
+    apply_run_precision(parse_args(["--grid", "latlon"]))
+    try:
+        grid, z, _, model, _ = _latlon_bathy(water_type="IB", sw_scheme="jerlov_2band")
+        state = _init_rest_state("latlon", grid, z, H_max=600.0)
+        shape = state.T.data.shape[:2]
+        sw_net = np.full(shape, 200.0 * (1.0 - 0.06))
+        zero = jnp.zeros(shape)
+        sf = OceanSurfaceForcing(sw_down=jnp.asarray(sw_net), q_net=jnp.asarray(sw_net),
+                                 tau_x=zero, tau_y=zero)
+        def dT_dt(forcing):
+            return np.asarray(model.tendencies(state, surface_forcing=forcing).dT_dt.data)
+
+        routed = dT_dt(sf)
+        none = dT_dt(sf._replace(sw_down=zero, q_net=zero))
+        # Same q_net, so same vertical mixing: the difference is the profile alone.
+        all_at_top = dT_dt(sf._replace(sw_down=None))
+        h = np.asarray(compute_layer_thickness(state.eta.data, state.H_bathy.data, z))
+        wet = np.asarray(state.land_mask.data) > 0.5
+        assert wet.any()
+    finally:
+        set_policy(prev)
+    gained = rho_0 * c_sw * h * (routed - none)
+    np.testing.assert_allclose(gained.sum(axis=-1)[wet], sw_net[wet], rtol=1e-9)
+    p = JERLOV_TYPES["IB"]
+    below_top = (p.R * np.exp(-h[..., 0] / p.zeta1)
+                 + (1.0 - p.R) * np.exp(-h[..., 0] / p.zeta2))
+    np.testing.assert_allclose(
+        (rho_0 * c_sw * h * (routed - all_at_top))[..., 0][wet],
+        -(sw_net * JERLOV_PENETRATING_FRACTION * below_top)[wet], rtol=1e-9)

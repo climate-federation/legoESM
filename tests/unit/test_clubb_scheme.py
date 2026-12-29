@@ -2337,7 +2337,7 @@ def test_clubb_prognostic_injected_dynamic_flux_conserved():
     from legoesm.atmosphere.physics.turbulence.surface_layer import (
         surface_moisture_flux,
     )
-    from legoesm.diagnostics.process_ledger import column_total_energy
+    from legoesm.core.process_ledger import column_total_energy
     kw = _scm_column(ncol=2, nlev=24, dtheta_dz=4e-3)
     cfg = CLUBBConfig(trop_cloud_top_press=0.0, prognostic=True, clubb_dt=300.0)
     # Spin up a stable moment state (same recipe as the moisture-conservation test).
@@ -2635,6 +2635,69 @@ def test_the_config_route_reaches_the_vector_path_too():
     scale = abs(tau_x) + abs(tau_y)
     assert np.all(np.abs(col_du - tau_x) / scale < 5e-2), (col_du, tau_x)
     assert np.all(np.abs(col_dv - tau_y) / scale < 5e-2), (col_dv, tau_y)
+
+
+def test_a_drag_coefficient_closes_momentum_and_energy():
+    """The WB CAM6 arm's friction (``surface_cd_override``) through the scheme.
+
+    Momentum: what the column loses is the applied boundary flux, the bulk law's
+    rho Cd |U_old| times the wind the column ends with (implicit drag), to
+    round-off in both components, a calm column included.  Energy: the kinetic
+    energy lost comes back as heat, so the column's energy input is the
+    prescribed heat fluxes, whatever the drag.  The fixed stress vector it
+    replaces fails the momentum part.
+    """
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics._shared import virtual_temperature
+    from legoesm.atmosphere.physics.turbulence.clubb import (
+        integrate_clubb_column,
+        pack_clubb_moments,
+    )
+    from legoesm.atmosphere.physics.turbulence.integration import (
+        _resolve_prescribed_surface_fluxes,
+    )
+
+    dt, shf, lhf = 300.0, 20.0, 50.0
+    kw = _scm_column(ncol=3, nlev=24, dtheta_dz=4e-3)
+    kw["v"] = kw["v"] + 3.0
+    cfg0 = CLUBBConfig(trop_cloud_top_press=0.0, prognostic=True, clubb_dt=dt)
+    u, v, T, q, m, _ = integrate_clubb_column(**kw, dt=150.0, nsteps=40, config=cfg0)
+    u, v = (x * jnp.array([1.0, 0.3, 1e-3])[:, None] for x in (u, v))
+    rho = kw["p_full"] / (constants.R_d * virtual_temperature(T, q))
+    speed = jnp.sqrt(u[:, -1] ** 2 + v[:, -1] ** 2 + 1e-4)     # the law's floor
+    air = rho * jnp.abs(jnp.diff(kw["z_half"], axis=1))
+    layer = jnp.diff(kw["p_half"], axis=1) / constants.g
+
+    def step(**slots):
+        cfg = _resolve_prescribed_surface_fluxes(cfg0, SimpleNamespace(
+            surface_shflx_override_w_m2=jnp.full(3, shf),
+            surface_lhflx_override_w_m2=jnp.full(3, lhf), **slots), rho)
+        out, _ = clubb_turbulence_prognostic(
+            u, v, T, q, pack_clubb_moments(m), kw["p_full"], kw["p_half"],
+            kw["z_full"], kw["z_half"], T[:, -1], q[:, -1], rho, dt, cfg)
+        u1, v1 = u + dt * out.du_dt, v + dt * out.dv_dt
+        kinetic = 0.5 * (u1 ** 2 + v1 ** 2 - u ** 2 - v ** 2) / dt
+        gain = jnp.sum(layer * (constants.c_pd * out.dT_dt + kinetic
+                                + constants.L_v * out.dq_v_dt), axis=1)
+        return (np.asarray(jnp.sum(air * out.du_dt, axis=1)), np.asarray(u1[:, -1]),
+                np.asarray(jnp.sum(air * out.dv_dt, axis=1)), np.asarray(v1[:, -1]),
+                np.asarray(gain), np.asarray(jnp.sum(layer * kinetic, axis=1)))
+
+    lost = []
+    for cd in (5e-4, 2e-2):
+        du, u_low, dv, v_low, gain, kinetic = step(surface_cd_override=jnp.full(3, cd))
+        drag = np.asarray(rho[:, -1] * cd * speed)
+        np.testing.assert_allclose(du, -drag * u_low, rtol=1e-8)
+        np.testing.assert_allclose(dv, -drag * v_low, rtol=1e-8)
+        np.testing.assert_allclose(gain, shf + lhf, rtol=1e-8)
+        lost.append(-kinetic)
+    assert np.all(lost[1] > lost[0])
+    du, u_low, dv, v_low, gain, _ = step(surface_tau_x_override_pa=jnp.full(3, -0.1),
+                                         surface_tau_y_override_pa=jnp.full(3, 0.1))
+    turned = np.abs(du * v_low - dv * u_low)[:2]     # the two windy columns
+    assert np.all(turned > 0.1 * np.abs(du * v_low)[:2])
+    np.testing.assert_allclose(gain, shf + lhf, rtol=1e-8)
 
 
 def test_a_mixed_stress_is_conserved_not_just_a_pure_cross_wind_one():

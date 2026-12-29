@@ -53,6 +53,7 @@ class FluxAccumulator(NamedTuple):
     sum_river_runoff_flux: jax.Array
     sum_ice_lake_freshwater_flux: jax.Array
     total_dt: jax.Array          # Scalar: total accumulated dt
+    sum_evap_frozen: jax.Array
 
 
 def reset_accumulator(
@@ -78,6 +79,7 @@ def reset_accumulator(
         sum_river_runoff_flux=z,
         sum_ice_lake_freshwater_flux=z,
         total_dt=jnp.array(0.0, dtype=z.dtype),
+        sum_evap_frozen=z,
     )
 
 
@@ -121,6 +123,7 @@ def accumulate(
             acc.sum_ice_lake_freshwater_flux + dt_arr * sfc.ice_lake_freshwater_flux
         ),
         total_dt=acc.total_dt + dt_arr,
+        sum_evap_frozen=acc.sum_evap_frozen + dt_arr * sfc.evap_frozen,
     )
 
 
@@ -164,6 +167,7 @@ def mean_accumulator(acc: FluxAccumulator) -> SurfaceToAtm:
         salt_flux=acc.sum_salt_flux * inv_dt,
         river_runoff_flux=acc.sum_river_runoff_flux * inv_dt,
         ice_lake_freshwater_flux=acc.sum_ice_lake_freshwater_flux * inv_dt,
+        evap_frozen=acc.sum_evap_frozen * inv_dt,
     )
 
 
@@ -200,4 +204,5 @@ def accumulator_from_flux(
         sum_river_runoff_flux=dt_arr * sfc.river_runoff_flux,
         sum_ice_lake_freshwater_flux=dt_arr * sfc.ice_lake_freshwater_flux,
         total_dt=dt_arr,
+        sum_evap_frozen=dt_arr * sfc.evap_frozen,
     )

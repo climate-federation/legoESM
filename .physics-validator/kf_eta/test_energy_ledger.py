@@ -1,4 +1,5 @@
-"""Read-only operator ledger for the known non-conserving KF-Eta path (#2280).
+"""Read-only operator ledger of WRF KF-Eta's own column energy residual (#2280)
+and of its closure by the wrapper (#3102).
 
 Plume exchange includes unresolved internal moist-cp, latent-heat, lookup and
 mixing approximations. Changing constants in the final column norm does not
@@ -14,6 +15,7 @@ import sys
 import types
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -24,9 +26,20 @@ from tests.atmosphere import test_kain_fritsch_oracle as oracle
 from tests.atmosphere.test_kf_eta_d5_d6 import _PREVIOUS, _args, _budgets
 from tests.atmosphere.test_kf_eta_rule5_local import _DEFAULT, _provenance
 
+# The ledger follows ONE closure solution: the averages over neighbouring
+# whole-number counts (#2280) are off, all other default widths on.
+_COUNTS_OFF = dict(timec_clip_width_s=0.0, timec_count_width=0.0, substep_count_width=0.0,
+                   substep_limit_width=0.0, closure_lcl_width=0.0)
 _RUN_PROVENANCE = _provenance()
 _PROBE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 _CORE_SHA256 = hashlib.sha256(Path(kfe.__file__).read_bytes()).hexdigest()
+
+
+@pytest.fixture(autouse=True)
+def _clear_jax_caches():
+    """One process otherwise runs out of LLVM code memory (test_kf_eta_rule5_local.py)."""
+    yield
+    jax.clear_caches()
 
 
 def _subsidence_work(fxm, z, timec, emsd, gravity, inc, kk):
@@ -45,35 +58,35 @@ def _instrumented():
     path = Path(kfe.__file__)
     original = path.read_text()
     src = original
-    anchor = '        TG=T0, QG=Q0, KLCL=KLCL,'
+    anchor = '            TG=T0, QG=Q0, KLCL=KLCL,'
     assert src.count(anchor) == 1
-    src = src.replace(anchor, '        audit=jnp.zeros((16, NP), dtype),\n' + anchor)
-    anchor = '    def advect(X, src, OMG, FXM, nstep, dtime):\n'
+    src = src.replace(anchor, '            audit=jnp.zeros((16, NP), dtype),\n' + anchor)
+    anchor = '\n        def advect(X, src, OMG, FXM, nstep, dtime):\n'
     assert src.count(anchor) == 1
-    replay = '''    def energy_transport(X, src, OMG, FXM, nstep, dtime):
-        def step(c, s):
-            state, total = c
-            nxt = _upstream_step(state, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD, uw)
-            pure = _upstream_step(state, OMG, FXM, inc, LTOPD, kk,
-                                  lambda fin, fout: fin - fout, dtime, EMSD, uw)
-            return (jnp.where(s < nstep, nxt, state),
-                    total + jnp.where(s < nstep, pure - state, 0.0)), None
-        (_, total), _ = jax.lax.scan(step, (X, zf),
-                                   jnp.arange(_MAX_SUBSTEPS, dtype=i32))
-        return total
-
+    replay = '''
+        def energy_transport(X, src, OMG, FXM, nstep, dtime):
+            def step(c, s):
+                state, total = c
+                nxt = _upstream_step(state, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD, uw)
+                pure = _upstream_step(state, OMG, FXM, inc, LTOPD, kk,
+                                      lambda fin, fout: fin - fout, dtime, EMSD, uw)
+                return (jnp.where(s < nstep, nxt, state),
+                        total + jnp.where(s < nstep, pure - state, 0.0)), None
+            (_, total), _ = jax.lax.scan(step, (X, zf),
+                                       jnp.arange(_MAX_SUBSTEPS, dtype=i32))
+            return total
 '''
     src = src.replace(anchor, replay + anchor)
-    anchor = '        THTAG = THPA\n'
+    anchor = '            THTAG = THPA\n'
     assert src.count(anchor) == 1
     src = src.replace(anchor, '''
-        audit_trth = energy_transport(jnp.where(inc, THTA0, 0.0), th_src,
-                                        OMG, FXM, NSTEP, DTIME)
-        audit_trq = energy_transport(jnp.where(inc, Q0, 0.0), q_src,
-                                       OMG, FXM, NSTEP, DTIME)
+            audit_trth = energy_transport(jnp.where(inc, THTA0, 0.0), th_src,
+                                            OMG, FXM, NSTEP, DTIME)
+            audit_trq = energy_transport(jnp.where(inc, Q0, 0.0), q_src,
+                                           OMG, FXM, NSTEP, DTIME)
 ''' + anchor)
     for suffix in ('B4s', 'B4'):
-        indent = '            ' if suffix == 'B4s' else '        '
+        indent = '                ' if suffix == 'B4s' else '            '
         line = indent + 'n["TG"] = _w(a, TG, c["TG"])  # kfsw: ' + suffix + '\n'
         assert src.count(line) == 1
         expressions = [
@@ -89,11 +102,11 @@ def _instrumented():
         added += ''.join(indent + '    ' + e + ',\n' for e in expressions)
         added += indent + ']), c["audit"])\n'
         src = src.replace(line, line + added)
-    anchor = '        dtdt=fin(DTDT)[sl],'
+    anchor = '            dtdt=fin(DTDT)[sl],'
     assert src.count(anchor) == 1
-    src = src.replace(anchor, '''        audit=fin(C["audit"]), audit_ice=fin(QIG + QSG)[sl],
-        audit_keep=fin(1.0 - C["R"] if soft_cl else jnp.ones((), dtype)),
-        audit_timec=fin(TIMEC),
+    src = src.replace(anchor, '''            audit=fin(C["audit"]), audit_ice=fin(QIG + QSG)[sl],
+            audit_keep=fin(1.0 - C["R"] if soft_cl else jnp.ones((), dtype)),
+            audit_timec=fin(TIMEC),
 ''' + anchor)
     lines = iter(src.splitlines())
     assert all(any(line == old for line in lines) for old in original.splitlines())
@@ -180,7 +193,7 @@ def _ratios(residual, denominator):
                                 if oracle._meta(dict(np.load(oracle._FIX)), a)["warm_rain"]])
 def test_energy_operator_ledger(monkeypatch, mode, arm):
     fx = dict(np.load(oracle._FIX))
-    sm = {"hard": kfe.KF_HARD, "previous": _PREVIOUS, "default": _DEFAULT}[mode]
+    sm = {"hard": kfe.KF_HARD, "previous": _PREVIOUS, "default": _DEFAULT}[mode]._replace(**_COUNTS_OFF)
     plain = oracle._run_core(fx, arm, smoothing=sm)
     monkeypatch.setattr(oracle, "kf_eta_para", _instrumented().kf_eta_para)
     o = oracle._run_core(fx, arm, smoothing=sm)
@@ -301,28 +314,35 @@ def test_prescribed_subsidence_control_rejects_wrong_work(monkeypatch):
 @pytest.mark.parametrize("mode", ["hard", "default"])
 @pytest.mark.parametrize("arm", ["L_nat_w0", "L_nat_w05", "L_nat_w05_dt360",
                                 "L_nat_w05_t1", "L_u20_w05"])
-def test_wrapper_adds_no_resolvable_energy_residual(mode, arm):
-    """Measure the existing wrapper seam on the five supported oracle arms.
+def test_wrapper_closes_the_core_energy_residual(mode, arm):
+    """Host column energy at the wrapper seam (#3102), W/m2.
 
-    This tests the documented unchanged humidity input, not an alternative
-    conversion between mixing ratio and specific humidity.
+    "off" passes on the core's residual unchanged, for the core run on the
+    wrapper's inputs (mixing ratio, dry layer mass); "exact" removes it and
+    reports it.  Prints both per column (the before/after figure's data).
     """
     fx = dict(np.load(oracle._FIX))
-    _, x = oracle._wrapper_inputs(fx, arm)
-    cfg = oracle._WRF if mode == "hard" else oracle._WRF_DEFAULT
-    cfg = cfg._replace(enable_rh_trigger_perturb=not arm.endswith("t1"))
-    out, _ = oracle.kain_fritsch_convection(**x, config=cfg)
-    sm = kfe.KF_HARD if mode == "hard" else _DEFAULT
-    core = oracle._run_core(fx, arm, smoothing=sm)
+    m, x = oracle._wrapper_inputs(fx, arm)
+    cfg = (oracle._WRF if mode == "hard" else oracle._WRF_DEFAULT)._replace(
+        enable_rh_trigger_perturb=m["trigger"] == 3)
     mass = (fx["p_half"][:, 1:] - fx["p_half"][:, :-1]) / constants.g
-    got = np.sum(mass * (constants.c_pd * np.asarray(out.dT_dt)
-                         + constants.L_v * np.asarray(out.dq_v_dt)), axis=-1)
-    args = _args(fx)
-    _, _, want, bound = _budgets(core, args)
-    # Same 1e-10 oracle accuracy, scaled by the gross host-energy terms.
-    allowance = oracle._TOL * bound / (64 * np.finfo(np.float64).eps)
-    assert np.all(np.abs(got - want) <= allowance), (got, want, allowance)
-    # Created heat in the actual wrapper output must fail that same gate.
-    planted = got + np.sum(mass, axis=-1) * constants.c_pd * 1e-6
-    assert np.all(np.abs(planted - want) > allowance)
-    print("WRAPPER_RESIDUAL_DIFFERENCE", mode, arm, (got - want).tolist())
+    dry = 1.0 - fx["q"]
+
+    def host(dT, dq):
+        heat, lat = mass * constants.c_pd * np.asarray(dT), mass * constants.L_v * np.asarray(dq)
+        return (heat + lat).sum(axis=-1), (np.abs(heat) + np.abs(lat)).sum(axis=-1)
+
+    out = {c: oracle.kain_fritsch_convection(**x, config=cfg._replace(wrf_enthalpy_correction=c))[0]
+           for c in ("off", "exact")}
+    off, scale = host(out["off"].dT_dt, out["off"].dq_v_dt)
+    exact, _ = host(out["exact"].dT_dt, out["exact"].dq_v_dt)
+    core = oracle._run_core({**fx, "q": fx["q"] / dry, "rhoe_L_bu": fx["rhoe_L_bu"] * dry[:, ::-1]},
+                            arm, smoothing=kfe.KF_HARD if mode == "hard" else _DEFAULT)
+    want, _ = host(np.asarray(core["dtdt"])[:, ::-1], np.asarray(core["dqdt"])[:, ::-1] * dry)
+    assert np.all(np.abs(off - want) <= oracle._TOL * scale), (off, want)
+    assert np.all(np.abs(exact) <= 64 * np.finfo(np.float64).eps * scale), exact
+    np.testing.assert_allclose(np.asarray(out["exact"].energy_correction), -off,
+                               rtol=1e-9, atol=1e-9)
+    assert np.abs(off).max() > 1.0
+    print("WRAPPER_ENERGY", json.dumps(dict(mode=mode, arm=arm, off_Wm2=off.tolist(),
+                                            exact_Wm2=exact.tolist())))

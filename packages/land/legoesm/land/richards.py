@@ -223,6 +223,8 @@ class RichardsOutput(NamedTuple):
     water_created: jnp.ndarray  # (ncol,) remaining signed budget residual [m]:
     #   dStorage - (flux_top - sum(sink dz) - runoff) dt - refill
     converged: jnp.ndarray     # (ncol,) bool; False = last iterate kept (residual in water_created)
+    refill_roots: jnp.ndarray  # (ncol,) the part of ``refill`` that the root sink drew [m], in
+    #   proportion to its share of the draws on the layers at the floor
 
 
 def psi_on_curve(psi, theta, active, hydro_config: SoilHydraulicsConfig,
@@ -660,7 +662,12 @@ def solve_richards(
             theta_try = theta_from_psi(jnp.maximum(psi_m + dpsi, _psi_dry_floor), hydro_config)
         else:
             theta_try = jnp.clip(theta_m + C_m * dpsi, _theta_floor, _theta_cap(h_s_m + dh_s))
-        dse_try = jnp.max(jnp.abs(theta_try - theta_m) / theta_span, axis=1)
+        # The largest change is picked by its layer.  JAX divides the slope of jnp.max by the
+        # number of layers equal to the maximum, which is 0 where the compiler rounds the
+        # changes differently in the two places it computes them (0 / 0 = NaN).
+        dse_layer = jnp.abs(theta_try - theta_m) / theta_span
+        dse_try = jnp.take_along_axis(
+            dse_layer, jnp.argmax(dse_layer, axis=1, keepdims=True), axis=1)[:, 0]
         # limit / max(dse, limit): equals min(1, limit/dse) without a tiny-
         # denominator division whose float32 VJP overflows (0 * inf = NaN).
         lam = richards_config.max_dse_per_iter / jnp.maximum(
@@ -855,9 +862,11 @@ def solve_richards(
     created = _budget(theta_final)
     # Only draws on layers the floor clamp holds can have been refilled.
     pinned = (psi_final <= _psi_dry_floor).astype(created.dtype)       # (ncol, nlayers)
-    draw = (jnp.maximum(-flux_top, 0.0) * pinned[:, 0]
-            + jnp.sum(jnp.maximum(sink, 0.0) * dz[None, :] * pinned, axis=1)) * dt
+    draw_roots = jnp.sum(jnp.maximum(sink, 0.0) * dz[None, :] * pinned, axis=1)
+    draw = (jnp.maximum(-flux_top, 0.0) * pinned[:, 0] + draw_roots) * dt
     refill = jnp.clip(created, 0.0, draw)
+    drawn = draw > 0.0
+    refill_roots = jnp.where(drawn, refill * draw_roots * dt / jnp.where(drawn, draw, 1.0), 0.0)
     excess = jnp.maximum(created - refill, 0.0)
     deficit = jnp.maximum(-created, 0.0)    # refill = 0 whenever created < 0
     # Unsaturated layers only (psi below the saturation head, see
@@ -924,6 +933,7 @@ def solve_richards(
         refill=refill,
         water_created=water_created,
         converged=converged,
+        refill_roots=refill_roots,
     )
 
 

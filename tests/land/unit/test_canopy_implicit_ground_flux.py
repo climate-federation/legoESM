@@ -17,6 +17,8 @@ Tests:
   scheme's own residual, and the soil receives G - lambda (T_new - T_ref);
 * with the flag off nothing changes: no conductance, no reference, the plain
   explicit solve.
+* the repeated guess of the ground temperature settles over thin snow, whose skin
+  warms many times as much per W/m2 as soil, and forgets where it started.
 float64.
 """
 from __future__ import annotations
@@ -185,6 +187,67 @@ def test_conductance_matches_a_finite_difference():
     assert float(lam_part) > float(lam)
 
 
+def _guessed_ground(warming, start, base=262.0):
+    """The scheme over ground whose skin ends the step at ``base`` + ``warming`` [K per W/m2]
+    times its heat flux; the guesses of that temperature begin at ``start``.  Eight columns:
+    bare or under leaves, wind 2 to 12 m/s."""
+    from legoesm.land.boundary_data.gap_fill import bare_canopy_params
+    from legoesm.land.surface_scheme import compute_two_leaf_canopy_fluxes
+    leaves = jnp.repeat(jnp.asarray([0.0, 2.0]), 4)
+    return compute_two_leaf_canopy_fluxes(
+        T_soil_top=start, forcing=_forcing(8, T=268.0, q=0.002, sw=300.0),
+        canopy_config=TwoLeafCanopyConfig(max_iters=60), land_config=MultiLayerLandConfig(),
+        canopy_params=bare_canopy_params(8)._replace(LAI=leaves, hc=0.1 + 2.0 * leaves),
+        w_frac_rz=jnp.ones(8), wind_speed=jnp.asarray([2.0, 5.0, 8.0, 12.0] * 2),
+        wind_dir_x=jnp.ones(8), wind_dir_y=jnp.zeros(8),
+        soil_thermal_fn=lambda G, dt: base + warming * G, dt=3600.0, thin_ground=True)
+
+
+def test_guess_over_thin_snow_settles_and_forgets_its_start():
+    """The last guess is the temperature the ground answers with, and does not hang on the
+    first.  With the fixed step alone the guesses run apart: up to 70 K off here, and a slope
+    to the first guess of up to 20.  Every step hands that slope on to the next: over half a
+    year it reached 1e48 at the worst of 8 boreal places."""
+    def last_guess(start):
+        out = _guessed_ground(0.45, start)
+        return out.surface_conductance_T_ref.sum(), (
+            out.surface_conductance_T_ref, out.G_soil, out.surface_conductance)
+
+    slope, (guess, flux, conductance) = jax.jit(jax.grad(last_guess, has_aux=True))(
+        jnp.full(8, 262.0))
+    miss = (262.0 + 0.45 * flux - guess) / (1.0 + 0.45 * conductance)
+    assert float(jnp.max(jnp.abs(miss))) < 0.05
+    assert float(jnp.max(jnp.abs(slope))) < 0.05
+
+
+def test_ground_that_does_not_answer_keeps_the_fixed_step():
+    """The secant step would be the longer one (here 1), so the fixed one stays."""
+    out = jax.jit(lambda start: _guessed_ground(0.0, start))(jnp.full(8, 270.0))
+    np.testing.assert_allclose(out.surface_conductance_T_ref, 262.0 + 8.0 * 0.85**5, rtol=1e-14)
+
+
+@pytest.mark.parametrize("snow, thin", [("bulk", False), ("node", True), ("layered", True)])
+def test_snow_with_its_own_temperature_is_thin_ground(monkeypatch, snow, thin):
+    """The land step asks for the secant step over the snow layers and over the one-layer node;
+    bulk snow leaves the soil bare to the canopy and keeps the fixed step."""
+    class Asked(Exception):
+        pass
+
+    def scheme(*, thin_ground, **_):
+        raise Asked(thin_ground)
+
+    monkeypatch.setattr(ml, "compute_two_leaf_canopy_fluxes", scheme)
+    cfg = _cfg(True)._replace(snow_scheme="layered" if snow == "layered" else "bulk")
+    cfg = cfg._replace(thermal=cfg.thermal._replace(snow_insulation=snow == "node"))
+    state = ml.init_multilayer_land_state(1, cfg, T_init=260.0)._replace(snow_depth=jnp.full(1, 5.0))
+    if snow == "layered":
+        state = ml.seed_snow_layers(state, cfg)
+    with pytest.raises(Asked) as asked:
+        ml.step_multilayer_land_with_diagnostics(
+            state, _forcing(1, T=265.0, q=0.001), cfg, 1.0, 1800.0, lat=jnp.full(1, 0.9))
+    assert asked.value.args == (thin,)
+
+
 def _converged_column(cc):
     """One converged column with leaves (LAI 1.0, C4 grass), the bundle built
     the way test_canopy_solver_grad builds it."""
@@ -255,6 +318,76 @@ def test_singular_canopy_air_jacobian_gives_finite_gradient(monkeypatch):
     g = jax.grad(lambda ts: S.ground_heat_conductance(
         x, bundle._replace(Ts_bc=ts), cc, jnp.array(True)))(bundle.Ts_bc)
     assert np.isfinite(float(g))
+
+
+@pytest.mark.parametrize("singular_value", [1.0, 1e-6])
+def test_guarded_two_by_two_matches_vendor_on_batches(monkeypatch, singular_value):
+    from collections import namedtuple
+    from legoesm.land.canopy import solver as S
+
+    cfg = TwoLeafCanopyConfig()
+    Bundle = namedtuple("Bundle", "Ts_bc")
+    rng = np.random.default_rng(16)
+    u, _ = np.linalg.qr(rng.normal(size=(8, 2, 2)))
+    v, _ = np.linalg.qr(rng.normal(size=(8, 2, 2)))
+    matrices = jnp.asarray((u * [1., singular_value]) @ np.swapaxes(v, -1, -2))
+    ft = jnp.asarray([0.3, -0.8])
+    ga = jnp.asarray([1.2, 0.1])
+    gt = -2.
+
+    def conductance(matrix, converged):
+        # Patch only the physical equations; exercise the production guard and
+        # guarded solve with exact, controllable Jacobians.
+        def residual(xx, b, **kwargs):
+            return jnp.concatenate((jnp.zeros(4), matrix @ xx[4:6] + ft * b.Ts_bc))
+        def forward(xx, b, *args):
+            return {"G": ga @ xx[4:6] + gt * b.Ts_bc}
+        with monkeypatch.context() as mp:
+            mp.setattr(S, "_canopy_residual", residual)
+            mp.setattr(S, "canopy_forward", forward)
+            return S.ground_heat_conductance(jnp.ones(6), Bundle(jnp.array(300.)),
+                                             cfg, converged)
+
+    # A finite inverse action can lose cond(A)*epsilon in the ill-conditioned
+    # case. A real-state canopy parity threshold remains pending January data.
+    old = -(gt - jnp.einsum("i,bi->b", ga, jax.vmap(jnp.linalg.solve)(
+        matrices, jnp.broadcast_to(ft, (8, 2)))))
+    new = jax.jit(jax.vmap(lambda m: conductance(m, jnp.array(True))))(matrices)
+    # Reuse the pre-existing one-step fp64 solve tolerances. This does not
+    # establish a production canopy flux/temperature acceptance threshold.
+    np.testing.assert_allclose(new, old, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(jax.vmap(lambda m: conductance(m, jnp.array(False)))(
+        matrices), -gt, rtol=0, atol=1e-12)
+    for matrix in (jnp.zeros((2, 2)), jnp.full((2, 2), jnp.nan),
+                   jnp.full((2, 2), jnp.inf)):
+        assert float(conductance(matrix, jnp.array(True))) == -gt
+
+
+def test_restored_qr_keeps_the_applied_energy_budget(monkeypatch):
+    _, _, r, so, applied, _, _ = _step(monkeypatch, True)
+    assert bool(jnp.all(so.converged)) and int(so.n_held) == 0
+    defect = np.asarray(so.Rn_ext - r.shflx - r.lhflx - applied - so.residual_ext)
+    np.testing.assert_allclose(defect, 0, rtol=0, atol=1e-9)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(defect - 1., 0, rtol=0, atol=1e-9)
+
+
+def test_restored_qr_preserves_storage_budgets(monkeypatch):
+    dz = jnp.asarray(make_soil_grid(_cfg(True).soil_grid).dz)
+    st, new, r, so, applied, _, _ = _step(monkeypatch, True)
+    assert bool(jnp.all(so.converged)) and int(so.n_held) == 0
+    energy = so.Rn_ext - r.shflx - r.lhflx - applied - so.residual_ext
+    np.testing.assert_allclose(energy, 0, rtol=0, atol=1e-9)
+    # Same soil+pond storage and water exchange as the previous paired test.
+    before = constants.rho_water * (
+        jnp.sum(dz * st.theta_soil, axis=-1) + st.surface_water)
+    after = constants.rho_water * (
+        jnp.sum(dz * new.theta_soil, axis=-1) + new.surface_water)
+    exchange = -1800.0 * (r.surface_mass_flux + new.runoff_surface + new.runoff_subsurface)
+    water = after - before - exchange
+    np.testing.assert_allclose(water, 0, rtol=0, atol=1e-3)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(water + 1., 0, rtol=0, atol=1e-3)
 
 
 def test_unconverged_columns_close_with_the_implicit_flux(monkeypatch):

@@ -605,7 +605,8 @@ def _sigma_dlnps_dt(total, sigma_coord):
 
 
 def spectral_host_omega(state, grid, sigma_coord, fields):
-    """Native PE pressure velocity on full levels [Pa/s]."""
+    """Native PE pressure velocity Dp/Dt on full levels [Pa/s]: the continuity
+    part and ``v . grad p``, which the T equation adds on its own."""
     lnps_hat = state.lnps_hat.data
     # Use the same bounded pressure and divergence as the dynamical RHS.
     p_s = jnp.exp(soft_clip_lnps(sh_synthesis(grid, lnps_hat)))
@@ -615,10 +616,12 @@ def spectral_host_omega(state, grid, sigma_coord, fields):
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         mass_flux, dlnps_dt = _hybrid_continuity(
             fields["div"], dp_from_hybrid(sigma_coord, p_s), p_s, v_grad_lnps, sigma_coord)
-        return compute_omega_hybrid(mass_flux, p_s, p_s * dlnps_dt, sigma_coord)
+        return (compute_omega_hybrid(mass_flux, p_s, p_s * dlnps_dt, sigma_coord)
+                + sigma_coord.B_full * p_s[..., None] * v_grad_lnps)
     sigma_dot, total = _compute_sigma_dot_gaussian(fields["div"] + v_grad_lnps, sigma_coord)
-    return _compute_omega_gaussian(
+    return (_compute_omega_gaussian(
         sigma_dot, p_s, p_s * _sigma_dlnps_dt(total, sigma_coord), sigma_coord)
+            + sigma_coord.sigma_full * p_s[..., None] * v_grad_lnps)
 
 
 def _tracer_global_mass(q, dp, area_w):
@@ -1556,9 +1559,8 @@ def apply_spectral_filter_to_state(state, spectral_filter, *,
     spectral_filter : jax.Array, shape (n_sh,)
         Multiplicative filter per spectral coefficient.
     filter_lnps : bool
-        Also filter ``lnps_hat`` (legacy behaviour). Only the SFNO
-        state-update path keeps this on, because its shipped checkpoints were
-        trained and scored under it.
+        Also filter ``lnps_hat`` (legacy behaviour), for SFNO emulators whose
+        weights were trained under it (``SFNOPrimitiveEquationConfig.filter_lnps``).
     """
     sf_3d = spectral_filter[:, None]  # (n_sh, 1) for 3D fields
     sf_2d = spectral_filter           # (n_sh,) for 2D fields

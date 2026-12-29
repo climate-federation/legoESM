@@ -107,6 +107,7 @@ from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
     interp_to_v_points,
     interp_to_v_points_multi,
     latlon_cgrid_ocean_baroclinic_tendencies,
+    refuse_weno_with_nemo_stage,
     latlon_cgrid_explicit_tracer_sources,
     nemo_bottom_drag_rate_faces,
     nemo_drg_residual_increment,
@@ -5144,21 +5145,20 @@ class LatLonCGridOceanModel:
                 "wzv_call2_evaluation='nemo_literal' requires "
                 "zad_qco_evaluation='nemo_literal'; second hdiv and "
                 "barotropic Kaa r3t are an inseparable QCO operand pair")
-        # Reject centered_full / nemo_advective + adaptive-implicit vertadv:
+        # Reject centered_full + adaptive-implicit vertadv:
         # the adaptive-implicit path (ln_zad_Aimp) replaces the explicit
         # in-tendency vertical momentum advection ENTIRELY with an upwind
         # backward-Euler solve at the step level, so an explicit-stage
         # option here would be a silent no-op.  Fail fast rather than mislead.
         # nemo_advective IS supported: the step-level adaptive stage takes it
         # as its explicit part (NEMO ln_dynadv_vec + ln_zad_Aimp).
-        if (_vert_mom_scheme == "nemo_advective"
-                and getattr(config, "adaptive_implicit_vertadv", False)
+        if (getattr(config, "adaptive_implicit_vertadv", False)
                 and config.barotropic.barotropic_solver == "implicit_unsplit"):
             raise ValueError(
-                "vertical_momentum_scheme='nemo_advective' with "
                 "adaptive_implicit_vertadv=True is not threaded through the "
-                "implicit_unsplit step (it skips the adaptive stage), so dynzad "
-                "would never be applied. Use barotropic_solver='implicit_cn'.")
+                "implicit_unsplit step (it skips the adaptive stage), so the "
+                "vertical momentum advection would never be applied. Use "
+                "barotropic_solver='implicit_cn'.")
         if (_vert_mom_scheme == "centered_full"
                 and getattr(config, "adaptive_implicit_vertadv", False)):
             raise ValueError(
@@ -5169,6 +5169,7 @@ class LatLonCGridOceanModel:
                 "step level), so the explicit tendency would never be "
                 "applied. Choose one.",
             )
+        refuse_weno_with_nemo_stage(config)
 
         # The lat-lon C-grid applies OceanSurfaceForcing.tau/q_net/salt DIRECTLY
         # in its dynamics (+ the freshwater= arg for eta + virtual salt), so it
@@ -6774,9 +6775,8 @@ class LatLonCGridOceanModel:
             precision (verified by
             ``tests/ocean/unit/test_momentum_diagnostics_closure.py``)
             UNLESS ``config.adaptive_implicit_vertadv`` is set, in which
-            case ``vertadv_{u,v}`` is a diagnostic-only start-of-step
-            estimate excluded from ``du_dt`` and the closure becomes
-            ``Σ (components except vertadv) == du_dt`` (see
+            case ``du_dt`` holds only the depth mean of the start-of-step
+            estimate ``vertadv_{u,v}`` (see
             ``MomentumTendencyDiagnostics`` and
             ``latlon_cgrid_ocean_baroclinic_tendencies`` docstrings).
 
@@ -10639,13 +10639,14 @@ class LatLonCGridOceanModel:
         #     limit and amplifies a spurious ``w`` super-exponentially in
         #     thin cells (the OMIP cold-start "vertadv" runaway).  When
         #     ``config.adaptive_implicit_vertadv`` is set, the PE tendency
-        #     skips that explicit term and it is applied here instead,
+        #     keeps only the depth mean of that term (zero for a flux form)
+        #     and the rest is applied here instead,
         #     after the barotropic solve, on the barotropic-consistent
         #     ``w_baro`` (the same vertical velocity that advects tracers).
-        #     It acts on the baroclinic perturbation ``u' = u - U_bar``
-        #     (depth-mean removed — the barotropic mode is owned by the
-        #     barotropic solver), exactly like the explicit scheme, then
-        #     restores ``U_bar``.  Unconditionally stable + conservative.
+        #     The depth-mean current is owned by the barotropic solver, so the
+        #     stage never changes it: the advective forms act on the full
+        #     velocity and the depth mean of their increment is taken out; the
+        #     flux form acts on ``u' = u - U_bar``.  Unconditionally stable.
         #     No-op (and bit-exact) when the flag is off.
         #     SKIPPED under the prescribed-flow lever: this block is
         #     momentum-ONLY (it rewrites state_new.u/v, which the lever pins),
@@ -10667,6 +10668,17 @@ class LatLonCGridOceanModel:
             v_face_active = jnp.broadcast_to(v_mask_3d_tracer, v_3d.shape)
             _vertical_scheme = getattr(
                 _cfg_b, "vertical_momentum_scheme", "upwind_perturbation")
+
+            # An advective form has a non-zero column integral, and this
+            # stage runs AFTER the barotropic solve (NEMO feeds dynzad's
+            # depth mean to dynspg_ts). Remove the stage's depth-mean
+            # change so transport stays consistent with eta.
+            def _keep_depth_mean(new, old, h, act):
+                hw = h * act
+                d = jnp.sum((new - old) * hw, -1, keepdims=True) / jnp.maximum(
+                    jnp.sum(hw, -1, keepdims=True), 1e-10)
+                return new - d * act
+
             if _vertical_scheme == "nemo_up3":
                 # NEMO dynadv_up3 advects full uu/vv.  Its adaptive split
                 # partitions only the vertical transport (stprk3_stg.F90:
@@ -10681,7 +10693,7 @@ class LatLonCGridOceanModel:
             elif _vertical_scheme == "nemo_advective":
                 # NEMO dynzad on the FULL velocity with e1e2t-weighted w at the
                 # faces (same construction as the in-tendency nemo_advective
-                # branch); Courant split from the plain face w.
+                # branch), also in the Courant split and the implicit share.
                 _area_w = _grid.area_T[..., jnp.newaxis] * w_baro
                 _zad_mask = getattr(_cfg_b, "zad_bottom_face_mask", "min_rule")
                 u_adv = adaptive_implicit_vertical_momentum_advection(
@@ -10696,17 +10708,16 @@ class LatLonCGridOceanModel:
                     bottom_face_mask_mode=_zad_mask,
                     w_area_half=interp_cell_to_vface(_area_w, _grid),
                     face_area=(_grid.dx_v * _grid.dy_v)[..., jnp.newaxis])
-                # The advective form has a non-zero column integral, and this
-                # stage runs AFTER the barotropic solve (NEMO feeds dynzad's
-                # depth mean to dynspg_ts). Remove the stage's depth-mean
-                # change so transport stays consistent with eta.
-                def _keep_depth_mean(new, old, h, act):
-                    hw = h * act
-                    d = jnp.sum((new - old) * hw, -1, keepdims=True) / jnp.maximum(
-                        jnp.sum(hw, -1, keepdims=True), 1e-10)
-                    return new - d * act
                 u_adv = _keep_depth_mean(u_adv, u_3d, h_u_old, u_face_active)
                 v_adv = _keep_depth_mean(v_adv, v_3d, h_v_old, v_face_active)
+            elif _cfg_b.momentum_advection == "vector_invariant":
+                u_adv, v_adv = (_keep_depth_mean(
+                    adaptive_implicit_vertical_momentum_advection(
+                        vel, w_half, h_old, dt, face_active=active,
+                        explicit_scheme="upwind_advective"),
+                    vel, h_old, active) for vel, w_half, h_old, active in (
+                        (u_3d, w_u_half, h_u_old, u_face_active),
+                        (v_3d, w_v_half, h_v_old, v_face_active)))
             else:
                 u_adv = adaptive_implicit_vertical_momentum_advection(
                     u_3d - U_bar, w_u_half, h_u_old, dt,
@@ -14503,8 +14514,8 @@ class LatLonCGridOceanModel:
                     _tke_p_sh2 = _tke_p_sh2_result
                 _kprof = compute_vertical_K_profiles(
                     cc_state, _zc, surface_forcing, physics_config,
-                    A_v_background=float(_cfg_b.A_v),
-                    K_v_background=float(_cfg_b.K_v),
+                    A_v_background=_cfg_b.A_v,
+                    K_v_background=_cfg_b.K_v,
                     eos_fn=_vmix_eos_fn,
                     tke_old=tke_old,
                     dt_tke=(tke_rn_dt if (
@@ -14578,8 +14589,8 @@ class LatLonCGridOceanModel:
             else:
                 K_v_cell, A_v_cell = compute_vertical_K_profiles(
                     cc_state, _zc, surface_forcing, physics_config,
-                    A_v_background=float(_cfg_b.A_v),
-                    K_v_background=float(_cfg_b.K_v),
+                    A_v_background=_cfg_b.A_v,
+                    K_v_background=_cfg_b.K_v,
                     eos_fn=_vmix_eos_fn,
                     # ePBL's per-timestep energy budget takes the same step
                     # dt CATKE gets above (dt_mom: leapfrog 2*dt, dt on the

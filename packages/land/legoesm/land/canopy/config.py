@@ -13,12 +13,14 @@ Aerodynamic parameters from Ryu et al. (2011) / DifferBESS defaults.
 from __future__ import annotations
 
 import math
+from numbers import Real
 from typing import NamedTuple
 
 import jax
 
 from legoesm.core.smooth import validate_smoothing_width
 from legoesm.land.canopy.sif import SIFConfig
+from legoesm.land.surface_params import N_PFT_CLM5
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +124,11 @@ PFT_LEAF_WIDTH: dict[str, float] = {
     "WET": 0.02,
 }
 
+# CLM5's leaf boundary layer, the same for all plant types (clm5_params.c171117: cv, dleaf):
+# transfer coefficient [m s-0.5] and leaf width [m].  Exchange 1.7 times weaker than with
+# ``CanopyConfig.cv`` = 0.0135 and 0.025 m.
+CLM5_LEAF_CV, CLM5_LEAF_WIDTH = 0.01, 0.04
+
 # --- Leaf optics per PFT for the two-stream shortwave (CLM5 Tech Note Table 2.3.1) ---
 # (rho_vis, tau_vis, rho_nir, tau_nir, chi_L): leaf reflectance / transmittance per
 # band and the Ross-Goudriaan leaf-angle index, exactly as DifferBESS
@@ -168,8 +175,12 @@ PFT_CANOPY_HEIGHT: dict[str, float] = {
 # ---------------------------------------------------------------------------
 # Valid values for the static leaf-gas-exchange dispatch field.  Kept next to
 # the config so the fail-early validator and the config default cannot drift.
-_VALID_STOMATAL_MODELS = ("ball_berry", "medlyn")
-VALID_SW_SCHEMES = ("ryu", "two_stream")
+_VCMAX25_SCALE_MAX = 5.0   # sanity bound on a factor on leaf capacity
+_VALID_STOMATAL_MODELS = ("ball_berry", "medlyn", "ball_berry_clm", "medlyn_clm")
+# CLM's forms: CO2 and humidity at the leaf surface, behind the leaf boundary layer
+LEAF_SURFACE_STOMATA = ("ball_berry_clm", "medlyn_clm")
+VALID_PLANT_CONSTANTS = ("calibrated", "clm5")
+VALID_SW_SCHEMES = ("ryu", "two_stream", "clm5")
 VALID_LE_MODULES = ("BT", "PM")
 
 # Valid values for the CLM-ML canopy-airspace turbulence dispatch field
@@ -197,6 +208,17 @@ RH_CAP_WIDTH_MAX = 0.1
 ZETA_CAP_WIDTH_MAX = 0.1
 
 
+def validate_vcmax25_scale(scale) -> None:
+    """``None``, or a tuple (the config must stay hashable) of one factor in (0, 5] per CLM5 plant type."""
+    if scale is None:
+        return
+    if (not isinstance(scale, tuple) or len(scale) != N_PFT_CLM5
+            or any(isinstance(x, bool) or not isinstance(x, Real) or not 0.0 < x <= _VCMAX25_SCALE_MAX
+                   for x in scale)):
+        raise ValueError(f"vcmax25_scale_per_pft must be a tuple of {N_PFT_CLM5} numbers in (0, {_VCMAX25_SCALE_MAX:g}] "
+                         f"(CLM5 plant-type order), got {scale!r}")
+
+
 class CanopyConfig(NamedTuple):
     """Physics settings for the canopy energy balance solver."""
 
@@ -218,9 +240,13 @@ class CanopyConfig(NamedTuple):
     # Stomatal conductance model used inside the leaf energy balance
     # closure.  "ball_berry" interprets ``m``/``b0`` as Ball-Berry slope
     # and intercept; "medlyn" interprets ``m`` as the Medlyn g1 slope
-    # [kPa^0.5] and ``b0`` as g0 [mol/m2/s].  Captured as a static
-    # Python string via functools.partial — never traced.
-    stomatal_model: str = "ball_berry"      # "ball_berry" | "medlyn"
+    # [kPa^0.5] and ``b0`` as g0 [mol/m2/s]; "ball_berry_clm" is Ball-Berry
+    # with CO2 and humidity at the leaf SURFACE, behind the leaf boundary
+    # layer, as CLM solves it ("ball_berry" takes both from the canopy air);
+    # "medlyn_clm" is Medlyn that way, as CLM5 (dry soil lowers the leaf
+    # capacity, not the slope).
+    # Captured as a static Python string via functools.partial — never traced.
+    stomatal_model: str = "ball_berry"      # one of _VALID_STOMATAL_MODELS
     use_ta_for_photosynthesis: bool = False  # use Ta (True) or Tf (False) for photosynthesis
     # Energy-balance latent-heat cap that keeps the leaf-temperature Newton
     # solve from diverging (NaN leaf T -> NaN fluxes) under hot/dry/high-VPD
@@ -273,7 +299,8 @@ class CanopyConfig(NamedTuple):
     # up marginally).  Also floors gs at b0>0, avoiding the gs->0 Newton
     # degeneracy.  Static Python bool.  Appended (not inserted mid-tuple) so a
     # positional / tuple reconstruction of a pre-field CanopyConfig stays aligned
-    # and defaults this to the legacy True.
+    # and defaults this to the legacy True.  "medlyn_clm" does not read it: in
+    # daylight CLM5 never lowers the intercept with drought.
     stress_b0: bool = True
     # Width [-] of the smooth cap on canopy-air relative humidity used by the
     # stomatal model, RH_c = r - w*softplus((r-1)/w) with r = e/e_sat(Tc),
@@ -314,7 +341,10 @@ class CanopyConfig(NamedTuple):
     # default, ``canopy_shortwave_rt``); "two_stream" = the Sellers (1985) analytic
     # two-stream with CLM5 per-PFT leaf optics and leaf-angle geometry, DifferBESS
     # v10 ``two_stream_shared`` (``canopy_shortwave_two_stream``; needs the
-    # ``leaf_*`` CanopyLandParams).  Static Python string.  Appended at the end.
+    # ``leaf_*`` CanopyLandParams); "clm5" = CLM5's own: the two-stream over the leaf
+    # and stem area above the snow and the snowy ground (``clm5_canopy_light``), the
+    # same area for the exchange of heat, no clumping, longwave extinction 1 per unit
+    # of area (multilayer land only).  Static Python string.  Appended at the end.
     sw_scheme: str = "ryu"
     # Smoothing width [-] of the two-stream clip of the sunlit share of canopy
     # absorption (sunlit / canopy absorbed) to [0, 1] (upstream clips hard).  0 =
@@ -343,6 +373,48 @@ class CanopyConfig(NamedTuple):
     # adjoint. Explicit dependencies of the fallback fluxes still propagate.
     # Use False to differentiate fluxes evaluated at the cold fallback instead.
     fallback_from_last_iterate: bool = True
+    # Scheduling of the canopy solve, same solution: after compact_initial_passes
+    # Newton passes over all columns, those still iterating finish in batches of
+    # compact_batch_size (1.6x faster land step on a 2-degree grid, one A100).
+    # 0 = all columns iterate until the slowest one stops.
+    compact_batch_size: int = 0
+    compact_initial_passes: int = 0
+    # Leaf capacity follows the photoperiod: Vcmax25, and with it every rate
+    # derived from it, times (day length / longest day of the year)^2, CLM4.5
+    # technical note eq. 8.24.  Needs the caller's latitude.  Appended.
+    photoperiod_capacity: bool = False
+    # Stems and dead leaves (``CanopyLandParams.SAI_dom``) belong to the canopy
+    # as in CLM: they take their share of the light, emit longwave and exchange
+    # heat; capacity and transpiration stay those of the leaves.  KNOWN
+    # DIFFERENCE vs CLM: roughness and displacement follow the leaves.  Appended.
+    stems_in_canopy: bool = False
+    # C4 share and leaf capacity are those of all plant types of a cell, each
+    # weighted with its leaf area, instead of the dominant type's.  Read where
+    # the gridded canopy parameters are built.  Appended.
+    plant_mixture: bool = False
+    # Relative smoothing width [-] of the limit that holds wet-leaf evaporation
+    # to the water stored on the leaves (0 = CLM5's hard min, <= 1).  Read only
+    # when a canopy-water or canopy-snow store is on.  Appended.
+    wet_supply_smoothing_width: float = 0.05
+    # Leaf capacity (Vcmax25 of C3 and C4 leaves) of each plant type times this
+    # factor, 17 values in CLM5 order; None = the table's values.  Electron
+    # transport and leaf respiration keep their ratios to it.  Read where the
+    # gridded canopy parameters are built (not by the tower driver).  Appended.
+    vcmax25_scale_per_pft: tuple[float, ...] | None = None
+    # Leaf capacity, stomatal slope and intercept of the plant types, and the width of a
+    # leaf: "calibrated" = this model's own tables; "clm5" = CLM5's
+    # (``boundary_data._internals.plant_lookup_arrays``), for stomatal_model
+    # "medlyn_clm" only.  Read where the gridded parameters are built.  Appended.
+    plant_constants: str = "calibrated"
+    # How many of a cell's plant types, the largest by area, get their own canopy
+    # over the cell's one soil and snow (``CanopyLandParams.tiles``), as in CLM.
+    # 1 = the dominant type stands for the cell.  Appended.
+    n_plant_types: int = 1
+    # Latent heats of the canopy and of the ground and snow below it: False = those at
+    # the surface's temperature (Kirchhoff, 3 % less at 30 degC than at 0); True = CLM5's
+    # constants, their values at freezing, which are the ones the atmosphere counts
+    # vapour with.  Multilayer land only.  Appended.
+    constant_latent_heat: bool = False
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.
@@ -350,7 +422,7 @@ class CanopyConfig(NamedTuple):
         Called at the non-jitted two-leaf entry (``compute_two_leaf_canopy_
         fluxes``) so a typo'd ``stomatal_model`` aborts at land-component setup
         with a clear message, instead of dying deep inside the JAX leaf kernel
-        ``energy_balance._compute_gs_and_ci`` on the first solve/trace (which
+        ``energy_balance.compute_gs_and_ci`` on the first solve/trace (which
         keeps its own raise as a backstop).  Returns ``self`` for chaining.
         """
         if self.stomatal_model not in _VALID_STOMATAL_MODELS:
@@ -376,6 +448,12 @@ class CanopyConfig(NamedTuple):
         if not (isinstance(self.most_n_iters, int) and self.most_n_iters >= 1):
             raise ValueError("most_n_iters must be a positive int, got "
                              f"{self.most_n_iters!r}")
+        for name in ("compact_batch_size", "compact_initial_passes"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be an int >= 0, got {value!r}")
+        if self.compact_batch_size and self.solve_group:
+            raise ValueError("compaction requires solve_group=0")
         if not (isinstance(self.solve_group, int) and self.solve_group >= 0):
             raise ValueError("solve_group must be an int >= 0 (0 = one batch), "
                              f"got {self.solve_group!r}")
@@ -388,9 +466,34 @@ class CanopyConfig(NamedTuple):
             raise ValueError(
                 "two_stream_clip_width must be <= 1 (the smoothing bands at 0 and 1 of "
                 f"the sunlit share would overlap), got {self.two_stream_clip_width!r}")
-        for _f in ("implicit_ground_flux", "fallback_from_last_iterate"):
+        validate_smoothing_width("wet_supply_smoothing_width",
+                                 self.wet_supply_smoothing_width)
+        if self.wet_supply_smoothing_width > 1.0:
+            raise ValueError(
+                "wet_supply_smoothing_width must be <= 1 (a wider band could turn the "
+                f"limit negative), got {self.wet_supply_smoothing_width!r}")
+        for _f in ("implicit_ground_flux", "fallback_from_last_iterate",
+                   "photoperiod_capacity", "stems_in_canopy", "plant_mixture"):
             if not isinstance(getattr(self, _f), bool):
                 raise ValueError(f"{_f} must be a bool, got {getattr(self, _f)!r}")
+        validate_vcmax25_scale(self.vcmax25_scale_per_pft)
+        if self.plant_constants not in VALID_PLANT_CONSTANTS:
+            raise ValueError(f"unknown plant_constants {self.plant_constants!r}; must be "
+                             f"one of {VALID_PLANT_CONSTANTS}")
+        if self.plant_constants == "clm5" and self.stomatal_model != "medlyn_clm":
+            raise ValueError("plant_constants='clm5' holds Medlyn slopes: it needs "
+                             f"stomatal_model='medlyn_clm', got {self.stomatal_model!r}")
+        if self.sw_scheme == "clm5" and self.plant_constants != "clm5":
+            raise ValueError("sw_scheme='clm5' spreads the leaf capacities of "
+                             "plant_constants='clm5' over sunlit and shaded leaves, got "
+                             f"plant_constants={self.plant_constants!r}")
+        if not (type(self.n_plant_types) is int
+                and 1 <= self.n_plant_types <= N_PFT_CLM5):
+            raise ValueError(f"n_plant_types must be an int in 1..{N_PFT_CLM5}, "
+                             f"got {self.n_plant_types!r}")
+        if self.plant_mixture and (self.n_plant_types > 1 or self.plant_constants != "calibrated"):
+            raise ValueError("plant_mixture averages the calibrated constants over a cell's "
+                             "types: not with n_plant_types > 1 or plant_constants='clm5'")
         return self
 
 
@@ -411,6 +514,10 @@ __param_spec__ = {
             "zeta_cap_smoothing_width": "numerics: smoothing width of the "
                                         "stable zeta <= 0.5 cap (keeps the "
                                         "canopy Newton residual differentiable)",
+            "wet_supply_smoothing_width": "numerics: smoothing width of the "
+                                          "limit of wet-leaf evaporation to "
+                                          "the stored water (RULE 5; 0 = "
+                                          "CLM5's hard min)",
         },
         "params": {
             "epsf": {
@@ -601,6 +708,12 @@ __param_spec__ = {
 # All array fields have shape (ncol,) and are provided externally
 # (MODIS seasonal cycle, satellite LAI, gridded canopy height maps, etc.)
 # ---------------------------------------------------------------------------
+class PlantTiles(NamedTuple):
+    """The largest plant types of every column (``CanopyConfig.n_plant_types``)."""
+    share: jax.Array            # (ncol, n) area share [-], sums to 1
+    params: "CanopyLandParams"  # each type's own, every array (ncol, n)
+
+
 class CanopyLandParams(NamedTuple):
     """Per-column (ncol,) prescribed land surface parameters for the canopy model.
 
@@ -614,7 +727,9 @@ class CanopyLandParams(NamedTuple):
     fC4: jax.Array              # C4 fraction [0–1] — from land-cover map
     FNonVeg: jax.Array          # Non-vegetated fraction [0–1]
     CI: jax.Array               # Clumping index [-] — gridded or PFT default
-    kn: jax.Array               # Nitrogen extinction coefficient [-] (typically 0.3–0.6)
+    # Nitrogen decay over the whole canopy, divided by CI [-] (DifferBESS tower fit);
+    # None = CLM4.5's 0.30 per unit of leaf area above.
+    kn: jax.Array | None
 
     # ---- Vcmax25 at leaf scale [μmol m-2 s-1] from lookup table ----
     Vcmax25_C3_leaf: jax.Array  # C3 maximum carboxylation rate at 25°C
@@ -687,6 +802,20 @@ class CanopyLandParams(NamedTuple):
     SAI_dom: jax.Array | None = None
     hbot_dom: jax.Array | None = None
     pft_dom: jax.Array | None = None
+    # Every plant type of the column, shape (ncol, 17, 5): area share (sums to 1,
+    # type 0 = bare ground), leaf area, stem area, height of the canopy's top and
+    # bottom [m].  Read ONLY by ``MultiLayerLandConfig.canopy_two_stream_albedo``.
+    plant_types: jax.Array | None = None
+    # 1 on ice sheets, else 0, built with ``plant_types``.  Read ONLY by
+    # ``MultiLayerLandConfig.albedo_by_band``.
+    ice_sheet: jax.Array | None = None
+    # Soot and dust that fall on the column [kg/m2/s], (ncol, 2); None = none.  Read ONLY
+    # by the layered snow whose brightness follows from its grains.
+    soot_dust_deposition: jax.Array | None = None
+    # Part of the cell whose ground is saturated [-] and its mean slope [deg], (ncol,).  Read
+    # ONLY by ``MultiLayerLandConfig.surface_water_scheme = "clm5"``.
+    saturated_area: jax.Array | None = None
+    topographic_slope_deg: jax.Array | None = None
 
     # ---- Canopy band albedo and leaf emissivity (per-column; optional) ----
     # Snow-free band albedo of the vegetation itself.  When set (with the
@@ -712,6 +841,10 @@ class CanopyLandParams(NamedTuple):
     leaf_phi2: jax.Array | None = None
     leaf_kd: jax.Array | None = None
     leaf_cos2_theta: jax.Array | None = None
+
+    # The largest plant types of the column, each solved with its own canopy.  With
+    # it ``LAI`` and ``SAI_dom`` above are the area means over these types.
+    tiles: PlantTiles | None = None
 
 
 # NOTE: ``CanopyLandConfig`` has been removed.  Canopy is now a surface

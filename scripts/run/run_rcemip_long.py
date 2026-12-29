@@ -667,7 +667,7 @@ def _run_mpas(days: float, dt: float, print_every: int, output: Path,
     hc = create_height_coordinate(NLEV, H_TOP)
     tm = compute_terrain_metric(jnp.zeros(mesh.nCells), hc)
     cfg = MPASCompressibleEulerConfig(
-        nu_del2=1.0e4, n_acoustic_substeps=4, fix_mass=False,
+        nu_del2=1.0e4, n_acoustic_substeps=6, fix_mass=False,
     )
     model = MPASCompressibleEulerModel(mesh, hc, tm, cfg)
     q_v_init = _build_initial_q_v(hc, (mesh.nCells, NLEV))

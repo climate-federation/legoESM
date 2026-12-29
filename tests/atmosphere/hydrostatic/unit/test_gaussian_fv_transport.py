@@ -100,7 +100,7 @@ def test_unit_tracer_exact_positivity_conservation(case, width):
     lat = np.asarray(grid.lat2d)[..., None]
     blob = jnp.asarray((np.abs(np.degrees(lat) - 40) < 10) * np.ones((1, 1, 8)), float)
     W = {"one": Pi0, "blob": Pi0 * blob}
-    W1, _, _ = fv.transport_step(W, Pi0, air, m, sigma, dt, 4, width)
+    W1, _ = fv.transport_step(W, Pi0, air, m, sigma, dt, 4, width)
     np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, rtol=0, atol=1e-13)
     assert float(jnp.min(W1["blob"])) >= 0.0
     area = m.area[:, None, None]
@@ -124,7 +124,7 @@ def test_limiter_keeps_positivity_at_large_courant(case):
     rng = np.random.default_rng(4)
     q = jnp.asarray(rng.random(Pi0.shape) ** 8)
     for width in (0.05, 0.0):
-        W1, _, _ = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, 1, width)
+        W1, _ = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, 1, width)
         # non-negative to round-off (a fully drained cell: W - s*out*dt with
         # s*out*dt == W in exact arithmetic)
         assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
@@ -153,22 +153,9 @@ def test_tracer_mass_exact_when_the_air_is_conserved(case, n_sub, scale):
     if scale > 1:      # the limiter must actually bind in this case
         assert float(fv.max_air_outflow_fraction(Pi0, air, m, dt, n_sub)) > 1.0
     for width in (0.05, 0.0):
-        W1, _, _ = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, n_sub, width)
+        W1, _ = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, dt, n_sub, width)
         assert abs(float(jnp.sum(W1["q"] * area)) - tot0) < 1e-12 * tot0
         assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
-
-
-def test_sources_add_exactly(case):
-    grid, sigma, m, u, v, ps0, ps1 = case
-    ds = jnp.asarray(sigma.dsigma)
-    dt = 2400.0
-    air, _ = _fluxes(m, 0 * u, 0 * v, ps0, ps0, ds, dt)
-    Pi0 = ps0[..., None] * ds
-    src = 1e-6 * Pi0 / dt
-    W1, _, _ = fv.transport_step({"q": 0.5 * Pi0}, Pi0, air, m, sigma, dt, 2, 0.05,
-                           source={"q": src})
-    np.testing.assert_allclose(np.asarray(W1["q"]), np.asarray(0.5 * Pi0 + dt * src),
-                               rtol=1e-14)
 
 
 def test_transport_is_differentiable(case):
@@ -181,7 +168,7 @@ def test_transport_is_differentiable(case):
     shape = jnp.asarray(np.exp(-((np.degrees(lat) - 40) / 10) ** 2) * np.ones((1, 1, 8)))
 
     def loss(a):
-        W1, _, _ = fv.transport_step({"q": Pi0 * (0.1 + a * shape)}, Pi0, air, m, sigma,
+        W1, _ = fv.transport_step({"q": Pi0 * (0.1 + a * shape)}, Pi0, air, m, sigma,
                                dt, 2, 0.05)
         return jnp.sum(W1["q"][20:30, 10:20, 4] ** 2)
     g = float(jax.grad(loss)(0.5))
@@ -190,45 +177,29 @@ def test_transport_is_differentiable(case):
     np.testing.assert_allclose(g, fd, rtol=1e-5)
 
 
-def test_physics_sink_is_reserved_from_the_donor_budget(case):
-    """A cell exporting most of its tracer AND losing a physics sink that fits
-    in it stays non-negative (the sink is reserved before the limiter)."""
-    grid, sigma, m, u, v, ps0, ps1 = case
+@pytest.mark.parametrize("scale", [1e-3, 1e-200, 1e-290])
+def test_active_limiter_gradient_survives_vanishing_tracer(case, scale):
+    """The limiter divides by the cell's export; its derivative holds
+    1/out**2, which underflows for the ~1e-200 Pa cloud tracers of a real
+    state and made every upstream gradient NaN."""
+    _, sigma, m, u, v, ps0, _ = case
     ds = jnp.asarray(sigma.dsigma)
-    dt = 4 * 2400.0
-    air, _ = _fluxes(m, 3 * u, 3 * v, ps0, ps1, ds, dt)
+    dt = 1800.0
+    air, _ = _fluxes(m, 12 * u, 12 * v, ps0, ps0, ds, dt)
     Pi0 = ps0[..., None] * ds
-    W = {"q": 1e-3 * Pi0}
-    sink = -0.9 * W["q"] / dt          # removes 90 % over the step
-    W1, _, _ = fv.transport_step(W, Pi0, air, m, sigma, dt, 1, 0.05, source={"q": sink})
-    assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
+    W = scale * Pi0
+    w = jnp.asarray(np.random.default_rng(0).normal(size=W.shape))
 
+    fu, fv_, fw = fv._tracer_face_fluxes(W / Pi0, air, sigma, m)
+    assert bool(jnp.any(W < fv._outflow(fu, fv_, fw, m) * dt))  # limiter binds
 
-def test_surface_reservoir_closes_with_sources_and_a_binding_limiter(case):
-    """d(sum W) = sum(sources) dt - sum(R) to round-off with a nonzero global
-    air error, a binding limiter (one sub-step, 3x wind), a physics sink that
-    is infeasible in half the cells, and a local-composition air sink."""
-    grid, sigma, m, u, v, ps0, ps1 = case
-    ds = jnp.asarray(sigma.dsigma)
-    dt = 4 * 2400.0
-    Pi0 = ps0[..., None] * ds
-    Sc = -1e-6 * Pi0 / dt
-    air, _ = _fluxes(m, 3 * u, 3 * v, ps0, ps1, ds, dt, S=Sc)
-    assert abs(float(air.rbar)) > 0.0
-    assert float(fv.max_air_outflow_fraction(Pi0, air, m, dt, 1)) > 1.0
-    q = jnp.asarray(np.random.default_rng(5).random(Pi0.shape) ** 4)
-    W0 = Pi0 * q
-    lon = np.asarray(grid.lon2d)[..., None] * np.ones((1, 1, 8))
-    sink = jnp.asarray(np.where(lon < np.pi, -1.5, -0.2)) * W0 / dt
-    W1, R, _ = fv.transport_step({"q": W0}, Pi0, air, m, sigma, dt, 1, 0.05,
-                              source={"q": sink}, air_source=Sc,
-                              composition_source=Sc)
-    a = m.area[:, None]
-    lhs = float(jnp.sum(jnp.sum(W1["q"] - W0, -1) * a))
-    rhs = float(jnp.sum(jnp.sum((sink + q * Sc) * dt, -1) * a)
-                - jnp.sum(R["q"] * a))
-    assert abs(float(jnp.sum(R["q"] * a))) > 0.0
-    assert abs(lhs - rhs) < 1e-13 * float(jnp.sum(jnp.sum(W0, -1) * a))
+    def loss(x):
+        return jnp.sum(w * fv.transport_step({"q": x}, Pi0, air, m, sigma, dt, 1, 0.05)[0]["q"])
+    g = jax.jit(jax.grad(loss))(W)
+    assert bool(jnp.all(jnp.isfinite(g)))
+    h = 1e-6
+    fd = (loss(W * (1 + h)) - loss(W * (1 - h))) / (2 * h)
+    np.testing.assert_allclose(float(jnp.sum(g * W)), float(fd), rtol=1e-5)
 
 
 def test_required_substeps_matches_the_outflow_bound(case):
@@ -245,120 +216,120 @@ def test_required_substeps_matches_the_outflow_bound(case):
                                                  n - 1)) * (1 + 0.025) > 1.0
 
 
-def test_composition_sink_uses_the_current_mixing_ratio(case):
-    """An explicit air sink of local composition removes tracer at the
-    sub-step's own q: a cell holding no tracer loses none (no negative mass),
-    and a uniform tracer stays uniform."""
-    grid, sigma, m, u, v, ps0, ps1 = case
+def test_default_substeps_keep_a_uniform_tracer_at_the_t63_polar_need(case):
+    """Zonal wind scaled to need 16 sub-steps, the largest count measured at
+    T63 L32, 900 s with CAM6 physics (8 dates x 120 h): the default keeps
+    q = 1, the former 8 did not."""
+    grid, sigma, m, u, _, ps0, _ = case
     ds = jnp.asarray(sigma.dsigma)
-    dt = 2400.0
+    dt = 900.0
     Pi0 = ps0[..., None] * ds
-    Sc = -1e-5 * Pi0 / dt                                   # air sink
-    A = Sc                                                 # the air loses it
-    ps_v = jnp.concatenate([ps0[:1], 0.5 * (ps0[1:] + ps0[:-1]), ps0[-1:]], axis=0)
-    air = fv.consistent_air_fluxes(m, *fv.face_winds(0 * u, 0 * v), ps0, ps_v,
-                                   ds, A, Sc)
-    lat = np.asarray(grid.lat2d)[..., None]
-    q = jnp.asarray((np.degrees(lat) > 0) * np.ones((1, 1, 8)), float)   # empty south
-    W1, _, _ = fv.transport_step({"q": Pi0 * q, "one": Pi0}, Pi0, air, m, sigma, dt, 2,
-                           0.05, air_source=Sc, composition_source=Sc)
-    Pi1 = Pi0 + dt * Sc
-    assert float(jnp.min(W1["q"])) >= 0.0
-    np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, rtol=0, atol=1e-13)
-    # the sink reads the SUB-STEP's q: a tracer source changes q in sub-step 1
-    # and sub-step 2 removes at the updated ratio (hand reference, no winds)
-    src = 1e-6 * Pi0 / dt
-    W0 = 0.3 * Pi0
-    W2, _, _ = fv.transport_step({"q": W0}, Pi0, air, m, sigma, dt, 2, 0.05,
-                           source={"q": src}, air_source=Sc, composition_source=Sc)
-    h = dt / 2
-    Wa = W0 + h * (src + (W0 / Pi0) * Sc)
-    Pa = Pi0 + h * Sc
-    Wb = Wa + h * (src + (Wa / Pa) * Sc)
-    np.testing.assert_allclose(np.asarray(W2["q"]), np.asarray(Wb), rtol=1e-13)
-    frozen = Wa + h * (src + (W0 / Pi0) * Sc)
-    assert float(jnp.max(jnp.abs(Wb - frozen))) > 1e-6 * float(jnp.max(jnp.abs(Wb - Wa)))
+
+    def fluxes(scale):
+        return _fluxes(m, scale * u, 0.0 * u, ps0, ps0, ds, dt)[0]
+    per_unit = float(fv.max_air_outflow_fraction(Pi0, fluxes(1.0), m, dt, 1)) * 1.025
+    air = fluxes(15.5 / per_unit)
+    assert int(fv.required_substeps(Pi0, Pi0, air, m, dt, 0.05)) == 16
+
+    def error(n):
+        W, _ = fv.transport_step({"one": Pi0}, Pi0, air, m, sigma, dt, n, 0.05)
+        return float(jnp.max(jnp.abs(W["one"] / Pi0 - 1.0)))
+    assert error(sp.SpeedyDycoreConfig().tracer_substeps) < 1e-12
+    assert error(8) > 1e-3
 
 
-def test_infeasible_lagged_sink_is_reported(case):
-    """A physics sink that fits the tracer mass at the START of the step but
-    exceeds what is left after transport drained the cell (lagged physics) is
-    an infeasible update: transport_step reports the deficit (> 0) instead of
-    hiding it; a sink that fits throughout reports exactly 0."""
-    grid, sigma, m, u, v, ps0, ps1 = case
+@pytest.fixture(scope="module")
+def polar_jet(case):
+    """100 m/s zonal wind up to the pole at T30, 1800 s: the single polar cells
+    export 9 times their air per step, the merged ones less than their own."""
+    grid, sigma, _, u, v, ps0, ps1 = case
     ds = jnp.asarray(sigma.dsigma)
-    dt = 4 * 2400.0
-    air, _ = _fluxes(m, 3 * u, 3 * v, ps0, ps1, ds, dt)
-    Pi0 = ps0[..., None] * ds
-    # one isolated cell (no inflow) exporting > 55 % of its air per sub-step
-    frac = fv._outflow(air.hu, air.hv, air.g, m) * (dt / 2) / Pi0
-    j, i, k = np.unravel_index(int(jnp.argmax(frac)), frac.shape)
-    assert float(frac[j, i, k]) > 0.6
-    W = {"q": jnp.zeros_like(Pi0).at[j, i, k].set(1e-3 * Pi0[j, i, k])}
-    sink = -0.9 * W["q"] / dt          # fits W at the start (90 % over dt)
-    W1, _, deficit = fv.transport_step(W, Pi0, air, m, sigma, dt, 2, 0.05,
-                                    source={"q": sink})
-    assert float(deficit) > 0.0
-    assert float(jnp.min(W1["q"])) < 0.0      # what the deficit reports
-    # the same sink with the flow off fits at every sub-step
-    still, _ = _fluxes(m, 0 * u, 0 * v, ps0, ps0, ds, dt)
-    W2, _, d2 = fv.transport_step(W, Pi0, still, m, sigma, dt, 2, 0.05,
-                               source={"q": sink})
-    assert float(d2) == 0.0 and float(jnp.min(W2["q"])) >= 0.0
-    # a round-off-negative cell (left by the limiter) without a sink there is
-    # not a sink deficit (seen in a 2-day SBM driver run: W = -3e-98 Pa)
-    Wn = {"q": W["q"].at[0, 0, 0].set(-3e-98)}
-    sink_n = sink.at[0, 0, 0].set(0.0)
-    _, _, d3 = fv.transport_step(Wn, Pi0, still, m, sigma, dt, 2, 0.05,
-                              source={"q": sink_n})
-    assert float(d3) == 0.0
+    single, merged = (fv.gaussian_fv_metrics(grid, w) for w in (0.0, 0.5))
+    wind = 100.0 * jnp.ones_like(u) + 5.0 * jnp.sin(2 * jnp.asarray(grid.lon2d))[..., None]
+    air, _ = _fluxes(single, wind, v, ps0, ps1, ds, 1800.0)
+    return grid, sigma, single, merged, air, ps0[..., None] * ds, ps1[..., None] * ds
 
 
-def test_exactly_draining_sink_is_not_a_deficit(case):
-    """A sink that removes exactly the cell's mass (sink = W / dt) is feasible:
-    the round-off of sink * dt (here +1.1e-16 Pa in binary64) is not reported
-    as a deficit (review 2755)."""
-    grid, sigma, m, u, v, ps0, ps1 = case
-    ds = jnp.asarray(sigma.dsigma)
-    dt = 2400.0
-    still, _ = _fluxes(m, 0 * u, 0 * v, ps0, ps0, ds, dt)
-    Pi0 = ps0[..., None] * ds
-    # one sub-step: sink * dt exceeds W by 1.1e-16 Pa; eight sub-steps: the
-    # inventory carries the round-off of seven updates (codex round 2)
-    for w, n_sub in ((0.6460176991150443, 1), (42.823008849557525, 8),
-                     (0.6460176991150443, 8)):
-        W = jnp.zeros_like(Pi0).at[3, 4, 5].set(w)
-        sink = -W / dt
-        W1, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, n_sub,
-                                     0.05, source={"q": sink})
-        assert float(d) == 0.0, (w, n_sub, float(d))
-        assert abs(float(W1["q"][3, 4, 5])) <= 1e-13 * w
-    # a sink 1e-9 larger than the cell holds is still refused
-    W = jnp.zeros_like(Pi0).at[3, 4, 5].set(42.823008849557525)
-    _, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, 8, 0.05,
-                                source={"q": -(1 + 1e-9) * W / dt})
-    assert float(d) > 0.0
+def test_merged_cells_are_wide_enough_and_no_wider(polar_jet):
+    grid, _, _, m, *_ = polar_jet
+    r = np.asarray(m.merged.size)
+    dx = np.cos(np.asarray(grid.lat)) * 2 * np.pi / grid.n_lon
+    least = 0.5 * np.pi / grid.n_lat
+    assert (r * dx >= least).all() and ((r == 1) | (r * dx / 2 < least)).all()
+    assert r[0] == r[-1] == 16 and (r[np.abs(np.degrees(np.asarray(grid.lat))) < 55] == 1).all()
+    x = np.random.default_rng(0).random((grid.n_lat, grid.n_lon, 2))
+    got = np.asarray(fv._cell_mean(jnp.asarray(x), m))
+    for j, n in enumerate(r):
+        np.testing.assert_allclose(
+            got[j], np.repeat(x[j].reshape(-1, n, 2).mean(1), n, axis=0), rtol=1e-14)
+    assert fv.gaussian_fv_metrics(grid).merged is None
+    for bad in (-0.1, 1.5, float("nan")):
+        with pytest.raises(ValueError, match="narrowest"):
+            fv.merged_cells(grid, bad)
 
 
-def test_fp32_sink_on_fp64_inventory_is_promoted(case):
-    """An fp32 source on an fp64 inventory: the feasibility check and the
-    reserved budget use the promoted source times dt, i.e. exactly what the
-    update removes (codex round 4: sink * dts rounded in fp32 flagged an
-    inventory equal to the applied removal)."""
-    grid, sigma, m, u, v, ps0, ps1 = case
-    ds = jnp.asarray(sigma.dsigma)
-    dt = 300.0
-    still, _ = _fluxes(m, 0 * u, 0 * v, ps0, ps0, ds, dt)
-    Pi0 = ps0[..., None] * ds
-    s32 = jnp.float32(0.01)
-    w = float(jnp.float64(s32) * dt)              # what the update removes
-    assert w != float(s32 * jnp.float32(dt))      # the fp32 product differs
-    W = jnp.zeros_like(Pi0).at[3, 4, 5].set(w)
-    sink = jnp.zeros(Pi0.shape, jnp.float32).at[3, 4, 5].set(-s32)
-    W1, _, d = fv.transport_step({"q": W}, Pi0, still, m, sigma, dt, 1, 0.05,
-                                 source={"q": sink})
-    assert float(d) == 0.0
-    assert abs(float(W1["q"][3, 4, 5])) <= 1e-15
+def test_merged_cells_need_few_substeps_and_keep_the_invariants(polar_jet):
+    """Uniform tracer uniform, tracer mass gained only by what crosses the
+    surface, nothing negative, one mixing ratio per merged cell, in 2 sub-steps
+    instead of 10; mass and sign also where the limiter binds."""
+    grid, sigma, single, m, air, Pi0, Pi1 = polar_jet
+    dt, width = 1800.0, 0.05
+    assert int(fv.required_substeps(Pi0, Pi1, air, single, dt, width)) >= 9
+    n = int(fv.required_substeps(Pi0, Pi1, air, m, dt, width))
+    assert n <= 2
+    q = jnp.asarray(np.random.default_rng(4).random(Pi0.shape) ** 8)
+    area = m.area[:, None, None]
+    for sub, scale in ((n, 1.0), (1, 4.0)):
+        fast = air._replace(hu=scale * air.hu, hv=scale * air.hv,
+                            g=scale * air.g)
+        if scale > 1:       # some merged cell exports more than it holds
+            assert float(fv.max_air_outflow_fraction(Pi0, fast, m, dt, sub)) > 1.0
+        W1, R = fv.transport_step({"one": Pi0, "q": Pi0 * q}, Pi0, fast, m, sigma, dt, sub, width)
+        total = float(jnp.sum(Pi0 * q * area))
+        left = float(jnp.sum(R["q"] * area[..., 0]))
+        assert abs(left) > 1e-9 * total          # the surface reservoir takes part
+        assert abs(float(jnp.sum(W1["q"] * area)) + left - total) < 1e-13 * total
+        assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
+        Pi1 = Pi0 + scale * (Pi1 - Pi0)
+        if scale == 1:
+            np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, rtol=0, atol=1e-12)
+        q1 = W1["q"] / Pi1
+        np.testing.assert_allclose(np.asarray(fv._cell_mean(q1, m)), np.asarray(q1), rtol=1e-12)
+    # the single cells lose the uniform tracer with as few sub-steps
+    W1, _ = fv.transport_step({"one": Pi0}, Pi0, air, single, sigma, dt, n, width)
+    assert float(jnp.max(jnp.abs(W1["one"] / polar_jet[-1] - 1.0))) > 1e-2
+
+
+def test_merged_transport_rate_is_the_step_in_the_limit(polar_jet):
+    """``transport_rate`` is the change of a merged step for a short step."""
+    grid, sigma, _, m, air, Pi0, _ = polar_jet
+    lat, lon = (np.asarray(x)[..., None] for x in (grid.lat2d, grid.lon2d))
+    q = fv._cell_mean(jnp.asarray((2 + np.cos(lat) * np.sin(lon)) * np.ones(8)), m)
+    Pi0 = Pi0 * (1.0 + 0.3 * jnp.asarray(np.cos(12 * lon)))     # air uneven inside a cell
+    h = 1e-2
+    W1, _ = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, h, 1, 0.05)
+    want = np.asarray((W1["q"] - Pi0 * q) / h)
+    rate = fv.transport_rate(q, Pi0, air, m, sigma)
+    np.testing.assert_allclose(np.asarray(rate), want, rtol=0, atol=1e-5 * np.abs(want).max())
+    # dq/dt as the physics gets it: one number per merged cell
+    A = -fv._div(air.hu, air.hv, m) - (air.g[..., 1:] - air.g[..., :-1])
+    dq = (rate - q * A) / Pi0
+    np.testing.assert_allclose(np.asarray(fv._cell_mean(dq, m)), np.asarray(dq),
+                               rtol=0, atol=1e-12 * float(jnp.abs(dq).max()))
+
+
+def test_merged_transport_gradient(polar_jet):
+    _, sigma, _, m, air, Pi0, _ = polar_jet
+    r = np.random.default_rng(1)
+    q, w, d = (jnp.asarray(x) for x in (0.5 + r.random(Pi0.shape), *r.normal(size=(2, *Pi0.shape))))
+
+    def loss(a):
+        W1, _ = fv.transport_step({"q": Pi0 * (q + a * d)}, Pi0, air, m, sigma, 1800.0, 2, 0.05)
+        return jnp.sum(w * W1["q"])
+    g = float(jax.jit(jax.grad(loss))(0.0))
+    fd = float((loss(1e-6) - loss(-1e-6)) / 2e-6)
+    assert np.isfinite(g) and g != 0
+    np.testing.assert_allclose(g, fd, rtol=1e-4)
 
 
 @pytest.mark.parametrize("width", [-1.0, float("nan"), float("inf")])
@@ -371,17 +342,3 @@ def test_transport_step_refuses_bad_limiter_width(case, width):
     Pi0 = ps0[..., None] * ds
     with pytest.raises(ValueError, match="width"):
         fv.transport_step({"q": Pi0}, Pi0, air, m, sigma, 2400.0, 1, width)
-
-
-def test_nan_passive_tracer_reports_nan_deficit(case):
-    """A NaN in a passive tracer with no source makes the deficit NaN, so
-    step() refuses it (codex round 8)."""
-    grid, sigma, m, u, v, ps0, ps1 = case
-    ds = jnp.asarray(sigma.dsigma)
-    air, _ = _fluxes(m, u, v, ps0, ps1, ds, 2400.0)
-    Pi0 = ps0[..., None] * ds
-    _, _, d0 = fv.transport_step({"q": Pi0}, Pi0, air, m, sigma, 2400.0, 1, 0.05)
-    assert float(d0) == 0.0
-    _, _, d = fv.transport_step({"q": Pi0.at[1, 2, 3].set(jnp.nan)}, Pi0, air, m,
-                                sigma, 2400.0, 1, 0.05)
-    assert np.isnan(float(d))

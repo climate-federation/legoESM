@@ -705,7 +705,9 @@ def dsw_transport_phase_3d(ctx, states: dict, csw_outs: dict, dt, km, *,
     afx6, afy6 = average_allflux_shared_edges(afx_pre, afy_pre, ctx.tab)
 
     # --- d_sw2 at every level, on the AVERAGED fluxes (:914 / :950) ---
-    names = ("delp", "pt") + (() if hydrostatic else ("w", "dw"))
+    # NH d_con: d_sw2's w-damping heat (sw_core.F90:1087) rides to d_sw6
+    names = ("delp", "pt") + (() if hydrostatic else ("w", "dw")) + (
+        ("heat_source",) if not hydrostatic and c.d_con > 1.0e-5 else ())
     per_face = []
     # R1a, face axis: `d_sw2_duo` is a pure cell update given the
     # fluxes -- it reads face t's delp/pt/w and face t's averaged
@@ -883,7 +885,8 @@ def _dsw_transport_phase_3d_batched(ctx, states, uc6, vc6, divgd6, dt,
     afx6, afy6 = average_allflux_shared_edges(afx_pre, afy_pre, ctx.tab)
 
     # --- d_sw2 at every level, faces vmapped (:914 / :950) ------------
-    names2 = ("delp", "pt") + (() if hydrostatic else ("w", "dw"))
+    names2 = ("delp", "pt") + (() if hydrostatic else ("w", "dw")) + (
+        ("heat_source",) if not hydrostatic and c.d_con > 1.0e-5 else ())
 
     if hydrostatic:
         def one_face_sw2(delp2, pt2, afx_k, afy_k, gs_t, da_t, dac_t):

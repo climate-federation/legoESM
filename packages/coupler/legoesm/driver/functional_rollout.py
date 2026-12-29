@@ -22,6 +22,10 @@ At every coupling boundary of duration ``coupling_dt``:
 * Prescribed precipitation ``precip_total`` leaves ``q_v[..., -1]`` over wet
   cells, condensing there (heating by ``L_v * precip``) so it leaves at zero
   moist enthalpy, and enters the ocean freshwater (or ``slab_water_int``).
+* A 3-D ocean also takes the heat of that water (rain and snow at the lowest
+  level's temperature, snow with its heat of fusion, evaporation at the SST;
+  :func:`legoesm.coupler.ocean_forcing.surface_water_heat`), and the lowest
+  layer loses the same.  A slab ocean stores no water: its water has no heat.
 * Surface wind stress ``(tau_x, tau_y)`` changes the lowest atmospheric
   momentum by ``tau * coupling_dt`` per unit area and the ocean by the
   equal-and-opposite stress (or ``slab_momentum_int``).  Kinetic energy the
@@ -49,6 +53,7 @@ from legoesm.core.coupling_fields import AtmToSurface, lowest_level_height
 from legoesm.coupler.config import CouplerConfig
 from legoesm.coupler.coupler import SurfaceState, ocean_tile_response
 from legoesm.coupler.grid_remap import remap_field, remap_surface_fields
+from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
 from legoesm.grids.conservative_regrid import ConservativeRegridWeights
 from legoesm.ocean.freshwater import FreshwaterForcing
 from legoesm.ocean.simple_ocean import SimpleOceanConfig, SlabOceanState, make_ocean
@@ -223,6 +228,7 @@ def _apply_atm_surface_flux_tendency(
     tau_x: jax.Array,
     tau_y: jax.Array,
     work_sfc: jax.Array,
+    water_heat: jax.Array | float = 0.0,
     dt: float,
     cell_area: jax.Array | None = None,
 ):
@@ -234,7 +240,8 @@ def _apply_atm_surface_flux_tendency(
     the stress ON the atmosphere (``ocean_tile_response`` convention), so the
     atmospheric tendency is ``+tau * g / dp_low`` and the surface receives
     ``-tau``.  ``work_sfc`` [J/m²] is the work that stress does on the surface
-    current over ``dt``, on this grid.
+    current over ``dt``, on this grid.  ``water_heat`` [W/m²] is the heat the
+    falling and evaporated water carries INTO the surface; the layer loses it.
 
     * Water: ``dq_low = (g / dp_low) * (evap - precip) * dt``.
     * Precipitation condenses in the lowest layer before leaving: it heats the
@@ -308,7 +315,7 @@ def _apply_atm_surface_flux_tendency(
     friction_heat = -dke - work_sfc                             # [J/m²]
     T_arr = _get_data(atm_state.T)
     dT = (
-        inv_mass * ((shflx + lhflx - constants.L_v * evap + constants.L_v * precip)  # latent-ok: reference energy definition
+        inv_mass * ((shflx + lhflx - constants.L_v * evap + constants.L_v * precip - water_heat)  # latent-ok: reference energy definition
                     / constants.c_pd) * dt
         + friction_heat / (constants.c_pd * m_low)
     )
@@ -350,6 +357,10 @@ def make_coupled_functional_step(
     required for C-grid atmosphere winds.  A slab ocean stores no water or
     momentum, so the water ``P - E`` and momentum ``-tau`` it receives are
     integrated into ``slab_water_int`` / ``slab_momentum_int`` instead.
+
+    ``o2a_weights`` also returns fluxes, so they must keep the area integral.
+    The tripole grid's average over wet cells only, and its currents would need
+    a rotation: refused.
     """
     if n_atm_substeps < 1:
         raise ValueError(f"n_atm_substeps must be >= 1, got {n_atm_substeps!r}")
@@ -360,6 +371,13 @@ def make_coupled_functional_step(
     slab_step = make_ocean(slab_cfg)
 
     if ocean_model is not None:
+        _fold = getattr(getattr(ocean_model, "grid", None), "fold", None)
+        if _fold is not None and _fold.is_active:
+            raise NotImplementedError(
+                "make_coupled_functional_step: a tripole ocean is not supported; "
+                "its ocean-to-atmosphere weights are wet-cell averages, which do "
+                "not keep the integral of a flux, and its surface currents are "
+                "not rotated to east and north.")
         _ocfg = getattr(ocean_model, "config", None)
         if bool(getattr(_ocfg, "tidal_forcing", None) and _ocfg.tidal_forcing.enabled):
             raise ValueError(
@@ -471,6 +489,7 @@ def make_coupled_functional_step(
             q_flux_prescribed = jnp.asarray(slab_cfg.Q_flux, dtype=_ocn_dt)
             wet_atm = jnp.ones_like(shflx_atm)
             work_atm = jnp.zeros_like(shflx_atm)       # slab has no current
+            water_heat_atm = jnp.zeros_like(shflx_atm)  # and stores no water
             slab_water_step = atm_forcing.precip_total - evap_atm
             slab_mom_step = -jnp.stack([tau_x_atm, tau_y_atm])
         else:
@@ -500,6 +519,17 @@ def make_coupled_functional_step(
                 runoff=jnp.zeros_like(pr_ocn),
                 ice_fw=jnp.zeros_like(pr_ocn),
             )
+            q_water, q_dilution, _ = surface_water_heat(
+                fw, precip_total=pr_ocn,
+                precip_snow=remap_field(
+                    atm_forcing.precip_snow, a2o_weights).astype(_ocn_dt),
+                T_air_K=remap_field(
+                    atm_forcing.T_lowest, a2o_weights).astype(_ocn_dt),
+                ocean_sst_K=sst_ocn,
+                c_sw=ocean_heat_capacity(ocean_model.config),
+            )
+            sf = sf._replace(q_net=sf.q_net + q_water, q_water_dilution=q_dilution)
+            water_heat_atm = remap_field(q_water, o2a_weights).astype(shflx_atm.dtype)
             odt_traced = jnp.asarray(odt, dtype=_ocn_dt)
 
             def _ocn_body(ost, _):
@@ -539,6 +569,7 @@ def make_coupled_functional_step(
             tau_x=tau_x_atm * wet_atm,
             tau_y=tau_y_atm * wet_atm,
             work_sfc=work_atm,
+            water_heat=water_heat_atm,
             dt=coupling_dt,
             cell_area=atm_cell_area,
         )

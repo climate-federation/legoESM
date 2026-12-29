@@ -79,25 +79,25 @@ def _maybe_chunk_trailing(
 
 
 # =============================================================================
-# Batched-GEMM Legendre step (scaling review 2026-06-13 lever #2; OPT-IN)
+# Batched-GEMM Legendre step (scaling review 2026-06-13 lever #2)
 # =============================================================================
-# The default 3-D analysis/synthesis Legendre step is a broadcast-multiply +
+# The older 3-D analysis/synthesis Legendre step is a broadcast-multiply +
 # ``jnp.sum`` / ``segment_sum`` over the gathered ``(n_lat, n_sh, nlev)``
 # intermediate — memory-bound, never a tensor-core GEMM.  Reformulated here as
 # a batched ``dot_general`` over the zonal wavenumber ``m`` (contract latitude,
 # free (n, nlev)).  Mathematically identical (same products + reduction, only
-# the summation grouping changes) → parity to fp round-off; AD-safe.  OPT-IN
-# via ``LEGOESM_SH_GEMM`` because the win needs fp64 tensor cores (Ampere+);
-# on Turing/CPU the default reduce is competitive (design:
+# the summation grouping changes) → parity to fp round-off; AD-safe.  Default
+# on every backend but MPS, see ``_sh_gemm_enabled`` (design:
 # docs/performance/scaling/sh_gemm_design_2026-06-13.md).
 
 
 def _sh_gemm_enabled() -> bool:
     """True when the batched-GEMM Legendre path is active.
 
-    Defaults to ``True`` on GPU/TPU backends (where batched ``dot_general``
+    Unset ``LEGOESM_SH_GEMM``: ``True`` on GPU/TPU (batched ``dot_general``
     with north–south hemisphere symmetry halves FLOPs and hits tensor cores /
-    MXUs) and ``False`` on CPU/MPS when ``LEGOESM_SH_GEMM`` is unset.
+    MXUs) and on CPU (one threaded matrix product instead of a memory-bound
+    sum over an ``(n_lat, n_sh, nlev)`` array), ``False`` on MPS.
     Setting ``LEGOESM_SH_GEMM`` explicitly (``1``/``0``/``true``/``false``)
     always overrides the backend default.
 
@@ -109,7 +109,7 @@ def _sh_gemm_enabled() -> bool:
     if val is not None:
         return val.strip().lower() not in ("0", "", "false", "no", "off")
     from legoesm.core.backend import get_backend
-    return get_backend() in ("gpu", "cuda", "rocm", "tpu")
+    return get_backend() in ("gpu", "cuda", "rocm", "tpu", "cpu")
 
 
 def _sh_gemm_bf16_enabled() -> bool:
@@ -135,24 +135,41 @@ def _legendre_contract(
     """``jnp.einsum(spec, mat_real, field)`` with an optional bf16 compute path.
 
     ``mat_real`` is a REAL Legendre matrix; ``field`` may be real or complex.
-    When ``compute_bf16`` is False this is byte-for-byte the default einsum (so
-    the non-bf16 GEMM path stays bit-identical to the legacy reduction). When
-    True, operands are cast to bfloat16 and accumulated in float32 (the
-    ``preferred_element_type``); a complex ``field`` is contracted as two real
-    matmuls (W·(a+ib) = W·a + i·W·b, the Legendre matrix being real) so bf16
-    never has to represent a complex value. The result is upcast back to the
-    field's dtype."""
-    if not compute_bf16:
-        return jnp.einsum(spec, mat_real, field)
-    m16 = mat_real.astype(jnp.bfloat16)
-    if jnp.iscomplexobj(field):
-        re = jnp.einsum(spec, m16, field.real.astype(jnp.bfloat16),
-                        preferred_element_type=jnp.float32)
-        im = jnp.einsum(spec, m16, field.imag.astype(jnp.bfloat16),
-                        preferred_element_type=jnp.float32)
-        return (re + 1j * im).astype(field.dtype)
-    return jnp.einsum(spec, m16, field.astype(jnp.bfloat16),
-                      preferred_element_type=jnp.float32).astype(field.dtype)
+    A complex ``field`` is contracted as two real matmuls (W·(a+ib) = W·a +
+    i·W·b): einsum on the pair would first make the matrix complex, which
+    doubles the operations and the matrix in memory. With ``compute_bf16``,
+    operands are cast to bfloat16 and accumulated in float32 (the
+    ``preferred_element_type``), and the result is upcast back to the field's
+    dtype."""
+    def product(x):
+        if not compute_bf16:
+            return jnp.einsum(spec, mat_real, x)
+        return jnp.einsum(spec, mat_real.astype(jnp.bfloat16), x.astype(jnp.bfloat16),
+                          preferred_element_type=jnp.float32)
+
+    out = (jax.lax.complex(product(field.real), product(field.imag))
+           if jnp.iscomplexobj(field) else product(field))
+    return out.astype(field.dtype) if compute_bf16 else out
+
+
+def _in_parts(move, x: jax.Array) -> jax.Array:
+    """``move(x)`` for a scatter or gather ``move``; complex128 as two real arrays.
+
+    XLA's GPU backend cannot scatter 128-bit elements in one kernel and runs a
+    loop with one launch per index: on an A100 a T239 synthesis took 335 ms
+    (28,920 coefficients at 11.6 us) against 2 ms in complex64.  Gathers go
+    through here for their reverse mode, which is a scatter."""
+    if x.dtype != jnp.complex128:
+        return move(x)
+    return jax.lax.complex(move(x.real), move(x.imag))
+
+
+def _one_level_as_3d() -> bool:
+    """True where the 2-D transforms run as one level of the 3-D ones: with the
+    GEMM path (the default on GPU and TPU).  Their own grouped sum adds many
+    values into one element, in an order that differs from run to run on a GPU.
+    The bf16 inference option keeps it, so the 2-D fields stay at full precision."""
+    return _sh_gemm_enabled() and not _sh_gemm_bf16_enabled()
 
 
 def _flat_to_bym(
@@ -237,12 +254,12 @@ def _analysis_legendre_gemm(
         coeffs_sym = _legendre_contract(
             "pmnl,plmv->pmnv", W_sym, f_pm, _sh_gemm_bf16_enabled(),
         )
-        return coeffs_sym[parity, ms, n_slot, :]           # (n_sh, nlev)
+        return _in_parts(lambda c: c[parity, ms, n_slot, :], coeffs_sym)  # (n_sh, nlev)
 
     W_bym = _flat_to_bym(W, ms, ls, n_max)                 # (m, n, lat)
     coeffs_bym = _legendre_contract(
         "mnl,lmv->mnv", W_bym, f_m, _sh_gemm_bf16_enabled())  # (m, n, nlev)
-    return coeffs_bym[ms, ls, :]                           # (n_sh, nlev)
+    return _in_parts(lambda c: c[ms, ls, :], coeffs_bym)   # (n_sh, nlev)
 
 
 def _synthesis_legendre_gemm(
@@ -267,9 +284,9 @@ def _synthesis_legendre_gemm(
         P_sym, parity, n_slot = _flat_to_sym(
             P, ms, ls, n_max, parity_flip=parity_flip,
         )
-        coeffs_sym = jnp.zeros(
-            (2, n_max + 1, n_slots, nlev), dtype=coeffs.dtype,
-        ).at[parity, ms, n_slot, :].set(coeffs)
+        coeffs_sym = _in_parts(lambda c: jnp.zeros(
+            (2, n_max + 1, n_slots, nlev), dtype=c.dtype,
+        ).at[parity, ms, n_slot, :].set(c), coeffs)
         f_eo = _legendre_contract(
             "pmnl,pmnv->plmv", P_sym, coeffs_sym, _sh_gemm_bf16_enabled(),
         )  # (2, n_half, m, nlev)
@@ -279,9 +296,9 @@ def _synthesis_legendre_gemm(
         return jnp.concatenate([f_N, f_S], axis=0)         # (n_lat, n_max+1, nlev)
 
     P_bym = _flat_to_bym(P, ms, ls, n_max)                 # (m, n, lat)
-    coeffs_bym = jnp.zeros(
-        (n_max + 1, n_max + 1, nlev), dtype=coeffs.dtype,
-    ).at[ms, ls, :].set(coeffs)                            # (m, n, nlev)
+    coeffs_bym = _in_parts(lambda c: jnp.zeros(
+        (n_max + 1, n_max + 1, nlev), dtype=c.dtype,
+    ).at[ms, ls, :].set(c), coeffs)                        # (m, n, nlev)
     return _legendre_contract(
         "mnl,mnv->lmv", P_bym, coeffs_bym, _sh_gemm_bf16_enabled())  # (n_lat,n_max+1,nlev)
 
@@ -786,6 +803,8 @@ def sh_analysis(grid: GaussianGrid, field_grid: jax.Array) -> jax.Array:
     coeffs : complex array, shape (n_sh,)
         Spectral coefficients for m >= 0.
     """
+    if _one_level_as_3d():
+        return sh_analysis_3d(grid, field_grid[..., None])[:, 0]
     n_lon = grid.n_lon
     n_max = grid.n_max
 
@@ -812,7 +831,7 @@ def sh_analysis(grid: GaussianGrid, field_grid: jax.Array) -> jax.Array:
 
     # Gather the right Fourier mode for each spectral index
     ms = grid.ms  # (n_sh,) int
-    f_m_gathered = f_m[:, ms]  # (n_lat, n_sh)
+    f_m_gathered = _in_parts(lambda c: c[:, ms], f_m)  # (n_lat, n_sh)
 
     # Contract over latitude using precomputed weighted Legendre matrix
     coeffs = 2.0 * jnp.pi * jnp.sum(grid.wPnm * f_m_gathered, axis=0)  # (n_sh,)
@@ -842,6 +861,8 @@ def sh_synthesis(grid: GaussianGrid, coeffs: jax.Array) -> jax.Array:
     element-wise product but the segment_sum reduces it immediately,
     and XLA's buffer reuse typically avoids the peak allocation.
     """
+    if _one_level_as_3d():
+        return sh_synthesis_3d(grid, coeffs[:, None])[..., 0]
     n_lat = grid.n_lat
     n_lon = grid.n_lon
     n_max = grid.n_max
@@ -853,11 +874,11 @@ def sh_synthesis(grid: GaussianGrid, coeffs: jax.Array) -> jax.Array:
 
     # segment_sum groups along the spectral axis by wavenumber m.
     # Result shape: (n_lat, n_max + 1).
-    f_m = jax.ops.segment_sum(
-        contributions.T,  # (n_sh, n_lat)
+    f_m = _in_parts(lambda c: jax.ops.segment_sum(
+        c,
         ms,
         num_segments=n_max + 1,
-    ).T  # (n_lat, n_max + 1)
+    ), contributions.T).T  # (n_lat, n_max + 1)
 
     # Inverse FFT in longitude.
     f_hat_full = jnp.zeros((n_lat, n_lon // 2 + 1), dtype=f_m.dtype)
@@ -993,23 +1014,22 @@ def sh_synthesis_H(grid: GaussianGrid, coeffs: jax.Array) -> jax.Array:
 
     Produces the theta-derivative of the field on the grid.
 
-    Mirrors the ``sh_synthesis`` rewrite that replaced a scatter-add
-    (``zeros + at[:, ms].add``) with ``jax.ops.segment_sum``.  On GPU
-    the scatter-add falls back to atomic ops and is 5–20× slower than
-    a segment sum; this path is hit every spectral PE step via
-    ``uv_from_vordiv``.
+    Mirrors :func:`sh_synthesis`; this path is hit every spectral PE step
+    via ``uv_from_vordiv``.
     """
+    if _one_level_as_3d():
+        return sh_synthesis_H_3d(grid, coeffs[:, None])[..., 0]
     n_lat = grid.n_lat
     n_lon = grid.n_lon
     n_max = grid.n_max
     ms = grid.ms
 
     contributions = grid.Hnm * coeffs[None, :]
-    f_m = jax.ops.segment_sum(
-        contributions.T,
+    f_m = _in_parts(lambda c: jax.ops.segment_sum(
+        c,
         ms,
         num_segments=n_max + 1,
-    ).T  # (n_lat, n_max + 1)
+    ), contributions.T).T  # (n_lat, n_max + 1)
 
     f_hat_full = jnp.zeros((n_lat, n_lon // 2 + 1), dtype=f_m.dtype)
     f_hat_full = f_hat_full.at[:, :n_max + 1].set(f_m)
@@ -1168,7 +1188,7 @@ def sh_analysis_3d(grid: GaussianGrid, field_3d: jax.Array) -> jax.Array:
     """
     # Value (unweighted Pnm) analysis is exactly the ``weight = wPnm`` case
     # of the shared weighted kernel, which carries both the legacy latitude
-    # sum and the opt-in ``LEGOESM_SH_GEMM`` ``dot_general`` path.  One
+    # sum and the ``LEGOESM_SH_GEMM`` ``dot_general`` path.  One
     # analysis core for the value / oc2 / dmu variants (no duplicated
     # Legendre numerics); trailing-axis chunking handled inside.
     return _sh_analysis_weighted_3d(grid, field_3d, grid.wPnm)
@@ -1209,11 +1229,11 @@ def _synthesis_3d_with_matrix(
             # (n_sh, n_lat, n_batch), group, then permute back to
             # (n_lat, n_max+1, n_batch).
             f_m = jnp.swapaxes(
-                jax.ops.segment_sum(
-                    jnp.swapaxes(contributions, 0, 1),
+                _in_parts(lambda c: jax.ops.segment_sum(
+                    c,
                     ms,
                     num_segments=n_max + 1,
-                ),
+                ), jnp.swapaxes(contributions, 0, 1)),
                 0, 1,
             )
         nlev_chunk = coeffs.shape[-1]
@@ -1261,7 +1281,7 @@ def sh_synthesis_H_3d(grid: GaussianGrid, coeffs_3d: jax.Array) -> jax.Array:
 
     Routes through the shared :func:`_synthesis_3d_with_matrix` core with
     ``grid.Hnm`` (the θ-derivative Legendre matrix), so it inherits the
-    opt-in ``LEGOESM_SH_GEMM`` ``dot_general`` path identically to
+    ``LEGOESM_SH_GEMM`` ``dot_general`` path identically to
     :func:`sh_synthesis_3d`.
     """
     return _synthesis_3d_with_matrix(grid, coeffs_3d, grid.Hnm, parity_flip=True)
@@ -1297,7 +1317,7 @@ def _sh_analysis_weighted_3d(
                 weight_matrix, f_m, grid.ms, grid.ls, n_max,
                 parity_flip=parity_flip,
             )
-        f_m_gathered = f_m[:, grid.ms, :]
+        f_m_gathered = _in_parts(lambda c: c[:, grid.ms, :], f_m)
         return 2.0 * jnp.pi * jnp.sum(
             weight_matrix[:, :, None] * f_m_gathered, axis=0,
         )
@@ -1367,7 +1387,7 @@ def sh_analysis_oc2_dmu_3d(
         dmu = twoπ * _analysis_legendre_gemm(
             grid.wDnm, f_m, grid.ms, grid.ls, n_max, parity_flip=True)
     else:
-        f_m_gathered = f_m[:, grid.ms, :]
+        f_m_gathered = _in_parts(lambda c: c[:, grid.ms, :], f_m)
         oc2 = twoπ * jnp.sum(grid.wPnm_oc2[:, :, None] * f_m_gathered, axis=0)
         dmu = twoπ * jnp.sum(grid.wDnm[:, :, None] * f_m_gathered, axis=0)
     return oc2, dmu
@@ -1721,10 +1741,9 @@ def vordiv_from_uv_exact_3d(
     zero_c = jnp.zeros((), dtype=jnp.complex128)
     vp = jnp.where(valid, vor_pad.reshape(-1, nlev), zero_c)
     dp = jnp.where(valid, div_pad.reshape(-1, nlev), zero_c)
-    zeros = jnp.zeros((n_sh, nlev), dtype=jnp.complex128)
-    vor_hat = zeros.at[safe_idx].add(vp)
-    div_hat = zeros.at[safe_idx].add(dp)
-    return vor_hat, div_hat
+    def to_flat(c):
+        return jnp.zeros((n_sh, nlev), dtype=c.dtype).at[safe_idx].add(c)
+    return _in_parts(to_flat, vp), _in_parts(to_flat, dp)
 
 
 def hyperdiff_coeff_for_efold(grid: GaussianGrid, tau_s: float,

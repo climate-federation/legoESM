@@ -112,7 +112,7 @@ the bug-fix history and convention details.
 
 | Script | Purpose |
 |--------|---------|
-| `run_rce_cross_grid.sh OUTPUT [DAYS]` | Moist RCE on all 4 atmosphere grids, then cross-grid timeseries plots.  Default DAYS=30. |
+| `run_rce_cross_grid.sh OUTPUT [DAYS]` | Moist RCE on the lat-lon, MPAS-Voronoi and spectral grids (`run_rce.py` refuses the cube), then cross-grid timeseries plots.  Default DAYS=30. |
 | `run_omip_cross_grid.sh OUTPUT [DAYS] [PHYSICS]` | OMIP on all 4 ocean grids, then cross-grid timeseries plots via the iter-49-relaxed collector.  Default DAYS=30, PHYSICS=full. |
 | `run_amip_cross_grid.sh OUTPUT [DAYS] [GHG_FILE] [OZONE_FILE] [AEROSOL_FILE]` | Real AMIP via `run_amip.py` on all 4 atmosphere grids with optional CMIP6 input4MIPs forcing files; output is bridged to the matrix-runner format by `_amip_to_matrix_format.py`.  Default DAYS=30; constant GHG / standard ozone / off aerosol when forcing files aren't passed. |
 

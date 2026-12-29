@@ -236,6 +236,51 @@ def test_gate_passes_with_frozen_families_and_aborts_without(tmp_path):
     assert model.raw_values["sbm_tau_c"] == p0.raw_values["sbm_tau_c"]
 
 
+def test_run_aimip_classical_trains_resolved_knobs_with_gate_on(monkeypatch):
+    import legoesm.training.aimip_params as ap
+    import legoesm.training.neural_gcm_spectral as ngs
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "run_aimip_inert_probe", root / "scripts" / "run" / "run_aimip.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cfg = mod._merge(mod._load_yaml(root / "config" / "aimip" / "aimip_era5.yaml"), {
+        "n_max": 8, "aimip_variant": "classical", "aimip_spatial_surface": False,
+        "aimip_radiation": "gray", "aimip_rad_update_interval": 1})
+    # The base config names no convection scheme: the trainer resolves the
+    # default (Zhang-McFarlane) and records it in the run's own cfg.
+    cfg.pop("aimip_convection", None)
+    spec_cfg = mod._build_spectral_config(cfg)
+
+    def fake_data(spec_cfg_, grid, sigma, cache_dir, **kw):
+        carry = types.SimpleNamespace(
+            phis=jnp.zeros((grid.n_lat, grid.n_lon)))
+        return [carry], [carry], [0]
+    seen = {}
+    monkeypatch.setattr(ngs, "load_training_data", fake_data)
+    monkeypatch.setattr(ngs, "_train_spectral_loop",
+                        lambda params, *a, **k: seen.update(params=params, kw=k))
+    monkeypatch.setattr(ap, "make_aimip_classical_spectral_physics",
+                        lambda *a, **k: (lambda *a2, **k2: None))
+    mod._train_aimip_classical(spec_cfg, "unused", cfg=cfg)
+    assert cfg["aimip_convection"] == "zhang_mcfarlane"
+    assert seen["kw"].get("assert_no_inert_params") is True
+    arrays = {k for k, v in seen["params"].raw_values.items()
+              if isinstance(v, jax.Array)}
+    ds = ap.CLASSICAL_DEFAULT_SCHEMES
+    expect = aimip_classical_trainable_names(
+        convection=cfg["aimip_convection"],
+        turbulence=cfg.get("aimip_turbulence", ds["turbulence"]),
+        gwd=cfg.get("aimip_gwd", ds["gwd"]),
+        microphysics=cfg.get("aimip_microphysics", ds["microphysics"]),
+        cloud=cfg.get("aimip_cloud", ds["cloud"]), radiation="gray",
+        surface_bulk_scheme=cfg.get("aimip_surface_bulk_scheme", "constant"))
+    assert arrays == set(expect)
+    assert len(arrays) < len(AIMIP_CLASSICAL_CONSTRAINTS)
+    np.testing.assert_equal(len(seen["params"].raw_values),
+                            len(AIMIP_CLASSICAL_CONSTRAINTS))
+
+
 @pytest.mark.parametrize("scheme,variant,overrides", [
     ("seifert_beheng", "icon_2mom", None),
     ("icon_cloudice2mom", "gsam_m2005", None),
@@ -255,58 +300,3 @@ def test_aimip_spectral_rejects_option_tracers(scheme, variant, overrides):
             params, grid, 300.0, param_overrides=overrides, radiation="gray",
             convection_scheme="sbm", microphysics_scheme=scheme,
             seifert_beheng_variant=variant)
-
-
-def test_run_aimip_classical_trains_resolved_knobs_with_gate_on(monkeypatch, tmp_path):
-    import sys
-    monkeypatch.setitem(sys.modules, "gcsfs", None)
-    import legoesm.training.aimip_params as ap
-    import legoesm.training.neural_gcm_spectral as ngs
-    import legoesm.training.era5_to_state as era5
-    from scripts.data.make_synthetic_era5 import build_synthetic_era5_dataset
-
-    # Training pairs are stubbed below, but even a non-spatial run loads
-    # the ERA5 mask separately. Exercise the real local Zarr reader.
-    store = tmp_path / "era5.zarr"
-    ds = build_synthetic_era5_dataset(nlat=8, nlon=12, ntime=2)
-    ds["land_sea_mask"] = (("lat", "lon"), np.full((8, 12), 0.25))
-    ds.to_zarr(store)
-    local = era5.TrainingERA5Config(zarr_store=str(store))
-    monkeypatch.setattr(era5, "TrainingERA5Config", lambda: local)
-    root = Path(__file__).resolve().parents[2]
-    spec = importlib.util.spec_from_file_location(
-        "run_aimip_inert_probe", root / "scripts" / "run" / "run_aimip.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    cfg = mod._merge(mod._load_yaml(root / "config" / "aimip" / "aimip_era5.yaml"), {
-        "n_max": 8, "aimip_variant": "classical", "aimip_spatial_surface": False,
-        "aimip_radiation": "gray", "aimip_rad_update_interval": 1})
-    spec_cfg = mod._build_spectral_config(cfg)
-
-    def fake_data(spec_cfg_, grid, sigma, cache_dir, **kw):
-        carry = types.SimpleNamespace(
-            phis=jnp.zeros((grid.n_lat, grid.n_lon)))
-        return [carry], [carry], [0]
-    seen = {}
-    monkeypatch.setattr(ngs, "load_training_data", fake_data)
-    monkeypatch.setattr(ngs, "_train_spectral_loop",
-                        lambda params, *a, **k: seen.update(params=params, kw=k, grid=a[1]))
-    monkeypatch.setattr(ap, "make_aimip_classical_spectral_physics",
-                        lambda *a, **k: (lambda *a2, **k2: None))
-    mod._train_aimip_classical(spec_cfg, "unused", cfg=cfg)
-    np.testing.assert_allclose(seen["grid"].land_frac, 0.25)
-    assert seen["kw"].get("assert_no_inert_params") is True
-    arrays = {k for k, v in seen["params"].raw_values.items()
-              if isinstance(v, jax.Array)}
-    ds = ap.CLASSICAL_DEFAULT_SCHEMES
-    expect = aimip_classical_trainable_names(
-        convection=cfg.get("aimip_convection", ds["convection"]),
-        turbulence=cfg.get("aimip_turbulence", ds["turbulence"]),
-        gwd=cfg.get("aimip_gwd", ds["gwd"]),
-        microphysics=cfg.get("aimip_microphysics", ds["microphysics"]),
-        cloud=cfg.get("aimip_cloud", ds["cloud"]), radiation="gray",
-        surface_bulk_scheme=cfg.get("aimip_surface_bulk_scheme", "constant"))
-    assert arrays == set(expect)
-    assert len(arrays) < len(AIMIP_CLASSICAL_CONSTRAINTS)
-    np.testing.assert_equal(len(seen["params"].raw_values),
-                            len(AIMIP_CLASSICAL_CONSTRAINTS))

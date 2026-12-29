@@ -17,8 +17,9 @@ Dim conventions (matching the loader's transpose logic):
     *thicknesses* (the loader integrates these to midpoint depths).
   - cover fractions: ``(year, lat, lon)``; PFT cover ``(year, npft, lat, lon)``.
   - monthly vegetation: ``(month, npft, lat, lon)``.
-  - percent fields (sand/clay, cover, PFT) are stored in **percent [0-100]**; the
-    loader's ``pct_scale=0.01`` converts to fraction.
+  - percent fields (sand/clay, organic carbon, cover, PFT) are stored in
+    **percent [0-100]**; the loader's ``pct_scale=0.01`` converts to fraction
+    (organic carbon further to organic matter in kg m-3).
 
 Every data group is optional in :func:`write_surfdata` so a source can contribute
 just its fields (e.g. HWSD writes soil only); a *complete* file ready for the
@@ -37,7 +38,7 @@ SURFDATA_VARS: dict[str, tuple[str, str]] = {
     # soil (static)
     "sand_pct": ("percent", "sand mass fraction per soil layer"),
     "clay_pct": ("percent", "clay mass fraction per soil layer"),
-    "organic": ("kg m-3", "soil organic matter density per layer"),
+    "organic_carbon_pct": ("percent", "soil organic carbon mass fraction per soil layer"),
     "bulk_density": ("kg m-3", "soil bulk density per layer"),
     "soil_color": ("1", "soil colour class (integer)"),
     "soil_dz": ("m", "soil layer thickness"),
@@ -60,6 +61,23 @@ SURFDATA_VARS: dict[str, tuple[str, str]] = {
 }
 
 
+# Organic carbon per organic matter [kg/kg] (van Bemmelen, 1/1.724), as the units attribute of CLM5's ORGANIC states.
+OC_PER_OM = 0.58
+
+
+def with_organic_carbon_pct(ds):
+    """``ds``, a ``legoesm_surfdata`` file, with its organic carbon under its own name.
+
+    Files written before 2026-12-28 call it ``organic`` and label it organic matter in
+    kg m-3.  Their numbers are HWSD2's organic carbon in mass percent all the same, so
+    only the name and the label change here."""
+    if "organic" not in ds:
+        return ds
+    units, long_name = SURFDATA_VARS["organic_carbon_pct"]
+    carbon = ds["organic"].assign_attrs(units=units, long_name=long_name)
+    return ds.drop_vars("organic").assign(organic_carbon_pct=carbon)
+
+
 def _da(dims, data, name):
     import xarray as xr
     units, long_name = SURFDATA_VARS[name]
@@ -77,7 +95,7 @@ def surfdata_dataset(
     # soil group
     sand_pct: np.ndarray | None = None,        # (soil_layer, lat, lon)
     clay_pct: np.ndarray | None = None,
-    organic: np.ndarray | None = None,
+    organic_carbon_pct: np.ndarray | None = None,
     bulk_density: np.ndarray | None = None,
     soil_color: np.ndarray | None = None,      # (lat, lon)
     cell_area: np.ndarray | None = None,       # (lat, lon)
@@ -108,7 +126,7 @@ def surfdata_dataset(
 
     SY = ("soil_layer", "lat", "lon")
     for nm, arr in (("sand_pct", sand_pct), ("clay_pct", clay_pct),
-                    ("organic", organic), ("bulk_density", bulk_density)):
+                    ("organic_carbon_pct", organic_carbon_pct), ("bulk_density", bulk_density)):
         if arr is not None:
             data_vars[nm] = _da(SY, arr, nm)
     if soil_color is not None:

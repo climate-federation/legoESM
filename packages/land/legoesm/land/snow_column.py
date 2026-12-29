@@ -11,10 +11,11 @@ re-equilibrates phase and percolates liquid (``snow_phase_and_percolate``).
 unstable for a thin pack at a 30-min land step, which is why the land model
 does not use it).
 
-Physics (fixed ``n_layers`` equal-SWE-mass layers; the total pack SWE is
-remapped to ``n_layers`` equal-mass layers each step, a conservative 1-D
-cumulative-mass remap so total ice, liquid, and enthalpy are preserved to
-machine precision while shapes stay static and differentiable):
+Physics (fixed ``n_layers`` layers of equal SWE mass, or with
+``SnowColumnConfig.top_layer_max_m`` thin ones on top; the pack is
+remapped to them each step, a conservative 1-D cumulative-mass remap so total
+ice, liquid, and enthalpy are preserved to machine precision while shapes stay
+static and differentiable):
 
 * accumulation — snowfall adds ice at ``min(T_air, T_freeze)`` with CLM5's
   fresh-snow density (``new_snow_bulk_density``: temperature and wind) (added as
@@ -22,7 +23,8 @@ machine precision while shapes stay static and differentiable):
 * compaction — CLM5 (``clm5_compaction_rate``: destructive metamorphism,
   Vionnet 2012 overburden, wind drift), setting layer thickness
   ``dz = swe_water_equiv / density`` and the snow conductivity
-  ``k = k_snow_ref * (rho / rho_snow_ref)^2`` (Sturm 1997 style);
+  (``SnowColumnConfig.conductivity``: Sturm 1997 style
+  ``k = k_snow_ref * (rho / rho_snow_ref)^2`` or CLM5's Jordan 1991);
 * thermal — implicit (backward-Euler) heat diffusion through the layers with a
   prescribed surface flux ``Q_top`` and a base flux ``G_bottom`` (to the soil),
   using the full sensible heat capacity ``ice*c_ice + liq*c_liq``;
@@ -33,7 +35,10 @@ machine precision while shapes stay static and differentiable):
   captures melt AND refreeze in one enthalpy-conserving step;
 * percolation — liquid beyond the irreducible holding capacity moves down (as
   water at ``T_freeze``, carrying its latent enthalpy ``L_f``), re-equilibrating
-  each receiving layer; the liquid leaving the base is ``drainage``.
+  each receiving layer; the liquid leaving the base is ``drainage``;
+* grains (``SnowColumnConfig.albedo == "snicar"``) — each layer also carries the radius
+  of its grains, mixed by mass, and the soot and dust that settle on the pack, of which
+  meltwater takes a small part along; the brightness follows from them (``snow_optics``).
 
 Conserved (see ``tests/land/test_snow_column.py``):
 * WATER: ``sum(swe_ice + swe_liq)`` changes only by ``snowfall*dt - drainage``.
@@ -52,6 +57,10 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.land.snow_optics import (
+    DUST_WASHED, RADIUS_MIN_UM, RADIUS_REFROZEN_UM, SOOT_WASHED, fresh_snow_radius,
+    grown_radius, snow_layer_albedo, soot_species)
+from legoesm.land.soil_thermal import snow_thermal_conductivity
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 # --- reference snow material properties (CICE / Sturm 1997) ---
@@ -114,6 +123,13 @@ _BIFALL_WIND_MIN_M_S = 0.1
 _BIFALL_WIND_AMP_KG_M3 = 266.861  # Liston et al. (2007) / Slater (2016) wind offset
 _BIFALL_WIND_SCALE_M_S = 5.0
 _BIFALL_WIND_EXP = 8.8
+# SnowColumnConfig fields of a pack like CLM5's.  Upper four layers: the thickness at which
+# CTSM splits a layer with others beneath, dzmax_u; its restarts have them near it (first of
+# March and April 1979: 18-23, 49-53, 109-130 mm).
+CLM5_LAYERS = dict(conductivity="jordan", liquid_holding="pore_volume",
+                   top_layer_max_m=(0.02, 0.05, 0.11, 0.23))
+# Its top layer thins down to this part of dzmax_u (dzmin = 0.010 m) before it is merged.
+_TOP_THINS_TO = 0.5
 # Density given to a layer with no mass (never enters any flux; mixing is mass-weighted).
 _RHO_EMPTY_LAYER = 100.0
 
@@ -121,7 +137,13 @@ _RHO_EMPTY_LAYER = 100.0
 class SnowColumnConfig(NamedTuple):
     """Multi-layer snowpack configuration."""
     n_layers: int = 5                    # fixed number of snow layers
+    # Liquid a layer holds against draining: "ice_mass" = irreducible_liq_frac of its ice;
+    # "pore_volume" = CLM5's irreducible_pore_frac of its pores, 6 times as much at 100,
+    # 1.5 times at 300 kg/m3.  KNOWN DIFFERENCE: at most the mass of the layer's ice, which
+    # CLM5 does not ask for; it matters in a layer that has nearly melted away.
+    liquid_holding: str = "ice_mass"
     irreducible_liq_frac: float = 0.05   # liquid held per unit ice mass [-]
+    irreducible_pore_frac: float = 0.033  # share of the pore volume [-] (CTSM ssi)
     k_conductivity_exponent: float = 2.0  # k ~ (rho/rho_ref)^exp (Sturm 1997)
     # --- coupling to the land surface (used by multilayer_land, snow_scheme="layered") ---
     # Broadband thermal-IR emissivity of snow: observed ~0.97-0.99 (Warren 1982;
@@ -130,6 +152,19 @@ class SnowColumnConfig(NamedTuple):
     emissivity_snow: float = 0.97
     # Density of a pack seeded from a bulk SWE (cold start / land IC) [kg/m^3].
     seed_density: float = 250.0
+    # "sturm": k_snow_ref (rho/rho_ref)^k_conductivity_exponent; "jordan": CLM5's
+    # (soil_thermal.snow_thermal_conductivity), which conducts 2.4 times better at 100
+    # and 1.2 times better at 300 kg/m3.
+    conductivity: str = "sturm"
+    # Largest thickness of the upper layers, top first [m]; what is left is shared
+    # equally by the layers below.  () = all layers of equal mass; CLM5-like: CLM5_LAYERS.
+    top_layer_max_m: tuple[float, ...] = ()
+    # Brightness.  "age": one number for all light, falling with the time since the last
+    # snowfall (LandAlbedoConfig).  "snicar": CLM5's, by band and for direct and diffuse
+    # light, from the grains, the soot and the dust of the layers.
+    albedo: str = "age"
+    # Values between the nodes of CLM5's snow tables, or as CLM5 the "nearest" node's.
+    optics_table: str = "linear"
 
 
 __param_spec__ = {
@@ -144,6 +179,12 @@ __param_spec__ = {
                 "units": "1", "bounds": (0.0, 0.15), "tunable_tier": 2,
                 "transform": "sigmoid", "category": "closure",
                 "reference": "irreducible liquid water holding capacity (CLM5)", "shape": None,
+            },
+            "irreducible_pore_frac": {
+                "units": "1", "bounds": (0.0, 0.1), "tunable_tier": 2,
+                "transform": "sigmoid", "category": "closure",
+                "reference": "irreducible water saturation of snow, CTSM clm_varcon ssi = 0.033 "
+                             "(Oleson et al. 2013)", "shape": None,
             },
             "emissivity_snow": {
                 "units": "1", "bounds": (0.96, 0.995), "tunable_tier": 2,
@@ -169,17 +210,33 @@ class SnowColumnState(NamedTuple):
     swe_liq: jnp.ndarray
     T: jnp.ndarray
     density: jnp.ndarray
+    # Radius of the grains [um], soot and dust in the layer [kg/m^2]; None unless
+    # ``SnowColumnConfig.albedo == "snicar"``.
+    radius: jnp.ndarray | None = None
+    soot: jnp.ndarray | None = None
+    dust: jnp.ndarray | None = None
+
+
+def _with_grains(state, config):
+    """Give a new pack clean snow of the smallest grains, where ``config`` follows them."""
+    if config.albedo not in ("age", "snicar"):
+        raise ValueError(f"Unknown SnowColumnConfig.albedo {config.albedo!r}; "
+                         "expected 'age' or 'snicar'.")
+    if config.albedo == "age":
+        return state
+    zero = jnp.zeros_like(state.density)
+    return state._replace(radius=zero + RADIUS_MIN_UM, soot=zero, dust=zero)
 
 
 def initial_snow_state(shape, config: SnowColumnConfig = SnowColumnConfig()):
     """An empty snowpack (all masses zero) of the given leading ``shape``."""
     n = config.n_layers
     z = jnp.zeros(shape + (n,))
-    return SnowColumnState(
+    return _with_grains(SnowColumnState(
         swe_ice=z, swe_liq=z,
         T=jnp.full(shape + (n,), _TF),
         density=jnp.full(shape + (n,), _RHO_EMPTY_LAYER),
-    )
+    ), config)
 
 
 def _sensible_hc(swe_ice, swe_liq):
@@ -213,34 +270,79 @@ def _phase_from_w_H(w, H):
     return ice, liq, T
 
 
-def _remap_equal_mass(swe_ice, swe_liq, T, density):
-    """Conservative 1-D remap of the pack onto ``n`` EQUAL-SWE-mass layers
-    (cumulative-mass coordinate).  Preserves total ice, total liquid, total
-    enthalpy ``sum(H)`` and total thickness ``sum(mass/density)`` exactly.  All arrays
-    ``(..., n)``.
+def _merged(share, taken, thick):
+    """Mean effect of CTSM's layer merges on ``share`` (..., n_out, n_in), the part of each
+    old layer in each new one of thickness ``thick`` (..., n) [m].
+
+    CTSM (CombineSnowLayers, DivideSnowLayers) lets the top layer thin to dzmin, merges it with
+    the next, keeps dzmax_u of the mixture and passes the rest on into the layer beneath, and
+    so on down the pack.  This stirs in what a melting surface leaves behind; without it soot
+    and dust pile up in the top layer, in half a metre of melting snow to 2-5 times as much as
+    in CTSM.  Here the top layer stays at dzmin while the pack thins, and every step does the
+    part of a merge that is due: ``taken`` (...) [m], what that layer took from below in this
+    step, over the dzmax_u - dzmin = dzmin it takes in CTSM between two merges (a pack too thin
+    for these limits, of which CTSM merges whole layers, has both in proportion).  Known
+    difference: the mean over the cycle, not its jumps; the top 5 kg/m2 hold up to a third more
+    soot than with CTSM's rules and are up to a quarter older (tests/land/test_snow_column.py).
     """
+    pool, whole = share[..., 0, :], []
+    for k in range(thick.shape[-1] - 1):
+        pool = pool + share[..., k + 1, :]
+        both = thick[..., k] + thick[..., k + 1]
+        keep = jnp.where(both > 0.0, thick[..., k] / jnp.where(both > 0.0, both, 1.0), 0.0)[..., None]
+        whole.append(keep * pool)
+        pool = (1.0 - keep) * pool
+    due = -jnp.expm1(-taken / jnp.where(thick[..., 0] > 0.0, thick[..., 0], 1.0))[..., None, None]
+    return share + due * (jnp.stack([*whole, pool], axis=-2) - share)
+
+
+def _remap_equal_mass(state: SnowColumnState, top_max=()) -> SnowColumnState:
+    """Conservative 1-D remap of the pack onto ``n`` layers of EQUAL SWE mass
+    (cumulative-mass coordinate), or with ``top_max`` [m] of equal THICKNESS, the
+    upper ones no thicker than that (cumulative thickness), the top one free to thin to
+    ``_TOP_THINS_TO`` of it before it takes older snow from below (:func:`_merged`).
+    Preserves total ice, total liquid, total enthalpy ``sum(H)`` and total thickness
+    ``sum(mass/density)`` exactly, and soot, dust and ``sum(mass*radius)`` where the pack
+    has them.  All arrays ``(..., n)``.
+    """
+    swe_ice, swe_liq, T, density, radius, soot, dust = state
     n = swe_ice.shape[-1]
     mass = swe_ice + swe_liq
-    total = jnp.sum(mass, axis=-1, keepdims=True)
     enth = _enthalpy(swe_ice, swe_liq, T)                    # extensive, conserved
     # Thickness is conserved (as CLM's layer combination conserves dz), so a
     # merged layer's density is the mass-weighted HARMONIC mean of its parts.
-    thick = jnp.where(mass > _EPS, mass / jnp.maximum(density, _EPS), 0.0)
+    has = mass > _EPS
+    thick = jnp.where(has, mass / jnp.maximum(density, _EPS), 0.0)
 
-    cum = jnp.cumsum(mass, axis=-1)
-    lo_in = cum - mass
-    target = total / n
-    idx = jnp.arange(n)
-    out_lo = idx * target
-    out_hi = (idx + 1) * target
+    coord = thick if top_max else mass
+    total = jnp.sum(coord, axis=-1, keepdims=True)
+    cum = jnp.cumsum(coord, axis=-1)
+    lo_in = cum - coord
+    if top_max:
+        out_hi, left = [], total
+        for i in range(n):
+            share = left / (n - i)
+            if i < min(len(top_max), n - 1):
+                share = jnp.minimum(share, top_max[i])
+            if i == 0:
+                share = jnp.clip(thick[..., :1], _TOP_THINS_TO * share, share)
+            left = left - share
+            out_hi.append(total - left)
+        out_hi = jnp.concatenate(out_hi, axis=-1)
+        out_lo = jnp.concatenate([jnp.zeros_like(total), out_hi[..., :-1]], axis=-1)
+    else:
+        target = total / n
+        idx = jnp.arange(n)
+        out_lo = idx * target
+        out_hi = (idx + 1) * target
     lo = jnp.maximum(out_lo[..., :, None], lo_in[..., None, :])
     hi = jnp.minimum(out_hi[..., :, None], cum[..., None, :])
     overlap = jnp.clip(hi - lo, 0.0, None)                   # (..., n_out, n_in)
     # True safe divide: contribute nothing from a zero-mass input layer.
-    frac = jnp.where(mass[..., None, :] > _EPS,
-                     overlap / jnp.where(mass[..., None, :] > _EPS,
-                                         mass[..., None, :], 1.0),
-                     0.0)
+    frac = jnp.where(has[..., None, :],
+                     overlap / jnp.where(has, coord, 1.0)[..., None, :], 0.0)
+    if top_max:
+        frac = _merged(frac, jnp.sum(overlap[..., 0, 1:], axis=-1), out_hi - out_lo)
 
     def _g(x):
         return jnp.sum(frac * x[..., None, :], axis=-1)
@@ -256,13 +358,24 @@ def _remap_equal_mass(swe_ice, swe_liq, T, density):
     out_ice, out_liq, out_T = _phase_from_w_H(new_mass, new_enth)
     new_density = jnp.where(empty, _RHO_EMPTY_LAYER,
                             new_mass / jnp.maximum(new_thick, _EPS))
-    return out_ice, out_liq, out_T, new_density
+    if radius is not None:
+        radius = jnp.where(empty, RADIUS_MIN_UM, _coarsened(
+            _g(radius * mass) / jnp.where(empty, 1.0, new_mass), new_mass, out_ice - new_ice))
+        # what lay on a layer that is gone lies on what is left of the pack
+        soot, dust = (_g(x).at[..., 0].add(jnp.where(
+            jnp.any(has, axis=-1), jnp.sum(jnp.where(has, 0.0, x), axis=-1), 0.0)) for x in (soot, dust))
+    return SnowColumnState(out_ice, out_liq, out_T, new_density, radius, soot, dust)
 
 
 def _thickness_and_conductivity(swe_ice, swe_liq, density, config):
-    """Layer thickness [m] and Sturm-1997 conductivity [W/m/K]."""
+    """Layer thickness [m] and conductivity [W/m/K] (``config.conductivity``)."""
     mass = swe_ice + swe_liq
     dz = mass / jnp.maximum(density, _EPS)
+    if config.conductivity == "jordan":
+        return dz, snow_thermal_conductivity(density)
+    if config.conductivity != "sturm":
+        raise ValueError(f"Unknown SnowColumnConfig.conductivity {config.conductivity!r}; "
+                         "expected 'sturm' or 'jordan'.")
     k = _K_SNOW_REF * (density / _RHO_SNOW_REF) ** config.k_conductivity_exponent
     return dz, k
 
@@ -274,8 +387,8 @@ def seed_snow_state(swe, T_top, config: SnowColumnConfig = SnowColumnConfig()):
     swe = jnp.maximum(jnp.asarray(swe), 0.0)
     m = jnp.broadcast_to((swe / n)[..., None], swe.shape + (n,))
     T = jnp.broadcast_to(jnp.minimum(jnp.asarray(T_top), _TF)[..., None], m.shape)
-    return SnowColumnState(swe_ice=m, swe_liq=jnp.zeros_like(m), T=T,
-                           density=jnp.full_like(m, config.seed_density))
+    return _with_grains(SnowColumnState(swe_ice=m, swe_liq=jnp.zeros_like(m), T=T,
+                                        density=jnp.full_like(m, config.seed_density)), config)
 
 
 def new_snow_bulk_density(T_air, wind):
@@ -314,10 +427,12 @@ def snow_add_mass(state: SnowColumnState, snowfall, T_snow, rho_fresh=None,
 
     Enthalpy added (relative to ice at ``T_freeze``):
     ``snowfall*c_ice*(T_s - Tf) + rain*(c_liq*(T_r - Tf) + L_f)``.
+
+    The grains of the snowfall (``fresh_snow_radius(T_snow)``) mix by mass with the layer's.
     """
     if rho_fresh is None and not (isinstance(snowfall, numbers.Real) and snowfall == 0):
         raise ValueError("snow_add_mass: snowfall needs its fresh-snow density rho_fresh")
-    swe_ice, swe_liq, T, density = state
+    swe_ice, swe_liq, T, density = state[:4]
     H_add = snowfall * _C_ICE * (jnp.minimum(T_snow, _TF) - _TF)
     w_add = snowfall
     if rain is not None:
@@ -334,10 +449,39 @@ def snow_add_mass(state: SnowColumnState, snowfall, T_snow, rho_fresh=None,
                  + snowfall / rho_fresh)
         rho_top = jnp.where(snowfall > _EPS,
                             (old_top + snowfall) / jnp.maximum(thick, _EPS), rho_top)
-    return SnowColumnState(swe_ice=swe_ice.at[..., 0].set(ti),
-                           swe_liq=swe_liq.at[..., 0].set(tl),
-                           T=T.at[..., 0].set(tt),
-                           density=density.at[..., 0].set(rho_top))
+    new = state._replace(swe_ice=swe_ice.at[..., 0].set(ti),
+                         swe_liq=swe_liq.at[..., 0].set(tl),
+                         T=T.at[..., 0].set(tt),
+                         density=density.at[..., 0].set(rho_top))
+    if state.radius is None:
+        return new
+    share = snowfall / jnp.maximum(top_w, _EPS)
+    top = state.radius[..., 0]
+    refrozen = ti - swe_ice[..., 0] - snowfall
+    return new._replace(radius=state.radius.at[..., 0].set(
+        _coarsened(top, top_w, refrozen) + share * (fresh_snow_radius(T_snow) - top)))
+
+
+def snow_add_base_ice(state: SnowColumnState, ice):
+    """``ice`` [kg/m^2] at ``T_freeze`` joins the LOWEST layer: water that froze on the ground
+    (CLM5 ``qflx_h2osfc_to_ice``).  It adds its own thickness and takes the layer's grains."""
+    warmth = state.swe_ice[..., -1] * _C_ICE + state.swe_liq[..., -1] * _C_LIQ
+    mass = state.swe_ice[..., -1] + state.swe_liq[..., -1]
+    both = warmth + ice * _C_ICE
+    some = mass + ice > _EPS
+    T = _TF + jnp.where(some, warmth / jnp.where(some, both, 1.0), 1.0) * (state.T[..., -1] - _TF)
+    thick = mass / jnp.maximum(state.density[..., -1], _EPS) + ice / constants.rho_ice
+    rho = jnp.where(some, (mass + ice) / jnp.where(some, thick, 1.0), state.density[..., -1])
+    return state._replace(swe_ice=state.swe_ice.at[..., -1].add(ice),
+                          T=state.T.at[..., -1].set(T),
+                          density=state.density.at[..., -1].set(rho))
+
+
+def _coarsened(radius, water, refrozen):
+    """Radius [um] of a layer's grains when ``refrozen`` of its ``water`` [kg/m^2] has just
+    frozen, into large grains (CLM5); nothing for a layer that melts."""
+    share = jnp.clip(refrozen / jnp.maximum(water, _EPS), 0.0, 1.0)
+    return radius + share * (RADIUS_REFROZEN_UM - radius)
 
 
 def _wind_drift_rate(bi, dz, active, wind):
@@ -401,7 +545,7 @@ def _clm5_rate_and_active(state: SnowColumnState, wind):
     pack already does by keeping density as mass melts; its second part is tied
     to CLM's snow-cover-fraction depletion curve, which this pack does not carry.
     """
-    ice, liq, T, density = state
+    ice, liq, T, density = state[:4]
     mass = ice + liq
     dz = mass / jnp.maximum(density, _EPS)
     dz_safe = jnp.maximum(dz, _EPS)
@@ -431,7 +575,7 @@ def snow_compact(state: SnowColumnState, dt, wind):
     ``dz <- max(dz (1 + rate dt), dz_saturated)``, ``density = mass / dz``
     (CTSM: "Limit compaction to be no greater than fully saturated layer
     thickness")."""
-    ice, liq, _, density = state
+    ice, liq, _, density = state[:4]
     mass = ice + liq
     dz = mass / jnp.maximum(density, _EPS)
     dz_sat = ice / constants.rho_ice + liq / constants.rho_water
@@ -443,10 +587,11 @@ def snow_compact(state: SnowColumnState, dt, wind):
         density=jnp.where(mass > _EPS, mass / jnp.maximum(dz_new, _EPS), density))
 
 
-def snow_remap_compact(state: SnowColumnState, dt, wind):
-    """Equal-mass remap (conserves water, enthalpy and thickness), then CLM5
-    compaction (:func:`snow_compact`) with the wind speed ``wind`` [m/s]."""
-    return snow_compact(SnowColumnState(*_remap_equal_mass(*state)), dt, wind)
+def snow_remap_compact(state: SnowColumnState, dt, wind, top_max=()):
+    """Remap to the layers (conserves water, enthalpy and thickness; ``top_max``:
+    ``SnowColumnConfig.top_layer_max_m``), then CLM5 compaction (:func:`snow_compact`)
+    with the wind speed ``wind`` [m/s]."""
+    return snow_compact(_remap_equal_mass(state, top_max), dt, wind)
 
 
 def snow_thermal_props(state: SnowColumnState, config: SnowColumnConfig,
@@ -498,45 +643,106 @@ def _interface_coeff(dz, k):
 def snow_phase_and_percolate(state: SnowColumnState,
                              config: SnowColumnConfig = SnowColumnConfig()):
     """Enthalpy re-equilibration (melt + refreeze) of every layer at its solved
-    ``T``, then percolation of liquid beyond the irreducible holding capacity.
+    ``T``, then percolation of liquid beyond the irreducible holding capacity
+    (``config.liquid_holding``).  A layer that loses water shrinks with it; water that
+    arrives from above fills pores and leaves the thickness as it is (CTSM).  Its pores
+    are those it had before it shrinks, in CTSM's order (SnowWater, then SnowCompaction):
+    what the smaller pores cannot hold leaves in the next step.  Water that freezes makes
+    large grains, and what drains takes ``SOOT_WASHED`` (``DUST_WASHED``) of the soot (dust)
+    of as much snow along; below the pack nothing follows them.
 
     Returns ``(state, drainage [kg/m^2], drainage_heat [J/m^2])`` — the liquid
     leaving the base and its enthalpy relative to ice at ``T_freeze``
     (``drainage*(c_liq*(T-Tf) + L_f)``).
     """
-    swe_ice, swe_liq, T, density = state
+    if config.liquid_holding not in ("ice_mass", "pore_volume"):
+        raise ValueError(f"Unknown SnowColumnConfig.liquid_holding {config.liquid_holding!r}; "
+                         "expected 'ice_mass' or 'pore_volume'.")
+    swe_ice, swe_liq, T, density, radius, soot, dust = state
     n = swe_ice.shape[-1]
     w = swe_ice + swe_liq
     H = _enthalpy(swe_ice, swe_liq, T)
+    was_liquid = swe_liq
     swe_ice, swe_liq, T = _phase_from_w_H(w, H)
+    grains = radius is not None
+    if grains:
+        radius = _coarsened(radius, w, was_liquid - swe_liq)
 
     # Scan top->bottom: excess liquid beyond the irreducible holding capacity
     # flows down and each receiving layer re-equilibrates.  Carry BOTH the
     # downward liquid MASS and its ENTHALPY, so above-freezing liquid transports
     # its sensible heat too (not just latent L_f) and the budget closes.
     def _perc(carry, i):
-        in_m, in_H = carry
+        in_m, in_H, *washed = carry
         ice_i = jnp.take(swe_ice, i, axis=-1)
         liq_i = jnp.take(swe_liq, i, axis=-1)
         T_i = jnp.take(T, i, axis=-1)
-        w_i = ice_i + liq_i + in_m
+        rho_i = jnp.take(density, i, axis=-1)
+        w_0 = ice_i + liq_i
+        w_i = w_0 + in_m
         H_i = _enthalpy(ice_i, liq_i, T_i) + in_H
+        liquid = liq_i + in_m
         ice_i, liq_i, T_i = _phase_from_w_H(w_i, H_i)
+        frozen = liquid - liq_i
         # Liquid beyond the holding capacity leaves at the layer temperature T_i,
         # carrying c_liq*(T_i-Tf)+Lf per unit mass.
-        hold = config.irreducible_liq_frac * ice_i
+        if config.liquid_holding == "ice_mass":
+            hold = config.irreducible_liq_frac * ice_i
+        else:   # pores: thickness less the volume of the ice
+            pores = jnp.maximum(w_0 / jnp.maximum(rho_i, _EPS) - ice_i / constants.rho_ice, 0.0)
+            hold = jnp.minimum(config.irreducible_pore_frac * constants.rho_water * pores, ice_i)
         drain = jnp.maximum(liq_i - hold, 0.0)
         drain_H = drain * (_C_LIQ * (T_i - _TF) + _LF)
         liq_i = liq_i - drain
-        return (drain, drain_H), (ice_i, liq_i, T_i)
+        gain = jnp.where(w_0 > _EPS, (ice_i + liq_i) / jnp.where(w_0 > _EPS, w_0, 1.0), 1.0)
+        layer = (ice_i, liq_i, T_i, rho_i * jnp.maximum(gain, 1.0))
+        if not grains:
+            return (drain, drain_H), layer
+        left = ice_i + liq_i
+        thaws = left <= _EPS                               # the layer is gone: all goes
+        held = [jnp.take(x, i, axis=-1) + new for x, new in zip((soot, dust), washed)]
+        out = [x * jnp.where(thaws, 1.0, jnp.minimum(
+            share * drain / jnp.where(thaws, 1.0, left), 1.0))
+            for x, share in zip(held, (SOOT_WASHED, DUST_WASHED))]
+        layer += (_coarsened(jnp.take(radius, i, axis=-1), w_i, frozen),
+                  *(x - gone for x, gone in zip(held, out)))
+        return (drain, drain_H, *out), layer
 
     z = jnp.zeros(swe_ice.shape[:-1])
-    (drainage, drainage_heat), (ice_s, liq_s, T_s) = jax.lax.scan(
-        _perc, (z, z), jnp.arange(n))
-    new_state = SnowColumnState(swe_ice=jnp.moveaxis(ice_s, 0, -1),
-                                swe_liq=jnp.moveaxis(liq_s, 0, -1),
-                                T=jnp.moveaxis(T_s, 0, -1), density=density)
-    return new_state, drainage, drainage_heat
+    (drainage, drainage_heat, *_), layers = jax.lax.scan(
+        _perc, (z,) * (4 if grains else 2), jnp.arange(n))
+    return (SnowColumnState(*(jnp.moveaxis(x, 0, -1) for x in layers)), drainage,
+            drainage_heat)
+
+
+def snow_grains(state: SnowColumnState, f_snow, T_ground, dz_ground, soot_in, dust_in, dt,
+                config: SnowColumnConfig):
+    """End of a step: soot and dust [kg/m^2] settle on the uppermost layer that has snow
+    (CLM5: all that falls on the column; where no snow lies it is not followed), then the
+    grains grow (``grown_radius``).  The layers are merged next, at the start of the following
+    step (``snow_remap_compact``), as in CLM5 before any more water percolates; CLM5 merges
+    between the deposit and the growth, here the growth and the new step's snowfall come first.
+    ``f_snow``: snow cover; ``T_ground`` [K], ``dz_ground`` [m]: the top soil layer."""
+    mass = state.swe_ice + state.swe_liq
+    has = mass > _EPS
+    on = has & (jnp.cumsum(has, axis=-1) == 1)
+    return state._replace(
+        soot=state.soot + jnp.where(on, soot_in[..., None], 0.0),
+        dust=state.dust + jnp.where(on, dust_in[..., None], 0.0),
+        radius=grown_radius(
+            state.radius, state.T, T_ground, mass / jnp.maximum(state.density, _EPS),
+            dz_ground, f_snow, state.density, state.swe_liq / jnp.maximum(mass, _EPS), dt,
+            config.optics_table))
+
+
+def snow_albedo_by_band(state: SnowColumnState, mu, ground, config: SnowColumnConfig):
+    """Brightness ``(ncol, 2 bands, direct and diffuse light)`` of the snow of a pack over
+    ground of brightness ``ground`` (ncol, 2 bands); ``mu``: cosine of the zenith angle."""
+    mass = state.swe_ice + state.swe_liq
+    per_mass = [jnp.where(mass > _EPS, x / jnp.where(mass > _EPS, mass, 1.0), 0.0)
+                for x in (state.soot, state.dust)]
+    return snow_layer_albedo(mass, state.radius, mu, ground, soot_species(*per_mass),
+                             config.optics_table)
 
 
 def step_snow_column(
@@ -561,7 +767,7 @@ def step_snow_column(
     """
     state = snow_add_mass(state, precip_snow * dt, T_air,
                           rho_fresh=new_snow_bulk_density(T_air, wind))
-    state = snow_remap_compact(state, dt, wind)
+    state = snow_remap_compact(state, dt, wind, config.top_layer_max_m)
     C, coeff, _ = snow_thermal_props(state, config, 1.0, 0.0)   # stand-alone: whole cell
     diag = C / dt
     diag = diag.at[..., 1:].add(coeff)
@@ -578,6 +784,11 @@ def step_snow_column(
 def total_water(state: SnowColumnState) -> jnp.ndarray:
     """Total pack water (ice + liquid) [kg/m^2], summed over layers."""
     return jnp.sum(state.swe_ice + state.swe_liq, axis=-1)
+
+
+def pack_thickness(state: SnowColumnState) -> jnp.ndarray:
+    """Thickness of the pack, spread over the whole column [m]."""
+    return jnp.sum((state.swe_ice + state.swe_liq) / jnp.maximum(state.density, _EPS), axis=-1)
 
 
 def column_enthalpy(state: SnowColumnState) -> jnp.ndarray:

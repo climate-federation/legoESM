@@ -33,13 +33,14 @@ from legoesm.land.slab_land import (
 from legoesm.land.surface_scheme import SimpleSEBConfig
 from legoesm.thermo import surface_latent_heat
 
+from tests._code_at_commit import arrays_at, assert_same_bits
+from tests.land.unit import _slab_two_layer_cases
 from tests.land.unit._slab_two_layer_cases import (
     DT,
-    FIXTURE,
     canopy_params,
     column_state,
     diurnal_forcing,
-    run_baseline_case,
+    single_layer_default,
 )
 
 x64 = pytest.mark.skipif(not jax.config.read("jax_enable_x64"),
@@ -61,13 +62,11 @@ def _lp(scheme, ncol):
 # ---------------------------------------------------------------------------
 
 @x64
-@pytest.mark.parametrize("scheme", SCHEMES)
-def test_single_layer_default_is_bitwise_main(scheme):
+def test_single_layer_default_is_bitwise_main(tmp_path):
     assert LandConfig().two_layer_soil is False
-    ref = np.load(FIXTURE)
-    got = run_baseline_case(scheme)
-    for key, arr in got.items():
-        np.testing.assert_array_equal(arr, ref[key], err_msg=key)
+    assert_same_bits(single_layer_default(),
+                     arrays_at("dd4449c69d", _slab_two_layer_cases.__file__,
+                               "single_layer_default", tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -280,26 +279,26 @@ def test_jit_matches_eager_and_cubed_sphere_matches_columns(scheme):
 
 @x64
 @pytest.mark.parametrize("scheme", SCHEMES)
-@pytest.mark.parametrize("field", ["k_soil", "d_top"])
-def test_gradient_wrt_two_layer_parameters_matches_finite_difference(scheme, field):
-    ncol = 1
+def test_gradient_wrt_two_layer_parameters_matches_finite_difference(scheme):
     base = _cfg(scheme)
+    p0 = {k: float(getattr(base, k)) for k in ("k_soil", "d_top")}
+    step = jax.jit(lambda p, s, f: step_land(
+        s, f, base._replace(**p), 1.0, DT, lat=jnp.zeros(1), doy=180.0,
+        land_params=_lp(scheme, 1)))
 
-    def loss(v):
-        cfg = base._replace(**{field: v})
-        s = column_state(ncol, 301.0, T_low=297.0)
+    def loss(p):
+        s = column_state(1, 301.0, T_low=297.0)
         for k in (18, 19, 20):
-            _, f = diurnal_forcing(k, ncol)
-            s, resp, _ = step_land(s, f, cfg, 1.0, DT, lat=jnp.zeros(ncol), doy=180.0,
-                                   land_params=_lp(scheme, ncol))
+            _, f = diurnal_forcing(k, 1)
+            s, resp, _ = step(p, s, f)
         return jnp.sum(s.T_soil.data) + jnp.sum(resp.shflx) / 10.0
 
-    v0 = getattr(base, field)
-    g = float(jax.grad(loss)(v0))
-    h = 1e-5 * v0
-    fd = (float(loss(v0 + h)) - float(loss(v0 - h))) / (2 * h)
-    assert np.isfinite(g) and abs(g) > 1e-6
-    np.testing.assert_allclose(g, fd, rtol=2e-3)
+    grad = jax.grad(loss)(p0)
+    for field, v0 in p0.items():
+        g, h = float(grad[field]), 1e-5 * v0
+        fd = (float(loss({**p0, field: v0 + h})) - float(loss({**p0, field: v0 - h}))) / (2 * h)
+        assert np.isfinite(g) and abs(g) > 1e-6, field
+        np.testing.assert_allclose(g, fd, rtol=2e-3, err_msg=field)
 
 
 # ---------------------------------------------------------------------------

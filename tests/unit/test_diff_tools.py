@@ -23,7 +23,7 @@ DIFFERENTIABLE — INSIDE THE TRACED ``lax.scan`` SEGMENT (confirmed):
                                   body handed to ``jax.lax.scan`` in
                                   ``compiled_segments.build_segment_fn`` (:2213, :2222).
                                   ``sst``/``sic`` are TRACED ``SegmentForcing`` leaves.
-  diagnostics/process_ledger.py   ``ledger_entry`` called inside
+  core/process_ledger.py          ``ledger_entry`` called inside
                                   ``physics_step_no_rad`` (physics_pipeline.py:1312,
                                   :1580, :1757); ``column_store_snapshot`` inside
                                   ``split_physics_single_rank``
@@ -657,7 +657,7 @@ class TestProcessLedgerGrad:
         return dsigma, p_s, dq, dT
 
     def test_ledger_row_partials_match_the_stated_units(self):
-        from legoesm.diagnostics.process_ledger import ledger_entry
+        from legoesm.core.process_ledger import ledger_entry
 
         dsigma, p_s, dq, dT = self._column()
         ncol = p_s.shape[0]
@@ -676,7 +676,7 @@ class TestProcessLedgerGrad:
             rtol=1e-12, atol=0)
 
     def test_none_rows_are_exactly_zero_and_do_not_break_the_other_row(self):
-        from legoesm.diagnostics.process_ledger import ledger_entry
+        from legoesm.core.process_ledger import ledger_entry
 
         dsigma, p_s, dq, dT = self._column()
 
@@ -692,7 +692,7 @@ class TestProcessLedgerGrad:
                            min_nonzero_frac=1.0)
 
     def test_column_store_snapshot_gradients(self):
-        from legoesm.diagnostics.process_ledger import column_store_snapshot
+        from legoesm.core.process_ledger import column_store_snapshot
 
         ncol, nlev = 6, 5
         dsigma = jnp.asarray(np.full(nlev, 1.0 / nlev))
@@ -716,7 +716,7 @@ class TestProcessLedgerGrad:
     def test_ledger_accumulates_through_lax_scan_like_the_segment(self):
         """Mirror the production context: the ledger is summed inside
         ``lax.scan``, so its gradient must survive scan reverse mode."""
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             N_LEDGER, ROW_MICROPHYSICS, ledger_entry, zero_ledger,
         )
 

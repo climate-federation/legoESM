@@ -29,7 +29,7 @@ import pathlib
 import numpy as np
 
 from legoesm import constants
-from legoesm.diagnostics.process_ledger import reduce_ledger_global
+from legoesm.core.process_ledger import reduce_ledger_global
 from legoesm.parallel.geometry_consistency import content_hash48
 
 

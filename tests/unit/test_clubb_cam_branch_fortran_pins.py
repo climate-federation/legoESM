@@ -114,7 +114,7 @@ def test_compute_C6_C7_skw_fnc_fortran_composition():
     Skw = rng.normal(0.0, 1.5, size=(ng, nzm))
     Lscale = rng.uniform(5.0, 500.0, size=(ng, nzm))
     C6rt, C6thl, C7 = C.compute_C6_C7_Skw_fnc(
-        jnp.asarray(Skw), jnp.asarray(Lscale), cfg, gr)
+        jnp.asarray(Skw), jnp.asarray(Lscale), cfg, gr, None)
 
     def cols(v):
         return np.full((ng,), v)

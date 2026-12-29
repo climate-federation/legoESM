@@ -118,14 +118,12 @@ def _divergence_rows(flux_u, flux_v, flux_w, e3t, grid):
 
 
 def _certified_cen2_rhs(tracer, p_u, p_v, p_w, thickness, active, grid):
-    """Run this gate's production CEN2 call with literal NEMO storage."""
+    """Run this gate's CEN2 call exactly as the model does (zero on dry cells)."""
 
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import _nemo_cen2_tracer_rhs
 
     return _nemo_cen2_tracer_rhs(
-        tracer, p_u, p_v, p_w, thickness, active, grid,
-        _certified_nemo_storage=True,
-    )
+        tracer, p_u, p_v, p_w, thickness, active, grid)
 
 
 def _one_bit_control() -> dict[str, object]:

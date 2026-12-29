@@ -44,8 +44,7 @@ S_0 is the shared ``legoesm.constants`` value.  DEPARTURES / numeric guards
 stays exact): the cos Z <= 0.01 low-sun branch of the split (all of sw_down
 handed on as diffuse), the SZA > 89 deg night guard with the
 kb = kk_Pb = 50 night sentinel, the fSun clip to [0, 1] and LAI > 0 zeroing,
-the max(., 0) floors on the scattered-sunlit and shaded down-fluxes, the
-max(kn CI, 1e-6) / max(kn + kb LAI, 1e-6) profile-integral guards, and the
+the max(., 0) floors on the scattered-sunlit and shaded down-fluxes, and the
 tanh day-weight ramp (centre 30, half-width 20 W m-2 in beam SW) that fades
 fSun TOWARD zero at dusk (weight ~0.047 at zero beam SW — never exactly zero).
 The SZA > 89 deg sentinel only swaps in the sentinel extinction; it does NOT
@@ -66,10 +65,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
+from legoesm.core.smooth import decay_mean, smooth_max_c1, smooth_min_c1
 
 # Module-local conversion factor (not a physical constant per se).
-_APAR_CONVERSION = 4.56           # [W m-2] → [μmol m-2 s-1] for PAR
+APAR_CONVERSION = 4.56           # [W m-2] → [μmol m-2 s-1] for PAR
 
 # --- Weiss & Norman (1985) broadband → spectral fractions [-] ---
 _PAR_FRACTION = 0.48
@@ -101,13 +100,44 @@ _KB_BEAM      = 0.5        # direct-beam extinction numerator = G-function for a
                            # spherical (uniform) leaf-angle distribution (Ryu 2011)
 
 
-def broadband_albedo(ALB_VIS: jax.Array, ALB_NIR: jax.Array) -> jax.Array:
+def _visible_and_ultraviolet(sw_scheme):
+    """Shares of the sunlight in the visible band and in a band of its own for the
+    ultraviolet, which reflects ``_RHO_UV``.  CLM5's visible band (up to 0.7 um) holds the
+    ultraviolet, so that snow reflects it too."""
+    if sw_scheme == "clm5":
+        return _PAR_FRACTION + _UV_FRACTION, 0.0
+    return _PAR_FRACTION, _UV_FRACTION
+
+
+def broadband_albedo(ALB_VIS: jax.Array, ALB_NIR: jax.Array, sw_scheme="ryu") -> jax.Array:
     """Broadband reflectance the two-leaf RT realises for these band albedos:
     the band albedo weights PAR and NIR, the UV band reflects ``_RHO_UV``
-    regardless.  ``1 - sum(absorbed)/sw_down`` of :func:`canopy_shortwave_rt`
+    regardless (``sw_scheme = "clm5"``: as the visible one).
+    ``1 - sum(absorbed)/sw_down`` of :func:`canopy_shortwave_rt`
     equals this exactly (the soil-reflection terms cancel in the sum)."""
-    return (_PAR_FRACTION * ALB_VIS + _NIR_FRACTION * ALB_NIR
-            + _UV_FRACTION * _RHO_UV)
+    visible, ultraviolet = _visible_and_ultraviolet(sw_scheme)
+    return (visible * ALB_VIS + _NIR_FRACTION * ALB_NIR
+            + ultraviolet * _RHO_UV)
+
+
+def bands_absorbing(ALB_VIS, ALB_NIR, sw_down, sw_net, sw_scheme="ryu"):
+    """The band albedos with which the two-leaf RT absorbs exactly ``sw_net`` of
+    ``sw_down`` [W/m2] (a UV band of its own keeps ``_RHO_UV``; no light: unchanged).
+
+    Less than these bands would absorb: one factor on both absorptances; more:
+    one factor on both reflectances.  Each band so stays between 0 and 1.  The
+    two forms meet where nothing changes, with a kink in the slope there."""
+    lit = sw_down > 0.0
+    visible, ultraviolet = _visible_and_ultraviolet(sw_scheme)
+    own = visible * ALB_VIS + _NIR_FRACTION * ALB_NIR
+    both = visible + _NIR_FRACTION
+    refl = jnp.where(lit, 1.0 - sw_net / jnp.where(lit, sw_down, 1.0)
+                     - ultraviolet * _RHO_UV, own)
+    less = refl >= own
+    absorb = (both - refl) / jnp.where(less, both - own, 1.0)
+    reflect = refl / jnp.where(less, 1.0, own)
+    return tuple(jnp.where(less, 1.0 - absorb * (1.0 - a), reflect * a)
+                 for a in (ALB_VIS, ALB_NIR))
 
 
 def _floor_soil_absorption(total: jax.Array, q_sun: jax.Array, q_sh: jax.Array):
@@ -271,18 +301,13 @@ def split_sw_components(
 
 def _vcmax_sun_shade(LAI, CI, kn, kb, Vcmax25_C3_leaf, Vcmax25_C4_leaf):
     """Canopy Vcmax25 sunlit/shaded split on the exponential nitrogen profile
-    (Sellers 1985 / DifferBESS): (C3 sun, C3 shade, C4 sun, C4 shade), unmasked."""
-    kn_kb_Lc = kn + kb * LAI
-    LAI_Vc3  = LAI * Vcmax25_C3_leaf
-    # Guard against kn*CI → 0
-    kn_CI_safe = jnp.maximum(kn * CI, 1e-6)
-    Vcmax25_C3Tot = LAI_Vc3 * (1.0 - jnp.exp(-kn * CI)) / kn_CI_safe
-    Vcmax25_C3Sun = LAI_Vc3 * (1.0 - jnp.exp(-CI * kn_kb_Lc)) / jnp.maximum(kn_kb_Lc, 1e-6)
-    LAI_Vc4  = LAI * Vcmax25_C4_leaf
-    Vcmax25_C4Tot = LAI_Vc4 * (1.0 - jnp.exp(-kn * CI)) / kn_CI_safe
-    Vcmax25_C4Sun = LAI_Vc4 * (1.0 - jnp.exp(-CI * kn_kb_Lc)) / jnp.maximum(kn_kb_Lc, 1e-6)
-    return (Vcmax25_C3Sun, Vcmax25_C3Tot - Vcmax25_C3Sun,
-            Vcmax25_C4Sun, Vcmax25_C4Tot - Vcmax25_C4Sun)
+    (Sellers 1985 / DifferBESS): (C3 sun, C3 shade, C4 sun, C4 shade), unmasked.
+    ``kn * CI`` is the decay exponent over the whole canopy."""
+    total = LAI * decay_mean(kn * CI)
+    sunlit = LAI * CI * decay_mean(CI * (kn + kb * LAI))
+    Vcmax25_C3Sun, Vcmax25_C4Sun = Vcmax25_C3_leaf * sunlit, Vcmax25_C4_leaf * sunlit
+    return (Vcmax25_C3Sun, Vcmax25_C3_leaf * total - Vcmax25_C3Sun,
+            Vcmax25_C4Sun, Vcmax25_C4_leaf * total - Vcmax25_C4Sun)
 
 
 def _day_weight(PAR_dir, NIR_dir):
@@ -323,7 +348,7 @@ def canopy_shortwave_rt(
     ALB_VIS, ALB_NIR  : (ncol,) visible and NIR albedo [-]
     Vcmax25_C3_leaf,
     Vcmax25_C4_leaf   : (ncol,) per-leaf Vcmax25 [μmol m-2 s-1]
-    kn                : (ncol,) nitrogen extinction coefficient [-]
+    kn                : (ncol,) nitrogen decay over the whole canopy, divided by CI [-]
 
     Returns
     -------
@@ -355,9 +380,11 @@ def canopy_shortwave_rt(
 
     # ---- Sunlit fraction (integrated Beer's law, Eq. 1 in Ryu 2011) ----
     L_CI = LAI * CI
+    # The unselected branch is differentiated too: LAI = 0 must not divide by zero.
+    LAI_safe = jnp.where(LAI > 0, LAI, 1.0)
     fSun = jnp.where(
         LAI > 0,
-        jnp.clip((1.0 / kb) * (1.0 - jnp.exp(-kb * L_CI)) / LAI, 0.0, 1.0),
+        jnp.clip((1.0 / kb) * (1.0 - jnp.exp(-kb * L_CI)) / LAI_safe, 0.0, 1.0),
         0.0,
     )
 
@@ -434,8 +461,8 @@ def canopy_shortwave_rt(
     ASW_Soil = APAR_Soil + ANIR_Soil + AUV_Soil
 
     # ---- Convert APAR W m-2 → μmol m-2 s-1 ----
-    APAR_Sun = APAR_Sun * _APAR_CONVERSION
-    APAR_Sh  = APAR_Sh  * _APAR_CONVERSION
+    APAR_Sun = APAR_Sun * APAR_CONVERSION
+    APAR_Sh  = APAR_Sh  * APAR_CONVERSION
 
     # ---- Vcmax25 canopy integration via nitrogen extinction profile ----
     # (Sellers 1985 / DifferBESS: exponential N profile with extinction kn)
@@ -702,8 +729,8 @@ def canopy_shortwave_two_stream(
     # LAI <= 0: the solver ran on the L floor; the soil takes the whole absorbed
     # total so absorbed SW = (1 - ALB) I (upstream discards the leaf share there).
     ASW_Soil = jnp.where(leafy, P[2] + N[2] + U[2], sum(P) + sum(N) + sum(U))
-    APAR_Sun = jnp.where(leafy, P[0] * _APAR_CONVERSION, zero)
-    APAR_Sh = jnp.where(leafy, P[1] * _APAR_CONVERSION, zero)
+    APAR_Sun = jnp.where(leafy, P[0] * APAR_CONVERSION, zero)
+    APAR_Sh = jnp.where(leafy, P[1] * APAR_CONVERSION, zero)
 
     K = _ts_beam_extinction(SZA, optics.phi1, optics.phi2)
     fSun = jnp.where(leafy, jnp.clip((1.0 / K) * (1.0 - jnp.exp(-K * LAI * CI))
@@ -725,10 +752,10 @@ def canopy_shortwave_two_stream(
 # ---------------------------------------------------------------------------
 # CLM5 big-leaf two-stream column albedo (canopy over a snowy ground)
 # ---------------------------------------------------------------------------
-# CTSM 5.1 SurfaceAlbedoMod.F90 TwoStream (lines 1314-1338 preamble, 1378-1510
-# albedo) and clm_varcon.F90 205-208 (intercepted-snow optics).  Only the
-# column ALBEDO outputs (albd, albi) are ported; the absorbed/transmitted
-# partitions are not used here (the two-leaf RT keeps doing that).
+# CTSM SurfaceAlbedoMod.F90 TwoStream (preamble, albedo, the light absorbed by
+# sunlit leaves, shaded leaves and ground for one big leaf, nlevcan = 1) and
+# clm_varcon.F90 (intercepted-snow optics).  The absorbed parts are read by
+# sw_scheme="clm5" only (:func:`clm5_canopy_light`).
 _CLM_CHIL_MIN = -0.4         # xl clip range (SurfaceAlbedoMod 1323)
 _CLM_CHIL_MAX = 0.6
 _CLM_CHIL_ZERO = 0.01        # |chil| <= 0.01 -> 0.01 (1324)
@@ -741,13 +768,37 @@ _CLM_EXP_MAX = 40.0          # optical-depth cap in exp(-t) (1428-1430)
 _CLM_MPE = 1.0e-6            # rho/tau and weight floors (823-831)
 _CLM_OMEGA_SNOW = (0.8, 0.4)  # omegas(vis, nir), clm_varcon 207-208
 _CLM_BETA_SNOW = 0.5         # betads = betais, clm_varcon 205-206
+_CLM_LEAF_N_DECAY = 0.30     # extkn, nitrogen (capacity) decay per unit of leaf area above
+# CLM5 counts bare ground 0, trees 1-8, shrubs 9-11, C3 grasses 12-13, C4 grass 14, crops from 15.
+_CLM_FIRST_TOP_CAPACITY = 14 # C4 grass and crops: capacity at the canopy top; LUNA's types before it
 
 
-def clm5_two_stream_albedo(vai, f_leaf, rhol, taul, rhos, taus, xl, cosz,
-                           alb_ground, fcansno=0.0, omega_snow=0.0):
-    """CLM5 big-leaf two-stream albedo of a canopy over a ground of albedo
-    ``alb_ground`` for ONE waveband.  Returns ``(albd, albi)``: direct-beam and
-    diffuse column albedo.
+def _clm5_chil(xl):
+    """Leaf orientation index as CLM5 limits it."""
+    chil = jnp.clip(xl, _CLM_CHIL_MIN, _CLM_CHIL_MAX)
+    return jnp.where(jnp.abs(chil) <= _CLM_CHIL_ZERO, _CLM_CHIL_ZERO, chil)
+
+
+def _clm5_leaf_angle(xl):
+    """``(phi1, phi2)``: leaves and stems project ``phi1 + phi2 cos Z`` of their area."""
+    chil = _clm5_chil(xl)
+    phi1 = 0.5 - _CLM_PHI1_A * chil - _CLM_PHI1_B * chil * chil
+    return phi1, _CLM_PHI2_A * (1.0 - 2.0 * phi1)
+
+
+def clm5_two_stream_albedo(*args, **kwargs):
+    """``(albd, albi)``: direct-beam and diffuse column albedo of
+    :func:`clm5_two_stream` (same arguments)."""
+    beam, diffuse = clm5_two_stream(*args, **kwargs)
+    return beam[0], diffuse[0]
+
+
+def clm5_two_stream(vai, f_leaf, rhol, taul, rhos, taus, xl, cosz,
+                    alb_ground, fcansno=0.0, omega_snow=0.0):
+    """CLM5 big-leaf two-stream of a canopy over a ground of albedo ``alb_ground``
+    for ONE waveband.  Returns ``(beam, diffuse)``: of a unit of direct light and of
+    diffuse light the shares ``(reflected, absorbed by the sunlit leaves and stems, by
+    the shaded ones, by the ground)``; each four sum to 1.
 
     ``vai`` = exposed elai + esai, ``f_leaf`` = elai / vai (CLM ``wl``), the
     leaf/stem reflectance and transmittance of that band, ``xl`` the leaf
@@ -762,10 +813,8 @@ def clm5_two_stream_albedo(vai, f_leaf, rhol, taul, rhos, taus, xl, cosz,
     rho = jnp.maximum(rhol * f_leaf + rhos * ws, _CLM_MPE)
     tau = jnp.maximum(taul * f_leaf + taus * ws, _CLM_MPE)
     cz = jnp.maximum(cosz, _CLM_COSZ_MIN)
-    chil = jnp.clip(xl, _CLM_CHIL_MIN, _CLM_CHIL_MAX)
-    chil = jnp.where(jnp.abs(chil) <= _CLM_CHIL_ZERO, _CLM_CHIL_ZERO, chil)
-    phi1 = 0.5 - _CLM_PHI1_A * chil - _CLM_PHI1_B * chil * chil
-    phi2 = _CLM_PHI2_A * (1.0 - 2.0 * phi1)
+    chil = _clm5_chil(xl)
+    phi1, phi2 = _clm5_leaf_angle(xl)
     gdir = phi1 + phi2 * cz
     ext = gdir / cz
     avmu = (1.0 - phi1 / phi2 * jnp.log((phi1 + phi2) / phi1)) / phi2
@@ -786,10 +835,16 @@ def clm5_two_stream_albedo(vai, f_leaf, rhol, taul, rhos, taus, xl, cosz,
     # Common terms (1408-1420).
     b = 1.0 - om + om * betai
     c1 = om * betai
+    h = jnp.sqrt(b * b - c1 * c1) / avmu
+    # K = h is a removable singularity (CLM5 leaves it unguarded): step off it, just as far as
+    # keeps the slopes accurate too (round-off grows with 1 / gap^2 there), and keep the
+    # derivative with sun height.
+    gap = jnp.asarray(jnp.finfo(h.dtype).eps ** (1.0 / 3.0), h.dtype)
+    ext = ext + jax.lax.stop_gradient(
+        jnp.where(jnp.abs(ext - h) < gap * h, h * (1.0 + gap) - ext, 0.0))
     t0 = avmu * ext
     d = t0 * om * betad
     f = t0 * om * (1.0 - betad)
-    h = jnp.sqrt(b * b - c1 * c1) / avmu
     sigma = t0 * t0 - (b * b - c1 * c1)
     p1 = b + avmu * h
     p2 = b - avmu * h
@@ -814,7 +869,97 @@ def clm5_two_stream_albedo(vai, f_leaf, rhol, taul, rhos, taus, xl, cosz,
     h7 = (c1 * tmp2) / (d1 * s1)
     h8 = (-c1 * tmp3 * s1) / d1
     albi = h7 + h8
-    return (jnp.where(veg, albd, alb_ground), jnp.where(veg, albi, alb_ground))
+    # Down-scattered light at the ground and the sunlit leaves' share.
+    u2 = b - c1 * alb_ground
+    u3 = f + c1 * alb_ground
+    tmp4 = u2 + avmu * h
+    tmp5 = u2 - avmu * h
+    d2 = tmp4 / s1 - tmp5 * s1
+    h4 = -f * p3 - c1 * d
+    tmp8 = h4 / sigma
+    tmp9 = (u3 - tmp8 * (u2 - t0)) * s2
+    h5 = -(tmp8 * tmp4 / s1 + tmp9) / d2
+    h6 = (tmp8 * tmp5 * s1 + tmp9) / d2
+    h9 = tmp4 / (d2 * s1)
+    h10 = (-tmp5 * s1) / d2
+    beam = (1.0 - s2 * s2) / (2.0 * ext)
+    down, up = (1.0 - s2 * s1) / (ext + h), (1.0 - s2 / s1) / (ext - h)
+    sun_d = (1.0 - om) * (1.0 - s2 + (
+        (h1 + h4) / sigma * beam + (h2 + h5) * down + (h3 + h6) * up) / avmu)
+    sun_i = (1.0 - om) / avmu * ((h7 + h9) * down + (h8 + h10) * up)
+    ground_d = (1.0 - alb_ground) * (s2 + h4 * s2 / sigma + h5 * s1 + h6 / s1)
+    ground_i = (1.0 - alb_ground) * (h9 * s1 + h10 / s1)
+
+    def shares(albedo, sun, ground):
+        albedo, sun = jnp.where(veg, albedo, alb_ground), jnp.where(veg, sun, 0.0)
+        ground = jnp.where(veg, ground, 1.0 - alb_ground)
+        return albedo, sun, jnp.where(veg, 1.0 - albedo - ground - sun, 0.0), ground
+
+    return shares(albd, sun_d, ground_d), shares(albi, sun_i, ground_i)
+
+
+class CanopyLight(NamedTuple):
+    """Sunlight in a canopy as CLM5 divides it (:func:`clm5_canopy_light`)."""
+    fSun: jax.Array       # sunlit fraction of the leaves and stems [-]
+    par_sun: jax.Array    # visible light absorbed by sunlit leaves and stems [W m-2 ground]
+    par_sha: jax.Array    # ... by shaded ones
+    sw_sun: jax.Array     # all sunlight absorbed by sunlit leaves and stems [W m-2 ground]
+    sw_sha: jax.Array     # ... by shaded ones
+    sw_ground: jax.Array  # ... by the ground
+    leaf_sun: jax.Array   # sunlit leaf area times its capacity over the plant type's [m2 m-2]
+    leaf_sha: jax.Array   # shaded leaf area, likewise
+
+
+def clm5_canopy_light(sw_down, cos_zenith, alb_vis, alb_nir, ground, share, elai, esai,
+                      pft_index, fcansno=0.0):
+    """Divide the sunlight a column absorbs between the sunlit leaves, the shaded leaves
+    and the ground of its plant types, as CLM5 (SurfaceAlbedoMod TwoStream,
+    SurfaceRadiationMod): no clumping, the ground's own brightness ``ground`` = (visible,
+    near infrared) under the plants, the leaf and stem area ``elai``, ``esai`` that stands
+    above the snow.  ``share``, ``elai``, ``esai``, ``pft_index``: ``(ncol, n)``; the
+    rest ``(ncol,)``.  Returns a :class:`CanopyLight` of ``(ncol, n)`` arrays.
+
+    The area mean over the types absorbs exactly ``(1 - alb) S`` in each band: one factor
+    per band and column takes up what the light of the step (sun height, diffuse share)
+    changed since the albedo was handed to the radiation.  The visible band holds the
+    ultraviolet, as :func:`broadband_albedo` reports it for this scheme.
+
+    A leaf's capacity falls with the leaf area above it.  CLM5's plant constants
+    (``CanopyConfig.plant_constants = "clm5"``) hold it for the canopy top (C4 grass and
+    crops) or, where its nitrogen scheme predicts it, for the mean sunlit leaf."""
+    par_dir, par_dif, nir_dir, nir_dif, _ = split_sw_components(sw_down, cos_zenith)
+    par_dir, par_dif = (x * (_visible_and_ultraviolet("clm5")[0] / _PAR_FRACTION)
+                        for x in (par_dir, par_dif))
+    col = lambda x: jnp.broadcast_to(x, sw_down.shape)[:, None]
+    vai = elai + esai
+    kinds = jnp.clip(jnp.round(pft_index).astype(jnp.int32), 0, _N_CLM_PFT - 1)
+    parts = []     # of what a band leaves in the column: sunlit leaves, shaded leaves, ground
+    for band, (s_dir, s_dif) in enumerate(((par_dir, par_dif), (nir_dir, nir_dif))):
+        xl, optics = _leaf_optics(kinds, band)
+        beam, diffuse = clm5_two_stream(
+            vai, elai / jnp.maximum(vai, _CLM_MPE), *optics, xl, col(cos_zenith),
+            col(ground[band]), col(fcansno), _CLM_OMEGA_SNOW[band])
+        lit = s_dir + s_dif > 0.0
+        f_dif = col(jnp.where(lit, s_dif / jnp.where(lit, s_dir + s_dif, 1.0), 1.0))
+        own = [(1.0 - f_dif) * d + f_dif * i for d, i in zip(beam[1:], diffuse[1:])]
+        total = col(jnp.sum(share * sum(own), axis=1))
+        some = total > 0.0           # else all is reflected; the ground takes any remainder
+        parts.append([jnp.where(some, x / jnp.where(some, total, 1.0), rest)
+                      for x, rest in zip(own, (0.0, 0.0, 1.0))])
+    in_vis, in_nir = (1.0 - alb_vis) * (par_dir + par_dif), (1.0 - alb_nir) * (nir_dir + nir_dif)
+    visible = [col(in_vis) * p for p in parts[0]]
+    sun, sha, soil = (v + col(in_nir) * n for v, n in zip(visible, parts[1]))
+    phi1, phi2 = _clm5_leaf_angle(xl)
+    cz = jnp.maximum(col(cos_zenith), _CLM_COSZ_MIN)
+    depth = jnp.minimum((phi1 + phi2 * cz) / cz * vai, _CLM_EXP_MAX)
+    f_sun = decay_mean(depth)
+    decay = _CLM_LEAF_N_DECAY * elai
+    top_sun = decay_mean(decay + depth * elai / jnp.maximum(vai, _CLM_MPE))
+    per_leaf = elai * jnp.where(kinds < _CLM_FIRST_TOP_CAPACITY, f_sun / top_sun, 1.0)
+    return CanopyLight(
+        fSun=jnp.where(vai > 0.0, f_sun, 0.0),
+        par_sun=visible[0], par_sha=visible[1], sw_sun=sun, sw_sha=sha, sw_ground=soil,
+        leaf_sun=per_leaf * top_sun, leaf_sha=per_leaf * (decay_mean(decay) - top_sun))
 
 
 # --- CLM5 snow burial of short vegetation (SatellitePhenologyMod.F90 173-188) ---
@@ -900,29 +1045,52 @@ def canopy_masked_snow_albedo(alb_snowfree, alb_snowy, band, LAI, SAI, htop,
     SurfaceAlbedoMod.F90 1327-1331), applied to the snowy term only (the
     snow-free reference has no canopy snow by construction); 0 = bare
     branches."""
-    xl_t, rhol_t, taul_t, rhos_t, taus_t = (jnp.asarray(t) for t in _clm5_pft_optics())
-    ip = jnp.clip(jnp.round(pft_index).astype(jnp.int32), 0, _N_CLM_PFT - 1)
+    column = canopy_column_albedo(alb_snowy, band, LAI, SAI, htop, hbot, pft_index,
+                                  f_snow, snow_depth, cosz, f_diffuse, fcansno)
     elai, esai = clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, f_snow,
                                    snow_depth)
-
-    def _ts(lai, sai, ground, fcs=0.0):
-        vai = lai + sai
-        f_leaf = lai / jnp.maximum(vai, _CLM_MPE)
-        albd, albi = clm5_two_stream_albedo(
-            vai, f_leaf, rhol_t[ip, band], taul_t[ip, band], rhos_t[ip, band],
-            taus_t[ip, band], xl_t[ip], cosz, ground,
-            fcansno=fcs, omega_snow=_CLM_OMEGA_SNOW[band])
-        return f_diffuse * albi + (1.0 - f_diffuse) * albd
-
     tlai = jnp.where(LAI < _CLM_VAI_CUT, 0.0, LAI)
     tsai = jnp.where(SAI < _CLM_VAI_CUT, 0.0, SAI)
     # Parenthesised so a zero increment returns alb_snowfree bit-exactly.  No
     # EXPOSED plant area (none at all, or all buried) returns alb_snowy
     # bit-exactly, the unmasked model value: CTSM puts elai + esai = 0 in its
     # non-vegetated albedo filter (SurfaceAlbedoMod 805-814).
-    masked = alb_snowfree + (_ts(elai, esai, alb_snowy, fcansno)
-                             - _ts(tlai, tsai, alb_snowfree))
+    masked = alb_snowfree + (column - _light_mean_two_stream(
+        tlai, tsai, alb_snowfree, band, pft_index, cosz, f_diffuse))
     return jnp.where(elai + esai > 0.0, masked, alb_snowy)
+
+
+def _light_mean_two_stream(lai, sai, ground, band, pft_index, cosz, f_diffuse,
+                           fcansno=0.0):
+    """CLM5 two-stream column albedo of one band for the step's mix of beam and
+    diffuse light, with the leaf and stem optics of the plant type."""
+    xl, optics = _leaf_optics(
+        jnp.clip(jnp.round(pft_index).astype(jnp.int32), 0, _N_CLM_PFT - 1), band)
+    vai = lai + sai
+    albd, albi = clm5_two_stream_albedo(
+        vai, lai / jnp.maximum(vai, _CLM_MPE), *optics, xl, cosz, ground,
+        fcansno=fcansno, omega_snow=_CLM_OMEGA_SNOW[band])
+    return f_diffuse * albi + (1.0 - f_diffuse) * albd
+
+
+def _leaf_optics(kinds, band):
+    """``(xl, (rhol, taul, rhos, taus))`` of the plant types ``kinds`` in one band."""
+    xl, *optics = (jnp.asarray(t) for t in _clm5_pft_optics())
+    return xl[kinds], tuple(o[kinds, band] for o in optics)
+
+
+def canopy_column_albedo(ground, band, LAI, SAI, htop, hbot, pft_index, f_snow,
+                         snow_depth, cosz, f_diffuse, fcansno=0.0):
+    """CLM5's column albedo of one band: the two-stream of the leaves and stems
+    that show above the snow over ``ground`` (soil and snow); ``ground`` itself,
+    bit for bit, where none does.  Arguments as in
+    :func:`canopy_masked_snow_albedo`.  Known difference: ``cosz`` and
+    ``f_diffuse`` are those of the step that exports the albedo, CLM's those of
+    the coming radiation call."""
+    elai, esai = clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, f_snow,
+                                   snow_depth)
+    return jnp.where(elai + esai > 0.0, _light_mean_two_stream(
+        elai, esai, ground, band, pft_index, cosz, f_diffuse, fcansno), ground)
 
 
 # ---------------------------------------------------------------------------
@@ -940,6 +1108,7 @@ def canopy_longwave_rt(
     La: jax.Array,
     epsf: float | jax.Array,
     epss: float | jax.Array,
+    kd: float | jax.Array = _KD_LW,
 ) -> CanopyLWOutput:
     """Absorbed longwave radiation by sunlit/shaded leaves and soil.
 
@@ -986,6 +1155,7 @@ def canopy_longwave_rt(
     La      : (ncol,) incoming atmospheric longwave [W m-2]
     epsf    : leaf emissivity (scalar or array)
     epss    : soil emissivity (scalar or array)
+    kd      : extinction of diffuse longwave per unit of effective leaf area [-]
 
     Returns
     -------
@@ -996,7 +1166,6 @@ def canopy_longwave_rt(
 
     # Extinction coefficients (Ryu et al. 2011 Table A1)
     kb = _KB_BEAM / jnp.maximum(cos_sza, 0.01)   # coeff-ok: /0 guard on cos(SZA); direct-beam
-    kd = _KD_LW                              # diffuse
 
     # Effective LAI for radiation (clumping correction): clumped canopies
     # have larger gap fractions, so LW transmission uses L_eff, not LAI.

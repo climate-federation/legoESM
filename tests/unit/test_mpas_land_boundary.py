@@ -3,7 +3,7 @@
 Covers the full chain:
   - ``land_lapse_adjusted_surface_temperature`` (forcing.surface_utils):
     lapse math, ocean identity, below-sea-level clip.
-  - ``beta_limited_surface_humidity`` (turbulence.surface_layer): swamp
+  - ``beta_limited_surface_humidity`` (core.bulk_flux): swamp
     identity at beta=1, closed surface at beta=0 over full land, ocean
     fraction untouched.
   - Factory guards: ``make_turbulence_physics`` / ``make_physics`` REFUSE
@@ -31,9 +31,7 @@ jax.config.update("jax_enable_x64", True)
 from legoesm.forcing.surface_utils import (
     land_lapse_adjusted_surface_temperature,
 )
-from legoesm.atmosphere.physics.turbulence.surface_layer import (
-    beta_limited_surface_humidity,
-)
+from legoesm.core.bulk_flux import beta_limited_surface_humidity
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.turbulence.integration import (
     _make_mpas_turbulence,
@@ -350,6 +348,16 @@ def test_land_fluxes_actually_reach_every_scheme_the_guard_admits(
     assert (dq_wetter > dq_with).all(), (
         f"{scheme}: raising the land latent flux from 40 to 400 W/m2 must "
         "moisten the surface layer more; the hand-over has the wrong sign")
+
+    # Of the latent heat of ICE the air gets L_v alone: told that 1e-4 kg/m2/s of
+    # the water left snow, the layer warms less (33 W/m2) and moistens the same.
+    iced = fn(mpas_state, mpas_mesh, sigma_coord, phys_state,
+              forcing={**_land_flux_forcing(scheme, _land_forcing(ncell, 400.0, 400.0)),
+                       "evap_land_frozen": jnp.full((ncell,), 1.0e-4)})
+    iced = iced[0] if isinstance(iced, tuple) else iced
+    dT_iced, dT_wetter = (np.asarray(x.dT_dt.data)[:, -1] for x in (iced, wetter))
+    np.testing.assert_allclose(np.asarray(iced.tracer_tendencies["q_v"])[:, -1], dq_wetter, rtol=1e-6)
+    assert (dT_iced < dT_wetter).all(), scheme
 
 
 def test_icon_tmx_is_refused_off_the_icon_grid(mpas_mesh, sigma_coord, mpas_state):

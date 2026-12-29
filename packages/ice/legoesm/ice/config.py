@@ -142,6 +142,7 @@ __param_spec__ = {
             "alpha_mevp": "numerics: mEVP stress relaxation (stability-coupled to N_mevp)",
             "beta_mevp": "numerics: mEVP velocity relaxation (stability-coupled to N_mevp)",
             "T_evp": "numerics: EVP damping ratio coupled to the N_evp subcycle count (E_factor = 1/(2*T_evp*N_evp))",
+            "drag_atm": "not read by the ice step, which takes the stress of the bulk formula (Cd_ice); a trainable leaf would be inert",
             "ocean_heat_ch_nemo": "fixed oracle constant: NEMO SI3 zch PARAMETER (icesbc.F90:321); active only under ocean_heat_flux_scheme='nemo_ustar', so a trainable leaf would be inert under the default scheme",
             "sw_transmittance_const": "constant-scheme SW transmittance, default 0.0 (off — delta_eddington computes its own) = the physical floor; not a well-posed sigmoid tunable (default on the bound)",
         },
@@ -181,11 +182,6 @@ __param_spec__ = {
                 "units": "1", "bounds": (1.0e-3, 1.0e-2), "tunable_tier": 2,
                 "transform": "sigmoid", "category": "surface",
                 "reference": "ocean-ice drag coefficient", "shape": None,
-            },
-            "drag_atm": {
-                "units": "1", "bounds": (5.0e-4, 5.0e-3), "tunable_tier": 2,
-                "transform": "sigmoid", "category": "surface",
-                "reference": "air-ice drag coefficient", "shape": None,
             },
             "ocean_heat_transfer_coeff": {
                 "units": "W/m^2/K", "bounds": (5.0, 50.0), "tunable_tier": 2,
@@ -502,7 +498,10 @@ class SeaIceConfig(NamedTuple):
     Ch_ice: float = constants.bulk_transfer_ice_default  # Ice-atmosphere heat transfer coefficient
     # Transport
     drag_ocean: float = 5.5e-3      # Ocean-ice drag coefficient
-    drag_atm: float = 1.3e-3        # Air-ice drag coefficient
+    # Air-ice drag law of direct callers of the solvers and of ``free_drift_velocity``.
+    # The ice step takes the stress of the bulk formula (``bulk_scheme``, ``Cd_ice``), the
+    # one the atmosphere loses (#3333, #3339); it does not read these two.
+    drag_atm: float = 1.3e-3
     rho_air_ref: float = constants.rho_air
     rho_ocean_ref: float = constants.rho_ocean
     T_freeze_ocean: float = constants.T_freeze_ocean

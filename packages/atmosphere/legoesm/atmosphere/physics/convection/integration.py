@@ -109,6 +109,9 @@ from legoesm.atmosphere.physics._shared import (
     moisture_convergence_supported,
     zero_like_tracers,
 )
+from legoesm.atmosphere.physics.clouds.cloud_fraction import (
+    cam6_deep_convective_fraction,
+)
 from legoesm.atmosphere.physics.convection.bechtold import (
     bechtold_convection,
 )
@@ -308,6 +311,8 @@ def diagnose_w_grid_columns_hydrostatic(
     ``need_concrete`` (Kain-Fritsch reads ``w_grid`` unconditionally) or
     ``None`` otherwise (Kuo then raises if it is given a moisture
     convergence: it needs a real ``w``, not a spurious zero-w gate).
+    A single column has no horizontal divergence: its resolved ``w`` is
+    zero, like its moisture convergence, and Kuo rests there.
 
     Shared by the hydrostatic bridge below and the unified driver
     pipeline.
@@ -320,7 +325,7 @@ def diagnose_w_grid_columns_hydrostatic(
         return diagnose_grid_w_from_omega(
             omega_col, T_col, p_full_col, q_v_col,
         ).astype(dtype)
-    if need_concrete:
+    if need_concrete or getattr(grid, "grid_n_columns", None) == 1:
         return jnp.zeros((ncol, nlev), dtype=dtype)
     return None
 
@@ -404,8 +409,12 @@ def make_convection_physics(
     icon_mtnmask=None,
     detrained_snow_species: str = "q_s",
     height_form: str = "pressure_thickness",
+    cloud_config=None,
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
+
+    ``cloud_config``: the run's ``CloudConfig``; with ``cam6_carried_cover``
+    Zhang-McFarlane's rain evaporates outside CAM's total cloud cover.
 
     ``detrained_snow_species``: the tracer the IFS detrained snow (PSNDE)
     joins -- ``"q_s"``, or ``"q_i"`` where the microphysics keeps rime mass
@@ -462,12 +471,18 @@ def make_convection_physics(
     # crashes the moment convection is enabled on an MPAS run.
     require_height_form(height_form, model_type, convection_config.scheme,
                         ("zhang_mcfarlane", "none"))
+    if not getattr(cloud_config, "cam6_carried_cover", False):
+        cloud_config = None
+    elif model_type != "mpas":
+        raise ValueError("CloudConfig.cam6_carried_cover runs on the MPAS lane only; "
+                         f"got model_type={model_type!r}.")
     if model_type in ("hydrostatic", "mpas"):
         physics_fn = _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
             defer_to_cloudsc=defer_to_cloudsc,
             detrained_snow_species=detrained_snow_species, icon_koe=icon_koe, koe_config=koe_config,
-            icon_mtnmask=icon_mtnmask, height_form=height_form)
+            icon_mtnmask=icon_mtnmask, height_form=height_form,
+            carried_cover_config=cloud_config)
         if model_type == "mpas":
             physics_fn._projects_cell_winds = True
         return physics_fn
@@ -526,6 +541,7 @@ def _make_hydrostatic_convection(
     icon_mtnmask=None,
     detrained_snow_species: str = "q_s",
     height_form: str = "pressure_thickness",
+    carried_cover_config=None,
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
 
@@ -1026,6 +1042,17 @@ def _make_hydrostatic_convection(
                              if phys_state is not None
                              and getattr(phys_state, "pblh", None) is not None
                              else None)
+                    if carried_cover_config is not None:
+                        # CAM: pbuf CLD of the step before, min(max(ALST, AIST)
+                        # + deepcu, 1) (clubb_intr.F90:2492-2586); the carried
+                        # mass flux and in-cloud water are still that step's.
+                        _cf = jnp.minimum(
+                            jnp.maximum(jnp.clip(_cf.reshape(ncol, nlev), 0.0, 1.0),
+                                        phys_state.ice_cloud_fraction.reshape(ncol, nlev))
+                            + cam6_deep_convective_fraction(
+                                phys_state.conv_mass_flux_up.reshape(ncol, nlev + 1),
+                                phys_state.conv_icwmr.reshape(ncol, nlev),
+                                carried_cover_config), 1.0)
                     conv_out, prog_new_profile = conv_fn(
                         T=T_col, q_v=q_v_col,
                         p_full=p_full_col, p_half=p_half_col,

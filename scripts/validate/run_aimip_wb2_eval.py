@@ -16,8 +16,8 @@ Three variants (dispatch-hardened; an unknown ``--variant`` is a hard
   rad path when ``aimip_rad_update_interval > 1``).
 * ``column_nn``  — per-column MLP as the WHOLE physics (aimip_radiation
   "none"). Rolled via ``spectral_rollout`` with the column-MLP physics_fn.
-* ``sfno_full``  — the FULL SFNO emulator (replaces dycore+physics, NOT
-  sfno_physics). Rolled by scanning ``SFNOPrimitiveEquationModel.step`` at the
+* ``sfno_full``  — the FULL SFNO emulator (replaces dycore+physics).
+  Rolled by scanning ``SFNOPrimitiveEquationModel.step`` at the
   macro step ``dt_sfno``. Leads convert to SFNO steps as
   ``round(lead_hours * 3600 / dt_sfno)``.
 
@@ -429,6 +429,7 @@ def _build_skeleton(variant, cfg, spec_cfg, grid):
         if cfg.get("aimip_trainable_schemes"):
             from legoesm.training.aimip_params import (
                 AIMIPTrainableBundle,
+                resolve_convection,
                 aimip_inactive_fields,
                 aimip_legacy_owned_fields,
                 aimip_scheme_keys_for,
@@ -442,7 +443,7 @@ def _build_skeleton(variant, cfg, spec_cfg, grid):
             _micro = str(cfg.get(
                 "aimip_microphysics", _default_schemes()["microphysics"]))
             _keys = aimip_scheme_keys_for(
-                convection=str(cfg.get("aimip_convection", "tiedtke")),
+                convection=resolve_convection(cfg, "aimip_convection"),
                 turbulence=str(cfg.get("aimip_turbulence", "louis")),
                 gwd=_gwd,
                 microphysics=_micro,
@@ -526,6 +527,7 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
 
     from legoesm.training.aimip_params import (
         make_aimip_classical_spectral_physics,
+        resolve_convection,
     )
     from legoesm.training.campaign_driver import parse_bool_flag
     from legoesm.training.neural_gcm_spectral import (
@@ -540,7 +542,7 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
         from legoesm.training.aimip_spatial import (
             era5_land_fraction, grid_with_land_fraction,
         )
-        conv = str(cfg.get("aimip_convection", "tiedtke"))
+        conv = resolve_convection(cfg, "aimip_convection")
         spatial = parse_bool_flag(cfg.get("aimip_spatial_surface", False))
         land = era5_land_fraction(grid, era5_cfg, ds=ds)
         grid = grid_with_land_fraction(grid, land)
@@ -608,7 +610,7 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
             SFNOPrimitiveEquationConfig,
             SFNOPrimitiveEquationModel,
         )
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
         from legoesm.ml.sfno import SFNOConfig
         channels = PE3DChannelSpec(nlev=spec_cfg.n_levels).n_channels
         dt_sfno = float(cfg.get("dt_sfno", 21600.0))
@@ -640,10 +642,13 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
             # step 1; the spectral filter damps the vor/div cascade that
             # otherwise NaNs the rollout by 72 h).
             clip_q=True,
+            clip_q_width_kg_kg=float(spec_cfg.sfno_clip_q_width_kg_kg),
+            conserve_water_clip=True,
             spectral_filter_strength=(
                 pe_config.spectral_filter_strength if sf_override is None
                 else float(sf_override)),
             spectral_filter_order=pe_config.spectral_filter_order,
+            filter_lnps=spec_cfg.sfno_filter_lnps,
             use_normalization=True,
         )
         # ``trained`` is a LIST: one entry per ensemble member. A single

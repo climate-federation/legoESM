@@ -200,7 +200,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'packages/ice/legoesm/ice/bitz_lipscomb.py': {
         'Bitz-Lipscomb mushy-ice enthalpy at the melting point (oracle thermodynamics)',
     },
-    'packages/tools/legoesm/diagnostics/process_ledger.py': {
+    'packages/core/legoesm/core/process_ledger.py': {
         'atmosphere moist-enthalpy reference L (constant by convention)',
     },
     'packages/tools/legoesm/diagnostics/energy_budget.py': {
@@ -295,6 +295,9 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'packages/coupler/legoesm/driver/functional_rollout.py': {
         'reference energy definition',
     },
+    'packages/coupler/legoesm/driver/coupled_esm_driver.py': {
+        'reference energy definition',
+    },
     'packages/coupler/legoesm/driver/model_driver.py': {
         'reference energy definition',
     },
@@ -384,7 +387,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/core/legoesm/core/bulk_flux.py': 1,
     'packages/ice/legoesm/ice/bitz_lipscomb.py': 6,
     'packages/tools/legoesm/diagnostics/energy_budget.py': 2,
-    'packages/tools/legoesm/diagnostics/process_ledger.py': 4,
+    'packages/core/legoesm/core/process_ledger.py': 4,
     'scripts/validate/oracle/bechtold_ifs/make_fixture.py': 3,
     'scripts/validate/oracle/cam6_ndrop_bam/make_fixture.py': 1,
     'scripts/validate/oracle/cam_qneg4/make_fixture.py': 2,
@@ -410,10 +413,11 @@ ORACLE_BUDGET: dict[str, int] = {
     # --- constant L defines the budgeted energy, or converts an observed/diagnosed flux (#2973 audit) ---
     'packages/atmosphere/legoesm/atmosphere/dynamics/gcm/icon_nh_column.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': 1,
-    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 2,
     'packages/core/legoesm/core/conservation.py': 6,
     'packages/coupler/legoesm/driver/compiled_segments.py': 1,
     'packages/coupler/legoesm/driver/functional_rollout.py': 3,
+    'packages/coupler/legoesm/driver/coupled_esm_driver.py': 1,
     'packages/coupler/legoesm/driver/model_driver.py': 2,
     'packages/land/legoesm/land/carbon/climate_features.py': 1,
     'packages/land/legoesm/land/multilayer_land.py': 4,

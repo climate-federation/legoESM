@@ -856,6 +856,21 @@ class DiagnosticCollector:
         import jax.numpy as jnp
         return jnp.asarray(p_s)[..., None] * jnp.asarray(self.dsigma)
 
+    def _sea_level_pressure(self, p_s, T_low, phis) -> np.ndarray:
+        """Sea-level pressure [Pa], reduced as CAM, the IFS and ICON do (Trenberth et al. 1993).
+
+        The air below ground warms by 6.5 K/km, with limits for very cold and
+        very warm surfaces.  An isothermal layer at the temperature of the
+        lowest level (*T_low* [K]) instead gives 32 hPa too much over
+        Antarctica in July and 31 hPa over Tibet in January.
+        """
+        from legoesm import constants as _c
+        from legoesm.atmosphere.physics.icon_pmsl import icon_pmsl_gme
+        p_s = jnp.asarray(p_s)
+        return np.asarray(icon_pmsl_gme(
+            self._p_full(p_s)[..., -1], p_s, jnp.asarray(T_low),
+            jnp.asarray(phis) / _c.g_icon))
+
     def _interp_to_plev19(self, field_3d, p_s, bracket=None) -> np.ndarray | None:
         """Interpolate a 3-D field from model levels to CMIP6 plev19.
 
@@ -1080,7 +1095,7 @@ class DiagnosticCollector:
 
     def _cam6_cloud_kwargs(self, cloud_fraction, conv_mass_flux_up,
                            conv_icwmr, lat_deg, p_s, ncol, nlev,
-                           mf_cloudfrac=None, mf_qc=None):
+                           mf_cloudfrac=None, mf_qc=None, ice_cloud_fraction=None):
         """Extra ``compute_cloud_properties`` kwargs for cloud_scheme
         'cam6_clubb': the CLUBB cloud fraction + deep-convection carries, lat
         [rad] and interface pressures.  For any other scheme: the advected
@@ -1125,13 +1140,14 @@ class DiagnosticCollector:
             conv_icwmr=jnp.reshape(jnp.asarray(conv_icwmr), (ncol, nlev)),
             clubb_config=self._clubb_config,
             **{k: jnp.reshape(jnp.asarray(v), (ncol, nlev)) for k, v in (
-                ("mf_cloudfrac", mf_cloudfrac), ("mf_qc", mf_qc))
+                ("mf_cloudfrac", mf_cloudfrac), ("mf_qc", mf_qc),
+                ("ice_stratus_fraction", ice_cloud_fraction))
                if v is not None},
         )
 
     def _clt_percent(self, T, p_s, q_v, q_c, q_i=None, *, cloud_fraction=None,
                      conv_mass_flux_up=None, conv_icwmr=None, lat_deg=None,
-                     mf_cloudfrac=None, mf_qc=None):
+                     mf_cloudfrac=None, mf_qc=None, ice_cloud_fraction=None):
         """Total cloud cover [%] under MAXIMUM-RANDOM overlap, or ``None``.
 
         SHARED by the cube/lat-lon :meth:`collect` path and the lean MPAS
@@ -1190,7 +1206,7 @@ class DiagnosticCollector:
             q_ice=q_ice_col,
             **self._cam6_cloud_kwargs(
                 cloud_fraction, conv_mass_flux_up, conv_icwmr, lat_deg,
-                p_s, ncol, nlev, mf_cloudfrac, mf_qc),
+                p_s, ncol, nlev, mf_cloudfrac, mf_qc, ice_cloud_fraction),
         )
         return np.asarray(
             jnp.reshape(maximum_random_overlap(cloud_props.cloud_fraction),
@@ -1409,7 +1425,6 @@ class DiagnosticCollector:
 
         # Monthly means
         if self.monthly_means and self.monthly_accum is not None and lat_deg_grid is not None:
-            from legoesm import constants as _c
             doy, _ = day_to_calendar(day)
             year = int(day // 365.0)
             fields_2d = {
@@ -1430,14 +1445,8 @@ class DiagnosticCollector:
                 fields_2d['hfls'] = np.asarray(lhflx)
             if evspsbl is not None:
                 fields_2d['evspsbl'] = np.asarray(evspsbl)
-            # psl: sea-level pressure via hypsometric equation
-            # p_sl = p_s * exp(phis / (R_d * T_lowest))
-            # Reuse the T_low array already materialised above.
-            _phis_np = np.asarray(state.phis.data)
-            _ps_np = np.asarray(state.p_s.data)
-            fields_2d['psl'] = _ps_np * np.exp(
-                _phis_np / (_c.R_d * np.maximum(fields_2d['T_low'], _c.T_min_atmosphere))
-            )
+            fields_2d['psl'] = self._sea_level_pressure(
+                state.p_s.data, state.T.data[..., -1], state.phis.data)
             # Area-weighted bands (#2905); grids without grid_area keep the
             # cell-count mean.
             _zonal_area = _aw
@@ -1489,7 +1498,6 @@ class DiagnosticCollector:
 
         # Spatial monthly accumulation for CMIP output
         if self._spatial_monthly is not None:
-            from legoesm import constants as _c
 
             doy, _ = day_to_calendar(day)
             year = int(day // 365.0)
@@ -1627,17 +1635,8 @@ class DiagnosticCollector:
                     if r_clt is not None:
                         fields_2d['clt'] = r_clt
 
-            # psl: sea-level pressure via hypsometric equation
-            # p_sl = p_s * exp(phis / (R_d * T_lowest))
-            # This is a standard GCM approximation; a more accurate
-            # extrapolation (e.g., WMO method) would improve results
-            # over steep topography.
-            T_lowest = np.asarray(state.T.data[..., -1])
-            phis = np.asarray(state.phis.data)
-            p_s_np = np.asarray(state.p_s.data)
-            T_lowest_safe = np.maximum(T_lowest, _c.T_min_atmosphere)
-            psl = p_s_np * np.exp(phis / (_c.R_d * T_lowest_safe))
-            r = self._regrid_to_latlon_2d(psl)
+            r = self._regrid_to_latlon_2d(self._sea_level_pressure(
+                state.p_s.data, state.T.data[..., -1], state.phis.data))
             if r is not None:
                 fields_2d['psl'] = r
 
@@ -1894,6 +1893,7 @@ class DiagnosticCollector:
         conv_icwmr=None,
         mf_cloudfrac=None,
         mf_qc=None,
+        ice_cloud_fraction=None,
         q_v=None,
         q_c=None,
         q_i=None,
@@ -1948,7 +1948,7 @@ class DiagnosticCollector:
         * 2-D (``add_2d``): ``tas`` (2 m air temperature — MOST similarity when
           the caller supplies *tas*, else the lowest-model-level fallback),
           ``ps``, ``pr`` (when *precip* given), ``prw`` (column water vapour,
-          when *q_v* given), ``psl`` (hypsometric, when *phis* given).
+          when *q_v* given), ``psl`` (when *phis* given).
         * 3-D on plev19 (``add_3d``): ``ta``, ``hus`` (*q_v*), ``ua``
           (*u_east*), ``va`` (*v_north*).
         * Daily (``SpatialDailyAccumulator``): ``tas``/``pr``/``psl`` plus
@@ -2252,13 +2252,12 @@ class DiagnosticCollector:
         elif tas_field is None:
             tas_field = T_low
 
-        # Sea-level pressure (hypsometric) — shared by the spatial ``psl`` and
-        # the zonal ``psl`` band; compute once when phis is available (shape
-        # validated above, so the broadcast is safe).
+        # Sea-level pressure — shared by the spatial ``psl`` and the zonal
+        # ``psl`` band; compute once when phis is available (shape validated
+        # above, so the broadcast is safe).
         psl = None
         if phis_np is not None:
-            T_low_safe = np.maximum(T_low, _c.T_min_atmosphere)
-            psl = p_s_np * np.exp(phis_np / (_c.R_d * T_low_safe))
+            psl = self._sea_level_pressure(p_s_np, T_low, phis_np)
 
         # ================================================================
         # PHASE 1 — compute everything (regrid / plev interp) up front.
@@ -2342,7 +2341,8 @@ class DiagnosticCollector:
                     cloud_fraction=cloud_fraction,
                     conv_mass_flux_up=conv_mass_flux_up,
                     conv_icwmr=conv_icwmr, lat_deg=lat_deg,
-                    mf_cloudfrac=mf_cloudfrac, mf_qc=mf_qc)
+                    mf_cloudfrac=mf_cloudfrac, mf_qc=mf_qc,
+                    ice_cloud_fraction=ice_cloud_fraction)
                 if clt_field is not None:
                     r = self._regrid_to_latlon_2d(clt_field)
                     if r is not None:
@@ -2407,7 +2407,7 @@ class DiagnosticCollector:
                     **self._cam6_cloud_kwargs(
                         cloud_fraction, conv_mass_flux_up, conv_icwmr,
                         lat_deg, p_s_np, *np.shape(T_np)[-2:],
-                        mf_cloudfrac, mf_qc),
+                        mf_cloudfrac, mf_qc, ice_cloud_fraction),
                 )
                 self._cloud_paths_radiative = True
                 # Per-layer grid-mean paths [kg/m2] -> column path.

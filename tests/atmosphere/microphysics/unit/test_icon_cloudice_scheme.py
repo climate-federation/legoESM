@@ -41,6 +41,7 @@ def test_existing_microphysics_defaults():
         fast_sbm=config.FastSBMConfig(), ml_emulator=config.MicrophysicsMLEmulatorConfig(),
         ifs_cloudsc=config.IFSCloudscConfig(), icon_graupel=config.IconGraupelConfig(),
         icon_aes_graupel=config.IconAesGraupelConfig(), icon_cloudice=cloudice.IconCloudiceConfig(),
+        thompson_aerosol=config.ThompsonAerosolConfig(),
     )
     assert get_microphysics_fn(mp.MicrophysicsConfig())[1] is None
 

@@ -251,10 +251,10 @@ def test_cs_limiters_jax_no_retrace_and_production_policy():
     assert traces["n"] == 1, traces["n"]
 
 
-def test_cs_limiters_jax_rejects_float32():
+def test_cs_limiters_jax_rejects_float16():
     a4, extm = _limiter_cases()
     with pytest.raises(TypeError, match="float64"):
-        cs_limiters_j(jnp.asarray(a4, dtype=jnp.float32),
+        cs_limiters_j(jnp.asarray(a4, dtype=jnp.float16),
                       jnp.asarray(extm), 1)
     # NON-VACUITY: the f64 operand does NOT raise.
     cs_limiters_j(jnp.asarray(a4), jnp.asarray(extm), 1)
@@ -1390,8 +1390,8 @@ def test_pad1_unpad1_jax_match_the_numpy_lane_and_roundtrip():
 
 
 @pytest.mark.parametrize("fn", [pad1_j, unpad1_j])
-def test_pad1_unpad1_jax_reject_float32(fn):
-    a = np.arange(12, dtype=np.float32).reshape(3, 4)
+def test_pad1_unpad1_jax_reject_float16(fn):
+    a = np.arange(12, dtype=np.float16).reshape(3, 4)
     with pytest.raises(TypeError, match="float64"):
         fn(jnp.asarray(a))
     fn(jnp.asarray(a.astype(np.float64)))                # NON-VACUITY
@@ -2626,7 +2626,8 @@ def test_w_limiter_heat_column_closure(limiter_heat_case, profile, moist, last):
     f = limiter_heat_case(profile, moist=moist, last=last)
     before = l2e_j(**f, w_limiter_heat_return=False)
     off = l2e_j(**dict(f, w_limiter=True), w_limiter_heat_return=False)
-    out = l2e_j(**dict(f, w_limiter=True))  # approved default must close
+    out = l2e_j(**dict(f, w_limiter=True), w_limiter_diag=True,
+                w_limiter_heat_return=True)  # exercise both instruments
     ng, n = f['ng'], f['n']
     win = (slice(ng, ng+n), slice(ng, ng+n))
     dp = np.asarray(out.delp[win])
@@ -2671,6 +2672,15 @@ def test_w_limiter_heat_column_closure(limiter_heat_case, profile, moist, last):
     top_before = wa[..., 0] + momentum*f['grav']/dp[..., 0]
     expected_escape_ke = 0.5*dp[..., 0]*(top_before**2-wa[..., 0]**2)/f['grav']
     ke_scale = np.sum(0.5*dp*(wb**2+wa**2), axis=-1)/f['grav']
+    # Round 7: squared-difference audit and factored heat budget measure
+    # the same signed removed KE, after converting Pa to mass per area.
+    diag_ke = np.asarray(out.w_limiter_removed[..., 0]) / f['grav']
+    instrument_tol = 64*np.finfo(float).eps*ke_scale
+    np.testing.assert_array_less(abs(diag_ke-out.w_limiter_energy), instrument_tol)
+    if profile != [5., 5., 5.]:
+        # A nonzero missing diagnostic must fail this exact round-off gate.
+        with pytest.raises(AssertionError):
+            np.testing.assert_array_less(abs(out.w_limiter_energy), instrument_tol)
     np.testing.assert_array_less(abs(expected_escape_ke-out.w_limiter_escape_energy),
                                  64*np.finfo(float).eps*ke_scale)
     residual = np.asarray(out.w_limiter_energy_residual)
