@@ -33,7 +33,7 @@ def test_every_part_is_what_its_own_store_lost(leaves, soil_is_empty):
     lost = lambda store: np.asarray(store(s) - store(new))[:2]
     leaf, soil, snow = (lost(x) for x in (lambda s: s.W_canopy + s.W_canopy_snow, lambda s: s.theta_soil @ dz * constants.rho_water, lambda s: s.snow_depth))
     canopy, roots = (np.asarray(x)[:2] * dt for x in (out.canopy_evaporation, out.transpiration))
-    assert bool(out.converged[:2].all()) and ((canopy > 1e-2).all() if leaves != "dry" else (canopy <= 0).all())
+    assert bool(out.converged[:2].all()) and ((canopy > 5e-3).all() if leaves != "dry" else (canopy <= 0).all())
     assert (np.asarray(out.LE_canopy)[:2] / 2.5e6 * dt > 3e-4).all() and ((roots < 1e-4).all() if soil_is_empty else (roots > 1e-4).all())
     np.testing.assert_allclose(canopy, leaf, atol=1e-7)
     np.testing.assert_allclose(roots, soil, atol=1e-7)

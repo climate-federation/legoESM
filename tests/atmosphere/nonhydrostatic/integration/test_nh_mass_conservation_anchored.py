@@ -42,7 +42,7 @@ def test_nh_mass_conservation_mpas():
     mesh = create_voronoi_mesh(4)
     state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(mesh, n_levels=10)
     cfg = MPASCompressibleEulerConfig(
-        n_acoustic_substeps=10,
+        n_acoustic_substeps=12,
         fix_mass=True, anchor_mass_to_initial=True,
     )
     model = MPASCompressibleEulerModel(
@@ -108,7 +108,7 @@ def test_long_run_nh_mass_conservation_mpas():
     mesh = create_voronoi_mesh(4)
     state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(mesh, n_levels=10)
     cfg = MPASCompressibleEulerConfig(
-        n_acoustic_substeps=10,
+        n_acoustic_substeps=12,
         fix_mass=True, anchor_mass_to_initial=True,
     )
     model = MPASCompressibleEulerModel(

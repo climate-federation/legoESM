@@ -67,7 +67,7 @@ def test_terrain_step_gradient_is_finite_and_nonzero():
         create_voronoi_mesh(3), n_levels=10, subcase="b")
     model = MPASCompressibleEulerModel(
         mesh, hc, tm,
-        MPASCompressibleEulerConfig(n_acoustic_substeps=4, fix_mass=False),
+        MPASCompressibleEulerConfig(n_acoustic_substeps=6, fix_mass=False),
         base_state=base)
 
     def loss(theta_p):
@@ -115,16 +115,16 @@ def test_flat_tendency_and_acoustic_jit_with_default_terrain_flag():
     assert float(jnp.max(jnp.abs(tm.z_s))) == 0.0
     state = state._replace(u=state.u.replace(data=state.u.data.astype(jnp.float64)))
     cfg = MPASCompressibleEulerConfig()
-    f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
-        s, mesh, hc, tm, cfg).du_dt.data)
-    assert bool(jnp.all(jnp.isfinite(f(state))))
     coefs = mpas_advection_coefficients(mesh)
+    f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
+        s, mesh, hc, tm, cfg, theta_coefs=coefs).du_dt.data)
+    assert bool(jnp.all(jnp.isfinite(f(state))))
     a = jax.jit(lambda s: mpas_acoustic_substeps(
         s, None, 1.0, 1, SplitExplicitConfig(), hc, tm, cfg, mesh, coefs).w.data)
     assert bool(jnp.all(jnp.isfinite(a(state))))
     # Metric as a traced jit ARGUMENT: terrain path, equal to the flat path.
     g = jax.jit(lambda s, m: mpas_compressible_euler_slow_tendencies(
-        s, mesh, hc, m, cfg).du_dt.data)
+        s, mesh, hc, m, cfg, theta_coefs=coefs).du_dt.data)
     assert bool(jnp.all(g(state, tm) == f(state)))
 
 
@@ -153,7 +153,7 @@ def test_resting_atmosphere_over_mountain_stays_at_rest():
     model = MPASCompressibleEulerModel(
         mesh, hc, tm,
         MPASCompressibleEulerConfig(
-            n_acoustic_substeps=20, sponge_width=15000.0,
+            n_acoustic_substeps=24, sponge_width=15000.0,
             sponge_coeff=1.0 / (0.1 * 86400.0),
             nu_del4=dx ** 4 / (12.0 * 3600.0), fix_mass=False),
         base_state=base)
@@ -191,7 +191,7 @@ def test_flat_step_with_base_state_is_bitwise_the_1d_path():
     state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
         create_voronoi_mesh(3), n_levels=48, subcase="b",
         params={"mountain_h0": 0.0})
-    cfg = MPASCompressibleEulerConfig(n_acoustic_substeps=4, fix_mass=False)
+    cfg = MPASCompressibleEulerConfig(n_acoustic_substeps=6, fix_mass=False)
     a = MPASCompressibleEulerModel(mesh, hc, tm, cfg).step(state, 5.0)
     b = MPASCompressibleEulerModel(mesh, hc, tm, cfg,
                                    base_state=base).step(state, 5.0)

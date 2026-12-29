@@ -122,9 +122,9 @@ class SurfaceFluxOutput(NamedTuple):
     # pack as ice, the rest in the canopy-water store (overflow to the soil).
     # None for schemes without a canopy-air node.
     condensation: jax.Array | None = None
-    # SimpleSEB over a layered pack (fractional cover f): the pack's share of
-    # ``lhflx`` [W/m^2 per cell area], f times the snow surface's own latent
-    # flux.  ``None`` on the binary snow path and for the canopy schemes.
+    # The pack's share [W/m^2 per cell area] of ``lhflx`` (SimpleSEB over a layered
+    # pack, f times the snow surface's own latent flux; ``None`` on its binary snow
+    # path) or of ``LE_soil`` (two-leaf canopy told the snow cover of its ground).
     LE_snow: jax.Array | None = None
     # SimpleSEB over a layered pack: cell vapour conductance [kg m-2 s-1 per
     # kg/kg] (> 0), so the caller can export the humidity q_air + E / g that
@@ -232,7 +232,8 @@ class SurfaceFluxOutput(NamedTuple):
     # Latent heat [J/kg] the canopy scheme charged its GROUND latent flux
     # ``LE_soil`` at, so ground vapour mass = LE_soil / L_soil exactly (appended
     # last, same positional reason).  Over snow it carries the sublimation share
-    # (#1875).  ``None`` for SimpleSEB.
+    # (#1875).  ``None`` for SimpleSEB.  With ``LE_snow`` it is only the mean by area:
+    # the vapour is LE_snow / L_s from the snow and (LE_soil - LE_snow) / L_v from the soil.
     L_soil: jax.Array | None = None
     # Columns whose soil-water (Richards) solve kept an unconverged last
     # iterate this step (any water left over is in RichardsOutput.water_created).
