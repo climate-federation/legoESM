@@ -165,22 +165,41 @@ def tables(work, path):
 
 def columns(work, source, path):
     """``in.npz`` as the Fortran takes it, surface first: play, plev [hPa], tlay, tlev, h2o, o3 (ncol, nlay), gases
-    (co2, ch4, n2o, o2), albedo (ncol, 4: visible beam, visible diffuse, near-infrared beam, diffuse), mu, band_sun (14)."""
+    (co2, ch4, n2o, o2), albedo (ncol, 4: visible beam, visible diffuse, near-infrared beam, diffuse), mu, band_sun (14).
+
+    Run twice: gases alone, then with particles in every layer and two overcast cloud layers of random optical properties
+    (haze: tau, w, g; cloud: tau, w, g, forward fraction; band 16 first)."""
     x = {k: np.asarray(v, "f8") for k, v in np.load(source).items()}
     n, k = x["play"].shape
-    with open(f"{work}/in.bin", "wb") as f:
-        np.array([n, k], "i4").tofile(f)
-        for name in ("play", "plev", "tlay", "tlev", "h2o", "o3"):
-            x[name][:, ::-1].T.tofile(f)                         # the Fortran takes them from the top down
-        for a in (x["gases"], *x["albedo"].T, x["mu"], x["band_sun"]):
-            np.ascontiguousarray(a).tofile(f)
-    subprocess.run(["./driver", "columns"], cwd=work, check=True)
-    down, up = np.fromfile(f"{work}/out.bin", "f8").reshape(2, k + 1, n).swapaxes(1, 2)
-    raw, m, order = np.fromfile(f"{work}/tau.bin", "f8"), n * k, np.concatenate([np.arange(100, 112), np.arange(100)])
-    colh2o, colmol = raw[:2 * m].reshape(2, k, n).swapaxes(1, 2)
-    gas, rayleigh = raw[2 * m:2 * m + 224 * m].reshape(2, 112, k, n).swapaxes(2, 3)
-    np.savez_compressed(path, **x, colh2o=colh2o, colmol=colmol, tau_gas=gas[order], tau_rayleigh=rayleigh[order],
-                        sun=raw[226 * m:].reshape(112, n)[order], down=down, up=up)
+    rng, shape = np.random.default_rng(0), (14, n, k)
+    haze = np.stack([0.02 * rng.lognormal(0.0, 1.0, shape), rng.uniform(0.7, 1.0, shape), rng.uniform(0.3, 0.9, shape)])
+    g = rng.uniform(0.3, 0.9, shape)
+    cloud = np.stack([rng.lognormal(0.0, 1.0, shape), rng.uniform(0.6, 1.0, shape), g, g**2 + rng.uniform(0.0, 0.5, shape) * (g - g**2)])
+    haze[0, :, :, -1] = cloud[0, :, :, -1] = 0.0                 # nothing in the extra layer above the model top
+    cloud[0, :, :, [i for i in range(k) if i not in (4, 5, 6, 14, 15)]] = 0.0
+    out = dict(x, haze=haze, cloud=cloud)
+    for name, amount in (("", 0.0), ("_haze_cloud", 1.0)):
+        with open(f"{work}/in.bin", "wb") as f:
+            np.array([n, k], "i4").tofile(f)
+            for a in ("play", "plev", "tlay", "tlev", "h2o", "o3"):
+                x[a][:, ::-1].T.tofile(f)                        # the Fortran takes them from the top down
+            for a in (x["gases"], *x["albedo"].T, x["mu"], x["band_sun"]):
+                np.ascontiguousarray(a).tofile(f)
+            for a in (amount * haze[0], *haze[1:], amount * cloud[0], *cloud[1:]):
+                np.roll(a[..., ::-1], -1, axis=-1).swapaxes(1, 2).tofile(f)      # likewise, without the extra layer
+        subprocess.run(["./driver", "columns"], cwd=work, check=True)
+        raw = np.fromfile(f"{work}/out.bin", "f8")
+        faces = raw[:4 * n * (k + 1)].reshape(4, k + 1, n).swapaxes(1, 2)
+        out.update({"down" + name: faces[0], "up" + name: faces[1]})
+        if amount:
+            out.update(down_all=faces[2], up_all=faces[3], ground_all=raw[4 * n * (k + 1):].reshape(4, n))
+            continue
+        raw, m, order = np.fromfile(f"{work}/tau.bin", "f8"), n * k, np.concatenate([np.arange(100, 112), np.arange(100)])
+        colh2o, colmol = raw[:2 * m].reshape(2, k, n).swapaxes(1, 2)
+        gas, rayleigh = raw[2 * m:2 * m + 224 * m].reshape(2, 112, k, n).swapaxes(2, 3)
+        out.update(colh2o=colh2o, colmol=colmol, tau_gas=gas[order], tau_rayleigh=rayleigh[order],
+                   sun=raw[226 * m:].reshape(112, n)[order])
+    np.savez_compressed(path, **out)
 
 
 if __name__ == "__main__":

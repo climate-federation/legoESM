@@ -147,7 +147,7 @@ rad_held_heating_mass_rescale: true    # radiation.F90 conserve_energy: Q*dp hel
 # ---- end RADIATION rows ------------------------------------------------------
 
 # ---- gases and small parameters (gas files: see LAUNCHER above) -------------
-rrtmgp_gas_tables: rrtmg_sw            # sunlight: gas absorption of CAM's RRTMG_SW (112 g-points); longwave: full RRTMGP tables
+rrtmgp_gas_tables: rrtmg_sw            # sunlight as in CAM's RRTMG_SW: gases, scaling of haze and cloud; longwave: full RRTMGP tables
 cam6_ozone_above_top: true             # ozone above the model top falls to 0 at 0.5 hPa (rrtmg_state.F90:216-233)
 orbit_year: 1979                       # the run's year; the present-day orbit is off by up to 0.18 W/m2 a day, 2014's by 0.28
 rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
@@ -197,7 +197,7 @@ cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
 # climatology of 2000 + its stratospheric record (until 2026-12-27), which gave
 # 2 to 6 times CAM6's optical depth over polar seas.
 cam6_radiation_aerosol_optics_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_optics_bounded_mpas6.npz
-cam6_radiation_aerosol_delta_scale: true         # closest to CAM's solver (measured)
+cam6_radiation_aerosol_delta_scale: false        # unscaled: RRTMG_SW scales air and haze together (rrtmgp_gas_tables)
 
 # ---- droplet number: CAM6 prognostic number, MODAL activation (ndrop) --------
 # as CAM6 runs with modal aerosol.  User decision 2026-12-15 (arm dcntmod); was

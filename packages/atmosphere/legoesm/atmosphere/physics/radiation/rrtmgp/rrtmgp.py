@@ -32,7 +32,6 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.optics.lookup_volume_mixing_rat
     LookupVolumeMixingRatio,
 )
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.optics import optics_factory
-from legoesm.atmosphere.physics.radiation.rrtmgp.optics.rrtmg_sw_gas_optics import RrtmgShortwaveTables
 from legoesm.atmosphere.physics.radiation.rrtmgp.rte import two_stream
 from legoesm.core.smooth import decay_mean
 
@@ -112,7 +111,9 @@ _DEFAULT_LW_CLOUD = _default_data_path("rrtmgp-clouds-lw-bnd.nc")
 # "reduced" = the module defaults above (LW g128 / SW g112): (lw, sw) are "" so
 # RRTMGPConfig keeps its defaults and reduced runs stay byte-identical.  "full" =
 # the reference tables (LW g256 / SW g224), content-identical to rrtmgp-data.
-# "rrtmg_sw" = the longwave of "full", the shortwave absorption of CAM6 (RRTMG_SW g112).
+# "rrtmg_sw" = the longwave of "full", the shortwave of CAM6 (RRTMG_SW g112: gas absorption, the sun's
+# split by column, delta scaling of air + haze as one mixture and of cloud by each phase's g**2).
+MAX_RRTMG_SPLIT_WIDTH = 0.1                                 # half the distance of the tables' reference pressures in ln p
 GAS_TABLE_FILES = {
     "reduced": ("", ""),
     "full": (_default_data_path("rrtmgp-gas-lw-g256.nc"),
@@ -566,8 +567,8 @@ class RRTMGP:
               optics_params, vmr_lib,
               include_clouds=config.include_clouds,
           )
-          if not 0.0 <= config.rrtmg_split_width <= 0.1:
-              raise ValueError(f"rrtmg_split_width must lie in [0, 0.1], got {config.rrtmg_split_width!r}")
+          if not 0.0 <= config.rrtmg_split_width <= MAX_RRTMG_SPLIT_WIDTH:
+              raise ValueError(f"rrtmg_split_width must lie in [0, {MAX_RRTMG_SPLIT_WIDTH}], got {config.rrtmg_split_width!r}")
           optics_lib.rrtmg_split_width = float(config.rrtmg_split_width)
           if getattr(config, "compute_fp32", False):
               # Cast the optics tables float64 -> float32 (the dycore keeps
@@ -1331,7 +1332,7 @@ class RRTMGP:
               "path; the optical-field-only outputs have no fluxes.")
 
       if sw_optical_field_only:
-          if isinstance(optics_lib.gas_optics_sw, RrtmgShortwaveTables):
+          if optics_lib.is_rrtmg_sw:
               raise ValueError("the 3D Monte Carlo radiation reads one sun per g-point; CAM6's shortwave tables "
                                "give it per column (rrtmgp_gas_tables='rrtmg_sw')")
           sw_props = two_stream.compute_sw_optical_field(

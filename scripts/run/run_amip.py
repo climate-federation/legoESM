@@ -974,8 +974,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
                              "g112), 'full' (LW g256 / SW g224, the reference "
                              "tables; about twice the radiation cost) or 'rrtmg_sw' "
-                             "(the longwave of 'full', the shortwave gas absorption "
-                             "of CAM6's RRTMG_SW).")
+                             "(the longwave of 'full', the shortwave of CAM6's "
+                             "RRTMG_SW: gas absorption, scaling of haze and cloud).")
     parser.add_argument("--rrtmgp-aerosol-delta-scaling", action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
                         help="Delta-scale the shortwave aerosol optics (grey "

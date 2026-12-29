@@ -135,7 +135,7 @@ class RRTMOptics(optics_base.OpticsScheme):
     the bound copy's Planck sources use the same value.
     """
     lookup = self.gas_optics_lw if is_lw else self.gas_optics_sw
-    if isinstance(lookup, rrtmg_sw_gas_optics.RrtmgShortwaveTables):
+    if not is_lw and self.is_rrtmg_sw:
       return self._with_rrtmg_sw(pressure, temperature, molecules, vmr_fields or {}, sharpness)
     # Local reuse only: never store state-dependent tracers on the cached solver.
     cells = (gas_optics.prepare_interpolation(
@@ -162,6 +162,11 @@ class RRTMOptics(optics_base.OpticsScheme):
     bound._gas_all_gpts = gas
     bound._sharpness = sharpness
     return bound
+
+  @property
+  def is_rrtmg_sw(self) -> bool:
+    """Whether the shortwave is CAM6's RRTMG_SW: its gas absorption, and its scaling of air, haze and cloud."""
+    return isinstance(self.gas_optics_sw, rrtmg_sw_gas_optics.RrtmgShortwaveTables)
 
   def _with_rrtmg_sw(self, pressure, temperature, molecules, vmr_fields, sharpness):
     """``with_all_gpts`` for CAM6's shortwave tables; also binds the column's own sun per g-point."""
@@ -253,6 +258,7 @@ class RRTMOptics(optics_base.OpticsScheme):
         mitchell_ice=self.mitchell_ice,
         cam6_liquid=self.cam6_liquid,
         mitchell_lw_cap_width=self.mitchell_lw_cap_width,
+        forward_fraction=self.is_rrtmg_sw and not is_lw,
     )
 
   def cloud_properties_fn(
@@ -291,7 +297,8 @@ class RRTMOptics(optics_base.OpticsScheme):
       self,
       cloud_optical_props: Mapping[str, Array],
   ) -> dict[str, Array]:
-    """Delta-scales optical properties for shortwave bands."""
+    """Delta-scales optical properties for shortwave bands: by ``g**2`` of the mixed phases, with CAM6's shortwave
+    tables by the phases' own (``forward_fraction``)."""
     optical_depth = cloud_optical_props['optical_depth']
     ssa = cloud_optical_props['ssa']
     g = cloud_optical_props['asymmetry_factor']
@@ -303,10 +310,11 @@ class RRTMOptics(optics_base.OpticsScheme):
     # (``denom**2 = eps**2 = 1e-12`` underflows to 0 under fp64).
     # Same pattern as the iter-14 restoration of commit 59407953;
     # codex iter-18 review flagged this as a survivor.
-    wf = ssa * g**2
+    f = cloud_optical_props.get('forward_fraction', g**2)
+    wf = ssa * f
     cloud_tau = (1 - wf) * optical_depth
     cloud_ssa = safe_divide(ssa - wf, 1 - wf, eps=_EPSILON, fill=0.0)
-    cloud_asy = safe_divide(g - g**2, 1 - g**2, eps=_EPSILON, fill=0.0)
+    cloud_asy = safe_divide(g - f, 1 - f, eps=_EPSILON, fill=0.0)
 
     return {
         'optical_depth': cloud_tau,
@@ -404,9 +412,8 @@ class RRTMOptics(optics_base.OpticsScheme):
     # Scale cloud optical depth by cloud fraction for partial coverage
     if cloud_fraction is not None:
       cloud_optical_props = {
+          **cloud_optical_props,
           'optical_depth': cloud_optical_props['optical_depth'] * cloud_fraction,
-          'ssa': cloud_optical_props['ssa'],
-          'asymmetry_factor': cloud_optical_props['asymmetry_factor'],
       }
 
     if not is_lw:

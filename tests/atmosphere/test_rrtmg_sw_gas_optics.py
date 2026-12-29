@@ -1,7 +1,8 @@
 """Shortwave gas absorption of CAM6 (``rrtmgp_gas_tables="rrtmg_sw"``) against CESM 2.1's unchanged RRTMG_SW Fortran.
 
-Fixture (``scripts/validate/oracle/rrtmg_sw/make.py columns``): six cloud-free columns of the original CAM6's own states with
-CAM's extra layer above the top, their optical depths, sun per g-point and fluxes as the Fortran gives them.
+Fixture (``scripts/validate/oracle/rrtmg_sw/make.py columns``): six columns of the original CAM6's own states with CAM's extra
+layer above the top, their optical depths, sun per g-point and fluxes as the Fortran gives them, without and with particles and
+two overcast cloud layers of random optical properties.
 """
 import dataclasses
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from jax.test_util import check_grads
 
 from legoesm import constants
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics import cloud_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import rrtmg_sw_gas_optics as G  # noqa: N812
 from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
 from legoesm.driver.config import ExperimentConfig
@@ -73,16 +75,53 @@ def fluxes(rad, seed=None, **kw):
     return out, ph
 
 
+def close(got, name, bound):
+    """Fluxes from the top down against the Fortran's from the ground up, which also has the face below the extra layer."""
+    want = np.concatenate([FX[name][:, :-2], FX[name][:, -1:]], 1)[:, ::-1]
+    print(name, "largest difference per column, W/m2", np.abs(np.asarray(got) - want).max(1), "of", want.max(1))
+    assert np.all(np.abs(np.asarray(got) - want).max(1) < bound), name
+
+
 def test_sunlight_is_the_fortrans():
     """Our solver with these tables against the whole of RRTMG_SW, at every face of the 32 layers and above the extra one."""
     out, _ = fluxes(solver())
-    for got, name in ((out.sw_flux_down, "down"), (out.sw_flux_up, "up")):
-        got = np.asarray(got)[:, ::-1]
-        want = np.concatenate([FX[name][:, :-2], FX[name][:, -1:]], 1)
-        print(name, "largest difference per column, W/m2", np.abs(got - want).max(1), "of", want.max(1))
-        assert np.all(np.abs(got - want).max(1) < 0.012)                              # ours holds other digits of N_A, M_air
+    close(out.sw_flux_down, "down", 0.012)                                           # ours holds other digits of N_A, M_air
+    close(out.sw_flux_up, "up", 0.012)
     other, _ = fluxes(solver(), seed=4)
     np.testing.assert_allclose(other.sw_flux_down, out.sw_flux_down, rtol=1e-12)
+
+
+def test_haze_and_cloud_against_the_fortran(monkeypatch):
+    """Air and haze scaled as one mixture, the cloud by its given forward fraction, then added: fluxes and beam at the ground."""
+    rad = solver(0.0, clouds=True)
+    tau, w, g = np.roll(FX["haze"], 1, axis=1)[..., -2::-1]                          # band 29 first, from the top down
+    cloud = np.pad(np.roll(FX["cloud"], 1, axis=1), ((0, 0), (0, 0), (0, 0), (1, 1)))[:, :, :, None, :]
+    given = dict(zip(("optical_depth", "ssa", "asymmetry_factor", "forward_fraction"), jnp.asarray(cloud)))
+    monkeypatch.setattr(rad.optics_lib, "_cloud_props", lambda band, is_lw, *a, **kw: {k: v[band] * (not is_lw) for k, v in given.items()})
+    haze = jnp.moveaxis(jnp.asarray(np.stack([tau, tau * w, tau * w * g])), (2, 3, 0, 1), (0, 1, 2, 3))
+    one = jnp.ones((6, 32))
+    kw = dict(aerosol_volcanic_moments_sw=haze, cloud_r_eff_liq=1e-5 * one, cloud_path_ice=0.0 * one, cloud_r_eff_ice=3e-5 * one)
+    out, _ = fluxes(rad, cloud_path_liq=0.1 * one, **kw)
+    clear, _ = fluxes(solver(0.0), aerosol_volcanic_moments_sw=haze)
+    close(clear.sw_flux_down, "down_haze_cloud", 0.02)
+    close(clear.sw_flux_up, "up_haze_cloud", 0.02)
+    close(out.sw_flux_down, "down_all", 0.02)
+    close(out.sw_flux_up, "up_all", 0.02)
+    print("beam and diffuse at the ground", np.abs(out.sw_flux_down_sfc_bands - FX["ground_all"].T).max(1))
+    np.testing.assert_allclose(out.sw_flux_down_sfc_bands, FX["ground_all"].T, atol=0.02)
+
+
+def test_forward_fraction_of_mixed_phases():
+    """CAM's ``tau_w_f``: each phase's own g**2, weighted by its scattering; liquid alone gives g**2."""
+    lookup, one = solver(clouds=True).optics_lib.cloud_optics_sw, jnp.ones(1)
+    liquid, ice, both = (cloud_optics.compute_optical_properties(
+        lookup, a * 0.05 * one, b * 0.02 * one, 1e-5 * one, 3e-5 * one, ibnd=jnp.asarray(9), forward_fraction=True)
+        for a, b in ((1, 0), (0, 1), (1, 1)))
+    scatters = [x["optical_depth"] * x["ssa"] for x in (liquid, ice)]
+    want = sum(s * x["asymmetry_factor"] ** 2 for s, x in zip(scatters, (liquid, ice))) / sum(scatters)
+    np.testing.assert_allclose(liquid["forward_fraction"], liquid["asymmetry_factor"] ** 2, rtol=1e-12)
+    np.testing.assert_allclose(both["forward_fraction"], want, rtol=1e-12)
+    assert np.all(both["forward_fraction"] > both["asymmetry_factor"] ** 2 + 1e-4)
 
 
 # KNOWN DIFFERENCE at the default width, per column: largest relative difference from the Fortran

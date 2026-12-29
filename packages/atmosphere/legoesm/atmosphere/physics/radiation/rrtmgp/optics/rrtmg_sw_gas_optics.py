@@ -30,11 +30,16 @@ _T_REF = (
     220.18, 221.74, 223.28, 224.79, 226.55, 228.34, 231.13, 234.01, 237.03, 240.22, 243.71, 247.26, 250.85, 254.57, 258.32,
     262.16, 266.06, 269.99, 273.40, 275.36, 275.68, 273.72, 271.63, 269.55, 265.93, 262.11, 258.28, 253.60, 248.54, 243.48,
     238.09, 232.06, 226.03, 220.00, 214.35, 208.87, 203.40, 197.92, 192.90, 188.09, 183.29, 178.49, 173.94, 172.12)
+_ROW_AT_1, _ROWS_PER_LN_P, _LN_P_SHIFT = 36.0, 5.0, 0.04    # reference level = trunc(36 - 5 (ln p + 0.04))
+_LEVELS_BELOW, _LEVELS_ABOVE = (1, 12), (13, 58)            # reference levels the lower and the upper tables may start from
+_ROW_BELOW, _ROW_ABOVE = -1, 0                              # their row in ``k`` less the level (the 13th is in both tables)
+_CELLS_BELOW, _CELLS_ABOVE = 8.0, 4.0                       # cells of the binary parameter
 _T_STEP = 15.0                                              # K between the five temperatures around each reference
 _CONTINUUM_T_OVER_P = 296.0 / 1013.0                        # K/hPa
-_SELF_T0, _SELF_T_STEP = 188.0, 7.2
+_SELF_T0, _SELF_T_STEP, _SELF_SKIP, _SELF_LAST = 188.0, 7.2, 7.0, 9.0
 _FOREIGN_T0_BELOW, _FOREIGN_T0_ABOVE, _FOREIGN_T_STEP = 332.0, 188.0, 36.0
 _BINARY_MAX = 1.0 - 1.0e-6                                  # rrsw_con oneminus
+_N_BND, _N_GPT, _N_BINARY = 14, 112, 9                      # size of the tables
 # --- CAM radconstants.F90 solar_ref_band_irradiance [W/m2], this package's band order ---
 _BAND_IRRADIANCE = (12.89, 12.11, 20.3600000000001, 23.73, 22.43, 55.63, 102.93, 24.29, 345.74, 218.19, 347.20, 129.49, 50.15, 3.08)
 
@@ -62,8 +67,8 @@ class RrtmgShortwaveTables:
     g_point_to_bnd: jax.Array
     solar_src_scaled: jax.Array
     idx_gases: dict
-    n_bnd: int = 14
-    n_gpt: int = 112
+    n_bnd: int = _N_BND
+    n_gpt: int = _N_GPT
 
     @property
     def kmajor(self):
@@ -74,7 +79,7 @@ def from_tables(tables, idx_gases) -> RrtmgShortwaveTables:
     """From the arrays of ``rrtmg-gas-sw-g112.nc``; ``idx_gases``: the gas numbers of the solver's mixing ratios."""
     names = [f.name for f in dataclasses.fields(RrtmgShortwaveTables) if "rrtmg_" + f.name in tables]
     first, last = tables["bnd_limits_gpt"].T
-    band = jnp.repeat(jnp.arange(14), last - first + 1, total_repeat_length=112)
+    band = jnp.repeat(jnp.arange(_N_BND), last - first + 1, total_repeat_length=_N_GPT)
     shape = tables["solar_source_quiet"]
     return RrtmgShortwaveTables(
         **{n: tables["rrtmg_" + n] for n in names}, bnd_lims_wn=tables["bnd_limits_wavenumber"], g_point_to_bnd=band,
@@ -105,9 +110,9 @@ def _side(t, above, ln_p, T, col, ln_scale):
     """Gas absorption and Rayleigh optical depth (g, ...) by the tables of one side, and its binary cell per band."""
     g = jnp.arange(t.n_gpt).reshape((-1,) + (1,) * T.ndim)
     band = t.g_point_to_bnd
-    lo, hi, cells, row0 = (13, 58, 4.0, 0) if above else (1, 12, 8.0, -1)
-    jp = jnp.clip(jnp.trunc(36.0 - 5.0 * (ln_p + 0.04)), lo, hi).astype(int)
-    fp = jnp.clip(5.0 * (_LN_P_REF_1 - _LN_P_STEP * (jp - 1) - ln_p), -2.0, 3.0)
+    levels, cells, row0 = (_LEVELS_ABOVE, _CELLS_ABOVE, _ROW_ABOVE) if above else (_LEVELS_BELOW, _CELLS_BELOW, _ROW_BELOW)
+    jp = jnp.clip(jnp.trunc(_ROW_AT_1 - _ROWS_PER_LN_P * (ln_p + _LN_P_SHIFT)), *levels).astype(int)
+    fp = jnp.clip(_ROWS_PER_LN_P * (_LN_P_REF_1 - _LN_P_STEP * (jp - 1) - ln_p), -2.0, 3.0)
     key, ratio = (t.key_above, t.ratio_above) if above else (t.key_below, t.ratio_below)
     shape = (-1,) + (1,) * T.ndim
     mix = col[key[:, 0]] + ratio.reshape(shape) * col[key[:, 1]]
@@ -135,8 +140,8 @@ def _side(t, above, ln_p, T, col, ln_scale):
         ff, jf = jnp.clip(y - jf, -2.0, 3.0), jf.astype(int) - 1
         foreign = t.foreign_below[g, jf] + ff * (t.foreign_below[g, jf + 1] - t.foreign_below[g, jf])
         y = (T - _SELF_T0) / _SELF_T_STEP
-        jw = jnp.clip(jnp.trunc(y) - 7.0, 1.0, 9.0)
-        fw, jw = jnp.clip(y - (jw + 7.0), -2.0, 3.0), jw.astype(int) - 1
+        jw = jnp.clip(jnp.trunc(y) - _SELF_SKIP, 1.0, _SELF_LAST)
+        fw, jw = jnp.clip(y - (jw + _SELF_SKIP), -2.0, 3.0), jw.astype(int) - 1
         self_ = ln_scale[1] * (t.self_continuum[g, jw] + fw * (t.self_continuum[g, jw + 1] - t.self_continuum[g, jw]))
         fixed = t.fixed_below
         rayleigh = (1.0 - fs_g) * t.rayleigh_below[g, js_g] + fs_g * t.rayleigh_below[g, js_g + 1]
@@ -149,7 +154,8 @@ def _sun(t, ln_p, below, cells, width):
     band's reference layer.  Columns surface first (ncol, nz); ``cells``: (js, fs) per band of the lower and upper tables."""
     level = t.sun_level[:, None, None]
     always = level <= 1                                                              # the first level is a floor
-    past = jnp.where(always, 1.0, _above((35.8 - level) / 5.0, ln_p[None], width))   # at or above the reference level
+    boundary = (_ROW_AT_1 - _ROWS_PER_LN_P * _LN_P_SHIFT - level) / _ROWS_PER_LN_P
+    past = jnp.where(always, 1.0, _above(boundary, ln_p[None], width))               # at or above the reference level
     # crossing the level between a layer and the one under it picks the upper layer
     cross = jnp.concatenate([jnp.zeros_like(past[..., :1]), past[..., 1:] - past[..., :-1]], -1)
     top_below = below - jnp.concatenate([below[:, 1:], jnp.zeros_like(below[:, :1])], -1)              # the last layer of the lower side
@@ -159,7 +165,8 @@ def _sun(t, ln_p, below, cells, width):
     pick_up = pick_up + top * (1.0 - jnp.sum(pick_up, -1, keepdims=True))
     share = 0.0
     for pick, (js, fs), use in ((pick_low, cells[0], t.sun_above == 0), (pick_up, cells[1], t.sun_above == 1)):
-        hat = (1.0 - fs)[..., None] * jax.nn.one_hot(js, 9, dtype=fs.dtype) + fs[..., None] * jax.nn.one_hot(js + 1, 9, dtype=fs.dtype)
+        low, high = (jax.nn.one_hot(j, _N_BINARY, dtype=fs.dtype) for j in (js, js + 1))
+        hat = (1.0 - fs)[..., None] * low + fs[..., None] * high
         share = share + use[:, None, None] * jnp.sum(pick[..., None] * hat, axis=2)  # (band, ncol, binary)
     irradiance = jnp.asarray(_BAND_IRRADIANCE, ln_p.dtype)[t.g_point_to_bnd]
     return jnp.einsum("ge,gce->gc", t.sun, share[t.g_point_to_bnd]) / irradiance[:, None]
