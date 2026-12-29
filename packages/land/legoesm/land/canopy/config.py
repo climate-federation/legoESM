@@ -19,6 +19,7 @@ from typing import NamedTuple
 import jax
 
 from legoesm.core.smooth import validate_smoothing_width
+from legoesm.land.canopy.plant_hydraulics import PlantHydraulicsConfig
 from legoesm.land.canopy.sif import SIFConfig
 from legoesm.land.surface_params import N_PFT_CLM5
 
@@ -426,6 +427,7 @@ class CanopyConfig(NamedTuple):
     # leaves (``canopy.plant_hydraulics``), which also shares the uptake between the layers.
     # Multilayer land with plant types of its own (``n_plant_types`` > 1) only.  Appended.
     plant_water_stress: str = "soil"
+    plant_hydraulics: PlantHydraulicsConfig = PlantHydraulicsConfig()
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.

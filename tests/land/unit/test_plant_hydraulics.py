@@ -164,6 +164,15 @@ def test_stress_acts_on_carboxylation_and_respiration_alone():
         np.testing.assert_allclose(float(held.rd), 0.5 * float(bright.rd), rtol=1e-12)
 
 
+def test_uptake_is_what_was_asked_even_from_hard_frozen_soil():
+    """Every layer with roots keeps CLM5's least conductance: nothing asked is left without a source."""
+    kind = jnp.arange(1, 17)
+    psi, one = jnp.full((16, Z.size), ph.LOWEST_POTENTIAL_M), jnp.ones(16)
+    k = ph.soil_to_root_conductance(kind, one, one, psi, jnp.zeros_like(psi), Z_I, CFG)
+    given = ph.layer_uptake(1.0e-6 * one, one, k, psi, Z)
+    np.testing.assert_allclose(np.asarray(given.sum(1)), 1.0e-6, rtol=1e-6)
+
+
 def test_refusals():
     from legoesm.land.surface_scheme import TwoLeafCanopyConfig
     for bad in (dict(plant_water_stress="roots"), dict(plant_water_stress="hydraulics"),

@@ -537,8 +537,9 @@ def test_moved_water_heat_conducts_and_closes():
             assert 0.0 < float(T1[0, 0] - T[0, 0]) < 0.3 * float(in_place[0, 0] - T[0, 0])
 
 
+@pytest.mark.parametrize("carrier", ["soil", "roots"])
 @pytest.mark.parametrize("T_top, T_below", [(300.0, 290.0), (290.0, 300.0), (TF - 4.0, TF + 6.0)])
-def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below):
+def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below, carrier):
     """1 kg/m2 moves from the fourth layer into the top one and back, across a step of
     10 K: nothing crossed the boundary, so the column's enthalpy stays (it changed by
     42 kJ/m2 while water took the temperature of its new layer), and the top layer goes
@@ -550,7 +551,8 @@ def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below):
     hi = lo.at[0, 0].add(1e-3 / grid.dz[0]).at[0, 3].add(-1e-3 / grid.dz[3])
     E = lambda t, th: float(jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc)))   # noqa: E731
     for old, new in ((lo, hi), (hi, lo)):
-        T1, sensible = add_moved_water_heat(T, old, new, jnp.zeros(1), jnp.zeros_like(T),
+        draw = RHO_W * grid.dz * (old - new) if carrier == "roots" else jnp.zeros_like(T)
+        T1, sensible = add_moved_water_heat(T, old, new, jnp.zeros(1), draw,
                                             jnp.zeros(1), grid, hc, tc, 1800.0)
         assert float(sensible[0]) == pytest.approx(0.0, abs=1e-6)
         assert E(T1, new) - E(T, old) == pytest.approx(0.0, abs=1e-3)

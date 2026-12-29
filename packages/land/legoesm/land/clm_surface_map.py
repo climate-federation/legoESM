@@ -681,7 +681,8 @@ def clm5_soil_hydraulics_config(surface_map: dict, z_mid, base):
     k_peat = jnp.maximum(peat(_PEAT_K_SAT_M_S), mineral.K_sat)
     connected = organic * jnp.where(
         organic > _PERCOLATION_THRESHOLD,
-        (jnp.maximum(organic - _PERCOLATION_THRESHOLD, 0.0) / (1.0 - _PERCOLATION_THRESHOLD)) ** _PERCOLATION_EXPONENT,
+        (jnp.where(organic > _PERCOLATION_THRESHOLD, organic - _PERCOLATION_THRESHOLD, 1.0)
+         / (1.0 - _PERCOLATION_THRESHOLD)) ** _PERCOLATION_EXPONENT,
         0.0)
     rest = 1.0 - connected
     k_rest = rest / jnp.maximum((1.0 - organic) / mineral.K_sat + (organic - connected) / k_peat, 1e-30)

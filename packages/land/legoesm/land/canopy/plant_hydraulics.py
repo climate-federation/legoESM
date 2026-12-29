@@ -42,6 +42,7 @@ __param_spec__ = {
             "fine_root_radius_m": "CLM5 constant (pftconMod root_radius)",
             "fine_root_density_g_m3": "CLM5 constant (pftconMod root_density)",
             "rootless_depth_m": "geometry: CLM5's uppermost layer, which gives no water",
+            "least_stress": "numerics: keeps the stomata of a dead dry plant differentiable",
         },
         "params": {},
     },
@@ -57,6 +58,7 @@ class PlantHydraulicsConfig(NamedTuple):
     fine_root_radius_m: float = 2.9e-4
     fine_root_density_g_m3: float = 3.1e5    # [g biomass m-3]
     rootless_depth_m: float = 0.02
+    least_stress: float = 0.01               # [-] KNOWN DIFFERENCE: left in a dead dry plant; CLM5 cuts below it to 0
 
 
 # --- Plant types, in the order of ``CLM5_PFT_NAMES`` (clm5_params.c171117; wheat for C3, corn for C4 crops) ---
@@ -130,7 +132,7 @@ def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity,
 
 def _root_of_increasing(f, args, hi):
     """x in [0, hi] with f(x, args) = 0 for f increasing in x; halving, then one Newton step that carries the
-    derivative to ``args`` (implicit function theorem)."""
+    FIRST derivative to ``args`` (implicit function theorem); second derivatives through it are wrong."""
     held = jax.lax.stop_gradient(args)
     hi = jax.lax.stop_gradient(hi)
 
@@ -201,9 +203,21 @@ def stress_from_opening(opening, stomata_over_boundary):
     return opening / (1.0 + (1.0 - opening) * stomata_over_boundary)
 
 
+def leaf_stress(demand_sun, demand_shade, ratio_sun, ratio_shade, leaf_sun, leaf_shade, stem_area, height,
+                conductance, psi_soil, z_node, kind, cfg):
+    """Factor on carboxylation and respiration of sunlit and shaded leaves that ask for ``demand`` (see
+    ``plant_water``); ``ratio``: unstressed stomatal over leaf boundary-layer conductance."""
+    water = plant_water(demand_sun, demand_shade, leaf_sun, leaf_shade, stem_area, height, conductance,
+                        psi_soil, z_node, kind, cfg)
+    return tuple(cfg.least_stress + (1.0 - cfg.least_stress) * stress_from_opening(o, r)
+                 for o, r in ((water.open_sun, ratio_sun), (water.open_shade, ratio_shade)))
+
+
 def layer_uptake(transpiration, area, conductance, psi_soil, z_node):
     """Water every layer gives to the root [kg m-2 s-1]; sums to ``transpiration`` ``(n,)`` of plants that cover
-    ``area`` ``(n,)`` of the ground.  A layer drier than the root gets water from it (CLM5)."""
+    ``area`` ``(n,)`` of the ground.  A layer drier than the root gets water from it (CLM5).
+    ``conductance`` from ``soil_to_root_conductance``: every layer with roots keeps CLM5's floor, so a column
+    with one layer below ``rootless_depth_m`` can always give what is asked."""
     head = psi_soil - z_node
     total = jnp.maximum(jnp.sum(conductance, axis=-1, keepdims=True), _MIN_CONDUCTANCE)
     mean = jnp.sum(conductance * head, axis=-1, keepdims=True) / total

@@ -125,9 +125,8 @@ from legoesm.land.canopy.interception import (
 from legoesm.land.canopy.interception import wetted_fraction as interception_wetted_fraction
 from legoesm.land.canopy.plant_hydraulics import (
     LOWEST_POTENTIAL_M,
-    PlantHydraulicsConfig,
     layer_uptake,
-    plant_water,
+    leaf_stress,
     soil_to_root_conductance,
 )
 from legoesm.land.canopy.radiative_transfer import (
@@ -1093,7 +1092,7 @@ def _step_multilayer_land_impl(
     if _hydraulics and _tiles is None:
         raise ValueError("plant_water_stress='hydraulics' needs land parameters with plant types "
                          "(CanopyLandParams.tiles)")
-    _plant_water = None
+    _leaf_stress = None
     if _tiles is not None:
         # Every type's own roots and moisture thresholds in the column's one soil water.
         _lp_types = flat_plant_types(lp)
@@ -1117,12 +1116,13 @@ def _step_multilayer_land_impl(
                 _K_liq = _K_liq * jnp.exp(soil_ice_log_impedance(T_soil, theta, config))
             _plant_kind = jnp.asarray(_lp_types.pft_dom).astype(jnp.int32).reshape(-1)
             _psi_types, _stem = _soil_of(_psi_liq), _each(_lp_types.SAI_dom)
+            _traits = config.surface_scheme.plant_hydraulics
             _k_root = soil_to_root_conductance(
                 _plant_kind, _each(_lp_types.LAI), _stem, _psi_types, _soil_of(_K_liq),
-                grid.z_interface, PlantHydraulicsConfig())
-            _plant_water = lambda *leaves: plant_water(  # noqa: E731
+                grid.z_interface, _traits)
+            _leaf_stress = lambda *leaves: leaf_stress(  # noqa: E731
                 *leaves, _stem, _each(_lp_types.hc), _k_root, _psi_types, grid.z_node, _plant_kind,
-                PlantHydraulicsConfig())
+                _traits)
         _w_types = jnp.clip(jnp.sum(_root_types, axis=-1), 0.0, 1.0)
         w_frac_rz = jnp.sum(_tiles.share * _w_types.reshape(ncol, _n_types), axis=1)
 
@@ -1390,7 +1390,7 @@ def _step_multilayer_land_impl(
                 canopy_params=_standing(_lp_types._replace(
                     ALB_VIS=jnp.repeat(lp.ALB_VIS, _n_types),
                     ALB_NIR=jnp.repeat(lp.ALB_NIR, _n_types))),
-                w_frac_rz=_w_types, canopy_light=_light, plant_water_fn=_plant_water,
+                w_frac_rz=_w_types, canopy_light=_light, leaf_stress_fn=_leaf_stress,
                 fwet_per_supply=None, ground_bare_weight=(
                     None if _w_bare is None else _w_bare.reshape(-1)))
             if _wet_args is not None:
