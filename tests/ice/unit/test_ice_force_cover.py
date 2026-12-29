@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.coupler.config import TileConfig
@@ -22,6 +23,7 @@ from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.ice import dynamics, sea_ice
 from legoesm.ice.config import RidgingConfig, SeaIceConfig, SnowConfig
+from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG
 from legoesm.ice.dynamics import (
     evp_solver,
     ice_stress_force,
@@ -269,6 +271,26 @@ def test_wind_stress_gradient_of_a_sliver_of_ice_is_finite():
         slope = jax.grad(lambda c: jnp.sum(sea_ice._wind_stress_on_ice(
             warmth, c, air, cfg, 1.0, g)[0]))(jnp.full((*shape, 2), cover, dtype=jnp.float32))
         assert slope.dtype == jnp.float32 and jnp.all(jnp.isfinite(slope)), cover
+
+
+@pytest.mark.parametrize("scheme", ["constant", "most", "coare3", "large_yeager",
+                                    "nemo_si3_constant"])
+def test_drift_has_a_gradient_in_calm_air(scheme):
+    """Ice in a current without wind: the derivative with respect to the wind is finite."""
+    g, area = _world("cube")[:2]
+    c = constants.bulk_transfer_ice_orca1
+    nemo = dict(Cd_ice=c, Ch_ice=c, Ce_ice=c, emissivity_ice=constants.emissivity_ice_nemo,
+                ice_constants=NEMO_SI3_CONSTANTS_CONFIG)
+    cfg = SeaIceConfig(dynamics="evp", bulk_scheme=scheme, N_evp=3, differentiable_dynamics=True,
+                       **(nemo if scheme == "nemo_si3_constant" else {}))
+    still, start = jnp.zeros(area.shape), _ice(np.full(area.shape, 0.8), 1.0, 1)
+
+    def drift(wind):
+        s = step_sea_ice(start, _air(area.shape, wind), still + 271.0, still + 0.1, still,
+                         cfg, 1.0, 3600.0, grid=g)[0]
+        return jnp.sum(s.u_ice.data)
+
+    assert jnp.all(jnp.isfinite(jax.grad(drift)(jnp.zeros((2, *area.shape)))))
 
 
 @pytest.mark.parametrize("solver", ["evp", "mevp"])
