@@ -1534,8 +1534,7 @@ def _main(argv=None):
             "reduce ranks or add training data")
     log.info("ERA5 samples: %d local/rank (host-resident, sharded-at-build)",
              len(local))
-    # Several windows per process and update, computed side by side: one window
-    # leaves a GPU idle most of the time (many small kernels).
+    # Several windows per process and update, computed side by side.
     _k_win, _windows = _windows_per_update(yml, cfg.column_devices), local
     if _k_win > 1:
         local = _Batches(local, _k_win)
