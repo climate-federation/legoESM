@@ -24,6 +24,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from legoesm.core.operators_fv import ppm_edge_values, ppm_limit
+from legoesm.core.positive_definite import flux_factor
 from legoesm.grids.halo_latlon import (
     pad_halo_latlon,
     pad_halo_vector_latlon,
@@ -69,7 +70,7 @@ def lat_v_interfaces(grid):
 # PPM reconstruction for lat-lon grid
 # ==============================================================================
 
-def _ppm_reconstruct_lon(q_pad_h3, limiter=True):
+def _ppm_reconstruct_lon(q_pad_h3, limiter=True, between_cells=False):
     """PPM reconstruction in the longitude direction.
 
     Parameters
@@ -93,7 +94,7 @@ def _ppm_reconstruct_lon(q_pad_h3, limiter=True):
     # halo=3: the outermost edges are 2nd-order and are dropped, so every face
     # state (incl. the limiter on the outermost used cells) is 4th-order and
     # identical on both sides of the periodic seam and of any parallel cut.
-    q_hat_t = ppm_edge_values(q_t)[1:-1, :]  # (n_lon+3, n_lat)
+    q_hat_t = ppm_edge_values(q_t, between_cells=between_cells)[1:-1, :]  # (n_lon+3, n_lat)
 
     # Parabola for interior cells
     a_L_t = q_hat_t[:-1, :]   # (n_lon+2, n_lat)
@@ -110,7 +111,7 @@ def _ppm_reconstruct_lon(q_pad_h3, limiter=True):
     return q_left_t.T, q_right_t.T  # each (n_lat, n_lon+1)
 
 
-def _ppm_reconstruct_lat(q_pad_h3, limiter=True):
+def _ppm_reconstruct_lat(q_pad_h3, limiter=True, between_cells=False):
     """PPM reconstruction in the latitude direction.
 
     Parameters
@@ -132,7 +133,7 @@ def _ppm_reconstruct_lat(q_pad_h3, limiter=True):
     # halo=3: the outermost edges are 2nd-order and are dropped, so every face
     # state (incl. the limiter on the outermost used cells) is 4th-order and
     # identical on both sides of the periodic seam and of any parallel cut.
-    q_hat = ppm_edge_values(q)[1:-1, :]  # (n_lat+3, n_lon)
+    q_hat = ppm_edge_values(q, between_cells=between_cells)[1:-1, :]  # (n_lat+3, n_lon)
 
     a_L = q_hat[:-1, :]   # (n_lat+2, n_lon)
     a_R = q_hat[1:, :]
@@ -151,7 +152,7 @@ def _ppm_reconstruct_lat(q_pad_h3, limiter=True):
 # Unsplit 2D flux-form transport
 # ==============================================================================
 
-def fv_flux_divergence_latlon(q, u, v, grid, limiter=True):
+def fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=None):
     """Conservative flux-form 2D transport using PPM on the lat-lon grid.
 
     Both lon and lat fluxes are computed on the SAME unmodified field q
@@ -166,12 +167,16 @@ def fv_flux_divergence_latlon(q, u, v, grid, limiter=True):
     grid : LatLonGrid
     limiter : bool
         Apply Colella-Woodward monotonicity limiter.
+    dt : float or None
+        Step of a non-negative forward update, as in
+        :func:`legoesm.core.operators_fv.fv_flux_divergence`.
 
     Returns
     -------
     jax.Array, shape (n_lat, n_lon)
         Flux divergence tendency: dq/dt = -div(q * v).
     """
+    positive = dt is not None
     R = grid.radius
     dlon = grid.dlon
 
@@ -182,7 +187,7 @@ def fv_flux_divergence_latlon(q, u, v, grid, limiter=True):
     u_pad, v_pad = pad_halo_vector_latlon(u, v, halo=2)
 
     # --- Longitude flux ---
-    q_L_lon, q_R_lon = _ppm_reconstruct_lon(q_pad, limiter)  # (n_lat, n_lon+1)
+    q_L_lon, q_R_lon = _ppm_reconstruct_lon(q_pad, limiter, between_cells=positive)  # (n_lat, n_lon+1)
 
     # u at longitude interfaces (average neighboring cells)
     u_strip = u_pad[2:-2, :]  # (n_lat, n_lon+4)
@@ -196,7 +201,7 @@ def fv_flux_divergence_latlon(q, u, v, grid, limiter=True):
     Phi_lon = u_iface * hy * q_face_lon  # (n_lat, n_lon+1)
 
     # --- Latitude flux ---
-    q_L_lat, q_R_lat = _ppm_reconstruct_lat(q_pad, limiter)  # (n_lat+1, n_lon)
+    q_L_lat, q_R_lat = _ppm_reconstruct_lat(q_pad, limiter, between_cells=positive)  # (n_lat+1, n_lon)
 
     # v at latitude interfaces
     v_strip = v_pad[:, 2:-2]  # (n_lat+4, n_lon)
@@ -212,6 +217,17 @@ def fv_flux_divergence_latlon(q, u, v, grid, limiter=True):
     hx_iface = R * dlon * grid.cos_lat_v[:, None]
 
     Phi_lat = v_iface * hx_iface * q_face_lat  # (n_lat+1, n_lon)
+
+    if positive:
+        # A cell gives no more than it holds; each face carries the factor of
+        # the cell it takes from, so both sides see the same flux.
+        content = jnp.maximum(q, 0.0) * grid.area
+        loss = dt * (jnp.maximum(Phi_lon[:, 1:], 0.0) + jnp.maximum(-Phi_lon[:, :-1], 0.0)
+                     + jnp.maximum(Phi_lat[1:], 0.0) + jnp.maximum(-Phi_lat[:-1], 0.0))
+        keep = pad_halo_latlon(
+            jnp.where(loss > content, flux_factor(content, loss), 1.0), halo=1)
+        Phi_lon = Phi_lon * jnp.where(u_iface >= 0, keep[1:-1, :-1], keep[1:-1, 1:])
+        Phi_lat = Phi_lat * jnp.where(v_iface >= 0, keep[:-1, 1:-1], keep[1:, 1:-1])
 
     # --- Net flux divergence ---
     net_lon = Phi_lon[:, 1:] - Phi_lon[:, :-1]   # (n_lat, n_lon)

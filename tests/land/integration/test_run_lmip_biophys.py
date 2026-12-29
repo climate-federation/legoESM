@@ -483,39 +483,25 @@ def test_canopy_options_reach_the_run(tmp_path, monkeypatch):
     assert "TgC" not in np.load(off).files and not any(seen[-1][n] for n in (*names[:3], "vcmax25_scale_per_pft"))
 
 
-def test_the_albedo_block_says_so_when_it_cannot_reach_absorbed_sunlight(tmp_path):
-    """The two-leaf canopy does not read this calibration.
-
-    It takes the sunlight it ABSORBS from the CLM soil-colour visible/NIR pair,
-    so a brighter snow albedo configured here changes the albedo the run
-    REPORTS and nothing the model integrates -- not absorbed shortwave, not
-    snowmelt.  Found by codex on this PR: the calibration looked applied and
-    was not.  The gap is older than this change and fixing it is a physics
-    change of its own; what must not happen is a run that looks calibrated
-    while the canopy ignores it.  The ice-sheet pair DOES reach the canopy and
-    must stay silent.
-    """
-    mod = _load_driver()
-    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
-    cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
-        "physics.surface_scheme=two_leaf_canopy",
-        "physics.albedo.alpha_snow_max=0.95"])
-    with pytest.warns(RuntimeWarning, match="REPORTED albedo only"):
-        _run_config(mod, cfg_path, tmp_path / "out")
-
-
-def test_the_same_calibration_is_silent_on_the_scheme_that_reads_it(tmp_path):
-    """SimpleSEB takes its albedo from exactly this block, so warning there
-    would be noise -- and a warning that fires everywhere gets filtered."""
+@pytest.mark.parametrize("land, scheme, unread", [
+    ("multilayer", "two_leaf_canopy", ["soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"]),
+    ("multilayer", "simple_seb", ["alpha_veg_tropics", "snow_zenith_b"]),
+    ("slab", "simple_seb", ["alpha_snow_max", "soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"])])
+def test_brightness_that_changes_nothing_is_named(tmp_path, land, scheme, unread):
+    """The multilayer land takes colours from the surface map and its snow does not see the sun's height; SimpleSEB reads
+    how much dry soil brightens, the two-leaf canopy does not; the slab reads nothing of the block."""
     import warnings as _w
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
     cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
-        "physics.albedo.alpha_snow_max=0.95"])   # smoke template = simple_seb
+        f"physics.land_mode={land}", f"physics.surface_scheme={scheme}", "physics.albedo.alpha_snow_max=0.95",
+        "physics.albedo.soil_dry_albedo_boost=0.3", "physics.albedo.alpha_veg_tropics=0.3", "physics.albedo.snow_zenith_b=1.0"])
     with _w.catch_warnings(record=True) as caught:
         _w.simplefilter("always")
         _run_config(mod, cfg_path, tmp_path / "out")
-    assert not [c for c in caught if "REPORTED albedo only" in str(c.message)]
+    said = " ".join(str(c.message) for c in caught if "physics.albedo" in str(c.message))
+    names = ["alpha_snow_max", "soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"]
+    assert [k for k in names if k in said] == unread
 
 
 def test_calibrated_land_spinup_runs_and_takes_the_farquhar_branch(tmp_path):
