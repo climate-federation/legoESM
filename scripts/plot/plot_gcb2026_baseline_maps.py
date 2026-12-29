@@ -490,7 +490,7 @@ def main(argv=None) -> int:
     if sl.sizes["time"] != w[1] - w[0] + 1:
         raise SystemExit(f"SLAND maps miss years of {w}")
     sl_mean = sl.mean("time").values * KG_M2_S_TO_G_M2_D
-    lines.append(f"GCB2026 SLAND (S3-S4+S0) {w[0]}-{w[1]}: "
+    lines.append(f"GCB2026 SLAND (S3-S4+S0) {w[0]}-{w[1]}, sum of the maps, not the budget's total: "
                  f"{total_pgc_yr(sl_mean, an.lat.values, an.lon.values):+.2f}")
     sl_fill = np.where(sl_mean == 0.0, np.nan, sl_mean)                      # vote 18
     sl_m = np.where(keep, remap_valid_mean(sl_fill, an.lat.values, an.lon.values, lat, lon), np.nan)
