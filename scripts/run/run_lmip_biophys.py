@@ -539,12 +539,15 @@ def build_physics(args):
     _land_albedo = LandAlbedoConfig()._replace(
         **{k: float(v) for k, v in (args.albedo or {}).items()})
     # Under the two-leaf canopy only the snow of this block reaches the light that is
-    # absorbed: the ground takes its colour, wet or dry, from the surface map.
-    _unread = [k for k in args.albedo or {} if k.startswith(("alpha_veg", "veg_", "soil_dry"))]
+    # absorbed, and not its dependence on the sun's height: the ground takes its colour,
+    # wet or dry, from the surface map.
+    _unread = [k for k in args.albedo or {}
+               if k.startswith(("alpha_veg", "veg_", "soil_dry", "snow_zenith"))]
     if _unread and isinstance(surf, CanopyConfig):
         warnings.warn(
-            f"physics.albedo: {', '.join(_unread)} change nothing under the two-leaf canopy, "
-            "whose ground takes its colour from the surface map", RuntimeWarning, stacklevel=2)
+            f"physics.albedo: {', '.join(_unread)} change nothing under the two-leaf canopy, whose "
+            "ground takes its colour from the surface map and whose snow does not see the sun's height",
+            RuntimeWarning, stacklevel=2)
     _glacier_alb = None
     if args.glacier_albedo_vis is not None:
         _glacier_alb = (float(args.glacier_albedo_vis),
