@@ -119,7 +119,8 @@ GATE_RHI = (1.035, 1.0425, 1.047, 1.06)
 
 def _gate_dn(rel_width):
     T = _col()[0]
-    cfg = _cfg("cam6_liu_penner")._replace(cirrus_rel_width=rel_width, cirrus_T_width_K=0.0)
+    cfg = _cfg("cam6_liu_penner")._replace(cirrus_rel_width=rel_width, cirrus_T_width_K=0.0,
+                                          sed_cfl_substeps_from_cap=False)   # the gate alone
     return [np.asarray(_run(cfg, jnp.full_like(T, 2.0e5), rhi=r).dN_i_dt) for r in GATE_RHI]
 
 

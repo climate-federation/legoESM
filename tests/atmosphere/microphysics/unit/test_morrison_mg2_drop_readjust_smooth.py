@@ -58,6 +58,10 @@ WIDTH = 0.01
 # Re-measured 2026-12-28 when the fall sub-step counts became smooth by default
 # (output.fading_substep): only icelim column 8 changes, 0.036568248744541794 ->
 # 0.037588279841164016 (a species there falls at a Courant number in the band).
+# Re-measured 2026-12-29 when the arm's number of fall sub-steps came from MG2's cap of
+# the fall speed (#3227, test_fall_substeps_from_cap.py): the snow that melts arrives in
+# slightly different layers.  Melt columns 0 and 1 moved by 2.3e-2 and 1.7e-5 relative,
+# icelim column 8 by 5.8e-3; every other entry by less than 1e-6.
 ARM_GAP = {
     "mg2_prognostic_nc": [2.837937896417557e-16, 6.502802590835931e-14, 1.546676106662368e-16,
                          2.877001770591271e-16, 1.1553350560029991e-10, 0.0],
@@ -70,12 +74,12 @@ ARM_GAP = {
                              2.6139676646330366e-10, 0.0, 1.922456754670477e-16,
                              3.954884734458624e-14, 0.0017009230792667833, 0.0016965082452150327,
                              1.2833761767092315e-16],
-    "mg2_prognostic_nc_melt": [0.4470056916310955, 0.17331604983869803],
+    "mg2_prognostic_nc_melt": [0.45741952972997985, 0.1733190200520574],
     "mg2_prognostic_nc_icelim": [0.015747026523859654, 2.200600984794053e-06,
                                 5.437369304914632e-07, 7.014162717927606e-07,
                                 0.0004168671711452365, 2.6768813002128014e-08,
                                 3.259730304140352e-08, 4.331625567139087e-08,
-                                0.037588279841164016, 0.015972619611964597, 0.0, 0.0],
+                                0.037805632580185336, 0.015972619611964597, 0.0, 0.0],
     "mg2_prognostic_nc_frz": [0.0008640828714004535, 0.0033183731458311513,
                              0.00040413815305175943, 1.4759385063413541e-06,
                              5.860854300625975e-05, 5.755777299422316e-05],
