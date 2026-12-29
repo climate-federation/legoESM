@@ -62,7 +62,7 @@ from legoesm.atmosphere.physics.convection._zm_dilute import LWMAX
 from legoesm.atmosphere.physics.convection.config import ZhangMcFarlaneConfig
 from legoesm.atmosphere.physics.convection.mass_flux import compute_column_geometry
 from legoesm.atmosphere.physics.convection.output import ConvectionOutput
-from legoesm.core.smooth import smooth_clamp, smooth_relu
+from legoesm.core.smooth import positive_part_c1, smooth_clamp
 
 
 __all__ = ("CONVTRAN1_TRACERS", "cam6_detrain_condensate",
@@ -72,9 +72,8 @@ __all__ = ("CONVTRAN1_TRACERS", "cam6_detrain_condensate",
 
 # CAM6 constituents with ``is_convtran1`` (micro_mg_cam.F90:416-435, MG2) that
 # zm_conv_intr.F90:829-846 transports with ``convtran``, mapped to legoESM
-# tracer names: CLDLIQ, CLDICE, NUMLIQ, NUMICE, RAINQM, SNOWQM, NUMRAI.  CAM's
-# NUMSNO has no legoESM tracer.
-CONVTRAN1_TRACERS = ("q_c", "q_i", "N_c", "N_i", "q_r", "q_s", "N_r")
+# tracer names: CLDLIQ, CLDICE, NUMLIQ, NUMICE, RAINQM, SNOWQM, NUMRAI, NUMSNO.
+CONVTRAN1_TRACERS = ("q_c", "q_i", "N_c", "N_i", "q_r", "q_s", "N_r", "N_s")
 
 
 # --- CAM6 detrainment of ZM condensate (clubb_intr.F90:2345-2376) ---
@@ -368,18 +367,19 @@ def cam6_detrain_condensate(T: jax.Array, dlf: jax.Array,
     smoothed by default.  The ice fraction is
     ``smooth_clamp((268.15 - T)/30, 0, 1, sharpness=30/w_T)`` with
     ``w_T = config.detrain_phase_width_K`` (0.1 K), and ``max(0, dlf)`` in the
-    number sources is ``w_n smooth_relu(dlf/w_n, 1)`` with
-    ``w_n = config.detrain_number_width_kgkg_s`` (1e-12 kg/kg/s).  A width
-    of 0 recovers CAM's hard switch exactly (oracle match 1e-10).  At the
-    default: ``dum1`` departs from CAM by up to ``ln 2 w_T/30`` (~2.3e-3) at
-    the 268.15 / 238.15 K corners; it never exceeds 1 but dips ~1e-133 below
-    0 well above 268.15 K (fp64), so ``dq_i`` can be that fraction of ``dlf``
-    negative there;
-    the number sources gain ``~ln 2 w_n`` of ``dlf`` where CAM's ``dlf`` is 0
-    (a spurious droplet source ~0.3 /kg/s).  ``dq_c + dq_i = dlf`` still
-    holds.  Measured on the 15 CAM oracle columns (max |ours - CAM| / max |CAM|
-    per field): heating and dq_c / dq_i <= 1.6e-8, dN_c 1.1e-4 and dN_i
-    1.3e-4 (the dlf = 0 levels).  Per-case gaps are stored in
+    number sources is :func:`positive_part_c1` with
+    ``w_n = config.detrain_number_width_kgkg_s`` (1e-12 kg/kg/s): exactly 0
+    where nothing detrains, exactly ``dlf`` from ``w_n`` on, at most
+    ``4 w_n/27`` below it between.  Zero at zero matters: a softplus here put
+    12.7 crystals per kg into every layer below 238 K in each sub-step, and in
+    the tops of supercooled clouds MG2 grew them by vapour deposition into ice
+    that CAM does not have.  A width of 0 recovers CAM's hard switch exactly
+    (oracle match 1e-10).  At the default ``dum1`` departs from CAM by up to
+    ``ln 2 w_T/30`` (~2.3e-3) at the 268.15 / 238.15 K corners; it never
+    exceeds 1 but dips ~1e-133 below 0 well above 268.15 K (fp64), so ``dq_i``
+    can be that fraction of ``dlf`` negative there.  ``dq_c + dq_i = dlf``
+    still holds.  Measured on the 15 CAM oracle columns (max |ours - CAM| /
+    max |CAM| per field): every field <= 1.6e-8.  Per-case gaps are stored in
     tests/atmosphere/test_zm_detrain_oracle.py.
 
     Returns ``(dT_dt [K/s], dq_c_dt, dq_i_dt [kg/kg/s], dN_c_dt, dN_i_dt
@@ -390,8 +390,7 @@ def cam6_detrain_condensate(T: jax.Array, dlf: jax.Array,
     validate_detrain_widths(w_T, w_n)
     dum1 = smooth_clamp((_DETRAIN_T_LIQ_K - T) / _DETRAIN_RAMP_K, 0.0, 1.0,
                         math.inf if w_T == 0 else _DETRAIN_RAMP_K / w_T)
-    dlf_pos = (jnp.maximum(0.0, dlf) if w_n == 0
-               else w_n * smooth_relu(dlf / w_n, 1.0))
+    dlf_pos = positive_part_c1(dlf, math.inf if w_n == 0 else 1.0 / w_n)
     dq_c = dlf * (1.0 - dum1)
     dq_i = dlf * dum1
     dN_c = 3.0 * (dlf_pos * (1.0 - dum1)) / (

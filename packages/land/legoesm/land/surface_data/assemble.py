@@ -23,13 +23,13 @@ from __future__ import annotations
 import numpy as np
 
 from legoesm.grids.regridding import conservative_regrid_latlon
-from legoesm.grids.surfdata_schema import write_surfdata
+from legoesm.grids.surfdata_schema import with_organic_carbon_pct, write_surfdata
 from legoesm.land.surface_data.sources.clm5_surfdata import (
     read_clm5_cover_veg,
     CLM5SurfdataConfig,
 )
 
-_SOIL_VARS = ("sand_pct", "clay_pct", "organic", "bulk_density")
+_SOIL_VARS = ("sand_pct", "clay_pct", "organic_carbon_pct", "bulk_density")
 
 
 def build_v1_surfdata(
@@ -64,7 +64,8 @@ def build_v1_surfdata(
             out = conservative_regrid_latlon(a, src_lat, src_lon, tgt_lat, tgt_lon)
             return np.moveaxis(out, -1, 0)
 
-        soil = {v: _regrid_soil(hs[v].values) for v in _SOIL_VARS}
+        named = with_organic_carbon_pct(hs)
+        soil = {v: _regrid_soil(named[v].values) for v in _SOIL_VARS}
         soil_dz = np.asarray(hs["soil_dz"].values, dtype=np.float64)
     finally:
         hs.close()
@@ -73,7 +74,7 @@ def build_v1_surfdata(
         out_path,
         lat=tgt_lat, lon=tgt_lon, soil_dz=soil_dz,
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic=soil["organic"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
         soil_color=clm["soil_color"],
         year=np.array([clm["year"]], dtype=np.float64),
         f_land=clm["f_land"][None], f_lake=clm["f_lake"][None],
@@ -119,8 +120,10 @@ def _load_base_static(base_surfdata_nc: str) -> dict:
         if base_pft.ndim == 4:                       # (year, npft, lat, lon) -> drop year
             base_pft = base_pft[0]
 
+        named = with_organic_carbon_pct(base)
+
         def _get(name):
-            return np.asarray(base[name].values, dtype=np.float64) if name in base else None
+            return np.asarray(named[name].values, dtype=np.float64) if name in named else None
 
         def _static2d(name):
             # A base cover fraction stored (year, lat, lon); take its single slice.
@@ -160,7 +163,7 @@ def _write_transient(out_path, base, years, pft_frac, source) -> str:
         out_path,
         lat=base["tgt_lat"], lon=base["tgt_lon"], soil_dz=base["soil_dz"],
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic=soil["organic"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
         soil_color=base["soil_color"], cell_area=base["cell_area"],
         year=np.asarray(years, dtype=np.float64),
         f_land=f_land * _FRAC_TO_PCT,

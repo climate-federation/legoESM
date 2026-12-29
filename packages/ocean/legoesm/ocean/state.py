@@ -1061,9 +1061,10 @@ class MomentumTendencyDiagnostics(NamedTuple):
 
     Exception — ``adaptive_implicit_vertadv=True``: vertical advection is
     applied as a separate operator-split stage at the step level (NEMO
-    ``ln_zad_Aimp``), so ``vertadv_{u,v}`` is then a DIAGNOSTIC-ONLY
-    start-of-step estimate that is NOT in ``du_dt``; the closure becomes
-    ``Σ (components except vertadv) == du_dt``.
+    ``ln_zad_Aimp``), so ``vertadv_{u,v}`` is then a start-of-step estimate
+    of which ``du_dt`` holds only the depth mean, for the barotropic solver
+    (zero for a flux form); the closure becomes
+    ``Σ components == du_dt + (vertadv - its depth mean)``.
 
     All fields share the same shape as ``du_dt`` / ``dv_dt`` (3D on the
     C-grid u-/v-faces).  Terms not active in a given config (e.g.,
@@ -1091,11 +1092,11 @@ class MomentumTendencyDiagnostics(NamedTuple):
         * otherwise: RELATIVE vorticity only (ζ × v_at_u / −ζ × u_at_v), with
           the planetary Coriolis f×u applied in the step function instead.
     vertadv_u, vertadv_v : Field
-        Flux-form 1st-order upwind ∂(w·u)/∂z, ∂(w·v)/∂z.  With
+        Vertical advection in the form ``vertical_momentum_scheme`` selects.  With
         ``adaptive_implicit_vertadv=True`` this holds the start-of-step
         explicit estimate only (the actual term is applied implicitly at
-        the step level and is excluded from ``du_dt``); see the class
-        docstring closure note.
+        the step level, except its depth mean); see the class docstring
+        closure note.
     Ah_lap_u, Ah_lap_v : Field
         A_h · ∇²u_prime, A_h · ∇²v_prime  (lateral Laplacian viscosity
         on the *baroclinic perturbation*; depth integral is identically 0)
@@ -2591,12 +2592,18 @@ class LatLonCGridOceanConfig(NamedTuple):
     momentum_flux_scheme: str = "upwind"
     # Stage-8 VERTICAL momentum-advection scheme (independent of the HORIZONTAL
     # momentum_advection dispatch). Selects how -d/dz(w·u) is discretized:
-    #   "upwind_perturbation" (DEFAULT, BIT-IDENTICAL) — 1st-order interface
-    #     upwind of the BAROCLINIC PERTURBATION u' = u - U_bar. Carries an
-    #     implicit vertical viscosity ~|w|·dz/2 that damps baroclinic shear,
-    #     and OMITS the depth-integral-zero redistribution term -d/dz(w·U_bar)
-    #     (advecting only the perturbation drops the barotropic-momentum part).
-    #     Both effects push the column toward barotropic.
+    #   "upwind_perturbation" (DEFAULT) — 1st-order interface upwind of the
+    #     BAROCLINIC PERTURBATION u' = u - U_bar, in the form that belongs to
+    #     the horizontal terms: -w·du'/dz next to momentum_advection=
+    #     "vector_invariant", the flux -d/dz(w·u') next to "flux_form".
+    #     Carries an implicit vertical viscosity ~|w|·dz/2 that damps
+    #     baroclinic shear. The flux form also OMITS the depth-integral-zero
+    #     redistribution term -d/dz(w·U_bar) (advecting only the perturbation
+    #     drops the barotropic-momentum part).
+    #     Until 2026-12 the flux was used next to the vector-invariant terms
+    #     too: a source +u' * div_h(h v) / h (1-degree lat-lon ocean, weak
+    #     friction: +14 m/s per day on a 5 m/s equatorial surface current,
+    #     which ran away).
     #   "centered_full" (VEROS-FAITHFUL) — 2nd-order CENTERED, energy-conserving
     #     flux of the FULL velocity u (= u' + U_bar), matching the vertical part
     #     of Veros core/momentum.py momentum_advection
@@ -2613,10 +2620,9 @@ class LatLonCGridOceanConfig(NamedTuple):
     # The WENO momentum paths (momentum_advection in {weno5,weno7}) own their own
     # vertical reconstruction and ignore this field. Literal default -> safe
     # after `constants`. Validated at config construction; unknown -> ValueError.
-    # REJECTED in combination with adaptive_implicit_vertadv=True (that path
-    # replaces the explicit in-tendency vertical advection entirely with an
-    # upwind backward-Euler solve, so "centered_full"/"nemo_advective" would be
-    # a silent no-op).
+    # "centered_full" is REJECTED in combination with
+    # adaptive_implicit_vertadv=True (that path replaces the explicit
+    # in-tendency vertical advection entirely, so it would be a silent no-op).
     vertical_momentum_scheme: str = "upwind_perturbation"
     # #1226 level-29-onset fix (zad_level29_onset_walk.py, commit b6d0d9877):
     # ONLY consumed by vertical_momentum_scheme="nemo_advective". Selects how
@@ -2766,7 +2772,7 @@ class LatLonCGridOceanConfig(NamedTuple):
     # stable, monotone, and conservative.  The split uses the
     # barotropic-consistent ``w`` at the step level, so when enabled the
     # vertical momentum advection is applied AFTER the barotropic solve
-    # (and the in-tendency explicit ``vertadv`` term is skipped).
+    # (the tendency keeps only its depth mean, zero for a flux form).
     # Disabled by default (False) to preserve bit-exact regression on
     # legacy lat-lon configs; real eORCA/OMIP production runs enable it.
     adaptive_implicit_vertadv: bool = False

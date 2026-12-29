@@ -117,6 +117,7 @@ Zenodo-linked release mints the DOI. Full details on the [References](references
 
 Home <self>
 user-guide/getting_started
+user-guide/choosing_options
 user-guide/wizard
 architecture/composability
 ```
@@ -126,6 +127,7 @@ architecture/composability
 :caption: Examples
 
 user-guide/scm
+user-guide/ice_nuclei_seeding
 user-guide/amip
 user-guide/rcemip1_crm
 science/ml_physics_parameterization

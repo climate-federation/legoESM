@@ -54,7 +54,7 @@ HWSD2_LAYER_DZ = np.array([0.20, 0.20, 0.20, 0.20, 0.20, 0.50, 0.50], dtype=np.f
 #         GG=Glaciers, TC=Technosols, ND=No Data.
 # Representative texture (percent sand/clay, organic-carbon %, bulk g/cm^3) for the
 # soil-bearing misc units (documented category fill, exempt like a lookup table):
-_WRB_TEXTURE_FILL: dict[str, dict[str, float]] = {
+WRB_TEXTURE_FILL: dict[str, dict[str, float]] = {
     "AR": {"SAND": 92.0, "CLAY": 3.0, "ORG_CARBON": 0.3, "BULK": 1.55},   # sandy / dunes
     "LP": {"SAND": 45.0, "CLAY": 20.0, "ORG_CARBON": 2.0, "BULK": 1.40},  # shallow / rocky
     "SC": {"SAND": 35.0, "CLAY": 25.0, "ORG_CARBON": 1.0, "BULK": 1.45},  # salt-affected
@@ -71,7 +71,7 @@ _GCM3_TO_KGM3 = 1000.0
 _PROP_SPEC = (
     ("sand_pct", "SAND", 1.0),
     ("clay_pct", "CLAY", 1.0),
-    ("organic", "ORG_CARBON", 1.0),
+    ("organic_carbon_pct", "ORG_CARBON", 1.0),
     ("bulk_density", "BULK", _GCM3_TO_KGM3),
 )
 _PROP_NAMES = tuple(spec[0] for spec in _PROP_SPEC)
@@ -118,7 +118,7 @@ def build_smu_lookup(df) -> SmuLookup:
     For each ``(SMU, layer, property)`` the value is the ``SHARE``-weighted mean
     over the soil components whose value is present.  Negative special-unit codes
     are first replaced by a representative texture for soil-bearing WRB groups
-    (:data:`_WRB_TEXTURE_FILL`, e.g. Arenosols -> sand); remaining negatives
+    (:data:`WRB_TEXTURE_FILL`, e.g. Arenosols -> sand); remaining negatives
     (water / glaciers / technosols / no-data) are excluded.
     """
     smu = df["HWSD2_SMU_ID"].to_numpy(dtype=np.int64)
@@ -143,7 +143,7 @@ def build_smu_lookup(df) -> SmuLookup:
         neg = v < 0.0
         if neg.any():
             fill = np.full(v.shape, np.nan)
-            for grp, props in _WRB_TEXTURE_FILL.items():
+            for grp, props in WRB_TEXTURE_FILL.items():
                 fill[wrb == grp] = props[col]
             v = np.where(neg, fill, v)
         present = np.isfinite(v) & (v >= HWSD2_NONSOIL_MAX)
@@ -225,7 +225,7 @@ def build_hwsd2_surfdata(
     write_surfdata(
         out_path, lat=soil["lat"], lon=soil["lon"], soil_dz=HWSD2_LAYER_DZ,
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic=soil["organic"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
         source="FAO HWSD v2.0 (SHARE-weighted, area-aggregated)",
     )
     return soil

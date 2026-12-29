@@ -28,9 +28,10 @@ from legoesm.atmosphere.physics.microphysics.output import sedimentation_tendenc
 _X64 = bool(jax.config.jax_enable_x64)
 # Surface precipitation [kg/m^2/s] of the rain-shaft column in
 # test_morrison_default_flip_..., CPU x64: sub-stepped (the new default) and
-# the legacy one-pass arm.
-_PRECIP_ON_PIN = 0.0026948362428024296
-_PRECIP_OFF_PIN = 0.0006527683152764515
+# the legacy one-pass arm.  Recorded again 2026-12-28 (0.0026948, 0.0006528 before):
+# CAM6's warm rain (26407d2a52) and snow (13bf088234), 19 and 20 October, moved both.
+_PRECIP_ON_PIN = 0.0030290527245924815
+_PRECIP_OFF_PIN = 0.0007489314819124124
 _RTOL = 1e-12 if _X64 else 1e-5
 
 

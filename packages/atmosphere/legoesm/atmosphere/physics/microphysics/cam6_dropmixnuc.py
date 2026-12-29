@@ -35,6 +35,7 @@ from legoesm.atmosphere.physics.microphysics.arg_activation import (
     cam6_activate_single_updraft,
 )
 from legoesm.atmosphere.physics.microphysics.cam6_modal_aerosol import cam6_loadaer
+from legoesm.thermo import saturation_specific_humidity_cam_table
 
 __physics_contract__ = {
     "summary": "CAM6 dropmixnuc: cloud-change droplet activation/decay and explicit turbulent mixing of droplet number.",
@@ -144,14 +145,15 @@ def nsubmix_upper_bound(temp, pmid, pint, rpdel, zm, dtmicro, top_lev):
 
 
 def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo, cldliqf,
-                    dtmicro, aer_num, aer_mass, props, top_lev, n_max, aer_num_cw=None):
+                    dtmicro, aer_num, aer_mass, props, top_lev, n_max, aer_num_cw=None, qsat=None):
     """Droplet-number tendency ``tendnd`` [1/kg/s] (zero above ``top_lev``).
 
     ``aer_num`` (nmode, ncol, nlev) [1/kg]; ``aer_mass`` tuple of (nspec_m, ncol, nlev)
     [kg/kg] in MAM4_SPECIES order; ``props`` a ``Cam6ModeProps``; ``top_lev`` the
     0-based first cloud level (static); ``n_max`` the static substep bound;
     ``aer_num_cw`` (nmode, ncol, nlev) [1/kg] the particles inside droplets at the
-    start of the call, ``None`` = none.
+    start of the call, ``None`` = none.  ``qsat(T, p)`` the activation's saturation
+    specific humidity; ``None`` = the ``legoesm.thermo`` curve over water.
     """
     nlev_full = temp.shape[1]
     sl = slice(top_lev, None)
@@ -168,6 +170,7 @@ def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo,
     ekd = jnp.minimum(jnp.maximum(kvh[:, 1:-1], _ZKMIN), _ZKMAX)
     ekd = jnp.concatenate([ekd, jnp.zeros_like(ekd[:, :1])], axis=1)
     wtke = jnp.maximum(wsub, _WMIXMIN)
+    qs = None if qsat is None else qsat(temp, pmid)
     lcldo = cldo * cldliqf
     lcldn = cldn * cldliqf
 
@@ -203,7 +206,7 @@ def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo,
     grow = lcldn - cldn_tmp > _CLD_CHANGE_MIN
     na = jnp.stack([a[0] for a in acts]); va = jnp.stack([a[1] for a in acts])
     hy = jnp.stack([a[2] for a in acts])
-    fn_g = cam6_activate_single_updraft(wtke, temp, cs, na, va, hy, props.sigmag, _WMAX_ACT)[0]
+    fn_g = cam6_activate_single_updraft(wtke, temp, cs, na, va, hy, props.sigmag, _WMAX_ACT, qs=qs)[0]
     dumc = jnp.where(grow, lcldn - cldn_tmp, 0.0)
     for m in range(nmode):
         dact = dumc * fn_g[m] * aer_num[m]
@@ -219,7 +222,7 @@ def cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh, wsub, cldn, cldo,
     na1 = jnp.stack([a[0] for a in acts_kp1]); va1 = jnp.stack([a[1] for a in acts_kp1])
     hy1 = jnp.stack([a[2] for a in acts_kp1])
     _, _, fluxn, _, ffa = cam6_activate_single_updraft(wtke, temp, cs, na1, va1, hy1,
-                                                       props.sigmag, _WMAX_ACT)
+                                                       props.sigmag, _WMAX_ACT, qs=qs)
     dumc = jnp.where(is_bot, lcldn, lcldn - lcldn_kp1)
     dum = csbot_cscen / dz
     nact = [jnp.where(base, fluxn[m] * dumc * dum, 0.0) for m in range(nmode)]
@@ -295,11 +298,13 @@ def cam6_microp_aero_npccn(ncldwtr, temp, pmid, pint, rpdel, zm, q_liq, q_ice, w
     ``(ncol, nlev+1)``; ``cldo`` is the previous macmic sub-step's ``ast``
     (micro_mg_cam.F90:1829).  Ice nucleation changes no state field on this
     prescribed-aerosol path (nucleate_ice_cam.F90:731-740), so every input is
-    the post-macrophysics state.
+    the post-macrophysics state.  The saturation is ``activate_modal``'s own ``qsat``
+    (ndrop.F90:1428): over water above freezing, over ice below -20 C, a blend between.
     """
     wsub, cldliqf = cam6_microp_aero_inputs(q_liq, q_ice, wp2_iface, top_lev)
     return cam6_dropmixnuc(ncldwtr, temp, pmid, pint, rpdel, zm, kvh_iface, wsub, ast, cldo,
-                           cldliqf, dtmicro, aer_num, aer_mass, props, top_lev, n_max, aer_num_cw)
+                           cldliqf, dtmicro, aer_num, aer_mass, props, top_lev, n_max, aer_num_cw,
+                           qsat=saturation_specific_humidity_cam_table)
 
 
 def cam6_microp_aero_inputs(q_liq, q_ice, wp2_iface, top_lev):

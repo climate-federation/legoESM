@@ -173,7 +173,7 @@ def _apply_predicted_diffusivity_turbulence(
     sflx_u = tau_x
     sflx_v = tau_y
     sflx_q = surface_moisture_flux(surface_config, lhflx, T_sfc)
-    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q)) / constants.c_pd
+    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, surface_config)) / constants.c_pd
 
     u_new = implicit_vertical_diffusion(u, Km_half, rho, dz_layer, dz_half, dt, sflx_u)
     v_new = implicit_vertical_diffusion(v, Km_half, rho, dz_layer, dz_half, dt, sflx_v)

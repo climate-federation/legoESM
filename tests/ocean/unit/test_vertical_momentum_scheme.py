@@ -9,7 +9,8 @@ Veros (``core/momentum.py`` ``momentum_advection``) advects the FULL velocity
   (b) the upwind implicit vertical viscosity ``~|w|·dz/2`` damping shear.
 
 ``LatLonCGridOceanConfig.vertical_momentum_scheme`` selects:
-  - ``"upwind_perturbation"`` (DEFAULT, bit-identical) — current scheme;
+  - ``"upwind_perturbation"`` (DEFAULT) — first-order upwind of u', as -w·du'/dz next to the
+    vector-invariant horizontal terms and as a flux next to the flux-form ones;
   - ``"centered_full"`` (Veros-faithful) — 2nd-order centered flux of FULL u.
 
 This module validates: default-off bit-identity (both ab2 / forward-euler
@@ -545,3 +546,85 @@ def test_nemo_advective_with_adaptive_implicit_is_the_explicit_part():
         LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
             vertical_momentum_scheme="nemo_advective", adaptive_implicit_vertadv=True,
             barotropic_solver="implicit_unsplit"))
+
+
+# ===========================================================================
+# 9. DEFAULT NEXT TO THE VECTOR-INVARIANT TERMS: upwind -w du/dz
+# ===========================================================================
+def _columns(seed=0, nlev=12, w_scale=1.0e-4):
+    """Six closed columns (w = 0 at top and bottom), two of them ending early."""
+    rng = np.random.default_rng(seed)
+    active = np.ones((6, nlev))
+    active[1, 8:] = 0.0
+    active[2, 5:] = 0.0
+    w = w_scale * rng.normal(size=(6, nlev + 1))
+    w[:, 0] = w[:, -1] = 0.0
+    return rng.normal(size=(6, nlev)) * active, w, 5.0 + 10.0 * rng.random((6, nlev)), active
+
+
+def test_upwind_advective_leaves_a_vertically_uniform_current_alone():
+    """Moving water up or down cannot change a current that is the same at every
+    depth.  The flux form does: that is the false source u * div_h(h v) / h."""
+    from legoesm.ocean.vertical import (
+        flux_form_vertical_momentum_advection,
+        upwind_advective_vertical_momentum_advection,
+    )
+    _, w, h, active = _columns()
+    u = 1.7 * active
+    flux = np.abs(np.asarray(flux_form_vertical_momentum_advection(u, w, h, active))).max()
+    assert flux > 1.0e-6
+    new = np.abs(np.asarray(upwind_advective_vertical_momentum_advection(u, w, h, active))).max()
+    assert new < 1.0e-13 * flux
+
+
+def test_upwind_advective_matches_a_hand_written_loop():
+    from legoesm.ocean.vertical import upwind_advective_vertical_momentum_advection
+    u, w, h, active = _columns(1)
+    nlev, ref = u.shape[1], np.zeros_like(u)
+    for c in range(u.shape[0]):
+        for k in range(nlev):   # level 0 on top, w positive upward: only incoming water counts
+            if k > 0 and active[c, k] * active[c, k - 1] and w[c, k] < 0.0:
+                ref[c, k] -= w[c, k] * (u[c, k - 1] - u[c, k]) / h[c, k]
+            if k < nlev - 1 and active[c, k] * active[c, k + 1] and w[c, k + 1] > 0.0:
+                ref[c, k] += w[c, k + 1] * (u[c, k + 1] - u[c, k]) / h[c, k]
+    got = np.asarray(upwind_advective_vertical_momentum_advection(u, w, h, active))
+    np.testing.assert_allclose(got, ref, rtol=0.0, atol=1.0e-13 * np.abs(ref).max())
+    # only differences count: u and u - u_bar give the same answer
+    shifted = np.asarray(upwind_advective_vertical_momentum_advection(u - 0.4, w, h, active))
+    np.testing.assert_allclose(shifted, ref, rtol=0.0, atol=1.0e-12 * np.abs(ref).max())
+
+
+def test_upwind_advective_column_identities():
+    """For a given w, with D = w_top - w_bottom of each layer (continuity: -div_h(h v) - dh/dt):
+    momentum sum(h du) = sum(u D); energy sum(h u du) - sum(u^2/2 D) = -sum(|w| jump(u)^2)/2,
+    mixing only, never a gain.  The budget with the horizontal terms:
+    test_ocean_pe_generic.py::test_advection_as_a_whole_creates_no_kinetic_energy."""
+    from legoesm.ocean.vertical import (
+        flux_form_vertical_momentum_advection,
+        upwind_advective_vertical_momentum_advection,
+    )
+    u, w, h, active = _columns(2)
+    open_w = w.copy()
+    open_w[:, 1:-1] *= active[:, 1:] * active[:, :-1]
+    D = open_w[:, :-1] - open_w[:, 1:]
+    mixing = -0.5 * (np.abs(open_w[:, 1:-1]) * np.diff(u, axis=1) ** 2).sum(1)
+
+    def budgets(form):
+        du = np.asarray(form(u, w, h, active))
+        return (h * du).sum(1) - (u * D).sum(1), (h * u * du).sum(1) - (0.5 * u**2 * D).sum(1)
+
+    momentum, energy = budgets(upwind_advective_vertical_momentum_advection)
+    size = np.abs(u * D).sum(1).max()
+    assert np.abs(momentum).max() < 1.0e-14 * size * u.shape[1]
+    np.testing.assert_allclose(energy, mixing, rtol=1.0e-11)
+    momentum, energy = budgets(flux_form_vertical_momentum_advection)
+    assert np.abs(momentum).max() > 1.0e-2 * size          # the flux form leaves both open
+    assert np.abs(energy - mixing).max() > 1.0e-2 * np.abs(mixing).max()
+
+
+def test_upwind_advective_gradients():
+    from jax.test_util import check_grads
+    from legoesm.ocean.vertical import upwind_advective_vertical_momentum_advection
+    u, w, h, active = _columns(3, w_scale=1.0)
+    check_grads(lambda *a: upwind_advective_vertical_momentum_advection(*a, active),
+                (jnp.asarray(u), jnp.asarray(w), jnp.asarray(h)), order=2)

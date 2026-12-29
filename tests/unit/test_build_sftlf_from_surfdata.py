@@ -73,6 +73,20 @@ class TestBuildSftlf:
         assert sftlf[3, 1] == 1.0
         assert sftlf[1, 4] == 0.0
 
+    def test_a_cesm_domain_file(self, tmp_path):
+        lat, lon = np.array([-90.0, 0.0, 90.0]), np.array([0.0, 120.0, 240.0])
+        frac = np.array([[1.0, 1.0, 1.0], [0.0, 0.3, 0.0], [0.0, 0.0, 0.0]])
+        with netCDF4.Dataset(tmp_path / "domain.nc", "w") as ds:
+            ds.createDimension("nj", 3); ds.createDimension("ni", 3)
+            for k, v in (("yc", np.repeat(lat[:, None], 3, 1)), ("xc", np.repeat(lon[None], 3, 0)), ("frac", frac)):
+                ds.createVariable(k, "f8", ("nj", "ni"))[:] = v
+        out = tmp_path / "sftlf.nc"
+        _mod.main([str(tmp_path / "domain.nc"), str(out), "--var", "frac", "--lat", "yc", "--lon", "xc"])
+        with netCDF4.Dataset(out) as ds:
+            np.testing.assert_array_equal(ds["sftlf"][:], frac)
+            np.testing.assert_array_equal(ds["lat"][:], lat)
+            np.testing.assert_array_equal(ds["lon"][:], lon)
+
     def test_irregular_grid_rejected(self, tmp_path):
         src, _, _ = self._synthetic(tmp_path, irregular=True)
         with pytest.raises(ValueError, match="regular"):

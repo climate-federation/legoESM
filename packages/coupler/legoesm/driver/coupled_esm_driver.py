@@ -29,7 +29,8 @@ from legoesm import constants
 logger = logging.getLogger("legoesm.driver.coupled_esm")
 
 # F38 flux handback tuple order (also the checkpoint key suffixes).
-_HANDBACK_KEYS = ("shflx", "lhflx", "surface_mass_flux", "tau_x", "tau_y")
+_HANDBACK_KEYS = ("shflx", "lhflx", "surface_mass_flux", "tau_x", "tau_y",
+                  "water_heat")
 
 # Exact time-unit conversion for the day-valued restoring timescales.
 _SECONDS_PER_DAY = 86400.0
@@ -313,13 +314,16 @@ class CoupledESMDriver:
         self._ocean_T_target = None
         self._ocean_S_target = None
         self._last_sfc_response = None
-        # F38: segment-mean (shflx, lhflx, E, tau_x, tau_y) handed back to the
+        # F38: segment-mean (shflx, lhflx, E, tau_x, tau_y, water heat) handed back to the
         # atmosphere when couple_surface_fluxes (set by _segment_hook).
         self._sfc_flux_handback = None
         # atm_owns_surface: the ice/lake handback the atmosphere reads this
         # window, and the ice/lake->ocean channels of the last exchange.
         self._surface_handback = None
         self._owned_to_ocean = None
+        # Water heat the atmosphere still owes or is owed for the last 3-D
+        # ocean step [W/m2, + up, atm grid] (set by _add_water_heat).
+        self._atm_water_heat = None
         self._coupled_diag = []
         self._sst_mean_init = None  # set on first diag — SST-drift reference
         # F2 water-conservation tripwire state (diagnostics-only, host-side).
@@ -1984,11 +1988,13 @@ class CoupledESMDriver:
         as a unit of heat into the atmosphere (and evap mass leaving the ocean
         arrives as vapour into the atmosphere).
 
-        Returns ``(shflx, lhflx, surface_mass_flux, tau_x, tau_y)``, the
+        Returns ``(shflx, lhflx, surface_mass_flux, tau_x, tau_y,
+        water_heat)`` (the last from ``_add_water_heat``, less the heat of
+        fusion of the water that left snow or ice), the
         dt-weighted MEAN of the blended response over the previous segment's
         coupling sub-steps (F38: stress included; lagged one segment, so the
         integrals match exactly when consecutive segments are equally long -- a
-        shorter final segment takes the previous segment's rate), or five
+        shorter final segment takes the previous segment's rate), or six
         ``None`` until the
         first segment has been coupled (segment 0 falls back to the
         atmosphere's own bulk fluxes, as before).  The hook being installed (or not) is fixed for the
@@ -2069,12 +2075,13 @@ class CoupledESMDriver:
             # sfc_taux_override, so they pass through unchanged.
             hb = getattr(self, "_sfc_flux_handback", None)
             if hb is None:
-                return (None,) * 5
-            # (shflx, lhflx, surface_mass_flux, tau_x, tau_y).  Physical
+                return (None,) * 6
+            # (shflx, lhflx, surface_mass_flux, tau_x, tau_y, water_heat).  Physical
             # latent heat (each tile's own L(T, phase)) for the heat consumers,
             # the tiles' WATER flux for the moisture source: the atmosphere's
             # heat lower BC adds latent_enthalpy_correction = lhflx - L_v*E to
-            # the sensible heat, so the column takes up exactly shflx + lhflx.
+            # the sensible heat, so the column takes up exactly shflx + lhflx,
+            # and water_heat takes back the L_f of what left ice.
             return hb
 
         self._atm.get_sfc_flux_override = _coupled_get_sfc_flux_override
@@ -2405,6 +2412,7 @@ class CoupledESMDriver:
         sf, fw = (self._assemble_owned_ocean_forcing()
                   if self.coupled_cfg.atm_owns_surface
                   else self._assemble_ocean_forcing(atm_forcing))
+        sf = self._add_water_heat(sf, fw, atm_forcing)
         # CEIL (not round) so the actual substep odt <= ocean_dt_s — never
         # exceed the ocean CFL for a non-divisor coupling_dt (codex MED).
         import math
@@ -2499,6 +2507,61 @@ class CoupledESMDriver:
         # once per coupling step over the full dt; no-op when the restoring
         # timescales are 0 or no WOA target was loaded (byte-identical).
         self._apply_ocean_restoring(dt)
+
+    def _add_water_heat(self, sf, fw, atm_forcing):
+        """Heat of the rain, snow and evaporation in ``fw``, in both budgets (#3157).
+
+        The ocean dilutes its temperature as if this water came and went at
+        0 degC, so its heat flux must carry the water's heat (``q_water``,
+        + into ocean): rain and snow at the lowest-level air temperature,
+        evaporation at the SST.  The atmosphere counts liquid water at zero
+        enthalpy: snow left it with ``-L_f`` (it kept the heat of freezing),
+        and nothing else of ``q_water`` is booked there.  It is therefore charged
+        ``-(q_water + L_f snow)`` [+ up], through the flux handback of the
+        next window (``_atm_water_heat``).
+
+        A run whose atmosphere keeps its own bulk fluxes (neither
+        ``atm_owns_surface`` nor ``couple_surface_fluxes``) reads no handback.
+        There the ocean pays only the melting of the snow, whose heat of
+        freezing that atmosphere has kept; rain and evaporation stay at 0 degC for both.
+        """
+        from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
+        cfg = self.coupled_cfg
+        total, frozen = atm_forcing.precip_total, atm_forcing.precip_snow
+        if cfg.atm_owns_surface:
+            # fw.precip was routed from the exports; route its frozen part alike
+            aux = self._atm._carry_aux
+            total = fw.precip
+            frozen = self._owned_exports_to_ocean(
+                aux["seg_precip_frozen_ow"] + aux["seg_precip_frozen_ice"])
+        q_water, q_dilution, q_fusion = surface_water_heat(
+            fw, precip_total=total, precip_snow=frozen,
+            T_air_K=atm_forcing.T_lowest,
+            ocean_sst_K=self._ocean_surface_KuvC()[0],
+            c_sw=ocean_heat_capacity(self._ocean_model.config))
+        if not (cfg.atm_owns_surface or cfg.couple_surface_fluxes):
+            return sf._replace(q_net=sf.q_net + q_fusion)
+        up = q_fusion - q_water
+        wet = getattr(self, "_ocean_land_mask", None)
+        if wet is not None:        # the ocean takes no flux on its dry cells
+            up = jnp.where(wet > 0.0, up, 0.0)
+        self._atm_water_heat = self._ocean_flux_to_atm(up)
+        return sf._replace(q_net=sf.q_net + q_water,
+                           q_water_dilution=q_dilution)
+
+    def _ocean_flux_to_atm(self, x):
+        """An ocean-grid flux on the atmosphere grid with the same area
+        integral: the area-weighted transpose of the a2o remap, whose weights
+        sum to one for each ocean cell.  (``o2a`` averages an ocean STATE over
+        its wet cells and does not keep the integral.)"""
+        from legoesm.coupler.grid_remap import remap_field
+        rem = getattr(self, "_grid_remapper", None)
+        if rem is None or getattr(rem, "a2o", None) is None:
+            return x
+        area_a = jnp.asarray(self._atm.grid.grid_area)
+        y, transpose = jax.vjp(lambda f: remap_field(f, rem.a2o),
+                               jnp.zeros(area_a.shape, x.dtype))
+        return transpose((x * self._ocean_area_w).astype(y.dtype))[0] / area_a
 
     def _ocean_ice_concentration(self, like):
         """Sea-ice concentration [0-1] on the ocean grid, shaped like ``like``
@@ -3205,6 +3268,9 @@ class CoupledESMDriver:
             ocean_u_sfc=remap_field(u_o, o2a),
             ocean_v_sfc=remap_field(v_o, o2a),
             dt=dt_segment, doy=float(doy), owned_forcing=owned)
+        if getattr(self, "_atm_water_heat", None) is not None:
+            self._surface_handback = self._surface_handback._replace(
+                water_heat=self._atm_water_heat)
         self._log_coupled_diag(day, dt_segment)
 
     def _segment_hook(self, driver, day, dt_segment):
@@ -3244,6 +3310,7 @@ class CoupledESMDriver:
         # sub-steps, handed back to the atmosphere for the next segment.
         _handback = self.coupled_cfg.couple_surface_fluxes
         _acc = None
+        _water_heat = 0.0      # [J/m2, + up] owed to the atmosphere
         if _handback:
             from legoesm.coupler.accumulator import (
                 accumulate, accumulator_from_flux, mean_accumulator)
@@ -3270,6 +3337,8 @@ class CoupledESMDriver:
         for _ in range(n_sub):
             # Step slab ocean (on the ocean grid)
             self._step_ocean(ocean_forcing, sub_dt, q_flux=q_flux_now)
+            if _handback and getattr(self, "_atm_water_heat", None) is not None:
+                _water_heat = _water_heat + self._atm_water_heat * sub_dt
 
             # Ocean state is on the ocean grid; remap SST / surface currents onto
             # the atmosphere grid for the coupler / surface step (identity =>
@@ -3318,7 +3387,11 @@ class CoupledESMDriver:
         if _acc is not None:
             _m = mean_accumulator(_acc)
             self._sfc_flux_handback = (
-                _m.shflx, _m.lhflx, _m.surface_mass_flux, _m.tau_x, _m.tau_y)
+                _m.shflx, _m.lhflx, _m.surface_mass_flux, _m.tau_x, _m.tau_y,
+                # Of the latent heat of ice the air gets L_v only: its store has
+                # made up for the fusion (surface_layer.latent_enthalpy_correction).
+                jnp.zeros_like(_m.shflx) + _water_heat / dt_segment
+                - constants.L_f * _m.evap_frozen)  # latent-ok: reference energy definition
 
         # Interactive carbon-radiation coupling (#3 / C4MIP): feed the prognostic
         # CO2 back to atmospheric radiation.  The next atmosphere segment's GHG
@@ -3952,7 +4025,9 @@ class CoupledESMDriver:
                       for pp, _ in jax.tree_util.tree_leaves_with_path(_struct)]
             expected = set(_paths)
             saved_resp = {k for k in data.files if k.startswith("sfcresp_")}
-            if saved_resp == expected:
+            # Nothing reads evap_frozen (2026-12-28) from the buffer: a file
+            # from before it is complete without.
+            if expected - {"sfcresp_.evap_frozen"} <= saved_resp <= expected:
                 # Every SurfaceToAtm leaf lives on the atmosphere grid with
                 # the same 2D shape as p_s (cube (6,n,n) / lat-lon
                 # (nlat,nlon)) — that pins the current-run shape the restore
@@ -3965,10 +4040,12 @@ class CoupledESMDriver:
                 _shape = self._atm.state.p_s.data.shape
                 template = jax.tree_util.tree_unflatten(
                     jax.tree_util.tree_structure(_struct),
-                    [jnp.zeros(_shape, dtype=jnp.zeros((), data[k].dtype).dtype)
-                     for k in _paths])
+                    [jnp.zeros(_shape, dtype=jnp.zeros((), data[
+                        k if k in saved_resp else "sfcresp_.surface_mass_flux"
+                     ].dtype).dtype) for k in _paths])
                 self._last_sfc_response, _ = _restore_pytree_from_npz(
-                    template, data, "sfcresp_", coupled_path.name, strict=True)
+                    template, data, "sfcresp_", coupled_path.name,
+                    strict=saved_resp == expected)
             else:
                 # SurfaceToAtm changed shape (field append/removal) since the
                 # save.  A PARTIAL restore would silently zero some channels;
@@ -4016,10 +4093,14 @@ class CoupledESMDriver:
                     "handback (cpl_win_hb_*); load the atmosphere first.")
             self._surface_handback = hb
 
-        # F38 flux handback: all five keys or none (saved dtype kept).
+        # F38 flux handback: all its keys or none (saved dtype kept); a
+        # checkpoint older than the water heat owes none.
         _hb = ["handback_" + k for k in _HANDBACK_KEYS]
-        if all(k in data.files for k in _hb):
-            self._sfc_flux_handback = tuple(jnp.asarray(data[k]) for k in _hb)
+        if all(k in data.files for k in _hb[:-1]):
+            _flux = [jnp.asarray(data[k]) for k in _hb[:-1]]
+            self._sfc_flux_handback = (*_flux, (
+                jnp.asarray(data[_hb[-1]]) if _hb[-1] in data.files
+                else jnp.zeros_like(_flux[0])))
         elif self.coupled_cfg.couple_surface_fluxes:
             logger.warning(
                 f"Coupled checkpoint {coupled_path.name}: no flux handback "

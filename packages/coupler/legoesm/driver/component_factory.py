@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 
-from legoesm.core.tracers import needs_n_inact, option_tracers
+from legoesm.core.tracers import needs_host_omega, option_tracers
 from legoesm.driver.config import ExperimentConfig, DycoreConfig
 
 logger = logging.getLogger("legoesm.driver.factory")
@@ -642,7 +642,7 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
                      sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
-                     omega_diag=(config.output.momentum_budget_diag or needs_n_inact(config))))
+                     omega_diag=(config.output.momentum_budget_diag or needs_host_omega(config))))
     return fv3_duo_physics_columns(config, dyn, registry.names)
 
 
@@ -1869,17 +1869,24 @@ def create_atmosphere_dycore(
             SFNOPrimitiveEquationConfig,
             SFNOPrimitiveEquationModel,
         )
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
+
         # Do NOT take the bare config default here: it leaves
         # spectral_filter_strength at 0.0, and an undamped state_update rollout
         # is known-divergent (|u850| 33 -> 969 m/s by macro step 4, NaN by step
         # 12 on a trained T63 checkpoint; measured 2026-07-28). A user picking
         # this solver from a config must not get the divergent variant by
         # default. 0.01 / order 8 are the dycore's own filter settings, verified
-        # to hold a 240 h rollout physical.
+        # to hold a 240 h rollout physical.  The network is sized to the
+        # experiment's nlev (the default is the 13-level 54-channel set), as
+        # for U-Cast below; the model ctor refuses any other width.
+        base = SFNOPrimitiveEquationConfig(
+            spectral_filter_strength=0.01, spectral_filter_order=8)
+        n_ch = PE3DChannelSpec(nlev=sigma.n_levels).n_channels
         return SFNOPrimitiveEquationModel(
             grid=grid, sigma_coord=sigma,
-            config=SFNOPrimitiveEquationConfig(
-                spectral_filter_strength=0.01, spectral_filter_order=8),
+            config=base._replace(sfno_config=base.sfno_config._replace(
+                in_channels=n_ch, out_channels=n_ch)),
         )
 
     # ----- U-Cast data-driven (convolutional U-Net emulator) -----

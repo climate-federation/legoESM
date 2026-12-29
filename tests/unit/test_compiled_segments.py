@@ -155,7 +155,7 @@ def _mock_step_unified_rad_counting(*args, **kwargs):
 # Optional carry fields that are None in the legacy warm-rain/diagnostic
 # carries — skipped by the field-by-field equivalence comparisons below.
 _OPTIONAL_CARRY_FIELDS = (
-    "q_i", "q_s", "q_g", "N_c", "N_r", "N_i",
+    "q_i", "q_s", "q_g", "N_c", "N_r", "N_i", "N_s",
     "tke", "qke", "gwd_spectrum", "icon_vdiff_state", "icon_vdiff_land", "cloud_fraction", "land_ml", "w_land", "snow",
     "budget_ledger_accum", "precip_frozen_prev", "precip_frozen_accum",
     "ice_T_skin", "turb_dq_v_prev", "evap_sfc_prev",
@@ -946,7 +946,8 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
     Replicates the logic inside _single_step but without lax.scan,
     so we can compare results for equivalence testing.
     """
-    from legoesm.thermo import saturation_mixing_ratio
+    from legoesm.atmosphere.physics.microphysics._warm_rain import (
+        SEGMENT_SAT_ADJUST_RH_WIDTH, saturation_adjustment_increment)
     from legoesm import constants
     from legoesm.core.conservation import conservative_positive_clip
     from legoesm.core.operators_3d import hyperdiffusion_3d
@@ -1054,8 +1055,11 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
         _sat_rain = 0.0
         if do_sat_adjust:
             p_full = p_s_new[..., None] * sigma_full
-            q_sat = saturation_mixing_ratio(T_upd, p_full)
-            excess = jnp.maximum(q_v_upd - q_sat, 0.0)
+            excess = saturation_adjustment_increment(
+                T_upd, q_v_upd, p_full, dt,
+                rh_width=args.get("sat_adjust_rh_width",
+                                  SEGMENT_SAT_ADJUST_RH_WIDTH),
+                l_over_cp=constants.L_v / constants.c_pd)
             T_upd = T_upd + constants.L_v * excess / constants.c_pd
             # the condensate rains out WITH its mass (F13): p_s falls by the
             # column excess, every moisture field is re-weighted
@@ -1757,6 +1761,7 @@ class TestRadiationSubcycle:
         jax.block_until_ready(legacy_out.T)
         jax.block_until_ready(subcycle_out.T)
 
+        assert legacy_out.N_s is None and subcycle_out.N_s is None
         for field_name in SegmentCarry._fields:
             if field_name in _OPTIONAL_CARRY_FIELDS:
                 continue  # optional stateful/DM fields: None in legacy carries
@@ -1889,6 +1894,7 @@ class TestRadiationSubcycle:
         carry_init = self._make_init_carry()
         a = run_subcycle(_copy_carry(carry_init), 5, _FORCING)
         b = run_legacy(_copy_carry(carry_init), 5, _FORCING)
+        assert a.N_s is None and b.N_s is None
         for field_name in SegmentCarry._fields:
             if field_name in _OPTIONAL_CARRY_FIELDS:
                 continue  # optional stateful/DM fields: None in legacy carries
@@ -1966,6 +1972,7 @@ class TestRadiationSubcycle:
 
         # When the alignment guard is correct, build_segment_fn falls
         # back to the legacy body and the two outputs are identical.
+        assert out_legacy.N_s is None and out_subcycle.N_s is None
         for field_name in SegmentCarry._fields:
             if field_name in _OPTIONAL_CARRY_FIELDS:
                 continue  # optional stateful/DM fields: None in legacy carries
@@ -2243,6 +2250,7 @@ class TestRadiationSubcycle:
         carry_init = self._make_init_carry()
         out_legacy = run_legacy(_copy_carry(carry_init), n_steps, _FORCING)
         out_subcycle = run_subcycle(_copy_carry(carry_init), n_steps, _FORCING)
+        assert out_legacy.N_s is None and out_subcycle.N_s is None
         for field_name in SegmentCarry._fields:
             if field_name in _OPTIONAL_CARRY_FIELDS:
                 continue  # optional stateful/DM fields: None in legacy carries

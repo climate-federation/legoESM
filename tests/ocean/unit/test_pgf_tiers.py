@@ -697,12 +697,15 @@ class TestTier4:
     # or 2.5e-3 m/s at the larger value.
     # Re-measured when the baroclinic Coriolis step became centred on the whole
     # step (coriolis_time_scheme="trapezoidal_step"): -0.9 %, -0.8 % and -0.1 %.
+    # Re-measured when the vertical momentum term became -w du/dz (until 2026-12 a
+    # flux next to the vector-invariant terms, a source of kinetic energy):
+    # from 24.99, 21.62 and 2.46 m/s.
     REGRESSION_RTOL = 1.0e-4
     STRONG_WIND_REGRESSION_MS = {
-        "adcroft": 24.988190758074,
-        "smc03": 21.619640888372,
+        "adcroft": 2.556989015863,
+        "smc03": 2.568958101128,
     }
-    FLAT_BOTTOM_REGRESSION_MS = 2.464499879403
+    FLAT_BOTTOM_REGRESSION_MS = 1.300704326370
 
     @pytest.mark.parametrize("pgf_scheme", ["adcroft", "smc03"])
     def test_tier4_seamount_cosine_wind(self, grid, z_coord, pgf_scheme):

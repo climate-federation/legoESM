@@ -77,6 +77,10 @@ def _select_dom_monthly(table, dom_idx: jnp.ndarray) -> jnp.ndarray:
     """Gather the dominant PFT's monthly values for each column."""
     return jnp.take_along_axis(table, dom_idx[None, :, None], axis=2)[:, :, 0]
 
+# Meltwater on an ice sheet leaves within hours, as in CLM5 (qflx_qrgwl, at once): the water on
+# the ground of land.surface_water runs off with the slope, and none stays back at this one.
+_ICE_SHEET_SLOPE_DEG = 90.0
+
 
 class CanopyUpdaterInputs(NamedTuple):
     """Host-precomputed, step-invariant inputs of the canopy per-step updater —
@@ -129,6 +133,12 @@ class CanopyUpdaterInputs(NamedTuple):
     # For CanopyLandParams.tiles: index and share of the largest types, (ncol, n)
     tile_type: jnp.ndarray | None = None
     tile_share: jnp.ndarray | None = None
+    # For CanopyLandParams.soot_dust_deposition, (12, ncol, 2) (None = the file has none)
+    soot_dust_monthly: jnp.ndarray | None = None
+    # For CanopyLandParams.saturated_area, (12, ncol), and topographic_slope_deg, (ncol,)
+    # (None = the file has none); on ice sheets 0 and _ICE_SHEET_SLOPE_DEG
+    saturated_area_monthly: jnp.ndarray | None = None
+    slope_deg: jnp.ndarray | None = None
 
 
 def _largest_types(fracs, n: int):
@@ -225,6 +235,11 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         lut_slope=jnp.asarray(lut["slope"]) if "slope" in lut else None,
         lut_intercept=jnp.asarray(lut["intercept"]) if "slope" in lut else None,
         tile_type=_tiles[0], tile_share=_tiles[1],
+        soot_dust_monthly=gsd.soot_dust_monthly,
+        saturated_area_monthly=(None if gsd.saturated_area_monthly is None else
+                                jnp.where(glacier_mask(gsd), 0.0, gsd.saturated_area_monthly)),
+        slope_deg=(None if gsd.slope_deg is None else
+                   jnp.where(glacier_mask(gsd), _ICE_SHEET_SLOPE_DEG, gsd.slope_deg)),
     )
 
 
@@ -266,6 +281,11 @@ def slice_canopy_updater(pre: CanopyUpdaterInputs, idx) -> CanopyUpdaterInputs:
         types_frac=None if pre.types_frac is None else pre.types_frac[idx_jnp],
         tile_type=None if pre.tile_type is None else pre.tile_type[idx_jnp],
         tile_share=None if pre.tile_share is None else pre.tile_share[idx_jnp],
+        soot_dust_monthly=(None if pre.soot_dust_monthly is None
+                           else pre.soot_dust_monthly[:, idx_jnp]),
+        saturated_area_monthly=(None if pre.saturated_area_monthly is None
+                                else pre.saturated_area_monthly[:, idx_jnp]),
+        slope_deg=None if pre.slope_deg is None else pre.slope_deg[idx_jnp],
     )
 
 
@@ -277,6 +297,7 @@ def _tile_params(pre: CanopyUpdaterInputs, theta_top, doy, year) -> PlantTiles:
                             axis=2).reshape(12, ncol * n, 4)
     one = pre._replace(
         types_monthly=None, types_frac=None, tile_type=None, tile_share=None,
+        soot_dust_monthly=None, saturated_area_monthly=None, slope_deg=None,
         bare_fb=pre.bare_fb._replace(plant_types=None, ice_sheet=None))
     one = slice_canopy_updater(one, jnp.repeat(jnp.arange(ncol), n))._replace(
         dom_idx=pre.tile_type.reshape(-1), lai_monthly=m[..., 0], sai_monthly=m[..., 1],
@@ -375,6 +396,13 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
                   else pre.lut_theta_fc[dom_idx]),
     )
     lp_filled = gap_fill_tree(lp, pre.bare_fb, pre.covered)
+    if pre.soot_dust_monthly is not None:
+        lp_filled = lp_filled._replace(
+            soot_dust_deposition=interp_monthly(pre.soot_dust_monthly, doy))
+    if pre.saturated_area_monthly is not None:
+        lp_filled = lp_filled._replace(
+            saturated_area=interp_monthly(pre.saturated_area_monthly, doy),
+            topographic_slope_deg=pre.slope_deg)
     if pre.tile_type is not None:
         tiles = _tile_params(pre, theta_top, doy, year)
         lp_filled = lp_filled._replace(

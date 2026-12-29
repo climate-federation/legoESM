@@ -46,6 +46,16 @@ def tc3():
     return model, state, hcoord
 
 
+@pytest.fixture(scope="module")
+def cloudy(tc3):
+    """The TC3 start plus cloud water, a tenth of the vapour.  The start itself is
+    clear and below saturation, where Kessler does nothing since fe2803391c."""
+    model, state, hcoord = tc3
+    rq = state.tracers_hat.data
+    return model, state._replace(tracers_hat=state.tracers_hat.replace(
+        data=rq.at[..., 1].set(0.1 * rq[..., 0]))), hcoord
+
+
 def _leaves(s):
     return [np.asarray(x) for x in jax.tree_util.tree_leaves(s)]
 
@@ -63,8 +73,8 @@ def test_zero_physics_fn_equals_plain_step(tc3):
         np.testing.assert_array_equal(a, b)
 
 
-def test_kessler_physics_fn_changes_step(tc3):
-    model, state, hcoord = tc3
+def test_kessler_physics_fn_changes_step(cloudy):
+    model, state, hcoord = cloudy
     phys = _make_kessler_spectral_nh_physics_fn(hcoord, _DT)
 
     tend = phys(state, model.grid, model.height_coord, model.terrain_metric)
@@ -112,7 +122,7 @@ def _terrain_metric(model, hcoord):
     return tm
 
 
-def test_kessler_adapter_returns_tracer_density_tendency(tc3):
+def test_kessler_adapter_returns_tracer_density_tendency(cloudy):
     """tracers_hat is J*rho*q and jrho_prime_hat is J*rho': the adapter must
     hand Kessler q = (J rho q)/(J rho) and rho' = (J rho')/J, and return
     J * rho * dq/dt (rho varies 1.2 -> 0.09 kg/m^3 with height, so a missing
@@ -121,7 +131,7 @@ def test_kessler_adapter_returns_tracer_density_tendency(tc3):
     from scripts.matrix.run_atmosphere_test_matrix import (
         _make_kessler_nh_grid_fn,
     )
-    model, state, hcoord = tc3
+    model, state, hcoord = cloudy
     g = model.grid
     tm = _terrain_metric(model, hcoord)
     J = tm.jacobian

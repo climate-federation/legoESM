@@ -153,7 +153,10 @@ def test_runner_prescribed_sic_handoff_tripwire():
     root = pathlib.Path(__file__).resolve().parents[3]
     src = (root / "scripts" / "run" / "run_omip_core2.py").read_text()
     assert "if _sic is not None and ice_config is None:" in src
-    assert src.count("sf = sf._replace(ice_concentration=") >= 2  # both branches
+    assert "sf = sf._replace(ice_concentration=_sic)" in src
+    # the prognostic branch attaches it in the blend both loops share (20997f3f7e)
+    assert "return fw, sf._replace(ice_concentration=ice_conc_thermo)" in src
+    assert src.count("fw, sf = _blend_prognostic_ice_forcing(") == 2
 
 
 def test_config_default_is_bit_compat():

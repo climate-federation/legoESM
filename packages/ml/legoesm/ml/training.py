@@ -14,6 +14,7 @@ References
 
 from __future__ import annotations
 
+import functools
 import os
 from typing import NamedTuple
 from pathlib import Path
@@ -185,6 +186,59 @@ class TrainingConfig(NamedTuple):
     # (wd 0.1), so an arm that wants the paper's recipe sets this explicitly.
     muon_weight_decay_scale: float = 0.0
     adamw_weight_decay_scale: float = 1.0
+    # Clip each top-level part of the model (its physics, its near-surface head)
+    # to ``grad_clip_norm`` by itself instead of the whole gradient at once.
+    grad_clip_per_part: bool = False
+
+
+def make_lr_schedule(config: TrainingConfig):
+    """The learning-rate schedule :func:`create_optimizer` uses (lr at an
+    optimizer step count), so a caller can read the rate a step will use.
+
+    Clamp the schedule lengths so a tiny-steps smoke run cannot crash.
+    optax.warmup_cosine_decay_schedule builds its cosine leg with
+    ``decay_steps - warmup_steps`` and optax.cosine_decay_schedule raises
+    ``requires positive decay_steps`` when that is <= 0.  Guarantee
+    ``decay_steps - warmup_steps >= 1``: ``total_steps >= 1`` and
+    ``warmup_steps <= total_steps - 1``.  ``warmup_steps == 0`` is fine:
+    linear_schedule disables the warmup leg for ``transition_steps <= 0``.
+    """
+    total_steps = max(1, int(config.total_steps))
+    warmup_steps = min(int(config.warmup_steps), max(0, total_steps - 1))
+    return optax.warmup_cosine_decay_schedule(
+        init_value=0.0,
+        peak_value=config.lr,
+        warmup_steps=warmup_steps,
+        decay_steps=total_steps,
+        end_value=0.0,
+    )
+
+
+def _parts(tree) -> dict:
+    """``{path of a top-level field: its leaves}``, in flatten order."""
+    out = {}
+    for path, leaf in jax.tree_util.tree_leaves_with_path(tree):
+        out.setdefault(jax.tree_util.keystr(path[:1]), []).append(leaf)
+    return out
+
+
+@jax.jit
+def part_norms(grad) -> dict:
+    """``{path of a top-level field: global norm}`` of a gradient."""
+    return {k: optax.global_norm(v) for k, v in _parts(grad).items()}
+
+
+def clip_by_part_norm(max_norm: float) -> optax.GradientTransformation:
+    """``optax.clip_by_global_norm`` on each top-level field by itself, so that a
+    large gradient in one part does not shrink the step of another."""
+    clip = optax.clip_by_global_norm(max_norm)
+
+    def update(grad, params=None):
+        parts = _parts(grad)
+        cut = [g for v in parts.values() for g in clip.update(v, clip.init(v))[0]]
+        return jax.tree.unflatten(jax.tree.structure(grad), cut)
+
+    return optax.stateless(update)
 
 
 def create_optimizer(config: TrainingConfig) -> optax.GradientTransformation:
@@ -228,26 +282,7 @@ def create_optimizer(config: TrainingConfig) -> optax.GradientTransformation:
     ValueError
         If ``config.optimizer`` is not one of the supported names.
     """
-    # Clamp the schedule lengths so a tiny-steps smoke run cannot crash.
-    # optax.warmup_cosine_decay_schedule builds its cosine leg with
-    # ``decay_steps - warmup_steps`` and optax.cosine_decay_schedule raises
-    # ``requires positive decay_steps`` when that is <= 0.  With the carbon
-    # trainer's ``total_steps=max(args.steps, 1)`` and an unclamped
-    # ``warmup_steps`` (e.g. --steps 6 with the sbatch default WARMUP=10) the
-    # cosine leg would be ``6 - 10 = -4`` and abort the whole run.  Guarantee
-    # ``decay_steps - warmup_steps >= 1``: ``total_steps >= 1`` and
-    # ``warmup_steps <= total_steps - 1`` (a warmup no longer than the run,
-    # leaving >=1 cosine step).  ``warmup_steps == 0`` is fine: linear_schedule
-    # disables the warmup leg for ``transition_steps <= 0``.
-    total_steps = max(1, int(config.total_steps))
-    warmup_steps = min(int(config.warmup_steps), max(0, total_steps - 1))
-    schedule = optax.warmup_cosine_decay_schedule(
-        init_value=0.0,
-        peak_value=config.lr,
-        warmup_steps=warmup_steps,
-        decay_steps=total_steps,
-        end_value=0.0,
-    )
+    schedule = make_lr_schedule(config)
 
     if config.optimizer == "adamw":
         core = optax.adamw(
@@ -280,10 +315,8 @@ def create_optimizer(config: TrainingConfig) -> optax.GradientTransformation:
             f"expected one of 'adamw', 'adam', 'muon', 'muon_partitioned'."
         )
 
-    return optax.chain(
-        optax.clip_by_global_norm(config.grad_clip_norm),
-        core,
-    )
+    clip = clip_by_part_norm if config.grad_clip_per_part else optax.clip_by_global_norm
+    return optax.chain(clip(config.grad_clip_norm), core)
 
 
 # Minimum smaller-axis dimension for a parameter leaf to receive the
@@ -355,56 +388,68 @@ def _muon_partitioned_optimizer(
     )
 
 
-def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid):
+def make_train_step(optimizer: optax.GradientTransformation, grid: GaussianGrid, loss_fn=None):
     """Build the JIT-compiled SFNO training step ONCE.
 
-    ``optimizer`` and ``grid`` are captured as closure constants instead of
-    being passed as call arguments, because :func:`eqx.filter_jit` with
-    ``donate="warn"`` marks EVERY array-leaf argument as donatable.  ``grid``
-    and the ``optimizer`` state are REUSED every iteration and never returned,
-    so donating them invalidated their buffers and triggered deleted-buffer
-    reuse on a donating backend.  Only the per-step ``model`` / ``opt_state``
-    (returned) and the consumed ``batch_*`` arrays remain donatable args.
+    ``grid`` is bound here and handed to the jitted function as its FIRST
+    argument, the one ``donate="warn-except-first"`` leaves alone:
+
+    * As a donatable argument its buffers would be deleted, and it is REUSED
+      every iteration (deleted-buffer reuse on a donating backend).
+    * As a closure its Legendre tables would be constants of the compiled
+      program.  A GPU loads those outside the memory JAX reserves; for T383
+      they did not fit (``Failed to load in-memory CUBIN``).
+
+    ``optimizer`` (functions only) is a closure.  The per-step ``model`` /
+    ``opt_state`` (returned) and the consumed ``batch_*`` arrays are donatable.
+
+    ``loss_fn(model, grid, batch_input, batch_target, batch_mask)`` replaces the
+    area-weighted MSE of ``model(x, grid)``.
 
     Returns
     -------
     callable
-        ``(model, opt_state, batch_input, batch_target) ->
-        (model, opt_state, loss)`` wrapped in ``eqx.filter_jit(donate="warn")``.
+        ``(model, opt_state, batch_input, batch_target, batch_mask=None) ->
+        (model, opt_state, loss)``.  ``batch_mask`` is :func:`area_weighted_mse`'s
+        ``mask`` (spatial, or of the prediction's shape: per-entry loss weights
+        in [0, 1]).
     """
 
-    @eqx.filter_jit(donate="warn")
+    @eqx.filter_jit(donate="warn-except-first")
     def train_step(
+        grid: GaussianGrid,
         model: eqx.Module,
         opt_state: optax.OptState,
         batch_input: jnp.ndarray,
         batch_target: jnp.ndarray,
+        batch_mask: jnp.ndarray | None = None,
     ) -> tuple[eqx.Module, optax.OptState, jnp.ndarray]:
         """Single JIT-compiled training step.
 
-        Donates the input ``model`` and ``opt_state`` buffers (``donate="warn"``)
-        so XLA can reuse the underlying device memory for the updated values
-        instead of holding both copies live until reassignment.  For SFNO with
-        typical (embed_dim=256, n_blocks=8) this halves the peak weight +
-        optimiser-state memory at every step on Levante.  ``grid`` and
-        ``optimizer`` are closed over (NOT donatable args) so their reused
-        buffers are never invalidated.
+        Donates the input ``model`` and ``opt_state`` buffers so XLA can reuse
+        the underlying device memory for the updated values instead of holding
+        both copies live until reassignment.  For SFNO with typical
+        (embed_dim=256, n_blocks=8) this halves the peak weight +
+        optimiser-state memory at every step on Levante.
         """
-        def loss_fn(model):
+        def loss_of(model):
+            if loss_fn is not None:
+                return loss_fn(model, grid, batch_input, batch_target, batch_mask)
             # vmap over batch dimension
             pred = jax.vmap(lambda x: model(x, grid))(batch_input)
             return area_weighted_mse(
                 pred, batch_target,
                 grid.weights,
+                batch_mask,
             )
 
-        loss, grads = eqx.filter_value_and_grad(loss_fn)(model)
+        loss, grads = eqx.filter_value_and_grad(loss_of)(model)
         updates, opt_state = optimizer.update(grads, opt_state, model)
         model = eqx.apply_updates(model, updates)
 
         return model, opt_state, loss
 
-    return train_step
+    return functools.partial(train_step, grid)
 
 
 def checkpoint_view(model):

@@ -218,7 +218,11 @@ _UNEXERCISED = {"condload_sqrt_width_m2s2", "wtw_floor_width_m2s2", "q0_clip_wid
                 # hidden by the rounding of TIMEC to whole steps; no fixture column
                 # borrows vapour (raising the borrow's floor to 1e-7 changes none);
                 # covered in test_kf_eta_roots_borrow.py
-                "wind_sqrt_width_m2s2", "borrow_width_kgkg"}
+                "wind_sqrt_width_m2s2", "borrow_width_kgkg",
+                # D2 (gaps at the hard gap): a candidate whose humidity is inside a
+                # band starts its updraft at the 3 m/s cap or does not trigger;
+                # covered in test_kf_eta_source_trigger.py
+                "rh_trigger_width"}
 
 
 def _moved(stored, case):

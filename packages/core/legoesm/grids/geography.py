@@ -61,14 +61,14 @@ _SOIL_LEVELS = 10   # CLM5 nlevsoi; the loader averages the top root-zone layers
 # not set above come from the production harmonized file
 # data/legoesm_surfdata_c260716.nc: C3-grass canopy top/bottom (uniform there
 # = CLM constants), median annual-mean SAI over C3-grass-dominated cells, and
-# per-layer global land medians of organic matter and bulk density on its
+# per-layer global land medians of organic carbon and bulk density on its
 # 7-layer soil grid. ---
 _GRASS_HTOP_M, _GRASS_HBOT_M = 0.5, 0.01
 _GRASS_SAI = 0.2412291020154953
 _SURF_SOIL_DZ_M = (0.2, 0.2, 0.2, 0.2, 0.2, 0.5, 0.5)
-_SURF_ORGANIC_KG_M3 = (1.8839999437332153, 1.0223841667175293, 0.8671855330467224,
-                       0.7176077961921692, 0.6410700678825378, 0.594687283039093,
-                       0.4879292845726013)
+_SURF_ORGANIC_CARBON_PCT = (1.8839999437332153, 1.0223841667175293, 0.8671855330467224,
+                            0.7176077961921692, 0.6410700678825378, 0.594687283039093,
+                            0.4879292845726013)
 _SURF_BULK_DENSITY_KG_M3 = (1342.104248046875, 1408.5548095703125, 1438.8062744140625,
                             1459.920654296875, 1471.047607421875, 1493.966796875,
                             1539.11083984375)
@@ -374,7 +374,7 @@ def geography_land_surfdata(path: str):
     return surfdata_dataset(
         lat=lat, lon=lon, soil_dz=np.asarray(_SURF_SOIL_DZ_M),
         sand_pct=soil([_SOIL_SAND_PCT] * nl), clay_pct=soil([_SOIL_CLAY_PCT] * nl),
-        organic=soil(_SURF_ORGANIC_KG_M3), bulk_density=soil(_SURF_BULK_DENSITY_KG_M3),
+        organic_carbon_pct=soil(_SURF_ORGANIC_CARBON_PCT), bulk_density=soil(_SURF_BULK_DENSITY_KG_M3),
         soil_color=np.full(plane.shape, _SOIL_COLOR),
         f_land=100.0 * plane[None], f_lake=0.0 * plane[None], f_glacier=0.0 * plane[None],
         pft_frac=pft, monthly_lai=veg(_GRASS_LAI), monthly_sai=veg(_GRASS_SAI),

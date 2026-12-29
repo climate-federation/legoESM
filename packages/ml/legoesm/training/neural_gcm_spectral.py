@@ -19,8 +19,8 @@ Both modes share the same pipeline::
 
 Relationship to other modules
 -----------------------------
-- ``sfno_dycore_coupling.py`` / ``atmosphere.physics.neural_physics``: couple
-  learned physics to *grid-space* dycores via ``build_segment_fn``.
+- ``atmosphere.physics.neural_physics``: couples learned physics to
+  *grid-space* dycores via ``build_segment_fn``.
 - ``sfno_pe.py``: SFNO replaces the entire dycore.
 - This module: learned physics *augments* the spectral PE dycore via
   ``spectral_pe_tendencies(..., physics_tendency=learned_output)``.
@@ -73,8 +73,8 @@ from legoesm.grids.gaussian import (
     vordiv_from_uv_exact_3d,
 )
 from legoesm.grids.vertical import SigmaCoordinate, create_sigma_coordinate
-from legoesm.ml.sfno import SFNO, SFNOConfig
-from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec, pack_pe_state, unpack_pe_output
+from legoesm.ml.sfno import SFNO
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec, pack_pe_state
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.training.era5_to_state import (
     TrainingERA5Config,
@@ -245,6 +245,11 @@ class NeuralGCMSpectralConfig(NamedTuple):
     # Logging
     log_every: int = 5
     checkpoint_dir: str = "checkpoints/neural_gcm_spectral"
+    # Width [kg/kg] of the sfno_full emulator's smooth humidity clip
+    # (SFNOPrimitiveEquationConfig.clip_q_width_kg_kg; 0 = the old hard clip).
+    # Suite key ``sfno_clip_q_width_kg_kg``. Default 1e-7 (user 2026-11-09);
+    # runs before that used the hard clip and are not comparable.
+    sfno_clip_q_width_kg_kg: float = 1.0e-7
 
 
 # =============================================================================
@@ -585,7 +590,8 @@ def carry_to_spectral_state(
         # evaluation while the vapour and cloud sinks that produced them — and
         # the latent heat they released — were kept.  Neither water nor energy
         # closed, and nothing raised.
-        _units = {t.name: t.units for t in make_full_moisture_registry().tracers}
+        _units = {t.name: t.units for t in
+                  make_full_moisture_registry(snow_number=True).tracers}
         tracers = {
             name: Field(
                 getattr(carry, name).astype(jnp.float64),
@@ -658,7 +664,7 @@ def spectral_state_to_carry(
     _warm = set(make_moisture_registry().names)
     _extra = {
         name: _tracer(name)
-        for name in make_full_moisture_registry().names
+        for name in make_full_moisture_registry(snow_number=True).names
         if name not in _warm
         and state.tracers is not None and name in state.tracers
     }
@@ -679,242 +685,6 @@ def spectral_state_to_carry(
         held_sw_down_toa=jnp.zeros(shape_2d),
         step_index=0,
     )
-
-
-# =============================================================================
-# SFNO as spectral physics
-# =============================================================================
-
-# Surface-forcing planes appended to the SFNO input (prescribed-SST /
-# AMIP pathway): T_sfc, sea-ice fraction, TOA insolation.
-N_SFNO_FORCING_CHANNELS = 3
-# Per-plane normalization: T [K] ~300, sic already in [0,1], insolation
-# [W/m^2] ~1400 (matches the column-MLP feature scales in
-# ``atmosphere.physics.neural_physics``).  Kept as a plain Python tuple, NOT a
-# module-top ``jnp.array``: an import-time device allocation is forbidden by
-# test_no_module_top_jax_alloc (crashes the import chain on the experimental
-# Metal backend).  It enters the graph lazily via ``jnp.asarray`` at the use
-# site below, cast to ``in_scale``'s dtype so the concatenate result dtype is
-# identical to the former module-top ``jnp.array`` (in both x32 and x64).
-_SFNO_FORCING_INPUT_SCALE = (300.0, 1.0, 1400.0)
-# Optional extra input plane (see ``make_sfno_spectral_physics``): the
-# ACE2-style land fraction.  The six ERA5 surface-flux planes take their
-# scales from ``neural_physics.SFC_FLUX_INPUT_NORMS`` (one source for both
-# learned arms).  Plain tuple for the same reason as above.
-_SFNO_LAND_FRAC_INPUT_SCALE = (1.0,)
-
-
-def _channel_input_scale(nlev: int) -> jnp.ndarray:
-    """Per-channel normalization factors for PE3DChannelSpec.
-
-    Divides each channel by its typical magnitude so the SFNO sees O(1)
-    inputs regardless of physical units.  Layout: [u, v, T, q, lnps, phis].
-    """
-    return jnp.concatenate([
-        jnp.full(nlev, 30.0),       # u [m/s]
-        jnp.full(nlev, 30.0),       # v [m/s]
-        jnp.full(nlev, 300.0),      # T [K]
-        jnp.full(nlev, 0.01),       # q [kg/kg]
-        jnp.array([12.0]),          # lnps [-]
-        jnp.array([50000.0]),       # phis [m2/s2]
-    ])
-
-
-def _channel_tendency_scale(nlev: int) -> jnp.ndarray:
-    """Per-channel output scaling from O(1) SFNO output to physical tendencies.
-
-    Typical atmospheric physics tendency magnitudes per second.
-    """
-    return jnp.concatenate([
-        jnp.full(nlev, 1e-4),       # du/dt [m/s^2]
-        jnp.full(nlev, 1e-4),       # dv/dt [m/s^2]
-        jnp.full(nlev, 1e-4),       # dT/dt [K/s]
-        jnp.full(nlev, 1e-7),       # dq/dt [kg/kg/s]
-        jnp.array([1e-6]),          # dlnps/dt [1/s]
-        jnp.array([0.0]),           # dphis/dt (static)
-    ])
-
-
-def make_sfno_spectral_physics(sfno: SFNO, grid: GaussianGrid, *,
-                               spatial_embedding: bool = False,
-                               era5_surface_fluxes: bool = False):
-    """Create a physics_fn compatible with SpectralPEModel.step().
-
-    The returned function has signature::
-
-        physics_fn(state, grid, sigma_coord, forcing=None)
-            -> SpectralHydrostaticState  (tendencies)
-
-    Includes input normalization and output scaling so that a
-    randomly-initialized SFNO produces stable, small tendencies.
-
-    Internally:
-    1. ``pack_pe_state`` transforms spectral state to grid-space tensor
-    2. Three surface-forcing planes are appended (T_sfc, sea-ice
-       fraction, TOA insolation) — the prescribed-SST / AMIP pathway
-       that gives the SFNO its interannual-variability response.  The
-       state channels stay ``PE3DChannelSpec`` (4*nlev+2); the SFNO is
-       constructed with ``in_channels = n_channels + 3`` and
-       ``out_channels = n_channels``.
-    3. Input is normalized to O(1) per channel
-    4. SFNO forward pass (residual_prediction=False) produces O(1) output
-    5. Output is scaled to physical tendency magnitudes
-    6. ``unpack_pe_output`` converts to spectral tendencies
-
-    ``forcing`` dict (traced; see ``spectral_amip_rollout``):
-    ``"T_sfc"`` (ncol,) prescribed surface T over ocean / NaN over land
-    (→ lowest-level air T proxy), ``"sic"`` (ncol,) sea-ice fraction,
-    ``"day_of_year"`` + ``"seconds_of_day"`` scalars (seasonal + diurnal
-    insolation via the shared orbital helper).  Without forcing
-    (idealized / legacy tests): T_sfc proxy = lowest model level,
-    sic = 0, insolation = S_0 (the historical constant input).
-
-    Optional extra input planes, appended AFTER the three forcing planes and
-    counted by ``model_registry.sfno_extra_input_channels`` (the network must
-    have been built with the same flags): ``spatial_embedding`` adds the
-    ACE2-style static land-fraction plane (``forcing["land_frac"]``; orography
-    is already a state channel), ``era5_surface_fluxes`` adds the six ERA5
-    surface-flux planes (``SFC_FLUX_FORCING_KEYS`` order).  Either flag
-    rejects ``forcing=None``.
-
-    Parameters
-    ----------
-    sfno : SFNO
-        Spherical Fourier Neural Operator (eqx.Module).
-    grid : GaussianGrid
-        Grid for SH transforms inside pack/unpack.
-    spatial_embedding, era5_surface_fluxes : bool
-        Which extra input planes to append; must match the SFNO's
-        ``in_channels``.
-
-    Returns
-    -------
-    callable
-        Physics function for the spectral PE dycore.
-    """
-    from legoesm.core.solar import cos_zenith_angle
-    from legoesm.atmosphere.physics.neural_physics import (
-        SFC_FLUX_FORCING_KEYS,
-        SFC_FLUX_INPUT_NORMS,
-    )
-    from legoesm.training.model_registry import sfno_extra_input_channels
-
-    n_extra = sfno_extra_input_channels(
-        spatial_embedding=spatial_embedding,
-        era5_surface_fluxes=era5_surface_fluxes)
-    # nlev from the OUTPUT channels (pure state tendencies, 4*nlev+2);
-    # in_channels additionally carries the N_SFNO_FORCING_CHANNELS
-    # forcing planes plus the optional extras.
-    nlev = (sfno.config.out_channels - 2) // 4
-    if (sfno.config.in_channels
-            != sfno.config.out_channels + N_SFNO_FORCING_CHANNELS + n_extra
-            or (sfno.config.out_channels - 2) % 4 != 0
-            or nlev < 1):
-        raise ValueError(
-            f"SFNO physics expects out_channels = 4*nlev + 2 (PE state "
-            f"layout) and in_channels = out_channels + "
-            f"{N_SFNO_FORCING_CHANNELS} (forcing planes) + {n_extra} "
-            f"(spatial_embedding={spatial_embedding}, "
-            f"era5_surface_fluxes={era5_surface_fluxes}); got "
-            f"in={sfno.config.in_channels}, out={sfno.config.out_channels}."
-        )
-    extra_scale = tuple(
-        (_SFNO_LAND_FRAC_INPUT_SCALE if spatial_embedding else ())
-        + (tuple(SFC_FLUX_INPUT_NORMS) if era5_surface_fluxes else ()))
-    in_scale = _channel_input_scale(nlev)
-    out_scale = _channel_tendency_scale(nlev)
-    spec = PE3DChannelSpec(nlev=nlev)
-    lat2d = jnp.broadcast_to(grid.lat[:, None], (len(grid.lat), len(grid.lon)))
-    lon2d = jnp.broadcast_to(grid.lon[None, :], (len(grid.lat), len(grid.lon)))
-
-    def physics_fn(state, grid_, sigma_coord, forcing=None):
-        packed = pack_pe_state(state, grid_)
-        n_lat, n_lon = packed.shape[:2]
-        # Lowest-level air T from the packed T channel (proxy for T_sfc
-        # over land / when no forcing is prescribed).
-        t_lowest = packed[..., spec.T_slice][..., -1]
-        if forcing is not None:
-            # Sanitize the inactive branch BEFORE the select: jnp.where
-            # propagates NaN cotangents from the untaken branch in reverse
-            # mode (codex HIGH) — land-NaN T_sfc would poison the training
-            # gradient through the proxy path.
-            t_raw = jnp.nan_to_num(
-                forcing["T_sfc"].reshape(n_lat, n_lon), nan=0.0,
-            )
-            t_sfc = jnp.where(
-                jnp.isfinite(forcing["T_sfc"]).reshape(n_lat, n_lon),
-                t_raw, t_lowest,
-            )
-            sic = jnp.clip(
-                jnp.nan_to_num(forcing["sic"].reshape(n_lat, n_lon), nan=0.0),
-                0.0, 1.0,
-            )
-            mu0 = cos_zenith_angle(
-                lat2d, lon2d,
-                forcing["day_of_year"], forcing["seconds_of_day"] / 3600.0,
-            )
-            insol = constants.S_0 * jnp.maximum(mu0, 0.0)
-        else:
-            if spatial_embedding or era5_surface_fluxes:
-                raise ValueError(
-                    "an SFNO built with spatial_embedding and/or "
-                    "era5_surface_fluxes needs a forcing dict (land fraction "
-                    "/ ERA5 surface-flux planes); forcing=None callers "
-                    "cannot use it")
-            t_sfc = t_lowest
-            sic = jnp.zeros((n_lat, n_lon), dtype=packed.dtype)
-            insol = jnp.full((n_lat, n_lon), constants.S_0, dtype=packed.dtype)
-        planes = [packed, t_sfc[..., None], sic[..., None], insol[..., None]]
-        if spatial_embedding:
-            if "land_frac" not in forcing:
-                raise KeyError(
-                    "spatial_embedding=True requires forcing['land_frac'] "
-                    "(ACE2-style static land-fraction plane)")
-            planes.append(jnp.clip(
-                jnp.asarray(forcing["land_frac"]).reshape(n_lat, n_lon),
-                0.0, 1.0)[..., None])
-        if era5_surface_fluxes:
-            for _k in SFC_FLUX_FORCING_KEYS:
-                if _k not in forcing:
-                    raise KeyError(
-                        f"era5_surface_fluxes=True requires forcing[{_k!r}]")
-                planes.append(
-                    jnp.asarray(forcing[_k]).reshape(n_lat, n_lon)[..., None])
-        packed_in = jnp.concatenate(planes, axis=-1)
-        # Normalize inputs to O(1)
-        packed_norm = packed_in / jnp.maximum(
-            jnp.concatenate([
-                in_scale,
-                jnp.asarray(_SFNO_FORCING_INPUT_SCALE + extra_scale,
-                            dtype=in_scale.dtype),
-            ]), 1e-10,
-        )
-        # SFNO forward: O(1) in, O(1) out
-        output_norm = sfno(packed_norm.astype(jnp.float32), grid_)
-        # Scale to physical tendency magnitudes
-        output = output_norm * out_scale
-        tend = unpack_pe_output(
-            output.astype(jnp.float64), state, grid_, mode="tendencies",
-        )
-        # DRY-MASS constraint (ACE2-style budget fixer): physics must not
-        # create or destroy air. The SFNO's raw dlnps/dt carries a nonzero
-        # global mean -> a secular surface-pressure (mass) drift that
-        # compounds over climate-length integrations and feeds the
-        # radiative-runaway class. Project out the (l=0, m=0) spectral
-        # coefficient = the global mean of the lnps tendency (the standard
-        # lnps-mean proxy for dry-mass conservation on sigma coordinates).
-        # NOTE: this is an APPROXIMATE fixer — dry mass ∝ ∫p_s dA, so the
-        # exact constraint is area_mean(p_s·dlnps/dt)=0; zeroing the
-        # area-mean dlnps/dt leaves a residual O(p_s') where p_s' is the
-        # spatial p_s anomaly (~5%). It removes the secular global-mean
-        # drift mode (the instability driver) and stays differentiable.
-        _mean_mask = jnp.asarray(
-            (grid.ls == 0) & (grid.ms == 0), dtype=tend.lnps_hat.data.dtype,
-        )
-        lnps_fixed = tend.lnps_hat.data * (1.0 - _mean_mask)
-        return tend._replace(lnps_hat=tend.lnps_hat.replace(data=lnps_fixed))
-
-    return physics_fn
 
 
 # =============================================================================
@@ -944,9 +714,9 @@ def make_turbulence_only_spectral_physics(dt,
     vor/div/lnps from its momentum source and always keeps the network's
     thermodynamics.
 
-    Built to pair with ``make_column_mlp_spectral_physics``, whose network has
-    no momentum head and therefore returns zero vor/div — a model with no
-    surface drag at all. Passing this in gives the learned arm the SAME
+    Built to pair with ``make_column_mlp_spectral_physics``, whose network's
+    only momentum physics is its learned wind head (zero at init) — a model
+    with no surface drag at all. Passing this in gives the learned arm the SAME
     momentum sink the classical arm gets by default
     (``TurbulenceConfig.scheme = "smagorinsky"``, inherited whenever a
     ``PhysicsConfig`` is built with only radiation and convection named), so
@@ -1216,7 +986,7 @@ def _make_spectral_integrator(pe_config, grid, sigma_coord, dt, integrator_name)
     """Build the per-step ``(state, tendency_fn) -> new_state`` integrator for the
     differentiable spectral training rollouts.
 
-    #817: when ``pe_config.semi_implicit`` the WB neural_gcm/sfno training lane
+    #817: when ``pe_config.semi_implicit`` the WB neural_gcm training lane
     uses the pure Hoskins-Simmons SSP-RK3 **semi-implicit** step
     (:func:`ssp_rk3_step_si`) instead of the explicit
     :func:`dispatch_integrator`.  Treating the fast gravity-wave terms implicitly
@@ -1340,6 +1110,24 @@ def positive_tracers(tracers, sigma_coord):
     return out
 
 
+def sink_within_water(phys, state, sigma_coord, dt):
+    """``phys`` with tracer tendencies that leave no cell negative after ``dt``.
+
+    SPEEDY's positive transport needs a source that takes no more than a cell
+    holds; its model driver refuses the step otherwise.  What a network asks of
+    a cell beyond that comes from the rest of the column, as
+    :func:`positive_tracers` does after every step of the spectral PE: the
+    column's source stays what the network asked for, up to all its water.
+    """
+    if not phys.tracers:
+        return phys
+    held = {k: state.tracers[k] for k in phys.tracers}
+    left = positive_tracers(jax.tree.map(
+        lambda q, s: q + dt * s, held, dict(phys.tracers)), sigma_coord)
+    return phys._replace(tracers=jax.tree.map(
+        lambda new, q: (new - q) / dt, left, held))
+
+
 def _scan_adjoint_window(step_fn, carry0, xs, length, adjoint_steps):
     """``lax.scan`` whose gradient flows through only the last ``adjoint_steps``.
 
@@ -1381,6 +1169,8 @@ def spectral_rollout(
     step_offset: int = 0,
     rad_tendency_in=None,
     return_rad_tendency: bool = False,
+    dycore: str = "spectral_pe",
+    speedy_context=None,
 ) -> SpectralHydrostaticState:
     """Roll out spectral PE + SFNO physics for n_steps using lax.scan.
 
@@ -1470,13 +1260,50 @@ def spectral_rollout(
         and cached radiation tendency continues the step index, radiation
         cadence and clock, so two chained segments equal one rollout.
         ``return_rad_tendency`` appends the cached tendency to the return.
+    dycore, speedy_context
+        Explicit WB classical opt-in: ``spectral_pe`` (unchanged default) or
+        ``speedy`` with precomputed ``(SpeedyOperators, SpeedyDycoreConfig)``.
+        SPEEDY consumes/returns a pure ``SpeedyCarry`` in place of the state;
+        a fresh spectral state starts its leapfrog history. A chained caller
+        must pass that WHOLE carry, physics state, radiation cache and clock.
+        Physics runs once per step, at level n. Native SPEEDY diffusion/RAW
+        replace the spectral PE integrator and post-step filters; CAM6
+        callables, forcing and radiation cadence are shared unchanged.
 
     Returns
     -------
-    SpectralHydrostaticState
-        State after n_steps * dt seconds.
+    SpectralHydrostaticState or SpeedyCarry
+        State/history after n_steps * dt seconds, with requested physics and
+        radiation outputs appended under the existing return flags.
     """
     integrator_name = pe_config.time_integrator
+    if dycore not in ("spectral_pe", "speedy"):
+        raise ValueError(f"unknown WB spectral dycore {dycore!r}")
+    _speedy = dycore == "speedy"
+    if _speedy:
+        from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+        if speedy_context is None:
+            raise ValueError("SPEEDY needs precomputed (operators, config)")
+        _stateful = (hasattr(physics_fn, "with_phys_state")
+                     and hasattr(physics_fn, "init_phys_state"))
+        if _stateful != (rad_physics_fn is not None):
+            raise ValueError("WB SPEEDY takes the classical physics with split "
+                             "radiation, or a stateless column network without")
+        _speedy_ops, _speedy_cfg = speedy_context
+        # A handed-on carry goes on with the leapfrog; a plain state starts it.
+        _speedy_started = isinstance(initial_state, sp.SpeedyCarry)
+        if _speedy_started:
+            _speedy_initial = initial_state
+            initial_state = initial_state.curr
+        else:
+            # SPEEDY is fp64 throughout, including grid tracer masses.
+            initial_state = jax.tree.map(
+                lambda x: x.astype(jnp.complex128 if jnp.iscomplexobj(x) else jnp.float64)
+                if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.inexact) else x,
+                initial_state)
+            _speedy_initial = sp.speedy_carry(
+                initial_state, initial_state, grid, sigma_coord.dsigma)
+
     # #817: explicit dispatch_integrator, or the semi-implicit SSP-RK3-SI step
     # (precomputed ONCE, outside the scan) when pe_config.semi_implicit.
     _integrate = _make_spectral_integrator(
@@ -1592,6 +1419,101 @@ def spectral_rollout(
             # for the classical arm while the learned arms saw the NaN.
             _flux_override.append(_raw_f)
         _flux_override = tuple(_flux_override)
+    # Hourly climatology frames (the CAM6 arm's era5_flux_climatology),
+    # ``wb_flux_climatology.FLUX_KEYS`` order: the four turbulent anchors are
+    # re-set on the physics state at every step, the three radiation planes
+    # ride the step's forcing dict, both from the step's time.
+    _flux_frames = (None if forcing_base is None
+                    else forcing_base.get("sfc_flux_frames"))
+    if _flux_frames is not None:
+        if _have_flux:
+            raise ValueError(
+                "spectral_rollout: forcing_base carries both held flux planes "
+                "and climatology frames; exactly one lower boundary is allowed.")
+        _flux_frames = jnp.asarray(_flux_frames)
+        _ncol_grid = int(grid.n_lat) * int(grid.n_lon)
+        from legoesm.training.wb_flux_climatology import FLUX_KEYS as _FK
+        if (_flux_frames.ndim != 3 or _flux_frames.shape[0] < 2
+                or _flux_frames.shape[1:] != (len(_FK), _ncol_grid)):
+            raise ValueError(
+                "spectral_rollout: sfc_flux_frames has shape "
+                f"{_flux_frames.shape}, expected (n_hours + 2, "
+                f"{len(_FK)}, {_ncol_grid}).")
+        if any(forcing_base.get(k) is not None for k in _FK):
+            raise ValueError(
+                "spectral_rollout: forcing_base carries both held flux planes "
+                "and climatology frames; exactly one lower boundary is allowed.")
+        try:
+            _end_s = (int(step_offset) + int(n_steps)) * float(dt) + float(
+                sim_time_offset_seconds)
+        except TypeError:
+            _end_s = None   # traced offset: frames_at clamps
+        # The last step reads at its start; frame k stands for k - 1/2 h.
+        if _end_s is not None and _end_s - float(dt) + 1800.0 > (
+                _flux_frames.shape[0] - 1) * 3600.0 + 1e-6:
+            raise ValueError(
+                f"spectral_rollout: the forecast runs to {_end_s / 3600.0} h, which "
+                "needs the hourly mean of the hour after it, but sfc_flux_frames "
+                f"cover {_flux_frames.shape[0] - 1} h.")
+    # ERA5's drag coefficient per column (the CAM6 arm's era5_drag_map): the
+    # surface stress follows the model's own wind, and the frames' two stress
+    # planes are not applied.
+    _drag_cd = None if forcing_base is None else forcing_base.get("sfc_drag_coeff")
+    if _drag_cd is not None:
+        if _flux_frames is None:
+            raise ValueError(
+                "spectral_rollout: sfc_drag_coeff replaces the stress planes of "
+                "sfc_flux_frames, which forcing_base does not carry.")
+        _drag_cd = jnp.asarray(_drag_cd)
+        if _drag_cd.shape != (_ncol_grid,):
+            raise ValueError(
+                "spectral_rollout: sfc_drag_coeff has shape "
+                f"{_drag_cd.shape}, expected ({_ncol_grid},).")
+    # Open sea (the CAM6 arm's interactive_sea_fluxes): there the sensible heat,
+    # latent heat and water come from the air-sea law at every step, not from
+    # the frames' first two planes.
+    _open_sea = None if forcing_base is None else forcing_base.get("sfc_open_sea")
+    if _open_sea is not None:
+        if _flux_frames is None or _sfc_override is None:
+            raise ValueError(
+                "spectral_rollout: sfc_open_sea replaces the heat planes of "
+                "sfc_flux_frames by the air-sea law over T_sfc; forcing_base "
+                "must carry both.")
+        _open_sea = jnp.asarray(_open_sea)
+        if _open_sea.shape != (_ncol_grid,):
+            raise ValueError(
+                "spectral_rollout: sfc_open_sea has shape "
+                f"{_open_sea.shape}, expected ({_ncol_grid},).")
+    _flux_slots = ("surface_shflx_override_w_m2", "surface_lhflx_override_w_m2",
+                   *(("surface_tau_x_override_pa", "surface_tau_y_override_pa")
+                     if _drag_cd is None else ("surface_cd_override",)),
+                   *(() if _open_sea is None else ("surface_evap_override_kg_m2_s",)))
+
+    def _with_open_sea(shf, lhf, s):
+        """Heat [W/m2] and water [kg/m2/s] fluxes with the lowest air of state ``s``."""
+        from legoesm.training.wb_flux_climatology import fluxes_following_air
+        f = spectral_pe_to_grid(s, grid, sigma_coord)
+        q = s.tracers["q_v"]
+        q = q.data if hasattr(q, "data") else q
+
+        def low(x):
+            return x[..., -1].reshape(-1)
+        return fluxes_following_air(
+            _open_sea, shf, lhf, _sfc_override, low(f["u"]), low(f["v"]), low(f["T"]),
+            jnp.maximum(low(q), 0.0), low(sigma_coord.pressure_at_full(f["p_s"])),
+            sigma_coord.pressure_at_half(f["p_s"])[..., -2:].reshape(-1, 2))
+
+    def _frames_at_step(step_idx):
+        from legoesm.training.wb_flux_climatology import frames_at
+        return frames_at(_flux_frames, step_idx.astype(jnp.float64) * dt + _t_off)
+
+    def _flux_at(step_idx):
+        f = _frames_at_step(step_idx)
+        return tuple(f[k] for k in range(len(_FLUX_OVERRIDE_KEYS)))
+
+    if _flux_frames is not None:
+        # The initial anchors: this segment's first step (step_offset).
+        _flux_override = _flux_at(jnp.asarray(step_offset))
     if forcing_base is not None:
         _missing = [k for k in ("T_sfc", "sic", "day_of_year", "seconds_of_day") if k not in forcing_base]
         if _missing:
@@ -1629,13 +1551,24 @@ def spectral_rollout(
         # GLM suggestion).  The sentinel belongs only in the physics
         # state's override slot, which is where its contract is defined.
         # This is exactly what spectral_amip_rollout has always done.
+        _rad_planes = {}
+        if _flux_frames is not None:
+            from legoesm.training.wb_flux_climatology import (
+                FLUX_KEYS as _FK, N_TURBULENT as _NT)
+            _f = _frames_at_step(step_idx)
+            _rad_planes = {k: _f[i] for i, k in enumerate(_FK) if i >= _NT}
         return {
             **forcing_base,
+            **_rad_planes,
             "T_sfc": forcing_base["T_sfc"],
             "sic": forcing_base["sic"],
             "day_of_year": jnp.mod(doy - 1.0, 365.0) + 1.0,
             "seconds_of_day": jnp.mod(t, 86400.0),
         }
+
+    if _flux_frames is not None and not use_rad_gating:
+        raise ValueError("spectral_rollout: sfc_flux_frames are applied on the "
+                         "radiation-gated stateful path only (the CAM6 arm).")
 
     if not use_rad_gating:
         # Legacy single-physics path -- physics_fn computes the full
@@ -1692,6 +1625,34 @@ def spectral_rollout(
             if _target_mass is not None:
                 new_state = anchor_lnps_to_mass(grid, new_state, _target_mass)
             return new_state
+
+        if _speedy:
+            # The network once per step, at level n, as the classical physics.
+            def speedy_step_fn(history, step_idx):
+                phys = (physics_fn(history.curr, grid, sigma_coord)
+                        if forcing_base is None else
+                        physics_fn(history.curr, grid, sigma_coord,
+                                   forcing=_forcing_at(step_idx)))
+                phys = sink_within_water(phys, history.curr, sigma_coord, dt)
+
+                def go_on(_):
+                    return sp.speedy_leapfrog_step(
+                        history, grid, sigma_coord, _speedy_ops, _speedy_cfg, dt,
+                        physics_tend=phys)
+                if _speedy_started:
+                    return go_on(None), None
+                return jax.lax.cond(
+                    step_idx == 0,
+                    lambda _: sp.speedy_startup(
+                        history.curr, grid, sigma_coord, _speedy_ops, _speedy_cfg,
+                        dt, physics_tend=phys),
+                    go_on, operand=None), None
+
+            final_state, _ = _scan_adjoint_window(
+                jax.checkpoint(speedy_step_fn, prevent_cse=True,
+                               policy=jax.checkpoint_policies.nothing_saveable),
+                _speedy_initial, jnp.arange(n_steps), None, adjoint_steps)
+            return final_state
 
         def step_fn(state, step_idx):
             if forcing_base is not None:
@@ -1888,6 +1849,9 @@ def spectral_rollout(
     _ps_entry = getattr(physics_fn, "with_phys_state", None)
     _ps_init = getattr(physics_fn, "init_phys_state", None)
     _thread_phys = _ps_entry is not None and _ps_init is not None
+    if _flux_frames is not None and not _thread_phys:
+        raise ValueError("spectral_rollout: sfc_flux_frames need a physics "
+                         "state to anchor them on (the CAM6 arm).")
 
     def _post_step(new_state):
         """Shared post-integration chain (filters / positivity / anchor)."""
@@ -1953,6 +1917,12 @@ def spectral_rollout(
 
     def step_fn_gated_stateful(carry, step_idx):
         state, cached_rad_tendency, phys_state = carry
+        if _speedy:
+            speedy_history = state
+            # physics once per step, at level n
+            state = speedy_history.curr
+        if _flux_frames is not None:
+            phys_state = _set_flux_slots(phys_state, _flux_at(step_idx), state)
         # Radiation reads the carry ENTERING the step (lagged, as the
         # hydrostatic chain does): the previous step's published cloud
         # fraction and deep-convection carries.
@@ -1965,7 +1935,20 @@ def spectral_rollout(
         # in-integrator physics evaluation has identical inputs, so XLA
         # may CSE the pair; if not, this costs one extra non-rad physics
         # evaluation per step — correctness over compute here.
-        _, phys_state_new = _ps_entry(state, grid, sigma_coord, phys_state)
+        phys_tend, phys_state_new = _ps_entry(state, grid, sigma_coord, phys_state)
+
+        if _speedy:
+            combined_phys = _add_phys_tendencies(phys_tend, new_rad_tendency)
+            new_history = jax.lax.cond(
+                step_idx == 0,
+                lambda _: sp.speedy_startup(
+                    state, grid, sigma_coord, _speedy_ops, _speedy_cfg, dt,
+                    physics_tend=combined_phys),
+                lambda _: sp.speedy_leapfrog_step(
+                    speedy_history, grid, sigma_coord, _speedy_ops, _speedy_cfg, dt,
+                    physics_tend=combined_phys),
+                operand=None)
+            return (new_history, new_rad_tendency, phys_state_new), None
 
         def tendency_fn(s):
             non_rad_phys = _ps_entry(s, grid, sigma_coord, phys_state)[0]
@@ -2012,23 +1995,29 @@ def spectral_rollout(
             ps = ps._replace(
                 surface_T_sfc_override=_sfc_override.astype(_cur.dtype))
         if _flux_override is not None:
-            _slots = ("surface_shflx_override_w_m2",
-                      "surface_lhflx_override_w_m2",
-                      "surface_tau_x_override_pa",
-                      "surface_tau_y_override_pa")
             _fields = getattr(ps, "_fields", ())
-            for _slot in _slots:
+            for _slot in _flux_slots:
                 if _slot not in _fields:
                     raise TypeError(
                         "spectral_rollout: forcing_base carries prescribed "
                         "surface fluxes but the threaded physics state has "
                         f"no {_slot} slot, so the anchor would be silently "
                         f"dropped (state type {type(ps).__name__}).")
-            # Cast to the T_sfc anchor slot's dtype (all anchors share it);
-            # fall back to the planes' own dtype when no T_sfc anchor exists.
-            _dt = _cur.dtype if _cur is not None else _flux_override[0].dtype
-            for _slot, _val in zip(_slots, _flux_override):
-                ps = ps._replace(**{_slot: _val.astype(_dt)})
+            ps = _set_flux_slots(ps, _flux_override, initial_state)
+        return ps
+
+    def _set_flux_slots(ps, vals, s):
+        # Cast to the T_sfc anchor slot's dtype (all anchors share it);
+        # fall back to the planes' own dtype when no T_sfc anchor exists.
+        _cur = getattr(ps, "surface_T_sfc_override", None)
+        _dt = _cur.dtype if _cur is not None else vals[0].dtype
+        if _drag_cd is not None:
+            vals = (*vals[:2], _drag_cd)
+        if _open_sea is not None:
+            _shf, _lhf, _water = _with_open_sea(*vals[:2], s)
+            vals = (_shf, _lhf, *vals[2:], _water)
+        for _slot, _val in zip(_flux_slots, vals, strict=True):
+            ps = ps._replace(**{_slot: _val.astype(_dt)})
         return ps
 
     if _thread_phys:
@@ -2084,7 +2073,7 @@ def spectral_rollout(
         rad0 = _init_rad(phys0) if rad_tendency_in is None else rad_tendency_in
         (final_state, final_rad, final_ps), _ = _scan_adjoint_window(
             step_fn_ckpt,
-            (initial_state, rad0, phys0),
+            (_speedy_initial if _speedy else initial_state, rad0, phys0),
             jnp.arange(step_offset, step_offset + n_steps), None, adjoint_steps,
         )
         if return_rad_tendency:
@@ -4578,91 +4567,6 @@ def _maybe_build_sample_forcings(surface_forcing_path, ic_times, grid,
     return forcings
 
 
-def train_neural_gcm_spectral(
-    config: NeuralGCMSpectralConfig = NeuralGCMSpectralConfig(),
-    cache_dir: str = "data/era5_cache",
-    seed: int = 0,
-    *,
-    resume_from_dir=None,
-    surface_forcing_path: str | None = None,
-    forcing_cache_path: str | None = None,
-):
-    """Train NeuralGCM: SFNO physics + spectral PE dycore.
-
-    Parameters
-    ----------
-    resume_from_dir : str | Path | None
-        If set, scan this directory for the highest-numbered
-        ``epoch_NNNN.eqx`` checkpoint and continue training from the
-        next epoch.  Used by ``scripts/run/run_aimip.py --resume`` for
-        chained-resubmission SLURM jobs.
-    surface_forcing_path : str | None
-        Path to the AIMIP monthly SST/sea-ice forcing NetCDF.  When
-        set, per-sample prescribed surface forcing (T_sfc over ocean,
-        sea-ice fraction, orbital calendar) is fed to the SFNO's
-        forcing input planes during training — REQUIRED for a network
-        that must respond to prescribed SST at AMIP inference time.
-        ``None`` trains unforced (physics_fn internal proxies).
-    forcing_cache_path : str | None
-        Optional .npz cache for the regridded monthly forcing.
-
-    Returns (trained_sfno, loss_history).
-    """
-    grid = create_gaussian_grid(config.n_max, dealiasing="quadratic")
-    sigma = create_sigma_coordinate(config.n_levels, sigma_top=config.sigma_top)
-
-    spec = PE3DChannelSpec(nlev=config.n_levels)
-    # Channel layout, forcing planes and residual_prediction=False come from
-    # the shared registry, so a WB run and an AIMIP run of this variant build
-    # the same network (they had drifted to 256/8 vs 128/4).
-    from legoesm.training.model_registry import build_variant
-    sfno = build_variant(
-        "sfno_physics", nlev=config.n_levels, grid=grid, seed=seed,
-        overrides={
-            "sfno_embed_dim": config.sfno_embed_dim,
-            "sfno_n_blocks": config.sfno_n_blocks,
-            "sfno_mlp_expansion": config.sfno_mlp_expansion,
-        },
-    )
-    n_p = sum(x.size for x in jax.tree.leaves(eqx.filter(sfno, eqx.is_array)))
-    logger.info(f"SFNO: {spec.n_channels}ch, {config.sfno_embed_dim}d, "
-                f"{config.sfno_n_blocks} blocks, {n_p:,} params")
-
-    sfno, start_epoch = maybe_resume_model(
-        sfno, resume_from_dir,
-        dycore_options=spectral_dycore_options(config.pe_config))
-
-    if int(config.chunk_windows or 0) > 0:
-        chunk_loader, n_total = _make_chunk_loader(
-            config, grid, sigma, cache_dir,
-            surface_forcing_path, forcing_cache_path,
-        )
-        return _train_spectral_loop(
-            sfno, make_sfno_spectral_physics,
-            grid, sigma, None, None, config,
-            start_epoch=start_epoch,
-            chunk_loader=chunk_loader, n_samples_total=n_total,
-            resume_from_dir=resume_from_dir,
-        )
-
-    ic_states, target_carries, ic_times = load_training_data(
-        config, grid, sigma, cache_dir, windows=config.windows,
-        host_resident=True,   # non-chunked full-dataset load (#1155)
-    )
-    sample_forcings = _maybe_build_sample_forcings(
-        surface_forcing_path, ic_times, grid, forcing_cache_path,
-    )
-
-    return _train_spectral_loop(
-        sfno, make_sfno_spectral_physics,
-        grid, sigma, ic_states, target_carries, config,
-        start_epoch=start_epoch,
-        sample_forcings=sample_forcings,
-        host_staged=True,   # dataset loaded host-resident above (#1155)
-        resume_from_dir=resume_from_dir,   # EMA resume needs the dir too
-    )
-
-
 # Minimum per-channel std for the sfno_full Z-score normalization.  A constant
 # channel (e.g. a spatially/temporally invariant surface field) has std 0, so
 # ``(x - mean)/std`` would divide by zero; the shared
@@ -4672,7 +4576,31 @@ def train_neural_gcm_spectral(
 _SFNO_FULL_STD_FLOOR = 1.0e-6  # coeff-ok: div-by-zero guard for constant channels
 
 
-def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_STD_FLOOR):
+def combine_channel_moments(counts, means, m2s):
+    """Pool per-part ``(count, mean, M2)`` channel moments into one set.
+
+    ``M2`` is the sum of squared deviations about the part's OWN mean. The
+    pooled values use the parallel-variance formula (Chan et al. 1979,
+    generalised to P parts): ``n = sum n_p``, ``mean = sum n_p mean_p / n``,
+    ``M2 = sum M2_p + sum n_p (mean_p - mean)**2`` -- no ``E[x^2] - E[x]^2``
+    cancellation. Shapes: ``counts (P,)``, ``means``/``m2s`` ``(P, n_ch)``.
+    Computed in float64 numpy.
+    """
+    import numpy as np
+
+    n_p = np.asarray(counts, dtype=np.float64)
+    mu_p = np.asarray(means, dtype=np.float64)
+    m2_p = np.asarray(m2s, dtype=np.float64)
+    n = n_p.sum()
+    if not n > 0:
+        raise ValueError("combine_channel_moments: no samples in any part.")
+    mean = (n_p[:, None] * mu_p).sum(axis=0) / n
+    m2 = m2_p.sum(axis=0) + (n_p[:, None] * (mu_p - mean) ** 2).sum(axis=0)
+    return n, mean, m2
+
+
+def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_STD_FLOOR,
+                                 allgather=None):
     """Per-channel Z-score stats for the sfno_full emulator, in EMULATOR order.
 
     The emulator normalises the packed PE channel tensor produced by
@@ -4706,6 +4634,15 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
         (packing is on the model sigma levels; the arg is otherwise unused).
     std_floor : float
         Minimum per-channel std (div-by-zero guard).
+    allgather : callable, optional
+        Multi-rank pooling (the WB sfno_full mode, whose ranks each hold a
+        shard of the training ICs): maps this rank's float64 vector
+        ``[count, mean(n_ch), M2(n_ch)]`` to the ``(n_ranks, 1 + 2 n_ch)``
+        stack of every rank's vector (e.g.
+        ``legoesm.parallel.reductions.allgather_mpi``); the parts are pooled
+        with :func:`combine_channel_moments`. ``None`` (AIMIP, every rank
+        holds the full set) = this process's samples only, unchanged.
+        ``ic_states`` is iterated twice, so pass a re-iterable.
 
     Returns
     -------
@@ -4736,6 +4673,10 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
         contrib = jnp.sum(p, axis=tuple(range(p.ndim - 1)))   # (n_ch,)
         ch_sum = contrib if ch_sum is None else ch_sum + contrib
         cell_count += int(np.prod(p.shape[:-1]))
+    if ch_sum is None:   # an empty iterable (not caught by ``not ic_states``)
+        raise ValueError(
+            "compute_sfno_full_norm_stats: ic_states yielded no states; cannot "
+            "compute normalization statistics with no training data.")
     mean = ch_sum / cell_count
 
     # Pass 2: variance ABOUT THE MEAN (matches compute_normalization_stats'
@@ -4745,6 +4686,19 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
         p = _packed_f64(s)
         contrib = jnp.sum((p - mean) ** 2, axis=tuple(range(p.ndim - 1)))
         ch_sqsum = contrib if ch_sqsum is None else ch_sqsum + contrib
+    if allgather is not None:
+        local = np.concatenate([[float(cell_count)], np.asarray(mean),
+                                np.asarray(ch_sqsum)]).astype(np.float64)
+        g = np.asarray(allgather(jnp.asarray(local, dtype=jnp.float64)),
+                       dtype=np.float64)
+        n_ch = mean.shape[-1]
+        if g.ndim != 2 or g.shape[1] != 1 + 2 * n_ch:
+            raise ValueError(f"allgather returned shape {g.shape}, expected "
+                             f"(n_ranks, {1 + 2 * n_ch}).")
+        cnt, mean_np, m2_np = combine_channel_moments(
+            g[:, 0], g[:, 1:1 + n_ch], g[:, 1 + n_ch:])
+        mean = jnp.asarray(mean_np, dtype=jnp.float64)
+        ch_sqsum, cell_count = jnp.asarray(m2_np, dtype=jnp.float64), cnt
     var = ch_sqsum / cell_count
 
     # Floor the VARIANCE before sqrt (identical convention to
@@ -4766,9 +4720,7 @@ def train_sfno_full_spectral(
 ):
     """Train SFNO as a full atmospheric emulator (no dycore).
 
-    Unlike :func:`train_neural_gcm_spectral` (where SFNO produces
-    physics-tendency increments that the spectral PE dycore advances),
-    here SFNO directly maps ``state_t -> state_{t+1}`` at the macro
+    The SFNO directly maps ``state_t -> state_{t+1}`` at the macro
     step ``dt_sfno`` (default 6 h, matching the standard SFNO/FourCastNet
     autoregressive cadence).  The wrapper
     :class:`SFNOPrimitiveEquationModel` applies post-hoc dry-air-mass
@@ -4815,7 +4767,7 @@ def train_sfno_full_spectral(
     # in_channels carries (1 + history) copies of the packed state; the emulator
     # wrapper validates the two agree rather than mis-slicing.
     _history_steps = int(getattr(config, "sfno_history_steps", 0) or 0)
-    # Shared registry (same source as the WB lane and as sfno_physics); the
+    # Shared registry (same source as the WB lane); the
     # arch config is read back so the emulator wrapper below cannot disagree
     # with the weights it wraps about channel counts.
     from legoesm.training.model_registry import (
@@ -4850,8 +4802,11 @@ def train_sfno_full_spectral(
         # synthesis/clip/re-analysis); previously silently ignored.
         correct_moisture_budget=False,
         # ACE2 corrector step 1 (arXiv:2411.11268 §4.3): negative moisture
-        # clamped to zero INSIDE the model, before the loss.
+        # clamped to zero INSIDE the model, before the loss; smooth C1 clip of
+        # width sfno_clip_q_width_kg_kg (0 = the hard clamp).
         clip_q=True,
+        clip_q_width_kg_kg=float(config.sfno_clip_q_width_kg_kg),
+        conserve_water_clip=True,
         # Post-step damping of the vor/div cascade that spectral
         # differentiation of the network's u,v feeds each macro step. Read
         # from the SAME pe_config the dycore rollout uses (never a private
@@ -6000,10 +5955,10 @@ def train_column_mlp_spectral(
 ):
     """Train column MLP physics (Rasp 2018) + spectral PE dycore.
 
-    ``surface_forcing_path`` / ``forcing_cache_path``: as in
-    :func:`train_neural_gcm_spectral` — prescribed SST/sea-ice +
-    orbital-calendar features per training sample (the AMIP /
-    interannual-variability pathway).
+    ``surface_forcing_path``: the AIMIP monthly SST/sea-ice forcing NetCDF;
+    when set, prescribed SST/sea-ice + orbital-calendar features are fed per
+    training sample (the AMIP / interannual-variability pathway).
+    ``forcing_cache_path``: optional .npz cache for the regridded forcing.
 
     Returns (trained_neural_physics, loss_history).
     """

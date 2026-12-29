@@ -100,7 +100,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not applicable - only calls the hail growth model hailcast (mo_diag_hailcast), which is not converted (coordinator vote Y6: later); its result, the five embryo diameters, is a plain input of compute_hail_statistics"
+   "note": "not applicable - only calls the hail growth model hailcast (mo_diag_hailcast), converted later on its own (nwp_hailcast.json); its result, the five embryo diameters, is a plain input of compute_hail_statistics"
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",

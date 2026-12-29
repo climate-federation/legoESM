@@ -62,7 +62,9 @@ def run(cfg_kw, g, dt):
     hyd = HydrometeorState(q_c=a["q_c"], q_r=a["q_r"], q_i=a["q_i"], q_s=a["q_s"],
                            q_g=jnp.zeros_like(a["T"]), N_c=a["N_c"], N_r=a["N_r"],
                            N_i=a["N_i"])
-    cfg = MorrisonConfig(morrison_flavor="mg", publish_qc_budget=True, **cfg_kw)
+    # the golden was recorded with MG2's whole-number fall sub-step counts
+    cfg = MorrisonConfig(morrison_flavor="mg", publish_qc_budget=True, sed_cfl_substeps_width=0.0,
+                         **cfg_kw)
     kw = {"cloud_fraction": a["cf"]} if cfg_kw.get("warm_rain_incloud") else {}
     return morrison_microphysics(a["T"], a["q_v"], hyd, a["p_full"], a["p_half"], a["rho"],
                                  dz, dt, cfg, **kw)

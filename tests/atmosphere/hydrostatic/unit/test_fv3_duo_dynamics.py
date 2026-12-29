@@ -1435,7 +1435,49 @@ def test_wall_default_surface_is_frozen():
 # surface + only dycore.w_limiter_heat_return=True. Historical drift is
 # recorded, not re-approved. False is allowed and routed to both model
 # constructors and both remap execution paths.
-_WALL_SURFACE_SHA256 = "e81a2d4dd08200294a648baa72b9a2d64ef8664b6795ef9acad4967ca37c1024"
+#
+# 2026-12-28 (#2969): the surfaces of deca2e893b, whose tree reproduces the old
+# literal, and of today were compared field by field: 491 -> 610 paths, 0 REMOVED,
+# 1 MOVED (land_beta 1.0 -> None, b14c87b617), 119 ADDED (cam6_*, clubb_*, tofd.*,
+# land_*, morrison_*, rrtmgp_*, trace gases, mpas_* dycore knobs, scheme variants).
+# None acts here at its default: besides allow-listed fields the closed lane reads
+# only microphysics options, and _spectral_micro_config hands those on only where
+# they differ from the default.  The allow-list gained one field, kessler_variant,
+# which this lane reads there; at its default "escomp", the Kessler scheme this lane
+# ran before the field existed, apply_microphysics_experiment_flags changes nothing.
+# Later that day: 1 ADDED, thompson_aerosol (None; #3228), refused on this lane when
+# set.  Without it the surface gives the digest before (01016e3c...).
+# And the WeatherBench lane: 2 ADDED, morrison_mg2_berg_eff_factor (1.0) and
+# sat_adjust_rh_width (1/300; read only by the compiled, split and per-step lanes with
+# microphysics="none"), both refused on this lane when set to another value.  Without
+# them the surface gives the digest before (5686996d...).
+# Main's #3231, #3241 and #3261 on the same day: 3 ADDED, morrison_sed_cfl_substeps_width
+# (0.1, MorrisonConfig's own default), thompson (None, ThompsonConfig's defaults) and
+# land_snow_layers ("equal_mass", as before), all refused on this lane when set.
+# Without them the digest is fff4f055...
+# And 1 ADDED, land_canopy_sw_scheme ("ryu", as before), refused on this lane when set.
+# Without it the surface gives the digest before (496b0b32...).
+# And 1 ADDED, land_snow_albedo_scheme ("age", as before), refused on this lane when set.
+# Without it the surface gives the digest before (448ff75f...).
+# And 1 ADDED, cloud_cam6_carried_cover (False, as before), refused off the MPAS lane when
+# set.  Without it the surface gives the digest before (f2362489...).
+# And 1 ADDED, surface_coupler_air (False, as before), refused off the MPAS lane when set.
+# Without it the surface gives the digest before (ae126d38...).
+# And 1 ADDED, land_constant_latent_heat (False, as before), refused on this lane when set.
+# Without it the surface gives the digest before (9ec6d563...).
+# And 1 ADDED, clubb_levels (None, the scheme default as before), refused on this lane when set.
+# Without it the surface gives the digest before (df7065c2...).
+# And 1 ADDED, clubb_friction_heating (None, the scheme default as before), refused on this
+# lane when set.  Without it the surface gives the digest before (fcb20a24...).
+# And 1 ADDED, topo_zero_over_sea (True, as before).  Without it the surface gives the
+# digest before (3e1ed790...).
+# And 1 ADDED, morrison_mg2_cam_inputs (False, as before).  Without it the surface gives the
+# digest before (ae7e66cc...).
+# And 1 ADDED, cam6_ozone_above_top (False, as before).  Without it the surface gives the
+# digest before (0e73ee06...).
+# And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
+# Without it the surface gives the digest before (47cdad3f...).
+_WALL_SURFACE_SHA256 = "df9eaaa1ecc0ae539c677bcde3fa45d024fe51e7ef3e868a8f42fa81ff8fdd76"
 
 
 def test_wall_leaf_types_are_scalar():

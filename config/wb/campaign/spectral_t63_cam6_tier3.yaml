@@ -250,10 +250,6 @@ neural_gcm:
   surface_drag_confounded: builder_refuses_classical_scheme
   nn_hidden: 256
   nn_layers: 4
-sfno:
-  spatial_embedding: false
-  sfno_embed_dim: 256
-  sfno_n_blocks: 8
 classical:
   trainable_schemes: aggressive
   convection: zhang_mcfarlane
@@ -304,6 +300,12 @@ classical:
       # CAM6 kk2000_cam6 law under mg, which needs CLUBB relvar this lane lacks.
       warm_rain_scheme: kk2000
       warm_rain_incloud: true  # AMIP production (CAM6 MG2 in-cloud warm rain)
+      # Snow does not collect cloud ice: the setting of every WB run so far.
+      # CAM6 does it, and it is the library default since 2026-12-18.
+      mg2_snow_accretes_ice: false
+      # The number of fall sub-steps jumps at whole numbers, as in every WB run so
+      # far; the library smooths the jump by default since 2026-12-28.
+      sed_cfl_substeps_width: 0.0
       nc_from_aerosol: true  # AMIP production --aerosol-ccn
       # CAM6 clubb_do_liqsupersat = .false.: no condensation step after the
       # physics, and no ice-curve blend of it. Matches the MPAS production
@@ -327,3 +329,6 @@ classical:
   # which is what lets the closure's liquid reach the microphysics within
   # the step. Required by the liquid partition.
   cld_macmic_num_steps: 3
+
+# Per-epoch sample shuffle, fixed seed (owner 2026-11-01).
+shuffle_seed: 0

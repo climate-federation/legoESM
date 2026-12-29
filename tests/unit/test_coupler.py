@@ -115,8 +115,8 @@ def _make_lake_state(shape=SHAPE, T_epi=285.0, T_hypo=278.0):
 def test_coupling_fields_shapes():
     """AtmToSurface and SurfaceToAtm have correct number of fields."""
     forcing = _make_forcing()
-    assert len(forcing) == 16
-    assert forcing.z_lowest is None
+    assert len(forcing) == 17
+    assert forcing.z_lowest is None and forcing.sw_net is None
     assert forcing.sw_down.shape == SHAPE
 
     z = jnp.zeros(SHAPE)
@@ -128,12 +128,13 @@ def test_coupling_fields_shapes():
     sfc = SurfaceToAtm(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
     # merged union: T_rad (HEAD, radiative-equiv skin T) + river_runoff_flux +
     # ice_lake_freshwater_flux (origin/main) → 22 fields (salt_flux is #20).
-    assert len(sfc) == 22
+    assert len(sfc) == 23
 
     tile = TileResponse(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
-    assert len(tile) == 23
+    assert len(tile) == 25 and tile.frozen_mass_flux is None
     assert tile.T_rad is None and tile.ice_concentration_thermo is None
     assert tile.lhflx_exchange is None and tile.ice_concentration_precip is None
+    assert tile.albedo_bands is None
 
 
 # ==============================================================================

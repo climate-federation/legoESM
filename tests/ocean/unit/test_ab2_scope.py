@@ -318,16 +318,15 @@ def test_scopes_agree_on_pure_dissipation_at_rest():
     assert dT_lat > bound, f"lateral diffusion inert: dT={dT_lat}"
 
 
-class _NonFiniteState(Exception):
-    pass
-
-
 @pytest.mark.xfail(
-    strict=True, raises=_NonFiniteState,
+    strict=True, raises=AssertionError,
     reason="KNOWN DEFECT of the DEFAULT Coriolis operators on this coarse "
            "grid (22.5 deg rows, dt 1800 s): an ACTIVE thermal front in this "
-           "channel, started at rest, reaches max|u| 74 "
-           "m/s at step 500 and NaN by 600.  In the linear-EOS copy (where the "
+           "channel, started at rest, reaches max|u| 16 "
+           "m/s at step 500 and 35 m/s at step 1000 (71 m/s and NaN by 600 until "
+           "2026-12, when the vertical momentum term was a flux next to the "
+           "vector-invariant ones; the ablations below were made with that "
+           "flux).  In the linear-EOS copy (where the "
            "energy budget is exact) the potential energy does not fall -- the "
            "kinetic energy (1e23 J) is created, not converted "
            "(probes scripts/tmp/latlon_front_energy.py and "
@@ -342,7 +341,7 @@ class _NonFiniteState(Exception):
            "steps (measured; the test below asserts < 1.0 m/s).  Which stage "
            "injects the energy (rotation sub-step or barotropic Coriolis) is "
            "inferred from the ablations, not budgeted term by term.")
-def test_active_front_channel_stays_finite():
+def test_active_front_channel_stays_bounded():
     state, model = _channel(outer_integrator="ab2", ab2_scope="total",
                             bottom_drag_r=0.0)
     state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
@@ -351,9 +350,7 @@ def test_active_front_channel_stays_finite():
     for step in range(1, 1001):
         s = model.step(s, _DT)
         if step % 50 == 0:
-            for name in ("u", "v", "T", "S", "eta"):
-                if not np.all(np.isfinite(np.asarray(getattr(s, name).data))):
-                    raise _NonFiniteState(name, step)
+            assert float(jnp.max(jnp.abs(s.u.data))) < 1.0, step
 
 
 def test_active_front_channel_bounded_with_energy_conserving_coriolis():
@@ -459,7 +456,7 @@ def test_advective_momentum_diagnostics_closure_and_dry_masking():
                       and not f.startswith("vertadv")]
         comp_sum = sum(np.asarray(getattr(diag, n).data) for n in comp_names)
         # vertadv is part of the applied tendency here (adaptive form off) —
-        # include it; with the adaptive form it would be excluded.
+        # include it; with the adaptive form only its depth mean would be.
         comp_sum = comp_sum + np.asarray(getattr(diag, f"vertadv_{ax}").data)
         np.testing.assert_allclose(comp_sum, total, atol=1e-12, rtol=1e-12)
         # Dry faces: exactly zero (the masked restore).

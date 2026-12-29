@@ -215,7 +215,6 @@
 "tests/unit/test_column_lane_restart_digest.py": 192.1,
 "tests/unit/test_column_manifest.py": 23.2,
 "tests/unit/test_column_shard.py": 13.7,
-"tests/unit/test_column_shard_repeat.py": 12.0,
 "tests/unit/test_column_spatial_embedding_and_fluxes.py": 17.0,
 "tests/unit/test_column_state_accumulator.py": 14.2,
 "tests/unit/test_column_stepping.py": 4.9,

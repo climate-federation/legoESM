@@ -35,16 +35,23 @@ np.savez(out, **arrays)
 """
 
 
-def arrays_at(commit: str, file: str, func: str, tmp_path: Path,
-              paths: tuple[str, ...] = ()) -> dict[str, np.ndarray]:
-    """``func()`` of today's test ``file``, run in its own process on the
-    packages (plus the repository ``paths``) of ``commit``.  Other test modules
-    it imports are today's; ``legoesm`` and ``scripts`` never are."""
+def tree_at(commit: str, tmp_path: Path, paths: tuple[str, ...] = ()) -> Path:
+    """The packages (plus the repository ``paths``) of ``commit``, unpacked.  Unlike
+    a shared clone, git archive also works in a clone without the old files (blobs)."""
     tree = tmp_path / commit
     tree.mkdir()
     archive = subprocess.run(["git", "archive", commit, "packages", "src", *paths],
                              cwd=REPO, capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
+    return tree
+
+
+def arrays_at(commit: str, file: str, func: str, tmp_path: Path,
+              paths: tuple[str, ...] = ()) -> dict[str, np.ndarray]:
+    """``func()`` of today's test ``file``, run in its own process on the
+    packages (plus the repository ``paths``) of ``commit``.  Other test modules
+    it imports are today's; ``legoesm`` and ``scripts`` never are."""
+    tree = tree_at(commit, tmp_path, paths)
     case = tree / Path(file).resolve().relative_to(REPO)
     case.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(file, case)

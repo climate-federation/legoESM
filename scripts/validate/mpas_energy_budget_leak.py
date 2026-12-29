@@ -121,7 +121,8 @@ _OPTIONAL = ("CWV", "moisture_residual", "days",
              "energy_flux_interval_mean",
              # Closure terms (absent in runs written before they existed):
              # net radiation absorbed above the model top (sink) and L_f x
-             # frozen surface precip, both area means [W/m^2].
+             # frozen water to the surface (snowfall minus sublimation), both
+             # area means [W/m^2].
              "energy_rad_above_top", "energy_snowfall_fusion",
              # `precip` feeds the frozen-precipitation energy bound. Omitting
              # it here silently disabled that whole block -- the same
@@ -140,8 +141,9 @@ def closure_leak(t):
     LEAK_new also books the two terms that flux list misses: net radiation
     absorbed above the model top (the CAM overhead layer, whose heating is
     discarded -- energy that enters the reported TOA but never the column)
-    and L_f x frozen surface precip (snowfall removes -L_f*q_frozen from the
-    column energy with no flux term).  LEAK_new is None when either term is
+    and L_f x the frozen water the surface received (snowfall removes
+    -L_f*q_frozen from the column energy with no flux term; ice that sublimates
+    counts L_s in hfls but brings the air L_v).  LEAK_new is None when either term is
     absent (files written before they existed).
     """
     leak = (t["sw_net_sfc"] + t["lw_net_sfc"] - t["hfss"] - t["hfls"]
