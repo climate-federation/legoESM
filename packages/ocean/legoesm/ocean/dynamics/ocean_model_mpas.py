@@ -99,7 +99,7 @@ from legoesm.ocean.vertical import (
     flux_form_vertical_tracer_advection_centered,
     flux_form_vertical_tracer_advection_tvd,
     step_sea_level,
-    rest_cell_depth,
+    layer_depth,
 )
 from legoesm.parallel.reductions import (
     global_sum_mpi,
@@ -728,15 +728,14 @@ class MPASOceanModel(IntegrationMixin):
         S_new, S_lo = tracer_remainder.add(state.S.data, dt_tr * tend.dS_dt.data, S_lo)
         # Potential energy that vertical mixing raises, taken from the heat (10)
         mixing_work = 0.0
-        rest_depth = rest_cell_depth(state.H_bathy.data, z_coord)
         if config.frictional_heating and tend.dT_mixing is not None:
             h_mix = compute_layer_thickness(
                 state.eta.data, state.H_bathy.data, z_coord,
                 min_water_column_m=config.min_water_column_m)
             mixing_work = potential_energy_of_mixing(
                 state.T.data, state.S.data, dt_tr * h_mix * tend.dT_mixing,
-                dt_tr * h_mix * tend.dS_mixing, h_mix, rest_depth, self._eos_fn,
-                config.rho_0, config.g)
+                dt_tr * h_mix * tend.dS_mixing, h_mix,
+                layer_depth(h_mix, state.eta.data), self._eos_fn, config.rho_0, config.g)
 
         # 2a (coefficients). Vertical-mixing coefficients for the implicit
         # tracer solve (after the halo exchange below) and the momentum
@@ -1034,7 +1033,8 @@ class MPASOceanModel(IntegrationMixin):
                 mixing_work = mixing_work + potential_energy_of_mixing(
                     T_solve, S_solve, *(implicit_vertical_exchange(
                         q, K_v_cell, dz_half_cell, dt) for q in (T_solved, S_solved)),
-                    dz_cell, rest_depth, self._eos_fn, config.rho_0, config.g)
+                    dz_cell, layer_depth(dz_cell, state.eta.data), self._eos_fn,
+                    config.rho_0, config.g)
             T_new = jnp.where(active_3d > 0.5, T_solved, T_new)
             S_new = jnp.where(active_3d > 0.5, S_solved, S_new)
 
@@ -1055,7 +1055,7 @@ class MPASOceanModel(IntegrationMixin):
                 mixing_work = mixing_work + potential_energy_of_mixing(
                     T_new, S_new, *(
                         dt_tr * dz_cell * q * active_3d for q in (dT_gm, dS_gm)), dz_cell,
-                    rest_depth, self._eos_fn, config.rho_0, config.g)
+                    layer_depth(dz_cell, state.eta.data), self._eos_fn, config.rho_0, config.g)
             T_new, T_lo = tracer_remainder.add(T_new, dt_tr * dT_gm * active_3d, T_lo)
             S_new, S_lo = tracer_remainder.add(S_new, dt_tr * dS_gm * active_3d, S_lo)
             if r_tr is not None:
@@ -1080,7 +1080,7 @@ class MPASOceanModel(IntegrationMixin):
                 mixing_work = mixing_work + potential_energy_of_mixing(
                     T_new, S_new, *(
                         dt_tr * dz_cell * q * active_3d for q in (dT_mle, dS_mle)), dz_cell,
-                    rest_depth, self._eos_fn, config.rho_0, config.g)
+                    layer_depth(dz_cell, state.eta.data), self._eos_fn, config.rho_0, config.g)
             T_new, T_lo = tracer_remainder.add(T_new, dt_tr * dT_mle * active_3d, T_lo)
             S_new, S_lo = tracer_remainder.add(S_new, dt_tr * dS_mle * active_3d, S_lo)
             if r_tr is not None:
@@ -1439,8 +1439,8 @@ class MPASOceanModel(IntegrationMixin):
                     tr, change, tracer_remainder.stretch(S_lo, h_k_old, h_k_new))
         if config.frictional_heating:
             mixing_work = mixing_work + potential_energy_of_mixing(
-                T_new, S_new, *limiter_mixing, h_k_old, rest_depth, self._eos_fn,
-                config.rho_0, config.g)
+                T_new, S_new, *limiter_mixing, h_k_old,
+                layer_depth(h_k_old, state.eta.data), self._eos_fn, config.rho_0, config.g)
 
         if (freshwater is not None and F_slow_eta is not None
                 and config.freshwater_closure == "real_freshwater"):
@@ -1572,7 +1572,8 @@ class MPASOceanModel(IntegrationMixin):
 
         if config.frictional_heating:
             capacity = column_heat_capacity(
-                state_new.T.data, state_new.S.data, h_k_new, rest_depth, self._eos_fn,
+                state_new.T.data, state_new.S.data, h_k_new,
+                layer_depth(h_k_new, state_new.eta.data), self._eos_fn,
                 config.rho_0, config.g)
             state_new = add_heat_to_column(
                 state_new, mask * (friction_heat_on_cells(

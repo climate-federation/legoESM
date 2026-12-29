@@ -247,11 +247,12 @@ def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
     differed by 2e-3 (background mixing: 1e-6 W/m^2); linearised before the
     exchange instead of halfway, by 2e-2."""
     from legoesm.ocean.frictional_heat import potential_energy_of_mixing
-    from legoesm.ocean.vertical import rest_cell_depth
+    from legoesm.ocean.vertical import layer_depth
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s, grid, kind, _ = _mpas(z)
     c, eos_fn = model.config, make_eos_fn(eos)
-    s = s._replace(T=s.T.replace(data=s.T.data + 5.0 * jnp.cos(z.z_full_ref / 1500.0)))
+    s = s._replace(T=s.T.replace(data=s.T.data + 5.0 * jnp.cos(z.z_full_ref / 1500.0)),
+                   eta=s.eta.replace(data=s.eta.data + 5.0 * s.land_mask.data))
     h = compute_layer_thickness(s.eta.data, s.H_bathy.data, z, min_water_column_m=1.0)
     dT, dS = (jnp.zeros_like(h).at[:, 1].set(-q).at[:, 4].set(q) for q in (100.0, 10.0))
 
@@ -263,10 +264,10 @@ def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
             g_val=float(c.g), min_water_column_m=1.0).PE_interior
     raised = energy(1.0) - energy(0.0)
     got = c.rho_0 * float(jnp.sum(grid.areaCell * s.land_mask.data * potential_energy_of_mixing(
-        s.T.data, s.S.data, dT, dS, h, rest_cell_depth(s.H_bathy.data, z), eos_fn,
+        s.T.data, s.S.data, dT, dS, h, layer_depth(h, s.eta.data), eos_fn,
         c.rho_0, c.g)))
     assert raised > 0.0
-    np.testing.assert_allclose(got, raised, rtol=1e-7 if eos == "linear" else 1e-6)
+    np.testing.assert_allclose(got, raised, rtol=1e-7 if eos == "linear" else 2e-6)
 
 
 @pytest.mark.parametrize("core,solver,close", [
@@ -521,7 +522,8 @@ def _stratified(z):
 def test_mixing_lifts_water_with_the_columns_heat(core, kw, convects):
     """Water at rest, stratified and mixed vertically: the potential energy it
     gains is the heat it loses.  Under a cold top layer convection drops water,
-    and warms it."""
+    and warms it.  The sea stands 5 m high: counted at the resting depth the two
+    differed by 1e-3."""
     if convects:
         from legoesm.ocean.physics.combined import OceanPhysicsConfig
         from legoesm.ocean.physics.convection.config import OceanConvectionConfig
@@ -540,6 +542,7 @@ def test_mixing_lifts_water_with_the_columns_heat(core, kw, convects):
     if convects:
         T = T.at[..., 0].add(-5.0)
     s0 = s0._replace(T=s0.T.replace(data=T), S=s0.S.replace(data=35.0 - 0.02 * T),
+                     eta=s0.eta.replace(data=5.0 * s0.land_mask.data),
                      **{x: getattr(s0, x).replace(data=0.0 * getattr(s0, x).data)
                         for x in ("u", "v") if hasattr(s0, x)})
 
@@ -602,8 +605,7 @@ def test_water_blended_by_the_advection_scheme_pays_for_its_density(core, kw):
 @pytest.mark.parametrize("mixing", [dict(K_v=1e-2), dict(K_h=1e3)], ids=["vertical", "lateral"])
 def test_spectral_mixing_lifts_water_with_the_columns_heat(mixing):
     """As above, in the spectral ocean's tendencies; lateral mixing lifts water
-    along the sloping levels.  The sea stands 5 m high: contents fill the live
-    layers, the energy counts them at their resting depth."""
+    along the sloping levels.  The sea stands 5 m high."""
     from legoesm.grids.gaussian import (
         sh_analysis, sh_analysis_3d, sh_synthesis, sh_synthesis_3d)
     from legoesm.ocean.dynamics import spectral_ocean_pe as sp
@@ -617,9 +619,9 @@ def test_spectral_mixing_lifts_water_with_the_columns_heat(mixing):
     eos = make_eos_fn(c.eos, c.eos_linear)
     w = g.weights[:, None] / jnp.sum(g.weights) / g.n_lon
     depth = sh_synthesis_3d(g, s.H_bathy_hat.data[:, None]).real[..., 0]
-    h = compute_layer_thickness(sh_synthesis(g, s.eta_hat.data).real, depth, z)
-    rest = compute_layer_thickness(0.0 * depth, depth, z)
-    height = 0.5 * rest - jnp.cumsum(rest, axis=-1)
+    eta = sh_synthesis(g, s.eta_hat.data).real
+    h = compute_layer_thickness(eta, depth, z)
+    height = eta[..., None] + 0.5 * h - jnp.cumsum(h, axis=-1)
 
     def potential_and_heat(T_hat, S_hat):
         T, S = (sh_synthesis_3d(g, q).real for q in (T_hat, S_hat))

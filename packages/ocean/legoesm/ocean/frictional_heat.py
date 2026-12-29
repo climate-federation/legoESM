@@ -63,9 +63,9 @@ def potential_energy_of_mixing(T, S, dT, dS, h, depth, eos_fn, rho_0, g):
     ``dT``, ``dS`` [tracer m]: layer contents the exchange moved, within the
     column or between columns; each pays for its own water, so the exchange
     carries ``c_sw T`` and no energy besides.  ``h`` holds the contents; ``depth``
-    [m, positive] is that of the layer centres at the resting sea level
-    (``rest_cell_depth``), where the cores evaluate the pressure and their energy
-    counts the water.  Its energy changes by ``-g depth drho``, ``drho`` the mean
+    [m, positive] is that of the layer centres (``vertical.layer_depth``).  At the
+    resting sea level's depth, 1 m of sea level left 2e-6 W/m^2 under background
+    mixing.  The water's energy changes by ``-g depth drho``, ``drho`` the mean
     over the water above it (:func:`_potential_energy_change`).  ``T``, ``S`` are the
     values before the exchange; the density is linearised halfway through it,
     which is exact for a density quadratic in them.
@@ -89,22 +89,19 @@ def column_heat_capacity(T, S, h, depth, eos_fn, rho_0, g, c_sw=constants.c_sw):
 def _potential_energy_change(T, S, dT, dS, h, depth, eos_fn, rho_0, g):
     """Energy [m^3/s^2 per rho_0] that small content changes ``dT``, ``dS`` add.
 
-    ``g`` times the density change summed over the water above, averaged over the
-    layer ``h`` thick at ``depth``.  Two depths with the mean and the spread of
-    those weights give it exactly for a density quadratic in pressure; half the
-    centre's depth alone left 1e-6 W/m^2 under background mixing.
+    ``-g / rho_0`` times the density change summed over the water above, averaged
+    over the layer ``h`` thick around ``depth``.  Two Gauss points for each: exact for
+    a density quadratic in pressure.  Half the centre's depth alone left 1e-6 W/m^2
+    under background mixing.
     """
     dtype = jnp.result_type(T, S, dT, dS)      # jvp wants equal dtypes
     T, S, dT, dS = (q.astype(dtype) for q in (T, S, dT, dS))
     S = jnp.maximum(S, 1e-10)      # S**1.5 of two EOSs: slope 0 * inf in fresh water
-    d = jnp.where(depth > 0.0, depth, 1.0)
-    thin = (jnp.minimum(h, 2.0 * d) / d) ** 2      # at rest no layer is above the surface
-    mean = 0.5 + thin / 24.0
-    spread = jnp.sqrt((1.0 + 0.25 * thin) / 3.0 - mean**2)
-    _, drho = jax.jvp(
-        lambda t, s: 0.5 * sum(eos_fn(t, s, rho_0 * g * depth * x)
-                               for x in (mean - spread, mean + spread)), (T, S), (dT, dS))
-    return -g / rho_0 * jnp.sum(depth * drho, axis=-1)
+    gauss = (0.5 - 12**-0.5, 0.5 + 12**-0.5)
+    heights = [depth + (x - 0.5) * h for x in gauss]
+    _, change = jax.jvp(lambda t, s: 0.25 * sum(
+        z * eos_fn(t, s, rho_0 * g * z * x) for z in heights for x in gauss), (T, S), (dT, dS))
+    return -g / rho_0 * jnp.sum(change, axis=-1)
 
 
 def add_shares(a: tuple | None, b: tuple | None) -> tuple | None:

@@ -1960,6 +1960,12 @@ def rest_cell_depth(H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
         wet, rest_depth_anomaly(H_bathy, z_coord), 0.0)
 
 
+def layer_depth(h: jnp.ndarray, eta: jnp.ndarray) -> jnp.ndarray:
+    """Depth [m, positive below z = 0] of the centres of the layers ``h`` [m] under
+    the sea level ``eta`` [m]: where an ocean in motion has its water."""
+    return jnp.cumsum(h, axis=-1) - 0.5 * h - eta[..., None]
+
+
 def profile_at_rest(profile, H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
     """``profile(z)``, ``z`` in m and negative, at :func:`rest_cell_depth`.
 

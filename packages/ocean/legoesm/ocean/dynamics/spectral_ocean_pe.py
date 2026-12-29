@@ -59,7 +59,7 @@ from legoesm.ocean.vertical import (
     compute_layer_thickness,
     compute_ocean_jacobian,
     vertical_advection_ocean,
-    rest_cell_depth,
+    layer_depth,
 )
 from legoesm.ocean import tracer_remainder
 from legoesm.ocean.frictional_heat import column_heat_capacity, potential_energy_of_mixing
@@ -594,7 +594,7 @@ def spectral_ocean_tendencies(
     # sees: it loses its work against the force -grad(E) + slope of steps 9-10.
     # dT/dt is uniform over the column.
     if config.frictional_heating:
-        rest_depth = rest_cell_depth(H_bathy, z_coord)
+        depth = layer_depth(h_k.real, eta_safe.real)
         fu_cos, fv_cos = uv_from_vordiv_3d(grid, fric_vor, fric_div)
         e_x, e_y = spectral_gradient_3d(
             grid, jnp.matmul(E_hat, dsigma, precision="highest")[:, jnp.newaxis])
@@ -607,9 +607,9 @@ def spectral_ocean_tendencies(
             column_loss = column_loss - potential_energy_of_mixing(
                 tracers_t[..., 0], tracers_t[..., 1],
                 *(sum(mixed)[..., i] for i in (0, 1)), h_k.real,
-                rest_depth, eos_fn, config.rho_0, config.g)
+                depth, eos_fn, config.rho_0, config.g)
         dT_heat = column_loss / (jnp.sum(h_k.real, axis=-1) * column_heat_capacity(
-            tracers_t[..., 0], tracers_t[..., 1], h_k.real, rest_depth, eos_fn,
+            tracers_t[..., 0], tracers_t[..., 1], h_k.real, depth, eos_fn,
             config.rho_0, config.g))
         heat = jnp.broadcast_to(dT_heat[..., jnp.newaxis] * mask_3d, h_k.shape)
         _dtr_grid_flat = _dtr_grid_flat + jnp.stack(

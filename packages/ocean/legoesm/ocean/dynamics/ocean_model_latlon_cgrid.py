@@ -241,7 +241,7 @@ from legoesm.ocean.vertical import (
     nemo_qco_resolved_mesh_operands,
     nemo_up3_vertical_momentum_advection,
     nemo_wicker_aimp_partition_transport,
-    rest_cell_depth,
+    layer_depth,
     step_sea_level,
 )
 from legoesm.timestepping.time_filters import asselin_filter
@@ -7952,15 +7952,14 @@ class LatLonCGridOceanModel:
                                 eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0)
         _implicit_mixing_work = [] if _heats else None
         _mixing_work = 0.0
-        _rest_depth = rest_cell_depth(state.H_bathy.data, _zc)
         if _heats and tend.dT_mixing is not None:
             _h_mix = compute_layer_thickness(
                 state.eta.data, state.H_bathy.data, _zc,
                 min_water_column_m=_cfg_b.min_water_column_m)
             _mixing_work = potential_energy_of_mixing(
                 state.T.data, state.S.data, dt * _h_mix * tend.dT_mixing,
-                dt * _h_mix * tend.dS_mixing, _h_mix, _rest_depth, _eos_mix,
-                _cfg_b.rho_0, _cfg_b.g)
+                dt * _h_mix * tend.dS_mixing, _h_mix,
+                layer_depth(_h_mix, state.eta.data), _eos_mix, _cfg_b.rho_0, _cfg_b.g)
         _vel_after_explicit = None
         if _heats:
             _fric0_u = tend.du_friction.data + _bt_friction[0][..., None]
@@ -11285,7 +11284,7 @@ class LatLonCGridOceanModel:
                     min_water_column_m=_cfg_b.min_water_column_m)
                 _mixing_work = _mixing_work + potential_energy_of_mixing(
                     _T_gm_in, _S_gm_in, *(dt * _h_gm * q * active_3d for q in (dT_gm, dS_gm)),
-                    _h_gm, _rest_depth, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
+                    _h_gm, layer_depth(_h_gm, _eta_gm_in), _eos_mix, _cfg_b.rho_0, _cfg_b.g)
             if gm_cfg.implicit_K33:
                 # Veros-faithful: K_33 (the vertical isoneutral diagonal ∝ S²) was
                 # dropped from the explicit F_z above (implicit_K33=True); recompute
@@ -11868,7 +11867,8 @@ class LatLonCGridOceanModel:
                                            mass_flux_v_tr * interp_to_v_points(q, _grid),
                                            _grid) - d[0])
                         for q, d in zip((T_mid, S_mid), _pair_divs)),
-                    h_k_old, _rest_depth, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
+                    h_k_old, layer_depth(h_k_old, state_mid.eta.data), _eos_mix,
+                    _cfg_b.rho_0, _cfg_b.g)
 
             if _tb is not None:
                 if _tti in ("rk3", "rk3_ws", "ab2") or _pair_divs[0] is None:
@@ -12502,10 +12502,12 @@ class LatLonCGridOceanModel:
                 face_friction_loss(a, b, d, h) for a, b, d, h in zip(
                     (state.u.data, state.v.data), _vel_after_explicit or _vel_pre_zdf,
                     (_du_friction, _dv_friction), (h_u_pre, h_v_pre)))
+            _h_end = compute_layer_thickness(
+                state_new.eta.data, state_new.H_bathy.data, _zc,
+                min_water_column_m=_cfg_b.min_water_column_m)
             _capacity = column_heat_capacity(
-                state_new.T.data, state_new.S.data, compute_layer_thickness(
-                    state_new.eta.data, state_new.H_bathy.data, _zc,
-                    min_water_column_m=_cfg_b.min_water_column_m), _rest_depth,
+                state_new.T.data, state_new.S.data, _h_end,
+                layer_depth(_h_end, state_new.eta.data),
                 _eos_mix, _cfg_b.rho_0, _cfg_b.g, _cfg_b.constants.c_sw)
             _column_heat = (friction_heat_on_cells(
                 lambda u, v: face_kinetic_energy_on_cells(u, v, _grid),
@@ -15734,7 +15736,7 @@ class LatLonCGridOceanModel:
                     T_solve_in, S_solve_in, *(implicit_vertical_exchange(
                         q, K, dz_half_cell, dt)
                         for q, K in ((T_new, K_v_cell), (S_new, K_s_cell))), dz_cell,
-                    rest_cell_depth(state.H_bathy.data, _zc),
+                    layer_depth(dz_cell, state.eta.data),
                     _make_eos_fn(eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
                                  eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0),
                     _cfg_b.rho_0, _cfg_b.g))
