@@ -3039,10 +3039,11 @@ class ExperimentConfig(NamedTuple):
     # Latent heats the two-leaf land charges: False = at the surface's temperature; True =
     # CLM5's constants, the values at freezing (CanopyConfig.constant_latent_heat).
     land_constant_latent_heat: bool = False
-    # CLUBBConfig.levels: "release" | "cesm" (how CLUBB reads the levels near the ground:
-    # "cesm" = as the release inside CESM 2.1 and 2.2 does, which leaves the heat and water
-    # flux above the lowest layer undamped in stable air and closes the cloud at the ground
-    # with the lowest layer's pressure).  None = the scheme default ("release").
+    # CLUBBConfig.levels: "release" | "cesm" (which release of CLUBB is followed: "cesm" =
+    # the one inside CESM 2.1 and 2.2, which leaves the heat and water flux above the lowest
+    # layer undamped in stable air, closes the cloud at the ground with the lowest layer's
+    # pressure and keeps the trace of cloud water under a cloud base).  None = the scheme
+    # default ("release").
     # Prognostic CLUBB only.
     clubb_levels: str | None = None
     # CLUBBConfig.friction_heating: "local" | "column" (the heat of the wind energy lost to
