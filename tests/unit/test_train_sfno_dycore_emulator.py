@@ -815,6 +815,28 @@ def test_a_linear_guess_is_shown_and_added(native_data, tmp_path, n_fits):
         trainer.main(_args(root, out, 2, *flag, "--resume"))
 
 
+def test_the_fits_alone_are_an_emulator(native_data, tmp_path):
+    root, _ = native_data
+    static = np.load(root / "grid_static.npz")
+    _fit_file(tmp_path / "fits.npz", trainer.make_grid(static, "double"), 2)
+    flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex", "--wind-scalars", "both",
+            "--carry-hours", "3", "--n-blocks", "0", "--linear-guess", str(tmp_path / "fits.npz"))
+    out = tmp_path / "run"
+    trainer.main(_args(root, out, 1, *flag))
+    model, grid, static, stats, extra = _network(root, out)
+    x, _ = trainer.load_pair(root / "1957-06-01T06.zarr")
+    seen = trainer.make_features(stats, static, 0, extra, grid)(x, x)[0]
+    mean, std = trainer.normalisation(stats)
+    got = np.asarray(model(seen, grid)) * std + mean
+    want = np.array(trainer.guess_forecast(grid, extra["guess_std"], jax.numpy.asarray(x, float)))
+    want[..., 1 + 4 * KM:1 + 5 * KM] = got[..., 1 + 4 * KM:1 + 5 * KM]      # the vertical wind: not the fits'
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+    row, = [json.loads(q) for q in (out / "metrics.jsonl").read_text().splitlines()]
+    assert np.isnan(row["train_loss"]) and row["validation_loss"] > 0.0
+    with pytest.raises(SystemExit, match="needs --linear-guess"):
+        trainer.main(_args(root, tmp_path / "b", 1, *flag[:-2]))
+
+
 def test_start_noise_reaches_the_network_and_a_resume_draws_the_same(native_data, tmp_path, monkeypatch):
     root, _ = native_data
     static = np.load(root / "grid_static.npz")

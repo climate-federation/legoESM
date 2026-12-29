@@ -281,7 +281,7 @@ class LinearGuess(eqx.Module):
     """``(grid, state) -> (lat, lon, 11 level + 1)``: the change by linear fits, see
     ``scripts/run/fit_sfno_linear_guess.py``: of surface pressure, temperature, layer
     height and humidity, of the wind as :func:`wind_scalars`, all in physical units,
-    then what :func:`carried_fields` finds for that change.
+    then, unless ``alone``, what :func:`carried_fields` finds for that change.
 
     A fit is one real matrix per spherical degree, the same for every zonal wavenumber
     (so it knows no longitude), on scalar fields: the state, surface height, latitude, the
@@ -297,18 +297,20 @@ class LinearGuess(eqx.Module):
     fixed: object
     carry: object = eqx.field(static=True)
     hidden: object = None
+    alone: bool = eqx.field(static=True, default=False)
 
-    def __init__(self, fits, mean, scale, static, dtype, hours, hidden=None):
+    def __init__(self, fits, mean, scale, static, dtype, hours, hidden=None, alone=False):
         import jax.numpy as jnp
         self.fits = tuple(jnp.asarray(f, jnp.result_type(dtype, f.dtype)) for f in fits)
         self.mean, self.scale = jnp.asarray(mean, dtype), jnp.asarray(scale, dtype)
         self.fixed = jnp.asarray(fixed_fields(static), dtype)
         self.carry = carried_fields(static, dtype, hours)
-        self.hidden = hidden
+        self.hidden, self.alone = hidden, alone
 
     def __call__(self, grid, state):
         import jax.numpy as jnp
-        return jnp.concatenate(self.steps(grid, state)[1:], axis=-1)
+        _, change, later = self.steps(grid, state)
+        return change if self.alone else jnp.concatenate([change, later], axis=-1)
 
     def steps(self, grid, state):
         """``(coefficients of a further fit's inputs, change by the last fit, what carrying
@@ -344,7 +346,7 @@ class LinearGuess(eqx.Module):
         return shown, change, later
 
 
-def read_linear_guess(path, static, dtype, hours):
+def read_linear_guess(path, static, dtype, hours, alone=False):
     with np.load(path) as f:
         settings = json.loads(str(f["settings"]))
         if settings["carry_hours"] != hours:
@@ -352,7 +354,7 @@ def read_linear_guess(path, static, dtype, hours):
         return LinearGuess([f[f"fit_{k + 1}"] for k in range(sum("fit_" in k for k in f.files))],
                            f["mean"], f["scale"], static, dtype, hours,
                            settings.get("network") and TrainedHidden(
-                               settings["network"], static, dtype, settings["network_sha256"]))
+                               settings["network"], static, dtype, settings["network_sha256"]), alone)
 
 
 class TrainedHidden(eqx.Module):
@@ -469,7 +471,8 @@ def extra_inputs(run, static, dtype):
     if run.get("carry_hours"):
         extra["carried_std"] = carried_fields(static, dtype, run["carry_hours"])
     if run.get("linear_guess"):
-        extra["guess_std"] = read_linear_guess(run["linear_guess"], static, dtype, run["carry_hours"])
+        extra["guess_std"] = read_linear_guess(run["linear_guess"], static, dtype, run["carry_hours"],
+                                               alone=not run["n_blocks"])
     return extra
 
 
@@ -552,13 +555,22 @@ def make_features(stats, static, n_plev, extra=None, grid=None, hold=False):
     return features
 
 
+class NoNetwork(eqx.Module):
+    """In the network's place where linear fits alone make the forecast: adds nothing."""
+    out_channels: int = eqx.field(static=True)
+
+    def __call__(self, x, grid):
+        import jax.numpy as jnp
+        return jnp.zeros((*x.shape[:2], self.out_channels), x.dtype)
+
+
 class Emulator(eqx.Module):
     """``state + network(the input channels in ``keep``)``: the constant state
     channels are not shown to the network and get the correction alone.
     With ``wind_std`` the network's last channels are wind scalars, and the wind
     they stand for is added to the change of ``u`` and ``v``.
-    With ``guess_scale`` the input ends with the channels of :class:`LinearGuess`; its
-    change, times these scales, is added to the network's output.
+    With ``guess_scale`` the change by :class:`LinearGuess`, which the input holds from
+    channel ``guess_at`` on, times these scales is added to the network's output.
     With ``second`` that change is a first guess.  It joins the input of a second
     network, whose output corrects it, with what ``later`` (:func:`carried_fields`)
     finds there; with ``guess`` the result is ``(state, first guess)`` as the
@@ -574,6 +586,7 @@ class Emulator(eqx.Module):
     later: object = eqx.field(static=True, default=None)
     scales: tuple = eqx.field(static=True, default=())    # state mean, state std, std of ``later``
     guess_scale: tuple = eqx.field(static=True, default=())
+    guess_at: int = eqx.field(static=True, default=0)
 
     def __call__(self, x, grid, start=None, guess=False):
         import jax.numpy as jnp
@@ -583,7 +596,7 @@ class Emulator(eqx.Module):
             scale = jnp.asarray(self.guess_scale, out.dtype)
             n = (scale.size - 1) // 5
             at = np.r_[0, 1 + 2 * n:1 + 4 * n, 1 + 5 * n:1 + 6 * n, self.n_state:self.n_state + 2 * n]
-            out = out.at[..., at].add(x[..., -(1 + 11 * n):][..., :1 + 5 * n] * scale)
+            out = out.at[..., at].add(x[..., self.guess_at:self.guess_at + 1 + 5 * n] * scale)
         first = change = self.change(out, grid)
         if self.second is not None:
             mean, std, later_std = (jnp.asarray(a, x.dtype) for a in self.scales)
@@ -703,8 +716,10 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
     from legoesm.ml.training import TrainingConfig, create_optimizer
     drop = set(np.asarray(const).tolist())
     n_lev = (n_state - 1) // 6
-    n_extra = (4 * n_lev * bool(run.get("wind_scalars")) + 6 * n_lev * bool(run.get("carry_hours"))
-               + (1 + 11 * n_lev) * bool(run.get("linear_guess")))
+    n_extra = 4 * n_lev * bool(run.get("wind_scalars")) + 6 * n_lev * bool(run.get("carry_hours"))
+    guess_at = n_state + n_plev + N_STATIC + n_extra
+    if run.get("linear_guess"):
+        n_extra += 1 + (11 if run["n_blocks"] else 5) * n_lev
     keep = tuple(i for i in range(n_state + n_plev + N_STATIC + n_extra) if i not in drop)
     wind_std = ()
     if run.get("wind_scalars") == "both":
@@ -728,7 +743,8 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
           f"batch {run['batch_size']} seed {run['seed']} precision {run['precision']}",
           flush=True)
     # same initial weights in either precision (drawn in double, then cast)
-    net, more = SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), {}
+    net, more = (SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])) if config.n_blocks
+                 else NoNetwork(config.out_channels)), {}
     if stages == 2:
         # a small first guess: the step towards a random one would be far out of range
         net = eqx.tree_at(lambda m: (m.decoder.weight, m.decoder.bias), net,
@@ -742,7 +758,8 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
     if run.get("linear_guess"):
         std = normalisation(stats)[1]
         std = np.r_[std[0], std[1 + 2 * n_lev:1 + 4 * n_lev], std[1 + 5 * n_lev:], wind_std[:2 * n_lev]]
-        more["guess_scale"] = tuple((stats["guess_std"][:1 + 5 * n_lev] / std).tolist())
+        more.update(guess_scale=tuple((stats["guess_std"][:1 + 5 * n_lev] / std).tolist()),
+                    guess_at=guess_at)
     model = Emulator(net, keep, n_state, project, wind_std, **more)
     optimizer = create_optimizer(tconf)
     if cap is not None:
@@ -858,7 +875,8 @@ def main(argv=None):
                     "loss is the sum of both errors, the validation loss the final one")
     ap.add_argument("--linear-guess", default=None, metavar="NPZ",
                     help="linear fits of the change (fit_sfno_linear_guess.py): the network sees their "
-                    "result and corrects it (needs --carry-hours, --wind-scalars both and one stage)")
+                    "result and corrects it (needs --carry-hours, --wind-scalars both and one stage). "
+                    "With --n-blocks 0 there is no network and nothing to train: the fits alone")
     ap.add_argument("--start-noise", type=float, default=None, metavar="F",
                     help="with --linear-guess: every training start gets random fields, independent in "
                     "each field, level and coefficient, of up to F times the variance of the guess's "
@@ -926,6 +944,8 @@ def main(argv=None):
         if args.carry_hours is None or args.wind_scalars != "both" or args.stages != 1:
             raise SystemExit("--linear-guess needs --carry-hours, --wind-scalars both and one stage")
         args.linear_guess = str(Path(args.linear_guess).resolve())
+    if not args.n_blocks and (not args.linear_guess or args.epochs != 1 or args.start_from):
+        raise SystemExit("--n-blocks 0, no network: needs --linear-guess, and --epochs 1 to validate")
     if args.start_noise is not None and not (args.linear_guess and 0.0 < args.start_noise < np.inf):
         raise SystemExit("--start-noise must be positive and needs --linear-guess")
     extra = extra_inputs(vars(args), static, grid.weights.dtype)
@@ -1084,7 +1104,7 @@ def main(argv=None):
         # the weights come first in the file; what follows is that run's optimizer
         model = eqx.tree_deserialise_leaves(args.start_from, template)
         print(f"[START] weights of {args.start_from}", flush=True)
-    if not args.resume:                     # before the optimizer state takes its memory
+    if not args.resume and args.n_blocks:   # before the optimizer state takes its memory
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))
         # compiled: op by op it holds far more memory
         grads = eqx.filter_jit(eqx.filter_grad(trained_loss))(
@@ -1127,7 +1147,7 @@ def main(argv=None):
         start = int(progress["next_sample"]) if progress is not None else 0
         losses = (list(np.asarray(progress["losses"])[: -(-start // args.batch_size)])
                   if progress is not None else [])
-        firsts = range(start, len(train), args.batch_size)
+        firsts = range(start, len(train) if args.n_blocks else 0, args.batch_size)
         norms = []                          # since the last (re)start, logged only
         if args.own_starts:
             own = own_lengths(args.seed, epoch, len(split[data]["train"]), len(train),
@@ -1167,7 +1187,7 @@ def main(argv=None):
         by_dir = {str(d): [float(validate(model, grid, *batch([p])))
                            for p in prefetch(load_pair, split[d]["validation"])]
                   for d in dirs}
-        row = {"epoch": epoch, "train_loss": float(np.mean(losses)),
+        row = {"epoch": epoch, "train_loss": float(np.mean(losses or [np.nan])),
                "validation_loss": (float(np.mean(sum(by_dir.values(), []))) if val else None),
                "validation_loss_by_dir": {d: float(np.mean(v)) for d, v in by_dir.items() if v},
                "seconds": time.perf_counter() - tic,
