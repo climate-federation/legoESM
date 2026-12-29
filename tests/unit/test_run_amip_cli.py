@@ -5885,7 +5885,8 @@ def test_cam6_duo_deck_resolves_to_the_mpas_deck_outside_grid_intrinsic_rows():
 
 # AMIP decks on the retired closed cube lane, refused there as a whole
 # (docs/architecture/cube_duo_only_retirement.md); shrink-only.
-_CLOSED_LANE_CUBE_DECKS = frozenset({"amip_realism_c12.yaml", "amip_sota.yaml"})
+_CLOSED_LANE_CUBE_DECKS = frozenset({
+    "amip_kain_fritsch_wrf_c12.yaml", "amip_realism_c12.yaml", "amip_sota.yaml"})
 
 
 def test_every_cube_deck_passes_the_cube_lanes_own_refusals():
