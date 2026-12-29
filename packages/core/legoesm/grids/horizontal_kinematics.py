@@ -375,12 +375,11 @@ def voronoi_ice_stencil(mesh):
     strain = jnp.einsum("cpmj,cmjsb->cspb", slot, pull[at, me])
     force = -jnp.einsum("cpmk,cmksb->cbps", slot, pull[at, :, me])
     loss_area = jnp.sum(weight[at, me], axis=1)
-    per_loss_area, per_area = (                                         # 0 / 1 without triangles
-        1.0 / jnp.where(loss_area > 0.0, q, 1.0)[:, None, None, None]
-        for q in (loss_area, mesh.areaCell))
-    strain = strain * (per_loss_area / mesh.radius)
+    strain = strain / (jnp.where(loss_area > 0.0, loss_area, 1.0) * mesh.radius)[:, None, None, None]
+    # Cells without any triangle (0 / 1): regional meshes have some with area 0.
+    area = jnp.where(jnp.any((at >= 0) & whole[at], axis=1), mesh.areaCell, 1.0)
     count = jnp.asarray([1.0, 1.0, 2.0], force.dtype)             # S:eps holds the shear twice
-    force = force * count * (per_area * mesh.radius)
+    force = force * count * (mesh.radius / area)[:, None, None, None]
     return (strain.reshape(*strain.shape[:2], -1), force.reshape(*force.shape[:2], -1),
             loss_area * mesh.radius**2)
 

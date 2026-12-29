@@ -180,6 +180,26 @@ def test_cells_without_a_whole_triangle_carry_nothing():
             assert np.all(np.isfinite(field)) and (cells > 1 or not np.any(field))
 
 
+def test_corner_beyond_the_circumcentre_keeps_its_force():
+    """One triangle, 157 degrees wide at its first cell. The stress there has no share in
+    the triangle, but the other two still pull on the cell: no net torque."""
+    mesh = create_voronoi_mesh(2)
+    trio = np.asarray(mesh.cellsOnVertex)[:, 0]
+    lat, lon = jnp.asarray([0.0, 0.02, 0.02]), jnp.asarray([0.0, 0.1, -0.1])
+    mesh = mesh._replace(
+        latCell=mesh.latCell.at[trio].set(lat), lonCell=mesh.lonCell.at[trio].set(lon),
+        cellsOnVertex=mesh.cellsOnVertex.at[:, 1:].set(-1),
+        areaTriangle=mesh.areaTriangle.at[0].set(0.002 * mesh.radius**2))
+    r, x, y = _frame(mesh)
+    s = np.random.default_rng(6).normal(size=(3, *mesh.latCell.shape))
+    fx, fy = (np.asarray(mesh.areaCell * f) for f in stress_divergence(*map(jnp.asarray, s), mesh))
+    force = fx[:, None] * x + fy[:, None] * y
+    size = np.linalg.norm(force, axis=-1)
+    assert horizontal_kinematics.ice_stencil(mesh)[2][trio[0]] == 0.0
+    assert size[trio[0]] > 0.1 * size.sum()
+    assert np.linalg.norm(np.cross(r, force).sum(0)) < 1e-13 * size.sum()
+
+
 @pytest.mark.parametrize("solver", [dynamics.evp_solver, dynamics.mevp_solver])
 def test_solver_keeps_the_angular_momentum(solver, monkeypatch):
     """Ice of any thickness, no wind, no water drag, no rotation of the Earth:
