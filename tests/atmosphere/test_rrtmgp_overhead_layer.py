@@ -154,7 +154,8 @@ def test_cli_and_cam6_decks():
 
 def test_cam6_ozone_above_top_is_the_fortrans():
     """rrtmg_state.F90:216-233 statement by statement; for CAM6's 32 levels 0.39 of the top
-    layer's ozone, and the mean over the mass above of a value linear in ln p."""
+    layer's ozone.  Its a + b is the mass mean of a value that falls linearly in ln p from the
+    top interface to 0 at 50 Pa; the interface value itself is CAM's, chi_mid / (1 + beta)."""
     from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
     P_top, chi_mid = 50.0, 6.0e-6
     for P_int, P_mid in ((225.52, 364.35), (100.0, 150.0), (900.0, 1200.0)):
@@ -172,6 +173,20 @@ def test_cam6_ozone_above_top_is_the_fortrans():
         if P_int == 225.52:
             np.testing.assert_allclose(got / chi_mid, 0.3894, atol=1e-4)
     assert float(cam6_ozone_above_top(chi_mid, 40.0, 60.0)) == chi_mid       # a top above 0.5 hPa
+
+
+def test_cam6_ozone_above_top_has_finite_derivatives_everywhere():
+    """Also where the rule is off, with the middle of the layer exactly at 50 Pa, and just below it."""
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
+    f = lambda top, mid: cam6_ozone_above_top(6.0, top, mid)  # noqa: E731
+    for top, mid in ((40.0, 50.0), (50.0, 80.0), (50.0001, 80.0), (225.52, 364.35)):
+        g = jax.grad(f, argnums=(0, 1))(top, mid)
+        assert np.isfinite(np.asarray(g)).all() and np.isfinite(float(f(top, mid)))
+    h = 1.0e-4
+    np.testing.assert_allclose(jax.grad(f)(225.52, 364.35),
+                               (f(225.52 + h, 364.35) - f(225.52 - h, 364.35)) / (2 * h), rtol=1e-7)
+    # just below 50 Pa the ozone above goes to 0, without a loss of digits that matters
+    assert 0.0 <= float(f(50.0001, 80.0)) < 1.0e-5
 
 
 @pytest.mark.parametrize("on", [False, True])

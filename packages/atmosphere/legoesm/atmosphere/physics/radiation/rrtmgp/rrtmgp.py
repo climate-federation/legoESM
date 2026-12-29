@@ -33,6 +33,7 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.optics.lookup_volume_mixing_rat
 )
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.optics import optics_factory
 from legoesm.atmosphere.physics.radiation.rrtmgp.rte import two_stream
+from legoesm.core.smooth import decay_mean
 
 Array: TypeAlias = jax.Array
 
@@ -249,14 +250,17 @@ _CAM_O3_ZERO_PA = 50.0
 
 
 def cam6_ozone_above_top(o3_top_layer, p_top, p_mid):
-    """Mean ozone mixing ratio above the model top as CAM6 (rrtmg_state.F90:216-233): from the
-    top layer's value at ``p_mid`` [Pa] it falls linearly in ln p to 0 at 50 Pa, averaged over
-    the mass above ``p_top`` [Pa].  A top at or above 50 Pa keeps the top layer's value."""
+    """Ozone mixing ratio of the layer above the model top by CAM6's rule (rrtmg_state.F90:
+    216-233): a value at the top interface ``p_top`` [Pa] that falls linearly in ln p to 0 at
+    50 Pa, averaged over the mass above.  That value is CAM's top layer / (1 + beta); a straight
+    line through the layer's middle ``p_mid`` [Pa] would give 1 - beta.  A top at or above 50 Pa
+    keeps the top layer's value."""
     below = p_top > _CAM_O3_ZERO_PA
-    p = jnp.where(below, p_top, 2.0 * _CAM_O3_ZERO_PA)
-    alpha = jnp.log(p / _CAM_O3_ZERO_PA)
-    beta = jnp.log(p_mid / p) / jnp.log(p_mid / _CAM_O3_ZERO_PA)
-    share = 1.0 - (1.0 - jnp.exp(-alpha)) / alpha
+    # where the rule is off both pressures are replaced: its derivative must stay finite there
+    top = jnp.where(below, p_top, 2.0 * _CAM_O3_ZERO_PA)
+    mid = jnp.where(below, p_mid, 4.0 * _CAM_O3_ZERO_PA)
+    beta = jnp.log(mid / top) / jnp.log(mid / _CAM_O3_ZERO_PA)
+    share = 1.0 - decay_mean(jnp.log(top / _CAM_O3_ZERO_PA))
     return o3_top_layer * jnp.where(below, share / (1.0 + beta), 1.0)
 
 
