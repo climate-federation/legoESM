@@ -2197,6 +2197,13 @@ def mg2_precip_sublimation_limiter(q_v, T, p, pre, prds, ice_sublim, vap_dep,
             jnp.where(on, ice_n, ice_sublim))
 
 
+def mg2_instant_widths(config):
+    """Switch-on widths [K] of MG2's instant snow melting and rain freezing, one definition for
+    all its callers."""
+    return (RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness,
+            RAMP_WIDTH_PER_SHARPNESS / config.homogeneous_freeze_sharpness)
+
+
 def mg2_instant_snow_melt(T, q_s, N_s, width_K, cap_sharpness=MG2_CAP_SHARPNESS):
     """MG2 instantaneous snow melting above ``snowmelt = T_freeze + 2 K``
     (micro_mg2_0.F90:1147-1169 before the processes, :2538-2566 after
@@ -2227,15 +2234,13 @@ def mg2_instant_rain_freeze(T, q_r, N_r, width_K, cap_sharpness=MG2_CAP_SHARPNES
 
 
 def mg2_snow_after_instant_changes(T, q_s, q_r, config):
-    """Snow mass MG2's processes start from, which is also its output ``qsout`` (``qsout = qs``,
-    micro_mg2_0.F90:1990): the incoming snow without what melts at once above +2 C (:1147-1169)
-    and with the rain that freezes at once below -40 C (:1182-1212)."""
-    melted = 0.0
-    if config.do_snow_melting:
-        melted = mg2_instant_snow_melt(T, q_s, 0.0, RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness)[0]
-    frozen = mg2_instant_rain_freeze(
-        T, q_r, 0.0, RAMP_WIDTH_PER_SHARPNESS / config.homogeneous_freeze_sharpness)[0]
-    return q_s - melted + frozen
+    """Snow mass MG2's processes start from: the incoming snow without what melts at once above
+    +2 C (micro_mg2_0.F90:1147-1169) and with the rain that freezes at once below -40 C
+    (:1182-1212).  It is also MG2's output ``qsout`` (``qsout = qs``, :1990): that line stands
+    after the processes, but they only add up ``qstend`` and leave ``qs`` as it was."""
+    melt_width, freeze_width = mg2_instant_widths(config)
+    melted = mg2_instant_snow_melt(T, q_s, 0.0, melt_width)[0] if config.do_snow_melting else 0.0
+    return q_s - melted + mg2_instant_rain_freeze(T, q_r, 0.0, freeze_width)[0]
 
 
 # --- Seifert & Beheng (2001) warm-rain UNIVERSAL FUNCTIONS ---

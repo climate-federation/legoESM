@@ -144,6 +144,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     mg2_deposition_limiter,
     mg2_snow_sublimation,
     mg2_instant_snow_melt,
+    mg2_instant_widths,
     mg2_instant_rain_freeze,
     mg2_rain_size_dist,
     MG2_SNOWMELT_OFFSET_K,
@@ -700,8 +701,7 @@ def morrison_microphysics(
         # (MG2's "re-apply snow melting", :2024-2040).
         q_s0, N_s0, q_r0, N_r0 = q_s, N_s, q_r, N_r
         if config.do_snow_melting:
-            minstsm, ninstsm = mg2_instant_snow_melt(
-                T, q_s, N_s, RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness)
+            minstsm, ninstsm = mg2_instant_snow_melt(T, q_s, N_s, mg2_instant_widths(config)[0])
         else:
             minstsm = ninstsm = jnp.zeros_like(q_s)
         # MG2 enters only cells above snowmelt with snow (micro_mg2_0.F90:
@@ -717,9 +717,7 @@ def morrison_microphysics(
         # cannot warm the air above rainfrze, all of it to snow, on the input
         # temperature (the heating goes into the tendency, below).  Same
         # switch-on width and fixed threshold as the post-sedimentation freezing.
-        minstrf, ninstrf = mg2_instant_rain_freeze(
-            T, q_r, N_r / rho,
-            RAMP_WIDTH_PER_SHARPNESS / config.homogeneous_freeze_sharpness)
+        minstrf, ninstrf = mg2_instant_rain_freeze(T, q_r, N_r / rho, mg2_instant_widths(config)[1])
         _frz_fired = (T < constants.T_freeze - MG2_RAINFRZE_OFFSET_K) & (q_r > 0.0)
         _q_r_prefrz = q_r
         q_r = jnp.where(_frz_fired, jnp.maximum(q_r - minstrf, 0.0), q_r)
@@ -2867,8 +2865,7 @@ def morrison_microphysics(
             _dumns = jnp.where(_dums < MG2_QSMALL, 0.0,
                                jnp.maximum(N_s + dN_s_mg2 * dt, 0.0))
             _m2, _n2 = mg2_instant_snow_melt(
-                T + dT_dt * dt, _dums, _dumns,
-                RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness)
+                T + dT_dt * dt, _dums, _dumns, mg2_instant_widths(config)[0])
             dq_s_dt = dq_s_dt - _m2 / dt
             dN_s_mg2 = dN_s_mg2 - _n2 / dt
             dq_r_dt = dq_r_dt + _m2 / dt
@@ -2888,7 +2885,7 @@ def morrison_microphysics(
         # rain loses the frozen share of its number; snow or ice gains that
         # share of the number size_dist_param_basic re-adjusted to the slope
         # bounds (it updates dumnr in place between the two, :2589-2602).
-        _fr_w = RAMP_WIDTH_PER_SHARPNESS / config.homogeneous_freeze_sharpness
+        _fr_w = mg2_instant_widths(config)[1]
         _fr_m, _fr_n = mg2_instant_rain_freeze(T + dT_dt * dt, _dumr, _dumnr, _fr_w)
         _dumnr_adj, _lamr_g = mg2_rain_size_dist(_dumr, _dumnr * rho, rho,
                                                  config.lamr_min, config.lamr_max)
