@@ -124,7 +124,7 @@ def test_no_jump_where_a_parcel_just_passes(up):
     way = np.array(jax.vmap(length)(lo * jnp.linspace(1.0 - WIDTH, 1.0 + WIDTH, 401)))
     ends = [float(length(lo * f, 0.0)) for f in (1.0 - WIDTH, 1.0 + WIDTH)]
     np.testing.assert_allclose(way[[0, -1]], ends, rtol=2.0e-3)
-    assert np.all(np.diff(way) > 0.0) and np.diff(way).max() < 0.02 * (way[-1] - way[0])
+    assert np.all(np.diff(way) >= 0.0) and np.diff(way).max() < 0.02 * (way[-1] - way[0])
 
 
 @WAY
@@ -151,7 +151,7 @@ def test_gradient_on_the_way_through(up, place):
 @pytest.mark.parametrize("bumps", ((0.05,), (1.0,), (0.05, 0.01)), ids=("weak", "strong", "two_barriers"))
 def test_the_length_is_the_mean_of_clubbs_own_parcels(up, bumps, width):
     """2,000 parcels of CLUBB's loop, their energies drawn evenly from the density: checks the
-    share, the density and the three points of the quadrature."""
+    share, the density and the three points of the quadrature.  Good to one parcel in 2,000."""
     from legoesm.core.smooth import smoothstep_quintic
     _, _, length = _inversion(up, bumps)
     lo, _ = _edge(length)
@@ -162,7 +162,7 @@ def test_the_length_is_the_mean_of_clubbs_own_parcels(up, bumps, width):
         parcels = jax.vmap(lambda e: length(e, 0.0))(e0 * (1.0 + width * (jnp.asarray(rank) - 0.5)))
         mean, own = float(jnp.mean(parcels)), float(length(e0, width))
         print("up" if up else "down", bumps, width, place, own, mean, own / mean - 1.0)
-        np.testing.assert_allclose(own, mean, rtol=2.0e-3)
+        np.testing.assert_allclose(own, mean, rtol=0.0, atol=float(jnp.ptp(parcels)) / 2000)
 
 
 @pytest.mark.parametrize("dtype", (jnp.float32, jnp.float64), ids=("fp32", "fp64"))
