@@ -493,7 +493,8 @@ class OceanConfig(NamedTuple):
     # Per-step velocity ceiling [m/s] (0 = off). Pragmatic stabiliser for the
     # quasi-uniform cube: sub-grid marginal-sea fronts spin up uncarriable jets;
     # clipping |u|,|v| bounds them (open ocean untouched) for a caveated comparison.
-    # The kinetic energy it cuts warms the column; the momentum it cuts is lost.
+    # The momentum it cuts goes to the slower layers of the column (lost only where the
+    # depth mean is above the ceiling); the kinetic energy it cuts warms the column.
     velocity_ceiling: float = 0.0
     eos: str = "wright"    # "wright" or "linear"
     eos_linear: object = None  # LinearEOSConfig when eos="linear"
@@ -3744,8 +3745,10 @@ class LatLonCGridOceanConfig(NamedTuple):
     # outer step, "euler" or "rk3" momentum), off with the steppers that
     # reproduce another model, which does not heat (NEMO rk3_ws / leapfrog / MLF,
     # Veros AB2, SWE RK3; see frictional_heat.resolve_frictional_heating).  True
-    # raises there.  NOT returned: the dissipation inside WENO / flux-form
-    # horizontal momentum transport and the polar filter.
+    # raises there.  The work of the pressure force that no water gave and the
+    # energy the polar filter takes go the same way, so False leaves them out too.
+    # NOT returned: the dissipation inside WENO / flux-form horizontal momentum
+    # transport.
     frictional_heating: bool | None = None
 
     @classmethod

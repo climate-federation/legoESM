@@ -163,10 +163,31 @@ def test_energy_the_filter_takes_is_heat_of_the_same_row():
         float(c.rho_0) * constants.c_sw * np.abs(heat[0])))
 
 
-def test_the_filter_pushes_no_column_below_the_depth_floor():
+def test_rows_the_filter_does_not_cut_keep_their_transport():
+    """The v faces beside the first filtered row: their waves all stay, but the
+    layers of the cells poleward of them change.  ``u`` and ``v`` of every row."""
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import min_cell_to_uface, min_cell_to_vface
+    from legoesm.ocean.vertical import compute_layer_thickness
+    model, s, grid, z = _uneven(frictional_heating=False)
+    out = model._apply_polar_filter(s, 900.0)
+
+    def transport(q):
+        h = s.land_mask.data[..., None] * compute_layer_thickness(
+            q.eta.data, q.H_bathy.data, z, min_water_column_m=model.config.min_water_column_m)
+        hu = (min_cell_to_uface(h) * s.u_mask.data[..., None])[:, :-1]
+        hv = min_cell_to_vface(h, model.grid) * s.v_mask.data[..., None]
+        return [np.asarray(jnp.sum(a, axis=(1, 2))) for a in (hu * q.u.data[:, :-1], hv * q.v.data)]
+    changed = np.asarray(jnp.any(out.v.data != s.v.data, axis=(1, 2)))
+    assert changed.any() and not changed.all()
+    for a, b in zip(transport(s), transport(out)):
+        np.testing.assert_allclose(b, a, rtol=1e-12, atol=1e-9)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32], ids=["fp64", "fp32"])
+def test_the_filter_pushes_no_column_below_the_depth_floor(dtype):
     """A shoal under the crest of a wave the filter cuts: at the row's mean sea
     level it would be dry land, and its layers would hold water nobody gave."""
-    model, s, grid, z = _uneven(frictional_heating=False)
+    model, s, grid, z = _uneven(dtype, frictional_heating=False)
     j, floor = grid.n_lat - 2, model.config.min_water_column_m
     wet = np.asarray(s.land_mask.data)
     wave = np.where(np.arange(grid.n_lon) % 2 == 0, 1.5, -1.5)
@@ -175,15 +196,35 @@ def test_the_filter_pushes_no_column_below_the_depth_floor():
     H = np.array(s.H_bathy.data)
     shoal = int(np.flatnonzero((wave > 0) & (wet[j] > 0))[3])
     H[j, shoal] = 0.5 + floor             # column of ``floor`` at the crest, -0.5 m
-    s = s._replace(eta=s.eta.replace(data=jnp.asarray(eta)),
-                   H_bathy=s.H_bathy.replace(data=jnp.asarray(H)))
+    s = s._replace(eta=s.eta.replace(data=jnp.asarray(eta, dtype)),
+                   H_bathy=s.H_bathy.replace(data=jnp.asarray(H, dtype)))
     out = model._apply_polar_filter(s, 900.0)
-    after = np.asarray(out.eta.data)
+    after, H = (np.asarray(q.data, np.float64) for q in (out.eta, out.H_bathy))
     assert np.ptp(np.delete(after[j], shoal)[np.delete(wet[j], shoal) > 0]) < 1.5, "not filtered"
     assert after[j, shoal] + H[j, shoal] >= floor * (1 - 1e-12)
-    np.testing.assert_allclose(after[j].sum(), eta[j].sum(), rtol=1e-13)
+    tol = 1e-13 if dtype == jnp.float64 else 1e-7
+    np.testing.assert_allclose(after[j].sum(), eta[j].sum(), rtol=tol)
     for a, b in zip(_row_contents(s, grid, z, model.config), _row_contents(out, grid, z, model.config)):
-        np.testing.assert_allclose(b, a, rtol=1e-13)
+        np.testing.assert_allclose(b, a, rtol=tol)
+
+
+def test_the_depth_floor_holds_once_the_sea_level_is_stored():
+    """0.1 m above a floor at 1024 m is no fp32 number: the nearest is 0.09998 m."""
+    model, s, grid, _ = _uneven(jnp.float32, frictional_heating=False, min_water_column_m=0.1)
+    j, wet = grid.n_lat - 2, np.asarray(s.land_mask.data)
+    wave = np.where(np.arange(grid.n_lon) % 2 == 0, 1.5, -1.5)
+    shoal = int(np.flatnonzero((wave > 0) & (wet[j] > 0))[3])
+    H = np.where(wet > 0, 3000.0, np.asarray(s.H_bathy.data))
+    H[j, shoal] = 1024.0
+    eta = np.zeros(wet.shape)
+    eta[j] = (wave - 2.0 - 1021.0) * wet[j]           # crest: 2.5 m above the shoal
+    s = s._replace(eta=s.eta.replace(data=jnp.asarray(eta, jnp.float32)),
+                   H_bathy=s.H_bathy.replace(data=jnp.asarray(H, jnp.float32)))
+    s = s._replace(eta=s.eta.replace(data=s.eta.data.at[j].add(-2.0 * wet[j].astype(np.float32))))
+    out = model._apply_polar_filter(s, 900.0)
+    after = np.asarray(out.eta.data, np.float64)
+    assert 0.1 <= after[j, shoal] + 1024.0 < 0.11, "the shoal is not on the floor"
+    np.testing.assert_allclose(after[j].sum(), np.asarray(s.eta.data, np.float64)[j].sum(), rtol=1e-7)
 
 
 def test_gradients_through_the_filter():

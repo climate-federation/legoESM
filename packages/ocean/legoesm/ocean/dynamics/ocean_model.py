@@ -620,13 +620,25 @@ class OceanModel:
         # (docs/ocean/experiments/cubed_sphere_pgf_stability.md: clipping prevents NaN).
         if self.config.velocity_ceiling > 0.0:
             vmax = self.config.velocity_ceiling
-            u, v = (jnp.clip(q.data, -vmax, vmax) for q in (state_new.u, state_new.v))
-            # RULE 0: the kinetic energy it takes away is heat of the column.
-            # The momentum it takes away is not returned.
-            clipped = 0.5 * jnp.sum(compute_layer_thickness(
+            h = compute_layer_thickness(
                 state_new.eta.data, state_new.H_bathy.data, self.z_coord,
-                min_water_column_m=self.config.min_water_column_m) * (
-                    state_new.u.data ** 2 - u ** 2 + state_new.v.data ** 2 - v ** 2), axis=-1)
+                min_water_column_m=self.config.min_water_column_m)
+
+            def ceiling(q):
+                """RULE 0: the slower layers of the column take the momentum, each
+                by its distance to the ceiling.  Lost is only what a column has too
+                much of as a whole (depth mean above the ceiling)."""
+                kept = jnp.clip(q, -vmax, vmax)
+                over = jnp.sum(h * (q - kept), axis=-1, keepdims=True)
+                room = jnp.where(over > 0.0, vmax - kept, vmax + kept)
+                space = jnp.sum(h * room, axis=-1, keepdims=True)
+                return kept + room * jnp.clip(
+                    over / jnp.where(space > 0.0, space, 1.0), -1.0, 1.0)
+
+            u, v = ceiling(state_new.u.data), ceiling(state_new.v.data)
+            # the kinetic energy this takes away is heat of the column
+            clipped = 0.5 * jnp.sum(h * (
+                state_new.u.data ** 2 - u ** 2 + state_new.v.data ** 2 - v ** 2), axis=-1)
             state_new = state_new._replace(
                 u=state_new.u.replace(data=u), v=state_new.v.replace(data=v),
                 heat_residual=state_new.heat_residual.replace(

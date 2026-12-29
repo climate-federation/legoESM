@@ -173,7 +173,7 @@ def _unaccounted(config) -> str | None:
     if config.ab2_scope == "advective":
         return "ab2_scope='advective'"
     if config.prescribed_flow is not None:
-        return "a prescribed flow"
+        return "a prescribed flow (held by hand, it has no energy budget)"
     if config.dt_mom_ratio != 1.0:
         return "different time steps for momentum and tracers (dt_mom_ratio)"
     if config.barotropic.barotropic_slow_forcing_ab2:
@@ -208,6 +208,13 @@ def warn_if_friction_is_lost(config, z_coord) -> None:
             "only taken from the heat with tracer_time_integrator='euler' and a moving "
             f"surface; here: {config.tracer_time_integrator!r}, tracer_advection="
             f"{config.tracer_advection!r}.", stacklevel=3)
+    pressure = (config.pgf_scheme, config.pgf_quadrature, config.eos_depth)
+    if resolve_frictional_heating(config) and pressure != ("adcroft", "trapezoid", "insitu"):
+        warnings.warn(
+            "the pressure force does not give the flow the energy that the water releases "
+            "(about a tenth of the exchange is left over) with pgf_scheme="
+            f"{pressure[0]!r}, pgf_quadrature={pressure[1]!r}, eos_depth={pressure[2]!r}; "
+            "the default setting does.", stacklevel=3)
     if (resolve_frictional_heating(config) and config.gm_redi is not None
             and config.gm_redi.gm_bolus_advection == "through_fct"):
         warnings.warn(

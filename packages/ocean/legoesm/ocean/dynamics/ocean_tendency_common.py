@@ -115,9 +115,13 @@ def column_pressure_excess(T, S, h, eos_fn, rho_0, g, return_anomalies=False):
     ``O(h^2)``, and only the depth-mean flow feels it: raising the sea level it
     gains ``excess * d eta`` that no water gave (3-4 % of the energy a surface
     front releases on 10 layers).  The step takes that work from the column's heat.
-    A layer weighs on the column's mean as one of its centre density, less
-    ``g compression h^3 / 12``; its own mean is ``g compression h^2 / 24`` above
-    the pressure at its centre.
+    ``g compression h^2 / 8`` of a layer is the pressure at its centre short of
+    ``g rho' h / 2``: the upper half of a layer is lighter than its centre.  It is
+    the centre's pressure that counts, not the layer's mean (1/12): two columns of
+    one water but unequal layers release nothing when they exchange volume, and the
+    slope term takes the density at the centres.  With 1/8 the work on any volumes
+    between any two columns is the potential energy they release, to round-off, if
+    the compression is the same (``tests/ocean/unit/test_column_pressure_excess.py``).
 
     ``return_anomalies``: ``(rho', p')`` instead, ``p'`` less the excess: the
     pressure whose work on the layers' volumes is the energy the water releases."""

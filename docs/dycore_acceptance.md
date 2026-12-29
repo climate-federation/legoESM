@@ -1119,23 +1119,39 @@ diagnostics; see "Known debt"):
   energy lost, minus one, after 4 steps: MPAS 3e-8 (drag 3e-6), lat-lon 2e-8 to
   7e-7, cube 1e-8 (drag 3e-6), spectral 5e-7 over whole steps.  Wind, mixing and
   heat close to 2e-9 of the wind's work on MPAS.  The cube's velocity ceiling (off
-  by default) returns the energy it cuts since 2026-12-29, not the momentum.  Not
-  returned, all of them options of the lat-lon ocean that are off by default, in
-  W/m2 of an uneven 48x96 ocean with a 0.5 m/s jet over 6 h
-  (`.physics-validator/ocean_polar_filter/momentum_schemes.py`; the default leaves
-  4.5e-5 there):
-  - what flux-form and WENO horizontal momentum transport dissipate: 1.3e-4
-    (upwind flux form) and at most 4e-5 (WENO 5, 7, 9) beyond the default;
-  - `adaptive_implicit_vertadv` with `vertical_momentum_scheme="nemo_advective"`,
-    where no friction is returned: 3.9e-3;
-  - steppers that reproduce NEMO (its UP3 transport included), Veros or MITgcm.
-  The model warns and names the setting in the last two cases.
+  by default) gives the momentum it cuts to the slower layers of the column and its
+  energy to the heat since 2026-12-29; lost is only what a column has above the
+  ceiling in its depth mean.
+- KNOWN, options of the lat-lon ocean that are off by default and leave energy out.
+  Change of heat plus mechanical energy of an uneven 48x96 ocean with a 0.5 m/s jet
+  over 6 h, which exchanges 5e-2 W/m2 between flow and water
+  (`.physics-validator/ocean_polar_filter/optional_settings.py`):
+
+  | setting | W/m2 | the model warns |
+  |---|---|---|
+  | default | 4.5e-5 | |
+  | `momentum_advection="flux_form"` (upwind) | -8.2e-5 | no |
+  | `"weno5"`, `"weno7"`, `"weno9"` | 7.2e-5, 7.7e-5, 8.2e-5 | no |
+  | `adaptive_implicit_vertadv` | 5.0e-5 | no |
+  | the same with `vertical_momentum_scheme="nemo_advective"` | 3.9e-3 | yes |
+  | `frictional_heating=False` | 3.8e-3 | no, asked for |
+  | `pgf_quadrature="cell_integral"` | -5.6e-3 | yes |
+  | `pgf_quadrature="nemo_trapezoid"` | 4.9e-3 | yes |
+  | Veros stepper (`veros_faithful_v1`) | 8e-4, of an exchange of 7e-3 | yes |
+  | MITgcm stepper (`mitgcm_v1`) | -2.2, all of it heat | yes |
+
+  The NEMO stepper (its UP3 momentum transport included) runs only in NEMO's GYRE
+  setup, with layers that do not follow the sea level: 6 h without forcing lose
+  9 W/m2 of heat and 8e-2 W/m2 of mechanical energy
+  (`.physics-validator/ocean_polar_filter/nemo_gyre_budget.py`).  These steppers
+  exist to match the other model step by step and are not for climate runs.  With
+  `prescribed_flow` the flow is held by hand and has no energy budget.
 - The polar filter of the lat-lon ocean made heat, FIXED 2026-12-29.  `run_omip.py`
   switches it on for the global lat-lon ocean.  It restored the plain mean of each
   row's wet cells, but over an uneven floor or surface the cells of a row hold
   different amounts of water: 3.8 W/m2 of heat made and 1.5e-4 of the salt lost per
   year in the first 8 hours of a 48x96 ocean that starts out of balance (20 minute
-  steps).  Each row now keeps its water, heat and salt to round-off, and the energy
+  steps).  Each row now keeps its water, heat, salt and transport to round-off, and the energy
   the filter takes from the motion is heat of the row: heat plus mechanical energy
   change by 7e-6 W/m2 in the same run
   (`.physics-validator/ocean_polar_filter/budget.py`,
@@ -1181,7 +1197,9 @@ diagnostics; see "Known debt"):
     on it when it moves the sea level.  Changing the force instead moved water at
     rest (0.15 m/s beside a cut-cell ridge with 700 m layers), so the force stays
     and the column's heat pays for that work (`column_pressure_excess`).  The error
-    is second order in the layer thickness, whatever the time step.
+    is second order in the layer thickness, whatever the time step.  With it the work
+    on any volumes that two columns exchange is the energy they release, to 1e-12
+    over any floor (`tests/ocean/unit/test_column_pressure_excess.py`).
   - The equation of state took the true pressure.  The potential energy of a
     Boussinesq ocean exists only for `rho_0 g` times the depth (Young 2010); the
     0.5-1 % more made 1-2 % of the exchange, in the spectral ocean 0.3 %.

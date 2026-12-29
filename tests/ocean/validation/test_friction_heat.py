@@ -166,6 +166,26 @@ def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
     assert abs(gained - lost) < 1e-3 * lost, (gained / lost, lost / start)
 
 
+def test_velocity_ceiling_moves_momentum_to_slower_layers():
+    """One step with the ceiling against one without: no wind above it, and the
+    column keeps its momentum, of which a plain clip loses part."""
+    from legoesm.ocean.dynamics.ocean_model import OceanModel
+    z = create_ocean_z_star(8, H_max=4000.0)
+    model, s, grid, *_ = _cube(z)
+    s = s._replace(u=s.u.replace(data=s.u.data + 4e-4))
+    capped = OceanModel(grid, z, model.config._replace(**CEILING))
+    a, b = model.step(s, DT), capped.step(s, DT)
+    h = compute_layer_thickness(a.eta.data, a.H_bathy.data, z, min_water_column_m=1.0)
+    limit = CEILING["velocity_ceiling"]
+    assert float(jnp.max(jnp.abs(a.u.data))) > 1.3 * limit
+    cut = jnp.sum(h * (a.u.data - jnp.clip(a.u.data, -limit, limit)), -1)
+    assert float(jnp.max(jnp.abs(cut))) > 1e-3 * limit * 4000.0        # what a clip loses
+    for q, r in ((a.u.data, b.u.data), (a.v.data, b.v.data)):
+        assert float(jnp.max(jnp.abs(r))) <= limit * (1.0 + 1e-12)
+        np.testing.assert_allclose(jnp.sum(h * r, -1), jnp.sum(h * q, -1),
+                                   atol=1e-12 * limit * 4000.0)
+
+
 @pytest.mark.parametrize("core,kw", [
     (_mpas, {}), (_latlon, {}), (_latlon, dict(adaptive_implicit_vertadv=True))],
     ids=["mpas", "latlon", "latlon-implicit"])
@@ -420,6 +440,8 @@ def test_a_step_that_cannot_account_for_friction_says_so():
     with pytest.warns(UserWarning, match="eddies' transport releases is not returned"):
         _latlon(z, gm_redi=GMRediConfig(slope_scheme="nemo_iso_lap",
                                         gm_bolus_advection="through_fct"))
+    with pytest.warns(UserWarning, match="does not give the flow the energy"):
+        _latlon(z, pgf_quadrature="cell_integral")
     with warnings.catch_warnings():      # the default has nothing to declare
         warnings.simplefilter("error")
         _latlon(z)

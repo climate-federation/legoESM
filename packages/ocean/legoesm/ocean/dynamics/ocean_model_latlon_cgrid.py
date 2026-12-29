@@ -3211,7 +3211,8 @@ def _exchange_and_surface_loss(state, state_new, pressure, transport_vel, h, for
       ``transport_vel``, the flow gains it at the mean velocity of the step (a
       first-order time error);
     * less the work the depth-mean flow gets from the part of the column's mean
-      pressure that no water gave (:func:`column_pressure_excess`);
+      pressure that no water gave (:func:`column_pressure_excess`), for the default
+      pressure force (``warn_if_friction_is_lost`` names the others);
     * the surface-wave solver (:func:`free_surface_loss`).  Its rotation is
       counted as the energy-conserving pair operator, so work another
       ``barotropic_coriolis`` does counts as loss too.  A rigid lid damps no
@@ -16626,8 +16627,13 @@ class LatLonCGridOceanModel:
           moving water of unlike density raises, is heat of the same row
           (``frictional_heating``).
 
-        Rows whose passband holds every wave keep their bits.  A layer below the
-        floor holds no water: it is neither filtered nor seen by the filter.
+        Rows whose passband holds every wave keep their bits, unless the filter
+        changed the layers beside them (the v faces next to the first filtered
+        row).  A layer below the floor holds no water: it is neither filtered nor
+        seen by the filter.
+
+        With ``prescribed_flow`` only ``T`` and ``S`` are filtered, and the energy of
+        lifting water is not returned: a flow held by hand has no energy budget.
 
         Dynamical caveat: filtering prognostic ``u``/``v``/``eta`` every step is a
         standard polar-filter practice but the latitude-dependent zonal filter does
@@ -16697,10 +16703,10 @@ class LatLonCGridOceanModel:
             filled = jnp.where(h1 > 0.0, q64, per(row(h1 * q64), water))
             new = jnp.asarray(fourier_filter_3d(filled.astype(q.dtype), _grid, fmask), f64)
             new = new + per(row(h1 * (q64 - new)), water)
+            new = jnp.where(jnp.any(fmask < 1.0, axis=1)[:, None, None], new, q64)
             new = new + per(jnp.sum(row((h0 - h1) * q64), axis=-1, keepdims=True),
                             jnp.sum(water, axis=-1, keepdims=True))
-            cut = jnp.any(fmask < 1.0, axis=1)[:, None, None]
-            return jnp.where(cut & (h1 > 0.0), new, q64)
+            return jnp.where(h1 > 0.0, new, q64)
 
         def thickness(eta):
             return land * compute_layer_thickness(
@@ -16717,7 +16723,9 @@ class LatLonCGridOceanModel:
         eta = eta0 = state.eta.data
         if not pinned:
             eta = filtered(eta0[..., None], mask_c, land, land)
-            low = jnp.minimum(eta0, cfg.min_water_column_m - state.H_bathy.data)[..., None]
+            depth = jnp.asarray(state.H_bathy.data, f64)      # floor: above it once stored too
+            low = jnp.minimum(eta0, cfg.min_water_column_m - depth
+                              + jnp.finfo(eta0.dtype).eps * depth)[..., None]
             short, spare = (land * jnp.maximum(d, 0.0) for d in (low - eta, eta - low))
             eta = (eta + short - spare * per(row(short), row(spare)))[..., 0].astype(eta0.dtype)
         h0, h1 = thickness(eta0), thickness(eta)
