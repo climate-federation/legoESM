@@ -1447,6 +1447,12 @@ class MorrisonConfig(NamedTuple):
     # (:1591-1621).  False (default) = the density with the vapour, and number and mass
     # limited alike (user decision 2026-10-21, S10.6 10a).  CAM6 MG2 mode only.
     mg2_cam_inputs: bool = False
+    # The number of fall sub-steps of rain, snow and cloud ice comes from MG2's CAP of the
+    # fall speed, a function of the air density (APPENDED AT THE TUPLE END, positional ABI),
+    # so no trace and no residue can make it jump (RULE 5; KNOWN DIFFERENCE in
+    # _warm_rain.mg2_fall_speed_cap).  False = MG2's own number, from the fastest level.
+    # CAM6 MG2 mode with sed_cfl_substeps only; graupel and droplets keep their own.
+    sed_cfl_substeps_from_cap: bool = True
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1763,6 +1769,7 @@ def apply_microphysics_experiment_flags(
     thompson_aerosol: ThompsonAerosolConfig | None = None,
     thompson: ThompsonConfig | None = None,
     morrison_mg2_cam_inputs: bool | None = None,
+    morrison_sed_cfl_substeps_from_cap: bool | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -2023,6 +2030,16 @@ def apply_microphysics_experiment_flags(
                 "morrison_mg2_cam_inputs is only read by the morrison "
                 f"scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(mg2_cam_inputs=morrison_mg2_cam_inputs)
+    if morrison_sed_cfl_substeps_from_cap is not None:
+        if not isinstance(morrison_sed_cfl_substeps_from_cap, bool):
+            raise TypeError("morrison_sed_cfl_substeps_from_cap must be a bool, got "
+                            f"{morrison_sed_cfl_substeps_from_cap!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_sed_cfl_substeps_from_cap is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            sed_cfl_substeps_from_cap=morrison_sed_cfl_substeps_from_cap)
     if morrison_cirrus_mixed_phase_standin is not None:
         if morrison_cirrus_mixed_phase_standin not in CIRRUS_MIXED_PHASE_STANDINS:
             raise ValueError(

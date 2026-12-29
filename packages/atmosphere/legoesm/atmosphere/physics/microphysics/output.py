@@ -237,6 +237,7 @@ def sedimentation_tendency(
     return_substeps: bool = False,
     dz_floor: bool = True,
     count_width: float = 0.0,
+    count_speed: jax.Array | None = None,
 ) -> jax.Array | tuple:
     """Compute sedimentation tendency from vertical flux divergence.
 
@@ -295,6 +296,11 @@ def sedimentation_tendency(
         RULE 5 width [sub-steps] of the jump of the whole-number count, see
         :func:`fading_substep`; read only with ``n_substeps_max > 1``.  0 =
         the reference's whole number.
+    count_speed : jax.Array, optional
+        Upper bound of ``V_t`` and ``cfl_speed`` that sets the sub-step count
+        in their place; read only with ``n_substeps_max > 1``.  With the
+        reference's cap of the fall speed (:func:`_warm_rain.mg2_fall_speed_cap`)
+        the count depends on the grid and the air density alone.
     return_substeps : bool, default False
         Append the per-column REQUIRED sub-step count ``(ncol,)`` int32
         (``1 + floor(max_k V dt/dz)``, NOT clipped to ``n_substeps_max``) to
@@ -317,7 +323,7 @@ def sedimentation_tendency(
         return _sedimentation_substepped(
             q_pos, rho, V_t, dz, dt, return_surface_flux, extra_sink,
             int(n_substeps_max), cfl_speed, return_substeps, dz_floor,
-            count_width)
+            count_width, count_speed)
     flux = V_t * q_pos * rho  # (ncol, nlev) outgoing flux density [kg/m^2/s]
 
     if dt is not None:
@@ -396,9 +402,10 @@ def fading_substep(speeds, per_speed, nstep, n_max, width):
     inside the band takes a share of the reference's own jump.  Outside it the
     result is bit for bit the hard one, as in a non-finite column and at the
     static cap ``n_max`` (no room for one more, and no jump: the count stays
-    clipped).  C itself is MG2's and may jump: a trace of rain or snow (1e-18
-    kg/kg in the precipitation) sets the count of its column like any other
-    level, and its fall speed follows the size of a residue.
+    clipped).  With the actual fall speeds C itself may jump: a trace of rain or
+    snow (1e-18 kg/kg in the precipitation) sets the count of its column like any
+    other level, and its fall speed follows the size of a residue
+    (:func:`_warm_rain.mg2_fall_speed_cap` cures that).
     """
     validate_smoothing_width("fall sub-step count width", width)
     if width > 1.0:
@@ -424,7 +431,7 @@ def fading_substep(speeds, per_speed, nstep, n_max, width):
     "return_surface_flux", "n_max", "return_substeps", "dz_floor", "count_width"))
 def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
                               extra_sink, n_max, cfl_speed, return_substeps,
-                              dz_floor=True, count_width=0.0):
+                              dz_floor=True, count_width=0.0, count_speed=None):
     """MG2 ``micro_mg2_0.F90`` sedimentation loop (see caller docstring).
 
     Static-shape ``lax.fori_loop`` over ``n_max`` with sub-steps beyond a
@@ -434,7 +441,9 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     """
     dz_safe = jnp.clip(dz, 1.0, None) if dz_floor else dz
     dt = jnp.maximum(dt, 1.0e-12)
-    v_cfl = V_t if cfl_speed is None else jnp.maximum(V_t, cfl_speed)
+    speeds = ((count_speed,) if count_speed is not None else
+              (V_t,) if cfl_speed is None else (V_t, cfl_speed))
+    v_cfl = speeds[0] if len(speeds) == 1 else jnp.maximum(*speeds)
     cfl = jnp.max(v_cfl * dt / dz_safe, axis=1, keepdims=True)  # (ncol, 1)
     # A non-finite CFL reports the ceiling (it is not a runnable column) and
     # runs the full cap; a negative speed cannot report a negative count.
@@ -453,8 +462,7 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     # test: mixed precision, f32 state under JAX_ENABLE_X64).
     _dtype = q_pos.dtype
     extra, slow = (jnp.asarray(x, _dtype) for x in fading_substep(
-        (V_t,) if cfl_speed is None else (V_t, cfl_speed), dt / dz_safe, nstep, n_max,
-        count_width))
+        speeds, dt / dz_safe, nstep, n_max, count_width))
     V_t = V_t * slow
     dt_s = (dt / nstep).astype(_dtype)
     reserve = ((extra_sink * dt).astype(_dtype)

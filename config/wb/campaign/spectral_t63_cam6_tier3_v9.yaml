@@ -303,6 +303,9 @@ classical:
       # The number of fall sub-steps jumps at whole numbers, as in every WB run so
       # far; the library smooths the jump by default since 2026-12-28.
       sed_cfl_substeps_width: 0.0
+      # That number comes from the fastest level, as in every WB run so far; by the
+      # library's default it comes from MG2's cap of the fall speed.
+      sed_cfl_substeps_from_cap: false
       nc_from_aerosol: true
       hard_saturation_adjustment: false
       liquid_from_closure: true

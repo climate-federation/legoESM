@@ -5444,6 +5444,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
                         _ExpCfg._field_defaults["morrison_mg2_snow_accretes_rain"])
     _mg2_cam = getattr(config, "morrison_mg2_cam_inputs",
                        _ExpCfg._field_defaults["morrison_mg2_cam_inputs"])
+    _from_cap = getattr(config, "morrison_sed_cfl_substeps_from_cap",
+                        _ExpCfg._field_defaults["morrison_sed_cfl_substeps_from_cap"])
     for _nm, _v in (("morrison_sed_cfl_substeps", _sed_sub),
                     ("morrison_sed_cfl_substeps_strict", _sed_strict),
                     ("morrison_do_graupel", _graupel),
@@ -5452,7 +5454,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
                     ("morrison_specified_nc_droplet_sedimentation", _sed_spec),
                     ("morrison_mg2_snow_accretes_ice", _acc_ice),
                     ("morrison_mg2_snow_accretes_rain", _acc_rain),
-                    ("morrison_mg2_cam_inputs", _mg2_cam)):
+                    ("morrison_mg2_cam_inputs", _mg2_cam),
+                    ("morrison_sed_cfl_substeps_from_cap", _from_cap)):
         if not isinstance(_v, bool):
             raise TypeError(f"{_nm} must be a bool, got {_v!r}")
     if not isinstance(_sed_max, int) or isinstance(_sed_max, bool) or _sed_max < 1:
@@ -5485,6 +5488,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
         "morrison_mg2_snow_accretes_rain"] else _acc_rain)
     _mg2_cam = (None if _mg2_cam is _ExpCfg._field_defaults[
         "morrison_mg2_cam_inputs"] else _mg2_cam)
+    _from_cap = (None if _from_cap is _ExpCfg._field_defaults[
+        "morrison_sed_cfl_substeps_from_cap"] else _from_cap)
     _standin = getattr(config, "morrison_cirrus_mixed_phase_standin",
                        _ExpCfg._field_defaults["morrison_cirrus_mixed_phase_standin"])
     _standin = (None if _standin == _ExpCfg._field_defaults[
@@ -5506,7 +5511,7 @@ def thread_morrison_scalars(config, scheme, micro_config):
             and _wrs is None and _incloud is None and _prog_nc is None
             and _sed_spec is None and _cirrus is None and _relvar is None
             and _acc_ice is None and _acc_rain is None and _standin is None
-            and _ni_cap is None and _mg2_cam is None):
+            and _ni_cap is None and _mg2_cam is None and _from_cap is None):
         return micro_config
     from legoesm.atmosphere.physics.microphysics.config import (
         apply_microphysics_experiment_flags,
@@ -5526,7 +5531,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
         morrison_cirrus_mixed_phase_standin=_standin,
         morrison_cirrus_number_cap=_ni_cap,
         morrison_mg2_snow_accretes_ice=_acc_ice,
-        morrison_mg2_cam_inputs=_mg2_cam)
+        morrison_mg2_cam_inputs=_mg2_cam,
+        morrison_sed_cfl_substeps_from_cap=_from_cap)
 
 
 def resolve_lwf_bound_width(config):

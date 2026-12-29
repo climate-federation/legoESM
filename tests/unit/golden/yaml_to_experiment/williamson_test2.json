@@ -447,6 +447,7 @@
   "morrison_relvar_scheme": "cam6_clubb",
   "morrison_rime_coeff": 1.0,
   "morrison_sed_cfl_substeps": true,
+  "morrison_sed_cfl_substeps_from_cap": true,
   "morrison_sed_cfl_substeps_max": 256,
   "morrison_sed_cfl_substeps_strict": false,
   "morrison_sed_cfl_substeps_width": 0.1,

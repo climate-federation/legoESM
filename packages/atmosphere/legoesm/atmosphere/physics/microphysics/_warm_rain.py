@@ -1404,13 +1404,16 @@ def mg2_ice_sedimentation(q_i, N_i_kg, icldm, rho, p_half, dt, n_substeps_max, c
     on = mg2_presence(q_ic, presence_top)
     n0 = mg2_presence(q_i, presence_top) * jnp.maximum(N_i_kg, 0.0)
     f, fn = on * g * rho * vt, on * g * rho * vn
+    f_count = (g * rho * mg2_fall_speed_cap("ice", rho, config)
+               if config.sed_cfl_substeps_from_cap else None)
     dqi, dn, dqv, sfc, nstep_req = mg2_cloud_fallout(
         q_i, n0, f, fn, icldm, p_half, dt, n_substeps_max,
-        config.sed_cfl_substeps_width)
+        config.sed_cfl_substeps_width, f_count)
     return dqi, dn, dqv, -constants.L_s * dqv / constants.c_pd, sfc, nstep_req  # latent-ok: MG2 oracle constant (xxls)
 
 
-def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_width=0.0):
+def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_width=0.0,
+                      f_count=None):
     """MG2 sub-stepped fallout of a cloud species, droplets or ice
     (micro_mg2_0.F90:2232-2316 ice, :2319-2377 droplets): mass ``c0``
     [kg/kg] and number ``n0`` [1/kg], grid means; ``f``, ``fn`` the mass- and
@@ -1418,7 +1421,8 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_wid
     species' cloud fraction.  ``nstep = 1 + floor(max_k max(f, fn)/pdel *
     dt)`` per column, clipped to ``n_substeps_max``, its jump smoothed over
     ``count_width`` sub-steps (:func:`fading_substep`; 0 = MG2's whole
-    number); flux ``F = f c``; level k gains ``d F(k-1)`` with
+    number); ``f_count``, an upper bound of ``f`` and ``fn``, sets the number in
+    their place (:func:`mg2_fall_speed_cap`); flux ``F = f c``; level k gains ``d F(k-1)`` with
     ``d = min(cldm(k)/cldm(k-1), 1)``; the inflow share ``(1-d) F(k-1)``
     falling into clear air becomes vapour.  Returns ``(dq, dn, dq_v,
     sfc_flux, nstep_required)`` [kg/kg/s, 1/(kg s), kg/kg/s, kg/(m^2 s),
@@ -1430,10 +1434,11 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_wid
     # last bits of MG2's result.
     dt = float(dt) if isinstance(dt, (int, float)) else jnp.asarray(dt, q_c.dtype)
     pdel = p_half[:, 1:] - p_half[:, :-1]
-    courant = jnp.max(jnp.maximum(fc, fnc) / pdel, axis=1) * dt
+    setters = (fc, fnc) if f_count is None else (f_count,)
+    courant = jnp.max((jnp.maximum(fc, fnc) if f_count is None else f_count) / pdel, axis=1) * dt
     nstep_req = 1 + jnp.floor(courant).astype(jnp.int32)
     nsub = jnp.clip(nstep_req, 1, n_substeps_max)[:, None]
-    extra, slow = fading_substep((fc, fnc), dt / pdel, nsub, n_substeps_max, count_width)
+    extra, slow = fading_substep(setters, dt / pdel, nsub, n_substeps_max, count_width)
     fc, fnc = fc * slow, fnc * slow
     inv = 1.0 / nsub.astype(q_c.dtype)
     ratio = jnp.minimum(lcldm[:, 1:] / lcldm[:, :-1], 1.0)
@@ -3083,6 +3088,25 @@ def mg2_rain_fall_speeds(lamr, rho, config):
     umr = jnp.minimum(config.fall_a_r * (math.gamma(4.0 + config.fall_b_r) / 6.0) * lam_b * rhof, cap)
     unr = jnp.minimum(config.fall_a_r * math.gamma(1.0 + config.fall_b_r) * lam_b * rhof, cap)
     return umr, unr
+
+
+def mg2_fall_speed_cap(species, rho, config):
+    """The largest fall speed MG2 allows ``species`` ("rain", "snow", "ice") [m/s],
+    ``9.1 rhof`` or ``1.2 rhof``: the caps of :func:`mg2_rain_fall_speeds`,
+    :func:`mg2_snow_fall_speeds` and :func:`mg2_ice_fall_speeds`.  With
+    ``MorrisonConfig.sed_cfl_substeps_from_cap`` it sets the number of fall
+    sub-steps.
+
+    KNOWN DIFFERENCE from MG2, which sizes the number by the fastest level of the
+    column, from 1e-18 kg/kg on: there the fall speed of a trace follows the size of
+    a residue and jumps, the number with it, and then all tendencies of the column
+    (issue 3227).  The cap depends on the air density alone, so the number is a
+    smooth-edged function of the grid and the density
+    (:func:`output.fading_substep`) and no amount can move it.  The speeds stay
+    MG2's, and a number that is large enough for the cap is large enough for them.
+    @@GAP@@"""
+    cap = {"rain": _UMR_FALL_CAP, "snow": _MG2_SNOW_VT_CAP, "ice": _MG2_ICE_VT_CAP}[species]
+    return cap * safe_pow(config.rho_su / rho, _FALL_RHO_EXPONENT)
 
 
 def mg2_presence_at(q, threshold, top):

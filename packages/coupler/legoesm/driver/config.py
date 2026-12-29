@@ -3071,6 +3071,11 @@ class ExperimentConfig(NamedTuple):
     # set by the slope and freezes into the snow.  Reads saturated_area and topographic_slope
     # from the surface file; MultiLayerLandConfig.surface_water_scheme.
     land_surface_water_scheme: str = "pond"
+    # MorrisonConfig.sed_cfl_substeps_from_cap: the number of fall sub-steps of rain, snow and
+    # cloud ice from MG2's cap of the fall speed instead of the column's fastest level, whose
+    # speed jumps where it holds a trace; False = MG2.  Read only in the CAM6 MG2 mode
+    # (morrison_warm_rain_incloud).
+    morrison_sed_cfl_substeps_from_cap: bool = True
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6536,7 +6541,8 @@ class ExperimentConfig(NamedTuple):
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
                     "morrison_mg2_snow_accretes_ice",
-                    "morrison_mg2_snow_accretes_rain", "morrison_mg2_cam_inputs"):
+                    "morrison_mg2_snow_accretes_rain", "morrison_mg2_cam_inputs",
+                    "morrison_sed_cfl_substeps_from_cap"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")
@@ -7513,6 +7519,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps_max=amip_cfg.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=amip_cfg.morrison_sed_cfl_substeps_strict,
             morrison_sed_cfl_substeps_width=amip_cfg.morrison_sed_cfl_substeps_width,
+            morrison_sed_cfl_substeps_from_cap=amip_cfg.morrison_sed_cfl_substeps_from_cap,
             morrison_do_graupel=amip_cfg.morrison_do_graupel,
             unfused_radiation=getattr(amip_cfg, 'unfused_radiation', False),
             diurnal_cycle=amip_cfg.diurnal_cycle,
@@ -7786,6 +7793,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps_max=self.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=self.morrison_sed_cfl_substeps_strict,
             morrison_sed_cfl_substeps_width=self.morrison_sed_cfl_substeps_width,
+            morrison_sed_cfl_substeps_from_cap=self.morrison_sed_cfl_substeps_from_cap,
             morrison_do_graupel=self.morrison_do_graupel,
             diurnal_cycle=self.diurnal_cycle,
             co2_ppmv=self.co2_ppmv,

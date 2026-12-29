@@ -267,6 +267,7 @@ class AMIPExperimentConfig(NamedTuple):
     # Segment-tail saturation adjustment switch width (microphysics none);
     # mirrors ExperimentConfig.sat_adjust_rh_width.
     sat_adjust_rh_width: float = SEGMENT_SAT_ADJUST_RH_WIDTH
+    morrison_sed_cfl_substeps_from_cap: bool = True  # fall sub-steps from MG2's cap of the fall speed; False = MG2
 
 
 def config_to_dict(config) -> dict:

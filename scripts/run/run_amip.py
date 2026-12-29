@@ -3499,6 +3499,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="RULE 5 width [sub-steps] of the jump of the "
                              "whole-number fall sub-step counts; 0 = MG2's "
                              "whole numbers.")
+    parser.add_argument("--morrison-sed-cfl-substeps-from-cap",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_sed_cfl_substeps_from_cap"],
+                        dest="morrison_sed_cfl_substeps_from_cap",
+                        help="The number of fall sub-steps of rain, snow and cloud ice "
+                             "comes from MG2's cap of the fall speed; "
+                             "--no-morrison-sed-cfl-substeps-from-cap takes MG2's own, "
+                             "from the column's fastest level.")
     parser.add_argument("--morrison-sed-cfl-substeps-strict", action="store_true",
                         default=False, dest="morrison_sed_cfl_substeps_strict",
                         help="With --morrison-sed-cfl-substeps: abort the run "
@@ -4503,6 +4512,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_sed_cfl_substeps=args.morrison_sed_cfl_substeps,
         morrison_sed_cfl_substeps_max=args.morrison_sed_cfl_substeps_max,
         morrison_sed_cfl_substeps_width=args.morrison_sed_cfl_substeps_width,
+        morrison_sed_cfl_substeps_from_cap=args.morrison_sed_cfl_substeps_from_cap,
         morrison_sed_cfl_substeps_strict=args.morrison_sed_cfl_substeps_strict,
         morrison_do_graupel=args.morrison_do_graupel,
         morrison_warm_rain_incloud=args.morrison_warm_rain_incloud,
