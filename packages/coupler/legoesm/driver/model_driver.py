@@ -2731,11 +2731,12 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                 raise ValueError(f"land_snow_albedo_scheme='snicar': {_sd_path} has missing values "
                                  "in soot_deposition or dust_deposition; the snow there would stay clean")
         if cfg.surface_water_scheme == "clm5":
-            _wet = (_gsd.saturated_area_monthly, _gsd.slope_deg)
-            if any(x is None or not np.isfinite(np.asarray(x)).all() for x in _wet):
+            _wet = ((_gsd.saturated_area_monthly, 1.0), (_gsd.slope_deg, 90.0))
+            if any(x is None or not ((np.asarray(x) >= 0.0) & (np.asarray(x) <= most)).all()
+                   for x, most in _wet):                       # NaN fails both
                 raise ValueError(
-                    f"land_surface_water_scheme='clm5': {_sd_path} has no saturated_area and "
-                    "topographic_slope, or gaps in them. Add them with "
+                    f"land_surface_water_scheme='clm5': {_sd_path} has no saturated_area (0 to 1) "
+                    "and topographic_slope (0 to 90 degrees), or gaps in them. Add them with "
                     "scripts/data/build_cam6_plants_surfdata.py --slope.")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and

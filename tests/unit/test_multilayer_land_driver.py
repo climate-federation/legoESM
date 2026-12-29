@@ -1256,7 +1256,8 @@ def test_surface_water_reaches_the_tile_and_refuses_a_file_without_its_fields(mo
     tile = lambda c: build_multilayer_land_tile(c, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
     assert tile(cfg)["cfg"].surface_water_scheme == "pond"
     area, slope = np.full((12, 3), 0.1), np.ones(3)
-    for wet in ((None, slope), (area, None), (np.where(area == area[0, 0], np.nan, 0.0), slope), (area, slope)):
+    for wet in ((None, slope), (area, None), (area * np.nan, slope), (area + 1.0, slope), (area, -slope),
+                (area, slope)):
         def loader(*args, wet=wet, **kwargs):
             cfg, params, gsd = fake(*args, **kwargs)
             return cfg, params, SimpleNamespace(**vars(gsd), saturated_area_monthly=wet[0], slope_deg=wet[1])
@@ -1265,7 +1266,7 @@ def test_surface_water_reaches_the_tile_and_refuses_a_file_without_its_fields(mo
         if wet[0] is area and wet[1] is slope:
             assert tile(on)["cfg"].surface_water_scheme == "clm5"
         else:
-            with pytest.raises(ValueError, match="no saturated_area and topographic_slope, or gaps"):
+            with pytest.raises(ValueError, match="no saturated_area .* and topographic_slope"):
                 tile(on)
 
 

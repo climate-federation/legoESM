@@ -195,36 +195,49 @@ def test_standing_water_freezes_by_the_heat_the_soil_draws(smoothing):
         assert float(left[2]) == 0.0 and float(heat[2]) < float(draws[2])
 
 
+def _freezing_under_a_flux(canopy_skin, n=4800):
+    """Water on frozen ground under surface fluxes from -20 to 1500 W/m2, over no, little and
+    much snow, one step: the solve with and without the water, and what a check needs.  The
+    skin's cap is made narrow (1e-3 K), so that the heat of the water can cross it."""
+    grid, T, theta, hc, tc = _column_inputs()
+    tc = tc._replace(snow_skin_cap_width_K=1e-3)
+    T, theta = jnp.tile(T[1], (n, 1)), jnp.full((n, theta.shape[1]), 0.3)
+    swe = jnp.tile(jnp.array([0.0, 3.0, 8.0, 40.0]), n // 4)
+    pack = seed_snow_state(swe, T[:, 0] - 2.0)
+    f = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo)
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    water, cover, dt, lam = jnp.full(n, 2e-2), jnp.full(n, 0.3), 450.0, 15.0
+    G, ref = jnp.linspace(-20.0, 1500.0, n), T[:, 0]
+    run = lambda **kw: solve_snow_soil_thermal(
+        pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, dt, linear=True,
+        surface_conductance=jnp.full(n, lam), return_robin_flux=True,
+        T_snow_top_ref=ref, skin_ref=ref if canopy_skin else None, **kw)
+    dry, (Ts, Tg, robin, left) = run(), run(pond=(water, cover, 0.0))
+    heat = RHO_W * constants.L_f * (water - left) / dt
+    Cg = compute_heat_capacity(theta, hc, tc) * grid.dz
+    gained = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(Cg * (Tg - T), -1)
+    top = snow_skin_cap(Ts[:, 0], tc.snow_skin_cap_width_K) if canopy_skin else Ts[:, 0]
+    from legoesm.land.soil_thermal import compute_thermal_conductivity
+    k = compute_thermal_conductivity(theta, hc, tc)[:, 0]
+    draws = cover * jnp.maximum(TF - Tg[:, 0], 0.0) / (0.5 * water / tc.k_water + grid.z_node[0] / k)
+    return dict(heat=heat, draws=draws, gained=gained, given=(G - robin + heat + tc.Q_geothermal) * dt,
+                robin=robin, skin=lam * (f * top + (1.0 - f) * Tg[:, 0] - ref),
+                dry_top=dry[0][:, 0], top=Ts[:, 0], swe=swe)
+
+
 @pytest.mark.parametrize("canopy_skin", [False, True])
 def test_heat_of_freezing_water_and_the_surface_flux_answer_each_other(canopy_skin):
     """With a surface flux that depends on the temperature the freezing water has warmed: the
     column gains what the flux it took and the water give, the flux is the one of the final
-    skin, held at freezing over melting snow, and the water gives what the final soil draws."""
-    grid, T, theta, hc, tc = _column_inputs()
-    T = T.at[3].set(T[1])
-    swe = jnp.array([0.0, 3.0, 40.0, 3.0])
-    pack = seed_snow_state(swe, T[:, 0] - 2.0)
-    f = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo)
-    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
-    water, cover, dt, lam = jnp.full(4, 2e-2), jnp.full(4, 0.3), 450.0, 15.0
-    G, ref = jnp.array([-20.0, -20.0, 200.0, 900.0]), T[:, 0]
-    Ts, Tg, robin, left = solve_snow_soil_thermal(
-        pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, dt, linear=True,
-        surface_conductance=jnp.full(4, lam), return_robin_flux=True,
-        T_snow_top_ref=ref, skin_ref=ref if canopy_skin else None, pond=(water, cover, 0.0))
-    heat = RHO_W * constants.L_f * (water - left) / dt
-    Cg = compute_heat_capacity(theta, hc, tc) * grid.dz
-    gained = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(Cg * (Tg - T), -1)
-    np.testing.assert_allclose(gained, (G - robin + heat + tc.Q_geothermal) * dt, rtol=1e-9, atol=1e-4)
-    assert (heat[:3] > 1.0).all() and (jnp.abs(robin) > 1.0).all()
-    top = snow_skin_cap(Ts[:, 0], tc.snow_skin_cap_width_K) if canopy_skin else Ts[:, 0]
-    np.testing.assert_allclose(robin, lam * (f * top + (1.0 - f) * Tg[:, 0] - ref), rtol=1e-8)
-    from legoesm.land.soil_thermal import compute_thermal_conductivity
-    k = compute_thermal_conductivity(theta, hc, tc)[:, 0]
-    draws = cover * jnp.maximum(TF - Tg[:, 0], 0.0) / (0.5 * water / tc.k_water + grid.z_node[0] / k)
-    np.testing.assert_allclose(heat[:3], draws[:3], rtol=1e-6)
-    if canopy_skin:
-        assert float(Ts[3, 0]) > TF + 0.5, Ts[:, 0]        # the cap is at work
+    skin, held at freezing over melting snow, and the water gives what the final soil draws,
+    also where its heat takes the snow top, which gets less of the flux, off the cap."""
+    x = _freezing_under_a_flux(canopy_skin)
+    np.testing.assert_allclose(x["gained"], x["given"], rtol=1e-9, atol=1e-4)
+    np.testing.assert_allclose(x["robin"], x["skin"], rtol=1e-7, atol=1e-7)
+    np.testing.assert_allclose(x["heat"], x["draws"], rtol=1e-6, atol=1e-6)
+    freezes = np.asarray(x["heat"]) > 5.0
+    crosses = freezes & (np.asarray(x["swe"]) > 0) & (np.asarray(x["dry_top"]) > TF) & (np.asarray(x["top"]) < TF - 1e-3)
+    assert freezes.sum() > 1000 and (crosses.sum() > 5 or not canopy_skin), (freezes.sum(), crosses.sum())
 
 
 def test_ice_joins_the_base_of_the_pack_with_its_mass_heat_and_thickness():

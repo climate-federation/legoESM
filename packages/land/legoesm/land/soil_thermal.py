@@ -300,6 +300,9 @@ def moisture_fusion_heat_source(
 # hundred K wide leave < 1e-9 K before the closing Newton step.  A loop count,
 # never config.
 _ENTHALPY_BISECTION_STEPS = 40
+# Newton steps for the heat of water that freezes on the ground under a skin held at freezing:
+# one leaves 1e-5 of it where the snow top reaches the cap, two round-off.  Never config.
+_FREEZE_NEWTON_STEPS = 2
 
 
 def _sensible_base_and_split(theta, hydro_config, thermal_config):
@@ -875,17 +878,22 @@ def solve_snow_soil_thermal(
             G = _skin_flux(T_new)
         if pond is not None:
             answer = thomas_solve(a, diag, c, jnp.zeros_like(rhs).at[:, ns].set(1.0))
-            T_top, per_heat = T_new[:, ns], answer[:, ns]
-            if skin_ref is not None:                      # the surface flux answers the heat too
-                _, dG = jax.jvp(lambda q: _skin_flux(T_new + q[:, None] * answer),
-                                (jnp.zeros_like(left),), (jnp.ones_like(left),))
-                T_top, per_heat = T_top + G * dT_dG[:, ns], per_heat + dG * dT_dG[:, ns]
             across = pond_cover / (
                 0.5 * left / thermal_config.k_water + grid.z_node[0] / k_soil[:, 0])
-            cold = positive_part_c1(constants.T_freeze - T_top,
-                                    1.0 / _width if _width else jnp.inf)
-            gives = min_rel(across * cold / (1.0 + across * per_heat),
-                            left * _to_freeze / dt_sub, _width)
+            gives = jnp.zeros_like(left)
+            # The heat is what the soil draws at the temperature this heat leaves it at; exact at
+            # once in a linear column, Newton steps where the surface flux answers over the cap.
+            for _ in range(1 if skin_ref is None else _FREEZE_NEWTON_STEPS):
+                T_top, per_heat = T_new[:, ns], answer[:, ns]       # without the heat; per unit
+                if skin_ref is not None:
+                    G, dG = jax.jvp(lambda q: _skin_flux(T_new + q[:, None] * answer),
+                                    (gives,), (jnp.ones_like(gives),))
+                    T_top = T_top + (G - gives * dG) * dT_dG[:, ns]
+                    per_heat = per_heat + dG * dT_dG[:, ns]
+                cold = positive_part_c1(constants.T_freeze - T_top,
+                                        1.0 / _width if _width else jnp.inf)
+                gives = min_rel(across * cold / (1.0 + across * per_heat),
+                                left * _to_freeze / dt_sub, _width)
             T_new = T_new + gives[:, None] * answer
             left = left - gives * dt_sub / _to_freeze
             if skin_ref is not None:
