@@ -65,7 +65,7 @@ def ppm_edge_values_axis0(q):
 
 def ppm_edge_values(q_1d, blend_edges=False,
                      apply_fortran_xppm_boundary=False,
-                     n_interior=None):
+                     n_interior=None, between_cells=False):
     """4th-order edge values from cell averages along last-but-one axis.
 
     When ``blend_edges=True``, the boundary edges (inner-most halo to
@@ -104,6 +104,9 @@ def ppm_edge_values(q_1d, blend_edges=False,
         Number of interior cells along the swept axis when the strip
         has halo=2 padding (so ``M = n_interior + 4``).  Required when
         ``apply_fortran_xppm_boundary=True``.  Ignored otherwise.
+    between_cells : bool, default False
+        Limit each value to the range of the two cells it separates, as
+        Colella and Woodward (1984) do.  FV3 leaves this out (Iter-880).
 
     Returns
     -------
@@ -240,6 +243,9 @@ def ppm_edge_values(q_1d, blend_edges=False,
         q_hat = q_hat.at[..., n_int, :].set(face_alnm1)
         q_hat = q_hat.at[..., n_int + 1, :].set(face_aln)
 
+    if between_cells:
+        q_hat = jnp.clip(q_hat, jnp.minimum(q_1d[..., :-1, :], q_1d[..., 1:, :]),
+                         jnp.maximum(q_1d[..., :-1, :], q_1d[..., 1:, :]))
     return q_hat
 
 
@@ -282,7 +288,7 @@ def ppm_limit(q_bar, q_L, q_R):
 
 
 def _ppm_reconstruct_x(q_pad_h2, limiter=True,
-                       apply_fortran_xppm_boundary=False):
+                       apply_fortran_xppm_boundary=False, between_cells=False):
     """PPM reconstruction in x-direction.
 
     Parameters
@@ -312,7 +318,7 @@ def _ppm_reconstruct_x(q_pad_h2, limiter=True,
     q_hat = ppm_edge_values(
         q,
         apply_fortran_xppm_boundary=apply_fortran_xppm_boundary,
-        n_interior=n)
+        n_interior=n, between_cells=between_cells)
 
     # Parabola for cells 1..n+2 (interior cells in padded array)
     a_L = q_hat[..., :-1, :]   # left edge of each cell, (6, n+2, n)
@@ -330,7 +336,7 @@ def _ppm_reconstruct_x(q_pad_h2, limiter=True,
 
 
 def _ppm_reconstruct_y(q_pad_h2, limiter=True,
-                       apply_fortran_xppm_boundary=False):
+                       apply_fortran_xppm_boundary=False, between_cells=False):
     """PPM reconstruction in y-direction.
 
     Iter-891: forwards ``apply_fortran_xppm_boundary`` to
@@ -351,7 +357,7 @@ def _ppm_reconstruct_y(q_pad_h2, limiter=True,
     q_hat = ppm_edge_values(
         q_t,
         apply_fortran_xppm_boundary=apply_fortran_xppm_boundary,
-        n_interior=n)
+        n_interior=n, between_cells=between_cells)
 
     a_L = q_hat[..., :-1, :]
     a_R = q_hat[..., 1:, :]
@@ -435,10 +441,11 @@ def fv_flux_divergence(q, u, v, grid, limiter=True,
         Apply Colella-Woodward monotonicity limiter.
     dt : float or None
         Step of a forward update ``q + dt * tendency`` of a non-negative
-        ``q``.  The outflow of a cell is then limited to what it holds
+        ``q``.  The result is then non-negative at any Courant number:
+        interface values stay between the two cells they separate, and the
+        outflow of a cell is limited to what it holds
         (:func:`legoesm.core.positive_definite.flux_factor`, the exact
-        ``min``), so the result is non-negative at any Courant number.
-        None (default): no such limit.
+        ``min``).  None (default): neither.
     apply_fortran_xppm_boundary : bool, default False
         Iter-891 (parallel to iter-889 production-path plumbing).
         Forwards through to ``_ppm_reconstruct_x`` / ``_ppm_reconstruct_y``
@@ -462,17 +469,15 @@ def fv_flux_divergence(q, u, v, grid, limiter=True,
         apply_fortran_xppm_boundary
         and not bool(getattr(grid, "bounded_domain", False)))
 
+    positive = dt is not None
     q_pad = pad_halo(q, halo=2, interp_offsets=grid.halo_interp_offsets_h2)
+    if positive:  # beside a step the interpolated halo can dip below zero
+        q_pad = jnp.where(q_pad < 0.0, 0.0, q_pad)
     # Edge values of the parabolas on the two sides of each face.
     q_L_x, q_R_x = _ppm_reconstruct_x(
-        q_pad, limiter,
-        apply_fortran_xppm_boundary=effective_xppm_boundary)  # each (6, n+1, n)
+        q_pad, limiter, effective_xppm_boundary, between_cells=positive)  # each (6, n+1, n)
     q_L_y, q_R_y = _ppm_reconstruct_y(
-        q_pad, limiter,
-        apply_fortran_xppm_boundary=effective_xppm_boundary)  # each (6, n, n+1)
-    if dt is not None:  # beside a step an edge value can dip below zero
-        q_L_x, q_R_x, q_L_y, q_R_y = (
-            jnp.where(e < 0.0, 0.0, e) for e in (q_L_x, q_R_x, q_L_y, q_R_y))
+        q_pad, limiter, effective_xppm_boundary, between_cells=positive)  # each (6, n, n+1)
 
     # Volume flux through each face, the same for the two panels at an edge.
     across, along = _face_normal_winds(u, v, grid)
@@ -487,7 +492,7 @@ def fv_flux_divergence(q, u, v, grid, limiter=True,
            jnp.maximum(-vol_x[:, :-1], 0.0) * q_R_x[:, :-1],
            jnp.maximum(vol_y[:, :, 1:], 0.0) * q_L_y[:, :, 1:],
            jnp.maximum(-vol_y[:, :, :-1], 0.0) * q_R_y[:, :, :-1])
-    if dt is not None:
+    if positive:
         content, loss = jnp.maximum(q, 0.0) * grid.area, dt * sum(out)
         keep = jnp.where(loss > content, flux_factor(content, loss), 1.0)
         out = tuple(keep * f for f in out)
