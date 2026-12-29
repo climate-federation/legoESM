@@ -46,7 +46,11 @@ for x, q, t in zip(ax, (own, com, det), ("energy score divided by own training s
         y = [(i, q[m, a].mean()) for i, a in enumerate(("before", "final")) if (m, a) in E]
         if not y: continue
         x.plot(*zip(*y), color=c, marker="o", lw=2, ms=8, label=m)
-        for i, v in y: x.annotate(f"{v:.4f}", (i, v), textcoords="offset points", xytext=(12, {O: 9}.get(m, 0)) if i else (-12, {A: -7, B: 7}.get(m, 0)), ha="left" if i else "right", va="center", fontsize=9)
-    x.set_xticks([0, 1], ["before training", "after training"]); x.set_title(t, fontsize=10); x.set_xlim(-.5, 1.5); x.margins(y=.25); x.grid(alpha=.3)
-ax[0].set_ylabel("score (lower is better)"); ax[0].legend(frameon=False, title="training of")
+    lo, hi = x.get_ylim(); x.set_ylim(lo - .1 * (hi - lo), hi + .1 * (hi - lo)); gap = .042 * 1.2 * (hi - lo)
+    for i, a in enumerate(("before", "final")):   # labels in the order of the values, pushed apart where they would overlap
+        at = -np.inf
+        for v in sorted(q[m, a].mean() for m in D if (m, a) in E):
+            at = max(v, at + gap); x.annotate(f"{v:.4f}", (i, at), textcoords="offset points", xytext=(12 if i else -12, 0), ha="left" if i else "right", va="center", fontsize=9)
+    x.set_xticks([0, 1], ["before training", "after training"]); x.set_title(t, fontsize=10); x.set_xlim(-.5, 1.5); x.grid(alpha=.3)
+ax[0].set_ylabel("score (lower is better)"); ax[0].legend(frameon=False, loc="lower left", fontsize=8)
 fig.suptitle("OceanBench on 32 held-out dates, 2018-2022 (energy score: 10-day windows, 4 members)"); fig.savefig(os.environ.get("FIG", f"{H}/dec28/heldout.png"), dpi=110); print("HELDOUT_DONE")
