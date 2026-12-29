@@ -1017,7 +1017,7 @@ diagnostics; see "Known debt"):
   Their mass still rounds with the one coefficient that holds it (1e-7 and 2e-7).
 - fp32 and fp64 on a GPU (RTX 5090 laptop, all 56 runs of the gate, fixers off),
   measured 2026-12-28 against the limits, which come from the CPU.  All fp64 runs
-  pass.  In fp32 two numbers exceed their limit; the limits stay.
+  pass.  In fp32 three numbers of two cores exceed their limit; the limits stay.
   - Hydrostatic MPAS, mass: 4.52e-9 against 4.5e-9.  The drift is -4.5e-9 at step 20
     and 4e-10 at step 160 (CPU: 1.0e-9 and -6.0e-9), the same in every GPU run.
     Storing the surface pressure in fp32 can account for it: 2000 random walks with
@@ -1025,10 +1025,10 @@ diagnostics; see "Known debt"):
     2.0e-9 rms at step 20, 5.6e-9 at step 160), and 3 % of them exceed 4.5e-9.
     Only a remainder field in the state, as the oceans have for T and S, would
     remove it; at 2e-9 of the air mass it is not carried.
-  - SPEEDY, angular momentum: 1.5e-6 m/s in 20 steps against 1.1e-6.  Its GPU runs
-    differ from about step 5 on: six runs of one program end 160 steps between
-    -5.2e-6 and 2.9e-6 m/s, mean 0.5e-6, standard deviation 3e-6: no preferred
-    direction in six runs.  The CPU reaches -1.7e-6 at step 80.
+  - SPEEDY, angular momentum: 2.1e-8 and 7.0e-8 m/s in 20 steps (two compilations of
+    one program) against 4.4e-8, and 2.3e-11 against 1.6e-11 from rest; 9.6e-8 after
+    160 steps, no trend.  Before 2026-12-29, when each level rounded its rotation on
+    its own, 1.5e-6 in 20 steps and up to 5.2e-6 in 160.
   The same runs in fp64 drift by at most 2e-16 and 1e-12 m/s: it is fp32 rounding.
 - Total water in fp32 on a GPU (RTX 5090 laptop, 2026-12-28; moist deck of each
   atmosphere core, no microphysics, no fixer).  The gate steps moist decks in fp64
