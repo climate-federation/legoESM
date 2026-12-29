@@ -5,10 +5,12 @@ bookkeeping land-use flux. Global and band totals (north > 30N, tropics,
 south < 30S) per year 1990-2025 for both GCB SLAND definitions (S2, and
 S3-S4+S0). legoESM-land output is compared against these means.
 
-The sums of these maps are NOT the budget's totals: on the common grid some models'
-fluxes lack their land mask (note in the map file). For 2016-2025 they give 3.05
-(S3-S4+S0) PgC/yr where the budget has 2.38 +- 0.84, 2.52 after its adjustments
-(Global_Carbon_Budget_v2026.xlsx, sheet "Terrestrial Sink"). Use the maps for
+The sums of these maps are NOT the budget's totals. The map file notes that they do
+not match because of the regridding, and that some models need their own land-sea mask,
+which only the budget's numbers take into account. For 2016-2025 the S3-S4+S0 maps
+add up to 3.05 PgC/yr. The workbook (Global_Carbon_Budget_v2026.xlsx, sheet
+"Terrestrial Sink") has 2.38 for the mean of the models (spread 0.84), and 2.52 for the
+budget's land sink, which is that mean after two adjustments. Use the maps for
 patterns and the workbook for totals.
 
 Instrument check: the decadal SLAND map's global total must equal the
@@ -106,7 +108,8 @@ def main(argv=None) -> int:
     decadal = totals[maps[0][0]]
     rel = abs(decadal - annual_mean) / abs(decadal)
 
-    lines = [f"GCB2026 DGVM ensemble mean, {WINDOW[0]}-{WINDOW[1]} mean, sums of the maps (not the budget's totals, see the script), PgC/yr"]
+    lines = [f"GCB2026 DGVM ensemble mean, {WINDOW[0]}-{WINDOW[1]} mean, PgC/yr",
+             "sums of the maps, not the budget's totals (see the script)"]
     lines += [f"  {t}: {v:+.3f}" for t, v in totals.items()]
     for label, s in series.items():
         lines.append(f"  SLAND {label}: " + ", ".join(f"{k} {v[win].mean():+.3f}" for k, v in s.items()))
