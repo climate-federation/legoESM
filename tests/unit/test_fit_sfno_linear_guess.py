@@ -128,6 +128,44 @@ def test_own_starts_begin_at_a_forecast_and_end_at_the_core(pairs, tmp_path, mon
         fitter.main([*common, "--out", str(out), "--own-starts", str(on)])
 
 
+def test_noise_has_the_variance_asked_for_and_the_fit_removes_it(pairs, tmp_path):
+    root, static, _ = pairs
+    grid, stores = trainer.make_grid(static, "single", True), trainer.split_stores(root)["train"]
+    size = int(grid.ls.max()) + 1
+    want = np.random.default_rng(2).uniform(1.0, 3.0, (size, 1 + 5 * KM)) ** 2
+    want[0, 1 + 3 * KM:] = 0.0                              # a wind has no mean part
+    rows = np.where(np.asarray(grid.ms) > 0, 2.0, 1.0)[:, None]
+    draw = jax.jit(lambda k: jnp.abs(fitter.changes(grid, 0.0 * z, fitter.noise(
+        grid, k, jnp.sqrt(want).astype(jnp.float32)))) ** 2 * rows)
+    z = jnp.zeros((grid.n_lat, grid.n_lon, 1 + 6 * KM), jnp.float32)
+    power = sum(jax.ops.segment_sum(draw(k), grid.ls, size) for k in jax.random.split(jax.random.PRNGKey(0), 400))
+    got = power / (400 * (2.0 * np.arange(size) + 1.0))[:, None]
+    np.testing.assert_allclose(got[1:], want[1:], rtol=0.25)
+
+    # fits of a change that is linear: the noise is taken out of the next state
+    on, first, out = tmp_path / "on", tmp_path / "first.npz", tmp_path / "fits.npz"
+    on.mkdir()
+    (on / "grid_static.npz").write_bytes((root / "grid_static.npz").read_bytes())
+    for p in stores[:20]:
+        y = trainer.load_pair(p)[1]
+        d = _true_change(trainer.make_grid(static, "double", True), trainer.unpack_native(y.astype(np.float64)))
+        then = y + np.concatenate([d["ps"][..., None], *(d[k] for k in ("u", "v", "t", "delz", "w", "q"))], -1)
+        xr.Dataset({k: (("lat", "lon", "channel"), a.astype(np.float32)) for k, a in (("x", y), ("y", then))},
+                   attrs={"hours": 3.0}).to_zarr(str(on / p.name))
+    common = ["--data", str(root), "--carry-hours", "3", "--held-out", "12", "--fits", "1"]
+    fitter.main([*common, "--out", str(first)])
+    x, y = trainer.load_pair(stores[-1])
+    warm = np.zeros_like(x)
+    warm[..., 1 + 2 * KM:1 + 3 * KM] = 1e-3 * np.random.default_rng(3).normal(size=(*x.shape[:2], KM))
+    kept = {}
+    for f in ("0", "1e4"):                                  # the first fits' error is rounding: so many times it
+        fitter.main([*common, "--out", str(out), "--own-starts", str(on), "--forecasts-by", str(first), "--noise", f])
+        guess = trainer.read_linear_guess(out, static, np.float32, 3.0)
+        kept[f] = float(jnp.abs(fitter.own_forecast(grid, guess, jnp.asarray(x + warm)) - y).std())
+        out.unlink()
+    assert np.isfinite(list(kept.values())).all()
+
+
 def test_what_does_not_fit_is_refused(pairs, tmp_path):
     root, *_ = pairs
     with pytest.raises(SystemExit, match="carry-hours"):

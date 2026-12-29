@@ -15,6 +15,8 @@ Real starts keep balances (layer height with temperature, wind with pressure) th
 own forecasts break; fitted to real starts alone it answers such an imbalance with a change
 out of all proportion and a second step explodes.  With --own-starts the pairs also start
 from the forecasts of earlier fits, and end at the core's state one step later.
+--noise F adds random fields to every start, independent in each field, level and
+coefficient, of F times the variance of those forecasts' error; the change removes them.
 
 Signs and units as in the stores: changes = end - start, wind eastward and northward.
 
@@ -53,16 +55,25 @@ def coefficients(grid, guess, x, y):
     """Spherical coefficients ``(harmonic, field)`` of a further fit's inputs and of the
     change from ``x`` to ``y``: ps, t, delz, q and the two parts of the wind."""
     import jax
+    from legoesm.grids.gaussian import sh_analysis_3d
+    state = _trainer().unpack_native(x.astype(grid.weights.dtype))
+    with jax.default_matmul_precision("highest"):
+        shown = sh_analysis_3d(grid, guess.steps(grid, state)[0])
+    return shown, changes(grid, x, y)
+
+
+def changes(grid, x, y):
+    """Coefficients of the change from ``x`` to ``y`` in the fits' outputs."""
+    import jax
     import jax.numpy as jnp
     from legoesm.grids.gaussian import sh_analysis_3d, vordiv_from_uv_3d
-    tr, dtype = _trainer(), grid.weights.dtype
-    d = tr.unpack_native((y.astype(jnp.float64) - x.astype(jnp.float64)).astype(dtype))
+    tr = _trainer()
+    d = tr.unpack_native((y.astype(jnp.float64) - x.astype(jnp.float64)).astype(grid.weights.dtype))
     with jax.default_matmul_precision("highest"):
-        shown = sh_analysis_3d(grid, guess.steps(grid, tr.unpack_native(x.astype(dtype)))[0])
         change = sh_analysis_3d(grid, jnp.concatenate(
             [d["ps"][..., None], d["t"], d["delz"], d["q"]], axis=-1))
         wind = jnp.concatenate(vordiv_from_uv_3d(grid, d["u"], d["v"]), axis=-1)
-    return shown, jnp.concatenate(
+    return jnp.concatenate(
         [change, (tr._degree_scale(grid)[:, None] * wind).astype(change.dtype)], axis=-1)
 
 
@@ -91,11 +102,13 @@ def load(sample):
     return (x, y, None) if following is None else (x, y, tr.load_pair(following)[1])
 
 
-def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0, own_weight=1.0):
+def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0, own_weight=1.0,
+                     deviation=None):
     """``[(X^H X, X^H Y, |Y|^2)]`` for blocks of degrees, summed over ``samples``
     ``[(store, None)]`` and the zonal wavenumbers, both signs.  A sample ``(store,
     following)`` starts from the forecast of the fits ``before`` from ``store``, its
-    error taken ``own_spread`` times, and ends where ``following`` does."""
+    error taken ``own_spread`` times, and ends where ``following`` does.  With
+    ``deviation`` every start also gets :func:`noise`."""
     import jax
     import jax.numpy as jnp
     tr = _trainer()
@@ -110,6 +123,10 @@ def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0
     @eqx.filter_jit
     def own_start(grid, before, x, y):
         return (y + own_spread * (own_forecast(grid, before, x) - y)).astype(jnp.float32)
+
+    @eqx.filter_jit
+    def disturbed(grid, x, key, deviation):
+        return x + noise(grid, key, deviation).astype(x.dtype)
 
     @eqx.filter_jit(donate="all-except-first")
     def add(kept, sums, x, y, weight):
@@ -135,12 +152,47 @@ def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0
         x, y = jnp.asarray(x), jnp.asarray(y)
         if z is not None:
             x, y = own_start(grid, before, x, y), jnp.asarray(z)
+        if deviation is not None:
+            x = disturbed(grid, x, jax.random.fold_in(jax.random.PRNGKey(0), i), deviation)
         sums = add((grid, guess), sums, x, y, jnp.asarray(1.0 if z is None else own_weight))
         if i % 100 == 0:
             jax.block_until_ready(sums)
             print(f"[SUMS] {label} {i + 1} of {len(samples)} pairs, {time.perf_counter() - tic:.0f} s",
                   flush=True)
     return sums
+
+
+def error_variance(grid, before, samples):
+    """``(degree, output)``: variance per coefficient of the error of forecasts by ``before``."""
+    import jax
+    import jax.numpy as jnp
+    ls, ms = np.asarray(grid.ls), np.asarray(grid.ms)
+
+    @eqx.filter_jit
+    def power(grid, before, x, y):
+        hat = changes(grid, y, own_forecast(grid, before, x))
+        return jax.ops.segment_sum((jnp.abs(hat) ** 2 * np.where(ms > 0, 2.0, 1.0)[:, None]).astype(
+            jnp.float64), ls, int(ls.max()) + 1)
+
+    total = sum(power(grid, before, jnp.asarray(x), jnp.asarray(y)) for x, y, z in
+                _trainer().prefetch(load, samples))
+    return np.asarray(total) / (len(samples) * (2.0 * np.arange(int(ls.max()) + 1) + 1.0))[:, None]
+
+
+def noise(grid, key, deviation):
+    """A state of random fields, independent in every field, level and coefficient, whose
+    coefficients have the ``deviation`` ``(degree, output)``; no vertical wind."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    n = (deviation.shape[1] - 1) // 5
+    a, b = jax.random.normal(key, (2, grid.ls.size, deviation.shape[1]), deviation.dtype)
+    m = (grid.ms > 0)[:, None]
+    hat = deviation[grid.ls] * jnp.where(m, (a + 1j * b) / jnp.sqrt(2.0), a)
+    ps, t, delz, q, wind = jnp.split(sh_synthesis_3d(grid, hat.astype(
+        jnp.result_type(deviation.dtype, jnp.complex64))), [1, 1 + n, 1 + 2 * n, 1 + 3 * n], axis=-1)
+    return jnp.concatenate(
+        [ps, *_trainer().wind_from_scalars(grid, wind), t, delz, 0.0 * t, q], axis=-1)
 
 
 def solve(sums, held, groups):
@@ -191,6 +243,9 @@ def main(argv=None):
     ap.add_argument("--forecasts-by", default=None, metavar="FILE", help="fits that forecast to there")
     ap.add_argument("--own-spread", type=float, default=1.0, help="their error is taken so many times")
     ap.add_argument("--own-weight", type=float, default=1.0, help="of an own start against a pair")
+    ap.add_argument("--noise", type=float, default=0.0, help="independent errors in every start, see above")
+    ap.add_argument("--keep-sums", default=None, metavar="DIR",
+                    help="write the sums there and read them if they are there already")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     import jax
@@ -222,6 +277,11 @@ def main(argv=None):
     grid = tr.make_grid(static, "single", True)
     if args.forecasts_by:
         before = tr.read_linear_guess(args.forecasts_by, static, grid.weights.dtype, args.carry_hours)
+    if args.noise and before is None:
+        raise SystemExit("--noise needs --own-starts and --forecasts-by")
+    deviation = jnp.asarray(np.sqrt(args.noise * error_variance(
+        grid, before, [q for q in samples if q[1] is not None][:60])), grid.weights.dtype
+                            ) if args.noise else None
     n = static["ak_pa"].size - 1
     groups = {"ps": slice(0, 1), "t": slice(1, 1 + n), "delz": slice(1 + n, 1 + 2 * n),
               "q": slice(1 + 2 * n, 1 + 3 * n), "wind": slice(1 + 3 * n, 1 + 5 * n)}
@@ -240,11 +300,24 @@ def main(argv=None):
     while len(guess.fits) < args.fits:
         k = len(guess.fits) + 1
         # one set at a time on the device: a second fit's matrices take 25 GB at 0.5 degrees
-        own = dict(before=before, own_spread=args.own_spread, own_weight=args.own_weight)
-        held = jax.tree.map(np.asarray, normal_equations(
-            grid, guess, samples[:args.held_out], f"fit {k}, held out", **own))
-        weights, (error, power) = solve(normal_equations(
-            grid, guess, samples[args.held_out:], f"fit {k}", **own), held, groups)
+        own = dict(before=before, own_spread=args.own_spread, own_weight=args.own_weight,
+                   deviation=deviation)
+
+        def sums_of(part, name):
+            keep = Path(args.keep_sums) / f"fit_{k}_{name}.npz" if args.keep_sums else None
+            if keep and keep.exists():
+                with np.load(keep) as f:
+                    sums = [tuple(jnp.asarray(f[f"{b}_{i}"]) for i in range(3))
+                            for b in range(len(f.files) // 3)]
+            else:
+                sums = normal_equations(grid, guess, part, f"fit {k}, {name}", **own)
+                if keep:
+                    np.savez(keep, **{f"{b}_{i}": np.asarray(a) for b, s in enumerate(sums)
+                                      for i, a in enumerate(s)})
+            return sums
+
+        held = jax.tree.map(np.asarray, sums_of(samples[:args.held_out], "held"))
+        weights, (error, power) = solve(sums_of(samples[args.held_out:], "used"), held, groups)
         guess = eqx.tree_at(lambda g: g.fits, guess, (*guess.fits, jnp.asarray(weights)))
         for name, b in groups.items():
             share = [100.0 * np.sqrt(error[a:z, b].sum() / max(power[a:z, b].sum(), 1e-300))
