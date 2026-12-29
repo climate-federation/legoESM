@@ -323,10 +323,9 @@ def test_snow_step_gradient_is_finite():
 
 
 def test_layered_soil_share_routes_at_its_liquid_charge(monkeypatch):
-    """Partial cover: the snow-FREE (1 - f) share of the ground vapour leaves the
-    soil, so the bare-soil vs root-zone split weighs its energy at L_v -- LE_soil
-    less the snow share charged L_s -- not (1 - f) LE_soil, which carries the
-    blended charge (#1875)."""
+    """Partial cover: what the pack does not sublimate leaves the soil, so the bare-soil vs
+    root-zone split weighs its energy at L_v -- LE_soil less the pack's loss at L_s -- not
+    (1 - f) LE_soil, which carries the blended charge (#1875)."""
     import legoesm.land.multilayer_land as ml
     seen = {}
     real = ml._partition_latent_root_top
@@ -340,12 +339,11 @@ def test_layered_soil_share_routes_at_its_liquid_charge(monkeypatch):
     st = seed_snow_layers(init_multilayer_land_state(1, cfg, T_init=_T)._replace(
         snow_depth=jnp.full(1, 3.0)), cfg)
     lp = bare_canopy_params(1)._replace(LAI=jnp.asarray([0.3]))
-    _, _, _, sfc = step_multilayer_land_with_diagnostics(
+    after, _, _, sfc = step_multilayer_land_with_diagnostics(
         st, _forcing(1), cfg, 1.0, 1800.0, lat=jnp.full(1, 0.9), land_params=lp)
     f = float(snow_cover_fraction(total_water(_pack(st)), cfg.land_albedo)[0])
     assert 0.01 < f < 0.99, f
-    L_v = float(latent_heat_vaporization(st.T_soil[0, 0]))
-    le_soil = float(sfc.LE_soil[0])
-    assert abs(le_soil) > 1.0
-    np.testing.assert_allclose(float(seen["le_soil"][0]),
-                               (1.0 - f) * le_soil / float(sfc.L_soil[0]) * L_v, rtol=1e-12)
+    lost = float((total_water(_pack(st)) - total_water(_pack(after)))[0]) / 1800.0      # no melt at 260 K
+    le_soil, le_snow = float(sfc.LE_soil[0]), lost * float(latent_heat_sublimation(st.T_soil[0, 0]))
+    assert abs(le_soil) > 1.0 and min(abs(le_snow), abs(le_soil - le_snow)) > 0.1
+    np.testing.assert_allclose(float(seen["le_soil"][0]), le_soil - le_snow, rtol=1e-9)
