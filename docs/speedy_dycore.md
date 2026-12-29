@@ -183,7 +183,7 @@ How it works:
   tracers and 14 of the 16 s of its gradient. With 0.5 the tracers see
   neighbouring cells of a row as one cell of at least half a meridional
   spacing (pairs from 60 degrees, 32 cells in the last row at T63). 96 ERA5
-  states of 2018 and 2019 then need at most 1.2 sub-steps (single cells: 10.4);
+  states of 2018 and 2019 then need at most 2 sub-steps (single cells: 11);
   the deck v11_speedy of the neural arm takes 4, which leaves 1.0 of the 2.0 s
   of a step and 3.4 of the 15.9 s of its gradient.
   - One mixing ratio, one budget and one limiter factor per merged cell:
