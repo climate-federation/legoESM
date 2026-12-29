@@ -31,8 +31,10 @@ STEPS = 2
 def tight_solver(monkeypatch):
     old = get_policy()
     set_policy(PrecisionPolicy.fp64())
+    # On the squared residual.  Temperatures near 300 K leave some 1e-13 K of rounding in it: a tighter bound is met
+    # or missed by chance, and an hour without a certified solution books no carbon uptake.
     monkeypatch.setattr(solver, '_LM_RTOL', 1e-22)
-    monkeypatch.setattr(solver, '_LM_ATOL', 1e-28)
+    monkeypatch.setattr(solver, '_LM_ATOL', 1e-24)
     def canopy(pre, theta_top, doy, year):
         n = len(theta_top)
         return bare_canopy_params(n, canopy_structure=True)._replace(
@@ -89,14 +91,17 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     assert np.all(np.asarray(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
     (_, aux), g = gradient(values, batch, start, observed, weight, light)
-    loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight, light)[0])
+    assert float(aux[2]['unsolved'].max()) == 0
+    loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight, light))
     error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
                                ('initial', 'C_wood', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
         def moved(h):
             v = {k: dict(x) for k, x in values.items()}
             v[group][name] = v[group][name].at[1].add(h * scale)
-            return float(loss(v))
+            total, (_, _, shares, _) = loss(v)
+            assert float(shares['unsolved'].max()) == 0, f'{name}, step {h * scale}: an unsolved hour makes the misfit jump'
+            return float(total)
         ad = float(g[group][name][1]) * scale
         errors = [abs((moved(h) - moved(-h)) / (2 * h) - ad) for h in (1e-3, 1e-4, 1e-5)]
         print(f'GRADIENT {name}: {ad:.10g}, difference {errors}', flush=True)
