@@ -147,6 +147,7 @@ rad_held_heating_mass_rescale: true    # radiation.F90 conserve_energy: Q*dp hel
 # ---- end RADIATION rows ------------------------------------------------------
 
 # ---- gases and small parameters (gas files: see LAUNCHER above) -------------
+rrtmgp_gas_tables: rrtmg_sw            # sunlight: gas absorption of CAM's RRTMG_SW (112 g-points); longwave: full RRTMGP tables
 cam6_ozone_above_top: true             # ozone above the model top falls to 0 at 0.5 hPa (rrtmg_state.F90:216-233)
 orbit_year: 1979                       # the run's year; the present-day orbit is off by up to 0.18 W/m2 a day, 2014's by 0.28
 rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause

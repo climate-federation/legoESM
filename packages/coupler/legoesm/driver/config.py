@@ -1100,6 +1100,8 @@ class ExperimentConfig(NamedTuple):
     # RRTMGP gas-optics table set: "reduced" (LW g128 / SW g112, the module
     # default) or "full" (LW g256 / SW g224, the reference tables; RFMIP
     # forcing error <=0.04 W/m2 vs up to 0.24).  Production AMIP selects "full".
+    # "rrtmg_sw": the longwave of "full", the shortwave gas absorption of CAM6
+    # (RRTMG_SW, g112), for the CAM6-like deck.
     rrtmgp_gas_tables: str = "reduced"
     # Cloud-ice optics table: "rrtmgp" (RRTMGP's own table, medium roughness;
     # production) or "cam6_mitchell" (CAM6's Mitchell table; needs
@@ -4408,7 +4410,7 @@ class ExperimentConfig(NamedTuple):
         # channel (an AMIP run with ``ozone_forcing="externl"`` runs the static
         # fallback profile).  Membership-check them here so the failure is
         # fail-early and loud (dispatch-hardening).
-        _valid_gas_tables = ("reduced", "full")
+        _valid_gas_tables = ("reduced", "full", "rrtmg_sw")
         if self.rrtmgp_gas_tables not in _valid_gas_tables:
             errors.append(
                 f"rrtmgp_gas_tables must be one of {_valid_gas_tables}, "

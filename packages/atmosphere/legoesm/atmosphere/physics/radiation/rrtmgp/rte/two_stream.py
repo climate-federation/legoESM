@@ -26,6 +26,7 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.optics import cloud_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import lookup_gas_optics_base
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import optics_base
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics import rrtmg_sw_gas_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.rte import monochromatic_two_stream
 
 Array: TypeAlias = jax.Array
@@ -1093,6 +1094,8 @@ def solve_sw(
     return sw_fluxes
 
   optics_lib = optics_lib.with_all_gpts(False, pressure, temperature, molecules, vmr_fields)
+  if isinstance(getattr(optics_lib, 'gas_optics_sw', None), rrtmg_sw_gas_optics.RrtmgShortwaveTables):
+    solar_fraction_by_gpt = optics_lib.column_solar_weights(solar_fraction_by_gpt)
 
   def step_fn(igpt, partial_fluxes):
     liq_g, ice_g = _gpoint_cloud_paths(

@@ -23,6 +23,7 @@ import logging
 import jax
 import jax.numpy as jnp
 from legoesm.atmosphere.physics._shared import safe_divide
+from legoesm.atmosphere.physics.radiation.rrtmgp import constants
 from legoesm.atmosphere.physics.radiation.rrtmgp.config import radiative_transfer
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import cloud_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import gas_optics
@@ -32,6 +33,7 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.optics import lookup_gas_optics
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import lookup_gas_optics_shortwave
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import lookup_volume_mixing_ratio
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import optics_base
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics import rrtmg_sw_gas_optics
 from typing_extensions import override
 
 Array: TypeAlias = jax.Array
@@ -96,8 +98,11 @@ class RRTMOptics(optics_base.OpticsScheme):
         rrtm_params.longwave_nc_filepath
     )
     self.gas_optics_sw = lookup_gas_optics_shortwave.from_data_file(
-        rrtm_params.shortwave_nc_filepath
+        rrtm_params.shortwave_nc_filepath, self.gas_optics_lw.idx_gases
     )
+    # smoothing width of the switches in CAM6's shortwave tables, set by the
+    # RRTMGP builder (0 = the Fortran's jumps); read only with those tables
+    self.rrtmg_split_width = 0.0
     self._gas_all_gpts = None
     # CAM6 Mitchell cloud-ice table, set by the RRTMGP builder when the run
     # selects ``ice_optics="cam6_mitchell"``; None = the RRTMGP ice table.
@@ -130,6 +135,8 @@ class RRTMOptics(optics_base.OpticsScheme):
     the bound copy's Planck sources use the same value.
     """
     lookup = self.gas_optics_lw if is_lw else self.gas_optics_sw
+    if isinstance(lookup, rrtmg_sw_gas_optics.RrtmgShortwaveTables):
+      return self._with_rrtmg_sw(pressure, temperature, molecules, vmr_fields or {}, sharpness)
     # Local reuse only: never store state-dependent tracers on the cached solver.
     cells = (gas_optics.prepare_interpolation(
         lookup, self.vmr_lib, temperature, pressure, vmr_fields)
@@ -155,6 +162,30 @@ class RRTMOptics(optics_base.OpticsScheme):
     bound._gas_all_gpts = gas
     bound._sharpness = sharpness
     return bound
+
+  def _with_rrtmg_sw(self, pressure, temperature, molecules, vmr_fields, sharpness):
+    """``with_all_gpts`` for CAM6's shortwave tables; also binds the column's own sun per g-point."""
+    if sharpness != math.inf:
+      raise ValueError('CAM6 shortwave gas tables: set RRTMGPConfig.rrtmg_split_width, not sharpness')
+    tables = self.gas_optics_sw
+    ratio = [vmr_fields.get(tables.idx_gases[gas], self.vmr_lib.global_means.get(gas)) for gas in rrtmg_sw_gas_optics.GASES]
+    dry = rrtmg_sw_gas_optics.dry_air_column(
+        molecules, ratio[0], constants.DRY_AIR_MOL_MASS, constants.WATER_MOL_MASS)
+    gas, rayleigh, sun = rrtmg_sw_gas_optics.gas_optics_all_gpts(
+        tables, pressure, temperature, dry, ratio, self.rrtmg_split_width)
+    bound = copy.copy(self)
+    bound._gas_all_gpts = {'tau_sw': gas, 'rayleigh': rayleigh, 'sun': sun}
+    return bound
+
+  def column_solar_weights(self, given: Array | None) -> Array | None:
+    """Solar weights per g-point: ``given`` ``(n_gpt,)`` or the tables' own.  With
+    CAM6's shortwave tables its band sums times the column's sun, ``(n_gpt, ncol, 1)``."""
+    sun = (self._gas_all_gpts or {}).get('sun')
+    if sun is None:
+      return given
+    weights = self.solar_fraction_by_gpt if given is None else given
+    band = self.gas_optics_sw.g_point_to_bnd
+    return jax.ops.segment_sum(weights, band, self.gas_optics_sw.n_bnd)[band][:, None, None] * sun
 
   def gas_gpt(self, name: str, igpt: Array) -> Array:
     """One g-point of a bound gas-optics array."""
