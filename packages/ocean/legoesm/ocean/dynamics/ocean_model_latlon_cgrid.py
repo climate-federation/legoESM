@@ -11145,6 +11145,10 @@ class LatLonCGridOceanModel:
                 redi_rhs_accumulator_override=(self._nemo_ws_test_hooks.tracer_ldf_diagnostics.get("rhs_accumulator") if isinstance(self._nemo_ws_test_hooks.tracer_ldf_diagnostics, dict) else None),
                 dt=dt,
                 eos_depth=getattr(_cfg_b, "eos_depth", "insitu"),
+                # The increment enters the tracer content at the thickness
+                # before the barotropic step (h_k_old * T_mid below); the
+                # AB2 dissipative bucket is added after it (``eta`` above).
+                layer_thickness=None if _ab2_advective else h_k_old,
             )
             if _want_bolus:
                 dT_gm, dS_gm, _bolus = _gm_out
