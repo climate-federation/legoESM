@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 8029)
+Table of contents (sections, in order; flag reference table at line 8035)
 -----------------------------------------------------------------------------
   1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -7251,6 +7251,12 @@ def clubb_step(
     # computed by CLUBB's own bulk formula from the air-surface contrast. The
     # bulk formula is evaluated only if at least one component still needs it
     # (static Python branch on None-ness — never a traced selection).
+    if surface_stress_form(config) == "implicit" and (
+            getattr(config.surface, "prescribed_tau_x_pa", None) is not None
+            or getattr(config.surface, "prescribed_tau_y_pa", None) is not None):
+        raise ValueError(
+            "CLUBBConfig surface_stress='implicit' is for a stress computed from the "
+            "wind; surface.prescribed_tau_*_pa prescribes one, which 'vector' applies whole")
     need_bulk = (sfc_wpthlp is None or sfc_wprtp is None
                  or sfc_upwp is None or sfc_vpwp is None)
     if need_bulk:

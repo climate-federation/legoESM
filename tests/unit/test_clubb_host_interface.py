@@ -126,6 +126,8 @@ def test_momentum_the_air_loses_to_the_surface(strength):
             np.testing.assert_allclose(np.asarray((mass * d).sum(1)), -tau * share, rtol=1e-5, err_msg=form)
             if strength < 0.01:
                 np.testing.assert_allclose(new, np.asarray(w[:, -1]), rtol=1e-2)
+        # the heat is that of the wind energy the column really lost
+        assert np.all(np.abs(budget_t._energy_residual(kw, out, dt)) < 1e-7), form
 
 
 def test_implicit_stress_has_a_gradient():
@@ -146,6 +148,10 @@ def test_implicit_stress_has_a_gradient():
 def test_unknown_surface_stress_is_refused():
     with pytest.raises(ValueError, match="surface_stress must be one of"):
         clubb_mod.surface_stress_form(CLUBBConfig(surface_stress="nonsense"))
+    cfg = _cfg(surface_stress="implicit")
+    with pytest.raises(ValueError, match="'vector' applies whole"):
+        budget_t._run(budget_t._column(), cfg=cfg._replace(
+            surface=cfg.surface._replace(prescribed_tau_x_pa=0.1)))
 
 
 # --- mixing_length_thvm --------------------------------------------------------
