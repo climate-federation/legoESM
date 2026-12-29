@@ -10822,6 +10822,10 @@ class LatLonCGridOceanModel:
         #                      implicit tracer solve (set below iff implicit_K33).
         if _cfg_b.gm_redi is not None:
             gm_cfg = _cfg_b.gm_redi
+            # The thickness the tracer increment is stored at: h_k_old * T_mid
+            # below, or the caller's for the dissipative bucket (None: the
+            # thickness at the new sea surface, where AB2 adds it).
+            _gm_thickness = _diss_thickness if _ab2_advective else h_k_old
             kappa_gm_override = None
             kappa_redi_override, kappa_redi_v_override = static_kappa_redi_override(
                 gm_cfg, _grid)
@@ -10868,6 +10872,7 @@ class LatLonCGridOceanModel:
                         Ah_kediss_cell=tend.Ah_kediss_cell,
                         grid=_grid,
                         resfn_scale=_resfn_scale,
+                        layer_thickness=_gm_thickness,
                     z_coord=z_coord, config=config)
                 elif eke_cfg.closure == "geometric":
                     # GEOMETRIC closure (Torres et al. 2025, JAMES,
@@ -11149,10 +11154,7 @@ class LatLonCGridOceanModel:
                 redi_rhs_accumulator_override=(self._nemo_ws_test_hooks.tracer_ldf_diagnostics.get("rhs_accumulator") if isinstance(self._nemo_ws_test_hooks.tracer_ldf_diagnostics, dict) else None),
                 dt=dt,
                 eos_depth=getattr(_cfg_b, "eos_depth", "insitu"),
-                # The thickness the increment is stored at: h_k_old * T_mid
-                # below, or the caller's for the dissipative bucket (None: the
-                # thickness at ``eta`` above, where AB2 adds it).
-                layer_thickness=_diss_thickness if _ab2_advective else h_k_old,
+                layer_thickness=_gm_thickness,
             )
             if _want_bolus:
                 dT_gm, dS_gm, _bolus = _gm_out
@@ -13800,6 +13802,7 @@ class LatLonCGridOceanModel:
         Ah_kediss_cell=None,
         grid=None,
         resfn_scale=None,
+        layer_thickness=None,
         z_coord=None, config=None,
     ) -> tuple:
         """One step of the 3-D (depth-resolved) prognostic-EKE closure.
@@ -14018,7 +14021,7 @@ class LatLonCGridOceanModel:
                 eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
                 mask=lm, u_mask=state.u_mask.data, v_mask=state.v_mask.data,
                 rho_0=_cfg_b.constants.rho_0, g=_cfg_b.constants.g,
-                dt=dt,
+                dt=dt, layer_thickness=layer_thickness,
             )
             if (_scale_w is not None and eke_cfg.source_p_diss_iso
                     and kappa_redi_w is None):

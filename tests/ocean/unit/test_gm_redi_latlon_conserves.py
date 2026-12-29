@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-from legoesm.grids.latlon import create_latlon_grid
+from legoesm.grids.halo_latlon import meridional_periodicity
+from legoesm.grids.latlon import create_beta_plane_cgrid_geometry, create_latlon_grid
 from legoesm.ocean.dynamics.latlon_cgrid_operators import compute_face_masks
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
@@ -81,6 +82,26 @@ def test_tendency_conserves_content(scheme, stepped, complement, kappa_gm, kappa
         for d in rate(**kw):
             assert np.isfinite(np.asarray(d)).all()
             assert abs(_content_rate(d * active, h, grid, wet)) < 1e-12
+
+
+def test_centred_flux_through_a_meridional_wrap():
+    """The first and the last v-row are one face: same flux, same thickness."""
+    _, zc, _, depth, _, _, tr = _ocean(False)
+    grid = create_beta_plane_cgrid_geometry(
+        n_lat=depth.shape[0], n_lon=depth.shape[1], dx_m=1.0e5, f0=1.0e-4, beta=0.0,
+        cartesian_pseudo_lat=True)
+    wet = jnp.ones(depth.shape)
+    eta = jnp.asarray(np.random.default_rng(5).uniform(-0.5, 0.5, depth.shape))
+    cfg = GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme="centered")
+    T, S = (jnp.where(tr[n] == 0.0, 10.0 if n == "T" else 34.0, tr[n]) for n in ("T", "S"))
+    with meridional_periodicity(True):
+        u_mask, v_mask = compute_face_masks(wet, grid)
+        dT, dS = gm_redi_tracer_tendency_latlon(
+            T, S, eta, depth, grid, zc, cfg, mask=wet, u_mask=u_mask, v_mask=v_mask)
+    assert float(v_mask[0].min()) == 1.0
+    h = compute_layer_thickness(eta, depth, zc)
+    for d in (dT, dS):
+        assert abs(_content_rate(d, h, grid, wet)) < 1e-12
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
