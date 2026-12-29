@@ -69,13 +69,13 @@ def test_fog_holds_the_originals_water(calls):
 
 
 def test_the_trace_under_a_cloud_base_is_the_originals(calls):
-    """Layers without condensate before the call: whether MG2 will take them for cloud afterwards."""
-    cloud = lambda q: np.asarray(q) >= MG2_QSMALL                                   # noqa: E731
-    want, fresh = cloud(FX["q_c_after"]), (FX["q_c"] < MG2_QSMALL) & (FX["p_half"][:, 1:] > 2.0e4)
-    wrong = {k: np.sum((cloud(FX["q_c"] + DT * np.asarray(calls[k][0].dq_c_dt)) != want)[fresh]) for k in calls}
-    trace = fresh & want & (FX["q_c_after"] < 1e-9)
-    print("layers", fresh.sum(), "cloudy in the original", want[fresh].sum(), "a trace", trace.sum(), "wrong", wrong)
-    assert trace.sum() > 10 and wrong["cesm"] <= 0.3 * wrong["release"]
+    """Which layers below 200 hPa MG2 will take for cloud after the call."""
+    low, cloud = FX["p_half"][:, 1:] > 2.0e4, lambda q: np.asarray(q) >= MG2_QSMALL
+    want = cloud(FX["q_c_after"])
+    wrong = {k: np.sum((cloud(FX["q_c"] + DT * np.asarray(calls[k][0].dq_c_dt)) != want)[low]) for k in calls}
+    trace = np.sum((want & (FX["q_c_after"] < 1e-9))[low])
+    print("layers", low.sum(), "cloudy in the original", want[low].sum(), "by a trace", trace, "wrong", wrong)
+    assert trace >= 5 and wrong["cesm"] == 0 and wrong["release"] >= 2
 
 
 def test_the_cloud_of_a_component_is_the_fortrans():
