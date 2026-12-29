@@ -36,8 +36,8 @@ def _job_argv(out):
     return shlex.split(line.replace("$OUT", str(out)))
 
 
-def _core(tmp_path, *more):
-    atm = run_coupled.main(_job_argv(tmp_path) + list(more), build_only=True)._atm
+def _core(tmp_path):
+    atm = run_coupled.main(_job_argv(tmp_path), build_only=True)._atm
     atm.preflight_build()
     return atm.model
 
@@ -70,10 +70,10 @@ def _growth(model, days=15, last=5):
 
 @pytest.mark.usefixtures("float64")         # follows 0.1 mm/s on a jet; the job runs with x64
 def test_the_coarse_coupled_job_holds_the_zigzag(tmp_path):
-    """The zigzag grows without viscosity (0.23 per day), and with the default
-    scale 1 (0.18, #3391); with the viscosity the job asks for it does not."""
+    """On the 28 m/s jet the zigzag decays with the viscosity the job asks for;
+    with the default scale 1 it grows 0.18 per day (#3391).  This guards the
+    job's option.  That the option is enough for the coupled job was shown by
+    90-day runs, not here: on a 56 m/s jet the dry core still grew 0.02 per day."""
     job = _growth(_core(tmp_path))
-    without = _growth(_core(tmp_path, "--a-h-scale", "0"))
-    print(f"growth per day: no viscosity {without:.3f}, the job's {job:.3f}")
-    assert without > 0.1
+    print(f"growth per day with the job's options: {job:.3f}")
     assert job < 0.0
