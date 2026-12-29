@@ -948,6 +948,7 @@ def _report_args(tmp_path):
         case=None, radiation_confound=None, nlev=4, tier="extended",
         optimizer="muon", lr=0.1, steps=2, joint_aggregation="mean",
         relative_norm_floor=0.05, microphysics="none", seed=0, init_jitter=0.0,
+        kessler_variant=None, smag_stability_form="lilly",
     )
 
 
