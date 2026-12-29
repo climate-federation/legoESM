@@ -45,11 +45,12 @@ the sound filter below at its default).
 
 Each acoustic substep ends with a filter of sound waves (``sound_damping``),
 the 3-D divergence damping of Klemp, Skamarock & Ha (2018): the change of
-``rho theta`` over the substep acts on u and w like a pressure.  It vanishes
-in steady flow and leaves mass and rho theta untouched.  Known difference to
-MPAS-A: this one explicit filter covers both directions, where MPAS-A damps
-along the levels (``config_smdiv``) and off-centres its implicit vertical
-solve (``config_epssm``).
+``rho theta`` over the substep acts like a pressure on w and on u (along the
+levels, without a slope term, as there).  It vanishes in steady flow and leaves
+mass and rho theta untouched.  Known difference to MPAS-A: this one explicit
+filter covers both directions, where MPAS-A damps along the levels
+(``config_smdiv``) and off-centres its implicit vertical solve
+(``config_epssm``).
 
 Total energy (:func:`mpas_nh_energy_terms`) closes every step: what damping and
 time truncation remove returns as a uniform heating (``energy_fixer``), the
@@ -157,9 +158,9 @@ class MPASCompressibleEulerConfig(NamedTuple):
     sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
     n_acoustic_substeps: int = 6   # per step; ws_rk3 needs a multiple of 6
     # Sound-wave filter, dimensionless: a viscosity of sound_damping * c_s * dx
-    # along the levels and * dz across them on the fast 3-D divergence, dx =
-    # sqrt(cell area).  0.1 is MPAS-A's config_smdiv and
-    # config_epssm.  The vertical substep limit falls from c_s dt_s / dz = 1 to
+    # along the levels and * J dz across them on the fast 3-D divergence, dx =
+    # sqrt(cell area).  0.1 is MPAS-A's config_smdiv and config_epssm.  The
+    # vertical substep limit falls from c_s dt_s / (J dz) = 1 to
     # sqrt(1 + a^2) - a with a = sound_damping (0.90 at 0.1); 0 = no filter.
     sound_damping: float = 0.1
     use_coriolis: bool = True
@@ -721,13 +722,13 @@ def mpas_acoustic_substeps(
             pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
             theta_pgf = theta_total
             theta_b = theta_p_c
-            rho_air = rho_total
+            loading = 1.0
         else:
             pi_p = compute_exner_perturbation(
                 rho_p_c, theta_p_c + _moist[0], height_coord)
             theta_pgf = _moist[1]
             theta_b = theta_p_c + (_moist[1] - theta_total)
-            rho_air = rho_total * ((theta_total + _moist[0]) / _moist[1])  # rho (1 + q_t)
+            loading = (theta_total + _moist[0]) / _moist[1]       # 1 + q_t
 
         # --- Forward: update u ---
         # du/dt = -c_p theta_eff grad_z pi'.  On sloping levels grad_z pi' =
@@ -809,13 +810,14 @@ def mpas_acoustic_substeps(
 
         if sound_damping > 0:
             # The substep's change of rho theta as a pressure p_d * dx (* dz)
-            # [Pa] on the air with its water: momentum is only exchanged.
-            # Heating counts, as in MPAS-A: air that expands at constant
-            # pressure is not sound.
+            # [Pa] on the substep's new air with its water: momentum is only
+            # exchanged.  Heating counts, as in MPAS-A: air that expands at
+            # constant pressure is not sound.
             d_rt = -(div_h_theta + vert_theta) / J[:, None]
             if slow_in_loop:
                 d_rt = d_rt + s_rt
             p_d = -damping_speed * d_rt / theta_raw
+            rho_air = (rho_0 + rho_p_new) * loading
             u_new = u_new + dt_s * gradient_edge_3d(
                 p_d * cell_width, mesh) / cell_to_edge_avg_3d(rho_air, mesh)
             p_dz, m = p_d * dz, rho_air * dz      # interface: half of both layers

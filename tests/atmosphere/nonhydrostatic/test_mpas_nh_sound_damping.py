@@ -46,9 +46,9 @@ def test_filter_is_mpas_as_and_on_by_default():
 def test_filter_exchanges_momentum_like_a_pressure(vapour):
     """One substep of a random state over the mountain, stretched levels: rho and
     theta are those without the filter; the push on the wind is the gradient of a
-    pressure, -sound_damping * c_s * width * d(rho theta)/dt / theta, on the air
-    with its water, so a column's vertical momentum changes by the pressure at
-    its two ends only."""
+    pressure, -sound_damping * c_s * width * d(rho theta)/dt / theta, on the
+    substep's new air with its water, so a column's vertical momentum changes by
+    the pressure at its two ends only."""
     model, state = _tc2a(3, 12)
     rng = np.random.default_rng(0)
     q = vapour * rng.random((*state.rho_prime.data.shape, 1))
@@ -66,9 +66,10 @@ def test_filter_exchanges_momentum_like_a_pressure(vapour):
                                    rtol=1e-12, atol=1e-14)
     rho0, th0, dz = (np.asarray(x) for x in (hc.rho_ref, hc.theta_ref, hc.dz))
     rho, th = rho0 + np.asarray(state.rho_prime.data), th0 + np.asarray(state.theta_prime.data)
-    new = (rho0 + np.asarray(off.rho_prime.data)) * (th0 + np.asarray(off.theta_prime.data))
-    p = -ALPHA * _sound_speed(model) * (new - rho * th) / th          # times dt_s
-    rho = rho * (1.0 + q[..., 0])
+    rho_new = rho0 + np.asarray(off.rho_prime.data)
+    p = -ALPHA * _sound_speed(model) * (                              # times dt_s
+        rho_new * (th0 + np.asarray(off.theta_prime.data)) - rho * th) / th
+    rho = rho_new * (1.0 + q[..., 0])
     c1, c2 = np.asarray(model.mesh.cellsOnEdge)
     du, dw = (np.asarray(getattr(on, f).data - getattr(off, f).data) for f in ("u", "w"))
     p_h = p * np.sqrt(np.asarray(model.mesh.areaCell))[:, None]
