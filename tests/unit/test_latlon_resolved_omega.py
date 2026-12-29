@@ -97,21 +97,22 @@ two_devices = pytest.mark.skipif(
     (dict(convection="kuo"), "hybrid", "segments", "fp64"),
     pytest.param(dict(convection="kuo"), "sigma", "bands", "fp64", marks=two_devices)])
 def test_the_schemes_read_the_core_s_own(schemes, coord, lane, precision, tmp_path, monkeypatch):
-    """What they convert to w is the core's field, value by value, taken at the temperature
-    that enters the physics; none is diagnosed from the cell-centre winds."""
+    """What each converts to w is the core's field, value by value, taken at the pressure and
+    temperature that enter the physics; none is diagnosed from the cell-centre winds."""
     def refuse(*args, **kw):
         raise AssertionError("pressure velocity diagnosed from cell-centre winds")
 
     seen, native = [], []
     convert, core = _shared.diagnose_grid_w_from_omega, CGridLatLonPrimitiveEquationModel.host_pressure_velocity
 
-    def spy(omega, T, *args):
-        jax.debug.callback(lambda *x: seen.append([np.ravel(f) for f in x]), omega, T)
-        return convert(omega, T, *args)
+    def spy(omega, T, p_full, *args):
+        jax.debug.callback(lambda *x: seen.append([np.ravel(f) for f in x]), omega, p_full, T)
+        return convert(omega, T, p_full, *args)
 
     def spy_core(self, state, *args, **kw):
         omega = core(self, state, *args, **kw)
-        jax.debug.callback(lambda *x: native.append([np.ravel(f) for f in x]), omega, state.T)
+        jax.debug.callback(lambda *x: native.append([np.ravel(f) for f in x]),
+                           omega, self.sigma_coord.pressure_at_full(state.p_s), state.T)
         return omega
 
     monkeypatch.setattr(CI, "diagnose_omega_columns_hydrostatic", refuse)
@@ -128,8 +129,13 @@ def test_the_schemes_read_the_core_s_own(schemes, coord, lane, precision, tmp_pa
     driver.setup()
     assert driver.run(compiled=lane != "steps") == "COMPLETED"
     jax.effects_barrier()
-    assert seen and all(0.0 < np.abs(omega).max() < 10.0 for omega, _ in seen)
-    fields = 2 if schemes is not WRF else 1  # convection comes first; MYNN and Thompson see a later T
-    for got in seen:
-        assert any(all(np.array_equal(a, b) for a, b in zip(got[:fields], own, strict=False)) for own in native)
+    # MYNN and Thompson convert it once each per step, at a T that convection has changed;
+    # Tiedtke takes omega itself
+    readers = 2 if schemes is WRF else 1
+    assert native and len(seen) == readers * len(native), (len(seen), len(native))
+    assert all(0.0 < np.abs(own[0]).max() < 10.0 for own in native)
+    rtol = 1e-6 if precision == "fp32" else 1e-14
+    for omega, p, T in seen:
+        assert any(np.array_equal(omega, own[0]) and np.allclose(p, own[1], rtol=rtol, atol=0.0)
+                   and (schemes is WRF or np.array_equal(T, own[2])) for own in native)
     assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(driver.state))
