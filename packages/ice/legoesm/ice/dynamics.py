@@ -52,10 +52,10 @@ from legoesm.core.source_rounding import nemo_source_round
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.halo_latlon import pad_halo_latlon
 from legoesm.grids.horizontal_kinematics import (
-    cell_gradient_voronoi,
-    cubed_sphere_ice_stencil,
     cubed_sphere_tensor_divergence,
+    ice_stencil,
     strain_rates,
+    voronoi_tensor_divergence,
 )
 from legoesm.grids.latlon import LatLonGrid
 from legoesm.grids.operators_latlon_cgrid import fold_row
@@ -452,29 +452,6 @@ def _stress_divergence_latlon(
     return Fx, Fy
 
 
-def _stress_divergence_voronoi(
-    sigma_11: jnp.ndarray,
-    sigma_22: jnp.ndarray,
-    sigma_12: jnp.ndarray,
-    mesh: VoronoiMesh,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Stress divergence on a Voronoi mesh via Green-Gauss cell gradients.
-
-    Treats σ_ij as scalars at cell centers in the local east-north
-    basis (same convention as the lat-lon path; valid because a
-    180° basis rotation leaves all three components even).
-
-        F_x = ∂σ_11/∂x + ∂σ_12/∂y
-        F_y = ∂σ_12/∂x + ∂σ_22/∂y
-    """
-    ds11_dx, _ = cell_gradient_voronoi(sigma_11, mesh)
-    ds12_dx, ds12_dy = cell_gradient_voronoi(sigma_12, mesh)
-    _, ds22_dy = cell_gradient_voronoi(sigma_22, mesh)
-    Fx = ds11_dx + ds12_dy
-    Fy = ds12_dx + ds22_dy
-    return Fx, Fy
-
-
 def stress_divergence(
     sigma_11: jnp.ndarray,
     sigma_22: jnp.ndarray,
@@ -485,17 +462,18 @@ def stress_divergence(
     r"""Compute the divergence of the internal stress tensor.
 
     Grid-agnostic dispatcher:
-        * ``CubedSphereGrid`` → exact adjoint of ``strain_rates``: no net
-          torque, work equals the loss (``cubed_sphere_ice_stencil``; pass its
-          result as ``stencil`` to build it once for many calls).
+        * ``CubedSphereGrid``, ``VoronoiMesh`` → exact adjoint of
+          ``strain_rates``: no net torque, work equals the loss
+          (``cubed_sphere_ice_stencil``, ``voronoi_ice_stencil``).
         * ``LatLonGrid`` → A-grid centered FD with periodic-lon +
           pole-fold halo.
-        * ``VoronoiMesh`` → Green-Gauss cell-centered gradient.
 
-    F_x = ∂σ_11/∂x + ∂σ_12/∂y, F_y = ∂σ_12/∂x + ∂σ_22/∂y.
+    F_x = ∂σ_11/∂x + ∂σ_12/∂y, F_y = ∂σ_12/∂x + ∂σ_22/∂y, plus the terms
+    of the turning east-north or grid basis. ``stencil``: result of
+    ``ice_stencil(grid)``, to build it once for many calls.
     """
     if _is_voronoi_mesh(grid):
-        return _stress_divergence_voronoi(sigma_11, sigma_22, sigma_12, grid)
+        return voronoi_tensor_divergence(sigma_11, sigma_22, sigma_12, grid, stencil)
     if _is_latlon_grid(grid):
         return _stress_divergence_latlon(sigma_11, sigma_22, sigma_12, grid)
     if isinstance(grid, CubedSphereGrid):
@@ -806,9 +784,8 @@ def evp_solver(
 
     # Ice mask: only compute dynamics where ice exists
     ice_mask = concentration > _ICE_PRESENCE_THRESHOLD
-    # Fixed geometry of the cube stencil: once per call, not per subcycle.
-    stencil = (cubed_sphere_ice_stencil(grid)
-               if isinstance(grid, CubedSphereGrid) else None)
+    # Fixed geometry of the cube or MPAS stencil: once per call, not per subcycle.
+    stencil = ice_stencil(grid)
 
     def substep_body(i, carry):
         u_c, v_c, s11_c, s22_c, s12_c = carry
@@ -3497,9 +3474,8 @@ def mevp_solver(
 
     # Ice mask — only update where ice exists
     ice_mask = concentration > _ICE_PRESENCE_THRESHOLD
-    # Fixed geometry of the cube stencil: once per call, not per subcycle.
-    stencil = (cubed_sphere_ice_stencil(grid)
-               if isinstance(grid, CubedSphereGrid) else None)
+    # Fixed geometry of the cube or MPAS stencil: once per call, not per subcycle.
+    stencil = ice_stencil(grid)
 
     def substep_body(i, carry):
         u_p, v_p, s11_p, s22_p, s12_p = carry

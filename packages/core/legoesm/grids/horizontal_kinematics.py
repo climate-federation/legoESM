@@ -14,9 +14,9 @@ spherical connection terms without a division by cos(latitude).
 * ICON triangles use the existing Green-Gauss east/north gradients.
 * Gaussian grids use spherical-harmonic analysis and the spectral gradient.
 
-The separate ``strain_rates`` entry point serves the sea ice. Its cubed-sphere
-branch is one half of ``cubed_sphere_ice_stencil``, whose other half is the force
-of the ice stress; Voronoi keeps its original componentwise derivatives.
+The separate ``strain_rates`` entry point serves the sea ice. On the cubed sphere
+and on Voronoi meshes it is one half of an ``ice_stencil``, whose other half is the
+force of the ice stress (``stress_divergence`` of the sea ice).
 """
 
 from __future__ import annotations
@@ -103,30 +103,6 @@ def cell_gradient_voronoi(
     return df_dx, df_dy
 
 
-def _strain_rates_voronoi(
-    u_ice: jnp.ndarray,
-    v_ice: jnp.ndarray,
-    mesh: VoronoiMesh,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Strain rate tensor on a Voronoi mesh via Green-Gauss cell gradients.
-
-    Cell-centered (u, v) on the MPAS mesh use the same local
-    east-north basis as cubed-sphere / lat-lon.  The Green-Gauss
-    gradient is a first-order-accurate cell-centered estimator
-    that is exact for linear fields.
-
-    Returns
-    -------
-    eps_11, eps_22, eps_12 : array ``(nCells,)``
-    """
-    du_dx, du_dy = cell_gradient_voronoi(u_ice, mesh)
-    dv_dx, dv_dy = cell_gradient_voronoi(v_ice, mesh)
-    eps_11 = du_dx
-    eps_22 = dv_dy
-    eps_12 = 0.5 * (du_dy + dv_dx)
-    return eps_11, eps_22, eps_12
-
-
 # --- cube sea-ice stencil (see ``cubed_sphere_ice_stencil``) ---
 # The four cells around a corner, counter-clockwise: offsets and signs in x and y.
 _RING_AT = ((0, 0), (1, 0), (1, 1), (0, 1))
@@ -151,6 +127,27 @@ def _dot(a, b):
 
 def _unit(vector):
     return vector / jnp.sqrt(_dot(vector, vector))
+
+
+def _corner_pull(cell, basis, up, grad):
+    """``pull[..., k, j, s, b]``: wind b of cell j around a corner to the strain rate
+    s = 11, 22, 12 of cell k, both in the cells' own bases.
+
+    ``up`` is the corner, ``cell`` the centres around it (unit vectors) and ``basis``
+    their tangent bases; ``grad[..., k, j, :]`` is the gradient at the corner per
+    unit of wind at j, as the strain of k sees it. Winds are projected from the
+    centre of the sphere, where solid rotation is a linear field; stresses, and so
+    the strain rates, are carried along the great circle.
+    """
+    high = _dot(cell, up)
+    lean = _dot(basis, up[..., None, :])
+    turned = basis - lean / (1.0 + high[..., None]) * (cell + up)[..., None, :]
+    wind = jnp.einsum("...kai,...jbi->...kjab", turned, basis / high[..., None])
+    wind_1, wind_2 = wind[..., 0, :], wind[..., 1, :]
+    slope = jnp.einsum("...kai,...kji->...kja", turned, grad)
+    slope_1, slope_2 = slope[..., 0:1], slope[..., 1:2]
+    return jnp.stack((wind_1 * slope_1, wind_2 * slope_2,
+                      0.5 * (wind_1 * slope_2 + wind_2 * slope_1)), axis=-2)
 
 
 def cubed_sphere_ice_stencil(grid):
@@ -267,16 +264,7 @@ def cubed_sphere_ice_stencil(grid):
     slope = inner * jnp.cross(ring_y * half_y - ring_x * half_x, up)
     grad = share[..., None] * grad[..., None, :, :] + slope[..., None, :] * bend[..., None, :, :]
 
-    # Cell bases: winds are projected from the centre of the sphere, stresses are
-    # carried along the great circle. pull[k, j, s, b]: wind b of j to strain s of k.
-    lean = _dot(basis, up[..., None, :])
-    turned = basis - lean / (1.0 + high[..., None]) * (cell + up)[..., None, :]
-    wind = jnp.einsum("...kai,...jbi->...kjab", turned, basis / high[..., None])
-    wind_1, wind_2 = wind[..., 0, :], wind[..., 1, :]
-    slope = jnp.einsum("...kai,...kji->...kja", turned, grad)
-    slope_1, slope_2 = slope[..., 0:1], slope[..., 1:2]
-    pull = jnp.stack((wind_1 * slope_1, wind_2 * slope_2,
-                      0.5 * (wind_1 * slope_2 + wind_2 * slope_1)), axis=-2)
+    pull = _corner_pull(cell, basis, up, grad)
     weight = (share * area)[..., 0]
     if walled:                                         # no stress on the walls
         pull = jnp.where((on_x | on_y)[..., None, None], 0.0, pull)
@@ -328,6 +316,99 @@ def cubed_sphere_tensor_divergence(
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Force per area of a symmetric tangent stress, both in the grid basis."""
     return _apply_nine_point((stencil or cubed_sphere_ice_stencil(grid))[1], s11, s22, s12)
+
+
+def voronoi_ice_stencil(mesh):
+    """Sea-ice stencil on a Voronoi mesh that closes torque and work.
+
+    Returns ``(strain, force, loss_area)`` like ``cubed_sphere_ice_stencil``, with the
+    same two budgets to round-off. A row ``strain[c, s]`` holds the weights of both
+    wind components in the cell itself and in its neighbours ``cellsOnCell[:, c]``,
+    a row ``force[c, b]`` those of the three stress components.
+
+    The wind is linear over the triangle of the three cells around a mesh vertex; the
+    stress of the triangle is the one interpolated to that vertex. The strain of a cell
+    is then the mean over its triangles, each weighted with its area times the share
+    the cell has in the interpolation. On regular hexagons (share 1/3) both are the
+    centred Green-Gauss differences.
+
+    Accuracy: second order. In the cells around the twelve pentagons the force of a
+    smooth stress stays up to 1 % off at any resolution. The pentagons themselves are
+    exact because the stress is taken at the vertex: equal shares leave them 13 % off.
+    ``loss_area``: 0.62 of the cell area at a pentagon, elsewhere the cell area to
+    0.5 %, on the whole the sphere.
+
+    Land and open water take part with zero wind and stress; the force computed
+    there is the reaction of the coast and the ice edge. A vertex without three
+    cells (the open rim of a regional mesh) carries no stress. The cells must lie
+    where they touch: not on the seam of a zonally periodic part of the sphere.
+    """
+    trio = mesh.cellsOnVertex.T
+    whole = jnp.all(trio >= 0, axis=1)
+    trio = jnp.where(whole[:, None], trio, jnp.arange(3))               # any triangle, not used
+    basis = jnp.stack(_tangent_basis(mesh.latCell, mesh.lonCell), axis=-2)[trio]
+    cell = jnp.cross(basis[..., 0, :], basis[..., 1, :])
+    up = _unit(jnp.sum(cell, axis=1, keepdims=True))
+    flat = cell / _dot(cell, up) - up
+    side = jnp.roll(flat, 1, axis=1) - jnp.roll(flat, -1, axis=1)       # opposite the cell
+    twice = _dot(up, jnp.cross(side[:, 1:2], side[:, 2:3]))             # +- twice the area
+    # Linear interpolation to the vertex (circumcentre), not beyond the longest side.
+    share = _dot(side, side)
+    share = jnp.maximum(share * (jnp.sum(share, axis=1, keepdims=True) - 2.0 * share), 0.0)
+    share = share / jnp.sum(share, axis=1, keepdims=True)
+    # Gradient of a cell's linear hat function times the area of the triangle.
+    grad = 0.5 * jnp.sign(twice) * jnp.cross(up, side)
+    pull = _corner_pull(cell, basis, up, share[..., None] * grad[:, None])
+    weight = 0.5 * (share * jnp.abs(twice))[..., 0]
+
+    # Collect the triangles around each cell c, sorted by neighbour p.
+    at, near = mesh.verticesOnCell.T, _cell_and_neighbours(mesh)
+    there = ((at >= 0) & whole[at]).astype(pull.dtype)
+    around = trio[at]                                                   # (c, triangle, 3)
+    me = around == near[:, :1, None]
+    me = me[..., 1] + 2 * me[..., 2]                                    # c is entry ``me``
+    slot = (near[:, :, None, None] == around[:, None]) * there[:, None, :, None]
+    strain = jnp.einsum("cpmj,cmjsb->cspb", slot, pull[at, me])
+    force = -jnp.einsum("cpmk,cmksb->cbps", slot, pull[at, :, me])
+    loss_area = jnp.sum(there * weight[at, me], axis=1)
+    strain = strain / (jnp.where(loss_area > 0.0, loss_area, 1.0) * mesh.radius)[:, None, None, None]
+    count = jnp.asarray([1.0, 1.0, 2.0], force.dtype)             # S:eps holds the shear twice
+    force = force * count * (mesh.radius / mesh.areaCell)[:, None, None, None]
+    return (strain.reshape(*strain.shape[:2], -1), force.reshape(*force.shape[:2], -1),
+            loss_area * mesh.radius**2)
+
+
+def _cell_and_neighbours(mesh):
+    """Index of every cell and of the cells around it, -1 where there is none."""
+    own = jnp.arange(mesh.latCell.shape[0])[:, None]
+    return jnp.concatenate((own, mesh.cellsOnCell.T), axis=1)
+
+
+def _apply_around(stencil, mesh, *fields):
+    """Sum of weight times value over each cell and the cells around it."""
+    near = _cell_and_neighbours(mesh)
+    near = jnp.where(near >= 0, near, near[:, :1])                      # weight 0 there
+    fields = jnp.stack(fields, axis=-1)[near]
+    out = jnp.sum(stencil * fields.reshape(fields.shape[0], 1, -1), axis=-1)
+    return tuple(jnp.moveaxis(out, -1, 0))
+
+
+def _strain_rates_voronoi(u_ice, v_ice, mesh, stencil=None):
+    """Strain rate tensor in the local east-north basis."""
+    return _apply_around((stencil or voronoi_ice_stencil(mesh))[0], mesh, u_ice, v_ice)
+
+
+def voronoi_tensor_divergence(s11, s22, s12, mesh, stencil=None):
+    """Force per area of a symmetric tangent stress, both in the east-north basis."""
+    return _apply_around((stencil or voronoi_ice_stencil(mesh))[1], mesh, s11, s22, s12)
+
+
+def ice_stencil(grid):
+    """Fixed geometry of the sea-ice operators; ``None`` on a lat-lon grid. Build it
+    once and pass it to ``strain_rates`` and ``stress_divergence`` for many calls."""
+    if _is_voronoi_mesh(grid):
+        return voronoi_ice_stencil(grid)
+    return cubed_sphere_ice_stencil(grid) if isinstance(grid, CubedSphereGrid) else None
 
 
 def _strain_rates_latlon(
@@ -416,17 +497,14 @@ def strain_rates(
     """Compute the symmetric strain rate tensor with the sea-ice stencils.
 
     Grid-agnostic dispatcher:
-        * ``CubedSphereGrid`` → ``cubed_sphere_ice_stencil``; pass its result
-          as ``stencil`` to build it once for many calls.
+        * ``CubedSphereGrid`` → ``cubed_sphere_ice_stencil``.
+        * ``VoronoiMesh`` → ``voronoi_ice_stencil``.
         * ``LatLonGrid`` → A-grid centered FD with spherical connection terms.
-        * ``VoronoiMesh`` → Green-Gauss cell-centered gradient via
-          existing MPAS connectivity (``edgesOnCell``,
-          ``edgeSignOnCell``, ``angleEdge``).
 
-    Voronoi retains its original componentwise derivatives.
+    ``stencil``: result of ``ice_stencil(grid)``, to build it once for many calls.
     """
     if _is_voronoi_mesh(grid):
-        return _strain_rates_voronoi(u_ice, v_ice, grid)
+        return _strain_rates_voronoi(u_ice, v_ice, grid, stencil)
     if _is_latlon_grid(grid):
         return _strain_rates_latlon(u_ice, v_ice, grid)
     if not isinstance(grid, CubedSphereGrid):
