@@ -809,8 +809,8 @@ def wb_neural_network_options(ov: dict, core: str) -> dict:
     if limit is not None:
         from legoesm.atmosphere.physics.neural_physics import input_scales
         if (isinstance(limit, bool) or not isinstance(limit, (int, float))
-                or not 0.0 < limit < float("inf")):
-            raise ValueError(f"input_limit must be a number > 0, got {limit!r}")
+                or not 1.0 <= limit < float("inf")):
+            raise ValueError(f"input_limit must be a number >= 1, got {limit!r}")
         if "scales" not in ov:
             raise ValueError("input_limit needs neural_gcm.scales (mean and "
                              "standard deviation of every input)")

@@ -415,9 +415,10 @@ neural_gcm:
             1.981e-09, 3.006e-09, 3.736e-09, 4.669e-09, 6.067e-09, 6.767e-09, 7.969e-09, 9.84e-09,
             1.026e-08, 1.123e-08, 1.332e-08, 1.415e-08, 1.505e-08, 1.753e-08, 1.942e-08, 1.996e-08,
             2.116e-08, 2.325e-08, 2.614e-08, 2.525e-08, 2.491e-08, 2.439e-08, 2.222e-08, 2.33e-08]
-  # No input farther than this many of these standard deviations from its mean. Networks
-  # fitted offline to that run broke in 5 of 12 five-day forecasts after vapour had been
-  # carried into layers 3 to 5 of a single tropical column; with the limit none did.
+  # No input farther than this many of these standard deviations from its mean. Small
+  # networks fitted offline to that run broke in 5 of 12 five-day forecasts, after vapour
+  # had been carried into layers 3 to 5 of a single tropical column; with their inputs
+  # clipped at 10 the 11 forecasts that were repeated all finished.
   input_limit: 10.0
   # User 2026-11-06: weights no WB loss can reach are not created.
   prune_unused_weights: true

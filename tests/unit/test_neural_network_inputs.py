@@ -184,9 +184,9 @@ def test_the_deck_keys():
             ({"flow_inputs": True}, "latlon", "spectral core"),
             ({"input_limit": 10}, "latlon", "spectral core"),
             ({"input_limit": 10}, "spectral", "needs neural_gcm.scales"),
-            ({"input_limit": 0, "scales": {}}, "spectral", "> 0"),
-            ({"input_limit": True, "scales": {}}, "spectral", "> 0"),
-            ({"input_limit": float("inf"), "scales": {}}, "spectral", "> 0"),
+            ({"input_limit": 0.9, "scales": {}}, "spectral", ">= 1"),
+            ({"input_limit": True, "scales": {}}, "spectral", ">= 1"),
+            ({"input_limit": float("inf"), "scales": {}}, "spectral", ">= 1"),
             ({"nn_blocks": 5}, "mpas", "spectral core")):
         with pytest.raises(ValueError, match=message):
             wb_neural_network_options(block, core)
@@ -248,10 +248,20 @@ def test_the_limit_has_a_continuous_slope():
     assert (np.diff(value) >= -1e-12).all() and np.abs(value).max() <= 10.0
 
 
+def test_the_limit_holds_in_single_precision_and_shows_a_nan():
+    mean, std = np.array([200.0, 1e-6, 0.0]), np.array([5.0, 1e-7, 3.0])
+    for z in (1e3, 1e8, -1e8, 1e20):
+        x = jnp.asarray(mean + std * z, jnp.float32)
+        seen = np.asarray(nph._held_near_mean(x, mean, std, 10.0), float)
+        np.testing.assert_allclose((seen - mean) / std, 10.0 * np.sign(z), rtol=2e-5)
+    seen = nph._held_near_mean(jnp.array([jnp.nan, 1e-6, 0.0]), mean, std, 10.0)
+    np.testing.assert_array_equal(np.isnan(np.asarray(seen)), [True, False, False])
+
+
 def test_the_range_must_fit_the_inputs():
     good = (np.zeros(4 * NLEV + 4), np.ones(4 * NLEV + 4), 10.0)
     assert _net(input_range=good).input_range[2] == 10.0
     for bad in ((good[0][1:], good[1][1:], 10.0), (good[0], 0 * good[1], 10.0),
-                (good[0], good[1], 0.0), (good[0], good[1], np.nan)):
+                (good[0], good[1], 0.5), (good[0], good[1], np.nan)):
         with pytest.raises(ValueError, match="input"):
             _net(input_range=bad)

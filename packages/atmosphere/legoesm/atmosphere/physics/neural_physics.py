@@ -340,7 +340,7 @@ def _held_near_mean(x, mean, std, limit):
     n = mean.size
     z = (x[:n] - mean) / std
     held = smooth_max_c1(smooth_min_c1(z, limit, 1.0), -limit, 1.0)
-    return jnp.concatenate([x[:n] + std * (held - z), x[n:]])
+    return jnp.concatenate([jnp.where(held == z, x[:n], mean + std * held), x[n:]])
 
 
 def column_scales(scales: dict, net: "NeuralPhysics"):
@@ -520,6 +520,8 @@ class NeuralPhysics(eqx.Module):
             input_range = (tuple(_numbers("input mean", mean, n, False).tolist()),
                            tuple(_numbers("input std", std, n).tolist()),
                            float(_numbers("input limit", limit, 1)[0]))
+            if input_range[2] < 1.0:   # the two joins are one standard deviation wide
+                raise ValueError(f"input limit must be >= 1, got {limit!r}")
         self.input_range = input_range
         # T, q_v, q_c, q_r, u, v tendencies per level + precip + 5 fluxes;
         # with ``kept_outputs`` only those groups.  The final layer is
