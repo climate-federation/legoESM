@@ -61,6 +61,7 @@ from legoesm.surface_albedo import LandAlbedoConfig
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.canopy import CanopyConfig
+from legoesm.land.canopy.interception import InterceptionConfig
 from legoesm.land.lmip_config import CANOPY_SWITCHES
 from legoesm.land.surface_scheme import SimpleSEBConfig
 from legoesm.land.stomata import StomataConfig
@@ -78,7 +79,7 @@ from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
     CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, load_dead_trees, stage_forcing, stage_forcing_years)
-from legoesm.land.observation_operators import lai_grid_mean
+from legoesm.land.observation_operators import lai_grid_mean, total_water_storage
 from legoesm.land.land_use_change import LandProducts, clear_plants, release_products
 from legoesm.land.surface_params import woody_share
 from legoesm.land.output_tapes import (
@@ -167,6 +168,8 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         gs_max=cfg.physics.get("gs_max", None),
         snow_albedo=bool(cfg.physics.get("snow_albedo_feedback", True)),
         snow_scheme=cfg.physics.get("snow_scheme", "single"),
+        interception=cfg.physics["interception"],
+        ground_exchange=cfg.physics["ground_exchange"],
         enable_freeze_thaw=bool(cfg.physics.get("enable_freeze_thaw", False)),
         soil_ice_impedance_exponent=cfg.physics.get("soil_ice_impedance_exponent"),
         albedo=cfg.physics.get("albedo") or {},
@@ -250,6 +253,8 @@ _VAR_META = {
                        "standard_name": "surface_runoff_flux"},
     "soil_water":     {"long_name": "water in all soil layers, frozen water included", "units": "kg m-2",
                        "standard_name": "mass_content_of_water_in_soil"},
+    "water_storage":  {"long_name": "water in the soil and in snow, on leaves and standing on the ground", "units": "kg m-2",
+                       "standard_name": "land_water_amount"},
     "T_air":          {"long_name": "air temperature of the forcing", "units": "K", "standard_name": "air_temperature"},
     "sw_down":        {"long_name": "downward shortwave radiation of the forcing", "units": "W m-2",
                        "standard_name": "surface_downwelling_shortwave_flux_in_air"},
@@ -604,6 +609,9 @@ def build_physics(args):
         if getattr(args, "snow_scheme", "single") == "layered":
             base_cfg = base_cfg._replace(
                 snow_scheme="layered", snow_column=base_cfg.snow_column._replace(**CLM5_LAYERS))
+        if getattr(args, "interception", False):
+            base_cfg = base_cfg._replace(interception=InterceptionConfig())
+        base_cfg = base_cfg._replace(ground_exchange=getattr(args, "ground_exchange", "sellers"))
         # Diagnostics variant so the scan can tape GPP (the canopy's surface_out.gpp
         # is dropped from the TileResponse when carbon is off).  Same _impl as
         # step_multilayer_land — the 4th return (SurfaceFluxOutput) is already
@@ -714,13 +722,15 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         values["T_soil_top"] = new_state.T_soil[:, 0]
         values["theta_soil_top"] = new_state.theta_soil[:, 0]
         values["snow_depth"] = new_state.snow_depth
-        values["soil_water"] = jnp.sum(new_state.theta_soil * make_soil_grid(cfg.soil_grid).dz, axis=1) * constants.rho_water
+        dz = make_soil_grid(cfg.soil_grid).dz
+        values["soil_water"] = jnp.sum(new_state.theta_soil * dz, axis=1) * constants.rho_water
+        values["water_storage"] = total_water_storage(new_state, dz)
         values["runoff_surface"] = new_state.runoff_surface
     else:
         values["T_soil_top"] = zeros
         values["theta_soil_top"] = zeros
         values["snow_depth"] = zeros
-        values["soil_water"] = values["runoff_surface"] = zeros
+        values["soil_water"] = values["water_storage"] = values["runoff_surface"] = zeros
     # --- atomic per-column NaN-revert guard (ported from run_ec_site) ---
     # Columns are independent, so if a column's state update goes non-finite,
     # revert THAT column to its previous state (jnp.where): a diverging boreal
@@ -953,6 +963,7 @@ def run(args) -> int:
                     + (f" CO2 {float(_co2_fixed)} ppm" if _co2_fixed is not None else ""))
     _ft = bool(getattr(getattr(config, "thermal", None), "enable_freeze_thaw", False))
     _snow = "layered" if getattr(config, "snow_scheme", "") == "layered" else "single"
+    _leaf_water = getattr(config, "interception", None) is not None
     # --- LULCC option: validate the declared land-cover dataset against the loaded
     # surfdata (fail fast on a declared-reconstruction / static-surfdata mismatch),
     # and validate the E_LUC bookkeeping config UP FRONT so a bad knob fails before
@@ -969,7 +980,8 @@ def run(args) -> int:
             LandUseChangeConfig(**{k: v for k, v in _luc_block.items() if k in _fields}))
     print(f"grid={args.grid_type} | {ncol} columns | surface={args.surface_scheme} | "
           f"carbon={config.carbon.scheme} | freeze_thaw={'on' if _ft else 'off'} | "
-          f"snow={_snow} | "
+          f"snow={_snow} | rain on leaves={'on' if _leaf_water else 'off'} | "
+          f"ground evaporation={getattr(config, 'ground_exchange', 'none')} | "
           f"cover={_lulcc_status}{'' if args.cover_year is None else f', held at {args.cover_year}'} | "
           f"land-use change={_luc_scheme} | "
           f"dt={dt:.0f}s | n_steps={args.n_steps} | forcing={forcing_desc}")
@@ -1494,6 +1506,8 @@ def run(args) -> int:
                 # reflects the physics actually run.
                 "enable_freeze_thaw": bool(config.thermal.enable_freeze_thaw),
                 "snow_scheme": _snow,
+                "interception": _leaf_water,
+                "ground_exchange": getattr(config, "ground_exchange", None),
                 "soil_ice_impedance_exponent": float(
                     config.richards.ice_impedance_exponent),
                 "year": year_start, "year_end": year_end, "dt": dt,

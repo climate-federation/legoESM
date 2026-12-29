@@ -197,10 +197,8 @@ def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
 @pytest.mark.parametrize("scheme", ["evp", "free_drift"])
 def test_stresses_of_ice_in_categories(scheme):
     """Per ice area the wind stress is the bulk formula's and the water drag that of the ice
-    velocity, whatever becomes of the ice in the step. With a rheology that is so in every
-    cell that had ice, also where it ridges or melts away: the solver has taken both. In
-    free drift, whose stresses are weighted with the cover after the step, the wind stress
-    is reported where ice is left."""
+    velocity, whatever becomes of the ice in the step: also where it ridges, melts away or
+    freezes in open water."""
     g, area = _world("cube")[:2]
     rng = np.random.default_rng(9)
     wind = 20.0 * rng.normal(size=(2, *area.shape))
@@ -212,8 +210,8 @@ def test_stresses_of_ice_in_categories(scheme):
     s, response = step_sea_ice(
         _ice(cover, h, 5), air, still + 280.0, still, still, cfg, 1.0, 3600.0, grid=g)
     later = np.sum(s.concentration.data, -1)
-    had, left = cover > 0, later > 0
-    assert np.any(had & ~left)
+    left = later > 0
+    assert np.any((cover > 0) & ~left)
     if scheme == "evp":
         assert np.any(left & (later < 0.8))
         np.testing.assert_allclose(
@@ -222,13 +220,72 @@ def test_stresses_of_ice_in_categories(scheme):
         assert response.stress_cover is None
     speed = np.sqrt(wind[0] ** 2 + wind[1] ** 2 + 1.0)         # with the least speed, 1 m/s
     for tau, w in zip((response.tau_x, response.tau_y), wind):
-        want = -np.asarray(air.rho_lowest) * cfg.Cd_ice * speed * w
-        np.testing.assert_allclose(tau, want * (had if scheme == "evp" else left), rtol=1e-12)
+        np.testing.assert_allclose(
+            tau, -np.asarray(air.rho_lowest) * cfg.Cd_ice * speed * w, rtol=1e-12)
     on_ice = dynamics.ocean_ice_stress(
         s.u_ice.data, s.v_ice.data, still, still, cfg.rho_ocean_ref, cfg.drag_ocean)
     for on_ocean, drag in zip((response.ocean_stress_x, response.ocean_stress_y), on_ice):
         np.testing.assert_allclose(on_ocean, -drag, rtol=1e-12)
-        assert np.all(np.asarray(on_ocean)[had] != 0.0)
+        assert np.all(np.asarray(on_ocean)[cover > 0] != 0.0)
+
+
+@pytest.mark.parametrize("options", [
+    {}, {"bulk_scheme": "coare3"}, {"dynamics": "free_drift"},
+    {"dynamics": "free_drift", "snow": SnowConfig(enabled=True), "bulk_scheme": "large_yeager"},
+    {"dynamics": "free_drift", "n_categories": 5},
+    {"dynamics": "free_drift", "n_categories": 5, "snow": SnowConfig(enabled=True),
+     "itd_remap": "lipscomb2001", "bulk_scheme": "coare3"}],
+    ids=["slab", "slab, coare3", "drift", "drift, snow", "drift, 5", "drift, 5, snow"])
+def test_ice_without_rheology_hands_the_wind_stress_to_the_ocean(options):
+    """In every cell the air loses what the ocean under the ice receives (#3339): over a
+    moving ocean, beside land, while ice freezes and melts; in the coupled and in the
+    forced blend."""
+    shape, rng = (6, 4, 4), np.random.default_rng(12)
+    cfg = SeaIceConfig(**options)
+    wind = jnp.asarray(8.0 * rng.normal(size=(2, *shape)))
+    water = jnp.asarray(0.1 * rng.normal(size=(2, *shape)))
+    cover, land = _patchy(shape, rng), 0.4 * rng.random(shape)
+    sst = jnp.asarray(cfg.T_freeze_ocean + 3.0 * (rng.random(shape) > 0.5))
+    s, response = step_sea_ice(_ice(cover, 1.0, cfg.n_categories), _air(shape, wind), sst,
+                               *water, cfg, 1.0, 3600.0)
+    later = s.concentration.data
+    later = later if cfg.n_categories == 1 else jnp.sum(later, -1)
+    assert np.any(np.asarray(later) > cover) and np.any(np.asarray(later) < cover)
+    none = jax.tree.map(jnp.zeros_like, response)
+    tiles = compute_tile_fractions(
+        TileConfig(f_land=jnp.asarray(land), f_lake=jnp.zeros(shape)), later)
+    coupled = blend_tiles(none, response, none, none, tiles)
+    _, forced = blend_ice_ocean_forcing(
+        open_sf=OceanSurfaceForcing(sw_down=None, q_net=None, tau_x=None, tau_y=None),
+        open_fw=None, ice_resp=response, ice_concentration=later)
+    size = np.hypot(coupled.tau_x, coupled.tau_y)
+    assert np.max(size) > 0.1
+    for air_loses, ocean_gets, in_ocean, tau in (
+            (coupled.tau_x, coupled.ocean_stress_x, forced.tau_x, response.tau_x),
+            (coupled.tau_y, coupled.ocean_stress_y, forced.tau_y, response.tau_y)):
+        assert np.max(np.abs(air_loses + ocean_gets) / np.maximum(size, 1e-3)) < 1e-12
+        np.testing.assert_allclose(in_ocean, later * tau, rtol=1e-10, atol=1e-14)
+
+
+@pytest.mark.parametrize("dtype, tol", [(jnp.float32, 2e-6), (jnp.float64, 1e-13)])
+def test_free_drift_inverts_the_water_drag(dtype, tol):
+    """The water drag at the drift is the wind stress, from calm to storm, with a finite
+    derivative at zero stress."""
+    cfg = SeaIceConfig()
+
+    def drift(tau):
+        return dynamics.free_drift_velocity(
+            0.0, 0.0, None, None, drag_ocean=cfg.drag_ocean, rho_ocean=cfg.rho_ocean_ref,
+            air_stress=(tau, -0.5 * tau))
+
+    tau = jnp.asarray([0.0, 1e-20, 1e-9, 1e-4, 0.1, 3.0], dtype)
+    drag_x, drag_y = dynamics.ocean_ice_stress(
+        *drift(tau), jnp.zeros((), dtype), jnp.zeros((), dtype), cfg.rho_ocean_ref, cfg.drag_ocean)
+    assert drag_x.dtype == dtype
+    np.testing.assert_allclose(-drag_x, tau, rtol=tol)
+    np.testing.assert_allclose(drag_y, 0.5 * tau, rtol=tol)
+    slope = jax.vmap(jax.grad(lambda t: drift(t)[0]))(tau)
+    assert np.all(np.isfinite(slope)) and np.all(np.asarray(slope) > 0.0)
 
 
 @pytest.mark.parametrize("snow", [False, True])
@@ -266,19 +323,20 @@ def test_wind_stress_gradient_of_a_sliver_of_ice_is_finite():
     warmth = jnp.full((*shape, 2), 255.0, dtype=jnp.float32)
     for cover in (0.0, 1e-25, 1e-12, 0.4):
         slope = jax.grad(lambda c: jnp.sum(sea_ice._wind_stress_on_ice(
-            warmth, c, air, cfg, 1.0, g)[0]))(jnp.full((*shape, 2), cover, dtype=jnp.float32))
+            warmth, c, air, cfg, 1.0)[0]))(jnp.full((*shape, 2), cover, dtype=jnp.float32))
         assert slope.dtype == jnp.float32 and jnp.all(jnp.isfinite(slope)), cover
 
 
-@pytest.mark.parametrize("scheme", ["constant", "most", "coare3", "large_yeager",
-                                    "nemo_si3_constant"])
-def test_drift_has_a_gradient_in_calm_air(scheme):
+@pytest.mark.parametrize("scheme, motion", [
+    *((s, "evp") for s in ("constant", "most", "coare3", "large_yeager", "nemo_si3_constant")),
+    ("constant", "free_drift"), ("nemo_si3_constant", "free_drift")])
+def test_drift_has_a_gradient_in_calm_air(scheme, motion):
     """Ice in a current without wind: the derivative with respect to the wind is finite."""
     g, area = _world("cube")[:2]
     c = constants.bulk_transfer_ice_orca1
     nemo = dict(Cd_ice=c, Ch_ice=c, Ce_ice=c, emissivity_ice=constants.emissivity_ice_nemo,
                 ice_constants=NEMO_SI3_CONSTANTS_CONFIG)
-    cfg = SeaIceConfig(dynamics="evp", bulk_scheme=scheme, N_evp=3, differentiable_dynamics=True,
+    cfg = SeaIceConfig(dynamics=motion, bulk_scheme=scheme, N_evp=3, differentiable_dynamics=True,
                        **(nemo if scheme == "nemo_si3_constant" else {}))
     still, start = jnp.zeros(area.shape), _ice(np.full(area.shape, 0.8), 1.0, 1)
 
