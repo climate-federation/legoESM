@@ -351,12 +351,12 @@ def test_host_omega_is_the_dycores_continuity_and_the_wind_across_the_levels(hyb
     assert np.max(np.abs(np.asarray(dps) - ref)) <= 1e-6 * np.max(np.abs(ref))
     assert np.all(np.isfinite(np.asarray(omega)))
 
-    want, u, ps = np.zeros(omega.shape), np.asarray(state.u.data), np.asarray(ps)
+    want, u = np.zeros(omega.shape), np.asarray(state.u.data)
     p = np.asarray(sigma.pressure_at_full(state.p_s.data))
     for edge, (a, b) in enumerate(np.asarray(mesh.cellsOnEdge).T):        # the normal points from a to b
         step = 0.5 * float(mesh.dvEdge[edge]) * u[edge] * (p[b] - p[a])
         want[a] += step / float(mesh.areaCell[a])
         want[b] += step / float(mesh.areaCell[b])
     got = np.asarray(mpas_host_omega(state, mesh, sigma)) - np.asarray(omega)
-    assert np.max(np.abs(want)) > 0.01 * np.max(np.abs(np.asarray(omega)))     # 5 % on this mesh
+    assert np.max(np.abs(want)) > 0.01 * np.max(np.abs(np.asarray(omega)))     # it is 0.05 on this coarse mesh
     np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-6 * np.max(np.abs(want)))
