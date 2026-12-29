@@ -68,16 +68,18 @@ def test_mixed_layer_ocean_compiles_once_and_keeps_its_result(mode, eager):
     step = make_ocean(cfg)
     state = ref = init_slab_state(SHAPE, T_sfc_init=290.0)
     water = jnp.full(SHAPE, 0.7)
-    forcings = [_forcing(i) for i in range(5)]
+    forcings = [_forcing(i) for i in range(6)]
     for f in forcings:
         ref = eager(ref, f, cfg, DT, open_water_frac=water)[0]
-    state = step(state, forcings[0], DT, open_water_frac=water)[0]
+    # the start state's constants are weakly typed; both layers are strong after two steps
+    for f in forcings[:3]:
+        state = step(state, f, DT, open_water_frac=water)[0]
     with _count_compiles() as seen:
         seen.clear()
-        for f in forcings[1:]:
+        for f in forcings[3:]:
             state = step(state, f, DT, open_water_frac=water)[0]
         jax.block_until_ready(state)
-        assert seen == [], f"{len(seen)} compiles in 4 repeated ocean steps"
+        assert seen == [], f"{len(seen)} compiles in 3 repeated ocean steps"
     tol = 1e-13 if state.T_sfc.data.dtype == jnp.float64 else 1e-6
     for name in ("T_sfc", "T_deep"):
         np.testing.assert_allclose(np.asarray(getattr(state, name).data),
