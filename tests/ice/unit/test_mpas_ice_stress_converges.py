@@ -26,8 +26,19 @@ C = np.array([[1.0, 0.4, -0.3], [0.4, -0.5, 0.7], [-0.3, 0.7, 0.2]])
 A = np.array([0.3, -0.8, 0.5])
 strain_rates = jax.jit(horizontal_kinematics.strain_rates)
 stress_divergence = jax.jit(dynamics.stress_divergence)
+
+
+def _holes():
+    """The globe without a tenth of its cells, whose neighbours point to nothing (-1)."""
+    mesh = create_voronoi_mesh(3)
+    gone = np.random.default_rng(4).random(mesh.nCells) < 0.1
+    left = lambda cells: np.where(gone[np.asarray(cells)], -1, np.asarray(cells))  # noqa: E731
+    return mesh._replace(cellsOnVertex=jnp.asarray(left(mesh.cellsOnVertex)),
+                         cellsOnCell=jnp.asarray(np.where(gone, -1, left(mesh.cellsOnCell))))
+
+
 MESHES = {
-    "globe": lambda: create_voronoi_mesh(3),
+    "globe": lambda: create_voronoi_mesh(3), "globe with holes": _holes,
     "globe with ghost cells": lambda: reorder_voronoi_for_sharding(create_voronoi_mesh(3), 5),
     "region with a rim": lambda: create_regional_voronoi_mesh((0.0, 40.0), (55.0, 80.0), 300.0)}
 

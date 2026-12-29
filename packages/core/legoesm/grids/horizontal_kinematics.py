@@ -321,8 +321,9 @@ def voronoi_ice_stencil(mesh):
     """Sea-ice stencil on a Voronoi mesh that closes torque and work.
 
     Returns ``(strain, force, loss_area)`` like ``cubed_sphere_ice_stencil``, with the
-    same two budgets to round-off. ``strain[p, :, s, b]`` and ``force[p, :, b, s]``
-    belong to the cell itself (p = 0) and to its neighbour ``cellsOnCell[p - 1]``.
+    same two budgets to round-off. A row ``strain[c, s]`` holds the weights of both
+    wind components in the cell itself and in its neighbours ``cellsOnCell[:, c]``,
+    a row ``force[c, b]`` those of the three stress components.
 
     The wind is linear over the triangle of the three cells around a mesh vertex; the
     stress of the triangle is the one interpolated to that vertex. The strain of a cell
@@ -343,6 +344,7 @@ def voronoi_ice_stencil(mesh):
     """
     trio = mesh.cellsOnVertex.T
     whole = jnp.all(trio >= 0, axis=1)
+    trio = jnp.where(whole[:, None], trio, jnp.arange(3))               # any triangle, not used
     basis = jnp.stack(_tangent_basis(mesh.latCell, mesh.lonCell), axis=-2)[trio]
     cell = jnp.cross(basis[..., 0, :], basis[..., 1, :])
     up = _unit(jnp.sum(cell, axis=1, keepdims=True))
@@ -358,26 +360,36 @@ def voronoi_ice_stencil(mesh):
     pull = _corner_pull(cell, basis, up, share[..., None] * grad[:, None])
     weight = 0.5 * (share * jnp.abs(twice))[..., 0]
 
-    # Collect the triangles around each cell, sorted by neighbour.
-    own, at = jnp.arange(mesh.latCell.shape[0]), mesh.verticesOnCell
+    # Collect the triangles around each cell c, sorted by neighbour p.
+    at, near = mesh.verticesOnCell.T, _cell_and_neighbours(mesh)
     there = ((at >= 0) & whole[at]).astype(pull.dtype)
-    me = jnp.argmax(trio[at] == own[:, None], axis=-1)
-    near = jnp.concatenate((own[None], mesh.cellsOnCell))
-    slot = (near[:, None, :, None] == trio[at]) * there[..., None]
-    strain = jnp.einsum("pmcj,mcjsb->pcsb", slot, pull[at, me])
-    force = -jnp.einsum("pmck,mcksb->pcbs", slot, pull[at, :, me])
-    loss_area = jnp.sum(there * weight[at, me], axis=0)
-    strain = strain / (jnp.where(loss_area > 0.0, loss_area, 1.0) * mesh.radius)[:, None, None]
+    around = trio[at]                                                   # (c, triangle, 3)
+    me = around == near[:, :1, None]
+    me = me[..., 1] + 2 * me[..., 2]                                    # c is entry ``me``
+    slot = (near[:, :, None, None] == around[:, None]) * there[:, None, :, None]
+    strain = jnp.einsum("cpmj,cmjsb->cspb", slot, pull[at, me])
+    force = -jnp.einsum("cpmk,cmksb->cbps", slot, pull[at, :, me])
+    loss_area = jnp.sum(there * weight[at, me], axis=1)
+    strain = strain / (jnp.where(loss_area > 0.0, loss_area, 1.0) * mesh.radius)[:, None, None, None]
     count = jnp.asarray([1.0, 1.0, 2.0], force.dtype)             # S:eps holds the shear twice
-    force = force * count * (mesh.radius / mesh.areaCell)[:, None, None]
-    return strain, force, loss_area * mesh.radius**2
+    force = force * count * (mesh.radius / mesh.areaCell)[:, None, None, None]
+    return (strain.reshape(*strain.shape[:2], -1), force.reshape(*force.shape[:2], -1),
+            loss_area * mesh.radius**2)
+
+
+def _cell_and_neighbours(mesh):
+    """Index of every cell and of the cells around it, -1 where there is none."""
+    own = jnp.arange(mesh.latCell.shape[0])[:, None]
+    return jnp.concatenate((own, mesh.cellsOnCell.T), axis=1)
 
 
 def _apply_around(stencil, mesh, *fields):
-    """Sum of coefficient times value over each cell and the cells around it."""
-    own = jnp.arange(mesh.latCell.shape[0])
-    near = jnp.concatenate((own[None], jnp.where(mesh.cellsOnCell >= 0, mesh.cellsOnCell, own)))
-    return tuple(jnp.einsum("pcok,pck->oc", stencil, jnp.stack(fields, axis=-1)[near]))
+    """Sum of weight times value over each cell and the cells around it."""
+    near = _cell_and_neighbours(mesh)
+    near = jnp.where(near >= 0, near, near[:, :1])                      # weight 0 there
+    fields = jnp.stack(fields, axis=-1)[near]
+    out = jnp.sum(stencil * fields.reshape(fields.shape[0], 1, -1), axis=-1)
+    return tuple(jnp.moveaxis(out, -1, 0))
 
 
 def _strain_rates_voronoi(u_ice, v_ice, mesh, stencil=None):
