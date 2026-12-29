@@ -118,7 +118,7 @@ All notable changes to legoESM. Format roughly follows
   the NEMO vertical momentum term (#2525).** With `adaptive_implicit_vertadv` and
   `vertical_momentum_scheme="nemo_advective"` the part of the term that is solved implicitly was a flux,
   `-d(w u)/dz`, next to `-w du/dz` in the explicit part. Both are `-w du/dz` now, as in NEMO 5, with the same
-  area-weighted `w`; the split follows the water a level receives, as for the default scheme.
+  area-weighted `w`; the split now also counts the water a level receives.
   **Results change** where that split is active, for `orca1_faithful_card.sbatch` and any other lat-lon or
   tripole run that combines the two options.
 

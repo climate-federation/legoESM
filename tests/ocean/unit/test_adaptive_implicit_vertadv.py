@@ -269,6 +269,12 @@ class TestAdaptiveWrapper:
                 jnp.asarray([[0.0, 1.0, 0.0]]), w, jnp.asarray([[100.0, 1.0, 100.0]]), 30.0,
                 explicit_scheme=form, **area))
             assert out.min() >= floor and 0.0 < out[0, 1] < 1.0, form
+        # The centred share also uses the interfaces the water leaves through:
+        # explicit, they turn 1 m/s into 4 m/s.
+        out = np.asarray(adaptive_implicit_vertical_momentum_advection(
+            jnp.asarray([[0.0, 1.0, 0.0]]), -w, jnp.asarray([[100.0, 1.0, 100.0]]), 30.0,
+            explicit_scheme="nemo_advective", w_area_half=-w, face_area=jnp.ones((1, 1))))
+        assert 1.0 <= out[0, 1] < 1.2
 
     @pytest.mark.parametrize("form", ["upwind", "upwind_advective"])
     def test_differentiable(self, form):
@@ -531,7 +537,8 @@ def test_nemo_advective_column_sum_counts_the_area_weighted_w_once():
         u, 0.0 * w, h, dt, explicit_scheme="nemo_advective",      # a plain mean of w that cancels
         w_area_half=3.0 * w, face_area=jnp.full((1, 1), 3.0)))
     u, h, w = np.asarray(u), np.asarray(h), np.asarray(w)
-    cu = dt * (np.maximum(w[:, 1:], 0.0) - np.minimum(w[:, :-1], 0.0)) / h      # incoming water
+    up, down = np.maximum(w, 0.0), np.maximum(-w, 0.0)
+    cu = dt * np.maximum(up[:, 1:] + down[:, :-1], up[:, :-1] + down[:, 1:]) / h      # in, out
     share = np.asarray(shchepetkin_implicit_fraction(np.maximum(cu[:, :-1], cu[:, 1:])))
     assert (share == 0.0).any() and share.max() > 0.5          # explicit, mixed and implicit interfaces
     want = dt * (w[:, 1:-1] * ((1.0 - share) * np.diff(u) + share * np.diff(new))).sum()

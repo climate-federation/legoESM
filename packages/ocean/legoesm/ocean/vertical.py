@@ -2812,8 +2812,8 @@ def adaptive_implicit_vertical_momentum_advection(
     - NEMO couples the last wet level to the zero in the rock; here that
       interface is closed.
     - NEMO's RK3 split takes ``|w| dt`` over the distance of the layer centres and
-      starts at 0.8 (less with a horizontal current); this one takes the water a
-      layer receives and starts at ``cu_min``.
+      starts at 0.8 (less with a horizontal current); this one takes the larger of
+      what a layer receives and gives up vertically and starts at ``cu_min``.
     """
     nlev = u.shape[-1]
     if nlev < 2:
@@ -2837,12 +2837,14 @@ def adaptive_implicit_vertical_momentum_advection(
     w_top = w_half[..., :-1]
     w_bot = w_half[..., 1:]
     advective = explicit_scheme in ("upwind_advective", "nemo_advective")
+    cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
     if advective:
-        # -w du/dz: a level changes with the water it receives, so its bound
-        # is the inflow (from below and from above).
-        cu_cell = dt * (jnp.maximum(w_bot, 0.0) - jnp.minimum(w_top, 0.0)) * inv_h
-    else:
-        cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+        # -w du/dz: upwind, a level changes with the water it receives, so its
+        # bound is the inflow (from below and from above); the centred dynzad
+        # uses the outflow interfaces as well and needs the larger of the two.
+        inflow = dt * (jnp.maximum(w_bot, 0.0) - jnp.minimum(w_top, 0.0)) * inv_h
+        cu_cell = (jnp.maximum(cu_cell, inflow) if explicit_scheme == "nemo_advective"
+                   else inflow)
 
     # Interface Courant number = max over the two adjacent cells
     # (interior interfaces 1..nlev-1); pad the surface/bottom interfaces
