@@ -64,6 +64,8 @@ H-variant (θ-derivative): `Pnm_bym` → `Hnm_bym`.
 - `LEGOESM_SH_GEMM` env (read at trace, like LEGOESM_VMIX_BATCHED): the 3D
   kernels branch on it (static Python bool → no double-trace). Default OFF
   (Ginsburg/CPU keep the memory-bound path; it's competitive there).
+  *Update 2026-12-29: on by default on GPU, TPU and CPU; on Levante's CPU
+  nodes the batched form is several times faster (table in the pull request).*
 - Increment plan (gate+codex each): (1) grid `*_bym` tensors + index maps +
   a strided-equivalence test (Pnm_bym[m,n,:]==Pnm[:,_idx(n,m)]); (2)
   analysis GEMM kernel + parity; (3) synthesis GEMM kernel + parity +
