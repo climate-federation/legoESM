@@ -168,7 +168,7 @@ class TestTransportConservation:
         assert float(jnp.max(T_ice_vals)) <= 272.5 + 0.5
 
     def test_energy_clip_no_longer_destroys_overshoot(self):
-        """Finding #2 (direct): build a CFL>1 step where the recovered T
+        """Finding #2 (direct): build a step where the recovered T
         overshoots the melt point, and confirm the NEW recovery preserves the
         flux-transported enthalpy on ice cells while the OLD ``clip(T,180,
         T_max)`` would have deleted the overshoot enthalpy."""
@@ -178,8 +178,11 @@ class TestTransportConservation:
         shape = (6, n, n)
         h = jnp.zeros(shape).at[0].set(2.0)
         a = jnp.zeros(shape).at[0].set(0.9)
-        T = jnp.full(shape, 271.0).at[0, :, :2].set(272.9).at[0, :, 2:].set(255.0)
-        u = jnp.full(shape, 8.0)   # CFL >> 1 -> limiter monotonicity not held
+        # One warm row beside the ice edge and a strong wind (Courant number
+        # 0.6): volume and heat of a cell are limited separately, so their
+        # ratio can leave the range of the donors.
+        T = jnp.full(shape, 255.0).at[0, 6].set(272.9)
+        u = jnp.full(shape, 200.0)
         v = jnp.zeros(shape)
         dt = 3600.0
         # Reproduce the internal transported fields.
