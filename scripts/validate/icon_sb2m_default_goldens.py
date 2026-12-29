@@ -238,7 +238,7 @@ def mpas_nh():
         mesh = create_voronoi_mesh(2, lloyd_iterations=5)
     height = create_height_coordinate(nlev, H=20_000.0)
     terrain = compute_terrain_metric(jnp.zeros(mesh.nCells), height)
-    config = MPASCompressibleEulerConfig(nu_del2=1e4, n_acoustic_substeps=4, fix_mass=False)
+    config = MPASCompressibleEulerConfig(nu_del2=1e4, n_acoustic_substeps=6, fix_mass=False)
     model = MPASCompressibleEulerModel(mesh, height, terrain, config)
 
     def zero_field(shape, name, dims, units):
