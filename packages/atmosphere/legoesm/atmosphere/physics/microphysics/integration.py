@@ -119,7 +119,6 @@ from legoesm.atmosphere.physics.thermodynamics import (
 )
 from legoesm.atmosphere.physics.turbulence.integration import mpas_host_omega
 from legoesm.core.conservation import WATER_MASS_SPECIES
-from legoesm.core.operators_voronoi import cell_to_edge_avg, divergence_cell_3d
 from legoesm.core.field import Field
 from legoesm.core.precision import with_precision_override
 from legoesm.core.state import (
@@ -727,12 +726,7 @@ def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         # Pure sigma keeps the diagnosis below.
         if host_omega is None and hasattr(grid, "edgesOnCell") and state.v is None:
-            # the continuity part, and v . grad p = B v . grad p_s
-            p_s, u = state.p_s.data, state.u.data
-            v_grad_ps = (divergence_cell_3d(cell_to_edge_avg(p_s, grid)[:, None] * u, grid)
-                         - p_s[:, None] * divergence_cell_3d(u, grid))
-            host_omega = (mpas_host_omega(state, grid, sigma_coord)
-                          + sigma_coord.B_full * v_grad_ps)
+            host_omega = mpas_host_omega(state, grid, sigma_coord)
         if host_omega is None:
             raise ValueError(
                 f"microphysics={scheme_name!r} needs w, which this bridge diagnoses by "
