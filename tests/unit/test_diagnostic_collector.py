@@ -165,7 +165,7 @@ class TestCollectTLowMean:
         coll.set_cmip_grid_info("latlon", grid=_Grid(), start_year=1979)
         return coll
 
-    def _collect(self, coll, t_low_mean=None, **flux_kw):
+    def _collect(self, coll, t_low_mean=None, *, day=5.0, q_v=0.005, q_c=0.0, **flux_kw):
         import jax.numpy as jnp
         from legoesm.core.field import Field
         from legoesm.core.state import HydrostaticState
@@ -181,11 +181,11 @@ class TestCollectTLowMean:
             phis=Field(jnp.zeros(s2), name="phis", dims=("lat", "lon"), units="m2/s2"),
         )
         coll.collect(
-            elapsed_day=5.0,
-            day=5.0,
+            elapsed_day=day,
+            day=day,
             state=state,
-            q_v=jnp.full(s3, 0.005),
-            q_c=jnp.zeros(s3),
+            q_v=jnp.full(s3, q_v),
+            q_c=jnp.full(s3, q_c),
             q_r=jnp.zeros(s3),
             sst=jnp.full(s2, 290.0),
             sic=jnp.zeros(s2),
@@ -199,6 +199,18 @@ class TestCollectTLowMean:
             t_low_mean=t_low_mean,
             **flux_kw,
         )
+
+    def test_new_cloud_is_storage_in_the_moisture_closure(self):
+        """Vapour that becomes cloud and ice between two samples, without rain
+        or evaporation, leaves no residual (the state here carries no tracers,
+        like a gathered one: the arrays handed in count)."""
+        import jax.numpy as jnp
+        coll = self._make_collector()
+        self._collect(coll, day=5.0, q_v=0.005, q_c=0.0)
+        ice = jnp.full((self._NLAT, self._NLON, self._NLEV), 0.0004)
+        self._collect(coll, day=6.0, q_v=0.004, q_c=0.0006, q_i=ice)
+        # 1 g/kg of 1013 hPa is 10 kg/m2: vapour alone gave 10 mm/day
+        assert abs(coll.moisture_tracker.residual[-1]) < 1e-3
 
     def test_latent_heat_without_water_is_refused(self):
         """hfls fed alone must not be turned into evspsbl = hfls / L_v."""

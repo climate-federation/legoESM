@@ -670,7 +670,7 @@ class EnergyBudgetTracker:
 class MoistureBudget(NamedTuple):
     """Snapshot of moisture budget diagnostics (global means)."""
     column_water: float      # column-integrated water vapor [kg/m²]
-    dW_dt: float             # water vapor tendency [kg/m²/s]
+    dW_dt: float             # tendency of the column's water, vapor + condensate [kg/m²/s]
     precip_rate: float       # precipitation rate [mm/day]
     evap_rate: float         # surface evaporation rate [mm/day]
     residual: float          # E − P − dW/dt [mm/day] (0 = closed column)
@@ -679,15 +679,16 @@ class MoistureBudget(NamedTuple):
 class MoistureBudgetTracker:
     """Track moisture budget evolution over a simulation.
 
-    Tracks column-integrated water vapor and its tendency, precipitation,
-    surface evaporation, and the moisture budget CLOSURE residual
-    E − P − dW/dt.  For a well-conserving model, the annual-mean residual
+    Tracks column-integrated water vapor, the tendency of ALL water in the
+    column (vapor + condensate), precipitation, surface evaporation, and the
+    moisture budget CLOSURE residual E − P − dW/dt.  For a well-conserving model, the annual-mean residual
     should be < 0.01 mm/day.
 
     Sign convention: E (evaporation, from the latent heat flux) is
     positive UPWARD = a vapor source for the atmospheric column; P
     (surface precipitation) is positive = a column sink; dW/dt is the
-    column vapor storage tendency.  A closed column satisfies
+    column storage tendency of vapor + condensate (with vapor alone, a change
+    of the cloud and rain in the air reads as a leak).  A closed column satisfies
     E − P − dW/dt = 0.  (The pre-2026-07-22 residual was dW/dt + P — the
     net apparent source — which never ingested E and equals ~P in steady
     state, so it could NOT detect a vapor-destroying process; the 2-yr
@@ -707,7 +708,7 @@ class MoistureBudgetTracker:
         self.evap_rate: list[float] = []
         self.dW_dt: list[float] = []
         self.residual: list[float] = []
-        self._prev_water: float | None = None
+        self._prev_water: float | None = None      # vapor + condensate
         self._prev_time: float | None = None
 
     def drop_baseline(self) -> None:
@@ -730,6 +731,7 @@ class MoistureBudgetTracker:
         elapsed_seconds: float,
         area_weights: jax.Array | None = None,
         dp: jax.Array | None = None,
+        condensate: jax.Array | None = None,
     ) -> MoistureBudget:
         """Compute and record moisture budget at current time.
 
@@ -762,20 +764,28 @@ class MoistureBudgetTracker:
             ``p_s = p_ref`` — but q_v is BOTTOM-HEAVY, giving a real column-water
             error over terrain.  ``VerticalCoordProtocol.layer_thickness_dp``
             supplies it for either coordinate.
+        condensate : array, shape (..., nlev), optional
+            Sum of the condensate mass the run carries (cloud, rain, ice, snow,
+            ...) [kg/kg].  Part of the storage in the residual;
+            ``column_water`` stays the vapor.  None = the run carries none.
 
         Returns
         -------
         MoistureBudget
         """
         W = column_water_vapor(q_v, p_s, dsigma, dp=dp)
+        W_all = W if condensate is None else W + column_water_vapor(
+            condensate, p_s, dsigma, dp=dp)
         # Fuse the column-water-vapor + precip + evap means into one
         # host transfer.
         _h = np.asarray(jnp.stack([
             area_weighted_mean(W, area_weights),
             area_weighted_mean(precip, area_weights),
             area_weighted_mean(evap, area_weights),
+            area_weighted_mean(W_all, area_weights),
         ]))
         mean_W = float(_h[0])
+        mean_all = float(_h[3])
         mean_P = float(_h[1]) * 86400.0                  # kg/m²/s → mm/day
         mean_E = float(_h[2]) * 86400.0                  # kg/m²/s → mm/day
 
@@ -783,7 +793,7 @@ class MoistureBudgetTracker:
         if self._prev_water is not None and self._prev_time is not None:
             dt = elapsed_seconds - self._prev_time
             if dt > 0:
-                dW_dt = (mean_W - self._prev_water) / dt
+                dW_dt = (mean_all - self._prev_water) / dt
             else:
                 # Repeated or backward timestamp: no interval, no tendency.
                 # NaN for the same reason as the first sample below -- a zero
@@ -792,7 +802,7 @@ class MoistureBudgetTracker:
             # CLOSURE residual: E − P − dW/dt = 0 for a conserving column
             # (E positive-up source, P positive sink — see class docstring).
             # A POSITIVE residual = water destroyed inside the atmosphere
-            # (vapor entered via E but reached neither storage nor precip);
+            # (it entered via E but reached neither storage nor precip);
             # negative = spurious source.  The 2-yr AMIP pilot's signature
             # is residual ≈ +1.4 mm/day.
             residual_mm_day = mean_E - mean_P - dW_dt * 86400.0
@@ -807,7 +817,7 @@ class MoistureBudgetTracker:
             dW_dt = float("nan")
             residual_mm_day = float("nan")
 
-        self._prev_water = mean_W
+        self._prev_water = mean_all
         self._prev_time = elapsed_seconds
 
         budget = MoistureBudget(

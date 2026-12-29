@@ -250,3 +250,25 @@ def test_a_dropped_baseline_reports_nan_not_a_gap_spanning_closure():
 
     assert np.isfinite(run(drop=False))   # the spurious gap-spanning number
     assert np.isnan(run(drop=True))
+
+
+def test_vapour_that_becomes_cloud_is_no_leak():
+    """1 g/kg of vapour condenses and stays in the air: no evaporation, no rain,
+    and with all water counted no residual.  Vapour alone reports the cloud's
+    mass as created or lost water, which is what this guards against."""
+    dsigma, p_s, zero = jnp.full(3, 1.0 / 3), jnp.full((2, 2), 1.0e5), jnp.zeros((2, 2))
+    q = lambda x: jnp.full((2, 2, 3), x)
+
+    def run(*condensate):
+        t = MoistureBudgetTracker()
+        for day, (qv, qc) in enumerate(zip((0.010, 0.009), condensate)):
+            t.update(q(qv), p_s, dsigma, zero, evap=zero,
+                     elapsed_seconds=day * 86400.0, condensate=qc)
+        return t
+
+    t = run(q(0.0), q(0.001))
+    assert abs(t.residual[-1]) < 1e-3                 # fp32 store of 100 kg/m2
+    assert run(None, None).residual[-1] == pytest.approx(
+        0.001 * 1.0e5 / constants.g, rel=1e-3)        # vapour alone: 10 mm/day
+    # the reported column water stays the vapour
+    assert t.column_water[-1] == pytest.approx(0.009 * 1.0e5 / constants.g, rel=1e-6)

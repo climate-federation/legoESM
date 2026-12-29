@@ -58,8 +58,8 @@ from legoesm.driver.physics_pipeline import (
     validate_microphysics_tracer_slots,
 )
 from legoesm.driver.diagnostics import (
-    ConvectiveDiagnosticWindow, DiagnosticCollector, convective_accumulator_path,
-    convective_step_weights,
+    ConvectiveDiagnosticWindow, DiagnosticCollector, all_condensate,
+    convective_accumulator_path, convective_step_weights,
 )
 from legoesm.driver.mpas_diff_step import mpas_cadence, pick_physics_fn
 from legoesm.driver.restart import save_restart, load_restart
@@ -12513,7 +12513,8 @@ class ModelDriver:
         mean would be rank-local and count halo cells twice, so it is fed ONLY
         on rank 0 from the owned-cell gather of the CMOR feed
         (``global_fields=True``: ``kw`` then holds GLOBAL ``q_v`` / ``p_s`` /
-        ``precip`` / ``evspsbl`` and the weights are the global ``areaCell``).
+        ``precip`` / ``evspsbl`` / ``condensate`` and the weights are the global
+        ``areaCell``).
         A rank-local call under the partition still returns without recording.
         """
         if _is_mpas_cell_partitioned(self) and not global_fields:
@@ -12528,13 +12529,14 @@ class ModelDriver:
         precip = kw.get("precip")
         evspsbl = kw.get("evspsbl")
         if global_fields:
-            q_v, _p_s = kw.get("q_v"), kw.get("p_s")
+            q_v, _p_s, condensate = kw.get("q_v"), kw.get("p_s"), kw.get("condensate")
             area = getattr(self._grid_global, "areaCell", None)
         else:
             tracers = self.state.tracers
             q_v = (tracers["q_v"].data
                    if tracers is not None and "q_v" in tracers else None)
             _p_s = self.state.p_s.data
+            condensate = all_condensate(self.state, diag.condensate_mass)
             area = getattr(self.grid, "areaCell", None)
         if precip is None or q_v is None or _p_s is None:
             return          # dry run, or a window whose fluxes were withheld
@@ -12560,6 +12562,7 @@ class ModelDriver:
             # tracer over terrain; the half-level difference is right for either
             # coordinate.
             dp=_p_half[..., 1:] - _p_half[..., :-1],
+            condensate=None if condensate is None else jnp.asarray(condensate),
         )
 
     def _mpas_surface_temperatures(self, day, diag, u_east, v_north):
@@ -13112,6 +13115,7 @@ class ModelDriver:
                     day, diag, u_override=u_ex, state_only=True)
             else:
                 kw = self._mpas_cmip_native_kwargs(day, diag, u_override=u_ex)
+                kw["condensate"] = all_condensate(self.state, diag.condensate_mass)
             flux_days = kw.pop("flux_interval_days", None)
             for name, val in kw.items():
                 if val is None:
@@ -13194,12 +13198,13 @@ class ModelDriver:
                 diag.feed_cmip_accumulators_native(sample_bin, **gathered)
                 diag.feed_daily_extremes_native(sample_bin, tas=gathered["tas"])
             else:
+                condensate = gathered.pop("condensate", None)      # the budget's, not an output field
                 diag.feed_cmip_accumulators_native(
                     day, flux_interval_days=flux_days,
                     include_state=not flux_only, **gathered)
                 # Root-only, strictly after the last collective.
                 self._feed_mpas_moisture_budget(
-                    day, diag, gathered, global_fields=True)
+                    day, diag, {**gathered, "condensate": condensate}, global_fields=True)
 
     def _finalize_mpas_cmip(self, final_day: float) -> None:
         """Write the CMOR NetCDF (``Amon`` / ``day`` / ``fx``) from the fed

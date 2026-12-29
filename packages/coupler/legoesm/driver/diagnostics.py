@@ -28,6 +28,27 @@ from legoesm.core.time_utils import day_to_calendar
 from legoesm.io.cmor_output import CMIP6_PLEV19, CONVECTIVE_MONTHLY_TABLE
 
 
+def _condensate_sum(state, species, given=None):
+    """Sum of the tracers ``species``, or None (none carried): the arrays in
+    ``given`` first, else what the state carries."""
+    tr = getattr(state, "tracers", None) or {}
+    total = None
+    for k in species:
+        q = (given or {}).get(k)
+        if q is None and k in tr and tr[k] is not None:
+            q = tr[k].data
+        if q is not None:
+            total = q if total is None else total + q
+    return total
+
+
+def all_condensate(state, condensate_mass, given=None):
+    """The run's condensate mass, all phases: ``condensate_mass`` (the
+    microphysics declaration) and the optional hail.  The moisture budget's
+    storage beside the vapor."""
+    return _condensate_sum(state, tuple(condensate_mass) + ("q_h",), given)
+
+
 def _frozen_condensate(state, condensate=("q_i", "q_s", "q_g")):
     """Summed frozen condensate q_i+q_s+q_g from a state's tracers, or None.
 
@@ -39,15 +60,8 @@ def _frozen_condensate(state, condensate=("q_i", "q_s", "q_g")):
     species the active microphysics carries (Morrison: q_i/q_s/q_g; warm-rain:
     none → None → vapor-only energy).
     """
-    tr = getattr(state, "tracers", None)
-    if not tr:
-        return None
-    total = None
-    for k in ("q_i", "q_s", "q_g", "q_h"):
-        if (k in condensate or k == "q_h") and k in tr and tr[k] is not None:
-            d = tr[k].data
-            total = d if total is None else total + d
-    return total
+    return _condensate_sum(state, [k for k in ("q_i", "q_s", "q_g", "q_h")
+                                   if k in condensate or k == "q_h"])
 
 
 def _most_2m_impl(*args, **kwargs):
@@ -1421,6 +1435,9 @@ class DiagnosticCollector:
             elapsed_seconds=elapsed_s,
             area_weights=_aw,
             dp=self._dp(state.p_s.data),
+            # the arrays handed in: a gathered state carries no tracers
+            condensate=all_condensate(state, self.condensate_mass, dict(
+                q_c=q_c, q_r=q_r, q_i=q_i, q_s=q_s, q_g=q_g)),
         )
 
         # Monthly means
