@@ -132,14 +132,13 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         damping of resolved scales).
     filter_lnps : bool or None
         Whether that filter also smooths ln(p_s). Must be stated when the
-        filter is on. ``False`` is the correct form: the terrain is not
-        smoothed, so smoothing ln(p_s) breaks its balance with the terrain.
+        filter is on. The terrain is not smoothed, so smoothing ln(p_s)
+        breaks its balance with the terrain; use ``False`` for new weights.
         Measured at T63 (strength 0.01, order 8) with a network fitted to
         6 h changes, 8 start dates of 2020: z500 error after one step 28.8 m
-        with ``True`` (ringing over mountains, the same on every date),
-        10.5 m with ``False``; no change of T850, u850, q700 beyond 1 %.
-        ``True`` only for weights trained with it, which partly learned to
-        make up for it.
+        with ``True`` (27.4 m of it one pattern common to all dates, ringing
+        over mountains), 10.5 m with ``False``; T850, u850, q700 change by
+        less than 1 %. ``True`` is for weights trained with it.
     use_normalization : bool
         Whether to apply Z-score normalization.
 
@@ -313,7 +312,8 @@ class SFNOPrimitiveEquationModel:
             raise ValueError(
                 "the post-step spectral filter is on, so filter_lnps must be "
                 "stated: False (the terrain is not filtered either) or True "
-                "(only for weights trained with ln(p_s) filtered). Got "
+                "(only for weights trained with ln(p_s) filtered, as all were "
+                "before this field). Got "
                 f"{self.config.filter_lnps!r}. Deck keys: "
                 "sfno_full.filter_lnps (WeatherBench), sfno_filter_lnps (AIMIP)."
             )

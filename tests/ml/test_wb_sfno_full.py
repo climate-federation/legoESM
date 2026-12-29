@@ -170,6 +170,23 @@ def test_deck_refusals(bad, match):
         _build(_yml(**bad))
 
 
+def test_no_filter_needs_no_lnps_choice():
+    _build(_yml(spectral={"n_max": 10, "spectral_filter_strength": 0.0},
+                sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}))
+
+
+def test_old_decks_and_their_pinned_form_are_the_same_run():
+    """A run started before ``filter_lnps`` existed resumes with its deck
+    completed by ``true``, and not with ``false``."""
+    from legoesm.training.scale_build import deck_digest
+
+    y = _yml()
+    old = {**y, "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}}
+    pinned = {**y, "sfno_full": {**old["sfno_full"], "filter_lnps": True}}
+    assert deck_digest(pinned) == deck_digest(old) != deck_digest(y)
+    assert pinned["sfno_full"]["filter_lnps"] is True   # input not changed
+
+
 def test_learned_position_embedding_must_be_stated():
     y = _yml()
     del y["learned_position_embedding"]

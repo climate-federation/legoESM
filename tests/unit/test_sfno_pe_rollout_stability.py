@@ -106,7 +106,7 @@ def test_filter_damps_small_scales_and_leaves_the_mean_alone(
     """
     strength = 0.01
     m = _model(grid_t8, sigma_coord, sfno_config,
-               spectral_filter_strength=strength)
+               spectral_filter_strength=strength, filter_lnps=False)
     f = np.asarray(m._spectral_filter)
     ls = np.asarray(grid_t8.ls)
     assert f[ls == 0] == pytest.approx(1.0)
