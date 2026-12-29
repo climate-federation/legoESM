@@ -370,7 +370,7 @@ def voronoi_ice_stencil(mesh):
     at, near = mesh.verticesOnCell.T, _cell_and_neighbours(mesh)
     around = trio[at]                                                   # (c, triangle, 3)
     me = around == near[:, :1, None]
-    me = me[..., 1] + 2 * me[..., 2]                                    # c is entry ``me``
+    me = jnp.where(me[..., 1], 1, 2 * me[..., 2])                       # c is entry ``me``
     slot = (near[:, :, None, None] == around[:, None]).astype(pull.dtype)
     strain = jnp.einsum("cpmj,cmjsb->cspb", slot, pull[at, me])
     force = -jnp.einsum("cpmk,cmksb->cbps", slot, pull[at, :, me])
