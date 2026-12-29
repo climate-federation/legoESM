@@ -2724,7 +2724,7 @@ def _wind_stress_on_ice(T_ice, conc, forcing, config: SeaIceConfig, U_min, grid)
     The formula takes the wind alone, as in SI3 (``blk_ice_1``: "Wind stress relative to
     nonmoving ice") and in CICE by default (``highfreq = .false.``). KNOWN DIFFERENCE from
     CESM2, which runs CICE with ``highfreq = .true.``: the wind relative to the ice would
-    change the stress by 4 % (24 h of drift, March 2010, winds up to 14 m/s)."""
+    change the stress by 4 % (24 h of drift, March 2010, winds up to 11 m/s)."""
     if config.dynamics not in ("evp", "mevp") or grid is None:
         return None
 
@@ -2735,7 +2735,8 @@ def _wind_stress_on_ice(T_ice, conc, forcing, config: SeaIceConfig, U_min, grid)
     if config.n_categories == 1:
         return on_ice(T_ice)
     total = jnp.sum(conc, axis=-1)
-    safe = jnp.where(total > 1e-30, total, 1.0)
+    # Its square must not underflow in float32 (gradient); the solver has no ice below 1 %.
+    safe = jnp.where(total > 1e-10, total, 1.0)
     return tuple(jnp.sum(tau * conc, axis=-1) / safe
                  for tau in jax.vmap(on_ice, in_axes=-1, out_axes=-1)(T_ice))
 

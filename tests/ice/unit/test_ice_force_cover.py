@@ -20,7 +20,7 @@ from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.horizontal_kinematics import ice_stencil, mean_over_corners, strain_rates
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.voronoi import create_voronoi_mesh
-from legoesm.ice import dynamics
+from legoesm.ice import dynamics, sea_ice
 from legoesm.ice.config import RidgingConfig, SeaIceConfig, SnowConfig
 from legoesm.ice.dynamics import (
     evp_solver,
@@ -257,6 +257,18 @@ def test_wind_stress_is_the_mean_over_the_categories(snow):
     assert np.max(np.abs(warm / cold - 1.0)) > 0.05
     np.testing.assert_allclose(stress(share, np.array([238.0, 270.0])),
                                0.75 * cold + 0.25 * warm, rtol=1e-12)
+
+
+def test_wind_stress_gradient_of_a_sliver_of_ice_is_finite():
+    """float32, two categories: no ice, a sliver, ice."""
+    g = _world("cube")[0]
+    shape, cfg = g.lat.shape, SeaIceConfig(dynamics="evp", n_categories=2)
+    air = jax.tree.map(lambda q: q.astype(jnp.float32), _air(shape, jnp.full((2, *shape), 5.0)))
+    warmth = jnp.full((*shape, 2), 255.0, dtype=jnp.float32)
+    for cover in (0.0, 1e-25, 1e-12, 0.4):
+        slope = jax.grad(lambda c: jnp.sum(sea_ice._wind_stress_on_ice(
+            warmth, c, air, cfg, 1.0, g)[0]))(jnp.full((*shape, 2), cover, dtype=jnp.float32))
+        assert slope.dtype == jnp.float32 and jnp.all(jnp.isfinite(slope)), cover
 
 
 @pytest.mark.parametrize("solver", ["evp", "mevp"])
