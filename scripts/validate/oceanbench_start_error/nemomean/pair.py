@@ -1,5 +1,5 @@
 """One arm of the tripole check (rules in prereg.txt): the driver builds the model from the production card's own flags, then rest + ORAS5 temperature and salinity, constant ERA5 stress."""
-import json, os, pickle, sys, time
+import json, os, sys, time
 REPO, ARM, STEPS, DT, OUT = os.environ["REPO"], os.environ["ARM"], int(os.environ["STEPS"]), float(os.environ.get("DT", 150)), os.environ["OUT"]
 MESH, HERE = "data/grids/eORCA1.2_mesh_mask.nc", "/work/bb1596/b381103/diffESM/oceanbench_retrain/nemomean/"
 FLAGS = f"""--grid tripole --mesh {MESH} --dt {DT:g} --min-levels 2 --C-smag-lap 0 --smag-cfl-safety 0.125 --A-h 2e4 --A-h-profile-file {OUT}/ahm_{ARM}.nc --lateral-side-bc no_slip
@@ -38,8 +38,10 @@ own = {n: m.__file__ for n, m in list(sys.modules.items()) if (n.startswith("leg
 assert c.vertical_momentum_scheme == "nemo_advective" and c.adaptive_implicit_vertadv == (ARM != "explicit") and state.u.data.dtype == jnp.float64
 q = np.load(HERE + "stress.npz"); lon = np.r_[q["lon"][-1] - 360, q["lon"], q["lon"][0] + 360]; at = np.stack([np.clip(np.rad2deg(np.asarray(grid.lat_T)), q["lat"][0], q["lat"][-1]), np.rad2deg(np.asarray(grid.lon_T)) % 360], -1)
 tau = [jnp.asarray(RegularGridInterpolator((q["lat"], lon), np.c_[q[k][:, -1:], q[k], q[k][:, :1]])(at)) for k in ("tau_e", "tau_n")]; force = OceanSurfaceForcing(tau_x=tau[0], tau_y=tau[1])
-os.makedirs(OUT, exist_ok=True); CK, KEEP, first = f"{OUT}/{ARM}_state.pkl", int(os.environ.get("KEEP", 2880)), 0        # full state every 5 days; a later job goes on from it
-if os.path.exists(CK): state, first = pickle.load(open(CK, "rb")); state = jax.tree.map(jnp.asarray, state); print("GOES ON from step", first, flush=True)
+os.makedirs(OUT, exist_ok=True); CK, KEEP, first = f"{OUT}/state_{ARM}.npz", int(os.environ.get("KEEP", 2880)), 0        # full state every 5 days; a later job goes on from it
+if os.path.exists(CK):                                          # one step (thrown away) gives the state its final structure, then the saved arrays go in
+    k = np.load(CK); like, tree = jax.tree.flatten(model.step(state, DT, surface_forcing=force)); kept = [k[f"x{i}"] for i in range(len(k.files) - 1)]
+    assert [(x.shape, x.dtype) for x in map(np.asarray, like)] == [(x.shape, x.dtype) for x in kept]; state, first = jax.tree.unflatten(tree, [jnp.asarray(x) for x in kept]), int(k["n"]); print("GOES ON from step", first, flush=True)
 log = open(f"{OUT}/{ARM}.jsonl", "a" if first else "w"); Q = int(round(21600 / DT))                      # fields every 6 hours on day 1, then daily
 um, vm = (np.asarray(getattr(state, k).data) for k in ("u_mask", "v_mask"))
 
@@ -61,7 +63,9 @@ for n in range(first + 1, STEPS + 1):
         r = dict(step=n, hours=n * DT / 3600, umax=float(a), vmax=float(b), where=[int(i) for i in w], eta=float(np.abs(np.asarray(state.eta.data)).max()), wall=round(time.time() - t1, 1)); print(ARM, json.dumps(r), flush=True); log.write(json.dumps(r) + "\n"); log.flush()
         if not np.isfinite(a + b) or max(a, b) > 20: print("STOP: unstable", flush=True); break
     if n % Q == 0 and (n <= 4 * Q or n % (4 * Q) == 0): save(n)
-    if n % KEEP == 0: pickle.dump((jax.tree.map(np.asarray, state), n), open(CK + ".new", "wb"), protocol=4); os.replace(CK + ".new", CK)
+    if n % KEEP == 0:
+        try: np.savez(CK + ".part.npz", n=n, **{f"x{i}": np.asarray(x) for i, x in enumerate(jax.tree.leaves(state))}); os.replace(CK + ".part.npz", CK)
+        except Exception as e: print("RESTART FILE FAILED", n, repr(e), flush=True)          # must not end the run
 else: save(STEPS)
 if ARM != "explicit":                                            # the depth mean of the term against the wind's push, by latitude
     from legoesm.ocean.dynamics.latlon_cgrid_operators import min_cell_to_uface

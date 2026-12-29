@@ -43,6 +43,6 @@ if REF == "explicit":
     ax.set(title="Error of the depth-mean current against the reference", ylabel="rms difference (cm/s)", xlabel="day"); lo_, hi_ = ax.get_ylim(); ax.set_ylim(lo_ / 1.3, hi_ * 2.2)
 else: y = [res[k]["all"]["new_minus_old"] for k in res]; z = [res[k]["all"]["current"] for k in res]; ax.plot(day, z, lw=2, color="#999999"); ax.plot(day, y, lw=2, color=COL["new"]); ax.annotate("current itself", (day[-1], z[-1]), xytext=(-4, 6), textcoords="offset points", ha="right"); ax.annotate("change by the fix", (day[-1], y[-1]), xytext=(-4, 6), textcoords="offset points", ha="right"); ax.set(title="Depth-mean current, rms over the ocean", ylabel="cm/s", xlabel="day", ylim=(0, None))
 ax = fig.add_subplot(g[1, 1])
-for a in ARMS: v = log[a]; ax.plot([r["hours"] / 24 for r in v], [max(r["umax"], r["vmax"]) for r in v], lw=2, color=COL[a], ls="--" if a == "explicit" else "-", label=NAME[a])
+for a in ARMS: v = log[a]; ax.plot([r["hours"] / 24 for r in v], [max(r["umax"], r["vmax"]) for r in v], lw=2, color=COL[a], ls=(0, (3, 3)) if a == "explicit" else "-", zorder=3 if a == "explicit" else 2, label=NAME[a])
 ax.set(title="Largest current anywhere", ylabel="m/s", xlabel="day", ylim=(0, None)); ax.legend(frameon=False, fontsize=9)
 fig.suptitle(f"Tripole ocean, 1 degree, 75 levels: production settings, start at rest with ORAS5 water of 1 January 2010, constant ERA5 wind ({len(ARMS)} runs)", fontsize=11); fig.savefig(D / "tripole.png", dpi=130); print("SCORE_DONE")
