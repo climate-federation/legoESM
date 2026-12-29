@@ -195,12 +195,12 @@ class TestSingleRankExchangeTripolar:
     def test_non_tripole_layout_unchanged(self):
         """Without a fold, the north halo is the geographic pole-fold —
         backward compatibility."""
-        from legoesm.parallel.latlon_mpi import _pole_fold_north
+        from legoesm.grids.halo_latlon import turn_across_pole
         layout = make_latlon_band_layout(0, 1, N_LAT, N_LON)  # no fold
         field = _rand((N_LAT, N_LON), seed=9)
         out = exchange_halo_latlon(field, layout, halo=1, is_vector_v=False)
         np.testing.assert_allclose(
-            out[-1:], _pole_fold_north(field, 1, negate=False), rtol=0, atol=0)
+            out[-1:], turn_across_pole(field[-1:], negate=False), rtol=0, atol=0)
 
 
 # ---------------------------------------------------------------------------
