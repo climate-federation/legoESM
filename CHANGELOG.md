@@ -91,6 +91,15 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Land: the evaporation of dry ground no longer goes on and off every other half hour (#3349).** The
+  two-leaf canopy took the humidity of the soil's pores from the water at the start of the step. In a
+  top layer of 3 mm one half hour of evaporation empties the dry pores, the next evaporates nothing.
+  `solve_richards` now takes the ground's evaporation at the humidity of the end of the step, together
+  with the water (`evap_slope`, `T_top`, from the canopy's own `E_bare_slope`); the difference in latent
+  heat goes to the sensible heat like any demand the soil does not meet. Water and energy close as
+  before. **Results change** for every run of the two-leaf canopy over multilayer soil where the ground is
+  dry: about 20 times fewer reversals, mean latent heat 0.1 % lower. SimpleSEB and CLM-ML are unchanged.
+
 - **Lat-lon grid: divergence and curl let no flux through the pole (#3331).** The side at the pole, which has
   no length, got a flux, and the error in the polar row was 6 to 24 times the field and grew with
   resolution. A side now has the mean wind of its two cells and its own length, as in the flux operators:

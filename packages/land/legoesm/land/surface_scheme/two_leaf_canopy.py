@@ -959,6 +959,7 @@ def compute_two_leaf_canopy_fluxes(
         sw_ground=sw_rt.ASW_Soil,
         LE_soil=LE_Soil,
         LE_snow=fluxes_per_col.get("LE_snow"),
+        E_bare_slope=fluxes_per_col["E_bare_slope"],
         H_canopy=H_canopy_d,
         H_soil=H_Soil,
         Rn_canopy=Rn_canopy_d,

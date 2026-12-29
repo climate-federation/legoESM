@@ -41,7 +41,7 @@ from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
 from legoesm.land.config import MultiLayerLandConfig
-from legoesm.land.richards import dry_floor, solve_richards
+from legoesm.land.richards import dry_floor, pore_humidity, solve_richards
 from legoesm.land.snow_budget import update_snow, update_snow_age
 from legoesm.land.snow_column import (
     SnowColumnState,
@@ -1159,9 +1159,7 @@ def _step_multilayer_land_impl(
         # Kelvin pore relative humidity h_r = exp(psi_top g/(R_v T)) — the
         # thermodynamic vapour-pressure lowering of the drying surface (bites only
         # near residual water).  Shape (ncol,), in state precision.
-        _h_r_top = jnp.exp(jnp.minimum(
-            psi_avail[:, 0] * constants.g
-            / (constants.R_v * jnp.maximum(T_soil[:, 0], 1.0)), 0.0)).astype(theta.dtype)
+        _h_r_top = pore_humidity(psi_avail[:, 0], T_soil[:, 0]).astype(theta.dtype)
         # Top-layer RELATIVE saturation W_1 = theta_1/theta_sat for the Sellers-1992
         # surface resistance (computed in layer space then sliced, same broadcast-safe
         # pattern as _S_top above).
@@ -1263,6 +1261,10 @@ def _step_multilayer_land_impl(
                     lp.LAI if LAI_override is None else LAI_override, snow, config,
                     _pack_depth(state, config)))
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
+        # What a unit of pore humidity adds to the efficiency of the ground's evaporation.
+        _per_humidity = (1.0 if config.soil_evap_series_resistance
+                         or config.ground_exchange == "clm5"
+                         else _S_top ** config.soil_evap_resistance_exp)
         _r_dry = _w_bare = _z0_ground = None
         if config.ground_exchange == "clm5":
             # Snow is saturated, whatever the soil beneath it (qg = f q_sat + (1-f) h_r q_sat);
@@ -1273,6 +1275,7 @@ def _step_multilayer_land_impl(
                     covered_fraction(state.surface_water, land_params.topographic_slope_deg),
                     _w_ground_snow, config.surface_water_smoothing), 1.0)
             _h_r_top = _h_r_top + (1.0 - _h_r_top) * _w_wet
+            _per_humidity = 1.0 - _w_wet
             _z0_ground = snowy_ground_roughness(snow, config.snow_roughness_width)
             _r_dry = dry_layer_evap_resistance(
                 theta, theta_avail, T_soil, grid, config.hydraulics,
@@ -1318,7 +1321,7 @@ def _step_multilayer_land_impl(
                              or _r_dry is not None)
                 # _S_top floored at 1e-6 keeps d(S_top**exp)/dS_top finite at the
                 # residual boundary for a trainable exp<1 (AD-safe; see above).
-                else _h_r_top * _S_top ** config.soil_evap_resistance_exp),
+                else _h_r_top * _per_humidity),
             soil_surface_relsat=_W1_top,
             soil_surface_resistance=_r_dry,
             ground_roughness=_z0_ground,
@@ -1848,9 +1851,7 @@ def _step_multilayer_land_impl(
         #   * _S_top (top-layer effective saturation, floored at 1e-6 in its shared
         #     definition above so d(S_top**exp)/dS_top stays finite at the residual-water
         #     boundary for a trainable exp < 1; AD-safe, negligible fwd).
-        _h_r = jnp.exp(jnp.minimum(
-            psi_avail[:, 0] * constants.g
-            / (constants.R_v * jnp.maximum(T_soil[:, 0], 1.0)), 0.0))
+        _h_r = pore_humidity(psi_avail[:, 0], T_soil[:, 0])
         _beta_surf = (_h_r * _S_top ** config.soil_evap_resistance_exp).astype(
             soil_evap_demand.dtype)
         soil_evap_demand = jnp.where(
@@ -1896,6 +1897,9 @@ def _step_multilayer_land_impl(
         _liq_reserved = _wet_evap - _snow_reserved
         soil_evap_demand = soil_evap_demand - _wet_evap
     soil_evap = jnp.minimum(soil_evap_demand, max_soil_evap)
+    _evaporates = soil_evap_demand > 0.0
+    _met = jnp.where(                                     # part of the demand allowed [-]
+        _evaporates, soil_evap / jnp.where(_evaporates, soil_evap_demand, 1.0), 1.0)
 
     # --- Root water uptake partition ---
     # ``soil_flux`` is the L_v soil / plant-water stream ONLY: the snowpack
@@ -2047,13 +2051,24 @@ def _step_multilayer_land_impl(
             land_params.saturated_area, land_params.topographic_slope_deg, _w_ground_snow, dt,
             config.surface_water_smoothing)
         _pond, _richards = jnp.zeros_like(_store), _richards._replace(pond_max=jnp.inf)
+    # The surface solve took the pore humidity of the START of the step.  The ground's
+    # evaporation is taken at the humidity of the END here, solved with the water (see
+    # solve_richards); its latent heat differs from the surface solve's like any demand
+    # the soil does not meet: through the sensible heat, below.  In frozen soil the start
+    # is the humidity over the liquid water, which the temperature sets as long as there
+    # is ice; the change follows the suction of all water and is then about 0.
+    _evap_slope = None if surface_out.E_bare_slope is None else (
+        surface_out.E_bare_slope * _per_humidity * _met / rho_w)
     richards_out = solve_richards(
         psi, theta, grid,
         config.hydraulics, _richards,
         flux_top, sink, dt,
         surface_water=_pond,
         log_impedance=_log_imped,
+        evap_slope=_evap_slope, T_top=T_soil[:, 0],
     )
+    evap_bare = evap_bare + (flux_top - richards_out.flux_top) * rho_w
+    flux_top = richards_out.flux_top
     # Water that entered the soil [kg/m2], past the pond
     _water_in = None if _pond is None else (
         flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (

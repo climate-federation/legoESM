@@ -225,6 +225,16 @@ class RichardsOutput(NamedTuple):
     converged: jnp.ndarray     # (ncol,) bool; False = last iterate kept (residual in water_created)
     refill_roots: jnp.ndarray  # (ncol,) the part of ``refill`` that the root sink drew [m], in
     #   proportion to its share of the draws on the layers at the floor
+    flux_top: jnp.ndarray      # (ncol,) net downward flux at the surface [m/s] of the solve: the
+    #   argument, its evaporation at the pore humidity of the last iterate.  The storage
+    #   closes on this number; in a column that did not converge the closing moves the
+    #   top layer a little away from that humidity.
+
+
+def pore_humidity(psi, T):
+    """Relative humidity [-] of the air in the pores of soil at suction ``psi`` [m] and
+    temperature ``T`` [K]: Kelvin's equation exp(psi g / (R_v T)), 1 at saturation."""
+    return jnp.exp(jnp.minimum(psi * constants.g / (constants.R_v * jnp.maximum(T, 1.0)), 0.0))
 
 
 def psi_on_curve(psi, theta, active, hydro_config: SoilHydraulicsConfig,
@@ -286,6 +296,8 @@ def solve_richards(
     dt: float,
     surface_water: jnp.ndarray | None = None,
     log_impedance: jnp.ndarray | None = None,
+    evap_slope: jnp.ndarray | None = None,
+    T_top: jnp.ndarray | None = None,
 ) -> RichardsOutput:
     """Solve the Richards equation for one time step.
 
@@ -317,6 +329,16 @@ def solve_richards(
         mean), the surface infiltration conductance (top layer's factor) and the
         free-drainage bottom flux (bottom layer's factor).  None = no factor, the
         original code path.
+    evap_slope : jnp.ndarray, optional
+        Evaporation [m/s, >= 0] per unit of pore humidity of the top layer, shape (ncol,).
+        ``flux_top`` holds the evaporation at the humidity of the START of the step; with
+        this slope the solve takes it at the humidity of the END, together with the water.
+        A thin dry layer needs that: half an hour of evaporation takes its humidity from
+        0.5 to 0, so with the humidity of the start the flux goes on and off every other
+        step.  KNOWN DIFFERENCE: CLM5 (CanopyTemperatureMod) takes the start, with a top
+        layer of 2 cm against 3 mm here.  None = ``flux_top`` as given.
+    T_top : jnp.ndarray, optional
+        Temperature of the top layer [K] for that humidity.
 
     Returns
     -------
@@ -398,7 +420,17 @@ def solve_richards(
     # top BC (q01 == flux_top).  A demand the dry column cannot supply ends at the
     # psi dry floor, which refills it; that refill is returned as ``refill`` so the
     # caller reports only the water the soil actually gave.
-    _avail_rate = h_s0 / dt + flux_top
+    _flux_start = flux_top
+    _h_start = None if evap_slope is None else pore_humidity(psi[:, 0], T_top)
+
+    def _top_flux(psi0):
+        """Net downward surface flux [m/s] at top-layer suction ``psi0``, and the rise of its
+        evaporation per metre of ``psi0`` [1/s]."""
+        if evap_slope is None:
+            return _flux_start, 0.0
+        h = pore_humidity(psi0, T_top)
+        return (_flux_start - evap_slope * (h - _h_start),
+                evap_slope * h * constants.g / (constants.R_v * T_top))
 
     def _surface_terms(h_s, psi0):
         """Return q01 (infiltration into layer 0 [m/s]), its conductance Kc_eff =
@@ -416,7 +448,10 @@ def solve_richards(
         psi0 otherwise pumped water the soil never had into h_s, and the post-Picard
         split reported it as runoff.  The one upward flow is the evaporative demand
         (_avail_rate < 0) the supply cap already forces.  Capped either way, q01 is
-        constant in (h_s, psi0) so its conductance is 0."""
+        constant in (h_s, psi0) so its conductance is 0, but for the evaporation's own
+        ``dE`` = -dq01/dpsi0 where q01 is the supply."""
+        _flux, dE = _top_flux(psi0)
+        _avail_rate = h_s0 / dt + _flux
         q01_robin = _Ksat * ((h_s - psi0) / _half0 + 1.0)
         q01_min = jnp.minimum(0.0, _avail_rate)
         capped = (q01_robin > _avail_rate) | (q01_robin < q01_min)
@@ -428,9 +463,10 @@ def solve_richards(
         # in the balance HERE would drain water the reported runoff cannot see
         # (h_s would converge to ~pond_max, so max(h_s-pond_max,0) reads ~0) — a
         # silent leak.  Splitting post-hoc keeps pond_new + runoff*dt == h_s exactly.
-        R_s = (h_s - h_s0) / dt - flux_top + q01
+        R_s = (h_s - h_s0) / dt - _flux + q01
         D_s = 1.0 / dt + Kc_eff                              # dR_s/dh_s (>0)
-        return q01, Kc_eff, R_s, D_s
+        dE = jnp.where((q01_robin > _avail_rate) | (_avail_rate <= 0.0), dE, 0.0)
+        return q01, Kc_eff, R_s, D_s, dE
 
     if richards_config.bottom_bc not in ("free_drainage", "zero_flux"):
         raise ValueError(
@@ -454,7 +490,7 @@ def solve_richards(
         return jnp.minimum(K_b, _CFL_SAFETY * dz[-1] / dt)
 
     def picard_body(m, carry):
-        h_s_m, psi_m, theta_m, k_bot_m, done_m, n_it_m = carry
+        h_s_m, psi_m, theta_m, k_bot_m, done_m, n_it_m, turn_m, reach_m = carry
 
         # Recompute hydraulic properties at current iterate
         K_m = hydraulic_conductivity(psi_m, theta_m, hydro_config) * _kdecay[None, :]  # (ncol, nlayers)
@@ -569,8 +605,8 @@ def solve_richards(
         # is below the surface supply, 0 when capped) — use it, not _Kc, so a capped
         # (supply-limited) cell decouples from the soil and adds only an explicit
         # source q01/dz0, conserving exactly.
-        q01_m, Kc_m, R_s_m, D_s_m = _surface_terms(h_s_m, psi_m[:, 0])
-        diag = diag.at[:, 0].add(Kc_m / dz[0] * (1.0 - Kc_m / D_s_m))
+        q01_m, Kc_m, R_s_m, D_s_m, dE_m = _surface_terms(h_s_m, psi_m[:, 0])
+        diag = diag.at[:, 0].add(Kc_m / dz[0] * (1.0 - Kc_m / D_s_m) + dE_m / dz[0])
         rhs = rhs.at[:, 0].add(q01_m / dz[0] - Kc_m * R_s_m / (dz[0] * D_s_m))
 
         # Bottom BC
@@ -672,6 +708,20 @@ def solve_richards(
         # denominator division whose float32 VJP overflows (0 * inf = NaN).
         lam = richards_config.max_dse_per_iter / jnp.maximum(
             dse_try, richards_config.max_dse_per_iter)
+        if evap_slope is not None:
+            # Where the evaporation follows the humidity the iterates can cycle: from 0.8
+            # the tangent leads past the dry floor, where nothing evaporates, and from
+            # there back to the start.  Every time the step of the top layer turns round,
+            # halve the change of humidity one iterate may make (it steers the iterates like
+            # ``lam``; the balance they converge to does not know it).
+            turn = jnp.sign(dpsi[:, 0])
+            reach_m = jnp.where(turn * turn_m < 0.0, 0.5 * reach_m, reach_m)
+            change = jnp.abs(pore_humidity(
+                psi_m[:, 0] + dpsi[:, 0] if _shift_psi
+                else psi_from_theta(theta_try, hydro_config)[:, 0], T_top)
+                - pore_humidity(psi_m[:, 0], T_top))
+            lam = jnp.minimum(lam, reach_m / jnp.maximum(change, reach_m))
+            turn_m = turn
         dpsi = dpsi * lam[:, None]
         dh_s = dh_s * lam
         h_s_new = h_s_m + dh_s
@@ -726,7 +776,8 @@ def solve_richards(
         theta_new = jnp.where(done_m[:, None], theta_m, theta_new)
         _k_bot_diag = jnp.where(done_m, k_bot_m, _k_bot_diag)
         n_it_new = jnp.where(done_m, n_it_m, n_it_m + 1.0)
-        return h_s_new, psi_new, theta_new, _k_bot_diag, done_m | conv, n_it_new
+        return (h_s_new, psi_new, theta_new, _k_bot_diag, done_m | conv, n_it_new,
+                turn_m, reach_m)
 
     theta_m_init = theta_from_psi(psi_m, hydro_config)
 
@@ -744,7 +795,7 @@ def solve_richards(
     # uniform float64 / true float32 run.
     _work_dtype = jnp.result_type(
         psi_m, theta_n, theta_m_init, dz, dz_if, flux_top, _Ksat, h_s0, sink,
-        *(() if log_impedance is None else (log_impedance,)))
+        *(x for x in (log_impedance, evap_slope, T_top) if x is not None))
     _psi_c0 = psi_m.astype(_work_dtype)
     _theta_c0 = theta_m_init.astype(_work_dtype)
     # Seed for the K_bot diagnostic carry: the bottom-layer drainage K at the
@@ -754,12 +805,16 @@ def solve_richards(
     # reachable as-is for the degenerate max_iter=0.
     _K_bot0 = _bottom_drain_K(
         hydraulic_conductivity(_psi_c0, _theta_c0, hydro_config) * _kdecay[None, :])
-    h_s_final, psi_final, theta_final, K_bot_solve, converged, n_iter_final = jax.lax.fori_loop(
+    h_s_final, psi_final, theta_final, K_bot_solve, converged, n_iter_final, *_ = jax.lax.fori_loop(
         0, richards_config.max_iter,
         picard_body,
         (h_s0.astype(_work_dtype), _psi_c0, _theta_c0, _K_bot0,
-         jnp.zeros(ncol, dtype=bool), jnp.zeros(ncol, dtype=_work_dtype)),
+         jnp.zeros(ncol, dtype=bool), jnp.zeros(ncol, dtype=_work_dtype),
+         jnp.zeros(ncol, dtype=_work_dtype), jnp.ones(ncol, dtype=_work_dtype)),
     )
+
+    # The surface flux of the solved state; the budget below closes on this one number.
+    flux_top = _top_flux(psi_final[:, 0])[0]
 
     # Surface store + overland runoff, split from the converged surface cell.  The
     # surface balance R_s = 0 gives dh_s/dt = flux_top - q01, so the soil's +q01 and
@@ -934,6 +989,7 @@ def solve_richards(
         water_created=water_created,
         converged=converged,
         refill_roots=refill_roots,
+        flux_top=flux_top,
     )
 
 
