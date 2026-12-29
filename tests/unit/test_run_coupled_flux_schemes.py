@@ -338,25 +338,27 @@ def test_couple_surface_fluxes_reaches_the_driver_config(monkeypatch, argv, want
 
 
 _SLAB, _WOA = ["--preset", "slab_simple"], ["--ocean", "dynamic", "--ocean-ic", "woa"]
+_ON = ["--couple-surface-radiation"]
 
 
 @pytest.mark.parametrize("argv,want", [
-    (_SLAB, True),                              # on by default, every ocean
-    (["--preset", "slab_richards"], True),
+    (_SLAB, False),                             # not asked for: unstable there
+    (_SLAB + _ON, True),
+    (["--preset", "slab_richards"] + _ON, True),
     (_SLAB + ["--no-couple-surface-radiation"], False),
     (_WOA, True),
     (_WOA + ["--no-couple-surface-radiation"], False),
     (_WOA + ["--dynamic-albedo"], False),
     (_WOA + ["--atm-owns-surface"], False),
-    ([], False),                                # aquaplanet: the coupler steps no land
-    (["--preset", "slab_richards", "--atm-owns-surface"], False),
-    (_SLAB + ["--grid", "gaussian"], False),    # its atmosphere never reads the coupler's surface
-    (_SLAB + ["--grid", "voronoi"], False),
-    (_SLAB + ["--dynamic-albedo"], False),      # the radiation refuses the two together
+    (_ON, False),                               # aquaplanet: the coupler steps no land
+    (["--preset", "slab_richards", "--atm-owns-surface"] + _ON, False),
+    (_SLAB + _ON + ["--grid", "gaussian"], False),    # its atmosphere never reads the coupler's surface
+    (_SLAB + _ON + ["--grid", "voronoi"], False),
+    (_SLAB + _ON + ["--dynamic-albedo"], False),      # the radiation refuses the two together
 ])
 def test_couple_surface_radiation_reaches_the_driver_config(monkeypatch, argv, want):
-    """--couple-surface-radiation reaches the driver wherever the coupler steps the
-    land, not with --ocean-ic woa alone."""
+    """--couple-surface-radiation, asked for, reaches the driver wherever the coupler
+    steps the land; not given, only a WOA ocean start switches it on."""
     import legoesm.driver.coupled_esm_driver as ced
 
     captured = {}

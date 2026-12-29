@@ -374,8 +374,13 @@ def land_scheme_overrides(land_scheme: str) -> dict:
 
 def apply_couple_surface_radiation(coupled_cfg, args):
     """--couple-surface-radiation on the EFFECTIVE configuration (preset, land
-    scheme and ocean start resolved): it acts wherever the coupler steps the
-    land.  Where it cannot act it is off and the log says why."""
+    scheme and ocean start resolved).  Not given, it is on for a dynamic ocean
+    started from WOA only: the coarse slab_simple run blows up with it.  Asked
+    for, it acts wherever the coupler steps the land.  Where it cannot act it is
+    off and the log says why."""
+    asked = args.couple_surface_radiation
+    if asked is None:
+        asked = args.ocean == "dynamic" and args.ocean_ic == "woa"
     why = None
     if coupled_cfg.atm_owns_surface or coupled_cfg.land_mode == "none":
         why = "the coupler steps no land"
@@ -384,10 +389,10 @@ def apply_couple_surface_radiation(coupled_cfg, args):
                "own surface albedo and skin temperature")
     elif args.dynamic_albedo:
         why = "--dynamic-albedo is built on the atmosphere's own surface albedo"
-    if args.couple_surface_radiation and why:
+    if asked and why:
         logger.warning("  --couple-surface-radiation is off: %s", why)
     return coupled_cfg._replace(
-        couple_surface_radiation=args.couple_surface_radiation and why is None)
+        couple_surface_radiation=asked and why is None)
 
 def apply_land_runoff_scheme(coupled_cfg, runoff_scheme):
     """Select LandConfig.runoff_scheme on the EFFECTIVE land configuration.
@@ -856,14 +861,16 @@ def build_parser():
                              "slab BC so regional SSTs are correct; generate one "
                              "with scripts/data/generate_qflux_climatology.py.")
     parser.add_argument("--couple-surface-radiation",
-                        action=argparse.BooleanOptionalAction, default=True,
+                        action=argparse.BooleanOptionalAction, default=None,
                         help="Feed the coupler's tile-blended (land+ocean) skin "
                              "T/albedo back to atmosphere radiation, wherever the "
                              "coupler steps the land on --grid latlon (the log "
-                             "says where it cannot act). "
-                             "Default on; the slab-land skin feedback is "
-                             "stiff — turn off (--no-couple-surface-radiation) "
-                             "to trade land-radiation realism for stability.")
+                             "says where it cannot act). Not given: on with "
+                             "--ocean dynamic --ocean-ic woa, else off. The "
+                             "slab-land skin feedback is stiff: with it the "
+                             "coarse slab_simple run blows up within two months. "
+                             "The land absorbs what the radiation delivers with "
+                             "the flag on or off.")
     parser.add_argument("--couple-surface-fluxes",
                         action=argparse.BooleanOptionalAction, default=False,
                         help="Feed the coupler's tile-blended sensible/latent "
@@ -1486,8 +1493,8 @@ def main(argv=None, *, build_only=False):
             # With real continents the atmospheric radiative surface boundary
             # SHOULD be the tile-blended (land+ocean) skin T / albedo, not the
             # ocean SST everywhere (else land cells radiate at the dynamic-ocean
-            # SST; codex MED): --couple-surface-radiation, default on, applied
-            # below for every land the coupler steps.
+            # SST; codex MED): --couple-surface-radiation, on by default here,
+            # applied below.
     elif args.ocean == "two_layer":
         overrides["ocean_config"] = SimpleOceanConfig(
             mode="two_layer", h_mix=args.ocean_h_mix, restore_deep=True,
