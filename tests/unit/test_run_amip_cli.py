@@ -6582,6 +6582,24 @@ def test_land_canopy_solve_group_round_trip_and_validate():
             bad.validate_strict()
 
 
+def test_land_canopy_schedule_round_trip_and_validate():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--use-multilayer-land", "--land-surface-scheme", "two_leaf",
+        "--land-canopy-compact-initial-passes", "5", "--land-canopy-compact-batch-size", "1024",
+        "--land-canopy-retry-steps", "40"]), parser))
+    assert (cfg.land_canopy_compact_initial_passes, cfg.land_canopy_compact_batch_size,
+            cfg.land_canopy_retry_steps) == (5, 1024, 40)
+    for bad, match in ((cfg._replace(land_canopy_compact_initial_passes=-1), "compact_initial_passes"),
+                       (cfg._replace(land_canopy_compact_batch_size=2.5), "compact_batch_size"),
+                       (cfg._replace(land_canopy_compact_batch_size=None), "retry_steps needs"),
+                       (cfg._replace(land_canopy_retry_steps=-1), "retry_steps"),
+                       (cfg._replace(land_canopy_solve_group=64), "solve_group=0"),
+                       (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
 def test_land_canopy_implicit_flux_and_fallback_round_trip_and_validate():
     parser = build_arg_parser()
     cfg = build_config_from_args(_postprocess_args(parser.parse_args([

@@ -1477,9 +1477,14 @@ def test_wall_default_surface_is_frozen():
 # digest before (0e73ee06...).
 # And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
 # Without it the surface gives the digest before (47cdad3f...).
+# And 2 ADDED, land_canopy_compact_initial_passes and land_canopy_compact_batch_size (None, the
+# scheme default as before), refused on this lane when set.  Without them the surface gives the
+# digest before (df9eaaa1...).
+# And 1 ADDED, land_canopy_retry_steps (None, the scheme default as before), refused on this
+# lane when set.  Without it the surface gives the digest before (f50444b3...).
 # And 1 ADDED, clubb_lscale_exit_rel_width (None, the scheme's own), refused on this lane when
-# set.  Without it the surface gives the digest before (df9eaaa1...).
-_WALL_SURFACE_SHA256 = "3f24a8349584d8f9a706f9e473f3641c5cfdebb72b109d11a0d8ceb104583dd2"
+# set.  Without it the surface gives the digest before (b8c72b09...).
+_WALL_SURFACE_SHA256 = "ba82054e73ccb320bde81bfa8f4345f722b0ec468966f863d6ca938d71c3a86b"
 
 
 def test_wall_leaf_types_are_scalar():
