@@ -1658,9 +1658,12 @@ class SpectralCompressibleEulerModel:
                 if self.config.semi_implicit_acoustic
                 else _acoustic_substeps_grid
             )
-            # Stage water (mixing ratios on the stage's prognostic density,
-            # the same rq / rho_stage the vertical tracer flux uses below),
-            # held over the acoustic loop: moisture in the EOS / PGF / buoyancy.
+            # Water of the input state (mixing ratios on its prognostic density,
+            # the same rq / rho_stage the tracer flux uses below), held over the
+            # acoustic loop: moisture in the EOS / PGF / buoyancy.  Under ws_rk3
+            # the input is the start of the step in every stage, as MPAS-A holds
+            # its scalars over the dynamics step (the MPAS core here takes the
+            # evaluation state).
             tr_hat = s.tracers_hat.data
             n_tr = tr_hat.shape[-1]
             rq = sh_synthesis_3d(
