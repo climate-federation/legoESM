@@ -586,3 +586,13 @@ def test_a_saturation_adjustment_that_did_not_settle_is_refused():
     )
     with pytest.raises(ValueError, match="did not settle"):
         build_cbl_scm_from_artifact(art, _closure_config(), nlev=16, dt=10.0)
+
+
+def test_only_moist_columns_carry_a_grid_cell_area():
+    # Sundqvist needs it; a dry closure may bring its own dx_m instead (YSU refuses both).
+    from legoesm.atmosphere.idealized.rcemip_initial_conditions import RCE_CELL_AREA_M2
+
+    moist, _ = build_cbl_scm_from_artifact(_moist_artifact(), _closure_config(), nlev=NZ)
+    dry, _ = build_cbl_scm_from_artifact(_cbl_artifact(), _closure_config(), nlev=NZ)
+    np.testing.assert_allclose(np.asarray(moist.grid.grid_area), float(RCE_CELL_AREA_M2))
+    assert dry.grid.grid_area is None
