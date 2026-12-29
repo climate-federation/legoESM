@@ -117,9 +117,13 @@ def _cam_columns(**kw):
 
 # The same on the columns of the two whole-scheme MG2 oracles, every other switch at its hard
 # limit (with MG2's own number they match MG2 to 1e-10 in their own tests), as a fraction of the
-# largest amount in the column per time step.  Not of its largest dq/dt: in the steady shafts of
-# the CAM columns that is a small difference of two fluxes, and the gap is up to 66 times it.
-MG2_GAP = {_ice_columns: {"s": [], "r": []}, _cam_columns: {"r": []}}
+# largest amount in the column per time step.  Above 1 in the CAM columns: there one step makes
+# and drops several times the rain that the column holds, and how much of it is still in the air
+# at the end depends on the number of sub-steps.
+MG2_GAP = {_ice_columns: {"s": [0.0950539023, 0.146822619, 0.132111971, 2.07782021e-07, 0.00599694517],
+                          "r": [0.117382019, 6.41814534e-12, 0.0, 1.8433136e-06, 1.26039176e-09]},
+           _cam_columns: {"r": [0.617199756, 0.166048751, 1.03730678, 0.253659914, 0.998452396, 0.82501167,
+                                4.72034241, 2.80088451, 2.47084331, 2.0116013, 2.9424731, 1.83861652]}}
 
 
 @pytest.mark.parametrize("columns", MG2_GAP, ids=lambda f: f.__name__.strip("_"))
