@@ -59,11 +59,26 @@ def test_window_frames_cross_feb29_and_new_year():
         wfc.window_frames(_clim(), "2019-12-31T23:30", 2)
 
 
-def test_frames_at_is_linear_in_hour():
+def test_frames_at_puts_an_hourly_mean_in_the_middle_of_its_hour():
     fr = jnp.asarray(np.arange(3.0)[:, None, None] * np.ones((3, 4, 5)) * 10.0)
-    np.testing.assert_allclose(wfc.frames_at(fr, 0.0)[0, 0], 0.0)
-    np.testing.assert_allclose(wfc.frames_at(fr, 5400.0)[0, 0], 15.0)
-    np.testing.assert_allclose(wfc.frames_at(fr, 7200.0)[0, 0], 20.0)
+    for t, want in ((0.0, 5.0), (1800.0, 10.0), (3600.0, 15.0), (5400.0, 20.0),
+                    (7200.0, 20.0)):    # after the last middle: clamped
+        np.testing.assert_allclose(wfc.frames_at(fr, t)[0, 0], want)
+
+
+def test_frames_at_follows_a_daily_cycle_without_delay():
+    """Exact means over the hours ending at 0, 1, 2 ... h of a daily cycle: read
+    back within 1.2 % of its amplitude at every step (13 % when each mean is taken
+    as the value at the end of its hour); over the full cycle the sum is the
+    cycle's own (zero)."""
+    w = 2 * np.pi / 24.0
+    end = np.arange(26.0)
+    means = (np.cos(w * (end - 1.0)) - np.cos(w * end)) / w     # of sin(w t)
+    fr = jnp.asarray(means[:, None, None] * np.ones((26, 7, 2)))
+    t = np.arange(0.0, 24.0, 0.25)
+    got = np.array([float(wfc.frames_at(fr, 3600.0 * x)[0, 0]) for x in t])
+    assert np.abs(got - np.sin(w * t)).max() < 0.012
+    np.testing.assert_allclose(got.sum(), 0.0, atol=1e-9)
 
 
 def _builder():
@@ -145,7 +160,7 @@ def test_cached_sample_reads_the_climatology_not_its_own_fluxes(tmp_path, monkey
         outs.append(s[0][2])
     t = _times()
     hours = int((t[4] - t[2]) / np.timedelta64(1, "h"))
-    want = wfc.window_frames(_clim(), t[2], hours)
+    want = wfc.window_frames(_clim(), t[2], hours + 1)
     for f in outs:
         assert not any(k in f for k in sb._ERA5_FLUX_PLANE_KEYS)
         np.testing.assert_array_equal(np.asarray(f["sfc_flux_frames"]), want)

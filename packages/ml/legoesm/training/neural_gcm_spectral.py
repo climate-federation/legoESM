@@ -1415,7 +1415,7 @@ def spectral_rollout(
                 or _flux_frames.shape[1:] != (len(_FK), _ncol_grid)):
             raise ValueError(
                 "spectral_rollout: sfc_flux_frames has shape "
-                f"{_flux_frames.shape}, expected (n_hours + 1, "
+                f"{_flux_frames.shape}, expected (n_hours + 2, "
                 f"{len(_FK)}, {_ncol_grid}).")
         if any(forcing_base.get(k) is not None for k in _FK):
             raise ValueError(
@@ -1426,10 +1426,13 @@ def spectral_rollout(
                 sim_time_offset_seconds)
         except TypeError:
             _end_s = None   # traced offset: frames_at clamps
-        if _end_s is not None and _end_s > (_flux_frames.shape[0] - 1) * 3600.0 + 1e-6:
+        # The last step reads at its start; frame k stands for k - 1/2 h.
+        if _end_s is not None and _end_s - float(dt) + 1800.0 > (
+                _flux_frames.shape[0] - 1) * 3600.0 + 1e-6:
             raise ValueError(
-                f"spectral_rollout: the forecast runs to {_end_s / 3600.0} h but "
-                f"sfc_flux_frames cover {_flux_frames.shape[0] - 1} h.")
+                f"spectral_rollout: the forecast runs to {_end_s / 3600.0} h, which "
+                "needs the hourly mean of the hour after it, but sfc_flux_frames "
+                f"cover {_flux_frames.shape[0] - 1} h.")
     # ERA5's drag coefficient per column (the CAM6 arm's era5_drag_map): the
     # surface stress follows the model's own wind, and the frames' two stress
     # planes are not applied.

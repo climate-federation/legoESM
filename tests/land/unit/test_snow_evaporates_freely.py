@@ -91,11 +91,12 @@ def test_the_canopy_air_hands_on_the_vapour_of_leaves_snow_and_soil(monkeypatch)
     np.testing.assert_allclose(risen, given, rtol=1e-7)
 
 
-def _step(series_resistance, swe):
+def _step(series_resistance, swe, constant=False):
     """One hour of a leafless column over frozen soil at 262 K, its pores half full, with one of the
     two brakes on the soil's evaporation: a resistance in series, or a factor on its wetness."""
-    config = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False),
-                                  soil_evap_series_resistance=series_resistance)
+    scheme = TwoLeafCanopyConfig(implicit_ground_flux=False, constant_latent_heat=constant)
+    config = MultiLayerLandConfig(
+        surface_scheme=scheme, soil_evap_series_resistance=series_resistance)
     config = config._replace(thermal=config.thermal._replace(enable_freeze_thaw=True))
     state = init_multilayer_land_state(1, config, T_init=_COLD)._replace(
         snow_depth=jnp.full(1, swe))
@@ -119,6 +120,26 @@ def test_the_soil_under_the_snow_does_not_hold_it_back():
     np.testing.assert_allclose(lost, flux / _L_S * 3600.0, rtol=1e-9)
     assert lost > 0.02                                                           # mm in the hour
     assert abs(_step(True, 0.0)[1]) < 0.01 * flux
+
+
+@pytest.mark.parametrize("constant", [False, True])
+def test_the_canopy_solves_with_the_latent_heat_the_pack_pays(constant, monkeypatch):
+    """One kilogram of ice takes the same heat in the solve of the canopy air and in the pack, at the
+    ground's temperature or, with ``constant_latent_heat``, at freezing."""
+    L = constants.L_s if constant else _L_S
+    seen, path = [], solver._ground_vapour_path
+
+    def spy(raw_below, b):
+        jax.debug.callback(lambda x: seen.append(np.asarray(x)), b.lam_snow)
+        return path(raw_below, b)
+    monkeypatch.setattr(solver, "_ground_vapour_path", spy)
+    jax.clear_caches()                    # a compiled solve would not call the spy
+    lost, flux = _step(True, 50.0, constant)
+    jax.effects_barrier()
+    jax.clear_caches()
+    assert len(seen) > 2 and abs(constants.L_s / _L_S - 1.0) > 5e-4
+    np.testing.assert_allclose(np.stack(seen), L, rtol=1e-12)
+    np.testing.assert_allclose(lost, flux / L * 3600.0, rtol=1e-9)
 
 
 def test_a_thin_layered_pack_pays_its_own_part():

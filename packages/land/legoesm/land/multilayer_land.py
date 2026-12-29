@@ -1004,7 +1004,10 @@ def _step_multilayer_land_impl(
     has_snow = has_existing_snow | has_surviving_fresh_snow
     _partial_cover = layered or _snow_node     # snow weight = cover f, not binary
     _w_ground_snow = f_snow if _partial_cover else has_snow.astype(T_surface.dtype)
-    _L_s_T = latent_heat_sublimation(T_surface)
+    # Temperature the latent heats are taken at (freezing: CLM5's constants).
+    _T_latent = (jnp.full_like(T_surface, constants.T_freeze)
+                 if getattr(config.surface_scheme, "constant_latent_heat", False) else T_surface)
+    _L_s_T = latent_heat_sublimation(_T_latent)
 
     # --- Root distribution and per-layer moisture stress (shared) ---
     theta_r = config.hydraulics.theta_r
@@ -1292,7 +1295,7 @@ def _step_multilayer_land_impl(
             soil_surface_resistance=_r_dry,
             ground_roughness=_z0_ground,
             ground_emissivity=_eps_ground,
-            ground_latent_heat=surface_latent_heat(T_surface, _w_ground_snow),
+            ground_latent_heat=surface_latent_heat(_T_latent, _w_ground_snow),
             # The resistance of the soil is not the snow's.  CLM5 puts its own, which
             # is small in frozen soil, in front of both.
             ground_snow=_w_ground_snow if _r_dry is None else None,
@@ -1609,7 +1612,7 @@ def _step_multilayer_land_impl(
     else:
         _cond_ice = _w_ground_snow * _cond
         _cond_liq = _cond - _cond_ice
-    lhflx = lhflx + _cond_liq * charged_latent_heat("two_leaf", T_surface)
+    lhflx = lhflx + _cond_liq * charged_latent_heat("two_leaf", _T_latent)
     if scheme_is_seb:
         lhflx_ground = lhflx
         lhflx_transp = jnp.zeros_like(lhflx)
@@ -1641,7 +1644,7 @@ def _step_multilayer_land_impl(
     # L_eff / layered LE_snow, the two-leaf canopy through the snow's own part
     # ``LE_snow`` of the ground's flux, and a canopy without it through the snow weight
     # of its ground charge ``surface_out.L_soil`` = (1-w) L_leaf + w L_s(T_surface).
-    _T_charge = forcing.T_lowest if _lsch == "clm_ml" else T_surface
+    _T_charge = forcing.T_lowest if _lsch == "clm_ml" else _T_latent
     _L_v_T = charged_latent_heat(_lsch, _T_charge)
     # Partial cover (layered pack or snow node): only the snow-covered fraction
     # f of the ground (and of canopy dew) is the pack; the snow-free (1-f) evaporates from the soil.

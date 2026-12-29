@@ -569,7 +569,9 @@ def compute_two_leaf_canopy_fluxes(
     rhoa  = forcing.rho_lowest
     Tv_atm = Ta * (1.0 + _VIRT_T_COEF * q_atm)
     from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization
-    lam   = latent_heat_vaporization(T_soil_top)   # the L the multilayer inverts (same T)
+    # the L of water and ice the multilayer inverts (same T)
+    T_latent = jnp.full_like(T_soil_top, constants.T_freeze) if cc.constant_latent_heat else T_soil_top
+    lam   = latent_heat_vaporization(T_latent)
     Cp    = constants.c_pd
     Ca    = forcing.co2_ppmv
 
@@ -634,9 +636,10 @@ def compute_two_leaf_canopy_fluxes(
                   else jnp.broadcast_to(fwet, w_frac_rz.shape)),
             fwet_per_supply=(None if fwet_per_supply is None
                              else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
+            lam_air=_bcast(lam) if cc.constant_latent_heat else None,
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
             ground_snow=None if ground_snow is None else _bcast(ground_snow),
-            lam_snow=None if ground_snow is None else latent_heat_sublimation(T_soil_top),
+            lam_snow=None if ground_snow is None else latent_heat_sublimation(T_latent),
             leaf_share=leaf_share,
             ground_bare_weight=(None if ground_bare_weight is None
                                 else _bcast(ground_bare_weight)),

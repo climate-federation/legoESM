@@ -257,7 +257,8 @@ def test_column_factory_replaces_external_aerosol_and_bypasses_second_scaling(mo
         return SimpleNamespace(heating_rate=jnp.zeros_like(kw['T']), sw_flux_down=flux,
             sw_flux_up=flux, lw_flux_down=flux, lw_flux_up=flux, toa_insolation=flux[:, 0],
             sw_flux_up_toa_clr=flux[:, 0], lw_flux_up_toa_clr=flux[:, 0],
-            sw_absorbed_above_top=None, lw_absorbed_above_top=None)
+            sw_absorbed_above_top=None, lw_absorbed_above_top=None,
+            sw_flux_down_sfc_bands=None)
     monkeypatch.setattr(bao, 'cam6_radiation_aerosol_inputs', inputs)
     monkeypatch.setattr(integration, '_call_radiation_backend', backend)
     fn = integration.make_radiation_physics(RadiationConfig(scheme='rrtmgp', clear_sky_diag=True),
