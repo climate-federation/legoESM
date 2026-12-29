@@ -132,8 +132,9 @@ def leap(root, run, year, cover):
     """The last state of ``run`` becomes its state of January 1 of a later ``year``.
 
     The plants cleared in between are taken out and forgotten: as litter and products of many years at
-    once they would spoil the fluxes that follow.  Such a run gives fluxes of single years, not a budget;
-    the carbon of its finished years is checked here, because their last state leaves the list.
+    once they would spoil the fluxes that follow.  What people would have harvested in between stays.
+    Such a run gives fluxes of single years, not a budget; the carbon of its finished years is checked
+    here, because their last state leaves the list.
 
     cover : function year -> plant cover of every place ``(ncol, 17)``.
     """

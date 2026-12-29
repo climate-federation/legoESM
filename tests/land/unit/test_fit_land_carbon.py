@@ -71,7 +71,7 @@ class World:
     def batch(self, forcings, places, frozen_fraction):
         forcing = np.concatenate(forcings, axis=1)
         failed = jnp.asarray([self.failing.get((float(f), 0), 0.) for f in forcing[0]])
-        return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1, 0)
+        return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1, 0, 0.)
 
 
 def compiled_anew():
@@ -432,13 +432,13 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].surface_mass_flux))
     values = dict(parameters={k: jnp.full(3, getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(3) for k in T.INITIAL_POOLS})
     batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., jnp.zeros(4, int),
-                    jnp.array([4] + [1] * 11), 2, 1)
+                    jnp.array([4] + [1] * 11), 2, 1, jnp.array([0., 0., .1]))
     start = State(jnp.ones((3, 1)), jnp.full((3, 2), jnp.nan)), Carbon(*(jnp.full(3, 160.) for _ in range(4)))
     monthly, shares, _ = T.forward_year(values, batch, start)
     np.testing.assert_allclose(monthly['GPP'][0], np.array([.75, 1., .75]) * 3 * 86400)
     np.testing.assert_allclose(monthly['TWS'][0], 500.)
     np.testing.assert_allclose(monthly['ET'][0, [0, 2]], 3e-5 * 86400)                             # kg/m2/s -> mm/day
-    np.testing.assert_allclose(monthly['biomass'], np.zeros((1, 3)), atol=1e-6)                    # no growth holds no wood
+    np.testing.assert_allclose(monthly['biomass'], [[0., 0., .1 / np.log1p(-T.CarbonConfig().tor_wood)]], atol=1e-6)      # no growth holds no wood, and harvest needs some
     np.testing.assert_allclose(shares['unsolved'], [.25, 0., .25])
     np.testing.assert_allclose(shares['undone'], [0., 0., .25])
     np.testing.assert_allclose(shares['failed'], [0., .25, 0.])
@@ -451,7 +451,23 @@ def test_wood_at_rest_is_what_the_growth_of_a_year_holds_at_the_default_lifetime
     before = wood = np.array([25000., 900., 700.])
     for _ in range(hours):
         wood = wood * (1. - lost(tor)) + growth / 24
-    np.testing.assert_allclose(T.wood_at_rest(before, wood, tor, 365.), growth / 24 / lost(default.tor_wood), rtol=1e-5)
+    np.testing.assert_allclose(T.wood_at_rest(before, wood, tor, 365., 0.), growth / 24 / lost(default.tor_wood), rtol=1e-5)
+    harvest = np.array([.5, .1, 0.])                                                             # growth is what dies and what people take
+    np.testing.assert_allclose(24 * lost(default.tor_wood) * T.wood_at_rest(before, wood, tor, 365., harvest) + harvest, growth, rtol=1e-5)
+
+
+def test_wood_taken_is_the_mean_harvest_of_the_training_years_where_trees_grow(tmp_path):
+    import netCDF4
+    lat, lon, tree = np.array([-45., 45.]), np.array([0., 180.]), np.array([.5, 1., 0., 1.])
+    with netCDF4.Dataset(tmp_path / 'wood.nc', 'w') as ds:
+        for name, values in (('year', [2001, 2002, 2003]), ('lat', lat), ('lon', lon)):
+            ds.createDimension(name, len(values)); ds.createVariable(name, 'f8', (name,))[:] = values
+        for name, amount in (('fuelwood', 30.), ('timber', 50.), ('regrown', 20.)):              # 100 gC/m2 of the cell in 2001, 300 in 2002
+            ds.createVariable(name, 'f8', ('year', 'lat', 'lon'))[:] = amount * np.array([1., 3., 99.])[:, None, None] * np.array([[1., 0.], [1., 1.]])
+    cover = np.zeros((1, 4, 17)); cover[0, :, 4], cover[0, :, 14] = tree, 1. - tree              # rainforest and grass
+    columns = NS(lat=np.deg2rad(np.repeat(lat, 2)), lon=np.deg2rad(np.tile(lon, 2)), woody=tree, gsd=NS(f_land=np.array([[1., 1., 1., .4]]), pft_frac=cover))
+    taken = T.wood_taken(dict(harvest_file=tmp_path / 'wood.nc', first_year=2001, held_out_from=2003), columns)
+    np.testing.assert_allclose(taken * 365, 1.3 * 200. * np.array([1., 0., 0., 2.5]), rtol=1e-6)
 
 
 def test_wood_starts_at_the_observed_biomass_where_trees_grow():
@@ -600,7 +616,7 @@ def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(mon
     carbon = T.CarbonConfig()
     values = dict(parameters={k: jnp.full(n, getattr(carbon, k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     batch = T.Batch(jnp.zeros((days * hours, n)), None, None, Model(carbon), jnp.zeros(n), 3600., jnp.zeros(days * hours, int),
-                    jnp.array([days * hours] + [1] * 11), hours, 0)
+                    jnp.array([days * hours] + [1] * 11), hours, 0, 0.)
     start = State(jnp.ones((n, 1)), jnp.zeros((n, 6))), init_carbon_state((n,), carbon)
     slopes = {}
     for kept, solved in ((0, 2), (2, 3), (3, 1), (240, 1)):                    # times each solve stands in the program, both parts of the year together
@@ -655,7 +671,7 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
 
 
 def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
-    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'weather/tmp.nc')
+    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'weather/tmp.nc')
     for name in names:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(name)
@@ -665,7 +681,7 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     cfg = dict(lmip_config=str(tmp_path / 'lmip.yaml'), driver_file=str(tmp_path / 'driver.nc'), fluorescence_file=str(tmp_path / 'tropomi.nc'),
                fluorescence_network=str(tmp_path / 'network.npz'), restart_dir=str(tmp_path),
                land_use_states=str(tmp_path / 'states.nc'), land_use_management=str(tmp_path / 'management.nc'),
-               first_year=2001, held_out_from=2002)
+               harvest_file=str(tmp_path / 'harvest.nc'), first_year=2001, held_out_from=2002)
     seen = [T.identity(cfg).tobytes()]
     for name in names:
         (tmp_path / name).write_text('another content')

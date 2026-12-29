@@ -16,8 +16,9 @@ a cell with one of these. Water storage is used only where the model has the wat
 plants control it (``storage_places``), and as change within a year.
 
 Wood takes decades to follow its growth, so not the wood pool but the growth of a year is compared
-with the observed biomass: with the wood that this growth would hold at the model's default lifetime
-of wood, 27 years (tropical plots: median 50 for stems alone, Galbraith et al. 2013, Plant Ecol.
+with the observed biomass: with the wood that this growth, less what people take from the forests
+(LUH3, mean of the training years), would hold at the model's default lifetime of wood, 27 years
+(tropical plots: median 50 for stems alone, Galbraith et al. 2013, Plant Ecol.
 Divers. 6, 139; shorter with branches and coarse roots). Growth has to be right here, because it
 shares its carbon with leaves and roots; the lifetime is refined later (``fit_slow_carbon.py``) with
 the same map, which fixes growth times lifetime, not each. What supports this split: per area of
@@ -66,10 +67,12 @@ from legoesm.grids import regridding
 from legoesm.land import observation_operators as observations
 from legoesm.land.observation_operators import DRIVER_PLANT_COVER, MOST_IRRIGATED, SECONDS_PER_DAY
 from legoesm.land.boundary_data import (
-    apply_canopy_updater, dominant_pft_index, glacier_mask, precompute_canopy_updater, slice_canopy_updater,
+    apply_canopy_updater, cover_fracs, dominant_pft_index, glacier_mask, precompute_canopy_updater, slice_canopy_updater,
 )
 from legoesm.land.carbon.config import CarbonConfig, __param_spec__
 from legoesm.land.forcing import cru_jra, load_annual_co2, solar, stage_forcing
+from legoesm.land.forcing.wood_harvest import load_wood_harvest
+from legoesm.land.land_use_change import yearly_harvest
 from legoesm.land.lmip_config import load_config
 from legoesm.land.multilayer_land import init_multilayer_land_state, step_multilayer_land_with_diagnostics
 from legoesm.land.restart import load_land_restart, merge_land_restart_into_template
@@ -172,15 +175,15 @@ def spread(values, is_first, series):
 
 # --- one year of the land model --------------------------------------------------------------
 
-def wood_at_rest(before, after, tor_wood, days):
-    """Wood [gC/m2] of a place that always grew as in these ``days`` and lost wood at the default rate.
+def wood_at_rest(before, after, tor_wood, days, harvest):
+    """Wood [gC/m2] of a place that always grew as in these ``days``, lost wood at the default rate and ``harvest`` [gC/m2/day] to people.
 
-    The growth is that of :math:`dW/dt = growth - k W`; it is net of the respiration that wood paid.
+    The growth is that of :math:`dW/dt = growth - k W`, without harvest, as the year ran; it is net of the respiration that wood paid.
     """
     rate = lambda tor: -jnp.log1p(-tor)                  # the land step takes 1 - (1 - tor)^days
     k = rate(tor_wood)
     growth = k * (after - before * jnp.exp(-k * days)) / -jnp.expm1(-k * days)
-    return growth / rate(CarbonConfig().tor_wood)
+    return (growth - harvest) / rate(CarbonConfig().tor_wood)
 
 
 # The way back runs every hour again from the stored start of its day, with the canopy solutions of the
@@ -201,6 +204,7 @@ class Batch(NamedTuple):
     steps_in_month: jax.Array
     chunk: int                           # steps per rematerialised block (a day)
     kept_blocks: int                     # so many first blocks keep their canopy solutions on the card
+    harvest: jax.Array                   # wood that people take, for wood_at_rest [gC/m2/day]
 
 
 def bad_places(tree, n):
@@ -259,7 +263,7 @@ def forward_year(values, batch, start):
     state, carbon, monthly, hours = carry
     monthly = {k: v / batch.steps_in_month[:, None] for k, v in monthly.items()}
     monthly['biomass'] = wood_at_rest(wood_before, carbon.C_wood, model.carbon.tor_wood,
-                                      (steps - hours['unsolved']) * batch.dt / SECONDS_PER_DAY)[None]     # unsolved hours leave the pools alone
+                                      (steps - hours['unsolved']) * batch.dt / SECONDS_PER_DAY, batch.harvest)[None]     # unsolved hours leave the pools alone
     return monthly, {k: v / steps for k, v in hours.items()}, (state, carbon)
 
 
@@ -430,6 +434,7 @@ class Experiment:
             self.fluorescence_network = dict(learned)
         self.held_towers = self.fluorescence_network['held_cells']
         self.co2 = load_annual_co2(self.args.co2_file, range(cfg['first_year'], cfg['last_year'] + 1))
+        self.harvest = wood_taken(cfg, self)
         self.times = np.arange(round(DAYS_PER_YEAR * SECONDS_PER_DAY / self.args.dt)) * self.args.dt
         days = np.cumsum(observations.DAYS_IN_MONTH) * SECONDS_PER_DAY
         self.month = np.searchsorted(days, self.times, side='right')
@@ -479,7 +484,15 @@ class Experiment:
                      None if frozen_fraction is None else jnp.tile(frozen_fraction, (len(forcings),) + (1,) * (frozen_fraction.ndim - 1)),
                      slice_canopy_updater(self.canopy, index), select_places(self.model, index, self.n), self.lat[index],
                      self.args.dt, jnp.asarray(self.month), jnp.asarray(np.bincount(self.month, minlength=12)),
-                     self.cfg['remat_chunk_steps'], self.cfg['kept_blocks'])
+                     self.cfg['remat_chunk_steps'], self.cfg['kept_blocks'], self.harvest[index])
+
+
+def wood_taken(cfg, ex):
+    """Wood [gC/m2/day] that people take where trees or shrubs grow, coarse roots included: the mean of the training years."""
+    wood = load_wood_harvest(cfg['harvest_file'], range(cfg['first_year'], cfg['held_out_from']),
+                             np.rad2deg(np.asarray(ex.lat)), np.rad2deg(np.asarray(ex.lon)), np.asarray(ex.gsd.f_land)[0])
+    taken = yearly_harvest(**{k: v.mean(0) for k, v in wood.items()}, cover=cover_fracs(ex.gsd)).wood.sum(-1)
+    return np.where(ex.woody > 0, taken, 0.) / DAYS_PER_YEAR
 
 
 def forcing_stamp(folder):
@@ -507,7 +520,7 @@ def require_same_plants(fitted, ex):
 def identity(cfg):
     """Hash of configuration, code and inputs: contents, but size and time stamp for the forcing files."""
     lmip = load_config(cfg['lmip_config'])
-    files = [cfg['lmip_config'], cfg['driver_file'], cfg['land_use_states'], cfg['land_use_management'],
+    files = [cfg['lmip_config'], cfg['driver_file'], cfg['land_use_states'], cfg['land_use_management'], cfg['harvest_file'],
              cfg['fluorescence_file'], cfg['fluorescence_network'], lmip.surfdata['path'], lmip.forcing['co2_file'], __file__,
              build_land_model.__code__.co_filename,
              *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in range(cfg['first_year'], cfg['held_out_from'])),
@@ -706,7 +719,7 @@ def evaluate(cfg, out, stop_at=np.inf):
     print(json.dumps(scores, indent=1), flush=True)
 
 
-KEYS = {'lmip_config', 'restart_dir', 'driver_file', 'land_use_states', 'land_use_management', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
+KEYS = {'lmip_config', 'restart_dir', 'driver_file', 'land_use_states', 'land_use_management', 'harvest_file', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
         'series', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
 
 

@@ -59,7 +59,7 @@ def world(T_air, C_fol):
         q_lowest=full(.012), u_lowest=full(3.), v_lowest=full(.5), p_lowest=full(98000.), p_surface=full(constants.p_ref),
         rho_lowest=full(1.18), cos_zenith=full(.8), co2_ppmv=full(420.), has_radiation=full(1.), has_precipitation=full(1.))
     # Every hour stands for a month: storage is seen as a change from one to the next.
-    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.arange(STEPS), jnp.ones(12, int), 1, STEPS // 2)
+    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.arange(STEPS), jnp.ones(12, int), 1, STEPS // 2, 1e-3 * jnp.asarray(T_air))
     values = dict(parameters={k: jnp.full(n, getattr(CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     return values, batch, start
 
