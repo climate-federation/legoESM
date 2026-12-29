@@ -376,8 +376,17 @@ class TestAdjointConsistency:
         with pytest.raises(AttributeError, match=name):
             getattr(operators, name)
 
-    def test_adjoint_grad_div_latlon(self, ll_grid):
-        """<grad(phi), F> ~ -<phi, div(F)> on lat-lon."""
+    def test_adjoint_grad_div_latlon(self):
+        """<grad(phi), F> = -<phi, div(F)> on lat-lon, to second order."""
+        coarse, fine = (self._adjoint_error_latlon(create_latlon_grid(n, 2 * n))
+                        for n in (16, 32))
+        # measured 2.02e-3 and 5.03e-4 (3.14e-5 at 128 latitudes); limit x1.25.
+        # Until #3331: 1.61e-3, all of it the exact cell area against dx * dy,
+        # with a flux through the pole.
+        assert coarse < 2.53e-3 and coarse > 3.9 * fine, (coarse, fine)
+
+    @staticmethod
+    def _adjoint_error_latlon(ll_grid):
         from legoesm.core.operators_latlon import (
             gradient_x, gradient_y, divergence, global_integral,
         )
@@ -406,12 +415,7 @@ class TestAdjointConsistency:
         rhs = float(global_integral(integrand_rhs, ll_grid))
 
         assert lhs > 0.0 and rhs > 0.0
-        scale = max(abs(lhs), abs(rhs), 1e-30)
-        rel_err = abs(lhs - rhs) / scale
-        # measured 1.61e-3 at 16x32, 4.0x smaller per grid doubling; limit x1.25
-        assert rel_err < 2.0e-3, (
-            f"Adjoint test: LHS={lhs:.6e}, RHS={rhs:.6e}, rel_err={rel_err:.3e}."
-        )
+        return abs(lhs - rhs) / max(lhs, rhs)
 
 
 # ======================================================================
