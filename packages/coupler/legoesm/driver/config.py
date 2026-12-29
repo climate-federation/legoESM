@@ -3077,6 +3077,10 @@ class ExperimentConfig(NamedTuple):
     # None = the land CanopyConfig value (0 = one batch); needs land_canopy_solve_group 0.
     land_canopy_compact_initial_passes: int | None = None
     land_canopy_compact_batch_size: int | None = None
+    # A canopy left without a root gets a second attempt, started from the best of this
+    # many steps taken as CLM5's leaf iteration takes them (its own limit is 40).
+    # None = the land CanopyConfig value (0 = off); needs a batch size above.
+    land_canopy_retry_steps: int | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6514,13 +6518,14 @@ class ExperimentConfig(NamedTuple):
         _fbl = self.land_canopy_fallback_from_last_iterate
         _schedule = {k: v for k, v in (
             ("compact_initial_passes", self.land_canopy_compact_initial_passes),
-            ("compact_batch_size", self.land_canopy_compact_batch_size)) if v is not None}
+            ("compact_batch_size", self.land_canopy_compact_batch_size),
+            ("retry_steps", self.land_canopy_retry_steps)) if v is not None}
         if (_rhw is not None or _zw is not None or _mi is not None
                 or _sg is not None or _igf is not None or _fbl is not None or _schedule):
             if self.land_surface_scheme != "two_leaf" or not self.use_multilayer_land:
                 errors.append(
                     "land_canopy_* (smoothing widths / most_n_iters / solve_group / "
-                    "implicit_ground_flux / fallback_from_last_iterate / compact_*) set but "
+                    "implicit_ground_flux / fallback_from_last_iterate / compact_* / retry_steps) set but "
                     f"land_surface_scheme={self.land_surface_scheme!r}, use_multilayer_land="
                     f"{self.use_multilayer_land!r}: only the two-leaf canopy of the "
                     "multilayer land reads them, so the value would be inert")

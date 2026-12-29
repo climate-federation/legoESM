@@ -1780,6 +1780,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "batches of this size, up to --land-canopy-max-iters; "
                              "0 = all iterate to the slowest. Same answers. "
                              "Default: the land CanopyConfig value.")
+    parser.add_argument("--land-canopy-retry-steps",
+                        dest="land_canopy_retry_steps", type=int,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_retry_steps,
+                        help="Two-leaf canopy: a column left without a solution tries "
+                             "again from the best of this many CLM5-like steps (CLM5's "
+                             "limit is 40; 0 = off; needs "
+                             "--land-canopy-compact-batch-size). "
+                             "Default: the land CanopyConfig value.")
     parser.add_argument("--land-canopy-implicit-ground-flux",
                         dest="land_canopy_implicit_ground_flux",
                         action=argparse.BooleanOptionalAction,
@@ -4552,6 +4560,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_solve_group=args.land_canopy_solve_group,
         land_canopy_compact_initial_passes=args.land_canopy_compact_initial_passes,
         land_canopy_compact_batch_size=args.land_canopy_compact_batch_size,
+        land_canopy_retry_steps=args.land_canopy_retry_steps,
         land_canopy_implicit_ground_flux=args.land_canopy_implicit_ground_flux,
         land_canopy_fallback_from_last_iterate=args.land_canopy_fallback_from_last_iterate,
         hines_total_rms_wind=(

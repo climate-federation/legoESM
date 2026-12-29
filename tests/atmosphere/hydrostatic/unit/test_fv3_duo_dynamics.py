@@ -1480,7 +1480,9 @@ def test_wall_default_surface_is_frozen():
 # And 2 ADDED, land_canopy_compact_initial_passes and land_canopy_compact_batch_size (None, the
 # scheme default as before), refused on this lane when set.  Without them the surface gives the
 # digest before (df9eaaa1...).
-_WALL_SURFACE_SHA256 = "f50444b342487fe111ba6aba4b221663bc40490a015e90684524b64fc5abed4a"
+# And 1 ADDED, land_canopy_retry_steps (None, the scheme default as before), refused on this
+# lane when set.  Without it the surface gives the digest before (f50444b3...).
+_WALL_SURFACE_SHA256 = "b8c72b090c564ec33a0ce8fd50d2ede1fd2927203e260eb2fc838bf2d55ab6f9"
 
 
 def test_wall_leaf_types_are_scalar():

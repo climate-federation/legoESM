@@ -1370,7 +1370,7 @@ def test_two_leaf_land_stress_reaches_clubb_winds(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("schedule", [
-    dict(solve_group=64), dict(compact_initial_passes=5, compact_batch_size=512)])
+    dict(solve_group=64), dict(compact_initial_passes=5, compact_batch_size=512, retry_steps=7)])
 def test_canopy_smoothing_widths_survive_the_calibration(schedule, monkeypatch, tmp_path):
     """The calibration replaces surface_scheme with a fresh two-leaf config, so
     deck widths set before it would be discarded; they must reach the solve."""

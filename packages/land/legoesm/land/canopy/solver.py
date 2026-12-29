@@ -35,6 +35,7 @@ solver via an outer Picard iteration.
 
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import jax
@@ -134,6 +135,14 @@ _ROOT_T_MIN_K = 150.0      # [K] below any terrestrial leaf / canopy air
 _ROOT_T_MAX_K = 360.0      # [K] above any terrestrial leaf / canopy air
 _ROOT_QC_MIN = -1.0e-10    # [kg/kg] q_c >= 0 up to round-off at the dry boundary
 _ROOT_NSQ_MAX = 1.0e-2     # [-] absolute ceiling on the scaled squared residual
+
+
+# --- The CLM5-like steps before a second attempt (numerics, _clm5_steps) ---
+# Largest move per step of the two leaves, the canopy air [K] and its humidity
+# [kg/kg]: CLM5's delmax of 1 K, and about what saturation changes over 1-2 K.
+_WALK_LIMIT = (1.0, 1.0, 1.0, 2.0e-3)
+# Points of the two nested searches for the leaf CO2: brackets of 0.4 ppm in 400.
+_WALK_CO2_POINTS = 33
 
 
 def canopy_state_admissible(x: jax.Array) -> jax.Array:
@@ -351,6 +360,7 @@ def _canopy_residual(
     zeta_cap_width: float,
     most_n_iters: int,
     wet_supply_width: float | None = None,
+    hold_stomata: bool = False,
 ) -> jax.Array:
     """Compute the residual vector F(x) for the FULLY_COUPLED canopy closure.
 
@@ -361,7 +371,9 @@ def _canopy_residual(
     is read from ``bundle.Ts_bc`` (prescribed; updated by the outer Picard
     loop between passes).
 
-    Returns F such that F(x*) = 0 at the solution.
+    Returns F such that F(x*) = 0 at the solution.  ``hold_stomata`` changes no
+    value: it only leaves the answer of photosynthesis and stomata to leaf and air
+    out of the slope (:func:`_clm5_steps`).
     """
     Tf_Sun, Tf_Sh, Ci_Sun, Ci_Sh, Tc, q_c = (
         x[0], x[1], x[2], x[3], x[4], x[5])
@@ -399,6 +411,8 @@ def _canopy_residual(
     # ---- Photosynthesis ----
     T_phot_sun = b.Ta if use_ta_for_photosynthesis else Tf_Sun
     T_phot_sh  = b.Ta if use_ta_for_photosynthesis else Tf_Sh
+    if hold_stomata:
+        T_phot_sun, T_phot_sh = jax.lax.stop_gradient((T_phot_sun, T_phot_sh))
     # Only NET An enters the residual (stomatal conductance + leaf CO2/energy
     # flux); the GROSS assimilation (carbon-model GPP) is consumed downstream
     # in ``canopy_forward``, so discard it here.
@@ -415,6 +429,8 @@ def _canopy_residual(
 
     RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
                      for T in (Tf_Sun, Tf_Sh))
+    if hold_stomata:
+        RH_Sun, RH_Sh = jax.lax.stop_gradient((RH_Sun, RH_Sh))
 
     # ---- Leaf energy balance ----
     q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
@@ -888,8 +904,85 @@ def solve_canopy_closure_diag(
     if batched:
         return solver.batched(
             initial_state, bundle, batch_size=config.compact_batch_size,
-            initial_passes=config.compact_initial_passes)
+            initial_passes=config.compact_initial_passes,
+            restart=functools.partial(_clm5_steps, config=config)
+            if config.retry_steps else None)
     return solver(initial_state, bundle)
+
+
+def _clm5_steps(x0: jax.Array, bundle: CanopyForcingBundle, config: CanopyConfig) -> jax.Array:
+    """Walk ``config.retry_steps`` steps as CLM5's leaf iteration does and return the
+    visited state with the smallest residual: the start of a second attempt.
+
+    The root solver takes a step only if the residual falls.  Where net uptake ends
+    and the stomata close as the leaf warms, it stalls: on the straight way from there
+    to the root the residual rises first (99 % of 4784 unsolved solves, land alone,
+    July 1979).  CLM5 (CanopyFluxesMod.F90, itmax 40) solves the leaf CO2 inside, holds
+    the stomata while the temperatures move, moves by at most 1 K and takes the step
+    whatever the residual does.  So does this, on this model's equations: the CO2 of each
+    leaf at the sign change of (assumed less what the uptake there leaves), which rises
+    with the CO2 assumed (no sign change = that end of the range), then one Newton step
+    for the two leaves and the canopy air together, kept inside the physical box.
+    """
+    rows = functools.partial(
+        _canopy_residual, bundle=bundle, LE_module=config.LE_module,
+        stomatal_model=config.stomatal_model, le_cap_mode=config.le_cap_mode,
+        use_ta_for_photosynthesis=config.use_ta_for_photosynthesis,
+        rh_cap_width=config.rh_cap_smoothing_width,
+        zeta_cap_width=config.zeta_cap_smoothing_width,
+        most_n_iters=config.most_n_iters,
+        wet_supply_width=config.wet_supply_smoothing_width)
+    warm = jnp.array([0, 1, 4, 5])
+    limit = jnp.asarray(_WALK_LIMIT, x0.dtype)
+    scale = jnp.asarray(_LM_FSCALE, x0.dtype)
+    share = jnp.linspace(0.0, 1.0, _WALK_CO2_POINTS, dtype=x0.dtype)
+
+    def with_leaf_co2(x):
+        b = bundle
+        uav = monin_obukhov_stability(
+            b.ur, b.Ta, b.Tv_atm, x[4], b.q_atm, x[5], b.z0 - b.displa, b.z0m,
+            n_iters=config.most_n_iters, zeta_cap_width=config.zeta_cap_smoothing_width)[3]
+        Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
+        e_c, _, VPD_c, RH_c, *_ = canopy_met_variables(
+            b.Ps, x[4], x[5], config.rh_cap_smoothing_width, b.lam_air)
+        per_leaf = 1.0 if b.leaf_share is None else 1.0 / b.leaf_share
+        for k, T, Rb, apar, v_c3, v_c4 in (
+                (2, x[0], Rb_Sun, b.APAR_Sun, b.Vcmax25_Sun, b.Vcmax25_C4Sun),
+                (3, x[1], Rb_Sh, b.APAR_Sh, b.Vcmax25_Sh, b.Vcmax25_C4Sh)):
+            T_phot = b.Ta if config.use_ta_for_photosynthesis else T
+            RH = _stomatal_humidity(
+                config.stomatal_model, e_c, RH_c, T, config.rh_cap_smoothing_width)
+            low, high = jnp.zeros_like(x[k]), jnp.asarray(b.Ca, x.dtype)
+            for _ in range(2):
+                ci = low + (high - low) * share
+                An, _ = photosynthesis(T_phot, ci, apar, v_c3, v_c4, b.fC4, b.Ps, b.alf, b.TgC)
+                row = ci - compute_gs_and_ci(An, RH, VPD_c, b.Ca, T, b.Ps, b.m, b.b0,
+                                             config.stomatal_model, Rb * per_leaf)[2]
+                i = jnp.clip(jnp.sum(row < 0.0) - 1, 0, share.size - 2)
+                low, high = ci[i], ci[i + 1]
+            part = -row[i] / jnp.maximum(row[i + 1] - row[i], jnp.finfo(x.dtype).tiny)
+            x = x.at[k].set(low + (high - low) * jnp.clip(part, 0.0, 1.0))
+        return x
+
+    def step(carry, _):
+        x, best, best_sq = carry
+        x = with_leaf_co2(x)
+
+        def scaled(y):
+            f = (rows(x.at[warm].set(y), hold_stomata=True) / scale)[warm]
+            return f, f
+
+        slope, f = jax.jacfwd(scaled, has_aux=True)(x[warm])
+        sq = jnp.sum(f * f)
+        better = sq < best_sq
+        move = jnp.clip(jnp.linalg.solve(slope * limit, -f), -1.0, 1.0) * limit
+        y = x[warm] + jnp.where(jnp.all(jnp.isfinite(move)), move, 0.0)
+        y = jnp.append(jnp.clip(y[:3], _ROOT_T_MIN_K, _ROOT_T_MAX_K), jnp.maximum(y[3], 0.0))
+        return (x.at[warm].set(y), jnp.where(better, x, best),
+                jnp.where(better, sq, best_sq)), None
+
+    start = (x0, x0, jnp.asarray(jnp.inf, x0.dtype))
+    return jax.lax.scan(step, start, None, length=config.retry_steps)[0][1]
 
 
 # ---------------------------------------------------------------------------
