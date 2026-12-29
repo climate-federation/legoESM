@@ -254,3 +254,10 @@ class SurfaceFluxOutput(NamedTuple):
     canopy_snow_sublimation: jax.Array | None = None
     # Native surface-solve momentum/heat mass conductances [kg/m2/s].
     exchange: tuple[jax.Array, jax.Array] | None = None
+    # Two parts of the surface mass flux [kg m-2 s-1, positive up]: water the roots
+    # drew, and water off the leaves less the dew that settled there.  The rest left
+    # the ground (soil, standing water, snow).  Unlike ``LE_canopy`` and ``LE_soil``,
+    # which are what the air asked for, these are what the stores gave.  Filled in
+    # by the land step (appended last, same positional reason).
+    transpiration: jax.Array | None = None
+    canopy_evaporation: jax.Array | None = None

@@ -104,8 +104,15 @@ All notable changes to legoESM. Format roughly follows
   means the new form. No setting brings the old pairing back; use an older version for it. The three
   OMIP production cards (`orca1_faithful_card`, `_fesom_orca1faithtint_d30`, `_mpas_orca1faithtint_d30`)
   name `nemo_advective` and do not change; the other OMIP cards name nothing and do, also the 1-degree
-  standard card of August 2026. Known defect, not changed: `nemo_advective` with
-  `adaptive_implicit_vertadv` still withholds that depth mean.
+  standard card of August 2026.
+
+- **Tripole OMIP production card: the NEMO vertical momentum term reaches the depth-mean current.**
+  With `adaptive_implicit_vertadv` the term is applied after the barotropic solve, which must not change
+  the depth-mean current. For `vertical_momentum_scheme="nemo_advective"` the depth mean of `-w du/dz` was
+  taken out there and passed to nothing; it now enters the forcing of the barotropic solver, as NEMO does.
+  **Results change** for `orca1_faithful_card.sbatch` and any other lat-lon or tripole run that combines
+  the two options; the FESOM and MPAS production cards do not use the stage. `nemo_advective` with that
+  option and WENO momentum advection, which would still lose the part, is refused.
 
 - **Cube grid: winds at the cube corners, gradient at the north pole.** On the
   FV3 grid (`gnomonic="ed"`, the cube ocean's grid) `center_to_dgrid_vector`

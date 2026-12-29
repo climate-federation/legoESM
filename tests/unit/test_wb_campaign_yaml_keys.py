@@ -64,12 +64,13 @@ def test_spectral_allowlist_matches_config_fields():
     """Drift gate (GLM review): every spectral-block allowlist entry must be a
     real SpectralPEConfig field (or a block-level key the WB builder reads
     itself: n_max, dt, segment_remat, dycore, speedy_match_smoothing_step_s,
-    speedy_time_filter), so a typo in the allowlist itself cannot silently
+    speedy_time_filter, speedy_tracer_*), so a typo in the allowlist itself cannot silently
     brick or admit a deck key."""
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
     from legoesm.training.scale_build import _WB_SPECTRAL_KEYS
 
     extra = (_WB_SPECTRAL_KEYS - set(SpectralPEConfig._fields)
              - {"n_max", "dt", "segment_remat", "dycore",
-                "speedy_match_smoothing_step_s", "speedy_time_filter"})
+                "speedy_match_smoothing_step_s", "speedy_time_filter",
+                "speedy_tracer_cell_width", "speedy_tracer_substeps"})
     assert not extra, f"allowlist keys that are not config fields: {extra}"
