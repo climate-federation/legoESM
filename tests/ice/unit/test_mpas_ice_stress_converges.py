@@ -15,6 +15,8 @@ from jax.test_util import check_grads
 
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids import horizontal_kinematics
+from legoesm.grids.cubed_sphere import create_cubed_sphere
+from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.voronoi import create_regional_voronoi_mesh, create_voronoi_mesh
 from legoesm.ice import dynamics
 from legoesm.parallel.voronoi_partition import (
@@ -168,16 +170,30 @@ def test_seam_of_a_periodic_channel_is_refused():
 
 
 def test_cells_without_a_whole_triangle_carry_nothing():
-    """A part of the mesh without halo, down to a single cell: zero, not NaN."""
+    """Parts of the mesh without halo, down to a single cell: zero, not NaN, where no
+    triangle has its three cells; the other cells work with the triangles they have."""
     mesh = create_voronoi_mesh(2)
-    owner = np.minimum(np.arange(mesh.nCells), 2)
-    for rank, cells in ((0, 1), (2, mesh.nCells - 2)):
+    owner = np.where(np.random.default_rng(7).random(mesh.nCells) < 0.5, 1, 2)
+    owner[0] = 0
+    for rank in (0, 1):
         part = partition_voronoi_mesh(mesh, 3, rank, cell_owner=owner, halo_depth=0)
         local = build_local_mesh(mesh, part)
-        assert local.latCell.shape == (cells,)
-        ones = jnp.ones(cells)
-        for field in strain_rates(ones, ones, local) + stress_divergence(ones, ones, ones, local):
-            assert np.all(np.isfinite(field)) and (cells > 1 or not np.any(field))
+        whole = np.append(np.all(np.asarray(local.cellsOnVertex) >= 0, axis=0), False)
+        alone = ~np.any(whole[np.asarray(local.verticesOnCell)], axis=0)
+        assert alone.sum() == 1 if rank == 0 else 10 < alone.sum() < alone.size - 10
+        rng = np.random.default_rng(8)
+        u, v, *s = (jnp.asarray(q) for q in rng.normal(size=(5, alone.size)))
+        for field in strain_rates(u, v, local) + stress_divergence(*s, local):
+            assert np.all(np.isfinite(field))
+            np.testing.assert_array_equal(np.asarray(field) == 0.0, alone)
+
+
+def test_every_grid_gets_its_stencil():
+    cube = create_cubed_sphere(4)
+    for got, want in zip(horizontal_kinematics.ice_stencil(cube),
+                         horizontal_kinematics.cubed_sphere_ice_stencil(cube), strict=True):
+        np.testing.assert_array_equal(got, want)
+    assert horizontal_kinematics.ice_stencil(create_latlon_grid(8, 16)) is None
 
 
 def test_corner_beyond_the_circumcentre_keeps_its_force():
