@@ -331,20 +331,20 @@ def voronoi_ice_stencil(mesh):
     the cell has in the interpolation. On regular hexagons (share 1/3) both are the
     centred Green-Gauss differences.
 
-    Accuracy: second order. In the cells around the twelve pentagons the force of a
-    smooth stress stays up to 1 % off at any resolution. The pentagons themselves are
-    exact because the stress is taken at the vertex: equal shares leave them 13 % off.
+    Accuracy: second order. Only in the cells beside the twelve pentagons the force of
+    a smooth stress stays up to 1 % off at any resolution. At the pentagons it converges
+    because the stress is taken at the vertex; with equal shares it stays 13 % off.
     ``loss_area``: 0.62 of the cell area at a pentagon, elsewhere the cell area to
     0.5 %, on the whole the sphere.
 
     Land and open water take part with zero wind and stress; the force computed
     there is the reaction of the coast and the ice edge. A vertex without three
-    cells (the open rim of a regional mesh) carries no stress. The cells must lie
-    where they touch: not on the seam of a zonally periodic part of the sphere.
+    cells (the open rim of a regional mesh) carries no stress. The seam of a zonally
+    periodic part of the sphere is not supported: NaN in the cells on both sides.
     """
     trio = mesh.cellsOnVertex.T
     whole = jnp.all(trio >= 0, axis=1)
-    trio = jnp.where(whole[:, None], trio, jnp.arange(3))               # any triangle, not used
+    trio = jnp.where(whole[:, None], trio, 0)                           # three times one cell: 0
     basis = jnp.stack(_tangent_basis(mesh.latCell, mesh.lonCell), axis=-2)[trio]
     cell = jnp.cross(basis[..., 0, :], basis[..., 1, :])
     up = _unit(jnp.sum(cell, axis=1, keepdims=True))
@@ -354,25 +354,32 @@ def voronoi_ice_stencil(mesh):
     # Linear interpolation to the vertex (circumcentre), not beyond the longest side.
     share = _dot(side, side)
     share = jnp.maximum(share * (jnp.sum(share, axis=1, keepdims=True) - 2.0 * share), 0.0)
-    share = share / jnp.sum(share, axis=1, keepdims=True)
+    total = jnp.sum(share, axis=1, keepdims=True)
+    share = share / jnp.where(total > 0.0, total, 1.0)
+    # Cells that touch but do not lie side by side (seam): larger than their triangle.
+    apart = jnp.abs(twice) * mesh.radius**2 > 3.0 * mesh.areaTriangle[:, None, None]
+    share = jnp.where(apart, jnp.nan, share)
     # Gradient of a cell's linear hat function times the area of the triangle.
     grad = 0.5 * jnp.sign(twice) * jnp.cross(up, side)
     pull = _corner_pull(cell, basis, up, share[..., None] * grad[:, None])
     weight = 0.5 * (share * jnp.abs(twice))[..., 0]
 
-    # Collect the triangles around each cell c, sorted by neighbour p.
+    # Collect the triangles around each cell c, sorted by neighbour p. Entry -1 of the
+    # list is no triangle: it finds the zeros appended here.
+    pull, weight = (jnp.concatenate((q, jnp.zeros_like(q[:1]))) for q in (pull, weight))
     at, near = mesh.verticesOnCell.T, _cell_and_neighbours(mesh)
-    there = ((at >= 0) & whole[at]).astype(pull.dtype)
     around = trio[at]                                                   # (c, triangle, 3)
     me = around == near[:, :1, None]
     me = me[..., 1] + 2 * me[..., 2]                                    # c is entry ``me``
-    slot = (near[:, :, None, None] == around[:, None]) * there[:, None, :, None]
+    slot = (near[:, :, None, None] == around[:, None]).astype(pull.dtype)
     strain = jnp.einsum("cpmj,cmjsb->cspb", slot, pull[at, me])
     force = -jnp.einsum("cpmk,cmksb->cbps", slot, pull[at, :, me])
-    loss_area = jnp.sum(there * weight[at, me], axis=1)
-    strain = strain / (jnp.where(loss_area > 0.0, loss_area, 1.0) * mesh.radius)[:, None, None, None]
+    loss_area = jnp.sum(weight[at, me], axis=1)
+    per_loss_area, per_area = (                                         # 0 / 1 without triangles
+        1.0 / jnp.where(q > 0.0, q, 1.0)[:, None, None, None] for q in (loss_area, mesh.areaCell))
+    strain = strain * (per_loss_area / mesh.radius)
     count = jnp.asarray([1.0, 1.0, 2.0], force.dtype)             # S:eps holds the shear twice
-    force = force * count * (mesh.radius / mesh.areaCell)[:, None, None, None]
+    force = force * count * (per_area * mesh.radius)
     return (strain.reshape(*strain.shape[:2], -1), force.reshape(*force.shape[:2], -1),
             loss_area * mesh.radius**2)
 
