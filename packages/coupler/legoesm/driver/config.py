@@ -3092,6 +3092,10 @@ class ExperimentConfig(NamedTuple):
     # frozen soil that conducts with its liquid water, the plants' wilting point and field
     # capacity at the same suctions.  Needs a soil start file made with it.
     land_soil_water_scheme: str = "reference"
+    # What holds the leaves back in dry soil (CanopyConfig.plant_water_stress): "soil" = the
+    # water of the root zone between two limits; "hydraulics" = CLM5's flow of water through
+    # roots, stem and leaves.  Needs CLM5's plant constants and more than one plant type.
+    land_plant_water_stress: str = "soil"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4055,6 +4059,13 @@ class ExperimentConfig(NamedTuple):
         if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
             errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
                           "no other land has soil layers.")
+        if self.land_plant_water_stress not in ("soil", "hydraulics"):
+            errors.append(f"Unknown land_plant_water_stress {self.land_plant_water_stress!r}; "
+                          "expected 'soil' or 'hydraulics'.")
+        if self.land_plant_water_stress == "hydraulics" and not (
+                self.land_canopy_plant_constants == "clm5" and self.land_canopy_plant_types > 1):
+            errors.append("land_plant_water_stress='hydraulics' requires "
+                          "land_canopy_plant_constants='clm5' and land_canopy_plant_types > 1.")
         if self.land_soil_water_scheme not in ("reference", "clm5"):
             errors.append(f"Unknown land_soil_water_scheme {self.land_soil_water_scheme!r}; "
                           "expected 'reference' or 'clm5'.")

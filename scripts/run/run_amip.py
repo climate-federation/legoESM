@@ -1678,6 +1678,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "times the factors fitted offline per plant type "
                              "(default), or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-plant-water-stress", dest="land_plant_water_stress",
+                        choices=["soil", "hydraulics"],
+                        default=_EXPERIMENT_DEFAULTS.land_plant_water_stress,
+                        help="What holds leaves back in dry soil: 'soil' = the root zone's water "
+                        "between two limits; 'hydraulics' = CLM5's flow of water through roots, "
+                        "stem and leaves.")
     parser.add_argument("--land-soil-water-scheme", dest="land_soil_water_scheme",
                         choices=("reference", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_soil_water_scheme,
@@ -4416,6 +4422,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         surface_albedo_by_band=args.surface_albedo_by_band,
         land_soil_heat_scheme=args.land_soil_heat_scheme,
         land_soil_water_scheme=args.land_soil_water_scheme,
+        land_plant_water_stress=args.land_plant_water_stress,
         land_ground_exchange=args.land_ground_exchange,
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,

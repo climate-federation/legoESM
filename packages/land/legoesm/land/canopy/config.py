@@ -421,6 +421,11 @@ class CanopyConfig(NamedTuple):
     # certificate; where it fails too, the first attempt's answer stays.  0 = off.
     # Needs compact_batch_size > 0.  Appended.
     retry_steps: int = 0
+    # What holds the leaves back in dry soil: "soil" = the water of the root zone between two
+    # limits; "hydraulics" = CLM5's flow of water from the soil layers through roots, stem and
+    # leaves (``canopy.plant_hydraulics``), which also shares the uptake between the layers.
+    # Multilayer land with plant types of its own (``n_plant_types`` > 1) only.  Appended.
+    plant_water_stress: str = "soil"
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.
@@ -458,6 +463,13 @@ class CanopyConfig(NamedTuple):
             value = getattr(self, name)
             if not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be an int >= 0, got {value!r}")
+        if self.plant_water_stress not in ("soil", "hydraulics"):
+            raise ValueError(f"unknown plant_water_stress {self.plant_water_stress!r}; "
+                             "expected 'soil' or 'hydraulics'")
+        if self.plant_water_stress == "hydraulics" and not (
+                self.n_plant_types > 1 and self.stomatal_model == "medlyn_clm"):
+            raise ValueError("plant_water_stress='hydraulics' needs n_plant_types > 1 and "
+                             "stomatal_model='medlyn_clm'")
         if self.retry_steps and not self.compact_batch_size:
             raise ValueError("retry_steps needs compact_batch_size > 0")
         if self.compact_batch_size and self.solve_group:

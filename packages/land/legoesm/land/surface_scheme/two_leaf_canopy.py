@@ -71,6 +71,7 @@ TwoLeafCanopyConfig = CanopyConfig
 # fields, so the surface scheme falls back to the values used by the
 # original ``canopy_land.py`` implementation (n=6, ω=0.15).
 _DEFAULT_N_PICARD = 6
+_LEAST_STRESS = 0.01        # [-] what is left of the leaf capacity in a dead dry plant
 _DEFAULT_PICARD_OMEGA = 0.15
 
 # Retry seeds for a column with no converged solution: the cold start with leaf and
@@ -269,6 +270,25 @@ def photoperiod_factor(lat, doy):
     return jnp.clip((half_day(solar_declination(doy + 1.0)) / longest) ** 2, 0.01, 1.0)   # coeff-ok: eq. 8.24's floor
 
 
+def _next_stress(fluxes, stress, sunlit, LAI, leaf_share, lam, plant_water_fn):
+    """Water stress of sunlit and shaded leaves that goes with the demand of a solved canopy.
+
+    ``leaf over boundary``: conductances in series; a stress ``s`` on the stomata leaves the
+    demand ``E (r + 1) / (r + s)`` for a transpiration ``E`` with ``r = gs Rb`` stressed.
+    KNOWN DIFFERENCE: ``_LEAST_STRESS`` plus the rest, CLM5 cuts a stress below 0.01 to 0."""
+    from legoesm.land.canopy.plant_hydraulics import stress_from_opening
+    share = 1.0 if leaf_share is None else leaf_share
+    ratio, demand = [], []
+    for part, s in zip(("Sun", "Sh"), stress):
+        r = fluxes["gs_" + part] * fluxes["Rb_" + part] / share
+        E = jnp.maximum(fluxes["LE_" + part] - fluxes["LE_wet_" + part], 0.0) / lam
+        ratio.append(r / s)
+        demand.append(E * (r + 1.0) / (r + s))
+    water = plant_water_fn(*demand, sunlit * LAI, (1.0 - sunlit) * LAI)
+    return tuple(_LEAST_STRESS + (1.0 - _LEAST_STRESS) * stress_from_opening(o, r)
+                 for o, r in zip((water.open_sun, water.open_shade), ratio))
+
+
 def compute_two_leaf_canopy_fluxes(
     *,
     T_soil_top: jnp.ndarray,          # (ncol,) soil skin T start-of-step [K]
@@ -298,6 +318,7 @@ def compute_two_leaf_canopy_fluxes(
     canopy_light: CanopyLight | None = None,             # (ncol,) each
     ground_roughness: jnp.ndarray | None = None,         # (ncol,) [m]
     thin_ground: bool = False,        # its skin may be a thin layer of snow: see the Picard loop
+    plant_water_fn: Callable | None = None,  # CanopyConfig.plant_water_stress = "hydraulics"
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -473,7 +494,8 @@ def compute_two_leaf_canopy_fluxes(
     # root-zone beta (legacy behaviour).  Using the root-zone beta for soil evap
     # over-estimated forest-floor evaporation (it stays wet while the surface
     # dries), inflating LE and starving H.
-    fStress_vcmax = w_frac_rz         # Vcmax / transpiration down-regulation
+    # Vcmax / transpiration down-regulation; with hydraulics the plant's own, in the loop below
+    fStress_vcmax = w_frac_rz if plant_water_fn is None else jnp.ones_like(w_frac_rz)
     fStress_soil  = (w_frac_rz if w_frac_soil_evap is None
                      else w_frac_soil_evap)   # soil evaporation stress
 
@@ -621,8 +643,9 @@ def compute_two_leaf_canopy_fluxes(
             return v
         return jnp.broadcast_to(jnp.asarray(v), (ncol,))
 
-    def _build_bundle(Ts_bc):
+    def _build_bundle(Ts_bc, stress=(None, None)):
         return CanopyForcingBundle(
+            stress_Sun=stress[0], stress_Sh=stress[1],
             LAI=canopy_area, SZA=SZA, La=forcing.lw_down,
             epsf=_bcast(cc.epsf if _epsf_col is None else _epsf_col),
             epss=_bcast(cc.epss if ground_emissivity is None else ground_emissivity),
@@ -710,8 +733,12 @@ def compute_two_leaf_canopy_fluxes(
         return jax.lax.map(lambda a: _solve_one_col(*a), args,
                            batch_size=cc.solve_group)
     Ts_last = answer_last = None
+    # CLM5 (hybrid_PHS) iterates the stress with the leaf, from none: the stomata without
+    # stress are those of the last pass over its stress, and what they would lose is the
+    # demand on roots and stem.  Here one such step per pass over the ground temperature.
+    stress = (None, None) if plant_water_fn is None else (jnp.ones(ncol, Ta.dtype),) * 2
     for _picard_iter in range(n_picard):
-        bundles_k = _build_bundle(Ts_bc_k)
+        bundles_k = _build_bundle(Ts_bc_k, stress)
         _fallback = seeds[_picard_iter % len(seeds)]
         _seed_k = jnp.where(jnp.all(jnp.isfinite(x_conv), axis=-1, keepdims=True),
                             jnp.nan_to_num(x_conv), _fallback)
@@ -741,6 +768,10 @@ def compute_two_leaf_canopy_fluxes(
             _fb_state = cold_state
         x_final = jnp.where(converged[:, None], x_final, _fb_state)
         fluxes_per_col = jax.vmap(_fwd_one_col)(x_final, bundles_k)
+
+        if plant_water_fn is not None and _picard_iter < n_picard - 1:
+            stress = _next_stress(fluxes_per_col, stress, sw_rt.fSun, LAI, leaf_share, lam,
+                                  plant_water_fn)
 
         # Bound the tentative Picard iterate, not the exported energy budget.
         G_k = jnp.clip(fluxes_per_col["G"], -500.0, 700.0)  # coeff-ok: Picard iteration bound [W m-2]

@@ -1,0 +1,94 @@
+"""Plant hydraulics: the steady flow satisfies CLM5's four equations (spacF of PhotosynthesisMod.F90, by hand)."""
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+
+from legoesm.land.canopy import plant_hydraulics as ph
+
+CFG = ph.PlantHydraulicsConfig()
+Z_I = np.array([0.0, 0.0029, 0.0088, 0.0205, 0.044, 0.091, 0.185, 0.37, 0.75, 1.5, 3.0])
+Z = 0.5 * (Z_I[1:] + Z_I[:-1])
+
+
+def _plants(n=400, seed=0):
+    """Plants of all types over soils from wet to beyond the wilting point, by night and in the sun."""
+    r = np.random.default_rng(seed)
+    kind = r.integers(1, 17, n)
+    lai, sai = r.uniform(0.05, 7.0, n), r.uniform(0.1, 1.5, n)
+    sun = r.uniform(0.1, 0.9, n)
+    height = np.where(kind < 9, r.uniform(5.0, 30.0, n), r.uniform(0.1, 1.5, n))
+    demand = r.uniform(0.0, 3.0e-4, n) * (r.uniform(size=n) > 0.1)
+    share = r.uniform(0.2, 0.9, n)
+    psi = -10.0 ** r.uniform(-1.0, 3.0, (n, Z.size))
+    k = 10.0 ** r.uniform(-14.0, -6.0, (n, Z.size))
+    c = ph.soil_to_root_conductance(jnp.asarray(kind), jnp.asarray(lai), jnp.asarray(sai), jnp.asarray(psi), k, Z_I, CFG)
+    return dict(demand_sun=demand * share, demand_shade=demand * (1 - share), leaf_sun=lai * sun,
+                leaf_shade=lai * (1 - sun), stem_area=sai, height=height, conductance=np.asarray(c),
+                psi_soil=jnp.asarray(psi), z_node=Z, kind=kind)
+
+
+def test_the_four_flows_balance_as_in_clm5():
+    p = _plants()
+    w = ph.plant_water(**p, cfg=CFG)
+    mm, kmax = 1000.0, 2.0e-8
+    plc = lambda x: 2.0 ** (-(np.maximum(-np.asarray(x), 0.0) / np.asarray(ph.PSI50_M)[p["kind"]]) ** 3.95)  # noqa: E731
+    x_sun, x_sha, x_xyl, x_root = (mm * np.asarray(v) for v in w[:4])
+    fx, fr = plc(w.psi_stem), plc(w.psi_root)
+    into_sun = p["leaf_sun"] * kmax * fx * (x_xyl - x_sun)
+    into_sha = p["leaf_shade"] * kmax * fx * (x_xyl - x_sha)
+    up = p["stem_area"] * kmax / p["height"] * fr * (x_root - x_xyl - mm * p["height"])
+    soil = np.sum(p["conductance"] * (mm * p["psi_soil"] - x_root[:, None] - mm * Z), axis=1)
+    alive = np.minimum(fx, fr) > 1e-6
+    assert alive.mean() > 0.6
+    size = (p["demand_sun"] + p["demand_shade"] + 1e-12)[alive]
+    for got in (p["demand_sun"] * plc(w.psi_sun) - into_sun, p["demand_shade"] * plc(w.psi_shade) - into_sha,
+                into_sun + into_sha - up, up - soil):
+        np.testing.assert_allclose(got[alive] / size, 0.0, atol=1e-6)
+    np.testing.assert_allclose(w.flow, soil, atol=1e-12)
+    assert np.all((np.asarray(w.open_sun) >= 0) & (np.asarray(w.open_sun) <= 1) & np.isfinite(np.asarray(w.psi_sun)))
+
+
+def test_layers_give_exactly_the_transpiration():
+    p = _plants()
+    t = np.asarray(ph.plant_water(**p, cfg=CFG).flow)
+    given = np.asarray(ph.layer_uptake(t, np.full(t.size, 0.4), p["conductance"], p["psi_soil"], Z))
+    np.testing.assert_allclose(given.sum(1), t, rtol=1e-9, atol=1e-17)
+    assert (given < 0).any()                                     # wet roots feed dry layers
+    assert np.all(given[:, Z < CFG.rootless_depth_m] == 0.0)
+
+
+def test_more_demand_closes_stomata_and_dry_soil_too():
+    p = {k: np.repeat(np.asarray(v)[:1], 40, axis=0) if k != "z_node" else v for k, v in _plants(seed=3).items()}
+    p |= dict(demand_sun=np.linspace(0, 4e-4, 40), demand_shade=np.zeros(40), psi_soil=jnp.full((40, 10), -5.0))
+    opened = np.asarray(ph.plant_water(**p, cfg=CFG).open_sun)
+    assert np.all(np.diff(opened) < 0) and opened[0] > 0.99
+    p |= dict(demand_sun=np.full(40, 1e-4), psi_soil=-np.geomspace(1, 1500, 40)[:, None] * np.ones(10))
+    assert np.all(np.diff(np.asarray(ph.plant_water(**p, cfg=CFG).open_sun)) <= 0)
+
+
+def test_stress_factor_undoes_the_boundary_layer():
+    gs0, gb, opening = 0.3, 1.2, np.array([0.05, 0.4, 0.9, 1.0])
+    b = ph.stress_from_opening(opening, gs0 / gb)
+    series = lambda g: 1.0 / (1.0 / g + 1.0 / gb)  # noqa: E731
+    np.testing.assert_allclose(series(b * gs0), opening * series(gs0), rtol=1e-12)
+
+
+def test_derivatives():
+    p = _plants(6, seed=5)
+
+    def total(demand, psi, lai):
+        w = ph.plant_water(**(p | dict(demand_sun=demand, psi_soil=psi, leaf_sun=lai)), cfg=CFG)
+        return w.open_sun, w.open_shade, 1e4 * w.flow
+    psi = np.maximum(p["psi_soil"], -300.0)
+    check_grads(total, (jnp.asarray(p["demand_sun"]) + 1e-5, jnp.asarray(psi), jnp.asarray(p["leaf_sun"])), order=1,
+                modes=("fwd", "rev"), eps=1e-6, rtol=2e-3)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_night_and_leafless_plants(dtype):
+    p = {k: v if k == "kind" else jnp.asarray(v, dtype) for k, v in _plants(8, seed=1).items()}
+    p |= dict(demand_sun=jnp.zeros(8, dtype), demand_shade=jnp.zeros(8, dtype), leaf_sun=jnp.zeros(8, dtype))
+    f = lambda psi: jnp.sum(ph.plant_water(**(p | dict(psi_soil=psi)), cfg=CFG).open_shade)  # noqa: E731
+    assert np.all(np.isfinite(jax.grad(f)(p["psi_soil"]))) and np.all(np.asarray(ph.plant_water(**p, cfg=CFG).flow) == 0.0)

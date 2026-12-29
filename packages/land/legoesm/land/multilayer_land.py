@@ -58,7 +58,7 @@ from legoesm.land.snow_column import (
     total_water,
 )
 from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
-from legoesm.land.soil_hydraulics import psi_from_theta, theta_from_psi
+from legoesm.land.soil_hydraulics import hydraulic_conductivity, psi_from_theta, theta_from_psi
 from legoesm.land.soil_thermal import (
     add_moved_water_heat,
     liquid_water_content,
@@ -123,6 +123,12 @@ from legoesm.land.canopy.interception import (
     wetted_fraction_per_water,
 )
 from legoesm.land.canopy.interception import wetted_fraction as interception_wetted_fraction
+from legoesm.land.canopy.plant_hydraulics import (
+    PlantHydraulicsConfig,
+    layer_uptake,
+    plant_water,
+    soil_to_root_conductance,
+)
 from legoesm.land.canopy.radiative_transfer import (
     bands_absorbing,
     broadband_albedo,
@@ -1082,6 +1088,11 @@ def _step_multilayer_land_impl(
     # for the transpiration/bare-soil evaporation partition (f_veg).  Same
     # reduction the helper applies internally for beta_soil.
     w_frac_rz = jnp.clip(jnp.sum(root_frac * beta_root, axis=-1), 0.0, 1.0)
+    _hydraulics = getattr(config.surface_scheme, "plant_water_stress", "soil") == "hydraulics"
+    if _hydraulics and _tiles is None:
+        raise ValueError("plant_water_stress='hydraulics' needs land parameters with plant types "
+                         "(CanopyLandParams.tiles)")
+    _plant_water = None
     if _tiles is not None:
         # Every type's own roots and moisture thresholds in the column's one soil water.
         _lp_types = flat_plant_types(lp)
@@ -1094,6 +1105,21 @@ def _step_multilayer_land_impl(
         _root_types = _root_types * root_zone_beta_soil(
             jnp.repeat(theta_avail, _n_types, axis=0), _root_types,
             *_limits, config.beta_min, spatial=True)[1]                    # (ncol * n, n_layers)
+        if _hydraulics:
+            # Suction and conductivity of the liquid water alone (CLM5 smp_l, hk_l).
+            _soil_of = lambda v: jnp.repeat(v, _n_types, axis=0)  # noqa: E731
+            _psi_liq = psi_from_theta(theta_avail, config.hydraulics)
+            _K_liq = hydraulic_conductivity(_psi_liq, theta_avail, config.hydraulics)
+            if config.thermal.enable_freeze_thaw:
+                _K_liq = _K_liq * jnp.exp(soil_ice_log_impedance(T_soil, theta, config))
+            _kind = jnp.asarray(_lp_types.pft_dom).astype(jnp.int32).reshape(-1)
+            _psi_types, _stem = _soil_of(_psi_liq), _each(_lp_types.SAI_dom)
+            _k_root = soil_to_root_conductance(
+                _kind, _each(_lp_types.LAI), _stem, _psi_types, _soil_of(_K_liq),
+                grid.z_interface, PlantHydraulicsConfig())
+            _plant_water = lambda *leaves: plant_water(  # noqa: E731
+                *leaves, _stem, _each(_lp_types.hc), _k_root, _psi_types, grid.z_node, _kind,
+                PlantHydraulicsConfig())
         _w_types = jnp.clip(jnp.sum(_root_types, axis=-1), 0.0, 1.0)
         w_frac_rz = jnp.sum(_tiles.share * _w_types.reshape(ncol, _n_types), axis=1)
 
@@ -1361,7 +1387,7 @@ def _step_multilayer_land_impl(
                 canopy_params=_standing(_lp_types._replace(
                     ALB_VIS=jnp.repeat(lp.ALB_VIS, _n_types),
                     ALB_NIR=jnp.repeat(lp.ALB_NIR, _n_types))),
-                w_frac_rz=_w_types, canopy_light=_light,
+                w_frac_rz=_w_types, canopy_light=_light, plant_water_fn=_plant_water,
                 fwet_per_supply=None, ground_bare_weight=(
                     None if _w_bare is None else _w_bare.reshape(-1)))
             if _wet_args is not None:
@@ -2042,6 +2068,11 @@ def _step_multilayer_land_impl(
         weight_norm = jnp.sum(_drawn_by[:, :, None] * weight_norm.reshape(
             ncol, _n_types, -1), axis=1)
     sink = weight_norm * E_pot_transp[:, None] / dz[None, :]
+    if _hydraulics:   # what each layer gives to (or, drier than the root, gets from) the roots
+        sink = jnp.sum(layer_uptake(
+            (_drawn_by * E_pot_transp[:, None]).reshape(-1) * rho_w, _tiles.share.reshape(-1),
+            _k_root, _psi_types, grid.z_node).reshape(ncol, _n_types, -1), axis=1) / (
+                rho_w * dz[None, :])
 
     # --- Frozen-soil ice impedance (CLM5 IceImpedance), freeze/thaw lanes only ---
     # At start-of-step T and water, held for the step.  Off -> original Richards path.
