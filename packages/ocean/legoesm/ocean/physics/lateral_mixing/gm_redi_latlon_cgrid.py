@@ -2089,7 +2089,7 @@ def compute_isopycnal_slopes_latlon_cgrid(
     # coast: the cell behind it holds a fill value, not water.
     is_active = getattr(z_coord, "is_active", None)
     if is_active is not None:
-        u_open, v_open = _open_faces(is_active)
+        u_open, v_open = _open_faces(is_active & (mask[:, :, jnp.newaxis] > 0))
         drho_dx_u = jnp.where(u_open, drho_dx_u, 0.0)
         drho_dy_v = jnp.where(v_open, drho_dy_v, 0.0)
 
@@ -2205,7 +2205,8 @@ def _tracer_storage_geometry(z_coord, jacobian, mask, u_mask, v_mask,
     Returns
     -------
     h : (n_lat, n_lon, nlev)
-        Cell thickness; 1 in cells without water, whose tendency is zero.
+        Cell thickness; 1 in cells without water, whose tendency is zero, so
+        that a division needs no floor.
     h_u, h_v : (n_lat, n_lon+1, nlev), (n_lat+1, n_lon, nlev)
         Harmonic mean of the two cells at a face; 0 unless both hold water.
     w_open : (n_lat, n_lon, nlev-1) bool
@@ -2325,7 +2326,7 @@ def gm_redi_tracer_tendency_latlon_cgrid(
     # (the slopes above are closed the same way).
     is_active = getattr(z_coord, "is_active", None)
     if is_active is not None:
-        u_open, v_open = _open_faces(is_active)
+        u_open, v_open = _open_faces(is_active & (mask[:, :, jnp.newaxis] > 0))
         dq_dx_u = jnp.where(u_open, dq_dx_u, 0.0)
         dq_dy_v = jnp.where(v_open, dq_dy_v, 0.0)
         dq_dz_half = jnp.where(is_active[:, :, 1:], dq_dz_half, 0.0)
@@ -2390,7 +2391,7 @@ def gm_redi_tracer_tendency_latlon_cgrid(
            + kappa_Redi_b * S2_half * dq_dz_half)
 
     # Zero flux at the surface, at the bottom and through the sea floor.
-    dq_vert = vertical_flux_divergence(jnp.where(w_open, F_z, 0.0), h, EPS)
+    dq_vert = vertical_flux_divergence(jnp.where(w_open, F_z, 0.0), h, eps=0.0)
 
     # ================================================================
     # Total tendency, masked
@@ -4453,7 +4454,7 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     # face-activity note above) — required for tracer conservation.
     F_z = F_z * w_mask_if
 
-    dq_vert = vertical_flux_divergence(F_z, h, EPS)
+    dq_vert = vertical_flux_divergence(F_z, h, eps=0.0)
 
     tendency = (dq_h + dq_vert) * mask[:, :, jnp.newaxis]
     if return_fluxes:

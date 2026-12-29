@@ -34,7 +34,7 @@ def fp64():
     set_policy(previous)
 
 
-def _ocean(stepped):
+def _ocean(stepped, depth_on_land=False):
     """Closed basin with an island, tilted stratification and a sloping surface."""
     n_lat, n_lon, nlev = 8, 12, 6
     grid = create_latlon_grid(n_lat, n_lon)
@@ -45,8 +45,9 @@ def _ocean(stepped):
     wet[3:5, 5] = 0.0
     depth = rng.uniform(400.0, 3000.0, wet.shape) if stepped else np.full(wet.shape, 3000.0)
     if stepped:
-        zc = create_partial_cell_coordinate(zc, jnp.asarray(depth * wet))
-    active = np.asarray(zc.is_active) if stepped else wet[..., None] > 0
+        zc = create_partial_cell_coordinate(
+            zc, jnp.asarray(depth if depth_on_land else depth * wet))
+    active = (np.asarray(zc.is_active) if stepped else True) & (wet[..., None] > 0)
     y, x = np.meshgrid(np.arange(n_lat), np.arange(n_lon), indexing="ij")
     level = np.arange(nlev)
     T = 20.0 - 3.0 * level + (0.4 * y + 0.2 * np.sin(x))[..., None] + 0.05 * rng.random((n_lat, n_lon, nlev))
@@ -104,9 +105,10 @@ def test_centred_flux_through_a_meridional_wrap():
         assert abs(_content_rate(d, h, grid, wet)) < 1e-12
 
 
+@pytest.mark.parametrize("depth_on_land", [False, True])
 @pytest.mark.parametrize("scheme", SCHEMES)
-def test_values_below_the_sea_floor_do_not_matter(scheme):
-    grid, zc, wet, depth, eta, active, tr = _ocean(True)
+def test_values_below_the_sea_floor_do_not_matter(scheme, depth_on_land):
+    grid, zc, wet, depth, eta, active, tr = _ocean(True, depth_on_land)
     u_mask, v_mask = compute_face_masks(wet, grid)
     cfg = GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme=scheme)
 
