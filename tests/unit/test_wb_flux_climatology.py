@@ -225,7 +225,7 @@ def test_interactive_sea_fluxes_belong_to_the_cam6_climatology(tmp_path):
 @pytest.mark.parametrize("deck, follows", [
     ("v9", False), ("v9_speedy", False), ("v10_thin_proposal", False),
     ("v11", True), ("v11_speedy", True), ("v12_speedy", True), ("v13_speedy", True),
-    ("v14_speedy", True)])
+    ("v14_speedy", True), ("v15_speedy", True)])
 def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     import yaml
     from legoesm.training import scale_build as sb
