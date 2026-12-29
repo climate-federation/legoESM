@@ -135,10 +135,10 @@ flowchart TD
 | `p3` | cloud, rain, one ice category with free properties | global lanes, single column, LES |
 | `ifs_cloudsc` | cloud fraction, liquid, ice, rain, snow | MPAS or a `column_lane` deck, with Bechtold convection |
 
-"Global lanes" leaves out the main lane of the cubed sphere, which takes, in its
-hydrostatic form, Kessler or an ICON two-moment scheme alone, and on the Gaussian grid Thompson needs pure
-sigma levels or `dycore.column_lane: true`. `ml_emulator` is a learned scheme and needs a
-trained model.
+"Global lanes" leaves out the main lane of the cubed sphere, which takes, in
+its hydrostatic form, Kessler or an ICON two-moment scheme alone. `ml_emulator`
+is a learned scheme and needs a trained model. Both
+Thompson schemes run on sigma and on hybrid levels.
 
 ### Thompson in three lines
 

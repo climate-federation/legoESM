@@ -1443,8 +1443,6 @@ def latlon_legacy_pe_tendencies(
         omega_over_p = sb81_omega_over_p_dyn(
             _cumsum_dp, sigma_coord, p_s, dp_s_dt=_dp_s_dt_raw)
         adiabatic = kappa * Tv * omega_over_p
-        if include_host_omega:
-            omega = omega_over_p * p_full
     else:
         if _hybrid:
             omega = compute_omega_hybrid(mass_flux, p_s, dp_s_dt, sigma_coord)
@@ -1476,6 +1474,18 @@ def latlon_legacy_pe_tendencies(
             jnp.broadcast_to(dln_dy[:, :, jnp.newaxis], v.shape))
         v_dot_grad_lnps = u_c * dln_dx_cc + v_c * dln_dy_cc
     adiabatic = adiabatic + kappa * Tv * v_dot_grad_lnps
+    if include_host_omega:
+        # Dp/Dt at the full-level pressure A p0 + B p_s, whatever form the T
+        # equation above uses: the continuity part + B v . grad p_s
+        if _hybrid:
+            b, omega = sigma_coord.B_full, compute_omega_hybrid(
+                mass_flux, p_s, _dp_s_dt_raw, sigma_coord)
+        else:
+            b, omega = sigma_coord.sigma_full, compute_pressure_velocity(
+                sigma_dot, p_s, _dp_s_dt_raw, sigma_coord)
+        ps3 = p_s[..., jnp.newaxis]
+        omega = omega + b * (u_c * _face_to_cell_u(gradient_x_cgrid(ps3, grid))
+                             + v_c * _face_to_cell_v(gradient_y_cgrid(ps3, grid)))
 
     dT_dt = horiz_adv_T + vert_adv_T + adiabatic
     tracer_tends = latlon_tracer_tendencies(
