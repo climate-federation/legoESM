@@ -13,8 +13,13 @@ by exchange with the atmosphere only.
 A column has one set of pools for all its plants, so clearing takes a share of each pool: of the
 wood, the cleared share of the area of trees and shrubs, of the rest that of all plants.  It
 therefore removes plants of mean carbon density, and a forest that grows back shares its pools
-with the one that is still there.  Only the net change of a column's cover counts, not clearing
-and regrowth in the same year; harvest of wood and crops is not represented.
+with the one that is still there.
+
+A column's cover shows only the net change of its forest.  What people take besides comes from a file of
+LUH2's harvest (``harvest_file``) and leaves the pools evenly through the year (:func:`harvest`): the wood of
+trees that are cut, that of forest cleared where as much grows back (shifting cultivation), and a share of the
+crops' growth.  The leaves, reserves and fine roots of these trees stay and fall in their own time, about a year.
+Not represented: grazing, and clearing with regrowth on land without forest (0.1 PgC a year in LUH3, forest 0.5).
 
 ``bookkeeping``: BLUE / Houghton style, a diagnostic beside the model
 ---------------------------------------------------------------------
@@ -86,6 +91,17 @@ _COARSE_ROOTS_PER_STEM = 0.3                            # croot_stem, every tree
 _PRODUCT_DECAY_PER_S = (7.2e-8, 7.2e-9, 7.2e-10)
 _IS_PLANT = np.arange(len(CLM5_PFT_NAMES)) > 0            # all but bare ground
 _IS_WOODY = _IS_PLANT & np.array([is_woody(name) for name in CLM5_PFT_NAMES])
+_IS_CROP = np.array([name.startswith("crop") for name in CLM5_PFT_NAMES])
+
+# --- Harvest ---
+# LUH2 raised the harvest of every country by 30 % for the wood that stays in the forest (Hurtt et al. 2020, section 2.5).
+_LEFT_IN_THE_FOREST = 0.3 / 1.3
+# Share of the crops' growth that leaves the fields for good.  Of 5.25 PgC grown above and below the ground in 2011, 39 %
+# was harvested and 10 % collected as fodder (Wolf et al. 2015, doi:10.1002/2015GB005119); less than those 49 %, because
+# some of what animals eat comes back as manure.
+_CROPS_TAKEN = 0.45
+_SECONDS_PER_YEAR = 365 * 86400.0
+_NO_WOOD_LEFT = 1e-6                                       # [gC/m2], keeps the slope finite where no wood stands
 
 # --- Reference vegetation carbon density per CLM5 PFT [gC/m2] ---
 # Order-of-magnitude standing biomass carbon (above + below ground) for a
@@ -140,10 +156,21 @@ __param_spec__ = {
 
 
 class LandProducts(NamedTuple):
-    """Carbon of cleared plants on its way to the atmosphere, ``(ncol,)`` [gC/m2 of land]."""
-    C_year: jax.Array           # leaves, reserves and the stems not used: gone within about a year
+    """Carbon of cleared and harvested plants on its way to the atmosphere, ``(ncol,)`` [gC/m2 of land]."""
+    C_year: jax.Array           # leaves, reserves and the stems not used, fuelwood, crops: gone within about a year
     C_decade: jax.Array
     C_century: jax.Array
+
+
+class Harvest(NamedTuple):
+    """What people take from the land in a year (:func:`yearly_harvest`)."""
+    wood: jax.Array             # (..., ncol, 4) carbon of the trees, coarse roots included [gC/m2 of land], by where it goes: litter, then the LandProducts
+    crops: jax.Array            # (..., ncol) share of all leaf and root litter that leaves the fields instead [1]
+
+
+def _share(part, whole):
+    whole = whole.sum(-1)
+    return part.sum(-1) / jnp.where(whole > 0, whole, 1.0)
 
 
 def clear_plants(carbon, products: LandProducts, cover_before, cover_now):
@@ -152,15 +179,12 @@ def clear_plants(carbon, products: LandProducts, cover_before, cover_now):
     ``cover_before``, ``cover_now``: ``(ncol, 17)`` plant cover, shares of the cell.  The sum of all
     pools and products is unchanged.
     """
-    def share(part, whole):
-        whole = whole.sum(-1)
-        return part.sum(-1) / jnp.where(whole > 0, whole, 1.0)
     lost = jnp.maximum(cover_before - cover_now, 0.0)
-    of_all, of_wood = (share(lost * kind, cover_before * kind) for kind in (_IS_PLANT, _IS_WOODY))
+    of_all, of_wood = (_share(lost * kind, cover_before * kind) for kind in (_IS_PLANT, _IS_WOODY))
     wood = of_wood * carbon.C_wood
     stems = wood / (1.0 + _COARSE_ROOTS_PER_STEM)
     leaves, roots = of_all * (carbon.C_lab + carbon.C_fol), of_all * carbon.C_root
-    year, decade, century = (share(lost * _IS_WOODY * fate, lost * _IS_WOODY) for fate in _CLEARED_STEMS.T)
+    year, decade, century = (_share(lost * _IS_WOODY * fate, lost * _IS_WOODY) for fate in _CLEARED_STEMS.T)
     return (
         carbon._replace(
             C_lab=carbon.C_lab * (1.0 - of_all), C_fol=carbon.C_fol * (1.0 - of_all),
@@ -170,6 +194,46 @@ def clear_plants(carbon, products: LandProducts, cover_before, cover_now):
                      products.C_decade + stems * decade, products.C_century + stems * century))
 
 
+def yearly_harvest(fuelwood, timber, regrown, cover) -> Harvest:
+    """:class:`Harvest` of a year from the wood above the ground that LUH2 takes, ``(ncol,)`` [gC/m2 of land].
+
+    fuelwood, timber : trees that are cut.  A part stays as litter (``_LEFT_IN_THE_FOREST``); the fuelwood is gone
+        within about a year; timber lasts about ten or a hundred years, in the ratio that cleared stems of the
+        column's trees and shrubs have (CLM5's ``pprodharv10``).
+    regrown : forest that is cleared where as much grows back.  Its stems go where those of cleared land go.
+    cover : ``(ncol, 17)`` plant cover.
+    """
+    trees = cover * _IS_WOODY
+    decade, century = (_share(trees * fate, trees) for fate in _CLEARED_STEMS.T[1:])
+    lasts_a_century = _share(trees * _CLEARED_STEMS[:, 2], trees * _CLEARED_STEMS[:, 1:].sum(-1))
+    cut, used = fuelwood + timber, 1.0 - _LEFT_IN_THE_FOREST
+    return Harvest(
+        wood=jnp.stack([
+            _LEFT_IN_THE_FOREST * cut + _COARSE_ROOTS_PER_STEM * (cut + regrown),
+            used * fuelwood + (1.0 - decade - century) * regrown,
+            used * (1.0 - lasts_a_century) * timber + decade * regrown,
+            used * lasts_a_century * timber + century * regrown], axis=-1),
+        crops=_CROPS_TAKEN * _share(cover * _IS_CROP, cover * _IS_PLANT))
+
+
+def harvest(carbon, products: LandProducts, yearly: Harvest, litter, dt):
+    """People take wood and crops during ``dt`` seconds: ``(carbon, products, wood, not_found, crops)``.
+
+    ``litter`` [gC/m2]: leaf and root litter of these ``dt`` seconds, which the litter pool has just received.  Wood is
+    taken evenly through the year.  Nothing is taken that is not there: where its growth does not keep up, the wood
+    falls towards nothing and people get what grows.  ``wood`` and ``crops`` [gC/m2] left the live wood and the litter,
+    ``not_found`` is the wood that people wanted in vain.  The sum of all pools and products is unchanged.
+    """
+    wanted = yearly.wood * (dt / _SECONDS_PER_YEAR)
+    total = wanted.sum(-1)
+    wood = -carbon.C_wood * jnp.expm1(-total / jnp.maximum(carbon.C_wood, _NO_WOOD_LEFT))
+    left_as_litter, *used = jnp.moveaxis(wanted * (wood / jnp.where(total > 0, total, 1.0))[..., None], -1, 0)
+    crops = jnp.minimum(yearly.crops * litter, carbon.C_lit)
+    products = LandProducts(*(p + x for p, x in zip(products, used, strict=True)))
+    return (carbon._replace(C_wood=carbon.C_wood - wood, C_lit=carbon.C_lit + left_as_litter - crops),
+            products._replace(C_year=products.C_year + crops), wood, total - wood, crops)
+
+
 def release_products(products: LandProducts, dt):
     """``(products, released)`` after ``dt`` seconds; ``released`` [gC/m2] goes to the atmosphere."""
     lost = [-p * jnp.expm1(-rate * dt) for p, rate in zip(products, _PRODUCT_DECAY_PER_S, strict=True)]
@@ -177,10 +241,11 @@ def release_products(products: LandProducts, dt):
 
 
 class LandUseChangeConfig(NamedTuple):
-    """Land-use-change configuration; all fields but ``scheme`` belong to the bookkeeping.
+    """Land-use-change configuration; all fields but ``scheme`` and ``harvest_file`` belong to the bookkeeping.
 
     scheme="none"        : disabled (default).
-    scheme="clearing"    : cleared plants leave the model's pools (:func:`clear_plants`).
+    scheme="clearing"    : cleared plants leave the model's pools (:func:`clear_plants`), and with ``harvest_file``
+                           (``scripts/data/build_land_use_harvest.py``) what is harvested (:func:`harvest`).
     scheme="bookkeeping" : BLUE/Houghton bookkeeping (:func:`eluc_step`).
 
     Cleared vegetation carbon splits into ``clear_burn_frac`` (immediate
@@ -188,6 +253,7 @@ class LandUseChangeConfig(NamedTuple):
     the 1/10/100-yr product pools by ``prod_frac_*`` (which sum to 1).
     """
     scheme: str = "none"
+    harvest_file: str = ""
     # Cleared-vegetation carbon partition (burn + slash + products, where
     # products = 1 - burn - slash; burn + slash must be <= 1).
     clear_burn_frac: float = 0.2
@@ -240,6 +306,8 @@ def validate_luc_config(cfg: LandUseChangeConfig) -> None:
     if cfg.scheme not in LUC_SCHEMES:
         raise ValueError(
             f"unknown land-use-change scheme {cfg.scheme!r}; expected one of {LUC_SCHEMES}")
+    if cfg.harvest_file and cfg.scheme != "clearing":
+        raise ValueError("land_use_change.harvest_file needs scheme: clearing")
     if cfg.scheme != "bookkeeping":
         return
     if cfg.clear_burn_frac < 0.0 or cfg.clear_slash_frac < 0.0:

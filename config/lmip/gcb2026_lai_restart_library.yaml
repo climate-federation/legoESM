@@ -76,6 +76,7 @@ forcing:
   year_end: 2023
   k_neighbors: 4
   co2_file: /work/bb1596/b381103/diffESM/data/gcb2026/forcing/CO2field/global_co2_ann_1700_2025.txt
+  burned_area_file: /work/bb1596/b381103/diffESM/data/gcb2026/burned_area/burned_area_2deg_1700_2025.nc   # GFED5, as in the budget runs
 surfdata:
   path: data/legoesm_surfdata_c260716.nc
   land_cover_dataset: clm5
