@@ -215,8 +215,9 @@ def main(argv=None):
     grid = tr.make_grid(static, "single", True)
     if args.forecasts_by:
         before = tr.read_linear_guess(args.forecasts_by, static, grid.weights.dtype, args.carry_hours)
+    parts = [[q for q in samples if (q[0].name in kept_out) == held] for held in (True, False)]
     # where the own starts come from: those fits may know no other kind of start
-    some = ([p for p, following in samples if following is not None] or pairs)[:60]
+    some = ([p for p, following in parts[1] if following] or [p for p, _ in parts[1]])[:60]
     deviation = jnp.asarray(np.sqrt(args.noise * tr.guess_error_variance(grid, before, some)),
                             grid.weights.dtype) if args.noise else None
     n = static["ak_pa"].size - 1
@@ -226,8 +227,8 @@ def main(argv=None):
     settings = {k: v for k, v in vars(args).items() if k not in ("fits", "out")} | {
         "data": [str(Path(d).resolve()) for d in args.data], "samples": len(samples),
         "own_starts": args.own_starts and str(Path(args.own_starts).resolve()),
-        "forecasts_by": args.forecasts_by and hashlib.sha256(
-            Path(args.forecasts_by).read_bytes()).hexdigest()}
+        **{k: path and hashlib.sha256(Path(path).read_bytes()).hexdigest() for k, path in (
+            ("grid_static", Path(args.data[0]) / "grid_static.npz"), ("forecasts_by", args.forecasts_by))}}
     if out.exists():
         with np.load(out) as f:
             if json.loads(str(f["settings"])) != settings:
@@ -242,7 +243,6 @@ def main(argv=None):
         scale = np.r_[s["std"][at], np.ones(3), e["wind_scalar_std"], c[:2 * n], c[4 * n:]]
         guess = tr.LinearGuess([], np.r_[s["mean"][at], np.zeros(3 + 8 * n)],
                                np.where(scale > 0.0, scale, 1.0), static, dtype, args.carry_hours)
-    parts = [[q for q in samples if (q[0].name in kept_out) == held] for held in (True, False)]
     while len(guess.fits) < args.fits:
         k = len(guess.fits) + 1
         # one set at a time on the device: a second fit's matrices take 12 GB at 0.5 degrees

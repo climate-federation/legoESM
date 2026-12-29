@@ -341,7 +341,7 @@ class LinearGuess(eqx.Module):
 
 def read_linear_guess(path, static, dtype, hours):
     with np.load(path) as f:
-        if "settings" in f.files and json.loads(str(f["settings"]))["carry_hours"] != hours:
+        if json.loads(str(f["settings"]))["carry_hours"] != hours:
             raise SystemExit(f"{path}: fits of another forecast length")
         return LinearGuess([f[f"fit_{k + 1}"] for k in range(sum("fit_" in k for k in f.files))],
                            f["mean"], f["scale"], static, dtype, hours)
