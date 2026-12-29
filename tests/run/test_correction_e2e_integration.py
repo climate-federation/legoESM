@@ -158,8 +158,10 @@ def _run_clubb_coupled(clubb, *, resolution=4, nlev=5, days=1):
     """A real tiny coupled (CMIP) run whose clubb_lite turbulence uses the given
     ``CLUBBLiteConfig`` (scalar OR per-column C_K).
 
-    Lat-lon only: the one cubed-sphere core, fv3_duo, runs dry dynamics and
-    refuses this physics, so the cubed-sphere loop case was removed."""
+    Lat-lon only.  The cubed-sphere loop case was removed with the finite-volume
+    cube core: fv3_duo's closed lane refuses this physics, and its column lane
+    (column_lane=True, C8, fp64) ran this tiny setup to an all-NaN surface
+    pressure."""
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
     from legoesm.driver.config import (
         DycoreConfig,
