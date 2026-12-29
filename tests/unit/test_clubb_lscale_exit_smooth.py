@@ -57,8 +57,11 @@ def test_a_small_width_gives_clubbs_length(inputs):
 
 # KNOWN DIFFERENCE at the default, per column: the largest |smooth - CLUBB| of the length over the
 # levels, as a fraction of the column's largest length.
-GAP = {"golden": [], "steps": []}
-ORACLE_GAP = {}
+GAP = {"golden": [1.68440855e-05, 0.00040830038, 1.55980968e-05],
+       "steps": [3.03206504e-05, 1.48025728e-05, 1.56097082e-05]}
+# ... and in the states of the Fortran core oracle (scripts/validate/oracle/clubb_core).
+ORACLE_GAP = {"bomex": [0.000563869568], "dycoms2_rf01": [1.24874319e-06], "mpace_b": [7.5459577e-07],
+              "arm": [1.70310065e-05], "bomex_bigup2": [8.23721371e-05]}
 
 
 def _gap(kw):
@@ -87,7 +90,7 @@ def _inversion(up):
     kw = _golden_inputs()
     kw = {k: (v[:1] if getattr(v, "ndim", 0) else v) for k, v in kw.items() if k != "gr"} | {"gr": C.CLUBBGrid(*(x[:1] for x in _golden_inputs()["gr"]))}
     thv = jnp.full_like(kw["thvm"], 300.0).at[0, LEVEL].add(0.05 if up else -0.05)
-    kw = dict(kw, thvm=thv, thlm=thv, thv_ds=thv, rtm=jnp.full_like(thv, 1.0e-3))
+    kw = dict(kw, thvm=thv, thlm=thv, thv_ds=thv, rtm=jnp.zeros_like(thv))
     launch = LEVEL - 1 if up else LEVEL + 1
     shape = kw["em"]
     return kw, launch, lambda e, width=WIDTH, **change: _length(dict(kw, em=jnp.full_like(shape, 1.0) * e, **change), width)[1 if up else 2][0, launch]
