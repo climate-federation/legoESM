@@ -97,7 +97,8 @@ All notable changes to legoESM. Format roughly follows
   temperature and tracers of the C-grid atmosphere is 5 to 8 times more accurate; the forces and strain
   rates of the ice, which had an error of the size of the field at any resolution, now converge.
   `divergence`, `curl_z` and their 3-D forms gave the pole, which has no length, a flux: the error in the
-  polar row grew with resolution, and the net divergence over the sphere was not zero. **Results change**
+  polar row was 6 to 24 times the field and grew with resolution, and the net divergence over the sphere was
+  not zero. A fifth to a quarter of the divergence stays as error in the row at the pole. **Results change**
   for the lat-lon C-grid atmosphere (`amip_production_latlon48` and every other lat-lon deck), for sea ice
   on `latlon` grids that reach a pole, and for convection schemes that use moisture convergence or
   resolved omega on lat-lon. The lat-lon ocean does not change.

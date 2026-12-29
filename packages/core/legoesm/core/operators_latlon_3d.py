@@ -77,13 +77,14 @@ def divergence_3d(u_3d: jax.Array, v_3d: jax.Array, grid: LatLonGrid) -> jax.Arr
     -------
     jax.Array : Divergence, shape (n_lat, n_lon, nlev).
     """
-    # Zonal flux with its metric factor. grid.dy is (n_lat,) → broadcast.
+    # Form fluxes with metric factors. grid.dy is (n_lat,) → broadcast.
     flux_x = u_3d * (grid.dy * 0.5)[:, None, None]
+    flux_y = v_3d * (grid.dx * 0.5)[:, :, None]
 
     flux_x_pad = pad_halo_latlon_3d(flux_x)
 
     d_flux_x = flux_x_pad[1:-1, 2:] - flux_x_pad[1:-1, :-2]
-    d_flux_y = meridional_flux_difference(v_3d, grid)
+    d_flux_y = meridional_flux_difference(flux_y)
 
     return (d_flux_x + d_flux_y) / (2.0 * grid.area[:, :, None])
 
@@ -101,11 +102,12 @@ def vorticity_3d(u_3d: jax.Array, v_3d: jax.Array, grid: LatLonGrid) -> jax.Arra
     jax.Array : Vorticity, shape (n_lat, n_lon, nlev).
     """
     v_metric = v_3d * (grid.dy * 0.5)[:, None, None]
+    u_metric = u_3d * (grid.dx * 0.5)[:, :, None]
 
     v_pad = pad_halo_latlon_3d(v_metric)
 
     dv_dx = v_pad[1:-1, 2:] - v_pad[1:-1, :-2]
-    du_dy = meridional_flux_difference(u_3d, grid)
+    du_dy = meridional_flux_difference(u_metric)
 
     return (dv_dx - du_dy) / (2.0 * grid.area[:, :, None])
 
