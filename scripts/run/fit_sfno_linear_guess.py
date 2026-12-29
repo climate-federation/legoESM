@@ -4,8 +4,8 @@ Fit 1: for every spherical degree one real matrix, the same for all zonal wavenu
 from scalar fields of the start (``LinearGuess`` in ``train_sfno_dycore_emulator.py``) to
 the change.  A further fit also sees the change by the fit before it and what one
 semi-Lagrangian step towards that change finds, which brings in the nonlinear part.
-Every fit sees what the vertical motion that the wind demands does to temperature and
-surface pressure (``vertical_fields``), a further fit at the mean rate of both ends.
+Every fit sees rates of change from the hydrostatic equations (``rate_fields``): what the
+vertical motion that the wind demands and the pressure force do.
 
 The matrices minimise the squared error over the training pairs, solved exactly.  An
 optimizer does not get there: the large terms of the flow cancel to a small rest.  The
@@ -235,7 +235,7 @@ def main(argv=None):
         "data": [str(Path(d).resolve()) for d in args.data], "samples": len(samples),
         "own_starts": args.own_starts and str(Path(args.own_starts).resolve()),
         "network": args.network and str(Path(args.network).resolve()),
-        "network_sha256": args.network and tr.network_sha256(args.network), "vertical_motion": True,
+        "network_sha256": args.network and tr.network_sha256(args.network), "rates": True,
         **{k: path and hashlib.sha256(Path(path).read_bytes()).hexdigest() for k, path in (
             ("grid_static", Path(args.data[0]) / "grid_static.npz"), ("forecasts_by", args.forecasts_by))}}
     if out.exists():
@@ -246,15 +246,15 @@ def main(argv=None):
     else:
         some = pairs[:16]
         extra = tr.extra_inputs({"wind_scalars": "both", "carry_hours": args.carry_hours}, static, dtype)
-        extra["vertical_std"] = tr.vertical_fields(static, dtype, args.carry_hours)
+        extra["rate_std"] = tr.rate_fields(static, dtype, args.carry_hours)
         s, e = tr.compute_stats(some, grid.weights), tr.extra_input_std(some, grid, extra)
         at = np.r_[0, 1 + 2 * n:1 + 4 * n, 1 + 5 * n:1 + 6 * n]     # ps, t, delz, q
         c = e["carried_std"]                                        # of t, q, u, v and the wind's parts
         scale = np.r_[s["std"][at], np.ones(3), e["wind_scalar_std"], c[:2 * n], c[4 * n:],
-                      e["vertical_std"]]
-        guess = tr.LinearGuess([], np.r_[s["mean"][at], np.zeros(4 + 9 * n)],
+                      e["rate_std"]]
+        guess = tr.LinearGuess([], np.r_[s["mean"][at], np.zeros(scale.size - 1 - 3 * n)],
                                np.where(scale > 0.0, scale, 1.0), static, dtype, args.carry_hours,
-                               args.network and tr.TrainedHidden(args.network, static, dtype), vertical=True)
+                               args.network and tr.TrainedHidden(args.network, static, dtype), rates=True)
     while len(guess.fits) < args.fits:
         k = len(guess.fits) + 1
         # one set at a time on the device: a second fit's matrices take 12 GB at 0.5 degrees

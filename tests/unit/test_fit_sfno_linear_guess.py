@@ -240,7 +240,7 @@ def test_the_fits_can_use_what_a_trained_network_has_learned(pairs, tmp_path):
     fitter.main([*fit, "--fits", "1"])
     fitter.main([*fit, "--fits", "2"])
     guess = trainer.read_linear_guess(out, static, np.float32, 3.0)
-    n = 2 * (6 + 12 * KM)
+    n = 2 * (6 + 17 * KM)
     assert [f.shape[2] for f in guess.fits] == [n + 4, n + 4 + 2 + 10 * KM]
     assert np.abs(guess.fits[0][..., n:]).max() > 0.0
     without = eqx.tree_at(lambda g: g.hidden, guess, lambda grid, state: 0.0 * hidden)

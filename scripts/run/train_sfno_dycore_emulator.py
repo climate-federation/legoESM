@@ -277,21 +277,33 @@ def carried_fields(static, dtype, hours):
     return fields
 
 
-def vertical_fields(static, dtype, hours):
-    """``(grid, state, change=None) -> (lat, lon, level + 1)``: the changes of temperature and
-    surface pressure over ``hours`` by the vertical motion that the wind demands, at the
-    start's rate; with ``change``, a first guess, at the mean rate of the two ends."""
+def rate_fields(static, dtype, hours):
+    """``(grid, state, change=None) -> (lat, lon, field)``: changes over ``hours`` at the rate
+    of the start, from the hydrostatic equations.  By the vertical motion that the wind
+    demands: temperature, surface pressure, humidity and the parts of the wind; by the
+    pressure force and the Coriolis term: the parts of the wind.
+    With ``change``, a first guess: only temperature and surface pressure, at the mean
+    rate of the two ends (:func:`carried_fields` brings the others then)."""
+    import jax
     import jax.numpy as jnp
-    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import vertical_motion
+    from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import forces, vertical_motion
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     levels, seconds = native_levels(static, dtype), 3600.0 * hours
+    ground = jnp.asarray(FV3_GRAV * static["surface_height_m"], dtype)
 
     def fields(grid, state, change=None):
-        ends = [state]
+        now = vertical_motion(grid, levels, state, seconds)
         if change is not None:
-            end = {k: state[k] + change[k] for k in ("ps", "t", "u", "v")}
-            ends.append({**end, "ps": jnp.maximum(end["ps"], 0.5 * state["ps"])})
-        rates = [vertical_motion(grid, levels, s, seconds) for s in ends]
-        return sum(jnp.concatenate([t, ps[..., None]], axis=-1) for t, ps in rates) / len(rates)
+            end = {k: state[k] + change[k] for k in ("ps", "t", "q", "u", "v")}
+            end["ps"] = jnp.maximum(end["ps"], 0.5 * state["ps"])
+            then = vertical_motion(grid, levels, end, seconds)
+            return jnp.concatenate([(now["t"] + then["t"]) / 2.0,
+                                    (now["ps"] + then["ps"])[..., None] / 2.0], axis=-1)
+        with jax.default_matmul_precision("highest"):       # as in carried_fields
+            pushed = forces(grid, levels, state, seconds, ground)
+        parts = [wind_scalars(grid, *w)[..., :2 * state["t"].shape[-1]]
+                 for w in ((now["u"], now["v"]), pushed)]
+        return jnp.concatenate([now["t"], now["ps"][..., None], now["q"], *parts], axis=-1)
 
     return fields
 
@@ -307,8 +319,8 @@ class LinearGuess(eqx.Module):
     (so it knows no longitude), on scalar fields: the state, surface height, latitude, the
     parts of the wind and the fields it carries, and all of these times sin(lat).  A
     further fit also sees the change by the one before it and what :func:`carried_fields`
-    finds for it.  With ``vertical`` the inputs also hold :func:`vertical_fields`, of the start
-    and for a further fit of both ends.  With ``hidden`` they also hold the last hidden fields of a trained
+    finds for it.  With ``rates`` the inputs also hold :func:`rate_fields`, of the start and
+    for a further fit of both ends.  With ``hidden`` they also hold the last hidden fields of a trained
     network, which bring what it has learned beyond the linear part.
     The matrices are given, not trained: the sums cancel to a small rest, which an
     optimizer's steps of equal size in every weight would drown."""
@@ -319,17 +331,17 @@ class LinearGuess(eqx.Module):
     carry: object = eqx.field(static=True)
     hidden: object = None
     alone: bool = eqx.field(static=True, default=False)
-    vertical: object = eqx.field(static=True, default=None)
+    rates: object = eqx.field(static=True, default=None)
 
     def __init__(self, fits, mean, scale, static, dtype, hours, hidden=None, alone=False,
-                 vertical=False):
+                 rates=False):
         import jax.numpy as jnp
         self.fits = tuple(jnp.asarray(f, jnp.result_type(dtype, f.dtype)) for f in fits)
         self.mean, self.scale = jnp.asarray(mean, dtype), jnp.asarray(scale, dtype)
         self.fixed = jnp.asarray(fixed_fields(static), dtype)
         self.carry = carried_fields(static, dtype, hours)
         self.hidden, self.alone = hidden, alone
-        self.vertical = vertical_fields(static, dtype, hours) if vertical else None
+        self.rates = rate_fields(static, dtype, hours) if rates else None
 
     def __call__(self, grid, state):
         import jax.numpy as jnp
@@ -344,9 +356,9 @@ class LinearGuess(eqx.Module):
         from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
         n, dtype = state["t"].shape[-1], state["t"].dtype
 
-        def scalars(*of):                   # what moving along and up changes, no wind components
+        def scalars(*of):                   # no wind components
             z = self.carry(grid, *of)
-            return [z[..., :2 * n], z[..., 4 * n:], *([self.vertical(grid, *of)] if self.vertical else [])]
+            return [z[..., :2 * n], z[..., 4 * n:], *([self.rates(grid, *of)] if self.rates else [])]
 
         base = jnp.concatenate([
             state["ps"][..., None], state["t"], state["delz"], state["q"], self.fixed,
@@ -384,7 +396,7 @@ def read_linear_guess(path, static, dtype, hours, alone=False):
                            f["mean"], f["scale"], static, dtype, hours,
                            settings.get("network") and TrainedHidden(
                                settings["network"], static, dtype, settings["network_sha256"]), alone,
-                           settings.get("vertical_motion", False))
+                           settings.get("rates", False))
 
 
 class TrainedHidden(eqx.Module):
