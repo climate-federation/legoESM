@@ -75,7 +75,7 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
     dependence).  Like the root fields it must match the params being filled:
     set it when those carry ``ALB_VIS_DRY``.
 
-    ``canopy_structure`` fills ``SAI_dom``/``hbot_dom``/``pft_dom``/``litter_LAI`` with the
+    ``canopy_structure`` fills ``SAI_dom``/``hbot_dom``/``pft_dom`` with the
     bare values (0); same structure-matching rule (set it when those carry
     ``SAI_dom``).  ``plant_types`` the same for ``plant_types`` and
     ``ice_sheet``: all bare ground.
@@ -98,7 +98,7 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
         ALB_VIS=full(ALB_VIS_BARE), ALB_NIR=full(ALB_NIR_BARE),
         emissivity=full(EMISS_BARE), rz0m=full(RZ0M_BARE), rd=full(0.0),
         **_root_kw, **_bounds_kw,
-        **(dict(SAI_dom=full(0.0), hbot_dom=full(0.0), pft_dom=full(0.0), litter_LAI=full(0.0))
+        **(dict(SAI_dom=full(0.0), hbot_dom=full(0.0), pft_dom=full(0.0))
            if canopy_structure else {}),
         plant_types=(None if not plant_types else jnp.broadcast_to(
             jnp.zeros((N_PFT_CLM5, 5)).at[0, 0].set(1.0).at[:, 3].set(HC_MIN_M),
@@ -161,6 +161,8 @@ def fill_land_param_gaps(land_params, gsd, f_land=None):
           else bare_land_surface_params(ncol))
     if getattr(land_params, "kn", None) is not None:
         fb = fb._replace(kn=jnp.zeros(ncol))                # bare soil has no leaves to decay over
+    if getattr(land_params, "litter_LAI", None) is not None:
+        fb = fb._replace(litter_LAI=jnp.zeros(ncol))        # nor their litter
 
     def _fill(v, f):
         v = jnp.asarray(v)
