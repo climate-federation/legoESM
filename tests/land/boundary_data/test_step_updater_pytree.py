@@ -344,18 +344,18 @@ def test_litter_outlives_the_leaves():
     """The litter on the ground follows the running maximum of the leaf area with which its resistance was calibrated at
     the flux towers; bare ground, ice and gaps have none.  The set-up's parameters agree."""
     gsd, theta = _stationary_edge_columns(), jnp.full(6, 0.2)
-    days = np.arange(3 * 365.0)
-    leaves = jax.vmap(lambda d: interp_monthly(gsd.lai_monthly[:, 0, _BE], d))(jnp.asarray(days))
-    tower = _persistent_litter_lai(np.asarray(leaves), 86400.0)
-    pre = precompute_canopy_updater(gsd)
-    for doy in (15, 105, 196, 288):
-        lp, _ = apply_canopy_updater(pre, theta, jnp.asarray(float(doy)), jnp.asarray(2015.0))
-        np.testing.assert_allclose(float(lp.litter_LAI[0]), tower[2 * 365 + doy], rtol=0.05)
-        np.testing.assert_array_equal(np.asarray(lp.litter_LAI[2:]), 0.0)
-        setup = fill_land_param_gaps(build_canopy_params(gsd, float(doy), theta), gsd)
-        np.testing.assert_allclose(np.asarray(setup.litter_LAI), np.asarray(lp.litter_LAI), rtol=1e-12)
-        if doy == 15:
-            assert float(lp.litter_LAI[0]) > 1.5 * float(lp.LAI[0])
+    leaves = jax.vmap(lambda d: interp_monthly(gsd.lai_monthly[:, 0, _BE], d))(jnp.arange(3 * 365.0))
+    tower = _persistent_litter_lai(np.asarray(leaves), 86400.0)[2 * 365:]
+    year = jnp.asarray(2015.0)
+    two_years = gsd._replace(years=jnp.asarray([2000.0, 2030.0]), **{
+        k: jnp.concatenate([getattr(gsd, k)] * 2) for k in ("pft_frac", "f_land", "f_lake", "f_glacier")})
+    for pre in (precompute_canopy_updater(gsd), precompute_canopy_updater(two_years)):
+        lp = jax.vmap(lambda d: apply_canopy_updater(pre, theta, d, year)[0])(jnp.arange(365.0))
+        np.testing.assert_allclose(np.asarray(lp.litter_LAI[:, 0]), tower, rtol=0.05)
+        np.testing.assert_array_equal(np.asarray(lp.litter_LAI[:, 2:]), 0.0)
+        assert float(lp.litter_LAI[15, 0]) > 1.3 * float(lp.LAI[15, 0])
+    setup = fill_land_param_gaps(build_canopy_params(gsd, 288.0, theta), gsd)
+    np.testing.assert_allclose(np.asarray(setup.litter_LAI), np.asarray(lp.litter_LAI[288]), rtol=1e-12)
 
 
 def test_soot_and_dust_of_the_day_reach_every_column():

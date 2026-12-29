@@ -338,6 +338,8 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
         return m
 
     LAI = _monthly_dom(pre.lai_monthly)
+    litter = interp_monthly(litter_leaf_area(
+        pre.lai_monthly if pre.dom_idx is not None else _select_dom_monthly(pre.lai_monthly, dom_idx)), doy)
     hc_surf = _monthly_dom(pre.htop_monthly)
     SAI = _monthly_dom(pre.sai_monthly)
     hbot_surf = _monthly_dom(pre.hbot_monthly)
@@ -371,7 +373,7 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     av = wet_soil_albedo(dry_vis, sat_vis, theta_top)
     an = wet_soil_albedo(dry_nir, sat_nir, theta_top)
     lp = CanopyLandParams(
-        LAI=LAI, litter_LAI=_monthly_dom(litter_leaf_area(pre.lai_monthly)) * is_veg,
+        LAI=LAI, litter_LAI=litter * is_veg,
         hc=hc, fC4=fC4, FNonVeg=1.0 - is_veg,
         CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=Vcmax25_C3, Vcmax25_C4_leaf=Vcmax25_C4,
