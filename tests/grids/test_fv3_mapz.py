@@ -251,10 +251,10 @@ def test_cs_limiters_jax_no_retrace_and_production_policy():
     assert traces["n"] == 1, traces["n"]
 
 
-def test_cs_limiters_jax_rejects_float32():
+def test_cs_limiters_jax_rejects_float16():
     a4, extm = _limiter_cases()
     with pytest.raises(TypeError, match="float64"):
-        cs_limiters_j(jnp.asarray(a4, dtype=jnp.float32),
+        cs_limiters_j(jnp.asarray(a4, dtype=jnp.float16),
                       jnp.asarray(extm), 1)
     # NON-VACUITY: the f64 operand does NOT raise.
     cs_limiters_j(jnp.asarray(a4), jnp.asarray(extm), 1)
@@ -1277,11 +1277,11 @@ def test_map_jax_rejects_float32_every_operand(bad):
                  KM, KM, 1, 9, T_MIN)          # NON-VACUITY
 
 
-def test_map1_q2_jax_rejects_float32_dp2():
+def test_map1_q2_jax_rejects_float16_dp2():
     pe1, q1, pe2, dp2, _ = _map_args("map1_q2")
     with pytest.raises(TypeError, match="dp2.*float64"):
         map1_q2_j(jnp.asarray(pe1), jnp.asarray(q1), jnp.asarray(pe2),
-                  jnp.asarray(dp2, dtype=jnp.float32), KM, KM, 0, 9, 0.0)
+                  jnp.asarray(dp2, dtype=jnp.float16), KM, KM, 0, 9, 0.0)
 
 
 @pytest.mark.parametrize("kind", MAP_KINDS)
@@ -1390,8 +1390,8 @@ def test_pad1_unpad1_jax_match_the_numpy_lane_and_roundtrip():
 
 
 @pytest.mark.parametrize("fn", [pad1_j, unpad1_j])
-def test_pad1_unpad1_jax_reject_float32(fn):
-    a = np.arange(12, dtype=np.float32).reshape(3, 4)
+def test_pad1_unpad1_jax_reject_float16(fn):
+    a = np.arange(12, dtype=np.float16).reshape(3, 4)
     with pytest.raises(TypeError, match="float64"):
         fn(jnp.asarray(a))
     fn(jnp.asarray(a.astype(np.float64)))                # NON-VACUITY
