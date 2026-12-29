@@ -3022,7 +3022,7 @@ class CoupledESMDriver:
         #     else the ocean gets freshwater without its energy/salt (a mass↔heat
         #     inconsistency).  These blended channels are already tile-weighted by
         #     ``blend_tiles`` on the ATM grid (ocean_heat_extraction / salt_flux =
-        #     f_water·ice, ocean_stress = f_ice·ice), matching
+        #     f_water·ice, ocean_stress = ice_stress_fraction·ice), matching
         #     ``ocean_forcing.ice_ocean_forcing_from_ice_response``; remap to the
         #     ocean grid and apply with the SAME signs.  prev is None on segment 0
         #     (fall through: no back-reaction yet); a run with no ice tile carries
@@ -3051,8 +3051,8 @@ class CoupledESMDriver:
             q_net = q_net - ohe
             # ocean_stress_* is the force ON the ocean, but the ocean consumer
             # applies external tau as (ocean force = -tau); feed -stress so the NET
-            # applied force equals the on-ocean ice stress (matches the -(f_ice·
-            # stress) sign in ice_ocean_forcing_from_ice_response).
+            # applied force equals the on-ocean ice stress (matches the sign in
+            # ice_ocean_forcing_from_ice_response).
             tau_x = tau_x - ice_tau_x
             tau_y = tau_y - ice_tau_y
             salt_flux = salt                        # real brine salt (+INTO ocean)
