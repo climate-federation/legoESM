@@ -3311,7 +3311,7 @@ crosses $\mathrm{Ri}_{\mathrm{crit}}=0.3$:
   \mathrm{Ri}_b(z) = \frac{g\,\Delta\rho\,z}
   {\rho_0\,(|\Delta\vect{V}|^2+V_t^2)},
 \end{equation}
-using sigmoid-weighted averaging around the crossing for a differentiable
+using a smooth selection of the first crossing for a differentiable
 diagnosis.  By default the unresolved shear $V_t^2$ takes the turbulent
 velocity scale $w_s$ at $\sigma=\varepsilon$ of each candidate depth
 ($\varepsilon=0.1$), as in CVMix and MOM6
@@ -3320,9 +3320,12 @@ the actual surface buoyancy flux $B_f$
 (\texttt{actual\_buoyancy\_flux=True}); and under stabilising forcing
 $h$ is limited by the Monin--Obukhov depth $u_*^3/(\kappa\,\max(-B_f,0))$
 through a smooth minimum (\texttt{monin\_obukhov\_limit=True}).
-\texttt{bld\_structure="cvmix"} selects the CVMix/MOM6 boundary-layer
-structure (surface-layer reference, interpolated first crossing,
-interface diffusivities); the default is the original structure.
+The default boundary-layer structure is that of CVMix/MOM6
+(\texttt{bld\_structure="cvmix"}: surface-layer reference, interpolated
+first crossing, interface diffusivities).  \texttt{bld\_structure="legacy"}
+selects the original structure, a sigmoid-weighted average of cell-centre
+depths around the crossing, which gives deeper boundary layers; results
+computed before the default moved used it.
 
 \subsection{K-Profile Shape}
 

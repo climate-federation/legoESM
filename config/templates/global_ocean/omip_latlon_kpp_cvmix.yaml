@@ -1,11 +1,9 @@
 # legoESM experiment template -- OMIP global lat-lon ocean, KPP in its CVMix / MOM6 options.
 #
-# Same as omip_latlon_kpp.yaml except three opt-in KPP options (Isma Di Carlo's ENSO
-# fork): the unresolved-shear velocity scale of the CVMix/MOM6 form, velocity scales
-# from the actual surface buoyancy flux (no float32-epsilon floor), and surrogate
-# gradients through the boundary-layer-base and convective switches (forward
-# unchanged), plus the CVMix/MOM6 boundary-layer structure (bld_structure: cvmix).
-# Defaults elsewhere stay as in omip_latlon_kpp.yaml.
+# Same forward run as omip_latlon_kpp.yaml: the CVMix/MOM6 options named below are the
+# KPP defaults by now.  The one difference is gradient_surrogates (Isma Di Carlo's ENSO
+# fork): surrogate gradients through the boundary-layer-base and convective switches,
+# forward values unchanged.
 experiment:
   tier: tier3
   complexity: primitive_equation
