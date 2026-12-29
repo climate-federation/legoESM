@@ -141,6 +141,37 @@ def test_gradient_on_the_way_through(up, place):
     assert d_energy > 0.1 and d_warmth < -0.1
 
 
+@WAY
+@pytest.mark.parametrize("width", (WIDTH, 0.5))
+def test_the_length_is_the_mean_of_clubbs_own_parcels(up, width):
+    """2,000 parcels of CLUBB's loop, their energies drawn evenly from the density: checks the
+    share, the density and the three points of the quadrature."""
+    from legoesm.core.smooth import smoothstep_quintic
+    _, _, length = _inversion(up)
+    lo, _ = _edge(length)
+    r = np.linspace(0.0, 1.0, 20001)
+    rank = np.interp((np.arange(2000) + 0.5) / 2000, np.asarray(smoothstep_quintic(jnp.asarray(r))), r)
+    for place in (0.7, 1.0, 1.3):
+        e0 = lo * (1.0 + (place - 1.0) * width)
+        parcels = jax.vmap(lambda e: length(e, 0.0))(e0 * (1.0 + width * (jnp.asarray(rank) - 0.5)))
+        mean, own = float(jnp.mean(parcels)), float(length(e0, width))
+        print("up" if up else "down", width, place, own, mean, own / mean - 1.0)
+        np.testing.assert_allclose(own, mean, rtol=2.0e-3)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float32, jnp.float64), ids=("fp32", "fp64"))
+def test_where_a_parcel_stops_in_a_layer(dtype):
+    """Rising into a cold layer with hardly any energy left, slowing down, and both together."""
+    b, bend, z = (jnp.asarray(x, dtype) for x in ((0.1, -0.02, -0.02, 0.0), (-0.004, 0.0, 1.0e-4, -0.004), (50.0, 30.0, 40.0, 60.0)))
+    energy = -(b * z + 0.5 * bend * z**2)
+    energy = energy.at[0].set(1.0e-8)
+    np.testing.assert_allclose(C._first_zero(energy, b, bend), z, rtol=1.0e-5)
+    slope = jax.grad(lambda *x: jnp.sum(C._first_zero(*x)), (0, 1, 2))(energy, b, bend)
+    speed = -(b + bend * z)       # d z / d energy, d b, d bend
+    for g, want in zip(slope, (1.0 / speed, z / speed, 0.5 * z**2 / speed)):
+        np.testing.assert_allclose(g, want, rtol=1.0e-4)
+
+
 def test_gradient_of_a_whole_profile_is_finite():
     kw = _steps()
     for k, g in jax.grad(lambda x: jnp.sum(_length(dict(kw, **x))[0]))({k: kw[k] for k in ("thvm", "thlm", "rtm", "em", "mu")}).items():
@@ -148,11 +179,15 @@ def test_gradient_of_a_whole_profile_is_finite():
 
 
 def test_fp32_default():
+    """Value and gradient."""
     kw = _steps()
     low = jax.tree_util.tree_map(lambda x: jnp.asarray(x, jnp.float32) if hasattr(x, "dtype") else x, kw)
     for a, b in zip(_length(low), _length(kw)):
         assert a.dtype == jnp.float32
         np.testing.assert_allclose(a, b, atol=2.0e-3 * float(b.max()))
+    total = lambda em, kw: jnp.sum(_length(dict(kw, em=em))[0])  # noqa: E731
+    g32, g64 = jax.grad(total)(low["em"], low), jax.grad(total)(kw["em"], kw)
+    np.testing.assert_allclose(g32, g64, atol=1.0e-2 * float(jnp.abs(g64).max()))
 
 
 def test_flag_deck_and_leaf_carry_the_width():

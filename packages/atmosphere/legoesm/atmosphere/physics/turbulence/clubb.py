@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 8110)
+Table of contents (sections, in order; flag reference table at line 8121)
 -----------------------------------------------------------------------------
   1. [line  384] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  506] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -21,36 +21,36 @@ Table of contents (sections, in order; flag reference table at line 8110)
       ``calc_brunt_vaisala_freq_sqd``)
   6. [line  1638] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  2189] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2301] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  2200] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2312] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2482] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2493] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2670] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2751] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2681] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2762] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  3081] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  3092] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3442] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3453] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4407] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4418] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4483] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4494] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  5155] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  5166] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5449] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5460] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5864] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5875] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6726] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6737] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -1925,6 +1925,14 @@ def validate_exit_rel_width(name, width):
 _GAUSS3 = ((0.5 - math.sqrt(0.15), 5.0 / 18.0), (0.5, 8.0 / 18.0), (0.5 + math.sqrt(0.15), 5.0 / 18.0))
 
 
+def _first_zero(energy, b, bend):
+    """First ``z > 0`` with ``energy + b z + bend z^2/2 = 0``, which must exist; each sign
+    of ``b`` takes the form of the root without a difference of near-equal numbers."""
+    root, rises = safe_sqrt(b * b - 2.0 * bend * energy), b > 0.0
+    return jnp.where(rises, (b + root) / jnp.where(rises, -bend, 1.0),
+                     2.0 * energy / jnp.where(rises, 1.0, root - b))
+
+
 def _parcel_distance_spread(e0, first, recur, env, dz, j_end, width, sat_liq):
     """Mean distance [m] travelled by parcels launched from every level whose starting
     energies spread over ``e0 (1 -+ width/2)`` (RULE 5 form of the exit test).
@@ -1936,7 +1944,11 @@ def _parcel_distance_spread(e0, first, recur, env, dz, j_end, width, sat_liq):
     the density of the C2 step ``Q`` (:func:`smoothstep_quintic`), so the share
     ``1 - Q`` at ``need_j`` crosses layer j whole, and the parcels that stop in it
     count with the distance they reach (the reference's root of the energy, linear
-    buoyancy in the layer).  ``width -> 0`` is CLUBB's length.
+    buoyancy in the layer).  ``width -> 0`` is CLUBB's length wherever that is continuous.
+    The mean distance is continuous in the state.  Its slope still changes at once where
+    two barriers of the same height swap places, where the parcel starts to condense and
+    where the running maximum over the launch levels changes hands, as in CLUBB.
+    ``e0`` must be positive; both schemes floor it by ``CLUBBConfig.tke_min``.
 
     KNOWN DIFFERENCE from CLUBB at the default width 0.1.  In column 131 of issue 3343
     CLUBB's length jumps within one unit in the last place of the state, and the gradient
@@ -1975,10 +1987,9 @@ def _parcel_distance_spread(e0, first, recur, env, dz, j_end, width, sat_liq):
         bend = (b_out - b) / at(dz)
         for x, w in _GAUSS3:
             r = lo + (hi - lo) * x
-            energy = e0 * (1.0 + width * (r - 0.5)) + work
-            # first zero of energy + b z + bend z^2/2; only for parcels that do stop here
-            disc = jnp.where(stops, b * b - 2.0 * bend * energy, 1.0)
-            reach = 2.0 * energy / jnp.where(stops, safe_sqrt(disc) - b, 1.0)
+            # positive but for rounding; other layers get numbers whose root exists
+            energy = jnp.maximum(e0 * (1.0 + width * (r - 0.5)) + work, jnp.finfo(e0.dtype).eps * e0)
+            reach = _first_zero(energy, jnp.where(stops, b, -1.0), jnp.where(stops, bend, 0.0))
             density = 30.0 * (r * (1.0 - r)) ** 2     # dQ/dr
             go = go + jnp.where(stops, w * (hi - lo) * density * jnp.minimum(reach, at(dz)), 0.0)
         new_carry = (thl, rt, b_out, work_out, need_out, dist + go)
