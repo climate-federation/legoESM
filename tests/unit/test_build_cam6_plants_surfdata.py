@@ -139,6 +139,18 @@ def test_a_month_is_as_far_as_the_cells_leaves():
     got = builder._month(start, end, {"monthly_lai": np.array(2.2), "monthly_sai": np.array(0.9)})
     np.testing.assert_allclose(got[1]["monthly_lai"] / area, [1.1, 3.3])
     np.testing.assert_allclose(got[1]["monthly_sai"] / area, 0.9)
+    bare = (area, end[1] | {"monthly_lai": zero})
+    with pytest.raises(ValueError, match="monthly_lai: a month's mean where neither"):     # out and gone within the month
+        builder._month(bare, bare, {"monthly_lai": np.array(0.2), "monthly_sai": np.array(1.0)})
+
+
+def test_a_gap_in_the_history_over_plants_is_refused(files):
+    argv, tmp = files
+    with nc.Dataset(tmp / "h12.nc", "a") as ds:
+        assert np.ma.getmaskarray(ds["TLAI"][0])[1].all()                                  # no plants there: no matter
+        ds["TSAI"][0, 0, 1] = np.ma.masked
+    with pytest.raises(ValueError, match="TSAI is missing over plants in month 1"):
+        builder.main(argv)
 
 
 def test_mid_month_values_keep_the_means_and_stay_above_zero():

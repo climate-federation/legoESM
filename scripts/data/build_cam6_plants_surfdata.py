@@ -101,6 +101,8 @@ def _month(start, end, mean):
         out[name] = (1.0 - w) * start[1][name] + w * end[1][name]
         if name in MEANS:
             total = out[name].sum(-1)
+            if (mean[name][total <= 1e-6] > 1e-3).any():
+                raise ValueError(f"{name}: a month's mean where neither of its two ends has any")
             out[name] *= np.where(total > 1e-6, mean[name] / np.maximum(total, 1e-6), 1.0)[..., None]
     return (1.0 - leaf) * start[0] + leaf * end[0], out
 
@@ -130,6 +132,10 @@ def replace_plants(base, restarts, means):
     area = restarts[6][0]                                        # 1 July
     total = area.sum(-1)
     plants = total > 1e-6
+    for k, month in enumerate(means):
+        for name in MEANS:
+            if not np.isfinite(month[name][plants]).all():
+                raise ValueError(f"{MEANS[name]} is missing over plants in month {k % 12 + 1}")
     out = base.copy(deep=True)
     share = np.moveaxis(area / np.where(plants, total, 1.0)[..., None], -1, 0)
     out["pft_frac"].values[0] = np.where(
@@ -184,7 +190,7 @@ def months_of_history(base, history):
             for k in ("lat", "lon"):
                 if ds[k].shape != base[k].shape or np.abs(ds[k][:] - base[k].values).max() > 1e-3:
                     raise ValueError(f"{path}: {k} is not that of --base")
-            out.append({name: np.ma.filled(ds[v][0].astype(float), 0.0) for name, v in MEANS.items()})
+            out.append({name: np.ma.filled(ds[v][0].astype(float), np.nan) for name, v in MEANS.items()})
     return out
 
 
