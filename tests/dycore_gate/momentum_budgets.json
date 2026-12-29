@@ -133,7 +133,7 @@
   },
   "pe_spectral.fp64.flow": {
    "deck": {
-    "variant": "T21L8 cfg=1d670aad65",
+    "variant": "T21L8 cfg=075a5f08a2",
     "mass0": 5.201843945109886e+18,
     "energy0": [
      1.2943364682264581e+24
@@ -167,7 +167,7 @@
   },
   "pe_spectral.fp32.flow": {
    "deck": {
-    "variant": "T21L8 cfg=436e2df904",
+    "variant": "T21L8 cfg=2aa9c3ce01",
     "mass0": 5.201849375653785e+18,
     "energy0": [
      1.2943378557798505e+24
@@ -249,7 +249,7 @@
   },
   "pe_latlon.fp64.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=349b9d1d7d",
+    "variant": "36x72L8 cfg=91736502ca",
     "mass0": 5.201843945109937e+18,
     "energy0": [
      1.2943004563039083e+24
@@ -283,7 +283,7 @@
   },
   "pe_latlon.fp32.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=ac216d4bd7",
+    "variant": "36x72L8 cfg=6ab2fd877c",
     "mass0": 5.201843920902616e+18,
     "energy0": [
      1.2943004417210206e+24
@@ -438,7 +438,7 @@
   },
   "ocean_cubed_sphere.fp32": {
    "deck": {
-    "variant": "C12L8 cfg=585c1b54f3",
+    "variant": "C12L8 cfg=2638270d10",
     "mass0": 2.0134451364041987e+18,
     "energy0": [
      -3.499896537085598e+23,
@@ -488,7 +488,7 @@
   },
   "ocean_latlon.fp32": {
    "deck": {
-    "variant": "36x72L8 cfg=a606bd42d0",
+    "variant": "36x72L8 cfg=157ee76dbb",
     "mass0": 2.0094073360149714e+18,
     "energy0": [
      -3.4938868417318835e+23,
@@ -538,7 +538,7 @@
   },
   "ocean_mpas.fp32": {
    "deck": {
-    "variant": "ico3L8 cfg=e61ff4b062",
+    "variant": "ico3L8 cfg=979fc39081",
     "mass0": 1.9951228311211292e+18,
     "energy0": [
      -3.468606054973542e+23,
@@ -663,11 +663,11 @@
   },
   "nh_mpas.fp64": {
    "momentum_max": 1e-12,
-   "momentum_unreturned_max": 1.6e-05
+   "momentum_unreturned_max": 1.3e-07
   },
   "nh_mpas.fp64.flow": {
    "deck": {
-    "variant": "ico4L20 cfg=42d1d28328",
+    "variant": "ico4L20 cfg=5f0601280b",
     "mass0": 5.279660541984701e+18,
     "energy0": [
      1.409922685608915e+24
@@ -701,7 +701,7 @@
   },
   "nh_mpas.fp32.flow": {
    "deck": {
-    "variant": "ico4L20 cfg=d089fad74d",
+    "variant": "ico4L20 cfg=d4334647a1",
     "mass0": 5.279660513850096e+18,
     "energy0": [
      1.4099226929939088e+24
@@ -729,9 +729,9 @@
      ]
     ]
    },
-   "mass_rel_max": 1.5e-09,
+   "mass_rel_max": 1.4e-09,
    "energy_rel_max": 1e-09,
-   "momentum_max": 7.8e-06,
+   "momentum_max": 5.3e-06,
    "fp64_share_max": 0.04
   },
   "ocean_spectral.fp64": {
@@ -953,7 +953,7 @@
   },
   "pe_speedy.fp64.flow": {
    "deck": {
-    "variant": "T30L8 cfg=f999c3403f",
+    "variant": "T30L8 cfg=2cfc2d79d4",
     "mass0": 5.20184394510992e+18,
     "energy0": [
      1.3021047861876016e+24
@@ -987,7 +987,7 @@
   },
   "pe_speedy.fp32": {
    "deck": {
-    "variant": "T30L8 cfg=9896c54837",
+    "variant": "T30L8 cfg=2db8b04353",
     "mass0": 5.267028074094505e+18,
     "energy0": [
      1.3279859246404382e+24
@@ -1022,7 +1022,7 @@
   },
   "pe_speedy.fp32.flow": {
    "deck": {
-    "variant": "T30L8 cfg=de29f72068",
+    "variant": "T30L8 cfg=80a0f89e72",
     "mass0": 5.20184924516528e+18,
     "energy0": [
      1.302106171047067e+24

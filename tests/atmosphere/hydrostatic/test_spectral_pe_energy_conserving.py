@@ -359,7 +359,7 @@ def test_grad_flows_through_sb_and_frictional_heating(grid, sigma):
 def test_dynamics_add_no_air_over_rough_surface_pressure(grid, sigma, fraction):
     """Truncating d(ln p_s)/dt keeps its plain mean, not the p_s-weighted one
     that is the mass."""
-    from legoesm.atmosphere.dynamics.gcm.spectral_pe import mass_rate
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import lnps_mass_rate
     state = _balanced_state(grid, sigma)
     noise = sh_analysis(grid, jax.random.normal(
         jax.random.PRNGKey(3), (grid.n_lat, grid.n_lon)))
@@ -371,4 +371,4 @@ def test_dynamics_add_no_air_over_rough_surface_pressure(grid, sigma, fraction):
         grid, tend.lnps_hat.data)
     size = float(jnp.sum(grid.grid_area * jnp.abs(dps)))
     assert size > 0.0
-    assert abs(float(mass_rate(state, tend, grid))) < 1e-13 * size
+    assert abs(float(lnps_mass_rate(rough, tend.lnps_hat.data, grid))) < 1e-13 * size
