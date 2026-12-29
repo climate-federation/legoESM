@@ -124,13 +124,6 @@ def _sst_array(sst: Any) -> Any:
     return sst.data if hasattr(sst, "data") else sst
 
 
-def _cell_state(driver: Any) -> Any:
-    """The driver's cell-centred state: lat-lon runs carry C-grid face winds
-    in ``driver.state``; ``ModelDriver.cell_centre_state`` is the read-only view."""
-    view = getattr(driver, "cell_centre_state", None)
-    return driver.state if view is None else view()
-
-
 def cmip_column_state(
     coupled_driver: Any, day: float = 0.0, dt_segment: float = 0.0
 ) -> ColumnState:
@@ -149,8 +142,7 @@ def cmip_column_state(
     # (no-op for grid / MPAS states); MPAS: column_state_from_hydrostatic
     # reconstructs the cell wind from the edge velocity via mesh=driver.grid.
     state = grid_winds_from_spectral(
-        _cell_state(getattr(coupled_driver, "_atm", coupled_driver)),
-        getattr(coupled_driver, "grid", None),
+        coupled_driver.state, getattr(coupled_driver, "grid", None),
         getattr(coupled_driver, "sigma", None))
     sst, _sic = coupled_driver.get_sst_sic(day)
     return column_state_from_hydrostatic(
@@ -176,7 +168,7 @@ def amip_column_state(
     # (no-op for grid / MPAS states); MPAS reconstructs the cell wind in
     # column_state_from_hydrostatic via mesh=driver.grid.
     state = grid_winds_from_spectral(
-        _cell_state(atm_driver), getattr(atm_driver, "grid", None),
+        atm_driver.state, getattr(atm_driver, "grid", None),
         getattr(atm_driver, "sigma", None))
     return column_state_from_hydrostatic(
         state,

@@ -649,6 +649,13 @@ def column_state_from_hydrostatic(
     def _arr(x):
         return x.data if hasattr(x, "data") else x
 
+    if hasattr(atm_state, "u_f"):
+        # Lat-lon C-grid run: the driver state carries face winds only.
+        from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+            facewind_to_hydrostatic,
+        )
+        atm_state = facewind_to_hydrostatic(atm_state, mesh)
+
     T = jnp.asarray(_arr(atm_state.T))
     dt = T.dtype
     v_field = getattr(atm_state, "v", None)
