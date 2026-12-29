@@ -29,8 +29,11 @@ from jax.test_util import check_grads
 from scipy.special import erf
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics import _warm_rain as W  # noqa: N812
 from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_QSMALL
+from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
 from legoesm.atmosphere.physics.turbulence import clubb as C  # noqa: N812
+from legoesm.thermo import saturation_mixing_ratio
 from tests.atmosphere.test_clubb_rcm_supersat_cesm21 import DT, call
 
 FX = np.load(Path(__file__).parent / "oracle_fixtures" / "clubb_cesm21_ground_call.npz")
@@ -76,6 +79,35 @@ def test_the_trace_under_a_cloud_base_is_the_originals(calls):
     trace = np.sum((want & (FX["q_c_after"] < 1e-9))[low])
     print("layers", low.sum(), "cloudy in the original", want[low].sum(), "by a trace", trace, "wrong", wrong)
     assert trace >= 5 and wrong["cesm"] == 0 and wrong["release"] >= 2
+
+
+def test_the_trace_decides_how_much_rain_evaporates():
+    """CLUBB's cloud water under a full cloud, MG2's rainy share, its evaporation: a trace of 1e-18 stops the cloud's share
+    from being handed down, one just below it does not, and neither does the library's zero."""
+    config = MorrisonConfig(morrison_flavor="mg", warm_rain_incloud=True, rain_evap_scheme="m2005")
+    T, p, rho = (jnp.full((1, 4), x) for x in (284.0, 9.5e4, 1.16))
+    q_sat = saturation_mixing_ratio(T, p)
+    cover, q_r, N_r = jnp.array([[1.0, 0.0, 0.0, 0.0]]), jnp.full((1, 4), 5.8e-5), jnp.full((1, 4), 1.0e4)
+
+    def rain(z, whole_tail):
+        trace = C.calc_liquid_cloud_frac_component(jnp.asarray(-z * 2e-4), jnp.asarray(2e-4), whole_tail)[1]
+        q_c = jnp.array([[2e-4, 0.0, 0.0, 0.0]]).at[0, 1].set(trace)
+        share = W.mg2_precip_frac(cover, q_c, jnp.zeros((1, 4)))
+        q_ic, q_ric, _, cldm = W.mg2_incloud_warm_rain_inputs(q_c, q_r, N_r, cover, True, share)
+        _, _, slope, n0 = W.mg2_inprecip_rain(q_r, N_r, rho, share, config.lamr_min, config.lamr_max)
+        gone = W.rain_evaporation_mg2(0.92 * q_sat, q_sat, T, p, rho, q_ric, slope, n0, cldm, share, q_ic, 0.0 * q_ic, config)
+        return float(trace), np.asarray(share[0]), np.asarray(gone[0, 1:])
+
+    trace, share, gone = rain(6.0, True)
+    small, share_small, gone_small = rain(8.0, True)
+    none, share_none, gone_none = rain(6.0, False)
+    print("trace", trace, small, none, "evaporation", gone, gone_small, gone_none)
+    assert trace > MG2_QSMALL > small > none == 0.0
+    np.testing.assert_array_equal(share, [1.0, 1e-4, 1e-4, 1e-4])
+    np.testing.assert_array_equal(share_small, np.ones(4))
+    np.testing.assert_array_equal(share_none, np.ones(4))
+    np.testing.assert_array_equal(gone_small, gone_none)
+    assert np.all(gone > 0.0) and np.all(gone_none > 3.0 * gone)
 
 
 def test_the_cloud_of_a_component_is_the_fortrans():
