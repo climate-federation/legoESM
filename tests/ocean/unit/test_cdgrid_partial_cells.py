@@ -34,6 +34,7 @@ from legoesm.ocean.vertical import (
 )
 from legoesm.ocean.init import rest_state_ocean
 from legoesm.ocean.state import OceanConfig
+from legoesm.ocean.dynamics import ocean_pe_cdgrid
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 
 N = 8
@@ -266,6 +267,33 @@ def test_smc03_beats_adcroft_on_stepped_bathy():
     ad, smc = _maxacc_active(t_ad, active), _maxacc_active(t_smc, active)
     assert smc < ad, (
         f"smc03 stepped-bathy rest PGF ({smc:.3e}) must beat adcroft ({ad:.3e})")
+
+
+def test_smc03_reference_depth_is_that_of_a_true_cell(monkeypatch):
+    """The corner reference depth is the minimum over the active cells around a
+    corner, across a cube edge too.  An interpolated halo blended their depths
+    with the positive fill of the rock cells (#3250)."""
+    grid = create_cubed_sphere(N, gnomonic="ed")
+    cdgrid = create_cubed_sphere_cdgrid(grid)
+    zc = create_ocean_z_star(n_levels=NLEV, H_max=HMAX)
+    H = _sloped_bathy(grid)
+    pc = create_partial_cell_coordinate(zc, jnp.asarray(H))
+    seen = []
+    corner_min = ocean_pe_cdgrid.cgrid_corner_min
+
+    def record(field, *args, **kwargs):
+        seen.append((np.asarray(field), np.asarray(
+            corner_min(field, *args, **kwargs))))
+        return jnp.asarray(seen[-1][1])
+
+    monkeypatch.setattr(ocean_pe_cdgrid, "cgrid_corner_min", record)
+    ocean_baroclinic_tendencies_cdgrid(
+        _linear_strat_rest_state(grid, zc, pc, H), grid, pc, cdgrid,
+        _linear_rho_cfg("smc03"))
+    (depth, z_ref), = seen
+    assert (depth > 0).any() and (depth < 0).any()      # rock and partial cells
+    for k in range(NLEV):
+        assert np.isin(z_ref[..., k], depth[..., k]).all(), k
 
 
 def test_smc03_gated_off_on_pure_zstar():

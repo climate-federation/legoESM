@@ -234,7 +234,7 @@ def _compute_halo_interp_offsets_ed_hN(n: int, halo: int) -> jnp.ndarray:
             nbr_face, nbr_edge, is_reversed = CONNECTIVITY[face][edge]
             for depth in range(halo):
                 nbr_strip = extract_edge_strip_at_depth(
-                    cells, nbr_face, nbr_edge, depth)
+                    cells, nbr_face, nbr_edge, min(depth, n - 1))
                 halo_strip = _ed_halo_strip(xyz[face], edge, n, ext, depth)
                 for j in range(n):
                     d2 = np.sum((nbr_strip - halo_strip[j][None, :]) ** 2, axis=1)
