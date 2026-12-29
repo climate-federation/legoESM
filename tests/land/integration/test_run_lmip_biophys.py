@@ -483,22 +483,25 @@ def test_canopy_options_reach_the_run(tmp_path, monkeypatch):
     assert "TgC" not in np.load(off).files and not any(seen[-1][n] for n in (*names[:3], "vcmax25_scale_per_pft"))
 
 
-@pytest.mark.parametrize("scheme", ["two_leaf_canopy", "simple_seb"])
-def test_brightness_the_canopy_does_not_read_is_named(tmp_path, scheme):
-    """The ground under the two-leaf canopy takes its colour from the surface map: dry soil and plants of the block
-    and the sun's height over its snow change nothing there and are named, its snow is not.  SimpleSEB reads the dry soil."""
+@pytest.mark.parametrize("land, scheme, unread", [
+    ("multilayer", "two_leaf_canopy", ["soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"]),
+    ("multilayer", "simple_seb", []),
+    ("slab", "simple_seb", ["alpha_snow_max", "soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"])])
+def test_brightness_that_changes_nothing_is_named(tmp_path, land, scheme, unread):
+    """The two-leaf canopy's ground takes its colour from the surface map and its snow does not see the sun's height;
+    the slab reads nothing of the block."""
     import warnings as _w
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
     cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
-        f"physics.surface_scheme={scheme}", "physics.albedo.alpha_snow_max=0.95",
+        f"physics.land_mode={land}", f"physics.surface_scheme={scheme}", "physics.albedo.alpha_snow_max=0.95",
         "physics.albedo.soil_dry_albedo_boost=0.3", "physics.albedo.alpha_veg_tropics=0.3", "physics.albedo.snow_zenith_b=1.0"])
     with _w.catch_warnings(record=True) as caught:
         _w.simplefilter("always")
         _run_config(mod, cfg_path, tmp_path / "out")
-    said = [str(c.message) for c in caught if "physics.albedo" in str(c.message)]
-    assert len(said) == (scheme == "two_leaf_canopy")
-    assert not said or [k in said[0] for k in ("soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b", "alpha_snow_max")] == [True] * 3 + [False]
+    said = " ".join(str(c.message) for c in caught if "physics.albedo" in str(c.message))
+    names = ["alpha_snow_max", "soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"]
+    assert [k for k in names if k in said] == unread
 
 
 def test_calibrated_land_spinup_runs_and_takes_the_farquhar_branch(tmp_path):
