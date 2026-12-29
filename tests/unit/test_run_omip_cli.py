@@ -67,7 +67,8 @@ def test_kpp_bld_structure_flag_flows_to_config():
 
 def test_kpp_cvmix_option_flags_flow_to_config():
     """The KPP options reach KPPConfig; absent flags keep the defaults (candidate
-    V_t^2 scale and the Monin-Obukhov limit on); the old forms stay selectable."""
+    V_t^2 scale and the Monin-Obukhov limit on); the old forms stay selectable
+    (the column scale together with the legacy structure only)."""
     cfg = build_config_from_args(parse_args([
         "--grid", "latlon", "--kpp-vt2-velocity-scale", "candidate",
         "--kpp-actual-buoyancy-flux", "--kpp-gradient-surrogates"]))

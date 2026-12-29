@@ -567,18 +567,20 @@ def test_jit_parity_kpp():
     tau_x = jnp.full((6, 2, 2), 0.1, dtype=jnp.float64)
     tau_y = jnp.zeros((6, 2, 2), dtype=jnp.float64)
     B_f = jnp.full((6, 2, 2), 1e-7, dtype=jnp.float64)
-    # cvmix differences two EOS calls; the default-policy f32 EOS rounds them
-    # differently eager vs jit (~1 f32 ulp of rho).
+    # The OMIP and DINO drivers run the EOS in 64 bit: parity to round-off.  Without a
+    # precision policy the EOS is 32 bit; cvmix takes a difference of two densities, so
+    # one 32-bit ulp of rho (1.2e-4 kg/m3) reaches K_v (6e-5 relative, measured).
     eos64 = functools.partial(wright_eos, compute_dtype=jnp.float64)
 
-    def run(uu):
+    def run(uu, eos_fn):
         return kpp_vertical_mixing(uu, v, T, S, rho, eta, z, J, cfg,
                                    tau_x=tau_x, tau_y=tau_y, B_f=B_f,
-                                   apply_diffusion=False, eos_fn=eos64).K_v
+                                   apply_diffusion=False, eos_fn=eos_fn).K_v
 
-    eager = run(u)
-    jitted = jax.jit(run)(u)
-    assert jnp.allclose(eager, jitted, rtol=1e-10, atol=1e-12)
+    for eos_fn, rtol in ((eos64, 1e-10), (wright_eos, 2e-4)):
+        eager = run(u, eos_fn)
+        jitted = jax.jit(lambda uu, f=eos_fn: run(uu, f))(u)
+        assert jnp.allclose(eager, jitted, rtol=rtol, atol=1e-12)
 
 
 def test_bulk_land_column_zero_tendency():
