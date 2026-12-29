@@ -523,18 +523,18 @@ def test_nemo_advective_low_courant_is_explicit_dynzad():
 
 def test_nemo_advective_column_sum_counts_the_area_weighted_w_once():
     """sum(h du) = -dt sum(w (u_above - u_below)) over the interfaces for both shares, with the old
-    current in the explicit one and the new current in the implicit one; w is the area-weighted w."""
-    u, w_plain, h = _column(20, seed=9)
-    w_plain, dt = 1.0e-3 * w_plain, 600.0
-    w_area = w_plain * jnp.asarray(1.0 + 0.2 * np.random.default_rng(1).random(w_plain.shape))
+    current in the explicit one and the new current in the implicit one; w is the area-weighted w,
+    also in the split."""
+    u, w, h = _column(20, seed=9)
+    w, dt = 1.0e-3 * w, 600.0
     new = np.asarray(adaptive_implicit_vertical_momentum_advection(
-        u, w_plain, h, dt, explicit_scheme="nemo_advective",
-        w_area_half=3.0 * w_area, face_area=jnp.full((1, 1), 3.0)))
-    u, h, w_plain, w = np.asarray(u), np.asarray(h), np.asarray(w_plain), np.asarray(w_area)[:, 1:-1]
-    cu = dt * (np.maximum(w_plain[:, 1:], 0.0) - np.minimum(w_plain[:, :-1], 0.0)) / h    # incoming water
+        u, 0.0 * w, h, dt, explicit_scheme="nemo_advective",      # a plain mean of w that cancels
+        w_area_half=3.0 * w, face_area=jnp.full((1, 1), 3.0)))
+    u, h, w = np.asarray(u), np.asarray(h), np.asarray(w)
+    cu = dt * (np.maximum(w[:, 1:], 0.0) - np.minimum(w[:, :-1], 0.0)) / h      # incoming water
     share = np.asarray(shchepetkin_implicit_fraction(np.maximum(cu[:, :-1], cu[:, 1:])))
     assert (share == 0.0).any() and share.max() > 0.5          # explicit, mixed and implicit interfaces
-    want = dt * (w * ((1.0 - share) * np.diff(u) + share * np.diff(new))).sum()
+    want = dt * (w[:, 1:-1] * ((1.0 - share) * np.diff(u) + share * np.diff(new))).sum()
     assert abs(want) > 1e-2
     np.testing.assert_allclose((h * (new - u)).sum(), want, rtol=1e-10)
 

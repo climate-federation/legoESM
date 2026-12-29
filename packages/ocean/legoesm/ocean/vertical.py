@@ -2783,7 +2783,8 @@ def adaptive_implicit_vertical_momentum_advection(
         Velocity at the momentum point (u-face or v-face).
     w_half : array, shape ``(..., nlev+1)``
         Vertical velocity on interfaces at the same momentum point,
-        positive up, zero at surface and bottom.
+        positive up, zero at surface and bottom.  ``"nemo_advective"`` uses
+        ``w_area_half / face_area`` instead.
     h : array, shape ``(..., nlev)``
         Layer thickness at the momentum point.
     dt : float
@@ -2817,6 +2818,12 @@ def adaptive_implicit_vertical_momentum_advection(
     nlev = u.shape[-1]
     if nlev < 2:
         return u
+    if explicit_scheme == "nemo_advective":
+        if w_area_half is None or face_area is None:
+            raise ValueError(
+                "explicit_scheme='nemo_advective' needs w_area_half and face_area")
+        # NEMO's e1e2t-weighted w: in the split and in both shares.
+        w_half = w_area_half / jnp.maximum(face_area, 1.0e-10)
 
     inv_h = 1.0 / jnp.maximum(h, _H_FLOOR)
     # Per-cell vertical (outflow) Courant number: the upward outflow
@@ -2864,12 +2871,8 @@ def adaptive_implicit_vertical_momentum_advection(
         )
     elif explicit_scheme == "nemo_advective":
         # NEMO ln_dynadv_vec + ln_zad_Aimp: dynzad (centered advective, full u)
-        # on the explicit share of the e1e2t-weighted w; the implicit share of
-        # the same w goes to the upwind solve below, also as -w du/dz.
-        if w_area_half is None or face_area is None:
-            raise ValueError(
-                "explicit_scheme='nemo_advective' needs w_area_half and face_area")
-        w_imp = zcff * w_area_half / jnp.maximum(face_area, 1.0e-10)
+        # on the explicit share; the implicit share goes to the upwind solve
+        # below, also as -w du/dz.
         tend_exp = nemo_advective_vertical_momentum_advection(
             u, (1.0 - zcff) * w_area_half, h, face_area, face_active=face_active,
             bottom_face_mask_mode=bottom_face_mask_mode,
