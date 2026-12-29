@@ -122,9 +122,10 @@ def _cam_columns(**kw):
 
 
 # The same on the columns of the two whole-scheme MG2 oracles, every other switch at its
-# hard limit (at trace 0 they match MG2 to 1e-10 in their own tests).
-MG2_GAP = {_ice_columns: {"dq_s_dt": [], "dq_i_dt": [], "dq_r_dt": []},
-           _cam_columns: {"dq_r_dt": []}}
+# hard limit (at trace 0 they match MG2 to 1e-10 in their own tests).  A trace sets the
+# number in one of the seventeen; there the net tendency is a small difference of two fluxes.
+MG2_GAP = {_ice_columns: {"dq_s_dt": [0.0] * 5, "dq_i_dt": [0.0] * 5, "dq_r_dt": [0.0] * 5},
+           _cam_columns: {"dq_r_dt": [0.0, 1.31562401] + [0.0] * 10}}
 
 
 @pytest.mark.parametrize("columns", MG2_GAP, ids=lambda f: f.__name__.strip("_"))
@@ -207,13 +208,12 @@ def test_fp32_default(ice):
 
 # --- the scheme --------------------------------------------------------------
 def _with_traces(n_s=2.0e-10):
-    """The mixed-phase column of the sibling test with traces of rain, snow, ice and droplets in the lower half."""
-    low = np.arange(NLEV) >= NLEV // 2
-    return lambda hyd: hyd._replace(
-        q_s=jnp.where(low, 1.0e-16, hyd.q_s), N_s=jnp.where(low, n_s, hyd.N_s),
-        q_r=jnp.where(low, 1.0e-16, hyd.q_r), N_r=jnp.where(low, 1.0e-9, hyd.N_r),
-        q_i=jnp.where(low, 1.0e-16, hyd.q_i), N_i=jnp.where(low, 1.0e-6, hyd.N_i),
-        q_c=jnp.where(low, 0.0, hyd.q_c))
+    """The mixed-phase column of the sibling test with nothing but traces in its upper three layers."""
+    at_top = lambda trace, x: jnp.where(np.arange(NLEV) < 3, trace, x)  # noqa: E731
+    return lambda hyd: hyd._replace(q_s=at_top(1.0e-16, hyd.q_s), N_s=at_top(n_s, hyd.N_s),
+                                    q_r=at_top(1.0e-16, hyd.q_r), N_r=at_top(1.0e-9, hyd.N_r),
+                                    q_i=at_top(1.0e-16, hyd.q_i), N_i=at_top(1.0e-6, hyd.N_i),
+                                    q_c=at_top(1.0e-16, hyd.q_c), q_g=at_top(0.0, hyd.q_g))
 
 
 @pytest.mark.parametrize("cfg", (S.MG2, S.MG2._replace(sed_cfl_substeps_trace=0.0), MorrisonConfig(morrison_flavor="sam")),
@@ -255,19 +255,20 @@ def _sizes_are_sound(cfg, before, out, rho=np.linspace(0.5, 1.0, NLEV)):
 
 
 def test_the_scheme_the_size_of_a_trace_does_not_move_the_column():
-    """Fewer flakes in a trace of snow fall faster: at the default that stays there; water closes and
-    mass and number stay together."""
+    """Fewer flakes in a trace of snow fall faster.  In MG2 the snow below then falls in three
+    sub-steps instead of two; at the default it does not notice.  Water closes, and mass and number
+    stay together (saturated over ice, so that the trace does not sublimate)."""
     change = {}
     for trace in (0.0, TRACE):
         cfg, seen = S.MG2._replace(sed_cfl_substeps_trace=trace), []
-        a, b = (S._scheme(cfg, change=lambda hyd, n=n: seen.append(_with_traces(n_s=n)(hyd)) or seen[-1])[0]
-                for n in (2.0e-10, 2.0e-9))
+        a, b = (S._scheme(cfg, change=lambda hyd, n=n: seen.append(_with_traces(n_s=n)(hyd)) or seen[-1],
+                          ice_saturated=True)[0] for n in (2.0e-10, 2.0e-8))
         for before, out in zip(seen, (a, b)):
             assert abs(_water_residual(out)) < 1.0e-14, _water_residual(out)
             _sizes_are_sound(cfg, before, out)
         change[trace] = float(jnp.abs(a.dq_s_dt - b.dq_s_dt).max() / jnp.abs(a.dq_s_dt).max())
     print(change)
-    assert change[0.0] > 1.0e-3 and change[TRACE] < 1.0e-2 * change[0.0], change
+    assert change[0.0] > 1.0e-2 and change[TRACE] < 1.0e-8, change
 
 
 def test_flag_deck_and_leaf_carry_the_trace():
