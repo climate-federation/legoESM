@@ -3321,8 +3321,9 @@ the actual surface buoyancy flux $B_f$
 $h$ is limited by the Monin--Obukhov depth $u_*^3/(\kappa\,\max(-B_f,0))$
 through a smooth minimum (\texttt{monin\_obukhov\_limit=True}).
 The default boundary-layer structure is that of CVMix/MOM6
-(\texttt{bld\_structure="cvmix"}: surface-layer reference, interpolated
-first crossing, interface diffusivities).  \texttt{bld\_structure="legacy"}
+(\texttt{bld\_structure="cvmix"}: surface-layer reference, a factor
+$1-\varepsilon/2$ on $\mathrm{Ri}_b$, interpolated first crossing,
+interface diffusivities).  \texttt{bld\_structure="legacy"}
 selects the original structure, a sigmoid-weighted average of cell-centre
 depths around the crossing, which gives deeper boundary layers; results
 computed before the default moved used it.
