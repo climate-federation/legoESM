@@ -1,0 +1,127 @@
+"""Lat-lon GM/Redi: heat and salt content survive topography, partial cells and a moving surface."""
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+from legoesm.grids.latlon import create_latlon_grid
+from legoesm.ocean.dynamics.latlon_cgrid_operators import compute_face_masks
+from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
+from legoesm.ocean.physics.combined import OceanPhysicsConfig
+from legoesm.ocean.physics.convection.config import OceanConvectionConfig
+from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig, LateralMixingConfig
+from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
+    gm_redi_tracer_tendency_latlon)
+from legoesm.ocean.physics.surface_forcing.config import SurfaceForcingConfig
+from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
+from legoesm.ocean.state import LatLonCGridOceanConfig
+from legoesm.ocean.vertical import (
+    compute_layer_thickness, create_ocean_z_star, create_partial_cell_coordinate)
+
+jax.config.update("jax_enable_x64", True)
+SCHEMES = ("centered", "triads")
+FILL = {"T": 0.0, "S": 0.0}  # what a restart may hold below the sea floor
+
+
+@pytest.fixture(autouse=True)
+def fp64():
+    previous = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    yield
+    set_policy(previous)
+
+
+def _ocean(stepped):
+    """Closed basin with an island, tilted stratification and a sloping surface."""
+    n_lat, n_lon, nlev = 8, 12, 6
+    grid = create_latlon_grid(n_lat, n_lon)
+    zc = create_ocean_z_star(n_levels=nlev, H_max=3000.0, dz_surface=100.0, dz_deep=900.0)
+    rng = np.random.default_rng(3)
+    wet = np.ones((n_lat, n_lon))
+    wet[0] = wet[-1] = 0.0
+    wet[3:5, 5] = 0.0
+    depth = rng.uniform(400.0, 3000.0, wet.shape) if stepped else np.full(wet.shape, 3000.0)
+    if stepped:
+        zc = create_partial_cell_coordinate(zc, jnp.asarray(depth * wet))
+    active = np.asarray(zc.is_active) if stepped else wet[..., None] > 0
+    y, x = np.meshgrid(np.arange(n_lat), np.arange(n_lon), indexing="ij")
+    level = np.arange(nlev)
+    T = 20.0 - 3.0 * level + (0.4 * y + 0.2 * np.sin(x))[..., None] + 0.05 * rng.random((n_lat, n_lon, nlev))
+    S = 34.0 + 0.1 * level + (0.05 * y)[..., None] + 0.02 * rng.random((n_lat, n_lon, nlev))
+    eta = jnp.asarray(0.5 * np.cos(2 * np.pi * x / n_lon) * wet)
+    return grid, zc, jnp.asarray(wet), jnp.asarray(depth), eta, active, {
+        "T": jnp.where(active, T, FILL["T"]), "S": jnp.where(active, S, FILL["S"])}
+
+
+def _content_rate(tendency, h, grid, wet):
+    flux = np.asarray(tendency * h) * np.asarray(grid.area * wet)[..., None]
+    assert np.abs(flux).max() > 0
+    return flux.sum() / np.abs(flux).sum()
+
+
+@pytest.mark.parametrize("kappa_gm, kappa_redi", [(800.0, 800.0), (800.0, 300.0)])
+@pytest.mark.parametrize("complement", [False, True])
+@pytest.mark.parametrize("stepped", [True, False], ids=["stepped", "flat"])
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_tendency_conserves_content(scheme, stepped, complement, kappa_gm, kappa_redi):
+    grid, zc, wet, depth, eta, active, tr = _ocean(stepped)
+    u_mask, v_mask = compute_face_masks(wet, grid)
+    cfg = GMRediConfig(kappa_GM=kappa_gm, kappa_Redi=kappa_redi, slope_scheme=scheme,
+                       surface_complement=complement)
+
+    def rate(**kw):
+        return gm_redi_tracer_tendency_latlon(
+            tr["T"], tr["S"], eta, depth, grid, zc, cfg, mask=wet, u_mask=u_mask, v_mask=v_mask, **kw)
+
+    live = compute_layer_thickness(eta, depth, zc)
+    other = compute_layer_thickness(0.7 * eta, depth, zc)
+    for h, kw in ((live, {}), (other, {"layer_thickness": other})):
+        for d in rate(**kw):
+            assert np.isfinite(np.asarray(d)).all()
+            assert abs(_content_rate(d * active, h, grid, wet)) < 1e-12
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_gradient_is_finite_over_topography(scheme):
+    grid, zc, wet, depth, eta, active, tr = _ocean(True)
+    u_mask, v_mask = compute_face_masks(wet, grid)
+    cfg = GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme=scheme)
+
+    def loss(T, eta):
+        dT, _ = gm_redi_tracer_tendency_latlon(
+            T, tr["S"], eta, depth, grid, zc, cfg, mask=wet, u_mask=u_mask, v_mask=v_mask)
+        return jnp.sum((dT * active) ** 2)
+
+    for g in jax.grad(loss, argnums=(0, 1))(tr["T"], eta):
+        assert np.isfinite(np.asarray(g)).all() and np.abs(np.asarray(g)).max() > 0
+
+
+@pytest.mark.parametrize("ab2", [False, True], ids=["euler", "ab2"])
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_model_step_conserves_content(scheme, ab2):
+    """The model adds the tendency at the thickness the operator divided by."""
+    grid, zc, wet, depth, eta, active, tr = _ocean(True)
+    state = rest_state_latlon_cgrid_ocean(grid, zc, land_mask_override=wet, H_bathy_override=depth)
+    state = state._replace(eta=state.eta.replace(data=eta),
+                           **{n: state.T.replace(data=v) if n == "T" else state.S.replace(data=v)
+                              for n, v in tr.items()})
+    none = OceanPhysicsConfig(
+        vertical_mixing=VerticalMixingConfig(scheme="none"), lateral_mixing=LateralMixingConfig(scheme="none"),
+        convection=OceanConvectionConfig(scheme="none"), surface_forcing=SurfaceForcingConfig(scheme="none"),
+        shortwave_penetration=None)
+    cfg = LatLonCGridOceanConfig.from_flat(
+        K_h=0.0, K_v=0.0, use_conservation_fixer=False, enable_runtime_checks=False, physics=none,
+        outer_integrator="ab2" if ab2 else "forward_euler",
+        gm_redi=GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme=scheme))
+    m = LatLonCGridOceanModel(grid, zc, cfg)
+
+    def content(s):
+        h = compute_layer_thickness(s.eta.data, s.H_bathy.data, zc, min_water_column_m=cfg.min_water_column_m)
+        a = np.asarray(grid.area * wet)[..., None]
+        return np.array([np.sum(np.asarray(x.data * h) * a) for x in (s.T, s.S)] + [np.sum(np.asarray(h) * a)])
+
+    new = m.step(state, 600.0)
+    assert np.abs(np.asarray(new.eta.data - state.eta.data)).max() > 1e-4
+    np.testing.assert_allclose(content(new), content(state), rtol=2e-14)
