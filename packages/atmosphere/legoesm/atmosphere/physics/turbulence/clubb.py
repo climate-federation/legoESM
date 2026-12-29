@@ -827,7 +827,7 @@ class CLUBBConfig(NamedTuple):
     # liquid (this scheme's history); "cam6" = MIXED_HYDROMETEORS are diffused
     # with c_K10h * Kh_zm in every sub-step, as CAM does (diffuse_eddy_scalars).
     hydrometeor_mixing: str = "off"
-    # Whose reading of the levels near the ground is followed (LEVEL_FORMS):
+    # Which release is followed where the two differ (LEVEL_FORMS):
     # "release" = clubb_release, the library this port is tested against; "cesm" =
     # CLUBB_CESM r8099 (CESM 2.1 and 2.2), whose arrays keep a level under the
     # ground.  "cesm" (1) damps the heat and water fluxes in stable air by the length
@@ -835,7 +835,11 @@ class CLUBBConfig(NamedTuple):
     # lowest layer of 130 m the flux stays undamped; (2) gives the closure at the
     # ground the pressure of the lowest layer (compute_pdf_closure): at the surface
     # pressure that air is warmer and less often saturated, which changes the cloud
-    # fraction of the lowest layer and with it the water of a fog (0.7-1.7 times).
+    # fraction of the lowest layer and with it the water of a fog (0.7-1.7 times);
+    # (3) keeps the whole Gaussian tail of the cloud water (calc_cloud_frac_component),
+    # which the release cuts at five standard deviations.  Under a cloud base that is a
+    # trace of 1e-18 to 1e-11 kg/kg, but MG2 takes any layer above 1e-18 for cloud: rain
+    # then falls through 1e-4 of the cell, not the cloud's share, and evaporates less.
     levels: str = "release"
     # Where the kinetic energy lost to mixing and surface stress goes as heat
     # (FRICTION_HEATING_FORMS); the column's total is the same.  "local" = into the
@@ -2846,18 +2850,24 @@ def transform_pdf_chi_eta_component(tl, rsatl, rt, exner_in,
     return chi, crt, cthl, stdev_chi, stdev_eta, covar_chi_eta, corr_chi_eta
 
 
-def calc_liquid_cloud_frac_component(mean_chi, stdev_chi):
+def calc_liquid_cloud_frac_component(mean_chi, stdev_chi, whole_tail=False):
     """Liquid cloud fraction + cloud water of one PDF component (Gaussian CDF of chi).
 
     ``pdf_closure_module.F90:calc_liquid_cloud_frac_component``, with
     +-``max_num_stdevs`` truncation to the clear / fully-cloudy limits.
+    ``whole_tail``: CLUBB_CESM r8099's ``calc_cloud_frac_component``, the Gaussian
+    without a cut above ``chi_tol``, all or nothing below it.
     Returns ``(cloud_frac, rc)``.
     """
     mean_chi = jnp.asarray(mean_chi)
     stdev_chi = jnp.asarray(stdev_chi)
-    is_clear = (((jnp.abs(mean_chi) <= _EPS) & (stdev_chi <= _CHI_TOL))
-                | (mean_chi < -_MAX_NUM_STDEVS * stdev_chi))
-    is_full = mean_chi > _MAX_NUM_STDEVS * stdev_chi
+    if whole_tail:
+        is_clear = (stdev_chi <= _CHI_TOL) & (mean_chi < 0.0)
+        is_full = (stdev_chi <= _CHI_TOL) & (mean_chi >= 0.0)
+    else:
+        is_clear = (((jnp.abs(mean_chi) <= _EPS) & (stdev_chi <= _CHI_TOL))
+                    | (mean_chi < -_MAX_NUM_STDEVS * stdev_chi))
+        is_full = mean_chi > _MAX_NUM_STDEVS * stdev_chi
     # Double-where denominator guard (AD-safe in any precision). Where the PDF
     # component has resolvable width (``stdev_chi > floor``) the quotient uses
     # the true stdev (in float64 ``floor`` is below the reference 1e-100, so
@@ -2919,7 +2929,7 @@ def calc_pdf_liquid_cloud_frac(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
 
 
 def calc_pdf_liquid_cloud_frac_components(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
-                                          sat_liq=sat_mixrat_liq):
+                                          sat_liq=sat_mixrat_liq, whole_tail=False):
     """Per-component liquid cloud-fraction PDF closure (the full intermediates).
 
     Like :func:`calc_pdf_liquid_cloud_frac` but returns every per-component
@@ -2945,8 +2955,8 @@ def calc_pdf_liquid_cloud_frac_components(adg1, rtpthlp, rtm, thlm, exner, p_in_
     (chi_2, crt_2, cthl_2, schi_2, seta_2, _, corr_ce_2) = transform_pdf_chi_eta_component(
         tl_2, rsatl_2, adg1["rt_2"], exner, adg1["varnce_rt_2"], adg1["varnce_thl_2"], corr_2)
 
-    cf_1, rc_1 = calc_liquid_cloud_frac_component(chi_1, schi_1)
-    cf_2, rc_2 = calc_liquid_cloud_frac_component(chi_2, schi_2)
+    cf_1, rc_1 = calc_liquid_cloud_frac_component(chi_1, schi_1, whole_tail)
+    cf_2, rc_2 = calc_liquid_cloud_frac_component(chi_2, schi_2, whole_tail)
 
     cloud_frac = mf * cf_1 + (1.0 - mf) * cf_2
     rcm = jnp.maximum(0.0, mf * rc_1 + (1.0 - mf) * rc_2)
@@ -5963,7 +5973,7 @@ def _pdf_closure_on_grid(wm, rtm, thlm, um, vm, wp2, rtp2, thlp2,
         adg1["varnce_thl_1"], adg1["varnce_thl_2"], adg1["mixt_frac"])
     comp = calc_pdf_liquid_cloud_frac_components(
         adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
-        sat_liq=liquid_saturation(config))
+        sat_liq=liquid_saturation(config), whole_tail=level_form(config) == "cesm")
 
     xprcp = calc_pdf_xprcp_fluxes(adg1, comp, wm, rtm, thlm, um, vm, comp["rcm"])
     hom = calc_pdf_higher_order_moments(

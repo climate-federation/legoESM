@@ -1,7 +1,7 @@
 """Prognostic CLUBB against the original CESM 2.1 next to the ground (``CLUBBConfig.levels``).
 
 The CLUBB release inside CESM 2.1 and 2.2 (CLUBB_CESM r8099) keeps a level under the ground that clubb_release, the
-library the core is tested against, has dropped.  Two rules differ with it:
+library the core is tested against, has dropped.  Two rules differ with it, and one more between the releases:
 
 * stable air: where the turbulence length is short (< 60 m), the pressure damping of the heat and water fluxes grows,
   but not below 100 m.  r8099 reads length and height in the layer UNDER an interface.  The interface above a lowest
@@ -9,6 +9,9 @@ library the core is tested against, has dropped.  Two rules differ with it:
 * fog: the closure at the ground takes the lowest layer's pressure in r8099, the surface pressure in clubb_release.  At
   the surface pressure that air is warmer and less often saturated.  That lowers the lowest layer's mean cloud water and
   cloud fraction; divided by the smaller filled depth the fog's water comes out too low or too high.
+* under a cloud base: r8099 keeps the whole Gaussian tail of the cloud water, clubb_release cuts it at five standard
+  deviations.  MG2 takes a layer for cloud from 1e-18 kg/kg on, so the trace decides through which share of a cell the
+  rain falls.
 
 Fixture ``oracle_fixtures/clubb_cesm21_ground_call.npz``: sixteen land states of an unchanged CESM 2.1 run (January 1980;
 0-7 stable air, 8-15 fog) in front of the first CLUBB call of a physics step and what the original made of them
@@ -23,8 +26,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax.test_util import check_grads
+from scipy.special import erf
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_QSMALL
 from legoesm.atmosphere.physics.turbulence import clubb as C  # noqa: N812
 from tests.atmosphere.test_clubb_rcm_supersat_cesm21 import DT, call
 
@@ -61,6 +66,46 @@ def test_fog_holds_the_originals_water(calls):
     np.testing.assert_allclose(fog("cesm"), want, rtol=0.035)
     assert np.sum(np.abs(fog("cesm") / want - 1.0) < 0.005) >= 6
     assert np.max(fog("release") / want) > 1.3 and np.min(fog("release") / want) < 0.91
+
+
+def test_the_trace_under_a_cloud_base_is_the_originals(calls):
+    """Layers without condensate before the call: whether MG2 will take them for cloud afterwards."""
+    cloud = lambda q: np.asarray(q) >= MG2_QSMALL                                   # noqa: E731
+    want, fresh = cloud(FX["q_c_after"]), (FX["q_c"] < MG2_QSMALL) & (FX["p_half"][:, 1:] > 2.0e4)
+    wrong = {k: np.sum((cloud(FX["q_c"] + DT * np.asarray(calls[k][0].dq_c_dt)) != want)[fresh]) for k in calls}
+    trace = fresh & want & (FX["q_c_after"] < 1e-9)
+    print("layers", fresh.sum(), "cloudy in the original", want[fresh].sum(), "a trace", trace.sum(), "wrong", wrong)
+    assert trace.sum() > 10 and wrong["cesm"] <= 0.3 * wrong["release"]
+
+
+def test_the_cloud_of_a_component_is_the_fortrans():
+    """calc_cloud_frac_component (pdf_closure_module.F90 of CLUBB_CESM r8099), chi_at_sat = 0."""
+    rng = np.random.default_rng(3)
+    sd = 10.0 ** rng.uniform(-9.0, -2.5, 4000)
+    mean = sd * rng.uniform(-12.0, 12.0, 4000)
+    cf_ref = 0.5 * (1.0 + erf(mean / sd / np.sqrt(2.0)))
+    rc_ref = mean * cf_ref + sd * np.exp(-0.5 * (mean / sd) ** 2) / np.sqrt(2.0 * np.pi)
+    narrow = sd <= 1e-8                                                             # chi_tol
+    cf_ref, rc_ref = np.where(narrow, mean >= 0.0, cf_ref), np.where(narrow, np.maximum(mean, 0.0), rc_ref)
+    cf, rc = C.calc_liquid_cloud_frac_component(jnp.asarray(mean), jnp.asarray(sd), whole_tail=True)
+    np.testing.assert_allclose(cf, cf_ref, rtol=0.0, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(rc) / sd, rc_ref / sd, rtol=1e-12, atol=1e-14)
+    tail = ~narrow & (mean < -5.0 * sd) & (mean > -7.0 * sd)
+    _, cut = C.calc_liquid_cloud_frac_component(jnp.asarray(mean), jnp.asarray(sd))
+    assert tail.sum() > 100 and np.all(np.asarray(cut)[tail] == 0.0) and np.all(np.asarray(rc)[tail] > 0.0)
+    rest = ~narrow & (np.abs(mean) <= 5.0 * sd)
+    np.testing.assert_array_equal(np.asarray(rc)[rest], np.asarray(cut)[rest])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_slopes_of_the_whole_tail(dtype):
+    f = lambda m, s: sum(C.calc_liquid_cloud_frac_component(m, s, whole_tail=True))  # noqa: E731
+    for m, s in ((-1e-2, 1.1e-8), (-1e-2, 0.0), (0.0, 0.0), (10.0, 0.0), (-6e-4, 1e-4), (6e-4, 1e-4)):
+        assert np.all(np.isfinite(jax.grad(f, (0, 1))(jnp.asarray(m, dtype), jnp.asarray(s, dtype)))), (m, s)
+    if dtype == np.float64:
+        for z in (-6.0, -4.0, 0.3, 6.0):                                            # in units of the width
+            check_grads(lambda m, s: 1e4 * C.calc_liquid_cloud_frac_component(1e-4 * m, 1e-4 * s, True)[1],
+                        (jnp.asarray(z), jnp.asarray(1.0)), order=2, modes=("rev",), rtol=1e-4, atol=1e-9)
 
 
 def test_friction_heat_is_spread_as_the_original_does():

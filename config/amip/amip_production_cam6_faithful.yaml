@@ -108,7 +108,7 @@ clubb_host_thetal_form: cam21
 clubb_friction_heating: column         # evenly over the mixed column, not into the layer that lost the wind energy
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
 clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
-clubb_levels: cesm                     # levels near the ground read as in CESM's CLUBB: heat flux in stable air, fog water
+clubb_levels: cesm                     # as in CESM's CLUBB: heat flux in stable air, fog water, trace of cloud under a base
 
 # ---- deep convection --------------------------------------------------------
 positivity_after_zm: true              # conservative positivity where CAM runs qneg3
