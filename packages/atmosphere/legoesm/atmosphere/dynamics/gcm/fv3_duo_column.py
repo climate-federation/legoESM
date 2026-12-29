@@ -852,8 +852,10 @@ class FV3DuoColumnModel:
             # KNOWN DIFFERENCE from FV3, whose update leaves this energy in
             # the air (its GFDL microphysics carries the heat of falling
             # rain itself, do_sedi_heat): the energy of water moved INSIDE
-            # the column comes back as uniform heat, the way CAM's fixer
-            # window covers its mass adjustment (physpkg.F90:1553, :1603)
+            # the column comes back as uniform heat.  CAM's fixer returns it
+            # one step later (its start energy is saved before the mass
+            # adjustment, physpkg.F90:1553, :1603).  MEASURED on the CAM6
+            # deck, C24 L32, 5 days from ERA5: +0.11 W/m^2 created
             ci = slice(self.ng, self.ng + self.n)
             internal, surface_energy = self._water_move_energy(
                 cols, faces["state"]["delp"][:, ci, ci],
