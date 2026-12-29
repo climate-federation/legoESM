@@ -6,8 +6,9 @@ copy of them (T - 25 K, cloud ice and snow where there is cloud water) and a fro
 copy (T - 60 K, below the -40 C homogeneous-freezing threshold, same ice/snow) for four
 switch-off configurations, and stores every output leaf.  The test
 ``tests/atmosphere/microphysics/unit/test_morrison_switch_off_golden.py`` compares
-them to 1e-10 of each array's maximum.  Regenerating this file is itself a reviewed change: run it at the
-commit recorded in the fixture meta and report the diff of the arrays.
+them bit for bit on the CPU and jaxlib recorded in the meta, to 1e-10 of each array's maximum
+elsewhere.  Regenerating this file is itself a reviewed change: report the diff of the arrays and
+name its cause in the test.
 
 Usage::
 

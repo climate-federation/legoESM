@@ -88,6 +88,7 @@ _CLUBB_CONFIG_SCALAR_FIELDS = frozenset({
     "saturation_formula", "sat_gfdl_floor_sharpness_per_K",
     "mixing_length_thvm", "host_thetal_form", "rcm_supersat", "rcm_supersat_rel_width",
     "hydrometeor_mixing", "levels", "friction_heating",
+    "surface_stress",  # static str dispatch (surface_stress_form), no __param_spec__
 })
 
 
