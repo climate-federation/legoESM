@@ -2783,7 +2783,8 @@ def adaptive_implicit_vertical_momentum_advection(
         Velocity at the momentum point (u-face or v-face).
     w_half : array, shape ``(..., nlev+1)``
         Vertical velocity on interfaces at the same momentum point,
-        positive up, zero at surface and bottom.
+        positive up, zero at surface and bottom.  ``"nemo_advective"`` uses
+        ``w_area_half / face_area`` instead.
     h : array, shape ``(..., nlev)``
         Layer thickness at the momentum point.
     dt : float
@@ -2794,13 +2795,35 @@ def adaptive_implicit_vertical_momentum_advection(
     face_active : array | None, shape ``(..., nlev)``
         Per-level face-activity mask (1 = wet, 0 = below seafloor).
     explicit_scheme : str
-        ``"upwind"`` = flux form, for horizontal terms in flux form;
-        ``"upwind_advective"`` = ``-w du/dz`` in both shares, for the
-        vector-invariant horizontal terms.
+        ``"upwind"``, ``"nemo_up3"`` = flux form, for horizontal terms in flux
+        form; ``"upwind_advective"``, ``"nemo_advective"`` = ``-w du/dz`` in
+        both shares, for the vector-invariant horizontal terms.  The two NEMO
+        names take ``dynadv_up3`` or ``dynzad`` as the explicit share.
+
+    Known differences of ``"nemo_advective"`` from NEMO 5 (``ln_dynadv_vec`` +
+    ``ln_zad_Aimp``, dynzdf.F90:233-251):
+
+    - NEMO's implicit rows take ``w`` at the layer's centre over the distance of
+      the layer centres; here ``w`` at the interface over the layer thickness, as
+      in ``dynzad``: the column sum of the term stays that of the explicit share,
+      and mixing can only take kinetic energy out.  Equal for constant ``w`` in
+      equal layers, except where the water enters the first or last level: there
+      this form is twice NEMO's.
+    - NEMO couples the last wet level to the zero in the rock; here that
+      interface is closed.
+    - NEMO's RK3 split takes ``|w| dt`` over the distance of the layer centres and
+      starts at 0.8 (less with a horizontal current); this one takes the larger of
+      what a layer receives and gives up vertically and starts at ``cu_min``.
     """
     nlev = u.shape[-1]
     if nlev < 2:
         return u
+    if explicit_scheme == "nemo_advective":
+        if w_area_half is None or face_area is None:
+            raise ValueError(
+                "explicit_scheme='nemo_advective' needs w_area_half and face_area")
+        # NEMO's e1e2t-weighted w: in the split and in both shares.
+        w_half = w_area_half / jnp.maximum(face_area, 1.0e-10)
 
     inv_h = 1.0 / jnp.maximum(h, _H_FLOOR)
     # Per-cell vertical (outflow) Courant number: the upward outflow
@@ -2813,12 +2836,15 @@ def adaptive_implicit_vertical_momentum_advection(
     # CFL is governed separately by dt and the grid spacing.)
     w_top = w_half[..., :-1]
     w_bot = w_half[..., 1:]
-    if explicit_scheme == "upwind_advective":
-        # -w du/dz: a level changes with the water it receives, so its bound
-        # is the inflow (from below and from above).
-        cu_cell = dt * (jnp.maximum(w_bot, 0.0) - jnp.minimum(w_top, 0.0)) * inv_h
-    else:
-        cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+    advective = explicit_scheme in ("upwind_advective", "nemo_advective")
+    cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+    if advective:
+        # -w du/dz: upwind, a level changes with the water it receives, so its
+        # bound is the inflow (from below and from above); the centred dynzad
+        # uses the outflow interfaces as well and needs the larger of the two.
+        inflow = dt * (jnp.maximum(w_bot, 0.0) - jnp.minimum(w_top, 0.0)) * inv_h
+        cu_cell = (jnp.maximum(cu_cell, inflow) if explicit_scheme == "nemo_advective"
+                   else inflow)
 
     # Interface Courant number = max over the two adjacent cells
     # (interior interfaces 1..nlev-1); pad the surface/bottom interfaces
@@ -2847,11 +2873,8 @@ def adaptive_implicit_vertical_momentum_advection(
         )
     elif explicit_scheme == "nemo_advective":
         # NEMO ln_dynadv_vec + ln_zad_Aimp: dynzad (centered advective, full u)
-        # on the explicit share of the e1e2t-weighted w; the implicit share
-        # goes to the upwind solve below, as dynzdf does with wi.
-        if w_area_half is None or face_area is None:
-            raise ValueError(
-                "explicit_scheme='nemo_advective' needs w_area_half and face_area")
+        # on the explicit share; the implicit share goes to the upwind solve
+        # below, also as -w du/dz.
         tend_exp = nemo_advective_vertical_momentum_advection(
             u, (1.0 - zcff) * w_area_half, h, face_area, face_active=face_active,
             bottom_face_mask_mode=bottom_face_mask_mode,
@@ -2866,7 +2889,7 @@ def adaptive_implicit_vertical_momentum_advection(
     # Implicit part: unconditionally-stable backward-Euler upwind solve.
     return implicit_vertical_advection_ocean(
         u_exp, w_imp, h, dt, face_active=face_active,
-        advective=explicit_scheme == "upwind_advective",
+        advective=advective,
     )
 
 

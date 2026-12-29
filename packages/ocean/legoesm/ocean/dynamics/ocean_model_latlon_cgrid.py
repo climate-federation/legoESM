@@ -10693,7 +10693,7 @@ class LatLonCGridOceanModel:
             elif _vertical_scheme == "nemo_advective":
                 # NEMO dynzad on the FULL velocity with e1e2t-weighted w at the
                 # faces (same construction as the in-tendency nemo_advective
-                # branch); Courant split from the plain face w.
+                # branch), also in the Courant split and the implicit share.
                 _area_w = _grid.area_T[..., jnp.newaxis] * w_baro
                 _zad_mask = getattr(_cfg_b, "zad_bottom_face_mask", "min_rule")
                 u_adv = adaptive_implicit_vertical_momentum_advection(
