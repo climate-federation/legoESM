@@ -36,12 +36,12 @@ import equinox as eqx
 
 from legoesm.land.surface_params import LandSurfaceParams, woody_share
 from legoesm.land.param_providers import PFTParamProvider
-from legoesm.land.canopy.config import CanopyLandParams
+from legoesm.land.canopy.config import LITTER_PERSISTENCE_DAYS, CanopyLandParams
 from legoesm.land.soil_albedo import (
     soil_albedo_bounds, soil_albedo_broadband, wet_soil_albedo)
 from legoesm.land.pedotransfer import cosby_hydraulic_params
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
-from legoesm.land.global_surface_data import interp_monthly
+from legoesm.land.global_surface_data import decaying_maximum_monthly, interp_monthly
 
 from legoesm.land.boundary_data._internals import (
     CI_DEFAULT, ALF_DEFAULT,
@@ -53,7 +53,6 @@ from legoesm.land.boundary_data._internals import (
     THETA_TOP_DEFAULT,
     annual_leaf_area,
     leaf_mixture,
-    litter_leaf_area,
     pft_lookup_arrays,
     plant_lookup_arrays,
     cover1d,
@@ -150,7 +149,8 @@ def build_canopy_params(
     htop_m = np.asarray(interp_monthly(gsd.htop_monthly, jnp.asarray(float(day_of_year))))
     sai_m = np.asarray(interp_monthly(gsd.sai_monthly, jnp.asarray(float(day_of_year))))
     hbot_m = np.asarray(interp_monthly(gsd.hbot_monthly, jnp.asarray(float(day_of_year))))
-    litter_m = np.asarray(litter_leaf_area(gsd.lai_monthly, jnp.asarray(float(day_of_year))))
+    litter_m = np.asarray(decaying_maximum_monthly(
+        jnp.nan_to_num(gsd.lai_monthly), jnp.asarray(float(day_of_year)), LITTER_PERSISTENCE_DAYS))
     cols = np.arange(ncol)
     LAI = lai_m[cols, dom]
     SAI = sai_m[cols, dom]

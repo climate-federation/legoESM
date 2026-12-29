@@ -715,6 +715,17 @@ def interp_monthly(field: jnp.ndarray, day_of_year: jnp.ndarray) -> jnp.ndarray:
     return field[idx[lo]] * (1.0 - w) + field[idx[hi]] * w
 
 
+def decaying_maximum_monthly(field: jnp.ndarray, day_of_year: jnp.ndarray, decay_days: float) -> jnp.ndarray:
+    """Running maximum that decays over ``decay_days``, ``acc = max(x, acc exp(-dt / decay_days))``,
+    of a 12-month climatology repeated year after year.
+
+    ``x`` is :func:`interp_monthly`, so its peaks are the mid-month values: the result is the largest of
+    the value of the day and of the past year's twelve, each decayed over the time since."""
+    age = jnp.mod(day_of_year - jnp.asarray(_MONTH_CENTRES, dtype=field.dtype), 365.0)  # coeff-ok: days per calendar year (monthly-climatology wrap)
+    past = field * jnp.exp(-age / decay_days).reshape((-1,) + (1,) * (field.ndim - 1))
+    return jnp.maximum(interp_monthly(field, day_of_year), jnp.max(past, axis=0))
+
+
 # ===========================================================================
 # v1-only tile collapse (§10a)
 # ===========================================================================

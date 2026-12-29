@@ -28,10 +28,10 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.land.param_providers import PFTParamProvider
-from legoesm.land.canopy.config import CanopyLandParams, PlantTiles
+from legoesm.land.canopy.config import LITTER_PERSISTENCE_DAYS, CanopyLandParams, PlantTiles
 from legoesm.land.soil_albedo import (
     soil_albedo_bounds, soil_albedo_broadband, wet_soil_albedo)
-from legoesm.land.global_surface_data import interp_annual, interp_monthly
+from legoesm.land.global_surface_data import decaying_maximum_monthly, interp_annual, interp_monthly
 
 from legoesm.land.boundary_data._internals import (
     CI_DEFAULT, ALF_DEFAULT,
@@ -39,7 +39,7 @@ from legoesm.land.boundary_data._internals import (
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_VEG, RZ0M_BARE,
     GLACIER_ALB_VIS, GLACIER_ALB_NIR, GLACIER_ALBEDO_DEFAULT,
-    annual_leaf_area, leaf_mixture, litter_leaf_area, pft_lookup_arrays, plant_lookup_arrays,
+    annual_leaf_area, leaf_mixture, pft_lookup_arrays, plant_lookup_arrays,
 )
 from legoesm.land.boundary_data.builders import dominant_pft_index, glacier_mask
 from legoesm.land.boundary_data.gap_fill import (
@@ -338,8 +338,10 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
         return m
 
     LAI = _monthly_dom(pre.lai_monthly)
-    litter = litter_leaf_area(
-        pre.lai_monthly if pre.dom_idx is not None else _select_dom_monthly(pre.lai_monthly, dom_idx), doy)
+    # The litter of the leaves outlives them, as at the flux towers (ec_site).
+    litter = decaying_maximum_monthly(jnp.nan_to_num(
+        pre.lai_monthly if pre.dom_idx is not None else _select_dom_monthly(pre.lai_monthly, dom_idx)),
+        doy, LITTER_PERSISTENCE_DAYS)
     hc_surf = _monthly_dom(pre.htop_monthly)
     SAI = _monthly_dom(pre.sai_monthly)
     hbot_surf = _monthly_dom(pre.hbot_monthly)
