@@ -2654,7 +2654,7 @@ _FESOM_WIRED_DESTS = frozenset({
     "forcing_ramp_days",
     # B4 — prognostic sea ice (legoESM ice, free-drift, 1 category):
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
-    "ice_ocean_heat_coeff", "ice_pack_drag", "ice_thermo_sw_trans", "ice_lead_freeze_source",
+    "ice_ocean_heat_coeff", "ice_pack_drag", "ice_transport", "conserve_volume", "conserve_volume_target", "ice_thermo_sw_trans", "ice_lead_freeze_source",
     # B4 — SSS restoring, both channels: water_flux (NEMO nn_sssr=2) enters
     # via fw.restoring, tracer is the post-step edit through
     # with_surface_salinity:
@@ -2681,7 +2681,7 @@ _FESOM_WIRED_DESTS = frozenset({
 _FESOM_FORCED_ONLY_DESTS = (
     "dm2dc", "sw_rgb_chl", "chl_file",
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
-    "ice_ocean_heat_coeff", "ice_pack_drag", "ice_thermo_sw_trans", "ice_lead_freeze_source",
+    "ice_ocean_heat_coeff", "ice_pack_drag", "ice_transport", "conserve_volume", "conserve_volume_target", "ice_thermo_sw_trans", "ice_lead_freeze_source",
     "sss_restore", "sss_restore_channel", "sss_restore_tau_days",
     "sss_restore_bound_mmday", "sss_restore_file",
     "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_under_ice", "sss_restore_top_cell", "sss_restore_regions",
@@ -6884,6 +6884,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(namelist_cfg overrides the 1.4e-3 reference value) "
                         "and 5.0e-3 ocean-ice. Applied as ONE set because "
                         "that is how the oracle calibrates them.")
+    p.add_argument("--ice-transport", default=None, choices=["advect", "none"],
+                   help="Override SeaIceConfig.transport for --prognostic-sea-ice on grids that "
+                        "support it (unset = grid default). 'none' keeps the ice drift velocity "
+                        "but does not move the pack (volume-leak bisection, Dec 2026).")
     p.add_argument("--ice-pack-drag", type=float, default=None,
                    help="Free-drift internal-stress stand-in: ice-ocean drag C_oi*(1 + K*conc^8) with this K "
                         "(0/None = plain free drift). Slows the compact pack (conc > ~0.85) toward observed drift "
@@ -7716,6 +7720,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "trajectory is bit-identical with the flag off. "
                         "Sign: POSITIVE = INTO the Arctic. tripole / latlon "
                         "host-loop runs only.")
+    p.add_argument("--conserve-volume-target", default="ice_only", choices=["ice_only", "applied"],
+                   help="With --conserve-volume: 'ice_only' (default, OMIP nn_fwb=1-like) lets the ocean volume "
+                        "change only by the ice-ocean water exchange (P-E+R net zero, consistent with the salt-side "
+                        "normalisation); 'applied' follows the raw applied P-E+R+ice.")
+    p.add_argument("--conserve-volume", action="store_true",
+                   help="Global volume constraint on the free surface: after each ocean step add a uniform "
+                        "eta increment so that sum(area*d eta) equals the applied surface freshwater volume "
+                        "(P-E+R+ice[+restoring]). Closes the ~2-3 Sv non-flux volume loss of the free-surface "
+                        "step found in the Dec 2026 bisection (NEMO nn_fwb-like). Default off = bit-identical.")
     p.add_argument("--no-normalize-freshwater", action="store_true",
                    help="EXPLICITLY disable the global surface-freshwater "
                         "normalization the latlon/tripole/mpas setups enable "
@@ -9432,6 +9445,9 @@ def main() -> int:
         _cat_str = (f" n_categories={_n_cat} itd={_itd_remap!r}"
                     f" ridging={'ON' if _ridging_on else 'off'}"
                     if _n_cat > 1 else "")
+        if getattr(args, "ice_transport", None):
+            ice_config = ice_config._replace(transport=args.ice_transport)
+            print(f"[setup] prognostic ice: transport override -> {args.ice_transport!r}", flush=True)
         print(f"[setup] PROGNOSTIC SEA ICE (ice-substeps={getattr(args, 'ice_substeps', 1)}): step_sea_ice dynamics={_ice_dyn!r} "
               f"transport={_transport!r} brine=ON (S_ice_new="
               f"{_brine.S_ice_new:.1f} PSU) on {app_grid_type} shape {ice_shape}"
@@ -10852,6 +10868,21 @@ def main() -> int:
                       f"R={_Rn:+.4f} ice={_Ic:+.4f} net(P-E+R+ice)="
                       f"{_P - _E + _Rn + _Ic:+.4f} Sv (raw pre-normalize, "
                       f"area-wtd over wet)", flush=True)
+                try:   # volume budget: ocean (sum area*eta) and ice (water-equivalent) reservoirs at this step
+                    _eta_v = float((np.asarray(state.eta.data) * _Ab * _wb).sum())
+                    _hi = getattr(ice_state, "h_ice", None); _ci = getattr(ice_state, "concentration", None)
+                    if _hi is not None and _ci is not None:
+                        _hv = np.asarray(_hi.data) * np.asarray(_ci.data)
+                        if _hv.ndim == _Ab.ndim + 1:
+                            _hv = _hv.sum(-1)
+                        _rr = float(getattr(ice_config, "rho_ice", 917.0)) / 1025.0
+                        _ice_v = float((_hv * _Ab * _wb).sum()) * _rr
+                    else:
+                        _ice_v = float("nan")
+                    print(f"[volbudget] step={step} day={step * dt / 86400.0:.3f} ocean_eta_vol={_eta_v:.7e} m3 "
+                          f"ice_vol_weq={_ice_v:.7e} m3 sum={_eta_v + _ice_v:.7e} m3", flush=True)
+                except Exception as _e:
+                    print(f"[volbudget] skipped: {_e}", flush=True)
                 # PER-BAND split (2026-08-19). The SO freshwater budget probe
                 # localised the missing Antarctic summer fresh layer to the
                 # runoff+ice channel (NEMO: 16.7e-6 kg/m2/s of a 30.4 total,
@@ -11056,8 +11087,29 @@ def main() -> int:
                         freshwater=(_fw_restore if sf.freshwater is None
                                     else sf.freshwater + _fw_restore))
             state = _ensure_sharded_state(state)
+            _cv_on = bool(getattr(args, "conserve_volume", "conserve_volume_target", False)) and fw is not None
+            _cv_eta_prev = _ensure_global_state(state).eta.data if _cv_on else None
             _h_old_bgc = _bgc.before_step(state) if _bgc is not None else None
             state = _ocean_step(state, sf, fw, _t_sec)
+            if _cv_on:
+                # Global volume constraint (NEMO nn_fwb-like, generalised to the numerical leak): the
+                # free-surface step loses ~2-3 Sv beyond the applied flux (Dec 2026 bisection).  Add the
+                # difference back as a UNIFORM eta increment so sum(area*eta) follows the applied flux exactly.
+                from legoesm.ocean.freshwater import net_freshwater_flux as _cv_nff
+                _cv_state = _ensure_global_state(state)
+                _cv_lm = jnp.asarray(_cv_state.land_mask.data)
+                _cv_A = jnp.asarray(grid.area) * _cv_lm
+                _cv_rho0 = float(getattr(getattr(model, "config", None), "rho_0", 1025.0))
+                _cv_src = (fw.ice_fw if getattr(args, "conserve_volume_target", "ice_only") == "ice_only" else _cv_nff(fw))
+                _cv_dV_flux = dt * jnp.sum(_cv_src * _cv_A) / _cv_rho0
+                _cv_dV_model = jnp.sum((_cv_state.eta.data - _cv_eta_prev) * _cv_A)
+                _cv_corr = (_cv_dV_flux - _cv_dV_model) / jnp.sum(_cv_A)
+                _cv_eta = _cv_state.eta.data + _cv_corr * _cv_lm
+                state = _ensure_sharded_state(_cv_state._replace(eta=_cv_state.eta.replace(data=_cv_eta)))
+                args._cv_acc = getattr(args, "_cv_acc", 0.0) + float(_cv_corr)
+                if step == 1 or step % max(1, int(round(86400.0 / float(dt)))) == 0:
+                    print(f"[volfix] step={step} day={step * dt / 86400.0:.2f} uniform eta correction this step "
+                          f"{float(_cv_corr) * 86400.0 / float(dt) * 1e3:+.4f} mm/day; cumulative {args._cv_acc:+.5f} m", flush=True)
         if _bgc is not None:
             _bgc.after_step(_h_old_bgc, _ensure_global_state(state), sf, ice_state, dt, step)
         if _gw_acc is not None:
