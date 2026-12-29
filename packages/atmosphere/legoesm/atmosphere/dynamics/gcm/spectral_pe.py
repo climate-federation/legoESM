@@ -2499,9 +2499,9 @@ class SpectralPrimitiveEquationModel:
         are unchanged. A fixed-lid hybrid coordinate, fp64, mass anchoring
         and energy_fixer=True are required. Water/physics and additional
         post-step filters are not yet supported. The physical sponge is
-        split symmetrically. Global mass, passive tracer mass and energy
-        are projected at stages (tangent projection) and after the step;
-        accuracy must be assessed against this same conservative ODE.
+        split symmetrically; mass, tracers, torque-aware axial momentum and
+        energy are restored once at the endpoint, in that order. Explicit
+        wind with implicit waves can amplify, so large steps rely on diffusion.
         Tracer range preparation is a finite spatial change, distinct from
         temporal order on smooth positive prepared states. Initialize eagerly
         at each fixed Python-float dt before using an outer jit/grad wrapper.
@@ -2554,15 +2554,9 @@ class SpectralPrimitiveEquationModel:
                                      self._sponge_factor, self._sponge_factor_T, self._target_mass)
 
     def hybrid_implicit_tendency(self, state):
-        """The conservative ODE integrated by step_hybrid_implicit.
+        """Physical stages, with resolved passive forcing and diffusion.
 
-        Passive-tracer hyperdiffusion is evaluated as a tendency, using the
-        same SH generator and resolved range as the old exponential post-filter.
-        Tracers must start in that range (prepare_hybrid_tracers); all tracer
-        tendencies are projected, including when diffusion is zero. The invariant
-        projection's differential removes spatial global budget residuals.
-        This ODE is exposed so a short explicit step can be an independent
-        time-integration reference without changing its energy convention.
+        Global invariant restoration is applied only after the full step.
         """
         raw = spectral_pe_tendencies(state, self.grid, self.sigma_coord, self.config)
         if state.tracers:
@@ -2582,7 +2576,7 @@ class SpectralPrimitiveEquationModel:
                 resolved = sh_synthesis_3d(self.grid, dq_hat)
                 tracers[name] = d.replace(data=resolved) if hasattr(d, 'replace') else resolved
             raw = raw._replace(tracers=tracers)
-        return jax.jvp(lambda post: self._hybrid_project(state, post), (state,), (raw,))[1]
+        return raw
 
     def prepare_hybrid_tracers(self, state):
         """Project passive tracers into the SH range and restore their mass.
@@ -2624,27 +2618,60 @@ class SpectralPrimitiveEquationModel:
             post = post._replace(tracers=tracers)
         return post
 
-    def _hybrid_project(self, pre, post, target_mass=None):
-        """Restore the three canonical global invariants without clipping."""
+    def _hybrid_aam_torque(self, state):
+        """Axial AAM [kg m2/s] and eastward mountain torque [N m]."""
+        from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
+        grid, coord = self.grid, self.sigma_coord
+        u_cos, _ = uv_from_vordiv_3d(grid, state.vor_hat.data, state.div_hat.data)
+        u = u_cos / grid.cos_lat[:, None, None]
+        ps = jnp.exp(sh_synthesis(grid, state.lnps_hat.data))
+        dp = coord.layer_thickness_dp(ps)
+        aam = jnp.sum(aam_column_from_layer_mass(u, dp, grid.grid_lat,
+            grid.grid_area, grid.radius, g=self.config.g, omega=grid.omega))
+        # Eastward torque on air: -integral(ps * d(phis)/dlon) / g.
+        slope = sh_synthesis(grid, 1j*grid.ms*state.phis_hat.data)
+        torque = -jnp.sum(ps*slope*grid.grid_area)/self.config.g
+        return aam, torque
+
+    def _hybrid_restore_aam(self, pre, post, dt):
+        """FV3 consv_am: one barotropic solid rotation, including mountain torque.
+
+        Same restoration as neural_conservation.conserve_native_totals;
+        unit-rotation winds come from the model's own spectral synthesis.
+        Diffusion/sponge are internal stresses; their net AAM loss returns here.
+        """
+        from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
+        grid = self.grid
+        a0, t0 = self._hybrid_aam_torque(pre)
+        a1, t1 = self._hybrid_aam_torque(post)
+        mode = ((grid.ls == 1)&(grid.ms == 0)).astype(post.vor_hat.data.dtype)[:, None]
+        unit_u, _ = uv_from_vordiv_3d(grid, mode, jnp.zeros_like(mode))
+        unit_u = unit_u/grid.cos_lat[:, None, None]
+        ps = jnp.exp(sh_synthesis(grid, post.lnps_hat.data))
+        dp = self.sigma_coord.layer_thickness_dp(ps)
+        response = jnp.sum(aam_column_from_layer_mass(unit_u, dp, grid.grid_lat,
+            grid.grid_area, grid.radius, g=self.config.g, omega=0.))
+        increment = (a0 + dt*(t0+t1)/2. - a1)/response
+        return post._replace(vor_hat=post.vor_hat.replace(data=post.vor_hat.data+mode*increment))
+
+    def _hybrid_project(self, pre, post, target_mass=None, dt=0.):
+        """Restore mass, passive mass, torque-aware AAM, then energy."""
+        post = post._replace(phis_hat=pre.phis_hat)
         post = self._apply_mass_fixer(post, self.compute_mass(pre) if target_mass is None else target_mass)
         post = self._hybrid_restore_passive_mass(pre, post)
-        return self._apply_energy_fixer(pre, post)._replace(phis_hat=pre.phis_hat)
+        post = self._hybrid_restore_aam(pre, post, dt)
+        return self._apply_energy_fixer(pre, post)
 
     @partial(jax.jit, static_argnums=(0,))
     def _hybrid_step_jit(self, state, dt, operator, inverse, sponge, sponge_T, target_mass):
         from legoesm.timestepping.semi_implicit import rosenbrock3_step, ROSENBROCK3_GAMMA
         def half_sponge(s):
-            if sponge is None:
-                return s
-            return self._hybrid_project(s, apply_sponge_filter(s, sponge, sponge_T))
+            return s if sponge is None else apply_sponge_filter(s, sponge, sponge_T)
         start = half_sponge(self.prepare_hybrid_tracers(state))
         result = rosenbrock3_step(start, self.hybrid_implicit_tendency, dt, operator.apply,
                                  lambda v: operator.solve(v, ROSENBROCK3_GAMMA*dt, inverse))
-        result = self._hybrid_project(start, result)
-        # The canonical conserving borrow handles negative tracer roundoff;
-        # any finite global tracer mass is restored after this local repair.
         result = self._apply_tracer_positivity(half_sponge(result))
-        return self._hybrid_project(state, result, target_mass)
+        return self._hybrid_project(state, result, target_mass, dt)
 
     def step(
         self,

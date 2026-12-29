@@ -4,6 +4,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from legoesm.atmosphere.dynamics.gcm import spectral_pe as pe
+from legoesm.timestepping.ssp_rk54 import ssp_rk54_step
 from legoesm.core.field import Field
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.gaussian import create_gaussian_grid
@@ -19,8 +20,8 @@ def precision():
     set_policy(previous)
 
 
-def setup():
-    grid, coord = create_gaussian_grid(5), bench.levels(jnp.float64)
+def setup(resolution=5):
+    grid, coord = create_gaussian_grid(resolution), bench.levels(jnp.float64)
     q = jnp.full((grid.n_lat, grid.n_lon, coord.n_levels), .001)
     state = pe.isothermal_rest_state_spectral(grid, coord, perturbation_amplitude=.1,
                                                tracers={bench.TRACER: Field(q, name=bench.TRACER)})
@@ -118,7 +119,7 @@ def test_passive_diffusion_uses_the_same_resolved_eigenvalue():
     np.testing.assert_allclose(actual, -anomaly/1800., atol=2.e-18, rtol=2.e-11)
 
 
-def test_reference_cancellation_also_holds_for_projected_ode():
+def test_reference_cancellation_of_physical_stage_tendency():
     model, _ = setup()
     grid, coord = model.grid, model.sigma_coord
     # Rotation belongs to the explicit residual, not the gravity-wave block.
@@ -187,9 +188,9 @@ def test_step_prepares_unresolved_passive_tracer_without_losing_mass():
 
 
 def test_flat_unforced_axial_angular_momentum_closes():
-    """Strict regression: currently RED; this blocks production acceptance."""
+    """Flat T21 products are resolved; axial AAM must close."""
     from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
-    model, state = setup()
+    model, state = setup(21)
     model.config = model.config._replace(sponge_tau=0., sponge_del2_nu_top_m2s=0.)
     grid, coord = model.grid, model.sigma_coord
     low = ((grid.ls == 2)&(grid.ms == 1)).astype(jnp.complex128)
@@ -251,3 +252,106 @@ def test_resolved_tracer_against_small_grid_explicit_control():
         tails.append(float(jnp.linalg.norm(tail)/jnp.linalg.norm(q)))
     print('explicit60/implicit300 tracer unresolved fractions', tails, flush=True)
     assert max(tails) < 5.e-12
+
+
+def test_rotation_is_barotropic_solid_body_and_repairs_aam():
+    model, state = setup(21)
+    grid, coord = model.grid, model.sigma_coord
+    mode = ((grid.ls == 1)&(grid.ms == 0)).astype(jnp.complex128)[:, None]
+    u, v = pe.uv_from_vordiv_3d(grid, mode, jnp.zeros_like(mode))
+    ratio = u[..., 0]/grid.cos_lat[:, None]**2
+    np.testing.assert_allclose(ratio, jnp.mean(ratio), rtol=2.e-13)
+    np.testing.assert_array_equal(v, jnp.zeros_like(v))
+    bad = state._replace(vor_hat=state.vor_hat.replace(data=state.vor_hat.data+mode*1.e-6))
+    a0,_ = model._hybrid_aam_torque(state)
+    ab,_ = model._hybrid_aam_torque(bad)
+    assert abs(float(ab/a0-1)) > 1.e-3
+    restored = model._hybrid_restore_aam(state, bad, 300.)
+    ar,_ = model._hybrid_aam_torque(restored)
+    assert abs(float(ar/a0-1)) < 5.e-15
+    delta = restored.vor_hat.data-bad.vor_hat.data
+    np.testing.assert_allclose(delta, -mode*jnp.ones((1,coord.n_levels))*1.e-6, rtol=1.e-12, atol=1.e-20)
+
+
+def test_mountain_torque_budget_and_planted_omissions(monkeypatch):
+    model, state = setup(21)
+    model.config = model.config._replace(sponge_del2_nu_top_m2s=0.)
+    grid = model.grid
+    terrain = ((grid.ls == 2)&(grid.ms == 1)).astype(jnp.complex128)
+    state = state._replace(phis_hat=state.phis_hat.replace(data=terrain*1.e4),
+        lnps_hat=state.lnps_hat.replace(data=state.lnps_hat.data+1j*terrain*.001))
+    a0, t0 = model._hybrid_aam_torque(state)
+    after = model.step_hybrid_implicit(state, 300.)
+    a1, t1 = model._hybrid_aam_torque(after)
+    expected = 300.*(t0+t1)/2.
+    assert abs(float(expected/a0))>1.e-8, 'mountain torque must be material'
+    assert abs(float((a1-a0-expected)/a0))<5.e-15
+    # The independent FFT longitude derivative checks torque sign and normalization.
+    phi = pe.sh_synthesis(grid,state.phis_hat.data)
+    wave = jnp.fft.rfft(phi,axis=1)
+    slope = jnp.fft.irfft(1j*jnp.arange(wave.shape[1])*wave,n=grid.n_lon,axis=1)
+    ps = jnp.exp(pe.sh_synthesis(grid,state.lnps_hat.data))
+    independent = -jnp.sum(ps*slope*grid.grid_area)/model.config.g
+    np.testing.assert_allclose(t0,independent,rtol=5.e-13)
+    no_torque = model._hybrid_project(state,after,dt=0.)
+    an,_=model._hybrid_aam_torque(no_torque)
+    assert abs(float((an-a0-expected)/a0))>1.e-8
+    # Omitting the rotation leaves the same strict budget assertion violated.
+    monkeypatch.setattr(model,'_hybrid_restore_aam',lambda pre,post,dt:post)
+    wrong = model._hybrid_project(state,state,dt=300.)
+    aw,tw=model._hybrid_aam_torque(wrong)
+    assert abs(float((aw-a0-300.*(t0+tw)/2.)/a0))>1.e-8
+
+
+@pytest.mark.slow
+def test_small_grid_order_short_explicit_reference_and_five_day_stability():
+    previous=get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        grid,coord=create_gaussian_grid(21),bench.levels(jnp.float64)
+        model=pe.SpectralPrimitiveEquationModel(grid,coord,pe.SpectralPEConfig(
+            hyperdiff_coeff=0.,sponge_tau=0.,sponge_del2_nu_top_m2s=0.,
+            energy_fixer=True,fix_mass=True,anchor_mass_to_initial=True))
+        q=.001*(1+.1*jnp.cos(grid.lat2d)*jnp.cos(grid.lon2d))[...,None]
+        q=jnp.broadcast_to(q,(grid.n_lat,grid.n_lon,coord.n_levels))
+        state=pe.isothermal_rest_state_spectral(grid,coord,perturbation_amplitude=0.,
+            tracers={bench.TRACER:Field(q,name=bench.TRACER)})
+        low=((grid.ls==3)&(grid.ms==1)).astype(jnp.complex128)
+        state=state._replace(T_hat=state.T_hat.replace(data=state.T_hat.data+low[:,None]),
+            div_hat=state.div_hat.replace(data=state.div_hat.data+low[:,None]*1.e-6),
+            vor_hat=state.vor_hat.replace(data=state.vor_hat.data+low[:,None]*2.e-6),
+            lnps_hat=state.lnps_hat.replace(data=state.lnps_hat.data+low*.001))
+        state=model.prepare_hybrid_tracers(state)
+        model.step_hybrid_implicit(state,300.).T_hat.data.block_until_ready()
+        def integrate(dt,count):
+            model.step_hybrid_implicit(state,dt).T_hat.data.block_until_ready()
+            return jax.jit(lambda s:jax.lax.fori_loop(0,count,
+                lambda _,x:model.step_hybrid_implicit(x,dt),s))(state)
+        def error(a,b):
+            af,bf=[bench.cell_fields('spectral_h',s,grid,coord) for s in (a,b)]
+            return np.sqrt(sum(np.mean(((af[k]-bf[k])/scale)**2)
+                for k,scale in {'u':1.,'v':1.,'T':1.,'ps':100.,'q':.001}.items()))
+        runs=[integrate(dt,round(1200/dt)) for dt in [300.,150.,75.,37.5]]
+        differences=np.asarray([error(a,b) for a,b in zip(runs[:-1],runs[1:])])
+        assert min(np.log2(differences[:-1]/differences[1:]))>1.8
+        explicit=jax.jit(lambda s:model._hybrid_project(s,
+            ssp_rk54_step(s,model.hybrid_implicit_tendency,10.), dt=10.))
+        ref=state
+        for _ in range(120):ref=explicit(ref)
+        assert error(runs[-1],ref)<error(runs[0],ref)/16
+        final=integrate(300.,1440)
+        fields=bench.cell_fields('spectral_h',final,grid,coord)
+        assert all(np.isfinite(v).all() for v in fields.values())
+        assert fields['T'].min()>0 and fields['T'].max()<600
+        assert fields['q'].min()>=0 and fields['q'].max()<.01
+        assert np.hypot(fields['u'],fields['v']).max()<100
+        assert float(jnp.min(coord.layer_thickness_dp(jnp.asarray(fields['ps']))))>0
+        area=np.asarray(grid.grid_area).ravel()
+        before=bench.budgets(bench.cell_fields('spectral_h',state,grid,coord),area)
+        after=bench.budgets(fields,area)
+        for k in before:assert abs(after[k]/before[k]-1)<5.e-13
+        a0,_=model._hybrid_aam_torque(state)
+        a1,_=model._hybrid_aam_torque(final)
+        assert abs(float(a1/a0-1))<5.e-13
+    finally:
+        set_policy(previous)
