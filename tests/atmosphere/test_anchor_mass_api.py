@@ -244,6 +244,13 @@ def test_anchored_step_supports_jax_grad_spectral_pe():
         x0 = state0.lnps_hat.data
         scale = jnp.max(jnp.abs(jax.grad(mass)(x0, step=False)))
         assert float(jnp.max(jnp.abs(jax.grad(mass)(x0)))) < 1e-10 * float(scale)
+        # ... while the other pressure modes still carry it (not detached).
+        def modes(lnps_hat_data):
+            state = state0._replace(
+                lnps_hat=state0.lnps_hat.replace(data=lnps_hat_data))
+            return jnp.sum(jnp.real(model.step(state, 600.0).lnps_hat.data[1:]))
+
+        assert float(jnp.max(jnp.abs(jax.grad(modes)(x0)[1:]))) > 0.0
         # Holomorphic AD on complex inputs yields complex gradients.
         assert grad.dtype == jnp.complex128, (
             f"Expected complex128 gradient on complex lnps_hat input, "
