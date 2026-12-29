@@ -1389,9 +1389,10 @@ def with_fitted_parameters(config, path, lat_deg, lon_deg, main_type=None):
     ``path``: ``.npz`` of a fit on the run's own grid.  ``place`` holds the column
     numbers, ``lat``/``lon`` [deg] their centres, every other entry named after a
     field one value per place; all other columns keep the value of ``config``.
-    ``initial_*`` (the fit's own start states), ``update`` and ``identity`` are not
-    used.  Refused: another grid, a field that cannot differ between columns, and a
-    value outside its ``__param_spec__`` range, which the carbon step does not check.
+    ``initial_*`` (the fit's own start states), ``update``, ``identity`` and ``main_type``
+    (the plant type of every place in the fit) are not used.  Refused: another grid, a
+    field that cannot differ between columns, and a value outside its ``__param_spec__``
+    range, which the carbon step does not check.
     A subset of the fields is allowed.
 
     ``main_type`` (..., ncol): the main plant type of every column, for yearly plant
@@ -1410,7 +1411,7 @@ def with_fitted_parameters(config, path, lat_deg, lon_deg, main_type=None):
     lat_deg, lon_deg = (np.asarray(v, dtype=np.float64).reshape(-1) for v in (lat_deg, lon_deg))
     raw = Path(path).read_bytes()                  # once: a running fit replaces its file after every update
     with np.load(io.BytesIO(raw)) as z:
-        entries = {k: z[k] for k in z.files if not k.startswith("initial_") and k not in ("update", "identity")}
+        entries = {k: z[k] for k in z.files if not k.startswith("initial_") and k not in ("update", "identity", "main_type")}
     table = {k.removeprefix("by_type_"): entries.pop(k) for k in list(entries) if k.startswith("by_type_")}
     place, lat, lon = (entries.pop(k) for k in ("place", "lat", "lon"))
     if (not place.size or len(np.unique(place)) != place.size or place.min() < 0 or place.max() >= lat_deg.size
