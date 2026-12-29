@@ -998,7 +998,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         """Outer wrapper: snapshots dry mass on first call when
         ``anchor_mass_to_initial`` is on (fp64, outside JIT).  Refuses a
         sponge rate * dt or a sound substep above the integrator's limit when
-        ``dt`` is concrete; a traced ``dt`` cannot be checked."""
+        ``dt`` is concrete; a traced ``dt`` (or, for sound, a traced grid)
+        cannot be checked."""
         # NH MPAS does not thread a PhysicsState carry — refuse a stateful
         # make_physics(model_type="nonhydrostatic") fn rather than silently
         # reseed its prognostic fields every step (#405/#413).
@@ -1013,10 +1014,11 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 f"exceeds {limit}, where an explicit "
                 f"{self.config.outer_integrator} step starts to amplify the "
                 "wind. Lower sponge_coeff or dt.")
-        if not isinstance(dt, jax.core.Tracer):
+        n = self.config.n_acoustic_substeps         # the split refuses n <= 0
+        if n > 0 and not isinstance(dt, jax.core.Tracer):
             # the longest stage is dt / 2 with four stages, else dt
             stage = 0.5 if limit == _SPONGE_RATE_DT_MAX_4STAGE else 1.0
-            dt_s = stage * float(dt) / self.config.n_acoustic_substeps
+            dt_s = stage * float(dt) / n
             if dt_s > self._sound_substep_max:
                 raise ValueError(
                     f"NH MPAS sound substep: {dt_s:.4g} s is longer than "

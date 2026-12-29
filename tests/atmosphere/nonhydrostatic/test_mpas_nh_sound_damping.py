@@ -134,9 +134,13 @@ def test_step_refuses_the_substep_that_amplifies_sound(damping):
     assert a[-1] - a[0] > 10.0
     np.testing.assert_allclose(model._sound_substep_max, limit * crossing, rtol=1e-3)
     n = model.config.n_acoustic_substeps
-    model.step(state, 0.99 * n * limit * crossing)
-    with pytest.raises(ValueError, match="sound substep"):
-        model.step(state, 1.01 * n * limit * crossing)
+    four = nh.MPASCompressibleEulerModel(                  # longest stage dt / 2
+        model.mesh, model.height_coord, model.terrain_metric,
+        model.config._replace(outer_integrator="ssp_rk34"))
+    for m, dt in ((model, n * limit * crossing), (four, 2 * n * limit * crossing)):
+        m.step(state, 0.99 * dt)
+        with pytest.raises(ValueError, match="sound substep"):
+            m.step(state, 1.01 * dt)
 
 
 def test_balanced_wind_does_not_feel_the_filter():
