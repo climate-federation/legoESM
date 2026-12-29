@@ -44,7 +44,7 @@ def test_spectral_tracer_mass_conserves_20_steps():
     eig_max = grid.n_max * (grid.n_max + 1) / grid.radius ** 2
     cfg = SpectralNHConfig(hyperdiff_coeff=1.0 / (4.0 * 3600.0 * eig_max ** 2),
                            hyperdiff_order=2, sponge_coeff=0.0,
-                           n_acoustic_substeps=4)
+                           n_acoustic_substeps=6)
     model = SpectralCompressibleEulerModel(grid, hc, tm, cfg,
                                            allow_unsupported_backend=True)
     s = nh_rest_state_spectral(grid, hc, n_tracers=1)

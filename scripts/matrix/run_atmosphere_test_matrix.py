@@ -7868,13 +7868,13 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         # (X=60) rate*dt at n=21 was ~94 -> non-finite from step 2.
         _base_hd = 2.338e15 * (21.0 / n_max) ** 4 / sef ** 4
         if test_case == "tc2a":
-            _n_acoustic_sp = 20
+            _n_acoustic_sp = 24
             _hd_sp = _base_hd * 4.0
         elif test_case == "tc3":
-            _n_acoustic_sp = 25
+            _n_acoustic_sp = 30
             _hd_sp = _base_hd * 8.0
         else:
-            _n_acoustic_sp = 10
+            _n_acoustic_sp = 12
             _hd_sp = _base_hd
         nh_config = SpectralNHConfig(
             n_acoustic_substeps=_n_acoustic_sp,

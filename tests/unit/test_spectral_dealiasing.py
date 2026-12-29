@@ -382,7 +382,7 @@ class TestAliasingStabilityNH:
             assert _energy(getattr(state, name).data, high) > 0.0, name
 
         cfg = SpectralNHConfig(hyperdiff_coeff=0.0, sponge_coeff=0.0,
-                               n_acoustic_substeps=4,
+                               n_acoustic_substeps=6,
                                semi_implicit_acoustic=True,
                                dealiasing_fraction=_FRACTION)
         model = SpectralCompressibleEulerModel(grid, hc, tm, cfg)

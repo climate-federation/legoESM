@@ -43,19 +43,31 @@ def _with_split(model, on=True):
     return SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
         model.config._replace(substep_horizontal_acoustic=on,
-                              vertical_momentum_form="mass_flux" if on else "upwind"))
+                              vertical_momentum_form="mass_flux" if on else "upwind",
+                              outer_integrator="ws_rk3" if on else "ssp_rk3"))
 
 
 def test_the_default_is_the_corrected_core():
     cfg = SpectralNHConfig()
     assert cfg.substep_horizontal_acoustic is True
     assert cfg.vertical_momentum_form == "mass_flux"
+    assert cfg.outer_integrator == "ws_rk3"
+
+
+def test_stage_held_columns_are_refused_under_ws_rk3():
+    """They would not take the slow tendency, which would be lost."""
+    model, _ = t29_spectral_fixture(False)
+    with pytest.raises(ValueError, match="substep_horizontal_acoustic"):
+        SpectralCompressibleEulerModel(
+            model.grid, model.height_coord, model.terrain_metric,
+            model.config._replace(substep_horizontal_acoustic=False))
 
 
 def _max_rate(on, semi_implicit):
     core = probe.Spectral(argparse.Namespace(
         size=10, nlev=10, u0=20.0, ic="rest", noise=0.0,
         set=[f"substep_horizontal_acoustic={on}",
+             f"outer_integrator={'ws_rk3' if on else 'ssp_rk3'}",
              f"semi_implicit_acoustic={semi_implicit}"]))
     _, mats = probe.step_matrices(core, 20.0)
     return max(probe.growth_rates(m, 20.0)[0][0] for m in mats)
@@ -105,7 +117,9 @@ def test_both_splits_have_the_same_tendency(semi_implicit, case):
         fields.append("tracers_hat")
     held, split = (SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
-        model.config._replace(substep_horizontal_acoustic=on)) for on in (False, True))
+        model.config._replace(substep_horizontal_acoustic=on,
+                              outer_integrator="ws_rk3" if on else "ssp_rk3"))
+        for on in (False, True))
 
     def gap(dt):
         a, b = held.step(state, dt), split.step(state, dt)
@@ -143,26 +157,25 @@ def test_gradient_through_the_full_split(semi_implicit):
     np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-8)
 
 
-def _energy_rate_of_the_split(dt):
-    """Total-energy change [W/m^2] of one step of a balanced 20 m/s flow, the
-    sound-loop split minus the stage-held one (T10, 10 levels)."""
-    rates = []
-    for on in (False, True):
-        core = probe.Spectral(argparse.Namespace(
-            size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
-            set=[f"substep_horizontal_acoustic={on}"]))
-        e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
-        rates.append(float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area)))
-    return rates[1] - rates[0]
+def _energy_rate(dt, on, integrator):
+    """Total-energy change [W/m^2] of one step of a balanced 20 m/s flow
+    (T10, 10 levels)."""
+    core = probe.Spectral(argparse.Namespace(
+        size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
+        set=[f"substep_horizontal_acoustic={on}", f"outer_integrator={integrator}"]))
+    e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
+    return float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area))
 
 
-def test_known_energy_gain_of_the_sound_loop_split_is_first_order_in_dt():
-    """KNOWN non-conservation of the default (no energy fixer in this core):
-    pinned so that it cannot grow unnoticed."""
-    coarse, fine = _energy_rate_of_the_split(5.0), _energy_rate_of_the_split(2.5)
-    print("energy gain of the split [W/m2], dt 5 / 2.5 s:", coarse, fine)
-    assert abs(coarse) < 0.015
-    assert abs(fine) < 0.6 * abs(coarse)
+@pytest.mark.parametrize("dt", [5.0, 2.5])
+def test_the_default_split_gains_no_energy_from_a_balanced_flow(dt):
+    """Against the stage-held form; with the slow tendency added once per stage
+    (ssp_rk3) the sound-loop split gains 0.013 W/m^2 at 5 s (#2823)."""
+    held = _energy_rate(dt, False, "ssp_rk3")
+    once, default = _energy_rate(dt, True, "ssp_rk3"), _energy_rate(dt, True, "ws_rk3")
+    print("energy rate [W/m2] held / once per stage / default:", dt, held, once, default)
+    assert abs(default - held) < 1e-3
+    assert abs(once - held) > 5e-3
 
 
 def _vertical_ke_source(form):

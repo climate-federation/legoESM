@@ -107,7 +107,7 @@ def main():
         hyperdiff_coeff=nu21,
         hyperdiff_order=2,
         sponge_coeff=0.0,
-        n_acoustic_substeps=4,
+        n_acoustic_substeps=6,
     )
     model_rest = SpectralCompressibleEulerModel(
         grid21, hcoord10, terrain_flat, config_rest,

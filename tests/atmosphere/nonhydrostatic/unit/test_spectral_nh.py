@@ -86,7 +86,7 @@ def config(grid):
         hyperdiff_coeff=_proper_hyperdiff(grid),
         hyperdiff_order=2,
         sponge_coeff=0.0,  # disable sponge for simpler tests
-        n_acoustic_substeps=4,
+        n_acoustic_substeps=6,
     )
 
 
@@ -503,7 +503,7 @@ def test_batched_cpu_step_honors_threaded_target_mass():
     grid = create_gaussian_grid(21)
     state, hcoord, tmetric = dcmip25_tc1_init_spectral(grid, n_levels=8)
     cfg = SpectralNHConfig(
-        n_acoustic_substeps=4, semi_implicit_acoustic=True,
+        n_acoustic_substeps=6, semi_implicit_acoustic=True,
         fix_mass=True, anchor_mass_to_initial=True,
     )
     model = SpectralCompressibleEulerModel(
@@ -725,12 +725,13 @@ class TestT29SpectralMass:
         in these leaves, so stage conservation implies blend conservation.
         ``plant`` corrupts one acoustic output by 1e-10 of the inventory and
         must be caught (non-vacuity).  With ``split`` (the default) the
-        horizontal transport is inside the acoustic update, so the slow
-        tracer tendency is zero."""
+        horizontal transport is inside the acoustic update (ws_rk3), so the
+        slow tracer tendency is zero."""
         model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
         model = SpectralCompressibleEulerModel(
             model.grid, model.height_coord, model.terrain_metric,
-            model.config._replace(substep_horizontal_acoustic=split))
+            model.config._replace(substep_horizontal_acoustic=split,
+                                  outer_integrator="ws_rk3" if split else "ssp_rk3"))
         original_build = model._build_se_functions
         rows = {"slow": [], "acoustic": []}
 
@@ -789,7 +790,8 @@ class TestT29SpectralMass:
         monkeypatch.setattr(se, "_blend", blend)
         with jax.disable_jit():
             model.step(state, 1.0)
-        assert blends == [(0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)], blends
+        # ws_rk3 (the default) has no stage blends
+        assert blends == ([] if split else [(0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)]), blends
         assert len(rows["slow"]) == 3 and len(rows["acoustic"]) == 3
         for tr_rate, dry_rate, size in rows["slow"]:
             # tracers advected here (stage-held) or in the acoustic update (split)

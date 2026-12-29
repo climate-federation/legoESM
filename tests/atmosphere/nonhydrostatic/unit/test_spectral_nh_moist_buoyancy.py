@@ -45,7 +45,7 @@ def _model(**kw):
     grid = create_gaussian_grid(n_max=21)
     hc = create_height_coordinate(NLEV, 30000.0)
     tm = compute_terrain_metric(jnp.zeros((grid.n_lat, grid.n_lon)), hc)
-    cfg = SpectralNHConfig(sponge_coeff=0.0, n_acoustic_substeps=4, **kw)
+    cfg = SpectralNHConfig(sponge_coeff=0.0, n_acoustic_substeps=6, **kw)
     return grid, hc, tm, SpectralCompressibleEulerModel(
         grid, hc, tm, cfg, allow_unsupported_backend=True)
 
@@ -81,7 +81,8 @@ def test_zero_water_and_passive_tracers_are_dry(si, split):
             tol = 1e-12 * np.max(np.abs(x)) if split else 0.0
             np.testing.assert_allclose(y, x, rtol=0, atol=tol)
 
-    kw = dict(semi_implicit_acoustic=si, substep_horizontal_acoustic=split)
+    kw = dict(semi_implicit_acoustic=si, substep_horizontal_acoustic=split,
+              outer_integrator="ws_rk3" if split else "ssp_rk3")
     grid, hc, tm, m = _model(**kw)
     a = m.step(_state(grid, hc, 0), 5.0)               # one zero slot
     same(a, m.step(_state(grid, hc, 3), 5.0))          # q_v, q_c, q_r all zero
