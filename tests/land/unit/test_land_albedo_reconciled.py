@@ -140,15 +140,15 @@ def test_the_delivery_is_refused_where_nothing_reads_it():
 @pytest.mark.parametrize("feedback", [True, False])
 @pytest.mark.parametrize("land", ["bulk", "canopy_defaults", "elevation_bands"])
 def test_every_other_land_takes_the_delivery_and_exports_its_own_albedo(land, feedback):
-    """The bulk surface, a canopy without brightness parameters (the coupler's) and
-    snow by elevation, whose bands share the delivery: absorbed = delivered, and
-    more of it warms the ground; the albedo handed on is that of the land's
+    """The bulk surface, also with snow by elevation, whose bands share the delivery,
+    and a canopy without brightness parameters (the coupler's): absorbed = delivered,
+    and more of it warms the ground; the albedo handed on is that of the land's own
     snow, not the one of the light it was given."""
     from legoesm.land.snow_bands import ElevationSnowBandConfig
     from legoesm.land.surface_scheme import SimpleSEBConfig
     cfg = MultiLayerLandConfig(
         snow_albedo_feedback=feedback,
-        surface_scheme=SimpleSEBConfig() if land == "bulk" else TwoLeafCanopyConfig(),
+        surface_scheme=TwoLeafCanopyConfig() if land == "canopy_defaults" else SimpleSEBConfig(),
         elev_bands=(ElevationSnowBandConfig(band_dz=jnp.tile(jnp.asarray([-300.0, 0.0, 300.0]), (NCOL, 1)))
                     if land == "elevation_bands" else None))
     state = init_multilayer_land_state(NCOL, cfg, T_init=265.0)._replace(
