@@ -3,7 +3,8 @@
 arXiv:2609.37693 (issue 2762) builds FP64 matrix products from low-precision ones
 (Ozaki scheme II).  NVIDIA's cuBLAS 13 holds an emulation of the same kind.  This script
 calls that library through ctypes, without model code and without a new dependency, on
-the operands the model itself multiplies.  Each product is timed in two layouts:
+the operands the model itself multiplies.  It calls the classic gemm routines; JAX's own GPU
+calls go through cuBLASLt, which is not timed here.  Each product is timed in two layouts:
 
   complex    one complex product: how einsum multiplies the wind step's matrix, and how
              it multiplied the real Legendre matrices (made complex) before PR 3260

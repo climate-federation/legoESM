@@ -5,7 +5,8 @@ arXiv:2609.37693v1 (29 Sep 2026), read in full (PR 2992 had read the abstract an
 
 **Answer: do not write it ourselves, and leave NVIDIA's switch off.** The new part needs GPUs we do not have, our
 matrices are small for it, and it does not make results more accurate. NVIDIA's library already holds the method; on our
-A100 it declines to use it for the model's products, and forced to, it makes them 3 to 1,100 times slower (section 3).
+A100 its classic product routines do not use it at the model's sizes unless forced, and forced they are 3 to 1,100 times
+slower (section 3). JAX calls the library's other interface, cuBLASLt, which we did not time.
 
 ## 1. What the paper does
 
@@ -40,11 +41,12 @@ dimension or run rarely: semi-implicit solves, SFNO mixing, the layer means of `
 The grid-point cores, the ocean and the ice use stencils and column solves.
 
 **What exists.** Here: the transforms as batched products (default on GPUs) and a microbenchmark; nothing on residues or
-exact products. Outside: NVIDIA's cuBLAS, to which XLA hands these calls (batched `Dgemm` and, for the wind step,
-`Zgemm`), emulates FP64 products on the A100 and newer, by Ozaki scheme I since CUDA 13.0 update 2 and also by
-scheme II since 13.4.
-`CUBLAS_EMULATE_DOUBLE_PRECISION=1` switches it on. Our environment has CUDA 12.9, which lacks it, and the release notes
-of 13.5 update 1 still list wrong results of this emulation as a known issue.
+exact products. Outside: NVIDIA's cuBLAS emulates FP64 products on the A100 and newer, by Ozaki scheme I since CUDA 13.0
+update 2 and also by scheme II since 13.4. Its classic routines have the switch `CUBLAS_EMULATE_DOUBLE_PRECISION=1`.
+XLA hands our products to the library's other interface, cuBLASLt (measured: a step on the A100 makes 72
+`__cublas$lt$matmul` calls and no `__cublas$gemm` call), where emulation is chosen by a compute type in each call; the
+manual does not say whether the switch reaches it. Our environment has CUDA 12.9, which has no emulation, and the release
+notes of 13.5 update 1 still list wrong results of it as a known issue.
 
 **Hardware.** The A100 has no FP8, FP6 or FP4 units, so the new schemes cannot run on Levante. INT8 can. By the paper's
 exactness condition we need 15 products (our calculation, inner sizes 11 to 2,052). With both units at their peak rate
@@ -99,8 +101,9 @@ before: gradients by hand, one more thing to build on every machine (`../scaling
 | T239 wind step, 64 | 2.4 | 12 | 0.57 |
 | T239 wind step, 256 | 9.1 | 3.2 | 1.19 |
 
-- **The switch alone does nothing.** Where cuBLAS chooses, all 72 rows return the native numbers in the native time
-  (within 6 %): it does not emulate them.
+- **These are cuBLAS's classic routines (`cublasDgemm`, `cublasZgemm` and their batched forms), not the cuBLASLt calls
+  that JAX makes.** The shapes and numbers are the model's; that cuBLASLt behaves the same is likely, not measured.
+- **Where cuBLAS chooses, it does not emulate:** all 72 rows return the native numbers in the native time (within 6 %).
 - **Forced, it emulates the batched products too, far more slowly:** 5 to 1,100 times slower, and 3.2 to 240 times with
   55 bits. All errors are at rounding level (at most 8e-16).
 - **The control holds** for the forced rows: on squares of 1,024 to 8,192 the speed against native rises from 0.34 to
@@ -108,7 +111,7 @@ before: gradients by hand, one more thing to build on every machine (`../scaling
 - **The 15 INT8 products** were refused at 9 of the 36 sizes (status 15, "not supported", from cuBLAS's batched 8-bit
   call). At the other 27 they reach 0.10 to 1.19 of native speed, and 1.1 or more only in the wind step with 256 levels
   (T170 and T239).
-- **What the rule says: in between**, because of those two sizes. The switch does not help. A version of our own would
+- **What the rule says: in between**, because of those two sizes. The switch of the classic routines does not help. A version of our own would
   have to do all conversions in what the products leave: at T239, 256 levels, the products take 7.7 ms of the native
   9.1, so 0.6 ms are left to be 1.1 times faster. We do not expect that to be possible; it is not measured.
 
@@ -119,4 +122,5 @@ take 13 to 450 times as long as natively; we do not know what cuBLAS does inside
 ## 4. When to look again
 
 When the model is to run on a GPU with few FP64 units (B300, RTX PRO) or on Rubin, for which NVIDIA gives the FP64 matrix
-rate only with emulation: start with NVIDIA's switch and this script. The FFTs of the transforms stay in FP64 even then.
+rate only with emulation: start with NVIDIA's emulation and this script, and first find out how XLA's cuBLASLt calls can
+ask for it. The FFTs of the transforms stay in FP64 even then.
