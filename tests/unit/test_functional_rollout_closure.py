@@ -33,7 +33,9 @@ from legoesm.coupler.functional_rollout import (
 from legoesm.coupler.grid_remap import make_grid_remapper
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.vertical import create_sigma_coordinate
+from legoesm.ocean.budgets import compute_boussinesq_total_energy
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.init_latlon_cgrid import (
     idealized_bathymetry_latlon_cgrid,
     rest_state_latlon_cgrid_ocean,
@@ -153,8 +155,10 @@ def _atm_energy(atm, q_v, sigma, area):
     return coupled_total_energy(carry, sigma, area, area, slab)
 
 
+@pytest.mark.parametrize("ocean_friction_heat", [False, True], ids=["heat_alone", "with_motion"])
 @pytest.mark.parametrize("cross_grid", [False, True], ids=["same_grid", "cross_grid"])
-def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross_grid):
+def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(
+        cross_grid, ocean_friction_heat):
     a_grid = create_latlon_grid(n_lat=N_LAT, n_lon=N_LON)
     o_grid = create_latlon_grid(n_lat=8, n_lon=16) if cross_grid else a_grid
     a = jnp.asarray(a_grid.area)
@@ -166,6 +170,7 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross
         barotropic_solver="explicit_substep", n_barotropic_substeps=3,
         momentum_time_integrator="euler", pgf_scheme="smc03",
         implicit_vertical_mixing=True, A_h=2.0e4, freshwater_closure="real_freshwater",
+        frictional_heating=ocean_friction_heat,
     ))
     ost = rest_state_latlon_cgrid_ocean(
         o_grid, z, T_water_init_C=16.0, T_deep=4.0, S_uniform=35.0,
@@ -225,7 +230,24 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(cross
                       * constants.rho_ocean * constants.c_sw * h * np.asarray(st.T.data))
     dH = ocean_heat(c1.ocean_state) - ocean_heat(ost)
     rad = float(np.sum(o_area * c1.net_rad_abs_int))
-    assert abs(float(dE_atm) + dH + work_into_ocean - rad) < 1e-6 * abs(dH)
+    left = float(dE_atm) + dH + work_into_ocean - rad
+    if ocean_friction_heat:
+        # The ocean's heat also pays for its motion and for the lifting by mixing (1e-3 of
+        # dH), so only heat plus mechanical energy closes.  The 2.9 % of the wind's work
+        # left are 1.2 % potential energy that surface heat and water bring in themselves,
+        # and 1.6 % mostly of the three thick layers: the lift is priced at each layer's
+        # mid pressure, 1 % off here and 0.1 % with six (test_friction_heat.py is strict).
+        def motion(st):
+            e = compute_boussinesq_total_energy(
+                st, z, grid_type="latlon", grid=o_grid, rho_0=float(model.config.rho_0),
+                eos_fn=make_eos_fn(model.config.eos, model.config.eos_linear),
+                g_val=float(model.config.g))
+            return float(e.KE + e.PE_surface + e.PE_interior)
+        gained = motion(c1.ocean_state) - motion(ost)
+        assert abs(left) > 0.5 * abs(work_into_ocean)
+        assert abs(left + gained - work_into_ocean) < 0.035 * abs(work_into_ocean)
+    else:
+        assert abs(left) < 1e-6 * abs(dH)
     sst_C, air_C = np.asarray(ost.T.data)[..., 0], 285.0 - constants.T_freeze
     water = (0.75 * pr * constants.c_sw * air_C - 0.25 * pr * constants.L_f
              + 0.25 * pr * constants.c_pi * min(air_C, 0.0) - ev * constants.c_sw * sst_C)

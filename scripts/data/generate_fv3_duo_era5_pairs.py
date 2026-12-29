@@ -301,6 +301,8 @@ def main(argv=None):
                   d_con_nh_closure=None if args.d_con == 0.0 else args.d_con_nh_closure)
     nh = dict(consv_te=args.consv_te, consv_te_adiabatic=args.consv_te_adiabatic,
               consv_te_include_lid=args.consv_te_include_lid,
+              conserve_energy=not args.consv_te,        # one or the other
+              conserve_momentum=not args.consv_te,
               w_limiter_heat_return=args.w_limiter_heat_return)
     dyn = col = view = advance = None
     failed = 0

@@ -68,6 +68,7 @@ def _perturbed_state(grid, z_coord):
     n_lat, n_lon = grid.n_lat, grid.n_lon
     nlev = z_coord.n_levels
     u = 0.02 * rng.standard_normal((n_lat, n_lon + 1, nlev))
+    u[:, -1] = u[:, 0]                      # one face at the date line, one velocity
     v = 0.02 * rng.standard_normal((n_lat + 1, n_lon, nlev))
     eta = 0.005 * rng.standard_normal((n_lat, n_lon))
     T = (5.0 + 15.0 * np.exp(np.linspace(0, -4, nlev))[None, None, :]

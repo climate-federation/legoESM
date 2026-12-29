@@ -121,7 +121,8 @@ def test_a_date_list_gives_its_training_starts_of_the_shift(tmp_path):
 
 
 CORE = dict(d_con=1.0, d_con_nh_closure="energy", consv_te=1.0, consv_te_adiabatic=True,
-            consv_te_include_lid=True, w_limiter_heat_return=True)
+            consv_te_include_lid=True, w_limiter_heat_return=True,
+            conserve_energy=False, conserve_momentum=False)      # beside the global fixer
 
 
 def _stored(bundle):
