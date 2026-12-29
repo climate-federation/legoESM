@@ -292,17 +292,19 @@ class LinearGuess(eqx.Module):
     fixed: object
     carry: object = eqx.field(static=True)
 
-    def __init__(self, path, static, dtype, hours):
+    def __init__(self, fits, mean, scale, static, dtype, hours):
         import jax.numpy as jnp
-        with np.load(path) as f:
-            count = sum(k.startswith("fit_") for k in f.files)
-            self.fits = tuple(jnp.asarray(f[f"fit_{k + 1}"], jnp.result_type(dtype, jnp.complex64))
-                              for k in range(count))
-            self.mean, self.scale = (jnp.asarray(f[k], dtype) for k in ("mean", "scale"))
+        self.fits = tuple(jnp.asarray(f, jnp.result_type(dtype, jnp.complex64)) for f in fits)
+        self.mean, self.scale = jnp.asarray(mean, dtype), jnp.asarray(scale, dtype)
         self.fixed = jnp.asarray(fixed_fields(static), dtype)
         self.carry = carried_fields(static, dtype, hours)
 
     def __call__(self, grid, state):
+        import jax.numpy as jnp
+        return jnp.concatenate(self.steps(grid, state)[1:], axis=-1)
+
+    def steps(self, grid, state):
+        """``(inputs of a further fit, change by the last one, what carrying finds)``."""
         import jax
         import jax.numpy as jnp
         from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
@@ -313,8 +315,9 @@ class LinearGuess(eqx.Module):
             wind_scalars(grid, state["u"], state["v"]), *scalars(self.carry(grid, state))], axis=-1)
         base = jnp.concatenate([jnp.ones_like(base[..., :1]), (base - self.mean) / self.scale], -1)
         base = shown = jnp.concatenate([base, grid.sin_lat[:, None, None] * base], axis=-1)
-        size = self.fits[0].shape[0]
+        change = later = None
         for fit in self.fits:
+            size = fit.shape[0]
             with jax.default_matmul_precision("highest"):
                 hat = sh_analysis_3d(grid, shown)
                 hat = jnp.zeros((size, size, hat.shape[-1]), hat.dtype).at[grid.ls, grid.ms].set(hat)
@@ -325,7 +328,13 @@ class LinearGuess(eqx.Module):
             later = self.carry(grid, state, {"ps": ps[..., 0], "t": t, "delz": delz, "q": q,
                                              "u": u, "v": v, "w": jnp.zeros_like(t)})
             shown = jnp.concatenate([base, change, *scalars(later)], axis=-1)
-        return jnp.concatenate([change, later], axis=-1)
+        return shown, change, later
+
+
+def read_linear_guess(path, static, dtype, hours):
+    with np.load(path) as f:
+        return LinearGuess([f[f"fit_{k + 1}"] for k in range(sum("fit_" in k for k in f.files))],
+                           f["mean"], f["scale"], static, dtype, hours)
 
 
 def extra_inputs(run, static, dtype):
@@ -339,7 +348,7 @@ def extra_inputs(run, static, dtype):
     if run.get("carry_hours"):
         extra["carried_std"] = carried_fields(static, dtype, run["carry_hours"])
     if run.get("linear_guess"):
-        extra["guess_std"] = LinearGuess(run["linear_guess"], static, dtype, run["carry_hours"])
+        extra["guess_std"] = read_linear_guess(run["linear_guess"], static, dtype, run["carry_hours"])
     return extra
 
 
