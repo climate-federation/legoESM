@@ -24,7 +24,7 @@ _CAM6 = {
     "cam_dry_adjustment": True, "cam_dew_limiter": True, "topo_smoothing": 0, "topo_zero_over_sea": False,
     "land_canopy_snow_masking": True, "land_canopy_snow": True,
     "land_canopy_two_stream_albedo": True, "surface_albedo_by_band": True,
-    "land_soil_heat_scheme": "clm5", "land_snow_scheme": "layered", "land_snow_layers": "clm5",
+    "land_soil_heat_scheme": "clm5", "land_soil_water_scheme": "clm5", "land_snow_scheme": "layered", "land_snow_layers": "clm5",
     "land_ground_exchange": "clm5",
     "land_canopy_plant_types": 5, "land_canopy_plant_constants": "clm5",
     "land_canopy_sw_scheme": "clm5", "land_snow_albedo_scheme": "snicar",

@@ -542,11 +542,11 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
     share = jnp.clip(theta / pores, thermal_config.sr_clip_min, 1.0)
     liquid = (liquid_water_content(T_soil, pores, thermal_config)[0] / pores  # a share: any water
               if thermal_config.enable_freeze_thaw else 1.0)
-    frozen = 1.0 - liquid
+    thaw = liquid
     if thermal_config.supercooled is not None:   # its share depends on the water; CLM5's switch
         water = jnp.maximum(theta, 1e-6)
         liquid = liquid_water_content(T_soil, water, thermal_config)[0] / water
-        frozen = jax.nn.sigmoid((constants.T_freeze - T_soil) / thermal_config.freeze_curve_width_K)
+        thaw = jax.nn.sigmoid((T_soil - constants.T_freeze) / thermal_config.freeze_curve_width_K)
     rho_b = constants.rho_soil_particle * (1.0 - pores)
     k_dry = ((thermal_config.k_dry_coeff_a * rho_b + thermal_config.k_dry_offset_w_per_m_k)
              / (constants.rho_soil_particle - thermal_config.k_dry_density_coeff * rho_b)
@@ -557,7 +557,7 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
     width = thermal_config.kersten_smoothing_width
     thawed = jnp.log10(share) + 1.0
     thawed = jnp.maximum(thawed, 0.0) if width == 0 else positive_part_c1(thawed, 1.0 / width)
-    return k_dry + (k_sat - k_dry) * ((1.0 - frozen) * thawed + frozen * share)
+    return k_dry + (k_sat - k_dry) * (thaw * thawed + (1.0 - thaw) * share)
 
 
 def _hold_delivered_heat(T_old, T_lin, theta, grid, hydro_config, thermal_config):

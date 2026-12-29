@@ -292,6 +292,15 @@ land_canopy_interception: true         # rain held on leaves evaporates first (C
 # KNOWN DIFFERENCES: always five layers (CLM5 1 to 12), and a layer never holds more
 # meltwater than ice.
 land_soil_heat_scheme: clm5
+# Water in the soil as CLM5's: pores, suction and conductivity per layer from minerals and
+# organic matter, water that stays liquid below freezing, frozen soil that conducts with its
+# liquid water, and plants that dry out by suction.  The soil itself is the original's own
+# (CLM_SURFDATA in the launcher); the run needs a soil start file made with it.
+# Before, the thawed top soil stayed too wet and gave off too little vapour in spring: our land
+# alone under the original's weather, evaporation at 60-75 N in April 5.7 W/m2, now 10, original 10.
+# KNOWN DIFFERENCES: water freezes over 0.5 K around 0 C; CLM5's plants close by the flow of
+# water through them, ours by the suction of the soil alone.
+land_soil_water_scheme: clm5
 land_snow_scheme: layered
 land_snow_layers: clm5
 # Brightness of the snow as CLM5's (SNICAR), by band, from the size of its grains and the
