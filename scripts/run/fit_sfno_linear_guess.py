@@ -11,9 +11,16 @@ ridge of each degree and variable, relative to every input's own power, is the o
 does best on training pairs kept out.  Its floor keeps weight off inputs that hold
 nothing at a degree (the constant, latitude), where single precision leaves only noise.
 
+Real starts keep balances (layer height with temperature, wind with pressure) that a fit's
+own forecasts break; fitted to real starts alone it answers such an imbalance with a change
+out of all proportion and a second step explodes.  With --own-starts the pairs also start
+from the forecasts of earlier fits, and end at the core's state one step later.
+
 Signs and units as in the stores: changes = end - start, wind eastward and northward.
 
-    python scripts/run/fit_sfno_linear_guess.py --data DIR --carry-hours 3 --fits 2 --out FILE.npz
+    python scripts/run/fit_sfno_linear_guess.py --data DIR DIR2 --carry-hours 3 --fits 2 --out FIRST.npz
+    python scripts/run/fit_sfno_linear_guess.py --data DIR DIR2 --carry-hours 3 --fits 2 --out FILE.npz \
+        --own-starts DIR2 --forecasts-by FIRST.npz
 
 Run again with the same FILE, the finished fits in it are kept.
 """
@@ -64,9 +71,31 @@ def degree_blocks(size):
     return list(zip(edges[:-1], edges[1:]))
 
 
-def normal_equations(grid, guess, pairs, label=""):
-    """``[(X^H X, X^H Y, |Y|^2)]`` for blocks of degrees, summed over ``pairs`` (stores)
-    and the zonal wavenumbers, both signs."""
+def own_forecast(grid, guess, x):
+    """The state after ``x`` by the fits ``guess``, without a vertical wind like every start."""
+    import jax.numpy as jnp
+    tr = _trainer()
+    n = (x.shape[-1] - 1) // 6
+    change = guess(grid, tr.unpack_native(x.astype(grid.weights.dtype)))
+    ps, t, delz, q, wind = jnp.split(
+        change[..., :1 + 5 * n], [1, 1 + n, 1 + 2 * n, 1 + 3 * n], axis=-1)
+    y = x + jnp.concatenate([ps, *tr.wind_from_scalars(grid, wind), t, delz, 0.0 * t, q], axis=-1)
+    return y.at[..., 1 + 4 * n:1 + 5 * n].set(0.0)
+
+
+def load(sample):
+    """``(start, end)``, and for an own start the core's state between them: ``(x, y, z)``."""
+    tr = _trainer()
+    store, following = sample
+    x, y = tr.load_pair(store)
+    return (x, y, None) if following is None else (x, y, tr.load_pair(following)[1])
+
+
+def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0, own_weight=1.0):
+    """``[(X^H X, X^H Y, |Y|^2)]`` for blocks of degrees, summed over ``samples``
+    ``[(store, None)]`` and the zonal wavenumbers, both signs.  A sample ``(store,
+    following)`` starts from the forecast of the fits ``before`` from ``store``, its
+    error taken ``own_spread`` times, and ends where ``following`` does."""
     import jax
     import jax.numpy as jnp
     tr = _trainer()
@@ -78,9 +107,14 @@ def normal_equations(grid, guess, pairs, label=""):
     def shapes(grid, guess, x, y):
         return coefficients(grid, guess, x, y)
 
+    @eqx.filter_jit
+    def own_start(grid, before, x, y):
+        return (y + own_spread * (own_forecast(grid, before, x) - y)).astype(jnp.float32)
+
     @eqx.filter_jit(donate="all-except-first")
-    def add(kept, sums, x, y):
-        hats = [(h * np.where(ms > 0, np.sqrt(2.0), 1.0)[:, None]).astype(jnp.complex128)
+    def add(kept, sums, x, y, weight):
+        rows = jnp.sqrt(weight * np.where(ms > 0, 2.0, 1.0))[:, None]
+        hats = [(h * rows).astype(jnp.complex128)
                 for h in coefficients(*kept, x, y)]
         out = []
         for (a, b), at, (xx, xy, yy) in zip(degree_blocks(size), where, sums):
@@ -92,16 +126,19 @@ def normal_equations(grid, guess, pairs, label=""):
         return out
 
     n_in, n_out = (h.shape[-1] for h in jax.eval_shape(
-        lambda x, y: shapes(grid, guess, x, y), *tr.load_pair(pairs[0])))
+        lambda x, y: shapes(grid, guess, x, y), *load(samples[0])[:2]))
     sums = [(jnp.zeros((b - a, n_in, n_in), jnp.complex128),
              jnp.zeros((b - a, n_in, n_out), jnp.complex128), jnp.zeros((b - a, n_out)))
             for a, b in degree_blocks(size)]
     tic = time.perf_counter()
-    for i, (x, y) in enumerate(tr.prefetch(tr.load_pair, pairs, depth=6)):
-        sums = add((grid, guess), sums, jnp.asarray(x), jnp.asarray(y))
+    for i, (x, y, z) in enumerate(tr.prefetch(load, samples, depth=6)):
+        x, y = jnp.asarray(x), jnp.asarray(y)
+        if z is not None:
+            x, y = own_start(grid, before, x, y), jnp.asarray(z)
+        sums = add((grid, guess), sums, x, y, jnp.asarray(1.0 if z is None else own_weight))
         if i % 100 == 0:
             jax.block_until_ready(sums)
-            print(f"[SUMS] {label} {i + 1} of {len(pairs)} pairs, {time.perf_counter() - tic:.0f} s",
+            print(f"[SUMS] {label} {i + 1} of {len(samples)} pairs, {time.perf_counter() - tic:.0f} s",
                   flush=True)
     return sums
 
@@ -149,6 +186,11 @@ def main(argv=None):
     ap.add_argument("--fits", type=int, default=2)
     ap.add_argument("--held-out", type=int, default=150, help="training pairs that choose the ridge")
     ap.add_argument("--pairs", type=int, default=None, help="at most so many training pairs")
+    ap.add_argument("--own-starts", default=None, metavar="DIR",
+                    help="continuations: pairs that start where those of --data of the same name end")
+    ap.add_argument("--forecasts-by", default=None, metavar="FILE", help="fits that forecast to there")
+    ap.add_argument("--own-spread", type=float, default=1.0, help="their error is taken so many times")
+    ap.add_argument("--own-weight", type=float, default=1.0, help="of an own start against a pair")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     import jax
@@ -164,7 +206,22 @@ def main(argv=None):
     pairs = [pairs[i] for i in np.random.default_rng(0).permutation(len(pairs))][:args.pairs]
     if not 0 < args.held_out < len(pairs) or tr.step_hours(pairs) != args.carry_hours:
         raise SystemExit("too few training pairs, or --carry-hours is not their length")
+    if (args.own_starts is None) != (args.forecasts_by is None):
+        raise SystemExit("--own-starts and --forecasts-by go together")
+    samples, before = [(p, None) for p in pairs], None
+    if args.own_starts:
+        if tr.step_hours(tr.split_stores(args.own_starts)["train"]) != args.carry_hours:
+            raise SystemExit("--own-starts: forecasts of another length")
+        samples += [(p, Path(args.own_starts) / p.name) for p in pairs
+                    if p.parent.resolve() != Path(args.own_starts).resolve()
+                    and (Path(args.own_starts) / p.name).exists()]
+        if len(samples) == len(pairs):
+            raise SystemExit("--own-starts: no pair of --data goes on there")
+        samples = [samples[i] for i in np.random.default_rng(1).permutation(len(samples))]
+        print(f"[FIT] {len(pairs)} pairs and {len(samples) - len(pairs)} own starts", flush=True)
     grid = tr.make_grid(static, "single", True)
+    if args.forecasts_by:
+        before = tr.read_linear_guess(args.forecasts_by, static, grid.weights.dtype, args.carry_hours)
     n = static["ak_pa"].size - 1
     groups = {"ps": slice(0, 1), "t": slice(1, 1 + n), "delz": slice(1 + n, 1 + 2 * n),
               "q": slice(1 + 2 * n, 1 + 3 * n), "wind": slice(1 + 3 * n, 1 + 5 * n)}
@@ -183,10 +240,11 @@ def main(argv=None):
     while len(guess.fits) < args.fits:
         k = len(guess.fits) + 1
         # one set at a time on the device: a second fit's matrices take 25 GB at 0.5 degrees
+        own = dict(before=before, own_spread=args.own_spread, own_weight=args.own_weight)
         held = jax.tree.map(np.asarray, normal_equations(
-            grid, guess, pairs[:args.held_out], f"fit {k}, held out"))
+            grid, guess, samples[:args.held_out], f"fit {k}, held out", **own))
         weights, (error, power) = solve(normal_equations(
-            grid, guess, pairs[args.held_out:], f"fit {k}"), held, groups)
+            grid, guess, samples[args.held_out:], f"fit {k}", **own), held, groups)
         guess = eqx.tree_at(lambda g: g.fits, guess, (*guess.fits, jnp.asarray(weights)))
         for name, b in groups.items():
             share = [100.0 * np.sqrt(error[a:z, b].sum() / max(power[a:z, b].sum(), 1e-300))

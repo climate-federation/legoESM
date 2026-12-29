@@ -94,6 +94,40 @@ def test_a_linear_change_is_found_and_fits_are_added_to_a_file(pairs, tmp_path, 
     assert "fit 1," not in capsys.readouterr().out.split("[FIT] 1 fits in")[1]
 
 
+def test_own_starts_begin_at_a_forecast_and_end_at_the_core(pairs, tmp_path, monkeypatch):
+    """The starts are the forecast (its error so many times), without a vertical wind; the
+    ends are the core's state one step later; the pairs of the core itself stay in."""
+    root, static, _ = pairs
+    grid, stores = trainer.make_grid(static, "single", True), trainer.split_stores(root)["train"]
+    on = tmp_path / "on"
+    on.mkdir()
+    (on / "grid_static.npz").write_bytes((root / "grid_static.npz").read_bytes())
+    for p in stores[:3]:                    # goes on from the end of the pair of the same name
+        y = trainer.load_pair(p)[1]
+        xr.Dataset({k: (("lat", "lon", "channel"), a) for k, a in (("x", y), ("y", 1.01 * y))},
+                   attrs={"hours": 3.0}).to_zarr(str(on / p.name))
+    first, out = tmp_path / "first.npz", tmp_path / "fits.npz"
+    common = ["--data", str(root), "--carry-hours", "3", "--held-out", "12", "--fits", "1"]
+    fitter.main([*common, "--out", str(first)])
+    seen, real = [], fitter.coefficients
+    monkeypatch.setattr(fitter, "coefficients", lambda grid, guess, x, y: (
+        jax.debug.callback(lambda *a: seen.append(a), x, y), real(grid, guess, x, y))[1])
+    fitter.main([*common, "--out", str(out), "--own-starts", str(on), "--forecasts-by", str(first),
+                 "--own-spread", "2"])
+    jax.effects_barrier()
+    guess = trainer.read_linear_guess(first, static, np.float32, 3.0)
+    for p in stores[:3]:
+        x, y = trainer.load_pair(p)
+        ahead = np.asarray(fitter.own_forecast(grid, guess, jnp.asarray(x)))
+        assert not ahead[..., 1 + 4 * KM:1 + 5 * KM].any()
+        start = y + 2.0 * (ahead - y)
+        found = [b for a, b in seen if np.allclose(a, start, rtol=1e-5, atol=1e-5)]
+        assert len(found) == 1 and np.allclose(found[0], 1.01 * y, rtol=1e-6)
+    assert len(seen) >= len(stores) + 3
+    with pytest.raises(SystemExit, match="go together"):
+        fitter.main([*common, "--out", str(out), "--own-starts", str(on)])
+
+
 def test_what_does_not_fit_is_refused(pairs, tmp_path):
     root, *_ = pairs
     with pytest.raises(SystemExit, match="carry-hours"):
