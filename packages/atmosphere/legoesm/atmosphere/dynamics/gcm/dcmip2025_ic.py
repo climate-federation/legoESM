@@ -34,6 +34,8 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics._shared import exner_function
+from legoesm.grids.vertical import create_height_coordinate_from_z_half
+from legoesm.thermo import saturation_mixing_ratio
 
 
 # ==============================================================================
@@ -356,8 +358,9 @@ def cyclostrophic_balance_theta_exner(lat, z, theta_eq, exner_eq, u_eq,
     same profiles balance any reduced-radius (small-planet) sphere; what the
     reduction changes is how strong the metric (centrifugal) term u^2 tan/a
     is relative to the rest of the dynamics (X times larger).  ``theta`` is
-    the dycore's (dry) potential temperature, so the state is balanced for
-    the equations the dycore integrates.
+    whatever potential temperature the caller passes: the moist builder passes
+    the density potential temperature of the core, so the state is balanced
+    for the equations the dycore integrates.
 
     ``lat``: (n_lat,) [rad]; ``z``: (nlev,) [m] in any monotone order;
     ``theta_eq``, ``exner_eq``, ``u_eq``: (nlev,).  Returns numpy
@@ -449,32 +452,62 @@ def cyclostrophic_balance_theta_exner(lat, z, theta_eq, exner_eq, u_eq,
     return th_out, ex_out
 
 
-def tc3_balanced_perturbations(lat, height_coord, u_eq):
+def squall_line_qv(z, params):
+    """Vapour mixing ratio ``q_v(z)`` of the squall-line sounding."""
+    T, _, p = squall_line_sounding(z, params)
+    rh = jnp.clip(params["RH_low"] * jnp.exp(-z / params["RH_transition_z"]),
+                  params["RH_high"], params["RH_low"])
+    return rh * saturation_mixing_ratio(T, p)
+
+
+def tc3_balanced_perturbations(lat, height_coord, u_eq, *, params, density):
     """``(theta', rho')`` at latitudes ``lat`` (any 1-D point set: Gaussian
     latitudes, MPAS cell centres, flattened cube cells) for the balanced
     TC3 state with ``u = u_eq(z) cos(lat)`` -- the shared construction all
     TC3 arms discretize on their native grid.
 
-    theta and exner come from :func:`cyclostrophic_balance_theta_exner`
-    with the dycore's reference profiles as the equatorial column, and
-    rho' from the equation of state exner = (R_d rho theta / p0)^(R_d/c_v)
-    as a ratio to the reference (exactly 0 at the equator).  Returns jax
-    arrays of shape ``(len(lat), nlev)``.
+    The balance is the moist one (DCMIP2016 supercell): hydrostatic and
+    cyclostrophic in the density potential temperature the core's pressure
+    gradient and buoyancy use, with the sounding's ``theta`` and ``q_v(z)``
+    as the equatorial column.  ``density`` names the core's prognostic
+    density as in ``moist_theta_factors``: ``"total"`` (``theta_rho = theta
+    (1 + (R_v/R_d - 1) q)``) or ``"dry"`` (``theta_rho = theta (1 +
+    (R_v/R_d) q) / (1 + q)``, and ``rho`` is the dry-air density).
+    :func:`cyclostrophic_balance_theta_exner` solves for ``theta_rho`` and
+    exner; rho' follows from the equation of state.  Perturbations are
+    relative to the dry reference of ``height_coord``.  Returns jax arrays of
+    shape ``(len(lat), nlev)``.
     """
     import numpy as np
 
+    if density not in ("total", "dry"):
+        raise ValueError(f"unknown density {density!r}: 'total' or 'dry'")
+
+    def water_factor(z):
+        q = squall_line_qv(z, params)
+        eps = constants.R_v / constants.R_d
+        if density == "total":
+            return 1.0 + (eps - 1.0) * q
+        return (1.0 + eps * q) / (1.0 + q)
+
+    theta_fn = squall_line_theta_fn(params)
+    moist = create_height_coordinate_from_z_half(
+        height_coord.z_half,
+        theta_ref_fn=lambda z: theta_fn(z) * water_factor(z))
     lat = np.asarray(lat, dtype=np.float64).ravel()
-    th, ex = cyclostrophic_balance_theta_exner(
-        lat, height_coord.z_full, height_coord.theta_ref,
-        height_coord.exner_ref, u_eq)
-    th = jnp.asarray(th)
+    th_rho, ex = cyclostrophic_balance_theta_exner(
+        lat, height_coord.z_full, moist.theta_ref, moist.exner_ref, u_eq)
+    th_rho = jnp.asarray(th_rho)
     ex = jnp.asarray(ex)
-    theta_ref = height_coord.theta_ref[None, :]
-    theta_p = th - theta_ref
-    rho_p = height_coord.rho_ref[None, :] * (
+    factor = water_factor(height_coord.z_full)[None, :]
+    rho = height_coord.rho_ref[None, :] * (
         (ex / height_coord.exner_ref[None, :])
-        ** (constants.c_vd / constants.R_d) * theta_ref / th - 1.0)
-    return theta_p, rho_p
+        ** (constants.c_vd / constants.R_d)
+        * height_coord.theta_ref[None, :] / th_rho)
+    if density == "dry":
+        rho = rho / (1.0 + squall_line_qv(height_coord.z_full, params))[None, :]
+    theta_p = th_rho / factor - height_coord.theta_ref[None, :]
+    return theta_p, rho - height_coord.rho_ref[None, :]
 
 
 def schaer_mountain_profile(

@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 from legoesm.atmosphere.forcing.scm.scm_forcing import SCMForcing  # noqa: F401  (doc)
 from legoesm.atmosphere.les_suite.bridge import load_artifact
+from legoesm.atmosphere.idealized.rcemip_initial_conditions import RCE_CELL_AREA_M2
 from legoesm.atmosphere.les_suite.scm_runner import scm_les_final_loss
 from legoesm.atmosphere.physics.turbulence.tunable_subconfig import (
     rewrap_tunable_subconfig,
@@ -421,6 +422,8 @@ def main(argv: list[str] | None = None) -> int:
         "tiers": list(args.tiers),
         "nlev": args.nlev,
         "dt": args.dt,
+        # GCM cell the moist single column stands for (Sundqvist area blend)
+        "cell_area_m2": float(RCE_CELL_AREA_M2) if artifact.is_moist else None,
         "default_loss": primary.default_loss if default_finite else None,
         "best_loss": primary.best_loss,
         "best_overrides": primary.best_overrides,

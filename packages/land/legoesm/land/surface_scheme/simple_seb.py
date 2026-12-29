@@ -310,6 +310,8 @@ def compute_simple_seb_fluxes(
     # --- Radiation ---
     sw_net, lw_net, lw_up = surface_radiation_fluxes(
         forcing.sw_down, forcing.lw_down, T_surface, alpha, emissivity)
+    if forcing.sw_net is not None:      # what the radiation solve delivered
+        sw_net = forcing.sw_net
 
     # --- Ground heat flux (residual of surface energy balance) ---
     G_soil = sw_net + lw_net - shflx - lhflx

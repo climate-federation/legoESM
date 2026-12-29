@@ -61,13 +61,15 @@ class OceanPhysicsConfig(NamedTuple):
     constants: ConstantsConfig = ConstantsConfig()
 
 
-def _make_mle(cfg: MLEConfig, eos_fn: Callable | None = None) -> Callable:
+def _make_mle(cfg: MLEConfig, eos_fn: Callable | None = None,
+              constants_config: ConstantsConfig = ConstantsConfig()) -> Callable:
     """Create the Fox-Kemper MLE bolus-tracer physics function.
 
     ``eos_fn`` is the run's EOS (``make_ocean_physics``'s ``eos_fn``); the MLE
     potential density is that EOS at zero pressure, as NEMO's ``rhop`` comes
     from the run's ``eos_insitu_pot`` (tramle.F90 reads ``rhop``).  ``None`` =
-    Wright 1997, the ``make_eos_fn()`` default.
+    Wright 1997, the ``make_eos_fn()`` default.  ``constants_config``: the run's
+    (gravity, reference density, rotation rate).
 
     Lat-lon / tripole C-grid ONLY.  The returned ``physics_fn`` computes the
     in-situ density, N^2 and the C-grid face masks the MLE adapter needs, then
@@ -103,11 +105,9 @@ def _make_mle(cfg: MLEConfig, eos_fn: Callable | None = None) -> Callable:
         # density — the run EOS (eos_fn) evaluated at ZERO pressure (tramle.F90
         # uses rhop for both the Delta-rho criterion and zbm; in-situ rho
         # collapses the diagnosed ML by compressibility alone).
-        from legoesm import constants
         from legoesm.ocean.eos import (
             compute_buoyancy_frequency_adiabatic,
             make_eos_fn,
-            rho_0 as _rho_0,
         )
         _eos = eos_fn if eos_fn is not None else make_eos_fn()
         rho_pot = _eos(
@@ -129,11 +129,12 @@ def _make_mle(cfg: MLEConfig, eos_fn: Callable | None = None) -> Callable:
             else jnp.cumsum(z_coord.dz_ref) - 0.5 * z_coord.dz_ref
         )
         p_cell = jnp.broadcast_to(
-            (_rho_0 * constants.g) * z_centers_ref,
+            (constants_config.rho_0 * constants_config.g) * z_centers_ref,
             state.T.data.shape,
         )
         N2 = compute_buoyancy_frequency_adiabatic(
             state.T.data, state.S.data, p_cell, z_coord.dz_ref, J,
+            rho_ref=constants_config.rho_0, g=constants_config.g,
             dz_half=z_coord.dz_half_ref * J[..., None],
         )
         # Actual partial-cell-aware live thickness (IDENTICAL to compute_ocean_rho)
@@ -144,6 +145,8 @@ def _make_mle(cfg: MLEConfig, eos_fn: Callable | None = None) -> Callable:
         dT_dt, dS_dt = mle_tracer_tendency_latlon_cgrid(
             state.T.data, state.S.data, rho_pot, N2,
             mask, u_mask, v_mask, z_coord, J, grid, cfg, h_k=h_k,
+            rho0=constants_config.rho_0, grav=constants_config.g,
+            omega=constants_config.Omega,
         )
         return wrap_ocean_tendencies(None, None, dT_dt, dS_dt, state)
 
@@ -326,7 +329,8 @@ def make_ocean_physics(
     # standalone centred tendency.  Every pre-existing config keeps the
     # default ``through_fct=False`` and therefore the exact former program.
     if config.mle is not None and not config.mle.through_fct:
-        fns.append(_make_mle(config.mle, eos_fn=eos_fn))
+        fns.append(_make_mle(config.mle, eos_fn=eos_fn,
+                             constants_config=config.constants))
 
     sw_config = config.shortwave_penetration
 

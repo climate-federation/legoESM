@@ -472,6 +472,8 @@ land_soil_freeze_thaw: true
 # of meltwater; solved with the soil and the canopy's implicit ground flux.  NEW BASELINE:
 # runs before this had one store of snow without a temperature of its own (bulk).  Land
 # alone at eight flux towers in 2005, error of the soil at 5 cm on days with snow: 5.8 -> 2.6 K.
+# Known cost, 30 coupled July days: 854 more steps in which the top soil layer goes back and
+# forth by > 1 K (50408 -> 51262, +1.7 %); only 271 of them where dry ground flickers (#3349).
 land_snow_scheme: layered
 land_snow_layers: clm5
 # Frozen soil impedes water flow, CLM5 form 10**(-e * ice fraction), e = 6
