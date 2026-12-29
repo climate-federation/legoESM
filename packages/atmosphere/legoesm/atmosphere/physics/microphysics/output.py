@@ -459,10 +459,12 @@ def trace_count_share(mass, trace):
     2 % for rain, 0.6 and 3 % for cloud ice, 0.03 and 0.04 % for the precipitation at
     the ground.  Recorded per column in test_fall_trace_follows_count.py.
 
-    A level between about 2e-15 and 8e-15 kg/kg counts in part.  Where that share
-    passes the band of :func:`fading_substep` the tendencies are smooth but steep in
-    its amount, and the scheme's gradient, which holds amounts that small
-    (``mg2_absent_gradient_gate``), does not see it.
+    A trace still has to begin to count somewhere, here between about 2e-15 and 8e-15
+    kg/kg.  Where its share passes the band of :func:`fading_substep` the tendencies
+    are smooth but steep in its amount, and the scheme's gradient, which holds amounts
+    that small (``mg2_absent_gradient_gate``), does not see it.  Averaged over columns
+    this costs the gradient about as much as MG2's jumps, with any ``trace`` from 1e-17
+    to 1e-12 kg/kg, and more from 1e-11 on (estimated on the same columns).
     """
     validate_count_trace("fall sub-step count trace", trace)
     return None if trace == 0.0 else smoothstep_quintic(mass / trace)
