@@ -235,6 +235,11 @@ class CanopyForcingBundle(NamedTuple):
     # Weight [-] of the bare-ground transfer coefficient under the canopy; None = the
     # clumping formula of ``compute_below_canopy_resistance``.
     ground_bare_weight: jax.Array | None = None
+    # Snow-covered share [-] of the ground and the latent heat [J kg-1] of its vapour:
+    # ``r_soil_surface`` and ``fStress_soil`` belong to the soil and hold back the rest
+    # alone (``_ground_vapour_path``).  None = they hold for the whole ground.
+    ground_snow: jax.Array | None = None
+    lam_snow: jax.Array | None = None
     # Extinction of longwave per unit of plant area [-]; None = the default of
     # canopy_longwave_rt.
     kd_lw: jax.Array | None = None
@@ -251,6 +256,24 @@ def condensate_latent_heat(b: CanopyForcingBundle) -> jax.Array:
     charge, because the land step stores the snow-covered share of the dew on
     the pack as ice (L_s) and the rest as liquid leaf water (L_v)."""
     return b.lam if b.lam_soil is None else b.lam_soil
+
+
+def _ground_vapour_path(raw_below, b):
+    """Path of the vapour from the ground to the canopy air: resistance [s/m], efficiency
+    [-], latent heat [J/kg], and the part [-] of the latent flux that is the snow's.
+
+    The soil holds its vapour back twice, by a resistance in series with the air's and by
+    the humidity of its pores.  Snow does neither: ``f / raw`` beside
+    ``(1 - f) h / (raw + r_soil)``, each with its own latent heat.
+    """
+    raw_soil = raw_below + b.r_soil_surface
+    if b.ground_snow is None:
+        return raw_soil, b.fStress_soil, condensate_latent_heat(b), None
+    # The small number leaves a path, and with it the shares, where the soil is quite dry.
+    soil = (1.0 - b.ground_snow) * b.fStress_soil * raw_below / raw_soil + 1e-12
+    whole = b.ground_snow + soil
+    lam = (b.ground_snow * b.lam_snow + soil * b.lam) / whole
+    return raw_below, whole, lam, b.ground_snow * b.lam_snow / (whole * lam)
 
 
 def _stomatal_humidity(stomatal_model, e_c, RH_c, Tf, rh_cap_width):
@@ -361,11 +384,11 @@ def _canopy_residual(
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
     # resistance.  r_soil_surface = 0 recovers the pure-aerodynamic (legacy) form.
-    raw_soil_evap = raw_below + b.r_soil_surface
-
     # Soil evaporation uses the beta efficiency b.fStress_soil (= soil pore RH
     # h_r from the prognostic top-layer matric potential) as a conductance
-    # multiplier — see soil_energy_balance_bt / canopy_air_update.
+    # multiplier — see soil_energy_balance_bt / canopy_air_update.  Snow on the
+    # ground meets neither.
+    raw_ground, ground_efficiency, lam_ground, _ = _ground_vapour_path(raw_below, b)
 
     # ---- Longwave radiation ----
     lw_out  = canopy_longwave_rt(
@@ -430,8 +453,8 @@ def _canopy_residual(
     # PM and BT coincide at the soil level (Ts prescribed), so one helper serves both.
     _, LE_Soil, H_Soil, _G = soil_energy_balance_bt(
         Ts, Tc, q_s, q_c,
-        b.lam if b.lam_soil is None else b.lam_soil, b.rhoa, b.Cp,
-        rah_below, raw_soil_evap, b.fStress_soil,
+        lam_ground, b.rhoa, b.Cp,
+        rah_below, raw_ground, ground_efficiency,
         b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
 
     # ---- Canopy air update (FULLY_COUPLED: soil included) ----
@@ -448,8 +471,8 @@ def _canopy_residual(
         gs_Sun, gs_Sh,
         Rb_Sun, Rb_Sh,
         rah_above, raw_above,
-        rah_below, raw_soil_evap,
-        b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
+        rah_below, raw_ground,
+        ground_efficiency, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
         fwet=fwet)
 
     # ---- Sunlit-leaf anchor when fSun is too small for two-leaf split ----
@@ -560,7 +583,7 @@ def canopy_forward(
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
     # resistance.  r_soil_surface = 0 recovers the pure-aerodynamic (legacy) form.
-    raw_soil_evap = raw_below + b.r_soil_surface
+    raw_ground, ground_efficiency, lam_ground, snow_part = _ground_vapour_path(raw_below, b)
 
     lw_out  = canopy_longwave_rt(
         b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss,
@@ -645,8 +668,8 @@ def canopy_forward(
     q_s = saturation_specific_humidity(Ts, b.Ps)
     Rn_Soil, LE_Soil, H_Soil, G = soil_energy_balance_bt(
         Ts, Tc, q_s, q_c,
-        b.lam if b.lam_soil is None else b.lam_soil, b.rhoa, b.Cp,
-        rah_below, raw_soil_evap, b.fStress_soil,
+        lam_ground, b.rhoa, b.Cp,
+        rah_below, raw_ground, ground_efficiency,
         b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
 
     # Canopy-air condensation (the dew limit; see canopy_air_update), with the
@@ -658,8 +681,8 @@ def canopy_forward(
         b.Ta, b.q_atm,
         jnp.where(bare, Tf_Sun, Tf_Sun_new), jnp.where(bare, Tf_Sh, Tf_Sh_new), Ts,
         gs_Sun, gs_Sh, Rb_Sun, Rb_Sh,
-        rah_above, raw_above, rah_below, raw_soil_evap,
-        b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
+        rah_above, raw_above, rah_below, raw_ground,
+        ground_efficiency, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
         fwet=fwet)
     condensation = b.rhoa * cond_mix
 
@@ -677,6 +700,7 @@ def canopy_forward(
         An_Sun=An_Sun, An_Sh=An_Sh,
         Agross_Sun=Agross_Sun, Agross_Sh=Agross_Sh,
         LE_Sun=LE_Sun, LE_Sh=LE_Sh, LE_Soil=LE_Soil,
+        **({} if snow_part is None else {"LE_snow": snow_part * LE_Soil}),
         LE_wet_Sun=LE_wet_Sun, LE_wet_Sh=LE_wet_Sh,
         H_Sun=H_Sun,   H_Sh=H_Sh,   H_Soil=H_Soil,
         Rn_Sun=Rn_Sun, Rn_Sh=Rn_Sh, Rn_Soil=Rn_Soil,

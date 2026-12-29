@@ -23,7 +23,7 @@ physics:
   compact_batch_size: 1024        # canopy solver: unconverged columns finish in small batches
   compact_initial_passes: 3       #   after 3 full-grid passes; 1.63x faster, same January state (user 2026-12-18)
   snow_albedo_feedback: true
-  snow_scheme: single             # bulk SWE budget — the stable production scheme
+  snow_scheme: layered            # five layers of snow, solved together with the soil (CLM5 thicknesses and conductivity)
   enable_freeze_thaw: true        # REQUIRED globally: without it boreal columns NaN
   soil_ice_impedance_exponent: 6.0  # frozen soil impedes water flow, CLM5 e_ice (user 2026-09-28)
   # The 2026-07 calibrated parameter values (see biophysics/lmip_biophys_2deg
