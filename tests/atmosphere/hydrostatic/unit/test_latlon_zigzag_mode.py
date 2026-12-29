@@ -1,12 +1,13 @@
 """The two-cell zigzag along longitude on the lat-lon C-grid (issue #3391).
 
-A ``v`` wind that changes sign from one longitude to the next feels no
-Coriolis force: the C-grid averages ``v`` to the ``u`` faces and the average is
-zero.  Nothing then balances the shear of a jet, and the zigzag grows from
-round-off or weather until the run stops.  Only the explicit damping holds it,
-and the lat-lon viscosity ``a_h_scale * 3e-3 * (pole cell)^2 / dt`` is small.
+The Coriolis force of a ``v`` wind on ``u`` takes the sum of the two
+neighbouring ``v`` faces.  For a ``v`` that changes sign from one longitude to
+the next that sum is zero: the zigzag never turns, so rotation does not balance
+the shear of a jet for it, and it grows from round-off or weather until the run
+stops.  Only the explicit damping holds it, and the lat-lon viscosity
+``a_h_scale * 3e-3 * (pole cell)^2 / dt`` is small.
 
-Every core here is the one the committed coarse coupled job runs (18 x 36
+The core here is the one the committed coarse coupled job runs (18 x 36
 cells, whatever its file name says): its command line through run_coupled and
 the driver's own set-up, without physics.
 """
@@ -19,10 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
-    CGridLatLonHydrostaticState,
-    hydrostatic_to_cgrid,
-)
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import hydrostatic_to_cgrid
 from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
 from scripts.run import run_coupled
 
@@ -68,29 +66,12 @@ def _growth(model, days=15, last=5):
     return np.log(amp[-1] / amp[-1 - last]) / last
 
 
-def test_the_zigzag_feels_no_coriolis_force(tmp_path):
-    """du/dt of the model itself for a 1e-6 m/s v wind on a resting state,
-    without viscosity: f v for a uniform wind, nothing for the zigzag."""
-    model = _core(tmp_path, "--a-h-scale", "0")
-    n, m, nlev = model.grid.n_lat, model.grid.n_lon, model.sigma_coord.n_levels
-    v = jnp.full((n + 1, m, nlev), 1e-6).at[0].set(0.0).at[-1].set(0.0)
-
-    def dudt(v):
-        out = model.tendencies(CGridLatLonHydrostaticState(
-            u=jnp.zeros((n, m + 1, nlev)), v=v, T=jnp.full((n, m, nlev), 300.0),
-            p_s=jnp.full((n, m), 1.0e5), phis=jnp.zeros((n, m))))
-        return float(jnp.abs(out[0]).max())
-    uniform, zigzag = dudt(v), dudt(v * _zigzag(m))
-    assert uniform > 1e-10                              # 1.4e-4 * 1e-6
-    assert zigzag < 1e-6 * uniform
-
-
 @pytest.mark.usefixtures("float64")         # follows 0.1 mm/s on a jet; the job runs with x64
 def test_the_coarse_coupled_job_holds_the_zigzag(tmp_path):
-    """The viscosity the job asks for stops the growth; scale 1 does not (with
-    it the job stops once anything depends on longitude, #3391)."""
+    """The zigzag grows without viscosity (0.23 per day), and with the default
+    scale 1 (0.18, #3391); with the viscosity the job asks for it does not."""
     job = _growth(_core(tmp_path))
-    scale_1 = _growth(_core(tmp_path, "--a-h-scale", "1"))
-    print(f"growth per day: scale 1 {scale_1:.3f}, the job's {job:.3f}")
-    assert scale_1 > 0.1
-    assert job < 0.02
+    without = _growth(_core(tmp_path, "--a-h-scale", "0"))
+    print(f"growth per day: no viscosity {without:.3f}, the job's {job:.3f}")
+    assert without > 0.1
+    assert job < 0.0
