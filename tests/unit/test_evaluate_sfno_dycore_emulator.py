@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from tests.unit.test_train_sfno_dycore_emulator import (  # noqa: F401
     _args,
@@ -178,7 +179,8 @@ def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_pat
                  "1", "--out-dir", str(out), "--precision", precision])
         s = json.loads((out / "scores.json").read_text())
         b = s["budget_max_abs"]
-        assert b["air_rel"] < 1e-12 and b["vapour_rel"] < 1e-12 and b["energy_w_m2"] < 1e-8, b
+        assert max(b[k] for k in ("air_rel", "vapour_rel", "momentum_rel")) < 1e-12, b
+        assert b["energy_w_m2"] < 1e-8, b
         np.testing.assert_allclose(list(s["target_spread"].values()), spread, rtol=1e-6)
         np.testing.assert_allclose(list(s["scored_area_fraction"].values()), 1.0, rtol=1e-12)
         assert "energy_proxy_error_w_m2" not in s and (out / "skill.png").stat().st_size > 0
@@ -198,6 +200,10 @@ def test_scores_starts_the_core_has_already_run(native_data, tmp_path):  # noqa:
     ev.main([*args, "--hold-constant-inputs"])
     b = json.loads((tmp_path / "e" / "scores.json").read_text())["budget_max_abs"]
     assert b["energy_w_m2"] < 1e-8, b                  # of the start with its vertical wind
+    last = sorted(run_on.glob("*.zarr"))[-1]            # not only the first forecast's length counts
+    xr.open_zarr(str(last)).load().assign_attrs(hours=6.0).to_zarr(str(last), mode="w")
+    with pytest.raises(ValueError, match="different lengths"):
+        ev.main([*args, "--hold-constant-inputs"])
 
 
 def test_scores_the_end_of_a_forecast_of_two_steps(continued, data, tmp_path):  # noqa: F811
@@ -216,7 +222,10 @@ def test_scores_the_end_of_a_forecast_of_two_steps(continued, data, tmp_path):  
     np.testing.assert_allclose(list(s["rmse"].values()), rms(got - end), rtol=1e-4)
     np.testing.assert_allclose(list(s["rmse_persistence"].values()), rms(x - end), rtol=1e-6)
     b = s["budget_max_abs"]
-    assert s["steps"] == 2 and b["air_rel"] < 1e-12 and b["vapour_rel"] < 1e-12 and b["energy_w_m2"] < 1e-8
+    assert max(b[k] for k in ("air_rel", "vapour_rel", "momentum_rel")) < 1e-12, b
+    assert s["steps"] == 2 and b["energy_w_m2"] < 1e-8
+    with pytest.raises(SystemExit, match="forecasts are 3.0 h"):
+        ev.main([*args, "--hours", "6", "--out-dir", str(tmp_path / "z")])
     with pytest.raises(ValueError, match="not continued"):
         ev.main([*args, "--then", str(then), str(then), "--out-dir", str(tmp_path / "x")])
     with pytest.raises(SystemExit, match="grid"):

@@ -22,6 +22,10 @@ Usage::
     python3 scripts/data/build_sftlf_from_surfdata.py \
         data/clm/surfdata_1.9x2.5_16pfts_CMIP6_simyr2000.nc \
         data/clm/sftlf_clm_1.9x2.5.nc
+
+A CESM domain file holds the land share the CESM atmosphere and land run with
+(what the ocean model's mask leaves), which the surface file's own LANDFRAC_PFT
+is not: ``--var frac --lat yc --lon xc`` reads it.
 """
 from __future__ import annotations
 
@@ -32,7 +36,8 @@ import numpy as np
 
 
 def build_sftlf(surfdata_path: str, out_path: str,
-                var_name: str = "LANDFRAC_PFT") -> dict:
+                var_name: str = "LANDFRAC_PFT",
+                lat_name: str = "LATIXY", lon_name: str = "LONGXY") -> dict:
     """Extract the CLM land fraction onto 1-D lat/lon and write ``sftlf``.
 
     Returns a small summary dict (shapes + a few probe values) for
@@ -47,8 +52,8 @@ def build_sftlf(surfdata_path: str, out_path: str,
                 f"available: {sorted(ds.variables)[:20]}..."
             )
         frac = np.asarray(ds.variables[var_name][:], dtype=np.float64)
-        lat2d = np.asarray(ds.variables["LATIXY"][:], dtype=np.float64)
-        lon2d = np.asarray(ds.variables["LONGXY"][:], dtype=np.float64)
+        lat2d = np.asarray(ds.variables[lat_name][:], dtype=np.float64)
+        lon2d = np.asarray(ds.variables[lon_name][:], dtype=np.float64)
 
     if frac.ndim != 2:
         raise ValueError(f"{var_name} must be 2-D (lsmlat, lsmlon); "
@@ -57,10 +62,10 @@ def build_sftlf(surfdata_path: str, out_path: str,
     # LONGXY constant along lat) for a 1-D coordinate extraction to be
     # loss-free.  Fail loudly otherwise rather than silently regridding.
     if not np.allclose(lat2d, lat2d[:, :1]):
-        raise ValueError("LATIXY varies along longitude — not a regular "
+        raise ValueError(f"{lat_name} varies along longitude — not a regular "
                          "lat-lon grid; refusing 1-D extraction")
     if not np.allclose(lon2d, lon2d[:1, :]):
-        raise ValueError("LONGXY varies along latitude — not a regular "
+        raise ValueError(f"{lon_name} varies along latitude — not a regular "
                          "lat-lon grid; refusing 1-D extraction")
     lat = lat2d[:, 0]
     lon = lon2d[0, :]
@@ -111,8 +116,10 @@ def main(argv=None):
     p.add_argument("out", help="output sftlf NetCDF path")
     p.add_argument("--var", default="LANDFRAC_PFT",
                    help="land-fraction variable in the surfdata file")
+    p.add_argument("--lat", default="LATIXY", help="its 2-D latitude variable")
+    p.add_argument("--lon", default="LONGXY", help="its 2-D longitude variable")
     args = p.parse_args(argv)
-    info = build_sftlf(args.surfdata, args.out, args.var)
+    info = build_sftlf(args.surfdata, args.out, args.var, args.lat, args.lon)
     print("sftlf written:", info)
     if info["caspian_42N_51E"] < 0.5:
         print("WARNING: Caspian probe < 0.5 — mask does not fix the "

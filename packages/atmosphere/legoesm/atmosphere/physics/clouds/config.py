@@ -471,12 +471,14 @@ class CloudConfig(NamedTuple):
     # (legoESM prognostic_droplet_number True, no aerosol-CCN field), as CAM6:
     # REL from ncic = NUMLIQ / max(ast, mincld) on the MG2 droplet PSD
     # (micro_mg_cam.F90:2534-2554; cesm-jax micro_mg_cam.py ncic), and MG2's ice
-    # radius effi.  False (default) = the older M2005/Martin radius from the
-    # grid-mean tracer, as before.  Scheme "cam6_clubb" only.  Opt-in: vote A/A/A.
+    # radius effi; where the stratiform cover is below 1e-4, the fixed sizes of
+    # convective cloud (:2640-2643).  False (default) = the older M2005/Martin
+    # radius from the grid-mean tracer, as before.  Scheme "cam6_clubb" only.
+    # Opt-in: vote A/A/A.
     cam6_rad_prognostic_nc: bool = False
     # RULE 5 width, in ln space, of every threshold in the CAM6 convective
-    # water (conv_water_4rad) and snow-in-radiation (cldfsnow, icswp, des)
-    # ports: a quantity within a factor exp(width) above its CAM6 threshold
+    # water (conv_water_4rad), snow-in-radiation (cldfsnow, icswp, des) and
+    # convective particle size (stratiform cover) ports: a quantity within a factor exp(width) above its CAM6 threshold
     # is only partly switched.  0 = CAM6's hard switches (oracle tests).
     # User-approved default 0.01 (2026-10-27).
     cam6_rad_gate_log_width: float = 0.01

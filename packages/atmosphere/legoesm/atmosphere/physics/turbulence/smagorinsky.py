@@ -474,7 +474,7 @@ def smagorinsky_turbulence(
     # For T diffusion: surface_flux = shflx / c_pd [kg/(m^2*s) * K]
     sflx_q = surface_moisture_flux(config.surface, lhflx, T_sfc)
     # Heat BC carries the latent enthalpy correction (water at L(T) vs L_v).
-    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q)) / constants.c_pd
+    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
 
     # Apply implicit vertical diffusion.  Heat is mixed in θ-space so a
     # dry adiabat stays neutral; momentum and moisture are conserved on

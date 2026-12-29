@@ -1,7 +1,7 @@
 """Prognostic CLUBB against the original CESM 2.1 next to the ground (``CLUBBConfig.levels``).
 
 The CLUBB release inside CESM 2.1 and 2.2 (CLUBB_CESM r8099) keeps a level under the ground that clubb_release, the
-library the core is tested against, has dropped.  Two rules differ with it:
+library the core is tested against, has dropped.  Two rules differ with it, and one more between the releases:
 
 * stable air: where the turbulence length is short (< 60 m), the pressure damping of the heat and water fluxes grows,
   but not below 100 m.  r8099 reads length and height in the layer UNDER an interface.  The interface above a lowest
@@ -9,6 +9,9 @@ library the core is tested against, has dropped.  Two rules differ with it:
 * fog: the closure at the ground takes the lowest layer's pressure in r8099, the surface pressure in clubb_release.  At
   the surface pressure that air is warmer and less often saturated.  That lowers the lowest layer's mean cloud water and
   cloud fraction; divided by the smaller filled depth the fog's water comes out too low or too high.
+* under a cloud base: r8099 keeps the whole Gaussian tail of the cloud water, clubb_release cuts it at five standard
+  deviations.  MG2 takes a layer for cloud from 1e-18 kg/kg on, so the trace decides through which share of a cell the
+  rain falls.
 
 Fixture ``oracle_fixtures/clubb_cesm21_ground_call.npz``: sixteen land states of an unchanged CESM 2.1 run (January 1980;
 0-7 stable air, 8-15 fog) in front of the first CLUBB call of a physics step and what the original made of them
@@ -23,8 +26,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax.test_util import check_grads
+from scipy.special import erf
 
+from legoesm import constants
+from legoesm.atmosphere.physics.microphysics import _warm_rain as W  # noqa: N812
+from legoesm.atmosphere.physics.microphysics._warm_rain import MG2_QSMALL
+from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
 from legoesm.atmosphere.physics.turbulence import clubb as C  # noqa: N812
+from legoesm.thermo import saturation_mixing_ratio
 from tests.atmosphere.test_clubb_rcm_supersat_cesm21 import DT, call
 
 FX = np.load(Path(__file__).parent / "oracle_fixtures" / "clubb_cesm21_ground_call.npz")
@@ -60,6 +69,90 @@ def test_fog_holds_the_originals_water(calls):
     np.testing.assert_allclose(fog("cesm"), want, rtol=0.035)
     assert np.sum(np.abs(fog("cesm") / want - 1.0) < 0.005) >= 6
     assert np.max(fog("release") / want) > 1.3 and np.min(fog("release") / want) < 0.91
+
+
+def test_the_trace_under_a_cloud_base_is_the_originals(calls):
+    """Which layers below 200 hPa MG2 will take for cloud after the call."""
+    low, cloud = FX["p_half"][:, 1:] > 2.0e4, lambda q: np.asarray(q) >= MG2_QSMALL
+    want = cloud(FX["q_c_after"])
+    wrong = {k: np.sum((cloud(FX["q_c"] + DT * np.asarray(calls[k][0].dq_c_dt)) != want)[low]) for k in calls}
+    trace = np.sum((want & (FX["q_c_after"] < 1e-9))[low])
+    print("layers", low.sum(), "cloudy in the original", want[low].sum(), "by a trace", trace, "wrong", wrong)
+    assert trace >= 5 and wrong["cesm"] == 0 and wrong["release"] >= 2
+
+
+def test_the_trace_decides_how_much_rain_evaporates():
+    """CLUBB's cloud water under a full cloud, MG2's rainy share, its evaporation: a trace of 1e-18 stops the cloud's share
+    from being handed down, one just below it does not, and neither does the library's zero."""
+    config = MorrisonConfig(morrison_flavor="mg", warm_rain_incloud=True, rain_evap_scheme="m2005")
+    T, p, rho = (jnp.full((1, 4), x) for x in (284.0, 9.5e4, 1.16))
+    q_sat = saturation_mixing_ratio(T, p)
+    cover, q_r, N_r = jnp.array([[1.0, 0.0, 0.0, 0.0]]), jnp.full((1, 4), 5.8e-5), jnp.full((1, 4), 1.0e4)
+
+    def rain(z, whole_tail):
+        trace = C.calc_liquid_cloud_frac_component(jnp.asarray(-z * 2e-4), jnp.asarray(2e-4), whole_tail)[1]
+        q_c = jnp.array([[2e-4, 0.0, 0.0, 0.0]]).at[0, 1].set(trace)
+        share = W.mg2_precip_frac(cover, q_c, jnp.zeros((1, 4)))
+        q_ic, q_ric, _, cldm = W.mg2_incloud_warm_rain_inputs(q_c, q_r, N_r, cover, True, share)
+        _, _, slope, n0 = W.mg2_inprecip_rain(q_r, N_r, rho, share, config.lamr_min, config.lamr_max)
+        gone = W.rain_evaporation_mg2(0.92 * q_sat, q_sat, T, p, rho, q_ric, slope, n0, cldm, share, q_ic, 0.0 * q_ic, config)
+        return float(trace), np.asarray(share[0]), np.asarray(gone[0, 1:])
+
+    trace, share, gone = rain(6.0, True)
+    small, share_small, gone_small = rain(8.0, True)
+    none, share_none, gone_none = rain(6.0, False)
+    print("trace", trace, small, none, "evaporation", gone, gone_small, gone_none)
+    assert trace > MG2_QSMALL > small > none == 0.0
+    np.testing.assert_array_equal(share, [1.0, 1e-4, 1e-4, 1e-4])
+    np.testing.assert_array_equal(share_small, np.ones(4))
+    np.testing.assert_array_equal(share_none, np.ones(4))
+    np.testing.assert_array_equal(gone_small, gone_none)
+    assert np.all(gone > 0.0) and np.all(gone_none > 3.0 * gone)
+
+
+def test_the_cloud_of_a_component_is_the_fortrans():
+    """calc_cloud_frac_component (pdf_closure_module.F90 of CLUBB_CESM r8099), chi_at_sat = 0."""
+    rng = np.random.default_rng(3)
+    sd = 10.0 ** rng.uniform(-9.0, -2.5, 4000)
+    mean = sd * rng.uniform(-12.0, 12.0, 4000)
+    cf_ref = 0.5 * (1.0 + erf(mean / sd / np.sqrt(2.0)))
+    rc_ref = mean * cf_ref + sd * np.exp(-0.5 * (mean / sd) ** 2) / np.sqrt(2.0 * np.pi)
+    narrow = sd <= 1e-8                                                             # chi_tol
+    cf_ref, rc_ref = np.where(narrow, mean >= 0.0, cf_ref), np.where(narrow, np.maximum(mean, 0.0), rc_ref)
+    cf, rc = C.calc_liquid_cloud_frac_component(jnp.asarray(mean), jnp.asarray(sd), whole_tail=True)
+    np.testing.assert_allclose(cf, cf_ref, rtol=0.0, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(rc) / sd, rc_ref / sd, rtol=1e-12, atol=1e-14)
+    tail = ~narrow & (mean < -5.0 * sd) & (mean > -7.0 * sd)
+    _, cut = C.calc_liquid_cloud_frac_component(jnp.asarray(mean), jnp.asarray(sd))
+    assert tail.sum() > 100 and np.all(np.asarray(cut)[tail] == 0.0) and np.all(np.asarray(rc)[tail] > 0.0)
+    rest = ~narrow & (np.abs(mean) <= 5.0 * sd)
+    np.testing.assert_array_equal(np.asarray(rc)[rest], np.asarray(cut)[rest])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_slopes_of_the_whole_tail(dtype):
+    f = lambda m, s: sum(C.calc_liquid_cloud_frac_component(m, s, whole_tail=True))  # noqa: E731
+    for m, s in ((-1e-2, 1.1e-8), (-1e-2, 0.0), (0.0, 0.0), (10.0, 0.0), (-6e-4, 1e-4), (6e-4, 1e-4)):
+        assert np.all(np.isfinite(jax.grad(f, (0, 1))(jnp.asarray(m, dtype), jnp.asarray(s, dtype)))), (m, s)
+    if dtype == np.float64:
+        for z in (-6.0, -4.0, 0.3, 6.0):                                            # in units of the width
+            check_grads(lambda m, s: 1e4 * C.calc_liquid_cloud_frac_component(1e-4 * m, 1e-4 * s, True)[1],
+                        (jnp.asarray(z), jnp.asarray(1.0)), order=2, modes=("rev",), rtol=1e-4, atol=1e-9)
+
+
+def test_friction_heat_is_spread_as_the_original_does():
+    """The heat of the wind energy lost near the ground goes to the whole mixed column in CAM
+    (clubb_intr.F90 se_dis): static plus latent heat of the four lowest layers of the eight
+    stable cases [W/m2]."""
+    m = np.diff(FX["p_half"], axis=1) / constants.g / DT
+    heat = lambda dT, dq: (m * (constants.c_pd * dT + constants.L_v * dq))[STABLE, -4:]     # noqa: E731
+    want = heat(FX["T_after"] - FX["T"], FX["q_v_after"] - FX["q_v"])
+    off = {}
+    for form in C.FRICTION_HEATING_FORMS:
+        out, _ = call(FX, levels="cesm", rcm_supersat="cam21", friction_heating=form)
+        off[form] = np.sqrt(np.mean((heat(DT * np.asarray(out.dT_dt), DT * np.asarray(out.dq_v_dt)) - want) ** 2))
+    print("heat of the four lowest layers off by [W/m2]", off)
+    assert off["column"] < 0.5 * off["local"]
 
 
 def _coefficients(levels):
@@ -135,3 +228,7 @@ def test_unknown_or_unread_choices_are_refused():
         C.level_form(C.CLUBBConfig(levels="ground"))
     with pytest.raises(ValueError, match="levels.*prognostic"):
         C.refuse_prognostic_only_choices(C.CLUBBConfig(levels="cesm"), "diagnostic CLUBB")
+    with pytest.raises(ValueError, match="friction_heating must be one of"):
+        C.friction_heating_form(C.CLUBBConfig(friction_heating="floor"))
+    with pytest.raises(ValueError, match="friction_heating.*prognostic"):
+        C.refuse_prognostic_only_choices(C.CLUBBConfig(friction_heating="column"), "diagnostic CLUBB")

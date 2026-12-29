@@ -6416,6 +6416,14 @@ def test_land_light_and_snow_brightness_round_trip_and_refusal():
     for off in (dict(land_snow_scheme="bulk"), dict(surface_albedo_by_band=False),
                 dict(land_canopy_snow_masking=False), dict(land_params_refresh=False)):
         assert "land_snow_albedo_scheme='snicar' requires" in _errors_of(on._replace(**off)), off
+    # water on the ground: a pond over the column by default, CLM5's in the CAM-like deck
+    assert ExperimentConfig().land_surface_water_scheme == "pond"
+    assert on.land_surface_water_scheme == "clm5" and "land_surface_water_scheme" not in _errors_of(on)
+    assert build("--land-surface-water-scheme", "pond").land_surface_water_scheme == "pond"
+    assert "Unknown land_surface_water_scheme" in _errors_of(on._replace(land_surface_water_scheme="clm4"))
+    for off in (dict(land_snow_scheme="bulk"), dict(land_soil_freeze_thaw=False),
+                dict(land_ground_exchange="sellers"), dict(land_params_refresh=False)):
+        assert "land_surface_water_scheme='clm5' requires" in _errors_of(on._replace(**off)), off
 
 
 def _errors_of(cfg):
@@ -7016,6 +7024,21 @@ def test_cam6_step_order_flags_reach_the_config(field):
             ["--dataset", "analytical", *flags]), parser)), field)
 
     assert value() is False and value("--" + field.replace("_", "-")) is True
+
+
+def test_terrain_over_sea_needs_an_unfiltered_file():
+    from legoesm.driver.config import ExperimentConfig
+    parser = build_arg_parser()
+
+    def cfg(*flags):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *flags]), parser))
+    assert cfg().topo_zero_over_sea is True
+    keep = cfg("--no-topo-zero-over-sea", "--topography", "/dummy.nc", "--topo-smoothing", "0")
+    assert keep.topo_zero_over_sea is False and "topo_zero_over_sea" not in _errors_of(keep)
+    for bad in (dict(topo_smoothing=4), dict(topography="flat"), dict(geography="/dummy_geo.nc")):
+        assert "topo_zero_over_sea=False keeps" in _errors_of(keep._replace(**bad)), bad
+    assert ExperimentConfig().topo_zero_over_sea is True
 
 
 def test_cam_dry_adjustment_round_trips():

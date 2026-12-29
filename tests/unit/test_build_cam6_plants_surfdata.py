@@ -78,7 +78,7 @@ def test_plants_come_from_the_restarts(files):
     np.testing.assert_array_equal(cover[:, 1, :], 2.0)
 
 
-def test_soot_and_dust_come_from_the_monthly_history(files):
+def test_soot_dust_and_wet_ground_come_from_the_monthly_history(files):
     argv, tmp = files
     history = []
     for m in range(12):
@@ -94,8 +94,28 @@ def test_soot_and_dust_come_from_the_monthly_history(files):
                 v = ds.createVariable(name, "f4", ("time", "lat", "lon"), fill_value=1e36)
                 v.units = "kg/m^2/s"
                 v[:] = np.ma.masked_array(scale * (m + 1) * np.array([[[9, 5, 5], [1, 5, 3]]]), [[[1, 0, 0], [0, 0, 0]]])
+            ds.createVariable("FSAT", "f4", ("time", "lat", "lon"), fill_value=1e36)[:] = np.ma.masked_array(
+                0.01 * (m + 1) * np.array([[[9, 1, 2], [3, 4, 9]]]), [[[1, 0, 0], [0, 0, 1]]])      # the last cell is ice
+    with nc.Dataset(tmp / "clm.nc", "w") as ds:
+        for d, k in (("lsmlat", 2), ("lsmlon", 3)):
+            ds.createDimension(d, k)
+        for name, x in (("LATIXY", np.tile(_LAT[:, None], 3)), ("LONGXY", np.tile(_LON, (2, 1))),
+                        ("SLOPE", np.array([[0.0, 1.0, 2.0], [3.0, 4.0, 99.0]]))):
+            ds.createVariable(name, "f8", ("lsmlat", "lsmlon"))[:] = x
+        ds["SLOPE"].units = "degrees"
     builder.main([*argv, "--deposition", *history])
+    assert "saturated_area" not in xr.load_dataset(tmp / "out.nc")
+    builder.main([*argv, "--deposition", *history, "--slope", str(tmp / "clm.nc")])
     out = xr.load_dataset(tmp / "out.nc")
+    # sea and ice take the nearest soil's: at 10-11 N a row (1 degree) is nearer than a column (1.25)
+    np.testing.assert_allclose(out["saturated_area"].values[4], 0.05 * np.array([[3, 1, 2], [3, 4, 2]]), rtol=1e-6)
+    np.testing.assert_allclose(out["topographic_slope"].values, [[3, 1, 2], [3, 4, 2]])
+    with pytest.raises(SystemExit, match="needs the monthly history"):
+        builder.main([*argv, "--slope", str(tmp / "clm.nc")])
+    with nc.Dataset(tmp / "clm.nc", "a") as ds:
+        ds["LONGXY"][:] += 1.0
+    with pytest.raises(ValueError, match="clm.nc: lon is not that of --base"):
+        builder.main([*argv, "--deposition", *history, "--slope", str(tmp / "clm.nc")])
     for name, scale in (("soot_deposition", 1e-13), ("dust_deposition", 1e-11)):
         want = scale * np.arange(1, 13)
         np.testing.assert_allclose(out[name].values[:, 1, 2], 3 * want, rtol=1e-6)
@@ -114,6 +134,42 @@ def test_soot_and_dust_come_from_the_monthly_history(files):
         ds["lat"][:] = _LAT[::-1]
     with pytest.raises(ValueError, match="lat is not that of --base"):
         builder.main([*argv, "--deposition", *history])
+
+
+def test_cover_comes_from_the_runs_own_files(files):
+    """Trees beside a lake, an ice shelf and a coast the base file has no land for, a cell without plants."""
+    argv, tmp = files
+    base = xr.load_dataset(tmp / "base.nc")
+    base["f_land"].values[0, 1, :2] = base["pft_frac"].values[0, :, 1, :2] = 0.0
+    base["f_lake"] = base["f_glacier"] = 0.0 * base["f_land"]
+    base.to_netcdf(tmp / "base2.nc")
+    share = np.array([[0.5, 1.0, 0.0], [0.9, 0.2, 1.0]])
+    lake, ice = np.array([[40.0, 0, 0], [0, 0, 50.0]]), np.array([[0.0, 0, 0], [100.0, 0, 0]])
+    lat, lon = np.meshgrid(_LAT, _LON, indexing="ij")
+    for name, x in (("surf", dict(LATIXY=lat, LONGXY=lon, PCT_LAKE=lake, PCT_GLACIER=ice)), ("domain", dict(yc=lat, xc=lon, frac=share))):
+        with nc.Dataset(tmp / f"{name}.nc", "w") as ds:
+            ds.createDimension("y", 2)
+            ds.createDimension("x", 3)
+            for k, v in x.items():
+                ds.createVariable(k, "f8", ("y", "x"))[:] = v
+    argv = [str(tmp / "base2.nc") if x.endswith("base.nc") else x for x in argv]
+    builder.main([*argv, "--cover", str(tmp / "surf.nc"), str(tmp / "domain.nc")])
+    out = xr.load_dataset(tmp / "out.nc")
+    np.testing.assert_allclose(out["f_lake"].values[0], share * lake)
+    np.testing.assert_allclose(out["f_glacier"].values[0], share * ice)
+    np.testing.assert_allclose(out["f_land"].values[0], share * (100.0 - lake - ice))
+    cover = out["pft_frac"].values[0]
+    np.testing.assert_allclose(cover.sum(0)[[0, 0, 1, 1], [0, 1, 0, 1]], [30.0, 100.0, 0.0, 20.0])
+    np.testing.assert_allclose(cover[[0, 4], 0, 0], [20.0, 10.0])      # 0.2 and 0.1 of the restart
+    np.testing.assert_allclose(cover[:, 1, 2], [50.0] + 16 * [0.0])     # the base file's plants are not the run's
+    with nc.Dataset(tmp / "surf.nc", "a") as ds:
+        ds["PCT_LAKE"][1, 0] = 1.0
+    with pytest.raises(ValueError, match="more than the whole land"):
+        builder.main([*argv, "--cover", str(tmp / "surf.nc"), str(tmp / "domain.nc")])
+    with nc.Dataset(tmp / "domain.nc", "a") as ds:
+        ds["yc"][1, 2] += 1.0
+    with pytest.raises(ValueError, match="not on the grid"):
+        builder.main([*argv, "--cover", str(tmp / "surf.nc"), str(tmp / "domain.nc")])
 
 
 def test_another_grid_is_refused(files):

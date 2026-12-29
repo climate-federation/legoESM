@@ -28,6 +28,7 @@ from legoesm.ocean.freshwater import FreshwaterForcing  # noqa: E402
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean  # noqa: E402
 from legoesm.ocean.state import LatLonCGridOceanConfig, OceanSurfaceForcing  # noqa: E402
 from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star  # noqa: E402
+from legoesm.thermo import latent_heat_sublimation, surface_latent_heat  # noqa: E402
 
 DT = 600.0
 TF = constants.T_freeze
@@ -247,8 +248,9 @@ def test_the_shared_flux_segment_hands_back_the_mean_charge():
     stub._step_ocean = step
     CoupledESMDriver._override_sfc_fluxes(stub)
     CoupledESMDriver._segment_hook(stub, None, 1.0, n_sub * 3600.0)
-    np.testing.assert_allclose(np.asarray(stub._atm.get_sfc_flux_override(1.0)[-1]) * n_sub,
-                               np.asarray(sum(owed)), rtol=1e-14)
+    fusion = constants.L_f * sum(1.0 + k for k in range(n_sub))   # of the stub's sublimated ice
+    np.testing.assert_allclose(np.asarray(stub._atm.get_sfc_flux_override(1.0)[-1]) * n_sub + fusion,
+                               np.asarray(sum(owed)), rtol=1e-9)
 
 
 def _column_heat(out, sigma, p_s):
@@ -318,9 +320,19 @@ def test_a_checkpoint_without_the_field_owes_nothing():
     H = SurfaceHandback(*(np.full(5, 1.0 + i) for i, _ in enumerate(SurfaceHandback._fields)))
     ck = surface_handback_payload(H)
     np.testing.assert_array_equal(surface_handback_from_payload(ck).water_heat, H.water_heat)
-    del ck["cpl_win_hb_water_heat"]
+    del ck["cpl_win_hb_water_heat"], ck["cpl_win_hb_evap_frozen"]
     old = surface_handback_from_payload(ck)
     assert np.all(np.asarray(old.water_heat) == 0.0) and float(old.shflx[0]) == 1.0
+    # The part that left ice is recovered from the latent heat.  Cells: sea ice sublimating,
+    # sea ice frosting, sea ice beside a warm lake, snow on land without any sea ice, a warm
+    # lake alone.  What is off is the temperature of the charge, not kept: under 1 % of the water.
+    ice, lake = 1.0e-5 * np.array([2.0, -1.0, 2.0, 1.5, 0.0]), 1.0e-5 * np.array([0.0, 0.0, 0.5, 0.0, 3.0])
+    lh = latent_heat_sublimation(255.0) * ice + surface_latent_heat(np.array([280.0, 280.0, 276.0, 280.0, 300.0]), 0.0) * lake
+    known = {**ck, "cpl_win_hb_lhflx": lh, "cpl_win_hb_evap": ice + lake,
+             "cpl_win_hb_f_ice": np.array([0.8, 0.5, 0.4, 0.0, 0.0])}
+    got = np.asarray(surface_handback_from_payload(known).evap_frozen)
+    np.testing.assert_allclose(got, ice, rtol=0, atol=0.01 * 2.5e-5)
+    np.testing.assert_array_equal(got[[0, 1, 3, 4]], ice[[0, 1, 3, 4]])      # never more than the cell's water, never less than none
     del ck["cpl_win_hb_evap"]
     with pytest.raises(ValueError, match="partial"):
         surface_handback_from_payload(ck)

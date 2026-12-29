@@ -450,7 +450,7 @@ def clubb_lite_turbulence(
     sflx_v = tau_y
     sflx_q = surface_moisture_flux(config.surface, lhflx, T_sfc)
     # Heat BC carries the latent enthalpy correction (water at L(T) vs L_v).
-    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q)) / constants.c_pd
+    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
 
     # ===== Apply implicit vertical diffusion =====
     # Heat in θ-space (dry-adiabat neutral); momentum and moisture raw.
