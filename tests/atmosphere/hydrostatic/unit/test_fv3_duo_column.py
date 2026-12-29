@@ -323,7 +323,7 @@ KESSLER_LANE_GAP = {
     "q_c": 0.019270947314658917, "q_r": 0.001026581431796201}
 
 
-def test_kessler_lanes_differ_only_by_their_layer_means(moist):
+def test_kessler_lanes_differ_by_their_layer_means(moist):
     """Kessler through the shared microphysics package the column lane runs,
     against the closed lane's bridge, on columns where vapour condenses and
     rain falls and evaporates (issue 3251).  The package takes the arithmetic
@@ -386,7 +386,7 @@ def test_kessler_lanes_differ_only_by_their_layer_means(moist):
     gap = {k: np.abs(f_own[k] - f_closed[k]).max() / np.abs(f_closed[k]).max()
            for k in KESSLER_LANE_GAP}
     for k, recorded in KESSLER_LANE_GAP.items():
-        np.testing.assert_allclose(gap[k], recorded, rtol=1e-6, atol=1e-12,
+        np.testing.assert_allclose(gap[k], recorded, rtol=1e-6,
                                    err_msg=k)
 
 
@@ -680,7 +680,7 @@ def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path, start):
     two steps (the wind answers the heating in the second), with the closed
     lane's layer means in the column lane.  On their own means they differ: KNOWN
     DIFFERENCE, recorded in
-    ``test_kessler_lanes_differ_only_by_their_layer_means`` (issue 3251).
+    ``test_kessler_lanes_differ_by_their_layer_means`` (issue 3251).
     Not longer than that because advection later leaves slightly negative
     rain, which only the column lane borrows back (``_positivity``): 1e-8
     of peak after 0.25 day.

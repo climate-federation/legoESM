@@ -170,7 +170,7 @@ in clear air (1.3e-7 again today, 4e-12 on equal layer means).  Both
 lanes close water, dry mass and latent heat to round-off, so the gap is
 no leak of either.  The 0.25-day numbers are one measurement; the tests in
 `test_fv3_duo_column.py` hold one 120 s step
-(`test_kessler_lanes_differ_only_by_their_layer_means`: identity on equal
+(`test_kessler_lanes_differ_by_their_layer_means`: identity on equal
 layer means, recorded gap on their own) and two 600 s driver steps on
 equal layer means (`test_driver_column_lane_kessler_equals_the_closed_lane`).
 Giving the column lane FV3's layer pressure would change every physics

@@ -576,8 +576,9 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     that fits amplified round-off (without the borrow, one step of both
     lanes from the same state agrees to 1e-13; steps 2 to 12).
     ``test_fv3_duo_column.py::
-    test_kessler_lanes_differ_only_by_their_layer_means`` holds one 120 s
-    step: equal on equal layer means, and that step's own gap otherwise."""
+    test_kessler_lanes_differ_by_their_layer_means`` holds one 120 s
+    step (the borrow does not act yet): equal on equal layer means, and
+    that step's own gap otherwise."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     n, ng, km = int(n), int(ng), int(km)
     m = n + 2 * ng
