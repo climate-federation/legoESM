@@ -362,6 +362,7 @@ def _ppm_tendency_2d(
     u: jnp.ndarray,
     v: jnp.ndarray,
     grid,
+    dt: float | None = None,
 ) -> jnp.ndarray:
     """PPM flux-divergence tendency for a single-category scalar.
 
@@ -372,16 +373,18 @@ def _ppm_tendency_2d(
       * ``LatLonCGridGeometry`` (tripole): donor-cell upwind
         ``fv_flux_divergence_latlon_cgrid``.
 
-    Sign convention: ``q_new = q + dt · tendency``.
+    Sign convention: ``q_new = q + dt · tendency``.  On the cube and
+    the lat-lon grid ``dt`` limits the outflow of a cell to what it holds, so
+    ``q_new >= 0``.
     """
     if _is_latlon_grid(grid):
-        return fv_flux_divergence_latlon(q, u, v, grid, limiter=True)
+        return fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=dt)
     if _is_voronoi_mesh(grid):
         return fv_flux_divergence_voronoi(q, u, v, grid)
     if _is_latlon_cgrid(grid):
         return fv_flux_divergence_latlon_cgrid(q, u, v, grid)
     if isinstance(grid, CubedSphereGrid):
-        return fv_flux_divergence(q, u, v, grid, limiter=True)
+        return fv_flux_divergence(q, u, v, grid, limiter=True, dt=dt)
     raise TypeError(f"unsupported grid {type(grid).__name__} for _ppm_tendency_2d")
 
 
@@ -390,6 +393,7 @@ def _ppm_tendency_per_category(
     u: jnp.ndarray,
     v: jnp.ndarray,
     grid,
+    dt: float | None = None,
 ) -> jnp.ndarray:
     """PPM tendency for a multi-category scalar (trailing category axis).
 
@@ -401,7 +405,7 @@ def _ppm_tendency_per_category(
     if _is_latlon_grid(grid):
 
         def _kernel(qk):
-            return fv_flux_divergence_latlon(qk, u, v, grid, limiter=True)
+            return fv_flux_divergence_latlon(qk, u, v, grid, limiter=True, dt=dt)
 
         return jax.vmap(_kernel, in_axes=-1, out_axes=-1)(q_cat)
     if _is_voronoi_mesh(grid):
@@ -420,7 +424,7 @@ def _ppm_tendency_per_category(
         raise TypeError(f"unsupported grid {type(grid).__name__} for _ppm_tendency_per_category")
     u_3d = jnp.broadcast_to(u[..., None], q_cat.shape)
     v_3d = jnp.broadcast_to(v[..., None], q_cat.shape)
-    return fv_flux_divergence_3d(q_cat, u_3d, v_3d, grid, limiter=True)
+    return fv_flux_divergence_3d(q_cat, u_3d, v_3d, grid, limiter=True, dt=dt)
 
 
 def _ppm_one_substep(
@@ -435,11 +439,11 @@ def _ppm_one_substep(
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """One PPM substep of the conservation-form transport."""
     tendency = _ppm_tendency_per_category if is_multicat else _ppm_tendency_2d
-    vol_new = vol + dt_sub * tendency(vol, u_ice, v_ice, grid)
-    conc_new = conc + dt_sub * tendency(conc, u_ice, v_ice, grid)
-    enth_new = enth + dt_sub * tendency(enth, u_ice, v_ice, grid)
-    # PPM-with-limiter is monotone within its own CFL bound; defensive
-    # clips guard against floating-point round-off only.
+    vol_new = vol + dt_sub * tendency(vol, u_ice, v_ice, grid, dt_sub)
+    conc_new = conc + dt_sub * tendency(conc, u_ice, v_ice, grid, dt_sub)
+    enth_new = enth + dt_sub * tendency(enth, u_ice, v_ice, grid, dt_sub)
+    # The cut at zero is for round-off only.  Cover above one is ridging: the
+    # cut keeps the volume, so the ice gets thicker.
     return (
         jnp.maximum(vol_new, 0.0),
         jnp.clip(conc_new, 0.0, 1.0),
