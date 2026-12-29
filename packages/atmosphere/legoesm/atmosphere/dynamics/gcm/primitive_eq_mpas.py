@@ -43,6 +43,7 @@ from legoesm.core.conservation import (
     BORROW_ELIGIBLE_TRACERS,
     CONDENSATE_TRACERS,
     apply_physics_water_mass,
+    water_mass_energy_dT,
     apply_water_positivity,
     conservative_positive_clip,
     conservative_positive_clip_global,
@@ -1717,9 +1718,19 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                     state_new.tracers, _pt.tracer_tendencies, _ps_phys,
                     self.sigma_coord, dt,
                     water_names=("q_v",) + tuple(self.config.condensate_species))
+            _u_phys = state_new.u.data + dt * _pt.du_dt.data
+            _dT_phys = dt * _pt.dT_dt.data
+            if self.config.energy_fixer and _tr_phys is not state_new.tracers:
+                # the energy the water's mass took along, one dT per column
+                _dT_phys = _dT_phys + water_mass_energy_dT(
+                    state_new.T.data + _dT_phys,
+                    kinetic_energy_cell_3d(_u_phys, self.mesh),
+                    self.sigma_coord.layer_thickness_dp(state_new.p_s.data),
+                    self.sigma_coord.layer_thickness_dp(_ps_phys),
+                ).astype(_dT_phys.dtype)
             state_new = MPASHydrostaticState(
-                u=state_new.u.replace(data=state_new.u.data + dt * _pt.du_dt.data),
-                T=state_new.T.replace(data=state_new.T.data + dt * _pt.dT_dt.data),
+                u=state_new.u.replace(data=_u_phys),
+                T=state_new.T.replace(data=state_new.T.data + _dT_phys),
                 p_s=state_new.p_s.replace(data=_ps_phys),
                 phis=state_new.phis,
                 tracers=_tr_phys,

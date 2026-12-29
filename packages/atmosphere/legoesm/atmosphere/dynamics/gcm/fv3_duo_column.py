@@ -204,7 +204,6 @@ class FV3DuoColumnModel:
         self._state_type = FV3DuoColumnState
         self._phys_state = None
         self._sfc_diag = None
-        self.surface_water_energy = None
         ctx = dyn.grid.ctx_np
         self._tab = dyn.sixface_halo_tables
         self._amat6, _, self._wv6 = stack_held_suarez_metrics(ctx)
@@ -543,11 +542,6 @@ class FV3DuoColumnModel:
             jax.block_until_ready(bundle["state"]["pt"])
             t1 = time.perf_counter()
             timers["dynamics"] += t1 - t0
-        #: [J/m^2] of this step, + into the air: energy that crossed the
-        #: surface with rain and evaporation (:meth:`_water_move_energy`);
-        #: a diagnostic, no other component is charged with it.  None:
-        #: physics moved no water
-        self.surface_water_energy = None
         # the fixer's window start rides into the jit only when it is on
         pre = bundle_pre if self.energy_fixer else None
         if physics_fn is None and self.momentum_budget_diag:
@@ -576,7 +570,7 @@ class FV3DuoColumnModel:
                     b, dt_, physics_fn, fo, ps, b_pre, bundle_dyn0=b0,
                     mom_in=mom))
                 self._post_fns[key] = fn
-            state_new, phys_out, sfc_diag, surface_energy, mdiag = fn(
+            state_new, phys_out, sfc_diag, mdiag = fn(
                 bundle, float(dt), forcing, phys_state, pre,
                 bundle_pre if phys_state is not None else None,
                 (bundle_pre, self.dyn.last_pre_remap))
@@ -590,7 +584,7 @@ class FV3DuoColumnModel:
                 fn = jax.jit(lambda b, dt_, fo, ps, b_pre, b0: self._physics_and_apply(
                     b, dt_, physics_fn, fo, ps, b_pre, bundle_dyn0=b0))
                 self._post_fns[physics_fn] = fn
-            state_new, phys_out, sfc_diag, surface_energy = fn(
+            state_new, phys_out, sfc_diag = fn(
                 bundle, float(dt), forcing, phys_state, pre,
                 bundle_pre if phys_state is not None else None)
         if timers is not None:
@@ -607,7 +601,6 @@ class FV3DuoColumnModel:
         state_new = self._host_state(state_new)
         phys_out = self._to_host(phys_out)
         sfc_diag = self._to_host(sfc_diag)
-        self.surface_water_energy = self._to_host(surface_energy)
         self._last = state_new
         if not any(isinstance(leaf, jax.core.Tracer)
                    for leaf in jax.tree_util.tree_leaves(phys_out)):
@@ -682,9 +675,9 @@ class FV3DuoColumnModel:
         (``compute_total_energy``, fv_mapz.F90:1147), not the hybrid
         coordinate's for its ``p_s``: physics that moves water between
         layers (rain) leaves ``bundle_pre`` off the coordinate until the
-        next remap.  What those moves change is handled in the physics
-        update (:meth:`_water_move_energy`: the internal part returned, the
-        surface part named), so this window holds the dynamics alone.
+        next remap.  The energy the water's moves take along is returned in
+        the physics update (:func:`legoesm.core.conservation.
+        water_mass_energy_dT`), so this window holds the dynamics alone.
 
         The per-column deficit ``e_pre - e_post`` is formed BEFORE the
         global reduction (as ``gridded_energy_fixer_dT`` does): the two
@@ -717,26 +710,6 @@ class FV3DuoColumnModel:
         st["pt"] = jnp.asarray(st["pt"]).at[:, ci, ci].add(
             dT.astype(st["pt"].dtype))
         return st, dT
-
-    def _water_move_energy(self, cols, delp0, delp1):
-        """Energy the physics' water moves changed at unchanged ``T`` [J/m^2
-        per column, + = gained]: ``(internal, surface)``.
-
-        FV3's update lets the layer mass follow the water and keeps ``T``
-        (fv_update_phys.F90:331-372), so the ``h = c_pd T + KE + phis`` of
-        the layer comes and goes with it.  ``surface``: water that left the
-        column as rain or entered it by evaporation, through the lowest
-        layer, ``h_low * sum(d delp)/g``: what the mass rule exchanges (the
-        air's ``h``, not the water's own heat), named and not returned.
-        ``internal``: the rest, ``sum((h - h_low) d delp)/g``, energy no
-        process released (rain arriving in a warmer layer gets that layer's
-        ``h`` for nothing).  ``cols``: before the physics."""
-        h = (constants.c_pd * cols.T.data
-             + 0.5 * (cols.u.data ** 2 + cols.v.data ** 2)
-             + cols.phis.data[:, None])
-        dm = jnp.reshape(delp1 - delp0, h.shape) / constants.g
-        surface = h[:, -1] * jnp.sum(dm, axis=-1)
-        return jnp.sum((h - h[:, -1:]) * dm, axis=-1), surface
 
     def pop_momentum_budget(self):
         """Window means of the momentum-budget diagnostic since the last
@@ -853,28 +826,6 @@ class FV3DuoColumnModel:
             n=self.n, ng=self.ng, km=self.km, ptop=self.dyn.ptop,
             akap=FV3_KAPPA, moist_cp=self.config.moist, nwat=self.nwat,
             water_mass=mass, hail_slot=hail)
-        surface_energy = None
-        if q_dt_c:
-            ci = slice(self.ng, self.ng + self.n)
-            internal, surface_energy = self._water_move_energy(
-                cols, faces["state"]["delp"][:, ci, ci],
-                st["delp"][:, ci, ci])
-        if surface_energy is not None and bundle_pre is not None:
-            # KNOWN DIFFERENCE from FV3, whose update leaves this energy in
-            # the air (its GFDL microphysics carries the heat of falling
-            # rain itself, do_sedi_heat): the energy of water moved INSIDE
-            # a column leaves that column again, the same dT in every layer.
-            # CAM's fixer takes it back over the whole globe, one step later
-            # (its start energy is saved before the mass adjustment,
-            # physpkg.F90:1553, :1603).  MEASURED on the CAM6
-            # deck, C24 L32, 5 days from ERA5: +0.11 W/m^2 created.  With
-            # energy_fixer=False (and in apply_column_physics, the closed
-            # lane's rain) this lane is FV3's own update, held against the
-            # closed lane to 1e-12, and that energy stays in the air
-            air = jnp.sum(st["delp"][:, ci, ci], axis=-1, keepdims=True)
-            st["pt"] = st["pt"].at[:, ci, ci].add(
-                -internal.reshape(air.shape) * constants.g
-                / (constants.c_pd * air))
         q = self._positivity(st, q)
         new_bundle = self._rejoin(bundle, faces, st, press, q)
         sfc = (getattr(tend, "sw_net_sfc", None),
@@ -883,8 +834,26 @@ class FV3DuoColumnModel:
             getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
         sfc_diag = sfc if any(s is not None for s in sfc) else None
         out_cols = self.column_view(new_bundle)[0]
+        if q_dt_c and bundle_pre is not None:
+            # KNOWN DIFFERENCE from FV3, which leaves the energy of the moved
+            # water in the air.  With energy_fixer=False (and in
+            # apply_column_physics, the closed lane's rain) this lane is
+            # FV3's own update, held against the closed lane to 1e-12
+            from legoesm.core.conservation import water_mass_energy_dT
+            ci = slice(self.ng, self.ng + self.n)
+            dT = water_mass_energy_dT(
+                out_cols.T.data,
+                0.5 * (out_cols.u.data ** 2 + out_cols.v.data ** 2),
+                *(jnp.reshape(x["delp"][:, ci, ci], out_cols.T.data.shape)
+                  for x in (faces["state"], st)))
+            pt = st["pt"].at[:, ci, ci].add(
+                self._faces(dT).astype(st["pt"].dtype))
+            new_bundle = self._rejoin(bundle, faces, {**st, "pt": pt}, press, q)
+            out_cols = out_cols._replace(native=new_bundle, T=out_cols.T.replace(
+                data=self._pin(jnp.reshape(pt[:, ci, ci], out_cols.T.data.shape),
+                               self._col_sharding)))
         if mom_in is None:
-            return out_cols, phys_out, sfc_diag, surface_energy
+            return out_cols, phys_out, sfc_diag
         # momentum budget: every term a wind change over THIS step / dt
         # on the same A-grid columns (the lane's c2l view, linear in the
         # D winds), so lag + remap + phys is the step's whole change
@@ -915,4 +884,4 @@ class FV3DuoColumnModel:
                 "published no momentum_rows; build it with make_physics("
                 "momentum_rows=True)")
         mdiag["momentum_rows"] = d(mr)
-        return out_cols, phys_out, sfc_diag, surface_energy, mdiag
+        return out_cols, phys_out, sfc_diag, mdiag

@@ -1663,6 +1663,48 @@ def apply_physics_water_mass(tracers, tracer_tendencies, p_s, sigma_coord,
     return out, p_s_new
 
 
+def water_mass_energy_dT(T, ke, dp_before, dp_after) -> jax.Array:
+    """Warming [K], one per column, that returns the energy the water took
+    along when it changed the layer masses at unchanged temperature.
+
+    Physics lets the layer masses follow the water (:func:`apply_physics_water_mass`,
+    FV3's ``fv_update_phys``) and keeps ``T`` and the winds, so a layer that
+    gains the mass ``dm`` gains ``h dm`` with
+
+        h = c_pd (T - T_freeze) + ke        [J/kg]
+
+    although nobody paid for it: the surface pays the sensible and the latent
+    heat, and the 3-D ocean the heat of its own water, which the air receives
+    as sensible heat (``CoupledESMDriver._add_water_heat``, #3157).  All of
+    these count water from LIQUID AT 0 degC, so ``sum_k h_k dm_k`` leaves the
+    column again, the same ``dT`` in every layer.  Then, with ``m = sum dp / g``,
+
+        d[ sum_k (c_pd (T - T_freeze) + ke) dp / g ] = heat the physics booked
+
+    to round-off in every column, for rain, evaporation and water that only
+    moves inside.  The water keeps its height energy ``phis dm``: it has it on
+    both sides of the surface.
+
+    THE ZERO POINT MATTERS per column.  Counted from 0 K the return would
+    also hold ``c_pd T_freeze``, 3.2 W/m^2 for each mm/day: it would heat
+    every rain belt and cool every dry ocean for good, although the vapour
+    that flows from one to the other already carries that energy along.
+
+    KNOWN DIFFERENCE.  FV3 leaves this energy in the air.  CAM's fixer returns
+    all of it, counted from 0 K but spread over the globe, one step later
+    (start energy saved before the mass adjustment, physpkg.F90:1553, :1603);
+    globally rain equals evaporation, so there the zero point cancels.
+
+    ``T`` [K] and ``ke`` [J/kg] after the physics, ``dp_before`` / ``dp_after``
+    [Pa] the layer masses the water moved between (level axis last): the
+    physics' own heating is booked on ``dp_before``."""
+    acc = conservation_accumulator()
+    dp0, dp1 = dp_before.astype(acc), dp_after.astype(acc)
+    h = constants.c_pd * (T.astype(acc) - constants.T_freeze) + ke.astype(acc)
+    return -(jnp.sum(h * (dp1 - dp0), axis=-1, keepdims=True)
+             / (constants.c_pd * jnp.sum(dp1, axis=-1, keepdims=True)))
+
+
 def shift_ps_keep_tracer_mass(p_s, tracers, sigma_coord, correction,
                               p_s_dtype=None):
     """Uniform ``p_s += correction`` (a mass fixer's move) with every

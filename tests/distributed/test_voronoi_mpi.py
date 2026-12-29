@@ -452,8 +452,10 @@ class TestPPMStepMPI:
     @pytest.mark.parametrize("options", [{}, dict(
         vertical_form="as83", energy_fixer=True, tracer_horizontal_scheme="flux_fct3",
         theta_horizontal_scheme="mpas3")], ids=["ppm", "ppm_third_order"])
-    def test_ppm_step_matches_serial(self, mesh, options):
-        """Third order: every rank builds the edge stencil on its own partition."""
+    @pytest.mark.parametrize("rain", [False, True], ids=["dry", "rain"])
+    def test_ppm_step_matches_serial(self, mesh, options, rain):
+        """Third order: every rank builds the edge stencil on its own partition.
+        Rain: 1 kg/m^2 leaves each column, whose energy the fixer returns."""
         _skip_if_no_mpi()
         import importlib.util
         import pathlib
@@ -478,13 +480,22 @@ class TestPPMStepMPI:
             nu_del2=1.0e5, nu_del4=0.0, nu_del4_ps=0.0, fix_mass=False,
             time_integrator="ssp_rk3", vert_advection_scheme="ppm", **options)
         model = MPASPrimitiveEquationModel(mesh, coord, config)
-        serial = model.step(state, DT)
+        physics = None
+        if rain:
+            from tests.unit.test_dycore_energy_fixer import _move_vapour
+            physics = _move_vapour({20: -1.0 / DT})
+        serial = model.step(state, DT, physics_fn=physics)
+        if rain and options:        # non-vacuous: the return is above the tolerance
+            off = MPASPrimitiveEquationModel(mesh, coord, config._replace(
+                energy_fixer=False)).step(state, DT, physics_fn=physics)
+            assert float(jnp.ptp(serial.T.data - off.T.data)) > 1e-4
         rank, _, layout = initialize_voronoi_mpi(
             mesh, method="geometric",
             halo_depth=required_halo_depth(config.tracer_horizontal_scheme))
         local = scatter_state_voronoi(state, layout.partition)
         from legoesm.parallel.voronoi_mpi import gather_voronoi_field
-        out = make_voronoi_mpi_step(model, layout, coord, config)(local, DT)
+        out = make_voronoi_mpi_step(model, layout, coord, config,
+                                    physics_fn=physics)(local, DT)
         mpi = gather_state_voronoi(out, layout.partition)
         mpi_qv = gather_voronoi_field(out.tracers["q_v"].data, layout.partition, "cell")
         if rank == 0:
