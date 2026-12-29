@@ -15,9 +15,13 @@ runner (scheme-reachability audit #13).
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import pytest
+from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.itd import aggregate_state, category_bounds, upper_bounds
+from legoesm.ice.sea_ice import step_sea_ice
 from legoesm.ice.state import (
     distribute_dynamic_state_to_categories,
     init_dynamic_ice_state,
@@ -209,3 +213,23 @@ def test_distribute_conserves_pond_water():
         f"pond volume lost in lift: {vol_in[:2]} -> {vol_out[:2]}")
     # ice-free cell has no occupied bin: ponds zero there (nothing to sit on)
     assert float(jnp.sum(mc.pond_area.data[2])) == 0.0
+
+
+@pytest.mark.parametrize("n_cat", [2, 7])       # numbers no other test here has asked for
+def test_two_compilations_in_one_process(n_cat):
+    """The bounds of the categories must not remember the first compilation (#3332)."""
+    shape = (6, 2, 2)
+    full = lambda v: jnp.full(shape, v)  # noqa: E731
+    air = AtmToSurface(
+        sw_down=full(20.0), lw_down=full(230.0), precip_total=full(0.0), precip_snow=full(0.0),
+        T_lowest=full(258.0), q_lowest=full(1e-3), u_lowest=full(5.0), v_lowest=full(2.0),
+        p_lowest=full(9.9e4), p_surface=full(1e5), rho_lowest=full(1.3), cos_zenith=full(0.1),
+        co2_ppmv=full(400.0), has_radiation=full(1.0), has_precipitation=full(1.0))
+    start = init_dynamic_ice_state((*shape, n_cat), n_categories=n_cat)
+    cfg = SeaIceConfig(dynamics="free_drift", n_categories=n_cat)
+
+    def step(state):
+        return step_sea_ice(state, air, full(271.0), full(0.0), full(0.0), cfg, 1.0, 3600.0)[0]
+
+    first, second = (jax.jit(lambda s: step(s))(start) for _ in range(2))
+    assert jnp.array_equal(first.h_ice.data, second.h_ice.data)
