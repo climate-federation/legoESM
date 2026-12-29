@@ -29,7 +29,7 @@ PER_KG = 1.0e9        # particles per kg of condensate
 SLOW = 0.4            # number falls at this share of the speed of the mass
 
 
-def _fall(ice, c, q, trace, width=WIDTH, dtype=None):
+def _fall(ice, c, q, trace, width=WIDTH, dtype=None, cap=CAP):
     """Full-step Courant numbers ``c`` of the mass -> ``(dq, dn, dq_v, surface mass flux,
     surface number flux, count)``; the number flux is None for ice."""
     c, q = (jnp.asarray(x, dtype) for x in (c, q))
@@ -38,11 +38,11 @@ def _fall(ice, c, q, trace, width=WIDTH, dtype=None):
         p_half = jnp.asarray(np.cumsum(np.r_[2.0e4, AIR * constants.g]), c.dtype) * jnp.ones_like(c[:, :1])
         f = c * jnp.diff(p_half, axis=1) / DT
         dq, dn, dqv, sfc, n = W.mg2_cloud_fallout(q, PER_KG * q, f, SLOW * f, jnp.asarray(S.CLOUD, c.dtype) * jnp.ones_like(c),
-                                                  p_half, DT, CAP, width, share)
+                                                  p_half, DT, cap, width, share)
         return dq, dn, dqv, sfc, None, n
     dz = jnp.full_like(c, 500.0)
     rho, v = jnp.asarray(AIR, c.dtype) / dz, c * dz / DT
-    kw = dict(dt=DT, return_surface_flux=True, n_substeps_max=CAP, return_substeps=True, count_width=width, count_share=share)
+    kw = dict(dt=DT, return_surface_flux=True, n_substeps_max=cap, return_substeps=True, count_width=width, count_share=share)
     dq, sfc, n = O.sedimentation_tendency(q, rho, v, dz, cfl_speed=SLOW * v, **kw)
     dn, sfc_n, _ = O.sedimentation_tendency(PER_KG * q, rho, SLOW * v, dz, cfl_speed=v, **kw)
     return dq, dn, jnp.zeros_like(dq), sfc, sfc_n, n
@@ -77,6 +77,7 @@ def test_zero_is_mg2_and_at_the_default_the_trace_follows(ice):
         dq, dn, dqv, sfc, _, n = (None if x is None else np.asarray(x) for x in _fall(ice, c, q, trace, width=0.0))
         want = [1 + int(np.floor(setter(*x))) for x in cases]
         assert list(n) == want
+        assert list(_fall(ice, c, q, trace, width=0.0, cap=1)[-1]) == want      # a single pass reports the number it would take
         for k in range(len(cases)):
             a, v, s = _loop(ice, c[k], q[k], want[k])
             for got, ref in ((dq[k], a), (dqv[k], v), (sfc[k], s), (dn[k], PER_KG * _loop(ice, c[k], q[k], want[k], SLOW)[0])):
