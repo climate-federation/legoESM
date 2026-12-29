@@ -213,10 +213,14 @@ def test_a_refused_mode_is_a_row(lib):
     assert all(len(got[m]["ms"]) == 2 for m in ("native", "automatic", "forced55"))
     assert got["forced55"]["same_as_native"] and len(lib.cuda.buffers) == 1
     json.dumps(rows)
-    for refuses in ({"forced": 14}, {"native": 15}):
-        lib.blas.refuses = refuses
-        with pytest.raises(RuntimeError, match=f"status {next(iter(refuses.values()))}"):
-            bench.time_product(lib, "batched", a, b, repeats=1)
+    lib.blas.refuses = {"native": 15}  # no reference left: rows still, without a difference
+    rows = bench.time_product(lib, "batched", a, b, repeats=1)
+    got = {row["mode"]: row for row in rows if row["layout"] == "real"}
+    assert got["native"]["refused"] == 15 and got["forced"]["relative_l2_error"] < 1e-14
+    assert "relative_l2_difference_to_native" not in got["forced"]
+    lib.blas.refuses = {"forced": 14}
+    with pytest.raises(RuntimeError, match="status 14"):
+        bench.time_product(lib, "batched", a, b, repeats=1)
 
 
 def largest_product(count, chosen=(), candidates=range(256, 1, -1), best=(0,)):

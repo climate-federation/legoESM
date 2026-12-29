@@ -20,7 +20,7 @@ and in four modes:
   forced55   the same with 55 bits (cuBLAS's fixed number, used in the paper)
 
 A last row, int8, times the 8-bit products of a residue scheme alone, all in one call and
-without any conversion.  A mode that cuBLAS answers with "not supported" gets a row
+without any conversion.  A product that cuBLAS answers with "not supported" gets a row
 without times (``refused`` holds the status).
 
 With ``--cpu-only`` the script compares the accuracy of the paper's scheme with the native
@@ -299,8 +299,6 @@ def time_product(lib, name, a, b, repeats):
                 lib.mode(row[1])
                 call()
             except Refused:
-                if row[1] == "native":  # nothing to compare with: a fault of this script
-                    raise
                 refused[row] = NOT_SUPPORTED
                 continue
             lib.sync()
@@ -320,8 +318,9 @@ def time_product(lib, name, a, b, repeats):
         ar[np.ix_(*part[:2])].astype(np.longdouble),
         br[part[0]][..., part[2]].astype(np.longdouble),
     )
-    native, rows = results["real", "native"], []
-    best = min(np.median(times[x, "native"]) for x in ("real", "complex") if (x, "native") in times)
+    native, rows = results.get(("real", "native")), []  # None if cuBLAS refused it
+    natives = [times[x, "native"] for x in ("real", "complex") if (x, "native") in times]
+    best = min(map(np.median, natives), default=np.nan)
     for (layout, mode), (shape, *_) in calls.items():
         row = dict(case=name, layout=layout, mode=mode, shape=[int(x) for x in shape])
         if (layout, mode) in refused:
@@ -337,12 +336,14 @@ def time_product(lib, name, a, b, repeats):
                     np.linalg.norm((got[np.ix_(*part)] - exact).astype(float))
                     / np.linalg.norm(exact.astype(float))
                 ),
-                relative_l2_difference_to_native=float(
-                    np.linalg.norm(got - native) / np.linalg.norm(native)
-                ),
-                # True: every number is the native one, so the FP64 units most likely did it
-                same_as_native=bool(np.array_equal(got, results[layout, "native"])),
             )
+            if native is not None:
+                row["relative_l2_difference_to_native"] = float(
+                    np.linalg.norm(got - native) / np.linalg.norm(native)
+                )
+            if (layout, "native") in results:
+                # True: every number is the native one, so the FP64 units most likely did it
+                row["same_as_native"] = bool(np.array_equal(got, results[layout, "native"]))
         rows.append(row)
         print(
             f"{name:18s} {layout:8s} {mode:10s} {row['median_ms']:10.4f} ms  "
