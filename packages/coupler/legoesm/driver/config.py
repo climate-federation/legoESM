@@ -883,12 +883,14 @@ CLUBB_HOST_CHOICES = {
     "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
     "clubb_levels": ("levels", ("release", "cesm")),
     "clubb_friction_heating": ("friction_heating", ("local", "column")),
+    "clubb_surface_stress": ("surface_stress", ("vector", "implicit")),
 }
 # Of these, the ones that act only through the closure's cloud liquid and so need
 # clubb_liquid_partition.  The mixing diffuses the host's own tracers; the levels
 # also rule the fluxes of heat and water.
 CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {
-    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating"}
+    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating",
+    "clubb_surface_stress"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -3081,6 +3083,9 @@ class ExperimentConfig(NamedTuple):
     # many steps taken as CLM5's leaf iteration takes them (its own limit is 40).
     # None = the land CanopyConfig value (0 = off); needs a batch size above.
     land_canopy_retry_steps: int | None = None
+    # CLUBBConfig.surface_stress: "vector" | "implicit" (the coupled surface stress as an
+    # explicit source, or as CLUBB's own drag on the new wind).  None = the scheme default.
+    clubb_surface_stress: str | None = None
     # CLUBBConfig.lscale_exit_rel_width: RULE 5 relative spread of the starting energy of
     # the parcels of CLUBB's mixing length [1], in [0, 1]; 0 = CLUBB's one parcel, whose
     # length jumps where it just passes an inversion.  None = the scheme default.

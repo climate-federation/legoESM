@@ -158,7 +158,8 @@ def test_mpas_and_cube_tc3_use_the_same_balanced_state():
     st, hc, _, mesh = dcmip25_tc3_init_mpas(create_voronoi_mesh(3), n_levels=20,
                                             params=nob)
     u_eq = p["U_c"] + p["U_s"] * jnp.minimum(hc.z_full / p["z_s"], 1.0)
-    th, rh = tc3_balanced_perturbations(mesh.latCell, hc, u_eq)
+    th, rh = tc3_balanced_perturbations(
+        mesh.latCell, hc, u_eq, params=p, density="dry")
     np.testing.assert_allclose(np.asarray(st.theta_prime.data), np.asarray(th), atol=1e-12)
     np.testing.assert_allclose(np.asarray(st.rho_prime.data), np.asarray(rh), atol=1e-15)
     assert float(jnp.max(jnp.abs(st.rho_prime.data))) > 1e-4      # non-trivial
@@ -166,7 +167,8 @@ def test_mpas_and_cube_tc3_use_the_same_balanced_state():
     np.testing.assert_allclose(np.asarray(st.u.data), np.asarray(u_exp), atol=1e-12)
     # Cube
     stc, hcc, _, g = dcmip25_tc3_init(create_cubed_sphere(8), n_levels=20, params=nob)
-    thc, rhc = tc3_balanced_perturbations(g.lat.reshape(-1), hcc, u_eq)
+    thc, rhc = tc3_balanced_perturbations(
+        g.lat.reshape(-1), hcc, u_eq, params=p, density="dry")
     np.testing.assert_allclose(np.asarray(stc.theta_prime.data).reshape(thc.shape),
                                np.asarray(thc), atol=1e-12)
     np.testing.assert_allclose(np.asarray(stc.rho_prime.data).reshape(rhc.shape),

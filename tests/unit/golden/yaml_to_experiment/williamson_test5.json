@@ -160,6 +160,7 @@
   "clubb_q_flux_scale_sigma_band": null,
   "clubb_rcm_supersat": null,
   "clubb_rcm_supersat_rel_width": null,
+  "clubb_surface_stress": null,
   "clubb_trop_cloud_top_press": null,
   "co2_ppmv": 415.0,
   "convection": "sbm",

@@ -1482,9 +1482,11 @@ def test_wall_default_surface_is_frozen():
 # digest before (df9eaaa1...).
 # And 1 ADDED, land_canopy_retry_steps (None, the scheme default as before), refused on this
 # lane when set.  Without it the surface gives the digest before (f50444b3...).
+# And 1 ADDED, clubb_surface_stress (None, the scheme default as before), refused on this lane
+# when set.  Without it the surface gives the digest before (b8c72b09...).
 # And 1 ADDED, clubb_lscale_exit_rel_width (None, the scheme's own), refused on this lane when
-# set.  Without it the surface gives the digest before (b8c72b09...).
-_WALL_SURFACE_SHA256 = "ba82054e73ccb320bde81bfa8f4345f722b0ec468966f863d6ca938d71c3a86b"
+# set.  Without it the surface gives the digest before (3a118455...).
+_WALL_SURFACE_SHA256 = "97f4e10bf416787231c623b2444926fc01952680b8ee0ea95827b0cf14e220c4"
 
 
 def test_wall_leaf_types_are_scalar():

@@ -21536,7 +21536,17 @@ class ModelDriver:
         ``couple_surface_fluxes``) on a run loop that never reads it: the
         atmosphere would keep its own bulk fluxes while the run claims the
         shared-flux coupling (F38, vote 2026-10-10).  Only ``_run_compiled``
-        and the operator-split lanes it dispatches pack the override."""
+        and the operator-split lanes it dispatches pack the override.  The same
+        for the coupler's albedo and skin temperature (``get_sfc_override``, set
+        by ``couple_surface_radiation``), with which the coupled driver also
+        turns the net radiation back into the downward one."""
+        if getattr(self, "get_sfc_override", None) is not None:
+            raise NotImplementedError(
+                f"couple_surface_radiation is set but {lane} never reads the "
+                "coupler's surface albedo and skin temperature, so the coupler "
+                "would invert the net sunlight with an albedo the radiation never "
+                "had. Run the coupled case on the compiled lat-lon lane, or turn "
+                "couple_surface_radiation off.")
         if self.get_sfc_flux_override is None:
             return
         raise NotImplementedError(

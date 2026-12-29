@@ -2181,6 +2181,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "lost it (local) or evenly per mass over the column "
                              "CLUBB mixes, as in CAM (column). Default: the "
                              "scheme's own (local).")
+    parser.add_argument("--clubb-surface-stress", type=str, default=None,
+                        choices=("vector", "implicit"),
+                        dest="clubb_surface_stress",
+                        help="CLUBBConfig.surface_stress: the coupled surface "
+                             "stress acts as an explicit source over the whole "
+                             "step (vector) or as a drag on the new wind, as in "
+                             "CAM (implicit). Default: the scheme's own (vector).")
     parser.add_argument("--clubb-levels", type=str, default=None,
                         choices=("release", "cesm"),
                         dest="clubb_levels",
@@ -4455,6 +4462,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
         clubb_levels=args.clubb_levels,
         clubb_friction_heating=args.clubb_friction_heating,
+        clubb_surface_stress=args.clubb_surface_stress,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
