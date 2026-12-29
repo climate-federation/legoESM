@@ -57,6 +57,8 @@ Time integration: split-explicit RK3.
     blends: at dt = 5 s it is already at the small-step solution of the default
     (T10, 600 s), in about 0.7 of the time, but it damps no sound, so start-up
     sound waves last longer.  Needs ``n_acoustic_substeps`` a multiple of 6.
+    ``sound_damping`` adds the MPAS core's filter of sound waves to the sound
+    loop (off by default; it takes acoustic energy and this core returns none).
 
 Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
 with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
@@ -97,6 +99,12 @@ from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
 )
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
     squall_line_theta_fn as _squall_line_theta_fn,
+)
+from legoesm.atmosphere.dynamics.shared.sound_filter import (
+    filtered_substep_max,
+    reference_sound_speed,
+    sound_filter_w,
+    vertical_sound_substep_max,
 )
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient, half_to_full
@@ -242,6 +250,13 @@ class SpectralNHConfig(NamedTuple):
     # substep (module header; needs the sound-loop split and
     # n_acoustic_substeps a multiple of 6).
     outer_integrator: str = "ssp_rk3"
+    # Sound-wave filter of the sound loop (``dynamics.shared.sound_filter``,
+    # as in the MPAS core), dimensionless; 0 = no filter.  Along the levels it
+    # is a viscosity sound_damping * c_s * width with width = pi a / n_t, the
+    # half wavelength of the shortest retained wave; it acts on w only with
+    # explicit vertical acoustics (the implicit column damps itself, as MPAS-A
+    # off-centres its own).  Needs the sound-loop split.
+    sound_damping: float = 0.0
 
 
 # =============================================================================
@@ -949,6 +964,14 @@ def _flux_divergence_hat(grid, fu_cos, fv_cos):
             - sh_analysis_dmu_3d(grid, fv_cos) / grid.radius)
 
 
+def _filter_scales(grid, config):
+    """``(n_t, width [m])`` of the sound filter: the largest retained total
+    wavenumber and the half wavelength ``pi a / n_t``."""
+    mask = dealiasing_mask(grid, config.dealiasing_fraction)
+    n_t = jnp.max(jnp.where(mask > 0, grid.ls, 0))
+    return n_t, jnp.pi * grid.radius / n_t
+
+
 def _acoustic_substeps_full_split(
     vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps, grid, height_coord, terrain_metric, config, *, water=None,
@@ -970,6 +993,11 @@ def _acoustic_substeps_full_split(
     ``slow`` (ws_rk3): slow tendencies ``(vor_hat, div_hat, w, theta', rho')``,
     the last three on the grid, added in every substep.  Its rho' part only
     enters the pressure; the caller adds it to J*rho'.
+
+    ``config.sound_damping`` > 0 ends every substep with the sound filter: the
+    substep's change of rho theta, as a pressure, pushes the wind along the
+    levels (and w, explicit vertical) after density and theta' are advanced,
+    which it leaves alone.
     """
     J = terrain_metric.jacobian[..., None]
     cos_lat = grid.cos_lat[:, None, None]
@@ -990,6 +1018,19 @@ def _acoustic_substeps_full_split(
             x.astype(jnp.result_type(x, s)) for x, s in zip(
                 (vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid), slow))
 
+    damping = config.sound_damping
+    if damping > 0:
+        damping_speed = damping * reference_sound_speed(height_coord)
+        width = _filter_scales(grid, config)[1]
+
+    def push(vor, div, px, py):
+        """Wind after ``dt_s`` of the force ``-(px, py)`` per unit mass."""
+        px, py = px * cos_lat, py * cos_lat
+        curl = (im_over_a * sh_analysis_oc2_3d(grid, py)
+                + sh_analysis_dmu_3d(grid, px) / grid.radius)
+        return (vor - dt_s * mask * curl,
+                div - dt_s * mask * _flux_divergence_hat(grid, px, py))
+
     def substep_body(i, carry):
         vor_c, div_c, w_c, theta_p_c, rho_p_c, fu, fv, fw = carry
         theta_total, rho_total = sanitize_theta_rho(
@@ -1006,11 +1047,7 @@ def _acoustic_substeps_full_split(
                 pi_p, theta_pgf, height_coord, terrain_metric, config.g)
             px = px - grad_h[0] * full_factor * pressure_z
             py = py - grad_h[1] * full_factor * pressure_z
-        px, py = px * cos_lat, py * cos_lat
-        curl = (im_over_a * sh_analysis_oc2_3d(grid, py)
-                + sh_analysis_dmu_3d(grid, px) / grid.radius)
-        vor_n = vor_c - dt_s * mask * curl
-        div_n = div_c - dt_s * mask * _flux_divergence_hat(grid, px, py)
+        vor_n, div_n = push(vor_c, div_c, px, py)
         if slow is not None:
             vor_n, div_n = vor_n + dt_s * s_vor, div_n + dt_s * s_div
             w_c = w_c + dt_s * s_w
@@ -1033,6 +1070,19 @@ def _acoustic_substeps_full_split(
         fu_i, fv_i = J * rho_total * u_cos, J * rho_total * v_cos
         rho_p_n = rho_p_n - dt_s * sh_synthesis_3d(
             grid, mask * _flux_divergence_hat(grid, fu_i, fv_i)) / J
+        if damping > 0:
+            # d(rho theta)/dt of this substep, heating included (MPAS-A),
+            # from increments so that fp32 keeps it
+            rho_n = height_coord.rho_ref + rho_p_n
+            d_rt = (rho_n * (theta_p_n - theta_p_c)
+                    + theta_total * (rho_p_n - rho_p_c)) / dt_s
+            p_d = -damping_speed * d_rt / theta_total
+            dp_dx, dp_dy = spectral_gradient_3d(
+                grid, sh_analysis_3d(grid, p_d * width))
+            vor_n, div_n = push(vor_n, div_n, -dp_dx / rho_n, -dp_dy / rho_n)
+            if not config.semi_implicit_acoustic:
+                w_n = w_n.at[..., 1:-1].add(
+                    sound_filter_w(p_d, rho_n, height_coord.dz, dt_s))
         return (vor_n, div_n, w_n, theta_p_n, rho_p_n,
                 fu + dt_s * fu_i, fv + dt_s * fv_i, fw + fw_i)
 
@@ -1386,6 +1436,16 @@ class SpectralCompressibleEulerModel:
                 "spectral NH: outer_integrator='ws_rk3' needs "
                 "substep_horizontal_acoustic=True (the stage-held columns do not "
                 "take the slow tendency).")
+        if not self.config.sound_damping >= 0.0:
+            raise ValueError(
+                "spectral NH: sound_damping must be >= 0, got "
+                f"{self.config.sound_damping}; a negative one feeds sound waves.")
+        if (self.config.sound_damping > 0.0
+                and not self.config.substep_horizontal_acoustic):
+            raise ValueError(
+                "spectral NH: sound_damping > 0 needs "
+                "substep_horizontal_acoustic=True (the filter is part of the "
+                "sound loop).")
         if has_terrain(terrain_metric) and height_coord.n_levels < 3:
             raise ValueError(
                 "spectral NH terrain needs >= 3 levels (shared MPAS-A ground extrapolation)")
@@ -1484,6 +1544,40 @@ class SpectralCompressibleEulerModel:
                 "dealiasing_fraction=0.667 for production runs.",
                 stacklevel=2,
             )
+
+    def _sound_substep_max(self) -> float:
+        """Longest stable sound substep [s] with the filter: the horizontal
+        limit ``c_s dt_s K < 2`` of the shortest retained wave and, with
+        explicit vertical acoustics, that of the thinnest layer.  Infinite
+        without the filter or for traced grids."""
+        cfg = self.config
+        if not cfg.sound_damping > 0.0:
+            return float("inf")
+        hc = self.height_coord
+        if any(isinstance(x, jax.core.Tracer)
+               for x in (hc.theta_ref, hc.exner_ref, hc.dz)):
+            return float("inf")
+        n_t, width = (float(x) for x in _filter_scales(self.grid, cfg))
+        k = float(np.sqrt(n_t * (n_t + 1.0))) / float(self.grid.radius)
+        limit = filtered_substep_max(
+            2.0 / (float(jnp.max(reference_sound_speed(hc))) * k),
+            0.5 * cfg.sound_damping * k * width)
+        if not cfg.semi_implicit_acoustic:
+            limit = min(limit, vertical_sound_substep_max(
+                cfg.sound_damping, hc, self.terrain_metric.jacobian))
+        return limit
+
+    def _check_sound_substep(self, dt) -> None:
+        if isinstance(dt, jax.core.Tracer):
+            return
+        # every scheme's longest stage is at most dt
+        dt_s = float(dt) / self.config.n_acoustic_substeps
+        limit = self._sound_substep_max()
+        if dt_s > limit:
+            raise ValueError(
+                f"spectral NH sound substep: {dt_s:.4g} s is longer than "
+                f"{limit:.4g} s, where the filtered sound loop amplifies sound "
+                "waves. Raise n_acoustic_substeps or lower dt.")
 
     def reset_target_mass(self) -> None:
         """Clear the anchored mass target (iter-18; see iter-4 SW twin)."""
@@ -1827,6 +1921,7 @@ class SpectralCompressibleEulerModel:
             physics_fn, None, where="spectral NH step()")
         _require_physics_encoding(physics_fn)
         _require_tracer_density(state)
+        self._check_sound_substep(dt)
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial
                 and self._target_mass is None):
@@ -1936,6 +2031,7 @@ class SpectralCompressibleEulerModel:
 
     def _integrate_on_cpu(self, state, n_steps, dt, save_every):
         """Batch integration on CPU: transfer once, not per step."""
+        self._check_sound_substep(dt)
         state_cpu = jax.device_put(state, self._cpu_device)
         trajectory_cpu = [state_cpu]
 

@@ -1,0 +1,199 @@
+"""Spectral NH core: the sound-wave filter (``sound_damping``).
+
+The filter of the MPAS core (``dynamics.shared.sound_filter``) in the spectral
+sound loop.  Checked here: it pushes the wind like a pressure and leaves the
+density and theta' of its substep alone; it damps the shortest vertical sound
+wave at the rate the scheme predicts; balanced flow does not feel it.
+"""
+import argparse
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm import constants
+from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
+from legoesm.atmosphere.dynamics.shared.sound_filter import reference_sound_speed
+from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 import probe
+
+ALPHA = 0.1
+
+
+def _rest(semi_implicit=False, **cfg):
+    """Resting, flat, dry atmosphere at T10 with 20 levels."""
+    core = probe.Spectral(argparse.Namespace(
+        size=10, nlev=20, u0=0.0, ic="rest", noise=0.0,
+        set=[f"semi_implicit_acoustic={semi_implicit}"]))
+    return core, core.model.config._replace(**cfg)
+
+
+def _substep(core, config, fields, dt_s, slow=None):
+    """One sound substep from grid fields ``(div_hat, w, theta', rho')``."""
+    div, w, theta, rho = fields
+    (vor, div, w, theta), flux = nh._acoustic_substeps_full_split(
+        jnp.zeros_like(div), div, w, theta, rho, dt_s, 1, core.grid, core.hc,
+        core.tm, config, slow=slow)
+    return vor, div, w, theta, flux
+
+
+def _noise(core, seed, amplitude, nlev):
+    """Band-limited grid noise."""
+    g = core.grid
+    x = amplitude * jax.random.normal(jax.random.PRNGKey(seed), (g.n_lat, g.n_lon, nlev))
+    cut = nh.dealiasing_mask(g, core.model.config.dealiasing_fraction)[:, None]
+    return sh_synthesis_3d(g, cut * sh_analysis_3d(g, x))
+
+
+def test_the_filter_pushes_the_wind_like_a_pressure():
+    """One substep of a slightly disturbed rest state with heating: theta' is
+    that without the filter; the divergence gains dt_s lap(p_d width) / rho with
+    p_d = -a c_s d(rho theta)/dt / theta; a column's vertical momentum changes by
+    p_d dz at its two ends only; the vorticity gains nothing."""
+    core, off = _rest()
+    on = off._replace(sound_damping=ALPHA)
+    g, hc, nlev = core.grid, core.hc, 20
+    theta = _noise(core, 1, 1e-6, nlev)
+    rho = _noise(core, 2, 1e-9, nlev)
+    w = jnp.pad(_noise(core, 3, 1e-6, nlev - 1), ((0, 0), (0, 0), (1, 1)))
+    div = sh_analysis_3d(g, _noise(core, 4, 1e-9, nlev))
+    zero_hat = jnp.zeros_like(div)
+    heating = _noise(core, 5, 1e-3, nlev)                       # K/s
+    slow = (zero_hat, zero_hat, jnp.zeros_like(w), heating, jnp.zeros_like(rho))
+    dt_s, fields = 0.5, (div, w, theta, rho)
+    a = _substep(core, off, fields, dt_s, slow)
+    b = _substep(core, on, fields, dt_s, slow)
+    np.testing.assert_array_equal(a[3], b[3])                    # theta'
+
+    # rho' of the unfiltered substep: vertical part from the flux, horizontal
+    # part from the returned fluxes
+    fu, fv, fw = a[4]
+    J = core.tm.jacobian[..., None]
+    rho_new = rho + (fw[..., 1:] - fw[..., :-1]) / hc.dz - sh_synthesis_3d(
+        g, nh.dealiasing_mask(g, off.dealiasing_fraction)[:, None]
+        * nh._flux_divergence_hat(g, fu, fv)) / J
+    th0, r0 = hc.theta_ref + theta, hc.rho_ref + rho
+    d_rt = ((hc.rho_ref + rho_new) * (hc.theta_ref + a[3]) - r0 * th0) / dt_s
+    p_d = -ALPHA * reference_sound_speed(hc) * d_rt / th0
+    n_t = int(np.floor(off.dealiasing_fraction * g.n_max))
+    width = np.pi * float(g.radius) / n_t
+    cut = nh.dealiasing_mask(g, off.dealiasing_fraction)[:, None]
+    gain = b[1] - a[1]
+    expected = dt_s * width * cut * g.lap[:, None] * sh_analysis_3d(g, p_d / hc.rho_ref)
+    scale = float(jnp.abs(expected).max())
+    assert scale > 0.0
+    np.testing.assert_allclose(gain, expected, rtol=0, atol=1e-5 * scale)
+    assert float(jnp.abs(b[0] - a[0]).max()) < 1e-5 * scale
+
+    dw, dz = b[2] - a[2], hc.dz
+    mass = (hc.rho_ref + rho_new) * dz
+    mass_half = 0.5 * (mass[..., 1:] + mass[..., :-1])
+    np.testing.assert_allclose(
+        (mass_half * dw[..., 1:-1]).sum(-1),
+        dt_s * (p_d[..., 0] * dz[0] - p_d[..., -1] * dz[-1]),
+        rtol=0, atol=1e-8 * float(jnp.abs(p_d * dz).max() * dt_s))
+    assert float(jnp.abs(dw[..., 1:-1]).max()) > 0.0
+    assert float(jnp.abs(dw[..., (0, -1)]).max()) == 0.0
+
+
+def _shortest_vertical_wave(damping, courant, n=40):
+    """w changing sign from level to level: log of the wave's size after each of
+    ``n`` substeps of ``courant * dz / c_s``."""
+    core, cfg = _rest(sound_damping=damping)
+    hc = core.hc
+    dz, c = float(hc.dz[0]), float(reference_sound_speed(hc).mean())
+    nlev = hc.n_levels
+    k = np.arange(1, nlev)
+    rho_h = 0.5 * np.asarray(hc.rho_ref[1:] + hc.rho_ref[:-1])
+    w0 = 1e-3 * (-1.0) ** k * np.sin(np.pi * k / nlev) / np.sqrt(rho_h)
+    shape = (core.grid.n_lat, core.grid.n_lon)
+    w = jnp.pad(jnp.broadcast_to(w0, (*shape, nlev - 1)), ((0, 0), (0, 0), (1, 1)))
+    zero = jnp.zeros((*shape, nlev))
+    fields = (jnp.zeros((core.grid.n_sh, nlev), complex), w, zero, zero)
+    step = jax.jit(lambda f: _substep(core, cfg, f, courant * dz / c))
+    size = []
+    for _ in range(n):
+        _, div, w, theta, flux = step(fields)
+        rho = fields[3] + (flux[2][..., 1:] - flux[2][..., :-1]) / hc.dz
+        fields = (div, w, theta, rho)
+        p = constants.c_pd * hc.theta_ref * nh.compute_exner_perturbation(
+            rho, theta, hc) / c
+        size.append(float(np.log(np.sqrt(
+            (hc.rho_ref * p ** 2).sum(-1) + (rho_h * w[..., 1:-1] ** 2).sum(-1)).mean())))
+    return np.array(size)
+
+
+@pytest.mark.parametrize("damping", [0.0, ALPHA])
+def test_vertical_sound_decays_at_the_predicted_rate(damping):
+    """The substep's amplification matrix has determinant 1 - 4 a C."""
+    rate = np.polyfit(np.arange(40), _shortest_vertical_wave(damping, 0.4), 1)[0]
+    assert abs(rate - 0.5 * np.log(1.0 - 4.0 * damping * 0.4)) < 0.01, rate
+
+
+def test_step_refuses_the_substep_that_amplifies_sound():
+    core, cfg = _rest(sound_damping=ALPHA)
+    limit = np.sqrt(1.0 + ALPHA ** 2) - ALPHA
+    a = _shortest_vertical_wave(ALPHA, 0.95 * limit)
+    assert a.max() - a[0] < 2.0
+    a = _shortest_vertical_wave(ALPHA, 1.05 * limit, n=20)
+    assert a[-1] - a[0] > 5.0
+    model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
+    crossing = float((core.hc.dz / reference_sound_speed(core.hc)).min())
+    np.testing.assert_allclose(model._sound_substep_max(), limit * crossing, rtol=1e-6)
+    dt_max = cfg.n_acoustic_substeps * limit * crossing
+    model.step(core.state0, 0.99 * dt_max)
+    with pytest.raises(ValueError, match="sound substep"):
+        model.step(core.state0, 1.01 * dt_max)
+    # the implicit column needs no vertical limit; the horizontal one remains
+    si = nh.SpectralCompressibleEulerModel(
+        core.grid, core.hc, core.tm, cfg._replace(semi_implicit_acoustic=True))
+    assert si._sound_substep_max() > 5.0 * model._sound_substep_max()
+    assert np.isfinite(si._sound_substep_max())
+
+
+@pytest.mark.parametrize("bad", [dict(sound_damping=-0.1),
+                                 dict(sound_damping=0.1,
+                                      substep_horizontal_acoustic=False)])
+def test_the_filter_refuses_what_it_cannot_do(bad):
+    core, cfg = _rest(**bad)
+    with pytest.raises(ValueError, match="sound_damping"):
+        nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
+
+
+def test_balanced_flow_does_not_feel_the_filter():
+    """Solid-body wind in balance, 100 s with ws_rk3."""
+    out = []
+    for damping in (0.0, ALPHA):
+        core = probe.Spectral(argparse.Namespace(
+            size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
+            set=["outer_integrator=ws_rk3", "semi_implicit_acoustic=False",
+                 "n_acoustic_substeps=12", f"sound_damping={damping}"]))
+        s = core.state0
+        for _ in range(20):
+            s = core.model.step(s, 5.0)
+        out.append(s)
+    moved = float(jnp.linalg.norm(out[1].vor_hat.data - out[0].vor_hat.data)
+                  / jnp.linalg.norm(out[0].vor_hat.data))
+    print("relative change of the vorticity by the filter:", moved)
+    assert moved < 1e-4
+
+
+def test_gradient_through_the_filtered_loop():
+    core, cfg = _rest(sound_damping=ALPHA)
+    nlev = 20
+    theta, w = _noise(core, 1, 1.0, nlev), jnp.zeros((core.grid.n_lat, core.grid.n_lon, nlev + 1))
+    div = jnp.zeros((core.grid.n_sh, nlev), complex)
+
+    def loss(a):
+        f = (div, w, a * theta, jnp.zeros_like(theta))
+        _, div_n, w_n, _, _ = _substep(core, cfg, f, 0.5)
+        return jnp.sum(jnp.abs(div_n) ** 2) + jnp.sum(w_n ** 2)
+
+    g = float(jax.grad(loss)(1.0))
+    fd = float((loss(1.0 + 1e-6) - loss(1.0 - 1e-6)) / 2e-6)
+    assert g != 0.0
+    np.testing.assert_allclose(g, fd, rtol=1e-6)
