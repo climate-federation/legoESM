@@ -132,7 +132,10 @@ All notable changes to legoESM. Format roughly follows
   typical tendency beside the cube edges and 27 % at the corners, now 0.06 % and
   0.2 % (#3250). The cell beside a corner is now a mean of two cells with positive
   weights. Cube ocean results change along the cube edges, sea ice included. The
-  wind lift, the equiangular cube and the cube atmosphere do not change.
+  wind lift, the equiangular cube and the cube atmosphere do not change. One
+  exception on every cube: the `smc03` pressure scheme with partial bottom cells
+  takes its reference depth across an edge from the true neighbour cells, no
+  longer from a blend with the fill value of rock cells.
 
 - **Keep multilayer land state and MPAS land outputs in the policy storage dtype under `JAX_ENABLE_X64=1`.**
   `init_multilayer_land_state` now accepts an optional floating-point `dtype`
