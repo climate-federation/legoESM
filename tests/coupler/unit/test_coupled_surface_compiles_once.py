@@ -120,6 +120,7 @@ def test_iteration_count_may_be_traced():
     f = _forcing(0)
     args = (f.u_lowest, f.v_lowest, f.T_lowest, f.q_lowest, f.T_lowest + 1.0, f.q_lowest, f.rho_lowest)
     many = jax.vmap(lambda n: compute_most_fluxes(*args, scheme="coare3", n_iter=n)[2])(jnp.array([2, 5]))
+    tol = 1e-11 if many.dtype == jnp.float64 else 1e-4
     for row, n in zip(many, (2, 5)):
         np.testing.assert_allclose(np.asarray(row), np.asarray(
-            compute_most_fluxes(*args, scheme="coare3", n_iter=n)[2]), rtol=1e-3, atol=1e-6)
+            compute_most_fluxes(*args, scheme="coare3", n_iter=n)[2]), rtol=tol, atol=0)
