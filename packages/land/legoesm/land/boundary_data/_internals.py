@@ -7,9 +7,11 @@ top-level re-exports.
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.land.global_surface_data import interp_monthly
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
 from legoesm.land.canopy.config import (
     LITTER_PERSISTENCE_DAYS,
@@ -48,7 +50,8 @@ FALLBACK_CLAY_PCT = 3.0
 # --- Nominal top-layer wetness for soil-colour albedo before state exists ---
 THETA_TOP_DEFAULT = 0.2
 
-_DAYS_PER_MONTH = 365.0 / 12
+# --- Ages [days] at which the litter of the past year is looked up ---
+_LITTER_AGES_D = np.arange(24) * 365.0 / 24
 
 
 # CLM5 PFT name -> (biome key, climate zone, is_c4).  ``None`` biome = bare.
@@ -124,12 +127,13 @@ def plant_lookup_arrays(plant_constants: str, vcmax25_scale=None) -> dict[str, n
     return lut
 
 
-def litter_leaf_area(lai_monthly):
-    """Leaf area whose litter still lies on the ground [m2/m2], ``(12, ...)``: in every month the
-    largest of the past year's, each decayed over the time since, as at the flux towers."""
+def litter_leaf_area(lai_monthly, doy):
+    """Leaf area whose litter still lies on the ground [m2/m2] on day ``doy``, from the ``(12, ...)``
+    climatology: the largest of the past year's, each decayed over the time since.  The running
+    maximum of the flux towers (``ec_site``) within 3 %."""
     leaves = jnp.nan_to_num(jnp.asarray(lai_monthly))
-    left = [float(np.exp(-k * _DAYS_PER_MONTH / LITTER_PERSISTENCE_DAYS)) for k in range(12)]
-    return jnp.max(jnp.stack([jnp.roll(leaves, k, axis=0) * f for k, f in enumerate(left)]), axis=0)
+    left = lambda age: jnp.exp(-age / LITTER_PERSISTENCE_DAYS) * interp_monthly(leaves, doy - age)
+    return jnp.max(jax.vmap(left)(jnp.asarray(_LITTER_AGES_D, leaves.dtype)), axis=0)
 
 
 def annual_leaf_area(gsd):

@@ -338,8 +338,8 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
         return m
 
     LAI = _monthly_dom(pre.lai_monthly)
-    litter = interp_monthly(litter_leaf_area(
-        pre.lai_monthly if pre.dom_idx is not None else _select_dom_monthly(pre.lai_monthly, dom_idx)), doy)
+    litter = litter_leaf_area(
+        pre.lai_monthly if pre.dom_idx is not None else _select_dom_monthly(pre.lai_monthly, dom_idx), doy)
     hc_surf = _monthly_dom(pre.htop_monthly)
     SAI = _monthly_dom(pre.sai_monthly)
     hbot_surf = _monthly_dom(pre.hbot_monthly)

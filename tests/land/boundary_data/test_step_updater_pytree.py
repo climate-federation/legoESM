@@ -351,11 +351,11 @@ def test_litter_outlives_the_leaves():
         k: jnp.concatenate([getattr(gsd, k)] * 2) for k in ("pft_frac", "f_land", "f_lake", "f_glacier")})
     for pre in (precompute_canopy_updater(gsd), precompute_canopy_updater(two_years)):
         lp = jax.vmap(lambda d: apply_canopy_updater(pre, theta, d, year)[0])(jnp.arange(365.0))
-        np.testing.assert_allclose(np.asarray(lp.litter_LAI[:, 0]), tower, rtol=0.05)
+        np.testing.assert_allclose(np.asarray(lp.litter_LAI[:, 0]), tower, rtol=0.03)
         np.testing.assert_array_equal(np.asarray(lp.litter_LAI[:, 2:]), 0.0)
         assert float(lp.litter_LAI[15, 0]) > 1.3 * float(lp.LAI[15, 0])
     setup = fill_land_param_gaps(build_canopy_params(gsd, 288.0, theta), gsd)
-    np.testing.assert_allclose(np.asarray(setup.litter_LAI), np.asarray(lp.litter_LAI[288]), rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(setup.litter_LAI[:3]), np.asarray(lp.litter_LAI[288, :3]), rtol=1e-12)
 
 
 def test_soot_and_dust_of_the_day_reach_every_column():

@@ -150,7 +150,7 @@ def build_canopy_params(
     htop_m = np.asarray(interp_monthly(gsd.htop_monthly, jnp.asarray(float(day_of_year))))
     sai_m = np.asarray(interp_monthly(gsd.sai_monthly, jnp.asarray(float(day_of_year))))
     hbot_m = np.asarray(interp_monthly(gsd.hbot_monthly, jnp.asarray(float(day_of_year))))
-    litter_m = np.asarray(interp_monthly(litter_leaf_area(gsd.lai_monthly), jnp.asarray(float(day_of_year))))
+    litter_m = np.asarray(litter_leaf_area(gsd.lai_monthly, jnp.asarray(float(day_of_year))))
     cols = np.arange(ncol)
     LAI = lai_m[cols, dom]
     SAI = sai_m[cols, dom]
