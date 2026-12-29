@@ -23,10 +23,11 @@ protocol (Sitch et al. 2024; GCB2026). They start from the last state of the spi
   present data (LUH3) the cover ends in 2024 and the harvest in 2023; the last year is repeated.
 
 ## What the budget asks
-From the supplement of the Global Carbon Budget 2026 (doi:10.5194/essd-2026-895, S.4.1 and S.4.2):
+From the Global Carbon Budget 2026 (doi:10.5194/essd-2026-895, supplement S.2.3, S.4.1 and S.4.2):
 
 - land sink = S3 - (S4 - S0) + dL, land-use emissions = S0 - S4 + dL. The bookkeeping models give dL, the
-  effect of the changing environment on land-use emissions: 0.20 PgC a year in 2016-2025.
+  effect of the changing environment on land-use emissions: 0.20 +- 0.07 PgC a year in 2016-2025 (main
+  text, section 2.6.1).
 - A model is included if it is in a steady state after the spin-up, if its net land uptake in the 1990s is
   between -0.3 and 2.3 PgC a year, and if land use is a source of carbon in the 1990s.
 
