@@ -168,7 +168,8 @@ def test_the_heat_counts_the_rotation_as_it_is_stored():
 
 def test_float32_keeps_momentum_and_energy_on_a_tilted_planet():
     """Measured in float64 on the stored states: without what each level hands to the
-    next, 1e-7 m/s and more a step."""
+    next, 1e-7 m/s and more a step.  The wind blows about an axis of its own at 60 m/s
+    and the air is a tenth denser where that axis meets the planet's."""
     tilt = (0.6, 0.0, 0.8)
     wide, s = _setup(**SPONGE)
     g64 = wide.grid
@@ -178,6 +179,12 @@ def test_float32_keeps_momentum_and_energy_on_a_tilted_planet():
     model = nh.SpectralCompressibleEulerModel(
         g32._replace(f=f.astype(jnp.float32)), wide.height_coord, wide.terrain_metric,
         wide.config)
+    r_x = (jnp.cos(g64.lat2d) * jnp.cos(g64.lon2d))[..., None]
+    s = s._replace(
+        vor_hat=s.vor_hat.replace(data=s.vor_hat.data + sh_analysis_3d(
+            g64, 2.0 * 60.0 / g64.radius * r_x)),
+        jrho_prime_hat=s.jrho_prime_hat.replace(data=s.jrho_prime_hat.data + sh_analysis_3d(
+            g64, 0.1 * r_x ** 2 * jnp.linspace(-1.0, 1.0, 12) * wide.height_coord.rho_ref)))
     s = jax.tree.map(lambda x: x.astype(
         jnp.complex64 if jnp.iscomplexobj(x) else jnp.float32), s)
 

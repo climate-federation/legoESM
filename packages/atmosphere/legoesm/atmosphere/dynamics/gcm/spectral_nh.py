@@ -1942,13 +1942,17 @@ class SpectralCompressibleEulerModel:
             jnp.broadcast_to(x, f.shape).astype(f.dtype)
             for x, f in zip(self._grid_fields(rates), fields)),))[1]
 
+    def _about(self, dvor_hat):
+        """Rotation about x, y and z ``(nlev, 3)`` of a vorticity change that holds
+        nothing else, about any axis and another one on each level."""
+        modes = self._spins[0]
+        return jnp.sum(jnp.real(jnp.conj(modes)[:, None] * dvor_hat[..., None]), axis=0
+                       ) / jnp.sum(jnp.abs(modes) ** 2, axis=0)
+
     def _rotation_wind(self, dvor_hat):
-        """Wind of a vorticity change that holds rotations alone, about any axis and
-        another one on each level: what the storage rounded included."""
-        modes, *winds = self._spins
-        about = jnp.sum(jnp.real(jnp.conj(modes)[:, None] * dvor_hat[..., None]), axis=0
-                        ) / jnp.sum(jnp.abs(modes) ** 2, axis=0)        # (nlev, 3)
-        return [jnp.sum(x[..., None, :] * about, axis=-1) for x in winds]
+        """Wind of such a change: what the storage rounded included."""
+        about = self._about(dvor_hat)
+        return [jnp.sum(x[..., None, :] * about, axis=-1) for x in self._spins[1:]]
 
     def _mountain_push(self, jrho_T, jrho):
         """``-int p_s dh dA`` along the rotation, per column [N]: the torque of the
@@ -2022,16 +2026,21 @@ class SpectralCompressibleEulerModel:
                 # from the ground to the thin top layer.  Lost is what the top layer
                 # drops, at most half its last digit times its share of the inertia:
                 # 1e-6 m/s times 3e-3 on the gate's 20 levels (measured 2e-9 in 20 steps).
-                def store(dropped, level):
-                    x, mass = level
-                    x = x + dropped / mass
+                mode, *spin = self._turn
+                axis = self._about(mode)[0]
+                # momentum of each level per unit rotation about x, y and z
+                response = jnp.sum((jrho_new[..., None] * sum(
+                    a[..., None] * b[..., None, :] for a, b in zip(spin, self._spins[1:]))
+                    * self.grid.grid_area[..., None, None]).astype(acc), axis=(0, 1)
+                    ) * self.height_coord.dz[:, None]
+
+                def store(dropped, level):          # ``dropped``: momentum
+                    x, response = level
+                    x = x + dropped / jnp.sum(response * axis) * mode[:, 0]
                     stored = x.astype(hat.dtype)
-                    return (x - stored) * mass, stored
-                arm_sq = self._turn[1] ** 2 + self._turn[2] ** 2
-                inertia = self.height_coord.dz * jnp.sum(
-                    (jrho_new * arm_sq * self.grid.grid_area[..., None]).astype(acc), axis=(0, 1))
-                kept = jax.lax.scan(store, jnp.zeros_like(kept[:, 0]),
-                                    (kept.T, inertia), reverse=True)[1].T
+                    return jnp.sum(response * self._about((x - stored)[:, None])[0]), stored
+                kept = jax.lax.scan(store, jnp.zeros((), response.dtype),
+                                    (kept.T, response), reverse=True)[1].T
             new = new._replace(vor_hat=new.vor_hat.replace(data=kept))
             d_u, d_v = (d + x for d, x in zip((d_u, d_v), self._rotation_wind(kept - hat)))
             if self._uphill is not None:        # the air at the ground follows it
