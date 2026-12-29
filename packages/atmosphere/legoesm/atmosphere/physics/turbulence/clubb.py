@@ -2149,7 +2149,8 @@ def compute_mixing_length(
         grav_down, *rest = flip(*env)      # downward: buoyancy along the motion is -B
         (down,) = flip(_ZLMIN + _parcel_distance_spread(
             *flip(tke_i), flip(thl_par_1_down, rt_par_1_down, -dCAPE_dz_1_down),
-            flip(thl_precalc_down, rt_precalc_down, exp_mu_dzm[:, 1:]), (-grav_down, *rest),
+            flip(thl_precalc_down[:, :nzt], rt_precalc_down[:, :nzt], exp_mu_dzm[:, 1:]),
+            (-grav_down, *rest),
             *flip(gr.dzm[:, 1:]), nzt, exit_rel_width, sat_liq))
         # A parcel from below (above) may reach higher (lower) than the level's own.
         Lscale_up_all = up.at[:, :nzt - 2].set(
