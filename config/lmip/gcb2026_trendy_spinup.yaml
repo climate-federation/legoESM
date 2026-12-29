@@ -38,7 +38,6 @@ physics:
     alpha_snow_min: 0.5207
     snow_depth_crit: 15.4229
     tau_snow_decay: 317424.96           # [s] = 3.6739 days
-    soil_dry_albedo_boost: 0.1458
   glacier_albedo_vis: 0.8178            # tuned broadband 0.7178 +/- half the
   glacier_albedo_nir: 0.6178            #   uncalibrated pair's 0.20 contrast
   soil_n_layers: 10                     # AMIP-parity soil grid (10 / 3.0 m);

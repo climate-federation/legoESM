@@ -83,7 +83,6 @@ from legoesm.grids.vertical import (
     pressure_from_hybrid,
     pressure_from_sigma,
     sb81_full_level_ln_p,
-    sb81_omega_over_p_dyn,
     sigma_as_hybrid,
     vertical_advection,
     vertical_advection_hybrid,
@@ -366,6 +365,8 @@ def primitive_equation_tendencies(
 
     div_u = gops.divergence(*vel)
     ctx["div_u"] = div_u
+    ctx["v_grad_ps"] = (gops.divergence(*(f[..., None] * v for f, v in zip(ps_face, vel)))
+                        - p_s[..., None] * div_u)   # for the full Dp/Dt; read by its callers only
     if as83:   # mass-weighted theta transport, same face theta as the PGF (unless ops.transport_theta / vertical_theta)
         theta_x = theta_f if ops.transport_theta is None else ops.transport_theta(theta, vel)
         flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_x)))
@@ -750,7 +751,7 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                                include_host_omega: bool = False):
     """Lat-lon C-grid PE tendencies ``(du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends)``.
 
-    With ``include_host_omega``, append the native pressure velocity in Pa/s.
+    With ``include_host_omega``, append the native pressure velocity Dp/Dt in Pa/s.
     KNOWN DIFFERENCE: continuity-derived w, not resolved.
 
     ``"legacy"`` runs the lane's pre-core body (geometry pads and the packed
@@ -813,15 +814,14 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
     result = du, dv, dT, dps, tt
     if not include_host_omega:
         return result
+    # Dp/Dt at the full-level pressure A p0 + B p_s, one form for every vertical_form:
+    # the continuity part, then v . grad p = B v . grad p_s
     if ctx["hybrid"]:
-        if vertical_form == "sb81_theta" and config.sb81_omega_conversion:
-            omega = ctx["p_full"] * sb81_omega_over_p_dyn(
-                ctx["cumsum_dp"], sigma_coord, state.p_s, dp_s_dt=ctx["dps_raw"])
-        else:
-            omega = compute_omega_hybrid(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
+        omega = compute_omega_hybrid(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
     else:
         omega = compute_pressure_velocity(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
-    return (*result, omega)
+    b = sigma_coord.B_full if ctx["hybrid"] else sigma_coord.sigma_full
+    return (*result, omega + b * ctx["v_grad_ps"])
 
 
 # ============================================================================

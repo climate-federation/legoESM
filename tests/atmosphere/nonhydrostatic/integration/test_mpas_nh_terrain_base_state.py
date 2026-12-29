@@ -115,16 +115,16 @@ def test_flat_tendency_and_acoustic_jit_with_default_terrain_flag():
     assert float(jnp.max(jnp.abs(tm.z_s))) == 0.0
     state = state._replace(u=state.u.replace(data=state.u.data.astype(jnp.float64)))
     cfg = MPASCompressibleEulerConfig()
-    f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
-        s, mesh, hc, tm, cfg).du_dt.data)
-    assert bool(jnp.all(jnp.isfinite(f(state))))
     coefs = mpas_advection_coefficients(mesh)
+    f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
+        s, mesh, hc, tm, cfg, theta_coefs=coefs).du_dt.data)
+    assert bool(jnp.all(jnp.isfinite(f(state))))
     a = jax.jit(lambda s: mpas_acoustic_substeps(
         s, None, 1.0, 1, SplitExplicitConfig(), hc, tm, cfg, mesh, coefs).w.data)
     assert bool(jnp.all(jnp.isfinite(a(state))))
     # Metric as a traced jit ARGUMENT: terrain path, equal to the flat path.
     g = jax.jit(lambda s, m: mpas_compressible_euler_slow_tendencies(
-        s, mesh, hc, m, cfg).du_dt.data)
+        s, mesh, hc, m, cfg, theta_coefs=coefs).du_dt.data)
     assert bool(jnp.all(g(state, tm) == f(state)))
 
 
