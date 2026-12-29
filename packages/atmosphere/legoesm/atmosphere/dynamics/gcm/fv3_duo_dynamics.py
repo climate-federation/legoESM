@@ -261,7 +261,8 @@ class FV3DuoConfig(NamedTuple):
     #: covers that (#2769).  KNOWN DIFFERENCE:
     #: 0 (DEFAULT) = no floor; FV3's is 0.05, and at that value the results
     #: are the same bits until a layer falls below 5 % of its hydrostatic
-    #: pressure.  A pressure of zero or less gives a NaN thickness either way.
+    #: pressure.  At zero or less the thickness is NaN and the run stops,
+    #: at any ``p_fac``; FV3 would go on at its floor.
     p_fac: float = 0.0
 
 
