@@ -19,6 +19,8 @@ out of all proportion and a second step explodes.  With --own-starts the pairs a
 from the forecasts of earlier fits, and end at the core's state one step later.
 --noise F adds random fields to every start, independent in each field, level and
 coefficient, of F times the variance of those forecasts' error; the change removes them.
+--draws R uses every pair R times with other random fields: little to read, and with few
+pairs the forecasts are far better and hold longer.
 
 --network EPOCH_FILE shows the fits the last hidden fields of a trained network: what it has
 learned beyond the linear part stays, its last layer is solved anew, against --noise too.
@@ -39,6 +41,7 @@ import importlib.util
 import json
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 import equinox as eqx
@@ -80,13 +83,14 @@ def load(sample):
 
 
 def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0, own_weight=1.0,
-                     deviation=None, seed=0):
+                     deviation=None, seed=0, draws=1):
     """``[(X^T X, X^T Y, |Y|^2)]`` for blocks of degrees, summed over ``samples``
     ``[(store, None)]``, the zonal wavenumbers, both signs, and real and imaginary parts:
     the matrices are real, a complex one would turn zonal means imaginary.  A sample ``(store,
     following)`` starts from the forecast of the fits ``before`` from ``store``, its
     error taken ``own_spread`` times, and ends where ``following`` does.  With
-    ``deviation`` every start also gets the trainer's ``random_state``."""
+    ``deviation`` every start also gets the trainer's ``random_state``, ``draws`` of them,
+    one after the other."""
     import jax
     import jax.numpy as jnp
     tr = _trainer()
@@ -106,18 +110,20 @@ def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0
     def disturbed(grid, x, key, deviation):
         return x + tr.random_state(grid, key, deviation).astype(x.dtype)
 
-    @eqx.filter_jit(donate="all-except-first")
-    def add(kept, sums, x, y, weight):
-        rows = jnp.sqrt(weight * np.where(ms > 0, 2.0, 1.0))[:, None]
-        hats = [(jnp.stack([h.real, h.imag]) * rows).astype(jnp.float64)
-                for h in coefficients(*kept, x, y)]
-        out = []
-        for (a, b), at, (xx, xy, yy) in zip(degree_blocks(size), where, sums):
-            p, q = (jnp.zeros((b - a, 2, b, h.shape[-1])).at[ls[at] - a, :, ms[at]].set(
-                h[:, at].transpose(1, 0, 2)).reshape(b - a, 2 * b, -1) for h in hats)
-            out.append((xx + jnp.einsum("lmi,lmj->lij", p, p),
-                        xy + jnp.einsum("lmi,lmo->lio", p, q), yy + (q ** 2).sum(1)))
-        return out
+    @eqx.filter_jit
+    def rows(grid, guess, x, y, weight):
+        scale = jnp.sqrt(weight * np.where(ms > 0, 2.0, 1.0))[:, None]
+        return [(jnp.stack([h.real, h.imag]) * scale).astype(jnp.float64)
+                for h in coefficients(grid, guess, x, y)]
+
+    # one block of degrees per call: all in one hold a second copy of every sum, 22 GB
+    @partial(jax.jit, static_argnums=0, donate_argnums=1)
+    def add(k, sums, hats):
+        (a, b), at, (xx, xy, yy) = degree_blocks(size)[k], where[k], sums
+        p, q = (jnp.zeros((b - a, 2, b, h.shape[-1])).at[ls[at] - a, :, ms[at]].set(
+            h[:, at].transpose(1, 0, 2)).reshape(b - a, 2 * b, -1) for h in hats)
+        return (xx + jnp.einsum("lmi,lmj->lij", p, p),
+                xy + jnp.einsum("lmi,lmo->lio", p, q), yy + (q ** 2).sum(1))
 
     n_in, n_out = (h.shape[-1] for h in jax.eval_shape(
         lambda x, y: shapes(grid, guess, x, y), *load(samples[0])[:2]))
@@ -128,9 +134,11 @@ def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0
         x, y = jnp.asarray(x), jnp.asarray(y)
         if z is not None:
             x, y = own_start(grid, before, x, y), jnp.asarray(z)
-        if deviation is not None:
-            x = disturbed(grid, x, jax.random.fold_in(jax.random.PRNGKey(seed), i), deviation)
-        sums = add((grid, guess), sums, x, y, jnp.asarray(1.0 if z is None else own_weight))
+        for k in range(draws):
+            start = x if deviation is None else disturbed(
+                grid, x, jax.random.fold_in(jax.random.PRNGKey(seed), i + k * len(samples)), deviation)
+            hats = rows(grid, guess, start, y, jnp.asarray(1.0 if z is None else own_weight))
+            sums = [add(b, s, hats) for b, s in enumerate(sums)]
         if i % 100 == 0:
             jax.block_until_ready(sums)
             print(f"[SUMS] {label} {i + 1} of {len(samples)} pairs, {time.perf_counter() - tic:.0f} s",
@@ -187,6 +195,7 @@ def main(argv=None):
     ap.add_argument("--own-spread", type=float, default=1.0, help="their error is taken so many times")
     ap.add_argument("--own-weight", type=float, default=1.0, help="of an own start against a pair")
     ap.add_argument("--noise", type=float, default=0.0, help="independent errors in every start, see above")
+    ap.add_argument("--draws", type=int, default=1, help="how often every pair is used, with new --noise each time")
     ap.add_argument("--network", default=None, metavar="EPOCH_FILE",
                     help="a trained emulator of one stage: its last hidden fields are inputs too")
     ap.add_argument("--out", required=True)
@@ -206,6 +215,8 @@ def main(argv=None):
     kept_out = set(list(dict.fromkeys(p.name for p in pairs))[:args.held_out])
     if not 0 < args.held_out < len({p.name for p in pairs}) or tr.step_hours(pairs) != args.carry_hours:
         raise SystemExit("too few training pairs, or --carry-hours is not their length")
+    if args.draws < 1 or (args.draws > 1 and not args.noise):
+        ap.error("--draws must be at least 1, and more than 1 needs --noise")
     if (args.own_starts or args.noise) and not args.forecasts_by:
         raise SystemExit("--own-starts and --noise need --forecasts-by")
     samples, before = [(p, None) for p in pairs], None
@@ -260,7 +271,7 @@ def main(argv=None):
         # one set at a time on the device: a second fit's matrices take 12 GB at 0.5 degrees
         def sums(i):
             return normal_equations(grid, guess, parts[i], f"fit {k}, {('held out', 'used')[i]}", before,
-                                    args.own_spread, args.own_weight, deviation, seed=i)
+                                    args.own_spread, args.own_weight, deviation, seed=i, draws=args.draws)
 
         held = jax.tree.map(np.asarray, sums(0))
         weights, (error, power) = solve(sums(1), held, groups)

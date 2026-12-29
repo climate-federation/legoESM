@@ -210,6 +210,21 @@ def test_a_fit_with_noise_removes_what_real_starts_never_show(pairs, tmp_path):
     assert kept["0"] > 0.9 and kept["1"] < 0.1, kept
 
 
+def test_further_draws_are_the_pairs_again_with_other_noise(pairs, tmp_path):
+    root, static, _ = pairs
+    _errors(tmp_path / "first.npz", static)
+    grid = trainer.make_grid(static, "single", True)
+    guess = trainer.read_linear_guess(tmp_path / "first.npz", static, np.float32, 3.0)
+    some = [(p, None) for p in trainer.split_stores(root)["train"][:3]]
+    noise = jnp.full((int(grid.ls.max()) + 1, 1 + 5 * KM), 1e-2, jnp.float32)
+    once, twice, again = (fitter.normal_equations(grid, guess, s, deviation=noise, draws=n)
+                          for s, n in ((some, 1), (some, 2), (2 * some, 1)))
+    for a, b, c in zip(once, twice, again):
+        for i in range(3):
+            np.testing.assert_allclose(b[i], c[i], rtol=1e-12, atol=1e-12 * float(jnp.abs(c[i]).max()))
+        assert float(jnp.abs(b[0] - 2.0 * a[0]).max()) > 1e-6 * float(jnp.abs(a[0]).max())
+
+
 def dict_file(static, **changed):
     """The grid file with other values, as numpy would hand it over."""
     class File(dict):
