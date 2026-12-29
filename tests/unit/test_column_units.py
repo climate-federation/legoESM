@@ -165,6 +165,26 @@ def test_scales_need_the_layout_they_describe(kw):
     assert column_units({"neural_gcm": {}}, _net(**kw)) is None
 
 
+def test_the_speedy_deck_states_the_scales_of_its_own_network():
+    """The committed deck that selects the option, against the network it builds."""
+    from types import SimpleNamespace
+
+    import yaml
+    from legoesm.training.scale_build import build_mode_components
+
+    root = pathlib.Path(__file__).parents[2]
+    yml = yaml.safe_load((root / "config/wb/campaign/spectral_t63_ngcm_v11_speedy.yaml")
+                         .read_text())
+    params = build_mode_components(
+        SimpleNamespace(mode="neural_gcm", training_core="spectral"), yml)[3]
+    units, net = column_units(yml, params), params.core
+    assert units.mean.shape == units.std.shape == (net.layers[0].weight.shape[1],)
+    assert units.out.shape == (net.layers[-1].weight.shape[0],)
+    # the misfit this option removes: an output of 1 is far above the missing T tendency
+    assert units.out[:net.nlev].max() < 0.05
+    assert units.std[:net.nlev].max() < 0.1
+
+
 def test_the_trainer_uses_the_units_for_every_optimizer_it_builds():
     root = pathlib.Path(__file__).parents[2]
     tree = ast.parse((root / "scripts/run/train_weatherbench_scale.py").read_text())
