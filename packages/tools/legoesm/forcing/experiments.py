@@ -394,7 +394,8 @@ def create_experiment_config(
 
     Returns the **canonical** ``ExperimentConfig``.
 
-    The default grid is MPAS level 4.  On MPAS ``resolution`` is the
+    The default grid is MPAS level 4 (the cubed sphere if ``dycore``,
+    ``column_lane`` or a cube ``discretization`` is passed).  On MPAS ``resolution`` is the
     icosahedral subdivision level (``10 * 4**level + 2`` cells); for another
     grid pass ``grid_type`` (e.g. ``"latlon"``).
 
@@ -495,7 +496,10 @@ def create_experiment_config(
     # Default lane: MPAS, the grid of the production AMIP decks (the cube's
     # default lane is dry and has no energy fixer, so the driver refuses it).
     # On MPAS ``resolution`` is the subdivision level (4 = 2562 cells).
-    if "grid" not in top_ov:
+    # A caller who names a core (or the column lane) keeps the cube default.
+    if ("grid" not in top_ov and "dycore" not in top_ov
+            and not dycore_ov.get("column_lane")
+            and dycore_ov.get("discretization", "mpas") == "mpas"):
         grid_ov.setdefault("grid_type", "mpas")
         if normalize_grid_type(grid_ov["grid_type"]) == "mpas":
             grid_ov.setdefault("resolution", 4)

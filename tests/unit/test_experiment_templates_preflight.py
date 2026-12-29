@@ -2,7 +2,7 @@
 
 import pytest
 
-from legoesm.driver.config import GridConfig
+from legoesm.driver.config import DycoreConfig, GridConfig
 from legoesm.driver.model_driver import ModelDriver
 from legoesm.forcing.experiments import EXPERIMENT_TEMPLATES, create_experiment_config
 
@@ -21,3 +21,20 @@ def test_default_lane_is_mpas_and_a_callers_grid_is_kept():
     grid = GridConfig(grid_type="latlon", resolution=8)
     cfg = create_experiment_config("piControl", grid=grid, discretization="latlon_cgrid")
     assert cfg.grid == grid and cfg.dycore.discretization == "latlon_cgrid"
+
+
+@pytest.mark.parametrize("cube", [
+    {"column_lane": True},
+    {"discretization": "fv3_duo"},
+    {"dycore": DycoreConfig(column_lane=True)},
+])
+def test_naming_the_cube_core_keeps_the_cube_grid(cube):
+    cfg = create_experiment_config("piControl", resolution=8, **cube)
+    assert (cfg.grid.grid_type, cfg.grid.resolution) == ("cubed_sphere", 8)
+    assert cfg.dycore.discretization == "fv3_duo"
+
+
+def test_cube_column_lane_override_still_passes_setup_check(tmp_path):
+    cfg = create_experiment_config(
+        "piControl", column_lane=True, precision="fp64", nlev=5, resolution=8)
+    ModelDriver(cfg, output_dir=str(tmp_path)).preflight_build()
