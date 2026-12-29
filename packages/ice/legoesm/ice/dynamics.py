@@ -723,6 +723,7 @@ def evp_solver(
     h_ice_min: float = _DYN_DEFAULTS.h_ice_min,
     ssh_grad_x: jnp.ndarray | None = None,
     ssh_grad_y: jnp.ndarray | None = None,
+    air_stress: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Run the EVP subcycled momentum solver.
 
@@ -767,6 +768,10 @@ def evp_solver(
         Drag coefficients.
     differentiable : bool
         Use scan (True) or fori_loop (False).
+    air_stress : (tau_x, tau_y), optional
+        Wind stress on the ice [Pa of ice area], held during the subcycles; then the
+        winds, ``rho_air`` and ``C_ai`` are not used.  The ice step passes the stress the
+        atmosphere loses (``sea_ice._wind_stress_on_ice``).  Default: ``air_ice_stress``.
 
     Returns
     -------
@@ -852,14 +857,9 @@ def evp_solver(
         #    u^{n+1} factor is treated IMPLICITLY by folding ``vrel`` into
         #    the 2x2 diagonal below.  This removes the explicit stability
         #    bound dt_s < 2 m / vrel that blows up in thin-ice MIZ cells.
-        tau_air_x, tau_air_y = air_ice_stress(
-            u_c,
-            v_c,
-            wind_u,
-            wind_v,
-            rho_air,
-            C_ai,
-        )
+        tau_air_x, tau_air_y = (
+            air_ice_stress(u_c, v_c, wind_u, wind_v, rho_air, C_ai)
+            if air_stress is None else air_stress)
         du_ocn = ocean_u - u_c
         dv_ocn = ocean_v - v_c
         # vrel = rho_ocean · C_oi · |u_ocn − u^n|  [kg m^-2 s^-1].  The
@@ -3351,6 +3351,7 @@ def mevp_solver(
     h_ice_min: float = _DYN_DEFAULTS.h_ice_min,
     ssh_grad_x: jnp.ndarray | None = None,
     ssh_grad_y: jnp.ndarray | None = None,
+    air_stress: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     r"""Run the modified-EVP pseudo-time momentum solver.
 
@@ -3421,6 +3422,10 @@ def mevp_solver(
         Drag coefficients.
     differentiable : bool
         Use scan (True) or fori_loop (False).
+    air_stress : (tau_x, tau_y), optional
+        Wind stress on the ice [Pa of ice area], held during the subcycles; then the
+        winds, ``rho_air`` and ``C_ai`` are not used.  The ice step passes the stress the
+        atmosphere loses (``sea_ice._wind_stress_on_ice``).  Default: ``air_ice_stress``.
 
     Returns
     -------
@@ -3539,14 +3544,9 @@ def mevp_solver(
         #    stays explicit; ocean drag is split — magnitude ``vrel`` at
         #    the current pseudo-velocity u^p (explicit), linear u^(p+1)
         #    factor IMPLICIT via the 2x2 diagonal below.
-        tau_air_x, tau_air_y = air_ice_stress(
-            u_p,
-            v_p,
-            wind_u,
-            wind_v,
-            rho_air,
-            C_ai,
-        )
+        tau_air_x, tau_air_y = (
+            air_ice_stress(u_p, v_p, wind_u, wind_v, rho_air, C_ai)
+            if air_stress is None else air_stress)
         du_ocn = ocean_u - u_p
         dv_ocn = ocean_v - v_p
         # vrel = rho_ocean · C_oi · |u_ocn − u^p|  [kg m^-2 s^-1]; 1e-10
