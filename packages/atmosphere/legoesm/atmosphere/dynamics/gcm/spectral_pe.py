@@ -2011,7 +2011,7 @@ def with_integrals(state, target, grid, sigma_coord, c_p=constants.c_pd):
     old = state.vor_hat.data
     vor_hat = _with_rotation(old, (spin - now) / jnp.sum(inertia), grid, inertia)
     # the energy of that rotation, as stored: no second pass over the grid
-    turn = jnp.sum(jnp.real(vor_hat - old), axis=0).astype(e.dtype) / _VOR_HAT_OF_TURN
+    turn = jnp.sum(vor_hat.real.astype(e.dtype) - old.real, axis=0) / _VOR_HAT_OF_TURN
     e = e + jnp.sum(turn * (wind + 0.5 * turn * inertia))
     warm = (energy - e) / (c_p * jnp.sum(air))
     return state._replace(

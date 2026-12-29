@@ -179,6 +179,30 @@ def test_an_fp32_state_stores_the_energy_and_momentum_it_is_given(deck):
     assert energy < 1.01 * bound[0] and wind < 1.01 * bound[1], (energy, wind, bound)
 
 
+def test_the_energy_of_a_stored_reversal_is_counted(deck):
+    """-(2^-12 + 2^-35) is an fp32 number, its distance to 2^-12 is not: rounded, the
+    faster wind looked like a reversal at equal speed, 4e-8 of the energy."""
+    grid, sigma, start = deck
+    axis = int(np.argmax((np.asarray(grid.ls) == 1) & (np.asarray(grid.ms) == 0)))
+    zero = jnp.zeros_like(start.T_hat.data)
+
+    def spun(x):
+        return start._replace(
+            **{f: getattr(start, f).replace(data=y.astype(jnp.complex64)) for f, y in (
+                ("vor_hat", zero.at[axis].set(x)), ("div_hat", zero),
+                ("T_hat", zero.at[0].set(250.0 * np.sqrt(4 * np.pi))),
+                ("lnps_hat", start.lnps_hat.data * (np.arange(grid.n_sh) == 0)),
+                ("phis_hat", 0.0 * start.phis_hat.data))})
+    a = spun(2.0 ** -12)
+    mass, energy, _ = pe.integrals(a, grid, sigma)
+    want = (mass, energy, pe.integrals(spun(-(2.0 ** -12 + 2.0 ** -35)), grid, sigma)[2])
+    b = pe.with_integrals(a, want, grid, sigma)
+    assert float(jnp.max(b.vor_hat.data[axis].real)) < -(2.0 ** -12)
+    miss = abs(float(pe.integrals(b, grid, sigma)[1] / energy) - 1)
+    print(miss)
+    assert miss < 5e-9          # the top level's last digit of T
+
+
 def test_the_stored_change_is_differentiable():
     x = jnp.asarray(np.linspace(700.0, 900.0, 6)[None] + 0j, jnp.complex64)
     w = jnp.asarray([0.02, 0.1, 0.2, 0.3, 0.2, 0.18])
