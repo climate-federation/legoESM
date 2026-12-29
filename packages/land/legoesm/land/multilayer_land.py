@@ -2578,9 +2578,8 @@ def _step_multilayer_land_impl(
         surface_out = surface_out._replace(canopy_snow_sublimation=jnp.where(
             _held_mask, 0.0, _E_canopy_snow))
     surface_out = surface_out._replace(
-        # Roots take nothing below the wilting point, so what the dry floor
-        # refilled is missing from the ground's part, not from theirs.
-        transpiration=jnp.where(_held_mask, 0.0, evap_transp),
+        transpiration=jnp.where(
+            _held_mask, 0.0, evap_transp - richards_out.refill_roots * rho_w / dt),
         canopy_evaporation=jnp.where(_held_mask, 0.0, _wet_evap - _cond_liq),
         held=_held_mask, n_held=_n_held, fallback=_fb_mask,
         n_fallback=_n_fb, fallback_rejected=_fb_rej_mask,
