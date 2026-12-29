@@ -7,7 +7,6 @@ full atmospheric state — only AtmToSurface.
 
 from __future__ import annotations
 
-import functools
 import math
 from typing import Any, NamedTuple
 
@@ -814,35 +813,23 @@ def make_coupler(
                 ctx.sfc_state.carbon, ctx.doy, ctx.land_params, None)
         return land_resp, {"land": land_new, "carbon": carbon_new}
 
-    # The other tiles iterate their own surface-layer solve and leaked in the
-    # same way, more slowly: one jit per coupler for each of them too.
-    @functools.partial(jax.jit, static_argnames=("dt",))
-    def _ice_kernel(ice, forcing, sst, u, v, dt):
-        return step_sea_ice(ice, forcing, sst, u, v, ice_config, U_min, dt, grid=_grid)
-
-    @functools.partial(jax.jit, static_argnames=("dt",))
-    def _lake_kernel(lake, forcing, dt):
-        return step_lake(lake, forcing, lake_config, U_min, dt)
-
-    @jax.jit
-    def _ocean_kernel(forcing, sst, u, v):
-        return ocean_tile_response(forcing, sst, u, v, coupler_config)
-
     def _step_ice_tile(ctx: _TileContext):
-        ice_new, ice_resp = _ice_kernel(
+        ice_new, ice_resp = step_sea_ice(
             ctx.sfc_state.ice, ctx.atm_forcing, ctx.ocean_sst, ctx.ocean_u,
-            ctx.ocean_v, ctx.dt)
+            ctx.ocean_v, ice_config, U_min, ctx.dt, grid=_grid)
         return ice_resp, {"ice": ice_new}
 
     def _step_lake_tile(ctx: _TileContext):
-        lake_new, lake_resp = _lake_kernel(
-            ctx.sfc_state.lake, ctx.atm_forcing, ctx.dt)
+        lake_new, lake_resp = step_lake(
+            ctx.sfc_state.lake, ctx.atm_forcing, lake_config, U_min, ctx.dt)
         return lake_resp, {"lake": lake_new}
 
     def _step_ocean_tile(ctx: _TileContext):
         # Diagnostic tile — the ocean model handles its own state, so no update.
-        return _ocean_kernel(
-            ctx.atm_forcing, ctx.ocean_sst, ctx.ocean_u, ctx.ocean_v), {}
+        ocean_resp = ocean_tile_response(
+            ctx.atm_forcing, ctx.ocean_sst, ctx.ocean_u, ctx.ocean_v,
+            coupler_config)
+        return ocean_resp, {}
 
     _tile_catalog = (
         ("ocean", _step_ocean_tile),
@@ -870,9 +857,9 @@ def make_coupler(
         f_lake_forcing = atm_forcing._replace(
             sw_down=owned.sw_net_lake / (1.0 - a_lake),
             lw_down=owned.lw_abs_lake / e_lake)
-        ice1, ice_r = _ice_kernel(ice0, f_ice_forcing, ocean_sst, ocean_u,
-                                  ocean_v, dt)
-        lake1, lake_r = _lake_kernel(lake0, f_lake_forcing, dt)
+        ice1, ice_r = step_sea_ice(ice0, f_ice_forcing, ocean_sst, ocean_u,
+                                   ocean_v, ice_config, U_min, dt, grid=_grid)
+        lake1, lake_r = step_lake(lake0, f_lake_forcing, lake_config, U_min, dt)
 
         fr0 = compute_tile_fractions(tile_config, ice0.concentration.data)
         fr1 = compute_tile_fractions(tile_config, ice1.concentration.data)
@@ -902,47 +889,6 @@ def make_coupler(
         )
         new_state = sfc_state._replace(ice=ice1, lake=lake1)
         return new_state, handback, to_ocean
-
-    # Jitted for the same reason: an eager ``lax.cond`` on fresh closures.
-    @functools.partial(jax.jit, static_argnames=("dt",))
-    def _accumulate_window(accumulator, blended, dt):
-        """Add this step to the coupling window: ``(accumulator, response)``."""
-        acc_new = accumulate(accumulator, blended, dt)
-        dt_arr = jnp.asarray(dt, dtype=acc_new.total_dt.dtype)
-        coupling_dt_arr = jnp.asarray(coupling_dt, dtype=acc_new.total_dt.dtype)
-
-        # If we crossed the coupling window, emit the window mean and carry any
-        # residual dt from this step into the next window.
-        def _on_flush(_):
-            dt_prev = accumulator.total_dt
-            dt_to_close = jnp.clip(coupling_dt_arr - dt_prev, 0.0, dt_arr)
-            acc_closed = accumulate(accumulator, blended, dt_to_close)
-            blended_out = mean_accumulator(acc_closed)
-
-            # Cast blended_out to match blended's leaf dtypes so both
-            # jax.lax.cond branches return the same types.
-            blended_out = jax.tree.map(
-                lambda a, b: a.astype(b.dtype) if hasattr(b, "dtype") else a,
-                blended_out, blended,
-            )
-
-            dt_excess = jnp.maximum(dt_arr - dt_to_close, 0.0)
-            acc_next = accumulator_from_flux(
-                blended,
-                dt_excess,
-                dtype=acc_new.total_dt.dtype,
-            )
-            return acc_next, blended_out
-
-        def _no_flush(_):
-            return acc_new, blended
-
-        return jax.lax.cond(
-            acc_new.total_dt >= coupling_dt_arr,
-            _on_flush,
-            _no_flush,
-            operand=None,
-        )
 
     def step_surface(
         sfc_state: SurfaceState,
@@ -1036,8 +982,44 @@ def make_coupler(
             responses["lake"], fracs)
 
         # 7. Accumulate
-        acc_next, blended_out = _accumulate_window(
-            sfc_state.accumulator, blended, dt)
+        acc_new = accumulate(sfc_state.accumulator, blended, dt)
+        dt_arr = jnp.asarray(dt, dtype=acc_new.total_dt.dtype)
+        coupling_dt_arr = jnp.asarray(coupling_dt, dtype=acc_new.total_dt.dtype)
+
+        # If we crossed the coupling window, emit the window mean and carry any
+        # residual dt from this step into the next window.
+        def _on_flush(_):
+            dt_prev = sfc_state.accumulator.total_dt
+            dt_to_close = jnp.clip(coupling_dt_arr - dt_prev, 0.0, dt_arr)
+            acc_closed = accumulate(sfc_state.accumulator, blended, dt_to_close)
+            blended_out = mean_accumulator(acc_closed)
+
+            # Cast blended_out to match blended's leaf dtypes so both
+            # jax.lax.cond branches return the same types.
+            blended_out = jax.tree.map(
+                lambda a, b: a.astype(b.dtype) if hasattr(b, "dtype") else a,
+                blended_out, blended,
+            )
+
+            dt_excess = jnp.maximum(dt_arr - dt_to_close, 0.0)
+            acc_next = accumulator_from_flux(
+                blended,
+                dt_excess,
+                dtype=acc_new.total_dt.dtype,
+            )
+            return acc_next, blended_out
+
+        def _no_flush(_):
+            return acc_new, blended
+
+        window_full = acc_new.total_dt >= coupling_dt_arr
+        if isinstance(window_full, jax.core.Tracer):
+            acc_next, blended_out = jax.lax.cond(
+                window_full, _on_flush, _no_flush, operand=None)
+        else:
+            # An eager ``lax.cond`` on these fresh closures is compiled anew,
+            # and kept mapped, on every coupling step.
+            acc_next, blended_out = (_on_flush if window_full else _no_flush)(None)
 
         new_state = SurfaceState(
             land=updates["land"], ice=updates["ice"], lake=updates["lake"],

@@ -1,10 +1,10 @@
 """The hourly surface step of the coupled driver compiles once.
 
 The mixed-layer ocean, the ice, lake and open-water tiles and the coupling
-window ran eagerly.  Each iterates (``fori_loop``) or branches (``lax.cond``)
-over a fresh closure, so every coupling step compiled them anew and kept the
-executables mapped; a coupled run of the 5-degree gray job died after some
-fifty days with LLVM "Cannot allocate memory".
+window run eagerly.  Their flux iteration (``fori_loop``) and the closing of
+the window (``lax.cond``) took a fresh closure, so every coupling step compiled
+them anew and kept the executables mapped; a coupled run of the 5-degree gray
+job died before day 60 with LLVM "Cannot allocate memory".
 """
 import contextlib
 
@@ -22,7 +22,7 @@ from legoesm.coupler.lake.config import LakeConfig
 from legoesm.ice.config import SeaIceConfig
 from legoesm.land.config import LandConfig
 from legoesm.ocean.simple_ocean import (
-    SimpleOceanConfig, _slab_step, _two_layer_step, init_slab_state, make_ocean)
+    SimpleOceanConfig, init_slab_state, make_ocean)
 
 SHAPE = (6, 4, 4)
 DT = 3600.0
@@ -62,15 +62,16 @@ def _forcing(seed):
         co2_ppmv=400.0 * one, has_radiation=one, has_precipitation=one)
 
 
-@pytest.mark.parametrize("mode, eager", [("slab", _slab_step), ("two_layer", _two_layer_step)])
-def test_mixed_layer_ocean_compiles_once_and_keeps_its_result(mode, eager):
-    cfg = SimpleOceanConfig(mode=mode, bulk_scheme="coare3")
-    step = make_ocean(cfg)
+@pytest.mark.parametrize("mode", ["slab", "two_layer"])
+@pytest.mark.parametrize("scheme", ["coare3", "most"])
+def test_mixed_layer_ocean_compiles_once_and_matches_the_traced_step(mode, scheme):
+    step = make_ocean(SimpleOceanConfig(mode=mode, bulk_scheme=scheme))
+    traced = jax.jit(step)       # the iteration as a ``fori_loop``
     state = ref = init_slab_state(SHAPE, T_sfc_init=290.0)
     water = jnp.full(SHAPE, 0.7)
     forcings = [_forcing(i) for i in range(6)]
     for f in forcings:
-        ref = eager(ref, f, cfg, DT, open_water_frac=water)[0]
+        ref = traced(ref, f, DT, open_water_frac=water)[0]
     # the start state's constants are weakly typed; both layers are strong after two steps
     for f in forcings[:3]:
         state = step(state, f, DT, open_water_frac=water)[0]

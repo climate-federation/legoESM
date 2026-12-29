@@ -1396,6 +1396,21 @@ def resolve_gustiness_w_zi(gustiness_w_zi, scheme) -> float:
 # AeroBulk 1.0.0 TURB_COARE3P0 (no cool-skin / warm-layer)
 # ============================================================================
 
+def _iterate(n_iter, body, carry):
+    """``lax.fori_loop(0, n_iter, body, carry)`` for a ``body`` built per call.
+
+    JAX compiles an eager loop on a new closure at every call and keeps each
+    executable mapped: the coupled driver's hourly surface step ran out of
+    memory maps (LLVM "Cannot allocate memory").  An eager call therefore runs
+    the same few steps in Python, on operations compiled once.
+    """
+    if any(isinstance(c, jax.core.Tracer) for c in carry):
+        return jax.lax.fori_loop(0, n_iter, body, carry)
+    for i in range(n_iter):
+        carry = body(i, carry)
+    return carry
+
+
 def _sign_floor(x, x_min):
     """Fortran ``SIGN(MAX(ABS(x), x_min), x)`` (gfortran: -0.0 counts negative).
 
@@ -1645,8 +1660,8 @@ def _turb_coare3p0(W2, t_zt, q_zt, T_s, q_s, z_u, z_t, equal, n_iter, charnock,
         return tuple(jnp.asarray(o).astype(d) for o, d in zip(body(i, c), dtypes))
 
     carry = tuple(jnp.asarray(c).astype(d) for c, d in zip(carry, dtypes))
-    us, ts, qs, t_zu, q_zu, dt, dq, _log_z0, z0t, Ub, inv_L, resid = jax.lax.fori_loop(
-        0, n_iter, body_pinned, carry)
+    us, ts, qs, t_zu, q_zu, dt, dq, _log_z0, z0t, Ub, inv_L, resid = _iterate(
+        n_iter, body_pinned, carry)
     r = us / Ub
     Cd = jnp.maximum(r * r, _AB_CX_MIN)
     Ch = jnp.maximum(r * ts / dt, _AB_CX_MIN)
@@ -2443,7 +2458,7 @@ def compute_most_fluxes(
             return tuple(jnp.asarray(o).astype(d)
                          for o, d in zip(out, _carry_dtypes))
 
-        carry = jax.lax.fori_loop(0, n_iter, _body_fn_dtype_stable, carry)
+        carry = _iterate(n_iter, _body_fn_dtype_stable, carry)
         u_star, z0, z0_t, z0_q, theta_star, q_star_val, U_eff_final, most_residual = carry[:8]
 
     # Fluxes from scaling parameters.  Stress normalization: tau =
