@@ -45,6 +45,7 @@ from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.forcing.cru_jra import snow_fraction, SNOW_RAIN_RAMP_K
 from legoesm.land.canopy.radiative_transfer import two_stream_leaf_optics
 from legoesm.land.canopy.config import (
+    LITTER_PERSISTENCE_DAYS,
     CanopyLandParams,
     PFT_AERO_PARAMS,
     PFT_LEAF_WIDTH,
@@ -78,21 +79,16 @@ _VCMAX_COVERAGE_MIN = 0.5
 _KPA_TO_PA = 1000.0
 _HPA_TO_PA = 100.0
 _SECONDS_PER_DAY = 86400.0
-# Forest-floor litter persistence timescale [days].  The litter cover in the
-# soil-evaporation resistance is driven by a running maximum of LAI that relaxes
-# back over this timescale, so a deciduous forest keeps its floor litter through
-# the leaf-off season (litter decomposes over months, not with the live canopy).
-_LITTER_TAU_DAYS = 180.0
 
 
 def _persistent_litter_lai(lai, dt_s):
     """Running maximum of LAI with slow exponential relaxation (litter persistence).
 
-    Rises immediately to the live LAI and decays back over ``_LITTER_TAU_DAYS``,
+    Rises immediately to the live LAI and decays back over ``LITTER_PERSISTENCE_DAYS``,
     giving the structural LAI that drives the forest-floor litter cover.  Pure
     NumPy (reader-side, not traced); the recurrence is inherently sequential.
     """
-    decay = float(np.exp(-(dt_s / _SECONDS_PER_DAY) / _LITTER_TAU_DAYS))
+    decay = float(np.exp(-(dt_s / _SECONDS_PER_DAY) / LITTER_PERSISTENCE_DAYS))
     out = np.empty(lai.shape[0], dtype=float)
     acc = float(lai[0]) if np.isfinite(lai[0]) else 0.0
     for i in range(lai.shape[0]):

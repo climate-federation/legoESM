@@ -53,6 +53,7 @@ from legoesm.land.boundary_data._internals import (
     THETA_TOP_DEFAULT,
     annual_leaf_area,
     leaf_mixture,
+    litter_leaf_area,
     pft_lookup_arrays,
     plant_lookup_arrays,
     cover1d,
@@ -149,6 +150,7 @@ def build_canopy_params(
     htop_m = np.asarray(interp_monthly(gsd.htop_monthly, jnp.asarray(float(day_of_year))))
     sai_m = np.asarray(interp_monthly(gsd.sai_monthly, jnp.asarray(float(day_of_year))))
     hbot_m = np.asarray(interp_monthly(gsd.hbot_monthly, jnp.asarray(float(day_of_year))))
+    litter_m = np.asarray(interp_monthly(litter_leaf_area(gsd.lai_monthly), jnp.asarray(float(day_of_year))))
     cols = np.arange(ncol)
     LAI = lai_m[cols, dom]
     SAI = sai_m[cols, dom]
@@ -199,7 +201,7 @@ def build_canopy_params(
     if "slope" in lut:
         stomata = [jnp.asarray(lut[k][dom]) for k in ("slope", "slope", "intercept", "intercept")]
     return CanopyLandParams(
-        LAI=jnp.asarray(LAI),
+        LAI=jnp.asarray(LAI), litter_LAI=jnp.asarray(np.where(is_veg > 0.0, litter_m[cols, dom], 0.0)),
         hc=jnp.asarray(hc_col),
         fC4=fC4,
         FNonVeg=jnp.asarray(1.0 - is_veg),       # bare-dominant columns -> non-veg

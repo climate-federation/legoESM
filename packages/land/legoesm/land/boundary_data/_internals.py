@@ -12,6 +12,7 @@ import numpy as np
 
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
 from legoesm.land.canopy.config import (
+    LITTER_PERSISTENCE_DAYS,
     PFT_AERO_PARAMS,
     PFT_CANOPY_HEIGHT,
     lookup_vcmax25,
@@ -119,6 +120,14 @@ def plant_lookup_arrays(plant_constants: str, vcmax25_scale=None) -> dict[str, n
     elif plant_constants != "calibrated":
         raise ValueError(f"unknown plant_constants {plant_constants!r}")
     return lut
+
+
+def litter_leaf_area(lai_monthly):
+    """Leaf area whose litter still lies on the ground [m2/m2], ``(12, ...)``: in every month the
+    largest of the past year's, each decayed over the time since, as at the flux towers."""
+    leaves = jnp.nan_to_num(jnp.asarray(lai_monthly))
+    left = [float(np.exp(-k * 365.0 / 12 / LITTER_PERSISTENCE_DAYS)) for k in range(12)]
+    return jnp.max(jnp.stack([jnp.roll(leaves, k, axis=0) * f for k, f in enumerate(left)]), axis=0)
 
 
 def annual_leaf_area(gsd):

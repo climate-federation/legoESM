@@ -39,7 +39,7 @@ from legoesm.land.boundary_data._internals import (
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_VEG, RZ0M_BARE,
     GLACIER_ALB_VIS, GLACIER_ALB_NIR, GLACIER_ALBEDO_DEFAULT,
-    annual_leaf_area, leaf_mixture, pft_lookup_arrays, plant_lookup_arrays,
+    annual_leaf_area, leaf_mixture, litter_leaf_area, pft_lookup_arrays, plant_lookup_arrays,
 )
 from legoesm.land.boundary_data.builders import dominant_pft_index, glacier_mask
 from legoesm.land.boundary_data.gap_fill import (
@@ -371,7 +371,8 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     av = wet_soil_albedo(dry_vis, sat_vis, theta_top)
     an = wet_soil_albedo(dry_nir, sat_nir, theta_top)
     lp = CanopyLandParams(
-        LAI=LAI, hc=hc, fC4=fC4, FNonVeg=1.0 - is_veg,
+        LAI=LAI, litter_LAI=_monthly_dom(litter_leaf_area(pre.lai_monthly)) * is_veg,
+        hc=hc, fC4=fC4, FNonVeg=1.0 - is_veg,
         CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=Vcmax25_C3, Vcmax25_C4_leaf=Vcmax25_C4,
         m_C3=full(M_C3) if pre.lut_slope is None else pre.lut_slope[dom_idx],

@@ -18,7 +18,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.land.boundary_data.builders import glacier_mask
+from legoesm.land.boundary_data.builders import build_canopy_params, glacier_mask
+from legoesm.land.boundary_data.ec_site import _persistent_litter_lai
+from legoesm.land.boundary_data.gap_fill import fill_land_param_gaps
 from legoesm.land.boundary_data.step_updater import (
     CanopyUpdaterInputs,
     apply_canopy_updater,
@@ -29,7 +31,7 @@ from legoesm.land.boundary_data.step_updater import (
 from legoesm.land.canopy import CanopyConfig
 
 from legoesm.land.global_surface_data import (
-    GlobalSurfaceData, GlobalSurfaceDataConfig)
+    GlobalSurfaceData, GlobalSurfaceDataConfig, interp_monthly)
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
 
 
@@ -336,6 +338,24 @@ def test_stationary_fp32_near_tie_matches_legacy_canopy_parameters():
         expected, _ = reference(legacy, *args)
         for field in ("pft_dom", "LAI", "hc"):
             np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
+
+
+def test_litter_outlives_the_leaves():
+    """The litter on the ground follows the running maximum of the leaf area with which its resistance was calibrated at
+    the flux towers; bare ground, ice and gaps have none.  The set-up's parameters agree."""
+    gsd, theta = _stationary_edge_columns(), jnp.full(6, 0.2)
+    days = np.arange(3 * 365.0)
+    leaves = jax.vmap(lambda d: interp_monthly(gsd.lai_monthly[:, 0, _BE], d))(jnp.asarray(days))
+    tower = _persistent_litter_lai(np.asarray(leaves), 86400.0)
+    pre = precompute_canopy_updater(gsd)
+    for doy in (15, 105, 196, 288):
+        lp, _ = apply_canopy_updater(pre, theta, jnp.asarray(float(doy)), jnp.asarray(2015.0))
+        np.testing.assert_allclose(float(lp.litter_LAI[0]), tower[2 * 365 + doy], rtol=0.05)
+        np.testing.assert_array_equal(np.asarray(lp.litter_LAI[2:]), 0.0)
+        setup = fill_land_param_gaps(build_canopy_params(gsd, float(doy), theta), gsd)
+        np.testing.assert_allclose(np.asarray(setup.litter_LAI), np.asarray(lp.litter_LAI), rtol=1e-12)
+        if doy == 15:
+            assert float(lp.litter_LAI[0]) > 1.5 * float(lp.LAI[0])
 
 
 def test_soot_and_dust_of_the_day_reach_every_column():
