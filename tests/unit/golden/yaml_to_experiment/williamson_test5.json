@@ -331,6 +331,8 @@
   "land_bucket_w_init_frac": 0.5,
   "land_bucket_w_max": 150.0,
   "land_calibrated_physics": false,
+  "land_canopy_compact_batch_size": null,
+  "land_canopy_compact_initial_passes": null,
   "land_canopy_fallback_from_last_iterate": null,
   "land_canopy_implicit_ground_flux": null,
   "land_canopy_interception": false,
