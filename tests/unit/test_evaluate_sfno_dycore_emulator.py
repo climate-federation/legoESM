@@ -4,14 +4,17 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import warnings
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
 import xarray as xr
 
 from tests.unit.test_train_sfno_dycore_emulator import (  # noqa: F401
     _args,
+    _fit_file,
     _forecast,
     _network,
     continued,
@@ -186,6 +189,27 @@ def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_pat
         assert "energy_proxy_error_w_m2" not in s and (out / "skill.png").stat().st_size > 0
         t = s["seconds_per_step"]                       # the extra inputs count
         assert t["median"] > t["extra_inputs"] and (t["extra_inputs"] > 0.0) == bool(extra)
+
+
+def test_scores_the_fits_alone_without_compiling_them_in(native_data, tmp_path):  # noqa: F811
+    """As constants of a compiled function the real fits, 19 GB, run out of memory."""
+    root, _ = native_data
+    fits, run = tmp_path / "fits.npz", tmp_path / "run"
+    _fit_file(fits, trainer.make_grid(np.load(root / "grid_static.npz"), "double"), 2)
+    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex",
+                       "--wind-scalars", "both", "--carry-hours", "3", "--n-blocks", "0", "--linear-guess", str(fits)))
+    before = jax.config.jax_captured_constants_warn_bytes
+    jax.config.update("jax_captured_constants_warn_bytes", np.load(fits)["fit_1"].nbytes)
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            ev.main(["--run", str(run), "--split", "validation", "--hours", "3", "--timing-calls", "1",
+                     "--out-dir", str(tmp_path / "e"), "--precision", "double"])
+    finally:
+        jax.config.update("jax_captured_constants_warn_bytes", before)
+    assert not [w for w in caught if "constants were captured" in str(w.message)]
+    s = json.loads((tmp_path / "e" / "scores.json").read_text())
+    assert s["budget_max_abs"]["air_rel"] < 1e-12 and s["seconds_per_step"]["extra_inputs"] > 0.0
 
 
 def test_scores_starts_the_core_has_already_run(native_data, tmp_path):  # noqa: F811
