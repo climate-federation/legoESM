@@ -432,6 +432,24 @@ def test_uncarried_tracer_tendency_dropped_and_passenger_refused(moist):
         (np.asarray(ref["q"][3]) + DT * 1e-6)[:, CI, CI], rtol=1e-13, atol=0)
 
 
+@pytest.mark.parametrize("step_first", [True, False])
+def test_step_and_apply_column_physics_share_a_model_and_a_physics(
+        dry, step_first):
+    """Both compile the same physics function under one model, with different
+    arguments: each must find its own compiled form."""
+    dyn, col, ic = dry
+
+    def physics(*args, **kw):                      # new: nothing cached for it
+        return _zero_physics(*args, **kw)
+
+    def step():
+        return col.step(col.from_bundle(ic), DT, physics_fn=physics).native
+    if step_first:
+        step()
+    applied = col.apply_column_physics(dyn.step(ic, DT), DT, physics)
+    _assert_bundle_equal(applied, step(), rel=1e-13)
+
+
 def test_refuses_water_tendencies_on_the_dry_deck(dry):
     dyn, col, ic = dry
 

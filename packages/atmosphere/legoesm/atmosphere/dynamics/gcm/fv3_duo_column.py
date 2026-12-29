@@ -724,11 +724,12 @@ class FV3DuoColumnModel:
 
     def apply_column_physics(self, bundle, dt, physics_fn):
         """Apply stateless microphysics to the closed lane's stepped bundle."""
-        fn = self._post_fns.get(physics_fn)
+        key = (physics_fn, "bundle")     # step() keeps its own under physics_fn
+        fn = self._post_fns.get(key)
         if fn is None:
             fn = jax.jit(lambda b, step: self._physics_and_apply(
                 b, step, physics_fn, None, None)[0].native)
-            self._post_fns[physics_fn] = fn
+            self._post_fns[key] = fn
         return fn(bundle, dt)
 
     def _option_pressure_velocity(self, faces, cols):
