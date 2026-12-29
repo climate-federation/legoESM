@@ -1803,7 +1803,7 @@ def _turb_ncar(W2, t_zt, q_zt, T_s, q_s, z_u, z_t, equal, n_iter, stability_sche
 
 
 def _is_static_value(v):
-    return v is None or isinstance(v, (str, bool, numbers.Number))
+    return v is None or isinstance(v, (str, bool, np.bool_, numbers.Number))
 
 
 # One module-level jit, keyed on the body and the Python scalars, so an eager
