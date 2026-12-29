@@ -100,6 +100,7 @@ __param_spec__ = {
             "aerosol_ssa": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
             "aerosol_g": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
             "ghg_trcmix_width": "numerics: RULE 5 width of the trcmix tropopause min in p/p_trop (0 = CAM's hard min)",
+            "rrtmg_split_width": "RULE 5 smoothing width of the switches in CAM6's shortwave gas tables (0 = the Fortran's jumps); numerics, not a closure",
             "ice_lw_cap_width": "RULE 5 smoothing width of CAM's Mitchell cloud-ice LW absorption cap (0 = CAM hard min); numerics, not a closure",
             # sfc_albedo/sfc_emissivity are also folded into _instance_cache_key
             # via _hashable() (which does float(x)); a traced leaf would fail the
@@ -384,6 +385,10 @@ class RRTMGPConfig(NamedTuple):
     # RULE 5 width of trcmix's min(1, p/p_trop) in units of p/p_trop (C1 band,
     # cam_ghg_profile.py; votes D3 B / D4 A); 0 = CAM's hard min.
     ghg_trcmix_width: float = 0.01
+    # Half width in ln p over which CAM6's shortwave gas tables (rrtmg_sw_gas_optics)
+    # change from the lower to the upper set at 95.6 hPa and over which the sun's
+    # reference layer changes (RULE 5); 0 = the Fortran's jumps.  Appended last.
+    rrtmg_split_width: float = 0.02
 
 
 class OzoneProfileConfig(NamedTuple):

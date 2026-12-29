@@ -156,6 +156,53 @@ def test_speedy_opt_in_factory_keeps_history_between_leads(monkeypatch):
         build_mode_components(_cfg('physics'), _yml(n_max=3, dycore='speeedy'))
 
 
+def test_speedy_runs_the_column_network():
+    """Mode neural_gcm with SPEEDY: two leads in one forecast equal the forecast of
+    the full length, and the loss reaches the network's weights."""
+    import equinox as eqx
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    from legoesm.training.scale_build import build_mode_components
+    set_policy(PrecisionPolicy.fp64())
+    yml = _yml(n_max=3, dycore='speedy', speedy_time_filter=0.06)
+    _, grid, sigma, params, make_seg, _, _ = build_mode_components(_cfg(), yml)
+    keys = iter(jax.random.split(jax.random.PRNGKey(0), 999))
+    # a new network's output layer is zero: without this it adds nothing
+    params = jax.tree.map(
+        lambda x: (x + 1e-3 * jax.random.normal(next(keys), x.shape, x.dtype)
+                   if eqx.is_inexact_array(x) else x), params)
+    ic = _synthetic_carry(grid, 8)
+    n_col = grid.n_lat * grid.n_lon
+    forcing = dict(T_sfc=jnp.full(n_col, 300.), sic=jnp.zeros(n_col),
+                   day_of_year=jnp.array(80.), seconds_of_day=jnp.array(21.*3600.))
+    seg = make_seg(params)
+    whole = seg.raw(ic, 4, forcing)
+    lead = seg.raw_multi(ic, 2, 2, forcing)[1]
+    for field in ('T', 'u', 'v', 'p_s', 'q_v'):
+        np.testing.assert_allclose(getattr(lead, field), getattr(whole, field),
+                                   rtol=1e-10, atol=1e-10)
+    for name, other in (('seconds_of_day', jnp.array(9.*3600.)),
+                        ('sic', jnp.ones(n_col))):      # the network reads both
+        moved = seg.raw(ic, 4, dict(forcing, **{name: other}))
+        assert float(jnp.max(jnp.abs(moved.T - whole.T))) > 1e-6, name
+
+    def loss(carry):
+        return jnp.mean((carry.T - 260.0) ** 2)
+    one = eqx.filter_grad(lambda p: loss(make_seg(p).raw(ic, 4, forcing)))(params)
+    # through both leads: a history cut off between them would change it
+    two = eqx.filter_grad(
+        lambda p: loss(make_seg(p).raw_multi(ic, 2, 2, forcing)[1]))(params)
+    size = max(float(jnp.max(jnp.abs(g))) for g in jax.tree.leaves(one))
+    assert size > 0.0
+    for a, b in zip(jax.tree.leaves(one), jax.tree.leaves(two)):
+        np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-9 * size)
+    with pytest.raises(ValueError, match='segment_remat'):
+        build_mode_components(_cfg(), _yml(
+            n_max=3, dycore='speedy', speedy_time_filter=0.06, segment_remat=True))
+    with pytest.raises(ValueError, match='column network'):
+        build_mode_components(_cfg('sfno'), _yml(
+            n_max=3, dycore='speedy', speedy_time_filter=0.06))
+
+
 def test_speedy_matched_smoothing_key_reaches_the_solver():
     from legoesm.training.scale_build import build_mode_components
 
@@ -212,6 +259,24 @@ def test_speedy_time_filter_keeps_the_speed_of_slow_motions():
         resolved(speedy_time_filter=0.06)
     with pytest.raises(ValueError, match='out of range'):
         resolved(dycore='speedy', speedy_time_filter=0.5)
+
+
+def test_speedy_tracer_keys_reach_the_dycore():
+    from legoesm.training.scale_build import build_mode_components
+
+    def resolved(**spec):
+        _, _, _, params, make_seg, _, _ = build_mode_components(
+            _cfg('physics'), _yml(n_max=3, **spec))
+        cfg = make_seg(params).dycore_config
+        return cfg.tracer_cell_width, cfg.tracer_substeps
+
+    speedy = dict(dycore='speedy', speedy_time_filter=0.06)
+    assert resolved(**speedy) == (0.0, 24)
+    assert resolved(**speedy, speedy_tracer_cell_width=0.5, speedy_tracer_substeps=4) == (0.5, 4)
+    with pytest.raises(ValueError, match='needs dycore: speedy'):
+        resolved(speedy_tracer_substeps=4)
+    with pytest.raises(ValueError, match='narrowest'):
+        resolved(**speedy, speedy_tracer_cell_width=2.0)
 
 
 def test_spectral_state_to_carry_roundtrip():

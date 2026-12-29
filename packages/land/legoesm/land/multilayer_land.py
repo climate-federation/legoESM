@@ -1332,7 +1332,8 @@ def _step_multilayer_land_impl(
         # Warm start: the previous step's last converged canopy solution
         # (None on a state that does not carry the cache -> cold start).
         _call = dict(canopy_config=config.surface_scheme, land_config=config, dt=dt,
-                     soil_thermal_fn=_soil_thermal_cb, canopy_seed=state.canopy_x)
+                     soil_thermal_fn=_soil_thermal_cb, canopy_seed=state.canopy_x,
+                     thin_ground=layered or _snow_node)
         if _tiles is None:
             surface_out = compute_two_leaf_canopy_fluxes(
                 **_by_column, **_by_type, **_call,
@@ -2577,6 +2578,9 @@ def _step_multilayer_land_impl(
         surface_out = surface_out._replace(canopy_snow_sublimation=jnp.where(
             _held_mask, 0.0, _E_canopy_snow))
     surface_out = surface_out._replace(
+        transpiration=jnp.where(
+            _held_mask, 0.0, evap_transp - richards_out.refill_roots * rho_w / dt),
+        canopy_evaporation=jnp.where(_held_mask, 0.0, _wet_evap - _cond_liq),
         held=_held_mask, n_held=_n_held, fallback=_fb_mask,
         n_fallback=_n_fb, fallback_rejected=_fb_rej_mask,
         n_fallback_rejected=_n_fb_rej,

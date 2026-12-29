@@ -93,6 +93,7 @@ def compute_optical_properties(
     mitchell_ice=None,
     cam6_liquid=None,
     mitchell_lw_cap_width=0.0,
+    forward_fraction=False,
 ) -> dict[str, Array]:
   """Computes the optical properties of clouds from lookup tables.
 
@@ -320,7 +321,7 @@ def compute_optical_properties(
   # uses ``where(mask, denom, 1.0)`` so the inactive denom is exactly 1.0
   # (no underflow on square), keeping backward finite.  Pinpointed via
   # ``jax.checkify(nan_checks)`` on AMIP+RRTMG reverse-mode AD.
-  return {
+  out = {
       'optical_depth': combined_props['tau'],
       'ssa': safe_divide(
           combined_props['tau_ssa'], combined_props['tau'],
@@ -331,4 +332,10 @@ def compute_optical_properties(
           eps=_EPSILON, fill=0.0,
       ),
   }
+  if forward_fraction:
+    # CAM6 (cloud_rad_props.F90 tau_w_f): each phase's own g**2, weighted by its scattering
+    peak = sum(p['tau_ssa_g'] * safe_divide(p['tau_ssa_g'], p['tau_ssa'], eps=_EPSILON, fill=0.0)
+               for p in optical_props)
+    out['forward_fraction'] = safe_divide(peak, combined_props['tau_ssa'], eps=_EPSILON, fill=0.0)
+  return out
 

@@ -706,7 +706,9 @@ def _mix_sw_aerosol_and_clip(
   KNOWN DIFFERENCE: CAM6 RRTMG (``rrtmg_sw_spcvmc``) delta-scales the
   Rayleigh + aerosol MIXTURE with the mixture's ``g**2``; here each aerosol
   component is scaled alone (the RTE-RRTMGP ``delta_scale`` convention), so
-  the cloud optics already mixed in are not scaled twice.
+  the cloud optics already mixed in are not scaled twice.  With CAM6's
+  shortwave tables (``is_rrtmg_sw``) the mixture is scaled as CAM does,
+  whatever ``aerosol_delta_scaling`` says: hand the haze over unscaled.
 
   ``aerosol_volcanic_moments`` ``(3, n_bnd_sw, *layer_shape)``: a second
   aerosol component with its OWN per-band optics, given as scattering
@@ -739,6 +741,8 @@ def _mix_sw_aerosol_and_clip(
     g_bg = sw_optical_props['asymmetry_factor']
     w_num = tau_bg * w_bg + tau_aer * ssa_aer
     # Delta-scaling forward-peak moment removed from all three sums.
+    mixture = getattr(optics_lib, 'is_rrtmg_sw', False)
+    aerosol_delta_scaling = aerosol_delta_scaling and not mixture
     d_fwd = tau_aer * ssa_aer * g_aer**2 if aerosol_delta_scaling else 0.0
     if aerosol_volcanic_moments is not None:
       volc = aerosol_volcanic_moments[:, optics_lib.gas_optics_sw.g_point_to_bnd[igpt]]
@@ -748,6 +752,10 @@ def _mix_sw_aerosol_and_clip(
         # Same 1e-12 floor as the mix below: (m2/m1)**2 <= 1 keeps the VJP
         # bounded; below it the dropped scaling is < 1e-12 in tau.
         d_fwd = d_fwd + safe_divide(volc[2]**2, volc[1], eps=1.0e-12, fill=0.0)
+    if mixture:
+      volc_w, volc_g = (0.0, 0.0) if aerosol_volcanic_moments is None else (volc[1], volc[2])
+      scattering = optics_lib.gas_gpt('rayleigh', igpt) + tau_aer * ssa_aer + volc_w
+      d_fwd = safe_divide((tau_aer * ssa_aer * g_aer + volc_g)**2, scattering, eps=1.0e-30, fill=0.0)
     tau_tot = tau_tot - d_fwd
     w_num = w_num - d_fwd
     # AD-safe SW optical-property mixing (restored from commit 59407953
@@ -830,6 +838,9 @@ def compute_sw_optical_field(
   if vmr_fields is not None:
     vmr_fields = _reindex_vmr_fields(vmr_fields, optics_lib.gas_optics_sw)
   n_gpt = optics_lib.n_gpt_sw
+  if getattr(optics_lib, 'is_rrtmg_sw', False):
+    raise ValueError("the 3D Monte Carlo radiation reads one sun per g-point; CAM6's shortwave tables give it "
+                     "per column (rrtmgp_gas_tables='rrtmg_sw')")
   optics_lib = optics_lib.with_all_gpts(False, pressure, temperature, molecules, vmr_fields)
 
   def gpt_props(igpt):
@@ -1093,6 +1104,8 @@ def solve_sw(
     return sw_fluxes
 
   optics_lib = optics_lib.with_all_gpts(False, pressure, temperature, molecules, vmr_fields)
+  if getattr(optics_lib, 'is_rrtmg_sw', False):
+    solar_fraction_by_gpt = optics_lib.column_solar_weights(solar_fraction_by_gpt)
 
   def step_fn(igpt, partial_fluxes):
     liq_g, ice_g = _gpoint_cloud_paths(

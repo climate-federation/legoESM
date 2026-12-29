@@ -111,10 +111,15 @@ _DEFAULT_LW_CLOUD = _default_data_path("rrtmgp-clouds-lw-bnd.nc")
 # "reduced" = the module defaults above (LW g128 / SW g112): (lw, sw) are "" so
 # RRTMGPConfig keeps its defaults and reduced runs stay byte-identical.  "full" =
 # the reference tables (LW g256 / SW g224), content-identical to rrtmgp-data.
+# "rrtmg_sw" = the longwave of "full", the shortwave of CAM6 (RRTMG_SW g112: gas absorption, the sun's
+# split by column, delta scaling of air + haze as one mixture and of cloud by each phase's g**2).
+MAX_RRTMG_SPLIT_WIDTH = 0.1                                 # half the distance of the tables' reference pressures in ln p
 GAS_TABLE_FILES = {
     "reduced": ("", ""),
     "full": (_default_data_path("rrtmgp-gas-lw-g256.nc"),
              _default_data_path("rrtmgp-gas-sw-g224.nc")),
+    "rrtmg_sw": (_default_data_path("rrtmgp-gas-lw-g256.nc"),
+                 _default_data_path("rrtmg-gas-sw-g112.nc")),
 }
 
 
@@ -401,7 +406,7 @@ class RRTMGP:
               config.include_clouds,
               config.ice_optics, config.mitchell_ice_file,
               config.ice_lw_cap_width,
-              config.liquid_optics, config.cam6_liquid_file,
+              config.liquid_optics, config.cam6_liquid_file, config.rrtmg_split_width,
               config.co2_ppmv, config.ch4_ppbv, config.n2o_ppbv,
               config.hcfc22_pptv, config.ccl4_pptv, config.cf4_pptv,
               config.cfc11_pptv, config.cfc12_pptv,
@@ -562,6 +567,9 @@ class RRTMGP:
               optics_params, vmr_lib,
               include_clouds=config.include_clouds,
           )
+          if not 0.0 <= config.rrtmg_split_width <= MAX_RRTMG_SPLIT_WIDTH:
+              raise ValueError(f"rrtmg_split_width must lie in [0, {MAX_RRTMG_SPLIT_WIDTH}], got {config.rrtmg_split_width!r}")
+          optics_lib.rrtmg_split_width = float(config.rrtmg_split_width)
           if getattr(config, "compute_fp32", False):
               # Cast the optics tables float64 -> float32 (the dycore keeps
               # fp64).  GATED OFF in production: the MPAS driver sets

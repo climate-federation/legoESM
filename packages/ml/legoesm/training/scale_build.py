@@ -703,7 +703,7 @@ def resolve_training_ice_skin(config):
 # whole campaign (v2 trained at 3e-4 while its deck said 1.5e-3), and a typo
 # like ``learning_rate`` would silently reintroduce exactly that.
 _WB_CONSUMED_TOP_KEYS = frozenset({
-    "classical", "convection", "n_val_windows", "dt",
+    "batch_windows", "classical", "convection", "n_val_windows", "dt",
     "mpas_level", "ema_decay", "era5_cadence_hours",
     "cache_dir", "era5_cloud_condensate", "era5_cloud_zarr", "era5_flux_zarr",
     "era5_flux_climatology", "era5_soil_moisture", "era5_surface_fluxes",
@@ -739,7 +739,7 @@ _WB_SPECTRAL_KEYS = frozenset({
     "sponge_tau", "spectral_filter_order", "spectral_filter_strength",
     "fix_mass", "anchor_mass_to_initial", "vertical_advection_scheme",
     "frictional_heating", "segment_remat", "dycore", "speedy_match_smoothing_step_s",
-    "speedy_time_filter",
+    "speedy_time_filter", "speedy_tracer_cell_width", "speedy_tracer_substeps",
 })
 # Exactly the keys the classical / neural_gcm builders read from their
 # nested blocks (#1663 review: these were unvalidated, so a nested typo like
@@ -770,6 +770,8 @@ _WB_NEURAL_KEYS = frozenset({
     "surface_drag", "surface_drag_scheme", "surface_drag_confounded",
     "nn_hidden", "nn_layers", "spatial_embedding", "land_inputs",
     "prune_unused_weights",
+    "scales",                # read by the trainer (training/column_units.py)
+    "flow_inputs", "nn_blocks", "top_layers_without_output", "input_limit",
 })
 
 
@@ -782,6 +784,40 @@ def wb_prune_unused_weights(ov: dict) -> bool:
     if not isinstance(v, bool):
         raise ValueError(f"prune_unused_weights must be true or false, got {v!r}")
     return v
+
+
+def wb_neural_network_options(ov: dict, core: str) -> dict:
+    """The learned-arm block's ``flow_inputs`` (vorticity, divergence and
+    horizontal gradients as inputs; absent = False), ``nn_blocks`` (residual
+    blocks in place of ``nn_layers``; absent = 0), ``top_layers_without_output``
+    (absent = 0) and ``input_limit`` (no input farther than this many standard
+    deviations of ``scales.inputs`` from its mean; absent = no limit), as options
+    of the network.  Spectral core only."""
+    flow, blocks = ov.get("flow_inputs", False), ov.get("nn_blocks", 0)
+    top, limit = ov.get("top_layers_without_output", 0), ov.get("input_limit")
+    if not isinstance(flow, bool):
+        raise ValueError(f"flow_inputs must be true or false, got {flow!r}")
+    for name, n in (("nn_blocks", blocks), ("top_layers_without_output", top)):
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            raise ValueError(f"{name} must be an integer >= 0, got {n!r}")
+    if blocks and "nn_layers" in ov:
+        raise ValueError("nn_blocks replaces nn_layers: state only one of them")
+    if core != "spectral" and (flow or blocks or top or limit is not None):
+        raise ValueError("flow_inputs, nn_blocks, top_layers_without_output and "
+                         f"input_limit run on the spectral core only, not on {core!r}")
+    held = None
+    if limit is not None:
+        from legoesm.atmosphere.physics.neural_physics import input_scales
+        if (isinstance(limit, bool) or not isinstance(limit, (int, float))
+                or not 1.0 <= limit < float("inf")):
+            raise ValueError(f"input_limit must be a number >= 1, got {limit!r}")
+        if "scales" not in ov:
+            raise ValueError("input_limit needs neural_gcm.scales (mean and "
+                             "standard deviation of every input)")
+        given = ov["scales"]["inputs"]
+        held = (*input_scales(given, len(given["T"]["mean"]), flow), limit)
+    return dict(flow_inputs=flow, n_blocks=blocks, top_layers_without_output=top,
+                input_range=held)
 
 
 def wb_ema_decay(yml: dict) -> float:
@@ -1058,8 +1094,9 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     dycore = spec.get("dycore", "spectral_pe")
     if dycore not in ("spectral_pe", "speedy"):
         raise ValueError(f"unknown WB spectral dycore {dycore!r}")
-    if dycore == "speedy" and cfg.mode != "physics":
-        raise ValueError("WB SPEEDY is implemented for classical physics mode only")
+    if dycore == "speedy" and cfg.mode not in ("physics", "neural_gcm"):
+        raise ValueError("WB SPEEDY is implemented for the classical physics and "
+                         "the column network (neural_gcm) only")
     # Step [s] of the spectral PE run whose smoothing (this deck's filter and
     # hyperdiffusion) SPEEDY applies as a rate; absent = SPEEDY's own.
     match_step = spec.get("speedy_match_smoothing_step_s")
@@ -1073,6 +1110,12 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     if (time_filter is not None) != (dycore == "speedy"):
         raise ValueError("spectral.speedy_time_filter is required with dycore: "
                          "speedy and has no meaning without it")
+    # Tracer transport of the SPEEDY arm: narrowest cell near the poles in
+    # meridional spacings (absent = no merging) and sub-steps per time step.
+    tracers = {k: spec[f"speedy_{k}"] for k in ("tracer_cell_width", "tracer_substeps")
+               if f"speedy_{k}" in spec}
+    if tracers and dycore != "speedy":
+        raise ValueError(f"spectral.speedy_{next(iter(tracers))} needs dycore: speedy")
     n_max = int(spec.get("n_max", max(21, int(yml["n_lat"]) // 3)))
     nlev = int(yml["nlev"])
     grid = create_gaussian_grid(n_max)
@@ -1094,7 +1137,8 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
             rob=float(time_filter), wil=1.0,
             pe_smoothing=None if match_step is None else (
                 float(match_step), pe_config.hyperdiff_coeff, pe_config.hyperdiff_order,
-                pe_config.spectral_filter_strength, pe_config.spectral_filter_order))
+                pe_config.spectral_filter_strength, pe_config.spectral_filter_order),
+            **tracers)
         speedy_context = (sp.speedy_operators(grid, sigma, speedy_cfg), speedy_cfg)
     # Nested recomputation over the multi-lead forecast (owner 2026-11-04:
     # recompute, never truncate): each segment keeps only its entering state
@@ -1102,6 +1146,9 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     _seg_remat = spec.get("segment_remat", False)
     if not isinstance(_seg_remat, bool):
         raise ValueError(f"spectral.segment_remat must be true or false, got {_seg_remat!r}")
+    if _seg_remat and dycore == "speedy" and cfg.mode == "neural_gcm":
+        raise ValueError("spectral.segment_remat scans the segments from a plain "
+                         "state; SPEEDY's column network hands on two time levels.")
     # No pole-cell clamp on the Gaussian grid.  The SI step is NOT stable at
     # arbitrary dt: only the linear gravity-wave subsystem is implicit, and
     # the explicit RK3 advection has a spectral CFL bound
@@ -1382,6 +1429,7 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
             _cn["nn_hidden_dim"] = int(ov["nn_hidden"])
         if "nn_layers" in ov:
             _cn["n_layers"] = int(ov["nn_layers"])
+        _cn.update(wb_neural_network_options(ov, "spectral"))
         # NeuralGCM-style spatial embedding (mode block) + the six ERA5
         # surface-flux input planes (top-level campaign flag).
         _cn["spatial_embedding"] = bool(ov.get("spatial_embedding", False))
@@ -2116,6 +2164,7 @@ def build_mode_components(cfg, yml, column_mesh=None):
         # key, era5_surface_fluxes is deck-global (the same key the loader
         # reads); the pos-embed table needs the column count.
         spatial_embedding = bool(ov.get("spatial_embedding", False))
+        wb_neural_network_options(ov, cfg.training_core)
         kept = None
         if wb_prune_unused_weights(ov):
             from legoesm.atmosphere.physics.neural_physics import (
@@ -2195,6 +2244,7 @@ def _build_mode_components_mpas(cfg, yml):
     loss_config = make_loss_config(cfg, yml)
     ov = yml.get("neural_gcm", {})
     spatial_embedding = bool(ov.get("spatial_embedding", False))
+    wb_neural_network_options(ov, cfg.training_core)
     kept = None
     if wb_prune_unused_weights(ov):
         # Derived from the exported MPAS state: its edge-normal u carries both
