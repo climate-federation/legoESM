@@ -100,7 +100,8 @@ def main():
         jnp.full((mesh.nCells, hc.n_levels - 1), 0.01), ((0, 0), (1, 1)))))
     new = mp.MPASCompressibleEulerModel(mesh, hc, tm, mp.MPASCompressibleEulerConfig())
     old = oldmp.MPASCompressibleEulerModel(mesh, hc, tm, oldmp.MPASCompressibleEulerConfig())
-    identical(mp.mpas_compressible_euler_slow_tendencies(state, mesh, hc, tm, new.config),
+    identical(mp.mpas_compressible_euler_slow_tendencies(state, mesh, hc, tm, new.config,
+                                                         theta_coefs=new._theta_coefs),
               oldmp.mpas_compressible_euler_slow_tendencies(state, mesh, hc, tm, old.config))
     print("Byte-identical, finite: MPAS default tendencies, active sponge", flush=True)
     result = new.step(state, 2.0)

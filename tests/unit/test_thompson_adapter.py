@@ -248,18 +248,6 @@ def test_refuses_without_x64(case):
         jax.config.update("jax_enable_x64", True)
 
 
-def test_spectral_w_refuses_hybrid_coordinate():
-    """Vote U11a: the spectral bridge's pure-sigma omega has no hybrid form."""
-    from legoesm.atmosphere.physics.microphysics import integration as MI
-    from legoesm.grids.vertical import create_hybrid_coordinate
-    nlev = 4
-    hyb = create_hybrid_coordinate(nlev, jnp.linspace(0.1, 0.0, nlev + 1),
-                                   jnp.linspace(0.0, 1.0, nlev + 1))
-    z = jnp.zeros((1, nlev))
-    with pytest.raises(ValueError, match="hybrid"):
-        MI._spectral_w({"div": z}, jnp.ones(1), hyb, z + 280.0, z + 5e4, z, 1, nlev)
-
-
 def test_host_water_budget_equals_the_ports_own(case):
     """Votes V1b-V4b: at FIXED host layer mass dp/g the adapter adds no water
     error of its own; the host budget residual equals the port's residual on

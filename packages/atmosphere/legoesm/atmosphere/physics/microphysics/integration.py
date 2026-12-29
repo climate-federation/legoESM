@@ -148,8 +148,6 @@ from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     SigmaCoordinate,
     TerrainMetric,
-    compute_pressure_velocity,
-    compute_sigma_dot_and_total,
 )
 
 
@@ -747,30 +745,6 @@ def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
             "which this bridge diagnoses only on the cubed-sphere, lat-lon "
             "and MPAS grids")
     return diagnose_grid_w_from_omega(omega, T_col, p_full_col, q_v_col)
-
-
-def _require_spectral_continuity_coordinate(sigma_coord, scheme_name):
-    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
-        raise ValueError(
-            f"microphysics={scheme_name!r} needs w, which the spectral bridge "
-            "diagnoses by PURE-sigma continuity; a hybrid coordinate would "
-            "get a wrong w")
-
-
-def _spectral_w(fields, p_s, sigma_coord, T_col, p_full_col, q_v_col, ncol,
-                nlev, scheme_name="thompson"):
-    """KNOWN DIFFERENCE: continuity-derived w, not resolved.
-
-    Use the omega the spectral convection bridge builds for Kain-Fritsch
-    (vote J6a) from grid divergence. Pure sigma only (vote U11a).
-    """
-    _require_spectral_continuity_coordinate(sigma_coord, scheme_name)
-    div = fields["div"].astype(T_col.dtype)
-    sigma_dot, d_tot = compute_sigma_dot_and_total(div, sigma_coord)
-    dps_dt = -p_s * d_tot[..., 0] / (1.0 - sigma_coord.sigma_half[0])
-    omega = compute_pressure_velocity(sigma_dot, p_s, dps_dt, sigma_coord)
-    return diagnose_grid_w_from_omega(omega.reshape(ncol, nlev), T_col,
-                                      p_full_col, q_v_col)
 
 
 #: The advected tracer holding IFS CLOUDSC's prognostic cloud fraction
@@ -2242,18 +2216,16 @@ def _make_spectral_pe_microphysics(
             )
         else:
             _kw = {}
-            if options:
-                def option_w():
-                    if "div" not in fields:
-                        raise ValueError(f"microphysics={scheme_name!r} needs spectral grid "
-                                         "divergence to diagnose resolved w.")
-                    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
-                        omega = spectral_host_omega(state, grid, sigma_coord, fields)
-                        return diagnose_grid_w_from_omega(
-                            omega.reshape(ncol, nlev), T_col, p_full_col, q_v_col)
-                    return _spectral_w(fields, p_s, sigma_coord, T_col, p_full_col,
-                                       q_v_col, ncol, nlev, scheme_name)
+            def option_w():
+                """KNOWN DIFFERENCE: the core's pressure velocity as w, not resolved."""
+                if "div" not in fields:
+                    raise ValueError(f"microphysics={scheme_name!r} needs spectral grid "
+                                     "divergence to diagnose resolved w.")
+                omega = spectral_host_omega(state, grid, sigma_coord, fields)
+                return diagnose_grid_w_from_omega(
+                    omega.reshape(ncol, nlev), T_col, p_full_col, q_v_col)
 
+            if options:
                 hydrometeors, _kw = _named_option_inputs(
                     hydrometeors, options, state, grid, dz, option_w, fields.get("phis"), scheme_name)
             if _incloud:
@@ -2274,9 +2246,7 @@ def _make_spectral_pe_microphysics(
                     scheme_name, grid, ncol,
                     state.tracers is not None and "q_i" in state.tracers,
                     phys_state),
-                **thompson_lane_kwargs(scheme_name, lambda: _spectral_w(
-                    fields, p_s, sigma_coord, T_col, p_full_col, q_v_col,
-                    ncol, nlev)),
+                **thompson_lane_kwargs(scheme_name, option_w),
             )
 
         dT_dt = micro_out.dT_dt.reshape(n_lat, n_lon, nlev)
