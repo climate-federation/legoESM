@@ -155,7 +155,8 @@ def test_layered_pack_plus_soil_energy_closes_without_ground_correction(swe):
     for s, s_new, resp, sfc in out:
         assert int(sfc.n_held) == 0
         excess = sfc.lhflx - resp.lhflx
-        np.testing.assert_allclose(sfc.snow_ground_heat_applied, sfc.G_soil + excess,
+        cold = -resp.frozen_mass_flux * constants.c_pi * (s.snow_T_layers[:, 0] - constants.T_freeze)
+        np.testing.assert_allclose(sfc.snow_ground_heat_applied, sfc.G_soil + excess + cold,
                                    rtol=0, atol=1e-6)
         Cg = compute_heat_capacity(s.theta_soil, hc, tc) * grid.dz
         dE = (column_enthalpy(_pack(s_new)) - column_enthalpy(_pack(s))

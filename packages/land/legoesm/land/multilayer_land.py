@@ -976,7 +976,8 @@ def _step_multilayer_land_impl(
         pack = _state_pack(state)
         # Enthalpy [J/m^2, relative to ice at T_freeze] carried INTO the pack by
         # mass this step (snowfall, frost, rain) minus that leaving it (sublimated
-        # ice, drainage) -- the closure term reported as snow_advected_heat.
+        # ice, drainage).  What the air pays of it moves to the sensible heat below;
+        # the rest is the closure term reported as snow_advected_heat.
         _T_fresh = jnp.where(_firn, constants.T_freeze, forcing.T_lowest)   # heat-free there
         snow_advected_heat = (snow_to_ground * dt * constants.c_pi
                               * (jnp.minimum(_T_fresh, constants.T_freeze)
@@ -1817,11 +1818,14 @@ def _step_multilayer_land_impl(
         # pack top as liquid at max(T_air, T_freeze), carrying its enthalpy
         # (it refreezes into a cold pack, releasing L_f); the rest infiltrates.
         rain_pack = f_pack * jnp.maximum(infil_rain, 0.0) * dt
-        snow_advected_heat = snow_advected_heat + rain_pack * (
-            constants.c_pw * (jnp.maximum(forcing.T_lowest, constants.T_freeze)
-                              - constants.T_freeze)
-            # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
-            + constants.L_f)  # latent-ok: reference energy definition
+        # The atmosphere counts its water from 0 degC.  What snowfall, rain and
+        # sublimated ice (all booked above) bring relative to T_freeze is therefore
+        # paid by the sensible heat, in this step.  Sign: + = into the pack, SH + = up.
+        _mass_heat = (snow_advected_heat + rain_pack * constants.c_pw * (
+            jnp.maximum(forcing.T_lowest, constants.T_freeze) - constants.T_freeze)) / dt
+        shflx = shflx - _mass_heat
+        # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
+        snow_advected_heat = rain_pack * constants.L_f  # latent-ok: reference energy definition
         pack = snow_add_mass(pack, 0.0, forcing.T_lowest, rain=rain_pack,
                              T_rain=forcing.T_lowest)
         infil_rain = infil_rain - rain_pack / dt
@@ -1995,7 +1999,7 @@ def _step_multilayer_land_impl(
         # (#2542; see the bulk branch's final solve).  Sign: _robin_flux > 0 = the
         # surface lost more than the explicit balance (less INTO the column, more
         # UP); SH positive up.
-        snow_ground_heat_applied = _G0 - _robin_flux
+        snow_ground_heat_applied = _G0 - _robin_flux + _mass_heat
         shflx = shflx + _robin_flux
         pack = pack._replace(T=T_pack_solved)
         if _water_store:
