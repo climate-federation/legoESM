@@ -40,10 +40,16 @@ inside the acoustic loop with the vertical terms, as in MPAS-A.  Held fixed
 over an RK stage instead, they amplify noise in a resting atmosphere: at
 11 km and dt = 6 s, 1 mm/s grew at 1.1e-2 1/s and our mountain gap case blew up
 after 1080 s.  The substep must resolve horizontal sound waves too:
-``c_s dt_s K < 2`` with ``K`` about ``2.6/dx`` on these meshes.
+``c_s dt_s K < 2`` with ``K`` about ``2.6/dx`` on these meshes (< 1.76 with
+the sound filter below at its default).
 
-Known differences to MPAS-A in the acoustic loop: no divergence damping and
-no off-centering.
+Each acoustic substep ends with a filter of sound waves (``sound_damping``),
+the 3-D divergence damping of Klemp, Skamarock & Ha (2018): the change of
+``rho theta`` over the substep acts on u and w like a pressure.  It vanishes
+in steady flow and leaves mass and rho theta untouched.  Known difference to
+MPAS-A: this one explicit filter covers both directions, where MPAS-A damps
+along the levels (``config_smdiv``) and off-centres its implicit vertical
+solve (``config_epssm``).
 
 Total energy (:func:`mpas_nh_energy_terms`) closes every step: what damping and
 time truncation remove returns as a uniform heating (``energy_fixer``), the
@@ -62,6 +68,9 @@ References
 ----------
 - Skamarock & Klemp (2008): A Time-Split Nonhydrostatic Atmospheric Model.
 - Skamarock et al. (2012): MPAS-Atmosphere. Mon. Wea. Rev., 140, 3090-3105.
+- Klemp, Skamarock & Ha (2018): Damping acoustic modes in compressible
+  horizontally explicit vertically implicit (HEVI) and split-explicit time
+  integration schemes. Mon. Wea. Rev., 146, 1911-1923.
 - Ringler et al. (2010). J. Comput. Phys., 229(9), 3065-3090.
 """
 
@@ -147,6 +156,11 @@ class MPASCompressibleEulerConfig(NamedTuple):
     sponge_width: float = 10000.0  # sponge layer width from top [m]
     sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
     n_acoustic_substeps: int = 6   # per step; ws_rk3 needs a multiple of 6
+    # Sound-wave filter, dimensionless: a viscosity of sound_damping * c_s * dx
+    # (* dz) on the fast 3-D divergence.  0.1 is MPAS-A's config_smdiv and
+    # config_epssm.  The vertical substep limit falls from c_s dt_s / dz = 1 to
+    # sqrt(1 + a^2) - a with a = sound_damping (0.90 at 0.1); 0 = no filter.
+    sound_damping: float = 0.1
     use_coriolis: bool = True
     # "ws_rk3" is MPAS-A's split: every substep carries the slow forces.  The
     # SSP schemes add them once before the substeps, so where a slow force
@@ -665,6 +679,11 @@ def mpas_acoustic_substeps(
     upwind_width = euler_config.theta_upwind_width_ms
     if euler_config.K_h > 0:
         grad_theta = gradient_edge_3d(theta_p_eval, mesh)
+    sound_damping = euler_config.sound_damping
+    if sound_damping > 0:
+        damping_speed = sound_damping * jnp.sqrt(
+            constants.c_pd / constants.c_vd * constants.R_d
+            * theta_0 * height_coord.exner_ref).astype(dtype)
 
     # MPAS-A adds the large-step tendencies in every acoustic substep
     # (``config.slow_in_acoustic``, the ws_rk3 split), each in its own
@@ -784,6 +803,17 @@ def mpas_acoustic_substeps(
             theta_p_new = theta_p_new + dt_s * (
                 s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
 
+        if sound_damping > 0:
+            # The substep's change of rho theta, as a pressure: momentum is
+            # only exchanged.  Heating counts, as in MPAS-A: air that expands
+            # at constant pressure is not sound.
+            d_rt = -(div_h_theta + vert_theta) / J[:, None]
+            if slow_in_loop:
+                d_rt = d_rt + s_rt
+            p_d = -damping_speed * dt_s * d_rt / theta_raw
+            u_new = u_new + (p_d[c2] - p_d[c1]) / cell_to_edge_avg_3d(rho_total, mesh)
+            w_new = w_new.at[:, 1:-1].add((p_d[:, :-1] - p_d[:, 1:]) / rho_half)
+
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)
 
@@ -883,6 +913,10 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config or MPASCompressibleEulerConfig()
+        if not self.config.sound_damping >= 0.0:
+            raise ValueError(
+                "MPASCompressibleEulerModel: sound_damping must be >= 0, got "
+                f"{self.config.sound_damping}; a negative one feeds sound waves.")
         self._terrain = has_terrain(terrain_metric)
         if self._terrain and height_coord.n_levels < 3:
             raise ValueError(

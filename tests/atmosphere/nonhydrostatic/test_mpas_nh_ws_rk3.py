@@ -29,6 +29,7 @@ def _drift(integrator, n_sub, dt=6.0, t_end=120.0):
     """|E(t_end)/E(0) - 1|, flat, inviscid, no fixers (NumPy exact energy)."""
     model, state = _tc2a(3, 12, chain_h0=0.0, cfg={
         "outer_integrator": integrator, "n_acoustic_substeps": n_sub,
+        "sound_damping": 0.0,                    # the split alone
         "water_vapour_slot": None, "condensate_slots": ()})
     s = state
     for _ in range(round(t_end / dt)):
@@ -72,8 +73,9 @@ def test_slow_sources_enter_their_own_update():
     """MPAS-A: the wind is pushed by the OLD pressure; heating and a density
     source enter the backward update, so from rest one substep of
     nonuniform heating moves no wind, and rho*theta gains exactly
-    rho s_theta + theta s_rho."""
-    model, state = _tc2a(3, 12, u0=0.0, chain_h0=0.0)
+    rho s_theta + theta s_rho (without the sound filter, which answers to the
+    change of rho*theta at the end of the same substep)."""
+    model, state = _tc2a(3, 12, u0=0.0, chain_h0=0.0, cfg={"sound_damping": 0.0})
     zero = jax.tree.map(jnp.zeros_like, state)
     rng = np.random.default_rng(2)
     heat = jnp.asarray(rng.standard_normal(state.theta_prime.data.shape))
