@@ -5,9 +5,12 @@ arXiv:2609.37693 (issue 2762) builds FP64 matrix products from low-precision one
 calls that library through ctypes, without model code and without a new dependency, on
 the operands the model itself multiplies.  Each product is timed in two layouts:
 
-  complex    as einsum hands it to cuBLAS: the real Legendre matrix made complex
-  real       the same numbers, two real columns per complex one: half the operations
-             (the wind step's matrix is truly complex, its real form saves nothing)
+  complex    one complex product: how einsum multiplies the wind step's matrix, and how
+             it multiplied the real Legendre matrices (made complex) before PR 3260
+  real       the same numbers, two real columns per complex one: for the Legendre
+             matrices half the operations, and what the model does now (there as two
+             calls of half the width); the wind step's matrix is truly complex, its
+             real form saves nothing
 
 and in four modes:
 
