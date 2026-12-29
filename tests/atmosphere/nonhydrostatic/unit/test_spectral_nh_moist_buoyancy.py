@@ -71,18 +71,22 @@ def _dyn(s):
 
 @pytest.mark.parametrize("si", [False, True])
 def test_zero_water_and_passive_tracers_are_bitwise_dry(si):
-    grid, hc, tm, m = _model(semi_implicit_acoustic=si)
-    a = m.step(_state(grid, hc, 0), 5.0)               # one zero slot
-    b = m.step(_state(grid, hc, 3), 5.0)               # q_v, q_c, q_r all zero
-    for x, y in zip(_dyn(a), _dyn(b)):
-        np.testing.assert_array_equal(x, y)
-    _, _, _, mp = _model(semi_implicit_acoustic=si, water_vapour_slot=None)
-    c = mp.step(_state(grid, hc, 1, q_amp=1e-2), 5.0)  # passive dye
-    for x, y in zip(_dyn(a), _dyn(c)):
-        np.testing.assert_array_equal(x, y)
-    # and the same dye declared vapour (default layout) is NOT passive
-    d = m.step(_state(grid, hc, 1, q_amp=1e-2), 5.0)
-    assert max(float(np.max(np.abs(x - y))) for x, y in zip(_dyn(a), _dyn(d))) > 0.0
+    # Without jit: the claim is that the arithmetic is identical.  Compiled, the
+    # moist and dry branches are fused differently and the stepped-in pressure
+    # force leaves round-off (5e-28 1/s on a vorticity of 6e-15 1/s).
+    with jax.disable_jit():
+        grid, hc, tm, m = _model(semi_implicit_acoustic=si)
+        a = m.step(_state(grid, hc, 0), 5.0)               # one zero slot
+        b = m.step(_state(grid, hc, 3), 5.0)               # q_v, q_c, q_r all zero
+        for x, y in zip(_dyn(a), _dyn(b)):
+            np.testing.assert_array_equal(x, y)
+        _, _, _, mp = _model(semi_implicit_acoustic=si, water_vapour_slot=None)
+        c = mp.step(_state(grid, hc, 1, q_amp=1e-2), 5.0)  # passive dye
+        for x, y in zip(_dyn(a), _dyn(c)):
+            np.testing.assert_array_equal(x, y)
+        # and the same dye declared vapour (default layout) is NOT passive
+        d = m.step(_state(grid, hc, 1, q_amp=1e-2), 5.0)
+        assert max(float(np.max(np.abs(x - y))) for x, y in zip(_dyn(a), _dyn(d))) > 0.0
 
 
 @pytest.mark.parametrize("si", [False, True])

@@ -716,15 +716,21 @@ class TestT29SpectralMass:
     @pytest.mark.parametrize("semi_implicit", [False, True])
     @pytest.mark.parametrize("nonflat", [False, True])
     @pytest.mark.parametrize("plant", [False, True])
+    @pytest.mark.parametrize("split", [False, True])
     def test_every_stage_conserves_inventory(self, semi_implicit, nonflat, plant,
-                                             monkeypatch):
+                                             split, monkeypatch):
         """Per RK stage (not only end of step): the slow tracer / J*rho'
         tendencies have zero global integral, and every acoustic update keeps
         the tracer and dry inventories.  The generic SSP-RK3 blends are linear
         in these leaves, so stage conservation implies blend conservation.
         ``plant`` corrupts one acoustic output by 1e-10 of the inventory and
-        must be caught (non-vacuity)."""
+        must be caught (non-vacuity).  With ``split`` (the default) the
+        horizontal transport is inside the acoustic update, so the slow
+        tracer tendency is zero."""
         model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
+        model = SpectralCompressibleEulerModel(
+            model.grid, model.height_coord, model.terrain_metric,
+            model.config._replace(substep_horizontal_acoustic=split))
         original_build = model._build_se_functions
         rows = {"slow": [], "acoustic": []}
 
@@ -786,12 +792,13 @@ class TestT29SpectralMass:
         assert blends == [(0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)], blends
         assert len(rows["slow"]) == 3 and len(rows["acoustic"]) == 3
         for tr_rate, dry_rate, size in rows["slow"]:
-            assert size > 0                           # tracers really advected
+            # tracers advected here (stage-held) or in the acoustic update (split)
+            assert (size == 0) if split else (size > 0)
             assert np.all(np.abs(tr_rate) < 1e-13), tr_rate
             assert abs(dry_rate) < 1e-13, dry_rate
         bad = [np.max(np.abs(tr)) for tr, _, _ in rows["acoustic"]]
         for (tr, dry, size) in rows["acoustic"]:
-            assert size > 0                           # vertical transport acted
+            assert size > 0                           # transport acted
             assert abs(dry) < 1e-13, dry
         if plant:
             assert bad[0] > 1e-11, bad

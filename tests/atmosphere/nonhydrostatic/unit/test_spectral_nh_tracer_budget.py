@@ -177,6 +177,7 @@ def test_batched_horizontal_tracer_tendency_matches_per_tracer():
         spectral_nh_slow_tendencies,
     )
     model, state = _tc3_model()
+    cfg = model.config._replace(substep_horizontal_acoustic=False)  # in the slow tendency
     g, hc = model.grid, model.height_coord
     lon, lat = g.lon2d[..., None], g.lat[:, None, None]
     zs = hc.z_full[None, None, :] / 5000.0
@@ -186,12 +187,12 @@ def test_batched_horizontal_tracer_tendency_matches_per_tracer():
                     for p in profiles], axis=-1)
     state = state._replace(tracers_hat=state.tracers_hat.replace(data=tr))
     batched = spectral_nh_slow_tendencies(
-        state, g, hc, model.terrain_metric, model.config).tracers_hat.data
+        state, g, hc, model.terrain_metric, cfg).tracers_hat.data
     for t in range(tr.shape[-1]):
         single = state._replace(tracers_hat=state.tracers_hat.replace(
             data=tr[..., t:t + 1]))
         one = spectral_nh_slow_tendencies(
-            single, g, hc, model.terrain_metric, model.config).tracers_hat.data
+            single, g, hc, model.terrain_metric, cfg).tracers_hat.data
         assert float(jnp.max(jnp.abs(one))) > 0.0
         np.testing.assert_allclose(np.asarray(batched[..., t]),
                                    np.asarray(one[..., 0]), rtol=0,
@@ -225,7 +226,8 @@ def test_horizontal_tracer_tendency_manufactured_solid_body():
         tracers_hat=state.tracers_hat.replace(
             data=jnp.stack([sh_analysis_3d(g, rq)] * 3, axis=-1)))
     tend = spectral_nh_slow_tendencies(
-        state, g, hc, model.terrain_metric, model.config).tracers_hat.data
+        state, g, hc, model.terrain_metric,
+        model.config._replace(substep_horizontal_acoustic=False)).tracers_hat.data
     exact = (u0 / a) * hc.rho_ref * c0 * cos_phi * jnp.sin(lon)
     scale = float(jnp.max(jnp.abs(exact)))
     for t in range(3):

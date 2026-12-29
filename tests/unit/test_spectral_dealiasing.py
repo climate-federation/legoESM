@@ -298,8 +298,11 @@ class TestAliasingStabilityNH:
         state = self._rough_nh_state(grid, hc)
         high = _high_band_mask(grid)
 
-        on_cfg = SpectralNHConfig(hyperdiff_coeff=0.0, sponge_coeff=0.0, dealiasing_fraction=_FRACTION)
-        off_cfg = SpectralNHConfig(hyperdiff_coeff=0.0, sponge_coeff=0.0, dealiasing_fraction=0.0)
+        # stage-held split: the slow tendency then carries all five fields
+        on_cfg = SpectralNHConfig(hyperdiff_coeff=0.0, sponge_coeff=0.0,
+                                  dealiasing_fraction=_FRACTION,
+                                  substep_horizontal_acoustic=False)
+        off_cfg = on_cfg._replace(dealiasing_fraction=0.0)
         t_on = spectral_nh_slow_tendencies(state, grid, hc, tm, on_cfg)
         t_off = spectral_nh_slow_tendencies(state, grid, hc, tm, off_cfg)
 
