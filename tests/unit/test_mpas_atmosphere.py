@@ -587,7 +587,7 @@ class TestMPASNonHydrostaticCE(unittest.TestCase):
         z_s = jnp.zeros(cls.mesh.nCells, dtype=jnp.float64)
         cls.terrain_metric = compute_terrain_metric(z_s, cls.height_coord)
         cls.config = MPASCompressibleEulerConfig(
-            nu_del2=1e4, n_acoustic_substeps=4,
+            nu_del2=1e4, n_acoustic_substeps=6,
         )
         cls.theta_coefs = mpas_advection_coefficients(cls.mesh)
         cls.state = _make_nh_state(

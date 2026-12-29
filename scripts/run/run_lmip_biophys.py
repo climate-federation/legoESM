@@ -542,7 +542,7 @@ def build_physics(args):
     # and ground from the surface map and gives snow no account of the sun's height; under
     # the two-leaf canopy the map also says how much dry soil brightens.
     _inert = ("",) if args.land_mode == "slab" else ("alpha_veg", "veg_", "snow_zenith") + (
-        ("soil_dry",) if isinstance(surf, CanopyConfig) else ())
+        ("soil_dry",) if args.surface_scheme == "two_leaf_canopy" else ())
     _unread = [k for k in args.albedo or {} if k.startswith(_inert)]
     if _unread:
         warnings.warn(f"physics.albedo: {', '.join(_unread)} change nothing with land_mode={args.land_mode} "
