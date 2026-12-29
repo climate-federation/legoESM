@@ -131,7 +131,7 @@ def test_the_cells_leaves_have_the_runs_means_with_the_cover_of_the_file():
     """Two types whose cover was another one in the first January (as in the original), and a month whose
     mean lies above both of its ends: every month's mean of the cell and of each type."""
     base = xr.Dataset({"pft_frac": (("year", "pft", "lat", "lon"), np.zeros((1, 17, 1, 1))),
-                       "f_land": (("year", "lat", "lon"), np.full((1, 1, 1), 100.0))}
+                       "f_land": (("year", "lat", "lon"), np.full((1, 1, 1), 60.0))}
                       | {k: (("month", "pft", "lat", "lon"), np.zeros((12, 17, 1, 1))) for k in builder.FIELDS})
     leaves = np.array([1.0, 1.0, 1.1, 1.3, 1.8, 2.6, 3.4, 3.8, 3.6, 2.8, 1.9, 1.3, 1.0, 1.0])  # type 4; type 13 has half
 
@@ -150,11 +150,12 @@ def test_the_cells_leaves_have_the_runs_means_with_the_cover_of_the_file():
         return {"monthly_lai": np.full((1, 1), cell(4.2 if m == 7 else x)), "monthly_sai": np.full((1, 1), 0.4 * 0.8)}
 
     out = builder.replace_plants(base, [restart(m) for m in range(14)], [months(m) for m in range(13)])
-    np.testing.assert_allclose(out["pft_frac"].values[0, [4, 13], 0, 0], [37.5, 62.5])
+    cover = out["pft_frac"].values[0, [4, 13], 0, 0]
+    np.testing.assert_allclose(cover, [22.5, 37.5])                    # 60 % of the cell in the file, 80 % in the run
     want = np.array([(months(0)["monthly_lai"] + months(12)["monthly_lai"]).item() / 2]
                     + [months(m)["monthly_lai"].item() for m in range(1, 12)])
     got = _monthly_means(out["monthly_lai"].values[:, [4, 13], 0, 0])
-    np.testing.assert_allclose(got @ [0.3, 0.5], want, rtol=1e-9)
+    np.testing.assert_allclose(got @ cover / 60.0, want / 0.8, rtol=1e-9)                      # per area of the plants
     np.testing.assert_allclose(got[1:], want[1:, None] / cell(1.0) * [1.0, 0.5], rtol=1e-9)
     np.testing.assert_allclose(got[0], want[0] / cell(1.0) * np.array([1.0, 0.5]), rtol=1e-9)
     np.testing.assert_allclose(out["monthly_sai"].values[:, [4, 13], 0, 0], 0.4, rtol=1e-9)

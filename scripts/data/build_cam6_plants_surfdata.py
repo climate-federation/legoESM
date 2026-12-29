@@ -147,11 +147,13 @@ def replace_plants(base, restarts, means):
                          for f in (lambda m: m[0], lambda m: m[1][name]))
         x = np.where(weight > _MIN_AREA, value / np.maximum(weight, _MIN_AREA), np.nan)
         if name in MEANS:
+            # the history's means are per area of the cell, the shares of the file per area of its plants
             mean = np.stack([(means[0][name] + means[12][name]) / 2.0] + [m[name] for m in means[1:12]])
-            total = np.nansum(area * x, axis=-1)
-            if (plants & (total <= 1e-6) & (mean > 1e-3)).any():
+            mean = mean / np.where(plants, total, 1.0)
+            held = np.nansum(np.moveaxis(share, 0, -1) * x, axis=-1)
+            if (plants & (held <= 1e-6) & (mean > 1e-3)).any():
                 raise ValueError(f"{name}: a month's mean where neither of its two ends has any")
-            x = mid_month_values(x * np.where(total > 1e-6, mean / np.maximum(total, 1e-6), 1.0)[..., None])
+            x = mid_month_values(x * np.where(held > 1e-6, mean / np.maximum(held, 1e-6), 1.0)[..., None])
         out[name].values[:] = np.where(plants, np.moveaxis(x, -1, 1), base[name].values)
     return out
 
