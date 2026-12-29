@@ -291,7 +291,7 @@ def test_merged_cells_need_few_substeps_and_keep_the_invariants(polar_jet):
         assert abs(float(jnp.sum(W1["q"] * area)) + left - total) < 1e-13 * total
         assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
         Pi1 = Pi0 + scale * (Pi1 - Pi0)
-        if sub == n:
+        if scale == 1:
             np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, rtol=0, atol=1e-12)
         q1 = W1["q"] / Pi1
         np.testing.assert_allclose(np.asarray(fv._cell_mean(q1, m)), np.asarray(q1), rtol=1e-12)
