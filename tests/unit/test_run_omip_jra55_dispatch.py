@@ -1480,3 +1480,35 @@ def test_zero_or_negative_categories_rejected(tmp_path):
                                ice_categories=0)
     with pytest.raises(SystemExit, match="must be >= 1"):
         run_omip._setup_jra55_forcing_state(args, grid, "latlon")
+
+
+@pytest.mark.parametrize("path", ["block", "single_step"])
+def test_latlon_explicit_shortwave_scheme_hands_over_post_albedo_shortwave(tmp_path, path):
+    """--sw-penetration auto passes the incoming shortwave to the lat-lon step,
+    an explicit scheme passes it after the open-ocean albedo (#3293)."""
+    cache = _make_synthetic_cache(tmp_path, n_lat=8, n_lon=16, n_records=16)
+    seen = {}
+    for scheme in ("auto", "jerlov_2band"):
+        grid, z_coord, _, model, _ = _make_tiny_latlon_setup()
+        state = run_omip._init_rest_state("latlon", grid, z_coord, H_max=1000.0)
+        args = _argparse_namespace(jra55_cache=str(cache), sw_penetration=scheme)
+        js = run_omip._setup_jra55_forcing_state(args, grid, "latlon")
+        js["_ocean_mask_2d"] = state.land_mask.data > 0.5
+        js["_use_single_step"] = path == "single_step"
+        attr = "step" if path == "single_step" else "_step_impl"
+        orig = getattr(model, attr)
+        rec = seen[scheme] = []
+
+        def spy(st, d, _orig=orig, _rec=rec, **kw):
+            jax.debug.callback(lambda x: _rec.append(np.asarray(x)),
+                               kw["surface_forcing"].sw_down)
+            return _orig(st, d, **kw)
+
+        setattr(model, attr, spy)
+        run_omip._run_omip_loop(
+            model, state, "latlon", grid, z_coord, dt=300.0, n_steps=1,
+            diag_every=1, jra55_state=js, checkpoint_days=None, checkpoint_dir=None)
+        jax.effects_barrier()
+    assert np.max(seen["auto"][0]) > 0.0
+    np.testing.assert_allclose(seen["jerlov_2band"][0],
+                               (1.0 - args.ocean_albedo) * seen["auto"][0], rtol=1e-6)

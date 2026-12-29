@@ -177,7 +177,7 @@ def _build_mpas():
         jnp.zeros(mesh.nCells, jnp.float64), hc,
     )
     cfg = MPASCompressibleEulerConfig(
-        nu_del2=1.0e4, n_acoustic_substeps=4, fix_mass=False,
+        nu_del2=1.0e4, n_acoustic_substeps=6, fix_mass=False,
     )
     model = MPASCompressibleEulerModel(mesh, hc, tm, cfg)
     state = MPASNonHydrostaticState(
