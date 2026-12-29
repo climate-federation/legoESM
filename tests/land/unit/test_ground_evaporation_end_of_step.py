@@ -163,7 +163,8 @@ def test_very_dry_ground_does_not_cycle():
     out = solve_richards(psi, theta, grid, hyd, cfg, -slope * pore_humidity(psi[:, 0], T),
                          none, 1800.0, evap_slope=slope, T_top=T)
     assert out.converged.all()
-    np.testing.assert_allclose((-out.flux_top * 1800.0 - out.refill) * 1e3, truth * 1e3, atol=0.02)
+    # 4, 2 and 1 % too little; with the humidity of the start 138, 45 and 21 % too much.
+    np.testing.assert_allclose(-out.flux_top * 1800.0 - out.refill, truth, rtol=0.06)
 
     # The solution does not know the path of the iterates: its derivative is that of the balance.
     def evaporation(extra):
