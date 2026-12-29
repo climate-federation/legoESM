@@ -658,8 +658,8 @@ def _mpas_tendencies_outside_core(
     F_slow_u = F_slow_u * edge_mask  # (nEdges,)
 
     # Baroclinic perturbation = full minus depth-mean. Planetary Coriolis
-    # on this perturbation is applied via forward-backward Matsuno in the
-    # step() function (see _forward_backward_coriolis_mpas_3d).
+    # on this perturbation is applied at the mean of old and new flow in the
+    # step() function (see _centred_coriolis_mpas_3d).
     du_dt_3d = (du_dt_full - F_slow_u[:, jnp.newaxis]) * edge_mask_3d
 
     # ---- Tracer tendencies (diffusion + physics only) ----
