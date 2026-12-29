@@ -476,7 +476,7 @@ The driver writes no figures by default; pass `--plot`, or run
 | Energy budget | **Active** | Online column energy, TOA balance, residual tracking |
 | Monthly means | **Active** | Zonal-mean and global-mean monthly accumulation; `--monthly-means` |
 | GHG time-varying | **Active** | `GHGConfig(source="file")` with NetCDF time interpolation |
-| Experiment templates | **Active** | piControl, historical, SSP2-4.5, SSP5-8.5, AMIP, 1pctCO₂; `create_experiment_config()` |
+| Experiment templates | **Active** | piControl, historical, SSP2-4.5, SSP5-8.5, AMIP, 1pctCO₂; `create_experiment_config()`; default grid MPAS level 4 (on MPAS `resolution` is the subdivision level) |
 | CMOR output | **Active** | CF-1.8/CMIP6 DRS NetCDF via `CFWriter` |
 | Restart/reproducibility | **Active** | SHA-256 state digests, config hashes; `verify_reproducibility()` |
 | Tuning validation | **Active** | `legoesm.tuning.validate_tuning()` |
