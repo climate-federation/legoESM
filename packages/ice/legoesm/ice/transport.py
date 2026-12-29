@@ -373,11 +373,12 @@ def _ppm_tendency_2d(
       * ``LatLonCGridGeometry`` (tripole): donor-cell upwind
         ``fv_flux_divergence_latlon_cgrid``.
 
-    Sign convention: ``q_new = q + dt · tendency``.  On the cube ``dt``
-    limits the outflow of a cell to what it holds, so ``q_new >= 0``.
+    Sign convention: ``q_new = q + dt · tendency``.  On the cube and
+    the lat-lon grid ``dt`` limits the outflow of a cell to what it holds, so
+    ``q_new >= 0``.
     """
     if _is_latlon_grid(grid):
-        return fv_flux_divergence_latlon(q, u, v, grid, limiter=True)
+        return fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=dt)
     if _is_voronoi_mesh(grid):
         return fv_flux_divergence_voronoi(q, u, v, grid)
     if _is_latlon_cgrid(grid):
@@ -404,7 +405,7 @@ def _ppm_tendency_per_category(
     if _is_latlon_grid(grid):
 
         def _kernel(qk):
-            return fv_flux_divergence_latlon(qk, u, v, grid, limiter=True)
+            return fv_flux_divergence_latlon(qk, u, v, grid, limiter=True, dt=dt)
 
         return jax.vmap(_kernel, in_axes=-1, out_axes=-1)(q_cat)
     if _is_voronoi_mesh(grid):
@@ -441,9 +442,8 @@ def _ppm_one_substep(
     vol_new = vol + dt_sub * tendency(vol, u_ice, v_ice, grid, dt_sub)
     conc_new = conc + dt_sub * tendency(conc, u_ice, v_ice, grid, dt_sub)
     enth_new = enth + dt_sub * tendency(enth, u_ice, v_ice, grid, dt_sub)
-    # On the cube the cut at zero is for round-off only.  KNOWN DEFECT on the
-    # lat-lon grid: its interface values can leave the range of their two cells,
-    # so beside a sharp ice edge the cut adds ice (#3319).
+    # The cut at zero is for round-off only.  Cover above one is ridging: the
+    # cut keeps the volume, so the ice gets thicker.
     return (
         jnp.maximum(vol_new, 0.0),
         jnp.clip(conc_new, 0.0, 1.0),

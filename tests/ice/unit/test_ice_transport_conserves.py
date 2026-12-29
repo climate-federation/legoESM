@@ -1,9 +1,11 @@
-"""Moving sea ice on the cube neither gains nor loses ice at panel edges (#3319).
+"""Moving sea ice on the cube and the lat-lon grid keeps its volume (#3319).
 
 The flux divergence took the wind along the i grid lines for the wind through
 the x-faces, although the two stand 60 to 120 degrees apart, and each panel
 computed its own flux through a common edge.  A patch that slid along a cube
-edge gained 16 % of its volume in 20 days, one over a cube corner 41 %.
+edge gained 16 % of its volume in 20 days, one over a cube corner 41 %.  On both
+grids a cell beside a sharp ice edge gave more than it had, and the cut at zero
+that followed was new ice: 2 to 7 % for a disc on the lat-lon grid.
 """
 
 import jax
@@ -13,14 +15,17 @@ import pytest
 from jax.test_util import check_grads
 
 from legoesm.core.operators_fv import fv_flux_divergence
+from legoesm.core.operators_fv_latlon import fv_flux_divergence_latlon
 from legoesm.grids.cubed_sphere import (
     create_cubed_sphere,
     create_cubed_sphere_panel,
     rotate_winds_geo_to_grid,
 )
+from legoesm.grids.latlon import create_latlon_grid
 from legoesm.ice.transport import advect_ice_tracers
 
-FORMS = ("ed", "equiangular")
+FORMS = ("ed", "equiangular")          # the two cubes
+GRIDS = (*FORMS, "lat-lon")
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -32,21 +37,35 @@ def _x64():
 
 
 def _grid(n, form):
+    if form == "lat-lon":
+        return create_latlon_grid(2 * n, 4 * n, dtype=jnp.float64)
     return create_cubed_sphere(n, gnomonic=form, dtype=jnp.float64)
+
+
+def _divergence(ice, u, v, grid, **options):
+    flat = ice.ndim == 2
+    return (fv_flux_divergence_latlon if flat else fv_flux_divergence)(ice, u, v, grid, **options)
+
+
+def _wind(grid, blow):
+    """Unit vectors to the cells, and ``blow(place)`` on the grid's own axes."""
+    lon, lat = np.asarray(grid.lon), np.asarray(grid.lat)
+    if lat.ndim == 1:
+        lat, lon = np.meshgrid(lat, lon, indexing="ij")
+    place = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
+    east = np.stack([-np.sin(lon), np.cos(lon), np.zeros_like(lon)], -1)
+    wind = blow(place)
+    u = jnp.asarray((wind * east).sum(-1))
+    v = jnp.asarray((wind * np.cross(place, east)).sum(-1))
+    if lat.ndim == 3:
+        u, v = rotate_winds_geo_to_grid(u, v, grid.angle)
+    return place, u, v
 
 
 def _rotation(grid, axis, speed):
     """Wind of a rigid rotation: no divergence, exact motion known."""
-    lon, lat = np.asarray(grid.lon), np.asarray(grid.lat)
-    zero = np.zeros_like(lon)
-    place = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
-    east = np.stack([-np.sin(lon), np.cos(lon), zero], -1)
     axis = np.asarray(axis, float) / np.linalg.norm(axis)
-    wind = speed * np.cross(np.broadcast_to(axis, place.shape), place)
-    u, v = rotate_winds_geo_to_grid(
-        jnp.asarray((wind * east).sum(-1)),
-        jnp.asarray((wind * np.cross(place, east)).sum(-1)), grid.angle)
-    return place, u, v
+    return _wind(grid, lambda place: speed * np.cross(np.broadcast_to(axis, place.shape), place))
 
 
 # Northward along the cube edge at 45 E; the faster patch passes the cube corner at 35 N.
@@ -55,7 +74,7 @@ PATHS = {"along an edge": (1.0, 0.0), "over a corner": (5.0, 0.2)}
 
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("rim", ["thin ice", "open water"])
-@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("form", GRIDS)
 def test_a_moving_patch_keeps_its_volume_area_heat_and_snow(form, rim, path):
     """Closed to round-off.  Beside open water the model takes out what is
     thinner than 1e-12 m (``_VOL_FLOOR``), hence the wider limit there."""
@@ -131,46 +150,72 @@ def test_thickness_categories_are_moved_like_single_ones():
             np.testing.assert_allclose(a[..., k], b, rtol=1e-11, atol=1e-13)
 
 
+@pytest.mark.parametrize("form", ["ed", "lat-lon"])
+def test_cover_above_one_becomes_thicker_ice(form):
+    """Wind that piles the ice up: the cover is cut at one, and volume, heat and
+    snow of the cut part stay in the cell."""
+    grid = _grid(12, form)
+    towards = np.array([1.0, 0.4, 0.5]) / np.linalg.norm([1.0, 0.4, 0.5])
+    place, u, v = _wind(grid, lambda p: 5.0 * (towards - (p @ towards)[..., None] * p))
+    one = jnp.ones(place.shape[:-1])
+    h, cover, temperature, snow = 2.0 * one, 0.9 * one, 260.0 * one, 0.3 * one
+    start = [float(jnp.sum(grid.area * x)) for x in (h * cover, cover, snow * cover)]
+    for _ in range(24):
+        old = cover
+        snow, _, _ = advect_ice_tracers(snow, old, temperature, u, v, grid, 3600.0)
+        h, cover, temperature = advect_ice_tracers(h, old, temperature, u, v, grid, 3600.0)
+    end = [float(jnp.sum(grid.area * x)) for x in (h * cover, cover, snow * cover)]
+    assert float(cover.max()) == 1.0 and float(h.max()) > 2.2        # the cut acts
+    assert end[1] < 0.999 * start[1]
+    np.testing.assert_allclose([end[0], end[2]], [start[0], start[2]], rtol=1e-12)
+    np.testing.assert_allclose(temperature, 260.0, rtol=1e-12)
+
+
+@pytest.mark.parametrize("form", ["ed", "lat-lon"])
 @pytest.mark.parametrize("courant", [0.1, 3.0])
-def test_no_cell_gives_more_than_it_has(courant):
+def test_no_cell_gives_more_than_it_has(courant, form):
     """Scattered ice, random wind: an empty cell gave ice away beside a step, and
     the cut at zero that followed was new ice (#3319)."""
     n = 12
-    grid = _grid(n, "ed")
+    grid = _grid(n, form)
+    shape = grid.area.shape
     rng = np.random.default_rng(3319)
-    ice = jnp.asarray(np.where(rng.random((6, n, n)) < 0.6, 0.0, rng.random((6, n, n))))
-    u, v = (jnp.asarray(rng.uniform(-1.0, 1.0, (6, n, n))) for _ in range(2))
+    ice = jnp.asarray(np.where(rng.random(shape) < 0.6, 0.0, rng.random(shape)))
+    u, v = (jnp.asarray(rng.uniform(-1.0, 1.0, shape)) for _ in range(2))
     dt = courant * float(jnp.sqrt(jnp.min(grid.area)))
-    free = ice + dt * fv_flux_divergence(ice, u, v, grid)
+    free = ice + dt * _divergence(ice, u, v, grid)
     assert float(free.min()) < -1e-3                          # the case is a real one
-    new = ice + dt * fv_flux_divergence(ice, u, v, grid, dt=dt)
+    new = ice + dt * _divergence(ice, u, v, grid, dt=dt)
     assert float(new.min()) > -1e-15
     np.testing.assert_allclose(float(jnp.sum(grid.area * new)),
                                float(jnp.sum(grid.area * ice)), rtol=1e-13)
 
 
-def test_gradient_through_the_outflow_limit():
+@pytest.mark.parametrize("form", ["ed", "lat-lon"])
+def test_gradient_through_the_outflow_limit(form):
     """The limit is the exact minimum of ``core/positive_definite.py``: the
     derivative is right on both sides of it, and an empty cell passes on what
     is added to it."""
     n = 4
-    grid = _grid(n, "ed")
+    grid = _grid(n, form)
+    shape = grid.area.shape
     rng = np.random.default_rng(1)
-    ice = jnp.asarray(0.2 + rng.random((6, n, n)))
-    u, v = (jnp.asarray(rng.uniform(-1.0, 1.0, (6, n, n))) for _ in range(2))
+    ice = jnp.asarray(0.2 + rng.random(shape))
+    u, v = (jnp.asarray(rng.uniform(-1.0, 1.0, shape)) for _ in range(2))
     dt = 1.5 * float(jnp.sqrt(jnp.min(grid.area)))
 
     def step(ice, u, v):
-        return ice + dt * fv_flux_divergence(ice, u, v, grid, limiter=False, dt=dt)
+        return ice + dt * _divergence(ice, u, v, grid, limiter=False, dt=dt)
 
-    limited = step(ice, u, v) - ice - dt * fv_flux_divergence(ice, u, v, grid, limiter=False)
+    limited = step(ice, u, v) - ice - dt * _divergence(ice, u, v, grid, limiter=False)
     assert float(jnp.max(jnp.abs(limited))) > 0.01             # the limit acts
     check_grads(step, (ice, u, v), order=1, eps=1e-6, rtol=1e-6, atol=1e-6)
 
-    drift = jnp.full((6, n, n), 0.1)
+    cell, east_of_it = ((4, 5), (4, 6)) if form == "lat-lon" else ((0, 1, 1), (0, 2, 1))
+    drift = jnp.full(shape, 0.1)
     _, passed_on = jax.jvp(lambda q: step(q, drift, 0.0 * drift),
-                           (jnp.zeros((6, n, n)),), (jnp.zeros((6, n, n)).at[0, 1, 1].set(1.0),))
-    assert float(passed_on[0, 2, 1]) > 0.05
+                           (jnp.zeros(shape),), (jnp.zeros(shape).at[cell].set(1.0),))
+    assert float(passed_on[east_of_it]) > 0.05
 
 
 def test_walls_of_a_one_face_panel_are_closed():
