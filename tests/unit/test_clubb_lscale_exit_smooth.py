@@ -101,10 +101,13 @@ def _inversion(up, bumps=(0.05,)):
 def _edge(length):
     """The two neighbouring energies between which CLUBB's length jumps."""
     lo, hi = 1.0e-4, 100.0
-    start = float(length(lo, 0.0))
-    assert float(length(hi, 0.0)) > 3.0 * start
+    below, above = float(length(lo, 0.0)), float(length(hi, 0.0))
     while (mid := 0.5 * (lo + hi)) not in (lo, hi):
-        lo, hi = (mid, hi) if float(length(mid, 0.0)) < 2.0 * start else (lo, mid)
+        here = float(length(mid, 0.0))
+        if here - below < above - here:       # the larger half holds the jump
+            lo, below = mid, here
+        else:
+            hi, above = mid, here
     return lo, hi
 
 
