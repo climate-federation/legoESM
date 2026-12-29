@@ -105,7 +105,7 @@ def tke_turbulence(
         u[:, -1], v[:, -1], T[:, -1], q_v[:, -1],
         T_sfc, q_sfc, rho[:, -1], config.surface, z_full[:, -1] - z_half[:, -1])
     sflx_q = surface_moisture_flux(config.surface, lhflx, T_sfc)
-    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q)) / constants.c_pd
+    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
     exner = (p_full / constants.p_ref) ** (constants.R_d / constants.c_pd)
     th = T / exner
     q1 = q_v[:, -1]

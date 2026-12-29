@@ -410,6 +410,10 @@ class SurfaceLayerConfig(NamedTuple):
     # with sub-steps; set by the driver (ExperimentConfig.surface_coupler_air).
     # APPENDED LAST.
     coupler_air: bool = False
+    # Part of prescribed_evap_kg_m2_s that left snow or ice and was charged L_s
+    # there [kg/m2/s, positive up, frost negative]: its heat of fusion stays with
+    # that store (surface_layer.latent_enthalpy_correction).  None = no such part.
+    prescribed_frozen_evap_kg_m2_s: float | None = None
 
 
 class SmagorinskyConfig(NamedTuple):

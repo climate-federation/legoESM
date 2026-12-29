@@ -6821,7 +6821,7 @@ def clubb_turbulence(
     sflx_u, sflx_v = tau_x, tau_y
     sflx_q = surface_moisture_flux(config.surface, lhflx, T_sfc)   # [kg/m^2/s]
     # Heat BC carries the latent enthalpy correction (water at L(T) vs L_v).
-    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q)) / constants.c_pd
+    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
 
     # ---- Implicit vertical diffusion of the mean state ----
     u_new = implicit_vertical_diffusion(u, Km_half, rho, dz_layer, dz_half, dt, sflx_u)
@@ -7227,7 +7227,7 @@ def clubb_step(
         # shf/(cpair*rho_ds_zm(1)), no division by exner.
         # The correction follows the water BC actually applied: a prescribed
         # water flux is reported at L_v (lhflx below), so its correction is 0.
-        _corr = (latent_enthalpy_correction(lhflx_b, wprtp_b * rho_sfc)
+        _corr = (latent_enthalpy_correction(lhflx_b, wprtp_b * rho_sfc, config.surface)
                  if sfc_wprtp is None else 0.0)
         wpthlp_b = ((shflx_b + _corr)
                     / (rho_sfc * constants.c_pd))              # w'thl' [K m/s]
@@ -7677,7 +7677,7 @@ def clubb_turbulence_prognostic(
             # L_v).  CAM host convention (clubb_intr.F90:1781): wpthlp_sfc =
             # shf/(cpair*rho_ds_zm(1)), no division by exner; the (1-exner)
             # share of the heat goes to the column energy fixer, as in CAM.
-            (shflx_sf + latent_enthalpy_correction(lhflx_sf, _E_sf))
+            (shflx_sf + latent_enthalpy_correction(lhflx_sf, _E_sf, config.surface))
             / (rho_s * constants.c_pd),                       # w'thl' [K m/s]
             _E_sf / rho_s,                                     # w'rt'  [kg/kg m/s]
             tau_x_sf / rho_s,                                  # u'w'   [m^2/s^2]

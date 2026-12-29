@@ -2497,6 +2497,8 @@ def _step_multilayer_land_impl(
         # snow sublimated SWE that left as vapor (gap 5) — so the vapor mass
         # balances the reported latent heat across BOTH phases.
         surface_mass_flux=sublim_actual + soil_evap + blow_subl - _cond_liq,
+        # Of that, what left snow (pack, drifting, intercepted) at L_s.
+        frozen_mass_flux=sublim_actual + blow_subl + _E_canopy_snow,
         # Land tile does not exchange salt with the ocean directly.
         salt_flux=jnp.zeros(ncol),
         albedo_bands=bands_new,
