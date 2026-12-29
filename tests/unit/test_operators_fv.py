@@ -99,7 +99,7 @@ class TestFVFluxDivergence:
         dq = fv_flux_divergence(q, u, v, grid)
         global_sum = jnp.sum(dq * grid.area)
         relative = float(jnp.abs(global_sum) / jnp.sum(jnp.abs(dq) * grid.area))
-        assert relative < 0.01, f"Conservation error: {relative:.6f}"
+        assert relative < 1e-5, f"Conservation error: {relative:.6f}"  # float32 round-off
 
     def test_output_shape(self, grid):
         """Output should have same shape as input."""

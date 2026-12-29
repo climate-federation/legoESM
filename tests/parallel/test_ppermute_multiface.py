@@ -51,6 +51,8 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P  # noqa: E402
 from legoesm.grids import halo as halo_mod  # noqa: E402
 from legoesm.grids.halo import (  # noqa: E402
     compute_halo_interp_offsets,
+    compute_halo_interp_offsets_ed,
+    compute_halo_interp_offsets_ed_h2,
     compute_halo_interp_offsets_h2,
     pad_halo,
     pad_halo_4d,
@@ -60,6 +62,13 @@ from legoesm.grids.halo import (  # noqa: E402
 from legoesm.parallel import cubesphere_exchange as cx  # noqa: E402
 
 ALL_COUNTS = [1, 2, 3, 6]
+# Offset builders for one and two halo rows.  On the ed grid the ends of row 1
+# take the two-point rule.
+OFFSETS = {
+    "none": None,
+    "equiangular": (compute_halo_interp_offsets, compute_halo_interp_offsets_h2),
+    "ed": (compute_halo_interp_offsets_ed, compute_halo_interp_offsets_ed_h2),
+}
 
 
 def _mesh(n_devices):
@@ -176,14 +185,11 @@ def test_n3_schedule_has_two_rounds_per_device_pair_coloring():
 
 @pytest.mark.parametrize("n_devices", ALL_COUNTS)
 @pytest.mark.parametrize("halo", [1, 2])
-@pytest.mark.parametrize("with_offsets", [False, True])
-def test_ramp_3d_bit_matches_serial(n_devices, halo, with_offsets):
+@pytest.mark.parametrize("kind", OFFSETS)
+def test_ramp_3d_bit_matches_serial(n_devices, halo, kind):
     n = 8
     data = _ramp_3d(n)
-    offsets = None
-    if with_offsets:
-        offsets = (compute_halo_interp_offsets(n) if halo == 1
-                   else compute_halo_interp_offsets_h2(n))
+    offsets = OFFSETS[kind] and OFFSETS[kind][halo - 1](n)
     ref = _serial(pad_halo, data, halo=halo, interp_offsets=offsets)
     cx.set_ppermute_default(True)
     got = cx.explicit_pad_halo(data, _mesh(n_devices), halo=halo,
@@ -194,14 +200,11 @@ def test_ramp_3d_bit_matches_serial(n_devices, halo, with_offsets):
 
 @pytest.mark.parametrize("n_devices", ALL_COUNTS)
 @pytest.mark.parametrize("halo", [1, 2])
-@pytest.mark.parametrize("with_offsets", [False, True])
-def test_ramp_4d_bit_matches_serial(n_devices, halo, with_offsets):
+@pytest.mark.parametrize("kind", OFFSETS)
+def test_ramp_4d_bit_matches_serial(n_devices, halo, kind):
     n, c = 8, 3
     data = _ramp_4d(n, c)
-    offsets = None
-    if with_offsets:
-        offsets = (compute_halo_interp_offsets(n) if halo == 1
-                   else compute_halo_interp_offsets_h2(n))
+    offsets = OFFSETS[kind] and OFFSETS[kind][halo - 1](n)
     ref = _serial(pad_halo_4d, data, halo=halo, interp_offsets=offsets)
     cx.set_ppermute_default(True)
     got = cx.explicit_pad_halo_4d(data, _mesh(n_devices), halo=halo,

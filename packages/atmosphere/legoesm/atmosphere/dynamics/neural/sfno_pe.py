@@ -130,6 +130,15 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     spectral_filter_order : int
         Order of that exponential filter (higher = sharper cutoff, less
         damping of resolved scales).
+    filter_lnps : bool or None
+        Whether that filter also smooths ln(p_s). Must be stated when the
+        filter is on. The terrain is not smoothed, so smoothing ln(p_s)
+        breaks its balance with the terrain; use ``False`` for new weights.
+        Measured at T63 (strength 0.01, order 8) with a network fitted to
+        6 h changes, 8 start dates of 2020: z500 error after one step 28.8 m
+        with ``True`` (27.4 m of it one pattern common to all dates, ringing
+        over mountains), 10.5 m with ``False``; T850, u850, q700 change by
+        less than 1 %. ``True`` is for weights trained with it.
     use_normalization : bool
         Whether to apply Z-score normalization.
 
@@ -173,6 +182,7 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     n_forcing_channels: int = 0
     clip_q_width_kg_kg: float = 1.0e-7
     conserve_water_clip: bool = True
+    filter_lnps: bool | None = None
 
 
 def check_state_update_dt(dt: float, dt_sfno: float) -> None:
@@ -296,6 +306,16 @@ class SFNOPrimitiveEquationModel:
             raise ValueError(
                 "spectral_filter_order is the exponent in exp(-a (n/n_max)^p) "
                 f"and must be >= 1; got {self.config.spectral_filter_order!r}."
+            )
+        if (self.config.spectral_filter_strength > 0.0
+                and not isinstance(self.config.filter_lnps, bool)):
+            raise ValueError(
+                "the post-step spectral filter is on, so filter_lnps must be "
+                "stated: False (the terrain is not filtered either) or True "
+                "(only for weights trained with ln(p_s) filtered, as all were "
+                "before this field). Got "
+                f"{self.config.filter_lnps!r}. Deck keys: "
+                "sfno_full.filter_lnps (WeatherBench), sfno_filter_lnps (AIMIP)."
             )
         self._spectral_filter = (
             compute_spectral_filter(
@@ -595,14 +615,9 @@ class SFNOPrimitiveEquationModel:
           with both, and is placed last so nothing can reintroduce a negative.
         """
         if self._spectral_filter is not None:
-            # Legacy lnps filtering, kept for BOTH modes routed through this
-            # postprocess (state_update and hybrid_tendencies): shipped
-            # sfno_full checkpoints were trained and scored with lnps
-            # filtered, and the filter -> correct_mass ordering contract
-            # above depends on it. The spectral dycore arms use the new
-            # default (lnps unfiltered — see apply_spectral_filter_to_state).
             new_state = apply_spectral_filter_to_state(
-                new_state, self._spectral_filter, filter_lnps=True)
+                new_state, self._spectral_filter,
+                filter_lnps=self.config.filter_lnps)
 
         if self.config.correct_mass:
             new_state = self._apply_conservation(new_state, old_state)
