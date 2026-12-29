@@ -598,9 +598,9 @@ def train(cfg, out, stop_at=np.inf):
             jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys)),
             *jax.tree.map(beside, (observed, weight, light)))
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
-        bad = broken(shares)
-        bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((each, g)))), axis=0)
-        steep = steepness(g, values, is_first, np.where(bad, np.nan, sum(each.values())))
+        bad, total = broken(shares), sum(each.values())
+        bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
+        steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
         bad |= steep > STEEPNESS_CAP                           # a finite slope can explode as well
         left_out = [(years[ys[k // n]], int(places[k % n])) for k in np.flatnonzero(bad)]
         unsolved = float(shares['unsolved'][~bad].mean()) if not bad.all() else 1.
