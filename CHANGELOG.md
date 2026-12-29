@@ -53,6 +53,12 @@ All notable changes to legoESM. Format roughly follows
 
 ### Changed
 
+- **Production land has five layers of snow.** `config/amip/amip_production.yaml`,
+  `config/cmip/cmip_ocean_slab.yaml` and the decks that include them, but for the two
+  without soil (`amip_prescribed_land`, `em2009_aquaplanet`), run
+  `land_snow_scheme: layered` with `land_snow_layers: clm5` instead of one store of
+  snow without a temperature of its own. New baseline for the runs of these decks;
+  an older checkpoint or start file gets its layers from its snow water.
 - **License: MIT.** legoESM is now released under the MIT License, replacing
   PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
   The root package metadata now matches the component packages, which already
