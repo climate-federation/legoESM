@@ -17,6 +17,8 @@ Tests:
   scheme's own residual, and the soil receives G - lambda (T_new - T_ref);
 * with the flag off nothing changes: no conductance, no reference, the plain
   explicit solve.
+* the repeated guess of the ground temperature settles over thin snow, whose skin
+  warms many times as much per W/m2 as soil, and forgets where it started.
 float64.
 """
 from __future__ import annotations
@@ -183,6 +185,67 @@ def test_conductance_matches_a_finite_difference():
     # the partial (canopy air held) is larger: the canopy air follows the ground
     lam_part = S.ground_heat_conductance(x, bundle, cc, jnp.array(False))
     assert float(lam_part) > float(lam)
+
+
+def _guessed_ground(warming, start, base=262.0):
+    """The scheme over ground whose skin ends the step at ``base`` + ``warming`` [K per W/m2]
+    times its heat flux; the guesses of that temperature begin at ``start``.  Eight columns:
+    bare or under leaves, wind 2 to 12 m/s."""
+    from legoesm.land.boundary_data.gap_fill import bare_canopy_params
+    from legoesm.land.surface_scheme import compute_two_leaf_canopy_fluxes
+    leaves = jnp.repeat(jnp.asarray([0.0, 2.0]), 4)
+    return compute_two_leaf_canopy_fluxes(
+        T_soil_top=start, forcing=_forcing(8, T=268.0, q=0.002, sw=300.0),
+        canopy_config=TwoLeafCanopyConfig(max_iters=60), land_config=MultiLayerLandConfig(),
+        canopy_params=bare_canopy_params(8)._replace(LAI=leaves, hc=0.1 + 2.0 * leaves),
+        w_frac_rz=jnp.ones(8), wind_speed=jnp.asarray([2.0, 5.0, 8.0, 12.0] * 2),
+        wind_dir_x=jnp.ones(8), wind_dir_y=jnp.zeros(8),
+        soil_thermal_fn=lambda G, dt: base + warming * G, dt=3600.0, thin_ground=True)
+
+
+def test_guess_over_thin_snow_settles_and_forgets_its_start():
+    """The last guess is the temperature the ground answers with, and does not hang on the
+    first.  With the fixed step alone the guesses run apart: up to 70 K off here, and a slope
+    to the first guess of up to 20.  Every step hands that slope on to the next: over half a
+    year it reached 1e48 at the worst of 8 boreal places."""
+    def last_guess(start):
+        out = _guessed_ground(0.45, start)
+        return out.surface_conductance_T_ref.sum(), (
+            out.surface_conductance_T_ref, out.G_soil, out.surface_conductance)
+
+    slope, (guess, flux, conductance) = jax.jit(jax.grad(last_guess, has_aux=True))(
+        jnp.full(8, 262.0))
+    miss = (262.0 + 0.45 * flux - guess) / (1.0 + 0.45 * conductance)
+    assert float(jnp.max(jnp.abs(miss))) < 0.05
+    assert float(jnp.max(jnp.abs(slope))) < 0.05
+
+
+def test_ground_that_does_not_answer_keeps_the_fixed_step():
+    """The secant step would be the longer one (here 1), so the fixed one stays."""
+    out = jax.jit(lambda start: _guessed_ground(0.0, start))(jnp.full(8, 270.0))
+    np.testing.assert_allclose(out.surface_conductance_T_ref, 262.0 + 8.0 * 0.85**5, rtol=1e-14)
+
+
+@pytest.mark.parametrize("snow, thin", [("bulk", False), ("node", True), ("layered", True)])
+def test_snow_with_its_own_temperature_is_thin_ground(monkeypatch, snow, thin):
+    """The land step asks for the secant step over the snow layers and over the one-layer node;
+    bulk snow leaves the soil bare to the canopy and keeps the fixed step."""
+    class Asked(Exception):
+        pass
+
+    def scheme(*, thin_ground, **_):
+        raise Asked(thin_ground)
+
+    monkeypatch.setattr(ml, "compute_two_leaf_canopy_fluxes", scheme)
+    cfg = _cfg(True)._replace(snow_scheme="layered" if snow == "layered" else "bulk")
+    cfg = cfg._replace(thermal=cfg.thermal._replace(snow_insulation=snow == "node"))
+    state = ml.init_multilayer_land_state(1, cfg, T_init=260.0)._replace(snow_depth=jnp.full(1, 5.0))
+    if snow == "layered":
+        state = ml.seed_snow_layers(state, cfg)
+    with pytest.raises(Asked) as asked:
+        ml.step_multilayer_land_with_diagnostics(
+            state, _forcing(1, T=265.0, q=0.001), cfg, 1.0, 1800.0, lat=jnp.full(1, 0.9))
+    assert asked.value.args == (thin,)
 
 
 def _converged_column(cc):
