@@ -280,6 +280,15 @@ def convection_scheme_traits(scheme_name: str) -> ConvectionSchemeTraits:
     )
 
 
+def _refuse_pure_sigma_w_on_hybrid(sigma_coord):
+    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+        raise ValueError(
+            "convection='kain_fritsch' / 'kuo' needs the resolved vertical "
+            "wind, which is diagnosed here by PURE-sigma continuity; on a "
+            "hybrid coordinate pass the dycore's native pressure velocity "
+            "(host_omega) or use a sigma coordinate")
+
+
 def diagnose_w_grid_columns_hydrostatic(
     u_grid,
     v_grid,
@@ -314,6 +323,9 @@ def diagnose_w_grid_columns_hydrostatic(
     A single column has no horizontal divergence: its resolved ``w`` is
     zero, like its moisture convergence, and Kuo rests there.
 
+    The continuity above is pure-sigma: where it would run on a hybrid
+    coordinate it is refused.
+
     Shared by the hydrostatic bridge below and the unified driver
     pipeline.
     """
@@ -322,6 +334,7 @@ def diagnose_w_grid_columns_hydrostatic(
         u_grid, v_grid, p_s, grid, sigma_coord, ncol, nlev,
         full_continuity=False)
     if omega_col is not None:
+        _refuse_pure_sigma_w_on_hybrid(sigma_coord)
         return diagnose_grid_w_from_omega(
             omega_col, T_col, p_full_col, q_v_col,
         ).astype(dtype)
@@ -2009,6 +2022,7 @@ def _make_spectral_pe_convection(
         # Same diagnostic ``w`` also feeds Kuo's ``w_lcl>0`` activation
         # gate (faithful to the oracle's independent ``w``).
         if is_w_grid_consumer or is_simple_mc_consumer:
+            _refuse_pure_sigma_w_on_hybrid(sigma_coord)
             div_grid = fields['div'].astype(_state_dtype)   # (n_lat, n_lon, nlev)
             sigma_top = sigma_coord.sigma_half[0]
             # Iter-55: share the cumsum between σ̇ and ``D_total``.
