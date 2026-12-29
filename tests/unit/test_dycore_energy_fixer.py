@@ -357,6 +357,8 @@ def test_duo_column_energy_closes_when_physics_moves_water(duo, water):
     dynamics, col = (FV3DuoColumnModel(dyn, energy_fixer=True)
                      for _ in range(2))
     area = jnp.asarray(col.mesh.areaCell)
+    for model in (dynamics, col):      # terrain in the energy books only, so
+        model._phis = 2e4 * np.linspace(0.0, 1.0, area.size)  # h_low has phis
 
     def total(per_column):
         return float(jnp.sum(per_column * area))
@@ -379,8 +381,7 @@ def test_duo_column_energy_closes_when_physics_moves_water(duo, water):
                 q_v1 - q_v * m2 / m1) * m2).sum(axis=-1) / constants.g
         e1, e2 = _duo_column_energy(s1), _duo_column_energy(s2)
         tol = 1e-13 * float(e1.max())
-        assert (float(jnp.abs(latent).max()) > 1e3 * tol) == (
-            water == "kessler"), step
+        assert moves or float(jnp.abs(latent).max()) > 1e6 * tol, step
         assert (float(jnp.abs(surface).max()) > 1e3 * tol) == (
             water not in ("falls inside", "cycle")), step
         np.testing.assert_allclose(col.surface_water_energy, surface,
@@ -389,17 +390,21 @@ def test_duo_column_energy_closes_when_physics_moves_water(duo, water):
         assert abs(total(e1) / e0 - 1.0) < 1e-13, step
         np.testing.assert_allclose(e2 - e1, latent + surface,
                                    rtol=0, atol=10 * tol, err_msg=str(step))
+        np.testing.assert_allclose(s2.u.data, s1.u.data, atol=1e-11)
+        np.testing.assert_allclose(s2.v.data, s1.v.data, atol=1e-11)
         if moves:       # by one dT per column, on the prescribed masses
             warming = s2.T.data - s1.T.data
             np.testing.assert_allclose(warming, warming[:, :1].repeat(
                 DUO_KM, axis=1), rtol=0, atol=1e-11)
-            np.testing.assert_allclose(s2.u.data, s1.u.data, atol=1e-11)
-            np.testing.assert_allclose(s2.v.data, s1.v.data, atol=1e-11)
             moved = np.zeros(DUO_KM)
             moved[list(moves)] = [r * dt for r in moves.values()]
             np.testing.assert_allclose(
                 (m2 - m1) / constants.g, np.broadcast_to(moved, m1.shape),
                 rtol=0, atol=1e-11)
+        else:           # the column loses the rain the scheme reports
+            np.testing.assert_allclose(
+                (m1 - m2).sum(axis=-1) / constants.g,
+                col._sfc_diag[2].data * dt, rtol=0, atol=1e-10)
         s0 = s2
 
 
