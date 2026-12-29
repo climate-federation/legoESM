@@ -210,6 +210,13 @@ def test_a_fit_with_noise_removes_what_real_starts_never_show(pairs, tmp_path):
     assert kept["0"] > 0.9 and kept["1"] < 0.1, kept
 
 
+def dict_file(static, **changed):
+    """The grid file with other values, as numpy would hand it over."""
+    class File(dict):
+        files = property(lambda self: list(self))
+    return File({k: static[k] for k in static.files} | changed)
+
+
 def test_the_fits_can_use_what_a_trained_network_has_learned(pairs, tmp_path):
     root, static, _ = pairs
     common = ["--data", str(root), "--extra-data", "--embed-dim", "4", "--n-blocks", "1", "--warmup-steps", "1",
@@ -240,9 +247,15 @@ def test_the_fits_can_use_what_a_trained_network_has_learned(pairs, tmp_path):
     ahead = [np.asarray(trainer.guess_forecast(grid, g, x)) for g in (guess, without)]
     assert np.isfinite(ahead).all() and not np.allclose(*ahead)
 
-    epoch.write_bytes(epoch.read_bytes()[:-1] + b"?")
+    changed = dict(stats, std=2.0 * stats["std"])
+    np.savez(tmp_path / "run/stats.npz", **changed)
     with pytest.raises(SystemExit, match="not the network"):
         trainer.read_linear_guess(out, static, np.float32, 3.0)
+    with pytest.raises(SystemExit, match="another grid"):
+        trainer.TrainedHidden(epoch, dict_file(static, bk=static["bk"] + 0.01), np.float32)
+    (tmp_path / "run/run.json").write_text(json.dumps(run | {"full_truncation": False}))
+    with pytest.raises(SystemExit, match="--full-truncation"):
+        trainer.TrainedHidden(epoch, static, np.float32)
 
 
 def test_what_does_not_fit_is_refused(pairs, tmp_path):

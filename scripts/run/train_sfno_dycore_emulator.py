@@ -364,13 +364,16 @@ class TrainedHidden(eqx.Module):
 
     def __init__(self, checkpoint, static, dtype, sha256=None):
         checkpoint = Path(checkpoint)
-        if sha256 not in (None, file_sha256(checkpoint)):
+        if sha256 not in (None, network_sha256(checkpoint)):
             raise SystemExit(f"{checkpoint} is not the network these fits were made with")
         run = json.loads((checkpoint.parent / "run.json").read_text())
         stats = dict(np.load(checkpoint.parent / "stats.npz"))
-        if run.get("stages", 1) != 1 or run.get("linear_guess"):
-            raise SystemExit("a network of one stage without a linear guess is needed")
-        grid = make_grid(static, run["precision"], run.get("full_truncation", False))
+        if run.get("stages", 1) != 1 or run.get("linear_guess") or not run.get("full_truncation"):
+            raise SystemExit("a network of one stage with --full-truncation, without a linear guess")
+        trained_on = np.load(Path(run["data"]) / "grid_static.npz")
+        if not all(np.array_equal(trained_on[k], static[k]) for k in static.files):
+            raise SystemExit(f"{checkpoint} was trained on another grid")
+        grid = make_grid(static, run["precision"], True)
         model = eqx.filter_eval_shape(lambda m: m, build(
             run, static["channels"].size, 0, np.flatnonzero(constant_inputs(stats)), grid,
             stats=stats, static=static)[0])
@@ -388,9 +391,13 @@ class TrainedHidden(eqx.Module):
         return self.net(self.normalise(grid, x, x)[0][..., jnp.asarray(self.keep)], grid)
 
 
-def file_sha256(path):
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+def network_sha256(checkpoint):
+    """Of all that makes a trained network: its weights, settings and statistics."""
+    of = hashlib.sha256()
+    for path in (Path(checkpoint), *(Path(checkpoint).parent / k for k in ("run.json", "stats.npz"))):
+        with open(path, "rb") as f:
+            of.update(hashlib.file_digest(f, "sha256").digest())
+    return of.hexdigest()
 
 
 def guess_forecast(grid, guess, x):

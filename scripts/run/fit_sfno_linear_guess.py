@@ -32,6 +32,7 @@ Run again with the same FILE and settings, the finished fits in it are kept.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import sys
@@ -232,9 +233,9 @@ def main(argv=None):
         "data": [str(Path(d).resolve()) for d in args.data], "samples": len(samples),
         "own_starts": args.own_starts and str(Path(args.own_starts).resolve()),
         "network": args.network and str(Path(args.network).resolve()),
-        **{k: path and tr.file_sha256(path) for k, path in (
-            ("grid_static", Path(args.data[0]) / "grid_static.npz"), ("forecasts_by", args.forecasts_by),
-            ("network_sha256", args.network))}}
+        "network_sha256": args.network and tr.network_sha256(args.network),
+        **{k: path and hashlib.sha256(Path(path).read_bytes()).hexdigest() for k, path in (
+            ("grid_static", Path(args.data[0]) / "grid_static.npz"), ("forecasts_by", args.forecasts_by))}}
     if out.exists():
         with np.load(out) as f:
             if json.loads(str(f["settings"])) != settings:
