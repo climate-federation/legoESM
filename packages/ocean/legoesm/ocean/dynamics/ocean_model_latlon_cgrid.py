@@ -44,7 +44,6 @@ from legoesm.grids.latlon import ensure_geometry as _ensure_geometry
 from legoesm.grids.operators_latlon_cgrid import compute_vertex_mask, fold_pivot_half_row
 from legoesm.grids.polar_filter import (
     compute_polar_filter_mask,
-    fourier_filter,
     fourier_filter_3d,
 )
 from legoesm.ocean import tracer_remainder
@@ -16582,7 +16581,7 @@ class LatLonCGridOceanModel:
                 data=2.0 * new_state.eta.data - entry_state.eta.data))
 
     def _apply_polar_filter(self, state: LatLonCGridOceanState, dt: float,
-                            *, grid=None) -> LatLonCGridOceanState:
+                            *, grid=None, z_coord=None) -> LatLonCGridOceanState:
         """Apply the mask-aware Fourier polar filter to the prognostic fields.
 
         A global lat-lon ocean has ``dx = R*dlon*cos(lat) -> 0`` at the poles, so
@@ -16599,25 +16598,22 @@ class LatLonCGridOceanModel:
         zonal mean, the filter is applied, and land cells are then restored to
         their original value.
 
-        CONSERVATION: the ``k=0`` (zonal-mean) mode is never truncated, so the
-        filter preserves the zonal mean of the *filled* field; but discarding the
-        filtered values that landed on land positions perturbs the OCEAN-only zonal
-        mean, so we add back the per-latitude ocean-mean deficit, restoring the
-        exact per-latitude WET-CELL zonal MEAN.  Because cell area is constant in
-        longitude within a row, for ``eta`` this conserves the per-row ocean volume
-        exactly, and for ``u`` it preserves the zonal-mean flow (no spurious net
-        zonal current).  For ``T``/``S`` it conserves the per-row, per-level
-        unweighted wet-cell mean, which equals the area·thickness-weighted tracer
-        content EXACTLY only where the layer thickness is zonally uniform (full
-        cells, rigid lid); under partial cells / z* ``eta`` the per-row content is
-        conserved only approximately (residual bounded by the partial-cell/z*
-        thickness fraction).  This is a stability filter, not a flux operator, and
-        runs after the conservation fixer; the residual is small and acceptable.
+        CONSERVATION (every latitude row by itself, so also on latitude bands):
 
-        Vertical masking: 2D ``land_mask``/``u_mask``/``v_mask`` are used at every
-        level (not the partial-cell 3D wet mask).  Below-seafloor slots are inert
-        in the dynamics, so filtering them is harmless for the prognostic update;
-        if a future diagnostic reads those slots, switch to ``compute_face_masks_3d``.
+        * volume: ``eta`` keeps its row sum over the wet cells;
+        * heat, salt and the transport ``h u``, ``h v``: a row keeps, level by
+          level, the content its water holds in the filtered layers, and gets back
+          evenly what the change of the layers would add or take.  Water of one
+          temperature stays so, and the row its angular momentum.  Until 2026-12-29
+          a row kept the plain mean of its wet cells instead: over an uneven floor
+          that made 3.8 W/m2 of heat in the first 8 hours of a coarse ocean
+          (``.physics-validator/ocean_polar_filter/budget.py``);
+        * energy: what the filter takes from the flow and the surface, and what
+          moving water of unlike density raises, is heat of the same row
+          (``frictional_heating``).
+
+        Rows whose passband holds every wave keep their bits.  A layer below the
+        floor holds no water: it is neither filtered nor seen by the filter.
 
         Dynamical caveat: filtering prognostic ``u``/``v``/``eta`` every step is a
         standard polar-filter practice but the latitude-dependent zonal filter does
@@ -16669,54 +16665,90 @@ class LatLonCGridOceanModel:
         mask_c = compute_polar_filter_mask(pf_grid, is_v_face=False, **kw)
         mask_v = compute_polar_filter_mask(pf_grid, is_v_face=True, **kw)
 
-        def _masked_filter_3d(data, wet2d, fmask):
-            # wet2d: (n_lat_f, n_lon_f) wet=1/land=0 on the field's stagger.
-            wet = wet2d[:, :, None]
-            ocean_cnt = jnp.maximum(jnp.sum(wet, axis=1, keepdims=True), 1.0)
-            zmean = jnp.sum(data * wet, axis=1, keepdims=True) / ocean_cnt
-            filled = jnp.where(wet > 0.0, data, zmean)
-            filt = fourier_filter_3d(filled, _grid, fmask)
-            # restore exact per-latitude ocean zonal mean (conservation)
-            filt_mean = jnp.sum(filt * wet, axis=1, keepdims=True) / ocean_cnt
-            filt = filt + (zmean - filt_mean)
-            return jnp.where(wet > 0.0, filt, data)
+        zc = self.z_coord if z_coord is None else z_coord
+        f64 = jnp.result_type(float)
+        land = state.land_mask.data[..., None]    # (n_lat, n_lon, 1) 1=ocean
 
-        def _masked_filter_2d(data, wet2d, fmask):
-            wet = wet2d
-            ocean_cnt = jnp.maximum(jnp.sum(wet, axis=1, keepdims=True), 1.0)
-            zmean = jnp.sum(data * wet, axis=1, keepdims=True) / ocean_cnt
-            filled = jnp.where(wet > 0.0, data, zmean)
-            filt = fourier_filter(filled, _grid, fmask)
-            filt_mean = jnp.sum(filt * wet, axis=1, keepdims=True) / ocean_cnt
-            filt = filt + (zmean - filt_mean)
-            return jnp.where(wet > 0.0, filt, data)
+        def row(x):
+            return jnp.sum(x, axis=1, keepdims=True)
 
-        land = state.land_mask.data    # (n_lat, n_lon) 1=ocean
-        u_mask = state.u_mask.data     # (n_lat, n_lon+1)
-        v_mask = state.v_mask.data     # (n_lat+1, n_lon)
+        def per(x, weight):
+            return x / jnp.where(weight > 0.0, weight, 1.0)
 
-        T = _masked_filter_3d(state.T.data, land, mask_c)
-        S = _masked_filter_3d(state.S.data, land, mask_c)
+        def filtered(q, fmask, h0, h1):
+            """``q`` (n, n_lon, nlev) without the waves ``fmask`` cuts; its row
+            content goes from layers ``h0`` to ``h1`` unchanged."""
+            q64 = jnp.asarray(q, f64)
+            water = row(h1)
+            filled = jnp.where(h1 > 0.0, q64, per(row(h1 * q64), water))
+            new = jnp.asarray(fourier_filter_3d(filled.astype(q.dtype), _grid, fmask), f64)
+            new = new + per(row(h1 * (q64 - new)), water)
+            new = new + per(jnp.sum(row((h0 - h1) * q64), axis=-1, keepdims=True),
+                            jnp.sum(water, axis=-1, keepdims=True))
+            cut = jnp.any(fmask < 1.0, axis=1)[:, None, None]
+            return jnp.where(cut & (h1 > 0.0), new, q64)
+
+        def thickness(eta):
+            return land * compute_layer_thickness(
+                jnp.asarray(eta, f64), jnp.asarray(state.H_bathy.data, f64), zc,
+                min_water_column_m=cfg.min_water_column_m)
+
         # Prescribed-flow lever (STATIC config gate): filter TRACERS only.
         # Filtering the pinned u/v/eta would UNPIN the prescribed circulation
         # (repeated zonal Fourier truncation walks a "frozen" flow away from
         # the held values step after step); the pinned flow needs no polar
         # CFL filter because it never evolves.  T/S keep the stability filter
         # — their advection under "frozen" still crosses converging meridians.
-        if getattr(self.config, "prescribed_flow", None) is not None:
-            return state._replace(
-                T=state.T.replace(data=T), S=state.S.replace(data=S))
-        v = _masked_filter_3d(state.v.data, v_mask, mask_v)
+        pinned = getattr(cfg, "prescribed_flow", None) is not None
+        eta0 = state.eta.data
+        eta = eta0 if pinned else filtered(
+            eta0[..., None], mask_c, land, land)[..., 0].astype(eta0.dtype)
+        h0, h1 = thickness(eta0), thickness(eta)
+        T, S = (jnp.asarray(q.data, f64) for q in (state.T, state.S))
+        dT, dS = (filtered(q.data, mask_c, h0, h1) - q64
+                  for q, q64 in ((state.T, T), (state.S, S)))
+        out = tracer_remainder.step(state, dT, dS, h=(
+            jnp.where(h1 > 0.0, h0, 1.0), jnp.where(h1 > 0.0, h1, 1.0)))
+        if pinned:
+            return out
+
+        hu0, hu1 = (min_cell_to_uface(h) * state.u_mask.data[..., None] for h in (h0, h1))
+        hv0, hv1 = (min_cell_to_vface(h, _grid) * state.v_mask.data[..., None] for h in (h0, h1))
         # u-face is periodic with a duplicated wrap column (u[:, n_lon] == u[:, 0]);
         # filter the n_lon-wide interior with the cell mask, then re-append col 0.
-        u_int = _masked_filter_3d(state.u.data[:, :-1], u_mask[:, :-1], mask_c)
-        u = jnp.concatenate([u_int, u_int[:, 0:1]], axis=1)
-        eta = _masked_filter_2d(state.eta.data, land, mask_c)
+        u = filtered(state.u.data[:, :-1], mask_c, hu0[:, :-1], hu1[:, :-1])
+        u = jnp.concatenate([u, u[:, 0:1]], axis=1).astype(state.u.data.dtype)
+        v = filtered(state.v.data, mask_v, hv0, hv1).astype(state.v.data.dtype)
+        out = out._replace(eta=state.eta.replace(data=eta), u=state.u.replace(data=u),
+                           v=state.v.replace(data=v))
+        if not resolve_frictional_heating(cfg):
+            return out
 
-        return state._replace(
-            T=state.T.replace(data=T), S=state.S.replace(data=S),
-            u=state.u.replace(data=u), v=state.v.replace(data=v),
-            eta=state.eta.replace(data=eta))
+        # Energy the filter took [m^3/s^2 per rho_0], positive = lost to the flow
+        eos = _make_eos_fn(eos=cfg.eos, eos_linear=cfg.eos_linear,
+                           eos_nemo_seos=cfg.eos_nemo_seos, rho0=cfg.rho_0)
+        # heights of the layer centres before and after, and their mean depth
+        z0, z1 = (jnp.asarray(e, f64)[..., None] - jnp.cumsum(h, axis=-1) + 0.5 * h
+                  for e, h in ((eta0, h0), (eta, h1)))
+        depth = jnp.maximum(-0.5 * (z0 + z1), 0.0)
+        loss = [0.5 * jnp.sum(a * jnp.asarray(p, f64) ** 2 - b * jnp.asarray(q, f64) ** 2, axis=-1)
+                for a, p, b, q in ((hu0, state.u.data, hu1, u), (hv0, state.v.data, hv1, v))]
+        taken = friction_heat_on_cells(
+            lambda a, b: face_kinetic_energy_on_cells(a, b, _grid), *loss, c_sw=1.0)
+        taken = taken + 0.5 * cfg.g * (jnp.asarray(eta0, f64) ** 2 - jnp.asarray(eta, f64) ** 2)
+        taken = taken - potential_energy_of_mixing(
+            T, S, h1 * dT, h1 * dS, h1, depth, eos, cfg.rho_0, cfg.g)
+        # layers that thicken where they are, and that move up or down
+        # (the energy of water at height z has the slope g (rho(p(z)) - rho_0))
+        thicker, higher = (eos(T, S, part * cfg.rho_0 * cfg.g * depth) - cfg.rho_0
+                           for part in (0.5, 1.0))
+        taken = taken + cfg.g / cfg.rho_0 * jnp.sum(
+            depth * thicker * (h1 - h0) - 0.5 * (h0 + h1) * higher * (z1 - z0), axis=-1)
+        column = jnp.sum(h1, axis=-1)
+        capacity = column_heat_capacity(T + dT, S + dS, h1, depth, eos, cfg.rho_0, cfg.g,
+                                        cfg.constants.c_sw)
+        heat = column * per(row(taken * land[..., 0]), row(column * capacity))
+        return add_heat_to_column(out, heat, zc, cfg, state.T.data.dtype)
 
     def _apply_freeze_floor(self, state: LatLonCGridOceanState
                             ) -> LatLonCGridOceanState:

@@ -2034,10 +2034,8 @@ class PolarFilterConfig(NamedTuple):
     # is MASK-AWARE: land cells are filled with the per-latitude ocean zonal mean
     # before the FFT and restored afterward, so continental zeros are not smeared
     # into adjacent ocean (a naive zonal FFT would couple basins across land).
-    # The per-latitude WET-CELL zonal mean is restored after filtering: conserves
-    # the per-row ocean volume (eta) / zonal-mean flow (u) exactly, and tracer
-    # content exactly only where layer thickness is zonally uniform (approximately
-    # under partial cells / z*; a stability filter, not a flux operator).
+    # Each latitude row keeps its volume, heat, salt and transport, and the energy
+    # the filter takes from the motion is heat of that row (``frictional_heating``).
     # Off by default (bit-exact for tripole/regression configs).  NOTE: even
     # mask-aware, a lat-lon grid cannot be fully faithful in the land-locked
     # Arctic (basins still couple weakly across the pole) — that is why the

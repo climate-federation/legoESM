@@ -321,7 +321,7 @@
   },
   "pe_mpas.fp64.flow": {
    "deck": {
-    "variant": "ico4L8 cfg=e8482d3c20",
+    "variant": "ico4L8 cfg=4fbdec878b",
     "mass0": 5.201843945109927e+18,
     "energy0": [
      1.2943361650131162e+24
@@ -351,7 +351,7 @@
   },
   "pe_mpas.fp32.flow": {
    "deck": {
-    "variant": "ico4L8 cfg=80d9f1e222",
+    "variant": "ico4L8 cfg=7e90ceebbd",
     "mass0": 5.201843944627785e+18,
     "energy0": [
      1.2943361562344143e+24

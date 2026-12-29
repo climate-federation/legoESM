@@ -95,7 +95,8 @@ def _have_sharded_step():
                     reason="needs >=4 devices (XLA_FLAGS host device count)")
 @pytest.mark.skipif(not _have_sharded_step(),
                     reason="sharded_ocean_step module not present")
-def test_latlon_ocean_spmd_matches_single_device():
+@pytest.mark.parametrize("polar_filter", [False, True])
+def test_latlon_ocean_spmd_matches_single_device(polar_filter):
     from legoesm.parallel.mesh import create_latlon_mesh
     from legoesm.ocean.dynamics.sharded_ocean_step import (
         make_sharded_ocean_step,
@@ -106,7 +107,7 @@ def test_latlon_ocean_spmd_matches_single_device():
     n_lat, n_lon, nlev = 48, 96, 10
     grid = create_latlon_grid(n_lat=n_lat, n_lon=n_lon)
     z_coord = create_ocean_z_star(n_levels=nlev, H_max=4000.0)
-    cfg = LatLonCGridOceanConfig.from_flat()
+    cfg = LatLonCGridOceanConfig.from_flat(use_polar_filter=polar_filter)
     model = LatLonCGridOceanModel(grid, z_coord, cfg)
     state0 = _perturbed_state(grid, z_coord)
     dt, n_steps = 600.0, 3

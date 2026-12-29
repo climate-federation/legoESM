@@ -974,7 +974,9 @@ diagnostics; see "Known debt"):
   its own kinetic energy norm, the one the probes sum: 1.9e-13 to 1.4e-12 m/s in
   fp64 (cube, MPAS).  Lost before the return, per probe run: 1.3e-5 m/s (MPAS
   non-hydrostatic), 2.7e-5 (MPAS hydrostatic, with wind), 8.3e-4 (cube), 2.4e-3
-  (ICON).  An atmosphere at rest over a mountain, 30 K warmer than the reference
+  (ICON).  The gate holds these too, with the return switched off
+  (`momentum_unreturned_max`, `test_momentum_before_the_return`), so a scheme that
+  gets worse cannot hide behind the return.  An atmosphere at rest over a mountain, 30 K warmer than the reference
   profile, gains 1.5e-9 m/s per step from the return; its own truncation drives
   winds of 3e-3 m/s there.
 - fp32 heat and salt of the oceans, FIXED 2026-12-27.  Slow mixing warms a thick
@@ -1119,7 +1121,21 @@ diagnostics; see "Known debt"):
   heat close to 2e-9 of the wind's work on MPAS.  Not returned: steppers that
   reproduce NEMO, Veros or MITgcm (the lat-lon model warns and names the setting),
   dissipation inside the WENO, UP3 and flux-form horizontal momentum transport,
-  the polar filter and the velocity ceiling.
+  and the velocity ceiling.  The last two are options that are off by default: the
+  default horizontal momentum transport is vector-invariant and does no work, and
+  `velocity_ceiling` is 0.  Their loss is not measured; a run that switches one on
+  is not covered by the gate.
+- The polar filter of the lat-lon ocean made heat, FIXED 2026-12-29.  `run_omip.py`
+  switches it on for the global lat-lon ocean.  It restored the plain mean of each
+  row's wet cells, but over an uneven floor or surface the cells of a row hold
+  different amounts of water: 3.8 W/m2 of heat made and 1.5e-4 of the salt lost per
+  year in the first 8 hours of a 48x96 ocean that starts out of balance (20 minute
+  steps).  Each row now keeps its water, heat and salt to round-off, and the energy
+  the filter takes from the motion is heat of the row: heat plus mechanical energy
+  change by 7e-6 W/m2 in the same run
+  (`.physics-validator/ocean_polar_filter/budget.py`,
+  `tests/ocean/unit/test_polar_filter_ocean.py`).  The lat-lon atmosphere's filter
+  was conservative already (mass 3e-15, energy 1.5e-13 with waves cut at 120 s).
 - The free-surface solvers damp the waves they carry (time filter, off-centring):
   7 % a day of a global wave at 1200 s substepped, 4.5 % implicit, half that at
   600 s.  Returned as heat since 2026-12-27 on lat-lon and MPAS, where it is lost:
@@ -1310,9 +1326,13 @@ diagnostics; see "Known debt"):
   cases were re-frozen on H (initial te identical to the old baseline);
   nine limits tightened, `rest_state_topo` 2.5e-6 -> 2.8e-6.
 - The moisture probe bounds each slot's returned water by retention (RMS
-  change) and empty slots by a creation bound, not by a mass-weighted water
-  budget: a uniform few-percent gain in an occupied slot passes (codex
-  round 4).  Next step: a per-core water-mass diagnostic in each probe.
+  change), empty slots by a creation bound, and the mass-weighted total water of
+  each core by 1e-9 over two fp64 steps (`MOIST_WATER_TOL`; planted gains of 3 %
+  at once and of 0.7e-9 a step fail).  It cannot see what only a GPU does in
+  fp32: the biased division, 1.4e-8 to 2.5e-8 of the water per step, was found by
+  running the gate on a GPU, which no CI runner does.
+  `test_divide_has_no_fp32_bias_on_any_device` fails on a GPU without the fix;
+  on a CPU it only guards the bits.
 - Evolving cases without an analytic
   reference (Held-Suarez, the baroclinic waves, the DCMIP 3-x waves) have
   no spatial error bound; only their conservation, range, schedule and

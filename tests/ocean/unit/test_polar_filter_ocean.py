@@ -7,10 +7,12 @@ blows up regardless of integrator.  ``LatLonCGridOceanModel._apply_polar_filter`
 truncates the zonal Fourier modes above the per-latitude CFL cap poleward of the
 cutoff, reusing the shared ``grids.polar_filter`` (already used by the atmosphere
 C-grid).  It is mask-aware (land filled with the ocean zonal mean before the FFT,
-restored after) and exactly conserves the per-latitude ocean zonal mean.
+restored after); each latitude row keeps its water, heat and salt, and the energy
+the filter takes from the motion is heat of that row.
 
 Tests (direct on the leaf ``_apply_polar_filter`` + the ``step`` gate):
-  * tracer (T,S) per-latitude ocean zonal mean is conserved to round-off;
+  * water, heat and salt of each row are conserved, over an uneven floor;
+  * uniform water stays uniform; the energy closes; gradients are finite;
   * land cells are bit-unchanged;
   * a high zonal-wavenumber mode poleward of the cutoff is damped;
   * a sub-cutoff (equatorward) latitude is left ~unchanged (full passband);
@@ -67,24 +69,105 @@ def _set_T(state, arr):
     return state._replace(T=state.T.replace(data=jnp.asarray(arr)))
 
 
-def test_tracer_zonal_mean_conserved():
-    """Per-latitude, per-level OCEAN zonal mean of T,S preserved to round-off."""
-    grid, state, model = _model()
-    land = np.asarray(state.land_mask.data)  # (n_lat, n_lon)
-    rng = np.random.default_rng(0)
-    T = np.array(state.T.data)
-    T = T + rng.standard_normal(T.shape) * 2.0  # rich zonal structure
-    state = _set_T(state, T)
+def _uneven(dtype=jnp.float64, **cfg_kw):
+    """Moving stratified ocean with waves the filter cuts, over an uneven floor,
+    with land: layers of one row differ in thickness by up to a half."""
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+    from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from legoesm.ocean.tracer_remainder import seeded
+    from legoesm.ocean.vertical import create_ocean_z_star
+    grid, z = create_latlon_grid(24, 48), create_ocean_z_star(n_levels=5, H_max=4000.0)
+    lat, lon = np.meshgrid(np.asarray(grid.lat), np.asarray(grid.lon), indexing="ij")
+    wet = np.where(np.abs(np.rad2deg(lat)) < 84.0, 1.0, 0.0)
+    wet[:, 10:14] = 0.0
+    floor = wet * (2500.0 + 1200.0 * np.sin(3 * lon) + 200.0 * np.cos(17 * lon))
+    s = rest_state_latlon_cgrid_ocean(grid, z, land_mask_override=jnp.asarray(wet),
+                                      H_bathy_override=jnp.asarray(floor))
+    rng = np.random.default_rng(3)
+    noise = lambda f, size: size * jnp.asarray(rng.standard_normal(f.data.shape))  # noqa: E731
+    warm = jnp.linspace(18.0, 2.0, 5) * wet[..., None]
+    s = s._replace(
+        T=s.T.replace(data=warm + noise(s.T, 0.5) * wet[..., None]),
+        S=s.S.replace(data=s.S.data + noise(s.S, 0.1) * wet[..., None]),
+        eta=s.eta.replace(data=noise(s.eta, 0.3) * wet),
+        u=s.u.replace(data=noise(s.u, 0.2) * s.u_mask.data[..., None]),
+        v=s.v.replace(data=noise(s.v, 0.2) * s.v_mask.data[..., None]))
+    s = s._replace(u=s.u.replace(data=s.u.data.at[:, -1].set(s.u.data[:, 0])))
+    s = seeded(jax.tree.map(lambda x: x.astype(dtype) if x.dtype == jnp.float64 else x, s))
+    model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
+        use_polar_filter=True, enable_runtime_checks=False, **cfg_kw))
+    return model, s, grid, z
 
-    out = model._apply_polar_filter(state, 900.0)
-    To = np.asarray(out.T.data)
 
-    w = land[:, :, None]
-    cnt = np.maximum(w.sum(axis=1, keepdims=True), 1.0)
-    mean_in = (T * w).sum(axis=1, keepdims=True) / cnt
-    mean_out = (To * w).sum(axis=1, keepdims=True) / cnt
-    assert np.allclose(mean_in, mean_out, atol=1e-9, rtol=0), \
-        np.abs(mean_in - mean_out).max()
+def _row_contents(state, grid, z, c):
+    """Per row: volume, heat (without the returned energy) and salt."""
+    from legoesm.ocean.tracer_remainder import whole
+    from legoesm.ocean.vertical import compute_layer_thickness
+    s = whole(state)
+    h = np.asarray(compute_layer_thickness(
+        s.eta.data.astype(jnp.float64), s.H_bathy.data.astype(jnp.float64), z,
+        min_water_column_m=c.min_water_column_m)) * np.asarray(s.land_mask.data)[..., None]
+    return tuple(np.sum(h * np.asarray(q, np.float64), axis=(1, 2)) for q in (1.0 + 0 * h, s.T.data, s.S.data))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32], ids=["fp64", "fp32"])
+def test_each_row_keeps_its_water_heat_and_salt(dtype):
+    """Layers of a row differ in thickness, so the plain mean of its cells says
+    nothing about its heat: kept instead, it changed a row's heat by 6e-4 here."""
+    model, s, grid, z = _uneven(dtype, frictional_heating=False)
+    out = model._apply_polar_filter(s, 900.0)
+    assert float(jnp.max(jnp.abs(out.T.data - s.T.data))) > 0.1, "nothing was filtered"
+    tol = 1e-13 if dtype == jnp.float64 else 1e-7
+    for name, a, b in zip(("water", "heat", "salt"), _row_contents(s, grid, z, model.config),
+                          _row_contents(out, grid, z, model.config)):
+        np.testing.assert_allclose(b, a, rtol=tol, err_msg=name)
+
+
+def test_uniform_water_stays_uniform_under_a_filtered_surface():
+    model, s, *_ = _uneven(frictional_heating=False)
+    wet = s.land_mask.data[..., None]
+    s = s._replace(T=s.T.replace(data=7.0 * wet + 0 * s.T.data), S=s.S.replace(data=35.0 * wet + 0 * s.S.data))
+    out = model._apply_polar_filter(s, 900.0)
+    assert float(jnp.max(jnp.abs(out.eta.data - s.eta.data))) > 0.1
+    for a, b in ((out.T, s.T), (out.S, s.S)):
+        np.testing.assert_allclose(np.asarray(a.data), np.asarray(b.data), rtol=1e-12)
+
+
+def test_energy_the_filter_takes_is_heat_of_the_same_row():
+    from legoesm import constants
+    from legoesm.ocean.budgets import compute_boussinesq_total_energy
+    from legoesm.ocean.eos import make_eos_fn
+    model, s, grid, z = _uneven()
+    c = model.config
+    area = np.asarray(grid.area)[:, 0]
+
+    def mechanical(q):
+        e = compute_boussinesq_total_energy(
+            q, z, grid_type="latlon", grid=grid, eos_fn=make_eos_fn(c.eos, c.eos_linear),
+            rho_0=float(c.rho_0), g_val=float(c.g), min_water_column_m=c.min_water_column_m)
+        return float(e.KE + e.PE_surface + e.PE_interior)
+    out = model._apply_polar_filter(s, 900.0)
+    heat = [np.sum(area * _row_contents(q, grid, z, c)[1]) for q in (s, out)]
+    gained = float(c.rho_0) * constants.c_sw * (heat[1] - heat[0])
+    lost = mechanical(s) - mechanical(out)
+    assert abs(lost) > 1e14, "no energy moved"
+    assert abs(gained - lost) < 2e-2 * abs(lost), gained / lost
+
+
+def test_gradients_through_the_filter():
+    model, s, *_ = _uneven()
+
+    def loss(a):
+        x = s._replace(T=s.T.replace(data=s.T.data * a), eta=s.eta.replace(data=s.eta.data * a),
+                       u=s.u.replace(data=s.u.data * a))
+        o = model._apply_polar_filter(x, 900.0)
+        return jnp.sum(o.T.data ** 2) + jnp.sum(o.u.data ** 2) + jnp.sum(o.eta.data ** 2)
+    g = jax.grad(loss)(1.0)
+    fd = (loss(1.0 + 1e-5) - loss(1.0 - 1e-5)) / 2e-5
+    assert np.isfinite(g) and abs(g) > 1.0
+    np.testing.assert_allclose(g, fd, rtol=1e-6)
 
 
 def test_land_cells_unchanged():
