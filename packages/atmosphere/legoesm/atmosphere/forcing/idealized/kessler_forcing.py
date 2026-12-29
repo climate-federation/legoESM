@@ -572,9 +572,9 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     rains out.  MEASURED at C12 km=5, dt=600 s, from condensing, raining
     columns: 2.8e-4 (wind) and 6.5e-5 (temperature) of peak after
     0.25 day.  With this bridge's layer means in the column lane 1e-8 is
-    left: that lane's end-of-step borrow for negative water, and
-    round-off that single steps amplify (without the borrow, one step of
-    both lanes from the same state agrees to 1e-13; steps 2 to 12).
+    left: that lane's end-of-step borrow for negative water, and 1e-9
+    that fits amplified round-off (without the borrow, one step of both
+    lanes from the same state agrees to 1e-13; steps 2 to 12).
     ``test_fv3_duo_column.py::
     test_kessler_lanes_differ_only_by_their_layer_means`` holds one 120 s
     step: equal on equal layer means, and that step's own gap otherwise."""

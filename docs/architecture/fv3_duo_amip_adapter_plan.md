@@ -159,12 +159,12 @@ computes dz from it with legoESM's g; the closed lane takes FV3's
 2026-12-29 (issue 3251; C12 km=5, dt 600 s, condensing and raining
 columns): the pressures are 0.09 to 0.28 % apart, `(dp/p)^2/12`; after
 0.25 day the lanes are 2.8e-4 (wind) and 6.5e-5 (temperature) of peak
-apart.  The pressure carries it: with only dz made equal nothing
-improves, with only the pressure made equal a tenth of the first step's
-gap is left, with both equal the lanes agree to 1e-8.  What is left is
-the column lane's end-of-step borrow for negative rain, and round-off
-that single steps amplify (without the borrow, one step of both lanes
-from the same state agrees to 1e-13; steps 2 to 12).  The 8.6e-8 of the
+apart.  The pressure carries it.  First step: with only dz made equal
+nothing improves, with only the pressure made equal a tenth of the gap
+is left, with both equal none (5e-14).  After 0.25 day with both equal
+1e-8 is left: the column lane's end-of-step borrow for negative rain,
+and 1e-9 that fits amplified round-off (without the borrow, one step of
+both lanes from the same state agrees to 1e-13; steps 2 to 12).  The 8.6e-8 of the
 issue has the same cause: November's saturation form condensed a little
 in clear air (1.3e-7 again today, 4e-12 on equal layer means).  Both
 lanes close water, dry mass and latent heat to round-off, so the gap is

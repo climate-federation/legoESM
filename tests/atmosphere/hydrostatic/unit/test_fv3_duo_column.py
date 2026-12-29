@@ -331,9 +331,9 @@ def test_kessler_lanes_differ_only_by_their_layer_means(moist):
     and a depth to match, the bridge FV3's ``dp/dln(p)`` and hypsometric
     depth.  On the SAME layer means the lanes agree to 1e-12 of peak; on
     their own they differ by the recorded gap.  The gap is no leak: in both
-    lanes the heat is the latent heat of the vapour that changed phase and
-    the FV3 update keeps every layer's dry air, and the rain the column lane
-    reports is the mass its air loses."""
+    lanes the heat is the latent heat of the vapour that changed phase, and
+    the rain the column lane reports is the mass its air loses.  (Dry air per
+    layer is kept by the FV3 update both lanes share, checked here too.)"""
     from legoesm.atmosphere.forcing.idealized.kessler_forcing import (
         apply_kessler_step_sixface_jax)
     from legoesm.atmosphere.physics.microphysics.config import (
@@ -678,8 +678,7 @@ def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path, start):
 
     ``raining``: vapour condenses aloft, rain falls and evaporates below, for
     two steps (the wind answers the heating in the second), with the closed
-    lane's layer means in the column lane.  On their own means the lanes
-    differ: KNOWN
+    lane's layer means in the column lane.  On their own means they differ: KNOWN
     DIFFERENCE, recorded in
     ``test_kessler_lanes_differ_only_by_their_layer_means`` (issue 3251).
     Not longer than that because advection later leaves slightly negative
