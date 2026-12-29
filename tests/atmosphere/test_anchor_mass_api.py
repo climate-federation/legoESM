@@ -222,7 +222,8 @@ def test_anchored_step_supports_jax_grad_spectral_pe():
             # |T_hat|^2 sums (complex → real magnitude).
             return jnp.sum(jnp.abs(s.T_hat.data) ** 2)
 
-        model.reset_target_mass()
+        # step() refuses to take its first-mass snapshot inside a trace.
+        model.set_target_mass(model.compute_mass(state0))
         grad = jax.grad(loss)(state0.lnps_hat.data)
 
         assert jnp.all(jnp.isfinite(jnp.abs(grad))), (
