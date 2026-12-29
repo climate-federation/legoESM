@@ -1441,6 +1441,10 @@ def _main(argv=None):
             cfg.init_from, _dyo, lambda: load_checkpoint_or_fail(
                 cfg.init_from, params, what="--init-from"), what="--init-from")
         log.info("parameters start from %s, with a new optimizer", cfg.init_from)
+    from legoesm.training.column_units import column_units, natural_units, to_model
+    _units = column_units(yml, params) if cfg.mode == "neural_gcm" else None
+    if _units is not None and not cfg.init_from:
+        params = to_model(params, _units)     # a new network is random in them
     place_sample, place_rep, _in_trace_rep = True, None, None
     if column_mesh is not None:
         _n_lat, _n_lon = int(grid.n_lat), int(grid.n_lon)
@@ -1985,7 +1989,7 @@ def _main(argv=None):
         weight_decay=weight_decay, grad_clip_norm=grad_clip_norm,
         grad_clip_per_part=_per_part,
     )
-    optimizer = create_optimizer(_train_cfg)
+    optimizer = natural_units(create_optimizer(_train_cfg), _units)
     _fingerprint = _run_fingerprint(cfg, yml, warmup, roll_steps,
                                     len(local) * nproc, nproc)
     # The convection scheme that RAN, as resolved (a deck that names none

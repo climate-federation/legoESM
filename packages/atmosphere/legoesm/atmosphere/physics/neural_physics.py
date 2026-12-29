@@ -257,6 +257,61 @@ def column_output_index(group: str, nlev: int):
     return np.asarray([6 * nlev + (i - 6)])
 
 
+# What ``pack_column_features`` divides each input by, in its pack order
+# (static features are packed as they are).
+_INPUT_UNITS = {
+    "T": _NORM_T_K, "u": _NORM_WIND_M_S, "v": _NORM_WIND_M_S, "q_v": 1e-3,
+    "p_s": constants.p_ref, "solar": NORM_SOLAR_W_M2, "T_sfc": _NORM_T_K,
+    "sic": 1.0, "sin_lat": 1.0, "cos_lat": 1.0, "land_frac": 1.0,
+    "orography_km": 1.0,
+}
+_LEVEL_INPUTS = ("T", "u", "v", "q_v")
+
+
+def column_scales(scales: dict, net: "NeuralPhysics"):
+    """``(mean, std, unit)`` arrays in ``net``'s own units: mean and spread of
+    each packed input (without the learned embedding) and the size of each
+    created output, from a deck's ``neural_gcm.scales`` block.
+
+    ``scales["inputs"][name]`` = ``{"mean", "std"}`` in physical units (T [K],
+    u, v [m/s], q_v [kg/kg] per level; p_s [Pa], solar [W/m^2], T_sfc [K], sic
+    and the four static features as numbers).  ``scales["outputs"][name]`` = the
+    size of the tendency per level: T [K/s], q_v [kg/kg/s], u, v [m/s^2].
+    Every input and every created output must be named."""
+    kept, nlev = net.kept_outputs or (), net.nlev
+    if (not net.n_static or net.n_flux or not kept
+            or not set(kept) <= {"T", "q_v", "u", "v"}):
+        raise ValueError(
+            "neural_gcm.scales needs spatial_embedding, no ERA5 surface-flux "
+            "inputs and prune_unused_weights with outputs out of T, q_v, u, v")
+    if set(scales) != {"inputs", "outputs"}:
+        raise ValueError("neural_gcm.scales needs the blocks inputs and outputs")
+    inputs, outputs = scales["inputs"], scales["outputs"]
+    if set(inputs) != set(_INPUT_UNITS) or set(outputs) != set(kept):
+        raise ValueError(
+            f"neural_gcm.scales: inputs must be {sorted(_INPUT_UNITS)} and "
+            f"outputs {sorted(kept)}, got {sorted(inputs)} and {sorted(outputs)}")
+
+    def numbers(where, value, n, positive=True):
+        out = np.asarray(value, dtype=float).reshape(-1)
+        if (out.shape != (n,) or not np.isfinite(out).all()
+                or (positive and not (out > 0).all())):
+            raise ValueError(f"neural_gcm.scales: {where} needs {n} finite "
+                             f"number(s){' > 0' if positive else ''}")
+        return out
+
+    mean, std = [], []
+    for name, unit in _INPUT_UNITS.items():
+        n = nlev if name in _LEVEL_INPUTS else 1
+        mean.append(numbers(f"{name} mean", inputs[name]["mean"], n, False) / unit)
+        std.append(numbers(f"{name} std", inputs[name]["std"], n) / unit)
+    head = {"T": 1.0, "q_v": _Q_HEAD_TENDENCY_FACTOR,
+            "u": _WIND_HEAD_TENDENCY_FACTOR, "v": _WIND_HEAD_TENDENCY_FACTOR}
+    unit = [numbers(f"output {g}", outputs[g], nlev)
+            / (net.residual_scale * head[g]) for g in kept]
+    return tuple(np.concatenate(a) for a in (mean, std, unit))
+
+
 class NeuralPhysics(eqx.Module):
     """Column MLP for learned physics tendencies.
 

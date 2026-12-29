@@ -770,6 +770,7 @@ _WB_NEURAL_KEYS = frozenset({
     "surface_drag", "surface_drag_scheme", "surface_drag_confounded",
     "nn_hidden", "nn_layers", "spatial_embedding", "land_inputs",
     "prune_unused_weights",
+    "scales",                # read by the trainer (training/column_units.py)
 })
 
 
