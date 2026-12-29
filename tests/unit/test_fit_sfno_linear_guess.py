@@ -118,7 +118,7 @@ def test_own_starts_begin_at_a_forecast_and_end_at_the_core(pairs, tmp_path, mon
     guess = trainer.read_linear_guess(first, static, np.float32, 3.0)
     for p in stores[:3]:
         x, y = trainer.load_pair(p)
-        ahead = np.asarray(fitter.own_forecast(grid, guess, jnp.asarray(x)))
+        ahead = np.asarray(trainer.guess_forecast(grid, guess, jnp.asarray(x)))
         assert not ahead[..., 1 + 4 * KM:1 + 5 * KM].any()
         start = y + 2.0 * (ahead - y)
         found = [b for a, b in seen if np.allclose(a, start, rtol=1e-5, atol=1e-5)]
@@ -135,7 +135,7 @@ def test_noise_has_the_variance_asked_for_and_the_fit_removes_it(pairs, tmp_path
     want = np.random.default_rng(2).uniform(1.0, 3.0, (size, 1 + 5 * KM)) ** 2
     want[0, 1 + 3 * KM:] = 0.0                              # a wind has no mean part
     rows = np.where(np.asarray(grid.ms) > 0, 2.0, 1.0)[:, None]
-    draw = jax.jit(lambda k: jnp.abs(fitter.changes(grid, 0.0 * z, fitter.noise(
+    draw = jax.jit(lambda k: jnp.abs(trainer.change_coefficients(grid, 0.0 * z, trainer.random_state(
         grid, k, jnp.sqrt(want).astype(jnp.float32)))) ** 2 * rows)
     z = jnp.zeros((grid.n_lat, grid.n_lon, 1 + 6 * KM), jnp.float32)
     power = sum(jax.ops.segment_sum(draw(k), grid.ls, size) for k in jax.random.split(jax.random.PRNGKey(0), 400))
@@ -161,7 +161,7 @@ def test_noise_has_the_variance_asked_for_and_the_fit_removes_it(pairs, tmp_path
     for f in ("0", "1e4"):                                  # the first fits' error is rounding: so many times it
         fitter.main([*common, "--out", str(out), "--own-starts", str(on), "--forecasts-by", str(first), "--noise", f])
         guess = trainer.read_linear_guess(out, static, np.float32, 3.0)
-        kept[f] = float(jnp.abs(fitter.own_forecast(grid, guess, jnp.asarray(x + warm)) - y).std())
+        kept[f] = float(jnp.abs(trainer.guess_forecast(grid, guess, jnp.asarray(x + warm)) - y).std())
         out.unlink()
     assert np.isfinite(list(kept.values())).all()
 

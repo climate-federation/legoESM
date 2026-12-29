@@ -847,6 +847,28 @@ def test_a_linear_guess_is_shown_and_added(native_data, tmp_path, n_fits):
         trainer.main(_args(root, out, 2, *flag, "--resume"))
 
 
+def test_start_noise_reaches_the_network_and_a_resume_draws_the_same(native_data, tmp_path, monkeypatch):
+    root, _ = native_data
+    static = np.load(root / "grid_static.npz")
+    _fit_file(tmp_path / "fits.npz", trainer.make_grid(static, "double"), 1)
+    flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex", "--wind-scalars", "both",
+            "--carry-hours", "3", "--linear-guess", str(tmp_path / "fits.npz"))
+    losses = {}
+    for name, more in (("quiet", ()), ("noisy", ("--start-noise", "0.5"))):
+        out = tmp_path / name
+        trainer.main(_args(root, out, 2, *flag, *more))
+        loss = lambda out=out: [json.loads(q)["train_loss"]                    # noqa: E731
+                                for q in (out / "metrics.jsonl").read_text().splitlines()]
+        losses[name] = loss()
+        (out / "epoch_0001.eqx").unlink()
+        trainer.main(_args(root, out, 2, *flag, *more, "--resume"))
+        assert loss() == losses[name]
+    assert json.loads((tmp_path / "noisy/run.json").read_text())["start_noise"] == 0.5
+    assert not np.isclose(losses["quiet"][0], losses["noisy"][0])
+    with pytest.raises(SystemExit, match="needs --linear-guess"):
+        trainer.main(_args(root, tmp_path / "b", 1, *flag[:8], "--start-noise", "1"))
+
+
 def test_the_length_of_every_forecast_counts(native_data, tmp_path):
     stores = sorted(native_data[0].glob("*.zarr"))
     assert trainer.step_hours(stores) == 3.0

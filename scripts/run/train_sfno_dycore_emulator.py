@@ -337,6 +337,64 @@ def read_linear_guess(path, static, dtype, hours):
                            f["mean"], f["scale"], static, dtype, hours)
 
 
+def guess_forecast(grid, guess, x):
+    """The state after ``x`` by the fits ``guess``, without a vertical wind like every start."""
+    import jax.numpy as jnp
+    n = (x.shape[-1] - 1) // 6
+    change = guess(grid, unpack_native(x.astype(grid.weights.dtype)))
+    ps, t, delz, q, wind = jnp.split(
+        change[..., :1 + 5 * n], [1, 1 + n, 1 + 2 * n, 1 + 3 * n], axis=-1)
+    y = x + jnp.concatenate([ps, *wind_from_scalars(grid, wind), t, delz, 0.0 * t, q], axis=-1)
+    return y.at[..., 1 + 4 * n:1 + 5 * n].set(0.0)
+
+
+def change_coefficients(grid, x, y):
+    """``(harmonic, output)``: the change from ``x`` to ``y`` as :class:`LinearGuess` gives it."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.grids.gaussian import sh_analysis_3d, vordiv_from_uv_3d
+    d = unpack_native((y.astype(jnp.float64) - x.astype(jnp.float64)).astype(grid.weights.dtype))
+    with jax.default_matmul_precision("highest"):
+        change = sh_analysis_3d(grid, jnp.concatenate(
+            [d["ps"][..., None], d["t"], d["delz"], d["q"]], axis=-1))
+        wind = jnp.concatenate(vordiv_from_uv_3d(grid, d["u"], d["v"]), axis=-1)
+    return jnp.concatenate(
+        [change, (_degree_scale(grid)[:, None] * wind).astype(change.dtype)], axis=-1)
+
+
+def guess_error_variance(grid, guess, stores):
+    """``(degree, output)``: variance per coefficient of the error of forecasts by ``guess``."""
+    import jax
+    import jax.numpy as jnp
+    ls, ms = np.asarray(grid.ls), np.asarray(grid.ms)
+
+    @eqx.filter_jit
+    def power(grid, guess, x, y):
+        hat = change_coefficients(grid, y, guess_forecast(grid, guess, x))
+        return jax.ops.segment_sum((jnp.abs(hat) ** 2 * np.where(ms > 0, 2.0, 1.0)[:, None]).astype(
+            jnp.float64), ls, int(ls.max()) + 1)
+
+    total = sum(power(grid, guess, jnp.asarray(x), jnp.asarray(y)) for x, y in
+                prefetch(load_pair, stores))
+    return np.asarray(total) / (len(stores) * (2.0 * np.arange(int(ls.max()) + 1) + 1.0))[:, None]
+
+
+def random_state(grid, key, deviation):
+    """A state of random fields, independent in every field, level and coefficient, whose
+    coefficients have the ``deviation`` ``(degree, output)``; no vertical wind."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    n = (deviation.shape[1] - 1) // 5
+    a, b = jax.random.normal(key, (2, grid.ls.size, deviation.shape[1]), deviation.dtype)
+    m = (grid.ms > 0)[:, None]
+    hat = deviation[grid.ls] * jnp.where(m, (a + 1j * b) / jnp.sqrt(2.0), a)
+    ps, t, delz, q, wind = jnp.split(sh_synthesis_3d(grid, hat.astype(
+        jnp.result_type(deviation.dtype, jnp.complex64))), [1, 1 + n, 1 + 2 * n, 1 + 3 * n], axis=-1)
+    return jnp.concatenate(
+        [ps, *wind_from_scalars(grid, wind), t, delz, 0.0 * t, q], axis=-1)
+
+
 def extra_inputs(run, static, dtype):
     """``{statistics key: (grid, state) -> (lat, lon, channel)}``: the inputs beyond
     the state itself that ``run`` (run.json) asks for.  The grid is an argument
@@ -768,6 +826,10 @@ def main(argv=None):
     ap.add_argument("--linear-guess", default=None, metavar="NPZ",
                     help="linear fits of the change (fit_sfno_linear_guess.py): the network sees their "
                     "result and corrects it (needs --carry-hours, --wind-scalars both and one stage)")
+    ap.add_argument("--start-noise", type=float, default=None, metavar="F",
+                    help="with --linear-guess: every training start gets random fields, independent in "
+                    "each field, level and coefficient, of up to F times the variance of the guess's "
+                    "error (their size drawn anew from 0 to its root); its end stays: errors shrink")
     ap.add_argument("--gradient-products", type=int, default=None, metavar="N",
                     help="every block makes the horizontal gradient of N fields and gives its hidden "
                     "layer dot and cross products of them: what carries a field with the wind")
@@ -838,6 +900,8 @@ def main(argv=None):
         if args.carry_hours is None or args.wind_scalars != "both" or args.stages != 1:
             raise SystemExit("--linear-guess needs --carry-hours, --wind-scalars both and one stage")
         args.linear_guess = str(Path(args.linear_guess).resolve())
+    if args.start_noise is not None and not (args.linear_guess and 0.0 < args.start_noise < np.inf):
+        raise SystemExit("--start-noise must be positive and needs --linear-guess")
     extra = extra_inputs(vars(args), static, grid.weights.dtype)
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):
@@ -902,7 +966,7 @@ def main(argv=None):
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
                             "wind_scalars", "carry_hours", "hold_constant_inputs",
                             "start_from", "learning_rate", "own_starts",
-                            "vector_channels", "gradient_products", "block_norm", "linear_guess") or v)
+                            "vector_channels", "gradient_products", "block_norm", "linear_guess", "start_noise") or v)
               if (k, v) != ("stages", 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
@@ -977,6 +1041,17 @@ def main(argv=None):
                 made.append((np.asarray(x, np.float32), y))
             return made
 
+    if args.start_noise:
+        some = [train[i] for i in np.random.default_rng(args.seed).permutation(len(train))[:40]]
+        deviation = jnp.asarray(np.sqrt(args.start_noise * guess_error_variance(
+            grid, extra["guess_std"], some)), grid.weights.dtype)
+
+        @eqx.filter_jit
+        def disturbed(grid, x, key):
+            size, fields = jax.random.split(key)
+            return x + (jax.random.uniform(size) * random_state(
+                grid, fields, deviation)).astype(x.dtype)
+
     if args.start_from and not args.resume:
         template = shapes(model)
         del model                           # as below: no second copy on the device
@@ -1038,8 +1113,13 @@ def main(argv=None):
             return load_pair(train[i])
         for s, pairs in zip(firsts, prefetch(
                 lambda s: [sample(i) for i in order[s:s + args.batch_size]], firsts)):
-            model, opt_state, loss = step(model, opt_state, *batch(
-                from_own(model, pairs) if args.own_starts else pairs))
+            if args.own_starts:
+                pairs = from_own(model, pairs)
+            if args.start_noise:
+                keys = jax.random.split(jax.random.fold_in(jax.random.fold_in(
+                    jax.random.PRNGKey(args.seed), epoch), s), len(pairs))
+                pairs = [(disturbed(grid, jnp.asarray(x), k), y) for k, (x, y) in zip(keys, pairs)]
+            model, opt_state, loss = step(model, opt_state, *batch(pairs))
             losses.append(float(loss))
             if not np.isfinite(losses[-1]):
                 raise SystemExit(f"non-finite loss at epoch {epoch} step {len(losses) - 1}")
