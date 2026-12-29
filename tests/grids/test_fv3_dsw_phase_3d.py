@@ -1369,7 +1369,7 @@ def test_barrier_nq_mismatch_is_named(jctx, jstate, jcsw, monkeypatch):
     monkeypatch.setattr(jdsw, "d_sw1_duo",
                         lambda *a, **k: real(*a, **{**k, "nq": 1}))
     monkeypatch.setattr(jctx.tab, "nq", 2)
-    with pytest.raises(ValueError, match="4\\+nq"):
+    with pytest.raises(ValueError, match="d_sw1 produced a 5-slot"):
         jdsw.dsw_transport_phase_3d(jctx, jstate, jcsw, DT, KM)
 
 
