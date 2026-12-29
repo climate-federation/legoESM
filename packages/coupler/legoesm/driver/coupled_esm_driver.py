@@ -2271,11 +2271,12 @@ class CoupledESMDriver:
                            _phys._land_albedo_eff(self._atm._grid_lat, _snow))
             T_sfc = blend_surface_temperature(sst, sic, acfg.T_ice)
         sw_down = sw_net_sfc / jnp.maximum(1.0 - albedo_eff, 0.01)
-        # What this segment's radiation let the land absorb.  The coupler's land
-        # takes exactly that in every sub-step, however its snow melts meanwhile
-        # (RULE 0: given = taken).  In a cell shared with sea the parts add up to
-        # the cell's net too; how they share it follows this segment's albedos,
-        # also for the few steps before its first radiation call.
+        # What this segment's radiation let the land absorb, whether or not it was
+        # told of the coupler's albedo.  The coupler's land takes exactly that in
+        # every sub-step, however its snow melts meanwhile (RULE 0: given =
+        # taken).  In a cell shared with sea the land's part is that of the land
+        # albedo the radiation was given; the other tiles still absorb with their
+        # albedo of the moment.
         sw_net_land = None
         if self._land_takes_given_sunlight():
             # by column: the helper reads a second axis as spectral bands
