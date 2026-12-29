@@ -2599,7 +2599,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     _sg = getattr(config, "land_canopy_solve_group", None)
     if _sg is not None:
         _w_over["solve_group"] = int(_sg)
-    for _k in ("implicit_ground_flux", "fallback_from_last_iterate"):
+    for _k in ("implicit_ground_flux", "fallback_from_last_iterate",
+               "compact_initial_passes", "compact_batch_size", "retry_steps"):
         _v = getattr(config, f"land_canopy_{_k}", None)
         if _v is not None:
             _w_over[_k] = _v
@@ -2613,12 +2614,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             surface_scheme=cfg.surface_scheme._replace(**_w_over).validate())
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
         logger.info("  land canopy smoothing widths: RH cap %.3g, zeta cap %.3g; "
-                    "MOST iterations %d; solve group %d (0 = one batch); "
+                    "MOST iterations %d; solve group %d (0 = one batch); at most %d "
+                    "iterations, %d over all, then batches of %d (0 = all to the end), "
+                    "second attempt after %d CLM5-like steps (0 = none); "
                     "implicit ground flux %s; unconverged fallback %s",
                     cfg.surface_scheme.rh_cap_smoothing_width,
                     cfg.surface_scheme.zeta_cap_smoothing_width,
                     cfg.surface_scheme.most_n_iters,
-                    cfg.surface_scheme.solve_group,
+                    cfg.surface_scheme.solve_group, cfg.surface_scheme.max_iters,
+                    cfg.surface_scheme.compact_initial_passes, cfg.surface_scheme.compact_batch_size,
+                    cfg.surface_scheme.retry_steps,
                     "ON" if cfg.surface_scheme.implicit_ground_flux else "off",
                     "last iterate" if cfg.surface_scheme.fallback_from_last_iterate
                     else "cold state")
