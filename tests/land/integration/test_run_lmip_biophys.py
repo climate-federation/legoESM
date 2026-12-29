@@ -1082,7 +1082,7 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, snow):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
     year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
-    forest cleared at New Year, layers of snow)."""
+    forest cleared at New Year, rain on the leaves or layers of snow)."""
     import json
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
@@ -1094,7 +1094,7 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
             "physics.compact_batch_size=8", "physics.compact_initial_passes=2", "land_use_change.scheme=clearing",
-            f"physics.snow_scheme={snow}",
+            f"physics.snow_scheme={snow}", f"physics.interception={'true' if snow == 'single' else 'false'}",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
             "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
@@ -1109,6 +1109,8 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
     fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
     assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol", "product_C_decade"} <= set(fields)
     assert ({"snow_ice_layers", "snow_T_layers"} <= set(fields)) == (snow == "layered")
+    if snow == "single":                   # the file handed over the rain on the leaves
+        assert np.load(first)["W_canopy"].max() > 0.01
     if snow == "layered":                  # the file handed over a pack partly wet, with its own profile
         pack = {k: np.load(first)[f"snow_{k}_layers"] for k in ("ice", "liq", "T", "rho")}
         assert pack["ice"].sum(axis=1).max() > 10.0 and pack["liq"].max() > 0.1

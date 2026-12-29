@@ -269,6 +269,12 @@ def validate_config(data: dict) -> LMIPConfig:
             f"physics.snow_scheme={physics['snow_scheme']!r} not in {_SNOW_SCHEMES}")
     if physics["snow_scheme"] == "layered" and physics["land_mode"] != "multilayer":
         raise ValueError("physics.snow_scheme=layered needs land_mode multilayer")
+    # Leaves hold rain, which evaporates from them (CLM5's canopy water); off = all of it falls through.
+    physics.setdefault("interception", False)
+    if not isinstance(physics["interception"], bool):
+        raise ValueError(f"physics.interception must be a bool (got {physics['interception']!r})")
+    if physics["interception"] and (physics["land_mode"], physics["surface_scheme"]) != ("multilayer", "two_leaf_canopy"):
+        raise ValueError("physics.interception needs land_mode multilayer and surface_scheme two_leaf_canopy")
     # Retired selector keys fail loudly: silently ignoring them would run an
     # old calibrated config with the uncalibrated defaults.
     for _rk in _RETIRED_SELECTOR_KEYS:
