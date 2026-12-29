@@ -98,10 +98,13 @@ def needs_n_inact(microphysics_config) -> bool:
     return N_INACT_INFO in option_tracers(microphysics_config)
 
 
-def needs_host_omega(microphysics_config) -> bool:
-    """Whether the microphysics reads the dycore's own pressure velocity."""
-    scheme = getattr(microphysics_config, "scheme", None) or microphysics_config.microphysics
-    return scheme == "thompson" or needs_n_inact(microphysics_config)
+def needs_host_omega(config) -> bool:
+    """Whether a scheme reads the dycore's own pressure velocity (``config``: the
+    experiment's, or the microphysics' alone)."""
+    scheme = getattr(config, "scheme", None) or config.microphysics
+    return (scheme == "thompson" or needs_n_inact(config)
+            or getattr(config, "convection", None) in ("kain_fritsch", "kuo", "tiedtke")
+            or getattr(config, "turbulence", None) == "mynn25")
 
 
 def option_tracer_slots(microphysics_config) -> dict[str, int]:

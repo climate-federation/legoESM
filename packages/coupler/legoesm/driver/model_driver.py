@@ -24205,12 +24205,10 @@ class ModelDriver:
         FIX_DRY_MASS = cfg.dycore.fix_mass
         _dyn_model = (dycore_without_inner_mass_fixer(self.model)
                       if FIX_DRY_MASS else self.model)
-        from legoesm.grids.vertical import HybridSigmaPressureCoordinate
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
 
         _host_omega = None
-        if (self.physics.needs_host_omega and self._persistent_cgrid_active()
-                and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
+        if self.physics.needs_host_omega and self._persistent_cgrid_active():
             @jax.jit
             def _host_omega(state):
                 return _dyn_model.host_pressure_velocity(facewind_to_cgrid(state), DT)

@@ -318,7 +318,7 @@ class PhysicsPipeline:
         self.land_albedo_config = LandAlbedoConfig()
         self.micro_fn = micro_fn
         self.option_tracers = ()  # set by build_physics_pipeline
-        self.needs_host_omega = False  # as well: the microphysics reads the dycore's omega
+        self.needs_host_omega = False  # as well: a scheme reads the dycore's omega
         self.micro_config = micro_config
         # ``dynamic_albedo``: zenith-angle-dependent ocean albedo
         # (Briegleb 1992 via ``legoesm.surface_albedo.ocean_albedo``)
@@ -1187,11 +1187,17 @@ class PhysicsPipeline:
             native_land_exchange=native_land_exchange,
         )
 
-    def _resolved_omega(self, u, v, p_s, ncol, nlev, winds_on_t_grid, who):
-        """Resolved omega [Pa/s, (ncol, nlev)] by full sigma continuity, for
-        the WRF ports (Tiedtke's omega, Thompson's w); refuses what it cannot
+    def _resolved_omega(self, u, v, p_s, ncol, nlev, winds_on_t_grid, who,
+                        host_omega=None):
+        """Resolved omega = Dp/Dt [Pa/s, (ncol, nlev)] at the full levels.
+
+        ``host_omega``, the dycore's own, wins: from cell-centre winds the
+        grid scale of the lat-lon C-grid is lost (#ISSUE).  A caller without
+        one gets full sigma continuity, which refuses what it cannot
         diagnose (staggered winds, hybrid coordinate, grid without a
         divergence operator)."""
+        if host_omega is not None:
+            return host_omega.reshape(ncol, nlev)
         from legoesm.atmosphere.physics.convection.integration import (
             diagnose_omega_columns_hydrostatic,
         )
@@ -1201,7 +1207,8 @@ class PhysicsPipeline:
         if isinstance(self._sigma_coord, HybridSigmaPressureCoordinate):
             raise ValueError(
                 f"{who} needs omega, which is diagnosed by PURE-sigma "
-                "continuity; a hybrid coordinate would get a wrong omega")
+                "continuity; on a hybrid coordinate pass the dycore's native "
+                "pressure velocity (host_omega)")
         omega = (None if self._grid is None else
                  diagnose_omega_columns_hydrostatic(
                      u, v, p_s, self._grid, self._sigma_coord, ncol, nlev,
@@ -1237,10 +1244,9 @@ class PhysicsPipeline:
                             icon_turb_state=None, qc_sgs=None):
         """Convection + microphysics + BL exchange with held radiation.
 
-        KNOWN DIFFERENCE (sigma): continuity-derived w, not resolved.
-        KNOWN DIFFERENCE (hybrid lat-lon and cube ICON options): native pressure
-        velocity converted to w, not resolved. ``host_omega`` is the dycore's
-        full-level pressure velocity [Pa/s] on the physics grid.
+        KNOWN DIFFERENCE: the schemes that read w get the pressure velocity
+        converted to it, not the resolved w. ``host_omega`` is the dycore's
+        full-level pressure velocity Dp/Dt [Pa/s] on the physics grid.
 
         ``sundqvist_prev`` (microphysics='sundqvist' only): the previous
         step's gscond carry ``{"zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"}``,
@@ -1381,6 +1387,7 @@ class PhysicsPipeline:
         from legoesm.atmosphere.physics._shared import (
             compute_heights_from_sigma,
             compute_moisture_convergence,
+            diagnose_grid_w_from_omega,
             moisture_convergence_supported,
         )
 
@@ -1446,7 +1453,11 @@ class PhysicsPipeline:
 
         w_grid_col = None
         if _ctr.is_w_grid_consumer or _ctr.is_simple_mc_consumer:
-            if (self._grid is not None and self._sigma_coord is not None
+            if host_omega is not None:
+                w_grid_col = diagnose_grid_w_from_omega(
+                    ad.flatten_3d(host_omega), T_col, p_full_col, q_v_col,
+                ).astype(T_col.dtype)
+            elif (self._grid is not None and self._sigma_coord is not None
                     and _winds_on_t_grid):
                 w_grid_col = diagnose_w_grid_columns_hydrostatic(
                     u, v, p_s, self._grid, self._sigma_coord,
@@ -1715,7 +1726,7 @@ class PhysicsPipeline:
                         "as None")
                 _omega = self._resolved_omega(
                     u, v, p_s, ad.ncol, nlev, _winds_on_t_grid,
-                    "convection='tiedtke'")
+                    "convection='tiedtke'", host_omega)
                 _z_full, _ = compute_heights_from_sigma(
                     T_col, p_half_col, q_v_col)
                 conv_out, conv_prog_out = self.convection_fn(
@@ -1953,9 +1964,6 @@ class PhysicsPipeline:
             else:
                 _sq_kw = self._sundqvist_kwargs(ad, q_i, cell_area,
                                                 sundqvist_prev)
-                from legoesm.atmosphere.physics._shared import (
-                    diagnose_grid_w_from_omega,
-                )
                 from legoesm.atmosphere.physics.microphysics.config import (
                     ThompsonConfig,
                 )
@@ -1966,22 +1974,12 @@ class PhysicsPipeline:
                     option_tendency,
                     require_thompson_tracers,
                 )
-                def continuity_w(who):
+                def option_w():
                     return diagnose_grid_w_from_omega(
                         self._resolved_omega(
-                            u, v, p_s, ad.ncol, nlev, _winds_on_t_grid, who),
+                            u, v, p_s, ad.ncol, nlev, _winds_on_t_grid,
+                            f"microphysics={self._micro_scheme!r}", host_omega),
                         T_col, p_full_col, q_v_col)
-
-                def option_w():
-                    from legoesm.grids.vertical import HybridSigmaPressureCoordinate
-                    if isinstance(self._sigma_coord, HybridSigmaPressureCoordinate):
-                        if host_omega is None:
-                            raise ValueError(
-                                f"microphysics={self._micro_scheme!r} on a hybrid grid "
-                                "requires the dycore's native pressure velocity (host_omega)")
-                        return diagnose_grid_w_from_omega(
-                            ad.flatten_3d(host_omega), T_col, p_full_col, q_v_col)
-                    return continuity_w(f"microphysics={self._micro_scheme!r}")
 
                 if self.option_tracers:
                     names = tuple(t.name for t in self.option_tracers)
@@ -2667,7 +2665,8 @@ class PhysicsPipeline:
                         z_full=_zf_m, z_half=_zh_m)
                     _turb_kwargs.update(self._mynn_kwargs(
                         ad, nlev, u, v, p_s, T_col, p_full_col, q_v_col, q_c,
-                        q_i, cell_area, _winds_on_t_grid, mynn_initflag))
+                        q_i, cell_area, _winds_on_t_grid, mynn_initflag,
+                        host_omega))
                 if self.column_mesh is not None:
                     _turb_kwargs = self._shard_col_tree(_turb_kwargs, ad.ncol)
                 turb_out, _energy_new = self.turbulence_fn(**_turb_kwargs)
@@ -3120,16 +3119,13 @@ class PhysicsPipeline:
         )
 
     def _mynn_kwargs(self, ad, nlev, u, v, p_s, T_col, p_full_col, q_v_col,
-                     q_c, q_i, cell_area, winds_on_t_grid, initflag):
+                     q_c, q_i, cell_area, winds_on_t_grid, initflag, host_omega):
         """WRF MYNN-EDMF lane inputs on the pipeline (as the hydrostatic
-        bridge's ``mynn_lane_kwargs``): w from full sigma-continuity omega,
+        bridge's ``mynn_lane_kwargs``): w from :meth:`_resolved_omega`,
         q_c (required), q_i (None = no ice), dx from the cell area, xland
         from the land fraction (None = water), the static initflag."""
-        from legoesm.atmosphere.physics.convection.integration import (
-            diagnose_omega_columns_hydrostatic)
         from legoesm.atmosphere.physics._shared import (
             diagnose_grid_w_from_omega)
-        from legoesm.grids.vertical import HybridSigmaPressureCoordinate
         if not isinstance(initflag, bool):
             raise ValueError(
                 "turbulence='mynn25' needs build_step_unified(mynn_initflag="
@@ -3138,21 +3134,8 @@ class PhysicsPipeline:
             raise ValueError(
                 "turbulence='mynn25' returns a cloud-water tendency; this "
                 "pipeline call carries no q_c")
-        if not winds_on_t_grid:
-            raise ValueError(
-                "turbulence='mynn25' needs cell-centre winds for omega")
-        if isinstance(self._sigma_coord, HybridSigmaPressureCoordinate):
-            raise ValueError(
-                "turbulence='mynn25' needs w, diagnosed by PURE-sigma "
-                "continuity; a hybrid coordinate would get a wrong omega")
-        omega = (None if self._grid is None else
-                 diagnose_omega_columns_hydrostatic(
-                     u, v, p_s, self._grid, self._sigma_coord, ad.ncol, nlev,
-                     full_continuity=True))
-        if omega is None:
-            raise ValueError(
-                "turbulence='mynn25' needs the resolved vertical velocity, "
-                "diagnosed on the cubed-sphere and lat-lon grids only")
+        omega = self._resolved_omega(u, v, p_s, ad.ncol, nlev, winds_on_t_grid,
+                                     "turbulence='mynn25'", host_omega)
         area = self.grid_area if cell_area is None else cell_area
         if area is None:
             raise ValueError(
