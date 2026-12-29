@@ -12,12 +12,9 @@ from __future__ import annotations
 
 import jax
 
+from legoesm.core.operators_latlon import meridional_flux_difference
 from legoesm.grids.latlon import LatLonGrid
-from legoesm.grids.halo_latlon import (
-    pad_halo_latlon_3d,
-    pad_halo_latlon_vector_3d,
-    pad_halo_vector_latlon_3d,
-)
+from legoesm.grids.halo_latlon import pad_halo_latlon_3d
 
 
 # ==============================================================================
@@ -84,10 +81,10 @@ def divergence_3d(u_3d: jax.Array, v_3d: jax.Array, grid: LatLonGrid) -> jax.Arr
     flux_x = u_3d * (grid.dy * 0.5)[:, None, None]
     flux_y = v_3d * (grid.dx * 0.5)[:, :, None]
 
-    flux_x_pad, flux_y_pad = pad_halo_vector_latlon_3d(flux_x, flux_y)
+    flux_x_pad = pad_halo_latlon_3d(flux_x)
 
     d_flux_x = flux_x_pad[1:-1, 2:] - flux_x_pad[1:-1, :-2]
-    d_flux_y = flux_y_pad[2:, 1:-1] - flux_y_pad[:-2, 1:-1]
+    d_flux_y = meridional_flux_difference(flux_y)
 
     return (d_flux_x + d_flux_y) / (2.0 * grid.area[:, :, None])
 
@@ -107,11 +104,10 @@ def vorticity_3d(u_3d: jax.Array, v_3d: jax.Array, grid: LatLonGrid) -> jax.Arra
     v_metric = v_3d * (grid.dy * 0.5)[:, None, None]
     u_metric = u_3d * (grid.dx * 0.5)[:, :, None]
 
-    v_pad = pad_halo_latlon_vector_3d(v_metric)
-    u_pad = pad_halo_latlon_vector_3d(u_metric)
+    v_pad = pad_halo_latlon_3d(v_metric)
 
     dv_dx = v_pad[1:-1, 2:] - v_pad[1:-1, :-2]
-    du_dy = u_pad[2:, 1:-1] - u_pad[:-2, 1:-1]
+    du_dy = meridional_flux_difference(u_metric)
 
     return (dv_dx - du_dy) / (2.0 * grid.area[:, :, None])
 

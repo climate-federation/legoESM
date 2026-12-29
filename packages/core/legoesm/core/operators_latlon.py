@@ -18,9 +18,7 @@ import jax.numpy as jnp
 
 from legoesm.core.field import Field
 from legoesm.grids.latlon import LatLonGrid
-from legoesm.grids.halo_latlon import (
-    pad_halo_latlon, pad_halo_latlon_vector, pad_halo_vector_latlon,
-)
+from legoesm.grids.halo_latlon import pad_halo_latlon, zero_polar_lat_ends
 
 
 # ==============================================================================
@@ -78,6 +76,19 @@ def gradient(field: Field, grid: LatLonGrid) -> tuple[Field, Field]:
     return gradient_x(field, grid), gradient_y(field, grid)
 
 
+def meridional_flux_difference(flux):
+    """Twice the flux through the north side of each cell minus the south side.
+
+    ``flux``: wind times cell width at the cell centres.  A side has the mean
+    of its two cells; the side at a pole has no length and no flux.  (The
+    width changes sign across a pole as the wind does, so their product is
+    continued there without a sign change.)
+    """
+    padded = pad_halo_latlon(flux)[:, 1:-1]
+    sides = zero_polar_lat_ends(padded[1:] + padded[:-1])
+    return sides[1:] - sides[:-1]
+
+
 def divergence(u_field: Field, v_field: Field, grid: LatLonGrid) -> Field:
     """Compute horizontal divergence of a vector field on the sphere.
 
@@ -109,11 +120,11 @@ def divergence(u_field: Field, v_field: Field, grid: LatLonGrid) -> Field:
     flux_x = u * (grid.dy[:, None] * 0.5)  # (n_lat, n_lon)
     flux_y = v * (grid.dx * 0.5)            # (n_lat, n_lon), dx varies with lat
 
-    flux_x_pad, flux_y_pad = pad_halo_vector_latlon(flux_x, flux_y)
+    flux_x_pad = pad_halo_latlon(flux_x)
 
     # Centered differences of fluxes
     d_flux_x = flux_x_pad[1:-1, 2:] - flux_x_pad[1:-1, :-2]  # d/dlon
-    d_flux_y = flux_y_pad[2:, 1:-1] - flux_y_pad[:-2, 1:-1]  # d/dlat
+    d_flux_y = meridional_flux_difference(flux_y)            # d/dlat
 
     # div = (d_flux_x + d_flux_y) / (2 * area)
     div_data = (d_flux_x + d_flux_y) / (2.0 * grid.area)
@@ -146,11 +157,10 @@ def curl_z(u_field: Field, v_field: Field, grid: LatLonGrid) -> Field:
     v_metric = v * (grid.dy[:, None] * 0.5)   # v * single-cell dy
     u_metric = u * (grid.dx * 0.5)             # u * single-cell dx (varies with lat)
 
-    v_pad = pad_halo_latlon_vector(v_metric)
-    u_pad = pad_halo_latlon_vector(u_metric)
+    v_pad = pad_halo_latlon(v_metric)
 
     dv_dx = v_pad[1:-1, 2:] - v_pad[1:-1, :-2]  # d/dlon
-    du_dy = u_pad[2:, 1:-1] - u_pad[:-2, 1:-1]  # d/dlat
+    du_dy = meridional_flux_difference(u_metric)  # d/dlat
 
     vort_data = (dv_dx - du_dy) / (2.0 * grid.area)
 

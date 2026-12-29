@@ -77,7 +77,7 @@ if TYPE_CHECKING:
     # it would make the low-level parallel layer depend UP on the ocean
     # component, which blocks component independence (see import-linter contracts).
 
-from legoesm.grids.halo_latlon import fold_pole_rows
+from legoesm.grids.halo_latlon import fold_pole_rows, turn_across_pole
 from legoesm.grids.latlon import build_uniform_latlon_grid_from_axes
 from legoesm.grids.polar_filter import (
     compute_polar_filter_mask,
@@ -627,107 +627,6 @@ def lon_scatter_full(full_field: jax.Array,
 # ============================================================================
 
 
-def _serial_pad_then_strip_lon(
-    field: jax.Array, halo: int, negate: bool,
-) -> jax.Array:
-    """Run the canonical serial ``pad_halo_latlon*`` then strip the lon halos.
-
-    Why this exists
-    ---------------
-    A naive 180° rotation via ``jnp.roll(field, n_lon//2, axis=1)`` does NOT
-    bit-reproduce serial ``pad_halo_latlon``.  The serial helper wrap-pads in
-    longitude first and only then rolls by ``data.shape[1] // 2 ==
-    (n_lon + 2*halo) // 2``; after slicing the interior lon columns the
-    result is an *aliased* halo that depends on ``halo``, not a clean
-    physical 180° rotation.  See ``tests/parallel/test_latlon_mpi_halo_serial.py``
-    for the concrete (4-cell) example.
-
-    To guarantee Stage-1+ produces bit-identical results to the serial
-    path under MPI, this helper delegates the lon-padding + fold + slice
-    to the canonical helper itself, then strips the lon halos so the
-    output has the rank-local lon shape.
-
-    This is also why we cannot fix the "physical correctness" question
-    here: changing the convention would diverge from the serial dycore.
-    That refactor belongs in a separate Stage-0.5 audit of the upstream
-    fold convention (tracked in CLAUDE.md follow-up debt).
-
-    Returns
-    -------
-    (south_halo, north_halo) : each shape (halo, n_lon[, nlev])
-        Ready for concatenation south of ``field[0]`` / north of
-        ``field[-1]``.
-    """
-    # IMPORTANT: call the *_local* helpers directly, NOT the
-    # backend-dispatched public ``pad_halo_latlon*``.  This helper
-    # runs INSIDE the MPI backend's pole-fold step, so calling the
-    # public dispatcher would re-enter the MPI path and recurse
-    # forever:
-    #   pad_halo_latlon (public)
-    #     → pad_halo_latlon_mpi   (MPI branch)
-    #       → exchange_halo_latlon
-    #         → _pole_fold_south / _north  (at boundary ranks)
-    #           → _serial_pad_then_strip_lon
-    #             → pad_halo_latlon (public, again!) ← recursion
-    # The fix: pole-fold uses the SERIAL implementation directly.
-    # That's what the docstring above promised; the early Stage 0
-    # version pre-dated the backend-dispatch refactor and called
-    # the dispatcher by accident.
-    from legoesm.grids.halo_latlon import (
-        pad_halo_latlon_local,
-        pad_halo_latlon_vector_local,
-        pad_halo_latlon_3d_local,
-        pad_halo_latlon_vector_3d_local,
-    )
-    if field.ndim == 2:
-        helper = (
-            pad_halo_latlon_vector_local if negate
-            else pad_halo_latlon_local
-        )
-        padded = helper(field, halo=halo)        # (n_lat + 2h, n_lon + 2h)
-        # Strip the lon halos to recover (halo, n_lon).
-        south = padded[:halo, halo:halo + field.shape[1]]
-        north = padded[-halo:, halo:halo + field.shape[1]]
-    elif field.ndim == 3:
-        helper = (
-            pad_halo_latlon_vector_3d_local if negate
-            else pad_halo_latlon_3d_local
-        )
-        padded = helper(field, halo=halo)        # (n_lat + 2h, n_lon + 2h, nlev)
-        south = padded[:halo, halo:halo + field.shape[1], :]
-        north = padded[-halo:, halo:halo + field.shape[1], :]
-    else:
-        raise ValueError(
-            f"_serial_pad_then_strip_lon: field.ndim must be 2 or 3, "
-            f"got {field.ndim}"
-        )
-    return south, north
-
-
-def _pole_fold_south(field: jax.Array, halo: int, negate: bool) -> jax.Array:
-    """South-pole halo, bit-identical to serial ``pad_halo_latlon*``
-    (stripped of lon halos).
-
-    Operates on ``field`` *without* lon padding — the helper internally
-    lon-pads, pole-folds the lon-padded data (matching serial's
-    ``(n_lon + 2*halo) // 2`` lon-shift), then strips the lon halos.
-    Returns shape ``(halo, n_lon[, nlev])``.
-
-    Stage-0 tests in ``tests/parallel/test_latlon_mpi_halo_serial.py``
-    pin this contract: ``exchange_halo_latlon(unpadded, ...)`` at a
-    pole-touching rank must equal serial
-    ``pad_halo_latlon(unpadded, halo)[:, halo:-halo]``.
-    """
-    south, _ = _serial_pad_then_strip_lon(field, halo, negate)
-    return south
-
-
-def _pole_fold_north(field: jax.Array, halo: int, negate: bool) -> jax.Array:
-    """North-pole halo — see :func:`_pole_fold_south`."""
-    _, north = _serial_pad_then_strip_lon(field, halo, negate)
-    return north
-
-
 # ----------------------------------------------------------------------------
 # Tripolar north fold (issue #353)
 # ----------------------------------------------------------------------------
@@ -831,7 +730,7 @@ def _north_halo_boundary(
             layout.fold, is_vector_u=is_vector_u, is_vector_v=is_vector_v,
         )
         return _fold_tripolar_north(field, halo, perm, sign)
-    return _pole_fold_north(field, halo, negate=is_vector_v)
+    return turn_across_pole(field[-halo:], negate=is_vector_u or is_vector_v)
 
 
 def exchange_halo_latlon(
@@ -847,7 +746,7 @@ def exchange_halo_latlon(
     using the same convention as
     :func:`legoesm.grids.halo_latlon.pad_halo_latlon`: mirror-reverse
     the first / last ``halo`` interior rows, shift by 180° in
-    longitude, sign-flip for vector ``v``.
+    longitude, sign-flip for vector components.
 
     Tripolar grids (issue #353): when ``layout.fold`` is active, the
     **northernmost** rank (``north_rank is None``) applies the
@@ -878,10 +777,9 @@ def exchange_halo_latlon(
         tripolar fold this selects ``perm_v`` + ``vector_sign_v``.
     is_vector_u : bool
         Whether the field is a zonal vector component (u-velocity).
-        Only meaningful at a tripolar fold, where u flips sign
-        (``perm_T`` + ``vector_sign_u``).  No effect on the atmospheric
-        pole-fold (zonal velocity does not flip there).  Mutually
-        exclusive with ``is_vector_v``.
+        At a tripolar fold u flips sign
+        (``perm_T`` + ``vector_sign_u``).  At a pole both components flip.
+        Mutually exclusive with ``is_vector_v``.
 
     Returns
     -------
@@ -912,7 +810,7 @@ def exchange_halo_latlon(
     # matters for serial smoke tests on the login node and for users
     # who haven't built the optional MPI stack.
     if layout.south_rank is None and layout.north_rank is None:
-        south_halo = _pole_fold_south(field, halo, negate=is_vector_v)
+        south_halo = turn_across_pole(field[:halo], negate=is_vector_u or is_vector_v)
         north_halo = _north_halo_boundary(
             field, halo, layout, is_vector_u, is_vector_v,
         )
@@ -947,7 +845,7 @@ def exchange_halo_latlon(
         )
         south_halo = recv_south.reshape((halo,) + trailing)
     else:
-        south_halo = _pole_fold_south(field, halo, negate=is_vector_v)
+        south_halo = turn_across_pole(field[:halo], negate=is_vector_u or is_vector_v)
 
     # ---- North halo ----
     if layout.north_rank is not None:
@@ -1332,8 +1230,7 @@ def pad_halo_latlon_mpi(
 
     # Step 2: lat halo — pole-fold the LON-PADDED data at boundary
     # ranks (matches serial ``pad_halo_latlon``'s lon-pad-then-fold
-    # order, so the pole-fold lon-shift is ``(n_lon + 2*halo) // 2``
-    # like serial does).  Interior partition cuts MPI sendrecv with
+    # order).  Interior partition cuts MPI sendrecv with
     # the neighbour rank.
     #
     # We do NOT call ``exchange_halo_latlon`` here because that
@@ -1349,10 +1246,6 @@ def pad_halo_latlon_mpi(
 
     # --- South halo ---
     if layout.south_rank is None:
-        # Pole-fold the lon-padded first ``halo`` rows.  Uses
-        # ``fold_pole_rows*`` whose lon-shift is ``data.shape[1] // 2``
-        # — for lon-padded input that's exactly ``(n_lon + 2*halo) // 2``
-        # which is the serial convention (2-D and 3-D alike).
         south_halo, _ = fold_pole_rows(lon_padded, halo, negate=is_vector_v)
     else:
         # MPI sendrecv with south neighbour — exchanges the
@@ -2382,7 +2275,7 @@ def pad_state_halos(state, layout: LatLonBandLayout, halo: int = 1):
     T_pad = exchange_halo_latlon(state.T, layout, halo, is_vector_v=False)
     p_s_pad = exchange_halo_latlon(state.p_s, layout, halo, is_vector_v=False)
     phis_pad = exchange_halo_latlon(state.phis, layout, halo, is_vector_v=False)
-    u_pad = exchange_halo_latlon(state.u, layout, halo, is_vector_v=False)
+    u_pad = exchange_halo_latlon(state.u, layout, halo, is_vector_u=True)
     v_pad = exchange_halo_latlon(state.v, layout, halo, is_vector_v=True)
 
     tracers_pad = {}
