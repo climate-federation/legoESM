@@ -3103,14 +3103,17 @@ def mg2_fall_speed_cap(species, rho, config):
     KNOWN DIFFERENCE from MG2, which sizes the number by the fastest level of the
     column, from 1e-18 kg/kg on: there the fall speed of a trace follows the size of
     a residue and jumps, the number with it, and then all tendencies of the column
-    (issue 3227).  The cap depends on the air density alone, so the number is a
-    smooth-edged function of the grid and the density
-    (:func:`output.fading_substep`) and no amount can move it.  The speeds stay
-    MG2's, and a number that is large enough for the cap is large enough for them.
-    More sub-steps mean a little more upwind mixing.  Measured on one production
-    physics call (642 columns; half an hour / five days after the start, rms of the
-    change over rms): temperature 0.03 / 0.65 %, snow 7.6 / 16 %, rain 40 / 7 %, cloud
-    ice 1.7 / 2.2 %, precipitation at the ground 0.4 / 0.3 %, its mean -0.1 %.  Mean
+    (issue 3227).  The cap depends on the air density alone, so no amount can move
+    the number; near a whole number :func:`output.fading_substep` smooths it.  (A
+    column with a non-finite speed still reports it; with sub-stepping off the
+    reported number is that of the actual speeds.)  The speeds stay MG2's, and a
+    number that is large enough for the cap is large enough for them.
+    More sub-steps mean more upwind mixing.  Measured on one production physics call
+    (642 columns; half an hour / five days after the start, rms of the change over
+    rms): temperature 0.03 / 0.65 %, snow 7.6 / 16 %, rain 40 / 7 %, cloud ice
+    1.7 / 2.2 %, precipitation at the ground 0.4 / 0.3 %, its mean -0.1 %.  Single
+    columns change by more, up to several times the rain they hold where a step makes
+    and drops much more than that (recorded in test_fall_substeps_from_cap).  Mean
     number for rain 42 instead of 6 / 15, for snow and ice 6 instead of 2 to 3.
     Graupel keeps MG2's number: its cap of 20 m/s asks for 91 sub-steps and moved the
     mean frozen precipitation of the later date by 18 %."""
