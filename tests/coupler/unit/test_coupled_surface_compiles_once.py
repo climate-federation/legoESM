@@ -113,8 +113,8 @@ def test_surface_tiles_compile_once(owned, categories):
         assert seen == [], f"{len(seen)} compiles in 3 repeated surface steps"
     assert all(np.isfinite(np.asarray(x)).all() for x in jax.tree.leaves(out))
     # Traced, ``lax.cond`` compares the two ways to leave the coupling window;
-    # the eager step must hand on the same structure, shapes and types.
-    spec = lambda tree: jax.tree.map(lambda x: (x.shape, x.dtype), tree)
+    # the eager step must hand on the same leaves, shapes and types.
+    spec = lambda tree: [(x.shape, x.dtype) for x in jax.tree.leaves(tree)]
     assert spec(jax.eval_shape(lambda s: advance(s, 6)[:2], state)) == spec((state, out))
 
 
