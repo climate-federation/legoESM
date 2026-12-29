@@ -485,11 +485,11 @@ def test_canopy_options_reach_the_run(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("land, scheme, unread", [
     ("multilayer", "two_leaf_canopy", ["soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"]),
-    ("multilayer", "simple_seb", []),
+    ("multilayer", "simple_seb", ["alpha_veg_tropics", "snow_zenith_b"]),
     ("slab", "simple_seb", ["alpha_snow_max", "soil_dry_albedo_boost", "alpha_veg_tropics", "snow_zenith_b"])])
 def test_brightness_that_changes_nothing_is_named(tmp_path, land, scheme, unread):
-    """The two-leaf canopy's ground takes its colour from the surface map and its snow does not see the sun's height;
-    the slab reads nothing of the block."""
+    """The multilayer land takes colours from the surface map and its snow does not see the sun's height; SimpleSEB reads
+    how much dry soil brightens, the two-leaf canopy does not; the slab reads nothing of the block."""
     import warnings as _w
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))

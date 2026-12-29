@@ -538,11 +538,12 @@ def build_physics(args):
     # values were validated by lmip_config.validate_config.
     _land_albedo = LandAlbedoConfig()._replace(
         **{k: float(v) for k, v in (args.albedo or {}).items()})
-    # The slab reads nothing of this block.  Under the two-leaf canopy only its snow
-    # reaches the light that is absorbed, without the sun's height: the ground takes its
-    # colour, wet or dry, from the surface map.
-    _unread = [k for k in args.albedo or {} if args.land_mode == "slab" or (
-        isinstance(surf, CanopyConfig) and k.startswith(("alpha_veg", "veg_", "soil_dry", "snow_zenith")))]
+    # The slab reads nothing of this block.  The multilayer land takes the colour of plants
+    # and ground from the surface map and gives snow no account of the sun's height; under
+    # the two-leaf canopy the map also says how much dry soil brightens.
+    _inert = ("",) if args.land_mode == "slab" else ("alpha_veg", "veg_", "snow_zenith") + (
+        ("soil_dry",) if isinstance(surf, CanopyConfig) else ())
+    _unread = [k for k in args.albedo or {} if k.startswith(_inert)]
     if _unread:
         warnings.warn(f"physics.albedo: {', '.join(_unread)} change nothing with land_mode={args.land_mode} "
                       f"and surface_scheme={args.surface_scheme}", RuntimeWarning, stacklevel=2)
