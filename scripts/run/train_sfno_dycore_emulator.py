@@ -66,6 +66,7 @@ import os
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import equinox as eqx
@@ -77,7 +78,7 @@ N_STATIC = 3  # surface height, sin(lat), cos(lat)
 WIND_SCALARS = ("inputs", "both")
 # the settings that say what a network's weights mean
 NETWORK = ("embed_dim", "n_blocks", "spectral_weights", "precision", "full_truncation",
-           "wind_scalars", "carry_hours", "stages")
+           "wind_scalars", "carry_hours", "stages", "vector_channels")
 # two stages: highest degree (470 km) at which the forces act in the semi-Lagrangian step
 FORCE_DEGREE = 85
 # Environment switches that change how the transforms are summed; part of the
@@ -486,6 +487,26 @@ def cast_precision(tree, precision):
         if eqx.is_array(a) and jnp.issubdtype(a.dtype, jnp.floating) else a, tree)
 
 
+def vector_pairs(stats, keep, n_state, run):
+    """The wind (and with ``carry_hours`` its carried change) in the network's input
+    and output, over the size of its two components at each level."""
+    from legoesm.ml.vector_sfno import VectorPairs
+    n, at = (n_state - 1) // 6, {c: i for i, c in enumerate(keep)}
+
+    def pairs(first, std, mean, place):
+        size = np.sqrt((std[:n] ** 2 + std[n:] ** 2) / 2.0)
+        return VectorPairs(*(tuple(place(first + k + o) for k in range(n)) for o in (0, n)),
+                           *(tuple((a / size).tolist()) for a in (std[:n], std[n:],
+                                                                  mean[:n], mean[n:])))
+    mean, std = (a[1:1 + 2 * n] for a in normalisation(stats))
+    shown, out = pairs(1, std, mean, at.get), pairs(1, std, 0.0 * mean, int)
+    if run.get("carry_hours"):
+        first = n_state + N_STATIC + 4 * n * bool(run.get("wind_scalars")) + 2 * n
+        std = stats["carried_std"][2 * n:4 * n]
+        shown = VectorPairs(*(a + b for a, b in zip(shown, pairs(first, std, 0.0 * std, at.get))))
+    return shown, out
+
+
 def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=None):
     """``(model, optimizer)`` of the run recorded in ``run`` (run.json), the
     model in the run's precision; ``const`` = indices of the constant input
@@ -525,7 +546,12 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
           f"batch {run['batch_size']} seed {run['seed']} precision {run['precision']}",
           flush=True)
     # same initial weights in either precision (drawn in double, then cast)
-    net, more = SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), {}
+    make = SFNO
+    if run.get("vector_channels"):
+        from legoesm.ml.vector_sfno import VectorSFNO
+        make = partial(VectorSFNO, n_vector=run["vector_channels"], **dict(zip(
+            ("pairs_in", "pairs_out"), vector_pairs(stats, keep, n_state, run))))
+    net, more = make(config, grid, key=jax.random.PRNGKey(run["seed"])), {}
     if stages == 2:
         # a small first guess: the step towards a random one would be far out of range
         net = eqx.tree_at(lambda m: (m.decoder.weight, m.decoder.bias), net,
@@ -649,6 +675,9 @@ def main(argv=None):
                     help="2: half of the blocks make a first guess, the other half corrects it and "
                     "also sees a semi-Lagrangian step towards it (needs --carry-hours); the training "
                     "loss is the sum of both errors, the validation loss the final one")
+    ap.add_argument("--vector-channels", type=int, default=None,
+                    help="model-level data, one stage: this many pairs of the network's channels "
+                    "are horizontal vectors, so that its layers hold gradient, curl and divergence")
     ap.add_argument("--hold-constant-inputs", action="store_true",
                     help="the data also hold starts the core has already run: there the state "
                     "channels that are constant over the statistics (the vertical wind of ERA5 "
@@ -708,6 +737,8 @@ def main(argv=None):
             raise SystemExit("--wind-scalars, --carry-hours: the data's rows do not run as the grid's")
     if args.stages == 2 and (args.carry_hours is None or args.n_blocks % 2):
         raise SystemExit("--stages 2 needs --carry-hours and an even --n-blocks")
+    if args.vector_channels and ("ak_pa" not in static.files or args.stages != 1):
+        raise SystemExit("--vector-channels: for model-level data and one stage")
     extra = extra_inputs(vars(args), static, grid.weights.dtype)
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):
@@ -771,7 +802,8 @@ def main(argv=None):
                   k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
                             "wind_scalars", "carry_hours", "hold_constant_inputs",
-                            "start_from", "learning_rate", "own_starts") or v)
+                            "start_from", "learning_rate", "own_starts",
+                            "vector_channels") or v)
               if (k, v) != ("stages", 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],

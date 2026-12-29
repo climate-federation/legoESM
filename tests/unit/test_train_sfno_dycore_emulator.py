@@ -763,6 +763,38 @@ def test_extra_input_runs_resume_and_are_recorded(native_data, data, tmp_path, m
         trainer.main(_args(root, tmp_path / "d", 1, *flag, "--carry-hours", "6"))
 
 
+@pytest.mark.parametrize("more", [(), ("--wind-scalars", "both", "--carry-hours", "3")])
+def test_vector_channels_hold_the_wind_and_resume(native_data, data, tmp_path, more):
+    root, _ = native_data
+    flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex",
+            "--embed-dim", "6", "--vector-channels", "2", *more)
+    out = tmp_path / "run"
+    trainer.main(_args(root, out, 2, *flag))
+    model, grid, static, stats, extra = _network(root, out)
+    assert json.loads((out / "run.json").read_text())["vector_channels"] == 2
+    x, y = trainer.load_pair(root / "1957-06-01T06.zarr")
+    shown = trainer.make_features(stats, static, 0, extra, grid)(x, y)[0][..., np.array(model.keep)]
+    p, state = model.net.pairs_in, trainer.unpack_native(x.astype(np.float64))
+    winds = [(state["u"], state["v"], stats["std"][1:1 + 2 * KM])]
+    if more:
+        moved = extra["carried_std"](grid, state)[..., 2 * KM:4 * KM]
+        winds.append((moved[..., :KM], moved[..., KM:], stats["carried_std"][2 * KM:4 * KM]))
+    assert len(p.east) == len(p.north) == KM * len(winds)
+    for k, (u, v, std) in enumerate(winds):     # both components over one size per level
+        size, at = np.sqrt((std[:KM] ** 2 + std[KM:] ** 2) / 2), slice(k * KM, (k + 1) * KM)
+        for want, i, scale, offset in ((u, p.east, p.east_scale, p.east_offset),
+                                       (v, p.north, p.north_scale, p.north_offset)):
+            got = shown[..., np.array(i[at])] * np.array(scale[at]) + np.array(offset[at])
+            np.testing.assert_allclose(got, want / size, atol=1e-5)
+    whole = (out / "metrics.jsonl").read_text()
+    (out / "epoch_0001.eqx").unlink()
+    trainer.main(_args(root, out, 2, *flag, "--resume"))
+    loss = lambda text: [json.loads(q)["train_loss"] for q in text.splitlines()]  # noqa: E731
+    assert loss(whole) == loss((out / "metrics.jsonl").read_text())
+    with pytest.raises(SystemExit, match="model-level"):
+        trainer.main(_args(data[0], tmp_path / "b", 1, "--vector-channels", "2"))
+
+
 def test_the_length_of_every_forecast_counts(native_data, tmp_path):
     stores = sorted(native_data[0].glob("*.zarr"))
     assert trainer.step_hours(stores) == 3.0
