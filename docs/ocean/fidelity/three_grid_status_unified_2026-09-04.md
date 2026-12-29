@@ -3,6 +3,8 @@
 Arms: tripole=trp_unified180, MPAS=mpas_unified_180d, FESOM=fesom_b5_d90. All three carry the SI3 lead-heat budget (SST min -1.8 C, zero supercooled cells).
 Supersedes threegrid_table_2026-09-04.md, whose tripole/MPAS arms predated that fix (SST to -10 C under ice).
 
+**Known defect in the tripole column (30 December 2026):** the arm predates the change of 11 September, so it most likely ran with centred GM/Redi, which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). The effect on this table is not measured.
+
 ## SST — global rmse / bias vs NEMO, and grid-vs-grid rmse
 | day | tripole | MPAS | FESOM | trp-MPAS | trp-FESOM | MPAS-FESOM |
 |---|---|---|---|---|---|---|
