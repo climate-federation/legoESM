@@ -581,12 +581,13 @@ def test_restart_round_trips_the_canopy_snow_store_and_old_files_start_empty(tmp
     np.testing.assert_array_equal(np.asarray(m.W_canopy_snow), np.zeros(_N))
 
 
-def test_restart_refuses_to_discard_canopy_snow(tmp_path):
+@pytest.mark.parametrize("store", ["W_canopy_snow", "W_canopy"])
+def test_restart_refuses_to_discard_water_on_leaves(tmp_path, store):
     from legoesm.land.restart import (
         load_land_restart, merge_land_restart_into_template, save_land_restart)
     cfg = _cfg(True)
     st = init_multilayer_land_state(_N, cfg, T_init=262.0)._replace(
-        W_canopy_snow=jnp.asarray([3.0, 0.0, 0.0]))
+        W_canopy=None)._replace(**{store: jnp.asarray([3.0, 0.0, 0.0])})
     save_land_restart(tmp_path / "on.npz", st, land_mode="multilayer", t_end_s=0.0,
                       n_steps_completed=0, soil_grid=cfg.soil_grid)
     ld, _ = load_land_restart(tmp_path / "on.npz", expected_land_mode="multilayer",
@@ -596,8 +597,8 @@ def test_restart_refuses_to_discard_canopy_snow(tmp_path):
         merge_land_restart_into_template(ld, off)
     # an EMPTY store carries no mass and merges into the switch-off run
     m = merge_land_restart_into_template(
-        ld._replace(W_canopy_snow=jnp.zeros(_N)), off)
-    assert m.W_canopy_snow is None
+        ld._replace(**{store: jnp.zeros(_N)}), off)
+    assert getattr(m, store) is None
 
 
 def test_canopy_sublimation_not_split_onto_dry_bare_soil():

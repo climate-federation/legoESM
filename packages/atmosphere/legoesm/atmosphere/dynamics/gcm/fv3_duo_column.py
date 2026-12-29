@@ -213,7 +213,10 @@ class FV3DuoColumnModel:
         self._phis = (np.zeros(self.mesh.nCells) if hs6 is None else
                       self._columns(np.stack([np.asarray(hs6[t])[ci, ci]
                                               for t in range(6)])))
-        # FV3 p = ak + bk*ps [Pa]; the coordinate's A is ak/p_ref
+        # FV3 p = ak + bk*ps [Pa]; the coordinate's A is ak/p_ref.  Its
+        # layer pressure is the arithmetic mean of the interfaces (CAM's
+        # pmid), not FV3's delp/dln(p): KNOWN DIFFERENCE from the closed
+        # lane's Kessler, see kessler_tendencies_sixface_jax
         self.sigma_coord = create_hybrid_coordinate(
             self.km, np.asarray(dyn.ak) / constants.p_ref, np.asarray(dyn.bk),
             p_ref=constants.p_ref, dtype=jnp.float64)
@@ -721,11 +724,12 @@ class FV3DuoColumnModel:
 
     def apply_column_physics(self, bundle, dt, physics_fn):
         """Apply stateless microphysics to the closed lane's stepped bundle."""
-        fn = self._post_fns.get(physics_fn)
+        key = (physics_fn, "bundle")     # step() keeps its own under physics_fn
+        fn = self._post_fns.get(key)
         if fn is None:
             fn = jax.jit(lambda b, step: self._physics_and_apply(
                 b, step, physics_fn, None, None)[0].native)
-            self._post_fns[physics_fn] = fn
+            self._post_fns[key] = fn
         return fn(bundle, dt)
 
     def _option_pressure_velocity(self, faces, cols):

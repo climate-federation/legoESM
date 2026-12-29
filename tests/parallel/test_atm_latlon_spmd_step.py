@@ -380,7 +380,7 @@ def test_atm_latlon_spmd_as83_sigma_tracer_step_matches_serial():
 
 
 @pytest.mark.parametrize("hybrid", [False, True])
-def test_atm_latlon_spmd_as83_tendency_matches_serial_fp32(hybrid):
+def test_atm_latlon_spmd_as83_tendency_matches_serial_fp32(hybrid, float32_policy):
     """fp32 state on the (fp32, default-policy) grid at production amplitude:
     the 4-band as83 tendency equals serial to a few fp32 ulps (measured
     bit-exact) on every row --

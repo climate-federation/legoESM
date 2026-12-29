@@ -325,6 +325,16 @@ land_canopy_plant_constants: clm5
 # 0.27 K; worse: evaporation 1.8 and 2.0 W/m2, photosynthesis 0.27 and 0.42 gC/m2/day
 # (our leaves' capacity is higher than the original's, which dim leaves had hidden).
 land_canopy_sw_scheme: clm5
+# Leaves: ten iterations of our solver as in production, five over all columns and the rest
+# in batches; those still without a solution then take 40 steps as CLM5's leaf iteration
+# does (its limit) and try again.  Land alone, ten July days under the original's own
+# weather, ten iterations alone | 60 | this: solves without a solution 3.5 | 0.6 | 0.07 %,
+# solves giving off more than 800 W/m2 13906 | 538 | 33 of 2.25 million, sensible heat
+# against the original's over 715 pure land cells rms 13.4 | 13.0 | 13.0 W/m2.
+land_canopy_max_iters: 10
+land_canopy_compact_initial_passes: 5
+land_canopy_compact_batch_size: 1024
+land_canopy_retry_steps: 40
 # Latent heats as CLM5's constants (their values at freezing).  Taken at the surface's
 # temperature they are 2.4 % lower over tropical land in July 1979: from the same water the
 # air there got 1.5 W/m2 less latent heat than the original's.

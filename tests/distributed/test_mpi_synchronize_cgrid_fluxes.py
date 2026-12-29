@@ -111,6 +111,26 @@ class TestSynchronizeCgridFluxesMPI:
                 err_msg=f"rank{rank} fy face{f} diverged",
             )
 
+    def test_flux_divergence_owned_faces_match(self):
+        """``fv_flux_divergence`` with its shared panel-edge fluxes (sea ice)."""
+        from legoesm.core.operators_fv import fv_flux_divergence
+
+        topo, rank = _build_face_only_topology()
+        n = 8
+        grid = create_cubed_sphere(n, dtype=jnp.float64)
+        rng = np.random.default_rng(3319)
+        ice = jnp.asarray(np.where(rng.random((6, n, n)) < 0.5, 0.0, rng.random((6, n, n))))
+        u, v = (jnp.asarray(rng.uniform(-1.0, 1.0, (6, n, n))) for _ in range(2))
+
+        set_halo_backend("local")
+        ref = fv_flux_divergence(ice, u, v, grid, dt=1e5)
+        set_halo_backend("mpi", topo)
+        got = fv_flux_divergence(ice, u, v, grid, dt=1e5)
+        for f in topo.local_face_ids:
+            np.testing.assert_allclose(
+                np.asarray(got)[f] / np.abs(ref).max(), np.asarray(ref)[f] / np.abs(ref).max(),
+                rtol=0, atol=1e-13, err_msg=f"rank{rank} face{f} diverged")
+
     def test_with_polar_sign_flip_edges(self):
         """Verify the ``_FLUX_SIGN_FLIP_EDGES`` table applies under MPI.
 

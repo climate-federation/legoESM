@@ -2599,7 +2599,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     _sg = getattr(config, "land_canopy_solve_group", None)
     if _sg is not None:
         _w_over["solve_group"] = int(_sg)
-    for _k in ("implicit_ground_flux", "fallback_from_last_iterate"):
+    for _k in ("implicit_ground_flux", "fallback_from_last_iterate",
+               "compact_initial_passes", "compact_batch_size", "retry_steps"):
         _v = getattr(config, f"land_canopy_{_k}", None)
         if _v is not None:
             _w_over[_k] = _v
@@ -2613,12 +2614,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             surface_scheme=cfg.surface_scheme._replace(**_w_over).validate())
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
         logger.info("  land canopy smoothing widths: RH cap %.3g, zeta cap %.3g; "
-                    "MOST iterations %d; solve group %d (0 = one batch); "
+                    "MOST iterations %d; solve group %d (0 = one batch); at most %d "
+                    "iterations, %d over all, then batches of %d (0 = all to the end), "
+                    "second attempt after %d CLM5-like steps (0 = none); "
                     "implicit ground flux %s; unconverged fallback %s",
                     cfg.surface_scheme.rh_cap_smoothing_width,
                     cfg.surface_scheme.zeta_cap_smoothing_width,
                     cfg.surface_scheme.most_n_iters,
-                    cfg.surface_scheme.solve_group,
+                    cfg.surface_scheme.solve_group, cfg.surface_scheme.max_iters,
+                    cfg.surface_scheme.compact_initial_passes, cfg.surface_scheme.compact_batch_size,
+                    cfg.surface_scheme.retry_steps,
                     "ON" if cfg.surface_scheme.implicit_ground_flux else "off",
                     "last iterate" if cfg.surface_scheme.fallback_from_last_iterate
                     else "cold state")
@@ -3682,11 +3687,11 @@ class ModelDriver:
         # the restored snow water, as a land IC without layers does (user
         # 2026-10-06), once the rest of the state is restored (below).
         _land_cfg = getattr(getattr(self, "physics", None), "land_ml_cfg", None)
-        _seed_pack = (got != expected and (expected - got) == _snow_layer_fields
-                      and _land_cfg is not None)
+        _no_layers = bool(_snow_layer_fields) and (expected - got) == _snow_layer_fields
+        _seed_pack = _no_layers and _land_cfg is not None
         if _seed_pack:
             expected = expected - _snow_layer_fields
-        if got != expected and (expected - got) == _snow_layer_fields:
+        elif _no_layers:
             raise ValueError(
                 "This checkpoint was written with the BULK snowpack but the run "
                 "selects land_snow_scheme='layered'; it carries no snow-layer "
@@ -24205,12 +24210,10 @@ class ModelDriver:
         FIX_DRY_MASS = cfg.dycore.fix_mass
         _dyn_model = (dycore_without_inner_mass_fixer(self.model)
                       if FIX_DRY_MASS else self.model)
-        from legoesm.grids.vertical import HybridSigmaPressureCoordinate
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
 
         _host_omega = None
-        if (self.physics.needs_host_omega and self._persistent_cgrid_active()
-                and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
+        if self.physics.needs_host_omega and self._persistent_cgrid_active():
             @jax.jit
             def _host_omega(state):
                 return _dyn_model.host_pressure_velocity(facewind_to_cgrid(state), DT)

@@ -20,6 +20,12 @@ from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
 from legoesm.ocean.state import LatLonCGridOceanConfig
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
 
+# an RK3 card must name how the slow forcing is averaged over depth;
+# "min_rule_live" is what the euler default uses
+RK3 = LatLonCGridOceanConfig.from_flat(
+    momentum_time_integrator="rk3",
+    barotropic_slow_forcing_depth_evaluation="min_rule_live")
+
 
 @pytest.fixture
 def pieces():
@@ -58,7 +64,7 @@ def test_invalid_rejected(pieces):
 def test_rk3_finite_output(pieces):
     grid, z_coord, state = pieces
     model = LatLonCGridOceanModel(
-        grid, z_coord, LatLonCGridOceanConfig.from_flat(momentum_time_integrator="rk3"))
+        grid, z_coord, RK3)
     s = state
     for _ in range(5):
         s = model.step(s, dt=600.0)
@@ -84,7 +90,7 @@ def test_rk3_differs_from_euler(pieces):
     grid, z_coord, state = pieces
     eul = LatLonCGridOceanModel(grid, z_coord, LatLonCGridOceanConfig.from_flat())
     rk3 = LatLonCGridOceanModel(
-        grid, z_coord, LatLonCGridOceanConfig.from_flat(momentum_time_integrator="rk3"))
+        grid, z_coord, RK3)
     se = eul.step(state, dt=600.0)
     sr = rk3.step(state, dt=600.0)
     # RK3 differs from euler at O(dt^2); on a gentle idealized case the

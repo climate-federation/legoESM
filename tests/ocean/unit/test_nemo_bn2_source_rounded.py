@@ -16,6 +16,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.ocean import eos as eos_mod
+from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as model_mod
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
 from legoesm.ocean.physics.vertical_mixing.config import TKEConfig
 
@@ -123,7 +124,7 @@ def test_flag_refuses_a_closure_that_never_builds_the_step_entry_bundle(monkeypa
         seen.append(bool(kw.get("source_rounded", False)))
         return orig(*a, **kw)
 
-    monkeypatch.setattr(eos_mod, "compute_buoyancy_frequency_nemo_bn2", spy)
+    monkeypatch.setattr(model_mod, "compute_buoyancy_frequency_nemo_bn2", spy)
     raw = create_z_star_from_thicknesses(
         [10.0, 20.0, 30.0],
         nemo_gdept_0_m=np.broadcast_to([5.0, 20.0, 45.0], (2, 2, 3)).copy(),

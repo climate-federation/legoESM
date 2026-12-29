@@ -877,7 +877,7 @@ def _encode_config(obj):
         out = {"__type__": _RECORDED_TAGS.get(tag, tag)}
         for key, val in obj._asdict().items():
             # Match the standalone atmosphere snapshot inside coupled records.
-            if (key == "icon_koe" and val is None
+            if (key in ("icon_koe", "thompson", "thompson_aerosol") and val is None
                     and out["__type__"] == "legoesm.driver.config:ExperimentConfig"):
                 continue
             out[key] = _encode_config(val)

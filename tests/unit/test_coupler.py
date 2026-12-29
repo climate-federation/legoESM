@@ -131,10 +131,10 @@ def test_coupling_fields_shapes():
     assert len(sfc) == 23
 
     tile = TileResponse(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
-    assert len(tile) == 25 and tile.frozen_mass_flux is None
+    assert len(tile) == 26 and tile.frozen_mass_flux is None
     assert tile.T_rad is None and tile.ice_concentration_thermo is None
     assert tile.lhflx_exchange is None and tile.ice_concentration_precip is None
-    assert tile.albedo_bands is None
+    assert tile.albedo_bands is None and tile.stress_cover is None
 
 
 # ==============================================================================
@@ -524,17 +524,10 @@ def test_sea_ice_ocean_stress_opposes_ocean_ice_drag():
         config, U_min=1.0, dt=DT,
     )
 
-    # Ice velocity from Zubov-style drag-balance free drift (iter-86):
-    #   u_i = U_w + alpha * (U_a - U_w),
-    #   alpha = sqrt(rho_air * C_ai / (rho_ocean * C_oi)).
-    # With ocean at rest, u_i = alpha * U_a.
-    import math
-    alpha = math.sqrt(
-        config.rho_air_ref * config.drag_atm
-        / (config.rho_ocean_ref * config.drag_ocean)
-    )
-    u_ice_expected = alpha * 5.0
-    v_ice_expected = alpha * (-3.0)
+    # Free drift: the water drag at the ice velocity balances the wind stress that the
+    # atmosphere loses (#3339).
+    u_ice_expected, v_ice_expected = float(resp.u_ocean_sfc.mean()), float(resp.v_ocean_sfc.mean())
+    assert u_ice_expected > 0.0 > v_ice_expected
     # Relative velocity ocean - ice = -u_ice (ocean at rest)
     du_oi = -u_ice_expected
     dv_oi = -v_ice_expected
@@ -544,6 +537,7 @@ def test_sea_ice_ocean_stress_opposes_ocean_ice_drag():
     expected_stress_x = -tau_oi_x
 
     assert jnp.allclose(resp.ocean_stress_x, expected_stress_x, rtol=1e-2)
+    np.testing.assert_allclose(resp.ocean_stress_x, -resp.tau_x, rtol=1e-5)
     # Wind is eastward → ice moves east → ocean→ice drag pulls ice
     # westward (tau_oi_x < 0) → reaction on ocean is +tau_oi (eastward),
     # so ocean_stress_x is POSITIVE.

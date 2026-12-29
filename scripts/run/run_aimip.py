@@ -332,6 +332,7 @@ def _build_spectral_config(cfg: dict[str, Any]):
         sfno_clip_q_width_kg_kg=float(cfg.get(
             "sfno_clip_q_width_kg_kg",
             NeuralGCMSpectralConfig._field_defaults["sfno_clip_q_width_kg_kg"])),
+        sfno_filter_lnps=cfg.get("sfno_filter_lnps"),
         crps_finetune_epochs=crps_ft_epochs,
         crps_ensemble_size=crps_ensemble_size,
         muon_lr_scale=float(cfg.get("muon_lr_scale", 1.0)),
@@ -962,6 +963,7 @@ def _evaluate_variant(
             spectral_filter_strength=(
                 spec_cfg.pe_config.spectral_filter_strength),
             spectral_filter_order=spec_cfg.pe_config.spectral_filter_order,
+            filter_lnps=spec_cfg.sfno_filter_lnps,
             use_normalization=True,
         )
         eval_full_wrapper = SFNOPrimitiveEquationModel(
