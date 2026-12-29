@@ -90,7 +90,8 @@ def test_zero_is_mg2_and_at_the_default_the_trace_follows(ice):
 # the levels (MG2: trace 0; both at the default count width), as a fraction of the
 # column's largest |dq/dt|.
 GAP_CASES = ((0.4, 1.5), (0.4, 7.3), (1.5, 3.4), (1.5, 17.2), (2.6, 7.3), (2.6, 17.2), (1.95, 2.6), (3.5, 0.3))
-GAP = {False: [], True: []}
+GAP = {False: [0.192928758, 0.553827198, 0.422841649, 0.854770329, 0.660634441, 0.870134988, 0.0651151633, 0.0],
+       True: [0.40803297, 0.966723367, 0.369061471, 0.720966202, 0.212041807, 0.287319749, 0.0315514832, 0.0]}
 
 
 def _gap(hard, soft):
@@ -129,10 +130,10 @@ MG2_GAP = {_ice_columns: {"dq_s_dt": [], "dq_i_dt": [], "dq_r_dt": []},
 @pytest.mark.parametrize("columns", MG2_GAP, ids=lambda f: f.__name__.strip("_"))
 def test_recorded_gap_on_the_mg2_columns(columns):
     hard, soft = columns(), columns(sed_cfl_substeps_trace=TRACE)
+    gap = {key: _gap(*(np.asarray(getattr(x, key)) for x in (hard, soft))) for key in MG2_GAP[columns]}
+    print(columns.__name__, {key: [float(f"{x:.9g}") for x in v] for key, v in gap.items()})
     for key, recorded in MG2_GAP[columns].items():
-        gap = _gap(*(np.asarray(getattr(x, key)) for x in (hard, soft)))
-        print(columns.__name__, key, [float(f"{x:.9g}") for x in gap])
-        np.testing.assert_allclose(gap, recorded, rtol=1.0e-6, atol=1.0e-12)
+        np.testing.assert_allclose(gap[key], recorded, rtol=1.0e-6, atol=1.0e-12)
 
 
 @SPECIES
@@ -164,7 +165,7 @@ def test_gradient_while_a_trace_becomes_a_setter(ice, share):
     for slope in jax.jacfwd(f, (0, 1))(1.0, 1.0):
         assert np.all(np.isfinite(slope)) and np.abs(slope).max() > 1.0e-2
     # and the whole way from nothing to a setter has no jump: MG2 switches at 1e-18 kg/kg
-    amounts = np.linspace(0.0, 1.2, 4001) * TRACE
+    amounts = np.linspace(0.0, 1.2, 40001) * TRACE
     cc, qq = np.repeat(_columns(((1.5, 7.3),))[0], len(amounts), axis=0), np.repeat(q, len(amounts), axis=0)
     qq[:, LEVEL] = amounts
     out = np.asarray(_fall(ice, cc, qq, TRACE)[0])
@@ -236,13 +237,34 @@ def test_every_fall_of_the_mg2_mode_reads_the_trace(monkeypatch, cfg):
     assert float(s_s.min()) < 1.0e-3 and float(s_s.max()) == 1.0
 
 
+def _water_residual(out, air=400.0 * np.linspace(0.5, 1.0, NLEV)):
+    """Water gained by the column of ``S._scheme`` (its layers: ``air`` kg/m^2) plus precipitation, as a share of all that moved."""
+    rates = np.stack([np.asarray(getattr(out, f"dq_{x}_dt"))[0] * air for x in "vcrisg"])
+    return (rates.sum() + float(out.precipitation[0])) / np.abs(rates).sum()
+
+
+def _sizes_are_sound(cfg, before, out, rho=np.linspace(0.5, 1.0, NLEV)):
+    """After the step no level has particles without mass, and every mean size is within MG2's bounds."""
+    for x, density, lo, hi, per_m3 in (("s", cfg.rho_snow, cfg.lams_min, cfg.lams_max, 1.0),
+                                       ("r", constants.rho_water, cfg.lamr_min, cfg.lamr_max, rho)):
+        q, n = (np.asarray(getattr(before, f"{k}_{x}") + DT * getattr(out, f"d{k}_{x}_dt"))[0] for k in ("q", "N"))
+        some = q >= 1.0e-18
+        slope = np.cbrt(np.pi * density * (n / per_m3)[some] / q[some])
+        assert some.any() and np.all((slope > 0.95 * lo) & (slope < 1.05 * hi)), (x, slope)
+        assert np.all(np.abs(n[~some]) <= 1.0e-12 * np.asarray(getattr(before, f"N_{x}")).max()), (x, n)
+
+
 def test_the_scheme_the_size_of_a_trace_does_not_move_the_column():
-    """Fewer flakes in a trace of snow fall faster: at the default that stays there, and water closes."""
+    """Fewer flakes in a trace of snow fall faster: at the default that stays there; water closes and
+    mass and number stay together."""
     change = {}
     for trace in (0.0, TRACE):
-        cfg = S.MG2._replace(sed_cfl_substeps_trace=trace)
-        (a, ra), (b, rb) = (S._scheme(cfg, change=_with_traces(n_s=n)) for n in (2.0e-10, 2.0e-9))
-        assert max(abs(float(ra)), abs(float(rb))) < 1.0e-12
+        cfg, seen = S.MG2._replace(sed_cfl_substeps_trace=trace), []
+        a, b = (S._scheme(cfg, change=lambda hyd, n=n: seen.append(_with_traces(n_s=n)(hyd)) or seen[-1])[0]
+                for n in (2.0e-10, 2.0e-9))
+        for before, out in zip(seen, (a, b)):
+            assert abs(_water_residual(out)) < 1.0e-14, _water_residual(out)
+            _sizes_are_sound(cfg, before, out)
         change[trace] = float(jnp.abs(a.dq_s_dt - b.dq_s_dt).max() / jnp.abs(a.dq_s_dt).max())
     print(change)
     assert change[0.0] > 1.0e-3 and change[TRACE] < 1.0e-2 * change[0.0], change
@@ -273,10 +295,18 @@ def test_a_bad_amount_is_refused_by_routine_and_driver(bad):
         _exp_cfg(microphysics="morrison", morrison_warm_rain_incloud=True, morrison_sed_cfl_substeps_trace=bad).validate_strict()
 
 
-@pytest.mark.parametrize("unread", ({"morrison_sed_cfl_substeps": False}, {"morrison_warm_rain_incloud": False}))
-def test_driver_refuses_an_unread_amount(unread):
+def test_driver_refuses_an_amount_that_nothing_reads():
     from tests.unit.test_cam6_cloud_fraction import _exp_cfg
-    fields = {"microphysics": "morrison", "morrison_warm_rain_incloud": True, **unread}
-    _exp_cfg(**fields).validate_strict()
-    with pytest.raises(ValueError, match="silently inert"):
-        _exp_cfg(**fields, morrison_sed_cfl_substeps_trace=0.0).validate_strict()
+    name = "morrison_sed_cfl_substeps_trace"
+
+    def complaint(**fields):
+        try:
+            _exp_cfg(**{"microphysics": "morrison", "morrison_warm_rain_incloud": True, **fields}).validate_strict()
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    for unread in ({"morrison_sed_cfl_substeps": False}, {"morrison_warm_rain_incloud": False}, {"microphysics": "sundqvist"}):
+        assert name not in complaint(**unread)
+        assert f"{name}=0.0 is read only with" in complaint(**unread, **{name: 0.0})
+    assert name not in complaint(**{name: 0.0})

@@ -2283,7 +2283,13 @@ Hydrometeor sedimentation is sub-stepped per column with
 $n=1+\lfloor\max_k V_k\Delta t/\Delta z_k\rfloor$ steps, as in MG2, so that a
 fast-falling species can cross more than one layer per call; the number of
 sub-steps is bounded by a static cap, and the count each column required is
-reported.
+reported.  Two departures from MG2 keep the fall a continuous function of the
+state.  One more sub-step fades in over the last 0.1 of
+$V_k\Delta t/\Delta z_k$ below the value where $n$ jumps.  And a layer enters the
+maximum only with the share $s(q_k/10^{-14}\,\mathrm{kg\,kg^{-1}})$ of its fall
+speed, $s$ the smooth step given below, so that a trace of rain, snow or cloud
+ice follows the number of sub-steps instead of setting it; a trace that is
+faster empties its layer in every sub-step.
 
 \paragraph{Instant melting and freezing (prognostic droplet number).}
 With the CAM6 prognostic droplet number enabled, cloud ice above

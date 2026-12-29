@@ -406,9 +406,8 @@ def fading_substep(speeds, per_speed, nstep, n_max, width):
     inside the band takes a share of the reference's own jump.  Outside it the
     result is bit for bit the hard one, as in a non-finite column and at the
     static cap ``n_max`` (no room for one more, and no jump: the count stays
-    clipped).  C itself is MG2's and may jump: a trace of rain or snow (1e-18
-    kg/kg in the precipitation) sets the count of its column like any other
-    level, and its fall speed follows the size of a residue.
+    clipped).  C itself is MG2's and may jump where a level holds so little that
+    its fall speed follows the size of a residue: :func:`trace_count_share`.
     """
     validate_smoothing_width("fall sub-step count width", width)
     if width > 1.0:
@@ -440,6 +439,17 @@ def trace_count_share(mass, trace):
     """How much of a level's fall speeds enters its column's number of fall
     sub-steps: the C2 step of ``mass/trace`` (both [kg/kg], the grid mean), 0 where
     there is nothing and 1 from ``trace`` up.  None (all of it) for ``trace`` 0.
+
+    A level with less then follows the number instead of setting it.  Its fall
+    speed is not changed: where it is too fast for the number, the donor bound of
+    both fall routines (a sub-step moves at most what the level holds) empties it
+    in every sub-step.  All of it arrives in the level below, so the budget closes
+    as before, and mass and number share one number of sub-steps.
+
+    KNOWN DIFFERENCE from MG2 (``trace`` 0): there every level with 1e-18 kg/kg in
+    its precipitation sets the number, and the fall speed of such a trace jumps with
+    the size of a residue, so the tendencies of the whole column jump (issue 3227).
+    @@SIZE@@
     """
     validate_count_trace("fall sub-step count trace", trace)
     return None if trace == 0.0 else smoothstep_quintic(mass / trace)
