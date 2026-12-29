@@ -1117,7 +1117,8 @@ def map1_q2(pe1, q1, pe2, dp2, km: int, kn: int, iv: int, kord: int,
     """
     pe1, q1, pe2 = _map_common(pe1, q1, pe2, km, kn, "map1_q2")
     dp2 = jnp.asarray(dp2)
-    require_uniform_float_jax("map1_q2", {"dp2": dp2})
+    require_uniform_float_jax("map1_q2", {
+        "pe1": pe1, "q1": q1, "pe2": pe2, "dp2": dp2})
     if dp2.shape != (q1.shape[0], kn + 1):
         raise ValueError(f"map1_q2: dp2 must be 1-based (im, kn+1) = "
                          f"({q1.shape[0]}, {kn + 1}), got {dp2.shape}")

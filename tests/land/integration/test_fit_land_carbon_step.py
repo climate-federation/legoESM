@@ -14,6 +14,7 @@ from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.canopy import solver
+from legoesm.land.canopy.interception import InterceptionConfig
 from legoesm.land.carbon import CarbonConfig, init_carbon_state
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
@@ -30,12 +31,14 @@ STEPS = 2
 def tight_solver(monkeypatch):
     old = get_policy()
     set_policy(PrecisionPolicy.fp64())
+    # On the squared residual.  Temperatures near 300 K leave some 1e-13 K of rounding in it: a tighter bound is met
+    # or missed by chance, and an hour without a certified solution books no carbon uptake.
     monkeypatch.setattr(solver, '_LM_RTOL', 1e-22)
-    monkeypatch.setattr(solver, '_LM_ATOL', 1e-28)
+    monkeypatch.setattr(solver, '_LM_ATOL', 1e-24)
     def canopy(pre, theta_top, doy, year):
         n = len(theta_top)
-        return bare_canopy_params(n)._replace(
-            FNonVeg=jnp.zeros(n), hc=jnp.full(n, 5.), fC4=jnp.zeros(n), Vcmax25_C3_leaf=jnp.full(n, 60.),
+        return bare_canopy_params(n, canopy_structure=True)._replace(
+            FNonVeg=jnp.zeros(n), hc=jnp.full(n, 5.), hbot_dom=jnp.full(n, 1.), SAI_dom=jnp.full(n, .5), pft_dom=jnp.full(n, 7.), fC4=jnp.zeros(n), Vcmax25_C3_leaf=jnp.full(n, 60.),
             m_C3=jnp.full(n, 9.), CI=jnp.full(n, .75), TgC=jnp.full(n, 20.)), None
     monkeypatch.setattr(T, 'apply_canopy_updater', canopy)
     yield
@@ -43,11 +46,12 @@ def tight_solver(monkeypatch):
 
 
 def world(T_air, C_fol):
-    """One place per entry: a daytime forcing with its own air temperature, and its own leaf carbon."""
+    """One place per entry: a daytime forcing with its own air temperature, and its own leaf carbon.  Rain on the leaves
+    and CLM5's evaporation of the ground, as in the carbon project's set-ups."""
     n = len(T_air)
     model = MultiLayerLandConfig(carbon=CarbonConfig(scheme='differland'), surface_scheme=TwoLeafCanopyConfig(
         max_iters=50, use_prognostic_lai=True, compact_batch_size=1024, compact_initial_passes=3))
-    model = model._replace(stomata=model.stomata._replace(enabled=True))
+    model = model._replace(stomata=model.stomata._replace(enabled=True), interception=InterceptionConfig(), ground_exchange='clm5')
     start = (T.init_multilayer_land_state(n, model, T_init=290., TgC_init=20.),
              init_carbon_state((n,), model.carbon)._replace(C_fol=jnp.asarray(C_fol), C_lab=jnp.full(n, 100.)))
     full = lambda v: jnp.broadcast_to(jnp.asarray(v, float), (STEPS, n))
@@ -65,6 +69,7 @@ def test_years_side_by_side_equal_separate_runs():
     together = run(*world([293., 297., 301., 305.], [150., 180., 210., 240.]))
     parts = [run(*world(t, c)) for t, c in (([293., 297.], [150., 180.]), ([301., 305.], [210., 240.]))]
     assert float(together[1]['failed'].max()) == 0 and float(together[1]['unsolved'].max()) == 0
+    assert float(together[2][0].W_canopy.min()) > 0
     assert np.ptp(np.asarray(together[0]['GPP'][0])) > 0
     for i in (0, 1):
         for k in together[i]:
@@ -86,14 +91,17 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     assert np.all(np.asarray(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
     (_, aux), g = gradient(values, batch, start, observed, weight, light)
-    loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight, light)[0])
+    assert float(aux[2]['unsolved'].max()) == 0
+    loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight, light))
     error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
                                ('initial', 'C_wood', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
         def moved(h):
             v = {k: dict(x) for k, x in values.items()}
             v[group][name] = v[group][name].at[1].add(h * scale)
-            return float(loss(v))
+            total, (_, _, shares, _) = loss(v)
+            assert float(shares['unsolved'].max()) == 0, f'{name}, step {h * scale}: an unsolved hour makes the misfit jump'
+            return float(total)
         ad = float(g[group][name][1]) * scale
         errors = [abs((moved(h) - moved(-h)) / (2 * h) - ad) for h in (1e-3, 1e-4, 1e-5)]
         print(f'GRADIENT {name}: {ad:.10g}, difference {errors}', flush=True)

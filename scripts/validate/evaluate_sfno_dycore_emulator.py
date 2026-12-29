@@ -124,8 +124,8 @@ def main(argv=None):
     n_plev, n_state = plev.size, len(names)
     stats = dict(np.load(run_dir / "stats.npz"))
     mean, std = tr.normalisation(stats)
-    features = tr.make_features(stats, static, n_plev,
-                                tr.extra_inputs(run, static, grid.weights.dtype), grid,
+    extra = tr.extra_inputs(run, static, grid.weights.dtype)
+    features = tr.make_features(stats, static, n_plev, extra, grid,
                                 args.hold_constant_inputs or run.get("hold_constant_inputs", False)
                                 or bool(args.then))
     const = np.flatnonzero(tr.constant_inputs(stats))
@@ -200,18 +200,16 @@ def main(argv=None):
     coverage = sums[0] / (len(stores) * lat_w.sum() * grid.n_lon)
 
     # a step from the state on the device: the extra inputs, then the network
-    extra = tr.extra_inputs(run, static, grid.weights.dtype)
-
-    @eqx.filter_jit
-    def inputs(g, x):
+    @eqx.filter_jit                                     # fits as constants: 19 GB, copied by XLA
+    def inputs(g, extra, x):
         state = tr.unpack_native(x.astype(g.weights.dtype))
-        return [f(g, state) for f in extra.values()]
+        return [f(g, state) for f in extra]
 
     times, times_extra = [], []
     for _ in range(args.timing_calls + 1):              # the first one only warms up
         tic = time.perf_counter()
         if extra:
-            jax.block_until_ready(inputs(grid, first[5]))
+            jax.block_until_ready(inputs(grid, tuple(extra.values()), first[5]))
         times_extra.append(time.perf_counter() - tic)
         forward(model, grid, *first[4:]).block_until_ready()
         times.append(time.perf_counter() - tic)

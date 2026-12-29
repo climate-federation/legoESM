@@ -26,10 +26,6 @@ from legoesm.ice.transport import advect_ice_tracers
 
 FORMS = ("ed", "equiangular")          # the two cubes
 GRIDS = (*FORMS, "lat-lon")
-# The lat-lon halo across the pole sits a few columns off (known, see
-# _serial_pad_then_strip_lon in parallel/latlon_mpi.py), and a pole face has
-# 1e-10 of its length left; with the halo put right the books close to 1e-16.
-ROUND_OFF = {"ed": 1e-13, "equiangular": 1e-13, "lat-lon": 1e-12}
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -94,7 +90,7 @@ def test_a_moving_patch_keeps_its_volume_area_heat_and_snow(form, rim, path):
     else:
         bump = np.exp(-((r / 0.25) ** 2))
         state, rtol = (1.0 + bump, 0.05 + 0.45 * bump, 255.0 + 15.0 * place[..., 0],
-                       0.1 + 0.2 * bump), ROUND_OFF[form]
+                       0.1 + 0.2 * bump), 1e-13
     state = tuple(jnp.asarray(x) for x in state)
 
     def content(h, cover, temperature, snow):
@@ -192,7 +188,7 @@ def test_no_cell_gives_more_than_it_has(courant, form):
     new = ice + dt * _divergence(ice, u, v, grid, dt=dt)
     assert float(new.min()) > -1e-15
     np.testing.assert_allclose(float(jnp.sum(grid.area * new)),
-                               float(jnp.sum(grid.area * ice)), rtol=ROUND_OFF[form])
+                               float(jnp.sum(grid.area * ice)), rtol=1e-13)
 
 
 @pytest.mark.parametrize("form", ["ed", "lat-lon"])
