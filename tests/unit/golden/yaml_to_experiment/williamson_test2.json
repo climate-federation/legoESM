@@ -368,6 +368,7 @@
   "land_lapse_K_per_km": 0.0,
   "land_mask_path": "",
   "land_params_refresh": true,
+  "land_plant_water_stress": "soil",
   "land_prescribed_channels": "off",
   "land_prescribed_flux_file": "",
   "land_prescribed_ice_sheet_bulk_sensible": null,

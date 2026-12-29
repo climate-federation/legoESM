@@ -92,3 +92,81 @@ def test_night_and_leafless_plants(dtype):
     p |= dict(demand_sun=jnp.zeros(8, dtype), demand_shade=jnp.zeros(8, dtype), leaf_sun=jnp.zeros(8, dtype))
     f = lambda psi: jnp.sum(ph.plant_water(**(p | dict(psi_soil=psi)), cfg=CFG).open_shade)  # noqa: E731
     assert np.all(np.isfinite(jax.grad(f)(p["psi_soil"]))) and np.all(np.asarray(ph.plant_water(**p, cfg=CFG).flow) == 0.0)
+
+
+# --- in the land step ---
+
+def _land(n_steps, start_T=295.0, dry=None, forcing=None, snow=0.0, **scheme):
+    from legoesm.land.multilayer_land import step_multilayer_land_with_diagnostics
+    from legoesm.land.soil_hydraulics import theta_from_psi
+    from tests.land.unit import test_plant_types as tpt
+    cfg = tpt._cfg(3, max_iters=60, plant_water_stress="hydraulics", **scheme)
+    s = tpt._start(cfg, start_T, snow=snow, leaf_water=0.0)
+    if dry is not None:
+        psi = jnp.broadcast_to(jnp.asarray(dry), s.psi_soil.shape)
+        s = s._replace(psi_soil=psi, theta_soil=theta_from_psi(psi, cfg.hydraulics))
+    f = tpt._DAY._replace(precip_total=jnp.zeros(3)) if forcing is None else forcing
+    lp, out = tpt._lp(3), []
+    step = jax.jit(lambda s_: step_multilayer_land_with_diagnostics(
+        s_, f, cfg, 1.0, 1800.0, lat=jnp.asarray([1.1, 0.1, 0.7]), land_params=lp))
+    for _ in range(n_steps):
+        s2, r, _, so = step(s)
+        out.append((s, s2, r, so))
+        s = s2
+    return cfg, f, out
+
+
+_DRY_ABOVE = -np.array([400.0, 400.0, 300.0, 200.0, 100.0, 30.0, 10.0, 5.0])   # [m] eight layers
+
+
+@pytest.mark.parametrize("case", ["sun", "dry top soil", "snow"])
+def test_land_water_and_energy_close(case):
+    from tests.land.unit import test_plant_types as tpt
+    cfg, f, out = _land(6, **{"sun": {}, "dry top soil": dict(dry=_DRY_ABOVE),
+                              "snow": dict(start_T=270.0, snow=40.0, forcing=tpt._COLD)}[case])
+    water, given = tpt._store(cfg), 0.0
+    for s, s2, r, so in out:
+        res = water(s2) - water(s) + (r.surface_mass_flux + s2.runoff_surface + s2.runoff_subsurface
+                                      - f.precip_total) * 1800.0
+        np.testing.assert_allclose(np.asarray(res), 0.0, atol=1e-9)
+        assert np.all(np.asarray(so.n_held) == 0) and np.all(np.asarray(so.converged))
+        np.testing.assert_allclose(np.asarray(so.shflx + so.lhflx + so.G_soil), np.asarray(so.sw_net + so.lw_net),
+                                   rtol=0, atol=1e-6)
+        given = given + np.asarray(r.surface_mass_flux) * 1800.0
+    if case != "snow":
+        assert (given > 0.3).all()                                           # kg/m2 in three hours
+
+
+def test_dry_soil_and_strong_sun_hold_the_leaves_back():
+    leaves = lambda **k: np.asarray(_land(1, **k)[2][0][3].LE_canopy)  # noqa: E731
+    wet, dry = leaves(), leaves(dry=-250.0)
+    assert np.all(dry < 0.6 * wet) and np.all(dry > 0.0)
+
+
+def test_six_passes_settle_the_stress(monkeypatch):
+    """The stress is one pass behind the leaves; twice the passes change the evaporation by less than 1 %."""
+    from legoesm.land.surface_scheme import two_leaf_canopy as tl
+    soil = dict(dry=np.linspace(-150.0, -40.0, 8))
+    six = np.asarray(_land(1, **soil)[2][0][3].LE_canopy)
+    monkeypatch.setattr(tl, "_DEFAULT_N_PICARD", 12)
+    np.testing.assert_allclose(six, np.asarray(_land(1, **soil)[2][0][3].LE_canopy), rtol=1e-2)
+
+
+def test_stress_acts_on_carboxylation_and_respiration_alone():
+    """CLM5 ci_func_PHS: ``ac`` and ``lmr`` times bsun; a leaf short of light keeps its rate."""
+    from legoesm.land.canopy.photosynthesis import c3_assimilation, c4_assimilation
+    T, ci, half = jnp.asarray(298.0), jnp.asarray(280.0), jnp.asarray(0.5)
+    for f, extra in ((c3_assimilation, (jnp.asarray(20.0),)), (c4_assimilation, ())):
+        bright, dim = (f(T, ci, jnp.asarray(par), jnp.asarray(50.0), *extra) for par in (4000.0, 20.0))
+        held, held_dim = (f(T, ci, jnp.asarray(par), jnp.asarray(50.0), *extra, half) for par in (4000.0, 20.0))
+        assert float(held.a_gross) < 0.75 * float(bright.a_gross)
+        np.testing.assert_allclose(float(held_dim.a_gross), float(dim.a_gross), rtol=0.03)
+        np.testing.assert_allclose(float(held.rd), 0.5 * float(bright.rd), rtol=1e-12)
+
+
+def test_refusals():
+    from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+    for bad in (dict(plant_water_stress="roots"), dict(plant_water_stress="hydraulics"),
+                dict(plant_water_stress="hydraulics", stomatal_model="medlyn_clm")):
+        with pytest.raises(ValueError, match="plant_water_stress"):
+            TwoLeafCanopyConfig(**bad).validate()
