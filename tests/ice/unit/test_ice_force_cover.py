@@ -21,7 +21,7 @@ from legoesm.grids.horizontal_kinematics import ice_stencil, mean_over_corners, 
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.ice import dynamics
-from legoesm.ice.config import SeaIceConfig, SnowConfig
+from legoesm.ice.config import RidgingConfig, SeaIceConfig, SnowConfig
 from legoesm.ice.dynamics import (
     evp_solver,
     ice_stress_force,
@@ -70,6 +70,26 @@ def _torque(world, weight, a, b):
     _, area, r, x, y = world
     vector = np.asarray(a)[..., None] * x + np.asarray(b)[..., None] * y
     return (weight * area)[..., None] * np.cross(r, vector)
+
+
+def _air(shape, wind, warm=0.0):
+    """Calm winter weather, `warm` kelvin above it, without sun, rain and snow."""
+    full = lambda v: jnp.full(shape, v)  # noqa: E731
+    return AtmToSurface(
+        sw_down=full(0.0), lw_down=full(180.0), precip_total=full(0.0), precip_snow=full(0.0),
+        T_lowest=full(243.0 + warm), q_lowest=full(2e-4), u_lowest=wind[0], v_lowest=wind[1],
+        p_lowest=full(9.9e4), p_surface=full(1e5), rho_lowest=full(1.4), cos_zenith=full(0.0),
+        co2_ppmv=full(400.0), has_radiation=full(1.0), has_precipitation=full(1.0))
+
+
+def _ice(cover, h, n):
+    """State with n categories, each with 1/n of the cover."""
+    category_bounds.cache_clear()           # its cache must be filled outside of jit
+    category_bounds(n)
+    parts = (lambda q: q) if n == 1 else (lambda q: np.stack([q] * n, -1))
+    s = init_dynamic_ice_state(parts(cover).shape, n_categories=n)
+    return s._replace(h_ice=s.h_ice.replace(data=jnp.asarray(parts(h * (cover > 0)))),
+                      concentration=s.concentration.replace(data=jnp.asarray(parts(cover / n))))
 
 
 def _patchy(shape, rng):
@@ -137,19 +157,8 @@ def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
     full = lambda v: jnp.full(area.shape, v)  # noqa: E731
     wind = jnp.asarray(8.0 * rng.normal(size=(2, *area.shape)))
     water = jnp.asarray(0.05 * rng.normal(size=(2, *area.shape)))
-    air = AtmToSurface(
-        sw_down=full(0.0), lw_down=full(180.0), precip_total=full(0.0), precip_snow=full(0.0),
-        T_lowest=full(243.0), q_lowest=full(2e-4), u_lowest=wind[0], v_lowest=wind[1],
-        p_lowest=full(9.9e4), p_surface=full(1e5), rho_lowest=full(1.4), cos_zenith=full(0.0),
-        co2_ppmv=full(400.0), has_radiation=full(1.0), has_precipitation=full(1.0))
-    n = cfg.n_categories
-    category_bounds.cache_clear()           # its cache must be filled outside of jit
-    category_bounds(n)
-    parts = (lambda q: q) if n == 1 else (lambda q: np.stack([q] * n, -1))
-    start = init_dynamic_ice_state(area.shape if n == 1 else (*area.shape, n), n_categories=n)
-    start = start._replace(h_ice=start.h_ice.replace(data=jnp.asarray(parts(h * ice))),
-                           concentration=start.concentration.replace(
-                               data=jnp.asarray(parts(cover / n))))
+    air, n = _air(area.shape, wind), cfg.n_categories
+    start = _ice(cover, h, n)
 
     @jax.jit
     def step(moving):
@@ -186,6 +195,29 @@ def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
         lost = given + turned - _torque(world, 1.0, *ocean) - coast
         assert np.linalg.norm(lost.reshape(-1, 3).sum(0)) < 1e-12 * size
     assert np.linalg.norm(coast.reshape(-1, 3).sum(0)) > 1e-3 * size
+
+
+def test_wind_stress_per_ice_area_ignores_what_becomes_of_the_ice():
+    """Thickness categories with snow and ridges: cells whose ice ridges or melts away in
+    the step report the stress the solver has met, that of ice in one category."""
+    g, area = _world("cube")[:2]
+    rng = np.random.default_rng(9)
+    wind = jnp.asarray(20.0 * rng.normal(size=(2, *area.shape)))
+    cover = np.where(rng.random(area.shape) > 0.25, 0.9, 0.0)
+    h = np.where(rng.random(area.shape) > 0.3, 1.0, 0.002)
+    still = jnp.zeros(area.shape)
+    tau = {}
+    for n in (1, 5):
+        cfg = SeaIceConfig(dynamics="evp", n_categories=n, snow=SnowConfig(enabled=True),
+                           ridging=RidgingConfig(enabled=n > 1), itd_remap="lipscomb2001")
+        s, response = step_sea_ice(_ice(cover, h, n), _air(area.shape, wind, warm=30.0),
+                                   still + 280.0, still, still, cfg, 1.0, 3600.0, grid=g)
+        np.testing.assert_allclose(response.stress_cover, ice_velocity_cover(jnp.asarray(cover), g),
+                                   rtol=1e-14)
+        tau[n] = np.asarray(response.tau_x)
+    later = np.sum(s.concentration.data, -1)
+    assert np.any(later[cover > 0] == 0.0) and np.any((later > 0.0) & (later < 0.8))
+    np.testing.assert_allclose(tau[5][cover > 0], tau[1][cover > 0], rtol=1e-12)
 
 
 @pytest.mark.parametrize("kind", ["cube", "lat-lon", "MPAS"])

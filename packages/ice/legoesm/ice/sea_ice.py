@@ -3848,8 +3848,8 @@ def _step_dynamic_v2(
         delta_lead_list = []
         delta_white_list = []
         shflx_aggsum_components = []
-        tau_x_components = []
-        tau_y_components = []
+        tau_x_list = []
+        tau_y_list = []
         for k in range(n_cat):
             result = _thermo_v2(
                 h[..., k], T_ice[..., k], conc[..., k],
@@ -3883,8 +3883,8 @@ def _step_dynamic_v2(
             delta_lead_list.append(result["delta_V_lead_freeze"])
             delta_white_list.append(result["delta_V_white_ice"])
             shflx_aggsum_components.append(result["shflx"] * result["conc"])
-            tau_x_components.append(result["tau_x"] * result["conc"])
-            tau_y_components.append(result["tau_y"] * result["conc"])
+            tau_x_list.append(result["tau_x"])
+            tau_y_list.append(result["tau_y"])
 
         h = jnp.stack(h_list, axis=-1)
         T_ice = jnp.stack(T_list, axis=-1)
@@ -3950,10 +3950,12 @@ def _step_dynamic_v2(
         # equals ``conc_agg`` only when no area-changing ridging fires.
         shflx_pergrid_num = jnp.sum(
             jnp.stack(shflx_aggsum_components, axis=-1), axis=-1)
-        tau_x_pergrid_num = jnp.sum(
-            jnp.stack(tau_x_components, axis=-1), axis=-1)
-        tau_y_pergrid_num = jnp.sum(
-            jnp.stack(tau_y_components, axis=-1), axis=-1)
+        # STRESS on ice with a rheology goes with the cover of its momentum
+        # equation (``stress_cover``): the categories of that time, melted or
+        # ridged since or not, are its numerator and its divisor.
+        stress_conc = conc if stress_cover is None else conc_pre
+        tau_x_pergrid_num = jnp.sum(jnp.stack(tau_x_list, axis=-1) * stress_conc, axis=-1)
+        tau_y_pergrid_num = jnp.sum(jnp.stack(tau_y_list, axis=-1) * stress_conc, axis=-1)
         # LATENT: derive the per-ice-area latent from the REALIZED sublimation
         # MASS (same INPUT-conc basis as ``sublim_mass_total``), NOT from the
         # post-thermo conc-weighted result["lhflx"] -- otherwise melt/retreat/
@@ -4214,6 +4216,8 @@ def _step_dynamic_v2(
         # FINAL aggregated concentration (the one ``f_ice`` multiplies by), so
         # ``resp * f_ice`` recovers the per-cell total exactly even after ITD
         # remap / ridging changed the aggregate area (findings #9 + #4).
+        # Stress of ice with a rheology: by the cover of the solver, the one
+        # ``ice_stress_fraction`` multiplies by.
         # float32 AD safety AND a latent FORWARD overflow: this UNCONDITIONAL
         # floored divide NaN'd the adjoint over ice-free cells, and -- because
         # the numerators are built from the POST-THERMO conc (L2584-2590) while
@@ -4229,11 +4233,14 @@ def _step_dynamic_v2(
         shflx_resp = jnp.where(
             _has_conc_agg, shflx_pergrid_num / conc_agg_safe, 0.0,
         )
+        stress_area = conc_agg if stress_cover is None else sum_conc_pre
+        _has_stress_area = stress_area > 1e-30
+        stress_area_safe = jnp.where(_has_stress_area, stress_area, 1.0)
         tau_x_resp = jnp.where(
-            _has_conc_agg, tau_x_pergrid_num / conc_agg_safe, 0.0,
+            _has_stress_area, tau_x_pergrid_num / stress_area_safe, 0.0,
         )
         tau_y_resp = jnp.where(
-            _has_conc_agg, tau_y_pergrid_num / conc_agg_safe, 0.0,
+            _has_stress_area, tau_y_pergrid_num / stress_area_safe, 0.0,
         )
     else:
         h_agg, T_agg, conc_agg = h, T_ice, conc
