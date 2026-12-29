@@ -185,8 +185,8 @@ class TestTransportConservation:
         # Reproduce the internal transported fields.
         vol = h * a
         enth = T * vol
-        vol_n = jnp.maximum(vol + dt * _T._ppm_tendency_2d(vol, u, v, grid), 0.0)
-        enth_n = enth + dt * _T._ppm_tendency_2d(enth, u, v, grid)
+        vol_n = jnp.maximum(vol + dt * _T._ppm_tendency_2d(vol, u, v, grid, dt), 0.0)
+        enth_n = enth + dt * _T._ppm_tendency_2d(enth, u, v, grid, dt)
         has_vol = vol_n > _T._VOL_FLOOR
         T_raw = jnp.where(has_vol, enth_n / jnp.where(has_vol, vol_n, 1.0), 271.0)
         overshoot = jnp.any(has_vol & (T_raw > constants.T_freeze))
@@ -237,7 +237,7 @@ class TestTransportConservation:
         v = jnp.zeros(shape)
         dt = 3600.0
         vol = h * a
-        vol_n = jnp.maximum(vol + dt * _T._ppm_tendency_2d(vol, u, v, grid), 0.0)
+        vol_n = jnp.maximum(vol + dt * _T._ppm_tendency_2d(vol, u, v, grid, dt), 0.0)
         h_new, a_new, T_new = advect_ice_tracers(h, a, T, u, v, grid, dt)
         # Per-cell volume reconstruction is exact -> no per-cell mass sink.
         recon_err = float(jnp.max(jnp.abs(h_new * a_new - vol_n)))
