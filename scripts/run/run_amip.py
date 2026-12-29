@@ -3305,8 +3305,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults["cam6_ozone_above_top"],
                         dest="cam6_ozone_above_top",
-                        help="Ozone above the model top as CAM6: from the top layer's value "
-                             "to 0 at 0.5 hPa. Needs --rrtmgp-overhead-layer.")
+                        help="Ozone above the model top by CAM6's rule: linearly in ln p to 0 "
+                             "at 0.5 hPa. Needs --rrtmgp-overhead-layer.")
     parser.add_argument("--morrison-mg2-cam-inputs",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[

@@ -3053,8 +3053,9 @@ class ExperimentConfig(NamedTuple):
     # that keep their number where the vapour limits their mass, as inside CAM6.  Read only
     # in the CAM6 MG2 mode (morrison_warm_rain_incloud).
     morrison_mg2_cam_inputs: bool = False
-    # Ozone above the model top (rrtmgp_overhead_layer): True = CAM6's, falling from the top
-    # layer's to 0 at 0.5 hPa; False = the ozone source's own profile up to 0 Pa.
+    # Ozone above the model top (rrtmgp_overhead_layer): True = CAM6's rule, from the value it
+    # gives the top interface linearly in ln p to 0 at 0.5 hPa; False = the ozone source's own
+    # profile up to 0 Pa.
     cam6_ozone_above_top: bool = False
 
     # Terrain of cells without any land: 0 (True, as before) or the topography file's own
