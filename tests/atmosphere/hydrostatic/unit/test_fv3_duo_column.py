@@ -283,7 +283,7 @@ def _on_closed_lane_means(physics_fn):
     """``physics_fn`` handed the closed lane's layer means (pressure
     ``dp/dln(p)`` and FV3's hypsometric depth) in place of the column
     coordinate's arithmetic mean of the interface pressures: the only
-    input in which the two lanes' Kessler calls differ (issue 3251)."""
+    inputs in which the two lanes' Kessler calls differ (issue 3251)."""
     from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (
         ICONPressureCoord)
     from legoesm.atmosphere.physics._shared import (
@@ -304,25 +304,36 @@ def _on_closed_lane_means(physics_fn):
     return physics
 
 
+def _rain_into_dry_air(ic, q_r=2e-2):
+    """``_saturated_rainy`` 5 % above saturation aloft, and cloud-free at
+    80 % of it in the two lowest layers: vapour condenses aloft, rain falls
+    and evaporates below."""
+    q_v, q_c, *rest = _saturated_rainy(ic, q_r=q_r)["q"]
+    wet = jnp.where(jnp.arange(KM) < KM - 2, 1.05, 0.8)
+    return {**ic, "q": [q_v * wet,
+                        q_c.at[..., -2:].set(0.0), *rest]}
+
+
 #: KNOWN DIFFERENCE between the lanes (issue 3251): largest
-#: |column - closed| / peak after one step on the ``moist`` columns, each
-#: lane on its own layer means (x64, 2026-12-29).
+#: |column - closed| / peak after one step on ``_rain_into_dry_air``
+#: columns, each lane on its own layer means (x64, 2026-12-29).
 KESSLER_LANE_GAP = {
-    "T": 6.32047698661714e-05, "delp": 2.1420579090048593e-05,
-    "p_s": 3.0832521000379603e-06, "q_v": 0.0002791152946689064,
-    "q_c": 0.03016786572817752, "q_r": 0.0010226663224142836}
+    "T": 6.165071355191507e-05, "delp": 2.1406793947827575e-05,
+    "p_s": 2.8390725783137777e-06, "q_v": 0.00030741961384471683,
+    "q_c": 0.019270947314658917, "q_r": 0.001026581431796201}
 
 
 def test_kessler_lanes_differ_only_by_their_layer_means(moist):
     """Kessler through the shared microphysics package the column lane runs,
-    against the closed lane's bridge, on condensing and raining columns
-    (issue 3251).  The package takes the arithmetic mean of the interface
-    pressures as the layer pressure (CAM's ``pmid``), the bridge FV3's
-    ``dp/dln(p)``.  On the SAME layer means the lanes agree to 1e-12 of
-    peak; on their own they differ by the recorded gap.  Neither loses
-    anything: each update keeps every layer's dry air and turns vapour into
-    heat one for one, and the rain the column lane reports is the mass its
-    air loses."""
+    against the closed lane's bridge, on columns where vapour condenses and
+    rain falls and evaporates (issue 3251).  The package takes the arithmetic
+    mean of the interface pressures as the layer pressure (CAM's ``pmid``)
+    and a depth to match, the bridge FV3's ``dp/dln(p)`` and hypsometric
+    depth.  On the SAME layer means the lanes agree to 1e-12 of peak; on
+    their own they differ by the recorded gap.  The gap is no leak: in both
+    lanes the heat is the latent heat of the vapour that changed phase and
+    the FV3 update keeps every layer's dry air, and the rain the column lane
+    reports is the mass its air loses."""
     from legoesm.atmosphere.forcing.idealized.kessler_forcing import (
         apply_kessler_step_sixface_jax)
     from legoesm.atmosphere.physics.microphysics.config import (
@@ -332,7 +343,8 @@ def test_kessler_lanes_differ_only_by_their_layer_means(moist):
     from legoesm.core.fv3_native_physics_coupling import moist_cp_warm_rain
     from legoesm.grids.fv3_native_gridstruct import (
         FV3_C_LIQ, FV3_CP_AIR, FV3_CP_VAPOR, FV3_KAPPA)
-    dyn, col, ic = moist
+    dyn, col, _ = moist
+    ic = _rain_into_dry_air(dyn.dcmip16_initial_state(n_tracers=3))
     post = dyn.step(ic, DT)
     st, pr, q = jax.jit(lambda s, p, q_: apply_kessler_step_sixface_jax(
         s, p, q_, dt=DT, n=N, ng=NG, km=KM, ptop=dyn.ptop, akap=FV3_KAPPA))(
@@ -363,7 +375,8 @@ def test_kessler_lanes_differ_only_by_their_layer_means(moist):
         heat = cvm * (f["T"] - f0["T"])
         latent = constants.L_v * (f0["q_v"]
                                   - f["q_v"] * f["delp"] / f0["delp"])
-        assert latent.max() > 0.0, f"vacuous: nothing condensed ({lane})"
+        assert latent[..., :-2].max() > 0.0, f"vacuous: no condensation ({lane})"
+        assert latent[..., -2:].max() < 0.0, f"vacuous: no evaporation ({lane})"
         np.testing.assert_allclose(heat, latent, rtol=0, err_msg=lane,
                                    atol=1e-10 * np.abs(latent).max())
     assert rain.min() > 0.0, "vacuous: no rain reached the surface"
@@ -631,13 +644,13 @@ def test_driver_column_lane_is_the_closed_lane_bitwise(tmp_path):
 
 
 def _start_raining(drv):
-    """Start either lane on the deck's own fields with ``_saturated_rainy``
+    """Start either lane on the deck's own fields with ``_rain_into_dry_air``
     water; the column lane's physics gets the closed lane's layer means."""
     column = drv.config.dycore.column_lane
     # light rain: heavy rain collects the cloud, and peak-relative cloud
     # water would then be compared at round-off
-    bundle = _saturated_rainy(drv.model.to_bundle(drv.state) if column
-                              else drv._fv3_duo_fresh_ic(), q_r=1e-4)
+    bundle = _rain_into_dry_air(drv.model.to_bundle(drv.state) if column
+                                else drv._fv3_duo_fresh_ic(), q_r=1e-4)
     bundle["q"] = bundle["q"][:3]                 # this deck has no passenger
     if not column:
         drv._fv3_duo_fresh_ic = lambda: bundle
@@ -663,9 +676,10 @@ def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path, start):
     PLUMBING identity of the moist deck over 0.25 day (moist dycore arm,
     three tracers, the physics package called every step, no fixer).
 
-    ``raining``: saturated, cloudy, raining columns for two steps (the wind
-    answers the heating in the second), with the closed lane's layer means
-    in the column lane.  On their own means the lanes differ: KNOWN
+    ``raining``: vapour condenses aloft, rain falls and evaporates below, for
+    two steps (the wind answers the heating in the second), with the closed
+    lane's layer means in the column lane.  On their own means the lanes
+    differ: KNOWN
     DIFFERENCE, recorded in
     ``test_kessler_lanes_differ_only_by_their_layer_means`` (issue 3251).
     Not longer than that because advection later leaves slightly negative
@@ -692,16 +706,15 @@ def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path, start):
                       rtol=1e-12)
     for k in ("u", "v", "pt", "delp"):
         assert np.isfinite(np.asarray(col.state.native["state"][k])).all(), k
-    if start == "raining":    # the dynamics keep global air and vapour: Kessler took them
-        ic = _saturated_rainy(closed.model.dcmip16_initial_state(n_tracers=3))
+    if start == "raining":    # rain left, vapour condensed aloft and rose below
+        ic = _rain_into_dry_air(closed.model.dcmip16_initial_state(n_tracers=3))
 
-        def mean_mass(b, vapour):                        # [Pa], 1 Pa = 0.1 mm
+        def layer_masses(b, vapour):     # global means [Pa], 1 Pa = 0.1 mm
             m = np.asarray(b["state"]["delp"] * (b["q"][0] if vapour else 1.0))
-            return (m[:, CI, CI].sum(axis=-1) * area).sum() / area.sum()
-        rained, condensed = (mean_mass(ic, v) - mean_mass(closed.state, v)
-                             for v in (False, True))
-        # measured 84 and 0.9; advection alone changes vapour by < 1e-3
-        assert min(rained, condensed) > 0.1, (rained, condensed)
+            return (m[:, CI, CI] * area[..., None]).sum(axis=(0, 1, 2)) / area.sum()
+        air, vapour = (layer_masses(ic, v) - layer_masses(closed.state, v)
+                       for v in (False, True))
+        assert air.sum() > 0.1 and vapour[:-2].sum() > 0.1 > -0.1 > vapour[-2:].sum()
 
 
 def test_closed_fv3_icon_kessler_stage5(tmp_path, monkeypatch):

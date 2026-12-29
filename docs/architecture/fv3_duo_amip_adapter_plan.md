@@ -160,12 +160,15 @@ computes dz from it with legoESM's g; the closed lane takes FV3's
 columns): the pressures are 0.09 to 0.28 % apart, `(dp/p)^2/12`; after
 0.25 day the lanes are 2.8e-4 (wind) and 6.5e-5 (temperature) of peak
 apart.  The pressure carries it: with only dz made equal nothing
-improves, with both equal the lanes agree to 1e-8.  What is left is the
-column lane's end-of-step borrow for negative rain, and round-off that
-single steps amplify (without the borrow one step of either lane from
-the same state agrees to 1e-13).  Both lanes
-close water, dry mass and latent heat to round-off, so neither is a
-defect.  The 0.25-day numbers are one measurement; the tests in
+improves, with only the pressure made equal a tenth of the first step's
+gap is left, with both equal the lanes agree to 1e-8.  What is left is
+the column lane's end-of-step borrow for negative rain, and round-off
+that single steps amplify (without the borrow, one step of both lanes
+from the same state agrees to 1e-13; steps 2 to 12).  The 8.6e-8 of the
+issue has the same cause: November's saturation form condensed a little
+in clear air (1.3e-7 again today, 4e-12 on equal layer means).  Both
+lanes close water, dry mass and latent heat to round-off, so the gap is
+no leak of either.  The 0.25-day numbers are one measurement; the tests in
 `test_fv3_duo_column.py` hold one 120 s step
 (`test_kessler_lanes_differ_only_by_their_layer_means`: identity on equal
 layer means, recorded gap on their own) and two 600 s driver steps on

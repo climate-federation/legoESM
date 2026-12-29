@@ -563,21 +563,21 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     KNOWN DIFFERENCE from the cube's column lane (issue 3251).  That lane
     runs the same scheme through the shared microphysics package, whose
     layer pressure is the arithmetic mean of the interface pressures
-    (CAM's ``pmid``, fv/dp_coupling.F90:561), with the layer depth to
-    match.  This bridge takes FV3's own ``delp/dln(p)``
-    (fv_phys.F90:711).  The two pressures differ by ``(delp/p)**2/12``,
-    0.09 to 0.28 % on the km=5 deck, so saturation, rain speed and rain
-    differ.  Both close: ``rho*dz == delp/g`` on each lane, so each loses
-    exactly the water it rains out.  MEASURED at C12 km=5, dt=600 s, from
-    condensing, raining columns: 2.8e-4 (wind) and 6.5e-5 (temperature)
-    of peak after 0.25 day.  With this bridge's layer means in the column
-    lane 1e-8 is left: that lane's end-of-step borrow for negative water,
-    and round-off that single steps amplify (without the borrow one step
-    of either lane from the same state agrees to 1e-13).  Gated for one
-    120 s step
-    (identity on equal layer means, the recorded gap on their own):
+    (CAM's ``pmid``, dynamics/fv/dp_coupling.F90:561) and whose layer
+    depth follows from it with legoESM's g.  This bridge takes FV3's own
+    ``delp/dln(p)`` (fv_phys.F90:711) and FV3's g.  The two pressures
+    differ by ``(delp/p)**2/12``, 0.09 to 0.28 % on the km=5 deck, so
+    saturation, rain speed and rain differ.  Both close: each lane has
+    ``rho*dz == delp/g`` with its own g, so it loses exactly the water it
+    rains out.  MEASURED at C12 km=5, dt=600 s, from condensing, raining
+    columns: 2.8e-4 (wind) and 6.5e-5 (temperature) of peak after
+    0.25 day.  With this bridge's layer means in the column lane 1e-8 is
+    left: that lane's end-of-step borrow for negative water, and
+    round-off that single steps amplify (without the borrow, one step of
+    both lanes from the same state agrees to 1e-13; steps 2 to 12).
     ``test_fv3_duo_column.py::
-    test_kessler_lanes_differ_only_by_their_layer_means``."""
+    test_kessler_lanes_differ_only_by_their_layer_means`` holds one 120 s
+    step: equal on equal layer means, and that step's own gap otherwise."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     n, ng, km = int(n), int(ng), int(km)
     m = n + 2 * ng
