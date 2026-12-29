@@ -84,12 +84,14 @@ def test_recorded_gap_on_the_fortran_states():
         np.testing.assert_allclose(v, ORACLE_GAP[case], rtol=1.0e-6, atol=1.0e-12, err_msg=case)
 
 
-def _inversion(up):
-    """Neutral air with one warm layer (cold for the way down) -> inputs, launch level, length as a
+def _inversion(up, bumps=(0.05,)):
+    """Neutral air with one warm layer (cold for the way down), or several two levels apart -> inputs, launch level, length as a
     function of the energy of all parcels [m2/s2]."""
     kw = _golden_inputs()
     kw = {k: (v[:1] if getattr(v, "ndim", 0) else v) for k, v in kw.items() if k != "gr"} | {"gr": C.CLUBBGrid(*(x[:1] for x in _golden_inputs()["gr"]))}
-    thv = jnp.full_like(kw["thvm"], 300.0).at[0, LEVEL].add(0.05 if up else -0.05)
+    thv = jnp.full_like(kw["thvm"], 300.0)
+    for n, bump in enumerate(bumps):
+        thv = thv.at[0, LEVEL + (2 * n if up else -2 * n)].add(bump if up else -bump)
     kw = dict(kw, thvm=thv, thlm=thv, thv_ds=thv, rtm=jnp.zeros_like(thv))
     launch = LEVEL - 1 if up else LEVEL + 1
     shape = kw["em"]
@@ -98,7 +100,7 @@ def _inversion(up):
 
 def _edge(length):
     """The two neighbouring energies between which CLUBB's length jumps."""
-    lo, hi = 1.0e-4, 1.0
+    lo, hi = 1.0e-4, 100.0
     start = float(length(lo, 0.0))
     assert float(length(hi, 0.0)) > 3.0 * start
     while (mid := 0.5 * (lo + hi)) not in (lo, hi):
@@ -143,11 +145,12 @@ def test_gradient_on_the_way_through(up, place):
 
 @WAY
 @pytest.mark.parametrize("width", (WIDTH, 0.5))
-def test_the_length_is_the_mean_of_clubbs_own_parcels(up, width):
+@pytest.mark.parametrize("bumps", ((0.05,), (1.0,), (0.05, 0.01)), ids=("weak", "strong", "two_barriers"))
+def test_the_length_is_the_mean_of_clubbs_own_parcels(up, bumps, width):
     """2,000 parcels of CLUBB's loop, their energies drawn evenly from the density: checks the
     share, the density and the three points of the quadrature."""
     from legoesm.core.smooth import smoothstep_quintic
-    _, _, length = _inversion(up)
+    _, _, length = _inversion(up, bumps)
     lo, _ = _edge(length)
     r = np.linspace(0.0, 1.0, 20001)
     rank = np.interp((np.arange(2000) + 0.5) / 2000, np.asarray(smoothstep_quintic(jnp.asarray(r))), r)
@@ -155,7 +158,7 @@ def test_the_length_is_the_mean_of_clubbs_own_parcels(up, width):
         e0 = lo * (1.0 + (place - 1.0) * width)
         parcels = jax.vmap(lambda e: length(e, 0.0))(e0 * (1.0 + width * (jnp.asarray(rank) - 0.5)))
         mean, own = float(jnp.mean(parcels)), float(length(e0, width))
-        print("up" if up else "down", width, place, own, mean, own / mean - 1.0)
+        print("up" if up else "down", bumps, width, place, own, mean, own / mean - 1.0)
         np.testing.assert_allclose(own, mean, rtol=2.0e-3)
 
 
@@ -184,7 +187,8 @@ def test_fp32_default():
     low = jax.tree_util.tree_map(lambda x: jnp.asarray(x, jnp.float32) if hasattr(x, "dtype") else x, kw)
     for a, b in zip(_length(low), _length(kw)):
         assert a.dtype == jnp.float32
-        np.testing.assert_allclose(a, b, atol=2.0e-3 * float(b.max()))
+        print("fp32, largest relative error of a level", float(jnp.abs(a / b - 1.0).max()))
+        np.testing.assert_allclose(a, b, rtol=2.0e-3)
     total = lambda em, kw: jnp.sum(_length(dict(kw, em=em))[0])  # noqa: E731
     g32, g64 = jax.grad(total)(low["em"], low), jax.grad(total)(kw["em"], kw)
     np.testing.assert_allclose(g32, g64, atol=1.0e-2 * float(jnp.abs(g64).max()))
