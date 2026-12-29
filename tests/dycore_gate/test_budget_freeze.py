@@ -26,7 +26,7 @@ from tests.dycore_gate.checks import CEILING
 FROZEN_PENDING_TARGET: dict[str, tuple] = {
     "ocean_cubed_sphere": (1e-12, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
-        "C12L8 cfg=f9354b4e64",
+        "C12L8 cfg=f8848e3752",
         (3.9e-12, 5.6e-08, 1e-13)),
 }
 
@@ -62,11 +62,11 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=b19a3564ed"),
     "ocean_latlon": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=4850a85c8c",
+        "36x72L8 cfg=67ee3532f1",
         (1.9e-11, 5.6e-08, 1e-13)),
     "ocean_mpas": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=7692bf421d",
+        "ico3L8 cfg=d09331f00e",
         (2e-11, 5.6e-08, 1e-13)),
     "nh_spectral": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
@@ -76,7 +76,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "ico4L20 cfg=5f0601280b"),
     "ocean_spectral": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-        "T21L8 aquaplanet cfg=f77b694542",
+        "T21L8 aquaplanet cfg=99dd740a97",
         (3.1e-11, 5.6e-08, 1e-13)),
     "nh_plane": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
@@ -251,7 +251,7 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # re-bound 2026-12-19 (241adf1f48 -> 6b057a8a1f): vertical_form legacy ->
     # as83 (owner decision, #2977) and the new sponge_del2_base = 0.0 (off)
     ('hydrostatic', 'mpas', 'mpas'): "77c79ff079",
-    ('hydrostatic', 'sfno', 'gaussian'): "723691d06b",
+    ('hydrostatic', 'sfno', 'gaussian'): "dfa63db5e0",
     ('hydrostatic', 'spectral', 'gaussian'): "2f70170225",
     ('hydrostatic', 'u_cast', 'gaussian'): "6e2027f385",
     ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "98b4f603a8",

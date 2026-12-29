@@ -211,7 +211,7 @@
     "mass_rel_max": 1.9071788480990702e-15,
     "energy_rel_max": 4.4089985889747315e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
-    "variant": "C12L8 cfg=f9354b4e64",
+    "variant": "C12L8 cfg=f8848e3752",
     "energy_component_rel_max": [
      3.0844983814737836e-12,
      4.4089985889747315e-08,
@@ -222,7 +222,7 @@
    "pending_improvement": true,
    "source_sink": "Mass, total energy E and salt: round-off to 3e-12. The part M (flow and position) gains 4.4e-8 from background mixing lifting water, paid for in heat; it is why the entry stays above the 1e-8 target.",
    "energy_component_rel_max": [
-    3.9e-12,
+    3e-12,
     5.6e-08,
     1e-13
    ]
@@ -246,7 +246,7 @@
     "mass_rel_max": 2.4206142142598877e-15,
     "energy_rel_max": 4.430405292859479e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=4850a85c8c",
+    "variant": "36x72L8 cfg=67ee3532f1",
     "energy_component_rel_max": [
      1.4915218282049458e-11,
      4.430405292859479e-08,
@@ -255,7 +255,7 @@
    },
    "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
    "energy_component_rel_max": [
-    1.9e-11,
+    3e-12,
     5.6e-08,
     1e-13
    ]
@@ -279,7 +279,7 @@
     "mass_rel_max": 2.566258028382856e-16,
     "energy_rel_max": 4.4301662513177525e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-    "variant": "ico3L8 cfg=7692bf421d",
+    "variant": "ico3L8 cfg=d09331f00e",
     "energy_component_rel_max": [
      1.5466804731951357e-11,
      4.4301662513177525e-08,
@@ -288,7 +288,7 @@
    },
    "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
    "energy_component_rel_max": [
-    2e-11,
+    3e-12,
     5.6e-08,
     1e-13
    ]
@@ -354,7 +354,7 @@
     "mass_rel_max": 2.760235401645822e-15,
     "energy_rel_max": 4.424180473664084e-08,
     "solver": "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-    "variant": "T21L8 aquaplanet cfg=f77b694542",
+    "variant": "T21L8 aquaplanet cfg=99dd740a97",
     "energy_component_rel_max": [
      2.4129545473889916e-11,
      4.424180473664084e-08,
@@ -363,7 +363,7 @@
    },
    "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
    "energy_component_rel_max": [
-    3.1e-11,
+    3e-12,
     5.6e-08,
     1e-13
    ]

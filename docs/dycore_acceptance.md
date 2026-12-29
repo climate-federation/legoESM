@@ -1065,17 +1065,17 @@ diagnostics; see "Known debt"):
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
 - Ocean total energy: since 2026-12-27 the probes hold the sum of flow, position and
-  heat, against the energy of flow and position, |E0| ~3.5e23 J.  It drifts by 1.5e-11 (lat-lon), 1.6e-11 (MPAS), 2.4e-11
-  (spectral) and 3e-12 (cube) of |E0| in 20 steps of 600 s.  Without the heat the
+  heat, against the energy of flow and position, |E0| ~3.5e23 J.  It drifts by 2.2e-12 (lat-lon), 1.0e-12 (MPAS), 8.5e-13
+  (spectral) and 1.7e-12 (cube) of |E0| in 20 steps of 600 s.  Without the heat the
   same runs show 4.4e-8 (1.6e16 J, 2.5 mW/m2; 5e-11 with `K_v` = 0): the water that the `K_v` = 1e-4
   background diffusion lifts, which the heat pays for.  The start states are 4000 m
   deep since 2026-12-27, as their coordinate, not 5500 m: |E0| fell from 8.4e23 J and
   the same lift was 1.9e-8 of it; the cube's momentum drift, per unit of its smaller
-  mass, rose from 2.7e-7 to 3.8e-7 m/s.  What is left on lat-lon is
-  5e12 J, 3e-4 of that lift (1 uW/m2; 2e11 J without mixing): the density at half the
-  pressure stands for its mean over the water above and over the layer.  Two Gauss
-  points in pressure alone leave 2.6e13 J: the two errors cancel in part, so both
-  would have to go (not done).  KE is each core's native norm
+  mass, rose from 2.7e-7 to 3.8e-7 m/s.  Until 2026-12-29 the drift was 1.3e-11 to
+  1.6e-11 on all four grids (1 uW/m2): the density change at half the pressure stood for
+  its mean over the water above and over the layer, and the layers were taken at their
+  resting depth (2 uW/m2 more per metre of sea level).  Now two Gauss points for each
+  mean, at the depth the water has; a resting ocean holds its energy to 3e-13.  KE is each core's native norm
   (C-grid C2 mean of squared face velocities, MPAS TRiSK, collocated 0.5|u|^2); the
   dynamic enthalpy is integrated exactly over each moving layer.  The 0.1 m bump's surface energy is 2.9e14 J, 8e-10 of |E0|: the limits of
   fp64 see its loss, those of fp32 (2e-9 in 20 steps) see a loss of a few times it.
@@ -1145,14 +1145,14 @@ diagnostics; see "Known debt"):
 
   | setting | W/m2 | the model warns |
   |---|---|---|
-  | default | 4.5e-5 | |
-  | `momentum_advection="flux_form"` (upwind) | -8.2e-5 | no |
-  | `"weno5"`, `"weno7"`, `"weno9"` | 7.2e-5, 7.7e-5, 8.2e-5 | no |
-  | `adaptive_implicit_vertadv` | 5.0e-5 | no |
-  | the same with `vertical_momentum_scheme="nemo_advective"` | 3.9e-3 | yes |
-  | `frictional_heating=False` | 3.8e-3 | no, asked for |
-  | `pgf_quadrature="cell_integral"` | -5.6e-3 | yes |
-  | `pgf_quadrature="nemo_trapezoid"` | 4.9e-3 | yes |
+  | default (the same without background mixing) | 5.4e-5 | |
+  | `momentum_advection="flux_form"` (upwind) | -7.8e-5 | no |
+  | `"weno5"`, `"weno7"`, `"weno9"` | 8.0e-5, 8.6e-5, 9.2e-5 | no |
+  | `adaptive_implicit_vertadv` | 5.7e-5 | no |
+  | the same with `vertical_momentum_scheme="nemo_advective"` | 4.2e-3 | yes |
+  | `frictional_heating=False` | 4.1e-3 | no, asked for |
+  | `pgf_quadrature="cell_integral"` | -5.9e-3 | yes |
+  | `pgf_quadrature="nemo_trapezoid"` | 5.1e-3 | yes |
   | Veros stepper (`veros_faithful_v1`) | 8e-4, of an exchange of 7e-3 | yes |
   | MITgcm stepper (`mitgcm_v1`) | -2.2, all of it heat | yes |
 
