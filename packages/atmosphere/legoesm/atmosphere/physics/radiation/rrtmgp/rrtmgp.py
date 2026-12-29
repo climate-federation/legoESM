@@ -244,6 +244,22 @@ def standard_o3_profile(p_full):
     return _standard_o3_profile(p_full)
 
 
+# CAM6 rrtmg_state.F90:213-216, "based on model tuning": pressure at which its ozone above the model top ends
+_CAM_O3_ZERO_PA = 50.0
+
+
+def cam6_ozone_above_top(o3_top_layer, p_top, p_mid):
+    """Mean ozone mixing ratio above the model top as CAM6 (rrtmg_state.F90:216-233): from the
+    top layer's value at ``p_mid`` [Pa] it falls linearly in ln p to 0 at 50 Pa, averaged over
+    the mass above ``p_top`` [Pa].  A top at or above 50 Pa keeps the top layer's value."""
+    below = p_top > _CAM_O3_ZERO_PA
+    p = jnp.where(below, p_top, 2.0 * _CAM_O3_ZERO_PA)
+    alpha = jnp.log(p / _CAM_O3_ZERO_PA)
+    beta = jnp.log(p_mid / p) / jnp.log(p_mid / _CAM_O3_ZERO_PA)
+    share = 1.0 - (1.0 - jnp.exp(-alpha)) / alpha
+    return o3_top_layer * jnp.where(below, share / (1.0 + beta), 1.0)
+
+
 def _cast_optics_f64_to_f32(obj, _seen=None):
     """Recursively cast every float64 array leaf in ``obj`` to float32.
 

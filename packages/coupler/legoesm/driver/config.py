@@ -3053,6 +3053,9 @@ class ExperimentConfig(NamedTuple):
     # that keep their number where the vapour limits their mass, as inside CAM6.  Read only
     # in the CAM6 MG2 mode (morrison_warm_rain_incloud).
     morrison_mg2_cam_inputs: bool = False
+    # Ozone above the model top (rrtmgp_overhead_layer): True = CAM6's, falling from the top
+    # layer's to 0 at 0.5 hPa; False = the ozone source's own profile up to 0 Pa.
+    cam6_ozone_above_top: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4662,6 +4665,9 @@ class ExperimentConfig(NamedTuple):
                     "call, so the CAM6 cloud field would radiate nothing while "
                     f"clt/clivi report it; got radiation={self.radiation!r}."
                 )
+        if self.cam6_ozone_above_top and not self.rrtmgp_overhead_layer:
+            errors.append("cam6_ozone_above_top=True needs rrtmgp_overhead_layer=True: without "
+                          "the layer above the model top nothing reads it.")
         if (self.rrtmgp_overhead_layer
                 and self.radiation not in ("rrtmgp", "rrtmg")):
             errors.append(

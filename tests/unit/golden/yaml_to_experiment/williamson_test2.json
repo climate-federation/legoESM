@@ -59,6 +59,7 @@
   "cam6_activation_cloudborne": "zero",
   "cam6_aerosol_dir": null,
   "cam6_h2o_ch4ox_file": null,
+  "cam6_ozone_above_top": false,
   "cam6_radiation_aerosol_bulk_file": null,
   "cam6_radiation_aerosol_delta_scale": true,
   "cam6_radiation_aerosol_optics_file": null,
