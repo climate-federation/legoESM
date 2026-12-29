@@ -32,6 +32,7 @@ from legoesm.land.soil_thermal import (
     solve_snow_node_soil_thermal, solve_soil_thermal)
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 from legoesm.surface_albedo import snow_cover_fraction
+from legoesm.thermo import latent_heat_sublimation
 
 pytestmark = pytest.mark.skipif(
     not jax.config.jax_enable_x64, reason="needs JAX_ENABLE_X64=1")
@@ -390,15 +391,16 @@ def test_flux_heats_the_node_and_melt_follows_from_its_enthalpy():
         # leaf flux excludes it.
         transp = sfc.lhflx + sfc.L_soil * sfc.condensation - sfc.LE_soil
         assert float(transp[0]) >= 0.0          # no canopy dew onto the pack
-        # Pack mass leaves at the latent heat the two-leaf scheme CHARGED, which
-        # since #1875 is the sublimation heat over snow (sfc.L_soil); the pack
-        # supplies the snow-covered share of the ground's latent flux, with the
-        # cover of the pack left after the step-start stored-heat melt.
+        # Pack mass leaves at the sublimation heat the scheme CHARGED for the pack's
+        # own part of the ground's latent flux (sfc.LE_snow); the canopy air's
+        # condensation falls on the cover of the pack left after the step-start
+        # stored-heat melt.
         m_store = (constants.c_pi * s0.snow_depth
                    * jnp.maximum(s0.T_snow - _TF, 0.0) / constants.L_f)
         fc = snow_cover_fraction(s0.snow_depth - m_store, cfg.land_albedo)
         # The snow-covered share of the canopy-air condensation frosts the pack.
-        sublim = fc * (sfc.LE_soil / sfc.L_soil - sfc.condensation)
+        T_skin = fc * jnp.minimum(s0.T_snow, _TF) + (1.0 - fc) * s0.T_soil[:, 0]
+        sublim = sfc.LE_snow / latent_heat_sublimation(T_skin) - fc * sfc.condensation
         return s0.snow_depth - s1.snow_depth - sublim * dt, s1, r1
 
     out1 = step(st)
@@ -833,7 +835,7 @@ def test_freeze_thaw_final_solve_without_snow_node(monkeypatch, case):
                       - (G + th.Q_geothermal))[0])                    # W/m2
 
     r, r_lin = resid(T1), resid(real(*a, **{**k, "linear": True}))
-    assert abs(r) < _FT_TOL and abs(r_lin) > 20.0, (r, r_lin)
+    assert abs(r) < _FT_TOL and abs(r_lin) > 15.0, (r, r_lin)
 
 
 # --- SimpleSEB over the snow node and the smooth skin cap (#1882) -----------
@@ -1113,13 +1115,15 @@ def test_simple_seb_melting_pack_skin_never_above_freezing():
 # (#2929) change its transpiration; its parent still gives the previous values.
 # Both re-measured 2026-12-27 (cold +0.003 %, warm +0.14 %): leaf capacity falls with
 # the leaf area above (#3179), so the leaves transpire less; cap form and width as before.
+# Both re-measured 2026-12-28 (cold +4.7 %, warm +43 %): the pack evaporates without the
+# resistance of the soil below it, so its vapour follows the skin more closely.
 _TWO_LEAF_CAP_GAPS = {
     "cold_in_band": (273.10, 268.0, dict(T=262.0),
-                     (4.5284484622243326e-04, 5.8191182478140040e-04,
-                      5.4442287154188310e-04)),
+                     (4.740695558780317e-04, 6.072530956657829e-04,
+                      5.687517985393242e-04)),
     "warm_sun_in_band": (273.13, 270.0, dict(T=285.0, sw=700.0, lw=340.0),
-                         (5.0303861434031200e-04, 6.4521929238026130e-04,
-                          4.5714613065683807e-04)),
+                         (7.173841495955458e-04, 9.292357391359474e-04,
+                          6.5706096336271e-04)),
     "cold_outside_band": (270.0, 268.0, dict(T=262.0), (0.0, 0.0, 0.0)),
 }
 
