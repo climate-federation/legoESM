@@ -119,7 +119,8 @@ def test_the_land_part_of_a_shared_cell_and_a_land_that_cannot_take_it(tmp_path)
     drv = _driver(tmp_path, "slab", True, days=1)
     shape = drv._atm.state.p_s.data.shape
     net, land, sea = jnp.full(shape, 150.0), 0.6, 0.1
-    drv._atm._carry_aux = {"held_sw_net_sfc": net, "held_lw_net_sfc": 0.0 * net, "seg_precip": 0.0 * net}
+    drv._atm._carry_aux = {"held_sw_net_sfc": net, **dict.fromkeys(
+        ("held_lw_net_sfc", "seg_precip", "seg_precip_frozen"), 0.0 * net)}
     f = drv._tile_config.f_land
     blank = {k: jnp.full(shape, 280.0) for k in coupler.SurfaceToAtm._fields}
     drv._last_sfc_response = coupler.SurfaceToAtm(**dict(

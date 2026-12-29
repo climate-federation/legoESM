@@ -156,10 +156,11 @@ def test_every_other_land_takes_the_delivery_and_exports_its_own_albedo(land, fe
     if state.snow_bands is not None:
         state = state._replace(snow_bands=jnp.tile(state.snow_depth[:, None], (1, 3)))
 
+    step = jax.jit(lambda f: step_multilayer_land_with_diagnostics(
+        state, f, cfg, 1.0, 600.0, lat=jnp.full(NCOL, 1.2)))
+
     def run(sw_down, sw_net):
-        f = _forcing()._replace(sw_down=jnp.full(NCOL, sw_down), sw_net=sw_net)
-        return step_multilayer_land_with_diagnostics(
-            state, f, cfg, 1.0, 600.0, lat=jnp.full(NCOL, 1.2))
+        return step(_forcing()._replace(sw_down=jnp.full(NCOL, sw_down), sw_net=sw_net))
 
     dark, light = 0.2, 0.95
     for sw_down in (600.0, 0.5):

@@ -2276,9 +2276,13 @@ class CoupledESMDriver:
         # (RULE 0: given = taken).  In a cell shared with sea the parts add up to
         # the cell's net too; how they share it follows this segment's albedos,
         # also for the few steps before its first radiation call.
-        sw_net_land = (land_sunlight_of_solve(
-            sw_down, sw_net_sfc, self._tile_config.f_land, albedo_land)
-            if self._land_takes_given_sunlight() else None)
+        sw_net_land = None
+        if self._land_takes_given_sunlight():
+            # by column: the helper reads a second axis as spectral bands
+            sw_net_land = land_sunlight_of_solve(*(
+                jnp.broadcast_to(x, p_s.shape).reshape(-1) for x in (
+                    sw_down, sw_net_sfc, self._tile_config.f_land, albedo_land)
+            )).reshape(p_s.shape)
         # Emissivity matching the emission:
         #   * RRTMGP/RRTMG + dynamic feedback -> the coupler's tile-blended eps_col
         #     (incl. the canopy's LAI-dependent eps_eff);
