@@ -1477,6 +1477,9 @@ def test_wall_default_surface_is_frozen():
 # digest before (0e73ee06...).
 # And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
 # Without it the surface gives the digest before (47cdad3f...).
+# And 2 ADDED, land_canopy_compact_initial_passes and land_canopy_compact_batch_size (None, the
+# scheme default as before), refused on this lane when set.  Without them the surface gives the
+# digest before (df9eaaa1...).
 _WALL_SURFACE_SHA256 = "f50444b342487fe111ba6aba4b221663bc40490a015e90684524b64fc5abed4a"
 
 
