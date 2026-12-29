@@ -78,6 +78,7 @@ class FakeBlas:
     def __init__(self, buffers):
         self.buffers = buffers
         self.switches, self.log, self.mode = [None] * 3, set(), None
+        self.refuses = {}  # mode: status, for products in batches
 
     def cublasCreate_v2(self, handle):
         return 0
@@ -125,6 +126,8 @@ class FakeBlas:
     def cublasDgemmStridedBatched(self, *args, dtype=np.float64):
         h, ta, tb, m, n, k, alpha, a, lda, sa, b, ldb, sb, beta, c, ldc, sc, batch = args
         x, y, z = (a, lda, sa.value), (b, ldb, sb.value), (c, ldc, sc.value)
+        if self.mode in self.refuses:
+            return self.refuses[self.mode]
         return self.gemm(dtype, ta, tb, m, n, k, alpha[0], *x, *y, beta[0], *z, batch)
 
     def cublasZgemmStridedBatched(self, *args):
@@ -197,6 +200,23 @@ def test_every_row_is_the_right_product(products, lib):
         assert int8["layout"] == "int8" and int8["shape"][0] == 15 * a.shape[0]
         assert len(lib.cuda.buffers) == 1  # all freed but the workspace
         json.dumps(rows)
+
+
+def test_a_refused_mode_is_a_row(lib):
+    """Status 15 makes a row without times, the other rows go on; other failures stop."""
+    rng = np.random.default_rng(0)
+    a, b = rng.standard_normal((2, 4, 5)), rng.standard_normal((2, 5, 3))
+    lib.blas.refuses = {"forced": 15}
+    rows = bench.time_product(lib, "batched", a, b, repeats=2)
+    got = {row["mode"]: row for row in rows if row["layout"] == "real"}
+    assert got["forced"]["refused"] == 15 and "median_ms" not in got["forced"]
+    assert all(len(got[m]["ms"]) == 2 for m in ("native", "automatic", "forced55"))
+    assert got["forced55"]["same_as_native"] and len(lib.cuda.buffers) == 1
+    json.dumps(rows)
+    for refuses in ({"forced": 14}, {"native": 15}):
+        lib.blas.refuses = refuses
+        with pytest.raises(RuntimeError, match=f"status {next(iter(refuses.values()))}"):
+            bench.time_product(lib, "batched", a, b, repeats=1)
 
 
 def largest_product(count, chosen=(), candidates=range(256, 1, -1), best=(0,)):

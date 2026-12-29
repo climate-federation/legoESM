@@ -17,7 +17,8 @@ and in four modes:
   forced55   the same with 55 bits (cuBLAS's fixed number, used in the paper)
 
 A last row, int8, times the 8-bit products of a residue scheme alone, all in one call and
-without any conversion.
+without any conversion.  A mode that cuBLAS answers with "not supported" gets a row
+without times (``refused`` holds the status).
 
 With ``--cpu-only`` the script compares the accuracy of the paper's scheme with the native
 product instead.  docs/performance/issue2762/paper_assessment.md holds the question and
@@ -47,6 +48,11 @@ BITS_DYNAMIC, BITS_FIXED = 0, 1  # cudaEmulationMantissaControl
 INT8, INT32 = 3, 10  # cudaDataType
 COMPUTE_INT32 = 72  # cublasComputeType_t
 WORKSPACE = 8 << 30  # bytes; the emulation never needs more (cuBLAS manual, 1.5.2.3)
+NOT_SUPPORTED = 15  # CUBLAS_STATUS_NOT_SUPPORTED
+
+
+class Refused(RuntimeError):
+    """cuBLAS does not offer what was asked for."""
 
 
 def model_products(truncation, n_levels, seed=0):
@@ -180,7 +186,8 @@ class Cublas:
     @staticmethod
     def ok(status):
         if status:
-            raise RuntimeError(f"CUDA or cuBLAS call failed with status {status}")
+            kind = Refused if status == NOT_SUPPORTED else RuntimeError
+            raise kind(f"CUDA or cuBLAS call failed with status {status}")
 
     def version(self):
         v = ctypes.c_int()
@@ -280,10 +287,19 @@ def time_product(lib, name, a, b, repeats):
     )
     prepare("int8", *residues, np.int32, ("native",))
 
+    refused = {}
     for _ in range(repeats):  # the rows take turns; each timed call follows an untimed one
         for row, (_, call, result) in calls.items():
-            lib.mode(row[1])
-            call()
+            if row in refused:
+                continue
+            try:
+                lib.mode(row[1])
+                call()
+            except Refused:
+                if row[1] == "native":  # nothing to compare with: a fault of this script
+                    raise
+                refused[row] = NOT_SUPPORTED
+                continue
             lib.sync()
             start = time.perf_counter()
             for _ in range(in_a_row):
@@ -303,15 +319,14 @@ def time_product(lib, name, a, b, repeats):
     )
     native, rows = results["real", "native"], []
     best = min(np.median(times[x, "native"]) for x in ("real", "complex") if (x, "native") in times)
-    for (layout, mode), ms in times.items():
-        row = dict(
-            case=name,
-            layout=layout,
-            mode=mode,
-            shape=[int(x) for x in calls[layout, mode][0]],
-            ms=ms,
-            median_ms=float(np.median(ms)),
-        )
+    for (layout, mode), (shape, *_) in calls.items():
+        row = dict(case=name, layout=layout, mode=mode, shape=[int(x) for x in shape])
+        if (layout, mode) in refused:
+            rows.append(dict(row, refused=refused[layout, mode]))
+            print(f"{name:18s} {layout:8s} {mode:10s} refused, status {NOT_SUPPORTED}", flush=True)
+            continue
+        ms = times[layout, mode]
+        row.update(ms=ms, median_ms=float(np.median(ms)))
         if layout != "int8":
             got = results[layout, mode]
             row.update(
