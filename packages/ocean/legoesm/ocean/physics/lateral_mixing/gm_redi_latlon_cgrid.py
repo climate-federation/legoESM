@@ -32,6 +32,7 @@ from legoesm.grids.operators_latlon_cgrid import (
     fold_perm_u,
     fold_pivot_half_row,
     fold_row,
+    interp_cell_to_vface_halo,
     north_neighbor_T,
 )
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
@@ -2214,7 +2215,7 @@ def _tracer_storage_geometry(z_coord, jacobian, mask, u_mask, v_mask, grid,
     h_u = jnp.where(
         u_open, 1.0 / jnp.where(u_open, interp_cell_to_uface(1.0 / h), 1.0), 0.0)
     h_v = jnp.where(
-        v_open, 1.0 / jnp.where(v_open, interp_cell_to_vface(1.0 / h), 1.0), 0.0)
+        v_open, 1.0 / jnp.where(v_open, interp_cell_to_vface_halo(1.0 / h), 1.0), 0.0)
     return h, h_u, h_v, wet[:, :, :-1] & wet[:, :, 1:]
 
 
@@ -5903,6 +5904,7 @@ def _dynamic_enthalpy_dissipation_wgrid(
     g,
     rho_0,
     *,
+    storage,
     K_33=None,
     dq_dz_w=None,
 ):
@@ -5944,17 +5946,21 @@ def _dynamic_enthalpy_dissipation_wgrid(
     sign convention — both store ``+K·∇q``).
 
     Returns ``P_diss_X`` (n_lat, n_lon, nlev-1) [m²/s³]; the EKE SOURCE is
-    ``-P_diss_X``.  ``int_drhodX``, ``F_*`` are this tracer's fields.
+    ``-P_diss_X``.  ``int_drhodX``, ``F_*`` are this tracer's fields and
+    ``storage`` is ``(h, h_u, h_v)`` of :func:`_tracer_storage_geometry`: the
+    tracer moves ``h_u F_x`` through a face, so the work per volume of a cell
+    is that transport over its own thickness ``h``.
     """
     n_lat, n_lon, nlev = int_drhodX.shape
     # ---- HORIZONTAL: 0.5·g/ρ₀·(∇int·F) averaged to cell centres ----
     dX_dx_u = gradient_x_cgrid(int_drhodX, grid)        # (n_lat, n_lon+1, nlev)
     dX_dy_v = gradient_y_cgrid(int_drhodX, grid)        # (n_lat+1, n_lon, nlev)
-    fx = dX_dx_u * F_x_u
-    fy = dX_dy_v * F_y_v
+    h, h_u, h_v = storage
+    fx = dX_dx_u * F_x_u * h_u
+    fy = dX_dy_v * F_y_v * h_v
     diss_h_cell = 0.5 * (g / rho_0) * (
         (fx[:, :-1, :] + fx[:, 1:, :]) + (fy[:-1, :, :] + fy[1:, :, :])
-    ) * mask[:, :, jnp.newaxis]                          # (n_lat, n_lon, nlev)
+    ) / h * mask[:, :, jnp.newaxis]                      # (n_lat, n_lon, nlev)
     # interior W-grid mapping (Veros dissipation_on_wgrid interior 0.5·(c[:-1]+c[1:])).
     P_h_w = 0.5 * (diss_h_cell[:, :, :-1] + diss_h_cell[:, :, 1:])
     # ---- VERTICAL: +g/ρ₀·fxa·(F_z [+ K_33·dq/dz]) ----
@@ -6038,6 +6044,8 @@ def compute_realized_signed_conversions(
     rho_filled = neumann_fill_cgrid(rho, mask)
     slope_density = getattr(cfg, "slope_density", "in_situ")
     dz_cell = z_coord.dz_ref * jacobian[:, :, jnp.newaxis]
+    storage = _tracer_storage_geometry(
+        z_coord, jacobian, mask, u_mask, v_mask, grid)[:3]
 
     # Dynamic-enthalpy integrands int_drhodT/S (Veros int_drhodT/S) at cell centres.
     z_full = jnp.asarray(z_coord.z_full_ref)[jnp.newaxis, jnp.newaxis, :]
@@ -6107,9 +6115,11 @@ def compute_realized_signed_conversions(
                                 double_diag_kappa=_skew_ddk)
         P_skew = (
             _dynamic_enthalpy_dissipation_wgrid(
-                int_drhodT, FxT, FyT, FzT, grid, dz_cell, mask, g, rho_0)
+                int_drhodT, FxT, FyT, FzT, grid, dz_cell, mask, g, rho_0,
+                storage=storage)
             + _dynamic_enthalpy_dissipation_wgrid(
-                int_drhodS, FxS, FyS, FzS, grid, dz_cell, mask, g, rho_0)
+                int_drhodS, FxS, FyS, FzS, grid, dz_cell, mask, g, rho_0,
+                storage=storage)
         )
         neg_skew = -P_skew * mask[:, :, jnp.newaxis]
 
@@ -6139,10 +6149,10 @@ def compute_realized_signed_conversions(
         P_iso = (
             _dynamic_enthalpy_dissipation_wgrid(
                 int_drhodT, FxTi, FyTi, FzTi, grid, dz_cell, mask, g, rho_0,
-                K_33=K33, dq_dz_w=dq_dzT)
+                storage=storage, K_33=K33, dq_dz_w=dq_dzT)
             + _dynamic_enthalpy_dissipation_wgrid(
                 int_drhodS, FxSi, FySi, FzSi, grid, dz_cell, mask, g, rho_0,
-                K_33=K33, dq_dz_w=dq_dzS)
+                storage=storage, K_33=K33, dq_dz_w=dq_dzS)
         )
         neg_iso = -P_iso * mask[:, :, jnp.newaxis]
 

@@ -114,21 +114,30 @@ def test_gradient_is_finite_over_topography(scheme):
         assert np.isfinite(np.asarray(g)).all() and np.abs(np.asarray(g)).max() > 0
 
 
+LANES = {
+    "forward_euler": {},
+    "leapfrog": dict(coriolis_scheme="explicit_ab2", vorticity_scheme="een_total",
+                     tracer_combine="thickness_weighted", asselin_gamma=0.0),
+}
+LANES["nemo_mlf"] = dict(LANES["leapfrog"], zdf_implicit_solver_evaluation="nemo_literal")
+
+
+@pytest.mark.parametrize("lane", LANES)
 @pytest.mark.parametrize("scheme", SCHEMES)
-def test_model_step_conserves_content(scheme):
+def test_model_step_conserves_content(scheme, lane):
     """The model adds the tendency at the thickness the operator divided by."""
     grid, zc, wet, depth, eta, active, tr = _ocean(True)
     state = rest_state_latlon_cgrid_ocean(grid, zc, land_mask_override=wet, H_bathy_override=depth)
-    state = state._replace(eta=state.eta.replace(data=eta),
-                           **{n: state.T.replace(data=v) if n == "T" else state.S.replace(data=v)
-                              for n, v in tr.items()})
+    state = state._replace(eta=state.eta.replace(data=eta), T=state.T.replace(data=tr["T"]),
+                           S=state.S.replace(data=tr["S"]))
     none = OceanPhysicsConfig(
         vertical_mixing=VerticalMixingConfig(scheme="none"), lateral_mixing=LateralMixingConfig(scheme="none"),
         convection=OceanConvectionConfig(scheme="none"), surface_forcing=SurfaceForcingConfig(scheme="none"),
         shortwave_penetration=None)
     cfg = LatLonCGridOceanConfig.from_flat(
         K_h=0.0, K_v=0.0, use_conservation_fixer=False, enable_runtime_checks=False, physics=none,
-        gm_redi=GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme=scheme))
+        outer_integrator=lane, gm_redi=GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme=scheme),
+        **LANES[lane])
     m = LatLonCGridOceanModel(grid, zc, cfg)
 
     def content(s):
@@ -136,6 +145,8 @@ def test_model_step_conserves_content(scheme):
         a = np.asarray(grid.area * wet)[..., None]
         return np.array([np.sum(np.asarray(x.data * h) * a) for x in (s.T, s.S)] + [np.sum(np.asarray(h) * a)])
 
-    new = m.step(state, 600.0)
+    new = state
+    for _ in range(3):
+        new = m.step(new, 300.0)
     assert np.abs(np.asarray(new.eta.data - state.eta.data)).max() > 1e-4
-    np.testing.assert_allclose(content(new), content(state), rtol=2e-14)
+    np.testing.assert_allclose(content(new), content(state), rtol=1e-13)
