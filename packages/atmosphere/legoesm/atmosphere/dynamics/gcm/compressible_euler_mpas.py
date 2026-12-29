@@ -32,8 +32,9 @@ callbacks receive the physical-height base state (``height_coord`` with
 3-D ``rho_ref``/``theta_ref``/``exner_ref``) so ``ref + prime`` is the
 physical state.
 
-Time integration: split-explicit (SSP-RK3 outer + forward-backward
-acoustic substeps for fast sound/gravity waves).  The horizontal pressure
+Time integration: split-explicit (Wicker-Skamarock RK3 as in MPAS-A, with the
+slow forces in every one of the forward-backward acoustic substeps for fast
+sound/gravity waves; ``outer_integrator`` selects an SSP scheme instead).  The horizontal pressure
 force (with its slope term) and the horizontal mass divergence are stepped
 inside the acoustic loop with the vertical terms, as in MPAS-A.  Held fixed
 over an RK stage instead, they amplify noise in a resting atmosphere: at
@@ -145,9 +146,14 @@ class MPASCompressibleEulerConfig(NamedTuple):
     pv_scheme: str = "energy"      # "energy" or "enstrophy"
     sponge_width: float = 10000.0  # sponge layer width from top [m]
     sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
-    n_acoustic_substeps: int = 6
+    n_acoustic_substeps: int = 6   # per step; ws_rk3 needs a multiple of 6
     use_coriolis: bool = True
-    outer_integrator: str = "ssp_rk3"
+    # "ws_rk3" is MPAS-A's split: every substep carries the slow forces.  The
+    # SSP schemes add them once before the substeps, so where a slow force
+    # balances the fast pressure force (geostrophic wind) the wind speeds up at
+    # first order in dt: on an Earth that rotates 20 times faster by 1.1 % in the
+    # first hour at dt = 6 s and 0.6 % at 3 s, against 0.1 % with ws_rk3 (#3119).
+    outer_integrator: str = "ws_rk3"
     fix_mass: bool = False                 # iter-8: opt-in anchored dry-mass fixer
     anchor_mass_to_initial: bool = False   # iter-8: snapshot target on first step
     # Water slots of the tracer array (moisture in the EOS / PGF / buoyancy,

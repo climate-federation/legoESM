@@ -60,7 +60,7 @@ def test_zero_water_is_bitwise_dry():
         MPASCompressibleEulerConfig, MPASCompressibleEulerModel)
     mesh, hc, tm = _setup()
     m = MPASCompressibleEulerModel(mesh, hc, tm, MPASCompressibleEulerConfig(
-        n_acoustic_substeps=4, nu_del2=1.0e4))
+        n_acoustic_substeps=6, nu_del2=1.0e4))
     a = m.step(_state(mesh, np.zeros((mesh.nCells, NLEV, 0))), 5.0)
     b = m.step(_state(mesh, np.zeros((mesh.nCells, NLEV, 6))), 5.0)
     for x, y in ((a.u, b.u), (a.w, b.w), (a.theta_prime, b.theta_prime),

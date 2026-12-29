@@ -44,7 +44,7 @@ def _drift(model, state, steps=20):
 @pytest.mark.parametrize("cfg", [
     {}, {"K_h": 1.0e5}, {"outer_integrator": "ssp_rk34"},
     {"outer_integrator": "ssp_rk34", "K_h": 1.0e5},
-    {"outer_integrator": "ws_rk3", "n_acoustic_substeps": 24}])
+    {"outer_integrator": "ssp_rk3"}])
 @pytest.mark.parametrize("n_tracers", [0, 1])
 def test_heat_closes_over_mountain(cfg, n_tracers):
     model, state = _tc2a(3, 12, cfg={**cfg, "water_vapour_slot": None,
@@ -59,7 +59,7 @@ def test_unweighted_stage_blend_is_caught(monkeypatch):
     hooks = nh.TracerMassHooks
     monkeypatch.setattr(nh, "TracerMassHooks", lambda density, **kw: hooks(
         density=lambda s: jnp.ones_like(density(s)), **kw))
-    model, state = _tc2a(3, 12)
+    model, state = _tc2a(3, 12, cfg={"outer_integrator": "ssp_rk3"})   # ws_rk3 blends nothing
     assert _drift(model, state) > 1e-12
 
 
@@ -177,7 +177,7 @@ def test_five_stage_integrator_is_refused():
 
 
 def test_step_gradient_through_theta_flux_and_flow_reversal():
-    model, state = _tc2a(2, 6, cfg={"n_acoustic_substeps": 3,
+    model, state = _tc2a(2, 6, cfg={"n_acoustic_substeps": 6,
                                     "theta_upwind_width_ms": 1.0})
     noise = np.random.default_rng(2).standard_normal
     # winds around zero: both upwind directions and the switch itself

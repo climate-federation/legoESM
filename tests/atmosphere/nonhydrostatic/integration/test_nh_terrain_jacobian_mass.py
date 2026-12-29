@@ -69,7 +69,7 @@ def _mpas_setup(mesh_level: int, terrain: dict):
     )
     # The explicit sponge needs rate * dt < 2.5 (default 0.05 1/s, dt = 60 s: 3).
     cfg = MPASCompressibleEulerConfig(
-        n_acoustic_substeps=10, fix_mass=False, sponge_coeff=0.02)
+        n_acoustic_substeps=12, fix_mass=False, sponge_coeff=0.02)
     model = MPASCompressibleEulerModel(
         mesh, hcoord, tmetric, cfg, base_state=base_state)
     return mesh, state, hcoord, tmetric, model

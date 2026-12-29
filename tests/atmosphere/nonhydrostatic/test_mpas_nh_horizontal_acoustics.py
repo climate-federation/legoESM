@@ -26,7 +26,7 @@ from legoesm.timestepping.split_explicit import SplitExplicitConfig
 def _tc2a(level, n_levels, cfg=None, **params):
     state, hc, tm, mesh, base = legoesm_tc2_init_mpas(
         create_voronoi_mesh(level), n_levels=n_levels, subcase="a", params=params)
-    cfg = {"n_acoustic_substeps": 20, "fix_mass": False, "sponge_coeff": 0.0,
+    cfg = {"n_acoustic_substeps": 24, "fix_mass": False, "sponge_coeff": 0.0,
            "energy_fixer": False,          # test the scheme, not its fixer
            **(cfg or {})}
     # The init's wind is float32 (mesh precision); test in fp64.
@@ -58,7 +58,7 @@ def test_dry_mass_closes_over_mountain_without_fixer():
 
 
 def test_step_gradient_through_horizontal_acoustics():
-    model, state = _tc2a(2, 6, cfg={"n_acoustic_substeps": 3})
+    model, state = _tc2a(2, 6, cfg={"n_acoustic_substeps": 6})
     key = jax.random.PRNGKey(0)
     w_u = jax.random.normal(key, state.u.data.shape)
 
