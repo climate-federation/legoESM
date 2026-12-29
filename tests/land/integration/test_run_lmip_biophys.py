@@ -1068,11 +1068,12 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, snow):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
     year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
-    forest cleared at New Year, rain on the leaves, one store or five layers of snow).  In every hour the water gains
+    forest cleared at New Year, rain on the leaves, one store or five layers of snow, with CLM5's evaporation of the
+    ground in the second case).  In every hour the water gains
     precipitation - evaporation - runoff, with the stores of the restart file in place of the tape at midnight."""
     import json
     import xarray as xr
-    mod = _load_driver()
+    mod, ground = _load_driver(), "clm5" if snow == "layered" else "sellers"
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
     _write_weather(tmp_path / "weather", (1902, 1903), snowstorm=snow == "layered")
 
@@ -1082,7 +1083,7 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
             "physics.compact_batch_size=8", "physics.compact_initial_passes=2", "land_use_change.scheme=clearing",
-            f"physics.snow_scheme={snow}", "physics.interception=true",
+            f"physics.snow_scheme={snow}", "physics.interception=true", f"physics.ground_exchange={ground}",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
             "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}", *more])
@@ -1100,6 +1101,7 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
     assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol", "product_C_decade"} <= set(fields)
     assert ({"snow_ice_layers", "snow_T_layers"} <= set(fields)) == (snow == "layered")
     night = np.load(first)
+    assert json.loads(str(night["metadata_json"]))["ground_exchange"] == ground
     assert night["W_canopy"].max() > 0.01                           # the file handed over the rain on the leaves
     t = {k: [] for k in water}
     for name in ("first", "second"):
