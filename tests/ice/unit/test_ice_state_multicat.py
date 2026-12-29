@@ -215,7 +215,7 @@ def test_distribute_conserves_pond_water():
     assert float(jnp.sum(mc.pond_area.data[2])) == 0.0
 
 
-@pytest.mark.parametrize("n_cat", [2, 3])       # numbers no other test here has asked for
+@pytest.mark.parametrize("n_cat", [2, 7])       # numbers no other test here has asked for
 def test_two_compilations_in_one_process(n_cat):
     """The bounds of the categories must not remember the first compilation (#3332)."""
     shape = (6, 2, 2)
