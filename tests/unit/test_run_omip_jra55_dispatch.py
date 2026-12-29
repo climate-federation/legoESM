@@ -1482,7 +1482,8 @@ def test_zero_or_negative_categories_rejected(tmp_path):
         run_omip._setup_jra55_forcing_state(args, grid, "latlon")
 
 
-def test_latlon_explicit_shortwave_scheme_hands_over_post_albedo_shortwave(tmp_path):
+@pytest.mark.parametrize("path", ["block", "single_step"])
+def test_latlon_explicit_shortwave_scheme_hands_over_post_albedo_shortwave(tmp_path, path):
     """--sw-penetration auto passes the incoming shortwave to the lat-lon step,
     an explicit scheme passes it after the open-ocean albedo (#3293)."""
     cache = _make_synthetic_cache(tmp_path, n_lat=8, n_lon=16, n_records=16)
@@ -1493,7 +1494,9 @@ def test_latlon_explicit_shortwave_scheme_hands_over_post_albedo_shortwave(tmp_p
         args = _argparse_namespace(jra55_cache=str(cache), sw_penetration=scheme)
         js = run_omip._setup_jra55_forcing_state(args, grid, "latlon")
         js["_ocean_mask_2d"] = state.land_mask.data > 0.5
-        orig = model._step_impl
+        js["_use_single_step"] = path == "single_step"
+        attr = "step" if path == "single_step" else "_step_impl"
+        orig = getattr(model, attr)
         rec = seen[scheme] = []
 
         def spy(st, d, _orig=orig, _rec=rec, **kw):
@@ -1501,7 +1504,7 @@ def test_latlon_explicit_shortwave_scheme_hands_over_post_albedo_shortwave(tmp_p
                                kw["surface_forcing"].sw_down)
             return _orig(st, d, **kw)
 
-        model._step_impl = spy
+        setattr(model, attr, spy)
         run_omip._run_omip_loop(
             model, state, "latlon", grid, z_coord, dt=300.0, n_steps=1,
             diag_every=1, jra55_state=js, checkpoint_days=None, checkpoint_dir=None)

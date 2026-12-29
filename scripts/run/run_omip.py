@@ -3197,7 +3197,7 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
         static=jra55_state.get("runoff_static"))[0])
     fw = jra55_to_freshwater(slc, evap=tile_resp.surface_mass_flux)
     sf = OceanSurfaceForcing(
-        sw_down=atm.sw_down,
+        sw_down=sw_net if jra55_state.get("sw_net_to_forcing", False) else atm.sw_down,
         q_net=q_net,
         tau_x=tile_resp.tau_x * ramp,
         tau_y=tile_resp.tau_y * ramp,
