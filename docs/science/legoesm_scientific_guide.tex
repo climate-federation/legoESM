@@ -2937,7 +2937,12 @@ component either reproduced to round-off against the CLUBB-JAX port or pinned
 against an independent transcription of the CLUBB Fortran.  Its eddy
 diffusivity uses CLUBB's parcel buoyancy-sorting mixing length $L$,
 $K_m=c_K\,L\,\sqrt{e}$, and it diagnoses cloud fraction and liquid water from
-the ADG1 double-Gaussian PDF.  In its default (diagnostic) form the mean fields
+the ADG1 double-Gaussian PDF.  CLUBB launches one parcel per level with the
+turbulent energy $e$ of that level; where it only just passes an inversion, $L$
+jumps.  Here the starting energies of the parcels spread over $e\,(1\pm w/2)$ with
+a smooth density and $L$ comes from their mean distance, so $L$ is a smooth function
+of the state.  The width $w$ (\texttt{lscale\_exit\_rel\_width}, default 0.1) is a
+setting; $w=0$ is CLUBB's one parcel.  In its default (diagnostic) form the mean fields
 are advanced by the shared implicit eddy diffusion with $\overline{w'^2}$
 carried as a prognostic budget.  In the prognostic form, used in production,
 the full set of higher-order moments is advanced --- the coupled
