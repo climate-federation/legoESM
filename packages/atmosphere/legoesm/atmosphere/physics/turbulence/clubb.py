@@ -8,49 +8,49 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7992)
+Table of contents (sections, in order; flag reference table at line 8002)
 -----------------------------------------------------------------------------
   1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
       model flags fixed at CAM defaults — reference table at file end)
-  3. [line  885] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
+  3. [line  889] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
-  4. [line  1216] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
+  4. [line  1220] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1453] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1457] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1628] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1632] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  2079] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2191] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  2083] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2195] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2372] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2376] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2560] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2641] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2564] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2645] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2965] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2975] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3326] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3336] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4291] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4301] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4367] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4377] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  5039] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  5049] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5333] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5343] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5748] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5758] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6610] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6620] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -827,7 +827,7 @@ class CLUBBConfig(NamedTuple):
     # liquid (this scheme's history); "cam6" = MIXED_HYDROMETEORS are diffused
     # with c_K10h * Kh_zm in every sub-step, as CAM does (diffuse_eddy_scalars).
     hydrometeor_mixing: str = "off"
-    # Whose reading of the levels near the ground is followed (LEVEL_FORMS):
+    # Which release is followed where the two differ (LEVEL_FORMS):
     # "release" = clubb_release, the library this port is tested against; "cesm" =
     # CLUBB_CESM r8099 (CESM 2.1 and 2.2), whose arrays keep a level under the
     # ground.  "cesm" (1) damps the heat and water fluxes in stable air by the length
@@ -835,7 +835,11 @@ class CLUBBConfig(NamedTuple):
     # lowest layer of 130 m the flux stays undamped; (2) gives the closure at the
     # ground the pressure of the lowest layer (compute_pdf_closure): at the surface
     # pressure that air is warmer and less often saturated, which changes the cloud
-    # fraction of the lowest layer and with it the water of a fog (0.7-1.7 times).
+    # fraction of the lowest layer and with it the water of a fog (0.7-1.7 times);
+    # (3) keeps the whole Gaussian tail of the cloud water (calc_cloud_frac_component),
+    # which the release cuts at five standard deviations.  Under a cloud base that is a
+    # trace of 1e-18 to 1e-11 kg/kg, but MG2 takes any layer above 1e-18 for cloud: rain
+    # then falls through 1e-4 of the cell, not the cloud's share, and evaporates less.
     levels: str = "release"
     # Where the kinetic energy lost to mixing and surface stress goes as heat
     # (FRICTION_HEATING_FORMS); the column's total is the same.  "local" = into the
@@ -2846,18 +2850,24 @@ def transform_pdf_chi_eta_component(tl, rsatl, rt, exner_in,
     return chi, crt, cthl, stdev_chi, stdev_eta, covar_chi_eta, corr_chi_eta
 
 
-def calc_liquid_cloud_frac_component(mean_chi, stdev_chi):
+def calc_liquid_cloud_frac_component(mean_chi, stdev_chi, whole_tail=False):
     """Liquid cloud fraction + cloud water of one PDF component (Gaussian CDF of chi).
 
     ``pdf_closure_module.F90:calc_liquid_cloud_frac_component``, with
     +-``max_num_stdevs`` truncation to the clear / fully-cloudy limits.
+    ``whole_tail``: CLUBB_CESM r8099's ``calc_cloud_frac_component``, the Gaussian
+    without a cut above ``chi_tol``, all or nothing below it.
     Returns ``(cloud_frac, rc)``.
     """
     mean_chi = jnp.asarray(mean_chi)
     stdev_chi = jnp.asarray(stdev_chi)
-    is_clear = (((jnp.abs(mean_chi) <= _EPS) & (stdev_chi <= _CHI_TOL))
-                | (mean_chi < -_MAX_NUM_STDEVS * stdev_chi))
-    is_full = mean_chi > _MAX_NUM_STDEVS * stdev_chi
+    if whole_tail:
+        is_clear = (stdev_chi <= _CHI_TOL) & (mean_chi < 0.0)
+        is_full = (stdev_chi <= _CHI_TOL) & (mean_chi >= 0.0)
+    else:
+        is_clear = (((jnp.abs(mean_chi) <= _EPS) & (stdev_chi <= _CHI_TOL))
+                    | (mean_chi < -_MAX_NUM_STDEVS * stdev_chi))
+        is_full = mean_chi > _MAX_NUM_STDEVS * stdev_chi
     # Double-where denominator guard (AD-safe in any precision). Where the PDF
     # component has resolvable width (``stdev_chi > floor``) the quotient uses
     # the true stdev (in float64 ``floor`` is below the reference 1e-100, so
@@ -2919,7 +2929,7 @@ def calc_pdf_liquid_cloud_frac(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
 
 
 def calc_pdf_liquid_cloud_frac_components(adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
-                                          sat_liq=sat_mixrat_liq):
+                                          sat_liq=sat_mixrat_liq, whole_tail=False):
     """Per-component liquid cloud-fraction PDF closure (the full intermediates).
 
     Like :func:`calc_pdf_liquid_cloud_frac` but returns every per-component
@@ -2945,8 +2955,8 @@ def calc_pdf_liquid_cloud_frac_components(adg1, rtpthlp, rtm, thlm, exner, p_in_
     (chi_2, crt_2, cthl_2, schi_2, seta_2, _, corr_ce_2) = transform_pdf_chi_eta_component(
         tl_2, rsatl_2, adg1["rt_2"], exner, adg1["varnce_rt_2"], adg1["varnce_thl_2"], corr_2)
 
-    cf_1, rc_1 = calc_liquid_cloud_frac_component(chi_1, schi_1)
-    cf_2, rc_2 = calc_liquid_cloud_frac_component(chi_2, schi_2)
+    cf_1, rc_1 = calc_liquid_cloud_frac_component(chi_1, schi_1, whole_tail)
+    cf_2, rc_2 = calc_liquid_cloud_frac_component(chi_2, schi_2, whole_tail)
 
     cloud_frac = mf * cf_1 + (1.0 - mf) * cf_2
     rcm = jnp.maximum(0.0, mf * rc_1 + (1.0 - mf) * rc_2)
@@ -5963,7 +5973,7 @@ def _pdf_closure_on_grid(wm, rtm, thlm, um, vm, wp2, rtp2, thlp2,
         adg1["varnce_thl_1"], adg1["varnce_thl_2"], adg1["mixt_frac"])
     comp = calc_pdf_liquid_cloud_frac_components(
         adg1, rtpthlp, rtm, thlm, exner, p_in_Pa,
-        sat_liq=liquid_saturation(config))
+        sat_liq=liquid_saturation(config), whole_tail=level_form(config) == "cesm")
 
     xprcp = calc_pdf_xprcp_fluxes(adg1, comp, wm, rtm, thlm, um, vm, comp["rcm"])
     hom = calc_pdf_higher_order_moments(
