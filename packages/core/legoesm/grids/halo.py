@@ -405,9 +405,9 @@ def interp_strip(strip: jax.Array, offsets_1d: jax.Array) -> jax.Array:
     """Interpolate *strip* at positions ``j + offsets_1d[j]``.
 
     Uses 3-point quadratic Lagrange interpolation, giving O(dx^3) value
-    accuracy and O(dx^2) gradient accuracy (:func:`strip_weights`, also for
-    positions outside the strip).  Falls back to linear for very short
-    strips (n < 3).
+    accuracy and O(dx^2) gradient accuracy.  An index outside the strip
+    selects the linear two-point rule of :func:`strip_weights`, one order
+    less.  Falls back to linear for very short strips (n < 3).
 
     Parameters
     ----------
