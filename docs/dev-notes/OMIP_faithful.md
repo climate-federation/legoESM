@@ -1,7 +1,7 @@
 # OMIP-Faithful: legoESM ocean vs NEMO ORCA1
 
 ## ★ STANDARD CONFIGURATION (declared 2026-08-25)
-**Known defect in these numbers (30 December 2026):** this card, and the tripole results in this file from before 11 September 2026, ran with centred GM/Redi, which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). Over 180 days that is about 0.05 K and 0.007 g/kg in the mean of the whole ocean; its effect on the scores is not measured.
+**Known defect in these numbers (30 December 2026):** this card ran with centred GM/Redi, which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). If the loss stays as large, 180 days make about 0.05 K and 0.007 g/kg in the mean of an ocean 3700 m deep; the effect on the scores is not measured. Other tripole results in this file from before 11 September 2026 have the same defect unless they name another scheme.
 
 The standard NEMO-faithful 1-degree tripole card is
 `scripts/cluster/omip_nemo/run_standard_faithful_1deg.sbatch` — the

@@ -7,7 +7,7 @@ what was learned during bring-up, and what remains.
 **Last updated:** 2026-05-20
 **Branch:** merged to `main`
 
-**Known defect (30 December 2026):** `run_tripole_20yr.py` uses centred GM/Redi, which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). Whether the 20-year run below already used it is not recorded. If it did, its deep temperatures cannot be trusted: at that rate the whole ocean cools by almost 2 K in 20 years.
+**Known defect (30 December 2026):** the 20-year run below used centred GM/Redi (`run_tripole_20yr.py`), which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). If the loss stays as large, that cools the whole ocean by almost 2 K in 20 years, so the run's deep temperatures should not be used.
 
 ## TL;DR
 
