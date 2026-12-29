@@ -233,10 +233,9 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(
     left = float(dE_atm) + dH + work_into_ocean - rad
     if ocean_friction_heat:
         # The ocean's heat also pays for its motion and for the lifting by mixing (1e-3 of
-        # dH), so only heat plus mechanical energy closes.  The 2.9 % of the wind's work
-        # left are 1.2 % potential energy that surface heat and water bring in themselves,
-        # and 1.6 % mostly of the three thick layers: the lift is priced at each layer's
-        # mid pressure, 1 % off here and 0.1 % with six (test_friction_heat.py is strict).
+        # dH), so only heat plus mechanical energy closes.  The 1.6 % of the wind's work
+        # left (1.3 % across grids) is mostly potential energy that surface heat and water
+        # bring in themselves, 1.2 %; test_friction_heat.py is strict.
         def motion(st):
             e = compute_boussinesq_total_energy(
                 st, z, grid_type="latlon", grid=o_grid, rho_0=float(model.config.rho_0),
@@ -245,7 +244,7 @@ def test_3d_ocean_rollout_closes_with_land_rain_currents_and_friction_heat(
             return float(e.KE + e.PE_surface + e.PE_interior)
         gained = motion(c1.ocean_state) - motion(ost)
         assert abs(left) > 0.5 * abs(work_into_ocean)
-        assert abs(left + gained - work_into_ocean) < 0.035 * abs(work_into_ocean)
+        assert abs(left + gained - work_into_ocean) < 0.02 * abs(work_into_ocean)
     else:
         assert abs(left) < 1e-6 * abs(dH)
     sst_C, air_C = np.asarray(ost.T.data)[..., 0], 285.0 - constants.T_freeze
