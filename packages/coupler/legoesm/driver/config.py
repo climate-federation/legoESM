@@ -3071,6 +3071,11 @@ class ExperimentConfig(NamedTuple):
     # set by the slope and freezes into the snow.  Reads saturated_area and topographic_slope
     # from the surface file; MultiLayerLandConfig.surface_water_scheme.
     land_surface_water_scheme: str = "pond"
+    # MorrisonConfig.sed_cfl_substeps_trace: a level of rain, snow, cloud ice or
+    # droplets with less than this [kg/kg, grid mean] follows its column's number of
+    # fall sub-steps instead of setting it; 0 = MG2, where every level sets it.  Read
+    # only in the CAM6 MG2 mode (morrison_warm_rain_incloud).
+    morrison_sed_cfl_substeps_trace: float = 1.0e-14
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6702,6 +6707,11 @@ class ExperimentConfig(NamedTuple):
             "morrison_sed_cfl_substeps_width": (
                 lambda: _morr and self.morrison_sed_cfl_substeps is True,
                 "microphysics='morrison' and morrison_sed_cfl_substeps=True"),
+            "morrison_sed_cfl_substeps_trace": (
+                lambda: (_morr and self.morrison_sed_cfl_substeps is True
+                         and self.morrison_warm_rain_incloud is True),
+                "microphysics='morrison', morrison_sed_cfl_substeps=True and "
+                "morrison_warm_rain_incloud=True"),
             "morrison_qsfm_freeze_ramp_K": (
                 lambda: _morr and self.cloud_cam6_do_subgrid_growth is True,
                 "microphysics='morrison' and cloud_cam6_do_subgrid_growth=True"),
@@ -6735,6 +6745,12 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     f"{_rn}={_rw} is read only with {_where} "
                     "(it would be silently inert)")
+        from legoesm.atmosphere.physics.microphysics.output import validate_count_trace
+        try:
+            validate_count_trace("morrison_sed_cfl_substeps_trace",
+                                 self.morrison_sed_cfl_substeps_trace)
+        except ValueError as exc:
+            errors.append(str(exc))
         _act = self.morrison_droplet_activation
         if self.morrison_droplet_activation not in ("cam6_modal", "cam6_bulk"):
             errors.append(f"morrison_droplet_activation={_act!r}; choose 'cam6_modal' or 'cam6_bulk'")
@@ -7513,6 +7529,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps_max=amip_cfg.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=amip_cfg.morrison_sed_cfl_substeps_strict,
             morrison_sed_cfl_substeps_width=amip_cfg.morrison_sed_cfl_substeps_width,
+            morrison_sed_cfl_substeps_trace=amip_cfg.morrison_sed_cfl_substeps_trace,
             morrison_do_graupel=amip_cfg.morrison_do_graupel,
             unfused_radiation=getattr(amip_cfg, 'unfused_radiation', False),
             diurnal_cycle=amip_cfg.diurnal_cycle,
@@ -7786,6 +7803,7 @@ class ExperimentConfig(NamedTuple):
             morrison_sed_cfl_substeps_max=self.morrison_sed_cfl_substeps_max,
             morrison_sed_cfl_substeps_strict=self.morrison_sed_cfl_substeps_strict,
             morrison_sed_cfl_substeps_width=self.morrison_sed_cfl_substeps_width,
+            morrison_sed_cfl_substeps_trace=self.morrison_sed_cfl_substeps_trace,
             morrison_do_graupel=self.morrison_do_graupel,
             diurnal_cycle=self.diurnal_cycle,
             co2_ppmv=self.co2_ppmv,

@@ -357,6 +357,9 @@ classical:
       # The number of fall sub-steps jumps at whole numbers, as in every WB run so
       # far; the library smooths the jump by default since 2026-12-28.
       sed_cfl_substeps_width: 0.0
+      # A trace of rain, snow or ice sets that number like any other level, as in every
+      # WB run so far; by the library's default a level below 1e-14 kg/kg follows it.
+      sed_cfl_substeps_trace: 0.0
       nc_from_aerosol: true
       hard_saturation_adjustment: false
       liquid_from_closure: true

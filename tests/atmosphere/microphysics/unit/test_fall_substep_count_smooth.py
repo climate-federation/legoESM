@@ -286,7 +286,7 @@ MG2 = MorrisonConfig(warm_rain_scheme="kk2000_cam6", warm_rain_incloud=True, sed
                      specified_nc_droplet_sedimentation=True)
 
 
-def _scheme(cfg, dt=DT, n_g=None):
+def _scheme(cfg, dt=DT, n_g=None, change=lambda hyd: hyd):
     """One mixed-phase column with every species; returns the output and its water residual."""
     one = jnp.ones((1, NLEV))
     dz, rho = 400.0 * one, jnp.linspace(0.5, 1.0, NLEV)[None, :]
@@ -294,7 +294,7 @@ def _scheme(cfg, dt=DT, n_g=None):
     amount = jnp.asarray(Q)[None, :]
     hyd = O.HydrometeorState(q_c=amount, q_r=amount, q_i=0.1 * amount, q_s=amount, q_g=amount, N_c=1.0e8 * one,
                              N_r=1.0e3 * one, N_i=1.0e4 * one, N_s=2.0e3 * one, N_g=n_g)
-    out = M.morrison_microphysics(265.0 * one, 1.5e-3 * one, hyd, 0.5 * (p_half[:, 1:] + p_half[:, :-1]), p_half,
+    out = M.morrison_microphysics(265.0 * one, 1.5e-3 * one, change(hyd), 0.5 * (p_half[:, 1:] + p_half[:, :-1]), p_half,
                                   rho, dz, dt, cfg, cloud_fraction=0.4 * one)
     water = sum(getattr(out, f"dq_{x}_dt") for x in "vcrisg")
     return out, (jnp.sum(water * rho * dz) + out.precipitation[0]) / out.precipitation[0]

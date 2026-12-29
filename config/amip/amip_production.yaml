@@ -236,6 +236,10 @@ morrison_sed_cfl_substeps_width: 0.1  # RULE 5 width [sub-steps] of the jump
                                  # of nstep: one more sub-step fades in over
                                  # the last 0.1 below the Courant number where
                                  # MG2's whole number jumps.  0 = MG2.
+morrison_sed_cfl_substeps_trace: 1.0e-14  # a level with less rain, snow or
+                                 # cloud ice [kg/kg] follows nstep instead of
+                                 # setting it: the fall speed of a trace jumps.
+                                 # 0 = MG2 (every level sets it).
 morrison_sed_cfl_substeps_strict: false # the abort path is an equinox error_if,
                                         # i.e. a host callback, and the GPU lane
                                         # runs JAX_PLATFORMS=cuda with no CPU
