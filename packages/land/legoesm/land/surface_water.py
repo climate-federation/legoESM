@@ -102,8 +102,8 @@ def surface_water_step(water, inflow, evaporation, capacity, f_sat, slope_deg, f
     to_soil = (1.0 - f) * (inflow - over) - (evaporation - evap_store)
     taken = min_rel(to_soil, (1.0 - f) * capacity, smoothing)
     above = water - _STORED * ground_roughness(slope_deg)
-    runs = above > 0.0
-    linked = jnp.where(runs, jnp.maximum(free - _CONNECTED, 1e-12), 1.0) ** _CONNECTIVITY
+    runs = (above > 0.0) & (free > _CONNECTED)   # both, as CLM5: they may differ in the last digit
+    linked = jnp.where(runs, free - _CONNECTED, 1.0) ** _CONNECTIVITY
     outflow = jnp.where(runs, above, 0.0) * jnp.minimum(
         _OUTFLOW_PER_S * jnp.sin(jnp.deg2rad(jnp.maximum(slope_deg, _LEAST_SLOPE_DEG))) * linked,
         1.0 / dt)

@@ -194,6 +194,27 @@ def test_standing_water_freezes_by_the_heat_the_soil_draws(smoothing):
         assert float(left[2]) == 0.0 and float(heat[2]) < float(draws[2])
 
 
+@pytest.mark.parametrize("canopy_skin", [False, True])
+def test_heat_of_freezing_water_closes_with_a_flux_that_follows_the_surface(canopy_skin):
+    """The column gains what the surface flux it took and the freezing water give, also when
+    the flux depends on the temperature the water has warmed."""
+    grid, T, theta, hc, tc = _column_inputs()
+    swe = jnp.array([0.0, 3.0, 40.0, 0.0])
+    pack = seed_snow_state(swe, T[:, 0] - 8.0)
+    f = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo)
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    water, G, dt = jnp.full(4, 2e-2), jnp.full(4, -20.0), 1800.0
+    Ts, Tg, robin, left = solve_snow_soil_thermal(
+        pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, dt, linear=True, n_substeps=2,
+        surface_conductance=jnp.full(4, 15.0), return_robin_flux=True,
+        skin_ref=T[:, 0] if canopy_skin else None, pond=(water, jnp.full(4, 0.3), 0.1))
+    heat = RHO_W * constants.L_f * (water - left) / dt
+    Cg = compute_heat_capacity(theta, hc, tc) * grid.dz
+    gained = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(Cg * (Tg - T), -1)
+    assert (heat[:2] > 1.0).all() and (jnp.abs(robin[:2]) > 1.0).all()
+    np.testing.assert_allclose(gained, (G - robin + heat + tc.Q_geothermal) * dt, rtol=1e-9, atol=1e-4)
+
+
 def test_ice_joins_the_base_of_the_pack_with_its_mass_heat_and_thickness():
     pack = seed_snow_state(jnp.array([0.0, 40.0]), jnp.full(2, TF - 6.0))
     got = snow_add_base_ice(pack, jnp.array([2.0, 2.0]))

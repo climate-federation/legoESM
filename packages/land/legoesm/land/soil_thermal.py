@@ -884,6 +884,8 @@ def solve_snow_soil_thermal(
                             left * _to_freeze / dt_sub, _width)
             T_new = T_new + gives[:, None] * answer
             left = left - gives * dt_sub / _to_freeze
+            if surface_conductance is not None and skin_ref is None:   # the matrix lets it out
+                robin = robin + gives * (lam_s * answer[:, 0] + lam_g * answer[:, ns]) / n_substeps
         T_s = T_new[:, :ns]
         T_g = T_new[:, ns:] if linear else _hold_delivered_heat(
             T_g, T_new[:, ns:], theta, grid, hydro_config, thermal_config)

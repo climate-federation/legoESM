@@ -6,10 +6,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy.stats import norm
 
 from legoesm.land.surface_water import (
     beside_snow,
     covered_fraction,
+    ground_roughness,
     infiltration_capacity,
     surface_water_step,
 )
@@ -83,6 +85,24 @@ def test_the_hard_limit_is_ctsms():
     assert (want[:, 2] > 0).sum() > 100 and (want[:, 0] > 1.0).sum() > 100
 
 
+def test_smooth_default_keeps_its_recorded_gaps():
+    """KNOWN DIFFERENCE of the default band (0.1) from CLM5's hard minima after half an hour:
+    18 of 400 cases, at most 0.05 mm of 126; the six largest, store [mm], infiltration and
+    runoff [mm/s]."""
+    c = _cases(seed=3)
+    evap = c["evap"] * (1.0 - c["f_snow"])
+    smooth, hard = (np.stack([1e3 * np.asarray(x) for x in _run(c, evap, s)], 1) for s in (0.1, 0.0))
+    gap = smooth - hard
+    assert (np.abs(gap).sum(1) > 0).sum() == 18
+    np.testing.assert_allclose(gap[[285, 78, 184, 297, 328, 311]], [
+        [0.05201774995, -2.889874997e-05, 0.0],
+        [0.01430319226, -7.946217922e-06, 0.0],
+        [0.009111926264, -5.062181258e-06, 0.0],
+        [0.008318918204, -4.621621225e-06, 0.0],
+        [0.006477331717, -3.598517621e-06, 0.0],
+        [0.003851765048, -2.139869471e-06, 0.0]], rtol=1e-6, atol=1e-12)
+
+
 @pytest.mark.parametrize("smoothing", [0.0, 0.1])
 def test_no_water_is_lost(smoothing):
     c = _cases(seed=1)
@@ -100,6 +120,20 @@ def test_puddles_cover_what_their_volume_fills():
     assert (jnp.diff(cover, axis=1) > -1e-12).all()        # steeper ground is smoother: thin water spreads
     np.testing.assert_allclose(beside_snow(jnp.asarray([0.3, 0.3, 0.005]), jnp.asarray([0.8, 1.0, 1.0]), 0.0),
                                [0.2, 0.01, 0.005])
+
+
+def test_outflow_starts_at_the_threshold_as_in_ctsm():
+    """Around the water that covers 40 % of the ground, where the law of the puddles' connection
+    rises with a vertical slope: the Fortran's values, and derivatives that stay finite."""
+    x = norm.ppf(0.4)
+    thresh = 1e3 * float(ground_roughness(jnp.asarray(2.0))) * (0.4 * x + norm.pdf(x))
+    water = thresh * (1.0 + np.array([-1e-6, 0.0, 1e-15, 1e-12, 1e-6, 1e-2, 1.0]))
+    z = jnp.asarray(0.0)
+    runoff = lambda w: 1e3 * surface_water_step(w / 1e3, z, z, z, z, jnp.asarray(2.0), z, _DT, 0.0)[2]  # noqa: E731
+    got = np.asarray(jax.vmap(runoff)(jnp.asarray(water)))
+    np.testing.assert_allclose(got, [_ctsm(w, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0)[2] for w in water], rtol=1e-9, atol=1e-16)
+    assert got[0] == 0.0 and got[-1] > got[-2] > 1e-9
+    assert np.isfinite(np.asarray(jax.vmap(jax.grad(runoff))(jnp.asarray(water)))).all()
 
 
 def test_nothing_stays_on_an_ice_sheet():
