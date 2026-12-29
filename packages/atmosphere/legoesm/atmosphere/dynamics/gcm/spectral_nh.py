@@ -2024,8 +2024,9 @@ class SpectralCompressibleEulerModel:
                 # The rotation of one step is below half the last digit of a single
                 # precision wind: what the storage drops of a level goes to the next,
                 # from the ground to the thin top layer.  Lost is what the top layer
-                # drops, at most half its last digit times its share of the inertia:
-                # 1e-6 m/s times 3e-3 on the gate's 20 levels (measured 2e-9 in 20 steps).
+                # drops: at most half the last digit of each of its coefficients times
+                # the momentum of that rotation.  About the pole 1e-6 m/s times 3e-3 on
+                # the gate's 20 levels (measured 2e-9 in 20 steps).
                 mode, *spin = self._turn
                 axis = self._about(mode)[0]
                 # momentum of each level per unit rotation about x, y and z
