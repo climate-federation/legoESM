@@ -278,8 +278,9 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     ('shallow_water', 'sfno', 'gaussian'): "8ccfce88f8",
     ('shallow_water', 'spectral', 'gaussian'): "c55dbedfa5",
     # #2755 (SPEEDY, 2026-12-13): the factory builds the default
-    # SpeedyDycoreConfig (the pe_speedy probe's config)
-    ("hydrostatic", "speedy", "gaussian"): "e538f51c0b",
+    # SpeedyDycoreConfig (the pe_speedy probe's config).  Re-bound 2026-12-29:
+    # main added tracer_cell_width = 0.0, which merges no cells
+    ("hydrostatic", "speedy", "gaussian"): "92363be0ee",
     # #2754 (ICON-NH, 2026-12-14): the factory's product config is the
     # nh_icon probe's (both hash to this digest)
     ("nonhydrostatic", "icon", "mpas"): "5a3de0b3ed",
