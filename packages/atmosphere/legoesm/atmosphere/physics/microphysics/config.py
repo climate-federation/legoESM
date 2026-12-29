@@ -337,6 +337,7 @@ __param_spec__ = {
             "hetfrz_T_width_K": "numerics: smoothing width of the CNT freezing temperature switches (RULE 5), not a closure",
             "hetfrz_rel_width": "numerics: relative smoothing width of the CNT freezing switches (RULE 5), not a closure",
             "sed_cfl_substeps_width": "numerics: smoothing width of the fall sub-step counts (RULE 5), not a closure",
+            "sed_cfl_substeps_trace": "numerics: amount below which a level follows the fall sub-step count (RULE 5), not a closure",
             "nuc_T_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "nuc_rh_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
@@ -1447,6 +1448,12 @@ class MorrisonConfig(NamedTuple):
     # (:1591-1621).  False (default) = the density with the vapour, and number and mass
     # limited alike (user decision 2026-10-21, S10.6 10a).  CAM6 MG2 mode only.
     mg2_cam_inputs: bool = False
+    # RULE 5: amount [kg/kg, grid mean] below which a level of rain, snow, cloud ice
+    # or droplets follows its column's number of fall sub-steps instead of setting it
+    # (APPENDED AT THE TUPLE END, positional ABI).  0 = MG2, where a level sets the
+    # number from 1e-18 kg/kg on (KNOWN DIFFERENCE in output.trace_count_share).  CAM6
+    # MG2 mode only.  Graupel has no use for it: below 1e-14 kg/kg it does not fall.
+    sed_cfl_substeps_trace: float = 1.0e-14
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")

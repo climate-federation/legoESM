@@ -16,6 +16,7 @@ from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.output import (
     fading_substep,
     sedimentation_tendency,
+    trace_count_share,
 )
 from legoesm.core.smooth import (max_rel, positive_part_c1, sigmoid_switch, smooth_clamp, smooth_max,
                                  smooth_min, smoothstep_quintic, stable_div)
@@ -1350,7 +1351,7 @@ def mg2_droplet_fall_coefficients(q_c, N_c_kg, lcldm, T, rho, *, presence_top, *
 
 
 def mg2_cloud_sedimentation(q_c, N_c_kg, lcldm, T, rho, p_half, dt, n_substeps_max, *,
-                            presence_top, count_width=0.0, **widths):
+                            presence_top, count_width=0.0, count_trace=0.0, **widths):
     """CAM6 MG2 cloud-droplet sedimentation (micro_mg2_0.F90:2056-2120,
     :2204-2216, :2319-2377) on the POST-process grid state.
 
@@ -1363,7 +1364,8 @@ def mg2_cloud_sedimentation(q_c, N_c_kg, lcldm, T, rho, p_half, dt, n_substeps_m
     ``fnc = g rho acn G(1+bc+pgam)/(lamc^bc G(pgam+1))`` where in-cloud q_c >= qsmall.
     Sub-steps per column ``nstep = 1 + floor(max_k max(fc, fnc)/pdel * dt)``,
     clipped to ``n_substeps_max``, its jump smoothed over ``count_width``
-    (:func:`fading_substep`); flux ``F = fc q``; level k gains
+    (:func:`fading_substep`), levels below ``count_trace`` kg/kg following it
+    (:func:`trace_count_share`); flux ``F = fc q``; level k gains
     ``d F(k-1)`` with ``d = min(lcldm(k)/lcldm(k-1), 1)``; the inflow share
     ``(1-d) F(k-1)`` falling into clear air evaporates (vapour source, latent
     cooling ``L_v/c_pd``).  Returns ``(dq_c, dN_c_kg, dq_v, dT, sfc_flux,
@@ -1374,8 +1376,9 @@ def mg2_cloud_sedimentation(q_c, N_c_kg, lcldm, T, rho, p_half, dt, n_substeps_m
     fc, fnc = mg2_droplet_fall_coefficients(q_c, N_c_kg, lcldm, T, rho,
                                             presence_top=presence_top, **widths)
     n0 = mg2_presence(q_c, presence_top) * jnp.maximum(N_c_kg, 0.0)
-    dqc, dn, dqv, sfc, nstep_req = mg2_cloud_fallout(q_c, n0, fc, fnc, lcldm, p_half, dt,
-                                                     n_substeps_max, count_width)
+    dqc, dn, dqv, sfc, nstep_req = mg2_cloud_fallout(
+        q_c, n0, fc, fnc, lcldm, p_half, dt, n_substeps_max, count_width,
+        trace_count_share(q_c, count_trace))
     return dqc, dn, dqv, -constants.L_v * dqv / constants.c_pd, sfc, nstep_req  # latent-ok: MG2 oracle constant
 
 
@@ -1406,11 +1409,12 @@ def mg2_ice_sedimentation(q_i, N_i_kg, icldm, rho, p_half, dt, n_substeps_max, c
     f, fn = on * g * rho * vt, on * g * rho * vn
     dqi, dn, dqv, sfc, nstep_req = mg2_cloud_fallout(
         q_i, n0, f, fn, icldm, p_half, dt, n_substeps_max,
-        config.sed_cfl_substeps_width)
+        config.sed_cfl_substeps_width, trace_count_share(q_i, config.sed_cfl_substeps_trace))
     return dqi, dn, dqv, -constants.L_s * dqv / constants.c_pd, sfc, nstep_req  # latent-ok: MG2 oracle constant (xxls)
 
 
-def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_width=0.0):
+def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_width=0.0,
+                      count_share=None):
     """MG2 sub-stepped fallout of a cloud species, droplets or ice
     (micro_mg2_0.F90:2232-2316 ice, :2319-2377 droplets): mass ``c0``
     [kg/kg] and number ``n0`` [1/kg], grid means; ``f``, ``fn`` the mass- and
@@ -1418,7 +1422,9 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_wid
     species' cloud fraction.  ``nstep = 1 + floor(max_k max(f, fn)/pdel *
     dt)`` per column, clipped to ``n_substeps_max``, its jump smoothed over
     ``count_width`` sub-steps (:func:`fading_substep`; 0 = MG2's whole
-    number); flux ``F = f c``; level k gains ``d F(k-1)`` with
+    number), each level's speeds entering it with ``count_share``
+    (:func:`trace_count_share`; None = in full, as MG2); flux ``F = f c``;
+    level k gains ``d F(k-1)`` with
     ``d = min(cldm(k)/cldm(k-1), 1)``; the inflow share ``(1-d) F(k-1)``
     falling into clear air becomes vapour.  Returns ``(dq, dn, dq_v,
     sfc_flux, nstep_required)`` [kg/kg/s, 1/(kg s), kg/kg/s, kg/(m^2 s),
@@ -1430,10 +1436,13 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_wid
     # last bits of MG2's result.
     dt = float(dt) if isinstance(dt, (int, float)) else jnp.asarray(dt, q_c.dtype)
     pdel = p_half[:, 1:] - p_half[:, :-1]
-    courant = jnp.max(jnp.maximum(fc, fnc) / pdel, axis=1) * dt
+    courant, per_speed = jnp.maximum(fc, fnc) / pdel, dt / pdel
+    if count_share is not None:
+        courant, per_speed = courant * count_share, per_speed * count_share
+    courant = jnp.max(courant, axis=1) * dt
     nstep_req = 1 + jnp.floor(courant).astype(jnp.int32)
     nsub = jnp.clip(nstep_req, 1, n_substeps_max)[:, None]
-    extra, slow = fading_substep((fc, fnc), dt / pdel, nsub, n_substeps_max, count_width)
+    extra, slow = fading_substep((fc, fnc), per_speed, nsub, n_substeps_max, count_width)
     fc, fnc = fc * slow, fnc * slow
     inv = 1.0 / nsub.astype(q_c.dtype)
     ratio = jnp.minimum(lcldm[:, 1:] / lcldm[:, :-1], 1.0)
@@ -1447,7 +1456,8 @@ def mg2_cloud_fallout(c0, n0, f, fn, cldm, p_half, dt, n_substeps_max, count_wid
         on = on.astype(q_c.dtype)
         # Donor bound: a sub-step never exports more than the level holds.
         # MG2 never needs it (its nstep is uncapped, so fc dt/nstep <= pdel);
-        # it binds only where n_substeps_max clips nstep, and is bitwise
+        # it binds only where n_substeps_max clips nstep or where a trace is
+        # faster than the count that it follows (count_share), and is bitwise
         # inert otherwise (vote 2026-11-20: author, GLM).
         F = jnp.minimum(fc * c, jnp.maximum(c, 0.0) * pdel / (dt * inv))
         Fn = jnp.minimum(fnc * n, jnp.maximum(n, 0.0) * pdel / (dt * inv))

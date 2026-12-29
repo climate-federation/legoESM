@@ -23,6 +23,10 @@ from legoesm.core.smooth import smoothstep_quintic, validate_smoothing_width
 # is cast to int32, and a non-finite or absurd fall speed must report a
 # saturated integer rather than overflow or a quiet 1.
 _CFL_COUNT_CEILING = 2.0 ** 30
+# Largest amount [kg/kg] that may count as a trace in the sub-step count: MG2's
+# icsmall, below which rain and snow take no part in its collection processes
+# (micro_mg_utils.F90:160).
+_COUNT_TRACE_MAX = 1.0e-8
 # Sub-steps run per early-exit check; loop-structure only (answers do not
 # depend on it).
 _SED_CHUNK = 8
@@ -237,6 +241,7 @@ def sedimentation_tendency(
     return_substeps: bool = False,
     dz_floor: bool = True,
     count_width: float = 0.0,
+    count_share: jax.Array | None = None,
 ) -> jax.Array | tuple:
     """Compute sedimentation tendency from vertical flux divergence.
 
@@ -295,6 +300,9 @@ def sedimentation_tendency(
         RULE 5 width [sub-steps] of the jump of the whole-number count, see
         :func:`fading_substep`; read only with ``n_substeps_max > 1``.  0 =
         the reference's whole number.
+    count_share : jax.Array, optional
+        (ncol, nlev), how much of a level's fall speeds enters the sub-step
+        count, see :func:`trace_count_share`.  None = all of it, as in MG2.
     return_substeps : bool, default False
         Append the per-column REQUIRED sub-step count ``(ncol,)`` int32
         (``1 + floor(max_k V dt/dz)``, NOT clipped to ``n_substeps_max``) to
@@ -317,7 +325,7 @@ def sedimentation_tendency(
         return _sedimentation_substepped(
             q_pos, rho, V_t, dz, dt, return_surface_flux, extra_sink,
             int(n_substeps_max), cfl_speed, return_substeps, dz_floor,
-            count_width)
+            count_width, count_share)
     flux = V_t * q_pos * rho  # (ncol, nlev) outgoing flux density [kg/m^2/s]
 
     if dt is not None:
@@ -344,11 +352,11 @@ def sedimentation_tendency(
     # Bottom outgoing flux is the precipitation reaching the surface.
     out = (tendency, flux[:, -1]) if return_surface_flux else (tendency,)
     if return_substeps:
-        out = out + (_required_substeps(V_t, dz, dt, cfl_speed, dz_floor),)
+        out = out + (_required_substeps(V_t, dz, dt, cfl_speed, dz_floor, count_share),)
     return out if len(out) > 1 else out[0]
 
 
-def _required_substeps(V_t, dz, dt, cfl_speed, dz_floor=True):
+def _required_substeps(V_t, dz, dt, cfl_speed, dz_floor=True, count_share=None):
     """``1 + floor(max_k V dt/dz)`` per column, int32, never clipped.
 
     ``dt`` None (a rate-only call) cannot overflow anything, so the count is
@@ -359,6 +367,8 @@ def _required_substeps(V_t, dz, dt, cfl_speed, dz_floor=True):
     if dt is None:
         return jnp.ones(V_t.shape[0], dtype=jnp.int32)
     v_cfl = V_t if cfl_speed is None else jnp.maximum(V_t, cfl_speed)
+    if count_share is not None:
+        v_cfl = v_cfl * count_share
     dz_cfl = jnp.clip(dz, 1.0, None) if dz_floor else dz
     cfl = jnp.max(v_cfl * jnp.maximum(dt, 1.0e-12) / dz_cfl, axis=1)
     # bounded BOTH ways: int32 headroom above, and a negative fall speed must
@@ -417,6 +427,24 @@ def fading_substep(speeds, per_speed, nstep, n_max, width):
     return extra, jnp.where(live, 1.0 / (1.0 + extra / nstep), 1.0)
 
 
+def validate_count_trace(name, trace):
+    """One legal range for the trace amount of the fall sub-step count: 0 or a
+    smoothing width (float32-safe) up to 1e-8 kg/kg."""
+    validate_smoothing_width(name, trace)
+    if trace > _COUNT_TRACE_MAX:
+        raise ValueError(f"{name} must be at most {_COUNT_TRACE_MAX:g} kg/kg (more is no "
+                         f"trace: the levels that carry the precipitation set the count), got {trace!r}")
+
+
+def trace_count_share(mass, trace):
+    """How much of a level's fall speeds enters its column's number of fall
+    sub-steps: the C2 step of ``mass/trace`` (both [kg/kg], the grid mean), 0 where
+    there is nothing and 1 from ``trace`` up.  None (all of it) for ``trace`` 0.
+    """
+    validate_count_trace("fall sub-step count trace", trace)
+    return None if trace == 0.0 else smoothstep_quintic(mass / trace)
+
+
 # Compiled once per (shapes, flags): called eagerly, the loop closures below
 # are new objects each call, so every call compiled fresh loop executables that
 # are never freed, until LLVM section memory ran out after a few hundred calls.
@@ -424,7 +452,7 @@ def fading_substep(speeds, per_speed, nstep, n_max, width):
     "return_surface_flux", "n_max", "return_substeps", "dz_floor", "count_width"))
 def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
                               extra_sink, n_max, cfl_speed, return_substeps,
-                              dz_floor=True, count_width=0.0):
+                              dz_floor=True, count_width=0.0, count_share=None):
     """MG2 ``micro_mg2_0.F90`` sedimentation loop (see caller docstring).
 
     Static-shape ``lax.fori_loop`` over ``n_max`` with sub-steps beyond a
@@ -435,6 +463,9 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     dz_safe = jnp.clip(dz, 1.0, None) if dz_floor else dz
     dt = jnp.maximum(dt, 1.0e-12)
     v_cfl = V_t if cfl_speed is None else jnp.maximum(V_t, cfl_speed)
+    per_speed = dt / dz_safe
+    if count_share is not None:
+        v_cfl, per_speed = v_cfl * count_share, per_speed * count_share
     cfl = jnp.max(v_cfl * dt / dz_safe, axis=1, keepdims=True)  # (ncol, 1)
     # A non-finite CFL reports the ceiling (it is not a runnable column) and
     # runs the full cap; a negative speed cannot report a negative count.
@@ -453,7 +484,7 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     # test: mixed precision, f32 state under JAX_ENABLE_X64).
     _dtype = q_pos.dtype
     extra, slow = (jnp.asarray(x, _dtype) for x in fading_substep(
-        (V_t,) if cfl_speed is None else (V_t, cfl_speed), dt / dz_safe, nstep, n_max,
+        (V_t,) if cfl_speed is None else (V_t, cfl_speed), per_speed, nstep, n_max,
         count_width))
     V_t = V_t * slow
     dt_s = (dt / nstep).astype(_dtype)

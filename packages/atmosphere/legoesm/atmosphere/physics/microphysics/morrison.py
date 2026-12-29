@@ -182,6 +182,7 @@ from legoesm.atmosphere.physics.microphysics.output import (
     apply_sedimentation_poison,
     sedimentation_overflow_guard,
     sedimentation_tendency,
+    trace_count_share,
 )
 
 
@@ -2488,10 +2489,12 @@ def morrison_microphysics(
             V_t_r = jnp.clip(V_t_r, 0.0, _VT_CLIP_RAIN)
             V_n_r = V_t_r
         rain_sed_reserve = None
+        rain_count_share = trace_count_share(q_r_sed, config.sed_cfl_substeps_trace)
     else:
         q_r_sed = q_r
         N_r_sed = N_r
         rain_sed_reserve = evaporation + freeze_rain + pracg
+        rain_count_share = None
     if mg2_snow:
         # CAM6 MG2 snow sediments the POST-source state (grid dums = qs +
         # qstend*dt, dumns = max(ns + nstend*dt, 0), 0 where dums < qsmall) at
@@ -2509,10 +2512,12 @@ def morrison_microphysics(
         V_t_s, V_n_s = mg2_snow_fall_speeds(_lams_sed, rho, config)
         N_s_sed = jnp.where(q_s_sed < MG2_QSMALL, 0.0, _ns_post)
         snow_sed_reserve = None
+        snow_count_share = trace_count_share(q_s_sed, config.sed_cfl_substeps_trace)
     else:
         q_s_sed = q_s
         N_s_sed = N_s
         snow_sed_reserve = melt_snow + jnp.maximum(-prds, 0.0)
+        snow_count_share = None
     # Joint donor caps: each `extra_sink` is the in-column sink that
     # shares the same explicit-Euler step as sedimentation.
     # Without these, the post-donor-clamp in-column sinks (aggregation +
@@ -2576,7 +2581,7 @@ def morrison_microphysics(
         return_surface_flux=True,
         extra_sink=rain_sed_reserve,
         n_substeps_max=_nsub, cfl_speed=V_n_r, return_substeps=True,
-        count_width=_wsub,
+        count_width=_wsub, count_share=rain_count_share,
     )
     if not _mg2_ice_sed:
         sed_i, precip_i, _req_i = sedimentation_tendency(
@@ -2590,7 +2595,7 @@ def morrison_microphysics(
         q_s_sed, rho, V_t_s, dz, dt=dt, return_surface_flux=True,
         extra_sink=snow_sed_reserve,
         n_substeps_max=_nsub, cfl_speed=V_n_s, return_substeps=True,
-        count_width=_wsub,
+        count_width=_wsub, count_share=snow_count_share,
     )
     # Graupel sedimentation. In-column q_g sinks sharing the step are melting
     # AND sublimation (the negative PRDG branch); both reserve mass so sed +
@@ -2634,7 +2639,8 @@ def morrison_microphysics(
     rho_eff = jnp.maximum(rho, _RHO_FLOOR)
     sed_N_r = rho_eff * sedimentation_tendency(
         jnp.clip(N_r_sed, 0.0) / rho_eff, rho_eff, V_n_r, dz, dt=dt,
-        n_substeps_max=_nsub, cfl_speed=V_t_r, count_width=_wsub)
+        n_substeps_max=_nsub, cfl_speed=V_t_r, count_width=_wsub,
+        count_share=rain_count_share)
     # Ice-NUMBER sinks sharing this step with number sedimentation — melt,
     # sublimation (both mass-proportional; melt_ice / dq_i_dep are FINAL
     # donor-clamped values here) and the ice->snow autoconversion number
@@ -2655,7 +2661,8 @@ def morrison_microphysics(
         # N_s is per-mass ⇒ same flux form as q (UNS number-weighted speed).
         sed_N_s = sedimentation_tendency(
             jnp.clip(N_s_sed, 0.0), rho, V_n_s, dz, dt=dt,
-            n_substeps_max=_nsub, cfl_speed=V_t_s, count_width=_wsub)
+            n_substeps_max=_nsub, cfl_speed=V_t_s, count_width=_wsub,
+            count_share=snow_count_share)
     if graupel_double_moment:
         # N_g per-mass ⇒ same flux form as q (UNG number-weighted speed).
         sed_N_g = sedimentation_tendency(
@@ -2826,7 +2833,7 @@ def morrison_microphysics(
          _req_c) = mg2_cloud_sedimentation(
             q_c + dq_c_dt * dt, _nc_sed_kg, cf_eff, T, rho,
             p_half, dt, _nsub, presence_top=config.mg2_presence_ramp_top,
-            count_width=_wsub,
+            count_width=_wsub, count_trace=config.sed_cfl_substeps_trace,
             # RULE 5: the fall-speed size reset rounded by its width (0 = MG2's
             # hard clip; KNOWN DIFFERENCE in mg2_droplet_fall_coefficients)
             number_cap_log_width=config.mg2_drop_sed_reset_log_width,
