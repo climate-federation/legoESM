@@ -33,7 +33,7 @@ fp64 = _pf.fp64
 # Re-measured 2026-12-29 after four intended changes of the flow: conservative
 # vertical transport of sigma tracers (#2721: the mass-weighted update now
 # conserves to 3e-14 there, before 4e-10), no work by the vorticity term on the
-# pole rows (#2705, 4e-4 relative), vapour in the buoyancy (#2756, the gaps
+# pole rows (#2705, 4e-4 relative), water in the buoyancy (#2756, the gaps
 # grew by 21 to 31 %), the halo across the pole (#3336, up to 5e-3).
 
 # relative change of each tracer's mass over the 4 steps, legacy update
