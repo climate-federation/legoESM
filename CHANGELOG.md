@@ -97,6 +97,9 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Five snow layers: the air pays the heat that snow, rain and sublimated ice bring.** The pack credited
+  itself with what its water brings relative to 0 degC, and nobody paid. The sensible heat now carries it
+  in the same step. The snow itself is unchanged; one store of snow never had the term.
 - **Lat-lon grid: the schemes that need the resolved vertical wind read the core's own (#3366).** Thompson,
   the ICON microphysics, WRF Tiedtke and MYNN-EDMF on sigma levels, and Kain-Fritsch and Kuo on any levels
   diagnosed it from winds averaged to the cell centres, which changes the grid scale: on a real state the
