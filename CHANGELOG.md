@@ -122,7 +122,30 @@ All notable changes to legoESM. Format roughly follows
   (#2976). At the north pole node of that grid the stored longitude and corner
   angle came from two lattices, so `arakawa_lamb_gradient` returned the gradient
   with the wrong sign. Cube ocean results change near the corners and at that
-  node; halos of scalars are unchanged.
+  node.
+
+- **Cube ocean: scalars are read at the right place across a cube edge.** On the
+  same grid the second and third halo row used the offsets of the first and were
+  read up to 0.4 cells off, and the halo cell beside each cube corner was a copy
+  of the neighbour's end cell, half a cell off. So the error of the horizontal
+  tracer tendency did not shrink with resolution: at C96 it was 2.6 % of the
+  typical tendency beside the cube edges and 27 % at the corners, now 0.06 % and
+  0.2 % (#3250). The cell beside a corner is now a mean of two cells with positive
+  weights. Cube ocean results change along the cube edges, sea ice included. The
+  wind lift, the equiangular cube and the cube atmosphere do not change. One
+  exception on every cube: the `smc03` pressure scheme with partial bottom cells
+  takes its reference depth across an edge from the true neighbour cells, no
+  longer from a blend with the fill value of rock cells.
+
+- **Sea ice on the cube and the lat-lon grid: transport no longer makes ice.** The flux through
+  a cell face used the wind along a grid line, which on the cube meets the face at
+  60 to 120 degrees; each panel computed its own flux through a common edge; and
+  beside open water a cell could give more ice than it had, which the cut at zero
+  then replaced. A patch that slid along a cube edge gained 16 % of its volume in
+  20 days, one that passed a cube corner 41 %, at any resolution (#3319). The
+  lat-lon grid had the third fault: a sharp disc gained 2 to 7 %. The books now
+  close to round-off without a fixer. Results change for every run that moves ice
+  on a cube or a lat-lon grid (`transport="advect"`), not on MPAS or the tripole.
 
 - **Keep multilayer land state and MPAS land outputs in the policy storage dtype under `JAX_ENABLE_X64=1`.**
   `init_multilayer_land_state` now accepts an optional floating-point `dtype`

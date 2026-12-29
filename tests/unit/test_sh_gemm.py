@@ -10,7 +10,8 @@ and AD-safe.
 Pins: the (m,n,lat) layout transform is a strided re-index of the flat SH
 matrix; analysis + synthesis GEMM match the default to fp round-off; the
 truncation round-trip holds; jax.grad flows.  Correctness is validated here
-on CPU (the Ginsburg default backend); the SPEEDUP is Ampere-only.
+on CPU, where the GEMM form is the default as well (scripts/bench/
+bench_spectral_transform_micro.py times both).
 """
 from __future__ import annotations
 
@@ -394,12 +395,12 @@ def test_hemisphere_gemm_all_variants_and_grad_parity(monkeypatch, n_max):
     assert float(jnp.max(jnp.abs(f_wrong - f_right))) > 1e-1
 
 
-def test_sh_gemm_auto_enabled_on_gpu_tpu(monkeypatch):
-    """Unset LEGOESM_SH_GEMM defaults to True on GPU/TPU and False on CPU/MPS."""
+def test_sh_gemm_default_by_backend(monkeypatch):
+    """Unset LEGOESM_SH_GEMM defaults to True on GPU/TPU/CPU and False on MPS."""
     from unittest import mock
 
     monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
-    for b, expected in (("gpu", True), ("tpu", True), ("cpu", False), ("mps", False)):
+    for b, expected in (("gpu", True), ("tpu", True), ("cpu", True), ("mps", False)):
         with mock.patch("legoesm.core.backend.get_backend", return_value=b):
             assert _sh_gemm_enabled() is expected, b
 

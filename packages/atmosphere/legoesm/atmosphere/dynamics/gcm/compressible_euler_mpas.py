@@ -32,17 +32,26 @@ callbacks receive the physical-height base state (``height_coord`` with
 3-D ``rho_ref``/``theta_ref``/``exner_ref``) so ``ref + prime`` is the
 physical state.
 
-Time integration: split-explicit (SSP-RK3 outer + forward-backward
-acoustic substeps for fast sound/gravity waves).  The horizontal pressure
+Time integration: split-explicit (Wicker-Skamarock RK3 as in MPAS-A, with the
+slow forces in every one of the forward-backward acoustic substeps for fast
+sound/gravity waves; ``outer_integrator`` selects an SSP scheme instead).  The horizontal pressure
 force (with its slope term) and the horizontal mass divergence are stepped
 inside the acoustic loop with the vertical terms, as in MPAS-A.  Held fixed
 over an RK stage instead, they amplify noise in a resting atmosphere: at
 11 km and dt = 6 s, 1 mm/s grew at 1.1e-2 1/s and our mountain gap case blew up
 after 1080 s.  The substep must resolve horizontal sound waves too:
-``c_s dt_s K < 2`` with ``K`` about ``2.6/dx`` on these meshes.
+``c_s dt_s K < 2`` with ``K`` about ``2.6/dx`` on these meshes (< 1.76 with
+the sound filter below at its default).
 
-Known differences to MPAS-A in the acoustic loop: no divergence damping and
-no off-centering.
+Each acoustic substep ends with a filter of sound waves (``sound_damping``),
+the 3-D divergence damping of Klemp, Skamarock & Ha (2018): the change of
+``rho theta`` over the substep acts like a pressure on w and on u (along the
+levels, without a slope term, as there).  It vanishes in steady flow and leaves
+mass and rho theta untouched.  Known difference to MPAS-A: this one explicit
+filter covers both directions, where MPAS-A damps along the levels
+(``config_smdiv``) and off-centres its implicit vertical solve
+(``config_epssm``).  The vertical is explicit, so ``c_s dt_s / (J dz)`` must stay
+below 0.90 (1 without the filter); ``step`` refuses more.
 
 Total energy (:func:`mpas_nh_energy_terms`) closes every step: what damping and
 time truncation remove returns as a uniform heating (``energy_fixer``), the
@@ -61,6 +70,9 @@ References
 ----------
 - Skamarock & Klemp (2008): A Time-Split Nonhydrostatic Atmospheric Model.
 - Skamarock et al. (2012): MPAS-Atmosphere. Mon. Wea. Rev., 140, 3090-3105.
+- Klemp, Skamarock & Ha (2018): Damping acoustic modes in compressible
+  horizontally explicit vertically implicit (HEVI) and split-explicit time
+  integration schemes. Mon. Wea. Rev., 146, 1911-1923.
 - Ringler et al. (2010). J. Comput. Phys., 229(9), 3065-3090.
 """
 
@@ -136,6 +148,18 @@ def _sponge_rate_dt_max(outer_integrator: str) -> float:
     return _SPONGE_RATE_DT_MAX_4STAGE if four_stage else _SPONGE_RATE_DT_MAX
 
 
+def _sound_substep_max(sound_damping, height_coord, jacobian) -> float:
+    """Longest stable sound substep [s] of the explicit vertical: the shortest
+    wave in the layer that sound crosses fastest.  Infinite for traced grids."""
+    grid = (height_coord.dz, height_coord.theta_ref, height_coord.exner_ref, jacobian)
+    if any(isinstance(x, jax.core.Tracer) for x in grid):
+        return float("inf")
+    dz, theta, exner, J = (np.asarray(x, dtype=np.float64) for x in grid)
+    crossing = J[:, None] * dz / np.sqrt(
+        constants.c_pd / constants.c_vd * constants.R_d * theta * exner)
+    return float(crossing.min()) * (np.sqrt(1.0 + sound_damping**2) - sound_damping)
+
+
 class MPASCompressibleEulerConfig(NamedTuple):
     """Configuration for the MPAS non-hydrostatic compressible Euler model."""
     g: float = constants.g
@@ -145,9 +169,20 @@ class MPASCompressibleEulerConfig(NamedTuple):
     pv_scheme: str = "energy"      # "energy" or "enstrophy"
     sponge_width: float = 10000.0  # sponge layer width from top [m]
     sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
-    n_acoustic_substeps: int = 6
+    n_acoustic_substeps: int = 6   # per step; ws_rk3 needs a multiple of 6
+    # Sound-wave filter, dimensionless: a viscosity of sound_damping * c_s * dx
+    # along the levels and * J dz across them on the fast 3-D divergence, dx =
+    # sqrt(cell area).  0.1 is MPAS-A's config_smdiv and config_epssm.  The
+    # vertical substep limit falls from c_s dt_s / (J dz) = 1 to
+    # sqrt(1 + a^2) - a with a = sound_damping (0.90 at 0.1); 0 = no filter.
+    sound_damping: float = 0.1
     use_coriolis: bool = True
-    outer_integrator: str = "ssp_rk3"
+    # "ws_rk3" is MPAS-A's split: every substep carries the slow forces.  The
+    # SSP schemes add them once before the substeps, so where a slow force
+    # balances the fast pressure force (geostrophic wind) the wind speeds up at
+    # first order in dt: on an Earth that rotates 20 times faster by 1.1 % in the
+    # first hour at dt = 6 s and 0.6 % at 3 s, against 0.1 % with ws_rk3 (#3119).
+    outer_integrator: str = "ws_rk3"
     fix_mass: bool = False                 # iter-8: opt-in anchored dry-mass fixer
     anchor_mass_to_initial: bool = False   # iter-8: snapshot target on first step
     # Water slots of the tracer array (moisture in the EOS / PGF / buoyancy,
@@ -659,6 +694,12 @@ def mpas_acoustic_substeps(
     upwind_width = euler_config.theta_upwind_width_ms
     if euler_config.K_h > 0:
         grad_theta = gradient_edge_3d(theta_p_eval, mesh)
+    sound_damping = euler_config.sound_damping
+    if sound_damping > 0:
+        damping_speed = sound_damping * jnp.sqrt(
+            constants.c_pd / constants.c_vd * constants.R_d
+            * theta_0 * height_coord.exner_ref).astype(dtype)
+        cell_width = jnp.sqrt(mesh.areaCell)[:, None].astype(dtype)
 
     # MPAS-A adds the large-step tendencies in every acoustic substep
     # (``config.slow_in_acoustic``, the ws_rk3 split), each in its own
@@ -694,11 +735,13 @@ def mpas_acoustic_substeps(
             pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
             theta_pgf = theta_total
             theta_b = theta_p_c
+            loading = 1.0
         else:
             pi_p = compute_exner_perturbation(
                 rho_p_c, theta_p_c + _moist[0], height_coord)
             theta_pgf = _moist[1]
             theta_b = theta_p_c + (_moist[1] - theta_total)
+            loading = (theta_total + _moist[0]) / _moist[1]       # 1 + q_t
 
         # --- Forward: update u ---
         # du/dt = -c_p theta_eff grad_z pi'.  On sloping levels grad_z pi' =
@@ -777,6 +820,22 @@ def mpas_acoustic_substeps(
             # in rho_new
             theta_p_new = theta_p_new + dt_s * (
                 s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
+
+        if sound_damping > 0:
+            # The substep's change of rho theta as a pressure p_d * dx (* dz)
+            # [Pa] on the substep's new air with its water: momentum is only
+            # exchanged.  Heating counts, as in MPAS-A: air that expands at
+            # constant pressure is not sound.
+            d_rt = -(div_h_theta + vert_theta) / J[:, None]
+            if slow_in_loop:
+                d_rt = d_rt + s_rt
+            p_d = -damping_speed * d_rt / theta_raw
+            rho_air = (rho_0 + rho_p_new) * loading
+            u_new = u_new + dt_s * gradient_edge_3d(
+                p_d * cell_width, mesh) / cell_to_edge_avg_3d(rho_air, mesh)
+            p_dz, m = p_d * dz, rho_air * dz      # interface: half of both layers
+            w_new = w_new.at[:, 1:-1].add(
+                dt_s * (p_dz[:, :-1] - p_dz[:, 1:]) / (0.5 * (m[:, :-1] + m[:, 1:])))
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)
@@ -877,6 +936,10 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config or MPASCompressibleEulerConfig()
+        if not self.config.sound_damping >= 0.0:
+            raise ValueError(
+                "MPASCompressibleEulerModel: sound_damping must be >= 0, got "
+                f"{self.config.sound_damping}; a negative one feeds sound waves.")
         self._terrain = has_terrain(terrain_metric)
         if self._terrain and height_coord.n_levels < 3:
             raise ValueError(
@@ -901,6 +964,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         self._sponge_rate_max = float(jnp.max(sponge_profile(
             z, height_coord.H, self.config.sponge_width,
             self.config.sponge_coeff)))
+        self._sound_substep_max = _sound_substep_max(
+            self.config.sound_damping, self._hc_dyn, terrain_metric.jacobian)
         # iter-8: lazy fp64 dry-mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
 
@@ -932,8 +997,9 @@ class MPASCompressibleEulerModel(IntegrationMixin):
     ) -> MPASNonHydrostaticState:
         """Outer wrapper: snapshots dry mass on first call when
         ``anchor_mass_to_initial`` is on (fp64, outside JIT).  Refuses a
-        sponge rate * dt above the integrator's limit when ``dt`` is concrete;
-        a traced ``dt`` cannot be checked."""
+        sponge rate * dt or a sound substep above the integrator's limit when
+        ``dt`` is concrete; a traced ``dt`` (or, for sound, a traced grid)
+        cannot be checked."""
         # NH MPAS does not thread a PhysicsState carry — refuse a stateful
         # make_physics(model_type="nonhydrostatic") fn rather than silently
         # reseed its prognostic fields every step (#405/#413).
@@ -948,6 +1014,17 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 f"exceeds {limit}, where an explicit "
                 f"{self.config.outer_integrator} step starts to amplify the "
                 "wind. Lower sponge_coeff or dt.")
+        n = self.config.n_acoustic_substeps         # the split refuses n <= 0
+        if n > 0 and not isinstance(dt, jax.core.Tracer):
+            # the longest stage is dt / 2 with four stages, else dt
+            stage = 0.5 if limit == _SPONGE_RATE_DT_MAX_4STAGE else 1.0
+            dt_s = stage * float(dt) / n
+            if dt_s > self._sound_substep_max:
+                raise ValueError(
+                    f"NH MPAS sound substep: {dt_s:.4g} s is longer than "
+                    f"{self._sound_substep_max:.4g} s, where the explicit vertical "
+                    "starts to amplify sound waves in the thinnest layer. Raise "
+                    "n_acoustic_substeps or lower dt.")
         target_mass = self._target_mass
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial

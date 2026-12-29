@@ -49,7 +49,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.grids.halo import (
-    CONNECTIVITY, WEST, EAST, SOUTH, NORTH, interp_strip,
+    CONNECTIVITY, WEST, EAST, SOUTH, NORTH, interp_strip, strip_weights,
 )
 
 logger = logging.getLogger("legoesm.parallel.cubesphere_exchange")
@@ -1229,17 +1229,10 @@ def _interp_strip_guarded(seg_padded, offsets_seg, g, n_loc, seg_start, n):
     [1, n-2], so tiles at the global strip ends reproduce the serial
     boundary stencils exactly (their guards there are never read).
     """
-    # Bit-parity with halo.interp_strip: int stencil centre, then the
-    # fractional part PROMOTED to the data dtype before the Lagrange
-    # weights (f32 offsets + f64 data would give sum(w)=1±1e-7 — the
-    # documented ~0.06 Pa error on 6e5 Pa fields).
+    # The weights of halo.interp_strip, so both read a strip alike.
     j_glob = jnp.arange(n_loc, dtype=offsets_seg.dtype) + seg_start
-    idx = jnp.clip(j_glob + offsets_seg, 0.0, float(n - 1))
-    jc = jnp.clip(jnp.round(idx).astype(jnp.int32), 1, n - 2)
-    f = (idx - jc.astype(offsets_seg.dtype)).astype(seg_padded.dtype)
-    w_m = 0.5 * f * (f - 1.0)
-    w_0 = 1.0 - f * f
-    w_p = 0.5 * f * (f + 1.0)
+    jc, w_m, w_0, w_p = strip_weights(
+        j_glob + offsets_seg, n, seg_padded.dtype)
     # g=2 covers the documented gnomonic offsets (|delta| <~ 0.5) plus
     # the quadratic stencil reach; clip defensively so a future grid
     # variant with larger offsets reads a clamped guard cell instead of
