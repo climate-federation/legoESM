@@ -29,6 +29,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -52,10 +53,11 @@ def deck_digest(yml: dict) -> str:
         # would hash differently between two jobs.
         return sorted(map(str, o)) if isinstance(o, (set, frozenset)) else str(o)
     blk = yml.get("sfno_full")
-    if isinstance(blk, dict) and blk.get("filter_lnps") is True:
-        # What every deck written before this key did: such runs still resume.
-        yml = {**yml, "sfno_full": {k: v for k, v in blk.items()
-                                    if k != "filter_lnps"}}
+    if isinstance(blk, dict):
+        # What every deck written before these keys did: such runs still resume.
+        yml = {**yml, "sfno_full": {
+            k: v for k, v in blk.items()
+            if (k, v) not in (("filter_lnps", True), ("predicts", "state"))}}
     return hashlib.sha256(json.dumps(
         yml, sort_keys=True, default=canon).encode()).hexdigest()[:32]
 
@@ -764,8 +766,10 @@ _WB_CLASSICAL_KEYS = frozenset({
     "turbulence",
 })
 # The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width,
-# the emulator's one step [h], and whether its filter also smooths ln(p_s).
-_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours", "filter_lnps"})
+# the emulator's one step [h], whether its filter also smooths ln(p_s), and
+# whether the network predicts the next state or the change.
+_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours", "filter_lnps",
+                                "predicts"})
 # The only ``spectral`` keys mode sfno_full reads (no dycore runs).
 _WB_SFNO_FULL_SPECTRAL_KEYS = frozenset({
     "n_max", "spectral_filter_strength", "spectral_filter_order"})
@@ -1774,14 +1778,15 @@ def _check_norm_stats(checkpoint) -> None:
 
 
 def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
-                            rank, nproc):
+                            rank, nproc, init_from=None):
     """Per-channel z-score stats of the sfno_full state channels, from the
     training initial states of ALL ranks (``compute_sfno_full_norm_stats``
     with an MPI allgather of each rank's count / mean / M2), saved as
     ``<out_dir>/norm_stats.npz`` by rank 0.  With restored weights
     (``checkpoint``, a file in ``out_dir``; None = a fresh run) the saved file
     is reused, and refused when missing or not the one of these weights: the
-    stats are part of the trained model's input mapping."""
+    stats are part of the trained model's input mapping.  A fresh run from
+    another run's weights (``init_from``) copies the file beside those."""
     from legoesm.core.normalization import (
         load_normalization_stats, save_normalization_stats)
     from legoesm.training.neural_gcm_spectral import (
@@ -1795,6 +1800,18 @@ def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
                 "were trained on its normalisation. Start a fresh run.")
         _check_norm_stats(checkpoint)
         return load_normalization_stats(path)
+    if init_from is not None:
+        source = Path(init_from).with_name("norm_stats.npz")
+        if not source.exists():
+            raise RuntimeError(f"--init-from: {source} is missing; those "
+                               "sfno_full weights were trained on its "
+                               "normalisation.")
+        _check_norm_stats(init_from)
+        stats = load_normalization_stats(source)
+        if rank == 0:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, path)
+        return stats
 
     class _ICs:      # re-iterable: the stats take two passes, one IC resident
         def __iter__(self):
@@ -1808,6 +1825,27 @@ def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
         path.parent.mkdir(parents=True, exist_ok=True)
         save_normalization_stats(stats, path)
     return stats
+
+
+def _sfno_full_change_scale(yml, nlev) -> tuple:
+    """Size of the change per output channel (u, v, T, q_v by layer, ln p_s):
+    the 6 h changes by which the deck's loss divides its errors."""
+    from legoesm import constants
+
+    loss = yml.get("loss") or {}
+    keys = [f"{v}_resid_scale_lev" for v in ("u", "v", "T", "q")]
+    missing = [k for k in (*keys, "q_resid_scale_lev_floor", "ps_resid_scale")
+               if loss.get(k) is None]
+    if missing or not loss.get("residual_normalize"):
+        raise ValueError(f"sfno_full.predicts: change takes the size of the "
+                         f"change from the loss block (residual_normalize: true); "
+                         f"missing {missing}")
+    if any(len(loss[k]) != nlev for k in keys):
+        raise ValueError(f"loss {keys} need {nlev} values each")
+    floor = float(loss["q_resid_scale_lev_floor"])
+    out = [float(x) for k in keys[:3] for x in loss[k]]
+    out += [max(float(x), floor) for x in loss[keys[3]]]
+    return (*out, float(loss["ps_resid_scale"]) / constants.p_ref)
 
 
 def _build_mode_components_sfno_full(cfg, yml):
@@ -1874,6 +1912,12 @@ def _build_mode_components_sfno_full(cfg, yml):
             "correct); it would be silently inert. Remove the key for sfno_full.")
     hours_per_step = wb_sfno_full_step_hours(yml)
     dt = float(hours_per_step * 3600)
+    if blk.get("predicts") not in ("state", "change"):
+        raise ValueError(
+            "mode sfno_full needs sfno_full.predicts in the deck: change (the "
+            "network's output is the change over one step), or state (the whole "
+            "next state) for weights trained that way (every deck written "
+            f"before this key); got {blk.get('predicts')!r}")
     flux_on = wb_sfno_full_flux_inputs(yml)
     # With prescribed fluxes the emulator also sees the TOA incoming SW
     # (user 2026-12-04): seven flux channels + one sunlight channel.
@@ -1893,6 +1937,8 @@ def _build_mode_components_sfno_full(cfg, yml):
         spectral_filter_strength=pe_config.spectral_filter_strength,
         spectral_filter_order=pe_config.spectral_filter_order,
         filter_lnps=blk.get("filter_lnps"),
+        change_scale=(_sfno_full_change_scale(yml, nlev)
+                      if blk["predicts"] == "change" else None),
         use_normalization=True)
     loss_config = make_loss_config(cfg, yml)
     norm = {"stats": None}

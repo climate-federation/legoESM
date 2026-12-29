@@ -921,9 +921,6 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
         raise SystemExit(f"--probe-scenes must be >= 1, got {a.probe_scenes}")
     if a.column_devices < 0:
         raise SystemExit(f"--column-devices must be >= 0, got {a.column_devices}")
-    if a.init_from and a.mode == "sfno_full":
-        raise SystemExit("--init-from is not supported for --mode sfno_full: its "
-                         "normalisation statistics are not in the checkpoint")
     if a.first_sample < 0:
         raise SystemExit(f"--first-sample must be >= 0, got {a.first_sample}")
     # --mode is already restricted by argparse ``choices=VALID_MODES`` (exits 2
@@ -1851,11 +1848,12 @@ def _main(argv=None):
             checkpoint=(_ppath if start_step > 0 else
                         _checkpoint_paths(cfg.out_dir, start_epoch - 1)[0]
                         if start_epoch > 0 else None),
-            rank=rank, nproc=nproc))
+            rank=rank, nproc=nproc, init_from=cfg.init_from))
         if rank == 0:
             _norm_record["norm_stats_crc32"] = norm_stats_crc32(cfg.out_dir)
         log.info("sfno_full: norm stats %s (%s)",
-                 "reused" if (start_epoch > 0 or start_step > 0) else "computed",
+                 "reused" if (start_epoch > 0 or start_step > 0) else
+                 f"of {cfg.init_from}" if cfg.init_from else "computed",
                  _os.path.join(cfg.out_dir, "norm_stats.npz"))
 
     # --- NO INERT PARAMETERS: freeze what this configuration cannot reach ---
