@@ -129,8 +129,9 @@ def test_smooth_default_gap_to_cam_per_column(fx):
 
 
 def test_nothing_detrained_makes_no_droplet_and_no_crystal():
-    """The smooth default is exactly 0 at ``dlf = 0`` and never above CAM's number.  With a softplus every layer below
-    238 K gained 12.7 crystals per kg in each 600 s sub-step without any convection."""
+    """The smooth default is exactly 0 at ``dlf = 0`` and, at the same liquid/ice split, never above CAM's number.  With
+    a softplus every layer below 238 K gained 12.7 crystals per kg in each 600 s sub-step without any convection.  (The
+    switch itself, its two joins and negative input: tests/unit/test_smooth.py.)"""
     T = jnp.linspace(200.0, 300.0, 101)
     for x in cam6_detrain_condensate(T, jnp.zeros_like(T), ZhangMcFarlaneConfig()):
         np.testing.assert_array_equal(np.asarray(x), 0.0)

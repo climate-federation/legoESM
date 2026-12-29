@@ -371,15 +371,15 @@ def cam6_detrain_condensate(T: jax.Array, dlf: jax.Array,
     ``w_n = config.detrain_number_width_kgkg_s`` (1e-12 kg/kg/s): exactly 0
     where nothing detrains, exactly ``dlf`` from ``w_n`` on, at most
     ``4 w_n/27`` below it between.  Zero at zero matters: a softplus here put
-    12.7 crystals per kg into every layer below 238 K in each sub-step, and
-    above the tops of supercooled clouds they turned the thin liquid into ice.
-    A width of 0 recovers CAM's hard switch exactly (oracle match 1e-10).  At
-    the default ``dum1`` departs from CAM by up to ``ln 2 w_T/30`` (~2.3e-3)
-    at the 268.15 / 238.15 K corners; it never exceeds 1 but dips ~1e-133
-    below 0 well above 268.15 K (fp64), so ``dq_i`` can be that fraction of
-    ``dlf`` negative there.  ``dq_c + dq_i = dlf`` still holds.  Measured on
-    the 15 CAM oracle columns (max |ours - CAM| / max |CAM| per field): every
-    field <= 1.6e-8.  Per-case gaps are stored in
+    12.7 crystals per kg into every layer below 238 K in each sub-step, and in
+    the tops of supercooled clouds MG2 grew them by vapour deposition into ice
+    that CAM does not have.  A width of 0 recovers CAM's hard switch exactly
+    (oracle match 1e-10).  At the default ``dum1`` departs from CAM by up to
+    ``ln 2 w_T/30`` (~2.3e-3) at the 268.15 / 238.15 K corners; it never
+    exceeds 1 but dips ~1e-133 below 0 well above 268.15 K (fp64), so ``dq_i``
+    can be that fraction of ``dlf`` negative there.  ``dq_c + dq_i = dlf``
+    still holds.  Measured on the 15 CAM oracle columns (max |ours - CAM| /
+    max |CAM| per field): every field <= 1.6e-8.  Per-case gaps are stored in
     tests/atmosphere/test_zm_detrain_oracle.py.
 
     Returns ``(dT_dt [K/s], dq_c_dt, dq_i_dt [kg/kg/s], dN_c_dt, dN_i_dt
