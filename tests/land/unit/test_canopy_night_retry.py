@@ -91,7 +91,7 @@ def test_retry_pass_uses_the_cooled_start(monkeypatch):
 
     monkeypatch.setattr(tlc, "solve_canopy_closure_diag", picky)
     assert bool(np.all(np.asarray(_canopy_call(ncol=4).converged)))
-    monkeypatch.setattr(tlc, "_RETRY_COOLING_K", (0.0,))
+    monkeypatch.setattr(tlc, "_RETRY_COOLING_K", (0.0, 0.0))
     assert not bool(np.any(np.asarray(_canopy_call(ncol=4).converged)))
 
 
@@ -117,5 +117,5 @@ def test_the_colder_start_follows_the_first_retry(monkeypatch):
 
     monkeypatch.setattr(tlc, "solve_canopy_closure_diag", picky)
     assert bool(np.all(np.asarray(_canopy_call(ncol=4).converged)))
-    monkeypatch.setattr(tlc, "_RETRY_COOLING_K", tlc._RETRY_COOLING_K[:1])
+    monkeypatch.setattr(tlc, "_RETRY_COOLING_K", tlc._RETRY_COOLING_K[:1] * 2)
     assert not bool(np.any(np.asarray(_canopy_call(ncol=4).converged)))

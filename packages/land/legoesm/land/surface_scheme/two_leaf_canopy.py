@@ -73,8 +73,8 @@ TwoLeafCanopyConfig = CanopyConfig
 _DEFAULT_N_PICARD = 6
 _DEFAULT_PICARD_OMEGA = 0.15
 
-# Retry seeds for a column with no converged solution, one after the other: the
-# cold start with leaf and canopy-air temperatures this much below the air.  On
+# Retry seeds for a column with no converged solution: the cold start with leaf and
+# canopy-air temperatures this much below the air, a near and a far one.  On
 # humid, light-wind nights the cold start sits on the unstable side of the
 # neutral-to-stable switch, where the residual has a local minimum that is not a
 # root; the root is 1.5-2.2 K colder, past the ridge.  Measured on 266 such
@@ -688,16 +688,18 @@ def compute_two_leaf_canopy_fluxes(
     # ``x_conv`` holds the last CONVERGED solution per column, NaN until one
     # exists; it is both the next pass's seed and (after the loop) the cache
     # handed back to the caller.
-    # A column with no converged solution yet changes its seed from pass to pass:
-    # the caller's seed, then the cooled retry states, then again from the first, so a seed
-    # that led the solve astray gets a different retry inside the same call.  The
-    # passes run over every column anyway (one batch), so this costs nothing.  A
+    # A column with no converged solution yet changes its seed from pass to pass
+    # (``seeds``), so a seed that led the solve astray gets a different retry inside
+    # the same call.  The passes run over every column anyway (one batch), so this
+    # costs nothing.  The last pass starts near: a column that stays unsolved takes
+    # its last iterate's fluxes, and one from the far start can be out of bounds.  A
     # failed pass still relaxes the soil boundary with its cold-state fallback
     # flux (the one the land step accepts if the column ends unsolved); freezing
     # it held desert columns at their start-of-step soil.  Acceptance stays tied
     # to the LAST pass.
     x_conv = jnp.full_like(initial_state, jnp.nan)
-    seeds = (initial_state, *map(_retry_state, _RETRY_COOLING_K))
+    near, far = map(_retry_state, _RETRY_COOLING_K)
+    seeds = (initial_state, near, far, initial_state, far, near)
     # Columns per batch (0 = all of them in one vmap): a batch iterates until
     # its slowest column stops; see CanopyConfig.solve_group.
     def _solve_all(args):
