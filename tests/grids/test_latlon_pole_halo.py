@@ -9,7 +9,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.core.operators_fv_latlon_3d import cgrid_fv_scalar_advection_latlon_3d
+from legoesm.core.operators_fv_latlon_3d import (
+    cgrid_fv_scalar_advection_latlon_3d,
+    fv_flux_divergence_latlon_3d,
+)
 from legoesm.core.operators_latlon_3d import divergence_3d, gradient_y_3d, vorticity_3d
 from legoesm.grids.halo_latlon import (
     pad_halo_latlon,
@@ -141,9 +144,9 @@ def _ice_strain(n):
 
 # Largest error at 24 latitudes, and the least factor it falls by at 48.
 # With the halo off by its width: 0.2, 0.1, 6, 6, 0.4; divergence and curl grew
-# with resolution (now a first-order operator, but 0.2 stays in the polar row).
-LIMITS = {_advection: (0.06, 1.8), _gradient: (0.03, 3.0), _divergence: (0.35, 1.05),
-          _curl: (0.35, 1.05), _ice_strain: (0.06, 1.8)}
+# with resolution.
+LIMITS = {_advection: (0.06, 1.8), _gradient: (0.03, 3.0), _divergence: (0.2, 1.8),
+          _curl: (0.2, 1.8), _ice_strain: (0.06, 1.8)}
 
 
 @pytest.mark.parametrize("error", LIMITS)
@@ -151,6 +154,16 @@ def test_operators_converge_beside_the_pole(error):
     most, falls = LIMITS[error]
     coarse, fine = error(24), error(48)
     assert coarse < most and fine * falls < coarse, (coarse, fine)
+
+
+def test_divergence_is_the_flux_operator_with_a_tracer_of_one():
+    grid, _ = _sphere(16)
+    rng = np.random.default_rng(2)
+    u, v = (jnp.asarray(rng.standard_normal(grid.area.shape + (1,))) for _ in range(2))
+    got = divergence_3d(u, v, grid)
+    np.testing.assert_allclose(
+        got, -fv_flux_divergence_latlon_3d(jnp.ones_like(u), u, v, grid),
+        rtol=0, atol=1e-8 * float(jnp.abs(got).max()))  # that one leaves 1e-10 of a pole side
 
 
 def test_the_net_divergence_is_zero():
