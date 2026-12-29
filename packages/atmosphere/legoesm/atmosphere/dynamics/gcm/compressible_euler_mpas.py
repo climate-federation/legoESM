@@ -157,7 +157,8 @@ class MPASCompressibleEulerConfig(NamedTuple):
     sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
     n_acoustic_substeps: int = 6   # per step; ws_rk3 needs a multiple of 6
     # Sound-wave filter, dimensionless: a viscosity of sound_damping * c_s * dx
-    # (* dz) on the fast 3-D divergence.  0.1 is MPAS-A's config_smdiv and
+    # along the levels and * dz across them on the fast 3-D divergence, dx =
+    # sqrt(cell area).  0.1 is MPAS-A's config_smdiv and
     # config_epssm.  The vertical substep limit falls from c_s dt_s / dz = 1 to
     # sqrt(1 + a^2) - a with a = sound_damping (0.90 at 0.1); 0 = no filter.
     sound_damping: float = 0.1
@@ -684,6 +685,7 @@ def mpas_acoustic_substeps(
         damping_speed = sound_damping * jnp.sqrt(
             constants.c_pd / constants.c_vd * constants.R_d
             * theta_0 * height_coord.exner_ref).astype(dtype)
+        cell_width = jnp.sqrt(mesh.areaCell)[:, None].astype(dtype)
 
     # MPAS-A adds the large-step tendencies in every acoustic substep
     # (``config.slow_in_acoustic``, the ws_rk3 split), each in its own
@@ -806,16 +808,19 @@ def mpas_acoustic_substeps(
                 s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
 
         if sound_damping > 0:
-            # The substep's change of rho theta, as a pressure on the air with
-            # its water: momentum is only exchanged.  Heating counts, as in
-            # MPAS-A: air that expands at constant pressure is not sound.
+            # The substep's change of rho theta as a pressure p_d * dx (* dz)
+            # [Pa] on the air with its water: momentum is only exchanged.
+            # Heating counts, as in MPAS-A: air that expands at constant
+            # pressure is not sound.
             d_rt = -(div_h_theta + vert_theta) / J[:, None]
             if slow_in_loop:
                 d_rt = d_rt + s_rt
-            p_d = -damping_speed * dt_s * d_rt / theta_raw
-            u_new = u_new + (p_d[c2] - p_d[c1]) / cell_to_edge_avg_3d(rho_air, mesh)
-            w_new = w_new.at[:, 1:-1].add((p_d[:, :-1] - p_d[:, 1:]) / (
-                0.5 * (rho_air[:, :-1] + rho_air[:, 1:])))
+            p_d = -damping_speed * d_rt / theta_raw
+            u_new = u_new + dt_s * gradient_edge_3d(
+                p_d * cell_width, mesh) / cell_to_edge_avg_3d(rho_air, mesh)
+            p_dz, m = p_d * dz, rho_air * dz      # interface: half of both layers
+            w_new = w_new.at[:, 1:-1].add(
+                dt_s * (p_dz[:, :-1] - p_dz[:, 1:]) / (0.5 * (m[:, :-1] + m[:, 1:])))
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)

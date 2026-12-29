@@ -29,9 +29,9 @@ def _sound_speed(model):
                    * np.asarray(hc.theta_ref) * np.asarray(hc.exner_ref))
 
 
-def _substeps(model, state, n, dt_s, damping):
+def _substeps(model, state, n, dt_s, damping, hc=None):
     return nh.mpas_acoustic_substeps(
-        state, None, dt_s, n, nh.SplitExplicitConfig(), model._hc_dyn,
+        state, None, dt_s, n, nh.SplitExplicitConfig(), hc or model._hc_dyn,
         model.terrain_metric, model.config._replace(sound_damping=damping),
         model.mesh, model._theta_coefs)
 
@@ -44,9 +44,11 @@ def test_filter_is_mpas_as_and_on_by_default():
 
 @pytest.mark.parametrize("vapour", [0.0, 0.02])
 def test_filter_exchanges_momentum_like_a_pressure(vapour):
-    """One substep of a random state over the mountain: rho and theta are those
-    without the filter; the air's mass, water included, times du and dw are
-    differences of one cell field, -sound_damping * c_s * d(rho theta)/theta."""
+    """One substep of a random state over the mountain, stretched levels: rho and
+    theta are those without the filter; the push on the wind is the gradient of a
+    pressure, -sound_damping * c_s * width * d(rho theta)/dt / theta, on the air
+    with its water, so a column's vertical momentum changes by the pressure at
+    its two ends only."""
     model, state = _tc2a(3, 12)
     rng = np.random.default_rng(0)
     q = vapour * rng.random((*state.rho_prime.data.shape, 1))
@@ -56,23 +58,26 @@ def test_filter_exchanges_momentum_like_a_pressure(vapour):
         u=state.u.replace(data=state.u.data + jnp.asarray(rng.standard_normal(state.u.data.shape))),
         theta_prime=state.theta_prime.replace(data=state.theta_prime.data + 1e-2 * jnp.asarray(
             rng.standard_normal(state.theta_prime.data.shape))))
-    # flat inner loop (terrain only enters the ground value of w, set after the loop)
-    off, on = (_substeps(model, state, 1, 0.5, a) for a in (0.0, ALPHA))
+    dt_s = 0.5
+    hc = model._hc_dyn._replace(dz=model._hc_dyn.dz * jnp.linspace(1.6, 0.4, 12))
+    off, on = (_substeps(model, state, 1, dt_s, a, hc) for a in (0.0, ALPHA))
     for f in ("rho_prime", "theta_prime"):
         np.testing.assert_allclose(getattr(on, f).data, getattr(off, f).data,
                                    rtol=1e-12, atol=1e-14)
-    hc = model._hc_dyn
-    rho0, th0 = np.asarray(hc.rho_ref), np.asarray(hc.theta_ref)
+    rho0, th0, dz = (np.asarray(x) for x in (hc.rho_ref, hc.theta_ref, hc.dz))
     rho, th = rho0 + np.asarray(state.rho_prime.data), th0 + np.asarray(state.theta_prime.data)
     new = (rho0 + np.asarray(off.rho_prime.data)) * (th0 + np.asarray(off.theta_prime.data))
-    p = -ALPHA * _sound_speed(model) * (new - rho * th) / th
+    p = -ALPHA * _sound_speed(model) * (new - rho * th) / th          # times dt_s
     rho = rho * (1.0 + q[..., 0])
     c1, c2 = np.asarray(model.mesh.cellsOnEdge)
     du, dw = (np.asarray(getattr(on, f).data - getattr(off, f).data) for f in ("u", "w"))
-    np.testing.assert_allclose(0.5 * (rho[c1] + rho[c2]) * du, p[c2] - p[c1],
-                               atol=1e-8 * np.abs(p).max())
-    np.testing.assert_allclose(0.5 * (rho[:, 1:] + rho[:, :-1]) * dw[:, 1:-1],
-                               p[:, :-1] - p[:, 1:], atol=1e-8 * np.abs(p).max())
+    p_h = p * np.sqrt(np.asarray(model.mesh.areaCell))[:, None]
+    np.testing.assert_allclose(
+        0.5 * (rho[c1] + rho[c2]) * np.asarray(model.mesh.dcEdge)[:, None] * du,
+        p_h[c2] - p_h[c1], atol=1e-8 * np.abs(p_h).max())
+    mass = 0.5 * ((rho * dz)[:, 1:] + (rho * dz)[:, :-1])            # as in the transport of w
+    np.testing.assert_allclose((mass * dw[:, 1:-1]).sum(1), (p * dz)[:, 0] - (p * dz)[:, -1],
+                               atol=1e-8 * np.abs(p * dz).max())
     assert np.abs(du).max() > 1e-6 and np.abs(dw[:, 1:-1]).max() > 1e-6
 
 
