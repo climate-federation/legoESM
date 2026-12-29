@@ -362,6 +362,25 @@ def test_kf_wrf_variant_pipeline_matches_bridge(setup):
     assert float(jnp.max(jnp.abs(pipe_dT - bridge_dT))) <= 1e-12 + 1e-9 * scale
 
 
+@pytest.mark.parametrize("scheme", ["kain_fritsch", "kuo"])
+def test_hybrid_levels_need_the_dycore_s_vertical_wind(setup, scheme):
+    """Without the dycore's omega both paths diagnose w by sigma continuity,
+    which is wrong on hybrid levels: refused there; with it the scheme runs."""
+    grid, _, f, state = setup
+    hybrid = make_hybrid_levels(NLEV)
+    with pytest.raises(ValueError, match="host_omega"):
+        _pipeline_step(grid, hybrid, f, scheme)
+    ncol = int(np.prod(f["p_s"].shape))
+    phys_state = SimpleNamespace(conv_prog_profile=jnp.zeros((ncol, NLEV)),
+                                 conv_stoch_state=jnp.zeros((ncol,)),
+                                 prng_key=jax.random.PRNGKey(0))
+    bridge = make_convection_physics(ConvectionConfig(scheme=scheme), "hydrostatic", DT)
+    with pytest.raises(ValueError, match="host_omega"):
+        bridge(state, grid, hybrid, phys_state)
+    out = _pipeline_step(grid, hybrid, f, scheme, host_omega=jnp.full(f["T"].shape, -0.1))
+    assert bool(jnp.all(jnp.isfinite(out.dT_dt)))
+
+
 class TestCarryAndFiring:
 
     @pytest.mark.parametrize("scheme", PROFILE_SCHEMES)
