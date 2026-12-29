@@ -164,13 +164,14 @@ class VectorSFNO(eqx.Module):
     def __call__(self, x, grid: GaussianGrid):
         each = lambda layer, y: jax.vmap(jax.vmap(layer))(y)                    # noqa: E731
         rest = lambda pairs, n: jnp.asarray(                                   # noqa: E731
-            sorted(set(range(n)) - set(pairs.east) - set(pairs.north)))
-        p, q = (VectorPairs(*map(jnp.asarray, pairs)) for pairs in (self.pairs_in, self.pairs_out))
-        real = lambda a: a.astype(x.dtype)                                     # noqa: E731
+            sorted(set(range(n)) - set(pairs.east) - set(pairs.north)), int)
+        p, q = (VectorPairs(*(jnp.asarray(a, int if i < 2 else x.dtype)
+                              for i, a in enumerate(pairs)))
+                for pairs in (self.pairs_in, self.pairs_out))
         s = each(self.encoder, x[..., rest(self.pairs_in, self.in_channels)])
         z = _turn(self.vector_encoder, (
-            x[..., p.east] * real(p.east_scale) + real(p.east_offset),
-            x[..., p.north] * real(p.north_scale) + real(p.north_offset)))
+            x[..., p.east] * p.east_scale + p.east_offset,
+            x[..., p.north] * p.north_scale + p.north_offset))
         for block in self.blocks:
             run = lambda s, z, block=block: block(s, z, grid)                  # noqa: E731
             s, z = (jax.checkpoint(run) if self.gradient_checkpoint else run)(s, z)
@@ -178,5 +179,5 @@ class VectorSFNO(eqx.Module):
         out = jnp.zeros((*x.shape[:2], self.out_channels), x.dtype)
         return out.at[..., rest(self.pairs_out, self.out_channels)].set(
             each(self.decoder, s)).at[..., q.east].set(
-            (east - real(q.east_offset)) / real(q.east_scale)).at[..., q.north].set(
-            (north - real(q.north_offset)) / real(q.north_scale))
+            (east - q.east_offset) / q.east_scale).at[..., q.north].set(
+            (north - q.north_offset) / q.north_scale)

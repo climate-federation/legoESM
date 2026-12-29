@@ -70,6 +70,13 @@ class SFNOConfig(NamedTuple):
         ACE2-style learned per-location embedding: one ``embed_dim`` vector
         per grid point, added to the encoder output, zero-initialised (so it
         starts as a no-op).  Off by default.
+    gradient_products : int
+        Number of fields of which every block makes the horizontal gradient, and
+        of pairs of their sums whose dot and cross products enter its hidden
+        layer (``sfno_block.GradientProducts``).  0 (default): none.
+    block_norm : str
+        ``"point"`` (default): layer norm at every grid point.  ``"sphere"``: one
+        size for the whole sphere and all channels.  Anything else raises.
     """
     in_channels: int = 4
     out_channels: int = 4
@@ -81,6 +88,8 @@ class SFNOConfig(NamedTuple):
     dropout: float = 0.0
     spectral_weights: str = "per_coefficient"
     learned_position_embedding: bool = False
+    gradient_products: int = 0
+    block_norm: str = "point"
 
 
 class SFNO(eqx.Module):
@@ -125,6 +134,8 @@ class SFNO(eqx.Module):
                 mlp_expansion=config.mlp_expansion,
                 dropout=config.dropout,
                 spectral_weights=config.spectral_weights,
+                gradient_products=config.gradient_products,
+                norm=config.block_norm,
                 key=block_keys[i],
             )
             for i in range(config.n_blocks)

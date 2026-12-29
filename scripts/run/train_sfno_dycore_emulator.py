@@ -78,7 +78,8 @@ N_STATIC = 3  # surface height, sin(lat), cos(lat)
 WIND_SCALARS = ("inputs", "both")
 # the settings that say what a network's weights mean
 NETWORK = ("embed_dim", "n_blocks", "spectral_weights", "precision", "full_truncation",
-           "wind_scalars", "carry_hours", "stages", "vector_channels")
+           "wind_scalars", "carry_hours", "stages", "vector_channels", "gradient_products",
+           "block_norm")
 # two stages: highest degree (470 km) at which the forces act in the semi-Lagrangian step
 FORCE_DEGREE = 85
 # Environment switches that change how the transforms are summed; part of the
@@ -533,7 +534,9 @@ def build(run, n_state, n_plev, const, grid, project=None, stats=None, static=No
                         embed_dim=run["embed_dim"], n_blocks=run["n_blocks"] // stages,
                         mlp_expansion=4, residual_prediction=False,   # added in Emulator
                         gradient_checkpoint=run.get("gradient_checkpoint", False), dropout=0.0,
-                        spectral_weights=run["spectral_weights"])
+                        spectral_weights=run["spectral_weights"],
+                        gradient_products=run.get("gradient_products") or 0,
+                        block_norm=run.get("block_norm") or "point")
     steps_per_epoch = -(-len(run["train"]) // run["batch_size"])
     tconf = TrainingConfig(warmup_steps=run["warmup_steps"],
                            total_steps=run["epochs"] * steps_per_epoch)
@@ -678,6 +681,11 @@ def main(argv=None):
     ap.add_argument("--vector-channels", type=int, default=None,
                     help="model-level data, one stage: this many pairs of the network's channels "
                     "are horizontal vectors, so that its layers hold gradient, curl and divergence")
+    ap.add_argument("--gradient-products", type=int, default=None, metavar="N",
+                    help="every block makes the horizontal gradient of N fields and gives its hidden "
+                    "layer dot and cross products of them: what carries a field with the wind")
+    ap.add_argument("--block-norm", choices=("sphere",), default=None,
+                    help="one size for the whole sphere instead of a norm at every grid point")
     ap.add_argument("--hold-constant-inputs", action="store_true",
                     help="the data also hold starts the core has already run: there the state "
                     "channels that are constant over the statistics (the vertical wind of ERA5 "
@@ -803,7 +811,7 @@ def main(argv=None):
                             "gradient_checkpoint", "full_truncation", "grad_clip_norm",
                             "wind_scalars", "carry_hours", "hold_constant_inputs",
                             "start_from", "learning_rate", "own_starts",
-                            "vector_channels") or v)
+                            "vector_channels", "gradient_products", "block_norm") or v)
               if (k, v) != ("stages", 1)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
