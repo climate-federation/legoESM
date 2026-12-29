@@ -670,7 +670,7 @@ def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path, start):
     ``test_kessler_lanes_differ_only_by_their_layer_means`` (issue 3251).
     Not longer than that because advection later leaves slightly negative
     rain, which only the column lane borrows back (``_positivity``): 1e-8
-    of peak after 0.25 day, 1e-13 without the borrow.
+    of peak after 0.25 day.
 
     The dry-mass drift is the dycore's own on both lanes (the moist arm
     creates ~7e-7 of global water per step under pure advection -- a
