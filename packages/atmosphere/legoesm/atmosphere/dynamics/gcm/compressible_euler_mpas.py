@@ -6,7 +6,7 @@ reference-state subtraction.
 
 Equations (moist, MPAS; dry: q = 0, θ_m = θ_eff = θ):
     du/dt   = F_pv - grad(KE) - c_p θ_eff grad(π') + s g θ_b/θ₀ + visc + vert_adv + sponge
-    dw/dt   = -c_p θ_eff (1/J) ∂π'/∂z* + g θ_b/θ₀ + sponge,  θ_b = θ' + θ_eff - θ
+    dw/dt   = -v·∇w - Ω ∂w/∂z - c_p θ_eff (1/J) ∂π'/∂z* + g θ_b/θ₀ + sponge,  θ_b = θ' + θ_eff - θ
     π       = (R_d ρ_d θ_m / p_0)^(R_d/c_v),  θ_m = θ (1 + (R_v/R_d) q_v),
     θ_eff   = θ_m / (1 + q_t)   (q_t = vapour + condensate tracer slots)
     d(J ρ θ)/dt = -div_h(J ρ v_h θ) - ∂(ρ Ω θ)/∂z* + diffusion + sponge
@@ -27,7 +27,7 @@ residual force; the projection weights the edge flux with mean(rho), where
 MPAS-A uses mean(J rho) and the receiving column's 1/J (an O(dJ) change in
 Omega, no effect on mass closure).
 
-Known gaps (separate work): w has no vertical advection; the sponge uses the 1-D z* profile.  Physics
+Known gap (separate work): the sponge uses the 1-D z* profile.  Physics
 callbacks receive the physical-height base state (``height_coord`` with
 3-D ``rho_ref``/``theta_ref``/``exner_ref``) so ``ref + prime`` is the
 physical state.
@@ -155,8 +155,8 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-    # Horizontal theta edge value (MPAS ``config_coef_3rd_order``): 0 = 4th-order
-    # centred, 1 = 3rd-order upwind.
+    # Horizontal edge value of theta and w (MPAS ``config_coef_3rd_order``):
+    # 0 = 4th-order centred, 1 = 3rd-order upwind.
     theta_coef_3rd_order: float = 0.25
     # Width [m/s] of the smooth |u| = hypot(u, width) - width of the upwind
     # part, exactly 0 at rest (theta on sloping levels varies at rest); 0 = |u|.
@@ -239,6 +239,7 @@ def mpas_compressible_euler_slow_tendencies(
     physics_tendency: MPASNonHydrostaticTendencies | None = None,
     conservative_tracers: bool = False,
     terrain: bool | None = None,
+    advection_coefs: MPASAdvectionCoefs | None = None,
 ) -> MPASNonHydrostaticTendencies:
     """Compute slow (advective) tendencies for the MPAS compressible Euler equations.
 
@@ -250,9 +251,13 @@ def mpas_compressible_euler_slow_tendencies(
     applies them, so ``drho_prime_dt`` holds physics only.  ``terrain=False``
     (static) skips the terrain metric terms, which are identically zero on
     flat terrain; ``None`` derives it from the (concrete) surface height.
+    ``advection_coefs`` is ``mpas_advection_coefficients(mesh)`` (built here
+    when absent, host-side).
     """
     if terrain is None:
         terrain = has_terrain(terrain_metric)
+    if advection_coefs is None:
+        advection_coefs = mpas_advection_coefficients(mesh)
     u_3d = state.u.data           # (nEdges, nlev)
     w = state.w.data              # (nCells, nlev+1)
     theta_p = state.theta_prime.data  # (nCells, nlev)
@@ -267,7 +272,6 @@ def mpas_compressible_euler_slow_tendencies(
 
     c1 = mesh.cellsOnEdge[0]  # (nEdges,)
     c2 = mesh.cellsOnEdge[1]
-    nlev = theta_p.shape[-1]
 
     _, rho_total = sanitize_theta_rho(theta_0 + theta_p, rho_0 + rho_p)
 
@@ -279,29 +283,11 @@ def mpas_compressible_euler_slow_tendencies(
     ke_3d = kinetic_energy_cell_3d(u_3d, mesh)             # (nCells, nlev)
     grad_ke_3d = gradient_edge_3d(ke_3d, mesh)
 
-    # Cell-to-edge averaging for rho and w_full — both are
-    # (nCells, nlev) inputs and ``cell_to_edge_avg_3d`` is a pure
-    # ``cellsOnEdge`` gather + average (passive on the trailing axis).
-    # Stack and fold so a single gather computes both edge
-    # averages.  ``w_full`` is the half-to-full level
-    # average of ``w``; computing it here lets us share its
-    # cell-to-edge gather with rho.  ``rho_e_3d`` and ``w_e_3d``
-    # are consumed in the divergence batching below.
-    n_cells_e = rho_total.shape[0]
-    w_full = 0.5 * (w[:, :-1] + w[:, 1:])              # (nCells, nlev)
-    _te_stack = jnp.stack(
-        [rho_total, w_full], axis=-1,
-    )  # (nCells, nlev, 2)
-    _te_edge = cell_to_edge_avg_3d(
-        _te_stack.reshape(n_cells_e, nlev * 2), mesh,
-    ).reshape(-1, nlev, 2)
-    rho_e_3d = _te_edge[..., 0]
-    w_e_3d = _te_edge[..., 1]
+    rho_e_3d = cell_to_edge_avg_3d(rho_total, mesh)        # (nEdges, nlev)
 
     # PV flux (Coriolis + vorticity).  Use rho*dz as thickness proxy
-    # for mass-weighted PV.  ``rho_e_3d`` is already produced by the
-    # batched cell-to-edge gather above, so the matching edge-thickness
-    # proxy is just ``rho_e_3d * dz`` — pass it via ``h_edge_3d=`` to
+    # for mass-weighted PV.  ``rho_e_3d`` exists already, so the matching
+    # edge-thickness proxy is just ``rho_e_3d * dz`` — pass it via ``h_edge_3d=`` to
     # skip the internal ``edge_thickness_3d`` (one redundant
     # ``cellsOnEdge`` gather).
     h_proxy_3d = rho_total * dz[None, :]                   # (nCells, nlev)
@@ -335,18 +321,6 @@ def mpas_compressible_euler_slow_tendencies(
     du_dt_3d = mpas_momentum_dissipation(
         du_dt_3d, u_3d, mesh, _CEDissipation(config.nu_del2, config.nu_del4))
 
-    # Horizontal divergences batched.  ``divergence_cell_3d`` does a
-    # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the
-    # leading axis only — the trailing nlev axis is purely passive.
-    # Stack the (nEdges, nlev) flux inputs along a new trailing axis, call
-    # ``divergence_cell_3d`` once on the thicker tensor, then unfold.
-    n_edges_d, nlev_d = u_3d.shape
-    J_edge = 0.5 * (J[c1] + J[c2])  # (nEdges,)
-    _div_outputs = divergence_cell_3d(
-        jnp.stack([u_3d, u_3d * w_e_3d], axis=-1).reshape(n_edges_d, -1), mesh,
-    ).reshape(-1, nlev_d, 2)
-    div_u_3d = _div_outputs[..., 0]
-    div_uw_3d = _div_outputs[..., 1]
     # Theta advection and diffusion are in the acoustic loop, on its mass flux.
     dtheta_p_dt = jnp.zeros_like(theta_p)
 
@@ -373,21 +347,11 @@ def mpas_compressible_euler_slow_tendencies(
         config.sponge_width, config.sponge_coeff,
     )
 
-    # --- 4. w tendency (slow part: horizontal advection + sponge) ---
-    # ``div_uw_3d`` was already computed via the batched divergence
-    # block above.  Use it together with ``div_u_3d`` to assemble the
-    # horizontal w-advection in advective form: -v·∇w ≈ -(div(u*w) -
-    # w·div(u)).
-    w_adv_full = -(div_uw_3d - w_full * div_u_3d)         # (nCells, nlev)
-
-    # Map back to half levels by averaging.  ``dw_dt`` zero at top/bottom
-    # interfaces (rigid BC); single Pad HLO op replaces alloc-zeros +
-    # scatter.
-    dw_dt = jnp.pad(
-        0.5 * (w_adv_full[:, :-1] + w_adv_full[:, 1:]),
-        ((0, 0), (1, 1)),
-    )
-    dw_dt = dw_dt - sponge_half * w
+    # --- 4. w tendency (slow part: transport + sponge) ---
+    dw_dt = _w_transport(
+        w, u_3d, omega, rho_total, rho_e_3d, dz, J, mesh, advection_coefs,
+        config.theta_coef_3rd_order, config.theta_upwind_width_ms,
+    ) - sponge_half * w
 
     # --- 5. Tracer advection ---
     n_tracers = tracers.shape[-1] if tracers.ndim > 1 else 0
@@ -439,6 +403,42 @@ def _vertical_momentum_transport(u, omega, rho_total, dz, J, c1, c2):
     J_rho = J[:, None] * rho_total
     mass = 0.5 * (J_rho[c1] + J_rho[c2]) * dz
     return vertical_transport_mass_flux(u, 0.5 * (flux[c1] + flux[c2]), mass)
+
+
+def _smooth_abs(u, width):
+    """|u|, or ``hypot(u, width) - width`` (exactly 0 at rest) for ``width > 0``."""
+    return u ** 2 / (jnp.hypot(u, width) + width) if width > 0 else jnp.abs(u)
+
+
+def _w_transport(w, u, omega, rho_total, rho_e, dz, J, mesh, coefs, coef_3rd, width):
+    """Transport of w at the interfaces on continuity's mass fluxes [m/s²].
+
+    ``m dw/dt = -div_h(F w) + w div_h F - d(G w)/dz* + w dG/dz*``.  An interface
+    carries half the mass ``J rho dz`` of the layer above and below it, the
+    weight of ``w²/2`` in the energy; ``F`` is the mean of the two layers'
+    horizontal flux and ``G`` (upward, at the layer centres) of the flux through
+    a layer's two faces, so ``dm/dt = -div_h F - dG``.  A uniform w stays
+    uniform, and mass-weighted w is only exchanged.  Horizontal edge values as
+    for theta (MPAS-A, 3rd order with ``coef_3rd``), vertical ones 2-point, as
+    for u.  Zero at the lid and at the ground, where w is prescribed.
+    """
+    c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
+    m = J[:, None] * rho_total * dz
+    m_e = 0.5 * (J[c1] + J[c2])[:, None] * rho_e * dz
+    F = 0.5 * (m_e[:, :-1] * u[:, :-1] + m_e[:, 1:] * u[:, 1:])
+    m_e = 0.5 * (m_e[:, :-1] + m_e[:, 1:])
+    q4, q3 = mpas_edge_reconstruction(w[:, 1:-1], coefs)
+    div = divergence_cell_3d(jnp.concatenate(
+        [F * q4 + coef_3rd * m_e * _smooth_abs(F / m_e, width) * q3, F], axis=-1), mesh)
+    n = F.shape[-1]
+    dw_h = -(div[:, :n] - w[:, 1:-1] * div[:, n:]) / (0.5 * (m[:, :-1] + m[:, 1:]))
+
+    flux = jnp.pad(0.5 * (rho_total[:, :-1] + rho_total[:, 1:]) * omega[:, 1:-1],
+                   ((0, 0), (1, 1)))
+    m_pad = jnp.pad(m, ((0, 0), (1, 1)))
+    dw_v = vertical_transport_mass_flux(
+        w, 0.5 * (flux[:, :-1] + flux[:, 1:]), 0.5 * (m_pad[:, :-1] + m_pad[:, 1:]))
+    return jnp.pad(dw_h + dw_v[:, 1:-1], ((0, 0), (1, 1)))
 
 
 def _vertical_advection_height_1d(field_3d, w, dz, dz_half, J):
@@ -747,9 +747,8 @@ def mpas_acoustic_substeps(
         vert_div = (rho_w[:, :-1] - rho_w[:, 1:]) / dz
         rho_J_edge = J_edge * cell_to_edge_avg_3d(rho_total, mesh)
         mass_flux = rho_J_edge * u_new
-        abs_u = (u_new ** 2 / (jnp.hypot(u_new, upwind_width) + upwind_width)
-                 if upwind_width > 0 else jnp.abs(u_new))
-        theta_flux = mass_flux * theta_q4 + rho_J_edge * abs_u * theta_q3
+        theta_flux = (mass_flux * theta_q4
+                      + rho_J_edge * _smooth_abs(u_new, upwind_width) * theta_q3)
         if euler_config.K_h > 0:                      # down-gradient
             theta_flux = theta_flux - rho_J_edge * euler_config.K_h * grad_theta
         div = divergence_cell_3d(jnp.concatenate(
@@ -918,6 +917,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         return mpas_compressible_euler_slow_tendencies(
             state, self.mesh, self._hc_dyn, self.terrain_metric,
             self.config, physics_tendency, terrain=self._terrain,
+            advection_coefs=self._theta_coefs,
         )
 
     def step(
@@ -1034,7 +1034,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             tend = mpas_compressible_euler_slow_tendencies(
                 s, self.mesh, self._hc_dyn, self.terrain_metric,
                 config, phys, conservative_tracers=conservative,
-                terrain=self._terrain,
+                terrain=self._terrain, advection_coefs=self._theta_coefs,
             )
             return MPASNonHydrostaticState(
                 u=s.u.replace(data=tend.du_dt.data),
