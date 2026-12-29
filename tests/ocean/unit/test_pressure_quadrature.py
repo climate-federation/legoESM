@@ -175,36 +175,38 @@ def test_t_depth_ladder_form():
 
 
 def test_pgf_caller_selects_t_depth_ref():
-    """Exercise the production PGF caller's getattr-selection (the coverage gap):
-    a z* coord WITH ``t_depth_ref`` uses NEMO's exact gdept ladder for the
-    quadrature; WITHOUT it falls back to interface-midpoint ``|z_full_ref|``
-    (byte-identical to pre-change). On a stretched grid the two must DIFFER —
-    the ~0.5% depth-signed gap this change closes."""
+    """The production caller of the quadrature picks the ladder: a z* coord
+    WITH ``t_depth_ref`` gives NEMO's exact gdept to the trapezoid; WITHOUT it
+    the interface midpoints ``|z_full_ref|``.  The two pressures must differ
+    when the T-points are off the midpoints, and only under the trapezoid."""
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        _bc_geometry_and_density,
+    )
+    from legoesm.ocean.state import LatLonCGridOceanConfig
     from legoesm.ocean.vertical import create_z_star_from_thicknesses
     rng = np.random.default_rng(7)
     nlev = 10
-    dz = jnp.asarray(np.geomspace(10.0, 400.0, nlev))
-    gdept = jnp.asarray(np.cumsum(np.asarray(dz)) - 0.5 * np.asarray(dz))
-    rho = jnp.asarray(_RHO0 + rng.normal(size=(2, 3, nlev)))
-    S = jnp.zeros_like(rho)
-    mask = jnp.ones(rho.shape[:-1])
+    grid = create_latlon_grid(4, 6)
+    dz = np.geomspace(10.0, 400.0, nlev)
+    midpoints = np.cumsum(dz) - 0.5 * dz
+    gdept = midpoints + np.linspace(0.5, 3.0, nlev)   # analytic: off the midpoints
+    T = jnp.asarray(10.0 + rng.normal(size=(4, 6, nlev)))
+    S = jnp.full_like(T, 35.0)
+    ones = jnp.ones((4, 6))
 
     zc_with = create_z_star_from_thicknesses(dz, t_depth_ref_m=gdept)
     zc_none = create_z_star_from_thicknesses(dz)
     assert zc_none.t_depth_ref is None                 # getattr -> fallback
     assert zc_with.t_depth_ref is not None
 
-    def _pgf(zc):
-        # the exact selection _bc_geometry_and_density performs:
-        depth = (jnp.abs(zc.z_full_ref)
-                 if getattr(zc, "t_depth_ref", None) is None
-                 else jnp.asarray(zc.t_depth_ref))
-        _, _, p = iterate_eos_and_pressure_anomaly(
-            rho, S, mask, lambda f: f, lambda T_, S_, p_: T_,
-            dz, _RHO0, _G, quadrature="nemo_trapezoid", trapezoid_t_depth_1d=depth)
-        return np.asarray(p)
+    def _p_prime(zc, quadrature):
+        cfg = LatLonCGridOceanConfig.from_flat(pgf_quadrature=quadrature)
+        return np.asarray(_bc_geometry_and_density(
+            0.0 * ones, float(dz.sum()) * ones, zc, cfg, T, S, ones, grid,
+            _RHO0, _G)[3])
 
-    p_with = _pgf(zc_with)
-    p_none = _pgf(zc_none)
-    # gdept ladder != midpoint ladder on a stretched grid -> pressures differ.
-    assert not np.allclose(p_with, p_none, rtol=1e-6)
+    assert not np.allclose(_p_prime(zc_with, "nemo_trapezoid"),
+                           _p_prime(zc_none, "nemo_trapezoid"), rtol=1e-4)
+    np.testing.assert_array_equal(_p_prime(zc_with, "cell_integral"),
+                                  _p_prime(zc_none, "cell_integral"))
