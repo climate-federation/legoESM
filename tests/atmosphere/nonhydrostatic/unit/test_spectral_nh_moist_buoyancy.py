@@ -7,7 +7,8 @@ the moist EOS is ``p = rho R_d T_rho``: ``pi`` from ``rho theta_rho``, PGF
 
 1. Water all zero is BITWISE the dry path (one model step), and a run that
    declares its tracers passive (``water_vapour_slot=None``) is bitwise the
-   dry dynamics whatever the tracer values.
+   dry dynamics whatever the tracer values.  Bit for bit when the pressure
+   force is held over the stage; to round-off in the sound-loop split.
 2. A moist column at EQUAL p and T accelerates upward at the
    density-temperature buoyancy ``g ((R_v/R_d - 1) q_v - q_c)``
    (explicit and semi-implicit acoustic solvers); fails if reverted.
