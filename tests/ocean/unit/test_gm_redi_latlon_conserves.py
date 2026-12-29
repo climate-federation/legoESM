@@ -140,6 +140,12 @@ LANES = {
     "leapfrog": dict(coriolis_scheme="explicit_ab2", vorticity_scheme="een_total",
                      tracer_combine="thickness_weighted", asselin_gamma=0.0),
 }
+# The staged NEMO lane takes the thickness mean of the step; it has no in-operator bolus.
+LANES["rk3_ws"] = dict(
+    momentum_time_integrator="rk3_ws", tracer_time_integrator="rk3_ws", tracer_advection="fct2",
+    momentum_advection="flux_form", momentum_flux_scheme="none", vertical_momentum_scheme="none",
+    barotropic_solver="explicit_substep", barotropic_slow_forcing_depth_evaluation="min_rule_live",
+    barotropic_face_depth="nemo_ssh_avg", surface_stress_implicit=True, implicit_vertical_mixing=False)
 LANES["nemo_mlf"] = dict(LANES["leapfrog"], zdf_implicit_solver_evaluation="nemo_literal")
 
 
@@ -157,7 +163,8 @@ def test_model_step_conserves_content(scheme, lane):
         shortwave_penetration=None)
     cfg = LatLonCGridOceanConfig.from_flat(
         K_h=0.0, K_v=0.0, use_conservation_fixer=False, enable_runtime_checks=False, physics=none,
-        outer_integrator=lane, gm_redi=GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme=scheme),
+        outer_integrator="forward_euler" if lane == "rk3_ws" else lane,
+        gm_redi=GMRediConfig(kappa_GM=0.0 if lane == "rk3_ws" else 800.0, kappa_Redi=300.0, slope_scheme=scheme),
         **LANES[lane])
     m = LatLonCGridOceanModel(grid, zc, cfg)
 

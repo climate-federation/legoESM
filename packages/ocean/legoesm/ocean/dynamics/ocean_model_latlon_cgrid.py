@@ -10823,9 +10823,15 @@ class LatLonCGridOceanModel:
         if _cfg_b.gm_redi is not None:
             gm_cfg = _cfg_b.gm_redi
             # The thickness the tracer increment is stored at: h_k_old * T_mid
-            # below, or the caller's for the dissipative bucket (None: the
-            # thickness at the new sea surface, where AB2 adds it).
-            _gm_thickness = _diss_thickness if _ab2_advective else h_k_old
+            # below, stage 3's in the WS-RK3 lane, or the caller's for the
+            # dissipative bucket (None: the thickness at the new sea surface,
+            # where AB2 adds it).
+            if _ab2_advective:
+                _gm_thickness = _diss_thickness
+            elif getattr(_cfg_b, "tracer_time_integrator", "euler") == "rk3_ws":
+                _gm_thickness = _h_s3_kmm
+            else:
+                _gm_thickness = h_k_old
             kappa_gm_override = None
             kappa_redi_override, kappa_redi_v_override = static_kappa_redi_override(
                 gm_cfg, _grid)
