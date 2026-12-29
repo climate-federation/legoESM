@@ -3301,6 +3301,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 accrete_rain_snow: snow collects rain "
                              "below freezing (pracs/npracs). Read only in the CAM6 "
                              "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--cam6-ozone-above-top",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults["cam6_ozone_above_top"],
+                        dest="cam6_ozone_above_top",
+                        help="Ozone above the model top by CAM6's rule: linearly in ln p to 0 "
+                             "at 0.5 hPa. Needs --rrtmgp-overhead-layer.")
     parser.add_argument("--morrison-mg2-cam-inputs",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -4496,6 +4502,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_bulk_activation_cf_log_width=args.morrison_bulk_activation_cf_log_width,
         morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
         morrison_mg2_cam_inputs=args.morrison_mg2_cam_inputs,
+        cam6_ozone_above_top=args.cam6_ozone_above_top,
         morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
         hetfrz_aerosol_file=args.hetfrz_aerosol_file,
         morrison_cirrus_number_cap=args.morrison_cirrus_number_cap,

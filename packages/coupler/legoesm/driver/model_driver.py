@@ -6995,6 +6995,9 @@ class ModelDriver:
                 _o3_inline = standard_o3_profile(_p_o3)
             o3_vmr = jnp.asarray(_o3_inline).astype(p_s.dtype)
         self._o3_top_vmr = jnp.mean(o3_vmr[:, nlev:], axis=1)
+        if self.config.cam6_ozone_above_top:
+            from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
+            self._o3_top_vmr = cam6_ozone_above_top(o3_vmr[:, 0], p_half_col[:, 0], p_full_col[:, 0])
         o3_vmr = o3_vmr[:, :nlev]
 
         # Radiation and the droplet proxy read the aerosol at each column's
