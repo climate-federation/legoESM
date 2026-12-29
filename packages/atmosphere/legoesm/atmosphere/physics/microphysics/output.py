@@ -394,7 +394,8 @@ def fading_substep(speeds, per_speed, nstep, n_max, width):
     extra)`` times the fall speed, so the column falls as far as before; at
     ``extra = 1`` that is ``nstep + 1`` equal sub-steps, what the next count
     does.  Every sub-step moves mass in flux form, so the budget closes as
-    before, and none has a larger Courant number than the hard one (below 1).
+    before, and none has a larger Courant number than the hard one (below 1,
+    except in a trace that follows the count: :func:`trace_count_share`).
     The extra one is a single pass after the loop for all columns, exact zeros
     where ``extra`` is 0.  Shorter sub-steps, ``dt/(nstep + extra)``, are the same
     thing, but then the reverse gradient carries them through every pass.
@@ -443,13 +444,25 @@ def trace_count_share(mass, trace):
     A level with less then follows the number instead of setting it.  Its fall
     speed is not changed: where it is too fast for the number, the donor bound of
     both fall routines (a sub-step moves at most what the level holds) empties it
-    in every sub-step.  All of it arrives in the level below, so the budget closes
-    as before, and mass and number share one number of sub-steps.
+    in every sub-step.  All of it arrives in the level below (ice and droplets in
+    clear air as vapour), so the budget closes as before, and mass and number share
+    one number of sub-steps.
 
     KNOWN DIFFERENCE from MG2 (``trace`` 0): there every level with 1e-18 kg/kg in
     its precipitation sets the number, and the fall speed of such a trace jumps with
     the size of a residue, so the tendencies of the whole column jump (issue 3227).
-    @@SIZE@@
+    Measured over one production physics call (642 columns, three microphysics calls),
+    half an hour and five days after an ERA5 start: less than 1e-14 kg/kg sets the
+    number in 81 and 25 % of the columns with more than one sub-step of rain, 88 and
+    46 % of snow, 95 and 87 % of cloud ice.  At ``trace`` = 1e-14 the tendencies change
+    by (rms of the change over rms) 0.02 and 0.16 % for T, 7 and 7 % for snow, 18 and
+    2 % for rain, 0.6 and 3 % for cloud ice, 0.03 and 0.04 % for the precipitation at
+    the ground.  Recorded per column in test_fall_trace_follows_count.py.
+
+    A level between about 2e-15 and 8e-15 kg/kg counts in part.  Where that share
+    passes the band of :func:`fading_substep` the tendencies are smooth but steep in
+    its amount, and the scheme's gradient, which holds amounts that small
+    (``mg2_absent_gradient_gate``), does not see it.
     """
     validate_count_trace("fall sub-step count trace", trace)
     return None if trace == 0.0 else smoothstep_quintic(mass / trace)
