@@ -377,14 +377,16 @@ def strip_weights(
     read an edge strip of ``n`` cells at the fractional indices ``idx``.
 
     Inside the strip: 3-point quadratic Lagrange around the nearest cell, with
-    ``jc`` clamped to [1, n-2] to keep all three cells in bounds.  One weight
-    is negative between two cells, down to -1/8.
+    ``jc`` clamped to [1, n-2] to keep all three cells in bounds.  Between two
+    cells one weight is negative, down to -1/8, so the halo can undershoot
+    beside a sharp step (a coast, an ice edge).
 
     An index ``w <= 1`` cells outside the strip reads the position ``w`` INSIDE
     that end by linear interpolation: weight ``1 - w`` on the end cell and
-    ``w`` on the next, never negative.  The ``ed`` grid stores the halo cell
-    beside a cube corner this way.  A 3-point stencil is one-sided there, and
-    its negative weight could turn a positive thickness or ice volume negative.
+    ``w`` on the next.  The ``ed`` grid stores the halo cell beside a cube
+    corner this way.  The 3-point stencil would be one-sided there; two
+    positive weights are one order less accurate but keep thickness, ice and
+    tracers within the range of the two cells.
     """
     inside = jnp.clip(idx, 0.0, n - 1.0)
     jc = jnp.clip(jnp.round(inside).astype(jnp.int32), 1, n - 2)
