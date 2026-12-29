@@ -1332,9 +1332,6 @@ class RRTMGP:
               "path; the optical-field-only outputs have no fluxes.")
 
       if sw_optical_field_only:
-          if optics_lib.is_rrtmg_sw:
-              raise ValueError("the 3D Monte Carlo radiation reads one sun per g-point; CAM6's shortwave tables "
-                               "give it per column (rrtmgp_gas_tables='rrtmg_sw')")
           sw_props = two_stream.compute_sw_optical_field(
               p_3d, T_3d, molecules, optics_lib, vmr_fields,
               cloud_r_eff_liq=crl_3d, cloud_path_liq=cpl_3d,

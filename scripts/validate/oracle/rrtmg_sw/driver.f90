@@ -1,5 +1,5 @@
 ! CESM 2.1's unchanged RRTMG_SW alone.  "tables": its reduced tables after rrtmg_sw_ini -> tables.bin.
-! "columns": columns with particles and overcast cloud layers in.bin -> out.bin (fluxes down, up, without and with the cloud,
+! "columns": columns with particles and overcast cloud decks in.bin -> out.bin (fluxes down, up, without and with the cloud,
 ! from the ground up; at the ground visible beam and diffuse, near-infrared beam and diffuse); the patched copy of
 ! rrtmg_sw_spcvmc writes the optical depths and the sun per g-point to tau.bin (make.py).
 program driver

@@ -2,7 +2,7 @@
 
 Fixture (``scripts/validate/oracle/rrtmg_sw/make.py columns``): six columns of the original CAM6's own states with CAM's extra
 layer above the top, their optical depths, sun per g-point and fluxes as the Fortran gives them, without and with particles and
-two overcast cloud layers of random optical properties.
+two overcast cloud decks (five layers) of random optical properties.
 """
 import dataclasses
 from pathlib import Path
@@ -84,11 +84,23 @@ def close(got, name, bound):
 
 def test_sunlight_is_the_fortrans():
     """Our solver with these tables against the whole of RRTMG_SW, at every face of the 32 layers and above the extra one."""
-    out, _ = fluxes(solver())
-    close(out.sw_flux_down, "down", 0.012)                                           # ours holds other digits of N_A, M_air
-    close(out.sw_flux_up, "up", 0.012)
+    for width in (0.0, WIDTH):
+        out, _ = fluxes(solver(width))
+        close(out.sw_flux_down, "down", 0.012)                                       # ours holds other digits of N_A, M_air
+        close(out.sw_flux_up, "up", 0.012)
     other, _ = fluxes(solver(), seed=4)
     np.testing.assert_allclose(other.sw_flux_down, out.sw_flux_down, rtol=1e-12)
+
+
+def test_the_sun_adds_up(tables):
+    """Per band 1 to the tables' digits, also for a column wholly above the change of tables or with its first layer on it."""
+    band = np.asarray(tables.g_point_to_bnd)
+    first = np.log(FX["play"][0, 0])
+    for stretch in (0.0, -np.log(20.0), G._LN_P_SPLIT - first):
+        for width in (0.0, WIDTH):
+            sun = np.asarray(optics(tables, width, stretch)[2])[:, 0]
+            np.testing.assert_allclose(np.bincount(band, sun), IRRADIANCE, rtol=5e-4)
+            np.testing.assert_allclose(sun.sum(), IRRADIANCE.sum(), rtol=5e-6)
 
 
 def test_haze_and_cloud_against_the_fortran(monkeypatch):
@@ -174,6 +186,7 @@ def test_single_precision(tables):
     want = optics(tables, WIDTH)
     assert got[0].dtype == got[1].dtype == got[2].dtype == jnp.float32
     assert np.all(gap(got[0][:, :, 0, 1:-1], want[0]) < 2e-3) and np.all(gap(got[1][:, :, 0, 1:-1], want[1]) < 1e-5)
+    np.testing.assert_allclose(got[2][:, :, 0] * IRRADIANCE[np.asarray(tables.g_point_to_bnd)][:, None], want[2], rtol=2e-3)
 
 
 def test_energy_closes_with_clouds_and_haze():

@@ -10,6 +10,7 @@ are per column.  Tables: ``rrtmg-gas-sw-g112.nc``, read out of the compiled Fort
 KNOWN DIFFERENCE (state-dependent switches are smooth by default): the change of tables at 95.6 hPa and the choice of the
 sun's reference layer blend over ``RRTMGPConfig.rrtmg_split_width`` in ln p to either side.  A layer outside that range, which
 is every layer near 95.6 hPa of CAM's 32 levels, has the Fortran's value; ``0`` gives the Fortran's jumps everywhere.
+A gas set to zero stays zero here; the Fortran puts 1e-32 molecules per molecule of air in its place.
 """
 from __future__ import annotations
 
@@ -150,15 +151,16 @@ def _side(t, above, ln_p, T, col, ln_scale):
 
 
 def _sun(t, ln_p, below, cells, width):
-    """The sun per g-point (112, ncol), as a share of the band's reference irradiance, from the binary parameter at the
-    band's reference layer.  Columns surface first (ncol, nz); ``cells``: (js, fs) per band of the lower and upper tables."""
+    """The sun per g-point (112, ncol), as a share of the band's reference irradiance (adding up to 1 per band to the
+    tables' digits, 5e-5, and to 2e-6 over the spectrum, as in CAM), from the binary parameter at the band's reference layer.  Columns surface first (ncol, nz); ``cells``: (js, fs) per band of the lower and upper tables."""
     level = t.sun_level[:, None, None]
     always = level <= 1                                                              # the first level is a floor
     boundary = (_ROW_AT_1 - _ROWS_PER_LN_P * _LN_P_SHIFT - level) / _ROWS_PER_LN_P
     past = jnp.where(always, 1.0, _above(boundary, ln_p[None], width))               # at or above the reference level
     # crossing the level between a layer and the one under it picks the upper layer
     cross = jnp.concatenate([jnp.zeros_like(past[..., :1]), past[..., 1:] - past[..., :-1]], -1)
-    top_below = below - jnp.concatenate([below[:, 1:], jnp.zeros_like(below[:, :1])], -1)              # the last layer of the lower side
+    lower = below.at[:, 0].set(1.0)                                                  # a column wholly above: its first layer
+    top_below = lower - jnp.concatenate([lower[:, 1:], jnp.zeros_like(lower[:, :1])], -1)              # the last layer of the lower side
     top = jnp.zeros_like(below).at[:, -1].set(1.0)
     pick_low, pick_up = cross * below, cross * (1.0 - below)
     pick_low = pick_low + top_below * (1.0 - jnp.sum(pick_low, -1, keepdims=True))

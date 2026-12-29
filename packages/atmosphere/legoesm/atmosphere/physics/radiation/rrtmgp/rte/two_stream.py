@@ -838,6 +838,9 @@ def compute_sw_optical_field(
   if vmr_fields is not None:
     vmr_fields = _reindex_vmr_fields(vmr_fields, optics_lib.gas_optics_sw)
   n_gpt = optics_lib.n_gpt_sw
+  if getattr(optics_lib, 'is_rrtmg_sw', False):
+    raise ValueError("the 3D Monte Carlo radiation reads one sun per g-point; CAM6's shortwave tables give it "
+                     "per column (rrtmgp_gas_tables='rrtmg_sw')")
   optics_lib = optics_lib.with_all_gpts(False, pressure, temperature, molecules, vmr_fields)
 
   def gpt_props(igpt):

@@ -57,7 +57,6 @@ def build(src, work):
         lines += [f"subroutine band{b}(u)", f"use rrsw_kg{b}", "integer, intent(in) :: u",
                   *(f"write(u) {name}" for name, _ in arrays(b)),
                   f"write(u) real({level[2:]}, r8)" if level else "write(u) 1._r8", f"end subroutine band{b}"]
-    lines += ["subroutine unused", "end subroutine unused"]
     open(f"{work}/write_tables.inc", "w").write("\n".join(lines) + "\n")
     text = open(f"{rrtmg}/rrtmg_sw_spcvmc.f90").read().splitlines()
     at = next(i for i, line in enumerate(text) if "ztaur(iplon,:,:))" in line)
@@ -167,7 +166,7 @@ def columns(work, source, path):
     """``in.npz`` as the Fortran takes it, surface first: play, plev [hPa], tlay, tlev, h2o, o3 (ncol, nlay), gases
     (co2, ch4, n2o, o2), albedo (ncol, 4: visible beam, visible diffuse, near-infrared beam, diffuse), mu, band_sun (14).
 
-    Run twice: gases alone, then with particles in every layer and two overcast cloud layers of random optical properties
+    Run twice: gases alone, then with particles in every layer and two overcast cloud decks (five layers) of random properties
     (haze: tau, w, g; cloud: tau, w, g, forward fraction; band 16 first)."""
     x = {k: np.asarray(v, "f8") for k, v in np.load(source).items()}
     n, k = x["play"].shape
@@ -197,10 +196,11 @@ def columns(work, source, path):
         raw, m, order = np.fromfile(f"{work}/tau.bin", "f8"), n * k, np.concatenate([np.arange(100, 112), np.arange(100)])
         colh2o, colmol = raw[:2 * m].reshape(2, k, n).swapaxes(1, 2)
         gas, rayleigh = raw[2 * m:2 * m + 224 * m].reshape(2, 112, k, n).swapaxes(2, 3)
+        assert np.isfinite(raw).all() and gas.min() >= 0.0 and rayleigh.min() > 0.0, "negative depths: columns upside down?"
         out.update(colh2o=colh2o, colmol=colmol, tau_gas=gas[order], tau_rayleigh=rayleigh[order],
                    sun=raw[226 * m:].reshape(112, n)[order])
     np.savez_compressed(path, **out)
 
 
 if __name__ == "__main__":
-    {"build": build, "tables": tables, "columns": columns}[sys.argv[1]](*sys.argv[2:])
+    {"build": build, "tables": tables, "columns": columns}[sys.argv[1]](*map(os.path.abspath, sys.argv[2:]))

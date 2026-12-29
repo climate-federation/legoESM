@@ -359,10 +359,6 @@ class RRTMGPConfig(NamedTuple):
     # F_nwvl200_mu20_lam50_res64_t298_c080428.nc).  Appended last.
     liquid_optics: str = "rrtmgp"
     cam6_liquid_file: str = ""
-    # Half width in ln p over which CAM6's shortwave gas tables (rrtmg_sw_gas_optics)
-    # change from the lower to the upper set at 95.6 hPa and over which the sun's
-    # reference layer changes (RULE 5); 0 = the Fortran's jumps.  Appended last.
-    rrtmg_split_width: float = 0.02
     # minor halogens [pptv] (RRTMGP global means), appended at the tuple end
     hcfc22_pptv: float = 240.0
     ccl4_pptv: float = 75.0
@@ -389,6 +385,10 @@ class RRTMGPConfig(NamedTuple):
     # RULE 5 width of trcmix's min(1, p/p_trop) in units of p/p_trop (C1 band,
     # cam_ghg_profile.py; votes D3 B / D4 A); 0 = CAM's hard min.
     ghg_trcmix_width: float = 0.01
+    # Half width in ln p over which CAM6's shortwave gas tables (rrtmg_sw_gas_optics)
+    # change from the lower to the upper set at 95.6 hPa and over which the sun's
+    # reference layer changes (RULE 5); 0 = the Fortran's jumps.  Appended last.
+    rrtmg_split_width: float = 0.02
 
 
 class OzoneProfileConfig(NamedTuple):
