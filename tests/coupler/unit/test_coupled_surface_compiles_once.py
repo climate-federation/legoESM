@@ -118,8 +118,8 @@ def test_surface_tiles_compile_once(owned, categories):
     assert spec(jax.eval_shape(lambda s: advance(s, 6)[:2], state)) == spec((state, out))
 
 
-def test_iteration_count_may_be_traced():
-    """An untraced state with a mapped iteration count takes the plain loop."""
+def test_traced_calls_take_the_plain_loop():
+    """Also with an untraced state and a mapped iteration count."""
     from legoesm.core.bulk_flux import compute_most_fluxes
     f = _forcing(0)
     args = (f.u_lowest, f.v_lowest, f.T_lowest, f.q_lowest, f.T_lowest + 1.0, f.q_lowest, f.rho_lowest)
@@ -128,3 +128,7 @@ def test_iteration_count_may_be_traced():
     for row, n in zip(many, (2, 5)):
         np.testing.assert_allclose(np.asarray(row), np.asarray(
             compute_most_fluxes(*args, scheme="coare3", n_iter=n)[2]), rtol=tol, atol=0)
+    # A traced state keeps the plain loop in the caller's own graph.
+    for scheme in ("coare3", "most"):
+        graph = str(jax.make_jaxpr(lambda *x: compute_most_fluxes(*x, scheme=scheme))(*args))
+        assert "_iterate" not in graph, "nested jit in a traced flux solve"
