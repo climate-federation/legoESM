@@ -87,9 +87,9 @@ def test_mixed_layer_ocean_compiles_once_and_matches_the_traced_step(mode, schem
                                    np.asarray(getattr(ref, name).data), rtol=tol, atol=0)
 
 
-@pytest.mark.parametrize("owned", [False, True])
-def test_surface_tiles_compile_once(owned):
-    land, ice = LandConfig(), SeaIceConfig(bulk_scheme="most")
+@pytest.mark.parametrize("owned, categories", [(False, 1), (True, 1), (False, 5)])
+def test_surface_tiles_compile_once(owned, categories):
+    land, ice = LandConfig(), SeaIceConfig(bulk_scheme="most", n_categories=categories)
     step = make_coupler(CouplerConfig(bulk_scheme="coare3"), land, ice, LakeConfig(bulk_scheme="most"),
                         atm_owns=ATM_OWNS_LAND_OCEAN if owned else ())
     state = init_surface_state(SHAPE, land_config=land, ice_config=ice)
@@ -102,7 +102,8 @@ def test_surface_tiles_compile_once(owned):
             kw["owned_forcing"] = OwnedTileForcing(f.sw_down, f.lw_down, f.sw_down, f.lw_down)
         return step(state, f, tiles, sst, still, still, DT, **kw)
 
-    state = advance(advance(state, 0)[0], 1)[0]
+    for seed in (0, 1, 5):
+        state = advance(state, seed)[0]
     with _count_compiles() as seen:
         _forcing(9)
         seen.clear()
@@ -111,3 +112,14 @@ def test_surface_tiles_compile_once(owned):
         jax.block_until_ready(out)
         assert seen == [], f"{len(seen)} compiles in 3 repeated surface steps"
     assert all(np.isfinite(np.asarray(x)).all() for x in jax.tree.leaves(out))
+
+
+def test_iteration_count_may_be_traced():
+    """An untraced state with a mapped iteration count still reaches ``fori_loop``."""
+    from legoesm.core.bulk_flux import compute_most_fluxes
+    f = _forcing(0)
+    args = (f.u_lowest, f.v_lowest, f.T_lowest, f.q_lowest, f.T_lowest + 1.0, f.q_lowest, f.rho_lowest)
+    many = jax.vmap(lambda n: compute_most_fluxes(*args, scheme="coare3", n_iter=n)[2])(jnp.array([2, 5]))
+    for row, n in zip(many, (2, 5)):
+        np.testing.assert_allclose(np.asarray(row), np.asarray(
+            compute_most_fluxes(*args, scheme="coare3", n_iter=n)[2]), rtol=1e-3, atol=1e-6)

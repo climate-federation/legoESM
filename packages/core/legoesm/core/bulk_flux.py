@@ -1404,7 +1404,7 @@ def _iterate(n_iter, body, carry):
     memory maps (LLVM "Cannot allocate memory").  An eager call therefore runs
     the same few steps in Python, on operations compiled once.
     """
-    if any(isinstance(c, jax.core.Tracer) for c in carry):
+    if any(isinstance(c, jax.core.Tracer) for c in (n_iter, *carry)):
         return jax.lax.fori_loop(0, n_iter, body, carry)
     for i in range(n_iter):
         carry = body(i, carry)
