@@ -538,22 +538,13 @@ def build_physics(args):
     # values were validated by lmip_config.validate_config.
     _land_albedo = LandAlbedoConfig()._replace(
         **{k: float(v) for k, v in (args.albedo or {}).items()})
-    if args.albedo and isinstance(surf, CanopyConfig):
-        # The two-leaf canopy computes the sunlight it ABSORBS from the CLM
-        # soil-colour albedo pair (a moisture-dependent visible/near-infrared
-        # pair per column), not from this block: nothing here reaches the
-        # canopy radiative transfer, so a brighter snow albedo set here does
-        # not brighten the surface the radiation sees, and does not slow
-        # snowmelt.  It still sets the albedo the run REPORTS below 1 W/m2 of
-        # sunlight and the value handed to a coupled atmosphere.  The ice-sheet
-        # pair (``glacier_albedo_vis``/``_nir``) DOES reach the canopy.  Say so
-        # out loud rather than let a calibration look applied when it is not.
+    # Under the two-leaf canopy only the snow of this block reaches the light that is
+    # absorbed: the ground takes its colour, wet or dry, from the surface map.
+    _unread = [k for k in args.albedo or {} if k.startswith(("alpha_veg", "veg_", "soil_dry"))]
+    if _unread and isinstance(surf, CanopyConfig):
         warnings.warn(
-            "physics.albedo is set and the surface scheme is the two-leaf "
-            "canopy: these values change the REPORTED albedo only. The canopy "
-            "takes its absorbed sunlight from the soil-colour albedo pair, so "
-            "the snow and dry-soil calibration here does not alter absorbed "
-            "shortwave or snowmelt on this lane.", RuntimeWarning, stacklevel=2)
+            f"physics.albedo: {', '.join(_unread)} change nothing under the two-leaf canopy, "
+            "whose ground takes its colour from the surface map", RuntimeWarning, stacklevel=2)
     _glacier_alb = None
     if args.glacier_albedo_vis is not None:
         _glacier_alb = (float(args.glacier_albedo_vis),
