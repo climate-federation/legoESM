@@ -262,9 +262,11 @@ _VAR_META = {
                        "standard_name": "gross_primary_productivity_of_biomass_expressed_as_carbon"},
     "ET":             {"long_name": "evapotranspiration (net water vapour flux to the atmosphere)",
                        "units": "mm day-1", "standard_name": "water_evapotranspiration_flux"},
-    "transp":         {"long_name": "canopy transpiration (LE_canopy / L_v)", "units": "mm day-1",
+    "transp":         {"long_name": "transpiration (part of ET)", "units": "mm day-1",
                        "standard_name": "transpiration_flux"},
-    "soil_evap":      {"long_name": "soil / ground evaporation (LE_soil / L_v)", "units": "mm day-1",
+    "canopy_evap":    {"long_name": "evaporation of rain and snow from the canopy, less its dew (part of ET)",
+                       "units": "mm day-1", "standard_name": "water_evaporation_flux_from_canopy"},
+    "soil_evap":      {"long_name": "evaporation from the ground, snow included (part of ET)", "units": "mm day-1",
                        "standard_name": "water_evaporation_flux_from_soil"},
     "NBP":            {"long_name": "net biome production (d(total column carbon)/dt; "
                                     "positive = land gaining carbon). Prognostic "
@@ -687,24 +689,17 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
     else:
         gpp_day = zeros
     et_mmday = resp.surface_mass_flux * _SEC_PER_DAY   # the land's own water flux
-    # Transpiration + soil-evaporation split [mm/day]: the canopy's per-component
-    # latent (LE_canopy = sunlit+shaded leaf transpiration, LE_soil = ground
-    # evaporation), converted to a water flux.  None for simple_seb (single skin,
-    # no canopy/soil partition) -> 0.  transp + soil_evap ~ ET (modulo snow
-    # sublimation).  Net radiation [W/m2], positive INTO the surface = absorbed
+    # Its parts [mm/day], which add up to it: from the roots, from the leaves' own water,
+    # and the rest from the ground (soil, standing water, snow).  0 for simple_seb, whose
+    # single skin has no parts.  Net radiation [W/m2], positive INTO the surface = absorbed
     # SW + net LW = sw_down*(1-albedo) + lw_down - lw_up (scheme-agnostic; the
     # reported albedo/lw_up already reflect the canopy RT).
     if surf_out is not None and surf_out.LE_canopy is not None:
-        # Inverse of the L_v(T) the canopy charged: two_leaf_canopy's lam is
-        # L_v(T_soil_top), the PRE-step top-soil temperature (resp.T_sfc is
-        # the canopy-air temperature, a different number).
-        from legoesm.thermo import latent_heat_vaporization as _lv_T
-        _L_charge = _lv_T(state.T_soil[:, 0])
-        transp = surf_out.LE_canopy / _L_charge * _SEC_PER_DAY
-        soil_evap = surf_out.LE_soil / _L_charge * _SEC_PER_DAY
+        transp = surf_out.transpiration * _SEC_PER_DAY
+        canopy_evap = surf_out.canopy_evaporation * _SEC_PER_DAY
+        soil_evap = et_mmday - transp - canopy_evap
     else:
-        transp = zeros
-        soil_evap = zeros
+        transp = canopy_evap = soil_evap = zeros
     rnet = (forcing_t.sw_down * (1.0 - resp.albedo)
             + forcing_t.lw_down - resp.lw_up)
     # Available variables per step -> selected by each tape's spec.
@@ -718,6 +713,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         "GPP": gpp_day,
         "ET": et_mmday,
         "transp": transp,
+        "canopy_evap": canopy_evap,
         "soil_evap": soil_evap,
         "Rnet": rnet,
     }
