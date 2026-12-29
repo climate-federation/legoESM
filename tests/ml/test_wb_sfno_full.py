@@ -22,7 +22,8 @@ def _yml(flux=False, **extra):
          "spectral": {"n_max": 10, "spectral_filter_strength": 0.01,
                       "spectral_filter_order": 8},
          "loss": {}, "learned_position_embedding": True,
-         "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}}
+         "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6,
+                       "filter_lnps": False}}
     if flux:
         y.update(era5_surface_fluxes=True, era5_flux_climatology=True)
     y.update(extra)
@@ -148,17 +149,42 @@ def test_flux_channels_average_the_six_frames_of_the_step():
     (dict(dt=300.0), "inert"),
     (dict(sfno_full={}), "clip_q_width_kg_kg"),
     (dict(sfno_full={"clip_q_width_kg_kg": -1.0, "step_hours": 6}), ">= 0"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 3}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 30}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 9}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 12.0}), "step_hours"),
-    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": True}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}), "filter_lnps"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6,
+                     "filter_lnps": "no"}), "filter_lnps"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 3}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 30}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 9}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 12.0}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": True}), "step_hours"),
     (dict(spectral_t_damping_pressure_surfaces=True), "silently inert"),
 ])
 def test_deck_refusals(bad, match):
     with pytest.raises(ValueError, match=match):
         _build(_yml(**bad))
+
+
+def test_no_filter_needs_no_lnps_choice():
+    _build(_yml(spectral={"n_max": 10, "spectral_filter_strength": 0.0},
+                sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}))
+
+
+def test_old_decks_and_their_pinned_form_are_the_same_run():
+    """A run started before ``filter_lnps`` existed resumes with its deck
+    completed by ``true``, and not with ``false``."""
+    from legoesm.training.scale_build import deck_digest
+
+    y = _yml()
+    old = {**y, "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}}
+    pinned = {**y, "sfno_full": {**old["sfno_full"], "filter_lnps": True}}
+    assert deck_digest(pinned) == deck_digest(old) != deck_digest(y)
+    assert pinned["sfno_full"]["filter_lnps"] is True   # input not changed
 
 
 def test_learned_position_embedding_must_be_stated():
