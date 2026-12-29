@@ -741,8 +741,8 @@ def _specified_droplet_number(radiation_config, micro_leaf, nc_from_aerosol):
     return float(micro_leaf.Nc_0)
 
 
-# Forcing key: snow mass [kg/kg] as it went into the last MG2 sub-step of this physics
-# step, handed over by the macmic loop (CloudConfig.cam6_snow_in_rad).
+# Forcing key: snow mass [kg/kg] the last MG2 sub-step of this physics step started from
+# (mg2_snow_after_instant_changes), handed over by the macmic loop (CloudConfig.cam6_snow_in_rad).
 SNOW_INTO_MG2_KEY = "snow_into_mg2"
 
 

@@ -477,8 +477,8 @@ class CloudConfig(NamedTuple):
     # Opt-in: vote A/A/A.
     cam6_rad_prognostic_nc: bool = False
     # RULE 5 width, in ln space, of every threshold in the CAM6 convective
-    # water (conv_water_4rad) and snow-in-radiation (cldfsnow, icswp, des)
-    # ports: a quantity within a factor exp(width) above its CAM6 threshold
+    # water (conv_water_4rad), snow-in-radiation (cldfsnow, icswp, des) and
+    # convective particle size (stratiform cover) ports: a quantity within a factor exp(width) above its CAM6 threshold
     # is only partly switched.  0 = CAM6's hard switches (oracle tests).
     # User-approved default 0.01 (2026-10-27).
     cam6_rad_gate_log_width: float = 0.01

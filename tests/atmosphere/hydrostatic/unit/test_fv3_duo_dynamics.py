@@ -1469,7 +1469,9 @@ def test_wall_default_surface_is_frozen():
 # Without it the surface gives the digest before (df7065c2...).
 # And 1 ADDED, clubb_friction_heating (None, the scheme default as before), refused on this
 # lane when set.  Without it the surface gives the digest before (fcb20a24...).
-_WALL_SURFACE_SHA256 = "3e1ed7906fc470205e08a055cf8f43c3e82eb854b5d24e7a6548128fd69e9d35"
+# And 1 ADDED, topo_zero_over_sea (True, as before).  Without it the surface gives the
+# digest before (3e1ed790...).
+_WALL_SURFACE_SHA256 = "ae7e66ccd59a728099dc9e0ce67f28f0bbc45b8d4e2ecb28353dfe55966ff16c"
 
 
 def test_wall_leaf_types_are_scalar():

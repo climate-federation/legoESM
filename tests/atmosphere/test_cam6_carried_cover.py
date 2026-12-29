@@ -144,7 +144,7 @@ def _lane(carried, monkeypatch, seen, radiation="rrtmgp", **clouds):
     real_micro = mi.morrison_microphysics
 
     def micro(*a, **k):
-        seen["snow_into_mg2"].append(np.asarray(a[2].q_s))
+        seen["into_mg2"].append(tuple(np.asarray(x) for x in (a[0], a[2].q_s, a[2].q_r)))
         return real_micro(*a, **k)
 
     monkeypatch.setattr(mi, "cam6_ice_stratus_fraction", aist)
@@ -168,7 +168,7 @@ def _lane(carried, monkeypatch, seen, radiation="rrtmgp", **clouds):
 
 def _seen():
     return {k: [] for k in ("aist", "troplev", "T_level", "T_cover", "cld_frac", "radiation", "snow",
-                            "snow_into_mg2")}
+                            "into_mg2")}
 
 
 def _total(liquid, ice, ps, cfg):
@@ -207,22 +207,33 @@ def test_the_step_hands_each_cover_to_its_reader(carried, monkeypatch):
 
 
 @pytest.mark.parametrize("on", [True, False])
-def test_radiation_gets_the_snow_that_went_into_the_last_microphysics(on, monkeypatch):
-    seen = _seen()
+def test_radiation_gets_the_snow_the_last_microphysics_started_from(on, monkeypatch):
+    from legoesm.atmosphere.physics import combined
+    seen, asked = _seen(), []
+
+    def started_from(T, q_s, q_r, config):
+        asked.append(tuple(np.asarray(x) for x in (T, q_s, q_r)))
+        return jnp.full_like(q_s, 1.0e-6 * len(asked))           # a value of its own for each sub-step
+
+    monkeypatch.setattr(combined, "mg2_snow_after_instant_changes", started_from)
     fn, mesh, sigma, state, ps, _ = _lane(True, monkeypatch, seen, cam6_snow_in_rad=on)
-    snow = state.T.replace(data=jnp.full_like(state.T.data, 1.0e-5), name="q_s")
-    number = state.T.replace(data=jnp.full_like(state.T.data, 1.0e4), name="N_s")
-    state = state._replace(tracers={**state.tracers, "q_s": snow, "N_s": number})
+    cold = state.T.replace(data=state.T.data - 45.0)             # snow stays snow
+    snow = cold.replace(data=jnp.full_like(cold.data, 1.0e-5), name="q_s")
+    number = cold.replace(data=jnp.full_like(cold.data, 1.0e4), name="N_s")
+    state = state._replace(T=cold, tracers={**state.tracers, "q_s": snow, "N_s": number})
     with pytest.raises(_Captured):
         fn(state, mesh, sigma, phys_state=ps)
     given, after = seen["snow"][0]
     if not on:
-        assert given is None
+        assert given is None and not asked
         return
-    assert len(seen["snow_into_mg2"]) == 3
-    np.testing.assert_array_equal(np.asarray(given), seen["snow_into_mg2"][2])
-    assert np.abs(np.asarray(given) - seen["snow_into_mg2"][1]).max() > 0.0
-    assert np.abs(np.asarray(given) - np.asarray(after)).max() > 0.0
+    np.testing.assert_array_equal(np.asarray(given), np.full(cold.data.shape, 3.0e-6))
+    assert len(asked) == len(seen["into_mg2"]) == 3
+    for mine, mg2s in zip(asked, seen["into_mg2"]):
+        for x, y in zip(mine, mg2s):
+            np.testing.assert_array_equal(x, y)
+    for x, y in ((asked[1][1], asked[2][1]), (asked[2][1], np.asarray(after))):
+        assert np.abs(x - y).max() > 0.0                         # the snow does change from call to call
 
 
 def test_the_next_step_rains_through_the_last_covers(monkeypatch):

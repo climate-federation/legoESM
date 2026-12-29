@@ -4336,6 +4336,7 @@ class ModelDriver:
                 source="file", path=topo,
                 smoothing_passes=self.config.topo_smoothing,
                 land_mask_path=getattr(self.config, "land_mask_path", "") or "",
+                zero_over_sea=self.config.topo_zero_over_sea,
             )
             terrain = load_real_topography
             if geo:

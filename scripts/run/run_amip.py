@@ -2555,6 +2555,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Topography
     parser.add_argument("--topography", type=str, default="flat")
     parser.add_argument("--topo-smoothing", type=int, default=4)
+    parser.add_argument("--topo-zero-over-sea", dest="topo_zero_over_sea",
+                        action=argparse.BooleanOptionalAction, default=True,
+                        help="Terrain 0 in cells without any land (default); "
+                             "--no-topo-zero-over-sea keeps the topography file's own "
+                             "heights there, as CESM does (needs --topo-smoothing 0).")
     parser.add_argument("--land-mask-file", type=str, default="",
                         help="Land-sea-mask NetCDF (CMIP6 sftlf / ERA5 lsm). "
                              "When set, activates the slab-land surface tile "
@@ -4381,6 +4386,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         moisture_advection=args.moisture_advection,
         topography=args.topography,
         topo_smoothing=args.topo_smoothing,
+        topo_zero_over_sea=args.topo_zero_over_sea,
         land_mask_path=args.land_mask_file,
         geography=args.geography,
         geography_regrid=args.geography_regrid,
