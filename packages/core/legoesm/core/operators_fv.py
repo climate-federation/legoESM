@@ -26,7 +26,13 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from legoesm.grids.halo import pad_halo, pad_halo_vector
+from legoesm.core.positive_definite import flux_factor
+from legoesm.grids.halo import (
+    get_halo_backend,
+    get_mpi_topology,
+    pad_halo,
+    synchronize_cgrid_fluxes,
+)
 
 
 # ==============================================================================
@@ -363,26 +369,67 @@ def _ppm_reconstruct_y(q_pad_h2, limiter=True,
 # Unsplit 2D flux-form transport
 # ==============================================================================
 
+def _wind_across_j_lines(u, v, grid):
+    """Cell-centred wind component normal to the grid lines along j.
+
+    The x-faces lie on those lines.  On the cube they stand 60 to 120 degrees
+    from the lines along i, so this component is not ``u``.  All grid lines
+    are great circles: the cross product of the two end cells of a line is
+    normal to its plane.
+    """
+    cells = jnp.stack((grid.x_cart, grid.y_cart, grid.z_cart), axis=-1)
+
+    def plane(a, b):
+        c = jnp.cross(a, b)
+        return c / jnp.linalg.norm(c, axis=-1, keepdims=True)
+
+    lean = jnp.sum(plane(cells[:, :1], cells[:, -1:])
+                   * plane(cells[:, :, -1:], cells[:, :, :1]), axis=-1)
+    return u * jnp.sqrt(1.0 - lean**2) + v * lean
+
+
+def _share_panel_edges(fx, fy):
+    """Give the two panels at a cube edge one flux, the mean of their two.
+
+    A one-face panel has no neighbour: its walls are closed.
+    """
+    if get_halo_backend() == "mpi":
+        if fx.shape[0] != 6 or get_mpi_topology().tiling != (1, 1):
+            raise NotImplementedError(
+                "fv_flux_divergence under MPI needs six whole faces on each "
+                f"rank, got {fx.shape[0]} with tiling={get_mpi_topology().tiling}")
+    elif fx.shape[0] == 1:
+        return (jnp.pad(fx[:, 1:-1], ((0, 0), (1, 1), (0, 0))),
+                jnp.pad(fy[:, :, 1:-1], ((0, 0), (0, 0), (1, 1))))
+    return synchronize_cgrid_fluxes(fx, fy, fx.shape[2])
+
+
 def fv_flux_divergence(q, u, v, grid, limiter=True,
-                       apply_fortran_xppm_boundary=False):
+                       apply_fortran_xppm_boundary=False, dt=None):
     """Conservative flux-form 2D transport using PPM (unsplit).
 
     Both x and y fluxes are computed on the SAME unmodified field q.
     This is critical for maintaining discrete geostrophic balance when
     the momentum equation uses centered differences.
 
-    Each directional flux is a telescoping sum, so the global sum
-    of the total divergence is zero by construction.
+    Each face has one upwind flux, normal to the face, also where two panels
+    meet, so ``sum(area * tendency)`` is zero to round-off.
 
     Parameters
     ----------
     q : jax.Array, shape (6, n, n)
         Scalar field to transport (e.g. fluid depth h, density rho).
     u, v : jax.Array, shape (6, n, n)
-        Velocity components (grid-aligned).
+        Velocity along the i grid lines, and 90 degrees to the left of it.
     grid : CubedSphereGrid
     limiter : bool
         Apply Colella-Woodward monotonicity limiter.
+    dt : float or None
+        Step of a forward update ``q + dt * tendency`` of a non-negative
+        ``q``.  The outflow of a cell is then limited to what it holds
+        (:func:`legoesm.core.positive_definite.flux_factor`, the exact
+        ``min``), so the result is non-negative at any Courant number.
+        None (default): no such limit.
     apply_fortran_xppm_boundary : bool, default False
         Iter-891 (parallel to iter-889 production-path plumbing).
         Forwards through to ``_ppm_reconstruct_x`` / ``_ppm_reconstruct_y``
@@ -406,46 +453,46 @@ def fv_flux_divergence(q, u, v, grid, limiter=True,
         apply_fortran_xppm_boundary
         and not bool(getattr(grid, "bounded_domain", False)))
 
-    # Single halo exchange for both directions
     q_pad = pad_halo(q, halo=2, interp_offsets=grid.halo_interp_offsets_h2)
-    u_pad, v_pad = pad_halo_vector(
-        u, v,
-        grid.cos_angle, grid.sin_angle,
-        grid.cos_angle_padded_h2, grid.sin_angle_padded_h2,
-        interp_offsets=grid.halo_interp_offsets_h2, halo=2,
-    )
-
-    # --- X-direction flux ---
+    # Edge values of the parabolas on the two sides of each face.
     q_L_x, q_R_x = _ppm_reconstruct_x(
         q_pad, limiter,
         apply_fortran_xppm_boundary=effective_xppm_boundary)  # each (6, n+1, n)
-
-    u_strip = u_pad[:, :, 2:-2]  # (6, n+4, n)
-    u_iface = 0.5 * (u_strip[:, 1:-2, :] + u_strip[:, 2:-1, :])  # (6, n+1, n)
-
-    q_face_x = jnp.where(u_iface > 0, q_L_x, q_R_x)
-
-    hy = grid.hy_ext_h2[:, :, 2:-2]  # (6, n+4, n)
-    hy_iface = 0.5 * (hy[:, 1:-2, :] + hy[:, 2:-1, :])  # (6, n+1, n)
-
-    Phi_x = u_iface * hy_iface * q_face_x  # (6, n+1, n)
-
-    # --- Y-direction flux ---
     q_L_y, q_R_y = _ppm_reconstruct_y(
         q_pad, limiter,
         apply_fortran_xppm_boundary=effective_xppm_boundary)  # each (6, n, n+1)
+    if dt is not None:  # beside a step an edge value can dip below zero
+        q_L_x, q_R_x, q_L_y, q_R_y = (
+            jnp.where(e < 0.0, 0.0, e) for e in (q_L_x, q_R_x, q_L_y, q_R_y))
 
-    v_strip = v_pad[:, 2:-2, :]  # (6, n, n+4)
-    v_iface = 0.5 * (v_strip[:, :, 1:-2] + v_strip[:, :, 2:-1])  # (6, n, n+1)
+    # Volume flux through each face.  At a panel edge a panel enters the wind
+    # of its own cell; the mean of the two panels is the wind on the face.
+    across = jnp.pad(_wind_across_j_lines(u, v, grid), ((0, 0), (1, 1), (0, 0)), mode="edge")
+    along = jnp.pad(v, ((0, 0), (0, 0), (1, 1)), mode="edge")
+    hy = grid.hy_ext_h2[:, 1:-1, 2:-2]  # (6, n+2, n)
+    hx = grid.hx_ext_h2[:, 2:-2, 1:-1]  # (6, n, n+2)
+    vol_x, vol_y = _share_panel_edges(
+        0.25 * (across[:, :-1] + across[:, 1:]) * (hy[:, :-1] + hy[:, 1:]),
+        0.25 * (along[:, :, :-1] + along[:, :, 1:]) * (hx[:, :, :-1] + hx[:, :, 1:]))
 
-    q_face_y = jnp.where(v_iface > 0, q_L_y, q_R_y)
+    # What each cell gives away through its four faces (upwind).
+    out = (jnp.maximum(vol_x[:, 1:], 0.0) * q_L_x[:, 1:],
+           jnp.maximum(-vol_x[:, :-1], 0.0) * q_R_x[:, :-1],
+           jnp.maximum(vol_y[:, :, 1:], 0.0) * q_L_y[:, :, 1:],
+           jnp.maximum(-vol_y[:, :, :-1], 0.0) * q_R_y[:, :, :-1])
+    if dt is not None:
+        content, loss = jnp.maximum(q, 0.0) * grid.area, dt * sum(out)
+        keep = jnp.where(loss > content, flux_factor(content, loss), 1.0)
+        out = tuple(keep * f for f in out)
+    east, west, north, south = out
 
-    hx = grid.hx_ext_h2[:, 2:-2, :]  # (6, n, n+4)
-    hx_iface = 0.5 * (hx[:, :, 1:-2] + hx[:, :, 2:-1])  # (6, n, n+1)
-
-    Phi_y = v_iface * hx_iface * q_face_y  # (6, n, n+1)
-
-    # --- Net flux divergence (both directions, same field) ---
+    # Net flux.  At a panel edge each panel enters twice its own outflow, so
+    # that the mean of the two panels is outflow minus inflow.
+    Phi_x, Phi_y = _share_panel_edges(
+        jnp.concatenate((-2.0 * west[:, :1], east[:, :-1] - west[:, 1:],
+                         2.0 * east[:, -1:]), axis=1),
+        jnp.concatenate((-2.0 * south[:, :, :1], north[:, :, :-1] - south[:, :, 1:],
+                         2.0 * north[:, :, -1:]), axis=2))
     net_x = Phi_x[:, 1:, :] - Phi_x[:, :-1, :]
     net_y = Phi_y[:, :, 1:] - Phi_y[:, :, :-1]
 
