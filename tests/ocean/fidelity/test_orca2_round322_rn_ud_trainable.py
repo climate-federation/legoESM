@@ -70,7 +70,7 @@ def test_explicit_request_that_cannot_be_reached_is_refused():
         build_trainable_params(active_scheme_keys={"ocean.lat.visbeck"}, tier=0,
                                include=(RN_UD,), init_values={RN_UD: ORCA2_RN_UD},
                                dtype=jnp.float64)
-    with pytest.raises(ValueError, match="not reachable"):  # also excluded
+    with pytest.raises(ValueError, match="both requested"):  # also excluded
         build_trainable_params(active_scheme_keys={GM}, tier=0, include=(RN_UD,),
                                exclude=(RN_UD,), init_values={RN_UD: ORCA2_RN_UD},
                                dtype=jnp.float64)

@@ -556,14 +556,15 @@ def test_treguier_kappa_uses_the_same_n2_variant_as_the_slopes():
 
     1. behavioural: the explicit `slope_n2` parameter must actually change
        kappa (non-vacuous switch);
-    2. source-level: the dispatcher call site must pass `slope_n2=` and
+    2. source-level: ``native_treguier_kappa_for_state``, which the
+       dispatcher and the Redi K33 split both call, must pass `slope_n2=` and
        `jacobian=` explicitly, so reintroducing the getattr-on-the-wrong-config
        pattern goes red.
     """
     import inspect
     from legoesm.ocean.physics.lateral_mixing import gm_redi_latlon_cgrid as m
 
-    src = inspect.getsource(m.gm_redi_tracer_tendency_latlon)
+    src = inspect.getsource(m.native_treguier_kappa_for_state)
     i = src.index("compute_treguier_kappa_gm_nemo_native(")
     call = src[i:i + 900]
     assert "slope_n2=" in call, (
