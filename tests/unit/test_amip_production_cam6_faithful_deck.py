@@ -28,7 +28,7 @@ _CAM6 = {
     "land_ground_exchange": "clm5",
     "land_canopy_plant_types": 5, "land_canopy_plant_constants": "clm5",
     "land_canopy_sw_scheme": "clm5", "land_snow_albedo_scheme": "snicar",
-    "land_canopy_max_iters": 10, "land_canopy_compact_initial_passes": 5, "land_canopy_compact_batch_size": 1024,
+    "land_canopy_compact_initial_passes": 5, "land_canopy_compact_batch_size": 1024,
     "land_canopy_retry_steps": 40,
     "land_constant_latent_heat": True,
     "land_surface_water_scheme": "clm5",
