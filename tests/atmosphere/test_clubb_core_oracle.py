@@ -5,7 +5,9 @@ Fortran ``advance_clubb_core`` of larson-group/clubb_release @
 54403a04390fc4a0d4865357556e77c1ed6ad513 (constants patched to legoESM's;
 CAM's cam_development pins clubb_release tag clubb_4ncar_20260109_ddf5110 and
 CESM2.1's CLUBB_CESM vendor_clubb_r8099_n03 carries the same C7 damping, rtp2
-clip, nu grid scaling and eddy-scalar rtm/thlm diffusion) with legoESM's CAM
+clip, nu grid scaling and eddy-scalar rtm/thlm diffusion, but reads the damping's
+length and height and the ground's pressure on other levels: CLUBBConfig.levels,
+test_clubb_levels_cesm21.py) with legoESM's CAM
 parameters and flag table.  Generator: scripts/validate/oracle/clubb_core/
 (build.sh; run.sh = dump_cam_settings.py + gen_clubb_core_fixture.py).
 

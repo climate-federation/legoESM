@@ -253,6 +253,8 @@ def test_switch_refused_outside_the_mg2_mode():
     g = _columns(ncol=1, nlev=4)
     with pytest.raises(ValueError, match="mg2_snow_accretes_rain"):
         _run(g, _cfg(do_graupel=False, warm_rain_incloud=False, mg2_snow_accretes_rain=True))
+    with pytest.raises(ValueError, match="mg2_cam_inputs"):
+        _run(g, _cfg(do_graupel=False, warm_rain_incloud=False, mg2_cam_inputs=True))
 
 
 def test_whole_call_gradient_through_the_sink():
@@ -289,6 +291,7 @@ def test_cooper_standin_none_removes_the_cooper_source_only():
 # ------------------------------------------------------------ config wiring
 @pytest.mark.parametrize("flat,leaf,value,cli,extra", [
     ("morrison_mg2_snow_accretes_rain", "mg2_snow_accretes_rain", True, ["--morrison-mg2-snow-accretes-rain"], {}),
+    ("morrison_mg2_cam_inputs", "mg2_cam_inputs", True, ["--morrison-mg2-cam-inputs"], {}),
     ("morrison_cirrus_mixed_phase_standin", "cirrus_mixed_phase_standin", "none",
      ["--morrison-cirrus-mixed-phase-standin", "none"], {}),
 ])

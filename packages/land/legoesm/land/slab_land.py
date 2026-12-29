@@ -498,6 +498,7 @@ def step_land_with_diagnostics(
         surface_mass_flux=lhflx_actual / L_eff,
         # Land tile does not exchange salt with the ocean directly.
         salt_flux=jnp.zeros_like(T_soil),
+        frozen_mass_flux=sublim_actual,
     )
 
     result = new_state, response, carbon_state_new, surface_out
@@ -884,6 +885,7 @@ def _step_land_canopy(
         # Phase-aware moisture mass flux (kg/m²/s): the actual evaporation
         # rate that produced lhflx_actual_full.
         surface_mass_flux=_unflat(evap_rate_actual),
+        frozen_mass_flux=_unflat(sublim_actual),
         # Land tile does not exchange salt with the ocean directly.
         salt_flux=jnp.zeros_like(T_soil_new),
     )

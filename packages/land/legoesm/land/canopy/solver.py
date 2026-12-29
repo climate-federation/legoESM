@@ -216,6 +216,9 @@ class CanopyForcingBundle(NamedTuple):
     # so LE rises with wetness (interception loss).  0.0 = dry (no interception,
     # the default so every existing bundle construction is unchanged).
     fwet: jax.Array = 0.0
+    # Latent heat [J kg-1] of the canopy air's psychrometric constant; None = the one
+    # at its own temperature (``CanopyConfig.constant_latent_heat`` sets ``lam``).
+    lam_air: jax.Array | None = None
     # Latent heat [J kg-1] charged to the SOIL latent flux; None = ``lam``.  Over
     # snow the driver passes the snow-weighted (1-w) L_v + w L_s (#1875); leaves
     # keep ``lam``.
@@ -385,7 +388,7 @@ def _canopy_residual(
 
     # ---- Leaf microclimate (FULLY_COUPLED: leaves use canopy air space) ----
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
-        b.Ps, Tc, q_c, rh_cap_width)
+        b.Ps, Tc, q_c, rh_cap_width, b.lam_air)
 
     RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
                      for T in (Tf_Sun, Tf_Sh))
@@ -586,7 +589,7 @@ def canopy_forward(
 
     # FULLY_COUPLED: leaves and soil share the canopy air space (Tc, q_c).
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
-        b.Ps, Tc, q_c, rh_cap_width)
+        b.Ps, Tc, q_c, rh_cap_width, b.lam_air)
     RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
                      for T in (Tf_Sun, Tf_Sh))
 
