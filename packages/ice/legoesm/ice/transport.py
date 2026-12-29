@@ -441,8 +441,9 @@ def _ppm_one_substep(
     vol_new = vol + dt_sub * tendency(vol, u_ice, v_ice, grid, dt_sub)
     conc_new = conc + dt_sub * tendency(conc, u_ice, v_ice, grid, dt_sub)
     enth_new = enth + dt_sub * tendency(enth, u_ice, v_ice, grid, dt_sub)
-    # PPM-with-limiter is monotone within its own CFL bound; defensive
-    # clips guard against floating-point round-off only.
+    # On the cube the cut at zero is for round-off only.  KNOWN DEFECT on the
+    # lat-lon grid: its interface values can leave the range of their two cells,
+    # so beside a sharp ice edge the cut adds ice (#3319).
     return (
         jnp.maximum(vol_new, 0.0),
         jnp.clip(conc_new, 0.0, 1.0),
