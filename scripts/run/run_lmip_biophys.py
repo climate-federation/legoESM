@@ -260,7 +260,7 @@ _VAR_META = {
     "GPP":            {"long_name": "gross primary production (carbon uptake)",
                        "units": "gC m-2 day-1",
                        "standard_name": "gross_primary_productivity_of_biomass_expressed_as_carbon"},
-    "ET":             {"long_name": "evapotranspiration (latent-heat-equivalent, lhflx / L_v)",
+    "ET":             {"long_name": "evapotranspiration (net water vapour flux to the atmosphere)",
                        "units": "mm day-1", "standard_name": "water_evapotranspiration_flux"},
     "transp":         {"long_name": "canopy transpiration (LE_canopy / L_v)", "units": "mm day-1",
                        "standard_name": "transpiration_flux"},
@@ -680,9 +680,8 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         surf_out = None
     # GPP [gC/m2/day]: the canopy's gross primary production (surface_out.gpp,
     # gC/m2/s).  None for schemes that don't produce it (simple_seb biophysics)
-    # -> reported as 0.  ET [mm/day]: latent-heat-equivalent evapotranspiration
-    # lhflx / L_v (positive = surface -> atmosphere; over snow this is the
-    # sublimation-equivalent water flux).
+    # -> reported as 0.  ET [mm/day]: the land's own water flux
+    # (positive = surface -> atmosphere), sublimation and dew included.
     if surf_out is not None and surf_out.gpp is not None:
         gpp_day = surf_out.gpp * _SEC_PER_DAY
     else:
