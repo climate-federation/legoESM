@@ -237,6 +237,7 @@ def test_ab3am4_live_split_runs_no_nan():
         barotropic_coriolis="een", barotropic_coriolis_split="live",
         barotropic_time_filter="nemo_ab3am4",
         nemo_barotropic_filter_alpha=0.07,   # GYRE deck rn_bt_alpha
+        nemo_prognostic_barotropic_state=True,
         _nemo_prognostic_barotropic_velocity=True)
     s = state
     for _ in range(4):
