@@ -1473,7 +1473,9 @@ def test_wall_default_surface_is_frozen():
 # digest before (3e1ed790...).
 # And 1 ADDED, morrison_mg2_cam_inputs (False, as before).  Without it the surface gives the
 # digest before (ae7e66cc...).
-_WALL_SURFACE_SHA256 = "0e73ee064c6a7d10c8341ae22abb57a5905817bbdc8d7ecd1e6cc74422853e55"
+# And 1 ADDED, cam6_ozone_above_top (False, as before).  Without it the surface gives the
+# digest before (0e73ee06...).
+_WALL_SURFACE_SHA256 = "47cdad3fc0e966381f4faf78b0a29aba9b28cecb4a36c67c4783d0cf8a22be75"
 
 
 def test_wall_leaf_types_are_scalar():
