@@ -169,6 +169,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         snow_albedo=bool(cfg.physics.get("snow_albedo_feedback", True)),
         snow_scheme=cfg.physics.get("snow_scheme", "single"),
         interception=cfg.physics["interception"],
+        ground_exchange=cfg.physics["ground_exchange"],
         enable_freeze_thaw=bool(cfg.physics.get("enable_freeze_thaw", False)),
         soil_ice_impedance_exponent=cfg.physics.get("soil_ice_impedance_exponent"),
         albedo=cfg.physics.get("albedo") or {},
@@ -610,6 +611,7 @@ def build_physics(args):
                 snow_scheme="layered", snow_column=base_cfg.snow_column._replace(**CLM5_LAYERS))
         if getattr(args, "interception", False):
             base_cfg = base_cfg._replace(interception=InterceptionConfig())
+        base_cfg = base_cfg._replace(ground_exchange=getattr(args, "ground_exchange", "sellers"))
         # Diagnostics variant so the scan can tape GPP (the canopy's surface_out.gpp
         # is dropped from the TileResponse when carbon is off).  Same _impl as
         # step_multilayer_land — the 4th return (SurfaceFluxOutput) is already
@@ -979,6 +981,7 @@ def run(args) -> int:
     print(f"grid={args.grid_type} | {ncol} columns | surface={args.surface_scheme} | "
           f"carbon={config.carbon.scheme} | freeze_thaw={'on' if _ft else 'off'} | "
           f"snow={_snow} | rain on leaves={'on' if _leaf_water else 'off'} | "
+          f"ground evaporation={getattr(config, 'ground_exchange', 'none')} | "
           f"cover={_lulcc_status}{'' if args.cover_year is None else f', held at {args.cover_year}'} | "
           f"land-use change={_luc_scheme} | "
           f"dt={dt:.0f}s | n_steps={args.n_steps} | forcing={forcing_desc}")
@@ -1504,6 +1507,7 @@ def run(args) -> int:
                 "enable_freeze_thaw": bool(config.thermal.enable_freeze_thaw),
                 "snow_scheme": _snow,
                 "interception": _leaf_water,
+                "ground_exchange": getattr(config, "ground_exchange", None),
                 "soil_ice_impedance_exponent": float(
                     config.richards.ice_impedance_exponent),
                 "year": year_start, "year_end": year_end, "dt": dt,

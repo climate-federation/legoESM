@@ -41,16 +41,18 @@ def test_snow_layers_are_chosen_by_name_and_need_the_multilayer_land():
             validate_config(bad)
 
 
-def test_rain_on_leaves_is_off_unless_chosen_and_needs_the_two_leaf_canopy():
-    assert validate_config(_minimal()).physics["interception"] is False
-    leaves = {"land_mode": "multilayer", "surface_scheme": "two_leaf_canopy", "bulk_scheme": "most", "interception": True}
-    held = _minimal()
-    held["physics"].update(leaves)
-    assert validate_config(held).physics["interception"] is True
-    for wrong in ({"interception": "yes"}, {"surface_scheme": "simple_seb"}, {"land_mode": "slab", "surface_scheme": "simple_seb"}):
+@pytest.mark.parametrize("name, off, on, typo", [
+    ("interception", False, True, "yes"), ("ground_exchange", "sellers", "clm5", "clm4")])
+def test_rain_on_leaves_and_dry_ground_are_off_unless_chosen_and_need_the_two_leaf_canopy(name, off, on, typo):
+    assert validate_config(_minimal()).physics[name] == off
+    canopy = {"land_mode": "multilayer", "surface_scheme": "two_leaf_canopy", "bulk_scheme": "most", name: on}
+    chosen = _minimal()
+    chosen["physics"].update(canopy)
+    assert validate_config(chosen).physics[name] == on
+    for wrong in ({name: typo}, {"surface_scheme": "simple_seb"}, {"land_mode": "slab", "surface_scheme": "simple_seb"}):
         bad = _minimal()
-        bad["physics"].update(leaves | wrong)
-        with pytest.raises(ValueError, match="physics.interception"):
+        bad["physics"].update(canopy | wrong)
+        with pytest.raises(ValueError, match=f"physics.{name}"):
             validate_config(bad)
 
 

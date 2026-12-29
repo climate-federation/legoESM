@@ -275,6 +275,13 @@ def validate_config(data: dict) -> LMIPConfig:
         raise ValueError(f"physics.interception must be a bool (got {physics['interception']!r})")
     if physics["interception"] and (physics["land_mode"], physics["surface_scheme"]) != ("multilayer", "two_leaf_canopy"):
         raise ValueError("physics.interception needs land_mode multilayer and surface_scheme two_leaf_canopy")
+    # Evaporation of the ground under the canopy: sellers = resistance of Sellers (1992) and litter, clm5 = CLM5's
+    # dry surface layer and its exchange below the canopy (``MultiLayerLandConfig.ground_exchange``).
+    physics.setdefault("ground_exchange", "sellers")
+    if physics["ground_exchange"] not in ("sellers", "clm5"):
+        raise ValueError(f"physics.ground_exchange={physics['ground_exchange']!r} not in ('sellers', 'clm5')")
+    if physics["ground_exchange"] == "clm5" and (physics["land_mode"], physics["surface_scheme"]) != ("multilayer", "two_leaf_canopy"):
+        raise ValueError("physics.ground_exchange=clm5 needs land_mode multilayer and surface_scheme two_leaf_canopy")
     # Retired selector keys fail loudly: silently ignoring them would run an
     # old calibrated config with the uncalibrated defaults.
     for _rk in _RETIRED_SELECTOR_KEYS:
