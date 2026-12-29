@@ -1111,7 +1111,7 @@ def build_synthetic_orca2_o1_state(
             ldfull=True,
         )
 
-    a_i_raw = rng.uniform(0.02, 0.17, size=(jpi, jpj, jpl)) * tmask_np[:, :, None]
+    a_i_raw = rng.uniform(0.02, 0.17, size=(jpi, jpj, jpl)) * _synthetic_ice_cells(tmask_np)[:, :, None]
     a_i = _halo_t(a_i_raw, 1.0)
     h_i_cat = np.array([0.25, 0.80, 1.60, 2.80, 4.50], dtype=np.float64)[None, None, :]
     v_i = _halo_t(np.asarray(a_i) * h_i_cat * rng.uniform(0.9, 1.1, size=(jpi, jpj, jpl)), 1.0)
@@ -2060,6 +2060,14 @@ def main(argv: list[str] | None = None) -> int:
         args.json.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps(report, sort_keys=True))
     return 0
+
+
+def _synthetic_ice_cells(tmask):
+    """Wet cells of the synthetic state that carry ice: all but one patch of open
+    water, which the two-step salinity plant needs."""
+    ice = np.array(tmask)
+    ice[20:25, 30:35] = 0.0
+    return ice
 
 
 if __name__ == "__main__":
