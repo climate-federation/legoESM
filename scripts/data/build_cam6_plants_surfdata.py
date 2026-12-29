@@ -10,9 +10,11 @@ crops (``c3psn`` of the parameter file).  A type's month lies between the restar
 ends, where the cell's leaf area (stem area) is the run's own monthly mean (``TLAI``, ``TSAI``).
 Half way would be wrong by up to 28 % of a belt's leaves: they come out late in a month.  The file
 holds the values at the middles of the months, chosen so that the straight lines the land model
-draws between them keep the monthly means.  January is the mean of the two Januaries, so that the
-year closes.  The cover is that of 1 July.  A type a cell does not have stays missing, so that a
-regridding skips it.  Cells without plants in the original keep the base file's values.
+draws between them keep the monthly means.  The heights of that same moment stand at the middle of
+the month.  January is the mean of the two Januaries, so that the year closes.  The cover is that
+of 1 July (the original's does not change within its year).  A type a cell does not have stays
+missing, so that a regridding skips it.  Cells without plants in the original keep the base file's
+values.
 
 Cover keeps the base file's rule: percent of the grid cell, adding up to its soil-covered part
 ``f_land``; the cell's lakes and glaciers stay the base file's, unless ``--cover`` names the run's
@@ -86,8 +88,7 @@ def _month(start, end, mean):
     """``(area, {field: area x value})`` over a month between two restarts (``types_of_restart``).
 
     All types of a cell are as far from the start to the end as its leaf area is in the monthly
-    ``mean`` (its stem area for the stems).  What is missing then, where a month's mean lies
-    outside its two ends, is shared by all leaves (stems) in proportion."""
+    ``mean`` (its stem area for the stems)."""
     def between(name):
         a, b = start[1][name].sum(-1), end[1][name].sum(-1)
         grown = np.abs(b - a) > 1e-6
@@ -99,11 +100,6 @@ def _month(start, end, mean):
     for name in FIELDS:
         w = far.get(name, leaf)
         out[name] = (1.0 - w) * start[1][name] + w * end[1][name]
-        if name in MEANS:
-            total = out[name].sum(-1)
-            if (mean[name][total <= 1e-6] > 1e-3).any():
-                raise ValueError(f"{name}: a month's mean where neither of its two ends has any")
-            out[name] *= np.where(total > 1e-6, mean[name] / np.maximum(total, 1e-6), 1.0)[..., None]
     return (1.0 - leaf) * start[0] + leaf * end[0], out
 
 
@@ -112,7 +108,8 @@ def mid_month_values(mean):
     monthly means ``mean`` ``(12, ...)``, none below zero.
 
     Beside a much leafier month a value would have to be negative: it is zero, that month stays
-    leafier than its mean and the others keep theirs.  A type missing in a month keeps ``mean``."""
+    leafier than its mean and the others keep theirs.  A type missing in a month keeps ``mean``
+    (no type of the original's 1979 is)."""
     daily = np.asarray(jax.vmap(lambda day: interp_monthly(jnp.eye(12), day))(jnp.arange(365) + 0.5))
     days = [monthrange(1979, m)[1] for m in range(1, 13)]
     lines = np.stack([d.mean(0) for d in np.split(daily, np.cumsum(days)[:-1])])
@@ -125,7 +122,10 @@ def mid_month_values(mean):
 
 def replace_plants(base, restarts, means):
     """``base`` (xarray) with the plants of the 14 ``restarts`` (``types_of_restart``) and the
-    ``means`` (``{field: (lat, lon)}``) of the 13 months between them."""
+    ``means`` (``{field: (lat, lon)}``) of the 13 months between them.
+
+    Where a cell's leaves (stems) with the cover of the file are not the mean of the month, because
+    it lies outside its two ends or the cover was another one, all its types take the same factor."""
     if (len(restarts), len(means)) != (14, 13):
         raise ValueError(f"need the restarts of 14 months' first days and the means of the 13 months "
                          f"between, got {len(restarts)} and {len(means)}")
@@ -146,8 +146,13 @@ def replace_plants(base, restarts, means):
         weight, value = (np.stack([sum(f(m) for m in part) for part in months])
                          for f in (lambda m: m[0], lambda m: m[1][name]))
         x = np.where(weight > _MIN_AREA, value / np.maximum(weight, _MIN_AREA), np.nan)
-        x = np.moveaxis(mid_month_values(x) if name in MEANS else x, -1, 1)
-        out[name].values[:] = np.where(plants, x, base[name].values)
+        if name in MEANS:
+            mean = np.stack([(means[0][name] + means[12][name]) / 2.0] + [m[name] for m in means[1:12]])
+            total = np.nansum(area * x, axis=-1)
+            if (plants & (total <= 1e-6) & (mean > 1e-3)).any():
+                raise ValueError(f"{name}: a month's mean where neither of its two ends has any")
+            x = mid_month_values(x * np.where(total > 1e-6, mean / np.maximum(total, 1e-6), 1.0)[..., None])
+        out[name].values[:] = np.where(plants, np.moveaxis(x, -1, 1), base[name].values)
     return out
 
 

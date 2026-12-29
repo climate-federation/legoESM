@@ -110,12 +110,14 @@ def test_plants_come_from_the_restarts_and_the_monthly_means(files):
     np.testing.assert_allclose(cover[[4, 15, 16], 0, 1], [0.0, 80 * 0.4 / 0.6, 80 * 0.2 / 0.6])
     np.testing.assert_allclose(cover.sum(0)[0, :2], 80.0)
     # the model's lines between the file's values have the run's means: a quarter of the way from the
-    # start of a month to its end; January: the mean of months 0 and 12
+    # start of a month to its end.  Not where the C4 crop beside goes, whose leaves are part of the
+    # cell's mean: month 9, and January, the mean of months 0 and 12
     way = np.r_[6.25, np.arange(1, 12) + 0.25]
+    whole = [m for m in range(12) if m not in (0, 9)]
     crops = (0.1 * _C3 + 0.3 * (_C3 + 1)) / 0.4 + way
-    np.testing.assert_allclose(_monthly_means(leaf[:, 15, 0, 1])[[*range(3, 8), 11]], crops[[*range(3, 8), 11]], rtol=1e-6)
-    assert np.abs(leaf[5:8, 15, 0, 1] - crops[5:8]).max() < 0.05 < np.abs(leaf[[1, 11], 15, 0, 1] - crops[[1, 11]]).min()
-    np.testing.assert_allclose(_monthly_means(stem[:, 15, 0, 1]), 1.0, rtol=1e-6)
+    np.testing.assert_allclose(_monthly_means(leaf[:, 15, 0, 1])[whole], crops[whole], rtol=1e-6)
+    assert np.abs(leaf[4:7, 15, 0, 1] - crops[4:7]).max() < 0.05 < np.abs(leaf[[1, 11], 15, 0, 1] - crops[[1, 11]]).min()
+    np.testing.assert_allclose(_monthly_means(stem[:, 15, 0, 1])[whole], 1.0, rtol=1e-6)
     np.testing.assert_allclose(out["monthly_height_top"].values[:10, 16, 0, 1], 10 * _C4)
     assert np.isnan(leaf[:, 5, 0, 0]).all()                                                # a type the cell does not have
     assert np.isfinite(leaf[:9, 16, 0, 1]).all() and np.isnan(leaf[10:, 16, 0, 1]).all()   # one it loses
@@ -123,6 +125,42 @@ def test_plants_come_from_the_restarts_and_the_monthly_means(files):
     np.testing.assert_array_equal(cover[:, 1, :], 2.0)
     with pytest.raises(ValueError, match="got 14 and 12"):
         builder.replace_plants(xr.load_dataset(tmp / "base.nc"), 14 * [None], 12 * [None])
+
+
+def test_the_cells_leaves_have_the_runs_means_with_the_cover_of_the_file():
+    """Two types whose cover was another one in the first January (as in the original), and a month whose
+    mean lies above both of its ends: every month's mean of the cell and of each type."""
+    base = xr.Dataset({"pft_frac": (("year", "pft", "lat", "lon"), np.zeros((1, 17, 1, 1))),
+                       "f_land": (("year", "lat", "lon"), np.full((1, 1, 1), 100.0))}
+                      | {k: (("month", "pft", "lat", "lon"), np.zeros((12, 17, 1, 1))) for k in builder.FIELDS})
+    leaves = np.array([1.0, 1.0, 1.1, 1.3, 1.8, 2.6, 3.4, 3.8, 3.6, 2.8, 1.9, 1.3, 1.0, 1.0])  # type 4; type 13 has half
+
+    def restart(m):
+        area = np.zeros((1, 1, 17))
+        area[..., [4, 13]] = [0.6, 0.1] if m == 0 else [0.3, 0.5]
+        value = np.zeros((1, 1, 17))
+        value[..., [4, 13]] = leaves[m] * np.array([1.0, 0.5])
+        return area, {k: area * (value if k != "monthly_sai" else 0.4) for k in builder.FIELDS}
+
+    def cell(x):
+        return x * (0.3 + 0.5 * 0.5)
+
+    def months(m):
+        x = 0.6 * leaves[m] + 0.4 * leaves[m + 1]
+        return {"monthly_lai": np.full((1, 1), cell(4.2 if m == 7 else x)), "monthly_sai": np.full((1, 1), 0.4 * 0.8)}
+
+    out = builder.replace_plants(base, [restart(m) for m in range(14)], [months(m) for m in range(13)])
+    np.testing.assert_allclose(out["pft_frac"].values[0, [4, 13], 0, 0], [37.5, 62.5])
+    want = np.array([(months(0)["monthly_lai"] + months(12)["monthly_lai"]).item() / 2]
+                    + [months(m)["monthly_lai"].item() for m in range(1, 12)])
+    got = _monthly_means(out["monthly_lai"].values[:, [4, 13], 0, 0])
+    np.testing.assert_allclose(got @ [0.3, 0.5], want, rtol=1e-9)
+    np.testing.assert_allclose(got[1:], want[1:, None] / cell(1.0) * [1.0, 0.5], rtol=1e-9)
+    np.testing.assert_allclose(got[0], want[0] / cell(1.0) * np.array([1.0, 0.5]), rtol=1e-9)
+    np.testing.assert_allclose(out["monthly_sai"].values[:, [4, 13], 0, 0], 0.4, rtol=1e-9)
+    with pytest.raises(ValueError, match="monthly_lai: a month's mean where neither"):         # out and gone within the month
+        bare = [(a, v | {"monthly_lai": 0 * a}) for a, v in map(restart, range(14))]
+        builder.replace_plants(base, bare, [months(m) for m in range(13)])
 
 
 def test_a_month_is_as_far_as_the_cells_leaves():
@@ -135,13 +173,9 @@ def test_a_month_is_as_far_as_the_cells_leaves():
     np.testing.assert_allclose(got[1]["monthly_lai"] / area, [0.1, 0.3])
     np.testing.assert_allclose(got[1]["monthly_height_top"] / area, 1.2)                   # as far as the leaves
     np.testing.assert_allclose(got[1]["monthly_sai"] / area, 1.0)
-    # a mean above both ends: the end's leaves, all in proportion
+    # a mean above both ends: the end's leaves
     got = builder._month(start, end, {"monthly_lai": np.array(2.2), "monthly_sai": np.array(0.9)})
-    np.testing.assert_allclose(got[1]["monthly_lai"] / area, [1.1, 3.3])
-    np.testing.assert_allclose(got[1]["monthly_sai"] / area, 0.9)
-    bare = (area, end[1] | {"monthly_lai": zero})
-    with pytest.raises(ValueError, match="monthly_lai: a month's mean where neither"):     # out and gone within the month
-        builder._month(bare, bare, {"monthly_lai": np.array(0.2), "monthly_sai": np.array(1.0)})
+    np.testing.assert_allclose(got[1]["monthly_lai"] / area, [1.0, 3.0])
 
 
 def test_a_gap_in_the_history_over_plants_is_refused(files):
