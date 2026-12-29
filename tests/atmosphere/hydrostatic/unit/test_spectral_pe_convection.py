@@ -24,7 +24,7 @@ from legoesm.grids.gaussian import (
     uv_from_vordiv_3d,
     vordiv_from_uv_3d,
 )
-from legoesm.grids.vertical import create_sigma_coordinate
+from legoesm.grids.vertical import create_sigma_coordinate, make_hybrid_levels
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     isothermal_rest_state_spectral,
@@ -351,6 +351,14 @@ class TestSpectralPECMT:
         assert max_diff > 0.0, (
             "KF carry should respond to divergence-derived w_grid"
         )
+
+    @pytest.mark.parametrize("scheme", ["kain_fritsch", "kuo"])
+    def test_hybrid_levels_are_refused(self, grid, rest_state, scheme):
+        """The bridge's w is pure-sigma continuity, wrong on hybrid levels."""
+        physics_fn = make_convection_physics(
+            ConvectionConfig(scheme=scheme), model_type="spectral_pe", dt=300.0)
+        with pytest.raises(ValueError, match="PURE-sigma"):
+            physics_fn(rest_state, grid, make_hybrid_levels(10))
 
     def test_full_dycore_step_with_tracers_and_convection(
         self, grid, sigma_coord, rest_state,
