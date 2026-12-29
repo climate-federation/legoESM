@@ -1600,6 +1600,7 @@ def test_latlon_routed_shortwave_column_gains_post_albedo_shortwave():
         all_at_top = dT_dt(sf._replace(sw_down=None))
         h = np.asarray(compute_layer_thickness(state.eta.data, state.H_bathy.data, z))
         wet = np.asarray(state.land_mask.data) > 0.5
+        assert wet.any()
     finally:
         set_policy(prev)
     gained = rho_0 * c_sw * h * (routed - none)

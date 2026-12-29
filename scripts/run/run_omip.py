@@ -2030,8 +2030,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                 # tripole; the defaults equal SurfaceForcingConfig().
                 surface_forcing=SurfaceForcingConfig(
                     shortwave_scheme=sw_scheme,
-                    shortwave_water_type=water_type,
-                    shortwave_skin_fraction=sw_skin_fraction),
+                    shortwave_water_type=water_type),
                 convection=OceanConvectionConfig(
                     scheme="enhanced_diffusion",
                     enhanced_diffusion=EnhancedDiffusionConfig(
