@@ -97,16 +97,20 @@ two_devices = pytest.mark.skipif(
     (dict(convection="kuo"), "hybrid", "segments", "fp64"),
     pytest.param(dict(convection="kuo"), "sigma", "bands", "fp64", marks=two_devices)])
 def test_the_schemes_read_the_core_s_own(schemes, coord, lane, precision, tmp_path, monkeypatch):
-    """What each converts to w is the core's field, value by value, taken at the pressure and
-    temperature that enter the physics; none is diagnosed from the cell-centre winds."""
+    """What each reads is the core's field, value by value, taken at the pressure that enters
+    the physics, and for convection, the first to run, at the temperature; none is diagnosed
+    from the cell-centre winds."""
     def refuse(*args, **kw):
         raise AssertionError("pressure velocity diagnosed from cell-centre winds")
 
     seen, native = [], []
     convert, core = _shared.diagnose_grid_w_from_omega, CGridLatLonPrimitiveEquationModel.host_pressure_velocity
 
-    def spy(omega, T, p_full, *args):
-        jax.debug.callback(lambda *x: seen.append([np.ravel(f) for f in x]), omega, p_full, T)
+    def record(convection, *fields):
+        jax.debug.callback(lambda *x: seen.append((convection, *(np.ravel(f) for f in x))), *fields)
+
+    def spy(omega, T, p_full, *args):  # Tiedtke takes omega itself
+        record(schemes is not WRF, omega, p_full, T)
         return convert(omega, T, p_full, *args)
 
     def spy_core(self, state, *args, **kw):
@@ -127,15 +131,21 @@ def test_the_schemes_read_the_core_s_own(schemes, coord, lane, precision, tmp_pa
         radiation="gray", gravity_wave_drag="none", cloud_scheme="none", precision=precision,
         **{"turbulence": "louis", "microphysics": "kessler", **schemes}), output_dir=str(tmp_path))
     driver.setup()
+    if schemes is WRF:
+        tiedtke = driver.physics.convection_fn
+
+        def spy_tiedtke(T, q_v, p_full, *args, omega, **kw):
+            record(True, omega, p_full, T)
+            return tiedtke(T, q_v, p_full, *args, omega=omega, **kw)
+
+        driver.physics.convection_fn = spy_tiedtke
     assert driver.run(compiled=lane != "steps") == "COMPLETED"
     jax.effects_barrier()
-    # MYNN and Thompson convert it once each per step, at a T that convection has changed;
-    # Tiedtke takes omega itself
-    readers = 2 if schemes is WRF else 1
+    readers = 3 if schemes is WRF else 1  # once each per step
     assert native and len(seen) == readers * len(native), (len(seen), len(native))
     assert all(0.0 < np.abs(own[0]).max() < 10.0 for own in native)
     rtol = 1e-6 if precision == "fp32" else 1e-14
-    for omega, p, T in seen:
+    for convection, omega, p, T in seen:
         assert any(np.array_equal(omega, own[0]) and np.allclose(p, own[1], rtol=rtol, atol=0.0)
-                   and (schemes is WRF or np.array_equal(T, own[2])) for own in native)
+                   and (not convection or np.array_equal(T, own[2])) for own in native)
     assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(driver.state))
