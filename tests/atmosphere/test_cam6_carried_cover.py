@@ -231,7 +231,7 @@ def test_radiation_gets_the_snow_the_last_microphysics_started_from(on, monkeypa
     assert len(asked) == len(seen["into_mg2"]) == 3
     for mine, mg2s in zip(asked, seen["into_mg2"]):
         for x, y in zip(mine, mg2s):
-            np.testing.assert_array_equal(x, y)
+            np.testing.assert_array_equal(np.maximum(x, 0.0), y)     # MG2's entry cuts at 0
     for x, y in ((asked[1][1], asked[2][1]), (asked[2][1], np.asarray(after))):
         assert np.abs(x - y).max() > 0.0                         # the snow does change from call to call
 

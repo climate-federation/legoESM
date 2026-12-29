@@ -992,6 +992,9 @@ def _make_hydrostatic_microphysics(
         # dycore's layer masses agree; every other coordinate has none.
         _rho_dz = getattr(sigma_coord, "column_rho_dz", None)
         if _rho_dz is not None:
+            if _mg2_cam:
+                raise ValueError("MorrisonConfig.mg2_cam_inputs sets MG2's own air density, but this "
+                                 "coordinate gives the column its density and layer thickness.")
             rho, dz = (jnp.asarray(a_, dtype=rho.dtype).reshape(rho.shape)
                        for a_ in _rho_dz)
         elif options or _mg2_cam:

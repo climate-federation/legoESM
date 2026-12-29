@@ -383,6 +383,19 @@ def test_air_density_the_microphysics_gets(on, monkeypatch):
             assert q_v.max() > 1e-3 and np.all(rho[q_v > 1e-3] < dry[q_v > 1e-3] * (1 - 5e-4))
 
 
+def test_mg2s_own_density_and_a_coordinate_with_its_own_do_not_mix():
+    from legoesm.atmosphere.physics.physics_state import init_physics_state
+    fn, cfg, nlevf = _lane(module_checkpoint=False, mg2_cam_inputs=True)
+    mesh, sigma, state = _moist_mg2_state()
+    ncol, nlev = state.T.data.shape
+
+    class Own:
+        column_rho_dz = (jnp.ones_like(state.T.data), jnp.ones_like(state.T.data))
+        __getattr__ = lambda self, k: getattr(sigma, k)  # noqa: E731
+    with pytest.raises(ValueError, match="own air density"):
+        fn(state, mesh, Own(), phys_state=init_physics_state(ncol, nlev, cfg), forcing=_forcing(ncol, nlevf))
+
+
 @pytest.mark.parametrize("hold", [False, True])
 def test_gradient_through_the_aerosol_is_finite_and_nonzero(hold, monkeypatch):
     """Growing cloud (cldn > cldo): activation, not decay, sets npccn, so the
