@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import data_loader_base
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics import lookup_gas_optics_base
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics import rrtmg_sw_gas_optics
 
 Array: TypeAlias = jax.Array
 
@@ -78,16 +79,22 @@ def _load_data(
   return data
 
 
-def from_data_file(path: str) -> LookupGasOpticsShortwave:
+def from_data_file(path: str, idx_gases=None):
   """Instantiate a ``LookupGasOpticsShortwave`` from a Zarr store or NetCDF file.
 
   Args:
     path: The full path to a Zarr store or NetCDF file containing the shortwave
       absorption coefficient lookup table.
 
+    idx_gases: gas numbers of the mixing ratios, for a file without its own
+      (CAM6's RRTMG_SW tables).
+
   Returns:
-    A ``LookupGasOpticsShortwave`` object.
+    A ``LookupGasOpticsShortwave`` object, or ``RrtmgShortwaveTables`` for
+    CAM6's RRTMG_SW tables.
   """
   tables, dims, strings = data_loader_base.parse_data_file(path)
+  if 'rrtmg_k' in tables:
+    return rrtmg_sw_gas_optics.from_tables(tables, idx_gases)
   kwargs = _load_data(tables, dims, strings)
   return LookupGasOpticsShortwave(**kwargs)

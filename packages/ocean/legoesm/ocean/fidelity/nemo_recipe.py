@@ -1149,9 +1149,9 @@ def build_nemo_gyre_recipe(
         # (``dynadv.F90:144``, the ``np_VEC_c2`` arm), so the vertical piece
         # is ``dyn_zad`` -- not an upwind perturbation.  ``ln_zad_Aimp`` is
         # ``.false.`` by reference default (``SHARED/namelist_ref:1177``) and
-        # resolves ``F`` on this deck, and the adaptive-implicit path REPLACES
-        # the explicit vertical advection entirely, so the two move together
-        # or the model refuses the pair.  User decision 15C (2026-09-05).
+        # resolves ``F`` on this deck, and the rk3_ws program refuses
+        # ``nemo_advective`` with the adaptive-implicit stage, so the two move
+        # together.  User decision 15C (2026-09-05).
         vertical_momentum_scheme="nemo_advective",
         adaptive_implicit_vertadv=False,
         # NEMO has NO spatial barotropic eta-diffusion (nn_bt_flt=3 dissipation

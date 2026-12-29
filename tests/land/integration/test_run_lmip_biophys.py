@@ -143,7 +143,7 @@ def test_canopy_run_tapes_gpp_and_et(tmp_path):
         "surfdata": {"path": str(sd)},
         "time": {"dt": 3600.0, "n_steps": 48, "start_doy": 0.0},  # 2 days -> daylight
         "output": {"tapes": [{"name": "step", "freq": "step", "average": "inst",
-                              "vars": ["GPP", "ET", "transp", "soil_evap", "Rnet",
+                              "vars": ["GPP", "ET", "transp", "canopy_evap", "soil_evap", "Rnet",
                                        "lhflx", "LAI"]}]},
     }).raw
     cfg_path = tmp_path / "config.yaml"
@@ -154,19 +154,19 @@ def test_canopy_run_tapes_gpp_and_et(tmp_path):
     gpp = np.asarray(ds["GPP"].values)
     et = np.asarray(ds["ET"].values)
     transp = np.asarray(ds["transp"].values)
+    canopy_evap = np.asarray(ds["canopy_evap"].values)
     soil_evap = np.asarray(ds["soil_evap"].values)
     rnet = np.asarray(ds["Rnet"].values)
-    for name, a in (("GPP", gpp), ("ET", et), ("transp", transp),
+    for name, a in (("GPP", gpp), ("ET", et), ("transp", transp), ("canopy_evap", canopy_evap),
                     ("soil_evap", soil_evap), ("Rnet", rnet)):
         assert np.all(np.isfinite(a)), f"{name} non-finite"
     assert (gpp >= 0.0).all()                 # gross primary production is uptake, never negative
     assert gpp.max() > 0.0                     # some lit, vegetated canopy photosynthesises
     assert np.abs(et).max() < 50.0             # mm/day, sane bound
     assert np.abs(rnet).max() < 1500.0         # W/m2, sane bound
-    # transpiration + soil evaporation partition the total ET (warm synthetic run:
-    # no snow, so L_eff = L_v throughout and the two components sum to ET).
-    assert abs(np.nanmean(transp + soil_evap) - np.nanmean(et)) < 1.0   # mm/day
-    # both components are physically bounded; either can be slightly negative
+    # what left through the roots, off the leaves and from the ground adds up to ET in every hour
+    np.testing.assert_allclose(transp + canopy_evap + soil_evap, et, atol=1e-5)   # mm/day, float32 file
+    # the components are physically bounded; either can be slightly negative
     # (canopy or soil dew / condensation), so bound the magnitude, not the sign.
     assert np.abs(transp).max() < 50.0 and np.abs(soil_evap).max() < 50.0   # mm/day
 
@@ -660,8 +660,8 @@ def test_carbon_only_failure_is_taped_as_reverted_carbon(tmp_path, monkeypatch):
 
 
 def test_layered_snow_takes_over_the_snow_of_a_file_without_layers(tmp_path):
-    """50 mm of snow on ground at 250 K, from a run with one store of snow: five layers as in CLM5 hold it, and next
-    to nothing is lost in four hours."""
+    """50 mm of snow on ground at 250 K, from a run with one store of snow: five layers as in CLM5 hold it.  In four hours next
+    to nothing is lost in the air of 4 C at 67.5 degrees; that of 24 C and 80 % humidity at 22.5 degrees melts some."""
     import jax.numpy as jnp
     from legoesm.land.restart import (
         HYDRAULICS_SOURCE_SURFDATA_COSBY, load_land_restart, save_land_restart, soil_hydraulics_stamp)
@@ -684,7 +684,8 @@ def test_layered_snow_takes_over_the_snow_of_a_file_without_layers(tmp_path):
     assert layers.shape == (32, 5) and meta["metadata"]["snow_scheme"] == "layered"
     np.testing.assert_allclose(layers.sum(axis=1), np.asarray(end.snow_depth), rtol=1e-12)
     frozen = np.asarray(end.T_soil)[:, 0] < 273.0
-    assert frozen.any() and np.asarray(end.snow_depth)[frozen].min() > 45.0
+    cold = np.repeat([True, False, False, True], 8)          # rows from south to north
+    assert frozen[cold].all() and np.abs(np.asarray(end.snow_depth)[cold] - 50.0).max() < 1.0
     assert np.ptp(layers[frozen], axis=1).min() > 1.0       # thin layers on top, not five equal ones
 
 

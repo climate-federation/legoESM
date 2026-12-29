@@ -34,6 +34,19 @@ Tracer step (``transport_step``)
     factor exactly 1 whenever a cell exports less than ``1/(1 + width/2)`` of
     its air per sub-step, and then evolves exactly as the air.
 
+Merged cells near the poles (``gaussian_fv_metrics(grid, narrowest)``, off by default)
+    The cells next to a pole are 5 km wide at T63 and 207 km long, so the wind
+    crosses 17 of them in 900 s and the whole globe pays for it in sub-steps.
+    With ``narrowest`` > 0 the tracers see ``r`` neighbouring cells of a row as
+    ONE cell, ``r`` = the smallest 1, 2, 4, ... that makes it at least
+    ``narrowest`` meridional spacings wide.  A merged cell has one mixing
+    ratio; its budget is the sum over its members (zonal fluxes only through
+    its two ends, face values from the neighbouring merged cells, one limiter
+    factor), so tracer mass is conserved, a uniform tracer stays uniform and
+    nothing goes negative, as before.  The air is not touched.  What is given
+    up is zonal structure finer than a merged cell, which is about the width
+    of a cell at 60 degrees: finer than the transform grid resolves there.
+
 Pure JAX, differentiable (the limiter's smooth form is the default, RULE 5).
 """
 
@@ -63,10 +76,57 @@ class GaussianFVMetrics(NamedTuple):
     dy_v: jax.Array       # (n_lat-1,) centre-to-centre meridional distance [m]
     poisson_inv: jax.Array  # (n_lon//2+1, n_lat, n_lat) inverse of L per zonal wavenumber
     n_lon: int
+    merged: object = None   # MergedCells: tracer cells merged near the poles
 
 
-def gaussian_fv_metrics(grid) -> GaussianFVMetrics:
-    """Cell metrics and the exact separable Poisson inverse of ``grid``."""
+class MergedCells(NamedTuple):
+    """``r`` neighbouring cells of a row as one tracer cell (module docstring)."""
+    size: jax.Array    # (n_lat,) r
+    edge: jax.Array    # (n_lat, n_lon, 1) 1 where the west face ends a merged cell, else 0
+    west2: jax.Array   # (n_lat, n_lon, 1) longitude index two merged cells to the west
+    west: jax.Array    # (n_lat, n_lon, 1) one to the west
+    east: jax.Array    # (n_lat, n_lon, 1) one to the east
+    mean: jax.Array    # (n_lat, b, b) means over the merged cells of a block of b longitudes
+
+
+def merged_cells(grid, narrowest: float) -> MergedCells | None:
+    """The smallest groups of 1, 2, 4, ... cells that are at least ``narrowest``
+    meridional spacings wide (module docstring); None for ``narrowest`` = 0."""
+    if not (isinstance(narrowest, (int, float)) and 0.0 <= narrowest <= 1.0):
+        raise ValueError(f"narrowest tracer cell must lie in 0..1 spacings, got {narrowest!r}")
+    if narrowest == 0.0:
+        return None
+    n_lat, n_lon = int(grid.n_lat), int(grid.n_lon)
+    width = np.cos(np.asarray(grid.lat, np.float64)) * 2.0 * np.pi / n_lon
+    size = np.ones(n_lat, int)
+    while (wide := (size * width < narrowest * np.pi / n_lat)
+           & (n_lon % (4 * size) == 0)).any():     # 4: a half turn (the polar fold) stays aligned
+        size[wide] *= 2
+    if (size * width < narrowest * np.pi / n_lat).any():
+        raise ValueError(f"{n_lon} longitudes cannot be merged to {narrowest} spacings")
+    i, b = np.arange(n_lon), int(size.max())
+    r = size[:, None]
+    group = np.arange(b)[None, :, None] // size[:, None, None]
+    at = lambda k: jnp.asarray((i + k * r) % n_lon)[..., None]  # noqa: E731
+    return MergedCells(
+        jnp.asarray(size), jnp.asarray(i % r == 0, jnp.float64)[..., None],
+        at(-2), at(-1), at(1),
+        jnp.asarray((group == np.swapaxes(group, 1, 2)) / size[:, None, None], jnp.float64))
+
+
+def _cell_mean(x, m: GaussianFVMetrics):
+    """Means of ``x`` (n_lat, n_lon, nlev) over the merged cells, on every member
+    (cells of a row have equal areas); ``x`` itself without merged cells."""
+    if m.merged is None:
+        return x
+    b = m.merged.mean.shape[-1]
+    y = x.reshape(x.shape[0], -1, b, x.shape[-1])
+    return jnp.einsum("jab,jgbk->jgak", m.merged.mean.astype(x.dtype), y).reshape(x.shape)
+
+
+def gaussian_fv_metrics(grid, narrowest: float = 0.0) -> GaussianFVMetrics:
+    """Cell metrics and the exact separable Poisson inverse of ``grid``;
+    ``narrowest`` > 0 merges tracer cells near the poles."""
     a = float(grid.radius)
     n_lat, n_lon = int(grid.n_lat), int(grid.n_lon)
     w_rt = np.asarray(grid.weights)
@@ -114,7 +174,8 @@ def gaussian_fv_metrics(grid) -> GaussianFVMetrics:
             inv.append(np.linalg.inv(Mm))
     f64 = lambda x: jnp.asarray(x, jnp.float64)  # noqa: E731
     return GaussianFVMetrics(f64(area), f64(len_u), f64(len_v), f64(dx_u),
-                             f64(dy_v), f64(np.stack(inv)), n_lon)
+                             f64(dy_v), f64(np.stack(inv)), n_lon,
+                             merged_cells(grid, narrowest))
 
 
 def _div(fu, fv, m: GaussianFVMetrics):
@@ -197,14 +258,21 @@ def _lat_stencil(q):
     return qp[:-3], qp[1:-2], qp[2:-1], qp[3:]
 
 
-def _tracer_face_fluxes(q, air: AirFluxes, sigma_coord):
+def _tracer_face_fluxes(q, air: AirFluxes, sigma_coord, m: GaussianFVMetrics):
     """Tracer transports at every face (van Leer upwind faces of ``q``)."""
     from legoesm.atmosphere.dynamics.gcm.consistent_mass_flux import (
         van_leer_vertical_flux)
     # longitude: west face of cell i (between i-1 and i)
-    qp, qn = van_leer_face_values(jnp.roll(q, 2, axis=1), jnp.roll(q, 1, axis=1),
-                                  q, jnp.roll(q, -1, axis=1))
+    c = m.merged
+    if c is None:
+        west2, west, east = (jnp.roll(q, k, axis=1) for k in (2, 1, -1))
+    else:
+        west2, west, east = (jnp.take_along_axis(q, i, axis=1, mode="clip")
+                             for i in (c.west2, c.west, c.east))
+    qp, qn = van_leer_face_values(west2, west, q, east)
     fu = jnp.where(air.hu >= 0, air.hu * qp, air.hu * qn)
+    if c is not None:
+        fu = fu * c.edge
     # latitude: interior faces
     a, b, c, d = _lat_stencil(q)
     vp, vn = van_leer_face_values(a, b, c, d)
@@ -238,9 +306,9 @@ def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width):
     # ``avail`` below stay hard (vote: author keep, GLM keep, codex smooth);
     # they bind only at q = 0 or on infeasible input, and the shared van Leer
     # faces they feed are a hard limiter anyway.
-    fu, fv, fw = _tracer_face_fluxes(jnp.maximum(q, 0.0), air, sigma_coord)
-    out = _outflow(fu, fv, fw, m) * dt_sub
-    avail = jnp.maximum(W, 0.0)      # a negative mass exports nothing
+    fu, fv, fw = _tracer_face_fluxes(jnp.maximum(q, 0.0), air, sigma_coord, m)
+    out = _cell_mean(_outflow(fu, fv, fw, m), m) * dt_sub
+    avail = jnp.maximum(_cell_mean(W, m), 0.0)      # a negative mass exports nothing
     # active only where the budget can bind (grad-safe: inactive cells never
     # divide); factor 1 exactly above the C1 band
     active = avail < (1.0 + width) * out
@@ -265,10 +333,16 @@ def _limited_tendency(W, q, air: AirFluxes, m, sigma_coord, dt_sub, width):
     return -_div(fu, fv, m) - (fw[..., 1:] - fw[..., :-1]), fw[..., -1]
 
 
-def transport_rate(q, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
-    """Unlimited tracer-mass rate ``-div(q H) - delta(q G)`` [Pa/s]."""
-    fu, fv, fw = _tracer_face_fluxes(q, air, sigma_coord)
-    return -_div(fu, fv, m) - (fw[..., 1:] - fw[..., :-1])
+def transport_rate(q, Pi, air: AirFluxes, m: GaussianFVMetrics, sigma_coord):
+    """Unlimited tracer-mass rate ``-div(q H) - delta(q G)`` [Pa/s]; a merged
+    cell changes its one ``q``, so its members share the rest of the rate after
+    ``q`` times their own air change like their air ``Pi``."""
+    fu, fv, fw = _tracer_face_fluxes(q, air, sigma_coord, m)
+    rate = -_div(fu, fv, m) - (fw[..., 1:] - fw[..., :-1])
+    if m.merged is None:
+        return rate
+    own = q * (-_div(air.hu, air.hv, m) - (air.g[..., 1:] - air.g[..., :-1]))
+    return own + _cell_mean(rate - own, m) * Pi / _cell_mean(Pi, m)
 
 
 def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
@@ -294,6 +368,13 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
     air_rate = -_div(air.hu, air.hv, m) - (air.g[..., 1:] - air.g[..., :-1])
     names = sorted(W)
 
+    def mixed(Ws, Pi):
+        """One mixing ratio per merged cell, same mass."""
+        if m.merged is None:
+            return tuple(Ws)
+        share = Pi / _cell_mean(Pi, m)
+        return tuple(_cell_mean(Wk, m) * share for Wk in Ws)
+
     def body(_, carry):
         Pi, Ws, Rs = carry
         new, newr = [], []
@@ -302,12 +383,19 @@ def transport_step(W: dict, Pi0, air: AirFluxes, m: GaussianFVMetrics,
                                           width)
             new.append(Wk + dts * dW)
             newr.append(Rk + dts * f_sfc)
-        return Pi + dts * air_rate, tuple(new), tuple(newr)
+        Pi = Pi + dts * air_rate
+        return Pi, mixed(new, Pi), tuple(newr)
 
     R0 = tuple(jnp.zeros_like(W[k][..., 0]) for k in names)
     _, Ws, Rs = jax.lax.fori_loop(
-        0, n_sub, body, (Pi0, tuple(W[k] for k in names), R0))
+        0, n_sub, body, (Pi0, mixed((W[k] for k in names), Pi0), R0))
     return dict(zip(names, Ws)), dict(zip(names, Rs))
+
+
+def _air_export(air: AirFluxes, m: GaussianFVMetrics):
+    """Outgoing air of every tracer cell per unit area [Pa/s]."""
+    hu = air.hu if m.merged is None else air.hu * m.merged.edge
+    return _cell_mean(_outflow(hu, air.hv, air.g, m), m)
 
 
 def required_substeps(Pi0, Pi1, air: AirFluxes, m: GaussianFVMetrics, dt: float,
@@ -315,8 +403,8 @@ def required_substeps(Pi0, Pi1, air: AirFluxes, m: GaussianFVMetrics, dt: float,
     """Smallest sub-step count keeping every cell's air export per sub-step
     below its smallest air over the step divided by ``1 + width/2`` (the bound
     under which a uniform tracer never meets the limiter)."""
-    out = _outflow(air.hu, air.hv, air.g, m) * (1.0 + 0.5 * width)
-    return jnp.ceil(jnp.max(out * dt / jnp.minimum(Pi0, Pi1)))
+    out = _air_export(air, m) * (1.0 + 0.5 * width)
+    return jnp.ceil(jnp.max(out * dt / _cell_mean(jnp.minimum(Pi0, Pi1), m)))
 
 
 def max_air_outflow_fraction(Pi0, air: AirFluxes, m: GaussianFVMetrics,
@@ -324,5 +412,4 @@ def max_air_outflow_fraction(Pi0, air: AirFluxes, m: GaussianFVMetrics,
     """Largest fraction of a cell's air exported in one sub-step (diagnostic
     of the positivity margin: the uniform tracer stays exact below
     ``1/(1 + width/2)``)."""
-    out = _outflow(air.hu, air.hv, air.g, m)
-    return jnp.max(out * (dt / n_sub) / Pi0)
+    return jnp.max(_air_export(air, m) * (dt / n_sub) / _cell_mean(Pi0, m))

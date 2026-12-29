@@ -423,7 +423,7 @@ def test_advective_momentum_diagnostics_closure_and_dry_masking():
                       and not f.startswith("vertadv")]
         comp_sum = sum(np.asarray(getattr(diag, n).data) for n in comp_names)
         # vertadv is part of the applied tendency here (adaptive form off) —
-        # include it; with the adaptive form it would be excluded.
+        # include it; with the adaptive form only its depth mean would be.
         comp_sum = comp_sum + np.asarray(getattr(diag, f"vertadv_{ax}").data)
         np.testing.assert_allclose(comp_sum, total, atol=1e-12, rtol=1e-12)
         # Dry faces: exactly zero (the masked restore).

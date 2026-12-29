@@ -289,8 +289,10 @@ def compute_two_leaf_canopy_fluxes(
     ground_latent_heat: jnp.ndarray | None = None,  # (ncol,) [J/kg] soil LE charge
     soil_surface_resistance: jnp.ndarray | None = None,  # (ncol,) [s/m]
     ground_bare_weight: jnp.ndarray | None = None,       # (ncol,) [-]
+    ground_snow: jnp.ndarray | None = None,              # (ncol,) [-] snow-covered share
     canopy_light: CanopyLight | None = None,             # (ncol,) each
     ground_roughness: jnp.ndarray | None = None,         # (ncol,) [m]
+    thin_ground: bool = False,        # its skin may be a thin layer of snow: see the Picard loop
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -567,10 +569,10 @@ def compute_two_leaf_canopy_fluxes(
     q_atm = forcing.q_lowest
     rhoa  = forcing.rho_lowest
     Tv_atm = Ta * (1.0 + _VIRT_T_COEF * q_atm)
-    from legoesm.thermo import latent_heat_vaporization
-    # the L the multilayer inverts (same T)
-    lam   = latent_heat_vaporization(
-        jnp.full_like(T_soil_top, constants.T_freeze) if cc.constant_latent_heat else T_soil_top)
+    from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization
+    # the L of water and ice the multilayer inverts (same T)
+    T_latent = jnp.full_like(T_soil_top, constants.T_freeze) if cc.constant_latent_heat else T_soil_top
+    lam   = latent_heat_vaporization(T_latent)
     Cp    = constants.c_pd
     Ca    = forcing.co2_ppmv
 
@@ -637,6 +639,8 @@ def compute_two_leaf_canopy_fluxes(
                              else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
             lam_air=_bcast(lam) if cc.constant_latent_heat else None,
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
+            ground_snow=None if ground_snow is None else _bcast(ground_snow),
+            lam_snow=None if ground_snow is None else latent_heat_sublimation(T_latent),
             leaf_share=leaf_share,
             ground_bare_weight=(None if ground_bare_weight is None
                                 else _bcast(ground_bare_weight)),
@@ -696,6 +700,7 @@ def compute_two_leaf_canopy_fluxes(
             return jax.vmap(_solve_one_col)(*args)
         return jax.lax.map(lambda a: _solve_one_col(*a), args,
                            batch_size=cc.solve_group)
+    Ts_last = answer_last = None
     for _picard_iter in range(n_picard):
         bundles_k = _build_bundle(Ts_bc_k)
         _fallback = initial_state if _picard_iter % 2 == 0 else retry_state
@@ -731,7 +736,25 @@ def compute_two_leaf_canopy_fluxes(
         # Bound the tentative Picard iterate, not the exported energy budget.
         G_k = jnp.clip(fluxes_per_col["G"], -500.0, 700.0)  # coeff-ok: Picard iteration bound [W m-2]
         Ts_thermal = soil_thermal_fn(G_k, dt)
-        Ts_bc_k = (1.0 - omega) * Ts_bc_k + omega * Ts_thermal
+        Ts_next = (1.0 - omega) * Ts_bc_k + omega * Ts_thermal
+        if thin_ground:
+            # A few centimetres of fresh snow warm by 0.3-0.5 K per W/m2 in an hour (soil: below
+            # 0.1) and the flux falls by up to 100 W/m2 per kelvin.  Where the product passes
+            # 2 / omega - 1 = 12.3 the fixed step overshoots by more than the error it corrects and
+            # the guesses run apart.  From the second guess on the secant step, wherever it is
+            # the shorter one, on the ground's answer to the flux as it is (a bounded one hides
+            # the slope).  The derivative of the step's length is left out: it is multiplied by
+            # the gap, which goes to 0 as the guesses settle.
+            answer = soil_thermal_fn(fluxes_per_col["G"], dt)
+            if _picard_iter > 0:
+                moved = Ts_bc_k - Ts_last
+                slope = (answer - answer_last) / jnp.where(moved == 0.0, 1.0, moved)
+                secant = Ts_bc_k + (answer - Ts_bc_k) * jax.lax.stop_gradient(
+                    1.0 / (1.0 - jnp.minimum(slope, 0.0)))
+                Ts_next = jnp.where(
+                    jnp.abs(secant - Ts_bc_k) < jnp.abs(Ts_next - Ts_bc_k), secant, Ts_next)
+            Ts_last, answer_last = Ts_bc_k, answer
+        Ts_bc_k = Ts_next
 
     # ---- Converged state ----
     # State vector order: [Tf_Sun, Tf_Sh, Ci_Sun, Ci_Sh, Tc, q_c].
@@ -926,6 +949,7 @@ def compute_two_leaf_canopy_fluxes(
         LE_wet_canopy=LE_wet_canopy_d,
         sw_ground=sw_rt.ASW_Soil,
         LE_soil=LE_Soil,
+        LE_snow=fluxes_per_col.get("LE_snow"),
         H_canopy=H_canopy_d,
         H_soil=H_Soil,
         Rn_canopy=Rn_canopy_d,

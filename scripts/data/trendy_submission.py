@@ -40,6 +40,7 @@ MONTHLY = {
     "mrro": ("Total Runoff", {"runoff": 1}),
     "evapotrans": ("Total Evapo-Transpiration", {"ET": 1}),
     "tran": ("Transpiration", {"transp": 1}),
+    "evspsblveg": ("Evaporation from Canopy", {"canopy_evap": 1}),
     "evspsblsoi": ("Water Evaporation from Soil", {"soil_evap": 1}),
     "lai": ("Leaf Area Index", {"LAI": 1}),
     "cVeg": ("Carbon in Vegetation", {"C_veg": 1}),

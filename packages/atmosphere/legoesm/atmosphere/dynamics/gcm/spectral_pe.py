@@ -607,7 +607,8 @@ def _sigma_dlnps_dt(total, sigma_coord):
 
 
 def spectral_host_omega(state, grid, sigma_coord, fields):
-    """Native PE pressure velocity on full levels [Pa/s]."""
+    """Native PE pressure velocity Dp/Dt on full levels [Pa/s]: the continuity
+    part and ``v . grad p``, which the T equation adds on its own."""
     lnps_hat = state.lnps_hat.data
     # Use the same bounded pressure and divergence as the dynamical RHS.
     p_s = jnp.exp(soft_clip_lnps(sh_synthesis(grid, lnps_hat)))
@@ -617,10 +618,12 @@ def spectral_host_omega(state, grid, sigma_coord, fields):
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         mass_flux, dlnps_dt, _ = _hybrid_continuity(
             fields["div"], dp_from_hybrid(sigma_coord, p_s), p_s, v_grad_lnps, sigma_coord)
-        return compute_omega_hybrid(mass_flux, p_s, p_s * dlnps_dt, sigma_coord)
+        return (compute_omega_hybrid(mass_flux, p_s, p_s * dlnps_dt, sigma_coord)
+                + sigma_coord.B_full * p_s[..., None] * v_grad_lnps)
     sigma_dot, total = _compute_sigma_dot_gaussian(fields["div"] + v_grad_lnps, sigma_coord)
-    return _compute_omega_gaussian(
+    return (_compute_omega_gaussian(
         sigma_dot, p_s, p_s * _sigma_dlnps_dt(total, sigma_coord), sigma_coord)
+            + sigma_coord.sigma_full * p_s[..., None] * v_grad_lnps)
 
 
 def _tracer_global_mass(q, dp, area_w):

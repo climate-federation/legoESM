@@ -969,11 +969,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "resolutions (C24/C48 L20) compile instead of stalling. "
                              "Numerically exact (columns are independent); must "
                              "divide the column count.")
-    parser.add_argument("--rrtmgp-gas-tables", choices=("reduced", "full"),
+    parser.add_argument("--rrtmgp-gas-tables", choices=("reduced", "full", "rrtmg_sw"),
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_gas_tables,
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
-                             "g112) or 'full' (LW g256 / SW g224, the reference "
-                             "tables; about twice the radiation cost).")
+                             "g112), 'full' (LW g256 / SW g224, the reference "
+                             "tables; about twice the radiation cost) or 'rrtmg_sw' "
+                             "(the longwave of 'full', the shortwave of CAM6's "
+                             "RRTMG_SW: gas absorption, scaling of haze and cloud).")
     parser.add_argument("--rrtmgp-aerosol-delta-scaling", action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
                         help="Delta-scale the shortwave aerosol optics (grey "

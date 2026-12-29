@@ -114,6 +114,7 @@ from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
     interp_to_v_points,
     interp_to_v_points_multi,
     latlon_cgrid_ocean_baroclinic_tendencies,
+    refuse_weno_with_nemo_stage,
     latlon_cgrid_explicit_tracer_sources,
     nemo_bottom_drag_rate_faces,
     nemo_drg_residual_increment,
@@ -5139,7 +5140,7 @@ class LatLonCGridOceanModel:
                 "wzv_call2_evaluation='nemo_literal' requires "
                 "zad_qco_evaluation='nemo_literal'; second hdiv and "
                 "barotropic Kaa r3t are an inseparable QCO operand pair")
-        # Reject centered_full / nemo_advective + adaptive-implicit vertadv:
+        # Reject centered_full + adaptive-implicit vertadv:
         # the adaptive-implicit path (ln_zad_Aimp) replaces the explicit
         # in-tendency vertical momentum advection ENTIRELY with an upwind
         # backward-Euler solve at the step level, so an explicit-stage
@@ -5163,6 +5164,7 @@ class LatLonCGridOceanModel:
                 "step level), so the explicit tendency would never be "
                 "applied. Choose one.",
             )
+        refuse_weno_with_nemo_stage(config)
 
         # The lat-lon C-grid applies OceanSurfaceForcing.tau/q_net/salt DIRECTLY
         # in its dynamics (+ the freshwater= arg for eta + virtual salt), so it
@@ -6768,9 +6770,8 @@ class LatLonCGridOceanModel:
             precision (verified by
             ``tests/ocean/unit/test_momentum_diagnostics_closure.py``)
             UNLESS ``config.adaptive_implicit_vertadv`` is set, in which
-            case ``vertadv_{u,v}`` is a diagnostic-only start-of-step
-            estimate excluded from ``du_dt`` and the closure becomes
-            ``Σ (components except vertadv) == du_dt`` (see
+            case ``du_dt`` holds only the depth mean of the start-of-step
+            estimate ``vertadv_{u,v}`` (see
             ``MomentumTendencyDiagnostics`` and
             ``latlon_cgrid_ocean_baroclinic_tendencies`` docstrings).
 
@@ -10678,14 +10679,14 @@ class LatLonCGridOceanModel:
         #     limit and amplifies a spurious ``w`` super-exponentially in
         #     thin cells (the OMIP cold-start "vertadv" runaway).  When
         #     ``config.adaptive_implicit_vertadv`` is set, the PE tendency
-        #     skips that explicit term and it is applied here instead,
+        #     keeps only the depth mean of that term (zero for a flux form)
+        #     and the rest is applied here instead,
         #     after the barotropic solve, on the barotropic-consistent
         #     ``w_baro`` (the same vertical velocity that advects tracers).
-        #     It acts on the baroclinic perturbation ``u' = u - U_bar``
-        #     (depth-mean removed — the barotropic mode is owned by the
-        #     barotropic solver), exactly like the explicit scheme, then
-        #     restores ``U_bar``.  Unconditionally stable.  Advective form next
-        #     to the vector-invariant horizontal terms, else a flux.
+        #     The depth-mean current is owned by the barotropic solver, so the
+        #     stage never changes it: the advective forms act on the full
+        #     velocity and the depth mean of their increment is taken out; the
+        #     flux form acts on ``u' = u - U_bar``.  Unconditionally stable.
         #     No-op (and bit-exact) when the flag is off.
         #     SKIPPED under the prescribed-flow lever: this block is
         #     momentum-ONLY (it rewrites state_new.u/v, which the lever pins),
