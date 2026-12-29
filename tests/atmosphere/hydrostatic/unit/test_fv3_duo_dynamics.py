@@ -1475,7 +1475,9 @@ def test_wall_default_surface_is_frozen():
 # digest before (ae7e66cc...).
 # And 1 ADDED, cam6_ozone_above_top (False, as before).  Without it the surface gives the
 # digest before (0e73ee06...).
-_WALL_SURFACE_SHA256 = "47cdad3fc0e966381f4faf78b0a29aba9b28cecb4a36c67c4783d0cf8a22be75"
+# And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
+# Without it the surface gives the digest before (47cdad3f...).
+_WALL_SURFACE_SHA256 = "df9eaaa1ecc0ae539c677bcde3fa45d024fe51e7ef3e868a8f42fa81ff8fdd76"
 
 
 def test_wall_leaf_types_are_scalar():

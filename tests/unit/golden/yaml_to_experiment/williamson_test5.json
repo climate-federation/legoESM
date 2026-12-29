@@ -387,6 +387,7 @@
   "land_stomatal_beta": false,
   "land_stress_from_land": null,
   "land_surface_scheme": "two_leaf",
+  "land_surface_water_scheme": "pond",
   "land_update_seconds": 0.0,
   "lat_var": "",
   "latlon_qv_smooth_del4_m4s": 0.0,

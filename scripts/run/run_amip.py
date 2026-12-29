@@ -1601,6 +1601,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(default), or by band from the size of its grains, "
                              "soot and dust as in CLM5 (SNICAR). snicar requires "
                              "--land-snow-scheme layered.")
+    parser.add_argument("--land-surface-water-scheme", dest="land_surface_water_scheme",
+                        choices=("pond", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_surface_water_scheme,
+                        help="Water that stands on the land: up to 50 mm over the "
+                             "whole column (default), or as in CLM5: a saturated "
+                             "part of the ground sheds it, ice in the top soil holds "
+                             "it back, the rest covers a part of the cell and "
+                             "freezes into the snow. clm5 requires "
+                             "--land-snow-scheme layered.")
     parser.add_argument("--land-snow-emissivity", dest="land_snow_emissivity",
                         type=float,
                         default=_EXPERIMENT_DEFAULTS.land_snow_emissivity,
@@ -4357,6 +4366,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_snow_scheme=args.land_snow_scheme,
         land_snow_layers=args.land_snow_layers,
         land_snow_albedo_scheme=args.land_snow_albedo_scheme,
+        land_surface_water_scheme=args.land_surface_water_scheme,
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,
         land_soil_vg_air_entry_m=args.land_soil_vg_air_entry_m,

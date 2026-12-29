@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm.land.boundary_data.builders import glacier_mask
 from legoesm.land.boundary_data.step_updater import (
     CanopyUpdaterInputs,
     apply_canopy_updater,
@@ -350,6 +351,26 @@ def test_soot_and_dust_of_the_day_reach_every_column():
     np.testing.assert_allclose(got, np.asarray(falls[6]), rtol=0.02)
     one = apply_canopy_updater(slice_canopy_updater(pre, jnp.asarray([2, 1])), at[0][:2], *at[1:])[0]
     np.testing.assert_array_equal(one.soot_dust_deposition, got[[2, 1]])
+
+
+def test_saturated_area_of_the_day_and_slope_reach_every_column():
+    """Both come from the surface file (None without them); an ice sheet has no soil to
+    saturate and is so steep that its meltwater leaves within hours."""
+    gsd = _stationary_edge_columns()
+    n = int(gsd.soil_color.shape[0])
+    at = (jnp.full(n, 0.2), jnp.asarray(196.0), jnp.asarray(2000.0))          # 15 July
+    none = apply_canopy_updater(precompute_canopy_updater(gsd), *at)[0]
+    assert none.saturated_area is None and none.topographic_slope_deg is None
+    ice = glacier_mask(gsd)
+    assert ice.any() and not ice.all()
+    area = 0.02 * jnp.arange(12.0)[:, None] * jnp.ones(n) + 0.01 * jnp.arange(n)
+    pre = precompute_canopy_updater(gsd._replace(saturated_area_monthly=area, slope_deg=jnp.arange(1.0, n + 1)))
+    lp = apply_canopy_updater(pre, *at)[0]
+    np.testing.assert_allclose(lp.saturated_area, np.where(ice, 0.0, area[6]), rtol=0.02)
+    np.testing.assert_array_equal(lp.topographic_slope_deg, np.where(ice, 90.0, np.arange(1.0, n + 1)))
+    one = apply_canopy_updater(slice_canopy_updater(pre, jnp.asarray([2, 1])), at[0][:2], *at[1:])[0]
+    np.testing.assert_array_equal(one.saturated_area, lp.saturated_area[jnp.asarray([2, 1])])
+    np.testing.assert_array_equal(one.topographic_slope_deg, lp.topographic_slope_deg[jnp.asarray([2, 1])])
 
 
 def test_transient_precompute_preserves_3d_tables():

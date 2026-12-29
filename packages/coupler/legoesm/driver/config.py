@@ -3062,6 +3062,12 @@ class ExperimentConfig(NamedTuple):
     # height (False, as CESM, whose terrain is not cut at the coast of its land fraction).
     # A topography file without topo_smoothing only: that filter stops at the coast.
     topo_zero_over_sea: bool = True
+    # Water that stands on the land.  "pond" = up to 50 mm over the whole column; "clm5" =
+    # CLM5's: rain and meltwater run off a saturated part of the ground, ice in the top soil
+    # holds back what may enter, the rest stands on a part of the cell, runs off from a depth
+    # set by the slope and freezes into the snow.  Reads saturated_area and topographic_slope
+    # from the surface file; MultiLayerLandConfig.surface_water_scheme.
+    land_surface_water_scheme: str = "pond"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4055,6 +4061,16 @@ class ExperimentConfig(NamedTuple):
                 self.use_multilayer_land and self.land_surface_scheme == "two_leaf"):
             errors.append("land_constant_latent_heat=True requires the multilayer land with "
                           "land_surface_scheme='two_leaf'; no other land reads it.")
+        if self.land_surface_water_scheme not in ("pond", "clm5"):
+            errors.append(f"Unknown land_surface_water_scheme {self.land_surface_water_scheme!r}; "
+                          "expected 'pond' or 'clm5'.")
+        if self.land_surface_water_scheme == "clm5" and not (
+                self.land_snow_scheme == "layered" and self.land_soil_freeze_thaw
+                and self.land_ground_exchange == "clm5" and self.land_params_refresh):
+            errors.append("land_surface_water_scheme='clm5' requires land_snow_scheme='layered' "
+                          "(it takes the water that freezes), land_soil_freeze_thaw, "
+                          "land_ground_exchange='clm5' (whose humidity counts the wet part) and "
+                          "land_params_refresh (it brings the saturated area of the month).")
         if self.land_canopy_sw_scheme not in ("ryu", "clm5"):
             errors.append(f"Unknown land_canopy_sw_scheme {self.land_canopy_sw_scheme!r}; "
                           "expected 'ryu' or 'clm5'.")

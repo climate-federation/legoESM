@@ -172,6 +172,11 @@ def test_full_producer_chain(tmp_path):
     away = np.abs(grid.lat2d.ravel()) > np.deg2rad(60.0)
     want = np.arange(1.0, 13.0)[:, None] * np.where(grid.lat2d.ravel() > 0, 1.0, 2.0)
     np.testing.assert_allclose(got[:, away], (want[..., None] * [1e-13, 1e-11])[:, away], rtol=1e-5)
+    surface["saturated_area"] = (dims, 0.01 * falls, {"units": "1"})
+    surface["topographic_slope"] = (dims[1:], falls[2], {"units": "degree"})
+    wet = load("wet.nc")
+    np.testing.assert_allclose(np.asarray(wet.saturated_area_monthly)[:, away], 0.01 * want[:, away], rtol=1e-5)
+    np.testing.assert_allclose(np.asarray(wet.slope_deg)[away], want[2, away], rtol=1e-5)
     surface["dust_deposition"].attrs["units"] = "g m-2 s-1"
     with pytest.raises(ValueError, match="dust_deposition in 'g m-2 s-1'"):
         load("grams.nc")

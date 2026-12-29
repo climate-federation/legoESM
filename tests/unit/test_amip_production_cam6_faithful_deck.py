@@ -29,6 +29,7 @@ _CAM6 = {
     "land_canopy_plant_types": 5, "land_canopy_plant_constants": "clm5",
     "land_canopy_sw_scheme": "clm5", "land_snow_albedo_scheme": "snicar",
     "land_constant_latent_heat": True,
+    "land_surface_water_scheme": "clm5",
     "land_canopy_interception": True, "cam6_activation_cloudborne": "droplets",
     "sst_var": "SST_cpl", "sic_var": "ice_cov", "sic_scale": 1.0,
 }
