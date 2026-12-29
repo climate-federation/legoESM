@@ -181,7 +181,7 @@ def test_the_speedy_deck_states_the_scales_of_its_own_network():
     assert units.mean.shape == units.std.shape == (net.layers[0].weight.shape[1],)
     assert units.out.shape == (net.layers[-1].weight.shape[0],)
     # the misfit this option removes: an output of 1 is far above the missing T tendency
-    assert units.out[:net.nlev].max() < 0.05
+    assert units.out[:net.nlev - net.top_layers_without_output].max() < 0.05
     assert units.std[:net.nlev].max() < 0.1
 
 

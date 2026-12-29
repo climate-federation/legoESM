@@ -142,13 +142,41 @@ def test_without_the_options_the_network_is_the_old_one():
     assert (c.n_flow, c.n_blocks, len(c.layers)) == (6 * NLEV + 2, 5, 17)
 
 
+def test_no_output_in_the_top_layers():
+    """Two layers from the top get exactly nothing, every other output and every
+    weight that is created is used."""
+    kept, nlev, key = ("T", "q_v", "u", "v"), 5, jax.random.PRNGKey(3)
+    net = nph.build_column_physics(nlev, 8, n_layers=2, key=key, kept_outputs=kept,
+                                   top_layers_without_output=2)
+    last = net.layers[-1]
+    assert last.weight.shape[0] == net.n_output == 4 * (nlev - 2)
+    net = eqx.tree_at(lambda n: n.layers[-1].weight, net,
+                      jnp.ones_like(last.weight) * 1e-2)
+    x = jax.random.normal(key, (net.n_input,))
+    out = np.asarray(net(x))
+    on = np.concatenate([nph.column_output_index(g, nlev, 2) for g in kept])
+    off = np.setdiff1d(np.arange(out.size), on)
+    assert (out[on] != 0).all() and (out[off] == 0).all()
+    grad = eqx.filter_grad(lambda n: jnp.square(n(x)).sum())(net)
+    assert (np.asarray(grad.layers[-1].bias) != 0).all()
+    for top, groups in ((nlev, kept), (-1, kept), (1, None)):
+        with pytest.raises(ValueError, match="top_layers_without_output"):
+            nph.build_column_physics(nlev, 8, key=key, kept_outputs=groups,
+                                     top_layers_without_output=top)
+
+
 def test_the_deck_keys():
-    assert wb_neural_network_options({}, "latlon") == (False, 0)
-    assert wb_neural_network_options({"flow_inputs": True, "nn_blocks": 5}, "spectral") == (True, 5)
+    assert wb_neural_network_options({}, "latlon") == {
+        "flow_inputs": False, "n_blocks": 0, "top_layers_without_output": 0}
+    assert wb_neural_network_options(
+        {"flow_inputs": True, "nn_blocks": 5, "top_layers_without_output": 2}, "spectral") == {
+        "flow_inputs": True, "n_blocks": 5, "top_layers_without_output": 2}
     for block, core, message in (
             ({"flow_inputs": 1}, "spectral", "true or false"),
             ({"nn_blocks": -1}, "spectral", ">= 0"),
             ({"nn_blocks": True}, "spectral", ">= 0"),
+            ({"top_layers_without_output": 1.5}, "spectral", ">= 0"),
+            ({"top_layers_without_output": 2}, "latlon", "spectral core"),
             ({"nn_blocks": 5, "nn_layers": 4}, "spectral", "only one"),
             ({"flow_inputs": True}, "latlon", "spectral core"),
             ({"nn_blocks": 5}, "mpas", "spectral core")):

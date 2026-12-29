@@ -249,11 +249,12 @@ COLUMN_OUTPUT_GROUPS = ("T", "q_v", "q_c", "q_r", "u", "v", "precip",
                         "sw_down_toa")
 
 
-def column_output_index(group: str, nlev: int):
-    """Indices of ``group`` in the full ``nlev * 6 + 6`` output vector."""
+def column_output_index(group: str, nlev: int, top: int = 0):
+    """Indices of ``group`` in the full ``nlev * 6 + 6`` output vector, without the
+    first ``top`` layers of a per-level group."""
     i = COLUMN_OUTPUT_GROUPS.index(group)
     if i < 6:
-        return np.arange(i * nlev, (i + 1) * nlev)
+        return np.arange(i * nlev + top, (i + 1) * nlev)
     return np.asarray([6 * nlev + (i - 6)])
 
 
@@ -346,7 +347,7 @@ def column_scales(scales: dict, net: "NeuralPhysics"):
         std.append(numbers(f"{name} std", inputs[name]["std"], n) / unit)
     head = {"T": 1.0, "q_v": _Q_HEAD_TENDENCY_FACTOR,
             "u": _WIND_HEAD_TENDENCY_FACTOR, "v": _WIND_HEAD_TENDENCY_FACTOR}
-    unit = [numbers(f"output {g}", outputs[g], nlev)
+    unit = [numbers(f"output {g}", outputs[g], nlev)[net.top_layers_without_output:]
             / (net.residual_scale * head[g]) for g in kept]
     return tuple(np.concatenate(a) for a in (mean, std, unit))
 
@@ -395,6 +396,10 @@ class NeuralPhysics(eqx.Module):
         input layer, ``n_blocks`` residual blocks of three layers each and the
         output layer (NeuralGCM: five blocks of width 384); ``n_layers`` is
         then not used.
+    top_layers_without_output : int
+        The network gives no tendency in this many layers from the top (it still
+        reads them): for layers above the last level of the data it is trained
+        on.  Needs ``kept_outputs``.
     n_columns : int | None
         Grid column count (n_lat * n_lon), sizes the embedding table;
         required iff ``spatial_embedding``.
@@ -412,6 +417,7 @@ class NeuralPhysics(eqx.Module):
     n_flux: int = eqx.field(static=True)
     n_flow: int = eqx.field(static=True)
     n_blocks: int = eqx.field(static=True)
+    top_layers_without_output: int = eqx.field(static=True)
     # The output groups the network CREATES (``COLUMN_OUTPUT_GROUPS`` names,
     # layout order); every other group is emitted as exact zeros in the full
     # ``nlev * 6 + 6`` layout (see __call__).  ``None`` = every group.
@@ -442,6 +448,7 @@ class NeuralPhysics(eqx.Module):
         kept_outputs: tuple | None = None,
         flow_inputs: bool = False,
         n_blocks: int = 0,
+        top_layers_without_output: int = 0,
     ):
         self.nlev = nlev
         if kept_outputs is not None:
@@ -463,6 +470,11 @@ class NeuralPhysics(eqx.Module):
         if n_blocks < 0:
             raise ValueError(f"n_blocks must be >= 0, got {n_blocks}")
         self.n_blocks = n_blocks
+        top = top_layers_without_output
+        if not 0 <= top < nlev or (top and kept_outputs is None):
+            raise ValueError(f"top_layers_without_output={top} must lie in 0..{nlev - 1}"
+                             " and needs kept_outputs")
+        self.top_layers_without_output = top
         if spatial_embedding and n_columns is None:
             raise ValueError(
                 "spatial_embedding=True requires n_columns = n_lat * n_lon of "
@@ -478,7 +490,7 @@ class NeuralPhysics(eqx.Module):
         # zero-initialised, so the surviving rows start exactly as the full
         # network's do and the dropped outputs were 0.
         self.n_output = (nlev * 6 + 6 if kept_outputs is None else
-                         int(np.sum([column_output_index(g, nlev).size
+                         int(np.sum([column_output_index(g, nlev, top).size
                                      for g in kept_outputs])))
         self.residual_scale = residual_scale
         self.flux_output_scale = flux_output_scale
@@ -545,7 +557,8 @@ class NeuralPhysics(eqx.Module):
             # pruned groups were, each kept element under the same element-
             # wise map as in the full network: every consumer reads the same
             # vector.
-            idx = np.concatenate([column_output_index(g, self.nlev)
+            idx = np.concatenate([column_output_index(
+                g, self.nlev, self.top_layers_without_output)
                                   for g in self.kept_outputs])
             n_rate = self.nlev * 6 + 1
             is_rate = jnp.asarray(idx < n_rate)
@@ -986,6 +999,7 @@ def build_column_physics(
     kept_outputs: tuple | None = None,
     flow_inputs: bool = False,
     n_blocks: int = 0,
+    top_layers_without_output: int = 0,
 ) -> NeuralPhysics:
     """Create a column MLP physics model for the spectral PE dycore.
 
@@ -1004,7 +1018,7 @@ def build_column_physics(
     key : jax.Array
         PRNG key for weight initialization.
     spatial_embedding, era5_surface_fluxes, n_columns, learned_embedding,
-    flow_inputs, n_blocks
+    flow_inputs, n_blocks, top_layers_without_output
         See :class:`NeuralPhysics`; ``n_columns`` is required iff
         ``spatial_embedding``.
     """
@@ -1013,6 +1027,7 @@ def build_column_physics(
         kept_outputs=kept_outputs,
         flow_inputs=flow_inputs,
         n_blocks=n_blocks,
+        top_layers_without_output=top_layers_without_output,
         nlev=nlev,
         hidden_dim=hidden_dim,
         n_layers=n_layers,

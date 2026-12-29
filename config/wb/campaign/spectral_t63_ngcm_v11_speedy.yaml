@@ -420,6 +420,9 @@ neural_gcm:
   nn_hidden: 384
   nn_blocks: 5
   flow_inputs: true
+  # ERA5 on 13 levels ends at 50 hPa: layers 1 and 2 (above 62 hPa) have no data to learn
+  # from.  With output there a network fitted offline ran away over the winter pole.
+  top_layers_without_output: 2
   land_inputs: true
 classical:
   convection: zhang_mcfarlane
