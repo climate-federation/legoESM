@@ -299,6 +299,15 @@ def test_harvest_takes_what_is_asked_for_never_more_than_there_is_and_loses_no_c
     np.testing.assert_allclose(products.C_year - 1.0, wood.sum(0) / 1.69 + crops.sum(0), rtol=1e-9)
 
 
+def test_crops_are_taken_from_the_litter_that_is_there():
+    yearly = yearly_harvest(*(jnp.zeros(3),) * 3, _cover(*({_MAIZE: 1.0},) * 3))
+    pools, products = _pools(3)._replace(C_lit=jnp.array([50.0, 1.0, 0.0])), LandProducts(*(jnp.zeros(3),) * 3)
+    new, products, _, _, crops = harvest(pools, products, yearly, 10.0, 3600.0)
+    np.testing.assert_allclose(crops, [4.5, 1.0, 0.0], rtol=1e-14)
+    np.testing.assert_allclose(new.C_lit, [45.5, 0.0, 0.0], rtol=1e-14)
+    np.testing.assert_array_equal(products.C_year, crops)
+
+
 def test_harvest_has_a_slope_with_and_without_wood():
     import jax
     from jax.test_util import check_grads

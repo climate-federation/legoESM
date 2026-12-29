@@ -1386,9 +1386,9 @@ def run(args) -> int:
             released = released / dt * _SEC_PER_DAY
             taken = [jnp.zeros(ncol_step)] * len(_HARVEST_FLUXES)
             if _harvest is not None:
+                litter = (1.0 - cfg_in.carbon.leaf_c_resorption_frac) * values["leaf_litter"] + values["root_litter"]
                 carbon_next, products, *taken = harvest(
-                    carbon_next, products, jax.tree.map(lambda v: v[run_year], _harvest),
-                    (values["leaf_litter"] + values["root_litter"]) * dt / _SEC_PER_DAY, dt)
+                    carbon_next, products, jax.tree.map(lambda v: v[run_year], _harvest), litter * dt / _SEC_PER_DAY, dt)
                 values["C_veg"] = values["C_veg"] - taken[0]
             values |= {k: v / dt * _SEC_PER_DAY for k, v in zip(_HARVEST_FLUXES, taken, strict=True)}
             values |= {"f_luc": released, "C_product": sum(products),

@@ -96,8 +96,9 @@ _IS_CROP = np.array([name.startswith("crop") for name in CLM5_PFT_NAMES])
 # --- Harvest ---
 # LUH2 raised the harvest of every country by 30 % for the wood that stays in the forest (Hurtt et al. 2020, section 2.5).
 _LEFT_IN_THE_FOREST = 0.3 / 1.3
-# Share of the crops' growth that leaves the fields.  Of 5.25 PgC grown above and below the ground in 2011, 39 % was
-# harvested and 10 % collected as fodder (Wolf et al. 2015, doi:10.1002/2015GB005119), part of which comes back as manure.
+# Share of the crops' growth that leaves the fields for good.  Of 5.25 PgC grown above and below the ground in 2011, 39 %
+# was harvested and 10 % collected as fodder (Wolf et al. 2015, doi:10.1002/2015GB005119); less than those 49 %, because
+# some of what animals eat comes back as manure.
 _CROPS_TAKEN = 0.45
 _SECONDS_PER_YEAR = 365 * 86400.0
 _NO_WOOD_LEFT = 1e-6                                       # [gC/m2], keeps the slope finite where no wood stands
@@ -219,15 +220,15 @@ def harvest(carbon, products: LandProducts, yearly: Harvest, litter, dt):
     """People take wood and crops during ``dt`` seconds: ``(carbon, products, wood, not_found, crops)``.
 
     ``litter`` [gC/m2]: leaf and root litter of these ``dt`` seconds, which the litter pool has just received.  Wood is
-    taken evenly through the year, but never more than there is: where its growth does not keep up, the wood falls
-    towards nothing and people get what grows.  ``wood`` and ``crops`` [gC/m2] left the live wood and the litter,
+    taken evenly through the year.  Nothing is taken that is not there: where its growth does not keep up, the wood
+    falls towards nothing and people get what grows.  ``wood`` and ``crops`` [gC/m2] left the live wood and the litter,
     ``not_found`` is the wood that people wanted in vain.  The sum of all pools and products is unchanged.
     """
     wanted = yearly.wood * (dt / _SECONDS_PER_YEAR)
     total = wanted.sum(-1)
     wood = -carbon.C_wood * jnp.expm1(-total / jnp.maximum(carbon.C_wood, _NO_WOOD_LEFT))
     left_as_litter, *used = jnp.moveaxis(wanted * (wood / jnp.where(total > 0, total, 1.0))[..., None], -1, 0)
-    crops = yearly.crops * litter
+    crops = jnp.minimum(yearly.crops * litter, carbon.C_lit)
     products = LandProducts(*(p + x for p, x in zip(products, used, strict=True)))
     return (carbon._replace(C_wood=carbon.C_wood - wood, C_lit=carbon.C_lit + left_as_litter - crops),
             products._replace(C_year=products.C_year + crops), wood, total - wood, crops)

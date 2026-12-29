@@ -14,7 +14,9 @@ KNOWN DIFFERENCES from the hourly model: what wood pays for respiration beyond i
 proportion to the wood, up to its growth it does not depend on it; the growth of a year does not follow
 the respiration of the changed wood (twice the turnover for 30 years: 4 % less wood in a forest than
 the hourly equations give, for 150 years 7 %, with 6 % less active and slow soil carbon; half of that at
-half the tree cover); gains are spread evenly over the year.
+half the tree cover); gains are spread evenly over the year.  Where people want more wood than there is, the
+last of it goes evenly through the year (in hours: within days), and the soil still gets the litter of the
+harvest of the hourly run.
 """
 
 from __future__ import annotations
@@ -151,8 +153,8 @@ def slow_history(flows: SlowFlows, position, wood_left, harvest, wood_factor, so
         of 1, which runs along; the soil gets the roots of what is cleared beyond that.  Where less is
         cleared, their share is taken from the litter of this and, if that is not enough, the following years;
         what is still to be taken counts as missing from the active soil.
-    harvest : ``(year, place)``, wood with its coarse roots that people take [gC/m2/yr] (``land_use_change.yearly_harvest``).
-        ``flows`` hold the litter it leaves.  The equilibrium has the harvest of the first year.
+    harvest : ``(1 + year, place)``, wood with its coarse roots that people take [gC/m2/yr] (``land_use_change.yearly_harvest``),
+        first that of the equilibrium.  ``flows`` hold the litter it leaves.
     wood_factor, soil_factor : ``(place,)`` or ``(year, place)``, on the turnover of wood and of slow and passive soil.
     litter_factor : the same for the share of leaf and root litter that becomes active soil; the rest is respired.
     """
@@ -175,4 +177,4 @@ def slow_history(flows: SlowFlows, position, wood_left, harvest, wood_factor, so
     hourly_wood = slow_equilibrium(first, 1.0, 1.0, config, harvest[0]).wood
     first = first._replace(litter_to_soil=factors[2][0] * first.litter_to_soil)
     start = slow_equilibrium(first, factors[0][0], factors[1][0], config, harvest[0]), hourly_wood, 0.0 * hourly_wood
-    return jax.lax.scan(year, start, (before, after, position - before, wood_left, harvest, *factors))[1]
+    return jax.lax.scan(year, start, (before, after, position - before, wood_left, harvest[1:], *factors))[1]

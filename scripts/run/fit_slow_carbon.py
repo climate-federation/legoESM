@@ -52,7 +52,7 @@ class History(NamedTuple):
     flows: SlowFlows                   # (known year, place)
     position: np.ndarray               # (year,) between the known years
     wood_left: np.ndarray              # (year, place) after the clearing of the New Year
-    harvest: np.ndarray                # (year, place) wood that people take [gC/m2/yr]
+    harvest: np.ndarray                # (1 + year, place) wood that people take [gC/m2/yr], from the year of the equilibrium on
     kind: np.ndarray                   # (year, place) main plant type
     other_live: np.ndarray             # (place,) leaves, reserve and roots of trees and shrubs, mean of the observed years [gC/m2]
     observed_years: np.ndarray         # (year,) weights of the mean that the maps show
@@ -232,13 +232,16 @@ def main(argv=None):
     nothing, one = LandProducts(*(jnp.zeros(len(land)),) * 3), CarbonState(*(jnp.ones(len(land)),) * len(CarbonState._fields))
     wood = None
     if harvest_file := (args._cfg_luc or {}).get('harvest_file'):
-        wood = load_wood_harvest(harvest_file, years, *(np.rad2deg(np.asarray(x)) for x in grid_latlon_rad(grid)), land_fraction(a.start[0]))
-    kind, left, taken, woody, before = [], [], [], [], np.asarray(cover_fracs(gsd, SPINUP_YEAR))[land]
-    for i, y in enumerate(years):
+        wood = load_wood_harvest(harvest_file, [SPINUP_YEAR, *years], *(np.rad2deg(np.asarray(x)) for x in grid_latlon_rad(grid)), land_fraction(a.start[0]))
+    def taken(i, cover):
+        return np.zeros(len(land)) if wood is None else np.asarray(yearly_harvest(**{k: v[i, land] for k, v in wood.items()}, cover=cover).wood.sum(-1))
+    kind, left, woody, before = [], [], [], np.asarray(cover_fracs(gsd, SPINUP_YEAR))[land]
+    harvest = [taken(0, before)]
+    for i, y in enumerate(years, 1):
         now = np.asarray(cover_fracs(gsd, int(y)))[land]
         kind.append(now.argmax(-1))
         left.append(np.asarray(clear_plants(one, nothing, before, now)[0].C_wood))
-        taken.append(0. * left[-1] if wood is None else np.asarray(yearly_harvest(**{k: v[i, land] for k, v in wood.items()}, cover=now).wood.sum(-1)))
+        harvest.append(taken(i, now))
         woody.append(woody_share(now))
         before = now
     observed_years = np.isin(years, seen_years) / len(seen_years)
@@ -247,7 +250,7 @@ def main(argv=None):
     leaf.require_same_plants(fitted, ex)
     if not np.array_equal(fitted['by_type_place'], land):
         raise ValueError(f'{a.fitted}: fitted at other places')
-    history = History(slow_flows(tape), np.interp(years, [SPINUP_YEAR, *known], np.arange(len(known) + 1.)), np.stack(left), np.stack(taken), np.stack(kind),
+    history = History(slow_flows(tape), np.interp(years, [SPINUP_YEAR, *known], np.arange(len(known) + 1.)), np.stack(left), np.stack(harvest), np.stack(kind),
                       of_trees.mean(0), observed_years, fitted['by_type_tor_wood'])
 
     month = leaf.driver_months(cfg, ex)[0]
