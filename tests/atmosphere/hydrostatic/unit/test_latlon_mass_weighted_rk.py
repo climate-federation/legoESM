@@ -30,21 +30,21 @@ _spec.loader.exec_module(_pf)
 DT, RES, _coords, _tracer_mass = _pf.DT, _pf.RES, _pf._coords, _pf._tracer_mass
 fp64 = _pf.fp64
 
-# Re-measured 2026-12-29 after three intended changes of the flow: the vorticity
-# term does no work on the pole rows (be477a54b3, 4e-4 relative), sigma tracers
-# move vertically in conservative form (#2721: with the mass-weighted update their
-# mass change fell from 4e-10 to 3e-14), vapour enters the buoyancy (675e1d8cb2,
-# the gaps grew by 21 to 31 %).
+# Re-measured 2026-12-29 after four intended changes of the flow: conservative
+# vertical transport of sigma tracers (#2721: the mass-weighted update now
+# conserves to 3e-14 there, before 4e-10), no work by the vorticity term on the
+# pole rows (#2705, 4e-4 relative), vapour in the buoyancy (#2756, the gaps
+# grew by 21 to 31 %), the halo across the pole (#3336, up to 5e-3).
 
 # relative change of each tracer's mass over the 4 steps, legacy update
 _MASS = {
-    ("sigma", False): {"q_v": -2.5901960508635264e-08, "q_c": -8.691931639395119e-10},
-    ("hybrid", False): {"q_v": -2.604575387362764e-08, "q_c": -8.588677523157909e-10},
+    ("sigma", False): {"q_v": -2.5888383022084498e-08, "q_c": -8.735235291092628e-10},
+    ("hybrid", False): {"q_v": -2.6032494296562712e-08, "q_c": -8.63313050509853e-10},
 }
 # max |q_mass_weighted - q_legacy| / max |q_legacy| after the 4 steps
 _GAP = {
-    "sigma": {"q_v": 6.229823176610593e-07, "q_c": 9.084944318570755e-07},
-    "hybrid": {"q_v": 1.4599620617286537e-06, "q_c": 2.1344561725161593e-06},
+    "sigma": {"q_v": 6.227236245020952e-07, "q_c": 9.068847786211676e-07},
+    "hybrid": {"q_v": 1.4593635786880728e-06, "q_c": 2.129907722159618e-06},
 }
 
 
