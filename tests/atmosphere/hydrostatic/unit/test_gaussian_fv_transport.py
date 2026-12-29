@@ -190,7 +190,7 @@ def test_active_limiter_gradient_survives_vanishing_tracer(case, scale):
     W = scale * Pi0
     w = jnp.asarray(np.random.default_rng(0).normal(size=W.shape))
 
-    fu, fv_, fw = fv._tracer_face_fluxes(W / Pi0, air, sigma)
+    fu, fv_, fw = fv._tracer_face_fluxes(W / Pi0, air, sigma, m)
     assert bool(jnp.any(W < fv._outflow(fu, fv_, fw, m) * dt))  # limiter binds
 
     def loss(x):
@@ -236,6 +236,89 @@ def test_default_substeps_keep_a_uniform_tracer_at_the_t63_polar_need(case):
         return float(jnp.max(jnp.abs(W["one"] / Pi0 - 1.0)))
     assert error(sp.SpeedyDycoreConfig().tracer_substeps) < 1e-12
     assert error(8) > 1e-3
+
+
+@pytest.fixture(scope="module")
+def polar_jet(case):
+    """100 m/s zonal wind up to the pole at T30, 1800 s: the single polar cells
+    export 9 times their air per step, the merged ones less than their own."""
+    grid, sigma, _, u, v, ps0, ps1 = case
+    ds = jnp.asarray(sigma.dsigma)
+    a2 = fv.gaussian_fv_metrics(grid).area[:, None] * jnp.ones_like(ps0)
+    ps1 = ps1 - jnp.sum(a2 * (ps1 - ps0)) / jnp.sum(a2)     # global air conserved
+    single, merged = (fv.gaussian_fv_metrics(grid, w) for w in (0.0, 0.5))
+    wind = 100.0 * jnp.ones_like(u) + 5.0 * jnp.sin(2 * jnp.asarray(grid.lon2d))[..., None]
+    air, _ = _fluxes(single, wind, v, ps0, ps1, ds, 1800.0)
+    return grid, sigma, single, merged, air, ps0[..., None] * ds, ps1[..., None] * ds
+
+
+def test_merged_cells_are_wide_enough_and_no_wider(polar_jet):
+    grid, _, _, m, *_ = polar_jet
+    r = np.asarray(m.merged.size)
+    dx = np.cos(np.asarray(grid.lat)) * 2 * np.pi / grid.n_lon
+    least = 0.5 * np.pi / grid.n_lat
+    assert (r * dx >= least).all() and ((r == 1) | (r * dx / 2 < least)).all()
+    assert r[0] == r[-1] == 16 and (r[np.abs(np.degrees(np.asarray(grid.lat))) < 55] == 1).all()
+    x = np.random.default_rng(0).random((grid.n_lat, grid.n_lon, 2))
+    got = np.asarray(fv._cell_mean(jnp.asarray(x), m))
+    for j, n in enumerate(r):
+        np.testing.assert_allclose(
+            got[j], np.repeat(x[j].reshape(-1, n, 2).mean(1), n, axis=0), rtol=1e-14)
+    assert fv.gaussian_fv_metrics(grid).merged is None
+    for bad in (-0.1, 1.5, float("nan")):
+        with pytest.raises(ValueError, match="narrowest"):
+            fv.merged_cells(grid, bad)
+
+
+def test_merged_cells_need_few_substeps_and_keep_the_invariants(polar_jet):
+    """Uniform tracer uniform, tracer mass conserved to round-off, nothing
+    negative, one mixing ratio per merged cell, in 2 sub-steps instead of 10."""
+    grid, sigma, single, m, air, Pi0, Pi1 = polar_jet
+    dt, width = 1800.0, 0.05
+    assert int(fv.required_substeps(Pi0, Pi1, air, single, dt, width)) >= 9
+    n = int(fv.required_substeps(Pi0, Pi1, air, m, dt, width))
+    assert n <= 2
+    q = jnp.asarray(np.random.default_rng(4).random(Pi0.shape) ** 8)
+    area = m.area[:, None, None]
+    for sub in (n, 1):         # 1: the limiter may bind, mass and sign must still hold
+        W1, _ = fv.transport_step({"one": Pi0, "q": Pi0 * q}, Pi0, air, m, sigma, dt, sub, width)
+        total = float(jnp.sum(Pi0 * q * area))
+        assert abs(float(jnp.sum(W1["q"] * area)) - total) < 1e-12 * total
+        assert float(jnp.min(W1["q"])) >= -1e-14 * float(jnp.max(W1["q"]))
+        if sub == n:
+            np.testing.assert_allclose(np.asarray(W1["one"] / Pi1), 1.0, rtol=0, atol=1e-12)
+        q1 = W1["q"] / Pi1
+        np.testing.assert_allclose(np.asarray(fv._cell_mean(q1, m)), np.asarray(q1), rtol=1e-12)
+    # the single cells lose the uniform tracer with as few sub-steps
+    W1, _ = fv.transport_step({"one": Pi0}, Pi0, air, single, sigma, dt, n, width)
+    assert float(jnp.max(jnp.abs(W1["one"] / Pi1 - 1.0))) > 1e-2
+
+
+def test_merged_transport_rate_is_the_step_in_the_limit(polar_jet):
+    """``transport_rate`` is the change of a merged step for a short step."""
+    grid, sigma, _, m, air, Pi0, _ = polar_jet
+    lat, lon = (np.asarray(x)[..., None] for x in (grid.lat2d, grid.lon2d))
+    q = fv._cell_mean(jnp.asarray((2 + np.cos(lat) * np.sin(lon)) * np.ones(8)), m)
+    h = 1e-3
+    W1, _ = fv.transport_step({"q": Pi0 * q}, Pi0, air, m, sigma, h, 1, 0.05)
+    want = np.asarray((W1["q"] - Pi0 * q) / h)
+    got = np.asarray(fv.transport_rate(q, air, m, sigma))
+    # p_s differs by up to 1 % inside a merged cell: the only difference
+    assert np.abs(got - want).max() < 1e-2 * np.abs(want).max()
+
+
+def test_merged_transport_gradient(polar_jet):
+    _, sigma, _, m, air, Pi0, _ = polar_jet
+    r = np.random.default_rng(1)
+    q, w, d = (jnp.asarray(x) for x in (0.5 + r.random(Pi0.shape), *r.normal(size=(2, *Pi0.shape))))
+
+    def loss(a):
+        W1, _ = fv.transport_step({"q": Pi0 * (q + a * d)}, Pi0, air, m, sigma, 1800.0, 2, 0.05)
+        return jnp.sum(w * W1["q"])
+    g = float(jax.jit(jax.grad(loss))(0.0))
+    fd = float((loss(1e-6) - loss(-1e-6)) / 2e-6)
+    assert np.isfinite(g) and g != 0
+    np.testing.assert_allclose(g, fd, rtol=1e-4)
 
 
 @pytest.mark.parametrize("width", [-1.0, float("nan"), float("inf")])

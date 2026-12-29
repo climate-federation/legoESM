@@ -176,6 +176,18 @@ How it works:
     sub-step. `step()` checks that bound every step, using the smaller of the
     two endpoint air masses. If it needs more sub-steps than configured,
     `step()` raises rather than silently losing q = 1.
+- **Merged polar cells** (`tracer_cell_width`, off by default; WB decks
+  `spectral.speedy_tracer_cell_width`). The cell next to a pole is 5 km wide
+  and 207 km long at T63, so it alone sets the sub-steps of the whole globe:
+  on 32 CPU cores the 24 sub-steps took 1.2 of the 2.0 s of a step with three
+  tracers and 14 of the 16 s of its gradient. With 0.5 the tracers see
+  neighbouring cells of a row as one cell of at least half a meridional
+  spacing (pairs from 60 degrees, 32 cells in the last row at T63), and
+  1-2 sub-steps suffice at 100 m/s.
+  - One mixing ratio, one budget and one limiter factor per merged cell:
+    tracer mass, a uniform tracer and the sign are kept as above.
+  - KNOWN DIFFERENCE: zonal structure finer than a merged cell is mixed at
+    every step, also what the physics put there. The air is not merged.
 - **Physics** is evaluated at level n, once per step, and comes before the
   dynamics (legoESM departure: SPEEDY evaluates it at n-1 inside the `2 dt`
   leapfrog tendency, where its filter removed 1.1 % (rob 0.05) to 4.4 % (rob

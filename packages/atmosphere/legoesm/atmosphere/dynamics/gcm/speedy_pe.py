@@ -189,6 +189,11 @@ class SpeedyDycoreConfig(NamedTuple):
     # hyperdiffusion removes in one ``step_s``; ``thd`` / ``thdd`` are unused.
     pe_smoothing: tuple[float, float, int, float, int] | None = None
 
+    # Narrowest tracer cell in meridional spacings: near the poles neighbouring
+    # cells of a row are merged up to it (0 = none; gaussian_fv_transport).  At
+    # T63, 900 s, 0.5 needs 1-2 sub-steps where the single cells need up to 16.
+    tracer_cell_width: float = 0.0
+
     @property
     def mass_diagnostic_n0(self) -> bool:
         """The resolved ``mass_diagnostic_lnps_mean`` (None -> auto)."""
@@ -431,7 +436,7 @@ def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
         ls=jnp.asarray(ls),
         sdrag=1.0 / (cfg.tdrs * 3600.0),
         sigma=sigma_coord,
-        fv=gaussian_fv_metrics(grid))
+        fv=gaussian_fv_metrics(grid, cfg.tracer_cell_width))
 
 
 def speedy_implicit_matrices(ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
