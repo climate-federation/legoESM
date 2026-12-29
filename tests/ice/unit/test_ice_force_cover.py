@@ -197,26 +197,27 @@ def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
     assert np.linalg.norm(coast.reshape(-1, 3).sum(0)) > 1e-3 * size
 
 
-@pytest.mark.parametrize("dynamics", ["evp", "free_drift"])
-def test_wind_stress_of_ice_in_categories(dynamics):
-    """The reported stress is the bulk formula's, whatever becomes of the ice in the step.
-    With a rheology that is so in every cell that had ice, also where it ridges or melts
-    away: the solver has taken the stress. In free drift, whose stress is weighted with the
-    cover after the step, it is so in every cell with ice left, and 0 elsewhere."""
+@pytest.mark.parametrize("scheme", ["evp", "free_drift"])
+def test_stresses_of_ice_in_categories(scheme):
+    """Per ice area the wind stress is the bulk formula's and the water drag that of the ice
+    velocity, whatever becomes of the ice in the step. With a rheology that is so in every
+    cell that had ice, also where it ridges or melts away: the solver has taken both. In
+    free drift, whose stresses are weighted with the cover after the step, the wind stress
+    is reported where ice is left."""
     g, area = _world("cube")[:2]
     rng = np.random.default_rng(9)
     wind = 20.0 * rng.normal(size=(2, *area.shape))
     cover = np.where(rng.random(area.shape) > 0.25, 0.9, 0.0)
     h = np.where(rng.random(area.shape) > 0.3, 1.0, 0.002)
-    cfg = SeaIceConfig(dynamics=dynamics, n_categories=5, snow=SnowConfig(enabled=True),
-                       ridging=RidgingConfig(enabled=dynamics == "evp"), itd_remap="lipscomb2001")
+    cfg = SeaIceConfig(dynamics=scheme, n_categories=5, snow=SnowConfig(enabled=True),
+                       ridging=RidgingConfig(enabled=scheme == "evp"), itd_remap="lipscomb2001")
     air, still = _air(area.shape, jnp.asarray(wind), warm=30.0), jnp.zeros(area.shape)
     s, response = step_sea_ice(
         _ice(cover, h, 5), air, still + 280.0, still, still, cfg, 1.0, 3600.0, grid=g)
     later = np.sum(s.concentration.data, -1)
     had, left = cover > 0, later > 0
     assert np.any(had & ~left)
-    if dynamics == "evp":
+    if scheme == "evp":
         assert np.any(left & (later < 0.8))
         np.testing.assert_allclose(
             response.stress_cover, ice_velocity_cover(jnp.asarray(cover), g), rtol=1e-14)
@@ -225,7 +226,12 @@ def test_wind_stress_of_ice_in_categories(dynamics):
     speed = np.sqrt(wind[0] ** 2 + wind[1] ** 2 + 1.0)         # with the least speed, 1 m/s
     for tau, w in zip((response.tau_x, response.tau_y), wind):
         want = -np.asarray(air.rho_lowest) * cfg.Cd_ice * speed * w
-        np.testing.assert_allclose(tau, want * (had if dynamics == "evp" else left), rtol=1e-12)
+        np.testing.assert_allclose(tau, want * (had if scheme == "evp" else left), rtol=1e-12)
+    on_ice = dynamics.ocean_ice_stress(
+        s.u_ice.data, s.v_ice.data, still, still, cfg.rho_ocean_ref, cfg.drag_ocean)
+    for on_ocean, drag in zip((response.ocean_stress_x, response.ocean_stress_y), on_ice):
+        np.testing.assert_allclose(on_ocean, -drag, rtol=1e-12)
+        assert np.all(np.asarray(on_ocean)[had] != 0.0)
 
 
 @pytest.mark.parametrize("kind", ["cube", "lat-lon", "MPAS"])
