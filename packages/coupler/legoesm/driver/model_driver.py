@@ -7144,6 +7144,9 @@ class ModelDriver:
                     self.config, "cloud_cam6_conv_water_frac_limit", None),
                 cam6_rad_gate_log_width=getattr(
                     self.config, "cloud_cam6_rad_gate_log_width", None),
+                # The ice cover the MPAS feed hands over is read, not recomputed
+                cam6_carried_cover=getattr(
+                    self.config, "cloud_cam6_carried_cover", None),
                 # CLUBB-MF's plume cloud, as radiation combines it with ZM's
                 # (cam6_clubb only; other schemes have no deep cloud to join).
                 clubb_mf_cloud=(_cloud_scheme == "cam6_clubb" and bool(

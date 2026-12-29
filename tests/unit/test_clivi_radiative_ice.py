@@ -93,11 +93,11 @@ _SNOW_RUNS = (
 
 
 def _mpas_paths(cfg_kw, cloud=None, carry=None, want=("clivi", "clwvi"),
-                **tracer_values):
+                ice_cover=None, **tracer_values):
     """Driver state to published clivi/clwvi planes on the MPAS lane.
     ``cloud`` = (cloud config, CLUBB config) of the collector, ``carry`` =
     (cloud fraction, updraft mass flux, in-cloud convective water[, plume cloud
-    fraction, plume water])."""
+    fraction, plume water]), ``ice_cover`` = the carried ice cover."""
     from types import SimpleNamespace as NS
 
     import jax.numpy as jnp
@@ -141,7 +141,8 @@ def _mpas_paths(cfg_kw, cloud=None, carry=None, want=("clivi", "clwvi"),
             conv_mass_flux_up=jnp.full((shape[0], shape[1] + 1), carry[1]),
             conv_icwmr=jnp.full(shape, carry[2]),
             mf_cloudfrac=jnp.full(shape, carry[3] if carry[3:] else 0.0),
-            mf_qc=jnp.full(shape, carry[4] if carry[4:] else 0.0))
+            mf_qc=jnp.full(shape, carry[4] if carry[4:] else 0.0),
+            ice_cloud_fraction=None if ice_cover is None else jnp.full(shape, ice_cover))
     kw = ModelDriver._mpas_cmip_native_kwargs(driver, 0.5, dc)
     dc.feed_cmip_accumulators_native(0.5, **kw)
     out = dc._spatial_monthly.finalize(min_sample_fraction=0)
@@ -238,6 +239,38 @@ def test_mpas_plume_water_counts_when_radiation_reads_it(monkeypatch, factor):
     np.testing.assert_allclose(clt_on - clt_off, 100.0 * cover, rtol=1e-2)
     np.testing.assert_allclose(all_no, all_off, rtol=1e-12)
     np.testing.assert_allclose(clt_no, clt_off, rtol=1e-12)
+
+
+def test_mpas_carried_ice_cover_is_the_published_cover(monkeypatch):
+    """``cloud_cam6_carried_cover``: the total cover is the larger of the carried liquid (0.2) and ice (0.7) covers.  The
+    collector's copy of the cloud settings once lacked the switch: every feed failed and the run wrote no CMOR means."""
+    import numpy as np
+
+    kw = dict(radiation="rrtmgp", cloud_scheme="cam6_clubb", turbulence="clubb",
+              cloud_cam6_carried_cover=True)
+    with monkeypatch.context() as patch:
+        seen = _collector_kwargs(patch, _cfg(**kw))
+    clt, = _mpas_paths(kw, cloud=(seen["cloud_config"], seen["clubb_config"]),
+                       carry=(0.2, 0.0, 0.0), ice_cover=0.7, want=("clt",))
+    np.testing.assert_allclose(clt, 70.0, rtol=1e-6)
+
+
+@pytest.mark.parametrize("deck", ["", "_cam6_faithful"])
+def test_collector_has_the_radiations_cam6_cloud_settings(monkeypatch, deck):
+    """Every ``cam6_`` cloud setting of the deck is the same in the collector's copy as in the radiation's, except those
+    for particle sizes and snow, which cover and cloud water do not read."""
+    from legoesm.driver.model_driver import _standalone_cloud_config
+    from tests.unit.test_amip_production_cam6_faithful_deck import _AMIP, _launched
+
+    cfg = _launched(_AMIP / f"amip_production{deck}.yaml")
+    radiation = _standalone_cloud_config(cfg, cfg.cloud_scheme)
+    with monkeypatch.context() as patch:
+        output = _collector_kwargs(patch, cfg)["cloud_config"]
+    sizes = {"cam6_do_subgrid_growth", "cam6_snow_in_rad", "cam6_snow_optics_file",
+             "cam6_rad_specified_nc", "cam6_rad_prognostic_nc"}
+    names = [n for n in radiation._fields if n.startswith("cam6_") and n not in sizes]
+    assert {n: getattr(output, n) for n in names} == {n: getattr(radiation, n) for n in names}
+    assert output.cam6_carried_cover == (deck == "_cam6_faithful")
 
 
 def test_plume_cloud_is_asked_for_only_with_the_scheme_that_has_it(monkeypatch):
