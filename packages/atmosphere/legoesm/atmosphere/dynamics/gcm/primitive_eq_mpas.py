@@ -1706,7 +1706,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                     or _pr_sfc is not None
                     or any(_e is not None for _e in _extras)):
                 sfc_diag = (_sw_sfc, _lw_sfc, _pr_sfc) + _extras
-            _ps_phys = state_new.p_s.data + dt * _pt.dp_s_dt.data
+            _ps_phys = _ps_dry = state_new.p_s.data + dt * _pt.dp_s_dt.data
             _tr_phys = state_new.tracers
             if (state_new.tracers is not None
                     and _pt.tracer_tendencies is not None):
@@ -1725,7 +1725,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
                 _dT_phys = _dT_phys + water_mass_energy_dT(
                     state_new.T.data + _dT_phys,
                     kinetic_energy_cell_3d(_u_phys, self.mesh),
-                    self.sigma_coord.layer_thickness_dp(state_new.p_s.data),
+                    self.sigma_coord.layer_thickness_dp(_ps_dry),
                     self.sigma_coord.layer_thickness_dp(_ps_phys),
                 ).astype(_dT_phys.dtype)
             state_new = MPASHydrostaticState(

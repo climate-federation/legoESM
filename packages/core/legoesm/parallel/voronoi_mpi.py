@@ -1320,7 +1320,7 @@ def make_voronoi_mpi_step(
                     or _pr_sfc is not None
                     or any(_e is not None for _e in _extras)):
                 sfc_diag = (_sw_sfc, _lw_sfc, _pr_sfc) + _extras
-            _ps_phys = state_phys_in.p_s.data + dt * _pt.dp_s_dt.data
+            _ps_phys = _ps_dry = state_phys_in.p_s.data + dt * _pt.dp_s_dt.data
             _tr_phys = state_phys_in.tracers
             if (state_phys_in.tracers is not None
                     and _pt.tracer_tendencies is not None):
@@ -1350,7 +1350,7 @@ def make_voronoi_mpi_step(
                     state_new.T.data,
                     kinetic_energy_cell_3d(
                         _exchange_mpas_state(state_new).u.data, local_mesh),
-                    sigma_coord.layer_thickness_dp(state_phys_in.p_s.data),
+                    sigma_coord.layer_thickness_dp(_ps_dry),
                     sigma_coord.layer_thickness_dp(_ps_phys),
                 ).astype(_dT_phys.dtype)
                 state_new = state_new._replace(T=state_phys_in.T.replace(

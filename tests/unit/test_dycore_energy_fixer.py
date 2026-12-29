@@ -496,6 +496,21 @@ def test_water_mass_energy_dT_gradient_and_zero_point():
                 rtol=1e-6)
 
 
+def test_a_pressure_tendency_without_water_returns_nothing(mpas):
+    """``dp_s_dt`` is not water: the rule must not read it as rain."""
+    mesh, sigma, s0 = mpas
+    s0 = s0._replace(tracers={"q_v": s0.T.replace(
+        data=jnp.full_like(s0.T.data, 0.01), name="q_v")})
+    model, T = _mpas_model(mesh, sigma, True), []
+    for tr in ({}, None):
+        def push(state, mesh, coord, phys_state=None, forcing=None):
+            t = _zero_physics(state, mesh, coord)
+            return t._replace(tracer_tendencies=tr, dp_s_dt=t.dp_s_dt.replace(
+                data=t.dp_s_dt.data + 10.0 / DT))
+        T.append(np.asarray(model.step(s0, DT, physics_fn=push).T.data))
+    np.testing.assert_allclose(T[0], T[1], rtol=0, atol=1e-11)
+
+
 def test_mpas_step_is_differentiable_in_the_rain(mpas):
     mesh, sigma, s0 = mpas
     s0 = s0._replace(tracers={"q_v": s0.T.replace(
