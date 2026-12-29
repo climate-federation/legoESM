@@ -29,7 +29,6 @@ from legoesm.ice.dynamics import (
     mevp_solver,
     stress_divergence,
 )
-from legoesm.ice.itd import category_bounds
 from legoesm.ice.sea_ice import step_sea_ice
 from legoesm.ice.state import init_dynamic_ice_state
 from legoesm.ocean.state import OceanSurfaceForcing
@@ -84,8 +83,6 @@ def _air(shape, wind, warm=0.0):
 
 def _ice(cover, h, n):
     """State with n categories, each with 1/n of the cover."""
-    category_bounds.cache_clear()           # its cache must be filled outside of jit
-    category_bounds(n)
     parts = (lambda q: q) if n == 1 else (lambda q: np.stack([q] * n, -1))
     s = init_dynamic_ice_state(parts(cover).shape, n_categories=n)
     return s._replace(h_ice=s.h_ice.replace(data=jnp.asarray(parts(h * (cover > 0)))),
