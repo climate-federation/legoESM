@@ -124,6 +124,7 @@ from legoesm.land.canopy.interception import (
 )
 from legoesm.land.canopy.interception import wetted_fraction as interception_wetted_fraction
 from legoesm.land.canopy.plant_hydraulics import (
+    LOWEST_POTENTIAL_M,
     PlantHydraulicsConfig,
     layer_uptake,
     plant_water,
@@ -1106,9 +1107,11 @@ def _step_multilayer_land_impl(
             jnp.repeat(theta_avail, _n_types, axis=0), _root_types,
             *_limits, config.beta_min, spatial=True)[1]                    # (ncol * n, n_layers)
         if _hydraulics:
-            # Suction and conductivity of the liquid water alone (CLM5 smp_l, hk_l).
+            # Suction and conductivity of the liquid water alone (CLM5 smp_l, hk_l); the suction
+            # of the traces left in hard-frozen soil is bounded as there (smpmin).
             _soil_of = lambda v: jnp.repeat(v, _n_types, axis=0)  # noqa: E731
-            _psi_liq = psi_from_theta(theta_avail, config.hydraulics)
+            _psi_liq = jnp.maximum(psi_from_theta(theta_avail, config.hydraulics),
+                                   LOWEST_POTENTIAL_M)
             _K_liq = hydraulic_conductivity(_psi_liq, theta_avail, config.hydraulics)
             if config.thermal.enable_freeze_thaw:
                 _K_liq = _K_liq * jnp.exp(soil_ice_log_impedance(T_soil, theta, config))

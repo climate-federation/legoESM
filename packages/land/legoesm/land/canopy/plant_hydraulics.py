@@ -71,6 +71,7 @@ FINE_ROOT_PER_LEAF = (0.0,) + (1.5,) * 14 + (2.0, 2.0)   # [gC/gC], also root ov
 LEAF_AREA_PER_CARBON = (0.01, 0.01, 0.01, 0.02018, 0.019, 0.019, 0.0308, 0.0308, 0.0308, 0.01798, 0.03072,
                         0.03072, 0.04024, 0.04024, 0.03846, 0.035, 0.05)            # slatop [m2/gC]
 
+LOWEST_POTENTIAL_M = -1.0e5      # CLM5 smpmin: traces of water in frozen or bone-dry soil
 _M_TO_MM = 1000.0
 _BIOMASS_PER_CARBON = 2.0        # [g/gC]
 _MIN_ROOT_CARBON = 1.0           # [gC m-2] CLM5's least root mass
