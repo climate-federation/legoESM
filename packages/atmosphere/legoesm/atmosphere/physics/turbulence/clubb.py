@@ -7255,8 +7255,8 @@ def clubb_step(
             getattr(config.surface, "prescribed_tau_x_pa", None) is not None
             or getattr(config.surface, "prescribed_tau_y_pa", None) is not None):
         raise ValueError(
-            "CLUBBConfig surface_stress='implicit' is for a stress computed from the "
-            "wind; surface.prescribed_tau_*_pa prescribes one, which 'vector' applies whole")
+            "CLUBBConfig surface_stress='implicit' takes the surface tiles' stress; "
+            "surface.prescribed_tau_*_pa (ERA5 segments, training) is applied whole: 'vector'")
     need_bulk = (sfc_wpthlp is None or sfc_wprtp is None
                  or sfc_upwp is None or sfc_vpwp is None)
     if need_bulk:
@@ -7400,8 +7400,8 @@ def clubb_step(
         # computed itself from this wind is already antiparallel to it, and takes the
         # reference path unchanged; "implicit" sends a handed-in stress there too.
         #
-        # BOTH routes count. The explicit kinematic arguments are one; the
-        # production and training lanes use the OTHER, folding the stress into
+        # BOTH routes count. The kinematic arguments are one (the MPAS surface tiles,
+        # land included); ERA5-forced segments and training use the OTHER, folding it into
         # ``config.surface.prescribed_tau_*_pa`` so that compute_surface_fluxes
         # returns it in place of the bulk value. Keying on the arguments alone
         # left the real ERA5 lane on the magnitude-only path (codex).
