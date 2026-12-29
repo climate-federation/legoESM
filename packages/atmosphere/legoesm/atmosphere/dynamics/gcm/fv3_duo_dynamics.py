@@ -257,7 +257,8 @@ class FV3DuoConfig(NamedTuple):
     #: FV3 namelist ``p_fac``, ``hydrostatic=False`` only: a floor on the
     #: layer's full pressure, as a fraction of its hydrostatic pressure
     #: (nh_utils.F90:1307-1319).  A binding floor changes the thickness and
-    #: so the energy, with no term to return it (#2769).  KNOWN DIFFERENCE:
+    #: so the energy; only the global ``consv_te`` fixer, where it is on,
+    #: covers that (#2769).  KNOWN DIFFERENCE:
     #: 0 (DEFAULT) = no floor; FV3's is 0.05, and at that value the results
     #: are the same bits until a layer falls below 5 % of its hydrostatic
     #: pressure.  A pressure of zero or less gives a NaN thickness either way.

@@ -93,7 +93,7 @@ All notable changes to legoESM. Format roughly follows
 
 - **Non-hydrostatic FV3 cube core: no floor on the pressure (#2769).** FV3 keeps the full pressure of a
   layer above 5 % of its hydrostatic pressure. Where that floor acts it changes the layer's thickness, and
-  the energy with it, and nothing returns the difference. The model now runs without it
+  the energy with it, and nothing returns the difference unless the global energy fixer is on. The model now runs without it
   (`FV3DuoConfig.p_fac = 0`; `0.05` is FV3's value). Results are the same bits as long as no layer falls
   that low. In 2,546 stored states of real-terrain runs (C192, 64 levels) the lowest value is 94 %.
   A pressure of zero or less still stops the run.
