@@ -38,3 +38,9 @@ def test_cube_column_lane_override_still_passes_setup_check(tmp_path):
     cfg = create_experiment_config(
         "piControl", column_lane=True, precision="fp64", nlev=5, resolution=8)
     ModelDriver(cfg, output_dir=str(tmp_path)).preflight_build()
+
+
+def test_bare_cube_resolution_is_refused_not_read_as_an_mpas_level():
+    with pytest.raises(ValueError, match=r'42,949,672,962 cells.*cubed_sphere'):
+        create_experiment_config("piControl", resolution=16)
+    assert create_experiment_config("piControl", resolution=6).grid.resolution == 6

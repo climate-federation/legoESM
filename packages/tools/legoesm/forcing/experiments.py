@@ -380,6 +380,10 @@ EXPERIMENT_TEMPLATES: dict[str, ExperimentTemplate] = {
 
 _DAYS_PER_YEAR = 365
 
+# Highest MPAS level taken from a bare ``resolution=`` (no grid_type).  Larger
+# numbers are old cube calls (cells per face); production runs level 6.
+_MAX_BARE_MPAS_LEVEL = 7
+
 
 def create_experiment_config(
     name: str,
@@ -500,6 +504,14 @@ def create_experiment_config(
     if ("grid" not in top_ov and "dycore" not in top_ov
             and not dycore_ov.get("column_lane")
             and dycore_ov.get("discretization", "mpas") == "mpas"):
+        level = grid_ov.get("resolution", 0)
+        if "grid_type" not in grid_ov and level > _MAX_BARE_MPAS_LEVEL:
+            raise ValueError(
+                f"resolution={level} without grid_type is MPAS subdivision "
+                f"level {level}, {10 * 4 ** level + 2:,} cells.  For {level} "
+                f"cells per cube face (the old meaning) pass "
+                f'grid_type="cubed_sphere"; for that MPAS mesh pass '
+                f'grid_type="mpas".')
         grid_ov.setdefault("grid_type", "mpas")
         if normalize_grid_type(grid_ov["grid_type"]) == "mpas":
             grid_ov.setdefault("resolution", 4)
