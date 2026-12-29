@@ -739,7 +739,7 @@ _WB_SPECTRAL_KEYS = frozenset({
     "sponge_tau", "spectral_filter_order", "spectral_filter_strength",
     "fix_mass", "anchor_mass_to_initial", "vertical_advection_scheme",
     "frictional_heating", "segment_remat", "dycore", "speedy_match_smoothing_step_s",
-    "speedy_time_filter",
+    "speedy_time_filter", "speedy_tracer_cell_width", "speedy_tracer_substeps",
 })
 # Exactly the keys the classical / neural_gcm builders read from their
 # nested blocks (#1663 review: these were unvalidated, so a nested typo like
@@ -1096,6 +1096,12 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     if (time_filter is not None) != (dycore == "speedy"):
         raise ValueError("spectral.speedy_time_filter is required with dycore: "
                          "speedy and has no meaning without it")
+    # Tracer transport of the SPEEDY arm: narrowest cell near the poles in
+    # meridional spacings (absent = no merging) and sub-steps per time step.
+    tracers = {k: spec[f"speedy_{k}"] for k in ("tracer_cell_width", "tracer_substeps")
+               if f"speedy_{k}" in spec}
+    if tracers and dycore != "speedy":
+        raise ValueError(f"spectral.speedy_{next(iter(tracers))} needs dycore: speedy")
     n_max = int(spec.get("n_max", max(21, int(yml["n_lat"]) // 3)))
     nlev = int(yml["nlev"])
     grid = create_gaussian_grid(n_max)
@@ -1117,7 +1123,8 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
             rob=float(time_filter), wil=1.0,
             pe_smoothing=None if match_step is None else (
                 float(match_step), pe_config.hyperdiff_coeff, pe_config.hyperdiff_order,
-                pe_config.spectral_filter_strength, pe_config.spectral_filter_order))
+                pe_config.spectral_filter_strength, pe_config.spectral_filter_order),
+            **tracers)
         speedy_context = (sp.speedy_operators(grid, sigma, speedy_cfg), speedy_cfg)
     # Nested recomputation over the multi-lead forecast (owner 2026-11-04:
     # recompute, never truncate): each segment keeps only its entering state

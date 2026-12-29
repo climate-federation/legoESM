@@ -261,6 +261,24 @@ def test_speedy_time_filter_keeps_the_speed_of_slow_motions():
         resolved(dycore='speedy', speedy_time_filter=0.5)
 
 
+def test_speedy_tracer_keys_reach_the_dycore():
+    from legoesm.training.scale_build import build_mode_components
+
+    def resolved(**spec):
+        _, _, _, params, make_seg, _, _ = build_mode_components(
+            _cfg('physics'), _yml(n_max=3, **spec))
+        cfg = make_seg(params).dycore_config
+        return cfg.tracer_cell_width, cfg.tracer_substeps
+
+    speedy = dict(dycore='speedy', speedy_time_filter=0.06)
+    assert resolved(**speedy) == (0.0, 24)
+    assert resolved(**speedy, speedy_tracer_cell_width=0.5, speedy_tracer_substeps=4) == (0.5, 4)
+    with pytest.raises(ValueError, match='needs dycore: speedy'):
+        resolved(speedy_tracer_substeps=4)
+    with pytest.raises(ValueError, match='narrowest'):
+        resolved(**speedy, speedy_tracer_cell_width=2.0)
+
+
 def test_spectral_state_to_carry_roundtrip():
     """carry -> spectral -> carry recovers the physical fields (SH round-trip
     on band-limited-ish smooth inputs) and passes tracers through exactly."""
