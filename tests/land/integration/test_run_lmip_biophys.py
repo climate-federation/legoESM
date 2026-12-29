@@ -1068,33 +1068,50 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, snow):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
     year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
-    forest cleared at New Year, layers of snow)."""
+    forest cleared at New Year, rain on the leaves, one store or five layers of snow).  In every hour the water gains
+    precipitation - evaporation - runoff, with the stores of the restart file in place of the tape at midnight."""
     import json
+    import xarray as xr
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
     _write_weather(tmp_path / "weather", (1902, 1903), snowstorm=snow == "layered")
 
-    def run(name, years, start_doy, hours, restart_from=""):
+    def run(name, years, start_doy, hours, restart_from="", *more):
         folder = tmp_path / name; folder.mkdir()
         cfg = _write_smoke_config(folder, sd, extra_overrides=[
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
             "physics.compact_batch_size=8", "physics.compact_initial_passes=2", "land_use_change.scheme=clearing",
-            f"physics.snow_scheme={snow}",
+            f"physics.snow_scheme={snow}", "physics.interception=true",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
-            "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
+            "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}", *more])
         _run_config(mod, cfg, folder / "out", restart_from=str(restart_from))
         return max((folder / "out").glob("restart_*.npz"))                      # the last date
 
     whole = np.load(run("whole", (1902, 1903), 364.0, 48))
-    first = run("first", (1902, 1902), 364.0, 24)
-    second = np.load(run("second", (1903, 1903), 0.0, 24, restart_from=first))
+    water = ["precip", "ET", "runoff", "snow_depth", "water_storage"]
+    hourly = f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(water)}]}}]"
+    first = run("first", (1902, 1902), 364.0, 24, "", hourly)
+    second = np.load(run("second", (1903, 1903), 0.0, 24, first, hourly))
     date = lambda z: json.loads(str(z["metadata_json"]))["year"] * 365 + float(z["t_end_s"]) / 86400.0
     assert (date(np.load(first)), date(second), date(whole)) == (1903 * 365, 1903 * 365 + 1, 1903 * 365 + 1)
     fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
     assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol", "product_C_decade"} <= set(fields)
     assert ({"snow_ice_layers", "snow_T_layers"} <= set(fields)) == (snow == "layered")
+    night = np.load(first)
+    assert night["W_canopy"].max() > 0.01                           # the file handed over the rain on the leaves
+    t = {k: [] for k in water}
+    for name in ("first", "second"):
+        with xr.open_dataset(tmp_path / name / "out" / "lmip_biophys.step.nc") as ds:
+            for k in water:
+                t[k].append(ds[k].values.astype(float).reshape(24, -1))
+    t = {k: np.concatenate(v) for k, v in t.items()}
+    t["water_storage"][23] = (((night["theta_soil"] * night["soil_dz"]).sum(1) + night["surface_water"]) * 1000.0
+                              + night["snow_depth"] + night["W_canopy"])
+    gained = (t["precip"] - t["runoff"]) * 3600 - t["ET"] / 24      # mm in every hour; the file has float32
+    np.testing.assert_allclose(np.diff(t["water_storage"], axis=0), gained[1:], atol=3e-4)
+    assert snow == "single" or np.ptp(t["snow_depth"], axis=0).max() > 1.0
     if snow == "layered":                  # the file handed over a pack partly wet, with its own profile
         pack = {k: np.load(first)[f"snow_{k}_layers"] for k in ("ice", "liq", "T", "rho")}
         assert pack["ice"].sum(axis=1).max() > 10.0 and pack["liq"].max() > 0.1
