@@ -411,7 +411,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
         unsolved = jnp.array([True, False, False]) & (t == 0)
         surface = NS(held=jnp.zeros(3, bool), fallback=unsolved, fallback_rejected=jnp.array([False, False, True]) & (t == 2),
                      gpp=jnp.where(unsolved, 9., 3.))
-        response = NS(lhflx=jnp.where((t == 1) & (jnp.arange(3) == 1), jnp.nan, 7.))
+        response = NS(surface_mass_flux=jnp.where((t == 1) & (jnp.arange(3) == 1), jnp.nan, 3e-5))
         lost = carbon_state.C_wood * (1 - (1 - model.carbon.tor_wood) ** (1 / 24))                 # no growth; unsolved hours keep the pools
         return state, response, carbon_state._replace(C_wood=carbon_state.C_wood - jnp.where(surface.fallback | surface.fallback_rejected, 0., lost)), surface
     class State(T.NamedTuple):
@@ -429,7 +429,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monkeypatch.setattr(T, 'make_soil_grid', lambda grid: NS(dz=jnp.array([.5])))
     monkeypatch.setattr(T.observations, 'total_water_storage', lambda state, dz: 1000. * dz[0] * state.theta_soil[:, 0])
     monkeypatch.setattr(T, 'apply_canopy_updater', lambda *a: (NS(FNonVeg=jnp.zeros(3)), None))
-    monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].lhflx))
+    monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].surface_mass_flux))
     values = dict(parameters={k: jnp.full(3, getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(3) for k in T.INITIAL_POOLS})
     batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., jnp.zeros(4, int),
                     jnp.array([4] + [1] * 11), 2, 1)
@@ -437,7 +437,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monthly, shares, _ = T.forward_year(values, batch, start)
     np.testing.assert_allclose(monthly['GPP'][0], np.array([.75, 1., .75]) * 3 * 86400)
     np.testing.assert_allclose(monthly['TWS'][0], 500.)
-    np.testing.assert_allclose(monthly['ET'][0, [0, 2]], 7. * 86400 / 2.501e6)                     # const-ok: written out to check W/m2 -> mm/day
+    np.testing.assert_allclose(monthly['ET'][0, [0, 2]], 3e-5 * 86400)                             # kg/m2/s -> mm/day
     np.testing.assert_allclose(monthly['biomass'], np.zeros((1, 3)), atol=1e-6)                    # no growth holds no wood
     np.testing.assert_allclose(shares['unsolved'], [.25, 0., .25])
     np.testing.assert_allclose(shares['undone'], [0., 0., .25])
@@ -584,7 +584,7 @@ def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(mon
     def step(state, forcing, model, *a, carbon_state, **kw):
         root = checkpoint_name(jnp.sin(carbon_state.C_fol), T.ROOT)
         zero = jnp.zeros(n)
-        return (state, NS(lhflx=zero), carbon_state._replace(C_fol=carbon_state.C_fol + root ** 2),
+        return (state, NS(surface_mass_flux=zero), carbon_state._replace(C_fol=carbon_state.C_fol + root ** 2),
                 NS(held=zero > 0, fallback=zero > 0, fallback_rejected=zero > 0, gpp=zero))
     class State(T.NamedTuple):
         theta_soil: jnp.ndarray

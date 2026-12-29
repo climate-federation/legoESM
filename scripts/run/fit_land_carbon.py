@@ -215,7 +215,7 @@ def bad_places(tree, n):
 def forward_year(values, batch, start):
     """Monthly means of what is observed, the year's :func:`wood_at_rest`, per-place shares of failed hours, and the end state.
 
-    Evaporation is the latent heat over L_v as in the driver, so sublimation counts 13 % too much.
+    Evaporation is the land step's own water flux, as in the driver.
 
     An unsolved hour books no carbon uptake, exactly as the land step does.
     """
@@ -239,7 +239,7 @@ def forward_year(values, batch, start):
         failed = (surface.held & ~undone) | bad_places((new._replace(canopy_x=None), response, carbon_new, surface.gpp), n)
         now = dict(LAI=observations.lai_grid_mean(carbon_new.C_fol, model.carbon.LCMA, 1 - canopy.FNonVeg),
                    GPP=jnp.where(unsolved | surface.held, 0., surface.gpp) * SECONDS_PER_DAY,
-                   ET=observations.et_mm_day(response.lhflx / constants.L_v),
+                   ET=observations.et_mm_day(response.surface_mass_flux),
                    TWS=observations.total_water_storage(new, dz))
         monthly = {name: monthly[name].at[month].add(v) for name, v in now.items()}
         hours = {name: hours[name] + v for name, v in dict(failed=failed, unsolved=unsolved, undone=undone).items()}
