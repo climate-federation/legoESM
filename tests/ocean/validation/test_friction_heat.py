@@ -431,6 +431,31 @@ def test_heat_of_mixing_is_finite_in_fresh_water(eos):
     np.testing.assert_allclose(got, want, rtol=1e-3)
 
 
+def test_energy_of_mixing_is_exact_for_a_density_quadratic_in_pressure():
+    """Against the integral by hand; the sea stands 7 m high, so the centre of the
+    10 m top layer is above z = 0.  The last layer holds no water."""
+    from legoesm.ocean.frictional_heat import potential_energy_of_mixing
+    from legoesm.ocean.vertical import layer_depth
+    rho_0, g, a, b, c = 1025.0, 9.8, -0.15, -3e-9, 4e-17
+    h, eta = jnp.array([[10.0, 300.0, 2500.0, 0.0]]), jnp.array([7.0])
+    moved = jnp.array([[-40.0, 15.0, 25.0, 0.0]])
+
+    def lift(eta, h, moved):
+        T = jnp.array([[20.0, 10.0, 2.0, 0.0]])
+        return jnp.sum(potential_energy_of_mixing(
+            T, 35.0 + 0.0 * T, moved, 0.0 * T, h, layer_depth(h, eta),
+            lambda T, S, p: rho_0 + T * (a + b * p + c * p**2), rho_0, g))
+
+    top = jnp.cumsum(h, axis=-1) - h - eta[:, None]
+    layers, P = (top + h)[:, :3], rho_0 * g
+    top = top[:, :3]
+    below = [a * (layers**2 - top**2) / 2, b * P * (layers**3 - top**3) / 6,
+             c * P**2 * (layers**4 - top**4) / 12]
+    want = -g / rho_0 * jnp.sum(moved[:, :3] / h[:, :3] * sum(below))
+    np.testing.assert_allclose(lift(eta, h, moved), want, rtol=1e-12)
+    assert all(bool(jnp.all(jnp.isfinite(q))) for q in jax.grad(lift, (0, 1, 2))(eta, h, moved))
+
+
 def test_a_step_that_cannot_account_for_friction_says_so():
     z = create_ocean_z_star(4, H_max=4000.0)
     with pytest.warns(UserWarning, match="not returned as heat: a surface stress inside"):

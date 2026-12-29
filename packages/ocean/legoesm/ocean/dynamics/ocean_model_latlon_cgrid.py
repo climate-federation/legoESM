@@ -16758,7 +16758,7 @@ class LatLonCGridOceanModel:
         # heights of the layer centres before and after, and their mean depth
         z0, z1 = (jnp.asarray(e, f64)[..., None] - jnp.cumsum(h, axis=-1) + 0.5 * h
                   for e, h in ((eta0, h0), (eta, h1)))
-        depth = jnp.maximum(-0.5 * (z0 + z1), 0.0)
+        depth = -0.5 * (z0 + z1)
         loss = [0.5 * jnp.sum(a * jnp.asarray(p, f64) ** 2 - b * jnp.asarray(q, f64) ** 2, axis=-1)
                 for a, p, b, q in ((hu0, state.u.data, hu1, u), (hv0, state.v.data, hv1, v))]
         taken = friction_heat_on_cells(
