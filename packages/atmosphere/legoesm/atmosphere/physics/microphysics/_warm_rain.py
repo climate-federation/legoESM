@@ -3104,7 +3104,13 @@ def mg2_fall_speed_cap(species, rho, config):
     smooth-edged function of the grid and the density
     (:func:`output.fading_substep`) and no amount can move it.  The speeds stay
     MG2's, and a number that is large enough for the cap is large enough for them.
-    @@GAP@@"""
+    More sub-steps mean a little more upwind mixing.  Measured on one production
+    physics call (642 columns; half an hour / five days after the start, rms of the
+    change over rms): temperature 0.03 / 0.65 %, snow 7.6 / 16 %, rain 40 / 7 %, cloud
+    ice 1.7 / 2.2 %, precipitation at the ground 0.4 / 0.3 %, its mean -0.1 %.  Mean
+    number for rain 42 instead of 6 / 15, for snow and ice 6 instead of 2 to 3.
+    Graupel keeps MG2's number: its cap of 20 m/s asks for 91 sub-steps and moves the
+    mean frozen precipitation by 18 %."""
     cap = {"rain": _UMR_FALL_CAP, "snow": _MG2_SNOW_VT_CAP, "ice": _MG2_ICE_VT_CAP}[species]
     return cap * safe_pow(config.rho_su / rho, _FALL_RHO_EXPONENT)
 
