@@ -177,15 +177,15 @@ def dsw_tail_phase_3d(ctx, state: dict, csw_outs: dict, dsw_outs: dict,
     require_bool(fname, "batched", batched)
     require_no_remap_needed(km, remap_follows=remap_follows)
     deck = _TAIL_DECK if cfg is None else cfg
+    if not isinstance(deck, SWConfig):
+        raise TypeError(
+            f"{fname}: cfg must be an SWConfig or None, got {type(deck)!r}")
     # decision B1: per-level additive del-2 sponge coefficient (static
     # floats; exactly 0.0 below the sponge; layers = 0 -> all zero, OFF)
     from legoesm.core.sponge import del2_sponge_additive
     d2k = del2_sponge_additive(km, deck.sponge_del2_top_layers,
                             deck.sponge_del2_top_factor, deck.sponge_d2_top)
     sponge_on = bool(deck.sponge_del2_top_layers > 0 and deck.sponge_d2_top > 0.0)
-    if not isinstance(deck, SWConfig):
-        raise TypeError(
-            f"{fname}: cfg must be an SWConfig or None, got {type(deck)!r}")
     validate_stacked(fname, state, ctx, km, ("u", "v"), what="D-grid state")
     validate_stacked(fname, csw_outs, ctx, km,
                      ("uc", "vc", "ua", "va", "divg_d"),

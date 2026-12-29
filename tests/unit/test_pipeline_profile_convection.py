@@ -30,7 +30,7 @@ from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.convection.integration import (
     make_convection_physics,
 )
-from legoesm.grids.vertical import make_hybrid_levels
+from legoesm.grids.vertical import create_sigma_coordinate, make_hybrid_levels
 
 from scripts.validate.shared.pipeline_profile import (
     DT, NLEV, _make_setup, _zm_pipeline_land_step, zm_cmt_latlon_lift_case,
@@ -46,6 +46,11 @@ PROFILE_SCHEMES = (
 @pytest.fixture(scope="module")
 def setup():
     return _make_setup(NLEV)
+
+
+def _levels(hybrid, scheme):
+    """Sigma levels for the two schemes whose w comes from sigma continuity here."""
+    return create_sigma_coordinate(NLEV) if scheme in ("kain_fritsch", "kuo") else hybrid
 
 
 def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
@@ -289,6 +294,7 @@ class TestBridgeEquivalence:
     @pytest.mark.parametrize("scheme", PROFILE_SCHEMES + ("kuo",))
     def test_pipeline_matches_bridge(self, setup, scheme):
         grid, sigma, f, state = setup
+        sigma = _levels(sigma, scheme)
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, scheme)
         pipe_dT = out.dT_dt - base.dT_dt
@@ -331,6 +337,7 @@ def test_kf_wrf_variant_pipeline_matches_bridge(setup):
     (KainFritschConfig.variant) agree to roundoff."""
     from legoesm.atmosphere.physics.convection.config import KainFritschConfig
     grid, sigma, f, state = setup
+    sigma = _levels(sigma, "kain_fritsch")
 
     def step(scheme):
         config = ExperimentConfig(
@@ -362,11 +369,31 @@ def test_kf_wrf_variant_pipeline_matches_bridge(setup):
     assert float(jnp.max(jnp.abs(pipe_dT - bridge_dT))) <= 1e-12 + 1e-9 * scale
 
 
+@pytest.mark.parametrize("scheme", ["kain_fritsch", "kuo"])
+def test_hybrid_levels_need_the_dycore_s_vertical_wind(setup, scheme):
+    """Without the dycore's omega both paths diagnose w by sigma continuity,
+    which is wrong on hybrid levels: refused there; with it the scheme runs."""
+    grid, _, f, state = setup
+    hybrid = make_hybrid_levels(NLEV)
+    with pytest.raises(ValueError, match="host_omega"):
+        _pipeline_step(grid, hybrid, f, scheme)
+    ncol = int(np.prod(f["p_s"].shape))
+    phys_state = SimpleNamespace(conv_prog_profile=jnp.zeros((ncol, NLEV)),
+                                 conv_stoch_state=jnp.zeros((ncol,)),
+                                 prng_key=jax.random.PRNGKey(0))
+    bridge = make_convection_physics(ConvectionConfig(scheme=scheme), "hydrostatic", DT)
+    with pytest.raises(ValueError, match="host_omega"):
+        bridge(state, grid, hybrid, phys_state)
+    out = _pipeline_step(grid, hybrid, f, scheme, host_omega=jnp.full(f["T"].shape, -0.1))
+    assert bool(jnp.all(jnp.isfinite(out.dT_dt)))
+
+
 class TestCarryAndFiring:
 
     @pytest.mark.parametrize("scheme", PROFILE_SCHEMES)
     def test_profile_carry_shape_stable(self, setup, scheme):
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, scheme)
         ncol = int(np.prod(f["p_s"].shape))
         out1 = _pipeline_step(grid, sigma, f, scheme)
         assert out1.conv_prog.shape == (ncol, NLEV)
@@ -379,6 +406,7 @@ class TestCarryAndFiring:
     )
     def test_scheme_fires_on_unstable_column(self, setup, scheme):
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, scheme)
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, scheme)
         assert float(jnp.max(jnp.abs(out.dT_dt - base.dT_dt))) > 1e-12
@@ -387,6 +415,7 @@ class TestCarryAndFiring:
         """Regression: the pipeline used to call Kuo without MC, leaving
         it permanently quiescent on resolved grids (fixed 2026-06-10)."""
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, "kuo")
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, "kuo")
         assert float(jnp.max(jnp.abs(out.dT_dt - base.dT_dt))) > 1e-12

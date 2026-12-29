@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / 'scripts/run'))
 SPEC = importlib.util.spec_from_file_location('fit_land_carbon_step', ROOT / 'scripts/run/fit_land_carbon.py')
 T = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(T)
-STEPS = 2
+STEPS, BLOCK = 4, 2      # hours.  In blocks of one hour XLA unrolls the loops into one flat program, and its compile time grows with the square of that
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ def world(T_air, C_fol):
         q_lowest=full(.012), u_lowest=full(3.), v_lowest=full(.5), p_lowest=full(98000.), p_surface=full(constants.p_ref),
         rho_lowest=full(1.18), cos_zenith=full(.8), co2_ppmv=full(420.), has_radiation=full(1.), has_precipitation=full(1.))
     # Every hour stands for a month: storage is seen as a change from one to the next.
-    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.arange(STEPS), jnp.ones(12, int), 1, STEPS // 2, 1e-3 * jnp.asarray(T_air),
+    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.arange(STEPS), jnp.ones(12, int), BLOCK, STEPS // BLOCK // 2, 1e-3 * jnp.asarray(T_air),
                     jnp.where(jnp.arange(12)[:, None] == 0, .2, 0.) * jnp.ones(n))
     values = dict(parameters={k: jnp.full(n, getattr(CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     return values, batch, start
@@ -103,7 +103,7 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool), light) for name in names}
     wrong_by = dict(LAI=1.1, biomass=.9, TROPOMI=.8, gpp_fluxnet=.7, et_fluxnet=1.2, GRACE=.5)
     observed = {name: v * wrong_by[name] if name == 'biomass' else jnp.where(seen, v * wrong_by[name], jnp.nan) for name, v in model.items()}
-    # Each over its square: two bright hours stand for a huge wood, whose rounding would hide the others.
+    # Each over its square: a few bright hours stand for a huge wood, whose rounding would hide the others.
     weight = {name: jnp.array([1., 2.]) / jnp.max(jnp.abs(v[:STEPS]), axis=0) ** 2 for name, v in model.items()}
     assert np.all(np.abs(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))

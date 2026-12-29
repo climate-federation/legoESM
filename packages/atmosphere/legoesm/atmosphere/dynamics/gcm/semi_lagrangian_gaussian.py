@@ -63,21 +63,37 @@ def _with_rows_beyond(circle):
     return jnp.concatenate([circle[-_BEYOND:], circle[:n + _BEYOND]], axis=0)
 
 
+def _spline_gain(n):
+    return 3.0 / (2.0 + np.cos(2.0 * np.pi * np.arange(n // 2 + 1) / n))
+
+
 def _spline(f):
     """Coefficients of the cubic B-spline through ``f``, solved on closed circles in
     column and row number.  Rows are evenly spaced but for the gap across a pole,
     1.5 times wider, which costs accuracy in the rows next to it."""
-    c = _circle(f)
-    for axis in (0, 1):
-        n = c.shape[axis]
-        gain = 3.0 / (2.0 + np.cos(2.0 * np.pi * np.arange(n // 2 + 1) / n))
-        gain = jnp.asarray(gain, f.dtype).reshape((-1,) + (1,) * (c.ndim - 1 - axis))
-        c = jnp.fft.irfft(jnp.fft.rfft(c, axis=axis) * gain, n=n, axis=axis)
-    return _with_rows_beyond(c)
+    n_lat, n_lon = f.shape[:2]
+    gain = jnp.asarray(_spline_gain(n_lon), f.dtype).reshape((-1,) + (1,) * (f.ndim - 2))
+    f = jnp.fft.irfft(jnp.fft.rfft(f, axis=1) * gain, n=n_lon, axis=1)
+    # along the meridians as one matrix: on a GPU faster than transforms across the arrays
+    one = jnp.asarray(np.fft.irfft(_spline_gain(2 * n_lat), n=2 * n_lat), f.dtype)
+    row = jnp.arange(-_BEYOND, n_lat + _BEYOND)[:, None] - jnp.arange(2 * n_lat)
+    solve = one[row % (2 * n_lat)]
+    with jax.default_matmul_precision("highest"):
+        return jnp.tensordot(solve, _circle(f), axes=1)
 
 
 def _rows_lat(lat):
     return jnp.concatenate([-jnp.pi - lat[:_BEYOND][::-1], lat, jnp.pi - lat[-_BEYOND:][::-1]])
+
+
+def _row(angle, lat):
+    """``(row, part of the way to the next)`` of latitudes ``angle`` in :func:`_rows_lat`.
+    Gaussian latitudes are so evenly spaced that the first estimate is at most one row off."""
+    rows, n = _rows_lat(lat), lat.size
+    row = (_BEYOND + (angle - lat[0]) * ((n - 1) / (lat[-1] - lat[0]))).astype(jnp.int32)
+    row = jnp.clip(row, 1, n + 2 * _BEYOND - 3)
+    row = row + (angle >= rows[row + 1]).astype(jnp.int32) - (angle < rows[row]).astype(jnp.int32)
+    return row, (angle - rows[row]) / (rows[row + 1] - rows[row])
 
 
 def _weights(x, cubic):
@@ -96,12 +112,10 @@ def _sample(rows, lat, points, cubic):
     across = jnp.sqrt(jnp.where(near, _POLE**2, x * x + y * y))
     lon = jnp.arctan2(jnp.where(near, 0.0, y), jnp.where(near, 1.0, x))
     n_lon, level = rows.shape[1], jnp.arange(rows.shape[2])
-    row = jnp.interp(jnp.arctan2(z, across), _rows_lat(lat),
-                     jnp.arange(rows.shape[0], dtype=lat.dtype))
+    i, a = _row(jnp.arctan2(z, across), lat)
     col = lon * (n_lon / (2.0 * np.pi))
-    i, j = jnp.floor(row), jnp.floor(col)
-    a, b = row - i, col - j
-    i, j = i.astype(jnp.int32), j.astype(jnp.int32)
+    j = jnp.floor(col)
+    j, b = j.astype(jnp.int32), col - j
 
     @jax.checkpoint                         # reverse mode reads again instead of keeping 16 copies
     def part(rows, weight, i, j):

@@ -350,6 +350,37 @@ class TestPerDegreeSpectralConv:
         np.testing.assert_allclose(conv(coeffs, grid_t10.ls, grid_t10.ms), ref,
                                    rtol=1e-13, atol=1e-13)
 
+    @pytest.mark.parametrize("complex_degrees", [False, True])
+    def test_scatters_and_multiplies_real_numbers(self, grid_t10, key, complex_degrees):
+        """A GPU runs a complex128 scatter as a loop over its indices, and a real matrix
+        times complex numbers costs twice the products: neither in forward nor in
+        reverse mode."""
+        from jax.extend.core import jaxprs_in_params
+        n_deg = int(grid_t10.ls.max()) + 1
+        conv = SpectralConv(grid_t10.n_sh, 3, 5, key=key, n_degrees=n_deg,
+                            complex_degrees=complex_degrees)
+        k1, k2 = jax.random.split(key)
+        coeffs = (jax.random.normal(k1, (grid_t10.n_sh, 3))
+                  + 1j * jax.random.normal(k2, (grid_t10.n_sh, 3)))
+
+        def apply(m, x):
+            return m(x, grid_t10.ls, grid_t10.ms)
+
+        def back(m, x):
+            out, pull = eqx.filter_vjp(apply, m, x)
+            return pull(out)
+
+        def heavy(jaxpr):
+            for eqn in jaxpr.eqns:
+                if eqn.primitive.name.startswith(("scatter", "dot_general")):
+                    yield eqn.primitive.name, eqn.invars[0].aval.dtype
+                for sub in jaxprs_in_params(eqn.params):
+                    yield from heavy(sub)
+
+        for fn in (apply, back):
+            found = list(heavy(eqx.filter_make_jaxpr(fn)(conv, coeffs)[0].jaxpr))
+            assert found and {str(t) for _, t in found} == {"float64"}, found
+
     def test_needs_the_degree_index(self, grid_t10, key):
         conv = SpectralConv(grid_t10.n_sh, 2, 2, key=key, n_degrees=11)
         with pytest.raises(ValueError, match="ls and ms"):

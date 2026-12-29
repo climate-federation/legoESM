@@ -194,6 +194,10 @@ _CASE6_SW_CFG_LITERAL = {
     "hord_tr": 8, "hord_vt": 8, "hord_tm": 8, "hord_dp": 8,
     "hord_mt": 8, "nord_v": 2, "damp_v": 0.0,
     "dddmp": 0.0, "d2_bg": 0.0, "d4_bg": 0.0, "nord": 2,
+    # sponge and d_con: off on both decks
+    "sponge_del2_top_layers": 0, "sponge_del2_top_factor": 8.0,
+    "sponge_d2_top": 0.0, "d_con": 0.0, "d_con_limiter_width_frac": 0.1,
+    "d_con_nh_closure": None,
 }
 
 
@@ -991,6 +995,9 @@ def test_runner_case2_alpha45_threads_deck_and_rotation(
         "hord_tr": 8, "hord_vt": 8, "hord_tm": 8, "hord_dp": 8,
         "hord_mt": 8, "nord_v": 2, "damp_v": 0.0,
         "dddmp": 0.0, "d2_bg": 0.0, "d4_bg": 0.12, "nord": 2,
+        "sponge_del2_top_layers": 0, "sponge_del2_top_factor": 8.0,
+        "sponge_d2_top": 0.0, "d_con": 0.0, "d_con_limiter_width_frac": 0.1,
+        "d_con_nh_closure": None,
     }
     for call in seen:
         assert call["dt_atmos"] == 3600.0

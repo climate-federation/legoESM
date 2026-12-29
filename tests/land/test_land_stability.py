@@ -135,6 +135,12 @@ def _make_slab_state(ncol=NCOL, T_init=285.0, W_init=100.0):
     )
 
 
+def _compiled_slab_step(config):
+    """The slab step as ONE program for a whole loop (see :func:`_run_slab`)."""
+    return jax.jit(lambda state, forcing: step_land(
+        state, forcing, config, U_MIN, DT_SLAB, lat=LATITUDES))
+
+
 def _run_slab(n_days, config=None, start_day=0.0, T_init=285.0, carbon=False):
     """Run slab land for *n_days* and return diagnostics."""
     if config is None:
@@ -473,7 +479,7 @@ class TestSnowCycle:
 
     def test_snow_accumulates_in_cold(self):
         """Snow accumulates when forcing is cold with snow precip."""
-        config = LandConfig(snow_albedo_feedback=True)
+        step = _compiled_slab_step(LandConfig(snow_albedo_feedback=True))
         state = _make_slab_state(T_init=265.0)
 
         # 3 days of cold forcing with snow
@@ -484,9 +490,7 @@ class TestSnowCycle:
                 NCOL, LATITUDES, day=350.0, hour=hour,
                 cold=True, precip_rate=3e-5,
             )
-            state, response, _ = step_land(
-                state, forcing, config, U_MIN, DT_SLAB, lat=LATITUDES,
-            )
+            state, response, _ = step(state, forcing)
 
         snow = np.asarray(state.snow_depth.data)
         # Should have accumulated non-trivial snow at higher latitudes.
@@ -498,7 +502,7 @@ class TestSnowCycle:
 
     def test_snow_melts_in_warm(self):
         """Snow melts when temperature is above freezing."""
-        config = LandConfig(snow_albedo_feedback=True)
+        step = _compiled_slab_step(LandConfig(snow_albedo_feedback=True))
         # Start with 50 kg/m2 of snow, warm temperature
         state = LandState(
             T_soil=Field(jnp.full(NCOL, 280.0), name="T_soil", units="K"),
@@ -514,9 +518,7 @@ class TestSnowCycle:
             forcing = _make_forcing(
                 NCOL, LATITUDES, day=170.0, hour=hour, precip_rate=0.0,
             )
-            state, _, _ = step_land(
-                state, forcing, config, U_MIN, DT_SLAB, lat=LATITUDES,
-            )
+            state, _, _ = step(state, forcing)
 
         snow = np.asarray(state.snow_depth.data)
         # Tropical/subtropical columns (indices 0,1) should melt significantly;
