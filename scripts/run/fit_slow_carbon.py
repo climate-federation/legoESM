@@ -52,6 +52,7 @@ class History(NamedTuple):
     flows: SlowFlows                   # (known year, place)
     position: np.ndarray               # (year,) between the known years
     wood_left: np.ndarray              # (year, place) after the clearing of the New Year
+    harvest: np.ndarray                # (1 + year, place) wood that people take [gC/m2/yr], from the year of the equilibrium on
     kind: np.ndarray                   # (year, place) main plant type
     other_live: np.ndarray             # (place,) leaves, reserve and roots of trees and shrubs, mean of the observed years [gC/m2]
     observed_years: np.ndarray         # (year,) weights of the mean that the maps show
@@ -97,7 +98,7 @@ def factors(network, reference, predictors, tor_wood):
 def stocks(wood, soil, litter, history, config):
     """Biomass of woody plants and soil carbon [gC/m2] of the observed years."""
     by_year = lambda table: jnp.take_along_axis(table.T, history.kind, axis=0)
-    pools = slow_history(history.flows, history.position, history.wood_left, by_year(wood), by_year(soil), by_year(litter), config)
+    pools = slow_history(history.flows, history.position, history.wood_left, history.harvest, by_year(wood), by_year(soil), by_year(litter), config)
     mean = lambda pool: history.observed_years @ pool
     return {'biomass': mean(pools.wood) + history.other_live, 'soil': mean(pools.active + pools.slow + pools.passive)}
 
@@ -151,6 +152,13 @@ def score(model, observed, area, places):
     return out
 
 
+def land_fraction(path):
+    """Land share of every column of the run that wrote ``path``."""
+    import netCDF4
+    with netCDF4.Dataset(path) as d:
+        return np.ma.filled(d['land_fraction'][:], 0.).reshape(-1)
+
+
 def read_tapes(paths, names, places):
     """{name: (file, place)} of yearly means; 0 where the model has no land (small islands that only the plant map knows)."""
     import netCDF4
@@ -195,11 +203,12 @@ def main(argv=None):
     if (a.out / 'parameters.npz').exists():
         raise FileExistsError(a.out / 'parameters.npz')
     import fit_land_carbon as leaf
-    from run_lmip_biophys import args_from_config, build_land_model, make_grid
+    from run_lmip_biophys import args_from_config, build_land_model, grid_latlon_rad, make_grid
 
     from legoesm.land import observation_operators as observations
     from legoesm.land.boundary_data.builders import cover_fracs
-    from legoesm.land.land_use_change import LandProducts, clear_plants
+    from legoesm.land.forcing.wood_harvest import load_wood_harvest
+    from legoesm.land.land_use_change import LandProducts, clear_plants, yearly_harvest
     from legoesm.land.lmip_config import load_config
     from legoesm.land.surface_params import woody_share
 
@@ -209,7 +218,8 @@ def main(argv=None):
     args = args_from_config(load_config(a.run_config), argparse.Namespace(output_dir='', restart_from=''))
     if args.cover_year is not None or Path(args.carbon_parameters or '').resolve() != a.fitted.resolve():
         raise ValueError(f'{a.run_config}: needs yearly plant cover and the parameters of {a.fitted}')
-    _, _, gsd, *_ = build_land_model(args, make_grid(args.grid_type, args.resolution))
+    grid = make_grid(args.grid_type, args.resolution)
+    _, _, gsd, *_ = build_land_model(args, grid)
 
     known = [int(f.name.split('.')[-2]) for f in a.years]
     seen_years = range(cfg['first_year'], cfg['held_out_from'])
@@ -220,11 +230,18 @@ def main(argv=None):
     tape = {n: np.concatenate((first[n].mean(0, keepdims=True), later[n])) for n in names}
     years = np.arange(SPINUP_YEAR + 1, known[-1] + 1)
     nothing, one = LandProducts(*(jnp.zeros(len(land)),) * 3), CarbonState(*(jnp.ones(len(land)),) * len(CarbonState._fields))
+    wood = None
+    if harvest_file := (args._cfg_luc or {}).get('harvest_file'):
+        wood = load_wood_harvest(harvest_file, [SPINUP_YEAR, *years], *(np.rad2deg(np.asarray(x)) for x in grid_latlon_rad(grid)), land_fraction(a.start[0]))
+    def taken(i, cover):
+        return np.zeros(len(land)) if wood is None else np.asarray(yearly_harvest(**{k: v[i, land] for k, v in wood.items()}, cover=cover).wood.sum(-1))
     kind, left, woody, before = [], [], [], np.asarray(cover_fracs(gsd, SPINUP_YEAR))[land]
-    for y in years:
+    harvest = [taken(0, before)]
+    for i, y in enumerate(years, 1):
         now = np.asarray(cover_fracs(gsd, int(y)))[land]
         kind.append(now.argmax(-1))
         left.append(np.asarray(clear_plants(one, nothing, before, now)[0].C_wood))
+        harvest.append(taken(i, now))
         woody.append(woody_share(now))
         before = now
     observed_years = np.isin(years, seen_years) / len(seen_years)
@@ -233,7 +250,7 @@ def main(argv=None):
     leaf.require_same_plants(fitted, ex)
     if not np.array_equal(fitted['by_type_place'], land):
         raise ValueError(f'{a.fitted}: fitted at other places')
-    history = History(slow_flows(tape), np.interp(years, [SPINUP_YEAR, *known], np.arange(len(known) + 1.)), np.stack(left), np.stack(kind),
+    history = History(slow_flows(tape), np.interp(years, [SPINUP_YEAR, *known], np.arange(len(known) + 1.)), np.stack(left), np.stack(harvest), np.stack(kind),
                       of_trees.mean(0), observed_years, fitted['by_type_tor_wood'])
 
     month = leaf.driver_months(cfg, ex)[0]

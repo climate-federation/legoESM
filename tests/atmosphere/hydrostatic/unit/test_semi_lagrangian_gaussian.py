@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import (
+    _row,
+    _rows_lat,
     _sample,
+    _spline,
     carried,
     departure_points,
     forces,
@@ -93,6 +96,28 @@ def test_air_moves_over_the_pole():
                                     np.cos(lat)], -1))):
         np.testing.assert_allclose(np.asarray(new[k])[..., 0], (wind * unit).sum(-1),
                                    atol=2e-3 * speed)
+
+
+@pytest.mark.parametrize("n_max", [10, 42, 255])
+def test_the_row_of_a_latitude(n_max):
+    """As a search through all rows finds it, from pole to pole and on the rows themselves."""
+    lat = jnp.asarray(create_gaussian_grid(n_max).lat)
+    angle = jnp.concatenate([jnp.linspace(-jnp.pi / 2, jnp.pi / 2, 5001), lat])
+    row, part = _row(angle, lat)
+    rows = _rows_lat(lat)
+    np.testing.assert_allclose(row + part, jnp.interp(angle, rows, jnp.arange(rows.size)),
+                               rtol=0, atol=1e-10)
+    assert part.min() >= 0.0 and part.max() < 1.0
+
+
+def test_the_spline_passes_through_the_fields():
+    grid, rng = create_gaussian_grid(21), np.random.default_rng(0)
+    f = jnp.asarray(rng.normal(size=(grid.n_lat, grid.n_lon, 2, 3)))
+    c, lat, lon = _spline(f), np.asarray(grid.lat)[:, None, None], np.asarray(grid.lon)[:, None]
+    points = np.stack(np.broadcast_arrays(np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon),
+                                          np.sin(lat)), axis=-1)
+    points = jnp.asarray(np.broadcast_to(points, (*f.shape[:3], 3)))
+    np.testing.assert_allclose(_sample(c, jnp.asarray(grid.lat), points, cubic=True), f, atol=1e-10)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])

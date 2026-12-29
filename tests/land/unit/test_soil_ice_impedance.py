@@ -62,9 +62,11 @@ def _run(hyd, rcfg, log_imp, n_steps=48, flux=0.0, theta_frac=0.8, sink=None):
     sw = jnp.zeros(1)
     w0 = float(jnp.sum(theta * grid.dz))
     drain = runoff = 0.0
+    # Compiled: op by op, the loops of one test use up the memory maps a process may have.
+    step = jax.jit(lambda psi, theta, sw: solve_richards(
+        psi, theta, grid, hyd, rcfg, flux_top, sink, _DT, surface_water=sw, log_impedance=log_imp))
     for _ in range(n_steps):
-        out = solve_richards(psi, theta, grid, hyd, rcfg, flux_top, sink, _DT,
-                             surface_water=sw, log_impedance=log_imp)
+        out = step(psi, theta, sw)
         psi, theta, sw = out.psi_new, out.theta_new, out.surface_water
         drain += float(out.runoff_subsurface[0]) / constants.rho_water * _DT
         runoff += float(out.runoff_surface[0]) / constants.rho_water * _DT

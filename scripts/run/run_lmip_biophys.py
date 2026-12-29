@@ -80,7 +80,8 @@ from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
     CRUJRA_V4_SOURCE, load_annual_co2, load_burned_area, load_dead_trees, stage_forcing, stage_forcing_years)
 from legoesm.land.observation_operators import lai_grid_mean, total_water_storage
-from legoesm.land.land_use_change import LandProducts, clear_plants, release_products
+from legoesm.land.forcing.wood_harvest import load_wood_harvest
+from legoesm.land.land_use_change import LandProducts, clear_plants, harvest, release_products, yearly_harvest
 from legoesm.land.surface_params import woody_share
 from legoesm.land.output_tapes import (
     accumulate_tape_step, build_slot_indices, finalize_tape,
@@ -224,6 +225,8 @@ _POOLS = ("C_lab", "C_fol", "C_root", "C_wood", "C_lit", "C_som_active", "C_som_
 # NBP, which is the pool difference itself, these come from the process fluxes.
 _CARBON_BUDGET_FLUXES = {"c_gpp": "gpp", "c_r_auto": "r_auto", "c_r_het": "r_het",
                          "c_fire": "fire", "c_unmet_npp_deficit": "unmet_npp_deficit"}
+# What people take (land_use_change.harvest) moves carbon to litter and products and is no part of that budget.
+_HARVEST_FLUXES = ("wood_harvest", "wood_not_found", "crop_harvest")
 
 
 # CF-style metadata for every output variable (long_name, UDUNITS ``units``, and a
@@ -279,7 +282,7 @@ _VAR_META = {
                        "units": "gC m-2 day-1",
                        "standard_name": "surface_net_downward_mass_flux_of_carbon_dioxide_"
                                         "expressed_as_carbon_due_to_all_land_processes"},
-    "C_total":        {"long_name": "total column carbon (8 pools, and the products of cleared plants)",
+    "C_total":        {"long_name": "total column carbon (8 pools, and the products of cleared and harvested plants)",
                        "units": "gC m-2"},
     "C_soil":         {"long_name": "soil organic carbon (active + slow + passive)",
                        "units": "gC m-2", "standard_name": "soil_mass_content_of_carbon"},
@@ -296,9 +299,14 @@ _VAR_META = {
     **{f: {"long_name": f"carbon budget flux {d} (DifferLand diagnostic; 0 on steps "
                         "whose carbon was held)", "units": "gC m-2 day-1"}
        for f, d in _CARBON_BUDGET_FLUXES.items()},
-    "f_luc":          {"long_name": "carbon released by the products of cleared plants (positive up, "
+    "f_luc":          {"long_name": "carbon released by the products of cleared and harvested plants (positive up, "
                                     "into atmosphere; part of NBP)", "units": "gC m-2 day-1"},
-    "C_product":      {"long_name": "carbon in the products of cleared plants (part of C_total)",
+    "wood_harvest":   {"long_name": "carbon of the trees that people cut, coarse roots included (from the live wood to "
+                                    "litter and products)", "units": "gC m-2 day-1"},
+    "wood_not_found": {"long_name": "the same that land_use_change.harvest_file asks for, but the live wood cannot give",
+                       "units": "gC m-2 day-1"},
+    "crop_harvest":   {"long_name": "carbon that leaves the fields (from the litter to products)", "units": "gC m-2 day-1"},
+    "C_product":      {"long_name": "carbon in the products of cleared and harvested plants (part of C_total)",
                        "units": "gC m-2", "standard_name": "carbon_mass_content_of_forestry_and_agricultural_products"},
     "reverted":       {"long_name": "NaN-revert guard rate (fraction of steps reverted; "
                                     ">0 = numerically diverging cell)", "units": "1"},
@@ -972,7 +980,7 @@ def run(args) -> int:
     _n_cover_years = int(np.asarray(gsd.pft_frac).shape[0])
     _lulcc_status = resolve_lulcc(_lc_dataset, _n_cover_years, np.asarray(gsd.years))
     _luc_block = getattr(args, "_cfg_luc", None) or {}
-    _luc_scheme = _luc_block.get("scheme", "none")
+    _luc_scheme, _harvest_file = _luc_block.get("scheme", "none"), _luc_block.get("harvest_file") or ""
     if _luc_scheme != "none":
         from legoesm.land.land_use_change import LandUseChangeConfig, validate_luc_config
         _fields = LandUseChangeConfig._fields
@@ -983,7 +991,7 @@ def run(args) -> int:
           f"snow={_snow} | rain on leaves={'on' if _leaf_water else 'off'} | "
           f"ground evaporation={getattr(config, 'ground_exchange', 'none')} | "
           f"cover={_lulcc_status}{'' if args.cover_year is None else f', held at {args.cover_year}'} | "
-          f"land-use change={_luc_scheme} | "
+          f"land-use change={_luc_scheme}{', with harvest' if _harvest_file else ''} | "
           f"dt={dt:.0f}s | n_steps={args.n_steps} | forcing={forcing_desc}")
 
     # Precompute per-year masks over model_times_s.  We stage forcing +
@@ -1232,10 +1240,10 @@ def run(args) -> int:
         f"{t.name}(freq={t.freq},avg={t.average},vars={len(t.vars)})" for t in tape_specs))
 
     _taped = {v for t in tape_specs for v in t.vars}
-    _slow_pool_taped = bool(_taped & (set(_SLOW_POOL_FLUXES + _POOLS)
-                                      | set(_CARBON_BUDGET_FLUXES)))
-    if _taped & {"f_luc", "C_product"} and _luc_scheme != "clearing":
-        raise SystemExit("the tapes f_luc and C_product need land_use_change.scheme=clearing")
+    _slow_pool_taped = bool(_harvest_file or _taped & (set(_SLOW_POOL_FLUXES + _POOLS)
+                                                       | set(_CARBON_BUDGET_FLUXES)))
+    if _taped & {"f_luc", "C_product", *_HARVEST_FLUXES} and _luc_scheme != "clearing":
+        raise SystemExit(f"the tapes f_luc, C_product and {', '.join(_HARVEST_FLUXES)} need land_use_change.scheme=clearing")
     if _slow_pool_taped and not (is_multilayer and getattr(args, "carbon_prognostic", False)):
         raise SystemExit("slow-pool flux/pool tapes need multilayer land with "
                          "physics.carbon_prognostic")
@@ -1338,6 +1346,17 @@ def run(args) -> int:
                 raise SystemExit(f"{args.carbon_parameters} changed while it was read: use a copy of a running fit's file")
             _carbon_by_year |= {k: pick(getattr(_of_type, k), 1) for k in fitted}
 
+    # Harvest: what LUH2 takes in the year of the plant cover, for every year of the run.
+    _harvest = None
+    if _harvest_file:
+        _cover_years = [cover_year_of(args, y) for y in range(year_start, year_end + 1)]
+        _wood = load_wood_harvest(_harvest_file, _cover_years, np.rad2deg(np.asarray(lat_rad)),
+                                  np.rad2deg(np.asarray(lon_rad)), land_fraction)
+        _harvest = jax.tree.map(lambda *years: jnp.stack(years), *(
+            yearly_harvest(**{k: pick(v[i]) for k, v in _wood.items()}, cover=cover_fracs(gsd_step, y))
+            for i, y in enumerate(_cover_years)))
+        print(f"harvest of {_cover_years[0]}-{_cover_years[-1]} from {_harvest_file}")
+
     # ----- scan body: (state, tape_accums, ledger, carbon) -> next. -----
     def _step_body_with_static(carry, xs, cfg_in, lat_in, cstate_in, cphi_in):
         state, accums, ledger, carbon, products = carry
@@ -1365,8 +1384,15 @@ def run(args) -> int:
         if products is not None:
             products, released = release_products(products, dt)
             released = released / dt * _SEC_PER_DAY
+            taken = [jnp.zeros(ncol_step)] * len(_HARVEST_FLUXES)
+            if _harvest is not None:
+                litter = (1.0 - cfg_in.carbon.leaf_c_resorption_frac) * values["leaf_litter"] + values["root_litter"]
+                carbon_next, products, *taken = harvest(
+                    carbon_next, products, jax.tree.map(lambda v: v[run_year], _harvest), litter * dt / _SEC_PER_DAY, dt)
+                values["C_veg"] = values["C_veg"] - taken[0]
+            values |= {k: v / dt * _SEC_PER_DAY for k, v in zip(_HARVEST_FLUXES, taken, strict=True)}
             values |= {"f_luc": released, "C_product": sum(products),
-                       "NBP": values["NBP"] - released, "C_total": values["C_total"] + sum(products)}
+                       "NBP": values["NBP"] - released, "C_total": _column_carbon(carbon_next) + sum(products)}
         ledger = {"revert_count": ledger["revert_count"] + values["reverted"],
                   "step_held_count": ledger["step_held_count"] + values["step_held"],
                   "held_water_kg_m2": ledger["held_water_kg_m2"] + values["held_water"] * dt,
@@ -1464,7 +1490,7 @@ def run(args) -> int:
                 "grid_type": args.grid_type, "surface_scheme": args.surface_scheme,
                 "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
                 "burned_area": _burned_area_of_run,
-                "land_use_change": _luc_scheme, "cover_year": args.cover_year or "of the run",
+                "land_use_change": _luc_scheme, "cover_year": args.cover_year or "of the run", "harvest": _harvest_file,
                 "n_devices": n_devices,
                 "tape_name": tape.name, "tape_freq": tape.freq, "tape_average": tape.average,
                 "time_units": "days since year_start Jan 1 (noleap)",
@@ -1516,7 +1542,7 @@ def run(args) -> int:
                 "forcing": ("synthetic" if synthetic else "CRU-JRA"),
                 "carbon_prognostic": _carbon_prognostic,
                 "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
-                "burned_area": _burned_area_of_run,
+                "burned_area": _burned_area_of_run, "harvest": _harvest_file,
                 "year_final": year_final, "doy_final": doy_int, "hour_final": hour_of_day,
             }
             from legoesm.land.soil_grid import make_soil_grid as _msg
