@@ -281,10 +281,10 @@ def test_partner_fold_refusals():
     if len(jax.devices()) >= 3:
         with pytest.raises(ValueError, match="even"):
             partner_pole_fold_window(
-                jnp.zeros((1, 5)), 0, _mesh2d(1, 3), 1, False)
+                jnp.zeros((1, 5)), _mesh2d(1, 3), 1, False)
     with pytest.raises(ValueError, match="tile width"):
         partner_pole_fold_window(
-            jnp.zeros((1, 3)), 0, _mesh2d(1, 2), 2, False)
+            jnp.zeros((1, 3)), _mesh2d(1, 2), 2, False)
 
 
 # ==============================================================================

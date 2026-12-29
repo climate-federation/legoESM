@@ -561,9 +561,22 @@ def free_drift_velocity(
     drag_atm: float = _DYN_DEFAULTS.drag_atm,
     rho_air: float = constants.rho_air,
     rho_ocean: float = constants.rho_ocean,
+    air_stress: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    r"""Diagnostic ice velocity from the linearised free-drift balance.
+    r"""Diagnostic ice velocity from the free-drift balance.
 
+    With ``air_stress``, the wind stress on the ice [Pa of ice area], the drift at
+    which the water drag (``ocean_ice_stress``) balances it exactly:
+
+        ρ_oc · C_oi · |u_i - U_w| (u_i - U_w) = τ_air.
+
+    The ice step passes the stress the atmosphere loses, so the ocean receives what
+    the atmosphere gives (#3339); the winds, ``drag_atm`` and ``rho_air`` are then not
+    used.  It is the momentum equation of SI3 and CICE without acceleration, Coriolis
+    force, sea surface slope and ice stress.  KNOWN DIFFERENCE: in both the Coriolis
+    force turns the drift away from the wind; here it follows the wind.
+
+    Default (direct callers): the linearised balance with the solver's own drag law.
     Steady-state, no-Coriolis, no-internal-stress momentum balance:
 
         ρ_air · C_ai · |U_a - u_i| (U_a - u_i)
@@ -602,12 +615,21 @@ def free_drift_velocity(
         Reference dry-air density [kg/m^3].
     rho_ocean : float
         Reference seawater density [kg/m^3].
+    air_stress : (tau_x, tau_y), optional
+        Wind stress on the ice [Pa of ice area], + drives the ice along the wind.
 
     Returns
     -------
     u_ice, v_ice : arrays
         Diagnostic ice velocity [m/s].
     """
+    if air_stress is not None:
+        # The speed s in tau = k s d, s**2 = |d|**2 + e, with the e of the water drag:
+        # its exact inverse, smooth at zero stress.
+        k, e = rho_ocean * drag_ocean, 1e-10
+        dx, dy = air_stress[0] / k, air_stress[1] / k
+        speed = jnp.sqrt(0.5 * (e + jnp.sqrt(e**2 + 4.0 * (dx**2 + dy**2))))
+        return ocean_u + dx / speed, ocean_v + dy / speed
     alpha = jnp.sqrt(rho_air * drag_atm / (rho_ocean * drag_ocean))
     u_ice = ocean_u + alpha * (wind_u - ocean_u)
     v_ice = ocean_v + alpha * (wind_v - ocean_v)

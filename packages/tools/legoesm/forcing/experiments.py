@@ -380,6 +380,10 @@ EXPERIMENT_TEMPLATES: dict[str, ExperimentTemplate] = {
 
 _DAYS_PER_YEAR = 365
 
+# Highest MPAS level taken from a bare ``resolution=`` (no grid_type).  Larger
+# numbers are old cube calls (cells per face); production runs level 6.
+_MAX_BARE_MPAS_LEVEL = 7
+
 
 def create_experiment_config(
     name: str,
@@ -393,6 +397,11 @@ def create_experiment_config(
     overrides on top.
 
     Returns the **canonical** ``ExperimentConfig``.
+
+    The default grid is MPAS level 4 (the cubed sphere if ``dycore``,
+    ``column_lane`` or a cube ``discretization`` is passed).  On MPAS ``resolution`` is the
+    icosahedral subdivision level (``10 * 4**level + 2`` cells); for another
+    grid pass ``grid_type`` (e.g. ``"latlon"``).
 
     Parameters
     ----------
@@ -417,7 +426,7 @@ def create_experiment_config(
 
     Examples
     --------
-    >>> cfg = create_experiment_config("piControl", resolution=48)
+    >>> cfg = create_experiment_config("piControl", resolution=5)
     >>> cfg.days
     182500
     >>> cfg.co2_ppmv
@@ -429,6 +438,7 @@ def create_experiment_config(
         GridConfig,
         DycoreConfig,
         OutputConfig,
+        normalize_grid_type,
     )
 
     if name not in EXPERIMENT_TEMPLATES:
@@ -487,6 +497,24 @@ def create_experiment_config(
                 f"Invalid ExperimentConfig field: {k!r}"
             )
 
+    # Default lane: MPAS, the grid of the production AMIP decks (the cube's
+    # default lane is dry and has no energy fixer, so the driver refuses it).
+    # On MPAS ``resolution`` is the subdivision level (4 = 2562 cells).
+    # A caller who names a core (or the column lane) keeps the cube default.
+    if ("grid" not in top_ov and "dycore" not in top_ov
+            and not dycore_ov.get("column_lane")
+            and dycore_ov.get("discretization", "mpas") == "mpas"):
+        level = grid_ov.get("resolution", 0)
+        if "grid_type" not in grid_ov and level > _MAX_BARE_MPAS_LEVEL:
+            raise ValueError(
+                f"resolution={level} without grid_type is MPAS subdivision "
+                f"level {level}, {10 * 4 ** level + 2:,} cells.  For {level} "
+                f"cells per cube face (the old meaning) pass "
+                f'grid_type="cubed_sphere"; for that MPAS mesh pass '
+                f'grid_type="mpas".')
+        grid_ov.setdefault("grid_type", "mpas")
+        if normalize_grid_type(grid_ov["grid_type"]) == "mpas":
+            grid_ov.setdefault("resolution", 4)
     grid = GridConfig(**{**GridConfig()._asdict(), **grid_ov})
 
     # Auto-select a valid discretization for the chosen grid_type
