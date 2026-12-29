@@ -52,41 +52,41 @@ def fp64_policy():
     set_policy(old)
 
 
-def _cube(z):
+def _cube(z, eos="linear"):
     from legoesm.grids.cubed_sphere import create_cubed_sphere
     from legoesm.ocean.dynamics.ocean_model import OceanModel
     from legoesm.ocean.init import rest_state_ocean
     from legoesm.ocean.state import OceanConfig
     g = create_cubed_sphere(12, gnomonic="ed")
-    m = OceanModel(g, z, OceanConfig(eos="linear", **FIXERS_OFF))
+    m = OceanModel(g, z, OceanConfig(eos=eos, **FIXERS_OFF))
     return m, rest_state_ocean(g, z), g, "cubed_sphere", g.lat, g.lon, g.area
 
 
-def _latlon(z, **pressure):
+def _latlon(z, eos="linear", **pressure):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
     from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
     from legoesm.ocean.state import LatLonCGridOceanConfig
     g = create_latlon_grid(n_lat=36, radius=constants.R_earth, omega=constants.Omega)
     m = LatLonCGridOceanModel(g, z, LatLonCGridOceanConfig.from_flat(
-        eos="linear", fix_eta_drift=False, **pressure, **FIXERS_OFF))
+        eos=eos, fix_eta_drift=False, **pressure, **FIXERS_OFF))
     lat, lon = jnp.meshgrid(g.lat, g.lon, indexing="ij")
     return m, rest_state_latlon_cgrid_ocean(g, z), g, "latlon", lat, lon, g.area
 
 
-def _mpas(z, **advection):
+def _mpas(z, eos="linear", **advection):
     from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
     from legoesm.ocean.init_mpas import rest_state_mpas_ocean
     from legoesm.ocean.mpas_config import MPASOceanConfig
     from scripts.matrix.conservation_probes import probe_mesh
     g = probe_mesh(3)
     m = MPASOceanModel(g, z, MPASOceanConfig(
-        eos="linear", **advection, **FIXERS_OFF))
+        eos=eos, **advection, **FIXERS_OFF))
     return m, rest_state_mpas_ocean(g, z), g, "mpas", g.latCell, g.lonCell, g.areaCell
 
 
-def _mpas_tvd(z):
-    return _mpas(z)                      # the default
+def _mpas_tvd(z, **kw):
+    return _mpas(z, **kw)                      # the default
 
 
 def _mpas_upwind(z):
@@ -152,6 +152,48 @@ def test_energy_exchange_heat_and_salt(core, limit, floor, n_layers):
     if kind == "cubed_sphere":      # default friction, 0.10-0.14 of the exchange
         assert 0.05 < heat / exchanged < 0.2
     assert abs(e1.total - e0.total + heat) < limit * exchanged
+
+
+def _surface_front(z, lat, lon, floor):
+    """Floor [m], T, S: a front whose contrast fades with depth (800 m)."""
+    H = 2500.0 + 1200.0 * jnp.sin(3.0 * lon) * jnp.cos(lat) if floor else 0.0 * lat + 4000.0
+    fade = jnp.exp(-compute_centroid_depth(0.0 * H, H, z) / 800.0)
+    return (H, 2.0 + 22.0 * (jnp.cos(lat) ** 2)[..., None] * fade,
+            35.0 + 0.5 * (jnp.cos(lat) * jnp.sin(4.0 * lon))[..., None] * fade)
+
+
+@pytest.mark.parametrize("floor", [False, True], ids=["flat", "floor"])
+@pytest.mark.parametrize("core", [_cube, _latlon, _mpas_tvd], ids=["cube", "latlon", "mpas"])
+def test_energy_exchange_of_a_front_near_the_surface(core, floor):
+    """Sea-water density and unequal layers: the depth-mean flow does work on the
+    column's mean pressure (a wave as deep as the ocean, above, hides that), and
+    the density must be that of the energy.  Measured 1.5e-3 to 1.9e-3 on every
+    grid.  Until 2026-12-29: 4.0e-2 and 2.9e-2 (floor) created on lat-lon and MPAS;
+    the cube lost 5e-3 and 1.1e-2, two errors of opposite sign."""
+    z = create_ocean_z_star(10, H_max=4000.0)
+    model, s, grid, kind, lat, lon, area = core(z, eos="wright")
+    H, T, S = _surface_front(z, lat, lon, floor)
+    s = s._replace(H_bathy=s.H_bathy.replace(data=H), T=s.T.replace(data=T), S=s.S.replace(data=S))
+    c = model.config
+
+    def energy(q):
+        e = compute_boussinesq_total_energy(
+            q, z, grid_type=kind, grid=grid, eos_fn=make_eos_fn(c.eos, c.eos_linear),
+            rho_0=float(c.rho_0), g_val=float(c.g), min_water_column_m=1.0)
+        h = compute_layer_thickness(q.eta.data, q.H_bathy.data, z, min_water_column_m=1.0)
+        heat = jnp.sum((jnp.sum(q.T.data * h, axis=-1) + q.heat_residual.data)
+                       * q.land_mask.data * area)
+        return np.array([e.PE_interior, e.total + float(c.rho_0) * constants.c_sw * heat])
+
+    s = model.step(s, DT)
+    before = energy(s)
+    for _ in range(N_STEPS):
+        s = model.step(s, DT)
+    released, created = (energy(s) - before) / float(jnp.sum(area))
+    print(f"{kind} floor={floor} released {-released:.0f} J/m2, created/released "
+          f"{-created / released:.2e}")
+    assert -released > 500.0
+    assert abs(created) < 2.5e-3 * abs(released)
 
 
 @pytest.mark.parametrize("core", [_cube, _latlon, _latlon_trapezoid, _mpas_tvd],
@@ -307,6 +349,50 @@ def test_spectral_ocean_budgets():
             sp.spectral_ocean_tendencies(s, g, z, c).div_hat.data)))
 
     assert force(start(T)) < 0.01 * force(start(T + wave))
+
+
+@pytest.mark.parametrize("floor", [False, True], ids=["flat", "floor"])
+def test_spectral_ocean_exchange_with_sea_water(floor):
+    """The rate of the energy in the tendencies, once the front has moved for 3 h:
+    4.5e-4 of the release (floor 2.8e-4), the layers' share of a density curved in
+    depth.  Density at the true pressure created 2.8e-3; a linear one closes to
+    round-off."""
+    from legoesm.grids.gaussian import (
+        create_gaussian_grid, sh_analysis, sh_analysis_3d, sh_synthesis_3d, uv_from_vordiv_3d)
+    from legoesm.ocean.dynamics import spectral_ocean_pe as sp
+    from legoesm.ocean.state import SpectralOceanConfig
+    g, z = create_gaussian_grid(21), create_ocean_z_star(10, H_max=4000.0)
+    c = SpectralOceanConfig(A_h=0.0, K_v=0.0, A_v=0.0, hyperdiff_coeff=0.0,
+                            eta_hyperdiff_coeff=0.0)
+    eos, w = make_eos_fn(c.eos, c.eos_linear), g.weights[:, None] / jnp.sum(g.weights) / g.n_lon
+    nodes = list(zip(*np.polynomial.legendre.leggauss(4)))
+
+    def energy(s):
+        eta, depth = (sh_synthesis_3d(g, q.data[:, None]).real[..., 0]
+                      for q in (s.eta_hat, s.H_bathy_hat))
+        T, S = (sh_synthesis_3d(g, q.data).real for q in (s.T_hat, s.S_hat))
+        u, v = (q.real / g.cos_lat[:, None, None]
+                for q in uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data))
+        h = compute_layer_thickness(eta, depth, z)
+        potential = 0.0
+        for x, a in nodes:             # over the layer, then from there to z = 0
+            height = eta[..., None] - jnp.cumsum(h, -1) + 0.5 * h * (1.0 + x)
+            potential += 0.5 * a * c.g * height * sum(0.5 * b * (
+                eos(T, S, -0.5 * c.rho_0 * c.g * height * (1.0 - y)) - c.rho_0) for y, b in nodes)
+        return (c.rho_0 * jnp.sum(0.5 * w[..., None] * (u ** 2 + v ** 2) * h),
+                0.5 * c.rho_0 * c.g * jnp.sum(w * eta ** 2), jnp.sum(w[..., None] * potential * h))
+
+    H, T, S = _surface_front(z, g.lat2d, g.lon2d, floor)
+    s = sp.rest_state_spectral_ocean(g, z, land_lat_threshold=90.0)
+    s = s._replace(H_bathy_hat=s.H_bathy_hat.replace(data=sh_analysis(g, H)),
+                   T_hat=s.T_hat.replace(data=sh_analysis_3d(g, T)),
+                   S_hat=s.S_hat.replace(data=sh_analysis_3d(g, S)))
+    model = sp.SpectralOceanModel(g, z, c)
+    s = jax.lax.fori_loop(0, 18, lambda _, x: model.step(x, DT), s)
+    rate = jax.jvp(energy, (s,), (sp.spectral_ocean_tendencies(s, g, z, c),))[1]
+    print("spectral", floor, [f"{float(r):.3e}" for r in rate], f"{sum(rate) / abs(rate[2]):.1e}")
+    assert rate[2] < -0.1                                              # W/m2: it acts
+    assert abs(sum(rate)) < 7e-4 * abs(rate[2])
 
 
 @pytest.mark.parametrize("precision,limit", [("fp64", 4e-13), ("fp32", 4e-5)])

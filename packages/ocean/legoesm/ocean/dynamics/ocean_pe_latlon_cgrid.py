@@ -1442,7 +1442,9 @@ def _bc_geometry_and_density(
         trapezoid_t_depth_1d=(
             _rest_t_depth(z_coord, H_bathy)
             if _pgf_quadrature == "nemo_trapezoid" else None),
-        eos_depth=_eos_depth,
+        # the energy-conserving quadrature needs the energy's own density
+        eos_depth=("boussinesq" if (_eos_depth, _pgf_quadrature) == ("insitu", "trapezoid")
+                   else _eos_depth),
         # Geometric gdept ladder for the "geometric" EOS depth (NEMO gdept_1d).
         # #1226 blocker 1: NEMO's eos_insitu/S-EOS (eosbn2.F90:1166) reads the
         # LIVE gdept(Kmm) = gdept_0*(1+r3t), not the static gdept_0 -- same

@@ -1137,7 +1137,7 @@ def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
         is_active_3d=_is_active_3d,
         h_actual=_h_for_pgf,
         quadrature="trapezoid" if cut or not is_partial else "cell_integral",
-        rho_ref_z_static=_rho_ref_z_static,
+        rho_ref_z_static=_rho_ref_z_static, eos_depth="boussinesq",
         allow_baroclinic_f32=True,   # opt-in f32-EOS lever (LEGOESM_BAROCLINIC_F32)
     )
 

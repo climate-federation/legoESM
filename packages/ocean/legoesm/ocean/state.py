@@ -493,6 +493,7 @@ class OceanConfig(NamedTuple):
     # Per-step velocity ceiling [m/s] (0 = off). Pragmatic stabiliser for the
     # quasi-uniform cube: sub-grid marginal-sea fronts spin up uncarriable jets;
     # clipping |u|,|v| bounds them (open ocean untouched) for a caveated comparison.
+    # The kinetic energy it cuts warms the column; the momentum it cuts is lost.
     velocity_ceiling: float = 0.0
     eos: str = "wright"    # "wright" or "linear"
     eos_linear: object = None  # LinearEOSConfig when eos="linear"
@@ -2519,7 +2520,9 @@ class LatLonCGridOceanConfig(NamedTuple):
     # cells; differs by (g/4)·Δdz·Δρ' per interface, and creates or destroys
     # energy (1.5-3 % of the exchange over an uneven floor).
     pgf_quadrature: str = "trapezoid"
-    # Depth the EOS pressure term sees.  "insitu" (default, bit-identical):
+    # Depth the EOS pressure term sees.  With pgf_quadrature="trapezoid" the
+    # pressure force always takes rho_0 g depth, as the energy does; for the
+    # other quadratures and for GM/Redi, "insitu" (default):
     # the in-situ hydrostatic pressure integral p=g·Σρ·dz — recovers depth
     # ~(ρ̄/ρ0)·gdept (a ~0.5% stretch).  "geometric": feed p=ρ0·g·gdept from
     # the coordinate's geometric T-depth ladder (z_coord.t_depth_ref, NEMO

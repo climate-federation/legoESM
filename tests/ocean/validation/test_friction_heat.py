@@ -102,6 +102,7 @@ CASES = {
     "bottom-drag": dict(bottom_drag_r=0.05),
     "together": dict(A_h=5e6, A_v=5.0, bottom_drag_r=0.05),
 }
+CEILING = dict(velocity_ceiling=1e-3)      # the cube only; cuts the peaks of _shear
 
 
 def _run(core, kw, T0=0.0, n_steps=N_STEPS):
@@ -156,10 +157,11 @@ def test_rotation_does_no_work(core):
 
 
 @pytest.mark.parametrize("core,friction", [
-    (c, f) for c in CORES for f in CASES if (c, f) != (_cube, "vertical-implicit")],
+    (c, f) for c in CORES for f in CASES if (c, f) != (_cube, "vertical-implicit")]
+    + [(_cube, "velocity-ceiling")],
     ids=lambda p: p if isinstance(p, str) else p.__name__[1:])
 def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
-    lost, gained, start = _run(core, CASES[friction])
+    lost, gained, start = _run(core, CASES.get(friction, CEILING))
     assert lost > 2e-3 * start, "the friction term does too little to be tested"
     assert abs(gained - lost) < 1e-3 * lost, (gained / lost, lost / start)
 

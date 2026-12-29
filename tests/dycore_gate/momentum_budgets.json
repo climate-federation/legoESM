@@ -438,7 +438,7 @@
   },
   "ocean_cubed_sphere.fp32": {
    "deck": {
-    "variant": "C12L8 cfg=fe45ac6d3d",
+    "variant": "C12L8 cfg=585c1b54f3",
     "mass0": 2.0134451364041987e+18,
     "energy0": [
      -3.499896537085598e+23,
@@ -488,7 +488,7 @@
   },
   "ocean_latlon.fp32": {
    "deck": {
-    "variant": "36x72L8 cfg=0dff4fc759",
+    "variant": "36x72L8 cfg=a606bd42d0",
     "mass0": 2.0094073360149714e+18,
     "energy0": [
      -3.4938868417318835e+23,
@@ -538,7 +538,7 @@
   },
   "ocean_mpas.fp32": {
    "deck": {
-    "variant": "ico3L8 cfg=ec3f2d5613",
+    "variant": "ico3L8 cfg=e61ff4b062",
     "mass0": 1.9951228311211292e+18,
     "energy0": [
      -3.468606054973542e+23,
@@ -666,7 +666,7 @@
   },
   "nh_mpas.fp64.flow": {
    "deck": {
-    "variant": "ico4L20 cfg=0117d58526",
+    "variant": "ico4L20 cfg=42d1d28328",
     "mass0": 5.279660541984701e+18,
     "energy0": [
      1.409922685608915e+24
@@ -700,7 +700,7 @@
   },
   "nh_mpas.fp32.flow": {
    "deck": {
-    "variant": "ico4L20 cfg=f58da293b1",
+    "variant": "ico4L20 cfg=d089fad74d",
     "mass0": 5.279660513850096e+18,
     "energy0": [
      1.4099226929939088e+24
@@ -738,7 +738,7 @@
   },
   "ocean_spectral.fp32": {
    "deck": {
-    "variant": "T21L8 aquaplanet cfg=8460ab2d17",
+    "variant": "T21L8 aquaplanet cfg=ac84da2299",
     "mass0": 2.0404057358237315e+18,
     "energy0": [
      -3.5472726922558425e+23,
@@ -952,7 +952,7 @@
   },
   "pe_speedy.fp64.flow": {
    "deck": {
-    "variant": "T30L8 cfg=0fa1464db0",
+    "variant": "T30L8 cfg=e03fc79be9",
     "mass0": 5.20184394510992e+18,
     "energy0": [
      1.3021047861876016e+24
@@ -986,7 +986,7 @@
   },
   "pe_speedy.fp32": {
    "deck": {
-    "variant": "T30L8 cfg=082972d95b",
+    "variant": "T30L8 cfg=963902d480",
     "mass0": 5.267028074094505e+18,
     "energy0": [
      1.3279859246404382e+24
@@ -1021,7 +1021,7 @@
   },
   "pe_speedy.fp32.flow": {
    "deck": {
-    "variant": "T30L8 cfg=2e8a71b060",
+    "variant": "T30L8 cfg=0f875cdca9",
     "mass0": 5.20184924516528e+18,
     "energy0": [
      1.302106171047067e+24

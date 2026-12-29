@@ -28,14 +28,16 @@ Sa=(35+0.5*np.sin(4*LO+LA)[...,None]*np.exp(-np.abs(zc)/800))*wet[...,None]
 s=s._replace(T=s.T.replace(data=jnp.asarray(T)),S=s.S.replace(data=jnp.asarray(Sa)),eta=s.eta.replace(data=jnp.asarray(0.3*np.cos(2*LO)*np.cos(LA)*wet)))
 def tot(q,c):
     h=np.asarray(compute_layer_thickness(q.eta.data,q.H_bathy.data,z,min_water_column_m=c.min_water_column_m)); A=np.asarray(g.area)[...,None]*wet[...,None]
-    e=BE(q,z,grid_type="latlon",grid=g,eos_fn=make_eos_fn(c.eos,c.eos_linear),rho_0=float(c.rho_0),g_val=float(c.g),min_water_column_m=c.min_water_column_m)
+    e=BE(q,z,grid_type="latlon",grid=g,eos_fn=make_eos_fn(c.eos,c.eos_linear,eos_nemo_seos=c.eos_nemo_seos,rho0=c.rho_0),rho_0=float(c.rho_0),g_val=float(c.g),min_water_column_m=c.min_water_column_m)
     hr=0 if q.heat_residual is None else np.sum(A[...,0]*np.asarray(q.heat_residual.data))
     return np.array([np.sum(A*h), C.rho_ocean*C.c_sw*(np.sum(A*h*np.asarray(q.T.data))+hr), np.sum(A*h*np.asarray(q.S.data)), float(e.KE), float(e.PE_surface), float(e.PE_interior)])
-area=np.sum(np.asarray(g.area)*wet); n=int(sys.argv[1]) if len(sys.argv)>1 else 24
-def model(on):
-    m=LatLonCGridOceanModel(g,z,LatLonCGridOceanConfig.from_flat(use_polar_filter=on,freshwater_closure="real_freshwater")); m._ensure_vertex_mask(s); return m
-m,bare=model(True),model(False); c=m.config; f=jax.jit(lambda q: m._apply_polar_filter(q,dt)); acc=np.zeros(6); x=s; t0=tot(s,c)
-for i in range(n):
-    x=bare.step(x,dt); b=tot(x,c); x=f(x); acc+=tot(x,c)-b
-W=acc/(n*dt)/area
-print("filter, %d steps: heat %.4e KE %.3e PEs %.3e PEi %.4e, sum %.2e W/m2; salt %.2e, water %.2e of all per year"%(n,W[1],*W[3:],W[1]+W[3:].sum(),*(acc[[2,0]]/t0[[2,0]]*365*86400/(n*dt))))
+area=np.sum(np.asarray(g.area)*wet)
+if __name__=="__main__":
+    n=int(sys.argv[1]) if len(sys.argv)>1 else 24
+    def model(on):
+        m=LatLonCGridOceanModel(g,z,LatLonCGridOceanConfig.from_flat(use_polar_filter=on,freshwater_closure="real_freshwater")); m._ensure_vertex_mask(s); return m
+    m,bare=model(True),model(False); c=m.config; f=jax.jit(lambda q: m._apply_polar_filter(q,dt)); acc=np.zeros(6); x=s; t0=tot(s,c)
+    for i in range(n):
+        x=bare.step(x,dt); b=tot(x,c); x=f(x); acc+=tot(x,c)-b
+    W=acc/(n*dt)/area
+    print("filter, %d steps: heat %.4e KE %.3e PEs %.3e PEi %.4e, sum %.2e W/m2; salt %.2e, water %.2e of all per year"%(n,W[1],*W[3:],W[1]+W[3:].sum(),*(acc[[2,0]]/t0[[2,0]]*365*86400/(n*dt))))

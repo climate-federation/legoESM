@@ -59,6 +59,21 @@ def layer_volumes(u, v, h, wet, vol_bt, dt, cdgrid):
     return match(vx, hx, vol_bt[0]), match(vy, hy, vol_bt[1]), open_x, open_y
 
 
+def energy_released_by_volumes(volumes, rho_prime, p_prime, depth, g, cdgrid):
+    """Potential energy [J] the ``volumes`` [m^3] of :func:`layer_volumes` release,
+    by column: volume times the drop of ``p'`` at constant height between the two
+    cells, half to each.  ``p_prime`` from
+    :func:`~legoesm.ocean.dynamics.ocean_tendency_common.column_pressure_excess`."""
+    r, p, d = (pad_halo_4d(q) for q in (g * rho_prime, p_prime, depth))
+
+    def drop(a, b):
+        return p[a] - p[b] + 0.5 * (r[a] + r[b]) * (d[b] - d[a])
+    inner = slice(1, -1)
+    x = volumes[0] * drop((slice(None), slice(None, -1), inner), (slice(None), slice(1, None), inner))
+    y = volumes[1] * drop((slice(None), inner, slice(None, -1)), (slice(None), inner, slice(1, None)))
+    return 0.5 * jnp.sum(x[:, :-1] + x[:, 1:] + y[:, :, :-1] + y[:, :, 1:], axis=-1)
+
+
 def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
                              dt, grid, z_coord, cdgrid, min_water_column_m,
                              rk3=False, return_change=False):
@@ -70,10 +85,10 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
     The stages buy stability, not order: each one moves horizontally, then
     vertically (a first-order split), with volumes fixed over the step.
 
-    ``return_change``: ``(change, mixing)`` in place of the new tracers: what the
-    step adds to them, and the layer contents [tracer m] the limiters moved beyond
-    the centred fluxes, the ones the pressure force pairs with; they add up to
-    zero over the ocean.
+    ``return_change``: ``(change, mixing, volumes)`` in place of the new tracers:
+    what the step adds to them, the layer contents [tracer m] the limiters moved
+    beyond the centred fluxes, which add up to zero over the ocean, and the
+    volumes [m^3] through the faces.
     """
     partial_cell = isinstance(z_coord, OceanPartialCellCoordinate)
     active = z_coord.is_active.astype(u.dtype) if partial_cell else None
@@ -131,4 +146,4 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
             blend = h_old + b * (h - h_old)
             change = over(b * h[..., None] * (change + more), blend)
             h = blend
-    return (change, mixing) if return_change else tracers + change
+    return (change, mixing, (vx, vy)) if return_change else tracers + change

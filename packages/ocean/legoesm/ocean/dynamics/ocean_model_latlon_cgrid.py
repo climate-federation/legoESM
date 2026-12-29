@@ -137,6 +137,7 @@ from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import nemo_stage_ratio as _ne
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     ab2_blend,
     apply_sponge_tracer_relaxation,
+    column_pressure_excess,
     depth_average_to_faces,
     depth_mean,
     nemo_effective_bottom_drag_r,
@@ -3203,12 +3204,14 @@ def check_trapezoidal_coriolis_dt(f_abs_max, dt_mom) -> None:
 
 
 def _exchange_and_surface_loss(state, state_new, pressure, transport_vel, h, force,
-                               transport, dt, grid, config, open_boundary):
+                               transport, dt, grid, z_coord, config, open_boundary):
     """Column loss [m^3/s^2 per rho_0] at the (u, v) faces, returned as heat, of
 
     * the exchange of potential and kinetic energy: the tracers release it at
       ``transport_vel``, the flow gains it at the mean velocity of the step (a
       first-order time error);
+    * less the work the depth-mean flow gets from the part of the column's mean
+      pressure that no water gave (:func:`column_pressure_excess`);
     * the surface-wave solver (:func:`free_surface_loss`).  Its rotation is
       counted as the energy-conserving pair operator, so work another
       ``barotropic_coriolis`` does counts as loss too.  A rigid lid damps no
@@ -3233,6 +3236,14 @@ def _exchange_and_surface_loss(state, state_new, pressure, transport_vel, h, for
         spin = (coriolis_pair_u(pair, v_m), coriolis_pair_v(pair, u_m, grid))
     head = 0.5 * config.g * (state.eta.data + state_new.eta.data)
     slope = (gradient_x_cgrid(head, grid), gradient_y_cgrid(head, grid))
+    if (config.pgf_scheme, config.pgf_quadrature) == ("adcroft", "trapezoid"):
+        eos_fn = _make_eos_fn(config.eos, config.eos_linear, eos_nemo_seos=config.eos_nemo_seos)
+        excess = column_pressure_excess(
+            state.T.data, state.S.data, compute_layer_thickness(
+                jnp.zeros_like(state.eta.data), state.H_bathy.data, z_coord),
+            eos_fn, config.rho_0, config.g) / config.rho_0
+        loss = tuple(q + dt * Hu * d for q, Hu, d in zip(
+            loss, transport, (gradient_x_cgrid(excess, grid), gradient_y_cgrid(excess, grid))))
     return tuple(
         q + free_surface_loss(a, b, f + c, Hu, Hk, s, dt)
         for q, a, b, f, c, Hu, Hk, s in zip(loss, *mean, force, spin, transport, H, slope))
@@ -10517,7 +10528,7 @@ class LatLonCGridOceanModel:
             _implicit_loss.append(_exchange_and_surface_loss(
                 state, state_new, (tend.du_pressure.data, tend.dv_pressure.data),
                 (u_corrected, v_corrected), (h_u_pre, h_v_pre), (F_slow_u, F_slow_v),
-                (Hu_avg, Hv_avg), dt_mom, _grid, _cfg_b,
+                (Hu_avg, Hv_avg), dt_mom, _grid, _zc, _cfg_b,
                 getattr(sponge, "open_boundary", None) is not None))
 
         # Per-layer mass fluxes with full 3D velocity structure.
@@ -16601,10 +16612,12 @@ class LatLonCGridOceanModel:
 
         CONSERVATION (every latitude row by itself, so also on latitude bands):
 
-        * volume: ``eta`` keeps its row sum over the wet cells;
-        * heat, salt and the transport ``h u``, ``h v``: a row keeps, level by
-          level, the content its water holds in the filtered layers, and gets back
-          evenly what the change of the layers would add or take.  Water of one
+        * volume: ``eta`` keeps its row sum over the wet cells, and no column is
+          pushed below ``min_water_column_m``, where its layers would no longer
+          follow ``eta``: the other columns of the row give that water;
+        * heat, salt and the transport ``h u``, ``h v``: a row keeps its content.
+          The filter exchanges it within a level; what the change of the layers
+          would add or take goes evenly to all water of the row.  Water of one
           temperature stays so, and the row its angular momentum.  Until 2026-12-29
           a row kept the plain mean of its wet cells instead: over an uneven floor
           that made 3.8 W/m2 of heat in the first 8 hours of a coarse ocean
@@ -16701,9 +16714,12 @@ class LatLonCGridOceanModel:
         # CFL filter because it never evolves.  T/S keep the stability filter
         # — their advection under "frozen" still crosses converging meridians.
         pinned = getattr(cfg, "prescribed_flow", None) is not None
-        eta0 = state.eta.data
-        eta = eta0 if pinned else filtered(
-            eta0[..., None], mask_c, land, land)[..., 0].astype(eta0.dtype)
+        eta = eta0 = state.eta.data
+        if not pinned:
+            eta = filtered(eta0[..., None], mask_c, land, land)
+            low = jnp.minimum(eta0, cfg.min_water_column_m - state.H_bathy.data)[..., None]
+            short, spare = (land * jnp.maximum(d, 0.0) for d in (low - eta, eta - low))
+            eta = (eta + short - spare * per(row(short), row(spare)))[..., 0].astype(eta0.dtype)
         h0, h1 = thickness(eta0), thickness(eta)
         T, S = (jnp.asarray(q.data, f64) for q in (state.T, state.S))
         dT, dS = (filtered(q.data, mask_c, h0, h1) - q64
@@ -16741,8 +16757,9 @@ class LatLonCGridOceanModel:
             T, S, h1 * dT, h1 * dS, h1, depth, eos, cfg.rho_0, cfg.g)
         # layers that thicken where they are, and that move up or down
         # (the energy of water at height z has the slope g (rho(p(z)) - rho_0))
-        thicker, higher = (eos(T, S, part * cfg.rho_0 * cfg.g * depth) - cfg.rho_0
-                           for part in (0.5, 1.0))
+        thicker, higher = (
+            eos(T + 0.5 * dT, S + 0.5 * dS, part * cfg.rho_0 * cfg.g * depth) - cfg.rho_0
+            for part in (0.5, 1.0))
         taken = taken + cfg.g / cfg.rho_0 * jnp.sum(
             depth * thicker * (h1 - h0) - 0.5 * (h0 + h1) * higher * (z1 - z0), axis=-1)
         column = jnp.sum(h1, axis=-1)

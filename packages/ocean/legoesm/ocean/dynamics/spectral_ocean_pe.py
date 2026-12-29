@@ -52,7 +52,8 @@ from legoesm.grids.gaussian import (
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.timestepping.integration import IntegrationMixin
 from legoesm.parallel.metal import place_spectral_grid
-from legoesm.ocean.eos import compute_hydrostatic_pressure, make_eos_fn, scale_depth
+from legoesm.ocean.dynamics.ocean_tendency_common import boussinesq_density
+from legoesm.ocean.eos import make_eos_fn, scale_depth
 from legoesm.ocean.vertical import (
     OceanZStarCoordinate,
     compute_layer_thickness,
@@ -292,35 +293,18 @@ def spectral_ocean_tendencies(
     # --- 4. EOS and hydrostatic pressure ---
     T_real = T.real
     S_real = S.real
-    # Two-pass EOS-pressure coupling: improves consistency versus a
-    # single rho(p=0) seed evaluation in long integrations.
     eos_fn = make_eos_fn(config.eos, getattr(config, 'eos_linear', None))
-    rho = eos_fn(T_real, S_real, jnp.zeros_like(T_real))
-    for _ in range(2):
-        p_hydro = compute_hydrostatic_pressure(
-            rho,
-            eta_safe,
-            z_coord.dz_ref,
-            J.real,
-            rho_0,
-            g,
-        )
-        rho = eos_fn(T_real, S_real, p_hydro)
-    p_hydro = compute_hydrostatic_pressure(
-        rho,
-        eta_safe,
-        z_coord.dz_ref,
-        J.real,
-        rho_0,
-        g,
-    )
+    rho, compression = boussinesq_density(
+        T_real, S_real, h_k.real, eos_fn, rho_0, g, eta=eta_safe.real[..., jnp.newaxis])
     rho_prime = rho - rho_0
 
     # Baroclinic pressure perturbation (top-down cumsum) at the cell centres.
     # Its work equals the potential energy released by vertical fluxes that
     # carry the thickness-weighted interface density (step 13).
     dp_layer = rho_prime * g * h_k.real
-    p_prime = jnp.cumsum(dp_layer, axis=-1) - 0.5 * dp_layer
+    # The upper half of a layer is lighter than its centre.
+    p_prime = (jnp.cumsum(dp_layer, axis=-1) - 0.5 * dp_layer
+               - 0.125 * g * compression * h_k.real**2)
 
     # --- 5. Kinetic energy (pole-safe via oc2 transform) ---
     # KE·cos²φ avoids the 1/cos² singularity at the poles; the factor

@@ -461,7 +461,7 @@ def apply_balanced_init(state, grid, z_coord, config,
         T, S, mask,
         lambda fld: neumann_fill_cgrid(fld, mask, grid=grid),
         eos_fn, z_coord.dz_ref, rho_0, g_val,
-        n_iter=2, hi_precision_pressure=True, h_actual=h_actual,
+        eos_depth="boussinesq", hi_precision_pressure=True, h_actual=h_actual,
         is_active_3d=z_coord.is_active if is_pc else None,
     )                                                    # (n_lat, n_lon, nlev)
 

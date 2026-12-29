@@ -1118,13 +1118,18 @@ diagnostics; see "Known debt"):
   cannot store in the temperature waits in `heat_residual`.  Heat gained over
   energy lost, minus one, after 4 steps: MPAS 3e-8 (drag 3e-6), lat-lon 2e-8 to
   7e-7, cube 1e-8 (drag 3e-6), spectral 5e-7 over whole steps.  Wind, mixing and
-  heat close to 2e-9 of the wind's work on MPAS.  Not returned: steppers that
-  reproduce NEMO, Veros or MITgcm (the lat-lon model warns and names the setting),
-  dissipation inside the WENO, UP3 and flux-form horizontal momentum transport,
-  and the velocity ceiling.  The last two are options that are off by default: the
-  default horizontal momentum transport is vector-invariant and does no work, and
-  `velocity_ceiling` is 0.  Their loss is not measured; a run that switches one on
-  is not covered by the gate.
+  heat close to 2e-9 of the wind's work on MPAS.  The cube's velocity ceiling (off
+  by default) returns the energy it cuts since 2026-12-29, not the momentum.  Not
+  returned, all of them options of the lat-lon ocean that are off by default, in
+  W/m2 of an uneven 48x96 ocean with a 0.5 m/s jet over 6 h
+  (`.physics-validator/ocean_polar_filter/momentum_schemes.py`; the default leaves
+  4.5e-5 there):
+  - what flux-form and WENO horizontal momentum transport dissipate: 1.3e-4
+    (upwind flux form) and at most 4e-5 (WENO 5, 7, 9) beyond the default;
+  - `adaptive_implicit_vertadv` with `vertical_momentum_scheme="nemo_advective"`,
+    where no friction is returned: 3.9e-3;
+  - steppers that reproduce NEMO (its UP3 transport included), Veros or MITgcm.
+  The model warns and names the setting in the last two cases.
 - The polar filter of the lat-lon ocean made heat, FIXED 2026-12-29.  `run_omip.py`
   switches it on for the global lat-lon ocean.  It restored the plain mean of each
   row's wet cells, but over an uneven floor or surface the cells of a row hold
@@ -1160,13 +1165,34 @@ diagnostics; see "Known debt"):
   the slope term `-g rho' grad(depth)` uses the two-cell mean density, on z* and on
   cut cells (`pgf_quadrature="trapezoid"`, `pgf_scheme="adcroft"`, both defaults).
   Its work equals the potential energy that centred tracer fluxes release to 1e-3
-  (before: 0.4-1.3 %), and a density linear in depth is at rest to round-off on cut
-  cells (before: 1e-4 m/s after one minute).  The energy diagnostic counts kinetic
+  (before: 0.4-1.3 %) for a wave as deep as the ocean, and a density linear in depth
+  is at rest to round-off on cut cells (before: 1e-4 m/s after one minute).  The energy diagnostic counts kinetic
   energy with the thickness that carries the flow; with the cell thickness it read
   20-30 % of false creation over steps.  Over a floor of random steps (half the
   depth, cells down to 0.3 of a layer) with centred tracers the energy stays within
   -7 to +3 % of the kinetic energy for 4 days, the same at half the time step: the
   momentum transport does not conserve energy exactly beside steps.
+- FIXED 2026-12-29: that pressure force made energy out of a front near the surface,
+  3-4 % of what the front releases on 10 uneven layers (lat-lon and MPAS; the cube
+  lost 0.5-1 %, two errors of opposite sign).  The tests above did not see it: their
+  wave is as deep as the ocean, and most use a linear density.  Two causes:
+  - The force that leaves water at rest over a slope has another column-mean
+    pressure than the layers whose energy is counted, and the depth-mean flow works
+    on it when it moves the sea level.  Changing the force instead moved water at
+    rest (0.15 m/s beside a cut-cell ridge with 700 m layers), so the force stays
+    and the column's heat pays for that work (`column_pressure_excess`).  The error
+    is second order in the layer thickness, whatever the time step.
+  - The equation of state took the true pressure.  The potential energy of a
+    Boussinesq ocean exists only for `rho_0 g` times the depth (Young 2010); the
+    0.5-1 % more made 1-2 % of the exchange, in the spectral ocean 0.3 %.
+
+  Left: 1.5e-3 to 1.9e-3 of the release over three hours on the cube, lat-lon and
+  MPAS, and 3e-4 to 4.5e-4 in the spectral ocean's tendencies
+  (`test_energy_exchange_of_a_front_near_the_surface`,
+  `test_spectral_ocean_exchange_with_sea_water`).  Part of it is the density share
+  of the surface force: `rho_0 g eta`, not `rho g eta`.  The cube counts the whole
+  exchange face by face now (`energy_released_by_volumes`).  Configurations that
+  reproduce NEMO, Veros or MITgcm keep their own pressure and are unchanged.
 - The time stepping of the cube, lat-lon and MPAS oceans is first order in the
   exchange between potential and kinetic energy: the tracers release it at the new
   velocity, the flow gains it at the mean one.  1.2 to 1.9 % of what a 3 K wave
@@ -1186,7 +1212,7 @@ diagnostics; see "Known debt"):
     grid-scale noise (0.05 m/s, 0.5 K, 0.1 psu) the MPAS ocean lost 7e-5 W/m2.
   - What is left in that noise swings by up to 3e15 J (6 J/m2) on three layers.  The
     lat-lon ocean has no trend (1.7e14 J after 8 days).  The MPAS ocean drifts by
-    1.2e-5 W/m2, fading to 4e-6 after 12 days, on layers of 16, 167 and 317 m;
+    1.2e-5 W/m2 (8.6e-6 since the fix of 2026-12-29 above, over four days), fading to 4e-6 after 12 days, on layers of 16, 167 and 317 m;
     2.4e-6 on three even layers, below 2e-7 on 6 and 12, and none with a linear
     density: a truncation error of thick layers with a nonlinear density.  The swing
     turns its sign with a depth-mean flow and does not depend on the time step.

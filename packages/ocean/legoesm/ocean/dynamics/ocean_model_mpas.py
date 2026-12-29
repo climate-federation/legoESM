@@ -45,6 +45,7 @@ from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
 )
 from legoesm.ocean.dynamics.ocean_pe_mpas import mpas_ocean_baroclinic_tendencies
 from legoesm.ocean.dynamics.ocean_tendency_common import (
+    column_pressure_excess,
     masked_background_vmix_coefficient,
     tracer_change_by_transport,
 )
@@ -1289,6 +1290,14 @@ class MPASOceanModel(IntegrationMixin):
             edge_loss = edge_loss + mask[c1] * mask[c2] * free_surface_loss(
                 u_bar_start, u_bar_new, force + rotation, Hu_avg, H_e,
                 gradient_edge(0.5 * config.g * (state.eta.data + eta_new), mesh), dt)
+            if config.pgf_scheme == "adcroft" or not partial_cells:
+                # less the work on the pressure that no water gave
+                excess = column_pressure_excess(
+                    state.T.data, state.S.data, compute_layer_thickness(
+                        jnp.zeros_like(state.eta.data), state.H_bathy.data, z_coord),
+                    _make_eos_fn(config.eos, config.eos_linear), config.rho_0, config.g)
+                edge_loss = edge_loss + dt * Hu_avg * gradient_edge(
+                    excess / config.rho_0, mesh)
 
         # 7. Barotropic correction for transport-consistent tracer advection
         #

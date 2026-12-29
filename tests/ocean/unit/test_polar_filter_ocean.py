@@ -141,19 +141,49 @@ def test_energy_the_filter_takes_is_heat_of_the_same_row():
     from legoesm.ocean.eos import make_eos_fn
     model, s, grid, z = _uneven()
     c = model.config
-    area = np.asarray(grid.area)[:, 0]
+    area, wet = np.asarray(grid.area)[:, 0], s.land_mask.data
 
     def mechanical(q):
-        e = compute_boussinesq_total_energy(
-            q, z, grid_type="latlon", grid=grid, eos_fn=make_eos_fn(c.eos, c.eos_linear),
-            rho_0=float(c.rho_0), g_val=float(c.g), min_water_column_m=c.min_water_column_m)
-        return float(e.KE + e.PE_surface + e.PE_interior)
+        """Kinetic, surface and interior potential energy of each row [J]."""
+        rows = [compute_boussinesq_total_energy(
+            q._replace(land_mask=q.land_mask.replace(data=wet.at[:j].set(0).at[j + 1:].set(0))),
+            z, grid_type="latlon", grid=grid, eos_fn=make_eos_fn(c.eos, c.eos_linear),
+            rho_0=float(c.rho_0), g_val=float(c.g), min_water_column_m=c.min_water_column_m,
+            n_quad=3) for j in range(grid.n_lat)]
+        return np.array([[e.KE, e.PE_surface, e.PE_interior] for e in rows])
     out = model._apply_polar_filter(s, 900.0)
-    heat = [np.sum(area * _row_contents(q, grid, z, c)[1]) for q in (s, out)]
+    heat = [area * _row_contents(q, grid, z, c)[1] for q in (s, out)]
     gained = float(c.rho_0) * constants.c_sw * (heat[1] - heat[0])
-    lost = mechanical(s) - mechanical(out)
-    assert abs(lost) > 1e14, "no energy moved"
-    assert abs(gained - lost) < 2e-2 * abs(lost), gained / lost
+    parts = mechanical(s) - mechanical(out)
+    lost = parts.sum(1)
+    moved = np.abs(parts).sum(1)          # the parts may cancel in a row
+    assert np.sum(moved > 1e16) >= 4, "no energy moved"
+    # measured 1.3e-3 in the worst row: the pressure of a layer is that of its middle
+    np.testing.assert_array_less(np.abs(gained - lost), 2e-3 * moved + 1e-13 * np.max(
+        float(c.rho_0) * constants.c_sw * np.abs(heat[0])))
+
+
+def test_the_filter_pushes_no_column_below_the_depth_floor():
+    """A shoal under the crest of a wave the filter cuts: at the row's mean sea
+    level it would be dry land, and its layers would hold water nobody gave."""
+    model, s, grid, z = _uneven(frictional_heating=False)
+    j, floor = grid.n_lat - 2, model.config.min_water_column_m
+    wet = np.asarray(s.land_mask.data)
+    wave = np.where(np.arange(grid.n_lon) % 2 == 0, 1.5, -1.5)
+    eta = np.zeros(wet.shape)
+    eta[j] = (wave - 2.0) * wet[j]
+    H = np.array(s.H_bathy.data)
+    shoal = int(np.flatnonzero((wave > 0) & (wet[j] > 0))[3])
+    H[j, shoal] = 0.5 + floor             # column of ``floor`` at the crest, -0.5 m
+    s = s._replace(eta=s.eta.replace(data=jnp.asarray(eta)),
+                   H_bathy=s.H_bathy.replace(data=jnp.asarray(H)))
+    out = model._apply_polar_filter(s, 900.0)
+    after = np.asarray(out.eta.data)
+    assert np.ptp(np.delete(after[j], shoal)[np.delete(wet[j], shoal) > 0]) < 1.5, "not filtered"
+    assert after[j, shoal] + H[j, shoal] >= floor * (1 - 1e-12)
+    np.testing.assert_allclose(after[j].sum(), eta[j].sum(), rtol=1e-13)
+    for a, b in zip(_row_contents(s, grid, z, model.config), _row_contents(out, grid, z, model.config)):
+        np.testing.assert_allclose(b, a, rtol=1e-13)
 
 
 def test_gradients_through_the_filter():

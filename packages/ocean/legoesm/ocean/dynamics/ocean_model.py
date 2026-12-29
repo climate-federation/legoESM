@@ -43,7 +43,10 @@ from legoesm.core.precision import cast, cast_pytree, resolve_dtype
 from legoesm.timestepping.pytree_ops import pytree_increment
 from legoesm.ocean import tracer_remainder
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
-from legoesm.ocean.dynamics.tracer_transport_cdgrid import transport_tracers_cdgrid
+from legoesm.ocean.dynamics.ocean_tendency_common import column_pressure_excess
+from legoesm.ocean.dynamics.tracer_transport_cdgrid import (
+    energy_released_by_volumes, transport_tracers_cdgrid,
+)
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
     DuoBarotropicCore, barotropic_substeps_fv3duo,
@@ -546,26 +549,38 @@ class OceanModel:
                 dt * sum(b * getattr(k, nm) for k, b in tends)
                 for nm in ("dT_source", "dS_source")))
             q_mid = jnp.stack([mid.T.data, mid.S.data], axis=-1)
-            change, mixing = transport_tracers_cdgrid(
+            change, mixing, volumes = transport_tracers_cdgrid(
                 q_mid, state_new.u.data, state_new.v.data, state.eta.data,
                 state_new.eta.data, state.H_bathy.data, state.land_mask.data,
                 vol_bt, dt, self.grid, self.z_coord, self._cdgrid,
                 self.config.min_water_column_m,
                 rk3=getattr(self.config, "baroclinic_rk3", False), return_change=True)
             # Two exchanges with potential energy the flow has no part in, as
-            # heat.  The tracers release it at the mean of the velocities before
-            # and after the barotropic solve, the pressure force worked at the
-            # mean of the old one and the former: half the step's change apart,
-            # a first-order time error.  And the limiters' mixing lifts water, and
-            # changes the density of what it blends, at the expense of heat.
-            missed = 0.5 * dt * sum(jnp.sum(
-                h_old * sum(b * getattr(k, f"d{x}_pressure") for k, b in tends)
-                * (getattr(state_new, x).data - getattr(state, x).data), axis=-1)
-                for x in ("u", "v"))
+            # heat.  The limiters' mixing lifts water, and changes the density of
+            # what it blends.  And the water releases surface and interior
+            # potential energy through the faces, while the flow gained the work
+            # of the pressure force, averaged from the corners, in the explicit
+            # step and what the free-surface solve added: the difference holds
+            # that solve's damping and its A-D-A round trip too, so it replaces
+            # the part of them the solver returned.
+            rho_0, g = self.config.rho_0, self.config.g
+            eos_fn = make_eos_fn(self.config.eos, self.config.eos_linear)
+            rho_prime, p_prime = column_pressure_excess(
+                state.T.data, state.S.data, compute_layer_thickness(
+                    jnp.zeros_like(state.eta.data), state.H_bathy.data, self.z_coord),
+                eos_fn, rho_0, g, return_anomalies=True)
+            p_surface = 0.5 * rho_0 * g * (state.eta.data + state_new.eta.data)
+            missed = energy_released_by_volumes(
+                volumes, rho_prime, p_prime + p_surface[..., None], rest_depth, g,
+                self._cdgrid) / (rho_0 * self.grid.area)
+            for x in ("u", "v"):
+                old, mid_u, new = (getattr(q, x).data for q in (state, state_mid, state_new))
+                work = dt * sum(b * getattr(k, f"d{x}_pressure") for k, b in tends)
+                missed = missed - 0.5 * jnp.sum(h_old * (
+                    work * (old + mid_u) + (new - mid_u) * (new + mid_u)), axis=-1)
             lifted = potential_energy_of_mixing(
                 q_mid[..., 0], q_mid[..., 1], mixing[..., 0], mixing[..., 1], h_old, rest_depth,
-                make_eos_fn(self.config.eos, self.config.eos_linear),
-                self.config.rho_0, self.config.g)
+                eos_fn, rho_0, g)
             h_new = compute_layer_thickness(
                 state_new.eta.data, state_new.H_bathy.data, self.z_coord,
                 min_water_column_m=self.config.min_water_column_m)
@@ -574,7 +589,7 @@ class OceanModel:
             state_new = state_new._replace(
                 T=moved.T, S=moved.S, T_lo=moved.T_lo, S_lo=moved.S_lo,
                 heat_residual=state_new.heat_residual.replace(
-                    data=state_new.heat_residual.data
+                    data=state_mid.heat_residual.data
                     + (missed - lifted) * state.land_mask.data / constants.c_sw))
 
         # --- 5. Conservation fixers ---
@@ -605,12 +620,18 @@ class OceanModel:
         # (docs/ocean/experiments/cubed_sphere_pgf_stability.md: clipping prevents NaN).
         if self.config.velocity_ceiling > 0.0:
             vmax = self.config.velocity_ceiling
+            u, v = (jnp.clip(q.data, -vmax, vmax) for q in (state_new.u, state_new.v))
+            # RULE 0: the kinetic energy it takes away is heat of the column.
+            # The momentum it takes away is not returned.
+            clipped = 0.5 * jnp.sum(compute_layer_thickness(
+                state_new.eta.data, state_new.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m) * (
+                    state_new.u.data ** 2 - u ** 2 + state_new.v.data ** 2 - v ** 2), axis=-1)
             state_new = state_new._replace(
-                u=state_new.u.replace(
-                    data=jnp.clip(state_new.u.data, -vmax, vmax)),
-                v=state_new.v.replace(
-                    data=jnp.clip(state_new.v.data, -vmax, vmax)),
-            )
+                u=state_new.u.replace(data=u), v=state_new.v.replace(data=v),
+                heat_residual=state_new.heat_residual.replace(
+                    data=state_new.heat_residual.data
+                    + clipped * state.land_mask.data / constants.c_sw))
 
         # The losses above were divided by c_sw; warmer water also stands higher
         capacity = column_heat_capacity(
