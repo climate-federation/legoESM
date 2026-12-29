@@ -91,6 +91,11 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Non-hydrostatic FV3 cube core: no floor on the pressure (#2769).** FV3 keeps the full pressure of a
+  layer above 5 % of its hydrostatic pressure. Where that floor acts it changes the layer's thickness, and
+  the energy with it, and nothing returns the difference. The model now runs without it
+  (`FV3DuoConfig.p_fac = 0`; `0.05` is FV3's value). Results are the same bits as long as no layer falls
+  that low, and none did in the runs counted. A pressure of zero or less still stops the run.
 - **Lat-lon grid: the schemes that need the resolved vertical wind read the core's own (#3366).** Thompson,
   the ICON microphysics, WRF Tiedtke and MYNN-EDMF on sigma levels, and Kain-Fritsch and Kuo on any levels
   diagnosed it from winds averaged to the cell centres, which changes the grid scale: on a real state the

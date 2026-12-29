@@ -185,8 +185,8 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
     Nonpositive unlimited reconstructed pressure has no EOS/work reference:
     its thickness is NaN, routed to the driver's existing nonfinite path.
     With the floor inactive, this guard leaves valid outputs bit-identical.
-    No local floor-energy correction is applied: the optional global
-    consv_te fixer covers the net C/D step error (see the floor-energy design).
+    A binding floor changes the energy and nothing here returns it, so the
+    model runs with p_fac = 0 (``FV3DuoConfig.p_fac``); FV3's is 0.05.
     """
     require_uniform_float_jax("sim1_solver", {
         "dm2": dm2, "pm2": pm2, "pem": pem, "w2": w2, "dz2": dz2,

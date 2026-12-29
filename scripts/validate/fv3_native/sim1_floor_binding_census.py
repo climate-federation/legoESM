@@ -142,7 +142,8 @@ def main(argv=None):
     grid = create_fv3_duo_grid(a.n, phis_fn=terrain)
     cfg = FV3DuoConfig(km=a.km, eta=a.eta, hydrostatic=False, moist=False,
                        n_split=8, k_split=1, consv_te=0.0,
-                       consv_te_adiabatic=False, consv_te_include_lid=True)
+                       consv_te_adiabatic=False, consv_te_include_lid=True,
+                       p_fac=0.05)  # FV3's floor: the model's default has none
     model = FV3DuoDynamicsModel(grid, cfg)
     ic = {"case": "dcmip16_bc", "do_pert": True,
           "use_dcmip2016_perturbation": False, "terrain": a.case,
