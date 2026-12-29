@@ -12,15 +12,22 @@ Tests that PhysicsConfig + make_physics correctly:
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 import jax
 import jax.numpy as jnp
 
-from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+from legoesm.atmosphere.physics import combined
+from legoesm.atmosphere.physics.combined import PhysicsConfig
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.core.field import Field
+
+# The columns here carry no surface temperature: ask for no surface exchange
+# (without a turbulence scheme the bulk one is on by default).
+make_physics = partial(combined.make_physics, surface_bulk_coeffs=None)
 
 
 def _make_hydrostatic_setup():
