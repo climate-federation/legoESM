@@ -51,6 +51,11 @@ def deck_digest(yml: dict) -> str:
         # iteration order, which moves with PYTHONHASHSEED, so the same config
         # would hash differently between two jobs.
         return sorted(map(str, o)) if isinstance(o, (set, frozenset)) else str(o)
+    blk = yml.get("sfno_full")
+    if isinstance(blk, dict) and blk.get("filter_lnps") is True:
+        # What every deck written before this key did: such runs still resume.
+        yml = {**yml, "sfno_full": {k: v for k, v in blk.items()
+                                    if k != "filter_lnps"}}
     return hashlib.sha256(json.dumps(
         yml, sort_keys=True, default=canon).encode()).hexdigest()[:32]
 
@@ -758,9 +763,9 @@ _WB_CLASSICAL_KEYS = frozenset({
     "spatial_seed", "spatial_surface", "surface_bulk", "trainable_schemes",
     "turbulence",
 })
-# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width
-# and the emulator's one step [h].
-_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours"})
+# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width,
+# the emulator's one step [h], and whether its filter also smooths ln(p_s).
+_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours", "filter_lnps"})
 # The only ``spectral`` keys mode sfno_full reads (no dycore runs).
 _WB_SFNO_FULL_SPECTRAL_KEYS = frozenset({
     "n_max", "spectral_filter_strength", "spectral_filter_order"})
@@ -1856,6 +1861,12 @@ def _build_mode_components_sfno_full(cfg, yml):
     grid = create_gaussian_grid(n_max)
     sigma = create_sigma_coordinate(nlev)
     pe_config = _spectral_pe_config(yml)       # its filter fields only
+    if (pe_config.spectral_filter_strength > 0.0
+            and not isinstance(blk.get("filter_lnps"), bool)):
+        raise ValueError(
+            "mode sfno_full needs sfno_full.filter_lnps in the deck: false, or "
+            "true for weights trained with ln(p_s) filtered (every deck written "
+            f"before this key); got {blk.get('filter_lnps')!r}")
     if pe_config.T_damping_pressure_surfaces:
         raise ValueError(
             "spectral_t_damping_pressure_surfaces is set but mode sfno_full "
@@ -1881,6 +1892,7 @@ def _build_mode_components_sfno_full(cfg, yml):
         conserve_water_clip=True,
         spectral_filter_strength=pe_config.spectral_filter_strength,
         spectral_filter_order=pe_config.spectral_filter_order,
+        filter_lnps=blk.get("filter_lnps"),
         use_normalization=True)
     loss_config = make_loss_config(cfg, yml)
     norm = {"stats": None}

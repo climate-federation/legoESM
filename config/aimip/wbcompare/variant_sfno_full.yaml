@@ -51,3 +51,8 @@ sfno_clip_q_width_kg_kg: 1.0e-7
 # base<-cfg_overrides<-overlay merge). aimip_grad_clip stays 1.0. If NaN recurs,
 # next levers: smaller dt_sfno (3 h), then use_normalization (code-level).
 aimip_lr: 5.0e-5
+
+# The post-step filter also smooths ln(p_s): true because the existing networks
+# were trained that way. A new training should use false
+# (SFNOPrimitiveEquationConfig.filter_lnps).
+sfno_filter_lnps: true
