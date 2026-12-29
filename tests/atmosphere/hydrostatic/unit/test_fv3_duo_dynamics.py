@@ -1477,7 +1477,9 @@ def test_wall_default_surface_is_frozen():
 # digest before (0e73ee06...).
 # And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
 # Without it the surface gives the digest before (47cdad3f...).
-_WALL_SURFACE_SHA256 = "df9eaaa1ecc0ae539c677bcde3fa45d024fe51e7ef3e868a8f42fa81ff8fdd76"
+# And 1 ADDED, morrison_sed_cfl_substeps_from_cap (True, MorrisonConfig's own default), refused
+# on this lane when set.  Without it the surface gives the digest before (df9eaaa1...).
+_WALL_SURFACE_SHA256 = "002b412021c45ab1f167cd11e3f877e3fc23422fcfcdb54bb079af4029bd428c"
 
 
 def test_wall_leaf_types_are_scalar():

@@ -84,11 +84,12 @@ def test_the_cap_alone_sets_the_number(ice):
 
 # KNOWN DIFFERENCE at the default, per column: the largest |default - MG2| of dq/dt over the
 # levels, both at the default count width, as a fraction of the column's largest |dq/dt|.
-GAP = {False: [], True: []}
+GAP = {False: [0.131559858, 0.208402191, 0.151970623, 0.233690663, 0.00214562035, 0.0455855549],
+       True: [0.145940533, 0.232741787, 0.208820469, 0.171375804, 0.00306887022, 0.0222499889]}
 
 
-def _gap(hard, soft):
-    size = np.abs(hard).max(axis=1)
+def _gap(hard, soft, size=None):
+    size = np.abs(hard if size is None else size).max(axis=1)
     return np.abs(soft - hard).max(axis=1) / np.where(size > 0.0, size, 1.0)
 
 
@@ -103,29 +104,31 @@ def test_recorded_gap_at_the_default(ice):
 def _ice_columns(**kw):
     from tests.atmosphere.microphysics.unit import test_mg2_ice_snow_oracle as T
     fx = T._fx()
-    return T._run_columns(fx, T._cfg(fx)._replace(**kw))
+    return T._run_columns(fx, T._cfg(fx)._replace(**kw)), {x: fx[f"col_q_{x}"] / float(fx["dt"]) for x in "rs"}
 
 
 def _cam_columns(**kw):
     from tests.atmosphere.microphysics.unit import test_mg2_rain_fall_speed_oracle as R
     fx = dict(np.load(R.FIXTURE))
     _, rows, cfg, snow = R._cases(fx)[0]
-    return R._run({k: jnp.asarray(fx[f"dump_col_{k}"][rows]) for k in R.FIELDS}, float(fx["dt"]), cfg._replace(**kw), snow)
+    a, dt = {k: jnp.asarray(fx[f"dump_col_{k}"][rows]) for k in R.FIELDS}, float(fx["dt"])
+    return R._run(a, dt, cfg._replace(**kw), snow), {"r": np.asarray(a["q_r"]) / dt}
 
 
 # The same on the columns of the two whole-scheme MG2 oracles, every other switch at its hard
-# limit (with MG2's own number they match MG2 to 1e-10 in their own tests).  In a steady shaft
-# the net tendency is a small difference of two fluxes.
-MG2_GAP = {_ice_columns: {"dq_s_dt": [], "dq_i_dt": [], "dq_r_dt": []}, _cam_columns: {"dq_r_dt": []}}
+# limit (with MG2's own number they match MG2 to 1e-10 in their own tests), as a fraction of the
+# largest amount in the column per time step.  Not of its largest dq/dt: in the steady shafts of
+# the CAM columns that is a small difference of two fluxes, and the gap is up to 66 times it.
+MG2_GAP = {_ice_columns: {"s": [], "r": []}, _cam_columns: {"r": []}}
 
 
 @pytest.mark.parametrize("columns", MG2_GAP, ids=lambda f: f.__name__.strip("_"))
 def test_recorded_gap_on_the_mg2_columns(columns):
-    hard, soft = columns(sed_cfl_substeps_from_cap=False), columns(sed_cfl_substeps_from_cap=True)
-    gap = {key: _gap(*(np.asarray(getattr(x, key)) for x in (hard, soft))) for key in MG2_GAP[columns]}
-    print(columns.__name__, {key: [float(f"{x:.9g}") for x in v] for key, v in gap.items()})
-    for key, recorded in MG2_GAP[columns].items():
-        np.testing.assert_allclose(gap[key], recorded, rtol=1.0e-6, atol=1.0e-12)
+    (hard, amount), (soft, _) = columns(sed_cfl_substeps_from_cap=False), columns(sed_cfl_substeps_from_cap=True)
+    gap = {x: _gap(*(np.asarray(getattr(o, f"dq_{x}_dt")) for o in (hard, soft)), amount[x]) for x in MG2_GAP[columns]}
+    print(columns.__name__, {x: [float(f"{y:.9g}") for y in v] for x, v in gap.items()})
+    for x, recorded in MG2_GAP[columns].items():
+        np.testing.assert_allclose(gap[x], recorded, rtol=1.0e-6, atol=1.0e-12)
 
 
 @pytest.mark.parametrize("species,slope,speeds", (
