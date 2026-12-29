@@ -42,7 +42,7 @@ Time integration: split-explicit RK3.
                  (``substep_horizontal_acoustic=True``) the horizontal pressure
                  force and mass divergence are stepped there with the vertical
                  terms.  This costs spherical-harmonic transforms in every
-                 substep, and horizontal sound waves limit the substep.
+                 substep, and horizontal sound waves limit the substep too.
     ``substep_horizontal_acoustic=False`` (columns only in the fast mode, for
     measurement) holds them over an RK stage, where they act as NEGATIVE
     horizontal diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s;
