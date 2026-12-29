@@ -32,6 +32,13 @@ def test_sb2m_default_unchanged(lane):
             for field in ("icon_turb_state", "qc_sgs"):
                 expected[f"{carry}.{field}"] = np.zeros((tke.shape[0], 1, 1), dtype=tke.dtype)
 
+    if lane == "mpas_nh":
+        # The core has changed since the pin (#3028, #3119): only the first call,
+        # on the start state, is the scheme's alone.
+        expected = {n: v for n, v in expected.items() if n.startswith("tendencies[0]")}
+        actual = {n: v for n, v in actual.items() if n.startswith("tendencies[0]")}
+        assert any(v.any() for v in expected.values())
+
     assert actual.keys() == expected.keys(), actual.keys() ^ expected.keys()
     for name, want in expected.items():
         got = actual[name]

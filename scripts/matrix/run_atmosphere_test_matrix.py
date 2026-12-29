@@ -7657,17 +7657,17 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         # TC2/TC3 need more acoustic substeps and stronger diffusion
         # than TC1 due to mountain-generated and convective instabilities.
         if test_case == "tc2a":
-            _n_acoustic = 20
+            _n_acoustic = 24
             _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)  # 4x stronger
         elif test_case == "dcmip2025_gap_flow":
             # Explicit vertical sound waves in 92 m layers: 0.2 s substeps.
-            _n_acoustic = int(np.ceil(dt / 0.2))
+            _n_acoustic = 6 * int(np.ceil(dt / 1.2))
             _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)
         elif test_case == "tc3":
-            _n_acoustic = 25
+            _n_acoustic = 30
             _nu_del4 = dx_mean ** 4 / (6.0 * 3600.0)   # 8x stronger
         else:
-            _n_acoustic = 10
+            _n_acoustic = 12
             _nu_del4 = dx_mean ** 4 / (48.0 * 3600.0)
         nh_config = MPASCompressibleEulerConfig(
             n_acoustic_substeps=_n_acoustic, sponge_width=_sponge_w,

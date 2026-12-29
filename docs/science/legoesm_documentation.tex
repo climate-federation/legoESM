@@ -748,6 +748,7 @@ where $r(z)$ is the sponge-layer Rayleigh damping coefficient and the Exner func
 \subsubsection{Split-explicit time integration}
 
 The equations are integrated with an outer SSP-RK3 scheme for the slow tendencies (advection, Coriolis, horizontal pressure gradient, diffusion) and inner forward--backward acoustic substeps for the fast variables ($w,\theta',\rho'$).
+The MPAS core differs: its outer scheme is the Wicker--Skamarock RK3 of MPAS-A by default, which adds the slow tendencies in every substep, and its horizontal pressure force and mass divergence are stepped in the substeps too.
 
 \paragraph{Forward step (w).}
 \begin{equation}

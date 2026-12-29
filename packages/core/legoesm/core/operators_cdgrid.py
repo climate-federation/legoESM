@@ -221,19 +221,15 @@ def _a2b_ord4_corner_from_padded(f_pad, n):
 
 
 def _wind_halo_offsets(grid):
-    """Halo offsets for the wind lift, true at the ends of a strip too.
+    """Halo offsets for the wind lift: the 3-point rule at the strip ends too.
 
-    On the ``ed`` grid ``halo_interp_offsets`` is 0 at both ends of a strip,
-    which copies the neighbour's end cell; the halo cell beside a cube corner
-    lies about half a cell further along.  With the copy the winds at the edge
-    nodes next to the vertex are first order (#2976).  The offsets are smooth
-    along a strip, so its ends follow from their three neighbours (to 2e-4
-    cells at C24).
-
-    Winds only: half a cell off, the 3-point rule has a negative weight and
-    reads three cells along the strip.  A layer thickness, a wet mask or thin
-    ice must stay positive and keeps the copy.  KNOWN GAP: scalars are
-    therefore still first order in that halo cell.
+    On the ``ed`` grid ``halo_interp_offsets`` selects the two-point rule for
+    the halo cell beside a cube corner, half a cell inside the neighbour's end
+    cell, because a layer thickness or thin ice must stay positive there
+    (:func:`legoesm.grids.halo.strip_weights`).  A wind need not, and the
+    3-point rule is one order more accurate.  The offsets are smooth along a
+    strip, so its ends follow from their three neighbours (to 2e-4 cells at
+    C24).
     """
     o = grid.halo_interp_offsets
     # Below five cells an end has no three inner neighbours.
