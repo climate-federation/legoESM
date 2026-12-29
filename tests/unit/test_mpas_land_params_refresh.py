@@ -313,21 +313,23 @@ def test_driver_land_step_packs_updater_as_traced_arg(monkeypatch, tmp_path, nye
                      if len(c.shape) == 3 and c.shape[2] == N_PFT_CLM5]
     assert not pft_in_consts, f"pft tables closed into pjit: {pft_in_consts}"
 
-    if nyear == 1:
-        def _collect_prims(jaxpr):
-            names = []
-            for eq in jaxpr.eqns:
-                names.append(eq.primitive.name)
-                for sub in eq.params.values():
-                    if hasattr(sub, "eqns"):
-                        names.extend(_collect_prims(sub))
-                    elif hasattr(sub, "jaxpr"):
-                        names.extend(_collect_prims(sub.jaxpr))
-            return names
+    # The dominant-plant-type pick is an argmax over the plant types: constant for
+    # one year of surfdata (precomputed), traced when the cover changes by year.
+    # Other argmaxes of the step (soil layers) are none of this test's business.
+    def _plant_argmaxes(jaxpr):
+        found = []
+        for eq in jaxpr.eqns:
+            if "argmax" in eq.primitive.name and eq.invars[0].aval.shape[-1] == N_PFT_CLM5:
+                found.append(eq.invars[0].aval.shape)
+            for sub in eq.params.values():
+                if hasattr(sub, "eqns"):
+                    found.extend(_plant_argmaxes(sub))
+                elif hasattr(sub, "jaxpr"):
+                    found.extend(_plant_argmaxes(sub.jaxpr))
+        return found
 
-        all_prims = [p for eq in pjit_eqns for p in _collect_prims(eq.params["jaxpr"].jaxpr)]
-        assert not any("argmax" in p for p in all_prims), (
-            "stationary nyear==1 land_step should not trace argmax")
+    picks = [s for eq in pjit_eqns for s in _plant_argmaxes(eq.params["jaxpr"].jaxpr)]
+    assert bool(picks) == (nyear > 1), f"plant-type argmax in land_step: {picks}"
 
     # Ocean columns must never enter the packed updater: poisoning ocean
     # theta_soil with NaN leaves every land output bit-identical.
