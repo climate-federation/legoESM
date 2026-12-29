@@ -650,6 +650,7 @@ class ICONColumnModel:
 
     def _apply_tmx(self, nat, tend, dt):
         """ICON TMX after the column physics, with the surface fluxes that physics published."""
+        from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig
         from legoesm.atmosphere.physics.turbulence.surface_layer import latent_enthalpy_correction
 
         from .icon_nh_tmx import TmxSurfaceFluxes, tmx_step
@@ -659,7 +660,9 @@ class ICONColumnModel:
             raise ValueError(f"icon_tmx: the column physics published no {missing}")
         sh, lh, evap, tx, ty = (getattr(getattr(tend, k), "data", getattr(tend, k)) for k in keys)
         if not self.tmx.icon_exact:
-            sh = sh + latent_enthalpy_correction(lh, evap)
+            ice = getattr(tend, "evap_frozen_sfc", None)
+            sh = sh + latent_enthalpy_correction(lh, evap, SurfaceLayerConfig(
+                prescribed_frozen_evap_kg_m2_s=getattr(ice, "data", ice)))
         # published stress: positive = the surface gains momentum
         return tmx_step(nat, dt, grid=self.grid, metrics=self.dyn.metrics, tracer_names=self.tracer_names,
                         cfg=self.tmx, surface=TmxSurfaceFluxes(shflx=sh, evap=evap, tau_x=-tx, tau_y=-ty))

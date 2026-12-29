@@ -256,7 +256,9 @@ def test_f38_handback_is_segment_mean_and_closes_the_integral():
     assert stub._atm.get_sfc_flux_override(0.0) == (None,) * 6
     CoupledESMDriver._segment_hook(stub, None, 1.0, n_sub * 3600.0)
     sh, lh, ev, tx, ty, wh = stub._atm.get_sfc_flux_override(1.0)
-    assert np.all(np.asarray(wh) == 0.0)      # no 3-D ocean stepped: no water heat
+    # no 3-D ocean stepped: no water heat but the fusion heat the ice's store keeps
+    frozen = sum(float(_response(shape, k).evap_frozen[0, 0]) for k in range(n_sub)) / n_sub
+    np.testing.assert_allclose(wh, np.full(shape, -constants.L_f * frozen), rtol=1e-12)
     sent = {n: sum(float(getattr(_response(shape, k), n)[0, 0]) * 3600.0
                    for k in range(n_sub))
             for n in ("shflx", "lhflx", "surface_mass_flux", "tau_x", "tau_y")}
@@ -266,6 +268,45 @@ def test_f38_handback_is_segment_mean_and_closes_the_integral():
                                    rtol=1e-12, err_msg=name)
     # non-vacuity: the last sub-step (the pre-fix handback) differs
     assert float(_response(shape, n_sub - 1).shflx[0, 0]) != float(sh[0, 0])
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0], ids=["sublimation", "frost"])
+def test_sublimated_ice_leaves_the_heat_of_fusion_to_its_store(sign):
+    """What the atmosphere books of the handback (heat, and vapour at L_v) is what the tiles
+    lose, the stores of sea ice and snow giving up -L_f per kilogram; a frozen lake keeps its
+    water liquid in its books.  Cells: sea ice alone, snow-covered land alone, all four tiles."""
+    from legoesm.atmosphere.physics.turbulence.surface_layer import latent_enthalpy_correction
+    from legoesm.core.coupling_fields import TileResponse
+    from legoesm.coupler.tile_fractions import TileFractions, blend_tiles
+    from legoesm.thermo import latent_heat_sublimation as L_s, latent_heat_vaporization as L_v
+    one = jnp.ones(3)
+
+    def tile(T, shflx, lhflx, evap, **ice):
+        return TileResponse(*[0.0 * one] * 19)._replace(
+            T_sfc=T * one, T_rad=T * one, emissivity=one, shflx=shflx * one, lhflx=lhflx * one,
+            surface_mass_flux=evap * one, **{k: v * one for k, v in ice.items()})
+    e_sea, e_ice, e_land, snow, e_lake = 3.0e-5, sign * 1.0e-5, sign * 2.0e-5, sign * 1.5e-5, 1.0e-5
+    lh_land = L_v(270.0) * (e_land - snow) + L_s(270.0) * snow
+    tiles = dict(ocean=tile(290.0, 12.0, L_v(290.0) * e_sea, e_sea),
+                 # per grid cell of water, as the ice models return it
+                 ice=tile(255.0, -5.0, 0.0, e_ice, lhflx_exchange=L_s(255.0) * e_ice),
+                 land=tile(270.0, 7.0, lh_land, e_land, frozen_mass_flux=snow),
+                 lake=tile(268.0, 3.0, L_s(268.0) * e_lake, e_lake))
+    f = TileFractions(f_ocean=jnp.asarray([0.0, 0.0, 0.3]), f_ice=jnp.asarray([1.0, 0.0, 0.2]),
+                      f_land=jnp.asarray([0.0, 1.0, 0.4]), f_lake=jnp.asarray([0.0, 0.0, 0.1]))
+    blended = blend_tiles(tiles["ocean"], tiles["ice"], tiles["land"], tiles["lake"], f)
+    stub = _hook_stub((3,), 4)
+    stub._step_surface = lambda state, forcing, frac, **kw: (state, blended)
+    CoupledESMDriver._override_sfc_fluxes(stub)
+    CoupledESMDriver._segment_hook(stub, None, 1.0, 4 * 3600.0)
+    sh, lh, ev, _, _, wh = stub._atm.get_sfc_flux_override(1.0)
+    air = sh + wh + latent_enthalpy_correction(lh, ev) + constants.L_v * ev
+    water = f.f_ocean + f.f_ice
+    lost = (f.f_ocean * (12.0 + L_v(290.0) * e_sea) - 5.0 * f.f_ice + water * L_s(255.0) * e_ice
+            + f.f_land * (7.0 + lh_land) + f.f_lake * (3.0 + L_s(268.0) * e_lake)
+            - constants.L_f * (water * e_ice + f.f_land * snow))
+    np.testing.assert_allclose(air, lost, rtol=1e-12)
+    assert np.all(np.abs(np.asarray(wh)) > 1.0)          # W/m2: the heat it was given before
 
 
 def test_f38_refuses_sub_step_unequal_to_coupler_window():

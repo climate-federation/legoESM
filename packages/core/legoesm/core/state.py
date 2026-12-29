@@ -272,10 +272,15 @@ class HydrostaticTendencies(NamedTuple):
     sw_down_sfc_vis_dif: Field | None = None
     sw_down_sfc_nir_beam: Field | None = None
     sw_down_sfc_nir_dif: Field | None = None
+    # Part of ``evap_sfc`` that left snow or ice, charged L_s there [kg/m^2/s, +up,
+    # frost negative].  The column took it as vapour worth L_v; None = the surface
+    # told of none.  Appended LAST.
+    evap_frozen_sfc: Field | None = None
 
 
-# The four fields above, in the order of the surface albedo by band.
-SW_DOWN_SFC_BANDS = HydrostaticTendencies._fields[-4:]
+# Those four fields, in the order of the surface albedo by band.
+SW_DOWN_SFC_BANDS = tuple(
+    k for k in HydrostaticTendencies._fields if k.startswith("sw_down_sfc_"))
 
 
 # Pressure velocity [Pa/s, top first] supplied by the host to column physics.
@@ -339,6 +344,9 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     # slots 37-40: the sunlight at the surface by band and beam, None without a
     # surface albedo by band.  Appended at the END.
     *SW_DOWN_SFC_BANDS,
+    # slot 41: the part of slot 13 that left snow or ice, None where the surface
+    # tells of none.  Appended at the END.
+    "evap_frozen_sfc",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their

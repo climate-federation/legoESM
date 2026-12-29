@@ -48,6 +48,7 @@ from legoesm.land.snow_column import (
     new_snow_bulk_density,
     pack_thickness,
     seed_snow_state,
+    snow_add_base_ice,
     snow_add_mass,
     snow_albedo_by_band,
     snow_grains,
@@ -71,6 +72,12 @@ from legoesm.land.soil_thermal import (
 )
 from legoesm.land.state import MultiLayerLandState
 from legoesm.land.stomata_utils import compute_effective_beta
+from legoesm.land.surface_water import (
+    beside_snow,
+    covered_fraction,
+    infiltration_capacity,
+    surface_water_step,
+)
 from legoesm.thermo import (
     charged_latent_heat,
     latent_heat_fusion,
@@ -869,6 +876,21 @@ def _step_multilayer_land_impl(
             "ground_exchange='clm5' is implemented only for the two-leaf canopy with "
             "land_params that carry leaf and stem area, canopy heights and plant type; "
             "anywhere else it would be silently inert")
+    if config.surface_water_scheme not in ("pond", "clm5"):
+        raise ValueError(
+            f"Unknown MultiLayerLandConfig.surface_water_scheme {config.surface_water_scheme!r}; "
+            "expected 'pond' or 'clm5'.")
+    _water_store = config.surface_water_scheme == "clm5"
+    if _water_store and (
+            not config.thermal.enable_freeze_thaw or config.snow_scheme != "layered"
+            or config.ground_exchange != "clm5" or state.surface_water is None
+            or any(getattr(land_params, k, None) is None
+                   for k in ("saturated_area", "topographic_slope_deg"))):
+        raise ValueError(
+            "surface_water_scheme='clm5' needs soil freeze/thaw, the layered snowpack (which "
+            "takes the water that freezes), ground_exchange='clm5' (whose humidity counts the "
+            "wet part), a state that carries surface_water and land_params with saturated_area "
+            "and topographic_slope_deg")
     _canopy_snow_on = config.canopy_snow is not None
     if _canopy_snow_on and (
             not config.canopy_snow_masking or state.W_canopy_snow is None):
@@ -1004,7 +1026,10 @@ def _step_multilayer_land_impl(
     has_snow = has_existing_snow | has_surviving_fresh_snow
     _partial_cover = layered or _snow_node     # snow weight = cover f, not binary
     _w_ground_snow = f_snow if _partial_cover else has_snow.astype(T_surface.dtype)
-    _L_s_T = latent_heat_sublimation(T_surface)
+    # Temperature the latent heats are taken at (freezing: CLM5's constants).
+    _T_latent = (jnp.full_like(T_surface, constants.T_freeze)
+                 if getattr(config.surface_scheme, "constant_latent_heat", False) else T_surface)
+    _L_s_T = latent_heat_sublimation(_T_latent)
 
     # --- Root distribution and per-layer moisture stress (shared) ---
     theta_r = config.hydraulics.theta_r
@@ -1240,8 +1265,14 @@ def _step_multilayer_land_impl(
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
         _r_dry = _w_bare = _z0_ground = None
         if config.ground_exchange == "clm5":
-            # Snow is saturated, whatever the soil beneath it (qg = f q_sat + (1-f) h_r q_sat).
-            _h_r_top = _h_r_top + (1.0 - _h_r_top) * _w_ground_snow
+            # Snow is saturated, whatever the soil beneath it (qg = f q_sat + (1-f) h_r q_sat);
+            # so is water on the ground.
+            _w_wet = _w_ground_snow
+            if _water_store:
+                _w_wet = jnp.minimum(_w_wet + beside_snow(
+                    covered_fraction(state.surface_water, land_params.topographic_slope_deg),
+                    _w_ground_snow, config.surface_water_smoothing), 1.0)
+            _h_r_top = _h_r_top + (1.0 - _h_r_top) * _w_wet
             _z0_ground = snowy_ground_roughness(snow, config.snow_roughness_width)
             _r_dry = dry_layer_evap_resistance(
                 theta, theta_avail, T_soil, grid, config.hydraulics,
@@ -1292,7 +1323,7 @@ def _step_multilayer_land_impl(
             soil_surface_resistance=_r_dry,
             ground_roughness=_z0_ground,
             ground_emissivity=_eps_ground,
-            ground_latent_heat=surface_latent_heat(T_surface, _w_ground_snow),
+            ground_latent_heat=surface_latent_heat(_T_latent, _w_ground_snow),
         )
         # ... and what the canopy itself brings.
         _standing = lambda p: p if _above is None else p._replace(LAI=_above[0], SAI_dom=_above[1])
@@ -1606,7 +1637,7 @@ def _step_multilayer_land_impl(
     else:
         _cond_ice = _w_ground_snow * _cond
         _cond_liq = _cond - _cond_ice
-    lhflx = lhflx + _cond_liq * charged_latent_heat("two_leaf", T_surface)
+    lhflx = lhflx + _cond_liq * charged_latent_heat("two_leaf", _T_latent)
     if scheme_is_seb:
         lhflx_ground = lhflx
         lhflx_transp = jnp.zeros_like(lhflx)
@@ -1637,7 +1668,7 @@ def _step_multilayer_land_impl(
     # sublimation L_s(T_surface) INSIDE its solve (#1875): SimpleSEB through its
     # L_eff / layered LE_snow, the canopy schemes through the snow weight of their
     # ground charge ``surface_out.L_soil`` = (1-w) L_leaf + w L_s(T_surface).
-    _T_charge = forcing.T_lowest if _lsch == "clm_ml" else T_surface
+    _T_charge = forcing.T_lowest if _lsch == "clm_ml" else _T_latent
     _L_v_T = charged_latent_heat(_lsch, _T_charge)
     # Partial cover (layered pack or snow node): only the snow-covered fraction
     # f of the ground (and of canopy dew) is the pack; the snow-free (1-f) evaporates from the soil.
@@ -1820,6 +1851,8 @@ def _step_multilayer_land_impl(
     # not raw precip, since interception removed the intercepted part upstream.
     max_soil_evap = jnp.maximum(
         extractable_water / dt + infil_rain + melt_rate, 0.0)
+    if _water_store:
+        max_soil_evap = max_soil_evap + state.surface_water * rho_w / dt
     # The canopy's own stores supply the wet-leaf evaporation (phase 2 below), so a
     # frozen or dry root zone does not block it.  It is reserved here, outside the
     # soil cap and the bare/root partition below (whose canopy share excludes it),
@@ -1933,7 +1966,12 @@ def _step_multilayer_land_impl(
         # apparent heat capacity of its start, a 3 mm layer near 0 C takes up far
         # more heat than its ice can use and overshoots by 20-40 K.
         _G0 = G_surface + _sublim_cost
-        T_pack_solved, T_soil_new, _robin_flux = solve_snow_soil_thermal(
+        _standing = None if not _water_store else (
+            state.surface_water,
+            beside_snow(covered_fraction(state.surface_water, land_params.topographic_slope_deg),
+                        f_pack, config.surface_water_smoothing),
+            config.surface_water_smoothing)
+        T_pack_solved, T_soil_new, _robin_flux, *_unfrozen = solve_snow_soil_thermal(
             pack.T, C_s, coeff_s, rb_s, f_pack, T_soil, theta, grid,
             config.hydraulics, config.thermal, _G0, dt,
             surface_conductance=surface_out.surface_conductance,
@@ -1941,7 +1979,7 @@ def _step_multilayer_land_impl(
             skin_ref=surface_out.surface_conductance_T_ref,
             n_substeps=(FINAL_THERMAL_SUBSTEPS
                         if config.thermal.enable_freeze_thaw else 1),
-            return_robin_flux=True)
+            return_robin_flux=True, pond=_standing)
         snow_T_top_excess = jnp.maximum(
             T_pack_solved[:, 0] - constants.T_freeze, 0.0)
         # Ground heat flux the column actually received [W/m^2].  The semi-implicit
@@ -1951,8 +1989,14 @@ def _step_multilayer_land_impl(
         # UP); SH positive up.
         snow_ground_heat_applied = _G0 - _robin_flux
         shflx = shflx + _robin_flux
-        pack, snow_drainage, snow_drainage_heat = snow_phase_and_percolate(
-            pack._replace(T=T_pack_solved), scc)
+        pack = pack._replace(T=T_pack_solved)
+        if _water_store:
+            # What froze joins the pack; its heat of fusion went into the soil row above.
+            _standing_water = _unfrozen[0]
+            _pond_ice = (state.surface_water - _standing_water) * rho_w              # kg/m2
+            pack = snow_add_base_ice(pack, _pond_ice)
+            snow_advected_heat = snow_advected_heat + _pond_ice * constants.L_f  # latent-ok: reference energy definition
+        pack, snow_drainage, snow_drainage_heat = snow_phase_and_percolate(pack, scc)
         snow_drain_sensible = None   # handed to the soil only with freeze/thaw (below)
         # Meltwater leaves the pack base into the soil top (no sensible heat,
         # the same convention as rain infiltration).
@@ -1983,13 +2027,33 @@ def _step_multilayer_land_impl(
                   if config.thermal.enable_freeze_thaw else None)
 
     # --- Richards equation (+ coupled surface ponding cell, #671) ---
+    _pond, _richards = state.surface_water, config.richards
+    if _water_store:
+        # The store decides what enters the soil; what the soil then refuses returns to it.
+        _reaches = (infil_rain + melt_rate) / rho_w
+        _store, flux_top, _overland = surface_water_step(
+            _standing_water, jnp.maximum(_reaches, 0.0),
+            evap_bare / rho_w - jnp.minimum(_reaches, 0.0),
+            infiltration_capacity(config.hydraulics.K_sat, _log_imped, grid.z_interface,
+                                  land_params.saturated_area, config.surface_water_smoothing),
+            land_params.saturated_area, land_params.topographic_slope_deg, _w_ground_snow, dt,
+            config.surface_water_smoothing)
+        _pond, _richards = jnp.zeros_like(_store), _richards._replace(pond_max=jnp.inf)
     richards_out = solve_richards(
         psi, theta, grid,
-        config.hydraulics, config.richards,
+        config.hydraulics, _richards,
         flux_top, sink, dt,
-        surface_water=state.surface_water,
+        surface_water=_pond,
         log_impedance=_log_imped,
     )
+    # Water that entered the soil [kg/m2], past the pond
+    _water_in = None if _pond is None else (
+        flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (
+        richards_out.surface_water - _pond)
+    if _water_store:
+        richards_out = richards_out._replace(
+            surface_water=_store + richards_out.surface_water,
+            runoff_surface=richards_out.runoff_surface + _overland * rho_w)
     # NB (#671): the former "evaporation water budget closure" — a clip of
     # theta_new to [theta_r, theta_sat] — is removed.  It was a non-conservative
     # band-aid for the old infiltration/evap mismatch; theta_from_psi is now
@@ -2059,8 +2123,6 @@ def _step_multilayer_land_impl(
                 # T_freeze reference
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
-            _water_in = (flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (
-                richards_out.surface_water - state.surface_water)     # kg/m2 past the pond
             T_soil_new, _moved_sensible = add_moved_water_heat(
                 T_soil_new, theta, richards_out.theta_new, _water_in, rho_w * dt * sink * dz,
                 snow_drain_sensible, grid, config.hydraulics, config.thermal, dt)
@@ -2494,6 +2556,8 @@ def _step_multilayer_land_impl(
         # snow sublimated SWE that left as vapor (gap 5) — so the vapor mass
         # balances the reported latent heat across BOTH phases.
         surface_mass_flux=sublim_actual + soil_evap + blow_subl - _cond_liq,
+        # Of that, what left snow (pack, drifting, intercepted) at L_s.
+        frozen_mass_flux=sublim_actual + blow_subl + _E_canopy_snow,
         # Land tile does not exchange salt with the ocean directly.
         salt_flux=jnp.zeros(ncol),
         albedo_bands=bands_new,

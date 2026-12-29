@@ -371,7 +371,7 @@ def edmf_turbulence(
     # Surface fluxes as the ED boundary sees them (T-unit heat incl. the
     # latent enthalpy correction; moisture in kg/m^2/s), positive upward.
     sflx_q = surface_moisture_flux(config.surface, lhflx, T_sfc)
-    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q)) / constants.c_pd
+    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
 
     h_pbl = diagnose_pbl_height(T, q_v, u, v, p_full, z_full)
     rho_1 = rho[:, -1]

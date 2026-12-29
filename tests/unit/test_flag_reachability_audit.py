@@ -237,6 +237,8 @@ _STRING_ALTS = {
     "clubb_host_thetal_form": "cam22",
     "clubb_rcm_supersat": "cam21",
     "clubb_hydrometeor_mixing": "cam6",
+    "clubb_levels": "cesm",
+    "clubb_friction_heating": "column",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)

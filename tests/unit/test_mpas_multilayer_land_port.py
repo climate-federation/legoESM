@@ -715,6 +715,17 @@ def test_land_window_payload_roundtrip():
     got = land_window_from_checkpoint(old, 3, n_cells, land_sw_net=True)[0].sw_net
     np.testing.assert_array_equal(
         np.asarray(got), np.asarray(a2s.sw_down) * (1.0 - np.asarray(held[1])))
+    # a file from before the land told which part of its water left ice: recovered
+    # from the latent heat, sublimation and frost alike
+    from legoesm.thermo import surface_latent_heat
+    T, ice = jnp.asarray([250.0, 265.0, 273.0, 285.0, 300.0]), jnp.asarray([1.0, 0.4, 0.0, 0.0, 0.0])
+    E = 1.0e-5 * jnp.asarray([1.0, -2.0, 3.0, 4.0, 5.0])
+    old = {**back, "land_held_T_skin": T, "land_held_evap": E,
+           "land_held_lhflx": surface_latent_heat(T, ice) * E}
+    del old["land_held_evap_frozen"]
+    np.testing.assert_allclose(
+        land_window_from_checkpoint(old, 3, n_cells)[-1][_LAND_HELD_NAMES.index("evap_frozen")],
+        ice * E, rtol=1e-9, atol=1e-18)
     partial = {k: v for k, v in back.items() if k != "land_held_T_skin"}
     with pytest.raises(ValueError, match="incomplete land cadence state"):
         land_window_from_checkpoint(partial, 3, n_cells)

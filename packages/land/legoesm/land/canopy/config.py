@@ -410,6 +410,11 @@ class CanopyConfig(NamedTuple):
     # over the cell's one soil and snow (``CanopyLandParams.tiles``), as in CLM.
     # 1 = the dominant type stands for the cell.  Appended.
     n_plant_types: int = 1
+    # Latent heats of the canopy and of the ground and snow below it: False = those at
+    # the surface's temperature (Kirchhoff, 3 % less at 30 degC than at 0); True = CLM5's
+    # constants, their values at freezing, which are the ones the atmosphere counts
+    # vapour with.  Multilayer land only.  Appended.
+    constant_latent_heat: bool = False
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.
@@ -807,6 +812,10 @@ class CanopyLandParams(NamedTuple):
     # Soot and dust that fall on the column [kg/m2/s], (ncol, 2); None = none.  Read ONLY
     # by the layered snow whose brightness follows from its grains.
     soot_dust_deposition: jax.Array | None = None
+    # Part of the cell whose ground is saturated [-] and its mean slope [deg], (ncol,).  Read
+    # ONLY by ``MultiLayerLandConfig.surface_water_scheme = "clm5"``.
+    saturated_area: jax.Array | None = None
+    topographic_slope_deg: jax.Array | None = None
 
     # ---- Canopy band albedo and leaf emissivity (per-column; optional) ----
     # Snow-free band albedo of the vegetation itself.  When set (with the

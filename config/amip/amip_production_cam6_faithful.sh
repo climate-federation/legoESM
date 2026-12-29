@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CAM-FAITHFUL forcing paths for amip_production_cam6_faithful.yaml: source
 # THIS file instead of amip_production.sh.  It names CAM6's own greenhouse-gas
-# set, ozone, terrain, sea surface and plants, then sources the production launcher, whose
+# set, ozone, terrain, land share, sea surface and plants, then sources the production launcher, whose
 # other paths are unchanged.  The launcher passes paths as flags, which override
 # the deck, so these cannot be deck keys.
 #
@@ -19,6 +19,12 @@
 #   TERRAIN  CESM2's CMIP6 surface height (0.9 x 1.25 degrees, nc3000 PHIS / g),
 #          written as boxes of 0.0625 degrees (campaign folder, December 2026).
 #          sha256 05afb13d1b4913a20593336671ecf3820d2eee412f218ae88cac059a0e9e2ed6
+#   LAND SHARE  the land share CESM2's atmosphere and land run with, what its ocean
+#          model's mask leaves (frac of domain.lnd.fv0.9x1.25_gx1v7.151020.nc, by
+#          scripts/data/build_sftlf_from_surfdata.py --var frac --lat yc --lon xc):
+#          29.30 % of the globe on the 120 km mesh, as in the original.  The surface
+#          file's own share, which production uses, gives 30.74 %.
+#          sha256 a37b350d27af8604a4c04f599fbaa3183b870440d5b79004c0f6b23b0dcfb232
 #   SEA SURFACE  CAM6's sst_HadOIBl_bc_0.9x1.25_1850_2017_c180507.nc (docn stream of
 #          hist_cam6; mid-month values, linear in time as in the original), in degC;
 #          the deck names its variables SST_cpl and ice_cov.  The PCMDI file differs
@@ -29,8 +35,12 @@
 #          restarts by scripts/data/build_cam6_plants_surfdata.py.  Leaf area of a cell
 #          against the original's in July: 0.24 off (rms) instead of 1.45.  The cover is
 #          that of 1979 in every year.  With --deposition: the original's soot and dust of
-#          each month of 1979, which darken the snow.
-#          sha256 686b980d747a05b47b512607acc20afdc791acd43bd93776848879ff9a95129a
+#          each month of 1979, which darken the snow.  With --cover: soil, lakes and ice
+#          sheets of the original's own surface file on its land share, 87.3, 1.8 and 10.9 %
+#          of the land; the ice shelves around Antarctica are ice.
+#          With --slope: its saturated part of the soil by month and its mean slope, for the
+#          water on the ground.
+#          sha256 3dba4ca0539babe29f5ca95f01e86c7b72aac4d5eee5c06ee2e0a994be91081b
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
@@ -39,6 +49,7 @@ CAM6_SST=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sst_HadOIBl_bc_0.
 : "${SST:=${CAM6_SST}}"
 : "${SIC:=${CAM6_SST}}"
 : "${AMIP_SST_OFFSET:=273.15}"
-: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_deposition.nc}"
+: "${AMIP_LAND_MASK:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sftlf_cesm_fv0.9x1.25_gx1v7.nc}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_coverwet.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"

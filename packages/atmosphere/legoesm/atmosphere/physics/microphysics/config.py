@@ -1441,6 +1441,12 @@ class MorrisonConfig(NamedTuple):
     # when the limiter is inactive; legoESM does not, so this factor moves
     # mixed-phase ice less than it does in CAM.
     mg2_berg_eff_factor: float = 1.0
+    # What MG2 works with inside CAM6 (APPENDED AT THE TUPLE END, positional ABI): the
+    # density p/(R_d T) without the vapour (micro_mg2_0.F90:886) on the layer's own mass
+    # dp/g, and new crystals that keep their number where the vapour limits their mass
+    # (:1591-1621).  False (default) = the density with the vapour, and number and mass
+    # limited alike (user decision 2026-10-21, S10.6 10a).  CAM6 MG2 mode only.
+    mg2_cam_inputs: bool = False
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1756,6 +1762,7 @@ def apply_microphysics_experiment_flags(
     morrison_cirrus_number_cap: str | None = None,
     thompson_aerosol: ThompsonAerosolConfig | None = None,
     thompson: ThompsonConfig | None = None,
+    morrison_mg2_cam_inputs: bool | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -2007,6 +2014,15 @@ def apply_microphysics_experiment_flags(
                 f"scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(
             mg2_snow_accretes_rain=morrison_mg2_snow_accretes_rain)
+    if morrison_mg2_cam_inputs is not None:
+        if not isinstance(morrison_mg2_cam_inputs, bool):
+            raise TypeError("morrison_mg2_cam_inputs must be a bool, got "
+                            f"{morrison_mg2_cam_inputs!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_mg2_cam_inputs is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(mg2_cam_inputs=morrison_mg2_cam_inputs)
     if morrison_cirrus_mixed_phase_standin is not None:
         if morrison_cirrus_mixed_phase_standin not in CIRRUS_MIXED_PHASE_STANDINS:
             raise ValueError(
