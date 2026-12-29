@@ -150,7 +150,7 @@ class MPAS:
             dcmip25_tc1_init_mpas)
         self.mesh = m = create_voronoi_mesh(
             a.size or 5, **({"omega": 0.0} if a.ic == "rest" else {}))
-        cfg = {"n_acoustic_substeps": 10, "sponge_coeff": 0.0,
+        cfg = {"n_acoustic_substeps": 12, "sponge_coeff": 0.0,
                **_config_kwargs(a.set)}
         s, self.hc, self.tm, base = dcmip25_tc1_init_mpas(
             m, n_levels=a.nlev, params={"mountain_height": 0.0, "u0": a.u0})
