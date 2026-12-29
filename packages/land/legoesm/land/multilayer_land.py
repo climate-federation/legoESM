@@ -2986,8 +2986,9 @@ def soil_log_liquid_conduction(
 
     ``(2 b + 3) ln(theta_liq / theta)`` after Clapp and Hornberger, as CLM5
     (SoilWaterMovementMod.F90), where ice does not count as water that conducts.
-    KNOWN DIFFERENCE: CLM5 takes the suction from the liquid alone too, which draws
-    water towards freezing soil; here the suction is that of all water.
+    KNOWN DIFFERENCES: CLM5 takes the suction from the liquid alone too, which draws
+    water towards freezing soil; here the suction is that of all water.  Between layers
+    CLM5 takes K at the mean saturation, the solver here the geometric mean of both K.
     """
     liq, _ = liquid_water_content(T_soil, theta, config.thermal)
     return ((2.0 * config.hydraulics.b_ch + 3.0)
