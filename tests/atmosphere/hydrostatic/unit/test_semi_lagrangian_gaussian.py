@@ -9,10 +9,17 @@ from legoesm.atmosphere.dynamics.gcm.semi_lagrangian_gaussian import (
     _sample,
     carried,
     departure_points,
+    forces,
     level_shift,
     semi_lagrangian_step,
+    vertical_motion,
 )
-from legoesm.grids.gaussian import create_gaussian_grid
+from legoesm.grids.gaussian import (
+    create_gaussian_grid,
+    sh_synthesis_3d,
+    uv_from_vordiv_3d,
+    vordiv_from_uv_3d,
+)
 from legoesm.grids.vertical import create_hybrid_coordinate, pressure_from_hybrid
 
 from legoesm import constants
@@ -121,6 +128,17 @@ def test_without_the_forces_the_steady_flow_turns():
     assert float(jnp.abs(out["v"]).max()) > 5.0
 
 
+def test_the_forces_balance_a_steady_flow():
+    """What pressure and Coriolis leave over keeps the air on its circle of latitude."""
+    grid = create_gaussian_grid(42)
+    state = _steady(grid, 4)
+    east, north = forces(grid, _levels(4), state, DT, jnp.zeros((grid.n_lat, grid.n_lon)))
+    lat = np.asarray(grid.lat)[:, None, None]
+    want = DT * 30.0**2 * np.cos(lat) * np.sin(lat) / grid.radius
+    np.testing.assert_allclose(north, np.broadcast_to(want, north.shape), atol=1e-4 * want.max())
+    assert np.abs(np.asarray(east)).max() < 1e-4 * want.max()
+
+
 def test_forces_act_at_large_scales_only():
     """A temperature wave of degree 30 in the forecast pushes the wind only if asked to."""
     grid = create_gaussian_grid(42)
@@ -168,6 +186,44 @@ def test_the_level_of_origin_has_the_derivative_of_the_solution():
     check_grads(found, (theta, theta + 3.0), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6)
     mixed = jnp.array([330.0, 320.0, 310.0, 301.0, 300.0, 300.0, 300.0, 300.4])
     assert float(jnp.abs(rate(mixed, 0.3)).max()) < 1.0 / 0.15 + 1e-6
+
+
+def test_vertical_motion_follows_from_the_wind():
+    """Air gathers below and leaves above one half of the globe: it rises and cools there.
+    The mass flux is compared with the divergence of the layers' mass transport."""
+    grid, n = create_gaussian_grid(42), 6
+    levels, one = _levels(n), jnp.ones((grid.n_lat, grid.n_lon))
+    at = int(np.flatnonzero((np.asarray(grid.ls) == 1) & (np.asarray(grid.ms) == 0))[0])
+    hat = jnp.zeros((grid.ls.size, n), complex).at[at].set(-1e-4 * np.linspace(1.0, -1.0, n))
+    u, v = (a / grid.cos_lat[:, None, None] for a in uv_from_vordiv_3d(grid, 0.0 * hat, hat))
+    ps = 1e5 * (1.0 + 0.02 * grid.cos_lat[:, None] * jnp.cos(jnp.asarray(grid.lon))[None])
+    exner = (pressure_from_hybrid(levels, ps) / constants.p_ref) ** (constants.R_d / constants.c_pd)
+    theta = one[..., None] * jnp.linspace(400.0, 290.0, n)
+    q = one[..., None] * jnp.linspace(0.0, 1e-2, n)
+    got = vertical_motion(grid, levels, dict(ps=ps, u=u, v=v, t=theta * exner, q=q), DT)
+    warmer, gathered = got["t"], got["ps"]
+
+    edges = np.asarray(pressure_from_hybrid(levels, ps, full=False))
+    dp = np.diff(edges, axis=-1)
+    parts = vordiv_from_uv_3d(grid, jnp.cumsum(u * dp, -1), jnp.cumsum(v * dp, -1))
+    out = np.asarray(sh_synthesis_3d(grid, parts[1]))
+    np.testing.assert_allclose(gathered, -DT * out[..., -1], atol=1e-6 * DT * np.abs(out).max())
+    share = np.asarray(levels.B_half)
+    down = share * out[..., -1:] - np.concatenate([0.0 * out[..., :1], out], -1)
+    assert np.abs(down[..., [0, -1]]).max() < 1e-9 * np.abs(down).max()
+    came = np.arange(n) - DT * (down[..., :-1] + down[..., 1:]) / (2.0 * dp)     # its level
+    assert 0.3 < np.abs(came - np.arange(n)).max() < 4.0
+    for k, f, by in (("t", theta, exner), ("q", q, 1.0), ("u", u, 1.0), ("v", v, 1.0)):
+        for i, j in ((5, 3), (30, 60), (50, 100)):
+            now = np.asarray(f)[i, j]
+            want = (np.interp(came[i, j], np.arange(n), now) - now) * np.broadcast_to(by, f.shape)[i, j]
+            np.testing.assert_allclose(got[k][i, j], want, atol=1e-6 * np.abs(want).max())
+    fast = vertical_motion(grid, levels, dict(ps=ps, u=1e3 * u, v=1e3 * v, t=theta * exner, q=q), DT)
+    assert np.abs(np.asarray(fast["t"] / exner)).max() <= float(theta.max() - theta.min())
+    rises = down[..., n // 2] < 0.0
+    assert rises.any() and (~rises).any()
+    assert (np.asarray(warmer)[rises].sum(-1) < 0.0).all()
+    assert (np.asarray(warmer)[~rises].sum(-1) > 0.0).all()
 
 
 def test_gradients():

@@ -54,12 +54,13 @@ def test_stage2_transport_hook_is_default_inert() -> None:
     ).stage2_tracer_transport_override is target
 
 
-def test_production_cen2_call_selects_certified_nemo_storage(monkeypatch) -> None:
+def test_production_cen2_call_fits_the_model_function(monkeypatch) -> None:
     sentinel = object()
+    signature = inspect.signature(GATE.model_module._nemo_cen2_tracer_rhs)
 
     def fake_cen2(*args, **kwargs):
-        assert len(args) == 7
-        assert kwargs == {"_certified_nemo_storage": True}
+        signature.bind(*args, **kwargs)
+        assert args == tuple(range(7))
         return sentinel
 
     monkeypatch.setattr(
