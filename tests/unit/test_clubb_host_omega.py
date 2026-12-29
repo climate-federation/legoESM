@@ -224,9 +224,9 @@ def _record_core(monkeypatch):
     return seen
 
 
-def test_mpas_lane_flag_hands_clubb_the_continuity_omega(monkeypatch):
-    """Flag on: the MPAS bridge passes the closed-continuity omega of the edge
-    winds (the driver's wap diagnostic), and CLUBB's wm is CAM's map of it."""
+def test_mpas_lane_flag_hands_clubb_the_pressure_velocity(monkeypatch):
+    """Flag on: the MPAS bridge passes the pressure velocity of the edge winds,
+    and CLUBB's wm is CAM's map of it."""
     from legoesm.atmosphere.physics.turbulence.integration import (
         _make_mpas_turbulence, mpas_host_omega)
     mesh, sigma, state, tc, ps = _mpas_setup(True)
@@ -322,14 +322,15 @@ def test_host_omega_refused_where_it_would_be_inert():
 
 
 @pytest.mark.parametrize("hybrid", [False, True])
-def test_host_omega_is_the_dycores_flux_form_continuity(hybrid):
+def test_host_omega_is_the_dycores_continuity_and_the_wind_across_the_levels(hybrid):
     """Over a non-uniform surface pressure the advective div(u) dp and the
     dycore's flux-form div(u dp_edge) differ; the host omega's implied surface
-    pressure tendency equals the MPAS dycore's own."""
+    pressure tendency equals the MPAS dycore's own.  To it comes v . grad p,
+    here cell by cell from the pressure steps across the cell's edges."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig, mpas_model_tendencies)
     from legoesm.atmosphere.physics.turbulence.integration import (
-        mpas_flux_form_continuity)
+        mpas_flux_form_continuity, mpas_host_omega)
     from legoesm.grids.vertical import create_hybrid_coordinate
     mesh, sigma, state, _, _ = _mpas_setup(True)
     if hybrid:
@@ -349,3 +350,13 @@ def test_host_omega_is_the_dycores_flux_form_continuity(hybrid):
     ref = np.asarray(tend.dp_s_dt.data)
     assert np.max(np.abs(np.asarray(dps) - ref)) <= 1e-6 * np.max(np.abs(ref))
     assert np.all(np.isfinite(np.asarray(omega)))
+
+    want, u, ps = np.zeros(omega.shape), np.asarray(state.u.data), np.asarray(ps)
+    p = np.asarray(sigma.pressure_at_full(state.p_s.data))
+    for edge, (a, b) in enumerate(np.asarray(mesh.cellsOnEdge).T):        # the normal points from a to b
+        step = 0.5 * float(mesh.dvEdge[edge]) * u[edge] * (p[b] - p[a])
+        want[a] += step / float(mesh.areaCell[a])
+        want[b] += step / float(mesh.areaCell[b])
+    got = np.asarray(mpas_host_omega(state, mesh, sigma)) - np.asarray(omega)
+    assert np.max(np.abs(want)) > 0.01 * np.max(np.abs(np.asarray(omega)))     # 5 % on this mesh
+    np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-6 * np.max(np.abs(want)))
