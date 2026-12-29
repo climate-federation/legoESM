@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from legoesm.land.carbon import init_carbon_state
+from legoesm.land.carbon.global_init import with_fitted_parameters
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts/run'))
@@ -118,6 +119,21 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
     # Every layer receives a gradient although all outputs are still at the defaults.
     grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x))))(net)
     T.assert_no_inert({jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(grad)})
+
+
+def test_a_run_reads_the_file_that_the_fit_writes(tmp_path):
+    world, default = World(None), T.CarbonConfig()
+    x = T.static_predictors(world.lat, world.lon, jnp.asarray(world.pft), world.n_pft)
+    start = T.init_network(x.shape[1], key=jax.random.PRNGKey(4))
+    fitted = jax.tree.map(lambda a: 1.5 * a, start)
+    T.save_parameters(tmp_path / 'parameters.npz', world, fitted, start, 7, np.arange(3))
+    values, degrees = T.place_values(fitted, start, x)['parameters'], [np.rad2deg(np.asarray(v)) for v in (world.lat, world.lon)]
+    fixed, _ = with_fitted_parameters(default, tmp_path / 'parameters.npz', *degrees)
+    yearly, _ = with_fitted_parameters(default, tmp_path / 'parameters.npz', *degrees, main_type=np.stack([world.pft, 0 * world.pft]))
+    for name in T.PARAMETERS:
+        d = getattr(default, name)
+        np.testing.assert_allclose(getattr(fixed, name), np.where(world.vegetated, values[name], d), rtol=1e-12)
+        np.testing.assert_allclose(getattr(yearly, name), [np.where(world.pft == 1, values[name], d), np.full(N, d)], rtol=1e-12)
 
 
 def test_series_move_on_by_one_year_and_never_collide():
