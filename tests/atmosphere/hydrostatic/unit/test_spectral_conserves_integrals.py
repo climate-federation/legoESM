@@ -155,6 +155,37 @@ def test_semi_implicit_step_keeps_an_fp32_state_fp32(deck, substeps):
     assert mass < 3 * 5.5e-7 and energy < 1e-7, (mass, energy)
 
 
+def test_an_fp32_state_stores_the_energy_and_momentum_it_is_given(deck):
+    """Each level rounds its mean temperature and its rotation on its own; what one
+    drops, the next takes.  Left is what the top one drops, an eighth of the air."""
+    grid, sigma, start = deck
+    fp32 = jax.tree.map(lambda x: x.astype(
+        jnp.complex64 if jnp.iscomplexobj(x) else jnp.float32), start)
+    base = pe.integrals(fp32, grid, sigma)
+    air = float(jnp.sum(grid.grid_area * grid.radius * grid.cos_lat[:, None])) * 1e5
+    top = [0.5 * np.spacing(np.abs(np.float32(x[mode, 0].real))) for x, mode in (
+        (fp32.T_hat.data, 0),
+        (fp32.vor_hat.data, int(np.argmax((np.asarray(grid.ls) == 1) & (np.asarray(grid.ms) == 0)))))]
+    inertia, mass = (float(x[0]) for x in pe._sums(fp32, grid, sigma, constants.c_pd)[-2:])
+    bound = (top[0] / np.sqrt(4 * np.pi) * constants.c_pd * mass / float(base[1]),
+             top[1] / pe._VOR_HAT_OF_TURN * inertia / air)
+    miss = []
+    for k in range(12):         # warmer by k/7 of 1e-6, faster by k/7 of 1e-3 m/s
+        want = (base[0], base[1] * (1 + 1e-6 * k / 7), base[2] + 1e-3 * k / 7 * air)
+        got = pe.integrals(pe.with_integrals(fp32, want, grid, sigma), grid, sigma)
+        miss.append((abs(float(got[1] / want[1]) - 1), abs(float(got[2] - want[2])) / air))
+    energy, wind = np.max(miss, axis=0)
+    print(energy, wind, bound)
+    assert energy < 1.01 * bound[0] and wind < 1.01 * bound[1], (energy, wind, bound)
+
+
+def test_the_stored_change_is_differentiable():
+    x = jnp.asarray(np.linspace(700.0, 900.0, 6)[None] + 0j, jnp.complex64)
+    w = jnp.asarray([0.02, 0.1, 0.2, 0.3, 0.2, 0.18])
+    grad = jax.grad(lambda c: jnp.sum(w * pe._add_to_levels(x, 0, c, w)[0].real))(0.3)
+    np.testing.assert_allclose(grad, jnp.sum(w), rtol=1e-6)
+
+
 @pytest.mark.parametrize("implicit", [False, True])
 def test_without_frictional_heating_the_energy_is_lost(deck, implicit):
     """The flag means the same for the explicit and the implicit diffusion."""

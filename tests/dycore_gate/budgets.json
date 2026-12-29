@@ -102,7 +102,7 @@
     "mass_rel_max": 1.9685327180232597e-15,
     "energy_rel_max": 1.2106340632316255e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-    "variant": "T21L8 cfg=f10ec81588"
+    "variant": "T21L8 cfg=1d670aad65"
    },
    "note": "energy c_p T + K + phi_s p_s: the core returns the work on its moving top as heat, so it is constant; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -310,7 +310,7 @@
     "mass_rel_max": 3.881401877914853e-15,
     "energy_rel_max": 3.6202825106233635e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-    "variant": "T21L20 cfg=5ae3013e56"
+    "variant": "T21L20 cfg=6b18c03811"
    },
    "note": "exact dry total energy, closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -427,7 +427,7 @@
     "mass_rel_max": 1.3609196490273654e-15,
     "energy_rel_max": 1.0106866995494704e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
-    "variant": "T30L8 cfg=f6e73ed1ee"
+    "variant": "T30L8 cfg=10de0a82ad"
    },
    "note": "energy c_p T + K + phi_s p_s with a top at zero pressure, exact; closed since 2026-12-26, before 5.0e-10 at rest and 1.5e-6 with wind; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
    "source_sink": "Mass and energy: round-off; their global integrals are carried beside the state and hold the mean of ln p_s and of T. Friction and damping are returned as heat."

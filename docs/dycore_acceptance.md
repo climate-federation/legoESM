@@ -1004,9 +1004,17 @@ diagnostics; see "Known debt"):
   had a trend in energy, both FIXED: ICON 4.4e-6 (0.08 W/m2) to 1.9e-8, by a heat
   formula without bias and the slot `heat_lo` for heat that theta_v and exner cannot
   hold; the cube's non-hydrostatic core 1.7e-7 (1.4 mW/m2) to below 1e-9, by taking
-  the starting energy from the stored temperature.  SPEEDY flickers by 2e-8 per step,
-  the last digit of its global mean temperature, and stands at 1e-7 after 160 steps:
-  no trend found, declared.  The others: 7e-11 to 1.3e-8.
+  the starting energy from the stored temperature.  The others: 7e-11 to 1.3e-8, but
+  for the two spectral hydrostatic cores, FIXED 2026-12-29: each level rounded its mean
+  temperature and its rotation on its own; now each hands what its storage drops to the
+  next, from the ground up, and only the top level's rest is lost.  160 steps with wind:
+
+  | core | energy before | after | momentum before | after |
+  |---|---|---|---|---|
+  | SPEEDY | 3.6e-7 | 1.1e-8 | 2.1e-6 m/s | 7.1e-8 m/s |
+  | spectral hydrostatic | 3.2e-7 | 3.4e-8 | 3.4e-6 m/s | 4.0e-7 m/s |
+
+  Their mass still rounds with the one coefficient that holds it (1e-7 and 2e-7).
 - fp32 and fp64 on a GPU (RTX 5090 laptop, all 56 runs of the gate, fixers off),
   measured 2026-12-28 against the limits, which come from the CPU.  All fp64 runs
   pass.  In fp32 two numbers exceed their limit; the limits stay.

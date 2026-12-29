@@ -49,7 +49,7 @@ from legoesm.core.conservation import (
     shift_ps_keep_tracer_mass,
 )
 from legoesm.core.field import Field
-from legoesm.core.precision import match_leaf_dtypes
+from legoesm.core.precision import match_leaf_dtypes, round_to
 from legoesm.core.sponge import sigma_sponge_taper
 from legoesm.core.state import HOST_OMEGA_FORCING_KEY, HydrostaticState
 from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
@@ -1896,7 +1896,15 @@ def return_damping_loss(pre, post, grid, sigma_coord, c_p=constants.c_pd,
 def integrals(state, grid, sigma_coord, c_p=constants.c_pd):
     """``(mass, energy, spin)``, in fp64: the integrals over the sphere of
     ``p_s``, of the total energy ``sum_k dp_k (c_p T + K) + phi_s p_s`` and of
-    the absolute axial angular momentum ``sum_k dp_k (r u + Omega r^2)``."""
+    the absolute axial angular momentum ``sum_k dp_k (r u + Omega r^2)``, less
+    that of ``p_ref`` of air at rest: the planet turns at 465 m/s, and the last
+    digits of its share hid the wind's (1e-12 m/s in 20 steps)."""
+    return _sums(state, grid, sigma_coord, c_p)[:3]
+
+
+def _sums(state, grid, sigma_coord, c_p):
+    """:func:`integrals`, then of each level the angular momentum of its wind,
+    its moment of inertia and its air."""
     wide = jax.tree.map(lambda x: x.astype(jnp.complex128),
                         state._replace(tracers=None))
     cos = grid.cos_lat[:, None, None]
@@ -1908,8 +1916,12 @@ def integrals(state, grid, sigma_coord, c_p=constants.c_pd):
     arm = grid.radius * cos
     energy = (jnp.sum(dp * (c_p * T + 0.5 * (u * u + v * v)), axis=-1)
               + sh_synthesis(grid, wide.phis_hat.data) * p_s)
-    spin = jnp.sum(dp * arm * (u + grid.omega * arm), axis=-1)
-    return tuple(jnp.sum(grid.grid_area * x) for x in (p_s, energy, spin))
+    planet = grid.omega * arm[..., 0] ** 2 * (jnp.sum(dp, axis=-1) - constants.p_ref)
+    air = grid.grid_area[..., None] * dp
+    wind, inertia, air = (jnp.sum(x, axis=(0, 1))
+                          for x in (air * arm * u, air * arm ** 2, air))
+    mass, energy, planet = (jnp.sum(grid.grid_area * x) for x in (p_s, energy, planet))
+    return mass, energy, jnp.sum(wind) + planet, wind, inertia, air
 
 
 def integral_rates(state, tend, grid, sigma_coord, c_p=constants.c_pd):
@@ -1947,9 +1959,10 @@ def advance_with_integrals(state, tendency_fn, dt, grid, sigma_coord,
     def rates(s, tend):
         if forced:
             return integral_rates(s, tend, grid, sigma_coord)
-        # :func:`_without_sources`: known without a transform of the tendency
+        # :func:`without_mass_source` and :func:`_without_sources`: known
+        # without a transform of the tendency
         p_s = jnp.exp(sh_synthesis(grid, s.lnps_hat.data))
-        return (mass_rate(s, tend, grid), jnp.zeros(()),
+        return (jnp.zeros(()), jnp.zeros(()),
                 mountain_torque(s.phis_hat.data, p_s, grid))
 
     totals = integrals(state, grid, sigma_coord)
@@ -1994,18 +2007,38 @@ def with_integrals(state, target, grid, sigma_coord, c_p=constants.c_pd):
     products of them and do not follow."""
     mass, energy, spin = target
     state = with_mass(state, mass, grid)
-    arm = grid.radius * grid.cos_lat[:, None, None]
-    dp = layer_mass(state, grid, sigma_coord)
-    inertia = jnp.sum(grid.grid_area[..., None] * dp * arm ** 2)
-    turn = (spin - integrals(state, grid, sigma_coord, c_p)[2]) / inertia
-    vor_hat = state.vor_hat.data
-    state = state._replace(vor_hat=state.vor_hat.replace(
-        data=_with_rotation(vor_hat, turn, grid)))
-    warm = (energy - integrals(state, grid, sigma_coord, c_p)[1]) / (
-        c_p * jnp.sum(grid.grid_area[..., None] * dp))
-    T_hat = state.T_hat.data
-    return state._replace(T_hat=state.T_hat.replace(data=T_hat.at[0].add(
-        (warm * math.sqrt(4.0 * math.pi)).astype(T_hat.dtype))))
+    _, e, now, wind, inertia, air = _sums(state, grid, sigma_coord, c_p)
+    old = state.vor_hat.data
+    vor_hat = _with_rotation(old, (spin - now) / jnp.sum(inertia), grid, inertia)
+    # the energy of that rotation, as stored: no second pass over the grid
+    turn = jnp.sum(jnp.real(vor_hat - old), axis=0).astype(e.dtype) / _VOR_HAT_OF_TURN
+    e = e + jnp.sum(turn * (wind + 0.5 * turn * inertia))
+    warm = (energy - e) / (c_p * jnp.sum(air))
+    return state._replace(
+        vor_hat=state.vor_hat.replace(data=vor_hat),
+        T_hat=state.T_hat.replace(data=_add_to_levels(
+            state.T_hat.data, 0, warm * math.sqrt(4.0 * math.pi), air)))
+
+
+def _add_to_levels(x_hat, mode, change, weight):
+    """``x_hat`` plus the real ``change`` of the coefficient ``mode`` on every
+    level, keeping ``sum_k weight_k x_k``: an fp32 coefficient (the mean
+    temperature, 250 K) rounds each level on its own, 1e-8 of the energy a step.
+    What the storage drops of a level goes to the next, from the ground up; lost
+    is what the top level drops."""
+    if jnp.finfo(x_hat.dtype).dtype == jnp.finfo(change.dtype).dtype:
+        return x_hat.at[mode].add(change)
+
+    def store(dropped, level):
+        x, w = level
+        x = x + dropped / w
+        kept = round_to(x, x_hat.real.dtype)
+        return (x - kept) * w, kept
+    wide = x_hat[mode].real.astype(change.dtype) + change
+    kept = jax.lax.scan(store, jnp.zeros((), change.dtype),
+                        (wide, weight.astype(change.dtype)), reverse=True,
+                        unroll=wide.shape[0])[1]
+    return x_hat.at[mode].set(kept.astype(x_hat.dtype))
 
 
 def _without_sources(state, dvor_hat, ddiv_hat, dT_hat, dlnps_hat,
@@ -2051,13 +2084,20 @@ def _layer_sums(x_hat, weight, grid):
     return grid.radius ** 2 * jnp.sum(twice * jnp.real(jnp.conj(w_hat) * x_hat), axis=0)
 
 
-def _with_rotation(vor_hat, turn, grid):
+# Vorticity of a solid-body rotation: 2 turn sin(lat), and sin(lat) is the coefficient
+# sqrt(4 pi / 3) of the mode (1, 0).
+_VOR_HAT_OF_TURN = 2.0 * math.sqrt(4.0 * math.pi / 3.0)
+
+
+def _with_rotation(vor_hat, turn, grid, inertia=None):
     """``vor_hat`` plus a solid-body rotation at the rate ``turn`` [1/s] (per
-    layer or one for all): vorticity ``2 turn sin(lat)``, and ``sin(lat)`` is
-    the coefficient ``sqrt(4 pi / 3)`` of the mode (1, 0)."""
+    layer or one for all), :data:`_VOR_HAT_OF_TURN`.  With the ``inertia``
+    of the layers their momentum outlives the storage (:func:`_add_to_levels`)."""
     axis = jnp.nonzero((grid.ls == 1) & (grid.ms == 0), size=1)[0][0]
-    return vor_hat.at[axis].add(
-        (2.0 * turn * math.sqrt(4.0 * math.pi / 3.0)).astype(vor_hat.dtype))
+    change = turn * _VOR_HAT_OF_TURN
+    if inertia is not None:
+        return _add_to_levels(vor_hat, axis, change, inertia)
+    return vor_hat.at[axis].add(change.astype(vor_hat.dtype))
 
 
 def global_dry_mass(grid, lnps_hat) -> jnp.ndarray:
@@ -2145,13 +2185,6 @@ def lnps_mass_rate(lnps_hat, dlnps_hat, grid):
     return jnp.sum(grid.grid_area
                    * jnp.exp(sh_synthesis(grid, lnps_hat.astype(wide)))
                    * sh_synthesis(grid, dlnps_hat.astype(wide)))
-
-
-def mass_rate(state, tend, grid):
-    """Rate of :func:`quadrature_mass` [Pa m^2 / s] under the tendency
-    ``tend`` at ``state``: zero for the dynamics, the water that enters and
-    leaves the air for the physics."""
-    return lnps_mass_rate(state.lnps_hat.data, tend.lnps_hat.data, grid)
 
 
 def without_mass_source(lnps_hat, dlnps_hat, grid):
