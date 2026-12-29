@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import jax
@@ -92,6 +93,8 @@ def test_a_linear_change_is_found_and_fits_are_added_to_a_file(pairs, tmp_path, 
     second = missed(2)
     assert max(second.values()) < 0.03, second
     assert "fit 1," not in capsys.readouterr().out.split("[FIT] 1 fits in")[1]
+    with pytest.raises(SystemExit, match="other settings"):
+        fitter.main([*common, "--fits", "3", "--held-out", "11"])
 
 
 def test_own_starts_begin_at_a_forecast_and_end_at_the_core(pairs, tmp_path, monkeypatch):
@@ -124,46 +127,87 @@ def test_own_starts_begin_at_a_forecast_and_end_at_the_core(pairs, tmp_path, mon
         found = [b for a, b in seen if np.allclose(a, start, rtol=1e-5, atol=1e-5)]
         assert len(found) == 1 and np.allclose(found[0], 1.01 * y, rtol=1e-6)
     assert len(seen) >= len(stores) + 3
-    with pytest.raises(SystemExit, match="go together"):
+    with pytest.raises(SystemExit, match="need --forecasts-by"):
         fitter.main([*common, "--out", str(out), "--own-starts", str(on)])
 
 
-def test_noise_has_the_variance_asked_for_and_the_fit_removes_it(pairs, tmp_path):
+def test_what_begins_at_one_date_is_on_one_side(pairs, tmp_path, monkeypatch):
+    """A pair, its continuation and the own start between them share states."""
     root, static, _ = pairs
-    grid, stores = trainer.make_grid(static, "single", True), trainer.split_stores(root)["train"]
+    on, stores = tmp_path / "on", trainer.split_stores(root)["train"]
+    on.mkdir()
+    (on / "grid_static.npz").write_bytes((root / "grid_static.npz").read_bytes())
+    for p in stores[:30]:
+        (on / p.name).symlink_to(p)
+    _errors(tmp_path / "first.npz", static)
+    parts, real = [], fitter.normal_equations
+    monkeypatch.setattr(fitter, "normal_equations", lambda grid, guess, samples, *a, **k: (
+        parts.append((samples, k["seed"])), real(grid, guess, samples, *a, **k))[1])
+    fitter.main(["--data", str(root), str(on), "--carry-hours", "3", "--held-out", "12", "--fits", "1", "--out",
+                 str(tmp_path / "fits.npz"), "--own-starts", str(on), "--forecasts-by", str(tmp_path / "first.npz")])
+    (held, a), (used, b) = parts
+    assert a != b and len(held) + len(used) == len(stores) + 60     # pairs, continuations, own starts
+    names = [{store.name for store, _ in part} for part in (held, used)]
+    assert len(names[0]) == 12 and not names[0] & names[1]
+    wrong = dict(static, surface_height_m=static["surface_height_m"] + 1.0)
+    np.savez(on / "grid_static.npz", **wrong)
+    with pytest.raises(SystemExit, match="one grid"):
+        fitter.main(["--data", str(root), "--carry-hours", "3", "--held-out", "12", "--out", str(tmp_path / "b.npz"),
+                     "--own-starts", str(on), "--forecasts-by", str(tmp_path / "first.npz")])
+
+
+def test_noise_has_the_variance_asked_for():
+    from legoesm.grids.gaussian import create_gaussian_grid
+    grid = create_gaussian_grid(6, dealiasing="quadratic")
     size = int(grid.ls.max()) + 1
     want = np.random.default_rng(2).uniform(1.0, 3.0, (size, 1 + 5 * KM)) ** 2
-    want[0, 1 + 3 * KM:] = 0.0                              # a wind has no mean part
     rows = np.where(np.asarray(grid.ms) > 0, 2.0, 1.0)[:, None]
-    draw = jax.jit(lambda k: jnp.abs(trainer.change_coefficients(grid, 0.0 * z, trainer.random_state(
-        grid, k, jnp.sqrt(want).astype(jnp.float32)))) ** 2 * rows)
-    z = jnp.zeros((grid.n_lat, grid.n_lon, 1 + 6 * KM), jnp.float32)
+    zero = jnp.zeros((grid.n_lat, grid.n_lon, 1 + 6 * KM))
+    draw = jax.jit(lambda k: jnp.abs(trainer.change_coefficients(
+        grid, zero, trainer.random_state(grid, k, jnp.sqrt(want)))) ** 2 * rows)
     power = sum(jax.ops.segment_sum(draw(k), grid.ls, size) for k in jax.random.split(jax.random.PRNGKey(0), 400))
     got = power / (400 * (2.0 * np.arange(size) + 1.0))[:, None]
     np.testing.assert_allclose(got[1:], want[1:], rtol=0.25)
+    np.testing.assert_allclose(got[0, :1 + 3 * KM], want[0, :1 + 3 * KM], rtol=0.35)
+    assert not got[0, 1 + 3 * KM:].any()                    # a wind has no mean part
 
-    # fits of a change that is linear: the noise is taken out of the next state
-    on, first, out = tmp_path / "on", tmp_path / "first.npz", tmp_path / "fits.npz"
-    on.mkdir()
-    (on / "grid_static.npz").write_bytes((root / "grid_static.npz").read_bytes())
-    for p in stores[:20]:
-        y = trainer.load_pair(p)[1]
-        d = _true_change(trainer.make_grid(static, "double", True), trainer.unpack_native(y.astype(np.float64)))
-        then = y + np.concatenate([d["ps"][..., None], *(d[k] for k in ("u", "v", "t", "delz", "w", "q"))], -1)
-        xr.Dataset({k: (("lat", "lon", "channel"), a.astype(np.float32)) for k, a in (("x", y), ("y", then))},
-                   attrs={"hours": 3.0}).to_zarr(str(on / p.name))
-    common = ["--data", str(root), "--carry-hours", "3", "--held-out", "12", "--fits", "1"]
-    fitter.main([*common, "--out", str(first)])
-    x, y = trainer.load_pair(stores[-1])
-    warm = np.zeros_like(x)
-    warm[..., 1 + 2 * KM:1 + 3 * KM] = 1e-3 * np.random.default_rng(3).normal(size=(*x.shape[:2], KM))
+
+def _errors(path, static):
+    """Fits by hand: small random weights, so that every forecast is a little wrong."""
+    size, n = int(trainer.make_grid(static, "single", True).ls.max()) + 1, 5 + 11 * KM
+    fields = lambda ps, t, delz, q, rest: np.r_[ps, np.repeat([t, delz, q], KM), np.full(3 + 8 * KM, rest)]  # noqa: E731
+    np.savez(path, settings=json.dumps({"carry_hours": 3.0}), mean=fields(9.5e4, 260.0, -3000.0, 0.0, 0.0),
+             scale=fields(1e3, 10.0, 50.0, 1.0, 10.0),
+             fit_1=1e-4 * np.random.default_rng(4).normal(size=(size, 1 + 5 * KM, 2 * n)).astype(np.float32))
+
+
+def test_a_fit_with_noise_removes_what_real_starts_never_show(pairs, tmp_path):
+    """All pairs are dry.  Humidity from a forecast's error is met by no real start: only
+    the noise teaches the fit to take it out."""
+    root, static, _ = pairs
+    even = tmp_path / "even"
+    even.mkdir()
+    (even / "grid_static.npz").write_bytes((root / "grid_static.npz").read_bytes())
+    for p in trainer.split_stores(root)["train"][:40]:
+        with xr.open_zarr(p) as d:
+            x, y = (d[k].values.copy() for k in ("x", "y"))
+        x[..., -KM:] = y[..., -KM:] = 0.0
+        xr.Dataset({k: (("lat", "lon", "channel"), a) for k, a in (("x", x), ("y", y))},
+                   attrs={"hours": 3.0}).to_zarr(str(even / p.name))
+    _errors(tmp_path / "first.npz", static)
+    grid = trainer.make_grid(static, "single", True)
+    wrong = x.copy()
+    wrong[..., -KM:] += 1e-3 * np.random.default_rng(3).normal(size=(*x.shape[:2], KM)).astype(np.float32)
     kept = {}
-    for f in ("0", "1e4"):                                  # the first fits' error is rounding: so many times it
-        fitter.main([*common, "--out", str(out), "--own-starts", str(on), "--forecasts-by", str(first), "--noise", f])
+    for noise in ("0", "1"):
+        out = tmp_path / f"fits_{noise}.npz"
+        fitter.main(["--data", str(even), "--carry-hours", "3", "--held-out", "8", "--fits", "1", "--out", str(out),
+                     "--forecasts-by", str(tmp_path / "first.npz"), "--noise", noise])
         guess = trainer.read_linear_guess(out, static, np.float32, 3.0)
-        kept[f] = float(jnp.abs(trainer.guess_forecast(grid, guess, jnp.asarray(x + warm)) - y).std())
-        out.unlink()
-    assert np.isfinite(list(kept.values())).all()
+        left, there = (sh_analysis_3d(grid, jnp.asarray(a[..., -KM:])) for a in (
+            trainer.guess_forecast(grid, guess, jnp.asarray(wrong)), wrong))
+        kept[noise] = float(jnp.linalg.norm(left) / jnp.linalg.norm(there))
+    assert kept["0"] > 0.9 and kept["1"] < 0.1, kept
 
 
 def test_what_does_not_fit_is_refused(pairs, tmp_path):

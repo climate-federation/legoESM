@@ -283,13 +283,14 @@ class LinearGuess(eqx.Module):
     height and humidity, of the wind as :func:`wind_scalars`, all in physical units,
     then what :func:`carried_fields` finds for that change.
 
-    A fit is one complex matrix per spherical degree, the same for every zonal
-    wavenumber, on scalar fields: the state, surface height, latitude, the parts of the
-    wind and the fields it carries, and all of these times sin(lat).  A further fit also
-    sees the change by the one before it and what :func:`carried_fields` finds for it.
+    A fit is one real matrix per spherical degree, the same for every zonal wavenumber
+    (so it knows no longitude), on scalar fields: the state, surface height, latitude, the
+    parts of the wind and the fields it carries, and all of these times sin(lat).  A
+    further fit also sees the change by the one before it and what :func:`carried_fields`
+    finds for it.
     The matrices are given, not trained: the sums cancel to a small rest, which an
     optimizer's steps of equal size in every weight would drown."""
-    fits: tuple                             # (degree, output, input), complex
+    fits: tuple                             # (degree, output, input)
     mean: object                            # of the first fit's inputs
     scale: object
     fixed: object
@@ -297,7 +298,7 @@ class LinearGuess(eqx.Module):
 
     def __init__(self, fits, mean, scale, static, dtype, hours):
         import jax.numpy as jnp
-        self.fits = tuple(jnp.asarray(f, jnp.result_type(dtype, jnp.complex64)) for f in fits)
+        self.fits = tuple(jnp.asarray(f, jnp.result_type(dtype, f.dtype)) for f in fits)
         self.mean, self.scale = jnp.asarray(mean, dtype), jnp.asarray(scale, dtype)
         self.fixed = jnp.asarray(fixed_fields(static), dtype)
         self.carry = carried_fields(static, dtype, hours)
@@ -324,10 +325,10 @@ class LinearGuess(eqx.Module):
                 grid, jnp.concatenate([base, grid.sin_lat[:, None, None] * base], axis=-1))
             for fit in self.fits:
                 size = fit.shape[0]
-                hat = jnp.zeros((size, size, shown.shape[-1]), shown.dtype
-                                ).at[grid.ls, grid.ms].set(shown)
-                hat = jnp.einsum("loi,lmi->lmo", fit, hat)[grid.ls, grid.ms]
-                hat = jnp.where((grid.ms == 0)[:, None], hat.real, hat)     # of real fields
+                parts = jnp.zeros((2, size, size, shown.shape[-1]), dtype).at[
+                    :, grid.ls, grid.ms].set(jnp.stack([shown.real, shown.imag]))
+                parts = jnp.einsum("loi,clmi->clmo", fit, parts)[:, grid.ls, grid.ms]
+                hat = parts[0] + 1j * parts[1]
                 change = sh_synthesis_3d(grid, hat).astype(dtype)
                 ps, t, delz, q, _ = jnp.split(change, [1, 1 + n, 1 + 2 * n, 1 + 3 * n], axis=-1)
                 u, v = wind_from_coefficients(grid, hat[:, 1 + 3 * n:], dtype)
@@ -340,6 +341,8 @@ class LinearGuess(eqx.Module):
 
 def read_linear_guess(path, static, dtype, hours):
     with np.load(path) as f:
+        if "settings" in f.files and json.loads(str(f["settings"]))["carry_hours"] != hours:
+            raise SystemExit(f"{path}: fits of another forecast length")
         return LinearGuess([f[f"fit_{k + 1}"] for k in range(sum("fit_" in k for k in f.files))],
                            f["mean"], f["scale"], static, dtype, hours)
 

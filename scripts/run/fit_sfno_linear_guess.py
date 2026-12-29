@@ -1,6 +1,6 @@
 """Linear fits of a dynamical core's change over one step, for the emulator's --linear-guess.
 
-Fit 1: for every spherical degree one complex matrix, the same for all zonal wavenumbers,
+Fit 1: for every spherical degree one real matrix, the same for all zonal wavenumbers,
 from scalar fields of the start (``LinearGuess`` in ``train_sfno_dycore_emulator.py``) to
 the change.  A further fit also sees the change by the fit before it and what one
 semi-Lagrangian step towards that change finds, which brings in the nonlinear part.
@@ -24,12 +24,14 @@ Signs and units as in the stores: changes = end - start, wind eastward and north
     python scripts/run/fit_sfno_linear_guess.py --data DIR DIR2 --carry-hours 3 --fits 2 --out FILE.npz \
         --own-starts DIR2 --forecasts-by FIRST.npz
 
-Run again with the same FILE, the finished fits in it are kept.
+Run again with the same FILE and settings, the finished fits in it are kept.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
+import json
 import sys
 import time
 from pathlib import Path
@@ -73,9 +75,10 @@ def load(sample):
 
 
 def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0, own_weight=1.0,
-                     deviation=None):
-    """``[(X^H X, X^H Y, |Y|^2)]`` for blocks of degrees, summed over ``samples``
-    ``[(store, None)]`` and the zonal wavenumbers, both signs.  A sample ``(store,
+                     deviation=None, seed=0):
+    """``[(X^T X, X^T Y, |Y|^2)]`` for blocks of degrees, summed over ``samples``
+    ``[(store, None)]``, the zonal wavenumbers, both signs, and real and imaginary parts:
+    the matrices are real, a complex one would turn zonal means imaginary.  A sample ``(store,
     following)`` starts from the forecast of the fits ``before`` from ``store``, its
     error taken ``own_spread`` times, and ends where ``following`` does.  With
     ``deviation`` every start also gets the trainer's ``random_state``."""
@@ -101,21 +104,19 @@ def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0
     @eqx.filter_jit(donate="all-except-first")
     def add(kept, sums, x, y, weight):
         rows = jnp.sqrt(weight * np.where(ms > 0, 2.0, 1.0))[:, None]
-        hats = [(h * rows).astype(jnp.complex128)
+        hats = [(jnp.stack([h.real, h.imag]) * rows).astype(jnp.float64)
                 for h in coefficients(*kept, x, y)]
         out = []
         for (a, b), at, (xx, xy, yy) in zip(degree_blocks(size), where, sums):
-            p, q = (jnp.zeros((b - a, b, h.shape[-1]), h.dtype).at[ls[at] - a, ms[at]].set(h[at])
-                    for h in hats)
-            out.append((xx + jnp.einsum("lmi,lmj->lij", p.conj(), p),
-                        xy + jnp.einsum("lmi,lmo->lio", p.conj(), q),
-                        yy + (jnp.abs(q) ** 2).sum(1)))
+            p, q = (jnp.zeros((b - a, 2, b, h.shape[-1])).at[ls[at] - a, :, ms[at]].set(
+                h[:, at].transpose(1, 0, 2)).reshape(b - a, 2 * b, -1) for h in hats)
+            out.append((xx + jnp.einsum("lmi,lmj->lij", p, p),
+                        xy + jnp.einsum("lmi,lmo->lio", p, q), yy + (q ** 2).sum(1)))
         return out
 
     n_in, n_out = (h.shape[-1] for h in jax.eval_shape(
         lambda x, y: shapes(grid, guess, x, y), *load(samples[0])[:2]))
-    sums = [(jnp.zeros((b - a, n_in, n_in), jnp.complex128),
-             jnp.zeros((b - a, n_in, n_out), jnp.complex128), jnp.zeros((b - a, n_out)))
+    sums = [(jnp.zeros((b - a, n_in, n_in)), jnp.zeros((b - a, n_in, n_out)), jnp.zeros((b - a, n_out)))
             for a, b in degree_blocks(size)]
     tic = time.perf_counter()
     for i, (x, y, z) in enumerate(tr.prefetch(load, samples, depth=6)):
@@ -123,7 +124,7 @@ def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0
         if z is not None:
             x, y = own_start(grid, before, x, y), jnp.asarray(z)
         if deviation is not None:
-            x = disturbed(grid, x, jax.random.fold_in(jax.random.PRNGKey(0), i), deviation)
+            x = disturbed(grid, x, jax.random.fold_in(jax.random.PRNGKey(seed), i), deviation)
         sums = add((grid, guess), sums, x, y, jnp.asarray(1.0 if z is None else own_weight))
         if i % 100 == 0:
             jax.block_until_ready(sums)
@@ -138,18 +139,18 @@ def solve(sums, held, groups):
     import jax
     import jax.numpy as jnp
     size = {k: b.stop - b.start for k, b in groups.items()}
-    top = jnp.max(jnp.stack([jnp.einsum("lii->li", s[0]).real.max(0) for s in sums]), axis=0)
+    top = jnp.max(jnp.stack([jnp.einsum("lii->li", s[0]).max(0) for s in sums]), axis=0)
     floor = jnp.where(top > 0.0, RIDGE_FLOOR * top, 1.0)    # any number for an input that is zero
 
     @jax.jit
     def fit(xx, xy, ridge):
-        power = jnp.einsum("lii->li", xx).real
+        power = jnp.einsum("lii->li", xx)
         return jnp.linalg.solve(xx + jax.vmap(jnp.diag)(ridge * power + floor), xy)
 
     @jax.jit
     def error(w, xx, xy, yy):
-        return (yy - 2.0 * jnp.einsum("lio,lio->lo", w.conj(), xy).real
-                + jnp.einsum("lio,lio->lo", w.conj(), jnp.einsum("lij,ljo->lio", xx, w)).real)
+        return (yy - 2.0 * jnp.einsum("lio,lio->lo", w, xy)
+                + jnp.einsum("lio,lio->lo", w, jnp.einsum("lij,ljo->lio", xx, w)))
 
     weights, missed = [], []
     for (xx, xy, _), kept in zip(sums, held):
@@ -163,7 +164,7 @@ def solve(sums, held, groups):
             best = (total, w, e) if best is None else (
                 jnp.minimum(total, best[0]), jnp.where((total < best[0])[:, None], w, best[1]),
                 jnp.where(total < best[0], e, best[2]))
-        weights.append(np.asarray(best[1].transpose(0, 2, 1), np.complex64))
+        weights.append(np.asarray(best[1].transpose(0, 2, 1), np.float32))
         missed.append(np.stack([np.asarray(best[2]), np.asarray(kept[2])]))
     return np.concatenate(weights), np.concatenate(missed, axis=1)
 
@@ -173,7 +174,7 @@ def main(argv=None):
     ap.add_argument("--data", required=True, nargs="+", help="directories of native-level pairs")
     ap.add_argument("--carry-hours", type=float, required=True, help="the data's forecast length")
     ap.add_argument("--fits", type=int, default=2)
-    ap.add_argument("--held-out", type=int, default=150, help="training pairs that choose the ridge")
+    ap.add_argument("--held-out", type=int, default=150, help="training starts that choose the ridge")
     ap.add_argument("--pairs", type=int, default=None, help="at most so many training pairs")
     ap.add_argument("--own-starts", default=None, metavar="DIR",
                     help="continuations: pairs that start where those of --data of the same name end")
@@ -181,8 +182,6 @@ def main(argv=None):
     ap.add_argument("--own-spread", type=float, default=1.0, help="their error is taken so many times")
     ap.add_argument("--own-weight", type=float, default=1.0, help="of an own start against a pair")
     ap.add_argument("--noise", type=float, default=0.0, help="independent errors in every start, see above")
-    ap.add_argument("--keep-sums", default=None, metavar="DIR",
-                    help="write the sums there and read them if they are there already")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     import jax
@@ -192,14 +191,16 @@ def main(argv=None):
     static = np.load(Path(args.data[0]) / "grid_static.npz")
     if "ak_pa" not in static.files or not all(
             tr.same_grid(Path(d) / "grid_static.npz", Path(args.data[0]) / "grid_static.npz")
-            for d in args.data[1:]):
+            for d in (*args.data[1:], *filter(None, [args.own_starts]))):
         raise SystemExit("model-level pairs on one grid are needed")
     pairs = [p for d in args.data for p in tr.split_stores(d)["train"]]
     pairs = [pairs[i] for i in np.random.default_rng(0).permutation(len(pairs))][:args.pairs]
-    if not 0 < args.held_out < len(pairs) or tr.step_hours(pairs) != args.carry_hours:
+    # all that begins at one date is on one side: the end of a pair starts its continuation
+    kept_out = set(list(dict.fromkeys(p.name for p in pairs))[:args.held_out])
+    if not 0 < args.held_out < len({p.name for p in pairs}) or tr.step_hours(pairs) != args.carry_hours:
         raise SystemExit("too few training pairs, or --carry-hours is not their length")
-    if (args.own_starts is None) != (args.forecasts_by is None):
-        raise SystemExit("--own-starts and --forecasts-by go together")
+    if (args.own_starts or args.noise) and not args.forecasts_by:
+        raise SystemExit("--own-starts and --noise need --forecasts-by")
     samples, before = [(p, None) for p in pairs], None
     if args.own_starts:
         if tr.step_hours(tr.split_stores(args.own_starts)["train"]) != args.carry_hours:
@@ -214,16 +215,21 @@ def main(argv=None):
     grid = tr.make_grid(static, "single", True)
     if args.forecasts_by:
         before = tr.read_linear_guess(args.forecasts_by, static, grid.weights.dtype, args.carry_hours)
-    if args.noise and before is None:
-        raise SystemExit("--noise needs --own-starts and --forecasts-by")
-    deviation = jnp.asarray(np.sqrt(args.noise * tr.guess_error_variance(
-        grid, before, [p for p, following in samples if following is not None][:60])),
-        grid.weights.dtype) if args.noise else None
+    deviation = jnp.asarray(np.sqrt(args.noise * tr.guess_error_variance(grid, before, pairs[:60])),
+                            grid.weights.dtype) if args.noise else None
     n = static["ak_pa"].size - 1
     groups = {"ps": slice(0, 1), "t": slice(1, 1 + n), "delz": slice(1 + n, 1 + 2 * n),
               "q": slice(1 + 2 * n, 1 + 3 * n), "wind": slice(1 + 3 * n, 1 + 5 * n)}
     out, dtype = Path(args.out), grid.weights.dtype
+    settings = {k: v for k, v in vars(args).items() if k not in ("fits", "out")} | {
+        "data": [str(Path(d).resolve()) for d in args.data], "samples": len(samples),
+        "own_starts": args.own_starts and str(Path(args.own_starts).resolve()),
+        "forecasts_by": args.forecasts_by and hashlib.sha256(
+            Path(args.forecasts_by).read_bytes()).hexdigest()}
     if out.exists():
+        with np.load(out) as f:
+            if json.loads(str(f["settings"])) != settings:
+                raise SystemExit(f"{out} was made with other settings")
         guess = tr.read_linear_guess(out, static, dtype, args.carry_hours)
     else:
         some = pairs[:16]
@@ -231,39 +237,29 @@ def main(argv=None):
         s, e = tr.compute_stats(some, grid.weights), tr.extra_input_std(some, grid, extra)
         at = np.r_[0, 1 + 2 * n:1 + 4 * n, 1 + 5 * n:1 + 6 * n]     # ps, t, delz, q
         c = e["carried_std"]                                        # of t, q, u, v and the wind's parts
-        guess = tr.LinearGuess([], np.r_[s["mean"][at], np.zeros(3 + 8 * n)], np.r_[
-            s["std"][at], np.ones(3), e["wind_scalar_std"], c[:2 * n], c[4 * n:]], static, dtype,
-            args.carry_hours)
+        scale = np.r_[s["std"][at], np.ones(3), e["wind_scalar_std"], c[:2 * n], c[4 * n:]]
+        guess = tr.LinearGuess([], np.r_[s["mean"][at], np.zeros(3 + 8 * n)],
+                               np.where(scale > 0.0, scale, 1.0), static, dtype, args.carry_hours)
+    parts = [[q for q in samples if (q[0].name in kept_out) == held] for held in (True, False)]
     while len(guess.fits) < args.fits:
         k = len(guess.fits) + 1
-        # one set at a time on the device: a second fit's matrices take 25 GB at 0.5 degrees
-        own = dict(before=before, own_spread=args.own_spread, own_weight=args.own_weight,
-                   deviation=deviation)
+        # one set at a time on the device: a second fit's matrices take 12 GB at 0.5 degrees
+        def sums(i):
+            return normal_equations(grid, guess, parts[i], f"fit {k}, {('held out', 'used')[i]}", before,
+                                    args.own_spread, args.own_weight, deviation, seed=i)
 
-        def sums_of(part, name):
-            keep = Path(args.keep_sums) / f"fit_{k}_{name}.npz" if args.keep_sums else None
-            if keep and keep.exists():
-                with np.load(keep) as f:
-                    sums = [tuple(jnp.asarray(f[f"{b}_{i}"]) for i in range(3))
-                            for b in range(len(f.files) // 3)]
-            else:
-                sums = normal_equations(grid, guess, part, f"fit {k}, {name}", **own)
-                if keep:
-                    np.savez(keep, **{f"{b}_{i}": np.asarray(a) for b, s in enumerate(sums)
-                                      for i, a in enumerate(s)})
-            return sums
-
-        held = jax.tree.map(np.asarray, sums_of(samples[:args.held_out], "held"))
-        weights, (error, power) = solve(sums_of(samples[args.held_out:], "used"), held, groups)
+        held = jax.tree.map(np.asarray, sums(0))
+        weights, (error, power) = solve(sums(1), held, groups)
         guess = eqx.tree_at(lambda g: g.fits, guess, (*guess.fits, jnp.asarray(weights)))
         for name, b in groups.items():
             share = [100.0 * np.sqrt(error[a:z, b].sum() / max(power[a:z, b].sum(), 1e-300))
                      for a, z in ((0, None), (1, 21), (21, 41), (41, 71), (71, 121), (121, None))]
-            print(f"[FIT] {k} {name}: missed of the change on {args.held_out} pairs kept out "
+            print(f"[FIT] {k} {name}: missed of the change on {len(parts[0])} pairs kept out "
                   f"{share[0]:.1f} % (degrees 1-20 {share[1]:.1f}, 21-40 {share[2]:.1f}, 41-70 "
                   f"{share[3]:.1f}, 71-120 {share[4]:.1f}, above {share[5]:.1f})", flush=True)
         part = out.with_name(out.name + ".part.npz")
-        np.savez(part, mean=np.asarray(guess.mean), scale=np.asarray(guess.scale),
+        np.savez(part, settings=json.dumps(settings), mean=np.asarray(guess.mean),
+                 scale=np.asarray(guess.scale),
                  **{f"fit_{i + 1}": np.asarray(f) for i, f in enumerate(guess.fits)})
         part.replace(out)
     print(f"[FIT] {len(guess.fits)} fits in {out}", flush=True)

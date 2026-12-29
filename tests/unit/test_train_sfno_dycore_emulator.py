@@ -768,11 +768,11 @@ def _fit_file(path, grid, n_fits):
     the north; the second fit doubles the guess."""
     size, n, o = int(grid.ls.max()) + 1, 4 + 11 * KM, 1 + 5 * KM    # inputs, outputs
     own = np.r_[1:2 + 3 * KM, 5 + 3 * KM:5 + 5 * KM]        # after a constant; the wind after height, latitude
-    first = np.zeros((size, o, 2 * (n + 1)), complex)
+    first = np.zeros((size, o, 2 * (n + 1)), np.float32)
     first[:, range(o), own], first[:, range(o), n + 1 + own] = -0.1, -0.05
-    second = np.zeros((size, o, 2 * (n + 1) + o + 4 * KM), complex)
+    second = np.zeros((size, o, 2 * (n + 1) + o + 4 * KM), np.float32)
     second[:, range(o), range(2 * (n + 1), 2 * (n + 1) + o)] = 2.0
-    np.savez(path, mean=np.arange(n), scale=1.0 + np.arange(n),
+    np.savez(path, settings=json.dumps({"carry_hours": 3.0}), mean=np.arange(n), scale=1.0 + np.arange(n),
              **{f"fit_{k + 1}": f for k, f in enumerate((first, second)[:n_fits])})
 
 
@@ -835,6 +835,8 @@ def test_start_noise_reaches_the_network_and_a_resume_draws_the_same(native_data
     assert not np.isclose(losses["quiet"][0], losses["noisy"][0])
     with pytest.raises(SystemExit, match="needs --linear-guess"):
         trainer.main(_args(root, tmp_path / "b", 1, *flag[:8], "--start-noise", "1"))
+    with pytest.raises(SystemExit, match="another forecast length"):
+        trainer.read_linear_guess(tmp_path / "fits.npz", static, np.float32, 6.0)
 
 
 def test_the_length_of_every_forecast_counts(native_data, tmp_path):
