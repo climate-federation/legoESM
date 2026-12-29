@@ -185,7 +185,7 @@ __param_spec__ = {
             "drag_atm": {
                 "units": "1", "bounds": (5.0e-4, 5.0e-3), "tunable_tier": 2,
                 "transform": "sigmoid", "category": "surface",
-                "reference": "air-ice drag coefficient", "shape": None,
+                "reference": "air-ice drag coefficient of free drift", "shape": None,
             },
             "ocean_heat_transfer_coeff": {
                 "units": "W/m^2/K", "bounds": (5.0, 50.0), "tunable_tier": 2,
@@ -502,7 +502,9 @@ class SeaIceConfig(NamedTuple):
     Ch_ice: float = constants.bulk_transfer_ice_default  # Ice-atmosphere heat transfer coefficient
     # Transport
     drag_ocean: float = 5.5e-3      # Ocean-ice drag coefficient
-    drag_atm: float = 1.3e-3        # Air-ice drag coefficient
+    # Air-ice drag of FREE DRIFT.  Ice with a rheology takes the stress of the bulk
+    # formula (``bulk_scheme``, ``Cd_ice``), the one the atmosphere loses (#3333).
+    drag_atm: float = 1.3e-3
     rho_air_ref: float = constants.rho_air
     rho_ocean_ref: float = constants.rho_ocean
     T_freeze_ocean: float = constants.T_freeze_ocean

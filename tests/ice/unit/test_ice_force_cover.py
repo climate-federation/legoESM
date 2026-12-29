@@ -139,13 +139,13 @@ def test_ice_and_coast_keep_the_angular_momentum(kind, solver, share, options, m
 @pytest.mark.parametrize("kind", ["cube", "MPAS"])
 @pytest.mark.parametrize("options", [
     {"dynamics": "evp"}, {"dynamics": "mevp", "snow": SnowConfig(enabled=True)},
-    {"dynamics": "mevp", "n_categories": 5}])
+    {"dynamics": "mevp", "n_categories": 5, "bulk_scheme": "coare3"}])
 def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
     """Full ice step under a steady wind, repeated from the same ice until the ice no
     longer accelerates. Budget of the ice on the whole sphere:
     torque of the wind + of the Earth's rotation = torque the ocean receives + torque
     on the cells without ice, though the ice cover grows by freezing in the same step.
-    The atmosphere loses the torque of the wind, given the drag law of the ice solver."""
+    The atmosphere loses the torque of the wind: the same stress acts on both (#3333)."""
     world = _world(kind)
     g, area, r = world[:3]
     rng = np.random.default_rng(6)
@@ -175,8 +175,7 @@ def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
     assert np.max(np.abs(later - cover)) > 0.01
     u, v, *stress = (moving[k].data for k in names)
     a_u = np.asarray(ice_velocity_cover(jnp.asarray(cover), g))
-    tau_air = dynamics.air_ice_stress(u, v, *wind, cfg.rho_air_ref, cfg.drag_atm)
-    given = _torque(world, a_u, *tau_air)
+    given = _torque(world, a_u, -response.tau_x, -response.tau_y)
     f = np.asarray(dynamics._grid_coriolis(g))
     turned = _torque(world, a_u * cfg.rho_ice * h * f, v, -u)
     coast = _torque(world, ~ice, *ice_stress_force(*stress, jnp.asarray(cover), g))
@@ -184,8 +183,7 @@ def test_what_the_wind_gives_the_ice_reaches_ocean_and_coast(kind, options):
     tiles = compute_tile_fractions(
         TileConfig(f_land=full(0.0), f_lake=full(0.0)), jnp.asarray(later))
     none = jax.tree.map(jnp.zeros_like, response)
-    same_law = response._replace(tau_x=-tau_air[0], tau_y=-tau_air[1])
-    coupled = blend_tiles(none, same_law, none, none, tiles)
+    coupled = blend_tiles(none, response, none, none, tiles)
     _, forced = blend_ice_ocean_forcing(
         open_sf=OceanSurfaceForcing(sw_down=None, q_net=None, tau_x=None, tau_y=None),
         open_fw=None, ice_resp=response, ice_concentration=jnp.asarray(later))
@@ -232,6 +230,52 @@ def test_stresses_of_ice_in_categories(scheme):
     for on_ocean, drag in zip((response.ocean_stress_x, response.ocean_stress_y), on_ice):
         np.testing.assert_allclose(on_ocean, -drag, rtol=1e-12)
         assert np.all(np.asarray(on_ocean)[had] != 0.0)
+
+
+@pytest.mark.parametrize("snow", [False, True])
+def test_wind_stress_is_the_mean_over_the_categories(snow):
+    """With a drag that depends on the temperature of the ice, cold and warm ice of one
+    cell share the stress in the ratio of their cover."""
+    g, area = _world("cube")[:2]
+    rng = np.random.default_rng(3)
+    air = _air(area.shape, jnp.asarray(8.0 * rng.normal(size=(2, *area.shape))))
+    still, share = jnp.zeros(area.shape), np.array([0.6, 0.2])
+
+    def stress(cover, warmth):
+        n = len(cover)
+        cfg = SeaIceConfig(dynamics="evp", n_categories=n, bulk_scheme="coare3",
+                           snow=SnowConfig(enabled=snow), N_evp=2,
+                           **({"itd_remap": "lipscomb2001"} if snow else {}))
+        s = _ice(np.full(area.shape, sum(cover)), 1.0, n)
+        put = lambda q, v: q.replace(data=jnp.asarray(  # noqa: E731
+            np.broadcast_to(v if n > 1 else v[0], q.data.shape)))
+        s = s._replace(concentration=put(s.concentration, cover), T_ice=put(s.T_ice, warmth))
+        r = step_sea_ice(s, air, still + 271.0, still, still, cfg, 1.0, 3600.0, grid=g)[1]
+        return np.stack([r.tau_x, r.tau_y])
+
+    cold, warm = stress([0.8], [238.0]), stress([0.8], [270.0])
+    assert np.max(np.abs(warm / cold - 1.0)) > 0.05
+    np.testing.assert_allclose(stress(share, np.array([238.0, 270.0])),
+                               0.75 * cold + 0.25 * warm, rtol=1e-12)
+
+
+@pytest.mark.parametrize("solver", ["evp", "mevp"])
+def test_the_ice_feels_the_drag_of_the_bulk_formula(solver):
+    """Derivative of the drift with respect to the drag coefficient the atmosphere uses."""
+    g, area = _world("cube")[:2]
+    rng = np.random.default_rng(4)
+    air = _air(area.shape, jnp.asarray(8.0 * rng.normal(size=(2, *area.shape))))
+    still, start = jnp.zeros(area.shape), _ice(_patchy(area.shape, rng), 1.0, 1)
+
+    def drift(drag):
+        cfg = SeaIceConfig(dynamics=solver, Cd_ice=drag, differentiable_dynamics=True)
+        s = step_sea_ice(start, air, still + 271.0, still, still, cfg, 1.0, 3600.0, grid=g)[0]
+        return jnp.mean(s.u_ice.data ** 2 + s.v_ice.data ** 2)
+
+    slope = jax.grad(drift)(1.5e-3)
+    assert slope > 0.0
+    np.testing.assert_allclose(
+        slope, (drift(1.501e-3) - drift(1.499e-3)) / 2e-6, rtol=1e-4)
 
 
 @pytest.mark.parametrize("kind", ["cube", "lat-lon", "MPAS"])
