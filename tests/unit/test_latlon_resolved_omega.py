@@ -1,4 +1,4 @@
-"""The lat-lon schemes that read the resolved vertical wind read the core's own Dp/Dt (#ISSUE)."""
+"""The lat-lon schemes that read the resolved vertical wind read the core's own Dp/Dt (#3366)."""
 import jax
 
 jax.config.update("jax_enable_x64", True)
@@ -23,7 +23,8 @@ AXIS = np.array([1.0, 2.0, -1.0]) / np.sqrt(6.0)
 
 def _flow(n, coord):
     """A wind that is the same on all levels, D = div(v) = 2 U AXIS.x / a, over a wave of
-    surface pressure: every parcel column stretches alike, Dp/Dt = -(p - p_top) D."""
+    surface pressure: every column of air stretches alike, Dp/Dt = -(p - p_lid) D
+    (p_lid: the constant pressure of the top; 0 on sigma levels, whose top moves)."""
     grid = create_latlon_grid(n, 2 * n, dtype=jnp.float64)
     levels = make_hybrid_levels(NLEV) if coord == "hybrid" else create_sigma_coordinate(NLEV)
     lat, lon = np.asarray(grid.lat), np.asarray(grid.lon)
@@ -47,8 +48,8 @@ def _flow(n, coord):
         u=column(u), v=column(v), T=jnp.full((n, 2 * n, NLEV), 280.0),
         p_s=jnp.asarray(p_s), phis=jnp.zeros((n, 2 * n)))
     p = np.asarray(levels.pressure_at_full(state.p_s))
-    top = np.asarray(levels.pressure_at_half(state.p_s))[..., :1]
-    exact = -(p - top) * (2.0 * U / constants.R_earth * (x @ AXIS))[..., None]
+    lid = np.asarray(levels.pressure_at_half(0.0 * state.p_s))[..., :1]
+    exact = -(p - lid) * (2.0 * U / constants.R_earth * (x @ AXIS))[..., None]
     model = CGridLatLonPrimitiveEquationModel(
         grid, levels, CGridLatLonPrimitiveEquationConfig(fix_mass=False))
     return model, state, exact, np.asarray(grid.area)[..., None]
@@ -90,7 +91,7 @@ two_devices = pytest.mark.skipif(
 
 
 @pytest.mark.parametrize("schemes, coord, lane", [
-    (WRF, "sigma", "segments"), (WRF, "hybrid", "steps"),
+    (WRF, "sigma", "segments"), (WRF, "hybrid", "segments"),
     (dict(convection="kain_fritsch"), "sigma", "steps"), (dict(convection="kain_fritsch"), "hybrid", "segments"),
     (dict(convection="kuo"), "hybrid", "segments"),
     pytest.param(dict(convection="kuo"), "sigma", "bands", marks=two_devices)])

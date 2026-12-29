@@ -1192,7 +1192,7 @@ class PhysicsPipeline:
         """Resolved omega = Dp/Dt [Pa/s, (ncol, nlev)] at the full levels.
 
         ``host_omega``, the dycore's own, wins: from cell-centre winds the
-        grid scale of the lat-lon C-grid is lost (#ISSUE).  A caller without
+        grid scale of the lat-lon C-grid is lost (#3366).  A caller without
         one gets full sigma continuity, which refuses what it cannot
         diagnose (staggered winds, hybrid coordinate, grid without a
         divergence operator)."""
@@ -6770,7 +6770,10 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
     pipeline.radiation_config = radiation_config
     from legoesm.core.tracers import needs_host_omega, option_tracers
     pipeline.option_tracers = option_tracers(config)
-    pipeline.needs_host_omega = bool(pipeline.option_tracers) or needs_host_omega(config)
+    pipeline.needs_host_omega = (
+        bool(pipeline.option_tracers) or needs_host_omega(config)
+        or getattr(config, "convection", None) in ("kain_fritsch", "kuo", "tiedtke")
+        or getattr(config, "turbulence", None) == "mynn25")
     pipeline._micro_scheme = config.microphysics
     pipeline._cloud_scheme = cloud_scheme
     pipeline.icon_koe_config = koe_config

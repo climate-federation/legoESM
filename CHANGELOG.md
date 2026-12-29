@@ -91,6 +91,14 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Lat-lon grid: the schemes that need the resolved vertical wind read the core's own (#3366).** Thompson,
+  the ICON microphysics, WRF Tiedtke and MYNN-EDMF on sigma levels, and Kain-Fritsch and Kuo on any levels
+  diagnosed it from winds averaged to the cell centres, which changes the grid scale: on a real state the
+  correlation with the core's was 0.53 on sigma and 0.26 on hybrid levels. They now get the core's Dp/Dt at
+  the full levels, on the path that Thompson and ICON already had on hybrid levels (#3309). Tiedtke and
+  MYNN-EDMF therefore run on hybrid levels too. **Results change** for these schemes on the lat-lon grid; of
+  the committed decks that is `amip_icon_2mom_lwf`. Training runs that carry cell-centre winds still
+  diagnose it.
 - **Lat-lon grid: divergence and curl let no flux through the pole (#3331).** The side at the pole, which has
   no length, got a flux, and the error in the polar row was 6 to 24 times the field and grew with
   resolution. A side now has the mean wind of its two cells and its own length, as in the flux operators:
