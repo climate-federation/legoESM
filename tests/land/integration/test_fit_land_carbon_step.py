@@ -103,7 +103,7 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool), light) for name in names}
     wrong_by = dict(LAI=1.1, biomass=.9, TROPOMI=.8, gpp_fluxnet=.7, et_fluxnet=1.2, GRACE=.5)
     observed = {name: v * wrong_by[name] if name == 'biomass' else jnp.where(seen, v * wrong_by[name], jnp.nan) for name, v in model.items()}
-    # Each over its square: two bright hours stand for a huge wood, whose rounding would hide the others.
+    # Each over its square: a few bright hours stand for a huge wood, whose rounding would hide the others.
     weight = {name: jnp.array([1., 2.]) / jnp.max(jnp.abs(v[:STEPS]), axis=0) ** 2 for name, v in model.items()}
     assert np.all(np.abs(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
