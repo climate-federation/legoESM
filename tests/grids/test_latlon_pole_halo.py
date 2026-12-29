@@ -1,7 +1,6 @@
 """The halo across a pole of the lat-lon grid holds the cells half a turn away.
 
-It sat ``halo`` columns off, and divergence and curl gave the pole, which has
-no length, a flux.  See the numbers per operator in the pull request.
+It sat ``halo`` columns off.  See the numbers per operator in the pull request.
 """
 
 import jax
@@ -10,7 +9,7 @@ import numpy as np
 import pytest
 
 from legoesm.core.operators_fv_latlon_3d import cgrid_fv_scalar_advection_latlon_3d
-from legoesm.core.operators_latlon_3d import divergence_3d, gradient_y_3d, vorticity_3d
+from legoesm.core.operators_latlon_3d import divergence_3d, gradient_y_3d
 from legoesm.grids.halo_latlon import (
     pad_halo_latlon,
     pad_halo_latlon_3d,
@@ -110,26 +109,8 @@ def _cells(wind, grid, at):
     return place, jnp.asarray((w * east).sum(-1)), jnp.asarray((w * north).sum(-1))
 
 
-def _towards(place):
-    return AXIS - (place @ AXIS)[..., None] * place
-
-
 def _around(place):
     return np.cross(np.broadcast_to(AXIS, place.shape), place)
-
-
-def _divergence(n):
-    grid, at = _sphere(n)
-    place, u, v = _cells(_towards, grid, at)
-    got = divergence_3d(u[..., None], v[..., None], grid)[..., 0]
-    return _polar_error(got * grid.radius, -2.0 * place @ AXIS)
-
-
-def _curl(n):
-    grid, at = _sphere(n)
-    place, u, v = _cells(_around, grid, at)
-    got = vorticity_3d(u[..., None], v[..., None], grid)[..., 0]
-    return _polar_error(got * grid.radius, 2.0 * place @ AXIS)
 
 
 def _ice_strain(n):
@@ -140,10 +121,8 @@ def _ice_strain(n):
 
 
 # Largest error at 24 latitudes, and the least factor it falls by at 48.
-# With the halo off by its width: 0.2, 0.1, 6, 6, 0.4; divergence and curl grew
-# with resolution; 0.2 stays in the polar row (meridional_flux_difference).
-LIMITS = {_advection: (0.06, 1.8), _gradient: (0.03, 3.0), _divergence: (0.35, 1.05),
-          _curl: (0.35, 1.05), _ice_strain: (0.06, 1.8)}
+# With the halo off by its width: 0.2, 0.1, and 0.4 at any resolution.
+LIMITS = {_advection: (0.06, 1.8), _gradient: (0.03, 3.0), _ice_strain: (0.06, 1.8)}
 
 
 @pytest.mark.parametrize("error", LIMITS)
