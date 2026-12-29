@@ -215,7 +215,9 @@ def main(argv=None):
     grid = tr.make_grid(static, "single", True)
     if args.forecasts_by:
         before = tr.read_linear_guess(args.forecasts_by, static, grid.weights.dtype, args.carry_hours)
-    deviation = jnp.asarray(np.sqrt(args.noise * tr.guess_error_variance(grid, before, pairs[:60])),
+    # where the own starts come from: those fits may know no other kind of start
+    some = ([p for p, following in samples if following is not None] or pairs)[:60]
+    deviation = jnp.asarray(np.sqrt(args.noise * tr.guess_error_variance(grid, before, some)),
                             grid.weights.dtype) if args.noise else None
     n = static["ak_pa"].size - 1
     groups = {"ps": slice(0, 1), "t": slice(1, 1 + n), "delz": slice(1 + n, 1 + 2 * n),
