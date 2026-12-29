@@ -2492,6 +2492,160 @@ class SpectralPrimitiveEquationModel:
         """Explicitly set the anchored mass target (iter-19)."""
         self._target_mass = target_mass
 
+    def step_hybrid_implicit(self, state, dt: float):
+        """Experimental dry hybrid Rosenbrock step with three RHS evaluations.
+
+        This explicit API is opt-in; step(), driver defaults and legacy SI
+        are unchanged. A fixed-lid hybrid coordinate, fp64, mass anchoring
+        and energy_fixer=True are required. Water/physics and additional
+        post-step filters are not yet supported. The physical sponge is
+        split symmetrically. Global mass, passive tracer mass and energy
+        are projected at stages (tangent projection) and after the step;
+        accuracy must be assessed against this same conservative ODE.
+        Tracer range preparation is a finite spatial change, distinct from
+        temporal order on smooth positive prepared states. Initialize eagerly
+        at each fixed Python-float dt before using an outer jit/grad wrapper.
+        """
+        cfg = self.config
+        if not isinstance(self.sigma_coord, HybridSigmaPressureCoordinate):
+            raise ValueError('step_hybrid_implicit requires hybrid levels')
+        if not (cfg.fix_mass and cfg.anchor_mass_to_initial and cfg.energy_fixer):
+            raise ValueError('step_hybrid_implicit requires mass anchoring and energy_fixer=True')
+        if (cfg.semi_implicit or cfg.implicit_hyperdiff or cfg.spectral_filter_strength > 0
+                or cfg.dealiasing_fraction != 1.):
+            raise ValueError('step_hybrid_implicit supports explicit diffusion and the full spectral band only')
+        water = {'q_v', *CONDENSATE_TRACERS, *cfg.condensate_species}
+        if state.tracers and water.intersection(state.tracers):
+            raise ValueError('step_hybrid_implicit currently supports dry air and passive tracers only')
+        if (any(getattr(state, name).data.dtype != jnp.complex128 for name in (
+                    'vor_hat', 'div_hat', 'T_hat', 'lnps_hat', 'phis_hat'))
+                or any(x.dtype not in (jnp.float64, jnp.complex128) for x in jax.tree.leaves(state))
+                or any((f.data if hasattr(f, 'replace') else f).dtype != jnp.float64
+                       for f in (state.tracers or {}).values())
+                or any(x.dtype != jnp.float64 for x in (
+                    self.grid.Pnm, self.grid.weights, self.sigma_coord.A_half, self.sigma_coord.B_half))):
+            raise ValueError('step_hybrid_implicit requires complex128 spectral fields and float64 tracers/grid (fp64 state)')
+        if (isinstance(state.T_hat.data, jax.core.Tracer)
+                and (not hasattr(self, '_hybrid_gravity_operator')
+                     or getattr(self, '_hybrid_inverse_dt', None) != float(dt)
+                     or ((cfg.sponge_tau > 0. or cfg.sponge_del2_nu_top_m2s > 0.)
+                         and self._sponge_dt != float(dt)/2.))):
+            raise ValueError('initialize step_hybrid_implicit eagerly at this dt before jit/grad')
+        # Indexing even a closed-over JAX array inside an outer trace creates
+        # a tracer. Validate the static lid once during eager initialization.
+        if (not hasattr(self, '_hybrid_gravity_operator')
+                and float(self.sigma_coord.B_half[0]) != 0.):
+            raise ValueError('step_hybrid_implicit requires a fixed pressure lid')
+        self._maybe_snapshot_target_mass(state)
+        from legoesm.atmosphere.dynamics.gcm.hybrid_gravity import build_hybrid_gravity_operator
+        from legoesm.timestepping.semi_implicit import ROSENBROCK3_GAMMA
+        if not hasattr(self, '_hybrid_gravity_operator'):
+            self._hybrid_gravity_operator = build_hybrid_gravity_operator(
+                self.grid, self.sigma_coord, cfg)
+        operator = self._hybrid_gravity_operator
+        coefficient = ROSENBROCK3_GAMMA * dt
+        # All dt-dependent arrays are passed dynamically to the compiled step.
+        if getattr(self, '_hybrid_inverse_dt', None) != float(dt):
+            self._hybrid_inverse = operator.inverse(coefficient)
+            self._hybrid_inverse_dt = float(dt)
+        inverse = self._hybrid_inverse
+        self._ensure_sponge_factor(float(dt)/2.)
+        return self._hybrid_step_jit(state, dt, operator, inverse,
+                                     self._sponge_factor, self._sponge_factor_T, self._target_mass)
+
+    def hybrid_implicit_tendency(self, state):
+        """The conservative ODE integrated by step_hybrid_implicit.
+
+        Passive-tracer hyperdiffusion is evaluated as a tendency, using the
+        same SH generator and resolved range as the old exponential post-filter.
+        Tracers must start in that range (prepare_hybrid_tracers); all tracer
+        tendencies are projected, including when diffusion is zero. The invariant
+        projection's differential removes spatial global budget residuals.
+        This ODE is exposed so a short explicit step can be an independent
+        time-integration reference without changing its energy convention.
+        """
+        raw = spectral_pe_tendencies(state, self.grid, self.sigma_coord, self.config)
+        if state.tracers:
+            tracers = {}
+            for name, field in state.tracers.items():
+                q = field.data if hasattr(field, 'replace') else field
+                d = raw.tracers[name]
+                dq = d.data if hasattr(d, 'replace') else d
+                if self.config.hyperdiff_coeff > 0.:
+                    nlev = q.shape[-1]
+                    hats = sh_analysis_3d(self.grid, jnp.concatenate((q, dq), axis=-1))
+                    dq_hat = hats[:, nlev:] + spectral_hyperdiffusion_3d(
+                        self.grid, hats[:, :nlev], self.config.hyperdiff_coeff,
+                        self.config.hyperdiff_order)
+                else:
+                    dq_hat = sh_analysis_3d(self.grid, dq)
+                resolved = sh_synthesis_3d(self.grid, dq_hat)
+                tracers[name] = d.replace(data=resolved) if hasattr(d, 'replace') else resolved
+            raw = raw._replace(tracers=tracers)
+        return jax.jvp(lambda post: self._hybrid_project(state, post), (state,), (raw,))[1]
+
+    def prepare_hybrid_tracers(self, state):
+        """Project passive tracers into the SH range and restore their mass.
+
+        This finite spatial preparation is part of the experimental API,
+        separate from time integration. It leaves winds, T and pressure
+        untouched. Projection can produce Gibbs undershoots; the step's
+        endpoint uses the canonical conserving positivity stage. Formal
+        temporal order applies on the prepared smooth positive manifold.
+        """
+        if not state.tracers:
+            return state
+        if any((f.data if hasattr(f, 'replace') else f).dtype != jnp.float64
+               for f in state.tracers.values()):
+            raise ValueError('hybrid tracer preparation requires fp64 concentrations')
+        if {'q_v', *CONDENSATE_TRACERS, *self.config.condensate_species}.intersection(state.tracers):
+            raise ValueError('hybrid tracer preparation supports dry passive tracers only')
+        projected = state._replace(tracers=apply_filter_to_tracers(
+            state.tracers, jnp.ones_like(self.grid.lap), self.grid))
+        return self._hybrid_restore_passive_mass(state, projected)
+
+    def _hybrid_restore_passive_mass(self, pre, post):
+        """Restore each passive tracer's global mass at the actual pressures."""
+        if pre.tracers:
+            dp0, dp1 = self._tracer_layer_mass(pre), self._tracer_layer_mass(post)
+            w = self.grid.grid_area[..., None]
+            tracers = {}
+            for name, old in pre.tracers.items():
+                new = post.tracers[name]
+                q0 = old.data if hasattr(old, 'replace') else old
+                q1 = new.data if hasattr(new, 'replace') else new
+                m0, m1 = _tracer_global_mass(q0, dp0, w), _tracer_global_mass(q1, dp1, w)
+                valid = jnp.isfinite(m0) & (m0 >= 0.) & jnp.isfinite(m1) & (m1 > 0.)
+                denominator = jnp.where(valid, m1, 1.)
+                factor = jnp.where(valid, m0/denominator,
+                                   jnp.where((m0 == 0.) & (m1 == 0.), 1., jnp.nan))
+                q1 = q1*factor
+                tracers[name] = new.replace(data=q1) if hasattr(new, 'replace') else q1
+            post = post._replace(tracers=tracers)
+        return post
+
+    def _hybrid_project(self, pre, post, target_mass=None):
+        """Restore the three canonical global invariants without clipping."""
+        post = self._apply_mass_fixer(post, self.compute_mass(pre) if target_mass is None else target_mass)
+        post = self._hybrid_restore_passive_mass(pre, post)
+        return self._apply_energy_fixer(pre, post)._replace(phis_hat=pre.phis_hat)
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _hybrid_step_jit(self, state, dt, operator, inverse, sponge, sponge_T, target_mass):
+        from legoesm.timestepping.semi_implicit import rosenbrock3_step, ROSENBROCK3_GAMMA
+        def half_sponge(s):
+            if sponge is None:
+                return s
+            return self._hybrid_project(s, apply_sponge_filter(s, sponge, sponge_T))
+        start = half_sponge(self.prepare_hybrid_tracers(state))
+        result = rosenbrock3_step(start, self.hybrid_implicit_tendency, dt, operator.apply,
+                                 lambda v: operator.solve(v, ROSENBROCK3_GAMMA*dt, inverse))
+        result = self._hybrid_project(start, result)
+        # The canonical conserving borrow handles negative tracer roundoff;
+        # any finite global tracer mass is restored after this local repair.
+        result = self._apply_tracer_positivity(half_sponge(result))
+        return self._hybrid_project(state, result, target_mass)
+
     def step(
         self,
         state: SpectralHydrostaticState,
