@@ -1680,6 +1680,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "their own two-leaf canopy over the cell's one soil "
                              "(default 1 = the largest stands for the cell). More than "
                              "1 requires --land-canopy-two-stream-albedo.")
+    parser.add_argument("--land-constant-latent-heat", dest="land_constant_latent_heat",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_constant_latent_heat,
+                        help="Two-leaf land: charge CLM5's constant latent heats, the values "
+                             "at freezing, instead of those at the surface's temperature "
+                             "(default off).")
     parser.add_argument("--land-canopy-sw-scheme", dest="land_canopy_sw_scheme",
                         choices=("ryu", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_canopy_sw_scheme,
@@ -2135,6 +2141,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
                              "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
                              "scheme's own (cam21).")
+    parser.add_argument("--clubb-levels", type=str, default=None,
+                        choices=("release", "cesm"),
+                        dest="clubb_levels",
+                        help="CLUBBConfig.levels: how CLUBB reads the levels near "
+                             "the ground; cesm = as the release inside CESM 2.1 and "
+                             "2.2 (no damping of the heat and water flux above the "
+                             "lowest layer in stable air; cloud at the ground closed "
+                             "with the lowest layer's pressure), release = "
+                             "clubb_release. Default: the scheme's own (release).")
     parser.add_argument("--clubb-rcm-supersat", type=str, default=None,
                         choices=("off", "cam21"),
                         dest="clubb_rcm_supersat",
@@ -4329,6 +4344,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,
         land_canopy_sw_scheme=args.land_canopy_sw_scheme,
+        land_constant_latent_heat=args.land_constant_latent_heat,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,
@@ -4367,6 +4383,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_rcm_supersat=args.clubb_rcm_supersat,
         clubb_rcm_supersat_rel_width=args.clubb_rcm_supersat_rel_width,
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
+        clubb_levels=args.clubb_levels,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
