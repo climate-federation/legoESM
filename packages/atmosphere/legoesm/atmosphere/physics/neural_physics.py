@@ -257,6 +257,40 @@ def column_output_index(group: str, nlev: int):
     return np.asarray([6 * nlev + (i - 6)])
 
 
+# --- inputs of the flow (``flow_inputs``): the unit each is divided by, about its
+# size in the troposphere at T63.  Per level: vorticity and divergence [1/s],
+# horizontal gradients of T [K/m] and q_v [kg/kg/m]; then of p_s [Pa/m] ---
+_FLOW_LEVEL_UNITS = {"vor": 5e-5, "div": 1e-5, "dTdx": 1e-5, "dTdy": 1e-5,
+                     "dq_vdx": 2e-9, "dq_vdy": 2e-9}
+_FLOW_SURFACE_UNITS = {"dpsdx": 1e-2, "dpsdy": 1e-2}
+
+
+def flow_features(T, u, v, q_v, p_s, lat, lon, radius):
+    """The flow's inputs of every column, ``(ncol, 6 * nlev + 2)``, in the units
+    above: centred differences on a latitude x longitude grid (``T`` ... ``q_v``
+    ``(n_lat, n_lon, nlev)``, ``p_s`` ``(n_lat, n_lon)``, ``lat``, ``lon`` [rad],
+    ``lon`` even over the full circle).  At the first and the last latitude the
+    meridional difference is one-sided."""
+    p_s = p_s[:, :, None]
+    cos = jnp.cos(lat)[:, None, None]
+    two_dx = 2.0 * (lon[1] - lon[0]) * radius * cos
+
+    def ddx(f):
+        return (jnp.roll(f, -1, axis=1) - jnp.roll(f, 1, axis=1)) / two_dx
+
+    def ddy(f):
+        return jnp.gradient(f, lat, axis=0) / radius
+
+    parts = {
+        "vor": ddx(v) - ddy(u * cos) / cos, "div": ddx(u) + ddy(v * cos) / cos,
+        "dTdx": ddx(T), "dTdy": ddy(T), "dq_vdx": ddx(q_v), "dq_vdy": ddy(q_v),
+        "dpsdx": ddx(p_s), "dpsdy": ddy(p_s),
+    }
+    units = _FLOW_LEVEL_UNITS | _FLOW_SURFACE_UNITS
+    out = jnp.concatenate([parts[k] / unit for k, unit in units.items()], axis=-1)
+    return out.reshape(-1, out.shape[-1])
+
+
 # What ``pack_column_features`` divides each input by, in its pack order
 # (static features are packed as they are).
 _INPUT_UNITS = {
@@ -277,8 +311,13 @@ def column_scales(scales: dict, net: "NeuralPhysics"):
     u, v [m/s], q_v [kg/kg] per level; p_s [Pa], solar [W/m^2], T_sfc [K], sic
     and the four static features as numbers).  ``scales["outputs"][name]`` = the
     size of the tendency per level: T [K/s], q_v [kg/kg/s], u, v [m/s^2].
+    With ``flow_inputs`` also the inputs of :func:`flow_features` in SI units.
     Every input and every created output must be named."""
     kept, nlev = net.kept_outputs or (), net.nlev
+    units, per_level = dict(_INPUT_UNITS), set(_LEVEL_INPUTS)
+    if net.n_flow:
+        units |= _FLOW_LEVEL_UNITS | _FLOW_SURFACE_UNITS
+        per_level |= set(_FLOW_LEVEL_UNITS)
     if (not net.n_static or net.n_flux or not kept
             or not set(kept) <= {"T", "q_v", "u", "v"}):
         raise ValueError(
@@ -287,9 +326,9 @@ def column_scales(scales: dict, net: "NeuralPhysics"):
     if set(scales) != {"inputs", "outputs"}:
         raise ValueError("neural_gcm.scales needs the blocks inputs and outputs")
     inputs, outputs = scales["inputs"], scales["outputs"]
-    if set(inputs) != set(_INPUT_UNITS) or set(outputs) != set(kept):
+    if set(inputs) != set(units) or set(outputs) != set(kept):
         raise ValueError(
-            f"neural_gcm.scales: inputs must be {sorted(_INPUT_UNITS)} and "
+            f"neural_gcm.scales: inputs must be {sorted(units)} and "
             f"outputs {sorted(kept)}, got {sorted(inputs)} and {sorted(outputs)}")
 
     def numbers(where, value, n, positive=True):
@@ -301,8 +340,8 @@ def column_scales(scales: dict, net: "NeuralPhysics"):
         return out
 
     mean, std = [], []
-    for name, unit in _INPUT_UNITS.items():
-        n = nlev if name in _LEVEL_INPUTS else 1
+    for name, unit in units.items():
+        n = nlev if name in per_level else 1
         mean.append(numbers(f"{name} mean", inputs[name]["mean"], n, False) / unit)
         std.append(numbers(f"{name} std", inputs[name]["std"], n) / unit)
     head = {"T": 1.0, "q_v": _Q_HEAD_TENDENCY_FACTOR,
@@ -348,6 +387,14 @@ class NeuralPhysics(eqx.Module):
     era5_surface_fluxes : bool
         Append the ``N_SFC_FLUX_INPUT_CHANNELS`` normalised ERA5 surface-flux
         / stress planes as extra per-column inputs.  Off by default.
+    flow_inputs : bool
+        Append :func:`flow_features` (vorticity, divergence and horizontal
+        gradients), as the published NeuralGCM reads them.  Off by default.
+    n_blocks : int
+        0 = the plain network of ``n_layers`` hidden layers.  Above 0: one
+        input layer, ``n_blocks`` residual blocks of three layers each and the
+        output layer (NeuralGCM: five blocks of width 384); ``n_layers`` is
+        then not used.
     n_columns : int | None
         Grid column count (n_lat * n_lon), sizes the embedding table;
         required iff ``spatial_embedding``.
@@ -363,6 +410,8 @@ class NeuralPhysics(eqx.Module):
     n_static: int = eqx.field(static=True)
     n_embed: int = eqx.field(static=True)
     n_flux: int = eqx.field(static=True)
+    n_flow: int = eqx.field(static=True)
+    n_blocks: int = eqx.field(static=True)
     # The output groups the network CREATES (``COLUMN_OUTPUT_GROUPS`` names,
     # layout order); every other group is emitted as exact zeros in the full
     # ``nlev * 6 + 6`` layout (see __call__).  ``None`` = every group.
@@ -373,8 +422,8 @@ class NeuralPhysics(eqx.Module):
 
     @property
     def n_extra_dyn(self) -> int:
-        """Per-column dynamic extras (static + flux features) a caller supplies."""
-        return self.n_static + self.n_flux
+        """Per-column dynamic extras (static + flux + flow features) a caller supplies."""
+        return self.n_static + self.n_flux + self.n_flow
 
     def __init__(
         self,
@@ -391,6 +440,8 @@ class NeuralPhysics(eqx.Module):
         n_columns: int | None = None,
         learned_embedding: bool = True,
         kept_outputs: tuple | None = None,
+        flow_inputs: bool = False,
+        n_blocks: int = 0,
     ):
         self.nlev = nlev
         if kept_outputs is not None:
@@ -407,6 +458,11 @@ class NeuralPhysics(eqx.Module):
         self.n_embed = (N_COLUMN_POS_EMBED
                         if spatial_embedding and learned_embedding else 0)
         self.n_flux = N_SFC_FLUX_INPUT_CHANNELS if era5_surface_fluxes else 0
+        self.n_flow = (nlev * len(_FLOW_LEVEL_UNITS) + len(_FLOW_SURFACE_UNITS)
+                       if flow_inputs else 0)
+        if n_blocks < 0:
+            raise ValueError(f"n_blocks must be >= 0, got {n_blocks}")
+        self.n_blocks = n_blocks
         if spatial_embedding and n_columns is None:
             raise ValueError(
                 "spatial_embedding=True requires n_columns = n_lat * n_lon of "
@@ -414,8 +470,9 @@ class NeuralPhysics(eqx.Module):
         # T, u, v, q_v per level + p_s + solar + T_sfc + sea-ice fraction.
         # The last two are prescribed surface forcings (AMIP SST pathway).
         # Then the optional groups, in pack order: static spatial features,
-        # ERA5 surface-flux planes, learned embedding.
-        self.n_input = nlev * 4 + 4 + self.n_static + self.n_flux + self.n_embed
+        # ERA5 surface-flux planes, flow features, learned embedding.
+        self.n_input = (nlev * 4 + 4 + self.n_static + self.n_flux + self.n_flow
+                        + self.n_embed)
         # T, q_v, q_c, q_r, u, v tendencies per level + precip + 5 fluxes;
         # with ``kept_outputs`` only those groups.  The final layer is
         # zero-initialised, so the surviving rows start exactly as the full
@@ -427,11 +484,12 @@ class NeuralPhysics(eqx.Module):
         self.flux_output_scale = flux_output_scale
         self.tendency_cap = tendency_cap
 
-        keys = jax.random.split(key, n_layers + 1)
-        dims = [self.n_input] + [hidden_dim] * n_layers + [self.n_output]
+        n_hidden = 1 + 3 * n_blocks if n_blocks else n_layers
+        keys = jax.random.split(key, n_hidden + 1)
+        dims = [self.n_input] + [hidden_dim] * n_hidden + [self.n_output]
         self.layers = [
             eqx.nn.Linear(dims[i], dims[i + 1], key=keys[i])
-            for i in range(n_layers + 1)
+            for i in range(n_hidden + 1)
         ]
         # Zero-init the FINAL layer so an untrained network emits EXACTLY
         # zero tendencies (epoch-0 rollout = the pure dycore, finite by
@@ -466,8 +524,14 @@ class NeuralPhysics(eqx.Module):
         jax.Array, shape (n_output,)
             Raw network output (before unpacking into PhysicsOutput).
         """
-        for layer in self.layers[:-1]:
-            x = jax.nn.gelu(layer(x))
+        if self.n_blocks:
+            x = self.layers[0](x)
+            for i in range(1, len(self.layers) - 1, 3):
+                a, b, c = self.layers[i:i + 3]
+                x = x + c(jax.nn.gelu(b(jax.nn.gelu(a(x)))))
+        else:
+            for layer in self.layers[:-1]:
+                x = jax.nn.gelu(layer(x))
         raw = self.layers[-1](x)
         # Tendencies (6*nlev) + precip are per-second rates -> residual_scale,
         # tanh-BOUNDED so a trained weight blow-up can never push a single
@@ -654,7 +718,8 @@ def neural_column_forward(
             raise ValueError(
                 f"neural_physics expects {n_extra} per-column extra feature(s) "
                 f"(n_static={neural_physics.n_static}, "
-                f"n_flux={neural_physics.n_flux}); pass extra_col of shape "
+                f"n_flux={neural_physics.n_flux}, "
+                f"n_flow={neural_physics.n_flow}); pass extra_col of shape "
                 f"(ncol, {n_extra})")
     else:
         extra_col = jnp.asarray(extra_col)
@@ -663,7 +728,8 @@ def neural_column_forward(
                 f"extra_col must have shape (ncol, n_extra_dyn) = "
                 f"({ncol}, {n_extra}); got {tuple(extra_col.shape)} "
                 f"(n_static={neural_physics.n_static}, "
-                f"n_flux={neural_physics.n_flux})")
+                f"n_flux={neural_physics.n_flux}, "
+                f"n_flow={neural_physics.n_flow})")
     pos_embed = neural_physics.pos_embed
     if pos_embed is not None and pos_embed.shape[0] != ncol:
         raise ValueError(
@@ -918,6 +984,8 @@ def build_column_physics(
     n_columns: int | None = None,
     learned_embedding: bool = True,
     kept_outputs: tuple | None = None,
+    flow_inputs: bool = False,
+    n_blocks: int = 0,
 ) -> NeuralPhysics:
     """Create a column MLP physics model for the spectral PE dycore.
 
@@ -935,13 +1003,16 @@ def build_column_physics(
         Output scaling for stable init (untrained -> near-zero tendencies).
     key : jax.Array
         PRNG key for weight initialization.
-    spatial_embedding, era5_surface_fluxes, n_columns, learned_embedding
+    spatial_embedding, era5_surface_fluxes, n_columns, learned_embedding,
+    flow_inputs, n_blocks
         See :class:`NeuralPhysics`; ``n_columns`` is required iff
         ``spatial_embedding``.
     """
     return NeuralPhysics(
         learned_embedding=learned_embedding,
         kept_outputs=kept_outputs,
+        flow_inputs=flow_inputs,
+        n_blocks=n_blocks,
         nlev=nlev,
         hidden_dim=hidden_dim,
         n_layers=n_layers,
@@ -1031,6 +1102,7 @@ def make_column_physics_fn(
     nlev = neural_physics.nlev
     use_static = neural_physics.n_static > 0
     use_flux = neural_physics.n_flux > 0
+    use_flow = neural_physics.n_flow > 0
     # A momentum source is handed the forcing only if it declares the kwarg:
     # the historical ``(state, grid, sigma)`` callables keep working, the
     # turbulence-only builder (which reads the ERA5 stress) declares it.
@@ -1095,7 +1167,7 @@ def make_column_physics_fn(
         # Per-column extras, already normalised, in pack order: static then
         # flux.  None on the legacy path so the feature vector is unchanged.
         extra_col = None
-        if use_static or use_flux:
+        if use_static or use_flux or use_flow:
             parts = []
             if use_static:
                 if "land_frac" not in forcing:
@@ -1122,7 +1194,12 @@ def make_column_physics_fn(
                             f"era5_surface_fluxes=True requires "
                             f"forcing[{_k!r}]")
                     parts.append(jnp.asarray(forcing[_k]).reshape(-1) / _norm)
-            extra_col = jnp.stack(parts, axis=-1).astype(T_col.dtype)
+            parts = [jnp.stack(parts, axis=-1)] if parts else []
+            if use_flow:
+                parts.append(flow_features(
+                    T, u, v, q_col.reshape(T.shape), p_s, grid_.lat, grid_.lon,
+                    grid_.radius))
+            extra_col = jnp.concatenate(parts, axis=-1).astype(T_col.dtype)
 
         # Spectral convention: T_sfc is NaN over land, real Kelvin over ocean;
         # a finite value is always valid (finite-only select, no >0 gate) to

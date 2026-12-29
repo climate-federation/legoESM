@@ -771,6 +771,7 @@ _WB_NEURAL_KEYS = frozenset({
     "nn_hidden", "nn_layers", "spatial_embedding", "land_inputs",
     "prune_unused_weights",
     "scales",                # read by the trainer (training/column_units.py)
+    "flow_inputs", "nn_blocks",
 })
 
 
@@ -783,6 +784,23 @@ def wb_prune_unused_weights(ov: dict) -> bool:
     if not isinstance(v, bool):
         raise ValueError(f"prune_unused_weights must be true or false, got {v!r}")
     return v
+
+
+def wb_neural_network_options(ov: dict, core: str) -> tuple[bool, int]:
+    """The learned-arm block's ``flow_inputs`` (vorticity, divergence and
+    horizontal gradients as inputs; absent = False) and ``nn_blocks`` (residual
+    blocks in place of ``nn_layers``; absent = 0).  Spectral core only."""
+    flow, blocks = ov.get("flow_inputs", False), ov.get("nn_blocks", 0)
+    if not isinstance(flow, bool):
+        raise ValueError(f"flow_inputs must be true or false, got {flow!r}")
+    if isinstance(blocks, bool) or not isinstance(blocks, int) or blocks < 0:
+        raise ValueError(f"nn_blocks must be an integer >= 0, got {blocks!r}")
+    if blocks and "nn_layers" in ov:
+        raise ValueError("nn_blocks replaces nn_layers: state only one of them")
+    if core != "spectral" and (flow or blocks):
+        raise ValueError("flow_inputs and nn_blocks run on the spectral core "
+                         f"only, not on {core!r}")
+    return flow, blocks
 
 
 def wb_ema_decay(yml: dict) -> float:
@@ -1387,6 +1405,8 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
             _cn["nn_hidden_dim"] = int(ov["nn_hidden"])
         if "nn_layers" in ov:
             _cn["n_layers"] = int(ov["nn_layers"])
+        _cn["flow_inputs"], _cn["n_blocks"] = wb_neural_network_options(
+            ov, "spectral")
         # NeuralGCM-style spatial embedding (mode block) + the six ERA5
         # surface-flux input planes (top-level campaign flag).
         _cn["spatial_embedding"] = bool(ov.get("spatial_embedding", False))
@@ -2121,6 +2141,7 @@ def build_mode_components(cfg, yml, column_mesh=None):
         # key, era5_surface_fluxes is deck-global (the same key the loader
         # reads); the pos-embed table needs the column count.
         spatial_embedding = bool(ov.get("spatial_embedding", False))
+        wb_neural_network_options(ov, cfg.training_core)
         kept = None
         if wb_prune_unused_weights(ov):
             from legoesm.atmosphere.physics.neural_physics import (
@@ -2200,6 +2221,7 @@ def _build_mode_components_mpas(cfg, yml):
     loss_config = make_loss_config(cfg, yml)
     ov = yml.get("neural_gcm", {})
     spatial_embedding = bool(ov.get("spatial_embedding", False))
+    wb_neural_network_options(ov, cfg.training_core)
     kept = None
     if wb_prune_unused_weights(ov):
         # Derived from the exported MPAS state: its edge-normal u carries both

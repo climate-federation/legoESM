@@ -62,7 +62,10 @@ VARIANT_DEFAULTS: dict[str, dict[str, Any]] = {
     # 2026-11-06).  column_nn ``kept_outputs``: the output groups to create
     # (``losses.column_outputs_the_loss_reads`` of the run's loss config);
     # None = all.
+    # ``flow_inputs`` (vorticity, divergence, gradients) and ``n_blocks``
+    # (residual blocks instead of ``n_layers``): neural_physics.NeuralPhysics.
     "column_nn": {"nn_hidden_dim": 256, "n_layers": 4, "residual_scale": None,
+                  "flow_inputs": False, "n_blocks": 0,
                   "spatial_embedding": False, "era5_surface_fluxes": False,
                   "learned_position_embedding": True,
                   "kept_outputs": None},
@@ -217,6 +220,8 @@ def build_variant(variant: str, *, nlev: int, grid=None, seed: int = 0,
             era5_surface_fluxes=bool(kw["era5_surface_fluxes"]),
             learned_embedding=bool(kw["learned_position_embedding"]),
             kept_outputs=kw["kept_outputs"],
+            flow_inputs=bool(kw["flow_inputs"]),
+            n_blocks=int(kw["n_blocks"]),
             **extra_cn,
         )
 
