@@ -1277,11 +1277,11 @@ def test_map_jax_rejects_float32_every_operand(bad):
                  KM, KM, 1, 9, T_MIN)          # NON-VACUITY
 
 
-def test_map1_q2_jax_rejects_float16_dp2():
+def test_map1_q2_jax_rejects_float32_dp2():
     pe1, q1, pe2, dp2, _ = _map_args("map1_q2")
     with pytest.raises(TypeError, match="dp2.*float64"):
         map1_q2_j(jnp.asarray(pe1), jnp.asarray(q1), jnp.asarray(pe2),
-                  jnp.asarray(dp2, dtype=jnp.float16), KM, KM, 0, 9, 0.0)
+                  jnp.asarray(dp2, dtype=jnp.float32), KM, KM, 0, 9, 0.0)
 
 
 @pytest.mark.parametrize("kind", MAP_KINDS)
