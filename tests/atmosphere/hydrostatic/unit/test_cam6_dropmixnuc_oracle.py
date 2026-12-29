@@ -170,8 +170,8 @@ def test_microp_aero_npccn_is_dropmixnuc_on_the_oracle_inputs():
 def test_saturation_of_the_activation_is_cams_own():
     """activate_modal calls CAM's qsat (ndrop.F90:1428): over water above freezing, over ice
     below -20 C.  The shim behind the reference file was our curve over water, so what CAM's
-    changes is pinned here: nothing beyond the two curves' 1 % in warm cloud, fewer droplets
-    from the slower growth at -25 C."""
+    changes is pinned here: nothing in warm cloud, 0.06 % more droplets at -10 C and 0.2 % at
+    -25 C, where the slower growth lets the supersaturation rise further."""
     from legoesm.atmosphere.physics.microphysics.arg_activation import cam6_activate_single_updraft
     T = jnp.array([288.15, 278.15, 263.15, 248.15])
     p = jnp.full(4, 7.0e4)
@@ -182,8 +182,8 @@ def test_saturation_of_the_activation_is_cams_own():
     cam, water = saturation_specific_humidity_cam_table(T, p), saturation_specific_humidity(T, p)
     share = fn(cam) / fn(None)
     np.testing.assert_array_equal(fn(None), fn(water))
-    assert np.all(np.abs(share[:2] - 1.0) < 1e-3)
-    assert 0.9 < share[3] < share[2] < 1.0 - 1e-3, share
+    assert np.all(np.abs(share[:2] - 1.0) < 1e-4), share
+    np.testing.assert_allclose(share[2:] - 1.0, [6.29e-4, 2.111e-3], rtol=0.01)
 
 
 def test_microp_aero_npccn_gradient():

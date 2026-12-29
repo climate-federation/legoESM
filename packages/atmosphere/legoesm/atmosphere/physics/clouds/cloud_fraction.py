@@ -1096,8 +1096,8 @@ def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
     CLUBB's cloud_frac still equal to alst there.  ``n_snow`` is per kg;
     ``rho = p/(R_d T)`` as CAM (it cancels in the diameter).
 
-    ``q_snow_in``: the snow mass of the fraction and the path, CAM's ``qsout``: what went
-    into the last MG2 sub-step (``qsout = qs``, micro_mg2_0.F90:1990), while the diameter
+    ``q_snow_in``: the snow mass of the fraction and the path, CAM's ``qsout``: what the last
+    MG2 sub-step started from (``qsout = qs``, micro_mg2_0.F90:1990), while the diameter
     reads the snow that came out of it.  ``None`` = ``q_snow`` for all.
 
     One guard beyond CAM: a cell with snow mass but zero snow number (MG2
@@ -1274,7 +1274,7 @@ def compute_cloud_properties(
         CAM's AIST of the last macrophysics sub-step (ncol, nlev), read by
         ``cam6_clubb`` with ``config.cam6_carried_cover`` in place of its own.
     q_snow_in : jnp.ndarray or None
-        Snow mass that went into the last MG2 sub-step (ncol, nlev), read by
+        Snow mass the last MG2 sub-step started from (ncol, nlev), read by
         ``config.cam6_snow_in_rad`` (:func:`cam6_snow_for_radiation`).
     n_cloud_in_cloud : bool
         True when ``n_cloud`` is an IN-CLOUD droplet number (the aerosol/CCN
