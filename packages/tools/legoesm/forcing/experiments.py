@@ -399,7 +399,8 @@ def create_experiment_config(
     Returns the **canonical** ``ExperimentConfig``.
 
     The default grid is MPAS level 4 (the cubed sphere if ``dycore``,
-    ``column_lane`` or a cube ``discretization`` is passed).  On MPAS ``resolution`` is the
+    ``column_lane`` or a cube ``discretization`` is passed).  On MPAS
+    hydrostatic the start state is ``ic="standard"``.  On MPAS ``resolution`` is the
     icosahedral subdivision level (``10 * 4**level + 2`` cells); for another
     grid pass ``grid_type`` (e.g. ``"latlon"``).
 
@@ -591,6 +592,13 @@ def create_experiment_config(
 
     # Apply remaining top-level overrides.
     cfg_dict.update(top_ov)
+
+    # Start from the standard atmosphere (lapse rate, equator-pole gradient),
+    # not the driver's isothermal rest placeholder.  MPAS hydrostatic only: the
+    # template's default lane; a caller's ``ic`` is kept.
+    core = cfg_dict["dycore"]
+    if core.discretization == "mpas" and core.model_type == "hydrostatic":
+        cfg_dict.setdefault("ic", "standard")
 
     cfg = ExperimentConfig(**{
         **ExperimentConfig()._asdict(),

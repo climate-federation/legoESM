@@ -17,7 +17,7 @@ from legoesm.ml.loss import (
     area_weighted_mse,
     weighted_mae,
 )
-from legoesm.ml.training import create_optimizer, save_checkpoint
+from legoesm.ml.training import TrainingConfig, create_optimizer, save_checkpoint
 
 
 class S2SStochasticConfig(NamedTuple):
@@ -41,9 +41,8 @@ class S2STrainingConfig(NamedTuple):
     batch_size: int = 2
     n_autoregressive_steps: int = 42
     grad_clip_norm: float = 1.0
-    # Optimizer selector consumed by ``create_optimizer`` (adamw = the
-    # documented legacy-SFNO default; matches TrainingConfig.optimizer).
-    # Without it create_optimizer raised AttributeError on config.optimizer.
+    # Optimizer selector (adamw = the documented legacy-SFNO default; matches
+    # TrainingConfig.optimizer).
     optimizer: str = "adamw"
     checkpoint_dir: str = "checkpoints"
     checkpoint_every: int = 1000
@@ -440,7 +439,10 @@ def train_sfno_s2s(
     log_every: int = 100,
 ) -> eqx.Module:
     """Train a local stochastic SFNO on S2S batches from the iterator."""
-    optimizer = create_optimizer(training_config)
+    # Every optimizer setting the two configs share; the rest keep their defaults.
+    optimizer = create_optimizer(TrainingConfig(**{
+        name: getattr(training_config, name)
+        for name in TrainingConfig._fields if name in training_config._fields}))
     opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
     best_val_loss = None
     best_path = Path(training_config.checkpoint_dir) / "best.eqx"
