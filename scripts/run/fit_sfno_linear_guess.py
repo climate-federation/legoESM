@@ -111,17 +111,17 @@ def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0
         return x + tr.random_state(grid, key, deviation).astype(x.dtype)
 
     @eqx.filter_jit
-    def rows(grid, guess, x, y, weight):
-        scale = jnp.sqrt(weight * np.where(ms > 0, 2.0, 1.0))[:, None]
-        return [(jnp.stack([h.real, h.imag]) * scale).astype(jnp.float64)
-                for h in coefficients(grid, guess, x, y)]
+    def rows(grid, guess, x, y):
+        return [jnp.stack([h.real, h.imag]) for h in coefficients(grid, guess, x, y)]
 
-    # one block of degrees per call: all in one hold a second copy of every sum, 22 GB
+    # one block of degrees per call: all in one hold a second copy of every sum, 38 GB for
+    # a second fit at 0.5 degrees
     @partial(jax.jit, static_argnums=0, donate_argnums=1)
-    def add(k, sums, hats):
+    def add(k, sums, hats, weight):
         (a, b), at, (xx, xy, yy) = degree_blocks(size)[k], where[k], sums
+        scale = jnp.sqrt(weight * np.where(ms[at] > 0, 2.0, 1.0))[:, None]
         p, q = (jnp.zeros((b - a, 2, b, h.shape[-1])).at[ls[at] - a, :, ms[at]].set(
-            h[:, at].transpose(1, 0, 2)).reshape(b - a, 2 * b, -1) for h in hats)
+            (h[:, at] * scale).transpose(1, 0, 2)).reshape(b - a, 2 * b, -1) for h in hats)
         return (xx + jnp.einsum("lmi,lmj->lij", p, p),
                 xy + jnp.einsum("lmi,lmo->lio", p, q), yy + (q ** 2).sum(1))
 
@@ -137,8 +137,9 @@ def normal_equations(grid, guess, samples, label="", before=None, own_spread=1.0
         for k in range(draws):
             start = x if deviation is None else disturbed(
                 grid, x, jax.random.fold_in(jax.random.PRNGKey(seed), i + k * len(samples)), deviation)
-            hats = rows(grid, guess, start, y, jnp.asarray(1.0 if z is None else own_weight))
-            sums = [add(b, s, hats) for b, s in enumerate(sums)]
+            hats, weight = rows(grid, guess, start, y), jnp.asarray(1.0 if z is None else own_weight)
+            sums = [add(b, s, hats, weight) for b, s in enumerate(sums)]
+            del hats                            # 2 GB that the next pair needs
         if i % 100 == 0:
             jax.block_until_ready(sums)
             print(f"[SUMS] {label} {i + 1} of {len(samples)} pairs, {time.perf_counter() - tic:.0f} s",
