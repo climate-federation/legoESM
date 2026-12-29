@@ -41,6 +41,7 @@ import equinox as eqx
 from legoesm import constants
 from legoesm.core.physics_output import PhysicsOutput
 from legoesm.core.grid_adapters import ColumnAdapter
+from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
 
 # Machine-checked scheme contract (see tests/test_physics_contracts.py). Learned
 # column MLP -> no hard conservation guarantee.
@@ -303,6 +304,45 @@ _INPUT_UNITS = {
 _LEVEL_INPUTS = ("T", "u", "v", "q_v")
 
 
+def _numbers(where, value, n, positive=True):
+    out = np.asarray(value, dtype=float).reshape(-1)
+    if (out.shape != (n,) or not np.isfinite(out).all()
+            or (positive and not (out > 0).all())):
+        raise ValueError(f"neural_gcm.scales: {where} needs {n} finite "
+                         f"number(s){' > 0' if positive else ''}")
+    return out
+
+
+def input_scales(inputs: dict, nlev: int, flow_inputs: bool):
+    """``(mean, std)`` of each packed input (without the learned embedding) in
+    the network's own units, from ``neural_gcm.scales.inputs`` (see
+    :func:`column_scales`)."""
+    units, per_level = dict(_INPUT_UNITS), set(_LEVEL_INPUTS)
+    if flow_inputs:
+        units |= _FLOW_LEVEL_UNITS | _FLOW_SURFACE_UNITS
+        per_level |= set(_FLOW_LEVEL_UNITS)
+    if set(inputs) != set(units):
+        raise ValueError(f"neural_gcm.scales: inputs must be {sorted(units)}, "
+                         f"got {sorted(inputs)}")
+    mean, std = [], []
+    for name, unit in units.items():
+        n = nlev if name in per_level else 1
+        mean.append(_numbers(f"{name} mean", inputs[name]["mean"], n, False) / unit)
+        std.append(_numbers(f"{name} std", inputs[name]["std"], n) / unit)
+    return np.concatenate(mean), np.concatenate(std)
+
+
+def _held_near_mean(x, mean, std, limit):
+    """``x`` with its first ``len(mean)`` elements within ``limit`` standard
+    deviations of their means: unchanged up to ``limit`` - 0.5, constant from
+    ``limit`` + 0.5, with a continuous slope between."""
+    mean, std = jnp.asarray(mean, x.dtype), jnp.asarray(std, x.dtype)
+    n = mean.size
+    z = (x[:n] - mean) / std
+    held = smooth_max_c1(smooth_min_c1(z, limit, 1.0), -limit, 1.0)
+    return jnp.concatenate([jnp.where(held == z, x[:n], mean + std * held), x[n:]])
+
+
 def column_scales(scales: dict, net: "NeuralPhysics"):
     """``(mean, std, unit)`` arrays in ``net``'s own units: mean and spread of
     each packed input (without the learned embedding) and the size of each
@@ -315,10 +355,6 @@ def column_scales(scales: dict, net: "NeuralPhysics"):
     With ``flow_inputs`` also the inputs of :func:`flow_features` in SI units.
     Every input and every created output must be named."""
     kept, nlev = net.kept_outputs or (), net.nlev
-    units, per_level = dict(_INPUT_UNITS), set(_LEVEL_INPUTS)
-    if net.n_flow:
-        units |= _FLOW_LEVEL_UNITS | _FLOW_SURFACE_UNITS
-        per_level |= set(_FLOW_LEVEL_UNITS)
     if (not net.n_static or net.n_flux or not kept
             or not set(kept) <= {"T", "q_v", "u", "v"}):
         raise ValueError(
@@ -326,30 +362,16 @@ def column_scales(scales: dict, net: "NeuralPhysics"):
             "inputs and prune_unused_weights with outputs out of T, q_v, u, v")
     if set(scales) != {"inputs", "outputs"}:
         raise ValueError("neural_gcm.scales needs the blocks inputs and outputs")
-    inputs, outputs = scales["inputs"], scales["outputs"]
-    if set(inputs) != set(units) or set(outputs) != set(kept):
-        raise ValueError(
-            f"neural_gcm.scales: inputs must be {sorted(units)} and "
-            f"outputs {sorted(kept)}, got {sorted(inputs)} and {sorted(outputs)}")
-
-    def numbers(where, value, n, positive=True):
-        out = np.asarray(value, dtype=float).reshape(-1)
-        if (out.shape != (n,) or not np.isfinite(out).all()
-                or (positive and not (out > 0).all())):
-            raise ValueError(f"neural_gcm.scales: {where} needs {n} finite "
-                             f"number(s){' > 0' if positive else ''}")
-        return out
-
-    mean, std = [], []
-    for name, unit in units.items():
-        n = nlev if name in per_level else 1
-        mean.append(numbers(f"{name} mean", inputs[name]["mean"], n, False) / unit)
-        std.append(numbers(f"{name} std", inputs[name]["std"], n) / unit)
+    outputs = scales["outputs"]
+    if set(outputs) != set(kept):
+        raise ValueError(f"neural_gcm.scales: outputs must be {sorted(kept)}, "
+                         f"got {sorted(outputs)}")
+    mean, std = input_scales(scales["inputs"], nlev, bool(net.n_flow))
     head = {"T": 1.0, "q_v": _Q_HEAD_TENDENCY_FACTOR,
             "u": _WIND_HEAD_TENDENCY_FACTOR, "v": _WIND_HEAD_TENDENCY_FACTOR}
-    unit = [numbers(f"output {g}", outputs[g], nlev)[net.top_layers_without_output:]
+    unit = [_numbers(f"output {g}", outputs[g], nlev)[net.top_layers_without_output:]
             / (net.residual_scale * head[g]) for g in kept]
-    return tuple(np.concatenate(a) for a in (mean, std, unit))
+    return mean, std, np.concatenate(unit)
 
 
 class NeuralPhysics(eqx.Module):
@@ -400,6 +422,11 @@ class NeuralPhysics(eqx.Module):
         The network gives no tendency in this many layers from the top (it still
         reads them): for layers above the last level of the data it is trained
         on.  Needs ``kept_outputs``.
+    input_range : tuple | None
+        ``(mean, std, limit)`` with the mean and standard deviation of every
+        input but the learned embedding, in its packed units
+        (:func:`input_scales`): the network sees no input farther than about
+        ``limit`` standard deviations from its mean.  None = as they come.
     n_columns : int | None
         Grid column count (n_lat * n_lon), sizes the embedding table;
         required iff ``spatial_embedding``.
@@ -418,6 +445,7 @@ class NeuralPhysics(eqx.Module):
     n_flow: int = eqx.field(static=True)
     n_blocks: int = eqx.field(static=True)
     top_layers_without_output: int = eqx.field(static=True)
+    input_range: tuple | None = eqx.field(static=True)
     # The output groups the network CREATES (``COLUMN_OUTPUT_GROUPS`` names,
     # layout order); every other group is emitted as exact zeros in the full
     # ``nlev * 6 + 6`` layout (see __call__).  ``None`` = every group.
@@ -449,6 +477,7 @@ class NeuralPhysics(eqx.Module):
         flow_inputs: bool = False,
         n_blocks: int = 0,
         top_layers_without_output: int = 0,
+        input_range: tuple | None = None,
     ):
         self.nlev = nlev
         if kept_outputs is not None:
@@ -485,6 +514,15 @@ class NeuralPhysics(eqx.Module):
         # ERA5 surface-flux planes, flow features, learned embedding.
         self.n_input = (nlev * 4 + 4 + self.n_static + self.n_flux + self.n_flow
                         + self.n_embed)
+        if input_range is not None:
+            mean, std, limit = input_range
+            n = self.n_input - self.n_embed
+            input_range = (tuple(_numbers("input mean", mean, n, False).tolist()),
+                           tuple(_numbers("input std", std, n).tolist()),
+                           float(_numbers("input limit", limit, 1)[0]))
+            if input_range[2] < 1.0:   # the two joins are one standard deviation wide
+                raise ValueError(f"input limit must be >= 1, got {limit!r}")
+        self.input_range = input_range
         # T, q_v, q_c, q_r, u, v tendencies per level + precip + 5 fluxes;
         # with ``kept_outputs`` only those groups.  The final layer is
         # zero-initialised, so the surviving rows start exactly as the full
@@ -536,6 +574,8 @@ class NeuralPhysics(eqx.Module):
         jax.Array, shape (n_output,)
             Raw network output (before unpacking into PhysicsOutput).
         """
+        if self.input_range is not None:
+            x = _held_near_mean(x, *self.input_range)
         if self.n_blocks:
             x = self.layers[0](x)
             for i in range(1, len(self.layers) - 1, 3):
@@ -1000,6 +1040,7 @@ def build_column_physics(
     flow_inputs: bool = False,
     n_blocks: int = 0,
     top_layers_without_output: int = 0,
+    input_range: tuple | None = None,
 ) -> NeuralPhysics:
     """Create a column MLP physics model for the spectral PE dycore.
 
@@ -1018,7 +1059,7 @@ def build_column_physics(
     key : jax.Array
         PRNG key for weight initialization.
     spatial_embedding, era5_surface_fluxes, n_columns, learned_embedding,
-    flow_inputs, n_blocks, top_layers_without_output
+    flow_inputs, n_blocks, top_layers_without_output, input_range
         See :class:`NeuralPhysics`; ``n_columns`` is required iff
         ``spatial_embedding``.
     """
@@ -1028,6 +1069,7 @@ def build_column_physics(
         flow_inputs=flow_inputs,
         n_blocks=n_blocks,
         top_layers_without_output=top_layers_without_output,
+        input_range=input_range,
         nlev=nlev,
         hidden_dim=hidden_dim,
         n_layers=n_layers,

@@ -771,7 +771,7 @@ _WB_NEURAL_KEYS = frozenset({
     "nn_hidden", "nn_layers", "spatial_embedding", "land_inputs",
     "prune_unused_weights",
     "scales",                # read by the trainer (training/column_units.py)
-    "flow_inputs", "nn_blocks", "top_layers_without_output",
+    "flow_inputs", "nn_blocks", "top_layers_without_output", "input_limit",
 })
 
 
@@ -789,10 +789,12 @@ def wb_prune_unused_weights(ov: dict) -> bool:
 def wb_neural_network_options(ov: dict, core: str) -> dict:
     """The learned-arm block's ``flow_inputs`` (vorticity, divergence and
     horizontal gradients as inputs; absent = False), ``nn_blocks`` (residual
-    blocks in place of ``nn_layers``; absent = 0) and ``top_layers_without_output``
-    (absent = 0), as options of the network.  Spectral core only."""
+    blocks in place of ``nn_layers``; absent = 0), ``top_layers_without_output``
+    (absent = 0) and ``input_limit`` (no input farther than this many standard
+    deviations of ``scales.inputs`` from its mean; absent = no limit), as options
+    of the network.  Spectral core only."""
     flow, blocks = ov.get("flow_inputs", False), ov.get("nn_blocks", 0)
-    top = ov.get("top_layers_without_output", 0)
+    top, limit = ov.get("top_layers_without_output", 0), ov.get("input_limit")
     if not isinstance(flow, bool):
         raise ValueError(f"flow_inputs must be true or false, got {flow!r}")
     for name, n in (("nn_blocks", blocks), ("top_layers_without_output", top)):
@@ -800,10 +802,22 @@ def wb_neural_network_options(ov: dict, core: str) -> dict:
             raise ValueError(f"{name} must be an integer >= 0, got {n!r}")
     if blocks and "nn_layers" in ov:
         raise ValueError("nn_blocks replaces nn_layers: state only one of them")
-    if core != "spectral" and (flow or blocks or top):
-        raise ValueError("flow_inputs, nn_blocks and top_layers_without_output run "
-                         f"on the spectral core only, not on {core!r}")
-    return dict(flow_inputs=flow, n_blocks=blocks, top_layers_without_output=top)
+    if core != "spectral" and (flow or blocks or top or limit is not None):
+        raise ValueError("flow_inputs, nn_blocks, top_layers_without_output and "
+                         f"input_limit run on the spectral core only, not on {core!r}")
+    held = None
+    if limit is not None:
+        from legoesm.atmosphere.physics.neural_physics import input_scales
+        if (isinstance(limit, bool) or not isinstance(limit, (int, float))
+                or not 1.0 <= limit < float("inf")):
+            raise ValueError(f"input_limit must be a number >= 1, got {limit!r}")
+        if "scales" not in ov:
+            raise ValueError("input_limit needs neural_gcm.scales (mean and "
+                             "standard deviation of every input)")
+        given = ov["scales"]["inputs"]
+        held = (*input_scales(given, len(given["T"]["mean"]), flow), limit)
+    return dict(flow_inputs=flow, n_blocks=blocks, top_layers_without_output=top,
+                input_range=held)
 
 
 def wb_ema_decay(yml: dict) -> float:
