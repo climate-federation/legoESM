@@ -7,6 +7,7 @@ full atmospheric state — only AtmToSurface.
 
 from __future__ import annotations
 
+import functools
 import math
 from typing import Any, NamedTuple
 
@@ -813,10 +814,16 @@ def make_coupler(
                 ctx.sfc_state.carbon, ctx.doy, ctx.land_params, None)
         return land_resp, {"land": land_new, "carbon": carbon_new}
 
+    # Jitted for the same reason: multi-category ice maps its column step over
+    # the categories, and the ice dynamics iterate, on fresh closures.
+    @functools.partial(jax.jit, static_argnames=("dt",))
+    def _ice_kernel(ice, forcing, sst, u, v, dt):
+        return step_sea_ice(ice, forcing, sst, u, v, ice_config, U_min, dt, grid=_grid)
+
     def _step_ice_tile(ctx: _TileContext):
-        ice_new, ice_resp = step_sea_ice(
+        ice_new, ice_resp = _ice_kernel(
             ctx.sfc_state.ice, ctx.atm_forcing, ctx.ocean_sst, ctx.ocean_u,
-            ctx.ocean_v, ice_config, U_min, ctx.dt, grid=_grid)
+            ctx.ocean_v, ctx.dt)
         return ice_resp, {"ice": ice_new}
 
     def _step_lake_tile(ctx: _TileContext):
@@ -857,8 +864,8 @@ def make_coupler(
         f_lake_forcing = atm_forcing._replace(
             sw_down=owned.sw_net_lake / (1.0 - a_lake),
             lw_down=owned.lw_abs_lake / e_lake)
-        ice1, ice_r = step_sea_ice(ice0, f_ice_forcing, ocean_sst, ocean_u,
-                                   ocean_v, ice_config, U_min, dt, grid=_grid)
+        ice1, ice_r = _ice_kernel(ice0, f_ice_forcing, ocean_sst, ocean_u,
+                                  ocean_v, dt)
         lake1, lake_r = step_lake(lake0, f_lake_forcing, lake_config, U_min, dt)
 
         fr0 = compute_tile_fractions(tile_config, ice0.concentration.data)
@@ -1012,12 +1019,14 @@ def make_coupler(
         def _no_flush(_):
             return acc_new, blended
 
-        acc_next, blended_out = jax.lax.cond(
-            acc_new.total_dt >= coupling_dt_arr,
-            _on_flush,
-            _no_flush,
-            operand=None,
-        )
+        window_full = acc_new.total_dt >= coupling_dt_arr
+        if isinstance(window_full, jax.core.Tracer):
+            acc_next, blended_out = jax.lax.cond(
+                window_full, _on_flush, _no_flush, operand=None)
+        else:
+            # An eager ``lax.cond`` on these fresh closures is compiled anew,
+            # and kept mapped, on every coupling step.
+            acc_next, blended_out = (_on_flush if window_full else _no_flush)(None)
 
         new_state = SurfaceState(
             land=updates["land"], ice=updates["ice"], lake=updates["lake"],
