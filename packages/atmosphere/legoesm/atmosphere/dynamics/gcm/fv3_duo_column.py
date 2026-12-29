@@ -204,6 +204,7 @@ class FV3DuoColumnModel:
         self._state_type = FV3DuoColumnState
         self._phys_state = None
         self._sfc_diag = None
+        self.surface_water_energy = None
         ctx = dyn.grid.ctx_np
         self._tab = dyn.sixface_halo_tables
         self._amat6, _, self._wv6 = stack_held_suarez_metrics(ctx)
@@ -539,6 +540,10 @@ class FV3DuoColumnModel:
             jax.block_until_ready(bundle["state"]["pt"])
             t1 = time.perf_counter()
             timers["dynamics"] += t1 - t0
+        #: [J/m^2] of this step, + into the air: energy that crossed the
+        #: surface with rain and evaporation (:meth:`_water_move_energy`);
+        #: None: fixer off, or physics moved no water
+        self.surface_water_energy = None
         # the fixer's window start rides into the jit only when it is on
         pre = bundle_pre if self.energy_fixer else None
         if physics_fn is None and self.momentum_budget_diag:
@@ -567,7 +572,7 @@ class FV3DuoColumnModel:
                     b, dt_, physics_fn, fo, ps, b_pre, bundle_dyn0=b0,
                     mom_in=mom))
                 self._post_fns[key] = fn
-            state_new, phys_out, sfc_diag, mdiag = fn(
+            state_new, phys_out, sfc_diag, surface_energy, mdiag = fn(
                 bundle, float(dt), forcing, phys_state, pre,
                 bundle_pre if phys_state is not None else None,
                 (bundle_pre, self.dyn.last_pre_remap))
@@ -581,7 +586,7 @@ class FV3DuoColumnModel:
                 fn = jax.jit(lambda b, dt_, fo, ps, b_pre, b0: self._physics_and_apply(
                     b, dt_, physics_fn, fo, ps, b_pre, bundle_dyn0=b0))
                 self._post_fns[physics_fn] = fn
-            state_new, phys_out, sfc_diag = fn(
+            state_new, phys_out, sfc_diag, surface_energy = fn(
                 bundle, float(dt), forcing, phys_state, pre,
                 bundle_pre if phys_state is not None else None)
         if timers is not None:
@@ -598,6 +603,7 @@ class FV3DuoColumnModel:
         state_new = self._host_state(state_new)
         phys_out = self._to_host(phys_out)
         sfc_diag = self._to_host(sfc_diag)
+        self.surface_water_energy = self._to_host(surface_energy)
         self._last = state_new
         if not any(isinstance(leaf, jax.core.Tracer)
                    for leaf in jax.tree_util.tree_leaves(phys_out)):
@@ -665,8 +671,16 @@ class FV3DuoColumnModel:
         on the compute window by the uniform ``dT`` [K, +warming] of
         :func:`legoesm.core.conservation.energy_fixer_dT`, which restores
         the column energy (``dycore_column_energy``, cell-centre KE of the
-        physics-facing A-grid winds, ``dp`` from the hybrid coordinate) of
-        ``bundle_pre``.  Reductions over every column (GSPMD-global).
+        physics-facing A-grid winds) of ``bundle_pre``.  Reductions over
+        every column (GSPMD-global).
+
+        The layer masses are the state's own ``delp``, as in FV3's fixer
+        (``compute_total_energy``, fv_mapz.F90:1147), not the hybrid
+        coordinate's for its ``p_s``: physics that moves water between
+        layers (rain) leaves ``bundle_pre`` off the coordinate until the
+        next remap.  The energy those moves change is settled in the
+        physics update (:meth:`_water_move_energy`), so this window holds
+        the dynamics alone.
 
         The per-column deficit ``e_pre - e_post`` is formed BEFORE the
         global reduction (as ``gridded_energy_fixer_dT`` does): the two
@@ -680,24 +694,44 @@ class FV3DuoColumnModel:
             conservation_accumulator, dycore_column_energy, energy_fixer_dT)
         acc = conservation_accumulator()
         area = jnp.asarray(self.mesh.areaCell, dtype=acc)
+        ci = slice(self.ng, self.ng + self.n)
 
-        def _col(cols):
-            ph = self.sigma_coord.pressure_at_half(cols.p_s.data)
-            dp = ph[..., 1:] - ph[..., :-1]
+        def _col(cols, faces):
+            dp = self._pin(jnp.reshape(faces["state"]["delp"][:, ci, ci],
+                                       cols.T.data.shape), self._col_sharding)
             ke = 0.5 * (cols.u.data ** 2 + cols.v.data ** 2)
             e = dycore_column_energy(cols.T.data, ke, dp, cols.phis.data,
                                      cols.p_s.data)
             return e, jnp.sum(dp.astype(acc), axis=-1) / constants.g
 
-        e0, _ = _col(self._view3(bundle_pre)[0])
-        e1, m1 = _col(cols)
+        cols_pre, _, faces_pre = self._view3(bundle_pre)
+        e0, _ = _col(cols_pre, faces_pre)
+        e1, m1 = _col(cols, faces)
         dT = energy_fixer_dT(jnp.sum((e0 - e1) * area), 0.0,
                              jnp.sum(m1 * area))
-        ci = slice(self.ng, self.ng + self.n)
         st = dict(faces["state"])
         st["pt"] = jnp.asarray(st["pt"]).at[:, ci, ci].add(
             dT.astype(st["pt"].dtype))
         return st, dT
+
+    def _water_move_energy(self, cols, delp0, delp1):
+        """Energy the physics' water moves changed at unchanged ``T`` [J/m^2
+        per column, + = gained]: ``(internal, surface)``.
+
+        FV3's update lets the layer mass follow the water and keeps ``T``
+        (fv_update_phys.F90:331-372), so the ``h = c_pd T + KE + phis`` of
+        the layer comes and goes with it.  ``surface``: water that left the
+        column as rain or entered it by evaporation, through the lowest
+        layer, ``h_low * sum(d delp)/g``; a real exchange, named and not
+        returned.  ``internal``: the rest, ``sum((h - h_low) d delp)/g``,
+        energy no process released (rain arriving in a warmer layer gets
+        that layer's ``h`` for nothing).  ``cols``: before the physics."""
+        h = (constants.c_pd * cols.T.data
+             + 0.5 * (cols.u.data ** 2 + cols.v.data ** 2)
+             + cols.phis.data[:, None])
+        dm = jnp.reshape(delp1 - delp0, h.shape) / constants.g
+        surface = h[:, -1] * jnp.sum(dm, axis=-1)
+        return jnp.sum((h - h[:, -1:]) * dm, axis=-1), surface
 
     def pop_momentum_budget(self):
         """Window means of the momentum-budget diagnostic since the last
@@ -813,6 +847,22 @@ class FV3DuoColumnModel:
             n=self.n, ng=self.ng, km=self.km, ptop=self.dyn.ptop,
             akap=FV3_KAPPA, moist_cp=self.config.moist, nwat=self.nwat,
             water_mass=mass, hail_slot=hail)
+        surface_energy = None
+        if bundle_pre is not None and q_dt_c:
+            # KNOWN DIFFERENCE from FV3, whose update leaves this energy in
+            # the air (its GFDL microphysics carries the heat of falling
+            # rain itself, do_sedi_heat): the energy of water moved INSIDE
+            # the column comes back as uniform heat, the way CAM's fixer
+            # window covers its mass adjustment (physpkg.F90:1553, :1603)
+            ci = slice(self.ng, self.ng + self.n)
+            internal, surface_energy = self._water_move_energy(
+                cols, faces["state"]["delp"][:, ci, ci],
+                st["delp"][:, ci, ci])
+            area = jnp.asarray(self.mesh.areaCell, dtype=internal.dtype)
+            air = jnp.sum(st["delp"][:, ci, ci], axis=-1).reshape(-1)
+            st["pt"] = st["pt"].at[:, ci, ci].add(
+                -jnp.sum(internal * area) * constants.g
+                / (constants.c_pd * jnp.sum(air * area)))
         q = self._positivity(st, q)
         new_bundle = self._rejoin(bundle, faces, st, press, q)
         sfc = (getattr(tend, "sw_net_sfc", None),
@@ -822,7 +872,7 @@ class FV3DuoColumnModel:
         sfc_diag = sfc if any(s is not None for s in sfc) else None
         out_cols = self.column_view(new_bundle)[0]
         if mom_in is None:
-            return out_cols, phys_out, sfc_diag
+            return out_cols, phys_out, sfc_diag, surface_energy
         # momentum budget: every term a wind change over THIS step / dt
         # on the same A-grid columns (the lane's c2l view, linear in the
         # D winds), so lag + remap + phys is the step's whole change
@@ -853,4 +903,4 @@ class FV3DuoColumnModel:
                 "published no momentum_rows; build it with make_physics("
                 "momentum_rows=True)")
         mdiag["momentum_rows"] = d(mr)
-        return out_cols, phys_out, sfc_diag, mdiag
+        return out_cols, phys_out, sfc_diag, surface_energy, mdiag
