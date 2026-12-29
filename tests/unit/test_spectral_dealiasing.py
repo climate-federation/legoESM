@@ -33,6 +33,7 @@ from legoesm.grids.gaussian import (
     dealiasing_mask,
     sh_analysis,
     sh_synthesis,
+    sh_synthesis_3d,
 )
 from legoesm.grids.vertical import (
     create_height_coordinate,
@@ -298,8 +299,11 @@ class TestAliasingStabilityNH:
         state = self._rough_nh_state(grid, hc)
         high = _high_band_mask(grid)
 
-        on_cfg = SpectralNHConfig(hyperdiff_coeff=0.0, sponge_coeff=0.0, dealiasing_fraction=_FRACTION)
-        off_cfg = SpectralNHConfig(hyperdiff_coeff=0.0, sponge_coeff=0.0, dealiasing_fraction=0.0)
+        # stage-held split: the slow tendency then carries all five fields
+        on_cfg = SpectralNHConfig(hyperdiff_coeff=0.0, sponge_coeff=0.0,
+                                  dealiasing_fraction=_FRACTION,
+                                  substep_horizontal_acoustic=False)
+        off_cfg = on_cfg._replace(dealiasing_fraction=0.0)
         t_on = spectral_nh_slow_tendencies(state, grid, hc, tm, on_cfg)
         t_off = spectral_nh_slow_tendencies(state, grid, hc, tm, off_cfg)
 
@@ -310,6 +314,28 @@ class TestAliasingStabilityNH:
             assert e_on == 0.0, (
                 f"{name}: NH top-1/3 band not removed (e_on={e_on:.3e}, e_off={e_off:.3e})"
             )
+
+    def test_sound_loop_increments_stay_in_the_retained_band(self, grid_t42):
+        """The default split makes the horizontal terms inside the sound loop:
+        its wind increments must be de-aliased there too."""
+        from legoesm.atmosphere.dynamics.gcm.spectral_nh import _acoustic_substeps_full_split
+
+        grid = grid_t42
+        hc = create_height_coordinate(8, 30000.0)
+        tm = compute_terrain_metric(jnp.zeros((grid.n_lat, grid.n_lon)), hc)
+        state = self._rough_nh_state(grid, hc)
+        keep = dealiasing_mask(grid, _FRACTION)[:, None]
+        high = _high_band_mask(grid)
+        vor, div = state.vor_hat.data * keep, state.div_hat.data * keep
+        theta_p = sh_synthesis_3d(grid, state.theta_prime_hat.data * keep)
+        rho_p = sh_synthesis_3d(grid, state.jrho_prime_hat.data * keep)
+        w = jnp.zeros((grid.n_lat, grid.n_lon, 9))
+        for fraction, clean in ((_FRACTION, True), (0.0, False)):
+            vor_new, div_new = _acoustic_substeps_full_split(
+                vor, div, w, theta_p, rho_p, 0.5, 2, grid, hc, tm,
+                SpectralNHConfig(dealiasing_fraction=fraction))[0][:2]
+            for new in (vor_new, div_new):
+                assert (_energy(new, high) == 0.0) is clean
 
     def test_retained_band_unchanged(self, grid_t42):
         grid = grid_t42
