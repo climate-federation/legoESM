@@ -117,7 +117,7 @@ def kessler_column_tendencies_pressure(T, p_full, p_half, q_v, q_c, q_r, *,
     layer mass is ``delp/g`` with ``p_full = delp/dln(p)`` must pass its
     OWN hypsometric thickness so that ``rho*dz == delp/g`` and the
     sedimentation mass the core moves is the mass the dycore removes
-    (FV3: 10 % apart on the km=5 deck's thick layers, probe 9963150).
+    (FV3: up to 0.3 % apart on the driver's km=5 deck, issue 3251).
     """
     q_v = jnp.maximum(q_v, 0.0)
     q_c = jnp.maximum(q_c, 0.0)
@@ -558,7 +558,23 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     window: ``(t_dt_c, [dqv, dqc, dqr])`` each ``(6, n, n, km)``, ``t_dt_c``
     the core's own ``L_v*dq/c_pd`` heating (legoESM ``c_pd``, the
     convention every legoESM physics returns; the applier rescales it to
-    FV3's ``cp_air``)."""
+    FV3's ``cp_air``).
+
+    KNOWN DIFFERENCE from the cube's column lane (issue 3251).  That lane
+    runs the same scheme through the shared microphysics package, whose
+    layer pressure is the arithmetic mean of the interface pressures
+    (CAM's ``pmid``, fv/dp_coupling.F90:561), with the layer depth to
+    match.  This bridge takes FV3's own ``delp/dln(p)``
+    (fv_phys.F90:711).  The two pressures differ by ``(delp/p)**2/12``,
+    0.09 to 0.28 % on the km=5 deck, so saturation, rain speed and rain
+    differ.  Both close: ``rho*dz == delp/g`` on each lane, so each loses
+    exactly the water it rains out.  MEASURED at C12 km=5, dt=600 s, from
+    condensing, raining columns: 2.8e-4 (wind) and 6.5e-5 (temperature)
+    of peak after 0.25 day.  With this bridge's layer means in the column
+    lane 1e-8 is left, from that lane's end-of-step borrow for negative
+    water, and 1e-13 without the borrow.  The gap is recorded in
+    ``test_fv3_duo_column.py::
+    test_kessler_lanes_differ_only_by_their_layer_means``."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     n, ng, km = int(n), int(ng), int(km)
     m = n + 2 * ng
@@ -589,8 +605,8 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     # cancels) this makes rho*dz == delp/FV3_GRAV exactly -- the
     # dycore's column mass -- so the rain the core sediments out is the
     # mass fv_update_phys removes below.  The shared compute_layer_dz
-    # (arithmetic mid-layer pressure) is 10 % off on this deck's thick
-    # layers (probe 9963150); legoESM's g is 5e-5 off FV3's (codex).
+    # belongs to the arithmetic mid-layer pressure (up to 0.3 % off on the
+    # km=5 deck); legoESM's g is 5e-5 off FV3's (codex).
     dz_c = (constants.R_d * virtual_temperature(T_c, jnp.maximum(qv_c, 0.0))
             / FV3_GRAV) * dlnp
     ncol = 6 * n * n

@@ -213,7 +213,10 @@ class FV3DuoColumnModel:
         self._phis = (np.zeros(self.mesh.nCells) if hs6 is None else
                       self._columns(np.stack([np.asarray(hs6[t])[ci, ci]
                                               for t in range(6)])))
-        # FV3 p = ak + bk*ps [Pa]; the coordinate's A is ak/p_ref
+        # FV3 p = ak + bk*ps [Pa]; the coordinate's A is ak/p_ref.  Its
+        # layer pressure is the arithmetic mean of the interfaces (CAM's
+        # pmid), not FV3's delp/dln(p): KNOWN DIFFERENCE from the closed
+        # lane's Kessler, see kessler_tendencies_sixface_jax
         self.sigma_coord = create_hybrid_coordinate(
             self.km, np.asarray(dyn.ak) / constants.p_ref, np.asarray(dyn.bk),
             p_ref=constants.p_ref, dtype=jnp.float64)
