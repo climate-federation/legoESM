@@ -1680,7 +1680,7 @@ def _main(argv=None):
     # Probe results are measurements on these exact samples and initial
     # parameters; saved ones are honoured only if these still match.
     # A sized, lazy view: list(local) would load every streamed sample at once.
-    _probe_content = _sample_fingerprint(_Chained(local, [jax.device_get(
+    _probe_content = _sample_fingerprint(_Chained(_windows, [jax.device_get(
         jax.tree.leaves(eqx.filter(params, eqx.is_inexact_array)))]))
     start_epoch, resumed_frozen = 0, None
     if cfg.resume:

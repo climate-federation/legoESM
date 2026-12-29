@@ -73,8 +73,13 @@ def test_the_trainer_uses_the_batches_everywhere_it_counts_or_differentiates():
     made = [n.lineno for n in calls if name(n) == "_Batches"]
     order = [n.lineno for n in calls if name(n) == "_epoch_order_from"]
     assert len(made) == 1 and made[0] < min(order)
+    # the statistics and the fingerprint (a cached data set is not read for it)
+    # take the single windows
     stats = [n for n in calls if name(n) == "wb_sfno_full_norm_stats"]
     assert stats and all(n.args[0].id == "_windows" for n in stats)
+    prints = [n for n in calls if name(n) == "_sample_fingerprint" and n.args
+              and getattr(getattr(n.args[0], "func", None), "id", None) == "_Chained"]
+    assert prints and all(n.args[0].args[0].id == "_windows" for n in prints)
     warmup = [n for n in calls if name(n) == "_resolve_warmup"]
     assert warmup and all("_k_win" in ast.unparse(n.args[2]) for n in warmup)
 
